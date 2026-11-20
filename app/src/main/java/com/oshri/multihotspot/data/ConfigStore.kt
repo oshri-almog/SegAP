@@ -1,5 +1,6 @@
 package com.oshri.multihotspot.data
 
+import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.model.Group
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.HotspotProfile
@@ -65,6 +66,7 @@ class ConfigStore(private val file: File) {
             put("band5", c.band5)
             put("channel5", c.channel5)
             put("txPower", c.txPower); put("bandwidth40", c.bandwidth40); put("macMode", c.macMode.name)
+            c.engineMode?.let { put("engineMode", it.name) }
             put("profiles", JSONArray().apply {
                 c.profiles.forEach { pr ->
                     put(JSONObject().apply {
@@ -73,6 +75,7 @@ class ConfigStore(private val file: File) {
                         put("iface", pr.iface); put("wifiMode", pr.wifiMode.name); put("strictIsolation", pr.strictIsolation)
                         put("band5", pr.band5); put("channel5", pr.channel5)
                         put("txPower", pr.txPower); put("bandwidth40", pr.bandwidth40); put("macMode", pr.macMode.name)
+                        pr.engineMode?.let { put("engineMode", it.name) }
                     })
                 }
             })
@@ -80,6 +83,9 @@ class ConfigStore(private val file: File) {
         }
 
         private fun macMode(s: String) = runCatching { MacMode.valueOf(s) }.getOrDefault(MacMode.RANDOM)
+
+        /** null: saved before engines were per profile (the app fills in the old app-wide choice). */
+        private fun engineMode(s: String) = runCatching { EngineMode.valueOf(s) }.getOrNull()
 
         fun fromJson(o: JSONObject): HotspotConfig {
             val def = HotspotConfig.default()
@@ -120,6 +126,7 @@ class ConfigStore(private val file: File) {
                         band5 = p.optBoolean("band5", false), channel5 = p.optInt("channel5", 0),
                         txPower = p.optInt("txPower", 0), bandwidth40 = p.optBoolean("bandwidth40", false),
                         macMode = macMode(p.optString("macMode")),
+                        engineMode = engineMode(p.optString("engineMode")),
                     )
                 }
             } ?: emptyList()
@@ -141,6 +148,7 @@ class ConfigStore(private val file: File) {
                 txPower = o.optInt("txPower", 0),
                 bandwidth40 = o.optBoolean("bandwidth40", false),
                 macMode = macMode(o.optString("macMode")),
+                engineMode = engineMode(o.optString("engineMode")),
                 profiles = profiles,
                 activeProfile = o.optString("activeProfile", ""),
             )

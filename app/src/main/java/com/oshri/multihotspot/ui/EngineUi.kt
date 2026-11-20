@@ -160,6 +160,8 @@ fun ShizukuStep(state: ShizukuSupport.State) {
 fun EngineSection() {
     val mode by HotspotController.engineMode.collectAsStateWithLifecycle()
     val backend by HotspotController.backend.collectAsStateWithLifecycle()
+    val config by HotspotController.config.collectAsStateWithLifecycle()
+    val profileName = config.profiles.firstOrNull { it.id == config.activeProfile }?.name
     val shizuku by HotspotController.shizukuState.collectAsStateWithLifecycle()
     val root by HotspotController.rootAvailable.collectAsStateWithLifecycle()
     val owner by HotspotController.owner.collectAsStateWithLifecycle()
@@ -175,6 +177,11 @@ fun EngineSection() {
                 null -> "In use: none - see the Status tab."
             },
             style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "Saved with the profile in use${profileName?.let { " (\"$it\")" } ?: ""}: each profile can use its own engine.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (locked) Text(
             "Stop the hotspot to change the engine.",

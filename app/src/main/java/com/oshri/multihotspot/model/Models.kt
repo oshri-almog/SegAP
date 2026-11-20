@@ -1,5 +1,7 @@
 package com.oshri.multihotspot.model
 
+import com.oshri.multihotspot.engine.EngineMode
+
 /**
  * One password on the shared SSID. Devices that join with [password] land in this group's LAN.
  * [id] is the hostapd keyid and engine tag: lowercase [a-z0-9]+, fixed once created.
@@ -95,6 +97,8 @@ data class HotspotConfig(
     /** 40 MHz channel width on 2.4 GHz (only where no neighbouring network overlaps; else 20 MHz). Root engine. */
     val bandwidth40: Boolean = false,
     val macMode: MacMode = MacMode.RANDOM,
+    /** Which engine runs this profile (Automatic / Root only / Shizuku only); null only in configs from before 1.3. */
+    val engineMode: EngineMode? = null,
     /**
      * Saved sets of hotspot settings (name, channel, radio...); the fields above are always the [activeProfile]'s
      * (see [syncedProfiles]). Empty only in configs from before profiles.
@@ -158,20 +162,22 @@ data class HotspotProfile(
     /** 40 MHz channel width on 2.4 GHz (only where no neighbouring network overlaps; else 20 MHz). Root engine. */
     val bandwidth40: Boolean = false,
     val macMode: MacMode = MacMode.RANDOM,
+    /** Which engine runs this profile (Automatic / Root only / Shizuku only); null only in configs from before 1.3. */
+    val engineMode: EngineMode? = null,
 )
 
 /** The current hotspot settings as profile [id] / [name]. */
 fun HotspotConfig.asProfile(id: String, name: String) = HotspotProfile(
     id = id, name = name, ssid = ssid, channel = channel, hidden = hidden, maxClients = maxClients, bssid = bssid,
     iface = iface, wifiMode = wifiMode, strictIsolation = strictIsolation, band5 = band5, channel5 = channel5,
-    txPower = txPower, bandwidth40 = bandwidth40, macMode = macMode,
+    txPower = txPower, bandwidth40 = bandwidth40, macMode = macMode, engineMode = engineMode,
 )
 
 /** The config with [p]'s hotspot settings in effect. */
 fun HotspotConfig.withSettingsOf(p: HotspotProfile) = copy(
     ssid = p.ssid, channel = p.channel, hidden = p.hidden, maxClients = p.maxClients, bssid = p.bssid, iface = p.iface,
     wifiMode = p.wifiMode, strictIsolation = p.strictIsolation, band5 = p.band5, channel5 = p.channel5,
-    txPower = p.txPower, bandwidth40 = p.bandwidth40, macMode = p.macMode,
+    txPower = p.txPower, bandwidth40 = p.bandwidth40, macMode = p.macMode, engineMode = p.engineMode,
     activeProfile = p.id,
 )
 
@@ -216,7 +222,7 @@ fun HotspotConfig.normalized(): HotspotConfig = active().copy(
     staticLeases = staticLeases.filter { l -> groups.any { it.id == l.groupId && it.enabled } }
         .sortedWith(compareBy({ it.groupId }, { it.mac })),
     blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
-    band5 = false, channel5 = 0,
+    band5 = false, channel5 = 0, engineMode = null,
 )
 
 /**
@@ -229,7 +235,7 @@ fun HotspotConfig.shizukuView(): HotspotConfig = active().copy(
             devicesSeeEachOther = g.devicesSeeEachOther)
     },
     staticLeases = emptyList(), bssid = "", iface = "", wifiMode = WifiMode.KEEP, strictIsolation = true,
-    txPower = 0, bandwidth40 = false, macMode = MacMode.RANDOM,
+    txPower = 0, bandwidth40 = false, macMode = MacMode.RANDOM, engineMode = null,
     channel = if (band5) 0 else channel, channel5 = if (band5) channel5 else 0,
     blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
 )

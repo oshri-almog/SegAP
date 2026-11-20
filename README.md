@@ -226,7 +226,8 @@ Screenshots from the Galaxy S10 with the Shizuku engine:
 Setup: install Shizuku and start it (with wireless debugging on Android 11+, or over `adb`; again after every
 reboot), then open SegAP and tap **Allow SegAP in Shizuku**. The **Engine** setting at the bottom of the Hotspot
 tab picks **Automatic** (root when available, Shizuku otherwise — the default), **Root only** or **Shizuku
-only**; it can be changed while the hotspot is off.
+only**. It is saved with each hotspot profile (e.g. a "Phone hotspot" profile on Shizuku and the others on root),
+and can be changed while the hotspot is off; switching to a profile with another engine restarts the hotspot on it.
 
 - Starting the hotspot from SegAP replaces the phone's own hotspot settings (name, password, band) with SegAP's.
 - While the phone itself is on Wi-Fi, its hotspot may have to use that Wi-Fi's channel or fall back to 2.4 GHz;

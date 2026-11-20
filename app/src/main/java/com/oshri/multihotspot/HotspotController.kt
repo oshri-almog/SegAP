@@ -128,8 +128,8 @@ object HotspotController {
         rootBackend = RootBackend(engine)
         shizukuBackend = ShizukuBackend(appContext)
         // Configs from before profiles get a "Default" profile holding their settings.
-        _config.value = store.load().syncedProfiles()
-        _engineMode.value = prefs.engineMode
+        _config.value = withEngineModes(store.load().syncedProfiles())
+        _engineMode.value = _config.value.engineMode ?: EngineMode.AUTO
         _owner.value = prefs.owner
         // Shizuku hands over its binder asynchronously (and again after it restarts).
         Shizuku.addBinderReceivedListenerSticky { _shizuku.value = ShizukuSupport.state(appContext); appScope.launch { refresh() } }
@@ -141,7 +141,28 @@ object HotspotController {
     fun updateConfig(newConfig: HotspotConfig) {
         val c = newConfig.syncedProfiles()
         _config.value = c
+        _engineMode.value = c.engineMode ?: EngineMode.AUTO
         store.save(c)
+    }
+
+    /**
+     * Engines are chosen per profile since 1.3; before, one choice applied to everything (kept in [Prefs]). Profiles
+     * saved without one get that old choice.
+     */
+    private fun withEngineModes(c: HotspotConfig): HotspotConfig {
+        if (c.engineMode != null && c.profiles.all { it.engineMode != null }) return c
+        val old = prefs.engineMode
+        val filled = c.copy(engineMode = c.engineMode ?: old, profiles = c.profiles.map { it.copy(engineMode = it.engineMode ?: old) })
+        store.save(filled)
+        return filled
+    }
+
+    /** The engine [mode] would pick now (null: neither is available). */
+    private fun engineFor(mode: EngineMode): BackendKind? = when (mode) {
+        EngineMode.ROOT -> BackendKind.ROOT.takeIf { _root.value == true }
+        EngineMode.SHIZUKU -> BackendKind.SHIZUKU.takeIf { _shizuku.value == ShizukuSupport.State.READY }
+        EngineMode.AUTO -> if (_root.value == true) BackendKind.ROOT
+            else BackendKind.SHIZUKU.takeIf { _shizuku.value == ShizukuSupport.State.READY }
     }
 
     private fun applyIfRunning() {
@@ -169,8 +190,20 @@ object HotspotController {
         val p = c.profiles.firstOrNull { it.id == id } ?: return "That profile no longer exists"
         if (c.activeProfile == id) return null
         if (_busy.value != null) return "Wait until the hotspot has finished ${_busy.value?.trimEnd('.')?.lowercase()}"
+        val running = _status.value.state == EngineState.RUNNING
+        val runningOn = _owner.value
         updateConfig(c.syncedProfiles().withSettingsOf(p))
-        applyIfRunning()
+        val wanted = engineFor(p.engineMode ?: EngineMode.AUTO)
+        when {
+            // The profile runs on another engine: stop the hotspot there, then start it on the profile's engine.
+            running && runningOn != null && wanted != runningOn -> appScope.launch {
+                stop()
+                start()
+            }
+            running -> applyIfRunning()
+            // Off: the next start uses the profile's engine; show what it can do now.
+            else -> appScope.launch { refresh() }
+        }
         return null
     }
 
@@ -216,8 +249,8 @@ object HotspotController {
     fun setEngineMode(mode: EngineMode) {
         if (_busy.value != null || (_owner.value != null && !ownerUnreachable())) return
         if (_owner.value != null) forgetOwner()
-        prefs.engineMode = mode
-        _engineMode.value = mode
+        // Saved with the profile in use (updateConfig keeps the active profile in step).
+        updateConfig(_config.value.copy(engineMode = mode))
         _root.value = _root.value.takeIf { it == true } // a "no root" from before may be stale now
         appScope.launch { refresh() }
     }
