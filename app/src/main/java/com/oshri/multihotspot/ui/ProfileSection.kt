@@ -7,15 +7,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,69 +43,70 @@ import kotlinx.coroutines.launch
 private data class NameEdit(val profile: HotspotProfile?)
 
 /**
- * Hotspot tab, top: the saved hotspot profiles (Wi-Fi name, channel, radio settings); tapping one makes it the one
- * in use, at once. [dirty]: the tab has unsaved edits (switching would lose them).
+ * Hotspot tab, top: the saved hotspot profiles (Wi-Fi name, channel, radio settings, engine). Tapping one only
+ * chooses which profile is edited below ([editing]); the profile in use is chosen in the Status tab or the widget.
+ * [dirty]: the tab has unsaved edits (switching would lose them). [onEdit]: edit that profile.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileSection(config: HotspotConfig, dirty: Boolean, running: Boolean, busy: Boolean) {
+fun ProfileSection(config: HotspotConfig, editing: String, dirty: Boolean, busy: Boolean, onEdit: (HotspotProfile) -> Unit) {
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var nameEdit by remember { mutableStateOf<NameEdit?>(null) }
     var deleting by remember { mutableStateOf<HotspotProfile?>(null) }
     fun say(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
-    val active = config.profiles.firstOrNull { it.id == config.activeProfile }
+    val edited = config.profiles.firstOrNull { it.id == editing }
+    val inUse = config.profiles.firstOrNull { it.id == config.activeProfile }
 
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Profile")
+            SectionLabel("Edit profile")
             Box(Modifier.weight(1f))
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Profile actions") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("New profile from these settings") },
+                    if (edited != null) DropdownMenuItem(
+                        text = { Text("New profile from \"${edited.name}\"") },
                         leadingIcon = { Icon(Icons.Default.Add, null) },
                         onClick = { menu = false; if (dirty) say("Save or discard your changes first") else nameEdit = NameEdit(null) },
                     )
-                    if (active != null) DropdownMenuItem(
-                        text = { Text("Rename \"${active.name}\"") },
+                    if (edited != null) DropdownMenuItem(
+                        text = { Text("Rename \"${edited.name}\"") },
                         leadingIcon = { Icon(Icons.Default.Edit, null) },
-                        onClick = { menu = false; nameEdit = NameEdit(active) },
+                        onClick = { menu = false; nameEdit = NameEdit(edited) },
                     )
-                    config.profiles.filter { it.id != config.activeProfile }.forEach { p ->
-                        DropdownMenuItem(
-                            text = { Text("Delete \"${p.name}\"") },
-                            leadingIcon = { Icon(Icons.Default.Delete, null) },
-                            onClick = { menu = false; deleting = p },
-                        )
-                    }
+                    if (edited != null && edited.id != config.activeProfile) DropdownMenuItem(
+                        text = { Text("Delete \"${edited.name}\"") },
+                        leadingIcon = { Icon(Icons.Default.Delete, null) },
+                        onClick = { menu = false; deleting = edited },
+                    )
                 }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             config.profiles.forEach { p ->
                 FilterChip(
-                    selected = p.id == config.activeProfile,
+                    selected = p.id == editing,
                     enabled = !busy,
                     onClick = {
                         when {
-                            p.id == config.activeProfile -> Unit
+                            p.id == editing -> Unit
                             dirty -> say("Save or discard your changes first")
-                            else -> {
-                                val err = HotspotController.selectProfile(p.id)
-                                say(err ?: if (running) "Switched to ${p.name} - the hotspot restarts with it" else "Switched to ${p.name}")
-                            }
+                            else -> onEdit(p)
                         }
                     },
                     label = { Text(p.name) },
+                    leadingIcon = if (p.id == config.activeProfile) {
+                        { Icon(Icons.Default.WifiTethering, contentDescription = "In use", Modifier.size(FilterChipDefaults.IconSize)) }
+                    } else null,
                 )
             }
         }
         Text(
-            "A profile holds the hotspot settings below: Wi-Fi name, channel, max devices and radio settings. The networks " +
-                "and their passwords are shared by all profiles." + if (running) " Switching profile restarts the hotspot." else "",
+            "Tap a profile to edit it. In use (the one the hotspot runs): \"${inUse?.name ?: ""}\", " +
+                "chosen in the Status tab or the widget. A profile holds the hotspot settings below: Wi-Fi name, " +
+                "channel, max devices, radio settings and engine. The networks and their passwords are shared by all profiles.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -117,8 +121,8 @@ fun ProfileSection(config: HotspotConfig, dirty: Boolean, running: Boolean, busy
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (edit.profile == null) Text(
-                        "Starts as a copy of the saved settings of \"${active?.name ?: ""}\" and becomes the profile in use. " +
-                            "Then change its settings below and Save.",
+                        "Starts as a copy of the saved settings of \"${edited?.name ?: ""}\" and opens here for editing. " +
+                            "It isn't put in use: choose that in the Status tab or the widget.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     OutlinedTextField(
@@ -129,7 +133,11 @@ fun ProfileSection(config: HotspotConfig, dirty: Boolean, running: Boolean, busy
             },
             confirmButton = {
                 TextButton(onClick = {
-                    error = if (edit.profile == null) HotspotController.addProfile(name) else HotspotController.renameProfile(edit.profile.id, name)
+                    if (edit.profile == null) {
+                        val r = HotspotController.addProfile(name, edited ?: return@TextButton)
+                        error = r.exceptionOrNull()?.message
+                        r.getOrNull()?.let { id -> HotspotController.config.value.profiles.firstOrNull { it.id == id }?.let(onEdit) }
+                    } else error = HotspotController.renameProfile(edit.profile.id, name)
                     if (error == null) nameEdit = null
                 }) { Text(if (edit.profile == null) "Create" else "Rename") }
             },

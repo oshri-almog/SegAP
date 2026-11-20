@@ -19,11 +19,11 @@ import com.oshri.multihotspot.engine.TailscalePackage
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.model.HotspotProfile
 import com.oshri.multihotspot.model.ShizukuConfigPrint
 import com.oshri.multihotspot.model.TailscaleInstance
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.active
-import com.oshri.multihotspot.model.asProfile
 import com.oshri.multihotspot.model.nextProfileId
 import com.oshri.multihotspot.model.normalized
 import com.oshri.multihotspot.model.shizukuNetwork
@@ -117,6 +117,27 @@ object HotspotController {
         }
     }.stateIn(appScope, SharingStarted.Eagerly, Capabilities.NONE)
 
+    /** What this phone's own hotspot supports, as last seen through Shizuku (status only has it while Shizuku is used). */
+    @Volatile private var lastPhoneSupport: com.oshri.multihotspot.model.PhoneHotspotSupport? = null
+
+    /**
+     * What a profile using engine [mode] can do (the Hotspot tab greys out the rest while editing it): the engine
+     * it would run on now. [status]: the current status (for the phone hotspot's features).
+     */
+    fun capabilitiesFor(mode: EngineMode?, status: EngineStatus): Capabilities {
+        status.phoneHotspot?.let { lastPhoneSupport = it }
+        val kind = when (mode) {
+            EngineMode.ROOT -> BackendKind.ROOT
+            EngineMode.SHIZUKU -> BackendKind.SHIZUKU
+            else -> engineFor(EngineMode.AUTO) ?: _backend.value
+        }
+        return when (kind) {
+            BackendKind.ROOT -> Capabilities.ROOT
+            BackendKind.SHIZUKU -> Capabilities.shizuku(status.phoneHotspot ?: lastPhoneSupport)
+            null -> Capabilities.NONE
+        }
+    }
+
     fun init(context: Context) {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
@@ -193,27 +214,69 @@ object HotspotController {
         val running = _status.value.state == EngineState.RUNNING
         val runningOn = _owner.value
         updateConfig(c.syncedProfiles().withSettingsOf(p))
+        followProfileEngine(running, runningOn, p, applyNow = true)
+        return null
+    }
+
+    /**
+     * After the profile in use changed (another profile, or another engine for it): a running hotspot on another
+     * engine moves to the profile's engine; [applyNow] also applies changed settings at once. Off: the next start
+     * uses the profile's engine; show what it can do now.
+     */
+    private fun followProfileEngine(running: Boolean, runningOn: BackendKind?, p: HotspotProfile, applyNow: Boolean) {
         val wanted = engineFor(p.engineMode ?: EngineMode.AUTO)
         when {
-            // The profile runs on another engine: stop the hotspot there, then start it on the profile's engine.
             running && runningOn != null && wanted != runningOn -> appScope.launch {
                 stop()
                 start()
             }
-            running -> applyIfRunning()
-            // Off: the next start uses the profile's engine; show what it can do now.
+            running && applyNow -> applyIfRunning()
+            running -> Unit
             else -> appScope.launch { refresh() }
         }
+    }
+
+    /**
+     * Saves a profile edited in the Hotspot tab. Editing never changes which profile is in use (that is chosen in the
+     * Status tab or the widget). Saving the profile in use takes effect like any settings change (Apply changes);
+     * a new engine for it moves a running hotspot to that engine at once.
+     * @return null, or why it couldn't be saved.
+     */
+    fun saveProfile(p: HotspotProfile): String? {
+        val c = _config.value.syncedProfiles()
+        val old = c.profiles.firstOrNull { it.id == p.id } ?: return "That profile no longer exists"
+        val saved = p.copy(name = old.name)
+        if (c.activeProfile != p.id) {
+            updateConfig(c.copy(profiles = c.profiles.map { if (it.id == p.id) saved else it }))
+            return null
+        }
+        if (saved.engineMode == old.engineMode) {
+            updateConfig(c.withSettingsOf(saved))
+            return null
+        }
+        if (_busy.value != null) return "Wait until the hotspot has finished ${_busy.value?.trimEnd('.')?.lowercase()}"
+        // The engine running the hotspot can't be reached any more (Shizuku stopped): forget that hotspot.
+        if (_owner.value != null && ownerUnreachable()) forgetOwner()
+        val running = _status.value.state == EngineState.RUNNING
+        val runningOn = _owner.value
+        updateConfig(c.withSettingsOf(saved))
+        _root.value = _root.value.takeIf { it == true } // a "no root" from before may be stale now
+        followProfileEngine(running, runningOn, saved, applyNow = false)
         return null
     }
 
-    /** A new profile with the current settings (it becomes the active one: nothing changes until it's edited). */
-    fun addProfile(name: String): String? {
+    /** Would the hotspot, if running now on [runningOn], move to another engine for a profile using [mode]? */
+    fun movesEngine(runningOn: BackendKind?, mode: EngineMode?): Boolean =
+        runningOn != null && engineFor(mode ?: EngineMode.AUTO) != runningOn
+
+    /** A new profile with the saved settings of [from]; the profile in use stays as it is. @return its id, or an error. */
+    fun addProfile(name: String, from: HotspotProfile): Result<String> {
         val c = _config.value.syncedProfiles()
-        Validation.profileName(name, c.profiles.map { it.name })?.let { return it }
-        val p = c.asProfile(c.nextProfileId(), name.trim())
-        updateConfig(c.copy(profiles = c.profiles + p, activeProfile = p.id))
-        return null
+        Validation.profileName(name, c.profiles.map { it.name })?.let { return Result.failure(IllegalArgumentException(it)) }
+        val source = c.profiles.firstOrNull { it.id == from.id } ?: from
+        val p = source.copy(id = c.nextProfileId(), name = name.trim())
+        updateConfig(c.copy(profiles = c.profiles + p))
+        return Result.success(p.id)
     }
 
     fun renameProfile(id: String, name: String): String? {

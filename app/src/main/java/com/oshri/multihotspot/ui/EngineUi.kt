@@ -155,57 +155,48 @@ fun ShizukuStep(state: ShizukuSupport.State) {
     }
 }
 
-/** Hotspot tab: which engine to use. Applies at once (it's not part of the hotspot settings). */
+/**
+ * Hotspot tab: which engine runs the profile being edited ([mode], saved with the profile's other settings).
+ * [inUse]: that profile is the one in use.
+ */
 @Composable
-fun EngineSection() {
-    val mode by HotspotController.engineMode.collectAsStateWithLifecycle()
+fun EngineSection(mode: EngineMode, profileName: String, inUse: Boolean, onSelect: (EngineMode) -> Unit) {
     val backend by HotspotController.backend.collectAsStateWithLifecycle()
-    val config by HotspotController.config.collectAsStateWithLifecycle()
-    val profileName = config.profiles.firstOrNull { it.id == config.activeProfile }?.name
     val shizuku by HotspotController.shizukuState.collectAsStateWithLifecycle()
     val root by HotspotController.rootAvailable.collectAsStateWithLifecycle()
     val owner by HotspotController.owner.collectAsStateWithLifecycle()
     val busy by HotspotController.busy.collectAsStateWithLifecycle()
-    val locked = HotspotController.engineLocked(owner, shizuku, busy)
+    val locked = busy != null
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SectionLabel("Engine")
         Text(
             when (backend) {
-                BackendKind.ROOT -> "In use: Root - SegAP's own access point, with every feature."
-                BackendKind.SHIZUKU -> "In use: Shizuku - the phone's own hotspot, one network. Root-only settings are greyed out."
-                null -> "In use: none - see the Status tab."
+                BackendKind.ROOT -> "In use now: Root - SegAP's own access point, with every feature."
+                BackendKind.SHIZUKU -> "In use now: Shizuku - the phone's own hotspot, one network."
+                null -> "In use now: none - see the Status tab."
             },
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            "Saved with the profile in use${profileName?.let { " (\"$it\")" } ?: ""}: each profile can use its own engine.",
+            "Saved with \"$profileName\": each profile can use its own engine. Settings the chosen engine can't use are greyed out." +
+                if (inUse && HotspotController.movesEngine(owner, mode)) " Saving moves the running hotspot to this engine (it restarts)." else "",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (locked) Text(
-            "Stop the hotspot to change the engine.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        ) else if (owner != null) Text(
-            "SegAP can't reach Shizuku, which runs the hotspot. Changing the engine forgets that hotspot - " +
-                "turn it off in Quick Settings if it's still on.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
         )
         EngineRow("Automatic", "Root when available, Shizuku otherwise.", mode == EngineMode.AUTO, !locked) {
-            HotspotController.setEngineMode(EngineMode.AUTO)
+            onSelect(EngineMode.AUTO)
         }
         EngineRow(
             "Root only",
             if (root == false) "Root isn't available right now." else "Never fall back to Shizuku.",
             mode == EngineMode.ROOT, !locked,
-        ) { HotspotController.setEngineMode(EngineMode.ROOT) }
+        ) { onSelect(EngineMode.ROOT) }
         EngineRow(
             "Shizuku only",
             "The phone's own hotspot, even when root is available. ${shizuku.message}",
             mode == EngineMode.SHIZUKU, !locked,
-        ) { HotspotController.setEngineMode(EngineMode.SHIZUKU) }
+        ) { onSelect(EngineMode.SHIZUKU) }
         if (mode != EngineMode.ROOT && backend != BackendKind.ROOT) ShizukuStep(shizuku)
     }
 }

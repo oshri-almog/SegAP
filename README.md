@@ -47,9 +47,10 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
   **Fixed IPs** & blocked devices, **Logs**.
 - **Switch networks on and off** (Networks tab): a switched-off network's password stops working and nothing of
   it is set up (its Tailscale device stops too, keeping its login). While the hotspot runs it applies at once.
-- **Hotspot profiles** (Hotspot tab): saved sets of hotspot settings — Wi-Fi name, hidden, channel, max devices,
-  radio settings — e.g. "Home" and "Travel"; tap one to use it (the hotspot restarts with it). The networks and
-  their passwords are shared by all profiles.
+- **Hotspot profiles**: saved sets of hotspot settings — Wi-Fi name, hidden, channel, max devices, radio settings,
+  engine — e.g. "Home" and "Travel". Choose the one in use in the Status tab's drop-down or the widget (a running
+  hotspot restarts with it); the Hotspot tab edits any profile without putting it in use. The networks and their
+  passwords are shared by all profiles.
 - **Home-screen widget**: hotspot on/off button, profile picker, Wi-Fi name, channel and internet source, and the connected
   devices with their IPs and networks (Hotspot tab → *Add to home screen*, or from the launcher's widget list).
 - Foreground notification with device count; status is polled from the engine.
@@ -224,10 +225,11 @@ Screenshots from the Galaxy S10 with the Shizuku engine:
 </table>
 
 Setup: install Shizuku and start it (with wireless debugging on Android 11+, or over `adb`; again after every
-reboot), then open SegAP and tap **Allow SegAP in Shizuku**. The **Engine** setting at the bottom of the Hotspot
+reboot), then open SegAP and tap **Allow SegAP in Shizuku**. The **Engine** setting near the bottom of the Hotspot
 tab picks **Automatic** (root when available, Shizuku otherwise — the default), **Root only** or **Shizuku
-only**. It is saved with each hotspot profile (e.g. a "Phone hotspot" profile on Shizuku and the others on root),
-and can be changed while the hotspot is off; switching to a profile with another engine restarts the hotspot on it.
+only**. It is saved with each hotspot profile (e.g. a "Phone hotspot" profile on Shizuku and the others on root);
+switching to a profile with another engine, or saving another engine for the profile in use, restarts the hotspot
+on it.
 
 - Starting the hotspot from SegAP replaces the phone's own hotspot settings (name, password, band) with SegAP's.
 - While the phone itself is on Wi-Fi, its hotspot may have to use that Wi-Fi's channel or fall back to 2.4 GHz;

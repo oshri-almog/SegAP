@@ -68,16 +68,7 @@ class ConfigStore(private val file: File) {
             put("txPower", c.txPower); put("bandwidth40", c.bandwidth40); put("macMode", c.macMode.name)
             c.engineMode?.let { put("engineMode", it.name) }
             put("profiles", JSONArray().apply {
-                c.profiles.forEach { pr ->
-                    put(JSONObject().apply {
-                        put("id", pr.id); put("name", pr.name); put("ssid", pr.ssid); put("channel", pr.channel)
-                        put("hidden", pr.hidden); put("maxClients", pr.maxClients); put("bssid", pr.bssid)
-                        put("iface", pr.iface); put("wifiMode", pr.wifiMode.name); put("strictIsolation", pr.strictIsolation)
-                        put("band5", pr.band5); put("channel5", pr.channel5)
-                        put("txPower", pr.txPower); put("bandwidth40", pr.bandwidth40); put("macMode", pr.macMode.name)
-                        pr.engineMode?.let { put("engineMode", it.name) }
-                    })
-                }
+                c.profiles.forEach { put(profileToJson(it)) }
             })
             put("activeProfile", c.activeProfile)
         }
@@ -86,6 +77,31 @@ class ConfigStore(private val file: File) {
 
         /** null: saved before engines were per profile (the app fills in the old app-wide choice). */
         private fun engineMode(s: String) = runCatching { EngineMode.valueOf(s) }.getOrNull()
+
+        fun profileToJson(pr: HotspotProfile): JSONObject = JSONObject().apply {
+            put("id", pr.id); put("name", pr.name); put("ssid", pr.ssid); put("channel", pr.channel)
+            put("hidden", pr.hidden); put("maxClients", pr.maxClients); put("bssid", pr.bssid)
+            put("iface", pr.iface); put("wifiMode", pr.wifiMode.name); put("strictIsolation", pr.strictIsolation)
+            put("band5", pr.band5); put("channel5", pr.channel5)
+            put("txPower", pr.txPower); put("bandwidth40", pr.bandwidth40); put("macMode", pr.macMode.name)
+            pr.engineMode?.let { put("engineMode", it.name) }
+        }
+
+        fun profileFromJson(p: JSONObject): HotspotProfile {
+            val def = HotspotConfig.default()
+            return HotspotProfile(
+                id = p.getString("id"), name = p.getString("name"), ssid = p.getString("ssid"),
+                channel = p.optInt("channel", def.channel), hidden = p.optBoolean("hidden", false),
+                maxClients = p.optInt("maxClients", def.maxClients), bssid = p.optString("bssid", def.bssid),
+                iface = p.optString("iface", def.iface),
+                wifiMode = runCatching { WifiMode.valueOf(p.optString("wifiMode", "KEEP")) }.getOrDefault(WifiMode.KEEP),
+                strictIsolation = p.optBoolean("strictIsolation", true),
+                band5 = p.optBoolean("band5", false), channel5 = p.optInt("channel5", 0),
+                txPower = p.optInt("txPower", 0), bandwidth40 = p.optBoolean("bandwidth40", false),
+                macMode = macMode(p.optString("macMode")),
+                engineMode = engineMode(p.optString("engineMode")),
+            )
+        }
 
         fun fromJson(o: JSONObject): HotspotConfig {
             val def = HotspotConfig.default()
@@ -114,21 +130,7 @@ class ConfigStore(private val file: File) {
                 }
             } ?: emptyList()
             val profiles = o.optJSONArray("profiles")?.let { arr ->
-                (0 until arr.length()).map { i ->
-                    val p = arr.getJSONObject(i)
-                    HotspotProfile(
-                        id = p.getString("id"), name = p.getString("name"), ssid = p.getString("ssid"),
-                        channel = p.optInt("channel", def.channel), hidden = p.optBoolean("hidden", false),
-                        maxClients = p.optInt("maxClients", def.maxClients), bssid = p.optString("bssid", def.bssid),
-                        iface = p.optString("iface", def.iface),
-                        wifiMode = runCatching { WifiMode.valueOf(p.optString("wifiMode", "KEEP")) }.getOrDefault(WifiMode.KEEP),
-                        strictIsolation = p.optBoolean("strictIsolation", true),
-                        band5 = p.optBoolean("band5", false), channel5 = p.optInt("channel5", 0),
-                        txPower = p.optInt("txPower", 0), bandwidth40 = p.optBoolean("bandwidth40", false),
-                        macMode = macMode(p.optString("macMode")),
-                        engineMode = engineMode(p.optString("engineMode")),
-                    )
-                }
+                (0 until arr.length()).map { profileFromJson(arr.getJSONObject(it)) }
             } ?: emptyList()
             val blocked = o.optJSONArray("blockedMacs")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } } ?: emptyList()
             return HotspotConfig(
