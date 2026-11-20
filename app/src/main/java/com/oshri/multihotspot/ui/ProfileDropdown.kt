@@ -30,14 +30,24 @@ import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.HotspotProfile
 import kotlinx.coroutines.launch
 
-/** "Wi-Fi name · channel 6 · Shizuku": what a profile sets, in one line (Status drop-down, widget list). */
-fun HotspotProfile.summary(): String =
-    "$ssid · channel ${if (band5) "${if (channel5 == 0) "auto" else channel5} (5 GHz)" else channel}" +
-        when (engineMode) {
-            EngineMode.ROOT -> " · root"
-            EngineMode.SHIZUKU -> " · Shizuku"
-            else -> ""
-        }
+/**
+ * "Wi-Fi name · channel 6 · Shizuku": what a profile runs, in one line (Status drop-down, widget list). The band and
+ * channel are the ones its engine uses: 5 GHz is the phone's own hotspot only (Shizuku); SegAP's own access point
+ * (root) always runs the 2.4 GHz channel. [rootAvailable]: decides what Automatic means.
+ */
+fun HotspotProfile.summary(rootAvailable: Boolean?): String {
+    val onRoot = when (engineMode) {
+        EngineMode.ROOT -> true
+        EngineMode.SHIZUKU -> false
+        else -> rootAvailable == true
+    }
+    val radio = if (band5 && !onRoot) "channel ${if (channel5 == 0) "auto" else channel5} (5 GHz)" else "channel $channel"
+    return "$ssid · $radio" + when (engineMode) {
+        EngineMode.ROOT -> " · root"
+        EngineMode.SHIZUKU -> " · Shizuku"
+        else -> ""
+    }
+}
 
 /**
  * Status tab: the hotspot profile in use, as a drop-down. Picking another applies it at once - a running hotspot
@@ -49,6 +59,7 @@ fun ProfileDropdown(modifier: Modifier = Modifier) {
     val config by HotspotController.config.collectAsStateWithLifecycle()
     val status by HotspotController.status.collectAsStateWithLifecycle()
     val busy by HotspotController.busy.collectAsStateWithLifecycle()
+    val root by HotspotController.rootAvailable.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
@@ -66,7 +77,7 @@ fun ProfileDropdown(modifier: Modifier = Modifier) {
             enabled = busy == null,
             singleLine = true,
             label = { Text("Hotspot profile") },
-            supportingText = { active?.let { Text(it.summary()) } },
+            supportingText = { active?.let { Text(it.summary(root)) } },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )
@@ -76,7 +87,7 @@ fun ProfileDropdown(modifier: Modifier = Modifier) {
                     text = {
                         Column {
                             Text(p.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(p.summary(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(p.summary(root), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
                     leadingIcon = {

@@ -61,7 +61,7 @@ class ProfilePickerActivity : ComponentActivity() {
                                     Column {
                                         Text(p.name, style = MaterialTheme.typography.bodyLarge)
                                         Text(
-                                            p.summary(),
+                                            p.summary(HotspotController.rootAvailable.value),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

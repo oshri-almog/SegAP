@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.engine.BackendKind
+import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.model.Client
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
@@ -216,10 +217,17 @@ fun StatusTab(padding: PaddingValues) {
 /** Band and channel: the hotspot's actual frequency while the phone's own hotspot runs, else the settings. */
 fun radioLine(config: HotspotConfig, status: EngineStatus, backend: BackendKind?): String {
     val f = status.frequencyMhz
+    val running = status.state == EngineState.RUNNING
+    // The phone's own hotspot (Shizuku) is the only one with 5 GHz. While off, the profile's engine decides.
+    val phoneHotspot = if (running) backend == BackendKind.SHIZUKU else when (config.engineMode) {
+        EngineMode.SHIZUKU -> true
+        EngineMode.ROOT -> false
+        else -> backend == BackendKind.SHIZUKU
+    }
     return when {
-        backend == BackendKind.SHIZUKU && status.state == EngineState.RUNNING && f > 0 ->
+        phoneHotspot && running && f > 0 ->
             if (f < 3000) "2.4 GHz channel ${(f - 2407) / 5} ($f MHz)" else "5 GHz channel ${(f - 5000) / 5} ($f MHz)"
-        backend == BackendKind.SHIZUKU && config.band5 ->
+        phoneHotspot && config.band5 ->
             if (config.channel5 == 0) "5 GHz, channel chosen by the phone" else "5 GHz channel ${config.channel5}"
         else -> "2.4 GHz channel ${config.channel} (${channelFrequency(config.channel)} MHz)" +
             // While running, the root engine reports the width and power limit actually in effect.
