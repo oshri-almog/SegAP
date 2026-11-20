@@ -298,10 +298,14 @@ object HotspotController {
         return checkRoot()
     }
 
-    /** The engine to use now: the one starting/stopping or owning the hotspot, else per the user's choice. */
-    private suspend fun chooseBackend(): BackendKind? {
+    /**
+     * The engine to use now: the one starting/stopping or owning the hotspot, else per the user's choice.
+     * [forStart]: the start itself is choosing - it must not just keep the engine in use before (that is for status
+     * polls during a start or stop); after switching to a profile with another engine that would restart the old one.
+     */
+    private suspend fun chooseBackend(forStart: Boolean = false): BackendKind? {
         val shz = ShizukuSupport.state(appContext).also { _shizuku.value = it }
-        if (_busy.value != null || opLock.isLocked) _backend.value?.let { return it }
+        if (!forStart && (_busy.value != null || opLock.isLocked)) _backend.value?.let { return it }
         _owner.value?.let { owner ->
             // Without root nothing the root engine started can still run (e.g. rebooted without Magisk).
             if (owner == BackendKind.ROOT && !rootOk()) forgetOwner() else return owner
@@ -440,7 +444,7 @@ object HotspotController {
 
     private suspend fun doStart(): Boolean {
         val c = _config.value
-        val kind = chooseBackend()
+        val kind = chooseBackend(forStart = true)
         _backend.value = kind
         if (kind == null) {
             _error.value = noEngineMessage()
