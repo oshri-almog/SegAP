@@ -20,9 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.oshri.multihotspot.HotspotController
-import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.ui.MultiHotspotTheme
+import com.oshri.multihotspot.ui.summary
 
 /**
  * The widget's profile list: a small pop-up over the home screen (widgets can't show a drop-down themselves).
@@ -61,12 +61,7 @@ class ProfilePickerActivity : ComponentActivity() {
                                     Column {
                                         Text(p.name, style = MaterialTheme.typography.bodyLarge)
                                         Text(
-                                            "${p.ssid} · channel ${if (p.band5) "${if (p.channel5 == 0) "auto" else p.channel5} (5 GHz)" else p.channel}" +
-                                                when (p.engineMode) {
-                                                    EngineMode.ROOT -> " · root"
-                                                    EngineMode.SHIZUKU -> " · Shizuku"
-                                                    else -> ""
-                                                },
+                                            p.summary(),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

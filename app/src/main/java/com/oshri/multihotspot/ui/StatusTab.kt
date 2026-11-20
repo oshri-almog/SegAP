@@ -138,6 +138,9 @@ fun StatusTab(padding: PaddingValues) {
             )
         }
 
+        // Which saved hotspot settings to use; switching applies at once.
+        item { ProfileDropdown(Modifier.fillMaxWidth()) }
+
         error?.let { e ->
             item {
                 MessageCard(title = "Problem", text = e, error = true, onDismiss = { HotspotController.clearError() })
