@@ -1,0 +1,279 @@
+package com.oshri.multihotspot.rc32
+
+import com.oshri.multihotspot.model.Ipv4
+import org.json.JSONArray
+import org.json.JSONObject
+
+/*
+ * What SegAP reads from a HaLowRouter (RC32) board: its /api/status, /api/clients and /api/fwup answers. The same
+ * status JSON also comes from the board's serial console ("status"). Every key is optional: firmware versions differ,
+ * and a missing key must never make a whole answer unreadable.
+ */
+
+/** One network the RC32 serves itself (lans[]): its Ethernet, Wi-Fi AP, HaLow or USB LAN. */
+data class Rc32Lan(val iface: String, val up: Boolean, val ip: String, val mask: String) {
+    /** "192.168.150.0/24", or null if ip/mask aren't a valid address and netmask. */
+    val cidr: String?
+        get() {
+            val a = Ipv4.parse(ip) ?: return null
+            val p = maskPrefix(mask) ?: return null
+            return "${Ipv4.format(Ipv4.network(a, p))}/$p"
+        }
+}
+
+/** One of the RC32's uplinks (uplinks[]): where its own internet comes from. */
+data class Rc32Uplink(val iface: String, val state: String, val active: Boolean, val ip: String)
+
+/** The RC32's USB adapter (usb{}): its mode and, in "wan" (uplink) mode, the address the phone gave it. */
+data class Rc32Usb(
+    /** "off", "lan" or "wan" (USB uplink, the phone is the router). */
+    val mode: String,
+    val link: Boolean,
+    /** lan mode: the RC32's address on its USB LAN; wan mode: its uplink address ("0.0.0.0" without one). */
+    val ip: String,
+    val mask: String,
+    val gw: String,
+    /** MAC of the phone's side of the link. */
+    val hostMac: String,
+    /** "maintenance" / "safe_mode" while USB networking is paused (a flashing or safe-mode boot), else "". */
+    val paused: String,
+    val error: String,
+    /** wan mode: the phone may open the RC32's pages over the uplink; null = not reported. */
+    val wanAdmin: Boolean?,
+    /** The RC32's own default USB LAN address (192.168.N.1), whatever the mode. */
+    val lanDefault: String,
+)
+
+data class Rc32Halow(
+    /** off, ap, sta, mesh_gw or mesh_point. */
+    val mode: String,
+    val started: Boolean,
+    val connected: Boolean,
+    val ssid: String,
+    val region: String,
+    val ip: String,
+    /** Station mode: signal of the access point; null when unknown. */
+    val rssi: Int?,
+    val channel: Int?,
+    /** Channel width in MHz. */
+    val bw: Int?,
+    /** Access point: associated stations. */
+    val stations: Int,
+    /** Mesh: peers. */
+    val peers: Int,
+)
+
+data class Rc32Wifi(
+    /** off, ap, sta or apsta. */
+    val mode: String,
+    val apSsid: String,
+    val apClients: Int,
+    val staSsid: String,
+    val staConnected: Boolean,
+)
+
+/** /api/status (or the console's "status"), the parts SegAP shows or acts on. */
+data class Rc32Status(
+    val fw: String,
+    val hostname: String,
+    val board: String,
+    val uptimeS: Long,
+    /** The factory STA MAC "AA:BB:..." (= the USB serial); "" on firmware before 1.6. */
+    val mac: String,
+    /** The admin password is still "admin"; null = this firmware doesn't say. */
+    val defaultPass: Boolean?,
+    /** USB modes this board's firmware allows; null = not reported (firmware without the USB uplink mode). */
+    val usbModes: List<String>?,
+    val halowModes: List<String>,
+    /** HaLow regions this board may use; null = any. */
+    val regions: List<String>?,
+    /** The uplink in use: eth, wifi, halow, usb or none. */
+    val wanIface: String,
+    val usb: Rc32Usb,
+    val halow: Rc32Halow,
+    val wifi: Rc32Wifi,
+    val uplinks: List<Rc32Uplink>,
+    val lans: List<Rc32Lan>,
+) {
+    val usbMode: String get() = usb.mode
+
+    /** The firmware has the USB uplink mode ("wan"): the phone can be this RC32's router. */
+    val supportsUplinkMode: Boolean get() = usbModes?.contains("wan") == true
+
+    /** USB networking is paused: the board booted for flashing, or in safe mode. */
+    val paused: Boolean get() = usb.paused.isNotEmpty()
+
+    /**
+     * Subnets of the networks the RC32 serves that are up, for "Networks behind the RC32". Never its USB LAN: in lan
+     * mode that is the link itself, and a route for it via the RC32 would replace the phone's own connected route.
+     */
+    fun lanSubnets(): List<String> = lans.filter { it.iface != "usb" && it.up }.mapNotNull { it.cidr }.distinct()
+
+    companion object {
+        /**
+         * Reads a status answer; null if it isn't HaLowRouter's (no sys.fw or no usb object): a console probe of an
+         * unknown ESP32 board, or an answer cut short.
+         */
+        fun parse(o: JSONObject): Rc32Status? {
+            val sys = o.optJSONObject("sys") ?: return null
+            val fw = sys.optString("fw", "").takeIf { it.isNotBlank() } ?: return null
+            val u = o.optJSONObject("usb") ?: return null
+            val caps = sys.optJSONObject("caps")
+            val h = o.optJSONObject("halow") ?: JSONObject()
+            val w = o.optJSONObject("wifi") ?: JSONObject()
+            val wan = o.optJSONObject("wan")
+            return Rc32Status(
+                fw = fw,
+                hostname = sys.optString("hostname", ""),
+                board = sys.optString("board", ""),
+                uptimeS = sys.optLong("uptime", 0),
+                mac = sys.optString("mac", ""),
+                defaultPass = if (sys.has("default_pass")) sys.optBoolean("default_pass") else null,
+                usbModes = caps?.optJSONArray("usb_modes")?.let { strings(it) },
+                halowModes = caps?.optJSONArray("halow_modes")?.let { strings(it) } ?: emptyList(),
+                regions = caps?.optJSONArray("regions")?.let { strings(it) },
+                wanIface = wan?.optString("iface", "") ?: "",
+                usb = Rc32Usb(
+                    mode = u.optString("mode", "off"), link = u.optBoolean("link"),
+                    ip = u.optString("ip", ""), mask = u.optString("mask", ""), gw = u.optString("gw", ""),
+                    hostMac = u.optString("host_mac", ""), paused = u.optString("paused", ""),
+                    error = u.optString("error", ""),
+                    wanAdmin = if (u.has("wan_admin")) u.optBoolean("wan_admin") else null,
+                    lanDefault = u.optString("lan_default", ""),
+                ),
+                halow = Rc32Halow(
+                    mode = h.optString("mode", "off"), started = h.optBoolean("started"),
+                    connected = h.optBoolean("connected"), ssid = h.optString("ssid", ""),
+                    region = h.optString("region", ""), ip = h.optString("ip", ""),
+                    rssi = optInt(h, "rssi"), channel = optInt(h, "channel"), bw = optInt(h, "bw"),
+                    stations = h.optJSONArray("clients")?.length() ?: 0,
+                    peers = h.optJSONArray("peers")?.length() ?: 0,
+                ),
+                wifi = Rc32Wifi(
+                    mode = w.optString("mode", "off"), apSsid = w.optString("ap_ssid", ""),
+                    apClients = w.optJSONArray("clients")?.length() ?: 0,
+                    staSsid = w.optString("sta_ssid", ""), staConnected = w.optBoolean("sta_connected"),
+                ),
+                uplinks = objects(o.optJSONArray("uplinks")).map {
+                    Rc32Uplink(it.optString("iface", ""), it.optString("state", ""), it.optBoolean("active"), it.optString("ip", ""))
+                },
+                lans = objects(o.optJSONArray("lans")).map {
+                    Rc32Lan(it.optString("iface", ""), it.optBoolean("up"), it.optString("ip", ""), it.optString("mask", ""))
+                },
+            )
+        }
+
+        fun parse(text: String): Rc32Status? = runCatching { parse(JSONObject(text)) }.getOrNull()
+    }
+}
+
+/** A HaLowRouter unit in the HaLow network (/api/clients units[]); index 0 is the one asked. */
+data class Rc32Unit(
+    val name: String,
+    val ip: String,
+    val mac: String,
+    val parent: String,
+    val fw: String,
+    val self: Boolean,
+    val ageS: Long?,
+)
+
+/** A device somewhere in the HaLow network, as one RC32 sees it (/api/clients devices[]). */
+data class Rc32Device(
+    /** "AA:BB:..". */
+    val mac: String,
+    val ip: String?,
+    /** eth, wifi, halow or usb: how it is attached to [unit]. */
+    val iface: String,
+    val host: String?,
+    val rssi: Int?,
+    /** Name of the unit it is attached to. */
+    val unit: String,
+    /** "router" (another HaLowRouter unit's uplink) or "client". */
+    val kind: String,
+    val active: Boolean,
+    val lastSeenS: Long?,
+    /** In the asked RC32's own registry (fresher than what other units report). */
+    val local: Boolean,
+)
+
+/** /api/clients: the whole HaLow network's devices, from one RC32's point of view. */
+data class Rc32Clients(
+    val self: String,
+    val share: Boolean,
+    val units: List<Rc32Unit>,
+    val devices: List<Rc32Device>,
+) {
+    companion object {
+        fun parse(o: JSONObject): Rc32Clients = Rc32Clients(
+            self = o.optString("self", ""),
+            share = o.optBoolean("share"),
+            units = objects(o.optJSONArray("units")).map {
+                Rc32Unit(
+                    name = it.optString("name", ""), ip = it.optString("ip", ""), mac = it.optString("mac", ""),
+                    parent = it.optString("parent", ""), fw = it.optString("fw", ""), self = it.optBoolean("self"),
+                    ageS = optLong(it, "age_s"),
+                )
+            },
+            devices = objects(o.optJSONArray("devices")).mapNotNull {
+                val mac = it.optString("mac", "").takeIf { m -> m.isNotBlank() } ?: return@mapNotNull null
+                Rc32Device(
+                    mac = mac, ip = optString(it, "ip"), iface = it.optString("iface", ""), host = optString(it, "host"),
+                    rssi = optInt(it, "rssi"), unit = it.optString("unit", ""), kind = it.optString("kind", "client"),
+                    active = it.optBoolean("active", true), lastSeenS = optLong(it, "last_seen_s"),
+                    local = it.optBoolean("local"),
+                )
+            },
+        )
+
+        fun parse(text: String): Rc32Clients? = runCatching { parse(JSONObject(text)) }.getOrNull()
+    }
+}
+
+/** /api/fwup: the RC32's online update from its GitHub releases. */
+data class Rc32Fwup(
+    val installed: String,
+    /** idle, checking, downloading, flashing, rebooting or error. */
+    val state: String,
+    /** The newest release found by the last check ("" = not checked). */
+    val latest: String,
+    val newer: Boolean,
+    val error: String,
+    /** The version being installed, or "". */
+    val installing: String,
+    val done: Long,
+    val total: Long,
+) {
+    companion object {
+        fun parse(o: JSONObject) = Rc32Fwup(
+            installed = o.optString("installed", ""), state = o.optString("state", ""),
+            latest = o.optString("latest", ""), newer = o.optBoolean("newer"), error = o.optString("error", ""),
+            installing = o.optString("installing", ""), done = o.optLong("done", 0), total = o.optLong("total", 0),
+        )
+    }
+}
+
+/** What a POST answered: {"ok":true,"msg":"saved","reboot":true}. */
+data class PostResult(val ok: Boolean, val msg: String, val reboot: Boolean) {
+    companion object {
+        fun parse(o: JSONObject) = PostResult(o.optBoolean("ok", true), o.optString("msg", ""), o.optBoolean("reboot"))
+    }
+}
+
+/** A dotted netmask as a prefix length; null unless its ones are contiguous. */
+internal fun maskPrefix(mask: String): Int? {
+    val m = Ipv4.parse(mask) ?: return null
+    val p = java.lang.Long.bitCount(m)
+    return p.takeIf { Ipv4.mask(it) == m }
+}
+
+private fun strings(a: JSONArray): List<String> = (0 until a.length()).mapNotNull { a.optString(it, "").takeIf { s -> s.isNotEmpty() } }
+
+private fun objects(a: JSONArray?): List<JSONObject> = a?.let { (0 until it.length()).mapNotNull { i -> it.optJSONObject(i) } } ?: emptyList()
+
+/** A number, or null when the key is missing or null (the firmware writes null for "unknown"). */
+private fun optInt(o: JSONObject, key: String): Int? = if (o.isNull(key)) null else (o.opt(key) as? Number)?.toInt()
+
+private fun optLong(o: JSONObject, key: String): Long? = if (o.isNull(key)) null else (o.opt(key) as? Number)?.toLong()
+
+private fun optString(o: JSONObject, key: String): String? = if (o.isNull(key)) null else o.optString(key, "").takeIf { it.isNotEmpty() }

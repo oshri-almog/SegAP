@@ -30,3 +30,14 @@ private val groupPalette = listOf(
 )
 
 fun groupColor(index: Int): Color = groupPalette[((index % groupPalette.size) + groupPalette.size) % groupPalette.size]
+
+/**
+ * Accent colours of USB links (index in the link list): apart from the networks' palette, so a link never looks like
+ * a Wi-Fi network.
+ */
+private val usbPalette = listOf(Color(0xFF00838F), Color(0xFFC0582B), Color(0xFF4E7A3A), Color(0xFF8A5A9E))
+
+fun usbLinkColor(index: Int): Color = usbPalette[((index % usbPalette.size) + usbPalette.size) % usbPalette.size]
+
+/** Devices on the HaLow side of the RC32s (Status tab, widget): one colour, they belong to no SegAP network. */
+val HALOW_COLOR = Color(0xFF00838F)

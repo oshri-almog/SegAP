@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -79,6 +81,7 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
     var tailscale by remember { mutableStateOf(original.tailscale) }
     var reach by remember { mutableStateOf(original.canReach.toSet()) }
     val status by HotspotController.status.collectAsStateWithLifecycle()
+    val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
     val caps = capabilities()
     var dns1 by remember { mutableStateOf(original.dns1) }
     var dns2 by remember { mutableStateOf(original.dns2) }
@@ -123,8 +126,9 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
         prefix = prefix.toIntOrNull() ?: -1, dhcpStart = dhcpStart.trim(), dhcpEnd = dhcpEnd.trim(),
         leaseHours = lease.toIntOrNull() ?: -1, internet = internet, devicesSeeEachOther = seeEachOther,
         dns1 = dns1.trim(), dns2 = dns2.trim(), tailscale = tailscale,
-        // Keep the user's order of networks, drop ones that were deleted meanwhile.
-        canReach = config.groups.map { it.id }.filter { it in reach && it != original.id },
+        // Keep the user's order of networks, drop ones that were deleted meanwhile. USB links count too: the link
+        // editor gives Wi-Fi networks access to its RC32's side, and an edit here mustn't drop that.
+        canReach = (config.groups.map { it.id } + config.usbLinks.map { it.id }).filter { it in reach && it != original.id },
         exitNodeIp = if (useExit) exitIp else "",
         exitNodeName = if (useExit) exitName else "",
         shareSubnet = shareSubnet,
@@ -146,6 +150,11 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
         )
         val all = Validation.config(candidate).filter { it.contains(g.name) || it.startsWith("Fixed IP") || it.startsWith("Device") }
         if (all.isNotEmpty()) { errors = all; return }
+        // A new subnet may clash with a USB link (its own subnet, or a network behind its RC32). Only problems this
+        // edit brings: older link problems are the link editor's, and never block a network.
+        val before = Validation.usbLinks(config).toSet()
+        val linkProblems = Validation.usbLinks(candidate).filter { it !in before && it.contains(g.name) }
+        if (linkProblems.isNotEmpty()) { errors = linkProblems; return }
         HotspotController.updateConfig(candidate)
         saved = true
         onDone()
@@ -169,6 +178,11 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (errors.isNotEmpty()) MessageCard("Please fix", errors.joinToString("\n") { "• $it" }, error = true)
+            // Not an error: a subnet RC32 boards may pick for their USB network while one gives the phone its address.
+            val draft = build()
+            val usbWarnings = Validation.usbWarnings(config.copy(groups = config.groups.filter { it.id != original.id } + draft))
+                .filter { it.startsWith("${draft.name}: ") }.map { it.removePrefix("${draft.name}: ") }
+            if (usbWarnings.isNotEmpty()) MessageCard("Note", usbWarnings.joinToString("\n"), error = false)
 
             OutlinedTextField(name, { name = it }, label = { Text("Name (only shown in this app)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
@@ -281,7 +295,9 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
             Gated(caps.firewall) {
                 SectionLabel("Access to other networks")
                 val others = config.groups.filter { it.id != original.id }
-                if (others.isEmpty()) {
+                // RC32s on USB, either direction: this network's devices may open connections to their side.
+                val links = config.usbLinks
+                if (others.isEmpty() && links.isEmpty()) {
                     Text("Add another network to allow access between them.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
@@ -299,8 +315,22 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
                                 label = { Text("${o.name} · ${o.networkCidr}") },
                             )
                         }
+                        links.forEach { l ->
+                            FilterChip(
+                                selected = l.id in reach,
+                                onClick = { reach = if (l.id in reach) reach - l.id else reach + l.id },
+                                label = { Text(if (l.isPhoneRouter && l.networkCidr.isNotEmpty()) "${l.name} · ${l.networkCidr}" else l.name) },
+                                leadingIcon = { Icon(Icons.Default.Usb, contentDescription = "USB link", modifier = Modifier.size(18.dp)) },
+                            )
+                        }
                     }
-                    val back = others.filter { original.id in it.canReach }.map { it.name }
+                    if (links.isNotEmpty()) Text(
+                        "USB links: the RC32's side - its USB network and the networks behind it. Applies at once when saved" +
+                            (if (usbAvailable) "." else " (USB links need root)."),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val back = others.filter { original.id in it.canReach }.map { it.name } +
+                        links.filter { original.id in it.canReach }.map { it.name }
                     if (back.isNotEmpty()) Text(
                         "Can be reached from: ${back.joinToString(", ")}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -341,13 +371,8 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
         text = { Text("Its password stops working and its fixed IPs are removed (after Apply changes).") },
         confirmButton = {
             TextButton(onClick = {
-                HotspotController.updateConfig(
-                    config.copy(
-                        groups = config.groups.filter { it.id != original.id }
-                            .map { it.copy(canReach = it.canReach - original.id) },
-                        staticLeases = config.staticLeases.filter { it.groupId != original.id },
-                    )
-                )
+                // Its fixed IPs go, and so does access to it from other networks and from USB links.
+                HotspotController.deleteGroup(original.id)
                 // Its Tailscale instance (if it ever had one) leaves the tailnet.
                 HotspotController.tailscaleLogoutAsync(original.id)
                 instanceUsed = false

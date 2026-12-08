@@ -1,6 +1,8 @@
 package com.oshri.multihotspot.engine
 
+import com.oshri.multihotspot.model.Group
 import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.model.UsbLink
 import com.oshri.multihotspot.model.MacMode
 import com.oshri.multihotspot.model.Mac
 import com.oshri.multihotspot.model.WifiMode
@@ -69,6 +71,8 @@ object ConfigWriter {
                     if (g.internet) 1 else 0, if (g.devicesSeeEachOther) 0 else 1,
                     g.dhcpStart, g.dhcpEnd, "${g.leaseHours}h", dns,
                     if (g.tailscale) 1 else 0,
+                    // Group ids only: access to a USB link is the USB part's job (usb.conf REACH_IN), and the
+                    // hotspot's firewall resolves REACH in this file.
                     g.canReach.filter { id -> id != g.id && c.groups.any { it.id == id } }.joinToString(",").ifEmpty { "-" },
                 ).joinToString(" ")
             )
@@ -92,6 +96,75 @@ object ConfigWriter {
 
     fun denyFile(c: HotspotConfig): String = buildString {
         c.blockedMacs.mapNotNull { Mac.normalize(it) }.forEach { appendLine(it) }
+    }
+
+    /**
+     * The USB part's config ("mh_engine.sh usb start <dir>"), or null when no link is switched on. Not part of the
+     * hotspot's files (nor its CFGSUM): links apply live, without restarting the hotspot. One record per line, fields
+     * space-separated, "-" = empty, lists comma-separated:
+     *
+     *     APP <appUid>
+     *     NETS <every switched-on group's subnet, csv|->
+     *     LINK <ID> <phone|rc32> <SERIAL> <GW> <PREFIX> <NETCIDR> <PEER> <INTERNET> <TAILSCALE> <INETSRC> <OTHERAPPS>
+     *          <REMOTE csv|-> <REACH_OUT csv|-> <REACH_IN csv|->
+     *
+     * An rc32 link has no GW/PREFIX/NETCIDR/PEER (its subnet comes from its DHCP lease) and no INTERNET/TAILSCALE; a
+     * phone link is never an internet source. REACH_OUT = where the link's side may open connections to, REACH_IN =
+     * who may open connections into it; each network as its subnet(s): a group's subnet, a phone link's subnet plus
+     * the networks behind its RC32, an rc32 link as "@<id>" (resolved by the engine from the lease) plus the networks
+     * behind it. [groups] is chosen by the caller (the applied ones while the hotspot runs: NETS must match the live
+     * hotspot); [appUid] is SegAP's uid, the only app (with root) allowed to open the RC32's pages by default.
+     */
+    fun usbConf(links: List<UsbLink>, groups: List<Group>, appUid: Int): String? {
+        val on = links.filter { it.enabled }
+        if (on.isEmpty()) return null
+        val nets = groups.filter { it.enabled }
+        fun f(s: String) = s.filterNot { it.isWhitespace() || it == ',' }.ifEmpty { "-" }
+        fun csv(items: List<String>) = items.map { it.filterNot { c -> c.isWhitespace() || c == ',' } }.filter { it.isNotEmpty() }
+            .distinct().joinToString(",").ifEmpty { "-" }
+        fun remotes(l: UsbLink) = l.remoteSubnets.map { it.trim() }
+        /** One network of either kind as the subnets the engine filters on; empty if it isn't switched on. */
+        fun expand(id: String): List<String> {
+            nets.firstOrNull { it.id == id }?.let { return listOf(it.networkCidr) }
+            val l = on.firstOrNull { it.id == id } ?: return emptyList()
+            return (if (l.isPhoneRouter) listOf(l.networkCidr) else listOf("@${l.id}")) + remotes(l)
+        }
+        return buildString {
+            appendLine("APP $appUid")
+            appendLine("NETS ${csv(nets.map { it.networkCidr })}")
+            on.forEach { l ->
+                val phone = l.isPhoneRouter
+                val reachOut = l.canReach.filter { it != l.id }.flatMap { expand(it) }
+                val reachIn = (nets.filter { l.id in it.canReach }.map { it.id } +
+                    on.filter { it.id != l.id && l.id in it.canReach }.map { it.id }).flatMap { expand(it) }
+                appendLine(
+                    listOf(
+                        "LINK", f(l.id), if (phone) "phone" else "rc32", f(l.serial),
+                        if (phone) f(l.gateway) else "-", if (phone) l.prefix.toString() else "-",
+                        if (phone) f(l.networkCidr) else "-", if (phone) f(l.peerIp) else "-",
+                        if (phone && l.internet) 1 else 0, if (phone && l.tailscale) 1 else 0,
+                        if (!phone && l.internetSource) 1 else 0, if (l.otherAppsMayReach) 1 else 0,
+                        csv(remotes(l)), csv(reachOut), csv(reachIn),
+                    ).joinToString(" ")
+                )
+            }
+        }
+    }
+
+    /** Writes [text] as [dir]/usb.conf; null (no link switched on) deletes an old one. */
+    fun writeUsb(text: String?, dir: File) {
+        val f = File(dir, "usb.conf")
+        if (text == null) {
+            f.delete()
+            return
+        }
+        dir.mkdirs()
+        val tmp = File(dir, "usb.conf.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(f)) {
+            f.delete()
+            tmp.renameTo(f)
+        }
     }
 
     /** Writes all engine files into [dir] (replacing its previous content). */

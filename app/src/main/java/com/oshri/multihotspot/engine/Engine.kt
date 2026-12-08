@@ -5,6 +5,8 @@ import com.oshri.multihotspot.engine.RootShell.quote
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.model.Ipv4
+import com.oshri.multihotspot.rc32.ConsoleReply
 import java.io.File
 
 /** Kotlin side of mh_engine.sh: installs the script, writes its config and calls it through [RootShell]. */
@@ -12,6 +14,8 @@ class Engine(private val context: Context) {
 
     private val script = File(context.filesDir, "mh_engine.sh")
     private val cfgDir = File(context.filesDir, "cfg")
+    /** usb.conf for the engine's USB part (kept apart from [cfgDir]: that is the hotspot's, and has its CFGSUM). */
+    private val usbDir = File(context.filesDir, "usbcfg")
 
     private var scriptChecked = false
 
@@ -117,6 +121,58 @@ class Engine(private val context: Context) {
     suspend fun tailscaleLogout(groupId: String) {
         installScript()
         RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 90_000)
+    }
+
+    // ---- USB part: RC32 boards on the phone's USB port (independent of the hotspot; see mh_engine.sh "usb")
+
+    /**
+     * Makes the engine's USB part run [text] (ConfigWriter.usbConf): starts its loop, or lets a running one pick the
+     * change up on its next pass. null (no link switched on) stops it. Installs the script like [start]: the loop runs
+     * a copy, and the engine restarts it when that copy is out of date.
+     */
+    suspend fun usbStart(text: String?): RootShell.Result {
+        if (text == null) return usbStop()
+        installScript(force = true)
+        ConfigWriter.writeUsb(text, usbDir)
+        return RootShell.run("sh ${quote(script.absolutePath)} usb start ${quote(usbDir.absolutePath)}", 20_000)
+    }
+
+    /** Stops the USB part: every link is torn down and the RC32 interfaces are left down. */
+    suspend fun usbStop(): RootShell.Result {
+        installScript()
+        ConfigWriter.writeUsb(null, usbDir)
+        return RootShell.run("sh ${quote(script.absolutePath)} usb stop", 30_000)
+    }
+
+    /** The RC32s on USB and the links' state; null when the root call itself failed (nothing is known then). */
+    suspend fun usbStatus(): UsbStatus? {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} usb status", 10_000)
+        if (r.exitCode < 0) return null
+        return UsbStatus.parse(r.output)
+    }
+
+    /**
+     * Sends [line] to the serial console of the RC32 with [serial] and returns its answer (the engine listens for a
+     * few seconds, so this takes about 4 s). The console needs no login: root alone guards it.
+     */
+    suspend fun usbConsole(serial: String, line: String): ConsoleReply {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} usb console ${quote(serial)} ${quote(line)}", 12_000)
+        if (r.exitCode == -2) return ConsoleReply.failed("The RC32's USB console didn't answer in time")
+        if (r.exitCode == -1 && !r.output.contains("CONSOLE_BEGIN")) return ConsoleReply.failed("Root access failed")
+        return ConsoleReply.parse(r.output)
+    }
+
+    /** The phone's IPv4 networks now (address, prefix), on any interface: subnets an RC32 must not move into. */
+    suspend fun liveSubnets(): List<Pair<Long, Int>> {
+        val r = RootShell.run("ip -4 -o addr show", 10_000)
+        if (!r.ok) return emptyList()
+        return Regex("\\binet (\\d+\\.\\d+\\.\\d+\\.\\d+)/(\\d+)").findAll(r.output).mapNotNull { m ->
+            val ip = Ipv4.parse(m.groupValues[1]) ?: return@mapNotNull null
+            val p = m.groupValues[2].toIntOrNull()?.takeIf { it in 0..32 } ?: return@mapNotNull null
+            ip to p
+        }.toList()
     }
 
     /** Last lines of hostapd's own log, for diagnosing start failures. */

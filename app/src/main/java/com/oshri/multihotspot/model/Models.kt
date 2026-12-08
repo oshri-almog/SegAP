@@ -70,6 +70,78 @@ data class StaticLease(
     val label: String = "",
 )
 
+/**
+ * Which side of a [UsbLink] is the router. PHONE_ROUTER: the phone owns the link's subnet and is the RC32's uplink
+ * (the RC32 runs USB mode "wan" with a static address SegAP writes over its console). RC32_ROUTER: the RC32 runs its
+ * USB LAN (mode "lan") and the phone is a DHCP client on it.
+ */
+enum class UsbLinkMode { PHONE_ROUTER, RC32_ROUTER }
+
+/**
+ * An RC32 (HaLowRouter) board on the phone's USB port. Kept apart from [Group] (which stays Wi-Fi only: password,
+ * hostapd keyid, DHCP) but in the same id namespace, so [Group.canReach] and [canReach] can name either kind.
+ * Root only; the hotspot never restarts for a change here (see [normalized]).
+ */
+data class UsbLink(
+    /** "u1", "u2"...: ^[a-z0-9]{1,16}$, unique across groups and links. */
+    val id: String,
+    val name: String,
+    /** The RC32's factory STA MAC as 12 uppercase hex = its USB iSerial; the same in every USB mode. */
+    val serial: String,
+    val mode: UsbLinkMode = UsbLinkMode.RC32_ROUTER,
+    val enabled: Boolean = true,
+    /**
+     * PHONE_ROUTER addressing: the phone's address on the link. Kept (pre-filled) in RC32_ROUTER mode too, so a
+     * switch of direction needs no addressing step.
+     */
+    val gateway: String = "",
+    val prefix: Int = 24,
+    /** PHONE_ROUTER: the RC32's static uplink address (written into the RC32; the phone runs no DHCP server). */
+    val peerIp: String = "",
+    /** PHONE_ROUTER: DNS servers written into the RC32's static uplink settings. */
+    val dns1: String = "1.1.1.1",
+    val dns2: String = "8.8.8.8",
+    /** PHONE_ROUTER: forward and NAT the RC32 side to the phone's internet. */
+    val internet: Boolean = true,
+    /** PHONE_ROUTER: the RC32 side can reach the Tailscale app's tailnet (100.64.0.0/10) through the phone. */
+    val tailscale: Boolean = false,
+    /** Ids of groups and links this link's side may open connections to (one-way; replies are allowed). */
+    val canReach: List<String> = emptyList(),
+    /** Subnets behind the RC32 (its HaLow or Wi-Fi LAN...), routed via its address on the link. */
+    val remoteSubnets: List<String> = emptyList(),
+    /** RC32_ROUTER: the hotspot uses the RC32's internet while it works (internet only, never its private networks). */
+    val internetSource: Boolean = false,
+    /** Other apps on the phone may open connections to the RC32 side (off: only SegAP, e.g. the RC32's web page). */
+    val otherAppsMayReach: Boolean = false,
+) {
+    val isPhoneRouter: Boolean get() = mode == UsbLinkMode.PHONE_ROUTER
+
+    /** The PHONE_ROUTER subnet from [gateway]/[prefix] ("" if the gateway isn't valid). */
+    val networkCidr: String
+        get() {
+            val gw = Ipv4.parse(gateway) ?: return ""
+            if (prefix !in 0..32) return ""
+            return "${Ipv4.format(Ipv4.network(gw, prefix))}/$prefix"
+        }
+
+    val netmask: String get() = Ipv4.format(Ipv4.mask(prefix.coerceIn(0, 32)))
+
+    companion object {
+        /**
+         * Third octets of the 192.168.x.0/24 subnets HaLowRouter uses for its own networks by default: Ethernet LAN
+         * 110, Wi-Fi AP 4, HaLow 150, and the USB LAN each board picks from its MAC in 170..249. SegAP's own subnets
+         * stay out of them, or an RC32 on its defaults would clash.
+         */
+        val RC32_LAN_OCTETS: Set<Int> = setOf(4, 110, 150) + (170..249)
+
+        /** Normalizes a USB serial (also the "AA:BB:..." form a board with USB networking off reports) to 12 uppercase hex. */
+        fun normalizeSerial(text: String): String? {
+            val s = text.trim().uppercase().replace(":", "").replace("-", "")
+            return s.takeIf { it.matches(Regex("^[0-9A-F]{12}$")) }
+        }
+    }
+}
+
 enum class WifiMode { KEEP, OFF }
 
 /** The access point's MAC (BSSID): a random one SegAP keeps (HotspotConfig.bssid), or the phone's own. */
@@ -105,13 +177,28 @@ data class HotspotConfig(
      */
     val profiles: List<HotspotProfile> = emptyList(),
     val activeProfile: String = "",
+    /** RC32 boards on USB (root only). Shared by all profiles, like the networks; never part of the hotspot's own run. */
+    val usbLinks: List<UsbLink> = emptyList(),
 ) {
     fun group(id: String): Group? = groups.firstOrNull { it.id == id }
 
+    fun usbLink(id: String): UsbLink? = usbLinks.firstOrNull { it.id == id }
+
+    /** Name of the group or USB link [id] (canReach lists either); null if neither exists. */
+    fun networkName(id: String): String? = group(id)?.name ?: usbLink(id)?.name
+
+    private fun idTaken(id: String) = groups.any { it.id == id } || usbLinks.any { it.id == id }
+
     fun nextGroupId(): String {
         var n = groups.size + 1
-        while (groups.any { it.id == "g$n" }) n++
+        while (idTaken("g$n")) n++
         return "g$n"
+    }
+
+    fun nextUsbLinkId(): String {
+        var n = usbLinks.size + 1
+        while (idTaken("u$n")) n++
+        return "u$n"
     }
 
     companion object {
@@ -206,10 +293,14 @@ fun HotspotConfig.nextProfileId(): String {
  */
 fun HotspotConfig.active(): HotspotConfig {
     val on = groups.filter { it.enabled }
-    val ids = on.map { it.id }.toSet()
+    val links = usbLinks.filter { it.enabled }
+    val groupIds = on.map { it.id }.toSet()
+    // Access may point at a network of either kind; only switched-on ones are set up.
+    val ids = groupIds + links.map { it.id }
     return copy(
         groups = on.map { g -> g.copy(canReach = g.canReach.filter { it in ids }) },
-        staticLeases = staticLeases.filter { it.groupId in ids },
+        usbLinks = links.map { l -> l.copy(canReach = l.canReach.filter { it in ids }) },
+        staticLeases = staticLeases.filter { it.groupId in groupIds },
         profiles = emptyList(), activeProfile = "",
     )
 }
@@ -217,37 +308,75 @@ fun HotspotConfig.active(): HotspotConfig {
 /**
  * Order-insensitive form of what the engine runs, so re-saving the same settings (or editing a network that is
  * switched off, or a profile's name) doesn't look like a change. 5 GHz is Shizuku-only.
+ * USB links aren't part of the hotspot's run (the engine's USB part applies them live, without a restart), so they
+ * and the link ids in a group's access list never ask for Apply.
  */
-fun HotspotConfig.normalized(): HotspotConfig = active().copy(
-    staticLeases = staticLeases.filter { l -> groups.any { it.id == l.groupId && it.enabled } }
-        .sortedWith(compareBy({ it.groupId }, { it.mac })),
-    blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
-    band5 = false, channel5 = 0, engineMode = null,
-)
+fun HotspotConfig.normalized(): HotspotConfig {
+    val a = active()
+    val groupIds = a.groups.map { it.id }.toSet()
+    return a.copy(
+        groups = a.groups.map { g -> g.copy(canReach = g.canReach.filter { it in groupIds }) },
+        usbLinks = emptyList(),
+        staticLeases = staticLeases.filter { l -> groups.any { it.id == l.groupId && it.enabled } }
+            .sortedWith(compareBy({ it.groupId }, { it.mac })),
+        blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
+        band5 = false, channel5 = 0, engineMode = null,
+    )
+}
 
 /**
  * The part of the config the Shizuku engine uses: Wi-Fi name, the first switched-on network's password and
- * isolation, radio settings, block list. Changes elsewhere don't need Apply there.
+ * isolation, radio settings, block list. Changes elsewhere (USB links included: root only) don't need Apply there.
  */
 fun HotspotConfig.shizukuView(): HotspotConfig = active().copy(
     groups = active().groups.take(1).map { g ->
         Group(id = g.id, name = "", password = g.password, gateway = "", prefix = 0, dhcpStart = "", dhcpEnd = "",
             devicesSeeEachOther = g.devicesSeeEachOther)
     },
+    usbLinks = emptyList(),
     staticLeases = emptyList(), bssid = "", iface = "", wifiMode = WifiMode.KEEP, strictIsolation = true,
     txPower = 0, bandwidth40 = false, macMode = MacMode.RANDOM, engineMode = null,
     channel = if (band5) 0 else channel, channel5 = if (band5) channel5 else 0,
     blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
 )
 
-/** Suggests the next free 192.168.N.0/24 block for a new group. */
+/**
+ * Subnets USB links use (address, prefix): every link's own subnet (also the pre-filled one of an RC32_ROUTER
+ * link, so switching it later doesn't clash) and the networks behind each RC32.
+ */
+private fun HotspotConfig.usbSubnets(): List<Pair<Long, Int>> = usbLinks.flatMap { l ->
+    listOfNotNull(Ipv4.parse(l.gateway)?.takeIf { l.prefix in 0..32 }?.let { it to l.prefix }) +
+        l.remoteSubnets.mapNotNull { Ipv4.parseCidr(it) }
+}
+
+/**
+ * Suggests the next free 192.168.N.0/24 block for a new group. Skips the subnets RC32 boards use by default
+ * ([UsbLink.RC32_LAN_OCTETS]): an RC32 on USB, or one the phone reaches, would clash with the group.
+ */
 fun HotspotConfig.suggestNewGroup(name: String): Group {
     val used = groups.mapNotNull { Ipv4.parse(it.gateway) }.map { (it shr 8) and 255 }.toSet()
-    val third = (10..250 step 10).firstOrNull { it.toLong() !in used } ?: (1..254).first { it.toLong() !in used }
+    val links = usbSubnets()
+    fun free(third: Int) = third.toLong() !in used && third !in UsbLink.RC32_LAN_OCTETS &&
+        links.none { (a, p) -> Ipv4.overlaps(Ipv4.parse("192.168.$third.0")!!, 24, a, p) }
+    val third = (10..250 step 10).firstOrNull { free(it) } ?: (1..254).firstOrNull { free(it) } ?: 1
     return Group(
         id = nextGroupId(), name = name, password = Passwords.generate(),
         gateway = "192.168.$third.1", prefix = 24,
         dhcpStart = "192.168.$third.100", dhcpEnd = "192.168.$third.200",
+    )
+}
+
+/**
+ * A new link for the RC32 with [serial]. Every field is filled in (also the PHONE_ROUTER addressing when [mode] is
+ * RC32_ROUTER, the default), so switching the direction later needs no addressing step: the first 10.48.K.0/24
+ * that overlaps no group, link or network behind an RC32; the phone is .1, the RC32 .2.
+ */
+fun HotspotConfig.suggestUsbLink(serial: String, name: String, mode: UsbLinkMode = UsbLinkMode.RC32_ROUTER): UsbLink {
+    val taken = groups.mapNotNull { g -> Ipv4.parse(g.gateway)?.let { it to g.prefix } } + usbSubnets()
+    val k = (1..254).firstOrNull { k -> taken.none { (a, p) -> Ipv4.overlaps(Ipv4.parse("10.48.$k.0")!!, 24, a, p) } } ?: 1
+    return UsbLink(
+        id = nextUsbLinkId(), name = name, serial = UsbLink.normalizeSerial(serial) ?: serial.trim().uppercase(),
+        mode = mode, gateway = "10.48.$k.1", prefix = 24, peerIp = "10.48.$k.2",
     )
 }
 

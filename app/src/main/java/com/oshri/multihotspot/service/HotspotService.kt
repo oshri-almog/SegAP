@@ -111,7 +111,7 @@ class HotspotService : Service() {
                 EngineState.RUNNING -> {
                     val n = s.clients.size
                     "${c.ssid} · ${radioLine(c, s, HotspotController.backend.value)} · $n device${if (n == 1) "" else "s"}" +
-                        (if (s.upstream.isBlank()) " · no internet source" else " · via ${s.upstream}") +
+                        (if (s.upstream.isBlank()) " · no internet source" else " · via ${HotspotController.upstreamName(s.upstream)}") +
                         (if (s.tailscale.isNotBlank()) " · Tailscale" else "")
                 }
                 EngineState.FAILED -> if (news) "Hotspot stopped unexpectedly - open the app" else "Hotspot is off"

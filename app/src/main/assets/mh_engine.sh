@@ -13,6 +13,10 @@
 #   mh_engine.sh ts-up <group> [hostname]    start a group's Tailscale instance (prints ts-status)
 #   mh_engine.sh ts-status <group>           instance state, login URL and status JSON
 #   mh_engine.sh ts-down <group> | ts-logout <group>
+#   mh_engine.sh usb start <cfgdir>          start (or update) the USB links (RC32 boards), cfg: <cfgdir>/usb.conf
+#   mh_engine.sh usb stop | usb status       stop them and undo every change | boards on USB and link states
+#   mh_engine.sh usb console <serial> <line> send one line to an RC32's serial console, print its reply
+#   (the USB links are independent of the hotspot: see "USB links" below)
 #
 # <cfgdir> must contain:
 #   engine.conf  KEY=VALUE lines: IFACE, MAC (address or "hw" = the AP interface's own hardware MAC), WIFI_MODE (keep|off),
@@ -35,6 +39,11 @@ PREF=21500     # ip rule: forwarded traffic from the AP -> upstream table
 TS_PREF=21400  # ip rule: groups with Tailscale access -> Tailscale VPN table (checked first)
 LOCAL_PREF=10500  # ip rule: the phone's own traffic to hotspot subnets -> local_network (see start())
 IPT="iptables -w"
+UST=$ST/usb       # state of the USB links (RC32 boards), see "USB links" below
+# sysfs and /proc/sys roots of the USB links and the shared ip_forward helpers: the real ones on the phone; the
+# engine's tests point them at a fake tree.
+SYS=${MH_SYS:-/sys}
+PROCSYS=${MH_PROCSYS:-/proc/sys}
 
 log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> $ST/engine.log; }
 fail() { log "ERROR: $*"; echo "ERROR: $*"; echo failed > $ST/state; echo "$*" > $ST/reason; }
@@ -61,7 +70,8 @@ pid_ok() {
 
 hostapd_pid() { pgrep -f "hostapd $HD/hostapd[.]conf" | head -1; }
 dnsmasq_pid() { d_p=$(cat $ST/dnsmasq.pid 2>/dev/null); pid_ok "$d_p" dnsmasq && echo "$d_p"; }
-daemon_alive() { pid_ok "$(cat $ST/daemon.pid 2>/dev/null)" "mh_engine"; }
+# "mh_engine.sh daemon", not just "mh_engine": a recycled pid must never match the USB loop ("mh_engine.sh usb loop").
+daemon_alive() { pid_ok "$(cat $ST/daemon.pid 2>/dev/null)" "mh_engine[.]sh daemon"; }
 
 # Android's own hostapd service (Samsung Mobile Hotspot, Quick Share, Smart View...) shares the radio with us.
 system_hotspot_running() { [ "$(getprop init.svc.hostapd)" = running ]; }
@@ -90,11 +100,43 @@ stale_boot() { [ -f $ST/boot_id ] && [ "$(cat $ST/boot_id)" != "$(cat /proc/sys/
 reset_stale() {
   stale_boot || return 1
   rm -f $ST/*.pid $ST/*.orig $ST/pins $ST/boot_id
+  fwd_base >/dev/null || rm -f $ST/ip_forward.base
   rm -f $ST/ts/*/*.pid $ST/ts/*/exit $ST/ts/*/route $ST/ts/*/routeip $ST/ts/*/bstate $ST/ts/*/subnet $ST/ts/*/subnetok $ST/ts/ip_forward.orig
   rm -rf $ST/ts/*/.lock
   : > $ST/connected; : > $ST/upstream; : > $ST/map
   [ "$(cat $ST/state 2>/dev/null)" = stopped ] || echo stopped > $ST/state
   return 0
+}
+
+# ---------------------------------------------------------------- ip_forward
+# Three independent owners need forwarding: the hotspot, the Tailscale instances (even while the hotspot is off)
+# and the USB links. Each used to save "the value before me", so whoever started second saved the 1 the first had
+# set, and forwarding stayed on for good after both stopped (or one turned it off under the other). Now the value
+# from before *any* of them is saved once, with the boot it belongs to, and only the last owner to leave puts it
+# back.
+
+# fwd_base: the saved value, if it was saved during this boot.
+fwd_base() {
+  fb_v=""; fb_b=""
+  [ -r $ST/ip_forward.base ] && read -r fb_v fb_b < $ST/ip_forward.base
+  [ -n "$fb_v" ] && [ "$fb_b" = "$(cat $PROCSYS/kernel/random/boot_id 2>/dev/null)" ] && echo "$fb_v"
+}
+
+fwd_need() {
+  fwd_base >/dev/null || echo "$(cat $PROCSYS/net/ipv4/ip_forward) $(cat $PROCSYS/kernel/random/boot_id 2>/dev/null)" > $ST/ip_forward.base
+  echo 1 > $PROCSYS/net/ipv4/ip_forward
+}
+
+# fwd_release [hotspot|ts|usb]: the named owner is leaving (it may still look alive to the checks below).
+fwd_release() {
+  fr_v=$(fwd_base) || { rm -f $ST/ip_forward.base; return 0; }
+  [ "$1" != hotspot ] && [ "$(cat $ST/state 2>/dev/null)" = running ] && return 0
+  [ "$1" != usb ] && [ -f $UST/forwarding ] && usb_loop_alive && return 0
+  [ "$1" != ts ] && ts_holders_alive && return 0
+  # Leave forwarding on if another tethering needs it; netd turns it off itself later.
+  [ "$fr_v" = 0 ] && other_tethering_active && return 0
+  echo "$fr_v" > $PROCSYS/net/ipv4/ip_forward
+  rm -f $ST/ip_forward.base
 }
 
 # ---------------------------------------------------------------- groups
@@ -107,14 +149,21 @@ group_exists() { [ -n "$1" ] && awk -v g="$1" '$1==g {f=1} END {exit !f}' $ST/cf
 # ---------------------------------------------------------------- upstream
 
 upstream_table() {
+  # An RC32 used as internet source (USB links), while it works.
+  usb_inet_table && return 0
   U=$(cfg UPSTREAM)
   if [ -z "$U" ] || [ "$U" = auto ]; then
-    # Ask as "protected from VPN" (netd's mark 0x20000): root's own lookups follow the Tailscale app's VPN, and
-    # with an exit node selected there that VPN covers 8.8.8.8 - it must never become the hotspot's upstream.
-    ip route get 8.8.8.8 mark 0x20000 2>/dev/null | grep -v ' dev tun' | sed -n 's/.* table \([^ ]*\).*/\1/p' | head -1
+    netd_default_table
   else
     echo "$U"
   fi
+}
+
+# The table of Android's default network (netd names it after the interface, e.g. wlan0 or rmnet_data1).
+netd_default_table() {
+  # Ask as "protected from VPN" (netd's mark 0x20000): root's own lookups follow the Tailscale app's VPN, and
+  # with an exit node selected there that VPN covers 8.8.8.8 - it must never become the hotspot's upstream.
+  ip route get 8.8.8.8 mark 0x20000 2>/dev/null | grep -v ' dev tun' | sed -n 's/.* table \([^ ]*\).*/\1/p' | head -1
 }
 
 apply_upstream() {
@@ -274,14 +323,14 @@ ts_fw() {
   $IPT -A sg_FWD -o sg+ -d 198.18.0.0/16 -m state --state ESTABLISHED,RELATED -j ACCEPT
   $IPT -A sg_FWD -i sg+ -o sg+ -j DROP
   $IPT -A sg_FWD -i sg+ -s 198.18.0.0/16 -j ACCEPT
-  $IPT -C FORWARD -j sg_FWD 2>/dev/null || $IPT -I FORWARD 1 -j sg_FWD
+  $IPT -C FORWARD -j sg_FWD 2>/dev/null || $IPT -I FORWARD $(hook_pos filter FORWARD) -j sg_FWD
   $IPT -N sg_IN 2>/dev/null; $IPT -F sg_IN
   $IPT -A sg_IN -i sg+ -m state --state ESTABLISHED,RELATED -j ACCEPT
   $IPT -A sg_IN -i sg+ -j DROP
-  $IPT -C INPUT -j sg_IN 2>/dev/null || $IPT -I INPUT 1 -j sg_IN
+  $IPT -C INPUT -j sg_IN 2>/dev/null || $IPT -I INPUT $(hook_pos filter INPUT) -j sg_IN
   $IPT -t nat -N sg_NAT 2>/dev/null; $IPT -t nat -F sg_NAT
   $IPT -t nat -A sg_NAT -s 198.18.0.0/16 ! -o sg+ -j MASQUERADE
-  $IPT -t nat -C POSTROUTING -j sg_NAT 2>/dev/null || $IPT -t nat -I POSTROUTING 1 -j sg_NAT
+  $IPT -t nat -C POSTROUTING -j sg_NAT 2>/dev/null || $IPT -t nat -I POSTROUTING $(hook_pos nat POSTROUTING) -j sg_NAT
 }
 
 ts_fw_teardown() {
@@ -334,10 +383,7 @@ ts_net_up() {
   tu_n=$(ts_slot $tu_g) || { echo "TSERR=Too many Tailscale instances"; return 1; }
   tu_v=sg$tu_n; tu_vn=sg${tu_n}p
   # Instances talk to the internet through the phone: forwarding must be on even while the hotspot is off.
-  if [ "$(cat /proc/sys/net/ipv4/ip_forward)" != 1 ]; then
-    [ -f $TSD/ip_forward.orig ] || cat /proc/sys/net/ipv4/ip_forward > $TSD/ip_forward.orig
-    echo 1 > /proc/sys/net/ipv4/ip_forward
-  fi
+  fwd_need
   if ! ts_ready $tu_g $tu_n; then
     ts_daemon_kill $tu_g
     tu_h=$(ts_holder $tu_g $tu_n); [ -n "$tu_h" ] && kill $tu_h 2>/dev/null
@@ -501,17 +547,21 @@ ts_down() {
     $TSD/$1/subnet $TSD/$1/subnetok
 }
 
-# No instance left: remove their firewall chains and undo our ip_forward change.
-ts_idle() {
+# Some group's instance (its namespace holder) is alive.
+ts_holders_alive() {
   for ti_d in $TSD/*/; do
     ti_g=$(basename "$ti_d"); ti_n=$(cat "$ti_d/slot" 2>/dev/null) || continue
     [ -n "$ti_n" ] && [ -n "$(ts_holder $ti_g $ti_n)" ] && return 0
   done
+  return 1
+}
+
+# No instance left: remove their firewall chains and give up their need for forwarding (the hotspot and the USB
+# links may still need it: fwd_release decides).
+ts_idle() {
+  ts_holders_alive && return 0
   ts_fw_teardown
-  if [ -f $TSD/ip_forward.orig ]; then
-    [ "$(cat $ST/state 2>/dev/null)" = running ] || cat $TSD/ip_forward.orig > /proc/sys/net/ipv4/ip_forward
-    rm -f $TSD/ip_forward.orig
-  fi
+  fwd_release ts
 }
 
 ts_down_all() {
@@ -669,6 +719,13 @@ ts_gc() {
 
 # ---------------------------------------------------------------- firewall
 
+# hook_pos <table> <built-in chain>: where the hotspot's and the instances' hooks go - second when the USB links'
+# hook (mu_*) is first, else first. The USB links' chain must stay in front: the hotspot's "! -o $IF" rules mean
+# "the upstream" and would accept Wi-Fi traffic into an RC32 until the usb loop's next pass.
+hook_pos() {
+  case "$($IPT -t $1 -S $2 1 2>/dev/null)" in *"-j mu_"*) echo 2 ;; *) echo 1 ;; esac
+}
+
 fw_teardown() {
   while $IPT -D INPUT -j mh_IN 2>/dev/null; do :; done
   while $IPT -D FORWARD -j mh_FWD 2>/dev/null; do :; done
@@ -744,10 +801,10 @@ fw_setup() {
   $IPT -t mangle -A mh_MSS -i $IF -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
   $IPT -t mangle -A mh_MSS -o $IF -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 
-  $IPT -I INPUT 1 -j mh_IN
-  $IPT -I FORWARD 1 -j mh_FWD
-  $IPT -t nat -I POSTROUTING 1 -j mh_NAT
-  $IPT -t mangle -I FORWARD 1 -j mh_MSS
+  $IPT -I INPUT $(hook_pos filter INPUT) -j mh_IN
+  $IPT -I FORWARD $(hook_pos filter FORWARD) -j mh_FWD
+  $IPT -t nat -I POSTROUTING $(hook_pos nat POSTROUTING) -j mh_NAT
+  $IPT -t mangle -I FORWARD $(hook_pos mangle FORWARD) -j mh_MSS
 }
 
 fw_hooks_ok() {
@@ -929,13 +986,9 @@ net_teardown() {
     fi
   fi
 
-  # Leave forwarding on if another tethering needs it; netd turns it off itself later.
-  if [ -f $ST/ip_forward.orig ]; then
-    if [ "$(cat $ST/ip_forward.orig)" = 1 ] || ! other_tethering_active; then
-      cat $ST/ip_forward.orig > /proc/sys/net/ipv4/ip_forward
-    fi
-    rm -f $ST/ip_forward.orig
-  fi
+  # Forwarding goes back to its old value unless the Tailscale instances, the USB links or another tethering
+  # still need it.
+  fwd_release hotspot
   [ -f $ST/send_redirects.orig ] && cat $ST/send_redirects.orig > /proc/sys/net/ipv4/conf/all/send_redirects && rm -f $ST/send_redirects.orig
   : > $ST/connected 2>/dev/null; : > $ST/map 2>/dev/null; : > $ST/upstream 2>/dev/null
 }
@@ -967,7 +1020,7 @@ watchdog() {
       echo failed > $ST/state
       echo "$w_reason" > $ST/reason
       ts_down_all
-      w_p=$(cat $ST/daemon.pid 2>/dev/null); pid_ok "$w_p" mh_engine && kill "$w_p" 2>/dev/null
+      w_p=$(cat $ST/daemon.pid 2>/dev/null); pid_ok "$w_p" "mh_engine[.]sh daemon" && kill "$w_p" 2>/dev/null
       pkill -f "logcat -T 1 -b main -s hostap[d]" 2>/dev/null
       rm -f $ST/daemon.pid $ST/watchdog.pid
       exit 0
@@ -1022,7 +1075,7 @@ restore_sta_role() {
 
 kill_engine_procs() {
   for f in watchdog daemon; do
-    k_p=$(cat $ST/$f.pid 2>/dev/null); pid_ok "$k_p" mh_engine && kill "$k_p" 2>/dev/null
+    k_p=$(cat $ST/$f.pid 2>/dev/null); pid_ok "$k_p" "mh_engine[.]sh daemon" && kill "$k_p" 2>/dev/null
     rm -f $ST/$f.pid
   done
   pkill -f "mh_engine[.]sh daemon" 2>/dev/null
@@ -1069,7 +1122,6 @@ start() {
     restore_wifi
   fi
 
-  cat /proc/sys/net/ipv4/ip_forward > $ST/ip_forward.orig
   cat /proc/sys/net/ipv4/conf/all/send_redirects > $ST/send_redirects.orig
 
   # Firewall and event loop must be in place before the AP accepts its first client.
@@ -1122,7 +1174,7 @@ start() {
   fi
   echo 0 > /proc/sys/net/ipv4/conf/$IF/send_redirects
   echo 0 > /proc/sys/net/ipv4/conf/all/send_redirects
-  echo 1 > /proc/sys/net/ipv4/ip_forward
+  fwd_need   # (saves the value from before SegAP once: see fwd_release)
 
   # Exit groups whose instance survived the restart (Apply) go straight back into it, before any device can use
   # the normal upstream rule set up next.
@@ -1294,6 +1346,1206 @@ status() {
   echo "LOG_END"
 }
 
+# ---------------------------------------------------------------- USB links (RC32 boards)
+# HaLowRouter RC32 boards plugged into the phone's USB port: a CDC-NCM network interface plus a CDC-ACM console.
+# Each configured board is a "link". Links don't depend on the hotspot: they work while it is off, and plugging,
+# unplugging or editing one never restarts hostapd.
+#   phone (PHONE_ROUTER): the phone is the RC32's router. Our address on the link, the RC32 at a static address
+#         SegAP writes into it over the console, NAT to the phone's upstream. No DHCP server: dnsmasq binds its DHCP
+#         socket to 0.0.0.0:67 with SO_REUSEPORT and no SO_BINDTODEVICE, so a second instance would steal the
+#         hotspot's unicast renewals.
+#   rc32  (RC32_ROUTER): the RC32 is the router; the phone is a DHCP client on its USB LAN (busybox udhcpc). The
+#         RC32 can be the hotspot's internet source (internet only, never its private networks).
+# A background loop ("usb loop", every 2 s) owns every RC32 interface. It finds them by sysfs - never by name: the
+# names (usbN, ethN) move between boards on replug - sets each link up or tears it down, and keeps the mu_*
+# firewall chains in front of the hotspot's.
+# cfg/usb.conf (ConfigWriter.usbConf; "-" = none):
+#   APP <SegAP's uid>
+#   NETS <every hotspot network, csv>
+#   LINK <id> <phone|rc32> <serial> <gw> <prefix> <net> <peer> <internet 0|1> <tailscale 0|1> <inetsrc 0|1>
+#        <other apps 0|1> <remote csv> <reach out csv> <reach in csv>
+#   Reach lists hold CIDRs, or "@<id>" for an rc32 link's subnet (known only once it has a lease).
+# State in $UST: link.<id> "state iface ifindex ip peer prefix inet table reason" (what "usb status" reports),
+# lease.<id> "ip prefix net router dns", applied.<id> "mode iface ifindex since address prefix" (what was set up,
+# so it can be undone after the config changed), routes.<id> (networks routed in local_network), slot.<id>,
+# probe.<id> "ok|fail <epoch>", inet "<table> <iface> <id>" (working internet sources, in usb.conf order).
+USB_LOCAL_PREF=10520  # ip rule: to a link's subnet / the networks behind an RC32 -> local_network (after LOCAL_PREF)
+USB_OIF_PREF=10530    # ip rule: oif <rc32 link> -> its table (the phone's own probes through the RC32)
+USB_TS_PREF=21410     # ip rule: phone link -> the Tailscale app's tailnet (after TS_PREF)
+USB_UP_PREF=21520     # ip rule: iif <phone link> -> the phone's default network (after PREF)
+USB_TABLE=61000       # + slot (0..3): an rc32 link's table, "default via the RC32"
+# Never forwarded into an RC32 used as internet source: its LANs, its admin page, its own upstream's LAN.
+USB_PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 224.0.0.0/3"
+
+# The loop runs for days, so its log lives apart from engine.log (which every hotspot start empties) and stays
+# small. Transitions only - never a line per pass.
+usb_log() {
+  echo "$(date '+%m-%d %H:%M:%S') $*" >> $UST/usb.log
+  if [ "$(stat -c %s $UST/usb.log 2>/dev/null || echo 0)" -gt 131072 ]; then
+    tail -n 500 $UST/usb.log > $UST/usb.log.tmp && mv $UST/usb.log.tmp $UST/usb.log
+  fi
+}
+
+usb_loop_alive() { pid_ok "$(cat $UST/loop.pid 2>/dev/null)" "mh_engine[.]sh usb loop"; }
+
+is_ipv4() {
+  awk -v a="$1" 'BEGIN { if (split(a, p, ".") != 4) exit 1
+    for (i = 1; i <= 4; i++) if (p[i] !~ /^[0-9]+$/ || p[i] + 0 > 255) exit 1 }'
+}
+
+# cidr_overlap <a/p> <b/q>: the two IPv4 prefixes share an address (one contains the other; no /q = a host).
+cidr_overlap() {
+  awk -v a="$1" -v b="$2" 'function n(x,  p) { split(x, p, "."); return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }
+    BEGIN { split(a, A, "/"); split(b, B, "/"); if (A[2] == "") A[2] = 32; if (B[2] == "") B[2] = 32
+      m = A[2] + 0 < B[2] + 0 ? A[2] + 0 : B[2] + 0; d = 2 ^ (32 - m); exit !(int(n(A[1]) / d) == int(n(B[1]) / d)) }'
+}
+
+# net_of <ip> <prefix>: the network, as a CIDR.
+net_of() {
+  awk -v ip="$1" -v l="$2" 'BEGIN { split(ip, p, "."); v = ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4]
+    d = 2 ^ (32 - l); v = int(v / d) * d
+    printf "%d.%d.%d.%d/%d\n", int(v / 16777216), int(v / 65536) % 256, int(v / 256) % 256, v % 256, l }'
+}
+
+# mask_len <a.b.c.d>: a netmask as a prefix length (nothing if it isn't a netmask).
+mask_len() {
+  awk -v m="$1" 'BEGIN { split(m, p, "."); l = 0; z = 0
+    for (i = 1; i <= 4; i++) for (b = 128; b >= 1; b /= 2) { if (int(p[i] / b) % 2) { if (z) exit 1; l++ } else z = 1 }
+    print l }'
+}
+
+# Policy rules of the USB links. "ip rule add" accepts duplicates, and rules match interfaces by name (a stale
+# "iif usb0" rule would apply to the next board that gets the name): replace or delete every copy, never add blindly.
+# rule_set <pref> <selector...> <table>: exactly this rule at <pref> for <selector>. Selectors in the order "ip rule"
+# prints them (from, to, iif, oif). An existing identical rule is left alone: no gap in routing on every pass.
+rule_set() {
+  rs_p=$1; shift
+  rs_sel=""
+  while [ $# -gt 1 ]; do rs_sel="$rs_sel $1 $2"; shift 2; done
+  rs_t=$1
+  ip rule 2>/dev/null | grep -qE "^$rs_p:.*${rs_sel# }( \[detached\])? lookup $rs_t( |\$)" && return 0
+  while ip rule del pref $rs_p $rs_sel 2>/dev/null; do :; done
+  ip rule add pref $rs_p $rs_sel lookup $rs_t
+}
+
+# rule_clear <pref> <selector...>: no rule at <pref> for <selector>, whatever its table.
+rule_clear() {
+  rc_p=$1; shift
+  [ $# -ge 2 ] && [ -n "$2" ] || return 0
+  while ip rule del pref $rc_p "$@" 2>/dev/null; do :; done
+}
+
+# Android has no DHCP client of its own (it lives inside the NetworkStack app): use the root manager's busybox.
+usb_busybox() {
+  for bb_p in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox $(command -v busybox 2>/dev/null); do
+    [ -x "$bb_p" ] && "$bb_p" --list 2>/dev/null | grep -qx udhcpc && { echo "$bb_p"; return 0; }
+  done
+  return 1
+}
+
+# usb_scan: one line per RC32 on USB:
+#   <serial> <iface|-> <ifindex|-> <host mac|-> <firmware|-> <4071|1001> <tty|->
+# 303a:4071 is HaLowRouter with USB networking; 303a:1001 is the ESP32-S3's own USB-Serial/JTAG (USB networking off,
+# or a maintenance/safe-mode boot) - no network, but the same console. The serial (the board's factory MAC; the
+# JTAG device writes it with colons) is the key: it stays the same in every USB mode, unlike the host-side MAC.
+# A board's network interface is the one under its USB device (/sys/class/net/X/device/.. is that device). Shell
+# builtins on the common path: the loop runs this every 2 s.
+usb_scan() {
+  for sc_d in $SYS/bus/usb/devices/*; do
+    [ -r "$sc_d/idVendor" ] && [ -r "$sc_d/idProduct" ] || continue
+    read -r sc_v < "$sc_d/idVendor"; [ "$sc_v" = 303a ] || continue
+    read -r sc_p < "$sc_d/idProduct"
+    case "$sc_p" in 4071|1001) ;; *) continue ;; esac
+    sc_s=""; [ -r "$sc_d/serial" ] && read -r sc_s < "$sc_d/serial"
+    sc_s=$(echo "$sc_s" | tr -d ':' | tr 'a-f' 'A-F')
+    case "$sc_s" in [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) ;; *) continue ;; esac
+    sc_n=${sc_d##*/}
+    sc_tty=-
+    for sc_t in "$sc_d/$sc_n:1.0/tty/"*; do [ -e "$sc_t" ] && sc_tty=${sc_t##*/}; break; done
+    sc_if=-; sc_ix=-; sc_mac=-; sc_fw=-
+    if [ "$sc_p" = 4071 ]; then
+      for sc_i in "$sc_d/$sc_n":1.*/net/*; do
+        [ -r "$sc_i/ifindex" ] || continue
+        sc_if=${sc_i##*/}; read -r sc_ix < "$sc_i/ifindex"
+        [ -r "$sc_i/address" ] && read -r sc_mac < "$sc_i/address"
+        break
+      done
+      # bcdDevice is the firmware version in BCD: 0150 = 1.5.0.
+      sc_b=""; [ -r "$sc_d/bcdDevice" ] && read -r sc_b < "$sc_d/bcdDevice"
+      case "$sc_b" in
+        [0-9][0-9][0-9][0-9]) sc_ma=${sc_b%??}; sc_ma=${sc_ma#0}; sc_mi=${sc_b#??}; sc_fw="${sc_ma:-0}.${sc_mi%?}.${sc_mi#?}" ;;
+      esac
+    fi
+    echo "$sc_s $sc_if $sc_ix ${sc_mac:--} $sc_fw $sc_p $sc_tty"
+  done
+}
+
+# usb_dev <serial> <devs file>: that board's line -> d_if d_ix d_pid (fails if it isn't plugged in). A board that
+# shows up twice mid-switch counts with its network interface.
+usb_dev() {
+  d_pid=""; d_if=-; d_ix=-
+  while read -r dv_s dv_if dv_ix dv_mac dv_fw dv_pid dv_rest; do
+    [ "$dv_s" = "$1" ] || continue
+    d_if=$dv_if; d_ix=$dv_ix; d_pid=$dv_pid
+    [ "$dv_if" != - ] && return 0
+  done < $2
+  [ -n "$d_pid" ]
+}
+
+# usb_link_load <id>: the link's usb.conf record -> ln_* (fails if there is none).
+usb_link_load() {
+  while read -r ln_t ln_id ln_mode ln_ser ln_gw ln_pfx ln_net ln_peer ln_inet ln_ts ln_src ln_oth ln_rem ln_out ln_in ln_rest; do
+    [ "$ln_t" = LINK ] && [ "$ln_id" = "$1" ] && return 0
+  done < $UST/cfg/usb.conf
+  return 1
+}
+
+# usb_state <id> <state> <iface> <ifindex> <ip> <peer> <prefix> <inet> <table> <reason>: $UST/link.<id>, rewritten
+# (and logged) only on a change.
+usb_state() {
+  st_id=$1; shift
+  st_new="$*"; st_old=""
+  [ -r $UST/link.$st_id ] && read -r st_old < $UST/link.$st_id
+  [ "$st_new" = "$st_old" ] && return 0
+  echo "$st_new" > $UST/link.$st_id.tmp && mv $UST/link.$st_id.tmp $UST/link.$st_id
+  # Log the state and reason, not every field change (the inet flag and peer are logged where they change).
+  set -- $st_old; st_o="$1 $9"
+  set -- $st_new
+  [ "$1 $9" = "$st_o" ] && return 0
+  st_r=""; [ "$9" != - ] && st_r=" ($9)"
+  st_on=""; [ "$2" != - ] && st_on=" on $2"
+  usb_log "$st_id: $1$st_r$st_on"
+}
+
+# Networks the phone already uses, for subnet_conflict - "<cidr> <owner>" lines in <file>: the addresses on every
+# interface that isn't an RC32's, the running hotspot's or a Tailscale instance link; the hotspot's networks
+# (NETS); the phone links' subnets and every link's remote networks; the rc32 links' leases. Also sets U_ADDRS
+# (" iface=addr/prefix ..." for every interface).
+usb_nets_now() {
+  nn_ex=" $(awk '$2 != "-" {printf "%s ", $2}' $UST/devs 2>/dev/null)"
+  [ "$(cat $ST/state 2>/dev/null)" = running ] && nn_ex="$nn_ex$(cfg IFACE) "
+  U_ADDRS=" $(ip -4 -o addr show 2>/dev/null | awk '{ i = $2; sub(/@.*/, "", i); printf "%s=%s ", i, $4 }')"
+  {
+    for nn_a in $U_ADDRS; do
+      nn_i=${nn_a%%=*}
+      case "$nn_ex" in *" $nn_i "*) continue ;; esac
+      case "$nn_i" in sg[0-9]*) continue ;; esac
+      echo "${nn_a#*=} if:$nn_i"
+    done
+    awk '$1 == "NETS" { n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] != "-") print a[i], "hotspot" }
+      $1 == "LINK" { r++; print "rank", $2, r; if ($3 == "phone" && $7 != "-") print $7, "net:" $2
+        n = split($13, a, ","); for (i = 1; i <= n; i++) if (a[i] != "-") print a[i], "remote:" $2 }' $UST/cfg/usb.conf 2>/dev/null
+    for nn_f in $UST/lease.*; do
+      [ -r "$nn_f" ] || continue
+      read -r nn_ip nn_p nn_net nn_rest < "$nn_f"; [ -n "$nn_net" ] && echo "$nn_net lease:${nn_f##*/lease.}"
+    done
+  } > $1
+}
+
+# usb_conflict <cidr> <link id> <link mode>: <cidr> overlaps a network the phone already uses (U_NETSF, see
+# usb_nets_now) - prints the first one. Rule 10520 comes before every netd rule (VPNs included): routing such a
+# subnet to an RC32 would capture the phone's own traffic to its Wi-Fi LAN or its carrier's DNS. An rc32 link's
+# leased subnet gives way to the configured networks and to the boards listed before it in usb.conf.
+usb_conflict() {
+  awk -v c="$1" -v me="$2" -v mode="$3" '
+    function n(x,  p) { split(x, p, "."); return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }
+    function ov(a, b,  A, B, m, d) { split(a, A, "/"); split(b, B, "/"); if (A[2] == "") A[2] = 32; if (B[2] == "") B[2] = 32
+      m = A[2] + 0 < B[2] + 0 ? A[2] + 0 : B[2] + 0; d = 2 ^ (32 - m); return int(n(A[1]) / d) == int(n(B[1]) / d) }
+    $1 == "rank" { rank[$2] = $3; next }
+    { k++; net[k] = $1; who[k] = $2 }
+    END {
+      for (i = 1; i <= k; i++) {
+        split(who[i], w, ":"); if (w[2] == me) continue
+        if (w[1] == "lease" && (mode != "rc32" || rank[w[2]] + 0 >= rank[me] + 0)) continue
+        if (ov(c, net[i])) { print net[i] " (" who[i] ")"; exit 0 }
+      }
+      exit 1 }' "$U_NETSF" 2>/dev/null
+}
+
+# usb_routes <id> <iface> <our address> <subnet> <router> <remote csv> <table|->: the link's subnet and the
+# networks behind the RC32 (via <router>), for the phone's apps and for forwarded traffic (table local_network,
+# rule 10520), and for rc32 links the link's own table (subnet, "default via the RC32", rule 10530 for "oif", and
+# for "from <our address>" while the subnet is routed - see below).
+# A network that overlaps one the phone uses is left out (usb_conflict), and so is a remote network inside the
+# link's own subnet (it would replace the connected route the link depends on). Re-checked every pass (Wi-Fi
+# networks change) but re-applied only when the result changes. Sets r_conf (the subnet's clash, if any) and
+# r_bad (remote networks left out).
+usb_routes() {
+  r_id=$1; r_x=$2; r_a=$3; r_net=$4; r_via=$5; r_rem=$6; r_t=$7
+  r_conf=$(usb_conflict $r_net $r_id $ln_mode)
+  r_ok=""; r_bad=""
+  for r_s in $(echo "$r_rem" | tr ',' ' '); do
+    case "$r_s" in -|*[!0-9./]*) continue ;; esac
+    if cidr_overlap $r_s $r_net || usb_conflict $r_s $r_id $ln_mode >/dev/null; then r_bad="$r_bad $r_s"; else r_ok="$r_ok $r_s"; fi
+  done
+  r_key="$r_x $r_a $r_net $r_via $r_t ${r_conf:+conflict}$r_ok"
+  r_old=""; [ -r $UST/rkey.$r_id ] && read -r r_old < $UST/rkey.$r_id
+  [ "$r_key" = "$r_old" ] && return 0
+  # What was routed before and isn't wanted now (another subnet, a remote network removed or now clashing).
+  r_want=" $r_ok "; [ -z "$r_conf" ] && r_want=" $r_net$r_want"
+  for r_o in $(cat $UST/routes.$r_id 2>/dev/null); do
+    case "$r_want" in *" $r_o "*) continue ;; esac
+    rule_clear $USB_LOCAL_PREF to $r_o
+    ip route del $r_o table local_network 2>/dev/null
+  done
+  : > $UST/routes.$r_id.tmp
+  if [ -z "$r_conf" ]; then
+    ip route replace $r_net dev $r_x table local_network src $r_a
+    rule_set $USB_LOCAL_PREF to $r_net local_network
+    echo $r_net >> $UST/routes.$r_id.tmp
+  else
+    usb_log "$r_id: $r_net overlaps $r_conf - not routed"
+  fi
+  if [ "$r_t" != - ]; then
+    ip route flush table $r_t 2>/dev/null
+    ip route replace $r_net dev $r_x src $r_a table $r_t
+    ip route replace default via $r_via dev $r_x table $r_t
+    rule_set $USB_OIF_PREF oif $r_x $r_t
+    # The internet probe's replies (usb_health) arrive on the link for our address. The reverse-path check looks
+    # up the way back without an oif - "from <our address>" - and with rp_filter on, a lookup that finds nothing
+    # drops them: it does whenever Android has no default network (Wi-Fi and mobile data off - exactly when the
+    # RC32 is the only internet). This rule makes it find the link. Not while the subnet clashes (another board may
+    # have the same address; the link isn't used then).
+    r_of=""; r_ot=""; [ -r $UST/rfrom.$r_id ] && read -r r_of r_ot < $UST/rfrom.$r_id
+    r_nf=""; [ -z "$r_conf" ] && r_nf="$r_a $r_t"
+    [ -n "$r_of" ] && [ "$r_of $r_ot" != "$r_nf" ] && rule_clear $USB_OIF_PREF from $r_of lookup $r_ot
+    if [ -n "$r_nf" ]; then rule_set $USB_OIF_PREF from $r_a $r_t; echo "$r_nf" > $UST/rfrom.$r_id; else rm -f $UST/rfrom.$r_id; fi
+  fi
+  for r_s in $r_ok; do
+    ip route replace $r_s via $r_via dev $r_x table local_network
+    rule_set $USB_LOCAL_PREF to $r_s local_network
+    [ "$r_t" != - ] && ip route replace $r_s via $r_via dev $r_x table $r_t
+    echo $r_s >> $UST/routes.$r_id.tmp
+  done
+  [ -n "$r_bad" ] && usb_log "$r_id: not routed (overlap the link or a network the phone uses):$r_bad"
+  mv $UST/routes.$r_id.tmp $UST/routes.$r_id
+  echo "$r_key" > $UST/rkey.$r_id
+}
+
+# usb_unroute <id> <iface> [table]: remove what usb_routes set up.
+usb_unroute() {
+  for ur_n in $(cat $UST/routes.$1 2>/dev/null); do
+    rule_clear $USB_LOCAL_PREF to $ur_n
+    ip route del $ur_n table local_network 2>/dev/null
+  done
+  rm -f $UST/routes.$1 $UST/rkey.$1
+  rule_clear $USB_OIF_PREF oif $2
+  ur_f=""; ur_t=""; [ -r $UST/rfrom.$1 ] && read -r ur_f ur_t < $UST/rfrom.$1
+  [ -n "$ur_f" ] && rule_clear $USB_OIF_PREF from $ur_f lookup $ur_t
+  rm -f $UST/rfrom.$1
+  [ -n "$3" ] && ip route flush table $3 2>/dev/null
+}
+
+# usb_inet_drop <id>: the link is no internet source any more - at once (the hotspot reads $UST/inet).
+usb_inet_drop() {
+  [ -s $UST/inet ] || return 0
+  awk -v i="$1" '$3 != i' $UST/inet > $UST/inet.tmp && mv $UST/inet.tmp $UST/inet
+}
+
+# The hotspot's upstream through an RC32 (upstream_table): the first working internet source - only while the
+# loop that checks it runs (this boot), its table still routes and its firewall chain is in place. A stale file
+# (loop killed, phone rebooted, board gone) must never black-hole the hotspot's internet. The chain is hooked as
+# mu_FWD_n for a moment during every rebuild (usb_fw_build: new hook, old one gone, then the rename): that counts
+# too (one listing, not two checks a rename could fall between), or the hotspot would leave the RC32 and come back.
+usb_inet_table() {
+  [ -s $UST/inet ] || return 1
+  [ "$(cat $UST/boot_id 2>/dev/null)" = "$(cat $PROCSYS/kernel/random/boot_id 2>/dev/null)" ] || return 1
+  usb_loop_alive || return 1
+  ui_t=""; read -r ui_t ui_x ui_rest < $UST/inet
+  case "$ui_t" in 610[0-9][0-9]) ;; *) return 1 ;; esac
+  [ -n "$(ip route show table $ui_t default 2>/dev/null)" ] || return 1
+  $IPT -S FORWARD 2>/dev/null | grep -qE '^-A FORWARD -j mu_FWD(_n)?$' || return 1
+  echo "$ui_t"
+}
+
+# usb_slot <id>: the link's table slot, 0..3 (kept while the loop runs).
+usb_slot() {
+  [ -s $UST/slot.$1 ] && { cat $UST/slot.$1; return 0; }
+  so_k=0
+  while [ $so_k -le 3 ]; do
+    cat $UST/slot.* 2>/dev/null | grep -qx "$so_k" || { echo $so_k > $UST/slot.$1; echo $so_k; return 0; }
+    so_k=$((so_k + 1))
+  done
+  return 1
+}
+
+# A new RC32 interface. IPv6 goes off before the link goes up: there is no ip6tables here, and an up interface
+# gets a link-local address (and takes router advertisements) that no firewall rule covers. Reverse-path filter
+# loose: replies to the internet probe through an RC32 arrive on it while the phone's own route to the internet
+# points elsewhere, and strict mode (the effective value is the higher of "all" and the interface) drops them.
+usb_if_prepare() {   # <id> <iface> <ifindex>
+  pp_ra=$(cat $PROCSYS/net/ipv4/conf/all/rp_filter 2>/dev/null)
+  pp_rp=$(cat $PROCSYS/net/ipv4/conf/$2/rp_filter 2>/dev/null)
+  pp_v6=$(cat $PROCSYS/net/ipv6/conf/$2/disable_ipv6 2>/dev/null)
+  echo "$2 $3 ${pp_rp:--} ${pp_v6:--}" > $UST/sysctl.$1
+  [ -n "$U_RPLOGGED" ] || { usb_log "rp_filter was all=${pp_ra:-?} $2=${pp_rp:-?}, disable_ipv6 ${pp_v6:-?} (now loose, off)"; U_RPLOGGED=1; }
+  echo 1 > $PROCSYS/net/ipv6/conf/$2/disable_ipv6
+  echo 2 > $PROCSYS/net/ipv4/conf/$2/rp_filter
+  ip link set $2 up
+}
+
+usb_dhcp_kill() {
+  dk_p=$(cat $UST/udhcpc.$1.pid 2>/dev/null)
+  pid_ok "$dk_p" "udhcpc[.]$1[.]sh" && kill "$dk_p" 2>/dev/null
+  rm -f $UST/udhcpc.$1.pid
+}
+
+# usb_link_down <id> [down|stop]: undo everything set up for a link. "down": its interface stays but isn't ours to
+# use any more - take it down (the engine owns RC32 interfaces); "stop" (usb stop): also put its sysctls back.
+usb_link_down() {
+  ld_id=$1
+  usb_dhcp_kill $ld_id
+  usb_inet_drop $ld_id
+  ld_m=""; ld_x=""; ld_ix=""; ld_a=-; ld_p=-
+  [ -r $UST/applied.$ld_id ] && read -r ld_m ld_x ld_ix ld_since ld_a ld_p ld_rest < $UST/applied.$ld_id
+  [ -n "$ld_x" ] || { [ -r $UST/link.$ld_id ] && read -r ld_st ld_x ld_ix ld_rest < $UST/link.$ld_id; }
+  [ "$ld_x" = - ] && ld_x=""
+  ld_t=""; [ -s $UST/slot.$ld_id ] && ld_t=$((USB_TABLE + $(cat $UST/slot.$ld_id)))
+  if [ -n "$ld_x" ]; then
+    usb_unroute $ld_id $ld_x $ld_t
+    rule_clear $USB_UP_PREF iif $ld_x
+    rule_clear $USB_TS_PREF iif $ld_x
+    # Those rules match the interface's name, and another link may have it now (boards re-enumerated in another
+    # order) and have just set up its own under it: it applies them again (its caches say they are in place).
+    for ld_f in $UST/applied.*; do
+      [ -r "$ld_f" ] || continue
+      ld_o=${ld_f##*/applied.}
+      case "$ld_o" in "$ld_id"|*.*) continue ;; esac
+      ld_ox=""; read -r ld_om ld_ox ld_orest < "$ld_f"
+      [ "$ld_ox" = "$ld_x" ] && rm -f $UST/up.$ld_o $UST/ts.$ld_o $UST/rkey.$ld_o
+    done
+    [ "$ld_a" != - ] && ip addr del $ld_a/$ld_p dev $ld_x 2>/dev/null
+    if [ -r $UST/lease.$ld_id ]; then
+      read -r ld_lip ld_lp ld_rest < $UST/lease.$ld_id
+      [ -n "$ld_lip" ] && ip addr del $ld_lip/$ld_lp dev $ld_x 2>/dev/null
+    fi
+    # Only if the name still belongs to the same board (another one may have it now).
+    ld_cix=$(cat $SYS/class/net/$ld_x/ifindex 2>/dev/null)
+    if [ -n "$2" ] && [ -n "$ld_cix" ] && [ "$ld_cix" = "$ld_ix" ]; then
+      ip link set $ld_x down 2>/dev/null
+      if [ "$2" = stop ] && [ -r $UST/sysctl.$ld_id ]; then
+        read -r ls_x ls_ix ls_rp ls_v6 < $UST/sysctl.$ld_id
+        if [ "$ls_x $ls_ix" = "$ld_x $ld_ix" ]; then
+          [ "$ls_rp" != - ] && echo "$ls_rp" > $PROCSYS/net/ipv4/conf/$ld_x/rp_filter
+          [ "$ls_v6" != - ] && echo "$ls_v6" > $PROCSYS/net/ipv6/conf/$ld_x/disable_ipv6
+        fi
+      fi
+    fi
+  else
+    [ -n "$ld_t" ] && ip route flush table $ld_t 2>/dev/null
+  fi
+  rm -f $UST/lease.$ld_id $UST/link.$ld_id $UST/probe.$ld_id $UST/applied.$ld_id $UST/health.$ld_id \
+    $UST/probet.$ld_id $UST/peer.$ld_id $UST/pping.$ld_id $UST/nopeer.$ld_id $UST/nolease.$ld_id $UST/up.$ld_id \
+    $UST/ts.$ld_id $UST/sysctl.$ld_id
+}
+
+# ---- one link per pass (ln_* = its usb.conf record, U_* = this pass's shared facts)
+
+usb_link_pass() {
+  lp_id=$ln_id
+  if ! usb_dev "$ln_ser" $UST/devs || [ "$d_if" = - ]; then
+    # Unplugged (or without USB networking): undo it all at once - rules match interface names, and the next
+    # board to get this name must not inherit them.
+    { [ -r $UST/applied.$lp_id ] || [ -r $UST/udhcpc.$lp_id.pid ] || [ -r $UST/lease.$lp_id ]; } && usb_link_down $lp_id
+    usb_state $lp_id absent - - - - - - - -
+    return 0
+  fi
+  lp_x=$d_if; lp_ix=$d_ix
+  lp_am=""; lp_ax=""; lp_aix=""; lp_since=$U_NOW
+  [ -r $UST/applied.$lp_id ] && read -r lp_am lp_ax lp_aix lp_since lp_aa lp_ap lp_arest < $UST/applied.$lp_id
+  # Another interface (replugged, re-enumerated, another board took the name) or another direction: start over.
+  if [ "$lp_am $lp_ax $lp_aix" != "$ln_mode $lp_x $lp_ix" ]; then
+    [ -n "$lp_am" ] && usb_link_down $lp_id
+    usb_if_prepare $lp_id $lp_x $lp_ix
+    lp_since=$U_NOW
+    echo "$ln_mode $lp_x $lp_ix $lp_since - -" > $UST/applied.$lp_id
+  fi
+  if [ "$ln_mode" = phone ]; then usb_phone_pass; else usb_rc32_pass; fi
+}
+
+# PHONE_ROUTER: our gateway address on the link, the RC32 at its static address (peer).
+usb_phone_pass() {
+  # (usb.conf comes from the app's validated config; still, nothing but addresses goes into a command line.)
+  case "$ln_gw:$ln_pfx:$ln_net:$ln_peer" in
+    *[!0-9./:]*|*::*|:*|*:) usb_state $lp_id error $lp_x $lp_ix - - - - - -; return 0 ;;
+  esac
+  read -r pp_m pp_x pp_ix pp_since pp_a pp_p pp_rest < $UST/applied.$lp_id
+  if [ "$pp_a/$pp_p" != "$ln_gw/$ln_pfx" ]; then
+    # New addressing (edited link): the old address and everything routed with it go first.
+    [ "$pp_a" != - ] && { usb_unroute $lp_id $lp_x; ip addr del $pp_a/$pp_p dev $lp_x 2>/dev/null; }
+    echo "$ln_mode $lp_x $lp_ix $pp_since $ln_gw $ln_pfx" > $UST/applied.$lp_id
+  fi
+  case "$U_ADDRS" in
+    *" $lp_x=$ln_gw/$ln_pfx "*) ;;
+    *) ip addr replace $ln_gw/$ln_pfx dev $lp_x; rm -f $UST/rkey.$lp_id ;;
+  esac
+  usb_routes $lp_id $lp_x $ln_gw $ln_net $ln_peer "$ln_rem" -
+  # The RC32 answers at its address: a neighbour entry that isn't stale-dead, or a ping (in the background, at
+  # most every 10 s: the loop never waits for a ping).
+  pp_last=0; [ -r $UST/peer.$lp_id ] && read -r pp_last < $UST/peer.$lp_id
+  case "$(ip neigh show $ln_peer dev $lp_x 2>/dev/null)" in
+    *REACHABLE*|*STALE*|*DELAY*) pp_last=$U_NOW; echo $U_NOW > $UST/peer.$lp_id ;;
+    *)
+      pp_pt=0; [ -r $UST/pping.$lp_id ] && read -r pp_pt < $UST/pping.$lp_id
+      if [ $((U_NOW - pp_pt)) -ge 10 ]; then
+        echo $U_NOW > $UST/pping.$lp_id
+        ( ping -c 1 -W 1 -I $lp_x $ln_peer >/dev/null 2>&1 && date +%s > $UST/peer.$lp_id ) </dev/null >/dev/null 2>&1 &
+      fi
+      ;;
+  esac
+  pp_reason=-
+  if [ $((U_NOW - pp_last)) -gt 15 ]; then
+    # Since when: the interface appeared, or the RC32 last answered.
+    pp_from=$pp_since; [ "$pp_last" -gt "$pp_from" ] && pp_from=$pp_last
+    if [ $((U_NOW - pp_from)) -lt 20 ]; then pp_reason=no_peer_yet; else pp_reason=no_peer_wrong_mode; fi
+  fi
+  # Internet: Android's default network only - never an RC32 (a phone link behind an rc32 link's HaLow mesh
+  # could route into itself).
+  pp_up=-
+  if [ "$ln_inet" = 1 ]; then
+    [ -n "$U_UPT" ] || U_UPT="$(netd_default_table) "
+    [ "$U_UPT" != " " ] && pp_up="${U_UPT% } $(cat $SYS/class/net/${U_UPT% }/ifindex 2>/dev/null)"
+  fi
+  pp_old=""; [ -r $UST/up.$lp_id ] && read -r pp_old < $UST/up.$lp_id
+  if [ "$lp_x $pp_up" != "$pp_old" ]; then
+    if [ "$pp_up" = - ]; then rule_clear $USB_UP_PREF iif $lp_x; else rule_set $USB_UP_PREF iif $lp_x ${pp_up% *}; fi
+    echo "$lp_x $pp_up" > $UST/up.$lp_id
+    if [ "$pp_up" != - ]; then usb_log "$lp_id: internet -> ${pp_up%% *}"; elif [ "$ln_inet" = 1 ]; then usb_log "$lp_id: no upstream"; fi
+  fi
+  # The tailnet (the Tailscale app's VPN, table named after its tun). v1: no exit node or shared subnet for links.
+  pp_ts=-
+  if [ "$ln_ts" = 1 ]; then
+    [ -n "$U_TS" ] || U_TS="$(tailscale_iface) "
+    [ "$U_TS" != " " ] && pp_ts="${U_TS% } $(cat $SYS/class/net/${U_TS% }/ifindex 2>/dev/null)"
+  fi
+  pp_old=""; [ -r $UST/ts.$lp_id ] && read -r pp_old < $UST/ts.$lp_id
+  if [ "$lp_x $ln_net $pp_ts" != "$pp_old" ]; then
+    rule_clear $USB_TS_PREF iif $lp_x
+    [ "$pp_ts" != - ] && rule_set $USB_TS_PREF from $ln_net to 100.64.0.0/10 iif $lp_x ${pp_ts% *}
+    echo "$lp_x $ln_net $pp_ts" > $UST/ts.$lp_id
+  fi
+  if [ -n "$r_conf" ]; then
+    usb_state $lp_id error $lp_x $lp_ix $ln_gw $ln_peer $ln_pfx - - subnet_conflict
+  else
+    [ "$pp_reason" = - ] && [ -n "$r_bad" ] && pp_reason=remote_conflict
+    usb_state $lp_id up $lp_x $lp_ix $ln_gw $ln_peer $ln_pfx - - $pp_reason
+  fi
+}
+
+# RC32_ROUTER: busybox udhcpc on the link; usb_dhcp_event applies its leases.
+usb_rc32_pass() {
+  rp_k=$(usb_slot $lp_id) || { usb_state $lp_id error $lp_x $lp_ix - - - - - -; return 0; }
+  rp_t=$((USB_TABLE + rp_k))
+  rp_inet=-; [ "$ln_src" = 1 ] && rp_inet=0
+  rp_p=$(cat $UST/udhcpc.$lp_id.pid 2>/dev/null)
+  if ! pid_ok "$rp_p" "udhcpc[.]$lp_id[.]sh"; then
+    [ -n "$U_BB" ] || U_BB="$(usb_busybox) "
+    if [ "$U_BB" = " " ]; then
+      U_BB=""
+      usb_state $lp_id error $lp_x $lp_ix - - - $rp_inet $rp_t no_dhcp_client
+      return 0
+    fi
+    # udhcpc execs its -s script directly, with the event as its only argument (the interface is in the
+    # environment): one small script per link that hands the event to the engine with the link's id. dhcp-event
+    # checks the interface and ifindex against link.<id>, so that is written first.
+    printf '#!/system/bin/sh\nexec sh %s/mh_engine.sh usb dhcp-event %s "$1"\n' "$ST" "$lp_id" > $UST/udhcpc.$lp_id.sh
+    chmod 700 $UST/udhcpc.$lp_id.sh
+    rp_s=""; rp_lx=""; rp_lix=""; [ -r $UST/link.$lp_id ] && read -r rp_s rp_lx rp_lix rp_rest < $UST/link.$lp_id
+    [ "$rp_lx $rp_lix" = "$lp_x $lp_ix" ] || usb_state $lp_id starting $lp_x $lp_ix - - - $rp_inet $rp_t -
+    ${U_BB% } udhcpc -i $lp_x -s $UST/udhcpc.$lp_id.sh -p $UST/udhcpc.$lp_id.pid -b -t 5 -T 3 -A 10 -x hostname:segap </dev/null >/dev/null 2>&1 &
+  fi
+  rp_ip=""; [ -r $UST/lease.$lp_id ] && read -r rp_ip rp_pfx rp_net rp_r rp_dns rp_rest < $UST/lease.$lp_id
+  if [ -n "$rp_ip" ]; then
+    rm -f $UST/nolease.$lp_id
+    case "$U_ADDRS" in
+      *" $lp_x=$rp_ip/$rp_pfx "*) ;;
+      *) ip addr replace $rp_ip/$rp_pfx dev $lp_x; rm -f $UST/rkey.$lp_id ;;
+    esac
+    usb_routes $lp_id $lp_x $rp_ip $rp_net $rp_r "$ln_rem" $rp_t
+    if [ -n "$r_conf" ]; then
+      usb_state $lp_id error $lp_x $lp_ix $rp_ip $rp_r $rp_pfx $rp_inet $rp_t subnet_conflict
+      return 0
+    fi
+    [ "$ln_src" = 1 ] && usb_health $lp_id $lp_x && rp_inet=1
+    rp_reason=-; [ -n "$r_bad" ] && rp_reason=remote_conflict
+    usb_state $lp_id up $lp_x $lp_ix $rp_ip $rp_r $rp_pfx $rp_inet $rp_t $rp_reason
+    return 0
+  fi
+  # No lease. Anything a lease had set up that is still around (the lease vanished in the middle of a pass) goes.
+  [ -r $UST/routes.$lp_id ] && usb_unroute $lp_id $lp_x $rp_t
+  rm -f $UST/health.$lp_id $UST/probe.$lp_id
+  rp_nl=""; [ -r $UST/nolease.$lp_id ] && read -r rp_nl rp_had < $UST/nolease.$lp_id
+  if [ -z "$rp_nl" ]; then
+    rp_had=0; case "$(cat $UST/link.$lp_id 2>/dev/null)" in up*|error*) rp_had=1 ;; esac
+    rp_nl=$U_NOW; echo "$rp_nl $rp_had" > $UST/nolease.$lp_id
+  fi
+  # No lease 20 s after the board appeared (or lost it): it is probably not in LAN mode.
+  if [ $((U_NOW - rp_nl)) -ge 20 ]; then usb_state $lp_id noaddr $lp_x $lp_ix - - - $rp_inet $rp_t no_lease_wrong_mode
+  elif [ "$rp_had" = 1 ]; then usb_state $lp_id noaddr $lp_x $lp_ix - - - $rp_inet $rp_t no_lease
+  else usb_state $lp_id starting $lp_x $lp_ix - - - $rp_inet $rp_t -
+  fi
+}
+
+# usb_health <id> <iface>: the RC32 reaches the internet (succeeds while healthy). A background ping every 10 s
+# writes probe.<id>; one success makes the link healthy, two failures in a row unhealthy.
+usb_health() {
+  hl_ok=0; hl_f=0; hl_seen=0
+  [ -r $UST/health.$1 ] && read -r hl_ok hl_f hl_seen < $UST/health.$1
+  hl_r=""; hl_e=""; [ -r $UST/probe.$1 ] && read -r hl_r hl_e < $UST/probe.$1
+  if [ -n "$hl_e" ] && [ "$hl_e" != "$hl_seen" ]; then
+    hl_was=$hl_ok
+    if [ "$hl_r" = ok ]; then hl_ok=1; hl_f=0; else hl_f=$((hl_f + 1)); [ $hl_f -ge 2 ] && hl_ok=0; fi
+    echo "$hl_ok $hl_f $hl_e" > $UST/health.$1
+    [ "$hl_ok" != "$hl_was" ] && { if [ $hl_ok = 1 ]; then usb_log "$1: the RC32 has internet"; else usb_log "$1: the RC32 has no internet"; fi; }
+  fi
+  hl_pt=0; [ -r $UST/probet.$1 ] && read -r hl_pt < $UST/probet.$1
+  if [ $((U_NOW - hl_pt)) -ge 10 ]; then
+    echo $U_NOW > $UST/probet.$1
+    ( if ping -c 1 -W 2 -I $2 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 2 -I $2 8.8.8.8 >/dev/null 2>&1; then hl_res=ok; else hl_res=fail; fi
+      echo "$hl_res $(date +%s)" > $UST/probe.$1.tmp && mv $UST/probe.$1.tmp $UST/probe.$1 ) </dev/null >/dev/null 2>&1 &
+  fi
+  [ "$hl_ok" = 1 ]
+}
+
+# ---- udhcpc events
+
+# usb dhcp-event <id> <deconfig|bound|renew|leasefail|nak>, from udhcpc's per-link script. Its environment:
+# interface, ip, mask (prefix length), subnet, router, dns. Nothing in it is trusted: every value is checked, and
+# the lease file is read as data (never sourced).
+usb_dhcp_event() {
+  de_id=$1
+  case "$de_id" in ''|*[!a-z0-9]*) return 0 ;; esac
+  [ -r $UST/link.$de_id ] || return 0
+  read -r de_st de_x de_ix de_rest < $UST/link.$de_id
+  # udhcpc follows its interface by name, and names move between boards on replug: act only for the interface
+  # (and ifindex) the loop started this client on.
+  [ -n "$interface" ] && [ "$interface" = "$de_x" ] || return 0
+  [ "$(cat $SYS/class/net/$de_x/ifindex 2>/dev/null)" = "$de_ix" ] || return 0
+  usb_link_load $de_id && [ "$ln_mode" = rc32 ] || return 0
+  de_k=$(cat $UST/slot.$de_id 2>/dev/null); [ -n "$de_k" ] || return 0
+  de_t=$((USB_TABLE + de_k))
+  case "$2" in
+    bound|renew)
+      de_ip=$ip; de_r=${router%% *}
+      is_ipv4 "$de_ip" && is_ipv4 "$de_r" || { usb_log "$de_id: lease with a bad address ignored"; return 0; }
+      de_p=$mask
+      case "$de_p" in ''|*[!0-9]*) de_p=""; is_ipv4 "$subnet" && de_p=$(mask_len "$subnet") ;; esac
+      # Routes to the subnet come before every netd rule: nothing wider than a /16.
+      [ -n "$de_p" ] && [ "$de_p" -ge 16 ] && [ "$de_p" -le 30 ] || { usb_log "$de_id: lease $de_ip/${de_p:-?} ignored (prefix not /16../30)"; return 0; }
+      de_net=$(net_of $de_ip $de_p)
+      de_dns=""; for de_d in $dns; do is_ipv4 "$de_d" && de_dns="$de_dns${de_dns:+,}$de_d"; done
+      de_old=""; [ -r $UST/lease.$de_id ] && read -r de_old de_op de_rest < $UST/lease.$de_id
+      if [ -n "$de_old" ] && [ "$de_old/$de_op" != "$de_ip/$de_p" ]; then
+        # A new address: the old one and its routes go first ("ip addr replace" would keep both).
+        usb_lease_clear $de_id $de_x $de_t
+      fi
+      ip addr replace $de_ip/$de_p dev $de_x
+      echo "$de_ip $de_p $de_net $de_r ${de_dns:--}" > $UST/lease.$de_id.tmp && mv $UST/lease.$de_id.tmp $UST/lease.$de_id
+      [ "$de_old/$de_op" != "$de_ip/$de_p" ] && usb_log "$de_id: lease $de_ip/$de_p from $de_r"
+      U_NETSF=$UST/nets.$$; usb_nets_now $U_NETSF
+      rm -f $UST/rkey.$de_id
+      usb_routes $de_id $de_x $de_ip $de_net $de_r "$ln_rem" $de_t
+      rm -f $U_NETSF
+      ;;
+    deconfig|leasefail|nak)
+      [ -r $UST/lease.$de_id ] && usb_log "$de_id: lease lost ($2)"
+      usb_lease_clear $de_id $de_x $de_t
+      ;;
+  esac
+  return 0
+}
+
+# usb_lease_clear <id> <iface> <table>: the lease is gone - its address, routes, and at once its use as the
+# hotspot's internet source.
+usb_lease_clear() {
+  lc_ip=""; [ -r $UST/lease.$1 ] && read -r lc_ip lc_p lc_rest < $UST/lease.$1
+  rm -f $UST/lease.$1
+  usb_inet_drop $1
+  [ -n "$lc_ip" ] && ip addr del $lc_ip/$lc_p dev $2 2>/dev/null
+  usb_unroute $1 $2 $3
+}
+
+# ---- internet sources
+
+# The hotspot's internet sources: the rc32 links with "inetsrc" that are up and have internet, in usb.conf order
+# (U_INET, built by the pass). The file changes in two steps around the firewall rebuild (see usb_pass), so the
+# hotspot only ever routes into an RC32 whose rules are in place. Links that leave (U_GONE) get their flows reset
+# (usb_relink) - only once the hotspot left them and their new rules are in place, so nothing NATs a new flow onto
+# them in between.
+usb_inet_removals() {
+  U_GONE=""
+  [ -s $UST/inet ] || return 0
+  ir_keep=""; ir_gone=""
+  while read -r ir_t ir_x ir_id ir_rest; do
+    case "$U_INET" in
+      *"$ir_t $ir_x $ir_id"*) ir_keep="$ir_keep$ir_t $ir_x $ir_id
+" ;;
+      *) ir_gone="$ir_gone $ir_id" ;;
+    esac
+  done < $UST/inet
+  [ -z "$ir_gone" ] && return 0
+  printf '%s' "$ir_keep" > $UST/inet.tmp && mv $UST/inet.tmp $UST/inet
+  U_GONE=$ir_gone
+  # The hotspot leaves them now, not at its watchdog's next pass (as in usb_stop).
+  [ "$(cat $ST/state 2>/dev/null)" = running ] && apply_upstream >/dev/null 2>&1
+  return 0
+}
+
+# usb_relink <id>: drop every connection NATed onto the link (removing an address makes the kernel flush the
+# MASQUERADE entries of that interface). Once the hotspot's upstream moved back to Wi-Fi/mobile, those flows would
+# leave with the RC32 LAN address and hang - long-lived UDP (WireGuard, QUIC) for as long as the client sends.
+usb_relink() {
+  [ -r $UST/lease.$1 ] && [ -r $UST/link.$1 ] || { usb_log "usb: $1 internet lost"; return 0; }
+  read -r rl_ip rl_p rl_net rl_r rl_rest < $UST/lease.$1
+  read -r rl_st rl_x rl_rest < $UST/link.$1
+  [ -d $SYS/class/net/$rl_x ] || return 0
+  ip addr del $rl_ip/$rl_p dev $rl_x 2>/dev/null
+  ip addr add $rl_ip/$rl_p dev $rl_x
+  # Deleting the address took its routes along (local_network, the link's table): put them back.
+  rm -f $UST/rkey.$1
+  usb_link_load $1 && [ -s $UST/slot.$1 ] && usb_routes $1 $rl_x $rl_ip $rl_net $rl_r "$ln_rem" $((USB_TABLE + $(cat $UST/slot.$1)))
+  usb_log "usb: $1 internet lost - flows reset"
+}
+
+# ---- forwarding
+
+usb_forwarding() {
+  if [ "$U_ANY" = 1 ]; then
+    if [ ! -f $UST/forwarding ]; then
+      : > $UST/forwarding
+      fwd_need
+      # netd turns forwarding off when its own last user goes away: register as one.
+      timeout 5 ndc ipfwd enable segap_usb >/dev/null 2>&1
+      usb_log "forwarding on"
+    elif [ "$(cat $PROCSYS/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then
+      echo 1 > $PROCSYS/net/ipv4/ip_forward
+      timeout 5 ndc ipfwd enable segap_usb >/dev/null 2>&1
+      usb_log "ip_forward re-enabled"
+    fi
+  elif [ -f $UST/forwarding ]; then
+    rm -f $UST/forwarding
+    timeout 5 ndc ipfwd disable segap_usb >/dev/null 2>&1
+    fwd_release usb
+    usb_log "forwarding released"
+  fi
+}
+
+# ---- firewall
+# Chains: mu_FWD (FORWARD) with mu_SPF (anti-spoof, called from mu_FWD), mu_IN (INPUT), mu_OUT (OUTPUT), mu_NAT
+# (nat POSTROUTING), mu_MSS (mangle FORWARD). Hooked first in each built-in chain, ahead of the hotspot's mh_* and
+# the instances' sg_*: their "! -o $IF" rules mean "the upstream" and would otherwise let Wi-Fi networks into any
+# RC32. Every filter rule names an RC32 interface (-i/-o), so nothing else is affected.
+# Rebuilt as a whole into fresh chains (<name>_n): the new chain is hooked first, then the old hook and chain go,
+# then the new chain takes the name - there is never a moment without the USB policy (or with half of it).
+
+USB_FW_HOOKS="filter:FORWARD:mu_FWD filter:INPUT:mu_IN filter:OUTPUT:mu_OUT nat:POSTROUTING:mu_NAT mangle:FORWARD:mu_MSS"
+
+# usb_fw_drop <suffix>: unhook and delete the chains mu_*<suffix> ("" = the live ones, "_n" = a half-built set).
+usb_fw_drop() {
+  for fd_h in $USB_FW_HOOKS; do
+    fd_tb=${fd_h%%:*}; fd_c=${fd_h#*:}; fd_b=${fd_c%%:*}; fd_c=${fd_c#*:}$1
+    while $IPT -t $fd_tb -D $fd_b -j $fd_c 2>/dev/null; do :; done
+    $IPT -t $fd_tb -F $fd_c 2>/dev/null; $IPT -t $fd_tb -X $fd_c 2>/dev/null
+  done
+  # mu_SPF is called from mu_FWD only: it can go once mu_FWD is gone.
+  $IPT -F mu_SPF$1 2>/dev/null; $IPT -X mu_SPF$1 2>/dev/null
+}
+
+# The hooks are in place and first. On some pass the backstop finds another chain in front (something inserted
+# at 1 without hook_pos): the rebuild then puts a new hook at 1 before it removes the old one (by its chain's
+# name, never by a rule number another writer could shift).
+usb_fw_first() {
+  for ff_h in filter:FORWARD:mu_FWD filter:INPUT:mu_IN filter:OUTPUT:mu_OUT nat:POSTROUTING:mu_NAT; do
+    ff_tb=${ff_h%%:*}; ff_c=${ff_h#*:}; ff_b=${ff_c%%:*}; ff_c=${ff_c#*:}
+    case "$($IPT -t $ff_tb -S $ff_b 1 2>/dev/null)" in *"-j $ff_c") ;; *) return 1 ;; esac
+  done
+  return 0
+}
+
+# usb_reach <csv>: the CIDRs of a list; "@<id>" is that rc32 link's subnet while it has a lease.
+usb_reach() {
+  for re_t in $(echo "$1" | tr ',' ' '); do
+    case "$re_t" in
+      @*) re_l=""; [ -r $UST/lease.${re_t#@} ] && read -r re_ip re_p re_l re_rest < $UST/lease.${re_t#@}; [ -n "$re_l" ] && echo "$re_l" ;;
+      -|*[!0-9./]*) ;;
+      */*) echo "$re_t" ;;
+    esac
+  done
+}
+
+# usb_reach_home <csv>: a reach list as "<cidr>=<iface>": each network with the interface it is served on now
+# (fb_homes, see usb_fw_build). One that isn't served now (the hotspot off, a link not up) is left out.
+usb_reach_home() {
+  for rh_t in $(echo "$1" | tr ',' ' '); do
+    case "$rh_t" in ''|-|*[!0-9a-z./@]*) continue ;; esac
+    case "$fb_homes" in *" $rh_t="*) rh_v=${fb_homes#*" $rh_t="}; echo "${rh_v%% *}" ;; esac
+  done
+}
+
+usb_fw_build() {
+  usb_fw_drop _n
+  $IPT -N mu_FWD_n; $IPT -N mu_SPF_n; $IPT -N mu_IN_n; $IPT -N mu_OUT_n
+  $IPT -t nat -N mu_NAT_n; $IPT -t mangle -N mu_MSS_n
+  fb_hif=""; [ "$(cat $ST/state 2>/dev/null)" = running ] && fb_hif=$(cfg IFACE)
+  fb_nets=$(usb_reach "$(awk '$1 == "NETS" {print $2; exit}' $UST/cfg/usb.conf)")
+  fb_app=$(awk '$1 == "APP" {print $2; exit}' $UST/cfg/usb.conf); case "$fb_app" in ''|*[!0-9]*) fb_app="" ;; esac
+  fb_all=$(awk '$2 != "-" {printf "%s ", $2}' $UST/devs 2>/dev/null)
+  fb_up=" "; fb_oth=""
+
+  # First every link's state: the up links (fb_up: up, with a subnet) and where each network the hotspot and
+  # the links serve really is (fb_homes: " <cidr or @id>=<cidr>=<iface>" - the hotspot's groups on the hotspot
+  # while it runs, a link's subnet and the networks behind its RC32 on that link while it is up). The reach rules
+  # name that interface, never just the address: a packet from the Wi-Fi network upstream, or from another
+  # board, with the source address of a network allowed in would otherwise get in (and its replies out).
+  fb_src=0; [ -n "$fb_hif" ] && $IPT -S mh_SRC >/dev/null 2>&1 && fb_src=1
+  fb_homes=" "
+  [ -n "$fb_hif" ] && for fl_n in $fb_nets; do fb_homes="$fb_homes$fl_n=$fl_n=$fb_hif "; done
+  while read -r fl_t fl_id fl_mode fl_ser fl_gw fl_pfx fl_net fl_peer fl_inet fl_ts fl_src fl_oth fl_rem fl_out fl_in fl_rest <&3; do
+    [ "$fl_t" = LINK ] && [ -r $UST/link.$fl_id ] || continue
+    read -r fl_st fl_x fl_rest < $UST/link.$fl_id
+    [ "$fl_x" != - ] || continue
+    fb_oth="$fb_oth $fl_x:$fl_st:$fl_mode"
+    [ "$fl_st" = up ] || continue
+    if [ "$fl_mode" = phone ]; then fl_lnet=$fl_net; else fl_lnet=$(awk '{print $3; exit}' $UST/lease.$fl_id 2>/dev/null); fi
+    fl_lnet=$(usb_reach "$fl_lnet")
+    case "$fl_lnet" in */*) ;; *) continue ;; esac
+    fb_up="$fb_up$fl_x "
+    fb_homes="$fb_homes$fl_lnet=$fl_lnet=$fl_x @$fl_id=$fl_lnet=$fl_x "
+    for fl_n in $(usb_reach "$fl_rem"); do fb_homes="$fb_homes$fl_n=$fl_n=$fl_x "; done
+  done 3< $UST/cfg/usb.conf
+
+  # Anti-spoof first, ahead of every link's rules: forwarded Wi-Fi traffic into a link passes the hotspot's
+  # per-client MAC/subnet check (mh_SRC: RETURNs valid clients, DROPs the rest), and what comes from a board
+  # passes that link's own check (mu_SPF). While mu_FWD calls mh_SRC, the hotspot's fw_teardown can't delete that
+  # chain ("-X" fails while it is referenced): harmless - it is still flushed, and fw_setup appends its DROP again.
+  for fb_x in $fb_up; do
+    if [ -n "$fb_hif" ]; then
+      if [ $fb_src = 1 ]; then $IPT -A mu_FWD_n -i $fb_hif -o $fb_x -j mh_SRC; else $IPT -A mu_FWD_n -i $fb_hif -o $fb_x -j DROP; fi
+    fi
+    $IPT -A mu_FWD_n -i $fb_x -j mu_SPF_n
+  done
+  # RC32 interfaces that are not an up link (not configured, disabled, error, no lease yet, going away): nothing
+  # in or through them - except DHCP replies for an rc32 link still waiting for its lease.
+  for fb_x in $fb_all; do
+    case "$fb_up" in *" $fb_x "*) continue ;; esac
+    $IPT -A mu_FWD_n -i $fb_x -j DROP
+    $IPT -A mu_FWD_n -o $fb_x -j DROP
+    case "$fb_oth " in *" $fb_x:starting:rc32 "*|*" $fb_x:noaddr:rc32 "*) $IPT -A mu_IN_n -i $fb_x -p udp --sport 67 --dport 68 -j ACCEPT ;; esac
+    $IPT -A mu_IN_n -i $fb_x -j DROP
+    case "$fb_oth " in *" $fb_x:"*) ;; *) usb_fw_out $fb_x ;; esac
+  done
+
+  while read -r fl_t fl_id fl_mode fl_ser fl_gw fl_pfx fl_net fl_peer fl_inet fl_ts fl_src fl_oth fl_rem fl_out fl_in fl_rest <&3; do
+    [ "$fl_t" = LINK ] && [ -r $UST/link.$fl_id ] || continue
+    read -r fl_st fl_x fl_ix fl_ip fl_peer2 fl_p fl_inet2 fl_rest < $UST/link.$fl_id
+    [ "$fl_x" != - ] || continue
+    fl_isup=0; case "$fb_up" in *" $fl_x "*) [ "$fl_st" = up ] && fl_isup=1 ;; esac
+    # Other apps on the phone may not open the RC32's pages (its admin): only root and SegAP itself (its
+    # WebView's network stack runs in SegAP's uid) - unless the link allows them.
+    if [ "$fl_oth" != 1 ] || [ $fl_isup = 0 ]; then usb_fw_out $fl_x; fi
+    [ $fl_isup = 1 ] || continue
+    if [ "$fl_mode" = phone ]; then fl_lnet=$fl_net; else fl_lnet=$(awk '{print $3; exit}' $UST/lease.$fl_id 2>/dev/null); fi
+    fl_lnet=$(usb_reach "$fl_lnet")
+    fl_rems=$(usb_reach "$fl_rem"); fl_outs=$(usb_reach_home "$fl_out"); fl_ins=$(usb_reach_home "$fl_in")
+    fl_isrc=0; [ "$fl_mode" = rc32 ] && [ "$fl_src" = 1 ] && [ "$fl_inet2" = 1 ] && fl_isrc=1
+    usb_fw_link
+  done 3< $UST/cfg/usb.conf
+  $IPT -A mu_FWD_n -j RETURN
+  $IPT -A mu_SPF_n -j RETURN
+  $IPT -A mu_IN_n -j RETURN
+  $IPT -A mu_OUT_n -j RETURN
+
+  # NAT, in this order: into rc32 links always (the RC32 has no route back to anything behind the phone); into
+  # phone links never - the RC32 routes replies back through its gateway, the phone, and its admin page admits
+  # only the phone's own address (the hotspot's mh_NAT would otherwise MASQUERADE a Wi-Fi network with internet
+  # to that address). Then phone links' own traffic to the upstream or the tailnet: not towards the hotspot's
+  # networks or the instances (their own rules decide).
+  while read -r fl_t fl_id fl_mode fl_ser fl_gw fl_pfx fl_net fl_peer fl_inet fl_ts fl_src fl_oth fl_rem fl_out fl_in fl_rest <&3; do
+    [ "$fl_t" = LINK ] && [ "$fl_mode" = rc32 ] && [ -r $UST/link.$fl_id ] || continue
+    read -r fl_st fl_x fl_rest < $UST/link.$fl_id
+    [ "$fl_st" = up ] && $IPT -t nat -A mu_NAT_n -o $fl_x -j MASQUERADE
+  done 3< $UST/cfg/usb.conf
+  while read -r fl_t fl_id fl_mode fl_ser fl_gw fl_pfx fl_net fl_peer fl_inet fl_ts fl_src fl_oth fl_rem fl_out fl_in fl_rest <&3; do
+    [ "$fl_t" = LINK ] && [ "$fl_mode" = phone ] && [ -r $UST/link.$fl_id ] || continue
+    read -r fl_st fl_x fl_rest < $UST/link.$fl_id
+    [ "$fl_st" = up ] && $IPT -t nat -A mu_NAT_n -o $fl_x -j ACCEPT
+  done 3< $UST/cfg/usb.conf
+  while read -r fl_t fl_id fl_mode fl_ser fl_gw fl_pfx fl_net fl_peer fl_inet fl_ts fl_src fl_oth fl_rem fl_out fl_in fl_rest <&3; do
+    [ "$fl_t" = LINK ] && [ "$fl_mode" = phone ] && [ -r $UST/link.$fl_id ] || continue
+    read -r fl_st fl_x fl_rest < $UST/link.$fl_id
+    [ "$fl_st" = up ] && { [ "$fl_inet" = 1 ] || [ "$fl_ts" = 1 ]; } || continue
+    for fl_s in $fl_net $(usb_reach "$fl_rem"); do
+      for fl_n in $fb_nets; do $IPT -t nat -A mu_NAT_n -s $fl_s -d $fl_n -j RETURN; done
+      $IPT -t nat -A mu_NAT_n -s $fl_s -o sg+ -j RETURN
+      $IPT -t nat -A mu_NAT_n -s $fl_s -j MASQUERADE
+    done
+  done 3< $UST/cfg/usb.conf
+  $IPT -t nat -A mu_NAT_n -j RETURN
+
+  # Upstream MTUs are often below 1500 (mobile data), and the RC32's HaLow side is too.
+  for fb_x in $fb_up; do
+    $IPT -t mangle -A mu_MSS_n -i $fb_x -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+    $IPT -t mangle -A mu_MSS_n -o $fb_x -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+  done
+
+  # Swap: new hooks first, then the old hooks and chains go, then the new chains take the names.
+  $IPT -I FORWARD 1 -j mu_FWD_n
+  $IPT -I INPUT 1 -j mu_IN_n
+  $IPT -I OUTPUT 1 -j mu_OUT_n
+  $IPT -t nat -I POSTROUTING 1 -j mu_NAT_n
+  $IPT -t mangle -I FORWARD 1 -j mu_MSS_n
+  usb_fw_drop ""
+  for fb_c in mu_FWD mu_SPF mu_IN mu_OUT; do $IPT -E ${fb_c}_n $fb_c; done
+  $IPT -t nat -E mu_NAT_n mu_NAT
+  $IPT -t mangle -E mu_MSS_n mu_MSS
+}
+
+# usb_fw_out <iface>: only root and SegAP may open TCP connections to the RC32 side.
+usb_fw_out() {
+  $IPT -A mu_OUT_n -o $1 -m owner --uid-owner 0 -j RETURN
+  [ -n "$fb_app" ] && $IPT -A mu_OUT_n -o $1 -m owner --uid-owner $fb_app -j RETURN
+  $IPT -A mu_OUT_n -o $1 -p tcp --syn -j REJECT --reject-with tcp-reset
+}
+
+# usb_fw_link: one up link's rules (fl_* from usb_fw_build). Order matters: anti-spoof, then what this link's
+# side may open and what may open into it, each with its replies - allowed only for pairs allowed *now*, so
+# removing access also cuts connections that were already open - then everything else towards a served network
+# dropped, then the internet.
+usb_fw_link() {
+  # Anti-spoof: what comes from the RC32 side has a source on the link or behind the RC32. The phone's own
+  # address never comes from there. An internet source's replies come from anywhere public, as replies only.
+  [ "$fl_mode" = phone ] && $IPT -A mu_SPF_n -i $fl_x -s $fl_gw -j DROP
+  for fl_s in $fl_lnet $fl_rems; do $IPT -A mu_SPF_n -i $fl_x -s $fl_s -j RETURN; done
+  if [ $fl_isrc = 1 ]; then
+    for fl_n in $USB_PRIVATE; do $IPT -A mu_SPF_n -i $fl_x -s $fl_n -j DROP; done
+    $IPT -A mu_SPF_n -i $fl_x -m state --state ESTABLISHED,RELATED -j RETURN
+  fi
+  $IPT -A mu_SPF_n -i $fl_x -j DROP
+  # (mu_FWD jumps to mu_SPF for every up link before any link's rules: see usb_fw_build.)
+  # Reach out: the networks this link's side may open connections to, and their replies - each where it is served
+  # (usb_reach_home), so neither direction leaves through or comes from anywhere else.
+  for fl_p in $fl_outs; do
+    fl_n=${fl_p%=*}; fl_h=${fl_p##*=}
+    [ "$fl_h" = "$fl_x" ] && continue
+    $IPT -A mu_FWD_n -i $fl_x -o $fl_h -d $fl_n -j ACCEPT
+    $IPT -A mu_FWD_n -o $fl_x -i $fl_h -s $fl_n -m state --state ESTABLISHED,RELATED -j ACCEPT
+  done
+  # Reach in: the networks that may open connections into this link, and their replies.
+  for fl_p in $fl_ins; do
+    fl_n=${fl_p%=*}; fl_h=${fl_p##*=}
+    [ "$fl_h" = "$fl_x" ] && continue
+    $IPT -A mu_FWD_n -o $fl_x -i $fl_h -s $fl_n -j ACCEPT
+    $IPT -A mu_FWD_n -i $fl_x -o $fl_h -d $fl_n -m state --state ESTABLISHED,RELATED -j ACCEPT
+  done
+  # ICMP errors about any allowed flow.
+  $IPT -A mu_FWD_n -i $fl_x -p icmp -m state --state RELATED -j ACCEPT
+  $IPT -A mu_FWD_n -o $fl_x -p icmp -m state --state RELATED -j ACCEPT
+  if [ $fl_isrc = 1 ]; then
+    # The internet's replies to the hotspot's devices and the instances (public sources only: anything from the
+    # link's own networks that got here was not allowed above).
+    for fl_s in $fl_lnet $fl_rems; do $IPT -A mu_FWD_n -i $fl_x -s $fl_s -j DROP; done
+    [ -n "$fb_hif" ] && $IPT -A mu_FWD_n -i $fl_x -o $fb_hif -m state --state ESTABLISHED,RELATED -j ACCEPT
+    $IPT -A mu_FWD_n -i $fl_x -o sg+ -m state --state ESTABLISHED,RELATED -j ACCEPT
+  fi
+  # Never into a served network except as allowed above: the hotspot's networks (by address, whether or not the
+  # hotspot runs now), the instances, the other boards.
+  for fl_n in $fb_nets; do $IPT -A mu_FWD_n -i $fl_x -d $fl_n -j DROP; done
+  $IPT -A mu_FWD_n -i $fl_x -o sg+ -j DROP
+  for fl_y in $fb_all; do [ "$fl_y" = "$fl_x" ] || $IPT -A mu_FWD_n -i $fl_x -o $fl_y -j DROP; done
+  [ -n "$fb_hif" ] && $IPT -A mu_FWD_n -i $fl_x -o $fb_hif -j DROP
+  if [ "$fl_mode" = phone ]; then
+    # The Tailscale app's tailnet.
+    if [ "$fl_ts" = 1 ]; then
+      $IPT -A mu_FWD_n -i $fl_x -o tun+ -j ACCEPT
+      $IPT -A mu_FWD_n -o $fl_x -i tun+ -m state --state ESTABLISHED,RELATED -j ACCEPT
+    else
+      $IPT -A mu_FWD_n -i $fl_x -o tun+ -j DROP
+    fi
+    # The internet (every served destination was dropped above).
+    [ "$fl_inet" = 1 ] && $IPT -A mu_FWD_n -i $fl_x -j ACCEPT
+    $IPT -A mu_FWD_n -i $fl_x -j DROP
+    # Into the link: replies to its internet connections - never from a served network (those got their own
+    # replies rule above, for pairs allowed now).
+    if [ "$fl_inet" = 1 ]; then
+      for fl_n in $fb_nets; do $IPT -A mu_FWD_n -o $fl_x -s $fl_n -j DROP; done
+      $IPT -A mu_FWD_n -o $fl_x -i sg+ -j DROP
+      for fl_y in $fb_all; do [ "$fl_y" = "$fl_x" ] || $IPT -A mu_FWD_n -o $fl_x -i $fl_y -j DROP; done
+      [ -n "$fb_hif" ] && $IPT -A mu_FWD_n -o $fl_x -i $fb_hif -j DROP
+      $IPT -A mu_FWD_n -o $fl_x -m state --state ESTABLISHED,RELATED -j ACCEPT
+    fi
+    $IPT -A mu_FWD_n -o $fl_x -j DROP
+  else
+    # Nothing unsolicited from the RC32 side.
+    $IPT -A mu_FWD_n -i $fl_x -j DROP
+    if [ $fl_isrc = 1 ]; then
+      # Internet source: the internet only - never the RC32's own networks, its admin page or its upstream's
+      # LAN. The hotspot's mh_FWD and the instances' sg_FWD then decide per network, as for any upstream.
+      for fl_n in $USB_PRIVATE; do $IPT -A mu_FWD_n -o $fl_x -d $fl_n -j DROP; done
+      [ -n "$fb_hif" ] && $IPT -A mu_FWD_n -o $fl_x -i $fb_hif -j RETURN
+      $IPT -A mu_FWD_n -o $fl_x -i sg+ -j RETURN
+    fi
+    $IPT -A mu_FWD_n -o $fl_x -j DROP
+  fi
+  # The phone itself: replies, ping, and DHCP replies on an rc32 link.
+  $IPT -A mu_IN_n -i $fl_x -m state --state ESTABLISHED,RELATED -j ACCEPT
+  $IPT -A mu_IN_n -i $fl_x -p icmp -j ACCEPT
+  [ "$fl_mode" = rc32 ] && $IPT -A mu_IN_n -i $fl_x -p udp --sport 67 --dport 68 -j ACCEPT
+  $IPT -A mu_IN_n -i $fl_x -j DROP
+}
+
+# ---- the loop
+
+# usb_devs_changed: a board appeared, left, re-enumerated or switched its USB mode - log it (rate-limited: a
+# board in a crash loop re-enumerates every few seconds), and turn IPv6 off on every new RC32 interface at once,
+# configured or not (no ip6tables: an up interface with IPv6 would be unfiltered).
+usb_devs_changed() {
+  { sed 's/^/O /' $UST/devs.prev 2>/dev/null; sed 's/^/N /' $UST/devs; } |
+  awk '$1 == "O" { o[$2] = $7 " " $3 " " $4; next }
+    { n[$2] = $7 " " $3 " " $4
+      if (!($2 in o)) print "plug", $2, $7, $3; else if (o[$2] != n[$2]) print "change", $2, $7, $3
+      if ($3 != "-") print "v6", $2, $7, $3 }
+    END { for (s in o) if (!(s in n)) print "unplug", s, "-", "-" }' |
+  while read -r dc_e dc_s dc_p dc_if; do
+    case "$dc_e $dc_p" in
+      "v6 "*) echo 1 > $PROCSYS/net/ipv6/conf/$dc_if/disable_ipv6 2>/dev/null ;;
+      "plug 4071") usb_plug_event $dc_s "plugged in ($dc_if)" ;;
+      "plug 1001") usb_plug_event $dc_s "plugged in with USB networking off (or in flashing/safe mode)" ;;
+      "change 4071") usb_plug_event $dc_s "re-enumerated ($dc_if)" ;;
+      "change 1001") usb_plug_event $dc_s "restarted with USB networking off (or in flashing/safe mode)" ;;
+      unplug*) usb_plug_event $dc_s "unplugged" ;;
+    esac
+  done
+  cp $UST/devs $UST/devs.prev
+}
+
+# usb_plug_event <serial> <text>: at most one line per board per minute, plus a count of what was left out.
+usb_plug_event() {
+  pe_n=0; pe_t=0; [ -r $UST/plug.$1 ] && read -r pe_n pe_t < $UST/plug.$1
+  if [ $((U_NOW - pe_t)) -ge 60 ]; then
+    [ "$pe_n" -gt 0 ] && usb_log "RC32 $1: $pe_n re-enumerations in the last minute"
+    usb_log "RC32 $1 $2"
+    echo "0 $U_NOW" > $UST/plug.$1
+  else
+    echo "$((pe_n + 1)) $pe_t" > $UST/plug.$1
+  fi
+}
+
+usb_plug_flush() {
+  for pf_f in $UST/plug.*; do
+    [ -r "$pf_f" ] || continue
+    read -r pf_n pf_t < "$pf_f"
+    [ "$pf_n" -gt 0 ] && [ $((U_NOW - pf_t)) -ge 60 ] || continue
+    usb_log "RC32 ${pf_f##*/plug.}: $pf_n re-enumerations in the last minute"
+    echo "0 $U_NOW" > "$pf_f"
+  done
+}
+
+usb_pass() {
+  U_NOW=$(date +%s)
+  usb_scan > $UST/devs.tmp; mv $UST/devs.tmp $UST/devs
+  U_DEVS=$(cat $UST/devs)
+  [ "$U_DEVS" != "$U_DEVS_OLD" ] && { usb_devs_changed; U_DEVS_OLD=$U_DEVS; }
+  usb_plug_flush
+  U_NETSF=$UST/nets.now; usb_nets_now $U_NETSF
+  U_UPT=""; U_TS=""; U_INET=""; U_ANY=0; U_IDS=" "; U_KEY=""
+  while read -r ln_t ln_id ln_mode ln_ser ln_gw ln_pfx ln_net ln_peer ln_inet ln_ts ln_src ln_oth ln_rem ln_out ln_in ln_rest <&3; do
+    [ "$ln_t" = LINK ] || continue
+    case "$ln_id" in ''|*[!a-z0-9]*) continue ;; esac
+    case "$ln_ser" in ''|*[!0-9A-F]*) continue ;; esac
+    U_IDS="$U_IDS$ln_id "
+    usb_link_pass
+    ps_st=""; ps_inet=""
+    [ -r $UST/link.$ln_id ] && read -r ps_st ps_x ps_ix ps_ip ps_peer ps_p ps_inet ps_t ps_rest < $UST/link.$ln_id
+    [ "$ps_st" = up ] && U_ANY=1
+    [ "$ps_inet" = 1 ] && U_INET="$U_INET$ps_t $ps_x $ln_id
+"
+    ps_net=$ln_net; [ "$ln_mode" = rc32 ] && ps_net=$(awk '{print $3; exit}' $UST/lease.$ln_id 2>/dev/null)
+    U_KEY="$U_KEY|$ln_id $ps_st $ps_x $ps_ix $ps_ip $ps_peer $ps_p $ps_net $ps_inet"
+  done 3< $UST/cfg/usb.conf
+  # Links no longer in usb.conf (removed or disabled): undo, and leave their interface down.
+  for pr_f in $UST/applied.* $UST/link.*; do
+    [ -e "$pr_f" ] || continue
+    pr_id=${pr_f##*/}; pr_id=${pr_id#*.}
+    case "$pr_id" in *.*) continue ;; esac
+    case "$U_IDS" in *" $pr_id "*) continue ;; esac
+    usb_link_down $pr_id down
+    rm -f $UST/slot.$pr_id $UST/udhcpc.$pr_id.sh
+    usb_log "$pr_id: removed"
+  done
+  usb_forwarding
+  # Internet sources leave before the firewall changes, and join after it (the hotspot only ever routes into
+  # an RC32 whose rules are in place).
+  usb_inet_removals
+  U_KEY="$U_KEY|$(cat $UST/cfg/usb.conf $ST/cfg/groups.conf 2>/dev/null | md5sum)|$(awk '{printf "%s:%s ", $2, $3}' $UST/devs)"
+  U_KEY="$U_KEY|$(cat $ST/state 2>/dev/null) $(cfg IFACE)|$U_INET"
+  if [ "$U_KEY" != "$U_FWKEY" ] || ! usb_fw_first; then
+    usb_fw_build
+    U_FWKEY=$U_KEY
+  fi
+  for ps_id in $U_GONE; do usb_relink $ps_id; done
+  ps_old=$(cat $UST/inet 2>/dev/null)
+  if [ "$U_INET" != "$ps_old
+" ] && [ "$U_INET" != "$ps_old" ]; then
+    printf '%s' "$U_INET" > $UST/inet.tmp && mv $UST/inet.tmp $UST/inet
+    [ -n "$U_INET" ] && usb_log "internet source for the hotspot:$(printf '%s' "$U_INET" | awk '{printf " %s (%s)", $3, $2}')"
+  fi
+}
+
+# After a reboot nothing of the old state is real (processes, addresses, rules and chains are gone).
+usb_boot() {
+  ub_now=$(cat $PROCSYS/kernel/random/boot_id 2>/dev/null)
+  [ "$(cat $UST/boot_id 2>/dev/null)" = "$ub_now" ] && return 0
+  rm -f $UST/*.pid $UST/link.* $UST/lease.* $UST/probe.* $UST/probet.* $UST/applied.* $UST/routes.* $UST/rkey.* $UST/rfrom.* \
+    $UST/health.* $UST/peer.* $UST/pping.* $UST/nopeer.* $UST/nolease.* $UST/up.* $UST/ts.* $UST/sysctl.* \
+    $UST/inet $UST/forwarding $UST/devs.prev $UST/plug.*
+  echo "$ub_now" > $UST/boot_id
+}
+
+usb_loop() {
+  trap '' PIPE
+  mkdir -p $UST
+  usb_boot
+  echo $$ > $UST/loop.pid
+  usb_log "started"
+  U_DEVS_OLD="-"; U_FWKEY=""; U_RPLOGGED=""
+  # The policy for what is set up right now (nothing after a boot: every RC32 interface dropped) goes in first,
+  # before the first pass configures anything.
+  usb_scan > $UST/devs; usb_fw_build
+  while true; do
+    # Replaced (usb start with a new script) or stopped: only one loop may own the links.
+    [ "$(cat $UST/loop.pid 2>/dev/null)" = $$ ] || exit 0
+    usb_pass
+    sleep 2
+  done
+}
+
+usb_loop_kill() {
+  lk_p=$(cat $UST/loop.pid 2>/dev/null)
+  pid_ok "$lk_p" "mh_engine[.]sh usb loop" && kill "$lk_p" 2>/dev/null
+  # ...and its background probes (forks of the loop: the same command line).
+  pkill -f "mh_engine[.]sh usb loop" 2>/dev/null
+  rm -f $UST/loop.pid
+}
+
+# ---- verbs
+
+# usb start <cfgdir>: the loop picks up a new usb.conf on its next pass. A loop running other code (the app was
+# updated) is replaced: two versions of the state handling must never run side by side (udhcpc already calls
+# the new script).
+usb_start() {
+  [ -f "$1/usb.conf" ] || { echo "ERROR: bad config dir"; exit 1; }
+  mkdir -p $UST/cfg; chmod 700 $ST $UST
+  cp "$1/usb.conf" $UST/cfg/usb.conf.tmp && mv $UST/cfg/usb.conf.tmp $UST/cfg/usb.conf
+  # A new file, not an overwrite: the hotspot's processes may be running the old one.
+  if [ "$(readlink -f "$0")" != "$ST/mh_engine.sh" ]; then
+    cp "$0" $ST/mh_engine.sh.tmp && mv $ST/mh_engine.sh.tmp $ST/mh_engine.sh
+  fi
+  us_sum=$(md5sum $ST/mh_engine.sh | cut -d' ' -f1)
+  if usb_loop_alive && [ "$us_sum" = "$(cat $UST/loop.sum 2>/dev/null)" ]; then
+    echo "OK"
+    return 0
+  fi
+  usb_loop_kill
+  echo "$us_sum" > $UST/loop.sum
+  # Detached from the app's root shell: nothing in the background may write into later commands' output.
+  # The loop writes its own pid (loop.pid); wait for it, so a status right after this shows it running.
+  setsid sh $ST/mh_engine.sh usb loop </dev/null >/dev/null 2>&1 &
+  us_w=0; while [ $us_w -lt 10 ] && ! usb_loop_alive; do sleep 0.2; us_w=$((us_w + 1)); done
+  echo "OK"
+}
+
+usb_stop() {
+  mkdir -p $UST
+  # The hotspot leaves the RC32 tables now, not at its watchdog's next pass.
+  rm -f $UST/inet
+  [ "$(cat $ST/state 2>/dev/null)" = running ] && apply_upstream >/dev/null 2>&1
+  usb_loop_kill
+  for us_f in $UST/applied.* $UST/link.* $UST/lease.* $UST/udhcpc.*.pid; do
+    [ -e "$us_f" ] || continue
+    us_id=${us_f##*/}; us_id=${us_id#*.}; us_id=${us_id%.pid}
+    case "$us_id" in *.*) continue ;; esac
+    usb_link_down $us_id stop
+  done
+  usb_fw_drop _n
+  usb_fw_drop ""
+  for us_k in 0 1 2 3; do ip route flush table $((USB_TABLE + us_k)) 2>/dev/null; done
+  if [ -f $UST/forwarding ]; then
+    rm -f $UST/forwarding
+    timeout 5 ndc ipfwd disable segap_usb >/dev/null 2>&1
+    fwd_release usb
+  fi
+  rm -f $UST/cfg/usb.conf $UST/slot.* $UST/udhcpc.*.sh $UST/devs.prev $UST/nets.* $UST/loop.sum
+  usb_log "stopped"
+  echo "OK"
+}
+
+# usb status:
+#   USB=1|0                                   the loop runs
+#   USBDEV <serial> <iface|-> <host mac|-> <firmware|-> <4071|1001> <tty|->
+#   USBLINK <id> <state> <iface|-> <ip|-> <peer|-> <prefix|-> <inet 1|0|-> <table|-> <reason|->
+#   USBLOG <line>                             the last 10 lines of usb.log
+# Devices come from sysfs directly: they are listed whether or not the loop runs.
+usb_status() {
+  us_on=0; usb_loop_alive && us_on=1
+  echo "USB=$us_on"
+  usb_scan | while read -r us_s us_if us_ix us_mac us_fw us_pid us_tty us_rest; do
+    echo "USBDEV $us_s $us_if $us_mac $us_fw $us_pid $us_tty"
+  done
+  if [ -r $UST/cfg/usb.conf ]; then
+    while read -r ls_t ls_id ls_mode ls_ser ls_gw ls_pfx ls_net ls_peer ls_inet ls_ts ls_src ls_oth ls_rem ls_out ls_in ls_rest; do
+      [ "$ls_t" = LINK ] || continue
+      ls_st=""
+      [ $us_on = 1 ] && [ -r $UST/link.$ls_id ] && read -r ls_st ls_x ls_ix ls_ip ls_pr ls_p ls_in2 ls_tb ls_r ls_rest < $UST/link.$ls_id
+      if [ -n "$ls_st" ]; then
+        echo "USBLINK $ls_id $ls_st $ls_x $ls_ip $ls_pr $ls_p $ls_in2 $ls_tb $ls_r"
+      elif [ $us_on = 1 ]; then
+        echo "USBLINK $ls_id starting - - - - - - -"
+      else
+        echo "USBLINK $ls_id stopped - - - - - - -"
+      fi
+    done < $UST/cfg/usb.conf
+  fi
+  tail -n 10 $UST/usb.log 2>/dev/null | sed 's/^/USBLOG /'
+}
+
+# usb console <serial> <line>: one line to the board's serial console (CDC-ACM; works in every USB mode, also
+# as 303a:1001), and what it printed in the next few seconds - the reply among the firmware's log lines.
+# 115200 raw: opening the port at 1200 baud reboots the ESP32-S3 into its bootloader, so never that speed, and
+# never RTS alone.
+usb_console() {
+  co_s=$(echo "$1" | tr -d ':' | tr 'a-f' 'A-F')
+  co_t=$(usb_scan | awk -v s="$co_s" '$1 == s && $7 != "-" {print $7; exit}')
+  if [ -z "$co_t" ] || [ ! -c /dev/$co_t ]; then echo "ERROR: no console for $1"; exit 1; fi
+  co_tty=/dev/$co_t
+  mkdir -p $UST
+  # A reader left over from an interrupted call would swallow this reply.
+  pkill -f "cat $co_tty" 2>/dev/null
+  stty -F $co_tty 115200 raw -echo 2>/dev/null
+  co_out=$UST/console.$$
+  timeout 4 cat $co_tty > $co_out 2>/dev/null &
+  co_r=$!
+  # The leading newline ends any partial line an interrupted write left in the firmware's buffer (it ignores
+  # empty lines). printf, not echo: JSON may hold backslashes.
+  timeout 2 sh -c 'printf "\n%s\n" "$1" > "$2"' _ "$2" "$co_tty"
+  wait $co_r
+  echo "CONSOLE_BEGIN"
+  cat $co_out 2>/dev/null
+  echo "CONSOLE_END"
+  rm -f $co_out
+}
+
+usb_cmd() {
+  case "$1" in
+    start)      usb_start "$2" ;;
+    stop)       usb_stop ;;
+    status)     usb_status ;;
+    console)    usb_console "$2" "$3" ;;
+    dhcp-event) usb_dhcp_event "$2" "$3" ;;
+    loop)       usb_loop ;;
+    *) echo "usage: $0 usb start <cfgdir>|stop|status|console <serial> <line>"; exit 2 ;;
+  esac
+}
+
 case "$1" in
   start)  start "$2" ;;
   stop)   stop ;;
@@ -1305,5 +2557,6 @@ case "$1" in
   ts-logout)  ts_lock "$2"; ts_logout "$2" ;;
   ts-gc)      ts_gc "$2" ;;
   daemon) daemon ;;
-  *) echo "usage: $0 start <cfgdir>|stop|status|ts-install|ts-up|ts-status|ts-down|ts-logout|ts-gc"; exit 2 ;;
+  usb)    shift; usb_cmd "$@" ;;
+  *) echo "usage: $0 start <cfgdir>|stop|status|ts-install|ts-up|ts-status|ts-down|ts-logout|ts-gc|usb"; exit 2 ;;
 esac

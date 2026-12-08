@@ -57,14 +57,30 @@ import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.Group
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.shizukuNetwork
+import com.oshri.multihotspot.rc32.Rc32Manager
 import kotlinx.coroutines.launch
 
-/** Tab 3: the networks (one password each). Editing opens [GroupEditScreen] over the tabs. */
+/**
+ * Tab 3: the networks (one password each), then the RC32s on USB. Editing opens [GroupEditScreen] or
+ * [UsbLinkEditScreen] over the tabs; [onManageRc32] opens Manage RC32.
+ */
 @Composable
-fun NetworksTab(padding: PaddingValues, onEditGroup: (String?) -> Unit) {
+fun NetworksTab(
+    padding: PaddingValues,
+    onEditGroup: (String?) -> Unit,
+    onEditUsbLink: (String) -> Unit,
+    onManageRc32: (String) -> Unit,
+) {
     val config by HotspotController.config.collectAsStateWithLifecycle()
     val status by HotspotController.status.collectAsStateWithLifecycle()
     val busy by HotspotController.busy.collectAsStateWithLifecycle()
+    val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
+    val usb by HotspotController.usb.collectAsStateWithLifecycle()
+    val usbSwitching by HotspotController.usbSwitching.collectAsStateWithLifecycle()
+    val usbErrors by HotspotController.usbErrors.collectAsStateWithLifecycle()
+    val usbProbes by HotspotController.usbProbes.collectAsStateWithLifecycle()
+    val remote by Rc32Manager.remoteDevices.collectAsStateWithLifecycle()
+    val showMessage = LocalShowMessage.current
     var qrFor by remember { mutableStateOf<Group?>(null) }
     val caps = capabilities()
     val snackbar = LocalSnackbar.current
@@ -115,11 +131,18 @@ fun NetworksTab(padding: PaddingValues, onEditGroup: (String?) -> Unit) {
                 color = groupColor(idx),
                 connected = status.clients.count { it.groupId == g.id },
                 strictIsolation = config.strictIsolation,
-                reachNames = g.canReach.mapNotNull { id -> config.group(id)?.name },
+                // Access may point at USB links too.
+                reachNames = g.canReach.mapNotNull { id -> config.networkName(id) },
                 onEdit = { onEditGroup(g.id) },
                 onQr = { qrFor = g },
             )
         }
+        usbNetworksSection(
+            UsbView(config, usbAvailable, usb, usbSwitching, usbErrors, usbProbes, remote, busy, running),
+            onEdit = onEditUsbLink,
+            onManage = onManageRc32,
+            onMessage = showMessage,
+        )
         item { Spacer(Modifier.height(8.dp)) }
     }
 

@@ -83,6 +83,14 @@ class EngineScriptTest {
         assertTrue(pref("EXIT_PREF") < pref("PREF"))
         // Instance uplinks must be looked up before the hotspot's catch-all upstream rule too.
         assertTrue(pref("TS_UP_PREF") < pref("PREF"))
+        // USB links: their subnets after the hotspot's (both in local_network), a phone link's tailnet rule right
+        // after the groups', and its upstream rule after the hotspot's catch-all (different iif, same table).
+        assertTrue(pref("LOCAL_PREF") < pref("USB_LOCAL_PREF"))
+        assertTrue(pref("USB_LOCAL_PREF") < pref("USB_OIF_PREF"))
+        assertTrue(pref("USB_OIF_PREF") < pref("TS_UP_PREF"))
+        assertTrue(pref("TS_PREF") < pref("USB_TS_PREF"))
+        assertTrue(pref("USB_TS_PREF") < pref("EXIT_PREF"))
+        assertTrue(pref("PREF") < pref("USB_UP_PREF"))
     }
 
     @Test fun instancesForwardOnlyToPublicAddresses() {
@@ -97,7 +105,21 @@ class EngineScriptTest {
 
     @Test fun instancesNeverReachThePhoneItself() {
         assertTrue(script.contains("-A sg_IN -i sg+ -j DROP"))
-        assertTrue(script.contains("-I INPUT 1 -j sg_IN"))
+        assertTrue(script.contains("-I INPUT \$(hook_pos filter INPUT) -j sg_IN"))
+    }
+
+    /**
+     * ip_forward has three owners (the hotspot, the instances, the USB links): each leaves through fwd_release,
+     * which restores the value from before SegAP only when no other owner still needs forwarding.
+     */
+    @Test fun ipForwardIsSharedByItsOwners() {
+        assertFalse("ip_forward.orig is written", Regex(""">\s*\S*ip_forward\.orig""").containsMatchIn(script))
+        fun body(name: String) = script.substringAfter("\n$name() {").substringBefore("\n}\n")
+        assertTrue(body("net_teardown").contains("fwd_release hotspot"))
+        assertTrue(body("ts_idle").contains("fwd_release ts"))
+        assertTrue(body("start").contains("fwd_need"))
+        assertTrue(body("ts_net_up").contains("fwd_need"))
+        assertFalse(body("start").contains("> /proc/sys/net/ipv4/ip_forward"))
     }
 
     @Test fun namespaceCountsAsReadyOnlyAfterACompleteSetup() {

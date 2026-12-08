@@ -47,6 +47,15 @@ object Ipv4 {
         return blocked.none { (net, p) -> inSubnet(ip, parse(net)!!, p) }
     }
 
+    /** "a.b.c.d/p" as (address, prefix); the address need not be the network address. null if not valid. */
+    fun parseCidr(text: String): Pair<Long, Int>? {
+        val parts = text.trim().split("/")
+        if (parts.size != 2) return null
+        val ip = parse(parts[0]) ?: return null
+        val p = parts[1].takeIf { it.isNotEmpty() && it.length <= 2 && it.all { c -> c.isDigit() } }?.toInt() ?: return null
+        return if (p in 0..32) ip to p else null
+    }
+
     fun overlaps(a: Long, aPrefix: Int, b: Long, bPrefix: Int): Boolean {
         val p = minOf(aPrefix, bPrefix)
         return network(a, p) == network(b, p)

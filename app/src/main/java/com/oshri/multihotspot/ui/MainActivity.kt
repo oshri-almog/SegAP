@@ -1,5 +1,6 @@
 package com.oshri.multihotspot.ui
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -34,14 +35,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -49,19 +53,45 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.oshri.multihotspot.HotspotController
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    /**
+     * The intent that started the activity still has to go to the controller (an RC32 plugged in). Only once the
+     * screen listens for it ([AppRoot]'s onListening): the event isn't kept for later. Not again when the activity is
+     * recreated: the same intent would count as a second plug-in.
+     */
+    private var startIntentPending = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         HotspotController.init(this)
+        startIntentPending = savedInstanceState == null
         enableEdgeToEdge()
         // Draw beside the camera hole too (otherwise the system blacks out that strip); AppRoot pads content clear of it.
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         hideSystemBars()
-        setContent { MultiHotspotTheme { AppRoot() } }
+        setContent {
+            MultiHotspotTheme {
+                AppRoot(onListening = {
+                    if (startIntentPending) {
+                        startIntentPending = false
+                        HotspotController.onUsbAttachedIntent(intent)
+                    }
+                })
+            }
+        }
+    }
+
+    /** singleTop: Android brings the running activity back for an RC32 that was plugged in. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        HotspotController.onUsbAttachedIntent(intent)
     }
 
     // Dialogs, the keyboard or a swipe can bring the bars back; hide them again when we regain focus.
@@ -90,22 +120,67 @@ enum class Tab(val label: String, val title: String, val icon: ImageVector) {
 /** One snackbar host for all tabs. */
 val LocalSnackbar = staticCompositionLocalOf<SnackbarHostState> { error("no snackbar host") }
 
+/**
+ * Shows a snackbar from a screen that may close right away (an editor saving): it outlives the screen, so the
+ * message still shows on the tab underneath.
+ */
+val LocalShowMessage = staticCompositionLocalOf<(String) -> Unit> { error("no message host") }
+
+/** A full-screen editor or page over the tabs. */
+sealed interface Overlay {
+    /** The Wi-Fi network editor; [groupId] null = a new network. */
+    data class Network(val groupId: String?) : Overlay
+    data class UsbLinkEditor(val linkId: String) : Overlay
+    /** Manage RC32: the board of USB link [linkId]. */
+    data class Rc32(val linkId: String) : Overlay
+    /** The RC32's own web pages, inside SegAP. */
+    data class Rc32Web(val linkId: String) : Overlay
+}
+
+/** [onListening]: called once the screen listens for "an RC32 was plugged in" (see [HotspotController.usbAttached]). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppRoot() {
+fun AppRoot(onListening: () -> Unit = {}) {
     var tab by rememberSaveable { mutableStateOf(Tab.STATUS) }
-    // The network editor opens over the tabs (editingId null = new network).
-    // Not saveable: the editor's fields aren't, so restoring it after the activity is recreated would show the saved
+    // Editors and pages open over the tabs; the last one is on top (Manage RC32 opens the web page or the link
+    // editor over itself, and Back returns to it).
+    // Not saveable: the editors' fields aren't, so restoring one after the activity is recreated would show the saved
     // values instead of the edits. The tab is saved.
-    var editing by remember { mutableStateOf(false) }
-    var editingId by remember { mutableStateOf<String?>(null) }
+    var overlays by remember { mutableStateOf(listOf<Overlay>()) }
     val tabStates = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val showMessage: (String) -> Unit = remember { { msg -> scope.launch { snackbar.showSnackbar(msg) } } }
 
-    fun openEditor(groupId: String?) { editingId = groupId; editing = true }
+    fun open(o: Overlay) { overlays = overlays + o }
+    fun close() { overlays = overlays.dropLast(1) }
+    /** [o] is done (it may not be on top: one whose link was deleted closes itself from below). */
+    fun close(o: Overlay) {
+        val i = overlays.lastIndexOf(o)
+        if (i >= 0) overlays = overlays.filterIndexed { j, _ -> j != i }
+    }
+    /** Manage RC32 and its link's editor open each other: going "to" the one underneath goes back to it. */
+    fun openOrBack(o: Overlay) { if (overlays.getOrNull(overlays.size - 2) == o) close() else open(o) }
 
-    BackHandler(enabled = editing || tab != Tab.STATUS) {
-        if (editing) editing = false else tab = Tab.STATUS
+    BackHandler(enabled = overlays.isNotEmpty() || tab != Tab.STATUS) {
+        if (overlays.isNotEmpty()) close() else tab = Tab.STATUS
+    }
+
+    // An RC32 was plugged in and Android opened SegAP for it: show it in the Networks tab, unless it is one SegAP
+    // knows already (an RC32 restarting after a change of direction comes back as "plugged in") or the user is in the
+    // middle of something (an editor or Manage RC32 is open).
+    LaunchedEffect(Unit) {
+        // Listening before the activity hands over its start intent: an event nobody hears is lost.
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            HotspotController.usbAttached.collect { a ->
+                val c = HotspotController.config.value
+                val known = a.serial?.let { s -> c.usbLinks.any { it.serial == s } }
+                    ?: HotspotController.usbSwitching.value.isNotEmpty()
+                if (!known && overlays.isEmpty()) tab = Tab.NETWORKS
+                // The controller looks for the board at once already (it refreshes on the event).
+            }
+        }
+        onListening()
     }
 
     // Poll engine status while the app is visible.
@@ -124,9 +199,21 @@ fun AppRoot() {
     Box(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.displayCutout),
     ) {
-        CompositionLocalProvider(LocalSnackbar provides snackbar) {
-            if (editing) GroupEditScreen(groupId = editingId, onDone = { editing = false })
-            else Scaffold(
+        CompositionLocalProvider(LocalSnackbar provides snackbar, LocalShowMessage provides showMessage) {
+            // The ones below the top stay composed but aren't placed (not drawn, no input, not read out): coming back
+            // to an editor from Manage RC32 must find its unsaved fields as they were.
+            if (overlays.isNotEmpty()) Layout(
+                content = {
+                    overlays.forEach { o ->
+                        // One node per overlay, whatever the screen emits (one that closes itself emits none).
+                        key(o) { Box(Modifier.fillMaxSize()) { OverlayScreen(o, close = { close(o) }, open = ::open, openOrBack = ::openOrBack) } }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) { measurables, constraints ->
+                val top = measurables.last().measure(constraints)
+                layout(top.width, top.height) { top.place(0, 0) }
+            } else Scaffold(
                 topBar = {
                     Column {
                         TopAppBar(title = { Text(tab.title) })
@@ -150,7 +237,7 @@ fun AppRoot() {
             ) { padding ->
                 // Each tab keeps its scroll position and unsaved edits while you visit the others.
                 tabStates.SaveableStateProvider(tab.name) {
-                    TabContent(tab, padding, onEditGroup = ::openEditor)
+                    TabContent(tab, padding, onOpen = ::open)
                 }
             }
         }
@@ -158,11 +245,31 @@ fun AppRoot() {
 }
 
 @Composable
-private fun TabContent(tab: Tab, padding: PaddingValues, onEditGroup: (String?) -> Unit) {
+private fun OverlayScreen(o: Overlay, close: () -> Unit, open: (Overlay) -> Unit, openOrBack: (Overlay) -> Unit) {
+    when (o) {
+        is Overlay.Network -> GroupEditScreen(groupId = o.groupId, onDone = close)
+        is Overlay.UsbLinkEditor -> UsbLinkEditScreen(id = o.linkId, onDone = close, onManage = { openOrBack(Overlay.Rc32(o.linkId)) })
+        is Overlay.Rc32 -> Rc32Screen(
+            linkId = o.linkId,
+            onDone = close,
+            onOpenWeb = { open(Overlay.Rc32Web(o.linkId)) },
+            onChangeDirection = { openOrBack(Overlay.UsbLinkEditor(o.linkId)) },
+        )
+        is Overlay.Rc32Web -> Rc32WebScreen(linkId = o.linkId, onDone = close)
+    }
+}
+
+@Composable
+private fun TabContent(tab: Tab, padding: PaddingValues, onOpen: (Overlay) -> Unit) {
     when (tab) {
         Tab.STATUS -> StatusTab(padding)
         Tab.HOTSPOT -> HotspotTab(padding)
-        Tab.NETWORKS -> NetworksTab(padding, onEditGroup)
+        Tab.NETWORKS -> NetworksTab(
+            padding,
+            onEditGroup = { onOpen(Overlay.Network(it)) },
+            onEditUsbLink = { onOpen(Overlay.UsbLinkEditor(it)) },
+            onManageRc32 = { onOpen(Overlay.Rc32(it)) },
+        )
         Tab.FIXED -> FixedIpsTab(padding)
         Tab.LOGS -> LogsTab(padding)
     }

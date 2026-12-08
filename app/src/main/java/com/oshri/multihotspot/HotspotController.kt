@@ -2,8 +2,11 @@ package com.oshri.multihotspot
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.usb.UsbManager
+import android.os.Process
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import com.oshri.multihotspot.data.ConfigStore
 import com.oshri.multihotspot.data.Prefs
 import com.oshri.multihotspot.engine.BackendKind
@@ -16,32 +19,48 @@ import com.oshri.multihotspot.engine.RootShell
 import com.oshri.multihotspot.engine.ShizukuBackend
 import com.oshri.multihotspot.engine.ShizukuSupport
 import com.oshri.multihotspot.engine.TailscalePackage
+import com.oshri.multihotspot.engine.UsbDevice
+import com.oshri.multihotspot.engine.UsbStatus
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.HotspotProfile
+import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.ShizukuConfigPrint
 import com.oshri.multihotspot.model.TailscaleInstance
+import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.model.UsbLinkMode
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.active
 import com.oshri.multihotspot.model.nextProfileId
 import com.oshri.multihotspot.model.normalized
 import com.oshri.multihotspot.model.shizukuNetwork
 import com.oshri.multihotspot.model.shizukuView
+import com.oshri.multihotspot.model.suggestUsbLink
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.withSettingsOf
+import com.oshri.multihotspot.rc32.ConsoleReply
+import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.Rc32Status
+import com.oshri.multihotspot.rc32.UsbOps
 import com.oshri.multihotspot.service.HotspotService
 import com.oshri.multihotspot.widget.HotspotWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -148,6 +167,7 @@ object HotspotController {
         engine = Engine(appContext)
         rootBackend = RootBackend(engine)
         shizukuBackend = ShizukuBackend(appContext)
+        Rc32Manager.init(appContext)
         // Configs from before profiles get a "Default" profile holding their settings.
         _config.value = withEngineModes(store.load().syncedProfiles())
         _engineMode.value = _config.value.engineMode ?: EngineMode.AUTO
@@ -164,6 +184,8 @@ object HotspotController {
         _config.value = c
         _engineMode.value = c.engineMode ?: EngineMode.AUTO
         store.save(c)
+        // USB links apply live (never with Apply): a link change, or access to a link, reaches the engine now.
+        appScope.launch { syncUsb(wait = true) }
     }
 
     /**
@@ -422,6 +444,8 @@ object HotspotController {
             BackendKind.ROOT -> refreshRoot()
             BackendKind.SHIZUKU -> refreshShizuku()
         }
+        // Whatever engine the hotspot uses: USB links only need root.
+        refreshUsb()
     }
 
     private suspend fun refreshShizuku() {
@@ -490,11 +514,14 @@ object HotspotController {
         // Reject a second tap before suspending anywhere (busy is only touched on the main thread).
         if (_busy.value != null) return false
         _busy.value = if (_status.value.state == EngineState.RUNNING) "Applying changes..." else "Starting..."
-        try {
-            return opLock.withLock { doStart() }
+        val ok = try {
+            opLock.withLock { doStart() }
         } finally {
             _busy.value = null
         }
+        // The USB part follows the networks the hotspot now runs (they are what it protects and lets reach links).
+        if (ok) syncUsb(wait = true)
+        return ok
     }
 
     /** Why there's no engine, and what to do. */
@@ -562,6 +589,8 @@ object HotspotController {
             _busy.value = null
         }
         if (off) stopService() else refresh()
+        // The networks the USB part protects (and lets reach links) are now the saved ones.
+        syncUsb(wait = true)
     }
 
 
@@ -616,6 +645,491 @@ object HotspotController {
     fun tailscaleLogoutAsync(groupId: String) {
         if (_root.value != true) return // instances only exist with root (ts-gc cleans up later otherwise)
         appScope.launch { engine.tailscaleLogout(groupId) }
+    }
+
+    // ---- USB links: RC32 boards on the phone's USB port (root only, whatever engine the hotspot uses)
+
+    /** Why the USB part is greyed out without root. */
+    const val USB_NEEDS_ROOT = "Needs root (Magisk)"
+
+    /**
+     * USB links need root (the engine sets up the RC32 interfaces, routes and firewall), and nothing else: not the
+     * hotspot's engine, so a rooted phone whose profile uses Shizuku still has them.
+     */
+    val usbAvailable: StateFlow<Boolean> = _root.map { it == true }.stateIn(appScope, SharingStarted.Eagerly, false)
+
+    private val _usb = MutableStateFlow<UsbStatus?>(null)
+    /** The RC32s on USB and the links' state, from the engine's USB part (null = not known: no root, or not asked yet). */
+    val usb: StateFlow<UsbStatus?> = _usb.asStateFlow()
+
+    private val _usbSwitching = MutableStateFlow<Map<String, String>>(emptyMap())
+    /**
+     * Operations on an RC32 that take a while (its USB mode, its subnet, its password: it restarts): what is
+     * happening, by link id, or by serial for a board without a link ([enableRc32Usb]). Kept until the link is up
+     * again, or for at most 60 s.
+     */
+    val usbSwitching: StateFlow<Map<String, String>> = _usbSwitching.asStateFlow()
+
+    private val _usbErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** Why the last such operation failed, by the same keys; also for operations started in the background. */
+    val usbErrors: StateFlow<Map<String, String>> = _usbErrors.asStateFlow()
+
+    fun clearUsbError(key: String) = _usbErrors.update { it - key }
+
+    /** What a board's serial console said when SegAP asked it (once per plug-in, while the app is open). */
+    data class UsbProbe(
+        val serial: String,
+        /** USB product id of the board when it was asked: "4071" (USB networking on) or "1001" (off, or maintenance). */
+        val pid: String,
+        /** Its status; null = no HaLowRouter answer (another ESP32 board, or no answer at all). */
+        val status: Rc32Status?,
+        /** Attempts so far: a board that didn't answer is asked once more. */
+        val tries: Int = 1,
+    ) {
+        val isRc32: Boolean get() = status != null
+        /** Booted for flashing, or in safe mode: USB networking is paused, nothing to turn on. */
+        val safeMode: Boolean get() = status?.paused == true
+    }
+
+    private val _usbProbes = MutableStateFlow<Map<String, UsbProbe>>(emptyMap())
+    /** By serial: RC32s without a link and boards with USB networking off, as their consoles describe them. */
+    val usbProbes: StateFlow<Map<String, UsbProbe>> = _usbProbes.asStateFlow()
+
+    /** An RC32 (or a board with USB networking off) was plugged in and Android opened SegAP for it. */
+    data class UsbAttach(
+        /** 12 uppercase hex; null when Android didn't give it. */
+        val serial: String?,
+        val productId: Int,
+    )
+
+    private val _usbAttached = MutableSharedFlow<UsbAttach>(extraBufferCapacity = 4)
+    /** One event per USB_DEVICE_ATTACHED intent (see [onUsbAttachedIntent]). */
+    val usbAttached: SharedFlow<UsbAttach> = _usbAttached.asSharedFlow()
+
+    /**
+     * The activity got an intent (onCreate / onNewIntent): if it is "an RC32 was plugged in", tell the screens
+     * ([usbAttached]) and look for it at once rather than at the next poll.
+     */
+    fun onUsbAttachedIntent(intent: Intent?) {
+        if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+        val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+        if (dev != null && dev.vendorId != RC32_VENDOR) return
+        // Reading the serial needs the USB permission Android grants with the attach intent; without it, unknown.
+        val serial = runCatching { dev?.serialNumber }.getOrNull()?.let { UsbLink.normalizeSerial(it) }
+        _usbAttached.tryEmit(UsbAttach(serial, dev?.productId ?: 0))
+        appScope.launch { refresh() }
+    }
+
+    private const val RC32_VENDOR = 0x303A
+
+    /** An Espressif USB device (an RC32 in any USB mode) is plugged in, as Android's USB host sees it. */
+    private fun rc32Attached(): Boolean = runCatching {
+        (appContext.getSystemService(Context.USB_SERVICE) as? UsbManager)?.deviceList?.values?.any { it.vendorId == RC32_VENDOR } == true
+    }.getOrDefault(false)
+
+    /** Started activities of this app ([MultiHotspotApp] counts them): RC32s are polled only while someone looks. */
+    @Volatile private var visibleActivities = 0
+
+    fun onActivityVisible(visible: Boolean) {
+        visibleActivities = (visibleActivities + if (visible) 1 else -1).coerceAtLeast(0)
+    }
+
+    private val appVisible: Boolean get() = visibleActivities > 0
+
+    /** The hotspot's internet source as the user knows it ("RC32 <link name>" instead of the RC32's routing table). */
+    fun upstreamName(upstream: String): String = UsbOps.upstreamName(upstream, _usb.value, _config.value)
+
+    private var usbRootAsked = false
+
+    private suspend fun refreshUsb() {
+        // A profile on Shizuku never runs su for the hotspot; links need root, so it is asked once (per process) if
+        // there are any, or once an RC32 is plugged in (Android lists USB devices without root): else a rooted phone
+        // on Shizuku could never add its first link.
+        if (_root.value == null && !usbRootAsked && _busy.value == null && (_config.value.usbLinks.isNotEmpty() || rc32Attached())) {
+            usbRootAsked = true
+            checkRoot()
+        }
+        if (_root.value != true) {
+            _usb.value = null
+            Rc32Manager.onUsbStatus(null, _config.value, observed = false)
+            return
+        }
+        val u = engine.usbStatus() ?: return // the root call failed: keep what was known
+        // A board SegAP turned USB networking on for is added before the screens see it (never "New RC32 · Add").
+        addPendingLinks(u)
+        _usb.value = u
+        trackUsbOps(u)
+        syncUsb(wait = false)
+        Rc32Manager.onUsbStatus(u, _config.value, observed = appVisible || HotspotService.running)
+        if (appVisible) probeBoards(u)
+    }
+
+    /** At boot (or after an update): brings the USB links up without waiting for the app to be opened. */
+    suspend fun onBoot() {
+        if (_config.value.usbLinks.none { it.enabled }) return // no su (and no Magisk toast) for phones without links
+        if (!checkRoot()) return
+        refreshUsb()
+    }
+
+    // The USB part's config as the engine last accepted it in this process (usbAppliedKnown false = not yet).
+    private val usbLock = Mutex()
+    private var usbApplied: String? = null
+    private var usbAppliedKnown = false
+    private var usbTriedText: String? = null
+    private var usbTriedAt = 0L
+
+    /** What the engine's USB part should run now (see [UsbOps.usbConfFor]). */
+    private fun usbConfText(): String? =
+        UsbOps.usbConfFor(_config.value, _applied.value, _status.value.state == EngineState.RUNNING, Process.myUid())
+
+    /**
+     * Starts the USB part the first time in this process that root is there and a link is switched on, and again
+     * whenever its loop isn't running while it should.
+     */
+    suspend fun ensureUsbStarted() = syncUsb(wait = true)
+
+    /**
+     * Makes the engine's USB part run [usbConfText]: (re)starts it when the text changed since the engine last took
+     * it, when this process hasn't told it yet, or when the status says its loop isn't running; stops it when no
+     * link is switched on any more. The hotspot never restarts for this. [wait]: queue behind a change in progress
+     * (a save must reach the engine); status polls skip instead. A failing start is retried every 30 s at most: each
+     * try holds the root shell for up to 20 s.
+     */
+    private suspend fun syncUsb(wait: Boolean) {
+        if (_root.value != true) return
+        if (wait) usbLock.lock() else if (!usbLock.tryLock()) return
+        try {
+            val text = usbConfText()
+            val u = _usb.value
+            val needStop = text == null && ((usbAppliedKnown && usbApplied != null) || u?.running == true)
+            val needStart = text != null && (!usbAppliedKnown || text != usbApplied || u?.running == false)
+            if (!needStop && !needStart) {
+                // Nothing configured and nothing running: nothing to do until a link is added.
+                if (text == null && u != null) { usbApplied = null; usbAppliedKnown = true }
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (text == usbTriedText && usbTriedAt != 0L && now - usbTriedAt < 30_000) return
+            usbTriedText = text
+            usbTriedAt = now
+            val r = engine.usbStart(text)
+            if (r.ok) {
+                usbApplied = text
+                usbAppliedKnown = true
+                usbTriedAt = 0L
+                _usb.value = _usb.value?.copy(running = text != null)
+            }
+        } finally {
+            usbLock.unlock()
+        }
+    }
+
+    /** Switches a USB link on or off: applies at once (the hotspot doesn't restart). Returns why it can't, or null. */
+    fun setUsbLinkEnabled(id: String, on: Boolean): String? {
+        val c = _config.value
+        val l = c.usbLink(id) ?: return "That USB link no longer exists"
+        if (l.enabled == on) return null
+        val candidate = c.copy(usbLinks = c.usbLinks.map { if (it.id == id) it.copy(enabled = on) else it })
+        if (on) UsbOps.linkErrors(candidate, l).takeIf { it.isNotEmpty() }?.let { return it.joinToString("\n") }
+        updateConfig(candidate)
+        return null
+    }
+
+    /**
+     * A new link for the RC32 with [serial] ("RC32 is the router" by default, the phone's addressing pre-filled for
+     * a later switch). [name]: else the board's own name when known, or "RC32 " + the end of its serial.
+     * @return its id, or why not.
+     */
+    fun addUsbLink(serial: String, name: String? = null, mode: UsbLinkMode = UsbLinkMode.RC32_ROUTER): Result<String> {
+        val s = UsbLink.normalizeSerial(serial) ?: return Result.failure(IllegalArgumentException("'$serial' is not an RC32 serial number"))
+        val c = _config.value
+        c.usbLinks.firstOrNull { it.serial == s }?.let { return Result.failure(IllegalArgumentException("This RC32 already has a USB link (${it.name})")) }
+        if (c.usbLinks.size >= Validation.MAX_USB_LINKS) return Result.failure(IllegalArgumentException("At most ${Validation.MAX_USB_LINKS} USB links"))
+        val link = c.suggestUsbLink(s, name?.trim()?.takeIf { it.isNotEmpty() } ?: defaultLinkName(s), mode)
+        val candidate = c.copy(usbLinks = c.usbLinks + link)
+        UsbOps.linkErrors(candidate, link).takeIf { it.isNotEmpty() }?.let { return Result.failure(IllegalArgumentException(it.joinToString("\n"))) }
+        updateConfig(candidate)
+        return Result.success(link.id)
+    }
+
+    private fun defaultLinkName(serial: String): String =
+        _usbProbes.value[serial]?.status?.hostname?.takeIf { it.isNotBlank() } ?: "RC32 ${serial.takeLast(4)}"
+
+    /** Deletes a link; no network or link keeps access to it. The board's saved login is kept (for plugging it in again). */
+    fun deleteUsbLink(id: String): String? {
+        val c = _config.value
+        if (c.usbLink(id) == null) return "That USB link no longer exists"
+        updateConfig(UsbOps.withoutLink(c, id))
+        return null
+    }
+
+    /**
+     * Deletes Wi-Fi network [id] (GroupEditScreen): its fixed IPs go, and so does access to it from other networks
+     * and from USB links. Like any network change, the hotspot drops it at the next Apply.
+     */
+    fun deleteGroup(id: String) = updateConfig(UsbOps.withoutGroup(_config.value, id))
+
+    /**
+     * Saves [candidate], the config with link [linkId] edited (and maybe the networks' access to it): applies at
+     * once. A link whose RC32 is the router's uplink and whose addressing changed while the board is plugged in gets
+     * that addressing written into the RC32 as well ("Set up the RC32", in the background: see [usbSwitching],
+     * [usbErrors]). @return the problems that stop it from being saved (empty = saved).
+     */
+    fun saveUsbLink(candidate: HotspotConfig, linkId: String): List<String> {
+        val link = candidate.usbLink(linkId) ?: return listOf("That USB link no longer exists")
+        val errors = UsbOps.linkErrors(candidate, link)
+        if (errors.isNotEmpty()) return errors
+        val old = _config.value.usbLink(linkId)
+        updateConfig(candidate)
+        val plugged = _usb.value?.device(link.serial) != null
+        if (plugged && link.enabled && link.isPhoneRouter && old?.isPhoneRouter == true && UsbOps.addressingChanged(old, link)) {
+            appScope.launch { setUpRc32(linkId) }
+        }
+        return emptyList()
+    }
+
+    /**
+     * Changes which side of link [id] is the router: the RC32 is told first over its USB console (it restarts in
+     * the new USB mode), then the link is saved with [mode] and applied. On an error nothing changes.
+     * @return null, or why it didn't work.
+     */
+    suspend fun setUsbLinkDirection(id: String, mode: UsbLinkMode): String? {
+        val c = _config.value
+        val link = c.usbLink(id) ?: return "That USB link no longer exists"
+        if (link.mode == mode) return null
+        val target = link.copy(mode = mode)
+        val candidate = c.copy(usbLinks = c.usbLinks.map { if (it.id == id) target else it })
+        UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return it.joinToString("\n") }
+        val what = if (mode == UsbLinkMode.PHONE_ROUTER) "Switching the RC32 to uplink mode... (about 15 s)"
+            else "Switching the RC32 to LAN mode... (about 15 s)"
+        return rc32Op(id, what) {
+            pushMode(target, null) ?: run {
+                val now = _config.value
+                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode) else it }))
+                null
+            }
+        }
+    }
+
+    /**
+     * Writes link [id]'s USB mode into its RC32 again, without changing the link: for an RC32 that isn't in the mode
+     * the link expects ("Set up the RC32": its uplink mode with the link's static address; "Switch the RC32 to LAN
+     * mode"), and after a phone-is-the-router link's addressing changed. @return null, or why it didn't work.
+     */
+    suspend fun setUpRc32(id: String): String? {
+        val link = _config.value.usbLink(id) ?: return "That USB link no longer exists"
+        val what = if (link.isPhoneRouter) "Setting up the RC32... (about 15 s)" else "Switching the RC32 to LAN mode... (about 15 s)"
+        return rc32Op(id, what) { pushMode(link, null) }
+    }
+
+    /**
+     * A board plugged in with USB networking off (USB id 1001): turns it on in [mode]'s USB mode over its console,
+     * and adds a link for it once it is back with USB networking. @return null, or why not.
+     */
+    suspend fun enableRc32Usb(serial: String, mode: UsbLinkMode = UsbLinkMode.RC32_ROUTER): String? {
+        val s = UsbLink.normalizeSerial(serial) ?: return "'$serial' is not an RC32 serial number"
+        val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
+        return rc32Op(key, "Turning on the RC32's USB networking... (about 15 s)") {
+            val st = readStatus(s).getOrElse { return@rc32Op it.message }
+            val c = _config.value
+            // A board that has a link already (its USB networking was turned off since) gets that link's mode.
+            val link = c.usbLinks.firstOrNull { it.serial == s }
+                ?: c.suggestUsbLink(s, st.hostname.takeIf { it.isNotBlank() } ?: defaultLinkName(s), mode)
+            pushMode(link, st) ?: run {
+                if (c.usbLinks.none { it.serial == s }) pendingLinks[s] = link to SystemClock.elapsedRealtime()
+                null
+            }
+        }
+    }
+
+    /**
+     * An RC32 that is the router picked a subnet the phone already uses (reason subnet_conflict): moves its USB LAN to
+     * a free 192.168.K.0/24 (K in 170-249, as the board itself would pick). @return null, or why not.
+     */
+    suspend fun moveRc32Subnet(id: String): String? {
+        val link = _config.value.usbLink(id) ?: return "That USB link no longer exists"
+        if (link.isPhoneRouter) return "Only an RC32 that is the router has its own subnet"
+        val now = _usb.value?.link(id)
+        val current = now?.ip?.let { Ipv4.parse(it) }?.let { it to (now.prefix ?: 24) }
+        return rc32Op(id, "Moving the RC32 to another subnet... (about 15 s)") {
+            val k = UsbOps.freeRc32Octet(_config.value, _usb.value, engine.liveSubnets(), current)
+                ?: return@rc32Op "No free subnet in 192.168.170-249.x"
+            _usbSwitching.update { it + (id to "Moving the RC32 to 192.168.$k.0/24... (about 15 s)") }
+            confirmed(engine.usbConsole(link.serial, UsbOps.moveSubnetCommand(k)))
+        }
+    }
+
+    /**
+     * Sets the RC32's admin password over its USB console (no login needed there: for when SegAP's saved one is
+     * wrong), then saves it as SegAP's. @return null, or why not.
+     */
+    suspend fun resetRc32Password(serial: String, newPass: String): String? {
+        UsbOps.adminPassProblem(newPass)?.let { return it }
+        val s = UsbLink.normalizeSerial(serial) ?: return "'$serial' is not an RC32 serial number"
+        val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
+        return rc32Op(key, "Setting the RC32's password... (it restarts, about 15 s)") {
+            confirmed(engine.usbConsole(s, UsbOps.passwordCommand(newPass))) ?: run {
+                Rc32Manager.logins.set(s, Rc32Manager.logins.get(s).user, newPass)
+                null
+            }
+        }
+    }
+
+    /** The RC32's status read over its USB console (works in every USB mode, without its login). */
+    suspend fun readRc32Status(serial: String): Result<Rc32Status> {
+        if (_root.value != true) return Result.failure(IllegalStateException(USB_NEEDS_ROOT))
+        return appScope.async { consoleLock.withLock { readStatus(serial) } }.await()
+    }
+
+    /** One console conversation at a time: each takes seconds, and a second reader would steal the first's answer. */
+    private val consoleLock = Mutex()
+
+    /** Links to add once their board is back with USB networking ([enableRc32Usb]), by serial, with when. */
+    private val pendingLinks = mutableMapOf<String, Pair<UsbLink, Long>>()
+
+    /**
+     * Operations in [usbSwitching] the board confirmed: when, and whether their link was seen down since (the RC32
+     * restarted). Ones still talking to the board aren't here: they end by themselves.
+     */
+    private val usbOps = mutableMapOf<String, Pair<Long, Boolean>>()
+
+    /**
+     * Runs a console operation [block] on the board of [key] (a link id, or a serial): one per board at a time, shown in
+     * [usbSwitching] meanwhile; its error goes to [usbErrors]. In the app's scope: a board told to switch must not
+     * be left half done because the screen that asked was closed.
+     */
+    private suspend fun rc32Op(key: String, message: String, block: suspend () -> String?): String? {
+        if (_root.value != true) return USB_NEEDS_ROOT
+        _usbSwitching.value[key]?.let { busy ->
+            return "Wait until the RC32 has finished: ${busy.substringBefore("...").replaceFirstChar { it.lowercase() }}"
+        }
+        _usbSwitching.update { it + (key to message) }
+        _usbErrors.update { it - key }
+        return appScope.async {
+            val err = try {
+                consoleLock.withLock { block() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "Something went wrong talking to the RC32"
+            }
+            if (err != null) {
+                _usbSwitching.update { it - key }
+                _usbErrors.update { it + (key to err) }
+            } else {
+                // Shown until the board is back (trackUsbOps); it restarts about 1.5 s after confirming.
+                usbOps[key] = SystemClock.elapsedRealtime() to false
+                syncUsb(wait = true)
+            }
+            err
+        }.await()
+    }
+
+    /** Clears finished operations: the link is up with an address again (after the RC32 restarted), or 60 s passed. */
+    private fun trackUsbOps(u: UsbStatus) {
+        if (usbOps.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val done = mutableListOf<String>()
+        for ((key, op) in usbOps.toList()) {
+            val (since, seenDown) = op
+            val link = u.link(key)
+            val serialKey = _config.value.usbLink(key) == null
+            val down = if (serialKey) u.device(key)?.networking != true else link?.up != true
+            if (down && !seenDown) usbOps[key] = since to true
+            // A phone-is-the-router link is "up" once the phone's side is: the board must have answered too.
+            val ready = if (serialKey) u.device(key)?.networking == true
+                else link?.up == true && link.peer != null && link.reason?.startsWith("no_peer") != true
+            // Ready again after a restart; or ready all along (a change the board applied without one) after 20 s.
+            if (now - since > 60_000 || (ready && (seenDown || now - since > 20_000))) done += key
+        }
+        if (done.isEmpty()) return
+        done.forEach { usbOps.remove(it) }
+        _usbSwitching.update { it - done.toSet() }
+    }
+
+    /** Adds the links [enableRc32Usb] promised once their board shows up with USB networking (within 2 min). */
+    private fun addPendingLinks(u: UsbStatus) {
+        if (pendingLinks.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        for ((serial, p) in pendingLinks.toList()) {
+            val (link, since) = p
+            if (now - since > 120_000) { pendingLinks.remove(serial); continue }
+            if (u.device(serial)?.networking != true) continue
+            pendingLinks.remove(serial)
+            val c = _config.value
+            if (c.usbLinks.any { it.serial == serial } || c.usbLinks.size >= Validation.MAX_USB_LINKS) continue
+            val l = if (c.usbLink(link.id) != null || c.group(link.id) != null) link.copy(id = c.nextUsbLinkId()) else link
+            val candidate = c.copy(usbLinks = c.usbLinks + l)
+            if (UsbOps.linkErrors(candidate, l).isEmpty()) updateConfig(candidate)
+        }
+    }
+
+    /**
+     * Asks each new board without a link (and each with USB networking off) for its status over its console, once
+     * per plug-in (once more if it didn't answer): the Networks tab names it and offers what fits. Off the main
+     * thread's way: in the app's scope, one at a time.
+     */
+    private fun probeBoards(u: UsbStatus) {
+        val present = u.devices.associateBy { it.serial }
+        // Unplugged (or now another kind of device): ask again next time.
+        _usbProbes.update { m -> m.filter { (s, p) -> present[s]?.pid == p.pid } }
+        val linked = _config.value.usbLinks.map { it.serial }.toSet()
+        val wanted = u.devices.filter { d -> !d.networking || d.serial !in linked }.filter { d ->
+            val p = _usbProbes.value[d.serial]
+            d.serial !in probing && (p == null || (p.status == null && p.tries < 2))
+        }
+        wanted.forEach { d ->
+            probing += d.serial
+            appScope.launch {
+                try {
+                    probe(d)
+                } finally {
+                    probing -= d.serial
+                }
+            }
+        }
+    }
+
+    private val probing = mutableSetOf<String>()
+
+    private suspend fun probe(d: UsbDevice) {
+        val st = consoleLock.withLock { readStatus(d.serial) }.getOrNull()
+        val tries = (_usbProbes.value[d.serial]?.tries ?: 0) + 1
+        _usbProbes.update { it + (d.serial to UsbProbe(d.serial, d.pid, st, tries)) }
+    }
+
+    /** The board's status over its console; fails with the reason in the app's words. Hold [consoleLock]. */
+    private suspend fun readStatus(serial: String): Result<Rc32Status> {
+        val r = engine.usbConsole(serial, "status")
+        r.failure?.let { return Result.failure(IllegalStateException(it)) }
+        val st = r.json?.let { Rc32Status.parse(it) }
+            ?: return Result.failure(IllegalStateException("The board on USB didn't answer like an RC32 with HaLowRouter"))
+        return Result.success(st)
+    }
+
+    /**
+     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing). [known]: its
+     * status if just read. Hold [consoleLock]. @return null, or why not.
+     */
+    private suspend fun pushMode(link: UsbLink, known: Rc32Status?): String? {
+        val st = known ?: readStatus(link.serial).getOrElse { return it.message }
+        if (st.paused) return "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
+        var sendWanAdmin = false
+        if (link.isPhoneRouter) {
+            if (!st.supportsUplinkMode) return "This RC32's firmware has no USB uplink mode - update it first"
+            // Admin from the phone over the uplink: on unless the board already has a setting (the user's choice).
+            val cfg = engine.usbConsole(link.serial, "config").json
+            sendWanAdmin = cfg?.optJSONObject("usb")?.has("wan_admin") != true
+        }
+        return confirmed(engine.usbConsole(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin)))
+    }
+
+    /** null if the board confirmed a "config set" ("OK saved, rebooting" / "OK saved, applied"), else why not. */
+    private fun confirmed(r: ConsoleReply): String? = when {
+        r.ok -> null
+        r.error != null -> "The RC32 refused: ${r.error}"
+        r.failure != null -> r.failure
+        else -> "The RC32 didn't confirm the change (no answer on its USB console)"
     }
 
     private fun appliedFile() = File(appContext.filesDir, "applied.json")

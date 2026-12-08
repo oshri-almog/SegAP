@@ -15,7 +15,9 @@ import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.service.HotspotService
+import com.oshri.multihotspot.ui.HALOW_COLOR
 import com.oshri.multihotspot.ui.MainActivity
 import com.oshri.multihotspot.ui.groupColor
 import kotlinx.coroutines.CoroutineScope
@@ -26,8 +28,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Home-screen widget: hotspot on/off with a button, Wi-Fi name and channel, and the connected devices with their
- * IPs. It is redrawn whenever the app learns something new (see [observe]): every few seconds while the hotspot
- * runs (the foreground service polls), and on demand (refresh button, the system's periodic update).
+ * IPs, then the devices on the HaLow side of the phone's RC32s. It is redrawn whenever the app learns something new
+ * (see [observe]): every few seconds while the hotspot runs (the foreground service polls), and on demand (refresh
+ * button, the system's periodic update).
  */
 class HotspotWidget : AppWidgetProvider() {
 
@@ -38,14 +41,18 @@ class HotspotWidget : AppWidgetProvider() {
         if (intent.action == ACTION_REFRESH) refreshAsync(context)
     }
 
-    /** Draws what's known now, then asks the engine and draws again (within the receiver's time limit). */
+    /**
+     * Draws what's known now, then asks the engine and draws again (within the receiver's time limit). The RC32s get
+     * a short turn too: one of them is asked for its devices (at most 3 s; the rest show what was known).
+     */
     private fun refreshAsync(context: Context) {
         val pending = goAsync()
         HotspotController.init(context)
         render(context, force = true)
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                withTimeoutOrNull(8_000) { HotspotController.refresh() }
+                withTimeoutOrNull(6_000) { HotspotController.refresh() }
+                withTimeoutOrNull(3_000) { Rc32Manager.refreshForWidget() }
                 render(context, force = true)
             } finally {
                 pending.finish()
@@ -64,10 +71,13 @@ class HotspotWidget : AppWidgetProvider() {
         fun observe(context: Context, scope: CoroutineScope) {
             val app = context.applicationContext
             scope.launch {
+                // More than five flows: the list form of combine.
                 combine(
-                    HotspotController.config, HotspotController.status, HotspotController.busy,
-                    HotspotController.error, HotspotController.backend,
-                ) { _, _, _, _, _ -> }.collect { render(app) }
+                    listOf(
+                        HotspotController.config, HotspotController.status, HotspotController.busy,
+                        HotspotController.error, HotspotController.backend, Rc32Manager.remoteDevices,
+                    ),
+                ) { }.collect { render(app) }
             }
         }
 
@@ -94,14 +104,19 @@ class HotspotWidget : AppWidgetProvider() {
             val info = buildList {
                 add(c.ssid)
                 if (running) add(shortRadio(c, s, backend))
-                if (running) add(if (s.upstream.isBlank()) "no internet source" else "via ${s.upstream}")
+                if (running) add(if (s.upstream.isBlank()) "no internet source" else "via ${HotspotController.upstreamName(s.upstream)}")
             }.joinToString(" · ")
             val clients = s.clients.map { cl ->
                 val idx = c.groups.indexOfFirst { it.id == cl.groupId }
                 Row(cl.hostname ?: "Unknown device", cl.ip ?: "…", c.group(cl.groupId)?.name ?: cl.groupId, groupColor(idx).toArgb())
             }
+            // The HaLow side after the phone's own devices, labelled with the RC32 unit they are attached to. Shown
+            // whether the hotspot runs or not: the RC32s work without it.
+            val halowColor = HALOW_COLOR.toArgb()
+            val remote = Rc32Manager.remoteDevices.value.map { d -> Row(d.host ?: "Unknown device", d.ip ?: "…", d.unit.ifBlank { "HaLow" }, halowColor) }
+            val rows = clients + remote
             val message = error?.lineSequence()?.filter { it.isNotBlank() }?.take(2)?.joinToString(" ")
-            val key = listOf(title, info, message, running, clients, profile).toString()
+            val key = listOf(title, info, message, running, rows, profile).toString()
             if (!force && key == lastShown) return
             lastShown = key
 
@@ -118,7 +133,7 @@ class HotspotWidget : AppWidgetProvider() {
 
             views.removeAllViews(R.id.widget_clients)
             if (running && clients.isEmpty()) views.addView(R.id.widget_clients, textRow(context, "No devices connected"))
-            clients.take(MAX_ROWS).forEach { r ->
+            rows.take(MAX_ROWS).forEach { r ->
                 val row = RemoteViews(context.packageName, R.layout.widget_client_row)
                 row.setTextColor(R.id.row_dot, r.color)
                 row.setTextViewText(R.id.row_name, r.name)
@@ -126,7 +141,7 @@ class HotspotWidget : AppWidgetProvider() {
                 row.setTextViewText(R.id.row_network, r.network)
                 views.addView(R.id.widget_clients, row)
             }
-            if (clients.size > MAX_ROWS) views.addView(R.id.widget_clients, textRow(context, "+${clients.size - MAX_ROWS} more"))
+            if (rows.size > MAX_ROWS) views.addView(R.id.widget_clients, textRow(context, "+${rows.size - MAX_ROWS} more"))
 
             views.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getActivity(
                 context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

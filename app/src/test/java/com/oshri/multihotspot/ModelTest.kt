@@ -9,6 +9,8 @@ import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.Mac
 import com.oshri.multihotspot.model.StaticLease
+import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.model.UsbLinkMode
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.WifiMode
 import com.oshri.multihotspot.model.normalized
@@ -99,6 +101,10 @@ class ModelTest {
         val next = c.copy(groups = c.groups + n)
         assertEquals(emptyList<String>(), Validation.config(next))
         assertEquals("g3", n.id)
+        // However many networks there are, never a subnet RC32 boards use by default (their USB LAN is 170-249).
+        var many = c
+        repeat(Validation.MAX_GROUPS + 4) { many = many.copy(groups = many.groups + many.suggestNewGroup("N$it")) }
+        many.groups.forEach { g -> assertFalse(g.gateway, g.gateway.split(".")[2].toInt() in UsbLink.RC32_LAN_OCTETS) }
     }
 
     @Test fun configWriterFiles() {
@@ -121,6 +127,12 @@ class ModelTest {
         // access to other networks: known ids only, never itself
         val reach = c.copy(groups = c.groups.map { if (it.id == "g1") it.copy(canReach = listOf("g2", "g1", "gone")) else it })
         assertTrue(ConfigWriter.groupsConf(reach).trim().lines()[0].endsWith(" 0 g2"))
+        // A USB link is no group: not in REACH, psk.txt or DEFAULT_GROUP (the hotspot's firewall only knows groups).
+        val link = UsbLink(id = "u1", name = "RC32", serial = "AABBCCDDEEFF", gateway = "10.48.1.1", peerIp = "10.48.1.2")
+        val wired = reach.copy(groups = reach.groups.map { if (it.id == "g1") it.copy(canReach = listOf("u1", "g2")) else it }, usbLinks = listOf(link))
+        assertEquals(ConfigWriter.groupsConf(reach), ConfigWriter.groupsConf(wired))
+        assertEquals(ConfigWriter.pskFile(c), ConfigWriter.pskFile(wired))
+        assertEquals("g2", ConfigWriter.defaultGroupId(wired))
         assertEquals("keyid=g1 00:00:00:00:00:00 password-g1", ConfigWriter.pskFile(c).lines()[0])
         assertEquals("aa:bb:cc:dd:ee:ff\n", ConfigWriter.denyFile(c))
         assertEquals("g2", ConfigWriter.defaultGroupId(c)) // most restricted
@@ -212,6 +224,8 @@ class ModelTest {
             groups = HotspotConfig.default().groups.map { it.copy(tailscale = it.id == "g1", canReach = if (it.id == "g1") listOf("g2") else emptyList()) },
             staticLeases = listOf(StaticLease("aa:bb:cc:dd:ee:ff", "g1", "192.168.10.50", "TV")),
             blockedMacs = listOf("11:22:33:44:55:66"),
+            usbLinks = listOf(UsbLink(id = "u1", name = "RC32 roof", serial = "AABBCCDDEEFF", mode = UsbLinkMode.PHONE_ROUTER,
+                gateway = "10.48.1.1", peerIp = "10.48.1.2", remoteSubnets = listOf("192.168.150.0/24"), canReach = listOf("g1"))),
         )
         val back = ConfigStore.fromJson(ConfigStore.toJson(c))
         assertEquals(c, back)

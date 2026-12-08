@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Plain HTTP is allowed app-wide because the RC32 boards on the phone's USB port only speak HTTP, at addresses only
+    known at run time (an IPv4 literal from the engine, 192.168.170-249.x or the link's own subnet), and the WebView
+    that shows an RC32's own web page honours only this global flag, not per-host rules.
+
+    This flag is not the control. The control is in code: Rc32Api only exists for the engine-reported address of a
+    board on a USB link that is up and builds its URLs from that literal alone, and the RC32 web page (Rc32WebScreen)
+    only loads, and only hands the board's login to, that same address; everything else opens in the browser without
+    it. The only other network use, the Tailscale package download, is HTTPS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

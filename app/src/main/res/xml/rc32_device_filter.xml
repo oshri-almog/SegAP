@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    RC32 boards (HaLowRouter firmware, Espressif's USB vendor id 0x303A = 12346): 0x4071 = 16497 with USB networking
+    on; 0x1001 = 4097 is the ESP32-S3's own USB serial port (USB networking off, or a flashing/safe-mode boot). Any
+    ESP32-S3 board shows as 0x1001 too: SegAP asks its console before offering anything, and shows nothing for a board
+    that doesn't answer like HaLowRouter.
+-->
+<resources>
+    <usb-device vendor-id="12346" product-id="16497" />
+    <usb-device vendor-id="12346" product-id="4097" />
+</resources>

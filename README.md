@@ -56,6 +56,10 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
 - Foreground notification with device count; status is polled from the engine.
 - **Two engines**: root (everything above) or, without root, [Shizuku](#without-root-the-shizuku-engine)
   (the phone's own hotspot, one network; root-only settings are greyed out).
+- **RC32 (HaLow) boards on USB** (root): plug in an RC32 running HaLowRouter and either the phone is its router
+  (it shares the phone's internet over its HaLow network) or the RC32 is the router (an internet source for the
+  hotspot, and a way into its HaLow network). Manage the RC32 from the app, and see the devices of its HaLow
+  network in the Status tab and the widget — see [RC32 (HaLow) over USB](#rc32-halow-over-usb).
 
 ## Screenshots
 
@@ -239,6 +243,72 @@ on it.
   present, for max devices and isolation) and starts tethering through `TetheringManager`.
 - Tested on the S10 (Android 12) and a Galaxy S24 Ultra (Android 16 / One UI 8.5).
 
+## RC32 (HaLow) over USB
+
+SegAP can use **Heltec RC32** boards running the [HaLowRouter](https://github.com/oshri-almog/HaLowRouter)
+firmware (Wi-Fi HaLow, 802.11ah), plugged into the phone's USB-C port (OTG). It needs **root** (whatever engine
+the hotspot uses) and works whether the hotspot is on or off: plugging in, unplugging or editing an RC32 never
+restarts the hotspot. Up to 4 RC32s.
+
+**First plug.** Plug the RC32 in and open SegAP (Android offers to open it). The **Networks** tab lists it under
+*USB networks (RC32)*:
+
+- *New RC32 plugged in* → **Add**. A new link starts as *RC32 is the router*.
+- *RC32 with USB networking off* (a factory-fresh board: USB networking is off by default) → **Turn it on**. SegAP
+  turns it on over the RC32's USB console (no login needed there); the RC32 restarts and is added by itself.
+- *RC32 in flashing/safe mode*: it booted for flashing; unplug it and plug it in again.
+
+**Two directions** (per RC32, in its editor; changing it also changes the RC32's USB mode, and it restarts):
+
+- **RC32 is the router** (the RC32's USB mode "lan"). The phone gets an address from the RC32's USB network
+  (192.168.170–249.x, by DHCP through Magisk's busybox `udhcpc`).
+  - *Use as internet source for the hotspot*: while the RC32 has internet, the hotspot's devices use it — only
+    the internet, never the RC32's own networks. Otherwise the phone's own connection.
+  - *Which Wi-Fi networks may reach the RC32 side*: those networks' devices can open the RC32's pages and reach
+    the networks behind it (NAT by the phone: the RC32 has no routes back).
+- **Phone is the router** (the RC32's USB uplink mode "wan": HaLowRouter newer than 1.5.0). The USB link is a SegAP network
+  with its own subnet (10.48.K.0/24 by default): the phone is .1, the RC32 gets a fixed address (.2) that SegAP
+  writes into it over its console. The RC32 then shares the phone's internet with its HaLow network.
+  - *Internet access*, *Reach your tailnet (Tailscale app)*, access to and from other networks — like a Wi-Fi
+    network.
+  - Edit the addressing while the RC32 is plugged in and SegAP writes it into the RC32 (it restarts).
+- Both: *Networks behind the RC32* (its HaLow or Wi-Fi LAN, *Fill from the RC32*), so your networks can reach
+  them; *Let other apps on this phone reach the RC32* (off: only SegAP opens its pages).
+
+**Managing the RC32** (*Manage RC32* on its card): status (HaLow, uplinks, USB), its name, HaLow and 2.4 GHz
+Wi-Fi settings and admin password, restart, firmware update, the devices in its network, and its **full web UI**
+inside SegAP, signed in automatically — limited to the RC32's address on the USB link; every other link opens in
+the browser without the login. SegAP keeps the RC32's login on the phone (default admin / admin; change it).
+If the password is lost, *Reset the RC32 password over USB* sets a new one through the console.
+
+**Devices**: the Status tab's *Via HaLow* section and the widget list every device in the RC32s' HaLow networks
+(one entry per device, without the phone itself).
+
+**Power.** One RC32 runs from the phone's port. For two or more, use a **self-powered** USB hub: the phone gives
+at most about 900 mA on OTG, and bus-powered hubs refuse the RC32's 500 mA configuration.
+
+**Check on the phone** (as root, e.g. `adb shell su`):
+
+```sh
+uname -r                                   # kernel (the S10 stock kernel names the RC32 usb0)
+ls /sys/class/net                          # usb0 (usb1, ...) while an RC32 is plugged in
+ip rule                                    # SegAP's rules: 10520, 10530 (RC32 tables 61000-61003), 21410, 21520
+cat /proc/sys/net/ipv4/conf/all/rp_filter /proc/sys/net/ipv4/conf/usb0/rp_filter   # usb0: 2 (loose)
+/data/adb/magisk/busybox udhcpc --help     # the DHCP client used when the RC32 is the router
+sh /data/adb/multihotspot/mh_engine.sh usb status   # what SegAP sees: USBDEV / USBLINK lines
+```
+
+The USB part's log is `/data/adb/multihotspot/usb/usb.log`.
+
+**Limits.**
+
+- The phone's own apps don't use the RC32's internet: Android doesn't know the USB link (only the hotspot does).
+- A phone-is-the-router link has no Tailscale exit node or shared subnet of its own, and no fixed IPs (the RC32's
+  address is fixed anyway).
+- On kernels that name the RC32's LAN-mode link `ethN` (not the S10's), Android's own Ethernet handling may claim
+  it. In uplink mode the RC32 uses a MAC that keeps the name `usbN` everywhere.
+- Needs root; with the Shizuku engine and without root the USB section is greyed out.
+
 ## Requirements
 
 - Android 11+ (minSdk 30), rooted with **Magisk**. On the S10, Magisk lives in the recovery partition: a
@@ -310,6 +380,8 @@ edit `$ndk` if yours is elsewhere). On Linux/macOS:
 - Up to 8 networks; each needs its own password (8–63 printable ASCII characters, no leading/trailing space).
 - IPv4 only. With *strict isolation* turned off (needed for casting/discovery), devices on all networks can
   reach each other directly over Wi-Fi.
+- RC32 over USB: root only, up to 4 boards; the phone's own apps don't use an RC32's internet (see
+  [RC32 (HaLow) over USB](#rc32-halow-over-usb)).
 - Without root only the Shizuku engine's subset works (see above). This is a personal project, not a Play Store
   app.
 
@@ -323,7 +395,9 @@ app/src/main/java/.../engine        HotspotBackend (root / Shizuku engines and t
 app/src/main/java/.../shizuku       HotspotUserService + HotspotCore (the phone's hotspot, run as shell by Shizuku)
 app/src/main/aidl/                  IHotspotService (app <-> Shizuku service)
 app/src/main/java/.../model         config model, IPv4/MAC helpers, validation, rate tracking
-app/src/main/java/.../ui            Compose screens (tabs: status, hotspot, networks, fixed IPs, logs; network editor; QR)
+app/src/main/java/.../rc32          RC32 (HaLowRouter) API client, logins, device list, console replies, USB link decisions
+app/src/main/java/.../ui            Compose screens (tabs: status, hotspot, networks, fixed IPs, logs; network and USB link
+                                    editors; Manage RC32 and its web page; QR)
 app/src/main/java/.../service       foreground service (notification, status polling)
 app/src/main/java/.../root          HostapdCtl (optional root hostapd control client for debugging)
 native/                             mhwl.c (Broadcom sta_info reader) + build script

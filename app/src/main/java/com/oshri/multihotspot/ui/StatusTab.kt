@@ -49,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,8 @@ import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.StaticLease
+import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.RemoteDevice
 import kotlinx.coroutines.launch
 
 /** Tab 1: hotspot on/off, problems, connected devices. */
@@ -75,6 +78,9 @@ fun StatusTab(padding: PaddingValues) {
     val error by HotspotController.error.collectAsStateWithLifecycle()
     val backend by HotspotController.backend.collectAsStateWithLifecycle()
     val checked by HotspotController.engineChecked.collectAsStateWithLifecycle()
+    val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
+    val usb by HotspotController.usb.collectAsStateWithLifecycle()
+    val remote by Rc32Manager.remoteDevices.collectAsStateWithLifecycle()
     val caps = capabilities()
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
@@ -98,7 +104,8 @@ fun StatusTab(padding: PaddingValues) {
                 radio = radioLine(config, status, backend),
                 bandNote = bandNote(config, status, backend),
                 engine = backend,
-                upstream = status.upstream,
+                // An RC32 as the internet source is named after its link, not its routing table.
+                upstream = status.upstream.takeIf { it.isNotBlank() }?.let { HotspotController.upstreamName(it) } ?: "",
                 devices = status.clients.size,
                 busy = busy,
                 // applied == null while running: started outside the app (or app data cleared) - offer to apply ours.
@@ -174,6 +181,34 @@ fun StatusTab(padding: PaddingValues) {
                 onFixedIp = { fixedIpFor = c },
                 onBlock = { blockFor = c },
             )
+        }
+
+        // The HaLow networks behind the phone's RC32s (only once there is a USB link).
+        if (usbAvailable && config.usbLinks.isNotEmpty()) {
+            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})") }
+            if (remote.isEmpty()) item(key = "halow:empty") {
+                Text(
+                    if (config.usbLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
+                    else "Plug in an RC32 to see the devices on its HaLow network.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            // By RC32 when there are several: each one's HaLow network may be another.
+            val byLink = remote.groupBy { it.linkId }
+            byLink.forEach { (linkId, devices) ->
+                if (byLink.size > 1) item(key = "halow:link:$linkId") {
+                    Text(
+                        "${config.networkName(linkId) ?: linkId} · ${devices.size} device${if (devices.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+                // Keys apart from the Wi-Fi devices': the same MAC can't be in both lists, but keys must never clash.
+                items(devices, key = { "halow:$linkId:${it.mac}" }) { d -> RemoteDeviceRow(d) }
+            }
         }
         item { Spacer(Modifier.height(8.dp)) }
     }
@@ -480,6 +515,55 @@ private fun ClientRow(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).width(220.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * A device on the HaLow side of an RC32 (from the RC32's network-wide list): no fixed IP or block here, those are the
+ * RC32's business. A router is another HaLowRouter unit.
+ */
+@Composable
+fun RemoteDeviceRow(device: RemoteDevice) {
+    Card(Modifier.fillMaxWidth().alpha(if (device.active) 1f else 0.6f)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (device.rssi != null) {
+                Column(Modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    SignalIcon(rssi = device.rssi, active = false)
+                    Text(
+                        "${device.rssi} dBm",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        device.host ?: "Unknown device",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (device.router) {
+                        Spacer(Modifier.width(6.dp))
+                        Tag("router")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(HALOW_COLOR, CircleShape))
+                    Spacer(Modifier.width(6.dp))
+                    Text(remoteDeviceLine(device), style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(
+                    device.mac,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

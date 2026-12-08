@@ -6,6 +6,8 @@ import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.HotspotProfile
 import com.oshri.multihotspot.model.MacMode
 import com.oshri.multihotspot.model.StaticLease
+import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.model.UsbLinkMode
 import com.oshri.multihotspot.model.WifiMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,6 +73,7 @@ class ConfigStore(private val file: File) {
                 c.profiles.forEach { put(profileToJson(it)) }
             })
             put("activeProfile", c.activeProfile)
+            put("usbLinks", JSONArray().apply { c.usbLinks.forEach { put(usbLinkToJson(it)) } })
         }
 
         private fun macMode(s: String) = runCatching { MacMode.valueOf(s) }.getOrDefault(MacMode.RANDOM)
@@ -85,6 +88,36 @@ class ConfigStore(private val file: File) {
             put("band5", pr.band5); put("channel5", pr.channel5)
             put("txPower", pr.txPower); put("bandwidth40", pr.bandwidth40); put("macMode", pr.macMode.name)
             pr.engineMode?.let { put("engineMode", it.name) }
+        }
+
+        fun usbLinkToJson(l: UsbLink): JSONObject = JSONObject().apply {
+            put("id", l.id); put("name", l.name); put("serial", l.serial); put("mode", l.mode.name); put("enabled", l.enabled)
+            put("gateway", l.gateway); put("prefix", l.prefix); put("peerIp", l.peerIp)
+            put("dns1", l.dns1); put("dns2", l.dns2)
+            put("internet", l.internet); put("tailscale", l.tailscale)
+            put("canReach", JSONArray(l.canReach)); put("remoteSubnets", JSONArray(l.remoteSubnets))
+            put("internetSource", l.internetSource); put("otherAppsMayReach", l.otherAppsMayReach)
+        }
+
+        /**
+         * Every key is optional (the format grows); null for an entry that isn't a link at all (no id). The caller
+         * skips those: a bad link must never cost the user the whole config, unlike a bad group.
+         */
+        fun usbLinkFromJson(l: JSONObject): UsbLink? {
+            val id = l.optString("id", "").trim()
+            if (id.isEmpty()) return null
+            fun strings(key: String) = l.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it, "") }.filter { it.isNotBlank() } } ?: emptyList()
+            return UsbLink(
+                id = id, name = l.optString("name", id), serial = l.optString("serial", ""),
+                mode = runCatching { UsbLinkMode.valueOf(l.optString("mode")) }.getOrDefault(UsbLinkMode.RC32_ROUTER),
+                enabled = l.optBoolean("enabled", true),
+                gateway = l.optString("gateway", ""), prefix = l.optInt("prefix", 24), peerIp = l.optString("peerIp", ""),
+                dns1 = l.optString("dns1", "1.1.1.1"), dns2 = l.optString("dns2", "8.8.8.8"),
+                internet = l.optBoolean("internet", true), tailscale = l.optBoolean("tailscale", false),
+                canReach = strings("canReach"), remoteSubnets = strings("remoteSubnets"),
+                internetSource = l.optBoolean("internetSource", false),
+                otherAppsMayReach = l.optBoolean("otherAppsMayReach", false),
+            )
         }
 
         fun profileFromJson(p: JSONObject): HotspotProfile {
@@ -132,6 +165,9 @@ class ConfigStore(private val file: File) {
             val profiles = o.optJSONArray("profiles")?.let { arr ->
                 (0 until arr.length()).map { profileFromJson(arr.getJSONObject(it)) }
             } ?: emptyList()
+            val usbLinks = o.optJSONArray("usbLinks")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { runCatching { usbLinkFromJson(it) }.getOrNull() } }
+            } ?: emptyList()
             val blocked = o.optJSONArray("blockedMacs")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } } ?: emptyList()
             return HotspotConfig(
                 ssid = o.optString("ssid", def.ssid),
@@ -153,6 +189,7 @@ class ConfigStore(private val file: File) {
                 engineMode = engineMode(o.optString("engineMode")),
                 profiles = profiles,
                 activeProfile = o.optString("activeProfile", ""),
+                usbLinks = usbLinks,
             )
         }
     }
