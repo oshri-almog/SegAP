@@ -18,10 +18,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.WifiTethering
@@ -68,9 +70,9 @@ import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.RemoteDevice
 import kotlinx.coroutines.launch
 
-/** Tab 1: hotspot on/off, problems, connected devices. */
+/** Tab 1: hotspot on/off, problems, connected devices; [onOpenMap] opens the network map. */
 @Composable
-fun StatusTab(padding: PaddingValues) {
+fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
     val config by HotspotController.config.collectAsStateWithLifecycle()
     val applied by HotspotController.applied.collectAsStateWithLifecycle()
     val status by HotspotController.status.collectAsStateWithLifecycle()
@@ -158,7 +160,7 @@ fun StatusTab(padding: PaddingValues) {
             MessageCard(title = "Fix before starting", text = problems.joinToString("\n") { "• $it" }, error = true)
         }
 
-        item { SectionHeader("Connected devices (${status.clients.size})") }
+        item { SectionHeader("Connected devices (${status.clients.size})", "Map", Icons.Default.AccountTree, onOpenMap) }
         if (status.clients.isEmpty()) item {
             Text(
                 if (status.state == EngineState.RUNNING) "No devices connected yet." else "Start the hotspot to see devices.",
@@ -185,7 +187,7 @@ fun StatusTab(padding: PaddingValues) {
 
         // The HaLow networks behind the phone's RC32s (only once there is a USB link).
         if (usbAvailable && config.usbLinks.isNotEmpty()) {
-            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})") }
+            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onOpenMap) }
             if (remote.isEmpty()) item(key = "halow:empty") {
                 Text(
                     if (config.usbLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
@@ -436,6 +438,7 @@ private fun ClientRow(
     onBlock: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val copy = rememberCopier()
     val active = client.uploadRate + client.downloadRate > 1024
     Card(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -492,6 +495,18 @@ private fun ClientRow(
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Device actions") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    client.ip?.let { ip ->
+                        DropdownMenuItem(
+                            text = { Text("Copy IP address") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                            onClick = { menu = false; copy(ip, ip) },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Copy MAC address") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                        onClick = { menu = false; copy(client.mac, client.mac) },
+                    )
                     DropdownMenuItem(
                         text = { Text(if (hasFixedIp) "Change fixed IP" else "Give fixed IP") },
                         leadingIcon = { Icon(Icons.Default.PushPin, null) },
@@ -526,8 +541,10 @@ private fun ClientRow(
  */
 @Composable
 fun RemoteDeviceRow(device: RemoteDevice) {
+    var menu by remember { mutableStateOf(false) }
+    val copy = rememberCopier()
     Card(Modifier.fillMaxWidth().alpha(if (device.active) 1f else 0.6f)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (device.rssi != null) {
                 Column(Modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     SignalIcon(rssi = device.rssi, active = false)
@@ -565,6 +582,23 @@ fun RemoteDeviceRow(device: RemoteDevice) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Device actions") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    device.ip?.let { ip ->
+                        DropdownMenuItem(
+                            text = { Text("Copy IP address") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                            onClick = { menu = false; copy(ip, ip) },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Copy MAC address") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                        onClick = { menu = false; copy(device.mac, device.mac) },
+                    )
+                }
+            }
         }
     }
 }
@@ -584,11 +618,16 @@ private fun RateText(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
 }
 
 @Composable
-fun SectionHeader(title: String, actionLabel: String? = null, onAction: () -> Unit = {}) {
+fun SectionHeader(
+    title: String,
+    actionLabel: String? = null,
+    actionIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Add,
+    onAction: () -> Unit = {},
+) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (actionLabel != null) FilledTonalButton(onClick = onAction) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(actionIcon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
             Text(actionLabel)
         }

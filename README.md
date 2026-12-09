@@ -41,7 +41,24 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
 - **Fixed IPs** per device, **block** devices.
 - **QR code** per network — scan to join with that network's password.
 - **Connected devices**: signal strength in dBm with animated bars, live download/upload rate,
-  total usage, link rate, hostname, IP, network.
+  total usage, link rate, hostname, IP, network. Each device's menu (also in *Via HaLow*) copies its IP or MAC
+  address.
+- **Network map** (*Map* on the Status tab's device headers): every device SegAP knows of in one tree — the phone under Internet,
+  the devices on its hotspot networks, and the HaLow networks behind its RC32s (each HaLowRouter unit and the
+  devices on it), laid out like HaLowRouter's own map. Pinch or double-tap to zoom. Tap a device for its addresses,
+  MAC and name, each with a copy button; the *Devices* tab lists them all with search and sorting, and the copy
+  button at the top copies the whole list as a table (pastes into a spreadsheet).
+  Each link shows how it is doing, coloured by quality: the signal at both ends (e.g. *-61/-58 dBm*: as the
+  remote hears its access point / as the access point hears it; *–/-58 dBm* when the remote doesn't report its
+  side) and the ping time and loss. Only while the map is open, the phone pings its own neighbours (hotspot
+  devices, the RC32s on USB) every 5 s, and SegAP asks its RC32s for their devices with *watch*: the HaLowRouter
+  units then ping theirs and report it, until a minute after the map closes (polling in the background starts no
+  pings). Readings from an RC32 that hasn't answered for 30 s are left out rather than shown as current. A link
+  whose pings get no reply is dashed, not an error: many devices don't answer pings. Two RC32s on the phone's USB
+  in one HaLow network are both under the phone; the link between them is a line just below their boxes, its
+  values on the last line of the remote one's box and in both boxes' details. The board-side values (the
+  remote's signal, the units' pings) need HaLowRouter firmware with link status; older firmware shows the signal
+  from the access point's side only.
 - Internet from the phone's **Wi-Fi (repeater mode) or mobile data**.
 - Full-screen app with five tabs: **Status** (hotspot and devices), **Hotspot** settings, **Networks**,
   **Fixed IPs** & blocked devices, **Logs**.
@@ -305,7 +322,10 @@ the browser without the login. SegAP keeps the RC32's login on the phone (defaul
 If the password is lost, *Reset the RC32 password over USB* sets a new one through the console.
 
 **Devices**: the Status tab's *Via HaLow* section and the widget list every device in the RC32s' HaLow networks
-(one entry per device, without the phone itself).
+(one entry per device, without the phone itself). The **network map** (*Map* on the Status tab) shows them in
+place: each RC32 on USB under the phone, the other HaLowRouter units of its network below it (an RC32's own base
+station too, marked *upstream*), and each unit's devices with their connection (HaLow, Wi-Fi 2.4 GHz, Ethernet,
+USB). A unit with client-list sharing off shows only its own devices; the map says so.
 
 **Power.** One RC32 runs from the phone's port. For two or more, use a **self-powered** USB hub: the phone gives
 at most about 900 mA on OTG, and bus-powered hubs refuse the RC32's 500 mA configuration.
@@ -342,8 +362,12 @@ The USB part's log is `/data/adb/multihotspot/usb/usb.log`.
 - Updating SegAP while links were up: the USB part switched to the new version within about 20 s, and the links
   stayed or came back up.
 
+- The network map (SegAP 1.4) with an RC32 on USB (*Phone is the router*) and a second RC32 over HaLow with a
+  tablet on its USB: the map showed phone → RC32 → RC32 → tablet with their addresses, the details and copy
+  buttons worked (Android 12 shows SegAP's own "Copied" message).
+
 Not tested yet: an RC32 as the hotspot's internet source, HaLow devices in the *Via HaLow* list and the widget,
-two RC32s at once on a hub, other phones.
+two RC32s at once on a hub, the network map with a mesh or with an RC32 that is a HaLow station, other phones.
 
 **Limits.**
 
@@ -455,13 +479,14 @@ app/src/main/java/.../model         config model (networks, profiles, USB links)
                                     profile editing, rate tracking
 app/src/main/java/.../data          ConfigStore (saved config), Prefs
 app/src/main/java/.../rc32          RC32 (HaLowRouter) API client, logins, device list, console replies, USB link decisions
+app/src/main/java/.../netmap        the network map: one tree of every known device (NetworkMap) and its layout (MapLayout)
 app/src/main/java/.../ui            Compose screens (tabs: status, hotspot, networks, fixed IPs, logs; profile drop-down;
-                                    network and USB link editors; Manage RC32 and its web page; QR)
+                                    network and USB link editors; Manage RC32 and its web page; network map; QR)
 app/src/main/java/.../widget        home-screen widget and its profile list
 app/src/main/java/.../service       foreground service (notification, status polling), BootReceiver (USB links after
                                     boot or an app update)
 app/src/main/java/.../root          HostapdCtl (optional root hostapd control client for debugging)
 native/                             mhwl.c (Broadcom sta_info reader) + build script
 app/src/test/                       unit tests (model, config writer, QR round-trip, rates, engine script guards, Shizuku
-                                    engine, profiles, USB links, RC32 API and console)
+                                    engine, profiles, USB links, RC32 API and console, network map)
 ```

@@ -4,6 +4,7 @@ import com.oshri.multihotspot.rc32.Rc32Clients
 import com.oshri.multihotspot.rc32.Rc32Device
 import com.oshri.multihotspot.rc32.Rc32Manager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,5 +74,19 @@ class Rc32ManagerTest {
         assertEquals(listOf("rc32-b", "tablet"), m.map { it.host })
         assertTrue(m[0].router)
         assertTrue(Rc32Manager.mergeDevices(emptyList(), emptySet()).isEmpty())
+    }
+
+    @Test fun watchOnlyWhileTheMapHolds() {
+        val plan = Rc32Manager::pollPlan
+        // Nothing asked yet: both; the devices with watch only while the network map is on screen.
+        assertEquals(Rc32Manager.PollPlan(status = true, clients = true, watch = false), plan(100_000, null, null, 0))
+        assertEquals(Rc32Manager.PollPlan(status = true, clients = true, watch = true), plan(100_000, null, null, 1))
+        // 5 s on: the devices again; the status too only with the map (every 5 s instead of 15 s).
+        assertEquals(Rc32Manager.PollPlan(status = false, clients = true, watch = false), plan(100_000, 95_000, 95_000, 0))
+        assertEquals(Rc32Manager.PollPlan(status = true, clients = true, watch = true), plan(100_000, 95_000, 95_000, 2))
+        // Only the status due: no devices call, so nothing to watch with.
+        assertEquals(Rc32Manager.PollPlan(status = true, clients = false, watch = false), plan(100_000, 85_000, 99_000, 0))
+        // Nothing due.
+        assertNull(plan(100_000, 99_000, 99_000, 1))
     }
 }

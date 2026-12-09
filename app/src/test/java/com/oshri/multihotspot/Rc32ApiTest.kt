@@ -218,6 +218,15 @@ class Rc32ApiTest {
         assertEquals(1, fake.calls.size)
     }
 
+    @Test fun clientsAskToWatchOnlyWhenTold() = runBlocking {
+        // ?watch=1 starts the boards' pings (the network map is on screen); a plain call only reads what is fresh.
+        val fake = Fake { _, _, _, _ -> Rc32Api.Response(200, clientsJson) }
+        val api = Rc32Api.forLink(link(), "2A84859DDDC4", store(), fake)!!
+        api.clients()
+        api.clients(watch = true)
+        assertEquals(listOf("http://192.168.222.1/api/clients", "http://192.168.222.1/api/clients?watch=1"), fake.calls.map { it.second })
+    }
+
     @Test fun oldPasswordStillWorksBeforeTheRestart() = runBlocking {
         val st = store()
         st.setPending("2A84859DDDC4", "new-pass")

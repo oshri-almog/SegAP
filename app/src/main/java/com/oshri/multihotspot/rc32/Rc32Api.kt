@@ -60,7 +60,13 @@ class Rc32Api internal constructor(
 
     suspend fun status(): Rc32Status = Rc32Status.parse(json(get("/api/status"))) ?: throw Rc32Error.BadResponse
 
-    suspend fun clients(): Rc32Clients = Rc32Clients.parse(json(get("/api/clients")))
+    /**
+     * The HaLow network's devices. [watch]: someone is looking at the links (the network map is on screen), so the
+     * board and the units it shares with ping their devices and uplinks for the next 60 s (?watch=1; firmware
+     * without link status ignores it). Without it the board only reports what is still fresh and starts no pings.
+     */
+    suspend fun clients(watch: Boolean = false): Rc32Clients =
+        Rc32Clients.parse(json(get(if (watch) "/api/clients?watch=1" else "/api/clients")))
 
     /** The running config (the admin password blanked by the board). */
     suspend fun config(): JSONObject = json(get("/api/config"))

@@ -135,6 +135,8 @@ sealed interface Overlay {
     data class Rc32(val linkId: String) : Overlay
     /** The RC32's own web pages, inside SegAP. */
     data class Rc32Web(val linkId: String) : Overlay
+    /** Every device SegAP knows of, as a map and a list. */
+    data object NetworkMap : Overlay
 }
 
 /** [onListening]: called once the screen listens for "an RC32 was plugged in" (see [HotspotController.usbAttached]). */
@@ -256,13 +258,14 @@ private fun OverlayScreen(o: Overlay, close: () -> Unit, open: (Overlay) -> Unit
             onChangeDirection = { openOrBack(Overlay.UsbLinkEditor(o.linkId)) },
         )
         is Overlay.Rc32Web -> Rc32WebScreen(linkId = o.linkId, onDone = close)
+        Overlay.NetworkMap -> NetworkMapScreen(onDone = close, onManageRc32 = { open(Overlay.Rc32(it)) })
     }
 }
 
 @Composable
 private fun TabContent(tab: Tab, padding: PaddingValues, onOpen: (Overlay) -> Unit) {
     when (tab) {
-        Tab.STATUS -> StatusTab(padding)
+        Tab.STATUS -> StatusTab(padding, onOpenMap = { onOpen(Overlay.NetworkMap) })
         Tab.HOTSPOT -> HotspotTab(padding)
         Tab.NETWORKS -> NetworksTab(
             padding,

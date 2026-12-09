@@ -44,6 +44,25 @@ data class Rc32Usb(
     val lanDefault: String,
 )
 
+/** A station of the RC32's HaLow access point (halow.clients[]), as the access point hears it. */
+data class Rc32HalowSta(
+    /** "AA:BB:..": the station's HaLow MAC (a HaLowRouter unit's: its WAN MAC). */
+    val mac: String,
+    /** dBm; null when unknown. */
+    val rssi: Int?,
+    val lastSeenMs: Long?,
+)
+
+/** A peer of the RC32's HaLow mesh link (halow.peers[]), as this RC32 hears it. */
+data class Rc32MeshPeer(
+    val mac: String,
+    /** dBm, averaged by the radio; null when unknown. */
+    val rssi: Int?,
+    /** Frames sent to the peer that were acknowledged / that failed, since the link came up. */
+    val txOk: Long?,
+    val txFail: Long?,
+)
+
 data class Rc32Halow(
     /** off, ap, sta, mesh_gw or mesh_point. */
     val mode: String,
@@ -57,11 +76,25 @@ data class Rc32Halow(
     val channel: Int?,
     /** Channel width in MHz. */
     val bw: Int?,
+    /** Access point: the associated stations, each with its signal. */
+    val clients: List<Rc32HalowSta> = emptyList(),
+    /** Mesh: the peers, each with its signal. */
+    val meshPeers: List<Rc32MeshPeer> = emptyList(),
+    /** Station mode: the access point's MAC; access point: its own. "" when not reported. */
+    val bssid: String = "",
+) {
     /** Access point: associated stations. */
-    val stations: Int,
+    val stations: Int get() = clients.size
+
     /** Mesh: peers. */
-    val peers: Int,
-)
+    val peers: Int get() = meshPeers.size
+
+    /** The access point's reading of station [mac], null if it isn't one or the signal is unknown. */
+    fun clientRssi(mac: String): Int? = clients.firstOrNull { it.mac.equals(mac, ignoreCase = true) }?.rssi
+
+    /** This RC32's reading of mesh peer [mac], null if it isn't one or the signal is unknown. */
+    fun peerRssi(mac: String): Int? = meshPeers.firstOrNull { it.mac.equals(mac, ignoreCase = true) }?.rssi
+}
 
 data class Rc32Wifi(
     /** off, ap, sta or apsta. */
@@ -146,8 +179,13 @@ data class Rc32Status(
                     connected = h.optBoolean("connected"), ssid = h.optString("ssid", ""),
                     region = h.optString("region", ""), ip = h.optString("ip", ""),
                     rssi = optInt(h, "rssi"), channel = optInt(h, "channel"), bw = optInt(h, "bw"),
-                    stations = h.optJSONArray("clients")?.length() ?: 0,
-                    peers = h.optJSONArray("peers")?.length() ?: 0,
+                    clients = objects(h.optJSONArray("clients")).map {
+                        Rc32HalowSta(it.optString("mac", ""), optInt(it, "rssi"), optLong(it, "last_seen_ms"))
+                    },
+                    meshPeers = objects(h.optJSONArray("peers")).map {
+                        Rc32MeshPeer(it.optString("mac", ""), optInt(it, "rssi"), optLong(it, "tx_ok"), optLong(it, "tx_fail"))
+                    },
+                    bssid = h.optString("bssid", ""),
                 ),
                 wifi = Rc32Wifi(
                     mode = w.optString("mode", "off"), apSsid = w.optString("ap_ssid", ""),
@@ -176,6 +214,16 @@ data class Rc32Unit(
     val fw: String,
     val self: Boolean,
     val ageS: Long?,
+    /**
+     * The link up to its parent (its uplink), as this unit measures it; null = unknown (older firmware, or not
+     * measured). [upRssi]: its own reading of its parent (HaLow station of its access point, mesh point of its peer,
+     * Wi-Fi station), null for wired uplinks. [upRttMs]/[upLoss]: its ping to its gateway (0 ms is valid; loss 0..100
+     * over the last probes, 100 = no reply). [upAgeS]: how old those readings are.
+     */
+    val upRssi: Int? = null,
+    val upRttMs: Int? = null,
+    val upLoss: Int? = null,
+    val upAgeS: Long? = null,
 )
 
 /** A device somewhere in the HaLow network, as one RC32 sees it (/api/clients devices[]). */
@@ -195,7 +243,21 @@ data class Rc32Device(
     val lastSeenS: Long?,
     /** In the asked RC32's own registry (fresher than what other units report). */
     val local: Boolean,
+    /** [unit]'s ping to it: round trip in ms (0 is valid) and loss 0..100 (100 = no reply); null = unknown. */
+    val rttMs: Int? = null,
+    val loss: Int? = null,
 )
+
+/**
+ * Of two entries for one device (same MAC) from the RC32s' lists, whether this one is the better: an active one over
+ * one that isn't (a device that moved to another unit is listed by its old unit for up to 2 h, inactive), then the
+ * entry of the unit it is attached to over another board's copy of it, then the freshest.
+ */
+fun Rc32Device.betterThan(o: Rc32Device): Boolean {
+    if (active != o.active) return active
+    if (unit == o.unit && local != o.local) return local
+    return (lastSeenS ?: Long.MAX_VALUE) < (o.lastSeenS ?: Long.MAX_VALUE)
+}
 
 /** /api/clients: the whole HaLow network's devices, from one RC32's point of view. */
 data class Rc32Clients(
@@ -212,7 +274,8 @@ data class Rc32Clients(
                 Rc32Unit(
                     name = it.optString("name", ""), ip = it.optString("ip", ""), mac = it.optString("mac", ""),
                     parent = it.optString("parent", ""), fw = it.optString("fw", ""), self = it.optBoolean("self"),
-                    ageS = optLong(it, "age_s"),
+                    ageS = optLong(it, "age_s"), upRssi = optInt(it, "up_rssi"), upRttMs = optInt(it, "up_rtt_ms"),
+                    upLoss = optInt(it, "up_loss"), upAgeS = optLong(it, "up_age_s"),
                 )
             },
             devices = objects(o.optJSONArray("devices")).mapNotNull {
@@ -221,7 +284,7 @@ data class Rc32Clients(
                     mac = mac, ip = optString(it, "ip"), iface = it.optString("iface", ""), host = optString(it, "host"),
                     rssi = optInt(it, "rssi"), unit = it.optString("unit", ""), kind = it.optString("kind", "client"),
                     active = it.optBoolean("active", true), lastSeenS = optLong(it, "last_seen_s"),
-                    local = it.optBoolean("local"),
+                    local = it.optBoolean("local"), rttMs = optInt(it, "rtt_ms"), loss = optInt(it, "loss"),
                 )
             },
         )

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** What SegAP last heard from the RC32 of one USB link. */
 data class Rc32State(
@@ -27,6 +28,12 @@ data class Rc32State(
     val wrongPassword: Boolean = false,
     /** When a call last worked (epoch ms, 0 = never). */
     val lastOk: Long = 0,
+    /**
+     * When [status] and [clients] last came (epoch ms, 0 = never). A failed call keeps the last answer: these say
+     * how old its readings are (the network map leaves out signal and ping values that are too old).
+     */
+    val statusAt: Long = 0,
+    val clientsAt: Long = 0,
 )
 
 /** A device in the HaLow network behind the phone's RC32s (merged over all links, see [Rc32Manager.mergeDevices]). */
@@ -53,13 +60,17 @@ data class RemoteDevice(
  *
  * Only while someone looks: [onUsbStatus] runs with every status refresh, and those come from the app's screen while
  * it is open and from the hotspot's service while the hotspot runs; it polls only when told the app is observed
- * (not for the widget, which has [refreshForWidget]). Each link: devices every 5 s, status every 15 s, one call at a
- * time; never through the root shell (a slow board must not hold up the engine's status).
+ * (not for the widget, which has [refreshForWidget]). Each link: devices every 5 s, status every 15 s (5 s while
+ * [holdFastStatus] is held), one call at a time; never through the root shell (a slow board must not hold up the
+ * engine's status). Only while that hold is held (the network map is on screen) does SegAP ask the boards to ping
+ * their devices ([Rc32Api.clients] watch): polling in the background must not keep the HaLow network probing.
  */
 object Rc32Manager {
 
     private const val CLIENTS_EVERY_MS = 5_000L
     private const val STATUS_EVERY_MS = 15_000L
+    /** While the network map is open: its signal readings (halow.rssi, halow.clients[]) stay fresh. */
+    private const val FAST_STATUS_EVERY_MS = 5_000L
     /** Status refreshes come every 2-5 s; a poll due within this margin is done now rather than one refresh later. */
     private const val SLACK_MS = 1_000L
 
@@ -80,6 +91,7 @@ object Rc32Manager {
     private val lastClients = mutableMapOf<String, Long>()
     private val lastStatus = mutableMapOf<String, Long>()
     private val running = mutableMapOf<String, Job>()
+    private val fastHolds = AtomicInteger(0)
 
     fun init(context: Context) {
         if (::store.isInitialized) return
@@ -117,6 +129,22 @@ object Rc32Manager {
         up.forEach { id -> poll(id, now) }
     }
 
+    /**
+     * The network map is on screen, until [releaseFastStatus]: status every 5 s instead of 15 s, and the devices are
+     * asked for with watch (the boards ping their links). Counted: each hold needs its own release. The first hold
+     * fetches both at the next refresh, so the pings start and the readings are fresh at once.
+     */
+    fun holdFastStatus() {
+        if (fastHolds.incrementAndGet() == 1) synchronized(running) {
+            lastClients.clear()
+            lastStatus.clear()
+        }
+    }
+
+    fun releaseFastStatus() {
+        fastHolds.updateAndGet { if (it > 0) it - 1 else 0 }
+    }
+
     /** Fetches link [linkId]'s status and devices now (e.g. after changing its settings). */
     fun refreshNow(linkId: String) {
         synchronized(running) {
@@ -136,7 +164,7 @@ object Rc32Manager {
         // Short timeouts of its own: the 3 s below can't stop a blocking HTTP call (at most 2 s per password tried).
         val api = Rc32Api.forLink(usb?.link(id), link.serial, store, widgetTransport) ?: return
         synchronized(running) { lastClients[id] = SystemClock.elapsedRealtime() }
-        withTimeoutOrNull(3_000) { fetch(id, { api.clients() }) { s, c -> s.copy(clients = c) } }
+        withTimeoutOrNull(3_000) { fetch(id, { api.clients() }) { s, c, at -> s.copy(clients = c, clientsAt = at) } }
     }
 
     /**
@@ -153,28 +181,41 @@ object Rc32Manager {
         }.map { it.id }.toSet()
     }
 
+    /** What one poll of a link asks for: its status, its devices, and whether with watch ([Rc32Api.clients]). */
+    internal data class PollPlan(val status: Boolean, val clients: Boolean, val watch: Boolean)
+
+    /**
+     * What is due at [now] (elapsed ms) for a link last asked for its status at [lastStatus] and its devices at
+     * [lastClients] (null: never), with [mapHolds] holds of the network map; null if nothing is.
+     */
+    internal fun pollPlan(now: Long, lastStatus: Long?, lastClients: Long?, mapHolds: Int): PollPlan? {
+        val every = if (mapHolds > 0) FAST_STATUS_EVERY_MS else STATUS_EVERY_MS
+        val wantStatus = lastStatus?.let { now - it >= every - SLACK_MS } ?: true
+        val wantClients = lastClients?.let { now - it >= CLIENTS_EVERY_MS - SLACK_MS } ?: true
+        if (!wantStatus && !wantClients) return null
+        return PollPlan(wantStatus, wantClients, watch = wantClients && mapHolds > 0)
+    }
+
     private fun poll(id: String, now: Long) {
         val api = api(id) ?: return
         synchronized(running) {
             if (running[id]?.isActive == true) return
-            val wantStatus = lastStatus[id]?.let { now - it >= STATUS_EVERY_MS - SLACK_MS } ?: true
-            val wantClients = lastClients[id]?.let { now - it >= CLIENTS_EVERY_MS - SLACK_MS } ?: true
-            if (!wantStatus && !wantClients) return
-            if (wantStatus) lastStatus[id] = now
-            if (wantClients) lastClients[id] = now
+            val plan = pollPlan(now, lastStatus[id], lastClients[id], fastHolds.get()) ?: return
+            if (plan.status) lastStatus[id] = now
+            if (plan.clients) lastClients[id] = now
             running[id] = scope.launch {
-                if (wantStatus) fetch(id, { api.status() }) { s, v -> s.copy(status = v) }
-                if (wantClients) fetch(id, { api.clients() }) { s, v -> s.copy(clients = v) }
+                if (plan.status) fetch(id, { api.status() }) { s, v, at -> s.copy(status = v, statusAt = at) }
+                if (plan.clients) fetch(id, { api.clients(plan.watch) }) { s, v, at -> s.copy(clients = v, clientsAt = at) }
             }
         }
     }
 
-    /** Runs one call; its result ([put] into the link's state) or its error goes into [states]. */
-    private suspend fun <T> fetch(id: String, call: suspend () -> T, put: (Rc32State, T) -> Rc32State) {
+    /** Runs one call; its result ([put] into the link's state, with when it came) or its error goes into [states]. */
+    private suspend fun <T> fetch(id: String, call: suspend () -> T, put: (Rc32State, T, Long) -> Rc32State) {
         val change: (Rc32State) -> Rc32State = try {
             val v = call()
             val at = System.currentTimeMillis()
-            val worked: (Rc32State) -> Rc32State = { s -> put(s, v).copy(error = null, wrongPassword = false, lastOk = at) }
+            val worked: (Rc32State) -> Rc32State = { s -> put(s, v, at).copy(error = null, wrongPassword = false, lastOk = at) }
             worked
         } catch (e: Rc32Error) {
             { s -> s.copy(error = e.friendly, wrongPassword = e is Rc32Error.Unauthorized) }
@@ -198,8 +239,8 @@ object Rc32Manager {
 
     /**
      * One list from every link's view of the HaLow network ([perLink], in link order). RC32s in the same HaLow
-     * network report much the same devices, each from where it stands, so each MAC is kept once: the entry from the
-     * RC32 the device is attached to (local), else the freshest. The phone's own end of every USB link ([hostMacs],
+     * network report much the same devices, each from where it stands, so each MAC is kept once ([betterThan]: the
+     * active entry, from the unit it is attached to, else the freshest). The phone's own end of every USB link ([hostMacs],
      * lowercase) is left out: an RC32 lists it as one of its clients, and with several RC32s each also reports the
      * phone's link to the others.
      */
@@ -211,7 +252,7 @@ object Rc32Manager {
                 val key = d.mac.lowercase()
                 if (key in phone) continue
                 val old = best[key]?.second
-                if (old == null || better(d, old)) best[key] = linkId to d
+                if (old == null || d.betterThan(old)) best[key] = linkId to d
             }
         }
         return best.values.map { (linkId, d) ->
@@ -220,10 +261,5 @@ object Rc32Manager {
                 router = d.kind == "router", active = d.active, lastSeenS = d.lastSeenS,
             )
         }
-    }
-
-    private fun better(a: Rc32Device, b: Rc32Device): Boolean {
-        if (a.local != b.local) return a.local
-        return (a.lastSeenS ?: Long.MAX_VALUE) < (b.lastSeenS ?: Long.MAX_VALUE)
     }
 }
