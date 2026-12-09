@@ -48,17 +48,18 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
   devices on it), laid out like HaLowRouter's own map. Pinch or double-tap to zoom. Tap a device for its addresses,
   MAC and name, each with a copy button; the *Devices* tab lists them all with search and sorting, and the copy
   button at the top copies the whole list as a table (pastes into a spreadsheet).
-  Each link shows how it is doing, coloured by quality: the signal at both ends (e.g. *-61/-58 dBm*: as the
-  remote hears its access point / as the access point hears it; *–/-58 dBm* when the remote doesn't report its
-  side) and the ping time and loss. Only while the map is open, the phone pings its own neighbours (hotspot
+  Each link shows how it is doing, coloured by quality: on a link between routers the signal at both ends (e.g.
+  *-61/-58 dBm*: as the remote hears its access point / as the access point hears it; *–/-58 dBm* when the remote
+  doesn't report its side), on an end device the one value its access point measures, then the ping time and
+  loss. Only while the map is open, the phone pings its own neighbours (hotspot
   devices, the RC32s on USB) every 5 s, and SegAP asks its RC32s for their devices with *watch*: the HaLowRouter
   units then ping theirs and report it, until a minute after the map closes (polling in the background starts no
   pings). Readings from an RC32 that hasn't answered for 30 s are left out rather than shown as current. A link
   whose pings get no reply is dashed, not an error: many devices don't answer pings. Two RC32s on the phone's USB
   in one HaLow network are both under the phone; the link between them is a line just below their boxes, its
   values on the last line of the remote one's box and in both boxes' details. The board-side values (the
-  remote's signal, the units' pings) need HaLowRouter firmware with link status; older firmware shows the signal
-  from the access point's side only.
+  remote's signal, the units' pings) need HaLowRouter 1.7.0 or newer; older firmware shows the signal from the
+  access point's side only.
 - Internet from the phone's **Wi-Fi (repeater mode) or mobile data**.
 - Full-screen app with five tabs: **Status** (hotspot and devices), **Hotspot** settings, **Networks**,
   **Fixed IPs** & blocked devices, **Logs**.
@@ -365,9 +366,14 @@ The USB part's log is `/data/adb/multihotspot/usb/usb.log`.
 - The network map (SegAP 1.4) with an RC32 on USB (*Phone is the router*) and a second RC32 over HaLow with a
   tablet on its USB: the map showed phone → RC32 → RC32 → tablet with their addresses, the details and copy
   buttons worked (Android 12 shows SegAP's own "Copied" message).
+- Link status (SegAP 1.4, both RC32s on pre-release builds of HaLowRouter 1.7.0, a XIAO on 1.6.0 as a second
+  HaLow station with a phone on its USB): the phone's own ping of the RC32 on USB, 2.2 ms with no loss (Android's
+  `ping` runs from the app); the HaLow link between the RC32s with both signals, *-3/-4 dBm*, and its ping time; the XIAO's link
+  as *–/-29 dBm* (1.6.0 doesn't report its side); the tablet on the second RC32's USB, 8 ms.
 
 Not tested yet: an RC32 as the hotspot's internet source, HaLow devices in the *Via HaLow* list and the widget,
-two RC32s at once on a hub, the network map with a mesh or with an RC32 that is a HaLow station, other phones.
+two RC32s at once on a hub (and the link between them on the map), the network map with a mesh or with an RC32
+on USB that is a HaLow station, the phone's pings of its hotspot devices, other phones.
 
 **Limits.**
 
@@ -461,7 +467,8 @@ edit `$ndk` if yours is elsewhere). On Linux/macOS:
 - IPv4 only. With *strict isolation* turned off (needed for casting/discovery), devices on all networks can
   reach each other directly over Wi-Fi.
 - RC32 over USB: root only, up to 4 boards; the phone's own apps don't use an RC32's internet; *Phone is the
-  router* needs HaLowRouter 1.6.0 or newer (see [RC32 (HaLow) over USB](#rc32-halow-over-usb)).
+  router* needs HaLowRouter 1.6.0 or newer, and the boards' side of the map's link status 1.7.0 or newer (see
+  [RC32 (HaLow) over USB](#rc32-halow-over-usb)).
 - Without root only the Shizuku engine's subset works (see above). This is a personal project, not a Play Store
   app.
 
