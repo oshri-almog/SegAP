@@ -1,28 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One connected device in the widget: network colour, name, IP, network. -->
+<!-- One device in the widget's tree (or a note): tree guide, connection colour, name, IP, link (signal, ping). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/row_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
-    android:orientation="horizontal"
-    android:paddingTop="3dp"
-    android:paddingBottom="3dp">
+    android:layoutDirection="ltr"
+    android:orientation="horizontal">
+
+    <!-- Box-drawing guides, tall and narrow so the lines of one row meet the next; left to right in any locale, so
+         they point at the names. -->
+    <TextView
+        android:id="@+id/row_guide"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:fontFamily="monospace"
+        android:importantForAccessibility="no"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textColor="#66FFFFFF"
+        android:textScaleX="0.6"
+        android:textSize="18sp" />
 
     <TextView
         android:id="@+id/row_dot"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_marginStart="2dp"
+        android:importantForAccessibility="no"
         android:text="@string/widget_dot"
-        android:textSize="12sp" />
+        android:textSize="10sp" />
 
     <TextView
         android:id="@+id/row_name"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="6dp"
+        android:layout_marginStart="5dp"
         android:layout_weight="1"
         android:ellipsize="end"
         android:maxLines="1"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
         android:textColor="#FFFFFFFF"
         android:textSize="13sp" />
 
@@ -30,20 +48,20 @@
         android:id="@+id/row_ip"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:fontFamily="monospace"
         android:maxLines="1"
         android:textColor="#D9FFFFFF"
         android:textSize="12sp" />
 
     <TextView
-        android:id="@+id/row_network"
+        android:id="@+id/row_hint"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:maxWidth="80dp"
+        android:maxWidth="120dp"
         android:textColor="#B3FFFFFF"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 </LinearLayout>

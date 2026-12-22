@@ -70,8 +70,9 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
   hotspot restarts with it, on the profile's engine); the Hotspot tab edits any profile without putting it in use.
   The lists show each profile's Wi-Fi name, the channel its engine really uses, and its engine when it isn't
   Automatic. The networks and their passwords are shared by all profiles.
-- **Home-screen widget**: hotspot on/off button, profile picker, Wi-Fi name, channel and internet source, and the connected
-  devices with their IPs and networks (Hotspot tab → *Add to home screen*, or from the launcher's widget list).
+- **Home-screen widget**: hotspot on/off button, profile picker, Wi-Fi name, channel and internet source, and every
+  device as a scrolling tree — each network with its devices, each RC32 with its HaLow units and theirs — with IPs
+  (Hotspot tab → *Add to home screen*, or from the launcher's widget list).
 - Foreground notification with device count; status is polled from the engine.
 - **Two engines**: root (everything above) or, without root, [Shizuku](#without-root-the-shizuku-engine)
   (the phone's own hotspot, one network; root-only settings are greyed out).
@@ -80,6 +81,9 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
   hotspot, and a way into its HaLow network). Manage the RC32 from the app, and see the devices of its HaLow
   network in the Status tab and the widget. Use HaLowRouter 1.5.0 or newer (older versions weren't tested); the
   phone as the RC32's router needs 1.6.0 — see [RC32 (HaLow) over USB](#rc32-halow-over-usb).
+- **Management server** (preview, optional): enroll the phone with your own self-hosted server, reached over
+  Tailscale, to see and manage many phones and their HaLow networks from one web UI — see
+  [Management server (preview)](#management-server-preview).
 
 ## Screenshots
 
@@ -113,9 +117,12 @@ blurred, and the QR code is replaced by a sample.
 ### Home-screen widget
 
 The hotspot at a glance without opening the app: on/off, Wi-Fi name, channel and internet source, the profile in
-use, and the connected devices with their IP and network. **Turn on / Turn off** starts or stops the hotspot right
-from the home screen, the profile button opens a list to switch profile (the hotspot restarts with it), and tapping
-the widget opens the app. Add it from the Hotspot tab (*Add to home screen*) or the launcher's widget list.
+use, and every device SegAP knows of, as a tree under the phone (the network map's tree): each hotspot network with
+its device count and its devices, then each RC32 on USB with the HaLowRouter units behind it and each unit's
+devices. Each device shows its IP and, where known, its signal and ping; the list scrolls, however many there are.
+**Turn on / Turn off** starts or stops the hotspot right from the home screen, the profile button opens a list to
+switch profile (the hotspot restarts with it), and tapping the widget or a device opens the app. Add it from the
+Hotspot tab (*Add to home screen*) or the launcher's widget list.
 
 <table>
 <tr>
@@ -391,6 +398,37 @@ on USB that is a HaLow station, the phone's pings of its hotspot devices, other 
   in HaLowRouter's firmware README.
 - Needs root. Without root the USB section says "Needs root (Magisk)"; saved links are kept.
 
+## Management server (preview)
+
+A self-hosted management server (`server/` in this repository, run with Docker) can watch and manage many SegAP
+phones and the HaLowRouter networks behind them from one web UI: their status and hotspot devices, battery and
+(optionally) location, the RC32 boards on their USB ports with the HaLow units behind them, and statistics over
+time. From the server you can change the whole SegAP configuration (with history), choose the profile in use,
+start and stop the hotspot, switch networks on and off, ping from the phone, read the phone's logs, and relay
+calls to the HaLowRouter boards' `/api/` (only to the phone's own boards and their HaLow networks). The protocol
+is in [server/PROTOCOL.md](server/PROTOCOL.md).
+
+- **Enrolling**: create an enrollment code on the server, then on the phone open the Hotspot tab → *Management
+  server* → *Connect to a server*, enter the server's address and the code, and tap **Enroll**. Or scan the
+  server's QR code with the camera: it opens SegAP (`segap://mgmt/enroll?...`) with both filled in, and SegAP asks
+  before it enrolls. A code works once, for 24 hours. Enrolling again (with a new code) replaces the old enrollment;
+  *Forget this server* deletes it.
+- **Reachable only over Tailscale**: the server listens on its tailnet only, so the phone needs the Tailscale app
+  on and signed in to the same tailnet. The phone always connects out to the server (it works on mobile data and
+  behind any NAT) and keeps one connection open, reconnecting by itself.
+- **Notification**: while the phone is enrolled and *Connected to the server* is on, SegAP keeps a quiet
+  notification *Managed by <server>* (a foreground service, so Android doesn't stop it); it starts again after
+  the phone restarts. Turn *Connected to the server* off to disconnect without forgetting the server.
+- **Location sharing** is off by default. *Share this phone's location* asks for the location permission (allow
+  it while using the app) and then sends the phone's position (Android's GPS and network location, no Google
+  services) with its reports, only while the server asks for it, for maps of signal strength by place. With the
+  screen off the position keeps coming while the notification shows; after a restart it resumes once SegAP is
+  opened (Android allows location for a service started at boot only after that).
+- While the server can't be reached the phone keeps up to 24 hours of reports (one per 5 minutes) and sends them
+  when it is back. Changes made on the phone reach the server as a new revision of its configuration.
+- The server sees the configuration as it is, Wi-Fi passwords included, and keeps them encrypted. Enroll only
+  with a server you run.
+
 ## Requirements
 
 - Android 11+ (minSdk 30), rooted with **Magisk**. On the S10, Magisk lives in the recovery partition: a
@@ -427,7 +465,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Open the app on the phone and grant root when Magisk asks.
 
-`./gradlew assembleRelease` builds a shrunk (R8) release APK, about 2 MB. To sign it, add
+`./gradlew assembleRelease` builds a shrunk (R8) release APK, about 3.5 MB. To sign it, add
 `segap.signing=<path>` to `local.properties`, pointing to a properties file with `storeFile`, `storePassword`,
 `keyAlias` and `keyPassword`; without it the release APK is unsigned. A debug build and the published release are
 signed with different keys, so switching between them means uninstalling first (the app's settings are lost).
@@ -486,6 +524,8 @@ app/src/main/java/.../model         config model (networks, profiles, USB links)
                                     profile editing, rate tracking
 app/src/main/java/.../data          ConfigStore (saved config), Prefs
 app/src/main/java/.../rc32          RC32 (HaLowRouter) API client, logins, device list, console replies, USB link decisions
+app/src/main/java/.../mgmt          management agent: enrollment, the connection to the management server, telemetry,
+                                    the server's requests (AgentOps), offline reports (TelBuffer), its service
 app/src/main/java/.../netmap        the network map: one tree of every known device (NetworkMap) and its layout (MapLayout)
 app/src/main/java/.../ui            Compose screens (tabs: status, hotspot, networks, fixed IPs, logs; profile drop-down;
                                     network and USB link editors; Manage RC32 and its web page; network map; QR)
@@ -495,5 +535,5 @@ app/src/main/java/.../service       foreground service (notification, status pol
 app/src/main/java/.../root          HostapdCtl (optional root hostapd control client for debugging)
 native/                             mhwl.c (Broadcom sta_info reader) + build script
 app/src/test/                       unit tests (model, config writer, QR round-trip, rates, engine script guards, Shizuku
-                                    engine, profiles, USB links, RC32 API and console, network map)
+                                    engine, profiles, USB links, RC32 API and console, network map, management agent)
 ```

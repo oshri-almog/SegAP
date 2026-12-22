@@ -12,15 +12,18 @@ import com.oshri.multihotspot.data.Prefs
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.engine.Capabilities
 import com.oshri.multihotspot.engine.Engine
+import com.oshri.multihotspot.engine.EngineChoice
 import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.engine.HotspotBackend
 import com.oshri.multihotspot.engine.RootBackend
+import com.oshri.multihotspot.engine.RootCheckOnce
 import com.oshri.multihotspot.engine.RootShell
 import com.oshri.multihotspot.engine.ShizukuBackend
 import com.oshri.multihotspot.engine.ShizukuSupport
 import com.oshri.multihotspot.engine.TailscalePackage
 import com.oshri.multihotspot.engine.UsbDevice
 import com.oshri.multihotspot.engine.UsbStatus
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
@@ -173,7 +176,8 @@ object HotspotController {
         _engineMode.value = _config.value.engineMode ?: EngineMode.AUTO
         _owner.value = prefs.owner
         // Shizuku hands over its binder asynchronously (and again after it restarts).
-        Shizuku.addBinderReceivedListenerSticky { _shizuku.value = ShizukuSupport.state(appContext); appScope.launch { refresh() } }
+        // Off screen (the management agent keeps the process): no su beyond the process's one check (see refresh).
+        Shizuku.addBinderReceivedListenerSticky { _shizuku.value = ShizukuSupport.state(appContext); appScope.launch { refresh(probeRoot = appVisible) } }
         Shizuku.addBinderDeadListener { _shizuku.value = ShizukuSupport.state(appContext) }
         HotspotWidget.observe(appContext, appScope)
     }
@@ -282,10 +286,44 @@ object HotspotController {
         val running = _status.value.state == EngineState.RUNNING
         val runningOn = _owner.value
         updateConfig(c.withSettingsOf(saved))
-        _root.value = _root.value.takeIf { it == true } // a "no root" from before may be stale now
+        forgetNoRoot()
         followProfileEngine(running, runningOn, saved, applyNow = false)
         return null
     }
+
+    /**
+     * Saves a whole config the management server sent (config.put) as the app's editors save its parts. The agent has
+     * refused what only the app's own steps change: a USB link's direction ([setUsbLinkDirection]), a new engine for
+     * the profile in use while an engine owns the hotspot, and any USB link change without root ([rootForRequest]).
+     * A new engine otherwise is followed as in [saveProfile] (an owner out of reach is dropped, a stale "no root"
+     * forgotten); a phone-is-the-router link whose addressing changed has it written into its plugged-in RC32, as in
+     * [saveUsbLink] (the USB part's status is read first if root was only just found). The hotspot's own settings
+     * wait for Apply.
+     */
+    suspend fun saveFromServer(newConfig: HotspotConfig) {
+        val old = _config.value
+        val engineChanged = (newConfig.engineMode ?: EngineMode.AUTO) != (old.engineMode ?: EngineMode.AUTO)
+        // The engine running the hotspot can't be reached any more (Shizuku stopped): forget that hotspot.
+        if (engineChanged && _owner.value != null && ownerUnreachable()) forgetOwner()
+        updateConfig(newConfig)
+        if (engineChanged) {
+            forgetNoRoot()
+            appScope.launch { refresh(probeRoot = appVisible) }
+        }
+        val saved = _config.value
+        if (UsbOps.linksToSetUp(old, saved) { true }.isEmpty()) return
+        // Which boards are plugged in: the USB part's status, read now if root was only just found (off screen).
+        if (_usb.value == null && _root.value == true) refreshUsb()
+        val usb = _usb.value
+        UsbOps.linksToSetUp(old, saved) { serial -> usb?.device(serial) != null }
+            .forEach { id -> appScope.launch { setUpRc32(id) } }
+    }
+
+    /**
+     * Root for a change the management server asked for that only root carries out (USB links): asked as a start
+     * asks it (again while missing, at most every 30 s; 10 min while Shizuku can stand in), not only what is known.
+     */
+    suspend fun rootForRequest(): Boolean = rootOk()
 
     /** Would the hotspot, if running now on [runningOn], move to another engine for a profile using [mode]? */
     fun movesEngine(runningOn: BackendKind?, mode: EngineMode?): Boolean =
@@ -336,7 +374,7 @@ object HotspotController {
         if (_owner.value != null) forgetOwner()
         // Saved with the profile in use (updateConfig keeps the active profile in step).
         updateConfig(_config.value.copy(engineMode = mode))
-        _root.value = _root.value.takeIf { it == true } // a "no root" from before may be stale now
+        forgetNoRoot()
         appScope.launch { refresh() }
     }
 
@@ -375,9 +413,23 @@ object HotspotController {
 
     private var lastRootCheck = 0L
 
-    /** Root, checked again while it's missing at most every 30 s (10 min while Shizuku can stand in); each check runs su. */
-    private suspend fun rootOk(): Boolean {
+    /** Off screen, root is asked once per process at most (the agent's reports, boot, the USB part's question). */
+    private val rootCheck = RootCheckOnce(appScope) { checkRoot() }
+
+    /** A "no root" from before may be stale now (another engine was chosen): forgotten, and may be asked once more. */
+    private fun forgetNoRoot() {
+        if (_root.value == true) return
+        _root.value = null
+        rootCheck.reopen()
+    }
+
+    /**
+     * Root, checked again while it's missing at most every 30 s (10 min while Shizuku can stand in); each check runs su.
+     * [probe] false (off screen): only what is known (see [refresh], which asks [rootCheck] first).
+     */
+    private suspend fun rootOk(probe: Boolean = true): Boolean {
         if (_root.value == true) return true
+        if (!probe) return false
         val wait = if (_shizuku.value == ShizukuSupport.State.READY) 600_000 else 30_000
         if (_root.value == false && SystemClock.elapsedRealtime() - lastRootCheck < wait) return false
         return checkRoot()
@@ -388,18 +440,18 @@ object HotspotController {
      * [forStart]: the start itself is choosing - it must not just keep the engine in use before (that is for status
      * polls during a start or stop); after switching to a profile with another engine that would restart the old one.
      */
-    private suspend fun chooseBackend(forStart: Boolean = false): BackendKind? {
+    private suspend fun chooseBackend(forStart: Boolean = false, probeRoot: Boolean = true): BackendKind? {
         val shz = ShizukuSupport.state(appContext).also { _shizuku.value = it }
         if (!forStart && (_busy.value != null || opLock.isLocked)) _backend.value?.let { return it }
         _owner.value?.let { owner ->
             // Without root nothing the root engine started can still run (e.g. rebooted without Magisk).
-            if (owner == BackendKind.ROOT && !rootOk()) forgetOwner() else return owner
+            if (owner == BackendKind.ROOT && !rootOk(probeRoot)) forgetOwner() else return owner
         }
         val ready = shz == ShizukuSupport.State.READY
         return when (_engineMode.value) {
-            EngineMode.ROOT -> BackendKind.ROOT.takeIf { rootOk() }
+            EngineMode.ROOT -> BackendKind.ROOT.takeIf { rootOk(probeRoot) }
             EngineMode.SHIZUKU -> BackendKind.SHIZUKU.takeIf { ready }
-            EngineMode.AUTO -> if (rootOk()) BackendKind.ROOT else BackendKind.SHIZUKU.takeIf { ready }
+            EngineMode.AUTO -> if (rootOk(probeRoot)) BackendKind.ROOT else BackendKind.SHIZUKU.takeIf { ready }
         }
     }
 
@@ -435,17 +487,33 @@ object HotspotController {
     private val rates = com.oshri.multihotspot.model.RateTracker({ android.os.SystemClock.elapsedRealtime() })
     private var tailscaleGcDone = false
 
-    suspend fun refresh() {
-        val kind = chooseBackend()
-        _backend.value = kind
-        _engineChecked.value = true
-        when (kind) {
-            null -> _status.value = EngineStatus(state = EngineState.UNKNOWN)
-            BackendKind.ROOT -> refreshRoot()
-            BackendKind.SHIZUKU -> refreshShizuku()
+    /** When [refresh] last finished (elapsed ms, 0 = never): the management agent refreshes only what is stale. */
+    @Volatile var lastRefreshAt = 0L
+        private set
+
+    /**
+     * Reads the engine's status (and the USB part's). [probeRoot] false (the management agent while SegAP isn't on
+     * screen): root is asked only by the process's one [rootCheck] (a "no" is never asked again: that would be a
+     * Magisk toast every report); while the engine to read depends on a root answer still unknown, the engine status
+     * stays as it was.
+     */
+    suspend fun refresh(probeRoot: Boolean = true) {
+        if (!probeRoot && EngineChoice.needsRootAnswer(_root.value, _owner.value, _engineMode.value)) {
+            rootCheck.ask(_root.value, busy = _busy.value != null)
+        }
+        if (probeRoot || !EngineChoice.needsRootAnswer(_root.value, _owner.value, _engineMode.value)) {
+            val kind = chooseBackend(probeRoot = probeRoot)
+            _backend.value = kind
+            _engineChecked.value = true
+            when (kind) {
+                null -> _status.value = EngineStatus(state = EngineState.UNKNOWN)
+                BackendKind.ROOT -> refreshRoot()
+                BackendKind.SHIZUKU -> refreshShizuku()
+            }
         }
         // Whatever engine the hotspot uses: USB links only need root.
         refreshUsb()
+        lastRefreshAt = SystemClock.elapsedRealtime()
     }
 
     private suspend fun refreshShizuku() {
@@ -734,20 +802,19 @@ object HotspotController {
         visibleActivities = (visibleActivities + if (visible) 1 else -1).coerceAtLeast(0)
     }
 
-    private val appVisible: Boolean get() = visibleActivities > 0
+    /** An activity of SegAP is on screen (started). */
+    val appVisible: Boolean get() = visibleActivities > 0
 
     /** The hotspot's internet source as the user knows it ("RC32 <link name>" instead of the RC32's routing table). */
     fun upstreamName(upstream: String): String = UsbOps.upstreamName(upstream, _usb.value, _config.value)
 
-    private var usbRootAsked = false
-
     private suspend fun refreshUsb() {
-        // A profile on Shizuku never runs su for the hotspot; links need root, so it is asked once (per process) if
-        // there are any, or once an RC32 is plugged in (Android lists USB devices without root): else a rooted phone
-        // on Shizuku could never add its first link.
-        if (_root.value == null && !usbRootAsked && _busy.value == null && (_config.value.usbLinks.isNotEmpty() || rc32Attached())) {
-            usbRootAsked = true
-            checkRoot()
+        // A profile on Shizuku never runs su for the hotspot; links need root, so it is asked once (per process, on
+        // screen or off: [rootCheck]) if there are any, switched on or not, or once an RC32 is plugged in (Android
+        // lists USB devices without root): else a rooted phone on Shizuku could never add its first link, and an
+        // enrolled phone off screen could never apply a link the server switches on or changes.
+        if (_root.value == null && (_config.value.usbLinks.isNotEmpty() || rc32Attached())) {
+            rootCheck.ask(_root.value, busy = _busy.value != null)
         }
         if (_root.value != true) {
             _usb.value = null
@@ -760,14 +827,16 @@ object HotspotController {
         _usb.value = u
         trackUsbOps(u)
         syncUsb(wait = false)
-        Rc32Manager.onUsbStatus(u, _config.value, observed = appVisible || HotspotService.running)
+        // The management agent observes too: its telemetry carries the boards' readings (it refreshes once per report).
+        Rc32Manager.onUsbStatus(u, _config.value, observed = appVisible || HotspotService.running || MgmtAgent.active)
         if (appVisible) probeBoards(u)
     }
 
     /** At boot (or after an update): brings the USB links up without waiting for the app to be opened. */
     suspend fun onBoot() {
         if (_config.value.usbLinks.none { it.enabled }) return // no su (and no Magisk toast) for phones without links
-        if (!checkRoot()) return
+        // The process's one check off screen (the management agent's first report may be asking it already).
+        if (rootCheck.ask(_root.value, busy = _busy.value != null) != true) return
         refreshUsb()
     }
 

@@ -275,7 +275,8 @@ private val CONN_LIGHT = mapOf(
     MapConn.HALOW to Color(0xFF0B6BCB), MapConn.HALOW_MESH to Color(0xFF8250DF), MapConn.WIFI to Color(0xFF1A7F37),
     MapConn.ETHERNET to Color(0xFF9A7B00), MapConn.USB to Color(0xFFCF222E),
 )
-private val CONN_DARK = mapOf(
+/** Also the widget's (it is dark). */
+internal val CONN_DARK = mapOf(
     MapConn.HALOW to Color(0xFF4C9BE8), MapConn.HALOW_MESH to Color(0xFFA371F7), MapConn.WIFI to Color(0xFF3FB950),
     MapConn.ETHERNET to Color(0xFFD4A72C), MapConn.USB to Color(0xFFF85149),
 )

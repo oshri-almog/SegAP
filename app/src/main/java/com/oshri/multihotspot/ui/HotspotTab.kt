@@ -74,11 +74,12 @@ private val EditSaver = Saver<ProfileEdit, String>(
 /**
  * Tab 2: the hotspot profiles' settings (Wi-Fi name, channel, radio, engine). The chips at the top only choose
  * which profile is edited here; the profile in use (the one the hotspot runs) is chosen in the Status tab or the
- * widget. Edits are kept until Save or Discard.
+ * widget. Edits are kept until Save or Discard. At the bottom, app-wide extras: the widget and the management server
+ * ([onOpenManagement] opens its screen).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun HotspotTab(padding: PaddingValues) {
+fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
     val config by HotspotController.config.collectAsStateWithLifecycle()
     val status by HotspotController.status.collectAsStateWithLifecycle()
     val owner by HotspotController.owner.collectAsStateWithLifecycle()
@@ -301,6 +302,7 @@ fun HotspotTab(padding: PaddingValues) {
             )
 
             WidgetSection()
+            MgmtSection(onOpenManagement)
             Spacer(Modifier.height(16.dp))
         }
         // Sticky, so Save is reachable without scrolling to the end.

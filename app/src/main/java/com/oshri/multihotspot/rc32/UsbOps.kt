@@ -75,6 +75,35 @@ object UsbOps {
             old.dns1 != new.dns1 || old.dns2 != new.dns2
 
     /**
+     * After [old] was replaced by [new] in one save (the management server's config.put): the links whose RC32 must
+     * be told their new addressing, as HotspotController.saveUsbLink does for one link. Phone-is-the-router links,
+     * switched on, that were phone-is-the-router before, whose addressing changed and whose board is plugged in
+     * ([plugged], by serial).
+     */
+    fun linksToSetUp(old: HotspotConfig, new: HotspotConfig, plugged: (String) -> Boolean): List<String> =
+        new.usbLinks.filter { l ->
+            val o = old.usbLink(l.id)
+            l.enabled && l.isPhoneRouter && o?.isPhoneRouter == true && addressingChanged(o, l) && plugged(l.serial)
+        }.map { it.id }
+
+    /**
+     * Whether saving [new] over [old] changes what only root carries out (USB links are root only: the app's link
+     * controls need it): a link added, deleted or changed (its name and the order aside), or a network's access to a
+     * link. Access that goes with a deleted network or link ([withoutGroup], [withoutLink]) doesn't count by itself.
+     */
+    fun linkChangesNeedRoot(old: HotspotConfig, new: HotspotConfig): Boolean {
+        val ids = (new.groups.map { it.id } + new.usbLinks.map { it.id }).toSet()
+        val linkIds = new.usbLinks.map { it.id }.toSet()
+        fun links(c: HotspotConfig) = c.usbLinks.associate { l ->
+            l.id to l.copy(name = "", canReach = l.canReach.filter { it in ids }.distinct().sorted())
+        }
+        fun access(c: HotspotConfig) = new.groups.associate { g ->
+            g.id to c.group(g.id)?.canReach.orEmpty().filter { it in linkIds }.toSet()
+        }
+        return links(old) != links(new) || access(old) != access(new)
+    }
+
+    /**
      * The console command that puts the RC32 into [mode] for [link]. PHONE_ROUTER: the USB uplink ("wan") with the
      * link's static address for the board (the phone runs no DHCP server for links), always given explicitly so
      * no older uplink setting of the board is used. [sendWanAdmin]: also allow admin from the phone over the uplink

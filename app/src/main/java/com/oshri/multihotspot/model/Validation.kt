@@ -87,6 +87,30 @@ object Validation {
         return config(if (shizuku) a.copy(groups = a.groups.take(1).map { it.copy(canReach = emptyList()) }, staticLeases = emptyList()) else a)
     }
 
+    /**
+     * A whole config saved in one go (the management server's config.put), checked as the app's editors check each
+     * part before saving it: every network, switched on or not (the network editor checks each one; [forStart] only
+     * the ones that run), ids well-formed and unique, at most [MAX_GROUPS] networks; and the profiles (unique ids,
+     * names, Wi-Fi names). USB links are [usbLinks]' business. Empty list = OK to save.
+     */
+    fun forSave(c: HotspotConfig): List<String> {
+        val errors = config(c).toMutableList()
+        // The one in use after the save (syncedProfiles: the first when activeProfile names none).
+        val inUse = (c.profiles.firstOrNull { it.id == c.activeProfile } ?: c.profiles.firstOrNull())?.id
+        c.profiles.filter { it.id.isBlank() }.forEach { errors += "Profile ${it.name}: no id" }
+        c.profiles.groupBy { it.id }.filter { it.key.isNotBlank() && it.value.size > 1 }.keys.forEach { errors += "Duplicate profile id $it" }
+        c.profiles.forEachIndexed { i, p ->
+            val label = "Profile ${p.name.ifBlank { p.id }}"
+            // Duplicate names are reported once, on the second.
+            profileName(p.name, c.profiles.take(i).map { it.name })?.let { errors += "$label: $it" }
+            // The profile in use takes the config's own settings (checked above) when saved.
+            if (p.id == inUse) return@forEachIndexed
+            ssid(p.ssid)?.let { errors += "$label: $it" }
+            if (p.iface == "wlan0" && p.wifiMode != WifiMode.OFF) errors += "$label: using wlan0 requires turning the phone's Wi-Fi off"
+        }
+        return errors.distinct()
+    }
+
     /** Profile names: not blank, unique (ignoring case). */
     fun profileName(name: String, others: List<String>): String? = when {
         name.isBlank() -> "Give the profile a name"

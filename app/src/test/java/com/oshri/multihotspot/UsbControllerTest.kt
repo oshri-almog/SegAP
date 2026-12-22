@@ -202,6 +202,44 @@ class UsbControllerTest {
         assertTrue(UsbOps.addressingChanged(null, phone))
     }
 
+    @Test fun aWholeConfigSavedAtOnceTellsPluggedInBoardsTheirNewAddressing() {
+        val plugged = setOf(phone.serial, rc32.serial)
+        fun setUp(new: HotspotConfig, on: Set<String> = plugged) = UsbOps.linksToSetUp(config, new) { it in on }
+        fun with(l: UsbLink) = config.copy(usbLinks = config.usbLinks.map { if (it.id == l.id) l else it })
+        // The phone-is-the-router link's address, its RC32's, its DNS: the board is told (it restarts).
+        assertEquals(listOf("u1"), setUp(with(phone.copy(gateway = "10.48.9.1", peerIp = "10.48.9.2"))))
+        assertEquals(listOf("u1"), setUp(with(phone.copy(dns1 = "1.1.1.1"))))
+        // Not plugged in, switched off, or nothing the board holds changed: nothing to tell.
+        assertEquals(emptyList<String>(), setUp(with(phone.copy(peerIp = "10.48.1.9")), on = setOf(rc32.serial)))
+        assertEquals(emptyList<String>(), setUp(with(phone.copy(peerIp = "10.48.1.9", enabled = false))))
+        assertEquals(emptyList<String>(), setUp(with(phone.copy(name = "Mast", internet = false))))
+        // An RC32-is-the-router link's (pre-filled) addressing isn't written into its board; nor is a new link's.
+        assertEquals(emptyList<String>(), setUp(with(rc32.copy(gateway = "10.48.7.1"))))
+        val added = phone.copy(id = "u3", serial = "2A84856A5E99", gateway = "10.48.5.1", peerIp = "10.48.5.2")
+        assertEquals(emptyList<String>(), setUp(config.copy(usbLinks = config.usbLinks + added), plugged + added.serial))
+    }
+
+    @Test fun aWholeConfigNeedsRootOnlyForWhatTheUsbPartOrABoardCarriesOut() {
+        fun needs(new: HotspotConfig) = UsbOps.linkChangesNeedRoot(config, new)
+        fun with(l: UsbLink) = config.copy(usbLinks = config.usbLinks.map { if (it.id == l.id) l else it })
+        // A link switched on or off, readdressed, added, deleted; a network's access to a link: only root applies them.
+        assertTrue(needs(with(rc32.copy(enabled = false))))
+        assertTrue(needs(with(phone.copy(peerIp = "10.48.1.9"))))
+        assertTrue(needs(with(phone.copy(canReach = listOf("g1")))))
+        assertTrue(needs(config.copy(usbLinks = config.usbLinks + phone.copy(id = "u3", serial = "2A84856A5E99", gateway = "10.48.5.1", peerIp = "10.48.5.2"))))
+        assertTrue(needs(UsbOps.withoutLink(config, "u2")))
+        assertTrue(needs(config.copy(groups = config.groups.map { if (it.id == "g2") it.copy(canReach = listOf("u1")) else it })))
+        // Nothing of the links: the same config, a network's own settings, a link's name, the links' order.
+        assertFalse(needs(config))
+        assertFalse(needs(config.copy(ssid = "Other", groups = config.groups.map { it.copy(password = "another-password") })))
+        assertFalse(needs(with(phone.copy(name = "Mast"))))
+        assertFalse(needs(config.copy(usbLinks = config.usbLinks.reversed())))
+        // A deleted network takes the links' access to it along: that alone needs no root.
+        val reaching = config.copy(usbLinks = listOf(phone.copy(canReach = listOf("g2", "u2")), rc32))
+        assertFalse(UsbOps.linkChangesNeedRoot(reaching, UsbOps.withoutGroup(reaching, "g2")))
+        assertTrue(UsbOps.linkChangesNeedRoot(reaching, reaching.copy(usbLinks = listOf(phone.copy(canReach = listOf("g2")), rc32))))
+    }
+
     @Test fun freeSubnetForAnRc32() {
         fun net(s: String) = Ipv4.parseCidr(s)!!
         // Nothing in the way: the first of the range.

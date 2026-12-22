@@ -1,0 +1,381 @@
+package com.oshri.multihotspot.mgmt
+
+import com.oshri.multihotspot.data.ConfigStore
+import com.oshri.multihotspot.engine.BackendKind
+import com.oshri.multihotspot.engine.EngineMode
+import com.oshri.multihotspot.mgmt.MgmtProtocol.Codes
+import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.model.Validation
+import com.oshri.multihotspot.netmap.PingResult
+import com.oshri.multihotspot.rc32.UsbOps
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+/** What the server's requests act on: the app (HotspotController and co.). Faked in the unit tests. */
+interface AgentHost {
+    /** The saved config. */
+    val config: HotspotConfig
+    /** Non-null while the hotspot starts or stops: what is happening. */
+    val busy: String?
+    val engineState: EngineState
+    /** The problem the app shows after a failed start or stop. */
+    val error: String?
+    val backend: BackendKind?
+
+    /**
+     * The engine that owns the hotspot (started it and hasn't reported it off) while SegAP can still reach it; null
+     * when none does (HotspotController.engineLocked without the busy part).
+     */
+    val hotspotOwner: BackendKind?
+
+    /** What has to be fixed before the hotspot can start with [c] (HotspotController.problems). */
+    fun startProblems(c: HotspotConfig): List<String>
+
+    /** USB link problems that stop the app from saving [c] (Validation.usbLinks). */
+    fun linkProblems(c: HotspotConfig): List<String>
+
+    /**
+     * Whether root is there for a USB link change (links are root only, as in the app's link controls): unknown or
+     * missing root is asked again, as a start asks it (HotspotController.rootForRequest).
+     */
+    suspend fun rootForUsb(): Boolean
+
+    /**
+     * Saves [c] as the app's editors save its parts (HotspotController.saveFromServer: USB links apply at once and a
+     * plugged-in RC32 is told a new address; the hotspot's settings at Apply changes); returns the config saved.
+     */
+    suspend fun saveConfig(c: HotspotConfig): HotspotConfig
+
+    /**
+     * Whether what is on the air differs from [c]: a running hotspot that needs Apply changes
+     * (HotspotController.needsApply), or a start or stop under way.
+     */
+    fun needsApply(c: HotspotConfig): Boolean
+
+    /** HotspotController.selectProfile: null, or the message the app shows. Not reported as config.changed. */
+    suspend fun selectProfile(id: String): String?
+
+    /** HotspotController.setNetworkEnabled: null, or the message the app shows. Not reported as config.changed. */
+    suspend fun setNetworkEnabled(groupId: String, on: Boolean): String?
+
+    /** Starts the hotspot (applies the saved config when it runs); not cancelled when the caller gives up. */
+    suspend fun startHotspot(): Boolean
+
+    suspend fun stopHotspot()
+
+    suspend fun refresh()
+
+    /** `status.get`: a `tel` without t/seq. */
+    suspend fun snapshot(): JSONObject
+
+    /** Watch mode for [seconds] (0 stops); returns until when (epoch ms). */
+    fun watch(seconds: Int): Long
+
+    /** The engine log, as the Logs tab shows it. */
+    fun appLog(): List<String>
+
+    suspend fun radioLog(): String
+
+    /** The last [lines] of the USB part's log; null without root. */
+    suspend fun usbLog(lines: Int): String?
+
+    /** ping's output; null if ping couldn't run. */
+    suspend fun ping(target: String, count: Int, timeoutS: Int): String?
+
+    fun boards(): List<NodeHttp.Board>
+
+    /** The login SegAP keeps for the board with [serial]: user to password. */
+    fun boardLogin(serial: String): Pair<String, String>
+
+    fun setBoardLogin(serial: String, user: String, pass: String)
+
+    /** One HTTP exchange with a board; throws [OpError] when there is no answer. */
+    suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer
+
+    fun now(): Long = System.currentTimeMillis()
+}
+
+class HttpAnswer(val status: Int, val contentType: String?, val body: ByteArray)
+
+/**
+ * Answers the server's requests (PROTOCOL.md `req`/`res`). [handle] always returns exactly one `res` for a request:
+ * a result, or an error with one of [MgmtProtocol.Codes]; it never throws except when its caller is cancelled.
+ */
+class AgentOps(private val host: AgentHost) {
+
+    /**
+     * Answers [req] through [send] while [awake] keeps the phone awake: taken when the request's frame arrived, it is
+     * released only once the `res` is sent (or the answer given up), so a request that runs root commands isn't
+     * suspended halfway with the screen off.
+     */
+    suspend fun answer(req: MgmtProtocol.Req, awake: Hold, send: (JSONObject) -> Unit) {
+        try {
+            send(handle(req))
+        } finally {
+            awake.release()
+        }
+    }
+
+    suspend fun handle(req: MgmtProtocol.Req): JSONObject {
+        // Answer a little before the server gives up waiting, so it hears "timeout" rather than nothing.
+        val budget = (req.timeoutMs - ANSWER_MARGIN_MS).coerceAtLeast(MIN_BUDGET_MS)
+        return try {
+            MgmtProtocol.res(req.id, withTimeout(budget) { run(req) })
+        } catch (e: TimeoutCancellationException) {
+            MgmtProtocol.resError(req.id, Codes.TIMEOUT, "No result within ${req.timeoutMs} ms")
+        } catch (e: OpError) {
+            MgmtProtocol.resError(req.id, e.code, e.message ?: e.code, e.details)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            MgmtProtocol.resError(req.id, Codes.FAILED, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private suspend fun run(req: MgmtProtocol.Req): Any {
+        val a = req.args
+        return when (req.op) {
+            "config.get" -> savedConfig(host.config)
+            "config.put" -> configPut(a)
+            // The server stores the config these answer with (no config.changed for them).
+            "profile.select" -> {
+                val id = string(a, "id")
+                notBusy()
+                host.selectProfile(id)?.let { throw OpError(Codes.INVALID, it) }
+                savedConfig(host.config)
+            }
+            "network.enable" -> {
+                val groupId = string(a, "groupId")
+                val on = bool(a, "on")
+                notBusy()
+                host.setNetworkEnabled(groupId, on)?.let { throw OpError(Codes.INVALID, it) }
+                savedConfig(host.config)
+            }
+            "hotspot.start" -> start()
+            "hotspot.stop" -> stop()
+            "status.get" -> host.snapshot()
+            "watch.set" -> JSONObject().put("until", host.watch(int(a, "seconds", 0..300, null)))
+            "logs.get" -> logs(a)
+            "diag.ping" -> ping(a)
+            "node.http" -> nodeHttp(a, req.timeoutMs)
+            "rc32.login.set" -> loginSet(a)
+            else -> throw OpError(Codes.UNKNOWN_OP, "Unknown op '${req.op.take(64)}'")
+        }
+    }
+
+    private suspend fun configPut(a: JSONObject): JSONObject {
+        val incoming = a.optJSONObject("config") ?: throw invalid("config is missing")
+        val baseRev = a.opt("baseRev") as? String ?: throw invalid("baseRev is missing")
+        val current = host.config
+        val rev = MgmtProtocol.configRev(current)
+        if (baseRev != rev) {
+            throw OpError(
+                Codes.CONFLICT, "The config on the phone changed since that revision",
+                JSONObject().put("config", ConfigStore.toJson(current)).put("rev", rev),
+            )
+        }
+        val candidate = try {
+            ConfigStore.fromJson(incoming)
+        } catch (e: Exception) {
+            val p = "The config can't be read: ${e.message ?: e.javaClass.simpleName}"
+            throw OpError(Codes.INVALID, p, JSONArray().put(p))
+        }
+        // What starting needs; every network, switched on or not, as the network editor checks each; the links.
+        val problems = (host.startProblems(candidate) + Validation.forSave(candidate) + host.linkProblems(candidate)).distinct()
+        refuse(problems)
+        // What only the app's own steps may change.
+        refuse(directionChanges(current, candidate))
+        engineChange(current, candidate)
+        // Without root a link change would reach neither the engine nor a board, though the answer said it applied.
+        if (UsbOps.linkChangesNeedRoot(current, candidate) && !host.rootForUsb()) {
+            throw OpError(Codes.UNAVAILABLE, "USB links need root (Magisk), and SegAP has no root on this phone: link changes can't be applied")
+        }
+        // The root check may have taken seconds (su, a Magisk prompt): an edit made in the app meanwhile wins.
+        val now = host.config
+        val nowRev = MgmtProtocol.configRev(now)
+        if (nowRev != rev) {
+            throw OpError(
+                Codes.CONFLICT, "The config on the phone changed since that revision",
+                JSONObject().put("config", ConfigStore.toJson(now)).put("rev", nowRev),
+            )
+        }
+        val saved = host.saveConfig(candidate)
+        // What the phone saved (it may differ: the profile in use takes the settings, unreadable links are dropped).
+        return savedConfig(saved).put("applied", !host.needsApply(saved))
+    }
+
+    private fun refuse(problems: List<String>) {
+        if (problems.isNotEmpty()) throw OpError(Codes.INVALID, "The phone refuses this config:\n" + problems.joinToString("\n"), JSONArray(problems))
+    }
+
+    /**
+     * Which side of a USB link is the router changes only in the app: the RC32 is switched over its console first,
+     * and nothing changes if that fails (HotspotController.setUsbLinkDirection).
+     */
+    private fun directionChanges(current: HotspotConfig, candidate: HotspotConfig): List<String> =
+        candidate.usbLinks.filter { l -> current.usbLink(l.id)?.let { it.mode != l.mode } == true }
+            .map { "${it.name.ifBlank { it.id }}: change the direction in the app (it switches the RC32 first)" }
+
+    /**
+     * A new engine for the profile in use (the config's own engine choice, which the profile in use takes): refused
+     * while an engine owns the hotspot. The app would stop the hotspot and start it again on the new engine; from the
+     * server, should that start fail (Shizuku not running, root refused), the phone would be left without its
+     * hotspot and no one there to see why. Stop it first (hotspot.stop), then save, then start.
+     */
+    private fun engineChange(current: HotspotConfig, candidate: HotspotConfig) {
+        val was = current.engineMode ?: EngineMode.AUTO
+        val now = candidate.engineMode ?: EngineMode.AUTO
+        if (now == was) return
+        notBusy()
+        val owner = host.hotspotOwner ?: return
+        val p = "The hotspot runs on ${owner.label}: stop it before changing the engine of the profile in use " +
+            "(${engineName(was)} to ${engineName(now)})"
+        throw OpError(Codes.INVALID, p, JSONArray().put(p))
+    }
+
+    private fun engineName(m: EngineMode) = when (m) {
+        EngineMode.AUTO -> "Automatic"
+        EngineMode.ROOT -> "Root"
+        EngineMode.SHIZUKU -> "Shizuku"
+    }
+
+    /** The saved config and its revision (config.get, and what the requests that change it answer with). */
+    private fun savedConfig(c: HotspotConfig): JSONObject =
+        JSONObject().put("rev", MgmtProtocol.configRev(c)).put("config", ConfigStore.toJson(c))
+
+    /** Starts the hotspot, or applies the saved config to the running one (a restart), as Start / Apply changes do. */
+    private suspend fun start(): JSONObject {
+        notBusy()
+        val problems = host.startProblems(host.config)
+        if (problems.isNotEmpty()) throw OpError(Codes.INVALID, "Fix before starting:\n" + problems.joinToString("\n"), JSONArray(problems))
+        val ok = host.startHotspot()
+        settle()
+        val st = host.engineState
+        if (ok && st == EngineState.RUNNING) return JSONObject().put("state", st.name)
+        throw OpError(Codes.FAILED, host.error ?: "The hotspot didn't start (${st.name.lowercase()})", JSONObject().put("state", st.name))
+    }
+
+    private suspend fun stop(): JSONObject {
+        notBusy()
+        host.stopHotspot()
+        settle()
+        val st = host.engineState
+        if (st == EngineState.RUNNING || st == EngineState.STARTING) {
+            throw OpError(Codes.FAILED, host.error ?: "The hotspot is still on", JSONObject().put("state", st.name))
+        }
+        return JSONObject().put("state", st.name)
+    }
+
+    /** Until the engine has left "starting" (the request's own timeout ends the wait). */
+    private suspend fun settle() {
+        while (host.engineState == EngineState.STARTING) {
+            delay(1_000)
+            host.refresh()
+        }
+    }
+
+    private suspend fun logs(a: JSONObject): JSONObject {
+        val kind = string(a, "kind")
+        val lines = int(a, "lines", 1..MAX_LOG_LINES, DEFAULT_LOG_LINES)
+        val text = when (kind) {
+            "app" -> host.appLog().takeLast(lines).joinToString("\n")
+            "radio" -> when (host.backend) {
+                null -> throw OpError(Codes.UNAVAILABLE, "No engine: neither root nor Shizuku can be used")
+                BackendKind.SHIZUKU -> throw OpError(Codes.UNAVAILABLE, "The Shizuku engine has no radio log of its own: its log is the app log")
+                BackendKind.ROOT -> host.radioLog().lines().takeLast(lines).joinToString("\n")
+            }
+            "usb" -> host.usbLog(lines) ?: throw OpError(Codes.UNAVAILABLE, "The USB log needs root")
+            else -> throw invalid("kind must be app, radio or usb")
+        }
+        return JSONObject().put("text", text)
+    }
+
+    private suspend fun ping(a: JSONObject): JSONObject {
+        val target = string(a, "target").trim()
+        if (!pingTargetOk(target)) throw invalid("target must be an IPv4 address or a host name")
+        val count = int(a, "count", 1..10, 4)
+        val timeoutS = int(a, "timeoutS", 1..10, 2)
+        val out = host.ping(target, count, timeoutS) ?: throw OpError(Codes.UNAVAILABLE, "ping can't run on this phone")
+        return pingResult(PingResult.parse(target, out, host.now()), count, out)
+    }
+
+    private suspend fun nodeHttp(a: JSONObject, reqTimeoutMs: Long): JSONObject {
+        val r = NodeHttp.parse(a, reqTimeoutMs)
+        val dest = NodeHttp.resolve(r.target, host.boards())
+        val login = r.auth ?: dest.loginSerial?.let { host.boardLogin(it) }
+        val post = r.method == "POST"
+        val answer = host.http(
+            r.method, NodeHttp.url(dest, r.path, r.query), NodeHttp.headers(login),
+            if (post) (r.body ?: "").toByteArray(Charsets.UTF_8) else null,
+            if (post) r.contentType ?: "application/json" else null,
+            r.timeoutMs,
+        )
+        return NodeHttp.result(answer.status, answer.contentType, answer.body)
+    }
+
+    private fun loginSet(a: JSONObject): JSONObject {
+        val serial = UsbLink.normalizeSerial(string(a, "serial")) ?: throw invalid("serial is not an RC32 serial number")
+        val user = (a.opt("user") as? String)?.trim().orEmpty()
+        val pass = a.opt("pass") as? String ?: throw invalid("pass is missing")
+        if (user.length > 64 || pass.length > 128 || user.contains(':') || (user + pass).any { it < ' ' }) throw invalid("user or pass is not valid")
+        host.setBoardLogin(serial, user, pass)
+        return JSONObject()
+    }
+
+    private fun notBusy() {
+        host.busy?.let { throw OpError(Codes.BUSY, "Wait until the hotspot has finished ${it.trimEnd('.').lowercase()}") }
+    }
+
+    companion object {
+        const val ANSWER_MARGIN_MS = 500L
+        const val MIN_BUDGET_MS = 1_000L
+        const val MAX_LOG_LINES = 2000
+        const val DEFAULT_LOG_LINES = 500
+        private const val MAX_PING_OUTPUT = 16_000
+
+        private val HOST_NAME = Regex(
+            "^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$",
+        )
+
+        /** An IPv4 literal or a DNS name: never anything ping could take as an option. */
+        fun pingTargetOk(t: String): Boolean = NodeHttp.canonicalIpv4(t) || HOST_NAME.matches(t)
+
+        /**
+         * `diag.ping`'s answer from [r] (LinkProber's parser) for [count] echoes asked. Without a summary line (ping
+         * stopped early) the echoes asked count as sent once any came back.
+         */
+        fun pingResult(r: PingResult, count: Int, output: String): JSONObject {
+            val sent = r.sent.takeIf { it > 0 } ?: if (r.received > 0) maxOf(count, r.received) else 0
+            val received = r.received.coerceAtMost(maxOf(sent, r.received))
+            val loss = if (sent > 0) (sent - received).coerceAtLeast(0) * 100.0 / sent else 100.0
+            fun ms(v: Float?): Any = v?.let { (it * 1000).roundToInt() / 1000.0 } ?: JSONObject.NULL
+            return JSONObject()
+                .put("sent", sent).put("received", received).put("lossPct", (loss * 10).roundToInt() / 10.0)
+                .put("rttMinMs", ms(r.minMs)).put("rttAvgMs", ms(r.avgMs)).put("rttMaxMs", ms(r.maxMs))
+                .put("output", output.takeLast(MAX_PING_OUTPUT))
+        }
+
+        private fun invalid(msg: String) = OpError(Codes.INVALID, msg)
+
+        private fun string(a: JSONObject, key: String): String =
+            (a.opt(key) as? String)?.takeIf { it.isNotBlank() } ?: throw invalid("$key is missing")
+
+        private fun bool(a: JSONObject, key: String): Boolean = a.opt(key) as? Boolean ?: throw invalid("$key must be true or false")
+
+        /** A whole number in [range]; [default] when absent (null: required). */
+        private fun int(a: JSONObject, key: String, range: IntRange, default: Int?): Int {
+            val v = a.opt(key)
+            if (v == null || v == JSONObject.NULL) return default ?: throw invalid("$key is missing")
+            val n = (v as? Number)?.toDouble() ?: throw invalid("$key must be a number")
+            if (n != Math.floor(n) || n < range.first || n > range.last) throw invalid("$key must be ${range.first}-${range.last}")
+            return n.toInt()
+        }
+    }
+}

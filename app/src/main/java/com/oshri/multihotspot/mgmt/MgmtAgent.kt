@@ -1,0 +1,926 @@
+package com.oshri.multihotspot.mgmt
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import com.oshri.multihotspot.BuildConfig
+import com.oshri.multihotspot.HotspotController
+import com.oshri.multihotspot.data.ConfigStore
+import com.oshri.multihotspot.engine.BackendKind
+import com.oshri.multihotspot.engine.RootShell
+import com.oshri.multihotspot.mgmt.MgmtProtocol.Codes
+import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.model.Ipv4
+import com.oshri.multihotspot.model.Validation
+import com.oshri.multihotspot.rc32.Rc32Manager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.Proxy
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * The management agent (server/PROTOCOL.md): enrolls this phone with a self-hosted management server, keeps a
+ * WebSocket to it open (the phone dials out; the server is reachable only over Tailscale), sends telemetry, events
+ * and answers the server's requests ([AgentOps]). Runs while [MgmtService] does: that is, while the phone is enrolled
+ * and the user hasn't paused it. Reports made while the server can't be reached wait in [TelBuffer].
+ */
+object MgmtAgent {
+    private const val TAG = "SegAP-mgmt"
+
+    enum class Phase {
+        /** Not enrolled. */
+        OFF,
+        /** Enrolled, the user paused it. */
+        PAUSED,
+        CONNECTING,
+        CONNECTED,
+        /**
+         * Not connected: waiting until [State.retryAt] before the next attempt ([State.message] says why); 0: no
+         * attempt planned (it starts once SegAP is on screen).
+         */
+        WAITING,
+        /** The server refused this phone's token: nothing more until it is enrolled again. */
+        REMOVED,
+    }
+
+    data class State(val phase: Phase, val message: String? = null, val retryAt: Long = 0L, val since: Long = 0L)
+
+    const val REMOVED_MESSAGE = "This phone was removed from the management server"
+
+    /** After enrolling with SegAP off screen: Android refuses to start the agent from the background. */
+    const val OPEN_TO_CONNECT = "Android doesn't let SegAP connect from the background: it connects when SegAP is opened"
+
+    private lateinit var appContext: Context
+    private lateinit var store: MgmtStore
+    private lateinit var buffer: TelBuffer
+    private lateinit var seq: SeqCounter
+    private lateinit var location: LocationTracker
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Start/stop of the hotspot: they run to the end even when the request that asked gave up. */
+    private val longOps = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private val _settings = MutableStateFlow<MgmtSettings?>(null)
+    val settings: StateFlow<MgmtSettings?> = _settings.asStateFlow()
+
+    private val _state = MutableStateFlow(State(Phase.OFF))
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    private val _pendingEnroll = MutableStateFlow<MgmtUrls.DeepLink?>(null)
+    /** An enrollment link (segap://mgmt/enroll) waiting for the user to confirm it on the Management screen. */
+    val pendingEnroll: StateFlow<MgmtUrls.DeepLink?> = _pendingEnroll.asStateFlow()
+
+    private val _showScreen = MutableStateFlow(false)
+    /** The Management screen should open (a link, or the notification was tapped). See [screenShown]. */
+    val showScreen: StateFlow<Boolean> = _showScreen.asStateFlow()
+
+    /** The agent runs (its service is up): the RC32 polling counts it as someone looking. */
+    @Volatile var active = false
+        private set
+
+    private var runJob: Job? = null
+    @Volatile private var session: Session? = null
+    @Volatile private var welcome: MgmtProtocol.Welcome? = null
+    /** A report now (the server's welcome, watch mode, a new location choice). */
+    private val wakeTel = Channel<Unit>(Channel.CONFLATED)
+    /** A connection attempt now (the user's "Try now"). */
+    private val wakeConnect = Channel<Unit>(Channel.CONFLATED)
+    /** The alarm woke the phone: the loops look at their clocks ([AgentClock.awaitDeadline]). */
+    private val telTick = Channel<Unit>(Channel.CONFLATED)
+    private val connectTick = Channel<Unit>(Channel.CONFLATED)
+    /** The alarm's short hold, until the loop it woke has its own. */
+    @Volatile private var alarmHold: Hold? = null
+    @Volatile private var watchUntil = 0L
+    private var watchHeld = false
+    private val reqSlots = Semaphore(MAX_PARALLEL_REQS)
+    private val ops by lazy { AgentOps(Host) }
+
+    /** Revisions of config changes the server made (config.put, ...): not reported back as the user's. Main thread. */
+    private val ownRevs = LinkedHashSet<String>()
+
+    /**
+     * A config.put is being saved (Main thread): the save may suspend after the config changed (reading the USB
+     * status, setting up a board), and every revision the watcher sees meanwhile is the server's own.
+     */
+    private var serverSaving = 0
+
+    /** The last config revision the watcher saw (Main thread). */
+    private var lastSeenRev: String? = null
+
+    private const val MAX_PARALLEL_REQS = 8
+    /** The server should welcome within moments of hello. */
+    private const val WELCOME_TIMEOUT_MS = 30_000L
+    /** A status this fresh (the app's screen or the hotspot's service just refreshed) isn't refreshed again. */
+    private const val FRESH_MS = 2_500L
+    private const val USB_LOG = "/data/adb/multihotspot/usb/usb.log"
+
+    /** To the server: client pings every 45 s, a missing pong ends the connection (dead after at most 90 s). */
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** To the boards (node.http): never through a proxy, no redirects. */
+    private val boardClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    fun init(context: Context) {
+        if (::appContext.isInitialized) return
+        appContext = context.applicationContext
+        val dir = appContext.filesDir
+        store = MgmtStore(File(dir, "mgmt.json"))
+        buffer = TelBuffer(File(dir, "mgmt-tel"))
+        seq = SeqCounter(File(dir, "mgmt-seq"))
+        location = LocationTracker(appContext)
+        AgentWake.init(appContext)
+        _settings.value = store.load()
+        _state.value = idleState()
+    }
+
+    // ---- from the app's UI, boot and the deep link
+
+    /**
+     * Starts the service if the phone is enrolled and management is on (boot, after an update, and each time SegAP
+     * comes on screen: the agent may not have been allowed to start, or its service died); a running one takes the
+     * location type that applies now. Does nothing more while it runs as it should.
+     */
+    fun startIfEnabled(context: Context) {
+        init(context)
+        val s = _settings.value ?: return
+        when (s.serviceStep(active && MgmtService.running, locationTypeWanted(appContext), MgmtService.locationType)) {
+            MgmtSettings.ServiceStep.START -> if (!MgmtService.start(appContext)) _state.value = State(Phase.WAITING, OPEN_TO_CONNECT)
+            MgmtSettings.ServiceStep.UPDATE -> MgmtService.update(appContext)
+            MgmtSettings.ServiceStep.NONE -> Unit
+        }
+    }
+
+    /** An intent that may be the enrollment link or the notification: remembered for the Management screen. */
+    fun onIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_OPEN, false)) _showScreen.value = true
+        if (intent.action != Intent.ACTION_VIEW) return
+        val link = MgmtUrls.parseDeepLink(intent.dataString) ?: return
+        _pendingEnroll.value = link
+        _showScreen.value = true
+    }
+
+    fun screenShown() {
+        _showScreen.value = false
+    }
+
+    fun dismissPendingEnroll() {
+        _pendingEnroll.value = null
+    }
+
+    /**
+     * Enrolls this phone with the server at [urlInput] with enrollment [codeInput]; enrolling again replaces the old
+     * enrollment. @return null, or why it didn't work (in the app's words).
+     */
+    suspend fun enroll(urlInput: String, codeInput: String): String? =
+        // In the agent's scope: once the server has used up the code, the answer must be saved even if the screen closed.
+        scope.async { doEnroll(urlInput, codeInput) }.await()
+
+    private suspend fun doEnroll(urlInput: String, codeInput: String): String? {
+        val url = MgmtUrls.normalize(urlInput) ?: return "Enter the server's address, like https://segap-mgmt.your-tailnet.ts.net"
+        val code = codeInput.trim()
+        if (code.length !in 4..64) return "Enter the enrollment code the server shows"
+        val body = MgmtProtocol.enrollBody(code, device()).toString().toRequestBody("application/json".toMediaType())
+        val request = try {
+            Request.Builder().url(MgmtUrls.enroll(url)).post(body).build()
+        } catch (e: IllegalArgumentException) {
+            return "That isn't a server address"
+        }
+        val answer = withContext(Dispatchers.IO) {
+            runCatching { client.newCall(request).execute().use { r -> r.code to (r.body?.string() ?: "") } }
+        }
+        val (http, text) = answer.getOrElse { return connectProblem(it, url, connected = false) }
+        if (http != 200) return MgmtProtocol.enrollError(http, text)
+        val e = MgmtProtocol.parseEnrolled(text) ?: return "The server's answer isn't a SegAP enrollment"
+        val wasRunning = active
+        if (wasRunning) runJob?.cancelAndJoin()
+        // Reports kept for the old server (or an old enrollment) aren't the new one's business.
+        buffer.clear()
+        val old = _settings.value
+        save(MgmtSettings(url, e.deviceId, e.token, e.serverName, shareLocation = old?.shareLocation ?: false))
+        _pendingEnroll.value = null
+        // Enrolled now, whatever the service does next (the screen must not say "not enrolled").
+        _state.value = idleState()
+        Log.i(TAG, "enrolled with ${MgmtUrls.host(url)} as ${e.deviceId}")
+        val started = withContext(Dispatchers.Main) {
+            if (wasRunning && MgmtService.running) {
+                start()
+                true
+            } else {
+                MgmtService.start(appContext)
+            }
+        }
+        // The user left SegAP meanwhile: it starts when SegAP is next on screen (MainActivity.onStart).
+        if (!started) _state.value = State(Phase.WAITING, OPEN_TO_CONNECT)
+        return null
+    }
+
+    /** Management on or off (off: disconnected, the enrollment stays). */
+    fun setEnabled(on: Boolean) {
+        val s = _settings.value ?: return
+        save(s.copy(enabled = on))
+        if (on && !s.removed) MgmtService.start(appContext) else MgmtService.stop(appContext)
+        if (!on) _state.value = idleState()
+    }
+
+    /** The user's location choice (the permission is asked before turning it on). */
+    fun setShareLocation(on: Boolean) {
+        val s = _settings.value ?: return
+        save(s.copy(shareLocation = on))
+        // The service becomes (or stops being) a location foreground service while the app is on screen.
+        if (MgmtService.running) MgmtService.update(appContext)
+        wakeTel.trySend(Unit)
+    }
+
+    /** Forgets the server: disconnects, deletes the enrollment and the reports kept for it. */
+    fun forget() {
+        MgmtService.stop(appContext)
+        stop()
+        store.clear()
+        buffer.clear()
+        _settings.value = null
+        _pendingEnroll.value = null
+        _state.value = idleState()
+    }
+
+    /** Waiting before the next attempt: try now (and start the agent if it couldn't start before). */
+    fun retryNow() {
+        if (!active) {
+            startIfEnabled(appContext)
+            return
+        }
+        wakeConnect.trySend(Unit)
+    }
+
+    /** Whether the service should be a location foreground service: the user shares the location and allowed it. */
+    fun locationTypeWanted(context: Context): Boolean =
+        _settings.value?.shareLocation == true && LocationTracker.hasPermission(context)
+
+    const val EXTRA_OPEN = "com.oshri.multihotspot.OPEN_MGMT"
+
+    // ---- service lifecycle
+
+    /** From [MgmtService]: runs the connection, the telemetry and the event watchers until [stop]. */
+    @Synchronized
+    internal fun start() {
+        if (runJob?.isActive == true) return
+        active = true
+        runJob = scope.launch {
+            coroutineScope {
+                launch { connectionLoop() }
+                launch { telLoop() }
+                launch(Dispatchers.Main) { watchApp() }
+            }
+        }
+    }
+
+    /** From [MgmtService.onDestroy] (and [forget]): closes the connection. */
+    @Synchronized
+    internal fun stop() {
+        active = false
+        runJob?.cancel()
+        runJob = null
+        session?.ws?.close(1000, "agent stopped")
+        session = null
+        endWatch()
+        AgentWake.cancelAlarms()
+        releaseAlarmHold()
+        location.update(false, 0)
+        _state.value = idleState()
+    }
+
+    /** From [MgmtAlarmReceiver]: the phone is awake for a moment; the loops look at their clocks. */
+    internal fun onAlarm() {
+        if (!active) return
+        // Until the loop it wakes holds its own (or briefly, if neither is due yet).
+        val previous = alarmHold
+        alarmHold = AgentWake.hold("alarm", AgentClock.ALARM_WAKE_MS)
+        previous?.release()
+        telTick.trySend(Unit)
+        connectTick.trySend(Unit)
+    }
+
+    private fun releaseAlarmHold() {
+        alarmHold?.release()
+        alarmHold = null
+    }
+
+    private fun idleState(): State {
+        val s = _settings.value
+        return when {
+            s == null -> State(Phase.OFF)
+            s.removed -> State(Phase.REMOVED, REMOVED_MESSAGE)
+            !s.enabled -> State(Phase.PAUSED)
+            else -> State(Phase.CONNECTING)
+        }
+    }
+
+    private fun save(s: MgmtSettings) {
+        store.save(s)
+        _settings.value = s
+    }
+
+    private fun updateSettings(f: (MgmtSettings) -> MgmtSettings) {
+        val s = _settings.value ?: return
+        val n = f(s)
+        if (n != s) save(n)
+    }
+
+    // ---- connection
+
+    private suspend fun connectionLoop() {
+        val backoff = Backoff()
+        while (true) {
+            val s = _settings.value
+            if (s == null || !s.enabled || s.removed) break
+            _state.value = State(Phase.CONNECTING, "Connecting to ${s.displayName}...")
+            val end = runSession(s)
+            backoff.onClosed(end.upMs)
+            if (end.removed) {
+                updateSettings { it.copy(removed = true) }
+                _state.value = State(Phase.REMOVED, REMOVED_MESSAGE)
+                withContext(Dispatchers.Main) { MgmtService.notifyRemoved(appContext, s.displayName) }
+                break
+            }
+            if (_settings.value?.let { it.enabled && !it.removed } != true) break
+            val wait = backoff.next()
+            _state.value = State(Phase.WAITING, end.message, retryAt = System.currentTimeMillis() + wait)
+            Log.i(TAG, "not connected (${end.message}); next attempt in ${wait / 1000} s")
+            // Counted on the clock that runs while the phone sleeps; the alarm wakes it for the attempt.
+            AgentWake.schedule(AgentWake.CONNECT, wait)
+            val retryAt = SystemClock.elapsedRealtime() + wait
+            if (AgentClock.awaitDeadline(retryAt, SystemClock::elapsedRealtime, wakeConnect, connectTick)) backoff.reset()
+        }
+        withContext(Dispatchers.Main) { MgmtService.stop(appContext) }
+    }
+
+    /** [connecting]: keeps the phone awake from the attempt until the welcome (or the end). */
+    private class Session(val ws: WebSocket, val connecting: Hold) {
+        @Volatile var welcomed = false
+        @Volatile var problem: String? = null
+        fun send(o: JSONObject): Boolean = ws.send(o.toString())
+        fun sendText(t: String): Boolean = ws.send(t)
+    }
+
+    private sealed interface Ev {
+        data object Open : Ev
+        /** [awake]: held from the frame's arrival until it has been handled. */
+        class Text(val text: String, val awake: Hold) : Ev
+        class Closed(val code: Int, val reason: String) : Ev
+        class Failure(val t: Throwable, val http: Int?) : Ev
+    }
+
+    /** How a connection ended: [upMs] how long it was open (0 = never), [message] why, in the app's words. */
+    private class End(val upMs: Long, val message: String, val removed: Boolean = false)
+
+    private suspend fun runSession(s: MgmtSettings): End {
+        val connecting = AgentWake.hold("connect", AgentClock.CONNECT_WAKE_MS)
+        releaseAlarmHold()
+        try {
+            return session(s, connecting)
+        } finally {
+            connecting.release()
+        }
+    }
+
+    private suspend fun session(s: MgmtSettings, connecting: Hold): End {
+        val request = try {
+            Request.Builder().url(MgmtUrls.webSocket(s.serverUrl)).header("Authorization", "Bearer ${s.token}").build()
+        } catch (e: IllegalArgumentException) {
+            return End(0, "The server address isn't valid")
+        }
+        val events = Channel<Ev>(Channel.UNLIMITED)
+        // OkHttp's reader thread only hands frames over: everything else happens in coroutines.
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                events.trySend(Ev.Open)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                // The radio woke the phone for this frame only briefly: hold it until the frame is handled.
+                val awake = AgentWake.hold("frame", AgentClock.FRAME_WAKE_MS)
+                if (events.trySend(Ev.Text(text, awake)).isFailure) awake.release()
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                events.trySend(Ev.Closed(code, reason))
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                events.trySend(Ev.Closed(code, reason))
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                events.trySend(Ev.Failure(t, response?.code))
+                response?.close()
+            }
+        })
+        val ses = Session(ws, connecting)
+        session = ses
+        var openedAt = 0L
+        fun up() = if (openedAt == 0L) 0L else SystemClock.elapsedRealtime() - openedAt
+        val job = SupervisorJob(currentCoroutineContext().job)
+        val sessionScope = CoroutineScope(currentCoroutineContext() + job)
+        try {
+            for (ev in events) {
+                when (ev) {
+                    Ev.Open -> {
+                        openedAt = SystemClock.elapsedRealtime()
+                        _state.value = State(Phase.CONNECTING, "Signing in to ${s.displayName}...")
+                        ses.send(MgmtProtocol.hello(System.currentTimeMillis(), device(), MgmtProtocol.configRev(HotspotController.config.value)))
+                        sessionScope.launch {
+                            delay(WELCOME_TIMEOUT_MS)
+                            if (!ses.welcomed) {
+                                ses.problem = "The server didn't answer the sign-in"
+                                ws.close(1000, "no welcome")
+                            }
+                        }
+                    }
+                    is Ev.Text -> try {
+                        onText(s, ses, sessionScope, ev.text)
+                    } finally {
+                        ev.awake.release()
+                    }
+                    is Ev.Closed -> return closedEnd(ev.code, ev.reason, up(), ses.problem)
+                    is Ev.Failure -> return failureEnd(ev, up(), s.serverUrl, ses.problem)
+                }
+            }
+            return End(up(), "Disconnected")
+        } finally {
+            if (session === ses) session = null
+            ses.welcomed = false
+            job.cancel()
+            ws.close(1000, null)
+            endWatch()
+        }
+    }
+
+    private fun closedEnd(code: Int, reason: String, upMs: Long, problem: String?): End = when (code) {
+        4001 -> End(upMs, REMOVED_MESSAGE, removed = true)
+        4000 -> End(upMs, "Another connection with this phone's login replaced this one")
+        else -> End(upMs, problem ?: ("The server closed the connection" + reason.takeIf { it.isNotBlank() }?.let { ": ${it.take(120)}" }.orEmpty()))
+    }
+
+    private fun failureEnd(f: Ev.Failure, upMs: Long, url: String, problem: String?): End = when {
+        f.http == 401 -> End(upMs, REMOVED_MESSAGE, removed = true)
+        f.http != null -> End(upMs, "The server refused the connection (HTTP ${f.http})")
+        problem != null -> End(upMs, problem)
+        else -> End(upMs, connectProblem(f.t, url, connected = upMs > 0))
+    }
+
+    /** Why the server can't be reached, in the app's words. */
+    private fun connectProblem(t: Throwable, url: String, connected: Boolean): String {
+        val host = MgmtUrls.host(url)
+        return when {
+            t is UnknownHostException -> "Can't find $host. The server is reachable only over Tailscale: check that Tailscale is on"
+            connected && t is SocketTimeoutException -> "The connection went silent"
+            t is ConnectException || t is SocketTimeoutException -> "Can't reach $host. The server is reachable only over Tailscale: check that Tailscale is on"
+            t is SSLException -> "The secure connection to $host failed: ${t.message ?: "TLS error"}"
+            connected -> "The connection was lost"
+            else -> "Can't reach $host: ${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
+    private fun onText(s: MgmtSettings, ses: Session, sessionScope: CoroutineScope, text: String) {
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return
+        when (o.optString("t")) {
+            "welcome" -> {
+                val w = MgmtProtocol.parseWelcome(o)
+                welcome = w
+                ses.welcomed = true
+                updateSettings { it.copy(deviceName = w.name.ifBlank { it.deviceName }, serverWantsLocation = w.location) }
+                _state.value = State(Phase.CONNECTED, since = System.currentTimeMillis())
+                Log.i(TAG, "connected to ${s.displayName}")
+                ses.connecting.release()
+                sessionScope.launch { AgentWake.held("flush", AgentClock.FLUSH_WAKE_MS) { flush(ses) } }
+            }
+            "req" -> {
+                val r = MgmtProtocol.parseReq(o) ?: return
+                if (!reqSlots.tryAcquire()) {
+                    ses.send(MgmtProtocol.resError(r.id, Codes.BUSY, "Too many requests at once"))
+                    return
+                }
+                // Awake from here until the answer is sent (taken before the frame's own hold goes).
+                val awake = AgentWake.hold("req", AgentClock.reqWakeMs(r.timeoutMs))
+                sessionScope.launch {
+                    try {
+                        ops.answer(r, awake) { ses.send(it) }
+                    } finally {
+                        awake.release()
+                        reqSlots.release()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * After the welcome: the reports kept while offline go first (tel.batch), then a fresh one. They are deleted
+     * once written out to the network (should the connection drop before, they go again: the server drops repeats).
+     */
+    private suspend fun flush(ses: Session) {
+        val items = buffer.items()
+        val sent = mutableListOf<String>()
+        for (range in MgmtProtocol.batchRanges(items.map { it.text.length })) {
+            val batch = items.slice(range)
+            if (!ses.sendText(MgmtProtocol.telBatchText(batch.map { it.text }))) break
+            sent += batch.map { it.name }
+        }
+        wakeTel.trySend(Unit)
+        if (sent.isEmpty()) return
+        val written = withTimeoutOrNull(60_000) { while (ses.ws.queueSize() > 0) delay(250) } != null
+        if (written && session === ses) buffer.remove(sent)
+    }
+
+    // ---- telemetry
+
+    private suspend fun telLoop() {
+        while (true) {
+            val w = welcome
+            val intervalS = w?.intervalS ?: MgmtProtocol.DEFAULT_INTERVAL_S
+            val waitS = if (watching()) w?.watchIntervalS ?: MgmtProtocol.DEFAULT_WATCH_INTERVAL_S else intervalS
+            // A sleeping phone is woken for the next report (watch mode holds it awake anyway).
+            AgentWake.schedule(AgentWake.TEL, AgentClock.telAlarmMs(intervalS, connected = session?.welcomed == true))
+            AgentClock.awaitDeadline(SystemClock.elapsedRealtime() + waitS * 1000L, SystemClock::elapsedRealtime, wakeTel, telTick)
+            AgentWake.held("tel", AgentClock.TEL_WAKE_MS) {
+                releaseAlarmHold()
+                try {
+                    val watched = watching()
+                    setWatchHold(watched)
+                    updateLocation(watched)
+                    val body = snapshot(watched)
+                    val n = seq.next()
+                    val text = Telemetry.tel(n, body).toString()
+                    val ses = session?.takeIf { it.welcomed }
+                    if (ses == null || !ses.sendText(text)) buffer.add(text, body.optLong("time"), n)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "telemetry failed", e)
+                }
+            }
+        }
+    }
+
+    private fun watching() = System.currentTimeMillis() < watchUntil
+
+    private fun setWatch(seconds: Int): Long {
+        val now = System.currentTimeMillis()
+        watchUntil = if (seconds == 0) 0L else now + seconds * 1000L
+        // Reports every few seconds: the phone stays awake meanwhile (the hold ends with the watch at the latest).
+        if (seconds == 0) AgentWake.releaseWatch() else AgentWake.holdWatch(seconds * 1000L)
+        wakeTel.trySend(Unit)
+        return if (seconds == 0) now else watchUntil
+    }
+
+    /** While watched the boards report every 5 s and ping their links (Rc32Manager's network-map hold). */
+    @Synchronized
+    private fun setWatchHold(on: Boolean) {
+        if (on && !watchHeld) Rc32Manager.holdFastStatus()
+        if (!on && watchHeld) Rc32Manager.releaseFastStatus()
+        watchHeld = on
+    }
+
+    private fun endWatch() {
+        watchUntil = 0L
+        setWatchHold(false)
+        AgentWake.releaseWatch()
+    }
+
+    private fun updateLocation(watched: Boolean) {
+        val s = _settings.value
+        val w = welcome
+        val every = (if (watched) w?.watchIntervalS ?: 5 else w?.intervalS ?: 60) * 1000L
+        location.update(s != null && s.shareLocation && s.serverWantsLocation, every)
+    }
+
+    /** `status.get` / a `tel` without t and seq, from a fresh status (and the boards' answers it asked for). */
+    private suspend fun snapshot(watch: Boolean): JSONObject {
+        if (SystemClock.elapsedRealtime() - HotspotController.lastRefreshAt > FRESH_MS) {
+            // Off screen root is asked once per process at most, never again after a "no" (a Magisk toast every report).
+            withContext(Dispatchers.Main) { HotspotController.refresh(probeRoot = HotspotController.appVisible) }
+        }
+        Rc32Manager.awaitPolls(3_000)
+        val c = HotspotController.config.value
+        val s = _settings.value
+        val loc = if (s != null && s.shareLocation && s.serverWantsLocation) location.current() else null
+        val phone = Telemetry.phone(
+            MgmtProtocol.configRev(c), HotspotController.status.value, HotspotController.backend.value, c,
+            HotspotController.applied.value, readBattery(appContext), loc,
+        )
+        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c))
+    }
+
+    private fun rc32Links(c: HotspotConfig): List<Telemetry.Rc32Link> {
+        val usb = HotspotController.usb.value
+        val states = Rc32Manager.states.value
+        return c.usbLinks.map { l ->
+            val ls = usb?.link(l.id)
+            val st = states[l.id]
+            val up = ls?.up == true
+            val linkProblem = when {
+                !l.enabled -> "switched off"
+                usb == null -> "unknown (no root)"
+                ls == null -> "not running"
+                !up -> ls.reason ?: ls.state
+                else -> null
+            }
+            Telemetry.Rc32Link(
+                linkId = l.id, serial = l.serial, name = l.name, mode = l.mode.name, enabled = l.enabled,
+                iface = ls?.iface, ip = ls?.peer, up = up, error = st?.error ?: linkProblem,
+                statusAt = st?.statusAt, statusJson = st?.statusJson, clientsAt = st?.clientsAt, clientsJson = st?.clientsJson,
+                phoneIp = ls?.ip,
+            )
+        }
+    }
+
+    // ---- events (the app's state changing)
+
+    private fun sendEvt(kind: String, data: JSONObject) {
+        session?.takeIf { it.welcomed }?.send(MgmtProtocol.evt(System.currentTimeMillis(), kind, data))
+    }
+
+    /** On the main thread, like the config changes themselves (see [ownRevs]). */
+    private suspend fun watchApp() = coroutineScope {
+        launch {
+            var last: String? = null
+            HotspotController.config.collect { c ->
+                val rev = MgmtProtocol.configRev(c)
+                if (rev == last) return@collect
+                val first = last == null
+                last = rev
+                lastSeenRev = rev
+                // A change made while offline reaches the server with the next hello (its configRev).
+                if (first || ownRevs.remove(rev) || serverSaving > 0) return@collect
+                sendEvt("config.changed", JSONObject().put("rev", rev).put("config", ConfigStore.toJson(c)))
+            }
+        }
+        launch {
+            var last: EngineState? = null
+            HotspotController.status.collect { s ->
+                if (last != null && s.state != last) sendEvt("hotspot.state", JSONObject().put("state", s.state.name).put("reason", s.reason))
+                last = s.state
+            }
+        }
+        launch {
+            var last: Set<String>? = null
+            HotspotController.usb.collect { u ->
+                if (u == null) return@collect // unknown, not "everything unplugged"
+                val now = u.devices.map { it.serial }.toSet()
+                last?.let { prev ->
+                    val links = HotspotController.config.value.usbLinks
+                    fun data(serial: String) = JSONObject().put("serial", serial)
+                        .put("linkId", links.firstOrNull { it.serial == serial }?.id ?: JSONObject.NULL)
+                    (now - prev).forEach { sendEvt("rc32.attached", data(it)) }
+                    (prev - now).forEach { sendEvt("rc32.detached", data(it)) }
+                }
+                last = now
+            }
+        }
+    }
+
+    /** A config change the server asked for. Main thread. */
+    private fun rememberOwn(rev: String) {
+        ownRevs.add(rev)
+        while (ownRevs.size > 8) ownRevs.remove(ownRevs.first())
+    }
+
+    /**
+     * Runs [block] (a server request that changes the config as a side effect: choosing a profile, switching a
+     * network). The new config isn't reported as config.changed: the request's answer carries it. Main thread.
+     */
+    private fun serverChange(block: () -> String?): String? {
+        val before = MgmtProtocol.configRev(HotspotController.config.value)
+        val err = block()
+        val after = MgmtProtocol.configRev(HotspotController.config.value)
+        if (after != before) rememberOwn(after)
+        return err
+    }
+
+    private fun device(): MgmtProtocol.Device = MgmtProtocol.Device(
+        name = runCatching { Settings.Global.getString(appContext.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}",
+        model = Build.MODEL ?: "",
+        android = Build.VERSION.RELEASE ?: "",
+        appVersion = BuildConfig.VERSION_NAME,
+        appCode = BuildConfig.VERSION_CODE,
+        // Unknown until checked (left out of hello: the server keeps what it knew).
+        root = HotspotController.rootAvailable.value,
+    )
+
+    // ---- what the requests act on
+
+    private object Host : AgentHost {
+        override val config: HotspotConfig get() = HotspotController.config.value
+        override val busy: String? get() = HotspotController.busy.value
+        override val engineState: EngineState get() = HotspotController.status.value.state
+        override val error: String? get() = HotspotController.error.value
+        override val backend: BackendKind? get() = HotspotController.backend.value
+        override val hotspotOwner: BackendKind?
+            get() = HotspotController.owner.value?.takeIf { HotspotController.engineLocked(it, HotspotController.shizukuState.value, null) }
+
+        override fun startProblems(c: HotspotConfig): List<String> = HotspotController.problems(c, backend)
+
+        override fun linkProblems(c: HotspotConfig): List<String> = Validation.usbLinks(c)
+
+        override suspend fun rootForUsb(): Boolean = withContext(Dispatchers.Main) { HotspotController.rootForRequest() }
+
+        override suspend fun saveConfig(c: HotspotConfig): HotspotConfig = withContext(Dispatchers.Main) {
+            val before = MgmtProtocol.configRev(HotspotController.config.value)
+            serverSaving++
+            try {
+                HotspotController.saveFromServer(c)
+            } finally {
+                serverSaving--
+            }
+            // The server has this config already: not reported back as config.changed (unless the watcher already
+            // took it as the server's while the save was suspended).
+            HotspotController.config.value.also { saved ->
+                val after = MgmtProtocol.configRev(saved)
+                if (after != before && after != lastSeenRev) rememberOwn(after)
+            }
+        }
+
+        override fun needsApply(c: HotspotConfig): Boolean =
+            HotspotController.busy.value != null || HotspotController.needsApply(
+                HotspotController.applied.value, c, HotspotController.status.value, HotspotController.backend.value,
+            )
+
+        override suspend fun selectProfile(id: String): String? =
+            withContext(Dispatchers.Main) { serverChange { HotspotController.selectProfile(id) } }
+
+        override suspend fun setNetworkEnabled(groupId: String, on: Boolean): String? =
+            withContext(Dispatchers.Main) { serverChange { HotspotController.setNetworkEnabled(groupId, on) } }
+
+        override suspend fun startHotspot(): Boolean = longOps.async { HotspotController.start() }.await()
+
+        override suspend fun stopHotspot() = longOps.async { HotspotController.stop() }.await()
+
+        override suspend fun refresh() = withContext(Dispatchers.Main) { HotspotController.refresh(probeRoot = HotspotController.appVisible) }
+
+        override suspend fun snapshot(): JSONObject = MgmtAgent.snapshot(watching())
+
+        override fun watch(seconds: Int): Long = setWatch(seconds)
+
+        override fun appLog(): List<String> = HotspotController.status.value.log
+
+        override suspend fun radioLog(): String = HotspotController.radioLog()
+
+        override suspend fun usbLog(lines: Int): String? {
+            if (HotspotController.rootAvailable.value != true) return null
+            val r = RootShell.run("tail -n $lines $USB_LOG 2>/dev/null", 15_000)
+            // A missing log is an empty one; a failed root shell means no root after all.
+            return if (r.exitCode < 0) null else r.output
+        }
+
+        override suspend fun ping(target: String, count: Int, timeoutS: Int): String? = runInterruptible(Dispatchers.IO) {
+            // Like LinkProber: the system's ping from the app's own process (no root needed).
+            val p = runCatching {
+                ProcessBuilder("/system/bin/ping", "-n", "-c", "$count", "-i", "0.2", "-W", "$timeoutS", target)
+                    .redirectErrorStream(true).start()
+            }.getOrNull() ?: return@runInterruptible null
+            try {
+                if (!p.waitFor(count * 200L + timeoutS * 1000L + 2_000, TimeUnit.MILLISECONDS)) p.destroyForcibly()
+                runCatching { p.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+            } finally {
+                p.destroyForcibly()
+            }
+        }
+
+        override fun boards(): List<NodeHttp.Board> {
+            val usb = HotspotController.usb.value
+            val states = Rc32Manager.states.value
+            return config.usbLinks.filter { it.enabled }.map { l ->
+                val ls = usb?.link(l.id)
+                val ownIp = ls?.ip?.let { Ipv4.parse(it) }
+                val prefix = ls?.prefix ?: l.prefix
+                val subnet = when {
+                    ownIp != null && prefix in 16..30 -> Ipv4.network(ownIp, prefix) to prefix
+                    l.isPhoneRouter && l.prefix in 16..30 -> Ipv4.parse(l.gateway)?.let { Ipv4.network(it, l.prefix) to l.prefix }
+                    else -> null
+                }
+                // Addresses only: what units report about themselves never picks a login (NodeHttp).
+                val listed = mutableSetOf<String>()
+                states[l.id]?.clients?.let { cl ->
+                    cl.devices.forEach { d -> d.ip?.takeIf { it.isNotBlank() }?.let { listed += it } }
+                    cl.units.forEach { u -> if (u.ip.isNotBlank()) listed += u.ip }
+                }
+                NodeHttp.Board(
+                    linkId = l.id, serial = l.serial, up = ls?.up == true && ls.peer != null, peer = ls?.peer, phoneIp = ls?.ip,
+                    subnet = subnet, remoteSubnets = l.remoteSubnets.mapNotNull { Ipv4.parseCidr(it) }, listed = listed,
+                )
+            }
+        }
+
+        override fun boardLogin(serial: String): Pair<String, String> = Rc32Manager.logins.get(serial).let { it.user to it.pass }
+
+        override fun setBoardLogin(serial: String, user: String, pass: String) = Rc32Manager.logins.set(serial, user, pass)
+
+        override suspend fun http(
+            method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long,
+        ): HttpAnswer {
+            val c = boardClient.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .connectTimeout(minOf(timeoutMs, 10_000L), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+            val rb = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }
+                .method(method, if (method == "POST") (body ?: ByteArray(0)).toRequestBody(contentType?.toMediaTypeOrNull()) else null)
+                .build()
+            val call = c.newCall(rb)
+            return suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        val err = when (e) {
+                            is InterruptedIOException -> OpError(Codes.TIMEOUT, "The board didn't answer within $timeoutMs ms")
+                            else -> OpError(Codes.UNAVAILABLE, "Can't reach the board: ${e.message ?: e.javaClass.simpleName}")
+                        }
+                        if (cont.isActive) cont.resumeWithException(err)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = runCatching {
+                            response.use { r ->
+                                val source = r.body?.source()
+                                val bytes = if (source == null) ByteArray(0) else {
+                                    source.request(NodeHttp.MAX_BODY + 1L)
+                                    if (source.buffer.size > NodeHttp.MAX_BODY) {
+                                        throw OpError(Codes.FAILED, "The board's answer is larger than 256 KB")
+                                    }
+                                    source.buffer.readByteArray()
+                                }
+                                HttpAnswer(r.code, r.header("Content-Type"), bytes)
+                            }
+                        }
+                        if (!cont.isActive) return
+                        result.fold({ cont.resume(it) }, { e ->
+                            cont.resumeWithException(
+                                e as? OpError ?: OpError(Codes.UNAVAILABLE, "The board's answer broke off: ${e.message ?: e.javaClass.simpleName}"),
+                            )
+                        })
+                    }
+                })
+            }
+        }
+    }
+}
