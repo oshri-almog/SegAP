@@ -5,6 +5,9 @@ Devices that join with the *Home* password land in the Home LAN, the *Guest* pas
 isolated guest LAN, the *IoT* password in a LAN without internet, and so on. Every network gets its own
 subnet, gateway, DHCP range, DNS and firewall policy.
 
+**[Live demo of the management server UI](https://oshri-almog.github.io/SegAP/)**: the real web UI with fictional phones and
+HaLow units, running in your browser (nothing is sent anywhere).
+
 <p align="center">
 <img src="docs/screenshots/status.png" alt="Status tab: the hotspot is on, connected devices with signal and live traffic" width="270">
 &nbsp;
@@ -390,6 +393,19 @@ on USB that is a HaLow station, the phone's pings of its hotspot devices, other 
   reset first: see *Downgrade* under [USB uplink](https://github.com/oshri-almog/HaLowRouter/blob/main/firmware/README.md#usb-uplink-phone-as-the-router)
   in HaLowRouter's firmware README.
 - Needs root. Without root the USB section says "Needs root (Magisk)"; saved links are kept.
+
+## Management server (preview)
+
+A self-hosted management server (Docker, web UI) that watches and manages many SegAP phones and the HaLowRouter
+networks behind them is in preview on the [`mgmt-server` branch](https://github.com/oshri-almog/SegAP/tree/mgmt-server)
+(see its README and [server/](https://github.com/oshri-almog/SegAP/tree/mgmt-server/server)).
+
+Try it without installing anything: the [live demo](https://oshri-almog.github.io/SegAP/) is the same UI with fictional data.
+
+<p align="center">
+<a href="https://oshri-almog.github.io/SegAP/"><img src="docs/screenshots/mgmt-topology.png" width="800" alt="SegAP management server: the Topology page with phones, the RC32 boards on their USB, HaLow units and the devices behind them (click to open the live demo)"></a><br>
+<sub><b>Topology</b>: phones, the boards on their USB, HaLow units and their devices, with live signal and ping. Click it to open the live demo.</sub>
+</p>
 
 ## Requirements
 
