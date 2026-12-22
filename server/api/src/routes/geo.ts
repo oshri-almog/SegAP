@@ -79,7 +79,7 @@ export function geoRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!n) throw notFound("no such unit");
     const b = parse(basesBodySchema, req.body);
     const bases = b.bases.map((x) => normMac(x));
-    if (bases.some((x) => !x)) throw badRequest("bases must be BSSIDs like 7A:72:64:ED:DD:60");
+    if (bases.some((x) => !x)) throw badRequest("bases must be BSSIDs like 0E:5E:A1:00:DD:60");
     // the board's current config (not a stored copy): the new order goes on top of it
     const cur = await fetchNodeConfig(ctx.db, ctx.ring, ctx.agents, id, false, false, ctx.log);
     // the configuration the proposal was made from (a revision id as GET /nodes/:id/config shows it): changed since

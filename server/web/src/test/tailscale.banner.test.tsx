@@ -66,7 +66,7 @@ describe("Tailscale banner", { timeout: 60_000 }, () => {
     await renderAt("/");
     const alert = await findBanner("Tailscale: this server's key expires in 5 days.");
     expect(alert.getAttribute("style")).toMatch(/yellow/);
-    expect(screen.getByText("Phones online")).toBeTruthy();
+    expect(screen.getByText("Devices online")).toBeTruthy();
     // the banner's own read, every 60 s, not the page's (which holds off the automatic re-login)
     expect(statusReads().every((r) => !r.url.includes("page=1"))).toBe(true);
 
@@ -127,7 +127,7 @@ describe("Tailscale banner", { timeout: 60_000 }, () => {
     for (const role of ["viewer", "operator"] as const) {
       answer(expiringIn(5 * DAY + 3_600_000), { ...admin, id: `u-${role}`, username: role, role });
       await renderFresh("/");
-      expect(await screen.findByText("Phones online")).toBeTruthy();
+      expect(await screen.findByText("Devices online")).toBeTruthy();
       await new Promise((r) => setTimeout(r, 50));
       expect(bannerText()).toBeNull();
       expect(h.requests.some((r) => pathOf(r.url).startsWith("/api/v1/tailscale/"))).toBe(false);
@@ -145,7 +145,7 @@ describe("Tailscale banner", { timeout: 60_000 }, () => {
     for (const [what, st] of quiet) {
       answer(st);
       await renderFresh("/");
-      expect(await screen.findByText("Phones online"), what).toBeTruthy();
+      expect(await screen.findByText("Devices online"), what).toBeTruthy();
       await settled();
       expect(bannerText(), what).toBeNull();
       // a failed check is not reported either

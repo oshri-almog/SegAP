@@ -3,10 +3,15 @@
  * (a HaLow AP on the phone's USB) and a remote unit that moves around it (signal follows distance), and answers
  * every op of server/PROTOCOL.md, relaying node.http to simulated HaLowRouter boards (firmware 1.8.1: their
  * clients list has each unit's interfaces, battery, GPS and uptime, and each device's kind).
+ *
+ * With `platform: "openwrt"` (--platform openwrt) it is a SegAP router (segapd, P5) instead: it enrolls with its
+ * board name, OS and architecture, its config has the router fields (bands, width5, per-network uplink, location,
+ * tailscaleStorage), its telemetry has no battery, its fixed position, the router's uptime, memory, flash, storage
+ * and radios, its uplinks and one network's Tailscale node, and it answers ts.authkey and ts.logout.
  */
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
-import type { EnrollResponse, Welcome } from "@segap/shared";
+import type { EnrollResponse, Platform, Welcome } from "@segap/shared";
 
 export interface SimOptions {
   server: string;
@@ -23,6 +28,8 @@ export interface SimOptions {
    * answers node.http; the others, "halow-sta-2"…, are listed only).
    */
   stations?: number;
+  /** "openwrt": a SegAP router (default "android", a phone). */
+  platform?: Platform;
   log?: (msg: string) => void;
 }
 
@@ -63,6 +70,23 @@ export function defaultConfig(): J {
   };
 }
 
+/** A SegAP router's config: the phone's, plus the router fields (segapd's config package). */
+export function defaultRouterConfig(): J {
+  const c = defaultConfig();
+  const groups = c["groups"] as J[];
+  groups[0]!["uplink"] = "auto";
+  // the guests' own Tailscale node shares their subnet; they go out through the Wi-Fi uplink only
+  Object.assign(groups[1]!, { uplink: "wwan", uplinkStrict: true, shareSubnet: true });
+  const radio = { bands: ["2g", "5g"], width5: 80, channel5: 36 };
+  Object.assign(c, radio, { ssid: "DepotNet", location: { lat: 32.0861, lon: 34.7795 }, tailscaleStorage: "/mnt/sda1" });
+  for (const p of c["profiles"] as J[]) Object.assign(p, radio, { ssid: p["id"] === "p1" ? "DepotNet" : p["ssid"] });
+  return c;
+}
+
+export const ROUTER_MODEL = "GL.iNet GL-MT1300";
+export const ROUTER_OS = "OpenWrt 22.03.4 r20123 / GL 4.3.31";
+export const ROUTER_ARCH = "mipsel_24kc";
+
 /** Distance in metres between two lat/lon points (equirectangular: fine for a few km). */
 function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
   const x = ((b.lon - a.lon) * Math.PI / 180) * Math.cos(((a.lat + b.lat) / 2) * Math.PI / 180);
@@ -80,7 +104,7 @@ function rssiAt(d: number, rnd: () => number): number {
 
 export class SimAgent {
   ws: WebSocket | null = null;
-  config: J = defaultConfig();
+  config: J;
   state = { engine: "RUNNING" as string, profileId: "p1" };
   watchUntil = 0;
   seq = 0;
@@ -111,14 +135,33 @@ export class SimAgent {
   private seed = 42;
   private boardConfigs: Record<string, J> = {
     "2884859DDD60": { sys: { hostname: "halow-router-dd60", admin_user: "admin", admin_pass: "", remote_admin: false },
-      halow: { mode: "ap", ssid: "osvc-h", pass: "halow-secret", channel: 28, bases: [] }, wifi: { mode: "off", ap_pass: "wifi-ap-pass" } },
+      halow: { mode: "ap", ssid: "halow-lab", pass: "halow-secret", channel: 28, bases: [] }, wifi: { mode: "off", ap_pass: "wifi-ap-pass" } },
     "remote": { sys: { hostname: "halow-router-ddc4", admin_user: "admin", admin_pass: "", remote_admin: true },
-      halow: { mode: "sta", ssid: "osvc-h", pass: "halow-secret", bases: ["7A:72:64:ED:DD:60"] }, wifi: { mode: "ap", ap_pass: "wifi-ap-pass" } },
+      halow: { mode: "sta", ssid: "halow-lab", pass: "halow-secret", bases: ["0E:5E:A1:00:DD:60"] }, wifi: { mode: "ap", ap_pass: "wifi-ap-pass" } },
   };
   log: (m: string) => void;
+  /** Router: each network's Tailscale node state (networks with a node only). */
+  tsState: Record<string, string> = { g2: "NeedsLogin" };
+  /** Router: the keys ts.authkey brought, per network (tests check them; never printed). */
+  tsKeys: { group: string; key: string }[] = [];
+  /** Router: ts.authkey answers this error code (e.g. "failed": the key was refused). */
+  tsRefuse: string | null = null;
+  /** Router: every ts.logout's group. */
+  tsLogouts: string[] = [];
+  /** Router: ts.authkey is never answered (the server times out). */
+  tsHang = false;
+  /** Router: ts.authkey is answered this much later. */
+  tsDelayMs = 0;
+  /** For tests of a device that claims to be what it is not: rewrites its hello before it is sent. */
+  helloHook: ((hello: J) => J) | null = null;
 
   constructor(public opts: SimOptions) {
     this.log = opts.log ?? (() => {});
+    this.config = this.router ? defaultRouterConfig() : defaultConfig();
+  }
+
+  get router(): boolean {
+    return this.opts.platform === "openwrt";
   }
 
   private rnd = () => {
@@ -135,7 +178,9 @@ export class SimAgent {
     const res = await fetch(`${this.opts.server}/agent/v1/enroll`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, device: { name: this.opts.name ?? "Simulated phone", model: "SIM-1", android: "14", appVersion: "1.5-sim", appCode: 99, root: true } }),
+      body: JSON.stringify({ code, device: this.router
+        ? { name: this.opts.name ?? "Simulated router", model: ROUTER_MODEL, appVersion: "0.5.0-sim", appCode: 0, platform: "openwrt", os: ROUTER_OS, arch: ROUTER_ARCH }
+        : { name: this.opts.name ?? "Simulated phone", model: "SIM-1", android: "14", appVersion: "1.5-sim", appCode: 99, root: true } }),
     });
     if (!res.ok) throw new Error(`enroll failed: ${res.status} ${await res.text()}`);
     const out = (await res.json()) as EnrollResponse;
@@ -153,9 +198,15 @@ export class SimAgent {
       ws.on("unexpected-response", (_req, res) => reject(new Error(`ws refused: ${res.statusCode}`)));
       ws.on("error", (e) => { if (!welcomed) reject(e); });
       ws.on("open", () => {
-        this.send({ t: "hello", proto: 1, time: Date.now(), app: { version: "1.5-sim", code: 99 },
-          device: { model: "SIM-1", android: "14", root: true, name: this.opts.name ?? "Simulated phone" },
-          caps: ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch"], configRev: this.configRev });
+        const caps = ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch"];
+        const hook = this.helloHook ?? ((h: J) => h);
+        this.send(hook(this.router
+          ? { t: "hello", proto: 1, time: Date.now(), app: { version: "0.5.0-sim", code: 0 },
+            device: { model: ROUTER_MODEL, name: this.opts.name ?? "Simulated router", platform: "openwrt", os: ROUTER_OS, arch: ROUTER_ARCH },
+            caps: [...caps, "openwrt", "tailscale-nodes", "usb-boards", "uplinks"], configRev: this.configRev }
+          : { t: "hello", proto: 1, time: Date.now(), app: { version: "1.5-sim", code: 99 },
+            device: { model: "SIM-1", android: "14", root: true, name: this.opts.name ?? "Simulated phone" },
+            caps, configRev: this.configRev }));
       });
       ws.on("message", (raw) => {
         const m = JSON.parse(raw.toString()) as J;
@@ -215,8 +266,8 @@ export class SimAgent {
       return {
         sys: { fw: "1.8.1", hostname: "halow-router-dd60", uptime: this.usbUptimeS(now), heap_free: 105000 + Math.round(this.rnd() * 5000),
           temp_c: 35 + this.rnd() * 3, mac: "28:84:85:9D:DD:60", board: "rc32", halow_backend: "heltec" },
-        halow: { mode: "ap", started: true, connected: true, mac: "7A:72:64:ED:DD:60", ip: "192.168.150.1", ssid: "osvc-h",
-          bssid: "7A:72:64:ED:DD:60", channel: 28, bw: 8, freq_khz: 916000, clients: [{ mac: "78:72:64:ED:DD:C4", rssi: r - 2, state: "authorized" }] },
+        halow: { mode: "ap", started: true, connected: true, mac: "0E:5E:A1:00:DD:60", ip: "192.168.150.1", ssid: "halow-lab",
+          bssid: "0E:5E:A1:00:DD:60", channel: 28, bw: 8, freq_khz: 916000, clients: [{ mac: "0C:5E:A1:00:DD:C4", rssi: r - 2, state: "authorized" }] },
         battery: { enabled: true, state: "ok", voltage: 3.9, percent: 70 },
         gps: { enabled: true, state: "fix", fix: true, lat: pos.lat, lon: pos.lon, alt_m: 30, sats_used: 9, hdop: 0.9, fix_age_s: 1 },
         usb: { mode: "wan", ip: "10.48.2.2" },
@@ -224,7 +275,7 @@ export class SimAgent {
     }
     return {
       sys: { fw: "1.8.1", hostname: "halow-router-ddc4", uptime: 7200, heap_free: 98000, temp_c: 42, mac: "28:84:85:9D:DD:C4", board: "rc32", halow_backend: "heltec" },
-      halow: { mode: "sta", connected: true, mac: "78:72:64:ED:DD:C4", ip: "192.168.150.100", ssid: "osvc-h", bssid: "7A:72:64:ED:DD:60", channel: 28, rssi: r, clients: [] },
+      halow: { mode: "sta", connected: true, mac: "0C:5E:A1:00:DD:C4", ip: "192.168.150.100", ssid: "halow-lab", bssid: "0E:5E:A1:00:DD:60", channel: 28, rssi: r, clients: [] },
       battery: { enabled: true, state: "ok", voltage: 4.1, percent: 95 },
       gps: { enabled: true, state: "fix", fix: true, lat: pos.lat, lon: pos.lon, alt_m: 25, sats_used: 8, hdop: 1.1, fix_age_s: 1 },
     };
@@ -244,7 +295,7 @@ export class SimAgent {
     const more = Array.from({ length: Math.max(0, (this.opts.stations ?? 1) - 1) }, (_, i) => {
       const n = i + 2;
       const hex = (0xd0 + n).toString(16).toUpperCase();
-      return { name: `halow-sta-${n}`, ip: `192.168.150.${100 + n}`, mac: `78:72:64:ED:DE:${hex}`, parent: "halow-router-dd60",
+      return { name: `halow-sta-${n}`, ip: `192.168.150.${100 + n}`, mac: `0C:5E:A1:00:DE:${hex}`, parent: "halow-router-dd60",
         gw: "192.168.150.1", fw: "1.8.1", self: false, age_s: 4, up_rssi: -60 - n, up_rtt_ms: 10 + n, up_loss: 0, up_age_s: 2,
         ifs: [["halow", "sta", true]], battery: null, gps: null, uptime_s: 5000 + 100 * n + 4 };
     });
@@ -254,13 +305,13 @@ export class SimAgent {
         { name: "halow-router-dd60", ip: "10.48.2.2", mac: "", parent: "", gw: "10.48.2.1", fw: "1.8.1", self: true, age_s: 0,
           up_rssi: null, up_rtt_ms: 2, up_loss: 0, up_age_s: 1,
           ifs: [["halow", "ap", true], ["usb", "wan", true]], battery: 70, gps: { state: "fix", sats: 9 }, uptime_s: this.usbUptimeS(now) },
-        { name: "halow-router-ddc4", ip: "192.168.150.100", mac: "78:72:64:ED:DD:C4", parent: "halow-router-dd60", gw: "192.168.150.1",
+        { name: "halow-router-ddc4", ip: "192.168.150.100", mac: "0C:5E:A1:00:DD:C4", parent: "halow-router-dd60", gw: "192.168.150.1",
           fw: "1.8.1", self: false, age_s: 3, up_rssi: r, up_rtt_ms: rtt, up_loss: loss, up_age_s: 2,
           ifs: [["halow", "sta", true], ["wifi", "ap", true], ["eth", "lan", true]], battery: 95, gps: { state: "fix", sats: 8 }, uptime_s: 7203 },
         ...more,
       ],
       devices: [
-        { mac: "78:72:64:ED:DD:C4", ip: "192.168.150.100", name: "halow-router-ddc4", iface: "halow", unit: "halow-router-dd60",
+        { mac: "0C:5E:A1:00:DD:C4", ip: "192.168.150.100", name: "halow-router-ddc4", iface: "halow", unit: "halow-router-dd60",
           rssi: r - 2, state: "authorized", kind: "router", active: true, last_seen_s: 1, rtt_ms: rtt + 3, loss },
         { mac: SIM_PHONE_USB_MAC, ip: "10.48.2.1", name: "", iface: "usb", unit: "halow-router-dd60",
           rssi: null, kind: "client", active: true, last_seen_s: 0, rtt_ms: null, loss: null },
@@ -282,6 +333,7 @@ export class SimAgent {
         linkDownKbps: 24000, linkUpKbps: 18000, uploadBytes: 200_000, downloadBytes: 3_000_000, uploadRate: 300, downloadRate: 4000, connectedSince: this.t0 },
     ];
     const prof = (this.config["profiles"] as J[]).find((p) => p["id"] === this.state.profileId);
+    if (this.router) return this.routerSnapshot(now, clients, prof);
     return {
       time: now,
       watch: now < this.watchUntil,
@@ -299,6 +351,57 @@ export class SimAgent {
         statusAt: this.boardFrozenAt ?? now, status: this.boardStatus("usb", this.boardFrozenAt ?? now),
         clientsAt: this.boardFrozenAt ?? now, clients: this.boardClients(this.boardFrozenAt ?? now),
       }],
+    };
+  }
+
+  /** The rc32 part of a snapshot: the board on the USB. */
+  private rc32Snapshot(now: number): J[] {
+    return [{
+      linkId: "u1", serial: "2884859DDD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2",
+      phoneIp: "10.48.2.1", up: true, error: null,
+      statusAt: this.boardFrozenAt ?? now, status: this.boardStatus("usb", this.boardFrozenAt ?? now),
+      clientsAt: this.boardFrozenAt ?? now, clients: this.boardClients(this.boardFrozenAt ?? now),
+    }];
+  }
+
+  /** A router's telemetry (P5): no battery, its fixed position, and the router's own parts. */
+  private routerSnapshot(now: number, clients: J[], prof: J | undefined): J {
+    const loc = this.config["location"] as { lat: number; lon: number } | null | undefined;
+    const groups = (this.config["groups"] as J[]) ?? [];
+    return {
+      time: now,
+      watch: now < this.watchUntil,
+      phone: {
+        configRev: this.configRev,
+        engine: { state: this.state.engine, backend: "segapd", profileId: this.state.profileId, ssid: prof?.["ssid"] ?? "DepotNet",
+          channel: prof?.["channel"] ?? 6, frequencyMhz: 2437, iface: "br-sg-g1", upstream: "wan", reason: "" },
+        clients: this.state.engine === "RUNNING" ? clients : [],
+        battery: null,
+        location: loc ? { lat: loc.lat, lon: loc.lon, accM: null, altM: null, time: null, source: "fixed" } : null,
+      },
+      rc32: this.rc32Snapshot(now),
+      router: {
+        uptimeS: Math.round((now - this.t0) / 1000) + 86_400, memAvailMB: 142, flashFreeKB: 3_112,
+        storage: { path: "/mnt/sda1", freeMB: 28_904 },
+        radios: [
+          { name: "radio0", band: "2g", channel: prof?.["channel"] ?? 6, sharedWithUplink: false, up: true },
+          { name: "radio1", band: "5g", channel: 36, sharedWithUplink: true, up: true },
+        ],
+      },
+      uplinks: [
+        { name: "wan", device: "eth0.2", up: true, gateway: "192.168.1.1", metric: 10, internet: true, ip: "192.168.1.23" },
+        { name: "wwan", device: "apcli0", up: true, gateway: "192.168.8.1", metric: 20, internet: true, ip: "192.168.8.140" },
+        { name: "tethering", device: "usb1", up: false, gateway: null, metric: 30, internet: false, ip: null },
+      ],
+      ts: Object.entries(this.tsState).filter(([g]) => groups.some((x) => x["id"] === g)).map(([g, state]) => {
+        const grp = groups.find((x) => x["id"] === g)!;
+        return {
+          group: g, state, hostname: `segap-${String(grp["name"]).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+          ip: state === "Running" ? "100.64.7.20" : null,
+          authUrl: state === "NeedsLogin" ? "https://login.tailscale.com/a/" + "51mr0u7er" : null,
+          exit: null, subnet: grp["shareSubnet"] ? { cidr: "192.168.45.0/24", approved: false } : null, version: "1.106.6", memMB: 24,
+        };
+      }),
     };
   }
 
@@ -399,6 +502,29 @@ export class SimAgent {
           if (key && this.unreachable.has(key)) return this.err(id, "unavailable", "the board does not answer");
           return this.ok(id, this.nodeHttp(args));
         }
+        case "ts.authkey": {
+          if (!this.router) return this.err(id, "unknown_op", "unknown op ts.authkey");
+          const group = String(args["group"] ?? "");
+          if (!(group in this.tsState)) return this.err(id, "invalid", `network ${group} has no Tailscale node`);
+          const key = String(args["key"] ?? "");
+          if (!/^tskey-auth-/.test(key)) return this.err(id, "invalid", "not an auth key");
+          this.tsKeys.push({ group, key });
+          if (this.tsHang) return;
+          if (this.tsDelayMs) await new Promise((r) => setTimeout(r, this.tsDelayMs));
+          if (this.tsRefuse) return this.err(id, this.tsRefuse, "tailscale up: invalid key: unable to validate API key");
+          this.tsState[group] = "Running";
+          this.sendTel();
+          return this.ok(id, { state: "Running" });
+        }
+        case "ts.logout": {
+          if (!this.router) return this.err(id, "unknown_op", "unknown op ts.logout");
+          const group = String(args["group"] ?? "");
+          if (!(group in this.tsState)) return this.err(id, "invalid", `network ${group} has no Tailscale node`);
+          this.tsLogouts.push(group);
+          this.tsState[group] = "NeedsLogin";
+          this.sendTel();
+          return this.ok(id, { state: "NeedsLogin" });
+        }
         case "rc32.login.set":
           this.boardLogins[String(args["serial"])] = { user: String(args["user"] ?? ""), pass: String(args["pass"] ?? "") };
           return this.ok(id);
@@ -469,7 +595,7 @@ export class SimAgent {
       this.restartBoard(key);
       return json({ ok: true, msg: "rebooting", reboot: true });
     }
-    if (path === "/api/scan/halow") return json({ ok: true, results: [{ bssid: "7A:72:64:ED:DD:60", ssid: "osvc-h", rssi: -60, channel: 28 }] });
+    if (path === "/api/scan/halow") return json({ ok: true, results: [{ bssid: "0E:5E:A1:00:DD:60", ssid: "halow-lab", rssi: -60, channel: 28 }] });
     if (path.startsWith("/api/fwup")) return json({ ok: true, current: "1.8.1", latest: "1.8.1" });
     return { status: 404, contentType: "text/plain", body: "not found" };
   }

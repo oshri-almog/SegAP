@@ -4,6 +4,10 @@
  * (model/Validation.kt). The phone stays the final validator: these checks only catch mistakes early.
  *
  * Unknown keys are kept (the format grows): objects are copied with spread and only known fields are touched.
+ *
+ * A SegAP router (segapd on OpenWrt, P5) uses the same config.json plus router fields: `bands`, `width5`, per
+ * network `uplink` and `uplinkStrict`, `location` and `tailscaleStorage`; it ignores the Android-only ones (iface,
+ * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
  */
 import { SECRET_MASK } from "@segap/shared";
 import { isObj } from "./json";
@@ -48,6 +52,10 @@ export interface PhoneGroup {
   exitNodeName: string;
   shareSubnet: boolean;
   enabled: boolean;
+  /** Router: "auto" (the router's main route), a netifd uplink (wan, wwan, tethering, modem_*) or "usb:<linkId>". */
+  uplink?: string;
+  /** Router: with a pinned uplink down, no internet (true) instead of the router's main route (false). */
+  uplinkStrict?: boolean;
   [key: string]: unknown;
 }
 
@@ -76,6 +84,10 @@ export interface HotspotSettings {
   macMode: MacMode;
   /** Absent only in configs from before 1.3 (the app then uses the old app-wide choice). */
   engineMode?: EngineMode;
+  /** Router: the bands the SSID runs on, ["2g"], ["5g"] or both (absent: 5 GHz when band5, else 2.4). */
+  bands?: string[];
+  /** Router: the 5 GHz channel width, 20, 40 or 80 MHz (absent: the radio's current width). */
+  width5?: number;
 }
 
 export interface HotspotProfile extends HotspotSettings {
@@ -111,7 +123,22 @@ export interface PhoneConfig extends HotspotSettings {
   profiles: HotspotProfile[];
   activeProfile: string;
   usbLinks: UsbLink[];
+  /** Router: its fixed position (sent as its telemetry's location), or null. */
+  location?: { lat: number; lon: number } | null;
+  /** Router: the SD card or USB drive holding SegAP's storage ("" or absent: found under /mnt by itself). */
+  tailscaleStorage?: string;
   [key: string]: unknown;
+}
+
+/** Router: the bands a config runs on (segapd's EffectiveBands). */
+export function effectiveBands(c: Pick<HotspotSettings, "bands" | "band5">): string[] {
+  if (Array.isArray(c.bands)) return c.bands;
+  return c.band5 ? ["5g"] : ["2g"];
+}
+
+/** Router: the uplink names a network may pick ("usb:<id>" for a USB link that is an internet source). */
+export function usbUplinks(c: PhoneConfig): { value: string; label: string }[] {
+  return c.usbLinks.filter((l) => l.mode !== "PHONE_ROUTER" && l.internetSource).map((l) => ({ value: `usb:${l.id}`, label: `${linkLabel(l)} (USB)` }));
 }
 
 export const CHANNELS_24GHZ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
@@ -180,10 +207,16 @@ function readSettings(o: Record<string, unknown>): HotspotSettings {
     macMode: oneOf(o["macMode"], ["RANDOM", "HARDWARE"] as const, "RANDOM"),
   };
   if (engine === "AUTO" || engine === "ROOT" || engine === "SHIZUKU") settings.engineMode = engine;
+  // router fields, only when present with their type (otherwise the raw value stays, for the checks to name)
+  if (Array.isArray(o["bands"])) settings.bands = strings(o, "bands");
+  if (typeof o["width5"] === "number") settings.width5 = n(o, "width5", 0);
   return settings;
 }
 
 export function readGroup(g: Record<string, unknown>): PhoneGroup {
+  const router: Partial<PhoneGroup> = {};
+  if (typeof g["uplink"] === "string") router.uplink = g["uplink"];
+  if (typeof g["uplinkStrict"] === "boolean") router.uplinkStrict = g["uplinkStrict"];
   return {
     ...g,
     id: s(g, "id", ""),
@@ -204,6 +237,7 @@ export function readGroup(g: Record<string, unknown>): PhoneGroup {
     exitNodeName: s(g, "exitNodeName", ""),
     shareSubnet: b(g, "shareSubnet", false),
     enabled: b(g, "enabled", true),
+    ...router,
   };
 }
 
@@ -266,8 +300,10 @@ export function isMasked(v: unknown): boolean {
 
 const SETTING_KEYS: (keyof HotspotSettings)[] = [
   "ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5",
-  "txPower", "bandwidth40", "macMode", "engineMode",
+  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5",
 ];
+/** Settings a profile holds only when they are set (left out otherwise, as the app and segapd write them). */
+const OPTIONAL_KEYS = ["engineMode", "bands", "width5"] as const;
 
 function settingsOf(src: HotspotSettings): HotspotSettings {
   const out = {} as Record<string, unknown>;
@@ -278,14 +314,14 @@ function settingsOf(src: HotspotSettings): HotspotSettings {
 /** The current hotspot settings as profile `id` / `name`. */
 export function asProfile(c: PhoneConfig, id: string, name: string, base?: HotspotProfile): HotspotProfile {
   const p: HotspotProfile = { ...(base ?? {}), id, name, ...settingsOf(c) };
-  if (c.engineMode === undefined) delete p.engineMode;
+  for (const k of OPTIONAL_KEYS) if (c[k] === undefined) delete p[k];
   return p;
 }
 
 /** The config with `p`'s hotspot settings in effect and `p` as the profile in use. */
 export function withSettingsOf(c: PhoneConfig, p: HotspotProfile): PhoneConfig {
   const next: PhoneConfig = { ...c, ...settingsOf(p), activeProfile: p.id };
-  if (p.engineMode === undefined) delete next.engineMode;
+  for (const k of OPTIONAL_KEYS) if (p[k] === undefined) delete next[k];
   return next;
 }
 
@@ -556,8 +592,11 @@ export function validateGroup(g: PhoneGroup): string[] {
   return errors;
 }
 
-/** Whole-config check (Validation.config): human-readable problems, empty = OK. */
-export function validateConfig(c: PhoneConfig): string[] {
+/**
+ * Whole-config check (Validation.config): human-readable problems, empty = OK. [router]: segapd's version, without
+ * the Android-only checks (BSSID, radio interface, wlan0).
+ */
+export function validateConfig(c: PhoneConfig, router = false): string[] {
   const errors: string[] = [];
   const ss = validateSsid(c.ssid);
   if (ss) errors.push(ss);
@@ -565,9 +604,11 @@ export function validateConfig(c: PhoneConfig): string[] {
   if (c.channel5 !== 0 && !CHANNELS_5GHZ.includes(c.channel5)) errors.push(`5 GHz channel ${c.channel5} isn't supported`);
   if (c.txPower !== 0 && !TX_POWERS.includes(c.txPower)) errors.push(`Transmit power ${c.txPower} dBm isn't one of the choices`);
   if (!(c.maxClients >= 1 && c.maxClients <= MAX_CLIENTS)) errors.push(`Max devices must be 1-${MAX_CLIENTS}`);
-  if (normalizeMac(c.bssid) === null) errors.push("Invalid BSSID");
-  if (c.iface !== "swlan0" && c.iface !== "wlan0") errors.push(`Unknown radio interface ${c.iface}`);
-  if (c.iface === "wlan0" && c.wifiMode !== "OFF") errors.push("Using wlan0 requires turning the phone's Wi-Fi off");
+  if (!router) {
+    if (normalizeMac(c.bssid) === null) errors.push("Invalid BSSID");
+    if (c.iface !== "swlan0" && c.iface !== "wlan0") errors.push(`Unknown radio interface ${c.iface}`);
+    if (c.iface === "wlan0" && c.wifiMode !== "OFF") errors.push("Using wlan0 requires turning the phone's Wi-Fi off");
+  }
   if (c.groups.length === 0) errors.push("Add at least one network");
   if (c.groups.length > MAX_GROUPS) errors.push(`At most ${MAX_GROUPS} networks`);
 
@@ -732,7 +773,85 @@ export function usbWarnings(c: PhoneConfig): string[] {
     );
 }
 
-/** Every problem the app would report for this config (networks, fixed IPs, blocks, USB links). */
-export function allProblems(c: PhoneConfig): string[] {
-  return [...validateConfig(c), ...validateUsbLinks(c)];
+/* ---------------------------------------------------------------- router fields (segapd's validateRouter) */
+
+const UPLINK_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/;
+const STORAGE_RE = /^\/[A-Za-z0-9._/-]{1,200}$/;
+const SYSTEM_ROOTS = ["/etc", "/tmp", "/var", "/proc", "/sys", "/dev", "/overlay", "/rom", "/usr", "/bin", "/sbin", "/lib", "/www", "/root"];
+
+/** A network's uplink choice (segapd's rules): null when fine. */
+export function uplinkProblem(c: PhoneConfig, g: Pick<PhoneGroup, "name" | "uplink">): string | null {
+  const u = g.uplink;
+  if (u === undefined || u === "" || u === "auto") return null;
+  if (u.startsWith("usb:")) {
+    const id = u.slice(4);
+    const l = c.usbLinks.find((x) => x.id === id);
+    if (!l) return `${g.name}: the uplink USB link ${id} doesn't exist`;
+    if (l.mode === "PHONE_ROUTER" || !l.internetSource) {
+      return `${g.name}: the USB link ${linkLabel(l)} is not an internet source (the board must be the router, with "Internet source" on)`;
+    }
+    return null;
+  }
+  if (!UPLINK_RE.test(u)) return `${g.name}: uplink '${u}' is not an interface name`;
+  if (u === "lan" || u === "loopback" || u.startsWith("segap")) return `${g.name}: ${u} can't be an uplink`;
+  return null;
+}
+
+/** "tailscaleStorage": an absolute path of plain characters, not the router's flash or memory; null when fine. */
+export function storageProblem(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") return "Tailscale storage must be a folder path such as /mnt/sda1";
+  const s = v.trim();
+  if (s === "") return null;
+  const p = s.replace(/\/+$/, "");
+  if (!STORAGE_RE.test(s) || p.includes("/..") || p.includes("/./") || p.includes("//")) {
+    return "Tailscale storage must be an absolute folder path of letters, digits and . _ - / (such as /mnt/sda1)";
+  }
+  if (p === "" || SYSTEM_ROOTS.some((r) => p === r || p.startsWith(`${r}/`))) {
+    return "Tailscale storage must be an SD card or USB drive (such as /mnt/sda1), not the router's own flash or memory";
+  }
+  return null;
+}
+
+/** The router fields and what a router can't express (segapd's validateRouter); the config as read (raw types kept). */
+export function validateRouterConfig(c: PhoneConfig): string[] {
+  const errors: string[] = [];
+  const bands = c["bands"] as unknown;
+  if (bands !== undefined && !Array.isArray(bands)) errors.push('Bands must be a list such as ["2g","5g"]');
+  const width = c["width5"] as unknown;
+  if (width !== undefined && typeof width !== "number") errors.push("5 GHz width must be 20, 40 or 80 MHz");
+  c.groups.forEach((g) => {
+    if (g["uplink"] !== undefined && typeof g["uplink"] !== "string") errors.push('Uplink must be "auto" or an interface name');
+    if (g["uplinkStrict"] !== undefined && typeof g["uplinkStrict"] !== "boolean") errors.push("uplinkStrict must be true or false");
+  });
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(c.ssid)) errors.push("Network name can't contain control characters");
+  if (Array.isArray(bands)) {
+    const ok = bands.length > 0 && bands.every((b, i) => (b === "2g" || b === "5g") && bands.indexOf(b) === i);
+    if (!ok) errors.push('Bands must be "2g", "5g" or both');
+  }
+  if (typeof width === "number" && ![20, 40, 80].includes(width)) errors.push("5 GHz width must be 20, 40 or 80 MHz");
+  for (const g of c.groups) {
+    const p = uplinkProblem(c, g);
+    if (p) errors.push(p);
+  }
+  const s = storageProblem(c["tailscaleStorage"]);
+  if (s) errors.push(s);
+  const loc = c["location"] as unknown;
+  if (loc !== undefined && loc !== null) {
+    const o = loc as { lat?: unknown; lon?: unknown };
+    const ok = isObj(loc) && typeof o.lat === "number" && typeof o.lon === "number" && o.lat >= -90 && o.lat <= 90 && o.lon >= -180 && o.lon <= 180;
+    if (!ok) errors.push("Location must be {lat, lon} in degrees, or null");
+  }
+  return errors;
+}
+
+/**
+ * Every problem the device would report for this config (networks, fixed IPs, blocks, USB links); a router's
+ * ("openwrt") are segapd's: without the Android-only checks, with the router fields.
+ */
+export function allProblems(c: PhoneConfig, platform: "android" | "openwrt" = "android"): string[] {
+  if (platform !== "openwrt") return [...validateConfig(c), ...validateUsbLinks(c)];
+  const off = c.groups.length > 0 && !c.groups.some((g) => g.enabled) ? ["All networks are switched off - switch one on (Networks tab)"] : [];
+  return [...new Set([...off, ...validateConfig(c, true), ...validateUsbLinks(c), ...validateRouterConfig(c)])];
 }

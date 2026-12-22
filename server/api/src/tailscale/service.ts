@@ -20,7 +20,7 @@
  */
 import os from "node:os";
 import {
-  machineLabel, parseTsKey, TS_DEFAULT_TAG, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
+  machineLabel, parseTsKey, TS_DEFAULT_TAG, type TsNodeKeys, type TsOneOffKey, type TsOneOffKeyBody, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
   type TsCredentialSaveResult, type TsDevice, type TsDevicesResponse, type TsKeyExpiryBody, type TsLoginBody, type TsLoginResult,
   type TsLogoutBody, type TsLogoutCause, type TsRenameBody, type TsSettingsPatch, type TsStatus, type TsTagSelfBody,
 } from "@segap/shared";
@@ -33,7 +33,7 @@ import { iso, many, one, exec, type Db } from "../db.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { TsHelperError, TsStateError, TsUnavailable, type TsHelper } from "./helperclient.js";
 import {
-  apiAbility, backoffMs, deviceFromApi, deviceFromPeer, hasTags, interfaceAddresses, isSelfDevice, logoutPauseReason, lookupFromDevice,
+  apiAbility, backoffMs, deviceFromApi, nodeKeyAbility, deviceFromPeer, hasTags, interfaceAddresses, isSelfDevice, logoutPauseReason, lookupFromDevice,
   looksDeauthorized, mapStatus, matchPhones, mayAutoApprove, ms, normalizeIp, ownNodeStep, PAUSE_DEAUTHORIZED, pathOf,
   reclaimDone, reclaimFailed, reclaimGiveUp, reclaimStillOnline, selfIds, shouldUnpause, classifyNeedsLogin, decideRelogin,
   type NodeLookup, type PhoneRow, type SelfIds, type TsRow,
@@ -67,6 +67,18 @@ export interface TailscaleService {
   saveAuthKey(a: Actor, b: TsAuthKeyBody): Promise<TsCredentialSaveResult>;
   clearAuthKey(a: Actor): Promise<TsCredentials>;
   patchSettings(a: Actor, b: TsSettingsPatch): Promise<TsCredentials>;
+  /** Login keys for SegAP network nodes: whether the server can create them, and their tag. */
+  nodeKeys(): Promise<TsNodeKeys>;
+  /**
+   * Creates a single-use, pre-approved login key (1 h; 24 h when the API refuses 1 h) with [tags] (default: the node
+   * tag, TsNodeKeys). Never stored or logged; the caller deletes it once used (deleteKey). 409 tailscale_no_credentials
+   * when it cannot, 502 tailscale_api when the API refuses.
+   */
+  mintNodeKey(description: string, tags?: string[]): Promise<TsOneOffKey>;
+  /** Revokes a key this server created (best effort: a failure is logged, never thrown). */
+  deleteKey(keyId: string): Promise<void>;
+  /** POST /tailscale/keys/one-off: a key shown once to an admin (audited without the key). */
+  oneOffKey(a: Actor, b: TsOneOffKeyBody): Promise<TsOneOffKey>;
   /** A phone's agent connected from [ip]: remember its tailnet address and machine (agents/routes.ts, after welcome). */
   notePhone(deviceId: string, ip: string): Promise<void>;
   /** One monitor round; tests call it directly. */
@@ -1448,6 +1460,7 @@ class Service implements TailscaleService {
       const parts: string[] = [];
       if (b.autoRelogin !== undefined) parts.push(`automatic re-login ${b.autoRelogin ? "on" : "off"}`);
       if (b.reclaimName !== undefined) parts.push(`keeping the machine name ${b.reclaimName ? "on" : "off"}`);
+      if (b.nodeTag !== undefined) parts.push(b.nodeTag ? `tag for SegAP network nodes ${b.nodeTag}` : "tag for SegAP network nodes: the default");
       if (b.unpause) parts.push(row.relogin_paused ? `resumed automatic re-login (paused: ${row.relogin_paused_reason ?? "no reason"})` : "resumed automatic re-login");
       if (parts.length) {
         await audit(this.db, {
@@ -1457,6 +1470,53 @@ class Service implements TailscaleService {
       }
       return await this.credentials();
     });
+  }
+
+  /* ---------------------------------------------------------------- keys for SegAP network nodes */
+
+  async nodeKeys(): Promise<TsNodeKeys> {
+    return nodeKeyAbility(await this.loadRow(), this.now());
+  }
+
+  async mintNodeKey(description: string, tags?: string[]): Promise<TsOneOffKey> {
+    return this.guard(async () => {
+      const row = await this.loadRow();
+      const t = this.now();
+      const nk = nodeKeyAbility(row, t);
+      // the tags asked for (one-off keys), else the node tag; never the client's own tags by default
+      const use = tags?.length ? tags : nk.tag ? [nk.tag] : null;
+      const cred = apiAbility(row, t).canMint ? this.credOf(row) : null;
+      if (!use || !cred || cred.kind !== "oauth") throw noCredentials(nk.reason ?? NEEDS_API);
+      try {
+        const k = await this.apiDo("create a login key for a SegAP network node", () => mintLoginKey(this.api, cred, use, description));
+        return { key: k.key!, id: k.id, expiresAt: k.expires, tags: use };
+      } catch (err) {
+        // the usual refusal: a tag the OAuth client may not give
+        if (err instanceof TsApiError && err.status === 400 && /tag/i.test(err.message)) {
+          throw new HttpError(502, "tailscale_api",
+            `The Tailscale API refused a key tagged ${use.join(", ")}: ${err.message}. The OAuth client (tags ${cred.tags.join(", ")}) may only give its own tags or tags they own (tagOwners): choose one in Admin → Tailscale → Tag for SegAP network nodes`,
+            { status: err.status, requestId: err.requestId });
+        }
+        throw err;
+      }
+    });
+  }
+
+  async deleteKey(keyId: string): Promise<void> {
+    const cred = this.credOf(await this.loadRow());
+    if (!cred) return;
+    await this.apiDo("delete a login key", () => this.api.deleteKey(cred, keyId)).catch(() => undefined);
+  }
+
+  async oneOffKey(a: Actor, b: TsOneOffKeyBody): Promise<TsOneOffKey> {
+    const description = b.description?.trim() || "segap one-off key";
+    const k = await this.mintNodeKey(description, b.tags);
+    await audit(this.db, {
+      userId: a.userId, action: "tailscale.key.one_off", targetType: "tailscale", targetId: "keys",
+      summary: `created a one-off login key ${k.id} (${k.tags.join(", ")}, single use, expires ${k.expiresAt})`,
+      details: { keyId: k.id, tags: k.tags, description, expiresAt: k.expiresAt }, ip: a.ip,
+    });
+    return k;
   }
 
   /* ---------------------------------------------------------------- helpers */

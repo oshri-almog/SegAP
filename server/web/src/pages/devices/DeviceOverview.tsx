@@ -31,9 +31,12 @@ import { type PhoneConfig, readPhoneConfig, syncedProfiles } from "../../lib/pho
 import { type DeviceTelemetry, type HotspotClient, type Rc32Link, USB_MODE_LABELS, parseDeviceTelemetry } from "../../lib/telemetry";
 import { BatteryText } from "./DevicesPage";
 import { AccessBadges } from "./config/shared";
+import { deviceNoun, isRouter } from "../../components/deviceType";
+import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
+import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 
-function offlineTip(online: boolean): string | undefined {
-  return online ? undefined : "The phone is offline: actions need it connected to the server.";
+function offlineTip(online: boolean, noun: "phone" | "router" = "phone"): string | undefined {
+  return online ? undefined : `The ${noun} is offline: actions need it connected to the server.`;
 }
 
 function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: DeviceTelemetry; config: PhoneConfig | null }) {
@@ -44,6 +47,7 @@ function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: Devi
   const running = state === "RUNNING" || state === "STARTING";
   const profiles = config ? syncedProfiles(config).profiles : [];
   const activeId = engine?.profileId ?? device.engine?.profileId ?? config?.activeProfile ?? null;
+  const noun = deviceNoun(device);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: qk.device(device.id) });
@@ -86,7 +90,7 @@ function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: Devi
   const stop = () =>
     modals.openConfirmModal({
       title: "Stop the hotspot?",
-      children: <Text size="sm">Every device on the phone's networks loses its connection until the hotspot is started again.</Text>,
+      children: <Text size="sm">Every device on the {noun}'s networks loses its connection until the hotspot is started again.</Text>,
       labels: { confirm: "Stop hotspot", cancel: "Cancel" },
       confirmProps: { color: "red" },
       onConfirm: () => hotspot.mutate("stop"),
@@ -94,10 +98,10 @@ function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: Devi
 
   return (
     <SectionCard
-      title="Hotspot"
+      title={noun === "router" ? "SegAP Wi-Fi" : "Hotspot"}
       actions={
         isOperator && (
-          <Tooltip label={offlineTip(device.online)} disabled={device.online} withArrow>
+          <Tooltip label={offlineTip(device.online, noun)} disabled={device.online} withArrow>
             <Group gap={6}>
               {running ? (
                 <Button size="xs" color="red" variant="light" leftSection={<IconPlayerStop size={14} />} onClick={stop} loading={hotspot.isPending} disabled={!device.online}>
@@ -146,6 +150,7 @@ function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: Devi
 
 function NetworksCard({ device, config, clients }: { device: DeviceSummary; config: PhoneConfig | null; clients: HotspotClient[] }) {
   const qc = useQueryClient();
+  const router = isRouter(device);
   const { isOperator } = useRole();
   const toggle = useMutation({
     mutationFn: (v: { groupId: string; on: boolean }) => api.post(`/devices/${seg(device.id)}/network`, v),
@@ -171,7 +176,7 @@ function NetworksCard({ device, config, clients }: { device: DeviceSummary; conf
             key: "on",
             header: "On",
             render: (g) => (
-              <Tooltip label={offlineTip(device.online) ?? (g.enabled ? "Switch off: its password stops working" : "Switch on")} withArrow>
+              <Tooltip label={offlineTip(device.online, deviceNoun(device)) ?? (g.enabled ? "Switch off: its password stops working" : "Switch on")} withArrow>
                 <span>
                   <Switch
                     size="sm"
@@ -189,7 +194,7 @@ function NetworksCard({ device, config, clients }: { device: DeviceSummary; conf
           {
             key: "access",
             header: "Access",
-            render: (g) => <AccessBadges g={g} full />,
+            render: (g) => <AccessBadges g={g} full router={router} />,
             width: 200,
           },
           { key: "clients", header: "Clients", render: (g) => counts.get(g.id) ?? 0, align: "right", sort: (g) => counts.get(g.id) ?? 0 },
@@ -199,15 +204,15 @@ function NetworksCard({ device, config, clients }: { device: DeviceSummary; conf
   );
 }
 
-function ClientsCard({ clients }: { clients: HotspotClient[] }) {
+function ClientsCard({ clients, noun }: { clients: HotspotClient[]; noun: "phone" | "router" }) {
   return (
-    <SectionCard title={`Hotspot clients (${clients.length})`} p="xs">
+    <SectionCard title={`${noun === "router" ? "Wi-Fi" : "Hotspot"} clients (${clients.length})`} p="xs">
       <DataTable
         data={clients}
         rowKey={(c) => c.mac}
         minWidth={980}
         initialSort={{ key: "name", dir: "asc" }}
-        empty={<Empty title="No devices connected">Devices that join the phone's hotspot show up here with their signal and usage.</Empty>}
+        empty={<Empty title="No devices connected">Devices that join the {noun}'s {noun === "router" ? "Wi-Fi" : "hotspot"} show up here with their signal and usage.</Empty>}
         columns={[
           {
             key: "name",
@@ -271,7 +276,7 @@ function ClientsCard({ clients }: { clients: HotspotClient[] }) {
   );
 }
 
-function Rc32Card({ link }: { link: Rc32Link }) {
+function Rc32Card({ link, router }: { link: Rc32Link; router: boolean }) {
   const s = link.status;
   const h = s?.halow ?? null;
   return (
@@ -305,9 +310,9 @@ function Rc32Card({ link }: { link: Rc32Link }) {
           labelWidth={110}
           items={[
             ["Serial", <Mono key="s">{link.serial ?? DASH}</Mono>],
-            ["Direction", link.mode ? (USB_MODE_LABELS[link.mode] ?? link.mode) : DASH],
+            ["Direction", link.mode ? ((router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS)[link.mode] ?? link.mode) : DASH],
             ["Board address", link.ip ?? DASH],
-            ["Phone side", `${link.iface ?? DASH}${link.phoneIp ? ` · ${link.phoneIp}` : ""}`],
+            [router ? "Router side" : "Phone side", `${link.iface ?? DASH}${link.phoneIp ? ` · ${link.phoneIp}` : ""}`],
             ["Hostname", s?.hostname ?? DASH],
             ["Firmware", s?.fw ? `${s.fw}${s.board ? ` (${s.board.toUpperCase()})` : ""}` : DASH],
             ["Uptime", formatDuration(s?.uptimeS)],
@@ -360,17 +365,22 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
   const config = useMemo(() => (cfg.data ? readPhoneConfig(cfg.data.config) : null), [cfg.data]);
   const battery = tel.battery ?? device.battery;
   const loc = tel.location ?? (device.location ? { ...device.location, altM: null, time: Date.parse(device.location.at) } : null);
+  const router = isRouter(device);
+  const noun = deviceNoun(device);
 
   return (
     <Stack gap="md">
       {!device.online && (
-        <InfoAlert color="gray" title="This phone is offline">
+        <InfoAlert color="gray" title={`This ${noun} is offline`}>
           It was last connected <RelativeTime value={device.lastSeenAt} />. What you see is its last report; actions are
           available again once it reconnects.
         </InfoAlert>
       )}
       <Grid gap="md">
         <Grid.Col span={{ base: 12, md: 6 }}>
+          {router ? (
+            <RouterCard device={device} tel={tel} />
+          ) : (
           <SectionCard title="Phone">
             <KeyValue
               items={[
@@ -399,6 +409,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
               ]}
             />
           </SectionCard>
+          )}
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 6 }}>
           <HotspotCard device={device} tel={tel} config={config} />
@@ -407,7 +418,9 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
           <NetworksCard device={device} config={config} clients={tel.clients} />
         </Grid.Col>
       </Grid>
-      <ClientsCard clients={tel.clients} />
+      {router && <RadiosAndUplinks tel={tel} />}
+      {router && <TailscaleNodesCard device={device} tel={tel} />}
+      <ClientsCard clients={tel.clients} noun={noun} />
       <Stack gap="sm">
         <Text fw={600} size="sm" tt="uppercase" c="dimmed">
           RC32 boards on USB ({tel.rc32.length})
@@ -415,13 +428,13 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
         {tel.rc32.length === 0 ? (
           <Paper withBorder radius="md">
             <Empty title="No RC32 on USB">
-              An RC32 (HaLowRouter) board plugged into the phone's USB port shows up here, with its HaLow link, battery and GPS.
+              An RC32 (HaLowRouter) board plugged into the {noun}'s USB port shows up here, with its HaLow link, battery and GPS.
             </Empty>
           </Paper>
         ) : (
           <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
             {tel.rc32.map((l) => (
-              <Rc32Card key={l.linkId} link={l} />
+              <Rc32Card key={l.linkId} link={l} router={router} />
             ))}
           </SimpleGrid>
         )}

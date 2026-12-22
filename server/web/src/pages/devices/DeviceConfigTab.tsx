@@ -1,8 +1,9 @@
 /*
- * The phone's configuration: structured editors over a draft, a raw JSON view, and the revision history.
- * "Save to phone" sends the draft with the revision it was based on: the phone refuses with 409 when its config
- * changed meanwhile, or with 400 and its own list of problems; a 400 of the server's own checks is titled as the
- * server's.
+ * The device's configuration: structured editors over a draft, a raw JSON view, and the revision history.
+ * "Save to phone" (or router) sends the draft with the revision it was based on: the device refuses with 409 when
+ * its config changed meanwhile, or with 400 and its own list of problems; a 400 of the server's own checks is titled
+ * as the server's. A router (P5) shows its router fields (bands, 5 GHz width, uplinks, location, storage) and hides
+ * the Android-only ones.
  */
 import { Alert, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
@@ -20,9 +21,11 @@ import { ErrorAlert, InfoAlert, Loading, RelativeTime } from "../../components/c
 import { isObj, jsonEqual } from "../../lib/json";
 import { type PhoneConfig, allProblems, readPhoneConfig } from "../../lib/phoneConfig";
 import { parseDeviceTelemetry } from "../../lib/telemetry";
+import { deviceNoun, isRouter } from "../../components/deviceType";
 import { BlockedEditor, FixedIpsEditor } from "./config/FixedIpsEditor";
 import { NetworksEditor } from "./config/NetworksEditor";
 import { ProfilesEditor } from "./config/ProfilesEditor";
+import { RouterEditor } from "./config/RouterEditor";
 import { Problems } from "./config/shared";
 import { UsbLinksEditor } from "./config/UsbLinksEditor";
 
@@ -33,7 +36,7 @@ interface Base {
   createdAt: string;
 }
 
-function RawJsonEditor({ draft, onChange, readOnly }: { draft: PhoneConfig; onChange: (c: PhoneConfig) => void; readOnly: boolean }) {
+function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConfig; onChange: (c: PhoneConfig) => void; readOnly: boolean; router: boolean }) {
   const pretty = useMemo(() => JSON.stringify(draft, null, 2), [draft]);
   const [text, setText] = useState(pretty);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +62,8 @@ function RawJsonEditor({ draft, onChange, readOnly }: { draft: PhoneConfig; onCh
   return (
     <Stack gap="sm">
       <Text size="sm" c="dimmed">
-        The configuration as the app stores it (config.json). {readOnly ? "" : "Edit it here and apply it to the draft; missing fields get the app's defaults."}
+        The configuration as {router ? "SegAP on the router" : "the app"} stores it (config.json).{" "}
+        {readOnly ? "" : `Edit it here and apply it to the draft; missing fields get ${router ? "SegAP's" : "the app's"} defaults.`}
       </Text>
       <JsonInput
         value={text}
@@ -97,6 +101,7 @@ function SaveDialog({
   onClose,
   onSave,
   saving,
+  noun,
 }: {
   base: Base;
   draft: PhoneConfig;
@@ -104,25 +109,28 @@ function SaveDialog({
   onClose: () => void;
   onSave: (comment: string) => void;
   saving: boolean;
+  noun: "phone" | "router";
 }) {
   const [comment, setComment] = useState("");
   return (
-    <Modal opened onClose={onClose} title="Save the configuration to the phone" size="xl">
+    <Modal opened onClose={onClose} title={`Save the configuration to the ${noun}`} size="xl">
       <Stack gap="md">
         {problems.length > 0 && (
-          <Problems title="The app will probably refuse this" problems={problems} />
+          <Problems title={noun === "router" ? "The router will probably refuse this" : "The app will probably refuse this"} problems={problems} />
         )}
-        <DiffView before={base.config} after={draft} beforeLabel={`phone (${shortRev(base.rev)})`} afterLabel="your draft" />
+        <DiffView before={base.config} after={draft} beforeLabel={`${noun} (${shortRev(base.rev)})`} afterLabel="your draft" />
         <TextInput label="Comment (optional)" placeholder="What and why" value={comment} onChange={(e) => setComment(e.currentTarget.value)} maxLength={500} data-autofocus />
         <Text size="xs" c="dimmed">
-          The phone applies it as if it were saved in the app: a running hotspot restarts only when the app would restart it.
+          {noun === "router"
+            ? "The router applies it as if it were saved in LuCI: SegAP's Wi-Fi restarts only when the change needs it."
+            : "The phone applies it as if it were saved in the app: a running hotspot restarts only when the app would restart it."}
         </Text>
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
             Cancel
           </Button>
           <Button color={problems.length > 0 ? "orange" : undefined} leftSection={<IconDeviceFloppy size={16} />} loading={saving} onClick={() => onSave(comment.trim())}>
-            {problems.length > 0 ? "Send anyway" : "Save to phone"}
+            {problems.length > 0 ? "Send anyway" : `Save to ${noun}`}
           </Button>
         </Group>
       </Stack>
@@ -137,7 +145,10 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
   const cfg = useDeviceConfig(device.id, secrets);
   const detail = useDevice(device.id);
   const history = useDeviceHistory(device.id);
-  const clients = useMemo(() => parseDeviceTelemetry(detail.data?.telemetry).clients, [detail.data?.telemetry]);
+  const tel = useMemo(() => parseDeviceTelemetry(detail.data?.telemetry), [detail.data?.telemetry]);
+  const clients = tel.clients;
+  const noun = deviceNoun(device);
+  const router = isRouter(device);
 
   const [base, setBase] = useState<Base | null>(null);
   const [draft, setDraft] = useState<PhoneConfig | null>(null);
@@ -202,7 +213,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
       if (draft) setBase({ rev: r.rev, config: draft, source: "server", createdAt: new Date().toISOString() });
       setNeedsApply(!r.applied);
       notifySuccess(
-        r.applied ? "Saved and applied on the phone." : "Saved on the phone. The running hotspot keeps its old settings until you apply them (Apply now).",
+        r.applied ? `Saved and applied on the ${noun}.` : `Saved on the ${noun}. The running hotspot keeps its old settings until you apply them (Apply now).`,
         "Configuration saved",
       );
       invalidate();
@@ -215,7 +226,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
       } else if (e instanceof ApiError && e.code === "invalid") {
         // the app's refusal the server passes on, else the server's own checks
         const byPhone = invalidRefusedBy(e) === "phone";
-        setRefusal({ title: byPhone ? "The phone refused the configuration" : "The server rejected the configuration", problems: refusalProblems(e) });
+        setRefusal({ title: byPhone ? `The ${noun} refused the configuration` : "The server rejected the configuration", problems: refusalProblems(e) });
       } else notifyError(e, "Not saved");
     },
   });
@@ -254,15 +265,15 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
 
   const newProblems = useMemo(() => {
     if (!draft || !base || !dirty) return [];
-    const old = new Set(allProblems(base.config));
-    return allProblems(draft).filter((p) => !old.has(p));
-  }, [draft, base, dirty]);
+    const old = new Set(allProblems(base.config, device.platform));
+    return allProblems(draft, device.platform).filter((p) => !old.has(p));
+  }, [draft, base, dirty, device.platform]);
 
   if (cfg.isPending && !base) return <Loading label="Loading the configuration…" />;
   if (cfg.isError && !base) return <ErrorAlert error={cfg.error} onRetry={() => void cfg.refetch()} />;
   if (!base || !draft) return <Loading />;
 
-  const props = { config: draft, onChange: setDraft, readOnly };
+  const props = { config: draft, onChange: setDraft, readOnly, router, uplinks: tel.uplinks };
 
   return (
     <Stack gap="md" pb={dirty ? 80 : 0}>
@@ -275,7 +286,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
             {shortRev(base.rev)}
           </Badge>
           <Text size="sm" c="dimmed">
-            from the {base.source === "device" ? "phone" : "server"}, <RelativeTime value={base.createdAt} />
+            from the {base.source === "device" ? noun : "server"}, <RelativeTime value={base.createdAt} />
           </Text>
         </Group>
         <Group gap="sm">
@@ -298,16 +309,16 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
 
       {readOnly && <InfoAlert>You can look at the configuration; operators and admins can change it.</InfoAlert>}
       {!device.online && isOperator && (
-        <InfoAlert color="gray" title="The phone is offline">
-          This is its last known configuration. Saving needs the phone connected.
+        <InfoAlert color="gray" title={`The ${noun} is offline`}>
+          This is its last known configuration. Saving needs the {noun} connected.
         </InfoAlert>
       )}
       {conflict && (
-        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="Changed on the phone, reload">
+        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title={`Changed on the ${noun}, reload`}>
           <Stack gap="xs">
             <Text size="sm">
-              The configuration changed on the phone{conflict !== "newer" ? ` (revision ${shortRev(conflict)})` : ""} since you loaded it,
-              so your draft was not sent. Reload to get the phone's version; your edits will be lost.
+              The configuration changed on the {noun}{conflict !== "newer" ? ` (revision ${shortRev(conflict)})` : ""} since you loaded it,
+              so your draft was not sent. Reload to get the {noun}'s version; your edits will be lost.
             </Text>
             <Group>
               <Button size="xs" color="orange" onClick={() => void reload()}>
@@ -318,7 +329,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
         </Alert>
       )}
       {remote && !conflict && (
-        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title="Changed on the phone while you were editing">
+        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title={`Changed on the ${noun} while you were editing`}>
           <Stack gap="xs">
             <Text size="sm">
               Revision {shortRev(remote.rev)} arrived. Saving your draft will be refused; reload to start from the new version.
@@ -336,7 +347,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
         <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title="Saved, not applied yet" withCloseButton onClose={() => setNeedsApply(false)}>
           <Stack gap="xs">
             <Text size="sm">
-              The phone saved the configuration, but its running hotspot still uses the old settings (like "Apply changes" in the app).
+              The {noun} saved the configuration, but its running hotspot still uses the old settings (like "Apply changes" in the app).
             </Text>
             {isOperator && (
               <Group>
@@ -356,6 +367,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
           <Tabs.Tab value="fixed">Fixed IPs ({draft.staticLeases.length})</Tabs.Tab>
           <Tabs.Tab value="blocked">Blocked ({draft.blockedMacs.length})</Tabs.Tab>
           <Tabs.Tab value="usb">USB links ({draft.usbLinks.length})</Tabs.Tab>
+          {router && <Tabs.Tab value="router">Router</Tabs.Tab>}
           <Tabs.Tab value="json">JSON</Tabs.Tab>
           <Tabs.Tab value="history">History</Tabs.Tab>
         </Tabs.List>
@@ -375,8 +387,13 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
           <Tabs.Panel value="usb">
             <UsbLinksEditor {...props} />
           </Tabs.Panel>
+          {router && (
+            <Tabs.Panel value="router">
+              <RouterEditor {...props} />
+            </Tabs.Panel>
+          )}
           <Tabs.Panel value="json">
-            <RawJsonEditor draft={draft} onChange={setDraft} readOnly={readOnly} />
+            <RawJsonEditor draft={draft} onChange={setDraft} readOnly={readOnly} router={router} />
           </Tabs.Panel>
           <Tabs.Panel value="history">
             <ConfigHistory
@@ -387,9 +404,9 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
               loadRevision={(key) => fetchDeviceRevision(device.id, key, secrets)}
               current={{ rev: base.rev, config: base.config }}
               canRollback={isOperator && device.online}
-              rollbackHint="The phone applies it like a save in the app."
+              rollbackHint={router ? "The router applies it like a save in LuCI." : "The phone applies it like a save in the app."}
               onRollback={(r, comment) => rollback.mutate({ r, comment })}
-              sourceLabel={(s) => (s === "device" ? "phone" : s)}
+              sourceLabel={(s) => (s === "device" ? noun : s)}
             />
           </Tabs.Panel>
         </Paper>
@@ -421,7 +438,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
                 >
                   Discard
                 </Button>
-                <Tooltip label="The phone is offline" disabled={device.online} withArrow>
+                <Tooltip label={`The ${noun} is offline`} disabled={device.online} withArrow>
                   <Button leftSection={<IconDeviceFloppy size={16} />} onClick={() => setReviewing(true)} disabled={!device.online}>
                     Review and save
                   </Button>
@@ -432,7 +449,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
         </Box>
       )}
       {reviewing && (
-        <SaveDialog base={base} draft={draft} problems={newProblems} saving={save.isPending} onClose={() => setReviewing(false)} onSave={(c) => save.mutate(c)} />
+        <SaveDialog base={base} draft={draft} problems={newProblems} saving={save.isPending} onClose={() => setReviewing(false)} onSave={(c) => save.mutate(c)} noun={noun} />
       )}
     </Stack>
   );

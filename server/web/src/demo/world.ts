@@ -1,5 +1,5 @@
 /*
- * The demo's fictional world: sites, users, four phones and eight HaLowRouter units in two parks, the devices
+ * The demo's fictional world: sites, users, four phones, one SegAP router and nine HaLowRouter units in two parks, the devices
  * behind them, configurations with history, enrollment codes and the audit log. Everything is made up (names,
  * addresses, positions) and built from `now`, so times read "a minute ago" whenever the page is opened.
  *
@@ -69,6 +69,36 @@ export interface PhoneModel {
   config: Record<string, unknown>;
   history: Revision[];
   usb: UsbLinkModel[];
+  /** "openwrt": a SegAP router (segapd); absent: a phone. */
+  platform?: "android" | "openwrt";
+  os?: string | null;
+  arch?: string | null;
+  /** Routers: what segapd reports about the router itself. */
+  router?: RouterModel | null;
+  uplinks?: { name: string; device: string | null; up: boolean; gateway: string | null; metric: number | null; internet: boolean | null; ip: string | null }[];
+  /** Routers: each network's own Tailscale node. */
+  ts?: TsNodeModel[];
+  tsAutoLogin?: boolean;
+  tsLoginPaused?: string[];
+}
+
+export interface RouterModel {
+  bootAt: number;
+  memAvailMB: number;
+  flashFreeKB: number;
+  storage: { path: string; freeMB: number } | null;
+  radios: { name: string; band: string; channel: number; sharedWithUplink: boolean; up: boolean }[];
+}
+
+export interface TsNodeModel {
+  group: string;
+  state: string;
+  hostname: string;
+  ip: string | null;
+  authUrl: string | null;
+  exit: { ip: string; name: string; online: boolean; active: boolean } | null;
+  subnet: { cidr: string; approved: boolean } | null;
+  version: string;
 }
 
 export interface UnitDeviceModel {
@@ -163,6 +193,8 @@ export const PHONE_FIELD = "d0000000-0000-4000-8000-000000000001";
 export const PHONE_VAN = "d0000000-0000-4000-8000-000000000002";
 export const PHONE_CAR = "d0000000-0000-4000-8000-000000000003";
 export const PHONE_SPARE = "d0000000-0000-4000-8000-000000000004";
+/** The SegAP router (segapd on a GL-MT1300) at the river depot. */
+export const ROUTER_DEPOT = "d0000000-0000-4000-8000-000000000005";
 
 export const UNIT_BASE = "a0000000-0000-4000-8000-000000000001";
 export const UNIT_OLD = "a0000000-0000-4000-8000-000000000002";
@@ -172,6 +204,7 @@ export const UNIT_GATE = "a0000000-0000-4000-8000-000000000005";
 export const UNIT_MESH_A = "a0000000-0000-4000-8000-000000000006";
 export const UNIT_MESH_B = "a0000000-0000-4000-8000-000000000007";
 export const UNIT_PIER = "a0000000-0000-4000-8000-000000000008";
+export const UNIT_DEPOT = "a0000000-0000-4000-8000-000000000009";
 
 export const USER_DEMO = "c0000000-0000-4000-8000-000000000001";
 const USER_OLGA = "c0000000-0000-4000-8000-000000000002";
@@ -254,7 +287,8 @@ function profile(id: string, name: string, ssid: string, channel: number, engine
 
 function phoneConfig(opts: {
   profiles: ReturnType<typeof profile>[];
-  groups: ReturnType<typeof group>[];
+  /** Routers add their per-network fields (uplink, uplinkStrict). */
+  groups: (ReturnType<typeof group> & Record<string, unknown>)[];
   usbLinks: Record<string, unknown>[];
   staticLeases?: Record<string, unknown>[];
   blockedMacs?: string[];
@@ -561,7 +595,75 @@ export function createWorld(now: number = Date.now()): World {
   };
   spare.history = [rev(w, spareCfg, now - 30 * DAY, "device", null, null, "first revision")];
 
-  w.phones = [field, van, car, spare];
+  /* ------------------------------------------------ the SegAP router */
+
+  const depotPos = offset(RIVER, 230, 170);
+  const depotUsb = usbLink("u1", "RC32 DEPOT", "7C9EBD3A7A30", 5, ["192.168.165.0/24"]);
+  const routerRadio = { bands: ["2g", "5g"], width5: 80, channel5: 36 };
+  const depotProfile = { ...profile("p1", "Default", "DEPOT-NET", 6, "AUTO"), ...routerRadio };
+  delete (depotProfile as Record<string, unknown>)["engineMode"];
+  const depotCfg = phoneConfig({
+    profiles: [depotProfile],
+    groups: [
+      { ...group({ id: "g1", name: "Staff", password: "staff-demo-2468", net: 60, canReach: ["g2"] }), uplink: "auto" },
+      { ...group({ id: "g2", name: "Cameras", password: "cams-demo-1357", net: 61, seeEachOther: false }), shareSubnet: true, uplink: "wan", uplinkStrict: false },
+    ],
+    usbLinks: [depotUsb],
+  });
+  Object.assign(depotCfg, { location: { lat: Math.round(depotPos.lat * 1e6) / 1e6, lon: Math.round(depotPos.lon * 1e6) / 1e6 }, tailscaleStorage: "/mnt/sda1" });
+  const depot: PhoneModel = {
+    id: ROUTER_DEPOT,
+    name: "Depot router",
+    siteId: SITE_RIVER,
+    online: true,
+    model: "GL.iNet GL-MT1300",
+    android: "",
+    root: false,
+    appVersion: "0.5.0",
+    platform: "openwrt",
+    os: "OpenWrt 22.03.4 r20123 / GL 4.3.31",
+    arch: "mipsel_24kc",
+    enrolledAt: now - 9 * DAY,
+    connectedAt: now - 2 * DAY - 3 * HOUR,
+    lastSeenAt: now - 5000,
+    engine: { state: "RUNNING", backend: "segapd", iface: "br-sg-g1", upstream: "wan" },
+    battery: null,
+    location: { ...(depotCfg["location"] as { lat: number; lon: number }), accM: 0, at: now - 60_000 },
+    tailnetIp: "100.64.0.14",
+    notes: "On the depot shelf; DEPOT is on its USB, the dock cameras on its Cameras network.",
+    clients: [
+      client("dock-laptop", "g1", "192.168.60.110", "dock-laptop", -50, now - 5 * HOUR, 144_400),
+      client("cam-gate", "g2", "192.168.61.120", "cam-gate", -63, now - 2 * DAY, 39_000),
+      client("cam-yard", "g2", "192.168.61.121", "cam-yard", -71, now - 2 * DAY, 26_000),
+    ],
+    config: depotCfg,
+    history: [],
+    usb: [{ linkId: "u1", serial: depotUsb.serial, name: depotUsb.name, nodeId: UNIT_DEPOT, phoneIp: "10.48.5.1", boardIp: "10.48.5.2" }],
+    router: {
+      bootAt: now - 3 * DAY - 2 * HOUR,
+      memAvailMB: 138,
+      flashFreeKB: 2944,
+      storage: { path: "/mnt/sda1", freeMB: 28_904 },
+      radios: [
+        { name: "radio0", band: "2g", channel: 6, sharedWithUplink: false, up: true },
+        { name: "radio1", band: "5g", channel: 36, sharedWithUplink: false, up: true },
+      ],
+    },
+    uplinks: [
+      { name: "wan", device: "eth0.2", up: true, gateway: "192.168.1.1", metric: 10, internet: true, ip: "192.168.1.23" },
+      { name: "wwan", device: "apclix0", up: false, gateway: null, metric: 20, internet: null, ip: null },
+      { name: "tethering", device: "usb1", up: false, gateway: null, metric: 30, internet: null, ip: null },
+    ],
+    ts: [{
+      group: "g2", state: "Running", hostname: "segap-cameras", ip: "100.64.0.21", authUrl: null, exit: null,
+      subnet: { cidr: "192.168.61.0/24", approved: true }, version: "1.106.6",
+    }],
+    tsAutoLogin: true,
+    tsLoginPaused: [],
+  };
+  depot.history = [rev(w, depotCfg, now - 9 * DAY, "device", null, null, "first revision")];
+
+  w.phones = [field, van, car, spare, depot];
 
   /* ------------------------------------------------ units */
 
@@ -814,6 +916,29 @@ export function createWorld(now: number = Date.now()): World {
       halowChannel: 36,
       devices: [],
     }),
+    unitBase({
+      id: UNIT_DEPOT,
+      name: "DEPOT",
+      hostname: "halow-depot",
+      fw: "1.8.1",
+      halowMode: "ap",
+      siteId: SITE_RIVER,
+      phoneId: ROUTER_DEPOT,
+      ip: "192.168.165.1",
+      serial: depotUsb.serial,
+      temperatureC: 37.4,
+      position: { ...depotPos, source: "phone", at: now - 60_000 },
+      ifs: [
+        ["halow", "ap", true],
+        ["wifi", "ap", true],
+        ["usb", "wan", true],
+      ],
+      bootAt: now - 3 * DAY - HOUR,
+      halowSsid: "DEPOT-HALOW",
+      halowChannel: 40,
+      wifiSsid: "DEPOT-WIFI",
+      devices: [dev("dock-cam", "wifi", "192.168.4.3", -57, 3)],
+    }),
   ];
 
   /* ------------------------------------------------ unit configurations */
@@ -826,6 +951,7 @@ export function createWorld(now: number = Date.now()): World {
     [UNIT_GATE]: unitConfig({ hostname: "halow-gate", mode: "mesh_gw", ssid: "RIVER-MESH", channel: 36, wifi: { mode: "ap", ssid: "GATE-WIFI", channel: 11 }, eth: "off", wan: ["usb"], lans: [lan("halow", "192.168.160.1"), lan("wifi", "192.168.4.1")], battery: true, gps: true }),
     [UNIT_MESH_A]: unitConfig({ hostname: "halow-mesh-a", mode: "mesh_point", ssid: "RIVER-MESH", channel: 36, wifi: { mode: "ap", ssid: "MESH-A", channel: 6 }, eth: "lan", wan: ["halow"], lans: [lan("wifi", "192.168.7.1"), lan("eth", "192.168.160.1", false, false)], battery: true, gps: true }),
     [UNIT_MESH_B]: unitConfig({ hostname: "halow-mesh-b", mode: "mesh_point", ssid: "RIVER-MESH", channel: 36, wifi: { mode: "ap", ssid: "MESH-B", channel: 1 }, eth: "lan", wan: ["halow"], lans: [lan("wifi", "192.168.8.1")], battery: true, gps: true }),
+    [UNIT_DEPOT]: unitConfig({ hostname: "halow-depot", mode: "ap", ssid: "DEPOT-HALOW", channel: 40, wifi: { mode: "ap", ssid: "DEPOT-WIFI", channel: 1 }, eth: "off", wan: ["usb"], lans: [lan("halow", "192.168.165.1"), lan("wifi", "192.168.4.1")], battery: false, gps: false }),
     [UNIT_PIER]: unitConfig({ hostname: "halow-pier", mode: "mesh_point", ssid: "RIVER-MESH", channel: 36, wifi: null, eth: "lan", wan: ["halow"], lans: [lan("eth", "192.168.9.1")], battery: true, gps: false }),
   };
   for (const u of units) {
@@ -875,6 +1001,7 @@ export function createWorld(now: number = Date.now()): World {
   ev(20 * DAY, me, "user.create", "user", USER_VICTOR, "created victor (viewer)");
   ev(12 * DAY - HOUR, olga, "enrollment.create", "enrollment", "e0000000-0000-4000-8000-000000000002", "created an enrollment code for Car head unit");
   ev(12 * DAY, null, "device.enroll", "device", PHONE_CAR, "Car head unit enrolled");
+  ev(9 * DAY + HOUR, null, "device.enroll", "device", ROUTER_DEPOT, "Depot router enrolled");
   ev(9 * DAY, me, "enrollment.create", "enrollment", "e0000000-0000-4000-8000-000000000003", "created an enrollment code");
   ev(6 * DAY, olga, "device.config.put", "device", PHONE_FIELD, "changed the configuration of Field S10: Static lease for the printer", { comment: "Static lease for the printer" });
   ev(5 * DAY, olga, "node.config.put", "node", UNIT_BASE, "changed the configuration of BASE: HaLow channel 44: less noise");

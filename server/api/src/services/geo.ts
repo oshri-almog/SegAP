@@ -294,12 +294,12 @@ export async function mapLayer(db: Queryable) {
             n.position_source AS source, n.parent_id, n.link, n.halow_mode,
             n.last_seen_at > now() - ${REPORT_WINDOW_SQL} AS online, n.fixed_position IS NOT NULL AS fixed
        FROM nodes n WHERE n.position IS NOT NULL`);
-  const phones = await many<{ id: string; name: string; lat: number; lon: number; online: boolean; at: Date }>(db,
-    `SELECT id, name, ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lon, online, location_at AS at
+  const phones = await many<{ id: string; name: string; lat: number; lon: number; online: boolean; at: Date; platform: "android" | "openwrt" }>(db,
+    `SELECT id, name, ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lon, online, location_at AS at, platform
        FROM devices WHERE location IS NOT NULL AND deleted_at IS NULL`);
   return {
     nodes: nodes.map((n) => ({ id: n.id, name: n.name, lat: n.lat, lon: n.lon, source: n.source, parentId: n.parent_id, link: n.link,
       halowMode: n.halow_mode, online: n.online, fixed: n.fixed })),
-    phones: phones.map((p) => ({ id: p.id, name: p.name, lat: p.lat, lon: p.lon, online: p.online, at: iso(p.at) })),
+    phones: phones.map((p) => ({ id: p.id, name: p.name, lat: p.lat, lon: p.lon, online: p.online, at: iso(p.at), platform: p.platform })),
   };
 }

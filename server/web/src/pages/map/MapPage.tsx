@@ -14,7 +14,7 @@ export default function MapPage() {
   const current = tab === "recommendations" ? "recommendations" : "map";
   return (
     <>
-      <PageHeader title="Map" subtitle="Where your units and phones are, how well the HaLow signal covers each place, and better APs to use" />
+      <PageHeader title="Map" subtitle="Where your units, phones and routers are, how well the HaLow signal covers each place, and better APs to use" />
       <Tabs value={current} onChange={(v) => navigate(v === "recommendations" ? "/map/recommendations" : "/map")} keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="map" leftSection={<IconMap2 size={16} />}>

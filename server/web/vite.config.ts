@@ -33,7 +33,7 @@ function demoPages(outDir: string, base: string): Plugin {
           .replace("<title>SegAP management</title>", "<title>SegAP management · live demo</title>")
           .replace(
             '<meta name="color-scheme"',
-            '<meta name="description" content="Live demo of the SegAP management server web UI, with fictional phones and HaLow units." />\n    <meta name="color-scheme"',
+            '<meta name="description" content="Live demo of the SegAP management server web UI, with fictional phones, a router and HaLow units." />\n    <meta name="color-scheme"',
           ),
     },
     closeBundle() {

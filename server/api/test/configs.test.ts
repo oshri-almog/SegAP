@@ -248,7 +248,7 @@ describe("unit configs when the board cannot be read", () => {
       expect(s.status).toBe(504);
       expect(s.json.error.code).toBe("node_unreachable");
       // a change is never made on top of a stored copy
-      const b = await t.api("POST", `/api/v1/nodes/${apId}/bases`, { bases: ["7A:72:64:ED:DD:61"], apply: false }, "op");
+      const b = await t.api("POST", `/api/v1/nodes/${apId}/bases`, { bases: ["0E:5E:A1:00:DD:61"], apply: false }, "op");
       expect(b.status).toBe(502);
     } finally {
       sim.unreachable.clear();

@@ -385,7 +385,7 @@ describe("management server end to end", () => {
     expect(ph.phone!.batteryPct).toBeTypeOf("number");
     // what each 1.8.1 unit says of itself
     const apNode = topo.nodes.find((n) => n.refId && n.label === "halow-router-dd60")!;
-    expect(apNode).toMatchObject({ online: true, ip: "192.168.150.1", mac: "7A:72:64:ED:DD:60", viaPhone: ph.label,
+    expect(apNode).toMatchObject({ online: true, ip: "192.168.150.1", mac: "0E:5E:A1:00:DD:60", viaPhone: ph.label,
       unit: { halowMode: "ap", fw: "1.8.1", board: "rc32", usbAttached: true, batteryPct: 70, hasPosition: true,
         details: { ifs: [{ iface: "halow", role: "ap", up: true }, { iface: "usb", role: "wan", up: true }], batteryPct: 70, gps: { state: "fix", sats: 9 } } } });
     expect(topo.nodes.find((n) => n.refId === sta.id)!.unit).toMatchObject({ halowMode: "sta", usbAttached: false,
@@ -440,17 +440,17 @@ describe("management server end to end", () => {
     const recs = await api("GET", "/api/v1/geo/recommendations?minSamples=1", undefined, "view");
     // whether the UI may offer to apply the order: the unit answers admin calls through a connected phone, and is online
     expect(recs.json.recommendations.find((r: { nodeId: string }) => r.nodeId === sta.id)).toMatchObject({ manageable: true, online: true });
-    expect((await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["7A:72:64:ED:DD:61"] }, "view")).status).toBe(403);
+    expect((await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["0E:5E:A1:00:DD:61"] }, "view")).status).toBe(403);
     expect((await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["nope"] }, "op")).status).toBe(400);
     // made from a configuration the unit no longer has: 409 with the current one
     const cur = (await api("GET", `/api/v1/nodes/${sta.id}/config`, undefined, "view")).json;
-    const stale = await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["7A:72:64:ED:DD:61"], baseRev: "f".repeat(64) }, "op");
+    const stale = await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["0E:5E:A1:00:DD:61"], baseRev: "f".repeat(64) }, "op");
     expect(stale.status).toBe(409);
     expect(stale.json.error.details.rev).toBe(cur.rev);
-    const r = await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["7a:72:64:ed:dd:61", "7A:72:64:ED:DD:60"], apply: false, baseRev: cur.rev }, "op");
+    const r = await api("POST", `/api/v1/nodes/${sta.id}/bases`, { bases: ["0e:5e:a1:00:dd:61", "0E:5E:A1:00:DD:60"], apply: false, baseRev: cur.rev }, "op");
     expect(r.status).toBe(200);
     const board = (sim as unknown as { boardConfigs: Record<string, any> }).boardConfigs["remote"];
-    expect(board.halow.bases).toEqual(["7A:72:64:ED:DD:61", "7A:72:64:ED:DD:60"]);
+    expect(board.halow.bases).toEqual(["0E:5E:A1:00:DD:61", "0E:5E:A1:00:DD:60"]);
     expect(board.halow.pass).toBe("halow-secret");
     // a scan from the unit lands in scan_samples
     await api("POST", `/api/v1/nodes/${sta.id}/action`, { action: "scan" }, "op");

@@ -213,7 +213,7 @@ async function renderAt(path: string) {
 describe("app smoke", { timeout: 60_000 }, () => {
   it("renders the dashboard", async () => {
     await renderAt("/");
-    expect(await screen.findByText("Phones online")).toBeTruthy();
+    expect(await screen.findByText("Devices online")).toBeTruthy();
     expect(await screen.findAllByText("remote-1")).not.toHaveLength(0);
     expect(await screen.findByText("Changed groups[g2].password")).toBeTruthy();
   });
@@ -336,11 +336,11 @@ describe("app smoke", { timeout: 60_000 }, () => {
     answerWrite = () => ({ status: 200, body: {} });
   });
 
-  it("renders the map with units, phones, links and legends", async () => {
+  it("renders the map with units, phones, routers, links and legends", async () => {
     const before = ml.markers;
     await renderAt("/map");
     expect(await screen.findByText("Layers")).toBeTruthy();
-    await vi.waitFor(() => expect(ml.markers - before).toBe(3)); // two units, one phone
+    await vi.waitFor(() => expect(ml.markers - before).toBe(4)); // two units, one phone, one router
     const map = ml.maps[ml.maps.length - 1]!;
     expect([...map.layers]).toEqual(expect.arrayContaining(["links-line", "coverage-fill", "best-fill"]));
     const links = map.sources.get("links") as { features: unknown[] };
@@ -353,9 +353,12 @@ describe("app smoke", { timeout: 60_000 }, () => {
   });
 
   it("leaves marker positioning to MapLibre (an inline position would stack markers below each other)", async () => {
-    const { phoneMarkerEl, unitMarkerEl } = await import("../components/map/maplibre");
+    const { phoneMarkerEl, routerMarkerEl, unitMarkerEl } = await import("../components/map/maplibre");
     expect(unitMarkerEl("BASE", "#000", false, "BASE").style.position).toBe("");
     expect(phoneMarkerEl("S10", true, "S10").style.position).toBe("");
+    const r = routerMarkerEl("Depot router", true, "Depot router (router)");
+    expect(r.style.position).toBe("");
+    expect(r.dataset["kind"]).toBe("router");
   });
 
   it("draws the Topology layer on the map: links by type between positioned ends, devices around their unit", async () => {

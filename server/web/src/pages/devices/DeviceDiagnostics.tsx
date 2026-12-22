@@ -7,6 +7,7 @@ import { api, seg } from "../../api/client";
 import { useDevice } from "../../api/hooks";
 import { useRole } from "../../auth/roles";
 import { CopyIcon, ErrorAlert, InfoAlert, KeyValue, SectionCard, TextBlock, downloadText } from "../../components/common";
+import { deviceNoun, isRouter } from "../../components/deviceType";
 import { formatMs, formatPct } from "../../lib/format";
 import { parseDeviceTelemetry } from "../../lib/telemetry";
 
@@ -52,7 +53,7 @@ function PingCard({ device }: { device: DeviceSummary }) {
   ].filter((q) => q.value);
 
   return (
-    <SectionCard title="Ping from the phone">
+    <SectionCard title={`Ping from the ${deviceNoun(device)}`}>
       <Stack gap="sm">
         <form
           onSubmit={(e) => {
@@ -124,7 +125,7 @@ function LogsCard({ device }: { device: DeviceSummary }) {
               value={kind}
               onChange={setKind}
               data={[
-                { value: "app", label: "App" },
+                { value: "app", label: isRouter(device) ? "SegAP" : "App" },
                 { value: "radio", label: "Radio" },
                 { value: "usb", label: "USB" },
               ]}
@@ -149,8 +150,8 @@ export function DeviceDiagnostics({ device }: { device: DeviceSummary }) {
   return (
     <Stack gap="md">
       {!device.online && (
-        <InfoAlert color="gray" title="The phone is offline">
-          Ping and logs need the phone connected to the server.
+        <InfoAlert color="gray" title={`The ${deviceNoun(device)} is offline`}>
+          Ping and logs need the {deviceNoun(device)} connected to the server.
         </InfoAlert>
       )}
       <SimpleGrid cols={{ base: 1, xl: 2 }} spacing="md">

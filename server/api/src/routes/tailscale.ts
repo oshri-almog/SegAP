@@ -5,7 +5,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
-  tailnetNodeIdSchema, tsApiCredentialSchema, tsAuthKeySchema, tsKeyExpirySchema, tsLoginSchema, tsLogoutSchema, tsRenameSchema,
+  tailnetNodeIdSchema, tsApiCredentialSchema, tsAuthKeySchema, tsKeyExpirySchema, tsLoginSchema, tsLogoutSchema, tsOneOffKeySchema, tsRenameSchema,
   tsSettingsPatchSchema, tsTagSelfSchema,
 } from "@segap/shared";
 import { requireRole } from "../auth.js";
@@ -118,6 +118,14 @@ export function tailscaleRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post("/api/v1/tailscale/credentials/api/test-mint", perMinute(3), async (req) => {
     const { ts, a } = admin(req);
     return ts.testMint(a);
+  });
+
+  /** A single-use, pre-approved 1 h key shown once (e.g. pasted into LuCI for a router's network node); never stored. */
+  app.post("/api/v1/tailscale/keys/one-off", perMinute(5), async (req, reply) => {
+    const { ts, a } = admin(req);
+    const key = await ts.oneOffKey(a, parse(tsOneOffKeySchema, req.body ?? {}));
+    void reply.header("cache-control", "no-store");
+    return key;
   });
 
   app.put("/api/v1/tailscale/credentials/authkey", perMinute(10), async (req) => {

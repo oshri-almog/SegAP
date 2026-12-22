@@ -3,7 +3,8 @@
  * them); responses are plain interfaces.
  */
 import { z } from "zod";
-import type { EngineState, Location, PingResult } from "./protocol.js";
+import type { EngineState, Location, PingResult, Platform } from "./protocol.js";
+import type { TsNodeKeys } from "./tailscale.js";
 
 export const ROLES = ["viewer", "operator", "admin"] as const;
 export type Role = (typeof ROLES)[number];
@@ -106,6 +107,7 @@ export interface EngineSummary {
   channel: number | null;
 }
 
+/** A SegAP device: a phone (the app, platform "android") or a router (segapd, platform "openwrt"). */
 export interface DeviceSummary {
   id: string;
   name: string;
@@ -113,10 +115,24 @@ export interface DeviceSummary {
   online: boolean;
   connectedAt: string | null;
   lastSeenAt: string | null;
+  /** The app's version on a phone, segapd's on a router. */
   appVersion: string | null;
+  /** The phone's model, or the router's board name ("GL.iNet GL-MT1300"). */
   model: string | null;
   android: string | null;
   root: boolean | null;
+  platform: Platform;
+  /** Routers: the OS ("OpenWrt 22.03.4 r20123 / GL 4.3.31"); null on phones. */
+  os: string | null;
+  /** Routers: the CPU architecture ("mipsel_24kc"); null on phones. */
+  arch: string | null;
+  /**
+   * The server logs this router's per-network Tailscale nodes in by itself when they wait for a login (needs API
+   * access that can create keys). On for routers enrolled, off (and refused) for phones.
+   */
+  tsAutoLogin: boolean;
+  /** Networks (group ids) whose node an admin logged out: automatic login leaves them until one is logged in again. */
+  tsLoginPaused: string[];
   engine: EngineSummary | null;
   clientCount: number;
   rc32Count: number;
@@ -137,7 +153,56 @@ export const devicePatchSchema = z.object({
   name: z.string().min(1).max(80).optional(),
   siteId: z.string().uuid().nullable().optional(),
   notes: z.string().max(4000).optional(),
+  /** Admin: automatic login of the device's per-network Tailscale nodes (DeviceSummary.tsAutoLogin). */
+  tsAutoLogin: z.boolean().optional(),
 });
+export const deviceListQuerySchema = z.object({ siteId: z.string().uuid().optional(), platform: z.enum(["android", "openwrt"]).optional() });
+
+/* ---------------------------------------------------------------- per-network Tailscale nodes (routers) */
+
+const groupIdSchema = z.string().regex(/^[a-z0-9]{1,16}$/, "a network id such as g1");
+/**
+ * POST /devices/:id/ts/authkey: log a network's Tailscale node in, with a one-off auth key the admin pasted (`key`),
+ * or with a key the server creates (`auto: true`, TsNodeKeys). The key is sent once and never stored or logged.
+ */
+export const tsNodeLoginSchema = z.object({
+  group: groupIdSchema,
+  key: z.string().trim().min(1).max(200).optional(),
+  auto: z.literal(true).optional(),
+});
+export const tsNodeLogoutSchema = z.object({ group: groupIdSchema });
+export interface TsNodeLoginResult {
+  /** The node's state after the login, as the device answered (Running, NeedsMachineAuth…), or null. */
+  state: string | null;
+  method: "key" | "auto";
+  /** auto: the tag the key carried. */
+  tag: string | null;
+}
+/** What the server last did by itself for a network's node (automatic login). */
+export interface TsAutoAttempt {
+  group: string;
+  at: string;
+  ok: boolean;
+  message: string;
+  /** The next try after a failure (backoff), or null. */
+  nextAt: string | null;
+}
+/**
+ * GET /devices/:id/ts (admins): automatic login of the router's per-network nodes, and their login links. A link
+ * (whoever opens it puts the node, and the subnet it shares, in their own tailnet) is kept in the server's memory only,
+ * never stored, and served only here.
+ */
+export interface DeviceTsInfo {
+  nodeKeys: TsNodeKeys;
+  autoLogin: boolean;
+  paused: string[];
+  attempts: TsAutoAttempt[];
+  /** The login link each node waiting for a login last reported (since the router connected). */
+  links: { group: string; authUrl: string; at: string }[];
+  /** Keys created for this device within the last hour, and the most it gets in an hour. */
+  mintsLastHour: number;
+  mintsPerHour: number;
+}
 
 /**
  * A stored configuration revision. `rev` is an opaque id of the content (equal configs, equal ids: it repeats
@@ -321,8 +386,8 @@ export interface TopologyNode {
     batteryPct: number | null;
     hasPosition: boolean;
   } | null;
-  /** Phones only. */
-  phone: { batteryPct: number | null; charging: boolean | null; appVersion: string | null; model: string | null } | null;
+  /** Phones and routers (kind "phone": an enrolled SegAP device) only. */
+  phone: { batteryPct: number | null; charging: boolean | null; appVersion: string | null; model: string | null; platform: Platform } | null;
   /** Devices only: how it is connected to the unit or phone it is on. */
   device: {
     /** halow, wifi, eth, usb (a phone's hotspot clients: wifi). */
@@ -404,14 +469,15 @@ export type LiveMessage =
   | { type: "telemetry"; deviceId: string; at: string }
   | { type: "audit"; entry: AuditEntry };
 
-export type { Location };
+export type { Location, Platform };
 
 /* ---------------------------------------------------------------- Phase 2: maps and signal by location */
 
 export interface GeoMap {
   nodes: { id: string; name: string; lat: number; lon: number; source: string; parentId: string | null; link: NodeLink | null;
     halowMode: string | null; online: boolean; fixed: boolean }[];
-  phones: { id: string; name: string; lat: number; lon: number; online: boolean; at: string | null }[];
+  /** Enrolled devices with a position: phones (their fix) and routers (their fixed position). */
+  phones: { id: string; name: string; lat: number; lon: number; online: boolean; at: string | null; platform: Platform }[];
 }
 
 export interface CoverageCell {

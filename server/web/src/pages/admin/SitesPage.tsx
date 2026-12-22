@@ -67,8 +67,8 @@ export function SitesPage() {
       children: (
         <Text size="sm">
           {s.deviceCount + s.nodeCount > 0
-            ? `Its ${s.deviceCount} phone(s) and ${s.nodeCount} unit(s) stay, without a site.`
-            : "No phone or unit is in this site."}
+            ? `Its ${s.deviceCount} device(s) and ${s.nodeCount} unit(s) stay, without a site.`
+            : "No device or unit is in this site."}
         </Text>
       ),
       labels: { confirm: "Delete site", cancel: "Cancel" },
@@ -80,7 +80,7 @@ export function SitesPage() {
     <>
       <PageHeader
         title="Sites"
-        subtitle="Group phones and units by place or customer"
+        subtitle="Group devices (phones and routers) and units by place or customer"
         actions={
           <Button leftSection={<IconPlus size={16} />} onClick={() => setEditing({ site: null })}>
             New site
@@ -97,13 +97,13 @@ export function SitesPage() {
               initialSort={{ key: "name", dir: "asc" }}
               empty={
                 <Empty icon={<IconBuilding size={26} />} title="No sites yet">
-                  Sites are optional: create one, then assign phones (Edit on a phone's page) and units to it.
+                  Sites are optional: create one, then assign devices (Edit on a device's page) and units to it.
                 </Empty>
               }
               columns={[
                 { key: "name", header: "Site", render: (s) => <Text size="sm" fw={600}>{s.name}</Text>, sort: (s) => s.name },
                 { key: "notes", header: "Notes", render: (s) => <Text size="sm" lineClamp={2}>{s.notes || "—"}</Text> },
-                { key: "devices", header: "Phones", render: (s) => s.deviceCount, sort: (s) => s.deviceCount, align: "right" },
+                { key: "devices", header: "Devices", render: (s) => s.deviceCount, sort: (s) => s.deviceCount, align: "right" },
                 { key: "nodes", header: "Units", render: (s) => s.nodeCount, sort: (s) => s.nodeCount, align: "right" },
                 {
                   key: "actions",

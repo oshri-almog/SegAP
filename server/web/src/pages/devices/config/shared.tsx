@@ -1,15 +1,20 @@
-/* Shared pieces of the phone configuration editors. */
+/* Shared pieces of the device (phone or router) configuration editors. */
 import { ActionIcon, Alert, Badge, Box, Group, PasswordInput, Stack, Switch, Text, Tooltip } from "@mantine/core";
 import { SECRET_MASK } from "@segap/shared";
 import { IconAlertTriangle, IconRefresh } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { generatePassword } from "../../../lib/ipv4";
 import type { PhoneConfig, PhoneGroup } from "../../../lib/phoneConfig";
+import type { RouterUplink } from "../../../lib/telemetry";
 
 export interface EditorProps {
   config: PhoneConfig;
   onChange: (c: PhoneConfig) => void;
   readOnly: boolean;
+  /** A SegAP router (P5): its router fields show, the Android-only ones are hidden. */
+  router?: boolean;
+  /** Router: its uplinks from its last telemetry (the networks' uplink choices). */
+  uplinks?: RouterUplink[];
 }
 
 export function Problems({ title = "Please fix", problems }: { title?: string; problems: string[] }) {
@@ -127,16 +132,25 @@ function AccessBadge({ label, tip, color }: { label: string; tip: string; color:
 }
 
 /** A network's access rules as short badges, each with a tooltip. */
-export function AccessBadges({ g, full = false }: { g: PhoneGroup; full?: boolean }) {
+export function AccessBadges({ g, full = false, router = false }: { g: PhoneGroup; full?: boolean; router?: boolean }) {
+  const noun = router ? "router" : "phone";
+  const uplink = router && g.internet && g.uplink && g.uplink !== "auto" ? g.uplink : null;
   return (
     <Group gap={4} wrap="wrap" style={{ minWidth: 120 }}>
       {g.internet ? (
         <AccessBadge label="internet" tip="Devices in this network reach the internet." color="blue" />
       ) : (
-        <AccessBadge label="LAN only" tip="No internet: devices only reach the phone." color="gray" />
+        <AccessBadge label="LAN only" tip={`No internet: devices only reach the ${noun}.`} color="gray" />
       )}
       {full && !g.devicesSeeEachOther && <AccessBadge label="isolated" tip="Devices in this network can't reach each other." color="gray" />}
-      {g.tailscale && <AccessBadge label="tailnet" tip="Devices reach the Tailscale network through the phone." color="grape" />}
+      {uplink && (
+        <AccessBadge
+          label={`via ${uplink}`}
+          tip={`Internet only through the uplink ${uplink}${g.uplinkStrict ? "; none while it is down" : "; the router's main route while it is down"}.`}
+          color="indigo"
+        />
+      )}
+      {g.tailscale && <AccessBadge label="tailnet" tip={`Devices reach the Tailscale network through the ${noun}.`} color="grape" />}
       {g.exitNodeIp && (
         <AccessBadge label="exit node" tip={`Internet goes out through the Tailscale exit node ${g.exitNodeName || g.exitNodeIp}.`} color="orange" />
       )}

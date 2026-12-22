@@ -227,8 +227,8 @@ function PhoneCard({ data, scheme }: { data: TopoData; scheme: Scheme }) {
   const p = NETMAP_COLORS[scheme];
   const pct = ph?.batteryPct ?? null;
   return (
-    <div style={cardStyle({ scheme, clickable: !!n.refId, dimmed: n.online === false, accent: true })} data-kind="phone">
-      <Header icon={<IconDeviceMobile size={14} />} label={n.label} online={n.online} scheme={scheme} />
+    <div style={cardStyle({ scheme, clickable: !!n.refId, dimmed: n.online === false, accent: true })} data-kind="phone" data-platform={ph?.platform ?? "android"}>
+      <Header icon={ph?.platform === "openwrt" ? <IconRouter size={14} /> : <IconDeviceMobile size={14} />} label={n.label} online={n.online} scheme={scheme} />
       <Ip node={n} scheme={scheme} />
       <div style={{ display: "flex", gap: 8, alignItems: "center", color: p.muted, fontSize: 10.5, whiteSpace: "nowrap" }}>
         <span style={{ color: n.online ? p.wifi : p.muted, fontWeight: 600 }}>{n.online ? "online" : "offline"}</span>
@@ -241,7 +241,11 @@ function PhoneCard({ data, scheme }: { data: TopoData; scheme: Scheme }) {
             {Math.round(pct)}%{ph?.charging && <IconBolt size={10} aria-label="charging" />}
           </span>
         )}
-        {ph?.appVersion && <span title={ph.model ?? undefined}>app {ph.appVersion}</span>}
+        {ph?.appVersion && (
+          <span title={ph.model ?? undefined}>
+            {ph.platform === "openwrt" ? "router · SegAP" : "app"} {ph.appVersion}
+          </span>
+        )}
       </div>
     </div>
   );

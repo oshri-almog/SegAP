@@ -180,7 +180,7 @@ describe("geo: the Topology layer", () => {
     at: null,
     ...over,
   });
-  const map: GeoMap = { ...geo, phones: [{ id: "p1", name: "S10", lat: 32.1005, lon: 34.8005, online: true, at: null }] };
+  const map: GeoMap = { ...geo, phones: [{ id: "p1", name: "S10", lat: 32.1005, lon: 34.8005, online: true, at: null, platform: "android" }] };
   const topo: Topology = {
     nodes: [
       node({ id: "internet", kind: "internet", label: "Internet", online: null }),

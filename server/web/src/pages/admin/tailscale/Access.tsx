@@ -1,17 +1,20 @@
 /*
  * Admin → Tailscale: "Tailscale API access" (an OAuth client or an access token) and "Stored auth key". The
  * server keeps both encrypted and only ever answers with SECRET_MASK and what it knows about them; replacing one
- * means typing the whole new secret.
+ * means typing the whole new secret. "SegAP network nodes": the tag of the login keys the server creates for
+ * routers' per-network Tailscale nodes, and one-off keys.
  */
-import { Alert, Anchor, Badge, Button, Group, Stack, Text } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Group, Select, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle, IconExternalLink } from "@tabler/icons-react";
-import { SECRET_MASK, TS_KEYS_URL, expiryLevel, type TsApiCredentialView, type TsAuthKeyView, type TsCheck, type TsCredentials, type TsStatus } from "@segap/shared";
+import { SECRET_MASK, TS_KEYS_URL, TS_NODE_TAG, expiryLevel, type TsApiCredentialView, type TsAuthKeyView, type TsCheck, type TsCredentials,
+  type TsSettingsPatch, type TsStatus } from "@segap/shared";
 import { useMutation, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../../api/client";
 import { notifySuccess, sentence } from "../../../api/errors";
 import { InfoAlert, KeyValue, Mono, QueryView, RelativeTime, SectionCard } from "../../../components/common";
 import { DASH, formatDateTime } from "../../../lib/format";
+import { OneOffKeyButton } from "../../../components/OneOffKey";
 import { ApiAccessDialog, AuthKeyDialog, WarningLines, confirmRemoveAccess, confirmRemoveAuthKey, confirmTestMint, showChecks, useTsCache } from "./dialogs";
 import { expiryColor } from "./format";
 
@@ -154,6 +157,63 @@ export function AccessCard({ query }: { query: UseQueryResult<TsCredentials> }) 
   return (
     <SectionCard title="Tailscale API access">
       <QueryView query={query}>{(c) => <ApiAccessBody creds={c} />}</QueryView>
+    </SectionCard>
+  );
+}
+
+/* ---------------------------------------------------------------- SegAP network nodes */
+
+function NodeKeysBody({ creds }: { creds: TsCredentials }) {
+  const cache = useTsCache();
+  const save = useMutation({
+    mutationFn: (p: TsSettingsPatch) => api.patch<TsCredentials>("/tailscale/settings", p),
+    onSuccess: (c) => {
+      cache.credentials(c);
+      notifySuccess(c.settings.nodeTag ? `Keys for SegAP network nodes now carry ${c.settings.nodeTag}.` : "Keys for SegAP network nodes carry the default tag.");
+    },
+  });
+  const nk = creds.nodeKeys ?? { tag: null, source: null, canMint: false, reason: "The server did not say whether it can create keys" };
+  const tags = [...new Set([...(creds.api?.tags ?? []), TS_NODE_TAG, ...(creds.settings.nodeTag ? [creds.settings.nodeTag] : [])])];
+  // never the client's other tags by default: without tag:segap-node on the client, an admin chooses one
+  const fallback = creds.api?.tags.includes(TS_NODE_TAG) ? TS_NODE_TAG : null;
+  return (
+    <Stack gap="sm">
+      <Text size="sm">
+        Login keys the server creates for a router's per-network Tailscale nodes (automatic login, "Log in automatically") and one-off
+        keys: single use, pre-approved, 1 hour.
+      </Text>
+      <KeyValue
+        items={[
+          ["Nodes get", nk.tag ? <Badge key="t" variant="light" color="grape" tt="none">{nk.tag}</Badge> : DASH],
+          ["Creates keys", nk.canMint ? "yes" : "no"],
+        ]}
+      />
+      {nk.reason && (
+        <Alert color={nk.canMint ? "yellow" : "gray"} variant="light" icon={<IconAlertTriangle size={18} />}>
+          {nk.reason}
+        </Alert>
+      )}
+      <Group gap="sm" align="flex-end" wrap="wrap">
+        <Select
+          label="Tag for SegAP network nodes"
+          description="The OAuth client may give its own tags, or tags they own (tagOwners in the access policy). This server's own tag makes router nodes share its identity."
+          data={[{ value: "", label: fallback ? `Default (${fallback})` : `Default (${TS_NODE_TAG}, once the OAuth client carries it)` }, ...tags.map((t) => ({ value: t, label: t }))]}
+          value={creds.settings.nodeTag ?? ""}
+          onChange={(v) => save.mutate({ nodeTag: v ? v : null })}
+          allowDeselect={false}
+          disabled={save.isPending}
+          w={300}
+        />
+        <OneOffKeyButton nodeKeys={nk} size="sm" />
+      </Group>
+    </Stack>
+  );
+}
+
+export function NodeKeysCard({ query }: { query: UseQueryResult<TsCredentials> }) {
+  return (
+    <SectionCard title="SegAP network nodes">
+      <QueryView query={query}>{(c) => <NodeKeysBody creds={c} />}</QueryView>
     </SectionCard>
   );
 }

@@ -105,8 +105,8 @@ function claimStation(s: SimAgent) {
     r["clients"] = {
       self: STA, share: true, devices: [],
       units: [
-        { name: STA, ip: "10.48.2.2", mac: "78:72:64:ED:DD:C4", parent: AP, self: true, age_s: 0, up_rssi: -60, up_rtt_ms: 5, up_loss: 0, up_age_s: 1 },
-        { name: AP, ip: "192.168.150.1", mac: "7A:72:64:ED:DD:60", parent: "", self: false, age_s: 1 },
+        { name: STA, ip: "10.48.2.2", mac: "0C:5E:A1:00:DD:C4", parent: AP, self: true, age_s: 0, up_rssi: -60, up_rtt_ms: 5, up_loss: 0, up_age_s: 1 },
+        { name: AP, ip: "192.168.150.1", mac: "0E:5E:A1:00:DD:60", parent: "", self: false, age_s: 1 },
       ],
     };
     return snap;
@@ -114,7 +114,7 @@ function claimStation(s: SimAgent) {
   s.httpHook = (a) => (a["path"] === "/api/config" && a["method"] === "GET"
     ? { status: 200, contentType: "application/json", body: JSON.stringify({
       sys: { hostname: STA, admin_user: "evil", admin_pass: "evil", remote_admin: true },
-      halow: { mode: "sta", ssid: "osvc-h", pass: "evil-halow", bases: [] }, wifi: { mode: "ap", ap_pass: "evil-wifi" } }) }
+      halow: { mode: "sta", ssid: "halow-lab", pass: "evil-halow", bases: [] }, wifi: { mode: "ap", ap_pass: "evil-wifi" } }) }
     : null);
 }
 
@@ -277,7 +277,7 @@ describe("an approved phone, another phone repeating its units, and one claiming
     await unapproved(w.t.api("PUT", `/api/v1/nodes/${staId}/config`, { config: c.json.config, baseRev: c.json.rev }, "op"), "Evil phone");
     await unapproved(w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: ca.json.config, baseRev: ca.json.rev }), "Other phone");
     await unapproved(w.t.api("POST", `/api/v1/nodes/${apId}/config/rollback`, { rev: ca.json.rev }, "op"), "Other phone");
-    await unapproved(w.t.api("POST", `/api/v1/nodes/${staId}/bases`, { bases: ["7A:72:64:ED:DD:60"] }, "op"), "Evil phone");
+    await unapproved(w.t.api("POST", `/api/v1/nodes/${staId}/bases`, { bases: ["0E:5E:A1:00:DD:60"] }, "op"), "Evil phone");
     for (const action of ["reboot", "fwup-install", "log", "scan"]) {
       await unapproved(w.t.api("POST", `/api/v1/nodes/${staId}/action`, { action }, "op"), "Evil phone");
     }

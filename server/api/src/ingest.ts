@@ -102,7 +102,10 @@ export class Ingestor {
                 location_acc = CASE WHEN $5::float8 IS NULL THEN location_acc ELSE $7 END,
                 location_at = CASE WHEN $5::float8 IS NULL THEN location_at ELSE $3 END
           WHERE id = $1`,
-        [deviceId, JSON.stringify({ time: tel.time, phone: tel.phone, rc32: tel.rc32 }), t, phone.configRev ?? null,
+        // a router's own parts (P5) only when it sends them (undefined keys are left out of the JSON); never a node's
+        // login link: whoever has it puts the node in their own tailnet (tsnodes.ts keeps it in memory, for admins)
+        [deviceId, JSON.stringify({ time: tel.time, phone: tel.phone, rc32: tel.rc32, router: tel.router ?? undefined,
+          uplinks: tel.uplinks ?? undefined, ts: tel.ts?.map(({ authUrl: _link, ...n }) => n) }), t, phone.configRev ?? null,
           loc?.lat ?? null, loc?.lon ?? null, loc?.accM ?? null]);
       // boards no longer on this phone's USB: their route stays with this phone, now by IP. One statement outside
       // the units' transactions (withUnit; the report does not name these units): it waits for each row like any

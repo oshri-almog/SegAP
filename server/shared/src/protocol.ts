@@ -17,6 +17,23 @@ export const errorCodeSchema = z.enum([
 
 /* ---------------------------------------------------------------- enrollment */
 
+/**
+ * What runs the agent: the SegAP app on Android (the default when left out), or segapd on an OpenWrt router
+ * (P5). A router sends `model` = its board name, `appVersion` = segapd's version, `appCode` 0, no `android`.
+ */
+export const PLATFORMS = ["android", "openwrt"] as const;
+export const platformSchema = z.enum(PLATFORMS);
+export type Platform = z.infer<typeof platformSchema>;
+
+/** Optional device fields of enroll and hello for routers: the platform, the OS and the CPU architecture. */
+const platformFields = {
+  platform: platformSchema.optional(),
+  /** e.g. "OpenWrt 22.03.4 r20123 / GL 4.3.31". */
+  os: z.string().max(120).optional(),
+  /** e.g. "mipsel_24kc". */
+  arch: z.string().max(40).optional(),
+};
+
 export const enrollRequestSchema = z.object({
   code: z.string().min(4).max(64),
   device: z.object({
@@ -26,6 +43,7 @@ export const enrollRequestSchema = z.object({
     appVersion: z.string().max(20).optional(),
     appCode: z.number().int().optional(),
     root: z.boolean().optional(),
+    ...platformFields,
   }),
 });
 export type EnrollRequest = z.infer<typeof enrollRequestSchema>;
@@ -72,6 +90,8 @@ export const locationSchema = z.object({
   accM: z.number().nonnegative().nullish(),
   altM: z.number().nullish(),
   time: epochMs.nullish(),
+  /** "fixed": a router's configured position (its config's `location`); absent on phones (a fix of the phone). */
+  source: z.string().max(16).nullish(),
 });
 export type Location = z.infer<typeof locationSchema>;
 
@@ -111,11 +131,77 @@ export const rc32TelemetrySchema = z.object({
 });
 export type Rc32Telemetry = z.infer<typeof rc32TelemetrySchema>;
 
+/* Router telemetry (P5): optional, sent by segapd only. */
+
+/** One Wi-Fi radio of the router. */
+export const routerRadioSchema = z.object({
+  name: z.string().max(32),
+  /** "2g" | "5g". */
+  band: z.string().max(8).nullish(),
+  channel: z.number().int().nullish(),
+  /** The radio also carries a Wi-Fi uplink (repeater): its channel follows that network's. */
+  sharedWithUplink: z.boolean().nullish(),
+  up: z.boolean().nullish(),
+});
+export const routerTelemetrySchema = z.object({
+  uptimeS: z.number().nonnegative().nullish(),
+  memAvailMB: z.number().nonnegative().nullish(),
+  flashFreeKB: z.number().nonnegative().nullish(),
+  /** SegAP's storage (an SD card or USB drive) when there is one. */
+  storage: z.object({ path: z.string().max(200), freeMB: z.number().nonnegative().nullish() }).nullish(),
+  radios: z.array(routerRadioSchema).max(8).default([]),
+});
+export type RouterTelemetry = z.infer<typeof routerTelemetrySchema>;
+
+/** One of the router's uplinks (a netifd interface: wan, wwan, tethering, modem_*…). */
+export const uplinkTelemetrySchema = z.object({
+  name: z.string().max(32),
+  device: z.string().max(32).nullish(),
+  up: z.boolean(),
+  gateway: z.string().max(64).nullish(),
+  metric: z.number().int().nullish(),
+  /** The uplink reaches the internet (segapd's check), when known. */
+  internet: z.boolean().nullish(),
+  /** Its own address, when known. */
+  ip: z.string().max(64).nullish(),
+});
+export type UplinkTelemetry = z.infer<typeof uplinkTelemetrySchema>;
+
+/**
+ * The Tailscale node SegAP runs for one network (P3: a network with an exit node or a shared subnet). `state` is
+ * tailscaled's BackendState (NeedsLogin, NeedsMachineAuth, Running, Stopped, Starting, NoState) or segapd's own
+ * ("unavailable": no binary, not enough memory…). `authUrl`: the login link while it waits for a login.
+ */
+export const tsNodeTelemetrySchema = z.object({
+  group: z.string().max(64),
+  state: z.string().max(40),
+  hostname: z.string().max(80).nullish(),
+  ip: z.string().max(64).nullish(),
+  authUrl: z.string().max(400).nullish(),
+  exit: z.object({
+    ip: z.string().max(64).nullish(),
+    name: z.string().max(80).nullish(),
+    online: z.boolean().nullish(),
+    active: z.boolean().nullish(),
+  }).nullish(),
+  subnet: z.object({ cidr: z.string().max(64).nullish(), approved: z.boolean().nullish() }).nullish(),
+  version: z.string().max(40).nullish(),
+  memMB: z.number().nonnegative().nullish(),
+  /** Why the node is not running, when segapd knows (e.g. "not enough memory for another Tailscale node"). */
+  error: z.string().max(400).nullish(),
+});
+export type TsNodeTelemetry = z.infer<typeof tsNodeTelemetrySchema>;
+
 const telemetryBody = {
   time: epochMs,
   watch: z.boolean().optional(),
   phone: phoneTelemetrySchema,
   rc32: z.array(rc32TelemetrySchema).max(8).default([]),
+  /** Routers only (P5). */
+  router: routerTelemetrySchema.nullish(),
+  uplinks: z.array(uplinkTelemetrySchema).max(16).nullish(),
+  /** Per-network Tailscale nodes (routers; phones may send it later). */
+  ts: z.array(tsNodeTelemetrySchema).max(16).nullish(),
 };
 
 export const telSchema = z.object({ t: z.literal("tel"), seq: z.number().int().nonnegative(), ...telemetryBody });
@@ -142,6 +228,7 @@ export const helloSchema = z.object({
     android: z.string().max(20).optional(),
     root: z.boolean().optional(),
     name: z.string().max(80).optional(),
+    ...platformFields,
   }).default({}),
   caps: z.array(z.string().max(32)).max(64).default([]),
   configRev: z.string().max(128).nullish(),
@@ -184,9 +271,18 @@ export interface Welcome {
   telemetry: { intervalS: number; watchIntervalS: number; location: boolean };
 }
 
+/**
+ * Requests. `ts.authkey` `{ group, key }`: log that network's Tailscale node in with a one-off auth key (never
+ * stored or logged by the agent); `ts.logout` `{ group }`: log it out (its state is removed). Both need the cap
+ * "tailscale-nodes" (segapd, P5).
+ */
 export type AgentOp =
   | "config.get" | "config.put" | "profile.select" | "hotspot.start" | "hotspot.stop" | "network.enable"
-  | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set";
+  | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
+  | "ts.authkey" | "ts.logout";
+
+/** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
+export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
 
 export interface Req {
   t: "req";
@@ -212,6 +308,8 @@ export const configChangeResultSchema = z.object({
   config: z.record(z.string(), z.unknown()).optional(),
 });
 export const hotspotResultSchema = z.object({ state: engineStateSchema });
+/** ts.authkey / ts.logout: the node's state after it (tailscaled's BackendState), when the agent knows it. */
+export const tsNodeResultSchema = z.object({ state: z.string().max(40).nullish() });
 export const watchResultSchema = z.object({ until: epochMs });
 export const logsResultSchema = z.object({ text: z.string() });
 export const pingResultSchema = z.object({

@@ -202,7 +202,7 @@ export function NodeOverview({ detail }: { detail: NodeDetail }) {
                   ),
                 ],
                 [
-                  "Via phone",
+                  "Via device",
                   n.via ? (
                     <Group key="v" gap={6} wrap="nowrap">
                       <Anchor component={Link} to={`/devices/${n.via.deviceId}`} size="sm">

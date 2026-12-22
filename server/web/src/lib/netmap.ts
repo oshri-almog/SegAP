@@ -337,7 +337,12 @@ export function parentEdges(topo: { nodes: readonly TopologyNode[]; edges: reado
 }
 
 export const KIND_LABEL: Record<TopologyNode["kind"], string> = { internet: "Internet", phone: "Phone", unit: "HaLow unit", device: "Device" };
-export const KIND_ORDER = ["Phone", "HaLow unit", "Device"] as const;
+export const KIND_ORDER = ["Phone", "Router", "HaLow unit", "Device"] as const;
+
+/** A node's kind as the page names it: an enrolled router (platform openwrt) is a "Router", not a "Phone". */
+export function nodeKindLabel(n: Pick<TopologyNode, "kind" | "phone">): string {
+  return n.kind === "phone" && n.phone?.platform === "openwrt" ? "Router" : KIND_LABEL[n.kind];
+}
 
 /** Status: phones and units Online / Offline, devices Online / Inactive; null for the internet. */
 export function statusText(n: Pick<TopologyNode, "kind" | "online">): "Online" | "Offline" | "Inactive" | null {

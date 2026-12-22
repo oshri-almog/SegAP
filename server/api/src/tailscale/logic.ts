@@ -7,7 +7,7 @@
  */
 import type { NetworkInterfaceInfo } from "node:os";
 import {
-  machineLabel, TS_STATES, type TsDevice, type TsDevicePhone, type TsDevicesResponse, type TsLogoutCause, type TsRelogin,
+  machineLabel, TS_DEFAULT_TAG, TS_NODE_TAG, TS_STATES, type TsDevice, type TsNodeKeys, type TsDevicePhone, type TsDevicesResponse, type TsLogoutCause, type TsRelogin,
   type TsSelf, type TsState, type TsStatus,
 } from "@segap/shared";
 import type { ApiDevice } from "./tsapi.js";
@@ -80,6 +80,8 @@ export interface TsRow {
   reclaim_next_at: Date | null;
   reclaim_since: Date | null;
   reclaim_result: string | null;
+  /** The tag of login keys for SegAP network nodes (migration 010); null: the default (nodeKeyAbility). */
+  node_tag: string | null;
   updated_at: Date;
 }
 
@@ -96,7 +98,7 @@ export function newTsRow(over: Partial<TsRow> = {}): TsRow {
     approve_attempts: 0, approve_last_at: null,
     own_node_id: null, own_name: null, own_tags: [], own_key_expiry: null, own_key_expiry_disabled: null, own_seen_at: null,
     prev_node_id: null, prev_name: null, reclaim_attempts: 0, reclaim_next_at: null, reclaim_since: null, reclaim_result: null,
-    updated_at: new Date(0),
+    node_tag: null, updated_at: new Date(0),
     ...over,
   };
 }
@@ -177,6 +179,40 @@ export function apiAbility(row: Pick<TsRow, "api_kind" | "api_scopes" | "api_tag
     canMint: live && kind === "oauth" && tags.length > 0 && hasScope(scopes, "mint"),
     canReadKeys: live && hasScope(scopes, "readKeys"),
   };
+}
+
+/**
+ * Login keys for SegAP network nodes (a router's per-network Tailscale, one-off keys): whether the stored API access
+ * can create them, and their tag: the setting, else tag:segap-node when the OAuth client carries it, else none (never
+ * silently the client's other tags, such as this server's own tag:segap-mgmt: router nodes would then share the
+ * server's identity in the access policy). Without a tag no key is created. An OAuth client creates keys only with tags
+ * it carries or owns (tagOwners), so a chosen tag it does not carry is allowed with a warning; so is one of this
+ * server's own tags, with a warning that the nodes then share its identity.
+ */
+export function nodeKeyAbility(row: Pick<TsRow, "api_kind" | "api_scopes" | "api_tags" | "api_expires_at" | "api_unusable" | "node_tag" | "own_tags">,
+  now: number): TsNodeKeys {
+  const a = apiAbility(row, now);
+  const fallback = a.tags.includes(TS_NODE_TAG) ? TS_NODE_TAG : null;
+  const tag = row.node_tag ?? fallback;
+  const source = row.node_tag ? "setting" : fallback ? "default" : null;
+  const no = (reason: string): TsNodeKeys => ({ tag, source, canMint: false, reason });
+  if (!a.configured) return no("Needs Tailscale API access: an OAuth client with Keys → Auth Keys (write) and a tag (Admin → Tailscale → Tailscale API access)");
+  if (row.api_unusable) return no("The stored Tailscale API credential cannot be decrypted (MGMT_SECRET_KEY changed?): store it again");
+  if (a.expired) return no("The stored Tailscale access token expired: store an OAuth client with Keys → Auth Keys (write)");
+  if (a.kind !== "oauth") return no("Creating tagged login keys needs an OAuth client with Keys → Auth Keys (write) and a tag; the stored credential is an access token");
+  if (a.tags.length === 0) return no("The OAuth client has no tags: keys it creates must carry one of them");
+  if (!a.canMint) return no("The OAuth client lacks the scope Keys → Auth Keys (write): add it to the client in the admin console and store it again");
+  if (!tag) {
+    return no(`No tag for SegAP network nodes: add ${TS_NODE_TAG} to the OAuth client's tags (and to tagOwners in the access policy), or choose a tag in Admin → Tailscale → SegAP network nodes. The server does not give router nodes its own tag (${a.tags.join(", ")}) by itself`);
+  }
+  const warnings: string[] = [];
+  if ((row.own_tags ?? []).includes(tag) || tag === TS_DEFAULT_TAG) {
+    warnings.push(`Router nodes then carry this server's own tag (${tag}): they share its identity in the access policy, so whatever may reach the server may reach them and they may reach what the server may`);
+  }
+  if (row.node_tag && !a.tags.includes(row.node_tag)) {
+    warnings.push(`${row.node_tag} is not one of the OAuth client's tags (${a.tags.join(", ")}): Tailscale accepts it only when one of them owns it (tagOwners in the access policy)`);
+  }
+  return { tag, source, canMint: true, reason: warnings.length ? warnings.join(". ") : null };
 }
 
 /**

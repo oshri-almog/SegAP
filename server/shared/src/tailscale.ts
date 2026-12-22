@@ -116,11 +116,48 @@ export interface TsAuthKeyView {
 /* ---------------------------------------------------------------- settings and credentials */
 
 export const tsSettingsSchema = z.object({ autoRelogin: z.boolean(), reclaimName: z.boolean() });
-export type TsSettings = z.infer<typeof tsSettingsSchema>;
-/** `unpause: true` clears a paused automatic re-login. */
-export const tsSettingsPatchSchema = tsSettingsSchema.partial().extend({ unpause: z.literal(true).optional() });
+/**
+ * nodeTag: the tag of the login keys the server creates for SegAP network nodes (a router's per-network Tailscale,
+ * and one-off keys); null: the default (TsNodeKeys.tag).
+ */
+export type TsSettings = z.infer<typeof tsSettingsSchema> & { nodeTag: string | null };
+/** `unpause: true` clears a paused automatic re-login; `nodeTag: null` goes back to the default tag. */
+export const tsSettingsPatchSchema = tsSettingsSchema.partial().extend({
+  unpause: z.literal(true).optional(),
+  nodeTag: tsTagSchema.nullable().optional(),
+});
 export type TsSettingsPatch = z.infer<typeof tsSettingsPatchSchema>;
-export interface TsCredentials { api: TsApiCredentialView | null; authKey: TsAuthKeyView | null; settings: TsSettings }
+export interface TsCredentials { api: TsApiCredentialView | null; authKey: TsAuthKeyView | null; settings: TsSettings; nodeKeys: TsNodeKeys }
+
+/** The tag preferred for SegAP network nodes when the OAuth client carries it. */
+export const TS_NODE_TAG = "tag:segap-node";
+/**
+ * Login keys for SegAP network nodes (a router's per-network Tailscale nodes) and one-off keys: whether the server
+ * can create them, and the tag they get. Keys are single-use, pre-approved and expire after 1 h.
+ */
+export interface TsNodeKeys {
+  /**
+   * The tag the keys carry: the setting (`settings.nodeTag`), else tag:segap-node when the OAuth client carries
+   * it, else the client's first tag; null without an OAuth client with tags.
+   */
+  tag: string | null;
+  /** "setting": an admin chose it; "default": worked out as above. */
+  source: "setting" | "default" | null;
+  /** The stored API access can create auth keys: an OAuth client with Keys → Auth Keys (write) and tags. */
+  canMint: boolean;
+  /** What is missing when it cannot, or a warning (a chosen tag the client does not carry); null: nothing to say. */
+  reason: string | null;
+}
+
+/** POST /tailscale/keys/one-off: a single-use, pre-approved 1 h login key, shown once (never stored). */
+export const tsOneOffKeySchema = z.object({
+  /** Default: [TsNodeKeys.tag]. */
+  tags: z.array(tsTagSchema).min(1).max(10).optional(),
+  /** Letters, digits, dashes and spaces are kept (the API's rule); default "segap one-off key". */
+  description: z.string().trim().max(50).optional(),
+});
+export type TsOneOffKeyBody = z.infer<typeof tsOneOffKeySchema>;
+export interface TsOneOffKey { key: string; id: string; expiresAt: string; tags: string[] }
 export interface TsCredentialSaveResult { credentials: TsCredentials; checks: TsCheck[]; warnings: string[] }
 
 /** Tailscale API access: an OAuth client (preferred) or an API access token. The secret is always sent in full. */

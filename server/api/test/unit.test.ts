@@ -141,7 +141,7 @@ describe("HaLowRouter JSON", () => {
     expect(st.hostname).toBe("halow-router-dd60");
     expect(st.factoryMac).toBe("28:84:85:9D:DD:60");
     expect(st.halow.mode).toBe("ap");
-    expect(st.halow.clients[0]!.mac).toBe("78:72:64:ED:DD:C4");
+    expect(st.halow.clients[0]!.mac).toBe("0C:5E:A1:00:DD:C4");
     expect(gpsPosition(st)).not.toBeNull();
     expect(parseStatus("nope")).toBeNull();
     expect(parseStatus({})!.hostname).toBeNull();
@@ -208,7 +208,7 @@ describe("HaLowRouter JSON", () => {
   it("reads the 1.8.1 unit extras (battery, GPS state, interfaces)", () => {
     const cv = parseClients({ units: [
       { name: "rc32-ed28", mac: "", gps: { sats: 0, state: "no fix" }, battery: 93, uptime_s: 4719, ifs: [["halow", "ap", true], ["usb", "wan", true]] },
-      { name: "xiao-44f8", mac: "78:72:64:ED:44:F8", gps: null, battery: null, uptime_s: 5036, ifs: [["halow", "sta", true], ["usb", "lan", true]] },
+      { name: "xiao-44f8", mac: "0C:5E:A1:00:44:F8", gps: null, battery: null, uptime_s: 5036, ifs: [["halow", "sta", true], ["usb", "lan", true]] },
       { name: "old-unit" },
     ], devices: [] })!;
     expect(cv.units[0]).toMatchObject({ battery: 93, gpsState: "no fix", gpsSats: 0, uptimeS: 4719 });

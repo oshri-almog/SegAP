@@ -12,6 +12,7 @@ import { useWatch } from "../../api/live";
 import { useRole } from "../../auth/roles";
 import { Loading, OnlineBadge, PageHeader, QueryView } from "../../components/common";
 import { useSiteNames, useSiteOptions } from "../../components/filters";
+import { DeviceTypeBadge, deviceNoun, isRouter } from "../../components/deviceType";
 import { DeviceConfigTab } from "./DeviceConfigTab";
 import { DeviceDiagnostics } from "./DeviceDiagnostics";
 import { DeviceOverview } from "./DeviceOverview";
@@ -26,10 +27,11 @@ function EditDeviceModal({ device, opened, onClose }: { device: DeviceSummary; o
   const qc = useQueryClient();
   const { isAdmin } = useRole();
   const siteOptions = useSiteOptions();
+  const noun = deviceNoun(device);
   const [name, setName] = useState(device.name);
   const [siteId, setSiteId] = useState(device.siteId ?? "");
   const [notes, setNotes] = useState(device.notes ?? "");
-  // a phone's site approves it for the site's units, so only admins move phones between sites (the server answers
+  // a device's site approves it for the site's units, so only admins move devices between sites (the server answers
   // an operator's change with 403, shown with its message)
   const save = useMutation({
     mutationFn: () =>
@@ -40,12 +42,12 @@ function EditDeviceModal({ device, opened, onClose }: { device: DeviceSummary; o
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["devices"] });
       void qc.invalidateQueries({ queryKey: qk.sites });
-      notifySuccess("Phone updated.");
+      notifySuccess(noun === "router" ? "Router updated." : "Phone updated.");
       onClose();
     },
   });
   return (
-    <Modal opened={opened} onClose={onClose} title="Edit phone">
+    <Modal opened={opened} onClose={onClose} title={`Edit ${noun}`}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -56,7 +58,7 @@ function EditDeviceModal({ device, opened, onClose }: { device: DeviceSummary; o
           <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} required data-autofocus />
           <Select
             label="Site"
-            description={isAdmin ? "A phone's site approves it for the site's units." : "Only admins move phones between sites: a phone's site approves it for the site's units."}
+            description={isAdmin ? `A ${noun}'s site approves it for the site's units.` : `Only admins move devices between sites: a ${noun}'s site approves it for the site's units.`}
             data={siteOptions}
             value={siteId}
             onChange={(v) => setSiteId(v ?? "")}
@@ -93,42 +95,46 @@ export function DevicePage() {
     mutationFn: () => api.del(`/devices/${seg(id)}`),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["devices"] });
-      notifySuccess("The phone was removed. It must be enrolled again to reconnect.");
+      notifySuccess("The device was removed. It must be enrolled again to reconnect.");
       navigate("/devices");
     },
   });
 
-  const confirmRemove = (name: string) =>
+  const confirmRemove = (name: string, noun: "phone" | "router") =>
     modals.openConfirmModal({
       title: `Remove ${name}?`,
       children: (
         <Text size="sm">
-          Its token is revoked and its connection closed: the phone shows "This phone was removed from the management server"
+          Its token is revoked and its connection closed: the {noun} shows "This {noun} was removed from the management server"
           until it is enrolled again. Its statistics are kept until the retention period ends.
         </Text>
       ),
-      labels: { confirm: "Remove phone", cancel: "Cancel" },
+      labels: { confirm: `Remove ${noun}`, cancel: "Cancel" },
       confirmProps: { color: "red" },
       onConfirm: () => remove.mutate(),
     });
 
   return (
-    <QueryView query={detail} loadingLabel="Loading the phone…">
+    <QueryView query={detail} loadingLabel="Loading the device…">
       {(d) => {
         const dev = d.device;
         const site = siteName(dev.siteId);
+        const router = isRouter(dev);
         return (
           <>
             <PageHeader
-              back={{ to: "/devices", label: "Phones" }}
+              back={{ to: "/devices", label: "Devices" }}
               title={dev.name}
               badges={
                 <Group gap={6}>
+                  <DeviceTypeBadge platform={dev.platform} />
                   <OnlineBadge online={dev.online} lastSeenAt={dev.lastSeenAt} />
                   {site && <Badge variant="outline" color="gray">{site}</Badge>}
                 </Group>
               }
-              subtitle={[dev.model, dev.android ? `Android ${dev.android}` : null, dev.appVersion ? `SegAP ${dev.appVersion}` : null, dev.root ? "rooted" : null]
+              subtitle={(router
+                ? [dev.model, dev.os, dev.arch, dev.appVersion ? `SegAP ${dev.appVersion}` : null]
+                : [dev.model, dev.android ? `Android ${dev.android}` : null, dev.appVersion ? `SegAP ${dev.appVersion}` : null, dev.root ? "rooted" : null])
                 .filter(Boolean)
                 .join(" · ")}
               actions={
@@ -139,7 +145,7 @@ export function DevicePage() {
                     </Button>
                   )}
                   {isAdmin && (
-                    <Button variant="light" color="red" leftSection={<IconTrash size={16} />} onClick={() => confirmRemove(dev.name)} loading={remove.isPending}>
+                    <Button variant="light" color="red" leftSection={<IconTrash size={16} />} onClick={() => confirmRemove(dev.name, deviceNoun(dev))} loading={remove.isPending}>
                       Remove
                     </Button>
                   )}

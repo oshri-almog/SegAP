@@ -1,6 +1,8 @@
 /*
  * The device detail's `telemetry` (API.md "Normalized telemetry"): the phone's part of the latest `tel` with the
- * profile and network names added, and one entry per RC32 link with the board's raw status and client list.
+ * profile and network names added, and one entry per RC32 link with the board's raw status and client list. A
+ * router (P5) adds its own parts: `router` (uptime, memory, flash, storage, radios), `uplinks` and `ts` (its
+ * per-network Tailscale nodes).
  */
 import { arr, bool, isObj, num, obj, str, strOf } from "./json";
 import { type BoardClients, type BoardStatus, parseBoardClients, parseBoardStatus } from "./halowStatus";
@@ -53,6 +55,47 @@ export interface Rc32Link {
   clients: BoardClients | null;
 }
 
+export interface RouterRadio {
+  name: string;
+  band: string | null;
+  channel: number | null;
+  sharedWithUplink: boolean | null;
+  up: boolean | null;
+}
+
+export interface RouterInfo {
+  uptimeS: number | null;
+  memAvailMB: number | null;
+  flashFreeKB: number | null;
+  storage: { path: string; freeMB: number | null } | null;
+  radios: RouterRadio[];
+}
+
+export interface RouterUplink {
+  name: string;
+  device: string | null;
+  up: boolean;
+  gateway: string | null;
+  metric: number | null;
+  internet: boolean | null;
+  ip: string | null;
+}
+
+/** One network's Tailscale node on a router. `authUrl`: admins only (null for others). */
+export interface TsNode {
+  group: string;
+  groupName: string | null;
+  state: string;
+  hostname: string | null;
+  ip: string | null;
+  authUrl: string | null;
+  exit: { ip: string | null; name: string | null; online: boolean | null; active: boolean | null } | null;
+  subnet: { cidr: string | null; approved: boolean | null } | null;
+  version: string | null;
+  memMB: number | null;
+  error: string | null;
+}
+
 export interface DeviceTelemetry {
   engine: PhoneEngine | null;
   profileName: string | null;
@@ -61,6 +104,10 @@ export interface DeviceTelemetry {
   location: { lat: number; lon: number; accM: number | null; altM: number | null; time: number | null } | null;
   configRev: string | null;
   rc32: Rc32Link[];
+  /** Routers only. */
+  router: RouterInfo | null;
+  uplinks: RouterUplink[];
+  ts: TsNode[];
 }
 
 /** ISO string or epoch ms → epoch ms. */
@@ -140,6 +187,38 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
         ? { lat, lon, accM: num(loc, "accM"), altM: num(loc, "altM"), time: time(loc, "time") ?? time(loc, "at") }
         : null,
     configRev: strOf(phone, "configRev"),
+    router: parseRouter(obj(raw, "router")),
+    uplinks: arr(raw, "uplinks")
+      .filter(isObj)
+      .map((u) => ({
+        name: str(u, "name") ?? "?",
+        device: strOf(u, "device"),
+        up: bool(u, "up") === true,
+        gateway: strOf(u, "gateway"),
+        metric: num(u, "metric"),
+        internet: bool(u, "internet"),
+        ip: strOf(u, "ip"),
+      })),
+    ts: arr(raw, "ts")
+      .filter(isObj)
+      .map((n) => {
+        const group = str(n, "group") ?? "?";
+        const exit = obj(n, "exit");
+        const subnet = obj(n, "subnet");
+        return {
+          group,
+          groupName: names.get(group) ?? null,
+          state: str(n, "state") ?? "unknown",
+          hostname: strOf(n, "hostname"),
+          ip: strOf(n, "ip"),
+          authUrl: strOf(n, "authUrl"),
+          exit: exit && { ip: strOf(exit, "ip"), name: strOf(exit, "name"), online: bool(exit, "online"), active: bool(exit, "active") },
+          subnet: subnet && { cidr: strOf(subnet, "cidr"), approved: bool(subnet, "approved") },
+          version: strOf(n, "version"),
+          memMB: num(n, "memMB"),
+          error: strOf(n, "error"),
+        };
+      }),
     rc32: arr(raw, "rc32")
       .filter(isObj)
       .map((r) => ({
@@ -161,7 +240,28 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
   };
 }
 
+function parseRouter(r: Record<string, unknown> | null): RouterInfo | null {
+  if (!r) return null;
+  const s = obj(r, "storage");
+  const path = str(s, "path");
+  return {
+    uptimeS: num(r, "uptimeS"),
+    memAvailMB: num(r, "memAvailMB"),
+    flashFreeKB: num(r, "flashFreeKB"),
+    storage: path ? { path, freeMB: num(s, "freeMB") } : null,
+    radios: arr(r, "radios")
+      .filter(isObj)
+      .map((x) => ({ name: str(x, "name") ?? "?", band: strOf(x, "band"), channel: num(x, "channel"), sharedWithUplink: bool(x, "sharedWithUplink"), up: bool(x, "up") })),
+  };
+}
+
 export const USB_MODE_LABELS: Record<string, string> = {
   PHONE_ROUTER: "Phone is the router (RC32 uplink)",
+  RC32_ROUTER: "RC32 is the router",
+};
+
+/** A USB link's direction as a SegAP router's pages say it (the "phone" side is the router there). */
+export const ROUTER_USB_MODE_LABELS: Record<string, string> = {
+  PHONE_ROUTER: "SegAP router is the router (RC32 uplink)",
   RC32_ROUTER: "RC32 is the router",
 };

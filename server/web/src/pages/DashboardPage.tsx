@@ -1,8 +1,9 @@
 import { Anchor, Badge, Button, Grid, Group, Paper, Progress, SimpleGrid, Stack, Text, ThemeIcon } from "@mantine/core";
-import { IconDeviceLaptop, IconDeviceMobile, IconQrcode, IconRouter } from "@tabler/icons-react";
+import { IconDeviceLaptop, IconDevices, IconQrcode, IconRouter } from "@tabler/icons-react";
 import type { Overview } from "@segap/shared";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { DeviceTypeIcon } from "../components/deviceType";
 import { useDevices, useOverview } from "../api/hooks";
 import { useRole } from "../auth/roles";
 import { DataTable } from "../components/DataTable";
@@ -122,15 +123,15 @@ function RecentEvents({ events, isAdmin }: { events: Overview["recentEvents"]; i
   );
 }
 
-function PhonesCard() {
+function DevicesCard() {
   const devices = useDevices();
   const navigate = useNavigate();
   return (
     <SectionCard
-      title="Phones"
+      title="Devices"
       actions={
         <Anchor component={Link} to="/devices" size="sm">
-          All phones →
+          All devices →
         </Anchor>
       }
       p="xs"
@@ -144,7 +145,17 @@ function PhonesCard() {
             onRowClick={(d) => navigate(`/devices/${d.id}`)}
             initialSort={{ key: "online", dir: "desc" }}
             columns={[
-              { key: "name", header: "Phone", render: (d) => <Text size="sm" fw={500}>{d.name}</Text>, sort: (d) => d.name },
+              {
+                key: "name",
+                header: "Device",
+                render: (d) => (
+                  <Group gap={6} wrap="nowrap">
+                    <DeviceTypeIcon platform={d.platform} size={16} />
+                    <Text size="sm" fw={500}>{d.name}</Text>
+                  </Group>
+                ),
+                sort: (d) => d.name,
+              },
               { key: "online", header: "State", render: (d) => <OnlineBadge online={d.online} lastSeenAt={d.lastSeenAt} />, sort: (d) => d.online },
               { key: "engine", header: "Hotspot", render: (d) => <EngineBadge state={d.engine?.state} />, sort: (d) => d.engine?.state },
               { key: "clients", header: "Clients", render: (d) => d.clientCount, sort: (d) => d.clientCount, align: "right" },
@@ -162,14 +173,14 @@ export function DashboardPage() {
   const { isAdmin } = useRole();
   return (
     <>
-      <PageHeader title="Dashboard" subtitle="Your phones, HaLow units and their links at a glance" />
+      <PageHeader title="Dashboard" subtitle="Your phones, routers, HaLow units and their links at a glance" />
       <QueryView query={overview} loadingLabel="Loading the overview…">
         {(o) =>
           o.devices.total === 0 ? (
             <Paper withBorder radius="md">
               <Empty
-                icon={<IconDeviceMobile size={26} />}
-                title="No phones yet"
+                icon={<IconDevices size={26} />}
+                title="No devices yet"
                 action={
                   isAdmin && (
                     <Button component={Link} to="/admin/enrollment" leftSection={<IconQrcode size={16} />} mt="sm">
@@ -179,15 +190,15 @@ export function DashboardPage() {
                 }
               >
                 Create an enrollment code in Admin → Enrollment and open it on the phone (scan the QR code, or type the server
-                address and code in SegAP under Management server).
+                address and code in SegAP under Management server), or enter it on a router in LuCI → SegAP → Management.
               </Empty>
             </Paper>
           ) : (
             <Stack gap="md">
               <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="md">
-                <Kpi icon={<IconDeviceMobile size={22} />} label="Phones online" value={o.devices.online} total={o.devices.total} color="blue" to="/devices" />
+                <Kpi icon={<IconDevices size={22} />} label="Devices online" value={o.devices.online} total={o.devices.total} color="blue" to="/devices" />
                 <Kpi icon={<IconRouter size={22} />} label="HaLow units online" value={o.nodes.online} total={o.nodes.total} color="grape" to="/nodes" />
-                <Kpi icon={<IconDeviceLaptop size={22} />} label="Hotspot clients" value={o.clients} color="teal" />
+                <Kpi icon={<IconDeviceLaptop size={22} />} label="Wi-Fi clients" value={o.clients} color="teal" />
               </SimpleGrid>
               <Grid gap="md">
                 <Grid.Col span={{ base: 12, lg: 7 }}>
@@ -195,7 +206,7 @@ export function DashboardPage() {
                     <SectionCard title="Weak links" p="xs">
                       <WeakLinks links={o.weakLinks} />
                     </SectionCard>
-                    <PhonesCard />
+                    <DevicesCard />
                   </Stack>
                 </Grid.Col>
                 <Grid.Col span={{ base: 12, lg: 5 }}>

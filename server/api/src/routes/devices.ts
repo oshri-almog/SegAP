@@ -1,7 +1,7 @@
-/* Devices (SegAP phones): list, detail, config with history, actions, diagnostics, series. */
+/* Devices (SegAP phones and routers): list, detail, config with history, actions, diagnostics, series, Tailscale nodes. */
 import type { FastifyInstance } from "fastify";
 import {
-  configPutSchema, devicePatchSchema, hotspotActionSchema, hotspotResultSchema, logsResultSchema, networkEnableSchema,
+  configPutSchema, deviceListQuerySchema, devicePatchSchema, hotspotActionSchema, tsNodeLoginSchema, tsNodeLogoutSchema, hotspotResultSchema, logsResultSchema, networkEnableSchema,
   pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail,
 } from "@segap/shared";
 import { z } from "zod";
@@ -9,24 +9,25 @@ import { audit } from "../audit.js";
 import { hasRole, requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { exec, iso, one } from "../db.js";
-import { forbidden, idParam, notFound, parse, parseTime } from "../http.js";
+import { badRequest, forbidden, idParam, notFound, parse, parseTime } from "../http.js";
 import { clearRevision, history, latestRevision, pushDeviceConfig, revision, storeChangeResult } from "../services/configs.js";
 import { deviceSummary, getDeviceRow, idNamesSql, listDevices, profileNames, toDeviceSummary } from "../services/devices.js";
 import { deviceSeries } from "../services/series.js";
+import { tsNodes } from "../tsnodes.js";
 
 const wantSecrets = (q: unknown) => (q as { secrets?: string } | undefined)?.secrets === "1";
 
 export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
   const mustExist = async (id: string) => {
     const d = await getDeviceRow(ctx.db, id);
-    if (!d) throw notFound("no such phone");
+    if (!d) throw notFound("no such device");
     return d;
   };
 
   app.get("/api/v1/devices", async (req) => {
     requireRole(req, "viewer");
-    const q = parse(z.object({ siteId: z.string().uuid().optional() }), req.query);
-    return { devices: await listDevices(ctx.db, q.siteId) };
+    const q = parse(deviceListQuerySchema, req.query);
+    return { devices: await listDevices(ctx.db, q) };
   });
 
   app.get("/api/v1/devices/:id", async (req) => {
@@ -52,11 +53,15 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const groupNames = Object.fromEntries((groups?.g ?? []).filter((g) => g.id != null).map((g) => [g.id!, g.name ?? g.id!]));
     const profileId = tel?.phone?.engine?.profileId ?? null;
     const device = toDeviceSummary(d, names);
+    // a node's login link lets whoever opens it put the node (and the subnet it shares) in their own tailnet: never
+    // stored (ingest.ts), and served to admins only by GET /devices/:id/ts
+    const ts = tel?.ts ? tel.ts.map((n) => ({ ...n, authUrl: null })) : undefined;
     const out: DeviceDetail = {
       device,
       // the phone's configRev is a plain hash of its config (passwords included): only its revision id is shown
       telemetry: tel
-        ? { ...tel, phone: { ...tel.phone, configRev: device.configRev, profileName: (profileId && names?.get(profileId)) || null, groupNames }, rc32 }
+        ? { ...tel, phone: { ...tel.phone, configRev: device.configRev, profileName: (profileId && names?.get(profileId)) || null, groupNames }, rc32,
+          ...(ts ? { ts } : {}) }
         : null,
       telemetryAt: iso(d.last_tel_at),
     };
@@ -71,12 +76,17 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     // a phone's site approves it for the site's units and for the units the site's other phones are approved for
     // (services/nodes.ts approvedSql)
     if (b.siteId !== undefined && (b.siteId ?? null) !== d.site_id && !hasRole(me, "admin")) {
-      throw forbidden("only admins move phones between sites (a phone's site approves it for units)");
+      throw forbidden("only admins move devices between sites (a device's site approves it for units)");
+    }
+    // automatic login creates Tailscale keys: admins only (the unchanged value may be sent), and for routers only
+    if (b.tsAutoLogin !== undefined && b.tsAutoLogin !== d.ts_auto_login) {
+      if (!hasRole(me, "admin")) throw forbidden("only admins switch automatic Tailscale login");
+      if (b.tsAutoLogin && d.platform !== "openwrt") throw badRequest("automatic Tailscale login is for routers only");
     }
     await exec(ctx.db,
       `UPDATE devices SET name = coalesce($2, name), notes = coalesce($3, notes),
-              site_id = CASE WHEN $4::boolean THEN $5::uuid ELSE site_id END WHERE id = $1`,
-      [id, b.name ?? null, b.notes ?? null, b.siteId !== undefined, b.siteId ?? null]);
+              site_id = CASE WHEN $4::boolean THEN $5::uuid ELSE site_id END, ts_auto_login = coalesce($6, ts_auto_login) WHERE id = $1`,
+      [id, b.name ?? null, b.notes ?? null, b.siteId !== undefined, b.siteId ?? null, b.tsAutoLogin ?? null]);
     await audit(ctx.db, { userId: me.id, action: "device.update", targetType: "device", targetId: id,
       summary: `updated ${Object.keys(b).join(", ")}`, ip: req.ip });
     void ctx.live.pushDevice(id);
@@ -213,6 +223,32 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     await mustExist(id);
     const q = parse(z.object({ kind: z.enum(["app", "radio", "usb"]).default("app"), lines: z.coerce.number().int().min(1).max(2000).default(500) }), req.query);
     return logsResultSchema.parse(await ctx.agents.request(id, "logs.get", q, 20_000));
+  });
+
+  /* ---------------------------------------------------------------- per-network Tailscale nodes (routers) */
+
+  app.get("/api/v1/devices/:id/ts", async (req) => {
+    requireRole(req, "admin");
+    const id = idParam(req);
+    await mustExist(id);
+    return tsNodes(ctx).info(id);
+  });
+
+  /** The key (pasted, or created by the server) is sent to the device once: never stored, logged or audited. */
+  app.post("/api/v1/devices/:id/ts/authkey", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
+    const me = requireRole(req, "admin");
+    const id = idParam(req);
+    await mustExist(id);
+    const b = parse(tsNodeLoginSchema, req.body);
+    return tsNodes(ctx).login(id, b.group, { key: b.key, auto: b.auto }, { userId: me.id, ip: req.ip });
+  });
+
+  app.post("/api/v1/devices/:id/ts/logout", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
+    const me = requireRole(req, "admin");
+    const id = idParam(req);
+    await mustExist(id);
+    const b = parse(tsNodeLogoutSchema, req.body);
+    return tsNodes(ctx).logout(id, b.group, { userId: me.id, ip: req.ip });
   });
 
   app.get("/api/v1/devices/:id/series", async (req) => {

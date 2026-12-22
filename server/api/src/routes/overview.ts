@@ -1,7 +1,7 @@
 /* Dashboard numbers, the topology tree, and the UI's live WebSocket. */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import type { NodeSummary, Overview, Topology, TopologyEdge, TopologyNode } from "@segap/shared";
+import type { NodeSummary, Overview, Platform, Topology, TopologyEdge, TopologyNode } from "@segap/shared";
 import { z } from "zod";
 import { listAudit } from "../audit.js";
 import { hasRole, originAllowed, requireRole, requireUser, SESSION_COOKIE, sessionUser } from "../auth.js";
@@ -31,6 +31,7 @@ interface TopologyPhone {
   last_tel_at: Date | null;
   app_version: string | null;
   model: string | null;
+  platform: Platform;
   tailnet_ip: string | null;
 }
 
@@ -78,7 +79,7 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
     if (q.deviceId) { p.push(q.deviceId); where.push(`id = $${p.length}`); }
     if (q.siteId) { p.push(q.siteId); where.push(`site_id = $${p.length}`); }
     const phones = await many<TopologyPhone>(ctx.db,
-      `SELECT id, name, online, site_id, last_seen_at, last_tel, last_tel_at, app_version, model, tailnet_ip
+      `SELECT id, name, online, site_id, last_seen_at, last_tel, last_tel_at, app_version, model, platform, tailnet_ip
          FROM devices WHERE ${where.join(" AND ")} ORDER BY lower(name)`, p);
     // the units each phone reaches them through, with the hostname their networks' lists name them by
     const unitRows = phones.length
@@ -99,7 +100,7 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
       nodes.push({ id: pid, kind: "phone", label: ph.name, sub: ph.online ? "online" : "offline", refId: ph.id, ...blank,
         online: ph.online, ip: ph.tailnet_ip, siteId: ph.site_id, lastSeenAt: iso(ph.last_seen_at),
         phone: { batteryPct: tel?.phone?.battery?.pct ?? null, charging: tel?.phone?.battery?.charging ?? null,
-          appVersion: ph.app_version, model: ph.model } });
+          appVersion: ph.app_version, model: ph.model, platform: ph.platform } });
       edges.push({ from: "internet", to: pid, kind: "uplink", ...none });
       // the phone's hotspot clients: on its Wi-Fi now, as far as its last report goes
       for (const c of (tel?.phone?.clients ?? []) as { mac: string; hostname?: string | null; ip?: string | null; rssi?: number | null }[]) {

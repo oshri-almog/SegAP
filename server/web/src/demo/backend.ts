@@ -182,10 +182,16 @@ export class DemoBackend {
     if (seg.length === 1) {
       if (m !== "GET") return notFound();
       const site = q.get("siteId");
-      return ok({ devices: w.phones.filter((p) => !site || p.siteId === site).map((p) => deviceSummary(w, p)) });
+      const platform = q.get("platform");
+      if (platform && platform !== "android" && platform !== "openwrt") return invalid("platform: android or openwrt");
+      return ok({
+        devices: w.phones
+          .filter((p) => (!site || p.siteId === site) && (!platform || (p.platform ?? "android") === platform))
+          .map((p) => deviceSummary(w, p)),
+      });
     }
     const p = this.phone(seg[1]);
-    if (!p) return notFound("no such phone");
+    if (!p) return notFound("no such device");
     const sub = seg.slice(2).join("/");
     if (sub === "") {
       if (m === "GET") return ok(deviceDetail(w, p));
@@ -201,10 +207,14 @@ export class DemoBackend {
           countSites(w);
         }
         if (typeof b["notes"] === "string") p.notes = b["notes"].slice(0, 4000);
-        this.audit("device.patch", "device", p.id, `changed phone ${p.name}`);
+        if (typeof b["tsAutoLogin"] === "boolean") {
+          if (b["tsAutoLogin"] && p.platform !== "openwrt") return invalid("automatic Tailscale login is for routers only");
+          p.tsAutoLogin = b["tsAutoLogin"];
+        }
+        this.audit("device.patch", "device", p.id, `changed ${p.platform === "openwrt" ? "router" : "phone"} ${p.name}`);
         return ok({ device: this.pushPhone(p) });
       }
-      if (m === "DELETE") return demoRefusal("phones can't be removed from the demo");
+      if (m === "DELETE") return demoRefusal("devices can't be removed from the demo");
     }
     if (sub === "config" && m === "GET") {
       const cur = p.history[0];
@@ -285,6 +295,43 @@ export class DemoBackend {
     if (sub === "logs" && m === "GET") {
       if (!p.online) return fail(423, "offline", "the phone is offline");
       return ok({ text: phoneLog(p, q.get("kind") ?? "app", Number(q.get("lines")) || 300) });
+    }
+    if (sub === "ts" && m === "GET") {
+      // the login links, as the server keeps them (in memory, admins only, never in the telemetry)
+      const links = (p.ts ?? []).filter((n) => n.state === "NeedsLogin" && n.authUrl).map((n) => ({ group: n.group, authUrl: n.authUrl!, at: new Date().toISOString() }));
+      return ok({ nodeKeys: this.tailnet.credentials.nodeKeys, autoLogin: p.tsAutoLogin ?? false, paused: [...(p.tsLoginPaused ?? [])], attempts: [], links,
+        mintsLastHour: 0, mintsPerHour: 6 });
+    }
+    if ((sub === "ts/authkey" || sub === "ts/logout") && m === "POST") {
+      if (!p.online) return fail(423, "offline", "the device is not connected");
+      if (p.platform !== "openwrt") return invalid(`${p.name} does not run Tailscale nodes per network (it does not report the capability tailscale-nodes)`);
+      const node = (p.ts ?? []).find((n) => n.group === b["group"]);
+      if (!node) return fail(502, "device_error", `network ${String(b["group"])} has no Tailscale node`, { agentCode: "invalid" });
+      const groupName = String((Array.isArray(p.config["groups"]) ? (p.config["groups"] as Body[]) : []).find((g) => g["id"] === node.group)?.["name"] ?? node.group);
+      if (sub === "ts/logout") {
+        node.state = "NeedsLogin";
+        node.ip = null;
+        node.authUrl = "https://login.tailscale.com/a/" + "d3m0n0d3";
+        p.tsLoginPaused = [...new Set([...(p.tsLoginPaused ?? []), node.group])];
+        this.audit("device.ts.logout", "device", p.id, `${p.name}: logged out the Tailscale node of ${groupName} (automatic login paused for it)`, { group: node.group });
+        this.pushPhone(p);
+        return ok({ state: node.state });
+      }
+      const auto = b["auto"] === true;
+      const key = str(b, "key");
+      if (auto === !!key) return invalid("give either key (a one-off auth key) or auto: true");
+      if (key && !/^tskey-auth-[A-Za-z0-9]+-[A-Za-z0-9]+$/.test(key.trim())) return invalid("key: not an auth key (tskey-auth-…)");
+      const tag = this.tailnet.credentials.nodeKeys.tag;
+      if (auto && !this.tailnet.credentials.nodeKeys.canMint) return fail(409, "tailscale_no_credentials", this.tailnet.credentials.nodeKeys.reason ?? "no tag");
+      node.state = "Running";
+      node.ip = "100.64.0.21";
+      node.authUrl = null;
+      p.tsLoginPaused = (p.tsLoginPaused ?? []).filter((g) => g !== node.group);
+      this.audit("device.ts.login", "device", p.id, `${p.name}: logged in the Tailscale node of ${groupName} ${auto ? `with a key the server created (${tag})` : "with a one-off key"}`,
+        { group: node.group, method: auto ? "auto" : "key", ok: true });
+      this.pushPhone(p);
+      this.emit({ type: "telemetry", deviceId: p.id, at: new Date().toISOString() });
+      return ok({ state: "Running", method: auto ? "auto" : "key", tag: auto ? tag : null });
     }
     if (sub === "series" && m === "GET") {
       const to = time(q.get("to"), Date.now());
@@ -638,6 +685,7 @@ export class DemoBackend {
     if (path === "logout") return demoRefusal("logging the server out of its tailnet would end the demo");
     if (path === "resume" || path === "self/approve") return ok(tailnetStatus(t));
     if (path === "self/tags") return demoRefusal("this server is tagged already");
+    if (path === "keys/one-off") return demoRefusal("the demo tailnet is made up: it has no keys to give out");
     if (path.startsWith("credentials")) {
       if (m === "PATCH") return notFound();
       return demoRefusal("Tailscale API access and auth keys stay as they are in the demo");
@@ -645,6 +693,21 @@ export class DemoBackend {
     if (path === "settings" && m === "PATCH") {
       if (typeof b["autoRelogin"] === "boolean") t.credentials.settings.autoRelogin = b["autoRelogin"];
       if (typeof b["reclaimName"] === "boolean") t.credentials.settings.reclaimName = b["reclaimName"];
+      if (b["nodeTag"] === null || typeof b["nodeTag"] === "string") {
+        const tag = b["nodeTag"] as string | null;
+        if (tag !== null && !/^tag:[A-Za-z][A-Za-z0-9-]{0,62}$/.test(tag)) return invalid("nodeTag: a tag such as tag:segap-mgmt");
+        t.credentials.settings.nodeTag = tag;
+        const own = t.credentials.api?.tags ?? [];
+        // as the server: the setting, else tag:segap-node when the client carries it, else none (never the server's own)
+        const chosen = tag ?? (own.includes("tag:segap-node") ? "tag:segap-node" : null);
+        const reasons = [
+          ...(chosen === "tag:segap-mgmt" ? [`Router nodes then carry this server's own tag (${chosen}): they share its identity in the access policy`] : []),
+          ...(tag && !own.includes(tag) ? [`${tag} is not one of the OAuth client's tags (${own.join(", ")}): Tailscale accepts it only when one of them owns it (tagOwners in the access policy)`] : []),
+        ];
+        t.credentials.nodeKeys = chosen
+          ? { tag: chosen, source: tag ? "setting" : "default", canMint: true, reason: reasons.length ? reasons.join(". ") : null }
+          : { tag: null, source: null, canMint: false, reason: "No tag for SegAP network nodes: add tag:segap-node to the OAuth client's tags, or choose a tag" };
+      }
       t.status.relogin = { ...t.status.relogin, enabled: t.credentials.settings.autoRelogin, paused: null };
       this.audit("tailscale.settings", "tailscale", null, "changed the Tailscale re-login settings");
       return ok(t.credentials);

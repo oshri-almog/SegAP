@@ -4,6 +4,9 @@ How the SegAP app (the agent) talks to the management server. The zod schemas in
 `server/shared/src/protocol.ts` are the source of truth for the server; this file is the reference for the
 app. Times are epoch milliseconds. Unknown keys must be ignored on both sides (the format grows).
 
+SegAP routers (segapd on OpenWrt) speak the same protocol with a few optional additions: see
+[Routers](#routers-segapd-on-openwrt). Everything below applies to them too unless that section says otherwise.
+
 ## Enrollment
 
 `POST /agent/v1/enroll` (JSON)
@@ -15,6 +18,8 @@ app. Times are epoch milliseconds. Unknown keys must be ignored on both sides (t
 
 - `code`: as shown in the UI; the server ignores case, spaces and dashes.
 - `device.root`: left out while the app has not checked root yet (also in `hello`).
+- `device.platform` (`"android"` | `"openwrt"`, default android), `device.os` (≤ 120 characters), `device.arch`
+  (≤ 40): routers only (see Routers). Another platform value is a `400`.
 - `200` → `{ "deviceId": "<uuid>", "token": "<base64url, 43 chars>", "serverName": "SegAP management" }`
 - `400` invalid body, `403` unknown/used/expired code, `429` too many attempts.
 
@@ -168,3 +173,84 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 - Body ≤ 256 KB each way; timeout ≤ 60 s.
 - `data`: `{ "status": 200, "contentType": "application/json", "body": "…" }` (text; `bodyB64` instead
   of `body` for non-text). HTTP errors are a normal result with their status, not an `ok: false`.
+
+## Routers (segapd on OpenWrt)
+
+A SegAP router (P5) is a device like a phone, with platform `openwrt`. Its additions are optional fields, so
+the app and older servers are unaffected.
+
+### Enrollment and `hello`
+
+```json
+{ "code": "K7Q2-M9XD-4H", "device": { "name": "Depot router", "model": "GL.iNet GL-MT1300", "appVersion": "0.5.0",
+  "appCode": 0, "platform": "openwrt", "os": "OpenWrt 22.03.4 r20123 / GL 4.3.31", "arch": "mipsel_24kc" } }
+```
+
+- `model`: the board name; `appVersion`: segapd's version (≤ 20 characters); `appCode`: 0; no `android`, no
+  `root`.
+- `hello.device` carries the same `platform`, `os` and `arch` (with `model` and `name`): the server stores `os`, `arch`
+  and `model` at every `hello` (a missing one keeps the stored value). The platform is the enrollment's: a `hello` never
+  changes it (it decides who may get Tailscale keys).
+- `caps`: the phone caps the router supports, plus `"openwrt"`, `"tailscale-nodes"`, `"usb-boards"`, `"uplinks"`
+  (`ROUTER_CAPS`). The server relies on two of the phone caps: `"config"` (without it the server never fetches the
+  config at `hello`) and `"watch"` (without it no `watch.set` is sent); send `"tailscale-nodes"` only when
+  `ts.authkey`/`ts.logout` are handled.
+
+### Telemetry (`tel`, `tel.batch`, `status.get`)
+
+The phone part keeps its shape:
+- `phone.engine`: SegAP's state (`state` one of STOPPED, STARTING, RUNNING, FAILED, UNKNOWN; `backend` e.g.
+  "segapd"; `ssid`, `channel`, `iface`, `upstream` as segapd knows them);
+- `phone.clients`: the router's Wi-Fi clients, the same shape as hotspot clients (`groupId` = the network);
+- `phone.battery`: `null`;
+- `phone.location`: the config's fixed `location` as `{ "lat", "lon", "source": "fixed" }` (no `time`; `null`
+  without one). Sent whatever `welcome.telemetry.location` says: it is a setting, not a tracked position;
+- `rc32[]`: exactly as from the phone (the boards on the router's USB, raw status and clients).
+
+New optional top-level fields (all may be left out or `null`):
+
+```json
+"router": { "uptimeS": 302400, "memAvailMB": 142, "flashFreeKB": 3112,
+            "storage": { "path": "/mnt/sda1", "freeMB": 28904 },
+            "radios": [ { "name": "radio0", "band": "2g", "channel": 6, "sharedWithUplink": false, "up": true } ] },
+"uplinks": [ { "name": "wan", "device": "eth0.2", "up": true, "gateway": "192.168.1.1", "metric": 10,
+               "internet": true, "ip": "192.168.1.23" } ],
+"ts": [ { "group": "g2", "state": "NeedsLogin", "hostname": "segap-guests", "ip": null,
+          "authUrl": "https://login.tailscale.com/a/…", "exit": { "ip": "100.64.0.9", "name": "exit-1",
+          "online": true, "active": false }, "subnet": { "cidr": "192.168.20.0/24", "approved": false },
+          "version": "1.106.6", "memMB": 24, "error": null } ]
+```
+
+- `router.storage`: SegAP's storage (an SD card or USB drive), `null` without one; `radios[].band` `"2g"` | `"5g"`;
+  `sharedWithUplink`: the radio also carries a Wi-Fi uplink. At most 8 radios.
+- `uplinks[]` (≤ 16): netifd uplinks (wan, wwan, tethering, modem_*). `name` (≤ 32) and `up` are required; `name`
+  is what a network's `uplink` config field names. `internet`: segapd's check, when known.
+- `ts[]` (≤ 16): one entry per network that has its own Tailscale node (an exit node or a shared subnet). `group` and
+  `state` are required. `state`: tailscaled's BackendState (NeedsLogin, NeedsMachineAuth, Running, Starting,
+  Stopped, NoState) or segapd's own word (e.g. "unavailable", with `error`). `authUrl`: the login link while
+  NeedsLogin (the server never stores it, and shows it to admins only). `exit`: when the network uses an exit node (`active`: its route
+  is in use); `subnet`: when it shares its subnet (`approved`: in PrimaryRoutes). Phones may send `ts` later too.
+
+The server keeps `router`, `uplinks` and `ts` (without `authUrl`) in the device's latest telemetry only (no samples).
+Send `ts` (possibly `[]`) in every `tel`: a node not reported ends its NeedsLogin episode.
+
+### Requests
+
+The same as the phone's (`config.get`, `config.put` with the router fields, `profile.select`, `hotspot.start` /
+`hotspot.stop` = SegAP start/stop, `network.enable`, `status.get`, `watch.set`, `logs.get` with `kind` app (segapd),
+radio or usb, `diag.ping`, `node.http` limited to the router's own boards and the networks behind them,
+`rc32.login.set`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
+problem **strings** (the messages, as the app's), never objects. Two more:
+
+| op | args | data |
+|---|---|---|
+| `ts.authkey` | `group`, `key` | `{ "state": "Running" }`: log that network's node in with a one-off auth key (`tskey-auth-…`), answering once the login finished or failed (the server waits 60 s). The key is used once and never stored, logged or put in an error message. `invalid`: no such network, or it has no node; `unavailable`: no Tailscale binary, not enough memory, SegAP stopped; `failed`: Tailscale refused the key (its message). A login already waiting (an interactive `tailscale up`) is replaced |
+| `ts.logout` | `group` | `{ "state": "NeedsLogin" }`: log the node out (its state is removed); `invalid` as above |
+
+`state`: the node's BackendState afterwards, when known. The server sends `ts.authkey` when an admin logs a node in,
+and by itself when a node reports NeedsLogin and the device's automatic login is on (API.md, "Per-network
+Tailscale nodes"), once per NeedsLogin episode. Either op only goes to a router (platform `openwrt` from its
+enrollment) with the cap `tailscale-nodes`, for a network of its stored config that has a node; at most one created
+key is out per device, at most 6 an hour. After a timeout the server revokes the key 5 minutes later, so a login still
+running must finish within that. The error's `message` and `details` (problem strings, or nothing) are passed on to
+the admin with `tskey-…` and login links redacted; anything else in `details` is dropped.

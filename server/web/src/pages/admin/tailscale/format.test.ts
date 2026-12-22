@@ -124,7 +124,8 @@ describe("Tailscale formatting", () => {
       failed: false,
       warnings: [],
     } satisfies TsCredentials["authKey"];
-    const creds = (k: TsCredentials["authKey"]): TsCredentials => ({ api: null, authKey: k, settings: { autoRelogin: true, reclaimName: true } });
+    const creds = (k: TsCredentials["authKey"]): TsCredentials => ({ api: null, authKey: k, settings: { autoRelogin: true, reclaimName: true, nodeTag: null },
+      nodeKeys: { tag: null, source: null, canMint: false, reason: null } });
     expect(storedKeyUsable(creds(key), NOW)).toBe(true);
     expect(storedKeyUsable(creds({ ...key, expiresAt: null }), NOW)).toBe(true);
     expect(storedKeyUsable(creds({ ...key, failed: true }), NOW)).toBe(false);

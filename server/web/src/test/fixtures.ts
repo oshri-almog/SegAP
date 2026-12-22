@@ -36,9 +36,33 @@ export const device: DeviceSummary = {
   configRev: "9f2c00112233445566778899",
   enrolledAt: iso(86_400_000 * 10),
   notes: "",
+  platform: "android",
+  os: null,
+  arch: null,
+  tsAutoLogin: true,
+  tsLoginPaused: [],
 };
 
 export const offlineDevice: DeviceSummary = { ...device, id: "d2", name: "Spare A52", online: false, engine: null, clientCount: 0, rc32Count: 0, battery: null, location: null, lastSeenAt: iso(7_200_000) };
+
+/** A SegAP router (P5): segapd on a GL-MT1300, no battery, a fixed position. */
+export const routerDevice: DeviceSummary = {
+  ...device,
+  id: "r1",
+  name: "Depot router",
+  model: "GL.iNet GL-MT1300",
+  android: null,
+  root: null,
+  appVersion: "0.5.0",
+  platform: "openwrt",
+  os: "OpenWrt 22.03.4 r20123 / GL 4.3.31",
+  arch: "mipsel_24kc",
+  engine: { state: "RUNNING", backend: "segapd", profileId: "p1", profileName: "Default", ssid: "DEPOT", channel: 6 },
+  battery: null,
+  location: { lat: 32.0861, lon: 34.7795, accM: null, at: iso(60_000) },
+  rc32Count: 0,
+  clientCount: 1,
+};
 
 export const rawStatus = {
   sys: { hostname: "rc32-dd60", fw: "1.8.1", board: "rc32", halow_backend: "heltec", uptime: 93_784, heap_free: 81_234, heap_min: 40_000, temp_c: 41.5, reset_reason: "poweron" },
@@ -79,6 +103,45 @@ export const phoneConfig = {
   usbLinks: [
     { id: "u1", name: "RC32 DD60", serial: "2884859DDD60", mode: "PHONE_ROUTER", enabled: true, gateway: "10.48.2.1", prefix: 24, peerIp: "10.48.2.2", dns1: "1.1.1.1", dns2: "8.8.8.8", internet: true, tailscale: false, canReach: [], remoteSubnets: ["192.168.150.0/24"], internetSource: false, otherAppsMayReach: false },
   ],
+};
+
+/** A router's config: the phone's plus the router fields. */
+export const routerConfig = {
+  ...phoneConfig,
+  ssid: "DEPOT",
+  bands: ["2g", "5g"],
+  width5: 80,
+  channel5: 36,
+  location: { lat: 32.0861, lon: 34.7795 },
+  tailscaleStorage: "/mnt/sda1",
+  groups: [
+    { ...phoneConfig.groups[0]!, uplink: "auto" },
+    { ...phoneConfig.groups[1]!, uplink: "wwan", uplinkStrict: true, shareSubnet: true },
+  ],
+  profiles: phoneConfig.profiles.map((p) => ({ ...p, ssid: p.id === "p1" ? "DEPOT" : p.ssid, bands: ["2g", "5g"], width5: 80, channel5: 36 })),
+  usbLinks: [],
+};
+
+export const routerTelemetry = {
+  phone: {
+    profileName: "Default",
+    groupNames: { g1: "Home", g2: "Guest" },
+    engine: { state: "RUNNING", backend: "segapd", profileId: "p1", ssid: "DEPOT", channel: 6, iface: "br-sg-g1", upstream: "wan" },
+    clients: [{ mac: "AA:BB:CC:DD:EE:31", groupId: "g1", ip: "192.168.10.120", hostname: "depot-laptop", rssi: -48, connectedSince: now - 900_000 }],
+    battery: null,
+    location: { lat: 32.0861, lon: 34.7795, source: "fixed" },
+  },
+  rc32: [],
+  router: {
+    uptimeS: 302_400, memAvailMB: 142, flashFreeKB: 3112, storage: { path: "/mnt/sda1", freeMB: 28_904 },
+    radios: [{ name: "radio0", band: "2g", channel: 6, sharedWithUplink: false, up: true }, { name: "radio1", band: "5g", channel: 36, sharedWithUplink: true, up: true }],
+  },
+  uplinks: [
+    { name: "wan", device: "eth0.2", up: true, gateway: "192.168.1.1", metric: 10, internet: true, ip: "192.168.1.23" },
+    { name: "wwan", device: "apcli0", up: true, gateway: "192.168.8.1", metric: 20, internet: true, ip: "192.168.8.140" },
+  ],
+  ts: [{ group: "g2", state: "NeedsLogin", hostname: "segap-guest", ip: null, authUrl: null, exit: null,
+    subnet: { cidr: "192.168.20.0/24", approved: false }, version: "1.106.6" }],
 };
 
 export const telemetry = {
@@ -235,7 +298,7 @@ export const topology: Topology = {
       ip: "100.64.0.10",
       siteId: "s1",
       lastSeenAt: iso(5000),
-      phone: { batteryPct: 87, charging: true, appVersion: "1.5", model: "SM-G973F" },
+      phone: { batteryPct: 87, charging: true, appVersion: "1.5", model: "SM-G973F", platform: "android" },
     }),
     topoNode({
       id: "node:n1",
@@ -377,7 +440,10 @@ export const geoMap: GeoMap = {
     { id: "n1", name: "BASE", lat: 32.1, lon: 34.8, source: "gps", parentId: null, link: null, halowMode: "ap", online: true, fixed: false },
     { id: "n2", name: "remote-1", lat: 32.11, lon: 34.81, source: "fixed", parentId: "n1", link: nodes[1]!.link, halowMode: "sta", online: true, fixed: true },
   ],
-  phones: [{ id: "d1", name: "Field S10", lat: 32.1001, lon: 34.8001, online: true, at: iso(30_000) }],
+  phones: [
+    { id: "d1", name: "Field S10", lat: 32.1001, lon: 34.8001, online: true, at: iso(30_000), platform: "android" },
+    { id: "r1", name: "Depot router", lat: 32.0861, lon: 34.7795, online: true, at: iso(60_000), platform: "openwrt" },
+  ],
 };
 
 export const coverage: CoverageCell[] = [
@@ -580,7 +646,9 @@ export const tsCredentials: TsCredentials = {
     canReadKeys: true,
   },
   authKey: null,
-  settings: { autoRelogin: true, reclaimName: true },
+  settings: { autoRelogin: true, reclaimName: true, nodeTag: "tag:segap-node" },
+  nodeKeys: { tag: "tag:segap-node", source: "setting", canMint: true,
+    reason: "tag:segap-node is not one of the OAuth client's tags (tag:segap-mgmt): Tailscale accepts it only when one of them owns it (tagOwners in the access policy)" },
 };
 
 export function respond(method: string, path: string): { status: number; body: unknown } {
@@ -591,7 +659,14 @@ export function respond(method: string, path: string): { status: number; body: u
   if (p === "/api/v1/overview") return ok(overview);
   if (p === "/api/v1/sites") return ok({ sites });
   if (p === "/api/v1/users") return ok({ users: [admin, { ...admin, id: "u2", username: "olga", displayName: "Olga", role: "operator", lastLoginAt: null }] });
-  if (p === "/api/v1/devices") return ok({ devices: [device, offlineDevice] });
+  if (p === "/api/v1/devices") return ok({ devices: [device, offlineDevice, routerDevice] });
+  if (p === "/api/v1/devices/r1") return ok({ device: routerDevice, telemetry: routerTelemetry, telemetryAt: iso(4000) });
+  if (p === "/api/v1/devices/r1/config") return ok({ rev: "r0r0r0r0r0r0", config: routerConfig, source: "device", createdAt: iso(120_000), user: null, comment: null });
+  if (p === "/api/v1/devices/r1/config/history") return ok({ revisions: [] });
+  if (p === "/api/v1/devices/r1/ts") {
+    return ok({ nodeKeys: tsCredentials.nodeKeys, autoLogin: true, paused: [], attempts: [], mintsLastHour: 1, mintsPerHour: 6,
+      links: [{ group: "g2", authUrl: "https://login.tailscale.com/a/f4k3r0u73r", at: iso(5000) }] });
+  }
   if (p === "/api/v1/devices/d1") return ok({ device, telemetry, telemetryAt: iso(4000) });
   if (p === "/api/v1/devices/d1/config") return ok({ rev: device.configRev, config: phoneConfig, source: "device", createdAt: iso(120_000), user: null, comment: null });
   if (p === "/api/v1/devices/d1/config/history") return ok({ revisions });

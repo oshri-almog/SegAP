@@ -269,7 +269,7 @@ function deviceColumns(local: boolean): Column<TsDevice>[] {
     },
     {
       key: "phone",
-      header: "Phone",
+      header: "SegAP device",
       render: (d) => <PhoneCell d={d} local={local} />,
       sort: (d) => (d.phone ? d.phone.name : (d.phoneCandidates[0]?.name ?? null)),
       filter: (d) => orBlank(matchText(d).text),
@@ -444,7 +444,7 @@ function DeviceTable({ r, canAct, local }: { r: TsDevicesResponse; canAct: boole
           data={[
             { value: "all", label: "All" },
             { value: "waiting", label: "Waiting" },
-            { value: "phones", label: "Phones" },
+            { value: "phones", label: "SegAP devices" },
             { value: "offline", label: "Offline" },
           ]}
         />
@@ -452,8 +452,8 @@ function DeviceTable({ r, canAct, local }: { r: TsDevicesResponse; canAct: boole
           <TextInput
             size="xs"
             w={240}
-            placeholder="Search name, IP or phone"
-            aria-label="Search name, IP or phone"
+            placeholder="Search name, IP or SegAP device"
+            aria-label="Search name, IP or SegAP device"
             leftSection={<IconSearch size={14} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}

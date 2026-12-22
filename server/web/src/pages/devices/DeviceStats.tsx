@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { MetricChart, TimeRangePicker } from "../../components/charts";
 import { formatKbps, formatRate } from "../../lib/format";
 import { parseDeviceTelemetry } from "../../lib/telemetry";
+import { deviceNoun, isRouter } from "../../components/deviceType";
 import type { TimeRange } from "../../lib/timeRange";
 
 export function DeviceStats({ device, telemetry }: { device: DeviceSummary; telemetry: unknown }) {
@@ -17,7 +18,7 @@ export function DeviceStats({ device, telemetry }: { device: DeviceSummary; tele
     <Stack gap="md">
       <Group justify="space-between" wrap="wrap">
         <Text size="sm" c="dimmed">
-          From the phone's telemetry (every minute; every few seconds while someone watches it).
+          From the {deviceNoun(device)}'s telemetry (every minute; every few seconds while someone watches it).
         </Text>
         <TimeRangePicker value={range} onChange={setRange} />
       </Group>
@@ -43,6 +44,8 @@ export function DeviceStats({ device, telemetry }: { device: DeviceSummary; tele
           range={range}
           valueFormatter={(v) => formatRate(v)}
         />
+        {!isRouter(device) && (
+        <>
         <MetricChart
           kind="devices"
           id={device.id}
@@ -61,6 +64,8 @@ export function DeviceStats({ device, telemetry }: { device: DeviceSummary; tele
           range={range}
           valueFormatter={(v) => `${v.toFixed(1)} °C`}
         />
+        </>
+        )}
       </SimpleGrid>
 
       <Stack gap="xs">

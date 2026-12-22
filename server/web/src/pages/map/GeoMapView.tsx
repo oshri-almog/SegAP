@@ -16,6 +16,7 @@ import {
   type LayerGroup,
   fitTo,
   phoneMarkerEl,
+  routerMarkerEl,
   spreadOffsets,
   unitMarkerEl,
   useHoverPopup,
@@ -219,8 +220,13 @@ function SelectedPanel({ map, selected, onClose }: { map: GeoMap; selected: NonN
           Position <RelativeTime value={p.at} />
         </Text>
       )}
+      {p.platform === "openwrt" && (
+        <Text size="xs" c="dimmed">
+          Router · fixed position
+        </Text>
+      )}
       <Anchor component={Link} to={`/devices/${p.id}`} size="sm">
-        Open phone →
+        {p.platform === "openwrt" ? "Open router →" : "Open phone →"}
       </Anchor>
     </Stack>
   );
@@ -339,8 +345,11 @@ export default function GeoMapView() {
           id: `p:${p.id}`,
           lon: p.lon,
           lat: p.lat,
-          key: `${p.online}|${p.name}`,
-          element: () => phoneMarkerEl(p.name, p.online, `${p.name} (phone)${p.online ? "" : " · offline"}`),
+          key: `${p.online}|${p.name}|${p.platform}`,
+          element: () =>
+            p.platform === "openwrt"
+              ? routerMarkerEl(p.name, p.online, `${p.name} (router)${p.online ? "" : " · offline"}`)
+              : phoneMarkerEl(p.name, p.online, `${p.name} (phone)${p.online ? "" : " · offline"}`),
           onClick: () => setSelected({ kind: "phone", id: p.id }),
         }))
       : [];
@@ -390,7 +399,7 @@ export default function GeoMapView() {
             {(
               [
                 ["units", "Units"],
-                ["phones", "Phones"],
+                ["phones", "Phones and routers"],
                 ["links", "Links"],
                 ["topology", "Topology"],
                 ["coverage", "Coverage of an AP"],
@@ -457,7 +466,7 @@ export default function GeoMapView() {
         <Paper withBorder radius="md">
           <Empty icon={<IconMapPin size={26} />} title="No positions yet">
             Units need a GPS fix, or set a fixed position on the unit page (Location tab). Phones show up when they share
-            their location.
+            their location, routers once their position is set (Configuration → Router).
           </Empty>
         </Paper>
       ) : (

@@ -28,7 +28,7 @@ import { modals } from "@mantine/modals";
 import {
   IconAlertTriangle,
   IconBuilding,
-  IconDeviceMobile,
+  IconDevices,
   IconKey,
   IconLayoutDashboard,
   IconListDetails,
@@ -66,7 +66,7 @@ interface NavItem {
 
 const MAIN: NavItem[] = [
   { to: "/", label: "Dashboard", icon: <IconLayoutDashboard size={18} />, end: true },
-  { to: "/devices", label: "Phones", icon: <IconDeviceMobile size={18} /> },
+  { to: "/devices", label: "Devices", icon: <IconDevices size={18} /> },
   { to: "/nodes", label: "HaLow units", icon: <IconRouter size={18} /> },
   { to: "/topology", label: "Topology", icon: <IconTopologyStar3 size={18} /> },
   { to: "/map", label: "Map", icon: <IconMap2 size={18} /> },

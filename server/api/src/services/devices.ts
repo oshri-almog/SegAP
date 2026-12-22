@@ -1,5 +1,5 @@
-/* Devices (SegAP phones): rows and their API summary. */
-import type { DeviceSummary, EngineState } from "@segap/shared";
+/* Devices (SegAP phones and routers): rows and their API summary. */
+import type { DeviceSummary, EngineState, Platform, RouterTelemetry, TsNodeTelemetry, UplinkTelemetry } from "@segap/shared";
 import { iso, many, one, type Queryable } from "../db.js";
 
 export interface DeviceRow {
@@ -14,6 +14,11 @@ export interface DeviceRow {
   model: string | null;
   android: string | null;
   root: boolean | null;
+  platform: Platform;
+  os: string | null;
+  arch: string | null;
+  ts_auto_login: boolean;
+  ts_login_paused: string[];
   caps: string[];
   online: boolean;
   connected_at: Date | null;
@@ -42,10 +47,14 @@ export interface TelSnapshot {
     location?: unknown;
   };
   rc32: { serial?: string | null; [k: string]: unknown }[];
+  /** Routers (P5). */
+  router?: RouterTelemetry | null;
+  uplinks?: UplinkTelemetry[] | null;
+  ts?: TsNodeTelemetry[] | null;
 }
 
 export const DEVICE_COLUMNS = `d.id, d.name, d.site_id, d.enrolled_at, d.deleted_at, d.notes, d.app_version, d.app_code, d.model,
-  d.android, d.root, d.caps, d.online, d.connected_at, d.last_seen_at, d.config_rev,
+  d.android, d.root, d.platform, d.os, d.arch, d.ts_auto_login, d.ts_login_paused, d.caps, d.online, d.connected_at, d.last_seen_at, d.config_rev,
   (SELECT c.rev_id FROM device_configs c WHERE c.device_id = d.id AND c.rev = d.config_rev ORDER BY c.id DESC LIMIT 1) AS config_rev_id,
   d.last_tel, d.last_tel_at, d.last_seq,
   ST_Y(d.location::geometry) AS lat, ST_X(d.location::geometry) AS lon, d.location_acc, d.location_at`;
@@ -88,6 +97,11 @@ export function toDeviceSummary(r: DeviceRow, profiles?: Map<string, string>): D
     model: r.model,
     android: r.android,
     root: r.root,
+    platform: r.platform,
+    os: r.os,
+    arch: r.arch,
+    tsAutoLogin: r.ts_auto_login,
+    tsLoginPaused: r.ts_login_paused ?? [],
     engine: eng
       ? {
           state: eng.state,
@@ -120,10 +134,12 @@ export async function deviceSummary(db: Queryable, id: string): Promise<DeviceSu
   return toDeviceSummary(r, (await profileNames(db, [id])).get(id));
 }
 
-export async function listDevices(db: Queryable, siteId?: string): Promise<DeviceSummary[]> {
-  const rows = await many<DeviceRow>(db,
-    `SELECT ${DEVICE_COLUMNS} FROM devices d WHERE d.deleted_at IS NULL ${siteId ? "AND d.site_id = $1" : ""} ORDER BY lower(d.name)`,
-    siteId ? [siteId] : []);
+export async function listDevices(db: Queryable, filter: { siteId?: string; platform?: Platform } = {}): Promise<DeviceSummary[]> {
+  const where = ["d.deleted_at IS NULL"];
+  const params: unknown[] = [];
+  if (filter.siteId) where.push(`d.site_id = $${params.push(filter.siteId)}`);
+  if (filter.platform) where.push(`d.platform = $${params.push(filter.platform)}`);
+  const rows = await many<DeviceRow>(db, `SELECT ${DEVICE_COLUMNS} FROM devices d WHERE ${where.join(" AND ")} ORDER BY lower(d.name)`, params);
   const names = await profileNames(db, rows.map((r) => r.id));
   return rows.map((r) => toDeviceSummary(r, names.get(r.id)));
 }

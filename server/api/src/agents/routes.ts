@@ -11,6 +11,7 @@ import { exec, one, tx } from "../db.js";
 import { HttpError, parse } from "../http.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { getSettings } from "../services/settings.js";
+import { tsNodes } from "../tsnodes.js";
 import { AgentConnection } from "./hub.js";
 
 declare module "fastify" {
@@ -36,15 +37,16 @@ export function agentRoutes(app: FastifyInstance, ctx: Ctx) {
         `SELECT id, name, site_id FROM enrollments WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
         [codeHash]);
       if (!e) throw new HttpError(403, "forbidden", "unknown, used or expired enrollment code");
-      const name = e.name || body.device.name || body.device.model || "SegAP phone";
+      const platform = body.device.platform ?? "android";
+      const name = e.name || body.device.name || body.device.model || (platform === "openwrt" ? "SegAP router" : "SegAP phone");
       const d = await one<{ id: string }>(c,
-        `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+        `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root, platform, os, arch, ts_auto_login)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $9 = 'openwrt') RETURNING id`,
         [name, e.site_id, sha256(token), body.device.appVersion ?? null, body.device.appCode ?? null, body.device.model ?? null,
-          body.device.android ?? null, body.device.root ?? null]);
+          body.device.android ?? null, body.device.root ?? null, platform, body.device.os ?? null, body.device.arch ?? null]);
       await exec(c, "UPDATE enrollments SET used_at = now(), device_id = $2 WHERE id = $1", [e.id, d!.id]);
       await audit(c, { userId: null, action: "device.enroll", targetType: "device", targetId: d!.id, summary: `enrolled ${name}`,
-        details: { model: body.device.model, appVersion: body.device.appVersion }, ip: req.ip });
+        details: { model: body.device.model, appVersion: body.device.appVersion, platform }, ip: req.ip });
       return { deviceId: d!.id, name };
     });
     const res: EnrollResponse = { deviceId: out.deviceId, token, serverName: ctx.cfg.serverName };
@@ -165,6 +167,9 @@ class AgentSession {
         void ctx.live.pushDevice(this.deviceId);
         void ctx.live.pushNodes(res.nodeIds);
         ctx.live.broadcast({ type: "telemetry", deviceId: this.deviceId, at: new Date(m.time).toISOString() });
+        // per-network Tailscale nodes (every live report, none included: episodes end when a node is not reported) and
+        // their automatic login (tsnodes.ts), never awaited here
+        tsNodes(ctx).onTelemetry(this.deviceId, m.ts ?? []);
         return;
       }
       case "tel.batch": {
@@ -212,10 +217,12 @@ class AgentSession {
     // the device may have been removed (or its token replaced) since the upgrade
     const row = await one<{ name: string; last_seq: number | null; connected_at: string }>(ctx.db,
       `UPDATE devices SET online = true, connected_at = now(), last_seen_at = now(), app_version = $2, app_code = $3,
-              model = coalesce($4, model), android = coalesce($5, android), root = coalesce($6, root), caps = $7
+              model = coalesce($4, model), android = coalesce($5, android), root = coalesce($6, root), caps = $7,
+              os = coalesce($9, os), arch = coalesce($10, arch)
         WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, connected_at::text AS connected_at`,
+      // the platform is the enrollment's: a hello never changes it (it decides who may get Tailscale keys)
       [this.deviceId, m.app.version, m.app.code ?? null, m.device.model ?? null, m.device.android ?? null, m.device.root ?? null, m.caps,
-        this.tokenHash]);
+        this.tokenHash, m.device.os ?? null, m.device.arch ?? null]);
     if (!row) {
       this.socket.close(4001, "revoked");
       return;
@@ -268,6 +275,7 @@ class AgentSession {
         "UPDATE devices SET online = false, last_seen_at = now() WHERE id = $1 AND connected_at = $2::timestamptz",
         [this.deviceId, this.connectedAt]).catch(() => 0);
       void this.ctx.live.pushDevice(this.deviceId);
+      tsNodes(this.ctx).onDisconnect(this.deviceId);
       if (n) this.ctx.log.info({ deviceId: this.deviceId }, "phone disconnected");
     }
   }

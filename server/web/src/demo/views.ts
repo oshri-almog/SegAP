@@ -29,9 +29,12 @@ export function profileOf(p: PhoneModel): { id: string; name: string; ssid: stri
   return { id: String(pr["id"]), name: String(pr["name"]), ssid: String(pr["ssid"]), channel: Number(pr["channel"]) };
 }
 
+const isRouter = (p: PhoneModel) => p.platform === "openwrt";
+
 export function deviceSummary(_w: World, p: PhoneModel): DeviceSummary {
   const prof = profileOf(p);
   const running = p.online && p.engine?.state === "RUNNING";
+  const router = isRouter(p);
   return {
     id: p.id,
     name: p.name,
@@ -41,15 +44,21 @@ export function deviceSummary(_w: World, p: PhoneModel): DeviceSummary {
     lastSeenAt: iso(p.lastSeenAt),
     appVersion: p.appVersion,
     model: p.model,
-    android: p.android,
-    root: p.root,
+    android: router ? null : p.android,
+    root: router ? null : p.root,
+    platform: p.platform ?? "android",
+    os: p.os ?? null,
+    arch: p.arch ?? null,
+    // routers only (on when enrolled); never for phones
+    tsAutoLogin: router && (p.tsAutoLogin ?? true),
+    tsLoginPaused: [...(p.tsLoginPaused ?? [])],
     engine: p.engine
       ? { state: p.engine.state, backend: p.engine.backend, profileId: prof?.id ?? null, profileName: prof?.name ?? null, ssid: prof?.ssid ?? null, channel: prof?.channel ?? null }
       : null,
     clientCount: running ? p.clients.length : 0,
     rc32Count: p.online ? p.usb.length : 0,
     battery: p.battery ? { ...p.battery } : null,
-    location: p.location ? { lat: p.location.lat, lon: p.location.lon, accM: p.location.accM, at: iso(p.location.at)! } : null,
+    location: p.location ? { lat: p.location.lat, lon: p.location.lon, accM: router ? null : p.location.accM, at: iso(p.location.at)! } : null,
     configRev: p.history[0]?.rev ?? null,
     enrolledAt: iso(p.enrolledAt)!,
     notes: p.notes,
@@ -76,8 +85,27 @@ export function deviceTelemetry(w: World, p: PhoneModel, now = Date.now()): unkn
         : null,
       clients: running ? p.clients.map((c) => ({ ...c })) : [],
       battery: p.battery ? { ...p.battery } : null,
-      location: p.location ? { lat: p.location.lat, lon: p.location.lon, accM: p.location.accM, altM: 4, time: p.location.at } : null,
+      location: p.location
+        ? isRouter(p)
+          ? { lat: p.location.lat, lon: p.location.lon, source: "fixed" }
+          : { lat: p.location.lat, lon: p.location.lon, accM: p.location.accM, altM: 4, time: p.location.at }
+        : null,
     },
+    // a router's own parts (P5)
+    ...(isRouter(p) && p.router
+      ? {
+          router: {
+            uptimeS: Math.max(0, Math.round(((p.online ? now : p.lastSeenAt) - p.router.bootAt) / 1000)),
+            memAvailMB: p.router.memAvailMB,
+            flashFreeKB: p.router.flashFreeKB,
+            storage: p.router.storage,
+            radios: p.router.radios.map((r) => ({ ...r })),
+          },
+          uplinks: (p.uplinks ?? []).map((u) => ({ ...u })),
+          // never a login link: the server keeps those in memory and serves them on GET /devices/:id/ts (admins)
+          ts: (p.ts ?? []).map((n) => ({ ...n, authUrl: null, exit: n.exit && { ...n.exit }, subnet: n.subnet && { ...n.subnet } })),
+        }
+      : {}),
     rc32: p.usb.map((l) => {
       const u = w.units.find((x) => x.id === l.nodeId);
       const at = p.online ? now - 2000 : p.lastSeenAt;
@@ -409,7 +437,7 @@ export function topology(w: World, filter: { siteId?: string | null; deviceId?: 
       ip: ph.tailnetIp,
       siteId: ph.siteId,
       lastSeenAt: iso(ph.lastSeenAt),
-      phone: { batteryPct: ph.battery?.pct ?? null, charging: ph.battery?.charging ?? null, appVersion: ph.appVersion, model: ph.model },
+      phone: { batteryPct: ph.battery?.pct ?? null, charging: ph.battery?.charging ?? null, appVersion: ph.appVersion, model: ph.model, platform: ph.platform ?? "android" },
     });
     edges.push({ from: "internet", to: pid, kind: "uplink", ...NO_LINK });
     if (ph.engine?.state === "RUNNING") {
@@ -534,7 +562,7 @@ export function geoMap(w: World): GeoMap {
       })),
     phones: w.phones
       .filter((p) => p.location)
-      .map((p) => ({ id: p.id, name: p.name, lat: p.location!.lat, lon: p.location!.lon, online: p.online, at: iso(p.location!.at) })),
+      .map((p) => ({ id: p.id, name: p.name, lat: p.location!.lat, lon: p.location!.lon, online: p.online, at: iso(p.location!.at), platform: p.platform ?? "android" })),
   };
 }
 

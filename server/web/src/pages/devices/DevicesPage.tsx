@@ -1,5 +1,5 @@
 import { Anchor, Button, Group, Paper, SegmentedControl, Select, Stack, Text, Tooltip } from "@mantine/core";
-import { IconBatteryCharging, IconDeviceMobile, IconQrcode } from "@tabler/icons-react";
+import { IconBatteryCharging, IconDevices, IconQrcode } from "@tabler/icons-react";
 import type { DeviceSummary } from "@segap/shared";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -8,6 +8,7 @@ import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { EngineBadge, Empty, OnlineBadge, PageHeader, QueryView, RelativeTime } from "../../components/common";
 import { ALL, SearchInput, SiteFilter, siteMatches, useSiteNames } from "../../components/filters";
+import { DeviceTypeBadge, DeviceTypeIcon, isRouter, typeLabel } from "../../components/deviceType";
 import { DASH, formatPct } from "../../lib/format";
 import { matchesQuery } from "../../lib/sort";
 
@@ -35,28 +36,30 @@ export function DevicesPage() {
   const [site, setSite] = useState(ALL);
   const [state, setState] = useState("all");
   const [engine, setEngine] = useState<string | null>(null);
+  const [type, setType] = useState("all");
 
   const filtered = useMemo(
     () =>
       (devices.data ?? []).filter(
         (d) =>
-          matchesQuery(query, d.name, d.model, d.id, d.appVersion, d.engine?.ssid, d.engine?.profileName) &&
+          matchesQuery(query, d.name, d.model, d.id, d.appVersion, d.engine?.ssid, d.engine?.profileName, d.os, typeLabel(d)) &&
           siteMatches(site, d.siteId) &&
           (state === "all" || (state === "online") === d.online) &&
-          (!engine || d.engine?.state === engine),
+          (!engine || d.engine?.state === engine) &&
+          (type === "all" || (d.platform ?? "android") === type),
       ),
-    [devices.data, query, site, state, engine],
+    [devices.data, query, site, state, engine, type],
   );
 
   return (
     <>
       <PageHeader
-        title="Phones"
-        subtitle="SegAP phones enrolled on this server"
+        title="Devices"
+        subtitle="SegAP phones and routers enrolled on this server"
         actions={
           isAdmin && (
             <Button component={Link} to="/admin/enrollment" variant="light" leftSection={<IconQrcode size={16} />}>
-              Enroll a phone
+              Enroll a device
             </Button>
           )
         }
@@ -66,6 +69,17 @@ export function DevicesPage() {
           <Group gap="sm" wrap="wrap">
             <SearchInput value={query} onChange={setQuery} placeholder="Name, model, version…" />
             <SiteFilter value={site} onChange={setSite} />
+            <SegmentedControl
+              size="sm"
+              value={type}
+              onChange={setType}
+              aria-label="Type"
+              data={[
+                { value: "all", label: "All types" },
+                { value: "android", label: "Phones" },
+                { value: "openwrt", label: "Routers" },
+              ]}
+            />
             <SegmentedControl
               size="sm"
               value={state}
@@ -86,37 +100,41 @@ export function DevicesPage() {
               size="sm"
             />
           </Group>
-          <QueryView query={devices} loadingLabel="Loading phones…">
+          <QueryView query={devices} loadingLabel="Loading devices…">
             {(list) =>
               list.length === 0 ? (
-                <Empty icon={<IconDeviceMobile size={26} />} title="No phones yet">
-                  Create an enrollment code in Admin → Enrollment and open it on the phone: scan its QR code with the camera, or
-                  type the server address and the code in SegAP under Management server.
+                <Empty icon={<IconDevices size={26} />} title="No devices yet">
+                  Create an enrollment code in Admin → Enrollment. On a phone, scan its QR code with the camera, or type the server
+                  address and the code in SegAP under Management server; on a router, enter them in LuCI → SegAP → Management.
                 </Empty>
               ) : (
                 <DataTable
                   data={filtered}
                   rowKey={(d) => d.id}
-                  minWidth={980}
+                  minWidth={1060}
                   onRowClick={(d) => navigate(`/devices/${d.id}`)}
                   initialSort={{ key: "name", dir: "asc" }}
-                  empty={<Empty title="No phones match the filters">Clear the search or pick another site or state.</Empty>}
+                  empty={<Empty title="No devices match the filters">Clear the search or pick another site, type or state.</Empty>}
                   columns={[
                     {
                       key: "name",
-                      header: "Phone",
+                      header: "Device",
                       render: (d) => (
-                        <Stack gap={0}>
-                          <Anchor component={Link} to={`/devices/${d.id}`} size="sm" fw={600} onClick={(e) => e.stopPropagation()}>
-                            {d.name}
-                          </Anchor>
-                          <Text size="xs" c="dimmed">
-                            {[d.model, d.android ? `Android ${d.android}` : null].filter(Boolean).join(" · ") || DASH}
-                          </Text>
-                        </Stack>
+                        <Group gap={8} wrap="nowrap">
+                          <DeviceTypeIcon platform={d.platform} size={18} />
+                          <Stack gap={0}>
+                            <Anchor component={Link} to={`/devices/${d.id}`} size="sm" fw={600} onClick={(e) => e.stopPropagation()}>
+                              {d.name}
+                            </Anchor>
+                            <Text size="xs" c="dimmed">
+                              {(isRouter(d) ? [d.model, d.os] : [d.model, d.android ? `Android ${d.android}` : null]).filter(Boolean).join(" · ") || DASH}
+                            </Text>
+                          </Stack>
+                        </Group>
                       ),
                       sort: (d) => d.name,
                     },
+                    { key: "type", header: "Type", render: (d) => <DeviceTypeBadge platform={d.platform} />, sort: (d) => typeLabel(d) },
                     { key: "site", header: "Site", render: (d) => siteName(d.siteId) ?? <Text size="sm" c="dimmed">{DASH}</Text>, sort: (d) => siteName(d.siteId), wide: true },
                     { key: "online", header: "State", render: (d) => <OnlineBadge online={d.online} lastSeenAt={d.lastSeenAt} />, sort: (d) => (d.online ? 1 : 0) },
                     {
@@ -138,7 +156,7 @@ export function DevicesPage() {
                     { key: "clients", header: "Clients", render: (d) => d.clientCount, sort: (d) => d.clientCount, align: "right" },
                     { key: "rc32", header: "RC32", render: (d) => d.rc32Count, sort: (d) => d.rc32Count, align: "right" },
                     { key: "battery", header: "Battery", render: (d) => <BatteryText battery={d.battery} />, sort: (d) => d.battery?.pct },
-                    { key: "app", header: "App", render: (d) => d.appVersion ?? DASH, sort: (d) => d.appVersion, wide: true },
+                    { key: "app", header: "SegAP", render: (d) => d.appVersion ?? DASH, sort: (d) => d.appVersion, wide: true },
                     { key: "seen", header: "Last seen", render: (d) => (d.online ? <Text size="sm">now</Text> : <RelativeTime value={d.lastSeenAt} />), sort: (d) => (d.online ? "9999" : d.lastSeenAt) },
                   ]}
                 />

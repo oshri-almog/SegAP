@@ -94,7 +94,7 @@ export function LoginPage({ local = false }: { local?: boolean }) {
   }
 
   return (
-    <AuthFrame title="SegAP management" subtitle={local ? "Sign in to change this server's Tailscale settings" : "Sign in to manage your phones and HaLow units"}>
+    <AuthFrame title="SegAP management" subtitle={local ? "Sign in to change this server's Tailscale settings" : "Sign in to manage your phones, routers and HaLow units"}>
       <form
         onSubmit={(e) => {
           e.preventDefault();

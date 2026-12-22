@@ -4,7 +4,7 @@
  * expires soon, one shared in from another tailnet), and API access through an OAuth client.
  */
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsStatus } from "@segap/shared";
-import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, type World } from "./world";
+import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, type World } from "./world";
 
 export const TAILNET_SUFFIX = "tail0e1d2c.ts.net";
 const HOUR = 3_600_000;
@@ -89,6 +89,8 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
     machine({ nodeId: "nField1CNTRL", name: "field-s10", hostname: "SM-G973F", os: "android", ips: ["100.64.0.10", v6(10)], phone: ph(PHONE_FIELD, "node"), createdAt: iso(38 * DAY) }),
     machine({ nodeId: "nVan1CNTRL", name: "van-tab-s8", hostname: "SM-X906B", os: "android", ips: ["100.64.0.11", v6(11)], path: { kind: "derp", via: "ams" }, phone: ph(PHONE_VAN, "node"), createdAt: iso(21 * DAY) }),
     machine({ nodeId: "nCar1CNTRL", name: "car-headunit", hostname: "T10-Pro", os: "android", ips: ["100.64.0.12", v6(12)], clientVersion: "1.88.3", updateAvailable: true, phone: ph(PHONE_CAR, "ip"), createdAt: iso(12 * DAY) }),
+    machine({ nodeId: "nDepot1CNTRL", name: "depot-router", hostname: "GL-MT1300", os: "linux", ips: ["100.64.0.14", v6(14)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, phone: ph(ROUTER_DEPOT, "node"), createdAt: iso(9 * DAY) }),
+    machine({ nodeId: "nDepotNet1CNTRL", name: "segap-cameras", hostname: "segap-cameras", os: "linux", ips: ["100.64.0.21", v6(21)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, path: { kind: "direct", via: null }, phone: ph(ROUTER_DEPOT, "network", "Cameras"), createdAt: iso(2 * DAY) }),
     machine({ nodeId: "nFieldNet1CNTRL", name: "segap-field-crew", hostname: "segap-field-crew", os: "android", ips: ["100.64.0.20", v6(20)], path: { kind: "peer-relay", via: "field-s10" }, phone: ph(PHONE_FIELD, "network", "Crew"), createdAt: iso(6 * DAY) }),
     machine({ nodeId: "nLaptop1CNTRL", name: "demo-laptop", hostname: "DEMO-LAPTOP", os: "windows", ips: ["100.64.0.30", v6(30)], isYou: true, createdAt: iso(39 * DAY) }),
     machine({ nodeId: "nMac1CNTRL", name: "olga-macbook", hostname: "Olgas-MacBook-Air", os: "macOS", ips: ["100.64.0.31", v6(31)], owner: "olga@example.org", online: false, lastSeen: iso(5 * HOUR), keyExpiry: later(9 * DAY), keyExpiryOriginal: later(9 * DAY), createdAt: iso(171 * DAY) }),
@@ -108,7 +110,8 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
       id: "kOauth1CNTRL",
       secret: SECRET_MASK,
       scopes: ["devices:core", "auth_keys"],
-      tags: ["tag:segap-mgmt"],
+      // tag:segap-node: the router nodes' own tag (never the server's)
+      tags: ["tag:segap-mgmt", "tag:segap-node"],
       expiresAt: null,
       savedAt: iso(30 * DAY),
       savedBy: "demo",
@@ -120,7 +123,8 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
       canReadKeys: true,
     },
     authKey: null,
-    settings: { autoRelogin: true, reclaimName: true },
+    settings: { autoRelogin: true, reclaimName: true, nodeTag: null },
+    nodeKeys: { tag: "tag:segap-node", source: "default", canMint: true, reason: null },
   };
 
   return { status, devices, credentials };

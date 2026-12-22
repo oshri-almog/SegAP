@@ -6,7 +6,7 @@
 import { SimpleGrid, Stack } from "@mantine/core";
 import { useTailnetDevices, useTailscaleCredentials, useTailscaleStatus } from "../../api/hooks";
 import { InfoAlert, PageHeader } from "../../components/common";
-import { AccessCard, AuthKeyCard } from "./tailscale/Access";
+import { AccessCard, AuthKeyCard, NodeKeysCard } from "./tailscale/Access";
 import { DevicesCard } from "./tailscale/Devices";
 import { ThisServerCard } from "./tailscale/ThisServer";
 
@@ -30,6 +30,7 @@ export function TailscalePage({ local = false }: { local?: boolean }) {
           <AccessCard query={creds} />
           <AuthKeyCard query={creds} status={status.data} />
         </SimpleGrid>
+        <NodeKeysCard query={creds} />
       </Stack>
     </>
   );

@@ -148,7 +148,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients }: EditorPr
   );
 }
 
-export function BlockedEditor({ config, onChange, readOnly, clients }: EditorProps & { clients: HotspotClient[] }) {
+export function BlockedEditor({ config, onChange, readOnly, clients, router = false }: EditorProps & { clients: HotspotClient[] }) {
   const [mac, setMac] = useState("");
   const normalized = normalizeMac(mac);
   const already = normalized !== null && config.blockedMacs.some((m) => normalizeMac(m) === normalized);
@@ -204,7 +204,7 @@ export function BlockedEditor({ config, onChange, readOnly, clients }: EditorPro
         data={config.blockedMacs}
         rowKey={(m) => m}
         minWidth={360}
-        empty={<Empty title="No blocked devices">Block a device to keep it off every network of this phone.</Empty>}
+        empty={<Empty title="No blocked devices">Block a device to keep it off every network of this {router ? "router" : "phone"}.</Empty>}
         columns={[
           { key: "mac", header: "MAC", render: (m) => <Mono>{m}</Mono>, sort: (m) => m },
           { key: "name", header: "Seen as", render: (m) => names.get(normalizeMac(m)) ?? <Text size="sm" c="dimmed">{DASH}</Text> },

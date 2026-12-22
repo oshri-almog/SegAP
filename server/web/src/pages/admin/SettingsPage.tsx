@@ -25,7 +25,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
     mutationFn: () => api.put<Settings>("/settings", s),
     onSuccess: (r) => {
       qc.setQueryData(qk.settings, r);
-      notifySuccess("Settings saved. Phones get the new telemetry intervals when they next connect or at once if connected.");
+      notifySuccess("Settings saved. Devices get the new telemetry intervals when they next connect or at once if connected.");
     },
   });
   const ret = (k: keyof Settings["retention"], v: string | number) => setS({ ...s, retention: { ...s.retention, [k]: num(v) } });
@@ -36,10 +36,10 @@ function SettingsForm({ initial }: { initial: Settings }) {
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
         <SectionCard title="Telemetry">
           <Stack gap="sm">
-            <NumberInput label="Interval (seconds)" description="How often phones report (10-3600)" value={s.telemetry.intervalS} onChange={(v) => tel("intervalS", v)} min={10} max={3600} allowDecimal={false} error={issue("telemetry.intervalS")} />
+            <NumberInput label="Interval (seconds)" description="How often phones and routers report (10-3600)" value={s.telemetry.intervalS} onChange={(v) => tel("intervalS", v)} min={10} max={3600} allowDecimal={false} error={issue("telemetry.intervalS")} />
             <NumberInput
               label="Watch interval (seconds)"
-              description="While someone has a phone's or unit's page open (2-60)"
+              description="While someone has a device's or unit's page open (2-60)"
               value={s.telemetry.watchIntervalS}
               onChange={(v) => tel("watchIntervalS", v)}
               min={2}
@@ -49,7 +49,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
             />
             <SwitchRow
               label="Phone location"
-              description="Ask phones for their position (each phone also needs the user's permission in the app). Used for signal-by-location analysis."
+              description="Ask phones for their position (each phone also needs the user's permission in the app). Used for signal-by-location analysis. Routers always report the fixed position set in their configuration."
               checked={s.telemetry.location}
               onChange={(v) => setS({ ...s, telemetry: { ...s.telemetry, location: v } })}
             />

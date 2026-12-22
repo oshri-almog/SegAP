@@ -21,7 +21,7 @@ import {
   validateUsbLinks,
   withoutLink,
 } from "../../../lib/phoneConfig";
-import { USB_MODE_LABELS } from "../../../lib/telemetry";
+import { ROUTER_USB_MODE_LABELS, USB_MODE_LABELS } from "../../../lib/telemetry";
 import { type EditorProps, Problems, SectionLabel, SwitchRow } from "./shared";
 
 /** Problems of `link` in `c` (UsbOps.linkErrors): its own, and pair problems that name it. */
@@ -37,6 +37,7 @@ function LinkForm({
   readOnly,
   onSave,
   onCancel,
+  router,
 }: {
   config: PhoneConfig;
   initial: UsbLink;
@@ -44,7 +45,10 @@ function LinkForm({
   readOnly: boolean;
   onSave: (c: PhoneConfig) => void;
   onCancel: () => void;
+  router: boolean;
 }) {
+  const noun = router ? "router" : "phone";
+  const modeLabels = router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS;
   const [l, setL] = useState<UsbLink>(initial);
   // Which Wi-Fi networks may reach this link's side: their canReach lists hold the link's id.
   const [reachedBy, setReachedBy] = useState<string[]>(config.groups.filter((g) => g.canReach.includes(initial.id)).map((g) => g.id));
@@ -99,7 +103,7 @@ function LinkForm({
       <SectionLabel>Direction</SectionLabel>
       <Group gap="xs">
         <Badge variant="light" size="lg" radius="sm" style={{ textTransform: "none" }}>
-          {USB_MODE_LABELS[l.mode] ?? l.mode}
+          {modeLabels[l.mode] ?? l.mode}
         </Badge>
       </Group>
       <Alert variant="light" color="gray" icon={<IconInfoCircle size={16} />} p="xs">
@@ -109,9 +113,9 @@ function LinkForm({
         </Text>
       </Alert>
 
-      <SectionLabel>Addressing{phoneRouter ? "" : " (used when the phone is the router)"}</SectionLabel>
+      <SectionLabel>Addressing{phoneRouter ? "" : ` (used when the ${noun} is the router)`}</SectionLabel>
       <Group grow align="flex-start">
-        <TextInput label="Phone's address" value={l.gateway} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={router ? "Router's address" : "Phone's address"} value={l.gateway} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
         <NumberInput
           label="Prefix /"
           value={l.prefix}
@@ -133,15 +137,15 @@ function LinkForm({
         <TextInput label="DNS 1 for the RC32" value={l.dns1} onChange={(e) => set({ dns1: e.currentTarget.value })} readOnly={readOnly} />
         <TextInput label="DNS 2 (optional)" value={l.dns2} onChange={(e) => set({ dns2: e.currentTarget.value })} readOnly={readOnly} />
       </Group>
-      {phoneRouter && <Hint>SegAP writes these into the RC32 when saved (it restarts). The phone runs no DHCP server here: the RC32's address is fixed.</Hint>}
+      {phoneRouter && <Hint>SegAP writes these into the RC32 when saved (it restarts). The {noun} runs no DHCP server here: the RC32's address is fixed.</Hint>}
 
       {phoneRouter ? (
         <>
           <SectionLabel>Access</SectionLabel>
-          <SwitchRow label="Internet access" description="The RC32 side uses the phone's internet connection." checked={l.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
+          <SwitchRow label="Internet access" description={`The RC32 side uses the ${noun}'s internet connection.`} checked={l.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
           <SwitchRow
             label="Reach your tailnet (Tailscale app)"
-            description="Devices on the RC32 side reach your tailnet (100.x) through the phone."
+            description={`Devices on the RC32 side reach your tailnet (100.x) through the ${noun}.`}
             checked={l.tailscale}
             onChange={(v) => set({ tailscale: v })}
             disabled={readOnly}
@@ -152,7 +156,9 @@ function LinkForm({
           <SectionLabel>Internet</SectionLabel>
           <SwitchRow
             label="Use as internet source for the hotspot"
-            description="When the RC32 has internet, the hotspot's devices use it (only the internet, not the RC32's own networks). Otherwise the phone's own connection."
+            description={router
+              ? "When the RC32 has internet, networks can pick it as their uplink (usb:…), and the router may use it (only the internet, not the RC32's own networks)."
+              : "When the RC32 has internet, the hotspot's devices use it (only the internet, not the RC32's own networks). Otherwise the phone's own connection."}
             checked={l.internetSource}
             onChange={(v) => set({ internetSource: v })}
             disabled={readOnly}
@@ -203,7 +209,7 @@ function LinkForm({
       )}
 
       <SectionLabel>Networks behind the RC32 (optional)</SectionLabel>
-      <Hint>Subnets the RC32 serves itself (its HaLow or Wi-Fi network), so the phone's networks can reach them through it. Like 192.168.150.0/24.</Hint>
+      <Hint>Subnets the RC32 serves itself (its HaLow or Wi-Fi network), so the {noun}'s networks can reach them through it. Like 192.168.150.0/24.</Hint>
       <Group gap={6}>
         {l.remoteSubnets.length === 0 && <Text size="sm" c="dimmed">None.</Text>}
         {l.remoteSubnets.map((s) => (
@@ -243,13 +249,13 @@ function LinkForm({
 
       <SectionLabel>The RC32's pages</SectionLabel>
       <SwitchRow
-        label="Let other apps on this phone reach the RC32"
+        label={`Let other apps on this ${noun} reach the RC32`}
         description="Off: only SegAP (and its built-in web page) can open the RC32's pages."
         checked={l.otherAppsMayReach}
         onChange={(v) => set({ otherAppsMayReach: v })}
         disabled={readOnly}
       />
-      <Hint>The RC32 login SegAP uses is kept on the phone, apart from these settings; set it on the unit's page (admins).</Hint>
+      <Hint>The RC32 login SegAP uses is kept on the {noun}, apart from these settings; set it on the unit's page (admins).</Hint>
 
       {!readOnly && (
         <Group justify="flex-end" mt="md">
@@ -297,7 +303,8 @@ function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClos
   );
 }
 
-export function UsbLinksEditor({ config, onChange, readOnly }: EditorProps) {
+export function UsbLinksEditor({ config, onChange, readOnly, router = false }: EditorProps) {
+  const noun = router ? "router" : "phone";
   const [editing, setEditing] = useState<{ link: UsbLink; isNew: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
 
@@ -314,7 +321,7 @@ export function UsbLinksEditor({ config, onChange, readOnly }: EditorProps) {
     <Stack gap="sm">
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
-          RC32 (HaLowRouter) boards on the phone's USB port. Root only; saving applies at once without restarting the hotspot. At most {MAX_USB_LINKS}.
+          RC32 (HaLowRouter) boards on the {noun}'s USB port.{router ? "" : " Root only;"} Saving applies at once without restarting the hotspot. At most {MAX_USB_LINKS}.
         </Text>
         {!readOnly && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setAdding(true)} disabled={config.usbLinks.length >= MAX_USB_LINKS}>
@@ -327,7 +334,7 @@ export function UsbLinksEditor({ config, onChange, readOnly }: EditorProps) {
         rowKey={(l) => l.id}
         minWidth={720}
         onRowClick={(l) => setEditing({ link: l, isNew: false })}
-        empty={<Empty title="No USB links">Plug an RC32 into the phone's USB port and add it in the app, or add one here.</Empty>}
+        empty={<Empty title="No USB links">Plug an RC32 into the {noun}'s USB port and add it in {router ? "LuCI" : "the app"}, or add one here.</Empty>}
         columns={[
           {
             key: "on",
@@ -345,7 +352,7 @@ export function UsbLinksEditor({ config, onChange, readOnly }: EditorProps) {
           },
           { key: "name", header: "Link", render: (l) => <Text size="sm" fw={500}>{linkLabel(l)}</Text>, sort: (l) => l.name },
           { key: "serial", header: "Serial", render: (l) => <Mono>{l.serial}</Mono> },
-          { key: "mode", header: "Direction", render: (l) => USB_MODE_LABELS[l.mode] ?? l.mode },
+          { key: "mode", header: "Direction", render: (l) => (router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS)[l.mode] ?? l.mode },
           {
             key: "addr",
             header: "Addressing",
@@ -391,6 +398,7 @@ export function UsbLinksEditor({ config, onChange, readOnly }: EditorProps) {
             initial={editing.link}
             isNew={editing.isNew}
             readOnly={readOnly}
+            router={router}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);

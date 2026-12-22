@@ -1,8 +1,9 @@
 /*
  * Networks (groups): one password each on the shared Wi-Fi name, with its own subnet, DHCP and access rules
- * (the app's Networks tab and GroupEditScreen).
+ * (the app's Networks tab and GroupEditScreen). On a router each network also picks its uplink (automatic, one of
+ * the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to the main route.
  */
-import { ActionIcon, Button, Chip, Drawer, Group, NumberInput, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Button, Chip, Drawer, Group, NumberInput, Select, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconPencil, IconPlus, IconTrash, IconUsb } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
@@ -19,19 +20,24 @@ import {
   linkCidr,
   suggestNewGroup,
   syncDhcpRange,
+  uplinkProblem,
+  usbUplinks,
   usbWarnings,
   validateConfig,
   validateGroup,
   validateUsbLinks,
   withoutGroup,
 } from "../../../lib/phoneConfig";
+import type { RouterUplink } from "../../../lib/telemetry";
 import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow } from "./shared";
 
-/** Problems this edit brings (the app's GroupEditScreen.save checks). */
-function groupSaveProblems(before: PhoneConfig, candidate: PhoneConfig, g: PhoneGroup): string[] {
+/** Problems this edit brings (the app's GroupEditScreen.save checks; on a router also its uplink). */
+function groupSaveProblems(before: PhoneConfig, candidate: PhoneConfig, g: PhoneGroup, router: boolean): string[] {
   const own = validateGroup(g);
+  const uplink = router ? uplinkProblem(candidate, g) : null;
+  if (uplink) own.push(uplink.slice(g.name.length + 2));
   if (own.length > 0) return own;
-  const all = validateConfig(candidate).filter((p) => p.includes(g.name) || p.startsWith("Fixed IP") || p.startsWith("Device"));
+  const all = validateConfig(candidate, router).filter((p) => p.includes(g.name) || p.startsWith("Fixed IP") || p.startsWith("Device"));
   if (all.length > 0) return all;
   const old = new Set(validateUsbLinks(before));
   return validateUsbLinks(candidate).filter((p) => !old.has(p) && p.includes(g.name));
@@ -44,6 +50,8 @@ function GroupForm({
   readOnly,
   onSave,
   onCancel,
+  router,
+  uplinks,
 }: {
   config: PhoneConfig;
   initial: PhoneGroup;
@@ -51,7 +59,10 @@ function GroupForm({
   readOnly: boolean;
   onSave: (c: PhoneConfig) => void;
   onCancel: () => void;
+  router: boolean;
+  uplinks: RouterUplink[];
 }) {
+  const noun = router ? "router" : "phone";
   const [g, setG] = useState<PhoneGroup>(initial);
   const [useExit, setUseExit] = useState(initial.exitNodeIp.trim() !== "");
   const [problems, setProblems] = useState<string[]>([]);
@@ -73,6 +84,7 @@ function GroupForm({
     canReach: [...config.groups.map((x) => x.id), ...config.usbLinks.map((l) => l.id)].filter((id) => g.canReach.includes(id) && id !== initial.id),
     exitNodeIp: useExit ? g.exitNodeIp.trim() : "",
     exitNodeName: useExit ? g.exitNodeName.trim() : "",
+    ...(router && g.uplink !== undefined ? { uplink: g.uplink.trim() } : {}),
   });
 
   const warnings = useMemo(() => {
@@ -90,7 +102,7 @@ function GroupForm({
     const built = build();
     const groups = isNew ? [...config.groups, built] : config.groups.map((x) => (x.id === built.id ? built : x));
     const candidate = { ...config, groups };
-    const p = groupSaveProblems(config, candidate, built);
+    const p = groupSaveProblems(config, candidate, built, router);
     setProblems(p);
     if (p.length === 0) onSave(candidate);
   };
@@ -108,7 +120,7 @@ function GroupForm({
           {warnings.join(" ")}
         </Text>
       )}
-      <TextInput label="Name (only shown in the app)" value={g.name} onChange={(e) => set({ name: e.currentTarget.value })} readOnly={readOnly} />
+      <TextInput label={router ? "Name" : "Name (only shown in the app)"} value={g.name} onChange={(e) => set({ name: e.currentTarget.value })} readOnly={readOnly} />
       <SecretInput
         label="Wi-Fi password for this network"
         description="Devices that join with this password land in this network. 8-63 characters, unique per network."
@@ -125,9 +137,9 @@ function GroupForm({
         disabled={readOnly}
       />
 
-      <SectionLabel>Addressing (root engine)</SectionLabel>
+      <SectionLabel>{router ? "Addressing" : "Addressing (root engine)"}</SectionLabel>
       <Group grow align="flex-start">
-        <TextInput label="Gateway (phone) IP" value={g.gateway} onChange={(e) => onAddressing({ gateway: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={`Gateway (${noun}) IP`} value={g.gateway} onChange={(e) => onAddressing({ gateway: e.currentTarget.value })} readOnly={readOnly} />
         <NumberInput
           label="Prefix /"
           value={g.prefix}
@@ -160,7 +172,8 @@ function GroupForm({
       </Group>
 
       <SectionLabel>Access</SectionLabel>
-      <SwitchRow label="Internet access" description="Off = devices only reach the phone (LAN-only network, e.g. for IoT)." checked={g.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
+      <SwitchRow label="Internet access" description={`Off = devices only reach the ${noun} (LAN-only network, e.g. for IoT).`} checked={g.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
+      {router && g.internet && <UplinkChoice config={config} g={g} uplinks={uplinks} readOnly={readOnly} onChange={set} />}
       <SwitchRow
         label="Devices can see each other"
         description="Off = every device is isolated from the others in this network (recommended for guests)."
@@ -175,7 +188,11 @@ function GroupForm({
       )}
       <SwitchRow
         label="Access to Tailscale network"
-        description="Devices can reach your tailnet (100.x addresses and its subnet routes) through this phone. Requires the Tailscale app on the phone to be connected."
+        description={
+          router
+            ? "Devices can reach your tailnet (100.x addresses and its subnet routes) through the router's own Tailscale, which must be connected."
+            : "Devices can reach your tailnet (100.x addresses and its subnet routes) through this phone. Requires the Tailscale app on the phone to be connected."
+        }
         checked={g.tailscale}
         onChange={(v) => set({ tailscale: v })}
         disabled={readOnly}
@@ -241,12 +258,48 @@ function GroupForm({
           <Button onClick={save}>{isNew ? "Add network" : "Apply"}</Button>
         </Group>
       )}
-      <Hint>Changes go into the draft; send them to the phone with "Save to phone".</Hint>
+      <Hint>Changes go into the draft; send them to the {noun} with "Save to {noun}".</Hint>
     </Stack>
   );
 }
 
-export function NetworksEditor({ config, onChange, readOnly }: EditorProps) {
+/** Router: which uplink the network's internet uses, and whether it may fall back to the router's main route. */
+function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: PhoneConfig; g: PhoneGroup; uplinks: RouterUplink[]; readOnly: boolean;
+  onChange: (patch: Partial<PhoneGroup>) => void }) {
+  const value = g.uplink && g.uplink !== "" ? g.uplink : "auto";
+  const data = [
+    { value: "auto", label: "Automatic (the router's main route)" },
+    ...uplinks.map((u) => ({ value: u.name, label: `${u.name}${u.device ? ` (${u.device})` : ""}${u.up ? "" : " · down"}` })),
+    ...usbUplinks(config),
+  ];
+  // a choice the router no longer reports stays selectable
+  if (!data.some((d) => d.value === value)) data.push({ value, label: `${value} (not reported now)` });
+  return (
+    <Stack gap={6}>
+      <Select
+        label="Uplink"
+        description="Where this network's internet goes out. A Wi-Fi, USB-tethering or modem uplink, or an RC32 whose link is an internet source."
+        data={data}
+        value={value}
+        onChange={(v) => onChange(v === "auto" ? { uplink: "auto", uplinkStrict: undefined } : { uplink: v ?? "auto" })}
+        allowDeselect={false}
+        readOnly={readOnly}
+        maw={420}
+      />
+      {value !== "auto" && (
+        <SwitchRow
+          label="Only this uplink"
+          description="On: no internet while it is down. Off: the router's main route meanwhile."
+          checked={g.uplinkStrict === true}
+          onChange={(v) => onChange({ uplinkStrict: v })}
+          disabled={readOnly}
+        />
+      )}
+    </Stack>
+  );
+}
+
+export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [] }: EditorProps) {
   const [editing, setEditing] = useState<{ group: PhoneGroup; isNew: boolean } | null>(null);
   const leases = new Map<string, number>();
   for (const l of config.staticLeases) leases.set(l.groupId, (leases.get(l.groupId) ?? 0) + 1);
@@ -318,7 +371,7 @@ export function NetworksEditor({ config, onChange, readOnly }: EditorProps) {
           {
             key: "access",
             header: "Access",
-            render: (g) => <AccessBadges g={g} full />,
+            render: (g) => <AccessBadges g={g} full router={router} />,
             width: 220,
           },
           { key: "leases", header: "Fixed IPs", render: (g) => leases.get(g.id) ?? 0, align: "right", wide: true },
@@ -359,6 +412,8 @@ export function NetworksEditor({ config, onChange, readOnly }: EditorProps) {
             initial={editing.group}
             isNew={editing.isNew}
             readOnly={readOnly}
+            router={router}
+            uplinks={uplinks}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);

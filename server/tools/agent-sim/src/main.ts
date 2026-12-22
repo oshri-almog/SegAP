@@ -2,9 +2,10 @@
 /*
  * segap-agent-sim: a simulated SegAP phone for demos and manual tests.
  *   npm start -w tools/agent-sim -- --server http://127.0.0.1:8080 --code K7Q2-M9XD-4H [--name "Sim 1"] [--state sim.json]
- *     [--stations 6]
+ *     [--stations 6] [--platform openwrt]
  * With --state the device id and token are kept, so later runs reconnect without a new code. --stations: how
- * many stations the AP on the phone's USB lists (default 1).
+ * many stations the AP on the phone's USB lists (default 1). --platform openwrt: a SegAP router (segapd) instead of a
+ * phone.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { SimAgent } from "./sim.js";
@@ -20,10 +21,13 @@ async function main() {
   const saved = stateFile && existsSync(stateFile) ? (JSON.parse(readFileSync(stateFile, "utf8")) as { token: string; deviceId: string }) : null;
   const interval = arg("interval");
   const stations = arg("stations");
+  const platform = arg("platform");
+  if (platform && platform !== "android" && platform !== "openwrt") throw new Error("--platform android|openwrt");
   const sim = new SimAgent({
-    server, name: arg("name") ?? "Simulated phone", token: saved?.token, deviceId: saved?.deviceId,
+    server, name: arg("name") ?? (platform === "openwrt" ? "Simulated router" : "Simulated phone"), token: saved?.token, deviceId: saved?.deviceId,
     ...(interval ? { intervalS: Number(interval) } : {}),
     ...(stations ? { stations: Number(stations) } : {}),
+    ...(platform ? { platform: platform as "android" | "openwrt" } : {}),
     log: (m) => console.log(m),
   });
   if (!saved) {

@@ -2,13 +2,14 @@
 
 **[Live demo](https://oshri-almog.github.io/SegAP/)**: this UI with fictional data, running entirely in your browser.
 
-Manage many SegAP phones and the HaLowRouter networks behind them from one web UI: configuration with
-history and rollback, live status, diagnostics, and statistics. Self-hosted with Docker, reachable **only
+Manage many SegAP devices (phones with the SegAP app, and routers with SegAP on OpenWrt) and the HaLowRouter
+networks behind them from one web UI: configuration with history and rollback, live status, diagnostics, and
+statistics. Self-hosted with Docker, reachable **only
 over your tailnet**. For this server's own Tailscale settings there is also a local console on the Docker host,
 off until you start it.
 
 - Design and roadmap: [DESIGN.md](DESIGN.md)
-- Phone ↔ server protocol: [PROTOCOL.md](PROTOCOL.md)
+- Device (phone or router) ↔ server protocol: [PROTOCOL.md](PROTOCOL.md)
 - REST API used by the web UI: [API.md](API.md)
 
 Status: **Phase 1 (preview)**: devices, nodes, configuration, users and roles, audit log, telemetry and
@@ -64,9 +65,11 @@ Phase 2.
    ```
    Open `MGMT_PUBLIC_URL` from a device on the tailnet. It shows *Set up* while there are no users: paste the
    setup token and create the admin account.
-7. **Add a phone.** *Admin → Enrollment → New code*. On the phone, scan the QR code with the camera (it
-   opens SegAP), or in SegAP open *Management server* and type the server URL and the code. The phone
-   appears under *Devices* within seconds.
+7. **Add a phone or a router.** *Admin → Enrollment → New code*. On a phone, scan the QR code with the camera
+   (it opens SegAP), or in SegAP open *Management server* and type the server URL and the code. On a router
+   (SegAP on OpenWrt, logged in to the tailnet), use the *Router (OpenWrt)* tab: run its one-line command over SSH
+   (`segapd ctl mgmt_enroll '{"server":"…","code":"…"}'`), or enter the server address and code in LuCI →
+   *SegAP → Management*. The device appears under *Devices* within seconds.
 8. **Keep the server on the tailnet.** Its Tailscale key expires (180 days after login, by default), and the
    server then drops off the tailnet until it logs in again. Turn key expiry off for it: in the admin console
    (*Machines* → the server → ⋯ → *Disable key expiry*), or in *Admin → Tailscale* once it has
@@ -110,9 +113,40 @@ The UI installs as an app from Chrome (a PWA):
 |---|---|
 | viewer | see everything except passwords |
 | operator | also change configurations, start/stop hotspots, run diagnostics, reboot units |
-| admin | also see passwords, manage users, enrollment codes, phones and server settings, and the Tailscale settings |
+| admin | also see passwords, manage users, enrollment codes, devices and server settings, the Tailscale settings, and log routers' per-network Tailscale nodes in and out |
 
 Every change is in *Admin → Audit log*.
+
+## Devices: phones and routers
+*Devices* lists the enrolled SegAP devices, with a *Type* column and filter: **Phone** (the SegAP app on Android)
+or **Router** (SegAP on OpenWrt, e.g. a GL.iNet GL-MT1300). Both have the same pages: overview, configuration
+(with history and rollback), statistics and diagnostics. A router's pages differ where a router does:
+- **Overview:** the router (model, OS, architecture, uptime, free memory and flash, SegAP's storage card, its fixed
+  position) instead of battery, Android and root; its radios and uplinks; and *Tailscale per network*, the
+  Tailscale node SegAP runs for each network with an exit node or a shared subnet (its state, exit node, subnet
+  approval; admins see its login link and QR code).
+- **Configuration:** the bands (2.4 GHz, 5 GHz or both), the 5 GHz channel and width, each network's uplink
+  (automatic, one of the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to
+  the main route, and a *Router* tab with its position (typed or picked on a map) and SegAP's storage. The
+  phone-only settings (radio interface, Wi-Fi mode, MAC address, engine) are hidden, and the checks are the
+  router's.
+- **Topology and Map** draw routers with a router icon (a router has no GPS: it is placed at the position set in
+  its configuration).
+
+**Logging a network's Tailscale node in.** With [Tailscale API access](#tailscale-api-access) through an OAuth client
+that can create keys (Keys → Auth Keys, write), the server logs a router's network nodes in **automatically**: when
+one waits for a login, it creates a single-use, pre-approved key that expires after an hour and sends it to the
+router (once per wait; after a failure again after 1, 5, 15 and 60 minutes). The keys carry the *Tag for SegAP
+network nodes* (*Admin → Tailscale → SegAP network nodes*): by default `tag:segap-node`, so **add `tag:segap-node` to
+the OAuth client's tags** (and to tagOwners in your access policy), or choose another tag there. Without one the server
+creates no keys: it never gives router nodes its own `tag:segap-mgmt` by itself (you may choose it, with a warning:
+the nodes then share the server's identity in your policy). Keys go only to routers (as enrolled), for networks of
+their configuration that have a node, one at a time and at most 6 an hour per router. Automatic login is on for
+each router and switches off on its page. On the router's page admins can also *Log in
+automatically* by hand, *Log in with a one-off key* (pasted from the admin console), or *Log out* (automatic login
+then leaves that network alone until it is logged in again). *Create a one-off login key* (on the router's page and
+in *Admin → Tailscale*) shows a key once, e.g. to paste into LuCI before the router is connected to this server.
+Keys are never stored or logged.
 
 ## Managing HaLowRouter units
 The phone relays the server's calls to the units. The RC32 on the phone's USB is always reachable. Other
@@ -289,8 +323,10 @@ the server mints a fresh single-use key from it whenever it must log in again.
 1. **Tag owner and access policy.** In the admin console, *Access controls* (JSON editor), add (merged with what
    is there):
    ```json
-   "tagOwners": { "tag:segap-mgmt": ["autogroup:admin"] }
+   "tagOwners": { "tag:segap-mgmt": ["autogroup:admin"], "tag:segap-node": ["autogroup:admin"] }
    ```
+   `tag:segap-node` is for SegAP routers' network nodes (only if you have routers): give it the access those nodes need
+   (an exit node's use, the subnet a network shares), not the server's.
    Let phones and admins reach the server, and give the tag **no outbound access**:
    ```json
    "grants": [ { "src": ["autogroup:member"], "dst": ["tag:segap-mgmt"], "ip": ["443"] } ]
@@ -309,7 +345,8 @@ the server mints a fresh single-use key from it whenever it must log in again.
    - Devices → **Core: Write**
    - Keys → **Auth Keys: Write** (leave it out if the server must not be able to create keys; it then logs back
      in only with a stored auth key or by hand)
-   - Tags: **tag:segap-mgmt**
+   - Tags: **tag:segap-mgmt**, and **tag:segap-node** if the server is to log SegAP routers' network nodes in (it never
+     gives them tag:segap-mgmt by itself)
    - *Generate*, then copy the **client secret** (`tskey-client-…`): it is shown only once.
 3. **Paste it.** In SegAP: *Admin → Tailscale* → *Tailscale API access* → *Add API access…* → *OAuth client* →
    paste the secret; tags `tag:segap-mgmt` → *Check and save*. All checks should be green; read the warnings.
@@ -460,7 +497,7 @@ DATABASE_URL=postgres://segap:segap-dev@127.0.0.1:55432/segap \
 MGMT_SECRET_KEY=$(openssl rand -base64 32) MGMT_ALLOW_SOURCES=any MGMT_SECURE_COOKIES=false \
 npm run dev -w api
 npm run dev -w web                                      # UI on http://localhost:5173 (proxies /api)
-# a simulated phone with a simulated HaLow network:
+# a simulated phone with a simulated HaLow network (--platform openwrt: a simulated SegAP router instead):
 npm start -w tools/agent-sim -- --server http://127.0.0.1:8080 --code <enrollment code> --state sim.json
 ```
 Without `MGMT_TS_HELPER` the server has no Tailscale control: *Admin → Tailscale* shows "Not connected to

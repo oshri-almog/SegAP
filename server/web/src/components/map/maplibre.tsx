@@ -252,6 +252,23 @@ export function phoneMarkerEl(name: string, online: boolean, title: string): HTM
   return el;
 }
 
+/** A SegAP router: a small router box with two antennas (its fixed position). */
+export function routerMarkerEl(name: string, online: boolean, title: string): HTMLElement {
+  const el = document.createElement("div");
+  el.style.cssText = "width:22px;height:18px;";
+  el.title = title;
+  el.dataset["kind"] = "router";
+  const color = online ? "#862e9c" : "#868e96";
+  el.innerHTML =
+    `<svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))">` +
+    `<path d="M6 8V2M16 8V2" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>` +
+    `<path d="M6 8V2M16 8V2" stroke="${color}" stroke-width="1.6" stroke-linecap="round"/>` +
+    `<rect x="1.5" y="8" width="19" height="8.5" rx="2.5" fill="${color}" stroke="#fff" stroke-width="1.6"/>` +
+    `<circle cx="6" cy="12.3" r="1.2" fill="#fff"/><circle cx="10" cy="12.3" r="1.2" fill="#fff"/></svg>`;
+  el.appendChild(labelEl(name));
+  return el;
+}
+
 /** A pin for a position being chosen (fixed position). */
 export function pinMarkerEl(title: string): HTMLElement {
   const el = document.createElement("div");

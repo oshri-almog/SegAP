@@ -1,6 +1,6 @@
-import { ActionIcon, Alert, Anchor, Badge, Button, Group, Modal, NumberInput, Paper, Select, SimpleGrid, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Badge, Button, Code, Group, Modal, NumberInput, Paper, Select, SimpleGrid, Stack, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconPlus, IconQrcode, IconTrash } from "@tabler/icons-react";
+import { IconAlertTriangle, IconDeviceMobile, IconPlus, IconQrcode, IconRouter, IconTrash } from "@tabler/icons-react";
 import type { Enrollment, EnrollmentCreated } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -37,9 +37,9 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
       >
         <Stack gap="sm">
           <Text size="sm" c="dimmed">
-            A one-time code a phone uses to join this server. Optional: the name and site the phone gets.
+            A one-time code a phone or router uses to join this server. Optional: the name and site the device gets.
           </Text>
-          <TextInput label="Phone name (optional)" placeholder="Field S10" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} data-autofocus />
+          <TextInput label="Device name (optional)" placeholder="Field S10" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} data-autofocus />
           <Select label="Site (optional)" data={siteOptions} value={siteId} onChange={(v) => setSiteId(v ?? "")} allowDeselect={false} />
           <NumberInput label="Valid for (hours)" value={hours} onChange={(v) => setHours(typeof v === "number" ? v : 24)} min={1} max={168} allowDecimal={false} clampBehavior="strict" w={160} />
           <Group justify="flex-end">
@@ -56,6 +56,52 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   );
 }
 
+/** The one line that enrolls a router (segapd) from its shell. */
+export function routerEnrollCommand(serverUrl: string, code: string): string {
+  return `segapd ctl mgmt_enroll '${JSON.stringify({ server: serverUrl, code })}'`;
+}
+
+function CodeLine({ label, value, mono = true, small = false }: { label: string; value: string; mono?: boolean; small?: boolean }) {
+  return (
+    <Stack gap={2}>
+      <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
+        {label}
+      </Text>
+      <Group gap={6} wrap="nowrap">
+        <Text size={small ? "xs" : "sm"} ff={mono ? "monospace" : undefined} style={{ wordBreak: "break-all" }}>
+          {value}
+        </Text>
+        <CopyIcon value={value} />
+      </Group>
+    </Stack>
+  );
+}
+
+function RouterEnrollment({ r }: { r: EnrollmentCreated }) {
+  const command = routerEnrollCommand(r.serverUrl, r.code);
+  return (
+    <Stack gap="sm">
+      <Text size="sm">On the router (SegAP installed), run this once over SSH:</Text>
+      <Group gap={6} wrap="nowrap" align="flex-start">
+        <Code block style={{ flex: 1, wordBreak: "break-all", whiteSpace: "pre-wrap" }} data-testid="router-enroll-command">
+          {command}
+        </Code>
+        <CopyIcon value={command} />
+      </Group>
+      <Text size="sm">
+        Or in LuCI: <b>SegAP → Management</b>, enter the server address and the code (or paste the link), then Enroll.
+      </Text>
+      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+        <CodeLine label="Server address" value={r.serverUrl} />
+        <CodeLine label="Code" value={r.code} />
+      </SimpleGrid>
+      <Text size="xs" c="dimmed">
+        The router reaches this server over its own Tailscale: log the router in to the tailnet first.
+      </Text>
+    </Stack>
+  );
+}
+
 function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => void }) {
   return (
     <Modal opened onClose={onClose} title="Enrollment code" size="lg" closeOnClickOutside={false}>
@@ -63,6 +109,19 @@ function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => voi
         <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />}>
           The code is shown only now. Note it or scan it before closing this window.
         </Alert>
+        <Tabs defaultValue="phone" keepMounted={false}>
+          <Tabs.List mb="md">
+            <Tabs.Tab value="phone" leftSection={<IconDeviceMobile size={16} />}>
+              Phone (SegAP app)
+            </Tabs.Tab>
+            <Tabs.Tab value="router" leftSection={<IconRouter size={16} />}>
+              Router (OpenWrt)
+            </Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="router">
+            <RouterEnrollment r={r} />
+          </Tabs.Panel>
+          <Tabs.Panel value="phone">
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg">
           <Stack align="center" gap="xs">
             <QrCode text={r.link} size={220} />
@@ -113,6 +172,8 @@ function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => voi
             </Text>
           </Stack>
         </SimpleGrid>
+          </Tabs.Panel>
+        </Tabs>
         <Group justify="flex-end">
           <Button onClick={onClose}>Done</Button>
         </Group>
@@ -145,7 +206,7 @@ export function EnrollmentPage() {
   const confirmDelete = (e: Enrollment) =>
     modals.openConfirmModal({
       title: "Delete this enrollment code?",
-      children: <Text size="sm">{e.usedAt ? "The phone it enrolled stays enrolled." : "It can't be used any more."}</Text>,
+      children: <Text size="sm">{e.usedAt ? "The device it enrolled stays enrolled." : "It can't be used any more."}</Text>,
       labels: { confirm: "Delete", cancel: "Cancel" },
       confirmProps: { color: "red" },
       onConfirm: () => remove.mutate(e.id),
@@ -155,7 +216,7 @@ export function EnrollmentPage() {
     <>
       <PageHeader
         title="Enrollment"
-        subtitle="One-time codes that let a phone join this server"
+        subtitle="One-time codes that let a phone or router join this server"
         actions={
           <Button leftSection={<IconPlus size={16} />} onClick={() => setCreating(true)}>
             New code
@@ -173,11 +234,11 @@ export function EnrollmentPage() {
               empty={
                 <Empty icon={<IconQrcode size={26} />} title="No enrollment codes" action={<Button mt="sm" onClick={() => setCreating(true)}>Create one</Button>}>
                   Create a code, then scan its QR code with the phone (or type the server address and code in SegAP under Management
-                  server).
+                  server), or enter it on a router (LuCI → SegAP → Management).
                 </Empty>
               }
               columns={[
-                { key: "name", header: "Phone name", render: (e) => e.name ?? <Text size="sm" c="dimmed">(the phone's own)</Text>, sort: (e) => e.name },
+                { key: "name", header: "Device name", render: (e) => e.name ?? <Text size="sm" c="dimmed">(the device's own)</Text>, sort: (e) => e.name },
                 { key: "site", header: "Site", render: (e) => siteName(e.siteId) ?? "—", sort: (e) => siteName(e.siteId) },
                 {
                   key: "state",
@@ -191,7 +252,7 @@ export function EnrollmentPage() {
                         </Badge>
                         {e.deviceId && (
                           <Anchor component={Link} to={`/devices/${e.deviceId}`} size="sm">
-                            phone
+                            device
                           </Anchor>
                         )}
                       </Group>

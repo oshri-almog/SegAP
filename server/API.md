@@ -65,10 +65,18 @@ Passwords: at least 10 characters.
 | DELETE `/enrollments/:id` | A | → `{}` |
 | GET `/audit` | A | query `limit (≤500)`, `before` (id), `userId`, `targetType`, `targetId` → `{ entries: [{ id, at, user: { id, username } \| null, action, targetType, targetId, summary, details }] }` |
 
-## Devices (SegAP phones)
+## Devices (SegAP phones and routers)
 `deviceSummary`: `{ id, name, siteId, online, connectedAt, lastSeenAt, appVersion, model, android, root,
-engine: { state, backend, profileId, profileName, ssid, channel } | null, clientCount, rc32Count,
-battery: { pct, charging, tempC } | null, location: { lat, lon, accM, at } | null, configRev, enrolledAt }`
+platform, os, arch, tsAutoLogin, tsLoginPaused, engine: { state, backend, profileId, profileName, ssid, channel } | null,
+clientCount, rc32Count, battery: { pct, charging, tempC } | null, location: { lat, lon, accM, at } | null, configRev,
+enrolledAt, notes }`
+
+`platform`: `"android"` (a phone, the SegAP app) or `"openwrt"` (a router, segapd), set at enrollment only (a
+`hello` never changes it: it decides who may get Tailscale keys); `os` and `arch` (routers: e.g. "OpenWrt 22.03.4
+r20123 / GL 4.3.31", "mipsel_24kc"; null on phones) and `model` (a router's board name) are set at enrollment and at
+every `hello`. On a router `appVersion` is segapd's, `android` and `root` are null, `battery` is
+null and `location` is its fixed position. `tsAutoLogin` and `tsLoginPaused`: see
+[Per-network Tailscale nodes](#per-network-tailscale-nodes-routers).
 
 `configRev` (here, in `telemetry.phone` and in every revision below) is an opaque revision id, the same for the
 same configuration: an HMAC under the server's key, never the phone's own hash (a plain hash of a config with its
@@ -78,9 +86,9 @@ repeats when a configuration comes back, e.g. after a rollback).
 
 | Method, path | Role | Body → response |
 |---|---|---|
-| GET `/devices` | V | query `siteId?` → `{ devices: [deviceSummary] }` |
+| GET `/devices` | V | query `siteId?`, `platform?` (`android` \| `openwrt`) → `{ devices: [deviceSummary] }` |
 | GET `/devices/:id` | V | → `{ device: deviceSummary, telemetry: <latest tel, normalized: see below>, telemetryAt }` |
-| PATCH `/devices/:id` | O | `{ name?, siteId?, notes? }` → `{ device }`; a changed `siteId` needs A (a phone's site approves it for units, see Nodes; the unchanged value may be sent) |
+| PATCH `/devices/:id` | O | `{ name?, siteId?, notes?, tsAutoLogin? }` → `{ device }`; a changed `siteId` needs A (a device's site approves it for units, see Nodes; the unchanged value may be sent); so does a changed `tsAutoLogin`, which only a router may have on (400 for a phone) |
 | DELETE `/devices/:id` | A | → `{}` (revokes the token, closes its socket, hides it; samples are kept until retention) |
 | GET `/devices/:id/config` | V | query `secrets=1` (A only, audited) → `{ id, rev, config, source, createdAt, user, comment }` (secrets masked as `"••••••"` unless asked) |
 | PUT `/devices/:id/config` | O | `{ config, baseRev, comment? }` → `{ rev, applied }`. `baseRev`: the `rev` the edit started from (the phone's own hash is also taken). Masked secrets in `config` mean "unchanged". 409 when `baseRev` is not the device's current rev (details `{ rev }`), 400 `invalid` with the app's problems, 502 `device_error` with `details.agentCode: "unavailable"` when it changes a USB link and the phone has no root (nothing saved; the message is the app's). |
@@ -104,7 +112,38 @@ averages (`7m` over 5-minute averages gives `10m`).
 
 Normalized telemetry (`telemetry` above): `{ phone: <tel.phone with profileName and group names added>,
 rc32: [{ linkId, serial, name, mode, iface, ip, up, error, nodeId, status: <raw>, clients: <raw>,
-statusAt, clientsAt }] }`.
+statusAt, clientsAt }] }`; a router's adds `router` (`{ uptimeS, memAvailMB, flashFreeKB, storage: { path, freeMB } |
+null, radios: [{ name, band, channel, sharedWithUplink, up }] }`), `uplinks` (`[{ name, device, up, gateway, metric,
+internet, ip }]`) and `ts` (`[{ group, state, hostname, ip, authUrl, exit: { ip, name, online, active } | null,
+subnet: { cidr, approved } | null, version, memMB, error }]`), as PROTOCOL.md "Routers" describes them. A node's
+`authUrl` is always `null` here: its login link (whoever opens it puts the node, and the subnet it shares, in their
+own tailnet) is never stored, not in the latest telemetry either; the server keeps the last one in memory and gives it
+to admins only, on GET `/devices/:id/ts`.
+
+### Per-network Tailscale nodes (routers)
+A router runs its own Tailscale node for each network with an exit node or a shared subnet (telemetry `ts`). Admins
+log a node in with a one-off auth key, pasted or created by the server, and log it out. Only for a router (platform
+`openwrt` from its enrollment) that is connected, reports the cap `tailscale-nodes`, and has the network in its stored
+configuration with a node there (an exit node with internet access on, or a shared subnet); otherwise 400 (a phone, no
+stored configuration, no such network, a network without a node) or 423 `offline`. A device has at most one key the
+server created out at a time and gets at most 6 an hour (manual and automatic logins together, across networks,
+episodes and reconnections). A device's errors for these requests are passed on with secrets redacted and their
+details reduced to the problem strings or the device's `agentCode`.
+
+| Method, path | Role | Body → response | Per minute |
+|---|---|---|---|
+| GET `/devices/:id/ts` | A | → `{ nodeKeys: TsNodeKeys, autoLogin, paused: [group], attempts: [{ group, at, ok, message, nextAt }], links: [{ group, authUrl, at }], mintsLastHour, mintsPerHour }`. `attempts`: the server's last automatic login of each node; `links`: the login link each node waiting for a login last reported; both since the router connected (forgotten when it disconnects) | – |
+| POST `/devices/:id/ts/authkey` | A | `{ group, key }` \| `{ group, auto: true }` → `{ state, method: "key"\|"auto", tag }`. `key`: an auth key (`tskey-auth-…`, else 400 without echoing it); `auto`: the server creates a single-use, pre-approved key that expires after 1 h, with the node tag (TsNodeKeys; 409 `tailscale_no_credentials` with what is missing when it cannot, 502 `tailscale_api` when Tailscale refuses, e.g. a tag the OAuth client may not give). The key goes to the router once (`ts.authkey`, up to 60 s), is never stored, logged or audited, and a created one is revoked once the router answered (a node logged in with it stays), or 5 minutes later after a timeout (the router may still be using it). 409 `conflict` while another login or logout of that node runs, or another key for the device is out; 429 `rate_limited` past 6 keys an hour; the router's refusal as 502 `device_error` / 400 `invalid`, its timeout as 504 `device_timeout`. Clears the network from `tsLoginPaused` | 10 |
+| POST `/devices/:id/ts/logout` | A | `{ group }` → `{ state }`: logs the node out (`ts.logout`) and adds the network to `tsLoginPaused` | 10 |
+
+**Automatic login** (`tsAutoLogin`: on for routers when they enroll, never on for phones; admins switch it with PATCH):
+when a connected router reports a node in `NeedsLogin`, the server logs it in by itself the same way as `auto: true`
+(the same checks and limits), once per NeedsLogin episode. Every live report counts: an episode ends when the node
+reports another state or is not reported, and a new one starts when it waits again. After a failure the next try waits
+1, 5, 15, then 60 minutes, and that backoff is kept for an hour after the last failure, across episodes (a node that
+flaps between NeedsLogin and Starting gets no fresh key at each flap). Not for a network in `tsLoginPaused` (an admin
+logged it out; logging it in again clears that), nor while the server's API access cannot create keys. Audit: `device.ts.login` (`details: { group, method: "key"|"auto", ok, keyId, tags, state }`,
+`automatic: true` and no user for automatic logins; failed attempts too, without the key) and `device.ts.logout`.
 
 ## Nodes (HaLowRouter units)
 `nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,
@@ -225,7 +264,8 @@ it, their devices; node ids `internet`, `phone:<id>`, `node:<id>`, `client:<phon
   that reported it is offline; the internet: null), `ip`, `mac`, `siteId`, `lastSeenAt`, `viaPhone` (the phone's
   name a unit or device is reached through; null for phones). `unit`, `phone` and `device` are null except on
   their own kind.
-- Phone: `ip` its tailnet address (null when not known), `phone: { batteryPct, charging, appVersion, model }`.
+- Phone (an enrolled device: a phone or a router): `ip` its tailnet address (null when not known), `phone: { batteryPct,
+  charging, appVersion, model, platform }`; `platform` `"openwrt"`: a router (the UI draws a router).
 - Unit: `mac` its HaLow MAC, else its factory MAC; `unit: { halowMode, fw, board, usbAttached, details,
   batteryPct, hasPosition }`. `halowMode` and `details` as in `nodeSummary`; `batteryPct` from its own status,
   else `details.batteryPct`; `hasPosition`: it is on the map (GET `/geo/map`).
@@ -274,7 +314,8 @@ up to 2 s for a monitor round in progress (the server checks its Tailscale every
 | POST `/tailscale/credentials/api/test-mint` | A | `{}` → `{ checks }`: creates a key the way a re-login does (single-use, pre-approved, the client's tags, 1 h; 24 h when the API refuses 1 h) and deletes it at once. Needs an OAuth client that can create keys (409 `tailscale_no_credentials`). The API's refusal is a failed check (with Tailscale's request ID), not an error | 3 |
 | PUT `/tailscale/credentials/authkey` | A | `{ key, expiresAt? }` → `{ credentials, checks, warnings }`. 400 `tailscale_credential` when it is not an auth key (`tskey-auth-…`) or Tailscale says it is expired or revoked. `expiresAt` is used when the API cannot read the key. Never tried out by logging in with it | 10 |
 | DELETE `/tailscale/credentials/authkey` | A | → `TsCredentials` | 10 |
-| PATCH `/tailscale/settings` | A | `{ autoRelogin?, reclaimName?, unpause?: true }` → `TsCredentials`. `unpause` ends a pause of automatic re-login | 10 |
+| PATCH `/tailscale/settings` | A | `{ autoRelogin?, reclaimName?, unpause?: true, nodeTag?: tag \| null }` → `TsCredentials`. `unpause` ends a pause of automatic re-login; `nodeTag`: the tag of the keys for SegAP network nodes (null: the default, `TsNodeKeys`) | 10 |
+| POST `/tailscale/keys/one-off` | A | `{ tags?, description? }` → `{ key, id, expiresAt, tags }`: a single-use, pre-approved key that expires after 1 h (24 h when the API refuses 1 h), with `tags` or else the node tag (409 `tailscale_no_credentials` when there is none); e.g. to paste into LuCI for a router's network node before the router is connected. The key is in this answer only (`Cache-Control: no-store`), never stored or logged; audit `tailscale.key.one_off` with its id. 409 `tailscale_no_credentials` / 502 `tailscale_api` as for automatic login | 5 |
 
 `:nodeId` is a machine's node ID (`TsDevice.nodeId`, letters and digits); anything else is 404, and so is a node
 the API does not know. The machine actions (approve, name, key-expiry, delete) need API access that can change
@@ -330,7 +371,16 @@ tag; tags this server does not carry; expiring within 14 days.
 - `TsCredentials`: `{ api: { kind: "oauth"|"token", id, secret: "••••••", scopes, tags, expiresAt, savedAt,
   savedBy, lastOkAt, lastError, canRead, canAct, canMint } | null, authKey: { keyId, key: "••••••", expiresAt,
   reusable, ephemeral, preauthorized, tags, savedAt, savedBy, lastUsedAt, lastResult, failed, warnings } | null,
-  settings: { autoRelogin, reclaimName } }`. `canMint`: an OAuth client with tags that can create auth keys.
+  settings: { autoRelogin, reclaimName, nodeTag }, nodeKeys: TsNodeKeys }`. `canMint`: an OAuth client with tags that can
+  create auth keys.
+- `TsNodeKeys`: `{ tag, source: "setting"|"default"|null, canMint, reason }`: keys for SegAP network nodes. `tag`:
+  `settings.nodeTag`, else `tag:segap-node` when the OAuth client carries it, else none: never by itself one of the
+  client's other tags (such as this server's own `tag:segap-mgmt`). `canMint`: an OAuth client with Keys → Auth Keys
+  (write), tags, and a node tag. `reason`: what is missing when it cannot (no API access, an access token, the scope, no
+  tags, no node tag, a secret that cannot be decrypted), or a warning: a chosen tag the client does not carry (Tailscale
+  accepts it only when one of the client's tags owns it, tagOwners), or this server's own tag (`tag:segap-mgmt` or a tag
+  its machine carries), which an admin may choose on purpose: router nodes then share the server's identity in the
+  access policy.
 - `TsCheck`: `{ name, ok, message }`; `ok` null: skipped, or a warning.
 
 A phone's tailnet address and machine are recorded each time its agent connects (`tailscale serve` passes the
@@ -343,7 +393,7 @@ and login links never in `details`): `tailscale.login` (also a request for a new
 `tailscale.resume`, `tailscale.self.approve`, `tailscale.self.tag`, `tailscale.self.reclaim`,
 `tailscale.device.approve`, `tailscale.device.rename`, `tailscale.device.key_expiry`, `tailscale.device.remove`,
 `tailscale.api.save`, `tailscale.api.clear`, `tailscale.api.test_mint`, `tailscale.authkey.save`,
-`tailscale.authkey.clear`, `tailscale.settings.update`. A manual change that fails is not audited (it returns the
+`tailscale.authkey.clear`, `tailscale.settings.update`, `tailscale.key.one_off`. A manual change that fails is not audited (it returns the
 error); an automatic one is, and so is a key login an admin started that Tailscale refused.
 
 ## Local console
@@ -407,7 +457,7 @@ phone's location of then; other units their fixed position, else none. Windows: 
 
 | Method, path | Role | Query/body → response |
 |---|---|---|
-| GET `/geo/map` | V | → `{ nodes: [{ id, name, lat, lon, source, parentId, link, halowMode, online, fixed }], phones: [{ id, name, lat, lon, online, at }] }` |
+| GET `/geo/map` | V | → `{ nodes: [{ id, name, lat, lon, source, parentId, link, halowMode, online, fixed }], phones: [{ id, name, lat, lon, online, at, platform }] }` (`phones`: enrolled devices with a position; a router's is its fixed position) |
 | GET `/geo/coverage` | V | `from?`, `to?`, `cellM` (hexagon side, 5-2000, default 25), `ap?` (node id or BSSID), `minSamples?` (default 1) → `{ cells: [{ geometry (GeoJSON Polygon), ap, apName, n, rssiMed, rssiP10, rssiP90, rttMed, lossAvg }], truncated }` (one per hexagon and AP) |
 | GET `/geo/best-ap` | V | `from?`, `to?`, `cellM` (default 25), `minSamples?` (default 3) → `{ cells: [{ geometry, ap, apName, rssiMed, n, runnerUp: { ap, apName, rssiMed, n } \| null }], truncated }` |
 | GET `/geo/recommendations` | V | `from?`, `to?`, `radiusM?` (75), `marginDb?` (6), `minSamples?` (5) → `{ recommendations: [{ nodeId, name, position, current: { ap, apName, rssiMed }, candidates: [{ ap, apName, bssid, rssiMed, n, lossAvg }], best: { ap, apName, bssid, rssiMed, gainDb } \| null, proposedBases: [BSSID], currentBases: [BSSID] \| null, reason, manageable, online }], truncated }`; `manageable` and `online` as in `nodeSummary` (offer to apply an order only when both are true; applying still needs an approved phone) |

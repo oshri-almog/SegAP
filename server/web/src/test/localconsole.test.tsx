@@ -94,7 +94,7 @@ describe("local console", { timeout: 60_000 }, () => {
     // the same app on the tailnet: one live socket once signed in
     h.read = () => null;
     await renderFresh("/");
-    expect(await screen.findByText("Phones online")).toBeTruthy();
+    expect(await screen.findByText("Devices online")).toBeTruthy();
     await waitFor(() => expect(h.sockets).toHaveLength(1));
     expect(h.sockets[0]).toMatch(/\/api\/v1\/live$/);
   });
@@ -102,7 +102,7 @@ describe("local console", { timeout: 60_000 }, () => {
   it("if the server does not say (setup status fails), it is the tailnet app", async () => {
     h.read = (url) => (pathOf(url) === SETUP_STATUS ? apiError(500, "internal", "database unavailable") : null);
     await renderAt("/");
-    expect(await screen.findByText("Phones online")).toBeTruthy();
+    expect(await screen.findByText("Devices online")).toBeTruthy();
     expect(screen.queryByText("Local console")).toBeNull();
     await waitFor(() => expect(h.sockets).toHaveLength(1));
   });
@@ -243,7 +243,7 @@ describe("local console", { timeout: 60_000 }, () => {
     // the tailnet app's login says none of it
     h.read = (url) => (pathOf(url) === ME ? apiError(401, "unauthenticated", "not signed in") : null);
     await renderFresh("/login");
-    expect(await screen.findByText("Sign in to manage your phones and HaLow units")).toBeTruthy();
+    expect(await screen.findByText("Sign in to manage your phones, routers and HaLow units")).toBeTruthy();
     expect(screen.queryByText("Local console: admins only")).toBeNull();
     expect(screen.queryByText(LINK_HINT)).toBeNull();
   });

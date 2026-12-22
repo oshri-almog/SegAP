@@ -11,6 +11,7 @@ import type {
   TrackPoint,
   ConfigRevision,
   DeviceDetail,
+  DeviceTsInfo,
   DeviceSummary,
   Enrollment,
   NodeSummary,
@@ -87,6 +88,7 @@ export const qk = {
   deviceConfig: (id: string, secrets: boolean) => ["devices", "config", id, secrets] as const,
   deviceConfigAll: (id: string) => ["devices", "config", id] as const,
   deviceHistory: (id: string) => ["devices", "history", id] as const,
+  deviceTs: (id: string) => ["devices", "ts", id] as const,
   deviceRevision: (id: string, key: string, secrets: boolean) => ["devices", "revision", id, key, secrets] as const,
   deviceSeries: (id: string, metric: string, from: number, to: number, bucket: string) =>
     ["devices", "series", id, metric, from, to, bucket] as const,
@@ -194,6 +196,11 @@ export function useDeviceConfig(id: string, secrets: boolean, enabled = true) {
     enabled,
     staleTime: 30_000,
   });
+}
+
+/** Admins: automatic login of a router's per-network Tailscale nodes (GET /devices/:id/ts). */
+export function useDeviceTs(id: string, enabled = true) {
+  return useQuery({ queryKey: qk.deviceTs(id), queryFn: () => api.get<DeviceTsInfo>(`/devices/${seg(id)}/ts`), enabled, refetchInterval: 30_000 });
 }
 
 export function useDeviceHistory(id: string) {

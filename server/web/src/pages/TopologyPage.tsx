@@ -206,7 +206,7 @@ export default function TopologyPage() {
     <>
       <PageHeader
         title="Topology"
-        subtitle="Phones, the HaLow units behind them and their devices. Click a phone or unit to open it."
+        subtitle="Phones and routers, the HaLow units behind them and their devices. Click a phone, router or unit to open it."
         actions={
           <Group gap="sm">
             <SiteFilter
@@ -218,8 +218,8 @@ export default function TopologyPage() {
               withNone={false}
             />
             <Select
-              placeholder="All phones"
-              aria-label="Phone"
+              placeholder="All phones and routers"
+              aria-label="Phone or router"
               clearable
               searchable
               value={deviceId}
@@ -237,7 +237,7 @@ export default function TopologyPage() {
       ) : !flow || !topo.data || flow.nodes.length === 0 ? (
         <Paper withBorder radius="md">
           <Empty title="Nothing to show yet">
-            The map fills in when enrolled phones report their RC32 boards and the HaLow units behind them.
+            The map fills in when enrolled phones and routers report their RC32 boards and the HaLow units behind them.
           </Empty>
         </Paper>
       ) : (
@@ -246,7 +246,7 @@ export default function TopologyPage() {
           <Text size="xs" c="dimmed">
             {watched.length > 0
               ? "Signal and ping refresh every few seconds while this page is open."
-              : "Signal and ping refresh every few seconds while a phone shown here is online."}
+              : "Signal and ping refresh every few seconds while a phone or router shown here is online."}
           </Text>
           <TopologyTable topo={topo.data} />
         </Stack>

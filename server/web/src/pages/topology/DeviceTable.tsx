@@ -18,7 +18,6 @@ import {
   BATTERY_ORDER,
   GPS_ORDER,
   HALOW_MODE_ORDER,
-  KIND_LABEL,
   KIND_ORDER,
   NETMAP_COLORS,
   PING_ORDER,
@@ -31,6 +30,7 @@ import {
   batteryBucket,
   batteryLevel,
   chipText,
+  nodeKindLabel,
   edgeText,
   formatUptime,
   gpsGroup,
@@ -90,7 +90,7 @@ export function topologyRows(topo: Topology, now = Date.now()): TopoRow[] {
       const signal = edge ? (device ? (edge.apRssi ?? edge.upRssi ?? null) : weakerSignal(edge)) : null;
       return {
         n,
-        kind: KIND_LABEL[n.kind],
+        kind: nodeKindLabel(n),
         status: statusText(n),
         edge,
         connection: edge ? linkTypeLabel(edge.kind, fromPhone, device) : null,
@@ -104,7 +104,7 @@ export function topologyRows(topo: Topology, now = Date.now()): TopoRow[] {
         battery: n.unit ? (n.unit.batteryPct ?? details?.batteryPct ?? null) : (n.phone?.batteryPct ?? null),
         charging: !!n.phone?.charging,
         uptime: uptimeNow(details, n.online, now),
-        fw: n.unit?.fw ?? (n.phone?.appVersion ? `app ${n.phone.appVersion}` : null),
+        fw: n.unit?.fw ?? (n.phone?.appVersion ? `${n.phone.platform === "openwrt" ? "SegAP" : "app"} ${n.phone.appVersion}` : null),
         board: n.unit?.board ?? n.phone?.model ?? null,
       };
     });
@@ -134,7 +134,7 @@ function topoColumns(scheme: Scheme, siteName: (id: string | null) => string | n
       key: "name",
       header: "Name",
       render: (r) => {
-        const Icon = KIND_ICON[r.n.kind];
+        const Icon = r.n.kind === "phone" && r.n.phone?.platform === "openwrt" ? IconRouter : KIND_ICON[r.n.kind];
         return (
           <Group gap={6} wrap="nowrap">
             <Icon size={15} color={p.muted} style={{ flexShrink: 0 }} />
@@ -182,7 +182,7 @@ function topoColumns(scheme: Scheme, siteName: (id: string | null) => string | n
       filter: (r) => r.connection,
     },
     { key: "parent", header: "Connected to", render: (r) => dim(r.connectedTo), sort: (r) => r.connectedTo, filter: (r) => r.connectedTo },
-    { key: "phone", header: "Phone", render: (r) => dim(r.phone), sort: (r) => r.phone, filter: (r) => r.phone },
+    { key: "phone", header: "Phone or router", render: (r) => dim(r.phone), sort: (r) => r.phone, filter: (r) => r.phone },
     {
       key: "signal",
       header: "Signal",
@@ -335,8 +335,8 @@ export function TopologyTable({ topo }: { topo: Topology }) {
           <TextInput
             size="xs"
             w={{ base: 170, xs: 220 }}
-            placeholder="Name, IP, MAC or phone"
-            aria-label="Search name, IP, MAC or phone"
+            placeholder="Name, IP, MAC, phone or router"
+            aria-label="Search name, IP, MAC, phone or router"
             leftSection={<IconSearch size={14} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}

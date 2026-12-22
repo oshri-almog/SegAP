@@ -7,7 +7,7 @@
 import { cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Demo } from "./index";
-import { PHONE_FIELD, PHONE_SPARE, UNIT_BASE, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
+import { PHONE_FIELD, PHONE_SPARE, ROUTER_DEPOT, UNIT_BASE, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
 
 /* MapLibre needs WebGL, which jsdom lacks. */
 vi.mock("maplibre-gl", () => {
@@ -166,7 +166,7 @@ async function renderAt(path: string) {
 describe("demo smoke", { timeout: 60_000 }, () => {
   it("lands on the dashboard signed in, with the live socket connected", async () => {
     await renderAt("/");
-    expect(await screen.findByText("Phones online")).toBeTruthy();
+    expect(await screen.findByText("Devices online")).toBeTruthy();
     expect((await screen.findAllByText("Patrol")).length).toBeGreaterThan(0);
     expect(await screen.findByText("live")).toBeTruthy();
     expect(demo.hub.open).toBe(1);
@@ -191,6 +191,19 @@ describe("demo smoke", { timeout: 60_000 }, () => {
     cleanup();
     await renderAt(`/devices/${PHONE_SPARE}`);
     expect((await screen.findAllByText("Spare A52")).length).toBeGreaterThan(0);
+  });
+
+  it("renders the router's page and its configuration with the router fields", async () => {
+    await renderAt(`/devices/${ROUTER_DEPOT}`);
+    expect(await screen.findByText("Tailscale per network (1)")).toBeTruthy();
+    expect(screen.getByText("Uplinks (3)")).toBeTruthy();
+    expect(screen.getByText("segap-cameras")).toBeTruthy();
+    expect(screen.queryByText("Battery")).toBeNull();
+    cleanup();
+    await renderAt(`/devices/${ROUTER_DEPOT}/config`);
+    expect(await screen.findByRole("radio", { name: "Both" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Router" })).toBeTruthy();
+    expect(screen.queryByText("Engine")).toBeNull();
   });
 
   it("renders the units list and every tab of a unit", async () => {

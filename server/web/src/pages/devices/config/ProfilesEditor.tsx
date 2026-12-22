@@ -1,6 +1,8 @@
 /*
  * Hotspot profiles (the app's Hotspot tab): Wi-Fi name, channel, radio and engine per profile. The profile in
  * use is chosen on the Overview tab (as in the app's Status tab); editing it here changes the settings in effect.
+ * On a router: bands (2.4, 5 or both), the 5 GHz channel and width instead of the phone's interface, Wi-Fi mode,
+ * MAC address and engine.
  */
 import { Badge, Button, Chip, Group, Menu, Modal, NumberInput, Paper, Radio, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
@@ -17,6 +19,7 @@ import {
   TX_POWERS,
   addProfile,
   deleteProfile,
+  effectiveBands,
   saveProfile,
   ssidBytes,
   syncedProfiles,
@@ -74,7 +77,19 @@ function NameModal({
   );
 }
 
-export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
+const BAND_CHOICES = [
+  { value: "2g", label: "2.4 GHz" },
+  { value: "5g", label: "5 GHz" },
+  { value: "both", label: "Both" },
+];
+const WIDTH_CHOICES = [
+  { value: "", label: "As the radio is set" },
+  { value: "20", label: "20 MHz" },
+  { value: "40", label: "40 MHz" },
+  { value: "80", label: "80 MHz" },
+];
+
+export function ProfilesEditor({ config, onChange, readOnly, router = false }: EditorProps) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
@@ -83,6 +98,11 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
   const edit = (patch: Partial<HotspotProfile>) => onChange(saveProfile(config, { ...profile, ...patch }));
   const engine: EngineMode = profile.engineMode ?? "AUTO";
   const ssidError = validateSsid(profile.ssid);
+  const bands = effectiveBands(profile);
+  const on24 = !router ? !profile.band5 : bands.includes("2g");
+  const on5 = !router ? profile.band5 : bands.includes("5g");
+  const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
+  const noun = router ? "router" : "phone";
 
   const remove = () =>
     modals.openConfirmModal({
@@ -137,8 +157,9 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
           )}
         </Group>
         <Hint>
-          A profile holds the hotspot settings below: Wi-Fi name, channel, max devices, radio settings and engine. The
-          networks and their passwords are shared by all profiles. The profile in use is chosen on the Overview tab.
+          A profile holds the hotspot settings below: Wi-Fi name, {router ? "bands, channels" : "channel"}, max devices, radio settings
+          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles. The profile in use is chosen on the
+          Overview tab.
         </Hint>
       </Paper>
 
@@ -158,35 +179,65 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
       <SwitchRow label="Hidden network" description="Don't broadcast the name; devices must type it in." checked={profile.hidden} onChange={(v) => edit({ hidden: v })} disabled={readOnly} />
 
       <SectionLabel>Band</SectionLabel>
-      <SegmentedControl
-        value={profile.band5 ? "5" : "2.4"}
-        onChange={(v) => edit({ band5: v === "5" })}
-        data={[
-          { value: "2.4", label: "2.4 GHz" },
-          { value: "5", label: "5 GHz (Shizuku only)" },
-        ]}
-        disabled={readOnly}
-        w="fit-content"
-      />
-      <Hint>
-        Only the phone's own hotspot (Shizuku engine) can use 5 GHz, where the phone allows it. SegAP's own access point
-        (root) is 2.4 GHz only.
-      </Hint>
+      {router ? (
+        <>
+          <SegmentedControl
+            value={bandValue}
+            onChange={(v) => edit({ bands: v === "both" ? ["2g", "5g"] : [v] })}
+            data={BAND_CHOICES}
+            disabled={readOnly}
+            w="fit-content"
+            aria-label="Bands"
+          />
+          <Hint>The router runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).</Hint>
+        </>
+      ) : (
+        <>
+          <SegmentedControl
+            value={profile.band5 ? "5" : "2.4"}
+            onChange={(v) => edit({ band5: v === "5" })}
+            data={[
+              { value: "2.4", label: "2.4 GHz" },
+              { value: "5", label: "5 GHz (Shizuku only)" },
+            ]}
+            disabled={readOnly}
+            w="fit-content"
+          />
+          <Hint>
+            Only the phone's own hotspot (Shizuku engine) can use 5 GHz, where the phone allows it. SegAP's own access point
+            (root) is 2.4 GHz only.
+          </Hint>
+        </>
+      )}
 
-      {profile.band5 ? (
-        <Select
-          label="Channel (5 GHz)"
-          data={[{ value: "0", label: "Auto" }, ...CHANNELS_5GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
-          value={String(profile.channel5)}
-          onChange={(v) => edit({ channel5: Number(v ?? 0) })}
-          allowDeselect={false}
-          w={200}
-          readOnly={readOnly}
-        />
+      {on5 ? (
+        <Group gap="md" align="flex-end">
+          <Select
+            label="Channel (5 GHz)"
+            data={[{ value: "0", label: "Auto" }, ...CHANNELS_5GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+            value={String(profile.channel5)}
+            onChange={(v) => edit({ channel5: Number(v ?? 0) })}
+            allowDeselect={false}
+            w={200}
+            readOnly={readOnly}
+          />
+          {router && (
+            <Select
+              label="Channel width (5 GHz)"
+              data={WIDTH_CHOICES}
+              value={profile.width5 !== undefined ? String(profile.width5) : ""}
+              onChange={(v) => edit({ width5: v ? Number(v) : undefined })}
+              allowDeselect={false}
+              w={200}
+              readOnly={readOnly}
+            />
+          )}
+        </Group>
       ) : null}
+      {on24 && (
       <Stack gap={4}>
         <Text size="sm" fw={500}>
-          Channel (2.4 GHz){profile.band5 ? " — used when 5 GHz isn't available" : ""}
+          Channel (2.4 GHz){!router && profile.band5 ? " — used when 5 GHz isn't available" : ""}
         </Text>
         <Chip.Group value={String(profile.channel)} onChange={(v) => !readOnly && edit({ channel: Number(v) })}>
           <Group gap={4}>
@@ -201,12 +252,13 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
           Channel {profile.channel} · {channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.
         </Hint>
       </Stack>
+      )}
 
-      <SectionLabel>Radio (root engine)</SectionLabel>
+      <SectionLabel>{router ? "Radio" : "Radio (root engine)"}</SectionLabel>
       <Group gap="md" align="flex-start" wrap="wrap">
         <Stack gap={4}>
           <Text size="sm" fw={500}>
-            Channel width
+            {router ? "Channel width (2.4 GHz)" : "Channel width"}
           </Text>
           <SegmentedControl
             value={profile.bandwidth40 ? "40" : "20"}
@@ -246,6 +298,8 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
         Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the hotspot runs.
       </Hint>
 
+      {!router && (
+      <>
       <SectionLabel>Phone's own Wi-Fi while the hotspot runs</SectionLabel>
       <Radio.Group value={profile.wifiMode} onChange={(v) => edit({ wifiMode: v === "OFF" ? "OFF" : "KEEP" })}>
         <Stack gap={6}>
@@ -253,16 +307,20 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
           <Radio value="OFF" label="Turn Wi-Fi off" description="Always share mobile data. Wi-Fi is turned back on when the hotspot stops." disabled={readOnly} />
         </Stack>
       </Radio.Group>
+      </>
+      )}
 
       <SectionLabel>Isolation</SectionLabel>
       <SwitchRow
         label="Strict isolation (recommended)"
-        description="On: all traffic between devices passes through the phone's firewall, so networks stay separated. Off: all devices on all passwords can reach each other directly over Wi-Fi (needed for casting / discovery)."
+        description={`On: all traffic between devices passes through the ${noun}'s firewall, so networks stay separated. Off: all devices on all passwords can reach each other directly over Wi-Fi (needed for casting / discovery).`}
         checked={profile.strictIsolation}
         onChange={(v) => edit({ strictIsolation: v })}
         disabled={readOnly}
       />
 
+      {!router && (
+      <>
       <SectionLabel>Access point MAC address (BSSID)</SectionLabel>
       <Radio.Group value={profile.macMode} onChange={(v) => edit({ macMode: v === "HARDWARE" ? "HARDWARE" : "RANDOM" })}>
         <Stack gap={6}>
@@ -302,9 +360,11 @@ export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
           ))}
         </Stack>
       </Radio.Group>
+      </>
+      )}
       <Hint>
         {inUse
-          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the app (a running hotspot restarts when needed).`
+          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the ${router ? "router" : "app"} (a running hotspot restarts when needed).`
           : `"${profile.name}" isn't in use: saving changes nothing now.`}
       </Hint>
 

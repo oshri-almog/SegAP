@@ -8,7 +8,7 @@
 import { SECRET_MASK, type TsApiCredentialView, type TsAuthKeyView, type TsCredentials, type TsSettingsPatch } from "@segap/shared";
 import { decrypt, encrypt, type KeyRing } from "../crypto.js";
 import { exec, iso, many, one, type Queryable } from "../db.js";
-import { apiAbility, hasTags, newTsRow, type AuthKeyCaps, type TsRow } from "./logic.js";
+import { apiAbility, hasTags, newTsRow, nodeKeyAbility, type AuthKeyCaps, type TsRow } from "./logic.js";
 import type { TsCred } from "./tsapi.js";
 
 export type { TsRow };
@@ -151,6 +151,7 @@ export async function patchSettings(db: Queryable, p: TsSettingsPatch, at: Date)
   const set: Partial<TsRow> = {};
   if (p.autoRelogin !== undefined) set.auto_relogin = p.autoRelogin;
   if (p.reclaimName !== undefined) set.reclaim_name = p.reclaimName;
+  if (p.nodeTag !== undefined) set.node_tag = p.nodeTag;
   if (p.unpause) Object.assign(set, { relogin_paused: false, relogin_paused_at: null, relogin_paused_reason: null });
   await applyRow(db, set, at);
 }
@@ -243,7 +244,10 @@ export function credentialsView(row: TsRow, names: { api: string | null; authkey
       lastResult: row.authkey_result, failed: row.authkey_failed, warnings,
     };
   }
-  return { api, authKey, settings: { autoRelogin: row.auto_relogin, reclaimName: row.reclaim_name } };
+  return {
+    api, authKey, settings: { autoRelogin: row.auto_relogin, reclaimName: row.reclaim_name, nodeTag: row.node_tag ?? null },
+    nodeKeys: nodeKeyAbility(row, now),
+  };
 }
 
 /* ---------------------------------------------------------------- key rotation */
