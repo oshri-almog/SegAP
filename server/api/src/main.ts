@@ -1,0 +1,156 @@
+/*
+ * Entry point: settings, database, migrations, first-run setup token, the HTTP server, Admin -> Tailscale (its
+ * monitor) and the local console (localConsole.ts).
+ */
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { FastifyInstance } from "fastify";
+import { CONSOLE_START } from "@segap/shared";
+import { AgentHub } from "./agents/hub.js";
+import { buildApp } from "./app.js";
+import { loadConfig } from "./config.js";
+import type { Ctx } from "./context.js";
+import { newToken } from "./crypto.js";
+import { installProcessHandlers } from "./background.js";
+import { createPool, exec, one } from "./db.js";
+import { Ingestor } from "./ingest.js";
+import { LiveHub } from "./live.js";
+import { buildLocalConsole, localConsoleAddress, writeConsoleCode } from "./localConsole.js";
+import { migrate } from "./migrate.js";
+import { onAudit } from "./audit.js";
+import { secureStoredConfigs } from "./services/configs.js";
+import { applyRetention, getSettings } from "./services/settings.js";
+import { RemotePoller } from "./services/poller.js";
+import { TsHelper } from "./tailscale/helperclient.js";
+import { createTailscaleService } from "./tailscale/service.js";
+import { reencryptTailscaleSecrets } from "./tailscale/store.js";
+import { TailscaleApi } from "./tailscale/tsapi.js";
+import { DbWatchdog } from "./watchdog.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+async function main() {
+  const cfg = loadConfig();
+  if (!cfg.webDir) cfg.webDir = resolve(here, "../../web/dist");
+  const db = createPool(cfg.databaseUrl, (err) => ctx.log.warn({ err }, "idle database connection lost"));
+  const agents = new AgentHub();
+  const live = new LiveHub(db, agents);
+  const ctx: Ctx = {
+    db, cfg, agents, live,
+    ring: { current: cfg.secretKey, old: cfg.oldSecretKeys },
+    ingest: new Ingestor(db),
+    setup: { token: null },
+    log: console as unknown as Ctx["log"],
+  };
+  installProcessHandlers(() => ctx.log);
+  const app = await buildApp(ctx);
+  ctx.log = app.log;
+  live.log = app.log;
+  // without MGMT_TS_HELPER there is no Tailscale control; the Tailscale API features still work
+  const tailscale = createTailscaleService({
+    db, ring: ctx.ring, log: app.log, publicUrl: cfg.publicUrl,
+    helper: cfg.tsHelper ? new TsHelper({ socketPath: cfg.tsHelper }) : null,
+    api: new TailscaleApi({ baseUrl: cfg.tsApiUrl }),
+  });
+  ctx.tailscale = tailscale;
+
+  // the database may still be starting (docker compose)
+  for (let i = 1; ; i++) {
+    try {
+      await db.query("SELECT 1");
+      break;
+    } catch (e) {
+      if (i >= 30) throw e;
+      app.log.info(`waiting for the database (${(e as Error).message})`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  const applied = await migrate(db, join(here, "../migrations"), (m) => app.log.info(m));
+  if (applied.length) await applyRetention(db, await getSettings(db));
+  // secrets left in clear in stored configs (a secret field found later) and revision ids of older rows
+  const secured = await secureStoredConfigs(db, ctx.ring);
+  if (secured.encrypted || secured.revIds) app.log.info(secured, "stored configurations secured");
+  // the Tailscale API credential and auth key, after a MGMT_SECRET_KEY rotation
+  const reencrypted = await reencryptTailscaleSecrets(db, ctx.ring, app.log);
+  if (reencrypted) app.log.info(`Tailscale secrets re-encrypted with the current key: ${reencrypted}`);
+  // no phone is connected to a server that just started
+  await exec(db, "UPDATE devices SET online = false WHERE online");
+
+  const users = await one<{ n: number }>(db, "SELECT count(*)::int AS n FROM users");
+  if ((users?.n ?? 0) === 0) ctx.setup.token = newToken().slice(0, 24);
+  onAudit((entry) => live.broadcast({ type: "audit", entry }));
+
+  ctx.poller = new RemotePoller(db, ctx.ring, agents, ctx.ingest, (ids) => void live.pushNodes(ids), app.log);
+  ctx.poller.start();
+  tailscale.start();
+
+  await app.listen({ host: cfg.host, port: cfg.port });
+  app.log.info(`SegAP management server on ${cfg.host}:${cfg.port} (sources: ${cfg.allowSources}, public URL ${cfg.publicUrl})`);
+
+  const consoleApp = await startLocalConsole(ctx);
+  if (ctx.setup.token) {
+    const alt = consoleApp ? " (or the local console, see above)" : "";
+    app.log.warn(`No users yet. Open ${cfg.publicUrl}/setup once this server is on the tailnet${alt} and use the setup token: ${ctx.setup.token}`);
+  }
+
+  // a server left in a dead network namespace (the tailscale container restarted by Docker) only notices that
+  // the database is gone: exit, and the restart policy brings it back in the current one (watchdog.ts)
+  const watchdog = cfg.dbWatchdogS > 0
+    ? new DbWatchdog({
+        check: () => db.query("SELECT 1"), everyMs: 30_000, timeoutMs: 10_000, maxDownMs: cfg.dbWatchdogS * 1000, log: app.log,
+        onDead: (ms, err) => {
+          app.log.error({ err }, `the database has not answered for ${Math.round(ms / 1000)} s: exiting so that the container restarts`);
+          process.exit(1);
+        },
+      })
+    : null;
+  watchdog?.start();
+
+  const stop = async (sig: string) => {
+    app.log.info(`${sig}: shutting down`);
+    ctx.poller?.stop();
+    tailscale.stop();
+    watchdog?.stop();
+    agents.closeAll();
+    await consoleApp?.close().catch(() => {});
+    await app.close().catch(() => {});
+    await exec(db, "UPDATE devices SET online = false WHERE online").catch(() => {});
+    await db.end().catch(() => {});
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop("SIGTERM"));
+  process.on("SIGINT", () => void stop("SIGINT"));
+}
+
+/**
+ * The local console (localConsole.ts), when MGMT_LOCAL_PORT is set: a new console code, written for tscheck and
+ * logged with the link, and the listener on eth0. Any failure is logged, never fatal: the main server runs on.
+ */
+async function startLocalConsole(ctx: Ctx): Promise<FastifyInstance | null> {
+  const { cfg, log } = ctx;
+  const port = cfg.localPort ?? 0;
+  if (port <= 0) return null;
+  const at = localConsoleAddress(cfg);
+  if ("error" in at) {
+    log.warn(`Local console off: ${at.error}`);
+    return null;
+  }
+  const code = newToken();
+  await writeConsoleCode(code).catch((err) => log.warn({ err }, "could not write the console code for tscheck (it is in this log)"));
+  let consoleApp: FastifyInstance | null = null;
+  try {
+    consoleApp = await buildLocalConsole(ctx, { code });
+    await consoleApp.listen({ host: at.host, port });
+  } catch (err) {
+    log.error({ err }, `Local console off: it could not listen on ${at.host}:${port}`);
+    await consoleApp?.close().catch(() => {});
+    return null;
+  }
+  log.warn(`Local console on ${at.host}:${port}. To use it: ${CONSOLE_START}, then open ${cfg.localUrl ?? "http://127.0.0.1:8081"}/#code=${code}`);
+  return consoleApp;
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

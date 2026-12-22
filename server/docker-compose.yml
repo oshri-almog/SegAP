@@ -1,0 +1,154 @@
+# SegAP management server: reachable over the tailnet only (and, while it runs, the local console on this
+# computer). See README.md for setup.
+name: segap-mgmt
+
+services:
+  # Owns the network namespace that tailscale and the server share: restarting the tailscale container (a logout,
+  # a new login, an image update) no longer leaves the server without a network. Publishes nothing.
+  netns:
+    image: alpine:3
+    init: true
+    command: ["sleep", "infinity"]
+    # tailscale and the server take this hostname (Docker refuses `hostname:` on a container that joins a network)
+    hostname: ${TS_HOSTNAME:-segap-mgmt}
+    restart: unless-stopped
+
+  # Joins the tailnet and serves https://<machine name>.<tailnet>.ts.net -> the server on 127.0.0.1:8080.
+  tailscale:
+    image: tailscale/tailscale:stable
+    network_mode: service:netns
+    environment:
+      # Optional, first start only, best left empty: log in with the link in `docker compose logs tailscale`, or
+      # from Admin -> Tailscale. An expired or revoked key here makes the container fail at every start.
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-segap-mgmt}
+      TS_STATE_DIR: /var/lib/tailscale
+      # in the tailscale-sock volume (for tshelper), at the path the tailscale CLI uses by default
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "false"
+      # log in only when logged out, and wait for the login (or approval) instead of restarting every 60 s
+      TS_AUTH_ONCE: "true"
+      TS_BOOT_TIMEOUT: 8760h
+      # --reset: a setting changed by hand (tailscale set ...) must not stop the next login
+      TS_EXTRA_ARGS: --reset ${TS_EXTRA_ARGS:-}
+      # no Tailscale SSH into this container and no Taildrop files into it
+      TS_DISABLE_SSH_SERVER: "1"
+      TS_DISABLE_TAILDROP: "1"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      # tailscaled's control socket: whoever mounts it controls Tailscale. Only here and in tshelper.
+      - tailscale-sock:/var/run/tailscale
+      - ./tailscale:/config:ro
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    restart: unless-stopped
+
+  # The only part of SegAP that may change Tailscale, and only in a few ways (login link, auth-key login, logout,
+  # turn on): root towards tailscaled, but no network, no capabilities and a read-only filesystem.
+  tshelper:
+    build: .
+    image: segap-mgmt:latest
+    # tailscaled lets only root (or its operator, which would get everything) change settings
+    user: "0:0"
+    command: ["node", "api/dist/tools/tshelper.js"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # the image's health check asks the server's port, which this container does not have
+    healthcheck:
+      disable: true
+    volumes:
+      - tailscale-sock:/var/run/tailscale:ro
+      # its own socket, helper.sock; the image makes the directory root:node 0750, so only root and the server get in
+      - tshelper-sock:/run/segap-tshelper
+    restart: unless-stopped
+
+  db:
+    image: timescale/timescaledb-ha:pg17
+    environment:
+      POSTGRES_USER: segap
+      POSTGRES_DB: segap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/home/postgres/pgdata/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U segap -d segap"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    shm_size: 256mb
+    restart: unless-stopped
+
+  server:
+    build: .
+    image: segap-mgmt:latest
+    # shares netns's network with tailscale: reachable through `tailscale serve`, and through the console service
+    # while it runs
+    network_mode: service:netns
+    depends_on:
+      tailscale:
+        condition: service_started
+      tshelper:
+        condition: service_started
+      db:
+        condition: service_healthy
+    volumes:
+      # Tailscale status and the few changes tshelper allows (connecting to a socket needs no write access)
+      - tshelper-sock:/run/segap-tshelper:ro
+    environment:
+      # the password goes in PGPASSWORD, not in the URL (where / # ? @ in it would break the URL)
+      DATABASE_URL: postgres://segap@db:5432/segap
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      MGMT_SECRET_KEY: ${MGMT_SECRET_KEY:?set MGMT_SECRET_KEY in .env (32 random bytes, base64)}
+      MGMT_SECRET_KEYS_OLD: ${MGMT_SECRET_KEYS_OLD:-}
+      MGMT_PUBLIC_URL: ${MGMT_PUBLIC_URL:?set MGMT_PUBLIC_URL in .env, e.g. https://segap-mgmt.tailXXXX.ts.net}
+      MGMT_SERVER_NAME: ${MGMT_SERVER_NAME:-SegAP management}
+      MGMT_HOST: 127.0.0.1
+      MGMT_PORT: "8080"
+      MGMT_ALLOW_SOURCES: loopback
+      MGMT_SECURE_COOKIES: "true"
+      MGMT_LOG_LEVEL: ${MGMT_LOG_LEVEL:-info}
+      # exits after this long without the database, e.g. when Docker (not Compose) restarted netns and left the
+      # server in its old network namespace; the restart policy brings it back in the current one
+      MGMT_DB_WATCHDOG_S: ${MGMT_DB_WATCHDOG_S:-180}
+      # tshelper's socket (the volume above)
+      MGMT_TS_HELPER: /run/segap-tshelper/helper.sock
+      # the local console's listener, on this namespace's eth0 (never on the tailnet); the console service below
+      # forwards to it. The host port is MGMT_LOCAL_PORT in .env, which only goes into MGMT_LOCAL_URL.
+      MGMT_LOCAL_PORT: "8081"
+      # the local console's address on the Docker host, for the link that the log and tscheck print
+      MGMT_LOCAL_URL: http://127.0.0.1:${MGMT_LOCAL_PORT:-8081}
+    restart: unless-stopped
+
+  # The local console, off by default. `docker compose --profile console up -d console` publishes it on this
+  # computer (http://127.0.0.1:8081, or the MGMT_LOCAL_PORT in .env); `docker compose stop console` when done.
+  # Logging in needs the console code (docker compose exec server node api/dist/tools/tscheck.js prints a link
+  # with it).
+  console:
+    image: segap-mgmt:latest
+    profiles: ["console"]
+    # forwards each connection to the server's console listener (netns:8081 reaches the server's eth0)
+    command: ["node", "api/dist/tools/consoleproxy.js", "netns", "8081"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # the image's health check asks the server's port, which this container does not have
+    healthcheck:
+      disable: true
+    ports:
+      # on this computer's loopback only
+      - "127.0.0.1:${MGMT_LOCAL_PORT:-8081}:8081"
+    # not started again after a reboot or a crash: start it when needed
+    restart: "no"
+
+volumes:
+  tailscale-state:
+  # tailscaled's control socket: tailscale and tshelper only
+  tailscale-sock:
+  # tshelper's socket: tshelper and server only
+  tshelper-sock:
+  db-data:

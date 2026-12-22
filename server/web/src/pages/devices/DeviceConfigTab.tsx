@@ -1,0 +1,439 @@
+/*
+ * The phone's configuration: structured editors over a draft, a raw JSON view, and the revision history.
+ * "Save to phone" sends the draft with the revision it was based on: the phone refuses with 409 when its config
+ * changed meanwhile, or with 400 and its own list of problems; a 400 of the server's own checks is titled as the
+ * server's.
+ */
+import { Alert, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
+import { modals } from "@mantine/modals";
+import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
+import type { DeviceSummary } from "@segap/shared";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { ApiError, api, seg } from "../../api/client";
+import { invalidRefusedBy, notifyError, notifySuccess, refusalProblems } from "../../api/errors";
+import { fetchDeviceRevision, qk, useDevice, useDeviceConfig, useDeviceHistory } from "../../api/hooks";
+import { useRole } from "../../auth/roles";
+import { ConfigHistory, type HistoryRevision, rollbackComment, shortRev } from "../../components/ConfigHistory";
+import { DiffView } from "../../components/DiffView";
+import { ErrorAlert, InfoAlert, Loading, RelativeTime } from "../../components/common";
+import { isObj, jsonEqual } from "../../lib/json";
+import { type PhoneConfig, allProblems, readPhoneConfig } from "../../lib/phoneConfig";
+import { parseDeviceTelemetry } from "../../lib/telemetry";
+import { BlockedEditor, FixedIpsEditor } from "./config/FixedIpsEditor";
+import { NetworksEditor } from "./config/NetworksEditor";
+import { ProfilesEditor } from "./config/ProfilesEditor";
+import { Problems } from "./config/shared";
+import { UsbLinksEditor } from "./config/UsbLinksEditor";
+
+interface Base {
+  rev: string;
+  config: PhoneConfig;
+  source: string;
+  createdAt: string;
+}
+
+function RawJsonEditor({ draft, onChange, readOnly }: { draft: PhoneConfig; onChange: (c: PhoneConfig) => void; readOnly: boolean }) {
+  const pretty = useMemo(() => JSON.stringify(draft, null, 2), [draft]);
+  const [text, setText] = useState(pretty);
+  const [error, setError] = useState<string | null>(null);
+  const editing = text !== pretty;
+  // Follow edits made in the other editors while this text is untouched.
+  useEffect(() => {
+    if (!editing) setText(pretty);
+  }, [pretty]);
+
+  const apply = () => {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!isObj(parsed)) throw new Error("The configuration must be a JSON object");
+      const next = readPhoneConfig(parsed);
+      setError(null);
+      onChange(next);
+      setText(JSON.stringify(next, null, 2));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <Stack gap="sm">
+      <Text size="sm" c="dimmed">
+        The configuration as the app stores it (config.json). {readOnly ? "" : "Edit it here and apply it to the draft; missing fields get the app's defaults."}
+      </Text>
+      <JsonInput
+        value={text}
+        onChange={(v) => {
+          setText(v);
+          setError(null);
+        }}
+        validationError="Not valid JSON"
+        formatOnBlur={false}
+        autosize
+        minRows={16}
+        maxRows={40}
+        readOnly={readOnly}
+        error={error}
+        styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)", fontSize: 12 } }}
+      />
+      {!readOnly && (
+        <Group justify="flex-end">
+          <Button variant="default" disabled={!editing} onClick={() => setText(pretty)}>
+            Revert text
+          </Button>
+          <Button disabled={!editing} onClick={apply}>
+            Apply JSON to draft
+          </Button>
+        </Group>
+      )}
+    </Stack>
+  );
+}
+
+function SaveDialog({
+  base,
+  draft,
+  problems,
+  onClose,
+  onSave,
+  saving,
+}: {
+  base: Base;
+  draft: PhoneConfig;
+  problems: string[];
+  onClose: () => void;
+  onSave: (comment: string) => void;
+  saving: boolean;
+}) {
+  const [comment, setComment] = useState("");
+  return (
+    <Modal opened onClose={onClose} title="Save the configuration to the phone" size="xl">
+      <Stack gap="md">
+        {problems.length > 0 && (
+          <Problems title="The app will probably refuse this" problems={problems} />
+        )}
+        <DiffView before={base.config} after={draft} beforeLabel={`phone (${shortRev(base.rev)})`} afterLabel="your draft" />
+        <TextInput label="Comment (optional)" placeholder="What and why" value={comment} onChange={(e) => setComment(e.currentTarget.value)} maxLength={500} data-autofocus />
+        <Text size="xs" c="dimmed">
+          The phone applies it as if it were saved in the app: a running hotspot restarts only when the app would restart it.
+        </Text>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button color={problems.length > 0 ? "orange" : undefined} leftSection={<IconDeviceFloppy size={16} />} loading={saving} onClick={() => onSave(comment.trim())}>
+            {problems.length > 0 ? "Send anyway" : "Save to phone"}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
+  const { isOperator, isAdmin } = useRole();
+  const qc = useQueryClient();
+  const [secrets, setSecrets] = useState(false);
+  const cfg = useDeviceConfig(device.id, secrets);
+  const detail = useDevice(device.id);
+  const history = useDeviceHistory(device.id);
+  const clients = useMemo(() => parseDeviceTelemetry(detail.data?.telemetry).clients, [detail.data?.telemetry]);
+
+  const [base, setBase] = useState<Base | null>(null);
+  const [draft, setDraft] = useState<PhoneConfig | null>(null);
+  const [remote, setRemote] = useState<Base | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
+  // a save the server's own checks or the phone refused: who, and the problems (or the message)
+  const [refusal, setRefusal] = useState<{ title: string; problems: string[] } | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [section, setSection] = useState<string | null>("profiles");
+  // The phone saved the config but its running hotspot still needs "Apply changes".
+  const [needsApply, setNeedsApply] = useState(false);
+
+  const dirty = !!(base && draft && !jsonEqual(base.config, draft));
+  const readOnly = !isOperator;
+
+  // Take the server's config as the base; while there are unsaved edits, only note that it changed.
+  useEffect(() => {
+    if (!cfg.data) return;
+    const incoming: Base = { rev: cfg.data.rev, config: readPhoneConfig(cfg.data.config), source: cfg.data.source, createdAt: cfg.data.createdAt };
+    if (!base || !dirty || base.rev === incoming.rev) {
+      if (!dirty) {
+        setBase(incoming);
+        setDraft(incoming.config);
+        setRemote(null);
+      }
+    } else {
+      setRemote(incoming);
+    }
+  }, [cfg.data]);
+
+  const reload = async () => {
+    setConflict(null);
+    setRefusal(null);
+    setRemote(null);
+    const r = await cfg.refetch();
+    if (r.data) {
+      const incoming: Base = { rev: r.data.rev, config: readPhoneConfig(r.data.config), source: r.data.source, createdAt: r.data.createdAt };
+      setBase(incoming);
+      setDraft(incoming.config);
+    }
+  };
+
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: qk.deviceConfigAll(device.id) });
+    void qc.invalidateQueries({ queryKey: qk.deviceHistory(device.id) });
+    void qc.invalidateQueries({ queryKey: qk.device(device.id) });
+  };
+
+  const save = useMutation({
+    mutationFn: (comment: string) =>
+      api.put<{ rev: string; applied: boolean }>(`/devices/${seg(device.id)}/config`, {
+        config: draft,
+        baseRev: base!.rev,
+        comment: comment || undefined,
+      }),
+    meta: { silent: true },
+    onSuccess: (r) => {
+      setReviewing(false);
+      setConflict(null);
+      setRefusal(null);
+      setRemote(null);
+      if (draft) setBase({ rev: r.rev, config: draft, source: "server", createdAt: new Date().toISOString() });
+      setNeedsApply(!r.applied);
+      notifySuccess(
+        r.applied ? "Saved and applied on the phone." : "Saved on the phone. The running hotspot keeps its old settings until you apply them (Apply now).",
+        "Configuration saved",
+      );
+      invalidate();
+    },
+    onError: (e) => {
+      setReviewing(false);
+      if (e instanceof ApiError && e.status === 409) {
+        const rev = isObj(e.details) && typeof e.details["rev"] === "string" ? e.details["rev"] : "";
+        setConflict(rev || "newer");
+      } else if (e instanceof ApiError && e.code === "invalid") {
+        // the app's refusal the server passes on, else the server's own checks
+        const byPhone = invalidRefusedBy(e) === "phone";
+        setRefusal({ title: byPhone ? "The phone refused the configuration" : "The server rejected the configuration", problems: refusalProblems(e) });
+      } else notifyError(e, "Not saved");
+    },
+  });
+
+  // by the row's id (its rev repeats after a rollback); the comment names the content rolled back to
+  const rollback = useMutation({
+    mutationFn: (v: { r: HistoryRevision; comment: string }) =>
+      api.post<{ rev: string; applied: boolean }>(`/devices/${seg(device.id)}/config/rollback`, {
+        rev: v.r.id,
+        comment: rollbackComment(v.r.rev, v.comment),
+      }),
+    onSuccess: (r) => {
+      setNeedsApply(!r.applied);
+      notifySuccess(`Rolled back to revision ${shortRev(r.rev)}.${r.applied ? "" : " The running hotspot needs Apply now to use it."}`);
+      void reload();
+      invalidate();
+    },
+  });
+
+  // On a running hotspot the phone treats "start" as the app's "Apply changes".
+  const apply = useMutation({
+    mutationFn: () => api.post<{ state: string }>(`/devices/${seg(device.id)}/hotspot`, { action: "start" }),
+    onSuccess: (r) => {
+      setNeedsApply(false);
+      notifySuccess(`Changes applied: the hotspot is ${r.state.toLowerCase()}.`);
+      void qc.invalidateQueries({ queryKey: qk.device(device.id) });
+    },
+  });
+  const confirmApply = () =>
+    modals.openConfirmModal({
+      title: "Apply the changes now?",
+      children: <Text size="sm">The hotspot restarts with the saved settings. Connected devices drop off for a moment and reconnect.</Text>,
+      labels: { confirm: "Apply now", cancel: "Cancel" },
+      onConfirm: () => apply.mutate(),
+    });
+
+  const newProblems = useMemo(() => {
+    if (!draft || !base || !dirty) return [];
+    const old = new Set(allProblems(base.config));
+    return allProblems(draft).filter((p) => !old.has(p));
+  }, [draft, base, dirty]);
+
+  if (cfg.isPending && !base) return <Loading label="Loading the configuration…" />;
+  if (cfg.isError && !base) return <ErrorAlert error={cfg.error} onRetry={() => void cfg.refetch()} />;
+  if (!base || !draft) return <Loading />;
+
+  const props = { config: draft, onChange: setDraft, readOnly };
+
+  return (
+    <Stack gap="md" pb={dirty ? 80 : 0}>
+      <Group justify="space-between" wrap="wrap">
+        <Group gap="xs">
+          <Text size="sm" c="dimmed">
+            Revision
+          </Text>
+          <Badge variant="light" ff="monospace">
+            {shortRev(base.rev)}
+          </Badge>
+          <Text size="sm" c="dimmed">
+            from the {base.source === "device" ? "phone" : "server"}, <RelativeTime value={base.createdAt} />
+          </Text>
+        </Group>
+        <Group gap="sm">
+          {isAdmin && (
+            <Tooltip label={dirty ? "Save or discard your edits first" : "Load the configuration with its passwords"} withArrow>
+              <Switch
+                label="Show secrets"
+                checked={secrets}
+                disabled={dirty}
+                onChange={(e) => setSecrets(e.currentTarget.checked)}
+                thumbIcon={secrets ? <IconEye size={10} /> : <IconLock size={10} />}
+              />
+            </Tooltip>
+          )}
+          <Button variant="default" size="xs" leftSection={<IconRefresh size={14} />} onClick={() => void reload()} loading={cfg.isFetching} disabled={dirty}>
+            Reload
+          </Button>
+        </Group>
+      </Group>
+
+      {readOnly && <InfoAlert>You can look at the configuration; operators and admins can change it.</InfoAlert>}
+      {!device.online && isOperator && (
+        <InfoAlert color="gray" title="The phone is offline">
+          This is its last known configuration. Saving needs the phone connected.
+        </InfoAlert>
+      )}
+      {conflict && (
+        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="Changed on the phone, reload">
+          <Stack gap="xs">
+            <Text size="sm">
+              The configuration changed on the phone{conflict !== "newer" ? ` (revision ${shortRev(conflict)})` : ""} since you loaded it,
+              so your draft was not sent. Reload to get the phone's version; your edits will be lost.
+            </Text>
+            <Group>
+              <Button size="xs" color="orange" onClick={() => void reload()}>
+                Reload (discard my edits)
+              </Button>
+            </Group>
+          </Stack>
+        </Alert>
+      )}
+      {remote && !conflict && (
+        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title="Changed on the phone while you were editing">
+          <Stack gap="xs">
+            <Text size="sm">
+              Revision {shortRev(remote.rev)} arrived. Saving your draft will be refused; reload to start from the new version.
+            </Text>
+            <Group>
+              <Button size="xs" variant="light" color="yellow" onClick={() => void reload()}>
+                Reload (discard my edits)
+              </Button>
+            </Group>
+          </Stack>
+        </Alert>
+      )}
+      {refusal && <Problems title={refusal.title} problems={refusal.problems} />}
+      {needsApply && (
+        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title="Saved, not applied yet" withCloseButton onClose={() => setNeedsApply(false)}>
+          <Stack gap="xs">
+            <Text size="sm">
+              The phone saved the configuration, but its running hotspot still uses the old settings (like "Apply changes" in the app).
+            </Text>
+            {isOperator && (
+              <Group>
+                <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={confirmApply} loading={apply.isPending} disabled={!device.online}>
+                  Apply now
+                </Button>
+              </Group>
+            )}
+          </Stack>
+        </Alert>
+      )}
+
+      <Tabs value={section} onChange={setSection} variant="pills" radius="md" keepMounted={false}>
+        <Tabs.List mb="md">
+          <Tabs.Tab value="profiles">Hotspot profiles</Tabs.Tab>
+          <Tabs.Tab value="networks">Networks ({draft.groups.length})</Tabs.Tab>
+          <Tabs.Tab value="fixed">Fixed IPs ({draft.staticLeases.length})</Tabs.Tab>
+          <Tabs.Tab value="blocked">Blocked ({draft.blockedMacs.length})</Tabs.Tab>
+          <Tabs.Tab value="usb">USB links ({draft.usbLinks.length})</Tabs.Tab>
+          <Tabs.Tab value="json">JSON</Tabs.Tab>
+          <Tabs.Tab value="history">History</Tabs.Tab>
+        </Tabs.List>
+        <Paper withBorder radius="md" p="md">
+          <Tabs.Panel value="profiles">
+            <ProfilesEditor {...props} />
+          </Tabs.Panel>
+          <Tabs.Panel value="networks">
+            <NetworksEditor {...props} />
+          </Tabs.Panel>
+          <Tabs.Panel value="fixed">
+            <FixedIpsEditor {...props} clients={clients} />
+          </Tabs.Panel>
+          <Tabs.Panel value="blocked">
+            <BlockedEditor {...props} clients={clients} />
+          </Tabs.Panel>
+          <Tabs.Panel value="usb">
+            <UsbLinksEditor {...props} />
+          </Tabs.Panel>
+          <Tabs.Panel value="json">
+            <RawJsonEditor draft={draft} onChange={setDraft} readOnly={readOnly} />
+          </Tabs.Panel>
+          <Tabs.Panel value="history">
+            <ConfigHistory
+              keyPrefix={["devices", "revision", device.id, secrets]}
+              revisions={history.data}
+              loading={history.isPending}
+              error={history.error}
+              loadRevision={(key) => fetchDeviceRevision(device.id, key, secrets)}
+              current={{ rev: base.rev, config: base.config }}
+              canRollback={isOperator && device.online}
+              rollbackHint="The phone applies it like a save in the app."
+              onRollback={(r, comment) => rollback.mutate({ r, comment })}
+              sourceLabel={(s) => (s === "device" ? "phone" : s)}
+            />
+          </Tabs.Panel>
+        </Paper>
+      </Tabs>
+
+      {dirty && !readOnly && (
+        <Box style={{ position: "sticky", bottom: 0, zIndex: 50 }}>
+          <Paper withBorder shadow="md" radius="md" p="sm">
+            <Group justify="space-between" wrap="wrap" gap="sm">
+              <Group gap="xs">
+                <Text size="sm" fw={600}>
+                  Unsaved changes
+                </Text>
+                {newProblems.length > 0 && (
+                  <Tooltip label={newProblems.slice(0, 6).join("\n")} multiline maw={480} withArrow style={{ whiteSpace: "pre-line" }}>
+                    <Badge color="orange" variant="light" leftSection={<IconAlertTriangle size={12} />}>
+                      {newProblems.length} problem{newProblems.length === 1 ? "" : "s"}
+                    </Badge>
+                  </Tooltip>
+                )}
+              </Group>
+              <Group gap="xs">
+                <Button
+                  variant="default"
+                  onClick={() => {
+                    setDraft(base.config);
+                    setRefusal(null);
+                  }}
+                >
+                  Discard
+                </Button>
+                <Tooltip label="The phone is offline" disabled={device.online} withArrow>
+                  <Button leftSection={<IconDeviceFloppy size={16} />} onClick={() => setReviewing(true)} disabled={!device.online}>
+                    Review and save
+                  </Button>
+                </Tooltip>
+              </Group>
+            </Group>
+          </Paper>
+        </Box>
+      )}
+      {reviewing && (
+        <SaveDialog base={base} draft={draft} problems={newProblems} saving={save.isPending} onClose={() => setReviewing(false)} onSave={(c) => save.mutate(c)} />
+      )}
+    </Stack>
+  );
+}

@@ -1,0 +1,149 @@
+/* Shared pieces of the phone configuration editors. */
+import { ActionIcon, Alert, Badge, Box, Group, PasswordInput, Stack, Switch, Text, Tooltip } from "@mantine/core";
+import { SECRET_MASK } from "@segap/shared";
+import { IconAlertTriangle, IconRefresh } from "@tabler/icons-react";
+import type { ReactNode } from "react";
+import { generatePassword } from "../../../lib/ipv4";
+import type { PhoneConfig, PhoneGroup } from "../../../lib/phoneConfig";
+
+export interface EditorProps {
+  config: PhoneConfig;
+  onChange: (c: PhoneConfig) => void;
+  readOnly: boolean;
+}
+
+export function Problems({ title = "Please fix", problems }: { title?: string; problems: string[] }) {
+  if (problems.length === 0) return null;
+  return (
+    <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title={title}>
+      <Box component="ul" m={0} pl="md">
+        {problems.map((p, i) => (
+          <li key={i}>
+            <Text size="sm">{p}</Text>
+          </li>
+        ))}
+      </Box>
+    </Alert>
+  );
+}
+
+export function SwitchRow({
+  label,
+  description,
+  checked,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  description?: ReactNode;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Group justify="space-between" wrap="nowrap" align="flex-start" gap="md">
+      <Stack gap={0} style={{ flex: 1 }}>
+        <Text size="sm" fw={500}>
+          {label}
+        </Text>
+        {description && (
+          <Text size="xs" c="dimmed">
+            {description}
+          </Text>
+        )}
+      </Stack>
+      <Switch checked={checked} onChange={(e) => onChange(e.currentTarget.checked)} disabled={disabled} aria-label={label} />
+    </Group>
+  );
+}
+
+export function SectionLabel({ children }: { children: ReactNode }) {
+  return (
+    <Text size="sm" fw={700} c="blue" mt="sm">
+      {children}
+    </Text>
+  );
+}
+
+/**
+ * A secret field: a masked value from the server ("••••••", sent back unchanged) shows as empty with a note;
+ * typing replaces it, clearing it keeps the stored one.
+ */
+export function SecretInput({
+  label,
+  description,
+  value,
+  onChange,
+  readOnly,
+  error,
+  withGenerate,
+}: {
+  label: string;
+  description?: string;
+  value: string;
+  onChange: (v: string) => void;
+  readOnly: boolean;
+  error?: string | null;
+  withGenerate?: boolean;
+}) {
+  const masked = value === SECRET_MASK;
+  return (
+    <Group gap={6} align="flex-end" wrap="nowrap">
+      <PasswordInput
+        style={{ flex: 1 }}
+        label={label}
+        description={masked ? "Hidden: the current password is kept unless you type a new one." : description}
+        placeholder={masked ? "•••••• (unchanged)" : undefined}
+        value={masked ? "" : value}
+        onChange={(e) => {
+          const v = e.currentTarget.value;
+          // Emptying a field that held a hidden secret keeps the stored one.
+          onChange(v === "" && masked ? SECRET_MASK : v);
+        }}
+        readOnly={readOnly}
+        error={error ?? undefined}
+        autoComplete="new-password"
+      />
+      {withGenerate && !readOnly && (
+        <Tooltip label="Generate a password" withArrow>
+          <ActionIcon variant="default" size={36} onClick={() => onChange(generatePassword())} aria-label="Generate a password" mb={error ? 22 : 0}>
+            <IconRefresh size={16} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+    </Group>
+  );
+}
+
+function AccessBadge({ label, tip, color }: { label: string; tip: string; color: string }) {
+  return (
+    <Tooltip label={tip} withArrow multiline maw={280}>
+      {/* Never shrink: a cramped cell wraps the badges instead of cutting them to "INT…". */}
+      <Badge size="xs" variant="light" color={color} tt="none" style={{ flexShrink: 0, overflow: "visible" }} styles={{ label: { overflow: "visible" } }}>
+        {label}
+      </Badge>
+    </Tooltip>
+  );
+}
+
+/** A network's access rules as short badges, each with a tooltip. */
+export function AccessBadges({ g, full = false }: { g: PhoneGroup; full?: boolean }) {
+  return (
+    <Group gap={4} wrap="wrap" style={{ minWidth: 120 }}>
+      {g.internet ? (
+        <AccessBadge label="internet" tip="Devices in this network reach the internet." color="blue" />
+      ) : (
+        <AccessBadge label="LAN only" tip="No internet: devices only reach the phone." color="gray" />
+      )}
+      {full && !g.devicesSeeEachOther && <AccessBadge label="isolated" tip="Devices in this network can't reach each other." color="gray" />}
+      {g.tailscale && <AccessBadge label="tailnet" tip="Devices reach the Tailscale network through the phone." color="grape" />}
+      {g.exitNodeIp && (
+        <AccessBadge label="exit node" tip={`Internet goes out through the Tailscale exit node ${g.exitNodeName || g.exitNodeIp}.`} color="orange" />
+      )}
+      {full && g.shareSubnet && <AccessBadge label="shared" tip="This network is shared with the tailnet as a subnet route." color="cyan" />}
+      {full && g.canReach.length > 0 && (
+        <AccessBadge label={`reaches ${g.canReach.length}`} tip="Devices here may open connections to that many other networks." color="teal" />
+      )}
+    </Group>
+  );
+}

@@ -1,0 +1,333 @@
+/*
+ * Hotspot profiles (the app's Hotspot tab): Wi-Fi name, channel, radio and engine per profile. The profile in
+ * use is chosen on the Overview tab (as in the app's Status tab); editing it here changes the settings in effect.
+ */
+import { Badge, Button, Chip, Group, Menu, Modal, NumberInput, Paper, Radio, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
+import { modals } from "@mantine/modals";
+import { IconCopy, IconDots, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
+import { useMemo, useState } from "react";
+import { randomLocalMac } from "../../../lib/ipv4";
+import {
+  CHANNELS_24GHZ,
+  CHANNELS_5GHZ,
+  ENGINE_MODES,
+  type EngineMode,
+  type HotspotProfile,
+  MAX_CLIENTS,
+  TX_POWERS,
+  addProfile,
+  deleteProfile,
+  saveProfile,
+  ssidBytes,
+  syncedProfiles,
+  validateProfileName,
+  validateSsid,
+} from "../../../lib/phoneConfig";
+import { Hint } from "../../../components/common";
+import { type EditorProps, SectionLabel, SwitchRow } from "./shared";
+
+function channelFrequency(ch: number): number {
+  return ch === 14 ? 2484 : 2407 + 5 * ch;
+}
+
+function NameModal({
+  opened,
+  title,
+  initial,
+  others,
+  onClose,
+  onSubmit,
+  note,
+}: {
+  opened: boolean;
+  title: string;
+  initial: string;
+  others: string[];
+  onClose: () => void;
+  onSubmit: (name: string) => void;
+  note?: string;
+}) {
+  const [name, setName] = useState(initial);
+  const error = validateProfileName(name, others);
+  return (
+    <Modal opened={opened} onClose={onClose} title={title}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!error) onSubmit(name.trim());
+        }}
+      >
+        <Stack gap="sm">
+          {note && <Text size="sm" c="dimmed">{note}</Text>}
+          <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} error={name ? error : undefined} data-autofocus maxLength={60} />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!!error}>
+              OK
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Modal>
+  );
+}
+
+export function ProfilesEditor({ config, onChange, readOnly }: EditorProps) {
+  const synced = useMemo(() => syncedProfiles(config), [config]);
+  const [selected, setSelected] = useState<string>(synced.activeProfile);
+  const [naming, setNaming] = useState<null | "new" | "rename">(null);
+  const profile = synced.profiles.find((p) => p.id === selected) ?? synced.profiles.find((p) => p.id === synced.activeProfile) ?? synced.profiles[0]!;
+  const inUse = profile.id === synced.activeProfile;
+  const edit = (patch: Partial<HotspotProfile>) => onChange(saveProfile(config, { ...profile, ...patch }));
+  const engine: EngineMode = profile.engineMode ?? "AUTO";
+  const ssidError = validateSsid(profile.ssid);
+
+  const remove = () =>
+    modals.openConfirmModal({
+      title: `Delete "${profile.name}"?`,
+      children: <Text size="sm">Its settings (Wi-Fi name "{profile.ssid}", channel, radio) are removed. The networks aren't affected.</Text>,
+      labels: { confirm: "Delete", cancel: "Cancel" },
+      confirmProps: { color: "red" },
+      onConfirm: () => {
+        onChange(deleteProfile(synced, profile.id));
+        setSelected(synced.activeProfile);
+      },
+    });
+
+  return (
+    <Stack gap="md">
+      <Paper withBorder p="sm" radius="md">
+        <Group justify="space-between" align="flex-start" wrap="nowrap">
+          <Stack gap={6}>
+            <Text size="sm" fw={600}>
+              Profiles
+            </Text>
+            <Chip.Group value={profile.id} onChange={(v) => setSelected(v as string)}>
+              <Group gap={6}>
+                {synced.profiles.map((p) => (
+                  <Chip key={p.id} value={p.id} size="sm">
+                    {p.name}
+                    {p.id === synced.activeProfile ? " · in use" : ""}
+                  </Chip>
+                ))}
+              </Group>
+            </Chip.Group>
+          </Stack>
+          {!readOnly && (
+            <Menu position="bottom-end" withArrow>
+              <Menu.Target>
+                <Button variant="default" size="xs" rightSection={<IconDots size={14} />}>
+                  Profile
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => setNaming("new")}>
+                  New profile from "{profile.name}"
+                </Menu.Item>
+                <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => setNaming("rename")}>
+                  Rename "{profile.name}"
+                </Menu.Item>
+                <Menu.Item leftSection={<IconTrash size={14} />} color="red" disabled={inUse} onClick={remove}>
+                  Delete "{profile.name}"
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          )}
+        </Group>
+        <Hint>
+          A profile holds the hotspot settings below: Wi-Fi name, channel, max devices, radio settings and engine. The
+          networks and their passwords are shared by all profiles. The profile in use is chosen on the Overview tab.
+        </Hint>
+      </Paper>
+
+      <Group gap="xs">
+        <Text fw={600}>{profile.name}</Text>
+        {inUse ? <Badge variant="light">in use</Badge> : <Badge variant="light" color="gray">not in use: saving changes nothing now</Badge>}
+      </Group>
+
+      <TextInput
+        label="Wi-Fi name (SSID)"
+        description={`${ssidBytes(profile.ssid)}/32 bytes · shared by all networks`}
+        value={profile.ssid}
+        onChange={(e) => edit({ ssid: e.currentTarget.value })}
+        error={ssidError}
+        readOnly={readOnly}
+      />
+      <SwitchRow label="Hidden network" description="Don't broadcast the name; devices must type it in." checked={profile.hidden} onChange={(v) => edit({ hidden: v })} disabled={readOnly} />
+
+      <SectionLabel>Band</SectionLabel>
+      <SegmentedControl
+        value={profile.band5 ? "5" : "2.4"}
+        onChange={(v) => edit({ band5: v === "5" })}
+        data={[
+          { value: "2.4", label: "2.4 GHz" },
+          { value: "5", label: "5 GHz (Shizuku only)" },
+        ]}
+        disabled={readOnly}
+        w="fit-content"
+      />
+      <Hint>
+        Only the phone's own hotspot (Shizuku engine) can use 5 GHz, where the phone allows it. SegAP's own access point
+        (root) is 2.4 GHz only.
+      </Hint>
+
+      {profile.band5 ? (
+        <Select
+          label="Channel (5 GHz)"
+          data={[{ value: "0", label: "Auto" }, ...CHANNELS_5GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+          value={String(profile.channel5)}
+          onChange={(v) => edit({ channel5: Number(v ?? 0) })}
+          allowDeselect={false}
+          w={200}
+          readOnly={readOnly}
+        />
+      ) : null}
+      <Stack gap={4}>
+        <Text size="sm" fw={500}>
+          Channel (2.4 GHz){profile.band5 ? " — used when 5 GHz isn't available" : ""}
+        </Text>
+        <Chip.Group value={String(profile.channel)} onChange={(v) => !readOnly && edit({ channel: Number(v) })}>
+          <Group gap={4}>
+            {CHANNELS_24GHZ.map((c) => (
+              <Chip key={c} value={String(c)} size="xs" disabled={readOnly}>
+                {c}
+              </Chip>
+            ))}
+          </Group>
+        </Chip.Group>
+        <Hint>
+          Channel {profile.channel} · {channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.
+        </Hint>
+      </Stack>
+
+      <SectionLabel>Radio (root engine)</SectionLabel>
+      <Group gap="md" align="flex-start" wrap="wrap">
+        <Stack gap={4}>
+          <Text size="sm" fw={500}>
+            Channel width
+          </Text>
+          <SegmentedControl
+            value={profile.bandwidth40 ? "40" : "20"}
+            onChange={(v) => edit({ bandwidth40: v === "40" })}
+            data={[
+              { value: "20", label: "20 MHz" },
+              { value: "40", label: "40 MHz" },
+            ]}
+            disabled={readOnly}
+          />
+        </Stack>
+        <Select
+          label="Transmit power"
+          data={[{ value: "0", label: "Maximum" }, ...TX_POWERS.map((p) => ({ value: String(p), label: `${p} dBm` }))]}
+          value={String(profile.txPower)}
+          onChange={(v) => edit({ txPower: Number(v ?? 0) })}
+          allowDeselect={false}
+          w={160}
+          readOnly={readOnly}
+        />
+        <NumberInput
+          label="Max devices"
+          min={1}
+          max={MAX_CLIENTS}
+          value={profile.maxClients}
+          onChange={(v) => edit({ maxClients: typeof v === "number" ? v : Number(v) || 1 })}
+          w={130}
+          clampBehavior="strict"
+          allowDecimal={false}
+          readOnly={readOnly}
+        />
+      </Group>
+      <Hint>
+        {profile.bandwidth40
+          ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
+          : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}{" "}
+        Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the hotspot runs.
+      </Hint>
+
+      <SectionLabel>Phone's own Wi-Fi while the hotspot runs</SectionLabel>
+      <Radio.Group value={profile.wifiMode} onChange={(v) => edit({ wifiMode: v === "OFF" ? "OFF" : "KEEP" })}>
+        <Stack gap={6}>
+          <Radio value="KEEP" label="Keep as is" description="If the phone is on Wi-Fi, the hotspot shares that connection (repeater). Otherwise mobile data." disabled={readOnly || profile.iface === "wlan0"} />
+          <Radio value="OFF" label="Turn Wi-Fi off" description="Always share mobile data. Wi-Fi is turned back on when the hotspot stops." disabled={readOnly} />
+        </Stack>
+      </Radio.Group>
+
+      <SectionLabel>Isolation</SectionLabel>
+      <SwitchRow
+        label="Strict isolation (recommended)"
+        description="On: all traffic between devices passes through the phone's firewall, so networks stay separated. Off: all devices on all passwords can reach each other directly over Wi-Fi (needed for casting / discovery)."
+        checked={profile.strictIsolation}
+        onChange={(v) => edit({ strictIsolation: v })}
+        disabled={readOnly}
+      />
+
+      <SectionLabel>Access point MAC address (BSSID)</SectionLabel>
+      <Radio.Group value={profile.macMode} onChange={(v) => edit({ macMode: v === "HARDWARE" ? "HARDWARE" : "RANDOM" })}>
+        <Stack gap={6}>
+          <Radio value="RANDOM" label="Random" description="A made-up address SegAP keeps, so the phone's real one isn't broadcast." disabled={readOnly} />
+          {profile.macMode === "RANDOM" && (
+            <Group gap="xs" pl={32}>
+              <Text ff="monospace" size="sm">
+                {profile.bssid || "—"}
+              </Text>
+              {!readOnly && (
+                <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={12} />} onClick={() => edit({ bssid: randomLocalMac() })}>
+                  New random address
+                </Button>
+              )}
+            </Group>
+          )}
+          <Radio value="HARDWARE" label="Hardware" description="The address the Wi-Fi chip itself gives the hotspot. SegAP learns it at the first start after the phone restarts." disabled={readOnly} />
+        </Stack>
+      </Radio.Group>
+
+      <SectionLabel>Radio interface</SectionLabel>
+      <Radio.Group
+        value={profile.iface}
+        onChange={(v) => edit(v === "wlan0" ? { iface: "wlan0", wifiMode: "OFF" } : { iface: "swlan0", wifiMode: profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
+      >
+        <Stack gap={6}>
+          <Radio value="swlan0" label="swlan0 (recommended)" description="Works alongside the phone's own Wi-Fi connection." disabled={readOnly} />
+          <Radio value="wlan0" label="wlan0 (not recommended)" description="Uses the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile." disabled={readOnly} />
+        </Stack>
+      </Radio.Group>
+
+      <SectionLabel>Engine</SectionLabel>
+      <Radio.Group value={engine} onChange={(v) => edit({ engineMode: v as EngineMode })}>
+        <Stack gap={6}>
+          {ENGINE_MODES.map((m) => (
+            <Radio key={m.value} value={m.value} label={m.label} description={m.description} disabled={readOnly} />
+          ))}
+        </Stack>
+      </Radio.Group>
+      <Hint>
+        {inUse
+          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the app (a running hotspot restarts when needed).`
+          : `"${profile.name}" isn't in use: saving changes nothing now.`}
+      </Hint>
+
+      {naming && (
+        <NameModal
+          opened
+          title={naming === "new" ? "New profile" : "Rename profile"}
+          initial={naming === "new" ? `Profile ${synced.profiles.length + 1}` : profile.name}
+          others={synced.profiles.filter((p) => naming === "new" || p.id !== profile.id).map((p) => p.name)}
+          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use: choose that on the Overview tab.` : undefined}
+          onClose={() => setNaming(null)}
+          onSubmit={(name) => {
+            if (naming === "new") {
+              const r = addProfile(config, name, profile.id);
+              onChange(r.config);
+              setSelected(r.id);
+            } else {
+              onChange(saveProfile(config, { ...profile, name }));
+            }
+            setNaming(null);
+          }}
+        />
+      )}
+    </Stack>
+  );
+}

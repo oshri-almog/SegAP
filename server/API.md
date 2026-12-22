@@ -1,0 +1,421 @@
+# Management server REST API (for the web UI), Phase 1
+
+Base path `/api/v1`. JSON in and out. Times are ISO-8601 strings in responses (`"2026-12-21T10:00:00.000Z"`)
+and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/shared/src/api.ts` and
+`server/shared/src/tailscale.ts` are the source of truth.
+
+- **Auth**: session cookie `segap_sid` (HttpOnly, Secure when behind HTTPS, SameSite=Strict); on the local console
+  `segap_local_sid` (see [Local console](#local-console)).
+- **CSRF**: every non-GET request needs the header `X-Requested-With: segap-ui`.
+- **Errors**: `{ "error": { "code": "…", "message": "…", "details"?: … } }`. The `message` is written for
+  people: show it. Codes:
+
+  | Status | `code` | When |
+  |---|---|---|
+  | 400 | `invalid` | a bad request; `details` lists the problems (for a phone's refusal: the app's own list) |
+  | 400 | `tailscale_credential` | a Tailscale credential or auth key failed a check; `details.checks`: `[TsCheck]` (see [Tailscale](#tailscale)) |
+  | 401 | `unauthenticated` | no session, or it ended; a wrong login (on the local console also a user who is not an admin) |
+  | 403 | `forbidden` | your role does not allow it; also a wrong setup token, a missing CSRF header, a request not from the tailnet, on the local console a Host that is not a loopback name (the message says which) |
+  | 403 | `console_code` | local console only: a login or setup without the current console code |
+  | 403 | `node_forbidden` | the unit refuses admin calls from its uplink side (remote admin off on it) |
+  | 403 | `node_auth` | the unit refused the admin login the server or phone used: set it on the unit's page |
+  | 403 | `node_unapproved` | a change, an action or a configuration read of a unit through a phone not approved for it (`via.approved` false, see Nodes); the message names the phone and says how to fix it: an admin approves the phone on the unit's page, or puts the phone and the unit in the same site |
+  | 404 | `not_found` | |
+  | 409 | `conflict` | changed meanwhile (`details.rev`: the current revision), or already exists |
+  | 409 | `tailscale_no_credentials` | needs Tailscale API access, or the stored credential cannot do it (the message says what is missing: a scope, an OAuth client, a stored auth key; or the credential expired or cannot be decrypted) |
+  | 409 | `tailscale_state` | not possible in Tailscale's current state: already logged in, not logged in, not waiting for approval, not turned off, still starting, busy, already tagged, the original key expiry passed or is unknown, a machine shared in from another tailnet |
+  | 409 | `tailscale_self` | refused, or needs a confirmation, on this server's own machine, or while the server cannot tell which machine is its own |
+  | 423 | `offline` | the phone is not connected, or no phone reaches the unit |
+  | 429 | `rate_limited` | too many attempts (logins, enrollment) |
+  | 500 | `internal` | a server fault (in its log) |
+  | 502 | `device_error` | the phone (or a unit through it) answered with an error; `details` carries the phone's `agentCode` |
+  | 502 | `tailscale_api` | the Tailscale API refused or failed; `details: { status, requestId }` (`status` null: no usable answer, e.g. a timeout). A Tailscale 401 or 403 is never passed on as 401 or 403 |
+  | 503 | `query_too_large` | an analysis ran out of time: narrow the time window or use larger cells |
+  | 503 | `tailscale_unavailable` | no Tailscale control on this server, `tshelper` not answering, or the tailscale container not answering (the message says which and what to do) |
+  | 504 | `device_timeout` | the phone did not answer in time |
+  | 504 | `node_unreachable` | the phone cannot open the unit's web API (remote admin off, or no route to its network) |
+- Roles: **V** viewer, **O** operator, **A** admin (each includes the ones before it).
+
+## Setup and session
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/setup/status` | – | → `{ needsSetup }`; on the local console `{ needsSetup, console: "local" }` |
+| POST `/setup` | – | `{ token, username, password, displayName }` → `{ user }` (only while no user exists; logs in) |
+| POST `/auth/login` | – | `{ username, password }` → `{ user }` |
+| POST `/auth/logout` | V | → `{}` |
+| GET `/auth/me` | V | → `{ user }` |
+| POST `/auth/password` | V | `{ current, password }` → `{}` |
+
+`user`: `{ id, username, displayName, role: "admin"|"operator"|"viewer", disabled, createdAt, lastLoginAt }`.
+Passwords: at least 10 characters.
+
+## Users, sites, enrollment, audit
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/users` | A | → `{ users: [user] }` |
+| POST `/users` | A | `{ username, displayName, role, password }` → `{ user }` |
+| PATCH `/users/:id` | A | `{ displayName?, role?, disabled?, password? }` → `{ user }` |
+| DELETE `/users/:id` | A | → `{}` (not yourself, not the last admin) |
+| GET `/sites` | V | → `{ sites: [{ id, name, notes, deviceCount, nodeCount }] }` |
+| POST `/sites` | A | `{ name, notes? }` → `{ site }` |
+| PATCH `/sites/:id` | A | `{ name?, notes? }` → `{ site }` |
+| DELETE `/sites/:id` | A | → `{}` (devices and nodes keep no site) |
+| GET `/enrollments` | A | → `{ enrollments: [{ id, name, siteId, createdAt, expiresAt, usedAt, deviceId, createdBy }] }` |
+| POST `/enrollments` | A | `{ name?, siteId?, hours? (1-168, default 24) }` → `{ enrollment, code, link, serverUrl }` (`code` shown once) |
+| DELETE `/enrollments/:id` | A | → `{}` |
+| GET `/audit` | A | query `limit (≤500)`, `before` (id), `userId`, `targetType`, `targetId` → `{ entries: [{ id, at, user: { id, username } \| null, action, targetType, targetId, summary, details }] }` |
+
+## Devices (SegAP phones)
+`deviceSummary`: `{ id, name, siteId, online, connectedAt, lastSeenAt, appVersion, model, android, root,
+engine: { state, backend, profileId, profileName, ssid, channel } | null, clientCount, rc32Count,
+battery: { pct, charging, tempC } | null, location: { lat, lon, accM, at } | null, configRev, enrolledAt }`
+
+`configRev` (here, in `telemetry.phone` and in every revision below) is an opaque revision id, the same for the
+same configuration: an HMAC under the server's key, never the phone's own hash (a plain hash of a config with its
+passwords would let a viewer test guessed passwords). `configRev` is null until the server has stored that
+revision. Revisions: `{ id, rev, config, source, createdAt, user, comment }`; `id` names one stored row (`rev`
+repeats when a configuration comes back, e.g. after a rollback).
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/devices` | V | query `siteId?` → `{ devices: [deviceSummary] }` |
+| GET `/devices/:id` | V | → `{ device: deviceSummary, telemetry: <latest tel, normalized: see below>, telemetryAt }` |
+| PATCH `/devices/:id` | O | `{ name?, siteId?, notes? }` → `{ device }`; a changed `siteId` needs A (a phone's site approves it for units, see Nodes; the unchanged value may be sent) |
+| DELETE `/devices/:id` | A | → `{}` (revokes the token, closes its socket, hides it; samples are kept until retention) |
+| GET `/devices/:id/config` | V | query `secrets=1` (A only, audited) → `{ id, rev, config, source, createdAt, user, comment }` (secrets masked as `"••••••"` unless asked) |
+| PUT `/devices/:id/config` | O | `{ config, baseRev, comment? }` → `{ rev, applied }`. `baseRev`: the `rev` the edit started from (the phone's own hash is also taken). Masked secrets in `config` mean "unchanged". 409 when `baseRev` is not the device's current rev (details `{ rev }`), 400 `invalid` with the app's problems, 502 `device_error` with `details.agentCode: "unavailable"` when it changes a USB link and the phone has no root (nothing saved; the message is the app's). |
+| GET `/devices/:id/config/history` | V | → `{ revisions: [{ id, rev, source: "device"\|"server", createdAt, user, comment, summary }] }` (newest first). `summary`: what changed from the row before, by name and count only (`"networks +1 ~1; hotspot settings (ssid)"`, for units the changed sections, `"no change"`); a changed password counts as a change of its network or section |
+| GET `/devices/:id/config/history/:rev` | V | `:rev`: a revision's `id` (that row) or a `rev` (the newest row with it); query `secrets=1` (A, audited) → `{ id, rev, config, … }` |
+| POST `/devices/:id/config/rollback` | O | `{ rev, comment? }` → `{ rev, applied }`. `rev` (1-128 characters): 1-18 digits name a revision's `id` (that stored row); anything else a `rev` (the newest row with it) or the phone's own hash of a stored revision; 404 when no row matches. The comment defaults to `rollback to <first 8 characters of the row's rev> (#<its id>)`, and the audit entry names the row the same way (`details.to: { rev, id }`). |
+| POST `/devices/:id/profile` | O | `{ profileId }` → `{}` |
+| POST `/devices/:id/hotspot` | O | `{ action: "start"\|"stop" }` → `{ state }` |
+| POST `/devices/:id/network` | O | `{ groupId, on }` → `{}` |
+| POST `/devices/:id/ping` | O | `{ target, count? }` → ping result (PROTOCOL.md `diag.ping`) |
+| GET `/devices/:id/logs` | O | query `kind=app\|radio\|usb`, `lines?` → `{ text }` |
+| GET `/devices/:id/series` | V | query `metric`, `from`, `to`, `bucket?` → `{ points: [{ t, … }] }` |
+
+Device metrics: `clients` (count), `rate` (`rx`, `tx` bytes/s), `battery` (`pct`, `tempC`),
+`client:<MAC>` (`rssi`, `down`, `up` kbit/s; the MAC with colons or dashes, any case).
+
+Series (`/devices/:id/series`, `/nodes/:id/series`): `bucket` defaults to about 400 points; at most 5000. Buckets
+under 5 minutes read the raw samples, under an hour the 5-minute averages, else the hourly ones; a range that
+starts before a table's retention reads the next coarser one, and a bucket over averages is rounded up to whole
+averages (`7m` over 5-minute averages gives `10m`).
+
+Normalized telemetry (`telemetry` above): `{ phone: <tel.phone with profileName and group names added>,
+rc32: [{ linkId, serial, name, mode, iface, ip, up, error, nodeId, status: <raw>, clients: <raw>,
+statusAt, clientsAt }] }`.
+
+## Nodes (HaLowRouter units)
+`nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,
+via: { deviceId, deviceName, serial, approved } | null, usbAttached, manageable, parentId, ip,
+link: { kind, upRssi, apRssi, rttMs, loss, at } | null, battery: { pct, voltage } | null,
+temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed", at } | null, fixedPosition, details }`
+
+`details` (`UnitDetails`): what the unit last said about itself in a clients list, HaLowRouter 1.8.1+; null before
+(older firmware never sends it, and a list from older firmware leaves the stored one as it is):
+`{ ifs: [{ iface, role, up }], batteryPct, gps: { state: "no receiver"\|"no fix"\|"fix", sats } | null, uptimeS, at }`.
+`ifs`: the interfaces switched on, in the order halow, wifi, eth, usb; `role` ap, sta, apsta (Wi-Fi AP and
+client), gate (mesh gate), mesh (mesh point), lan or wan (the uplink); `up` false: switched on but not working
+(shown struck through). `batteryPct` null: no battery; `gps` null: GPS switched off; `uptimeS`: at `at`, the
+time the list was fetched. It is written only from a report that may update the unit (see Routes), like the
+list's other values. `halowMode` holds whichever came last, the unit's own status (ap, sta, mesh_gw,
+mesh_point, off) or a 1.8.1 list's HaLow role (ap, sta, gate, mesh): read both.
+
+**Approved phones.** Units are identified by what phones report, so any phone can claim to reach one. A phone
+is approved for a unit when it is:
+- the first phone that reached the unit (on its USB, or in its network's list);
+- a phone an admin approved for the unit (`PATCH { approveVia: true, viaDeviceId }`: the phone the admin was shown
+  as the one the unit is reached through, also when another phone took the route since);
+- a phone in the same site as one of those, or a phone in the unit's site.
+
+Removed phones do not count anywhere: a removed phone is not approved and approves nobody, also not through its
+site. A phone enrolled again is a new phone. "The first phone that reached the unit", exactly: while no phone
+that is not removed is approved for the unit (none reached it yet, or every phone approved for it was removed),
+the next report of the unit by a phone (its USB board or its network's list; a polled status approves nobody)
+that is accepted (see Routes) approves the phone the unit is reached through after that report. That is the
+reporting phone when the report gave it the route; it is the phone that kept the route
+when the reporting phone only lists the unit and another phone has it on its USB, is online and still reaches
+it (then that phone is approved, not the one that reported). Approval goes with the route: the phone approved is
+the one the server reaches the unit through. No phone is approved on first reach for a unit whose HaLow MAC
+another unit with an approved phone has (a phone can report a board with a unit's name and HaLow MAC and a factory
+MAC of its own making, which makes a second unit): only an admin approves a phone for it. Setting the unit's
+login (`credentials`) approves nobody. `via.approved` says whether the phone the unit is reached through now is
+approved.
+
+**Routes.** A phone reaches a unit while it reported it within the **report window**: 3 minutes, or 3 telemetry
+intervals (`telemetry.intervalS` in Settings) when that is longer; a changed interval counts at once. A report is
+the board on its USB, the unit in its network's list, or a status polled through it. The server records this for
+every phone that reports the unit, whether or not that gave it the route. The same window makes a unit
+`online`. While any phone approved for the unit is online and reaches it (the phone the unit is reached through
+or any other), a phone that is not approved takes no route to the unit: neither by listing it nor by claiming it
+as the board on its own USB. Its report about the unit is then ignored: the status it sends for the board, and
+its list entry (name, firmware, battery, last seen, parent, link and link samples). An approved phone takes the
+route back from one that is not. Among phones approved alike, a board on a phone's USB is reached through that
+phone, other units through the last phone that listed them.
+
+Everything one report, or one status polled through a phone, says about one unit (its route, a first-reach
+approval, the phone's reach, the unit's MACs, name and status) is decided and written in one transaction that
+first waits until no other report, polled status or approval of that unit is being written: it waits for every
+other report of the identity it names (factory MAC, HaLow MAC, name), then finds or creates the unit, then waits
+for the unit itself. It decides on what those left: a route another phone took meanwhile is never overwritten,
+two phones that report a unit at the same moment are not both approved, and two phones that report a unit no
+node exists for yet make one unit (the second report finds the first one's unit and route). What a list says
+about links (a unit's parent and link, link samples) is written after that, from what it decided. One route
+change is not part of these transactions: when a live report no longer has a board that was on the phone's USB,
+one statement after them clears that unit's `via.serial` (only while the unit is still reached through that
+phone, which keeps its route, now by IP). It changes no approval, reach or identity.
+
+**Identity and samples.** When several units have one HaLow MAC, a report that names that HaLow MAC is taken for
+the unit its phone is approved for, else for one some phone is approved for, else for the most recently seen.
+A unit's factory MAC and HaLow MAC decide which unit later reports and polled statuses belong to, so they are set
+only from a phone approved for the unit (its reports, or a status polled through it), or from any phone while no
+phone is approved for the unit yet; a phone that is not approved changes neither, also while it carries the
+route. A phone adds samples of a unit (the unit's status, its link, the devices on it) only while it is not
+refused the unit:
+- live: while no phone approved for the unit that reaches it is online, or the phone is approved itself (so a
+  phone that is not approved adds live samples while it may carry the route);
+- buffered (`tel.batch`, telemetry a phone kept while offline): only for the units the phone is approved for, or
+  that no phone (not removed) is approved for. Whether an approved phone reached the unit back then is not known.
+A link (the child's parent, its link, link samples) is used only when the phone is refused neither end, the
+child nor the parent: a phone cannot hang a unit of its own under an AP it is not approved for. These samples
+feed coverage, best-AP and the BASE-order recommendations. Buffered telemetry never moves a route or changes a
+unit's stored state (a unit first seen in it is created).
+
+**Through a phone that is not approved** (such a phone may carry the route while no approved phone that
+reaches the unit is online) the server only reads the unit's status and telemetry, without the stored login
+(the phone uses its own). It sends that phone no login (no `auth`, no `rc32.login.set`), does not read the
+unit's configuration through it, and refuses every change and action with `403 node_unapproved`. Nothing such a
+phone answers is stored as a revision of the unit, so it never becomes the base of a later push (the passwords
+a masked edit keeps, the `admin_pass` a read carries over, the login a push adopts).
+
+With several phones that see the same units and no sites, each unit is approved only for the phone that reached
+it first, and a link between two units approved for different phones is recorded by neither while both phones
+are online and reach them: put the phones (or the phones and the units) in one site, or approve a phone on the
+unit's page while the unit is shown reached through it (which it is only while no approved phone that reaches
+the unit is online).
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/nodes` | V | query `siteId?`, `deviceId?` → `{ nodes: [nodeSummary] }` |
+| GET `/nodes/:id` | V | → `{ node, status: <raw /api/status> \| null, statusAt, devices: [ device rows from the network's /api/clients attached to this unit ] }` |
+| PATCH `/nodes/:id` | O | `{ name?, siteId?, fixedPosition?: { lat, lon } \| null }` → `{ node }`; a changed `siteId` needs A (the unchanged value may be sent); A only: `{ credentials: { user, pass } }` (the unit's login; a login pending for its next restart is dropped; approves no phone) and `{ approveVia: true, viaDeviceId }` (approves phone `viaDeviceId` for this unit: send the `via.deviceId` the admin was shown, which is approved also when another phone took the route since; 400 without `viaDeviceId`, for a phone that is not enrolled or was removed, and for one that never reached the unit). Audited. |
+| GET `/nodes/:id/config` | V | query `secrets=1` (A, audited) → `{ id, rev, config, source, createdAt, user, comment, fetchError? }`: read from the board (stored as a revision when new); when the board cannot be read (its phone offline, the unit offline or refusing, a timeout, or the phone it is reached through is not approved for it: then it is not asked) the last stored revision with `fetchError`, the reason. The error itself (e.g. `node_unapproved`) only when nothing is stored. |
+| PUT `/nodes/:id/config` | O | `{ config, baseRev?, apply?: true, comment? }` → `{ rev, message }` (the board reboots unless `apply: false`). Only through an approved phone (`node_unapproved`). The admin login the board's saved config holds afterwards (a changed `sys.admin_pass` or `sys.admin_user`; empty `admin_pass` = unchanged): applied now, it becomes the login the server uses for the unit, and the phone of an RC32 on its USB gets it (`rc32.login.set`). With `apply: false` the board runs its current login until it restarts, and so does the server: the new one is kept as pending, and the first call the unit refuses after its restart (any restart; the server also asks a USB board every minute while a login is pending) is repeated with it, which then becomes the unit's login (the phone is told; audit `node.login.switched`). |
+| GET `/nodes/:id/config/history` | V | → `{ revisions: [{ id, rev, … }] }` |
+| GET `/nodes/:id/config/history/:rev` | V | `:rev` as for devices; query `secrets=1` (A, audited) → `{ id, rev, config, … }` |
+| POST `/nodes/:id/config/rollback` | O | `{ rev, comment? }` → `{ rev, message }`: the stored revision with its own passwords, applied (as PUT, also only through an approved phone). `rev` as for devices (1-18 digits: an `id`; else a `rev`, the newest row with it; 404 when none); comment and audit as for devices. |
+| POST `/nodes/:id/action` | O | `{ action: "reboot"\|"ping"\|"scan"\|"log"\|"fwup-check"\|"fwup-install", args? }` → board's JSON answer. Every action only through an approved phone (`node_unapproved`). |
+| GET `/nodes/:id/series` | V | query `metric`, `from`, `to`, `bucket?` → `{ points }` |
+
+Node metrics: `link` (`upRssi`, `apRssi`, `rttMs`, `loss`), `system` (`heapKb`, `tempC`, `uptimeS`),
+`battery` (`pct`, `voltage`), `clients` (count).
+
+## Topology, overview, settings
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/topology` | V | query `deviceId?` or `siteId?` → `{ nodes: [{ id, kind: "phone"\|"unit"\|"device"\|"internet", label, sub, refId, online, ip, mac, siteId, lastSeenAt, viaPhone, unit, phone, device }], edges: [{ from, to, kind, upRssi, apRssi, rttMs, loss, at }] }` (below) |
+| GET `/overview` | V | → `{ devices: { total, online }, nodes: { total, online }, clients, weakLinks: [ … ], recentEvents: [ … ] }` |
+| GET `/settings` | A | → `{ retention: { rawDays, fiveMinDays, hourDays }, telemetry: { intervalS, watchIntervalS, location } }` |
+| PUT `/settings` | A | same shape → same. `telemetry.intervalS` (10-3600): seconds between a phone's reports; the report window (a unit online, a phone reaching it, see Nodes) is 3 of them, at least 3 minutes. Connected phones are asked to reconnect for the new values. Retention: `rawDays` ≥ 2, `fiveMinDays` ≥ 4, `hourDays` ≥ 30 (the averages are refreshed from the table below over its last 1 and 3 days), and raw ≤ 5-minute ≤ hourly (`RETENTION_MIN`, `retentionProblem` in shared). |
+
+Topology (`Topology` in shared): per phone (by name), the phone, its hotspot clients, the units reached through
+it, their devices; node ids `internet`, `phone:<id>`, `node:<id>`, `client:<phone id>:<mac>`, `dev:<mac>`.
+- Every node: `online` (phones and units: online now; devices: active in their list, and never while the phone
+  that reported it is offline; the internet: null), `ip`, `mac`, `siteId`, `lastSeenAt`, `viaPhone` (the phone's
+  name a unit or device is reached through; null for phones). `unit`, `phone` and `device` are null except on
+  their own kind.
+- Phone: `ip` its tailnet address (null when not known), `phone: { batteryPct, charging, appVersion, model }`.
+- Unit: `mac` its HaLow MAC, else its factory MAC; `unit: { halowMode, fw, board, usbAttached, details,
+  batteryPct, hasPosition }`. `halowMode` and `details` as in `nodeSummary`; `batteryPct` from its own status,
+  else `details.batteryPct`; `hasPosition`: it is on the map (GET `/geo/map`).
+- Device: `device: { iface, on, lastSeenS }`: `iface` halow, wifi, eth or usb (a phone's hotspot clients: wifi);
+  `on` the unit's (or phone's) name whose list it is in; `lastSeenS` seconds since that unit last saw it, at the
+  time of the report (`lastSeenAt` counts it in). `siteId` is the unit's or phone's. Each MAC once in the
+  whole answer (the first phone's entry when several phones' networks list it). Not listed: routers (a list's
+  `kind: "router"`, or the older `router: true`), the units themselves, and the phone's own end of its USB link,
+  which the board on that USB lists as a USB device (a device on another unit's USB is listed).
+- Edges: `kind` `uplink` (internet → phone), `usb` (phone → the board on its USB), `halow`, `mesh` (a HaLow link
+  where either end is in a mesh: mode gate, mesh, mesh_gw or mesh_point), `wifi`, `eth`, `usb` (a unit's
+  device), `unknown` (a unit whose parent is not known). `at`: when the values were reported (a unit link's
+  `link.at`, the report of a device's list), null when there are none (`uplink`, `unknown`). A `usb` edge carries
+  the board's own reading of its uplink (`rttMs`, `loss`) when that uplink is the USB (its `ifs` list `usb` as
+  `wan`, or its status's `wan.iface` is `usb`).
+
+## Tailscale
+*Admin → Tailscale*: this server's own Tailscale, the tailnet's machines, Tailscale API access and the stored auth
+key. Every route is admin only (viewers and operators get 403), also on the local console. Types and schemas:
+`server/shared/src/tailscale.ts`.
+
+The server reads and changes its own Tailscale only through `tshelper` (`MGMT_TS_HELPER`, README "What the server
+may do to Tailscale"). Without it, `state` is `not_configured` and the changes to this server (login, logout,
+resume, self/approve, self/tags) give 503 `tailscale_unavailable`; the parts that use the Tailscale API still
+work. The Tailscale API is used with the stored credential (an OAuth client or an access token): its failures are
+logged with Tailscale's request ID and give 502 `tailscale_api`, never 401 or 403. A change to this server waits
+up to 2 s for a monitor round in progress (the server checks its Tailscale every 10 s), then gives 409
+`tailscale_state` ("Tailscale is busy …"); so does a change while `tshelper` is making another one.
+
+| Method, path | Role | Body → response | Per minute |
+|---|---|---|---|
+| GET `/tailscale/status` | A | query `page=1` → `TsStatus`. Re-read when the last read is older than 3 s. `page=1` is the Tailscale page's poll: while logged out, automatic re-login then waits 15 min (the page shows the login link) | – |
+| POST `/tailscale/login` | A | `{ method: "link", fresh? }` \| `{ method: "oauth" }` \| `{ method: "stored-key" }` \| `{ method: "key", key }` → `{ status, loginUrl, message }`. Only while `NeedsLogin` (409 `tailscale_state`). `link`: the pending login link, or with `fresh: true` a new one (it waits up to 10 s for it; `loginUrl` null and the message say when there is none yet); either way automatic re-login then waits 15 min. The key methods need the login link to be there or 15 s in `NeedsLogin` (409 "still starting"). `oauth` needs an OAuth client that can create keys, `stored-key` a stored key (409 `tailscale_no_credentials`). `key` (`tskey-auth-…`) is used once and never stored. A key Tailscale refuses is a 200 whose `message` starts with "The login failed:" | 5 |
+| POST `/tailscale/logout` | A | `{ confirm, autoRelogin?: false }` → `TsStatus`. Only while `Running`; `confirm` is the machine name, typed (400 `invalid` otherwise). Pauses automatic re-login ("logged out by <user>") unless `autoRelogin`. The server then leaves the tailnet: this answer is its last one there | 3 |
+| POST `/tailscale/resume` | A | `{}` → `TsStatus`: turns Tailscale on. Only while `Stopped` | 3 |
+| POST `/tailscale/self/approve` | A | `{}` → `TsStatus`: approves this server's machine. Only while `NeedsMachineAuth`; needs API access that can change machines | 5 |
+| POST `/tailscale/self/tags` | A | `{ tags?, confirm: true }` → `TsStatus`: tags this server (`tags`, else the OAuth client's tags, else `tag:segap-mgmt`) and turns its key expiry off. Only while `Running`; needs API access that can change machines; 409 `tailscale_state` when it carries them already. When turning key expiry off fails after the tagging, the 502 says so (and the audit entry) | 3 |
+| GET `/tailscale/devices` | A | query `refresh=1` (re-read when the list is older than 5 s) → `TsDevicesResponse` | 30 |
+| POST `/tailscale/devices/:nodeId/approve` | A | `{}` → `{}` | 20 |
+| POST `/tailscale/devices/:nodeId/name` | A | `{ name, confirmSelf? }` → `{}`. `name`: one DNS label, 1-63 lowercase letters, digits and dashes (lower-cased). For this server, or any machine while the server cannot tell which machine is its own: 409 `tailscale_self` without `confirmSelf: true` (its HTTPS address changes) | 20 |
+| POST `/tailscale/devices/:nodeId/key-expiry` | A | `{ disabled, confirm? }` → `{}`. Turning it back on (`disabled: false`) needs `confirm: true` (400 `invalid`), and is refused (409 `tailscale_state`) when the machine's original expiry has passed, or, for this server (or a machine that may be it), when that date is unknown | 20 |
+| DELETE `/tailscale/devices/:nodeId` | A | → `{}`. Never this server's own machine, and no machine while the server cannot tell which one is its own (409 `tailscale_self`) | 20 |
+| GET `/tailscale/credentials` | A | → `TsCredentials` (secrets as `"••••••"`) | – |
+| PUT `/tailscale/credentials/api` | A | `{ kind: "oauth", secret, clientId?, tags }` \| `{ kind: "token", token }` → `{ credentials, checks, warnings }`. The secret is always sent in full. Stored only when the checks pass, else 400 `tailscale_credential` with `details.checks` and nothing stored (below) | 10 |
+| DELETE `/tailscale/credentials/api` | A | → `TsCredentials` (the secret is deleted; revoke it in the admin console too) | 10 |
+| POST `/tailscale/credentials/api/test-mint` | A | `{}` → `{ checks }`: creates a key the way a re-login does (single-use, pre-approved, the client's tags, 1 h; 24 h when the API refuses 1 h) and deletes it at once. Needs an OAuth client that can create keys (409 `tailscale_no_credentials`). The API's refusal is a failed check (with Tailscale's request ID), not an error | 3 |
+| PUT `/tailscale/credentials/authkey` | A | `{ key, expiresAt? }` → `{ credentials, checks, warnings }`. 400 `tailscale_credential` when it is not an auth key (`tskey-auth-…`) or Tailscale says it is expired or revoked. `expiresAt` is used when the API cannot read the key. Never tried out by logging in with it | 10 |
+| DELETE `/tailscale/credentials/authkey` | A | → `TsCredentials` | 10 |
+| PATCH `/tailscale/settings` | A | `{ autoRelogin?, reclaimName?, unpause?: true }` → `TsCredentials`. `unpause` ends a pause of automatic re-login | 10 |
+
+`:nodeId` is a machine's node ID (`TsDevice.nodeId`, letters and digits); anything else is 404, and so is a node
+the API does not know. The machine actions (approve, name, key-expiry, delete) need API access that can change
+machines (409 `tailscale_no_credentials`, the message says what is missing). A machine shared in from another
+tailnet cannot be approved, renamed, changed or removed here (409 `tailscale_state`).
+
+**Checks when saving API access.** OAuth client: the format (a typed client ID must be the secret's), the token
+exchange (its scopes), reading machines (needs Devices: Core, read or write), and the same tailnet (the list holds
+this server's machine or one of its addresses; skipped with `ok: null` while the server is not logged in). Whether
+it can change machines and create keys is reported as a check with `ok: null` when it cannot, not as a failure.
+`warnings`: that the server is not tagged with the client's tags yet (no automatic re-login with it until it is),
+and always what the client can do and how to limit it. Access token: the format, the same tailnet, and its expiry
+(best effort). **Checks when saving an auth key:** the format, then, with API access that can read keys, the
+key's expiry and settings. `warnings`: could not read its settings; single use; ephemeral; not pre-approved; no
+tag; tags this server does not carry; expiring within 14 days.
+
+**Types** (times are ISO strings):
+- `TsStatus`: `{ state, checkedAt, version, unavailable: { reason: "helper"|"tailscaled", detail } | null, loginUrl,
+  self: TsSelf | null, tailnet, health: [string], restartLoop, publicUrl, publicUrlMatches, api: { configured,
+  canRead, canAct, canMint, tags }, selfTagged, deauthorized, reclaim: { previousName, result } | null, relogin }`.
+  - `state`: tailscaled's state (`NoState`, `NeedsLogin`, `NeedsMachineAuth`, `Stopped`, `Starting`, `Running`,
+    `InUseOtherUser`), `unavailable` (`tshelper` or the tailscale container not answering: `unavailable.reason`),
+    or `not_configured` (no `MGMT_TS_HELPER`).
+  - `self`: `{ nodeId, machineName, dnsName, hostName, httpsUrl, ips, keyExpiry, keyExpiryDisabled, online, tags,
+    createdAt }`.
+  - `loginUrl`: the login link while logged out. Shown to admins only, never logged or audited.
+  - `restartLoop`: the tailscale container came back 3 times within 10 min (restarts the server caused, by a
+    logout or a refused key, are not counted).
+  - `publicUrlMatches`: whether `MGMT_PUBLIC_URL`'s host is this server's HTTPS name; null when that is unknown.
+  - `selfTagged`: with an OAuth client while `Running`, whether this server carries the client's tags; else null.
+  - `deauthorized`: waiting for approval because an admin de-authorized the machine in the admin console.
+  - `reclaim`: while the server removes its previous machine to take its name back (after a re-login as a new
+    machine).
+  - `relogin`: `{ enabled, paused: { reason, at } | null, method: "oauth"|"authkey"|null, cause, lastAttemptAt,
+    lastResult, nextAttemptAt, blocked, holdUntil }`. `cause` (while `NeedsLogin`): `first-login`, `new-volume`,
+    `key-expired` (these allow an automatic re-login), `expired-early`, `removed` (these pause it), `unknown` (log
+    it in by hand), `checking` (asking the API). `method`: what an automatic re-login would use; `blocked`: why
+    none will run now; `holdUntil`: waiting while someone has the login link open.
+- `TsDevicesResponse`: `{ source: "api"|"local"|"none", fetchedAt, devices: [TsDevice], apiError: { message,
+  status } | null, selfKnown, unmatchedPhones: [{ deviceId, name, online, tailnetIp }] }`. `api`: every machine,
+  from the Tailscale API (cached 30 s); `local`: only what tailscaled sees (no API access, or the API failed:
+  `apiError`); `none`: neither. `selfKnown: false`: the server cannot tell which machine is its own, so every
+  delete is refused. `unmatchedPhones`: enrolled phones not linked to any machine.
+- `TsDevice`: `{ nodeId, name, fqdn, hostname, os, ips, online, lastSeen, createdAt, authorized, keyExpiry,
+  keyExpiryOriginal, keyExpiryDisabled, expired, tags, owner, external, ephemeral, clientVersion, updateAvailable,
+  isSelf, isYou, path: { kind: "direct"|"peer-relay"|"derp", via } | null, phone: { deviceId, name, online,
+  deleted, match: "node"|"ip"|"network", network } | null, phoneCandidates: [{ deviceId, name, network }] }`.
+  `keyExpiryOriginal`: the key's expiry, also while expiry is off. `owner`: the user, for an untagged machine.
+  `external`: shared in from another tailnet. `isYou`: the machine this request came from. `path`: this server's
+  connection to it. `phone`: the enrolled phone it belongs to, matched by the machine its agent connects from
+  (`node`), else that machine's address (`ip`), else a SegAP network's machine name `segap-<network name>`
+  (`network`); when two phones have a network of that name, `phone` is null and `phoneCandidates` names them.
+- `TsCredentials`: `{ api: { kind: "oauth"|"token", id, secret: "••••••", scopes, tags, expiresAt, savedAt,
+  savedBy, lastOkAt, lastError, canRead, canAct, canMint } | null, authKey: { keyId, key: "••••••", expiresAt,
+  reusable, ephemeral, preauthorized, tags, savedAt, savedBy, lastUsedAt, lastResult, failed, warnings } | null,
+  settings: { autoRelogin, reclaimName } }`. `canMint`: an OAuth client with tags that can create auth keys.
+- `TsCheck`: `{ name, ok, message }`; `ok` null: skipped, or a warning.
+
+A phone's tailnet address and machine are recorded each time its agent connects (`tailscale serve` passes the
+address on; `tshelper` says which machine has it). For phones enrolled earlier, migration 007 takes the address
+from their enrollment's audit entry.
+
+**Audit** (target `tailscale` or `tailnet_device` with the node ID; automatic actions have no user; secrets, keys
+and login links never in `details`): `tailscale.login` (also a request for a new login link, with `method:
+"link"`), `tailscale.relogin.auto`, `tailscale.relogin.paused`, `tailscale.relogin.resumed`, `tailscale.logout`,
+`tailscale.resume`, `tailscale.self.approve`, `tailscale.self.tag`, `tailscale.self.reclaim`,
+`tailscale.device.approve`, `tailscale.device.rename`, `tailscale.device.key_expiry`, `tailscale.device.remove`,
+`tailscale.api.save`, `tailscale.api.clear`, `tailscale.api.test_mint`, `tailscale.authkey.save`,
+`tailscale.authkey.clear`, `tailscale.settings.update`. A manual change that fails is not audited (it returns the
+error); an automatic one is, and so is a key login an admin started that Tailscale refused.
+
+## Local console
+A second listener for this server's Tailscale settings, for when the tailnet cannot reach the server (README,
+"Local console"). It listens on the shared network namespace's `eth0` address at `MGMT_LOCAL_PORT` (never on the
+tailnet); the compose service `console`, off by default, publishes it on the Docker host as `MGMT_LOCAL_URL`
+(`http://127.0.0.1:8081`). JSON, errors, the CSRF header and the rate limits are as on the main listener. It
+serves only:
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/setup/status` | – | → `{ needsSetup, console: "local" }` |
+| POST `/setup` | – | as on the main listener; needs the console code |
+| POST `/auth/login` | – | as on the main listener; admins only; needs the console code |
+| POST `/auth/logout` | V | → `{}` |
+| GET `/auth/me` | V | → `{ user }` |
+| `/tailscale/*` | A | as above |
+
+and the UI. Everything else is 404: no other API route, no `/auth/password`, no live socket, no agent routes.
+- **Console code:** login and setup need the header `x-segap-console-code`, checked before the body is read and
+  before the rate limit; without the current code: 403 `console_code` ("The console code is missing or out of
+  date: run docker compose exec server node api/dist/tools/tscheck.js and open the link it prints."). The server
+  makes a new code at every start, logs it with the link `<MGMT_LOCAL_URL>/#code=<code>`, and writes it to
+  `/tmp/segap-console-code` (mode 0600) in its container, where tscheck reads it. The page takes the code from the
+  link's fragment, keeps it for its tab (`sessionStorage`), removes it from the address bar and sends it with
+  every request.
+- **Host:** only `127.0.0.1`, `localhost` and `[::1]`, any port; otherwise 403 `forbidden` ("open the local
+  console as <MGMT_LOCAL_URL>").
+- **Sessions:** cookie `segap_local_sid` (HttpOnly, SameSite=Strict, not Secure: plain http on loopback), 2 h. A
+  console session is refused on the main listener, and a main session on the console (401).
+- **Admins only:** a wrong password, an unknown or disabled user and a user who is not an admin all get the same
+  401: "wrong username or password (the local console is for admins only)".
+- `X-Forwarded-For` is ignored: every client arrives through the console's forwarder.
+- Audit: `setup`, `auth.login` ("… logged in on the local console") and `auth.login.failed` carry
+  `details.console: "local"`.
+
+## Live updates
+`GET /api/v1/live` (WebSocket, session cookie). Server → UI: `{ type: "device", device: deviceSummary }`,
+`{ type: "node", node: nodeSummary }`, `{ type: "telemetry", deviceId, at }`, `{ type: "audit", entry }`.
+UI → server: `{ watch: { deviceId } }` or `{ watch: { nodeId } }` (the server keeps the related phone in
+watch mode while at least one UI watches it), `{ watch: null }`.
+The upgrade needs the server's own `Origin` (the public URL, or this server's HTTPS address as Tailscale reports
+it, once the server has read it; with `MGMT_ALLOW_SOURCES=any` also `http://localhost:*` and
+`http://127.0.0.1:*`), else `403`.
+The local console has no live socket. Frames that are not one of these messages are ignored. The session is
+checked again every 30 s and before each message: when it ends (logout, expiry, a password change or reset,
+the user disabled or deleted) the socket closes with code 4401; a changed role applies at once.
+
+## Phase 2: maps and signal by location
+Positions: a unit's own GPS (the RC32 on a phone's USB through telemetry; other units through the server's
+status poll when they allow admin calls), else a fixed position set on the node (`PATCH /nodes/:id`
+`fixedPosition`), else the phone's position for the RC32 on its USB. A node's `position` is the last one known
+and `at` says when it was taken (show one older than 30 minutes as stale). Samples (links, scans, unit status)
+are placed where the unit was at the sample's time: its GPS or phone position only when taken within 10 minutes
+of it, else its fixed position, else no location. Telemetry buffered while offline (`tel.batch`) never takes
+today's position: the RC32 on the phone's USB gets its own GPS fix of then, else its fixed position, else the
+phone's location of then; other units their fixed position, else none. Windows: `from`/`to` (default the last
+7 days; tracks: the last day). Signal values are dBm; a sample's signal is the unit's own reading of its AP
+(`up_rssi`), else the AP's reading of it; HaLow scans add every BSS heard at the scanner's position.
+
+| Method, path | Role | Query/body → response |
+|---|---|---|
+| GET `/geo/map` | V | → `{ nodes: [{ id, name, lat, lon, source, parentId, link, halowMode, online, fixed }], phones: [{ id, name, lat, lon, online, at }] }` |
+| GET `/geo/coverage` | V | `from?`, `to?`, `cellM` (hexagon side, 5-2000, default 25), `ap?` (node id or BSSID), `minSamples?` (default 1) → `{ cells: [{ geometry (GeoJSON Polygon), ap, apName, n, rssiMed, rssiP10, rssiP90, rttMed, lossAvg }], truncated }` (one per hexagon and AP) |
+| GET `/geo/best-ap` | V | `from?`, `to?`, `cellM` (default 25), `minSamples?` (default 3) → `{ cells: [{ geometry, ap, apName, rssiMed, n, runnerUp: { ap, apName, rssiMed, n } \| null }], truncated }` |
+| GET `/geo/recommendations` | V | `from?`, `to?`, `radiusM?` (75), `marginDb?` (6), `minSamples?` (5) → `{ recommendations: [{ nodeId, name, position, current: { ap, apName, rssiMed }, candidates: [{ ap, apName, bssid, rssiMed, n, lossAvg }], best: { ap, apName, bssid, rssiMed, gainDb } \| null, proposedBases: [BSSID], currentBases: [BSSID] \| null, reason, manageable, online }], truncated }`; `manageable` and `online` as in `nodeSummary` (offer to apply an order only when both are true; applying still needs an approved phone) |
+| GET `/nodes/:id/track` | V | `from`, `to` → `{ points: [{ t, lat, lon, upRssi, apRssi, rttMs, loss, apId }], telemetryIntervalS }` (time order; every sample up to 2000, more are averaged into at most 2000 equal time buckets over the span that has samples). `telemetryIntervalS`: the interval set in Settings (unwatched, a unit is sampled about that often); the UI breaks the line only at a gap longer than 3 intervals, at least 15 minutes |
+| POST `/nodes/:id/bases` | O | `{ bases: [BSSID, …] (1-4), apply?: true, comment?, baseRev? }` → `{ rev, message }`: sets the remote's preferred BASE order (`halow.bases`, names kept with their BSSID) on top of the configuration the board has now. `baseRev`: the `rev` the order was chosen from (GET `/nodes/:id/config`); `409 conflict` (`details.rev`: the current one) when the board's configuration is another one now. Only through an approved phone (`node_unapproved`). |
+
+`POST /nodes/:id/action` with `scan` also stores the scan results for the coverage map.
+
+Limits of the analyses (coverage, best AP, recommendations): a window of at most 400 days; at most 500 000 samples
+(`truncated: true` when the window held more: some were left out); each statement at most 20 s, else `503
+query_too_large`. Hexagons are those of one grid aligned to the Web Mercator origin, so a cell is the same place
+in every answer and keeps the asked size however far apart the samples are.

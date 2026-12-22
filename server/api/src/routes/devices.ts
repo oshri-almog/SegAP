@@ -1,0 +1,227 @@
+/* Devices (SegAP phones): list, detail, config with history, actions, diagnostics, series. */
+import type { FastifyInstance } from "fastify";
+import {
+  configPutSchema, devicePatchSchema, hotspotActionSchema, hotspotResultSchema, logsResultSchema, networkEnableSchema,
+  pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail,
+} from "@segap/shared";
+import { z } from "zod";
+import { audit } from "../audit.js";
+import { hasRole, requireRole } from "../auth.js";
+import type { Ctx } from "../context.js";
+import { exec, iso, one } from "../db.js";
+import { forbidden, idParam, notFound, parse, parseTime } from "../http.js";
+import { clearRevision, history, latestRevision, pushDeviceConfig, revision, storeChangeResult } from "../services/configs.js";
+import { deviceSummary, getDeviceRow, idNamesSql, listDevices, profileNames, toDeviceSummary } from "../services/devices.js";
+import { deviceSeries } from "../services/series.js";
+
+const wantSecrets = (q: unknown) => (q as { secrets?: string } | undefined)?.secrets === "1";
+
+export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
+  const mustExist = async (id: string) => {
+    const d = await getDeviceRow(ctx.db, id);
+    if (!d) throw notFound("no such phone");
+    return d;
+  };
+
+  app.get("/api/v1/devices", async (req) => {
+    requireRole(req, "viewer");
+    const q = parse(z.object({ siteId: z.string().uuid().optional() }), req.query);
+    return { devices: await listDevices(ctx.db, q.siteId) };
+  });
+
+  app.get("/api/v1/devices/:id", async (req) => {
+    requireRole(req, "viewer");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const names = (await profileNames(ctx.db, [id])).get(id);
+    // the boards' node ids, by factory MAC from their status
+    const tel = d.last_tel;
+    const rc32 = [];
+    for (const r of tel?.rc32 ?? []) {
+      const status = r["status"] as { sys?: { mac?: string; hostname?: string } } | null | undefined;
+      const mac = status?.sys?.mac?.toUpperCase().replace(/[^0-9A-F]/g, "").match(/../g)?.join(":") ?? null;
+      const node = mac
+        ? await one<{ id: string }>(ctx.db, "SELECT id FROM nodes WHERE factory_mac = $1", [mac])
+        : status?.sys?.hostname
+          ? await one<{ id: string }>(ctx.db, "SELECT id FROM nodes WHERE lower(hostname) = lower($1) ORDER BY last_seen_at DESC LIMIT 1", [status.sys.hostname])
+          : null;
+      rc32.push({ ...r, nodeId: node?.id ?? null });
+    }
+    const groups = await one<{ g: { id: string | null; name: string | null }[] | null }>(ctx.db,
+      `SELECT ${idNamesSql("config->'groups'")} AS g FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1`, [id]);
+    const groupNames = Object.fromEntries((groups?.g ?? []).filter((g) => g.id != null).map((g) => [g.id!, g.name ?? g.id!]));
+    const profileId = tel?.phone?.engine?.profileId ?? null;
+    const device = toDeviceSummary(d, names);
+    const out: DeviceDetail = {
+      device,
+      // the phone's configRev is a plain hash of its config (passwords included): only its revision id is shown
+      telemetry: tel
+        ? { ...tel, phone: { ...tel.phone, configRev: device.configRev, profileName: (profileId && names?.get(profileId)) || null, groupNames }, rc32 }
+        : null,
+      telemetryAt: iso(d.last_tel_at),
+    };
+    return out;
+  });
+
+  app.patch("/api/v1/devices/:id", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const b = parse(devicePatchSchema, req.body);
+    // a phone's site approves it for the site's units and for the units the site's other phones are approved for
+    // (services/nodes.ts approvedSql)
+    if (b.siteId !== undefined && (b.siteId ?? null) !== d.site_id && !hasRole(me, "admin")) {
+      throw forbidden("only admins move phones between sites (a phone's site approves it for units)");
+    }
+    await exec(ctx.db,
+      `UPDATE devices SET name = coalesce($2, name), notes = coalesce($3, notes),
+              site_id = CASE WHEN $4::boolean THEN $5::uuid ELSE site_id END WHERE id = $1`,
+      [id, b.name ?? null, b.notes ?? null, b.siteId !== undefined, b.siteId ?? null]);
+    await audit(ctx.db, { userId: me.id, action: "device.update", targetType: "device", targetId: id,
+      summary: `updated ${Object.keys(b).join(", ")}`, ip: req.ip });
+    void ctx.live.pushDevice(id);
+    return { device: await deviceSummary(ctx.db, id) };
+  });
+
+  app.delete("/api/v1/devices/:id", async (req) => {
+    const me = requireRole(req, "admin");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    await exec(ctx.db, "UPDATE devices SET deleted_at = now(), token_hash = NULL, online = false WHERE id = $1", [id]);
+    await exec(ctx.db, "UPDATE nodes SET via_device_id = NULL, via_serial = NULL WHERE via_device_id = $1", [id]);
+    ctx.agents.kick(id);
+    await audit(ctx.db, { userId: me.id, action: "device.delete", targetType: "device", targetId: id, summary: `removed ${d.name}`, ip: req.ip });
+    return {};
+  });
+
+  /* ---------------------------------------------------------------- config */
+  app.get("/api/v1/devices/:id/config", async (req) => {
+    const u = requireRole(req, "viewer");
+    const id = idParam(req);
+    await mustExist(id);
+    const secrets = wantSecrets(req.query);
+    if (secrets && !hasRole(u, "admin")) throw forbidden("only admins see secrets");
+    const r = await latestRevision(ctx.db, ctx.ring, "device", id, secrets);
+    if (!r) throw notFound("no configuration received from this phone yet");
+    if (secrets) {
+      await audit(ctx.db, { userId: u.id, action: "device.config.secrets", targetType: "device", targetId: id, summary: "viewed the configuration with passwords", ip: req.ip });
+    }
+    return r;
+  });
+
+  app.put("/api/v1/devices/:id/config", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const b = parse(configPutSchema, req.body);
+    const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, b.config, b.baseRev, me.id, b.comment ?? null);
+    await audit(ctx.db, { userId: me.id, action: "device.config.put", targetType: "device", targetId: id,
+      summary: `changed the configuration of ${d.name}${b.comment ? `: ${b.comment}` : ""}`, details: { rev: res.rev }, ip: req.ip });
+    void ctx.live.pushDevice(id);
+    return res;
+  });
+
+  app.get("/api/v1/devices/:id/config/history", async (req) => {
+    requireRole(req, "viewer");
+    const id = idParam(req);
+    await mustExist(id);
+    return { revisions: await history(ctx.db, ctx.ring, "device", id) };
+  });
+
+  /** :rev is a revision id, or a revision's row id (`id`: that one stored row). */
+  app.get("/api/v1/devices/:id/config/history/:rev", async (req) => {
+    const u = requireRole(req, "viewer");
+    const id = idParam(req);
+    const rev = (req.params as { rev: string }).rev;
+    const secrets = wantSecrets(req.query);
+    if (secrets && !hasRole(u, "admin")) throw forbidden("only admins see secrets");
+    const r = await revision(ctx.db, ctx.ring, "device", id, rev, secrets);
+    if (!r) throw notFound("no such revision");
+    if (secrets) {
+      await audit(ctx.db, { userId: u.id, action: "device.config.secrets", targetType: "device", targetId: id,
+        summary: `viewed configuration revision ${r.rev.slice(0, 8)} with passwords`, details: { rev: r.rev, id: r.id }, ip: req.ip });
+    }
+    return r;
+  });
+
+  app.post("/api/v1/devices/:id/config/rollback", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const b = parse(rollbackSchema, req.body);
+    // b.rev is a row id or a revision id (clearRevision): audit and comment name the row it resolved to
+    const target = await clearRevision(ctx.db, ctx.ring, "device", id, b.rev);
+    const base = d.config_rev ?? (await latestRevision(ctx.db, ctx.ring, "device", id, false))?.rev;
+    if (!base) throw notFound("no configuration received from this phone yet");
+    const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, target.config, base, me.id, b.comment ?? `rollback to ${target.label}`);
+    await audit(ctx.db, { userId: me.id, action: "device.config.rollback", targetType: "device", targetId: id,
+      summary: `rolled ${d.name} back to ${target.label}`, details: { to: { rev: target.rev, id: target.id }, rev: res.rev }, ip: req.ip });
+    void ctx.live.pushDevice(id);
+    return res;
+  });
+
+  /* ---------------------------------------------------------------- actions */
+  app.post("/api/v1/devices/:id/profile", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const b = parse(profileSelectSchema, req.body);
+    const data = await ctx.agents.request(id, "profile.select", { id: b.profileId }, 30_000);
+    await storeChangeResult(ctx.db, ctx.ring, id, data, me.id, `profile ${b.profileId}`);
+    await audit(ctx.db, { userId: me.id, action: "device.profile", targetType: "device", targetId: id,
+      summary: `${d.name}: profile ${b.profileId}`, ip: req.ip });
+    return {};
+  });
+
+  app.post("/api/v1/devices/:id/hotspot", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const b = parse(hotspotActionSchema, req.body);
+    const res = hotspotResultSchema.parse(await ctx.agents.request(id, b.action === "start" ? "hotspot.start" : "hotspot.stop", {}, 45_000));
+    await audit(ctx.db, { userId: me.id, action: `device.hotspot.${b.action}`, targetType: "device", targetId: id,
+      summary: `${b.action === "start" ? "started" : "stopped"} the hotspot on ${d.name}`, ip: req.ip });
+    return res;
+  });
+
+  app.post("/api/v1/devices/:id/network", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    const d = await mustExist(id);
+    const b = parse(networkEnableSchema, req.body);
+    const data = await ctx.agents.request(id, "network.enable", { groupId: b.groupId, on: b.on }, 30_000);
+    await storeChangeResult(ctx.db, ctx.ring, id, data, me.id, `network ${b.groupId} ${b.on ? "on" : "off"}`);
+    await audit(ctx.db, { userId: me.id, action: "device.network", targetType: "device", targetId: id,
+      summary: `${d.name}: network ${b.groupId} ${b.on ? "on" : "off"}`, ip: req.ip });
+    return {};
+  });
+
+  app.post("/api/v1/devices/:id/ping", async (req) => {
+    const me = requireRole(req, "operator");
+    const id = idParam(req);
+    await mustExist(id);
+    const b = parse(pingBodySchema, req.body);
+    const count = b.count ?? 4;
+    const res = pingResultSchema.parse(await ctx.agents.request(id, "diag.ping", { target: b.target, count, timeoutS: 2 }, (count * 3 + 5) * 1000));
+    await audit(ctx.db, { userId: me.id, action: "device.ping", targetType: "device", targetId: id, summary: `ping ${b.target}`, ip: req.ip });
+    return res;
+  });
+
+  app.get("/api/v1/devices/:id/logs", async (req) => {
+    requireRole(req, "operator");
+    const id = idParam(req);
+    await mustExist(id);
+    const q = parse(z.object({ kind: z.enum(["app", "radio", "usb"]).default("app"), lines: z.coerce.number().int().min(1).max(2000).default(500) }), req.query);
+    return logsResultSchema.parse(await ctx.agents.request(id, "logs.get", q, 20_000));
+  });
+
+  app.get("/api/v1/devices/:id/series", async (req) => {
+    requireRole(req, "viewer");
+    const id = idParam(req);
+    await mustExist(id);
+    const q = parse(seriesQuerySchema, req.query);
+    const to = parseTime(q.to, new Date());
+    const from = parseTime(q.from, new Date(to.getTime() - 24 * 3600_000));
+    return { points: await deviceSeries(ctx.db, id, q.metric, from, to, q.bucket) };
+  });
+}

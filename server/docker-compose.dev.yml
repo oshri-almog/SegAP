@@ -1,0 +1,22 @@
+# Development / tests: only the database, on 127.0.0.1:55432 of this machine.
+#   docker compose -f docker-compose.dev.yml up -d
+name: segap-mgmt-dev
+services:
+  db:
+    image: timescale/timescaledb-ha:pg17
+    environment:
+      POSTGRES_USER: segap
+      POSTGRES_DB: segap
+      POSTGRES_PASSWORD: segap-dev
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - dev-db-data:/home/postgres/pgdata/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U segap -d segap"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    shm_size: 256mb
+volumes:
+  dev-db-data:
