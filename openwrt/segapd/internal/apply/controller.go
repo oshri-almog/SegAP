@@ -276,6 +276,10 @@ func (c *Controller) logReport(what string, rep *Report) {
 func (c *Controller) Stop(persist bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.stopLocked(persist)
+}
+
+func (c *Controller) stopLocked(persist bool) error {
 	c.clearPending()
 	terr := c.Ts.Stop()
 	uerr := c.Usb.Stop()
@@ -324,6 +328,10 @@ type ApplyResult struct {
 func (c *Controller) Apply(params ApplyParams) (*ApplyResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.applyLocked(params)
+}
+
+func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 	if len(params.Config) == 0 {
 		return nil, errors.New("apply needs {config}")
 	}

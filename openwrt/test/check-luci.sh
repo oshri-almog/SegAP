@@ -3,9 +3,10 @@
 #
 # An OpenWrt 22.03 container installs the packages (container/packages.sh with KEEP_RUNNING=1: the stub segapd
 # answers, ubusd, rpcd and uhttpd serve LuCI), then a Chromium container (browser/, built once) logs in and
-# goes through Status, Networks, Wi-Fi, Fixed IPs and Logs (browser/luci-test.js): rendering without JavaScript
+# goes through Status, Networks, Wi-Fi, Fixed IPs, Logs, HaLow (USB) and Management (browser/luci-test.js): rendering without JavaScript
 # errors, the network editor and its checks, the draft across pages, Save & Apply with its confirm, Reset,
-# Stop. Afterwards the stub's call log must show validate -> apply -> status -> confirm. Screenshots go to
+# Stop. Afterwards the stub's call log must show validate -> apply -> status -> confirm. A second pass runs the pages
+# against the stub in lite mode (segap-lite: no Tailscale node UI, no ts_* calls, no rejected promise). Screenshots go to
 # test/out/ (or $SHOTS).
 set -eu
 . "$(dirname "$0")/lib.sh"
@@ -118,6 +119,34 @@ if docker exec "$OWRT" sh -c 'c=/tmp/segapd-stub/config.json; [ "$(jsonfilter -i
 	echo "  PASS  the network editor kept the Tailscale settings (exit node, its name, sharing, tailnet access)"
 else
 	echo "  FAIL  the Tailscale settings were changed by the editor"; rc=1
+fi
+for m in mgmt_status mgmt_enroll mgmt_disconnect mgmt_remove; do
+	if docker exec "$OWRT" grep -q "^$m" /tmp/segapd-stub/calls.log; then
+		echo "  PASS  the Management page called $m"
+	else
+		echo "  FAIL  the Management page never called $m"; rc=1
+	fi
+done
+if docker exec "$OWRT" sh -c 'grep "^mgmt_enroll" /tmp/segapd-stub/calls.log | tail -n 1 | grep "\"serverUrl\": \"segap-mgmt.tail1234.ts.net\"" | grep -q "\"code\": \"K7Q2-M9XD-4H\""'; then
+	echo "  PASS  mgmt_enroll sent the server address and the code"
+else
+	echo "  FAIL  mgmt_enroll did not send the address and code"; rc=1
+fi
+echo "== the lite edition (the stub answers like segap-lite: edition lite, no Tailscale nodes, ts_* refused)"
+docker exec "$OWRT" sh -c 'rm -rf /tmp/segapd-stub && mkdir -p /tmp/segapd-stub && touch /tmp/segapd-stub/lite'
+docker run --rm --network "$NET" -e NODE_PATH=/app/node_modules \
+	-v "$(hostpath "$TEST_DIR/browser"):/t:ro" \
+	-v "$(hostpath "$SHOTS"):/out" \
+	"$BROWSER_IMAGE" node /t/luci-test.js "http://$OWRT" /out lite || rc=1
+if docker exec "$OWRT" grep -q '^ts_' /tmp/segapd-stub/calls.log; then
+	echo "  FAIL  the pages called ts_* on lite: $(docker exec "$OWRT" grep '^ts_' /tmp/segapd-stub/calls.log | cut -d' ' -f1 | sort -u | tr '\n' ' ')"; rc=1
+else
+	echo "  PASS  no ts_* call on lite"
+fi
+if docker exec "$OWRT" sh -c 'c=/tmp/segapd-stub/config.json; [ "$(jsonfilter -i $c -e @.groups[0].name)" = "Home lite" ] && [ "$(jsonfilter -i $c -e @.groups[0].exitNodeIp)" = 100.101.102.103 ] && [ "$(jsonfilter -i $c -e @.groups[0].exitNodeName)" = home-server ] && [ "$(jsonfilter -i $c -e @.groups[0].shareSubnet)" = true ] && [ "$(jsonfilter -i $c -e @.groups[0].tailscale)" = true ]'; then
+	echo "  PASS  the lite editor kept the exit node and sharing it doesn't show (and tailnet access)"
+else
+	echo "  FAIL  the lite editor changed the hidden Tailscale settings"; rc=1
 fi
 echo "screenshots: $SHOTS"
 exit $rc

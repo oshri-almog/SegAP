@@ -38,6 +38,15 @@ func NewHTTP() *HTTP {
 
 // Do sends one request and returns the status code and body.
 func (h *HTTP) Do(method, host, path string, headers [][2]string, body []byte) (int, []byte, error) {
+	head, resp, err := h.Exchange(method, host, path, headers, body, MaxBody)
+	if err != nil {
+		return 0, nil, err
+	}
+	return head.Code, resp, nil
+}
+
+// Exchange sends one request and returns the answer's status and headers, and its body (at most max bytes).
+func (h *HTTP) Exchange(method, host, path string, headers [][2]string, body []byte, max int) (*Head, []byte, error) {
 	port := h.Port
 	if port == 0 {
 		port = 80
@@ -48,12 +57,16 @@ func (h *HTTP) Do(method, host, path string, headers [][2]string, body []byte) (
 	}
 	conn, err := dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)), h.Connect)
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(h.Read))
 	var req bytes.Buffer
-	fmt.Fprintf(&req, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, path, host)
+	hostHeader := host
+	if port != 80 {
+		hostHeader = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	fmt.Fprintf(&req, "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n", method, path, hostHeader)
 	for _, kv := range headers {
 		fmt.Fprintf(&req, "%s: %s\r\n", kv[0], kv[1])
 	}
@@ -63,71 +76,95 @@ func (h *HTTP) Do(method, host, path string, headers [][2]string, body []byte) (
 	req.WriteString("\r\n")
 	req.Write(body)
 	if _, err := conn.Write(req.Bytes()); err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
-	return readResponse(bufio.NewReader(conn))
+	r := bufio.NewReader(conn)
+	head, err := ReadHead(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := ReadBody(r, head, max)
+	if err != nil {
+		return nil, nil, err
+	}
+	return head, resp, nil
 }
 
-func readResponse(r *bufio.Reader) (int, []byte, error) {
+// Head is an HTTP answer's status code and headers (names in lower case; a repeated header keeps its last value).
+type Head struct {
+	Code   int
+	Header map[string]string
+}
+
+// ReadHead reads an answer's status line and headers.
+func ReadHead(r *bufio.Reader) (*Head, error) {
 	status, err := r.ReadString('\n')
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	f := strings.Fields(status)
 	if len(f) < 2 || !strings.HasPrefix(f[0], "HTTP/") {
-		return 0, nil, fmt.Errorf("not an HTTP answer: %q", strings.TrimSpace(status))
+		return nil, fmt.Errorf("not an HTTP answer: %q", clip(strings.TrimSpace(status), 80))
 	}
 	code, err := strconv.Atoi(f[1])
 	if err != nil {
-		return 0, nil, fmt.Errorf("bad status line %q", strings.TrimSpace(status))
+		return nil, fmt.Errorf("bad status line %q", clip(strings.TrimSpace(status), 80))
 	}
-	length, chunked := -1, false
-	for {
+	h := &Head{Code: code, Header: map[string]string{}}
+	for n := 0; ; n++ {
 		line, err := r.ReadString('\n')
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
-			break
+			return h, nil
+		}
+		if n > 100 {
+			return nil, errors.New("too many headers")
 		}
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
-		v = strings.TrimSpace(v)
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "content-length":
-			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-				length = n
-			}
-		case "transfer-encoding":
-			chunked = strings.Contains(strings.ToLower(v), "chunked")
-		}
+		h.Header[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 	}
-	var body []byte
-	switch {
-	case chunked:
-		body, err = readChunked(r)
-	case length >= 0:
-		if length > MaxBody {
-			return 0, nil, errors.New("answer too large")
-		}
-		body = make([]byte, length)
-		_, err = io.ReadFull(r, body)
-	default:
-		body, err = io.ReadAll(io.LimitReader(r, MaxBody+1))
-		if err == nil && len(body) > MaxBody {
-			err = errors.New("answer too large")
-		}
-	}
-	if err != nil {
-		return 0, nil, err
-	}
-	return code, body, nil
 }
 
-func readChunked(r *bufio.Reader) ([]byte, error) {
+// ReadBody reads the body that follows h: Content-Length, chunked, or up to the end of the connection. More than
+// max bytes is an error.
+func ReadBody(r *bufio.Reader, h *Head, max int) ([]byte, error) {
+	if h.Code == 204 || h.Code == 304 || (h.Code >= 100 && h.Code < 200) {
+		return []byte{}, nil
+	}
+	if strings.Contains(strings.ToLower(h.Header["transfer-encoding"]), "chunked") {
+		return readChunked(r, max)
+	}
+	if v, ok := h.Header["content-length"]; ok {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("bad Content-Length %q", v)
+		}
+		if n > max {
+			return nil, errors.New("answer too large")
+		}
+		body := make([]byte, n)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return nil, err
+		}
+		return body, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(r, int64(max)+1))
+	if err == nil && len(body) > max {
+		err = errors.New("answer too large")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func readChunked(r *bufio.Reader, max int) ([]byte, error) {
 	var out []byte
 	for {
 		line, err := r.ReadString('\n')
@@ -151,7 +188,7 @@ func readChunked(r *bufio.Reader) ([]byte, error) {
 				}
 			}
 		}
-		if len(out)+int(n) > MaxBody {
+		if len(out)+int(n) > max {
 			return nil, errors.New("answer too large")
 		}
 		chunk := make([]byte, n)

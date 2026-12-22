@@ -103,12 +103,14 @@ func (m *Manager) removeState(id string) {
 	}
 }
 
-// knownIDs are the groups of cfg.
-func knownIDs(cfg *config.Config) map[string]bool {
+// keptIDs are the groups of cfg that have a node (switched on or off): their logins stay.
+func keptIDs(cfg *config.Config) map[string]bool {
 	out := map[string]bool{}
 	if cfg != nil {
 		for _, g := range cfg.Groups {
-			out[g.ID] = true
+			if g.HasTsNode() {
+				out[g.ID] = true
+			}
 		}
 	}
 	return out
@@ -116,10 +118,11 @@ func knownIDs(cfg *config.Config) map[string]bool {
 
 var idRe = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 
-// gcLocked signs out the nodes of groups cfg doesn't have (their state dirs on flash and on the storage). It
-// returns their ids.
+// gcLocked signs out the nodes that no network of cfg needs: groups it doesn't have, and groups without an exit
+// node or a shared subnet (their state dirs on flash and on the storage, a slot file alone included: a node the
+// memory guard refused never had a state). It returns their ids.
 func (m *Manager) gcLocked(cfg *config.Config, now time.Time) []string {
-	known := knownIDs(cfg)
+	known := keptIDs(cfg)
 	dirs, _ := m.Sys.ListDir(m.Paths.FlashDir)
 	if m.storage.Usable() {
 		more, _ := m.Sys.ListDir(m.storage.Path + "/segap/ts")
@@ -139,7 +142,11 @@ func (m *Manager) gcLocked(cfg *config.Config, now time.Time) []string {
 		} else {
 			m.nodes[id] = &node{id: id, slot: m.readSlot(id), logout: true, since: now}
 		}
-		m.Logf("tailscale %s: no network has this id: signing its node out", id)
+		if cfg.Group(id) != nil {
+			m.Logf("tailscale %s: the network no longer uses an exit node or shares its subnet: signing its node out", id)
+		} else {
+			m.Logf("tailscale %s: no network has this id: signing its node out", id)
+		}
 		out = append(out, id)
 	}
 	sort.Strings(out)
@@ -327,10 +334,14 @@ type NodeStatus struct {
 	Version  string      `json:"version,omitempty"`
 	MemMB    float64     `json:"memMB,omitempty"`
 	Slot     int         `json:"slot,omitempty"`
-	Error    string      `json:"error,omitempty"`
-	Health   []string    `json:"health,omitempty"`
+	// NodeID is the node's Tailscale stable node ID while known (also once it signed out, until it is removed).
+	NodeID string   `json:"nodeId,omitempty"`
+	Error  string   `json:"error,omitempty"`
+	Health []string `json:"health,omitempty"`
 	// SigningOut: the node is being signed out and removed.
 	SigningOut bool `json:"signingOut,omitempty"`
+	// OnSwap: the node started only because free swap was counted (slow when the swap is on USB storage).
+	OnSwap bool `json:"onSwap,omitempty"`
 }
 
 // ExitState is the exit node of a network.
@@ -382,7 +393,7 @@ func (m *Manager) Nodes(cfg *config.Config) map[string]*NodeStatus {
 			ns.State = "starting"
 			continue
 		}
-		ns.Slot = n.slot
+		ns.Slot, ns.NodeID, ns.OnSwap = n.slot, n.nodeID, n.onSwap && n.pid > 0
 		if n.logout {
 			ns.State, ns.SigningOut = "signingOut", true
 			continue
@@ -472,10 +483,14 @@ type Info struct {
 	Install        *InstallState `json:"install,omitempty"`
 	RouterUp       bool          `json:"routerUp"` // the router's own Tailscale (tailscale0) is up
 	MemAvailableMB int           `json:"memAvailableMB"`
-	NodeMB         int           `json:"nodeMB"`
-	ReserveMB      int           `json:"reserveMB"`
-	CanStartNode   bool          `json:"canStartNode"`
-	Nodes          int           `json:"nodes"` // nodes running
+	SwapFreeMB     int           `json:"swapFreeMB"`
+	// SwapCreditMB is the part of the free swap the guard counts; MemEffectiveMB = MemAvailableMB + SwapCreditMB.
+	SwapCreditMB   int  `json:"swapCreditMB"`
+	MemEffectiveMB int  `json:"memEffectiveMB"`
+	NodeMB         int  `json:"nodeMB"`
+	ReserveMB      int  `json:"reserveMB"`
+	CanStartNode   bool `json:"canStartNode"`
+	Nodes          int  `json:"nodes"` // nodes running
 }
 
 // Info gathers ts_info. cfg (the file's config when SegAP is stopped) names the configured storage. detect: find
@@ -520,10 +535,11 @@ func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 			b = fb // not run yet: its capabilities unknown (detected false)
 		}
 	}
-	avail, _ := MemAvailableMB(m.Sys)
+	mem, _ := ReadMemory(m.Sys)
 	return Info{
 		Pinned: PinnedVersion, Arch: m.Arch(), Binary: b, Storage: st, Install: inst,
-		RouterUp: ifaceUp(m.Sys, render.TsMainIface), MemAvailableMB: avail, NodeMB: NodeMB, ReserveMB: ReserveMB,
-		CanStartNode: RAMAllows(avail), Nodes: running,
+		RouterUp: ifaceUp(m.Sys, render.TsMainIface), MemAvailableMB: mem.AvailableMB, SwapFreeMB: mem.SwapFreeMB,
+		SwapCreditMB: mem.SwapCreditMB, MemEffectiveMB: mem.EffectiveMB, NodeMB: NodeMB, ReserveMB: ReserveMB,
+		CanStartNode: RAMAllows(mem.EffectiveMB), Nodes: running,
 	}
 }

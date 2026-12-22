@@ -56,6 +56,15 @@
 		}
 	},
 
+	"admin/services/segap/management": {
+		"title": "Management",
+		"order": 45,
+		"action": {
+			"type": "view",
+			"path": "segap/management"
+		}
+	},
+
 	"admin/services/segap/logs": {
 		"title": "Logs",
 		"order": 50,

@@ -19,6 +19,7 @@ type boardState struct {
 	status       json.RawMessage
 	summary      *Summary
 	clients      *Clients
+	clientsRaw   json.RawMessage // /api/clients as the board sent it (the agent's telemetry)
 	statusAt     time.Time
 	clientsAt    time.Time
 	lastOK       time.Time
@@ -108,7 +109,7 @@ func (m *Manager) poll(now time.Time) {
 				note(errC)
 				if errC == nil {
 					if c := ParseClients(cl); c != nil {
-						bs.clients, bs.clientsAt = c, at
+						bs.clients, bs.clientsRaw, bs.clientsAt = c, cl, at
 					}
 				}
 			}

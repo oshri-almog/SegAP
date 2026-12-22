@@ -1,0 +1,607 @@
+-- Unit tests of segap-lite (plain Lua 5.3, no router, no lua-eco): JSON, hashes, config validation, the engine's
+-- diff and apply order and stop on a fake router, the controller's apply/confirm/rollback, the USB part's
+-- decisions, the WebSocket codec, the management agent's request handlers and telemetry.
+--   lua5.3 unit.lua <segap-lite/src> <segapd/testdata/golden>
+local src, golden = arg[1], arg[2]
+package.path = src .. "/?.lua;" .. package.path
+
+local json = require "sg.json"
+local U = require "sg.util"
+local C = require "sg.config"
+local R = require "sg.render"
+local S = require "sg.sys"
+local E = require "sg.engine"
+local collect = require "sg.collect"
+
+local passed, failed, current = 0, 0, ""
+local function test(name, f)
+	current = name
+	local ok, err = pcall(f)
+	if ok then
+		passed = passed + 1
+		print("  PASS  " .. name)
+	else
+		failed = failed + 1
+		print("  FAIL  " .. name .. "\n        " .. tostring(err))
+	end
+end
+local function eq(got, want, what)
+	if got ~= want then
+		error(("%s: got %s, want %s"):format(what or "value", tostring(got), tostring(want)), 2)
+	end
+end
+local function ok(v, what) if not v then error((what or "expected true"), 2) end end
+local function has(list, s)
+	for _, x in ipairs(list) do if x == s then return true end end
+	return false
+end
+local function anyHas(calls, prefix)
+	for _, c in ipairs(calls) do if c:sub(1, #prefix) == prefix then return true end end
+	return false
+end
+local function read(p)
+	local f = assert(io.open(p, "rb"))
+	local d = f:read("a")
+	f:close()
+	return d
+end
+
+-- ---------------------------------------------------------------- json and hashes
+
+test("json: order kept, empty arrays and objects, Go's escapes", function()
+	local v = json.decode('{"b":1,"a":[],"c":{},"d":"x<y&z\\u2028","e":[1,2.5,-3],"f":null,"g":true}')
+	eq(json.encode(v), '{"b":1,"a":[],"c":{},"d":"x<y&z\\u2028","e":[1,2.5,-3],"f":null,"g":true}', "round trip")
+	eq(json.encode(json.obj({ { "s", "a\"b\\c\n\t\1" } })), '{"s":"a\\"b\\\\c\\n\\t\\u0001"}', "escapes")
+	eq(json.encode({ x = 1e21, y = 0.1, z = 6.0 }), '{"x":1e+21,"y":0.1,"z":6}', "numbers")
+	eq(json.encode("\255ok"), '"\239\191\189ok"', "invalid UTF-8")
+	eq(json.encode(json.decode('{"a":{"b":[1,{"c":2}]},"d":[]}'), "  "), '{\n  "a": {\n    "b": [\n      1,\n      {\n        "c": 2\n      }\n    ]\n  },\n  "d": []\n}', "indent")
+	ok(json.decode("{bad") == nil, "bad JSON")
+	eq(json.decode('"\\ud83d\\ude00"'), "\240\159\152\128", "surrogate pair")
+end)
+
+test("sha256, sha1, base64 test vectors", function()
+	eq(U.sha256hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 empty")
+	eq(U.sha256hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc")
+	eq(U.sha256hex(string.rep("a", 1000)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3", "sha256 1000a")
+	eq(U.hex(U.sha1("abc")), "a9993e364706816aba3e25717850c26c9cd0d89d", "sha1 abc")
+	eq(U.b64("any carnal pleas"), "YW55IGNhcm5hbCBwbGVhcw==", "b64")
+	eq(U.b64("any carnal pleasu"), "YW55IGNhcm5hbCBwbGVhc3U=", "b64 1")
+end)
+
+-- ---------------------------------------------------------------- config
+
+local function cfgFrom(path) return assert(C.parse(read(path))) end
+
+test("config: the default config is valid and has profile p1", function()
+	local c = C.default()
+	eq(#C.validate(c), 0, "problems")
+	eq(c.activeProfile, "p1", "active profile")
+	eq(#c.groups, 2, "groups")
+	ok(C.normalizeMAC(c.bssid), "bssid")
+end)
+
+test("config: unknown keys survive, keys sorted, router fields only when set", function()
+	local c = assert(C.parse('{"zzz":{"keep":[1,{}]},"ssid":"A","groups":[{"id":"g1","x-extra":5}],"location":{"lat":1.5,"lon":2}}'))
+	local out = c:marshal()
+	ok(out:find('"zzz": {\n    "keep": [', 1, true), "unknown key kept")
+	ok(out:find('"x-extra": 5', 1, true), "unknown group key kept")
+	ok(not out:find('"bands"', 1, true) and not out:find('"uplink"', 1, true), "router fields absent")
+	ok(out:find('"activeProfile": "",\n  "band5": false', 1, true), "sorted keys")
+	local lat, lon = c:location()
+	eq(lat, 1.5, "lat")
+	eq(lon, 2, "lon")
+end)
+
+test("config: validation messages (the app's)", function()
+	local c = assert(C.parse('{"ssid":"","channel":14,"maxClients":0,"groups":[{"id":"Bad!","name":"N","password":"short","gateway":"10.0.0.0","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}],"bands":["2g","2g"],"width5":30}'))
+	local msgs = {}
+	for _, p in ipairs(C.validate(c)) do msgs[p.path .. ": " .. p.message] = true end
+	ok(msgs["ssid: Network name is empty"], "ssid")
+	ok(msgs["channel: Channel must be 1-13"], "channel")
+	ok(msgs["maxClients: Max devices must be 1-10"], "max")
+	ok(msgs["groups[0].password: N: Password must be at least 8 characters"], "password")
+	ok(msgs["groups[0].gateway: N: Gateway can't be the network or broadcast address"], "gateway")
+	ok(msgs["groups[0].id: N: bad internal id"], "id")
+	ok(msgs['bands: Bands must be "2g", "5g" or both'], "bands")
+	ok(msgs["width5: 5 GHz width must be 20, 40 or 80 MHz"], "width5")
+end)
+
+test("config: profiles, network on/off, USB link editing", function()
+	local c = C.default()
+	local n = assert(c:selectProfile("p1"))
+	eq(n.activeProfile, "p1", "select")
+	ok(select(2, c:selectProfile("nope")) == "That profile no longer exists", "missing profile")
+	eq(c:setGroupEnabled("g2", false), true, "off")
+	local r, err = c:setGroupEnabled("g1", false)
+	eq(err, "At least one network has to stay on", "last one")
+	local l = c:suggestUsbLink("2884859ddd60", "", C.PHONE, { "10.48.1.1/24" })
+	eq(l.id, "u1", "id")
+	eq(l.serial, "2884859DDD60", "serial")
+	eq(l.gateway, "10.48.2.1", "first free 10.48.K")
+	c:setUsbLink(l)
+	c.groups[1].canReach = { "u1" }
+	c.groups[1].uplink = "usb:u1"
+	ok(c:removeUsbLink("u1"), "removed")
+	eq(#c.groups[1].canReach, 0, "reach dropped")
+	eq(c.groups[1].uplink, "auto", "uplink auto")
+end)
+
+-- ---------------------------------------------------------------- render (lite specifics; the rest: golden)
+
+test("render: a network's own Tailscale node is warned about and ignored", function()
+	local c = cfgFrom(golden .. "/ts-exit-share/config.json")
+	local si = collect.fromJSON(read(golden .. "/ts-exit-share/sysinfo.json"))
+	local p = R.render(c, si)
+	local warned = false
+	for _, w in ipairs(p.warnings) do
+		if w:find("needs the full SegAP edition", 1, true) then warned = true end
+	end
+	ok(warned, "warning")
+	for _, s in ipairs(p.firewall) do ok(not s.name:find("^segap_t_") and not s.name:find("_exit$"), "no node zone " .. s.name) end
+	for _, r in ipairs(p.rules) do ok(r.pref < 910 or r.pref > 930, "no exit rules") end
+end)
+
+-- ---------------------------------------------------------------- engine on a fake router
+
+local function fakeRouter(case)
+	local si = collect.fromJSON(read(golden .. "/" .. case .. "/sysinfo.json"))
+	local f = S.fake()
+	f:seed(si)
+	return f, si
+end
+
+test("engine: a second apply of the same plan changes nothing", function()
+	local f, si = fakeRouter("pinned-uplink")
+	local c = cfgFrom(golden .. "/pinned-uplink/config.json")
+	local e = E.new(f, E.defaultPaths())
+	e.applied = E.emptyPlan()
+	local plan = R.render(c, si)
+	local rep, err = e:apply(plan)
+	ok(not err, err)
+	ok(rep.changed, "first apply changed")
+	f:reset()
+	rep, err = e:apply(R.render(c, si))
+	ok(not err, err)
+	eq(rep.changed, false, "changed")
+	for _, call in ipairs(f.calls) do
+		ok(call:find("^cat > /tmp/segap/") , "only bookkeeping: " .. call)
+	end
+end)
+
+test("engine: a DHCP change restarts dnsmasq only; a Wi-Fi change reloads its radio only", function()
+	local f, si = fakeRouter("eight-groups-both-bands")
+	local c = cfgFrom(golden .. "/eight-groups-both-bands/config.json")
+	local e = E.new(f, E.defaultPaths())
+	e.applied = E.emptyPlan()
+	assert(not select(2, e:apply(R.render(c, si))))
+	f:reset()
+	c.groups[1].leaseHours = 5
+	local rep = e:apply(R.render(c, si))
+	ok(anyHas(f.calls, "/etc/init.d/dnsmasq restart"), "dnsmasq")
+	ok(not anyHas(f.calls, "fw4 reload") and not anyHas(f.calls, "wifi reload"), "nothing else")
+	f:reset()
+	c.hidden = true
+	rep = e:apply(R.render(c, si))
+	eq(#rep.reloadedRadios, 2, "both radios carry the SSID")
+	ok(not anyHas(f.calls, "fw4 reload") and not anyHas(f.calls, "/etc/init.d/dnsmasq"), "no firewall/dhcp")
+	f:reset()
+	c.channel = 3
+	rep = e:apply(R.render(c, si))
+	eq(table.concat(rep.reloadedRadios, ","), "radio0", "only the 2.4 GHz radio")
+	ok(not anyHas(f.calls, "ifup") and not anyHas(f.calls, "ubus call network reload") and not anyHas(f.calls, "/etc/init.d/network"), "no netifd")
+end)
+
+test("engine: stop removes everything and UCI is byte-identical to before", function()
+	local f, si = fakeRouter("usb-rc32-router")
+	local before = f.uci:show("wireless") .. f.uci:show("firewall")
+	local c = cfgFrom(golden .. "/usb-rc32-router/config.json")
+	local e = E.new(f, E.defaultPaths())
+	e.applied = E.emptyPlan()
+	assert(not select(2, e:apply(R.render(c, si))))
+	ok(f.uci:show("wireless"):find("segap_ap_2g", 1, true), "applied")
+	-- what the router shows after the apply: bridges, rules and tables
+	f.onQuery = function(argv)
+		local line = table.concat(argv, " ")
+		if line == "ip -4 rule show" then return "0: from all lookup local\n941: from all iif br-sg-g1 lookup main suppress_prefixlength 0\n961: from all iif br-sg-g1 lookup 61101\n1001: from all iif wan lookup 1\n" end
+		if line == "ip -4 route show table all" then return "default via 192.168.172.1 dev eth1 table 61101\ndefault via 192.168.112.1 dev wan table 1\n" end
+		if line == "nft list tables" then return "table inet fw4\ntable inet segap\n" end
+	end
+	f:reset()
+	assert(not e:stop())
+	eq(f.uci:show("wireless") .. f.uci:show("firewall"), before, "UCI after stop")
+	ok(anyHas(f.calls, "ip link del br-sg-"), "bridges")
+	ok(anyHas(f.calls, "ip rule del pref 941 iif br-sg-g1 lookup main suppress_prefixlength 0"), "rule 941")
+	ok(not anyHas(f.calls, "ip rule del pref 1001"), "GL's rules untouched")
+	ok(anyHas(f.calls, "ip route flush table 61101") and not anyHas(f.calls, "ip route flush table 1"), "tables")
+	ok(anyHas(f.calls, "nft delete table inet segap") and anyHas(f.calls, "fw4 reload"), "nft, fw4")
+	ok(not f.files["/etc/segap/radio-orig.json"], "radio settings restored and forgotten")
+	f:reset()
+	f.onQuery = nil
+	assert(not e:stop())
+	ok(not anyHas(f.calls, "uci") and not anyHas(f.calls, "wifi") and not anyHas(f.calls, "fw4"), "a second stop does nothing")
+end)
+
+test("engine: stop puts a radio's options back in their order (UCI's set moves a changed option to the end)", function()
+	local f, si = fakeRouter("one-group-2g")
+	local before = f.uci:show("wireless")
+	local c = cfgFrom(golden .. "/one-group-2g/config.json")
+	local e = E.new(f, E.defaultPaths())
+	e.applied = E.emptyPlan()
+	local plan = R.render(c, si)
+	e:noteRadioOrder(plan)
+	ok(f.files["/etc/segap/radio-order.json"]:find('"radio0":["type","band","channel","htmode"]', 1, true), "order kept")
+	assert(not select(2, e:apply(plan)))
+	-- what real UCI does: the changed options went to the end of the section
+	local s = f.uci:find("wireless", "radio0")
+	s.opts.extra = { "x" }
+	s.order = { "type", "band", "extra", "channel", "htmode" }
+	assert(not e:stop())
+	local now = f.uci:show("wireless")
+	ok(now:find("radio0.band='2g'\nwireless.radio0.channel='auto'\nwireless.radio0.htmode='HT40'\nwireless.radio0.extra='x'", 1, true), now)
+	ok(not f.files["/etc/segap/radio-order.json"], "order file gone")
+	eq(select(2, now:gsub("\n", "")), select(2, before:gsub("\n", "")) + 1, "the same options (plus the one added meanwhile)")
+end)
+
+-- ---------------------------------------------------------------- the controller (apply, confirm, rollback)
+
+local function routerFake()
+	local f, si = fakeRouter("one-group-2g")
+	f.uci = require("sg.uci").store(f.uci:show("wireless") .. f.uci:show("firewall") ..
+		"network.lan=interface\nnetwork.lan.device='br-lan'\n")
+	f.files["/proc/uptime"] = "100.00 50.00\n"
+	f.files["/proc/sys/kernel/random/boot_id"] = "boot-1\n"
+	local dump = { interface = {} }
+	for _, i in ipairs(si.interfaces) do
+		local addrs = {}
+		for _, a in ipairs(i.addrs or {}) do
+			local ip, p = a:match("^(.-)/(%d+)$")
+			addrs[#addrs + 1] = { address = ip, mask = tonumber(p) }
+		end
+		local routes = {}
+		if i.default then routes[1] = { target = "0.0.0.0", mask = 0, nexthop = i.gateway, metric = 10 } end
+		dump.interface[#dump.interface + 1] = { interface = i.name, up = i.up, l3_device = i.device, ["ipv4-address"] = addrs, route = routes }
+	end
+	f.queries["ubus call network.interface dump"] = json.encode(dump)
+	return f
+end
+
+local function newCtl(f)
+	local paths = E.defaultPaths()
+	local logs = {}
+	local ctl = require("sg.controller").new(f, paths, function(fmt, ...) logs[#logs + 1] = fmt:format(...) end, nil)
+	local n = 0
+	ctl.newToken = function() n = n + 1 return "tok" .. n end
+	return ctl, logs
+end
+
+test("controller: apply arms the rollback, confirm keeps it", function()
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local c = C.default()
+	c.groups[1].gateway, c.groups[1].dhcpStart, c.groups[1].dhcpEnd = "10.211.1.1", "10.211.1.100", "10.211.1.200"
+	local res = assert(ctl:apply({ config = json.decode(c:marshal()), rollbackS = 60 }))
+	eq(res.ok, true, "ok")
+	eq(res.token, "tok1", "token")
+	ok(f.files["/etc/segap/pending.json"], "pending saved")
+	ok(f.files["/etc/segap/config.json"], "config saved")
+	assert(ctl:confirm("tok1"))
+	ok(not f.files["/etc/segap/pending.json"], "pending cleared")
+	eq(select(2, ctl:confirm("other")), nil, "nothing pending: ok")
+end)
+
+test("controller: no confirm within the rollback time restores the previous config", function()
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local c1 = C.default()
+	local r1 = assert(ctl:apply({ config = json.decode(c1:marshal()), rollbackS = 0 }))
+	eq(r1.token ~= nil, true, "first applied")
+	local first = f.files["/etc/segap/config.json"]
+	local c2 = C.default()
+	c2.ssid = "Changed"
+	local r2 = assert(ctl:apply({ config = json.decode(c2:marshal()), rollbackS = 60 }))
+	ok(f.files["/etc/segap/config.json"]:find('"ssid": "Changed"', 1, true), "applied")
+	f.files["/proc/uptime"] = "200.00 50.00\n"
+	ctl:tick()
+	eq(f.files["/etc/segap/config.json"], first, "config back")
+	ok(f.uci:show("wireless"):find("ssid='SegAP'", 1, true), "Wi-Fi back")
+	eq(select(2, ctl:confirm(r2.token)), "too late: that change was rolled back", "late confirm")
+end)
+
+test("controller: a config with problems is refused with {path, message}", function()
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local c = C.default()
+	c.groups[1].gateway = "192.168.81.1" -- the LAN's subnet (sysinfo)
+	local res = assert(ctl:apply({ config = json.decode(c:marshal()) }))
+	eq(res.ok, false, "refused")
+	local found = false
+	for _, p in ipairs(res.problems) do
+		if p.message:find("overlaps the router's network lan", 1, true) then found = true end
+	end
+	ok(found, "overlap problem")
+	ok(not f.files["/etc/segap/config.json"] or not f.files["/etc/segap/config.json"]:find("192.168.81.1", 1, true), "not saved")
+end)
+
+test("controller: stop is persistent and removes SegAP's sections", function()
+	local f = routerFake()
+	local before = f.uci:show("wireless") .. f.uci:show("firewall")
+	local ctl = newCtl(f)
+	assert(ctl:apply({ config = json.decode(C.default():marshal()), rollbackS = 0 }))
+	assert(not ctl:stop(true))
+	ok(f.files["/etc/segap/stopped"], "stopped marker")
+	eq(f.uci:show("wireless") .. f.uci:show("firewall"), before, "UCI back")
+	local st = ctl:status()
+	eq(st.state, "stopped", "state")
+end)
+
+-- ---------------------------------------------------------------- the USB part
+
+local usb = require "sg.usb"
+
+test("usb: GL's tethering correction decisions", function()
+	local function d(t)
+		t.boards, t.others, t.noBoardFor = t.boards or {}, t.others or {}, t.noBoardFor or 0
+		return usb.decideTethering(t).kind
+	end
+	eq(d({ exists = true, ifname = "eth1", boards = { "eth1" } }), "disable", "board only")
+	eq(usb.decideTethering({ exists = true, ifname = "eth1", boards = { "eth1" }, others = { "usb0", "usb1" }, noBoardFor = 0 }).ifname, "usb1", "switch")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 16 }), "restore", "no board for 15 s")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 5 }), "", "grace")
+	eq(d({ exists = true, ifname = "eth1", marker = true }), "forget", "turned on by someone else")
+	eq(d({ exists = false, marker = true }), "forget", "gone")
+end)
+
+test("usb: boards found in a fake sysfs, the link comes up from a DHCP event", function()
+	local f = S.fake()
+	local base = "/sys/bus/usb/devices/1-1"
+	f.dirs["/sys/bus/usb/devices"] = { "1-1", "1-1:1.0", "usb1" }
+	f.files[base .. "/idVendor"], f.files[base .. "/idProduct"] = "303a\n", "4071\n"
+	f.files[base .. "/serial"], f.files[base .. "/bcdDevice"] = "28:84:85:9d:dd:60\n", "0181\n"
+	f.dirs[base] = { "1-1:1.0", "1-1:1.2" }
+	f.dirs[base .. "/1-1:1.0/net"] = { "eth2" }
+	f.dirs[base .. "/1-1:1.2/tty"] = { "ttyACM0" }
+	f.files[base .. "/1-1:1.0/net/eth2/ifindex"] = "7\n"
+	f.files[base .. "/1-1:1.0/net/eth2/address"] = "AA:BB:CC:00:11:22\n"
+	f.files["/sys/class/net/eth2/ifindex"] = "7\n"
+	f.files["/sys/class/net/eth2/flags"] = "0x1003\n"
+	f.dirs["/sbin"] = { "udhcpc" }
+	local scan = usb.scan(f)
+	eq(#scan.boards, 1, "one board")
+	local b = scan.boards[1]
+	eq(b.serial, "2884859DDD60", "serial")
+	eq(b.fw, "1.8.1", "fw")
+	eq(b.iface .. " " .. b.tty .. " " .. b.mac, "eth2 ttyACM0 aa:bb:cc:00:11:22", "iface, tty, mac")
+	local m = usb.new(f, usb.defaultPaths(), function() end)
+	local t = 1000
+	m.now = function() return t end
+	local asked = {}
+	m.api = function(host, serial)
+		return { host = host, serial = serial, get = function(_, path)
+			asked[#asked + 1] = host .. path
+			if path == "/api/status" then
+				return json.decode('{"sys":{"fw":"1.8.1","hostname":"rc32-dd60","caps":{"usb_modes":["lan","wan"]}},"usb":{"mode":"lan"},"lans":[{"iface":"halow","up":true,"ip":"192.168.150.1","mask":"255.255.255.0"}]}'), nil, "{}"
+			end
+			return json.decode('{"units":[{"name":"rc32-dd60","ip":"192.168.150.1","self":true}],"devices":[{"mac":"aa:bb:cc:00:11:22","ip":"192.168.172.100"},{"mac":"02:00:00:00:00:01","ip":"192.168.150.20","unit":"rc32-dd60"}]}'), nil, "{}"
+		end }
+	end
+	m.talk = function() return nil, "no console in the test" end
+	local c = C.default()
+	c:setUsbLink(assert(C.parseLink({ id = "u1", name = "Board", serial = "2884859DDD60", mode = "RC32_ROUTER", internetSource = true,
+		remoteSubnets = json.arr({ "192.168.150.0/24" }) })))
+	local res = m:pass(c, true)
+	ok(anyHas(f.calls, "/sbin/udhcpc -i eth2 -s /usr/libexec/segap/udhcpc.sh -p /tmp/segap/udhcpc.u1.pid"), "DHCP client")
+	eq(m:facts().links[1].state, "starting", "starting")
+	ok(m:dhcp({ event = "bound", interface = "eth2", ip = "192.168.172.100", mask = "24", router = "192.168.172.1" }), "lease")
+	t = t + 2
+	res = m:pass(c, true)
+	local li = m:facts().links[1]
+	eq(li.state .. " " .. li.ip .. " " .. li.subnet .. " " .. li.table, "up 192.168.172.100 192.168.172.0/24 61000", "up")
+	ok(res.changed, "facts changed")
+	ok(anyHas(f.calls, "ip rule add pref 950 from 192.168.172.100 lookup 61000"), "rule")
+	ok(anyHas(f.calls, "ip route replace 192.168.150.0/24 via 192.168.172.1 dev eth2 proto 83"), "remote route")
+	local st = m:status(c)
+	eq(st.links[1].state, "up", "status")
+	eq(st.boards[1].linkId, "u1", "board's link")
+	ok(has(asked, "192.168.172.1/api/status") and has(asked, "192.168.172.1/api/clients"), "the board's API polled")
+	eq(st.links[1].board.summary.hostname, "rc32-dd60", "board summary")
+	eq(#st.devices, 1, "devices merged without the router's own USB end")
+	eq(st.devices[1].mac, "02:00:00:00:00:01", "device")
+	eq(st.links[1].board.summary.lanSubnets[1], "192.168.150.0/24", "fill from the board")
+	ok(m:dhcp({ event = "deconfig", interface = "eth2" }), "lease lost")
+	f:reset()
+	assert(not m:stop())
+	ok(anyHas(f.calls, "ip rule del pref 950 from 192.168.172.100 lookup 61000"), "stop removes the rule")
+end)
+
+-- ---------------------------------------------------------------- the WebSocket codec
+
+local WS = require "sg.ws"
+
+test("ws: frames, masking, lengths, close codes, the handshake key", function()
+	local function reader(s)
+		local i = 1
+		return function(n)
+			if i + n - 1 > #s then return nil, "eof" end
+			local d = s:sub(i, i + n - 1)
+			i = i + n
+			return d
+		end
+	end
+	for _, n in ipairs({ 0, 5, 125, 126, 65535, 65536, 70000 }) do
+		local p = string.rep("x", n)
+		local f = assert(WS.readFrame(reader(WS.encodeFrame(WS.OP_TEXT, p, true, "\1\2\3\4"))))
+		eq(#f.payload, n, "length " .. n)
+		eq(f.payload, p, "payload " .. n)
+		ok(f.fin and f.op == WS.OP_TEXT, "fin, op")
+	end
+	eq(WS.encodeFrame(WS.OP_TEXT, "Hello", true, "\55\250\33\61"), "\129\133\55\250\33\61\127\159\77\81\88", "RFC 6455 masked Hello")
+	eq(WS.encodeFrame(WS.OP_TEXT, "Hello", false), "\129\5Hello", "unmasked")
+	eq(WS.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "accept key")
+	local code, reason = WS.parseClose(WS.closePayload(4001, "revoked"))
+	eq(code .. " " .. reason, "4001 revoked", "close")
+	eq(WS.parseClose(""), 1005, "no code")
+	eq(select(2, WS.readFrame(reader("\137\254\0\200" .. string.rep("x", 200)))), "protocol", "long control frame")
+	eq(select(2, WS.readFrame(reader("\129\127" .. string.pack(">I8", 5 * 1024 * 1024)))), "too big", "too big")
+	local t = assert(WS.parseURL("https://mgmt.example.ts.net/prefix/agent/v1/ws"))
+	eq(t.host .. " " .. t.port .. " " .. t.path .. " " .. t.hostHeader, "mgmt.example.ts.net 443 /prefix/agent/v1/ws mgmt.example.ts.net", "url")
+	t = assert(WS.parseURL("http://100.64.1.2:8080/agent/v1/ws"))
+	eq(t.hostHeader .. " " .. tostring(t.tls), "100.64.1.2:8080 false", "url with port")
+end)
+
+-- ---------------------------------------------------------------- the management agent
+
+local mg = require "sg.mgmt"
+
+test("mgmt: addresses, deep links, backoff, batches, the offline buffer", function()
+	eq(mg.normalizeURL("Segap-Mgmt.Example.ts.net/"), "https://segap-mgmt.example.ts.net", "https assumed")
+	eq(mg.normalizeURL("http://100.64.0.1:80/x/"), "http://100.64.0.1/x", "default port dropped")
+	eq(mg.normalizeURL("ftp://x"), "", "scheme")
+	eq(mg.normalizeURL("https://u:p@x"), "", "user info")
+	local u, c = mg.parseDeepLink("segap://mgmt/enroll?u=https%3A%2F%2Fm.example.net&c=K7Q2-M9XD-4H")
+	eq(u .. " " .. c, "https://m.example.net K7Q2-M9XD-4H", "deep link")
+	eq(mg.delayFor(0, 0.5), 2, "2 s")
+	eq(mg.delayFor(10, 0.5), 300, "at most 300 s")
+	ok(mg.delayFor(0, 0) >= 1.599 and mg.delayFor(0, 1) <= 2.401, "jitter")
+	local r = mg.batchRanges({ 10, 10, 10, 10, 10 }, 2, 100)
+	eq(#r .. ":" .. r[1][1] .. "-" .. r[1][2] .. "," .. r[3][1] .. "-" .. r[3][2], "3:1-2,5-5", "batches")
+	local now = 10 * 86400000
+	local b = mg.telBuffer(function() return now end)
+	b.add("a", now - 1000)
+	b.add("b", now - 500)
+	eq(#b.list(), 1, "one per 5-minute window")
+	b.add("c", now - 600000)
+	eq(table.concat(b.list(), ","), "b,c", "kept by window")
+	now = now + 86400000
+	eq(#b.list(), 0, "24 h")
+end)
+
+test("mgmt: node.http checks and targets", function()
+	local r, err = mg.parseRelay({ target = { serial = "2884859ddd60" }, method = "post", path = "/api/config", body = "{}",
+		query = { watch = "1", b = 2 } }, 15)
+	ok(r, err and err.message)
+	eq(r.method .. " " .. r.query .. " " .. r.timeout, "POST b=2&watch=1 10", "relay")
+	eq(select(2, mg.parseRelay({ target = { ip = "1.2.3.4" }, path = "/etc/passwd" }, 15)).message, "path must be an /api/ path", "path")
+	eq(select(2, mg.parseRelay({ target = { ip = "1.2.3.4" }, path = "/api/../x" }, 15)).message, "path must be an /api/ path", "dots")
+	local boards = { { serial = "2884859DDD60", up = true, peer = "192.168.172.1", ownIP = "192.168.172.100",
+		subnet = "192.168.172.0/24", remotes = { "192.168.150.0/24" }, listed = { "10.9.9.9" } } }
+	local host, port, ls = mg.resolveRelay({ serial = "2884859DDD60" }, boards)
+	eq(host .. " " .. port .. " " .. ls, "192.168.172.1 80 2884859DDD60", "by serial")
+	eq(select(2, mg.resolveRelay({ ip = "8.8.8.8", port = 80 }, boards)).code, "forbidden", "public")
+	eq(select(2, mg.resolveRelay({ ip = "192.168.172.100", port = 80 }, boards)).code, "forbidden", "the router")
+	eq(mg.resolveRelay({ ip = "192.168.150.7", port = 80 }, boards), "192.168.150.7", "behind the board")
+	eq(mg.resolveRelay({ ip = "10.9.9.9", port = 80 }, boards), "10.9.9.9", "listed")
+	eq(select(2, mg.resolveRelay({ ip = "10.1.1.1", port = 80 }, boards)).code, "forbidden", "elsewhere")
+	local res = mg.relayResult(200, "image/png", "\137PNG")
+	ok(res.bodyB64 and not res.body, "binary as base64")
+end)
+
+test("mgmt: diag.ping results (BusyBox output)", function()
+	local out = "PING 1.1.1.1 (1.1.1.1): 56 data bytes\n64 bytes from 1.1.1.1: seq=0 ttl=57 time=12.345 ms\n\n--- 1.1.1.1 ping statistics ---\n2 packets transmitted, 1 packets received, 50% packet loss\nround-trip min/avg/max = 12.345/12.345/12.345 ms\n"
+	local r = mg.pingResult(out, 2)
+	eq(r.sent .. " " .. r.received .. " " .. r.lossPct .. " " .. r.rttAvgMs, "2 1 50.0 12.345", "summary")
+	ok(mg.pingTargetOK("1.1.1.1") and mg.pingTargetOK("example.com") and not mg.pingTargetOK("-f") and not mg.pingTargetOK("a b"), "targets")
+end)
+
+-- a fake controller for the request handlers
+local function fakeCtl()
+	local cfg = C.default()
+	local file = cfg:marshal()
+	local ctl = { confirmed = {}, usb = { logins = require("sg.board").logins(S.fake(), nil),
+		relayBoards = function() return {} end, watch = function() end, boardSerials = function() return {} end,
+		linkTelemetry = function() return {} end } }
+	function ctl:configRev() return C.shaBytes(file) end
+	function ctl:remoteConfig() return json.decode(file), C.shaBytes(file) end
+	function ctl:remotePut(data, base, rb)
+		if base ~= C.shaBytes(file) then
+			return nil, { code = "conflict", message = "The config on the router changed since that revision", details = json.obj({ { "rev", C.shaBytes(file) } }) }
+		end
+		local c = C.parse(data)
+		local probs = C.validate(c)
+		if #probs > 0 then
+			local list = json.arr()
+			for _, p in ipairs(probs) do list[#list + 1] = p.message end
+			return nil, { code = "invalid", message = "The router refuses this config", details = list }
+		end
+		file = c:marshal()
+		return { config = json.decode(file), rev = C.shaBytes(file), applied = true, token = "tk" }
+	end
+	function ctl:confirm(tok)
+		self.confirmed[#self.confirmed + 1] = tok
+		return true
+	end
+	function ctl:engineState() return "RUNNING", "" end
+	function ctl:currentConfig() return C.parse(file) end
+	function ctl:status() return { state = "running", radios = {}, clients = {} } end
+	function ctl:radios() return {} end
+	return ctl
+end
+
+test("mgmt: request handlers (config.get/put, refusals, lite-only answers)", function()
+	local ctl = fakeCtl()
+	local host = mg.host(ctl, S.fake(), function() return { "line1", "line2" } end)
+	local a = mg.agent(host, S.fake(), { settings = "/etc/segap/mgmt.json", seq = "/etc/segap/mgmt-seq" }, function() end, "0.7.0")
+	local function run(op, args)
+		local st = { finished = false, expired = false }
+		return a:runOp({ id = "r1", op = op, args = args or {}, timeoutMs = 15000 }, st)
+	end
+	local got = assert(run("config.get"))
+	eq(got.rev, ctl:configRev(), "rev")
+	local c = C.parse(got.config)
+	c.ssid = "New"
+	local data, err, token = run("config.put", { config = json.decode(c:marshal()), baseRev = got.rev })
+	ok(data, err and err.message)
+	eq(data.applied, true, "applied")
+	eq(token, "tk", "token to confirm")
+	local _, cerr = run("config.put", { config = json.decode(c:marshal()), baseRev = "old" })
+	eq(cerr.code, "conflict", "conflict")
+	c.groups[1].password = "x"
+	local _, ierr = run("config.put", { config = json.decode(c:marshal()), baseRev = ctl:configRev() })
+	eq(ierr.code, "invalid", "invalid")
+	ok(json.isarr(ierr.details) and type(ierr.details[1]) == "string", "details: a list of strings")
+	eq(select(2, run("ts.authkey", { group = "g1", key = "tskey-x" })).code, "unavailable", "ts.authkey")
+	eq(select(2, run("bogus")).code, "unknown_op", "unknown op")
+	eq(select(2, run("diag.ping", { target = "-f" })).code, "invalid", "ping target")
+	eq(run("logs.get", { kind = "app", lines = 1 }).text, "line1\nline2", "logs")
+	assert(run("rc32.login.set", { serial = "2884859ddd60", user = "admin", pass = "secret" }))
+	eq(ctl.usb.logins:get("2884859DDD60").pass, "secret", "login kept")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "GL-AR300M", os = "OpenWrt", arch = "mips_24kc" }, "0.7.0", "abc"))
+	eq(hello.device.platform, "openwrt", "platform")
+	ok(not has(hello.caps, "tailscale-nodes") and has(hello.caps, "config") and has(hello.caps, "watch"), "caps")
+	ok(hello.device.android == nil and hello.device.root == nil, "no android, no root")
+end)
+
+test("mgmt: telemetry has ts: [] and the router parts", function()
+	local cfg = C.default()
+	local body = mg.buildTel({ nowMs = 1000, configRev = "r", config = cfg, watch = false,
+		status = { state = "running", radios = { json.obj({ { "radio", "radio0" }, { "band", "2g" }, { "channel", 6 }, { "sharedWithUplink", false }, { "up", true } }) },
+			clients = { json.obj({ { "mac", "aa:bb:cc:dd:ee:ff" }, { "group", "g1" }, { "ip", "192.168.10.5" }, { "hostname", "x" }, { "rssi", -50 },
+				{ "txRate", 1000 }, { "rxRate", 2000 }, { "txBytes", 10 }, { "rxBytes", 20 }, { "connectedSec", 5 } }) } },
+		links = {}, radios = {}, ifaces = { { name = "wan", up = true, device = "eth0", gateway = "1.2.3.4", default = true, metric = 10, addrs = { "1.2.3.5/24" } },
+			{ name = "lan", up = true } }, uptimeS = 5, memMB = 58, flashKB = 188 })
+	local t = json.decode(json.encode(body))
+	ok(json.isarr(t.ts) and #t.ts == 0, "ts: []")
+	eq(t.phone.engine.state, "RUNNING", "engine")
+	eq(t.phone.battery, json.null, "battery null")
+	eq(t.phone.clients[1].mac, "AA:BB:CC:DD:EE:FF", "client mac")
+	eq(t.phone.clients[1].connectedSince, 1000 - 5000, "connected since")
+	eq(t.router.flashFreeKB, 188, "flash")
+	eq(#t.uplinks, 1, "uplinks: wan only")
+	eq(t.uplinks[1].ip, "1.2.3.5", "uplink ip")
+end)
+
+-- ---------------------------------------------------------------- the daemon's dispatch
+
+test("daemon: ts_* answer that lite has no Tailscale nodes; unknown methods; logs", function()
+	local D = require "sg.daemon"
+	local log = D.logbuf(5)
+	log.logf("hello %d", 1)
+	local d = D.new({}, log, nil)
+	local r = d:call("ts_info", nil)
+	ok(r.error and r.error:find("not available in segap-lite", 1, true), "ts_info")
+	eq(d:call("nope", nil).error, 'unknown method "nope"', "unknown")
+	ok(d:call("logs", { lines = 10 }).result.lines[1]:find("hello 1$"), "logs")
+	eq(d:call("mgmt_status", nil).error, "the management agent is not running", "no agent")
+end)
+
+print(("unit tests: %d passed, %d failed"):format(passed, failed))
+os.exit(failed == 0 and 0 or 1)

@@ -1,0 +1,18 @@
+Package: segap-lite
+Version: @VERSION@
+Depends: libc, lua-eco, wpad-openssl | wpad-wolfssl | wpad-mbedtls | wpad | wpad-mesh-openssl | wpad-mesh-wolfssl | wpad-mesh-mbedtls | hostapd-openssl | hostapd-wolfssl | hostapd-mbedtls | hostapd, dnsmasq | dnsmasq-full | dnsmasq-dhcpv6, firewall4, ip-full
+Provides: segap
+Conflicts: segap
+Source: openwrt/segap-lite
+SourceName: segap-lite
+Section: net
+URL: https://github.com/oshri-almog/SegAP
+Maintainer: SegAP
+Architecture: all
+Installed-Size: @SIZE@
+Description: SegAP lite: one Wi-Fi name, a separate network per password (Lua, lua-eco).
+ The edition for routers with little flash (about 80 KB): the same segapd
+ commands, local API, LuCI app and config.json as the full edition, for the
+ networks (multi-PSK Wi-Fi, DHCP, firewall, reach, uplinks), HaLowRouter
+ boards on USB in both directions, and the management agent. No Tailscale
+ node per network. "service segap stop" removes everything it set up.

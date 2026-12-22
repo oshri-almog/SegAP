@@ -1,0 +1,26 @@
+#!/bin/sh
+# segap-lite's segapd: SegAP in Lua on lua-eco (/usr/bin/eco). The Lua code stays compressed on flash
+# (/usr/lib/segap-lite/segapd.tgz) and is unpacked to RAM (/tmp/segap-lite/<version>) once per boot and version.
+# The commands, the local API and the files are the Go edition's: see "segapd" without arguments.
+L=/usr/lib/segap-lite
+ECO=/usr/bin/eco
+V=$(cat "$L/version" 2>/dev/null)
+D=/tmp/segap-lite/${V:-0}
+if [ ! -f "$D/segapd.lua" ]; then
+	T=/tmp/segap-lite/.unpack.$$
+	rm -rf "$T"
+	if ! mkdir -p "$T" || ! tar -xzf "$L/segapd.tgz" -C "$T" 2>/dev/null; then
+		rm -rf "$T"
+		echo '{"error":"segap-lite: can'"'"'t unpack /usr/lib/segap-lite/segapd.tgz (reinstall segap-lite)"}'
+		exit 1
+	fi
+	chmod 700 "$T"
+	# Two first runs at once: the first rename wins; the other one's copy goes.
+	mv "$T" "$D" 2>/dev/null
+	rm -rf "$T" "$D/.unpack.$$"
+fi
+if [ ! -x "$ECO" ]; then
+	echo '{"error":"segap-lite needs lua-eco (/usr/bin/eco): opkg install lua-eco"}'
+	exit 1
+fi
+exec "$ECO" "$D/segapd.lua" "$@"

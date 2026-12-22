@@ -382,6 +382,9 @@ func Build(in Inputs) Status {
 			}
 			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: Tailscale: %s", g.Name, msg))
 		}
+		if g.Ts.OnSwap {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: Tailscale: its node runs only because swap is counted as memory: swap on USB storage is slow", g.Name))
+		}
 	}
 	st.Warnings = append(st.Warnings, p.Warnings...)
 	st.Warnings = append(st.Warnings, in.Warnings...)

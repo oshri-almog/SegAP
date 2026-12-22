@@ -70,6 +70,7 @@ type Iface struct {
 	Gateway string   `json:"gateway,omitempty"` // next hop of its default route
 	Default bool     `json:"default,omitempty"` // it has a default route
 	Addrs   []string `json:"addrs,omitempty"`   // "a.b.c.d/p"
+	Metric  int      `json:"metric,omitempty"`  // its default route's metric
 }
 
 // Zone is a firewall zone.

@@ -1,6 +1,7 @@
 Package: segap
 Version: @VERSION@
 Depends: libc, wpad-openssl | wpad-wolfssl | wpad-mbedtls | wpad | wpad-mesh-openssl | wpad-mesh-wolfssl | wpad-mesh-mbedtls | hostapd-openssl | hostapd-wolfssl | hostapd-mbedtls | hostapd, dnsmasq | dnsmasq-full | dnsmasq-dhcpv6, firewall4, ip-full, kmod-veth
+Conflicts: segap-lite
 Source: openwrt/package/segap
 SourceName: segap
 Section: net

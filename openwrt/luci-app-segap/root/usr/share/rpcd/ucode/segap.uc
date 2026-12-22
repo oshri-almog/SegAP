@@ -19,6 +19,7 @@
  * The console operations on a board (usb_direction, usb_enable_networking, usb_move_subnet,
  * board_password_reset) only start in segapd; usb_status follows them. So do ts_install (the download runs in
  * segapd; ts_info and status follow it) and the Tailscale logins (ts_login, ts_auth_key; status shows the link).
+ * mgmt_enroll (the management server, P5) gets 45 s: it talks to the server over HTTPS.
  */
 
 import { access, mkdir, readfile, writefile, unlink, chmod } from 'fs';
@@ -66,7 +67,15 @@ const METHODS = {
 	ts_auth_key:   { ctl: 'ts_auth_key',   args: { id: '', key: '' },     timeout: 10000 },
 	ts_exit_nodes: { ctl: 'ts_exit_nodes', args: { id: '' },              timeout: 15000 },
 	ts_restart:    { ctl: 'ts_restart',    args: { id: '' },              timeout: 10000 },
-	ts_gc:         { ctl: 'ts_gc',         args: null,                    timeout: 10000 }
+	ts_gc:         { ctl: 'ts_gc',         args: null,                    timeout: 10000 },
+
+	/* The management server (P5). mgmt_enroll posts to the server over HTTPS (TLS on a MIPS router: seconds); the
+	 * token it gets back stays in segapd (/etc/segap/mgmt.json) and is never in an answer. */
+	mgmt_status:     { ctl: 'mgmt_status',     args: null,                                   timeout: 10000 },
+	mgmt_enroll:     { ctl: 'mgmt_enroll',     args: { serverUrl: '', code: '', link: '' }, timeout: 45000 },
+	mgmt_connect:    { ctl: 'mgmt_connect',    args: null,                                   timeout: 10000 },
+	mgmt_disconnect: { ctl: 'mgmt_disconnect', args: null,                                   timeout: 10000 },
+	mgmt_remove:     { ctl: 'mgmt_remove',     args: null,                                   timeout: 10000 }
 };
 
 function clip(s, n) {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -73,6 +74,8 @@ type Daemon struct {
 	// HTTPPort is the local HTTP API's port on 127.0.0.1 (0: none); RunDir holds its token and port files.
 	HTTPPort int
 	RunDir   string
+	// Mgmt is the management agent (P5); nil: none (the mgmt_* methods fail).
+	Mgmt *mgmt.Agent
 
 	token string
 }
@@ -160,6 +163,9 @@ func (d *Daemon) Handle(req Request) (any, error) {
 		if res, ok, err := d.handleTs(m, p); ok {
 			return res, err
 		}
+		if res, ok, err := d.handleMgmt(m, p); ok {
+			return res, err
+		}
 	}
 	return nil, fmt.Errorf("unknown method %q", req.Method)
 }
@@ -224,6 +230,35 @@ func (d *Daemon) handleTs(method string, p json.RawMessage) (any, bool, error) {
 		return map[string]any{"nodes": list}, true, nil
 	}
 	return nil, false, nil
+}
+
+// handleMgmt runs the management agent's methods (P5); ok is false for any other method. The token the server gives
+// at enrollment is never in an answer or the log.
+func (d *Daemon) handleMgmt(method string, p json.RawMessage) (any, bool, error) {
+	switch method {
+	case "mgmt_status", "mgmt_enroll", "mgmt_connect", "mgmt_disconnect", "mgmt_remove":
+	default:
+		return nil, false, nil
+	}
+	if d.Mgmt == nil {
+		return nil, true, errors.New("the management agent is not running")
+	}
+	switch method {
+	case "mgmt_status":
+		return d.Mgmt.Status(), true, nil
+	case "mgmt_enroll":
+		var in mgmt.EnrollParams
+		if err := decode(p, &in); err != nil {
+			return nil, true, err
+		}
+		res, err := d.Mgmt.Enroll(in)
+		return res, true, err
+	case "mgmt_connect", "mgmt_disconnect":
+		res, err := okOr(d.Mgmt.SetEnabled(method == "mgmt_connect"))
+		return res, true, err
+	}
+	res, err := okOr(d.Mgmt.Remove())
+	return res, true, err
 }
 
 // usbParams are the arguments of the USB methods (each uses some).
@@ -408,6 +443,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	d.Log.Logf("segapd running")
 	d.Ctl.Init()
+	if d.Mgmt != nil {
+		go d.Mgmt.Run(ctx)
+	}
 
 	go func() {
 		t := time.NewTicker(time.Second)

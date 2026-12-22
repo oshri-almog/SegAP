@@ -594,3 +594,77 @@ func trimSpace(s string) string {
 	}
 	return s[i:j]
 }
+
+// SelectProfile is the app's selectProfile (syncedProfiles().withSettingsOf(p)): the profile in use first takes the
+// current settings, then profile id's settings become the current ones and it becomes the profile in use. Router
+// fields (bands, width5) a profile doesn't have are dropped, so the app's band5 decides.
+func (c *Config) SelectProfile(id string) (*Config, error) {
+	c.Normalize()
+	var p *Profile
+	for _, x := range c.Profiles {
+		if x.ID == id {
+			p = x
+			break
+		}
+	}
+	if p == nil {
+		return nil, errors.New("That profile no longer exists")
+	}
+	var o obj
+	if err := json.Unmarshal(c.Marshal(), &o); err != nil {
+		return nil, err
+	}
+	for _, k := range settingKeys {
+		if v, ok := p.raw[k]; ok && kind(v) != 'z' {
+			o[k] = v
+		} else if k == "bands" || k == "width5" || k == "engineMode" {
+			delete(o, k)
+		}
+	}
+	o.set("activeProfile", id)
+	return fromObj(o), nil
+}
+
+// SetGroupEnabled switches network id on or off (the app's setNetworkEnabled). changed is false when it already
+// was.
+func (c *Config) SetGroupEnabled(id string, on bool) (bool, error) {
+	g := c.Group(id)
+	if g == nil {
+		return false, errors.New("That network no longer exists")
+	}
+	if g.Enabled == on {
+		return false, nil
+	}
+	if !on {
+		n := 0
+		for _, x := range c.Groups {
+			if x.Enabled {
+				n++
+			}
+		}
+		if n == 1 {
+			return false, errors.New("At least one network has to stay on")
+		}
+	}
+	g.Enabled = on
+	return true, nil
+}
+
+// Location is the router field "location": the router's fixed position (ok false without a valid one).
+func (c *Config) Location() (lat, lon float64, ok bool) {
+	raw := c.raw["location"]
+	if kind(raw) != 'o' {
+		return 0, 0, false
+	}
+	var loc struct {
+		Lat *float64 `json:"lat"`
+		Lon *float64 `json:"lon"`
+	}
+	if json.Unmarshal(raw, &loc) != nil || loc.Lat == nil || loc.Lon == nil {
+		return 0, 0, false
+	}
+	if *loc.Lat < -90 || *loc.Lat > 90 || *loc.Lon < -180 || *loc.Lon > 180 {
+		return 0, 0, false
+	}
+	return *loc.Lat, *loc.Lon, true
+}

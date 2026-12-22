@@ -98,12 +98,27 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 
 ## 3b. Editions and UIs
 - **segapd (Go), full edition:** everything in this document. For routers with about 3.5 MB of free flash or more.
-- **segap-lite (Lua, lua-eco/cjson, already on GL firmware):** for routers with less flash. It covers:
-  - networks and multi-PSK Wi-Fi, DHCP, firewall, reach, uplinks;
+- **segap-lite (Lua on lua-eco, already on GL firmware):** for routers with less flash. It covers:
+  - networks and multi-PSK Wi-Fi, DHCP, firewall, reach, uplinks, and access to the tailnet through the router's
+    own Tailscale;
   - HaLow boards on USB (both directions, console, board API);
   - the management agent.
 
   It has no per-network Tailscale nodes, because they need RAM these routers lack.
+
+  **Built (P7, 2026-12-22):** `openwrt/segap-lite`, package `segap-lite_<version>_all.ipk` (Provides and Conflicts
+  `segap`; `segap` conflicts with it too).
+  - It installs as `/usr/sbin/segapd` with the Go edition's CLI, local API (unix socket, and HTTP on 127.0.0.1:7380
+    with the token), files and init/hotplug scripts, so the LuCI app works unchanged. Its status says
+    `"edition": "lite"`; the `ts_*` methods answer that lite has no Tailscale nodes, and LuCI hides that UI.
+  - About 96 KB of flash: the Lua code stays gzip'd on flash and is unpacked to RAM (about 330 KB in /tmp) at the
+    first run per boot. The daemon's RSS is about 3-6 MB.
+  - It passes 25 of the 27 golden cases byte for byte; the two `ts-*` cases need Tailscale nodes.
+  - **The board console needs lua-eco's termios module (`lua-eco-termios`) or `stty` (`coreutils-stty`).** Stock
+    OpenWrt 22.03 BusyBox has no `stty`; the Go edition sets termios in code.
+  - It depends on `lua-eco` and, like `segap`, on `ip-full` (about 400 KB with libbpf when it isn't installed yet).
+  - lua-eco's TLS checks the server's certificate chain; it checks the host name only when lua-eco is built with
+    mbedTLS.
 
   Both editions read the same `config.json` and speak the same protocol. The installer checks free flash and RAM and offers the edition that fits. The renderers (config → UCI, nft, rules) are specified once, by golden test files that both editions must pass.
 - **UIs:**
@@ -156,7 +171,7 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 | ~~P4 WireGuard on routers~~ | Dropped (2026-12-22). | – |
 | P5 management | Agent and server changes: platform, router config fields, WireGuard secrets, Phones renamed Devices with a type, router icons in Topology and Map. | 1.5 weeks |
 | ~~P6 WireGuard in the Android app~~ | Dropped (2026-12-22). | – |
-| P7 Lua lite edition | The lite feature set against the same golden tests; installer edition choice. | 2-3 weeks |
+| P7 Lua lite edition | The lite feature set against the same golden tests; installer edition choice. **Built 2026-12-22** (`openwrt/segap-lite`, §3b); the installer's edition choice is not built yet. | 2-3 weeks |
 | P8 GL UI page and polish | The GL.iNet page, profiles, LuCI device list and map tree, docs, release. | 1-1.5 weeks |
 
 ## 9. Decisions (2026-12-22)

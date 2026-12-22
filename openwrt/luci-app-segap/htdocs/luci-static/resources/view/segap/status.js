@@ -105,6 +105,8 @@ return view.extend({
 			segap.row(_('State'), stateBadge,
 				state === 'error' ? E('span', { 'style': 'color:#c00' }, st.error || _('unknown error'))
 				: running ? null : _('SegAP\'s networks are down; the router\'s own networks are not affected.')),
+			segap.isLite(st) ? segap.row(_('Edition'), E('strong', {}, _('SegAP lite')),
+				_('The edition for routers with little flash: networks, HaLow boards and the management server, without a Tailscale node per network (exit node, sharing).')) : '',
 			segap.row(_('segapd'), st.running ? _('running') : _('not running (it starts by itself when needed)')),
 			segap.row(_('Applied settings'), st.applied ? E('code', { 'title': st.applied }, String(st.applied).substring(0, 12)) : '-',
 				st.pendingApply ? _('waiting for confirmation') : null),
@@ -197,12 +199,12 @@ return view.extend({
 	 * drawn again only when they changed (an open QR code or a typed auth key stays).
 	 */
 	updateTailscale: function(st) {
-		var self = this, ro = this.readonly;
-		var groups = L.toArray(st.groups).filter(function(g) { return g && (L.isObject(g.ts) || g.tailnet); });
-		var key = JSON.stringify(groups.map(function(g) { return [ g.id, g.ts || null, !!g.tailnet ]; }));
+		var self = this, ro = this.readonly, lite = segap.isLite(st);
+		var groups = L.toArray(st.groups).filter(function(g) { return g && ((!lite && L.isObject(g.ts)) || g.tailnet); });
+		var key = JSON.stringify([ lite ].concat(groups.map(function(g) { return [ g.id, g.ts || null, !!g.tailnet ]; })));
 		if (key !== this.tsShown) {
 			this.tsShown = key;
-			var nodes = groups.filter(function(g) { return L.isObject(g.ts); });
+			var nodes = groups.filter(function(g) { return !lite && L.isObject(g.ts); });
 			var access = groups.filter(function(g) { return g.tailnet; }).map(function(g) { return g.name || g.id; });
 			var parts = nodes.map(function(g) {
 				return E('div', { 'class': 'cbi-section-node', 'style': 'margin-bottom:8px;padding:6px 10px' }, [
@@ -210,13 +212,15 @@ return view.extend({
 					segap.tsNodeView(g.ts, { id: g.id, readonly: ro, refresh: function() { return self.poll(); } })
 				]);
 			});
-			if (!nodes.length)
+			if (lite)
+				parts.push(E('p', {}, E('em', {}, _('SegAP lite has no Tailscale node per network (exit node, sharing): that needs the full SegAP.'))));
+			else if (!nodes.length)
 				parts.push(E('p', {}, E('em', {}, _('No network has its own Tailscale node (it needs an exit node or sharing: Networks page).'))));
 			if (access.length)
 				parts.push(E('p', {}, _('Access to the tailnet through the router\'s own Tailscale: %s').format(access.join(', '))));
 			dom.content(this.tsNodesBox, parts);
 		}
-		dom.content(this.tsInfoBox, L.isObject(st.tailscale)
+		dom.content(this.tsInfoBox, !lite && L.isObject(st.tailscale)
 			? segap.tsInfoView(st.tailscale, { readonly: ro, refresh: function() { return self.poll(); } }) : '');
 	},
 

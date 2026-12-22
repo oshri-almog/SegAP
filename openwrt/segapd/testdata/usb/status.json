@@ -54,7 +54,7 @@
   "mode": "sta",
   "started": true,
   "connected": true,
-  "mac": "7A:72:64:ED:0F:1E",
+  "mac": "0E:5E:A1:00:0F:1E",
   "ip": "192.168.150.102",
   "region": "US",
   "ssid": "HaLowRouter",
@@ -62,7 +62,7 @@
   "bw": 8,
   "freq_khz": 916000,
   "rssi": -61,
-  "bssid": "7A:72:64:ED:00:60"
+  "bssid": "0E:5E:A1:00:00:60"
  },
  "wifi": {
   "mode": "off",

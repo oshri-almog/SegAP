@@ -287,7 +287,7 @@ func TestMergeDevices(t *testing.T) {
 	for _, d := range got {
 		keys = append(keys, d.LinkID+" "+strings.ToLower(d.MAC))
 	}
-	if strings.Join(keys, "|") != "u1 7a:72:64:ed:00:60|u2 02:1a:7d:30:44:10|u2 02:1a:7d:30:44:11|u2 02:00:00:00:00:99" {
+	if strings.Join(keys, "|") != "u1 0e:5e:a1:00:00:60|u2 02:1a:7d:30:44:10|u2 02:1a:7d:30:44:11|u2 02:00:00:00:00:99" {
 		t.Fatalf("%v", keys)
 	}
 }

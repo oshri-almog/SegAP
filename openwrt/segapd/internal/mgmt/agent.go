@@ -1,0 +1,1243 @@
+// Package mgmt is segapd's management agent (P5): it enrolls the router with a SegAP management server and keeps a
+// WebSocket to it (the router dials out over its own Tailscale: the server is tailnet-only), sends telemetry and
+// events, and answers the server's requests, as the Android app's MgmtAgent does. The protocol is the phone's
+// (server/PROTOCOL.md) with the router additions.
+package mgmt
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+)
+
+// resultT is what a config change left.
+type resultT = apply.RemoteResult
+
+// Paths are the agent's files.
+type Paths struct {
+	Settings string // /etc/segap/mgmt.json (0600): the enrollment
+	Seq      string // /etc/segap/mgmt-seq: the reports' number, reserved in blocks
+	CAFile   string // the CA bundle the server's certificate is checked against
+}
+
+// DefaultPaths are the router's.
+func DefaultPaths() Paths {
+	return Paths{Settings: "/etc/segap/mgmt.json", Seq: "/etc/segap/mgmt-seq", CAFile: "/etc/ssl/certs/ca-certificates.crt"}
+}
+
+// Phases of the connection (mgmt_status).
+const (
+	PhaseOff        = "off"        // not enrolled
+	PhasePaused     = "paused"     // enrolled, the connection is switched off
+	PhaseConnecting = "connecting" // an attempt (or the sign-in) is under way
+	PhaseConnected  = "connected"
+	PhaseWaiting    = "waiting" // not connected: the next attempt at RetryAt
+	PhaseRemoved    = "removed" // the server refused the token: nothing more until enrolled again
+)
+
+// RemovedMessage is what the status says once the server refused the router.
+const RemovedMessage = "This router was removed from the management server: enroll it again"
+
+// Timings.
+const (
+	welcomeTimeout = 30 * time.Second
+	confirmWithin  = apply.DefaultRollbackS * time.Second
+	maxParallel    = 8
+	answerMargin   = 500 * time.Millisecond
+	minBudget      = time.Second
+	watchEvery     = 2 * time.Second
+	enrollTimeout  = 30 * time.Second
+)
+
+// Agent is the management connection.
+type Agent struct {
+	Host    Host
+	Sys     system.System
+	Paths   Paths
+	Logf    func(format string, a ...any)
+	Version string
+	Now     func() time.Time
+	// Dialer reaches the server (nil: TCP + TLS with the router's CA bundle).
+	Dialer *Dialer
+	// Random is the backoff's jitter source (nil: math/rand).
+	Random func() float64
+
+	store *Store
+	buf   *TelBuffer
+	seq   *SeqCounter
+
+	mu         sync.Mutex
+	settings   *Settings
+	phase      string
+	message    string
+	retryAt    time.Time
+	since      time.Time
+	ses        *session
+	welcome    Welcome
+	watchUntil time.Time
+	lastTelAt  time.Time
+	pc         *pendingConfirm
+	roots      *x509.CertPool
+	inited     bool
+
+	kick    chan struct{}
+	wakeTel chan struct{}
+	slots   chan struct{}
+
+	// cfgMu: held while a server request changes the config, and while the watcher compares the config's revision
+	// with lastRev (the revision the server knows): a change the server made is never reported back as the user's.
+	cfgMu   sync.Mutex
+	lastRev string
+
+	// The event watcher's last view (SegAP's state, the boards on USB), set at each welcome.
+	wmu sync.Mutex
+	wst *watchState
+}
+
+// pendingConfirm is an apply the server made, waiting for proof that the server is still reachable after it.
+type pendingConfirm struct {
+	token    string
+	ping     string
+	deadline time.Time
+}
+
+func (a *Agent) init() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inited {
+		return
+	}
+	a.inited = true
+	if a.Logf == nil {
+		a.Logf = func(string, ...any) {}
+	}
+	if a.Now == nil {
+		a.Now = time.Now
+	}
+	if a.Paths.Settings == "" {
+		a.Paths = DefaultPaths()
+	}
+	a.store = &Store{Sys: a.Sys, File: a.Paths.Settings}
+	a.buf = &TelBuffer{Now: a.Now}
+	a.seq = &SeqCounter{Sys: a.Sys, File: a.Paths.Seq}
+	a.kick = make(chan struct{}, 1)
+	a.wakeTel = make(chan struct{}, 1)
+	a.slots = make(chan struct{}, maxParallel)
+	a.settings = a.store.Load()
+	a.phase = a.idlePhaseLocked()
+}
+
+// Init loads the enrollment (Run calls it; the daemon's methods may come first).
+func (a *Agent) Init() { a.init() }
+
+func poke(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) idlePhaseLocked() string {
+	s := a.settings
+	switch {
+	case s == nil:
+		return PhaseOff
+	case s.Removed:
+		return PhaseRemoved
+	case !s.Enabled:
+		return PhasePaused
+	}
+	return PhaseConnecting
+}
+
+func (a *Agent) setPhase(phase, message string, retryAt time.Time) {
+	a.mu.Lock()
+	a.phase, a.message, a.retryAt = phase, message, retryAt
+	if phase == PhaseConnected {
+		a.since = a.Now()
+	}
+	a.mu.Unlock()
+}
+
+func (a *Agent) current() *Settings {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.settings == nil {
+		return nil
+	}
+	s := *a.settings
+	return &s
+}
+
+func (a *Agent) save(s *Settings) error {
+	if err := a.store.Save(s); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	c := *s
+	a.settings = &c
+	a.mu.Unlock()
+	return nil
+}
+
+// ---------------------------------------------------------------- the connection loop
+
+// Run keeps the connection while the router is enrolled and the connection switched on, until ctx ends.
+func (a *Agent) Run(ctx context.Context) {
+	a.init()
+	go a.telLoop(ctx)
+	go a.watchLoop(ctx)
+	b := &Backoff{Random: a.Random}
+	for ctx.Err() == nil {
+		s := a.current()
+		if s == nil || !s.Enabled || s.Removed {
+			a.mu.Lock()
+			a.phase, a.message, a.retryAt = a.idlePhaseLocked(), "", time.Time{}
+			if a.phase == PhaseRemoved {
+				a.message = RemovedMessage
+			}
+			a.mu.Unlock()
+			select {
+			case <-a.kick:
+			case <-ctx.Done():
+				return
+			}
+			b.Reset()
+			continue
+		}
+		// A poke from before this attempt (an enrollment, "connect") is served by it.
+		select {
+		case <-a.kick:
+		default:
+		}
+		a.setPhase(PhaseConnecting, "Connecting to "+s.DisplayName()+"...", time.Time{})
+		end := a.runSession(ctx, s)
+		b.OnClosed(end.up)
+		if ctx.Err() != nil {
+			return
+		}
+		if end.removed {
+			a.Logf("mgmt: the server refused this router's login: it was removed from the management server")
+			if cur := a.current(); cur != nil && cur.Token == s.Token {
+				cur.Removed = true
+				if err := a.save(cur); err != nil {
+					a.Logf("mgmt: %v", err)
+				}
+			}
+			continue
+		}
+		if cur := a.current(); cur == nil || !cur.Enabled || cur.Removed || cur.Token != s.Token || cur.ServerURL != s.ServerURL {
+			b.Reset() // switched off, removed or enrolled anew meanwhile
+			continue
+		}
+		wait := b.Next()
+		if a.confirmPending() && wait > 2*time.Second {
+			wait = 2 * time.Second // a change waits for its confirmation: reach the server again quickly
+		}
+		a.setPhase(PhaseWaiting, end.message, a.Now().Add(wait))
+		a.Logf("mgmt: not connected (%s); next attempt in %d s", end.message, int(wait.Round(time.Second)/time.Second))
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-a.kick:
+			t.Stop()
+			b.Reset()
+		case <-ctx.Done():
+			t.Stop()
+			return
+		}
+	}
+}
+
+// session is one connection.
+type session struct {
+	conn *Conn
+
+	mu       sync.Mutex
+	welcomed bool
+	problem  string
+}
+
+func (s *session) send(data []byte) error { return s.conn.WriteText(data) }
+
+func (s *session) isWelcomed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.welcomed
+}
+
+func (s *session) setProblem(p string) {
+	s.mu.Lock()
+	s.problem = p
+	s.mu.Unlock()
+}
+
+func (s *session) getProblem() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.problem
+}
+
+// end is how a connection ended: how long it was up, why (in words for the status), and whether the server refused
+// the router.
+type end struct {
+	up      time.Duration
+	message string
+	removed bool
+}
+
+func (a *Agent) dialer() *Dialer {
+	if a.Dialer != nil {
+		return a.Dialer
+	}
+	return &Dialer{TLS: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: a.rootCAs()}, Timeout: 20 * time.Second}
+}
+
+// rootCAs is the router's CA bundle (read once), else the system's.
+func (a *Agent) rootCAs() *x509.CertPool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.roots != nil {
+		return a.roots
+	}
+	if data, err := os.ReadFile(a.Paths.CAFile); err == nil {
+		pool := x509.NewCertPool()
+		if pool.AppendCertsFromPEM(data) {
+			a.roots = pool
+			return pool
+		}
+	}
+	if pool, err := x509.SystemCertPool(); err == nil {
+		return pool
+	}
+	return nil
+}
+
+func (a *Agent) runSession(ctx context.Context, s *Settings) end {
+	header := [][2]string{{"Authorization", "Bearer " + s.Token}, {"User-Agent", "segapd/" + clip(a.Version, 20)}}
+	conn, err := a.dialer().DialWS(ctx, WebSocketURL(s.ServerURL), header)
+	if err != nil {
+		var he *HandshakeError
+		if errors.As(err, &he) {
+			if he.Code == 401 {
+				return end{message: RemovedMessage, removed: true}
+			}
+			return end{message: fmt.Sprintf("The server refused the connection (HTTP %d)", he.Code)}
+		}
+		return end{message: ConnectProblem(err, s.ServerURL, false, a.Now())}
+	}
+	ses := &session{conn: conn}
+	opened := a.Now()
+	conn.OnPong = a.onPong
+	a.mu.Lock()
+	a.ses = ses
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		if a.ses == ses {
+			a.ses = nil
+		}
+		a.mu.Unlock()
+		conn.CloseNow()
+		a.endWatch()
+	}()
+	stop := context.AfterFunc(ctx, func() { conn.Close(1001, "segapd stopping") })
+	defer stop()
+	a.setPhase(PhaseConnecting, "Signing in to "+s.DisplayName()+"...", time.Time{})
+	a.cfgMu.Lock()
+	rev := a.Host.ConfigRev()
+	a.lastRev = rev
+	a.cfgMu.Unlock()
+	if err := ses.send(Hello(a.Now().UnixMilli(), a.Host.Device(), a.Version, rev)); err != nil {
+		return end{message: "The connection was lost"}
+	}
+	timer := time.AfterFunc(welcomeTimeout, func() {
+		if !ses.isWelcomed() {
+			ses.setProblem("The server didn't answer the sign-in")
+			conn.Close(1000, "no welcome")
+		}
+	})
+	defer timer.Stop()
+	for {
+		op, data, err := conn.ReadMessage()
+		up := a.Now().Sub(opened)
+		if err != nil {
+			return a.endOf(err, up, ses.getProblem(), s.ServerURL)
+		}
+		if op == opText {
+			a.onText(s, ses, data)
+		}
+	}
+}
+
+func (a *Agent) endOf(err error, up time.Duration, problem, serverURL string) end {
+	var ce *CloseError
+	if errors.As(err, &ce) {
+		switch ce.Code {
+		case 4001:
+			return end{up: up, message: RemovedMessage, removed: true}
+		case 4000:
+			return end{up: up, message: "Another connection with this router's login replaced this one"}
+		}
+		if problem != "" {
+			return end{up: up, message: problem}
+		}
+		msg := "The server closed the connection"
+		if r := clip(ce.Reason, 120); r != "" {
+			msg += ": " + r
+		}
+		return end{up: up, message: msg}
+	}
+	if problem != "" {
+		return end{up: up, message: problem}
+	}
+	return end{up: up, message: ConnectProblem(err, serverURL, true, a.Now())}
+}
+
+// ConnectProblem is why the server can't be reached, in the status's words.
+func ConnectProblem(err error, serverURL string, connected bool, now time.Time) string {
+	host := HostOf(serverURL)
+	var dnsErr *net.DNSError
+	var ne net.Error
+	timeout := errors.As(err, &ne) && ne.Timeout()
+	var certInvalid x509.CertificateInvalidError
+	var unknownCA x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var alert tls.AlertError
+	var recHdr tls.RecordHeaderError
+	tlsErr := errors.As(err, &certInvalid) || errors.As(err, &unknownCA) || errors.As(err, &hostErr) || errors.As(err, &alert) ||
+		errors.As(err, &recHdr) || strings.HasPrefix(err.Error(), "tls: ")
+	switch {
+	case errors.As(err, &dnsErr):
+		return "Can't find " + host + ". The server is reachable only over Tailscale: check the router's own Tailscale and its DNS"
+	case connected && timeout:
+		return "The connection went silent"
+	case tlsErr:
+		msg := "The secure connection to " + host + " failed: " + err.Error()
+		if errors.As(err, &certInvalid) && certInvalid.Reason == x509.Expired {
+			msg += " (is the router's clock right? it says " + now.UTC().Format("2006-01-02 15:04") + " UTC)"
+		}
+		return clip(msg, 400)
+	case timeout || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH):
+		return "Can't reach " + host + ". The server is reachable only over Tailscale: check the router's own Tailscale"
+	case connected:
+		return "The connection was lost"
+	}
+	return clip("Can't reach "+host+": "+err.Error(), 400)
+}
+
+func (a *Agent) onText(s *Settings, ses *session, data []byte) {
+	var m struct {
+		T string `json:"t"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	switch m.T {
+	case "welcome":
+		w := ParseWelcome(data)
+		ses.mu.Lock()
+		ses.welcomed = true
+		ses.mu.Unlock()
+		a.mu.Lock()
+		a.welcome = w
+		a.mu.Unlock()
+		if cur := a.current(); cur != nil && cur.Token == s.Token && w.Name != "" && cur.DeviceName != w.Name {
+			cur.DeviceName = w.Name
+			if err := a.save(cur); err != nil {
+				a.Logf("mgmt: %v", err)
+			}
+		}
+		a.setPhase(PhaseConnected, "", time.Time{})
+		a.Logf("mgmt: connected to %s", s.DisplayName())
+		a.confirmNow("the server answered again")
+		a.watchBaseline()
+		go a.flush(ses)
+	case "req":
+		r, ok := ParseReq(data)
+		if !ok || !ses.isWelcomed() {
+			return
+		}
+		select {
+		case a.slots <- struct{}{}:
+		default:
+			_ = ses.send(ResError(r.ID, CodeBusy, "Too many requests at once", nil))
+			return
+		}
+		go func() {
+			defer func() { <-a.slots }()
+			a.answer(ses, r)
+		}()
+	}
+}
+
+// flush sends the reports kept while offline (tel.batch), then has a fresh one made.
+func (a *Agent) flush(ses *session) {
+	items := a.buf.Items()
+	sizes := make([]int, len(items))
+	for i, it := range items {
+		sizes[i] = len(it)
+	}
+	sent := 0
+	for _, r := range BatchRanges(sizes, MaxBatchItems, MaxBatchBytes) {
+		if ses.send(TelBatchText(items[r[0]:r[1]])) != nil {
+			break
+		}
+		sent = r[1]
+	}
+	if sent > 0 {
+		a.buf.RemoveFirst(sent)
+		a.Logf("mgmt: sent %d report(s) kept while offline", sent)
+	}
+	poke(a.wakeTel)
+}
+
+// ---------------------------------------------------------------- requests
+
+// reqState makes sure a request is answered exactly once: by its result, or by "timeout" when the result is late.
+type reqState struct {
+	mu       sync.Mutex
+	finished bool
+	expired  bool
+}
+
+// finish: the result is ready; false when the request was already answered with "timeout".
+func (r *reqState) finish() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.expired {
+		return false
+	}
+	r.finished = true
+	return true
+}
+
+// expire: the time is up; false when the result was ready (it is sent instead).
+func (r *reqState) expire() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finished {
+		return false
+	}
+	r.expired = true
+	return true
+}
+
+type outcome struct {
+	data  any
+	err   error
+	token string // an apply the server made, to confirm once the server is reached again
+}
+
+// answer runs a request and sends its one answer, a little before the server gives up waiting.
+func (a *Agent) answer(ses *session, r Req) {
+	timeout := time.Duration(r.TimeoutMs) * time.Millisecond
+	budget := timeout - answerMargin
+	if budget < minBudget {
+		budget = minBudget
+	}
+	st := &reqState{}
+	done := make(chan outcome, 1)
+	go func() {
+		out := a.runOp(r, st, timeout, a.Now().Add(budget))
+		st.finish()
+		done <- out
+	}()
+	t := time.NewTimer(budget)
+	defer t.Stop()
+	var out outcome
+	select {
+	case out = <-done:
+	case <-t.C:
+		if st.expire() {
+			_ = ses.send(ResError(r.ID, CodeTimeout, fmt.Sprintf("No result within %d ms", r.TimeoutMs), nil))
+			return
+		}
+		out = <-done
+	}
+	if out.err != nil {
+		oe := asOpError(out.err)
+		_ = ses.send(ResError(r.ID, oe.Code, oe.Message, oe.Details))
+		return
+	}
+	err := ses.send(Res(r.ID, out.data))
+	if out.token != "" {
+		a.armConfirm(ses, out.token, err == nil)
+	}
+}
+
+// change runs a config change the server asked for. The change's revision is the server's (not reported back) only
+// when the answer goes out in time; a late one is left to the watcher (reported as config.changed) and its apply
+// isn't confirmed (it is rolled back): the server heard "timeout".
+func (a *Agent) change(st *reqState, f func() (*resultT, error)) (*resultT, string, error) {
+	a.waitOwnConfirm(10 * time.Second)
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+	res, err := f()
+	inTime := st.finish()
+	if err != nil {
+		return nil, "", err
+	}
+	if !inTime {
+		a.Logf("mgmt: a change from the server finished after its request timed out: it is not confirmed")
+		return res, "", nil
+	}
+	a.lastRev = res.Rev
+	return res, res.Token, nil
+}
+
+func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.Time) outcome {
+	h, args := a.Host, r.Args
+	switch r.Op {
+	case "config.get":
+		a.cfgMu.Lock()
+		cfg, rev, err := h.Config()
+		if err == nil {
+			a.lastRev = rev // a default config written now is the server's to fetch, not the user's change
+		}
+		a.cfgMu.Unlock()
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: map[string]any{"config": cfg, "rev": rev}}
+	case "config.put":
+		raw, ok := args["config"]
+		if !ok || !isObject(raw) {
+			return outcome{err: invalid("config is missing")}
+		}
+		var base string
+		if json.Unmarshal(args["baseRev"], &base) != nil {
+			return outcome{err: invalid("baseRev is missing")}
+		}
+		res, token, err := a.change(st, func() (*resultT, error) { return h.PutConfig(raw, base) })
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: changeResult(res, true), token: token}
+	case "profile.select":
+		id, err := argString(args, "id")
+		if err != nil {
+			return outcome{err: err}
+		}
+		res, token, err := a.change(st, func() (*resultT, error) { return h.SelectProfile(id) })
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: changeResult(res, false), token: token}
+	case "network.enable":
+		id, err := argString(args, "groupId")
+		if err != nil {
+			return outcome{err: err}
+		}
+		on, err := argBool(args, "on")
+		if err != nil {
+			return outcome{err: err}
+		}
+		res, token, err := a.change(st, func() (*resultT, error) { return h.SetNetworkEnabled(id, on) })
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: changeResult(res, false), token: token}
+	case "hotspot.start", "hotspot.stop":
+		a.waitOwnConfirm(10 * time.Second)
+		var state string
+		var err error
+		if r.Op == "hotspot.start" {
+			state, err = h.Start()
+		} else {
+			state, err = h.Stop()
+		}
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: map[string]any{"state": state}}
+	case "status.get":
+		return outcome{data: a.snapshot()}
+	case "watch.set":
+		secs, err := argInt(args, "seconds", 0, 300, -1)
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: map[string]any{"until": a.setWatch(secs)}}
+	case "logs.get":
+		return a.logs(args)
+	case "diag.ping":
+		target, err := argString(args, "target")
+		if err != nil {
+			return outcome{err: err}
+		}
+		target = strings.TrimSpace(target)
+		if !PingTargetOK(target) {
+			return outcome{err: invalid("target must be an IPv4 address or a host name")}
+		}
+		count, err := argInt(args, "count", 1, 10, 4)
+		if err != nil {
+			return outcome{err: err}
+		}
+		secs, err := argInt(args, "timeoutS", 1, 10, 2)
+		if err != nil {
+			return outcome{err: err}
+		}
+		out, err := h.Ping(target, count, secs)
+		if err != nil && out == "" {
+			return outcome{err: &OpError{Code: CodeUnavailable, Message: "ping can't run on this router: " + err.Error()}}
+		}
+		return outcome{data: PingResult(out, count)}
+	case "node.http":
+		return a.nodeHTTP(args, timeout)
+	case "rc32.login.set":
+		s, _ := argString(args, "serial")
+		serial := config.NormalizeSerial(s)
+		if serial == "" {
+			return outcome{err: invalid("serial is not an RC32 serial number")}
+		}
+		var user, pass string
+		_ = json.Unmarshal(args["user"], &user)
+		if json.Unmarshal(args["pass"], &pass) != nil {
+			return outcome{err: invalid("pass is missing")}
+		}
+		user = strings.TrimSpace(user)
+		if len(user) > 64 || len(pass) > 128 || strings.Contains(user, ":") || strings.ContainsFunc(user+pass, func(c rune) bool { return c < ' ' }) {
+			return outcome{err: invalid("user or pass is not valid")}
+		}
+		if err := h.SetBoardLogin(serial, user, pass); err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: map[string]any{}}
+	case "ts.authkey":
+		group, err := argString(args, "group")
+		if err != nil {
+			return outcome{err: err}
+		}
+		key, err := argString(args, "key")
+		if err != nil {
+			return outcome{err: err}
+		}
+		state, err := h.TsAuthKey(group, key, deadline)
+		if err != nil {
+			return outcome{err: err}
+		}
+		return outcome{data: map[string]any{"state": state}}
+	case "ts.logout":
+		group, err := argString(args, "group")
+		if err != nil {
+			return outcome{err: err}
+		}
+		nodeID, err := h.TsLogout(group, deadline.Add(-time.Second))
+		if err != nil {
+			return outcome{err: err}
+		}
+		data := map[string]any{"state": "NeedsLogin"}
+		if nodeID != "" {
+			data["nodeId"] = nodeID
+		}
+		return outcome{data: data}
+	}
+	return outcome{err: &OpError{Code: CodeUnknownOp, Message: "Unknown op '" + clip(r.Op, 64) + "'"}}
+}
+
+func (a *Agent) logs(args map[string]json.RawMessage) outcome {
+	kind, err := argString(args, "kind")
+	if err != nil {
+		return outcome{err: err}
+	}
+	lines, err := argInt(args, "lines", 1, MaxLogLines, DefaultLogLines)
+	if err != nil {
+		return outcome{err: err}
+	}
+	switch kind {
+	case "app":
+		return outcome{data: map[string]any{"text": strings.Join(a.Host.AppLog(lines), "\n")}}
+	case "radio", "usb":
+		text, err := a.Host.SystemLog(kind, lines)
+		if err != nil {
+			first, _, _ := strings.Cut(err.Error(), "\n")
+			return outcome{err: &OpError{Code: CodeUnavailable, Message: "The router's log can't be read: " + first}}
+		}
+		return outcome{data: map[string]any{"text": text}}
+	}
+	return outcome{err: invalid("kind must be app, radio or usb")}
+}
+
+func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Duration) outcome {
+	r, err := parseRelay(args, reqTimeout)
+	if err != nil {
+		return outcome{err: err}
+	}
+	host, port, loginSerial, err := resolveRelay(r, a.Host.RelayBoards())
+	if err != nil {
+		return outcome{err: err}
+	}
+	headers := [][2]string{{"X-Requested-With", "SegAP"}, {"Cache-Control", "no-cache"}}
+	login := r.auth
+	if login == nil && loginSerial != "" {
+		u, p := a.Host.BoardLogin(loginSerial)
+		login = &[2]string{u, p}
+	}
+	if login != nil {
+		headers = append(headers, [2]string{"Authorization", "Basic " + basicAuth(login[0], login[1])})
+	}
+	var body []byte
+	if r.method == "POST" {
+		ct := r.contentType
+		if ct == "" {
+			ct = "application/json"
+		}
+		headers = append(headers, [2]string{"Content-Type", ct})
+		body = r.body
+		if body == nil {
+			body = []byte{}
+		}
+	}
+	path := r.path
+	if r.query != "" {
+		path += "?" + r.query
+	}
+	head, resp, err := a.Host.HTTP(r.method, host, port, path, headers, body, r.timeout)
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return outcome{err: &OpError{Code: CodeTimeout, Message: fmt.Sprintf("The board didn't answer within %d ms", r.timeout.Milliseconds())}}
+		}
+		if strings.Contains(err.Error(), "too large") {
+			return outcome{err: &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}}
+		}
+		return outcome{err: &OpError{Code: CodeUnavailable, Message: "Can't reach the board: " + err.Error()}}
+	}
+	if len(resp) > MaxRelayBody {
+		return outcome{err: &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}}
+	}
+	return outcome{data: relayResult(head.Code, head.Header["content-type"], resp)}
+}
+
+// ---------------------------------------------------------------- confirming the server's changes
+
+// armConfirm: an apply the server made waits for its confirmation. It is confirmed once the server is reached again
+// after the answer went out: the pong to a ping sent now on this connection, or the welcome of a new connection.
+// Until then (at most the rollback time) the router restores the previous config by itself.
+func (a *Agent) armConfirm(ses *session, token string, sent bool) {
+	ping := "confirm-" + token
+	if len(ping) > 100 {
+		ping = ping[:100]
+	}
+	a.mu.Lock()
+	a.pc = &pendingConfirm{token: token, ping: ping, deadline: a.Now().Add(confirmWithin)}
+	a.mu.Unlock()
+	if sent {
+		if err := ses.conn.Ping([]byte(ping)); err == nil {
+			return
+		}
+	}
+	a.Logf("mgmt: a change from the server waits for the server to be reached again (else it is rolled back)")
+}
+
+func (a *Agent) onPong(p []byte) {
+	a.mu.Lock()
+	match := a.pc != nil && string(p) == a.pc.ping
+	a.mu.Unlock()
+	if match {
+		a.confirmNow("the server is still reachable")
+	}
+}
+
+// confirmNow confirms the pending change, if any.
+func (a *Agent) confirmNow(why string) {
+	a.mu.Lock()
+	pc := a.pc
+	a.pc = nil
+	a.mu.Unlock()
+	if pc == nil {
+		return
+	}
+	if !a.Now().Before(pc.deadline) {
+		a.Logf("mgmt: the server's change was not confirmed in time: rolled back")
+		return
+	}
+	if err := a.Host.Confirm(pc.token); err != nil {
+		a.Logf("mgmt: confirming the server's change: %v", err)
+		return
+	}
+	a.Logf("mgmt: the server's change is kept (%s)", why)
+}
+
+func (a *Agent) confirmPending() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pc != nil && a.Now().Before(a.pc.deadline)
+}
+
+// waitOwnConfirm waits (at most max) until a change of the server's own is confirmed, before another one.
+func (a *Agent) waitOwnConfirm(max time.Duration) {
+	until := a.Now().Add(max)
+	for a.confirmPending() && a.Now().Before(until) {
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// ---------------------------------------------------------------- telemetry
+
+func (a *Agent) watching() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Now().Before(a.watchUntil)
+}
+
+// setWatch is watch mode for seconds (0 stops); it returns until when (epoch ms).
+func (a *Agent) setWatch(seconds int) int64 {
+	now := a.Now()
+	a.mu.Lock()
+	if seconds == 0 {
+		a.watchUntil = time.Time{}
+	} else {
+		a.watchUntil = now.Add(time.Duration(seconds) * time.Second)
+	}
+	until := a.watchUntil
+	a.mu.Unlock()
+	a.Host.Watch(seconds)
+	poke(a.wakeTel)
+	if seconds == 0 {
+		return now.UnixMilli()
+	}
+	return until.UnixMilli()
+}
+
+func (a *Agent) endWatch() {
+	a.mu.Lock()
+	was := a.Now().Before(a.watchUntil)
+	a.watchUntil = time.Time{}
+	a.mu.Unlock()
+	if was {
+		a.Host.Watch(0)
+	}
+}
+
+func (a *Agent) snapshot() TelBody {
+	watched := a.watching()
+	b := a.Host.Snapshot(watched)
+	b.Time, b.Watch = a.Now().UnixMilli(), watched
+	return b
+}
+
+func (a *Agent) welcomedSession() *session {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ses != nil && a.ses.isWelcomed() {
+		return a.ses
+	}
+	return nil
+}
+
+// telLoop makes a report every intervalS (watchIntervalS while watched) while the router is enrolled and the
+// connection switched on: sent when connected, else kept for later.
+func (a *Agent) telLoop(ctx context.Context) {
+	for {
+		a.mu.Lock()
+		w := a.welcome
+		watched := a.Now().Before(a.watchUntil)
+		a.mu.Unlock()
+		wait := time.Duration(DefaultIntervalS) * time.Second
+		if w.IntervalS > 0 {
+			wait = time.Duration(w.IntervalS) * time.Second
+		}
+		if watched {
+			wait = time.Duration(DefaultWatchIntervalS) * time.Second
+			if w.WatchIntervalS > 0 {
+				wait = time.Duration(w.WatchIntervalS) * time.Second
+			}
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-a.wakeTel:
+			t.Stop()
+		case <-ctx.Done():
+			t.Stop()
+			return
+		}
+		if s := a.current(); s == nil || !s.Enabled || s.Removed {
+			continue
+		}
+		body := a.snapshot()
+		n := a.seq.Next()
+		text := marshal(struct {
+			T   string `json:"t"`
+			Seq int64  `json:"seq"`
+			TelBody
+		}{"tel", n, body})
+		if ses := a.welcomedSession(); ses == nil || ses.send(text) != nil {
+			a.buf.Add(text, body.Time, n)
+		}
+		a.mu.Lock()
+		a.lastTelAt = a.Now()
+		a.mu.Unlock()
+	}
+}
+
+// ---------------------------------------------------------------- events
+
+type watchState struct {
+	engine string
+	serial map[string]bool
+}
+
+func (a *Agent) watchBaseline() {
+	state, _ := a.Host.EngineState()
+	serials := map[string]bool{}
+	for _, s := range a.Host.BoardSerials() {
+		serials[s] = true
+	}
+	a.wmu.Lock()
+	a.wst = &watchState{engine: state, serial: serials}
+	a.wmu.Unlock()
+}
+
+// watchLoop sends the events while connected: config.changed (a change made on the router: LuCI, a rollback),
+// hotspot.state, rc32.attached / rc32.detached.
+func (a *Agent) watchLoop(ctx context.Context) {
+	t := time.NewTicker(watchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return
+		}
+		ses := a.welcomedSession()
+		if ses == nil {
+			continue
+		}
+		a.watchOnce(ses)
+	}
+}
+
+func (a *Agent) watchOnce(ses *session) {
+	now := a.Now().UnixMilli()
+	a.cfgMu.Lock()
+	if rev := a.Host.ConfigRev(); rev != "" && rev != a.lastRev {
+		if cfg, crev, err := a.Host.Config(); err == nil {
+			if ses.send(Evt(now, "config.changed", map[string]any{"rev": crev, "config": cfg})) == nil {
+				a.lastRev = crev
+			}
+		}
+	}
+	a.cfgMu.Unlock()
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	last := a.wst
+	if last == nil {
+		return
+	}
+	state, reason := a.Host.EngineState()
+	if state != last.engine {
+		if ses.send(Evt(now, "hotspot.state", map[string]any{"state": state, "reason": reason})) == nil {
+			last.engine = state
+		}
+	}
+	serials := map[string]bool{}
+	for _, s := range a.Host.BoardSerials() {
+		serials[s] = true
+		if !last.serial[s] {
+			_ = ses.send(Evt(now, "rc32.attached", map[string]any{"serial": s, "linkId": nullable(a.Host.LinkOfSerial(s))}))
+		}
+	}
+	for s := range last.serial {
+		if !serials[s] {
+			_ = ses.send(Evt(now, "rc32.detached", map[string]any{"serial": s, "linkId": nullable(a.Host.LinkOfSerial(s))}))
+		}
+	}
+	last.serial = serials
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// ---------------------------------------------------------------- the local methods
+
+// EnrollParams are mgmt_enroll's: the server's address and the code, or the enrollment link.
+type EnrollParams struct {
+	ServerURL string `json:"serverUrl"`
+	Server    string `json:"server"`
+	Code      string `json:"code"`
+	Link      string `json:"link"`
+}
+
+// EnrollResult is mgmt_enroll's answer.
+type EnrollResult struct {
+	OK         bool   `json:"ok"`
+	ServerURL  string `json:"serverUrl"`
+	ServerName string `json:"serverName"`
+	DeviceID   string `json:"deviceId"`
+}
+
+// Enroll enrolls the router with a server (enrolling again replaces the old enrollment) and connects.
+func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
+	a.init()
+	addr := strings.TrimSpace(p.ServerURL)
+	if addr == "" {
+		addr = strings.TrimSpace(p.Server)
+	}
+	code := strings.TrimSpace(p.Code)
+	link := strings.TrimSpace(p.Link)
+	if link == "" && strings.HasPrefix(strings.ToLower(addr), "segap:") {
+		link = addr
+	}
+	if link != "" {
+		u, c, err := ParseDeepLink(link)
+		if err != nil {
+			return nil, err
+		}
+		addr, code = u, c
+	}
+	base := NormalizeURL(addr)
+	if base == "" {
+		return nil, errors.New("Enter the server's address, like https://segap-mgmt.your-tailnet.ts.net")
+	}
+	if len(code) < 4 || len(code) > 64 {
+		return nil, errors.New("Enter the enrollment code the server shows")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), enrollTimeout)
+	defer cancel()
+	status, resp, err := a.dialer().PostJSON(ctx, EnrollURL(base), EnrollBody(code, a.Host.Device(), a.Version))
+	if err != nil {
+		return nil, errors.New(ConnectProblem(err, base, false, a.Now()))
+	}
+	if status != 200 {
+		return nil, errors.New(EnrollError(status, resp))
+	}
+	e := ParseEnrolled(resp)
+	if e == nil {
+		return nil, errors.New("The server's answer isn't a SegAP enrollment")
+	}
+	// Reports kept for another server (or an old enrollment) aren't the new one's business.
+	a.buf.Clear()
+	if err := a.save(&Settings{ServerURL: base, DeviceID: e.DeviceID, Token: e.Token, ServerName: e.ServerName, Enabled: true}); err != nil {
+		return nil, err
+	}
+	a.Logf("mgmt: enrolled with %s as %s", HostOf(base), e.DeviceID)
+	a.closeSession(1000, "enrolled again")
+	poke(a.kick)
+	return &EnrollResult{OK: true, ServerURL: base, ServerName: e.ServerName, DeviceID: e.DeviceID}, nil
+}
+
+func (a *Agent) closeSession(code int, reason string) {
+	a.mu.Lock()
+	ses := a.ses
+	a.mu.Unlock()
+	if ses != nil {
+		ses.conn.Close(code, reason)
+	}
+}
+
+// SetEnabled switches the connection on (and tries at once) or off (the enrollment stays).
+func (a *Agent) SetEnabled(on bool) error {
+	a.init()
+	s := a.current()
+	if s == nil {
+		return errors.New("this router is not enrolled with a management server")
+	}
+	s.Enabled = on
+	if err := a.save(s); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.phase, a.message, a.retryAt = a.idlePhaseLocked(), "", time.Time{}
+	a.mu.Unlock()
+	if !on {
+		a.closeSession(1000, "agent stopped")
+		a.Logf("mgmt: connection switched off")
+	} else {
+		a.Logf("mgmt: connection switched on")
+	}
+	poke(a.kick)
+	return nil
+}
+
+// Remove forgets the server: disconnects, deletes the enrollment and the reports kept for it.
+func (a *Agent) Remove() error {
+	a.init()
+	a.closeSession(1000, "agent removed")
+	if err := a.store.Clear(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	had := a.settings != nil
+	a.settings = nil
+	a.phase, a.message, a.retryAt = PhaseOff, "", time.Time{}
+	a.mu.Unlock()
+	a.buf.Clear()
+	if had {
+		a.Logf("mgmt: the enrollment was removed")
+	}
+	poke(a.kick)
+	return nil
+}
+
+// StatusView is mgmt_status's answer (never the token).
+type StatusView struct {
+	Enrolled   bool   `json:"enrolled"`
+	ServerURL  string `json:"serverUrl,omitempty"`
+	ServerName string `json:"serverName,omitempty"`
+	DeviceID   string `json:"deviceId,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	Removed    bool   `json:"removed,omitempty"`
+	Phase      string `json:"phase"`
+	Message    string `json:"message,omitempty"`
+	RetryAt    int64  `json:"retryAt,omitempty"` // epoch ms
+	Since      int64  `json:"since,omitempty"`   // connected since (epoch ms)
+	Buffered   int    `json:"buffered"`          // reports waiting for the connection
+	LastTelAt  int64  `json:"lastTelAt,omitempty"`
+	Watched    bool   `json:"watched,omitempty"`
+	// Running: the agent runs (false from `segapd ctl` without the daemon).
+	Running bool `json:"running"`
+}
+
+// Status is mgmt_status.
+func (a *Agent) Status() StatusView {
+	a.init()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v := StatusView{Phase: a.phase, Message: a.message, Buffered: a.buf.Len(), Running: true, Watched: a.Now().Before(a.watchUntil)}
+	if s := a.settings; s != nil {
+		v.Enrolled, v.ServerURL, v.ServerName, v.DeviceID, v.DeviceName = true, s.ServerURL, s.ServerName, s.DeviceID, s.DeviceName
+		v.Enabled, v.Removed = s.Enabled, s.Removed
+	}
+	if !a.retryAt.IsZero() && a.phase == PhaseWaiting {
+		v.RetryAt = a.retryAt.UnixMilli()
+	}
+	if a.phase == PhaseConnected && !a.since.IsZero() {
+		v.Since = a.since.UnixMilli()
+	}
+	if !a.lastTelAt.IsZero() {
+		v.LastTelAt = a.lastTelAt.UnixMilli()
+	}
+	return v
+}
+
+// OfflineStatus is mgmt_status without the daemon: the enrollment as saved.
+func OfflineStatus(s system.System, p Paths) StatusView {
+	st := &Store{Sys: s, File: p.Settings}
+	v := StatusView{Phase: PhaseOff, Message: "segapd is not running"}
+	if x := st.Load(); x != nil {
+		v.Enrolled, v.ServerURL, v.ServerName, v.DeviceID, v.DeviceName = true, x.ServerURL, x.ServerName, x.DeviceID, x.DeviceName
+		v.Enabled, v.Removed = x.Enabled, x.Removed
+	}
+	return v
+}

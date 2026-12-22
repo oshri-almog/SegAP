@@ -1,4 +1,4 @@
-# segapd: SegAP for OpenWrt (P1 core, P2 HaLow boards on USB, P3 Tailscale per network)
+# segapd: SegAP for OpenWrt (P1 core, P2 HaLow boards on USB, P3 Tailscale per network, P5 management)
 
 `segapd` is a single static Go binary (no dependencies beyond the standard library). It runs SegAP's
 networks on an OpenWrt 22.03+ router:
@@ -14,8 +14,12 @@ networks on an OpenWrt 22.03+ router:
 - Tailscale per network (P3): a network that uses an exit node or shares its subnet gets its own Tailscale node (a
   `tailscaled` in a network namespace of its own, with a private `/etc`), with the exit node's fallback, subnet
   sharing, login link, QR code or auth key; and a network can reach the tailnet through the router's own Tailscale.
+- The management server (P5): the router enrolls with a SegAP management server and keeps a WebSocket to it over its
+  own Tailscale, like the Android app's agent: telemetry, events, and the server's requests (config, start/stop,
+  logs, ping, the HaLow boards' API, and a network's Tailscale login with a one-off key).
 
-It implements `../P1-SPEC.md`, `../P2-SPEC.md` and `../P3-SPEC.md`; the design is `../DESIGN.md`.
+It implements `../P1-SPEC.md`, `../P2-SPEC.md`, `../P3-SPEC.md` and the agent part of `../P5-SPEC.md`; the design is
+`../DESIGN.md`.
 
 ## Layout
 
@@ -29,6 +33,7 @@ It implements `../P1-SPEC.md`, `../P2-SPEC.md` and `../P3-SPEC.md`; the design i
 | `internal/status` | Parsers for `ubus call hostapd.<if> get_clients`, `iwinfo assoclist`/`info` and `brforward`, and `Build`, which makes the status JSON. |
 | `internal/daemon` | The unix socket server (`/var/run/segapd.sock`, newline-delimited JSON `{method, params}` → `{result}` or `{error}`), the local API over HTTP on 127.0.0.1 (`httpd.go`, see "The local API over HTTP"), the log ring buffer, and the client `Call`. |
 | `internal/usb` | The USB loop (P2). `scan.go`: boards in sysfs. `tethering.go`: GL's tethering correction (a pure decision plus its commands). `manager.go`: the link state machine, DHCP events, the links' routing applied item by item, `Cleanup` from the router's state. `console.go` + `tty_*.go`: the serial console (termios in code, per-arch constants). `httpc.go`: a small HTTP/1.1 client (`net/http` would add about 2 MB). `api.go`: the board API with logins (`rc32.json`). `board.go`: status and clients parsers, device merge. `poll.go`, `ops.go`, `boardops.go`: polling, console operations, Manage board. `status.go`: the `usb` part of the status. |
+| `internal/mgmt` | The management agent (P5). `ws.go`: a minimal RFC 6455 WebSocket client over `net` + `crypto/tls` (the HTTP/1.1 upgrade by hand, masking, ping/pong, close, fragmented messages; no `net/http`), and the enrollment's POST. `agent.go`: the connection loop (backoff), the session (hello, welcome, requests, the confirmation of the server's changes), telemetry and the offline buffer, the events, the local methods. `ops.go`: the requests' arguments, `node.http`'s allowlist, the ping parser. `telemetry.go`: the report within the server schema's limits. `router.go`: `RouterHost`, what the requests act on (the controller, the USB and Tailscale parts). `protocol.go`, `settings.go`, `telbuf.go`, `backoff.go`. |
 | `internal/ts` | The Tailscale nodes (P3). `bin.go`: SegAP storage (a disk mounted under `/mnt` holding `segap/`, or `tailscaleStorage`), the binary (storage, else the router's `/usr/sbin/tailscale(d)`) and what its CLI can do (found by running it: `set`, `up --json/--timeout/--auth-key file:`, `--no-logs-no-support`), and `ts_install` (pinned 1.106.6, SHA-256 per arch built in). `manager.go`: slots, the node's namespace and link (`render.TsNode`'s steps), its private `/etc`, `tailscaled` with restart backoff and the RAM guard, the probe every 5 s over the LocalAPI (unix socket; no CLI run), the login (`tailscale up`), the settings (`tailscale set`, or `up --reset` on 1.32), the exit node's active/fallback test, the facts for the renderer, stop and `Cleanup`. `ops.go`: sign-out, gc, the methods, the status. `localapi.go`: the LocalAPI client (SegAP's own HTTP client over the socket) and status parsing. |
 | `testdata/golden/<case>/` | `config.json` and `sysinfo.json` in. `uci.batch`, `dnsmasq.conf`, `segap.nft`, `commands.sh` and `warnings.txt` out, or `problems.txt` for invalid configs. A sysinfo with a `usb` part (the USB loop's view of the links) also gives `usb.sh`, the links' own addresses, routes and rules (`usb-*` cases). One with a `ts` part (the Tailscale part's slots and exit nodes in use) also gives `ts.sh`, every node's setup as segapd runs it (`ts-*` cases: 1.106.6 on the storage, an exit node in use and one in fallback, shared subnets, tailnet access; and the router's own binary with the state on flash, a node without a slot yet, a node signing out). |
 | `testdata/usb/` | Board answers for the USB tests: `console-config*.txt` are real console captures of `config` on a GL-MT1300's board (fw 1.8.1, P0) with every secret, the hostname and the serial replaced; `console-status.txt`, `status.json` and `clients-181.json` are realistic 1.8.1 answers built from the app's tests and the server's parser. |
@@ -49,10 +54,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v segap-gomod:/go/pkg/mo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -w /src golang:alpine go test ./internal/apply -run Golden -update
 ```
 
-Sizes (go1.27.5, `-trimpath -s -w`, UPX `--best --lzma`), with P3:
+Sizes (go1.27.5, `-trimpath -s -w`, UPX `--best --lzma`), with P5:
 
-- mipsel_24kc: 5.64 MB stripped, 1.39 MB with UPX (P2: 5.37 / 1.33 MB, P1: 4.85 / 1.22 MB);
-- mips_24kc: 5.64 MB stripped, 1.37 MB with UPX (P2: 5.37 / 1.31 MB, P1: 4.85 / 1.20 MB).
+- mipsel_24kc: 8.39 MB stripped, 2.11 MB with UPX (P3: 5.64 / 1.39 MB, P2: 5.37 / 1.33 MB, P1: 4.85 / 1.22 MB);
+- mips_24kc: 8.45 MB stripped, 2.07 MB with UPX (P3: 5.64 / 1.37 MB, P2: 5.37 / 1.31 MB, P1: 4.85 / 1.20 MB).
+
+The agent adds about 0.71 MB packed (2.75 MB stripped). Almost all of it is `crypto/tls` and the crypto it brings
+(P-256/384/521, RSA, Ed25519, ML-KEM/ML-DSA, AES, `crypto/x509`): the server is HTTPS-only behind `tailscale serve`.
+`net/http` is not linked (it would add about 2 MB more): the WebSocket client and the enrollment's POST are SegAP's
+own, on top of the USB part's HTTP reader (`usb.ReadHead`/`ReadBody`).
 
 The Tailscale part adds about 60 KB packed: no TLS (`ts_install` downloads with the router's curl, else
 uclient-fetch), the LocalAPI through SegAP's own HTTP client, `sha256sum` and `tar` from BusyBox.
@@ -107,17 +117,26 @@ segapd version
 
 | Method | In | Out |
 |---|---|---|
-| `status` (P3 additions) | – | Per group: `tailnet` (access through the router's own Tailscale) and `ts {state, hostname, dnsName?, ip?, authUrl?, exit? {ip, name, online, active}, subnet? {cidr, approved}, version, memMB, slot, error?, health?, signingOut?}`; `state` is tailscaled's BackendState (Running, NeedsLogin, NeedsMachineAuth, Starting, NoState, Stopped) or `starting`, `down` (restarting), `refused` (memory), `error`, `notInstalled`, `signingOut`, `stopped`. Top level: `tailscale` (as `ts_info`, without running the binary). Warnings for a node that can't run and for tailnet access while the router's Tailscale is down. |
-| `ts_info` | – | `{pinned, arch, binary {source: storage\|router, cli, daemon, version, detected, set, noLogs, upJson, upTimeout, authKeyFile, error?}, storage {path, configured?, device, fs, noexec?, freeMB, error?}, install? {state, version, step, percent, error?}, routerUp, memAvailableMB, nodeMB: 36, reserveMB: 60, canStartNode, nodes}`. Runs the binary once if its capabilities aren't known yet. Works without the daemon. |
+| `status` (P3 additions) | – | Per group: `tailnet` (access through the router's own Tailscale) and `ts {state, hostname, dnsName?, ip?, authUrl?, exit? {ip, name, online, active}, subnet? {cidr, approved}, version, memMB, slot, nodeId?, error?, health?, signingOut?, onSwap?}` (`nodeId`: the node's Tailscale stable node ID once known, kept after it signs out, for the server to delete a signed-out node from the tailnet); `state` is tailscaled's BackendState (Running, NeedsLogin, NeedsMachineAuth, Starting, NoState, Stopped) or `starting`, `down` (restarting), `refused` (memory), `error`, `notInstalled`, `signingOut`, `stopped`. Top level: `tailscale` (as `ts_info`, without running the binary). Warnings for a node that can't run, for a node that runs only because swap was counted (`onSwap`: swap on USB storage is slow), and for tailnet access while the router's Tailscale is down. |
+| `ts_info` | – | `{pinned, arch, binary {source: storage\|router, cli, daemon, version, detected, set, noLogs, upJson, upTimeout, authKeyFile, error?}, storage {path, configured?, device, fs, noexec?, freeMB, error?}, install? {state, version, step, percent, error?}, routerUp, memAvailableMB, swapFreeMB, swapCreditMB, memEffectiveMB, nodeMB: 36, reserveMB: 60, canStartNode, nodes}`. The RAM guard: a node starts while `memEffectiveMB - nodeMB >= reserveMB`, where `memEffectiveMB` is MemAvailable plus `swapCreditMB`, half the free swap but at most 64 MB (a router with a swap file on its SegAP storage, the GL-AR300M: one node, not two; without swap, as before). A refusal says whether swap was counted. Runs the binary once if its capabilities aren't known yet. Works without the daemon. |
 | `ts_install` | `{version?}` | `{ok}`. Starts installing the official static Tailscale (`PinnedVersion` 1.106.6 by default, checked against the built-in SHA-256 of its published `.sha256`; another version against its published `.sha256`) into `<storage>/segap/tailscale/`: download (curl, else uclient-fetch, else wget) to the storage, `sha256sum`, `tar`, `tailscaled --version`, `mv` into place, `version`. Refused without SegAP storage, on a noexec mount, or with less than 130 MB free. Progress: `ts_info.install`. The nodes restart on the new binary. |
 | `ts_login` | `{id}` | `{ok}`. A fresh login link: the node's `tailscale up` starts again (refused when it is signed in). |
 | `ts_auth_key` | `{id, key}` | `{ok}`. Signs the node in with a one-off key (`tskey-…`): `tailscale up --auth-key=file:<0600 file>` (an older CLI: a self-deleting 0600 script). The key is never logged and never in segapd's own command lines. |
 | `ts_logout` | `{id}` | `{ok}`. `tailscale logout`, then the node and its state go (flash and storage). If the network still wants a node, a new one starts and needs a login. |
 | `ts_exit_nodes` | `{id}` | `{nodes: [{name, ip, online, os?, inUse?}]}`: the peers offering themselves as exit nodes (what `tailscale exit-node list` shows), from the node's LocalAPI; online first. Needs the node signed in. |
 | `ts_restart` | `{id}` | `{ok}`. Stops the node's tailscaled; the next pass starts it at once (no backoff). |
-| `ts_gc` | – | `{ok, removed: [ids]}`. The nodes of groups the config doesn't have are signed out (started for that if need be) and their state removed. It also runs once per daemon run by itself (not while an apply waits for its confirmation). |
+| `ts_gc` | – | `{ok, removed: [ids]}`. The nodes no network needs (groups the config doesn't have, and groups without an exit node or a shared subnet: a slot file alone included) are signed out (started for that if need be) and their state and slot removed. It also runs once per daemon run by itself (not while an apply waits for its confirmation). |
 
-`apply`, `confirm`, `rollback` and `start` start the service (`/etc/init.d/segap start`) when the daemon isn't running. Method names may use `-` or `_`. Without the daemon, `usb_link_save`/`usb_link_delete` only save, `usb_status` shows the boards, and `usb_console` talks to the board itself. `port_hotplug {action, device}` is the net hotplug script's call (attach a VLAN port).
+**The management server (P5):**
+
+| Method | In | Out |
+|---|---|---|
+| `mgmt_status` | – | `{enrolled, serverUrl?, serverName?, deviceId?, deviceName?, enabled, removed?, phase, message?, retryAt?, since?, buffered, lastTelAt?, watched?, running}`. `phase`: `off` (not enrolled), `paused` (the connection switched off), `connecting`, `connected`, `waiting` (not connected: the next attempt at `retryAt`, `message` says why), `removed` (the server refused the router's login: enroll again). `buffered`: reports waiting for the connection. Never the token. Without the daemon: the enrollment as saved, `running: false`. |
+| `mgmt_enroll` | `{serverUrl, code}` or `{link}` | `{ok, serverUrl, serverName, deviceId}`. Enrolls the router (`POST <server>/agent/v1/enroll` with platform `openwrt`, the board name, OpenWrt release (and GL firmware), arch, segapd's version) and connects. `serverUrl` may be a host name (https is assumed) or the enrollment link `segap://mgmt/enroll?u=…&c=…` (also as `link`); `server` is taken for `serverUrl`. Enrolling again replaces the enrollment and drops the reports kept for the old one. Errors in the app's words (a refused code, too many attempts, can't find or reach the server, TLS). Starts the service when the daemon isn't running. |
+| `mgmt_connect` / `mgmt_disconnect` | – | `{ok}`. The connection on (tries at once) or off (the router disconnects, the server shows it offline; the enrollment stays). |
+| `mgmt_remove` | – | `{ok}`. Forgets the server: disconnects, deletes `mgmt.json` and the reports kept. |
+
+`apply`, `confirm`, `rollback`, `start`, `mgmt_enroll` and `mgmt_connect` start the service (`/etc/init.d/segap start`) when the daemon isn't running. Method names may use `-` or `_`. Without the daemon, `usb_link_save`/`usb_link_delete` only save, `usb_status` shows the boards, and `usb_console` talks to the board itself. `port_hotplug {action, device}` is the net hotplug script's call (attach a VLAN port).
 
 ### The local API over HTTP (0.2.1)
 
@@ -171,6 +190,13 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
   - `/var/run/segap/ts/<id>.sock`: the node's tailscaled socket; `/var/run/segap/ts/<id>/`: `etc/` (the private
     `/etc`), `netns.nft`, `netready`, `pid`, `tailscaled.log` (emptied above 1 MB), `up.json`, `state/` (the mount
     point of a flash state dir), `authkey` (0600, only during a key login). Files there are 0600.
+- The management server (P5):
+  - `/etc/segap/mgmt.json` (0600): `serverUrl`, `deviceId`, `token` (the router's password on the server, never logged
+    or shown), `serverName`, `deviceName`, `enabled`, `removed`;
+  - `/etc/segap/mgmt-seq`: the reports' numbering, reserved 1000 at a time (one flash write per 1000 reports; a restart
+    goes on above it, so the server never drops a report as already seen);
+  - the reports made while the server can't be reached are kept in RAM (24 h, one per 5 minutes, at most 2 MB), not on
+    flash: a restart of segapd loses them.
 
 **At boot**, `run` applies `config.json`, unless the user stopped SegAP or the config was never applied. When segapd creates the default config, it also writes the `stopped` marker.
 
@@ -285,15 +311,33 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
 | Tailnet access: `to 100.64.0.0/10 lookup 52` (the spec's), a fw4 rule `src sg_<id> dest * device tailscale0 direction out` and a masquerade in `inet segap`, instead of a zone `segap_tsmain` on `tailscale0`. | A zone on `tailscale0` would also decide the router's own tailnet input (SSH, LuCI, the management server). Without one, that stays under the router's firewall defaults, as before. GL has no zone for `tailscale0`. |
 | The node's fw4 zone is named `sgt<N>` (slot), its section `segap_t_<id>`. | fw4 zone names stay within 11 characters. |
 | The probe every 5 s reads the LocalAPI over the node's socket (`/localapi/v0/status`, `/localapi/v0/prefs`), not `tailscale status --json`. | No 35 MB CLI run (and its 20 MB of RAM) every 5 s per node on a MIPS router. The same JSON; "still offered as an exit node" is the peers' `ExitNodeOption` (what `exit-node list` shows), so it also works with 1.32. Settings are compared with the node's prefs, so `tailscale set` runs only when something differs (at most once a minute for the same values). |
-| `ts_install` downloads with the router's curl (else uclient-fetch, else wget) into the storage; the pinned version's SHA-256 is built in (read from the published `.sha256` files for every arch); another version is checked against its published `.sha256`. | segapd has no TLS (it would add about 2 MB). A pinned sum, like the app's TailscalePackage, doesn't depend on the network at install time. |
+| `ts_install` downloads with the router's curl (else uclient-fetch, else wget) into the storage; the pinned version's SHA-256 is built in (read from the published `.sha256` files for every arch); another version is checked against its published `.sha256`. | In P3 segapd had no TLS; with P5's TLS it still uses the router's tools for this one large download (they stream to the storage). A pinned sum, like the app's TailscalePackage, doesn't depend on the network at install time. |
 | Storage must be a disk filesystem (a `/dev/*` mount that isn't the root, overlay, tmpfs, squashfs, jffs2 or ubifs). | An unmounted card leaves an empty `/mnt/segap` on the router's flash: 77 MB there would fill it. |
-| Deleting a network signs its node out only once the apply is confirmed (or with `ts_gc`); while it waits for confirmation the node only stops. | A rollback may bring the network back with its login. |
+| A network that no longer needs a node (deleted, or no exit node and no shared subnet any more) has its node signed out and its state and slot removed (flash and storage), a slot the memory guard's refused node got included; only once the apply is confirmed (or with `ts_gc`): while it waits for confirmation the node only stops. A network switched off keeps its node's login and slot. | A rollback may bring the network back with its login. Found in the P3 router test: a node no longer needed left its state dir and `/etc/segap/ts/<id>/slot` behind. |
 | A node whose tailscaled keeps exiting shows the reason from its log; tailscaled 1.32.3 (GL's) can't start without `iptables` ("needs iptables: opkg install iptables-nft"). | Found with the real 1.32.3 in the container check: it creates its router with iptables even with `--netfilter-mode=off`. GL firmware has iptables-nft; 1.106.6 doesn't need it. |
 | The node's log goes to `/var/run/segap/ts/<id>/tailscaled.log` (RAM, emptied above 1 MB), with `TS_LOGS_DIR` there too. | Nothing of a node's is written to flash but its state. |
 | `segap` depends on `kmod-veth`. | Every node needs its veth pair; GL's feed has it (DESIGN.md §2). |
 | A USB link's `tailscale` (access to the tailnet for a board's networks) is still not supported (warned). | P3-SPEC covers the networks only. |
 
+**P5 (the management agent):**
+
+| What | Why |
+|---|---|
+| `config.put`, `profile.select` and `network.enable` while SegAP runs apply at once with the 60 s rollback armed, and the agent confirms the change itself only once the server has been reached again after its answer went out: the pong to a ping sent right after the `res`, or the welcome of a new connection. Without that within 60 s the router restores the previous config by itself, as after LuCI's Save & Apply. While SegAP is stopped the config is only saved (checked against the router), `applied: true`, as the app saves a config while its hotspot is off; `hotspot.start` then applies it. | Not `rollbackS: 0`: a remote change that cuts the router off from the server (its uplink, its own Tailscale) must undo itself, since nobody is there to fix it. A ping/pong costs one round trip; the confirm normally comes within a second. A change whose answer was late (the server already heard "timeout") is not confirmed (it rolls back) and the watcher reports the config as `config.changed`, so the server and the router agree. |
+| While LuCI's apply waits for its confirmation, the server's config changes and start/stop are refused with `busy`. | Applying over it would leave LuCI with a token the router no longer knows (and its rollback would undo the server's change). |
+| A USB link's direction can't change through `config.put` (`invalid`: use Switch direction). | As the app: the board is switched over its console first. |
+| `ts.authkey` answers only once the login has finished: Running or NeedsMachineAuth, read from the node's LocalAPI every second; `failed` with Tailscale's message (keys removed) when `tailscale up` ended without signing in; `timeout` at the request's deadline (the key login itself ends within 2 min). A node already signed in answers its state without using the key. An interactive login waiting for its link is replaced. | The server revokes the key as soon as it hears back. |
+| `ts.logout` waits (within its time) for the sign-out to finish and answers `{state: "NeedsLogin", nodeId}` with the node's Tailscale node ID when it was known. | The server can delete the signed-out node from the tailnet. |
+| `logs.get` `radio` is logread's Wi-Fi lines (hostapd, wpa_supplicant, mac80211, the segap APs); `usb` is logread's USB lines (the kernel's cdc/rndis, udhcpc, segapd's USB lines, which reach syslog through procd). | The router has no separate radio or USB log; logread holds both. |
+| Every phone op is handled; any other op is `unknown_op` (the protocol has no "unsupported" code). | |
+| `node.http` goes to the boards of the router's own USB links (by serial, with SegAP's saved login) and the addresses on their links, networks behind them and in their `/api/clients` (never with a saved login), as the app's NodeHttp. | |
+| Telemetry: `phone.engine.backend` is `segapd`, `iface` the first SegAP AP (`segap-2g`), `channel` its channel; client rates from the byte counters between reports; `router.radios` are SegAP's radios (actual channel) then the router's others; `uplinks` are netifd interfaces with a default route or named wan*, wwan, tethering, modem* (not lan, segap*, tailscale*, guest*); `ts` in every report (`[]` without nodes), with `nodeId`. Every string is clipped to the server schema's limit (a too-long login link is left out). | A field over its limit would drop the whole message on the server. |
+| The CA bundle `/etc/ssl/certs/ca-certificates.crt` is read once (else the system's pool); a certificate "expired or not yet valid" error mentions the router's clock. | Routers without a battery clock may start before NTP. |
+
 ## What to verify on the router (lead)
+
+P5: see the on-router test plan in the P5 report: enrollment with a code over the router's own Tailscale, telemetry
+(router, uplinks, ts), a config round trip, remote start/stop, the automatic Tailscale login with a server key.
 
 P3: see the on-router test plan in the P3 report. In short: the SD card's 1.106.6 is found and its node reaches
 NeedsLogin with a link and QR code; after the sign-in, `tailscale set` gives it its name and shared route; an exit

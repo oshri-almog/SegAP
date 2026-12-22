@@ -37,6 +37,7 @@ Its postrm clears LuCI's caches and sends SIGHUP to rpcd, so the menu entry and 
 | **HaLow (USB)** | See "The HaLow (USB) page" below. |
 | **Wi-Fi** | See "The Wi-Fi page" below. |
 | **Fixed IPs** | Shows a device's fixed address in its network: MAC, network, IP and label. You can pick a connected device to fill the fields. |
+| **Management** | See "The Management page" below. It refreshes every 5 s. |
 | **Logs** | Shows segapd's recent log lines (100 to 1000), with optional refresh every 5 s. |
 
 ### The Status page
@@ -61,8 +62,25 @@ A **Tailscale** block shows each network's own node (as in the network editor: l
 auth key, approval, exit node in use or fallback, the shared subnet's approval, restart, sign-out), the networks with
 access to the tailnet, the Tailscale binary (version, SegAP storage or the router's own, whether it has `tailscale
 set`), SegAP storage (path, filesystem, free space) with **Install Tailscale 1.106.6** (`ts_install`; its progress
-follows in the status), the router's own Tailscale, and the memory (whether another node, about 36 MB, can start
-with 60 MB to spare). The nodes are drawn again only when they changed, so an open QR code or a typed key stays.
+follows in the status), the router's own Tailscale, and the memory (with the free swap and the part of it the guard counts, when there is swap; whether another node, about
+36 MB, can start with 60 MB to spare, and whether only by counting swap). The nodes are drawn again only when they changed, so an open QR code or a typed key stays.
+
+### The Management page
+
+The router's connection to a SegAP management server (P5), like the app's Management screen:
+
+- **Connection:** the state (not enrolled, connecting, connected since…, not connected with the reason and the next
+  attempt, switched off, removed by the server), the server (name and address), this router's name and id on the
+  server, reports waiting while offline, the last report, whether the server is watching the router.
+- **Keep connected:** off disconnects (the server shows the router offline; the enrollment stays), on connects at once
+  (`mgmt_connect` / `mgmt_disconnect`).
+- **Remove the enrollment…:** asks in place, then forgets the server (`mgmt_remove`).
+- **Enroll** (or **Enroll again**, which replaces the enrollment): the server's address and the enrollment code from the
+  server's *Admin → Enrollment*; the address field also takes the enrollment link `segap://mgmt/enroll?u=…&c=…`, which
+  holds the code. `mgmt_enroll` gets 60 s in the browser and 45 s in the plugin (HTTPS to the server). A refused code,
+  an unreachable server or a TLS problem shows the reason.
+
+The token the server gives the router stays in segapd (`/etc/segap/mgmt.json`, 0600): it is never sent to the browser.
 
 ### The HaLow (USB) page
 
@@ -172,10 +190,11 @@ The page shows segapd's warnings. For example, a chosen radio that also carries 
 | `htdocs/luci-static/resources/view/segap/wifi.js` | The Wi-Fi page. |
 | `htdocs/luci-static/resources/view/segap/fixedips.js` | The Fixed IPs page. |
 | `htdocs/luci-static/resources/view/segap/logs.js` | The Logs page. |
+| `htdocs/luci-static/resources/view/segap/management.js` | The Management page (P5). |
 | `htdocs/luci-static/resources/segap/common.js` | Shared code, loaded with `'require segap.common'`. See "What common.js holds" below. |
 | `htdocs/luci-static/resources/segap/qr.js` | A QR code encoder (byte mode, level M, versions 1-40, after Project Nayuki's, MIT): the Tailscale login link's QR code as an SVG image. LuCI 22.03 has none, and the router no qrencode. `test/qr-check.js` decodes its output with jsQR. |
-| `root/usr/share/luci/menu.d/luci-app-segap.json` | The menu: Services → SegAP (`admin/services/segap`, an alias of its Status page) and its six pages. It needs the `luci-app-segap` ACL. |
-| `root/usr/share/rpcd/acl.d/luci-app-segap.json` | The ACL. Read: `status`, `config_get`, `logs`, `usb_status`, `board_get`, `watch`, `ts_info`, `ts_exit_nodes`. Write: `validate`, `apply`, `confirm`, `rollback`, `start`, `stop`, `usb_link_save`, `usb_link_delete`, `usb_direction`, `usb_enable_networking`, `usb_move_subnet`, `board_set`, `board_reboot`, `board_fw`, `board_login`, `board_password_reset`, `ts_install`, `ts_login`, `ts_logout`, `ts_auth_key`, `ts_restart`, `ts_gc`. |
+| `root/usr/share/luci/menu.d/luci-app-segap.json` | The menu: Services → SegAP (`admin/services/segap`, an alias of its Status page) and its seven pages. It needs the `luci-app-segap` ACL. |
+| `root/usr/share/rpcd/acl.d/luci-app-segap.json` | The ACL. Read: `status`, `config_get`, `logs`, `usb_status`, `board_get`, `watch`, `ts_info`, `ts_exit_nodes`, `mgmt_status`. Write: `validate`, `apply`, `confirm`, `rollback`, `start`, `stop`, `usb_link_save`, `usb_link_delete`, `usb_direction`, `usb_enable_networking`, `usb_move_subnet`, `board_set`, `board_reboot`, `board_fw`, `board_login`, `board_password_reset`, `ts_install`, `ts_login`, `ts_logout`, `ts_auth_key`, `ts_restart`, `ts_gc`, `mgmt_enroll`, `mgmt_connect`, `mgmt_disconnect`, `mgmt_remove`. |
 | `root/usr/share/rpcd/ucode/segap.uc` | The rpcd plugin (rpcd-mod-ucode). See "The rpcd plugin" below. |
 
 ### What common.js holds
@@ -191,7 +210,7 @@ The page shows segapd's warnings. For example, a chosen radio that also carries 
 
 ### The rpcd plugin
 
-It is the ubus object `segap`. Its methods are `status`, `config_get`, `validate {config}`, `apply {config, rollbackS}`, `confirm {token}`, `rollback`, `start`, `stop` and `logs {lines}`, and for the HaLow boards `usb_status`, `usb_link_save {link, reachFrom}`, `usb_link_delete {id}`, `usb_direction {id, mode}`, `usb_enable_networking {serial, mode}`, `usb_move_subnet {id}`, `board_get {id, what}`, `board_set {id, changes}`, `board_reboot {id}`, `board_fw {id, action, version}`, `board_login {id, serial, user, pass, test}`, `board_password_reset {id, serial, password}` and `watch {on, seconds}`, and for Tailscale per network `ts_info` (20 s: it may run the binary once), `ts_install {version}`, `ts_login {id}`, `ts_logout {id}`, `ts_auth_key {id, key}`, `ts_exit_nodes {id}` (15 s), `ts_restart {id}` and `ts_gc`.
+It is the ubus object `segap`. Its methods are `status`, `config_get`, `validate {config}`, `apply {config, rollbackS}`, `confirm {token}`, `rollback`, `start`, `stop` and `logs {lines}`, and for the HaLow boards `usb_status`, `usb_link_save {link, reachFrom}`, `usb_link_delete {id}`, `usb_direction {id, mode}`, `usb_enable_networking {serial, mode}`, `usb_move_subnet {id}`, `board_get {id, what}`, `board_set {id, changes}`, `board_reboot {id}`, `board_fw {id, action, version}`, `board_login {id, serial, user, pass, test}`, `board_password_reset {id, serial, password}` and `watch {on, seconds}`, and for Tailscale per network `ts_info` (20 s: it may run the binary once), `ts_install {version}`, `ts_login {id}`, `ts_logout {id}`, `ts_auth_key {id, key}`, `ts_exit_nodes {id}` (15 s), `ts_restart {id}` and `ts_gc`, and for the management server `mgmt_status`, `mgmt_enroll {serverUrl, code, link}` (45 s: HTTPS to the server), `mgmt_connect`, `mgmt_disconnect` and `mgmt_remove`.
 
 Each method asks segapd's local API over HTTP on 127.0.0.1. The whole HTTP/1.0 request, with the arguments and the daemon's token (`/var/run/segapd/token`), goes in a file in `/var/run/segap-rpc` (0700; the file 0600, deleted at once because it may hold passwords) that is piped into BusyBox `nc` (about 10 ms on the GL-MT1300); without nc, uclient-fetch posts it (0.3-0.4 s there). ucode's `system()` bounds the call (nc has no time-out). When the daemon isn't listening on its port (`/proc/net/tcp`), can't be connected to, or refuses the request (4xx: nothing ran), the method runs `/usr/sbin/segapd ctl <method>` with the arguments as JSON on stdin instead (about 0.7 s there; `config_get` runs `ctl config-get`). A call that may have run (a time-out, a connection cut after the request went out) is an error and is never sent twice. The plugin returns segapd's JSON.
 

@@ -6,6 +6,7 @@ This folder builds the SegAP packages for OpenWrt 22.03 and newer. GL.iNet firmw
 |---|---|
 | `segap_<version>_mipsel_24kc.ipk` | `segapd`, the init script and the hotplug script, for little-endian MIPS: GL-MT1300 and other MT7621 routers |
 | `segap_<version>_mips_24kc.ipk` | The same for big-endian MIPS: GL-AR300M and other ath79 routers |
+| `segap-lite_<version>_all.ipk` | The lite edition for routers with little flash (any arch): `segapd` in Lua on lua-eco, about 96 KB, with the same CLI, local API, files and scripts. No Tailscale node per network. See `../segap-lite` and "segap-lite" below. |
 | `luci-app-segap_<version>_all.ipk` | The LuCI pages (Services → SegAP), the rpcd plugin and its ACL. See `../luci-app-segap/README.md`. |
 
 ## Build
@@ -17,7 +18,9 @@ sh openwrt/package/build.sh
 The script:
 
 1. runs `openwrt/segapd/build.sh`, if it exists, to cross-compile `segapd`;
-2. packs the `.ipk` files in a Debian container into `openwrt/package/dist/`.
+2. packs the `.ipk` files in a Debian container into `openwrt/package/dist/`;
+3. runs `segap-lite/build.sh` (an Alpine container: comments and indentation stripped from the Lua sources, each
+   checked to compile, then one gzip'd tar) and copies `segap-lite_<version>_all.ipk` into `dist/`.
 
 The packing (`assemble.sh`, `ipkg-build.sh`) works like OpenWrt 22.03's `scripts/ipkg-build`:
 
@@ -34,6 +37,7 @@ The build reads these variables:
 | `SEGAPD_MIPSEL`, `SEGAPD_MIPS` | Paths of `segapd` binaries to use. The default is the newest matching file in `segapd/dist`, `out`, `build` or `bin`. |
 | `SKIP_SEGAPD_BUILD=1` | Don't run `segapd/build.sh`. |
 | `REQUIRE_SEGAPD=1` | Fail when a `segapd` binary is missing. Without it, that arch's package is skipped with a warning. |
+| `SKIP_LITE=1` | Don't build `segap-lite`. |
 | `BUILD_IMAGE` | The container image. The default is `debian:trixie-slim`. |
 
 ## Install
@@ -57,6 +61,9 @@ opkg install ./segap_*_mipsel_24kc.ipk ./luci-app-segap_*_all.ipk
 Tailscale itself is not a dependency: segapd installs the official static build (pinned 1.106.6, SHA-256 checked)
 on an SD card or USB drive, or uses the router's own (GL's 1.32.3, which also needs `iptables-nft`; GL firmware has it).
 
+**Flash:** `segap` 0.4.0 takes about 2.1 MB (segapd packed with UPX; 0.3.0 took 1.4 MB: the management agent's TLS
+adds 0.7 MB). Check `df -h /overlay` first: the GL-MT1300 has room, the GL-AR300M (180 KB free) does not.
+
 `luci-app-segap` depends on `luci-base`, `rpcd`, `rpcd-mod-ucode` and `segap`. If a dependency is not installed yet, opkg needs `opkg update` and internet access.
 
 What installing does:
@@ -65,6 +72,27 @@ What installing does:
   - On a fresh install, it starts SegAP only if `/etc/segap/config.json` already exists, for example kept from an earlier install. Otherwise nothing comes up until SegAP is set up in LuCI.
   - On an upgrade, it restarts SegAP if it was running.
 - **`luci-app-segap` postinst:** clears LuCI's caches and sends SIGHUP to rpcd. rpcd then reloads its plugins and ACLs and keeps the login sessions. Reload the browser page afterwards.
+
+### segap-lite (the GL-AR300M and other routers with little flash)
+
+```sh
+opkg install ./segap-lite_*_all.ipk ./luci-app-segap_*_all.ipk
+```
+
+- It takes about 96 KB of flash (`df -h /overlay` first): the Lua code stays gzip'd in
+  `/usr/lib/segap-lite/segapd.tgz`, and `/usr/sbin/segapd` (a launcher) unpacks it to `/tmp/segap-lite/<version>`
+  at its first run per boot, then runs it with `/usr/bin/eco`.
+- It depends on `lua-eco` (GL firmware has it: the 2023-12-17 snapshot) and on the same packages as `segap` but
+  `kmod-veth`. **`ip-full`**: if it isn't installed yet, opkg pulls in about 400 KB (libbpf, libelf, zlib), more than
+  a 180 KB router has: check `opkg list-installed | grep ip-full` first.
+- **The HaLow board's console** needs lua-eco's termios module (`opkg install lua-eco-termios`) or `stty`
+  (`coreutils-stty`): stock OpenWrt 22.03 BusyBox has no `stty`. Without either, everything works but the console
+  operations (switching a board's direction, turning on its USB networking, the password reset, the probe of a board
+  without a link).
+- It Provides and Conflicts `segap`, so `luci-app-segap` installs on it and the two editions can't be installed
+  together (`segap` conflicts with `segap-lite` too). Its status says `"edition": "lite"`; the LuCI pages then hide the
+  per-network Tailscale node UI.
+- The init script, hotplug scripts, `fastcall.sh`, `udhcpc.sh` and the files in `/etc/segap` are `segap`'s own.
 
 ## Uninstall
 
@@ -82,7 +110,8 @@ The `segap` prerm runs `/etc/init.d/segap stop`, which runs `segapd stop`. That 
 - the Tailscale nodes: their `tailscaled`, network namespaces `sgts-*`, links `sg<N>`, exit tables 60001+ and
   `/var/run/segap`. Their logins stay (`/etc/segap/ts/`, or `segap/ts/` on the SD card).
 
-The router is then as before. The settings in `/etc/segap/` stay. Delete that folder to forget them.
+The router is then as before. The settings in `/etc/segap/` stay (the management enrollment `mgmt.json` too). Delete
+that folder to forget them.
 
 ## Files
 
@@ -103,7 +132,7 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 | `build.sh` | – | The host entry point. |
 | `assemble.sh` | – | Stages each package in the container. |
 | `ipkg-build.sh` | – | Packs one `.ipk`. |
-| `VERSION` | – | The package version (0.3.0-1: P3, a Tailscale node per network). |
+| `VERSION` | – | The package version (0.4.0-1: P5, the management agent). |
 
 ## Tests (`openwrt/test/`, Docker only; nothing touches a router)
 
@@ -113,6 +142,7 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 | `check-packages.sh [--browser]` | Builds the packages if `dist/` is empty, then checks the JavaScript and the packages. See the details below. |
 | `check-luci.sh` | The LuCI pages in a real LuCI (uhttpd + rpcd), driven by headless Chromium, with a stub `segapd`. See the details below. |
 | `check-tailscale.sh <dir>` | The real `tailscaled` per network (P3), run by the real `segapd` (x86_64) in a privileged 22.03 container with an ext4 volume as its SD card. `<dir>` holds `tailscale_1.106.6_amd64.tgz` (and optionally `tailscale_1.32.3_amd64.tgz`) from pkgs.tailscale.com, kept out of the repository; their published SHA-256 is checked first. See the details below. |
+| `lite/check-lite.sh` | segap-lite (P7): golden parity of the Lua renderer and engine with `segapd/testdata/golden`, its unit tests, the package installed in the 22.03 container with the real daemon on lua-eco (built from the router's 2023-12-17 snapshot by `lite/build-eco.sh`: apply, confirm, rollback, stop restoring UCI byte for byte, the local API the plugin uses, the management agent against a fake server, RSS, removal), and the board console on a pseudo-terminal plus the board API. |
 
 `check-render.sh` runs these checks for each render folder:
 

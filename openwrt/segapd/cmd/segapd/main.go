@@ -32,6 +32,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/daemon"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
@@ -51,6 +52,8 @@ func usage() {
                               usb_move_subnet | board_get | board_set | board_reboot | board_fw | board_login
                               board_password_reset | watch | usb_console (root only: {serial, line} to a board's console)
                               ts_info | ts_install | ts_login | ts_logout | ts_auth_key | ts_exit_nodes | ts_restart | ts_gc
+                              mgmt_status | mgmt_enroll {serverUrl, code} or {link} | mgmt_connect | mgmt_disconnect
+                              mgmt_remove
                               (JSON params on stdin or as the argument)
   stop                        remove everything SegAP set up
   hotplug                     attach a new VLAN port (env ACTION, DEVICENAME)
@@ -112,8 +115,11 @@ func cmdRun(args []string) int {
 	log := daemon.NewLogBuf(1000)
 	log.Logf("segapd %s", version)
 	paths := apply.DefaultPaths()
-	ctl := apply.NewController(system.Logged{System: system.Real{}, Logf: log.Logf}, paths, log.Logf)
-	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd"}
+	sys := system.Logged{System: system.Real{}, Logf: log.Logf}
+	ctl := apply.NewController(sys, paths, log.Logf)
+	host := &mgmt.RouterHost{Ctl: ctl, Sys: system.Real{}, Log: func(n int) []string { return log.Last(n) }}
+	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: mgmt.DefaultPaths(), Logf: log.Logf, Version: version}
+	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd", Mgmt: agent}
 	if err := d.Run(ctx); err != nil {
 		stderrf("segapd: %v", err)
 		return 1
@@ -126,14 +132,17 @@ var withParams = map[string]bool{"apply": true, "validate": true, "confirm": tru
 	"usb_link_save": true, "usb_link_delete": true, "usb_direction": true, "usb_enable_networking": true,
 	"usb_move_subnet": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true,
 	"board_login": true, "board_password_reset": true, "watch": true, "usb_console": true,
-	"ts_install": true, "ts_login": true, "ts_logout": true, "ts_auth_key": true, "ts_exit_nodes": true, "ts_restart": true}
+	"ts_install": true, "ts_login": true, "ts_logout": true, "ts_auth_key": true, "ts_exit_nodes": true, "ts_restart": true,
+	"mgmt_enroll": true}
 
 // methods that wait for a board's API (up to 2 x 8 s with a pending password) or an apply.
 var slowMethods = map[string]bool{"apply": true, "start": true, "stop": true, "rollback": true, "usb_link_save": true,
-	"usb_link_delete": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true, "board_login": true}
+	"usb_link_delete": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true, "board_login": true,
+	"mgmt_enroll": true}
 
 // methods that start the service when it isn't running.
-var needsDaemon = map[string]bool{"apply": true, "confirm": true, "rollback": true, "start": true}
+var needsDaemon = map[string]bool{"apply": true, "confirm": true, "rollback": true, "start": true, "mgmt_enroll": true,
+	"mgmt_connect": true}
 
 func readParams(method string, args []string) (json.RawMessage, error) {
 	if len(args) > 0 {
@@ -269,6 +278,20 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 		return marshal(localController().UsbLinkSave(apply.LinkSaveParams{Link: in.Link, ReachFrom: in.ReachFrom}))
 	case "stop":
 		return marshal(map[string]bool{"ok": true}, localController().Stop(true))
+	case "mgmt_status":
+		return marshal(mgmt.OfflineStatus(system.Real{}, mgmt.DefaultPaths()), nil)
+	case "mgmt_disconnect", "mgmt_remove":
+		// Without the daemon nothing is connected: the enrollment file only.
+		st := &mgmt.Store{Sys: system.Real{}, File: mgmt.DefaultPaths().Settings}
+		if method == "mgmt_remove" {
+			return marshal(map[string]bool{"ok": true}, st.Clear())
+		}
+		s := st.Load()
+		if s == nil {
+			return nil, errors.New("this router is not enrolled with a management server")
+		}
+		s.Enabled = false
+		return marshal(map[string]bool{"ok": true}, st.Save(s))
 	}
 	if !needsDaemon[method] {
 		return nil, daemon.ErrNotRunning

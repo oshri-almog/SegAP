@@ -5,6 +5,8 @@
 # /tmp/segapd-stub/hang-<method> to make it hang, /tmp/segapd-stub/garbage-<method> to make it print non-JSON.
 # Like segapd, apply leaves the change pending (status pendingApply) until confirm or rollback. A config with
 # "PROBLEM" in it fails validate; once a config with "REJECT" in it is applied, confirm refuses the token.
+# Touch /tmp/segapd-stub/lite to answer like segap-lite: its status (edition "lite", no Tailscale nodes) and the
+# lite error for every ts_* method.
 STATE=/tmp/segapd-stub
 DATA=/usr/share/segap-stub
 mkdir -p "$STATE"
@@ -19,15 +21,18 @@ ctl)
 	[ -e "$STATE/hang-$m" ] && sleep 60
 	[ -e "$STATE/garbage-$m" ] && { echo "panic: something broke"; echo "goroutine 1 [running]" >&2; exit 2; }
 	[ -e "$STATE/fail-$m" ] && { printf '{"error":"stub: %s failed"}\n' "$m"; exit 1; }
+	case "$m" in ts_*) [ -e "$STATE/lite" ] && { echo '{"error":"not available in segap-lite: per-network Tailscale nodes need the full SegAP edition (segapd)"}'; exit 1; } ;; esac
+	S=$DATA/status.json
+	[ -e "$STATE/lite" ] && S=$DATA/status-lite.json
 	case "$m" in
 	status)
 		# After ts_auth_key the Home network's node is signed in, its exit node in use and its subnet approved.
 		ts='s/"pendingApply": x/&/'
 		[ -e "$STATE/ts-running" ] && ts='s/"state": "NeedsLogin"/"state": "Running"/; s/"active": false/"active": true/; s/"approved": false/"approved": true/'
 		if [ -e "$STATE/pending" ]; then
-			sed 's/"pendingApply": false/"pendingApply": true/' "$DATA/status.json" | sed "$ts"
+			sed 's/"pendingApply": false/"pendingApply": true/' "$S" | sed "$ts"
 		else
-			sed "$ts" "$DATA/status.json"
+			sed "$ts" "$S"
 		fi ;;
 	ts_info)
 		cat "$DATA/ts-info.json" ;;
@@ -89,6 +94,27 @@ ctl)
 		cat "$DATA/board-fwup.json" ;;
 	watch)
 		echo '{"ok":true,"watching":true}' ;;
+	mgmt_status)
+		# The management server (P5): enrolled once mgmt_enroll ran; "enabled" follows mgmt_connect / mgmt_disconnect.
+		if [ -e "$STATE/mgmt-enrolled" ]; then
+			if [ -e "$STATE/mgmt-off" ]; then en=false; ph=paused; else en=true; ph=connected; fi
+			printf '{"enrolled":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001",'
+			printf '"deviceName":"Depot router","enabled":%s,"phase":"%s","since":1765300000000,"buffered":0,"lastTelAt":1765300060000,"running":true}\n' "$en" "$ph"
+		else
+			echo '{"enrolled":false,"enabled":false,"phase":"off","buffered":0,"running":true}'
+		fi ;;
+	mgmt_enroll)
+		if printf '%s' "$input" | grep -q WRONG; then
+			echo '{"error":"The server doesn'"'"'t accept this code: it is unknown, already used or expired. Create a new one on the server."}'; exit 1
+		fi
+		touch "$STATE/mgmt-enrolled"; rm -f "$STATE/mgmt-off"
+		echo '{"ok":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001"}' ;;
+	mgmt_connect)
+		rm -f "$STATE/mgmt-off"; echo '{"ok":true}' ;;
+	mgmt_disconnect)
+		touch "$STATE/mgmt-off"; echo '{"ok":true}' ;;
+	mgmt_remove)
+		rm -f "$STATE/mgmt-enrolled" "$STATE/mgmt-off"; echo '{"ok":true}' ;;
 	*)
 		printf '{"error":"unknown method %s"}\n' "$m"; exit 1 ;;
 	esac ;;

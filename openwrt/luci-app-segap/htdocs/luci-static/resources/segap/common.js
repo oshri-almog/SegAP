@@ -87,6 +87,15 @@ function stateOf(st) {
 	if (typeof(st.state) == 'string' && st.state !== '') return st.state;
 	return st.running ? 'running' : 'stopped';
 }
+
+/*
+ * The lite edition (segap-lite: segapd in Lua, for routers with little flash) says so in its status. It has no
+ * Tailscale node per network (exit node, sharing): the pages make no ts_* calls and hide that UI there. Access to
+ * the tailnet through the router's own Tailscale works in both editions.
+ */
+function isLite(st) {
+	return isStatus(st) && st.edition === 'lite';
+}
 var callLogs = rpc.declare({ object: 'segap', method: 'logs', params: [ 'lines' ], reject: true });
 
 var CHANNELS_24 = [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 ];
@@ -995,9 +1004,18 @@ function tsInfoView(info, opts) {
 		}) }, _('Install Tailscale %s on %s').format(info.pinned, st.path)), _('About 37 MB from pkgs.tailscale.com, 77 MB unpacked.')));
 	rows.push(row(_('The router\'s own Tailscale'), info.routerUp ? badge(_('up'), '#4a4') : badge(_('not running'), '#a44'),
 		_('Networks with "access to the tailnet" go through it.')));
-	rows.push(row(_('Memory'), _('%d MB available').format(info.memAvailableMB || 0),
-		info.canStartNode ? _('Another node (about %d MB) can start.').format(info.nodeMB)
-			: E('span', { 'style': 'color:#a44' }, _('Not enough for another node: each needs about %d MB and %d MB must remain.').format(info.nodeMB, info.reserveMB))));
+	/* The guard counts half the free swap (at most 64 MB) on top of MemAvailable: memEffectiveMB. */
+	var avail = info.memAvailableMB || 0, onSwap = info.swapCreditMB > 0 && avail - info.nodeMB < info.reserveMB;
+	var memText = info.swapFreeMB > 0
+		? _('%d MB available, %d MB of swap free (%d MB of it counted: %d MB in all)').format(avail, info.swapFreeMB,
+			info.swapCreditMB || 0, info.memEffectiveMB || avail)
+		: _('%d MB available').format(avail);
+	rows.push(row(_('Memory'), memText,
+		!info.canStartNode
+			? E('span', { 'style': 'color:#a44' }, _('Not enough for another node: each needs about %d MB and %d MB must remain.').format(info.nodeMB, info.reserveMB))
+			: onSwap
+				? E('span', { 'style': 'color:#c80' }, _('Another node (about %d MB) can start, counting swap: swap on USB storage is slow.').format(info.nodeMB))
+				: _('Another node (about %d MB) can start.').format(info.nodeMB)));
 	return E('div', {}, rows);
 }
 
@@ -1012,6 +1030,7 @@ return baseclass.extend({
 
 	callStatus: callStatus,
 	isStatus: isStatus,
+	isLite: isLite,
 	callUsbStatus: callUsbStatus,
 	callUsbLinkSave: callUsbLinkSave,
 	callUsbLinkDelete: callUsbLinkDelete,

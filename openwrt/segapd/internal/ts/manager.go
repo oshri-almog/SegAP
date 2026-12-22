@@ -52,6 +52,9 @@ const (
 	// available after it starts.
 	NodeMB    = 36
 	ReserveMB = 60
+	// SwapCreditMaxMB: free swap counts half, at most this much, on top of MemAvailable (a router with little RAM
+	// and a swap file on its SegAP storage, the GL-AR300M: one node, not two).
+	SwapCreditMaxMB = 64
 )
 
 // node is one group's node at run time.
@@ -94,6 +97,12 @@ type node struct {
 
 	exitActive bool
 	activeIP   string
+	// onSwap: the node started only because free swap was counted (swap on USB storage is slow).
+	onSwap bool
+
+	// nodeID is the node's Tailscale stable node ID (Self.ID), kept after it signs out: the server deletes a signed-out
+	// node from the tailnet with it.
+	nodeID string
 
 	memKB  int
 	memAt  time.Time
@@ -332,23 +341,32 @@ func (m *Manager) Pass(cfg *config.Config, running, pending bool) Result {
 			res.Fallback = append(res.Fallback, id)
 			n.exitActive = false
 		}
+		g := cfg.Group(id)
 		switch {
 		case n.logout:
 			m.logoutPass(n, now, devs)
-		case cfg.Group(id) == nil && !pending:
-			// The group was deleted: its node signs out of the tailnet and its state goes.
-			m.Logf("tailscale %s: the network was deleted: signing its node out", id)
-			n.logout, n.since = true, now
-			m.logoutPass(n, now, devs)
-		default:
-			// Switched off, no exit node or sharing any more (or deleted, not confirmed yet: once confirmed, the
-			// next gc signs it out): stop, keep the login.
-			if cfg.Group(id) == nil {
-				m.gcDone = false
-			}
-			m.Logf("tailscale %s: not needed any more: stopping its node (it stays signed in)", id)
+		case pending:
+			// An apply waits for its confirmation: a rollback may bring the node back with its login. It stops; once
+			// confirmed, the next gc signs it out if it is still not needed.
+			m.Logf("tailscale %s: not needed by the new settings (not confirmed yet): stopping its node", id)
 			m.downLocked(n)
 			delete(m.nodes, id)
+			m.gcDone = false
+		case g != nil && g.HasTsNode():
+			// The network is switched off: its node stops and keeps its login (and slot) for when it is back on.
+			m.Logf("tailscale %s: the network is switched off: stopping its node (it stays signed in)", id)
+			m.downLocked(n)
+			delete(m.nodes, id)
+		default:
+			// Deleted, or no exit node and no shared subnet any more: the node signs out of the tailnet, and its state
+			// and slot go (flash and storage).
+			why := "the network was deleted"
+			if g != nil {
+				why = "the network no longer uses an exit node or shares its subnet"
+			}
+			m.Logf("tailscale %s: %s: signing its node out", id, why)
+			n.logout, n.since = true, now
+			m.logoutPass(n, now, devs)
 		}
 	}
 	if !m.gcDone && !pending {
@@ -646,8 +664,10 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 	if now.Before(n.nextTry) {
 		return false
 	}
-	if avail, ok := MemAvailableMB(m.Sys); ok && !RAMAllows(avail) {
-		msg := fmt.Sprintf("not enough memory for another Tailscale node: %d MB available, a node needs about %d MB and %d MB must remain", avail, NodeMB, ReserveMB)
+	mem, memOK := ReadMemory(m.Sys)
+	if memOK && !RAMAllows(mem.EffectiveMB) {
+		msg := fmt.Sprintf("not enough memory for another Tailscale node: %d MB available%s, a node needs about %d MB and %d MB must remain",
+			mem.EffectiveMB, mem.swapNote(), NodeMB, ReserveMB)
 		if n.refused != msg {
 			m.Logf("tailscale %s: %s", n.id, msg)
 		}
@@ -655,6 +675,10 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 		return false
 	}
 	n.refused = ""
+	n.onSwap = memOK && !RAMAllows(mem.AvailableMB)
+	if n.onSwap {
+		m.Logf("tailscale %s: starting with swap counted (%d MB available + %d MB of swap)", n.id, mem.AvailableMB, mem.SwapCreditMB)
+	}
 	if err := m.runSteps(spec.EtcSteps(), false); err != nil {
 		n.err = "can't make the node's private /etc: " + err.Error()
 		n.nextTry = now.Add(NetRetry)
@@ -704,20 +728,63 @@ func exitReason(s system.System, log string) string {
 
 // MemAvailableMB is MemAvailable from /proc/meminfo.
 func MemAvailableMB(s system.System) (int, bool) {
-	data, err := s.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemAvailable:" {
-			kb, err := strconv.Atoi(f[1])
-			return kb / 1024, err == nil
-		}
-	}
-	return 0, false
+	mem, ok := ReadMemory(s)
+	return mem.AvailableMB, ok
 }
 
-// RAMAllows is the RAM guard: another node (NodeMB) still leaves ReserveMB available.
+// Memory is what the RAM guard counts: MemAvailable, plus half the free swap (at most SwapCreditMaxMB).
+type Memory struct {
+	AvailableMB  int
+	SwapTotalMB  int
+	SwapFreeMB   int
+	SwapCreditMB int
+	EffectiveMB  int // AvailableMB + SwapCreditMB
+}
+
+// ReadMemory reads /proc/meminfo (ok false without MemAvailable).
+func ReadMemory(s system.System) (Memory, bool) {
+	data, err := s.ReadFile("/proc/meminfo")
+	if err != nil {
+		return Memory{}, false
+	}
+	var m Memory
+	ok := false
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		kb, err := strconv.Atoi(f[1])
+		if err != nil {
+			continue
+		}
+		switch f[0] {
+		case "MemAvailable:":
+			m.AvailableMB, ok = kb/1024, true
+		case "SwapTotal:":
+			m.SwapTotalMB = kb / 1024
+		case "SwapFree:":
+			m.SwapFreeMB = kb / 1024
+		}
+	}
+	m.SwapCreditMB = min(m.SwapFreeMB/2, SwapCreditMaxMB)
+	m.EffectiveMB = m.AvailableMB + m.SwapCreditMB
+	return m, ok
+}
+
+// swapNote says whether swap was counted (for the refusal message).
+func (m Memory) swapNote() string {
+	switch {
+	case m.SwapTotalMB == 0:
+		return " (no swap)"
+	case m.SwapCreditMB == 0:
+		return fmt.Sprintf(" (%d MB in RAM; the swap is full, none counted)", m.AvailableMB)
+	}
+	return fmt.Sprintf(" (%d MB in RAM + %d MB counted of %d MB free swap)", m.AvailableMB, m.SwapCreditMB, m.SwapFreeMB)
+}
+
+// RAMAllows is the RAM guard: another node (NodeMB) still leaves ReserveMB available (MB counted as Memory's
+// EffectiveMB: swap included).
 func RAMAllows(availMB int) bool { return availMB-NodeMB >= ReserveMB }
 
 // killDaemon stops the node's tailscaled (SIGTERM, then SIGKILL after 3 s) and its `tailscale up`.
@@ -801,6 +868,9 @@ func (m *Manager) probe(n *node, spec render.TsNode, now time.Time) {
 			return
 		}
 		n.st, n.prefs, n.stAt, n.probeErr = st, pr, m.Now(), ""
+		if st.Self != nil && st.Self.ID != "" {
+			n.nodeID = st.Self.ID
+		}
 		if s := st.BackendState; s != n.logged {
 			m.Logf("tailscale %s: %s", n.id, s)
 			n.logged = s

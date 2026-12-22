@@ -31,7 +31,7 @@ func TestTokens(t *testing.T) {
 		`"dq \" x"`:               {`dq " x`},
 		`wireless.x.ssid='a b'`:   {"wireless.x.ssid=a b"},
 		`'36,40,44,48'`:           {"36,40,44,48"},
-		`'Ada'\''s "Net" ✓'`:    {`Ada's "Net" ✓`},
+		`'Ada'\''s "Net" ✓'`:      {`Ada's "Net" ✓`},
 		`'pa$$ w0rd` + "`" + `x'`: {"pa$$ w0rd`x"},
 	}
 	for in, want := range cases {

@@ -1,4 +1,6 @@
-// luci-test.js <base-url> <out-dir>: drives the SegAP LuCI pages in headless Chromium (check-luci.sh runs it).
+// luci-test.js <base-url> <out-dir> [lite]: drives the SegAP LuCI pages in headless Chromium (check-luci.sh runs it).
+// "lite": the stub answers like segap-lite (edition "lite", no Tailscale nodes, ts_* refused): the pages must hide
+// the per-network Tailscale node UI, make no ts_* calls and leave no promise rejected.
 // The router side is the OpenWrt container with the packages installed and the stub segapd; the stub's call
 // log is checked by check-luci.sh afterwards. Saves a screenshot of every page in <out-dir>.
 'use strict';
@@ -7,6 +9,7 @@ const path = require('path');
 
 const base = (process.argv[2] || 'http://segap-owrt').replace(/\/$/, '');
 const out = process.argv[3] || '/out';
+const LITE = process.argv[4] === 'lite';
 const PASSWORD = 'segap-test';
 
 let failed = 0;
@@ -30,6 +33,9 @@ async function main() {
 		if (m.type() === 'error') errors.push('console: ' + m.text());
 	});
 	page.on('dialog', (d) => d.dismiss());
+	// A promise nobody handled counts as an error.
+	await page.evaluateOnNewDocument(() => window.addEventListener('unhandledrejection', (e) =>
+		console.error('unhandled rejection: ' + ((e.reason && (e.reason.message || e.reason)) || '?'))));
 	page.on('response', (r) => {
 		if (r.status() >= 400) errors.push('HTTP ' + r.status() + ' ' + r.request().method() + ' ' + r.url());
 	});
@@ -83,6 +89,53 @@ async function main() {
 	if (/SegAP/.test(menu)) ok('logged in; the menu has SegAP');
 	else bad('no SegAP in the menu after login', menu.slice(0, 400));
 
+	if (LITE) {
+		const absent = async (what, needles, scope) => {
+			const t = (await page.evaluate((s) => (s ? document.querySelector(s) : document.body).innerText, scope || null)).toLowerCase();
+			const found = needles.filter((n) => t.includes(n.toLowerCase()));
+			if (found.length) bad(what + ': still shows ' + found.map((m) => JSON.stringify(m)).join(', '));
+			else ok(what + ': no ' + needles.join(', '));
+		};
+		await visit('status', 'SegAP: Status');
+		await expectText('lite status', ['Edition', 'SegAP lite', 'SegAP lite has no Tailscale node per network',
+			"Access to the tailnet through the router's own Tailscale: Home", 'Home', 'br-sg-g1']);
+		await absent('lite status', ['New login link', 'QR code', 'Network Home', 'Install Tailscale', 'segap-home']);
+		await shot('lite-status');
+		await sleep(6000);
+		noErrors('lite status after a 5 s refresh');
+		await visit('networks', 'SegAP: Networks');
+		await expectText('lite networks', ['exit node: not in SegAP lite', 'sharing: not in SegAP lite', 'tailnet']);
+		await click('Edit', '#view table tr:nth-child(2)');
+		await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
+		await sleep(1500);
+		await shot('lite-networks-edit');
+		await expectText('lite network editor', ['Access to the tailnet', 'Wi-Fi password', 'Uplink']);
+		await absent('lite network editor', ['Use a Tailscale exit node', 'Share this network with your tailnet', "This network's node",
+			'exit nodes of your tailnet'], '#modal_overlay');
+		await page.evaluate(() => {
+			const rows = [...document.querySelectorAll('#modal_overlay .cbi-value')];
+			const r = rows.find((x) => x.querySelector('.cbi-value-title') && x.querySelector('.cbi-value-title').innerText.trim() === 'Name');
+			const input = r.querySelector('input');
+			input.value = 'Home lite';
+			['keyup', 'change', 'blur'].forEach((e) => input.dispatchEvent(new Event(e, { bubbles: true })));
+		});
+		await click('Save', '#modal_overlay');
+		await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'));
+		await click('Save & Apply');
+		await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 });
+		await waitView('SegAP: Networks');
+		await expectText('lite networks after Save & Apply', ['SegAP settings applied', 'Home lite']);
+		noErrors('lite networks');
+		for (const p of [['wifi', 'SegAP: Wi-Fi'], ['fixedips', 'SegAP: Fixed IPs'], ['usb', 'SegAP: HaLow (USB)'], ['logs', 'SegAP: Logs'],
+			['management', 'SegAP: Management']]) {
+			await visit(p[0], p[1]);
+			await sleep(1500);
+			noErrors('lite ' + p[0]);
+		}
+		await browser.close();
+		return;
+	}
+
 	// ---- menu: Services -> SegAP -> its five pages
 	await page.goto(base + '/cgi-bin/luci/admin/services/segap', { waitUntil: 'networkidle2' });
 	await waitView('SegAP: Status');
@@ -109,6 +162,7 @@ async function main() {
 	await expectText('status: Tailscale', ['Tailscale', 'Network Home', 'segap-home', 'needs sign-in', 'QR code', 'New login link',
 		'https://login.tailscale.com/a/stub1234abcd', 'Exit node home-server (100.101.102.103)', 'not in use', 'not approved yet',
 		'1.106.6', 'on the SegAP storage', '/mnt/segap', '29400 MB free', 'Not enough for another node',
+		'74 MB available, 40 MB of swap free (20 MB of it counted: 94 MB in all)',
 		"Access to the tailnet through the router's own Tailscale: Home"]);
 	const signIn = await page.evaluate(() => [...document.querySelectorAll('.segap-ts-node a')].some((a) => a.innerText.trim() === 'Sign in' &&
 		a.href === 'https://login.tailscale.com/a/stub1234abcd' && a.target === '_blank'));
@@ -267,6 +321,32 @@ async function main() {
 	else bad('logs: ' + log.slice(0, 200));
 	await shot('logs');
 	noErrors('logs');
+
+	// ---- Management (P5): enroll (a refused code, then a good one), the connection switch, remove
+	await visit('management', 'SegAP: Management');
+	await expectText('management', ['not enrolled', 'This router is not enrolled', 'Server address', 'Enrollment code']);
+	await shot('management-off');
+	await page.type('#segap-mgmt-url', 'segap-mgmt.tail1234.ts.net');
+	await page.type('#segap-mgmt-code', 'WRONG-CODE');
+	await click('Enroll');
+	await page.waitForFunction(() => document.body.innerText.includes("doesn't accept this code"), { timeout: 30000 });
+	ok("a refused code shows the server's reason");
+	await page.evaluate(() => { document.querySelector('#segap-mgmt-code').value = ''; });
+	await page.type('#segap-mgmt-code', 'K7Q2-M9XD-4H');
+	await click('Enroll');
+	await page.waitForFunction(() => document.body.innerText.includes('Depot router'), { timeout: 30000 });
+	await expectText('management: enrolled', ['connected', 'SegAP management', 'https://segap-mgmt.tail1234.ts.net', 'Depot router',
+		'dev-0001', 'Keep connected', 'Enroll again', 'Remove the enrollment']);
+	await shot('management');
+	await page.click('#segap-mgmt-keep');
+	await page.waitForFunction(() => document.body.innerText.toLowerCase().includes('switched off'), { timeout: 20000 });
+	ok('"Keep connected" off disconnects (the router shows as switched off)');
+	await sleep(5500); // a refresh keeps the page as it is
+	await click('Remove the enrollment…');
+	await click('Remove');
+	await page.waitForFunction(() => document.body.innerText.includes('This router is not enrolled'), { timeout: 20000 });
+	ok('Remove forgets the server');
+	noErrors('management');
 
 	// ---- HaLow (USB): links, boards, the HaLow network; the link editor, direction, Manage board, add, USB networking
 	const waitModal = () => page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'), { timeout: 20000 });

@@ -197,7 +197,7 @@ pgrep -x ubusd >/dev/null || { /sbin/ubusd -s /var/run/ubus/ubus.sock >/dev/null
 /sbin/rpcd -s /var/run/ubus/ubus.sock -t 30 >/dev/null 2>&1 &
 sleep 2
 methods=$(ubus -v list segap 2>/dev/null | sed -n 's/^[[:space:]]*"\([a-z_]*\)":.*/\1/p' | sort | tr '\n' ' ')
-if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs rollback start status stop ts_auth_key ts_exit_nodes ts_gc ts_info ts_install ts_login ts_logout ts_restart usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
+if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs mgmt_connect mgmt_disconnect mgmt_enroll mgmt_remove mgmt_status rollback start status stop ts_auth_key ts_exit_nodes ts_gc ts_info ts_install ts_login ts_logout ts_restart usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
 	pass "ubus object segap has $methods"
 else
 	fail "ubus methods" "$(ubus -v list segap 2>&1)"
@@ -220,6 +220,9 @@ check "watch passes {on, seconds}" sh -c "ubus call segap watch '{\"on\":true,\"
 check "ts_info returns segapd's JSON" sh -c "ubus call segap ts_info | jsonfilter -e '@.pinned' | grep -qx 1.106.6"
 check "ts_auth_key passes {id, key}" sh -c "ubus call segap ts_auth_key '{\"id\":\"g1\",\"key\":\"tskey-auth-k123456789\"}' | jsonfilter -e '@.ok' | grep -qx true && grep '^ts_auth_key' $STUB_LOG | tail -n 1 | grep -q '\"key\": \"tskey-auth-k123456789\"'"
 check "ts_exit_nodes passes {id}" sh -c "ubus call segap ts_exit_nodes '{\"id\":\"g1\"}' | jsonfilter -e '@.nodes[0].name' | grep -qx home-server"
+check "mgmt_enroll passes {serverUrl, code}" sh -c "ubus call segap mgmt_enroll '{\"serverUrl\":\"segap-mgmt.tail1234.ts.net\",\"code\":\"K7Q2-M9XD-4H\"}' | jsonfilter -e '@.deviceId' | grep -qx dev-0001 && grep '^mgmt_enroll' $STUB_LOG | tail -n 1 | grep -q '\"code\": \"K7Q2-M9XD-4H\"'"
+check "mgmt_enroll passes {link}" sh -c "ubus call segap mgmt_enroll '{\"link\":\"segap://mgmt/enroll?u=x&c=K7Q2\"}' | jsonfilter -e '@.ok' | grep -qx true && grep '^mgmt_enroll' $STUB_LOG | tail -n 1 | grep -q '\"link\"'"
+check "mgmt_status, mgmt_disconnect, mgmt_connect, mgmt_remove" sh -c "ubus call segap mgmt_status | jsonfilter -e '@.phase' | grep -qx connected && ubus call segap mgmt_disconnect | jsonfilter -e '@.ok' | grep -qx true && ubus call segap mgmt_status | jsonfilter -e '@.enabled' | grep -qx false && ubus call segap mgmt_connect >/dev/null && ubus call segap mgmt_remove >/dev/null && ubus call segap mgmt_status | jsonfilter -e '@.enrolled' | grep -qx false"
 check "undeclared arguments are refused" sh -c "! ubus call segap status '{\"x\":1}' 2>/dev/null"
 check "segapd gets only the declared arguments (LuCI's ubus_rpc_session is dropped)" sh -c "ubus call segap confirm '{\"token\":\"stub-token-1\",\"ubus_rpc_session\":\"x\"}' >/dev/null && grep '^confirm' $STUB_LOG | tail -n 1 | grep -qx 'confirm { \"token\": \"stub-token-1\" }'"
 touch /tmp/segapd-stub/fail-status
@@ -265,6 +268,8 @@ if [ -n "$SEGAP_IPK" ] && [ -x "$REAL" ] && [ "${KEEP_RUNNING:-}" != 1 ]; then
 	check "config_get through the local API" sh -c "ubus call segap config_get | jsonfilter -e '@.config.ssid' | grep -qx SegAP && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "usb_status through the local API" sh -c "ubus call segap usb_status | jsonfilter -e '@.boards' >/dev/null && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "ts_info through the local API (the real segapd: the pinned Tailscale, the memory)" sh -c "ubus call segap ts_info | jsonfilter -e '@.pinned' | grep -qx 1.106.6 && ubus call segap ts_info | jsonfilter -e '@.nodeMB' | grep -qx 36 && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "mgmt_status through the local API (the real segapd: not enrolled)" sh -c "ubus call segap mgmt_status | jsonfilter -e '@.phase' | grep -qx off && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "mgmt_enroll: the real agent's HTTP client reports an unreachable server" sh -c "ubus call segap mgmt_enroll '{\"serverUrl\":\"http://127.0.0.1:1\",\"code\":\"K7Q2-M9XD-4H\"}' | jsonfilter -e '@.error' | grep -q \"Can't reach 127.0.0.1\" && [ ! -e /etc/segap/mgmt.json ]"
 	check "segapd's errors come back as {error}, not run again" sh -c "ubus call segap board_get '{\"id\":\"u9\",\"what\":\"status\"}' | jsonfilter -e '@.error' | grep -q 'no USB link' && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "logs passes {lines} through the local API" sh -c "ubus call segap logs '{\"lines\":50}' | jsonfilter -e '@.lines[*]' | grep -q 'local API on http://127.0.0.1:7380' && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "the plugin's calls went through BusyBox nc" sh -c 'grep -q "^nc 127.0.0.1 7380" /tmp/nc.log && [ "$(grep -c "^nc 127.0.0.1 7380" /tmp/nc.log)" -ge 5 ]'
@@ -360,8 +365,8 @@ access() {
 	ubus call session access "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"object\":\"segap\",\"function\":\"$2\"}" | jsonfilter -e '@.access'
 }
 ro_ok=1; rw_ok=1
-READ_METHODS="status config_get logs usb_status board_get watch ts_info ts_exit_nodes"
-WRITE_METHODS="validate apply confirm rollback start stop usb_link_save usb_link_delete usb_direction usb_enable_networking usb_move_subnet board_set board_reboot board_fw board_login board_password_reset ts_install ts_login ts_logout ts_auth_key ts_restart ts_gc"
+READ_METHODS="status config_get logs usb_status board_get watch ts_info ts_exit_nodes mgmt_status"
+WRITE_METHODS="validate apply confirm rollback start stop usb_link_save usb_link_delete usb_direction usb_enable_networking usb_move_subnet board_set board_reboot board_fw board_login board_password_reset ts_install ts_login ts_logout ts_auth_key ts_restart ts_gc mgmt_enroll mgmt_connect mgmt_disconnect mgmt_remove"
 for m in $READ_METHODS; do
 	[ "$(access segapro $m)" = true ] || ro_ok=0
 	[ "$(access segaprw $m)" = true ] || rw_ok=0

@@ -25,6 +25,7 @@ type ifStatus struct {
 		Target  string `json:"target"`
 		Mask    int    `json:"mask"`
 		Nexthop string `json:"nexthop"`
+		Metric  int    `json:"metric"`
 	} `json:"route"`
 }
 
@@ -38,7 +39,7 @@ func (s ifStatus) iface(name string) render.Iface {
 	}
 	for _, r := range s.Route {
 		if r.Target == "0.0.0.0" && r.Mask == 0 {
-			out.Default = true
+			out.Default, out.Metric = true, r.Metric
 			if r.Nexthop != "0.0.0.0" {
 				out.Gateway = r.Nexthop
 			}

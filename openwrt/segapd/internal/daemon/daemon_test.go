@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -325,5 +326,41 @@ func TestTailscaleMethods(t *testing.T) {
 		if strings.Contains(l, "secret123456") {
 			t.Fatalf("logged: %s", l)
 		}
+	}
+}
+
+func TestMgmtMethods(t *testing.T) {
+	f := system.NewFake()
+	d := &Daemon{Log: NewLogBuf(10)}
+	if _, err := d.Handle(Request{Method: "mgmt_status"}); err == nil {
+		t.Fatal("no agent, no error")
+	}
+	const token = "TOKEN-never-shown-abcdefghijklmnop"
+	f.Files["/etc/segap/mgmt.json"] = []byte(`{"serverUrl":"https://segap.tail1234.ts.net","deviceId":"dev-1","token":"` + token + `","enabled":true}`)
+	d.Mgmt = &mgmt.Agent{Sys: f, Paths: mgmt.Paths{Settings: "/etc/segap/mgmt.json", Seq: "/etc/segap/mgmt-seq"}}
+	res, err := d.Handle(Request{Method: "mgmt-status"})
+	data, _ := json.Marshal(res)
+	if err != nil || !strings.Contains(string(data), `"enrolled":true`) || !strings.Contains(string(data), `"deviceId":"dev-1"`) || strings.Contains(string(data), token) {
+		t.Fatalf("%v %s", err, data)
+	}
+	if _, err := d.Handle(Request{Method: "mgmt_disconnect"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(f.Files["/etc/segap/mgmt.json"]), `"enabled": false`) {
+		t.Fatalf("%s", f.Files["/etc/segap/mgmt.json"])
+	}
+	if _, err := d.Handle(Request{Method: "mgmt_enroll", Params: json.RawMessage(`{"serverUrl":"","code":"x"}`)}); err == nil ||
+		!strings.Contains(err.Error(), "server's address") {
+		t.Fatal(err)
+	}
+	if _, err := d.Handle(Request{Method: "mgmt_remove"}); err != nil || f.Files["/etc/segap/mgmt.json"] != nil {
+		t.Fatal(err)
+	}
+	res, _ = d.Handle(Request{Method: "mgmt_status"})
+	if v := res.(mgmt.StatusView); v.Enrolled || v.Phase != mgmt.PhaseOff {
+		t.Fatalf("%+v", v)
+	}
+	if _, err := d.Handle(Request{Method: "mgmt_connect"}); err == nil {
+		t.Fatal("connect without an enrollment")
 	}
 }

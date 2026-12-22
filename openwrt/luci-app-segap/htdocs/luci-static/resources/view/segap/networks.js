@@ -145,10 +145,12 @@ return view.extend({
 		});
 		if (g.tailscale)
 			out.push(segap.badge(_('tailnet'), '#456'));
+		var lite = segap.isLite(this.data.status);
 		if (g.exitNodeIp && g.internet)
-			out.push(segap.badge(_('exit node %s').format(g.exitNodeName || g.exitNodeIp), '#456'));
+			out.push(lite ? segap.badge(_('exit node: not in SegAP lite'), '#999')
+				: segap.badge(_('exit node %s').format(g.exitNodeName || g.exitNodeIp), '#456'));
 		if (g.shareSubnet)
-			out.push(segap.badge(_('shared with the tailnet'), '#456'));
+			out.push(lite ? segap.badge(_('sharing: not in SegAP lite'), '#999') : segap.badge(_('shared with the tailnet'), '#456'));
 		var st = ((this.data.status && this.data.status.groups) || []).filter(function(x) { return x && x.id === g.id; })[0];
 		if (st && L.isObject(st.ts))
 			out.push(segap.tsBadge(st.ts.state));
@@ -184,6 +186,9 @@ return view.extend({
 
 	openEditor: function(initial, isNew) {
 		var self = this, c = this.config, ro = this.readonly;
+		/* SegAP lite has no Tailscale node per network: no exit node or sharing UI, no ts_* calls; the network's
+		 * stored exitNodeIp / shareSubnet are kept as they are (the full edition uses them). */
+		var lite = segap.isLite(this.data.status);
 		var g = segap.clone(initial);
 		var others = c.groups.filter(function(x) { return x.id !== initial.id; });
 		var links = (Array.isArray(c.usbLinks) ? c.usbLinks : []).filter(function(l) { return L.isObject(l) && l.id; });
@@ -346,17 +351,19 @@ return view.extend({
 				renderNode();
 			}, function() {});
 		};
-		renderPicker();
-		renderNode();
-		/* While the editor is open, the node's state is followed (its login link, approval, exit node). */
-		var timer = window.setInterval(function() {
-			if (!document.body.contains(nodeBox)) {
-				window.clearInterval(timer);
-				return;
-			}
-			if (liveGroup() && liveGroup().ts && !nodeBox.querySelector('input:focus'))
-				refreshNode();
-		}, 5000);
+		if (!lite) {
+			renderPicker();
+			renderNode();
+			/* While the editor is open, the node's state is followed (its login link, approval, exit node). */
+			var timer = window.setInterval(function() {
+				if (!document.body.contains(nodeBox)) {
+					window.clearInterval(timer);
+					return;
+				}
+				if (liveGroup() && liveGroup().ts && !nodeBox.querySelector('input:focus'))
+					refreshNode();
+			}, 5000);
+		}
 
 		var problemsBox = E('div', {});
 		var cidrHint = E('span', {});
@@ -410,12 +417,12 @@ return view.extend({
 			E('h4', {}, _('Tailscale')),
 			segap.row(_('Access to the tailnet'), w.tailscale.render(),
 				_('Devices in this network reach your tailnet\'s devices (100.x addresses) through the router\'s own Tailscale, which must be running and signed in.')),
-			segap.row(_('Use a Tailscale exit node'), w.exitOn.render(),
+			lite ? '' : segap.row(_('Use a Tailscale exit node'), w.exitOn.render(),
 				_('This network\'s internet goes out through a device in your tailnet (for example a router or server at home) instead of the router\'s connection. Other networks aren\'t affected. While the exit node can\'t be reached, devices use the router\'s normal internet. Needs Internet access on.')),
-			segap.row(_('Exit node'), E('div', {}, [ w.exitIp.render(), picker ])),
-			segap.row(_('Share this network with your tailnet'), w.share.render(),
+			lite ? '' : segap.row(_('Exit node'), E('div', {}, [ w.exitIp.render(), picker ])),
+			lite ? '' : segap.row(_('Share this network with your tailnet'), w.share.render(),
 				_('Devices in your tailnet can reach the devices on this network through "%s", as a Tailscale subnet route (approve it once in the admin console). Works without internet access too. Tailnet devices reach every device here, whatever its isolation setting; their connections appear to come from the router.').format(segap.tsHostname(g.name, g.id))),
-			segap.row(_('This network\'s node'), nodeBox,
+			lite ? '' : segap.row(_('This network\'s node'), nodeBox,
 				_('An exit node or sharing gives this network its own Tailscale node on the router: a device "%s" in your tailnet, about 36 MB of memory.').format(segap.tsHostname(g.name, g.id)))
 		]);
 
@@ -457,9 +464,9 @@ return view.extend({
 				uplink: v('uplink') || 'auto',
 				uplinkStrict: v('uplinkStrict') === '1',
 				tailscale: v('tailscale') === '1',
-				exitNodeIp: v('exitOn') === '1' ? v('exitIp').trim() : '',
-				exitNodeName: v('exitOn') === '1' && v('exitIp').trim() !== '' && v('exitIp').trim() === exitPick.ip ? exitPick.name : '',
-				shareSubnet: v('share') === '1'
+				exitNodeIp: lite ? g.exitNodeIp : (v('exitOn') === '1' ? v('exitIp').trim() : ''),
+				exitNodeName: lite ? g.exitNodeName : (v('exitOn') === '1' && v('exitIp').trim() !== '' && v('exitIp').trim() === exitPick.ip ? exitPick.name : ''),
+				shareSubnet: lite ? g.shareSubnet : v('share') === '1'
 			});
 		};
 

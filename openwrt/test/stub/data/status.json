@@ -180,7 +180,7 @@
             {
               "name": "halow-ap-0060",
               "ip": "192.168.150.1",
-              "mac": "7A:72:64:ED:00:60",
+              "mac": "0E:5E:A1:00:00:60",
               "fw": "1.8.0",
               "self": false,
               "uptimeS": 86000,
@@ -316,7 +316,7 @@
     "devices": [
       {
         "linkId": "u1",
-        "mac": "7A:72:64:ED:00:60",
+        "mac": "0E:5E:A1:00:00:60",
         "ip": "192.168.150.1",
         "host": "halow-ap-0060",
         "iface": "halow",
@@ -368,6 +368,9 @@
     },
     "routerUp": true,
     "memAvailableMB": 74,
+    "swapFreeMB": 40,
+    "swapCreditMB": 20,
+    "memEffectiveMB": 94,
     "nodeMB": 36,
     "reserveMB": 60,
     "canStartNode": false,

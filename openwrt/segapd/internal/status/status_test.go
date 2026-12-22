@@ -3,10 +3,12 @@ package status
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 )
 
 func sample(t *testing.T, name string) []byte {
@@ -138,3 +140,16 @@ func TestBuild(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestANodeOnSwapIsWarnedAbout(t *testing.T) {
+	st := Build(Inputs{State: "running", Running: true,
+		Plan: &render.Plan{Groups: []render.GroupInfo{{ID: "g1", Name: "Home", Bridge: "br-sg-g1", Subnet: "192.168.10.0/24", Uplink: "auto"}}},
+		Ts:   map[string]*ts.NodeStatus{"g1": {State: "Running", OnSwap: true}}})
+	found := false
+	for _, w := range st.Warnings {
+		found = found || strings.Contains(w, "Home: Tailscale: its node runs only because swap is counted")
+	}
+	if !found {
+		t.Fatalf("%v", st.Warnings)
+	}
+}

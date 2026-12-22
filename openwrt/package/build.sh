@@ -3,10 +3,12 @@
 #
 #   segap_<version>_mipsel_24kc.ipk   segapd + init script + hotplug script (GL-MT1300 and other mt7621 routers)
 #   segap_<version>_mips_24kc.ipk     the same for big-endian MIPS (GL-AR300M, ath79)
+#   segap-lite_<version>_all.ipk      the lite edition: segapd in Lua on lua-eco, for routers with little flash
 #   luci-app-segap_<version>_all.ipk  the LuCI pages, the rpcd plugin and its ACL
 #
 # Steps: (1) openwrt/segapd/build.sh, if present, cross-compiles segapd; (2) a Debian container stages the files
-# with their final modes and packs each .ipk like OpenWrt's ipkg-build (assemble.sh, ipkg-build.sh).
+# with their final modes and packs each .ipk like OpenWrt's ipkg-build (assemble.sh, ipkg-build.sh); (3)
+# segap-lite/build.sh packs the lite edition (an Alpine container: Lua 5.3 strips the sources).
 #
 # Environment:
 #   SEGAP_VERSION        package version (default: the VERSION file, e.g. 0.1.0-1)
@@ -14,6 +16,7 @@
 #   SEGAPD_MIPS          segapd binary for mips_24kc
 #   SKIP_SEGAPD_BUILD=1  don't run segapd/build.sh (use binaries already built)
 #   REQUIRE_SEGAPD=1     fail when a segapd binary is missing (default: build only what can be built)
+#   SKIP_LITE=1          don't build segap-lite
 #   BUILD_IMAGE          container image (default debian:trixie-slim: GNU tar, gzip, sed)
 set -eu
 
@@ -85,6 +88,13 @@ docker run --rm \
 	-e VERSION="$VERSION" -e SOURCE_DATE_EPOCH="$EPOCH" \
 	"$IMAGE" sh /src/package/assemble.sh
 rm -rf "$DIST/.bin"
+
+# (3) segap-lite (Lua, Architecture: all; its own dist folder, copied here)
+if [ -z "${SKIP_LITE:-}" ] && [ -f "$PKG_DIR/segap-lite/build.sh" ]; then
+	echo "== segap-lite"
+	SEGAP_LITE_VERSION=$VERSION SOURCE_DATE_EPOCH=$EPOCH sh "$PKG_DIR/segap-lite/build.sh"
+	cp "$PKG_DIR"/segap-lite/dist/segap-lite_"$VERSION"_all.ipk "$DIST/"
+fi
 
 echo "== $DIST"
 ls -l "$DIST"
