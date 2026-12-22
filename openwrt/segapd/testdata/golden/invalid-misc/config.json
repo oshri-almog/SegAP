@@ -1,0 +1,175 @@
+{
+  "ssid": "",
+  "channel": 14,
+  "hidden": false,
+  "maxClients": 0,
+  "bssid": "02:5e:9a:11:22:33",
+  "iface": "swlan0",
+  "wifiMode": "KEEP",
+  "strictIsolation": true,
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Home",
+      "password": "password-g1-10",
+      "gateway": "192.168.10.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.10.100",
+      "dhcpEnd": "192.168.10.200",
+      "leaseHours": 0,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [
+        "g9",
+        "g1"
+      ],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g1",
+      "name": "Dup",
+      "password": "password-g1-10",
+      "gateway": "192.168.20.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.20.100",
+      "dhcpEnd": "192.168.20.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "G 3",
+      "name": "Bad Id",
+      "password": "password-g3-30",
+      "gateway": "192.168.30.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.30.100",
+      "dhcpEnd": "192.168.30.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g4",
+      "name": "Public",
+      "password": "password-g4-0",
+      "gateway": "8.8.8.1",
+      "prefix": 31,
+      "dhcpStart": "8.8.8.100",
+      "dhcpEnd": "8.8.8.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g5",
+      "name": "Exit",
+      "password": "password-g5-50",
+      "gateway": "192.168.50.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.50.100",
+      "dhcpEnd": "192.168.50.200",
+      "leaseHours": 12,
+      "internet": false,
+      "devicesSeeEachOther": true,
+      "dns1": "192.168.50.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "10.0.0.1",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    }
+  ],
+  "staticLeases": [
+    {
+      "mac": "nope",
+      "groupId": "g1",
+      "ip": "192.168.10.5",
+      "label": ""
+    },
+    {
+      "mac": "aa:bb:cc:00:00:01",
+      "groupId": "g1",
+      "ip": "192.168.11.5",
+      "label": ""
+    },
+    {
+      "mac": "aa:bb:cc:00:00:02",
+      "groupId": "g1",
+      "ip": "192.168.10.1",
+      "label": ""
+    },
+    {
+      "mac": "aa:bb:cc:00:00:03",
+      "groupId": "gone",
+      "ip": "192.168.10.9",
+      "label": ""
+    },
+    {
+      "mac": "aa:bb:cc:00:00:04",
+      "groupId": "g1",
+      "ip": "192.168.10.60",
+      "label": ""
+    },
+    {
+      "mac": "AA:BB:CC:00:00:04",
+      "groupId": "g1",
+      "ip": "192.168.10.60",
+      "label": ""
+    }
+  ],
+  "blockedMacs": [
+    "not-a-mac"
+  ],
+  "band5": false,
+  "channel5": 52,
+  "txPower": 20,
+  "bandwidth40": false,
+  "macMode": "RANDOM",
+  "profiles": [
+    {
+      "id": "p1",
+      "name": "Default",
+      "ssid": "SegAP"
+    },
+    {
+      "id": "p1",
+      "name": "default",
+      "ssid": ""
+    }
+  ],
+  "activeProfile": "p1",
+  "usbLinks": []
+}

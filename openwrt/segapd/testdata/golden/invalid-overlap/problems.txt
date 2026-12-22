@@ -1,0 +1,7 @@
+groups[1].gateway: A and B have overlapping subnets
+groups[2].gateway: A and C have overlapping subnets
+groups[2].gateway: B and C have overlapping subnets
+groups[2].gateway: C: 192.168.0.0/16 overlaps the router's network lan (192.168.81.1/24)
+groups[2].gateway: C: 192.168.0.0/16 overlaps the router's network wan (192.168.112.101/24)
+groups[2].gateway: C: 192.168.0.0/16 overlaps the router's network wwan (192.168.8.103/24)
+groups[2].gateway: C: 192.168.0.0/16 overlaps the router's network tethering (192.168.172.100/24)

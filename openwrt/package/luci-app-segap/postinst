@@ -1,0 +1,9 @@
+#!/bin/sh
+# New menu entries and a new rpcd plugin and ACL: clear LuCI's caches and let rpcd reload (SIGHUP keeps the
+# login sessions), as luci.mk's postinst does.
+[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+rm -rf /tmp/luci-modulecache/
+killall -HUP rpcd 2>/dev/null
+exit 0

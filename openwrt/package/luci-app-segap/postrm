@@ -1,0 +1,8 @@
+#!/bin/sh
+# Remove the menu entries and the ubus object "segap" from the running LuCI and rpcd.
+[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+rm -rf /tmp/luci-modulecache/ /var/run/segap-rpc
+killall -HUP rpcd 2>/dev/null
+exit 0

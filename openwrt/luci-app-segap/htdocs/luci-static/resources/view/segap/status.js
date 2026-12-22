@@ -1,0 +1,203 @@
+'use strict';
+'require view';
+'require poll';
+'require ui';
+'require dom';
+'require segap.common as segap';
+
+/* SegAP's state: networks, connected devices, radios, warnings; Start / Stop. Refreshed every 5 seconds. */
+
+function table(titles) {
+	return E('table', { 'class': 'table' }, [
+		E('tr', { 'class': 'tr table-titles' }, titles.map(function(t) { return E('th', { 'class': 'th' }, t); }))
+	]);
+}
+
+return view.extend({
+	load: function() {
+		return segap.load({ status: true });
+	},
+
+	render: function(data) {
+		this.data = data;
+		this.readonly = !L.hasViewPermission();
+		segap.showFlash();
+
+		this.stateBox = E('div', {});
+		this.pendingBox = E('div', {});
+		this.warnBox = E('div', {});
+		this.groupsTable = table([ _('Network'), _('Bridge'), _('Subnet'), _('State'), _('Devices'), _('Uplink') ]);
+		this.clientsTable = table([ _('MAC'), _('Network'), _('IP address'), _('Hostname'), _('Band'), _('Signal'),
+			_('Rate down / up'), _('Data down / up'), _('Connected') ]);
+		this.radiosTable = table([ _('Radio'), _('Band'), _('Channel'), _('Access point'), _('Router\'s Wi-Fi uplink') ]);
+
+		var node = E('div', {}, [
+			E('h2', {}, _('SegAP: Status')),
+			E('div', { 'class': 'cbi-map-descr' },
+				_('One Wi-Fi name, a separate network per password. This page refreshes every 5 seconds.')),
+			data.error ? segap.renderNotices({ error: data.error }) : '',
+			data.dirty ? E('div', { 'class': 'alert-message notice' },
+				_('There are unsaved SegAP changes in this browser: apply them from the Networks, Wi-Fi or Fixed IPs page.')) : '',
+			this.pendingBox,
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Service')), this.stateBox ]),
+			this.warnBox,
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Networks')), this.groupsTable ]),
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connected devices')), this.clientsTable ]),
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Radios')), this.radiosTable ])
+		]);
+
+		this.update(data.status, data.statusError);
+		poll.add(L.bind(this.poll, this), 5);
+		return node;
+	},
+
+	poll: function() {
+		var self = this;
+		return segap.callStatus().then(function(st) {
+			if (segap.isStatus(st)) self.update(st, null);
+			else self.update(null, (st && st.error) || _('no answer'));
+		}, function(err) {
+			self.update(null, segap.errText(err));
+		});
+	},
+
+	update: function(st, err) {
+		var self = this, ro = this.readonly;
+		this.status = st;
+		var cfg = this.data.config;
+
+		if (!st) {
+			dom.content(this.stateBox, E('div', { 'class': 'alert-message error' }, [
+				E('strong', {}, _('Could not read SegAP\'s status')), E('p', {}, err || _('no answer'))
+			]));
+			dom.content(this.pendingBox, '');
+			dom.content(this.warnBox, '');
+			cbi_update_table(this.groupsTable, [], E('em', {}, _('No information available')));
+			cbi_update_table(this.clientsTable, [], E('em', {}, _('No information available')));
+			cbi_update_table(this.radiosTable, [], E('em', {}, _('No information available')));
+			return;
+		}
+
+		var state = segap.stateOf(st), running = state === 'running';
+		var buttons = [];
+		if (!ro) {
+			buttons.push(running
+				? E('button', { 'class': 'cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, 'confirmStop') }, _('Stop'))
+				: E('button', { 'class': 'cbi-button cbi-button-positive', 'click': ui.createHandlerFn(this, 'doStart') }, _('Start')));
+			if (running)
+				buttons.push(' ', E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(this, 'doRestart') }, _('Restart')));
+		}
+		var stateBadge = running ? segap.badge(_('running'), '#4a4')
+			: state === 'error' ? segap.badge(_('error'), '#c00') : segap.badge(_('stopped'), '#a44');
+		dom.content(this.stateBox, [
+			segap.row(_('State'), stateBadge,
+				state === 'error' ? E('span', { 'style': 'color:#c00' }, st.error || _('unknown error'))
+				: running ? null : _('SegAP\'s networks are down; the router\'s own networks are not affected.')),
+			segap.row(_('segapd'), st.running ? _('running') : _('not running (it starts by itself when needed)')),
+			segap.row(_('Applied settings'), st.applied ? E('code', { 'title': st.applied }, String(st.applied).substring(0, 12)) : '-',
+				st.pendingApply ? _('waiting for confirmation') : null),
+			buttons.length ? segap.row('', E('div', {}, buttons)) : ''
+		]);
+
+		dom.content(this.pendingBox, st.pendingApply ? segap.renderPending(st) : '');
+		var warnings = L.toArray(st.warnings);
+		dom.content(this.warnBox, warnings.length ? segap.problemList(_('Warnings'), warnings, 'warning') : '');
+
+		var names = {};
+		L.toArray(st.groups).forEach(function(g) { if (g && g.id) names[g.id] = g.name || g.id; });
+		function groupLabel(id) {
+			return names[id] || (cfg && segap.groupName(cfg, id)) || id || '-';
+		}
+
+		cbi_update_table(this.groupsTable, L.toArray(st.groups).map(function(g) {
+			var uplink = g.uplink || 'auto';
+			return [
+				E('strong', {}, g.name || g.id),
+				E('code', {}, g.bridge || '-'),
+				E('code', {}, g.subnet || '-'),
+				g.up ? segap.badge(_('up'), '#4a4') : segap.badge(_('down'), '#a44'),
+				String(+g.clients || 0),
+				E('span', {}, [ uplink === 'auto' ? _('auto') : uplink, ' ',
+					g.uplinkUp === false ? segap.badge(_('down'), '#a44') : (g.uplinkUp ? segap.badge(_('up'), '#4a4') : '') ])
+			];
+		}), E('em', {}, running ? _('No networks') : _('SegAP is stopped')));
+
+		var clients = L.toArray(st.clients).slice().sort(function(a, b) {
+			return String(a.group).localeCompare(String(b.group)) || String(a.ip || '').localeCompare(String(b.ip || ''), undefined, { numeric: true });
+		});
+		cbi_update_table(this.clientsTable, clients.map(function(c) {
+			return [
+				E('code', {}, c.mac || '-'),
+				groupLabel(c.group),
+				c.ip || '-',
+				c.hostname || '-',
+				segap.bandLabel(c.band),
+				(typeof(c.rssi) == 'number' && c.rssi < 0) ? _('%d dBm').format(c.rssi) : '-',
+				segap.rateText(c.txRate) + ' / ' + segap.rateText(c.rxRate),
+				segap.bytesText(c.txBytes) + ' / ' + segap.bytesText(c.rxBytes),
+				segap.durationText(c.connectedSec)
+			];
+		}), E('em', {}, _('No devices connected')));
+
+		cbi_update_table(this.radiosTable, L.toArray(st.radios).map(function(r) {
+			return [
+				E('code', {}, r.radio || '-'),
+				segap.bandLabel(r.band),
+				r.channel ? String(r.channel) : '-',
+				r.up === false ? segap.badge(_('down'), '#a44') : (r.up ? segap.badge(_('up'), '#4a4') : '-'),
+				r.sharedWithUplink
+					? E('span', { 'title': _('A change to this radio\'s SegAP settings reloads it, and the router\'s Wi-Fi uplink with it.') }, segap.badge(_('shared'), '#c80'))
+					: _('no')
+			];
+		}), E('em', {}, _('No radios in use')));
+	},
+
+	confirmStop: function() {
+		var self = this;
+		ui.showModal(_('Stop SegAP?'), [
+			E('p', {}, _('Its Wi-Fi networks go down and everything SegAP set up on the router is removed. The router\'s own networks are not affected. The settings are kept.')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, _('Cancel')),
+				' ',
+				E('button', {
+					'class': 'cbi-button cbi-button-negative',
+					'click': ui.createHandlerFn(this, function() {
+						return self.run(segap.callStop, _('Stopping SegAP failed')).then(ui.hideModal);
+					})
+				}, _('Stop SegAP'))
+			])
+		]);
+	},
+
+	doStart: function() {
+		return this.run(segap.callStart, _('Starting SegAP failed'));
+	},
+
+	doRestart: function() {
+		var self = this;
+		return this.run(segap.callStop, _('Stopping SegAP failed')).then(function(ok) {
+			return ok ? self.run(segap.callStart, _('Starting SegAP failed')) : false;
+		});
+	},
+
+	/* Runs start / stop, shows its error if any, and refreshes. Resolves to true on success. */
+	run: function(call, failTitle) {
+		var self = this;
+		return call().then(function(r) {
+			if (!L.isObject(r) || r.error || r.ok === false) {
+				ui.addNotification(failTitle, E('p', {}, (r && r.error) || _('no answer from segapd')), 'danger');
+				return false;
+			}
+			return true;
+		}, function(err) {
+			ui.addNotification(failTitle, E('p', {}, segap.errText(err)), 'danger');
+			return false;
+		}).then(function(ok) {
+			return self.poll().then(function() { return ok; });
+		});
+	},
+
+	handleSaveApply: null,
+	handleSave: null,
+	handleReset: null
+});

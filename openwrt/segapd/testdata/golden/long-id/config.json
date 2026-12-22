@@ -1,0 +1,82 @@
+{
+  "ssid": "SegAP",
+  "channel": 6,
+  "hidden": false,
+  "maxClients": 10,
+  "bssid": "02:5e:9a:11:22:33",
+  "iface": "swlan0",
+  "wifiMode": "KEEP",
+  "strictIsolation": true,
+  "groups": [
+    {
+      "id": "averyveryverylon",
+      "name": "Long",
+      "password": "password-g1-10",
+      "gateway": "192.168.10.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.10.100",
+      "dhcpEnd": "192.168.10.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g2",
+      "name": "Short",
+      "password": "password-g2-20",
+      "gateway": "192.168.20.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.20.100",
+      "dhcpEnd": "192.168.20.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [
+        "averyveryverylon"
+      ],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    }
+  ],
+  "staticLeases": [],
+  "blockedMacs": [],
+  "band5": false,
+  "channel5": 0,
+  "txPower": 0,
+  "bandwidth40": false,
+  "macMode": "RANDOM",
+  "profiles": [
+    {
+      "id": "p1",
+      "name": "Default",
+      "ssid": "SegAP",
+      "channel": 6,
+      "hidden": false,
+      "maxClients": 10,
+      "bssid": "02:5e:9a:11:22:33",
+      "iface": "swlan0",
+      "wifiMode": "KEEP",
+      "strictIsolation": true,
+      "band5": false,
+      "channel5": 0,
+      "txPower": 0,
+      "bandwidth40": false,
+      "macMode": "RANDOM"
+    }
+  ],
+  "activeProfile": "p1",
+  "usbLinks": []
+}

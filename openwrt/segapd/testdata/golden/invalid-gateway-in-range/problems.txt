@@ -1,0 +1,4 @@
+groups[0].gateway: Home: Gateway must be outside the DHCP range
+groups[1].dhcpStart: Edge: DHCP range can't include the network or broadcast address
+groups[2].dhcpEnd: Outside: DHCP range must be inside 192.168.30.0/24
+groups[3].dhcpStart: Reversed: DHCP start must be before DHCP end

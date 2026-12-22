@@ -1,0 +1,177 @@
+// Package system is the real side of segapd: commands (uci, ubus, ip, nft, wifi, fw4, dnsmasq) and files. Everything
+// goes through the System interface so the engine can be tested with a fake.
+package system
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// System is how segapd touches the router.
+type System interface {
+	// Query runs a read-only command and returns its stdout.
+	Query(argv ...string) (string, error)
+	// Exec runs a command that changes something; the error carries its output.
+	Exec(argv ...string) error
+	// ExecInput is Exec with stdin.
+	ExecInput(stdin string, argv ...string) error
+	ReadFile(path string) ([]byte, error)
+	// WriteFile replaces a file (atomically for regular files; /proc and /sys are written in place).
+	WriteFile(path string, data []byte) error
+	// Remove deletes a file; a missing file is not an error.
+	Remove(path string) error
+	// ListDir lists the names in a directory; a missing directory is an empty list.
+	ListDir(path string) ([]string, error)
+	// MkdirAll creates a directory and its parents.
+	MkdirAll(path string) error
+}
+
+// Real runs on the router.
+type Real struct {
+	Timeout time.Duration
+}
+
+func (r Real) timeout() time.Duration {
+	if r.Timeout > 0 {
+		return r.Timeout
+	}
+	return 60 * time.Second
+}
+
+// run executes argv. Children that keep stdout open (a daemon started by a script) are waited for at most 5 s.
+func (r Real) run(stdin string, argv []string, combined bool) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), r.timeout())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = 5 * time.Second
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	if combined {
+		cmd.Stderr = &out
+	} else {
+		cmd.Stderr = &errb
+	}
+	err := cmd.Run()
+	return out.Bytes(), errb.Bytes(), err
+}
+
+func (r Real) Query(argv ...string) (string, error) {
+	out, stderr, err := r.run("", argv, false)
+	if err != nil {
+		return string(out), fmt.Errorf("%s: %v: %s", strings.Join(argv, " "), err, strings.TrimSpace(string(stderr)))
+	}
+	return string(out), nil
+}
+
+func (r Real) Exec(argv ...string) error { return r.ExecInput("", argv...) }
+
+func (r Real) ExecInput(stdin string, argv ...string) error {
+	out, _, err := r.run(stdin, argv, true)
+	if err != nil {
+		return fmt.Errorf("%s: %v: %s", strings.Join(argv, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (Real) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
+
+func (Real) WriteFile(path string, data []byte) error {
+	if strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/") {
+		return os.WriteFile(path, data, 0o644)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// /etc/segap holds the Wi-Fi passwords: root only. The rest (the dnsmasq drop-in, the nft file, state) must
+	// stay readable by the daemons that use it.
+	mode := os.FileMode(0o644)
+	if strings.HasPrefix(path, "/etc/segap/") {
+		mode = 0o600
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (Real) Remove(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (Real) ListDir(path string) ([]string, error) {
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (Real) MkdirAll(path string) error { return os.MkdirAll(path, 0o755) }
+
+// Exists reports whether path exists (through ListDir of its parent, so fakes work too).
+func Exists(s System, path string) bool {
+	names, _ := s.ListDir(filepath.Dir(path))
+	base := filepath.Base(path)
+	for _, n := range names {
+		if n == base {
+			return true
+		}
+	}
+	return false
+}
+
+// IsNotExist reports whether err means a missing file.
+func IsNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }
+
+// Logged logs every change (commands and file writes) before passing it on; reads are not logged.
+type Logged struct {
+	System
+	Logf func(format string, a ...any)
+}
+
+func (l Logged) Exec(argv ...string) error {
+	l.Logf("run: %s", ShellLine(argv))
+	return l.System.Exec(argv...)
+}
+
+func (l Logged) ExecInput(stdin string, argv ...string) error {
+	l.Logf("run: %s (%d input lines)", ShellLine(argv), strings.Count(stdin, "\n"))
+	return l.System.ExecInput(stdin, argv...)
+}
+
+func (l Logged) WriteFile(path string, data []byte) error {
+	if strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/") {
+		l.Logf("write: %s = %s", path, strings.TrimSpace(string(data)))
+	} else {
+		l.Logf("write: %s (%d bytes)", path, len(data))
+	}
+	return l.System.WriteFile(path, data)
+}

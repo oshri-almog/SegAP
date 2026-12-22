@@ -1,0 +1,11 @@
+#!/bin/sh
+# SegAP: hostapd creates a VLAN port per network password (wlan0-v1, wlan1-v2...) when the first device joins
+# with it; segapd attaches the port to its network's bridge (br-sg-<id>). Only while segapd runs.
+
+[ "$ACTION" = add ] || exit 0
+case "${DEVICENAME:-$INTERFACE}" in
+	*-v[0-9]*) ;;
+	*) exit 0 ;;
+esac
+[ -x /usr/sbin/segapd ] && [ -S /var/run/segapd.sock ] || exit 0
+/usr/sbin/segapd hotplug

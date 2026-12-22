@@ -1,0 +1,15 @@
+Package: segap
+Version: @VERSION@
+Depends: libc, wpad-openssl | wpad-wolfssl | wpad-mbedtls | wpad | wpad-mesh-openssl | wpad-mesh-wolfssl | wpad-mesh-mbedtls | hostapd-openssl | hostapd-wolfssl | hostapd-mbedtls | hostapd, dnsmasq | dnsmasq-full | dnsmasq-dhcpv6, firewall4, ip-full
+Source: openwrt/package/segap
+SourceName: segap
+Section: net
+URL: https://github.com/oshri-almog/SegAP
+Maintainer: SegAP
+Architecture: @ARCH@
+Installed-Size: @SIZE@
+Description: SegAP: one Wi-Fi name, a separate network per password.
+ Each password puts the device in its own network (subnet, DHCP, firewall
+ zone, internet source and access rules), like the SegAP Android app.
+ segapd renders its own segap_* UCI sections, bridges, a dnsmasq drop-in and
+ the nft table inet segap; "service segap stop" removes all of it.

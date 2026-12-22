@@ -1,0 +1,67 @@
+#!/bin/sh
+# Stand-in for segapd in the container checks (never shipped): answers `segapd ctl <method>` the way the P1
+# spec says segapd does, from canned JSON in /usr/share/segap-stub, and records every call in
+# /tmp/segapd-stub/calls.log. Touch /tmp/segapd-stub/fail-<method> to make a method fail (exit 1 + {error}),
+# /tmp/segapd-stub/hang-<method> to make it hang, /tmp/segapd-stub/garbage-<method> to make it print non-JSON.
+# Like segapd, apply leaves the change pending (status pendingApply) until confirm or rollback. A config with
+# "PROBLEM" in it fails validate; once a config with "REJECT" in it is applied, confirm refuses the token.
+STATE=/tmp/segapd-stub
+DATA=/usr/share/segap-stub
+mkdir -p "$STATE"
+
+cmd=$1
+[ $# -gt 0 ] && shift
+case "$cmd" in
+ctl)
+	m=$1
+	input=$(cat)
+	printf '%s %s\n' "$m" "$input" >> "$STATE/calls.log"
+	[ -e "$STATE/hang-$m" ] && sleep 60
+	[ -e "$STATE/garbage-$m" ] && { echo "panic: something broke"; echo "goroutine 1 [running]" >&2; exit 2; }
+	[ -e "$STATE/fail-$m" ] && { printf '{"error":"stub: %s failed"}\n' "$m"; exit 1; }
+	case "$m" in
+	status)
+		if [ -e "$STATE/pending" ]; then
+			sed 's/"pendingApply": false/"pendingApply": true/' "$DATA/status.json"
+		else
+			cat "$DATA/status.json"
+		fi ;;
+	config-get)
+		[ -s "$STATE/config.json" ] || cp "$DATA/config.json" "$STATE/config.json"
+		printf '{"config":%s,"applied":true}\n' "$(cat "$STATE/config.json")" ;;
+	validate)
+		if printf '%s' "$input" | grep -q PROBLEM; then
+			echo '{"ok":false,"problems":[{"path":"ssid","message":"stub: the Wi-Fi name has a PROBLEM"}]}'
+		else
+			echo '{"ok":true,"problems":[]}'
+		fi ;;
+	apply)
+		printf '%s' "$input" | jsonfilter -e '@.config' > "$STATE/config.json.new" && mv "$STATE/config.json.new" "$STATE/config.json"
+		touch "$STATE/pending"
+		echo '{"ok":true,"token":"stub-token-1","warnings":["stub: radio1 also carries the router'"'"'s Wi-Fi uplink"]}' ;;
+	confirm)
+		tok=$(printf '%s' "$input" | jsonfilter -e '@.token')
+		if [ "$tok" != "stub-token-1" ] || grep -q REJECT "$STATE/config.json" 2>/dev/null; then
+			echo '{"error":"unknown token"}'; exit 1
+		fi
+		rm -f "$STATE/pending"
+		echo '{"ok":true}' ;;
+	rollback)
+		rm -f "$STATE/pending"
+		echo '{"ok":true}' ;;
+	start|stop)
+		echo '{"ok":true}' ;;
+	logs)
+		n=$(printf '%s' "$input" | jsonfilter -e '@.lines')
+		printf '{"lines":["segapd: stub log line 1","segapd: stub log line 2","segapd: asked for %s lines"]}\n' "${n:-200}" ;;
+	*)
+		printf '{"error":"unknown method %s"}\n' "$m"; exit 1 ;;
+	esac ;;
+run)
+	echo "run" >> "$STATE/calls.log"
+	exec sleep 2147483647 ;;
+stop|hotplug)
+	echo "$cmd ACTION=$ACTION DEVICENAME=$DEVICENAME INTERFACE=$INTERFACE" >> "$STATE/calls.log" ;;
+*)
+	echo "usage: segapd ctl <method> | run | stop | hotplug" >&2; exit 2 ;;
+esac

@@ -1,0 +1,135 @@
+# SegAP packages for OpenWrt
+
+This folder builds the SegAP packages for OpenWrt 22.03 and newer. GL.iNet firmware 4.x is OpenWrt 22.03. The build uses Docker and needs no OpenWrt SDK.
+
+| Package | Contents |
+|---|---|
+| `segap_<version>_mipsel_24kc.ipk` | `segapd`, the init script and the hotplug script, for little-endian MIPS: GL-MT1300 and other MT7621 routers |
+| `segap_<version>_mips_24kc.ipk` | The same for big-endian MIPS: GL-AR300M and other ath79 routers |
+| `luci-app-segap_<version>_all.ipk` | The LuCI pages (Services → SegAP), the rpcd plugin and its ACL. See `../luci-app-segap/README.md`. |
+
+## Build
+
+```sh
+sh openwrt/package/build.sh
+```
+
+The script:
+
+1. runs `openwrt/segapd/build.sh`, if it exists, to cross-compile `segapd`;
+2. packs the `.ipk` files in a Debian container into `openwrt/package/dist/`.
+
+The packing (`assemble.sh`, `ipkg-build.sh`) works like OpenWrt 22.03's `scripts/ipkg-build`:
+
+- The `.ipk` is a gzip'd tar holding `./debian-binary` (`2.0`), `./data.tar.gz` and `./control.tar.gz`.
+- The tars are GNU format, owned by root (0:0), with sorted names and a fixed mtime (`SOURCE_DATE_EPOCH`, default: the last commit).
+- Files get their final modes when staged.
+- Text files lose any CR, so a Windows checkout can't break the shell scripts.
+
+The build reads these variables:
+
+| Variable | Use |
+|---|---|
+| `SEGAP_VERSION` | The package version. The default comes from `VERSION`, e.g. `0.1.0-1`. |
+| `SEGAPD_MIPSEL`, `SEGAPD_MIPS` | Paths of `segapd` binaries to use. The default is the newest matching file in `segapd/dist`, `out`, `build` or `bin`. |
+| `SKIP_SEGAPD_BUILD=1` | Don't run `segapd/build.sh`. |
+| `REQUIRE_SEGAPD=1` | Fail when a `segapd` binary is missing. Without it, that arch's package is skipped with a warning. |
+| `BUILD_IMAGE` | The container image. The default is `debian:trixie-slim`. |
+
+## Install
+
+Copy the packages to the router, for example with `scp -O` (GL's dropbear has no sftp). Then install both packages together:
+
+```sh
+opkg update        # only for missing dependencies, e.g. rpcd-mod-ucode
+opkg install ./segap_*_mipsel_24kc.ipk ./luci-app-segap_*_all.ipk
+```
+
+`segap` depends on:
+
+- full hostapd: `wpad-openssl`, `-wolfssl`, `-mbedtls`, `wpad`, or a `hostapd-*`; the basic variants lack `wpa_psk_file` VLANs;
+- `dnsmasq`, `dnsmasq-full` or `dnsmasq-dhcpv6`;
+- `firewall4`;
+- `ip-full`.
+
+`luci-app-segap` depends on `luci-base`, `rpcd`, `rpcd-mod-ucode` and `segap`. If a dependency is not installed yet, opkg needs `opkg update` and internet access.
+
+What installing does:
+
+- **`segap` postinst:** enables the service at boot.
+  - On a fresh install, it starts SegAP only if `/etc/segap/config.json` already exists, for example kept from an earlier install. Otherwise nothing comes up until SegAP is set up in LuCI.
+  - On an upgrade, it restarts SegAP if it was running.
+- **`luci-app-segap` postinst:** clears LuCI's caches and sends SIGHUP to rpcd. rpcd then reloads its plugins and ACLs and keeps the login sessions. Reload the browser page afterwards.
+
+## Uninstall
+
+```sh
+opkg remove luci-app-segap segap
+```
+
+The `segap` prerm runs `/etc/init.d/segap stop`, which runs `segapd stop`. That removes everything SegAP set up:
+
+- its `segap_*` UCI sections;
+- the bridges;
+- the nft table;
+- the ip rules;
+- the dnsmasq drop-in.
+
+The router is then as before. The settings in `/etc/segap/` stay. Delete that folder to forget them.
+
+## Files
+
+| File in this folder | Installed as | Use |
+|---|---|---|
+| `segap/files/etc/init.d/segap` | `/etc/init.d/segap` (0755) | The procd service. START=99, STOP=10, with respawn (3600 s window, 5 s delay, 5 retries). `start_service` runs `segapd run`; `stop_service` runs `segapd stop`. |
+| `segap/files/etc/hotplug.d/net/30-segap` | `/etc/hotplug.d/net/30-segap` (0644, sourced by hotplug-call) | When hostapd adds a per-password VLAN port (`*-v<n>`), it runs `segapd hotplug` (environment: ACTION, DEVICENAME, INTERFACE). It does so only while segapd's socket `/var/run/segapd.sock` exists. |
+| `segap/files/lib/upgrade/keep.d/segap` | `/lib/upgrade/keep.d/segap` | Keeps `/etc/segap/` across a sysupgrade that keeps settings. |
+| (built) | `/usr/sbin/segapd` (0755) | The daemon and its CLI. |
+| (built) | `/etc/segap/` (0700) | The settings folder. `segapd` creates `config.json` with defaults when it is first read, and doesn't start those defaults by itself. |
+| `segap/control` | control | Package metadata. `@VERSION@`, `@ARCH@` and `@SIZE@` are filled in by the build. |
+| `segap/conffiles` | conffiles | `/etc/segap/config.json`, so opkg upgrades keep it. |
+| `segap/postinst`, `segap/prerm` | maintainer scripts | See "Install" and "Uninstall" above. |
+| `luci-app-segap/control`, `postinst`, `postrm` | `luci-app-segap` metadata | `postrm` also removes `/var/run/segap-rpc`. |
+| `build.sh` | – | The host entry point. |
+| `assemble.sh` | – | Stages each package in the container. |
+| `ipkg-build.sh` | – | Packs one `.ipk`. |
+| `VERSION` | – | The package version. |
+
+## Tests (`openwrt/test/`, Docker only; nothing touches a router)
+
+| Script | What it checks |
+|---|---|
+| `check-render.sh <dir>...` or `--golden` | `segapd render` output (`uci.batch`, `segap.nft`, `dnsmasq.conf`, `ip.batch`) on the GL-MT1300's own `/etc/config` (`fixtures/mt1300`, fake keys), in the `openwrt/rootfs:x86-64-22.03.4` container. See the details below. |
+| `check-packages.sh [--browser]` | Builds the packages if `dist/` is empty, then checks the JavaScript and the packages. See the details below. |
+| `check-luci.sh` | The LuCI pages in a real LuCI (uhttpd + rpcd), driven by headless Chromium, with a stub `segapd`. See the details below. |
+
+`check-render.sh` runs these checks for each render folder:
+
+- `uci batch`, which must print nothing. `uci batch` exits 0 even on parse errors, so the output is what counts.
+- Nothing but `segap_*` sections may change, apart from a radio's channel, htmode or txpower.
+- `fw4 check` must pass on the whole ruleset, SegAP's zones included.
+- `nft -c -f segap.nft` must pass.
+- `dnsmasq --test` must pass, with the drop-in in GL's `conf-dir`.
+- `ip -batch` must pass on dummy links.
+
+`check-packages.sh` runs these checks:
+
+1. **JavaScript and JSON:** in a node container, each LuCI JavaScript file must compile the way `luci.js` loads it, and the menu and ACL JSON must be valid.
+2. **Install:** opkg installs `segap` (mipsel, as files) and `luci-app-segap`, with their dependencies from the 22.03 feeds.
+3. **Files:** modes, ELF types, the maintainer scripts, and the procd JSON of the init script.
+4. **Hotplug:** the hotplug filter.
+5. **rpcd plugin:** every ubus method through the plugin against a stub `segapd`, plus errors and a time-out.
+6. **ACL:** a read-only login and a read-write login get the right methods.
+7. **Removal:** removing the packages stops SegAP and keeps the settings.
+
+`check-luci.sh` checks these things:
+
+- the menu entry;
+- every page renders without JavaScript errors;
+- the network editor and its checks;
+- the draft is kept across pages;
+- Save & Apply runs validate → apply → status → confirm with apply's token;
+- Reset and Stop work;
+- unknown config keys survive.
+
+Screenshots go to `test/out/`.

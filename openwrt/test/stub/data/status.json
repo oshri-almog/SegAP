@@ -1,0 +1,20 @@
+{
+	"running": true,
+	"state": "running",
+	"applied": "3f2a9c1e7b5d4a608e1f2c3d4b5a69788796a5b4",
+	"pendingApply": false,
+	"groups": [
+		{ "id": "g1", "name": "Home", "bridge": "br-sg-g1", "up": true, "clients": 2, "subnet": "10.211.1.0/24", "uplink": "auto", "uplinkUp": true },
+		{ "id": "g2", "name": "Guest", "bridge": "br-sg-g2", "up": true, "clients": 1, "subnet": "10.211.2.0/24", "uplink": "wan", "uplinkUp": false }
+	],
+	"clients": [
+		{ "mac": "aa:bb:cc:00:00:01", "group": "g1", "ip": "10.211.1.50", "hostname": "printer", "band": "2g", "rssi": -52, "txRate": 72000, "rxRate": 65000, "txBytes": 123456, "rxBytes": 654321, "connectedSec": 120 },
+		{ "mac": "aa:bb:cc:00:00:02", "group": "g1", "ip": "10.211.1.137", "hostname": "laptop", "band": "5g", "rssi": -61, "txRate": 433300, "rxRate": 390000, "txBytes": 98765432, "rxBytes": 1234567, "connectedSec": 3725 },
+		{ "mac": "aa:bb:cc:00:00:03", "group": "g2", "ip": "10.211.2.137", "hostname": null, "band": "2g", "rssi": null, "txRate": 0, "rxRate": 0, "txBytes": 0, "rxBytes": 0, "connectedSec": 5 }
+	],
+	"radios": [
+		{ "radio": "radio0", "band": "2g", "channel": 6, "sharedWithUplink": false, "up": true },
+		{ "radio": "radio1", "band": "5g", "channel": 44, "sharedWithUplink": true, "up": true }
+	],
+	"warnings": [ "radio1 (5 GHz) also carries the router's Wi-Fi uplink (wwan): its channel follows the uplink" ]
+}

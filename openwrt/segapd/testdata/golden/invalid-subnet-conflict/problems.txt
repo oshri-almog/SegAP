@@ -1,0 +1,2 @@
+groups[0].gateway: Clash LAN: 192.168.81.0/24 overlaps the router's network lan (192.168.81.1/24)
+groups[1].gateway: Clash Repeater: 192.168.8.0/24 overlaps the router's network wwan (192.168.8.103/24)

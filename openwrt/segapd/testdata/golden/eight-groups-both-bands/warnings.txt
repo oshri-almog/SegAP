@@ -1,0 +1,2 @@
+radio1 (5 GHz) also carries the router's Wi-Fi uplink (wwan): SegAP's 5 GHz network follows the uplink's channel, and its channel, width and power settings are not applied. A change to SegAP's 5 GHz Wi-Fi reloads radio1 and briefly drops that uplink
+Reloading radio1 briefly drops the router's Wi-Fi uplink on it

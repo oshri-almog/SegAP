@@ -1,0 +1,15 @@
+{
+	"luci-app-segap": {
+		"description": "Grant access to SegAP (one Wi-Fi name, a network per password)",
+		"read": {
+			"ubus": {
+				"segap": [ "status", "config_get", "logs" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"segap": [ "validate", "apply", "confirm", "rollback", "start", "stop" ]
+			}
+		}
+	}
+}

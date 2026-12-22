@@ -1,0 +1,44 @@
+{
+	"ssid": "SegAP-Test",
+	"channel": 6,
+	"hidden": false,
+	"maxClients": 10,
+	"bssid": "02:11:22:33:44:55",
+	"iface": "swlan0",
+	"wifiMode": "KEEP",
+	"strictIsolation": true,
+	"band5": false,
+	"channel5": 44,
+	"txPower": 0,
+	"bandwidth40": false,
+	"macMode": "RANDOM",
+	"bands": ["2g", "5g"],
+	"groups": [
+		{
+			"id": "g1", "name": "Home", "password": "home-pass-123", "gateway": "10.211.1.1", "prefix": 24,
+			"dhcpStart": "10.211.1.100", "dhcpEnd": "10.211.1.200", "leaseHours": 12, "internet": true,
+			"devicesSeeEachOther": true, "dns1": "1.1.1.1", "dns2": "8.8.8.8", "tailscale": false, "canReach": ["g2"],
+			"exitNodeIp": "", "exitNodeName": "", "shareSubnet": false, "enabled": true, "uplink": "auto"
+		},
+		{
+			"id": "g2", "name": "Guest", "password": "guest-pass-456", "gateway": "10.211.2.1", "prefix": 24,
+			"dhcpStart": "10.211.2.100", "dhcpEnd": "10.211.2.200", "leaseHours": 2, "internet": true,
+			"devicesSeeEachOther": false, "dns1": "1.1.1.1", "dns2": "", "tailscale": false, "canReach": [],
+			"exitNodeIp": "", "exitNodeName": "", "shareSubnet": false, "enabled": true, "uplink": "wan", "uplinkStrict": true,
+			"futureField": {"kept": true}
+		}
+	],
+	"staticLeases": [
+		{ "mac": "aa:bb:cc:00:00:01", "groupId": "g1", "ip": "10.211.1.50", "label": "printer" }
+	],
+	"blockedMacs": ["de:ad:be:ef:00:01"],
+	"profiles": [
+		{ "id": "p1", "name": "Default", "ssid": "SegAP-Test", "channel": 6, "hidden": false, "maxClients": 10,
+		  "bssid": "02:11:22:33:44:55", "iface": "swlan0", "wifiMode": "KEEP", "strictIsolation": true, "band5": false,
+		  "channel5": 44, "txPower": 0, "bandwidth40": false, "macMode": "RANDOM" }
+	],
+	"activeProfile": "p1",
+	"usbLinks": [],
+	"location": null,
+	"unknownTopLevel": [1, 2, 3]
+}

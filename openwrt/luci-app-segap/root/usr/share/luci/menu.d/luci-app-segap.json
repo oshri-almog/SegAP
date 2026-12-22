@@ -1,0 +1,58 @@
+{
+	"admin/services/segap": {
+		"title": "SegAP",
+		"order": 60,
+		"action": {
+			"type": "alias",
+			"path": "admin/services/segap/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-segap" ]
+		}
+	},
+
+	"admin/services/segap/status": {
+		"title": "Status",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "segap/status"
+		}
+	},
+
+	"admin/services/segap/networks": {
+		"title": "Networks",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "segap/networks"
+		}
+	},
+
+	"admin/services/segap/wifi": {
+		"title": "Wi-Fi",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "segap/wifi"
+		}
+	},
+
+	"admin/services/segap/fixedips": {
+		"title": "Fixed IPs",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "segap/fixedips"
+		}
+	},
+
+	"admin/services/segap/logs": {
+		"title": "Logs",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "segap/logs"
+		}
+	}
+}

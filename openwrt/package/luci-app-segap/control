@@ -1,0 +1,14 @@
+Package: luci-app-segap
+Version: @VERSION@
+Depends: libc, luci-base, rpcd, rpcd-mod-ucode, segap
+Source: openwrt/luci-app-segap
+SourceName: luci-app-segap
+Section: luci
+URL: https://github.com/oshri-almog/SegAP
+Maintainer: SegAP
+Architecture: all
+Installed-Size: @SIZE@
+Description: LuCI pages for SegAP (Services -> SegAP).
+ Status, Networks, Wi-Fi, Fixed IPs and Logs, with Save & Apply and an
+ automatic rollback. Talks to segapd through the rpcd ucode plugin
+ /usr/share/rpcd/ucode/segap.uc (ubus object "segap").

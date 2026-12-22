@@ -1,0 +1,220 @@
+#!/bin/sh
+# render.sh <case-dir>...: runs inside the OpenWrt 22.03 container (check-render.sh starts it).
+#
+# For each folder of segapd render output, on a fresh copy of the GL-MT1300's /etc/config (test/fixtures):
+#   1. uci batch < uci.batch      no error output (uci batch exits 0 even on parse errors), and nothing but
+#                                 segap_* sections changes (plus the channel/htmode/txpower of a radio)
+#   2. fw4 check                  fw4 renders the whole ruleset, SegAP's zones included, and nft checks it
+#   3. nft -c -f segap.nft        SegAP's own table, checked by the kernel (needs CAP_NET_ADMIN)
+#   4. dnsmasq --test             the drop-in in conf-dir, with the router's main config
+#   5. ip -batch                  the ip link/addr/rule/route commands (ip.batch, or those in segapd's
+#                                 commands.sh), with real bridges and dummy uplinks (ip-full from the feed)
+# Prints PASS/FAIL per check; exits 1 if anything failed.
+set -u
+
+T=/segap-test
+FIX=$T/fixtures/mt1300
+CONFIGS="network wireless firewall dhcp"
+failed=0
+checks=0
+
+mkdir -p /var/lock /var/run /tmp/dnsmasq.d /tmp/hosts
+
+say() { printf '%s\n' "$*"; }
+pass() { checks=$((checks + 1)); say "  PASS  $1"; }
+fail() { checks=$((checks + 1)); failed=$((failed + 1)); say "  FAIL  $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/        | /'; }
+skip() { say "  skip  $1"; }
+
+# first <dir> <pattern>...: the first file in <dir> matching one of the patterns
+first() {
+	d=$1; shift
+	for p in "$@"; do
+		for f in "$d"/$p; do
+			[ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+		done
+	done
+	return 0
+}
+
+reset_config() {
+	for c in $CONFIGS; do
+		cp "$FIX/etc/config/$c" "/etc/config/$c"
+	done
+	rm -rf /tmp/.uci
+	rm -f /tmp/dnsmasq.d/*
+}
+
+uci_state() {
+	for c in $CONFIGS; do uci -q show "$c"; done | sort
+}
+
+check_uci() {
+	batch=$1
+	before=/tmp/uci.before; after=/tmp/uci.after
+	uci_state > "$before"
+	out=$(sed 's/\r$//' "$batch" | uci batch 2>&1)
+	rc=$?
+	if [ $rc -ne 0 ] || [ -n "$out" ]; then
+		fail "uci batch $(basename "$batch") (exit $rc)" "$out"
+		return
+	fi
+	uci commit
+	uci_state > "$after"
+
+	# Sections SegAP doesn't own must not change; a radio's channel, htmode and txpower may.
+	own='^[a-z]*\.segap_'
+	radio='^wireless\.radio[0-9]*\.\(channel\|htmode\|txpower\)='
+	grep -v "$own" "$before" | grep -v "$radio" > /tmp/uci.before.other
+	grep -v "$own" "$after" | grep -v "$radio" > /tmp/uci.after.other
+	# (busybox has no diff here) lines gone and lines new
+	gone=$(grep -vxFf /tmp/uci.after.other /tmp/uci.before.other | sed 's/^/- /')
+	new=$(grep -vxFf /tmp/uci.before.other /tmp/uci.after.other | sed 's/^/+ /')
+	if [ -n "$gone$new" ]; then
+		fail "uci batch changed sections SegAP doesn't own" "$(printf '%s\n%s\n' "$gone" "$new" | sed '/^$/d' | head -40)"
+		return
+	fi
+	n=$(grep -c "$own" "$after")
+	# Anonymous sections would be cfgXXXXXX: every SegAP section must be named segap_*.
+	if grep -q '^add ' "$batch"; then
+		fail "uci batch adds anonymous sections (SegAP's sections must be named segap_*)" "$(grep '^add ' "$batch" | head -5)"
+		return
+	fi
+	pass "uci batch: $n segap_* option lines, nothing else changed"
+}
+
+check_fw4() {
+	out=$(fw4 check 2>&1)
+	rc=$?
+	if [ $rc -ne 0 ] || ! printf '%s' "$out" | grep -q 'Ruleset passes nftables check'; then
+		fail "fw4 check (exit $rc)" "$(printf '%s\n' "$out" | grep -v '^Unable to connect to ubus' | tail -30)"
+		return
+	fi
+	zones=$(fw4 print 2>/dev/null | grep -c '^	chain input_sg')
+	warn=$(printf '%s\n' "$out" | grep '^\[!\]' | grep -i 'segap\|sg_' || true)
+	if [ -n "$warn" ]; then
+		fail "fw4 warns about SegAP's sections" "$warn"
+		return
+	fi
+	pass "fw4 check: ruleset with $zones SegAP zone(s) passes nft"
+}
+
+check_nft() {
+	f=$1
+	if grep -q '^[[:space:]]*table[[:space:]]' "$f"; then
+		out=$(sed 's/\r$//' "$f" | nft -c -f - 2>&1)
+	else
+		# A fragment for /etc/nftables.d: fw4 includes it inside "table inet fw4".
+		mkdir -p /etc/nftables.d
+		sed 's/\r$//' "$f" > /etc/nftables.d/90-segap-test.nft
+		out=$(fw4 check 2>&1 | grep -v '^Unable to connect to ubus\|^\[!\]')
+		rm -f /etc/nftables.d/90-segap-test.nft
+		printf '%s' "$out" | grep -q 'Ruleset passes nftables check' && out=''
+	fi
+	if [ -n "$out" ]; then
+		fail "nft -c $(basename "$f")" "$out"
+	else
+		pass "nft -c $(basename "$f")"
+	fi
+}
+
+check_dnsmasq() {
+	f=$1
+	sed 's/\r$//' "$f" > /tmp/dnsmasq.d/segap.conf
+	out=$(dnsmasq --test -C "$FIX/dnsmasq.conf" 2>&1)
+	rc=$?
+	rm -f /tmp/dnsmasq.d/segap.conf
+	if [ $rc -ne 0 ]; then
+		fail "dnsmasq --test with $(basename "$f") in conf-dir" "$out"
+	else
+		pass "dnsmasq --test with $(basename "$f") in conf-dir"
+	fi
+}
+
+# ip commands: from ip.batch (one per line, with or without the leading "ip"), or the "ip link|addr|rule|route"
+# lines of segapd's commands.sh. The router's uplinks exist as dummy links with their addresses (from the case's
+# sysinfo.json, else the GL-MT1300's wan, wlan-sta0 and eth1), so routes via their gateways resolve. Bridges are
+# real. Writes to /proc/sys are not run (read-only in the container): their paths must exist afterwards.
+check_ip() {
+	f=$1
+	si=$2
+	if ! ip -V 2>&1 | grep -q iproute2; then
+		skip "ip commands in $(basename "$f"): ip-full is not installed in this container"
+		return
+	fi
+	case "$f" in
+		*commands.sh) grep -E '^ip (link|addr|rule|route) ' "$f" | sed 's/\r$//; s/^ip //' > /tmp/ip.batch ;;
+		*) sed -e 's/\r$//' -e 's/^[[:space:]]*ip[[:space:]]\{1,\}//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$f" > /tmp/ip.batch ;;
+	esac
+	n=$(wc -l < /tmp/ip.batch | tr -d ' ')
+	if [ "$n" = 0 ]; then
+		skip "no ip commands in $(basename "$f")"
+		return
+	fi
+	uplink() { # uplink <dev> <addr/prefix>...
+		dev=$1; shift
+		ip link show "$dev" >/dev/null 2>&1 || ip link add "$dev" type dummy 2>/dev/null
+		ip link set "$dev" up 2>/dev/null
+		for a in "$@"; do ip addr replace "$a" dev "$dev" 2>/dev/null; done
+	}
+	if [ -f "$si" ] && jsonfilter -i "$si" -e '@.interfaces[0]' >/dev/null 2>&1; then
+		i=0
+		while jsonfilter -i "$si" -e "@.interfaces[$i]" >/dev/null 2>&1; do
+			dev=$(jsonfilter -i "$si" -e "@.interfaces[$i].device" 2>/dev/null)
+			addrs=$(jsonfilter -i "$si" -e "@.interfaces[$i].addrs[*]" 2>/dev/null)
+			# shellcheck disable=SC2086
+			[ -n "$dev" ] && [ "$dev" != lo ] && uplink "$dev" $addrs
+			i=$((i + 1))
+		done
+	else
+		uplink wan 192.168.112.101/24
+		uplink wlan-sta0 192.168.8.103/24
+		uplink eth1 192.168.172.100/24
+	fi
+	for dev in $(grep -o 'br-sg[a-z0-9-]*' /tmp/ip.batch | sort -u); do
+		grep -q "link add name $dev " /tmp/ip.batch || uplink "$dev"
+	done
+	out=$(ip -batch /tmp/ip.batch 2>&1)
+	rc=$?
+	missing=""
+	if [ $rc -eq 0 ] && [ "${f##*/}" = commands.sh ]; then
+		for p in $(sed -n 's/^echo [0-9]* > \(\/proc\/sys\/[^ ]*\)$/\1/p' "$f"); do
+			[ -e "$p" ] || missing="$missing $p"
+		done
+	fi
+	if [ $rc -ne 0 ]; then
+		fail "ip -batch ($n commands from $(basename "$f"))" "$out"
+	elif [ -n "$missing" ]; then
+		fail "sysctl paths of $(basename "$f") don't exist" "$missing"
+	else
+		pass "ip -batch: $n commands from $(basename "$f") ($(grep -c '^rule ' /tmp/ip.batch) rules, $(grep -c '^route ' /tmp/ip.batch) routes)"
+	fi
+	# a clean namespace for the next case
+	ip rule show | sed -n 's/^\(9[0-9][0-9]\):.*/\1/p' | while read -r pref; do ip rule del pref "$pref"; done
+	for t in $(seq 61100 61115); do ip route flush table "$t" 2>/dev/null; done
+	for dev in $(ip -o link show | sed -n 's/^[0-9]*: \(br-sg[^:@]*\).*/\1/p'); do ip link del "$dev"; done
+}
+
+for dir in "$@"; do
+	[ -d "$dir" ] || continue
+	say "== $(basename "$dir")"
+	reset_config
+	batch=$(first "$dir" uci.batch '*.uci' 'uci*.txt' '*.batch')
+	nftf=$(first "$dir" segap.nft '*.nft')
+	dnsf=$(first "$dir" dnsmasq.conf segap.conf '*.dnsmasq' 'dnsmasq*')
+	ipf=$(first "$dir" ip.batch ip.cmds 'ip*.txt' '*.ip' 'ip.sh' commands.sh)
+	if [ -z "$batch$nftf$dnsf$ipf" ]; then
+		skip "no render output here (uci.batch, segap.nft, dnsmasq conf): an invalid-config case?"
+		continue
+	fi
+	if [ -n "$batch" ]; then check_uci "$batch"; check_fw4; else skip "no uci.batch"; fi
+	if [ -n "$nftf" ]; then check_nft "$nftf"; else skip "no nft file"; fi
+	if [ -n "$dnsf" ]; then check_dnsmasq "$dnsf"; else skip "no dnsmasq conf"; fi
+	[ -n "$ipf" ] && check_ip "$ipf" "$dir/sysinfo.json"
+done
+
+say ""
+if [ $failed -gt 0 ]; then
+	say "render checks: $failed of $checks FAILED"
+	exit 1
+fi
+say "render checks: all $checks passed"

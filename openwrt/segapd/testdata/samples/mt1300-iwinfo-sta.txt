@@ -1,0 +1,14 @@
+wlan-sta0 ESSID: "HomeWiFi-5G"
+          Access Point: 94:83:C4:20:E1:54
+          Mode: Client  Channel: 44 (5.220 GHz)  HT Mode: VHT80
+          Center Channel 1: 42 2: unknown
+          Tx-Power: 23 dBm  Link Quality: 48/70
+          Signal: -62 dBm  Noise: -80 dBm
+          Bit Rate: 585.1 MBit/s
+          Encryption: WPA2 PSK (CCMP)
+          Type: nl80211  HW Mode(s): 802.11ac/n
+          Hardware: 14C3:7615 7615:14C3 [MediaTek MT7615E]
+          TX power offset: none
+          Frequency offset: none
+          Supports VAPs: yes  PHY name: phy1
+

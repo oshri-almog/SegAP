@@ -1,0 +1,8 @@
+29791 root      2664 S    {dnsmasq} /sbin/ujail -t 5 -n dnsmasq -u -l -r /bin/ubus -r /etc/TZ -r /etc/dnsmasq.conf -r /etc/ethers -
+29797 dnsmasq   3028 S    /usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf.cfg01411c -k -x /var/run/dnsmasq/dnsmasq.cfg01411c.pid
+29827 root      3020 S    /usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf.cfg01411c -k -x /var/run/dnsmasq/dnsmasq.cfg01411c.pid
+drwxr-xr-x    2 root     root            40 Apr  9  2023 .
+drwxrwxrwt   27 root     root           840 Dec 22 14:44 ..
+/var/etc/dnsmasq.conf.cfg01411c
+bind-dynamic
+conf-dir=/tmp/dnsmasq.d

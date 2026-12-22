@@ -1,0 +1,275 @@
+// luci-test.js <base-url> <out-dir>: drives the SegAP LuCI pages in headless Chromium (check-luci.sh runs it).
+// The router side is the OpenWrt container with the packages installed and the stub segapd; the stub's call
+// log is checked by check-luci.sh afterwards. Saves a screenshot of every page in <out-dir>.
+'use strict';
+const puppeteer = require('puppeteer-core');
+const path = require('path');
+
+const base = (process.argv[2] || 'http://segap-owrt').replace(/\/$/, '');
+const out = process.argv[3] || '/out';
+const PASSWORD = 'segap-test';
+
+let failed = 0;
+const ok = (m) => console.log('  PASS  ' + m);
+const bad = (m, d) => {
+	failed++;
+	console.log('  FAIL  ' + m);
+	if (d) console.log(String(d).split('\n').map((l) => '        | ' + l).join('\n'));
+};
+
+async function main() {
+	const browser = await puppeteer.launch({
+		executablePath: process.env.CHROMIUM || '/usr/bin/chromium-browser',
+		args: ['--no-sandbox', '--disable-dev-shm-usage', '--window-size=1280,1000'],
+		defaultViewport: { width: 1280, height: 1000 },
+	});
+	const page = await browser.newPage();
+	const errors = [];
+	page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+	page.on('console', (m) => {
+		if (m.type() === 'error') errors.push('console: ' + m.text());
+	});
+	page.on('dialog', (d) => d.dismiss());
+	page.on('response', (r) => {
+		if (r.status() >= 400) errors.push('HTTP ' + r.status() + ' ' + r.request().method() + ' ' + r.url());
+	});
+
+	const shot = (name) => page.screenshot({ path: path.join(out, name + '.png'), fullPage: true });
+	const text = () => page.evaluate(() => document.body.innerText);
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	// Clicks the first visible button whose text is `label` (inside `scope`, default the whole page).
+	const click = async (label, scope) => {
+		const done = await page.evaluate((label, scope) => {
+			const root = scope ? document.querySelector(scope) : document;
+			if (!root) return false;
+			const b = [...root.querySelectorAll('button')].find((x) => x.innerText.trim() === label && x.offsetParent !== null && !x.disabled);
+			if (!b) return false;
+			b.click();
+			return true;
+		}, label, scope || null);
+		if (!done) throw new Error('no button "' + label + '"' + (scope ? ' in ' + scope : ''));
+	};
+	const modalOpen = () => page.evaluate(() => document.body.classList.contains('modal-overlay-active'));
+	const waitView = async (title) => {
+		await page.waitForFunction((t) => {
+			const h = document.querySelector('#view h2');
+			return h && h.innerText.indexOf(t) > -1 && !document.querySelector('#view > .spinning');
+		}, { timeout: 20000 }, title);
+		await sleep(500);
+	};
+	const visit = async (p, title) => {
+		errors.length = 0;
+		await page.goto(base + '/cgi-bin/luci/admin/services/segap/' + p, { waitUntil: 'networkidle2' });
+		await waitView(title);
+	};
+	const noErrors = (what) => {
+		if (errors.length) bad(what + ': JavaScript errors', errors.join('\n'));
+		else ok(what + ': no JavaScript errors');
+		errors.length = 0;
+	};
+	const expectText = async (what, needles) => {
+		const t = (await text()).toLowerCase(); // badges are upper-cased by the theme's CSS
+		const missing = needles.filter((n) => !t.includes(n.toLowerCase()));
+		if (missing.length) bad(what + ': missing ' + missing.map((m) => JSON.stringify(m)).join(', '));
+		else ok(what + ': shows ' + needles.join(', '));
+	};
+
+	// ---- login
+	await page.goto(base + '/cgi-bin/luci/', { waitUntil: 'networkidle2' });
+	await page.type('input[name=luci_password]', PASSWORD);
+	await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2' }), page.keyboard.press('Enter')]);
+	errors.length = 0; // the login page itself comes with LuCI's 403
+	const menu = await text();
+	if (/SegAP/.test(menu)) ok('logged in; the menu has SegAP');
+	else bad('no SegAP in the menu after login', menu.slice(0, 400));
+
+	// ---- menu: Services -> SegAP -> its five pages
+	await page.goto(base + '/cgi-bin/luci/admin/services/segap', { waitUntil: 'networkidle2' });
+	await waitView('SegAP: Status');
+	ok('Services → SegAP opens the Status page');
+	const tabs = await page.evaluate(() => [...document.querySelectorAll('ul.tabs li, .cbi-tabmenu li')].map((li) => li.innerText.trim()));
+	if (['Status', 'Networks', 'Wi-Fi', 'Fixed IPs', 'Logs'].every((t) => tabs.includes(t))) ok('tabs: ' + tabs.join(', '));
+	else bad('tabs are not Status, Networks, Wi-Fi, Fixed IPs, Logs', tabs.join(', '));
+
+	// ---- Status
+	await expectText('status', ['running', 'Home', 'Guest', 'br-sg-g1', 'aa:bb:cc:00:00:02', 'laptop', '433.3 Mbit/s', '-61 dBm',
+		'1h 2m 5s', 'radio1', 'shared', "also carries the router's Wi-Fi uplink"]);
+	await shot('status');
+	noErrors('status');
+	await sleep(6000); // one poll round
+	noErrors('status after a 5 s refresh');
+	await click('Stop');
+	await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
+	await click('Stop SegAP', '#modal_overlay');
+	await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'), { timeout: 30000 });
+	ok('Stop asks first, then calls stop');
+	noErrors('status stop');
+
+	// ---- Networks: edit Home, add a network, Save & Apply
+	await visit('networks', 'SegAP: Networks');
+	await expectText('networks', ['Home', 'Guest', '10.211.1.0/24', '10.211.2.100 – 10.211.2.200', 'wan (strict)', '→ Guest']);
+	await shot('networks');
+	noErrors('networks');
+
+	await click('Edit', '#view table tr:nth-child(2)');
+	await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
+	await shot('networks-edit');
+	await expectText('network editor', ['Wi-Fi password', 'Gateway (router) IP', 'DHCP from', 'Uplink', 'coming in a later version', 'Guest · 10.211.2.0/24']);
+	// a bad gateway is refused with the app's message
+	const setField = async (row, value) => {
+		await page.evaluate((row, value) => {
+			const rows = [...document.querySelectorAll('#modal_overlay .cbi-value')];
+			const r = rows.find((x) => x.querySelector('.cbi-value-title') && x.querySelector('.cbi-value-title').innerText.trim() === row);
+			const input = r.querySelector('input[type=text], input[type=password], input:not([type])');
+			input.value = value;
+			input.dispatchEvent(new Event('keyup', { bubbles: true }));
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+			input.dispatchEvent(new Event('blur', { bubbles: true }));
+		}, row, value);
+	};
+	await setField('Gateway (router) IP', '8.8.8.1');
+	await click('Save', '#modal_overlay');
+	await sleep(300);
+	await expectText('network editor problems', ['Gateway must be a private address']);
+	await setField('Gateway (router) IP', '10.211.1.1');
+	await setField('Name', 'Home LAN');
+	await click('Save', '#modal_overlay');
+	await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'));
+	await expectText('networks after the edit', ['Home LAN', 'unsaved SegAP changes']);
+	noErrors('network edit');
+
+	await click('Add network');
+	await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
+	await setField('Gateway (router) IP', '10.211.7.1');
+	await sleep(300);
+	const range = await page.evaluate(() => {
+		const rows = [...document.querySelectorAll('#modal_overlay .cbi-value')];
+		const v = (t) => rows.find((x) => x.querySelector('.cbi-value-title').innerText.trim() === t).querySelector('input').value;
+		return v('DHCP from') + '-' + v('DHCP to');
+	});
+	if (range === '10.211.7.100-10.211.7.200') ok('changing the gateway moves the DHCP range (' + range + ')');
+	else bad('DHCP range after the gateway changed: ' + range);
+	await click('Add network', '#modal_overlay');
+	await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'));
+	await expectText('networks after adding one', ['Network 3', '10.211.7.0/24']);
+	noErrors('network add');
+
+	// the draft survives a page change
+	await visit('wifi', 'SegAP: Wi-Fi');
+	await visit('networks', 'SegAP: Networks');
+	await expectText('networks draft after a page change', ['Home LAN', 'Network 3']);
+
+	await click('Save & Apply');
+	await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 });
+	await waitView('SegAP: Networks');
+	await expectText('networks after Save & Apply', ['SegAP settings applied', 'Home LAN', 'Network 3']);
+	const dirty = (await text()).includes('unsaved SegAP changes');
+	if (dirty) bad('the draft is still there after Save & Apply');
+	else ok('the draft is gone after Save & Apply');
+	await shot('networks-applied');
+	noErrors('networks apply');
+
+	// ---- Wi-Fi
+	await visit('wifi', 'SegAP: Wi-Fi');
+	const ssid = await page.evaluate(() => document.querySelector('#view .cbi-value input').value);
+	if (ssid === 'SegAP-Test') ok('Wi-Fi name field holds SegAP-Test');
+	else bad('Wi-Fi name field: ' + ssid);
+	await expectText('wifi', ['Both (2.4 and 5 GHz)', "radio1 (5 GHz) also carries the router's Wi-Fi uplink", 'Blocked devices', 'de:ad:be:ef:00:01']);
+	await shot('wifi');
+	noErrors('wifi');
+	await page.evaluate(() => {
+		const i = document.querySelector('#view .cbi-value input');
+		i.value = 'SegAP-Renamed';
+		i.dispatchEvent(new Event('keyup', { bubbles: true }));
+		i.dispatchEvent(new Event('change', { bubbles: true }));
+	});
+	await sleep(300);
+	await expectText('wifi after an edit', ['Unsaved changes']);
+	await click('Save & Apply');
+	await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 });
+	await waitView('SegAP: Wi-Fi');
+	await expectText('wifi after Save & Apply', ['SegAP settings applied']);
+	noErrors('wifi apply');
+
+	// ---- Fixed IPs: add one from a connected device
+	await visit('fixedips', 'SegAP: Fixed IPs');
+	await expectText('fixed IPs', ['aa:bb:cc:00:00:01', 'printer', '10.211.1.50']);
+	await click('Add fixed IP');
+	await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
+	await page.evaluate(() => {
+		const sel = document.querySelector('#modal_overlay select');
+		sel.value = 'aa:bb:cc:00:00:02';
+		sel.dispatchEvent(new Event('change', { bubbles: true }));
+	});
+	await sleep(300);
+	await shot('fixedips-add');
+	await click('Add', '#modal_overlay');
+	await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'));
+	await expectText('fixed IPs after adding one', ['aa:bb:cc:00:00:02', 'laptop', '10.211.1.137']);
+	await shot('fixedips');
+	noErrors('fixed IPs');
+	await click('Reset');
+	await sleep(500);
+	const reset = (await text()).includes('aa:bb:cc:00:00:02');
+	if (reset) bad('Reset kept the new fixed IP');
+	else ok('Reset drops the unsaved fixed IP');
+
+	// ---- Logs
+	await visit('logs', 'SegAP: Logs');
+	const log = await page.evaluate(() => document.querySelector('#view textarea').value);
+	if (log.includes('stub log line 1')) ok('logs show segapd\'s lines');
+	else bad('logs: ' + log.slice(0, 200));
+	await shot('logs');
+	noErrors('logs');
+
+	// ---- Save & Apply when segapd finds problems, and when the confirm is refused
+	await visit('wifi', 'SegAP: Wi-Fi');
+	const setSsid = (v) => page.evaluate((v) => {
+		const i = document.querySelector('#view .cbi-value input');
+		i.value = v;
+		i.dispatchEvent(new Event('keyup', { bubbles: true }));
+		i.dispatchEvent(new Event('change', { bubbles: true }));
+	}, v);
+	const modalHas = (t, ms) => page.waitForFunction((t) => {
+		const m = document.querySelector('#modal_overlay');
+		return m && document.body.classList.contains('modal-overlay-active') && m.innerText.includes(t);
+	}, { timeout: ms || 20000 }, t);
+	await setSsid('SSID-PROBLEM');
+	await click('Save & Apply');
+	await modalHas('found problems');
+	await expectText('segapd problems', ['The router found problems in these settings', 'stub: the Wi-Fi name has a PROBLEM']);
+	await shot('apply-problems');
+	await click('Close', '#modal_overlay');
+	noErrors('apply with problems');
+
+	await setSsid('SSID-REJECT');
+	await click('Save & Apply');
+	await modalHas('could not be confirmed', 60000);
+	await expectText('refused confirm', ['The new settings could not be confirmed', 'unknown token',
+		'restores the previous settings by itself within 60 seconds']);
+	await shot('apply-unconfirmed');
+	await click('Close', '#modal_overlay');
+	noErrors('apply with a refused confirm');
+
+	await visit('status', 'SegAP: Status');
+	await expectText('pending apply', ['New settings are applied but not confirmed yet', 'Keep the new settings', 'Roll back now']);
+	await shot('status-pending');
+	await click('Roll back now');
+	await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 });
+	await waitView('SegAP: Status');
+	await expectText('after Roll back now', ['Rolled back to the previous settings']);
+	if ((await text()).includes('not confirmed yet')) bad('still pending after Roll back now');
+	else ok('the pending apply is gone after Roll back now');
+	noErrors('roll back');
+
+	await browser.close();
+}
+
+main().then(() => {
+	console.log(failed ? `browser checks: ${failed} FAILED` : 'browser checks: all passed');
+	process.exit(failed ? 1 : 0);
+}, (e) => {
+	console.log('  FAIL  ' + (e && e.stack || e));
+	console.log('browser checks: aborted');
+	process.exit(1);
+});

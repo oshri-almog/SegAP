@@ -1,0 +1,72 @@
+#!/bin/sh
+# assemble.sh: runs inside the build container (build.sh starts it). Stages the files of each package with
+# their final modes and builds the .ipk files with ipkg-build.sh.
+#
+#   /src  the openwrt/ folder (read-only)
+#   /out  where the .ipk files go; /out/.bin/segapd-<arch> are the segapd binaries (if any)
+#   VERSION, SOURCE_DATE_EPOCH, ARCHES (default "mipsel_24kc mips_24kc")
+set -eu
+
+SRC=/src
+OUT=/out
+PKG=$SRC/package
+ARCHES=${ARCHES:-"mipsel_24kc mips_24kc"}
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+
+# Text files lose any CR (a Windows checkout must not break the shell scripts on the router).
+unix_text() {
+	find "$1" -type f | while read -r f; do
+		case "$f" in
+			*/usr/sbin/segapd) ;;
+			*) sed -i 's/\r$//' "$f" ;;
+		esac
+	done
+}
+
+control() {
+	# control <template> <dest> <arch>
+	sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$3/" -e "s/@SIZE@/0/" "$1" > "$2"
+}
+
+build_segap() {
+	arch=$1
+	bin=$OUT/.bin/segapd-$arch
+	if [ ! -f "$bin" ]; then
+		echo "assemble: no segapd binary for $arch ($bin): segap_${VERSION}_$arch.ipk skipped" >&2
+		return 0
+	fi
+	root=$STAGE/segap-$arch
+	mkdir -p "$root/CONTROL" "$root/usr/sbin" "$root/etc/segap"
+	cp -R "$PKG/segap/files/." "$root/"
+	cp "$bin" "$root/usr/sbin/segapd"
+	control "$PKG/segap/control" "$root/CONTROL/control" "$arch"
+	cp "$PKG/segap/conffiles" "$PKG/segap/postinst" "$PKG/segap/prerm" "$root/CONTROL/"
+	unix_text "$root"
+
+	find "$root" -type d -exec chmod 0755 {} +
+	find "$root" -type f -exec chmod 0644 {} +
+	chmod 0755 "$root/usr/sbin/segapd" "$root/etc/init.d/segap" "$root/CONTROL/postinst" "$root/CONTROL/prerm"
+	chmod 0700 "$root/etc/segap"
+	sh "$PKG/ipkg-build.sh" "$root" "$OUT"
+}
+
+build_luci() {
+	root=$STAGE/luci-app-segap
+	mkdir -p "$root/CONTROL" "$root/www"
+	cp -R "$SRC/luci-app-segap/htdocs/." "$root/www/"
+	cp -R "$SRC/luci-app-segap/root/." "$root/"
+	control "$PKG/luci-app-segap/control" "$root/CONTROL/control" all
+	cp "$PKG/luci-app-segap/postinst" "$PKG/luci-app-segap/postrm" "$root/CONTROL/"
+	unix_text "$root"
+
+	find "$root" -type d -exec chmod 0755 {} +
+	find "$root" -type f -exec chmod 0644 {} +
+	chmod 0755 "$root/CONTROL/postinst" "$root/CONTROL/postrm"
+	sh "$PKG/ipkg-build.sh" "$root" "$OUT"
+}
+
+for arch in $ARCHES; do
+	build_segap "$arch"
+done
+build_luci
