@@ -246,7 +246,13 @@ return view.extend({
 			});
 
 		var uplinks = { auto: _('auto - follow the router (multi-WAN chooses)') };
-		segap.uplinkChoices(this.data.status, this.data.routerNets, c).forEach(function(n) { uplinks[n] = n; });
+		segap.uplinkChoices(this.data.status, this.data.routerNets, c).forEach(function(n) { if (n.indexOf('usb:') !== 0) uplinks[n] = n; });
+		/* A HaLow board that is the router and an internet source (its internet only, while it works). */
+		links.forEach(function(l) {
+			var x = segap.readLink(l);
+			if (x.mode === segap.MODE_RC32 && x.internetSource)
+				uplinks['usb:' + x.id] = _('HaLow board: %s (USB link %s)').format(x.name || x.id, x.id);
+		});
 		if (!uplinks[g.uplink])
 			uplinks[g.uplink] = g.uplink;
 		w.uplink = new ui.Select(g.uplink, uplinks, { widget: 'select', optional: false, disabled: ro, sort: Object.keys(uplinks) });
@@ -297,7 +303,7 @@ return view.extend({
 
 			E('h4', {}, _('Internet source')),
 			segap.row(_('Uplink'), w.uplink.render(),
-				_('auto: the router\'s normal internet, whatever its multi-WAN picks. An interface name pins this network to that uplink only.')),
+				_('auto: the router\'s normal internet, whatever its multi-WAN picks. An interface name pins this network to that uplink only; a HaLow board, to its internet while the board reaches the internet.')),
 			segap.row(_('Strict uplink'), w.uplinkStrict.render(),
 				_('Only for a pinned uplink: while it is down this network has no internet (off: it falls back to the router\'s normal internet).')),
 

@@ -83,6 +83,9 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 |---|---|---|
 | `segap/files/etc/init.d/segap` | `/etc/init.d/segap` (0755) | The procd service. START=99, STOP=10, with respawn (3600 s window, 5 s delay, 5 retries). `start_service` runs `segapd run`; `stop_service` runs `segapd stop`. |
 | `segap/files/etc/hotplug.d/net/30-segap` | `/etc/hotplug.d/net/30-segap` (0644, sourced by hotplug-call) | When hostapd adds a per-password VLAN port (`*-v<n>`), it runs `segapd hotplug` (environment: ACTION, DEVICENAME, INTERFACE). It does so only while segapd's socket `/var/run/segapd.sock` exists. |
+| `segap/files/etc/hotplug.d/usb/32-segap` | `/etc/hotplug.d/usb/32-segap` (0644) | A USB device came or went (add, remove, bind, unbind): `segapd usb-hotplug` in the background, so segapd takes GL's tethering back from a HaLow board at once (after GL's `31-tethering`). Only while segapd runs. |
+| `segap/files/usr/libexec/segap/udhcpc.sh` | `/usr/libexec/segap/udhcpc.sh` (0755) | udhcpc's script on a USB link to a board that is the router: it hands the event and udhcpc's environment to segapd (`fastcall.sh usb_dhcp_event`, else `segapd usb-dhcp-event`), which checks them and applies the lease. |
+| `segap/files/usr/libexec/segap/fastcall.sh` | `/usr/libexec/segap/fastcall.sh` (0755) | `fastcall.sh <method> [params]`: segapd's local API over HTTP on 127.0.0.1 with the daemon's token, without running segapd: through BusyBox nc, else uclient-fetch. Exit 0 with the result, 1 when the daemon doesn't serve the call (the caller runs segapd instead), 2 on segapd's error or when the call may have run without an answer. The hotplug and udhcpc scripts use it. |
 | `segap/files/lib/upgrade/keep.d/segap` | `/lib/upgrade/keep.d/segap` | Keeps `/etc/segap/` across a sysupgrade that keeps settings. |
 | (built) | `/usr/sbin/segapd` (0755) | The daemon and its CLI. |
 | (built) | `/etc/segap/` (0700) | The settings folder. `segapd` creates `config.json` with defaults when it is first read, and doesn't start those defaults by itself. |
@@ -93,7 +96,7 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 | `build.sh` | – | The host entry point. |
 | `assemble.sh` | – | Stages each package in the container. |
 | `ipkg-build.sh` | – | Packs one `.ipk`. |
-| `VERSION` | – | The package version. |
+| `VERSION` | – | The package version (0.2.2-1: P2, HaLow boards on USB, with the local HTTP API through nc). |
 
 ## Tests (`openwrt/test/`, Docker only; nothing touches a router)
 
@@ -110,22 +113,31 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 - `fw4 check` must pass on the whole ruleset, SegAP's zones included.
 - `nft -c -f segap.nft` must pass.
 - `dnsmasq --test` must pass, with the drop-in in GL's `conf-dir`.
-- `ip -batch` must pass on dummy links.
+- `ip -batch` must pass on dummy links (with the boards' interfaces as dummies), for `commands.sh` and the USB links'
+  `usb.sh` (protocol-83 routes, tables 61000+, rules 950+).
 
 `check-packages.sh` runs these checks:
 
 1. **JavaScript and JSON:** in a node container, each LuCI JavaScript file must compile the way `luci.js` loads it, and the menu and ACL JSON must be valid.
 2. **Install:** opkg installs `segap` (mipsel, as files) and `luci-app-segap`, with their dependencies from the 22.03 feeds.
 3. **Files:** modes, ELF types, the maintainer scripts, and the procd JSON of the init script.
-4. **Hotplug:** the hotplug filter.
-5. **rpcd plugin:** every ubus method through the plugin against a stub `segapd`, plus errors and a time-out.
-6. **ACL:** a read-only login and a read-write login get the right methods.
-7. **Removal:** removing the packages stops SegAP and keeps the settings.
+4. **Hotplug:** the hotplug filters (net and usb), and udhcpc's script handing its event to segapd.
+5. **The local API**, with segapd's x86-64 build (UPX like the router builds) as the real daemon: the token file
+   (0600) and port; listening on 127.0.0.1:7380 only; the plugin's calls and the scripts through BusyBox nc (and,
+   with nc hidden, uclient-fetch) without running segapd; a raw nc request answered and closed; 403 without the
+   token or with a wrong one, 404 for another path; the token removed when the daemon exits; the fallback to
+   `segapd ctl` without a daemon and after a crash (stale token); timings.
+6. **rpcd plugin:** every ubus method through the plugin against a stub `segapd`, plus errors and a time-out.
+7. **ACL:** a read-only login and a read-write login get the right methods.
+8. **Removal:** removing the packages stops SegAP and keeps the settings.
 
 `check-luci.sh` checks these things:
 
 - the menu entry;
 - every page renders without JavaScript errors;
+- the HaLow (USB) page: links with their states and boards, boards on USB, the HaLow network; the link editor, a
+  direction switch, "Set up the board", Manage board (`board_set` gets only the changed setting), "Add link" filled
+  from a board, "Turn on USB networking"; the Status page's HaLow tables; the `usb:` uplink in the network editor;
 - the network editor and its checks;
 - the draft is kept across pages;
 - Save & Apply runs validate → apply → status → confirm with apply's token;

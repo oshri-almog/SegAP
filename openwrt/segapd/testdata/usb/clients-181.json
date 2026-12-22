@@ -1,0 +1,129 @@
+{
+ "self": "rc32-0f1e",
+ "share": true,
+ "units": [
+  {
+   "name": "rc32-0f1e",
+   "ip": "192.168.150.102",
+   "mac": "2A:84:85:9D:0F:1E",
+   "parent": "halow-ap-0060",
+   "gw": "192.168.150.1",
+   "fw": "1.8.1",
+   "self": true,
+   "age_s": 0,
+   "up_rssi": -61,
+   "up_rtt_ms": 8,
+   "up_loss": 0,
+   "up_age_s": 3,
+   "battery": 93,
+   "gps": {
+    "state": "fix",
+    "sats": 9
+   },
+   "uptime_s": 3725,
+   "ifs": [
+    [
+     "halow",
+     "sta",
+     true
+    ],
+    [
+     "usb",
+     "lan",
+     true
+    ],
+    [
+     "eth",
+     "lan",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "halow-ap-0060",
+   "ip": "192.168.150.1",
+   "mac": "7A:72:64:ED:00:60",
+   "parent": "",
+   "gw": "192.168.1.1",
+   "fw": "1.8.0",
+   "self": false,
+   "age_s": 5,
+   "battery": null,
+   "gps": null,
+   "uptime_s": 86000,
+   "ifs": [
+    [
+     "halow",
+     "ap",
+     true
+    ],
+    [
+     "eth",
+     "wan",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "old-unit",
+   "ip": "192.168.150.120",
+   "mac": "78:72:64:ED:44:F8",
+   "parent": "halow-ap-0060",
+   "fw": "1.7.2",
+   "self": false,
+   "age_s": 12
+  }
+ ],
+ "devices": [
+  {
+   "mac": "7A:72:64:ED:00:60",
+   "ip": "192.168.150.1",
+   "iface": "halow",
+   "host": "halow-ap-0060",
+   "rssi": -61,
+   "unit": "rc32-0f1e",
+   "kind": "router",
+   "active": true,
+   "last_seen_s": 0,
+   "local": true
+  },
+  {
+   "mac": "02:00:5E:10:20:30",
+   "ip": "192.168.172.100",
+   "iface": "usb",
+   "host": "segap",
+   "rssi": null,
+   "unit": "rc32-0f1e",
+   "kind": "client",
+   "active": true,
+   "last_seen_s": 0,
+   "local": true
+  },
+  {
+   "mac": "02:1A:7D:30:44:10",
+   "ip": "192.168.120.100",
+   "iface": "eth",
+   "host": "camera",
+   "rssi": null,
+   "unit": "halow-ap-0060",
+   "kind": "client",
+   "active": true,
+   "last_seen_s": 11,
+   "local": false,
+   "rtt_ms": 3,
+   "loss": 0
+  },
+  {
+   "mac": "02:1A:7D:30:44:11",
+   "ip": "192.168.150.140",
+   "iface": "halow",
+   "name": "sensor",
+   "rssi": -77,
+   "unit": "halow-ap-0060",
+   "router": false,
+   "active": false,
+   "last_seen_s": 4000,
+   "local": false
+  }
+ ]
+}

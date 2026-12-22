@@ -38,7 +38,14 @@
 		  "channel5": 44, "txPower": 0, "bandwidth40": false, "macMode": "RANDOM" }
 	],
 	"activeProfile": "p1",
-	"usbLinks": [],
+	"usbLinks": [
+		{ "id": "u1", "name": "Field board", "serial": "2A84859D0F1E", "mode": "RC32_ROUTER", "enabled": true, "gateway": "10.48.1.1",
+		  "prefix": 24, "peerIp": "10.48.1.2", "dns1": "1.1.1.1", "dns2": "8.8.8.8", "internet": true, "tailscale": false,
+		  "canReach": [], "remoteSubnets": ["192.168.150.0/24"], "internetSource": true, "otherAppsMayReach": false },
+		{ "id": "u2", "name": "Car board", "serial": "2A84859D0F2F", "mode": "PHONE_ROUTER", "enabled": true, "gateway": "10.48.2.1",
+		  "prefix": 24, "peerIp": "10.48.2.2", "dns1": "1.1.1.1", "dns2": "8.8.8.8", "internet": true, "tailscale": false,
+		  "canReach": [], "remoteSubnets": [], "internetSource": false, "otherAppsMayReach": false }
+	],
 	"location": null,
 	"unknownTopLevel": [1, 2, 3]
 }

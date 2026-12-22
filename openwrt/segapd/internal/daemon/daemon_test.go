@@ -3,6 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,5 +120,168 @@ func TestSocketAPI(t *testing.T) {
 	}
 	if _, err := Call(filepath.Join(t.TempDir(), "none.sock"), "status", nil, time.Second); err != ErrNotRunning {
 		t.Fatal(err)
+	}
+}
+
+func TestUsbMethods(t *testing.T) {
+	si, err := render.LoadSysInfo(filepath.Join("..", "..", "testdata", "golden", "one-group-2g", "sysinfo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := system.NewFake()
+	f.SeedFromSysInfo(si)
+	log := NewLogBuf(100)
+	log.Echo = false
+	ctl := apply.NewController(f, apply.DefaultPaths(), log.Logf)
+	ctl.Collect = func() (*render.SysInfo, error) { return si, nil }
+	d := &Daemon{Ctl: ctl, Log: log}
+	handle := func(method, params string) (string, error) {
+		res, err := d.Handle(Request{Method: method, Params: json.RawMessage(params)})
+		data, _ := json.Marshal(res)
+		return string(data), err
+	}
+	if out, err := handle("usb-status", ""); err != nil || !strings.Contains(out, `"links":[]`) || !strings.Contains(out, `"boards":[]`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	if out, err := handle("watch", `{"on":true,"seconds":30}`); err != nil || out != `{"ok":true,"watching":true}` {
+		t.Fatalf("%s %v", out, err)
+	}
+	// The link editor's save: SegAP is stopped, so it is only saved.
+	link := `{"link":{"id":"u1","name":"Board","serial":"2A84859D0F1E","mode":"RC32_ROUTER","gateway":"10.48.1.1","prefix":24,"peerIp":"10.48.1.2"}}`
+	if out, err := handle("usb_link_save", link); err != nil || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	if out, err := handle("usb_status", ""); err != nil || !strings.Contains(out, `"id":"u1"`) || !strings.Contains(out, `"state":"stopped"`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	for method, params := range map[string]string{
+		"usb_direction":         `{"id":"u1","mode":"PHONE_ROUTER"}`, // the board isn't on USB
+		"usb_enable_networking": `{"serial":"2A84859D0F1E"}`,
+		"board_get":             `{"id":"u1","what":"status"}`, // SegAP is stopped
+		"board_set":             `{"id":"u1","changes":{"usb":{"mode":"wan"}}}`,
+		"board_fw":              `{"id":"u1","action":"install","version":"1.8.2"}`,
+		"board_login":           `{"id":"u1","user":"admin","pass":"x","test":true}`,
+		"board_password_reset":  `{"serial":"nope","password":"abcd"}`,
+		"usb_move_subnet":       `{"id":"u9"}`,
+	} {
+		if _, err := handle(method, params); err == nil {
+			t.Errorf("%s: no error", method)
+		}
+	}
+	if out, err := handle("usb_link_delete", `{"id":"u1"}`); err != nil || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	if _, err := handle("usb_nothing", ""); err == nil {
+		t.Fatal("unknown method")
+	}
+}
+
+func TestLocalHTTPAPI(t *testing.T) {
+	si, err := render.LoadSysInfo(filepath.Join("..", "..", "testdata", "golden", "one-group-2g", "sysinfo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := system.NewFake()
+	f.SeedFromSysInfo(si)
+	paths := apply.DefaultPaths()
+	paths.RunDir = t.TempDir()
+	paths.Socket = filepath.Join(t.TempDir(), "segapd.sock")
+	log := NewLogBuf(100)
+	log.Echo = false
+	ctl := apply.NewController(f, paths, log.Logf)
+	ctl.Collect = func() (*render.SysInfo, error) { return si, nil }
+	free, _ := net.Listen("tcp4", "127.0.0.1:0")
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+	runDir := filepath.Join(t.TempDir(), "segapd")
+	d := &Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: port, RunDir: runDir}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- d.Run(ctx) }()
+	tokenFile := filepath.Join(runDir, "token")
+	var token []byte
+	for i := 0; i < 100; i++ {
+		if token, err = os.ReadFile(tokenFile); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	tok := strings.TrimSpace(string(token))
+	if fi, _ := os.Stat(tokenFile); len(tok) != 32 || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("token %q %v", tok, fi.Mode())
+	}
+	if p, _ := os.ReadFile(filepath.Join(runDir, "port")); strings.TrimSpace(string(p)) != fmt.Sprint(port) {
+		t.Fatalf("port file %q", p)
+	}
+	// raw sends one request and returns the status code and body.
+	raw := func(req string) (int, string) {
+		t.Helper()
+		c, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.Write([]byte(req))
+		data, _ := io.ReadAll(c)
+		head, body, _ := strings.Cut(string(data), "\r\n\r\n")
+		var code int
+		fmt.Sscanf(head, "HTTP/1.1 %d", &code)
+		return code, body
+	}
+	post := func(path, headers, body string) (int, string) {
+		return raw(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sContent-Length: %d\r\n\r\n%s", path, headers, len(body), body))
+	}
+	// The token in the body (what uclient-fetch sends), or in the header.
+	if code, body := post("/ctl/status", "", `{"token":"`+tok+`","params":null}`); code != 200 || !strings.HasPrefix(body, `{"result":{"running":true`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, body := post("/ctl/logs", "X-Segapd-Token: "+tok+"\r\n", `{"lines":3}`); code != 200 || !strings.Contains(body, `"lines":[`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	// A chunked body (libuclient sends POST data that way).
+	chunked := `{"token":"` + tok + `","params":{"id":"u9","what":"status"}}`
+	code, body := raw(fmt.Sprintf("POST /ctl/board_get HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n", len(chunked), chunked))
+	if code != 200 || !strings.Contains(body, `"error":"there is no USB link`) {
+		t.Fatalf("a method's error comes back as such: %d %s", code, body)
+	}
+	if code, body := post("/ctl/port_hotplug", "", `{"token":"`+tok+`","params":{"action":"add","device":"segap-2g-v1"}}`); code != 200 || body != `{"result":{"ok":true}}` {
+		t.Fatalf("%d %s", code, body)
+	}
+	// Refused without running anything.
+	for name, c := range map[string]struct {
+		code int
+		req  string
+	}{
+		"no token":    {403, "POST /ctl/status HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"},
+		"wrong token": {403, "POST /ctl/status HTTP/1.1\r\nContent-Length: 31\r\n\r\n{\"token\":\"0123456789abcdef0123\"}"},
+		"empty":       {403, "POST /ctl/status HTTP/1.1\r\n\r\n"},
+		"other path":  {404, "POST /status HTTP/1.1\r\nX-Segapd-Token: " + tok + "\r\n\r\n"},
+		"bad method":  {404, "POST /ctl/Status;rm HTTP/1.1\r\nX-Segapd-Token: " + tok + "\r\n\r\n"},
+		"put":         {405, "PUT /ctl/status HTTP/1.1\r\nX-Segapd-Token: " + tok + "\r\n\r\n"},
+		"bad params":  {400, "POST /ctl/apply HTTP/1.1\r\nX-Segapd-Token: " + tok + "\r\nContent-Length: 3\r\n\r\n{x}"},
+		"garbage":     {400, "hello\r\n\r\n"},
+		"too large":   {413, "POST /ctl/apply HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n"},
+	} {
+		if code, body := raw(c.req); code != c.code {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	if strings.Contains(strings.Join(log.Last(1000), "\n"), "apply") {
+		t.Fatal("a refused request ran apply")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tokenFile); err == nil {
+		t.Fatal("token file left after exit")
+	}
+	// Port 0: no local HTTP API at all.
+	if (&Daemon{}).HTTPPort != 0 {
+		t.Fatal("default")
 	}
 }

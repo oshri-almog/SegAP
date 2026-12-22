@@ -1,0 +1,239 @@
+{
+ "running": true,
+ "links": [
+  {
+   "id": "u1",
+   "name": "Field board",
+   "serial": "2A84859D0F1E",
+   "mode": "RC32_ROUTER",
+   "enabled": true,
+   "state": "up",
+   "iface": "eth1",
+   "ip": "192.168.172.100",
+   "prefix": 24,
+   "peer": "192.168.172.1",
+   "subnet": "192.168.172.0/24",
+   "remotes": [
+    "192.168.150.0/24"
+   ],
+   "inet": true,
+   "table": 61000,
+   "fw": "1.8.1",
+   "board": {
+    "summary": {
+     "hostname": "rc32-0f1e",
+     "fw": "1.8.1",
+     "board": "rc32",
+     "usbMode": "lan",
+     "uplinkMode": true,
+     "halowMode": "sta",
+     "halowSsid": "HaLowRouter",
+     "halowConnected": true,
+     "halowRssi": -61,
+     "lanSubnets": [],
+     "halowModes": [
+      "off",
+      "ap",
+      "sta",
+      "mesh_gw",
+      "mesh_point"
+     ],
+     "uptimeS": 3725
+    },
+    "units": [
+     {
+      "name": "rc32-0f1e",
+      "ip": "192.168.150.102",
+      "mac": "2A:84:85:9D:0F:1E",
+      "parent": "halow-ap-0060",
+      "fw": "1.8.1",
+      "self": true,
+      "upRssi": -61,
+      "battery": 93,
+      "gps": {
+       "state": "fix",
+       "sats": 9
+      },
+      "uptimeS": 3725,
+      "ifs": [
+       {
+        "iface": "halow",
+        "role": "sta",
+        "up": true
+       },
+       {
+        "iface": "usb",
+        "role": "lan",
+        "up": true
+       }
+      ],
+      "hasIfs": true
+     },
+     {
+      "name": "halow-ap-0060",
+      "ip": "192.168.150.1",
+      "mac": "7A:72:64:ED:00:60",
+      "fw": "1.8.0",
+      "self": false,
+      "uptimeS": 86000,
+      "ifs": [
+       {
+        "iface": "halow",
+        "role": "ap",
+        "up": true
+       },
+       {
+        "iface": "eth",
+        "role": "wan",
+        "up": true
+       }
+      ],
+      "hasIfs": true
+     }
+    ],
+    "devices": 3,
+    "statusAt": 1766404800,
+    "clientsAt": 1766404800,
+    "lastOk": 1766404800
+   }
+  },
+  {
+   "id": "u2",
+   "name": "Car board",
+   "serial": "2A84859D0F2F",
+   "mode": "PHONE_ROUTER",
+   "enabled": true,
+   "state": "up",
+   "reason": "no_peer_wrong_mode",
+   "iface": "usb0",
+   "ip": "10.48.2.1",
+   "prefix": 24,
+   "peer": "10.48.2.2",
+   "subnet": "10.48.2.0/24",
+   "inet": null,
+   "fw": "1.8.1"
+  }
+ ],
+ "boards": [
+  {
+   "serial": "2A84859D0F1E",
+   "product": "4071",
+   "fw": "1.8.1",
+   "iface": "eth1",
+   "ifindex": 7,
+   "mac": "02:00:5e:10:20:30",
+   "tty": "ttyACM0",
+   "dev": "1-1",
+   "networking": true,
+   "linkId": "u1"
+  },
+  {
+   "serial": "2A84859D0F2F",
+   "product": "4071",
+   "fw": "1.8.1",
+   "iface": "usb0",
+   "ifindex": 12,
+   "mac": "02:00:5e:10:20:31",
+   "tty": "ttyACM1",
+   "dev": "1-2",
+   "networking": true,
+   "linkId": "u2"
+  },
+  {
+   "serial": "2A84859D0F3A",
+   "product": "4071",
+   "fw": "1.8.1",
+   "iface": "eth2",
+   "ifindex": 14,
+   "mac": "02:00:5e:10:20:32",
+   "tty": "ttyACM2",
+   "dev": "2-1",
+   "networking": true,
+   "probe": {
+    "summary": {
+     "hostname": "rc32-0f3a",
+     "fw": "1.8.1",
+     "board": "rc32",
+     "usbMode": "lan",
+     "uplinkMode": true,
+     "halowMode": "sta",
+     "halowSsid": "HaLowRouter",
+     "halowConnected": true,
+     "halowRssi": -61,
+     "lanSubnets": [
+      "192.168.150.0/24",
+      "192.168.4.0/24"
+     ],
+     "halowModes": [
+      "off",
+      "ap",
+      "sta",
+      "mesh_gw",
+      "mesh_point"
+     ],
+     "uptimeS": 3725
+    }
+   }
+  },
+  {
+   "serial": "2A84859D0F4B",
+   "product": "1001",
+   "tty": "ttyACM3",
+   "dev": "2-2",
+   "networking": false,
+   "probe": {
+    "summary": {
+     "hostname": "rc32-0f4b",
+     "fw": "1.8.1",
+     "board": "rc32",
+     "usbMode": "off",
+     "uplinkMode": true,
+     "halowMode": "sta",
+     "halowSsid": "HaLowRouter",
+     "halowConnected": true,
+     "halowRssi": -61,
+     "lanSubnets": [],
+     "halowModes": [
+      "off",
+      "ap",
+      "sta",
+      "mesh_gw",
+      "mesh_point"
+     ],
+     "uptimeS": 3725
+    }
+   }
+  }
+ ],
+ "devices": [
+  {
+   "linkId": "u1",
+   "mac": "7A:72:64:ED:00:60",
+   "ip": "192.168.150.1",
+   "host": "halow-ap-0060",
+   "iface": "halow",
+   "unit": "rc32-0f1e",
+   "rssi": -61,
+   "router": true,
+   "active": true,
+   "local": true
+  },
+  {
+   "linkId": "u1",
+   "mac": "02:1A:7D:30:44:10",
+   "ip": "192.168.120.100",
+   "host": "camera",
+   "iface": "eth",
+   "unit": "halow-ap-0060",
+   "router": false,
+   "active": true,
+   "local": false
+  }
+ ],
+ "tethering": {
+  "ifname": "eth1",
+  "disabled": true,
+  "bySegap": true
+ },
+ "watching": false
+}

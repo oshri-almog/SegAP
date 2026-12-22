@@ -661,8 +661,13 @@ func validateRouter(c *Config, p *problems) {
 		switch {
 		case u == "" || u == "auto":
 		case strings.HasPrefix(u, "usb:"):
-			if c.UsbLink(strings.TrimPrefix(u, "usb:")) == nil {
+			l := c.UsbLink(strings.TrimPrefix(u, "usb:"))
+			switch {
+			case l == nil:
 				p.add(gpath(i, "uplink"), g.Name+": the uplink USB link "+strings.TrimPrefix(u, "usb:")+" doesn't exist")
+			case l.IsPhoneRouter() || !l.InternetSource:
+				// Only a board that is the router has internet to share, and only when the link says so.
+				p.add(gpath(i, "uplink"), g.Name+": the USB link "+l.Label()+" is not an internet source (the board must be the router, with \"Internet source\" on)")
 			}
 		case !uplinkRe.MatchString(u):
 			p.add(gpath(i, "uplink"), g.Name+": uplink '"+u+"' is not an interface name")

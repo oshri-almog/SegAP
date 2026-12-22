@@ -46,7 +46,7 @@ build_segap() {
 
 	find "$root" -type d -exec chmod 0755 {} +
 	find "$root" -type f -exec chmod 0644 {} +
-	chmod 0755 "$root/usr/sbin/segapd" "$root/etc/init.d/segap" "$root/CONTROL/postinst" "$root/CONTROL/prerm"
+	chmod 0755 "$root/usr/sbin/segapd" "$root/etc/init.d/segap" "$root/usr/libexec/segap/udhcpc.sh" "$root/usr/libexec/segap/fastcall.sh" "$root/CONTROL/postinst" "$root/CONTROL/prerm"
 	chmod 0700 "$root/etc/segap"
 	sh "$PKG/ipkg-build.sh" "$root" "$OUT"
 }

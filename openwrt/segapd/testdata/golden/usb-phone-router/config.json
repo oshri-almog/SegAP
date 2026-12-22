@@ -1,0 +1,65 @@
+{
+  "ssid": "SegAP",
+  "channel": 6,
+  "hidden": false,
+  "maxClients": 10,
+  "bssid": "02:5e:9a:11:22:33",
+  "iface": "swlan0",
+  "wifiMode": "KEEP",
+  "strictIsolation": true,
+  "band5": false,
+  "channel5": 0,
+  "txPower": 0,
+  "bandwidth40": false,
+  "macMode": "RANDOM",
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Home",
+      "password": "password-g1-10",
+      "gateway": "192.168.10.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.10.100",
+      "dhcpEnd": "192.168.10.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [
+        "u1"
+      ],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    }
+  ],
+  "usbLinks": [
+    {
+      "id": "u1",
+      "name": "Board u1",
+      "serial": "2A84859D0F1E",
+      "mode": "PHONE_ROUTER",
+      "enabled": true,
+      "gateway": "10.48.1.1",
+      "prefix": 24,
+      "peerIp": "10.48.1.2",
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "internet": true,
+      "tailscale": true,
+      "canReach": [
+        "g1"
+      ],
+      "remoteSubnets": [
+        "192.168.150.0/24"
+      ],
+      "internetSource": false,
+      "otherAppsMayReach": false
+    }
+  ],
+  "staticLeases": [],
+  "blockedMacs": []
+}

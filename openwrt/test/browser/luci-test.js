@@ -222,6 +222,96 @@ async function main() {
 	await shot('logs');
 	noErrors('logs');
 
+	// ---- HaLow (USB): links, boards, the HaLow network; the link editor, direction, Manage board, add, USB networking
+	const waitModal = () => page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'), { timeout: 20000 });
+	const modalText = (t, ms) => page.waitForFunction((t) => {
+		const m = document.querySelector('#modal_overlay');
+		return m && document.body.classList.contains('modal-overlay-active') && m.innerText.includes(t);
+	}, { timeout: ms || 20000 }, t);
+	const reloaded = async (fn, title) => {
+		await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 }), fn()]);
+		await waitView(title);
+	};
+	await visit('usb', 'SegAP: HaLow (USB)');
+	await expectText('usb', ['Field board', 'Car board', 'Board is the router', 'Router is the router', 'internet source',
+		'eth1 · 192.168.172.100/24', 'board at 192.168.172.1', "The board doesn't answer - it isn't in uplink mode",
+		'rc32-0f1e · fw 1.8.1 · HaLow sta "HaLowRouter" · -61 dBm', '2A84859D0F3A', 'rc32-0f3a', 'networking off', 'Turn on USB networking',
+		'Units seen by Field board', 'halow-ap-0060', 'halow sta ✓ · usb lan ✓', '93 %', 'fix, 9 satellites', 'Devices via HaLow', 'camera',
+		"GL's USB tethering is off while SegAP runs the HaLow boards"]);
+	await shot('usb');
+	noErrors('usb');
+	await sleep(3500); // one poll round
+	noErrors('usb after a 3 s refresh');
+
+	await click('Edit', '#segap-usb-links table tr:nth-child(2)');
+	await waitModal();
+	await expectText('usb link editor', ['Edit Field board', 'Networks behind the board', 'Internet source', 'Can be reached from',
+		'To change it, use "Switch direction"', '192.168.150.0/24']);
+	const routerRowsHidden = await page.evaluate(() => {
+		const rows = [...document.querySelectorAll('#modal_overlay .cbi-value')];
+		const r = rows.find((x) => x.querySelector('.cbi-value-title') && x.querySelector('.cbi-value-title').innerText.trim() === "Board's address");
+		return r && r.offsetParent === null;
+	});
+	if (routerRowsHidden) ok('the editor hides the router-is-the-router fields for a board that is the router');
+	else bad('the router-is-the-router fields show for a board that is the router');
+	await shot('usb-edit');
+	await setField('Name', 'Field board 2');
+	await reloaded(() => click('Save', '#modal_overlay'), 'SegAP: HaLow (USB)');
+	await expectText('usb link saved', ['USB link Field board 2 saved']);
+	noErrors('usb link edit');
+
+	await click('Switch direction', '#segap-usb-links table tr:nth-child(3)');
+	await modalText('The board switches to LAN mode');
+	await click('Board is the router', '#modal_overlay');
+	await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'));
+	await click('Set up the board', '#segap-usb-links');
+	await sleep(500);
+	noErrors('usb direction');
+
+	await click('Manage board', '#segap-usb-links table tr:nth-child(2)');
+	await modalText('Firmware');
+	await expectText('manage board', ['HaLow', 'Network name (SSID)', '2.4 GHz Wi-Fi of the board', 'Admin password',
+		'Installed 1.8.1 · newer release: 1.8.2', 'Install 1.8.2', "SegAP's login for this board"]);
+	await shot('usb-manage');
+	await setField('Name', 'field-1');
+	await reloaded(() => click('Save to the board', '#modal_overlay'), 'SegAP: HaLow (USB)');
+	await expectText('board settings saved', ['Saved to the board', 'The board restarts to use the new settings']);
+	noErrors('manage board');
+
+	await click('Add link', '#segap-usb-boards');
+	await waitModal();
+	const added = await page.evaluate(() => {
+		const rows = [...document.querySelectorAll('#modal_overlay .cbi-value')];
+		const row = (t) => rows.find((x) => x.querySelector('.cbi-value-title') && x.querySelector('.cbi-value-title').innerText.trim() === t);
+		return { name: row('Name').querySelector('input').value, serial: row('Board serial').querySelector('input').value,
+			remotes: row('Networks behind the board').innerText };
+	});
+	if (added.name === 'rc32-0f3a' && added.serial === '2A84859D0F3A' && added.remotes.includes('192.168.150.0/24') && added.remotes.includes('192.168.4.0/24'))
+		ok('"Add link" fills the name, the serial and the networks behind the board from the board');
+	else bad('"Add link" from a board: ' + JSON.stringify(added));
+	await shot('usb-add');
+	await reloaded(() => click('Add link', '#modal_overlay'), 'SegAP: HaLow (USB)');
+	await expectText('usb link added', ['USB link rc32-0f3a saved']);
+
+	await click('Turn on USB networking', '#segap-usb-boards');
+	await modalText('A link is added for it');
+	await click('Turn on', '#modal_overlay');
+	await page.waitForFunction(() => !document.body.classList.contains('modal-overlay-active'));
+	await sleep(500);
+	noErrors('usb networking');
+
+	await visit('status', 'SegAP: Status');
+	await expectText('status: HaLow', ['HaLow boards (USB)', 'Field board', 'Router is the router', 'detected', 'Devices via HaLow', 'camera']);
+	noErrors('status with HaLow');
+
+	await visit('networks', 'SegAP: Networks');
+	await click('Edit', '#view table tr:nth-child(2)');
+	await waitModal();
+	const usbUplink = await page.evaluate(() => [...document.querySelectorAll('#modal_overlay select option')].some((o) => o.value === 'usb:u1'));
+	if (usbUplink) ok('the network editor offers the HaLow board that is an internet source as uplink');
+	else bad('no usb:u1 uplink in the network editor');
+	await click('Cancel', '#modal_overlay');
+
 	// ---- Save & Apply when segapd finds problems, and when the confirm is refused
 	await visit('wifi', 'SegAP: Wi-Fi');
 	const setSsid = (v) => page.evaluate((v) => {

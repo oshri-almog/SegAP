@@ -16,6 +16,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
 // Paths are the files segapd owns.
@@ -33,6 +34,7 @@ type Paths struct {
 	UCISaveDir     string // /tmp/segap/.uci: uci -t, so LuCI's own pending changes are never committed by SegAP
 	Socket         string // /var/run/segapd.sock
 	LeaseFile      string // default dnsmasq leases file
+	Usb            usb.Paths
 }
 
 // DefaultPaths are the router paths.
@@ -51,6 +53,7 @@ func DefaultPaths() Paths {
 		UCISaveDir:     "/tmp/segap/.uci",
 		Socket:         "/var/run/segapd.sock",
 		LeaseFile:      "/tmp/dhcp.leases",
+		Usb:            usb.DefaultPaths(),
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -33,6 +34,11 @@ type System interface {
 	ListDir(path string) ([]string, error)
 	// MkdirAll creates a directory and its parents.
 	MkdirAll(path string) error
+	// Spawn starts a command in the background (its own session, no stdio) and returns its pid without waiting
+	// for it: a DHCP client, a ping.
+	Spawn(argv ...string) (int, error)
+	// Readlink is a symlink's target (/sys/class/net/<dev> -> its device path).
+	Readlink(path string) (string, error)
 }
 
 // Real runs on the router.
@@ -136,6 +142,18 @@ func (Real) ListDir(path string) ([]string, error) {
 
 func (Real) MkdirAll(path string) error { return os.MkdirAll(path, 0o755) }
 
+func (Real) Readlink(path string) (string, error) { return os.Readlink(path) }
+
+func (Real) Spawn(argv ...string) (int, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("%s: %v", strings.Join(argv, " "), err)
+	}
+	go func() { _ = cmd.Wait() }() // reaped here; a daemonizing child (udhcpc -b) goes on by itself
+	return cmd.Process.Pid, nil
+}
+
 // Exists reports whether path exists (through ListDir of its parent, so fakes work too).
 func Exists(s System, path string) bool {
 	names, _ := s.ListDir(filepath.Dir(path))
@@ -165,6 +183,11 @@ func (l Logged) Exec(argv ...string) error {
 func (l Logged) ExecInput(stdin string, argv ...string) error {
 	l.Logf("run: %s (%d input lines)", ShellLine(argv), strings.Count(stdin, "\n"))
 	return l.System.ExecInput(stdin, argv...)
+}
+
+func (l Logged) Spawn(argv ...string) (int, error) {
+	l.Logf("run: %s &", ShellLine(argv))
+	return l.System.Spawn(argv...)
 }
 
 func (l Logged) WriteFile(path string, data []byte) error {

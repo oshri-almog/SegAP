@@ -29,6 +29,15 @@
 		}
 	},
 
+	"admin/services/segap/usb": {
+		"title": "HaLow (USB)",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "segap/usb"
+		}
+	},
+
 	"admin/services/segap/wifi": {
 		"title": "Wi-Fi",
 		"order": 30,

@@ -14,6 +14,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
 // Status is the answer of `segapd ctl status` (P1-SPEC.md), plus state and error.
@@ -27,6 +28,8 @@ type Status struct {
 	Clients      []Client `json:"clients"`
 	Radios       []Radio  `json:"radios"`
 	Warnings     []string `json:"warnings"`
+	// Usb is the HaLow boards on USB and the USB links.
+	Usb *usb.Status `json:"usb,omitempty"`
 }
 
 // Group is one running network.
@@ -262,13 +265,14 @@ type Inputs struct {
 	Channels  map[string]int  // band -> channel
 	FirstSeen func(mac string) int64
 	Warnings  []string
+	Usb       *usb.Status
 }
 
 // Build makes the status.
 func Build(in Inputs) Status {
 	st := Status{
 		Running: in.Running, State: in.State, Error: in.Error, Applied: in.Applied, PendingApply: in.Pending,
-		Groups: []Group{}, Clients: []Client{}, Radios: []Radio{}, Warnings: []string{},
+		Groups: []Group{}, Clients: []Client{}, Radios: []Radio{}, Warnings: []string{}, Usb: in.Usb,
 	}
 	p := in.Plan
 	if p == nil {

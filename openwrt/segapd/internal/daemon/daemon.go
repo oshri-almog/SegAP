@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
 // Request is one line on the socket.
@@ -64,22 +65,27 @@ func (l *LogBuf) Last(n int) []string {
 	return append([]string{}, l.lines[len(l.lines)-n:]...)
 }
 
-// Daemon serves the controller on the socket.
+// Daemon serves the controller on the socket, and on 127.0.0.1:HTTPPort (httpd.go).
 type Daemon struct {
 	Ctl  *apply.Controller
 	Log  *LogBuf
 	Path string
+	// HTTPPort is the local HTTP API's port on 127.0.0.1 (0: none); RunDir holds its token and port files.
+	HTTPPort int
+	RunDir   string
+
+	token string
 }
 
-// Handle runs one method.
+// Handle runs one method. Names may use '-' or '_' (config-get = config_get, as the ubus object names it).
 func (d *Daemon) Handle(req Request) (any, error) {
 	p := req.Params
-	switch req.Method {
+	switch strings.ReplaceAll(req.Method, "-", "_") {
 	case "ping":
 		return map[string]bool{"ok": true}, nil
 	case "status":
 		return d.Ctl.Status(), nil
-	case "config-get":
+	case "config_get":
 		return d.Ctl.ConfigGet()
 	case "validate":
 		var in struct {
@@ -122,6 +128,19 @@ func (d *Daemon) Handle(req Request) (any, error) {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil
+	case "port_hotplug":
+		// /etc/hotplug.d/net/30-segap through the local API: attach a VLAN port hostapd just created.
+		var in struct {
+			Action string `json:"action"`
+			Device string `json:"device"`
+		}
+		if err := decode(p, &in); err != nil {
+			return nil, err
+		}
+		if err := d.Ctl.PortHotplug(in.Action, in.Device); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
 	case "logs":
 		var in struct {
 			Lines int `json:"lines"`
@@ -133,8 +152,129 @@ func (d *Daemon) Handle(req Request) (any, error) {
 			in.Lines = 200
 		}
 		return map[string][]string{"lines": d.Log.Last(in.Lines)}, nil
+	default:
+		if res, ok, err := d.handleUsb(strings.ReplaceAll(req.Method, "-", "_"), p); ok {
+			return res, err
+		}
 	}
 	return nil, fmt.Errorf("unknown method %q", req.Method)
+}
+
+// usbParams are the arguments of the USB methods (each uses some).
+type usbParams struct {
+	ID        string          `json:"id"`
+	Serial    string          `json:"serial"`
+	Mode      string          `json:"mode"`
+	Link      json.RawMessage `json:"link"`
+	ReachFrom []string        `json:"reachFrom"`
+	What      string          `json:"what"`
+	Changes   json.RawMessage `json:"changes"`
+	Action    string          `json:"action"`
+	Version   string          `json:"version"`
+	User      string          `json:"user"`
+	Pass      string          `json:"pass"`
+	Password  string          `json:"password"`
+	Test      bool            `json:"test"`
+	On        *bool           `json:"on"`
+	Seconds   int             `json:"seconds"`
+	Line      string          `json:"line"`
+}
+
+var okResult = map[string]bool{"ok": true}
+
+func okOr(err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	return okResult, nil
+}
+
+// handleUsb runs the USB methods (P2-SPEC.md "Local API additions"); ok is false for any other method.
+func (d *Daemon) handleUsb(method string, p json.RawMessage) (any, bool, error) {
+	var in usbParams
+	switch method {
+	case "usb_status", "usb_link_save", "usb_link_delete", "usb_direction", "usb_enable_networking", "usb_move_subnet",
+		"board_get", "board_set", "board_reboot", "board_fw", "board_login", "board_password_reset", "watch",
+		"usb_dhcp_event", "usb_hotplug", "usb_console":
+	default:
+		return nil, false, nil
+	}
+	if method != "usb_dhcp_event" {
+		if err := decode(p, &in); err != nil {
+			return nil, true, err
+		}
+	}
+	c, u := d.Ctl, d.Ctl.Usb
+	switch method {
+	case "usb_status":
+		return c.UsbStatus(), true, nil
+	case "usb_link_save":
+		res, err := c.UsbLinkSave(apply.LinkSaveParams{Link: in.Link, ReachFrom: in.ReachFrom})
+		return res, true, err
+	case "usb_link_delete":
+		res, err := c.UsbLinkDelete(in.ID)
+		return res, true, err
+	case "usb_direction":
+		res, err := okOr(c.UsbDirection(in.ID, in.Mode))
+		return res, true, err
+	case "usb_enable_networking":
+		mode := in.Mode
+		if mode == "" {
+			mode = "RC32_ROUTER"
+		}
+		res, err := okOr(c.UsbEnableNetworking(in.Serial, mode))
+		return res, true, err
+	case "usb_move_subnet":
+		res, err := okOr(c.UsbMoveSubnet(in.ID))
+		return res, true, err
+	case "board_get":
+		res, err := u.BoardGet(in.ID, in.What)
+		return res, true, err
+	case "board_set":
+		res, err := u.BoardSet(in.ID, in.Changes)
+		return res, true, err
+	case "board_reboot":
+		res, err := u.BoardReboot(in.ID)
+		return res, true, err
+	case "board_fw":
+		res, err := u.BoardFw(in.ID, in.Action, in.Version)
+		return res, true, err
+	case "board_login":
+		serial := in.Serial
+		if l := c.UsbStatusLink(in.ID); l != nil {
+			serial = l.Serial
+		}
+		if serial == "" {
+			return nil, true, errors.New("board_login needs {id} or {serial}")
+		}
+		res, err := okOr(u.BoardLogin(in.ID, serial, in.User, in.Pass, in.Test))
+		return res, true, err
+	case "board_password_reset":
+		serial := in.Serial
+		if l := c.UsbStatusLink(in.ID); l != nil && serial == "" {
+			serial = l.Serial
+		}
+		res, err := okOr(c.BoardPasswordReset(serial, in.Password))
+		return res, true, err
+	case "watch":
+		on := in.On == nil || *in.On
+		u.Watch(on, in.Seconds)
+		return map[string]any{"ok": true, "watching": on}, true, nil
+	case "usb_dhcp_event":
+		var ev usb.DhcpEvent
+		if err := decode(p, &ev); err != nil {
+			return nil, true, err
+		}
+		c.UsbDhcpEvent(ev)
+		return okResult, true, nil
+	case "usb_hotplug":
+		c.UsbHotplug()
+		return okResult, true, nil
+	case "usb_console":
+		res, err := u.ConsoleLine(in.Serial, in.Line)
+		return res, true, err
+	}
+	return nil, false, nil
 }
 
 func decode(p json.RawMessage, v any) error {
@@ -165,6 +305,40 @@ func (d *Daemon) Run(ctx context.Context) error {
 	_ = os.Chmod(d.Path, 0o600)
 	defer os.Remove(d.Path)
 	_ = os.MkdirAll(d.Ctl.Paths.RunDir, 0o755)
+	if d.HTTPPort > 0 {
+		if d.RunDir == "" {
+			d.RunDir = "/var/run/segapd"
+		}
+		hl, err := d.startHTTP()
+		if err != nil {
+			// The callers fall back to running segapd: slower, not broken.
+			d.Log.Logf("local API on 127.0.0.1:%d: %v", d.HTTPPort, err)
+		} else {
+			defer d.stopHTTP()
+			go func() {
+				<-ctx.Done()
+				hl.Close()
+			}()
+			go func() {
+				for {
+					conn, err := hl.Accept()
+					if err != nil {
+						if ctx.Err() != nil {
+							return
+						}
+						var ne net.Error
+						if errors.As(err, &ne) && ne.Timeout() {
+							continue
+						}
+						d.Log.Logf("local API: %v", err)
+						time.Sleep(100 * time.Millisecond)
+						continue
+					}
+					go d.serveHTTP(conn)
+				}
+			}()
+		}
+	}
 
 	d.Log.Logf("segapd running")
 	d.Ctl.Init()

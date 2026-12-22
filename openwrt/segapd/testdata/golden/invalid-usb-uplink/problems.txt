@@ -1,0 +1,2 @@
+groups[0].uplink: Home: the USB link Board u1 is not an internet source (the board must be the router, with "Internet source" on)
+groups[1].uplink: Field: the USB link Board u2 is not an internet source (the board must be the router, with "Internet source" on)

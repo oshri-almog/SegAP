@@ -9,6 +9,8 @@
 #   4. dnsmasq --test             the drop-in in conf-dir, with the router's main config
 #   5. ip -batch                  the ip link/addr/rule/route commands (ip.batch, or those in segapd's
 #                                 commands.sh), with real bridges and dummy uplinks (ip-full from the feed)
+#   6. ip -batch usb.sh           the USB links' addresses, routes (protocol 83, tables 61000+) and rules, on
+#                                 dummy board interfaces
 # Prints PASS/FAIL per check; exits 1 if anything failed.
 set -u
 
@@ -89,7 +91,7 @@ check_fw4() {
 		fail "fw4 check (exit $rc)" "$(printf '%s\n' "$out" | grep -v '^Unable to connect to ubus' | tail -30)"
 		return
 	fi
-	zones=$(fw4 print 2>/dev/null | grep -c '^	chain input_sg')
+	zones=$(fw4 print 2>/dev/null | grep -c '^	chain input_s[gu]')
 	warn=$(printf '%s\n' "$out" | grep '^\[!\]' | grep -i 'segap\|sg_' || true)
 	if [ -n "$warn" ]; then
 		fail "fw4 warns about SegAP's sections" "$warn"
@@ -134,6 +136,62 @@ check_dnsmasq() {
 # lines of segapd's commands.sh. The router's uplinks exist as dummy links with their addresses (from the case's
 # sysinfo.json, else the GL-MT1300's wan, wlan-sta0 and eth1), so routes via their gateways resolve. Bridges are
 # real. Writes to /proc/sys are not run (read-only in the container): their paths must exist afterwards.
+# uplink <dev> <addr/prefix>...: a dummy interface, up, with those addresses.
+uplink() {
+	dev=$1; shift
+	ip link show "$dev" >/dev/null 2>&1 || ip link add "$dev" type dummy 2>/dev/null
+	ip link set "$dev" up 2>/dev/null
+	for a in "$@"; do ip addr replace "$a" dev "$dev" 2>/dev/null; done
+}
+
+# usb_devs <sysinfo.json>: the boards' interfaces as dummies; an up link's with the router's address on it.
+usb_devs() {
+	si=$1
+	[ -f "$si" ] || return 0
+	i=0
+	while jsonfilter -i "$si" -e "@.usb.links[$i]" >/dev/null 2>&1; do
+		dev=$(jsonfilter -i "$si" -e "@.usb.links[$i].iface" 2>/dev/null)
+		st=$(jsonfilter -i "$si" -e "@.usb.links[$i].state" 2>/dev/null)
+		addr=$(jsonfilter -i "$si" -e "@.usb.links[$i].ip" 2>/dev/null)
+		pfx=$(jsonfilter -i "$si" -e "@.usb.links[$i].prefix" 2>/dev/null)
+		if [ -n "$dev" ] && [ "$st" = up ] && [ -n "$addr" ]; then uplink "$dev" "$addr/$pfx"; elif [ -n "$dev" ]; then uplink "$dev"; fi
+		i=$((i + 1))
+	done
+	for dev in $(jsonfilter -i "$si" -e '@.usb.netdevs[*]' 2>/dev/null); do uplink "$dev"; done
+}
+
+# a clean namespace for the next case
+ip_cleanup() {
+	ip rule show | sed -n 's/^\(9[0-9][0-9]\):.*/\1/p' | while read -r pref; do ip rule del pref "$pref"; done
+	for t in $(seq 61000 61003) $(seq 61100 61115); do ip route flush table "$t" 2>/dev/null; done
+	ip -4 route flush table main proto 83 2>/dev/null
+	for dev in $(ip -o link show | sed -n 's/^[0-9]*: \(br-sg[^:@]*\).*/\1/p'); do ip link del "$dev"; done
+	for dev in $(ip -o link show type dummy | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do ip link del "$dev"; done
+}
+
+# check_usb <usb.sh> <sysinfo.json>: the USB links' routing, on dummy board interfaces.
+check_usb() {
+	f=$1
+	if ! ip -V 2>&1 | grep -q iproute2; then
+		skip "$(basename "$f"): ip-full is not installed in this container"
+		return
+	fi
+	usb_devs "$2"
+	for dev in $(grep -o ' dev [a-z0-9]*' "$f" | awk '{print $2}' | sort -u); do uplink "$dev"; done
+	grep -E '^ip (addr|rule|route) ' "$f" | sed 's/\r$//; s/^ip //' > /tmp/usb.batch
+	n=$(wc -l < /tmp/usb.batch | tr -d ' ')
+	out=$(ip -batch /tmp/usb.batch 2>&1)
+	rc=$?
+	if [ $rc -ne 0 ]; then
+		fail "ip -batch usb.sh ($n commands)" "$out"
+	elif ! ip -4 route show table main proto 83 | grep -q . && grep -q 'proto 83' /tmp/usb.batch; then
+		fail "usb.sh: no protocol-83 route in main afterwards"
+	else
+		pass "ip -batch usb.sh: $n commands ($(grep -c '^rule ' /tmp/usb.batch) rules, $(grep -c '^route ' /tmp/usb.batch) routes)"
+	fi
+	ip_cleanup
+}
+
 check_ip() {
 	f=$1
 	si=$2
@@ -150,12 +208,6 @@ check_ip() {
 		skip "no ip commands in $(basename "$f")"
 		return
 	fi
-	uplink() { # uplink <dev> <addr/prefix>...
-		dev=$1; shift
-		ip link show "$dev" >/dev/null 2>&1 || ip link add "$dev" type dummy 2>/dev/null
-		ip link set "$dev" up 2>/dev/null
-		for a in "$@"; do ip addr replace "$a" dev "$dev" 2>/dev/null; done
-	}
 	if [ -f "$si" ] && jsonfilter -i "$si" -e '@.interfaces[0]' >/dev/null 2>&1; then
 		i=0
 		while jsonfilter -i "$si" -e "@.interfaces[$i]" >/dev/null 2>&1; do
@@ -170,6 +222,7 @@ check_ip() {
 		uplink wlan-sta0 192.168.8.103/24
 		uplink eth1 192.168.172.100/24
 	fi
+	usb_devs "$si"
 	for dev in $(grep -o 'br-sg[a-z0-9-]*' /tmp/ip.batch | sort -u); do
 		grep -q "link add name $dev " /tmp/ip.batch || uplink "$dev"
 	done
@@ -188,10 +241,7 @@ check_ip() {
 	else
 		pass "ip -batch: $n commands from $(basename "$f") ($(grep -c '^rule ' /tmp/ip.batch) rules, $(grep -c '^route ' /tmp/ip.batch) routes)"
 	fi
-	# a clean namespace for the next case
-	ip rule show | sed -n 's/^\(9[0-9][0-9]\):.*/\1/p' | while read -r pref; do ip rule del pref "$pref"; done
-	for t in $(seq 61100 61115); do ip route flush table "$t" 2>/dev/null; done
-	for dev in $(ip -o link show | sed -n 's/^[0-9]*: \(br-sg[^:@]*\).*/\1/p'); do ip link del "$dev"; done
+	ip_cleanup
 }
 
 for dir in "$@"; do
@@ -210,6 +260,7 @@ for dir in "$@"; do
 	if [ -n "$nftf" ]; then check_nft "$nftf"; else skip "no nft file"; fi
 	if [ -n "$dnsf" ]; then check_dnsmasq "$dnsf"; else skip "no dnsmasq conf"; fi
 	[ -n "$ipf" ] && check_ip "$ipf" "$dir/sysinfo.json"
+	[ -f "$dir/usb.sh" ] && check_usb "$dir/usb.sh" "$dir/sysinfo.json"
 done
 
 say ""

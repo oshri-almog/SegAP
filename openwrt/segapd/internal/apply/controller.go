@@ -14,6 +14,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
 // DefaultRollbackS is how long an apply waits for confirm before it is rolled back (LuCI's apply timeout).
@@ -41,6 +42,8 @@ type Controller struct {
 	// Collect reads the router (system.CollectSysInfo by default).
 	Collect  func() (*render.SysInfo, error)
 	NewToken func() string
+	// Usb is the USB loop (HaLow boards); it runs every 2 s from Tick.
+	Usb *usb.Manager
 
 	mu         sync.Mutex
 	running    bool
@@ -84,6 +87,8 @@ func NewController(s system.System, p Paths, logf func(string, ...any)) *Control
 		_, _ = rand.Read(b)
 		return hex.EncodeToString(b)
 	}
+	c.Usb = usb.New(s, p.Usb, logf)
+	c.Usb.OnLinkMode = c.saveLinkMode
 	return c
 }
 
@@ -137,6 +142,7 @@ func (c *Controller) collect() (*render.SysInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("can't read the router's settings: %w", err)
 	}
+	si.Usb = c.Usb.Facts()
 	c.si = si
 	c.Engine.SetLeaseFile(si.Dnsmasq.LeaseFile)
 	return si, nil
@@ -168,6 +174,9 @@ func (c *Controller) Init() {
 	if _, err := c.loadConfigFile(); err != nil {
 		c.Logf("config: %v", err)
 	}
+	// What a previous segapd left of the USB links (a crash): the first pass sets them up again. Stopped: GL's
+	// tethering is given back as well.
+	_ = usb.Cleanup(c.Sys, c.Paths.Usb, system.Exists(c.Sys, c.Paths.StoppedMarker), c.Logf)
 	if p := c.loadPending(); p != nil {
 		c.pending = p
 		if p.BootID != c.BootID() || c.Uptime() >= p.Deadline {
@@ -257,7 +266,11 @@ func (c *Controller) Stop(persist bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clearPending()
+	uerr := c.Usb.Stop()
 	err := c.Engine.Stop()
+	if err == nil {
+		err = uerr
+	}
 	c.running = false
 	if persist {
 		if werr := c.Sys.WriteFile(c.Paths.StoppedMarker, []byte("stopped\n")); werr != nil && err == nil {
@@ -501,6 +514,8 @@ func (c *Controller) Status() status.Status {
 	default:
 		in.State = "stopped"
 	}
+	us := c.Usb.Status(c.statusConfig())
+	in.Usb = &us
 	if !c.running || p == nil {
 		return status.Build(in)
 	}
@@ -595,6 +610,9 @@ func (c *Controller) Tick() {
 			c.Logf("rollback: %v", err)
 		}
 		return
+	}
+	if c.tick%2 == 0 {
+		c.usbPass()
 	}
 	if !c.running || c.cfg == nil {
 		return

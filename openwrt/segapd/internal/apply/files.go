@@ -15,6 +15,7 @@ import (
 //   - dnsmasq.conf: the dnsmasq drop-in;
 //   - segap.nft: SegAP's nft table;
 //   - commands.sh: every command segapd runs to apply it where SegAP isn't set up yet;
+//   - usb.sh: the USB links' addresses, routes and rules (only with links up in the sysinfo's "usb");
 //   - warnings.txt.
 //
 // A config with problems gives only problems.txt ("path: message" per line).
@@ -57,6 +58,9 @@ func RenderFiles(c *config.Config, si *render.SysInfo) map[string]string {
 		files["warnings.txt"] += lines(rep.Warnings)
 	}
 	files["commands.sh"] = b.String()
+	if usb := render.UsbNetFor(c, si.Usb).Script(); usb != "" {
+		files["usb.sh"] = usb
+	}
 	return files
 }
 

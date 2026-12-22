@@ -4,6 +4,8 @@
 //	segapd ctl <method> [json]        the local API (JSON params on stdin or as the argument; JSON out)
 //	segapd stop                       remove everything SegAP set up (the service's stop; package removal)
 //	segapd hotplug                    from /etc/hotplug.d/net/30-segap: attach a new VLAN port to its bridge
+//	segapd usb-hotplug                from /etc/hotplug.d/usb/32-segap: a USB device came or went
+//	segapd usb-dhcp-event <event>     from udhcpc's script (/usr/libexec/segap/udhcpc.sh): a USB link's lease
 //	segapd render --config F --sysinfo F --out DIR
 //	                                  write the plan's files without touching the router
 //	segapd sysinfo                    print what segapd reads from this router (a render --sysinfo input)
@@ -33,6 +35,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
 var version = "dev"
@@ -41,11 +44,16 @@ const initScript = "/etc/init.d/segap"
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage: segapd <command>
-  run                         run the daemon
+  run [--http-port 7380]      run the daemon (the local API also on http://127.0.0.1:<port>; 0: off)
   ctl <method> [json]         status | config-get | validate | apply | confirm | rollback | start | stop | logs
+                              usb_status | usb_link_save | usb_link_delete | usb_direction | usb_enable_networking
+                              usb_move_subnet | board_get | board_set | board_reboot | board_fw | board_login
+                              board_password_reset | watch | usb_console (root only: {serial, line} to a board's console)
                               (JSON params on stdin or as the argument)
   stop                        remove everything SegAP set up
   hotplug                     attach a new VLAN port (env ACTION, DEVICENAME)
+  usb-hotplug                 a USB device came or went (hotplug.d/usb)
+  usb-dhcp-event <event>      a USB link's DHCP event (udhcpc's environment)
   render --config F --sysinfo F --out DIR
   sysinfo                     print this router's sysinfo JSON
   version
@@ -60,13 +68,17 @@ func main() {
 	var code int
 	switch os.Args[1] {
 	case "run":
-		code = cmdRun()
+		code = cmdRun(os.Args[2:])
 	case "ctl":
 		code = cmdCtl(os.Args[2:])
 	case "stop":
 		code = cmdStop()
 	case "hotplug":
 		code = cmdHotplug()
+	case "usb-hotplug":
+		code = cmdUsbHotplug()
+	case "usb-dhcp-event":
+		code = cmdUsbDhcpEvent(os.Args[2:])
 	case "render":
 		code = cmdRender(os.Args[2:])
 	case "sysinfo":
@@ -82,7 +94,16 @@ func main() {
 
 func stderrf(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 
-func cmdRun() int {
+func cmdRun(args []string) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	httpPort := fs.Int("http-port", daemon.DefaultHTTPPort, "the local API's port on 127.0.0.1 (0: off)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *httpPort < 0 || *httpPort > 65535 {
+		stderrf("segapd run: --http-port must be 0-65535")
+		return 2
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
@@ -90,7 +111,7 @@ func cmdRun() int {
 	log.Logf("segapd %s", version)
 	paths := apply.DefaultPaths()
 	ctl := apply.NewController(system.Logged{System: system.Real{}, Logf: log.Logf}, paths, log.Logf)
-	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket}
+	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd"}
 	if err := d.Run(ctx); err != nil {
 		stderrf("segapd: %v", err)
 		return 1
@@ -99,7 +120,14 @@ func cmdRun() int {
 }
 
 // methods that take params.
-var withParams = map[string]bool{"apply": true, "validate": true, "confirm": true, "logs": true}
+var withParams = map[string]bool{"apply": true, "validate": true, "confirm": true, "logs": true,
+	"usb_link_save": true, "usb_link_delete": true, "usb_direction": true, "usb_enable_networking": true,
+	"usb_move_subnet": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true,
+	"board_login": true, "board_password_reset": true, "watch": true, "usb_console": true}
+
+// methods that wait for a board's API (up to 2 x 8 s with a pending password) or an apply.
+var slowMethods = map[string]bool{"apply": true, "start": true, "stop": true, "rollback": true, "usb_link_save": true,
+	"usb_link_delete": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true, "board_login": true}
 
 // methods that start the service when it isn't running.
 var needsDaemon = map[string]bool{"apply": true, "confirm": true, "rollback": true, "start": true}
@@ -151,14 +179,17 @@ func cmdCtl(args []string) int {
 		usage()
 		return 2
 	}
-	method := args[0]
+	method := strings.ReplaceAll(args[0], "-", "_")
+	if method == "config_get" {
+		method = "config-get"
+	}
 	params, err := readParams(method, args[1:])
 	if err != nil {
 		return fail(err)
 	}
 	paths := apply.DefaultPaths()
 	timeout := 30 * time.Second
-	if method == "apply" || method == "start" || method == "stop" || method == "rollback" {
+	if slowMethods[method] {
 		timeout = 180 * time.Second
 	}
 	res, err := daemon.Call(paths.Socket, method, params, timeout)
@@ -182,7 +213,23 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 	}
 	switch method {
 	case "status":
-		return marshal(status.NotRunning(), nil)
+		st := status.NotRunning()
+		us := usb.OfflineStatus(system.Real{}, fileConfig(paths))
+		st.Usb = &us
+		return marshal(st, nil)
+	case "usb_status":
+		return marshal(usb.OfflineStatus(system.Real{}, fileConfig(paths)), nil)
+	case "usb_console":
+		var in struct {
+			Serial string `json:"serial"`
+			Line   string `json:"line"`
+		}
+		if len(params) > 0 {
+			if err := json.Unmarshal(params, &in); err != nil {
+				return nil, err
+			}
+		}
+		return marshal(usb.New(system.Real{}, paths.Usb, nil).ConsoleLine(in.Serial, in.Line))
 	case "config-get":
 		return marshal(apply.ConfigGetLocal(localController()))
 	case "validate":
@@ -197,6 +244,22 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 		return marshal(localController().Validate(in.Config))
 	case "logs":
 		return marshal(map[string][]string{"lines": {}}, nil)
+	case "usb_link_save", "usb_link_delete":
+		// SegAP isn't running: the link is only saved (checked as for an apply), as with the daemon while stopped.
+		var in struct {
+			ID        string          `json:"id"`
+			Link      json.RawMessage `json:"link"`
+			ReachFrom []string        `json:"reachFrom"`
+		}
+		if len(params) > 0 {
+			if err := json.Unmarshal(params, &in); err != nil {
+				return nil, err
+			}
+		}
+		if method == "usb_link_delete" {
+			return marshal(localController().UsbLinkDelete(in.ID))
+		}
+		return marshal(localController().UsbLinkSave(apply.LinkSaveParams{Link: in.Link, ReachFrom: in.ReachFrom}))
 	case "stop":
 		return marshal(map[string]bool{"ok": true}, localController().Stop(true))
 	}
@@ -219,12 +282,30 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 	return nil, daemon.ErrNotRunning
 }
 
+// fileConfig is config.json, parsed (nil if it can't be read).
+func fileConfig(paths apply.Paths) *config.Config {
+	data, err := os.ReadFile(paths.ConfigFile)
+	if err != nil {
+		return nil
+	}
+	c, err := config.Parse(data)
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
 // cmdStop is the service's stop: everything SegAP set up goes, the config stays, and SegAP starts again at boot.
 func cmdStop() int {
 	paths := apply.DefaultPaths()
 	_, err := daemon.Call(paths.Socket, "teardown", nil, 180*time.Second)
 	if errors.Is(err, daemon.ErrNotRunning) {
+		s := system.Real{}
+		uerr := usb.Cleanup(s, paths.Usb, true, func(f string, a ...any) { stderrf(f, a...) })
 		err = localController().Engine.Stop()
+		if err == nil {
+			err = uerr
+		}
 	}
 	if err != nil {
 		stderrf("segapd stop: %v", err)
@@ -257,6 +338,26 @@ func cmdHotplug() int {
 		return 0
 	}
 	return 0
+}
+
+// cmdUsbHotplug: a USB device came or went; the daemon (if it runs) looks at once.
+func cmdUsbHotplug() int {
+	_, _ = daemon.Call(apply.DefaultPaths().Socket, "usb_hotplug", nil, 20*time.Second)
+	return 0
+}
+
+// cmdUsbDhcpEvent hands a USB link's DHCP event (udhcpc's environment) to the daemon, which checks it.
+func cmdUsbDhcpEvent(args []string) int {
+	if len(args) < 1 {
+		return 2
+	}
+	ev := usb.DhcpEvent{Event: args[0], Interface: os.Getenv("interface"), IP: os.Getenv("ip"), Mask: os.Getenv("mask"),
+		Subnet: os.Getenv("subnet"), Router: os.Getenv("router"), DNS: os.Getenv("dns")}
+	data, _ := json.Marshal(ev)
+	if _, err := daemon.Call(apply.DefaultPaths().Socket, "usb_dhcp_event", data, 30*time.Second); err != nil && !errors.Is(err, daemon.ErrNotRunning) {
+		stderrf("segapd usb-dhcp-event: %v", err)
+	}
+	return 0 // udhcpc goes on either way
 }
 
 func cmdRender(args []string) int {
@@ -305,7 +406,7 @@ func cmdRender(args []string) int {
 }
 
 // OutputNames are every file render may write (stale ones are removed).
-var OutputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "warnings.txt", "problems.txt"}
+var OutputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "usb.sh", "warnings.txt", "problems.txt"}
 
 // WriteOutputs writes the render files into dir and removes outputs of an earlier render that are not in files.
 func WriteOutputs(dir string, files map[string]string) error {

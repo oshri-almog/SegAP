@@ -30,6 +30,8 @@ return view.extend({
 		this.clientsTable = table([ _('MAC'), _('Network'), _('IP address'), _('Hostname'), _('Band'), _('Signal'),
 			_('Rate down / up'), _('Data down / up'), _('Connected') ]);
 		this.radiosTable = table([ _('Radio'), _('Band'), _('Channel'), _('Access point'), _('Router\'s Wi-Fi uplink') ]);
+		this.usbTable = table([ _('USB link'), _('Direction'), _('State'), _('Board') ]);
+		this.halowTable = table([ _('MAC'), _('IP address'), _('Name'), _('Attached to'), _('Signal'), _('Link') ]);
 
 		var node = E('div', {}, [
 			E('h2', {}, _('SegAP: Status')),
@@ -43,7 +45,9 @@ return view.extend({
 			this.warnBox,
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Networks')), this.groupsTable ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connected devices')), this.clientsTable ]),
-			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Radios')), this.radiosTable ])
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Radios')), this.radiosTable ]),
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('HaLow boards (USB)')), this.usbTable ]),
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Devices via HaLow')), this.halowTable ])
 		]);
 
 		this.update(data.status, data.statusError);
@@ -75,6 +79,8 @@ return view.extend({
 			cbi_update_table(this.groupsTable, [], E('em', {}, _('No information available')));
 			cbi_update_table(this.clientsTable, [], E('em', {}, _('No information available')));
 			cbi_update_table(this.radiosTable, [], E('em', {}, _('No information available')));
+			cbi_update_table(this.usbTable, [], E('em', {}, _('No information available')));
+			cbi_update_table(this.halowTable, [], E('em', {}, _('No information available')));
 			return;
 		}
 
@@ -150,6 +156,31 @@ return view.extend({
 					: _('no')
 			];
 		}), E('em', {}, _('No radios in use')));
+
+		var usb = segap.isUsbStatus(st.usb) ? st.usb : { links: [], boards: [], devices: [] };
+		var linkName = {};
+		cbi_update_table(this.usbTable, usb.links.map(function(s) {
+			var l = segap.readLink(s);
+			linkName[s.id] = s.name || s.id;
+			var line = segap.linkLine(l, s);
+			return [
+				E('div', {}, [ E('strong', {}, s.name || s.id), E('br'), E('small', {}, s.serial) ]),
+				segap.modeLabel(s.mode),
+				E('span', { 'style': line.problem ? 'color:#c00' : '' }, [ s.state === 'up' ? segap.badge(_('up'), '#4a4') : segap.badge(s.state, '#777'), ' ', line.text ]),
+				(s.board && s.board.summary) ? segap.boardSummaryText(s.board.summary) : ((s.board && s.board.error) || '-')
+			];
+		}).concat(usb.boards.filter(function(b) { return !b.linkId; }).map(function(b) {
+			return [ E('code', {}, b.serial), '-', segap.badge(b.networking ? _('detected') : _('networking off'), '#c80'),
+				b.probe && b.probe.summary ? segap.boardSummaryText(b.probe.summary) : _('not set up (HaLow (USB) page)') ];
+		})), E('em', {}, _('No HaLow boards')));
+		cbi_update_table(this.halowTable, L.toArray(usb.devices).map(function(d) {
+			return [
+				E('code', {}, d.mac), d.ip || '-', d.host || '-',
+				(d.unit || '-') + (d.iface ? ' (' + d.iface + ')' : ''),
+				(typeof(d.rssi) == 'number') ? _('%d dBm').format(d.rssi) : '-',
+				linkName[d.linkId] || d.linkId
+			];
+		}), E('em', {}, _('No devices via HaLow')));
 	},
 
 	confirmStop: function() {

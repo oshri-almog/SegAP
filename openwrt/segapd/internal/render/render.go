@@ -284,22 +284,41 @@ func (r *renderer) firewall() {
 			}},
 		)
 		if g.Internet {
-			if dest := r.uplinkZone(g); dest != "" {
-				r.p.Firewall = append(r.p.Firewall, Section{Config: "firewall", Name: "segap_f_" + id + "_wan", Type: "forwarding",
-					Opts: []Opt{opt("src", zone), opt("dest", dest)}})
-			} else {
-				r.warn("%s: the router has no wan firewall zone, so the network has no internet", g.Name)
+			u := g.UplinkName()
+			usbUp := strings.HasPrefix(u, "usb:")
+			if usbUp && r.usbZoned(strings.TrimPrefix(u, "usb:")) {
+				// Pinned to a board's internet: into its link (the routes decide when).
+				r.p.Firewall = append(r.p.Firewall, Section{Config: "firewall", Name: "segap_f_" + id + "_usb", Type: "forwarding",
+					Opts: []Opt{opt("src", zone), opt("dest", UsbZoneName(strings.TrimPrefix(u, "usb:")))}})
+			}
+			// Strict on a board: never the router's own uplinks.
+			if !(usbUp && g.Strict()) {
+				if dest := r.uplinkZone(g); dest != "" {
+					r.p.Firewall = append(r.p.Firewall, Section{Config: "firewall", Name: "segap_f_" + id + "_wan", Type: "forwarding",
+						Opts: []Opt{opt("src", zone), opt("dest", dest)}})
+				} else {
+					r.warn("%s: the router has no wan firewall zone, so the network has no internet", g.Name)
+				}
 			}
 		}
 		// One-way access: fw4 lets the replies back through its established/related rule.
 		for _, t := range g.CanReach {
-			if !enabled[t] || t == id {
-				continue // switched off (or gone): nothing to reach, as the app's active()
+			var dest string
+			switch {
+			case t == id:
+				continue
+			case enabled[t]:
+				dest = ZoneName(t)
+			case r.usbZoned(t):
+				dest = UsbZoneName(t) // a USB link that is plugged in
+			default:
+				continue // switched off, unplugged (or gone): nothing to reach, as the app's active()
 			}
 			r.p.Firewall = append(r.p.Firewall, Section{Config: "firewall", Name: "segap_f_" + id + "_to_" + t, Type: "forwarding",
-				Opts: []Opt{opt("src", zone), opt("dest", ZoneName(t))}})
+				Opts: []Opt{opt("src", zone), opt("dest", dest)}})
 		}
 	}
+	r.usbFirewall(enabled)
 }
 
 func (r *renderer) dnsmasq() {
@@ -404,16 +423,16 @@ func (r *renderer) uplinks() {
 		if u == "auto" {
 			continue
 		}
-		if strings.HasPrefix(u, "usb:") {
-			r.warn("%s: a HaLow board as uplink (%s) needs USB support (P2); the network uses the router's main route", a.g.Name, u)
-			continue
-		}
 		br, table := BridgeName(a.g.ID), Table(a.n)
 		r.p.Rules = append(r.p.Rules,
 			Rule{Pref: MainRulePref(a.n), Iif: br, Table: "main", Suppress: true},
 			Rule{Pref: RulePref(a.n), Iif: br, Table: strconv.Itoa(table)},
 		)
 		r.p.Tables = append(r.p.Tables, table)
+		if strings.HasPrefix(u, "usb:") {
+			r.usbUplink(a, table)
+			continue
+		}
 		ifc := r.iface(u)
 		switch {
 		case ifc == nil:
@@ -430,6 +449,29 @@ func (r *renderer) uplinks() {
 		} else if ifc != nil {
 			r.warn("%s: uplink %s is down; the network uses the router's main route until it is back", a.g.Name, u)
 		}
+	}
+}
+
+// usbUplink: a group pinned to a board's internet uses the board while it reaches the internet (the USB loop's
+// health check); otherwise the router's main route, or nothing when strict.
+func (r *renderer) usbUplink(a active, table int) {
+	id := strings.TrimPrefix(a.g.UplinkName(), "usb:")
+	name := id
+	if l := r.c.UsbLink(id); l != nil {
+		name = l.Label()
+		if !l.Enabled {
+			r.warn("%s: its uplink, the USB link %s, is switched off", a.g.Name, name)
+		}
+	}
+	if via, dev, ok := r.usbUplinkRoute(id); ok {
+		r.p.Routes = append(r.p.Routes, Route{Table: table, Type: "unicast", Via: via, Dev: dev})
+		return
+	}
+	if a.g.Strict() {
+		r.p.Routes = append(r.p.Routes, Route{Table: table, Type: "unreachable"})
+		r.warn("%s: the HaLow board of %s has no internet now, so the network has none (strict)", a.g.Name, name)
+	} else {
+		r.warn("%s: the HaLow board of %s has no internet now; the network uses the router's main route until it has", a.g.Name, name)
 	}
 }
 
@@ -458,11 +500,13 @@ func (r *renderer) nft() {
 		fmt.Fprintf(&b, "\t\tether saddr . ip saddr @%s return\n", set.Name)
 		b.WriteString("\t\tcounter drop\n\t}\n\n")
 	}
+	r.usbNftChains(&b)
 	b.WriteString("\tchain input {\n\t\ttype filter hook input priority -5; policy accept;\n")
 	b.WriteString("\t\tiifname \"br-sg*\" meta nfproto ipv6 drop\n")
 	for _, a := range r.act {
 		fmt.Fprintf(&b, "\t\tiifname %q jump src_%s\n", BridgeName(a.g.ID), a.g.ID)
 	}
+	r.usbNftInput(&b)
 	b.WriteString("\t}\n\n")
 	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority -5; policy accept;\n")
 	b.WriteString("\t\tiifname \"br-sg*\" meta nfproto ipv6 drop\n")
@@ -474,10 +518,12 @@ func (r *renderer) nft() {
 		fmt.Fprintf(&b, "\t\tiifname \"br-sg*\" oifname %q counter drop\n", lan)
 		fmt.Fprintf(&b, "\t\tiifname %q oifname \"br-sg*\" counter drop\n", lan)
 	}
+	r.usbNftForward(&b)
 	b.WriteString("\t}\n\n")
 	b.WriteString("\tchain mangle_forward {\n\t\ttype filter hook forward priority mangle; policy accept;\n")
 	b.WriteString("\t\tiifname \"br-sg*\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n")
 	b.WriteString("\t\toifname \"br-sg*\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n")
+	r.usbNftMSS(&b)
 	b.WriteString("\t}\n}\n")
 	r.p.Nft = b.String()
 }
@@ -498,15 +544,10 @@ func (r *renderer) otherWarnings() {
 		if len(what) > 0 {
 			r.warn("%s: %s is not supported on the router yet and is ignored", a.g.Name, strings.Join(what, ", "))
 		}
-		for _, t := range a.g.CanReach {
-			if r.c.UsbLink(t) != nil {
-				r.warn("%s: access to the USB link %s needs USB support (P2) and is ignored", a.g.Name, t)
-			}
-		}
 	}
 	for _, l := range r.c.UsbLinks {
-		if l.Enabled {
-			r.warn("USB links (HaLow boards) are not supported on the router yet: %s is kept but not set up", l.Name)
+		if l.Enabled && l.IsPhoneRouter() && l.Tailscale {
+			r.warn("USB link %s: access to the tailnet is not supported on the router yet and is ignored", l.Label())
 		}
 	}
 }

@@ -3,6 +3,7 @@
 #   dist/segapd-mipsel_24kc   GL-MT1300 (ramips/mt7621), UPX
 #   dist/segapd-mips_24kc     GL-AR300M (ath79), UPX
 #   dist/segapd-x86_64        for the OpenWrt container check, not packed
+#   dist/segapd-x86_64-upx    the same, packed like the router builds (start-up timing in the container check)
 # Runs the tests first (SKIP_TESTS=1 skips them). VERSION=... sets the version (default: ../package/VERSION, else git).
 set -e
 cd "$(dirname "$0")"
@@ -49,3 +50,5 @@ for f in segapd-mipsel_24kc segapd-mips_24kc; do
 	printf '%-22s %9d bytes stripped, %9d bytes with UPX\n' "$f" "$raw" "$(stat -c %s "dist/$f")"
 done
 printf '%-22s %9d bytes stripped\n' segapd-x86_64 "$(stat -c %s dist/segapd-x86_64)"
+cp dist/segapd-x86_64 dist/segapd-x86_64-upx
+upx -q --best --lzma dist/segapd-x86_64-upx >/dev/null

@@ -23,6 +23,8 @@ type SysInfo struct {
 	Dnsmasq    Dnsmasq `json:"dnsmasq"`
 	// LanDevice is the router's LAN bridge (network.lan.device), "br-lan" on GL.
 	LanDevice string `json:"lanDevice"`
+	// Usb is what the USB loop knows about the HaLow boards and links right now (nil: none).
+	Usb *UsbInfo `json:"usb,omitempty"`
 }
 
 // Radio is a wifi-device. Channel, Htmode and Txpower are the router's own settings: when SegAP has changed them,

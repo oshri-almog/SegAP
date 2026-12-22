@@ -14,7 +14,7 @@ import (
 // go test ./internal/apply -run Golden -update rewrites testdata/golden/*/ from config.json + sysinfo.json.
 var update = flag.Bool("update", false, "rewrite the golden files")
 
-var outputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "warnings.txt", "problems.txt"}
+var outputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "usb.sh", "warnings.txt", "problems.txt"}
 
 func TestGolden(t *testing.T) {
 	root := filepath.Join("..", "..", "testdata", "golden")

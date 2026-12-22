@@ -42,6 +42,25 @@ var callRollback = slow(callRollbackRaw);
 var callStart = slow(callStartRaw);
 var callStop = slow(callStopRaw);
 
+/*
+ * HaLow boards on USB (P2). Link edits apply at once (as in the app: no Save & Apply, no rollback); operations
+ * over a board's console (direction, USB networking, password reset, subnet move) run in the background and
+ * show in usb_status; the board's API calls (board_*) wait for the board, so they get the slow time-out.
+ */
+var callUsbStatus = rpc.declare({ object: 'segap', method: 'usb_status', reject: true });
+var callUsbLinkSave = slow(rpc.declare({ object: 'segap', method: 'usb_link_save', params: [ 'link', 'reachFrom' ], reject: true }));
+var callUsbLinkDelete = slow(rpc.declare({ object: 'segap', method: 'usb_link_delete', params: [ 'id' ], reject: true }));
+var callUsbDirection = rpc.declare({ object: 'segap', method: 'usb_direction', params: [ 'id', 'mode' ], reject: true });
+var callUsbEnableNetworking = rpc.declare({ object: 'segap', method: 'usb_enable_networking', params: [ 'serial', 'mode' ], reject: true });
+var callUsbMoveSubnet = rpc.declare({ object: 'segap', method: 'usb_move_subnet', params: [ 'id' ], reject: true });
+var callBoardGet = slow(rpc.declare({ object: 'segap', method: 'board_get', params: [ 'id', 'what' ], reject: true }));
+var callBoardSet = slow(rpc.declare({ object: 'segap', method: 'board_set', params: [ 'id', 'changes' ], reject: true }));
+var callBoardReboot = slow(rpc.declare({ object: 'segap', method: 'board_reboot', params: [ 'id' ], reject: true }));
+var callBoardFw = slow(rpc.declare({ object: 'segap', method: 'board_fw', params: [ 'id', 'action', 'version' ], reject: true }));
+var callBoardLogin = slow(rpc.declare({ object: 'segap', method: 'board_login', params: [ 'id', 'serial', 'user', 'pass', 'test' ], reject: true }));
+var callBoardPasswordReset = rpc.declare({ object: 'segap', method: 'board_password_reset', params: [ 'id', 'serial', 'password' ], reject: true });
+var callWatch = rpc.declare({ object: 'segap', method: 'watch', params: [ 'on', 'seconds' ], reject: true });
+
 /* A status from segapd (it has running/state), as opposed to an {error} from the rpcd plugin. */
 function isStatus(st) {
 	return L.isObject(st) && (typeof(st.running) == 'boolean' || typeof(st.state) == 'string');
@@ -559,6 +578,148 @@ function leaseProblem(c, l, editingMac) {
 	return null;
 }
 
+/* ------------------------------------------------------------------ USB links (model/Models.kt UsbLink) */
+
+var MODE_RC32 = 'RC32_ROUTER', MODE_ROUTER = 'PHONE_ROUTER';
+var SERIAL_RE = /^[0-9A-F]{12}$/;
+
+function normalizeSerial(text) {
+	var s = String(text || '').trim().toUpperCase().replace(/[:-]/g, '');
+	return SERIAL_RE.test(s) ? s : null;
+}
+
+/* A link with the app's defaults; every other key is kept. */
+function readLink(l) {
+	l = clone(L.isObject(l) ? l : {});
+	var id = str(l, 'id', '').trim();
+	return Object.assign(l, {
+		id: id, name: str(l, 'name', id), serial: str(l, 'serial', ''),
+		mode: str(l, 'mode', MODE_RC32) === MODE_ROUTER ? MODE_ROUTER : MODE_RC32,
+		enabled: bool(l, 'enabled', true), gateway: str(l, 'gateway', ''), prefix: num(l, 'prefix', 24),
+		peerIp: str(l, 'peerIp', ''), dns1: str(l, 'dns1', '1.1.1.1'), dns2: str(l, 'dns2', '8.8.8.8'),
+		internet: bool(l, 'internet', true), tailscale: bool(l, 'tailscale', false), canReach: strings(l, 'canReach'),
+		remoteSubnets: strings(l, 'remoteSubnets'), internetSource: bool(l, 'internetSource', false),
+		otherAppsMayReach: bool(l, 'otherAppsMayReach', false)
+	});
+}
+
+function nextUsbLinkId(c) {
+	var n = objects(c, 'usbLinks').length + 1;
+	while (idTaken(c, 'u' + n)) n++;
+	return 'u' + n;
+}
+
+/*
+ * A new link for a board (the app's suggestUsbLink): the next free id; for the router-is-the-router direction the
+ * first free 10.48.K.0/24 (router .1, board .2), kept for the other direction too so a switch needs no
+ * addressing step. remotes: the board's own networks ("fill from the board").
+ */
+function suggestUsbLink(c, serial, name, mode, routerSubnets, remotes) {
+	var taken = [];
+	c.groups.forEach(function(g) { var gw = parseIpv4(g.gateway); if (gw !== null) taken.push([ gw, g.prefix ]); });
+	objects(c, 'usbLinks').forEach(function(l) {
+		var gw = parseIpv4(l.gateway);
+		if (gw !== null && isInt(l.prefix)) taken.push([ gw, l.prefix ]);
+		strings(l, 'remoteSubnets').forEach(function(r) { var x = parseCidr(r); if (x) taken.push(x); });
+	});
+	(routerSubnets || []).forEach(function(s) { var x = parseCidr(s.cidr || s); if (x) taken.push(x); });
+	var k = 1;
+	for (var n = 1; n <= 254; n++) {
+		var base = parseIpv4('10.48.' + n + '.0');
+		if (taken.every(function(t) { return !overlaps(base, 24, t[0], Math.min(t[1], 32)); })) { k = n; break; }
+	}
+	var id = nextUsbLinkId(c);
+	return readLink({
+		id: id, name: name || id, serial: normalizeSerial(serial) || serial, mode: mode === MODE_ROUTER ? MODE_ROUTER : MODE_RC32,
+		enabled: true, gateway: '10.48.' + k + '.1', prefix: 24, peerIp: '10.48.' + k + '.2', dns1: '1.1.1.1', dns2: '8.8.8.8',
+		internet: true, tailscale: false, canReach: [], remoteSubnets: (remotes || []).slice(), internetSource: false, otherAppsMayReach: false
+	});
+}
+
+/* A network behind a board: private, /16-/30, written as its network address (Validation.kt). */
+function remoteSubnetProblem(s) {
+	var x = parseCidr(s);
+	if (!x) return _("'%s' is not a subnet (like 192.168.150.0/24)").format(s);
+	if (x[1] < 16 || x[1] > 30) return _('%s: prefix must be between /16 and /30').format(s);
+	if (!isPrivate(x[0])) return _('%s must be private (10.x, 172.16-31.x, 192.168.x)').format(s);
+	if (networkOf(x[0], x[1]) !== x[0]) return _('%s: use its network address (%s/%d)').format(s, formatIpv4(networkOf(x[0], x[1])), x[1]);
+	return null;
+}
+
+/* Field problems of one link (segapd checks the whole config again). */
+function linkProblems(l) {
+	var errors = [];
+	if (l.name.trim() === '') errors.push(_('Name is empty'));
+	if (!SERIAL_RE.test(l.serial)) errors.push(_("'%s' is not a board serial number (12 hex digits)").format(l.serial));
+	l.remoteSubnets.forEach(function(r) { var p = remoteSubnetProblem(r); if (p) errors.push(p); });
+	if (l.mode === MODE_ROUTER) {
+		errors = errors.concat(gatewayProblems(l.gateway, l.prefix));
+		var gw = parseIpv4(l.gateway), peer = parseIpv4(l.peerIp);
+		if (peer === null) errors.push(_('Board address is not a valid IPv4 address'));
+		else if (gw !== null && isInt(l.prefix)) {
+			if (!inSubnet(peer, gw, l.prefix)) errors.push(_('Board address must be inside %s').format(networkCidr(l.gateway, l.prefix)));
+			else if (peer === gw) errors.push(_("Board address can't be the router's address"));
+		}
+		if (l.dns1.trim() !== '' && parseIpv4(l.dns1) === null) errors.push(_('DNS 1 is not a valid IPv4 address'));
+		if (l.dns2.trim() !== '' && parseIpv4(l.dns2) === null) errors.push(_('DNS 2 is not a valid IPv4 address'));
+	}
+	return errors;
+}
+
+function modeLabel(mode) {
+	return mode === MODE_ROUTER ? _('Router is the router') : _('Board is the router');
+}
+
+/* The link's state line, in the app's words (UsbText.usbLinkLine): { text, problem, action, busy, ok }. */
+function linkLine(l, st) {
+	if (!st) return { text: _('Not set up'), problem: false };
+	if (st.op) return { text: st.op, problem: false, busy: true };
+	if (!l.enabled) return { text: _('Switched off'), problem: false };
+	var at = [ st.iface, st.ip ? st.ip + '/' + st.prefix : null ].filter(function(x) { return x; }).join(' · ');
+	switch (st.state) {
+	case 'stopped': return { text: _('SegAP is stopped'), problem: false };
+	case 'absent': return { text: _('Not plugged in (or its USB networking is off)'), problem: false };
+	case 'starting': return { text: l.mode === MODE_ROUTER ? _('Setting up…') : _('Getting an address…'), problem: false };
+	case 'noaddr':
+		if (st.reason === 'no_lease_wrong_mode')
+			return { text: _("No address from the board - it isn't running its USB LAN"), problem: true, action: 'lan' };
+		if (st.reason === 'no_lease') return { text: _('Lost its address from the board - asking again…'), problem: false };
+		return { text: _('Getting an address…'), problem: false };
+	case 'up':
+		if (st.reason === 'no_peer_yet') return { text: at + ' · ' + _('waiting for the board…'), problem: false };
+		if (st.reason === 'no_peer_wrong_mode')
+			return { text: _("The board doesn't answer - it isn't in uplink mode, or it has another address"), problem: true, action: 'setup' };
+		var parts = [ at, st.peer ? _('board at %s').format(st.peer) : null ];
+		if (st.inet === false) parts.push(_('no internet'));
+		if (st.reason === 'remote_conflict') parts.push(_("a network behind the board clashes with the router's - not routed"));
+		return { text: parts.filter(function(x) { return x; }).join(' · '), problem: st.reason === 'remote_conflict', ok: true };
+	case 'error':
+		if (st.reason === 'subnet_conflict')
+			return l.mode === MODE_ROUTER
+				? { text: _('Its subnet clashes with one the router already uses - pick another one (Edit)'), problem: true }
+				: { text: _("The board's subnet clashes with one the router already uses"), problem: true, action: 'move' };
+		if (st.reason === 'no_dhcp_client') return { text: _('The router has no DHCP client (udhcpc)'), problem: true };
+		return { text: _("SegAP can't set up this link - check its settings (Edit)"), problem: true };
+	}
+	return { text: st.state || '-', problem: false };
+}
+
+/* "rc32-0f1e · fw 1.8.1 · HaLow sta "HaLowRouter" · -61 dBm". */
+function boardSummaryText(s) {
+	if (!L.isObject(s)) return '';
+	var parts = [];
+	if (s.hostname) parts.push(s.hostname);
+	if (s.fw) parts.push('fw ' + s.fw);
+	if (s.halowMode) parts.push('HaLow ' + s.halowMode + (s.halowSsid ? ' "' + s.halowSsid + '"' : ''));
+	if (typeof(s.halowRssi) == 'number') parts.push(_('%d dBm').format(s.halowRssi));
+	if (s.paused) parts.push(_('flashing / safe mode'));
+	return parts.join(' · ');
+}
+
+function isUsbStatus(st) {
+	return L.isObject(st) && Array.isArray(st.links) && Array.isArray(st.boards);
+}
+
 /* ------------------------------------------------------------------ formatting */
 
 function bandLabel(b) {
@@ -648,6 +809,30 @@ return baseclass.extend({
 
 	callStatus: callStatus,
 	isStatus: isStatus,
+	callUsbStatus: callUsbStatus,
+	callUsbLinkSave: callUsbLinkSave,
+	callUsbLinkDelete: callUsbLinkDelete,
+	callUsbDirection: callUsbDirection,
+	callUsbEnableNetworking: callUsbEnableNetworking,
+	callUsbMoveSubnet: callUsbMoveSubnet,
+	callBoardGet: callBoardGet,
+	callBoardSet: callBoardSet,
+	callBoardReboot: callBoardReboot,
+	callBoardFw: callBoardFw,
+	callBoardLogin: callBoardLogin,
+	callBoardPasswordReset: callBoardPasswordReset,
+	callWatch: callWatch,
+	isUsbStatus: isUsbStatus,
+	MODE_RC32: MODE_RC32,
+	MODE_ROUTER: MODE_ROUTER,
+	normalizeSerial: normalizeSerial,
+	readLink: readLink,
+	suggestUsbLink: suggestUsbLink,
+	remoteSubnetProblem: remoteSubnetProblem,
+	linkProblems: linkProblems,
+	modeLabel: modeLabel,
+	linkLine: linkLine,
+	boardSummaryText: boardSummaryText,
 	stateOf: stateOf,
 	callConfigGet: callConfigGet,
 	callValidate: callValidate,
@@ -659,6 +844,7 @@ return baseclass.extend({
 	callLogs: callLogs,
 
 	parseIpv4: parseIpv4,
+	isInt: isInt,
 	formatIpv4: formatIpv4,
 	parseCidr: parseCidr,
 	networkCidr: networkCidr,

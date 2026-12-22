@@ -1,0 +1,15 @@
+#!/bin/sh
+# SegAP: a USB device came or went. GL's 31-tethering (run just before this one) may have pointed
+# network.tethering at a HaLow board, which SegAP runs itself: segapd looks at once (it also looks every 2 s).
+# Only while segapd runs; in the background, so the hotplug queue never waits for it. Through the local API
+# (fastcall.sh), else by running segapd.
+
+case "$ACTION" in
+	add|remove|bind|unbind) ;;
+	*) exit 0 ;;
+esac
+[ -x /usr/sbin/segapd ] && [ -S /var/run/segapd.sock ] || exit 0
+(
+	/usr/libexec/segap/fastcall.sh usb_hotplug >/dev/null 2>&1
+	[ $? -eq 1 ] && exec /usr/sbin/segapd usb-hotplug >/dev/null 2>&1
+) &

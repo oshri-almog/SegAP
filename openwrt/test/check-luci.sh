@@ -85,5 +85,22 @@ if docker exec "$OWRT" sh -c 'c=/tmp/segapd-stub/config.json; [ "$(jsonfilter -i
 else
 	echo "  FAIL  the profile in use does not hold the Wi-Fi settings"; rc=1
 fi
+for m in usb_status usb_link_save usb_direction usb_enable_networking board_get board_set board_fw watch; do
+	if docker exec "$OWRT" grep -q "^$m " /tmp/segapd-stub/calls.log; then
+		echo "  PASS  the HaLow page called $m"
+	else
+		echo "  FAIL  the HaLow page never called $m"; rc=1
+	fi
+done
+if docker exec "$OWRT" sh -c 'grep "^usb_link_save" /tmp/segapd-stub/calls.log | grep -q "\"name\": \"Field board 2\""'; then
+	echo "  PASS  usb_link_save sent the edited link"
+else
+	echo "  FAIL  usb_link_save did not send the edited link"; rc=1
+fi
+if docker exec "$OWRT" sh -c 'grep "^board_set" /tmp/segapd-stub/calls.log | grep -q "\"hostname\": \"field-1\""'; then
+	echo "  PASS  board_set sent only the changed setting"
+else
+	echo "  FAIL  board_set did not send the new name"; rc=1
+fi
 echo "screenshots: $SHOTS"
 exit $rc

@@ -54,14 +54,37 @@ ctl)
 	logs)
 		n=$(printf '%s' "$input" | jsonfilter -e '@.lines')
 		printf '{"lines":["segapd: stub log line 1","segapd: stub log line 2","segapd: asked for %s lines"]}\n' "${n:-200}" ;;
+	usb_status)
+		cat "$DATA/usb-status.json" ;;
+	usb_link_save)
+		if printf '%s' "$input" | grep -q PROBLEM; then
+			echo '{"ok":false,"problems":[{"path":"usbLinks[0]","message":"stub: the link has a PROBLEM"}]}'
+		else
+			printf '{"ok":true,"id":"%s"}\n' "$(printf '%s' "$input" | jsonfilter -e '@.link.id')"
+		fi ;;
+	usb_link_delete|usb_direction|usb_enable_networking|usb_move_subnet|board_password_reset|board_login)
+		echo '{"ok":true}' ;;
+	board_get)
+		what=$(printf '%s' "$input" | jsonfilter -e '@.what')
+		printf '{"data":%s,"user":"admin","pendingPassword":false}\n' "$(cat "$DATA/board-$what.json" 2>/dev/null || echo '{}')" ;;
+	board_set)
+		echo '{"ok":true,"msg":"saved","reboot":true}' ;;
+	board_reboot)
+		echo '{"ok":true,"msg":"rebooting"}' ;;
+	board_fw)
+		cat "$DATA/board-fwup.json" ;;
+	watch)
+		echo '{"ok":true,"watching":true}' ;;
 	*)
 		printf '{"error":"unknown method %s"}\n' "$m"; exit 1 ;;
 	esac ;;
 run)
 	echo "run" >> "$STATE/calls.log"
 	exec sleep 2147483647 ;;
-stop|hotplug)
+stop|hotplug|usb-hotplug)
 	echo "$cmd ACTION=$ACTION DEVICENAME=$DEVICENAME INTERFACE=$INTERFACE" >> "$STATE/calls.log" ;;
+usb-dhcp-event)
+	echo "$cmd $1 interface=$interface ip=$ip mask=$mask router=$router" >> "$STATE/calls.log" ;;
 *)
-	echo "usage: segapd ctl <method> | run | stop | hotplug" >&2; exit 2 ;;
+	echo "usage: segapd ctl <method> | run | stop | hotplug | usb-hotplug | usb-dhcp-event <event>" >&2; exit 2 ;;
 esac

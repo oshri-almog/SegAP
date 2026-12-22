@@ -12,4 +12,5 @@ Description: SegAP: one Wi-Fi name, a separate network per password.
  Each password puts the device in its own network (subnet, DHCP, firewall
  zone, internet source and access rules), like the SegAP Android app.
  segapd renders its own segap_* UCI sections, bridges, a dnsmasq drop-in and
- the nft table inet segap; "service segap stop" removes all of it.
+ the nft table inet segap, and runs HaLowRouter boards on USB in both
+ directions; "service segap stop" removes all of it.

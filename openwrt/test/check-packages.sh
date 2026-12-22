@@ -6,6 +6,8 @@
 #   2. OpenWrt 22.03 x86_64 container: opkg installs segap (mipsel, as files) and luci-app-segap with their
 #      dependencies from the 22.03 feeds; files and modes, maintainer scripts, init script (procd JSON, stop),
 #      hotplug script, the rpcd plugin through ubus with a stub segapd, the ACL, removal (container/packages.sh)
+#      and, with segapd's x86-64 build (segapd/dist), the real daemon: the plugin, the hotplug and udhcpc scripts
+#      through its local API on 127.0.0.1 (token, refusals, the fallback to running segapd, timings)
 #   3. with --browser: LuCI itself in that container, driven by headless Chromium (check-luci.sh)
 # Nothing here touches a router.
 set -eu
@@ -27,9 +29,11 @@ docker run --rm -v "$(hostpath "$OPENWRT_DIR"):/src:ro" "$NODE_IMAGE" \
 IMAGE=$(openwrt_image)
 echo "== 2. packages in $IMAGE"
 ls -l "$DIST"/*.ipk
+SEGAPD_DIST=$OPENWRT_DIR/segapd/dist
 docker run --rm \
 	-v "$(hostpath "$TEST_DIR"):/segap-test:ro" \
 	-v "$(hostpath "$DIST"):/dist:ro" \
+	-v "$(hostpath "$SEGAPD_DIST"):/segapd-dist:ro" \
 	"$IMAGE" /bin/sh /segap-test/container/packages.sh || rc=1
 
 if [ $BROWSER = 1 ]; then

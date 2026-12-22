@@ -17,15 +17,20 @@ type Fake struct {
 	UCI     *UCIStore
 	Files   map[string][]byte
 	Dirs    map[string][]string                // directory listings besides Files (e.g. /sys/class/net)
+	Links   map[string]string                  // symlink targets (Readlink)
 	Queries map[string]string                  // "argv joined by spaces" -> stdout
 	Fail    map[string]error                   // "argv prefix" -> error for Exec/ExecInput
 	OnQuery func(argv []string) (string, bool) // optional dynamic answers
+	OnExec  func(argv []string) error          // optional: runs after a recorded Exec (simulate effects, fail)
+	OnSpawn func(argv []string) int            // optional: a spawned command's pid (default 1000, 1001...)
 	Calls   []string                           // changes, in shell form
+	nextPID int
 }
 
 // NewFake returns an empty fake router.
 func NewFake() *Fake {
-	return &Fake{UCI: NewUCIStore(), Files: map[string][]byte{}, Dirs: map[string][]string{}, Queries: map[string]string{}, Fail: map[string]error{}}
+	return &Fake{UCI: NewUCIStore(), Files: map[string][]byte{}, Dirs: map[string][]string{}, Links: map[string]string{},
+		Queries: map[string]string{}, Fail: map[string]error{}}
 }
 
 // Reset forgets the recorded calls.
@@ -33,7 +38,22 @@ func (f *Fake) Reset() { f.Calls = nil }
 
 func (f *Fake) Query(argv ...string) (string, error) {
 	if len(argv) == 4 && argv[0] == "uci" && argv[1] == "-q" && argv[2] == "show" {
-		return f.UCI.Show(argv[3]), nil
+		cfg, sec, one := strings.Cut(argv[3], ".")
+		out := f.UCI.Show(cfg)
+		if !one {
+			return out, nil
+		}
+		// One section ("uci -q show network.tethering"): its lines; none is an error, as with uci.
+		var b strings.Builder
+		for _, line := range strings.SplitAfter(out, "\n") {
+			if strings.HasPrefix(line, cfg+"."+sec+"=") || strings.HasPrefix(line, cfg+"."+sec+".") {
+				b.WriteString(line)
+			}
+		}
+		if b.Len() == 0 {
+			return "", fmt.Errorf("uci: Entry not found")
+		}
+		return b.String(), nil
 	}
 	if f.OnQuery != nil {
 		if out, ok := f.OnQuery(argv); ok {
@@ -62,7 +82,23 @@ func (f *Fake) Exec(argv ...string) error {
 		return err
 	}
 	f.simulate(argv)
+	if f.OnExec != nil {
+		return f.OnExec(argv)
+	}
 	return nil
+}
+
+// Spawn records "<command> &" and returns a pid (OnSpawn's, else 1000, 1001...).
+func (f *Fake) Spawn(argv ...string) (int, error) {
+	f.Calls = append(f.Calls, ShellLine(argv)+" &")
+	if err := f.failure(argv); err != nil {
+		return 0, err
+	}
+	if f.OnSpawn != nil {
+		return f.OnSpawn(argv), nil
+	}
+	f.nextPID++
+	return 999 + f.nextPID, nil
 }
 
 func (f *Fake) ExecInput(stdin string, argv ...string) error {
@@ -192,6 +228,14 @@ func (f *Fake) SeedFromSysInfo(si *render.SysInfo) {
 		}
 	}
 	f.UCI = NewUCIStore(b.String())
+}
+
+// Readlink answers from Links.
+func (f *Fake) Readlink(path string) (string, error) {
+	if t, ok := f.Links[path]; ok {
+		return t, nil
+	}
+	return "", &fs.PathError{Op: "readlink", Path: path, Err: fs.ErrNotExist}
 }
 
 // MkdirAll does nothing (fake directories exist when something is in them).

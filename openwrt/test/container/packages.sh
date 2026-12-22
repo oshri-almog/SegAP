@@ -107,20 +107,24 @@ if [ -n "$SEGAP_IPK" ]; then
 	expect_mode /usr/sbin/segapd 755
 	expect_mode /etc/init.d/segap 755
 	expect_mode /etc/hotplug.d/net/30-segap 644
+	expect_mode /etc/hotplug.d/usb/32-segap 644
+	expect_mode /usr/libexec/segap/udhcpc.sh 755
+	expect_mode /usr/libexec/segap/fastcall.sh 755
 	expect_mode /lib/upgrade/keep.d/segap 644
 	expect_mode /etc/segap 700
 	check "segapd is a 32-bit little-endian MIPS ELF" elf_is /usr/sbin/segapd 7f454c460101 0800
 	check "conffiles lists /etc/segap/config.json" grep -qx /etc/segap/config.json /usr/lib/opkg/info/segap.conffiles
 	check "postinst enabled the service (S99/K10 links)" sh -c '[ -L /etc/rc.d/S99segap ] && [ -L /etc/rc.d/K10segap ]'
 	check "no config was created at install (nothing starts before setup)" sh -c '[ ! -e /etc/segap/config.json ]'
-	for s in /etc/init.d/segap /etc/hotplug.d/net/30-segap /usr/lib/opkg/info/segap.postinst /usr/lib/opkg/info/segap.prerm; do
+	for s in /etc/init.d/segap /etc/hotplug.d/net/30-segap /etc/hotplug.d/usb/32-segap /usr/libexec/segap/udhcpc.sh /usr/libexec/segap/fastcall.sh /usr/lib/opkg/info/segap.postinst /usr/lib/opkg/info/segap.prerm; do
 		check "sh -n $s" sh -n "$s"
 	done
-	check "no CR in the scripts" sh -c '! grep -l "$(printf "\r")" /etc/init.d/segap /etc/hotplug.d/net/30-segap /usr/lib/opkg/info/segap.postinst /usr/lib/opkg/info/segap.prerm'
+	check "no CR in the scripts" sh -c '! grep -l "$(printf "\r")" /etc/init.d/segap /etc/hotplug.d/net/30-segap /etc/hotplug.d/usb/32-segap /usr/libexec/segap/udhcpc.sh /usr/lib/opkg/info/segap.postinst /usr/lib/opkg/info/segap.prerm'
 fi
 for f in /usr/share/rpcd/ucode/segap.uc /usr/share/rpcd/acl.d/luci-app-segap.json /usr/share/luci/menu.d/luci-app-segap.json \
 	/www/luci-static/resources/segap/common.js /www/luci-static/resources/view/segap/status.js \
 	/www/luci-static/resources/view/segap/networks.js /www/luci-static/resources/view/segap/wifi.js \
+	/www/luci-static/resources/view/segap/usb.js \
 	/www/luci-static/resources/view/segap/fixedips.js /www/luci-static/resources/view/segap/logs.js; do
 	expect_mode "$f" 644
 done
@@ -167,7 +171,25 @@ if [ -n "$SEGAP_IPK" ]; then
 	else
 		fail "hotplug calls" "$(cat "$STUB_LOG" 2>/dev/null)"
 	fi
+
+	say "== USB hotplug script and udhcpc's script"
+	rm -f "$STUB_LOG"
+	hpu() { env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ACTION="$1" DEVTYPE=usb_device sh -c '. /etc/hotplug.d/usb/32-segap'; sleep 1; }
+	hpu add; hpu remove; hpu change
+	calls=$(grep -c '^usb-hotplug' "$STUB_LOG" 2>/dev/null)
+	if [ "$calls" = 2 ]; then
+		pass "segapd usb-hotplug runs for USB add and remove while segapd runs (2 of 3 events)"
+	else
+		fail "usb hotplug calls" "$(cat "$STUB_LOG" 2>/dev/null)"
+	fi
 	kill "$SOCK_PID" 2>/dev/null; rm -f /var/run/segapd.sock
+	rm -f "$STUB_LOG"
+	hpu add
+	check "no segapd usb-hotplug while segapd isn't running" sh -c "! grep -q '^usb-hotplug' $STUB_LOG 2>/dev/null"
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin interface=eth1 ip=192.168.172.100 mask=24 router=192.168.172.1 \
+		/usr/libexec/segap/udhcpc.sh bound
+	check "udhcpc.sh hands the event and udhcpc's environment to segapd" \
+		grep -q '^usb-dhcp-event bound interface=eth1 ip=192.168.172.100 mask=24 router=192.168.172.1' "$STUB_LOG"
 fi
 
 say "== rpcd plugin (ubus object segap)"
@@ -175,7 +197,7 @@ pgrep -x ubusd >/dev/null || { /sbin/ubusd -s /var/run/ubus/ubus.sock >/dev/null
 /sbin/rpcd -s /var/run/ubus/ubus.sock -t 30 >/dev/null 2>&1 &
 sleep 2
 methods=$(ubus -v list segap 2>/dev/null | sed -n 's/^[[:space:]]*"\([a-z_]*\)":.*/\1/p' | sort | tr '\n' ' ')
-if [ "$methods" = "apply config_get confirm logs rollback start status stop validate " ]; then
+if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs rollback start status stop usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
 	pass "ubus object segap has $methods"
 else
 	fail "ubus methods" "$(ubus -v list segap 2>&1)"
@@ -190,6 +212,11 @@ check "logs passes {lines}" sh -c "ubus call segap logs '{\"lines\":500}' | grep
 for m in rollback start stop; do
 	check "$m returns {ok}" sh -c "ubus call segap $m | jsonfilter -e '@.ok' | grep -qx true"
 done
+check "usb_status returns segapd's JSON" sh -c "ubus call segap usb_status | jsonfilter -e '@.links[0].id' | grep -qx u1"
+check "usb_link_save passes {link, reachFrom}" sh -c "ubus call segap usb_link_save '{\"link\":{\"id\":\"u3\",\"serial\":\"2A84859D0F3A\"},\"reachFrom\":[\"g1\"]}' | jsonfilter -e '@.id' | grep -qx u3 && grep '^usb_link_save' $STUB_LOG | tail -n 1 | grep -q '\"reachFrom\": \[ \"g1\" \]'"
+check "board_set passes {id, changes}" sh -c "ubus call segap board_set '{\"id\":\"u1\",\"changes\":{\"sys\":{\"hostname\":\"f1\"}}}' | jsonfilter -e '@.reboot' | grep -qx true && grep '^board_set' $STUB_LOG | tail -n 1 | grep -q hostname"
+check "board_login passes a boolean test" sh -c "ubus call segap board_login '{\"id\":\"u1\",\"user\":\"admin\",\"pass\":\"x\",\"test\":true}' | jsonfilter -e '@.ok' | grep -qx true && grep '^board_login' $STUB_LOG | tail -n 1 | grep -q '\"test\": true'"
+check "watch passes {on, seconds}" sh -c "ubus call segap watch '{\"on\":true,\"seconds\":30}' | jsonfilter -e '@.watching' | grep -qx true"
 check "undeclared arguments are refused" sh -c "! ubus call segap status '{\"x\":1}' 2>/dev/null"
 check "segapd gets only the declared arguments (LuCI's ubus_rpc_session is dropped)" sh -c "ubus call segap confirm '{\"token\":\"stub-token-1\",\"ubus_rpc_session\":\"x\"}' >/dev/null && grep '^confirm' $STUB_LOG | tail -n 1 | grep -qx 'confirm { \"token\": \"stub-token-1\" }'"
 touch /tmp/segapd-stub/fail-status
@@ -202,6 +229,111 @@ touch /tmp/segapd-stub/hang-status
 check "a hung segapd is cut off after 10 s with {error}" sh -c "ubus -t 30 call segap status | jsonfilter -e '@.error' | grep -q 'did not answer within 10 s'"
 rm -f /tmp/segapd-stub/hang-status
 check "no request file is left behind (it may hold passwords)" sh -c '[ -z "$(ls -A /var/run/segap-rpc 2>/dev/null)" ] && [ "$(ls -ld /var/run/segap-rpc | cut -c1-10)" = drwx------ ]'
+
+REAL=/segapd-dist/segapd-x86_64-upx
+[ -x "$REAL" ] || REAL=/segapd-dist/segapd-x86_64
+if [ -n "$SEGAP_IPK" ] && [ -x "$REAL" ] && [ "${KEEP_RUNNING:-}" != 1 ]; then
+	say "== the local API: the real segapd ($(basename "$REAL")) serving the plugin and scripts on 127.0.0.1"
+	# The stub steps aside; a wrapper logs every run of segapd, so the fast path is seen not to run it.
+	mv /usr/sbin/segapd /usr/sbin/segapd.stub
+	cp "$REAL" /usr/sbin/segapd.real
+	printf '#!/bin/sh\necho "exec $*" >> /tmp/segapd-exec.log\nexec /usr/sbin/segapd.real "$@"\n' > /usr/sbin/segapd
+	chmod 755 /usr/sbin/segapd /usr/sbin/segapd.real
+	rm -f /tmp/segapd-exec.log /etc/segap/config.json /etc/segap/stopped
+	start_daemon() {
+		rm -f /var/run/segapd/token
+		/usr/sbin/segapd.real run >/tmp/segapd-run.log 2>&1 &
+		DPID=$!
+		i=0
+		while [ ! -s /var/run/segapd/token ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
+	}
+	start_daemon
+	# BusyBox nc is the first choice: a wrapper logs its use (the real one comes back for the timings).
+	NC_LINK=$(readlink /usr/bin/nc)
+	rm -f /usr/bin/nc /tmp/nc.log
+	printf '#!/bin/sh\necho "nc $*" >> /tmp/nc.log\nexec /bin/busybox nc "$@"\n' > /usr/bin/nc
+	chmod 755 /usr/bin/nc
+	tok=$(cat /var/run/segapd/token 2>/dev/null)
+	if [ -n "$tok" ]; then pass "segapd wrote its token"; else fail "no token" "$(cat /tmp/segapd-run.log)"; fi
+	check "token 0600 in a 0700 directory, port 7380" sh -c '[ "$(ls -l /var/run/segapd/token | cut -c1-10)" = -rw------- ] && [ "$(ls -ld /var/run/segapd | cut -c1-10)" = drwx------ ] && [ "$(cat /var/run/segapd/port)" = 7380 ]'
+	# Listening on 127.0.0.1:7380 (0x1CD4) and nowhere else.
+	check "listens on 127.0.0.1:7380 only" sh -c 'grep -q "0100007F:1CD4 00000000:0000 0A" /proc/net/tcp && ! grep ":1CD4 00000000:0000 0A" /proc/net/tcp | grep -qv "0100007F:1CD4" && ! grep -q ":1CD4 " /proc/net/tcp6 2>/dev/null'
+	check "ubus status through the local API (segapd not run)" sh -c "ubus call segap status | jsonfilter -e '@.running' | grep -qx true && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "config_get through the local API" sh -c "ubus call segap config_get | jsonfilter -e '@.config.ssid' | grep -qx SegAP && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "usb_status through the local API" sh -c "ubus call segap usb_status | jsonfilter -e '@.boards' >/dev/null && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "segapd's errors come back as {error}, not run again" sh -c "ubus call segap board_get '{\"id\":\"u9\",\"what\":\"status\"}' | jsonfilter -e '@.error' | grep -q 'no USB link' && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "logs passes {lines} through the local API" sh -c "ubus call segap logs '{\"lines\":50}' | jsonfilter -e '@.lines[*]' | grep -q 'local API on http://127.0.0.1:7380' && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "the plugin's calls went through BusyBox nc" sh -c 'grep -q "^nc 127.0.0.1 7380" /tmp/nc.log && [ "$(grep -c "^nc 127.0.0.1 7380" /tmp/nc.log)" -ge 5 ]'
+	check "no request file is left behind" sh -c '[ -z "$(ls -A /var/run/segap-rpc 2>/dev/null)" ] && [ -z "$(ls /var/run/segapd | grep -v "^port$\|^token$")" ]'
+	# A raw HTTP/1.0 request through nc, as the plugin sends it: the daemon answers and closes, nc exits.
+	nc_req() { # nc_req <method> <body>
+		printf 'POST /ctl/%s HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$1" "${#2}" "$2" |
+			/bin/busybox nc 127.0.0.1 7380
+	}
+	out=$(nc_req status "{\"token\":\"$tok\",\"params\":null}")
+	if printf '%s' "$out" | head -n 1 | grep -q '^HTTP/1.1 200 OK' && printf '%s' "$out" | tr -d '\r' | sed '1,/^$/d' | jsonfilter -e '@.result.running' | grep -qx true; then
+		pass "nc: the right token gets 200 and the result, then the daemon closes (nc exits)"
+	else
+		fail "nc request" "$out"
+	fi
+	out=$(nc_req status '{"token":"0123456789abcdef0123456789abcdef","params":null}')
+	if printf '%s' "$out" | head -n 1 | grep -q '^HTTP/1.1 403'; then pass "nc: a wrong token gets 403"; else fail "nc wrong token" "$out"; fi
+	# Without the token, with a wrong one, or not POST /ctl/<method>: refused (403, 404), nothing runs.
+	echo '{"params":{}}' > /tmp/req-notoken.json
+	echo '{"token":"0123456789abcdef0123456789abcdef","params":{}}' > /tmp/req-wrong.json
+	printf '{"token":"%s","params":{}}' "$tok" > /tmp/req-right.json
+	uclient-fetch -O /tmp/out.json --post-file=/tmp/req-notoken.json http://127.0.0.1:7380/ctl/status >/tmp/f.err 2>&1; rcn=$?
+	uclient-fetch -O /tmp/out.json --post-file=/tmp/req-wrong.json http://127.0.0.1:7380/ctl/status >>/tmp/f.err 2>&1; rcw=$?
+	uclient-fetch -O /tmp/out.json --post-file=/tmp/req-right.json http://127.0.0.1:7380/status >>/tmp/f.err 2>&1; rcp=$?
+	if [ $rcn = 8 ] && [ $rcw = 8 ] && [ $rcp = 8 ] && [ "$(grep -c 'HTTP error 403' /tmp/f.err)" = 2 ] && grep -q 'HTTP error 404' /tmp/f.err; then
+		pass "no token / a wrong token: 403; another path: 404 (uclient-fetch exit 8)"
+	else
+		fail "token check" "no token $rcn, wrong $rcw, path $rcp: $(cat /tmp/f.err)"
+	fi
+	check "the right token: 200 and the result" sh -c "uclient-fetch -q -O - --post-file=/tmp/req-right.json http://127.0.0.1:7380/ctl/status | jsonfilter -e '@.result.running' | grep -qx true"
+	# The scripts: through the local API too.
+	rm -f /tmp/segapd-exec.log
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin interface=eth9 ip=192.168.172.100 mask=24 router=192.168.172.1 /usr/libexec/segap/udhcpc.sh bound
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ACTION=add sh -c '. /etc/hotplug.d/usb/32-segap'
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ACTION=add DEVICENAME=segap-2g-v1 sh -c '. /etc/hotplug.d/net/30-segap'
+	sleep 1
+	check "udhcpc.sh and both hotplug scripts use the local API (segapd not run)" sh -c '[ ! -s /tmp/segapd-exec.log ]'
+	check "fastcall.sh: exit 0 and the result from the daemon" sh -c "[ \"\$(/usr/libexec/segap/fastcall.sh port_hotplug '{\"action\":\"add\",\"device\":\"segap-2g-v1\"}')\" = '{\"result\":{\"ok\":true}}' ]"
+	check "fastcall.sh: exit 2 on segapd's error (no fallback then)" sh -c "/usr/libexec/segap/fastcall.sh board_get '{\"id\":\"u9\",\"what\":\"status\"}' 2>/dev/null; [ \$? = 2 ] && [ ! -s /tmp/segapd-exec.log ]"
+	# Timings (ms per call; x86-64 here: on a MIPS router running segapd costs about 0.7 s more).
+	printf '%s\n' 'let n = +ARGV[0], cmd = ARGV[1];' 'let a = clock(true);' 'for (let i = 0; i < n; i++) system(cmd);' \
+		'let b = clock(true);' 'printf("%.1f", ((b[0] - a[0]) * 1e9 + (b[1] - a[1])) / n / 1e6);' > /tmp/time.uc
+	rm -f /usr/bin/nc
+	ln -s "$NC_LINK" /usr/bin/nc
+	t_fast=$(ucode /tmp/time.uc 20 "ubus call segap status >/dev/null")
+	t_fastlogs=$(ucode /tmp/time.uc 20 "ubus call segap logs '{\"lines\":5}' >/dev/null")
+	t_fastcall=$(ucode /tmp/time.uc 20 "/usr/libexec/segap/fastcall.sh status >/dev/null")
+	t_ctl=$(ucode /tmp/time.uc 20 "/usr/sbin/segapd.real ctl status >/dev/null")
+	# Without nc: uclient-fetch, the second choice; still no run of segapd.
+	mv /usr/bin/nc /usr/bin/nc.aside
+	rm -f /tmp/segapd-exec.log
+	check "no nc: the plugin uses uclient-fetch (segapd not run)" sh -c "ubus call segap status | jsonfilter -e '@.running' | grep -qx true && [ ! -s /tmp/segapd-exec.log ]"
+	check "no nc: fastcall.sh uses uclient-fetch" sh -c "[ \"\$(/usr/libexec/segap/fastcall.sh port_hotplug '{\"action\":\"add\",\"device\":\"x-v1\"}')\" = '{\"result\":{\"ok\":true}}' ]"
+	t_fetch=$(ucode /tmp/time.uc 20 "ubus call segap status >/dev/null")
+	mv /usr/bin/nc.aside /usr/bin/nc
+	# The daemon stops (SIGTERM): its token goes, and the plugin runs segapd instead.
+	kill "$DPID"; wait "$DPID" 2>/dev/null
+	check "the token is removed when segapd exits" sh -c '[ ! -e /var/run/segapd/token ]'
+	rm -f /tmp/segapd-exec.log
+	check "no daemon: the plugin runs segapd ctl (fallback)" sh -c "ubus call segap status | jsonfilter -e '@.running' | grep -qx false && grep -q '^exec ctl status' /tmp/segapd-exec.log"
+	t_slow=$(ucode /tmp/time.uc 10 "ubus call segap status >/dev/null")
+	# A crashed daemon (SIGKILL) leaves its token: nothing listens, so the plugin still falls back.
+	start_daemon
+	kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+	rm -f /tmp/segapd-exec.log
+	check "a stale token after a crash: fallback to segapd ctl" sh -c "[ -s /var/run/segapd/token ] && ubus call segap status | jsonfilter -e '@.running' | grep -qx false && grep -q '^exec ctl status' /tmp/segapd-exec.log"
+	check "the scripts fall back to running segapd without a daemon" sh -c "env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin interface=eth9 /usr/libexec/segap/udhcpc.sh deconfig; grep -q '^exec usb-dhcp-event deconfig' /tmp/segapd-exec.log"
+	say "  timings (ms per call, x86-64 container): ubus call status via nc $t_fast (logs $t_fastlogs), via uclient-fetch $t_fetch; fastcall.sh (nc) $t_fastcall; segapd ctl (UPX) $t_ctl; ubus call status via segapd ctl (no daemon) $t_slow"
+	# Back to the stub for the rest; nothing of the real daemon's is left.
+	rm -rf /var/run/segapd /tmp/segap /etc/segap/config.json /etc/segap/stopped /etc/segap/state
+	mv /usr/sbin/segapd.stub /usr/sbin/segapd
+	rm -f /usr/sbin/segapd.real
+fi
 
 say "== ACL (rpcd logins with only luci-app-segap)"
 HASH=$(uhttpd -m segap-test)
@@ -224,16 +356,18 @@ access() {
 	ubus call session access "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"object\":\"segap\",\"function\":\"$2\"}" | jsonfilter -e '@.access'
 }
 ro_ok=1; rw_ok=1
-for m in status config_get logs; do
+READ_METHODS="status config_get logs usb_status board_get watch"
+WRITE_METHODS="validate apply confirm rollback start stop usb_link_save usb_link_delete usb_direction usb_enable_networking usb_move_subnet board_set board_reboot board_fw board_login board_password_reset"
+for m in $READ_METHODS; do
 	[ "$(access segapro $m)" = true ] || ro_ok=0
 	[ "$(access segaprw $m)" = true ] || rw_ok=0
 done
-for m in validate apply confirm rollback start stop; do
+for m in $WRITE_METHODS; do
 	[ "$(access segapro $m)" = false ] || ro_ok=0
 	[ "$(access segaprw $m)" = true ] || rw_ok=0
 done
-[ $ro_ok = 1 ] && pass "read ACL: status, config_get, logs only" || fail "read ACL is not status, config_get, logs only"
-[ $rw_ok = 1 ] && pass "write ACL: validate, apply, confirm, rollback, start, stop" || fail "write ACL does not grant the write methods"
+[ $ro_ok = 1 ] && pass "read ACL: $READ_METHODS only" || fail "read ACL is not $READ_METHODS only"
+[ $rw_ok = 1 ] && pass "write ACL: $WRITE_METHODS" || fail "write ACL does not grant the write methods"
 
 if [ "${KEEP_RUNNING:-}" = 1 ]; then
 	say "== LuCI left running for the browser check"
@@ -255,7 +389,7 @@ else
 		if opkg remove $ARCHS segap >/tmp/opkg-remove.log 2>&1; then pass "opkg remove segap"; else fail "opkg remove segap" "$(cat /tmp/opkg-remove.log)"; fi
 		check "prerm stopped SegAP (segapd stop: removes everything)" grep -q '^stop' "$STUB_LOG"
 		check "prerm disabled the service" sh -c '[ ! -e /etc/rc.d/S99segap ] && [ ! -e /etc/rc.d/K10segap ]'
-		check "package files are gone" sh -c '[ ! -e /usr/sbin/segapd ] && [ ! -e /etc/init.d/segap ] && [ ! -e /etc/hotplug.d/net/30-segap ]'
+		check "package files are gone" sh -c '[ ! -e /usr/sbin/segapd ] && [ ! -e /etc/init.d/segap ] && [ ! -e /etc/hotplug.d/net/30-segap ] && [ ! -e /etc/hotplug.d/usb/32-segap ] && [ ! -e /usr/libexec/segap/udhcpc.sh ] && [ ! -e /usr/libexec/segap/fastcall.sh ]'
 		check "the settings stay (/etc/segap/config.json)" grep -q kept /etc/segap/config.json
 	fi
 fi
