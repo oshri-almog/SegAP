@@ -2,8 +2,8 @@
  * The demo's mock management server: answers every /api/v1 request the web UI makes from the in-memory world,
  * with the real server's shapes and error format (`{ error: { code, message, details } }`). Cheap writes change the
  * world (names, sites, users, enrollment codes, settings, configurations with a new history revision, hotspot on
- * and off); what needs real hardware or would break the demo (restart, firmware, Tailscale logout, deleting server
- * things) is refused with a friendly 403.
+ * and off); what needs real hardware or would break the demo (restart, firmware, Tailscale logout, publishing public
+ * enrollment through Tailscale Funnel, deleting server things) is refused with a friendly 403.
  *
  * Synchronous on purpose: index.ts adds a little latency, and the tests call it directly.
  */
@@ -11,13 +11,18 @@ import {
   type AuditEntry,
   type DeviceSummary,
   type Enrollment,
+  type EnrollmentKind,
   type LiveMessage,
   type NodeSummary,
   type PingResult,
   type Role,
   type Settings,
   type Site,
+  type TsFunnelStatus,
   type User,
+  ENROLLMENT_HOURS,
+  PUBLIC_ENROLL_PATH,
+  PUBLIC_ENROLL_PORT,
   ROLES,
   machineNameSchema,
   retentionProblem,
@@ -611,10 +616,14 @@ export class DemoBackend {
     const w = this.world;
     if (seg.length === 1 && m === "GET") return ok({ enrollments: w.enrollments });
     if (seg.length === 1 && m === "POST") {
-      const hours = Math.max(1, Math.min(168, Number(b["hours"]) || 24));
+      const kind: EnrollmentKind = b["kind"] === "router" ? "router" : "device";
+      const lim = ENROLLMENT_HOURS[kind];
+      if (b["hours"] !== undefined && Number(b["hours"]) > lim.max) return invalid(`hours: a router code is valid at most ${lim.max} h`);
+      const hours = Math.max(1, Math.min(lim.max, Number(b["hours"]) || lim.default));
       const now = Date.now();
       const e: Enrollment = {
         id: uuid(`enrollment:${now}:${w.enrollments.length}`),
+        kind,
         name: str(b, "name")?.trim() || null,
         siteId: str(b, "siteId") ?? null,
         createdAt: new Date(now).toISOString(),
@@ -628,7 +637,8 @@ export class DemoBackend {
       const code = Array.from({ length: 10 }, (_, i) => alphabet[hash32(`${e.id}:${i}`) % alphabet.length]).join("");
       const serverUrl = tailnetStatus(this.tailnet).publicUrl;
       this.audit("enrollment.create", "enrollment", e.id, `created an enrollment code${e.name ? ` for ${e.name}` : ""}`);
-      return ok({ enrollment: e, code, link: `segap://mgmt/enroll?u=${encodeURIComponent(serverUrl)}&c=${code}`, serverUrl });
+      // public enrollment (Tailscale Funnel) is off in the demo: no p= and no public URL
+      return ok({ enrollment: e, code, link: `segap://mgmt/enroll?u=${encodeURIComponent(serverUrl)}&c=${code}`, serverUrl, publicEnrollUrl: null });
     }
     const e = w.enrollments.find((x) => x.id === seg[1]);
     if (!e) return notFound("no such enrollment code");
@@ -672,6 +682,15 @@ export class DemoBackend {
 
   /* ---------------------------------------------------------------- Tailscale */
 
+  /** Public enrollment (Tailscale Funnel): off, and it stays off in the demo. */
+  private funnelStatus(): TsFunnelStatus {
+    return {
+      enabled: false, state: "off", publicUrl: null, error: null, checkedAt: new Date().toISOString(), changedAt: null, changedBy: null,
+      port: PUBLIC_ENROLL_PORT, path: PUBLIC_ENROLL_PATH,
+      stats: { since: new Date(this.world.t0).toISOString(), requests: 0, enrolled: 0, failed: 0, rateLimited: 0, lastFailureAt: null },
+    };
+  }
+
   private tailscale(m: string, seg: string[], b: Body): Answer {
     const t = this.tailnet;
     const path = seg.slice(1).join("/");
@@ -679,7 +698,13 @@ export class DemoBackend {
       if (path === "status") return ok(tailnetStatus(t));
       if (path === "devices") return ok(tailnetDevices(this.world, t));
       if (path === "credentials") return ok(t.credentials);
+      if (path === "funnel") return ok(this.funnelStatus());
       return notFound();
+    }
+    if (path === "funnel" && m === "PUT") {
+      if (typeof b["enabled"] !== "boolean") return invalid("enabled: expected boolean");
+      if (b["enabled"]) return demoRefusal("publishing the enrollment endpoint to the internet (Tailscale Funnel)");
+      return ok(this.funnelStatus());
     }
     if (path === "login") return demoRefusal("this server is already logged in to its tailnet");
     if (path === "logout") return demoRefusal("logging the server out of its tailnet would end the demo");

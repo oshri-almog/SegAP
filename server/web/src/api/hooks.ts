@@ -23,6 +23,7 @@ import type {
   Topology,
   TsCredentials,
   TsDevicesResponse,
+  TsFunnelStatus,
   TsStatus,
   User,
 } from "@segap/shared";
@@ -120,6 +121,7 @@ export const qk = {
   tailscaleStatus: ["tailscale", "status"] as const,
   tailscaleDevices: ["tailscale", "devices"] as const,
   tailscaleCredentials: ["tailscale", "credentials"] as const,
+  tailscaleFunnel: ["tailscale", "funnel"] as const,
 };
 
 export interface CoverageParams {
@@ -403,5 +405,15 @@ export function useTailscaleCredentials(enabled = true) {
     queryKey: qk.tailscaleCredentials,
     queryFn: () => api.get<TsCredentials>("/tailscale/credentials"),
     enabled,
+  });
+}
+
+/** Public enrollment (Tailscale Funnel): the setting, what Tailscale has and the request counts, every 30 s. */
+export function useTailscaleFunnel(enabled = true) {
+  return useQuery({
+    queryKey: qk.tailscaleFunnel,
+    queryFn: () => api.get<TsFunnelStatus>("/tailscale/funnel"),
+    enabled,
+    refetchInterval: 30_000,
   });
 }

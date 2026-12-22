@@ -30,6 +30,12 @@ export interface SimOptions {
   stations?: number;
   /** "openwrt": a SegAP router (default "android", a phone). */
   platform?: Platform;
+  /** P5b: enroll with needsTailnet (a router without Tailscale asks for a key to join the tailnet). */
+  needsTailnet?: boolean;
+  /** Where to enroll instead of <server>/agent/v1/enroll: the public enrollment URL (Tailscale Funnel). */
+  enrollUrl?: string;
+  /** Headers on the enrollment request and the WebSocket upgrade (tests: X-Forwarded-For, the Funnel mark). */
+  headers?: Record<string, string>;
   log?: (msg: string) => void;
 }
 
@@ -175,12 +181,13 @@ export class SimAgent {
   }
 
   async enroll(code: string): Promise<EnrollResponse> {
-    const res = await fetch(`${this.opts.server}/agent/v1/enroll`, {
+    const res = await fetch(this.opts.enrollUrl ?? `${this.opts.server}/agent/v1/enroll`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { ...this.opts.headers, "content-type": "application/json" },
       body: JSON.stringify({ code, device: this.router
         ? { name: this.opts.name ?? "Simulated router", model: ROUTER_MODEL, appVersion: "0.5.0-sim", appCode: 0, platform: "openwrt", os: ROUTER_OS, arch: ROUTER_ARCH }
-        : { name: this.opts.name ?? "Simulated phone", model: "SIM-1", android: "14", appVersion: "1.5-sim", appCode: 99, root: true } }),
+        : { name: this.opts.name ?? "Simulated phone", model: "SIM-1", android: "14", appVersion: "1.5-sim", appCode: 99, root: true },
+      ...(this.opts.needsTailnet ? { needsTailnet: true } : {}) }),
     });
     if (!res.ok) throw new Error(`enroll failed: ${res.status} ${await res.text()}`);
     const out = (await res.json()) as EnrollResponse;
@@ -192,7 +199,7 @@ export class SimAgent {
   connect(): Promise<Welcome> {
     const url = this.opts.server.replace(/^http/, "ws") + "/agent/v1/ws";
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.opts.token}` } });
+      const ws = new WebSocket(url, { headers: { ...this.opts.headers, authorization: `Bearer ${this.opts.token}` } });
       this.ws = ws;
       let welcomed = false;
       ws.on("unexpected-response", (_req, res) => reject(new Error(`ws refused: ${res.statusCode}`)));

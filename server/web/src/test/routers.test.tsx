@@ -242,24 +242,94 @@ describe("routers", { timeout: 60_000 }, () => {
     expect(within(row).getByText("Router")).toBeTruthy();
   });
 
-  it("gives a router's enroll command on the Enrollment page", async () => {
+  it("creates a router code on the Enrollment page (1 h by default) and gives the router's enroll command", async () => {
     expect(routerEnrollCommand("https://segap-mgmt.example.ts.net", "K7Q2-M9XD-4H")).toBe(
       `segapd ctl mgmt_enroll '{"server":"https://segap-mgmt.example.ts.net","code":"K7Q2-M9XD-4H"}'`,
     );
-    h.write = (_method, url) =>
+    h.write = (_method, url, body) =>
       pathOf(url) === "/api/v1/enrollments"
-        ? ok({ enrollment: { id: "e2", name: null, siteId: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-            usedAt: null, deviceId: null, createdBy: "admin" }, code: "K7Q2-M9XD-4H", link: "segap://mgmt/enroll?s=x&c=K7Q2-M9XD-4H", serverUrl: "https://segap-mgmt.example.ts.net" })
+        ? ok({ enrollment: { id: "e2", kind: (body as { kind: string }).kind, name: null, siteId: null, createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usedAt: null, deviceId: null, createdBy: "admin" },
+            code: "K7Q2-M9XD-4H", link: "segap://mgmt/enroll?s=x&c=K7Q2-M9XD-4H", serverUrl: "https://segap-mgmt.example.ts.net", publicEnrollUrl: null })
         : ok({});
     await renderAt("/admin/enrollment");
     fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
     const form = await screen.findByRole("dialog");
+    fireEvent.click(within(form).getByLabelText("Router (OpenWrt)"));
+    expect(within(form).getByTestId("enroll-kind-help").textContent).toMatch(/A router code also works through public enrollment/);
+    expect((within(form).getByLabelText("Valid for (hours)") as HTMLInputElement).value).toBe("1");
     fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
-    fireEvent.click(await screen.findByRole("tab", { name: /Router \(OpenWrt\)/ }));
+    await waitFor(() => expect(writes("POST", "/api/v1/enrollments")).toHaveLength(1));
+    expect(writes("POST", "/api/v1/enrollments")[0]!.body).toEqual({ kind: "router", hours: 1 });
     expect((await screen.findByTestId("router-enroll-command")).textContent).toBe(
       `segapd ctl mgmt_enroll '{"server":"https://segap-mgmt.example.ts.net","code":"K7Q2-M9XD-4H"}'`,
     );
     expect(screen.getByText(/SegAP → Management/)).toBeTruthy();
+    expect(screen.queryByTestId("router-public-note")).toBeNull();
+    expect(screen.getByTestId("router-tailnet-note").textContent).toMatch(/turn on\s+public enrollment/);
+  });
+
+  it("creates a phone code (24 h) by default: the QR code, no router command", async () => {
+    h.write = (_method, url, body) =>
+      pathOf(url) === "/api/v1/enrollments"
+        ? ok({ enrollment: { id: "e4", kind: (body as { kind: string }).kind, name: null, siteId: null, createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(), usedAt: null, deviceId: null, createdBy: "admin" },
+            code: "P7Q2-M9XD-4H", link: "segap://mgmt/enroll?u=x&c=P7Q2-M9XD-4H", serverUrl: "https://segap-mgmt.example.ts.net", publicEnrollUrl: null })
+        : ok({});
+    await renderAt("/admin/enrollment");
+    fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
+    const form = await screen.findByRole("dialog");
+    expect((within(form).getByLabelText("Valid for (hours)") as HTMLInputElement).value).toBe("24");
+    fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
+    await waitFor(() => expect(writes("POST", "/api/v1/enrollments")).toHaveLength(1));
+    expect(writes("POST", "/api/v1/enrollments")[0]!.body).toEqual({ kind: "device", hours: 24 });
+    expect(await screen.findByText("P7Q2-M9XD-4H")).toBeTruthy();
+    expect(screen.queryByTestId("router-enroll-command")).toBeNull();
+  });
+
+  it("gives the public enrollment URL in a router code's command while public enrollment (Tailscale Funnel) is on", async () => {
+    const pub = "https://segap-mgmt.example.ts.net:8443/api/v1/agent/enroll";
+    expect(routerEnrollCommand("https://segap-mgmt.example.ts.net", "K7Q2-M9XD-4H", pub)).toBe(
+      `segapd ctl mgmt_enroll '{"server":"https://segap-mgmt.example.ts.net","code":"K7Q2-M9XD-4H","publicUrl":"${pub}"}'`,
+    );
+    h.write = (_method, url) =>
+      pathOf(url) === "/api/v1/enrollments"
+        ? ok({ enrollment: { id: "e3", kind: "router", name: null, siteId: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            usedAt: null, deviceId: null, createdBy: "admin" }, code: "K7Q2-M9XD-4H",
+            link: `segap://mgmt/enroll?u=x&c=K7Q2-M9XD-4H&p=${encodeURIComponent(pub)}`, serverUrl: "https://segap-mgmt.example.ts.net", publicEnrollUrl: pub })
+        : ok({});
+    await renderAt("/admin/enrollment");
+    fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
+    const form = await screen.findByRole("dialog");
+    fireEvent.click(within(form).getByLabelText("Router (OpenWrt)"));
+    fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
+    expect((await screen.findByTestId("router-enroll-command")).textContent).toContain(`"publicUrl":"${pub}"`);
+    expect(screen.getByText(pub)).toBeTruthy();
+    expect(screen.getByTestId("router-public-note").textContent).toMatch(/A router without Tailscale enrolls through this public address/);
+  });
+
+  it("removing a router offers (on by default) to remove its Tailscale machines too; a phone is not asked", async () => {
+    h.write = (_method, url) =>
+      pathOf(url) === "/api/v1/devices/r1" ? ok({ tailnet: { removed: [{ group: "router", nodeId: "nR1", name: "depot-router" }], failed: [], skipped: null } }) : ok({});
+    await renderAt("/devices/r1");
+    fireEvent.click(await screen.findByRole("button", { name: /^Remove/ }));
+    const dialog = await screen.findByRole("dialog");
+    const box = within(dialog).getByLabelText("Also remove its Tailscale machines from the tailnet") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove router" }));
+    await waitFor(() => expect(writes("DELETE", "/api/v1/devices/r1")).toHaveLength(1));
+    expect(writes("DELETE", "/api/v1/devices/r1")[0]!.url).toMatch(/[?&]removeTailnet=1/);
+    expect(await screen.findByText(/Removed from the tailnet: depot-router/)).toBeTruthy();
+  });
+
+  it("removing a router without its Tailscale machines when unticked", async () => {
+    await renderAt("/devices/r1");
+    fireEvent.click(await screen.findByRole("button", { name: /^Remove/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByLabelText("Also remove its Tailscale machines from the tailnet"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove router" }));
+    await waitFor(() => expect(writes("DELETE", "/api/v1/devices/r1")).toHaveLength(1));
+    expect(writes("DELETE", "/api/v1/devices/r1")[0]!.url).not.toMatch(/removeTailnet/);
   });
 
   it("chooses the tag of SegAP network nodes and creates a one-off key on Admin → Tailscale", async () => {

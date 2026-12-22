@@ -5,12 +5,13 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
-  tailnetNodeIdSchema, tsApiCredentialSchema, tsAuthKeySchema, tsKeyExpirySchema, tsLoginSchema, tsLogoutSchema, tsOneOffKeySchema, tsRenameSchema,
-  tsSettingsPatchSchema, tsTagSelfSchema,
+  tailnetNodeIdSchema, tsApiCredentialSchema, tsAuthKeySchema, tsFunnelSchema, tsKeyExpirySchema, tsLoginSchema, tsLogoutSchema, tsOneOffKeySchema, tsRenameSchema,
+  tsSettingsPatchSchema, tsTagSelfSchema, type TsFunnelStatus,
 } from "@segap/shared";
 import { requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { HttpError, notFound, parse } from "../http.js";
+import { publicEnroll } from "../publicEnroll.js";
 import type { Actor, TailscaleService } from "../tailscale/service.js";
 
 const perMinute = (max: number) => ({ config: { rateLimit: { max, timeWindow: "1 minute" } } });
@@ -141,5 +142,18 @@ export function tailscaleRoutes(app: FastifyInstance, ctx: Ctx) {
   app.patch("/api/v1/tailscale/settings", perMinute(10), async (req) => {
     const { ts, a } = admin(req);
     return ts.patchSettings(a, parse(tsSettingsPatchSchema, req.body));
+  });
+
+  /* ---------------------------------------------------------------- public enrollment (Tailscale Funnel) */
+
+  app.get("/api/v1/tailscale/funnel", async (req): Promise<TsFunnelStatus> => {
+    const { ts } = admin(req);
+    return { ...(await ts.funnelStatus()), stats: publicEnroll(ctx).stats() };
+  });
+
+  app.put("/api/v1/tailscale/funnel", perMinute(6), async (req): Promise<TsFunnelStatus> => {
+    const { ts, a } = admin(req);
+    const st = await ts.setFunnel(a, parse(tsFunnelSchema, req.body));
+    return { ...st, stats: publicEnroll(ctx).stats() };
   });
 }

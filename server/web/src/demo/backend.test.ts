@@ -316,6 +316,7 @@ describe("demo backend: writes", () => {
       ["DELETE", `/devices/${PHONE_SPARE}`, undefined],
       ["DELETE", "/tailscale/devices/nCi1CNTRL", undefined],
       ["PUT", "/tailscale/credentials/api", { kind: "token", token: "tskey-api-x-y" }],
+      ["PUT", "/tailscale/funnel", { enabled: true }],
       ["POST", "/auth/password", { current: "x", password: "y".repeat(12) }],
     ] as const) {
       const a = b.handle(method, `/api/v1${url}`, body);
@@ -368,8 +369,21 @@ describe("demo backend: writes", () => {
     const s = b.handle("POST", "/api/v1/sites", { name: "Harbour" });
     const sid = (s.body as { site: { id: string } }).site.id;
     expect(b.handle("DELETE", `/api/v1/sites/${sid}`).status).toBe(200);
-    const e = b.handle("POST", "/api/v1/enrollments", { name: "New tablet", hours: 2 }).body as { code: string; link: string };
+    const e = b.handle("POST", "/api/v1/enrollments", { name: "New tablet", hours: 2 }).body as { code: string; link: string; publicEnrollUrl: string | null };
     expect(e.link).toContain(e.code);
+    // public enrollment (Tailscale Funnel) is off in the demo, and stays off
+    expect(e.publicEnrollUrl).toBeNull();
+    expect(e.link).not.toContain("&p=");
+    expect(get(b, "/tailscale/funnel")).toMatchObject({ enabled: false, state: "off", publicUrl: null, port: 8443, path: "/api/v1/agent/enroll" });
+    expect(b.handle("PUT", "/api/v1/tailscale/funnel", { enabled: false }).status).toBe(200);
+    expect(b.handle("PUT", "/api/v1/tailscale/funnel", { enabled: "on" }).status).toBe(400);
+    expect(get(b, "/tailscale/funnel")["enabled"]).toBe(false);
+    // router codes: 1 h by default, at most 24 h; device codes as before
+    const rc = b.handle("POST", "/api/v1/enrollments", { kind: "router" }).body as { enrollment: { kind: string; createdAt: string; expiresAt: string } };
+    expect(rc.enrollment.kind).toBe("router");
+    expect(Math.round((Date.parse(rc.enrollment.expiresAt) - Date.parse(rc.enrollment.createdAt)) / 3_600_000)).toBe(1);
+    expect(b.handle("POST", "/api/v1/enrollments", { kind: "router", hours: 25 }).status).toBe(400);
+    expect((b.handle("POST", "/api/v1/enrollments", {}).body as { enrollment: { kind: string } }).enrollment.kind).toBe("device");
     const settings = { retention: { rawDays: 14, fiveMinDays: 60, hourDays: 365 }, telemetry: { intervalS: 30, watchIntervalS: 5, location: true } };
     expect(b.handle("PUT", "/api/v1/settings", settings).body).toEqual(settings);
     expect(b.handle("PUT", "/api/v1/settings", { ...settings, retention: { rawDays: 1, fiveMinDays: 1, hourDays: 1 } }).status).toBe(400);

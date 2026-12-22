@@ -13,7 +13,8 @@ services:
     hostname: ${TS_HOSTNAME:-segap-mgmt}
     restart: unless-stopped
 
-  # Joins the tailnet and serves https://<machine name>.<tailnet>.ts.net -> the server on 127.0.0.1:8080.
+  # Joins the tailnet and serves https://<machine name>.<tailnet>.ts.net -> the server on 127.0.0.1:8080 (serve.json,
+  # applied at each start). Public enrollment, when an admin turns it on, adds port 8443 through tshelper.
   tailscale:
     image: tailscale/tailscale:stable
     network_mode: service:netns
@@ -47,7 +48,8 @@ services:
     restart: unless-stopped
 
   # The only part of SegAP that may change Tailscale, and only in a few ways (login link, auth-key login, logout,
-  # turn on): root towards tailscaled, but no network, no capabilities and a read-only filesystem.
+  # turn on, publish or remove the public enrollment Funnel: POST /api/v1/agent/enroll on 8443 -> the server's
+  # 127.0.0.1:8082): root towards tailscaled, but no network, no capabilities and a read-only filesystem.
   tshelper:
     build: .
     image: segap-mgmt:latest

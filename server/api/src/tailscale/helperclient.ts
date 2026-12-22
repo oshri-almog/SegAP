@@ -10,7 +10,8 @@
  * socket, never in a log line or an error.
  */
 import http from "node:http";
-import { HELPER_ANSWER_MS, redactSecrets, type IpnStatus, type KeyLoginResult, type WhoIs } from "./types.js";
+import type { FunnelView } from "./funnel.js";
+import { HELPER_ANSWER_MS, redactSecrets, type FunnelChange, type IpnStatus, type KeyLoginResult, type WhoIs } from "./types.js";
 
 /** tshelper (reason "helper") or tailscaled behind it ("tailscaled") is not answering. */
 export class TsUnavailable extends Error {
@@ -79,6 +80,21 @@ export class TsHelper {
   /** Turns Tailscale back on after `tailscale down` (Stopped only). */
   async resume(): Promise<void> {
     await this.request("POST", "/v1/resume", {});
+  }
+
+  /** The public enrollment Funnel as tailscaled has it. */
+  funnel(): Promise<FunnelView> {
+    return this.request<FunnelView>("GET", "/v1/funnel", undefined, Math.min(HELPER_WAIT_MS.status, this.timeoutMs));
+  }
+
+  /** Publishes POST /api/v1/agent/enroll on 8443 through Funnel (Running only); the helper builds the configuration. */
+  funnelOn(): Promise<FunnelChange> {
+    return this.request<FunnelChange>("POST", "/v1/funnel/on", {});
+  }
+
+  /** Removes the Funnel (and anything on 8443). */
+  funnelOff(): Promise<FunnelChange> {
+    return this.request<FunnelChange>("POST", "/v1/funnel/off", {});
   }
 
   private request<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {

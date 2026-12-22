@@ -5,10 +5,10 @@
  * machine is its own), logging out, API access saved without the secret ever showing again, and the server's
  * Tailscale errors as they are shown.
  */
-import { CSRF_HEADER, CSRF_VALUE, SECRET_MASK, type TsDevice, type TsDevicesResponse, type TsStatus, type User } from "@segap/shared";
+import { CSRF_HEADER, CSRF_VALUE, SECRET_MASK, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus, type User } from "@segap/shared";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { admin, tsCredentials, tsDevice, tsDevices, tsStatus } from "./fixtures";
+import { admin, tsCredentials, tsDevice, tsDevices, tsFunnel, tsStatus } from "./fixtures";
 import { apiError, installHarness, ok, pathOf, renderAt } from "./harness";
 
 const h = installHarness();
@@ -608,6 +608,43 @@ describe("Admin → Tailscale", { timeout: 60_000 }, () => {
     await waitFor(() => expect(within(table).queryByText("Owner")).toBeNull());
     expect(within(table).getByText("Path")).toBeTruthy();
     expect(window.localStorage.getItem("segap.tailscale.devices.columns")).toBeNull();
+  });
+
+  it("public enrollment (Tailscale Funnel): off, turned on after a confirmation, why it is not published, then its URL", async () => {
+    const FUNNEL = "/api/v1/tailscale/funnel";
+    const pub = "https://segap-mgmt.example.ts.net:8443/api/v1/agent/enroll";
+    const policy = "The tailnet policy does not allow Funnel for this server: add nodeAttrs funnel for tag:segap-mgmt";
+    let current: TsFunnelStatus = tsFunnel;
+    h.read = (url) => (pathOf(url) === FUNNEL ? ok(current) : null);
+    h.write = (_method, url, body) => {
+      if (pathOf(url) !== FUNNEL) return ok({});
+      current = (body as { enabled: boolean }).enabled ? { ...tsFunnel, enabled: true, state: "error", error: policy } : tsFunnel;
+      return ok(current);
+    };
+    const card = async () => (await screen.findByText("Public enrollment (Tailscale Funnel)")).closest<HTMLElement>(".mantine-Paper-root")!;
+    await renderAt("/admin/tailscale");
+    const sw = await screen.findByRole("switch", { name: "Publish the enrollment endpoint" });
+    expect((sw as HTMLInputElement).checked).toBe(false);
+    expect(within(await card()).getByText("Off")).toBeTruthy();
+    fireEvent.click(sw);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Publish the enrollment endpoint to the internet/)).toBeTruthy();
+    expect(writes("PUT", FUNNEL)).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(writes("PUT", FUNNEL)).toHaveLength(1));
+    expect(writes("PUT", FUNNEL)[0]!.body).toEqual({ enabled: true });
+    expect((await screen.findByTestId("funnel-error")).textContent).toContain("add nodeAttrs funnel for tag:segap-mgmt");
+    expect(within(await card()).getByText("Not published")).toBeTruthy();
+    // once Tailscale publishes it, the page shows the public URL
+    current = { ...tsFunnel, enabled: true, state: "on", publicUrl: pub };
+    cleanup();
+    (await import("../App")).queryClient.clear();
+    await renderAt("/admin/tailscale");
+    expect((await screen.findByTestId("funnel-url")).textContent).toBe(pub);
+    expect(within(await card()).getByText("Published")).toBeTruthy();
+    // turning it off needs no confirmation
+    fireEvent.click(screen.getByRole("switch", { name: "Publish the enrollment endpoint" }));
+    await waitFor(() => expect(writes("PUT", FUNNEL).at(-1)!.body).toEqual({ enabled: false }));
   });
 
   it("logged no React errors", () => {

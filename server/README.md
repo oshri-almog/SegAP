@@ -180,6 +180,8 @@ report.
   you can approve, rename and remove machines and turn their key expiry off or back on. Without it, it lists
   only the machines this server can see.
 - **Tailscale API access** and **Stored auth key**: below.
+- **SegAP network nodes**: the tag of the keys the server creates for routers' Tailscale nodes.
+- **Public enrollment (Tailscale Funnel)**: [below](#public-enrollment-tailscale-funnel), off by default.
 
 A phone is linked to its machine by the tailnet address its agent connects from (recorded at every connection,
 and for phones enrolled earlier from their enrollment), or by the machines SegAP runs for a phone's networks
@@ -192,21 +194,57 @@ is paused, or when `MGMT_PUBLIC_URL` does not match the server's HTTPS address.
 The server never talks to tailscaled itself. A second container from the same image, `tshelper`, does: tailscaled
 lets only root (or its "operator", who gets everything) change it, so `tshelper` runs as root, but with no
 network, no capabilities and a read-only filesystem. Over a socket in the `tshelper-sock` volume (root and the
-server's group only) it offers the server three reads (the status, which machine has an address, the
-settings) and four changes, each only in the state it fits:
+server's group only) it offers the server four reads (the status, which machine has an address, the
+settings, the public enrollment Funnel) and six changes, each only in the state it fits:
 - a login link (while logged out);
 - logging in with an auth key (while logged out);
 - logging out (while logged in);
-- turning Tailscale on (while it is turned off).
+- turning Tailscale on (while it is turned off);
+- publishing the enrollment endpoint through Funnel (while logged in): exactly `POST /api/v1/agent/enroll` on
+  port 8443, to the server's public enrollment listener on 127.0.0.1:8082 ([Public enrollment](#public-enrollment-tailscale-funnel));
+- removing it (and any other Funnel, and anything on port 8443).
 
-It builds every request to tailscaled itself and takes no settings from the server. So even a compromised server
-could only log this machine out, or into another tailnet with a key of its choosing (cutting the server off);
-it could not read the HTTPS certificate's key, change `tailscale serve` or Funnel, or change any setting.
+It builds every request to tailscaled itself and takes no settings from the server: the serve configuration is
+tailscaled's own with only those Funnel entries added or removed. So even a compromised server could only log this
+machine out, or into another tailnet with a key of its choosing (cutting the server off), or publish or remove that
+one enrollment endpoint; it could not read the HTTPS certificate's key, publish anything else (443 is never funneled),
+or change any setting.
 `tailscale-sock`, tailscaled's own socket, gives full control of Tailscale: it is mounted in `tailscale` and
 `tshelper` only. Never mount it anywhere else.
 
 Without `MGMT_TS_HELPER` (or without the `tshelper` service) the page says "Not connected to Tailscale"; the
 tailnet's machines still show when there is API access.
+
+### Public enrollment (Tailscale Funnel)
+A router without Tailscale of its own (e.g. a GL-AR300M with little flash) cannot reach this server, which is on the
+tailnet only. *Admin → Tailscale → Public enrollment (Tailscale Funnel)* (off by default) publishes **only** the
+enrollment endpoint to the internet: `POST https://<server>.ts.net:8443/api/v1/agent/enroll`. The UI, the API and the
+devices' connections stay on port 443, which is never funneled. It takes only **router codes** (*Enrollment → New
+code → Router (OpenWrt)*: valid 1 hour by default, at most 24); with public enrollment on, they carry the public URL
+(the link's `p=`, and the `segapd ctl mgmt_enroll` line). A router without Tailscale enrolls there and, with
+[Tailscale API access](#tailscale-api-access) that creates keys, gets a single-use, pre-approved key (the *Tag for
+SegAP network nodes*) to join the tailnet, with this server's tailnet addresses; the server revokes it at the router's
+first connection over the tailnet, after an hour, or when the router is removed (a revocation Tailscale refuses is
+tried again). The key is in the enrollment answer only: never stored, logged or audited. Phones, and codes that are
+not router codes, never get one. Removing a router can also remove its Tailscale machines (the router's node and its
+networks' nodes) from the tailnet: a checkbox in the removal dialog, on by default.
+
+1. **Allow Funnel for this server** in your access policy (Access controls in the admin console), and keep HTTPS
+   certificates on:
+   ```json
+   "nodeAttrs": [ { "target": ["tag:segap-mgmt"], "attr": ["funnel"] } ]
+   ```
+   (this server must carry `tag:segap-mgmt`: *Tag this server…*). Without it the setting is saved but nothing is
+   published, and the page says what to add.
+2. Turn on *Publish the enrollment endpoint*. The page shows the public URL once Tailscale publishes it (the server
+   checks every 10 s and publishes it again after the tailscale container restarts).
+3. Create a router code and enroll the router; turn public enrollment off again when no router is waiting.
+
+The endpoint is hardened for the internet: router codes only, at most 5 attempts a minute and 20 an hour per address
+(an IPv6 address counts by its /56), 600 a minute in all, bodies of at most 4 KB, codes compared in constant time with
+one answer for any bad code; refused and rate-limited attempts are logged (without the code) and counted on the page,
+and an internet client is never told details of the server's set-up. Nothing but that route answers on port 8443.
+The listener is on 127.0.0.1:8082 inside the server's network namespace, where `tshelper` points the Funnel.
 
 ### Logging back in automatically
 With *Log back in automatically* on (the default), and an OAuth client that can create auth keys or a stored
@@ -481,6 +519,10 @@ read after the rotation shows up once more as a new revision. A Tailscale creden
   reach the port while it runs (on Docker Desktop through `host.docker.internal`), so stop it when you are done.
 - **Access policy:** let members reach `tag:segap-mgmt` on port 443 only, and give `tag:segap-mgmt` no access to
   other machines ([Tailscale API access](#tailscale-api-access), step 1).
+- **Public enrollment** (off by default) is the only part reachable from the internet while it is on: one route,
+  `POST /api/v1/agent/enroll` on port 8443, served by a listener of its own that has no other route, rate limited
+  per address and in all ([Public enrollment](#public-enrollment-tailscale-funnel)). Port 443 is never funneled, and
+  the server removes any Funnel its setting does not allow.
 - **OAuth client:** whoever has its secret can add pre-approved machines tagged `tag:segap-mgmt` and approve,
   re-tag or remove machines. It is stored encrypted and never shown, logged or audited. If the server may have
   been compromised, delete the client in the admin console, check its configuration log for keys it created,

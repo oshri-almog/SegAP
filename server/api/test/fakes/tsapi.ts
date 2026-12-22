@@ -80,7 +80,8 @@ export interface FakeTsApi {
   addDevice(d: Partial<ApiDevice> & { nodeId: string }): ApiDevice;
   addKey(k: Partial<FakeKey> & { id: string }): FakeKey;
   /** The next [times] requests to [route] get [status] {message}. */
-  fail(route: FakeRoute, status: number, o?: { times?: number; message?: string }): void;
+  /** With [o.id], only requests for that key or device (the route's :id) fail; others go through. */
+  fail(route: FakeRoute, status: number, o?: { times?: number; message?: string; id?: string }): void;
   /** Parks requests to [route] until release(); reached resolves when the first one arrives. */
   hold(route: FakeRoute): { reached: Promise<void>; release(): void };
   /** Every access token issued so far gets 401 from now on. */
@@ -130,7 +131,7 @@ export async function startFakeTsApi(opts: { now?: () => number } = {}): Promise
   const now = opts.now ?? Date.now;
   const clients = new Map<string, FakeOAuthClient>(); // by secret
   const tokens = new Map<string, Caller>();
-  const failures = new Map<FakeRoute, { status: number; message: string; times: number }[]>();
+  const failures = new Map<FakeRoute, { status: number; message: string; times: number; id: string | null }[]>();
   const holds = new Map<FakeRoute, { waiters: (() => void)[]; reached: () => void; released: boolean }>();
   let seq = 0;
   let nextNumericId = 1000;
@@ -176,7 +177,7 @@ export async function startFakeTsApi(opts: { now?: () => number } = {}): Promise
     },
     fail(route, status, o = {}) {
       const list = failures.get(route) ?? [];
-      list.push({ status, message: o.message ?? `forced ${status}`, times: o.times ?? 1 });
+      list.push({ status, message: o.message ?? `forced ${status}`, times: o.times ?? 1, id: o.id ?? null });
       failures.set(route, list);
     },
     hold(route) {
@@ -259,9 +260,11 @@ export async function startFakeTsApi(opts: { now?: () => number } = {}): Promise
       h.reached();
       await new Promise<void>((r) => h.waiters.push(r));
     }
-    const forced = failures.get(route)?.[0];
+    const list = failures.get(route) ?? [];
+    const at = list.findIndex((f) => f.id === null || f.id === id);
+    const forced = at >= 0 ? list[at] : undefined;
     if (forced) {
-      if (--forced.times <= 0) failures.get(route)!.shift();
+      if (--forced.times <= 0) list.splice(at, 1);
       return send(forced.status, { message: forced.message });
     }
 

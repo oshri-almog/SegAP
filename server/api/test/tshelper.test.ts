@@ -131,14 +131,17 @@ describe("LocalApi (tailscaled's socket, helper only)", () => {
     expect((await raw(r.ts.path, "GET", "/localapi/v0/status", undefined, { Host: "local-tailscaled.sock", Referer: "http://evil.example/" })).status).toBe(403);
   });
 
-  it("allows only the seven requests the helper needs, each with its one method", async () => {
+  it("allows only the requests the helper needs, each with its methods (serve-config: read and written for the Funnel)", async () => {
     const r = await rig();
-    expect([...LOCALAPI_PATHS].sort()).toEqual(["login-interactive", "logout", "prefs", "start", "status", "watch-ipn-bus", "whois"]);
+    expect([...LOCALAPI_PATHS].sort()).toEqual(["login-interactive", "logout", "prefs", "serve-config", "start", "status", "watch-ipn-bus", "whois"]);
     expect(Object.keys(LOCALAPI_REQUESTS).sort()).toEqual([...LOCALAPI_PATHS].sort());
+    expect(LOCALAPI_REQUESTS["serve-config"]).toEqual(["GET", "POST"]);
+    for (const p of LOCALAPI_PATHS) if (p !== "serve-config") expect(LOCALAPI_REQUESTS[p], p).toHaveLength(1);
     const refused: [string, string][] = [
       ["GET", "cert/segap-mgmt.tail0000.ts.net?type=pair"], // the TLS private key
-      ["POST", "serve-config"],
-      ["GET", "serve-config"],
+      ["PATCH", "serve-config"],
+      ["DELETE", "serve-config"],
+      ["POST", "serve-config/../prefs"],
       ["POST", "prefs"], // a settings change (PATCH is not even a possible method)
       ["PATCH", "prefs"],
       ["POST", "check-prefs"],

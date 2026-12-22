@@ -983,9 +983,9 @@ export function createWorld(now: number = Date.now()): World {
   /* ------------------------------------------------ enrollment codes */
 
   w.enrollments = [
-    { id: "e0000000-0000-4000-8000-000000000001", name: "Second van tablet", siteId: SITE_RIVER, createdAt: new Date(now - 3 * HOUR).toISOString(), expiresAt: new Date(now + 21 * HOUR).toISOString(), usedAt: null, deviceId: null, createdBy: "demo" },
-    { id: "e0000000-0000-4000-8000-000000000002", name: "Car head unit", siteId: null, createdAt: new Date(now - 12 * DAY - HOUR).toISOString(), expiresAt: new Date(now - 11 * DAY).toISOString(), usedAt: new Date(now - 12 * DAY).toISOString(), deviceId: PHONE_CAR, createdBy: "olga" },
-    { id: "e0000000-0000-4000-8000-000000000003", name: null, siteId: SITE_NORTH, createdAt: new Date(now - 9 * DAY).toISOString(), expiresAt: new Date(now - 8 * DAY).toISOString(), usedAt: null, deviceId: null, createdBy: "demo" },
+    { id: "e0000000-0000-4000-8000-000000000001", kind: "device", name: "Second van tablet", siteId: SITE_RIVER, createdAt: new Date(now - 3 * HOUR).toISOString(), expiresAt: new Date(now + 21 * HOUR).toISOString(), usedAt: null, deviceId: null, createdBy: "demo" },
+    { id: "e0000000-0000-4000-8000-000000000002", kind: "device", name: "Car head unit", siteId: null, createdAt: new Date(now - 12 * DAY - HOUR).toISOString(), expiresAt: new Date(now - 11 * DAY).toISOString(), usedAt: new Date(now - 12 * DAY).toISOString(), deviceId: PHONE_CAR, createdBy: "olga" },
+    { id: "e0000000-0000-4000-8000-000000000003", kind: "device", name: null, siteId: SITE_NORTH, createdAt: new Date(now - 9 * DAY).toISOString(), expiresAt: new Date(now - 8 * DAY).toISOString(), usedAt: null, deviceId: null, createdBy: "demo" },
   ];
 
   /* ------------------------------------------------ the audit log, newest first */

@@ -1,17 +1,22 @@
-/* Agent side: POST /agent/v1/enroll and the WebSocket GET /agent/v1/ws (server/PROTOCOL.md). */
+/*
+ * Agent side: POST /agent/v1/enroll and the WebSocket GET /agent/v1/ws (server/PROTOCOL.md). Enrollment itself is
+ * agents/enroll.ts (also behind the public endpoint, publicEnroll.ts).
+ */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { agentMessageSchema, enrollRequestSchema, PROTO_VERSION, type AgentMessage, type EnrollResponse, type Welcome } from "@segap/shared";
+import { agentMessageSchema, enrollRequestSchema, PROTO_VERSION, type AgentMessage, type Welcome } from "@segap/shared";
 import { audit } from "../audit.js";
 import { originAllowed } from "../auth.js";
 import { background } from "../background.js";
 import type { Ctx } from "../context.js";
-import { newToken, normalizeCode, sha256 } from "../crypto.js";
-import { exec, one, tx } from "../db.js";
+import { sha256 } from "../crypto.js";
+import { exec, one } from "../db.js";
+import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { getSettings } from "../services/settings.js";
 import { tsNodes } from "../tsnodes.js";
+import { enrollDevice } from "./enroll.js";
 import { AgentConnection } from "./hub.js";
 
 declare module "fastify" {
@@ -28,30 +33,11 @@ const PING_MS = 30_000;
 const DEAD_MS = 90_000;
 
 export function agentRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.post("/agent/v1/enroll", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
+  app.post("/agent/v1/enroll", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const body = parse(enrollRequestSchema, req.body);
-    const codeHash = sha256(normalizeCode(body.code));
-    const token = newToken();
-    const out = await tx(ctx.db, async (c) => {
-      const e = await one<{ id: string; name: string | null; site_id: string | null }>(c,
-        `SELECT id, name, site_id FROM enrollments WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() FOR UPDATE`,
-        [codeHash]);
-      if (!e) throw new HttpError(403, "forbidden", "unknown, used or expired enrollment code");
-      const platform = body.device.platform ?? "android";
-      const name = e.name || body.device.name || body.device.model || (platform === "openwrt" ? "SegAP router" : "SegAP phone");
-      const d = await one<{ id: string }>(c,
-        `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root, platform, os, arch, ts_auto_login)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $9 = 'openwrt') RETURNING id`,
-        [name, e.site_id, sha256(token), body.device.appVersion ?? null, body.device.appCode ?? null, body.device.model ?? null,
-          body.device.android ?? null, body.device.root ?? null, platform, body.device.os ?? null, body.device.arch ?? null]);
-      await exec(c, "UPDATE enrollments SET used_at = now(), device_id = $2 WHERE id = $1", [e.id, d!.id]);
-      await audit(c, { userId: null, action: "device.enroll", targetType: "device", targetId: d!.id, summary: `enrolled ${name}`,
-        details: { model: body.device.model, appVersion: body.device.appVersion, platform }, ip: req.ip });
-      return { deviceId: d!.id, name };
-    });
-    const res: EnrollResponse = { deviceId: out.deviceId, token, serverName: ctx.cfg.serverName };
-    void ctx.live.pushDevice(out.deviceId);
-    return res;
+    // the token (and for a router without Tailscale its key) is in this answer only
+    void reply.header("cache-control", "no-store");
+    return enrollDevice(ctx, body, { ip: req.ip, via: "tailnet" });
   });
 
   app.get("/agent/v1/ws", {
@@ -85,6 +71,8 @@ class AgentSession {
   private lastSeq: number | null = null;
   /** devices.connected_at as this connection's `hello` set it: a newer connection of the phone sets another. */
   private connectedAt: string | null = null;
+  /** What the server's log calls it: "router" (platform openwrt) once `hello` said so, else "device". */
+  private word = "device";
 
   constructor(private ctx: Ctx, private deviceId: string, private tokenHash: Buffer, private socket: WebSocket, private ip: string) {
     this.conn = new AgentConnection(deviceId, socket);
@@ -102,7 +90,7 @@ class AgentSession {
     this.socket.on("pong", () => { this.lastFrame = Date.now(); });
     this.pingTimer = setInterval(() => {
       if (Date.now() - this.lastFrame > DEAD_MS) {
-        this.ctx.log.info({ deviceId: this.deviceId }, "phone connection silent for 90 s: closing");
+        this.ctx.log.info({ deviceId: this.deviceId }, `${this.word} connection silent for 90 s: closing`);
         this.socket.terminate();
         return;
       }
@@ -134,7 +122,7 @@ class AgentSession {
       this.ctx.log.warn({ deviceId: this.deviceId, t, issues: r.error.issues.slice(0, 5) }, "invalid agent message");
       // a malformed answer must still settle its request
       const id = (json as { id?: unknown })?.id;
-      if (t === "res" && typeof id === "string") this.conn.settle(id, false, undefined, { code: "failed", message: "malformed answer from the phone" });
+      if (t === "res" && typeof id === "string") this.conn.settle(id, false, undefined, { code: "failed", message: `malformed answer from the ${this.word}` });
       return;
     }
     const m = r.data;
@@ -186,13 +174,13 @@ class AgentSession {
           // summary (profile and network names) for every user until a good one replaced it
           const problem = rev && config !== undefined ? phoneConfigProblem(config) : null;
           if (problem) {
-            ctx.log.warn({ deviceId: this.deviceId, problem }, "ignored a configuration from the phone");
+            ctx.log.warn({ deviceId: this.deviceId, problem }, `ignored a configuration from the ${this.word}`);
           } else if (rev && config && typeof config === "object") {
             const stored = await storeRevision(ctx.db, ctx.ring, "device", this.deviceId, rev, config as Record<string, unknown>, "device", null, null);
             await exec(ctx.db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [this.deviceId, rev]);
             if (stored) {
               await audit(ctx.db, { userId: null, action: "device.config.local", targetType: "device", targetId: this.deviceId,
-                summary: "configuration changed on the phone" });
+                summary: `configuration changed on the ${this.word}` });
             }
           }
         }
@@ -215,11 +203,11 @@ class AgentSession {
     }
     this.conn.caps = m.caps;
     // the device may have been removed (or its token replaced) since the upgrade
-    const row = await one<{ name: string; last_seq: number | null; connected_at: string }>(ctx.db,
+    const row = await one<{ name: string; last_seq: number | null; connected_at: string; platform: string }>(ctx.db,
       `UPDATE devices SET online = true, connected_at = now(), last_seen_at = now(), app_version = $2, app_code = $3,
               model = coalesce($4, model), android = coalesce($5, android), root = coalesce($6, root), caps = $7,
               os = coalesce($9, os), arch = coalesce($10, arch)
-        WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, connected_at::text AS connected_at`,
+        WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, connected_at::text AS connected_at, platform`,
       // the platform is the enrollment's: a hello never changes it (it decides who may get Tailscale keys)
       [this.deviceId, m.app.version, m.app.code ?? null, m.device.model ?? null, m.device.android ?? null, m.device.root ?? null, m.caps,
         this.tokenHash, m.device.os ?? null, m.device.arch ?? null]);
@@ -227,6 +215,7 @@ class AgentSession {
       this.socket.close(4001, "revoked");
       return;
     }
+    this.word = row.platform === "openwrt" ? "router" : "device";
     if (this.gone) {
       // closed (or kicked) while the UPDATE ran: not registered, and offline again unless a newer hello took over
       await exec(ctx.db, "UPDATE devices SET online = false WHERE id = $1 AND connected_at = $2::timestamptz", [this.deviceId, row.connected_at]);
@@ -246,9 +235,11 @@ class AgentSession {
     this.socket.send(JSON.stringify(welcome));
     this.welcomed = true;
     void ctx.live.pushDevice(this.deviceId);
-    ctx.log.info({ deviceId: this.deviceId, app: m.app.version, ip: this.ip }, "phone connected");
+    ctx.log.info({ deviceId: this.deviceId, platform: row.platform, app: m.app.version, ip: this.ip }, `${this.word} connected`);
     // the phone's tailnet address and machine, for Admin -> Tailscale (it connects through `tailscale serve`)
     background(ctx.log, "tailnet lookup failed", ctx.tailscale?.notePhone(this.deviceId, this.ip) ?? Promise.resolve(), { deviceId: this.deviceId });
+    // P5b: a router that enrolled without Tailscale is on the tailnet now: its enrollment key has done its job
+    background(ctx.log, "revoking the enrollment key failed", revokeEnrollKeyAtHello(ctx, this.deviceId, this.ip), { deviceId: this.deviceId });
     // fetch the config when the server's copy is not the phone's
     const latest = await one<{ rev: string }>(ctx.db, "SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [this.deviceId]);
     if (m.caps.includes("config") && (!latest || (m.configRev && latest.rev !== m.configRev))) {
@@ -276,7 +267,7 @@ class AgentSession {
         [this.deviceId, this.connectedAt]).catch(() => 0);
       void this.ctx.live.pushDevice(this.deviceId);
       tsNodes(this.ctx).onDisconnect(this.deviceId);
-      if (n) this.ctx.log.info({ deviceId: this.deviceId }, "phone disconnected");
+      if (n) this.ctx.log.info({ deviceId: this.deviceId }, `${this.word} disconnected`);
     }
   }
 }

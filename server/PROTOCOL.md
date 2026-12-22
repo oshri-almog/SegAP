@@ -21,9 +21,14 @@ SegAP routers (segapd on OpenWrt) speak the same protocol with a few optional ad
 - `device.platform` (`"android"` | `"openwrt"`, default android), `device.os` (≤ 120 characters), `device.arch`
   (≤ 40): routers only (see Routers). Another platform value is a `400`.
 - `200` → `{ "deviceId": "<uuid>", "token": "<base64url, 43 chars>", "serverName": "SegAP management" }`
-- `400` invalid body, `403` unknown/used/expired code, `429` too many attempts.
+  (`Cache-Control: no-store`)
+- `400` invalid body, `403` unknown/used/expired code (one answer for all three), `429` too many attempts.
+- `needsTailnet` (optional, routers only): see [Routers without Tailscale](#routers-without-tailscale-public-enrollment).
 
 The app stores `serverUrl`, `deviceId` and `token`. Enrolling again replaces them.
+
+**Enrollment link** (QR code): `segap://mgmt/enroll?u=<server URL>&c=<code>`, plus `&p=<public enrollment URL>`
+while public enrollment is on (below). All three values are URL-encoded. The app uses `u` and `c` as before.
 
 ## Connection
 
@@ -196,6 +201,56 @@ the app and older servers are unaffected.
   config at `hello`) and `"watch"` (without it no `watch.set` is sent); send `"tailscale-nodes"` only when
   `ts.authkey`/`ts.logout` are handled.
 
+### Routers without Tailscale: public enrollment
+
+A router without Tailscale of its own (P5b, e.g. a GL-AR300M with SegAP's full edition on a USB drive) cannot reach
+the server, which is on the tailnet only. When an admin turns on *Public enrollment (Tailscale Funnel)* (Admin →
+Tailscale), the server publishes **only** its enrollment endpoint to the internet through Tailscale Funnel:
+
+`POST https://<server>.ts.net:8443/api/v1/agent/enroll`
+
+- This full URL is the **public enrollment URL**: the link's `p=` and `EnrollmentCreated.publicEnrollUrl` of a
+  **router code** (only router codes carry it), and what the Enrollment page shows for one. POST to it as it is (do
+  not append `/agent/v1/enroll`).
+- It takes **router codes only** (created as such on the Enrollment page; valid 1 h by default, at most 24 h). Any
+  other code gets the same `403` as an unknown one, and stays usable on the tailnet.
+- Same request and answer as `POST /agent/v1/enroll`. Nothing else is published: every other path or method on 8443
+  is a `404`, and port 443 (UI, API, WebSocket) is never funneled.
+- While public enrollment is off the URL does not answer (Tailscale refuses the connection, or `404`).
+- Limits: at most 5 requests a minute and 20 an hour per client address (an IPv6 address counts by its /56), and 600
+  a minute in all: `429` `rate_limited` with `Retry-After` (seconds). The body is at most 4 KB (`413`), JSON only
+  (`415`). A bad code is the same `403` as on the tailnet.
+- The answer's TLS certificate is the server's own (`<server>.ts.net`), from Let's Encrypt: verify it as usual.
+
+With `"needsTailnet": true` in the request (top level; `device.needsTailnet` is accepted too), `device.platform`
+`"openwrt"` and a router code, the answer adds a key to join the tailnet:
+
+```json
+{ "deviceId": "…", "token": "…", "serverName": "SegAP management",
+  "tailscale": { "authKey": "tskey-auth-…", "tags": ["tag:segap-node"], "expiresAt": "2026-12-22T21:00:00.000Z",
+                 "hostname": "depot-router",
+                 "server": { "name": "segap-mgmt.tail1234.ts.net", "ips": ["100.101.0.1", "fd7a:115c:a1e0::1"] } } }
+```
+
+- `authKey`: single use, pre-approved, with the server's tag for SegAP network nodes (`tags`, by default
+  `tag:segap-node`). It is in this answer only: the server never stores, logs or audits it (only its ID). Use it once
+  (`tailscale up --authkey`), and never log or store it either.
+- `expiresAt`: when the server revokes it at the latest (1 h after it was made, whatever expiry Tailscale gave it).
+  The server also revokes it as soon as the router's first `hello` arrives over the tailnet (log the router's node in
+  before connecting), and when the device is removed.
+- `hostname`: a suggested machine name (the device's name as a DNS label); the router may use its own.
+- `server`: this server on the tailnet; `ips` always holds its Tailscale addresses (100.x and fd7a:…). Connect the
+  WebSocket to the tailnet `serverUrl` (`u`); when the router's DNS cannot resolve `*.ts.net` (or resolves it publicly,
+  where it leads to Funnel, which serves only enrollment), connect to one of `ips` with TLS SNI and `Host` set to
+  `name`.
+- Without the key, the enrollment is still done: `"tailscale": null` with `"tailscaleReason"` saying why: not a
+  router, not a router code, the server cannot read its own tailnet addresses right now (no key it could not use), or
+  something about the server's set-up (no Tailscale control, no Tailscale API access that creates keys, the API
+  refused). Through the public endpoint the last kind is always "the server could not create a Tailscale key; ask the
+  administrator" (the details are in the server's log). A request without `needsTailnet` gets neither field.
+
+The same `needsTailnet` works on `POST /agent/v1/enroll` over the tailnet (with a router code).
+
 ### Telemetry (`tel`, `tel.batch`, `status.get`)
 
 The phone part keeps its shape:
@@ -225,8 +280,10 @@ New optional top-level fields (all may be left out or `null`):
   `sharedWithUplink`: the radio also carries a Wi-Fi uplink. At most 8 radios.
 - `uplinks[]` (≤ 16): netifd uplinks (wan, wwan, tethering, modem_*). `name` (≤ 32) and `up` are required; `name`
   is what a network's `uplink` config field names. `internet`: segapd's check, when known.
-- `ts[]` (≤ 16): one entry per network that has its own Tailscale node (an exit node or a shared subnet). `group` and
-  `state` are required. `state`: tailscaled's BackendState (NeedsLogin, NeedsMachineAuth, Running, Starting,
+- `ts[]` (≤ 16): one entry per network that has its own Tailscale node (an exit node or a shared subnet), plus the
+  router-level node of a router enrolled without Tailscale (P5b) as `group: "router"`. `group` and
+  `state` are required. `nodeId` (optional): the node's stable ID (tailscaled's `Self.ID`); removing the device can
+  then remove that machine from the tailnet by it (else by `ip`). `state`: tailscaled's BackendState (NeedsLogin, NeedsMachineAuth, Running, Starting,
   Stopped, NoState) or segapd's own word (e.g. "unavailable", with `error`). `authUrl`: the login link while
   NeedsLogin (the server never stores it, and shows it to admins only). `exit`: when the network uses an exit node (`active`: its route
   is in use); `subnet`: when it shares its subnet (`approved`: in PrimaryRoutes). Phones may send `ts` later too.

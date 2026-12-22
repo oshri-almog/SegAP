@@ -63,8 +63,21 @@ export interface Site {
 export const siteCreateSchema = z.object({ name: z.string().min(1).max(80), notes: z.string().max(2000).optional() });
 export const sitePatchSchema = siteCreateSchema.partial();
 
+/**
+ * "device": a phone, or a router with Tailscale of its own, over the tailnet (POST /agent/v1/enroll). "router": a
+ * router code, also taken by the public enrollment endpoint (Tailscale Funnel), and the only kind that gives a router
+ * without Tailscale a key to join the tailnet.
+ */
+export const ENROLLMENT_KINDS = ["device", "router"] as const;
+export type EnrollmentKind = (typeof ENROLLMENT_KINDS)[number];
+/** How long a code is valid by default, and at most, by kind (hours). */
+export const ENROLLMENT_HOURS: Record<EnrollmentKind, { default: number; max: number }> = {
+  device: { default: 24, max: 168 },
+  router: { default: 1, max: 24 },
+};
 export interface Enrollment {
   id: string;
+  kind: EnrollmentKind;
   name: string | null;
   siteId: string | null;
   createdAt: string;
@@ -76,13 +89,32 @@ export interface Enrollment {
 export const enrollmentCreateSchema = z.object({
   name: z.string().max(80).optional(),
   siteId: z.string().uuid().optional(),
+  /** Default "device". */
+  kind: z.enum(ENROLLMENT_KINDS).optional(),
+  /** Default and maximum by kind (ENROLLMENT_HOURS). */
   hours: z.number().int().min(1).max(168).optional(),
+}).refine((b) => (b.hours ?? 0) <= ENROLLMENT_HOURS[b.kind ?? "device"].max, {
+  path: ["hours"], message: `a router code is valid at most ${ENROLLMENT_HOURS.router.max} h`,
 });
 export interface EnrollmentCreated {
   enrollment: Enrollment;
   code: string;
+  /** segap://mgmt/enroll?u=<serverUrl>&c=<code>, with &p=<publicEnrollUrl> while public enrollment is on. */
   link: string;
   serverUrl: string;
+  /** Router codes: the public enrollment URL (Tailscale Funnel) while it is on and published; null otherwise. */
+  publicEnrollUrl: string | null;
+}
+
+/**
+ * DELETE /devices/:id?removeTailnet=1: what happened to the device's Tailscale machines (the router-level node and
+ * its networks' nodes, as its last telemetry `ts[]` named them). `skipped`: why none was removed (no API access that
+ * can change machines, none reported).
+ */
+export interface DeviceTailnetRemoval {
+  removed: { group: string; nodeId: string; name: string }[];
+  failed: { group: string; message: string }[];
+  skipped: string | null;
 }
 
 export interface AuditEntry {

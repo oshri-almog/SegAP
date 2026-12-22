@@ -235,6 +235,8 @@ const ROUTES: [string, string, unknown?][] = [
   ["PUT", "/api/v1/tailscale/credentials/authkey", { key: "" }],
   ["DELETE", "/api/v1/tailscale/credentials/authkey"],
   ["PATCH", "/api/v1/tailscale/settings", { autoRelogin: true }],
+  ["GET", "/api/v1/tailscale/funnel"],
+  ["PUT", "/api/v1/tailscale/funnel", { enabled: true }],
 ];
 /** ROUTES with valid bodies (fresh synthetic secrets). */
 const validRoutes = (): [string, string, unknown?][] => ROUTES.map(([m, p, b]) => {
@@ -252,10 +254,10 @@ const validRoutes = (): [string, string, unknown?][] => ROUTES.map(([m, p, b]) =
 });
 
 describe("roles", () => {
-  it("viewers and operators get 403 on all 18 routes, and changes need the CSRF header", async () => {
+  it("viewers and operators get 403 on all 20 routes, and changes need the CSRF header", async () => {
     const r = await rig({ ts: RUNNING });
     const routes = validRoutes();
-    expect(routes).toHaveLength(18);
+    expect(routes).toHaveLength(20);
     for (const who of ["view", "op"]) {
       for (const [m, p, b] of routes) {
         const res = await call(m, p, b, who);
@@ -1697,6 +1699,9 @@ describe("without tshelper and without credentials", () => {
     expect(seen["POST /api/v1/tailscale/credentials/api/test-mint"]).toBe(409);
     expect(seen["DELETE /api/v1/tailscale/devices/nOTHER1CNTRL"]).toBe(409);
     expect(seen["PUT /api/v1/tailscale/credentials/authkey"]).toBe(200);
+    // public enrollment cannot be turned on without Tailscale control; its status says so
+    expect(seen["PUT /api/v1/tailscale/funnel"]).toBe(503);
+    expect((await call("GET", "/api/v1/tailscale/funnel")).json).toMatchObject({ enabled: false, state: "unavailable", publicUrl: null });
   });
 
   it("without the service every route is 503 tailscale_unavailable", async () => {

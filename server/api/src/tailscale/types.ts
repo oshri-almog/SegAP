@@ -32,6 +32,10 @@ export interface PeerStatus {
   CurAddr?: string;
   Created?: string;
   ShareeNode?: boolean;
+  /** Self only: the node's capabilities and node attributes ("https", "funnel", the funnel-ports URL...) as keys. */
+  CapMap?: Record<string, unknown> | null;
+  /** Self only, older form of CapMap. */
+  Capabilities?: string[] | null;
 }
 
 /** LocalAPI `GET status` (ipnstate.Status), the fields SegAP reads. */
@@ -67,6 +71,14 @@ export interface WhoIs {
 export type KeyLoginResult =
   | { ok: true; state: "Running" | "NeedsMachineAuth" }
   | { ok: false; restarted: boolean; message: string };
+
+/** tshelper's answer to POST /v1/funnel/on and /v1/funnel/off. changed: the serve configuration was written. */
+export interface FunnelChange {
+  state: "on" | "off";
+  changed: boolean;
+  /** On: the public enrollment URL. */
+  url?: string;
+}
 
 /**
  * How long tshelper takes at most to answer a request (helper.ts): a read, a change, an auth-key login. A

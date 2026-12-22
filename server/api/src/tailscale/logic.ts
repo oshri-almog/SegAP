@@ -7,9 +7,10 @@
  */
 import type { NetworkInterfaceInfo } from "node:os";
 import {
-  machineLabel, TS_DEFAULT_TAG, TS_NODE_TAG, TS_STATES, type TsDevice, type TsNodeKeys, type TsDevicePhone, type TsDevicesResponse, type TsLogoutCause, type TsRelogin,
-  type TsSelf, type TsState, type TsStatus,
+  machineLabel, PUBLIC_ENROLL_PATH, PUBLIC_ENROLL_PORT, TS_DEFAULT_TAG, TS_NODE_TAG, TS_STATES, type TsDevice, type TsFunnelStatus, type TsNodeKeys,
+  type TsDevicePhone, type TsDevicesResponse, type TsLogoutCause, type TsRelogin, type TsSelf, type TsState, type TsStatus,
 } from "@segap/shared";
+import { funnelAccess, funnelAccessProblem, type FunnelView } from "./funnel.js";
 import type { ApiDevice } from "./tsapi.js";
 import { redactSecrets, type IpnStatus, type PeerStatus } from "./types.js";
 
@@ -82,6 +83,10 @@ export interface TsRow {
   reclaim_result: string | null;
   /** The tag of login keys for SegAP network nodes (migration 010); null: the default (nodeKeyAbility). */
   node_tag: string | null;
+  /** Public enrollment through Tailscale Funnel (migration 011): the setting, and who changed it last and when. */
+  funnel_enabled: boolean;
+  funnel_changed_at: Date | null;
+  funnel_changed_by: string | null;
   updated_at: Date;
 }
 
@@ -98,7 +103,7 @@ export function newTsRow(over: Partial<TsRow> = {}): TsRow {
     approve_attempts: 0, approve_last_at: null,
     own_node_id: null, own_name: null, own_tags: [], own_key_expiry: null, own_key_expiry_disabled: null, own_seen_at: null,
     prev_node_id: null, prev_name: null, reclaim_attempts: 0, reclaim_next_at: null, reclaim_since: null, reclaim_result: null,
-    node_tag: null, updated_at: new Date(0),
+    node_tag: null, funnel_enabled: false, funnel_changed_at: null, funnel_changed_by: null, updated_at: new Date(0),
     ...over,
   };
 }
@@ -744,4 +749,52 @@ export function mapStatus(i: StatusInput): TsStatus {
     reclaim: row.prev_node_id ? { previousName: row.prev_name ?? "", result: row.reclaim_result } : null,
     relogin,
   };
+}
+
+/* ---------------------------------------------------------------- public enrollment (Tailscale Funnel) */
+
+export interface FunnelInput {
+  row: Pick<TsRow, "funnel_enabled" | "funnel_changed_at">;
+  /** The username of funnel_changed_by. */
+  changedBy: string | null;
+  /** tshelper is set up (MGMT_TS_HELPER). */
+  configured: boolean;
+  /** tailscaled's status (null: not answering, with [unavailable]). */
+  raw: IpnStatus | null;
+  unavailable: string | null;
+  /** What tshelper says tailscaled has, or why it could not say. */
+  view: FunnelView | null;
+  viewError: string | null;
+  /** The last failed attempt to put it as the setting says (null after one that worked). */
+  actionError: string | null;
+  checkedAt: number | null;
+}
+
+/** The Funnel as GET /tailscale/funnel shows it (without the request counts, which the route adds). */
+export function funnelStatusOf(i: FunnelInput): Omit<TsFunnelStatus, "stats"> {
+  const enabled = i.row.funnel_enabled;
+  const base = {
+    enabled, publicUrl: null as string | null, checkedAt: i.checkedAt != null ? new Date(i.checkedAt).toISOString() : null,
+    changedAt: isoOf(i.row.funnel_changed_at), changedBy: i.changedBy, port: PUBLIC_ENROLL_PORT, path: PUBLIC_ENROLL_PATH,
+  };
+  const out = (state: TsFunnelStatus["state"], error: string | null, publicUrl: string | null = null) => ({ ...base, state, error, publicUrl });
+  if (!i.configured) return out("unavailable", enabled ? "Tailscale control is not set up on this server (no tshelper: see README, Tailscale settings)" : null);
+  if (!i.raw) return out("unavailable", i.unavailable ?? "Tailscale is not answering");
+  if (i.raw.BackendState !== "Running") {
+    return enabled ? out("unavailable", `Not published while Tailscale is ${i.raw.BackendState}: it is published once this server is logged in`) : out("off", null);
+  }
+  if (!i.view) return out("unavailable", i.viewError ?? "could not read Tailscale's serve configuration");
+  if (!enabled) {
+    if (i.view.state === "off") return out("off", null);
+    return out("error", i.actionError
+      ? `Still published: ${i.actionError}`
+      : `Tailscale has a Funnel or a port ${PUBLIC_ENROLL_PORT} entry the setting does not allow (${i.view.funneled.join(", ") || "port " + PUBLIC_ENROLL_PORT}): it is removed at the next check`);
+  }
+  const tag = i.raw.Self?.Tags?.[0] ?? TS_DEFAULT_TAG;
+  const problem = funnelAccessProblem(funnelAccess(i.raw.Self), tag);
+  if (problem) return out("error", problem);
+  if (i.view.state === "on" && i.view.url) return out("on", null, i.view.url);
+  return out("error", i.actionError ?? (i.view.state === "other"
+    ? "Tailscale's serve configuration differs from the one SegAP sets: it is set again at the next check"
+    : "Not published yet: it is set up at the next check (within 10 s)"));
 }

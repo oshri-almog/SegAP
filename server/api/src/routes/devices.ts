@@ -2,13 +2,14 @@
 import type { FastifyInstance } from "fastify";
 import {
   configPutSchema, deviceListQuerySchema, devicePatchSchema, hotspotActionSchema, tsNodeLoginSchema, tsNodeLogoutSchema, hotspotResultSchema, logsResultSchema, networkEnableSchema,
-  pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail,
+  pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail, type DeviceTailnetRemoval,
 } from "@segap/shared";
 import { z } from "zod";
 import { audit } from "../audit.js";
 import { hasRole, requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { exec, iso, one } from "../db.js";
+import { revokeEnrollKey } from "../enrollKeys.js";
 import { badRequest, forbidden, idParam, notFound, parse, parseTime } from "../http.js";
 import { clearRevision, history, latestRevision, pushDeviceConfig, revision, storeChangeResult } from "../services/configs.js";
 import { deviceSummary, getDeviceRow, idNamesSql, listDevices, profileNames, toDeviceSummary } from "../services/devices.js";
@@ -93,15 +94,45 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     return { device: await deviceSummary(ctx.db, id) };
   });
 
-  app.delete("/api/v1/devices/:id", async (req) => {
+  /**
+   * Removes the device. Its enrollment key to the tailnet (a router enrolled without Tailscale) is revoked now; with
+   * `?removeTailnet=1` its Tailscale machines are removed from the tailnet too: the router-level node and its
+   * networks' nodes, as its last telemetry (`ts[]`) named them.
+   */
+  app.delete("/api/v1/devices/:id", async (req): Promise<{ tailnet?: DeviceTailnetRemoval }> => {
     const me = requireRole(req, "admin");
     const id = idParam(req);
+    const q = (req.query ?? {}) as Record<string, unknown>;
+    const removeTailnet = q["removeTailnet"] === "1" || q["removeTailnet"] === "true";
     const d = await mustExist(id);
     await exec(ctx.db, "UPDATE devices SET deleted_at = now(), token_hash = NULL, online = false WHERE id = $1", [id]);
     await exec(ctx.db, "UPDATE nodes SET via_device_id = NULL, via_serial = NULL WHERE via_device_id = $1", [id]);
     ctx.agents.kick(id);
-    await audit(ctx.db, { userId: me.id, action: "device.delete", targetType: "device", targetId: id, summary: `removed ${d.name}`, ip: req.ip });
-    return {};
+    await audit(ctx.db, { userId: me.id, action: "device.delete", targetType: "device", targetId: id, summary: `removed ${d.name}`,
+      details: { removeTailnet }, ip: req.ip });
+    // a failed revocation is kept and tried again by the sweep (enrollKeys.ts)
+    await revokeEnrollKey(ctx, id, "removed").catch((err: unknown) => ctx.log.warn({ err, deviceId: id }, "revoking the enrollment key failed"));
+    if (!removeTailnet) return {};
+    const nodes = Array.isArray((d.last_tel as { ts?: unknown } | null)?.ts) ? ((d.last_tel as { ts: unknown[] }).ts) : [];
+    const refs = nodes.filter((n): n is Record<string, unknown> => !!n && typeof n === "object").map((n) => ({
+      group: typeof n["group"] === "string" ? n["group"] : "?",
+      nodeId: typeof n["nodeId"] === "string" ? n["nodeId"] : null,
+      ip: typeof n["ip"] === "string" ? n["ip"] : null,
+      hostname: typeof n["hostname"] === "string" ? n["hostname"] : null,
+    }));
+    // the device is removed already: a failure here is reported, not thrown
+    const tailnet: DeviceTailnetRemoval = ctx.tailscale
+      ? await ctx.tailscale.removeMachines(refs).catch((err: unknown) => ({ removed: [], failed: [],
+        skipped: `the Tailscale API failed: ${err instanceof Error ? err.message : String(err)}` }))
+      : { removed: [], failed: [], skipped: "Tailscale control is not set up on this server" };
+    const parts = [
+      tailnet.removed.length ? `removed ${tailnet.removed.map((m) => m.name).join(", ")}` : null,
+      tailnet.failed.length ? `not removed: ${tailnet.failed.map((f) => `${f.group} (${f.message})`).join("; ")}` : null,
+      tailnet.skipped ? `none removed: ${tailnet.skipped}` : null,
+    ].filter(Boolean);
+    await audit(ctx.db, { userId: me.id, action: "device.tailnet.remove", targetType: "device", targetId: id,
+      summary: `${d.name}: its Tailscale machines: ${parts.join("; ") || "none"}`, details: tailnet, ip: req.ip });
+    return { tailnet };
   });
 
   /* ---------------------------------------------------------------- config */

@@ -1,7 +1,7 @@
-import { ActionIcon, Alert, Anchor, Badge, Button, Code, Group, Modal, NumberInput, Paper, Select, SimpleGrid, Stack, Tabs, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Badge, Button, Code, Group, Modal, NumberInput, Paper, SegmentedControl, Select, SimpleGrid, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconDeviceMobile, IconPlus, IconQrcode, IconRouter, IconTrash } from "@tabler/icons-react";
-import type { Enrollment, EnrollmentCreated } from "@segap/shared";
+import { IconAlertTriangle, IconPlus, IconQrcode, IconTrash } from "@tabler/icons-react";
+import { ENROLLMENT_HOURS, type Enrollment, type EnrollmentCreated, type EnrollmentKind } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -14,14 +14,19 @@ import { useSiteNames, useSiteOptions } from "../../components/filters";
 import { QrCode } from "../../components/QrCode";
 import { formatDateTime } from "../../lib/format";
 
+/** The two kinds of code, as the creation dialog offers them. */
+const KIND_LABEL: Record<EnrollmentKind, string> = { device: "Phone (SegAP app)", router: "Router (OpenWrt)" };
+
 function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (r: EnrollmentCreated) => void }) {
   const qc = useQueryClient();
   const siteOptions = useSiteOptions();
+  const [kind, setKind] = useState<EnrollmentKind>("device");
   const [name, setName] = useState("");
   const [siteId, setSiteId] = useState("");
-  const [hours, setHours] = useState<number>(24);
+  const [hours, setHours] = useState<number>(ENROLLMENT_HOURS.device.default);
+  const lim = ENROLLMENT_HOURS[kind];
   const create = useMutation({
-    mutationFn: () => api.post<EnrollmentCreated>("/enrollments", { name: name.trim() || undefined, siteId: siteId || undefined, hours }),
+    mutationFn: () => api.post<EnrollmentCreated>("/enrollments", { kind, name: name.trim() || undefined, siteId: siteId || undefined, hours }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: qk.enrollments });
       onCreated(r);
@@ -39,9 +44,24 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
           <Text size="sm" c="dimmed">
             A one-time code a phone or router uses to join this server. Optional: the name and site the device gets.
           </Text>
-          <TextInput label="Device name (optional)" placeholder="Field S10" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} data-autofocus />
+          <SegmentedControl
+            fullWidth
+            value={kind}
+            onChange={(v) => {
+              const k = v as EnrollmentKind;
+              setKind(k);
+              setHours(ENROLLMENT_HOURS[k].default);
+            }}
+            data={(["device", "router"] as const).map((k) => ({ value: k, label: KIND_LABEL[k] }))}
+          />
+          <Text size="xs" c="dimmed" data-testid="enroll-kind-help">
+            {kind === "router"
+              ? "A router code also works through public enrollment (Tailscale Funnel, when it is on), and gives a router without Tailscale a key to join the tailnet. Valid 1 hour by default, at most 24."
+              : "For a phone, or a router with Tailscale of its own, over the tailnet. It does not work through public enrollment."}
+          </Text>
+          <TextInput label="Device name (optional)" placeholder={kind === "router" ? "Depot router" : "Field S10"} value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} data-autofocus />
           <Select label="Site (optional)" data={siteOptions} value={siteId} onChange={(v) => setSiteId(v ?? "")} allowDeselect={false} />
-          <NumberInput label="Valid for (hours)" value={hours} onChange={(v) => setHours(typeof v === "number" ? v : 24)} min={1} max={168} allowDecimal={false} clampBehavior="strict" w={160} />
+          <NumberInput key={kind} label="Valid for (hours)" value={hours} onChange={(v) => setHours(typeof v === "number" ? v : lim.default)} min={1} max={lim.max} allowDecimal={false} clampBehavior="strict" w={160} />
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
@@ -56,9 +76,12 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   );
 }
 
-/** The one line that enrolls a router (segapd) from its shell. */
-export function routerEnrollCommand(serverUrl: string, code: string): string {
-  return `segapd ctl mgmt_enroll '${JSON.stringify({ server: serverUrl, code })}'`;
+/**
+ * The one line that enrolls a router (segapd) from its shell. With [publicUrl] (public enrollment on): a router
+ * without Tailscale enrolls there and gets a key to join the tailnet; one with Tailscale ignores it.
+ */
+export function routerEnrollCommand(serverUrl: string, code: string, publicUrl?: string | null): string {
+  return `segapd ctl mgmt_enroll '${JSON.stringify({ server: serverUrl, code, ...(publicUrl ? { publicUrl } : {}) })}'`;
 }
 
 function CodeLine({ label, value, mono = true, small = false }: { label: string; value: string; mono?: boolean; small?: boolean }) {
@@ -78,7 +101,8 @@ function CodeLine({ label, value, mono = true, small = false }: { label: string;
 }
 
 function RouterEnrollment({ r }: { r: EnrollmentCreated }) {
-  const command = routerEnrollCommand(r.serverUrl, r.code);
+  const publicUrl = r.publicEnrollUrl ?? null;
+  const command = routerEnrollCommand(r.serverUrl, r.code, publicUrl);
   return (
     <Stack gap="sm">
       <Text size="sm">On the router (SegAP installed), run this once over SSH:</Text>
@@ -95,85 +119,90 @@ function RouterEnrollment({ r }: { r: EnrollmentCreated }) {
         <CodeLine label="Server address" value={r.serverUrl} />
         <CodeLine label="Code" value={r.code} />
       </SimpleGrid>
-      <Text size="xs" c="dimmed">
-        The router reaches this server over its own Tailscale: log the router in to the tailnet first.
-      </Text>
+      <CodeLine label="Link (LuCI takes it too)" value={r.link} small />
+      {publicUrl ? (
+        <>
+          <CodeLine label="Public enrollment URL" value={publicUrl} small />
+          <Text size="xs" c="dimmed" data-testid="router-public-note">
+            A router without Tailscale enrolls through this public address (Tailscale Funnel) and gets a single-use key to join the tailnet; then it
+            talks to this server over the tailnet. A router with Tailscale of its own uses the server address as before.
+          </Text>
+        </>
+      ) : (
+        <Text size="xs" c="dimmed" data-testid="router-tailnet-note">
+          The router reaches this server over its own Tailscale: log the router in to the tailnet first. For a router without Tailscale, turn on
+          public enrollment (Admin → Tailscale) before creating a router code.
+        </Text>
+      )}
     </Stack>
   );
 }
 
-function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => void }) {
+/** A phone's code: the QR code, the code, the server address and the link. */
+function PhoneEnrollment({ r }: { r: EnrollmentCreated }) {
   return (
-    <Modal opened onClose={onClose} title="Enrollment code" size="lg" closeOnClickOutside={false}>
+    <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg">
+      <Stack align="center" gap="xs">
+        <QrCode text={r.link} size={220} />
+        <Text size="xs" c="dimmed" ta="center">
+          Scan with the phone's camera: it opens SegAP and enrolls.
+        </Text>
+      </Stack>
+      <Stack gap="sm">
+        <Stack gap={2}>
+          <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
+            Code
+          </Text>
+          <Group gap={6} wrap="nowrap">
+            <Title order={2} ff="monospace" style={{ letterSpacing: 2 }}>
+              {r.code}
+            </Title>
+            <CopyIcon value={r.code} />
+          </Group>
+        </Stack>
+        <Stack gap={2}>
+          <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
+            Server address
+          </Text>
+          <Group gap={6} wrap="nowrap">
+            <Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>
+              {r.serverUrl}
+            </Text>
+            <CopyIcon value={r.serverUrl} />
+          </Group>
+        </Stack>
+        <Stack gap={2}>
+          <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
+            Link
+          </Text>
+          <Group gap={6} wrap="nowrap">
+            <Text size="xs" ff="monospace" style={{ wordBreak: "break-all" }}>
+              {r.link}
+            </Text>
+            <CopyIcon value={r.link} />
+          </Group>
+        </Stack>
+        <Text size="xs" c="dimmed">
+          Without the camera: in SegAP open Management server, type the server address and the code. The phone needs
+          Tailscale connected to reach the server. A router with Tailscale of its own can use this code too (SegAP → Management in LuCI).
+        </Text>
+      </Stack>
+    </SimpleGrid>
+  );
+}
+
+function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => void }) {
+  const router = r.enrollment.kind === "router";
+  return (
+    <Modal opened onClose={onClose} title={router ? "Router enrollment code" : "Enrollment code"} size="lg" closeOnClickOutside={false}>
       <Stack gap="md">
         <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />}>
           The code is shown only now. Note it or scan it before closing this window.
         </Alert>
-        <Tabs defaultValue="phone" keepMounted={false}>
-          <Tabs.List mb="md">
-            <Tabs.Tab value="phone" leftSection={<IconDeviceMobile size={16} />}>
-              Phone (SegAP app)
-            </Tabs.Tab>
-            <Tabs.Tab value="router" leftSection={<IconRouter size={16} />}>
-              Router (OpenWrt)
-            </Tabs.Tab>
-          </Tabs.List>
-          <Tabs.Panel value="router">
-            <RouterEnrollment r={r} />
-          </Tabs.Panel>
-          <Tabs.Panel value="phone">
-        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg">
-          <Stack align="center" gap="xs">
-            <QrCode text={r.link} size={220} />
-            <Text size="xs" c="dimmed" ta="center">
-              Scan with the phone's camera: it opens SegAP and enrolls.
-            </Text>
-          </Stack>
-          <Stack gap="sm">
-            <Stack gap={2}>
-              <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
-                Code
-              </Text>
-              <Group gap={6} wrap="nowrap">
-                <Title order={2} ff="monospace" style={{ letterSpacing: 2 }}>
-                  {r.code}
-                </Title>
-                <CopyIcon value={r.code} />
-              </Group>
-            </Stack>
-            <Stack gap={2}>
-              <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
-                Server address
-              </Text>
-              <Group gap={6} wrap="nowrap">
-                <Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>
-                  {r.serverUrl}
-                </Text>
-                <CopyIcon value={r.serverUrl} />
-              </Group>
-            </Stack>
-            <Stack gap={2}>
-              <Text size="xs" c="dimmed" tt="uppercase" fw={700}>
-                Link
-              </Text>
-              <Group gap={6} wrap="nowrap">
-                <Text size="xs" ff="monospace" style={{ wordBreak: "break-all" }}>
-                  {r.link}
-                </Text>
-                <CopyIcon value={r.link} />
-              </Group>
-            </Stack>
-            <Text size="sm">
-              Valid until <b>{formatDateTime(r.enrollment.expiresAt)}</b> (<RelativeTime value={r.enrollment.expiresAt} />), once.
-            </Text>
-            <Text size="xs" c="dimmed">
-              Without the camera: in SegAP open Management server, type the server address and the code. The phone needs
-              Tailscale connected to reach the server.
-            </Text>
-          </Stack>
-        </SimpleGrid>
-          </Tabs.Panel>
-        </Tabs>
+        {router ? <RouterEnrollment r={r} /> : <PhoneEnrollment r={r} />}
+        <Text size="sm">
+          Valid until <b>{formatDateTime(r.enrollment.expiresAt)}</b> (<RelativeTime value={r.enrollment.expiresAt} />), once.
+        </Text>
         <Group justify="flex-end">
           <Button onClick={onClose}>Done</Button>
         </Group>
@@ -239,6 +268,12 @@ export function EnrollmentPage() {
               }
               columns={[
                 { key: "name", header: "Device name", render: (e) => e.name ?? <Text size="sm" c="dimmed">(the device's own)</Text>, sort: (e) => e.name },
+                {
+                  key: "kind",
+                  header: "For",
+                  render: (e) => (e.kind === "router" ? <Badge variant="light" color="grape">Router</Badge> : <Text size="sm">Phone</Text>),
+                  sort: (e) => e.kind ?? "device",
+                },
                 { key: "site", header: "Site", render: (e) => siteName(e.siteId) ?? "—", sort: (e) => siteName(e.siteId) },
                 {
                   key: "state",

@@ -13,11 +13,14 @@ import type { Ctx } from "./context.js";
 import { newToken } from "./crypto.js";
 import { installProcessHandlers } from "./background.js";
 import { createPool, exec, one } from "./db.js";
+import { startEnrollKeySweeper } from "./enrollKeys.js";
 import { Ingestor } from "./ingest.js";
 import { LiveHub } from "./live.js";
 import { buildLocalConsole, localConsoleAddress, writeConsoleCode } from "./localConsole.js";
 import { migrate } from "./migrate.js";
 import { onAudit } from "./audit.js";
+import { buildPublicEnroll } from "./publicEnroll.js";
+import { FUNNEL_BACKEND_PORT } from "./tailscale/funnel.js";
 import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
 import { RemotePoller } from "./services/poller.js";
@@ -87,6 +90,8 @@ async function main() {
   await app.listen({ host: cfg.host, port: cfg.port });
   app.log.info(`SegAP management server on ${cfg.host}:${cfg.port} (sources: ${cfg.allowSources}, public URL ${cfg.publicUrl})`);
 
+  const publicApp = await startPublicEnroll(ctx);
+  const stopSweeper = startEnrollKeySweeper(ctx);
   const consoleApp = await startLocalConsole(ctx);
   if (ctx.setup.token) {
     const alt = consoleApp ? " (or the local console, see above)" : "";
@@ -111,7 +116,9 @@ async function main() {
     ctx.poller?.stop();
     tailscale.stop();
     watchdog?.stop();
+    stopSweeper();
     agents.closeAll();
+    await publicApp?.close().catch(() => {});
     await consoleApp?.close().catch(() => {});
     await app.close().catch(() => {});
     await exec(db, "UPDATE devices SET online = false WHERE online").catch(() => {});
@@ -120,6 +127,26 @@ async function main() {
   };
   process.on("SIGTERM", () => void stop("SIGTERM"));
   process.on("SIGINT", () => void stop("SIGINT"));
+}
+
+/**
+ * The public enrollment listener (publicEnroll.ts) on 127.0.0.1:8082 (FUNNEL_BACKEND_PORT, fixed: tshelper points the
+ * Funnel there): what Tailscale Funnel reaches while public enrollment is on (it answers 404 while it is off). A
+ * failure is logged, never fatal.
+ */
+async function startPublicEnroll(ctx: Ctx): Promise<FastifyInstance | null> {
+  const port = FUNNEL_BACKEND_PORT;
+  let app: FastifyInstance | null = null;
+  try {
+    app = await buildPublicEnroll(ctx);
+    await app.listen({ host: "127.0.0.1", port });
+  } catch (err) {
+    ctx.log.error({ err }, `Public enrollment off: it could not listen on 127.0.0.1:${port}`);
+    await app?.close().catch(() => {});
+    return null;
+  }
+  ctx.log.info(`Public enrollment listener on 127.0.0.1:${port} (published through Tailscale Funnel only when turned on in Admin -> Tailscale)`);
+  return app;
 }
 
 /**

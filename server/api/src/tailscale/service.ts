@@ -13,6 +13,11 @@
  * briefly, then answer 409 busy. Status reads never take it. Reads from the Tailscale API that a round needs are
  * made before it takes the lock.
  *
+ * Public enrollment (Tailscale Funnel, P5b): the setting is in the row (off by default); every monitor round while
+ * Running puts tailscaled's serve configuration as the setting says, through tshelper (funnel.ts): it publishes
+ * exactly POST /api/v1/agent/enroll on 8443, re-publishes it after the tailscale container restarted (containerboot
+ * applies serve.json, which has only 443, at each start), and removes any Funnel the setting does not allow.
+ *
  * Secrets: decrypted per use, never cached, logged or audited; Tailscale errors are passed through
  * redactSecrets. Login links are shown in the status, never logged or audited. Errors leave as HttpError
  * (API.md): 503 tailscale_unavailable, 409 tailscale_state / tailscale_self / tailscale_no_credentials,
@@ -20,8 +25,8 @@
  */
 import os from "node:os";
 import {
-  machineLabel, parseTsKey, TS_DEFAULT_TAG, type TsNodeKeys, type TsOneOffKey, type TsOneOffKeyBody, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
-  type TsCredentialSaveResult, type TsDevice, type TsDevicesResponse, type TsKeyExpiryBody, type TsLoginBody, type TsLoginResult,
+  machineLabel, parseTsKey, TS_DEFAULT_TAG, type DeviceTailnetRemoval, type TsNodeKeys, type TsOneOffKey, type TsOneOffKeyBody, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
+  type TsCredentialSaveResult, type TsDevice, type TsDevicesResponse, type TsFunnelBody, type TsFunnelStatus, type TsKeyExpiryBody, type TsLoginBody, type TsLoginResult,
   type TsLogoutBody, type TsLogoutCause, type TsRenameBody, type TsSettingsPatch, type TsStatus, type TsTagSelfBody,
 } from "@segap/shared";
 import { isTailnetAddress } from "../app.js";
@@ -31,9 +36,10 @@ import type { Ctx } from "../context.js";
 import type { KeyRing } from "../crypto.js";
 import { iso, many, one, exec, type Db } from "../db.js";
 import { badRequest, HttpError, notFound } from "../http.js";
+import { FUNNEL_PORT, funnelAccess, funnelAccessProblem, type FunnelView } from "./funnel.js";
 import { TsHelperError, TsStateError, TsUnavailable, type TsHelper } from "./helperclient.js";
 import {
-  apiAbility, backoffMs, deviceFromApi, nodeKeyAbility, deviceFromPeer, hasTags, interfaceAddresses, isSelfDevice, logoutPauseReason, lookupFromDevice,
+  apiAbility, backoffMs, deviceFromApi, funnelStatusOf, nodeKeyAbility, deviceFromPeer, hasTags, interfaceAddresses, isSelfDevice, logoutPauseReason, lookupFromDevice,
   looksDeauthorized, mapStatus, matchPhones, mayAutoApprove, ms, normalizeIp, ownNodeStep, PAUSE_DEAUTHORIZED, pathOf,
   reclaimDone, reclaimFailed, reclaimGiveUp, reclaimStillOnline, selfIds, shouldUnpause, classifyNeedsLogin, decideRelogin,
   type NodeLookup, type PhoneRow, type SelfIds, type TsRow,
@@ -75,12 +81,34 @@ export interface TailscaleService {
    * when it cannot, 502 tailscale_api when the API refuses.
    */
   mintNodeKey(description: string, tags?: string[]): Promise<TsOneOffKey>;
-  /** Revokes a key this server created (best effort: a failure is logged, never thrown). */
-  deleteKey(keyId: string): Promise<void>;
+  /**
+   * Revokes a key this server created: true when it is gone (also when Tailscale did not know it any more), false
+   * when it could not be revoked now (no API access, or the API failed: logged, never thrown).
+   */
+  deleteKey(keyId: string): Promise<boolean>;
+  /**
+   * Removes a device's Tailscale machines (DELETE /devices/:id with removeTailnet), as its telemetry named them: by
+   * node ID, else by tailnet address. Never this server's own machine (nor any while it cannot tell which is its own)
+   * or one shared in from another tailnet. Needs API access that can change machines (else `skipped` says so).
+   */
+  removeMachines(refs: { group: string; nodeId?: string | null; ip?: string | null; hostname?: string | null }[]): Promise<DeviceTailnetRemoval>;
   /** POST /tailscale/keys/one-off: a key shown once to an admin (audited without the key). */
   oneOffKey(a: Actor, b: TsOneOffKeyBody): Promise<TsOneOffKey>;
   /** A phone's agent connected from [ip]: remember its tailnet address and machine (agents/routes.ts, after welcome). */
   notePhone(deviceId: string, ip: string): Promise<void>;
+  /** Public enrollment (Tailscale Funnel): the setting and what Tailscale has (the request counts are the route's). */
+  funnelStatus(fresh?: boolean): Promise<Omit<TsFunnelStatus, "stats">>;
+  /** PUT /tailscale/funnel: turns public enrollment on or off (audited when it changes), and applies it now. */
+  setFunnel(a: Actor, b: TsFunnelBody): Promise<Omit<TsFunnelStatus, "stats">>;
+  /** Whether public enrollment is on (the setting): the public listener answers only then. */
+  funnelEnabled(): Promise<boolean>;
+  /** The public enrollment URL while it is on and published (enrollment links get it as p=), else null. */
+  publicEnrollUrl(): Promise<string | null>;
+  /**
+   * This server on the tailnet: its HTTPS name and Tailscale IPs, from a status at most 60 s old (read now through
+   * tshelper when older). null while it is not logged in, or when they cannot be read.
+   */
+  serverTailnet(): Promise<{ name: string; ips: string[] } | null>;
   /** One monitor round; tests call it directly. */
   tick(): Promise<void>;
   /** A round every 10 s (an unref'd timer), the first one now. */
@@ -299,6 +327,10 @@ class Service implements TailscaleService {
   private apiDevicesPending: Promise<{ list: ApiDevice[]; at: number }> | null = null;
   private apiOkWrittenAt = 0;
   private apiErrorNoted = true;
+  // public enrollment: what tshelper last said tailscaled has, and the last failed attempt to change it
+  private funnelSeen: { view: FunnelView | null; error: string | null; at: number } | null = null;
+  private funnelActionError: string | null = null;
+  private funnelLogged: string | null = null;
 
   constructor(d: TailscaleDeps) {
     this.db = d.db;
@@ -523,6 +555,7 @@ class Service implements TailscaleService {
       if (state === "Running") await this.onRunning(row, raw, t0);
       else if (state === "NeedsMachineAuth") await this.onMachineAuth(row, raw, t0);
       else if (state === "NeedsLogin") await this.onNeedsLogin(row, raw, t0);
+      if (state === "Running") await this.funnelRound(row, raw0, t0);
     } finally {
       this.lastReachableState = state;
       if (state !== "Running") this.nonRunningSeenAt = t0;
@@ -661,6 +694,131 @@ class Service implements TailscaleService {
       summary: `automatic re-login paused: ${reason}`, details: { reason },
     });
     this.log.warn({ reason }, "Tailscale: automatic re-login paused");
+  }
+
+  /* ---------------------------------------------------------------- public enrollment (Tailscale Funnel) */
+
+  /**
+   * Puts the Funnel as the setting says (the caller holds loginLock; while Running): reads what tailscaled has, and
+   * turns it on or off when that differs. Nothing is published while the tailnet does not allow Funnel (the status
+   * says why). Never throws: a failure is kept for the status and logged once per distinct error.
+   */
+  private async funnelRound(row: TsRow, raw: IpnStatus, t: number): Promise<void> {
+    if (!this.helper || raw.BackendState !== "Running") return;
+    let view: FunnelView;
+    try {
+      view = await this.helper.funnel();
+    } catch (err) {
+      this.funnelSeen = { view: null, error: errorText(err), at: t };
+      return;
+    }
+    this.funnelSeen = { view, error: null, at: t };
+    const want = row.funnel_enabled;
+    const blocked = want && funnelAccessProblem(funnelAccess(raw.Self), raw.Self?.Tags?.[0] ?? TS_DEFAULT_TAG) !== null;
+    // on: publish it, unless the tailnet does not allow it; then (as when off) nothing else may stay funneled either,
+    // e.g. 443 set by hand where the policy allows 443 but not 8443
+    const ours = view.name ? `${view.name}:${FUNNEL_PORT}` : null;
+    const action: "on" | "off" | null = !want ? (view.state === "off" ? null : "off")
+      : blocked ? (view.funneled.some((hp) => hp !== ours) ? "off" : null)
+        : view.state === "on" ? null : "on";
+    if (!action) {
+      if (!blocked) this.funnelActionError = null;
+      return;
+    }
+    try {
+      const r = action === "on" ? await this.helper.funnelOn() : await this.helper.funnelOff();
+      this.funnelActionError = null;
+      this.funnelLogged = null;
+      const after = await this.helper.funnel().catch(() => null);
+      this.funnelSeen = { view: after ?? { ...view, state: r.state }, error: null, at: this.now() };
+      if (r.changed && action === "on") this.log.info({ url: r.url ?? null }, "Tailscale Funnel: public enrollment published");
+      else if (r.changed) {
+        this.log.warn({ removed: view.funneled }, want ? "Tailscale Funnel: removed a Funnel the tailnet policy does not allow ours beside"
+          : "Tailscale Funnel: removed (public enrollment is off)");
+      }
+    } catch (err) {
+      const message = errorText(err);
+      this.funnelActionError = message;
+      if (this.funnelLogged !== message) {
+        this.funnelLogged = message;
+        this.log.warn({ enabled: want, message }, want ? "Tailscale Funnel: could not publish public enrollment" : "Tailscale Funnel: could not remove it");
+      }
+    }
+  }
+
+  async funnelStatus(fresh = false): Promise<Omit<TsFunnelStatus, "stats">> {
+    const t = this.now();
+    const row = await store.loadRow(this.db);
+    if (this.helper && (fresh || this.rawAt == null || t - this.rawAt > STATUS_MAX_AGE_MS)) await this.observe(t);
+    const raw = this.raw;
+    if (this.helper && raw?.BackendState === "Running" && (fresh || !this.funnelSeen || t - this.funnelSeen.at > STATUS_MAX_AGE_MS)) {
+      try {
+        this.funnelSeen = { view: await this.helper.funnel(), error: null, at: t };
+      } catch (err) {
+        this.funnelSeen = { view: null, error: errorText(err), at: t };
+      }
+    }
+    const u = this.unavailable;
+    return funnelStatusOf({
+      row, changedBy: row.funnel_changed_by ? await this.username(row.funnel_changed_by) : null, configured: !!this.helper, raw,
+      unavailable: u ? unavailableError(new TsUnavailable(u.reason, u.detail)).message : null,
+      view: this.funnelSeen?.view ?? null, viewError: this.funnelSeen?.error ?? null, actionError: this.funnelActionError,
+      checkedAt: this.funnelSeen?.at ?? this.rawAt,
+    });
+  }
+
+  async setFunnel(a: Actor, b: TsFunnelBody): Promise<Omit<TsFunnelStatus, "stats">> {
+    return this.guard(async () => {
+      if (b.enabled && !this.helper) throw new HttpError(503, "tailscale_unavailable", NO_HELPER);
+      const release = await this.lockForChange();
+      try {
+        const t = this.now();
+        const before = await store.loadRow(this.db);
+        const changed = before.funnel_enabled !== b.enabled;
+        if (changed) await store.applyRow(this.db, { funnel_enabled: b.enabled, funnel_changed_at: new Date(t), funnel_changed_by: a.userId }, new Date(t));
+        const row = await store.loadRow(this.db);
+        this.funnelActionError = null;
+        this.funnelLogged = null;
+        const raw = this.helper ? await this.observe(t) : null;
+        if (raw) await this.funnelRound(row, raw, t);
+        const st = await this.funnelStatus();
+        if (changed) {
+          const detail = st.publicUrl ? `: ${st.publicUrl}` : st.error ? ` (${st.error})` : "";
+          await audit(this.db, {
+            userId: a.userId, action: "tailscale.funnel", targetType: "tailscale", targetId: "funnel",
+            summary: `turned public enrollment (Tailscale Funnel) ${b.enabled ? "on" : "off"}${detail}`,
+            details: { enabled: b.enabled, state: st.state, publicUrl: st.publicUrl, error: st.error }, ip: a.ip,
+          });
+          this.log.info({ by: await this.username(a.userId), enabled: b.enabled, state: st.state }, "Tailscale Funnel: public enrollment setting changed");
+        }
+        return st;
+      } finally {
+        release();
+      }
+    });
+  }
+
+  async funnelEnabled(): Promise<boolean> {
+    return (await store.loadRow(this.db)).funnel_enabled;
+  }
+
+  async publicEnrollUrl(): Promise<string | null> {
+    if (!(await this.funnelEnabled())) return null;
+    const f = await this.funnelStatus();
+    return f.state === "on" ? f.publicUrl : null;
+  }
+
+  async serverTailnet(): Promise<{ name: string; ips: string[] } | null> {
+    const of = (raw: IpnStatus | null | undefined) => {
+      if (!raw || raw.BackendState !== "Running") return null;
+      const name = raw.CertDomains?.[0] || (raw.Self?.DNSName ?? "").replace(/\.$/, "");
+      const ips = [...(raw.Self?.TailscaleIPs ?? raw.TailscaleIPs ?? [])].filter((ip) => isTailnetAddress(ip));
+      return name && ips.length ? { name, ips } : null;
+    };
+    const t = this.now();
+    const recent = this.lastGood && t - this.lastGood.at <= 60 * SEC ? of(this.lastGood.raw) : null;
+    if (recent || !this.helper) return recent;
+    return of(await this.observe(t));
   }
 
   /* ---------------------------------------------------------------- logging in */
@@ -1502,10 +1660,54 @@ class Service implements TailscaleService {
     });
   }
 
-  async deleteKey(keyId: string): Promise<void> {
+  async deleteKey(keyId: string): Promise<boolean> {
     const cred = this.credOf(await this.loadRow());
-    if (!cred) return;
-    await this.apiDo("delete a login key", () => this.api.deleteKey(cred, keyId)).catch(() => undefined);
+    if (!cred) return false;
+    // a 404 is "already gone": the API client resolves it
+    return this.apiDo("delete a login key", () => this.api.deleteKey(cred, keyId)).then(() => true, () => false);
+  }
+
+  async removeMachines(refs: { group: string; nodeId?: string | null; ip?: string | null; hostname?: string | null }[]): Promise<DeviceTailnetRemoval> {
+    return this.guard(async () => {
+      const out: DeviceTailnetRemoval = { removed: [], failed: [], skipped: null };
+      if (refs.length === 0) return { ...out, skipped: "it reported no Tailscale nodes" };
+      const t = this.now();
+      const row = await this.loadRow();
+      const ability = apiAbility(row, t);
+      const cred = ability.canAct ? this.credOf(row) : null;
+      if (!cred) {
+        return { ...out, skipped: ability.configured ? "the Tailscale API credential cannot change machines (it needs Devices: Core, write)" : NEEDS_API };
+      }
+      const list = (await this.apiDeviceList(cred, true, t)).list;
+      await this.refreshIdentity(t);
+      const ids = this.selfIdsNow(row, t);
+      for (const r of refs) {
+        const ip = r.ip ? normalizeIp(r.ip) : null;
+        const dev = r.nodeId ? list.find((d) => d.nodeId === r.nodeId) : ip ? list.find((d) => (d.addresses ?? []).some((a) => normalizeIp(a) === ip)) : undefined;
+        if (!dev) {
+          out.failed.push({ group: r.group, message: `not found in the tailnet (${r.nodeId ?? r.ip ?? r.hostname ?? "no node ID or address reported"}): removed already?` });
+          continue;
+        }
+        const self = isSelfDevice({ nodeId: dev.nodeId, ips: dev.addresses ?? [] }, ids);
+        if (self !== false) {
+          out.failed.push({ group: r.group, message: self ? "this server's own machine: not removed" : "cannot tell which machine is this server's own right now: not removed" });
+          continue;
+        }
+        if (dev.isExternal) {
+          out.failed.push({ group: r.group, message: "shared in from another tailnet: not removed" });
+          continue;
+        }
+        try {
+          await this.apiDo("remove a device's machine", () => this.api.deleteDevice(cred, dev.nodeId));
+          out.removed.push({ group: r.group, nodeId: dev.nodeId, name: this.nameOf(dev) });
+        } catch (err) {
+          if (!(err instanceof TsApiError)) throw err;
+          out.failed.push({ group: r.group, message: apiMessage(err) });
+        }
+      }
+      this.invalidateDevices();
+      return out;
+    });
   }
 
   async oneOffKey(a: Actor, b: TsOneOffKeyBody): Promise<TsOneOffKey> {

@@ -44,15 +44,48 @@ export const enrollRequestSchema = z.object({
     appCode: z.number().int().optional(),
     root: z.boolean().optional(),
     ...platformFields,
+    /** Accepted here too; `needsTailnet` at the top level is the documented place. */
+    needsTailnet: z.boolean().optional(),
   }),
+  /**
+   * P5b: a router without Tailscale of its own asks for a single-use key to join the tailnet (`tailscale` in the
+   * answer). Only for platform "openwrt"; anything else gets `tailscale: null` with a reason.
+   */
+  needsTailnet: z.boolean().optional(),
 });
 export type EnrollRequest = z.infer<typeof enrollRequestSchema>;
+
+/**
+ * P5b: the router-level Tailscale login in the enroll answer. `authKey`: single use, pre-approved, expires within
+ * 1 h, in this answer only (never stored or logged by the server). `hostname`: a suggestion (the device's name as a
+ * machine name). `server`: this server on the tailnet, to connect by address when the router cannot resolve
+ * `*.ts.net` (TLS SNI and Host = `name`).
+ */
+export interface EnrollTailscale {
+  authKey: string;
+  tags: string[];
+  expiresAt: string;
+  hostname: string;
+  server: { name: string; ips: string[] };
+}
 
 export interface EnrollResponse {
   deviceId: string;
   token: string;
   serverName: string;
+  /** Only when the request had needsTailnet: the key, or null (enrollment still done) with `tailscaleReason`. */
+  tailscale?: EnrollTailscale | null;
+  /** Only with `tailscale: null`: why there is no key. */
+  tailscaleReason?: string;
 }
+
+/**
+ * P5b: the public enrollment endpoint, published through Tailscale Funnel when an admin turns it on (Admin →
+ * Tailscale): `POST https://<server>.ts.net:8443/api/v1/agent/enroll`, the same request and answer as
+ * `POST /agent/v1/enroll` on the tailnet. Its full URL is the enrollment link's `p=`.
+ */
+export const PUBLIC_ENROLL_PORT = 8443;
+export const PUBLIC_ENROLL_PATH = "/api/v1/agent/enroll";
 
 /* ---------------------------------------------------------------- telemetry */
 
@@ -175,6 +208,8 @@ export type UplinkTelemetry = z.infer<typeof uplinkTelemetrySchema>;
 export const tsNodeTelemetrySchema = z.object({
   group: z.string().max(64),
   state: z.string().max(40),
+  /** The node's stable ID (tailscaled's Self.ID), when known: removing the device can remove the machine by it. */
+  nodeId: z.string().max(64).nullish(),
   hostname: z.string().max(80).nullish(),
   ip: z.string().max(64).nullish(),
   authUrl: z.string().max(400).nullish(),

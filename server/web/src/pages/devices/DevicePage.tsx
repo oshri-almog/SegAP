@@ -1,12 +1,12 @@
-import { Badge, Button, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconChartLine, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
-import type { DeviceSummary } from "@segap/shared";
+import type { DeviceSummary, DeviceTailnetRemoval } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { api, seg } from "../../api/client";
-import { notifySuccess } from "../../api/errors";
+import { notifySuccess, sentence } from "../../api/errors";
 import { qk, useDevice } from "../../api/hooks";
 import { useWatch } from "../../api/live";
 import { useRole } from "../../auth/roles";
@@ -92,27 +92,47 @@ export function DevicePage() {
   useWatch(id ? { deviceId: id } : null);
 
   const remove = useMutation({
-    mutationFn: () => api.del(`/devices/${seg(id)}`),
-    onSuccess: () => {
+    mutationFn: (removeTailnet: boolean) =>
+      api.del<{ tailnet?: DeviceTailnetRemoval }>(`/devices/${seg(id)}`, { query: { removeTailnet: removeTailnet ? 1 : undefined } }),
+    onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["devices"] });
-      notifySuccess("The device was removed. It must be enrolled again to reconnect.");
+      const t = r.tailnet;
+      const tail = !t ? "" : [
+        t.removed.length ? ` Removed from the tailnet: ${t.removed.map((m) => m.name).join(", ")}.` : "",
+        t.failed.length ? ` Not removed: ${t.failed.map((f) => `${f.group} (${f.message})`).join("; ")}.` : "",
+        t.skipped ? ` No Tailscale machine removed: ${sentence(t.skipped)}` : "",
+      ].join("");
+      notifySuccess(`The device was removed. It must be enrolled again to reconnect.${tail}`);
       navigate("/devices");
     },
   });
 
-  const confirmRemove = (name: string, noun: "phone" | "router") =>
+  const confirmRemove = (name: string, noun: "phone" | "router") => {
+    // routers: also remove their Tailscale machines (on by default)
+    const opts = { removeTailnet: noun === "router" };
     modals.openConfirmModal({
       title: `Remove ${name}?`,
       children: (
-        <Text size="sm">
-          Its token is revoked and its connection closed: the {noun} shows "This {noun} was removed from the management server"
-          until it is enrolled again. Its statistics are kept until the retention period ends.
-        </Text>
+        <Stack gap="sm">
+          <Text size="sm">
+            Its token is revoked and its connection closed: the {noun} shows "This {noun} was removed from the management server"
+            until it is enrolled again. Its statistics are kept until the retention period ends.
+          </Text>
+          {noun === "router" && (
+            <Checkbox
+              defaultChecked
+              onChange={(e) => (opts.removeTailnet = e.currentTarget.checked)}
+              label="Also remove its Tailscale machines from the tailnet"
+              description="The router's own node (when SegAP runs it) and its networks' nodes, as the router last reported them. Needs Tailscale API access that can change machines."
+            />
+          )}
+        </Stack>
       ),
       labels: { confirm: `Remove ${noun}`, cancel: "Cancel" },
       confirmProps: { color: "red" },
-      onConfirm: () => remove.mutate(),
+      onConfirm: () => remove.mutate(opts.removeTailnet),
     });
+  };
 
   return (
     <QueryView query={detail} loadingLabel="Loading the device…">

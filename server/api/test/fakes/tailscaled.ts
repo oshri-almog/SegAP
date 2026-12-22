@@ -1,13 +1,14 @@
 /*
  * A fake tailscaled LocalAPI on a socket (a named pipe on Windows), for tshelper and the Tailscale service
- * tests. It answers the seven requests tshelper may send, checks Host / Origin / Referer as tailscaled does,
- * keeps a settable state, streams the IPN bus, and records every request. Synthetic values only.
+ * tests. It answers the requests tshelper may send, checks Host / Origin / Referer as tailscaled does,
+ * keeps a settable state, streams the IPN bus, keeps a serve configuration (with tailscaled's ETag and If-Match
+ * rules), and records every request. Synthetic values only.
  *
  *   const ts = await startFakeTailscaled({ state: "NeedsLogin" });
  *   ts.onStart = () => "machineauth";      // what an auth-key login leads to
  *   ...; await ts.close();
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import type net from "node:net";
 import { unlinkSync } from "node:fs";
@@ -37,6 +38,13 @@ export interface FakeTailscaledOptions {
   whois?: Record<string, WhoIs>;
   certDomains?: string[] | null;
   onStart?: (key: string) => StartOutcome;
+  /** The serve configuration (default: what containerboot applies from tailscale/serve.json; null: none). */
+  serve?: Record<string, unknown> | null;
+}
+
+/** What containerboot applies from tailscale/serve.json for [name]: 443 -> the server, nothing funneled. */
+export function containerbootServe(name: string): Record<string, unknown> {
+  return { TCP: { "443": { HTTPS: true } }, Web: { [`${name}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:8080" } } } } };
 }
 
 /** A fresh socket path for a test server: a named pipe on Windows, a file in the temp folder elsewhere. */
@@ -72,6 +80,10 @@ export class FakeTailscaled {
   prefs: Record<string, unknown>;
   whois: Map<string, WhoIs>;
   certDomains: string[] | null;
+  /** The serve configuration (as tailscaled marshals it; null: none). */
+  serve: Record<string, unknown> | null;
+  /** Every serve configuration written (POST serve-config that was accepted), in order. */
+  serveWrites: (Record<string, unknown> | null)[] = [];
   health: string[] = [];
   version = "1.104.7-tfake";
   onStart: (key: string) => StartOutcome;
@@ -110,6 +122,12 @@ export class FakeTailscaled {
     this.whois = new Map(Object.entries(o.whois ?? {}));
     this.certDomains = o.certDomains === undefined ? ["segap-mgmt.tail0000.ts.net"] : o.certDomains;
     this.onStart = o.onStart ?? (() => "running");
+    this.serve = o.serve === undefined ? containerbootServe(this.certDomains?.[0] ?? "segap-mgmt.tail0000.ts.net") : o.serve;
+  }
+
+  /** tailscaled's ETag of the serve configuration: the SHA-256 of its JSON. */
+  serveEtag(): string {
+    return createHash("sha256").update(JSON.stringify(this.serve)).digest("hex");
   }
 
   /** The requests that changed something (POST), by name. */
@@ -328,6 +346,25 @@ export class FakeTailscaled {
           } else if (this.state === "Stopped" && b.UpdatePrefs?.["WantRunning"] === true) {
             this.setState(this.haveNodeKey ? "Running" : "NeedsLogin");
           }
+          return;
+        }
+        case "GET serve-config": {
+          const text = JSON.stringify(this.serve);
+          return send(() => {
+            res.writeHead(200, { "Content-Type": "application/json", Etag: this.serveEtag() });
+            res.end(text);
+          });
+        }
+        case "POST serve-config": {
+          const ifMatch = req.headers["if-match"];
+          if (typeof ifMatch === "string" && ifMatch !== "" && ifMatch !== this.serveEtag()) return plain(412, "etag mismatch");
+          // setServeConfigLocked needs a netmap
+          if (this.state !== "Running") return plain(500, JSON.stringify({ error: "updating config: netMap is nil" }));
+          if (body !== null && (typeof body !== "object" || Array.isArray(body))) return plain(400, "invalid JSON");
+          this.serve = (body ?? null) as Record<string, unknown> | null;
+          this.serveWrites.push(this.serve);
+          res.writeHead(200);
+          res.end();
           return;
         }
         case "POST login-interactive":

@@ -1,8 +1,8 @@
 /* Users, sites, enrollment codes, the audit log and server settings. */
 import type { FastifyInstance } from "fastify";
 import {
-  enrollmentCreateSchema, retentionProblem, settingsSchema, siteCreateSchema, sitePatchSchema, userCreateSchema, userPatchSchema,
-  type Enrollment, type EnrollmentCreated, type Site,
+  ENROLLMENT_HOURS, enrollmentCreateSchema, retentionProblem, settingsSchema, siteCreateSchema, sitePatchSchema, userCreateSchema, userPatchSchema,
+  type Enrollment, type EnrollmentCreated, type EnrollmentKind, type Site,
 } from "@segap/shared";
 import { z } from "zod";
 import { audit, listAudit } from "../audit.js";
@@ -15,6 +15,7 @@ import { getSettings, saveSettings } from "../services/settings.js";
 
 interface EnrollRow {
   id: string;
+  kind: EnrollmentKind;
   name: string | null;
   site_id: string | null;
   created_at: Date;
@@ -24,7 +25,7 @@ interface EnrollRow {
   created_by_name: string | null;
 }
 const toEnrollment = (r: EnrollRow): Enrollment => ({
-  id: r.id, name: r.name, siteId: r.site_id, createdAt: iso(r.created_at)!, expiresAt: iso(r.expires_at)!,
+  id: r.id, kind: r.kind, name: r.name, siteId: r.site_id, createdAt: iso(r.created_at)!, expiresAt: iso(r.expires_at)!,
   usedAt: iso(r.used_at), deviceId: r.device_id, createdBy: r.created_by_name,
 });
 
@@ -162,15 +163,21 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post("/api/v1/enrollments", async (req) => {
     const me = requireRole(req, "admin");
     const b = parse(enrollmentCreateSchema, req.body);
+    const kind = b.kind ?? "device";
+    const hours = b.hours ?? ENROLLMENT_HOURS[kind].default;
     const code = newEnrollmentCode();
     const r = await one<{ id: string }>(ctx.db,
-      `INSERT INTO enrollments (code_hash, name, site_id, created_by, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5)) RETURNING id`,
-      [sha256(normalizeCode(code)), b.name ?? null, b.siteId ?? null, me.id, b.hours ?? 24]);
+      `INSERT INTO enrollments (code_hash, name, site_id, created_by, expires_at, kind)
+       VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5), $6) RETURNING id`,
+      [sha256(normalizeCode(code)), b.name ?? null, b.siteId ?? null, me.id, hours, kind]);
     const row = await one<EnrollRow>(ctx.db, `${enrollSelect} WHERE e.id = $1`, [r!.id]);
     await audit(ctx.db, { userId: me.id, action: "enrollment.create", targetType: "enrollment", targetId: r!.id,
-      summary: `enrollment code${b.name ? ` for ${b.name}` : ""}, valid ${b.hours ?? 24} h`, ip: req.ip });
-    const link = `segap://mgmt/enroll?u=${encodeURIComponent(ctx.cfg.publicUrl)}&c=${encodeURIComponent(code)}`;
-    const out: EnrollmentCreated = { enrollment: toEnrollment(row!), code, link, serverUrl: ctx.cfg.publicUrl };
+      summary: `${kind === "router" ? "router " : ""}enrollment code${b.name ? ` for ${b.name}` : ""}, valid ${hours} h`, details: { kind, hours }, ip: req.ip });
+    // router codes only: the public enrollment URL (Tailscale Funnel) while it is on and published
+    const publicEnrollUrl = kind === "router" && ctx.tailscale ? await ctx.tailscale.publicEnrollUrl().catch(() => null) : null;
+    const link = `segap://mgmt/enroll?u=${encodeURIComponent(ctx.cfg.publicUrl)}&c=${encodeURIComponent(code)}`
+      + (publicEnrollUrl ? `&p=${encodeURIComponent(publicEnrollUrl)}` : "");
+    const out: EnrollmentCreated = { enrollment: toEnrollment(row!), code, link, serverUrl: ctx.cfg.publicUrl, publicEnrollUrl };
     return out;
   });
 

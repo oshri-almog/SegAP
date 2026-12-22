@@ -1,6 +1,6 @@
 /* API answers for the render smoke tests (shapes from API.md and @segap/shared). */
 import type { ApRecommendation, BestApCell, CoverageCell, DeviceSummary, GeoMap, NodeSummary, Overview, Site, Topology, TopologyNode, TrackPoint, UnitDetails, User } from "@segap/shared";
-import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsStatus } from "@segap/shared";
+import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus } from "@segap/shared";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -651,6 +651,12 @@ export const tsCredentials: TsCredentials = {
     reason: "tag:segap-node is not one of the OAuth client's tags (tag:segap-mgmt): Tailscale accepts it only when one of them owns it (tagOwners in the access policy)" },
 };
 
+/** Public enrollment (Tailscale Funnel): off. */
+export const tsFunnel: TsFunnelStatus = {
+  enabled: false, state: "off", publicUrl: null, error: null, checkedAt: iso(5000), changedAt: null, changedBy: null, port: 8443, path: "/api/v1/agent/enroll",
+  stats: { since: iso(3_600_000), requests: 0, enrolled: 0, failed: 0, rateLimited: 0, lastFailureAt: null },
+};
+
 export function respond(method: string, path: string): { status: number; body: unknown } {
   const p = path.replace(/\?.*$/, "");
   const ok = (body: unknown) => ({ status: 200, body });
@@ -692,11 +698,12 @@ export function respond(method: string, path: string): { status: number; body: u
   if (p === "/api/v1/geo/best-ap") return ok({ cells: bestAp });
   if (p === "/api/v1/geo/recommendations") return ok({ recommendations });
   if (p.endsWith("/track")) return ok({ points: track, telemetryIntervalS: trackIntervalS });
-  if (p === "/api/v1/enrollments") return ok({ enrollments: [{ id: "e1", name: "New phone", siteId: "s1", createdAt: iso(3_600_000), expiresAt: new Date(now + 3_600_000).toISOString(), usedAt: null, deviceId: null, createdBy: "admin" }] });
+  if (p === "/api/v1/enrollments") return ok({ enrollments: [{ id: "e1", kind: "device", name: "New phone", siteId: "s1", createdAt: iso(3_600_000), expiresAt: new Date(now + 3_600_000).toISOString(), usedAt: null, deviceId: null, createdBy: "admin" }] });
   if (p === "/api/v1/audit") return ok({ entries: overview.recentEvents });
   if (p === "/api/v1/settings") return ok({ retention: { rawDays: 30, fiveMinDays: 180, hourDays: 1095 }, telemetry: { intervalS: 60, watchIntervalS: 5, location: true } });
   if (p === "/api/v1/tailscale/status") return ok(tsStatus);
   if (p === "/api/v1/tailscale/devices") return ok(tsDevices);
   if (p === "/api/v1/tailscale/credentials") return ok(tsCredentials);
+  if (p === "/api/v1/tailscale/funnel") return ok(tsFunnel);
   return { status: 404, body: { error: { code: "not_found", message: `no fixture for ${method} ${p}` } } };
 }

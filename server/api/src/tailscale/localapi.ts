@@ -1,22 +1,27 @@
 /*
  * tailscaled's LocalAPI over its unix socket, as tshelper (root) uses it. Only tshelper may use this: whoever
  * reaches tailscaled's socket as root controls Tailscale completely (the TLS key, serve, every setting). So the
- * one way out, call(), accepts only the seven requests the helper needs (LOCALAPI_REQUESTS); anything else is
+ * one way out, call(), accepts only the nine requests the helper needs (LOCALAPI_REQUESTS); anything else is
  * a programming error and throws before a byte is sent.
  *
- * Requests carry `Host: local-tailscaled.sock` and no Origin or Referer, else LocalAPI answers 403.
+ * Requests carry `Host: local-tailscaled.sock` and no Origin or Referer, else LocalAPI answers 403. The only
+ * other header ever sent is If-Match on a serve-config write (the ETag of the configuration it replaces).
  */
 import http from "node:http";
 import { redactSecrets, type IpnStatus, type WhoIs } from "./types.js";
 
 /** The LocalAPI paths tshelper uses, and nothing else. */
-export const LOCALAPI_PATHS = ["status", "prefs", "whois", "watch-ipn-bus", "start", "login-interactive", "logout"] as const;
+export const LOCALAPI_PATHS = ["status", "prefs", "whois", "watch-ipn-bus", "start", "login-interactive", "logout", "serve-config"] as const;
 export type LocalApiPath = (typeof LOCALAPI_PATHS)[number];
 
-/** Each allowed path with its one method: reads are GET, the three writes POST (never PATCH prefs). */
-export const LOCALAPI_REQUESTS: Readonly<Record<LocalApiPath, "GET" | "POST">> = {
-  status: "GET", prefs: "GET", whois: "GET", "watch-ipn-bus": "GET",
-  start: "POST", "login-interactive": "POST", logout: "POST",
+/**
+ * Each allowed path with its methods: reads are GET, the writes POST (never PATCH prefs). serve-config is read
+ * and written (the public enrollment Funnel, funnel.ts: the helper builds the configuration itself).
+ */
+export const LOCALAPI_REQUESTS: Readonly<Record<LocalApiPath, readonly ("GET" | "POST")[]>> = {
+  status: ["GET"], prefs: ["GET"], whois: ["GET"], "watch-ipn-bus": ["GET"],
+  start: ["POST"], "login-interactive": ["POST"], logout: ["POST"],
+  "serve-config": ["GET", "POST"],
 };
 
 /** LocalAPI refuses any other Host (DNS-rebinding protection). */
@@ -50,7 +55,7 @@ const down = (err: unknown): TailscaledDown => {
 /** Throws unless [path] (before any query) is an allowed name and [method] is its method. */
 function checkRequest(method: string, path: string): void {
   const name = path.split("?")[0] ?? "";
-  if (!Object.hasOwn(LOCALAPI_REQUESTS, name) || LOCALAPI_REQUESTS[name as LocalApiPath] !== method) {
+  if (!Object.hasOwn(LOCALAPI_REQUESTS, name) || !LOCALAPI_REQUESTS[name as LocalApiPath].includes(method as "GET" | "POST")) {
     throw new Error(`LocalAPI request not allowed: ${method} ${name}`);
   }
 }
@@ -84,10 +89,10 @@ export class LocalApi {
 
   /**
    * The only way to tailscaled. [path] is an allowed name plus an optional query ("status?peers=false"), and
-   * [method] must be that name's method. Connection errors and timeouts become TailscaledDown; the status and
-   * body are returned as they are (the methods below turn a non-2xx into LocalApiError).
+   * [method] must be one of that name's methods. Connection errors and timeouts become TailscaledDown; the status,
+   * body and ETag are returned as they are (the methods below turn a non-2xx into LocalApiError).
    */
-  call(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; text: string }> {
+  call(method: "GET" | "POST", path: string, body?: unknown, ifMatch?: string): Promise<{ status: number; text: string; etag: string | null }> {
     try {
       checkRequest(method, path);
     } catch (err) {
@@ -106,6 +111,7 @@ export class LocalApi {
           headers: {
             Host: LOCALAPI_HOST,
             ...(data !== undefined ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}),
+            ...(ifMatch ? { "If-Match": ifMatch } : {}),
           },
         },
         (res) => {
@@ -113,7 +119,8 @@ export class LocalApi {
           res.on("data", (c: Buffer) => chunks.push(c));
           res.on("end", () => {
             clearTimeout(timer);
-            resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") });
+            const etag = res.headers["etag"];
+            resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8"), etag: typeof etag === "string" ? etag : null });
           });
           res.on("error", (err) => {
             clearTimeout(timer);
@@ -175,6 +182,29 @@ export class LocalApi {
 
   async logout(): Promise<void> {
     await this.json("POST", "logout");
+  }
+
+  /** The serve configuration (null: none) and its ETag, for a write that must not undo a change made meanwhile. */
+  async serveConfig(): Promise<{ config: Record<string, unknown> | null; etag: string | null }> {
+    const r = await this.call("GET", "serve-config");
+    if (r.status < 200 || r.status > 299) throw new LocalApiError(r.status, errorText(r.status, r.text));
+    let v: unknown;
+    try {
+      v = r.text.trim() === "" ? null : JSON.parse(r.text);
+    } catch {
+      throw new LocalApiError(r.status, "tailscaled answered GET serve-config with something that is not JSON");
+    }
+    if (v !== null && (typeof v !== "object" || Array.isArray(v))) throw new LocalApiError(r.status, "tailscaled answered GET serve-config with something that is not a configuration");
+    return { config: v as Record<string, unknown> | null, etag: r.etag };
+  }
+
+  /**
+   * Replaces the serve configuration. With [etag], only if it is still the one read (412, LocalApiError status
+   * 412, when it changed meanwhile).
+   */
+  async setServeConfig(config: Record<string, unknown>, etag: string | null): Promise<void> {
+    const r = await this.call("POST", "serve-config", config, etag ?? undefined);
+    if (r.status < 200 || r.status > 299) throw new LocalApiError(r.status, errorText(r.status, r.text));
   }
 
   /**

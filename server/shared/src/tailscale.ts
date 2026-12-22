@@ -178,6 +178,42 @@ export const tsAuthKeySchema = z.object({
 });
 export type TsAuthKeyBody = z.infer<typeof tsAuthKeySchema>;
 
+/* ---------------------------------------------------------------- public enrollment (Tailscale Funnel) */
+
+/**
+ * Admin → Tailscale, "Public enrollment (Tailscale Funnel)": publishes only `POST /api/v1/agent/enroll` on port 8443
+ * to the internet, so a router without Tailscale can enroll (and get a key to join the tailnet). Off by default.
+ *
+ * `state`: "on" published (`publicUrl`); "off" nothing published; "error" the setting and what Tailscale has differ,
+ * or the tailnet does not allow it (`error` says why and what to do); "unavailable" no Tailscale control, Tailscale
+ * not answering or not logged in.
+ */
+export type TsFunnelState = "on" | "off" | "error" | "unavailable";
+export interface TsFunnelStats {
+  /** Counted since the server started. */
+  since: string;
+  requests: number;
+  enrolled: number;
+  /** Refused codes and invalid requests. */
+  failed: number;
+  rateLimited: number;
+  lastFailureAt: string | null;
+}
+export interface TsFunnelStatus {
+  enabled: boolean;
+  state: TsFunnelState;
+  publicUrl: string | null;
+  error: string | null;
+  checkedAt: string | null;
+  changedAt: string | null;
+  changedBy: string | null;
+  port: number;
+  path: string;
+  stats: TsFunnelStats;
+}
+export const tsFunnelSchema = z.object({ enabled: z.boolean() });
+export type TsFunnelBody = z.infer<typeof tsFunnelSchema>;
+
 /* ---------------------------------------------------------------- actions */
 
 export const tsLoginSchema = z.discriminatedUnion("method", [

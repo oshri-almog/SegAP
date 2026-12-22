@@ -1,19 +1,24 @@
 /*
  * tshelper's HTTP API (HTTP/1.1 + JSON on a unix socket, see tools/tshelper.ts): the only part of SegAP that
- * changes Tailscale, and only in four ways. The server (uid 1000) reaches it through the tshelper-sock volume;
+ * changes Tailscale, and only in six ways. The server (uid 1000) reaches it through the tshelper-sock volume;
  * the helper runs as root towards tailscaled, so tailscaled grants it write access.
  *
  *   GET  /v1/status?peers=0|1   tailscaled's status, passed through
  *   GET  /v1/whois?addr=<ip>    which machine has that address (404: none)
  *   GET  /v1/prefs              tailscaled's settings, passed through (tscheck only)
+ *   GET  /v1/funnel             the public enrollment Funnel as tailscaled has it (FunnelView, funnel.ts)
  *   POST /v1/login/link         {fresh}: a login link (fresh: a new one). NeedsLogin only.
  *   POST /v1/login/key          {key}: log in with an auth key -> KeyLoginResult. NeedsLogin only.
  *   POST /v1/logout             Running only
  *   POST /v1/resume             turn Tailscale back on. Stopped only.
+ *   POST /v1/funnel/on          publish POST /api/v1/agent/enroll on 8443 through Funnel -> FunnelChange. Running only.
+ *   POST /v1/funnel/off         remove it (and any other Funnel, and anything on 8443) -> FunnelChange
  *   GET  /v1/healthz            {ok, tailscaled}
  *
  * Before a change it reads the state and checks the precondition, and it builds every request body itself:
- * settings are always tailscaled's own (runnablePrefs), never taken from the caller. One change at a time,
+ * settings are always tailscaled's own (runnablePrefs), never taken from the caller, and the serve configuration
+ * is tailscaled's own with only the Funnel entries of funnel.ts added or removed (the body of a funnel request is
+ * ignored: the server cannot choose a path, a port or a backend). One change at a time,
  * and a login link at most every 3 s. Every request is answered within a fixed time (HELPER_ANSWER_MS: reads
  * 4 s, changes 8 s, an auth-key login 40 s), shorter than the server waits: what tailscaled has not answered by
  * then is a 503 tailscaled with detail "timeout". Errors are {error: code, message, ...}: 409 state (with the
@@ -23,8 +28,9 @@
  */
 import http from "node:http";
 import { isIP } from "node:net";
+import { FUNNEL_BACKEND_PORT, funnelConfigState, funnelUrl, funnelView, withFunnel, withoutFunnel, type ServeConfig } from "./funnel.js";
 import { LocalApi, LocalApiError, TailscaledDown, unmapAddress } from "./localapi.js";
-import { HELPER_ANSWER_MS, redactSecrets, type HelperLimits, type IpnStatus, type KeyLoginResult } from "./types.js";
+import { HELPER_ANSWER_MS, redactSecrets, type FunnelChange, type HelperLimits, type IpnStatus, type KeyLoginResult } from "./types.js";
 
 /** Largest request body the helper reads. */
 export const HELPER_BODY_LIMIT = 4096;
@@ -97,8 +103,11 @@ export function createHelperServer(opts: {
   /** Default HELPER_ANSWER_MS (tests make them shorter). */
   answerMs?: HelperLimits;
   now?: () => number;
+  /** The server's public enrollment listener the Funnel points to (default FUNNEL_BACKEND_PORT, 8082). */
+  funnelBackendPort?: number;
 }): http.Server {
   const keyLoginTimeoutMs = opts.keyLoginTimeoutMs ?? 30_000;
+  const backendPort = opts.funnelBackendPort ?? FUNNEL_BACKEND_PORT;
   const answerMs = opts.answerMs ?? HELPER_ANSWER_MS;
   const now = opts.now ?? Date.now;
   const log = (line: string) => opts.log(redactSecrets(line));
@@ -192,6 +201,26 @@ export function createHelperServer(opts: {
     }
   }
 
+  /**
+   * Writes the serve configuration [next] makes of the current one (null from [next]: nothing to change), with the
+   * ETag of what it read, so a change made meanwhile (containerboot applying serve.json) is never undone: read again
+   * and retried once. Returns whether it wrote.
+   */
+  async function updateServe(local: LocalApi, next: (cur: ServeConfig | null) => ServeConfig | null): Promise<boolean> {
+    for (let attempt = 1; ; attempt++) {
+      const { config, etag } = await local.serveConfig();
+      const want = next(config);
+      if (!want) return false;
+      try {
+        await local.setServeConfig(want, etag);
+        return true;
+      } catch (err) {
+        if (!(err instanceof LocalApiError) || err.status !== 412) throw err;
+        if (attempt >= 2) throw busy("the serve configuration changed meanwhile; try again");
+      }
+    }
+  }
+
   const routes: Record<string, Route> = {
     "GET /v1/status": {
       write: false,
@@ -212,6 +241,15 @@ export function createHelperServer(opts: {
       write: false,
       limit: "read",
       run: async (local) => ({ status: 200, body: await local.prefs() }),
+    },
+    "GET /v1/funnel": {
+      write: false,
+      limit: "read",
+      run: async (local) => {
+        const st = await local.status(false);
+        const { config } = await local.serveConfig();
+        return { status: 200, body: funnelView(st, config, backendPort) };
+      },
     },
     "GET /v1/healthz": {
       write: false,
@@ -263,6 +301,28 @@ export function createHelperServer(opts: {
         requireState(await local.status(false), "Stopped");
         await local.start({ UpdatePrefs: runnablePrefs(await local.prefs()) });
         return { status: 204, log: "ok" };
+      },
+    },
+    "POST /v1/funnel/on": {
+      write: true,
+      limit: "change",
+      run: async (local) => {
+        const st = await local.status(false);
+        requireState(st, "Running");
+        const name = st.CertDomains?.[0];
+        if (!name) throw new Refusal(409, { error: "no_https", message: "this server has no HTTPS name: HTTPS certificates are off in the tailnet" });
+        const changed = await updateServe(local, (cur) => (funnelConfigState(cur, name, backendPort) === "on" ? null : withFunnel(cur, name, backendPort)));
+        const body: FunnelChange = { state: "on", changed, url: funnelUrl(name) };
+        return { status: 200, body, log: changed ? `ok: ${funnelUrl(name)} -> ${backendPort}` : "ok (already on)" };
+      },
+    },
+    "POST /v1/funnel/off": {
+      write: true,
+      limit: "change",
+      run: async (local) => {
+        const changed = await updateServe(local, (cur) => (funnelConfigState(cur, null) === "off" ? null : withoutFunnel(cur)));
+        const body: FunnelChange = { state: "off", changed };
+        return { status: 200, body, log: changed ? "ok" : "ok (already off)" };
       },
     },
   };

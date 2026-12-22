@@ -1,19 +1,22 @@
 /*
- * Admin → Tailscale: this server on the tailnet, the tailnet's machines, and access to the Tailscale API (admins
+ * Admin → Tailscale: this server on the tailnet, the tailnet's machines, access to the Tailscale API, the keys for
+ * SegAP network nodes and public enrollment through Tailscale Funnel (admins
  * only; the server enforces every rule, the page mirrors them). `local`: served by the local console on the Docker
  * host, where the rest of the app is not: phone names are plain text, and a notice says where the console is.
  */
 import { SimpleGrid, Stack } from "@mantine/core";
-import { useTailnetDevices, useTailscaleCredentials, useTailscaleStatus } from "../../api/hooks";
+import { useTailnetDevices, useTailscaleCredentials, useTailscaleFunnel, useTailscaleStatus } from "../../api/hooks";
 import { InfoAlert, PageHeader } from "../../components/common";
 import { AccessCard, AuthKeyCard, NodeKeysCard } from "./tailscale/Access";
 import { DevicesCard } from "./tailscale/Devices";
+import { FunnelCard } from "./tailscale/Funnel";
 import { ThisServerCard } from "./tailscale/ThisServer";
 
 export function TailscalePage({ local = false }: { local?: boolean }) {
   const status = useTailscaleStatus({ page: true });
   const devices = useTailnetDevices();
   const creds = useTailscaleCredentials();
+  const funnel = useTailscaleFunnel();
   return (
     <>
       <PageHeader title="Tailscale" subtitle="This server on the tailnet, the tailnet's machines, and access to the Tailscale API" />
@@ -31,6 +34,7 @@ export function TailscalePage({ local = false }: { local?: boolean }) {
           <AuthKeyCard query={creds} status={status.data} />
         </SimpleGrid>
         <NodeKeysCard query={creds} />
+        <FunnelCard query={funnel} />
       </Stack>
     </>
   );
