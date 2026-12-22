@@ -21,11 +21,25 @@ ctl)
 	[ -e "$STATE/fail-$m" ] && { printf '{"error":"stub: %s failed"}\n' "$m"; exit 1; }
 	case "$m" in
 	status)
+		# After ts_auth_key the Home network's node is signed in, its exit node in use and its subnet approved.
+		ts='s/"pendingApply": x/&/'
+		[ -e "$STATE/ts-running" ] && ts='s/"state": "NeedsLogin"/"state": "Running"/; s/"active": false/"active": true/; s/"approved": false/"approved": true/'
 		if [ -e "$STATE/pending" ]; then
-			sed 's/"pendingApply": false/"pendingApply": true/' "$DATA/status.json"
+			sed 's/"pendingApply": false/"pendingApply": true/' "$DATA/status.json" | sed "$ts"
 		else
-			cat "$DATA/status.json"
+			sed "$ts" "$DATA/status.json"
 		fi ;;
+	ts_info)
+		cat "$DATA/ts-info.json" ;;
+	ts_exit_nodes)
+		echo '{"nodes":[{"name":"home-server","ip":"100.101.102.103","online":true,"os":"linux","inUse":true},{"name":"vps-fra","ip":"100.70.0.9","online":false,"os":"linux"}]}' ;;
+	ts_auth_key)
+		touch "$STATE/ts-running"
+		echo '{"ok":true}' ;;
+	ts_login|ts_logout|ts_restart|ts_install)
+		echo '{"ok":true}' ;;
+	ts_gc)
+		echo '{"ok":true,"removed":[]}' ;;
 	config-get)
 		[ -s "$STATE/config.json" ] || cp "$DATA/config.json" "$STATE/config.json"
 		printf '{"config":%s,"applied":true}\n' "$(cat "$STATE/config.json")" ;;

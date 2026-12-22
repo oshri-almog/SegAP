@@ -14,6 +14,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -30,6 +31,8 @@ type Status struct {
 	Warnings     []string `json:"warnings"`
 	// Usb is the HaLow boards on USB and the USB links.
 	Usb *usb.Status `json:"usb,omitempty"`
+	// Tailscale is the Tailscale binary, SegAP storage, the router's own Tailscale and the memory (ts_info).
+	Tailscale *ts.Info `json:"tailscale,omitempty"`
 }
 
 // Group is one running network.
@@ -42,6 +45,10 @@ type Group struct {
 	Subnet   string `json:"subnet"`
 	Uplink   string `json:"uplink"`
 	UplinkUp bool   `json:"uplinkUp"`
+	// Tailnet: access to the tailnet through the router's own Tailscale.
+	Tailnet bool `json:"tailnet,omitempty"`
+	// Ts is the network's own Tailscale node (exit node, shared subnet).
+	Ts *ts.NodeStatus `json:"ts,omitempty"`
 }
 
 // Client is a connected device. Rates are kbit/s; tx is router -> device.
@@ -266,13 +273,15 @@ type Inputs struct {
 	FirstSeen func(mac string) int64
 	Warnings  []string
 	Usb       *usb.Status
+	Ts        map[string]*ts.NodeStatus // group id -> its node
+	Tailscale *ts.Info
 }
 
 // Build makes the status.
 func Build(in Inputs) Status {
 	st := Status{
 		Running: in.Running, State: in.State, Error: in.Error, Applied: in.Applied, PendingApply: in.Pending,
-		Groups: []Group{}, Clients: []Client{}, Radios: []Radio{}, Warnings: []string{}, Usb: in.Usb,
+		Groups: []Group{}, Clients: []Client{}, Radios: []Radio{}, Warnings: []string{}, Usb: in.Usb, Tailscale: in.Tailscale,
 	}
 	p := in.Plan
 	if p == nil {
@@ -351,6 +360,7 @@ func Build(in Inputs) Status {
 		st.Groups = append(st.Groups, Group{
 			ID: g.ID, Name: g.Name, Bridge: g.Bridge, Up: in.BridgeUp[g.Bridge], Clients: count[g.ID],
 			Subnet: g.Subnet, Uplink: g.Uplink, UplinkUp: uplinkUp(in.SysInfo, g.Uplink),
+			Tailnet: g.Tailnet, Ts: in.Ts[g.ID],
 		})
 	}
 	for _, b := range p.Bands {
@@ -358,6 +368,19 @@ func Build(in Inputs) Status {
 			SharedWithUplink: b.Shared, Up: in.APUp[b.Band]})
 		if in.Running && !in.APUp[b.Band] {
 			st.Warnings = append(st.Warnings, fmt.Sprintf("SegAP's %s access point (%s on %s) is not up", b.Band, b.Ifname, b.Radio))
+		}
+	}
+	for _, g := range st.Groups {
+		if g.Ts == nil {
+			continue
+		}
+		switch g.Ts.State {
+		case "refused", "error", "notInstalled", "down":
+			msg := g.Ts.Error
+			if msg == "" {
+				msg = "its node is " + g.Ts.State
+			}
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: Tailscale: %s", g.Name, msg))
 		}
 	}
 	st.Warnings = append(st.Warnings, p.Warnings...)

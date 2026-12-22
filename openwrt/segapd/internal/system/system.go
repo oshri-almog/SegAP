@@ -100,10 +100,11 @@ func (Real) WriteFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	// /etc/segap holds the Wi-Fi passwords: root only. The rest (the dnsmasq drop-in, the nft file, state) must
-	// stay readable by the daemons that use it.
+	// /etc/segap holds the Wi-Fi passwords and the Tailscale logins, /var/run/segap the Tailscale nodes' run files
+	// (a one-off auth key among them): root only. The rest (the dnsmasq drop-in, the nft file, state) must stay
+	// readable by the daemons that use it.
 	mode := os.FileMode(0o644)
-	if strings.HasPrefix(path, "/etc/segap/") {
+	if strings.HasPrefix(path, "/etc/segap/") || strings.HasPrefix(path, "/var/run/segap/") {
 		mode = 0o600
 	}
 	tmp := path + ".tmp"

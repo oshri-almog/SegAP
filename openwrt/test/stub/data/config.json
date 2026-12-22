@@ -17,8 +17,8 @@
 		{
 			"id": "g1", "name": "Home", "password": "home-pass-123", "gateway": "10.211.1.1", "prefix": 24,
 			"dhcpStart": "10.211.1.100", "dhcpEnd": "10.211.1.200", "leaseHours": 12, "internet": true,
-			"devicesSeeEachOther": true, "dns1": "1.1.1.1", "dns2": "8.8.8.8", "tailscale": false, "canReach": ["g2"],
-			"exitNodeIp": "", "exitNodeName": "", "shareSubnet": false, "enabled": true, "uplink": "auto"
+			"devicesSeeEachOther": true, "dns1": "1.1.1.1", "dns2": "8.8.8.8", "tailscale": true, "canReach": ["g2"],
+			"exitNodeIp": "100.101.102.103", "exitNodeName": "home-server", "shareSubnet": true, "enabled": true, "uplink": "auto"
 		},
 		{
 			"id": "g2", "name": "Guest", "password": "guest-pass-456", "gateway": "10.211.2.1", "prefix": 24,

@@ -122,7 +122,7 @@ if [ -n "$SEGAP_IPK" ]; then
 	check "no CR in the scripts" sh -c '! grep -l "$(printf "\r")" /etc/init.d/segap /etc/hotplug.d/net/30-segap /etc/hotplug.d/usb/32-segap /usr/libexec/segap/udhcpc.sh /usr/lib/opkg/info/segap.postinst /usr/lib/opkg/info/segap.prerm'
 fi
 for f in /usr/share/rpcd/ucode/segap.uc /usr/share/rpcd/acl.d/luci-app-segap.json /usr/share/luci/menu.d/luci-app-segap.json \
-	/www/luci-static/resources/segap/common.js /www/luci-static/resources/view/segap/status.js \
+	/www/luci-static/resources/segap/qr.js /www/luci-static/resources/segap/common.js /www/luci-static/resources/view/segap/status.js \
 	/www/luci-static/resources/view/segap/networks.js /www/luci-static/resources/view/segap/wifi.js \
 	/www/luci-static/resources/view/segap/usb.js \
 	/www/luci-static/resources/view/segap/fixedips.js /www/luci-static/resources/view/segap/logs.js; do
@@ -197,7 +197,7 @@ pgrep -x ubusd >/dev/null || { /sbin/ubusd -s /var/run/ubus/ubus.sock >/dev/null
 /sbin/rpcd -s /var/run/ubus/ubus.sock -t 30 >/dev/null 2>&1 &
 sleep 2
 methods=$(ubus -v list segap 2>/dev/null | sed -n 's/^[[:space:]]*"\([a-z_]*\)":.*/\1/p' | sort | tr '\n' ' ')
-if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs rollback start status stop usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
+if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs rollback start status stop ts_auth_key ts_exit_nodes ts_gc ts_info ts_install ts_login ts_logout ts_restart usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
 	pass "ubus object segap has $methods"
 else
 	fail "ubus methods" "$(ubus -v list segap 2>&1)"
@@ -217,6 +217,9 @@ check "usb_link_save passes {link, reachFrom}" sh -c "ubus call segap usb_link_s
 check "board_set passes {id, changes}" sh -c "ubus call segap board_set '{\"id\":\"u1\",\"changes\":{\"sys\":{\"hostname\":\"f1\"}}}' | jsonfilter -e '@.reboot' | grep -qx true && grep '^board_set' $STUB_LOG | tail -n 1 | grep -q hostname"
 check "board_login passes a boolean test" sh -c "ubus call segap board_login '{\"id\":\"u1\",\"user\":\"admin\",\"pass\":\"x\",\"test\":true}' | jsonfilter -e '@.ok' | grep -qx true && grep '^board_login' $STUB_LOG | tail -n 1 | grep -q '\"test\": true'"
 check "watch passes {on, seconds}" sh -c "ubus call segap watch '{\"on\":true,\"seconds\":30}' | jsonfilter -e '@.watching' | grep -qx true"
+check "ts_info returns segapd's JSON" sh -c "ubus call segap ts_info | jsonfilter -e '@.pinned' | grep -qx 1.106.6"
+check "ts_auth_key passes {id, key}" sh -c "ubus call segap ts_auth_key '{\"id\":\"g1\",\"key\":\"tskey-auth-k123456789\"}' | jsonfilter -e '@.ok' | grep -qx true && grep '^ts_auth_key' $STUB_LOG | tail -n 1 | grep -q '\"key\": \"tskey-auth-k123456789\"'"
+check "ts_exit_nodes passes {id}" sh -c "ubus call segap ts_exit_nodes '{\"id\":\"g1\"}' | jsonfilter -e '@.nodes[0].name' | grep -qx home-server"
 check "undeclared arguments are refused" sh -c "! ubus call segap status '{\"x\":1}' 2>/dev/null"
 check "segapd gets only the declared arguments (LuCI's ubus_rpc_session is dropped)" sh -c "ubus call segap confirm '{\"token\":\"stub-token-1\",\"ubus_rpc_session\":\"x\"}' >/dev/null && grep '^confirm' $STUB_LOG | tail -n 1 | grep -qx 'confirm { \"token\": \"stub-token-1\" }'"
 touch /tmp/segapd-stub/fail-status
@@ -261,6 +264,7 @@ if [ -n "$SEGAP_IPK" ] && [ -x "$REAL" ] && [ "${KEEP_RUNNING:-}" != 1 ]; then
 	check "ubus status through the local API (segapd not run)" sh -c "ubus call segap status | jsonfilter -e '@.running' | grep -qx true && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "config_get through the local API" sh -c "ubus call segap config_get | jsonfilter -e '@.config.ssid' | grep -qx SegAP && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "usb_status through the local API" sh -c "ubus call segap usb_status | jsonfilter -e '@.boards' >/dev/null && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
+	check "ts_info through the local API (the real segapd: the pinned Tailscale, the memory)" sh -c "ubus call segap ts_info | jsonfilter -e '@.pinned' | grep -qx 1.106.6 && ubus call segap ts_info | jsonfilter -e '@.nodeMB' | grep -qx 36 && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "segapd's errors come back as {error}, not run again" sh -c "ubus call segap board_get '{\"id\":\"u9\",\"what\":\"status\"}' | jsonfilter -e '@.error' | grep -q 'no USB link' && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "logs passes {lines} through the local API" sh -c "ubus call segap logs '{\"lines\":50}' | jsonfilter -e '@.lines[*]' | grep -q 'local API on http://127.0.0.1:7380' && ! grep -q '^exec ctl' /tmp/segapd-exec.log 2>/dev/null"
 	check "the plugin's calls went through BusyBox nc" sh -c 'grep -q "^nc 127.0.0.1 7380" /tmp/nc.log && [ "$(grep -c "^nc 127.0.0.1 7380" /tmp/nc.log)" -ge 5 ]'
@@ -356,8 +360,8 @@ access() {
 	ubus call session access "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"object\":\"segap\",\"function\":\"$2\"}" | jsonfilter -e '@.access'
 }
 ro_ok=1; rw_ok=1
-READ_METHODS="status config_get logs usb_status board_get watch"
-WRITE_METHODS="validate apply confirm rollback start stop usb_link_save usb_link_delete usb_direction usb_enable_networking usb_move_subnet board_set board_reboot board_fw board_login board_password_reset"
+READ_METHODS="status config_get logs usb_status board_get watch ts_info ts_exit_nodes"
+WRITE_METHODS="validate apply confirm rollback start stop usb_link_save usb_link_delete usb_direction usb_enable_networking usb_move_subnet board_set board_reboot board_fw board_login board_password_reset ts_install ts_login ts_logout ts_auth_key ts_restart ts_gc"
 for m in $READ_METHODS; do
 	[ "$(access segapro $m)" = true ] || ro_ok=0
 	[ "$(access segaprw $m)" = true ] || rw_ok=0

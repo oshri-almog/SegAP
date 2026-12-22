@@ -4,6 +4,7 @@
 'require ui';
 'require dom';
 'require network';
+'require segap.qr as qr';
 
 /*
  * Shared code of the SegAP LuCI pages: the rpcd calls (ubus object "segap", see
@@ -60,6 +61,20 @@ var callBoardFw = slow(rpc.declare({ object: 'segap', method: 'board_fw', params
 var callBoardLogin = slow(rpc.declare({ object: 'segap', method: 'board_login', params: [ 'id', 'serial', 'user', 'pass', 'test' ], reject: true }));
 var callBoardPasswordReset = rpc.declare({ object: 'segap', method: 'board_password_reset', params: [ 'id', 'serial', 'password' ], reject: true });
 var callWatch = rpc.declare({ object: 'segap', method: 'watch', params: [ 'on', 'seconds' ], reject: true });
+
+/*
+ * Tailscale per network (P3). A network that uses an exit node or shares its subnet has its own Tailscale node on
+ * the router; its state is in status.groups[].ts, the binary and storage in status.tailscale (ts_info). Logins run
+ * in segapd (the link shows in the status); ts_info may run the binary once (slow call).
+ */
+var callTsInfo = slow(rpc.declare({ object: 'segap', method: 'ts_info', reject: true }));
+var callTsInstall = rpc.declare({ object: 'segap', method: 'ts_install', params: [ 'version' ], reject: true });
+var callTsLogin = rpc.declare({ object: 'segap', method: 'ts_login', params: [ 'id' ], reject: true });
+var callTsLogout = rpc.declare({ object: 'segap', method: 'ts_logout', params: [ 'id' ], reject: true });
+var callTsAuthKey = rpc.declare({ object: 'segap', method: 'ts_auth_key', params: [ 'id', 'key' ], reject: true });
+var callTsExitNodes = slow(rpc.declare({ object: 'segap', method: 'ts_exit_nodes', params: [ 'id' ], reject: true }));
+var callTsRestart = rpc.declare({ object: 'segap', method: 'ts_restart', params: [ 'id' ], reject: true });
+var TS_ADMIN = 'https://login.tailscale.com/admin/machines';
 
 /* A status from segapd (it has running/state), as opposed to an {error} from the rpcd plugin. */
 function isStatus(st) {
@@ -798,6 +813,194 @@ function storageSet(key, value) {
 	catch (e) { /* private mode: the draft simply doesn't survive a page change */ }
 }
 
+/* ------------------------------------------------------------------ Tailscale (P3) */
+
+/* The device name of a network's node: "segap-" + its name as a DNS label, else its id (Group.tailscaleHostname). */
+function tsHostname(name, id) {
+	var slug = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
+	slug = slug.substring(0, 50).replace(/-+$/, '');
+	return 'segap-' + (slug || id);
+}
+
+/* A network has its own node when it uses an exit node (with internet on) or shares its subnet. */
+function hasTsNode(g) {
+	return (String(g.exitNodeIp || '').trim() !== '' && g.internet) || !!g.shareSubnet;
+}
+
+var TS_STATES = {
+	Running: [ 'signed in', '#4a4' ],
+	NeedsLogin: [ 'needs sign-in', '#c80' ],
+	NeedsMachineAuth: [ 'waiting for approval', '#c80' ],
+	Starting: [ 'starting', '#48a' ],
+	NoState: [ 'starting', '#48a' ],
+	starting: [ 'starting', '#48a' ],
+	Stopped: [ 'stopped', '#a44' ],
+	stopped: [ 'SegAP stopped', '#777' ],
+	down: [ 'not running', '#a44' ],
+	refused: [ 'not enough memory', '#a44' ],
+	error: [ 'error', '#c00' ],
+	notInstalled: [ 'Tailscale not installed', '#a44' ],
+	signingOut: [ 'signing out', '#777' ]
+};
+
+function tsBadge(state) {
+	var s = TS_STATES[state] || [ state || 'unknown', '#777' ];
+	return badge(_(s[0]), s[1]);
+}
+
+function link(href, text) {
+	return E('a', { 'href': href, 'target': '_blank', 'rel': 'noopener noreferrer', 'class': 'cbi-button cbi-button-action', 'style': 'text-decoration:none' }, text);
+}
+
+/* Runs a Tailscale call and reports its error; resolves to true on success. */
+function tsRun(call, args, failTitle) {
+	return call.apply(null, args).then(function(r) {
+		if (!L.isObject(r) || r.error || r.ok === false) {
+			ui.addNotification(failTitle, E('p', {}, (r && r.error) || _('no answer from segapd')), 'danger');
+			return false;
+		}
+		return true;
+	}, function(err) {
+		ui.addNotification(failTitle, E('p', {}, errText(err)), 'danger');
+		return false;
+	});
+}
+
+/*
+ * A network's node as the status shows it (status.groups[].ts), with what can be done: the login link and its QR
+ * code, a new link, an auth key, the admin console while waiting for approval, the exit node in use or not, the
+ * shared subnet's approval, restart and sign-out. opts: { id, readonly, refresh(), onSignOut() }: refresh after an
+ * action, onSignOut once the node was signed out.
+ */
+function tsNodeView(ns, opts) {
+	opts = opts || {};
+	var id = opts.id, ro = opts.readonly, out = [];
+	if (!L.isObject(ns))
+		return E('em', {}, _('This network\'s Tailscale node starts after "Save & Apply".'));
+	var host = ns.hostname || '';
+	out.push(E('div', {}, [
+		E('strong', {}, host), ' ', tsBadge(ns.state),
+		ns.ip ? E('span', {}, [ ' ', E('code', {}, ns.ip) ]) : '',
+		ns.version ? E('small', { 'style': 'color:#777' }, ' · tailscaled ' + ns.version + (ns.memMB ? ' · %.1f MB'.format(ns.memMB) : '')) : ''
+	]));
+	if (ns.error)
+		out.push(E('div', { 'style': 'color:#c00' }, ns.error));
+	var refresh = function(ok) { if (ok && opts.refresh) opts.refresh(); return ok; };
+	if (ns.state === 'NeedsLogin') {
+		out.push(E('p', {}, _('Sign in to add this network to your tailnet. It appears as the device "%s"; approving it on Tailscale\'s sign-in page is enough, and the login is kept.').format(host)));
+		if (ns.authUrl) {
+			var qrBox = E('div', { 'style': 'display:none;margin:6px 0' }, [
+				qr.img(ns.authUrl, 220, _('QR code of the Tailscale sign-in link')) || '',
+				E('div', { 'class': 'cbi-value-description' }, _('Scan with a device where you can sign in to Tailscale, then approve "%s".').format(host))
+			]);
+			out.push(E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' }, [
+				link(ns.authUrl, _('Sign in')),
+				E('button', { 'class': 'cbi-button', 'click': function(ev) {
+					ev.preventDefault();
+					qrBox.style.display = qrBox.style.display === 'none' ? '' : 'none';
+				} }, _('QR code')),
+				ro ? '' : E('button', { 'class': 'cbi-button', 'click': ui.createHandlerFn(this, function() {
+					return tsRun(callTsLogin, [ id ], _('No new login link')).then(refresh);
+				}) }, _('New login link'))
+			]), qrBox, E('div', { 'class': 'cbi-value-description', 'style': 'word-break:break-all' }, ns.authUrl));
+		}
+		else
+			out.push(E('em', {}, _('Getting a sign-in link…')));
+		if (!ro) {
+			var key = new ui.Textfield('', { password: true, placeholder: 'tskey-auth-…' });
+			out.push(E('div', { 'style': 'display:flex;gap:6px;align-items:center;margin-top:6px' }, [
+				E('span', {}, _('Or an auth key:')), key.render(),
+				E('button', { 'class': 'cbi-button cbi-button-apply', 'click': ui.createHandlerFn(this, function() {
+					var v = String(key.getValue() || '').trim();
+					if (!/^tskey-[A-Za-z0-9_-]{8,200}$/.test(v)) {
+						ui.addNotification(null, E('p', {}, _('That is not a Tailscale auth key (tskey-…).')), 'warning');
+						return;
+					}
+					key.setValue('');
+					return tsRun(callTsAuthKey, [ id, v ], _('Signing in with the auth key failed')).then(refresh);
+				}) }, _('Sign in with the key'))
+			]));
+		}
+	}
+	else if (ns.state === 'NeedsMachineAuth') {
+		out.push(E('p', {}, _('Waiting for approval: your tailnet requires new devices to be approved. Approve "%s" in the Tailscale admin console (Machines).').format(host)),
+			link(TS_ADMIN, _('Open admin console')));
+	}
+	if (L.isObject(ns.exit)) {
+		var en = (ns.exit.name ? ns.exit.name + ' ' : '') + '(' + ns.exit.ip + ')';
+		out.push(E('div', {}, [ _('Exit node %s: ').format(en),
+			ns.exit.active ? badge(_('in use'), '#4a4')
+				: E('span', {}, [ badge(_('not in use'), '#a44'), ' ', ns.exit.online ? _('(online, but not usable now)') : _('(offline or not offered)'),
+					': ', _('devices use the router\'s normal internet meanwhile') ]) ]));
+	}
+	if (L.isObject(ns.subnet)) {
+		out.push(ns.subnet.approved
+			? E('div', {}, [ _('Shared subnet %s: ').format(ns.subnet.cidr), badge(_('approved'), '#4a4'), ' ', _('your tailnet can reach this network') ])
+			: E('div', {}, [ _('Shared subnet %s: ').format(ns.subnet.cidr), badge(_('not approved yet'), '#c80'), ' ',
+				_('approve it once in the Tailscale admin console: Machines → %s → Edit route settings (or with autoApprovers).').format(host), ' ',
+				ns.state === 'Running' ? link(TS_ADMIN, _('Open admin console')) : '' ]));
+	}
+	if (!ro && ns.state && ns.state !== 'stopped' && ns.state !== 'signingOut' && ns.state !== 'notInstalled') {
+		/* Confirmed inline: the network editor is itself a modal, and LuCI shows one modal at a time. */
+		var confirmBox = E('div', { 'class': 'alert-message warning', 'style': 'display:none' }, [
+			E('p', {}, _('Sign %s out? This network\'s Tailscale node leaves your tailnet and its login is deleted. You can sign in again later.').format(host) +
+				(opts.onSignOut ? ' ' + _('Its exit node and sharing are turned off here.') : '')),
+			E('button', { 'class': 'cbi-button', 'click': function(ev) { ev.preventDefault(); confirmBox.style.display = 'none'; } }, _('Cancel')), ' ',
+			E('button', { 'class': 'cbi-button cbi-button-negative', 'click': ui.createHandlerFn(this, function() {
+				return tsRun(callTsLogout, [ id ], _('Signing out failed')).then(function(ok) {
+					confirmBox.style.display = 'none';
+					if (ok && opts.onSignOut) opts.onSignOut();
+					return refresh(ok);
+				});
+			}) }, _('Sign out'))
+		]);
+		out.push(E('div', { 'style': 'display:flex;gap:6px;margin-top:6px' }, [
+			E('button', { 'class': 'cbi-button', 'click': ui.createHandlerFn(this, function() {
+				return tsRun(callTsRestart, [ id ], _('Restarting the node failed')).then(refresh);
+			}) }, _('Restart node')),
+			E('button', { 'class': 'cbi-button cbi-button-negative', 'click': function(ev) {
+				ev.preventDefault();
+				confirmBox.style.display = '';
+			} }, _('Sign this network out of Tailscale'))
+		]), confirmBox);
+	}
+	return E('div', { 'class': 'segap-ts-node' }, out);
+}
+
+/* The Tailscale binary, SegAP storage, an install, the router's own Tailscale and the memory (status.tailscale). */
+function tsInfoView(info, opts) {
+	opts = opts || {};
+	if (!L.isObject(info))
+		return E('em', {}, _('No information'));
+	var rows = [], b = info.binary, st = info.storage, inst = info.install;
+	rows.push(row(_('Tailscale for the networks'), b
+		? E('span', {}, [ E('strong', {}, b.version || '?'), ' ', b.source === 'storage' ? _('on the SegAP storage') : _('the router\'s own'),
+			' · ', E('code', {}, b.daemon || ''), b.detected && !b.set ? E('span', {}, [ ' · ', _('no "tailscale set": changes go through "tailscale up --reset"') ]) : '' ])
+		: E('span', { 'style': 'color:#a44' }, _('not installed')),
+		_('SegAP installs Tailscale %s (the official static build, checked against its SHA-256) on an SD card or USB drive; without one it uses the router\'s own Tailscale.').format(info.pinned)));
+	rows.push(row(_('SegAP storage'), L.isObject(st)
+		? (st.error ? E('span', { 'style': 'color:#c00' }, st.error)
+			: E('span', {}, [ E('code', {}, st.path), ' ', st.fs ? '(' + st.fs + (st.device ? ', ' + st.device : '') + ')' : '',
+				typeof(st.freeMB) == 'number' && st.freeMB >= 0 ? ' · ' + _('%d MB free').format(st.freeMB) : '' ]))
+		: E('em', {}, _('none: an SD card or USB drive mounted under /mnt with a folder "segap" (ext4 recommended)'))));
+	if (L.isObject(inst))
+		rows.push(row(_('Install'), inst.state === 'failed' ? E('span', { 'style': 'color:#c00' }, _('Tailscale %s: failed: %s').format(inst.version, inst.error))
+			: inst.state === 'done' ? _('Tailscale %s installed').format(inst.version)
+			: E('span', {}, [ E('em', { 'class': 'spinning' }, ' '), _('Tailscale %s: %s').format(inst.version, inst.step || ''), inst.percent ? ' (' + inst.percent + ' %)' : '' ])));
+	var canInstall = !opts.readonly && L.isObject(st) && !st.error && !(L.isObject(inst) && inst.state === 'running') &&
+		!(b && b.source === 'storage' && b.version === info.pinned);
+	if (canInstall)
+		rows.push(row('', E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(this, function() {
+			return tsRun(callTsInstall, [ '' ], _('The install did not start')).then(function(ok) { if (ok && opts.refresh) opts.refresh(); });
+		}) }, _('Install Tailscale %s on %s').format(info.pinned, st.path)), _('About 37 MB from pkgs.tailscale.com, 77 MB unpacked.')));
+	rows.push(row(_('The router\'s own Tailscale'), info.routerUp ? badge(_('up'), '#4a4') : badge(_('not running'), '#a44'),
+		_('Networks with "access to the tailnet" go through it.')));
+	rows.push(row(_('Memory'), _('%d MB available').format(info.memAvailableMB || 0),
+		info.canStartNode ? _('Another node (about %d MB) can start.').format(info.nodeMB)
+			: E('span', { 'style': 'color:#a44' }, _('Not enough for another node: each needs about %d MB and %d MB must remain.').format(info.nodeMB, info.reserveMB))));
+	return E('div', {}, rows);
+}
+
 return baseclass.extend({
 	CHANNELS_24: CHANNELS_24,
 	CHANNELS_5: CHANNELS_5,
@@ -822,6 +1025,20 @@ return baseclass.extend({
 	callBoardLogin: callBoardLogin,
 	callBoardPasswordReset: callBoardPasswordReset,
 	callWatch: callWatch,
+	callTsInfo: callTsInfo,
+	callTsInstall: callTsInstall,
+	callTsLogin: callTsLogin,
+	callTsLogout: callTsLogout,
+	callTsAuthKey: callTsAuthKey,
+	callTsExitNodes: callTsExitNodes,
+	callTsRestart: callTsRestart,
+	TS_ADMIN: TS_ADMIN,
+	tsHostname: tsHostname,
+	hasTsNode: hasTsNode,
+	tsBadge: tsBadge,
+	tsNodeView: tsNodeView,
+	tsInfoView: tsInfoView,
+	qr: qr,
 	isUsbStatus: isUsbStatus,
 	MODE_RC32: MODE_RC32,
 	MODE_ROUTER: MODE_ROUTER,

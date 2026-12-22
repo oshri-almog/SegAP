@@ -35,6 +35,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -49,6 +50,7 @@ func usage() {
                               usb_status | usb_link_save | usb_link_delete | usb_direction | usb_enable_networking
                               usb_move_subnet | board_get | board_set | board_reboot | board_fw | board_login
                               board_password_reset | watch | usb_console (root only: {serial, line} to a board's console)
+                              ts_info | ts_install | ts_login | ts_logout | ts_auth_key | ts_exit_nodes | ts_restart | ts_gc
                               (JSON params on stdin or as the argument)
   stop                        remove everything SegAP set up
   hotplug                     attach a new VLAN port (env ACTION, DEVICENAME)
@@ -123,7 +125,8 @@ func cmdRun(args []string) int {
 var withParams = map[string]bool{"apply": true, "validate": true, "confirm": true, "logs": true,
 	"usb_link_save": true, "usb_link_delete": true, "usb_direction": true, "usb_enable_networking": true,
 	"usb_move_subnet": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true,
-	"board_login": true, "board_password_reset": true, "watch": true, "usb_console": true}
+	"board_login": true, "board_password_reset": true, "watch": true, "usb_console": true,
+	"ts_install": true, "ts_login": true, "ts_logout": true, "ts_auth_key": true, "ts_exit_nodes": true, "ts_restart": true}
 
 // methods that wait for a board's API (up to 2 x 8 s with a pending password) or an apply.
 var slowMethods = map[string]bool{"apply": true, "start": true, "stop": true, "rollback": true, "usb_link_save": true,
@@ -216,9 +219,13 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 		st := status.NotRunning()
 		us := usb.OfflineStatus(system.Real{}, fileConfig(paths))
 		st.Usb = &us
+		info := ts.New(system.Real{}, ts.DefaultPaths(), nil).Info(fileConfig(paths), false)
+		st.Tailscale = &info
 		return marshal(st, nil)
 	case "usb_status":
 		return marshal(usb.OfflineStatus(system.Real{}, fileConfig(paths)), nil)
+	case "ts_info":
+		return marshal(ts.New(system.Real{}, ts.DefaultPaths(), nil).Info(fileConfig(paths), true), nil)
 	case "usb_console":
 		var in struct {
 			Serial string `json:"serial"`
@@ -301,10 +308,14 @@ func cmdStop() int {
 	_, err := daemon.Call(paths.Socket, "teardown", nil, 180*time.Second)
 	if errors.Is(err, daemon.ErrNotRunning) {
 		s := system.Real{}
+		terr := ts.Cleanup(s, ts.DefaultPaths(), func(f string, a ...any) { stderrf(f, a...) })
 		uerr := usb.Cleanup(s, paths.Usb, true, func(f string, a ...any) { stderrf(f, a...) })
 		err = localController().Engine.Stop()
 		if err == nil {
 			err = uerr
+		}
+		if err == nil {
+			err = terr
 		}
 	}
 	if err != nil {
@@ -406,7 +417,7 @@ func cmdRender(args []string) int {
 }
 
 // OutputNames are every file render may write (stale ones are removed).
-var OutputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "usb.sh", "warnings.txt", "problems.txt"}
+var OutputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "usb.sh", "ts.sh", "warnings.txt", "problems.txt"}
 
 // WriteOutputs writes the render files into dir and removes outputs of an earlier render that are not in files.
 func WriteOutputs(dir string, files map[string]string) error {

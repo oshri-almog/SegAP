@@ -11,6 +11,8 @@
 #                                 commands.sh), with real bridges and dummy uplinks (ip-full from the feed)
 #   6. ip -batch usb.sh           the USB links' addresses, routes (protocol 83, tables 61000+) and rules, on
 #                                 dummy board interfaces
+#   7. sh ts.sh                    the Tailscale nodes (P3): namespaces, veth links, rules and nft inside, exit
+#                                 tables, the private /etc seen by a stub tailscaled, the container's /etc unchanged
 # Prints PASS/FAIL per check; exits 1 if anything failed.
 set -u
 
@@ -244,6 +246,71 @@ check_ip() {
 	ip_cleanup
 }
 
+# check_ts <ts.sh>: the Tailscale nodes' setup (P3), as segapd runs it, in this container's kernel: namespaces,
+# veth links, addresses, the rules and nft table inside each namespace, the exit tables, then the daemon line with
+# a stub tailscaled: it must see the node's private /etc (its own resolv.conf) and its state dir (bound past the
+# private /etc when on flash), while the container's own /etc stays byte-identical. Needs CAP_SYS_ADMIN.
+check_ts() {
+	f=$1
+	if ! ip -V 2>&1 | grep -q iproute2; then
+		skip "$(basename "$f"): ip-full is not installed in this container"
+		return
+	fi
+	if ! ip netns add sgts-probe 2>/dev/null; then
+		skip "$(basename "$f"): no network namespaces here (needs --cap-add SYS_ADMIN)"
+		return
+	fi
+	ip netns del sgts-probe
+	before=$(find /etc -type f ! -path '/etc/segap/*' -exec md5sum {} + 2>/dev/null | sort)
+	# Stub daemons where the case's tailscaled is (on the storage, or the router's own).
+	for d in $(sed -n "s/.* exec \(\/[^ ]*tailscaled\) .*/\1/p" "$f" | sort -u); do
+		mkdir -p "$(dirname "$d")"
+		cat > "$d" <<'STUB'
+#!/bin/sh
+# stub tailscaled (check_ts): records what it sees.
+for a; do case $a in --statedir=*) sd=${a#--statedir=} ;; --socket=*) so=${a#--socket=} ;; esac; done
+mkdir -p "$sd"
+{ grep -q "SegAP: the Tailscale node" /etc/resolv.conf && echo private-etc; [ -e /etc/ssl ] && echo ssl
+  ip -o addr show | grep -o 'inet 198\.18\.[0-9.]*' | head -1; } > "$sd/stub-saw"
+STUB
+		chmod 755 "$d"
+	done
+	for id in $(sed -n 's/^ip netns add sgts-\(.*\)$/\1/p' "$f"); do mkdir -p "/etc/segap/ts/$id"; done
+	sed 's/\r$//' "$f" > /tmp/ts.sh
+	out=$(sh -e /tmp/ts.sh 2>&1)
+	rc=$?
+	sleep 1
+	if [ $rc -ne 0 ]; then
+		fail "sh ts.sh (exit $rc)" "$out"
+	else
+		bad=""
+		for id in $(sed -n 's/^ip netns add sgts-\(.*\)$/\1/p' "$f"); do
+			n=$(sed -n "s/^ip link add sg\([0-9]*\) type veth peer name sg[0-9]*p netns sgts-$id\$/\1/p" "$f")
+			ip netns exec "sgts-$id" nft list table inet segap_ts >/dev/null 2>&1 || bad="$bad $id:nft"
+			[ "$(ip netns exec "sgts-$id" cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || bad="$bad $id:forwarding"
+			ip -n "sgts-$id" rule | grep -q "^120:.*iif tailscale0.*lookup main" || bad="$bad $id:rule120"
+			ping -c 1 -W 2 "198.18.$n.2" >/dev/null 2>&1 || bad="$bad $id:ping"
+			ip route show table $((60000 + n)) | grep -q "default via 198.18.$n.2 dev sg$n" || bad="$bad $id:exit-table"
+			sd=$(sed -n "s/.*sgts-$id sh -c .* --statedir=\([^ ]*\) .*/\1/p" "$f")
+			case $sd in /var/run/segap/ts/*/state) real=/etc/segap/ts/$id ;; *) real=$sd ;; esac
+			saw=$(cat "$real/stub-saw" 2>/dev/null | tr '\n' ' ')
+			exp="private-etc "; [ -e /etc/ssl ] && exp="${exp}ssl "
+			case $saw in "${exp}inet 198.18.$n.2 "*) ;; *) bad="$bad $id:daemon-saw[$saw]" ;; esac
+		done
+		after=$(find /etc -type f ! -path '/etc/segap/*' -exec md5sum {} + 2>/dev/null | sort)
+		[ "$before" = "$after" ] || bad="$bad /etc-changed"
+		if [ -n "$bad" ]; then
+			fail "ts.sh: nodes set up wrongly:$bad"
+		else
+			pass "ts.sh: $(grep -c '^ip netns add' "$f") node(s): namespace, veth (ping), rules and nft inside, exit table, private /etc seen by the daemon; the container's /etc unchanged"
+		fi
+	fi
+	for ns in $(ip netns list | awk '/^sgts-/ {print $1}'); do ip netns del "$ns"; done
+	for dev in $(ip -o link show | sed -n 's/^[0-9]*: \(sg[0-9]*\)[:@].*/\1/p'); do ip link del "$dev" 2>/dev/null; done
+	for t in $(seq 60001 60010); do ip route flush table "$t" 2>/dev/null; done
+	rm -rf /var/run/segap /etc/segap/ts
+}
+
 for dir in "$@"; do
 	[ -d "$dir" ] || continue
 	say "== $(basename "$dir")"
@@ -261,6 +328,7 @@ for dir in "$@"; do
 	if [ -n "$dnsf" ]; then check_dnsmasq "$dnsf"; else skip "no dnsmasq conf"; fi
 	[ -n "$ipf" ] && check_ip "$ipf" "$dir/sysinfo.json"
 	[ -f "$dir/usb.sh" ] && check_usb "$dir/usb.sh" "$dir/sysinfo.json"
+	[ -f "$dir/ts.sh" ] && check_ts "$dir/ts.sh"
 done
 
 say ""

@@ -42,6 +42,7 @@ func Render(c *config.Config, si *SysInfo) *Plan {
 	r.dnsmasq()
 	r.bridges()
 	r.uplinks()
+	r.tsRules()
 	r.nft()
 	r.otherWarnings()
 	if len(r.p.RadioOrig) == 0 {
@@ -82,6 +83,7 @@ func (r *renderer) groupsInfo() {
 	for _, a := range r.act {
 		r.p.Groups = append(r.p.Groups, GroupInfo{
 			ID: a.g.ID, Name: a.g.Name, Index: a.n, Bridge: BridgeName(a.g.ID), Subnet: a.g.CIDR(), Uplink: a.g.UplinkName(),
+			Tailnet: a.g.Tailscale,
 		})
 	}
 }
@@ -319,6 +321,7 @@ func (r *renderer) firewall() {
 		}
 	}
 	r.usbFirewall(enabled)
+	r.tsFirewall()
 }
 
 func (r *renderer) dnsmasq() {
@@ -524,27 +527,15 @@ func (r *renderer) nft() {
 	b.WriteString("\t\tiifname \"br-sg*\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n")
 	b.WriteString("\t\toifname \"br-sg*\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu\n")
 	r.usbNftMSS(&b)
-	b.WriteString("\t}\n}\n")
+	b.WriteString("\t}\n")
+	r.tsNftNat(&b)
+	b.WriteString("}\n")
 	r.p.Nft = b.String()
 }
 
 func (r *renderer) otherWarnings() {
 	r.p.Warnings = append(r.p.Warnings, config.UsbWarnings(r.c)...)
-	for _, a := range r.act {
-		var what []string
-		if a.g.Tailscale {
-			what = append(what, "access to the tailnet")
-		}
-		if strings.TrimSpace(a.g.ExitNodeIP) != "" {
-			what = append(what, "an exit node")
-		}
-		if a.g.ShareSubnet {
-			what = append(what, "sharing with the tailnet")
-		}
-		if len(what) > 0 {
-			r.warn("%s: %s is not supported on the router yet and is ignored", a.g.Name, strings.Join(what, ", "))
-		}
-	}
+	r.tsWarnings()
 	for _, l := range r.c.UsbLinks {
 		if l.Enabled && l.IsPhoneRouter() && l.Tailscale {
 			r.warn("USB link %s: access to the tailnet is not supported on the router yet and is ignored", l.Label())

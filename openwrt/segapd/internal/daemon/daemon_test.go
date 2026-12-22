@@ -285,3 +285,45 @@ func TestLocalHTTPAPI(t *testing.T) {
 		t.Fatal("default")
 	}
 }
+
+func TestTailscaleMethods(t *testing.T) {
+	f := system.NewFake()
+	paths := apply.DefaultPaths()
+	log := NewLogBuf(100)
+	log.Echo = false
+	ctl := apply.NewController(f, paths, log.Logf)
+	d := &Daemon{Ctl: ctl, Log: log}
+	f.Files["/etc/segap/config.json"] = []byte(cfg)
+	res, err := d.Handle(Request{Method: "ts_info"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(res)
+	if !strings.Contains(string(data), `"pinned":"1.106.6"`) || !strings.Contains(string(data), `"nodeMB":36`) {
+		t.Fatalf("ts_info: %s", data)
+	}
+	for _, c := range []struct{ method, params, err string }{
+		{"ts_login", `{}`, "needs {id}"},
+		{"ts_exit_nodes", `{"id":"g1"}`, "no Tailscale node running"},
+		{"ts_auth_key", `{"id":"g1","key":"hello"}`, "not a Tailscale auth key"},
+		{"ts-restart", `{"id":"g1"}`, "no Tailscale node running"},
+		{"ts_install", `{"version":"1.2"}`, "not a Tailscale version"},
+		{"ts_install", `{}`, "no SegAP storage"},
+	} {
+		_, err := d.Handle(Request{Method: c.method, Params: json.RawMessage(c.params)})
+		if err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s %s: %v", c.method, c.params, err)
+		}
+	}
+	res, err = d.Handle(Request{Method: "ts_gc"})
+	if data, _ := json.Marshal(res); err != nil || string(data) != `{"ok":true,"removed":[]}` {
+		t.Fatalf("ts_gc: %s %v", data, err)
+	}
+	// The auth key never reaches the log.
+	_, _ = d.Handle(Request{Method: "ts_auth_key", Params: json.RawMessage(`{"id":"g1","key":"tskey-auth-secret123456"}`)})
+	for _, l := range log.Last(100) {
+		if strings.Contains(l, "secret123456") {
+			t.Fatalf("logged: %s", l)
+		}
+	}
+}

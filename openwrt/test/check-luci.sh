@@ -102,5 +102,22 @@ if docker exec "$OWRT" sh -c 'grep "^board_set" /tmp/segapd-stub/calls.log | gre
 else
 	echo "  FAIL  board_set did not send the new name"; rc=1
 fi
+for m in ts_login ts_auth_key ts_exit_nodes; do
+	if docker exec "$OWRT" grep -q "^$m " /tmp/segapd-stub/calls.log; then
+		echo "  PASS  the Tailscale views called $m"
+	else
+		echo "  FAIL  the Tailscale views never called $m"; rc=1
+	fi
+done
+if docker exec "$OWRT" sh -c 'grep "^ts_auth_key" /tmp/segapd-stub/calls.log | grep -q "\"key\": \"tskey-auth-kStub123456\""'; then
+	echo "  PASS  ts_auth_key sent the typed key"
+else
+	echo "  FAIL  ts_auth_key did not send the key"; rc=1
+fi
+if docker exec "$OWRT" sh -c 'c=/tmp/segapd-stub/config.json; [ "$(jsonfilter -i $c -e @.groups[0].exitNodeIp)" = 100.101.102.103 ] && [ "$(jsonfilter -i $c -e @.groups[0].exitNodeName)" = home-server ] && [ "$(jsonfilter -i $c -e @.groups[0].shareSubnet)" = true ] && [ "$(jsonfilter -i $c -e @.groups[0].tailscale)" = true ]'; then
+	echo "  PASS  the network editor kept the Tailscale settings (exit node, its name, sharing, tailnet access)"
+else
+	echo "  FAIL  the Tailscale settings were changed by the editor"; rc=1
+fi
 echo "screenshots: $SHOTS"
 exit $rc

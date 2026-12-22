@@ -50,7 +50,12 @@ opkg install ./segap_*_mipsel_24kc.ipk ./luci-app-segap_*_all.ipk
 - full hostapd: `wpad-openssl`, `-wolfssl`, `-mbedtls`, `wpad`, or a `hostapd-*`; the basic variants lack `wpa_psk_file` VLANs;
 - `dnsmasq`, `dnsmasq-full` or `dnsmasq-dhcpv6`;
 - `firewall4`;
-- `ip-full`.
+- `ip-full`;
+- `kmod-veth` (0.3.0, P3): each network's Tailscale node is joined to the router by a veth pair. GL's feed has it;
+  the router needs `opkg update` and internet access when it isn't installed yet.
+
+Tailscale itself is not a dependency: segapd installs the official static build (pinned 1.106.6, SHA-256 checked)
+on an SD card or USB drive, or uses the router's own (GL's 1.32.3, which also needs `iptables-nft`; GL firmware has it).
 
 `luci-app-segap` depends on `luci-base`, `rpcd`, `rpcd-mod-ucode` and `segap`. If a dependency is not installed yet, opkg needs `opkg update` and internet access.
 
@@ -73,7 +78,9 @@ The `segap` prerm runs `/etc/init.d/segap stop`, which runs `segapd stop`. That 
 - the bridges;
 - the nft table;
 - the ip rules;
-- the dnsmasq drop-in.
+- the dnsmasq drop-in;
+- the Tailscale nodes: their `tailscaled`, network namespaces `sgts-*`, links `sg<N>`, exit tables 60001+ and
+  `/var/run/segap`. Their logins stay (`/etc/segap/ts/`, or `segap/ts/` on the SD card).
 
 The router is then as before. The settings in `/etc/segap/` stay. Delete that folder to forget them.
 
@@ -96,7 +103,7 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 | `build.sh` | – | The host entry point. |
 | `assemble.sh` | – | Stages each package in the container. |
 | `ipkg-build.sh` | – | Packs one `.ipk`. |
-| `VERSION` | – | The package version (0.2.2-1: P2, HaLow boards on USB, with the local HTTP API through nc). |
+| `VERSION` | – | The package version (0.3.0-1: P3, a Tailscale node per network). |
 
 ## Tests (`openwrt/test/`, Docker only; nothing touches a router)
 
@@ -105,6 +112,7 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 | `check-render.sh <dir>...` or `--golden` | `segapd render` output (`uci.batch`, `segap.nft`, `dnsmasq.conf`, `ip.batch`) on the GL-MT1300's own `/etc/config` (`fixtures/mt1300`, fake keys), in the `openwrt/rootfs:x86-64-22.03.4` container. See the details below. |
 | `check-packages.sh [--browser]` | Builds the packages if `dist/` is empty, then checks the JavaScript and the packages. See the details below. |
 | `check-luci.sh` | The LuCI pages in a real LuCI (uhttpd + rpcd), driven by headless Chromium, with a stub `segapd`. See the details below. |
+| `check-tailscale.sh <dir>` | The real `tailscaled` per network (P3), run by the real `segapd` (x86_64) in a privileged 22.03 container with an ext4 volume as its SD card. `<dir>` holds `tailscale_1.106.6_amd64.tgz` (and optionally `tailscale_1.32.3_amd64.tgz`) from pkgs.tailscale.com, kept out of the repository; their published SHA-256 is checked first. See the details below. |
 
 `check-render.sh` runs these checks for each render folder:
 
@@ -115,10 +123,15 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 - `dnsmasq --test` must pass, with the drop-in in GL's `conf-dir`.
 - `ip -batch` must pass on dummy links (with the boards' interfaces as dummies), for `commands.sh` and the USB links'
   `usb.sh` (protocol-83 routes, tables 61000+, rules 950+).
+- `sh ts.sh` (P3, the container runs privileged): every Tailscale node's namespace, veth (a ping across it), its
+  rules, `ip_forward` and nft table inside, its exit table, and the daemon's command line with a stub `tailscaled`,
+  which must see the node's private `/etc` (its own `resolv.conf`) and its state dir, while the container's own `/etc`
+  stays byte-identical.
 
 `check-packages.sh` runs these checks:
 
 1. **JavaScript and JSON:** in a node container, each LuCI JavaScript file must compile the way `luci.js` loads it, and the menu and ACL JSON must be valid.
+   The QR encoder (`segap/qr.js`) must decode back exactly with jsQR (npm; 25 texts, versions 1-33).
 2. **Install:** opkg installs `segap` (mipsel, as files) and `luci-app-segap`, with their dependencies from the 22.03 feeds.
 3. **Files:** modes, ELF types, the maintainer scripts, and the procd JSON of the init script.
 4. **Hotplug:** the hotplug filters (net and usb), and udhcpc's script handing its event to segapd.
@@ -143,5 +156,16 @@ The router is then as before. The settings in `/etc/segap/` stay. Delete that fo
 - Save & Apply runs validate → apply → status → confirm with apply's token;
 - Reset and Stop work;
 - unknown config keys survive.
+- Tailscale (P3): the Status page's node (login link, its QR code, "New login link", an auth key, then signed in with
+  its exit node in use and its subnet approved), the binary, storage and memory; the network editor's Tailscale
+  section with the exit-node picker (`ts_exit_nodes`); the Tailscale settings survive the editor.
+
+`check-tailscale.sh` checks, with 1.106.6 on the storage: `ts_info` (storage found as ext4, `tailscale set`), a login
+link from Tailscale's control server (NeedsLogin), `tailscaled` in its namespace seeing its private `/etc` (through
+`/proc/<pid>/root`), the fw4 zone and the tailnet rule, the state on the storage, `ts_login`'s fresh link, a
+restart after SIGKILL and after SIGTERM, and stop leaving nothing; the router's `/etc/resolv.conf`, a planted
+`/etc/resolv.pre-tailscale-backup.conf` and the rest of `/etc` byte-identical after start, SIGKILL, SIGTERM and stop.
+With 1.32.3 as the router's own: the "needs iptables" error without iptables, then (with iptables-nft) the same
+checks with the state on flash bound past the private `/etc`.
 
 Screenshots go to `test/out/`.

@@ -36,9 +36,10 @@ for d in "$@"; do
 done
 
 echo "check-render: $# case(s) in $IMAGE"
-# NET_ADMIN: nft -c and fw4 check validate in the kernel; ip-full for the ip commands comes from the feed if
-# the container can reach it (else those checks are skipped).
-docker run --rm --cap-add NET_ADMIN \
+# Privileged: nft -c and fw4 check validate in the kernel, and the Tailscale nodes' setup (ts.sh) needs network
+# namespaces, mounts and writable sysctls; ip-full for the ip commands comes from the feed if the container can
+# reach it (else those checks are skipped).
+docker run --rm --privileged \
 	-v "$(hostpath "$TEST_DIR"):/segap-test:ro" \
 	-v "$(hostpath "$work/cases"):/cases:ro" \
 	"$IMAGE" /bin/sh -c '

@@ -80,6 +80,7 @@ var ruleRe = regexp.MustCompile(`^(\d+):\s+(.*)$`)
 // IPRule is one line of `ip rule show`.
 type IPRule struct {
 	Pref     int
+	To       string // "" = all
 	Iif      string
 	Table    string
 	Suppress bool
@@ -102,6 +103,10 @@ func ParseIPRules(text string) []IPRule {
 			case "iif":
 				if i+1 < len(f) {
 					r.Iif = f[i+1]
+				}
+			case "to":
+				if i+1 < len(f) && f[i+1] != "all" {
+					r.To = f[i+1]
 				}
 			case "lookup", "table":
 				if i+1 < len(f) {

@@ -17,7 +17,8 @@
  * start, stop and the USB link edits (they reload the firewall and radios, and may start segapd first; the LuCI
  * pages wait 60 s); 30 s for the calls to a HaLow board's API (board_*: two logins of up to 8 s each).
  * The console operations on a board (usb_direction, usb_enable_networking, usb_move_subnet,
- * board_password_reset) only start in segapd; usb_status follows them.
+ * board_password_reset) only start in segapd; usb_status follows them. So do ts_install (the download runs in
+ * segapd; ts_info and status follow it) and the Tailscale logins (ts_login, ts_auth_key; status shows the link).
  */
 
 import { access, mkdir, readfile, writefile, unlink, chmod } from 'fs';
@@ -54,7 +55,18 @@ const METHODS = {
 	board_fw:              { ctl: 'board_fw',              args: { id: '', action: '', version: '' },  timeout: 30000 },
 	board_login:           { ctl: 'board_login',           args: { id: '', serial: '', user: '', pass: '', test: false }, timeout: 30000 },
 	board_password_reset:  { ctl: 'board_password_reset',  args: { id: '', serial: '', password: '' }, timeout: 10000 },
-	watch:                 { ctl: 'watch',                 args: { on: false, seconds: 0 },            timeout: 10000 }
+	watch:                 { ctl: 'watch',                 args: { on: false, seconds: 0 },            timeout: 10000 },
+
+	/* Tailscale per network (P3). ts_info may run the Tailscale binary once to see what it can do (a few seconds on a
+	 * MIPS router); ts_exit_nodes asks the network's node. ts_auth_key's key goes to segapd only (never logged). */
+	ts_info:       { ctl: 'ts_info',       args: null,                    timeout: 20000 },
+	ts_install:    { ctl: 'ts_install',    args: { version: '' },         timeout: 10000 },
+	ts_login:      { ctl: 'ts_login',      args: { id: '' },              timeout: 10000 },
+	ts_logout:     { ctl: 'ts_logout',     args: { id: '' },              timeout: 10000 },
+	ts_auth_key:   { ctl: 'ts_auth_key',   args: { id: '', key: '' },     timeout: 10000 },
+	ts_exit_nodes: { ctl: 'ts_exit_nodes', args: { id: '' },              timeout: 15000 },
+	ts_restart:    { ctl: 'ts_restart',    args: { id: '' },              timeout: 10000 },
+	ts_gc:         { ctl: 'ts_gc',         args: null,                    timeout: 10000 }
 };
 
 function clip(s, n) {

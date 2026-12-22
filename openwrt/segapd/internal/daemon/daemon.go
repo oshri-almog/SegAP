@@ -153,11 +153,77 @@ func (d *Daemon) Handle(req Request) (any, error) {
 		}
 		return map[string][]string{"lines": d.Log.Last(in.Lines)}, nil
 	default:
-		if res, ok, err := d.handleUsb(strings.ReplaceAll(req.Method, "-", "_"), p); ok {
+		m := strings.ReplaceAll(req.Method, "-", "_")
+		if res, ok, err := d.handleUsb(m, p); ok {
+			return res, err
+		}
+		if res, ok, err := d.handleTs(m, p); ok {
 			return res, err
 		}
 	}
 	return nil, fmt.Errorf("unknown method %q", req.Method)
+}
+
+// handleTs runs the Tailscale methods (P3-SPEC.md "Status and API"); ok is false for any other method. The auth
+// key of ts_auth_key is never logged.
+func (d *Daemon) handleTs(method string, p json.RawMessage) (any, bool, error) {
+	var in struct {
+		ID      string `json:"id"`
+		Key     string `json:"key"`
+		Version string `json:"version"`
+	}
+	switch method {
+	case "ts_info", "ts_install", "ts_login", "ts_logout", "ts_auth_key", "ts_exit_nodes", "ts_restart", "ts_gc":
+	default:
+		return nil, false, nil
+	}
+	if err := decode(p, &in); err != nil {
+		return nil, true, err
+	}
+	c, t := d.Ctl, d.Ctl.Ts
+	needID := func() error {
+		if in.ID == "" {
+			return fmt.Errorf("%s needs {id}", method)
+		}
+		return nil
+	}
+	switch method {
+	case "ts_info":
+		return c.TsInfo(), true, nil
+	case "ts_install":
+		res, err := okOr(c.TsInstall(in.Version))
+		return res, true, err
+	case "ts_gc":
+		ids, err := c.TsGC()
+		if err != nil {
+			return nil, true, err
+		}
+		return map[string]any{"ok": true, "removed": ids}, true, nil
+	}
+	if err := needID(); err != nil {
+		return nil, true, err
+	}
+	switch method {
+	case "ts_login":
+		res, err := okOr(t.Login(in.ID))
+		return res, true, err
+	case "ts_logout":
+		res, err := okOr(t.Logout(in.ID))
+		return res, true, err
+	case "ts_auth_key":
+		res, err := okOr(t.AuthKey(in.ID, in.Key))
+		return res, true, err
+	case "ts_restart":
+		res, err := okOr(t.Restart(in.ID))
+		return res, true, err
+	case "ts_exit_nodes":
+		list, err := t.ExitNodes(in.ID)
+		if err != nil {
+			return nil, true, err
+		}
+		return map[string]any{"nodes": list}, true, nil
+	}
+	return nil, false, nil
 }
 
 // usbParams are the arguments of the USB methods (each uses some).

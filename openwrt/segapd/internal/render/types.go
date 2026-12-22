@@ -25,6 +25,9 @@ type SysInfo struct {
 	LanDevice string `json:"lanDevice"`
 	// Usb is what the USB loop knows about the HaLow boards and links right now (nil: none).
 	Usb *UsbInfo `json:"usb,omitempty"`
+	// Ts is what the Tailscale part knows right now: the nodes' slots, which exit nodes are in use, the router's
+	// own Tailscale (nil: nothing known).
+	Ts *TsInfo `json:"ts,omitempty"`
 }
 
 // Radio is a wifi-device. Channel, Htmode and Txpower are the router's own settings: when SegAP has changed them,
@@ -138,6 +141,8 @@ type GroupInfo struct {
 	Bridge string `json:"bridge"`
 	Subnet string `json:"subnet"`
 	Uplink string `json:"uplink"`
+	// Tailnet: access to the tailnet through the router's own Tailscale.
+	Tailnet bool `json:"tailnet,omitempty"`
 }
 
 // Section is one UCI section SegAP owns.
@@ -222,6 +227,7 @@ type Port struct {
 // Rule is an ip rule SegAP owns.
 type Rule struct {
 	Pref     int    `json:"pref"`
+	To       string `json:"to,omitempty"` // a destination prefix ("" = all)
 	Iif      string `json:"iif"`
 	Table    string `json:"table"`
 	Suppress bool   `json:"suppress,omitempty"` // suppress_prefixlength 0
@@ -229,7 +235,11 @@ type Rule struct {
 
 // Args are the ip rule arguments after "add" / "del".
 func (r Rule) Args() []string {
-	a := []string{"pref", fmt.Sprint(r.Pref), "iif", r.Iif, "lookup", r.Table}
+	a := []string{"pref", fmt.Sprint(r.Pref)}
+	if r.To != "" {
+		a = append(a, "to", r.To)
+	}
+	a = append(a, "iif", r.Iif, "lookup", r.Table)
 	if r.Suppress {
 		a = append(a, "suppress_prefixlength", "0")
 	}

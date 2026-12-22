@@ -38,6 +38,7 @@ func (c *Controller) reapplyLocked(what string) {
 		return
 	}
 	c.si.Usb = c.Usb.Facts()
+	c.si.Ts = c.Ts.Facts(c.cfg, true)
 	plan := render.Render(c.cfg, c.si)
 	if len(plan.Problems) > 0 {
 		c.Logf("%s: not applied: %s", what, problemsError(plan.Problems))
@@ -87,6 +88,7 @@ func (c *Controller) saveConfigLocked(cfg *config.Config, what string) ([]config
 		if err != nil {
 			return nil, nil, err
 		}
+		si.Ts = c.Ts.Facts(cfg, true)
 		plan = render.Render(cfg, si)
 		probs = append(probs, plan.Problems...)
 	}
@@ -99,6 +101,7 @@ func (c *Controller) saveConfigLocked(cfg *config.Config, what string) ([]config
 		if err != nil {
 			c.Logf("%s failed: %v; putting the previous config back", what, err)
 			if old := c.cfg; old != nil {
+				c.si.Ts = c.Ts.Facts(old, true)
 				if rep2, err2 := c.Engine.Apply(render.Render(old, c.si)); err2 != nil {
 					c.Logf("restore: %v", err2)
 				} else {

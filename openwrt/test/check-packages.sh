@@ -3,6 +3,7 @@
 #
 #   1. node (in a node container): every LuCI JS file compiles the way luci.js loads it, its 'require' lines
 #      resolve, the menu and ACL JSON parse (js-check.js)
+#   1b. node: the QR encoder (segap/qr.js) decodes back with jsQR (qr-check.js)
 #   2. OpenWrt 22.03 x86_64 container: opkg installs segap (mipsel, as files) and luci-app-segap with their
 #      dependencies from the 22.03 feeds; files and modes, maintainer scripts, init script (procd JSON, stop),
 #      hotplug script, the rpcd plugin through ubus with a stub segapd, the ACL, removal (container/packages.sh)
@@ -25,6 +26,9 @@ rc=0
 echo "== 1. LuCI JS and JSON ($NODE_IMAGE)"
 docker run --rm -v "$(hostpath "$OPENWRT_DIR"):/src:ro" "$NODE_IMAGE" \
 	node /src/test/js-check.js /src/luci-app-segap || rc=1
+echo "== 1b. the QR encoder against jsQR (npm, needs the network)"
+docker run --rm -v "$(hostpath "$OPENWRT_DIR"):/src:ro" "$NODE_IMAGE" sh -c \
+	'mkdir -p /tmp/q && cd /tmp/q && npm init -y >/dev/null && npm install --no-audit --no-fund jsqr@1 >/dev/null 2>&1 && NODE_PATH=/tmp/q/node_modules node /src/test/qr-check.js /src/luci-app-segap' || rc=1
 
 IMAGE=$(openwrt_image)
 echo "== 2. packages in $IMAGE"

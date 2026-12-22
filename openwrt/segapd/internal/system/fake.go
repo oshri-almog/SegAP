@@ -112,12 +112,23 @@ func (f *Fake) ExecInput(stdin string, argv ...string) error {
 	return nil
 }
 
-// simulate keeps /sys/class/net in step with ip link commands.
+// simulate keeps /sys/class/net in step with ip link commands (and /var/run/netns with ip netns add/del).
 func (f *Fake) simulate(argv []string) {
+	if len(argv) >= 4 && argv[0] == "ip" && argv[1] == "netns" {
+		switch argv[2] {
+		case "add":
+			f.addDir("/var/run/netns", argv[3])
+		case "del":
+			f.removeDir("/var/run/netns", argv[3])
+		}
+		return
+	}
 	if len(argv) < 3 || argv[0] != "ip" || argv[1] != "link" {
 		return
 	}
 	switch {
+	case argv[2] == "add" && len(argv) >= 6 && argv[4] == "type" && argv[5] == "veth":
+		f.addDir("/sys/class/net", argv[3]) // the peer goes into its namespace
 	case argv[2] == "add" && len(argv) >= 5 && argv[3] == "name":
 		f.addDir("/sys/class/net", argv[4])
 	case argv[2] == "del" && len(argv) >= 4:

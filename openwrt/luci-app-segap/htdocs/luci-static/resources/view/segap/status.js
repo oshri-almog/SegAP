@@ -32,6 +32,8 @@ return view.extend({
 		this.radiosTable = table([ _('Radio'), _('Band'), _('Channel'), _('Access point'), _('Router\'s Wi-Fi uplink') ]);
 		this.usbTable = table([ _('USB link'), _('Direction'), _('State'), _('Board') ]);
 		this.halowTable = table([ _('MAC'), _('IP address'), _('Name'), _('Attached to'), _('Signal'), _('Link') ]);
+		this.tsNodesBox = E('div', {});
+		this.tsInfoBox = E('div', {});
 
 		var node = E('div', {}, [
 			E('h2', {}, _('SegAP: Status')),
@@ -44,6 +46,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Service')), this.stateBox ]),
 			this.warnBox,
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Networks')), this.groupsTable ]),
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Tailscale')), this.tsNodesBox, this.tsInfoBox ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connected devices')), this.clientsTable ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Radios')), this.radiosTable ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('HaLow boards (USB)')), this.usbTable ]),
@@ -81,6 +84,9 @@ return view.extend({
 			cbi_update_table(this.radiosTable, [], E('em', {}, _('No information available')));
 			cbi_update_table(this.usbTable, [], E('em', {}, _('No information available')));
 			cbi_update_table(this.halowTable, [], E('em', {}, _('No information available')));
+			dom.content(this.tsNodesBox, '');
+			dom.content(this.tsInfoBox, '');
+			this.tsShown = null;
 			return;
 		}
 
@@ -157,6 +163,8 @@ return view.extend({
 			];
 		}), E('em', {}, _('No radios in use')));
 
+		this.updateTailscale(st);
+
 		var usb = segap.isUsbStatus(st.usb) ? st.usb : { links: [], boards: [], devices: [] };
 		var linkName = {};
 		cbi_update_table(this.usbTable, usb.links.map(function(s) {
@@ -181,6 +189,35 @@ return view.extend({
 				linkName[d.linkId] || d.linkId
 			];
 		}), E('em', {}, _('No devices via HaLow')));
+	},
+
+	/*
+	 * Tailscale: each network's own node (login link and QR code, approval, exit node in use, shared subnet), the
+	 * networks with access to the tailnet, then the binary, the storage, an install and the memory. The nodes are
+	 * drawn again only when they changed (an open QR code or a typed auth key stays).
+	 */
+	updateTailscale: function(st) {
+		var self = this, ro = this.readonly;
+		var groups = L.toArray(st.groups).filter(function(g) { return g && (L.isObject(g.ts) || g.tailnet); });
+		var key = JSON.stringify(groups.map(function(g) { return [ g.id, g.ts || null, !!g.tailnet ]; }));
+		if (key !== this.tsShown) {
+			this.tsShown = key;
+			var nodes = groups.filter(function(g) { return L.isObject(g.ts); });
+			var access = groups.filter(function(g) { return g.tailnet; }).map(function(g) { return g.name || g.id; });
+			var parts = nodes.map(function(g) {
+				return E('div', { 'class': 'cbi-section-node', 'style': 'margin-bottom:8px;padding:6px 10px' }, [
+					E('div', { 'style': 'font-weight:bold;margin-bottom:4px' }, _('Network %s').format(g.name || g.id)),
+					segap.tsNodeView(g.ts, { id: g.id, readonly: ro, refresh: function() { return self.poll(); } })
+				]);
+			});
+			if (!nodes.length)
+				parts.push(E('p', {}, E('em', {}, _('No network has its own Tailscale node (it needs an exit node or sharing: Networks page).'))));
+			if (access.length)
+				parts.push(E('p', {}, _('Access to the tailnet through the router\'s own Tailscale: %s').format(access.join(', '))));
+			dom.content(this.tsNodesBox, parts);
+		}
+		dom.content(this.tsInfoBox, L.isObject(st.tailscale)
+			? segap.tsInfoView(st.tailscale, { readonly: ro, refresh: function() { return self.poll(); } }) : '');
 	},
 
 	confirmStop: function() {

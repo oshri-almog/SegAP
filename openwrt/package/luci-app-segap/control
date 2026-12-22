@@ -9,6 +9,7 @@ Maintainer: SegAP
 Architecture: all
 Installed-Size: @SIZE@
 Description: LuCI pages for SegAP (Services -> SegAP).
- Status, Networks, HaLow (USB), Wi-Fi, Fixed IPs and Logs, with Save & Apply and an
- automatic rollback. Talks to segapd through the rpcd ucode plugin
- /usr/share/rpcd/ucode/segap.uc (ubus object "segap").
+ Status, Networks (with Tailscale per network: login link and QR code), HaLow
+ (USB), Wi-Fi, Fixed IPs and Logs, with Save & Apply and an automatic rollback.
+ Talks to segapd through the rpcd ucode plugin /usr/share/rpcd/ucode/segap.uc
+ (ubus object "segap").

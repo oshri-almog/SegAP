@@ -143,8 +143,15 @@ return view.extend({
 		g.canReach.forEach(function(id) {
 			out.push(segap.badge('→ ' + (segap.groupName(c, id) || id), '#777'));
 		});
-		if (g.tailscale || g.exitNodeIp || g.shareSubnet)
-			out.push(segap.badge(_('Tailscale (later version)'), '#999'));
+		if (g.tailscale)
+			out.push(segap.badge(_('tailnet'), '#456'));
+		if (g.exitNodeIp && g.internet)
+			out.push(segap.badge(_('exit node %s').format(g.exitNodeName || g.exitNodeIp), '#456'));
+		if (g.shareSubnet)
+			out.push(segap.badge(_('shared with the tailnet'), '#456'));
+		var st = ((this.data.status && this.data.status.groups) || []).filter(function(x) { return x && x.id === g.id; })[0];
+		if (st && L.isObject(st.ts))
+			out.push(segap.tsBadge(st.ts.state));
 		return E('div', {}, out);
 	},
 
@@ -258,6 +265,99 @@ return view.extend({
 		w.uplink = new ui.Select(g.uplink, uplinks, { widget: 'select', optional: false, disabled: ro, sort: Object.keys(uplinks) });
 		w.uplinkStrict = checkbox(g.uplinkStrict, ro);
 
+		/* Tailscale (P3): access to the tailnet through the router's own Tailscale; this network's own node for an
+		 * exit node and/or sharing its subnet. */
+		w.tailscale = checkbox(g.tailscale, ro);
+		w.exitOn = checkbox(g.exitNodeIp.trim() !== '', ro);
+		w.exitIp = new ui.Textfield(g.exitNodeIp, {
+			optional: true, disabled: ro, placeholder: '100.x.y.z',
+			validate: function(x) {
+				if (v('exitOn') !== '1') return true;
+				var ip = segap.parseIpv4(x);
+				return (ip !== null && segap.inSubnet(ip, segap.parseIpv4('100.64.0.0'), 10)) ? true : _('Exit node must be a Tailscale address (100.64.0.0/10)');
+			}
+		});
+		w.share = checkbox(g.shareSubnet, ro);
+		/* The exit node picked from the list: its name is kept with its IP (a typed IP has no name). */
+		var exitPick = { ip: g.exitNodeIp.trim(), name: g.exitNodeName };
+		var liveGroup = function() {
+			return ((self.data.status && self.data.status.groups) || []).filter(function(x) { return x && x.id === initial.id; })[0];
+		};
+		var picker = E('div', {});
+		var nodeBox = E('div', {});
+		var renderPicker = function() {
+			var st = liveGroup(), ts = st && st.ts;
+			if (ro || !ts || ts.state !== 'Running') {
+				dom.content(picker, E('em', {}, ts
+					? _('The exit nodes of your tailnet are listed here once this network\'s node is signed in.')
+					: _('The exit nodes of your tailnet are listed here once this network\'s node runs (after "Save & Apply") and is signed in. You can type an exit node\'s Tailscale IP meanwhile.')));
+				return;
+			}
+			dom.content(picker, E('em', { 'class': 'spinning' }, _('Asking the node for exit nodes…')));
+			segap.callTsExitNodes(initial.id).then(function(r) {
+				var nodes = (L.isObject(r) && Array.isArray(r.nodes)) ? r.nodes : null;
+				if (!nodes) {
+					dom.content(picker, E('em', {}, (r && r.error) || _('no answer')));
+					return;
+				}
+				if (!nodes.length) {
+					dom.content(picker, E('em', {}, _('No exit nodes in your tailnet yet. On the device you want to use, run "tailscale set --advertise-exit-node" (or enable it in its Tailscale app) and approve it in the admin console.')));
+					return;
+				}
+				var sel = E('select', { 'class': 'cbi-input-select', 'change': function(ev) {
+					var n = nodes[+ev.target.value];
+					if (!n) return;
+					w.exitOn.setValue('1');
+					w.exitIp.setValue(n.ip);
+					w.exitIp.triggerValidation();
+					exitPick = { ip: n.ip, name: n.name };
+				} }, [ E('option', { 'value': '' }, _('— pick an exit node —')) ].concat(nodes.map(function(n, i) {
+					return E('option', { 'value': String(i), 'selected': n.ip === v('exitIp').trim() ? '' : null },
+						'%s (%s) · %s%s'.format(n.name, n.ip, n.online ? _('online') : _('offline'), n.os ? ' · ' + n.os : ''));
+				})));
+				dom.content(picker, sel);
+			}, function(err) {
+				dom.content(picker, E('em', {}, segap.errText(err)));
+			});
+		};
+		var shown = null;
+		var renderNode = function() {
+			var st = liveGroup(), now = JSON.stringify((st && st.ts) || null);
+			if (now === shown)
+				return;
+			shown = now;
+			dom.content(nodeBox, (initial.exitNodeIp || initial.shareSubnet) || (st && st.ts)
+				? segap.tsNodeView(st && st.ts, {
+					id: initial.id, readonly: ro,
+					refresh: function() { return refreshNode(); },
+					onSignOut: function() {
+						w.exitOn.setValue('0');
+						w.exitIp.setValue('');
+						w.share.setValue('0');
+						exitPick = { ip: '', name: '' };
+					}
+				})
+				: E('em', {}, _('This network has no Tailscale node: it gets one with an exit node or sharing, after "Save & Apply".')));
+		};
+		var refreshNode = function() {
+			return segap.callStatus().then(function(st) {
+				if (segap.isStatus(st))
+					self.data.status = st;
+				renderNode();
+			}, function() {});
+		};
+		renderPicker();
+		renderNode();
+		/* While the editor is open, the node's state is followed (its login link, approval, exit node). */
+		var timer = window.setInterval(function() {
+			if (!document.body.contains(nodeBox)) {
+				window.clearInterval(timer);
+				return;
+			}
+			if (liveGroup() && liveGroup().ts && !nodeBox.querySelector('input:focus'))
+				refreshNode();
+		}, 5000);
+
 		var problemsBox = E('div', {});
 		var cidrHint = E('span', {});
 		var reachedFrom = others.filter(function(o) { return o.canReach.indexOf(initial.id) > -1; }).map(function(o) { return o.name; });
@@ -308,11 +408,15 @@ return view.extend({
 				_('Only for a pinned uplink: while it is down this network has no internet (off: it falls back to the router\'s normal internet).')),
 
 			E('h4', {}, _('Tailscale')),
-			E('p', { 'class': 'cbi-value-description' },
-				_('Tailscale per network (tailnet access, exit node, sharing this network) is coming in a later version of SegAP for routers. These settings are kept as they are.')),
-			segap.row(_('Access to Tailscale network'), checkbox(g.tailscale, true).render()),
-			segap.row(_('Exit node'), new ui.Textfield(g.exitNodeIp ? (g.exitNodeIp + (g.exitNodeName ? ' (' + g.exitNodeName + ')' : '')) : '', { disabled: true, placeholder: _('none') }).render()),
-			segap.row(_('Share this network with your tailnet'), checkbox(g.shareSubnet, true).render())
+			segap.row(_('Access to the tailnet'), w.tailscale.render(),
+				_('Devices in this network reach your tailnet\'s devices (100.x addresses) through the router\'s own Tailscale, which must be running and signed in.')),
+			segap.row(_('Use a Tailscale exit node'), w.exitOn.render(),
+				_('This network\'s internet goes out through a device in your tailnet (for example a router or server at home) instead of the router\'s connection. Other networks aren\'t affected. While the exit node can\'t be reached, devices use the router\'s normal internet. Needs Internet access on.')),
+			segap.row(_('Exit node'), E('div', {}, [ w.exitIp.render(), picker ])),
+			segap.row(_('Share this network with your tailnet'), w.share.render(),
+				_('Devices in your tailnet can reach the devices on this network through "%s", as a Tailscale subnet route (approve it once in the admin console). Works without internet access too. Tailnet devices reach every device here, whatever its isolation setting; their connections appear to come from the router.').format(segap.tsHostname(g.name, g.id))),
+			segap.row(_('This network\'s node'), nodeBox,
+				_('An exit node or sharing gives this network its own Tailscale node on the router: a device "%s" in your tailnet, about 36 MB of memory.').format(segap.tsHostname(g.name, g.id)))
 		]);
 
 		function updateHint() {
@@ -351,7 +455,11 @@ return view.extend({
 				devicesSeeEachOther: v('see') === '1',
 				canReach: order.filter(function(id) { return id !== initial.id && (picked.indexOf(id) > -1 || kept.indexOf(id) > -1); }),
 				uplink: v('uplink') || 'auto',
-				uplinkStrict: v('uplinkStrict') === '1'
+				uplinkStrict: v('uplinkStrict') === '1',
+				tailscale: v('tailscale') === '1',
+				exitNodeIp: v('exitOn') === '1' ? v('exitIp').trim() : '',
+				exitNodeName: v('exitOn') === '1' && v('exitIp').trim() !== '' && v('exitIp').trim() === exitPick.ip ? exitPick.name : '',
+				shareSubnet: v('share') === '1'
 			});
 		};
 

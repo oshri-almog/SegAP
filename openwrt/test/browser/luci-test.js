@@ -105,6 +105,38 @@ async function main() {
 	ok('Stop asks first, then calls stop');
 	noErrors('status stop');
 
+	// ---- Status: Tailscale (P3): the Home network's node needs a sign-in (link and QR code), then an auth key
+	await expectText('status: Tailscale', ['Tailscale', 'Network Home', 'segap-home', 'needs sign-in', 'QR code', 'New login link',
+		'https://login.tailscale.com/a/stub1234abcd', 'Exit node home-server (100.101.102.103)', 'not in use', 'not approved yet',
+		'1.106.6', 'on the SegAP storage', '/mnt/segap', '29400 MB free', 'Not enough for another node',
+		"Access to the tailnet through the router's own Tailscale: Home"]);
+	const signIn = await page.evaluate(() => [...document.querySelectorAll('.segap-ts-node a')].some((a) => a.innerText.trim() === 'Sign in' &&
+		a.href === 'https://login.tailscale.com/a/stub1234abcd' && a.target === '_blank'));
+	if (signIn) ok('"Sign in" opens the node\'s login link in a new tab');
+	else bad('no "Sign in" link to the login URL');
+	await click('QR code');
+	await sleep(300);
+	const qrShown = await page.evaluate(() => {
+		const i = document.querySelector('.segap-ts-node img');
+		return !!i && i.offsetParent !== null && i.naturalWidth > 0 && i.src.startsWith('data:image/svg+xml;base64,');
+	});
+	if (qrShown) ok('"QR code" shows the login link\'s QR code');
+	else bad('no QR code image');
+	await shot('status-tailscale');
+	await click('New login link');
+	await sleep(500);
+	await page.evaluate(() => {
+		const i = document.querySelector('.segap-ts-node input[type=password]');
+		i.value = 'tskey-auth-kStub123456';
+		i.dispatchEvent(new Event('input', { bubbles: true }));
+		i.dispatchEvent(new Event('change', { bubbles: true }));
+	});
+	await click('Sign in with the key');
+	await page.waitForFunction(() => document.body.innerText.toLowerCase().includes('your tailnet can reach this network'), { timeout: 20000 });
+	await expectText('status: Tailscale signed in', ['signed in', 'in use', 'approved', 'Restart node', 'Sign this network out of Tailscale']);
+	await shot('status-tailscale-signed-in');
+	noErrors('status tailscale');
+
 	// ---- Networks: edit Home, add a network, Save & Apply
 	await visit('networks', 'SegAP: Networks');
 	await expectText('networks', ['Home', 'Guest', '10.211.1.0/24', '10.211.2.100 – 10.211.2.200', 'wan (strict)', '→ Guest']);
@@ -114,7 +146,21 @@ async function main() {
 	await click('Edit', '#view table tr:nth-child(2)');
 	await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
 	await shot('networks-edit');
-	await expectText('network editor', ['Wi-Fi password', 'Gateway (router) IP', 'DHCP from', 'Uplink', 'coming in a later version', 'Guest · 10.211.2.0/24']);
+	await expectText('network editor', ['Wi-Fi password', 'Gateway (router) IP', 'DHCP from', 'Uplink', 'Guest · 10.211.2.0/24',
+		'Access to the tailnet', 'Use a Tailscale exit node', 'Share this network with your tailnet', 'segap-home', "This network's node"]);
+	try {
+		await page.waitForFunction(() => [...document.querySelectorAll('#modal_overlay select option')].some((o) => o.innerText.includes('home-server (100.101.102.103) · online')),
+			{ timeout: 20000 });
+		ok('the exit node picker lists the tailnet\'s exit nodes (ts_exit_nodes)');
+	} catch (e) {
+		bad('no exit nodes in the picker');
+	}
+	await page.evaluate(() => {
+		const h = [...document.querySelectorAll('#modal_overlay h4')].find((x) => x.innerText.trim() === 'Tailscale');
+		if (h) h.scrollIntoView();
+	});
+	await sleep(300);
+	await shot('networks-edit-tailscale');
 	// a bad gateway is refused with the app's message
 	const setField = async (row, value) => {
 		await page.evaluate((row, value) => {

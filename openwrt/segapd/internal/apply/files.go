@@ -16,6 +16,8 @@ import (
 //   - segap.nft: SegAP's nft table;
 //   - commands.sh: every command segapd runs to apply it where SegAP isn't set up yet;
 //   - usb.sh: the USB links' addresses, routes and rules (only with links up in the sysinfo's "usb");
+//   - ts.sh: the Tailscale nodes' namespaces, links, in-namespace rules and nft tables, private /etc and daemons
+//     (only with nodes in the sysinfo's "ts");
 //   - warnings.txt.
 //
 // A config with problems gives only problems.txt ("path: message" per line).
@@ -60,6 +62,9 @@ func RenderFiles(c *config.Config, si *render.SysInfo) map[string]string {
 	files["commands.sh"] = b.String()
 	if usb := render.UsbNetFor(c, si.Usb).Script(); usb != "" {
 		files["usb.sh"] = usb
+	}
+	if tss := render.TsScript(render.TsNodesFor(c, si)); tss != "" {
+		files["ts.sh"] = tss
 	}
 	return files
 }

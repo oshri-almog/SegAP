@@ -1,4 +1,4 @@
-# segapd: SegAP for OpenWrt (P1 core, P2 HaLow boards on USB)
+# segapd: SegAP for OpenWrt (P1 core, P2 HaLow boards on USB, P3 Tailscale per network)
 
 `segapd` is a single static Go binary (no dependencies beyond the standard library). It runs SegAP's
 networks on an OpenWrt 22.03+ router:
@@ -11,8 +11,11 @@ networks on an OpenWrt 22.03+ router:
   USB LAN, its networks routed through it, its internet usable by networks), or the router is the board's router
   (static addresses, NAT to the router's uplinks); the board's console and HTTP API, its logins, and the HaLow
   network's units and devices.
+- Tailscale per network (P3): a network that uses an exit node or shares its subnet gets its own Tailscale node (a
+  `tailscaled` in a network namespace of its own, with a private `/etc`), with the exit node's fallback, subnet
+  sharing, login link, QR code or auth key; and a network can reach the tailnet through the router's own Tailscale.
 
-It implements `../P1-SPEC.md` and `../P2-SPEC.md`; the design is `../DESIGN.md`.
+It implements `../P1-SPEC.md`, `../P2-SPEC.md` and `../P3-SPEC.md`; the design is `../DESIGN.md`.
 
 ## Layout
 
@@ -20,13 +23,14 @@ It implements `../P1-SPEC.md` and `../P2-SPEC.md`; the design is `../DESIGN.md`.
 |---|---|
 | `cmd/segapd` | The CLI: `run`, `ctl`, `stop`, `hotplug`, `render`, `sysinfo`, `version`. |
 | `internal/config` | The config model. It is the same JSON as the app's `ConfigStore` and the server's `PhoneConfig`, with the same names and defaults, and unknown keys survive a round trip. Also the router fields (`bands`, `width5`, per group `uplink` and `uplinkStrict`, `location`), the default config, `Normalize` (the app's `syncedProfiles`, plus a valid BSSID), and validation ported from `Validation.kt` (`config.put` = forStart + forSave + usbLinks), with JSON paths. |
-| `internal/render` | Pure: config + `SysInfo` → `Plan`. The plan holds the UCI sections (`segap_*` in wireless and firewall only), radio options, the dnsmasq drop-in, the nft table, bridges, VLAN ports, ip rules and routes, and warnings and problems. |
+| `internal/render` | Pure: config + `SysInfo` → `Plan`. The plan holds the UCI sections (`segap_*` in wireless and firewall only), radio options, the dnsmasq drop-in, the nft table, bridges, VLAN ports, ip rules and routes, and warnings and problems. `ts.go` (P3): the Tailscale nodes' zones, forwardings and rules from `SysInfo.Ts`, and `TsNode`: a node's setup steps, its in-namespace nft table and its daemon command line. |
 | `internal/system` | The `System` interface (`Query`/`Exec`/`ExecInput`/files/`ListDir`/`MkdirAll`) and `Real` (`os/exec`). Also `Fake`: it records changes as shell lines, has an in-memory UCI that runs `uci batch` and answers `uci show`, and simulates bridges. It also holds the collectors and parsers: `uci show`, `ubus network.interface dump`/`status`, `ip rule`, the dnsmasq config, and leases. |
 | `internal/apply` | `Engine` diffs the applied plan against the new one, applies only what changed, in a safe order, and stops (removing everything). `Controller` handles apply, confirm and rollback, start and stop, status, and the once-a-second tick. `RenderFiles` produces the `render` command's output. |
 | `internal/status` | Parsers for `ubus call hostapd.<if> get_clients`, `iwinfo assoclist`/`info` and `brforward`, and `Build`, which makes the status JSON. |
 | `internal/daemon` | The unix socket server (`/var/run/segapd.sock`, newline-delimited JSON `{method, params}` → `{result}` or `{error}`), the local API over HTTP on 127.0.0.1 (`httpd.go`, see "The local API over HTTP"), the log ring buffer, and the client `Call`. |
 | `internal/usb` | The USB loop (P2). `scan.go`: boards in sysfs. `tethering.go`: GL's tethering correction (a pure decision plus its commands). `manager.go`: the link state machine, DHCP events, the links' routing applied item by item, `Cleanup` from the router's state. `console.go` + `tty_*.go`: the serial console (termios in code, per-arch constants). `httpc.go`: a small HTTP/1.1 client (`net/http` would add about 2 MB). `api.go`: the board API with logins (`rc32.json`). `board.go`: status and clients parsers, device merge. `poll.go`, `ops.go`, `boardops.go`: polling, console operations, Manage board. `status.go`: the `usb` part of the status. |
-| `testdata/golden/<case>/` | `config.json` and `sysinfo.json` in. `uci.batch`, `dnsmasq.conf`, `segap.nft`, `commands.sh` and `warnings.txt` out, or `problems.txt` for invalid configs. A sysinfo with a `usb` part (the USB loop's view of the links) also gives `usb.sh`, the links' own addresses, routes and rules (`usb-*` cases). |
+| `internal/ts` | The Tailscale nodes (P3). `bin.go`: SegAP storage (a disk mounted under `/mnt` holding `segap/`, or `tailscaleStorage`), the binary (storage, else the router's `/usr/sbin/tailscale(d)`) and what its CLI can do (found by running it: `set`, `up --json/--timeout/--auth-key file:`, `--no-logs-no-support`), and `ts_install` (pinned 1.106.6, SHA-256 per arch built in). `manager.go`: slots, the node's namespace and link (`render.TsNode`'s steps), its private `/etc`, `tailscaled` with restart backoff and the RAM guard, the probe every 5 s over the LocalAPI (unix socket; no CLI run), the login (`tailscale up`), the settings (`tailscale set`, or `up --reset` on 1.32), the exit node's active/fallback test, the facts for the renderer, stop and `Cleanup`. `ops.go`: sign-out, gc, the methods, the status. `localapi.go`: the LocalAPI client (SegAP's own HTTP client over the socket) and status parsing. |
+| `testdata/golden/<case>/` | `config.json` and `sysinfo.json` in. `uci.batch`, `dnsmasq.conf`, `segap.nft`, `commands.sh` and `warnings.txt` out, or `problems.txt` for invalid configs. A sysinfo with a `usb` part (the USB loop's view of the links) also gives `usb.sh`, the links' own addresses, routes and rules (`usb-*` cases). One with a `ts` part (the Tailscale part's slots and exit nodes in use) also gives `ts.sh`, every node's setup as segapd runs it (`ts-*` cases: 1.106.6 on the storage, an exit node in use and one in fallback, shared subnets, tailnet access; and the router's own binary with the state on flash, a node without a slot yet, a node signing out). |
 | `testdata/usb/` | Board answers for the USB tests: `console-config*.txt` are real console captures of `config` on a GL-MT1300's board (fw 1.8.1, P0) with every secret, the hostname and the serial replaced; `console-status.txt`, `status.json` and `clients-181.json` are realistic 1.8.1 answers built from the app's tests and the server's parser. |
 | `testdata/samples/` | Router outputs for the parser tests. Real captures from the GL-MT1300: the `mt1300-iface-{wan,wwan,tethering}.json` files, `mt1300-uci-wireless.txt` (keys masked), `mt1300-ip-rule.txt`, `mt1300-leases.txt`, `mt1300-iwinfo-sta.txt` and `mt1300-dnsmasq-grep.txt`. Built from those captures plus OpenWrt's formats: `mt1300-uci-firewall.txt`, `mt1300-uci-network.txt`, `mt1300-dnsmasq.conf` and `mt1300-iface-dump.json`. Realistic but not captured (the router's own access points were off): `hostapd-get-clients.json`, `iwinfo-assoclist.txt` and `iwinfo-ap-info.txt`. |
 | `build.sh` | The cross-compile in Docker. |
@@ -45,10 +49,13 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v segap-gomod:/go/pkg/mo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -w /src golang:alpine go test ./internal/apply -run Golden -update
 ```
 
-Sizes (go1.27.5, `-trimpath -s -w`, UPX `--best --lzma`), with P2:
+Sizes (go1.27.5, `-trimpath -s -w`, UPX `--best --lzma`), with P3:
 
-- mipsel_24kc: 5.37 MB stripped, 1.33 MB with UPX (P1: 4.85 / 1.22 MB);
-- mips_24kc: 5.37 MB stripped, 1.31 MB with UPX (P1: 4.85 / 1.20 MB).
+- mipsel_24kc: 5.64 MB stripped, 1.39 MB with UPX (P2: 5.37 / 1.33 MB, P1: 4.85 / 1.22 MB);
+- mips_24kc: 5.64 MB stripped, 1.37 MB with UPX (P2: 5.37 / 1.31 MB, P1: 4.85 / 1.20 MB).
+
+The Tailscale part adds about 60 KB packed: no TLS (`ts_install` downloads with the router's curl, else
+uclient-fetch), the LocalAPI through SegAP's own HTTP client, `sha256sum` and `tar` from BusyBox.
 
 The golden outputs were also checked in `openwrt/rootfs:x86-64-22.03.4` (nftables 1.0.2):
 
@@ -96,6 +103,20 @@ segapd version
 | `watch` | `{on?:true, seconds?:60}` | `{ok, watching}`. Status every 5 s and `?watch=1` (the boards ping their devices) for `seconds` (at most 600). |
 | `usb_console` | `{serial, line}` | `{result, json, raw}`: one line to a board's serial console and what it printed (4 s at most). Root only, from the CLI: it needs no login, so it is not in the ubus object or the ACL. For tests and support (save and compare a board's `config`). Works with SegAP stopped and without the daemon. |
 
+**Tailscale per network (P3):**
+
+| Method | In | Out |
+|---|---|---|
+| `status` (P3 additions) | – | Per group: `tailnet` (access through the router's own Tailscale) and `ts {state, hostname, dnsName?, ip?, authUrl?, exit? {ip, name, online, active}, subnet? {cidr, approved}, version, memMB, slot, error?, health?, signingOut?}`; `state` is tailscaled's BackendState (Running, NeedsLogin, NeedsMachineAuth, Starting, NoState, Stopped) or `starting`, `down` (restarting), `refused` (memory), `error`, `notInstalled`, `signingOut`, `stopped`. Top level: `tailscale` (as `ts_info`, without running the binary). Warnings for a node that can't run and for tailnet access while the router's Tailscale is down. |
+| `ts_info` | – | `{pinned, arch, binary {source: storage\|router, cli, daemon, version, detected, set, noLogs, upJson, upTimeout, authKeyFile, error?}, storage {path, configured?, device, fs, noexec?, freeMB, error?}, install? {state, version, step, percent, error?}, routerUp, memAvailableMB, nodeMB: 36, reserveMB: 60, canStartNode, nodes}`. Runs the binary once if its capabilities aren't known yet. Works without the daemon. |
+| `ts_install` | `{version?}` | `{ok}`. Starts installing the official static Tailscale (`PinnedVersion` 1.106.6 by default, checked against the built-in SHA-256 of its published `.sha256`; another version against its published `.sha256`) into `<storage>/segap/tailscale/`: download (curl, else uclient-fetch, else wget) to the storage, `sha256sum`, `tar`, `tailscaled --version`, `mv` into place, `version`. Refused without SegAP storage, on a noexec mount, or with less than 130 MB free. Progress: `ts_info.install`. The nodes restart on the new binary. |
+| `ts_login` | `{id}` | `{ok}`. A fresh login link: the node's `tailscale up` starts again (refused when it is signed in). |
+| `ts_auth_key` | `{id, key}` | `{ok}`. Signs the node in with a one-off key (`tskey-…`): `tailscale up --auth-key=file:<0600 file>` (an older CLI: a self-deleting 0600 script). The key is never logged and never in segapd's own command lines. |
+| `ts_logout` | `{id}` | `{ok}`. `tailscale logout`, then the node and its state go (flash and storage). If the network still wants a node, a new one starts and needs a login. |
+| `ts_exit_nodes` | `{id}` | `{nodes: [{name, ip, online, os?, inUse?}]}`: the peers offering themselves as exit nodes (what `tailscale exit-node list` shows), from the node's LocalAPI; online first. Needs the node signed in. |
+| `ts_restart` | `{id}` | `{ok}`. Stops the node's tailscaled; the next pass starts it at once (no backoff). |
+| `ts_gc` | – | `{ok, removed: [ids]}`. The nodes of groups the config doesn't have are signed out (started for that if need be) and their state removed. It also runs once per daemon run by itself (not while an apply waits for its confirmation). |
+
 `apply`, `confirm`, `rollback` and `start` start the service (`/etc/init.d/segap start`) when the daemon isn't running. Method names may use `-` or `_`. Without the daemon, `usb_link_save`/`usb_link_delete` only save, `usb_status` shows the boards, and `usb_console` talks to the board itself. `port_hotplug {action, device}` is the net hotplug script's call (attach a VLAN port).
 
 ### The local API over HTTP (0.2.1)
@@ -142,6 +163,14 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
   - `usb.json`: the USB links' applied routing and the boards' interfaces' own sysctls (for a stop after a crash);
   - `udhcpc.<link>.pid`.
 - `<dnsmasq confdir>/segap.conf`.
+- Tailscale (P3):
+  - `/etc/segap/ts/<id>/slot`: the node's slot N (1-250); without SegAP storage also its state (`tailscaled.state`:
+    the login, kept across reboots);
+  - `<storage>/segap/tailscale/{tailscale,tailscaled,version}`: the installed binary; `<storage>/segap/ts/<id>/`: the
+    node's state with SegAP storage;
+  - `/var/run/segap/ts/<id>.sock`: the node's tailscaled socket; `/var/run/segap/ts/<id>/`: `etc/` (the private
+    `/etc`), `netns.nft`, `netready`, `pid`, `tailscaled.log` (emptied above 1 MB), `up.json`, `state/` (the mount
+    point of a flash state dir), `authkey` (0600, only during a key login). Files there are 0600.
 
 **At boot**, `run` applies `config.json`, unless the user stopped SegAP or the config was never applied. When segapd creates the default config, it also writes the `stopped` marker.
 
@@ -191,6 +220,28 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
   mark the engine dirty); a change of a link only re-renders the firewall: SegAP's nft table, and `fw4 reload` when a
   board's interface changed (a mode switch, a replug).
 
+### The Tailscale part (P3)
+
+- **Rule 1:** no netifd interface for a node. Its namespace, veth pair, addresses, rules and routes are `ip`
+  commands (`render.TsNode.NetSteps`); the fw4 zone of its link matches the device (`device sg<N>`), like the
+  bridges' zones. Nothing touches GL's own Tailscale (its interface, table 52, rules or settings): tailnet access is
+  an ip rule into table 52, a fw4 rule out to `tailscale0` (no zone on `tailscale0`) and SegAP's own masquerade.
+- **The router's DNS can't be touched:** every tailscaled runs with `--accept-dns=false` and, inside the mount
+  namespace `ip netns exec` makes, with the node's private `/etc` bound over `/etc` (copies of ssl, hosts, passwd,
+  group, and its own resolv.conf with the group's public DNS or 1.1.1.1). A state dir on flash (`/etc/segap/ts/<id>`)
+  is bound to `/var/run/segap/ts/<id>/state` first, so tailscaled sees it past the private `/etc`. Checked with the
+  real 1.106.6 and 1.32.3 in `test/check-tailscale.sh`: the router's `/etc/resolv.conf`,
+  `/etc/resolv.pre-tailscale-backup.conf` and the rest of `/etc` stay byte-identical across start, SIGKILL, SIGTERM
+  and stop.
+- **What it owns:** namespaces `sgts-<id>`, links `sg<N>`/`sg<N>p` (198.18.N.0/30), tables 60001-60250 (`default via
+  198.18.N.2`), rules at prefs 901-908, 911-918, 921-928 (`iif br-sg*`) and 931-938, 971-978 (`iif sg<N>`), fw4
+  sections `segap_t_*`, `segap_ft_*`, `segap_f_*_exit`, `segap_r_t_*_share`, `segap_r_*_tailnet`, the `srcnat` chain
+  of `inet segap`, and `/var/run/segap`. `ts.Cleanup` (processes by pid file, namespaces, links, tables, run files)
+  and `Engine.Stop` (rules, sections) remove all of it from what the router holds; logins stay.
+- **Only rules change when an exit node comes or goes:** the zones and forwardings depend on the config and the
+  slots only, so fw4 is reloaded when a node is added or removed, not when its exit node becomes usable or not
+  (`TestExitNodeChangesOnlyRules`).
+
 ## Choices the spec left open (or that differ from it)
 
 | What | Why |
@@ -206,7 +257,7 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
 | Each bridge has a fixed, locally administered MAC from its group id, and `send_redirects=0`. | Fixed MAC: otherwise the gateway's MAC changes when a device joins on the other band. `send_redirects=0`: as on Android. |
 | Validation keeps the app's limits (max devices 1-10, the app's channel and power lists). The Android-only fields `bssid`, `iface`, `wifiMode` and `macMode` are not checked. Added router checks: `bands`, `width5`, `uplink` (not `lan`/`loopback`/`segap*`; `usb:<id>` must name a link), `location`, and control characters in the SSID. | The router keeps the app's limits so the server's editor accepts the same configs; the server becomes platform-aware in P5. |
 | `apply` normalizes the config: a random BSSID when it isn't valid, and the active profile synced, with `bands`/`width5` copied into it. | This mirrors the app's save. |
-| Not supported yet, kept and warned about: per-network Tailscale (`tailscale`, `exitNodeIp`, `shareSubnet`), and a USB link's `tailscale` (P3). `otherAppsMayReach` is Android-only (app uids) and ignored. | |
+| P1 kept and warned about per-network Tailscale (`tailscale`, `exitNodeIp`, `shareSubnet`): P3 runs them (below). A USB link's `tailscale` is still warned about. `otherAppsMayReach` is Android-only (app uids) and ignored. | |
 
 **P2 (USB):**
 
@@ -225,7 +276,32 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
 | Manage board accepts only the settings the spec names, as strings: `sys.hostname` (1-31 of `A-Za-z0-9-`), `sys.admin_pass` (4-63), `halow.mode/ssid/pass/region`, `wifi.mode/ap_ssid/ap_pass` (passwords 8-63 or empty for an open network). | The app's Manage RC32 rules; the board's USB mode only ever changes together with the link. |
 | The HTTP client is SegAP's own (`usb/httpc.go`), not `net/http`. | `net/http` pulls in TLS: about 2 MB more. With it the binary would pass 1.6 MB with UPX. |
 
+**P3 (Tailscale):**
+
+| What | Why |
+|---|---|
+| The rule prefs are 900+n (tailnet), 910+n (local routes before the exit node), 920+n (the exit node), 930+n / 970+n (a pinned group's node), not the spec's 965+n / 970+n / 975+n. | The spec's overlap P1's 960+n (pinned table) and each other (970+n = 975+m), and its 975+n tailnet rule would come after the exit node's and the pinned table's default routes, so a network with both would lose the tailnet (Android puts it first). The order is the spec's intent: tailnet, exit node, uplink, all before GL's 1001+. |
+| An exit network's non-default main routes (SegAP's other networks, the USB links, the router's own subnets) stay local (`lookup main suppress_prefixlength 0` before the exit table). | Its one-way access to other networks keeps working while the exit node is in use. Unlike Android, a destination in the uplink's own LAN goes there directly instead of being dropped (the same as a pinned network). |
+| Tailnet access: `to 100.64.0.0/10 lookup 52` (the spec's), a fw4 rule `src sg_<id> dest * device tailscale0 direction out` and a masquerade in `inet segap`, instead of a zone `segap_tsmain` on `tailscale0`. | A zone on `tailscale0` would also decide the router's own tailnet input (SSH, LuCI, the management server). Without one, that stays under the router's firewall defaults, as before. GL has no zone for `tailscale0`. |
+| The node's fw4 zone is named `sgt<N>` (slot), its section `segap_t_<id>`. | fw4 zone names stay within 11 characters. |
+| The probe every 5 s reads the LocalAPI over the node's socket (`/localapi/v0/status`, `/localapi/v0/prefs`), not `tailscale status --json`. | No 35 MB CLI run (and its 20 MB of RAM) every 5 s per node on a MIPS router. The same JSON; "still offered as an exit node" is the peers' `ExitNodeOption` (what `exit-node list` shows), so it also works with 1.32. Settings are compared with the node's prefs, so `tailscale set` runs only when something differs (at most once a minute for the same values). |
+| `ts_install` downloads with the router's curl (else uclient-fetch, else wget) into the storage; the pinned version's SHA-256 is built in (read from the published `.sha256` files for every arch); another version is checked against its published `.sha256`. | segapd has no TLS (it would add about 2 MB). A pinned sum, like the app's TailscalePackage, doesn't depend on the network at install time. |
+| Storage must be a disk filesystem (a `/dev/*` mount that isn't the root, overlay, tmpfs, squashfs, jffs2 or ubifs). | An unmounted card leaves an empty `/mnt/segap` on the router's flash: 77 MB there would fill it. |
+| Deleting a network signs its node out only once the apply is confirmed (or with `ts_gc`); while it waits for confirmation the node only stops. | A rollback may bring the network back with its login. |
+| A node whose tailscaled keeps exiting shows the reason from its log; tailscaled 1.32.3 (GL's) can't start without `iptables` ("needs iptables: opkg install iptables-nft"). | Found with the real 1.32.3 in the container check: it creates its router with iptables even with `--netfilter-mode=off`. GL firmware has iptables-nft; 1.106.6 doesn't need it. |
+| The node's log goes to `/var/run/segap/ts/<id>/tailscaled.log` (RAM, emptied above 1 MB), with `TS_LOGS_DIR` there too. | Nothing of a node's is written to flash but its state. |
+| `segap` depends on `kmod-veth`. | Every node needs its veth pair; GL's feed has it (DESIGN.md §2). |
+| A USB link's `tailscale` (access to the tailnet for a board's networks) is still not supported (warned). | P3-SPEC covers the networks only. |
+
 ## What to verify on the router (lead)
+
+P3: see the on-router test plan in the P3 report. In short: the SD card's 1.106.6 is found and its node reaches
+NeedsLogin with a link and QR code; after the sign-in, `tailscale set` gives it its name and shared route; an exit
+node of the tailnet becomes "in use" (rule 921, table 60001) and falls back (rule gone, `echo <ip> >
+/proc/net/nf_conntrack` flushes the devices' flows) when it stops being offered; tailnet access through GL's own
+Tailscale (rule 90n, masquerade); the router's `/etc/resolv.conf` and `/etc/resolv.pre-tailscale-backup.conf`
+unchanged and GL's own Tailscale undisturbed throughout; stop leaves nothing.
+
 
 P1's list is below. For P2 (HaLow boards), see the on-router test plan in the P2 report; in short:
 

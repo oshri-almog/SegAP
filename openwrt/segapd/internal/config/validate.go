@@ -675,6 +675,9 @@ func validateRouter(c *Config, p *problems) {
 			p.add(gpath(i, "uplink"), g.Name+": "+u+" can't be an uplink")
 		}
 	}
+	if m := storageProblem(c); m != "" {
+		p.add("tailscaleStorage", m)
+	}
 	if raw := c.Raw("location"); raw != nil && kind(raw) != 'z' {
 		var loc map[string]any
 		ok := kind(raw) == 'o' && jsonUnmarshal(raw, &loc) == nil

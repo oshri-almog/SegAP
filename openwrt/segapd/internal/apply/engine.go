@@ -961,7 +961,7 @@ func (e *Engine) observe(n *render.Plan) *render.Plan {
 	if out, err := e.Sys.Query("ip", "-4", "rule", "show"); err == nil {
 		for _, r := range system.ParseIPRules(out) {
 			if ownRule(r) {
-				p.Rules = append(p.Rules, render.Rule{Pref: r.Pref, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress})
+				p.Rules = append(p.Rules, render.Rule{Pref: r.Pref, To: r.To, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress})
 			}
 		}
 	}
@@ -971,8 +971,12 @@ func (e *Engine) observe(n *render.Plan) *render.Plan {
 
 func ownRule(r system.IPRule) bool {
 	inRange := (r.Pref >= render.MainPrefFirst && r.Pref <= render.MainPrefLast) || (r.Pref >= render.PrefFirst && r.Pref <= render.PrefLast)
-	return inRange && strings.HasPrefix(r.Iif, "br-sg")
+	return (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
 }
+
+// ownTable: a pinned group's table (the Tailscale nodes' exit tables belong to the package ts, which sets their
+// routes up and flushes them).
+func ownTable(t int) bool { return t >= render.TableFirst && t <= render.TableLast }
 
 // usedTables are SegAP's tables that hold routes now.
 func (e *Engine) usedTables() []int {
@@ -988,7 +992,7 @@ func (e *Engine) usedTables() []int {
 				continue
 			}
 			t, err := strconv.Atoi(f[i+1])
-			if err == nil && t >= render.TableFirst && t <= render.TableLast && !hasInt(tables, t) {
+			if err == nil && ownTable(t) && !hasInt(tables, t) {
 				tables = append(tables, t)
 			}
 		}
@@ -1076,7 +1080,7 @@ func (e *Engine) Stop() error {
 	if out, err := e.Sys.Query("ip", "-4", "rule", "show"); err == nil {
 		for _, r := range system.ParseIPRules(out) {
 			if ownRule(r) {
-				argv := append([]string{"ip", "rule", "del"}, render.Rule{Pref: r.Pref, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress}.Args()...)
+				argv := append([]string{"ip", "rule", "del"}, render.Rule{Pref: r.Pref, To: r.To, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress}.Args()...)
 				fail(e.run([]string{"No such file"}, argv...))
 			}
 		}

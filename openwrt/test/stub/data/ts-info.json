@@ -1,0 +1,28 @@
+{
+  "pinned": "1.106.6",
+  "arch": "mipsle",
+  "binary": {
+    "source": "storage",
+    "cli": "/mnt/segap/segap/tailscale/tailscale",
+    "daemon": "/mnt/segap/segap/tailscale/tailscaled",
+    "version": "1.106.6",
+    "detected": true,
+    "set": true,
+    "noLogs": true,
+    "upJson": true,
+    "upTimeout": true,
+    "authKeyFile": true
+  },
+  "storage": {
+    "path": "/mnt/segap",
+    "device": "/dev/mmcblk0p1",
+    "fs": "ext4",
+    "freeMB": 29400
+  },
+  "routerUp": true,
+  "memAvailableMB": 74,
+  "nodeMB": 36,
+  "reserveMB": 60,
+  "canStartNode": false,
+  "nodes": 1
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -44,6 +45,8 @@ type Controller struct {
 	NewToken func() string
 	// Usb is the USB loop (HaLow boards); it runs every 2 s from Tick.
 	Usb *usb.Manager
+	// Ts runs the networks' Tailscale nodes; it runs every second from Tick.
+	Ts *ts.Manager
 
 	mu         sync.Mutex
 	running    bool
@@ -89,6 +92,7 @@ func NewController(s system.System, p Paths, logf func(string, ...any)) *Control
 	}
 	c.Usb = usb.New(s, p.Usb, logf)
 	c.Usb.OnLinkMode = c.saveLinkMode
+	c.Ts = ts.New(s, ts.DefaultPaths(), logf)
 	return c
 }
 
@@ -148,8 +152,9 @@ func (c *Controller) collect() (*render.SysInfo, error) {
 	return si, nil
 }
 
-// prepare parses, normalizes, validates and renders a config.
-func (c *Controller) prepare(data []byte) (*config.Config, *render.Plan, []config.Problem, error) {
+// prepare parses, normalizes, validates and renders a config. persist: the Tailscale nodes it adds get their
+// slots for good (an apply; a validate only looks).
+func (c *Controller) prepare(data []byte, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
 	cfg, err := config.Parse(data)
 	if err != nil {
 		return nil, nil, nil, err
@@ -159,6 +164,7 @@ func (c *Controller) prepare(data []byte) (*config.Config, *render.Plan, []confi
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	si.Ts = c.Ts.Facts(cfg, persist)
 	plan := render.Render(cfg, si)
 	probs := append(config.Validate(cfg), plan.Problems...)
 	return cfg, plan, probs, nil
@@ -177,6 +183,11 @@ func (c *Controller) Init() {
 	// What a previous segapd left of the USB links (a crash): the first pass sets them up again. Stopped: GL's
 	// tethering is given back as well.
 	_ = usb.Cleanup(c.Sys, c.Paths.Usb, system.Exists(c.Sys, c.Paths.StoppedMarker), c.Logf)
+	// The Tailscale nodes of a previous segapd keep running and are taken over by the first pass, unless SegAP is
+	// stopped.
+	if system.Exists(c.Sys, c.Paths.StoppedMarker) {
+		_ = ts.Cleanup(c.Sys, c.Ts.Paths, c.Logf)
+	}
 	if p := c.loadPending(); p != nil {
 		c.pending = p
 		if p.BootID != c.BootID() || c.Uptime() >= p.Deadline {
@@ -217,7 +228,7 @@ func (c *Controller) startLocked() error {
 	if err != nil {
 		return err
 	}
-	cfg, plan, probs, err := c.prepare(data)
+	cfg, plan, probs, err := c.prepare(data, true)
 	if err != nil {
 		c.lastErr = err.Error()
 		return err
@@ -266,10 +277,14 @@ func (c *Controller) Stop(persist bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clearPending()
+	terr := c.Ts.Stop()
 	uerr := c.Usb.Stop()
 	err := c.Engine.Stop()
 	if err == nil {
 		err = uerr
+	}
+	if err == nil {
+		err = terr
 	}
 	c.running = false
 	if persist {
@@ -312,7 +327,7 @@ func (c *Controller) Apply(params ApplyParams) (*ApplyResult, error) {
 	if len(params.Config) == 0 {
 		return nil, errors.New("apply needs {config}")
 	}
-	cfg, plan, probs, err := c.prepare(params.Config)
+	cfg, plan, probs, err := c.prepare(params.Config, true)
 	if err != nil {
 		return nil, err
 	}
@@ -486,7 +501,7 @@ func (c *Controller) Validate(data json.RawMessage) (*ValidateResult, error) {
 	if len(data) == 0 {
 		return nil, errors.New("validate needs {config}")
 	}
-	_, plan, probs, err := c.prepare(data)
+	_, plan, probs, err := c.prepare(data, false)
 	if err != nil {
 		return nil, err
 	}
@@ -514,8 +529,12 @@ func (c *Controller) Status() status.Status {
 	default:
 		in.State = "stopped"
 	}
-	us := c.Usb.Status(c.statusConfig())
+	scfg := c.statusConfig()
+	us := c.Usb.Status(scfg)
 	in.Usb = &us
+	in.Ts = c.Ts.Nodes(scfg)
+	info := c.Ts.Info(scfg, false)
+	in.Tailscale = &info
 	if !c.running || p == nil {
 		return status.Build(in)
 	}
@@ -614,6 +633,7 @@ func (c *Controller) Tick() {
 	if c.tick%2 == 0 {
 		c.usbPass()
 	}
+	c.tsPass()
 	if !c.running || c.cfg == nil {
 		return
 	}
@@ -647,6 +667,7 @@ func (c *Controller) refreshUplinks() {
 	if len(names) == 0 || !system.RefreshUplinks(c.Sys, c.si, names) {
 		return
 	}
+	c.si.Ts = c.Ts.Facts(c.cfg, true)
 	plan := render.Render(c.cfg, c.si)
 	if len(plan.Problems) > 0 {
 		return
