@@ -413,6 +413,11 @@ is in [server/PROTOCOL.md](server/PROTOCOL.md).
 
 Try it without installing anything: the [live demo](https://oshri-almog.github.io/SegAP/) is the same UI with fictional data.
 
+<p align="center">
+<a href="https://oshri-almog.github.io/SegAP/"><img src="docs/screenshots/mgmt-topology.png" width="800" alt="SegAP management server: the Topology page with phones, the RC32 boards on their USB, HaLow units and the devices behind them (click to open the live demo)"></a><br>
+<sub><b>Topology</b>: phones, the boards on their USB, HaLow units and their devices, with live signal and ping. Click it to open the live demo.</sub>
+</p>
+
 - **Enrolling**: create an enrollment code on the server, then on the phone open the Hotspot tab → *Management
   server* → *Connect to a server*, enter the server's address and the code, and tap **Enroll**. Or scan the
   server's QR code with the camera: it opens SegAP (`segap://mgmt/enroll?...`) with both filled in, and SegAP asks
