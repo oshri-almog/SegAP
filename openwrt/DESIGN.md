@@ -28,7 +28,7 @@ GL-MT1300. Items still to prove on the router are marked **(prototype)**.
 | Profiles, Apply / Start / Stop, pending changes, QR per network, logs | LuCI pages. Apply goes through LuCI's apply-with-rollback (§4). |
 | Management server | The same WebSocket agent protocol, with the same config model plus router fields (§5). |
 | Android-only: widget, Shizuku engine, foreground notification, wake locks, Android permissions | Not ported. The LuCI status page replaces the notification. |
-| **New: WireGuard per network** (on routers and in the Android app, §3a) | Exit tunnel, site-to-site and WireGuard server, alongside Tailscale. |
+| ~~WireGuard per network~~ (dropped on 2026-12-22, §3a) | – |
 
 ## 2. What the GL-MT1300 offers (checked)
 - **System:** GL firmware 4.3.31 on OpenWrt 22.03.4, mipsel_24kc, 4 threads, 256 MB RAM (about 140 MB available), **about 4 MB free flash**, 120 MB tmpfs.
@@ -63,7 +63,9 @@ GL-MT1300. Items still to prove on the router are marked **(prototype)**.
 - **State:** login state of the per-network Tailscale nodes in `/etc/segap/ts/<id>/` (flash, small, rarely written); everything else in `/tmp/segap`.
 - **Never touched:** GL's lan, wan, wwan, guest, tailscale and modem sections, the user's other UCI, and GL's UI. SSH and the router's own Tailscale must stay reachable whatever SegAP does.
 
-## 3a. WireGuard (new, on routers and in the Android app)
+## 3a. WireGuard (dropped on 2026-12-22)
+**Dropped by the user on 2026-12-22:** per-network Tailscale nodes, run from external storage when flash is short (§11), cover the same needs. P4 and P6 are cancelled, and the lite edition has no WireGuard. The design below is kept for reference only.
+
 Each network can use WireGuard in three ways, next to or instead of Tailscale:
 
 1. **Exit tunnel.**
@@ -99,10 +101,9 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 - **segap-lite (Lua, lua-eco/cjson, already on GL firmware):** for routers with less flash. It covers:
   - networks and multi-PSK Wi-Fi, DHCP, firewall, reach, uplinks;
   - HaLow boards on USB (both directions, console, board API);
-  - the management agent;
-  - WireGuard exit tunnel and site-to-site.
+  - the management agent.
 
-  It has no per-network Tailscale nodes and no WireGuard server, because those need RAM these routers lack.
+  It has no per-network Tailscale nodes, because they need RAM these routers lack.
 
   Both editions read the same `config.json` and speak the same protocol. The installer checks free flash and RAM and offers the edition that fits. The renderers (config → UCI, nft, rules) are specified once, by golden test files that both editions must pass.
 - **UIs:**
@@ -152,9 +153,9 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 | P1 core (Go) | segapd engine: networks, Wi-Fi, DHCP, firewall, isolation, reach, uplinks, status. LuCI basic pages; packaging; apply with rollback. | 2 weeks |
 | P2 HaLow USB | Both modes, console, board API, logins, polling, networks behind the unit, internet source. GL tethering off for 303a. | 1-1.5 weeks |
 | P3 Tailscale per network | Instances, exit node, subnet sharing, fallback, login (link, plus the server's one-time key). | 1 week |
-| P4 WireGuard on routers | Exit tunnel, site-to-site, WireGuard server with peers and QR codes. | 1.5 weeks |
+| ~~P4 WireGuard on routers~~ | Dropped (2026-12-22). | – |
 | P5 management | Agent and server changes: platform, router config fields, WireGuard secrets, Phones renamed Devices with a type, router icons in Topology and Map. | 1.5 weeks |
-| P6 WireGuard in the Android app | wireguard-go per network in a netns, the same three modes, the app's network editor. | 1.5-2 weeks |
+| ~~P6 WireGuard in the Android app~~ | Dropped (2026-12-22). | – |
 | P7 Lua lite edition | The lite feature set against the same golden tests; installer edition choice. | 2-3 weeks |
 | P8 GL UI page and polish | The GL.iNet page, profiles, LuCI device list and map tree, docs, release. | 1-1.5 weeks |
 
@@ -169,7 +170,7 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 | 6 | Tailscale login per network: **the link and QR code, plus the server's one-time key** (recommended default). |
 | 7 | **Phones renamed Devices**, with a type (Phone / Router) and a filter. |
 | 8 | **OpenWrt 22.03 and newer** (recommended default). |
-| 9 | **WireGuard** per network: exit tunnel, site-to-site, WireGuard server, on routers **and in the Android app** (§3a). |
+| 9 | ~~WireGuard per network on routers and in the Android app~~: **dropped on 2026-12-22**. Tailscale per network, from external storage where flash is short, covers it (§3a). |
 
 ## 10. P0 results (2026-12-22, GL-MT1300, all undone afterwards)
 | Test | Result |
