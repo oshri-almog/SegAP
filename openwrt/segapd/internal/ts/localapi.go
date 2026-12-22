@@ -80,6 +80,7 @@ type Prefs struct {
 	ExitNodeAllowLANAccess bool     `json:"ExitNodeAllowLANAccess"`
 	AdvertiseRoutes        []string `json:"AdvertiseRoutes"`
 	WantRunning            bool     `json:"WantRunning"`
+	CorpDNS                bool     `json:"CorpDNS"` // --accept-dns
 	LoggedOut              bool     `json:"LoggedOut"`
 }
 

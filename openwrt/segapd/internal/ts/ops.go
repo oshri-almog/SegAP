@@ -131,7 +131,8 @@ func (m *Manager) gcLocked(cfg *config.Config, now time.Time) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, id := range dirs {
-		if seen[id] || known[id] || !idRe.MatchString(id) {
+		// "router" is the router node's state (router.go), not a network's.
+		if seen[id] || known[id] || !idRe.MatchString(id) || id == RouterID {
 			continue
 		}
 		seen[id] = true
@@ -220,35 +221,43 @@ func (m *Manager) AuthKey(id, key string) error {
 	n.upPid = 0
 	spec := n.spec
 	file := spec.RunDir + "/authkey"
-	argv := loginArgs(spec, b)
-	out := system.ShellLine([]string{spec.RunDir + "/up.json"})
-	var spawn []string
-	if b.AuthKeyFile {
-		if err := m.Sys.WriteFile(file, []byte(key+"\n")); err != nil {
-			return err
-		}
-		argv = append(argv, "--auth-key=file:"+file)
-		if b.UpTimeout {
-			argv = append(argv, "--timeout=120s")
-		}
-		spawn = []string{"sh", "-c", "exec " + system.ShellLine(argv) + " >" + out + " 2>&1"}
-	} else {
-		// An older CLI: the key goes in a script that removes itself before it runs tailscale.
-		argv = append(argv, "--authkey="+key)
-		if err := m.Sys.WriteFile(file, []byte("rm -f \"$0\"\nexec "+system.ShellLine(argv)+" >"+out+" 2>&1\n")); err != nil {
-			return err
-		}
-		spawn = []string{"sh", file}
-	}
-	pid, err := m.Sys.Spawn(spawn...)
+	pid, err := m.spawnKeyLogin(loginArgs(spec, b), key, file, spec.RunDir+"/up.json", b)
 	if err != nil {
-		_ = m.Sys.Remove(file)
 		return err
 	}
 	now := m.Now()
 	n.upPid, n.upAt, n.keyFile, n.keyUntil, n.setKey, n.probeAt = pid, now, file, now.Add(KeyLoginTime), "", time.Time{}
 	m.Logf("tailscale %s: signing in with an auth key", id)
 	return nil
+}
+
+// spawnKeyLogin runs `tailscale up` (argv) with a one-off key, its output to out: the key is in a 0600 file the CLI
+// reads (--auth-key=file:), or on an older CLI in a 0600 script that removes itself before it runs tailscale. The key
+// is never on a command line segapd runs or logs.
+func (m *Manager) spawnKeyLogin(argv []string, key, file, out string, b *Binary) (int, error) {
+	o := system.ShellLine([]string{out})
+	var spawn []string
+	if b.AuthKeyFile {
+		if err := m.Sys.WriteFile(file, []byte(key+"\n")); err != nil {
+			return 0, err
+		}
+		argv = append(argv, "--auth-key=file:"+file)
+		if b.UpTimeout {
+			argv = append(argv, "--timeout=120s")
+		}
+		spawn = []string{"sh", "-c", "exec " + system.ShellLine(argv) + " >" + o + " 2>&1"}
+	} else {
+		argv = append(argv, "--authkey="+key)
+		if err := m.Sys.WriteFile(file, []byte("rm -f \"$0\"\nexec "+system.ShellLine(argv)+" >"+o+" 2>&1\n")); err != nil {
+			return 0, err
+		}
+		spawn = []string{"sh", file}
+	}
+	pid, err := m.Sys.Spawn(spawn...)
+	if err != nil {
+		_ = m.Sys.Remove(file)
+	}
+	return pid, err
 }
 
 // Logout signs the node out of the tailnet and removes its state (ts_logout). If the network still wants a node,
@@ -490,7 +499,9 @@ type Info struct {
 	NodeMB         int  `json:"nodeMB"`
 	ReserveMB      int  `json:"reserveMB"`
 	CanStartNode   bool `json:"canStartNode"`
-	Nodes          int  `json:"nodes"` // nodes running
+	Nodes          int  `json:"nodes"` // nodes running (the router node included)
+	// RouterNode is the router-level node SegAP runs for the management connection (P5b), when there is one.
+	RouterNode *RouterNodeStatus `json:"routerNode,omitempty"`
 }
 
 // Info gathers ts_info. cfg (the file's config when SegAP is stopped) names the configured storage. detect: find
@@ -512,7 +523,11 @@ func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 			running++
 		}
 	}
+	if m.router.pid > 0 {
+		running++ // the router node counts as a node (the memory guard sees its RAM gone too)
+	}
 	known := m.detected
+	rn := m.routerStatusLocked()
 	m.mu.Unlock()
 	st := FindStorage(m.Sys, storageCfg, m.Paths.Mnt)
 	if st != nil && st.Error == "" {
@@ -540,6 +555,6 @@ func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 		Pinned: PinnedVersion, Arch: m.Arch(), Binary: b, Storage: st, Install: inst,
 		RouterUp: ifaceUp(m.Sys, render.TsMainIface), MemAvailableMB: mem.AvailableMB, SwapFreeMB: mem.SwapFreeMB,
 		SwapCreditMB: mem.SwapCreditMB, MemEffectiveMB: mem.EffectiveMB, NodeMB: NodeMB, ReserveMB: ReserveMB,
-		CanStartNode: RAMAllows(mem.EffectiveMB), Nodes: running,
+		CanStartNode: RAMAllows(mem.EffectiveMB), Nodes: running, RouterNode: rn,
 	}
 }

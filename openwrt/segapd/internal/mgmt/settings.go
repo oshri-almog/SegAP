@@ -25,12 +25,18 @@ type Settings struct {
 	Enabled bool `json:"enabled"`
 	// Removed: the server refused the token (removed or revoked): no reconnecting until enrolled again.
 	Removed bool `json:"removed,omitempty"`
+	// RouterNode: the router enrolled through the server's public address and reaches the server over SegAP's
+	// router-level Tailscale node (P5b), started at boot.
+	RouterNode bool `json:"routerNode,omitempty"`
+	// ServerIPs are the server's tailnet addresses (from that enrollment): dialled, with the server's name for TLS and
+	// Host, when the router's DNS doesn't give a tailnet address for the name.
+	ServerIPs []string `json:"serverIps,omitempty"`
 }
 
 // String leaves the token out.
 func (s Settings) String() string {
 	return "Settings{serverUrl=" + s.ServerURL + " deviceId=" + s.DeviceID + " token=<hidden> enabled=" +
-		strconv.FormatBool(s.Enabled) + " removed=" + strconv.FormatBool(s.Removed) + "}"
+		strconv.FormatBool(s.Enabled) + " removed=" + strconv.FormatBool(s.Removed) + " routerNode=" + strconv.FormatBool(s.RouterNode) + "}"
 }
 
 // GoString leaves the token out too (%#v).
@@ -126,17 +132,36 @@ func HostOf(base string) string {
 func EnrollURL(base string) string    { return base + "/agent/v1/enroll" }
 func WebSocketURL(base string) string { return base + "/agent/v1/ws" }
 
-// ParseDeepLink reads the enrollment link segap://mgmt/enroll?u=<server URL>&c=<code>.
-func ParseDeepLink(link string) (serverURL, code string, err error) {
+// PublicEnrollPath is the enrollment's path on the server's public address (Tailscale Funnel, port 8443).
+const PublicEnrollPath = "/api/v1/agent/enroll"
+
+// PublicEnrollURL is the URL to post a public enrollment to: the public enrollment URL as given (https assumed), or
+// PublicEnrollPath under it when it doesn't end with /enroll. "" when it isn't an http(s) address.
+func PublicEnrollURL(input string) string {
+	u := NormalizeURL(input)
+	if u != "" && !strings.HasSuffix(u, "/enroll") {
+		u += PublicEnrollPath
+	}
+	return u
+}
+
+// ParseDeepLink reads the enrollment link segap://mgmt/enroll?u=<server URL>&c=<code>[&p=<public enrollment URL>]
+// (p: the server's enrollment published with Tailscale Funnel, for a router without Tailscale).
+func ParseDeepLink(link string) (serverURL, code, publicURL string, err error) {
 	u, perr := url.Parse(strings.TrimSpace(link))
 	if perr != nil || !strings.EqualFold(u.Scheme, "segap") || !strings.EqualFold(u.Host, "mgmt") || strings.TrimRight(u.Path, "/") != "/enroll" {
-		return "", "", errors.New("that is not a SegAP enrollment link (segap://mgmt/enroll?u=...&c=...)")
+		return "", "", "", errors.New("that is not a SegAP enrollment link (segap://mgmt/enroll?u=...&c=...)")
 	}
 	q := u.Query()
 	serverURL = NormalizeURL(q.Get("u"))
 	code = strings.TrimSpace(q.Get("c"))
-	if serverURL == "" || len(code) < 4 || len(code) > 64 {
-		return "", "", errors.New("the enrollment link lacks the server's address or the code")
+	if p := strings.TrimSpace(q.Get("p")); p != "" {
+		if publicURL = PublicEnrollURL(p); publicURL == "" {
+			return "", "", "", errors.New("the enrollment link's public address (p=) is not an https address")
+		}
 	}
-	return serverURL, code, nil
+	if (serverURL == "" && publicURL == "") || len(code) < 4 || len(code) > 64 {
+		return "", "", "", errors.New("the enrollment link lacks the server's address or the code")
+	}
+	return serverURL, code, publicURL, nil
 }

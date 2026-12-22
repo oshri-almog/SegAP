@@ -1,0 +1,19 @@
+Package: segap-launcher
+Version: @VERSION@
+Depends: libc, wpad-openssl | wpad-wolfssl | wpad-mbedtls | wpad | wpad-mesh-openssl | wpad-mesh-wolfssl | wpad-mesh-mbedtls | hostapd-openssl | hostapd-wolfssl | hostapd-mbedtls | hostapd, dnsmasq | dnsmasq-full | dnsmasq-dhcpv6, firewall4, ip-full, kmod-veth
+Provides: segap
+Conflicts: segap, segap-lite
+Source: openwrt/package/segap-launcher
+SourceName: segap-launcher
+Section: net
+URL: https://github.com/oshri-almog/SegAP
+Maintainer: SegAP
+Architecture: all
+Installed-Size: @SIZE@
+Description: SegAP, the full edition from an SD card or USB drive (routers with little flash).
+ A few KB on flash: the init script, the hotplug scripts, and /usr/sbin/segapd
+ as a launcher that runs the full segapd from SegAP storage (a disk mounted
+ under /mnt holding a folder segap): <storage>/segap/bin/segapd. Everything
+ else is the full edition's: Tailscale per network and for the router itself,
+ the management agent, HaLowRouter boards on USB. "service segap stop"
+ removes everything it set up.

@@ -222,6 +222,7 @@ check "ts_auth_key passes {id, key}" sh -c "ubus call segap ts_auth_key '{\"id\"
 check "ts_exit_nodes passes {id}" sh -c "ubus call segap ts_exit_nodes '{\"id\":\"g1\"}' | jsonfilter -e '@.nodes[0].name' | grep -qx home-server"
 check "mgmt_enroll passes {serverUrl, code}" sh -c "ubus call segap mgmt_enroll '{\"serverUrl\":\"segap-mgmt.tail1234.ts.net\",\"code\":\"K7Q2-M9XD-4H\"}' | jsonfilter -e '@.deviceId' | grep -qx dev-0001 && grep '^mgmt_enroll' $STUB_LOG | tail -n 1 | grep -q '\"code\": \"K7Q2-M9XD-4H\"'"
 check "mgmt_enroll passes {link}" sh -c "ubus call segap mgmt_enroll '{\"link\":\"segap://mgmt/enroll?u=x&c=K7Q2\"}' | jsonfilter -e '@.ok' | grep -qx true && grep '^mgmt_enroll' $STUB_LOG | tail -n 1 | grep -q '\"link\"'"
+check "mgmt_enroll passes {publicUrl} (P5b)" sh -c "ubus call segap mgmt_enroll '{\"serverUrl\":\"segap-mgmt.tail1234.ts.net\",\"code\":\"K7Q2-M9XD-4H\",\"publicUrl\":\"https://segap-mgmt.tail1234.ts.net:8443/api/v1/agent/enroll\"}' | jsonfilter -e '@.routerNode' | grep -qx true && grep '^mgmt_enroll' $STUB_LOG | tail -n 1 | grep -q '\"publicUrl\": \"https://segap-mgmt.tail1234.ts.net:8443/api/v1/agent/enroll\"' && ubus call segap mgmt_status | jsonfilter -e '@.routerNode.ip' | grep -qx 100.70.1.2"
 check "mgmt_status, mgmt_disconnect, mgmt_connect, mgmt_remove" sh -c "ubus call segap mgmt_status | jsonfilter -e '@.phase' | grep -qx connected && ubus call segap mgmt_disconnect | jsonfilter -e '@.ok' | grep -qx true && ubus call segap mgmt_status | jsonfilter -e '@.enabled' | grep -qx false && ubus call segap mgmt_connect >/dev/null && ubus call segap mgmt_remove >/dev/null && ubus call segap mgmt_status | jsonfilter -e '@.enrolled' | grep -qx false"
 check "undeclared arguments are refused" sh -c "! ubus call segap status '{\"x\":1}' 2>/dev/null"
 check "segapd gets only the declared arguments (LuCI's ubus_rpc_session is dropped)" sh -c "ubus call segap confirm '{\"token\":\"stub-token-1\",\"ubus_rpc_session\":\"x\"}' >/dev/null && grep '^confirm' $STUB_LOG | tail -n 1 | grep -qx 'confirm { \"token\": \"stub-token-1\" }'"
@@ -400,6 +401,113 @@ else
 		check "prerm disabled the service" sh -c '[ ! -e /etc/rc.d/S99segap ] && [ ! -e /etc/rc.d/K10segap ]'
 		check "package files are gone" sh -c '[ ! -e /usr/sbin/segapd ] && [ ! -e /etc/init.d/segap ] && [ ! -e /etc/hotplug.d/net/30-segap ] && [ ! -e /etc/hotplug.d/usb/32-segap ] && [ ! -e /usr/libexec/segap/udhcpc.sh ] && [ ! -e /usr/libexec/segap/fastcall.sh ]'
 		check "the settings stay (/etc/segap/config.json)" grep -q kept /etc/segap/config.json
+	fi
+	LAUNCHER_IPK=$(ls /dist/segap-launcher_*_all.ipk 2>/dev/null | head -n 1)
+	if [ -n "$LAUNCHER_IPK" ]; then
+		say "== segap-launcher (the full edition from SegAP storage: routers with little flash)"
+		rm -f /etc/segap/config.json
+		install_pkg "$LAUNCHER_IPK" $ARCHS
+		ctl=/usr/lib/opkg/info/segap-launcher.control
+		check "control: Provides segap, Conflicts segap and segap-lite, Architecture all" sh -c "grep -qx 'Provides: segap' $ctl && grep -qx 'Conflicts: segap, segap-lite' $ctl && grep -qx 'Architecture: all' $ctl"
+		size=$(sed -n 's/^Installed-Size: //p' "$ctl")
+		files=$(opkg files segap-launcher | grep '^/' | while read -r f; do [ -f "$f" ] && wc -c < "$f"; done | awk '{s+=$1} END {print s}')
+		if [ -n "$files" ] && [ "$files" -lt 16384 ]; then pass "small: $files bytes in files (opkg Installed-Size $size, with tar headers)"; else fail "$files bytes in files, Installed-Size $size"; fi
+		expect_mode /usr/sbin/segapd 755
+		expect_mode /etc/init.d/segap 755
+		expect_mode /usr/libexec/segap/fastcall.sh 755
+		expect_mode /usr/libexec/segap/udhcpc.sh 755
+		expect_mode /etc/hotplug.d/net/30-segap 644
+		expect_mode /etc/segap 700
+		check "sh -n the launcher and its maintainer scripts" sh -c 'sh -n /usr/sbin/segapd && sh -n /usr/lib/opkg/info/segap-launcher.postinst && sh -n /usr/lib/opkg/info/segap-launcher.prerm'
+		check "no CR in the launcher" sh -c '! grep -q "$(printf "\r")" /usr/sbin/segapd'
+		check "postinst enabled the service (S99/K10 links)" sh -c '[ -L /etc/rc.d/S99segap ] && [ -L /etc/rc.d/K10segap ]'
+		# No storage (nothing under /mnt in this container): the launcher says where the binary should be.
+		out=$(/usr/sbin/segapd version 2>&1); rc=$?
+		if [ $rc = 1 ] && printf '%s' "$out" | grep -q 'segapd: the full edition is on external storage: <storage>/segap/bin/segapd not found (no SD card or USB drive'; then
+			pass "no storage: $out"
+		else
+			fail "no storage (exit $rc)" "$out"
+		fi
+		check "no storage: ctl answers {error} as JSON (LuCI shows it)" sh -c "/usr/sbin/segapd ctl status | jsonfilter -e '@.error' | grep -q 'the full edition is on external storage'"
+		# A USB drive at /mnt/usb holding segap/ (the mount table as a file; a disk filesystem).
+		mkdir -p /mnt/usb/segap/bin /mnt/flash/segap/bin /tmp/lt
+		printf '#!/bin/sh\necho "full segapd: $*"\n' > /mnt/usb/segap/bin/segapd
+		cp /mnt/usb/segap/bin/segapd /mnt/flash/segap/bin/segapd
+		chmod 755 /mnt/usb/segap/bin/segapd /mnt/flash/segap/bin/segapd
+		printf '/dev/root /rom squashfs ro 0 0\noverlayfs:/overlay / overlay rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n/dev/sda1 /mnt/usb ext4 rw,relatime 0 0\n' > /tmp/lt/mounts
+		check "the launcher runs <storage>/segap/bin/segapd with the arguments" sh -c "[ \"\$(SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd ctl status '{}')\" = 'full segapd: ctl status {}' ]"
+		check "run (at boot) execs it at once when the drive is there" sh -c "[ \"\$(SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd run --http-port 7380)\" = 'full segapd: run --http-port 7380' ]"
+		check "a folder on the router's flash under /mnt is not storage" sh -c "printf 'overlayfs:/overlay / overlay rw 0 0\n' > /tmp/lt/flash; SEGAP_MOUNTS=/tmp/lt/flash /usr/sbin/segapd version 2>&1 | grep -q 'not found'"
+		chmod 644 /mnt/usb/segap/bin/segapd
+		check "a binary that can't be run (noexec, no x bit) is named" sh -c "SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd version 2>&1 | grep -q '/mnt/usb/segap/bin/segapd can.t be run'"
+		chmod 755 /mnt/usb/segap/bin/segapd
+		mkdir -p /srv/sd/segap/bin && cp /mnt/usb/segap/bin/segapd /srv/sd/segap/bin/segapd && sed -i 's/full/configured/' /srv/sd/segap/bin/segapd
+		echo '{"tailscaleStorage":"/srv/sd/"}' > /etc/segap/config.json
+		check "the config's tailscaleStorage is used first" sh -c "[ \"\$(SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd version)\" = 'configured segapd: version' ]"
+		rm -f /etc/segap/config.json
+		if [ -n "$SEGAP_IPK" ]; then
+			# Without --force-depends (it turns opkg's Conflicts check into a notice); the dependencies are there from
+			# segap's own install above.
+			opkg install $ARCHS "$SEGAP_IPK" >/tmp/opkg-conflict.log 2>&1
+			if [ ! -e /usr/lib/opkg/info/segap.control ] && grep -qi 'conflict' /tmp/opkg-conflict.log; then
+				pass "segap can't be installed with segap-launcher (Conflicts)"
+			else
+				fail "segap installed next to segap-launcher" "$(cat /tmp/opkg-conflict.log)"
+			fi
+		fi
+		if opkg install $ARCHS "$LUCI_IPK" >/tmp/opkg-luci.log 2>&1 || opkg install --force-depends $ARCHS "$LUCI_IPK" >/tmp/opkg-luci.log 2>&1; then
+			pass "luci-app-segap installs on segap-launcher (Provides: segap)"
+			opkg remove $ARCHS luci-app-segap >/dev/null 2>&1
+		else
+			fail "luci-app-segap on segap-launcher" "$(cat /tmp/opkg-luci.log)"
+		fi
+		# LuCI for SegAP from the storage (flash too small for luci-app-segap): unpacked there and linked at start.
+		VER=$(sed -n 's/^Version: //p' "$ctl")
+		LPATHS="www/luci-static/resources/segap www/luci-static/resources/view/segap usr/share/luci/menu.d/luci-app-segap.json usr/share/rpcd/acl.d/luci-app-segap.json usr/share/rpcd/ucode/segap.uc"
+		links_ok() {
+			for p in $LPATHS; do
+				[ "$(readlink "/$p")" = "/mnt/usb/segap/luci/root/$p" ] || { echo "/$p -> $(readlink "/$p")"; return 1; }
+			done
+		}
+		mkdir -p /mnt/usb/segap/pkg /www/luci-static/resources/view/segap # an empty folder left by a removal
+		cp "$LUCI_IPK" /mnt/usb/segap/pkg/
+		out=$(SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd ctl luci_install 2>/dev/null)
+		if printf '%s' "$out" | jsonfilter -e '@.ok' | grep -qx true && [ "$(printf '%s' "$out" | jsonfilter -e '@.links')" = 5 ] &&
+			[ "$(cat /mnt/usb/segap/luci/version)" = "$VER" ] && [ -f /mnt/usb/segap/luci/root/www/luci-static/resources/view/segap/management.js ]; then
+			pass "ctl luci_install: luci-app-segap $VER unpacked onto the storage, 5 links ($out)"
+		else
+			fail "ctl luci_install" "$out"
+		fi
+		check "the five links point into the storage (an empty leftover folder replaced)" links_ok
+		check "LuCI's files through the links" sh -c '[ -f /www/luci-static/resources/view/segap/management.js ] && [ -f /www/luci-static/resources/segap/common.js ] && jsonfilter -i /usr/share/rpcd/acl.d/luci-app-segap.json -e "@[\"luci-app-segap\"]" >/dev/null'
+		# rpcd reloads its plugins after the SIGHUP: give it up to 10 s on a busy machine.
+		i=0
+		while ! ubus list segap >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+		check "rpcd sees the segap object (its plugin from the storage)" sh -c "ubus -v list segap | grep -q mgmt_enroll"
+		check "a re-run changes nothing and reloads nothing" sh -c "[ -z \"\$(SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd luci-links 2>&1)\" ]"
+		check "after the re-run the links are the same" links_ok
+		ln -sfn /nowhere /usr/share/rpcd/ucode/segap.uc
+		check "at start (run) a wrong link is repaired, then segapd runs" sh -c "SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd run 2>&1 | tr '\n' ' ' | grep -q '1 link(s) made, rpcd reloaded .*full segapd: run'"
+		check "repaired" links_ok
+		rm -f /usr/share/rpcd/acl.d/luci-app-segap.json
+		touch /usr/lib/opkg/info/luci-app-segap.control
+		check "luci-app-segap installed on flash: the launcher leaves LuCI alone" sh -c "SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd luci-links && [ ! -e /usr/share/rpcd/acl.d/luci-app-segap.json ]"
+		rm -f /usr/lib/opkg/info/luci-app-segap.control
+		check "no storage at start: the links are left dangling, and it says so" sh -c "SEGAP_MOUNTS=/tmp/lt/flash /usr/sbin/segapd luci-links 2>&1 | grep -q 'links to its LuCI pages are left as they are' && [ -L /usr/share/rpcd/ucode/segap.uc ]"
+		echo 0.0.1-1 > /mnt/usb/segap/luci/version
+		rm -f /usr/share/rpcd/acl.d/luci-app-segap.json
+		check "another version on the storage is not linked (it says so)" sh -c "SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd luci-links 2>&1 | grep -q 'is 0.0.1-1, not $VER' && [ ! -e /usr/share/rpcd/acl.d/luci-app-segap.json ]"
+		check "luci-install refuses another package" sh -c "! SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd luci-install /mnt/usb/segap/bin/segapd 2>/dev/null"
+		echo "$VER" > /mnt/usb/segap/luci/version
+		SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd luci-links >/dev/null 2>&1
+		check "linked again" links_ok
+		if opkg remove $ARCHS segap-launcher >/tmp/opkg-remove.log 2>&1; then pass "opkg remove segap-launcher"; else fail "opkg remove segap-launcher" "$(cat /tmp/opkg-remove.log)"; fi
+		check "launcher files gone, service disabled" sh -c '[ ! -e /usr/sbin/segapd ] && [ ! -e /etc/init.d/segap ] && [ ! -e /etc/rc.d/S99segap ]'
+		sleep 2
+		check "the links to the storage's LuCI went with it (the pages stay on the storage), rpcd dropped segap" sh -c '[ ! -L /usr/share/rpcd/ucode/segap.uc ] && [ ! -e /www/luci-static/resources/segap ] && [ ! -e /www/luci-static/resources/view/segap ] && [ -d /mnt/usb/segap/luci/root ] && ! ubus list segap >/dev/null 2>&1'
+		rm -rf /mnt/usb /mnt/flash /srv/sd /tmp/lt
+	else
+		say "  (no segap-launcher ipk to check)"
 	fi
 fi
 

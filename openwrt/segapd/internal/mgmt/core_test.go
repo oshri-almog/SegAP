@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,14 +63,31 @@ func TestNormalizeURL(t *testing.T) {
 }
 
 func TestDeepLink(t *testing.T) {
-	u, c, err := ParseDeepLink("segap://mgmt/enroll?u=https%3A%2F%2Fsegap.tail1234.ts.net%2F&c=K7Q2-M9XD-4H")
-	if err != nil || u != "https://segap.tail1234.ts.net" || c != "K7Q2-M9XD-4H" {
-		t.Fatal(u, c, err)
+	u, c, p, err := ParseDeepLink("segap://mgmt/enroll?u=https%3A%2F%2Fsegap.tail1234.ts.net%2F&c=K7Q2-M9XD-4H")
+	if err != nil || u != "https://segap.tail1234.ts.net" || c != "K7Q2-M9XD-4H" || p != "" {
+		t.Fatal(u, c, p, err)
+	}
+	// P5b: the public enrollment address (Tailscale Funnel, port 8443).
+	u, c, p, err = ParseDeepLink("segap://mgmt/enroll?u=https%3A%2F%2Fsegap.tail1234.ts.net&c=K7Q2-M9XD-4H" +
+		"&p=https%3A%2F%2Fsegap.tail1234.ts.net%3A8443%2Fapi%2Fv1%2Fagent%2Fenroll")
+	if err != nil || u != "https://segap.tail1234.ts.net" || c != "K7Q2-M9XD-4H" || p != "https://segap.tail1234.ts.net:8443/api/v1/agent/enroll" {
+		t.Fatal(u, c, p, err)
 	}
 	for _, bad := range []string{"segap://mgmt/enroll?u=x", "https://segap/enroll?u=a&c=abcd", "segap://other/enroll?u=a.b&c=abcd",
-		"segap://mgmt/enroll?u=a.b&c=ab"} {
-		if _, _, err := ParseDeepLink(bad); err == nil {
+		"segap://mgmt/enroll?u=a.b&c=ab", "segap://mgmt/enroll?u=a.b&c=abcd&p=ftp://x", "segap://mgmt/enroll?c=abcd"} {
+		if _, _, _, err := ParseDeepLink(bad); err == nil {
 			t.Errorf("%s accepted", bad)
+		}
+	}
+	for in, want := range map[string]string{
+		"segap.tail1234.ts.net:8443":                "https://segap.tail1234.ts.net:8443/api/v1/agent/enroll",
+		"https://segap.tail1234.ts.net:8443/":       "https://segap.tail1234.ts.net:8443/api/v1/agent/enroll",
+		"https://x.ts.net:8443/api/v1/agent/enroll": "https://x.ts.net:8443/api/v1/agent/enroll",
+		"http://127.0.0.1:9/agent/v1/enroll?x=1":    "http://127.0.0.1:9/agent/v1/enroll",
+		"ftp://x":                                   "",
+	} {
+		if got := PublicEnrollURL(in); got != want {
+			t.Errorf("PublicEnrollURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -85,7 +103,7 @@ func TestStoreAndTheTokenNeverPrinted(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := st.Load()
-	if got == nil || *got != *s {
+	if got == nil || !reflect.DeepEqual(*got, *s) {
 		t.Fatalf("%+v", got)
 	}
 	for _, out := range []string{fmt.Sprint(s), fmt.Sprintf("%v %+v %#v", *s, *s, *s), s.String()} {
@@ -129,12 +147,59 @@ func TestHelloAndEnrollBody(t *testing.T) {
 		Code   string         `json:"code"`
 		Device map[string]any `json:"device"`
 	}
-	if err := json.Unmarshal(EnrollBody(" K7Q2-M9XD-4H ", d, "0.4.0-1"), &e); err != nil {
+	if err := json.Unmarshal(EnrollBody(" K7Q2-M9XD-4H ", d, "0.4.0-1", false), &e); err != nil {
 		t.Fatal(err)
 	}
 	if e.Code != "K7Q2-M9XD-4H" || e.Device["platform"] != "openwrt" || e.Device["appCode"] != 0.0 || e.Device["appVersion"] != "0.4.0-1" ||
 		e.Device["model"] != "GL.iNet GL-MT1300" || e.Device["android"] != nil {
 		t.Fatalf("%+v", e)
+	}
+	// needsTailnet (P5b) only when asked for.
+	var raw map[string]any
+	_ = json.Unmarshal(EnrollBody("K7Q2-M9XD-4H", d, "0.4.0-1", false), &raw)
+	if _, ok := raw["needsTailnet"]; ok {
+		t.Fatalf("%v", raw)
+	}
+	_ = json.Unmarshal(EnrollBody("K7Q2-M9XD-4H", d, "0.4.0-1", true), &raw)
+	if raw["needsTailnet"] != true || raw["device"].(map[string]any)["platform"] != "openwrt" {
+		t.Fatalf("%v", raw)
+	}
+}
+
+func TestEnrolledWithTailscale(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	e := ParseEnrolled([]byte(`{"deviceId":"d1","token":"t","serverName":"S","tailscale":{"authKey":" tskey-auth-kAbc123-XYZ ",` +
+		`"tags":["tag:segap-node"],"expiresAt":"2026-12-22T12:30:00Z","hostname":"ar300m",` +
+		`"server":{"name":"segap-mgmt.tail1234.ts.net.","ips":["100.101.102.103","fd7a:115c:a1e0::1","not-an-ip"]}}}`))
+	if e == nil || e.Tailscale == nil || e.Tailscale.AuthKey != "tskey-auth-kAbc123-XYZ" || e.Tailscale.Server.Name != "segap-mgmt.tail1234.ts.net" ||
+		!reflect.DeepEqual(e.Tailscale.Server.IPs, []string{"100.101.102.103", "fd7a:115c:a1e0::1"}) {
+		t.Fatalf("%+v", e)
+	}
+	if got := e.Tailscale.Expires(now); !got.Equal(now.Add(30 * time.Minute)) {
+		t.Fatal(got)
+	}
+	// Never more than an hour; epoch ms too.
+	e.Tailscale.ExpiresAt = json.RawMessage(`"2027-01-01T00:00:00Z"`)
+	if got := e.Tailscale.Expires(now); !got.Equal(now.Add(time.Hour)) {
+		t.Fatal(got)
+	}
+	e.Tailscale.ExpiresAt = json.RawMessage(strconv.FormatInt(now.Add(10*time.Minute).UnixMilli(), 10))
+	if got := e.Tailscale.Expires(now); !got.Equal(now.Add(10 * time.Minute)) {
+		t.Fatal(got)
+	}
+	// The server can't mint: tailscale null with a reason.
+	e = ParseEnrolled([]byte(`{"deviceId":"d1","token":"t","tailscale":null,"tailscaleReason":"no Tailscale API key"}`))
+	if e == nil || e.Tailscale != nil || e.Reason != "no Tailscale API key" {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func TestTailnetAddr(t *testing.T) {
+	for a, want := range map[string]bool{"100.64.0.1": true, "100.127.255.254": true, "100.128.0.1": false, "100.63.0.1": false,
+		"fd7a:115c:a1e0::1": true, "fd7a:115c:a1e1::1": false, "203.0.113.5": false, "x": false} {
+		if TailnetAddr(a) != want {
+			t.Errorf("%s: %v", a, !want)
+		}
 	}
 }
 

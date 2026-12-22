@@ -115,6 +115,9 @@ type Manager struct {
 	Logins  *Logins
 	// OnLinkMode saves link id with a new direction once its board confirmed it (called without locks held).
 	OnLinkMode func(id, mode string) error
+	// OnHandBack is told just before GL's tethering is given back (its ifup restarts GL's Tailscale, and so the
+	// management connection); it must not block.
+	OnHandBack func()
 
 	mu         sync.Mutex
 	active     bool
@@ -126,6 +129,7 @@ type Manager struct {
 	facts      render.UsbInfo
 	factsKey   string
 	boardSeen  time.Time
+	handBackAt time.Time           // a hand-back of GL's tethering waiting (a remote stop: its answer goes out first)
 	orig       map[string]*sysctls // by "iface/ifindex": the boards' interfaces' settings before SegAP changed them
 	plugs      map[string]plug
 	boards     map[string]*boardState
@@ -225,6 +229,15 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 	m.logPlugs(now)
 	if m.anyBoard() {
 		m.boardSeen = now
+	}
+	if !m.handBackAt.IsZero() {
+		switch {
+		case running && cfg != nil:
+			m.handBackAt = time.Time{} // SegAP runs again: the board stays SegAP's
+		case !now.Before(m.handBackAt):
+			m.handBackAt = time.Time{}
+			m.handBackLocked()
+		}
 	}
 	if !running || cfg == nil {
 		if m.active {
@@ -402,7 +415,13 @@ func (m *Manager) tether(now time.Time) {
 	if a.Kind == "" || !t.Exists && a.Kind != "forget" {
 		return
 	}
-	if err := applyTether(m.Sys, m.Paths, t, a, m.Logf); err != nil {
+	var err error
+	if a.Kind == "restore" {
+		err = m.handBackLocked()
+	} else {
+		err = applyTether(m.Sys, m.Paths, t, a, m.Logf)
+	}
+	if err != nil {
 		if msg := err.Error(); msg != m.tetherErr {
 			m.Logf("usb: GL's tethering: %v", err)
 			m.tetherErr = msg
@@ -1116,18 +1135,63 @@ func (m *Manager) Stop() error {
 	return m.stopLocked(true)
 }
 
+// StopLinks takes every link down; GL's tethering is given back by HandBack (SegAP's stop does it last, after the
+// Wi-Fi and firewall reloads, so nothing of SegAP's touches the network after the tethering's ifup).
+func (m *Manager) StopLinks() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopLocked(false)
+}
+
+// HandBack gives GL's tethering back now if SegAP took it from a board (the marker), after delay when delay > 0
+// (a remote stop: its answer goes out first; the USB pass does it then, unless SegAP runs again by then).
+func (m *Manager) HandBack(delay time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if delay > 0 {
+		if _, err := m.Sys.ReadFile(m.Paths.TetherMarker); err == nil {
+			m.handBackAt = m.Now().Add(delay)
+		}
+		return nil
+	}
+	m.handBackAt = time.Time{}
+	return m.handBackLocked()
+}
+
+// handBackLocked gives GL's tethering back (one ifup, which restarts GL's Tailscale once), saying so first.
+func (m *Manager) handBackLocked() error {
+	if _, err := m.Sys.ReadFile(m.Paths.TetherMarker); err != nil {
+		return nil
+	}
+	m.Logf("usb: handing the HaLow board back to GL's tethering: GL restarts its Tailscale (the management connection reconnects)")
+	if m.OnHandBack != nil {
+		m.OnHandBack()
+	}
+	err := restoreTether(m.Sys, m.Paths)
+	if err != nil {
+		m.Logf("usb: GL's tethering: %v", err)
+	}
+	return err
+}
+
 func (m *Manager) stopLocked(restoreTethering bool) error {
 	for _, rt := range m.links {
 		m.linkDown(rt, false)
 	}
 	m.applyNet(&render.UsbNet{})
 	m.saveState() // with the sysctls of the links' interfaces: Cleanup puts them back
-	err := Cleanup(m.Sys, m.Paths, restoreTethering, m.Logf)
+	err := Cleanup(m.Sys, m.Paths, false, m.Logf)
 	m.active = false
 	m.applied = nil
 	m.savedState = ""
 	m.reset()
 	m.Logf("usb: links stopped")
+	if restoreTethering {
+		m.handBackAt = time.Time{}
+		if herr := m.handBackLocked(); err == nil {
+			err = herr
+		}
+	}
 	return err
 }
 

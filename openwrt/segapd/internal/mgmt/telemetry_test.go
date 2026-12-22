@@ -158,3 +158,21 @@ func TestPingAndRelayHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestTheRouterNodeIsInTsAsGroupRouter(t *testing.T) {
+	nodes := map[string]*ts.NodeStatus{}
+	for i := 0; i < 20; i++ {
+		nodes[fmt.Sprintf("g%02d", i)] = &ts.NodeStatus{State: "Running"}
+	}
+	b := BuildTel(TelInputs{UptimeS: -1, MemMB: -1, FlashKB: -1, Nodes: nodes,
+		RouterNode: &ts.RouterNodeStatus{State: "Running", Hostname: "ar300m", IP: "100.70.1.2", Version: "1.106.6", MemMB: 31.5, StartedBy: "segap"}})
+	if len(b.Ts) != maxTs || b.Ts[0].Group != "router" || *b.Ts[0].IP != "100.70.1.2" || *b.Ts[0].Hostname != "ar300m" || *b.Ts[0].MemMB != 31.5 {
+		t.Fatalf("%d %+v", len(b.Ts), b.Ts[0])
+	}
+	// The router's own Tailscale instead: said in error.
+	b = BuildTel(TelInputs{UptimeS: -1, MemMB: -1, FlashKB: -1, RouterNode: &ts.RouterNodeStatus{State: "own", StartedBy: "router",
+		Own: "the router's own Tailscale runs (tailscaled, pid 412)"}})
+	if len(b.Ts) != 1 || b.Ts[0].State != "own" || !strings.Contains(*b.Ts[0].Error, "own Tailscale") {
+		t.Fatalf("%+v", b.Ts)
+	}
+}

@@ -445,7 +445,7 @@ func TestStopUndoesEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []string{"kill 1000", "ip rule del pref 950 oif eth1 lookup 61000", "ip route del default via 192.168.172.1 dev eth1 table 61000",
-		"ip addr del 192.168.172.100/24 dev eth1", "echo 1 > /proc/sys/net/ipv4/conf/eth1/rp_filter", "ifup tethering"} {
+		"ip addr del 192.168.172.100/24 dev eth1", "echo 1 > /proc/sys/net/ipv4/conf/eth1/rp_filter", tetherUpCall} {
 		if !r.has(w) {
 			t.Fatalf("missing %q in\n%s", w, r.calls())
 		}

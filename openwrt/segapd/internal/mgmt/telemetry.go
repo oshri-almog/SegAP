@@ -185,13 +185,15 @@ type TelInputs struct {
 	Status    status.Status
 	Links     []usb.LinkTelemetry
 	Nodes     map[string]*ts.NodeStatus
-	Radios    []render.Radio // the router's radios
-	Ifaces    []render.Iface // netifd interfaces (uplinks), nil when unknown
-	UptimeS   int64          // -1: unknown
-	MemMB     int64          // -1: unknown
-	SwapMB    int64          // free swap; 0: none
-	FlashKB   int64          // -1: unknown
-	Rates     *RateTracker
+	// RouterNode is SegAP's router-level Tailscale node (P5b): ts[] with group "router".
+	RouterNode *ts.RouterNodeStatus
+	Radios     []render.Radio // the router's radios
+	Ifaces     []render.Iface // netifd interfaces (uplinks), nil when unknown
+	UptimeS    int64          // -1: unknown
+	MemMB      int64          // -1: unknown
+	SwapMB     int64          // free swap; 0: none
+	FlashKB    int64          // -1: unknown
+	Rates      *RateTracker
 }
 
 // BuildTel makes the report (without time and watch, which the caller sets).
@@ -215,6 +217,25 @@ func BuildTel(in TelInputs) TelBody {
 	b.Router = routerPart(in)
 	b.Uplinks = uplinks(in.Ifaces)
 	b.Ts = tsPart(in.Config, in.Nodes)
+	if n := in.RouterNode; n != nil {
+		// First, so the limit never drops it.
+		t := TsTel{Group: ts.RouterID, State: clip(n.State, 40), Hostname: str(n.Hostname, 80), IP: str(n.IP, 64), Version: str(n.Version, 40),
+			Error: str(n.Error, 400), NodeID: str(n.NodeID, 64)}
+		if n.Own != "" {
+			t.Error = str(n.Own, 400)
+		}
+		if len(n.AuthURL) <= 400 {
+			t.AuthURL = str(n.AuthURL, 400)
+		}
+		if n.MemMB > 0 {
+			m := n.MemMB
+			t.MemMB = &m
+		}
+		b.Ts = append([]TsTel{t}, b.Ts...)
+		if len(b.Ts) > maxTs {
+			b.Ts = b.Ts[:maxTs]
+		}
+	}
 	return b
 }
 

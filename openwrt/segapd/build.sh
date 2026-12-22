@@ -2,6 +2,8 @@
 # Builds segapd in Docker (golang:alpine; no Go needed on the host):
 #   dist/segapd-mipsel_24kc   GL-MT1300 (ramips/mt7621), UPX
 #   dist/segapd-mips_24kc     GL-AR300M (ath79), UPX
+#   dist/segapd-<arch>-unpacked  the same without UPX, for SegAP storage (segap-launcher): no unpacking at each run,
+#                             its code paged in from the drive instead of held unpacked in RAM
 #   dist/segapd-x86_64        for the OpenWrt container check, not packed
 #   dist/segapd-x86_64-upx    the same, packed like the router builds (start-up timing in the container check)
 # Runs the tests first (SKIP_TESTS=1 skips them). VERSION=... sets the version (default: ../package/VERSION, else git).
@@ -46,6 +48,7 @@ build segapd-x86_64 amd64 ""
 echo "segapd $VERSION"
 for f in segapd-mipsel_24kc segapd-mips_24kc; do
 	raw=$(stat -c %s "dist/$f")
+	cp "dist/$f" "dist/$f-unpacked"
 	upx -q --best --lzma "dist/$f" >/dev/null
 	printf '%-22s %9d bytes stripped, %9d bytes with UPX\n' "$f" "$raw" "$(stat -c %s "dist/$f")"
 done

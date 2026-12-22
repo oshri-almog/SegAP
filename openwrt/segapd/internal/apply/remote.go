@@ -215,7 +215,7 @@ func (c *Controller) RemoteStop() (string, error) {
 	if c.pending != nil {
 		return "", errBusyPending()
 	}
-	if err := c.stopLocked(true); err != nil {
+	if err := c.stopLocked(true, HandBackDelay); err != nil {
 		return "", &RemoteError{Code: "failed", Message: err.Error(), Details: map[string]string{"state": "FAILED"}}
 	}
 	return "STOPPED", nil

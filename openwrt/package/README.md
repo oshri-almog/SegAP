@@ -7,6 +7,7 @@ This folder builds the SegAP packages for OpenWrt 22.03 and newer. GL.iNet firmw
 | `segap_<version>_mipsel_24kc.ipk` | `segapd`, the init script and the hotplug script, for little-endian MIPS: GL-MT1300 and other MT7621 routers |
 | `segap_<version>_mips_24kc.ipk` | The same for big-endian MIPS: GL-AR300M and other ath79 routers |
 | `segap-lite_<version>_all.ipk` | The lite edition for routers with little flash (any arch): `segapd` in Lua on lua-eco, about 96 KB, with the same CLI, local API, files and scripts. No Tailscale node per network. See `../segap-lite` and "segap-lite" below. |
+| `segap-launcher_<version>_all.ipk` | The full edition for routers with little flash (P5b): a few KB on flash (the init and hotplug scripts, and `/usr/sbin/segapd` as a launcher), with segapd itself on an SD card or USB drive. See "segap-launcher" below. |
 | `luci-app-segap_<version>_all.ipk` | The LuCI pages (Services → SegAP), the rpcd plugin and its ACL. See `../luci-app-segap/README.md`. |
 
 ## Build
@@ -21,6 +22,8 @@ The script:
 2. packs the `.ipk` files in a Debian container into `openwrt/package/dist/`;
 3. runs `segap-lite/build.sh` (an Alpine container: comments and indentation stripped from the Lua sources, each
    checked to compile, then one gzip'd tar) and copies `segap-lite_<version>_all.ipk` into `dist/`.
+
+`segap-launcher_<version>_all.ipk` is packed in step 2 (shell only: no binary in it).
 
 The packing (`assemble.sh`, `ipkg-build.sh`) works like OpenWrt 22.03's `scripts/ipkg-build`:
 
@@ -61,8 +64,9 @@ opkg install ./segap_*_mipsel_24kc.ipk ./luci-app-segap_*_all.ipk
 Tailscale itself is not a dependency: segapd installs the official static build (pinned 1.106.6, SHA-256 checked)
 on an SD card or USB drive, or uses the router's own (GL's 1.32.3, which also needs `iptables-nft`; GL firmware has it).
 
-**Flash:** `segap` 0.4.0 takes about 2.1 MB (segapd packed with UPX; 0.3.0 took 1.4 MB: the management agent's TLS
-adds 0.7 MB). Check `df -h /overlay` first: the GL-MT1300 has room, the GL-AR300M (180 KB free) does not.
+**Flash:** `segap` 0.5.0 takes about 2.1 MB (segapd packed with UPX; 0.3.0 took 1.4 MB: the management agent's TLS
+adds 0.7 MB). Check `df -h /overlay` first: the GL-MT1300 has room, the GL-AR300M (180 KB free) does not: there,
+`segap-launcher` (about 11 KB, segapd and LuCI on a USB drive or SD card) or `segap-lite` (about 96 KB).
 
 `luci-app-segap` depends on `luci-base`, `rpcd`, `rpcd-mod-ucode` and `segap`. If a dependency is not installed yet, opkg needs `opkg update` and internet access.
 
@@ -94,6 +98,62 @@ opkg install ./segap-lite_*_all.ipk ./luci-app-segap_*_all.ipk
   per-network Tailscale node UI.
 - The init script, hotplug scripts, `fastcall.sh`, `udhcpc.sh` and the files in `/etc/segap` are `segap`'s own.
 
+### segap-launcher (the full edition from an SD card or USB drive)
+
+For a router whose flash can't hold segapd (the GL-AR300M: about 180 KB free) but which has a USB port or SD slot:
+everything of the full edition (Tailscale per network, the router node and the enrollment through the server's public
+address, the HaLow boards, the management agent), with segapd on SegAP storage.
+
+```sh
+# the drive: ext4 recommended (FAT/exFAT/NTFS mounts usually can't run programs), mounted under /mnt, e.g. /mnt/segap
+mkdir -p /mnt/segap/segap/bin /mnt/segap/segap/pkg
+cp segapd-mips_24kc-unpacked /mnt/segap/segap/bin/segapd     # from openwrt/segapd/dist (mipsel_24kc for MT7621)
+chmod 755 /mnt/segap/segap/bin/segapd
+opkg install ./segap-launcher_*_all.ipk
+# LuCI: with about 300 KB of flash free or more, from flash:   opkg install ./luci-app-segap_*_all.ipk
+# below that (the GL-AR300M), from the storage:
+cp luci-app-segap_0.5.0-1_all.ipk /mnt/segap/segap/pkg/
+segapd luci-install            # or: segapd ctl luci_install ['{"ipk":"/path/to/luci-app-segap_0.5.0-1_all.ipk"}']
+```
+
+**On routers with less than about 300 KB of flash free, install `segap-launcher` only: LuCI comes from the storage.**
+`luci-app-segap` installs about 200 KB, and jffs2 on 64 KB-erase-block NOR flash keeps erase blocks in reserve: on the
+GL-AR300M, with 160 KB shown free, even `opkg install --force-space` ran out of space halfway (and left files behind).
+
+- **`segapd luci-install [ipk]`** (the launcher's own command; default `<storage>/segap/pkg/luci-app-segap_<version>_all.ipk`)
+  unpacks the package's files to `<storage>/segap/luci/root/` (with its version in `<storage>/segap/luci/version`; a
+  new install replaces the old one) and links them into LuCI. The package must be the launcher's own version.
+- **The links** (5 symlinks on flash, a few bytes each): `/www/luci-static/resources/segap` and
+  `/www/luci-static/resources/view/segap` (folders; an empty leftover folder is replaced, one with files in it is left
+  and named), `/usr/share/luci/menu.d/luci-app-segap.json`, `/usr/share/rpcd/acl.d/luci-app-segap.json` and
+  `/usr/share/rpcd/ucode/segap.uc`. They are made or repaired at every start (`segapd run`, once the drive is mounted)
+  and by `segapd luci-links`; LuCI's caches are cleared and rpcd reloaded (SIGHUP: the sessions stay) only when a link
+  changed, or when rpcd has no `segap` object yet (rpcd starts before the drive is mounted). A re-run with everything
+  in place does nothing. GL's nginx and uhttpd follow the links.
+- **Not linked:** when `luci-app-segap` is installed on flash (it wins), or when the storage holds another version (the
+  launcher says to run `segapd luci-install`). The plugin needs `rpcd-mod-ucode` (GL firmware has it; the launcher
+  warns when it is missing).
+- **No storage at boot:** the links are left as they are (dangling: LuCI shows no SegAP pages) and the launcher logs it.
+- **Removing `segap-launcher`** removes the links (`segapd luci-links off`); the pages stay on the storage.
+
+- **The launcher** (`/usr/sbin/segapd`, a shell script) finds SegAP storage the way segapd does: the config's
+  `tailscaleStorage`, else the first disk filesystem mounted under `/mnt` (not the router's flash or RAM) that holds a
+  folder `segap`, and runs `<storage>/segap/bin/segapd` with the same arguments. At boot (`segapd run`) it waits up to
+  60 s for the drive to be mounted.
+- **Without the binary** it says so and exits 1: `segapd: the full edition is on external storage: <path> not found`
+  (with "no SD card or USB drive with a folder segap is mounted under /mnt" when there is no storage), or that the file
+  can't be run (a `noexec` mount, no x permission). `segapd ctl …` prints it as `{"error": …}`, so LuCI shows it.
+- **Which binary:** `segapd-<arch>-unpacked` (8.4 MB) is recommended on the drive: nothing to unpack at each run (UPX
+  costs about 0.7 s and 8 MB of RAM per run on a MIPS router), its code paged in from the drive. The UPX build works
+  too.
+- **Installed size:** about 11 KB of files (see the build's output: "segap-launcher: … bytes in files"); on the
+  GL-AR300M it and `kmod-veth` took 16 KB of flash.
+- It Provides `segap` and Conflicts `segap` and `segap-lite` (they conflict with it too), so `luci-app-segap` installs
+  on it and only one edition is ever installed. Same dependencies as `segap` (`ip-full`, `kmod-veth`, …): check that
+  they are installed already on a router with little flash.
+- The init script, hotplug scripts, `fastcall.sh`, `udhcpc.sh` and the keep.d file are `segap`'s own. Removing it runs
+  `segapd stop` (the storage's segapd) like `segap`.
+
 ## Uninstall
 
 ```sh
@@ -108,7 +168,9 @@ The `segap` prerm runs `/etc/init.d/segap stop`, which runs `segapd stop`. That 
 - the ip rules;
 - the dnsmasq drop-in;
 - the Tailscale nodes: their `tailscaled`, network namespaces `sgts-*`, links `sg<N>`, exit tables 60001+ and
-  `/var/run/segap`. Their logins stay (`/etc/segap/ts/`, or `segap/ts/` on the SD card).
+  `/var/run/segap`. Their logins stay (`/etc/segap/ts/`, or `segap/ts/` on the SD card);
+- the router node (P5b): its `tailscaled`, rules 898 and 899 and `/var/run/segap/router`. Its login stays
+  (`segap/ts/router` on the storage); `mgmt_remove` signs it out and deletes it.
 
 The router is then as before. The settings in `/etc/segap/` stay (the management enrollment `mgmt.json` too). Delete
 that folder to forget them.
@@ -132,14 +194,16 @@ that folder to forget them.
 | `build.sh` | – | The host entry point. |
 | `assemble.sh` | – | Stages each package in the container. |
 | `ipkg-build.sh` | – | Packs one `.ipk`. |
-| `VERSION` | – | The package version (0.4.0-1: P5, the management agent). |
+| `segap-launcher/segapd` | `/usr/sbin/segapd` (0755) in `segap-launcher` | The launcher: runs `<storage>/segap/bin/segapd`, and puts LuCI for SegAP on the storage (`luci-install`, `luci-links [off]`, `ctl luci_install`; see "segap-launcher"). Its `@VERSION@` is filled in by the build. `SEGAP_MOUNTS` replaces `/proc/mounts` (tests). |
+| `segap-launcher/control`, `postinst`, `prerm`, `conffiles` | `segap-launcher` metadata | As `segap`'s. |
+| `VERSION` | – | The package version (0.5.0-1: P5b, the router node, the enrollment through the server's public address, segap-launcher). |
 
 ## Tests (`openwrt/test/`, Docker only; nothing touches a router)
 
 | Script | What it checks |
 |---|---|
 | `check-render.sh <dir>...` or `--golden` | `segapd render` output (`uci.batch`, `segap.nft`, `dnsmasq.conf`, `ip.batch`) on the GL-MT1300's own `/etc/config` (`fixtures/mt1300`, fake keys), in the `openwrt/rootfs:x86-64-22.03.4` container. See the details below. |
-| `check-packages.sh [--browser]` | Builds the packages if `dist/` is empty, then checks the JavaScript and the packages. See the details below. |
+| `check-packages.sh [--browser]` | Builds the packages if `dist/` is empty, then checks the JavaScript and the packages (`segap-launcher` too: control, files and modes, size, the launcher with and without storage, conflicts, LuCI on it, LuCI from the storage: unpacked, linked, rpcd's `segap` object, an idempotent re-run, repair at start, dangling links without storage, removal). See the details below. |
 | `check-luci.sh` | The LuCI pages in a real LuCI (uhttpd + rpcd), driven by headless Chromium, with a stub `segapd`. See the details below. |
 | `check-tailscale.sh <dir>` | The real `tailscaled` per network (P3), run by the real `segapd` (x86_64) in a privileged 22.03 container with an ext4 volume as its SD card. `<dir>` holds `tailscale_1.106.6_amd64.tgz` (and optionally `tailscale_1.32.3_amd64.tgz`) from pkgs.tailscale.com, kept out of the repository; their published SHA-256 is checked first. See the details below. |
 | `lite/check-lite.sh` | segap-lite (P7): golden parity of the Lua renderer and engine with `segapd/testdata/golden`, its unit tests, the package installed in the 22.03 container with the real daemon on lua-eco (built from the router's 2023-12-17 snapshot by `lite/build-eco.sh`: apply, confirm, rollback, stop restoring UCI byte for byte, the local API the plugin uses, the management agent against a fake server, RSS, removal), and the board console on a pseudo-terminal plus the board API. |

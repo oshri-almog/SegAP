@@ -26,6 +26,7 @@ type Paths struct {
 	StoppedMarker  string // /etc/segap/stopped: stay stopped at boot
 	PendingFile    string // /etc/segap/pending.json: an apply waiting for confirm (survives a reboot)
 	RadioOrigFile  string // /etc/segap/radio-orig.json: radio settings before SegAP changed them
+	RadioOrderFile string // /etc/segap/radio-order.json: the radios' option order before SegAP changed them
 	RunDir         string // /tmp/segap
 	StateFile      string // /tmp/segap/state.json: the applied plan
 	PortsFile      string // /tmp/segap/ports.json: VLAN port -> bridge, for `segapd hotplug`
@@ -45,6 +46,7 @@ func DefaultPaths() Paths {
 		StoppedMarker:  "/etc/segap/stopped",
 		PendingFile:    "/etc/segap/pending.json",
 		RadioOrigFile:  "/etc/segap/radio-orig.json",
+		RadioOrderFile: "/etc/segap/radio-order.json",
 		RunDir:         "/tmp/segap",
 		StateFile:      "/tmp/segap/state.json",
 		PortsFile:      "/tmp/segap/ports.json",
@@ -646,13 +648,131 @@ func (e *Engine) wireless(n *render.Plan) error {
 	}
 	b.WriteString("commit wireless\n")
 	// The originals go to flash before the radio is changed, so a crash can't lose them.
+	gone := map[string]bool{}
 	for _, r := range restored {
 		delete(orig, r)
+		gone[r] = true
 	}
 	if err := e.saveRadioOrig(orig); err != nil {
 		return err
 	}
-	return e.uciBatch(b.String())
+	if err := e.uciBatch(b.String()); err != nil {
+		return err
+	}
+	if len(gone) > 0 {
+		return e.restoreRadioOrder(gone)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- the radios' option order
+
+// UCI's `set` of a changed value moves the option to the end of its section. NoteRadioOrder keeps the option order
+// of each radio SegAP is about to manage (before its first change: not in radio-orig.json yet), so that giving the
+// radio back puts its options back in that order and `uci show wireless` is as before, byte for byte. The controller
+// calls it before an apply (the golden commands.sh, an apply on a router where SegAP isn't set up, stays as it is).
+func (e *Engine) NoteRadioOrder(n *render.Plan) {
+	if len(n.RadioOrig) == 0 || e.Paths.RadioOrderFile == "" {
+		return
+	}
+	known := e.loadRadioOrig()
+	order := e.loadRadioOrder()
+	var secs []*system.UCISection
+	changed := false
+	for _, r := range sortedKeys(n.RadioOrig) {
+		if _, ok := known[r]; ok {
+			continue
+		}
+		if _, ok := order[r]; ok {
+			continue
+		}
+		if secs == nil {
+			secs = e.uciNow("wireless")
+		}
+		for _, s := range secs {
+			if s.Name == r && s.Type == "wifi-device" {
+				order[r] = append([]string{}, s.Order...)
+				changed = true
+			}
+		}
+	}
+	if changed {
+		data, _ := json.Marshal(order)
+		if err := e.Sys.WriteFile(e.Paths.RadioOrderFile, append(data, '\n')); err != nil {
+			e.Logf("can't save the radios' option order: %v", err)
+		}
+	}
+}
+
+func (e *Engine) loadRadioOrder() map[string][]string {
+	m := map[string][]string{}
+	if data, err := e.Sys.ReadFile(e.Paths.RadioOrderFile); err == nil {
+		_ = json.Unmarshal(data, &m)
+	}
+	return m
+}
+
+// restoreRadioOrder puts the saved radios' options (those in only; nil: every saved radio) back in their order:
+// from the first option out of place on, each is deleted and set again (so it goes to the end), with the value UCI
+// holds now. Their saved order is then forgotten.
+func (e *Engine) restoreRadioOrder(only map[string]bool) error {
+	order := e.loadRadioOrder()
+	if len(order) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, s := range e.uciNow("wireless") {
+		want, ok := order[s.Name]
+		if !ok || s.Type != "wifi-device" || (only != nil && !only[s.Name]) {
+			continue
+		}
+		var target []string
+		seen := map[string]bool{}
+		for _, o := range want {
+			if _, has := s.Opts[o]; has && !seen[o] {
+				target, seen[o] = append(target, o), true
+			}
+		}
+		for _, o := range s.Order {
+			if !seen[o] {
+				target = append(target, o)
+			}
+		}
+		from := len(target)
+		for i, o := range target {
+			if i >= len(s.Order) || s.Order[i] != o {
+				from = i
+				break
+			}
+		}
+		for _, o := range target[from:] {
+			path := "wireless." + s.Name + "." + o
+			b.WriteString("delete " + path + "\n")
+			if vals := s.Opts[o]; len(vals) > 1 {
+				for _, v := range vals {
+					b.WriteString("add_list " + path + "=" + render.Quote(v) + "\n")
+				}
+			} else {
+				b.WriteString("set " + path + "=" + render.Quote(s.Get(o)) + "\n")
+			}
+		}
+	}
+	if b.Len() > 0 {
+		b.WriteString("commit wireless\n")
+		if err := e.uciBatch(b.String()); err != nil {
+			return err
+		}
+	}
+	for r := range order {
+		if only == nil || only[r] {
+			delete(order, r)
+		}
+	}
+	if len(order) == 0 {
+		return e.Sys.Remove(e.Paths.RadioOrderFile)
+	}
+	data, _ := json.Marshal(order)
+	return e.Sys.WriteFile(e.Paths.RadioOrderFile, append(data, '\n'))
 }
 
 func restoreLines(radio string, s render.RadioSettings, now map[string]map[string]string) []string {
@@ -1054,6 +1174,7 @@ func (e *Engine) Stop() error {
 				fail(err)
 			} else {
 				fail(e.saveRadioOrig(nil))
+				fail(e.restoreRadioOrder(nil))
 				var names []string
 				for r := range radios {
 					names = append(names, r)

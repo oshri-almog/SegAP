@@ -19,7 +19,7 @@ import (
 //   - tethering on a board and nothing else: network.tethering.disabled=1, recorded in the marker, ifdown (ifdown
 //     doesn't restart GL's Tailscale; ifup and a reload do);
 //   - SegAP turned it off and no board is left (for a while: a board switching modes is gone for seconds), or GL
-//     pointed it at another device since, or SegAP stops: disabled removed, ifup.
+//     pointed it at another device since, or SegAP stops: disabled removed, brought up once (tetherUp).
 
 // Tether is network.tethering and what is on USB.
 type Tether struct {
@@ -171,8 +171,8 @@ func glUsbNetdev(s system.System) string {
 	return pick
 }
 
-// restoreTether gives GL's tethering back if SegAP turned it off (stop, or no board left). ifup restarts GL's
-// Tailscale once.
+// restoreTether gives GL's tethering back if SegAP turned it off (stop, or no board left). Bringing it up restarts
+// GL's Tailscale once (tetherUp).
 //
 // GL's 31-tethering deletes network.tethering.ifname when that interface goes away (a board re-enumerating while
 // SegAP had tethering off) and sets it again only while tethering is enabled. So an ifname that is missing or
@@ -220,9 +220,20 @@ func restoreTether(s system.System, p Paths) error {
 				return err
 			}
 		}
-		if err := s.Exec("ifup", "tethering"); err != nil {
+		if err := tetherUp(s); err != nil {
 			return err
 		}
 	}
 	return s.Remove(p.TetherMarker)
+}
+
+// tetherUp brings GL's tethering up exactly once: netifd reloads its config (tethering is enabled again, maybe on a
+// repaired interface) and the interface is set up. /sbin/ifup would reload, then take it down and up again: a
+// second "ifup" for the iface hotplug, which restarts GL's Tailscale each time. Bringing an interface up always
+// fires it once: a real hand-back restarts GL's Tailscale once.
+func tetherUp(s system.System) error {
+	if err := s.Exec("ubus", "call", "network", "reload"); err != nil {
+		return err
+	}
+	return s.Exec("ubus", "call", "network.interface", "up", `{"interface":"tethering"}`)
 }

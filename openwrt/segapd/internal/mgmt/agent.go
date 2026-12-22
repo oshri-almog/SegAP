@@ -21,7 +21,25 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 )
+
+// TailnetNode is the router-level Tailscale node (P5b) of a router that enrolled through the server's public
+// address: *ts.Manager's router node.
+type TailnetNode interface {
+	// RouterPossible is "" when a router node can run here, else why not (own: the router has its own Tailscale).
+	RouterPossible() (why string, own bool)
+	// RouterStart switches it on with the enrollment's key ("" waits for a login with its link) and host name.
+	RouterStart(key, hostname string, keyUntil time.Time)
+	// RouterWant switches it on or off (at boot: mgmt.json's routerNode).
+	RouterWant(on bool)
+	// RouterReady: the server can be reached over the tailnet now; else why not.
+	RouterReady() (bool, string)
+	// RouterRemove starts its removal (sign-out, stop, state deleted); false when there is nothing to remove.
+	RouterRemove() bool
+	RouterRemoving() bool
+	RouterStatus() *ts.RouterNodeStatus
+}
 
 // resultT is what a config change left.
 type resultT = apply.RemoteResult
@@ -60,6 +78,20 @@ const (
 	minBudget      = time.Second
 	watchEvery     = 2 * time.Second
 	enrollTimeout  = 30 * time.Second
+	// tailnetTry: the server's own address is given this long before the public one is tried.
+	tailnetTry = 10 * time.Second
+	// nodeWait: how often the connection looks whether the router node is signed in yet.
+	nodeWait = 2 * time.Second
+	// removeWait: how long mgmt_remove waits for the router node's sign-out (it goes on in the background).
+	removeWait = 8 * time.Second
+)
+
+// The connection's keepalive (Agent.PingEvery, SilentAfter): a ping every 15 s; no frame at all for 30 s means it
+// is dead (the router's Tailscale restarted under it, say), and the next attempt is made at once. A request sent
+// while the connection is down is not sent again by the server: finding out fast is what makes such a gap short.
+const (
+	DefaultPingEvery   = 15 * time.Second
+	DefaultSilentAfter = 30 * time.Second
 )
 
 // Agent is the management connection.
@@ -74,6 +106,10 @@ type Agent struct {
 	Dialer *Dialer
 	// Random is the backoff's jitter source (nil: math/rand).
 	Random func() float64
+	// Node is the router-level Tailscale node (nil: none).
+	Node TailnetNode
+	// PingEvery and SilentAfter are the keepalive (0: DefaultPingEvery, DefaultSilentAfter).
+	PingEvery, SilentAfter time.Duration
 
 	store *Store
 	buf   *TelBuffer
@@ -116,7 +152,17 @@ type pendingConfirm struct {
 
 func (a *Agent) init() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	first := !a.inited
+	a.initLocked()
+	s := a.settings
+	a.mu.Unlock()
+	// The router node starts at boot when the enrollment uses it.
+	if first && a.Node != nil && s != nil && s.RouterNode {
+		a.Node.RouterWant(true)
+	}
+}
+
+func (a *Agent) initLocked() {
 	if a.inited {
 		return
 	}
@@ -126,6 +172,12 @@ func (a *Agent) init() {
 	}
 	if a.Now == nil {
 		a.Now = time.Now
+	}
+	if a.PingEvery <= 0 {
+		a.PingEvery = DefaultPingEvery
+	}
+	if a.SilentAfter <= 0 {
+		a.SilentAfter = DefaultSilentAfter
 	}
 	if a.Paths.Settings == "" {
 		a.Paths = DefaultPaths()
@@ -223,6 +275,22 @@ func (a *Agent) Run(ctx context.Context) {
 		case <-a.kick:
 		default:
 		}
+		if s.RouterNode && a.Node != nil {
+			// The server is reached over the router node: not before it is signed in.
+			if ok, why := a.Node.RouterReady(); !ok {
+				a.setPhase(PhaseConnecting, "Waiting for the router's Tailscale: "+why, time.Time{})
+				t := time.NewTimer(nodeWait)
+				select {
+				case <-t.C:
+				case <-a.kick:
+					t.Stop()
+				case <-ctx.Done():
+					t.Stop()
+					return
+				}
+				continue
+			}
+		}
 		a.setPhase(PhaseConnecting, "Connecting to "+s.DisplayName()+"...", time.Time{})
 		end := a.runSession(ctx, s)
 		b.OnClosed(end.up)
@@ -246,6 +314,9 @@ func (a *Agent) Run(ctx context.Context) {
 		wait := b.Next()
 		if a.confirmPending() && wait > 2*time.Second {
 			wait = 2 * time.Second // a change waits for its confirmation: reach the server again quickly
+		}
+		if end.silent {
+			wait = 0 // it died quietly: try again at once (after that, the usual backoff)
 		}
 		a.setPhase(PhaseWaiting, end.message, a.Now().Add(wait))
 		a.Logf("mgmt: not connected (%s); next attempt in %d s", end.message, int(wait.Round(time.Second)/time.Second))
@@ -297,6 +368,7 @@ type end struct {
 	up      time.Duration
 	message string
 	removed bool
+	silent  bool // no frame for SilentAfter on an open connection
 }
 
 func (a *Agent) dialer() *Dialer {
@@ -328,7 +400,7 @@ func (a *Agent) rootCAs() *x509.CertPool {
 
 func (a *Agent) runSession(ctx context.Context, s *Settings) end {
 	header := [][2]string{{"Authorization", "Bearer " + s.Token}, {"User-Agent", "segapd/" + clip(a.Version, 20)}}
-	conn, err := a.dialer().DialWS(ctx, WebSocketURL(s.ServerURL), header)
+	conn, err := a.dialer().DialWSVia(ctx, WebSocketURL(s.ServerURL), s.ServerIPs, header)
 	if err != nil {
 		var he *HandshakeError
 		if errors.As(err, &he) {
@@ -342,6 +414,24 @@ func (a *Agent) runSession(ctx context.Context, s *Settings) end {
 	ses := &session{conn: conn}
 	opened := a.Now()
 	conn.OnPong = a.onPong
+	conn.ReadTimeout = a.SilentAfter
+	alive := make(chan struct{})
+	defer close(alive)
+	go func() {
+		t := time.NewTicker(a.PingEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-alive:
+				return
+			case <-t.C:
+				if conn.Ping([]byte("keepalive")) != nil {
+					conn.CloseNow()
+					return
+				}
+			}
+		}
+	}()
 	a.mu.Lock()
 	a.ses = ses
 	a.mu.Unlock()
@@ -404,7 +494,17 @@ func (a *Agent) endOf(err error, up time.Duration, problem, serverURL string) en
 	if problem != "" {
 		return end{up: up, message: problem}
 	}
-	return end{up: up, message: ConnectProblem(err, serverURL, true, a.Now())}
+	var ne net.Error
+	return end{up: up, message: ConnectProblem(err, serverURL, true, a.Now()), silent: errors.As(err, &ne) && ne.Timeout()}
+}
+
+// Notify sends an event now when connected (in the background: the caller may hold its own locks), e.g.
+// router.reconnecting just before GL's tethering is given back, which restarts the Tailscale the connection uses.
+func (a *Agent) Notify(kind string, data map[string]any) {
+	if ses := a.welcomedSession(); ses != nil {
+		text := Evt(a.Now().UnixMilli(), kind, data)
+		go func() { _ = ses.send(text) }()
+	}
 }
 
 // ConnectProblem is why the server can't be reached, in the status's words.
@@ -1070,12 +1170,14 @@ func nullable(s string) any {
 
 // ---------------------------------------------------------------- the local methods
 
-// EnrollParams are mgmt_enroll's: the server's address and the code, or the enrollment link.
+// EnrollParams are mgmt_enroll's: the server's address and the code, or the enrollment link; publicUrl (or the
+// link's p=) is the server's enrollment published with Tailscale Funnel, for a router without Tailscale.
 type EnrollParams struct {
 	ServerURL string `json:"serverUrl"`
 	Server    string `json:"server"`
 	Code      string `json:"code"`
 	Link      string `json:"link"`
+	PublicURL string `json:"publicUrl"`
 }
 
 // EnrollResult is mgmt_enroll's answer.
@@ -1084,9 +1186,17 @@ type EnrollResult struct {
 	ServerURL  string `json:"serverUrl"`
 	ServerName string `json:"serverName"`
 	DeviceID   string `json:"deviceId"`
+	// Via: "tailnet" (the server's own address) or "public" (its public enrollment address).
+	Via string `json:"via"`
+	// RouterNode: the router reaches the server over SegAP's router-level Tailscale node, starting now.
+	RouterNode bool `json:"routerNode,omitempty"`
+	// Message says what comes next when there is something to do (a login link to open).
+	Message string `json:"message,omitempty"`
 }
 
-// Enroll enrolls the router with a server (enrolling again replaces the old enrollment) and connects.
+// Enroll enrolls the router with a server (enrolling again replaces the old enrollment) and connects. When the
+// server's own address can't be reached and a public address is given, the enrollment goes there; a router without
+// Tailscale of its own then asks for a one-off key (needsTailnet) and SegAP's router node joins the tailnet with it.
 func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
 	a.init()
 	addr := strings.TrimSpace(p.ServerURL)
@@ -1095,45 +1205,136 @@ func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
 	}
 	code := strings.TrimSpace(p.Code)
 	link := strings.TrimSpace(p.Link)
+	pub := strings.TrimSpace(p.PublicURL)
 	if link == "" && strings.HasPrefix(strings.ToLower(addr), "segap:") {
 		link = addr
 	}
+	pubURL := ""
+	if pub != "" {
+		if pubURL = PublicEnrollURL(pub); pubURL == "" {
+			return nil, errors.New("The public enrollment address must be an https address, like https://segap-mgmt.your-tailnet.ts.net:8443")
+		}
+	}
 	if link != "" {
-		u, c, err := ParseDeepLink(link)
+		u, c, lp, err := ParseDeepLink(link)
 		if err != nil {
 			return nil, err
 		}
 		addr, code = u, c
+		if pubURL == "" {
+			pubURL = lp
+		}
 	}
 	base := NormalizeURL(addr)
-	if base == "" {
+	if base == "" && pubURL == "" {
 		return nil, errors.New("Enter the server's address, like https://segap-mgmt.your-tailnet.ts.net")
 	}
 	if len(code) < 4 || len(code) > 64 {
 		return nil, errors.New("Enter the enrollment code the server shows")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), enrollTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), enrollTimeout+tailnetTry)
 	defer cancel()
-	status, resp, err := a.dialer().PostJSON(ctx, EnrollURL(base), EnrollBody(code, a.Host.Device(), a.Version))
-	if err != nil {
-		return nil, errors.New(ConnectProblem(err, base, false, a.Now()))
+	dev := a.Host.Device()
+	var e *Enrolled
+	via := "tailnet"
+	if base != "" {
+		d := a.dialer()
+		if pubURL != "" {
+			c := *d
+			c.Timeout = tailnetTry
+			d = &c
+		}
+		// Enrolling again over a router node: the server's tailnet IPs as the connection uses them.
+		var ips []string
+		if old := a.current(); old != nil && old.RouterNode && HostOf(old.ServerURL) == HostOf(base) {
+			ips = old.ServerIPs
+		}
+		status, resp, err := d.PostJSON(ctx, EnrollURL(base), ips, EnrollBody(code, dev, a.Version, false))
+		switch {
+		case err == nil && status != 200:
+			return nil, errors.New(EnrollError(status, resp))
+		case err == nil:
+			if e = ParseEnrolled(resp); e == nil {
+				return nil, errors.New("The server's answer isn't a SegAP enrollment")
+			}
+		case pubURL == "":
+			return nil, errors.New(ConnectProblem(err, base, false, a.Now()))
+		default:
+			a.Logf("mgmt: %s can't be reached (%s): enrolling through its public address", HostOf(base), clip(err.Error(), 200))
+		}
 	}
-	if status != 200 {
-		return nil, errors.New(EnrollError(status, resp))
-	}
-	e := ParseEnrolled(resp)
+	routerNode, message := false, ""
 	if e == nil {
-		return nil, errors.New("The server's answer isn't a SegAP enrollment")
+		via = "public"
+		why, own := "this segapd has no router node", false
+		if a.Node != nil {
+			why, own = a.Node.RouterPossible()
+		}
+		if why != "" && !own {
+			return nil, errors.New("The server is reachable only over Tailscale, and this router can't run it: " + why)
+		}
+		routerNode = why == ""
+		status, resp, err := a.dialer().PostJSONPublic(ctx, pubURL, EnrollBody(code, dev, a.Version, routerNode), a.Logf)
+		if err != nil {
+			return nil, errors.New(clip("Can't reach the server's public enrollment address "+HostOf(pubURL)+": "+err.Error(), 400))
+		}
+		if status != 200 {
+			return nil, errors.New(EnrollError(status, resp))
+		}
+		if e = ParseEnrolled(resp); e == nil {
+			return nil, errors.New("The server's answer isn't a SegAP enrollment")
+		}
+		if base == "" && e.Tailscale != nil && e.Tailscale.Server.Name != "" {
+			base = NormalizeURL(e.Tailscale.Server.Name)
+		}
+		if base == "" {
+			return nil, errors.New("The server didn't give its tailnet address: enroll with its address and the public one")
+		}
+		switch {
+		case own:
+			message = why + ": it must be signed in to the server's tailnet for the connection"
+		case e.Tailscale == nil || e.Tailscale.AuthKey == "":
+			message = "The server gave no Tailscale key"
+			if r := clip(e.Reason, 200); r != "" {
+				message += " (" + r + ")"
+			}
+			message += ": sign the router's Tailscale in with its login link (Management page, or segapd ctl mgmt_status)"
+		}
 	}
 	// Reports kept for another server (or an old enrollment) aren't the new one's business.
 	a.buf.Clear()
-	if err := a.save(&Settings{ServerURL: base, DeviceID: e.DeviceID, Token: e.Token, ServerName: e.ServerName, Enabled: true}); err != nil {
+	s := &Settings{ServerURL: base, DeviceID: e.DeviceID, Token: e.Token, ServerName: e.ServerName, Enabled: true, RouterNode: routerNode}
+	if old := a.current(); via == "tailnet" && old != nil && old.RouterNode && a.Node != nil {
+		// Reached over the tailnet with a router node running: it stays (it may be how the server is reached).
+		s.RouterNode = true
+		if HostOf(old.ServerURL) == HostOf(base) {
+			s.ServerIPs = old.ServerIPs
+		}
+	}
+	if t := e.Tailscale; t != nil && len(t.Server.IPs) > 0 && (t.Server.Name == "" || strings.EqualFold(t.Server.Name, HostOf(base))) {
+		s.ServerIPs = t.Server.IPs
+	}
+	if err := a.save(s); err != nil {
 		return nil, err
 	}
-	a.Logf("mgmt: enrolled with %s as %s", HostOf(base), e.DeviceID)
+	a.Logf("mgmt: enrolled with %s as %s (%s)", HostOf(base), e.DeviceID, via)
+	if routerNode {
+		key, host, until := "", dev.Name, time.Time{}
+		if t := e.Tailscale; t != nil {
+			key, until = t.AuthKey, t.Expires(a.Now())
+			if t.Hostname != "" {
+				host = t.Hostname
+			}
+		}
+		a.Node.RouterStart(key, host, until)
+	}
+	if message != "" {
+		a.Logf("mgmt: %s", message)
+	}
 	a.closeSession(1000, "enrolled again")
 	poke(a.kick)
-	return &EnrollResult{OK: true, ServerURL: base, ServerName: e.ServerName, DeviceID: e.DeviceID}, nil
+	return &EnrollResult{OK: true, ServerURL: base, ServerName: e.ServerName, DeviceID: e.DeviceID, Via: via, RouterNode: s.RouterNode,
+		Message: message}, nil
 }
 
 func (a *Agent) closeSession(code int, reason string) {
@@ -1169,10 +1370,17 @@ func (a *Agent) SetEnabled(on bool) error {
 	return nil
 }
 
-// Remove forgets the server: disconnects, deletes the enrollment and the reports kept for it.
+// Remove forgets the server: disconnects, deletes the enrollment and the reports kept for it, and removes the router
+// node (signed out, stopped, its state deleted: waited for a few seconds, then it goes on in the background).
 func (a *Agent) Remove() error {
 	a.init()
 	a.closeSession(1000, "agent removed")
+	if a.Node != nil && a.Node.RouterRemove() {
+		until := time.Now().Add(removeWait)
+		for a.Node.RouterRemoving() && time.Now().Before(until) {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
 	if err := a.store.Clear(); err != nil {
 		return err
 	}
@@ -1207,14 +1415,21 @@ type StatusView struct {
 	Watched    bool   `json:"watched,omitempty"`
 	// Running: the agent runs (false from `segapd ctl` without the daemon).
 	Running bool `json:"running"`
+	// RouterNode is SegAP's router-level Tailscale node (P5b), when there is one.
+	RouterNode *ts.RouterNodeStatus `json:"routerNode,omitempty"`
 }
 
 // Status is mgmt_status.
 func (a *Agent) Status() StatusView {
 	a.init()
+	var rn *ts.RouterNodeStatus
+	if a.Node != nil {
+		rn = a.Node.RouterStatus()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	v := StatusView{Phase: a.phase, Message: a.message, Buffered: a.buf.Len(), Running: true, Watched: a.Now().Before(a.watchUntil)}
+	v := StatusView{Phase: a.phase, Message: a.message, Buffered: a.buf.Len(), Running: true, Watched: a.Now().Before(a.watchUntil),
+		RouterNode: rn}
 	if s := a.settings; s != nil {
 		v.Enrolled, v.ServerURL, v.ServerName, v.DeviceID, v.DeviceName = true, s.ServerURL, s.ServerName, s.DeviceID, s.DeviceName
 		v.Enabled, v.Removed = s.Enabled, s.Removed

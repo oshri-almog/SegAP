@@ -1,0 +1,22 @@
+#!/bin/sh
+# Enable SegAP at boot. The daemon itself is on SegAP storage (<storage>/segap/bin/segapd): /usr/sbin/segapd
+# finds it there. A fresh install starts it only if it has settings already (a config.json kept from before);
+# an upgrade restarts it if it was running.
+[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+
+if [ -n "${IPKG_INSTROOT}" ]; then
+	[ -f "${IPKG_INSTROOT}/etc/rc.common" ] && \
+		IPKG_INSTROOT="${IPKG_INSTROOT}" /bin/sh "${IPKG_INSTROOT}/etc/rc.common" "${IPKG_INSTROOT}/etc/init.d/segap" enable
+	exit 0
+fi
+
+mkdir -p /etc/segap
+chmod 0700 /etc/segap
+/etc/init.d/segap enable
+
+if [ "${PKG_UPGRADE}" = "1" ]; then
+	/etc/init.d/segap running >/dev/null 2>&1 && /etc/init.d/segap restart
+elif [ -s /etc/segap/config.json ]; then
+	/etc/init.d/segap start
+fi
+exit 0

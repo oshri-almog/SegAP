@@ -849,7 +849,9 @@ var TS_STATES = {
 	refused: [ 'not enough memory', '#a44' ],
 	error: [ 'error', '#c00' ],
 	notInstalled: [ 'Tailscale not installed', '#a44' ],
-	signingOut: [ 'signing out', '#777' ]
+	signingOut: [ 'signing out', '#777' ],
+	installing: [ 'installing Tailscale', '#48a' ],
+	removing: [ 'being removed', '#777' ]
 };
 
 function tsBadge(state) {

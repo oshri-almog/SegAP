@@ -4,6 +4,8 @@
 #   segap_<version>_mipsel_24kc.ipk   segapd + init script + hotplug script (GL-MT1300 and other mt7621 routers)
 #   segap_<version>_mips_24kc.ipk     the same for big-endian MIPS (GL-AR300M, ath79)
 #   segap-lite_<version>_all.ipk      the lite edition: segapd in Lua on lua-eco, for routers with little flash
+#   segap-launcher_<version>_all.ipk  the full edition from SegAP storage: the scripts and a launcher that runs
+#                                     <storage>/segap/bin/segapd (routers with little flash, a USB drive or SD card)
 #   luci-app-segap_<version>_all.ipk  the LuCI pages, the rpcd plugin and its ACL
 #
 # Steps: (1) openwrt/segapd/build.sh, if present, cross-compiles segapd; (2) a Debian container stages the files

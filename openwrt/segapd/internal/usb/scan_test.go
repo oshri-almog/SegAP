@@ -135,7 +135,7 @@ func TestTetheringTakenOffTheBoardAndGivenBack(t *testing.T) {
 	r.pass(c)
 	r.clk.advance(4 * time.Second)
 	r.pass(c)
-	if r.has("ifup") {
+	if r.broughtUp() {
 		t.Fatalf("restored during a re-enumeration:\n%s", r.calls())
 	}
 	// Unplugged for good: given back after the grace time, once. Its interface is gone and no other USB one is
@@ -143,14 +143,14 @@ func TestTetheringTakenOffTheBoardAndGivenBack(t *testing.T) {
 	r.clk.advance(NoBoardGrace)
 	r.f.Reset()
 	r.pass(c)
-	if !r.has("uci -t /tmp/segap/.uci batch <<'EOF'\ndelete network.tethering.disabled\ncommit network\nEOF") || r.has("ifup") ||
+	if !r.has("uci -t /tmp/segap/.uci batch <<'EOF'\ndelete network.tethering.disabled\ncommit network\nEOF") || r.broughtUp() ||
 		!r.has("rm -f /etc/segap/state/tethering-off") {
 		t.Fatalf("not restored:\n%s", r.calls())
 	}
 	r.f.Reset()
 	r.clk.advance(2 * time.Second)
 	r.pass(c)
-	if r.has("uci") || r.has("ifup") {
+	if r.has("uci") || r.broughtUp() {
 		t.Fatalf("restored twice:\n%s", r.calls())
 	}
 	// A phone plugged in meanwhile: the restore points tethering at it and brings it up (GL's choice).
@@ -163,7 +163,7 @@ func TestTetheringTakenOffTheBoardAndGivenBack(t *testing.T) {
 	r2.clk.advance(NoBoardGrace)
 	r2.f.Reset()
 	r2.pass(c)
-	if !r2.has("uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.ifname='usb1'") || !r2.has("ip link set dev usb1 up") || !r2.has("ifup tethering") {
+	if !r2.has("uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.ifname='usb1'") || !r2.has("ip link set dev usb1 up") || !r2.has(tetherUpCall) {
 		t.Fatalf("%s", r2.calls())
 	}
 }
@@ -187,7 +187,7 @@ func TestStopGivesTetheringBack(t *testing.T) {
 	if err := r.m.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if !r.has("ifup tethering") || r.f.Files["/etc/segap/state/tethering-off"] != nil {
+	if !r.has(tetherUpCall) || r.f.Files["/etc/segap/state/tethering-off"] != nil {
 		t.Fatalf("%s", r.calls())
 	}
 	// Its interface still exists: tethering keeps it, nothing else is touched.
@@ -197,7 +197,7 @@ func TestStopGivesTetheringBack(t *testing.T) {
 	}
 	// Without SegAP having turned it off, stop leaves tethering alone.
 	r2 := newRig(t)
-	if err := Cleanup(r2.f, DefaultPaths(), true, t.Logf); err != nil || r2.has("ifup") || r2.has("uci") {
+	if err := Cleanup(r2.f, DefaultPaths(), true, t.Logf); err != nil || r2.broughtUp() || r2.has("uci") {
 		t.Fatalf("%v\n%s", err, r2.calls())
 	}
 }
@@ -242,12 +242,12 @@ func TestTetheringRestoreSetsTheIfnameGLDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []string{"uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.ifname='eth1'\ndelete network.tethering.disabled\ncommit network\nEOF",
-		"ip link set dev eth1 up", "ifup tethering", "rm -f /etc/segap/state/tethering-off"} {
+		"ip link set dev eth1 up", tetherUpCall, "rm -f /etc/segap/state/tethering-off"} {
 		if !r.has(w) {
 			t.Fatalf("missing %q in\n%s", w, r.calls())
 		}
 	}
-	if strings.Index(r.calls(), "ip link set dev eth1 up") > strings.Index(r.calls(), "ifup tethering") {
+	if strings.Index(r.calls(), "ip link set dev eth1 up") > strings.Index(r.calls(), tetherUpCall) {
 		t.Fatal("ifup before the link is up")
 	}
 	if uciValue(r.f, "network", "tethering", "ifname") != "eth1" || uciValue(r.f, "network", "tethering", "disabled") != "" {
@@ -270,7 +270,7 @@ func TestTetheringRestoreSetsTheIfnameGLDeleted(t *testing.T) {
 	if err := r2.m.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if !r2.has("uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.ifname='usb0'\n") || !r2.has("ip link set dev usb0 up") || !r2.has("ifup tethering") {
+	if !r2.has("uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.ifname='usb0'\n") || !r2.has("ip link set dev usb0 up") || !r2.has(tetherUpCall) {
 		t.Fatalf("%s", r2.calls())
 	}
 }
@@ -289,10 +289,16 @@ func TestTetheringRestoreWithoutAUsbInterface(t *testing.T) {
 	r.pass(c)
 	// Switched back on for GL (its hotplug sets the interface when a USB one comes), but no ifname and no ifup.
 	if !r.has("uci -t /tmp/segap/.uci batch <<'EOF'\ndelete network.tethering.disabled\ncommit network\nEOF") ||
-		r.has("ifup") || r.has("set network.tethering.ifname") || r.f.Files["/etc/segap/state/tethering-off"] != nil {
+		r.broughtUp() || r.has("set network.tethering.ifname") || r.f.Files["/etc/segap/state/tethering-off"] != nil {
 		t.Fatalf("%s", r.calls())
 	}
 	if uciValue(r.f, "network", "tethering", "ifname") != "" || uciValue(r.f, "network", "tethering", "disabled") != "" {
 		t.Fatalf("%s", r.f.UCI.Show("network"))
 	}
 }
+
+// tetherUpCall is how a hand-back brings GL's tethering up (after "ubus call network reload"): no ifup.
+const tetherUpCall = "ubus call network.interface up '{\"interface\":\"tethering\"}'"
+
+// broughtUp: GL's tethering was brought up (ifup, or the hand-back's netifd reload and up).
+func (r *rig) broughtUp() bool { return r.has("ifup") || r.has("ubus call network") }

@@ -51,6 +51,28 @@ build_segap() {
 	sh "$PKG/ipkg-build.sh" "$root" "$OUT"
 }
 
+# segap-launcher (Architecture all): the segap package's scripts, and /usr/sbin/segapd as a shell launcher that runs
+# the full segapd from SegAP storage (<storage>/segap/bin/segapd).
+build_launcher() {
+	root=$STAGE/segap-launcher
+	mkdir -p "$root/CONTROL" "$root/usr/sbin" "$root/etc/segap"
+	cp -R "$PKG/segap/files/." "$root/"
+	cp "$PKG/segap-launcher/segapd" "$root/usr/sbin/segapd"
+	control "$PKG/segap-launcher/control" "$root/CONTROL/control" all
+	cp "$PKG/segap-launcher/conffiles" "$PKG/segap-launcher/postinst" "$PKG/segap-launcher/prerm" "$root/CONTROL/"
+	unix_text "$root"
+	sed -i -e 's/\r$//' -e "s/^V=@VERSION@$/V=$VERSION/" "$root/usr/sbin/segapd"
+
+	find "$root" -type d -exec chmod 0755 {} +
+	find "$root" -type f -exec chmod 0644 {} +
+	chmod 0755 "$root/usr/sbin/segapd" "$root/etc/init.d/segap" "$root/usr/libexec/segap/udhcpc.sh" "$root/usr/libexec/segap/fastcall.sh" "$root/CONTROL/postinst" "$root/CONTROL/prerm"
+	chmod 0700 "$root/etc/segap"
+	ipk=$(sh "$PKG/ipkg-build.sh" "$root" "$OUT")
+	echo "$ipk"
+	echo "   segap-launcher: $(cd "$root" && find . -path ./CONTROL -prune -o -type f -print | xargs cat | wc -c) bytes in files," \
+		"opkg Installed-Size $(sed -n 's/^Installed-Size: //p' "$root/CONTROL/control"), the .ipk $(wc -c < "$ipk") bytes"
+}
+
 build_luci() {
 	root=$STAGE/luci-app-segap
 	mkdir -p "$root/CONTROL" "$root/www"
@@ -69,4 +91,5 @@ build_luci() {
 for arch in $ARCHES; do
 	build_segap "$arch"
 done
+build_launcher
 build_luci

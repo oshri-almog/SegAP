@@ -143,6 +143,11 @@ type Manager struct {
 	install    *InstallState
 	gcDone     bool
 	factsKey   string
+	// router is the router-level node (router.go).
+	router routerNode
+	// FileStorage is the config file's tailscaleStorage (the controller sets it): where the router node's checks
+	// look for SegAP storage before the first pass.
+	FileStorage func() string
 }
 
 // New makes the manager for the router.
@@ -301,7 +306,7 @@ func (m *Manager) Pass(cfg *config.Config, running, pending bool) Result {
 		}
 		return res
 	}
-	m.findBinaryLocked(cfg, now)
+	m.findBinaryLocked(cfg.TailscaleStorage(), now)
 	devs := map[string]bool{}
 	if list, err := m.Sys.ListDir("/sys/class/net"); err == nil {
 		for _, d := range list {
@@ -382,10 +387,9 @@ func (m *Manager) Pass(cfg *config.Config, running, pending bool) Result {
 	return res
 }
 
-// findBinaryLocked looks for the storage and the binary every 30 s (and when tailscaleStorage changed), and has
-// the binary's capabilities found out in the background.
-func (m *Manager) findBinaryLocked(cfg *config.Config, now time.Time) {
-	want := cfg.TailscaleStorage()
+// findBinaryLocked looks for the storage and the binary every 30 s (and when tailscaleStorage, want, changed), and
+// has the binary's capabilities found out in the background.
+func (m *Manager) findBinaryLocked(want string, now time.Time) {
 	if want == m.storageCfg && !m.binAt.IsZero() && now.Sub(m.binAt) < binEvery {
 		return
 	}

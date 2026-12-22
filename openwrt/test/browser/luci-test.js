@@ -346,6 +346,18 @@ async function main() {
 	await click('Remove');
 	await page.waitForFunction(() => document.body.innerText.includes('This router is not enrolled'), { timeout: 20000 });
 	ok('Remove forgets the server');
+	// P5b: through the public address (Tailscale Funnel): the router's Tailscale, started by SegAP.
+	await page.type('#segap-mgmt-url', 'segap-mgmt.tail1234.ts.net');
+	await page.type('#segap-mgmt-code', 'K7Q2-M9XD-4H');
+	await page.type('#segap-mgmt-public', 'https://segap-mgmt.tail1234.ts.net:8443/api/v1/agent/enroll');
+	await click('Enroll');
+	await page.waitForFunction(() => document.body.innerText.includes('Router Tailscale'), { timeout: 30000 });
+	await expectText('management: router Tailscale', ['through its public address', 'Router Tailscale', 'started by SegAP', 'signed in',
+		'100.70.1.2', 'gl-ar300m.tail1234.ts.net']);
+	await shot('management-router-ts');
+	await click('Remove the enrollment…');
+	await click('Remove');
+	await page.waitForFunction(() => document.body.innerText.includes('This router is not enrolled'), { timeout: 20000 });
 	noErrors('management');
 
 	// ---- HaLow (USB): links, boards, the HaLow network; the link editor, direction, Manage board, add, USB networking

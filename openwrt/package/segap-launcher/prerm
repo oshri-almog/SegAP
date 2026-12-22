@@ -1,0 +1,12 @@
+#!/bin/sh
+# Removing SegAP (the launcher): stop it, which removes everything it set up (stop_service runs "segapd stop",
+# the full edition on the storage, even when procd wasn't running it), so the router is as before. The settings
+# in /etc/segap stay: delete the folder to forget them. Without the storage, nothing of SegAP's is running.
+[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+/etc/init.d/segap stop
+/etc/init.d/segap disable
+# The links to SegAP's LuCI pages on the storage go too (the pages stay on the storage).
+/usr/sbin/segapd luci-links off
+exit 0

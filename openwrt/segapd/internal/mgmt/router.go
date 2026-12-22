@@ -243,7 +243,7 @@ func (h *RouterHost) Snapshot(watch bool) TelBody {
 	cfg := h.Ctl.CurrentConfig()
 	in := TelInputs{
 		NowMs: h.now().UnixMilli(), ConfigRev: h.Ctl.ConfigRev(), Config: cfg, Status: st,
-		Links: h.Ctl.Usb.LinkTelemetry(cfg), Nodes: h.Ctl.Ts.Nodes(cfg), Radios: h.Ctl.Radios(),
+		Links: h.Ctl.Usb.LinkTelemetry(cfg), Nodes: h.Ctl.Ts.Nodes(cfg), RouterNode: h.Ctl.Ts.RouterStatus(), Radios: h.Ctl.Radios(),
 		UptimeS: -1, MemMB: -1, FlashKB: -1, Rates: &h.rates,
 	}
 	if out, err := h.Sys.Query("ubus", "call", "network.interface", "dump"); err == nil {

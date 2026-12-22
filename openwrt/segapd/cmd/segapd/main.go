@@ -52,7 +52,7 @@ func usage() {
                               usb_move_subnet | board_get | board_set | board_reboot | board_fw | board_login
                               board_password_reset | watch | usb_console (root only: {serial, line} to a board's console)
                               ts_info | ts_install | ts_login | ts_logout | ts_auth_key | ts_exit_nodes | ts_restart | ts_gc
-                              mgmt_status | mgmt_enroll {serverUrl, code} or {link} | mgmt_connect | mgmt_disconnect
+                              mgmt_status | mgmt_enroll {serverUrl, code, publicUrl?} or {link} | mgmt_connect | mgmt_disconnect
                               mgmt_remove
                               (JSON params on stdin or as the argument)
   stop                        remove everything SegAP set up
@@ -118,7 +118,12 @@ func cmdRun(args []string) int {
 	sys := system.Logged{System: system.Real{}, Logf: log.Logf}
 	ctl := apply.NewController(sys, paths, log.Logf)
 	host := &mgmt.RouterHost{Ctl: ctl, Sys: system.Real{}, Log: func(n int) []string { return log.Last(n) }}
-	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: mgmt.DefaultPaths(), Logf: log.Logf, Version: version}
+	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: mgmt.DefaultPaths(), Logf: log.Logf, Version: version, Node: ctl.Ts}
+	// Giving GL's tethering back restarts GL's Tailscale, which carries the management connection: the server is told.
+	ctl.Usb.OnHandBack = func() {
+		agent.Notify("router.reconnecting", map[string]any{"reason": "tethering", "expectedS": 60,
+			"message": "handing the HaLow board back to GL's tethering: GL restarts its Tailscale (the management connection reconnects)"})
+	}
 	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd", Mgmt: agent}
 	if err := d.Run(ctx); err != nil {
 		stderrf("segapd: %v", err)
@@ -332,6 +337,7 @@ func cmdStop() int {
 	if errors.Is(err, daemon.ErrNotRunning) {
 		s := system.Real{}
 		terr := ts.Cleanup(s, ts.DefaultPaths(), func(f string, a ...any) { stderrf(f, a...) })
+		ts.RouterCleanup(s, func(f string, a ...any) { stderrf(f, a...) })
 		uerr := usb.Cleanup(s, paths.Usb, true, func(f string, a ...any) { stderrf(f, a...) })
 		err = localController().Engine.Stop()
 		if err == nil {

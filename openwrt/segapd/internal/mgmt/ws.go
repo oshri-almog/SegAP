@@ -389,6 +389,55 @@ type Dialer struct {
 	Timeout time.Duration
 	// NetDial replaces the TCP dial (tests).
 	NetDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Lookup resolves a host name (nil: the system's resolver).
+	Lookup func(ctx context.Context, host string) ([]string, error)
+	// DoH are the DNS-over-HTTPS servers of the public enrollment (nil: DefaultDoH).
+	DoH []DoHServer
+}
+
+// TailnetAddr reports whether s is an address of Tailscale's ranges (100.64.0.0/10, fd7a:115c:a1e0::/48).
+func TailnetAddr(s string) bool {
+	ip := net.ParseIP(s)
+	if v4 := ip.To4(); v4 != nil {
+		return v4[0] == 100 && v4[1]&0xC0 == 64
+	}
+	return len(ip) == net.IPv6len && string(ip[:6]) == "\xfd\x7a\x11\x5c\xa1\xe0"
+}
+
+// addrs are where to dial t: its name, unless the server's tailnet IPs are known and the name doesn't resolve to a
+// tailnet address (the router's DNS can't resolve *.ts.net, or the public DNS gives Funnel's addresses): then those
+// IPs, IPv4 first. TLS's server name and the Host header stay the name either way.
+func (d *Dialer) addrs(ctx context.Context, t Target, ips []string) []string {
+	if len(ips) == 0 || net.ParseIP(t.Host) != nil {
+		return []string{t.Addr}
+	}
+	lookup := d.Lookup
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupHost
+	}
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	found, err := lookup(lctx, t.Host)
+	cancel()
+	if err == nil {
+		for _, a := range found {
+			if TailnetAddr(a) {
+				return []string{t.Addr}
+			}
+		}
+	}
+	_, port, _ := net.SplitHostPort(t.Addr)
+	var v4, v6 []string
+	for _, ip := range ips {
+		if p := net.ParseIP(ip); p != nil && p.To4() != nil {
+			v4 = append(v4, net.JoinHostPort(ip, port))
+		} else if p != nil {
+			v6 = append(v6, net.JoinHostPort(ip, port))
+		}
+	}
+	if len(v4)+len(v6) == 0 {
+		return []string{t.Addr}
+	}
+	return append(v4, v6...)
 }
 
 func (d *Dialer) timeout() time.Duration {
@@ -398,26 +447,45 @@ func (d *Dialer) timeout() time.Duration {
 	return 20 * time.Second
 }
 
-// connect opens a TCP (and TLS) connection to t.
-func (d *Dialer) connect(ctx context.Context, t Target) (net.Conn, error) {
+// connect opens a TCP (and TLS) connection to t (by ips when its name doesn't give a tailnet address).
+func (d *Dialer) connect(ctx context.Context, t Target, ips []string) (net.Conn, error) {
 	dial := d.NetDial
 	if dial == nil {
 		nd := &net.Dialer{Timeout: d.timeout()}
 		dial = nd.DialContext
 	}
-	c, err := dial(ctx, "tcp", t.Addr)
+	var c net.Conn
+	var err error
+	for _, addr := range d.addrs(ctx, t, ips) {
+		if c, err = dial(ctx, "tcp", addr); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !t.TLS {
 		return c, nil
 	}
+	return d.tlsOver(ctx, c, t.Host)
+}
+
+// tlsOver is TLS on c for server name name, checked against the Dialer's roots; c is closed when it fails.
+func (d *Dialer) tlsOver(ctx context.Context, c net.Conn, name string) (net.Conn, error) {
+	return d.tlsWith(ctx, c, name, nil)
+}
+
+// tlsWith is tlsOver with these key exchanges (nil: Go's defaults).
+func (d *Dialer) tlsWith(ctx context.Context, c net.Conn, name string, curves []tls.CurveID) (net.Conn, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if d.TLS != nil {
 		cfg = d.TLS.Clone()
 	}
-	cfg.ServerName = t.Host
+	cfg.ServerName = name
 	cfg.NextProtos = []string{"http/1.1"}
+	if curves != nil {
+		cfg.CurvePreferences = curves
+	}
 	tc := tls.Client(c, cfg)
 	if err := tc.HandshakeContext(ctx); err != nil {
 		c.Close()
@@ -438,13 +506,18 @@ func headerLines(b *strings.Builder, header [][2]string) {
 
 // DialWS opens a WebSocket to rawURL (http(s) or ws(s)) with the extra headers (Authorization).
 func (d *Dialer) DialWS(ctx context.Context, rawURL string, header [][2]string) (*Conn, error) {
+	return d.DialWSVia(ctx, rawURL, nil, header)
+}
+
+// DialWSVia is DialWS through the server's tailnet IPs when its name doesn't resolve to one (see addrs).
+func (d *Dialer) DialWSVia(ctx context.Context, rawURL string, ips []string, header [][2]string) (*Conn, error) {
 	t, err := ParseTarget(rawURL)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.timeout())
 	defer cancel()
-	c, err := d.connect(ctx, t)
+	c, err := d.connect(ctx, t, ips)
 	if err != nil {
 		return nil, err
 	}
@@ -499,18 +572,23 @@ func (d *Dialer) DialWS(ctx context.Context, rawURL string, header [][2]string) 
 // MaxAnswer is the most of an HTTP answer read (the enrollment's is about 200 bytes).
 const MaxAnswer = 64 << 10
 
-// PostJSON posts body to rawURL and returns the status and the answer's body.
-func (d *Dialer) PostJSON(ctx context.Context, rawURL string, body []byte) (int, []byte, error) {
+// PostJSON posts body to rawURL (through ips as DialWSVia does) and returns the status and the answer's body.
+func (d *Dialer) PostJSON(ctx context.Context, rawURL string, ips []string, body []byte) (int, []byte, error) {
 	t, err := ParseTarget(rawURL)
 	if err != nil {
 		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.timeout())
 	defer cancel()
-	c, err := d.connect(ctx, t)
+	c, err := d.connect(ctx, t, ips)
 	if err != nil {
 		return 0, nil, err
 	}
+	return d.post(ctx, c, t, body)
+}
+
+// post sends the POST of body to t on c (closed afterwards) and reads the answer.
+func (d *Dialer) post(ctx context.Context, c net.Conn, t Target, body []byte) (int, []byte, error) {
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
 	defer stop()

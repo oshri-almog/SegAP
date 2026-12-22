@@ -130,6 +130,9 @@ func ParseUCIShow(text string) []*UCISection {
 // UCIStore is an in-memory UCI for the fake system: it runs `uci batch` and answers `uci show`.
 type UCIStore struct {
 	configs map[string][]*UCISection
+	// RealOrder: `set` of a changed value moves the option to the end of its section, as real UCI does (seen with
+	// OpenWrt 22.03's uci; the same value leaves it in place).
+	RealOrder bool
 }
 
 // NewUCIStore makes a store holding the sections of `uci show` texts.
@@ -200,8 +203,10 @@ func (u *UCIStore) Batch(text string) error {
 			if s == nil {
 				return fmt.Errorf("uci batch: %s: Invalid argument", path)
 			}
-			if _, ok := s.Opts[parts[2]]; !ok {
+			if cur, ok := s.Opts[parts[2]]; !ok {
 				s.Order = append(s.Order, parts[2])
+			} else if u.RealOrder && cmd == "set" && !(len(cur) == 1 && cur[0] == value) {
+				s.Order = append(removeName(s.Order, parts[2]), parts[2])
 			}
 			if cmd == "set" {
 				s.Opts[parts[2]] = []string{value}
@@ -231,17 +236,21 @@ func (u *UCIStore) Batch(text string) error {
 				return fmt.Errorf("uci batch: %s: Entry not found", arg)
 			}
 			delete(s.Opts, parts[2])
-			for i, o := range s.Order {
-				if o == parts[2] {
-					s.Order = append(s.Order[:i:i], s.Order[i+1:]...)
-					break
-				}
-			}
+			s.Order = removeName(s.Order, parts[2])
 		default:
 			return fmt.Errorf("uci batch: unknown command %q", cmd)
 		}
 	}
 	return nil
+}
+
+func removeName(list []string, name string) []string {
+	for i, o := range list {
+		if o == name {
+			return append(list[:i:i], list[i+1:]...)
+		}
+	}
+	return list
 }
 
 // Show prints a config as `uci show` does.

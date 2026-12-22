@@ -3,8 +3,10 @@ package mgmt
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The agent protocol, version 1 (server/PROTOCOL.md, "Routers"): what segapd sends and how it reads what the
@@ -94,9 +96,14 @@ func marshal(v any) []byte {
 	return bytes.TrimRight(b.Bytes(), "\n")
 }
 
-// EnrollBody is POST /agent/v1/enroll's body.
-func EnrollBody(code string, d Device, version string) []byte {
-	return marshal(map[string]any{"code": strings.TrimSpace(code), "device": deviceJSON(d, version, true)})
+// EnrollBody is POST /agent/v1/enroll's body. needsTailnet (P5b): the router has no Tailscale of its own and asks
+// for a one-off key to join the server's tailnet with.
+func EnrollBody(code string, d Device, version string, needsTailnet bool) []byte {
+	o := map[string]any{"code": strings.TrimSpace(code), "device": deviceJSON(d, version, true)}
+	if needsTailnet {
+		o["needsTailnet"] = true
+	}
+	return marshal(o)
 }
 
 // Enrolled is the enrollment's 200 answer.
@@ -104,6 +111,40 @@ type Enrolled struct {
 	DeviceID   string `json:"deviceId"`
 	Token      string `json:"token"`
 	ServerName string `json:"serverName"`
+	// Tailscale is the answer to needsTailnet: a single-use key and the server's tailnet name and addresses (nil
+	// when not asked for, or when the server can't mint one: Reason, the answer's tailscaleReason, says why).
+	Tailscale *EnrollTailscale `json:"tailscale"`
+	Reason    string           `json:"tailscaleReason"`
+}
+
+// EnrollTailscale is the enrollment's Tailscale part. AuthKey is never logged or saved.
+type EnrollTailscale struct {
+	AuthKey   string          `json:"authKey"`
+	Tags      []string        `json:"tags"`
+	ExpiresAt json.RawMessage `json:"expiresAt"`
+	Hostname  string          `json:"hostname"`
+	Server    struct {
+		Name string   `json:"name"`
+		IPs  []string `json:"ips"`
+	} `json:"server"`
+}
+
+// Expires is when the key expires: expiresAt (an ISO time or epoch ms), at most an hour after now.
+func (t *EnrollTailscale) Expires(now time.Time) time.Time {
+	limit := now.Add(time.Hour)
+	var s string
+	var ms float64
+	switch {
+	case json.Unmarshal(t.ExpiresAt, &s) == nil:
+		if at, err := time.Parse(time.RFC3339, s); err == nil && at.Before(limit) {
+			return at
+		}
+	case json.Unmarshal(t.ExpiresAt, &ms) == nil && ms > 0:
+		if at := time.UnixMilli(int64(ms)); at.Before(limit) {
+			return at
+		}
+	}
+	return limit
 }
 
 // ParseEnrolled reads it; nil without a device id or token.
@@ -115,6 +156,16 @@ func ParseEnrolled(data []byte) *Enrolled {
 	e.DeviceID, e.Token, e.ServerName = strings.TrimSpace(e.DeviceID), strings.TrimSpace(e.Token), strings.TrimSpace(e.ServerName)
 	if e.DeviceID == "" || e.Token == "" {
 		return nil
+	}
+	if t := e.Tailscale; t != nil {
+		t.AuthKey, t.Server.Name = strings.TrimSpace(t.AuthKey), strings.TrimSpace(strings.TrimSuffix(t.Server.Name, "."))
+		var ips []string
+		for _, ip := range t.Server.IPs {
+			if p := net.ParseIP(strings.TrimSpace(ip)); p != nil {
+				ips = append(ips, p.String())
+			}
+		}
+		t.Server.IPs = ips
 	}
 	return &e
 }

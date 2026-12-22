@@ -98,8 +98,11 @@ ctl)
 		# The management server (P5): enrolled once mgmt_enroll ran; "enabled" follows mgmt_connect / mgmt_disconnect.
 		if [ -e "$STATE/mgmt-enrolled" ]; then
 			if [ -e "$STATE/mgmt-off" ]; then en=false; ph=paused; else en=true; ph=connected; fi
+			# Enrolled through the public address (P5b): SegAP's router node.
+			rn=''
+			[ -e "$STATE/mgmt-routernode" ] && rn=',"routerNode":{"state":"Running","hostname":"gl-ar300m","dnsName":"gl-ar300m.tail1234.ts.net","ip":"100.70.1.2","version":"1.106.6","memMB":31.5,"startedBy":"segap"}'
 			printf '{"enrolled":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001",'
-			printf '"deviceName":"Depot router","enabled":%s,"phase":"%s","since":1765300000000,"buffered":0,"lastTelAt":1765300060000,"running":true}\n' "$en" "$ph"
+			printf '"deviceName":"Depot router","enabled":%s,"phase":"%s","since":1765300000000,"buffered":0,"lastTelAt":1765300060000,"running":true%s}\n' "$en" "$ph" "$rn"
 		else
 			echo '{"enrolled":false,"enabled":false,"phase":"off","buffered":0,"running":true}'
 		fi ;;
@@ -107,14 +110,19 @@ ctl)
 		if printf '%s' "$input" | grep -q WRONG; then
 			echo '{"error":"The server doesn'"'"'t accept this code: it is unknown, already used or expired. Create a new one on the server."}'; exit 1
 		fi
-		touch "$STATE/mgmt-enrolled"; rm -f "$STATE/mgmt-off"
-		echo '{"ok":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001"}' ;;
+		touch "$STATE/mgmt-enrolled"; rm -f "$STATE/mgmt-off" "$STATE/mgmt-routernode"
+		if printf '%s' "$input" | grep -q '"publicUrl": *"[^"]'; then
+			touch "$STATE/mgmt-routernode"
+			echo '{"ok":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001","via":"public","routerNode":true}'
+		else
+			echo '{"ok":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001","via":"tailnet"}'
+		fi ;;
 	mgmt_connect)
 		rm -f "$STATE/mgmt-off"; echo '{"ok":true}' ;;
 	mgmt_disconnect)
 		touch "$STATE/mgmt-off"; echo '{"ok":true}' ;;
 	mgmt_remove)
-		rm -f "$STATE/mgmt-enrolled" "$STATE/mgmt-off"; echo '{"ok":true}' ;;
+		rm -f "$STATE/mgmt-enrolled" "$STATE/mgmt-off" "$STATE/mgmt-routernode"; echo '{"ok":true}' ;;
 	*)
 		printf '{"error":"unknown method %s"}\n' "$m"; exit 1 ;;
 	esac ;;

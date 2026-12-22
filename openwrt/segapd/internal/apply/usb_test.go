@@ -174,7 +174,8 @@ func TestUsbLinkEndToEnd(t *testing.T) {
 	if err := r.c.Stop(true); err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{"kill 1000", "ip addr del 192.168.172.100/24 dev eth1", "ip rule del pref 950 oif eth1 lookup 61000", "ifup tethering"} {
+	for _, w := range []string{"kill 1000", "ip addr del 192.168.172.100/24 dev eth1", "ip rule del pref 950 oif eth1 lookup 61000", "ubus call network reload",
+		"ubus call network.interface up '{\"interface\":\"tethering\"}'"} {
 		if !r.f.HasCall(w) {
 			t.Fatalf("missing %q in\n%s", w, calls(r.f))
 		}
@@ -295,5 +296,47 @@ func TestUsbStatusWithoutLinks(t *testing.T) {
 	// SegAP stopped: GL's tethering is GL's.
 	if r.f.HasCall("ifdown") || r.f.HasCall("uci -t /tmp/segap/.uci batch") {
 		t.Fatalf("%s", calls(r.f))
+	}
+}
+
+// GL's tethering is handed back last (after the Wi-Fi and firewall reloads: nothing of SegAP's touches the network
+// after its "up", which restarts GL's Tailscale), once, and after a remote stop's answer.
+func TestStopHandsTetheringBackLastAndOnce(t *testing.T) {
+	r := newUsbRig(t)
+	applyCfg(t, r.c, two(""), 0) // the board is detected only: no link
+	r.tick()
+	if r.f.Files["/etc/segap/state/tethering-off"] == nil {
+		t.Fatalf("no takeover:\n%s", calls(r.f))
+	}
+	up := "ubus call network.interface up '{\"interface\":\"tethering\"}'"
+	r.f.Reset()
+	if err := r.c.Stop(true); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(r.f.Calls, "\n")
+	last := func(prefix string) int { return strings.LastIndex(all, "\n"+prefix) }
+	if strings.Count(all, up) != 1 || strings.Count(all, "ubus call network reload") != 1 || strings.Contains(all, "ifup") {
+		t.Fatalf("not once:\n%s", all)
+	}
+	for _, before := range []string{"wifi reload", "fw4 reload", "/etc/init.d/dnsmasq restart", "ubus call network reload"} {
+		if i := last(before); i < 0 && before != "/etc/init.d/dnsmasq restart" || i > strings.Index(all, up) {
+			t.Fatalf("%q after the hand-back:\n%s", before, all)
+		}
+	}
+	// A remote stop: the answer first (no hand-back inside it), then the USB pass hands back once.
+	r2 := newUsbRig(t)
+	applyCfg(t, r2.c, two(""), 0)
+	r2.tick()
+	r2.f.Reset()
+	if state, err := r2.c.RemoteStop(); err != nil || state != "STOPPED" {
+		t.Fatal(state, err)
+	}
+	if r2.f.HasCall(up) || r2.f.HasCall("ubus call network reload") {
+		t.Fatalf("handed back inside the stop:\n%s", calls(r2.f))
+	}
+	r2.tick()
+	r2.tick()
+	if n := strings.Count(strings.Join(r2.f.Calls, "\n"), up); n != 1 {
+		t.Fatalf("%d hand-backs:\n%s", n, calls(r2.f))
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
@@ -93,6 +94,17 @@ func NewController(s system.System, p Paths, logf func(string, ...any)) *Control
 	c.Usb = usb.New(s, p.Usb, logf)
 	c.Usb.OnLinkMode = c.saveLinkMode
 	c.Ts = ts.New(s, ts.DefaultPaths(), logf)
+	c.Ts.FileStorage = func() string {
+		data, err := s.ReadFile(p.ConfigFile)
+		if err != nil {
+			return ""
+		}
+		cfg, err := config.Parse(data)
+		if err != nil {
+			return ""
+		}
+		return cfg.TailscaleStorage()
+	}
 	return c
 }
 
@@ -170,6 +182,13 @@ func (c *Controller) prepare(data []byte, persist bool) (*config.Config, *render
 	return cfg, plan, probs, nil
 }
 
+// applyPlan is the engine's apply, after noting the option order of the radios SegAP starts to manage (so stop puts
+// them back as they were, byte for byte).
+func (c *Controller) applyPlan(p *render.Plan) (*Report, error) {
+	c.Engine.NoteRadioOrder(p)
+	return c.Engine.Apply(p)
+}
+
 // ---------------------------------------------------------------- lifecycle
 
 // Init runs when the daemon starts: an apply left unconfirmed by a reboot (or past its deadline) is rolled back;
@@ -239,7 +258,7 @@ func (c *Controller) startLocked() error {
 		return err
 	}
 	_ = c.Sys.Remove(c.Paths.StoppedMarker)
-	rep, err := c.Engine.Apply(plan)
+	rep, err := c.applyPlan(plan)
 	if err != nil {
 		c.lastErr = err.Error()
 		c.running = false
@@ -276,14 +295,24 @@ func (c *Controller) logReport(what string, rep *Report) {
 func (c *Controller) Stop(persist bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.stopLocked(persist)
+	return c.stopLocked(persist, 0)
 }
 
-func (c *Controller) stopLocked(persist bool) error {
+// HandBackDelay: a remote stop gives GL's tethering back this long after it (the USB pass does it), so its answer
+// goes out before GL's Tailscale, which carries the management connection, restarts.
+const HandBackDelay = 2 * time.Second
+
+// stopLocked: GL's tethering is given back last (after handBack when it is > 0), after the Wi-Fi and firewall
+// reloads, so nothing of SegAP's touches the network after the tethering comes up (its ifup restarts GL's
+// Tailscale once).
+func (c *Controller) stopLocked(persist bool, handBack time.Duration) error {
 	c.clearPending()
 	terr := c.Ts.Stop()
-	uerr := c.Usb.Stop()
+	uerr := c.Usb.StopLinks()
 	err := c.Engine.Stop()
+	if herr := c.Usb.HandBack(handBack); uerr == nil {
+		uerr = herr
+	}
 	if err == nil {
 		err = uerr
 	}
@@ -361,7 +390,7 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 		return nil, err
 	}
 	_ = c.Sys.Remove(c.Paths.StoppedMarker)
-	rep, err := c.Engine.Apply(plan)
+	rep, err := c.applyPlan(plan)
 	if err != nil {
 		c.Logf("apply failed: %v; restoring the previous config", err)
 		c.clearPending()
@@ -641,6 +670,13 @@ func (c *Controller) Tick() {
 	if c.tick%2 == 0 {
 		c.usbPass()
 	}
+	// The router node (the management connection's Tailscale, P5b) first: at boot it starts before the networks'.
+	c.Ts.RouterPass(func() string {
+		if cfg := c.statusConfig(); cfg != nil {
+			return cfg.TailscaleStorage()
+		}
+		return ""
+	})
 	c.tsPass()
 	if !c.running || c.cfg == nil {
 		return
@@ -680,7 +716,7 @@ func (c *Controller) refreshUplinks() {
 	if len(plan.Problems) > 0 {
 		return
 	}
-	rep, err := c.Engine.Apply(plan)
+	rep, err := c.applyPlan(plan)
 	if err != nil {
 		c.Logf("uplink change: %v", err)
 		return

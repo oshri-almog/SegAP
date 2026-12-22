@@ -126,8 +126,13 @@ func (d *Daemon) Handle(req Request) (any, error) {
 		}
 		return map[string]bool{"ok": true}, nil
 	case "stop", "teardown":
-		// stop: LuCI's Stop, kept across reboots. teardown: the service's stop (procd, package removal).
-		if err := d.Ctl.Stop(req.Method == "stop"); err != nil {
+		// stop: LuCI's Stop, kept across reboots. teardown: the service's stop (procd, package removal), which also
+		// stops the router node (its login stays; it starts again with the daemon).
+		err := d.Ctl.Stop(req.Method == "stop")
+		if req.Method == "teardown" {
+			d.Ctl.Ts.RouterShutdown()
+		}
+		if err != nil {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil

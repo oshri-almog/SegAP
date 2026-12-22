@@ -10,19 +10,21 @@
  * The management server (P5): enroll this router with a SegAP management server (its address and the code it
  * shows, or the enrollment link), see the connection, switch it on or off, remove the enrollment. segapd's agent
  * keeps the connection (mgmt_* methods of the ubus object segap). Refreshed every 5 seconds.
+ * P5b: a router without Tailscale enrolls through the server's public address (Tailscale Funnel) and SegAP starts
+ * a router-level Tailscale from the SD card or USB drive; the page shows it ("Router Tailscale").
  */
 
 var callStatus = rpc.declare({ object: 'segap', method: 'mgmt_status', reject: true });
-var callEnrollRaw = rpc.declare({ object: 'segap', method: 'mgmt_enroll', params: [ 'serverUrl', 'code', 'link' ], reject: true });
+var callEnrollRaw = rpc.declare({ object: 'segap', method: 'mgmt_enroll', params: [ 'serverUrl', 'code', 'link', 'publicUrl' ], reject: true });
 var callConnect = rpc.declare({ object: 'segap', method: 'mgmt_connect', reject: true });
 var callDisconnect = rpc.declare({ object: 'segap', method: 'mgmt_disconnect', reject: true });
 var callRemove = rpc.declare({ object: 'segap', method: 'mgmt_remove', reject: true });
 
 /* The enrollment talks to the server over HTTPS (a few seconds of TLS on a MIPS router): more than LuCI's 20 s. */
-function callEnroll(url, code, link) {
+function callEnroll(url, code, link, pub) {
 	var saved = L.env.rpctimeout;
 	L.env.rpctimeout = Math.max(saved || 20, 60);
-	var p = callEnrollRaw(url, code, link);
+	var p = callEnrollRaw(url, code, link, pub);
 	L.env.rpctimeout = saved;
 	return p;
 }
@@ -69,6 +71,8 @@ return view.extend({
 			'placeholder': 'https://segap-mgmt.your-tailnet.ts.net', 'id': 'segap-mgmt-url' });
 		this.code = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'K7Q2-M9XD-4H', 'id': 'segap-mgmt-code',
 			'autocomplete': 'off', 'autocapitalize': 'characters', 'spellcheck': 'false' });
+		this.pub = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'style': 'width:100%',
+			'placeholder': 'https://segap-mgmt.your-tailnet.ts.net:8443/api/v1/agent/enroll', 'id': 'segap-mgmt-public' });
 		this.enrollButton = E('button', {
 			'class': 'cbi-button cbi-button-apply',
 			'disabled': this.readonly ? '' : null,
@@ -88,7 +92,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-map-descr' }, [
 				_('Connect this router to a SegAP management server, like the app\'s Management screen: the server then shows the router with the phones, and can change its settings, start or stop SegAP, reach the HaLow boards and sign the networks\' Tailscale nodes in.'),
 				' ',
-				_('The server is reachable only over Tailscale: the router\'s own Tailscale must be on.')
+				_('The server is reachable only over Tailscale: the router\'s own Tailscale must be on, or, for a router without Tailscale, enroll it through the server\'s public address: SegAP then runs the router\'s Tailscale from its SD card or USB drive.')
 			]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Connection')), this.stateBox ]),
 			E('div', { 'class': 'cbi-section' }, [
@@ -97,6 +101,8 @@ return view.extend({
 				segap.row(_('Server address'), this.url,
 					_('The address the server shows, or its enrollment link (segap://mgmt/enroll?…), which holds the code too.')),
 				segap.row(_('Enrollment code'), this.code, _('Create a code on the server: Admin, Enrollment.')),
+				segap.row(_('Public enrollment address'), this.pub,
+					_('Optional, for a router without Tailscale: the address the server publishes with Tailscale Funnel (its Enrollment page shows it; the enrollment link holds it too). Used only when the server\'s own address can\'t be reached.')),
 				segap.row('', this.enrollButton)
 			])
 		]);
@@ -143,6 +149,8 @@ return view.extend({
 				st.deviceName ? E('strong', {}, st.deviceName) : _('(named at its first connection)'), ' · ',
 				E('code', {}, st.deviceId || '')
 			])));
+			if (L.isObject(st.routerNode))
+				rows.push(this.routerNodeRow(st.routerNode));
 			if (st.buffered)
 				rows.push(segap.row(_('Reports waiting'), E('span', {}, _('%d, sent when the server is reached').format(st.buffered))));
 			if (st.lastTelAt)
@@ -166,13 +174,36 @@ return view.extend({
 		this.enrollButton.textContent = st.enrolled ? _('Enroll again') : _('Enroll');
 	},
 
+	/* The router's Tailscale: SegAP's router node (P5b), or the router's own one when it runs instead. */
+	routerNodeRow: function(rn) {
+		if (rn.startedBy === 'router')
+			return segap.row(_('Router Tailscale'), E('span', {}, [ segap.badge(_('the router\'s own'), '#4a4'), ' ', rn.own || '' ]),
+				_('SegAP\'s router Tailscale is not started while the router runs its own: the connection goes through it.'));
+		var parts = [ _('started by SegAP'), ' ', segap.tsBadge(rn.state) ];
+		if (rn.ip)
+			parts.push(' ', E('code', {}, rn.ip));
+		if (rn.hostname)
+			parts.push(' · ', rn.dnsName || rn.hostname);
+		if (rn.memMB)
+			parts.push(' · ', _('%s MB').format(rn.memMB));
+		if (rn.authUrl)
+			parts.push(' ', E('a', { 'href': rn.authUrl, 'target': '_blank', 'rel': 'noopener noreferrer', 'class': 'cbi-button cbi-button-action',
+				'style': 'text-decoration:none' }, _('Sign in…')));
+		var descr = [];
+		if (rn.error)
+			descr.push(rn.error);
+		if (rn.onSwap)
+			descr.push(_('Running with swap counted (swap on USB storage is slow).'));
+		return segap.row(_('Router Tailscale'), E('span', { 'id': 'segap-mgmt-router-ts' }, parts), descr.length ? descr.join(' ') : null);
+	},
+
 	handleEnroll: function() {
-		var self = this, url = this.url.value.trim(), code = this.code.value.trim(), link = '';
+		var self = this, url = this.url.value.trim(), code = this.code.value.trim(), link = '', pub = this.pub.value.trim();
 		if (/^segap:/i.test(url)) {
 			link = url;
 			url = '';
 		}
-		if (!link && (!url || !code)) {
+		if (!link && ((!url && !pub) || !code)) {
 			ui.addNotification(null, E('p', {}, _('Enter the server\'s address and the enrollment code (or paste the enrollment link).')), 'warning');
 			return;
 		}
@@ -183,10 +214,14 @@ return view.extend({
 			self.notice = ui.addNotification(title, E('p', {}, text), cls);
 		}
 		this.enrollButton.classList.add('spinning');
-		return callEnroll(url, code, link).then(checked).then(function(r) {
+		return callEnroll(url, code, link, pub).then(checked).then(function(r) {
 			self.code.value = '';
 			self.url.value = '';
-			notice(null, _('Enrolled with %s as %s. The router connects now.').format(r.serverName || r.serverUrl, r.deviceId), 'info');
+			self.pub.value = '';
+			var text = r.routerNode
+				? _('Enrolled with %s as %s through its public address. The router\'s Tailscale starts now; the router connects once it is signed in.').format(r.serverName || r.serverUrl, r.deviceId)
+				: _('Enrolled with %s as %s. The router connects now.').format(r.serverName || r.serverUrl, r.deviceId);
+			notice(null, r.message ? text + ' ' + r.message : text, r.message ? 'warning' : 'info');
 			return self.poll();
 		}).catch(function(err) {
 			notice(_('The router was not enrolled'), segap.errText(err), 'danger');

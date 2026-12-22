@@ -76,9 +76,17 @@ The router's connection to a SegAP management server (P5), like the app's Manage
   (`mgmt_connect` / `mgmt_disconnect`).
 - **Remove the enrollment…:** asks in place, then forgets the server (`mgmt_remove`).
 - **Enroll** (or **Enroll again**, which replaces the enrollment): the server's address and the enrollment code from the
-  server's *Admin → Enrollment*; the address field also takes the enrollment link `segap://mgmt/enroll?u=…&c=…`, which
-  holds the code. `mgmt_enroll` gets 60 s in the browser and 45 s in the plugin (HTTPS to the server). A refused code,
-  an unreachable server or a TLS problem shows the reason.
+  server's *Admin → Enrollment*; the address field also takes the enrollment link `segap://mgmt/enroll?u=…&c=…[&p=…]`,
+  which holds the code. `mgmt_enroll` gets 60 s in the browser and 45 s in the plugin (HTTPS to the server). A refused
+  code, an unreachable server or a TLS problem shows the reason.
+- **Public enrollment address** (P5b, optional): for a router without Tailscale, the server's enrollment published with
+  Tailscale Funnel (`https://<server>.ts.net:8443/api/v1/agent/enroll`; the link's `p=`). It is used only when the
+  server's own address can't be reached; segapd then starts a router-level Tailscale from the SD card or USB drive with
+  the one-off key the server answers with.
+- **Router Tailscale** (P5b): that node, "started by SegAP", with its state, 100.x address, name and memory, a
+  **Sign in…** link when it waits for a login (the server gave no key), and its error; or "the router's own" when the
+  router runs its own Tailscale (SegAP's then never starts). `mgmt_remove` gets 30 s: it waits a few seconds for the
+  node's sign-out.
 
 The token the server gives the router stays in segapd (`/etc/segap/mgmt.json`, 0600): it is never sent to the browser.
 
@@ -210,7 +218,7 @@ The page shows segapd's warnings. For example, a chosen radio that also carries 
 
 ### The rpcd plugin
 
-It is the ubus object `segap`. Its methods are `status`, `config_get`, `validate {config}`, `apply {config, rollbackS}`, `confirm {token}`, `rollback`, `start`, `stop` and `logs {lines}`, and for the HaLow boards `usb_status`, `usb_link_save {link, reachFrom}`, `usb_link_delete {id}`, `usb_direction {id, mode}`, `usb_enable_networking {serial, mode}`, `usb_move_subnet {id}`, `board_get {id, what}`, `board_set {id, changes}`, `board_reboot {id}`, `board_fw {id, action, version}`, `board_login {id, serial, user, pass, test}`, `board_password_reset {id, serial, password}` and `watch {on, seconds}`, and for Tailscale per network `ts_info` (20 s: it may run the binary once), `ts_install {version}`, `ts_login {id}`, `ts_logout {id}`, `ts_auth_key {id, key}`, `ts_exit_nodes {id}` (15 s), `ts_restart {id}` and `ts_gc`, and for the management server `mgmt_status`, `mgmt_enroll {serverUrl, code, link}` (45 s: HTTPS to the server), `mgmt_connect`, `mgmt_disconnect` and `mgmt_remove`.
+It is the ubus object `segap`. Its methods are `status`, `config_get`, `validate {config}`, `apply {config, rollbackS}`, `confirm {token}`, `rollback`, `start`, `stop` and `logs {lines}`, and for the HaLow boards `usb_status`, `usb_link_save {link, reachFrom}`, `usb_link_delete {id}`, `usb_direction {id, mode}`, `usb_enable_networking {serial, mode}`, `usb_move_subnet {id}`, `board_get {id, what}`, `board_set {id, changes}`, `board_reboot {id}`, `board_fw {id, action, version}`, `board_login {id, serial, user, pass, test}`, `board_password_reset {id, serial, password}` and `watch {on, seconds}`, and for Tailscale per network `ts_info` (20 s: it may run the binary once), `ts_install {version}`, `ts_login {id}`, `ts_logout {id}`, `ts_auth_key {id, key}`, `ts_exit_nodes {id}` (15 s), `ts_restart {id}` and `ts_gc`, and for the management server `mgmt_status`, `mgmt_enroll {serverUrl, code, link, publicUrl}` (45 s: HTTPS to the server), `mgmt_connect`, `mgmt_disconnect` and `mgmt_remove` (30 s).
 
 Each method asks segapd's local API over HTTP on 127.0.0.1. The whole HTTP/1.0 request, with the arguments and the daemon's token (`/var/run/segapd/token`), goes in a file in `/var/run/segap-rpc` (0700; the file 0600, deleted at once because it may hold passwords) that is piped into BusyBox `nc` (about 10 ms on the GL-MT1300); without nc, uclient-fetch posts it (0.3-0.4 s there). ucode's `system()` bounds the call (nc has no time-out). When the daemon isn't listening on its port (`/proc/net/tcp`), can't be connected to, or refuses the request (4xx: nothing ran), the method runs `/usr/sbin/segapd ctl <method>` with the arguments as JSON on stdin instead (about 0.7 s there; `config_get` runs `ctl config-get`). A call that may have run (a time-out, a connection cut after the request went out) is an error and is never sent twice. The plugin returns segapd's JSON.
 
