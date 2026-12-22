@@ -8,6 +8,7 @@ import { ApiError, api, consoleCode } from "../api/client";
 import { humanize } from "../api/errors";
 import { qk, useMe, useSetupStatus } from "../api/hooks";
 import { Loading } from "../components/common";
+import { DEMO } from "../demo/flag";
 
 /** Only same-site paths are followed after signing in. */
 export function safeNext(next: string | null): string {
@@ -21,7 +22,7 @@ export function AuthFrame({ title, subtitle, children }: { title: string; subtit
       <Paper withBorder shadow="sm" radius="md" p="xl" w={420} maw="100%">
         <Stack gap="lg">
           <Stack gap={4} align="center">
-            <img src="/favicon.svg" width={44} height={44} alt="" />
+            <img src={`${import.meta.env.BASE_URL}favicon.svg`} width={44} height={44} alt="" />
             <Title order={3}>{title}</Title>
             {subtitle && (
               <Text c="dimmed" size="sm" ta="center">
@@ -102,6 +103,11 @@ export function LoginPage({ local = false }: { local?: boolean }) {
       >
         <Stack gap="sm">
           {local && <LocalConsoleNote />}
+          {DEMO && (
+            <Alert color="grape" variant="light">
+              This is the demo: any username and password sign you in.
+            </Alert>
+          )}
           {error && (
             <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />}>
               {error}

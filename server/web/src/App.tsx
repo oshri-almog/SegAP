@@ -37,6 +37,9 @@ const AuditPage = lazy(() => import("./pages/admin/AuditPage").then((m) => ({ de
 const SettingsPage = lazy(() => import("./pages/admin/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const TailscalePage = lazy(() => import("./pages/admin/TailscalePage").then((m) => ({ default: m.TailscalePage })));
 
+/** The app's path on the server: "/" (the management server), "/SegAP" for the demo on GitHub Pages. */
+const ROUTER_BASENAME = import.meta.env.BASE_URL.replace(/\/+$/, "") || "/";
+
 function noRetry(err: unknown): boolean {
   return err instanceof ApiError && [400, 401, 403, 404, 409, 423].includes(err.status);
 }
@@ -210,7 +213,7 @@ export function App() {
     <MantineProvider theme={theme} defaultColorScheme="auto">
       <QueryClientProvider client={queryClient}>
         <Notifications position="top-right" limit={5} />
-        <BrowserRouter>
+        <BrowserRouter basename={ROUTER_BASENAME}>
           <UnauthorizedRedirect />
           <AppRoutes />
         </BrowserRouter>

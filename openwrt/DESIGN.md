@@ -187,3 +187,17 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 2. **Per-network `tailscaled` must not share `/etc` with the router's Tailscale.** On stop, the test instance "restored" DNS and deleted the router Tailscale's `/etc/resolv.pre-tailscale-backup.conf`. The router then lost DNS for internet names until GL's Tailscale was restarted with the backup recreated. Fixed during P0. Each instance runs with `--accept-dns=false` from its first start, in its own mount namespace with a private `/etc`, and is stopped with `--cleanup` disabled.
 3. **GL's tethering:** its `31-tethering` hotplug script takes the last USB network interface as `network.tethering.ifname`, with one global `disabled` switch and no device filter. SegAP installs a later hotplug script that keeps HaLow boards (303a) out of `tethering`. Other USB devices keep GL's behaviour, and when no other USB uplink is plugged in, `tethering` is left disabled.
 4. **The GL-AR300M has 180 KB of free flash** (128 MB RAM, big-endian MIPS). The Go edition can only run from RAM there (2 MB download at boot), so the Lua lite edition is its real target. It already has kmod-wireguard, wireguard-tools and a newer lua-eco (2023-12).
+
+## 11. External storage for routers with little flash (tested 2026-12-22, GL-MT1300 + 32 GB microSD)
+| Test | Result |
+|---|---|
+| Format and mount | ext4 (`mkfs.ext4 -L segap -m 1`), mounted by UUID through block-mount (`fstab`), so it comes back at boot: `/mnt/segap`, 28.8 GB free. The router's flash is untouched (2.7 MB free). |
+| Latest Tailscale on the card | Official static `tailscale_1.106.6_mipsle.tgz` from pkgs.tailscale.com, SHA-256 checked: 77 MB (`tailscale` 35 MB, `tailscaled` 42 MB). Unlike GL's 1.32.3 it has `tailscale set`. |
+| Per-network node from the card | In its own netns (veth + a fw4 zone forwarded to `wan`), with a **private `/etc`**: a copy of ssl, hosts, passwd and group plus its own resolv.conf, bind-mounted over `/etc` inside `ip netns exec`'s mount namespace. It reached the control server (NeedsLogin with a link). Afterwards the router's own Tailscale kept its process and its DNS backup file, and the router resolved internet and tailnet names. 36 MB RSS, against 23 MB for 1.32.3. |
+| segapd from the card | `segapd version`, `sysinfo` and `ctl status` run from `/mnt/segap/segap/bin`. |
+
+**Design**
+- **SegAP storage.** segapd uses a mounted ext4 filesystem on SD or USB that holds a `segap/` directory, or one chosen in LuCI or on the server. It downloads the official Tailscale build for the router's arch there (pinned version + SHA-256, like the Android app's TailscalePackage), and runs the per-network nodes from it, each with a private `/etc`.
+- **Without storage,** it uses the router's installed `tailscale`. On GL that is 1.32.3: changes go through `tailscale up --reset`, as on Android.
+- **segap-launcher package (about 5 KB):** the init script, the LuCI app and a launcher that runs segapd from storage, downloading it there if missing. It makes the full Go edition usable on routers with under 1.5 MB of free flash but an SD or USB port. Routers with neither get the Lua lite edition.
+- **RAM is the real limit.** The latest tailscaled needs about 36 MB per node. segapd starts a node only while at least 60 MB would remain: on the GL-MT1300 (110 MB available) that is two nodes. The GL-AR300M (128 MB RAM, its only USB port taken by the HaLow board) stays on the lite edition.

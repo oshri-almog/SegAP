@@ -1,0 +1,50 @@
+# The live demo of the management server's web UI on GitHub Pages (https://oshri-almog.github.io/SegAP/):
+# the real UI built with a mock server inside the page (server/web/src/demo), fictional data, no backend.
+name: Live demo
+
+on:
+  push:
+    branches: [master, mgmt-server]
+    paths:
+      - "server/**"
+      - ".github/workflows/demo.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run build -w shared
+      - run: npm run build:demo -w web
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: server/web/dist-demo
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

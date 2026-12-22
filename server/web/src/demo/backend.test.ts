@@ -1,0 +1,373 @@
+/*
+ * The demo's mock server: every route the UI calls answers, and its answers pass the UI's own parsers; writes
+ * change the world; what the demo refuses comes back in the server's error format.
+ */
+import { SECRET_MASK, type DeviceSummary, type NodeSummary, type Topology } from "@segap/shared";
+import { describe, expect, it } from "vitest";
+import { ApiError } from "../api/client";
+import { humanize } from "../api/errors";
+import { bestApFeatures, coverageFeatures, linkFeatures, topologyFeatures, apColors } from "../lib/geo";
+import { parseBoardClients, parseBoardDevice, parseBoardStatus } from "../lib/halowStatus";
+import { parentEdges } from "../lib/netmap";
+import { allProblems, readPhoneConfig } from "../lib/phoneConfig";
+import { parseDeviceTelemetry } from "../lib/telemetry";
+import { DemoBackend } from "./backend";
+import { createSimulation } from "./simulate";
+import { PHONE_FIELD, PHONE_SPARE, UNIT_BASE, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
+
+type Json = Record<string, unknown>;
+
+function get(b: DemoBackend, url: string): Json {
+  const a = b.handle("GET", `/api/v1${url}`);
+  if (a.status !== 200) throw new Error(`GET ${url}: ${a.status} ${JSON.stringify(a.body)}`);
+  return a.body as Json;
+}
+
+function errorOf(a: { status: number; body: unknown }): ApiError {
+  const e = (a.body as { error: { code: string; message: string; details?: unknown } }).error;
+  return new ApiError(a.status, e.code, e.message, e.details);
+}
+
+const range = () => {
+  const to = Date.now();
+  return `from=${new Date(to - 86_400_000).toISOString()}&to=${new Date(to).toISOString()}&bucket=5m`;
+};
+
+describe("demo backend: reads", () => {
+  const b = new DemoBackend();
+
+  it("signs the visitor in as the demo admin", () => {
+    expect(get(b, "/setup/status")).toEqual({ needsSetup: false });
+    const me = get(b, "/auth/me")["user"] as { username: string; role: string };
+    expect(me.role).toBe("admin");
+  });
+
+  it("lists four phones (one offline) and eight units (one offline, one without details)", () => {
+    const devices = get(b, "/devices")["devices"] as DeviceSummary[];
+    expect(devices).toHaveLength(4);
+    expect(devices.filter((d) => !d.online).map((d) => d.name)).toEqual(["Spare A52"]);
+    const nodes = get(b, "/nodes")["nodes"] as NodeSummary[];
+    expect(nodes).toHaveLength(8);
+    expect(nodes.filter((n) => !n.online)).toHaveLength(1);
+    expect(nodes.filter((n) => n.details === null).map((n) => n.name)).toEqual(["Old relay"]);
+    expect(new Set(nodes.map((n) => n.halowMode))).toEqual(new Set(["ap", "sta", "mesh_gw", "mesh_point"]));
+    expect(nodes.filter((n) => n.usbAttached)).toHaveLength(2);
+    const ov = get(b, "/overview") as { devices: { online: number }; nodes: { online: number }; clients: number; weakLinks: unknown[]; recentEvents: unknown[] };
+    expect(ov.devices.online).toBe(3);
+    expect(ov.nodes.online).toBe(7);
+    expect(ov.clients).toBeGreaterThan(4);
+    expect(ov.weakLinks.length).toBeGreaterThan(0);
+    expect(ov.recentEvents.length).toBe(10);
+  });
+
+  it("gives each phone's telemetry in the shape the phone page parses", () => {
+    for (const d of get(b, "/devices")["devices"] as DeviceSummary[]) {
+      const detail = get(b, `/devices/${d.id}`);
+      const tel = parseDeviceTelemetry(detail["telemetry"]);
+      if (d.online) expect(tel.engine?.state).toBe("RUNNING");
+      expect(tel.clients.length).toBe(d.clientCount);
+      for (const l of tel.rc32) {
+        expect(l.status?.fw).toBe("1.8.1");
+        expect(l.clients?.units.length).toBeGreaterThan(1);
+        expect(l.clients?.devices.every((x) => x.mac && x.unit)).toBe(true);
+      }
+    }
+    expect(parseDeviceTelemetry(get(b, `/devices/${PHONE_FIELD}`)["telemetry"]).rc32).toHaveLength(1);
+  });
+
+  it("gives phone configurations the editors read, masked unless asked", () => {
+    for (const d of get(b, "/devices")["devices"] as DeviceSummary[]) {
+      const masked = get(b, `/devices/${d.id}/config`);
+      expect(masked["rev"]).toBe(d.configRev);
+      const cfg = readPhoneConfig(masked["config"] as Json);
+      expect(cfg.groups.length).toBeGreaterThan(0);
+      expect(cfg.groups.every((g) => g.password === SECRET_MASK)).toBe(true);
+      const clear = readPhoneConfig(get(b, `/devices/${d.id}/config?secrets=1`)["config"] as Json);
+      expect(clear.groups.every((g) => g.password.length >= 8 && g.password !== SECRET_MASK)).toBe(true);
+      expect(allProblems(clear)).toEqual([]);
+      const revs = get(b, `/devices/${d.id}/config/history`)["revisions"] as { id: string; rev: string }[];
+      expect(revs[0]!.rev).toBe(d.configRev);
+      for (const r of revs) expect(get(b, `/devices/${d.id}/config/history/${r.id}`)["rev"]).toBe(r.rev);
+    }
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(4);
+  });
+
+  it("charts every phone metric, and stops where an offline phone went away", () => {
+    const tel = parseDeviceTelemetry(get(b, `/devices/${PHONE_FIELD}`)["telemetry"]);
+    for (const metric of ["clients", "rate", "battery", `client:${tel.clients[0]!.mac}`]) {
+      const pts = get(b, `/devices/${PHONE_FIELD}/series?metric=${encodeURIComponent(metric)}&${range()}`)["points"] as Json[];
+      // a client's samples start a while before it connected this time
+      expect(pts.length, metric).toBeGreaterThan(metric.startsWith("client:") ? 50 : 200);
+      expect(pts.every((p) => typeof p["t"] === "string")).toBe(true);
+    }
+    const again = get(b, `/devices/${PHONE_FIELD}/series?metric=rate&${range()}`);
+    expect(get(b, `/devices/${PHONE_FIELD}/series?metric=rate&${range()}`)).toEqual(again);
+    const spare = get(b, `/devices/${PHONE_SPARE}/series?metric=battery&${range()}`)["points"] as { t: string }[];
+    const lastSeen = Date.parse((get(b, `/devices/${PHONE_SPARE}`)["device"] as DeviceSummary).lastSeenAt!);
+    expect(Date.parse(spare[spare.length - 1]!.t)).toBeLessThanOrEqual(lastSeen);
+  });
+
+  it("gives each unit's status and devices in the board's own shapes", () => {
+    for (const n of get(b, "/nodes")["nodes"] as NodeSummary[]) {
+      const d = get(b, `/nodes/${n.id}`);
+      if (n.id === UNIT_OLD) expect(d["status"]).toBeNull();
+      else {
+        const s = parseBoardStatus(d["status"]);
+        expect(s?.hostname).toBeTruthy();
+        expect(s?.halow?.mode).toBe(n.halowMode);
+      }
+      for (const raw of d["devices"] as unknown[]) expect(parseBoardDevice(raw)?.host).toBeTruthy();
+    }
+    expect((get(b, `/nodes/${UNIT_BASE}`)["devices"] as unknown[]).length).toBe(3);
+    const clients = parseBoardClients((get(b, `/devices/${PHONE_FIELD}`)["telemetry"] as { rc32: { clients: unknown }[] }).rc32[0]!.clients);
+    expect(clients?.self).toBe("halow-base");
+  });
+
+  it("gives unit configurations, refuses a read-only one, and shows an offline one's stored copy", () => {
+    const cfg = get(b, `/nodes/${UNIT_BASE}/config`);
+    expect((cfg["config"] as { sys: { admin_pass: string } }).sys.admin_pass).toBe(SECRET_MASK);
+    expect((get(b, `/nodes/${UNIT_BASE}/config?secrets=1`)["config"] as { sys: { admin_pass: string } }).sys.admin_pass).not.toBe(SECRET_MASK);
+    expect((get(b, `/nodes/${UNIT_BASE}/config/history`)["revisions"] as unknown[]).length).toBe(3);
+    const ro = b.handle("GET", `/api/v1/nodes/${UNIT_OLD}/config`);
+    expect(ro.status).toBe(403);
+    expect(errorOf(ro).code).toBe("node_forbidden");
+    expect(get(b, `/nodes/${UNIT_PIER}/config`)["fetchError"]).toMatch(/offline/);
+  });
+
+  it("charts every unit metric that applies", () => {
+    for (const metric of ["link", "clients", "system", "battery"]) {
+      expect((get(b, `/nodes/${UNIT_PATROL}/series?metric=${metric}&${range()}`)["points"] as unknown[]).length, metric).toBeGreaterThan(200);
+    }
+    // the AP on USB has no link to a parent
+    expect(get(b, `/nodes/${UNIT_BASE}/series?metric=link&${range()}`)["points"]).toEqual([]);
+    const track = get(b, `/nodes/${UNIT_PATROL}/track?${range()}`);
+    expect((track["points"] as unknown[]).length).toBeGreaterThan(10);
+    expect(track["telemetryIntervalS"]).toBe(60);
+  });
+
+  it("builds a consistent topology that the map's layers can draw", () => {
+    const topo = get(b, "/topology") as unknown as Topology;
+    const ids = new Set(topo.nodes.map((n) => n.id));
+    expect(ids.size).toBe(topo.nodes.length);
+    for (const e of topo.edges) {
+      expect(ids.has(e.from), e.from).toBe(true);
+      expect(ids.has(e.to), e.to).toBe(true);
+    }
+    expect(topo.nodes.filter((n) => n.kind === "unit")).toHaveLength(8);
+    expect(topo.nodes.filter((n) => n.kind === "phone")).toHaveLength(4);
+    expect(topo.nodes.filter((n) => n.kind === "device").length).toBeGreaterThan(10);
+    expect(new Set(topo.edges.map((e) => e.kind))).toEqual(new Set(["uplink", "wifi", "usb", "halow", "mesh", "eth"]));
+    // every node but the internet has exactly one parent
+    expect(parentEdges(topo).size).toBe(topo.nodes.length - 1);
+    const geo = get(b, "/geo/map") as never;
+    expect(linkFeatures(geo).features.length).toBeGreaterThan(4);
+    const fc = topologyFeatures(topo, geo, "light");
+    expect(fc.links.features.length).toBeGreaterThan(5);
+    expect(fc.devices.features.length).toBeGreaterThan(5);
+    // one phone, one site
+    const one = get(b, `/topology?deviceId=${PHONE_FIELD}`) as unknown as Topology;
+    expect(one.nodes.filter((n) => n.kind === "phone")).toHaveLength(1);
+  });
+
+  it("gives coverage, best AP and recommendations", () => {
+    const q = `cellM=25&minSamples=3&${range().replace("&bucket=5m", "")}`;
+    const cov = get(b, `/geo/coverage?ap=${UNIT_BASE}&${q}`)["cells"] as never[];
+    expect(cov.length).toBeGreaterThan(50);
+    expect(coverageFeatures(cov).features).toHaveLength(cov.length);
+    expect(get(b, `/geo/coverage?ap=${UNIT_GATE}&${q}`)["cells"]).not.toHaveLength(0);
+    const best = get(b, `/geo/best-ap?${q}`)["cells"] as { ap: string; runnerUp: unknown }[];
+    expect(new Set(best.map((c) => c.ap)).size).toBeGreaterThanOrEqual(4);
+    expect(best.some((c) => c.runnerUp !== null)).toBe(true);
+    expect(bestApFeatures(best as never, apColors(best.map((c) => c.ap))).features).toHaveLength(best.length);
+    const recs = get(b, "/geo/recommendations")["recommendations"] as { nodeId: string; manageable: boolean }[];
+    expect(recs.map((r) => [r.nodeId, r.manageable])).toEqual([
+      [UNIT_PATROL, true],
+      [UNIT_OLD, false],
+    ]);
+  });
+
+  it("answers the admin pages", () => {
+    expect((get(b, "/users")["users"] as unknown[]).length).toBe(4);
+    const sites = get(b, "/sites")["sites"] as { deviceCount: number; nodeCount: number }[];
+    expect(sites.map((s) => [s.deviceCount, s.nodeCount])).toEqual([
+      [2, 4],
+      [1, 4],
+    ]);
+    expect((get(b, "/enrollments")["enrollments"] as unknown[]).length).toBe(3);
+    const page1 = get(b, "/audit?limit=10")["entries"] as { id: string }[];
+    const page2 = get(b, `/audit?limit=10&before=${page1[9]!.id}`)["entries"] as { id: string }[];
+    expect(page1).toHaveLength(10);
+    expect(page2[0]!.id).not.toBe(page1[9]!.id);
+    expect(get(b, "/settings")["telemetry"]).toEqual({ intervalS: 60, watchIntervalS: 5, location: true });
+    expect(get(b, "/tailscale/status")["state"]).toBe("Running");
+    const ts = get(b, "/tailscale/devices") as { devices: { authorized: boolean | null; isSelf: boolean; phone: unknown }[] };
+    expect(ts.devices).toHaveLength(15);
+    expect(ts.devices.filter((d) => d.isSelf)).toHaveLength(1);
+    expect(ts.devices.filter((d) => d.authorized === false)).toHaveLength(1);
+    expect(ts.devices.filter((d) => d.phone).length).toBe(4);
+    expect((get(b, "/tailscale/credentials")["api"] as { kind: string }).kind).toBe("oauth");
+  });
+
+  it("answers 404 in the server's error format for what it does not know", () => {
+    const a = b.handle("GET", "/api/v1/devices/nope");
+    expect(a.status).toBe(404);
+    expect(errorOf(a).code).toBe("not_found");
+  });
+});
+
+describe("demo backend: writes", () => {
+  it("renames a phone and a unit", () => {
+    const b = new DemoBackend();
+    const sent: string[] = [];
+    b.emit = (m) => sent.push(m.type);
+    expect(b.handle("PATCH", `/api/v1/devices/${PHONE_FIELD}`, { name: "Field phone" }).status).toBe(200);
+    expect((get(b, `/devices/${PHONE_FIELD}`)["device"] as DeviceSummary).name).toBe("Field phone");
+    expect(b.handle("PATCH", `/api/v1/nodes/${UNIT_PATROL}`, { name: "Patrol car" }).status).toBe(200);
+    expect((get(b, "/nodes")["nodes"] as NodeSummary[]).some((n) => n.name === "Patrol car")).toBe(true);
+    expect(sent).toContain("device");
+    expect(sent).toContain("node");
+    expect(sent).toContain("audit");
+  });
+
+  it("saves a phone configuration as a new revision, keeping masked passwords", () => {
+    const b = new DemoBackend();
+    const cur = get(b, `/devices/${PHONE_FIELD}/config`);
+    const config = structuredClone(cur["config"]) as { groups: { leaseHours: number; password: string }[] };
+    config.groups[0]!.leaseHours = 6;
+    const stale = b.handle("PUT", `/api/v1/devices/${PHONE_FIELD}/config`, { config, baseRev: "0000" });
+    expect(stale.status).toBe(409);
+    expect((errorOf(stale).details as { rev: string }).rev).toBe(cur["rev"]);
+    const saved = b.handle("PUT", `/api/v1/devices/${PHONE_FIELD}/config`, { config, baseRev: cur["rev"], comment: "shorter" });
+    expect(saved.status).toBe(200);
+    const rev = (saved.body as { rev: string }).rev;
+    expect(rev).not.toBe(cur["rev"]);
+    const clear = get(b, `/devices/${PHONE_FIELD}/config?secrets=1`)["config"] as typeof config;
+    expect(clear.groups[0]!.leaseHours).toBe(6);
+    expect(clear.groups[0]!.password).toBe("crew-demo-1234");
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(5);
+    // a password the phone refuses
+    config.groups[0]!.password = "short";
+    const bad = b.handle("PUT", `/api/v1/devices/${PHONE_FIELD}/config`, { config, baseRev: rev });
+    expect(bad.status).toBe(400);
+    expect(errorOf(bad).details).toEqual(["Crew: the password needs 8-63 characters"]);
+  });
+
+  it("saves and rolls back a unit configuration", () => {
+    const b = new DemoBackend();
+    const cur = get(b, `/nodes/${UNIT_BASE}/config`);
+    const config = structuredClone(cur["config"]) as { wifi: { ap_channel: number } };
+    config.wifi.ap_channel = 1;
+    const r = b.handle("PUT", `/api/v1/nodes/${UNIT_BASE}/config`, { config, baseRev: cur["rev"], apply: true });
+    expect(r.status).toBe(200);
+    const hist = get(b, `/nodes/${UNIT_BASE}/config/history`)["revisions"] as { id: string; rev: string }[];
+    expect(hist).toHaveLength(4);
+    const back = b.handle("POST", `/api/v1/nodes/${UNIT_BASE}/config/rollback`, { rev: hist[1]!.id });
+    expect(back.status).toBe(200);
+    expect(get(b, `/nodes/${UNIT_BASE}/config`)["rev"]).toBe(hist[1]!.rev);
+  });
+
+  it("applies a recommended BASE order, after which it is no longer recommended", () => {
+    const b = new DemoBackend();
+    const rec = (get(b, "/geo/recommendations")["recommendations"] as { nodeId: string; proposedBases: string[] }[])[0]!;
+    const cfg = get(b, `/nodes/${rec.nodeId}/config`);
+    expect(b.handle("POST", `/api/v1/nodes/${rec.nodeId}/bases`, { bases: rec.proposedBases, apply: true, baseRev: cfg["rev"] }).status).toBe(200);
+    expect((get(b, "/geo/recommendations")["recommendations"] as { nodeId: string }[]).map((r) => r.nodeId)).toEqual([UNIT_OLD]);
+  });
+
+  it("runs the harmless actions and refuses the risky ones in the server's error format", () => {
+    const b = new DemoBackend();
+    const ping = b.handle("POST", `/api/v1/nodes/${UNIT_PATROL}/action`, { action: "ping", args: { host: "192.168.150.1", count: 4 } });
+    expect((ping.body as { sent: number }).sent).toBe(4);
+    const scan = b.handle("POST", `/api/v1/nodes/${UNIT_PATROL}/action`, { action: "scan" });
+    expect(((scan.body as { results: unknown[] }).results).length).toBeGreaterThan(0);
+    const phonePing = b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/ping`, { target: "1.1.1.1", count: 3 });
+    expect((phonePing.body as { sent: number }).sent).toBe(3);
+    expect((get(b, `/devices/${PHONE_FIELD}/logs?kind=app&lines=50`)["text"] as string).split("\n").length).toBeGreaterThan(40);
+    for (const [method, url, body] of [
+      ["POST", `/nodes/${UNIT_BASE}/action`, { action: "reboot" }],
+      ["POST", `/nodes/${UNIT_BASE}/action`, { action: "fwup-install", args: { version: "1.8.1" } }],
+      ["POST", "/tailscale/logout", { confirm: "segap-mgmt" }],
+      ["DELETE", `/devices/${PHONE_SPARE}`, undefined],
+      ["DELETE", "/tailscale/devices/nCi1CNTRL", undefined],
+      ["PUT", "/tailscale/credentials/api", { kind: "token", token: "tskey-api-x-y" }],
+      ["POST", "/auth/password", { current: "x", password: "y".repeat(12) }],
+    ] as const) {
+      const a = b.handle(method, `/api/v1${url}`, body);
+      expect(a.status, url).toBe(403);
+      const h = humanize(errorOf(a));
+      expect(h.title).toBe("Not allowed");
+      expect(h.message).toMatch(/^Not available in the demo: /);
+    }
+    // a read-only unit and an offline one answer as the server does
+    expect(errorOf(b.handle("POST", `/api/v1/nodes/${UNIT_OLD}/action`, { action: "ping", args: { host: "1.1.1.1" } })).code).toBe("node_forbidden");
+    expect(b.handle("POST", `/api/v1/nodes/${UNIT_PIER}/action`, { action: "scan" }).status).toBe(423);
+  });
+
+  it("starts and stops a hotspot, and switches profile", () => {
+    const b = new DemoBackend();
+    expect((b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/hotspot`, { action: "stop" }).body as { state: string }).state).toBe("STOPPED");
+    expect((get(b, `/devices/${PHONE_FIELD}`)["device"] as DeviceSummary).clientCount).toBe(0);
+    b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/hotspot`, { action: "start" });
+    expect(b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/profile`, { profileId: "p2" }).status).toBe(200);
+    expect((get(b, `/devices/${PHONE_FIELD}`)["device"] as DeviceSummary).engine?.profileName).toBe("Event day");
+  });
+
+  it("manages users, sites, enrollment codes, settings and tailnet machines", () => {
+    const b = new DemoBackend();
+    const u = b.handle("POST", "/api/v1/users", { username: "nina", displayName: "Nina", role: "viewer", password: "long-enough-pass" });
+    const id = (u.body as { user: { id: string } }).user.id;
+    expect(b.handle("PATCH", `/api/v1/users/${id}`, { role: "operator" }).status).toBe(200);
+    expect(b.handle("DELETE", `/api/v1/users/${id}`).status).toBe(200);
+    expect(b.handle("PATCH", `/api/v1/users/${b.world.me.id}`, { role: "viewer" }).status).toBe(400);
+    const s = b.handle("POST", "/api/v1/sites", { name: "Harbour" });
+    const sid = (s.body as { site: { id: string } }).site.id;
+    expect(b.handle("DELETE", `/api/v1/sites/${sid}`).status).toBe(200);
+    const e = b.handle("POST", "/api/v1/enrollments", { name: "New tablet", hours: 2 }).body as { code: string; link: string };
+    expect(e.link).toContain(e.code);
+    const settings = { retention: { rawDays: 14, fiveMinDays: 60, hourDays: 365 }, telemetry: { intervalS: 30, watchIntervalS: 5, location: true } };
+    expect(b.handle("PUT", "/api/v1/settings", settings).body).toEqual(settings);
+    expect(b.handle("PUT", "/api/v1/settings", { ...settings, retention: { rawDays: 1, fiveMinDays: 1, hourDays: 1 } }).status).toBe(400);
+    expect(b.handle("POST", "/api/v1/tailscale/devices/nPending1CNTRL/approve", {}).status).toBe(200);
+    expect(b.handle("POST", "/api/v1/tailscale/devices/nMac1CNTRL/name", { name: "olga-mba" }).status).toBe(200);
+    const ts = get(b, "/tailscale/devices") as { devices: { nodeId: string; name: string; authorized: boolean | null }[] };
+    expect(ts.devices.find((d) => d.nodeId === "nPending1CNTRL")?.authorized).toBe(true);
+    expect(ts.devices.find((d) => d.nodeId === "nMac1CNTRL")?.name).toBe("olga-mba");
+  });
+
+  it("signs out and in again with any login", () => {
+    const b = new DemoBackend();
+    b.handle("POST", "/api/v1/auth/logout", {});
+    expect(b.handle("GET", "/api/v1/auth/me").status).toBe(401);
+    expect(b.handle("GET", "/api/v1/devices").status).toBe(401);
+    expect(b.handle("POST", "/api/v1/auth/login", { username: "anyone", password: "anything" }).status).toBe(200);
+    expect(b.handle("GET", "/api/v1/auth/me").status).toBe(200);
+  });
+});
+
+describe("demo simulation", () => {
+  it("moves the network a little at every tick, and the patrol along its loop", () => {
+    const b = new DemoBackend();
+    const sim = createSimulation(b);
+    const before = (get(b, "/nodes")["nodes"] as NodeSummary[]).find((n) => n.id === UNIT_PATROL)!;
+    const t = Date.now();
+    const msgs = sim.tick(t + 240_000);
+    expect(msgs.filter((m) => m.type === "node")).toHaveLength(7);
+    expect(msgs.filter((m) => m.type === "device")).toHaveLength(3);
+    expect(msgs.filter((m) => m.type === "telemetry")).toHaveLength(3);
+    const after = (get(b, "/nodes")["nodes"] as NodeSummary[]).find((n) => n.id === UNIT_PATROL)!;
+    expect(after.position).not.toEqual(before.position);
+    for (let i = 0; i < 60; i++) sim.tick(t + 243_000 + i * 3000);
+    for (const n of get(b, "/nodes")["nodes"] as NodeSummary[]) {
+      if (!n.link?.upRssi) continue;
+      expect(n.link.upRssi).toBeGreaterThan(-100);
+      expect(n.link.upRssi).toBeLessThan(-40);
+    }
+    // the visitor's phone came and went: the Field S10's client count changed at some point
+    const counts = new Set<number>();
+    for (let i = 0; i < 45; i++) {
+      sim.tick(t + 500_000 + i * 3000);
+      counts.add((get(b, `/devices/${PHONE_FIELD}`)["device"] as DeviceSummary).clientCount);
+    }
+    expect(counts.size).toBe(2);
+  });
+});

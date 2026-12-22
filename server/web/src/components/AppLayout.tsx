@@ -53,6 +53,8 @@ import { qk, useTailscaleStatus } from "../api/hooks";
 import { useLive } from "../api/live";
 import { ROLE_LABELS, useRole } from "../auth/roles";
 import { formatRelative } from "../lib/format";
+import { DemoBadge } from "../demo/DemoBadge";
+import { DEMO } from "../demo/flag";
 import { useNow } from "./common";
 
 interface NavItem {
@@ -282,7 +284,7 @@ export function AppLayout({ local = false }: { local?: boolean }) {
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
           <Group gap="sm" wrap="nowrap">
             <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Menu" />
-            <img src="/favicon.svg" width={26} height={26} alt="" />
+            <img src={`${import.meta.env.BASE_URL}favicon.svg`} width={26} height={26} alt="" />
             {local ? (
               <>
                 <Text fw={700} size="md" style={{ whiteSpace: "nowrap" }}>
@@ -297,6 +299,7 @@ export function AppLayout({ local = false }: { local?: boolean }) {
                 SegAP <Text span c="dimmed" fw={500} visibleFrom="xs" inherit>management</Text>
               </Text>
             )}
+            {DEMO && <DemoBadge />}
           </Group>
           <Group gap="xs" wrap="nowrap">
             {!local && <LiveIndicator />}

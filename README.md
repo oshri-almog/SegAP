@@ -5,6 +5,9 @@ Devices that join with the *Home* password land in the Home LAN, the *Guest* pas
 isolated guest LAN, the *IoT* password in a LAN without internet, and so on. Every network gets its own
 subnet, gateway, DHCP range, DNS and firewall policy.
 
+**[Live demo of the management server UI](https://oshri-almog.github.io/SegAP/)**: the real web UI with fictional phones and
+HaLow units, running in your browser (nothing is sent anywhere).
+
 <p align="center">
 <img src="docs/screenshots/status.png" alt="Status tab: the hotspot is on, connected devices with signal and live traffic" width="270">
 &nbsp;
@@ -407,6 +410,8 @@ time. From the server you can change the whole SegAP configuration (with history
 start and stop the hotspot, switch networks on and off, ping from the phone, read the phone's logs, and relay
 calls to the HaLowRouter boards' `/api/` (only to the phone's own boards and their HaLow networks). The protocol
 is in [server/PROTOCOL.md](server/PROTOCOL.md).
+
+Try it without installing anything: the [live demo](https://oshri-almog.github.io/SegAP/) is the same UI with fictional data.
 
 - **Enrolling**: create an enrollment code on the server, then on the phone open the Hotspot tab → *Management
   server* → *Connect to a server*, enter the server's address and the code, and tap **Enroll**. Or scan the

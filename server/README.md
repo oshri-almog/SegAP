@@ -1,5 +1,7 @@
 # SegAP management server
 
+**[Live demo](https://oshri-almog.github.io/SegAP/)**: this UI with fictional data, running entirely in your browser.
+
 Manage many SegAP phones and the HaLowRouter networks behind them from one web UI: configuration with
 history and rollback, live status, diagnostics, and statistics. Self-hosted with Docker, reachable **only
 over your tailnet**. For this server's own Tailscale settings there is also a local console on the Docker host,
