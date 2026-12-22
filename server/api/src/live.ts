@@ -27,11 +27,21 @@ export interface LiveLog {
   debug?(o: unknown, msg?: string): void;
 }
 
-/** UI → server: `{ watch: { deviceId } }`, `{ watch: { nodeId } }` or `{ watch: null }` (API.md). */
+/** The most phones one UI may watch at once (`{ watch: { deviceIds } }`, the Topology page). */
+export const MAX_WATCHED_PHONES = 16;
+/**
+ * UI → server: `{ watch: { deviceId } }`, `{ watch: { nodeId } }`, `{ watch: { deviceIds: [...] } }` (up to
+ * MAX_WATCHED_PHONES phones) or `{ watch: null }` (API.md).
+ */
 const watchMessageSchema = z.object({
-  watch: z.union([z.null(), z.object({ deviceId: uuidSchema }), z.object({ nodeId: uuidSchema })]),
+  watch: z.union([
+    z.null(),
+    z.object({ deviceId: uuidSchema }),
+    z.object({ nodeId: uuidSchema }),
+    z.object({ deviceIds: z.array(uuidSchema).min(1).max(MAX_WATCHED_PHONES) }),
+  ]),
 });
-type WatchTarget = { deviceId: string } | { nodeId: string } | null;
+type WatchTarget = { deviceId: string } | { nodeId: string } | { deviceIds: string[] } | null;
 
 /** A live frame as a watch target, or undefined when it is not a valid watch message (ignored). */
 export function parseLiveFrame(text: string): WatchTarget | undefined {
@@ -113,24 +123,29 @@ export class LiveHub {
     if (!(await this.recheck(c))) return;
     this.setWatch(c, null);
     if (!target) return;
-    let deviceId: string | null = null;
+    let deviceIds: string[] = [];
     if ("deviceId" in target) {
       const r = await one<{ id: string }>(this.db, "SELECT id FROM devices WHERE id = $1 AND deleted_at IS NULL", [target.deviceId]);
-      deviceId = r?.id ?? null;
+      if (r) deviceIds = [r.id];
+    } else if ("deviceIds" in target) {
+      const rows = await many<{ id: string }>(this.db, "SELECT id FROM devices WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL",
+        [[...new Set(target.deviceIds)]]);
+      deviceIds = rows.map((r) => r.id);
     } else {
       const r = await one<{ id: string }>(this.db,
         `SELECT d.id FROM nodes n JOIN devices d ON d.id = n.via_device_id AND d.deleted_at IS NULL WHERE n.id = $1`, [target.nodeId]);
-      deviceId = r?.id ?? null;
+      if (r) deviceIds = [r.id];
     }
     // a newer message arrived meanwhile, or the socket closed: this result is stale
-    if (!deviceId || c.closed || c.gen !== gen) return;
-    this.setWatch(c, deviceId);
+    if (deviceIds.length === 0 || c.closed || c.gen !== gen) return;
+    this.setWatch(c, deviceIds);
   }
 
-  /** [c] now watches [deviceId] (or nothing); its earlier watch, if any, is released. */
-  private setWatch(c: Client, deviceId: string | null) {
+  /** [c] now watches [deviceIds] (none: nothing); its earlier watches, if any, are released. */
+  private setWatch(c: Client, deviceIds: string[] | null) {
     c.release?.();
-    c.release = deviceId ? this.agents.watch(deviceId) : null;
+    const releases = (deviceIds ?? []).map((id) => this.agents.watch(id));
+    c.release = releases.length ? () => releases.forEach((r) => r()) : null;
   }
 
   private forget(c: Client) {

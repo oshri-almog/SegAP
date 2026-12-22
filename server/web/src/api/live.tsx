@@ -28,7 +28,8 @@ import { API_BASE } from "./client";
 import { type NodeDetail, qk } from "./hooks";
 
 export type LiveStatus = "connecting" | "open" | "closed";
-export type WatchTarget = { deviceId: string } | { nodeId: string } | null;
+/** What the server keeps fast while a page is open: one phone, the phone a unit is reached through, or a list of up to 16 phones. */
+export type WatchTarget = { deviceId: string } | { nodeId: string } | { deviceIds: string[] } | null;
 
 interface LiveContextValue {
   status: LiveStatus;
@@ -309,7 +310,7 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
 }
 
 /** Keeps the server watching this phone or unit while the calling page is open. */
-export function useWatch(target: { deviceId: string } | { nodeId: string } | null): void {
+export function useWatch(target: WatchTarget): void {
   const { setWatch } = useLive();
   const key = target ? JSON.stringify(target) : "";
   useEffect(() => {

@@ -9,7 +9,7 @@ import { originAllowed, type UserRow } from "../src/auth.js";
 import { background, installProcessHandlers, isFatal } from "../src/background.js";
 import { createPool, type Db } from "../src/db.js";
 import { dbErrorToHttp } from "../src/http.js";
-import { LIVE_SESSION_ENDED, LiveHub, parseLiveFrame } from "../src/live.js";
+import { LIVE_SESSION_ENDED, LiveHub, MAX_WATCHED_PHONES, parseLiveFrame } from "../src/live.js";
 import { loadConfig, loadToolConfig } from "../src/config.js";
 import { DbWatchdog } from "../src/watchdog.js";
 
@@ -60,6 +60,10 @@ function fakeDb(o: { sessions: Map<string, UserRow>; nodes?: Map<string, string>
         const d = o.nodes?.get(params[0] as string);
         return { rows: d ? [{ id: d }] : [], rowCount: d ? 1 : 0 };
       }
+      if (text.includes("FROM devices") && Array.isArray(params[0])) {
+        const ids = (params[0] as string[]).filter((id) => o.devices?.has(id));
+        return { rows: ids.map((id) => ({ id })), rowCount: ids.length };
+      }
       if (text.includes("FROM devices")) {
         const ok = o.devices?.has(params[0] as string);
         return { rows: ok ? [{ id: params[0] }] : [], rowCount: ok ? 1 : 0 };
@@ -94,8 +98,12 @@ describe("live frames", () => {
     expect(parseLiveFrame(JSON.stringify({ watch: { deviceId: id } }))).toEqual({ deviceId: id });
     expect(parseLiveFrame(JSON.stringify({ watch: { nodeId: id } }))).toEqual({ nodeId: id });
     expect(parseLiveFrame('{"watch":null}')).toBeNull();
+    const ids = [randomUUID(), randomUUID()];
+    expect(parseLiveFrame(JSON.stringify({ watch: { deviceIds: ids } }))).toEqual({ deviceIds: ids });
+    const tooMany = JSON.stringify({ watch: { deviceIds: Array.from({ length: MAX_WATCHED_PHONES + 1 }, () => randomUUID()) } });
     for (const bad of ["null", "1", '"x"', "[]", "{", "{}", '{"watch":[1]}', '{"watch":{"nodeId":"------------------------------------"}}',
-      '{"watch":{"nodeId":"000000000000000000000000000000000000"}}', '{"watch":{"deviceId":"zzz"}}']) {
+      '{"watch":{"nodeId":"000000000000000000000000000000000000"}}', '{"watch":{"deviceId":"zzz"}}', '{"watch":{"deviceIds":[]}}',
+      '{"watch":{"deviceIds":["zzz"]}}', tooMany]) {
       expect(parseLiveFrame(bad)).toBeUndefined();
     }
   });
@@ -162,6 +170,27 @@ describe("live hub", () => {
     s.close();
     await sleep(60);
     expect(h.agents.isWatched(phone)).toBe(false);
+  });
+
+  it("watches every phone of a list (unknown ones skipped), and releases them all", async () => {
+    const h = setup();
+    const a = randomUUID();
+    const b = randomUUID();
+    const ghost = randomUUID();
+    h.devices.add(a);
+    h.devices.add(b);
+    const { s } = h.connect();
+    s.frame({ watch: { deviceIds: [a, b, ghost, a] } });
+    await sleep(20);
+    expect([h.agents.isWatched(a), h.agents.isWatched(b), h.agents.isWatched(ghost)]).toEqual([true, true, false]);
+    // a single watch replaces the list
+    s.frame({ watch: { deviceId: b } });
+    await sleep(20);
+    expect([h.agents.isWatched(a), h.agents.isWatched(b)]).toEqual([false, true]);
+    s.frame({ watch: { deviceIds: [a, b] } });
+    await sleep(20);
+    s.close();
+    expect([h.agents.isWatched(a), h.agents.isWatched(b)]).toEqual([false, false]);
   });
 
   it("does not watch unknown devices", async () => {

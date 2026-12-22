@@ -8,7 +8,7 @@ import type { Topology } from "@segap/shared";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Position, getBezierPath } from "@xyflow/react";
-import { watchedPhone } from "../pages/TopologyPage";
+import { MAX_WATCHED, watchedPhones } from "../pages/TopologyPage";
 import { curvePoint } from "../pages/topology/flow";
 import { topology } from "./fixtures";
 import { installHarness, ok, pathOf, renderAt } from "./harness";
@@ -154,12 +154,18 @@ describe("Topology", { timeout: 60_000 }, () => {
     expect(curvePoint(0, 0, 210, 200, 0.7)[0]).toBeCloseTo(0.784 * 210, 6);
   });
 
-  it("watches the phone shown: the one chosen, else the only one", () => {
-    expect(watchedPhone("d9", topology)).toBe("d9");
-    expect(watchedPhone(null, topology)).toBe("d1");
-    const two: Topology = { ...topology, nodes: [...topology.nodes, { ...topology.nodes[1]!, id: "phone:d2", refId: "d2" }] };
-    expect(watchedPhone(null, two)).toBeNull();
-    expect(watchedPhone(null, undefined)).toBeNull();
+  it("watches the chosen phone, else every online phone shown (at most 16)", () => {
+    expect(watchedPhones("d9", topology)).toEqual(["d9"]);
+    expect(watchedPhones(null, topology)).toEqual(["d1"]);
+    const phone = topology.nodes[1]!;
+    const more: Topology = {
+      ...topology,
+      nodes: [...topology.nodes, { ...phone, id: "phone:d0", refId: "d0" }, { ...phone, id: "phone:d5", refId: "d5", online: false }],
+    };
+    expect(watchedPhones(null, more)).toEqual(["d0", "d1"]);
+    const many: Topology = { ...topology, nodes: Array.from({ length: 20 }, (_, i) => ({ ...phone, id: `phone:p${i}`, refId: `p${String(i).padStart(2, "0")}` })) };
+    expect(watchedPhones(null, many)).toHaveLength(MAX_WATCHED);
+    expect(watchedPhones(null, undefined)).toEqual([]);
   });
 
   const NAMES = ["Field S10", "BASE", "remote-1", "remote-2", "printer", "laptop", "tablet", "camera"];

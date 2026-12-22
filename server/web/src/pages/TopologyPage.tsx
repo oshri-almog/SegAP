@@ -168,11 +168,17 @@ function FlowView({ flow, scheme, colorBy, onColorBy }: { flow: { nodes: TopoNod
   );
 }
 
-/** The phone the server watches while the page is open: the chosen one, else the only phone shown. */
-export function watchedPhone(deviceId: string | null, topo: Topology | undefined): string | null {
-  if (deviceId) return deviceId;
-  const phones = (topo?.nodes ?? []).filter((n) => n.kind === "phone" && n.refId);
-  return phones.length === 1 ? phones[0]!.refId : null;
+/** The most phones the page asks the server to watch (the server's limit). */
+export const MAX_WATCHED = 16;
+
+/**
+ * The phones the server watches while the page is open, so their boards measure signal and ping: the chosen
+ * phone, else every online phone shown (sorted, at most MAX_WATCHED).
+ */
+export function watchedPhones(deviceId: string | null, topo: Topology | undefined): string[] {
+  if (deviceId) return [deviceId];
+  const ids = (topo?.nodes ?? []).filter((n) => n.kind === "phone" && n.refId && n.online !== false).map((n) => n.refId!);
+  return [...new Set(ids)].sort().slice(0, MAX_WATCHED);
 }
 
 export default function TopologyPage() {
@@ -184,8 +190,8 @@ export default function TopologyPage() {
   const topo = useTopology(params);
   const scheme = useComputedColorScheme("light");
   const flow = useMemo(() => (topo.data ? buildFlow(topo.data, { colorBy, scheme }) : null), [topo.data, colorBy, scheme]);
-  const watched = watchedPhone(deviceId, topo.data);
-  useWatch(watched ? { deviceId: watched } : null);
+  const watched = watchedPhones(deviceId, topo.data);
+  useWatch(watched.length ? { deviceIds: watched } : null);
 
   const setColorBy = (c: ColorBy) => {
     setColorByState(c);
@@ -237,11 +243,11 @@ export default function TopologyPage() {
       ) : (
         <Stack gap="md">
           <FlowView key={JSON.stringify(params)} flow={flow} scheme={scheme} colorBy={colorBy} onColorBy={setColorBy} />
-          {watched === null && (
-            <Text size="xs" c="dimmed">
-              Signal and ping refresh every few seconds while the map shows one phone: choose it above.
-            </Text>
-          )}
+          <Text size="xs" c="dimmed">
+            {watched.length > 0
+              ? "Signal and ping refresh every few seconds while this page is open."
+              : "Signal and ping refresh every few seconds while a phone shown here is online."}
+          </Text>
           <TopologyTable topo={topo.data} />
         </Stack>
       )}

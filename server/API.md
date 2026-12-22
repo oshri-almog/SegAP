@@ -383,8 +383,9 @@ and the UI. Everything else is 404: no other API route, no `/auth/password`, no 
 ## Live updates
 `GET /api/v1/live` (WebSocket, session cookie). Server → UI: `{ type: "device", device: deviceSummary }`,
 `{ type: "node", node: nodeSummary }`, `{ type: "telemetry", deviceId, at }`, `{ type: "audit", entry }`.
-UI → server: `{ watch: { deviceId } }` or `{ watch: { nodeId } }` (the server keeps the related phone in
-watch mode while at least one UI watches it), `{ watch: null }`.
+UI → server: `{ watch: { deviceId } }`, `{ watch: { nodeId } }` or `{ watch: { deviceIds: [...] } }` (1-16
+phones: the Topology page watches every online phone it shows). The server keeps each related phone in watch mode
+while at least one UI watches it, and a new message replaces the client's earlier watch. `{ watch: null }` stops it.
 The upgrade needs the server's own `Origin` (the public URL, or this server's HTTPS address as Tailscale reports
 it, once the server has read it; with `MGMT_ALLOW_SOURCES=any` also `http://localhost:*` and
 `http://127.0.0.1:*`), else `403`.
