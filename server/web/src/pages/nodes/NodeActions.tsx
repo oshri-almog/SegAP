@@ -1,18 +1,22 @@
 /*
  * Actions on a unit (POST /nodes/:id/action): restart, ping from the unit, HaLow scans (blocking or in the background),
  * Wi-Fi scan, system log (and clearing it), firmware (check, install a version, reinstall or downgrade with force, a
- * verify timer, keep the new firmware), uplink / mesh gateway / BASE choices, GPS, display, LoRa, and the factory reset
+ * verify timer, keep the new firmware; or install a firmware image the server keeps, POST /nodes/:id/install-image, a
+ * signed upload through the phone: HaLowRouter 1.10), uplink / mesh gateway / BASE choices, GPS, display, LoRa, and the factory reset
  * (admins, the unit's name typed). Answers are the board's own JSON (HaLowRouter /api/...), shown as the firmware's web
  * UI does. Every action goes only through a phone approved for the unit (else 403 node_unapproved, shown as the server
  * words it). A USB flash mode is never offered remotely.
  */
 import { Badge, Button, Group, Modal, NumberInput, Progress, Select, SimpleGrid, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconCloudDownload, IconDownload, IconEraser, IconFileText, IconPower, IconRadar, IconRotate2, IconTrash, IconWifi } from "@tabler/icons-react";
-import { CONFIRM_S_DEFAULT, CONFIRM_S_MAX, CONFIRM_S_MIN, type NodeAction, type NodeSummary } from "@segap/shared";
+import { IconCloudDownload, IconCpu, IconDownload, IconEraser, IconFileText, IconPower, IconRadar, IconRotate2, IconTrash, IconWifi } from "@tabler/icons-react";
+import { CONFIRM_S_DEFAULT, CONFIRM_S_MAX, CONFIRM_S_MIN, type NodeAction, type NodeInstallImageResult, type NodeSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { api, seg } from "../../api/client";
-import { notifySuccess } from "../../api/errors";
+import { notifyError, notifySuccess } from "../../api/errors";
+import { useFirmwareImages } from "../../api/firmware";
+import { boardLabel, imageInstallProblem } from "../../lib/firmware";
 import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { CopyIcon, ErrorAlert, InfoAlert, JsonBlock, KeyValue, SectionCard, TextBlock, downloadText } from "../../components/common";
@@ -293,6 +297,7 @@ function FirmwareCard({ node, disabled }: { node: NodeSummary; disabled: boolean
           </Button>
         </Group>
         {!signed && <Text size="xs" c="dimmed">Reinstalling, downgrading and a verify timer need signed management (HaLowRouter 1.9, paired).</Text>}
+        {signed && <ServerImageInstall node={node} disabled={disabled || !!waiting} />}
         {(check.error || install.error || status.error || keep.error) && <ErrorAlert error={check.error ?? install.error ?? status.error ?? keep.error} />}
         {state && state !== "idle" && total ? <Progress value={Math.round(((done ?? 0) / total) * 100)} animated /> : null}
         {(f !== undefined || live) && (
@@ -311,6 +316,83 @@ function FirmwareCard({ node, disabled }: { node: NodeSummary; disabled: boolean
     </SectionCard>
   );
 }
+
+/**
+ * Installs a firmware image the server keeps (POST /nodes/:id/install-image): the server hands it to the phone (or
+ * router), which uploads it to the unit as a signed upload; the unit checks its length and SHA-256, writes it and boots
+ * it on trial; the server keeps it once it reads the unit back healthy. HaLowRouter 1.10 and a SegAP that holds images.
+ */
+function ServerImageInstall({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
+  const qc = useQueryClient();
+  const images = useFirmwareImages();
+  const [imageId, setImageId] = useState<string | null>(null);
+  const [verifyS, setVerifyS] = useState<number>(300);
+  const install = useMutation({
+    mutationFn: (b: { imageId: string; confirmS: number }) => api.post<NodeInstallImageResult>(`/nodes/${seg(node.id)}/install-image`, b),
+    meta: { silent: true },
+    onSuccess: (r) => {
+      notifySuccess(r.message, "Image installed");
+      setImageId(null);
+      void qc.invalidateQueries({ queryKey: ["nodes"] });
+    },
+    onError: (e) => notifyError(e, "Not installed"),
+  });
+  const unfit = imageInstallProblem(node);
+  const list = images.data ?? [];
+  const img = list.find((i) => i.id === imageId) ?? null;
+  const options = list.map((i) => {
+    const p = imageInstallProblem(node, i);
+    return { value: i.id, label: `${i.version} · ${boardLabel(i.board)} · ${i.filename}${p ? ` (${p})` : ""}`, disabled: !!p };
+  });
+  const confirm = () => {
+    if (!img) return;
+    modals.openConfirmModal({
+      title: `Install ${img.filename} on ${node.name}?`,
+      children: (
+        <Stack gap="xs">
+          <Text size="sm">
+            The server hands the image ({formatBytesShort(img.size)}) to {node.via?.deviceName ?? "the phone"}, which uploads it to the unit, signed. The unit
+            checks its length and SHA-256 before it switches, then restarts into firmware {img.version}: its links and everything behind it drop for a minute
+            or two.
+          </Text>
+          <Text size="sm">
+            It keeps the new firmware once the server reads it back healthy within {verifyS} s; otherwise it goes back to {node.fw ?? "the version it runs now"}{" "}
+            by itself.
+          </Text>
+        </Stack>
+      ),
+      labels: { confirm: "Install and restart", cancel: "Cancel" },
+      confirmProps: { color: "orange" },
+      onConfirm: () => install.mutate({ imageId: img.id, confirmS: verifyS }),
+    });
+  };
+  return (
+    <Stack gap={6} mt="xs">
+      <Text size="sm" fw={600}>Install a server image</Text>
+      {unfit ? (
+        <Text size="xs" c="dimmed">Not for this unit now: {unfit}.</Text>
+      ) : (
+        <>
+          <Group align="flex-end" gap="sm" wrap="wrap">
+            <Select label="Image" placeholder={images.isPending ? "Loading…" : list.length ? "Pick an image" : "No images on the server"} data={options}
+              value={imageId} onChange={setImageId} w={380} searchable leftSection={<IconCpu size={16} />} nothingFoundMessage="No images" />
+            <NumberInput label="Verify timer (s)" value={verifyS} onChange={(v) => setVerifyS(typeof v === "number" ? v : 300)} min={CONFIRM_S_MIN} max={CONFIRM_S_MAX}
+              w={130} allowDecimal={false} />
+            <Button color="orange" variant="light" onClick={confirm} loading={install.isPending} disabled={disabled || !img}>
+              Install image
+            </Button>
+          </Group>
+          <Text size="xs" c="dimmed">
+            Images are on the <Link to="/firmware">Firmware images</Link> page; the server reaches a unit without internet this way too.
+          </Text>
+        </>
+      )}
+      {install.error && <ErrorAlert error={install.error} />}
+    </Stack>
+  );
+}
+
+const formatBytesShort = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MiB`;
 
 /** One action with a choice and a button; the board's answer shown below. */
 function ChoiceAction({ node, disabled, action, argName, label, button, data, initial }: {

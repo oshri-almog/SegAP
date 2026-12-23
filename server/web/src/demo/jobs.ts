@@ -308,7 +308,7 @@ export class DemoJobs {
     return {
       id: j.id, kind: j.kind, state: cur.state, phase: cur.phase, title: j.title, message: cur.message, settled: cur.settled, createdAt: iso(j.createdAt)!,
       startedAt: iso(j.createdAt), finishedAt: end ? iso(end.at) : null, user: j.user, counts, apId: j.apId, templateId: j.templateId, version: j.version,
-      waveSize: j.waveSize, wave: cur.wave ?? null,
+      imageId: typeof j.params["imageId"] === "string" ? j.params["imageId"] : null, waveSize: j.waveSize, wave: cur.wave ?? null,
     };
   }
 
@@ -402,7 +402,10 @@ export class DemoJobs {
 
   firmwarePlan(b: Body, now = Date.now()): JobAnswer {
     const ids = Array.isArray(b["nodeIds"]) ? (b["nodeIds"] as unknown[]).map(String) : [];
-    const version = typeof b["version"] === "string" ? b["version"] : "";
+    // from a server image: its version; the demo's units run firmware before 1.10, which takes no image from the server
+    const img = typeof b["imageId"] === "string" ? this.w.images.find((i) => i.id === b["imageId"]) : null;
+    if (typeof b["imageId"] === "string" && !img) return fail(404, "not_found", "no such firmware image (it was deleted?)");
+    const version = img ? img.version : typeof b["version"] === "string" ? b["version"] : "";
     if (!ids.length || !/^\d+\.\d+\.\d+/.test(version)) return fail(400, "invalid", "nodeIds and a version such as 1.9.1 are needed");
     const units = ids.map((id) => this.unit(id)).filter((u): u is UnitModel => !!u);
     const cmp = (a: string, c: string) => {
@@ -418,12 +421,15 @@ export class DemoJobs {
     };
     const lanes = new Map<string, UnitModel[]>();
     for (const u of units) lanes.set(laneOf(u), [...(lanes.get(laneOf(u)) ?? []), u]);
-    const plan: FirmwarePlan = { ok: true, version, lanes: [], problems: [] };
+    const plan: FirmwarePlan = {
+      ok: true, version, lanes: [], problems: [],
+      image: img ? { id: img.id, version: img.version, board: img.board, size: img.size, sha256: img.sha256, filename: img.filename } : null,
+    };
     for (const [lane, list] of lanes) {
       const ordered = stationsFirst(list.map((u) => ({ ...u, id: u.id, parentId: u.parentId })));
       const rows: FirmwarePlanUnit[] = ordered.map((u) => {
         const skip = u.fw === version;
-        const problems = skip ? [] : this.unitProblems(u, now);
+        const problems = skip ? [] : [...this.unitProblems(u, now), ...(img ? ["its firmware takes no signed firmware upload (HaLowRouter 1.10 adds it)"] : [])];
         const warnings = !skip && cmp(version, u.fw) < 0 ? [`a downgrade from ${u.fw}`] : [];
         return { nodeId: u.id, name: u.name, role: u.id === lane && u.halowMode === "ap" ? "ap" : lane === u.id ? "unit" : "station", online: u.online, fw: u.fw,
           force: !skip && cmp(version, u.fw) <= 0, skip, ok: problems.length === 0, problems, warnings };

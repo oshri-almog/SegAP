@@ -201,7 +201,7 @@ export function mgmtOf(u: UnitModel): NodeSummary["mgmt"] {
   const p = m.pending;
   return {
     capable: true,
-    caps: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false },
+    caps: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false, ota: false },
     paired: m.paired,
     kid: m.paired ? m.kid : null,
     pairedAt: m.paired ? iso(m.pairedAt) : null,

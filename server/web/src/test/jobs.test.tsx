@@ -21,7 +21,7 @@ beforeAll(async () => {
 }, 120_000);
 
 const iso = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
-const caps = { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false };
+const caps = { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false, ota: false };
 const signedMgmt = { ...mgmtNone, capable: true, caps, paired: true, kid: "ba7d4e6aec199216", pairedAt: iso(3_600_000) };
 const ap: NodeSummary = { ...nodes[0]!, fw: "1.9.0", manage: { path: "signed", reason: null, message: null }, mgmt: signedMgmt };
 const sta: NodeSummary = {
@@ -32,7 +32,7 @@ const sta: NodeSummary = {
 const summary: JobSummary = {
   id: "7", kind: "network", state: "running", phase: "verifying", title: "Channel 44 → 28 on BASE", message: null, settled: false,
   createdAt: iso(60_000), startedAt: iso(60_000), finishedAt: null, user: { id: "u-admin", username: "admin" },
-  counts: { total: 2, ok: 0, failed: 0, active: 2, waiting: 0, cancelled: 0 }, apId: "n1", templateId: null, version: null, waveSize: null, wave: null,
+  counts: { total: 2, ok: 0, failed: 0, active: 2, waiting: 0, cancelled: 0 }, apId: "n1", templateId: null, version: null, imageId: null, waveSize: null, wave: null,
 };
 const detail: JobDetail = {
   ...summary,
