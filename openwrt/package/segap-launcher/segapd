@@ -36,10 +36,25 @@ bin() {
 		esac
 	done
 }
-# reload: LuCI's caches go and rpcd reloads its plugins and ACLs (SIGHUP keeps the sessions).
+# reload: LuCI's caches go and rpcd reloads its plugins and ACLs (on SIGHUP it runs itself again, keeping the
+# sessions). A SIGHUP that comes while rpcd is still starting from the one before is lost (another package's
+# script may have sent it just now), so while SegAP's plugin is linked it is sent again until rpcd shows the
+# segap object: at most 3 times, 5 s each.
 reload() {
 	rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache/
-	killall -HUP rpcd 2>/dev/null
+	n=0
+	while [ $n -lt 3 ]; do
+		killall -HUP rpcd 2>/dev/null || return 0
+		[ -e /usr/share/rpcd/ucode/segap.uc ] && [ -e /usr/lib/rpcd/ucode.so ] || return 0
+		t=0
+		while [ $t -lt 5 ]; do
+			sleep 1
+			ubus list segap >/dev/null 2>&1 && return 0
+			t=$((t + 1))
+		done
+		n=$((n + 1))
+	done
+	say "rpcd does not show the segap object after 3 reloads: restart it (/etc/init.d/rpcd restart)"
 }
 # links S: link LuCI for SegAP from S/luci (S = <storage>/segap) when its version is this launcher's; N = links made.
 links() {

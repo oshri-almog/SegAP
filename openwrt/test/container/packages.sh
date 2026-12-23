@@ -197,7 +197,7 @@ pgrep -x ubusd >/dev/null || { /sbin/ubusd -s /var/run/ubus/ubus.sock >/dev/null
 /sbin/rpcd -s /var/run/ubus/ubus.sock -t 30 >/dev/null 2>&1 &
 sleep 2
 methods=$(ubus -v list segap 2>/dev/null | sed -n 's/^[[:space:]]*"\([a-z_]*\)":.*/\1/p' | sort | tr '\n' ' ')
-if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs mgmt_connect mgmt_disconnect mgmt_enroll mgmt_remove mgmt_status rollback start status stop ts_auth_key ts_exit_nodes ts_gc ts_info ts_install ts_login ts_logout ts_restart usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
+if [ "$methods" = "apply board_fw board_get board_login board_password_reset board_reboot board_set config_get confirm logs mgmt_connect mgmt_disconnect mgmt_enroll mgmt_remove mgmt_status rollback start status stop ts_auth_key ts_exit_nodes ts_gc ts_info ts_install ts_login ts_logout ts_restart upgrade_release upgrade_releases upgrade_status usb_direction usb_enable_networking usb_link_delete usb_link_save usb_move_subnet usb_status validate watch " ]; then
 	pass "ubus object segap has $methods"
 else
 	fail "ubus methods" "$(ubus -v list segap 2>&1)"
@@ -525,9 +525,10 @@ else
 		fi
 		check "the five links point into the storage (an empty leftover folder replaced)" links_ok
 		check "LuCI's files through the links" sh -c '[ -f /www/luci-static/resources/view/segap/management.js ] && [ -f /www/luci-static/resources/segap/common.js ] && jsonfilter -i /usr/share/rpcd/acl.d/luci-app-segap.json -e "@[\"luci-app-segap\"]" >/dev/null'
-		# rpcd reloads its plugins after the SIGHUP: give it up to 10 s on a busy machine.
+		# rpcd runs itself again on each SIGHUP (luci-app-segap's install and removal above sent two, the links a third:
+		# the launcher sends it again when one was lost); give it up to 30 s on a busy machine
 		i=0
-		while ! ubus list segap >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+		while ! ubus -v list segap 2>/dev/null | grep -q mgmt_enroll && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
 		check "rpcd sees the segap object (its plugin from the storage)" sh -c "ubus -v list segap | grep -q mgmt_enroll"
 		check "a re-run changes nothing and reloads nothing" sh -c "[ -z \"\$(SEGAP_MOUNTS=/tmp/lt/mounts /usr/sbin/segapd luci-links 2>&1)\" ]"
 		check "after the re-run the links are the same" links_ok
@@ -548,7 +549,9 @@ else
 		check "linked again" links_ok
 		if opkg remove $ARCHS segap-launcher >/tmp/opkg-remove.log 2>&1; then pass "opkg remove segap-launcher"; else fail "opkg remove segap-launcher" "$(cat /tmp/opkg-remove.log)"; fi
 		check "launcher files gone, service disabled" sh -c '[ ! -e /usr/sbin/segapd ] && [ ! -e /etc/init.d/segap ] && [ ! -e /etc/rc.d/S99segap ]'
-		sleep 2
+		# rpcd reloads its plugins after the SIGHUP: give it up to 10 s on a busy machine
+		i=0
+		while ubus list segap >/dev/null 2>&1 && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
 		check "the links to the storage's LuCI went with it (the pages stay on the storage), rpcd dropped segap" sh -c '[ ! -L /usr/share/rpcd/ucode/segap.uc ] && [ ! -e /www/luci-static/resources/segap ] && [ ! -e /www/luci-static/resources/view/segap ] && [ -d /mnt/usb/segap/luci/root ] && ! ubus list segap >/dev/null 2>&1'
 		rm -rf /mnt/usb /mnt/flash /srv/sd /tmp/lt
 	else
