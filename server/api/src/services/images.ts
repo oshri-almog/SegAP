@@ -20,7 +20,7 @@ import type { AgentConnection, AgentHub } from "../agents/hub.js";
 import type { KeyRing } from "../crypto.js";
 import { iso, many, one, exec, type Queryable } from "../db.js";
 import { badRequest, conflict, HttpError } from "../http.js";
-import { mgmtCapsOf } from "./manage.js";
+import { mgmtCapsOf, mgmtState } from "./manage.js";
 import { signedCall } from "./mgmt.js";
 import type { NodeRow } from "./nodes.js";
 import { chooseRoute } from "./routing.js";
@@ -267,7 +267,8 @@ export function imageProblemList(hub: AgentHub, n: NodeRow, img: Pick<ImageMeta,
     out.push({ code: "agent_unsupported",
       message: `${n.via_device_name ?? "the phone"} (the phone or router it is reached through) can't hold firmware images from the server yet (no node.blob): update SegAP or segapd there` });
   }
-  const board = imageBoardProblem(img, n);
+  // its board as its status says (sys.board), else as its open GET /api/mgmt said
+  const board = imageBoardProblem(img, { board: n.board ?? mgmtState(n).board ?? null });
   if (board) out.push({ code: "image_board", message: board });
   return out;
 }

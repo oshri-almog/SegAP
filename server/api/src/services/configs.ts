@@ -800,11 +800,15 @@ export async function readUnitStatus(db: Queryable, ring: KeyRing, hub: AgentHub
   return r.json as Json;
 }
 
-/** What a unit's status says about its management and capabilities (nodes.caps, nodes.mgmt, a pending restart). */
+/**
+ * What a unit's signed status says about its management and capabilities (nodes.caps, nodes.mgmt, a pending restart),
+ * and its board, HaLow backend and firmware (signed: the unit's own words, also for a unit no phone polls).
+ */
 export async function storeSignedStatus(db: Queryable, nodeId: string, raw: Json): Promise<void> {
   const st = parseStatus(raw);
   if (!st) return;
-  await exec(db, `UPDATE nodes SET ${statusMgmtSet(2, 3, 4)} WHERE id = $1`, [nodeId, ...statusMgmtParams(st)]);
+  await exec(db, `UPDATE nodes SET ${statusMgmtSet(2, 3, 4)}, board = coalesce($5, board), backend = coalesce($6, backend), fw = coalesce($7, fw) WHERE id = $1`,
+    [nodeId, ...statusMgmtParams(st), st.board, st.backend, st.fw]);
 }
 
 /** The unit holds (or no longer holds) a saved change for its next restart. */
