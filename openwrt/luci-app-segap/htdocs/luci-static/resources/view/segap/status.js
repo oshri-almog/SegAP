@@ -77,7 +77,10 @@ return view.extend({
 	 */
 	software: function() {
 		var self = this;
+		if (this.status && segap.isLite(this.status)) /* lite has no upgrades from a release */
+			return Promise.resolve(this.drawSoftware({ edition: 'lite', current: this.status.version || '' }, null));
 		return segap.callUpgradeStatus().then(function(u) {
+			if (u && u.error) throw new Error(u.error);
 			self.drawSoftware(u, null);
 			if (u && u.running) self.follow();
 		}, function(err) {

@@ -178,6 +178,7 @@ module.exports = (function () {
       },
       softwareCard: function (h, btn, kv) {
         var self = this, u = this.up || {}, r = this.releases;
+        if (!u.edition && this.st && this.st.status && this.st.status.edition === 'lite') u = { edition: 'lite' };
         var ed = { full: 'full', launcher: 'full, from storage', lite: 'lite' }[u.edition] || u.edition || '?';
         var kids = [kv([['Version', (u.current || (this.st && this.st.version) || '?') + ' (' + ed + ' edition)']])];
         var f = u.fetch, res = u.result;
