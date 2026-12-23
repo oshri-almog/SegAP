@@ -13,7 +13,7 @@ import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
 import { getNodeRow } from "../src/services/nodes.js";
 import { nodeAuth } from "../src/services/configs.js";
-import { forgetNonces } from "../src/services/mgmt.js";
+import { forgetNonces, resetCandidateFailures } from "../src/services/mgmt.js";
 import { RemotePoller } from "../src/services/poller.js";
 import { onBoardEvent } from "../src/services/usbprep.js";
 import { startServer, sleep, waitFor, type TestServer } from "./harness.js";
@@ -460,6 +460,10 @@ describe("parent pairing over HaLow and the station's address", () => {
     await poller.pollOnce(true);
     expect((await getNodeRow(t.ctx.db, staId))!.ip).toBe("192.168.150.100");
     sim.httpHook = null;
+    // a failed address is not tried at every report: not before a minute has passed
+    await poller.pollOnce(true);
+    expect((await getNodeRow(t.ctx.db, staId))!.ip).toBe("192.168.150.100");
+    resetCandidateFailures(); // (the minute passed)
     await sleep(20);
     await poller.pollOnce(true);
     await waitFor(async () => ((await getNodeRow(t.ctx.db, staId))!.ip === "192.168.150.140" ? true : null), "address moved", 5_000);

@@ -552,6 +552,38 @@ export async function forgetKey(db: Queryable, nodeId: string): Promise<void> {
 export async function verifyCandidate(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, log?: Log): Promise<boolean> {
   const key = mgmtKey(ring, n);
   if (!key || !n.ip_candidate || !n.ip_candidate_via || !hub.isOnline(n.ip_candidate_via)) return false;
+  const tried = `${n.id}|${n.ip_candidate}`;
+  const last = candidateFailures.get(tried);
+  if (last && Date.now() < last.until) return false;
+  const ok = await proveCandidate(db, ring, hub, { ...n, ip_candidate: n.ip_candidate, ip_candidate_via: n.ip_candidate_via }, key, log);
+  if (!ok) {
+    // an address the unit can't be reached at from here (an AP's Wi-Fi uplink address, seen from its HaLow side) is
+    // tried again later, not at every report
+    const wait = Math.min(CANDIDATE_RETRY_MAX_MS, last ? last.wait * 2 : CANDIDATE_RETRY_MS);
+    candidateFailures.set(tried, { until: Date.now() + wait, wait });
+    return false;
+  }
+  candidateFailures.delete(tried);
+  const moved = await exec(db,
+    `UPDATE nodes SET ip = ip_candidate, ip_candidate = NULL, ip_candidate_via = NULL, ip_candidate_at = NULL
+      WHERE id = $1 AND ip_candidate = $2 AND ip_candidate_via = $3`, [n.id, n.ip_candidate, n.ip_candidate_via]);
+  forgetNonces(n.id);
+  return moved > 0;
+}
+
+/** A candidate address that did not prove itself: tried again after 1 minute, then twice as long each time, up to 30. */
+const CANDIDATE_RETRY_MS = 60_000;
+const CANDIDATE_RETRY_MAX_MS = 30 * 60_000;
+const candidateFailures = new Map<string, { until: number; wait: number }>();
+
+/** Tests: forget the candidate addresses that failed. */
+export function resetCandidateFailures(): void {
+  candidateFailures.clear();
+}
+
+/** Whether the unit answers at its candidate address with its own proof. */
+async function proveCandidate(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow & { ip_candidate: string; ip_candidate_via: string },
+  key: NonNullable<ReturnType<typeof mgmtKey>>, log?: Log): Promise<boolean> {
   const tunnel = n.relay_node_id ? await tunnelFor(db, hub, n) : null;
   if (tunnel) {
     // reached through a tunnel (signed requests only): a signed answer from the new address proves it is the unit
@@ -575,9 +607,5 @@ export async function verifyCandidate(db: Queryable, ring: KeyRing, hub: AgentHu
     }
     if (!read.proven) return false;
   }
-  const moved = await exec(db,
-    `UPDATE nodes SET ip = ip_candidate, ip_candidate = NULL, ip_candidate_via = NULL, ip_candidate_at = NULL
-      WHERE id = $1 AND ip_candidate = $2 AND ip_candidate_via = $3`, [n.id, n.ip_candidate, n.ip_candidate_via]);
-  forgetNonces(n.id);
-  return moved > 0;
+  return true;
 }
