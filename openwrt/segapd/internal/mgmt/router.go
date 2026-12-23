@@ -129,6 +129,10 @@ func (h *RouterHost) BoardLogin(serial string) (string, string) {
 	return l.User, l.Pass
 }
 
+func (h *RouterHost) PairBoard(serial string, plan usb.PairPlan) (*usb.PairOutcome, error) {
+	return h.Ctl.Usb.Pair(serial, plan)
+}
+
 func (h *RouterHost) LinkOfSerial(serial string) string {
 	if c := h.Ctl.CurrentConfig(); c != nil {
 		if l := c.UsbLinkBySerial(serial); l != nil {

@@ -33,8 +33,9 @@ func TestAgentViewsOfTheLinks(t *testing.T) {
 		t.Fatalf("u2 %+v", u2)
 	}
 	boards := r.m.RelayBoards()
+	// The networks behind the board segapd routes now: 192.168.150.0/24 (nothing the board lists in /api/clients).
 	if len(boards) != 1 || !boards[0].Up || boards[0].Peer != "127.0.0.1" || boards[0].OwnIP != "127.0.0.2" ||
-		boards[0].Serial != serialA || len(boards[0].Listed) == 0 {
+		boards[0].Serial != serialA || strings.Join(boards[0].Remotes, ",") != "192.168.150.0/24" {
 		t.Fatalf("%+v", boards)
 	}
 	if s := r.m.BoardSerials(); len(s) != 1 || s[0] != serialA {

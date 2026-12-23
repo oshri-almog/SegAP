@@ -179,32 +179,63 @@ func (m *Manager) pushMode(l *config.UsbLink, known *BoardStatus, talk talkFunc)
 	return m.set(talk, ModeCommand(l.Mode, l.PeerIP, l.Netmask(), l.Gateway, l.DNS1, l.DNS2, sendWanAdmin))
 }
 
-// startOp runs fn in the background as the operation of key (a link id, or a serial).
-func (m *Manager) startOp(key, msg string, fn func() error) error {
+// errOpDone ends an operation that changed nothing the board restarts for: it isn't tracked any further.
+var errOpDone = errors.New("done without a restart")
+
+// beginOp marks key (a link id, or a serial) busy with msg; an error if it is busy already.
+func (m *Manager) beginOp(key, msg string) (*op, error) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if o := m.ops[key]; o != nil && o.Busy {
-		m.mu.Unlock()
-		return fmt.Errorf("wait until the board has finished: %s", strings.ToLower(strings.TrimSuffix(strings.SplitN(o.Message, "...", 2)[0], ".")))
+		return nil, fmt.Errorf("wait until the board has finished: %s", strings.ToLower(strings.TrimSuffix(strings.SplitN(o.Message, "...", 2)[0], ".")))
 	}
 	o := &op{Message: msg, Busy: true, At: m.Now()}
 	m.ops[key] = o
-	m.mu.Unlock()
 	m.Logf("usb %s: %s", key, msg)
-	m.Go(func() {
-		err := fn()
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.ops[key] != o {
-			return
-		}
-		if err != nil {
-			o.Busy, o.Err, o.At = false, err.Error(), m.Now()
-			m.Logf("usb %s: %v", key, err)
-			return
-		}
+	return o, nil
+}
+
+// endOp records how operation o of key ended: confirmed (tracked until the board is back), failed (kept for the
+// UIs), or errOpDone (forgotten).
+func (m *Manager) endOp(key string, o *op, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ops[key] != o {
+		return
+	}
+	switch {
+	case errors.Is(err, errOpDone):
+		delete(m.ops, key)
+	case err != nil:
+		o.Busy, o.Err, o.At = false, err.Error(), m.Now()
+		m.Logf("usb %s: %v", key, err)
+	default:
 		o.Confirmed = m.Now()
-	})
+	}
+}
+
+// startOp runs fn in the background as the operation of key (a link id, or a serial).
+func (m *Manager) startOp(key, msg string, fn func() error) error {
+	o, err := m.beginOp(key, msg)
+	if err != nil {
+		return err
+	}
+	m.Go(func() { m.endOp(key, o, fn()) })
 	return nil
+}
+
+// runOp is startOp in the caller's goroutine: it returns fn's error (errOpDone as nil).
+func (m *Manager) runOp(key, msg string, fn func() error) error {
+	o, err := m.beginOp(key, msg)
+	if err != nil {
+		return &PairError{Code: "busy", Message: err.Error()}
+	}
+	err = fn()
+	m.endOp(key, o, err)
+	if errors.Is(err, errOpDone) {
+		return nil
+	}
+	return err
 }
 
 // trackOps ends the operations whose board is back: the link is up with an address again after the board

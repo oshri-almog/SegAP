@@ -43,6 +43,7 @@ type fakeHost struct {
 	pingDelay time.Duration
 	serials   []string
 	engine    string
+	pairs     []usb.PairPlan
 }
 
 func newFakeHost() *fakeHost {
@@ -201,7 +202,23 @@ func (h *fakeHost) HTTP(method, host string, port int, path string, headers [][2
 	if path == "/api/bin" {
 		return &usb.Head{Code: 200, Header: map[string]string{"content-type": "application/octet-stream"}}, []byte{0, 1, 2}, nil
 	}
-	return &usb.Head{Code: 200, Header: map[string]string{"content-type": "application/json"}}, []byte(`{"ok":true}`), nil
+	// A 1.9 unit signs its answers (usb.ReadHead gives the names in lower case).
+	return &usb.Head{Code: 200, Header: map[string]string{"content-type": "application/json", "x-hlr-rsig": strings.Repeat("e", 64),
+		"x-hlr-next": "112233445566778899aabbcc", "server": "HaLowRouter"}}, []byte(`{"ok":true}`), nil
+}
+
+func (h *fakeHost) PairBoard(serial string, plan usb.PairPlan) (*usb.PairOutcome, error) {
+	h.mu.Lock()
+	h.pairs = append(h.pairs, plan)
+	h.mu.Unlock()
+	if serial == "2884859DDDC4" {
+		return nil, &usb.PairError{Code: "busy", Message: "wait until the board has finished: setting up the board"}
+	}
+	pass := "Gen3ratedPassw0rd"
+	return &usb.PairOutcome{Serial: serial, Fw: "1.9.0", Board: "rc32", Mgmt: true,
+		Pair:   json.RawMessage(`{"ok":true,"pub":"` + strings.Repeat("a", 64) + `","kid":"1cef34fc577dad9f","fm":"` + serial + `","proof":"` + strings.Repeat("b", 64) + `"}`),
+		Config: usb.PairConfig{Keys: []string{"sys.auto_update", "sys.admin_pass"}, Applied: true, Reboot: true},
+		Login:  &usb.PairLogin{User: "admin", Pass: pass}}, nil
 }
 
 func (h *fakeHost) TsAuthKey(group, key string, until time.Time) (string, error) {
@@ -434,7 +451,7 @@ func TestAgentSession(t *testing.T) {
 	logs := &logCapture{}
 	h := newFakeHost()
 	h.relay = []usb.RelayBoard{{LinkID: "u1", Serial: "2884859DDD60", Up: true, Peer: "192.168.4.1", OwnIP: "192.168.4.2",
-		Subnet: "192.168.4.0/24", Remotes: []string{"192.168.150.0/24"}, Listed: []string{"10.42.0.7"}}}
+		Subnet: "192.168.4.0/24", Remotes: []string{"192.168.150.0/24", "10.42.0.0/16"}}}
 	a, f := newAgent(h, logs, &Dialer{Timeout: 5 * time.Second})
 	res, err := a.Enroll(EnrollParams{ServerURL: fs.srv.URL + "/", Code: " K7Q2-M9XD-4H "})
 	if err != nil || res.DeviceID != "dev-1" || res.ServerName != "SegAP management" {
@@ -662,6 +679,78 @@ func TestAgentSession(t *testing.T) {
 	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"ip": "10.42.0.7", "port": 8080}, "path": "/api/bin"}, 5000, &seen)
 	if d := r["data"].(map[string]any); d["bodyB64"] != "AAEC" || d["body"] != nil {
 		t.Fatalf("%v", r)
+	}
+	// The answer's X-HLR-* headers come back under their names (nothing else).
+	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status"}, 5000, &seen)
+	if hd := r["data"].(map[string]any)["headers"].(map[string]any); len(hd) != 2 || hd["X-HLR-RSig"] != strings.Repeat("e", 64) ||
+		hd["X-HLR-Next"] != "112233445566778899aabbcc" {
+		t.Fatalf("%v", r)
+	}
+	// A signed request: X-HLR-Auth passed through, no Basic auth even to the board with a saved login.
+	signed := "v1 kid=1cef34fc577dad9f nonce=00112233445566778899aabb sig=" + strings.Repeat("c", 64)
+	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/config",
+		"query": map[string]any{"if_rev": "0123456789abcdef", "confirm_s": "120"}, "body": "{}", "contentType": "application/json",
+		"headers": map[string]any{"x-hlr-auth": signed}}, 5000, &seen)
+	h.locked(func() { calls = append([]string{}, h.httpCalls...) })
+	if last := calls[len(calls)-1]; r["ok"] != true || strings.Contains(last, "Authorization") || !strings.Contains(last, "X-HLR-Auth "+signed) ||
+		!strings.HasPrefix(last, "POST 192.168.4.1:80/api/config?confirm_s=120&if_rev=0123456789abcdef ") || !strings.Contains(last, "Accept-Encoding identity") {
+		t.Fatalf("%v %s", r, last)
+	}
+	// The board's own address on another port: no saved login.
+	call(t, c, "node.http", map[string]any{"target": map[string]any{"ip": "192.168.4.1", "port": 8080}, "path": "/api/status"}, 5000, &seen)
+	h.locked(func() { calls = append([]string{}, h.httpCalls...) })
+	if last := calls[len(calls)-1]; !strings.HasPrefix(last, "GET 192.168.4.1:8080/api/status ") || strings.Contains(last, "Authorization") {
+		t.Fatal(last)
+	}
+	before := len(calls)
+	for _, bad := range []struct {
+		args map[string]any
+		code string
+	}{
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status", "headers": map[string]any{"Authorization": "Basic x"}}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status", "headers": map[string]any{"X-HLR-Auth": signed},
+			"auth": map[string]any{"user": "admin", "pass": "x"}}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status", "headers": map[string]any{"X-HLR-Auth": signed + "\r\nX: 1"}}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/factory"}, "forbidden"},
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/usb/flashmode", "dangerous": false}, "forbidden"},
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/mgmt/unpair"}, "forbidden"},
+		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/factory", "dangerous": "yes"}, "invalid"},
+		// Listed by the board or not routed: no target.
+		{map[string]any{"target": map[string]any{"ip": "10.43.0.7"}, "path": "/api/status"}, "forbidden"},
+	} {
+		if r = call(t, c, "node.http", bad.args, 5000, &seen); errCode(r) != bad.code {
+			t.Errorf("%v: %v", bad.args, r)
+		}
+	}
+	h.locked(func() { calls = append([]string{}, h.httpCalls...) })
+	if len(calls) != before {
+		t.Fatalf("refused calls were sent: %v", calls[before:])
+	}
+	if r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/factory",
+		"dangerous": true}, 5000, &seen); r["ok"] != true {
+		t.Fatalf("%v", r)
+	}
+
+	// usb.pair: the board's answer goes back unchanged; refusals keep their code.
+	pub := strings.Repeat("7b", 32)
+	r = call(t, c, "usb.pair", map[string]any{"serial": "28:84:85:9d:dd:60", "serverPub": pub}, 5000, &seen)
+	if d, _ := r["data"].(map[string]any); r["ok"] != true || d["mgmt"] != true || d["pair"].(map[string]any)["kid"] != "1cef34fc577dad9f" ||
+		d["login"].(map[string]any)["pass"] != "Gen3ratedPassw0rd" {
+		t.Fatalf("%v", r)
+	}
+	h.locked(func() {
+		if p := h.pairs[0]; p.ServerPub != pub || !p.SetAdmin || !p.SetAP || p.AutoUpdate == nil || !*p.AutoUpdate {
+			t.Fatalf("%+v", p)
+		}
+	})
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDDC4"}, 5000, &seen); errCode(r) != "busy" {
+		t.Fatalf("%v", r)
+	}
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDD60", "serverPub": strings.ToUpper(pub)}, 5000, &seen); errCode(r) != "invalid" {
+		t.Fatalf("%v", r)
+	}
+	if strings.Contains(logs.text(), "Gen3ratedPassw0rd") {
+		t.Fatal("a board password was logged")
 	}
 	for _, bad := range []struct {
 		args map[string]any

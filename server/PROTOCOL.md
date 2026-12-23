@@ -61,6 +61,10 @@ Every message has `"t"` (type).
   "configRev": "9f2c…" }
 ```
 
+`caps` may also hold `"node.sign"` (node.http passes HaLowRouter's `X-HLR-Auth` through and returns the `X-HLR-*`
+answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-board)) and `"usb.pair"` (the
+[`usb.pair`](#usbpair-prepare-a-board-for-management-over-its-usb-console) op).
+
 `configRev`: lowercase hex SHA-256 of the app's `config.json` text as `ConfigStore.toJson(config).toString()`
 (no indentation). The server compares it with its latest revision and fetches the config when they differ. It
 never shows this hash to users (it covers the passwords): the web UI sees an HMAC of it.
@@ -156,6 +160,7 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 | `logs.get` | `kind`: `app` \| `radio` \| `usb`, `lines` (≤ 2000) | `{ "text": "…" }` |
 | `diag.ping` | `target` (IPv4 or host), `count` (1-10), `timeoutS` (1-10) | `{ "sent", "received", "lossPct", "rttMinMs", "rttAvgMs", "rttMaxMs", "output" }` |
 | `node.http` | see below | see below |
+| `usb.pair` | see below (cap `usb.pair`) | see below |
 | `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes) |
 
 ### `node.http`: relay an HTTP call to a HaLowRouter board
@@ -205,6 +210,54 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
     answer's bytes stay exactly as the unit sent them, for `X-HLR-RSig`).
 - The agent checks no signature: it relays the request and the answer's headers unchanged; the server checks
   `X-HLR-RSig` itself.
+
+### `usb.pair`: prepare a board for management over its USB console
+
+Agents with the cap `usb.pair` (the app with root, segapd). For a HaLowRouter board plugged into the phone's (or
+router's) USB, in any USB mode: it uses only the board's serial console, which needs no login. Meant for the visit
+to a unit (HaLowRouter `docs/MGMT.md`, bootstrap) and for pairing a 1.9 unit on USB.
+
+```json
+{ "serial": "2884859DDD60", "serverPub": "<64 lowercase hex>",
+  "adminPass": "…", "apPass": "…", "setAdminPass": true, "setApPass": true, "autoUpdate": true }
+```
+
+- `serial` (required): the board (12 hex digits, separators allowed).
+- `serverPub` (optional): the server's X25519 public key, 64 **lowercase** hex digits (else `invalid`). When the board
+  reports `sys.caps.mgmt` (firmware 1.9) the agent first runs the console's `mgmt pair <serverPub>` and returns the
+  board's JSON answer unchanged in `pair`; the server derives the key and checks `kid` and `proof` itself.
+- `setAdminPass` (default `true`): set a new admin password, `adminPass` (4-63 printable ASCII) or else a random one
+  (16 letters and digits). `setApPass` (default `true`): set a new rescue AP (`wifi.ap_pass`) password, `apPass` (8-63
+  printable ASCII) or else a random one; skipped on boards without Wi-Fi (`sys.caps.wifi` false, e.g. XIAO).
+  `adminPass`/`apPass` with their `set…` false: `invalid`.
+- `autoUpdate` (default `true`): `sys.auto_update` to set; `null` leaves it as it is.
+- Order: the board's `status` and `config`, then `mgmt pair` (when it applies), then one `config set` with the
+  settings (the board restarts about 1.5 s later). The new admin login is kept as the board's saved login (as after
+  `rc32.login.set`). The board is shown busy in the app/LuCI meanwhile.
+
+`data`:
+
+```json
+{ "serial": "2884859DDD60", "fw": "1.9.0", "board": "rc32", "mgmt": true,
+  "pair": { "ok": true, "pub": "…", "kid": "1cef34fc577dad9f", "fm": "2884859DDD60", "proof": "…" },
+  "pairSkipped": null,
+  "config": { "keys": ["sys.auto_update", "sys.admin_pass", "wifi.ap_pass"], "applied": true, "reboot": true, "error": null },
+  "login": { "user": "admin", "pass": "…" }, "apPass": "…", "apSkipped": null }
+```
+
+- `mgmt`: the board reports `sys.caps.mgmt`. `pair`: the console's answer to `mgmt pair`, unchanged (any extra keys
+  kept), or `null` with `pairSkipped`: `"no_server_pub"` (no `serverPub` given) or `"unsupported"` (no `caps.mgmt`).
+  The agent checks only that it has `pub`, `kid`, `proof` and that `fm` is the board's own serial.
+- `config`: the dotted keys sent (never values), whether the board confirmed them, whether it restarts. `keys: []`
+  and `applied: false` when there was nothing to set. `error`: only when pairing worked and the settings were then
+  refused or unanswered: the pairing still comes back (store the key), `login` and `apPass` are `null`.
+- `login`: the admin login now set (its user is the board's `sys.admin_user`); `apPass`: the rescue AP password now
+  set; both `null` when not set. `apSkipped`: `"no_wifi"` or `null`. These are secrets: store them like the other node
+  logins, never log them.
+- Errors: `invalid` (args), `unavailable` (no root on the phone, no such board on USB, not a HaLowRouter board, in
+  flashing/safe mode, no answer on its console), `busy` (another operation on that board is under way), `failed`
+  (the board refused the pairing, with its message, or refused the settings when nothing was paired: then nothing
+  changed except, without an answer at all, possibly the admin password, which the agent keeps trying).
 
 ## Routers (segapd on OpenWrt)
 
@@ -325,8 +378,9 @@ Send `ts` (possibly `[]`) in every `tel`: a node not reported ends its NeedsLogi
 
 The same as the phone's (`config.get`, `config.put` with the router fields, `profile.select`, `hotspot.start` /
 `hotspot.stop` = SegAP start/stop, `network.enable`, `status.get`, `watch.set`, `logs.get` with `kind` app (segapd),
-radio or usb, `diag.ping`, `node.http` limited to the router's own boards and the networks behind them,
-`rc32.login.set`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
+radio or usb, `diag.ping`, `node.http` limited to the router's own boards and the networks segapd routes behind
+them (with the same rules as the app: `headers` with `X-HLR-Auth` only, `data.headers`, the saved login on port 80
+only, `dangerous`, the query in key order), `usb.pair`, `rc32.login.set`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
 problem **strings** (the messages, as the app's), never objects. Two more:
 
 | op | args | data |
