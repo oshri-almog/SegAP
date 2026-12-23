@@ -336,8 +336,15 @@ The server hands the image to the agent in pieces first, then has the agent uplo
 
 - At most 2 blobs held, 8 MiB each, kept in the agent's own temporary storage (the app's cache; segapd's `/tmp`, or SegAP
   storage on a router with little RAM), dropped 15 minutes after their last piece or use, and when the agent restarts.
+  A third new blob: `busy` (the server drops the one it used least recently first); no room for it: `unavailable`; a
+  write that fails: `failed` (the blob is dropped); another `size` or `sha256` for a blob it holds, a piece after it is
+  complete, or empty `data`: `invalid` with `details: { received }`. An agent may refuse a piece only these ways.
+- There is no op that lists what an agent holds: the server sends an image again when it is not sure the agent still
+  has it (a new connection, more than 10 minutes since its last piece or use, or an upload answered `invalid`).
 - **Using a blob:** `node.http` with `"bodyBlob": { "blobId", "field": "firmware", "filename": "<name>.bin" }` (instead of
-  `body`), method POST, path `/api/ota` only (else `invalid`), a complete blob (else `invalid`), `X-HLR-Auth` required.
+  `body`; no `contentType`: the agent sets `multipart/form-data; boundary=…` itself; `field` 1-64 and `filename` 1-128
+  of `[A-Za-z0-9._-]`), method POST, path `/api/ota` only (else `invalid`), a complete blob (else `invalid`),
+  `X-HLR-Auth` required.
   The agent sends `multipart/form-data` with its own boundary, the blob as the file part named `field`, a correct
   `Content-Length`; the query (`size`, `sha256`, `confirm_s`) is the server's, sorted as for any request. The unit checks
   the length and hash itself before it switches images. Timeout up to 300 s for this call (`timeoutMs`); the agent
