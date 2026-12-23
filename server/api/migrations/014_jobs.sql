@@ -3,8 +3,9 @@
 -- waves, new random passwords (rotation) and firmware rollouts. Saved templates. Routing through a unit's tunnel.
 
 -- A job. state: running, then done, failed or cancelled; phase: where it is (shared/src/jobs.ts JOB_PHASES). params:
--- the request as stored, never a secret (a generated password is "generated"). settled: a failed or cancelled job
--- knows every unit's outcome (it follows them until then). arm: the confirms an agent holds for the job (S17), by id.
+-- the request as stored, never a secret (a generated password is "generated"). secrets_enc: a network job's new HaLow
+-- password, encrypted like node secrets, only until it is applied. settled: a failed or cancelled job knows every
+-- unit's outcome (it follows them until then). arm: the confirms an agent holds for the job (S17), by id.
 CREATE TABLE IF NOT EXISTS node_jobs (
   id           bigserial PRIMARY KEY,
   kind         text NOT NULL CHECK (kind IN ('network', 'template', 'rotate', 'firmware')),
@@ -12,6 +13,7 @@ CREATE TABLE IF NOT EXISTS node_jobs (
   phase        text NOT NULL DEFAULT 'checking',
   title        text NOT NULL,
   params       jsonb NOT NULL DEFAULT '{}'::jsonb,
+  secrets_enc  text,
   acknowledge  text[] NOT NULL DEFAULT '{}',
   user_id      uuid REFERENCES users ON DELETE SET NULL,
   ap_id        uuid REFERENCES nodes ON DELETE SET NULL,

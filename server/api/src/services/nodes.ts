@@ -1,7 +1,7 @@
 /* Nodes (HaLowRouter units): identity, rows and their API summary. */
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import type { NodeLink, NodeSummary } from "@segap/shared";
+import type { JobKind, JobState, NodeLink, NodeSummary } from "@segap/shared";
 import { iso, many, one, tx, type Db, type Queryable } from "../db.js";
 import { readUnitDetails } from "../halow.js";
 import { manageOf, mgmtSummary } from "./manage.js";
@@ -87,6 +87,13 @@ export interface NodeRow {
   ip_candidate_via: string | null;
   /** The open change waiting for its confirm, else the latest one that ended within 15 minutes (services/manage.ts PendingRow), or null. */
   pending: unknown;
+  /** The via unit the server reached the unit through last (a tunnel, services/routing.ts), and its name; null: directly. */
+  relay_node_id: string | null;
+  relay_name: string | null;
+  /** The unit's own uplink gateway, as its clients sharing entry says (`gw`). */
+  uplink_gw: string | null;
+  /** The job the unit is in now (a running job, or one still settling), or null: `{ id, kind, state }`. */
+  job: { id: string; kind: string; state: string } | null;
 }
 
 /**
@@ -257,7 +264,10 @@ export const NODE_SELECT = `SELECT n.id, n.hostname, n.name, n.factory_mac, n.ha
   n.caps, n.mgmt, n.mgmt_hint, n.mgmt_key_enc, n.mgmt_kid, n.mgmt_paired_at, n.unit_rev, n.restart_pending, n.ip_candidate, n.ip_candidate_via,
   (SELECT to_jsonb(p) || jsonb_build_object('username', pu.username) FROM node_config_pending p LEFT JOIN users pu ON pu.id = p.user_id
     WHERE p.node_id = n.id AND (p.finished_at IS NULL OR p.finished_at > now() - interval '15 minutes')
-    ORDER BY p.finished_at IS NULL DESC, p.id DESC LIMIT 1) AS pending
+    ORDER BY p.finished_at IS NULL DESC, p.id DESC LIMIT 1) AS pending,
+  n.relay_node_id, (SELECT coalesce(rn.name, rn.hostname) FROM nodes rn WHERE rn.id = n.relay_node_id) AS relay_name, n.uplink_gw,
+  (SELECT jsonb_build_object('id', j.id::text, 'kind', j.kind, 'state', j.state) FROM node_job_units ju JOIN node_jobs j ON j.id = ju.job_id
+    WHERE ju.node_id = n.id AND (j.state = 'running' OR NOT j.settled) ORDER BY j.id DESC LIMIT 1) AS job
   FROM nodes n LEFT JOIN devices d ON d.id = n.via_device_id`;
 
 export function toNodeSummary(r: NodeRow): NodeSummary {
@@ -293,6 +303,8 @@ export function toNodeSummary(r: NodeRow): NodeSummary {
     details: readUnitDetails(r.details),
     manage,
     mgmt: mgmtSummary(r),
+    relay: r.relay_node_id ? { nodeId: r.relay_node_id, name: r.relay_name ?? "?" } : null,
+    job: r.job ? { id: r.job.id, kind: r.job.kind as JobKind, state: r.job.state as JobState } : null,
   };
 }
 

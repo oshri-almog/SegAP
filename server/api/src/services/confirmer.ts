@@ -26,7 +26,7 @@ import { mgmtState, toPending, type PendingRow } from "./manage.js";
 import { mgmtKey, readMgmt, recordMgmt, routeOf, signedCall } from "./mgmt.js";
 import { getNodeRow, type NodeRow } from "./nodes.js";
 
-type C = Pick<Ctx, "db" | "ring" | "agents" | "log"> & { live?: Pick<Ctx["live"], "pushNodes"> };
+export type C = Pick<Ctx, "db" | "ring" | "agents" | "log"> & { live?: Pick<Ctx["live"], "pushNodes"> };
 
 /** After its revert time, how long the server keeps trying to tell what the unit did before it gives up (failed). */
 const GIVE_UP_S = 600;
@@ -38,12 +38,12 @@ const BOOT_JITTER_S = 30;
 const nodeName = (n: Pick<NodeRow, "name" | "hostname">) => n.name ?? n.hostname;
 
 /** The unit's boot time (epoch seconds) from a status read now, or null. */
-function bootTime(raw: Record<string, unknown> | null): number | null {
+export function bootTime(raw: Record<string, unknown> | null): number | null {
   const up = parseStatus(raw)?.uptimeS ?? null;
   return up === null ? null : Math.round(Date.now() / 1000 - up);
 }
 
-async function finish(c: C, p: PendingRow, n: NodeRow, state: "confirmed" | "reverted" | "failed" | "cancelled", message: string,
+export async function finish(c: C, p: PendingRow, n: NodeRow, state: "confirmed" | "reverted" | "failed" | "cancelled", message: string,
   userId: string | null = null): Promise<void> {
   const done = await exec(c.db,
     "UPDATE node_config_pending SET state = $2, message = $3, finished_at = now(), updated_at = now() WHERE id = $1 AND finished_at IS NULL",
@@ -74,7 +74,7 @@ async function finish(c: C, p: PendingRow, n: NodeRow, state: "confirmed" | "rev
   void c.live?.pushNodes([n.id]);
 }
 
-async function update(c: C, p: PendingRow, set: Partial<Pick<PendingRow, "state" | "message" | "unit_rev" | "boot_seen" | "reboots">> &
+export async function update(c: C, p: PendingRow, set: Partial<Pick<PendingRow, "state" | "message" | "unit_rev" | "boot_seen" | "reboots">> &
   { deadlineInS?: number; verified?: boolean }) {
   await exec(c.db,
     `UPDATE node_config_pending SET state = coalesce($2, state), message = coalesce($3, message), unit_rev = coalesce($4, unit_rev),
@@ -147,9 +147,10 @@ async function stepConfig(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   if (p.state === "rebooting") {
     // restarted since the change was sent: another boot id than then (else, without one, a boot time after it)
     let restarted = boot !== null && boot > createdS - 5;
-    if (p.boot_before) {
+    if (p.boot_before && !n.relay_node_id) {
+      // another boot id than then (the open GET /api/mgmt; not through a tunnel, and else the uptime decides)
       const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
-      restarted = !!m?.answer.boot && m.answer.boot !== p.boot_before;
+      if (m?.answer.boot) restarted = m.answer.boot !== p.boot_before;
     }
     if (restarted) {
       await noteBoot(c, p, n, boot, true);
@@ -219,7 +220,7 @@ async function stepFirmware(c: C, p: PendingRow, n: NodeRow): Promise<void> {
     if (fw.installed && fw.installed === p.fw_before && fw.state === "idle" && !fw.installing) {
       // idle on the old version: it restarted since the install began (rolled back), or has not started yet
       let restarted = p.state === "rebooting";
-      if (!restarted && p.boot_before) {
+      if (!restarted && p.boot_before && !n.relay_node_id) {
         // another boot id than when the install began
         const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
         restarted = !!m?.answer.boot && m.answer.boot !== p.boot_before;
@@ -263,7 +264,8 @@ export class Confirmer {
     if (this.running) return -1;
     this.running = true;
     try {
-      const rows = await many<PendingRow>(this.c.db, "SELECT * FROM node_config_pending WHERE finished_at IS NULL ORDER BY id");
+      // a job's own changes (job_hold) are the job's to confirm (services/jobs.ts)
+      const rows = await many<PendingRow>(this.c.db, "SELECT * FROM node_config_pending WHERE finished_at IS NULL AND NOT job_hold ORDER BY id");
       for (const p of rows) {
         const n = await getNodeRow(this.c.db, p.node_id);
         if (!n) continue;
@@ -307,6 +309,7 @@ export async function openPending(db: Queryable, id: string): Promise<PendingRow
  */
 export async function confirmChange(c: C, n: NodeRow, userId: string): Promise<void> {
   const p = await openPending(c.db, n.id);
+  requireNotJobHeld(p);
   if (p && p.kind === "firmware") {
     const r = await call(c, n, { method: "POST", path: "/api/fwup/confirm", timeoutMs: 10_000 });
     if (r.status >= 300) throw new HttpError(409, "node_pending_confirm", `the unit answered ${r.status}: its firmware is not waiting for a verify`);
@@ -330,6 +333,7 @@ export async function confirmChange(c: C, n: NodeRow, userId: string): Promise<v
 /** An operator reverts the unit's pending change now: signed POST /api/config/revert. */
 export async function revertChange(c: C, n: NodeRow, userId: string): Promise<void> {
   const p = await openPending(c.db, n.id);
+  requireNotJobHeld(p);
   if (p?.kind === "firmware") throw new HttpError(409, "node_pending_confirm", "a firmware install is pending: it rolls back by itself unless kept");
   const r = await call(c, n, { method: "POST", path: "/api/config/revert", timeoutMs: 15_000 });
   if (r.status === 409 || r.status === 404) throw new HttpError(409, "node_pending_confirm", "no change is waiting for its confirm on this unit");
@@ -348,12 +352,22 @@ export async function latestRevisionId(db: Queryable, nodeId: string): Promise<n
 }
 
 /** Opens a firmware install waiting for its verify (POST /api/fwup/install answered; [before]: the version it said it runs). */
-export async function openFirmwarePending(db: Queryable, n: NodeRow, userId: string, version: string, confirmS: number | null,
-  before: string | null, boot: string | null = null): Promise<PendingRow | null> {
+export async function openFirmwarePending(db: Queryable, n: NodeRow, userId: string | null, version: string, confirmS: number | null,
+  before: string | null, boot: string | null = null, job?: { id: string; hold: boolean }): Promise<PendingRow | null> {
   return one<PendingRow>(db,
-    `INSERT INTO node_config_pending (node_id, kind, state, auto_confirm, user_id, confirm_s, reboot, fw_version, fw_before, boot_before, deadline, paths)
-     VALUES ($1, 'firmware', 'applied', true, $2, $3, true, $4, $5, $6, now() + make_interval(secs => $7), '{}') RETURNING *`,
-    [n.id, userId, confirmS ?? 0, version, before ?? n.fw, boot ?? mgmtState(n).boot ?? null, FW_INSTALL_ALLOWANCE_S + (confirmS ?? 120)]);
+    `INSERT INTO node_config_pending (node_id, kind, state, auto_confirm, user_id, confirm_s, reboot, fw_version, fw_before, boot_before, deadline, paths,
+                                      job_id, job_hold)
+     VALUES ($1, 'firmware', 'applied', $8, $2, $3, true, $4, $5, $6, now() + make_interval(secs => $7), '{}', $9, $10) RETURNING *`,
+    [n.id, userId, confirmS ?? 0, version, before ?? n.fw, boot ?? (n.relay_node_id ? null : mgmtState(n).boot ?? null),
+      FW_INSTALL_ALLOWANCE_S + Math.max(confirmS ?? 120, 600), !job?.hold, job?.id ?? null, job?.hold ?? false]);
+}
+
+/** Refuses an operator's confirm or revert of a change a job decides (409 node_in_job). */
+export function requireNotJobHeld(p: PendingRow | null): void {
+  if (p?.job_hold) {
+    throw new HttpError(409, "node_in_job", `this change is a step of job #${String(p.job_id)}: the job confirms it (or stops, and the unit reverts by itself)`,
+      { jobId: String(p.job_id) });
+  }
 }
 
 export { toPending };

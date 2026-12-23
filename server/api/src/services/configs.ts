@@ -684,6 +684,8 @@ export interface PushOptions {
   confirmS?: number;
   /** With a revert timer: the server confirms once it read the change back (default true). */
   autoConfirm?: boolean;
+  /** The change is a step of this job (services/jobs.ts); `hold`: the job confirms it, not the confirmer. */
+  job?: { id: string; hold: boolean };
 }
 
 /** What a save of [config] on unit [n] would do: the paths, the guard rules, how it is sent. */
@@ -712,7 +714,10 @@ const fresh = (at: string | undefined) => !!at && Date.now() - Date.parse(at) < 
  * Why no change may go to the unit now (409 node_pending_confirm), or null: a change of the server's waits for its
  * confirm (or a firmware install for its verify), or the unit itself said lately that one does.
  */
-export function pendingBlock(n: NodeRow): HttpError | null {
+export function pendingBlock(n: NodeRow, jobId?: string): HttpError | null {
+  if (n.job && n.job.id !== jobId) {
+    return new HttpError(409, "node_in_job", `this unit is in job #${n.job.id} (${n.job.kind}): no other change until it is over`, { jobId: n.job.id });
+  }
   const p = n.pending as { finished_at: string | null; kind: string } | null;
   const open = !!p && p.finished_at == null;
   const st = mgmtState(n);
@@ -827,7 +832,7 @@ export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub
   const n = await getNodeRow(db, nodeId);
   if (!n) throw notFound();
   requireApprovedRoute(n);
-  const blocked = pendingBlock(n);
+  const blocked = pendingBlock(n, opts.job?.id);
   if (blocked) throw blocked;
   const plan = await planPush(db, ring, hub, n, config, opts.confirmS, log);
   requireAcknowledged(plan, opts.acknowledge, opts.implied);
@@ -908,8 +913,9 @@ async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRo
   if (plan.confirmS) query["confirm_s"] = String(plan.confirmS);
   if (!apply) query["apply"] = "0";
   // the boot it runs now (with a revert timer): the confirmer tells the restart that applies the change by another boot id
-  const bootBefore = plan.confirmS
-    ? ((await readMgmt(db, hub, n, routeOf(n), key).catch(() => null))?.answer.boot ?? mgmtState(n).boot ?? null)
+  // (not through a tunnel, which carries signed requests only: the restart then shows in the unit's uptime)
+  const bootBefore = plan.confirmS && !n.relay_node_id
+    ? ((await readMgmt(db, hub, n, routeOf(n), key).catch(() => null))?.answer.boot ?? null)
     : null;
   const r = await signedCall(db, ring, hub, n, { method: "POST", path: "/api/config", query, body: JSON.stringify(doc), timeoutMs: 20_000 }, log);
   const answer = (r.json && typeof r.json === "object" ? r.json : {}) as Json;
@@ -951,12 +957,13 @@ async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRo
     const revRow = await latestRow(db, "node", n.id);
     const row = await one<PendingRow>(db,
       `INSERT INTO node_config_pending (node_id, kind, state, auto_confirm, user_id, confirm_s, reboot, unit_rev, prev_unit_rev, revision_id,
-                                        prev_revision_id, boot_before, paths, deadline)
-       VALUES ($1, 'config', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + make_interval(secs => $13))
+                                        prev_revision_id, boot_before, paths, deadline, job_id, job_hold)
+       VALUES ($1, 'config', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + make_interval(secs => $13), $14, $15)
        RETURNING *`,
       // saved for the next restart: it waits for that restart (a day at most here), then for its confirm
-      [n.id, reboot || !apply ? "rebooting" : "verifying", opts.autoConfirm !== false, userId, plan.confirmS, reboot || !apply, stored.unitRev, baseUnitRev,
-        revRow?.id ?? null, latest?.id ?? null, bootBefore, plan.sent, plan.confirmS + (reboot ? REBOOT_ALLOWANCE_S : !apply ? RESTART_WAIT_S : 0)]);
+      [n.id, reboot || !apply ? "rebooting" : "verifying", opts.job?.hold ? false : opts.autoConfirm !== false, userId, plan.confirmS, reboot || !apply,
+        stored.unitRev, baseUnitRev, revRow?.id ?? null, latest?.id ?? null, bootBefore, plan.sent,
+        plan.confirmS + (reboot ? REBOOT_ALLOWANCE_S : !apply ? RESTART_WAIT_S : 0), opts.job?.id ?? null, opts.job?.hold ?? false]);
     pending = row ? toPending(row) : null;
     message += `; it reverts by itself ${plan.confirmS} s after ${apply ? "it applied" : "the restart that applies it"} unless confirmed` +
       `${opts.autoConfirm !== false ? " (the server confirms once it reads it back)" : ""}`;

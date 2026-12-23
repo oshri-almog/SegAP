@@ -156,6 +156,9 @@ export interface PendingRow {
   created_at: string | Date;
   updated_at: string | Date;
   finished_at: string | Date | null;
+  /** A job's change (services/jobs.ts), and whether the job decides its confirm. */
+  job_id?: number | string | null;
+  job_hold?: boolean;
 }
 
 const isoOf = (v: string | Date | null | undefined): string | null => (v == null ? null : iso(typeof v === "string" ? new Date(v) : v));

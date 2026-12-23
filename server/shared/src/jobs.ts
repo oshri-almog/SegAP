@@ -283,7 +283,8 @@ export function networkChangeProblems(change: NetworkChange, apCfg: J): string[]
   const region = getPath(after, "halow.region");
   const ch = getPath(after, "halow.channel");
   const bw = getPath(after, "halow.bw");
-  if (change.region !== undefined || change.channel !== undefined || change.bw !== undefined) {
+  // (a configuration without a region or width: the unit's own validator decides)
+  if ((change.region !== undefined || change.channel !== undefined || change.bw !== undefined) && region !== undefined) {
     const list = typeof region === "string" ? regionChannels(region) : null;
     if (!list) out.push(`region ${String(region)} is not in the regulatory table`);
     else if (typeof ch === "number" && typeof bw === "number" && !list.some((c) => c.ch === ch && c.bw === bw)) {

@@ -71,6 +71,8 @@ const ACTIONS: Record<NodeAction, { method: "GET" | "POST"; path: string; timeou
 };
 
 const unitName = (n: Pick<NodeRow, "name" | "hostname">) => n.name ?? n.hostname;
+/** Actions refused while the unit is in a job (they restart it, move its uplink or touch its firmware). */
+const IN_JOB_REFUSED = new Set<NodeAction>(["reboot", "fwup-install", "fwup-confirm", "factory-reset", "uplink-use", "mesh-use", "halow-switch"]);
 const errInfo = (e: unknown) => (e instanceof HttpError ? { code: e.code, message: e.message } : { code: "internal", message: (e as Error)?.message ?? String(e) });
 /** The route a call to [n] takes now, for the audit log: the phone, the target, signed or Basic. */
 function routeInfo(ctx: Ctx, n: NodeRow) {
@@ -503,6 +505,10 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
     if (b.action === "factory-reset" && (b.confirm ?? "").trim() !== unitName(n)) {
       throw badRequest(`type the unit's name (${unitName(n)}) to reset it to its factory settings`);
     }
+    // a unit in a job: nothing that restarts it, moves its uplink or touches its firmware meanwhile
+    if (n.job && IN_JOB_REFUSED.has(b.action)) {
+      throw new HttpError(409, "node_in_job", `this unit is in job #${n.job.id} (${n.job.kind}): no ${info.label.toLowerCase()} until it is over`, { jobId: n.job.id });
+    }
     const args = a.args ? parse(a.args, b.args ?? {}) : {};
     if (!a.args && b.args && Object.keys(b.args).length) throw badRequest(`${b.action} takes no arguments`);
     if (info.needsMgmt && callPath(ctx.agents, n) !== "signed") throw new HttpError(409, "node_unpaired", `${info.label} needs signed management (HaLowRouter 1.9, paired)`);
@@ -530,7 +536,7 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
         if (version) {
           const before = (res as { installed?: unknown } | null)?.installed;
           // the boot it runs now: a restart since shows as another boot id (the open GET /api/mgmt, proven with the key)
-          const m = await readMgmt(ctx.db, ctx.agents, n, routeOf(n), mgmtKey(ctx.ring, n)).catch(() => null);
+          const m = n.relay_node_id ? null : await readMgmt(ctx.db, ctx.agents, n, routeOf(n), mgmtKey(ctx.ring, n)).catch(() => null);
           const p = await openFirmwarePending(ctx.db, n, me.id, version, typeof args["confirm_s"] === "number" ? args["confirm_s"] : null,
             typeof before === "string" ? before : null, m?.answer.boot ?? null);
           return { ...(res as object), pending: p ? toPending(p) : null };

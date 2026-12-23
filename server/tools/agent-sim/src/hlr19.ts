@@ -95,6 +95,12 @@ export class MgmtUnit {
   lastOkAt = 0;
   parentPairEnabled = true;
   pending: PendingChange | null = null;
+  /** The revision last confirmed: a confirm of it again answers 200 (MGMT.md §8). */
+  lastConfirmedRev: string | null = null;
+  /** HaLowRouter 1.10 tunnel (caps.mgmt.tunnel, MGMT.md §12): the one lease of its opener (the phone on its USB). */
+  lease: { token: string; port: number; expiresAt: number; ttlS: number } | null = null;
+  /** Leases handed out (tests). */
+  leasesIssued = 0;
   /** Until when it does not answer (a restart). */
   downUntil = 0;
   fw: string;
@@ -385,6 +391,25 @@ export class MgmtUnit {
       });
     });
     return json({ ...this.fwupJson(), ok: true });
+  }
+
+  /** POST /api/mgmt/tunnel `{ttl_s}` (signed): a new lease replaces the old one. */
+  openTunnel(body: string): HttpAnswer {
+    let ttl = 300;
+    try {
+      const t = Number((JSON.parse(body || "{}") as J)["ttl_s"]);
+      if (Number.isFinite(t) && t >= 10 && t <= 3600) ttl = Math.round(t);
+    } catch {
+      /* default */
+    }
+    this.lease = { token: randomBytes(16).toString("hex"), port: 8080, expiresAt: Date.now() + ttl * 1000, ttlS: ttl };
+    this.leasesIssued += 1;
+    return json({ ok: true, port: 8080, token: this.lease.token, ttl_s: ttl, max_conns: 4, expires_s: ttl });
+  }
+
+  /** Why a tunnel connection with [token] is refused (`token`), or null. */
+  leaseProblem(token: string): string | null {
+    return this.lease && this.lease.token === token && Date.now() < this.lease.expiresAt ? null : "token";
   }
 
   confirmFirmware(): HttpAnswer {
