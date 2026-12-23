@@ -1266,9 +1266,10 @@ object HotspotController {
 
     /**
      * Prepares the board with [serial] for management over its USB console ([Rc32Prepare]: Prepare for management,
-     * and the server's usb.pair). It needn't have a link, nor USB networking. Fails with a [Rc32Prepare.PrepareError].
+     * and the server's usb.pair). It needn't have a link, nor USB networking. [fromServer]: the server's usb.pair,
+     * whose answer says what changed (no rc32.config.changed for it). Fails with a [Rc32Prepare.PrepareError].
      */
-    suspend fun prepareRc32(serial: String, plan: Rc32Prepare.Plan): Result<Rc32Prepare.Outcome> {
+    suspend fun prepareRc32(serial: String, plan: Rc32Prepare.Plan, fromServer: Boolean = false): Result<Rc32Prepare.Outcome> {
         val s = UsbLink.normalizeSerial(serial) ?: return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.INVALID, "'$serial' is not an RC32 serial number"))
         if (_root.value != true) return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, USB_NEEDS_ROOT))
         if (_usb.value?.device(s)?.tty == null) {
@@ -1283,7 +1284,9 @@ object HotspotController {
         var failure: Rc32Prepare.PrepareError? = null
         val err = rc32Op(key, "Preparing the RC32 for management... (it restarts, about 15 s)") {
             try {
-                outcome = Rc32Prepare.run(s, plan, { line -> engine.usbConsole(s, line) }, Rc32Manager.logins)
+                outcome = Rc32Prepare.run(s, plan, { line -> engine.usbConsole(s, line) }, Rc32Manager.logins) { change ->
+                    if (!fromServer) Rc32Events.configChanged(change)
+                }
                 null
             } catch (e: Rc32Prepare.PrepareError) {
                 failure = e

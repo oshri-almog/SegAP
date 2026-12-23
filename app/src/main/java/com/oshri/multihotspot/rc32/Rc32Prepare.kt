@@ -132,9 +132,13 @@ object Rc32Prepare {
 
     /**
      * Runs [plan] on the board with [serial] through [console] (one console line, its answer: hold the console
-     * meanwhile); the new admin login goes into [logins]. Throws [PrepareError].
+     * meanwhile); the new admin login goes into [logins]; [changed] hears about settings the board took. Throws
+     * [PrepareError].
      */
-    suspend fun run(serial: String, plan: Plan, console: suspend (String) -> ConsoleReply, logins: Rc32Store): Outcome {
+    suspend fun run(
+        serial: String, plan: Plan, console: suspend (String) -> ConsoleReply, logins: Rc32Store,
+        changed: (Rc32ConfigChange) -> Unit = {},
+    ): Outcome {
         val stReply = console("status")
         stReply.failure?.let { throw PrepareError(Kind.UNAVAILABLE, it) }
         val stJson = stReply.json ?: throw PrepareError(Kind.UNAVAILABLE, "The board on USB didn't answer like an RC32 with HaLowRouter")
@@ -185,7 +189,7 @@ object Rc32Prepare {
             return outcome(keys, applied = false, reboot = false, error = why, login = null, ap = null)
         }
         adminPass?.let { logins.set(serial, user, it) }
-        Rc32Events.configChanged(Rc32ConfigChange(serial, Rc32Events.VIA_CONSOLE, keys.sorted(), r.result != "OK saved, applied"))
+        changed(Rc32ConfigChange(serial, Rc32Events.VIA_CONSOLE, keys.sorted(), r.result != "OK saved, applied"))
         return outcome(keys, applied = true, reboot = r.result != "OK saved, applied", error = null,
             login = adminPass?.let { user to it }, ap = apPass)
     }

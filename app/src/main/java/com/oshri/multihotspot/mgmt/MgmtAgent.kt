@@ -905,7 +905,7 @@ object MgmtAgent {
         override fun setBoardLogin(serial: String, user: String, pass: String) = Rc32Manager.logins.set(serial, user, pass)
 
         override suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome =
-            HotspotController.prepareRc32(serial, plan).getOrThrow()
+            HotspotController.prepareRc32(serial, plan, fromServer = true).getOrThrow()
 
         override suspend fun http(
             method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long,

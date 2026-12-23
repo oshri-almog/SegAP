@@ -60,7 +60,11 @@ class Rc32PrepareTest {
         val c = console("status" to status(mgmt = false, wifi = true), "config" to """{"sys":{"admin_user":"root","admin_pass":""}}""",
             "config set" to "OK saved, rebooting")
         val logins = store()
-        val o = Rc32Prepare.run(serial, Rc32Prepare.Plan(serverPub = pub), c::talk, logins)
+        val changes = mutableListOf<com.oshri.multihotspot.rc32.Rc32ConfigChange>()
+        val o = Rc32Prepare.run(serial, Rc32Prepare.Plan(serverPub = pub), c::talk, logins) { changes += it }
+        // What the board took (keys only), for rc32.config.changed when prepared in the app.
+        assertEquals(listOf("sys.admin_pass", "sys.auto_update", "wifi.ap_pass"), changes.single().keys)
+        assertTrue(changes.single().reboot == true)
         // 1.8.x: no `mgmt pair` (the server learns why), the settings in one "config set".
         assertFalse(o.mgmt)
         assertNull(o.pair)
