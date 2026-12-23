@@ -43,8 +43,9 @@ var (
 
 // BlobPlacer is a Host that chooses where images are kept: RouterHost.
 type BlobPlacer interface {
-	// BlobDir is the folder for a new image of size bytes, or an error (*OpError) when there is no room.
-	BlobDir(size int64) (string, error)
+	// BlobDir is the folder for a new image of size bytes, or an error (*OpError) when there is no room. pending: the
+	// bytes the images already held still have to write, by folder (their files grow yet: room the check must keep).
+	BlobDir(size int64, pending map[string]int64) (string, error)
 	// BlobDirs are every folder BlobDir may choose: emptied when segapd starts.
 	BlobDirs() []string
 }
@@ -63,8 +64,8 @@ type blob struct {
 
 // BlobStore holds the images.
 type BlobStore struct {
-	// Dir is the folder for a new image of size bytes.
-	Dir func(size int64) (string, error)
+	// Dir is the folder for a new image of size bytes (pending: as BlobPlacer.BlobDir's).
+	Dir func(size int64, pending map[string]int64) (string, error)
 	Now func() time.Time
 
 	mu    sync.Mutex
@@ -78,9 +79,9 @@ func (s *BlobStore) now() time.Time {
 	return time.Now()
 }
 
-// blobFile is an image's file name: its id with the characters a path can't hold spelled out.
+// blobFile is an image's file: its id in hex, one file per id (ids may hold "." and ":").
 func blobFile(dir, id string) string {
-	return filepath.Join(dir, "blob-"+strings.NewReplacer(":", "_c", ".", "_d").Replace(id))
+	return filepath.Join(dir, "blob-"+hex.EncodeToString([]byte(id)))
 }
 
 // Reset forgets every image and empties dirs (segapd starts).
@@ -210,7 +211,12 @@ func (s *BlobStore) Put(p *BlobPut) (int64, bool, error) {
 		}
 		dir := DefaultBlobDir
 		if s.Dir != nil {
-			d, err := s.Dir(p.Size)
+			// The images held may not be written whole yet: their declared sizes still need the room.
+			pending := map[string]int64{}
+			for _, o := range s.blobs {
+				pending[filepath.Dir(o.path)] += o.size - o.received
+			}
+			d, err := s.Dir(p.Size, pending)
 			if err != nil {
 				return 0, false, err
 			}

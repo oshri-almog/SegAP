@@ -231,7 +231,9 @@ func (a *Agent) armLoop(stop <-chan struct{}) {
 			a.blobs.Sweep()
 		}
 		if due := a.arms.due(now); len(due) > 0 {
-			a.deliverArms(due)
+			// The connection that went silent: the welcomed one now (a welcome counts as a frame, so a connection
+			// welcomed since the last frame would have made the arms not due). Only that one is closed afterwards.
+			a.deliverArms(due, a.welcomedSession())
 		}
 	}
 }
@@ -273,8 +275,9 @@ func (s *arms) due(now time.Time) []*arm {
 	return out
 }
 
-// deliverArms delivers each arm, then treats the silent connection as dead (closed; reconnected as usual).
-func (a *Agent) deliverArms(list []*arm) {
+// deliverArms delivers each arm, then treats the silent connection (silent, nil if none was open) as dead: closed,
+// reconnected as usual. A connection welcomed during the delivery is left alone.
+func (a *Agent) deliverArms(list []*arm, silent *session) {
 	defer func() {
 		a.arms.mu.Lock()
 		a.arms.busy = false
@@ -314,10 +317,8 @@ func (a *Agent) deliverArms(list []*arm) {
 		}
 		a.queueArmEvent(ar.id, Evt(a.Now().UnixMilli(), "node.confirm.delivered", map[string]any{"armId": ar.id, "reason": "silent", "results": results}))
 	}
-	// The connection that went silent is dead: closed now, reconnected with the usual backoff (a new one still
-	// waiting for its welcome is left alone).
-	if ses := a.welcomedSession(); ses != nil {
-		ses.conn.CloseNow()
+	if silent != nil {
+		silent.conn.CloseNow()
 	}
 }
 

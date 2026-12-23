@@ -364,21 +364,25 @@ func (h *RouterHost) memAvailMB() int64 {
 	return kb / 1024
 }
 
-// BlobDir chooses the folder for a new image of size bytes.
-func (h *RouterHost) BlobDir(size int64) (string, error) {
-	needMB := (size + (1 << 20) - 1) >> 20
+// BlobDir chooses the folder for a new image of size bytes. The images already held there count with what they still
+// have to write (pending): two images started together must not both take the same room.
+func (h *RouterHost) BlobDir(size int64, pending map[string]int64) (string, error) {
+	mb := func(b int64) int64 { return (b + (1 << 20) - 1) >> 20 }
+	needMB := mb(size)
+	tmpNeed := mb(size + pending[blobTmpDir])
 	mem := h.memAvailMB()
 	tmpFree := ts.FreeMB(h.Sys, "/tmp")
-	tmpFits := tmpFree < 0 || tmpFree >= needMB+1
-	if tmpFits && (mem < 0 || mem-needMB >= blobRAMSpareMB) {
+	tmpFits := tmpFree < 0 || tmpFree >= tmpNeed+1
+	if tmpFits && (mem < 0 || mem-tmpNeed >= blobRAMSpareMB) {
 		return blobTmpDir, nil
 	}
 	if st := h.storage(); st != nil {
-		if free := ts.FreeMB(h.Sys, st.Path); free < 0 || free >= needMB+1 {
-			return st.Path + blobStorageSub, nil
+		dir := st.Path + blobStorageSub
+		if free := ts.FreeMB(h.Sys, st.Path); free < 0 || free >= mb(size+pending[dir])+1 {
+			return dir, nil
 		}
 	}
-	if tmpFits && mem-needMB >= blobRAMTightMB {
+	if tmpFits && mem >= 0 && mem-tmpNeed >= blobRAMTightMB {
 		return blobTmpDir, nil
 	}
 	return "", &OpError{Code: CodeUnavailable, Message: "Not enough memory or SegAP storage on this router for a firmware image of " +

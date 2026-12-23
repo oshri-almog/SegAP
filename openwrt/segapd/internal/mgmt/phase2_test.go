@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -742,4 +744,124 @@ func TestCapsHavePhase2(t *testing.T) {
 			t.Fatal(c)
 		}
 	}
+}
+
+// ---------------------------------------------------------------- review fixes
+
+func TestBlobFilesAreOnePerID(t *testing.T) {
+	ids := []string{"a:", "a_c", "a.", "a_d", "a_", "a__"}
+	seen := map[string]string{}
+	for _, id := range ids {
+		f := blobFile("/tmp/x", id)
+		if o, dup := seen[f]; dup {
+			t.Fatalf("%q and %q share %s", o, id, f)
+		}
+		seen[f] = id
+	}
+	a, _ := p2Agent(t, newFakeHost())
+	one, two := []byte("first fictional image"), []byte("second fictional image!")
+	for _, x := range []struct {
+		id  string
+		img []byte
+	}{{"a:", one}, {"a_c", two}} {
+		if o := p2Run(a, "node.blob.put", map[string]any{"blobId": x.id, "size": len(x.img), "sha256": sha(x.img), "offset": 0, "data": b64(x.img)}, 10000); o.err != nil {
+			t.Fatal(x.id, o.err)
+		}
+	}
+	for id, img := range map[string][]byte{"a:": one, "a_c": two} {
+		f, size, done, err := a.blobs.openBlob(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(f)
+		done()
+		if size != int64(len(img)) || string(data) != string(img) {
+			t.Fatalf("%s: %q", id, data)
+		}
+	}
+}
+
+func TestBlobPlacementCountsWhatHeldImagesStillWrite(t *testing.T) {
+	a, _ := p2Agent(t, newFakeHost())
+	dir := a.BlobDir
+	var seen []map[string]int64
+	a.blobs.Dir = func(size int64, pending map[string]int64) (string, error) {
+		seen = append(seen, pending)
+		return dir, nil
+	}
+	big := make([]byte, 400000)
+	if o := p2Run(a, "node.blob.put", map[string]any{"blobId": "fw1", "size": len(big), "sha256": sha(big), "offset": 0, "data": b64(big[:100000])}, 10000); o.err != nil {
+		t.Fatal(o.err)
+	}
+	if o := p2Run(a, "node.blob.put", map[string]any{"blobId": "fw2", "size": 10, "sha256": sha(big[:10]), "offset": 0, "data": b64(big[:10])}, 10000); o.err != nil {
+		t.Fatal(o.err)
+	}
+	if len(seen) != 2 || len(seen[0]) != 0 || seen[1][dir] != 300000 {
+		t.Fatalf("%v", seen)
+	}
+
+	// The router: two 8 MiB images started together don't both go to a /tmp with room for one.
+	f := system.NewFake()
+	f.Files["/proc/meminfo"] = []byte("MemTotal: 125000 kB\nMemAvailable: 60000 kB\n")
+	f.Queries["df -Pk /tmp"] = "Filesystem 1024-blocks Used Available Capacity Mounted on\ntmpfs 62000 1000 61000 2% /tmp\n"
+	f.Files["/proc/mounts"] = []byte("/dev/sda1 /mnt/sda1 ext4 rw,relatime 0 0\n")
+	f.Dirs["/mnt/sda1"] = []string{"segap"}
+	f.Queries["df -Pk /mnt/sda1"] = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 30000000 1000 29999000 1% /mnt/sda1\n"
+	h := &RouterHost{Sys: f}
+	const mib = 1 << 20
+	if d, err := h.BlobDir(8*mib, nil); err != nil || d != blobTmpDir {
+		t.Fatal(d, err)
+	}
+	if d, err := h.BlobDir(8*mib, map[string]int64{blobTmpDir: 8 * mib}); err != nil || d != "/mnt/sda1/segap/blobs" {
+		t.Fatal(d, err)
+	}
+	// without SegAP storage: /tmp while it still fits tightly, else no room
+	f.Files["/proc/mounts"] = []byte("")
+	if d, err := h.BlobDir(8*mib, map[string]int64{blobTmpDir: 8 * mib}); err != nil || d != blobTmpDir {
+		t.Fatal(d, err)
+	}
+	f.Files["/proc/meminfo"] = []byte("MemAvailable: 30000 kB\n")
+	if _, err := h.BlobDir(8*mib, map[string]int64{blobTmpDir: 8 * mib}); relayCode(err) != "unavailable" {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyTheSilentConnectionIsClosedAfterADelivery(t *testing.T) {
+	h := p2Host("192.168.4.1")
+	a, _ := p2Agent(t, h)
+	pipe := func() (*session, net.Conn) {
+		x, y := net.Pipe()
+		ses := &session{conn: NewConn(x, nil, true), welcomed: true}
+		return ses, y
+	}
+	silent, silentPeer := pipe()
+	fresh, freshPeer := pipe()
+	a.mu.Lock()
+	a.ses = fresh // welcomed during the delivery
+	a.mu.Unlock()
+	r, err := parseArmedConfirm(relayArgs(t, mustJSON(confirmArgs(map[string]any{"ip": "192.168.150.100"}, "1a2b3c4d5e6f7081"))), h.relay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.deliverArms([]*arm{{id: "j1", down: time.Second, valid: time.Minute, received: time.Now(), reqs: []*relayReq{r}}}, silent)
+	closed := func(c net.Conn) bool {
+		_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, err := c.Read(make([]byte, 1))
+		var ne net.Error
+		return !(errors.As(err, &ne) && ne.Timeout())
+	}
+	if !closed(silentPeer) {
+		t.Fatal("the silent connection stayed open")
+	}
+	if closed(freshPeer) {
+		t.Fatal("the connection welcomed meanwhile was closed")
+	}
+	if len(confirmCalls(h)) != 1 {
+		t.Fatal(confirmCalls(h))
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

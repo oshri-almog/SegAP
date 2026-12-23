@@ -213,7 +213,7 @@ func (a *Agent) initLocked() {
 		if dir == "" {
 			dir = DefaultBlobDir
 		}
-		a.blobs.Dir = func(int64) (string, error) { return dir, nil }
+		a.blobs.Dir = func(int64, map[string]int64) (string, error) { return dir, nil }
 		a.blobs.Reset([]string{dir})
 	}
 }
@@ -600,6 +600,8 @@ func (a *Agent) onText(s *Settings, ses *session, data []byte) {
 	switch m.T {
 	case "welcome":
 		w := ParseWelcome(data)
+		// The welcome is a frame (counted before the connection is welcomed: see armLoop).
+		a.arms.frame(a.Now())
 		ses.mu.Lock()
 		ses.welcomed = true
 		ses.mu.Unlock()
@@ -612,7 +614,6 @@ func (a *Agent) onText(s *Settings, ses *session, data []byte) {
 				a.Logf("mgmt: %v", err)
 			}
 		}
-		a.arms.frame(a.Now())
 		a.setPhase(PhaseConnected, "", time.Time{})
 		a.Logf("mgmt: connected to %s", s.DisplayName())
 		a.confirmNow("the server answered again")
