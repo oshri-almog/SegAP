@@ -136,6 +136,16 @@ details reduced to the problem strings or the device's `agentCode`.
 | POST `/devices/:id/ts/authkey` | A | `{ group, key }` \| `{ group, auto: true }` → `{ state, method: "key"\|"auto", tag }`. `key`: an auth key (`tskey-auth-…`, else 400 without echoing it); `auto`: the server creates a single-use, pre-approved key that expires after 1 h, with the node tag (TsNodeKeys; 409 `tailscale_no_credentials` with what is missing when it cannot, 502 `tailscale_api` when Tailscale refuses, e.g. a tag the OAuth client may not give). The key goes to the router once (`ts.authkey`, up to 60 s), is never stored, logged or audited, and a created one is revoked once the router answered (a node logged in with it stays), or 5 minutes later after a timeout (the router may still be using it). 409 `conflict` while another login or logout of that node runs, or another key for the device is out; 429 `rate_limited` past 6 keys an hour; the router's refusal as 502 `device_error` / 400 `invalid`, its timeout as 504 `device_timeout`. Clears the network from `tsLoginPaused` | 10 |
 | POST `/devices/:id/ts/logout` | A | `{ group }` → `{ state }`: logs the node out (`ts.logout`) and adds the network to `tsLoginPaused` | 10 |
 
+**A router's SegAP software** (segapd 0.6+, cap `segapd.upgrade`): the router itself lists the releases (GitHub tags
+`openwrt-v<version>`) and upgrades from one (it fetches the release's files, checks each against its SHA256SUMS, and
+upgrades detached: the old version comes back when the new one doesn't install or start).
+
+| Route | Role | Request → response |
+|---|---|---|
+| GET `/devices/:id/software` | O | `{ supported, version, status?, releases?, releasesError? }`. Without the cap: `{ supported: false, version }`. `status`: `{ running, current, edition: full\|launcher\|lite, fetch?: { phase: fetching\|failed\|started, version, files, done, message }, result?, log? }`; `releases`: `{ current, edition, releases: [{ version, name, prerelease, published, url }], newer? }`, or null with `releasesError` when the router can't reach GitHub. Phones: 400 |
+| GET `/devices/:id/software/status` | O | `status` alone (polled while an upgrade runs; 423 while the router reconnects after SegAP's restart). 409 without the cap |
+| POST `/devices/:id/software/upgrade` | A | `{ version }` (`0.6.0-1`) → the router's plan `{ phase: "fetching", version, from, edition, files }` (op `segapd.upgrade`). 409 without the cap; the router's refusal as its error. Rate limit 5 a minute. Audited (`device.segapd.upgrade`), refusals too |
+
 **Automatic login** (`tsAutoLogin`: on for routers when they enroll, never on for phones; admins switch it with PATCH):
 when a connected router reports a node in `NeedsLogin`, the server logs it in by itself the same way as `auto: true`
 (the same checks and limits), once per NeedsLogin episode. Every live report counts: an episode ends when the node
