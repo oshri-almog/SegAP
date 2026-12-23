@@ -502,6 +502,8 @@ export interface NodeFwup {
   /** 1.9: the running image waits for its verify; rolls back after `remainingS`. */
   pendingVerify: boolean | null;
   remainingS: number | null;
+  /** 1.9: what became of the last image on trial ("kept 1.9.0 (healthy for 60 s)", a rollback…). */
+  verifyNote?: string | null;
   at: string;
 }
 

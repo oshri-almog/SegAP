@@ -127,6 +127,7 @@ export function parseFwup(raw: unknown): Omit<NodeFwup, "at"> | null {
     error: str(f["error"]),
     pendingVerify: bool(f["pending_verify"]),
     remainingS: num(f["remaining_s"]),
+    verifyNote: str(f["verify_note"]),
   };
 }
 

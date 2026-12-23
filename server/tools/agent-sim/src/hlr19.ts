@@ -104,6 +104,8 @@ export class MgmtUnit {
   fwDone = 0;
   fwTotal = 0;
   fwVerify: { until: number; needConfirm: boolean } | null = null;
+  /** What became of the last image on trial (GET /api/fwup verify_note). */
+  fwNote = "";
   /** Versions that fail their health check after the restart and roll back by themselves. */
   badFirmware = new Set<string>();
   /** Every signed request it admitted: method, path, args, body (tests). */
@@ -346,6 +348,7 @@ export class MgmtUnit {
       installed: this.fw, board: this.opts.board, state: this.fwState, latest: "1.9.1", newer: this.fw !== "1.9.1", asset: "", checked_s: 5,
       error: "", installing: this.fwInstalling, done: this.fwDone, total: this.fwTotal, auto: { on: false, hour: 4, clock: true, last: "", skip: "" },
       pending_verify: !!this.fwVerify, remaining_s: this.fwVerify ? Math.max(0, Math.ceil((this.fwVerify.until - now) / this.opts.scaleMs)) : 0,
+      verify_note: this.fwNote,
     };
   }
 
@@ -379,8 +382,11 @@ export class MgmtUnit {
         this.fwVerify = null;
         if (bad || verify.needConfirm) {
           // no verify (or unhealthy): back to the previous image
+          this.fwNote = `rolled back from ${version} (${bad ? "not healthy" : "not confirmed"})`;
           this.fw = this.fwBefore ?? this.fw;
           this.reboot();
+        } else {
+          this.fwNote = `kept ${version} (healthy for 60 s)`;
         }
       });
     });
@@ -390,6 +396,7 @@ export class MgmtUnit {
   confirmFirmware(): HttpAnswer {
     if (!this.fwVerify) return json({ ok: false, error: "nothing waits for a verify" }, 409);
     this.fwVerify = null;
+    this.fwNote = `kept ${this.fw} (healthy and confirmed)`;
     return json({ ok: true });
   }
 }

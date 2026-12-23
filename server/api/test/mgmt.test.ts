@@ -362,6 +362,30 @@ describe("actions", () => {
     expect(sim.units[USB]!.fwVerify).toBeNull();
   });
 
+  it("follows a forced reinstall of the version it runs until the unit restarted into it, then confirms it", async () => {
+    // the version proves nothing here: the unit runs 1.9.1 before and after; a slow download leaves time to get it wrong
+    sim.opts.fwInstallMs = 4000;
+    try {
+      const before = sim.httpCalls.filter((x) => x["path"] === "/api/fwup/confirm").length;
+      const r = await t.api("POST", `/api/v1/nodes/${apId}/action`, { action: "fwup-install", args: { version: "1.9.1", force: true, confirm_s: 60 } }, "op");
+      expect(r.status).toBe(200);
+      expect(r.json.pending).toMatchObject({ kind: "firmware", fwVersion: "1.9.1", fwBefore: "1.9.1" });
+      // while it downloads: not finished
+      await t.ctx.confirmer!.tick();
+      expect((await node(apId)).mgmt.pending.state).not.toBe("confirmed");
+      const p = await confirmUntil(async () => {
+        const n = await node(apId);
+        return n.mgmt.pending?.kind === "firmware" && n.mgmt.pending.finishedAt ? n.mgmt.pending : null;
+      }, "the reinstall kept", 30_000);
+      expect(p.state).toBe("confirmed");
+      expect(sim.httpCalls.filter((x) => x["path"] === "/api/fwup/confirm").length).toBe(before + 1);
+      expect(sim.units[USB]!.fwVerify).toBeNull();
+      expect(sim.units[USB]!.fwNote).toMatch(/^kept 1\.9\.1/);
+    } finally {
+      sim.opts.fwInstallMs = 500;
+    }
+  });
+
   it("records a firmware that rolled back by itself", async () => {
     sim.units[USB]!.badFirmware.add("1.9.2");
     const r = await t.api("POST", `/api/v1/nodes/${apId}/action`, { action: "fwup-install", args: { version: "1.9.2", force: true } }, "op");

@@ -181,6 +181,17 @@ async function stepConfig(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   if (p.auto_confirm) await confirmOnUnit(c, { ...p, unit_rev: unitRev }, n, null);
 }
 
+/** Whether the unit restarted since install [p] began: another boot id than then, else a boot time after it. */
+async function restartedSinceStart(c: C, p: PendingRow, n: NodeRow): Promise<boolean> {
+  if (p.boot_before) {
+    const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
+    if (m?.answer.boot) return m.answer.boot !== p.boot_before;
+  }
+  const raw = (await readUnitStatus(c.db, c.ring, c.agents, n, c.log).catch(() => null)) as Record<string, unknown> | null;
+  const boot = bootTime(raw);
+  return boot !== null && boot > new Date(p.created_at).getTime() / 1000 + 1;
+}
+
 /** One step of firmware install [p]. */
 async function stepFirmware(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   const now = Date.now();
@@ -200,6 +211,22 @@ async function stepFirmware(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   await recordMgmt(c.db, n.id, { fwup: { ...fw, at: new Date().toISOString() } });
   if (fw.installed) await exec(c.db, "UPDATE nodes SET fw = $2 WHERE id = $1 AND fw IS DISTINCT FROM $2", [n.id, fw.installed]);
   if (fw.installed && p.fw_version && fw.installed === p.fw_version) {
+    if (p.fw_before === p.fw_version) {
+      // a reinstall of the version it runs (force): the version proves nothing until the install is over and the unit
+      // restarted into the new image; then its verify note tells a kept image from a rolled-back one
+      if (fw.state !== "idle" || fw.installing) {
+        if (p.state === "applied" && fw.state) await update(c, p, { message: `installing: ${fw.state}` });
+        return;
+      }
+      if (!fw.pendingVerify && !(await restartedSinceStart(c, p, n))) {
+        if (now > deadline + GIVE_UP_S * 1000) await finish(c, p, n, "failed", `the unit still runs its previous image of ${fw.installed}: the install did not start`);
+        return;
+      }
+      if (!fw.pendingVerify && fw.verifyNote && !/^kept\b/i.test(fw.verifyNote)) {
+        await finish(c, p, n, "reverted", `the new image of ${fw.installed} was not kept: ${fw.verifyNote}`);
+        return;
+      }
+    }
     if (fw.pendingVerify) {
       if (p.state !== "verifying") await update(c, p, { state: "verifying", message: "the new firmware runs: waiting for its verify", ...(fw.remainingS !== null ? { deadlineInS: fw.remainingS } : {}) });
       if (p.auto_confirm) {
