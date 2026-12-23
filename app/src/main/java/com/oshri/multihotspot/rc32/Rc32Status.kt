@@ -206,6 +206,7 @@ data class Rc32Status(
                         mask = m.optBoolean("mask"),
                         paired = st?.takeIf { it.has("paired") }?.optBoolean("paired"),
                         kid = st?.optString("kid", "")?.takeIf { it.isNotBlank() },
+                        fm = factoryMac(st?.opt("fm")),
                     )
                 },
             )
@@ -217,10 +218,58 @@ data class Rc32Status(
 
 /**
  * Signed management on the board (HaLowRouter 1.9, docs/MGMT.md §10): [mask] = it masks its secrets in GET
- * /api/config ("" with *_set flags; "" on POST keeps them; open networks are explicit); [paired] and [kid] from
- * sys.mgmt (null: not reported).
+ * /api/config ("" with *_set flags; "" on POST keeps them; open networks are explicit); [paired], [kid] and its
+ * factory MAC [fm] ("0E:5E:A1:00:00:42") from sys.mgmt (null: not reported).
  */
-data class Rc32Mgmt(val mask: Boolean, val paired: Boolean?, val kid: String?)
+data class Rc32Mgmt(val mask: Boolean, val paired: Boolean?, val kid: String?, val fm: String? = null)
+
+/** A HaLowRouter unit's signed management (HaLowRouter 1.9), as far as SegAP can tell. */
+enum class MgmtState {
+    /** Firmware before 1.9: no signed management (the server can only read it, or use remote admin). */
+    NONE,
+    /** 1.9, not paired with a management server yet. */
+    CAPABLE,
+    PAIRED,
+}
+
+/**
+ * A unit's signed management for the screens: [state], and its factory MAC [fm] (how the management server knows it;
+ * null when the unit doesn't share it). SegAP holds no keys: managing it is the server's business.
+ */
+data class UnitMgmt(val state: MgmtState, val fm: String?)
+
+/**
+ * [unit]'s signed management: from its own status ([status], an RC32 on the phone's USB: authoritative) when there
+ * is one, else from what its record in /api/clients says (`mg`, `fm`); [fallbackFm] (an RC32's serial, its factory
+ * MAC) when neither gives the factory MAC. null: nothing known (no record says, firmware before 1.9 shares nothing).
+ */
+fun unitMgmt(unit: Rc32Unit?, status: Rc32Status?, fallbackFm: String? = null): UnitMgmt? {
+    val m = status?.mgmt
+    val fm = m?.fm ?: unit?.fm ?: factoryMac(fallbackFm)
+    val fromRecord = when (unit?.mg) {
+        2 -> MgmtState.PAIRED
+        1 -> MgmtState.CAPABLE
+        0 -> MgmtState.NONE
+        else -> null
+    }
+    val state = when {
+        m?.paired == true -> MgmtState.PAIRED
+        m?.paired == false -> MgmtState.CAPABLE
+        m != null -> fromRecord?.takeIf { it != MgmtState.NONE } ?: MgmtState.CAPABLE
+        fromRecord != null -> fromRecord
+        // A status without caps.mgmt: firmware before 1.9.
+        status != null -> MgmtState.NONE
+        else -> return null
+    }
+    return UnitMgmt(state, fm)
+}
+
+/** A factory MAC as the management server writes it ("0E:5E:A1:00:00:42"), from 12 hex digits with or without separators. */
+fun factoryMac(v: Any?): String? {
+    val hex = (v as? String)?.filter { it != ':' && it != '-' }?.takeIf { it.length == 12 && it.all { c -> c.isDigit() || c.lowercaseChar() in 'a'..'f' } }
+        ?: return null
+    return hex.uppercase().chunked(2).joinToString(":")
+}
 
 /** A HaLowRouter unit in the HaLow network (/api/clients units[]); index 0 is the one asked. */
 data class Rc32Unit(
@@ -241,6 +290,10 @@ data class Rc32Unit(
     val upRttMs: Int? = null,
     val upLoss: Int? = null,
     val upAgeS: Long? = null,
+    /** HaLowRouter 1.9: its factory MAC ("0E:5E:A1:00:00:42"), null when not shared. */
+    val fm: String? = null,
+    /** HaLowRouter 1.9: its signed management, 0 not capable, 1 capable, 2 paired; null when not shared. */
+    val mg: Int? = null,
 )
 
 /** A device somewhere in the HaLow network, as one RC32 sees it (/api/clients devices[]). */
@@ -293,6 +346,7 @@ data class Rc32Clients(
                     parent = it.optString("parent", ""), fw = it.optString("fw", ""), self = it.optBoolean("self"),
                     ageS = optLong(it, "age_s"), upRssi = optInt(it, "up_rssi"), upRttMs = optInt(it, "up_rtt_ms"),
                     upLoss = optInt(it, "up_loss"), upAgeS = optLong(it, "up_age_s"),
+                    fm = factoryMac(it.opt("fm")), mg = optInt(it, "mg")?.takeIf { m -> m in 0..2 },
                 )
             },
             devices = objects(o.optJSONArray("devices")).mapNotNull {

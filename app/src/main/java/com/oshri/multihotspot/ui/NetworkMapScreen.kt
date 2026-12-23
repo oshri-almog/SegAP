@@ -97,6 +97,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.Role
@@ -131,6 +132,7 @@ import com.oshri.multihotspot.netmap.NetworkMap
 import com.oshri.multihotspot.netmap.Reply
 import com.oshri.multihotspot.netmap.layoutKey
 import com.oshri.multihotspot.netmap.layoutMap
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.rc32.Rc32Manager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -142,7 +144,8 @@ import kotlin.math.roundToInt
 /**
  * The network map (over the tabs): every device SegAP knows of, the phone's hotspot devices and the HaLow networks
  * behind its RC32s, as a map ([NetworkMap], laid out like HaLowRouter's) and as a list, each device's addresses ready
- * to copy. [onManageRc32] opens Manage RC32 for a link's board.
+ * to copy. [onManageRc32] opens Manage RC32 for a link's board. HaLowRouter units show their signed management and,
+ * while the phone is enrolled with a management server, open their page there ([MANAGE_ON_SERVER]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,6 +154,9 @@ fun NetworkMapScreen(onDone: () -> Unit, onManageRc32: (String) -> Unit) {
     val status by HotspotController.status.collectAsStateWithLifecycle()
     val usb by HotspotController.usb.collectAsStateWithLifecycle()
     val rc32 by Rc32Manager.states.collectAsStateWithLifecycle()
+    val mgmt by MgmtAgent.settings.collectAsStateWithLifecycle()
+    val serverUrl = mgmt?.takeIf { !it.removed }?.serverUrl
+    val uri = LocalUriHandler.current
     val caps = capabilities()
     val context = LocalContext.current
     val phoneName = remember {
@@ -244,6 +250,7 @@ fun NetworkMapScreen(onDone: () -> Unit, onManageRc32: (String) -> Unit) {
                 onDismiss = { selected = null },
                 onShowOnMap = if (tab != 0) ({ selected = null; highlight = node.key; tab = 0; focus = node.key to ((focus?.second ?: 0) + 1) }) else null,
                 onManage = node.linkId?.let { id -> { selected = null; onManageRc32(id) } },
+                onManageOnServer = serverUrl?.let { url -> node.mgmt?.fm?.let { fm -> { uri.openUri(serverUnitUrl(url, fm)) } } },
             )
         }
     }
@@ -676,6 +683,7 @@ private fun DeviceRow(n: MapNode, map: NetworkMap, onClick: () -> Unit, onCopy: 
                         n.kind == MapKind.PHONE -> { Spacer(Modifier.width(6.dp)); Tag("this phone") }
                         n.isRouter -> { Spacer(Modifier.width(6.dp)); Tag("router") }
                     }
+                    n.mgmt?.let { unitMgmtTag(it) }?.let { Spacer(Modifier.width(6.dp)); Tag(it) }
                 }
                 Text(
                     listOfNotNull(ipText(n), n.connLabel.ifBlank { null }).joinToString(" · "),
@@ -738,6 +746,7 @@ private fun DeviceSheet(
     onDismiss: () -> Unit,
     onShowOnMap: (() -> Unit)?,
     onManage: (() -> Unit)?,
+    onManageOnServer: (() -> Unit)?,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // Scrolls: an RC32 has several addresses, and landscape or a large font leaves little height.
@@ -760,6 +769,8 @@ private fun DeviceSheet(
             // The phone's own MAC isn't known to SegAP (Android hides it); every other device has one.
             if (node.mac != null || node.kind != MapKind.PHONE) CopyRow("MAC address", node.mac, onCopy)
             if (node.hostname != null) CopyRow("Name", node.hostname, onCopy)
+            // How the management server knows a HaLowRouter unit (its USB serial, for an RC32).
+            node.mgmt?.fm?.takeIf { !it.equals(node.mac, ignoreCase = true) }?.let { CopyRow("Factory MAC", it, onCopy) }
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
 
             InfoRow("Connection", node.connLabel.ifBlank { null })
@@ -784,6 +795,7 @@ private fun DeviceSheet(
             }
             InfoRow("Last seen", node.lastSeenS?.let { ago(it) } ?: if (!node.active) "a while ago" else null)
             InfoRow("Firmware", node.fw?.let { "HaLowRouter $it" })
+            InfoRow("Management", node.mgmt?.let { unitMgmtText(it) })
             val kids = map.children(node.key)
             if (node.kind != MapKind.INTERNET && kids.isNotEmpty()) InfoRow("Connected to it", "${kids.size} device${if (kids.size == 1) "" else "s"}")
 
@@ -796,6 +808,7 @@ private fun DeviceSheet(
                 }
                 if (onShowOnMap != null) OutlinedButton(onClick = onShowOnMap) { Text("Show on map") }
                 if (onManage != null) FilledTonalButton(onClick = onManage) { Text("Manage RC32") }
+                if (onManageOnServer != null) OutlinedButton(onClick = onManageOnServer) { Text(MANAGE_ON_SERVER) }
             }
         }
     }
@@ -863,6 +876,8 @@ internal fun deviceText(n: MapNode, map: NetworkMap): String = buildList {
         crossSignals(cl, map).forEach { (who, rssi) -> add("  Signal at $who: $rssi dBm") }
     }
     n.fw?.let { add("Firmware: HaLowRouter $it") }
+    n.mgmt?.let { add("Management: ${unitMgmtText(it)}") }
+    n.mgmt?.fm?.let { add("Factory MAC: $it") }
 }.joinToString("\n")
 
 /** Every device as tab-separated rows with a header (pastes into a spreadsheet as a table), in map order. */

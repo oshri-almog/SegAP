@@ -54,6 +54,7 @@ import com.oshri.multihotspot.engine.UsbStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.UsbLink
 import com.oshri.multihotspot.rc32.RemoteDevice
+import com.oshri.multihotspot.rc32.UnitMgmt
 import kotlinx.coroutines.launch
 
 /** What the Networks tab's USB part shows, read once from the controller's flows. */
@@ -69,6 +70,8 @@ class UsbView(
     /** The hotspot is starting or stopping: a console operation waits for it (one root shell). */
     val hotspotBusy: String?,
     val hotspotRunning: Boolean,
+    /** Each link's HaLowRouter units' signed management (from its RC32's /api/clients), by link id. */
+    val units: Map<String, List<UnitMgmt?>> = emptyMap(),
 )
 
 /**
@@ -206,6 +209,7 @@ private fun UsbLinkCard(v: UsbView, link: UsbLink, color: Color, onEdit: () -> U
                     if (reach.isNotEmpty()) Tag("Can reach ${reach.joinToString(", ")}")
                     if (reachIn.isNotEmpty()) Tag("Reached from ${reachIn.joinToString(", ")}")
                     if (devices > 0) Tag("$devices device${if (devices == 1) "" else "s"} via HaLow")
+                    usbUnitsMgmtTag(v.units[link.id].orEmpty())?.let { Tag(it) }
                 }
             }
         }
