@@ -301,6 +301,24 @@ export class DemoBackend {
       if (!p.online) return fail(423, "offline", "the phone is offline");
       return ok({ text: phoneLog(p, q.get("kind") ?? "app", Number(q.get("lines")) || 300) });
     }
+    if (sub === "software" || sub === "software/status" || sub === "software/upgrade") {
+      // a router's SegAP software (routes/software.ts): the demo's routers list one newer release and upgrade at once
+      if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
+      if (!p.online) return fail(423, "offline", "the device is not connected");
+      const release = { version: "0.6.0-1", name: "SegAP for OpenWrt 0.6.0-1", prerelease: true, published: "2026-12-23T08:00:00Z" };
+      const status = { running: false, current: p.appVersion, edition: "full", ...(p.lastUpgrade ? { result: p.lastUpgrade } : {}) };
+      if (sub === "software" && m === "GET")
+        return ok({ supported: true, version: p.appVersion, status, releasesError: null,
+          releases: { current: p.appVersion, edition: "full", releases: [release], ...(p.appVersion !== release.version ? { newer: release.version } : {}) } });
+      if (sub === "software/status" && m === "GET") return ok(status);
+      if (sub === "software/upgrade" && m === "POST") {
+        const v = str(b, "version") ?? "";
+        if (v !== release.version) return invalid(`there is no release ${v}`);
+        p.lastUpgrade = { ok: true, from: p.appVersion, to: v, message: `segap ${p.appVersion} -> ${v}: done` };
+        p.appVersion = v;
+        return ok({ phase: "started", version: v, from: p.lastUpgrade.from, edition: "full", files: [] });
+      }
+    }
     if (sub === "ts" && m === "GET") {
       // the login links, as the server keeps them (in memory, admins only, never in the telemetry)
       const links = (p.ts ?? []).filter((n) => n.state === "NeedsLogin" && n.authUrl).map((n) => ({ group: n.group, authUrl: n.authUrl!, at: new Date().toISOString() }));

@@ -33,6 +33,7 @@ import { BatteryText } from "./DevicesPage";
 import { AccessBadges } from "./config/shared";
 import { deviceNoun, isRouter } from "../../components/deviceType";
 import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
+import { RouterSoftwareCard } from "./RouterSoftware";
 import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 
 function offlineTip(online: boolean, noun: "phone" | "router" = "phone"): string | undefined {
@@ -420,6 +421,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
       </Grid>
       {router && <RadiosAndUplinks tel={tel} />}
       {router && <TailscaleNodesCard device={device} tel={tel} />}
+      {router && <RouterSoftwareCard device={device} />}
       <ClientsCard clients={tel.clients} noun={noun} />
       <Stack gap="sm">
         <Text fw={600} size="sm" tt="uppercase" c="dimmed">

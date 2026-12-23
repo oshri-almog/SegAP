@@ -160,6 +160,8 @@ export class SimAgent {
   tsDelayMs = 0;
   /** For tests of a device that claims to be what it is not: rewrites its hello before it is sent. */
   helloHook: ((hello: J) => J) | null = null;
+  /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
+  opHook: ((op: string, args: J) => { ok?: J; err?: { code: string; message: string } } | null) | null = null;
 
   constructor(public opts: SimOptions) {
     this.log = opts.log ?? (() => {});
@@ -446,6 +448,9 @@ export class SimAgent {
     const id = m["id"];
     const args = (m["args"] ?? {}) as J;
     try {
+      const hooked = this.opHook?.(String(m["op"]), args);
+      if (hooked?.err) return this.err(id, hooked.err.code, hooked.err.message);
+      if (hooked) return this.ok(id, hooked.ok ?? {});
       switch (m["op"]) {
         case "config.get":
           return this.ok(id, { config: this.config, rev: this.configRev });

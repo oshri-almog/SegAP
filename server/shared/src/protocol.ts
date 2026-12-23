@@ -314,7 +314,8 @@ export interface Welcome {
 export type AgentOp =
   | "config.get" | "config.put" | "profile.select" | "hotspot.start" | "hotspot.stop" | "network.enable"
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
-  | "ts.authkey" | "ts.logout";
+  | "ts.authkey" | "ts.logout"
+  | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;

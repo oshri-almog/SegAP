@@ -56,6 +56,8 @@ export interface PhoneModel {
   android: string;
   root: boolean;
   appVersion: string;
+  /** A router's last upgrade from a release (the demo's software card). */
+  lastUpgrade?: { ok: boolean; from: string; to: string; message: string };
   enrolledAt: number;
   connectedAt: number | null;
   lastSeenAt: number;
