@@ -281,7 +281,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     await mustExist(id);
     const b = parse(tsNodeLogoutSchema, req.body);
-    return tsNodes(ctx).logout(id, b.group, { userId: me.id, ip: req.ip });
+    return tsNodes(ctx).logout(id, b.group, { userId: me.id, ip: req.ip }, b.removeMachine === true);
   });
 
   app.get("/api/v1/devices/:id/series", async (req) => {

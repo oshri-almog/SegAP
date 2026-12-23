@@ -22,7 +22,7 @@
  * them), and served to admins only (GET /devices/:id/ts). Everything about a device but its key count is forgotten when
  * it disconnects, and a node's state an hour after its last report and failure.
  */
-import { parseTsKey, tsNodeResultSchema, type DeviceTsInfo, type Platform, type TsAutoAttempt, type TsNodeKeys,
+import { parseTsKey, tsNodeResultSchema, type DeviceTailnetRemoval, type DeviceTsInfo, type Platform, type TsAutoAttempt, type TsNodeKeys,
   type TsNodeLoginResult, type TsNodeTelemetry } from "@segap/shared";
 import { audit } from "./audit.js";
 import { background } from "./background.js";
@@ -75,7 +75,7 @@ interface NodeState {
   last: TsAutoAttempt | null;
 }
 
-interface DeviceTs { id: string; name: string; platform: Platform; ts_auto_login: boolean; ts_login_paused: string[] }
+interface DeviceTs { id: string; name: string; platform: Platform; ts_auto_login: boolean; ts_login_paused: string[]; last_tel: unknown }
 
 const NO_TAILSCALE: TsNodeKeys = { tag: null, source: null, canMint: false, reason: "Tailscale control is not set up on this server" };
 
@@ -319,7 +319,12 @@ export class TsNodeLogins {
   }
 
   /** POST /devices/:id/ts/logout: logs the node out and pauses automatic login for it. */
-  async logout(deviceId: string, group: string, a: Actor): Promise<{ state: string | null }> {
+  /**
+   * Logs a network's node out (and pauses its automatic login). removeMachine: then deletes its machine from the
+   * tailnet through the Tailscale API (by the node ID the router answered, else its last telemetry's), so the admin
+   * console doesn't keep a dead machine; a failure there is reported in `tailnet`, not thrown (the logout happened).
+   */
+  async logout(deviceId: string, group: string, a: Actor, removeMachine = false): Promise<{ state: string | null; tailnet?: DeviceTailnetRemoval }> {
     const { ctx } = this;
     const { d, groupName } = await this.ready(deviceId, group);
     const k = `${deviceId}|${group}`;
@@ -330,17 +335,35 @@ export class TsNodeLogins {
       // paused first: the node reports NeedsLogin right after it, and automatic login must not take it back in
       if (!paused) await exec(ctx.db, "UPDATE devices SET ts_login_paused = array_append(ts_login_paused, $2) WHERE id = $1", [deviceId, group]);
       let state: string | null;
+      let nodeId: string | null = null;
       try {
         const r = tsNodeResultSchema.safeParse(await this.request(deviceId, "ts.logout", { group }, this.logoutTimeoutMs));
         state = r.success ? (r.data.state ?? null) : null;
+        nodeId = r.success ? (r.data.nodeId ?? null) : null;
       } catch (err) {
         if (!paused) await exec(ctx.db, "UPDATE devices SET ts_login_paused = array_remove(ts_login_paused, $2) WHERE id = $1", [deviceId, group]);
         throw err;
       }
       void ctx.live.pushDevice(deviceId);
+      let tailnet: DeviceTailnetRemoval | undefined;
+      if (removeMachine) {
+        const tel = Array.isArray((d.last_tel as { ts?: unknown } | null)?.ts) ? ((d.last_tel as { ts: Record<string, unknown>[] }).ts) : [];
+        const n = tel.find((x) => x && typeof x === "object" && x["group"] === group) ?? {};
+        const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+        const ref = { group, nodeId: nodeId ?? str(n["nodeId"]), ip: str(n["ip"]), hostname: str(n["hostname"]) };
+        tailnet = ctx.tailscale
+          ? await ctx.tailscale.removeMachines([ref]).catch((err: unknown) => ({ removed: [], failed: [],
+            skipped: `the Tailscale API failed: ${err instanceof Error ? err.message : String(err)}` }))
+          : { removed: [], failed: [], skipped: "Tailscale control is not set up on this server" };
+      }
+      const removed = tailnet
+        ? tailnet.removed.length ? `; removed its machine ${tailnet.removed.map((m) => m.name).join(", ")} from the tailnet`
+          : `; its machine was not removed (${tailnet.failed.map((f) => f.message).join("; ") || tailnet.skipped || "not found"})`
+        : "";
       await audit(ctx.db, { userId: a.userId, action: "device.ts.logout", targetType: "device", targetId: deviceId,
-        summary: `${d.name}: logged out the Tailscale node of ${groupName} (automatic login paused for it)`, details: { group, state }, ip: a.ip });
-      return { state };
+        summary: `${d.name}: logged out the Tailscale node of ${groupName} (automatic login paused for it)${removed}`,
+        details: { group, state, ...(tailnet ? { tailnet } : {}) }, ip: a.ip });
+      return tailnet ? { state, tailnet } : { state };
     } finally {
       this.inflight.delete(k);
     }
@@ -388,7 +411,7 @@ export class TsNodeLogins {
 
 async function deviceTs(ctx: Ctx, id: string): Promise<DeviceTs | null> {
   return one<DeviceTs>(ctx.db,
-    "SELECT id, name, platform, ts_auto_login, ts_login_paused FROM devices WHERE id = $1 AND deleted_at IS NULL", [id]);
+    "SELECT id, name, platform, ts_auto_login, ts_login_paused, last_tel FROM devices WHERE id = $1 AND deleted_at IS NULL", [id]);
 }
 
 /**

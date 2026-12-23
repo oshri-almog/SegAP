@@ -5,10 +5,10 @@
  * the server creates, log in with a one-off key, log out, and the device's automatic login switch. The login links
  * come from GET /devices/:id/ts (admins only): the server never stores them, nor puts them in the telemetry.
  */
-import { Anchor, Badge, Button, Grid, Group, Modal, Paper, PasswordInput, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
+import { Anchor, Badge, Button, Checkbox, Grid, Group, Modal, Paper, PasswordInput, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconExternalLink, IconLogin, IconLogout, IconWand } from "@tabler/icons-react";
-import type { DeviceSummary, TsNodeKeys, TsNodeLoginResult } from "@segap/shared";
+import type { DeviceSummary, DeviceTailnetRemoval, TsNodeKeys, TsNodeLoginResult } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, seg } from "../../api/client";
@@ -219,25 +219,38 @@ function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl }: { devi
     },
   });
   const logout = useMutation({
-    mutationFn: () => api.post<{ state: string | null }>(`/devices/${seg(device.id)}/ts/logout`, { group: node.group }),
-    onSuccess: () => {
-      notifySuccess(`${name}'s node was logged out. Automatic login leaves it alone until it is logged in again.`);
+    mutationFn: (removeMachine: boolean) =>
+      api.post<{ state: string | null; tailnet?: DeviceTailnetRemoval }>(`/devices/${seg(device.id)}/ts/logout`, { group: node.group, removeMachine }),
+    onSuccess: (r) => {
+      const t = r.tailnet;
+      const machine = !t ? "" : t.removed.length ? ` Its machine ${t.removed.map((m) => m.name).join(", ")} was removed from the tailnet.`
+        : ` Its machine was not removed from the tailnet: ${t.failed.map((f) => f.message).join("; ") || t.skipped || "not found"}.`;
+      notifySuccess(`${name}'s node was logged out. Automatic login leaves it alone until it is logged in again.${machine}`);
       refresh();
     },
   });
-  const confirmLogout = () =>
+  const confirmLogout = () => {
+    let removeMachine = false;
     modals.openConfirmModal({
       title: `Log ${name}'s Tailscale node out?`,
       children: (
-        <Text size="sm">
-          Its exit node or shared subnet stops until it is logged in again, and it then may need approval in the admin console. Automatic login
-          does not log it back in.
-        </Text>
+        <Stack gap="sm">
+          <Text size="sm">
+            Its exit node or shared subnet stops until it is logged in again, and it then may need approval in the admin console. Automatic login
+            does not log it back in.
+          </Text>
+          <Checkbox
+            label="Also delete its machine from the tailnet"
+            description="Through the Tailscale API: the admin console then doesn't keep a logged-out machine. Logging in again later makes a new one."
+            onChange={(e) => { removeMachine = e.currentTarget.checked; }}
+          />
+        </Stack>
       ),
       labels: { confirm: "Log out", cancel: "Cancel" },
       confirmProps: { color: "red" },
-      onConfirm: () => logout.mutate(),
+      onConfirm: () => logout.mutate(removeMachine),
     });
+  };
   const offline = !device.online;
   const canMint = !!nodeKeys?.canMint;
   const waiting = node.state === "NeedsLogin";

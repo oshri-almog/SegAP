@@ -450,6 +450,39 @@ describe("per-network Tailscale nodes", () => {
     expect(bad.json.error.message).toMatch(/Tag for SegAP network nodes/);
   });
 
+  it("logs a node out and, when asked, deletes its machine from the tailnet (by the node ID the router answered)", async () => {
+    // segapd answers ts.logout with the node's ID (the simulator by this hook)
+    router.opHook = (op) => (op === "ts.logout" ? { ok: { state: "NeedsLogin", nodeId: "nSIMGUESTS1" } } : null);
+    fake!.addDevice({ nodeId: "nSIMGUESTS1", hostname: "segap-guests", addresses: ["100.64.7.21"] });
+    const ts = t.ctx.tailscale!;
+    const real = ts.removeMachines.bind(ts);
+    try {
+      // the real removal refuses while the server can't tell its own machine (no tailscaled here): passed on, not thrown
+      const r = await call("POST", `/api/v1/devices/${routerId}/ts/logout`, { group: "g2", removeMachine: true });
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ state: "NeedsLogin", tailnet: { removed: [], skipped: null,
+        failed: [{ group: "g2", message: "cannot tell which machine is this server's own right now: not removed" }] } });
+      expect(fake!.devices.has("nSIMGUESTS1")).toBe(true);
+      expect((await auditRows("device.ts.logout")).at(-1)!.summary).toMatch(/its machine was not removed \(cannot tell which machine/);
+      // what the logout hands to the removal (removeMachines itself: publicenroll.test.ts), and a removal that worked
+      const refs: unknown[] = [];
+      ts.removeMachines = async (rs) => {
+        refs.push(...rs);
+        return { removed: [{ group: "g2", nodeId: "nSIMGUESTS1", name: "segap-guests" }], failed: [], skipped: null };
+      };
+      const ok = await call("POST", `/api/v1/devices/${routerId}/ts/logout`, { group: "g2", removeMachine: true });
+      expect(ok.json.tailnet.removed).toEqual([{ group: "g2", nodeId: "nSIMGUESTS1", name: "segap-guests" }]);
+      expect(refs).toEqual([{ group: "g2", nodeId: "nSIMGUESTS1", ip: expect.any(String), hostname: expect.stringMatching(/^segap-/) }]);
+      expect((await auditRows("device.ts.logout")).at(-1)!.summary).toMatch(/; removed its machine segap-guests from the tailnet$/);
+      // without the flag: no removal, no tailnet part
+      expect((await call("POST", `/api/v1/devices/${routerId}/ts/logout`, { group: "g2" })).json).toEqual({ state: "NeedsLogin" });
+      expect(refs.length).toBe(1);
+    } finally {
+      ts.removeMachines = real;
+      router.opHook = null;
+    }
+  });
+
   it("forgets a device's node state when it disconnects (its key count stays)", async () => {
     const before = await info();
     expect(before.attempts.length).toBeGreaterThan(0);

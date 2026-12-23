@@ -208,7 +208,8 @@ export const tsNodeLoginSchema = z.object({
   key: z.string().trim().min(1).max(200).optional(),
   auto: z.literal(true).optional(),
 });
-export const tsNodeLogoutSchema = z.object({ group: groupIdSchema });
+/** removeMachine: also delete the node's machine from the tailnet (admin console), through the Tailscale API. */
+export const tsNodeLogoutSchema = z.object({ group: groupIdSchema, removeMachine: z.boolean().optional() });
 export interface TsNodeLoginResult {
   /** The node's state after the login, as the device answered (Running, NeedsMachineAuth…), or null. */
   state: string | null;

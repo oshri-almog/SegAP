@@ -345,7 +345,7 @@ export const configChangeResultSchema = z.object({
 });
 export const hotspotResultSchema = z.object({ state: engineStateSchema });
 /** ts.authkey / ts.logout: the node's state after it (tailscaled's BackendState), when the agent knows it. */
-export const tsNodeResultSchema = z.object({ state: z.string().max(40).nullish() });
+export const tsNodeResultSchema = z.object({ state: z.string().max(40).nullish(), nodeId: z.string().max(64).nullish() });
 export const watchResultSchema = z.object({ until: epochMs });
 export const logsResultSchema = z.object({ text: z.string() });
 export const pingResultSchema = z.object({
