@@ -99,6 +99,26 @@ class UsbStatusTest {
         assertEquals(listOf("  indented line"), s.log)
     }
 
+    @Test fun routedSubnets() {
+        // Field 10: what the engine installed routes for (the link's subnet and the networks behind the RC32 that
+        // don't clash); node.http may relay only into those.
+        val s = UsbStatus.parse(
+            """
+            USB=1
+            USBLINK u1 up usb0 10.48.1.1 10.48.1.2 24 - - - 10.48.1.0/24,192.168.150.0/24
+            USBLINK u2 up usb1 10.48.2.1 10.48.2.2 24 - - remote_conflict -
+            USBLINK u3 up usb2 10.48.3.1 10.48.3.2 24 - - - 10.48.3.0/24,junk,10.42.0.0/33,10.42.0.0/16
+            USBLINK u4 up usb3 10.48.4.1 10.48.4.2 24 - - -
+            """.trimIndent()
+        )
+        assertEquals(listOf("10.48.1.0/24", "192.168.150.0/24"), s.link("u1")!!.routed)
+        assertNull(s.link("u2")!!.routed)
+        assertEquals("remote_conflict", s.link("u2")!!.reason)
+        assertEquals(listOf("10.48.3.0/24", "10.42.0.0/16"), s.link("u3")!!.routed)
+        // An older engine: unknown.
+        assertNull(s.link("u4")!!.routed)
+    }
+
     @Test fun windowsLineEndings() {
         val s = UsbStatus.parse(sample.replace("\n", "\r\n"))
         assertTrue(s.running)

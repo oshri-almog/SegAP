@@ -102,7 +102,8 @@ interface AgentHost {
     fun now(): Long = System.currentTimeMillis()
 }
 
-class HttpAnswer(val status: Int, val contentType: String?, val body: ByteArray)
+/** One board answer: its status, Content-Type, body and every header (names as received; the relay keeps X-HLR-*). */
+class HttpAnswer(val status: Int, val contentType: String?, val body: ByteArray, val headers: List<Pair<String, String>> = emptyList())
 
 /**
  * Answers the server's requests (PROTOCOL.md `req`/`res`). [handle] always returns exactly one `res` for a request:
@@ -309,15 +310,16 @@ class AgentOps(private val host: AgentHost) {
     private suspend fun nodeHttp(a: JSONObject, reqTimeoutMs: Long): JSONObject {
         val r = NodeHttp.parse(a, reqTimeoutMs)
         val dest = NodeHttp.resolve(r.target, host.boards())
-        val login = r.auth ?: dest.loginSerial?.let { host.boardLogin(it) }
+        // A signed request carries its own proof: never Basic auth with it (docs/MGMT.md §11).
+        val login = if (r.signed) null else r.auth ?: dest.loginSerial?.let { host.boardLogin(it) }
         val post = r.method == "POST"
         val answer = host.http(
-            r.method, NodeHttp.url(dest, r.path, r.query), NodeHttp.headers(login),
+            r.method, NodeHttp.url(dest, r.path, r.query), NodeHttp.headers(login, r.headers),
             if (post) (r.body ?: "").toByteArray(Charsets.UTF_8) else null,
             if (post) r.contentType ?: "application/json" else null,
             r.timeoutMs,
         )
-        return NodeHttp.result(answer.status, answer.contentType, answer.body)
+        return NodeHttp.result(answer.status, answer.contentType, answer.body, answer.headers)
     }
 
     private fun loginSet(a: JSONObject): JSONObject {

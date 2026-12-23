@@ -1,5 +1,6 @@
 package com.oshri.multihotspot.engine
 
+import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.Mac
 import com.oshri.multihotspot.model.UsbLink
 
@@ -47,6 +48,11 @@ data class UsbLinkStatus(
     /** The routing table of an rc32 link (610xx): the hotspot's upstream names it while the RC32 is its internet. */
     val table: String?,
     val reason: String?,
+    /**
+     * The subnets the engine installed routes for (the link's own subnet and the networks behind the RC32 that don't
+     * clash with the phone's), as CIDRs; null when the engine didn't say (an older engine, or the link isn't routed).
+     */
+    val routed: List<String>? = null,
 ) {
     val up: Boolean get() = state == "up"
 }
@@ -73,7 +79,7 @@ data class UsbStatus(
          *
          *     USB=1|0
          *     USBDEV <serial> <iface|-> <hostmac|-> <fw|-> <pid 4071|1001> <tty|->
-         *     USBLINK <id> <state> <iface|-> <ip|-> <peer|-> <prefix|-> <inet 1|0|-> <table|-> <reason|->
+         *     USBLINK <id> <state> <iface|-> <ip|-> <peer|-> <prefix|-> <inet 1|0|-> <table|-> <reason|-> <routed csv|->
          *     USBLOG <line>
          *
          * Unknown lines and lines too short to mean anything are ignored, and missing trailing fields read as
@@ -106,6 +112,7 @@ data class UsbStatus(
                             prefix = opt(6)?.toIntOrNull(),
                             inetOk = when (opt(7)) { "1" -> true; "0" -> false; else -> null },
                             table = opt(8), reason = opt(9),
+                            routed = opt(10)?.split(',')?.map { it.trim() }?.filter { Ipv4.parseCidr(it) != null },
                         )
                     }
                     line.startsWith("USBLOG ") -> line.removePrefix("USBLOG ").takeIf { it.isNotBlank() }?.let { log += it }

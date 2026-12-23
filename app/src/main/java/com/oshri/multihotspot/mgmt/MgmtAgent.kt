@@ -848,7 +848,6 @@ object MgmtAgent {
 
         override fun boards(): List<NodeHttp.Board> {
             val usb = HotspotController.usb.value
-            val states = Rc32Manager.states.value
             return config.usbLinks.filter { it.enabled }.map { l ->
                 val ls = usb?.link(l.id)
                 val ownIp = ls?.ip?.let { Ipv4.parse(it) }
@@ -858,15 +857,10 @@ object MgmtAgent {
                     l.isPhoneRouter && l.prefix in 16..30 -> Ipv4.parse(l.gateway)?.let { Ipv4.network(it, l.prefix) to l.prefix }
                     else -> null
                 }
-                // Addresses only: what units report about themselves never picks a login (NodeHttp).
-                val listed = mutableSetOf<String>()
-                states[l.id]?.clients?.let { cl ->
-                    cl.devices.forEach { d -> d.ip?.takeIf { it.isNotBlank() }?.let { listed += it } }
-                    cl.units.forEach { u -> if (u.ip.isNotBlank()) listed += u.ip }
-                }
+                // What the engine routes to this link now (never the settings' list, never what units report).
                 NodeHttp.Board(
                     linkId = l.id, serial = l.serial, up = ls?.up == true && ls.peer != null, peer = ls?.peer, phoneIp = ls?.ip,
-                    subnet = subnet, remoteSubnets = l.remoteSubnets.mapNotNull { Ipv4.parseCidr(it) }, listed = listed,
+                    subnet = subnet, routed = ls?.routed.orEmpty().mapNotNull { Ipv4.parseCidr(it) },
                 )
             }
         }
@@ -909,7 +903,7 @@ object MgmtAgent {
                                     }
                                     source.buffer.readByteArray()
                                 }
-                                HttpAnswer(r.code, r.header("Content-Type"), bytes)
+                                HttpAnswer(r.code, r.header("Content-Type"), bytes, r.headers.map { it.first to it.second })
                             }
                         }
                         if (!cont.isActive) return

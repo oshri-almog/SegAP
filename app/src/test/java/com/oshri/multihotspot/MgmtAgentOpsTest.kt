@@ -80,14 +80,20 @@ class MgmtAgentOpsTest {
         override suspend fun usbLog(lines: Int): String? = null
         override suspend fun ping(target: String, count: Int, timeoutS: Int): String? { pingArgs = Triple(target, count, timeoutS); return pingOutput }
         override fun boards() = listOf(
-            // A unit on its HaLow network lists itself with the board's serial as its MAC: that picks no login.
-            NodeHttp.Board("u1", "2884859DDD60", true, "192.168.150.1", "192.168.150.23", Ipv4.parseCidr("192.168.150.0/24"), emptyList(), setOf("192.168.200.7")),
+            // The engine routes the HaLow LAN behind the board (10.42.0.0/16); a unit there picks no login.
+            NodeHttp.Board(
+                "u1", "2884859DDD60", true, "192.168.150.1", "192.168.150.23", Ipv4.parseCidr("192.168.150.0/24"),
+                listOfNotNull(Ipv4.parseCidr("192.168.150.0/24"), Ipv4.parseCidr("10.42.0.0/16")),
+            ),
         )
         override fun boardLogin(serial: String) = "admin" to "secret"
         override fun setBoardLogin(serial: String, user: String, pass: String) { login = Triple(serial, user, pass) }
+        var httpCalls = 0
+        var replyHeaders: List<Pair<String, String>> = emptyList()
         override suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer {
             lastHttp = url to headers
-            return HttpAnswer(200, "application/json", """{"fw":"1.7.0"}""".toByteArray())
+            httpCalls++
+            return HttpAnswer(200, "application/json", """{"fw":"1.7.0"}""".toByteArray(), replyHeaders)
         }
         override fun now() = 5_000L
     }
@@ -381,16 +387,58 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun nodeHttpSendsASavedLoginOnlyToTheBoardOnUsb() {
-        // A unit listed in the board's /api/clients (whatever MAC it reports): no Authorization...
-        req("node.http", """{"target":{"ip":"192.168.200.7"},"path":"/api/status"}""")
-        assertEquals("http://192.168.200.7/api/status", host.lastHttp!!.first)
+        // A unit on the HaLow LAN the engine routes behind the board: no Authorization...
+        req("node.http", """{"target":{"ip":"10.42.0.7"},"path":"/api/status"}""")
+        assertEquals("http://10.42.0.7/api/status", host.lastHttp!!.first)
         assertNull(host.lastHttp!!.second["Authorization"])
         // ...unless the server sends the login itself.
-        req("node.http", """{"target":{"ip":"192.168.200.7"},"path":"/api/status","auth":{"user":"admin","pass":"unit"}}""")
+        req("node.http", """{"target":{"ip":"10.42.0.7"},"path":"/api/status","auth":{"user":"admin","pass":"unit"}}""")
         assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("admin:unit".toByteArray()), host.lastHttp!!.second["Authorization"])
-        // The board on USB, by the address the engine reports for it: its saved login.
+        // The board on USB, by the address the engine reports for it: its saved login, on port 80 only.
         req("node.http", """{"target":{"ip":"192.168.150.1"},"path":"/api/status"}""")
         assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("admin:secret".toByteArray()), host.lastHttp!!.second["Authorization"])
+        req("node.http", """{"target":{"ip":"192.168.150.1","port":8080},"path":"/api/status"}""")
+        assertEquals("http://192.168.150.1:8080/api/status", host.lastHttp!!.first)
+        assertNull(host.lastHttp!!.second["Authorization"])
+        // Listed in the board's /api/clients but not routed by the engine: not a target at all.
+        assertEquals("forbidden", errorCode(req("node.http", """{"target":{"ip":"192.168.200.7"},"path":"/api/status"}""")))
+    }
+
+    private val signedAuth = "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=" + "cd".repeat(32)
+
+    @Test fun nodeHttpSignedRequestPassesXHlrAuthAndNoBasic() {
+        host.replyHeaders = listOf("X-HLR-RSig" to "ee".repeat(32), "X-HLR-Next" to "112233445566778899aabbcc", "Connection" to "close")
+        val args = JSONObject().put("target", JSONObject().put("serial", "2884859DDD60")).put("method", "POST").put("path", "/api/config")
+            .put("query", JSONObject().put("if_rev", "0123456789abcdef").put("confirm_s", "120"))
+            .put("body", "{}").put("contentType", "application/json").put("headers", JSONObject().put("X-HLR-Auth", signedAuth))
+        val d = req("node.http", args.toString()).getJSONObject("data")
+        val (url, headers) = host.lastHttp!!
+        // The board on USB has a saved login, but a signed request never carries Basic auth.
+        assertNull(headers["Authorization"])
+        assertEquals(signedAuth, headers["X-HLR-Auth"])
+        assertEquals("SegAP", headers["X-Requested-With"])
+        assertEquals("http://192.168.150.1/api/config?confirm_s=120&if_rev=0123456789abcdef", url)
+        // The answer's X-HLR-* headers come back, nothing else.
+        val h = d.getJSONObject("headers")
+        assertEquals(setOf("X-HLR-RSig", "X-HLR-Next"), h.keys().asSequence().toSet())
+        assertEquals("112233445566778899aabbcc", h.getString("X-HLR-Next"))
+        // With Basic auth too: refused before anything is sent.
+        val calls = host.httpCalls
+        assertEquals("invalid", errorCode(req("node.http", JSONObject(args.toString()).put("auth", JSONObject().put("user", "a").put("pass", "b")).toString())))
+        // Another header: refused.
+        assertEquals("invalid", errorCode(req("node.http", JSONObject(args.toString()).put("headers", JSONObject().put("Authorization", "Basic x")).toString())))
+        assertEquals(calls, host.httpCalls)
+    }
+
+    @Test fun nodeHttpRefusesDestructivePathsUnlessDangerous() {
+        val calls = host.httpCalls
+        for (p in listOf("/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair")) {
+            val r = req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"POST","path":"$p"}""")
+            assertEquals(p, "forbidden", errorCode(r))
+        }
+        assertEquals(calls, host.httpCalls)
+        assertTrue(req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"POST","path":"/api/factory","dangerous":true}""").getBoolean("ok"))
+        assertEquals("http://192.168.150.1/api/factory", host.lastHttp!!.first)
     }
 
     @Test fun answerHoldsTheWakeLockUntilTheResIsSent() {

@@ -168,16 +168,43 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 
 - `target`: `{ "serial" }` for an RC32 on one of the phone's USB links (the app uses that link's board
   address), or `{ "ip", "port"? }` for another unit (allowed only for addresses inside the link's own
-  subnet, its remote subnets, or listed in the board's `/api/clients`).
+  subnet or a subnet the phone routes to the link now: the networks behind the RC32 that its engine installed
+  routes for. Not a network the link's settings list but the engine left out because it clashes with one the phone
+  uses, and not an address a board merely lists in its `/api/clients`: `forbidden`).
 - `path` must start with `/api/`. Methods GET and POST. The app adds `X-Requested-With: SegAP` (HaLowRouter's
-  CSRF check) and Basic auth: `auth` when given, else the login it keeps for that board. Units are identified
-  by what phones report, so the server makes its admin calls to a unit (its configuration, changes, actions,
-  each with `auth`: the login it keeps for the unit) only through a phone approved for that unit (API.md,
+  CSRF check) and Basic auth: `auth` when given, else the login it keeps for that board. The login it keeps goes
+  only to the board itself (a `serial` target, or the board's own address on the link) and only on port 80. Units
+  are identified by what phones report, so the server makes its admin calls to a unit (its configuration, changes,
+  actions, each with `auth`: the login it keeps for the unit) only through a phone approved for that unit (API.md,
   Nodes). Through any other phone it only reads the unit's status (`GET /api/status`), without `auth`. After a
   `401` it may repeat a call once with a login saved on the unit for its next restart.
+- `dangerous` (optional, boolean): `/api/factory`, `/api/usb/flashmode` and `/api/mgmt/unpair` (any case, trailing
+  slashes ignored) are refused with `forbidden` unless it is `true`. Anything but a boolean is `invalid`.
 - Body ≤ 256 KB each way; timeout ≤ 60 s.
-- `data`: `{ "status": 200, "contentType": "application/json", "body": "…" }` (text; `bodyB64` instead
-  of `body` for non-text). HTTP errors are a normal result with their status, not an `ok: false`.
+- `data`: `{ "status": 200, "contentType": "application/json", "body": "…", "headers": {} }` (text; `bodyB64`
+  instead of `body` for non-text). HTTP errors are a normal result with their status, not an `ok: false`.
+
+**Signed management (agents with the cap `node.sign`; HaLowRouter 1.9, `docs/MGMT.md` in the firmware repo).**
+
+- `headers` (optional): request headers to pass through, `{ "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }`. Exactly one
+  name is allowed, `X-HLR-Auth` (any case in, sent as `X-HLR-Auth`), with a printable ASCII value of at most 512
+  characters. Any other name, a value that isn't such a string, or the same name twice: `invalid`.
+- A request with `X-HLR-Auth` never carries Basic auth: with `auth` it is `invalid`, and the login the agent keeps is
+  not added.
+- `data.headers`: the answer's `X-HLR-*` headers, always present (`{}` without any): `X-HLR-RSig` and `X-HLR-Next`
+  under those names, any other `X-HLR-*` header with its name in lower case (look names up case-insensitively). At
+  most 16; a repeated header keeps its last value; values that aren't printable ASCII (or longer than 1024) are left
+  out.
+- What the server signs is what the agent sends:
+  - the path as given;
+  - the `query` parameters **in ascending key order** (keys compared as UTF-8 bytes), percent-encoded with `%20` for
+    a space. A signed request's canonical args are therefore the query's entries sorted by key;
+  - a POST always has a Content-Type, `contentType` verbatim or else `application/json`, and Content-Length; its
+    body is `body`'s UTF-8 bytes (empty without one). A GET has neither (canonical content type `""`, length `0`);
+  - the agent adds `X-Requested-With: SegAP`, `Cache-Control: no-cache` and `Accept-Encoding: identity` (the
+    answer's bytes stay exactly as the unit sent them, for `X-HLR-RSig`).
+- The agent checks no signature: it relays the request and the answer's headers unchanged; the server checks
+  `X-HLR-RSig` itself.
 
 ## Routers (segapd on OpenWrt)
 
