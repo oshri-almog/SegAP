@@ -178,7 +178,15 @@ HaLow credentials). The phone (or router) must run a SegAP that relays signed ca
     failed wave stops the job.
   - *New passwords* (admins): a random admin and rescue AP password per unit, kept encrypted by the server.
   - *Firmware rollout*: one unit at a time per access point, its stations first and the AP last; a new firmware is
-    kept only once the unit is back healthy on it, and the first failure stops the rollout.
+    kept only once the unit is back healthy on it, and the first failure stops the rollout. From the release channel (the
+    units download it) or from a server image (below).
+- *Firmware images* (HaLowRouter 1.10): admins upload HaLowRouter images (.bin, 8 MiB at most) to the server, or import a
+  release's images from GitHub once (checked against its SHA256SUMS.txt), so units without internet are updated from the
+  server. The server reads the board an image is for from the image itself and never sends it to another board. Install one
+  on a unit's page (*Actions*, *Install a server image*) or roll it out (*Jobs*, *Firmware rollout*, *From a server image*):
+  the server hands the image once to the phone or router the units are reached through (its SegAP must hold images), which
+  uploads it to each unit, signed; the unit checks its length and SHA-256 before it switches, and boots it on trial: kept
+  once it is back healthy, else it rolls back by itself. Images are kept in the database (see [Data and retention](#data-and-retention)).
 - Units the phone can't reach by address (its HaLow LAN not routed, NAT on) are reached through the USB RC32's tunnel
   when its firmware has one (HaLowRouter 1.10): the unit's page says "through" that RC32.
 
@@ -510,7 +518,8 @@ older periods read the averages.
 ```sh
 docker compose exec db pg_dump -U segap -Fc segap > segap-mgmt-$(date +%F).dump
 ```
-Restore into an empty database with `pg_restore`. Keep `.env` (the secret key) with the backup.
+Restore into an empty database with `pg_restore`. Keep `.env` (the secret key) with the backup. Firmware images uploaded to
+the server are in the database too (a few MB each, 8 MiB at most): the dump has them, and no other volume is needed.
 
 **Rotating the secret key**: put the old key in `MGMT_SECRET_KEYS_OLD`, a new one in `MGMT_SECRET_KEY`,
 restart. New and changed secrets use the new key; old ones stay readable. At startup the server re-encrypts the

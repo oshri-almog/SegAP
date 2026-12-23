@@ -27,11 +27,14 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
   | 409 | `node_pending_confirm` | a change is waiting for its confirm on the unit (or a firmware install for its verify): confirm or revert it first |
   | 409 | `node_in_job` | the unit is in a job (`details.jobId`; NodeSummary `job`): no other change, restart, uplink move or firmware action until the job is over; a change a job holds is confirmed by the job only |
   | 409 | `job_refused` | a job can't start: `details.plan` (a network job's `NetworkJobPlan`) or `details.problems` (`[{ nodeId, name, problems: [string] }]`) says why |
+  | 409 | `image_board` | the firmware image is for another board than the unit (its board tag, as the firmware's own check reads it); `details.problems` |
   | 409 | `node_unpaired` | the unit needs pairing: it has signed management (HaLowRouter 1.9) and takes admin calls from its uplink side only signed, the server holds no key, or the unit lost it (factory reset, paired elsewhere) |
-  | 409 | `node_fw_unsupported` | needs HaLowRouter 1.9 (signed management) |
+  | 409 | `node_fw_unsupported` | needs HaLowRouter 1.9 (signed management), or 1.10 for a firmware image from the server (`caps.mgmt.ota`) |
   | 409 | `node_pair_refused` | the unit refused to pair (over HaLow: outside its 30-minute window, default credentials, parent pairing off) |
   | 409 | `agent_unsigned` | the phone (or router) the unit is reached through can't relay signed calls (no `node.sign`) |
-  | 409 | `agent_unsupported` | the phone can't do this (e.g. *Prepare over USB* needs `usb.pair`) |
+  | 409 | `agent_unsupported` | the phone can't do this (e.g. *Prepare over USB* needs `usb.pair`, a firmware image from the server `node.blob`) |
+  | 413 | `invalid` | a firmware image larger than 8 MiB |
+  | 415 | `invalid` | a firmware image not sent as `application/octet-stream` |
   | 409 | `tailscale_no_credentials` | needs Tailscale API access, or the stored credential cannot do it (the message says what is missing: a scope, an OAuth client, a stored auth key; or the credential expired or cannot be decrypted) |
   | 409 | `tailscale_state` | not possible in Tailscale's current state: already logged in, not logged in, not waiting for approval, not turned off, still starting, busy, already tagged, the original key expiry passed or is unknown, a machine shared in from another tailnet |
   | 409 | `tailscale_self` | refused, or needs a confirmation, on this server's own machine, or while the server cannot tell which machine is its own |
@@ -40,6 +43,7 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
   | 500 | `internal` | a server fault (in its log) |
   | 502 | `device_error` | the phone (or a unit through it) answered with an error; `details` carries the phone's `agentCode` |
   | 502 | `node_signature` | a signed call's answer is not signed by the unit (or the signature does not check out), or the unit refused the signature (a relay that changes the request) |
+  | 502 | `release_unavailable` | importing a HaLowRouter release: GitHub refused or failed, the release has no SHA256SUMS.txt, or an asset's SHA-256 is not the one it names (nothing is imported then) |
   | 502 | `tailscale_api` | the Tailscale API refused or failed; `details: { status, requestId }` (`status` null: no usable answer, e.g. a timeout). A Tailscale 401 or 403 is never passed on as 401 or 403 |
   | 503 | `query_too_large` | an analysis ran out of time: narrow the time window or use larger cells |
   | 503 | `tailscale_unavailable` | no Tailscale control on this server, `tshelper` not answering, or the tailscale container not answering (the message says which and what to do) |
@@ -292,6 +296,7 @@ the unit is online).
 | POST `/nodes/:id/config/confirm` | O | `{}` → `{ node }`: confirms the change waiting on the unit (signed POST /api/config/confirm?rev=), or keeps a new firmware waiting for its verify |
 | POST `/nodes/:id/config/revert` | O | `{ confirm: true }` → `{ node }`: reverts the change waiting on the unit now (signed POST /api/config/revert) |
 | POST `/nodes/:id/action` | O | `{ action, args?, confirm? }` → board's JSON answer. `action`: `reboot`, `ping` (`host`, `count?`), `scan` (blocking HaLow scan; feeds the coverage map), `scan-start`, `scan-results` (the background scan), `wifi-scan`, `log`, `log-clear`, `fwup-status`, `fwup-check`, `fwup-install` (`version?`, `force?`, `confirm_s?`: force and the verify timer need signed management; signed installs are followed until kept or rolled back: `pending` in the answer), `fwup-confirm` (signed), `uplink-use` (`iface`: eth, halow, wifi, usb, auto), `mesh-use` (`gw`: auto, 1-4), `halow-switch` (`to`: auto, next, 1-4 or a BSSID), `gps-probe`, `display` (`cmd`: next, page N, test, wake, sleep), `lora-ping` (`count?` 1-5), `lora-cmd` (`peer`, `cmd`), `lora-advert`, `factory-reset` (A only, `confirm`: the unit's name; sent marked `dangerous`). Arguments are checked per action (400 for an unknown one). A USB flash mode is never offered. Every action only through an approved phone (`node_unapproved`). Audited: the dangerous ones, ping and scans, failures included |
+| POST `/nodes/:id/install-image` | O | `{ imageId, confirmS?: 60-900 (300) }` → `NodeInstallImageResult` `{ message, pending, node }`: installs a [firmware image the server keeps](#firmware-images) as a signed upload (HaLowRouter 1.10 `caps.mgmt.ota`, MGMT.md §12) through the phone or router the unit is reached through (`node.blob`, PROTOCOL.md "Firmware images from the server"), followed like any signed install until kept or rolled back (`pending`). Refused before anything is sent: 409 `node_fw_unsupported` (no `caps.mgmt.ota`), `agent_unsupported` (no `node.blob`), `image_board` (another board), `node_pending_confirm`, `node_in_job`, `node_unpaired`; 403 `node_unapproved`. The unit's own refusal (a hash mismatch: nothing was switched) is 502 `device_error` with its words. Audited (`node.fwup-image`), failures included |
 | POST `/nodes/:id/pair` | A | `{ setLogin?: true }` → `NodePairResult` `{ node, kid, method: "basic"\|"signed", login: "generated"\|"kept"\|"failed"\|null, message }`: pairs the unit (X25519, MGMT.md §6) through the phone it is reached through, which must be one an admin approved for it (403 `node_unapproved` for a phone approved only by reaching it first) and relay signed calls (409 `agent_unsigned`); signed with the current key when re-keying, else with the unit's login. While the unit runs its factory admin password (and `setLogin`), a random one is set (encrypted, with a revert timer) and kept as its login. Audited, failures included |
 | POST `/nodes/:id/prepare` | A | `{ pair?, setAdminPass?, setApPass?, autoUpdate? }` → `NodePrepareResult` `{ node, kid, fw, pairSkipped, config: { keys, applied, reboot, error } \| null, login: "set"\|null, apPass: "set"\|null, message }`: the RC32 on a phone's (or router's) USB, over its console (`usb.pair`, PROTOCOL.md): pairs it (the board's proof and kid checked before the key is stored), a new random admin password and rescue AP password (kept encrypted), automatic updates. Through an admin-approved agent with `usb.pair` (409 `agent_unsupported`) |
 | POST `/nodes/:id/login` | A | `{ confirm: true }` → `{ rev, message, pending, node }`: a new random admin password on the unit (signed, encrypted, revert timer), the unit's login once confirmed |
@@ -323,7 +328,8 @@ phone's USB too, unless that phone can't sign: then its login, over USB); a unit
   (lora.* on a XIAO). Each needs an acknowledgement; on a unit with commit-confirm the change goes with a revert timer.
   POST `/nodes/:id/bases` stands for `halow-bases` itself.
 - **The confirmer** (background, every 5 s while something is pending) moves `pending`: after a restart the change
-  needs (a new boot seen), a signed read must show the expected rev; with `autoConfirm` it then confirms. When the
+  needs (a new boot seen: another boot id, `sys.boot` in a signed status from 1.10 or the open GET /api/mgmt, else a later
+  boot time), a signed read must show the expected rev; with `autoConfirm` it then confirms. When the
   unit's timer runs out a signed read tells whether it reverted. Firmware installs started signed are followed the same
   way (the new version running and waiting for its verify → POST /api/fwup/confirm; the old one back → `reverted`).
   Restarts nobody expected are counted (`reboots`) and audited. A cut-off unit reverts by itself: the server's part is
@@ -353,8 +359,8 @@ A direct call the agent refused or could not open (`forbidden`, `unavailable`: n
 more, with the same signature, through the tunnel when there is one; a GET also after a timeout. Leases (a signed
 `POST /api/mgmt/tunnel` on the via unit, PROTOCOL.md "Tunnels") are kept per (agent, via unit) until 30 s before they
 expire; a `token` refusal drops the lease and the call is tried once more with a new one. Only signed calls go through a
-tunnel: a unit reachable only that way is paired over USB or its LAN, and its restarts are told by its uptime (the open
-GET /api/mgmt does not go through tunnels).
+tunnel: a unit reachable only that way is paired over USB or its LAN, and its restarts are told by the boot id of a signed
+status read (`sys.boot`, HaLowRouter 1.10), before 1.10 by its uptime (the open GET /api/mgmt does not go through tunnels).
 
 ### Jobs
 Changes to several units at once, run by the server step by step in the background (every 3 s), persisted
@@ -372,8 +378,8 @@ nothing pending on it.
 | POST `/jobs/network` | O | `NetworkJobRequest` → `{ job }`: starts a network job; 409 `job_refused` (`details.plan`) unless the plan is clean, 409 `guard_unacknowledged` (`details.guard`) until `acknowledge` lists the guard rules the change hits (`halow-radio`, `halow-ap`) |
 | POST `/jobs/template` | O | `{ templateId, nodeIds, waveSize?: 1-50 (1), confirmS?: 60-900 (180), acknowledge?, comment? }` → `{ job }`; 409 `job_refused` (`details.problems`), 409 `guard_unacknowledged` for the rules the template hits on any unit |
 | POST `/jobs/rotate` | A | `{ nodeIds, secrets: ["sys.admin_pass" \| "wifi.ap_pass"], waveSize?, confirmS?, comment? }` → `{ job }` |
-| POST `/jobs/firmware/plan` | O | `{ nodeIds, version }` → `FirmwarePlan` (reads each unit's update state signed) |
-| POST `/jobs/firmware` | O | `{ nodeIds, version, confirmS?: 60-900 (300), comment? }` → `{ job }`; 409 `job_refused` (`details.problems`) |
+| POST `/jobs/firmware/plan` | O | `{ nodeIds, version }` or `{ nodeIds, imageId }` → `FirmwarePlan` (reads each unit's update state signed; `image`: the server image, null from the release channel) |
+| POST `/jobs/firmware` | O | `{ nodeIds, version? \| imageId?, confirmS?: 60-900 (300), comment? }` → `{ job }`; with `imageId` the version is the image's (400 when a given `version` is not); 409 `job_refused` (`details.problems`) |
 | POST `/jobs/:id/cancel` | O | `{ reason? }` → `{ job }`: stops a running job (409 `conflict` otherwise): no unit starts after it, nothing the job holds is confirmed (those units go back by themselves); a template wave's changes under way are confirmed as usual |
 | GET `/templates` | V | → `{ templates: [NodeTemplate] }` |
 | GET `/templates/:id` | V | → `{ template }` |
@@ -429,9 +435,20 @@ only once the unit runs it and answers a signed read, and, for an AP, once every
 back on it (else it is left to roll back after 3 minutes of waiting). A firmware that rolled back (`reverted`), an error
 or a failed check stops the rollout: the units under way finish, no other starts (`cancelled`).
 
+**From a server image** (`imageId`, [Firmware images](#firmware-images)): the same lanes and checks (no release check and no
+clock needed; every unit must also take signed uploads, `caps.mgmt.ota`, be reached through an agent with `node.blob` and be
+of the image's board), each unit installed as a signed upload with `confirm_s` instead of from the release channel (no
+`force`: a unit takes any image of its board). The image is handed once to each agent the units are reached through (blob
+`job<id>-…`, `node.blob.put` in 192 KiB pieces) and reused for every unit behind it; it is dropped there (`node.blob.drop`)
+once no unit of the rollout is left to install through that agent, and when the rollout ends. An agent that lost it (it
+restarted, or dropped it after 15 minutes) gets it again. The image can't be deleted while the rollout runs. `JobSummary.imageId`.
+
+**Restarts** (the confirmer and the rollouts): a unit's boot id tells them, `sys.boot` in a signed status read (HaLowRouter
+1.10), else the open GET /api/mgmt's `boot` (not through a tunnel); a unit before 1.10 reached through a tunnel by its uptime.
+
 `JobSummary`: `{ id, kind: "network"|"template"|"rotate"|"firmware", state: "running"|"done"|"failed"|"cancelled", phase,
 title, message, settled, createdAt, startedAt, finishedAt, user, counts: { total, ok, failed, active, waiting, cancelled },
-apId, templateId, version, waveSize, wave }`; `JobDetail` adds `params` (never a secret), `units: [JobUnit]` and `log`
+apId, templateId, version, imageId, waveSize, wave }`; `JobDetail` adds `params` (never a secret), `units: [JobUnit]` and `log`
 (`[{ at, nodeId, level, message }]`, at most 500). `JobUnit`: `{ nodeId, name, role: "ap"|"station"|"unit", lane, wave, seq,
 state, paths, confirmS, unitRev, pendingId, deadline, message, fwBefore, fwAfter, relay, verifiedAt, startedAt, finishedAt }`
 with `state` one of waiting, checking, applying, applied, installing, verifying, verified, confirming, confirmed,
@@ -441,6 +458,43 @@ Audit: `job.create`, `job.done`, `job.failed`, `job.cancel`, `job.arm` (target `
 `node.fwup-install` with `details.jobId`, `node.config.confirmed` / `reverted` / `failed`, `node.fwup.*`,
 `node.confirm.delivered` (the phone's delivery of a pre-signed confirm, `details.signed`/`ok`: the unit's answer checked);
 `template.create` / `update` / `delete`.
+
+### Firmware images
+HaLowRouter application images (.bin) the server keeps and installs itself, so units without internet (and sites without
+it, fed once) are updated from the server: on a unit's page (`POST /nodes/:id/install-image`) or in a firmware rollout
+(`imageId`). Types: `server/shared/src/firmware.ts`. Kept in the database (`firmware_images`, migration 015: the image as
+`bytea`, at most 8 MiB, one per SHA-256), so a database backup has them.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/firmware-images` | V | → `{ images: [FirmwareImage] }`, newest first |
+| GET `/firmware-images/:id` | V | → `{ image }` |
+| POST `/firmware-images` | A | the image as the body, `Content-Type: application/octet-stream` (else 415), at most 8 MiB (else 413); query `filename?`, `version?`, `board?: rc32\|xiao\|xiaoe`, `notes?` → `{ image }`. 400 `invalid` for a file that is not a HaLowRouter application image (`details`: the problems), a `version` the image does not carry, a `board` that is not its tag's; 409 `conflict` for an image stored already (`details.imageId`) |
+| POST `/firmware-images/import` | A | `{ version, boards: ["rc32"\|"xiao"\|"xiaoe"], notes? }` → `FirmwareImportResult` `{ images, skipped: [{ board, reason }] }`: downloads the release's `SHA256SUMS.txt` and each board's asset (`HaLowRouter-v<v>.bin`, `HaLowRouter-xiao-v<v>.bin`, `HaLowRouter-xiao-elecrow-v<v>.bin`) from GitHub, checks each against it and as an upload, then stores them all (or none: 502 `release_unavailable`, 400 `invalid`). A board the release has no asset for, or whose image is stored already, is skipped |
+| GET `/firmware-images/:id/download` | A | → the image (`application/octet-stream`, `Content-Disposition: attachment`, `X-Content-SHA256`) |
+| PATCH `/firmware-images/:id` | A | `{ notes: string \| null }` → `{ image }` |
+| DELETE `/firmware-images/:id` | A | → `{}`; 409 `conflict` while a running rollout or an install uses it |
+
+`FirmwareImage`: `{ id, filename, version, board, halow, tagged, size, sha256, notes, source: "upload"|"github", sourceUrl,
+createdAt, user, inUse }`.
+- **What is stored** (shared `inspectImage`): an ESP32 application image (magic 0xE9 and the ESP-IDF application descriptor
+  at offset 32; a merged image with the bootloader and partition table is refused), with at most one board tag
+  `HLRBOARD=<board>;HLRHALOW=<backend>;` read as the firmware's `imgtag.cpp` does (conflicting tags refused; none: an RC32
+  image of HaLowRouter 1.1.x or older; a XIAO image must use the Morse backend). Its version comes from the image's own
+  `HaLowRouter/<version>` text (the firmware's update client name); a version an admin gives must be in the image (as the
+  firmware's release script checks).
+- **Which unit takes it** (checked before anything is sent; the unit checks again itself): the image's board is the unit's
+  (`sys.board`); signed management (paired), HaLowRouter 1.10 (`caps.mgmt.ota`), through an agent with `node.blob`.
+- **An install**: the unit's update state is read (idle, nothing on trial) and its boot id; the agent the call goes through is
+  handed the image (`node.blob.put`, in order, 192 KiB decoded each), a signed read keeps a fresh nonce, then `node.http`
+  POST `/api/ota?confirm_s=&sha256=&size=` with `bodyBlob` and `X-HLR-Auth` signed with MGMT.md §12's fixed fields 5-7
+  (`multipart/form-data`, `0`, the `sha256` argument); through a tunnel when the unit is reached that way (the image goes to
+  the agent, the upload through the tunnel). The unit checks the length and hash before it switches (else 400 `image hash
+  mismatch`, nothing switched: 502 `device_error`), then boots the image on trial; the confirmer keeps it once it runs
+  (`pending`), records a roll back (`reverted`), and follows a reinstall of the version it runs until the restart and its
+  verify note. The blob is dropped afterwards, whatever the unit answered.
+- **Audit**: `firmware.image.upload` / `import` / `download` / `update` / `delete`, `node.fwup-image` (with the image's id
+  and SHA-256), failures included.
 
 ## Topology, overview, settings
 | Method, path | Role | Body → response |
