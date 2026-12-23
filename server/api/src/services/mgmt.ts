@@ -320,6 +320,7 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
       // the image first, on the agent this attempt goes through (it may take a while: before the nonce is taken)
       if (upload) await upload.ensure(chosen.route.deviceId);
       let nonce = takeNonce(n.id, kid);
+      const issued = !!nonce;
       if (!nonce && tunnel) {
         // a tunnel carries signed requests only: a nonce the unit never issued is refused with a fresh one (401 nonce)
         nonce = newNonce();
@@ -337,6 +338,11 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
         if (!nonce) throw new HttpError(502, "node_signature", "the unit's management answer has no nonce");
       }
       if (!fm) throw new HttpError(409, "node_unpaired", "the unit's factory MAC is not known: pair it again");
+      if (upload && tunnel && !issued) {
+        // an image is too large to send only to have it refused for its nonce: a signed GET with a nonce the unit never
+        // issued brings one first (its 401 nonce refusal carries a fresh one)
+        nonce = await tunnelNonce(db, ring, hub, key, fm, chosen.route.deviceId, tunnel, (chosen.route.target as { ip: string }).ip, log) ?? nonce;
+      }
       const auth = signRequest(key, { method: call.method, path: call.path, args, contentType, body, nonce, fm, ...(upload ? { uploadSha256: upload.sha256 } : {}) });
       let res: NodeHttpResult;
       try {
@@ -406,6 +412,25 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
       return { status: res.status, body: text, json, contentType: res.contentType ?? null, nonce, next, via: tunnel ? { id: tunnel.id, name: tunnel.name ?? tunnel.hostname } : null };
     }
   });
+}
+
+/**
+ * A nonce of the unit behind [via]'s tunnel without sending a real request for it: a signed GET /api/fwup with a nonce the
+ * unit never issued, whose 401 `nonce` refusal carries a fresh one (unsigned, as every refusal before the signature check).
+ * Null when it did not come back that way.
+ */
+async function tunnelNonce(db: Queryable, ring: KeyRing, hub: AgentHub, key: Buffer, fm: string, deviceId: string, via: NodeRow, ip: string, log?: Log):
+  Promise<string | null> {
+  try {
+    const probe = newNonce();
+    const auth = signRequest(key, { method: "GET", path: "/api/fwup", args: [], contentType: "", body: "", nonce: probe, fm });
+    const res = await relay(hub, { deviceId, target: await tunnelTarget(db, ring, hub, via, ip, log) },
+      { method: "GET", path: "/api/fwup", query: {}, timeoutMs: 8_000, headers: { [HDR_AUTH]: auth } as { "X-HLR-Auth": string } });
+    const next = header(res, HDR_NEXT);
+    return res.status === 401 && next && NONCE_RE.test(next) ? next : null;
+  } catch {
+    return null;
+  }
 }
 
 /* ---------------------------------------------------------------- secret fields */

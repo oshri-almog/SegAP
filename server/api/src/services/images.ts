@@ -424,12 +424,13 @@ export async function uploadImage(c: UploadContext, n: NodeRow, img: ImageMeta, 
     await o.onAgent?.(deviceId);
     await ensureBlob(c.db, c.agents, deviceId, img, o.blobId, c.log);
   };
-  // the image on the agent before the unit's nonce is taken; the read right before the upload keeps one fresh
+  // the image on the agent before the unit's nonce is taken
   await ensure((await chooseRoute(c.db, c.agents, n)).route.deviceId);
-  await signedCall(c.db, c.ring, c.agents, n, { method: "GET", path: "/api/fwup", timeoutMs: 8_000 }, c.log).catch(() => null);
   const query = { size: String(img.size), sha256: img.sha256, confirm_s: String(o.confirmS) };
   const upload = { blobId: o.blobId, sha256: img.sha256, size: img.size, filename: img.filename, ensure };
   for (let attempt = 0; ; attempt++) {
+    // a signed read right before the upload keeps a fresh nonce (also through a tunnel, where an unknown one costs a request)
+    await signedCall(c.db, c.ring, c.agents, n, { method: "GET", path: "/api/fwup", timeoutMs: 8_000 }, c.log).catch(() => null);
     try {
       const r = await signedCall(c.db, c.ring, c.agents, n, { method: "POST", path: "/api/ota", query, timeoutMs: IMAGE_UPLOAD_TIMEOUT_MS, upload }, c.log);
       touchBlob(c.agents, used, o.blobId);

@@ -25,6 +25,9 @@ import { toPending } from "../services/manage.js";
 import { recordMgmt, signedCall } from "../services/mgmt.js";
 import { getNodeRow, nodeSummary, type NodeRow } from "../services/nodes.js";
 
+/** Units an image is being installed on now (one install per unit at a time; the server is one process). */
+const installingOn = new Set<string>();
+
 const errInfo = (e: unknown) => (e instanceof HttpError ? { code: e.code, message: e.message } : { code: "internal", message: (e as Error)?.message ?? String(e) });
 const unitName = (n: Pick<NodeRow, "name" | "hostname">) => n.name ?? n.hostname;
 const sizeText = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MiB`;
@@ -148,6 +151,8 @@ export function firmwareRoutes(app: FastifyInstance, ctx: Ctx) {
       if (problems.length) {
         throw new HttpError(409, problems[0]!.code, `${unitName(n)}: ${problems.map((p) => p.message).join("; ")}`, { problems: problems.map((p) => p.message) });
       }
+      if (installingOn.has(n.id)) throw new HttpError(409, "conflict", "an image is being installed on this unit already");
+      installingOn.add(n.id);
       const out = await whileInstalling(img.id, async () => {
         // its update state and boot now: idle, nothing on trial; a restart since shows as another boot id
         const f = await signedCall(ctx.db, ctx.ring, ctx.agents, n, { method: "GET", path: "/api/fwup", timeoutMs: 8_000 }, ctx.log);
@@ -169,7 +174,7 @@ export function firmwareRoutes(app: FastifyInstance, ctx: Ctx) {
         } finally {
           for (const d of agents) void dropBlob(ctx.agents, d, blobId);
         }
-      });
+      }).finally(() => installingOn.delete(n.id));
       await audit(ctx.db, { userId: me.id, action: "node.fwup-image", targetType: "node", targetId: n.id, summary,
         details: { ...details, fwBefore: out.before, pending: out.pending?.id ?? null, ok: true }, ip: req.ip });
       void ctx.live.pushNodes([n.id]);
