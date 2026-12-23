@@ -4,3 +4,4 @@ export * from "./tailscale.js";
 export * from "./hlr/guard.js";
 export * from "./hlr/partial.js";
 export * from "./hlr/schema.js";
+export * from "./jobs.js";
