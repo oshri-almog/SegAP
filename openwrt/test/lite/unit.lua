@@ -857,6 +857,66 @@ test("relay: node.confirm.arm checks every entry like node.http; delivery stops 
 	ok(has(hello.caps, "node.tunnel") and has(hello.caps, "node.confirm") and has(hello.caps, "node.blob"), "caps")
 end)
 
+test("relay: one file per image id; placement counts what held images still write", function()
+	local dir = "/tmp/segap-lite-blob-test2"
+	sh("rm -rf " .. dir .. "; mkdir -p " .. dir)
+	local seen = {}
+	local store = R.blobs({ dir = function(size, pending) seen[#seen + 1] = pending return dir end, mkdir = function() end,
+		hash = function(p) return R.hashFile(nil, p) end, now = function() return 0 end })
+	local one, two = "first fictional image", "second fictional image!"
+	assert(store.put(assert(R.parsePut({ blobId = "a:", size = #one, sha256 = U.sha256hex(one), offset = 0, data = U.b64(one) }))))
+	assert(store.put(assert(R.parsePut({ blobId = "a_c", size = #two, sha256 = U.sha256hex(two), offset = 0, data = U.b64(two) }))))
+	local function content(id)
+		local f = io.open(assert(store.open(id)).path, "rb")
+		local d = f:read("a")
+		f:close()
+		return d
+	end
+	eq(content("a:") .. "|" .. content("a_c"), one .. "|" .. two, "a: and a_c apart")
+	store.drop("a:")
+	store.drop("a_c")
+	local big = ("x"):rep(400000)
+	assert(store.put(assert(R.parsePut({ blobId = "fw1", size = #big, sha256 = U.sha256hex(big), offset = 0, data = U.b64(big:sub(1, 100000)) }))))
+	assert(store.put(assert(R.parsePut({ blobId = "fw2", size = 10, sha256 = U.sha256hex(big:sub(1, 10)), offset = 0, data = U.b64(big:sub(1, 10)) }))))
+	eq(seen[#seen][dir], 300000, "fw1 still writes 300000 bytes")
+	sh("rm -rf " .. dir)
+	-- the router: two 8 MiB images started together don't both go to a /tmp with room for one
+	local fs = S.fake()
+	fs.files["/proc/meminfo"] = "MemTotal: 125000 kB\nMemAvailable: 60000 kB\n"
+	fs.queries["df -Pk /tmp"] = "Filesystem 1024-blocks Used Available Capacity Mounted on\ntmpfs 62000 1000 61000 2% /tmp\n"
+	fs.dirs["/mnt"] = { "sda1" }
+	fs.dirs["/mnt/sda1"] = { "segap" }
+	fs.queries["df -Pk /mnt/sda1"] = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 30000000 1000 29999000 1% /mnt/sda1\n"
+	local ctl = fakeCtl()
+	ctl.currentConfig = function() return nil end
+	local host = mg.host(ctl, fs, function() return {} end)
+	local mib = 1048576
+	eq(host:blobDir(8 * mib, {}), "/tmp/segap-blobs", "the first: /tmp")
+	eq(host:blobDir(8 * mib, { ["/tmp/segap-blobs"] = 8 * mib }), "/mnt/sda1/segap/blobs", "the second: SegAP storage")
+	fs.dirs["/mnt"] = {}
+	eq(host:blobDir(8 * mib, { ["/tmp/segap-blobs"] = 8 * mib }), "/tmp/segap-blobs", "no storage: /tmp while it still fits")
+	fs.files["/proc/meminfo"] = "MemAvailable: 30000 kB\n"
+	eq(select(2, host:blobDir(8 * mib, { ["/tmp/segap-blobs"] = 8 * mib })).code, "unavailable", "no room")
+end)
+
+test("relay: after a delivery only the connection that went silent is closed", function()
+	local ctl = fakeCtl()
+	ctl.usb.relayBoards = function() return p2boards end
+	local a = mg.agent(mg.host(ctl, S.fake(), function() return {} end), S.fake(), { settings = "/etc/segap/mgmt.json", seq = "/etc/segap/mgmt-seq" },
+		function() end, "0.7.0")
+	a.relay = function() return mg.relayResult(200, "application/json", '{"ok":true}', {}) end
+	local function ses() return { welcomed = true, conn = { closeNow = function(c) c.closed = true end } } end
+	local silent, fresh = ses(), ses()
+	a.ses = fresh -- welcomed during the delivery
+	local r = assert(mg.parseArmedConfirm({ target = { ip = "192.168.150.100" }, method = "POST", path = "/api/config/confirm",
+		query = { rev = "1a2b3c4d5e6f7081" }, headers = { ["X-HLR-Auth"] = SIG } }, p2boards))
+	a.arms.delivering = true
+	a:deliverDue({ { id = "j1", down = 15, valid = 60, received = U.uptime(), reqs = { r } } }, silent)
+	ok(silent.conn.closed and not fresh.conn.closed, "the silent one closed, the new one kept")
+	eq(#a.arms.events, 1, "the report queued")
+	ok(not a.arms.delivering, "delivery over")
+end)
+
 -- ---------------------------------------------------------------- the daemon's dispatch
 
 test("daemon: ts_* answer that lite has no Tailscale nodes; unknown methods; logs", function()

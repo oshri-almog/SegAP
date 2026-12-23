@@ -36,34 +36,15 @@ function M.parseTunnelAnswer(line)
 	return { code = code, text = text }
 end
 
--- connectWithin: eco.socket's connect has no time limit of its own.
-local function connectWithin(host, port, secs)
-	local socket = require "eco.socket"
-	local s, err = socket.tcp()
-	if not s then return nil, err end
-	local done, res, cerr = false, nil, nil
-	local w = U.eco.watcher(U.eco.ASYNC)
-	U.go(function()
-		res, cerr = s:connect(host, port)
-		done = true
-		w:send()
-	end)
-	if not done then w:wait(secs) end
-	if not done or not res then
-		pcall(function() s:close() end)
-		return nil, done and cerr or "timeout"
-	end
-	return s
-end
-
 -- openTunnel connects to the via unit at peer:via.port, sends the HLRT1 line and returns the stream once it said OK;
--- else nil and the refusal {code, text}.
-function M.openTunnel(peer, via, ip, port, connectS, lineS)
-	local s, err = connectWithin(peer, via.port, connectS or 5)
+-- else nil and the refusal {code, text}. The connect is lua-eco's own, which gives up after 5 s by itself (its C core
+-- times every connect out: no coroutine is left waiting on a socket closed under it).
+function M.openTunnel(peer, via, ip, port, lineS)
+	local s, err = require("eco.socket").connect_tcp(peer, via.port)
 	if not s then
 		return nil, { code = "via", text = "Can't reach the tunnel unit " .. via.serial .. ": " .. (err == "timeout" and "no answer within 5 s" or tostring(err)) }
 	end
-	local _, serr = s:send(M.tunnelLine(via.token, ip, port))
+	local _, serr = require("sg.board").sendWithin(s, M.tunnelLine(via.token, ip, port), lineS or 5)
 	local line = not serr and s:recv("l", lineS or 5)
 	if not line then
 		s:close()
@@ -141,12 +122,13 @@ function M.hashFile(sys, path)
 	return st.hex()
 end
 
--- blobs is the image store: opts.dir(size) → the folder for a new image (or nil, err), opts.mkdir(dir),
--- opts.hash(path) → hex, opts.now() → seconds.
+-- blobs is the image store: opts.dir(size, pending) → the folder for a new image (or nil, err; pending: the bytes the
+-- images held still have to write, by folder), opts.mkdir(dir), opts.hash(path) → hex, opts.now() → seconds.
 function M.blobs(opts)
 	local s = { items = {} }
 	local now = opts.now or U.uptime
-	local function fileOf(dir, id) return dir .. "/blob-" .. id:gsub(":", "_c"):gsub("%.", "_d") end
+	-- an image's file: its id in hex, one file per id (ids may hold "." and ":")
+	local function fileOf(dir, id) return dir .. "/blob-" .. U.hex(id) end
 	local function drop(id)
 		local b = s.items[id]
 		if not b then return false end
@@ -166,14 +148,17 @@ function M.blobs(opts)
 			if p.offset + #p.data > p.size then return nil, invalidAt(0, "blob %s: the piece goes past its size (%d bytes)", p.id, p.size) end
 			if p.offset ~= 0 then return nil, invalidAt(0, "blob %s starts at offset 0", p.id) end
 			if s.count() >= M.MaxBlobs then return nil, opErr("busy", ("This router holds %d firmware images already: drop one first"):format(M.MaxBlobs)) end
-			local dir, derr = opts.dir(p.size)
+			-- the images held may not be written whole yet: their declared sizes still need the room
+			local pending = {}
+			for _, o in pairs(s.items) do pending[o.dir] = (pending[o.dir] or 0) + o.size - o.received end
+			local dir, derr = opts.dir(p.size, pending)
 			if not dir then return nil, derr end
 			opts.mkdir(dir)
 			local path = fileOf(dir, p.id)
 			local f, ferr = io.open(path, "wb")
 			if not f then return nil, opErr("failed", "Can't keep the image: " .. tostring(ferr)) end
 			f:close()
-			b = { id = p.id, size = p.size, sha256 = p.sha256, path = path, received = 0, complete = false, users = 0 }
+			b = { id = p.id, size = p.size, sha256 = p.sha256, dir = dir, path = path, received = 0, complete = false, users = 0 }
 			s.items[p.id] = b
 		end
 		b.last = now()

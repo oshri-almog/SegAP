@@ -683,19 +683,25 @@ function Host:freeMB(path)
 	return kb and kb // 1024
 end
 
-function Host:blobDir(size)
-	local needMB = (size + 1048575) // 1048576
+-- blobDir chooses the folder for a new image of size bytes; the images already held there count with what they still
+-- have to write (pending, by folder): two images started together must not both take the same room.
+function Host:blobDir(size, pending)
+	pending = pending or {}
+	local function mb(b) return (b + 1048575) // 1048576 end
+	local needMB = mb(size)
+	local tmpNeed = mb(size + (pending[blobTmp] or 0))
 	local mem = tonumber((self.sys:readFile("/proc/meminfo") or ""):match("MemAvailable:%s*(%d+)") or "")
 	mem = mem and mem // 1024
 	local tmpFree = self:freeMB("/tmp")
-	local tmpFits = not tmpFree or tmpFree >= needMB + 1
-	if tmpFits and (not mem or mem - needMB >= 48) then return blobTmp end
+	local tmpFits = not tmpFree or tmpFree >= tmpNeed + 1
+	if tmpFits and (not mem or mem - tmpNeed >= 48) then return blobTmp end
 	local st = self:storage()
 	if st then
+		local dir = st .. "/segap/blobs"
 		local free = self:freeMB(st)
-		if not free or free >= needMB + 1 then return st .. "/segap/blobs" end
+		if not free or free >= mb(size + (pending[dir] or 0)) + 1 then return dir end
 	end
-	if tmpFits and mem and mem - needMB >= 16 then return blobTmp end
+	if tmpFits and mem and mem - tmpNeed >= 16 then return blobTmp end
 	return nil, opErr("unavailable", ("Not enough memory or SegAP storage on this router for a firmware image of %d MB"):format(needMB))
 end
 
@@ -791,7 +797,7 @@ function M.agent(host, sys, paths, logf, version)
 	a.cfgLock = U.mutex()
 	-- held in memory only: the pre-signed confirms (sg.relay), the firmware images (gone with a restart)
 	a.arms = R.arms(U.uptime)
-	a.blobs = R.blobs({ dir = function(size) return host:blobDir(size) end, mkdir = function(d) return sys:mkdirAll(d) end,
+	a.blobs = R.blobs({ dir = function(size, pending) return host:blobDir(size, pending) end, mkdir = function(d) return sys:mkdirAll(d) end,
 		hash = function(p) return R.hashFile(sys, p) end })
 	if host.blobDirs then a.blobs.reset(host:blobDirs()) end
 	return a
@@ -973,6 +979,7 @@ function Agent:onText(s, ses, data)
 	if type(m) ~= "table" then return end
 	if m.t == "welcome" then
 		local w = M.parseWelcome(m)
+		self.arms.frame() -- the welcome is a frame, counted before the connection is welcomed (see armLoop)
 		ses.welcomed = true
 		self.welcome = w
 		local cur = copy(self.settings)
@@ -981,7 +988,6 @@ function Agent:onText(s, ses, data)
 			local err = self:save(cur)
 			if err then self.logf("mgmt: %s", err) end
 		end
-		self.arms.frame()
 		self.phase, self.message, self.since = "connected", "", U.nowms()
 		self.logf("mgmt: connected to %s", self:displayName(s))
 		self:confirmNow("the server answered again")
@@ -1343,17 +1349,22 @@ function Agent:armLoop()
 			ses.conn:ping("keepalive")
 		end
 		local due = self.arms.due()
-		if #due > 0 then
-			for _, ar in ipairs(due) do
-				self.logf("mgmt: the server was silent for %d s: delivering %d pre-signed confirm(s) (%s)", math.floor(ar.down), #ar.reqs, ar.id)
-				local okd, ev = pcall(self.deliver, self, ar)
-				if okd then self.arms.queueEvent(ar.id, M.evt(U.nowms(), "node.confirm.delivered", ev)) else self.logf("mgmt: %s", tostring(ev)) end
-			end
-			self.arms.delivering = false
-			local s = self:welcomedSession()
-			if s then s.conn:closeNow() end
-		end
+		-- the connection that went silent: the welcomed one now (a welcome counts as a frame, before the connection
+		-- is welcomed, so one welcomed since the last frame would have kept the arms from being due)
+		if #due > 0 then self:deliverDue(due, self:welcomedSession()) end
 	end
+end
+
+-- deliverDue delivers the arms due, queues their reports, then treats the connection that went silent (silent, nil if
+-- none was open) as dead: closed, reconnected as usual. A connection welcomed during the delivery is left alone.
+function Agent:deliverDue(due, silent)
+	for _, ar in ipairs(due) do
+		self.logf("mgmt: the server was silent for %d s: delivering %d pre-signed confirm(s) (%s)", math.floor(ar.down), #ar.reqs, ar.id)
+		local okd, ev = pcall(self.deliver, self, ar)
+		if okd then self.arms.queueEvent(ar.id, M.evt(U.nowms(), "node.confirm.delivered", ev)) else self.logf("mgmt: %s", tostring(ev)) end
+	end
+	self.arms.delivering = false
+	if silent then silent.conn:closeNow() end
 end
 
 -- flushArmEvents sends the deliveries' reports after a welcome; each is forgotten once sent.

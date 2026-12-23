@@ -126,6 +126,27 @@ local t0 = U.uptime()
 res, err = run("node.http", { target = viaTarget(), path = "/api/status", headers = { ["X-HLR-Auth"] = SIG } })
 check("no answer line within 5 s: unavailable, details.tunnel = via", not res and err.details and err.details.tunnel == "via" and U.uptime() - t0 < 7,
 	err and err.message)
+-- a unit that stops reading (a zero window): a write gives up after its time instead of waiting forever
+local stallLn = assert(socket.listen_tcp("127.0.0.1", PORT + 2, { reuseaddr = true }))
+local stalled = {}
+eco.run(function()
+	while true do
+		local c = stallLn:accept()
+		if c then stalled[#stalled + 1] = c end -- accepted, never read
+	end
+end)
+local cs = assert(socket.connect_tcp("127.0.0.1", PORT + 2))
+cs:setoption("sndbuf", 4096)
+t0 = U.uptime()
+local sent, serr = B.sendWithin(cs, ("x"):rep(4 * 1024 * 1024), 1)
+check("a write to a unit that stopped reading gives up (timeout), not an endless wait", not sent and serr == "timeout" and U.uptime() - t0 < 5,
+	tostring(serr))
+cs:close()
+local cs2 = assert(socket.connect_tcp("127.0.0.1", PORT + 2))
+cs2:setoption("sndbuf", 4096)
+local head2, herr = B.exchangeOn(cs2, "POST", "192.168.150.7", "/api/ota", { { "X-HLR-Auth", SIG } }, ("x"):rep(4 * 1024 * 1024), 1000, 1)
+check("an upload to a stalled unit fails with timeout (the socket closed)", not head2 and herr == "timeout", tostring(herr))
+
 check("the token is never logged", not table.concat(logs, "\n"):find(TOKEN, 1, true) and not table.concat(logs, "\n"):find(SIG, 1, true))
 
 print(("relay checks: %d passed, %d failed"):format(n - failed, failed))

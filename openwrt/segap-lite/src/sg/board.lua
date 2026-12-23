@@ -31,9 +31,35 @@ function M.exchange(method, host, port, path, headers, body, max, readTimeout)
 	return M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
 end
 
+-- sendWithin writes data to sock, waiting at most secs each time it has to wait for room. lua-eco's send has no time
+-- limit: a unit that stops reading (a zero window) would hold it, the socket and whatever the call holds (a firmware
+-- image in use) forever. So the bytes go with write(2) on the socket's fd (lua-eco's sockets are non-blocking), and an
+-- eco io watcher with a timeout waits for room (stopped by eco on its timeout: nothing is left waiting).
+function M.sendWithin(sock, data, secs)
+	local efile = require "eco.file"
+	local fd = sock:getfd()
+	local w
+	local off = 1
+	while off <= #data do
+		local n, err = efile.write(fd, off == 1 and data or data:sub(off))
+		if n then
+			off = off + n
+		elseif type(err) == "string" and (err:lower():find("temporarily", 1, true) or err:lower():find("again", 1, true)) then
+			w = w or U.eco.watcher(U.eco.IO, fd, U.eco.WRITE)
+			local ok, werr = w:wait(secs)
+			if not ok then return nil, werr == "timeout" and "timeout" or tostring(werr) end
+		else
+			return nil, tostring(err)
+		end
+	end
+	return #data
+end
+
 -- exchangeOn is exchange over a connected socket (a tunnel's). body: a string, or a streamed one {length = n, parts =
--- {string or {file = path, length = n}, ...}} (a firmware image, never held in memory whole).
+-- {string or {file = path, length = n}, ...}} (a firmware image, never held in memory whole). Every write is bounded
+-- (sendWithin: the read timeout for each wait for room); a stalled unit fails the call with "timeout".
 function M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
+	local wt = readTimeout or M.readTimeout
 	local req = { ("%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"):format(method, path, host) }
 	for _, h in ipairs(headers or {}) do req[#req + 1] = h[1] .. ": " .. h[2] .. "\r\n" end
 	local streamed = type(body) == "table"
@@ -41,11 +67,11 @@ function M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
 	req[#req + 1] = "\r\n"
 	if body and not streamed then req[#req + 1] = body end
 	local data = table.concat(req)
-	local _, serr = sock:send(data)
+	local _, serr = M.sendWithin(sock, data, wt)
 	if streamed and not serr then
 		for _, part in ipairs(body.parts) do
 			if type(part) == "string" then
-				_, serr = sock:send(part)
+				_, serr = M.sendWithin(sock, part, wt)
 			else
 				local f, ferr = io.open(part.file, "rb")
 				if not f then serr = ferr end
@@ -54,7 +80,7 @@ function M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
 					local d = f:read(math.min(left, 65536))
 					if not d then serr = "the image is shorter than its size" break end
 					left = left - #d
-					_, serr = sock:send(d)
+					_, serr = M.sendWithin(sock, d, wt)
 				end
 				if f then f:close() end
 			end
@@ -63,6 +89,7 @@ function M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
 	end
 	if serr then
 		sock:close()
+		if serr == "timeout" then return nil, "timeout" end
 		return nil, "write: " .. tostring(serr)
 	end
 	local rt = readTimeout or M.readTimeout
