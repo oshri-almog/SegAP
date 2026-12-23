@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BLOB_PIECE_BYTES, type FirmwareImage, type FirmwarePlan, type JobDetail, type NodeSummary } from "@segap/shared";
 import { fakeImage, fakeMergedImage } from "./fixtures/images.js";
 import type { TestServer } from "./harness.js";
+import { TOOK_IMAGE_WAIT } from "../src/services/images.js";
 import { startNetwork, USB, type Network } from "./network.js";
 
 let net: Network;
@@ -368,5 +369,37 @@ describe("a rollout from a server image", () => {
     expect((await t.api("GET", `/api/v1/firmware-images/${img.id}`)).json.image.inUse).toBe(0);
     await net.runUntil(async () => ((await t.api("GET", "/api/v1/nodes", undefined, "view")).json.nodes as NodeSummary[]).every((n) => n.fw === "1.10.3") || null,
       "every unit shown on 1.10.3");
+  });
+
+  it("an upload whose answer is lost (the unit restarted onto the image first): the server finds it on trial and keeps it", async () => {
+    const { t, sim, ids } = net;
+    const id = ids["sta2"]!;
+    const img = await stored(fakeImage({ version: "1.10.4", seed: 61 }), "HaLowRouter-v1.10.4.bin");
+    const wait = { ...TOOK_IMAGE_WAIT };
+    Object.assign(TOOK_IMAGE_WAIT, { totalMs: 10_000, everyMs: 100 });
+    sim.loseAnswerOf.add("/api/ota");
+    try {
+      const r = await t.api("POST", `/api/v1/nodes/${id}/install-image`, { imageId: img.id, confirmS: 120 }, "op");
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(r.json.pending).toMatchObject({ kind: "firmware", fwVersion: "1.10.4" });
+    } finally {
+      Object.assign(TOOK_IMAGE_WAIT, wait);
+      sim.loseAnswerOf.clear();
+    }
+    const p = await finished(id);
+    expect(p).toMatchObject({ state: "confirmed", fwVersion: "1.10.4" });
+    expect(sim.units["sta2"]!.fw).toBe("1.10.4");
+    // a unit that did not take it: the upload's error stands
+    const other = await stored(fakeImage({ version: "1.10.5", seed: 62 }), "HaLowRouter-v1.10.5.bin");
+    Object.assign(TOOK_IMAGE_WAIT, { totalMs: 1_000, everyMs: 100 });
+    sim.unreachable.add("sta2");
+    try {
+      const r = await t.api("POST", `/api/v1/nodes/${id}/install-image`, { imageId: other.id, confirmS: 120 }, "op");
+      expect(r.status).toBeGreaterThanOrEqual(500);
+    } finally {
+      Object.assign(TOOK_IMAGE_WAIT, wait);
+      sim.unreachable.delete("sta2");
+    }
+    expect(sim.units["sta2"]!.fw).toBe("1.10.4");
   });
 });

@@ -209,6 +209,8 @@ export class SimAgent {
    */
   telHook: ((snap: J) => J) | null = null;
   httpHook: ((args: J) => J | null) | null = null;
+  /** Paths whose next answer is lost after the unit handled the request (tests: a reply cut off by the unit's restart). */
+  loseAnswerOf = new Set<string>();
   /**
    * Each board's running admin login, which its web server checks (null: none, every call is let in). Like the
    * firmware, a saved config's login runs once it is applied (a reboot).
@@ -848,6 +850,7 @@ export class SimAgent {
           }
           const r = this.relayHttp(args);
           if ("err" in r) return this.err(id, r.err.code, r.err.message, r.err.details);
+          if (this.loseAnswerOf.delete(String(args["path"]))) return this.err(id, "unavailable", "Can't reach the board: reading the answer: connection reset by peer");
           return this.ok(id, r.ok);
         }
         case "usb.pair":

@@ -440,9 +440,36 @@ export async function uploadImage(c: UploadContext, n: NodeRow, img: ImageMeta, 
         forgetBlob(c.agents, used, o.blobId);
         continue;
       }
+      // the answer may be all that was lost: a unit that took the image restarts onto it right after answering, and
+      // over a slow path the answer can miss the agent (it sees the connection cut). Nothing is on trial before an
+      // upload (the install is refused otherwise): the image on trial afterwards means the unit took it
+      if (e instanceof HttpError && e.status !== 400 && e.status !== 409 && (await tookImage(c, n, img))) {
+        touchBlob(c.agents, used, o.blobId);
+        c.log?.warn?.({ nodeId: n.id, err: e.message }, "a unit took an image but its answer was lost: it runs it on trial");
+        return { status: 200, json: { ok: true, msg: "firmware updated (its answer was lost on the way: the unit runs it on trial)", reboot: true, recovered: true }, deviceId: used };
+      }
       throw e;
     }
   }
+}
+
+/** How long, and how often, the server asks a unit whether it took an image whose answer was lost. */
+export const TOOK_IMAGE_WAIT = { totalMs: 120_000, everyMs: 5_000 };
+
+/** Whether unit [n] runs [img]'s version on trial now (its answer to the upload was lost): asked until it answers so, or the wait ends. */
+async function tookImage(c: UploadContext, n: NodeRow, img: ImageMeta): Promise<boolean> {
+  const until = Date.now() + TOOK_IMAGE_WAIT.totalMs;
+  while (Date.now() < until) {
+    await new Promise((r) => setTimeout(r, TOOK_IMAGE_WAIT.everyMs));
+    try {
+      const r = await signedCall(c.db, c.ring, c.agents, n, { method: "GET", path: "/api/fwup", timeoutMs: 8_000 }, c.log);
+      const j = (r.json && typeof r.json === "object" ? r.json : {}) as Record<string, unknown>;
+      if (r.status === 200 && j["pending_verify"] === true && j["installed"] === img.version) return true;
+    } catch {
+      // restarting: asked again
+    }
+  }
+  return false;
 }
 
 /** The unit's refusal of an upload as an error (its own words), or null when it took the image. */
