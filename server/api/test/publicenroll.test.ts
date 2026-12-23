@@ -9,7 +9,10 @@
  * the tailnet (or at its hour by the sweep), and never in the logs, the audit log, the database or last_tel.
  * Synthetic values only: keys are made at run time, names are *.tail0000.ts.net, addresses are documentation ranges.
  */
+import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { EnrollResponse, TsFunnelStatus } from "@segap/shared";
@@ -24,7 +27,8 @@ import { createTailscaleService, type TailscaleService } from "../src/tailscale/
 import { TailscaleApi } from "../src/tailscale/tsapi.js";
 import { containerbootServe, FAKE_SELF, startFakeTailscaled, testSocketPath, type FakeTailscaled } from "./fakes/tailscaled.js";
 import { startFakeTsApi, type FakeTsApi } from "./fakes/tsapi.js";
-import { sleep, startServer, waitFor, type TestServer } from "./harness.js";
+import { migrate } from "../src/migrate.js";
+import { createTestDb, MIGRATIONS, sleep, startServer, waitFor, type TestServer } from "./harness.js";
 
 const NAME = "segap-mgmt.tail0000.ts.net";
 const PATH = "/api/v1/agent/enroll";
@@ -147,14 +151,15 @@ afterAll(async () => {
 /* ---------------------------------------------------------------- the setting */
 
 describe("the setting: Admin → Tailscale → Public enrollment (Tailscale Funnel)", () => {
-  it("is off by default, nothing is published, and only admins see or change it", async () => {
+  it("is automatic by default and closed (no router code open): nothing published; only admins see or change it", async () => {
     const f = await funnel();
     expect(f.status).toBe(200);
-    expect(f.json).toMatchObject({ enabled: false, state: "off", publicUrl: null, error: null, port: 8443, path: PATH,
-      stats: { requests: 0, enrolled: 0, failed: 0, rateLimited: 0 } });
+    expect(f.json).toMatchObject({ mode: "auto", enabled: false, auto: { open: false, until: null, code: null }, state: "off", publicUrl: null,
+      error: null, port: 8443, path: PATH, stats: { requests: 0, enrolled: 0, failed: 0, rateLimited: 0 } });
     expect((await funnel("op")).status).toBe(403);
-    expect((await call("PUT", "/api/v1/tailscale/funnel", { enabled: true }, "op")).status).toBe(403);
-    expect((await call("PUT", "/api/v1/tailscale/funnel", { enabled: "yes" })).status).toBe(400);
+    expect((await call("PUT", "/api/v1/tailscale/funnel", { mode: "on" }, "op")).status).toBe(403);
+    expect((await call("PUT", "/api/v1/tailscale/funnel", { mode: "yes" })).status).toBe(400);
+    expect((await call("PUT", "/api/v1/tailscale/funnel", { enabled: true })).status).toBe(400);
     expect(ts.serveWrites).toEqual([]);
     expect(ts.serve).toEqual(containerbootServe(NAME));
     // a round of the monitor leaves an off server alone
@@ -165,15 +170,15 @@ describe("the setting: Admin → Tailscale → Public enrollment (Tailscale Funn
   });
 
   it("turned on while the policy does not allow Funnel: saved and audited, nothing published, the status says what to add", async () => {
-    const r = await call("PUT", "/api/v1/tailscale/funnel", { enabled: true });
+    const r = await call("PUT", "/api/v1/tailscale/funnel", { mode: "on" });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     const f = r.json as TsFunnelStatus;
-    expect(f).toMatchObject({ enabled: true, state: "error", publicUrl: null, changedBy: "root" });
+    expect(f).toMatchObject({ mode: "on", enabled: true, auto: null, state: "error", publicUrl: null, changedBy: "root" });
     expect(f.error).toMatch(/^The tailnet policy does not allow Funnel for this server: add nodeAttrs funnel for tag:segap-mgmt/);
     expect(ts.serveWrites).toEqual([]);
     const a = (await auditRows("tailscale.funnel")).at(-1)!;
-    expect(a.summary).toMatch(/^turned public enrollment \(Tailscale Funnel\) on \(The tailnet policy does not allow Funnel/);
-    expect(a.details).toMatchObject({ enabled: true, state: "error", publicUrl: null });
+    expect(a.summary).toMatch(/^set public enrollment \(Tailscale Funnel\) to on \(always\) \(The tailnet policy does not allow Funnel/);
+    expect(a.details).toMatchObject({ mode: "on", from: "auto", enabled: true, state: "error", publicUrl: null });
     // no public URL in enrollment links meanwhile
     const e = await call("POST", "/api/v1/enrollments", {});
     expect(e.json.publicEnrollUrl).toBeNull();
@@ -246,18 +251,153 @@ describe("the setting: Admin → Tailscale → Public enrollment (Tailscale Funn
   });
 
   it("turned off: removed, 443 left as it was, audited, and the public listener is gone; on again", async () => {
-    const r = await call("PUT", "/api/v1/tailscale/funnel", { enabled: false });
-    expect(r.json).toMatchObject({ enabled: false, state: "off", publicUrl: null });
+    const r = await call("PUT", "/api/v1/tailscale/funnel", { mode: "off" });
+    expect(r.json).toMatchObject({ mode: "off", enabled: false, state: "off", publicUrl: null });
     expect(ts.serve).toEqual(containerbootServe(NAME));
-    expect((await auditRows("tailscale.funnel")).at(-1)!.summary).toBe("turned public enrollment (Tailscale Funnel) off");
+    expect((await auditRows("tailscale.funnel")).at(-1)!.summary).toBe("set public enrollment (Tailscale Funnel) to off");
     expect((await publicEnroll({ code: "AAAA-BBBB-CC", device: routerDevice() }, viaFunnel("198.51.100.2"))).status).toBe(404);
     // a Funnel added by hand while it is off is removed at the next round
     ts.serve = { ...containerbootServe(NAME), AllowFunnel: { [`${NAME}:443`]: true } };
     await svc.tick();
     expect(ts.serve).toEqual(containerbootServe(NAME));
-    const on = await call("PUT", "/api/v1/tailscale/funnel", { enabled: true });
-    expect(on.json).toMatchObject({ enabled: true, state: "on", publicUrl: URL_8443 });
+    const on = await call("PUT", "/api/v1/tailscale/funnel", { mode: "on" });
+    expect(on.json).toMatchObject({ mode: "on", enabled: true, state: "on", publicUrl: URL_8443 });
     expect(ts.serve).toEqual(ON);
+  });
+});
+
+/* ---------------------------------------------------------------- the modes: off, on, automatic */
+
+describe("the modes: Automatic opens it while a router code is open; Off and On as before", () => {
+  const autoAudits = async () => (await auditRows("tailscale.funnel.auto")).map((a) => a.details as { open: boolean; reason?: string; code: { id: string; kind: string; name: string | null; expiresAt: string } });
+  const routerCode = async (name: string) => {
+    const e = await call("POST", "/api/v1/enrollments", { kind: "router", name });
+    expect(e.status, JSON.stringify(e.json)).toBe(200);
+    return e.json as { enrollment: { id: string; expiresAt: string }; code: string; link: string; publicEnrollUrl: string | null;
+      publicEnroll: { mode: string; state: string; error: string | null } | null };
+  };
+  const closed = () => waitFor(() => JSON.stringify(ts.serve) === JSON.stringify(containerbootServe(NAME)), "public enrollment closed");
+
+  it("migrates the earlier setting: on stays On, off becomes Automatic; a new install is Automatic", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "segap-mig-"));
+    try {
+      for (const f of (await readdir(MIGRATIONS)).filter((f) => f < "012")) await copyFile(join(MIGRATIONS, f), join(dir, f));
+      for (const [was, now] of [[true, "on"], [false, "auto"]] as const) {
+        const tdb = await createTestDb(`funnelmig${was ? 1 : 0}`, dir);
+        try {
+          await tdb.db.query("UPDATE tailscale_settings SET funnel_enabled = $1", [was]);
+          await copyFile(join(MIGRATIONS, "012_funnel_mode.sql"), join(dir, "012_funnel_mode.sql"));
+          await migrate(tdb.db, dir);
+          const row = (await tdb.db.query("SELECT * FROM tailscale_settings")).rows[0];
+          expect(row.funnel_mode, String(was)).toBe(now);
+          expect("funnel_enabled" in row).toBe(false);
+        } finally {
+          await rm(join(dir, "012_funnel_mode.sql"), { force: true });
+          await tdb.drop();
+        }
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    expect((await t.ctx.db.query("SELECT column_default FROM information_schema.columns WHERE table_name = 'tailscale_settings' AND column_name = 'funnel_mode'")).rows[0].column_default)
+      .toMatch(/'auto'/);
+  });
+
+  it("Automatic with no open router code: closed; a device code never opens it", async () => {
+    // the router codes the tests above left open
+    await t.ctx.db.query("UPDATE enrollments SET expires_at = now() - interval '1 minute' WHERE used_at IS NULL");
+    const r = await call("PUT", "/api/v1/tailscale/funnel", { mode: "auto" });
+    expect(r.json).toMatchObject({ mode: "auto", enabled: false, auto: { open: false }, state: "off", publicUrl: null });
+    expect(ts.serve).toEqual(containerbootServe(NAME));
+    expect((await auditRows("tailscale.funnel")).at(-1)!.summary).toBe("set public enrollment (Tailscale Funnel) to automatic (published while a router code is open)");
+    const d = await call("POST", "/api/v1/enrollments", { name: "A phone" });
+    expect(d.json.publicEnroll).toBeNull();
+    await svc.tick();
+    expect(ts.serve).toEqual(containerbootServe(NAME));
+    expect((await publicEnroll({ code: d.json.code, device: phoneDevice }, viaFunnel("198.51.100.120"))).status).toBe(404);
+    expect(await autoAudits()).toEqual([]);
+  });
+
+  let first = "";
+  let firstCode = "";
+
+  it("creating a router code opens it at once, naming the code; a second one keeps it open until the later expiry", async () => {
+    const a = await routerCode("North router");
+    expect(a.publicEnroll).toEqual({ mode: "auto", state: "on", error: null });
+    expect(a.publicEnrollUrl).toBe(URL_8443);
+    expect(a.link).toContain(`&p=${encodeURIComponent(URL_8443)}`);
+    expect(ts.serve).toEqual(ON);
+    first = a.enrollment.id;
+    firstCode = a.code;
+    expect(await autoAudits()).toEqual([{ open: true, code: { id: first, kind: "router", name: "North router", expiresAt: a.enrollment.expiresAt } }]);
+    expect((await auditRows("tailscale.funnel.auto")).at(-1)!.summary).toBe(
+      `opened public enrollment (Tailscale Funnel) automatically: router code for North router, until ${a.enrollment.expiresAt}`);
+    expect(logs.some((l) => l.includes("public enrollment opened automatically"))).toBe(true);
+    const f = (await funnel()).json as TsFunnelStatus;
+    expect(f).toMatchObject({ mode: "auto", enabled: true, state: "on", publicUrl: URL_8443,
+      auto: { open: true, until: a.enrollment.expiresAt, code: { id: first, name: "North router" } } });
+    // a second code, valid longer: still open, now until its expiry; no second "opened"
+    const b = await call("POST", "/api/v1/enrollments", { kind: "router", name: "South router", hours: 2 });
+    expect(b.json.publicEnroll).toMatchObject({ mode: "auto", state: "on" });
+    expect(((await funnel()).json as TsFunnelStatus).auto).toMatchObject({ open: true, until: b.json.enrollment.expiresAt, code: { name: "South router" } });
+    expect(await autoAudits()).toHaveLength(1);
+    // used: still open for the other one
+    expect((await publicEnroll({ code: b.json.code, device: routerDevice("South router") }, viaFunnel("198.51.100.121"))).status).toBe(200);
+    await sleep(2_500);
+    await svc.tick();
+    expect(ts.serve).toEqual(ON);
+    expect(await autoAudits()).toHaveLength(1);
+  });
+
+  it("closes right after the last open router code is used, saying so", async () => {
+    expect((await publicEnroll({ code: firstCode, device: routerDevice("North router") }, viaFunnel("198.51.100.122"))).status).toBe(200);
+    // the server's kick, a moment after the answer (no monitor timer runs in these tests)
+    await closed();
+    const last = (await autoAudits()).at(-1)!;
+    expect(last).toMatchObject({ open: false, reason: "used", code: { id: first, kind: "router", name: "North router" } });
+    expect((await auditRows("tailscale.funnel.auto")).at(-1)!.summary).toBe(
+      "closed public enrollment (Tailscale Funnel) automatically: the last open router code for North router was used");
+    expect(((await funnel()).json as TsFunnelStatus)).toMatchObject({ enabled: false, state: "off", auto: { open: false } });
+    expect((await publicEnroll({ code: "AAAA-BBBB-CC", device: routerDevice() }, viaFunnel("198.51.100.123"))).status).toBe(404);
+  });
+
+  it("closes when the last open router code expires (the next monitor round) or is deleted (at once)", async () => {
+    const x = await routerCode("East router");
+    expect(ts.serve).toEqual(ON);
+    await t.ctx.db.query("UPDATE enrollments SET expires_at = now() - interval '1 second' WHERE id = $1", [x.enrollment.id]);
+    await svc.tick();
+    expect(ts.serve).toEqual(containerbootServe(NAME));
+    expect((await autoAudits()).at(-1)).toMatchObject({ open: false, reason: "expired", code: { id: x.enrollment.id, name: "East router" } });
+    const y = await routerCode("West router");
+    expect(ts.serve).toEqual(ON);
+    expect((await call("DELETE", `/api/v1/enrollments/${y.enrollment.id}`)).status).toBe(200);
+    await closed();
+    expect((await autoAudits()).at(-1)).toMatchObject({ open: false, reason: "deleted", code: { id: y.enrollment.id, name: "West router" } });
+    // deleting a device code changes nothing
+    const n = (await autoAudits()).length;
+    const d = await call("POST", "/api/v1/enrollments", {});
+    expect((await call("DELETE", `/api/v1/enrollments/${d.json.enrollment.id}`)).status).toBe(200);
+    await svc.tick();
+    expect(await autoAudits()).toHaveLength(n);
+  });
+
+  it("Off: a router code does not open it (the answer says so); On: published whatever the codes", async () => {
+    expect((await call("PUT", "/api/v1/tailscale/funnel", { mode: "off" })).json).toMatchObject({ mode: "off", auto: null, state: "off" });
+    const n = (await autoAudits()).length;
+    const c = await routerCode("Off router");
+    expect(c.publicEnroll).toEqual({ mode: "off", state: "off", error: null });
+    expect(c.publicEnrollUrl).toBeNull();
+    expect(c.link).not.toContain("&p=");
+    await svc.tick();
+    expect(ts.serve).toEqual(containerbootServe(NAME));
+    expect(await autoAudits()).toHaveLength(n);
+    // On (the tests below need it): published at once, router code or not
+    await t.ctx.db.query("UPDATE enrollments SET expires_at = now() - interval '1 minute' WHERE used_at IS NULL");
+    expect((await call("PUT", "/api/v1/tailscale/funnel", { mode: "on" })).json).toMatchObject({ mode: "on", enabled: true, auto: null, state: "on" });
+    expect(ts.serve).toEqual(ON);
+    const o = await routerCode("On router");
+    expect(o.publicEnroll).toEqual({ mode: "on", state: "on", error: null });
+    expect(await autoAudits()).toHaveLength(n);
   });
 });
 

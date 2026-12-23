@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import type { EngineState, Location, PingResult, Platform } from "./protocol.js";
-import type { TsNodeKeys } from "./tailscale.js";
+import type { TsFunnelMode, TsFunnelState, TsNodeKeys } from "./tailscale.js";
 
 export const ROLES = ["viewer", "operator", "admin"] as const;
 export type Role = (typeof ROLES)[number];
@@ -104,6 +104,12 @@ export interface EnrollmentCreated {
   serverUrl: string;
   /** Router codes: the public enrollment URL (Tailscale Funnel) while it is on and published; null otherwise. */
   publicEnrollUrl: string | null;
+  /**
+   * Router codes: public enrollment as it stands once the code is created (in mode "auto" this code opened it, and it
+   * closes when the code is used or expires, unless another open router code keeps it open); null for device codes and
+   * without Tailscale control.
+   */
+  publicEnroll: { mode: TsFunnelMode; state: TsFunnelState; error: string | null } | null;
 }
 
 /**

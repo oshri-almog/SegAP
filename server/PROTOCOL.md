@@ -204,8 +204,9 @@ the app and older servers are unaffected.
 ### Routers without Tailscale: public enrollment
 
 A router without Tailscale of its own (P5b, e.g. a GL-AR300M with SegAP's full edition on a USB drive) cannot reach
-the server, which is on the tailnet only. When an admin turns on *Public enrollment (Tailscale Funnel)* (Admin →
-Tailscale), the server publishes **only** its enrollment endpoint to the internet through Tailscale Funnel:
+the server, which is on the tailnet only. While *Public enrollment (Tailscale Funnel)* (Admin → Tailscale) is
+published (mode On; or Automatic, the default, while a router code is open: from its creation until it is used,
+expires or is deleted), the server publishes **only** its enrollment endpoint to the internet through Tailscale Funnel:
 
 `POST https://<server>.ts.net:8443/api/v1/agent/enroll`
 
@@ -216,7 +217,9 @@ Tailscale), the server publishes **only** its enrollment endpoint to the interne
   other code gets the same `403` as an unknown one, and stays usable on the tailnet.
 - Same request and answer as `POST /agent/v1/enroll`. Nothing else is published: every other path or method on 8443
   is a `404`, and port 443 (UI, API, WebSocket) is never funneled.
-- While public enrollment is off the URL does not answer (Tailscale refuses the connection, or `404`).
+- While it is not published the URL does not answer (Tailscale refuses the connection, or `404`). The first time it
+  opens after being closed, Tailscale's public DNS name can take a few minutes to lead to Funnel: retry (or resolve the
+  name over DNS-over-HTTPS).
 - Limits: at most 5 requests a minute and 20 an hour per client address (an IPv6 address counts by its /56), and 600
   a minute in all: `429` `rate_limited` with `Retry-After` (seconds). The body is at most 4 KB (`413`), JSON only
   (`415`). A bad code is the same `403` as on the tailnet.

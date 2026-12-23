@@ -181,7 +181,7 @@ report.
   only the machines this server can see.
 - **Tailscale API access** and **Stored auth key**: below.
 - **SegAP network nodes**: the tag of the keys the server creates for routers' Tailscale nodes.
-- **Public enrollment (Tailscale Funnel)**: [below](#public-enrollment-tailscale-funnel), off by default.
+- **Public enrollment (Tailscale Funnel)**: [below](#public-enrollment-tailscale-funnel), automatic by default.
 
 A phone is linked to its machine by the tailnet address its agent connects from (recorded at every connection,
 and for phones enrolled earlier from their enrollment), or by the machines SegAP runs for a phone's networks
@@ -217,10 +217,12 @@ tailnet's machines still show when there is API access.
 
 ### Public enrollment (Tailscale Funnel)
 A router without Tailscale of its own (e.g. a GL-AR300M with little flash) cannot reach this server, which is on the
-tailnet only. *Admin → Tailscale → Public enrollment (Tailscale Funnel)* (off by default) publishes **only** the
-enrollment endpoint to the internet: `POST https://<server>.ts.net:8443/api/v1/agent/enroll`. The UI, the API and the
+tailnet only. *Admin → Tailscale → Public enrollment (Tailscale Funnel)* publishes **only** the enrollment endpoint
+to the internet: `POST https://<server>.ts.net:8443/api/v1/agent/enroll`, in one of three modes: **Automatic** (the
+default: only while a router code is open; creating one opens it at once, and it closes when the last one is used,
+expires or is deleted, each audited with the code), **On** (always) or **Off**. The UI, the API and the
 devices' connections stay on port 443, which is never funneled. It takes only **router codes** (*Enrollment → New
-code → Router (OpenWrt)*: valid 1 hour by default, at most 24); with public enrollment on, they carry the public URL
+code → Router (OpenWrt)*: valid 1 hour by default, at most 24); while public enrollment is published, they carry the public URL
 (the link's `p=`, and the `segapd ctl mgmt_enroll` line). A router without Tailscale enrolls there and, with
 [Tailscale API access](#tailscale-api-access) that creates keys, gets a single-use, pre-approved key (the *Tag for
 SegAP network nodes*) to join the tailnet, with this server's tailnet addresses; the server revokes it at the router's
@@ -236,9 +238,10 @@ networks' nodes) from the tailnet: a checkbox in the removal dialog, on by defau
    ```
    (this server must carry `tag:segap-mgmt`: *Tag this server…*). Without it the setting is saved but nothing is
    published, and the page says what to add.
-2. Turn on *Publish the enrollment endpoint*. The page shows the public URL once Tailscale publishes it (the server
+2. Leave it on *Automatic* (or choose *On*). The page shows the public URL while Tailscale publishes it (the server
    checks every 10 s and publishes it again after the tailscale container restarts).
-3. Create a router code and enroll the router; turn public enrollment off again when no router is waiting.
+3. Create a router code and enroll the router: in Automatic, public enrollment opens with the code and closes once it
+   is used. The first time it opens, the public name can take a few minutes to lead to Funnel (Tailscale's DNS).
 
 The endpoint is hardened for the internet: router codes only, at most 5 attempts a minute and 20 an hour per address
 (an IPv6 address counts by its /56), 600 a minute in all, bodies of at most 4 KB, codes compared in constant time with
@@ -519,7 +522,8 @@ read after the rotation shows up once more as a new revision. A Tailscale creden
   reach the port while it runs (on Docker Desktop through `host.docker.internal`), so stop it when you are done.
 - **Access policy:** let members reach `tag:segap-mgmt` on port 443 only, and give `tag:segap-mgmt` no access to
   other machines ([Tailscale API access](#tailscale-api-access), step 1).
-- **Public enrollment** (off by default) is the only part reachable from the internet while it is on: one route,
+- **Public enrollment** (automatic by default: only while a router code is open) is the only part reachable from the
+  internet while it is published: one route,
   `POST /api/v1/agent/enroll` on port 8443, served by a listener of its own that has no other route, rate limited
   per address and in all ([Public enrollment](#public-enrollment-tailscale-funnel)). Port 443 is never funneled, and
   the server removes any Funnel its setting does not allow.

@@ -80,10 +80,10 @@ export function unitSaveRefusalTitle(err: ApiError): string {
   const by = err.code === "device_error" ? (code !== null ? "phone" : "unit") : invalidRefusedBy(err);
   if (by === "server") return "The server rejected the configuration";
   if (by === "unit") return "The unit refused the configuration";
-  if (code === "unavailable") return "The phone can't reach the board";
-  if (code === "busy") return "The phone is busy";
-  if (code === null || code === "invalid") return "The phone refused to send the configuration";
-  return "The phone could not send the configuration";
+  if (code === "unavailable") return "The device can't reach the board";
+  if (code === "busy") return "The device is busy";
+  if (code === null || code === "invalid") return "The device refused to send the configuration";
+  return "The device could not send the configuration";
 }
 
 /** What a refused save lists: the problems in its details, else its message. */
@@ -171,13 +171,13 @@ export function humanize(err: unknown): HumanError {
       case "rate_limited":
         return h("Too many attempts", said || "Wait a minute and try again.");
       case "device_timeout":
-        return h("No answer from the phone");
+        return h("No answer from the device");
       case "device_error": {
         const agent = agentCodeOf(err.details);
         const m = deviceMessage(err.details);
-        if (agent === "unavailable") return h("Not available on this phone", m ? sentence(m) : said);
-        if (agent === "busy") return h("The phone is busy", m ? sentence(m) : said);
-        return h(agent ? "The phone refused" : "Refused", m ? `The phone answered with an error: ${m}` : said);
+        if (agent === "unavailable") return h("Not available on this device", m ? sentence(m) : said);
+        if (agent === "busy") return h("The device is busy", m ? sentence(m) : said);
+        return h(agent ? "The device refused" : "Refused", m ? `The device answered with an error: ${m}` : said);
       }
       case "query_too_large":
         return h("Too much to analyse");
@@ -221,7 +221,7 @@ export function humanize(err: unknown): HumanError {
     case 409:
       return h("Changed meanwhile", "Someone changed this meanwhile. Reload and try again.");
     case 423:
-      return h("Phone offline", "The phone is not connected to the management server right now, so it can't do this. Try again when it is back online.");
+      return h("Device offline", "The device is not connected to the management server right now, so it can't do this. Try again when it is back online.");
     case 429:
       return h("Too many attempts", "Wait a minute and try again.");
     case 502:

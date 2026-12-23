@@ -120,19 +120,53 @@ function RouterEnrollment({ r }: { r: EnrollmentCreated }) {
         <CodeLine label="Code" value={r.code} />
       </SimpleGrid>
       <CodeLine label="Link (LuCI takes it too)" value={r.link} small />
-      {publicUrl ? (
-        <>
-          <CodeLine label="Public enrollment URL" value={publicUrl} small />
-          <Text size="xs" c="dimmed" data-testid="router-public-note">
-            A router without Tailscale enrolls through this public address (Tailscale Funnel) and gets a single-use key to join the tailnet; then it
-            talks to this server over the tailnet. A router with Tailscale of its own uses the server address as before.
-          </Text>
-        </>
-      ) : (
-        <Text size="xs" c="dimmed" data-testid="router-tailnet-note">
-          The router reaches this server over its own Tailscale: log the router in to the tailnet first. For a router without Tailscale, turn on
-          public enrollment (Admin → Tailscale) before creating a router code.
-        </Text>
+      {publicUrl && <CodeLine label="Public enrollment URL" value={publicUrl} small />}
+      <PublicEnrollNote r={r} />
+    </Stack>
+  );
+}
+
+/** What public enrollment (Tailscale Funnel) does for this router code, by the server's mode. */
+function PublicEnrollNote({ r }: { r: EnrollmentCreated }) {
+  const pe = r.publicEnroll ?? null;
+  const settings = (
+    <Anchor component={Link} to="/admin/tailscale" size="xs">
+      Admin → Tailscale → Public enrollment
+    </Anchor>
+  );
+  if (!pe) {
+    return (
+      <Text size="xs" c="dimmed" data-testid="router-tailnet-note">
+        The router reaches this server over its own Tailscale: log the router in to the tailnet first. Public enrollment (for a router without Tailscale)
+        is not available on this server.
+      </Text>
+    );
+  }
+  if (pe.mode === "off") {
+    return (
+      <Text size="xs" c="dimmed" data-testid="router-tailnet-note">
+        Public enrollment is off: this code works only over the tailnet (a router with Tailscale of its own). For a router without Tailscale, turn it on or
+        to Automatic in {settings}.
+      </Text>
+    );
+  }
+  const problem = pe.state === "error" || pe.state === "unavailable" ? pe.error : null;
+  return (
+    <Stack gap={4} data-testid="router-public-note">
+      <Text size="xs" c="dimmed">
+        {pe.mode === "auto"
+          ? <>Public enrollment opens now and closes when this code is used or at {formatDateTime(r.enrollment.expiresAt)}.</>
+          : <>Public enrollment is on (always).</>}{" "}
+        A router without Tailscale enrolls through the public address (Tailscale Funnel) and gets a single-use key to join the tailnet; then it talks to
+        this server over the tailnet. A router with Tailscale of its own uses the server address as before.
+      </Text>
+      <Text size="xs" c="dimmed">
+        The public address can take a few minutes to work the first time it opens (Tailscale's public DNS has to catch up).
+      </Text>
+      {problem && (
+        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} data-testid="router-public-problem">
+          Not published yet: {problem} ({settings})
+        </Alert>
       )}
     </Stack>
   );

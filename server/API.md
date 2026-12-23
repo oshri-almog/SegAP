@@ -61,7 +61,7 @@ Passwords: at least 10 characters.
 | PATCH `/sites/:id` | A | `{ name?, notes? }` → `{ site }` |
 | DELETE `/sites/:id` | A | → `{}` (devices and nodes keep no site) |
 | GET `/enrollments` | A | → `{ enrollments: [{ id, kind, name, siteId, createdAt, expiresAt, usedAt, deviceId, createdBy }] }` |
-| POST `/enrollments` | A | `{ kind?: "device"\|"router" (default "device"), name?, siteId?, hours? }` → `{ enrollment, code, link, serverUrl, publicEnrollUrl }` (`code` shown once). `hours`: device codes 1-168 (default 24), router codes 1-24 (default 1; more is a 400). A **router code** is the only kind the public enrollment endpoint (Tailscale Funnel) takes and the only kind that gives a router without Tailscale a key to join the tailnet; both kinds work on the tailnet. `link`: `segap://mgmt/enroll?u=<serverUrl>&c=<code>`, plus `&p=<publicEnrollUrl>` for a router code while public enrollment is on and published; `publicEnrollUrl` is null otherwise |
+| POST `/enrollments` | A | `{ kind?: "device"\|"router" (default "device"), name?, siteId?, hours? }` → `{ enrollment, code, link, serverUrl, publicEnrollUrl, publicEnroll }` (`code` shown once). `hours`: device codes 1-168 (default 24), router codes 1-24 (default 1; more is a 400). A **router code** is the only kind the public enrollment endpoint (Tailscale Funnel) takes and the only kind that gives a router without Tailscale a key to join the tailnet; both kinds work on the tailnet. `link`: `segap://mgmt/enroll?u=<serverUrl>&c=<code>`, plus `&p=<publicEnrollUrl>` for a router code while public enrollment is published; `publicEnrollUrl` is null otherwise. A router code opens public enrollment in mode `auto` (the answer comes once it is published, at most 8 s later); `publicEnroll`: `{ mode, state, error }` as it stands then (router codes with Tailscale control; else null) |
 | DELETE `/enrollments/:id` | A | → `{}` |
 | GET `/audit` | A | query `limit (≤500)`, `before` (id), `userId`, `targetType`, `targetId` → `{ entries: [{ id, at, user: { id, username } \| null, action, targetType, targetId, summary, details }] }` |
 
@@ -316,7 +316,7 @@ up to 2 s for a monitor round in progress (the server checks its Tailscale every
 | DELETE `/tailscale/credentials/authkey` | A | → `TsCredentials` | 10 |
 | PATCH `/tailscale/settings` | A | `{ autoRelogin?, reclaimName?, unpause?: true, nodeTag?: tag \| null }` → `TsCredentials`. `unpause` ends a pause of automatic re-login; `nodeTag`: the tag of the keys for SegAP network nodes (null: the default, `TsNodeKeys`) | 10 |
 | GET `/tailscale/funnel` | A | → `TsFunnelStatus`: public enrollment through Tailscale Funnel (below) | – |
-| PUT `/tailscale/funnel` | A | `{ enabled }` → `TsFunnelStatus`. Saves the setting (audited when it changes) and applies it at once; the answer says whether it is published, and why not. Turning it on needs Tailscale control (503 `tailscale_unavailable` without `tshelper`); a tailnet policy without Funnel for this server is not an error: it is saved, nothing is published, and `error` says what to add | 6 |
+| PUT `/tailscale/funnel` | A | `{ mode: "off"\|"on"\|"auto" }` → `TsFunnelStatus`. Saves the mode (audited when it changes) and applies it at once; the answer says whether it is published, and why not. `on` and `auto` need Tailscale control (503 `tailscale_unavailable` without `tshelper`); a tailnet policy without Funnel for this server is not an error: it is saved, nothing is published, and `error` says what to add | 6 |
 | POST `/tailscale/keys/one-off` | A | `{ tags?, description? }` → `{ key, id, expiresAt, tags }`: a single-use, pre-approved key that expires after 1 h (24 h when the API refuses 1 h), with `tags` or else the node tag (409 `tailscale_no_credentials` when there is none); e.g. to paste into LuCI for a router's network node before the router is connected. The key is in this answer only (`Cache-Control: no-store`), never stored or logged; audit `tailscale.key.one_off` with its id. 409 `tailscale_no_credentials` / 502 `tailscale_api` as for automatic login | 5 |
 
 `:nodeId` is a machine's node ID (`TsDevice.nodeId`, letters and digits); anything else is 404, and so is a node
@@ -384,16 +384,20 @@ tag; tags this server does not carry; expiring within 14 days.
   its machine carries), which an admin may choose on purpose: router nodes then share the server's identity in the
   access policy.
 - `TsCheck`: `{ name, ok, message }`; `ok` null: skipped, or a warning.
-- `TsFunnelStatus`: `{ enabled, state: "on"|"off"|"error"|"unavailable", publicUrl, error, checkedAt, changedAt,
-  changedBy, port: 8443, path: "/api/v1/agent/enroll", stats: { since, requests, enrolled, failed, rateLimited,
-  lastFailureAt } }`. `enabled`: the setting (off by default). `state`: `on` published, `publicUrl` =
+- `TsFunnelStatus`: `{ mode, enabled, auto, state: "on"|"off"|"error"|"unavailable", publicUrl, error, checkedAt,
+  changedAt, changedBy, port: 8443, path: "/api/v1/agent/enroll", stats: { since, requests, enrolled, failed,
+  rateLimited, lastFailureAt } }`. `mode`: `off` never, `on` always, `auto` (the default) only while an open router
+  code exists (not used, not expired). `enabled`: whether it should be published now (`on`, or `auto` with an open
+  router code). `auto` (mode `auto` only, else null): `{ open, until, code: { id, name, expiresAt } | null }`, the open
+  router code that keeps it open (the last to expire). `state`: `on` published, `publicUrl` =
   `https://<this server's HTTPS name>:8443/api/v1/agent/enroll`; `off` nothing published; `error` the setting and what
   Tailscale has differ, or the tailnet does not allow it (`error`: e.g. "The tailnet policy does not allow Funnel for
   this server: add nodeAttrs funnel for tag:segap-mgmt", HTTPS certificates off, port 8443 not among the Funnel
   ports, or what `tshelper` answered); `unavailable` no Tailscale control, Tailscale not answering or not logged in.
   `stats`: the public endpoint's requests since the server started (`failed`: refused codes and invalid requests).
 
-**Public enrollment (Tailscale Funnel).** On: Tailscale Funnel publishes only `POST /api/v1/agent/enroll` on port
+**Public enrollment (Tailscale Funnel).** Published (mode `on`, or `auto` while a router code is open): Tailscale Funnel
+publishes only `POST /api/v1/agent/enroll` on port
 8443, to the server's public enrollment listener (127.0.0.1:8082 in the shared namespace, fixed: `tshelper` points the
 Funnel there), which serves only that route and takes router codes only: same request and answer as `POST
 /agent/v1/enroll` (PROTOCOL.md, Routers without Tailscale), at most 5 requests a minute and 20 an hour per client
@@ -401,8 +405,9 @@ address (an IPv6 address by its /56) and 600 a minute in all, bodies up to 4 KB.
 Port 443 is never funneled. The serve configuration `tshelper` sets (`<name>`: this server's HTTPS name):
 `TCP["8443"] = { HTTPS: true }`, `Web["<name>:8443"] = { Handlers: { "/api/v1/agent/enroll": { Proxy:
 "http://127.0.0.1:8082/api/v1/agent/enroll" } } }`, `AllowFunnel = { "<name>:8443": true }`; the rest (443, from
-`tailscale/serve.json`) is kept. Off removes every port-8443 entry and every `AllowFunnel`. The monitor (every 10 s
-while logged in) keeps Tailscale as the setting says: it publishes it again after the tailscale container restarted
+`tailscale/serve.json`) is kept. Off removes every port-8443 entry and every `AllowFunnel`. In mode `auto`, creating a router code
+opens it at once, and using or deleting the last open one closes it at once (expiry: within 10 s). The monitor (every
+10 s while logged in) keeps Tailscale as the mode says: it publishes it again after the tailscale container restarted
 (containerboot applies `serve.json` at each start) and removes any Funnel the setting does not allow, also one set by
 hand (also while the policy does not allow ours). The tailnet policy must give this server's tag the Funnel attribute: `"nodeAttrs": [{ "target":
 ["tag:segap-mgmt"], "attr": ["funnel"] }]`, with HTTPS certificates on.
@@ -417,8 +422,10 @@ and login links never in `details`): `tailscale.login` (also a request for a new
 `tailscale.resume`, `tailscale.self.approve`, `tailscale.self.tag`, `tailscale.self.reclaim`,
 `tailscale.device.approve`, `tailscale.device.rename`, `tailscale.device.key_expiry`, `tailscale.device.remove`,
 `tailscale.api.save`, `tailscale.api.clear`, `tailscale.api.test_mint`, `tailscale.authkey.save`,
-`tailscale.authkey.clear`, `tailscale.settings.update`, `tailscale.key.one_off`, `tailscale.funnel` (public enrollment on or
-off). A manual change that fails is not audited (it returns the
+`tailscale.authkey.clear`, `tailscale.settings.update`, `tailscale.key.one_off`, `tailscale.funnel` (the public enrollment
+mode changed: `details: { mode, from, enabled, state, publicUrl, error }`), `tailscale.funnel.auto` (mode `auto`, no
+user: opened, `details: { open: true, code: { id, kind, name, expiresAt } }`, the router code that opened it; closed,
+`details: { open: false, reason: "used"|"expired"|"deleted", code }`, the last open router code and what became of it). A manual change that fails is not audited (it returns the
 error); an automatic one is, and so is a key login an admin started that Tailscale refused. A router without Tailscale
 that enrolls with `needsTailnet` (target `device`): `device.enroll.tailscale` (`details: { ok, keyId, tags, revokeAt,
 hostname, via }`, or `ok: false` and why), and `device.enroll.tailscale.revoke` (`details: { ok, keyId, reason:

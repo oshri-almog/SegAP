@@ -13,10 +13,13 @@
  * briefly, then answer 409 busy. Status reads never take it. Reads from the Tailscale API that a round needs are
  * made before it takes the lock.
  *
- * Public enrollment (Tailscale Funnel, P5b): the setting is in the row (off by default); every monitor round while
- * Running puts tailscaled's serve configuration as the setting says, through tshelper (funnel.ts): it publishes
- * exactly POST /api/v1/agent/enroll on 8443, re-publishes it after the tailscale container restarted (containerboot
- * applies serve.json, which has only 443, at each start), and removes any Funnel the setting does not allow.
+ * Public enrollment (Tailscale Funnel, P5b): the mode is in the row ("off", "on", or "auto", the default: published
+ * only while an open router enrollment code exists). Every monitor round while Running puts tailscaled's serve
+ * configuration as the mode says, through tshelper (funnel.ts): it publishes exactly POST /api/v1/agent/enroll on
+ * 8443, re-publishes it after the tailscale container restarted (containerboot applies serve.json, which has only
+ * 443, at each start), and removes any Funnel the mode does not allow. In "auto" each round also notes the router code
+ * that keeps it open and audits opening and closing (trackAutoFunnel); creating a router code, using one and deleting
+ * one start a round at once (kickFunnel), so it opens and closes within a second or two, and expiry within 10 s.
  *
  * Secrets: decrypted per use, never cached, logged or audited; Tailscale errors are passed through
  * redactSecrets. Login links are shown in the status, never logged or audited. Errors leave as HttpError
@@ -26,7 +29,7 @@
 import os from "node:os";
 import {
   machineLabel, parseTsKey, TS_DEFAULT_TAG, type DeviceTailnetRemoval, type TsNodeKeys, type TsOneOffKey, type TsOneOffKeyBody, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
-  type TsCredentialSaveResult, type TsDevice, type TsDevicesResponse, type TsFunnelBody, type TsFunnelStatus, type TsKeyExpiryBody, type TsLoginBody, type TsLoginResult,
+  type TsCredentialSaveResult, type TsDevice, type TsDevicesResponse, type TsFunnelBody, type TsFunnelMode, type TsFunnelState, type TsFunnelStatus, type TsKeyExpiryBody, type TsLoginBody, type TsLoginResult,
   type TsLogoutBody, type TsLogoutCause, type TsRenameBody, type TsSettingsPatch, type TsStatus, type TsTagSelfBody,
 } from "@segap/shared";
 import { isTailnetAddress } from "../app.js";
@@ -98,12 +101,22 @@ export interface TailscaleService {
   notePhone(deviceId: string, ip: string): Promise<void>;
   /** Public enrollment (Tailscale Funnel): the setting and what Tailscale has (the request counts are the route's). */
   funnelStatus(fresh?: boolean): Promise<Omit<TsFunnelStatus, "stats">>;
-  /** PUT /tailscale/funnel: turns public enrollment on or off (audited when it changes), and applies it now. */
+  /** PUT /tailscale/funnel: sets the mode (audited when it changes), and applies it now. */
   setFunnel(a: Actor, b: TsFunnelBody): Promise<Omit<TsFunnelStatus, "stats">>;
-  /** Whether public enrollment is on (the setting): the public listener answers only then. */
+  /** Whether it should be published now (mode "on", or "auto" with an open router code): the public listener answers only then. */
   funnelEnabled(): Promise<boolean>;
-  /** The public enrollment URL while it is on and published (enrollment links get it as p=), else null. */
+  /** The public enrollment URL while it should be and is published (enrollment links get it as p=), else null. */
   publicEnrollUrl(): Promise<string | null>;
+  /**
+   * A router code was created, used or deleted: a monitor round now (after any running one), so mode "auto" opens or
+   * closes the Funnel at once. Resolves when that round is over; never rejects.
+   */
+  kickFunnel(): Promise<void>;
+  /**
+   * After a router code was created: opens public enrollment in mode "auto" (waits for it, at most 8 s), and says how
+   * it stands, with the public URL once published.
+   */
+  routerCodeCreated(): Promise<{ mode: TsFunnelMode; state: TsFunnelState; error: string | null; publicUrl: string | null }>;
   /**
    * This server on the tailnet: its HTTPS name and Tailscale IPs, from a status at most 60 s old (read now through
    * tshelper when older). null while it is not logged in, or when they cannot be read.
@@ -517,6 +530,15 @@ class Service implements TailscaleService {
 
   private async runRound(): Promise<void> {
     const t0 = this.now();
+    // mode "auto": which router code keeps public enrollment open (also while Tailscale is not answering)
+    const releaseAuto = await this.loginLock.lock();
+    try {
+      await this.trackAutoFunnel(await store.loadRow(this.db), t0);
+    } catch (err) {
+      this.log.warn({ message: errorText(err) }, "Tailscale Funnel: could not check the open router codes");
+    } finally {
+      releaseAuto();
+    }
     const raw0 = await this.observe(t0);
     // not set up, or not answering: nothing automatic
     if (!raw0) return;
@@ -713,7 +735,7 @@ class Service implements TailscaleService {
       return;
     }
     this.funnelSeen = { view, error: null, at: t };
-    const want = row.funnel_enabled;
+    const want = (await this.funnelWant(row, t)).want;
     const blocked = want && funnelAccessProblem(funnelAccess(raw.Self), raw.Self?.Tags?.[0] ?? TS_DEFAULT_TAG) !== null;
     // on: publish it, unless the tailnet does not allow it; then (as when off) nothing else may stay funneled either,
     // e.g. 443 set by hand where the policy allows 443 but not 8443
@@ -746,9 +768,77 @@ class Service implements TailscaleService {
     }
   }
 
+  /** The open router code that expires last (not used, not expired at [t]); null when there is none. */
+  private openRouterCode(t: number): Promise<{ id: string; name: string | null; expires_at: Date } | null> {
+    return one(this.db,
+      `SELECT id, name, expires_at FROM enrollments WHERE kind = 'router' AND used_at IS NULL AND expires_at > $1
+        ORDER BY expires_at DESC, created_at DESC LIMIT 1`, [new Date(t)]);
+  }
+
+  /** Whether it should be published now: by the mode, and in "auto" by the open router codes. */
+  private async funnelWant(row: Pick<TsRow, "funnel_mode">, t: number): Promise<{ want: boolean; code: { id: string; name: string | null; expires_at: Date } | null }> {
+    if (row.funnel_mode !== "auto") return { want: row.funnel_mode === "on", code: null };
+    const code = await this.openRouterCode(t);
+    return { want: !!code, code };
+  }
+
+  /**
+   * Mode "auto" (the caller holds loginLock): notes the open router code that keeps public enrollment open, and audits
+   * its opening (the code that opened it) and its closing (why: that code used, expired or deleted). The row and the
+   * audit log only; funnelRound publishes or removes it.
+   */
+  private async trackAutoFunnel(row: TsRow, t: number): Promise<void> {
+    if (row.funnel_mode !== "auto") return;
+    const code = await this.openRouterCode(t);
+    const prev = row.funnel_auto_code;
+    const label = (id: string, name: string | null) => (name ? `router code for ${name}` : `router code ${id.slice(0, 8)}`);
+    if (code) {
+      if (prev === code.id && ms(row.funnel_auto_until) === code.expires_at.getTime()) return;
+      await store.applyRow(this.db, { funnel_auto_code: code.id, funnel_auto_name: code.name, funnel_auto_until: code.expires_at }, new Date(t));
+      if (prev) return;
+      const until = code.expires_at.toISOString();
+      await audit(this.db, {
+        userId: null, action: "tailscale.funnel.auto", targetType: "tailscale", targetId: "funnel",
+        summary: `opened public enrollment (Tailscale Funnel) automatically: ${label(code.id, code.name)}, until ${until}`,
+        details: { open: true, code: { id: code.id, kind: "router", name: code.name, expiresAt: until } },
+      });
+      this.log.info({ code: code.id, until }, "Tailscale Funnel: public enrollment opened automatically (an open router code)");
+      return;
+    }
+    if (!prev) return;
+    const e = await one<{ used_at: Date | null }>(this.db, "SELECT used_at FROM enrollments WHERE id = $1", [prev]);
+    const reason = !e ? "deleted" : e.used_at ? "used" : "expired";
+    await store.applyRow(this.db, { funnel_auto_code: null, funnel_auto_name: null, funnel_auto_until: null }, new Date(t));
+    const expiresAt = row.funnel_auto_until ? row.funnel_auto_until.toISOString() : null;
+    await audit(this.db, {
+      userId: null, action: "tailscale.funnel.auto", targetType: "tailscale", targetId: "funnel",
+      summary: `closed public enrollment (Tailscale Funnel) automatically: the last open ${label(prev, row.funnel_auto_name)} was ${reason}`,
+      details: { open: false, reason, code: { id: prev, kind: "router", name: row.funnel_auto_name, expiresAt } },
+    });
+    this.log.info({ code: prev, reason }, "Tailscale Funnel: public enrollment closed automatically (no open router code)");
+  }
+
+  kickFunnel(): Promise<void> {
+    const running = this.round;
+    const next = running ? running.then(() => this.tick(), () => this.tick()) : this.tick();
+    return next.catch((err: unknown) => this.log.warn({ message: errorText(err) }, "Tailscale Funnel: a monitor round failed"));
+  }
+
+  async routerCodeCreated(): Promise<{ mode: TsFunnelMode; state: TsFunnelState; error: string | null; publicUrl: string | null }> {
+    const row = await store.loadRow(this.db);
+    if (row.funnel_mode === "auto") {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([this.kickFunnel(), new Promise<void>((r) => (timer = setTimeout(r, 8_000)))]);
+      clearTimeout(timer);
+    }
+    const st = await this.funnelStatus();
+    return { mode: st.mode, state: st.state, error: st.error, publicUrl: st.state === "on" ? st.publicUrl : null };
+  }
+
   async funnelStatus(fresh = false): Promise<Omit<TsFunnelStatus, "stats">> {
     const t = this.now();
     const row = await store.loadRow(this.db);
+    const w = await this.funnelWant(row, t);
     if (this.helper && (fresh || this.rawAt == null || t - this.rawAt > STATUS_MAX_AGE_MS)) await this.observe(t);
     const raw = this.raw;
     if (this.helper && raw?.BackendState === "Running" && (fresh || !this.funnelSeen || t - this.funnelSeen.at > STATUS_MAX_AGE_MS)) {
@@ -759,8 +849,10 @@ class Service implements TailscaleService {
       }
     }
     const u = this.unavailable;
+    const auto = w.code ? { open: true, until: w.code.expires_at.toISOString(),
+      code: { id: w.code.id, name: w.code.name, expiresAt: w.code.expires_at.toISOString() } } : { open: false, until: null, code: null };
     return funnelStatusOf({
-      row, changedBy: row.funnel_changed_by ? await this.username(row.funnel_changed_by) : null, configured: !!this.helper, raw,
+      row, want: w.want, auto, changedBy: row.funnel_changed_by ? await this.username(row.funnel_changed_by) : null, configured: !!this.helper, raw,
       unavailable: u ? unavailableError(new TsUnavailable(u.reason, u.detail)).message : null,
       view: this.funnelSeen?.view ?? null, viewError: this.funnelSeen?.error ?? null, actionError: this.funnelActionError,
       checkedAt: this.funnelSeen?.at ?? this.rawAt,
@@ -769,13 +861,18 @@ class Service implements TailscaleService {
 
   async setFunnel(a: Actor, b: TsFunnelBody): Promise<Omit<TsFunnelStatus, "stats">> {
     return this.guard(async () => {
-      if (b.enabled && !this.helper) throw new HttpError(503, "tailscale_unavailable", NO_HELPER);
+      if (b.mode !== "off" && !this.helper) throw new HttpError(503, "tailscale_unavailable", NO_HELPER);
       const release = await this.lockForChange();
       try {
         const t = this.now();
         const before = await store.loadRow(this.db);
-        const changed = before.funnel_enabled !== b.enabled;
-        if (changed) await store.applyRow(this.db, { funnel_enabled: b.enabled, funnel_changed_at: new Date(t), funnel_changed_by: a.userId }, new Date(t));
+        const changed = before.funnel_mode !== b.mode;
+        if (changed) {
+          // leaving "auto" ends its open/closed record (this change is audited instead); entering it starts a new one
+          await store.applyRow(this.db, { funnel_mode: b.mode, funnel_changed_at: new Date(t), funnel_changed_by: a.userId,
+            funnel_auto_code: null, funnel_auto_name: null, funnel_auto_until: null }, new Date(t));
+        }
+        await this.trackAutoFunnel(await store.loadRow(this.db), t);
         const row = await store.loadRow(this.db);
         this.funnelActionError = null;
         this.funnelLogged = null;
@@ -783,13 +880,14 @@ class Service implements TailscaleService {
         if (raw) await this.funnelRound(row, raw, t);
         const st = await this.funnelStatus();
         if (changed) {
+          const what = b.mode === "auto" ? "automatic (published while a router code is open)" : b.mode === "on" ? "on (always)" : "off";
           const detail = st.publicUrl ? `: ${st.publicUrl}` : st.error ? ` (${st.error})` : "";
           await audit(this.db, {
             userId: a.userId, action: "tailscale.funnel", targetType: "tailscale", targetId: "funnel",
-            summary: `turned public enrollment (Tailscale Funnel) ${b.enabled ? "on" : "off"}${detail}`,
-            details: { enabled: b.enabled, state: st.state, publicUrl: st.publicUrl, error: st.error }, ip: a.ip,
+            summary: `set public enrollment (Tailscale Funnel) to ${what}${detail}`,
+            details: { mode: b.mode, from: before.funnel_mode, enabled: st.enabled, state: st.state, publicUrl: st.publicUrl, error: st.error }, ip: a.ip,
           });
-          this.log.info({ by: await this.username(a.userId), enabled: b.enabled, state: st.state }, "Tailscale Funnel: public enrollment setting changed");
+          this.log.info({ by: await this.username(a.userId), mode: b.mode, state: st.state }, "Tailscale Funnel: public enrollment mode changed");
         }
         return st;
       } finally {
@@ -799,7 +897,7 @@ class Service implements TailscaleService {
   }
 
   async funnelEnabled(): Promise<boolean> {
-    return (await store.loadRow(this.db)).funnel_enabled;
+    return (await this.funnelWant(await store.loadRow(this.db), this.now())).want;
   }
 
   async publicEnrollUrl(): Promise<string | null> {

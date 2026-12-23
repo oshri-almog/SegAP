@@ -27,6 +27,8 @@ import { redactSecrets } from "../tailscale/types.js";
 export const BAD_CODE = "unknown, used or expired enrollment code";
 /** A router's enrollment key is revoked at the latest this long after it was made (also when the API made it for 24 h). */
 export const ENROLL_KEY_MS = 3_600_000;
+/** How long after a router code was used public enrollment may close (mode "auto"): the answer goes out first. */
+export const CLOSE_AFTER_USE_MS = 2_000;
 /** Why there is no key, as an internet client is told when the reason is about this server's set-up. */
 export const PUBLIC_NO_KEY = "the server could not create a Tailscale key; ask the administrator";
 /** Why there is no key when the server cannot read its own tailnet addresses (the router could not reach it). */
@@ -86,6 +88,12 @@ export async function enrollDevice(ctx: Ctx, body: EnrollRequest, src: EnrollSou
   const res: EnrollResponse = { deviceId: out.deviceId, token, serverName: ctx.cfg.serverName };
   if (needsTailnet) Object.assign(res, await tailnetKey(ctx, out, platform, src));
   void ctx.live.pushDevice(out.deviceId);
+  // a router code used: public enrollment closes in mode "auto" when it was the last open one; a moment later, so this
+  // answer is through the Funnel before it goes
+  if (out.kind === "router" && ctx.tailscale) {
+    const ts = ctx.tailscale;
+    setTimeout(() => void ts.kickFunnel(), CLOSE_AFTER_USE_MS).unref();
+  }
   return res;
 }
 

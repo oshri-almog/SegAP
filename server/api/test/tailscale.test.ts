@@ -236,7 +236,7 @@ const ROUTES: [string, string, unknown?][] = [
   ["DELETE", "/api/v1/tailscale/credentials/authkey"],
   ["PATCH", "/api/v1/tailscale/settings", { autoRelogin: true }],
   ["GET", "/api/v1/tailscale/funnel"],
-  ["PUT", "/api/v1/tailscale/funnel", { enabled: true }],
+  ["PUT", "/api/v1/tailscale/funnel", { mode: "on" }],
 ];
 /** ROUTES with valid bodies (fresh synthetic secrets). */
 const validRoutes = (): [string, string, unknown?][] => ROUTES.map(([m, p, b]) => {
@@ -1701,7 +1701,7 @@ describe("without tshelper and without credentials", () => {
     expect(seen["PUT /api/v1/tailscale/credentials/authkey"]).toBe(200);
     // public enrollment cannot be turned on without Tailscale control; its status says so
     expect(seen["PUT /api/v1/tailscale/funnel"]).toBe(503);
-    expect((await call("GET", "/api/v1/tailscale/funnel")).json).toMatchObject({ enabled: false, state: "unavailable", publicUrl: null });
+    expect((await call("GET", "/api/v1/tailscale/funnel")).json).toMatchObject({ mode: "auto", enabled: false, state: "unavailable", publicUrl: null });
   });
 
   it("without the service every route is 503 tailscale_unavailable", async () => {

@@ -11,6 +11,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Topology } from "@segap/shared";
 import { allProblems, readPhoneConfig, validateRouterConfig } from "../lib/phoneConfig";
+import { formatDateTime } from "../lib/format";
 import { routerEnrollCommand } from "../pages/admin/EnrollmentPage";
 import { routerConfig, routerDevice, topology } from "./fixtures";
 import { installHarness, ok, pathOf, renderAt } from "./harness";
@@ -266,7 +267,7 @@ describe("routers", { timeout: 60_000 }, () => {
     );
     expect(screen.getByText(/SegAP → Management/)).toBeTruthy();
     expect(screen.queryByTestId("router-public-note")).toBeNull();
-    expect(screen.getByTestId("router-tailnet-note").textContent).toMatch(/turn on\s+public enrollment/);
+    expect(screen.getByTestId("router-tailnet-note").textContent).toMatch(/Public enrollment \(for a router without Tailscale\) is not available on this server/);
   });
 
   it("creates a phone code (24 h) by default: the QR code, no router command", async () => {
@@ -296,7 +297,8 @@ describe("routers", { timeout: 60_000 }, () => {
       pathOf(url) === "/api/v1/enrollments"
         ? ok({ enrollment: { id: "e3", kind: "router", name: null, siteId: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
             usedAt: null, deviceId: null, createdBy: "admin" }, code: "K7Q2-M9XD-4H",
-            link: `segap://mgmt/enroll?u=x&c=K7Q2-M9XD-4H&p=${encodeURIComponent(pub)}`, serverUrl: "https://segap-mgmt.example.ts.net", publicEnrollUrl: pub })
+            link: `segap://mgmt/enroll?u=x&c=K7Q2-M9XD-4H&p=${encodeURIComponent(pub)}`, serverUrl: "https://segap-mgmt.example.ts.net", publicEnrollUrl: pub,
+            publicEnroll: { mode: "on", state: "on", error: null } })
         : ok({});
     await renderAt("/admin/enrollment");
     fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
@@ -305,7 +307,50 @@ describe("routers", { timeout: 60_000 }, () => {
     fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
     expect((await screen.findByTestId("router-enroll-command")).textContent).toContain(`"publicUrl":"${pub}"`);
     expect(screen.getByText(pub)).toBeTruthy();
-    expect(screen.getByTestId("router-public-note").textContent).toMatch(/A router without Tailscale enrolls through this public address/);
+    expect(screen.getByTestId("router-public-note").textContent).toMatch(/Public enrollment is on \(always\)\. A router without Tailscale enrolls through the public address/);
+  });
+
+  /** Creates a router code whose answer carries [publicEnroll]; returns the dialog. */
+  async function routerCodeWith(publicEnroll: unknown, publicEnrollUrl: string | null) {
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    h.write = (_method, url) =>
+      pathOf(url) === "/api/v1/enrollments"
+        ? ok({ enrollment: { id: "e5", kind: "router", name: null, siteId: null, createdAt: new Date().toISOString(), expiresAt, usedAt: null, deviceId: null,
+            createdBy: "admin" }, code: "R7Q2-M9XD-4H", link: "segap://mgmt/enroll?u=x&c=R7Q2-M9XD-4H", serverUrl: "https://segap-mgmt.example.ts.net",
+            publicEnrollUrl, publicEnroll })
+        : ok({});
+    await renderAt("/admin/enrollment");
+    fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
+    const form = await screen.findByRole("dialog");
+    fireEvent.click(within(form).getByLabelText("Router (OpenWrt)"));
+    fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
+    await screen.findByTestId("router-enroll-command");
+    return expiresAt;
+  }
+
+  it("Automatic: the router dialog says public enrollment opens now and closes when the code is used or expires, and the first-time DNS delay", async () => {
+    const pub = "https://segap-mgmt.example.ts.net:8443/api/v1/agent/enroll";
+    const expiresAt = await routerCodeWith({ mode: "auto", state: "on", error: null }, pub);
+    const note = screen.getByTestId("router-public-note").textContent!;
+    expect(note).toContain(`Public enrollment opens now and closes when this code is used or at ${formatDateTime(expiresAt)}.`);
+    expect(note).toMatch(/can take a few minutes to work the first time/);
+    expect(screen.queryByTestId("router-public-problem")).toBeNull();
+    expect((await screen.findByTestId("router-enroll-command")).textContent).toContain(`"publicUrl":"${pub}"`);
+  });
+
+  it("Automatic but not published (the tailnet policy): the dialog says why, with a link to the setting", async () => {
+    await routerCodeWith({ mode: "auto", state: "error", error: "The tailnet policy does not allow Funnel for this server: add nodeAttrs funnel for tag:segap-mgmt" }, null);
+    const problem = screen.getByTestId("router-public-problem");
+    expect(problem.textContent).toMatch(/Not published yet: The tailnet policy does not allow Funnel/);
+    expect(within(problem).getByRole("link").getAttribute("href")).toBe("/admin/tailscale");
+  });
+
+  it("Off: the router dialog says the code works only over the tailnet and links to the setting", async () => {
+    await routerCodeWith({ mode: "off", state: "off", error: null }, null);
+    const note = screen.getByTestId("router-tailnet-note");
+    expect(note.textContent).toMatch(/^Public enrollment is off: this code works only over the tailnet/);
+    expect(within(note).getByRole("link", { name: /Public enrollment/ }).getAttribute("href")).toBe("/admin/tailscale");
+    expect(screen.queryByTestId("router-public-note")).toBeNull();
   });
 
   it("removing a router offers (on by default) to remove its Tailscale machines too; a phone is not asked", async () => {

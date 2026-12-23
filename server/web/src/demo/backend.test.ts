@@ -316,7 +316,8 @@ describe("demo backend: writes", () => {
       ["DELETE", `/devices/${PHONE_SPARE}`, undefined],
       ["DELETE", "/tailscale/devices/nCi1CNTRL", undefined],
       ["PUT", "/tailscale/credentials/api", { kind: "token", token: "tskey-api-x-y" }],
-      ["PUT", "/tailscale/funnel", { enabled: true }],
+      ["PUT", "/tailscale/funnel", { mode: "on" }],
+      ["PUT", "/tailscale/funnel", { mode: "off" }],
       ["POST", "/auth/password", { current: "x", password: "y".repeat(12) }],
     ] as const) {
       const a = b.handle(method, `/api/v1${url}`, body);
@@ -374,13 +375,18 @@ describe("demo backend: writes", () => {
     // public enrollment (Tailscale Funnel) is off in the demo, and stays off
     expect(e.publicEnrollUrl).toBeNull();
     expect(e.link).not.toContain("&p=");
-    expect(get(b, "/tailscale/funnel")).toMatchObject({ enabled: false, state: "off", publicUrl: null, port: 8443, path: "/api/v1/agent/enroll" });
-    expect(b.handle("PUT", "/api/v1/tailscale/funnel", { enabled: false }).status).toBe(200);
-    expect(b.handle("PUT", "/api/v1/tailscale/funnel", { enabled: "on" }).status).toBe(400);
-    expect(get(b, "/tailscale/funnel")["enabled"]).toBe(false);
+    expect(get(b, "/tailscale/funnel")).toMatchObject({ mode: "auto", enabled: false, auto: { open: false }, state: "off", publicUrl: null, port: 8443,
+      path: "/api/v1/agent/enroll" });
+    expect(b.handle("PUT", "/api/v1/tailscale/funnel", { mode: "auto" }).status).toBe(200);
+    expect(b.handle("PUT", "/api/v1/tailscale/funnel", { mode: "sometimes" }).status).toBe(400);
+    expect(get(b, "/tailscale/funnel")["mode"]).toBe("auto");
     // router codes: 1 h by default, at most 24 h; device codes as before
-    const rc = b.handle("POST", "/api/v1/enrollments", { kind: "router" }).body as { enrollment: { kind: string; createdAt: string; expiresAt: string } };
+    const rc = b.handle("POST", "/api/v1/enrollments", { kind: "router" }).body as { enrollment: { kind: string; createdAt: string; expiresAt: string };
+      publicEnroll: { mode: string; state: string } | null; publicEnrollUrl: string | null };
     expect(rc.enrollment.kind).toBe("router");
+    // automatic, but the demo publishes nothing
+    expect(rc.publicEnroll).toMatchObject({ mode: "auto", state: "unavailable" });
+    expect(rc.publicEnrollUrl).toBeNull();
     expect(Math.round((Date.parse(rc.enrollment.expiresAt) - Date.parse(rc.enrollment.createdAt)) / 3_600_000)).toBe(1);
     expect(b.handle("POST", "/api/v1/enrollments", { kind: "router", hours: 25 }).status).toBe(400);
     expect((b.handle("POST", "/api/v1/enrollments", {}).body as { enrollment: { kind: string } }).enrollment.kind).toBe("device");

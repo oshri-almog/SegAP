@@ -651,9 +651,9 @@ export const tsCredentials: TsCredentials = {
     reason: "tag:segap-node is not one of the OAuth client's tags (tag:segap-mgmt): Tailscale accepts it only when one of them owns it (tagOwners in the access policy)" },
 };
 
-/** Public enrollment (Tailscale Funnel): off. */
+/** Public enrollment (Tailscale Funnel): automatic, closed (no router code open). */
 export const tsFunnel: TsFunnelStatus = {
-  enabled: false, state: "off", publicUrl: null, error: null, checkedAt: iso(5000), changedAt: null, changedBy: null, port: 8443, path: "/api/v1/agent/enroll",
+  mode: "auto", enabled: false, auto: { open: false, until: null, code: null }, state: "off", publicUrl: null, error: null, checkedAt: iso(5000), changedAt: null, changedBy: null, port: 8443, path: "/api/v1/agent/enroll",
   stats: { since: iso(3_600_000), requests: 0, enrolled: 0, failed: 0, rateLimited: 0, lastFailureAt: null },
 };
 

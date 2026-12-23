@@ -139,24 +139,33 @@ describe("the status the page shows", () => {
   });
   const view = (state: "on" | "off" | "other") => ({ state, name: NAME, url: URL_8443, funneled: state === "off" ? [] : [`${NAME}:8443`], backend: BACKEND });
   const input = (over: Partial<FunnelInput>): FunnelInput => ({
-    row: { funnel_enabled: true, funnel_changed_at: new Date(0) }, changedBy: "root", configured: true, raw: running(), unavailable: null,
+    row: { funnel_mode: "on", funnel_changed_at: new Date(0) }, want: true, auto: null, changedBy: "root", configured: true, raw: running(), unavailable: null,
     view: view("on"), viewError: null, actionError: null, checkedAt: 1000, ...over,
   });
 
   it("on, with the public URL; off; and why not", () => {
-    expect(funnelStatusOf(input({}))).toMatchObject({ enabled: true, state: "on", publicUrl: URL_8443, error: null, port: 8443, path: "/api/v1/agent/enroll", changedBy: "root" });
-    expect(funnelStatusOf(input({ row: { funnel_enabled: false, funnel_changed_at: null }, view: view("off") }))).toMatchObject({ enabled: false, state: "off", publicUrl: null, error: null });
+    expect(funnelStatusOf(input({}))).toMatchObject({ mode: "on", enabled: true, auto: null, state: "on", publicUrl: URL_8443, error: null, port: 8443,
+      path: "/api/v1/agent/enroll", changedBy: "root" });
+    const off = { row: { funnel_mode: "off" as const, funnel_changed_at: null }, want: false };
+    expect(funnelStatusOf(input({ ...off, view: view("off") }))).toMatchObject({ mode: "off", enabled: false, auto: null, state: "off", publicUrl: null, error: null });
+    // automatic: open while a router code is open, closed (state off) without one
+    const until = "2026-12-23T10:00:00.000Z";
+    const open = { open: true, until, code: { id: "e1", name: "Depot router", expiresAt: until } };
+    expect(funnelStatusOf(input({ row: { funnel_mode: "auto", funnel_changed_at: null }, want: true, auto: open })))
+      .toMatchObject({ mode: "auto", enabled: true, auto: open, state: "on", publicUrl: URL_8443 });
+    expect(funnelStatusOf(input({ row: { funnel_mode: "auto", funnel_changed_at: null }, want: false, auto: null, view: view("off") })))
+      .toMatchObject({ mode: "auto", enabled: false, auto: { open: false, until: null, code: null }, state: "off", publicUrl: null });
     const policy = funnelStatusOf(input({ raw: running({ https: null }), view: view("off") }));
     expect(policy).toMatchObject({ state: "error", publicUrl: null });
     expect(policy.error).toMatch(/add nodeAttrs funnel for tag:segap-mgmt/);
     expect(funnelStatusOf(input({ view: view("off"), actionError: "tshelper: boom" }))).toMatchObject({ state: "error", error: "tshelper: boom" });
     expect(funnelStatusOf(input({ view: view("other") })).error).toMatch(/differs/);
     // off, but something is still published
-    expect(funnelStatusOf(input({ row: { funnel_enabled: false, funnel_changed_at: null }, view: view("on") }))).toMatchObject({ state: "error", publicUrl: null });
+    expect(funnelStatusOf(input({ ...off, view: view("on") }))).toMatchObject({ state: "error", publicUrl: null });
     expect(funnelStatusOf(input({ configured: false }))).toMatchObject({ state: "unavailable", error: expect.stringMatching(/no tshelper/) });
     expect(funnelStatusOf(input({ raw: null, unavailable: "The Tailscale container is not answering" }))).toMatchObject({ state: "unavailable" });
     expect(funnelStatusOf(input({ raw: { ...running(), BackendState: "NeedsLogin" } }))).toMatchObject({ state: "unavailable", error: expect.stringMatching(/NeedsLogin/) });
-    expect(funnelStatusOf(input({ row: { funnel_enabled: false, funnel_changed_at: null }, raw: { ...running(), BackendState: "NeedsLogin" } }))).toMatchObject({ state: "off" });
+    expect(funnelStatusOf(input({ ...off, raw: { ...running(), BackendState: "NeedsLogin" } }))).toMatchObject({ state: "off" });
   });
 });
 

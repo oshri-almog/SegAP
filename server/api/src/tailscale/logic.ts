@@ -8,7 +8,8 @@
 import type { NetworkInterfaceInfo } from "node:os";
 import {
   machineLabel, PUBLIC_ENROLL_PATH, PUBLIC_ENROLL_PORT, TS_DEFAULT_TAG, TS_NODE_TAG, TS_STATES, type TsDevice, type TsFunnelStatus, type TsNodeKeys,
-  type TsDevicePhone, type TsDevicesResponse, type TsLogoutCause, type TsRelogin, type TsSelf, type TsState, type TsStatus,
+  type TsDevicePhone, type TsDevicesResponse, type TsFunnelAuto, type TsFunnelMode, type TsLogoutCause, type TsRelogin, type TsSelf, type TsState,
+  type TsStatus,
 } from "@segap/shared";
 import { funnelAccess, funnelAccessProblem, type FunnelView } from "./funnel.js";
 import type { ApiDevice } from "./tsapi.js";
@@ -83,10 +84,14 @@ export interface TsRow {
   reclaim_result: string | null;
   /** The tag of login keys for SegAP network nodes (migration 010); null: the default (nodeKeyAbility). */
   node_tag: string | null;
-  /** Public enrollment through Tailscale Funnel (migration 011): the setting, and who changed it last and when. */
-  funnel_enabled: boolean;
+  /** Public enrollment through Tailscale Funnel (migrations 011, 012): the mode, and who changed it last and when. */
+  funnel_mode: TsFunnelMode;
   funnel_changed_at: Date | null;
   funnel_changed_by: string | null;
+  /** Mode "auto": the open router code that keeps it open now (the last to expire); null while it is closed. */
+  funnel_auto_code: string | null;
+  funnel_auto_name: string | null;
+  funnel_auto_until: Date | null;
   updated_at: Date;
 }
 
@@ -103,7 +108,8 @@ export function newTsRow(over: Partial<TsRow> = {}): TsRow {
     approve_attempts: 0, approve_last_at: null,
     own_node_id: null, own_name: null, own_tags: [], own_key_expiry: null, own_key_expiry_disabled: null, own_seen_at: null,
     prev_node_id: null, prev_name: null, reclaim_attempts: 0, reclaim_next_at: null, reclaim_since: null, reclaim_result: null,
-    node_tag: null, funnel_enabled: false, funnel_changed_at: null, funnel_changed_by: null, updated_at: new Date(0),
+    node_tag: null, funnel_mode: "auto", funnel_changed_at: null, funnel_changed_by: null, funnel_auto_code: null, funnel_auto_name: null,
+    funnel_auto_until: null, updated_at: new Date(0),
     ...over,
   };
 }
@@ -754,7 +760,11 @@ export function mapStatus(i: StatusInput): TsStatus {
 /* ---------------------------------------------------------------- public enrollment (Tailscale Funnel) */
 
 export interface FunnelInput {
-  row: Pick<TsRow, "funnel_enabled" | "funnel_changed_at">;
+  row: Pick<TsRow, "funnel_mode" | "funnel_changed_at">;
+  /** Whether it should be published now: mode "on", or "auto" with an open router code. */
+  want: boolean;
+  /** Mode "auto": the open router code keeping it open (null: none); ignored in the other modes. */
+  auto: TsFunnelAuto | null;
   /** The username of funnel_changed_by. */
   changedBy: string | null;
   /** tshelper is set up (MGMT_TS_HELPER). */
@@ -772,9 +782,10 @@ export interface FunnelInput {
 
 /** The Funnel as GET /tailscale/funnel shows it (without the request counts, which the route adds). */
 export function funnelStatusOf(i: FunnelInput): Omit<TsFunnelStatus, "stats"> {
-  const enabled = i.row.funnel_enabled;
+  const enabled = i.want;
   const base = {
-    enabled, publicUrl: null as string | null, checkedAt: i.checkedAt != null ? new Date(i.checkedAt).toISOString() : null,
+    mode: i.row.funnel_mode, enabled, auto: i.row.funnel_mode === "auto" ? i.auto ?? { open: false, until: null, code: null } : null,
+    publicUrl: null as string | null, checkedAt: i.checkedAt != null ? new Date(i.checkedAt).toISOString() : null,
     changedAt: isoOf(i.row.funnel_changed_at), changedBy: i.changedBy, port: PUBLIC_ENROLL_PORT, path: PUBLIC_ENROLL_PATH,
   };
   const out = (state: TsFunnelStatus["state"], error: string | null, publicUrl: string | null = null) => ({ ...base, state, error, publicUrl });

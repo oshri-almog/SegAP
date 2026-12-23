@@ -173,20 +173,25 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
     const row = await one<EnrollRow>(ctx.db, `${enrollSelect} WHERE e.id = $1`, [r!.id]);
     await audit(ctx.db, { userId: me.id, action: "enrollment.create", targetType: "enrollment", targetId: r!.id,
       summary: `${kind === "router" ? "router " : ""}enrollment code${b.name ? ` for ${b.name}` : ""}, valid ${hours} h`, details: { kind, hours }, ip: req.ip });
-    // router codes only: the public enrollment URL (Tailscale Funnel) while it is on and published
-    const publicEnrollUrl = kind === "router" && ctx.tailscale ? await ctx.tailscale.publicEnrollUrl().catch(() => null) : null;
+    // router codes: public enrollment (Tailscale Funnel) opens now in mode "auto"; the public URL once it is published
+    const pe = kind === "router" && ctx.tailscale ? await ctx.tailscale.routerCodeCreated().catch(() => null) : null;
+    const publicEnrollUrl = pe?.publicUrl ?? null;
     const link = `segap://mgmt/enroll?u=${encodeURIComponent(ctx.cfg.publicUrl)}&c=${encodeURIComponent(code)}`
       + (publicEnrollUrl ? `&p=${encodeURIComponent(publicEnrollUrl)}` : "");
-    const out: EnrollmentCreated = { enrollment: toEnrollment(row!), code, link, serverUrl: ctx.cfg.publicUrl, publicEnrollUrl };
+    const out: EnrollmentCreated = { enrollment: toEnrollment(row!), code, link, serverUrl: ctx.cfg.publicUrl, publicEnrollUrl,
+      publicEnroll: pe ? { mode: pe.mode, state: pe.state, error: pe.error } : null };
     return out;
   });
 
   app.delete("/api/v1/enrollments/:id", async (req) => {
     const me = requireRole(req, "admin");
     const id = idParam(req);
-    const n = await exec(ctx.db, "DELETE FROM enrollments WHERE id = $1", [id]);
-    if (!n) throw notFound();
-    await audit(ctx.db, { userId: me.id, action: "enrollment.delete", targetType: "enrollment", targetId: id, summary: "deleted an enrollment code", ip: req.ip });
+    const gone = await one<{ kind: EnrollmentKind }>(ctx.db, "DELETE FROM enrollments WHERE id = $1 RETURNING kind", [id]);
+    if (!gone) throw notFound();
+    await audit(ctx.db, { userId: me.id, action: "enrollment.delete", targetType: "enrollment", targetId: id,
+      summary: `deleted ${gone.kind === "router" ? "a router" : "an"} enrollment code`, details: { kind: gone.kind }, ip: req.ip });
+    // the last open router code gone: public enrollment closes now in mode "auto"
+    if (gone.kind === "router") void ctx.tailscale?.kickFunnel();
     return {};
   });
 

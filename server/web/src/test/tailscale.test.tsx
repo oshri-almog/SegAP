@@ -8,6 +8,7 @@
 import { CSRF_HEADER, CSRF_VALUE, SECRET_MASK, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus, type User } from "@segap/shared";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { formatDateTime } from "../lib/format";
 import { admin, tsCredentials, tsDevice, tsDevices, tsFunnel, tsStatus } from "./fixtures";
 import { apiError, installHarness, ok, pathOf, renderAt } from "./harness";
 
@@ -610,7 +611,7 @@ describe("Admin → Tailscale", { timeout: 60_000 }, () => {
     expect(window.localStorage.getItem("segap.tailscale.devices.columns")).toBeNull();
   });
 
-  it("public enrollment (Tailscale Funnel): off, turned on after a confirmation, why it is not published, then its URL", async () => {
+  it("public enrollment (Tailscale Funnel): Automatic and closed, its three modes, On only after a confirmation, why it is not published, then its URL", async () => {
     const FUNNEL = "/api/v1/tailscale/funnel";
     const pub = "https://segap-mgmt.example.ts.net:8443/api/v1/agent/enroll";
     const policy = "The tailnet policy does not allow Funnel for this server: add nodeAttrs funnel for tag:segap-mgmt";
@@ -618,33 +619,42 @@ describe("Admin → Tailscale", { timeout: 60_000 }, () => {
     h.read = (url) => (pathOf(url) === FUNNEL ? ok(current) : null);
     h.write = (_method, url, body) => {
       if (pathOf(url) !== FUNNEL) return ok({});
-      current = (body as { enabled: boolean }).enabled ? { ...tsFunnel, enabled: true, state: "error", error: policy } : tsFunnel;
+      const mode = (body as { mode: TsFunnelStatus["mode"] }).mode;
+      current = mode === "on" ? { ...tsFunnel, mode, enabled: true, auto: null, state: "error", error: policy } : { ...tsFunnel, mode, auto: mode === "auto" ? tsFunnel.auto : null };
       return ok(current);
     };
     const card = async () => (await screen.findByText("Public enrollment (Tailscale Funnel)")).closest<HTMLElement>(".mantine-Paper-root")!;
     await renderAt("/admin/tailscale");
-    const sw = await screen.findByRole("switch", { name: "Publish the enrollment endpoint" });
-    expect((sw as HTMLInputElement).checked).toBe(false);
-    expect(within(await card()).getByText("Off")).toBeTruthy();
-    fireEvent.click(sw);
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Publish the enrollment endpoint to the internet/)).toBeTruthy();
-    expect(writes("PUT", FUNNEL)).toHaveLength(0);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Publish" }));
+    const c = await card();
+    expect(((await within(c).findByLabelText("Automatic")) as HTMLInputElement).checked).toBe(true);
+    expect(within(c).getByTestId("funnel-auto").textContent).toBe("Closed: no router code open.");
+    expect(within(c).getByText("Closed")).toBeTruthy();
+    // Off: no confirmation
+    fireEvent.click(within(c).getByLabelText("Off"));
     await waitFor(() => expect(writes("PUT", FUNNEL)).toHaveLength(1));
-    expect(writes("PUT", FUNNEL)[0]!.body).toEqual({ enabled: true });
+    expect(writes("PUT", FUNNEL)[0]!.body).toEqual({ mode: "off" });
+    await waitFor(() => expect(within(c).queryByTestId("funnel-auto")).toBeNull());
+    expect(within(c).getByTestId("funnel-mode-help").textContent).toMatch(/^Never published/);
+    // On (always): confirmed first
+    fireEvent.click(within(c).getByLabelText("On"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Publish the enrollment endpoint to the internet all the time/)).toBeTruthy();
+    expect(writes("PUT", FUNNEL)).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(writes("PUT", FUNNEL)).toHaveLength(2));
+    expect(writes("PUT", FUNNEL)[1]!.body).toEqual({ mode: "on" });
     expect((await screen.findByTestId("funnel-error")).textContent).toContain("add nodeAttrs funnel for tag:segap-mgmt");
     expect(within(await card()).getByText("Not published")).toBeTruthy();
-    // once Tailscale publishes it, the page shows the public URL
-    current = { ...tsFunnel, enabled: true, state: "on", publicUrl: pub };
+    // Automatic, open for a router code: until when, and for which code, with the public URL
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    current = { ...tsFunnel, mode: "auto", enabled: true, state: "on", publicUrl: pub,
+      auto: { open: true, until, code: { id: "e9", name: "Depot router", expiresAt: until } } };
     cleanup();
     (await import("../App")).queryClient.clear();
     await renderAt("/admin/tailscale");
     expect((await screen.findByTestId("funnel-url")).textContent).toBe(pub);
     expect(within(await card()).getByText("Published")).toBeTruthy();
-    // turning it off needs no confirmation
-    fireEvent.click(screen.getByRole("switch", { name: "Publish the enrollment endpoint" }));
-    await waitFor(() => expect(writes("PUT", FUNNEL).at(-1)!.body).toEqual({ enabled: false }));
+    expect(screen.getByTestId("funnel-auto").textContent).toBe(`Open until ${formatDateTime(until)} (router code for Depot router).`);
   });
 
   it("logged no React errors", () => {

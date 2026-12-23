@@ -182,12 +182,17 @@ export type TsAuthKeyBody = z.infer<typeof tsAuthKeySchema>;
 
 /**
  * Admin → Tailscale, "Public enrollment (Tailscale Funnel)": publishes only `POST /api/v1/agent/enroll` on port 8443
- * to the internet, so a router without Tailscale can enroll (and get a key to join the tailnet). Off by default.
+ * to the internet, so a router without Tailscale can enroll (and get a key to join the tailnet).
  *
- * `state`: "on" published (`publicUrl`); "off" nothing published; "error" the setting and what Tailscale has differ,
- * or the tailnet does not allow it (`error` says why and what to do); "unavailable" no Tailscale control, Tailscale
- * not answering or not logged in.
+ * `mode`: "off" never; "on" always; "auto" (the default) only while an open router enrollment code exists (not used,
+ * not expired): creating one opens it at once, and it closes when the last one is used, expires or is deleted.
+ *
+ * `state`: "on" published (`publicUrl`); "off" nothing published (and nothing should be); "error" the setting and what
+ * Tailscale has differ, or the tailnet does not allow it (`error` says why and what to do); "unavailable" no Tailscale
+ * control, Tailscale not answering or not logged in.
  */
+export const TS_FUNNEL_MODES = ["off", "on", "auto"] as const;
+export type TsFunnelMode = (typeof TS_FUNNEL_MODES)[number];
 export type TsFunnelState = "on" | "off" | "error" | "unavailable";
 export interface TsFunnelStats {
   /** Counted since the server started. */
@@ -199,8 +204,18 @@ export interface TsFunnelStats {
   rateLimited: number;
   lastFailureAt: string | null;
 }
+/** Automatic mode: whether an open router code keeps it open now, until when, and which code (the last to expire). */
+export interface TsFunnelAuto {
+  open: boolean;
+  until: string | null;
+  code: { id: string; name: string | null; expiresAt: string } | null;
+}
 export interface TsFunnelStatus {
+  mode: TsFunnelMode;
+  /** Whether it should be published now: "on", or "auto" with an open router code. */
   enabled: boolean;
+  /** Mode "auto" only (else null). */
+  auto: TsFunnelAuto | null;
   state: TsFunnelState;
   publicUrl: string | null;
   error: string | null;
@@ -211,7 +226,7 @@ export interface TsFunnelStatus {
   path: string;
   stats: TsFunnelStats;
 }
-export const tsFunnelSchema = z.object({ enabled: z.boolean() });
+export const tsFunnelSchema = z.object({ mode: z.enum(TS_FUNNEL_MODES) });
 export type TsFunnelBody = z.infer<typeof tsFunnelSchema>;
 
 /* ---------------------------------------------------------------- actions */

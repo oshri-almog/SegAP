@@ -564,14 +564,14 @@ describe("units and errors", { timeout: 60_000 }, () => {
     // the board on the phone's USB does not answer (the app's "unavailable"): the unit refused nothing
     answer = apiError(502, "device_error", "the board does not answer", { agentCode: "unavailable" });
     await save();
-    expect(await screen.findByText("The phone can't reach the board")).toBeTruthy();
+    expect(await screen.findByText("The device can't reach the board")).toBeTruthy();
     expect(screen.getByText("The board does not answer.")).toBeTruthy();
     expect(screen.queryByText("The unit refused the configuration")).toBeNull();
 
     // the app refused the node.http request itself
     answer = apiError(400, "invalid", "body is larger than 256 KB", { agentCode: "invalid" });
     await save();
-    expect(await screen.findByText("The phone refused to send the configuration")).toBeTruthy();
+    expect(await screen.findByText("The device refused to send the configuration")).toBeTruthy();
     expect(screen.getByText("Body is larger than 256 KB.")).toBeTruthy();
     expect(screen.queryByText("The unit refused the configuration")).toBeNull();
   });

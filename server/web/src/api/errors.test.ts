@@ -46,21 +46,24 @@ describe("humanize", () => {
   });
 
   it("shows the server's message for 504, 423 and 409", () => {
-    const t = humanize(new ApiError(504, "device_timeout", "the phone did not answer config.get in 20 s"));
-    expect(t).toMatchObject({ title: "No answer from the phone", message: "The phone did not answer config.get in 20 s." });
+    const t = humanize(new ApiError(504, "device_timeout", "the device did not answer config.get in 20 s"));
+    expect(t).toMatchObject({ title: "No answer from the device", message: "The device did not answer config.get in 20 s." });
     const u = humanize(new ApiError(504, "node_unreachable", "the phone cannot open this unit's web API at 192.168.150.20"));
     expect(u).toMatchObject({ title: "Can't reach the unit", message: "The phone cannot open this unit's web API at 192.168.150.20." });
     const o = humanize(new ApiError(423, "offline", "no phone reaches this unit"));
     expect(o).toMatchObject({ title: "Offline", message: "No phone reaches this unit." });
+    // the server's words for a device not connected, and the fallback without a message: device, not phone
+    expect(humanize(new ApiError(423, "offline", "the device is not connected")).message).toBe("The device is not connected.");
+    expect(humanize(new ApiError(423, "", ""))).toMatchObject({ title: "Device offline", message: expect.stringMatching(/^The device is not connected/) });
     const c = humanize(new ApiError(409, "conflict", "the unit's configuration changed since you loaded it; reload and try again", { rev: "abc" }));
     expect(c).toMatchObject({ title: "Changed meanwhile", message: "The unit's configuration changed since you loaded it; reload and try again." });
   });
 
   it("words the phone's refusals by its agentCode (unavailable, busy) and keeps the app's message", () => {
     const un = humanize(new ApiError(502, "device_error", "changing a USB link needs root on this phone", { agentCode: "unavailable" }));
-    expect(un).toMatchObject({ title: "Not available on this phone", message: "Changing a USB link needs root on this phone." });
+    expect(un).toMatchObject({ title: "Not available on this device", message: "Changing a USB link needs root on this phone." });
     const busy = humanize(new ApiError(502, "device_error", "the engine is starting", { agentCode: "busy" }));
-    expect(busy.title).toBe("The phone is busy");
+    expect(busy.title).toBe("The device is busy");
     const unit = humanize(new ApiError(502, "device_error", "the unit answered 500: oops"));
     expect(unit).toMatchObject({ title: "Refused", message: "The unit answered 500: oops." });
   });
@@ -158,13 +161,13 @@ describe("invalidRefusedBy", () => {
     expect(unitSaveRefusalTitle(new ApiError(502, "device_error", "the unit answered 500: flash write failed"))).toBe("The unit refused the configuration");
     // the app refused the node.http request itself: the unit never saw it
     expect(unitSaveRefusalTitle(new ApiError(400, "invalid", "body is larger than 256 KB", { agentCode: "invalid" })))
-      .toBe("The phone refused to send the configuration");
+      .toBe("The device refused to send the configuration");
     // the phone could not get it to the board on its USB, or failed otherwise
     expect(unitSaveRefusalTitle(new ApiError(502, "device_error", "the board does not answer", { agentCode: "unavailable" })))
-      .toBe("The phone can't reach the board");
+      .toBe("The device can't reach the board");
     expect(unitSaveRefusalTitle(new ApiError(502, "device_error", "wait until the hotspot has finished starting", { agentCode: "busy" })))
-      .toBe("The phone is busy");
-    expect(unitSaveRefusalTitle(new ApiError(502, "device_error", "IOException", { agentCode: "failed" }))).toBe("The phone could not send the configuration");
+      .toBe("The device is busy");
+    expect(unitSaveRefusalTitle(new ApiError(502, "device_error", "IOException", { agentCode: "failed" }))).toBe("The device could not send the configuration");
     // the server's own checks
     expect(unitSaveRefusalTitle(new ApiError(400, "invalid", "no stored value for the masked secret at sys.admin_pass"))).toBe("The server rejected the configuration");
   });

@@ -35,7 +35,7 @@ export class AgentConnection {
       // a little longer than the phone's own deadline, so its "timeout" answer wins when it has one
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new HttpError(504, "device_timeout", `the phone did not answer ${op} in ${Math.round(timeoutMs / 1000)} s`));
+        reject(new HttpError(504, "device_timeout", `the device did not answer ${op} in ${Math.round(timeoutMs / 1000)} s`));
       }, timeoutMs + 3000);
       this.pending.set(id, { resolve, reject, timer, op });
       try {
@@ -43,7 +43,7 @@ export class AgentConnection {
       } catch (e) {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(new HttpError(423, "offline", "the phone is not connected"));
+        reject(new HttpError(423, "offline", "the device is not connected"));
       }
     });
   }
@@ -165,7 +165,7 @@ export class AgentHub {
 
   async request<T = unknown>(deviceId: string, op: AgentOp, args: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
     const c = this.conns.get(deviceId);
-    if (!c) throw new HttpError(423, "offline", "the phone is not connected");
+    if (!c) throw new HttpError(423, "offline", "the device is not connected");
     return (await c.request(op, args, timeoutMs)) as T;
   }
 

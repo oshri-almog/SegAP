@@ -637,8 +637,11 @@ export class DemoBackend {
       const code = Array.from({ length: 10 }, (_, i) => alphabet[hash32(`${e.id}:${i}`) % alphabet.length]).join("");
       const serverUrl = tailnetStatus(this.tailnet).publicUrl;
       this.audit("enrollment.create", "enrollment", e.id, `created an enrollment code${e.name ? ` for ${e.name}` : ""}`);
-      // public enrollment (Tailscale Funnel) is off in the demo: no p= and no public URL
-      return ok({ enrollment: e, code, link: `segap://mgmt/enroll?u=${encodeURIComponent(serverUrl)}&c=${code}`, serverUrl, publicEnrollUrl: null });
+      // public enrollment (Tailscale Funnel) is automatic in the demo but publishes nothing: no p= and no public URL
+      const publicEnroll = kind === "router"
+        ? { mode: "auto" as const, state: "unavailable" as const, error: "the demo tailnet is made up: nothing is published to the internet" }
+        : null;
+      return ok({ enrollment: e, code, link: `segap://mgmt/enroll?u=${encodeURIComponent(serverUrl)}&c=${code}`, serverUrl, publicEnrollUrl: null, publicEnroll });
     }
     const e = w.enrollments.find((x) => x.id === seg[1]);
     if (!e) return notFound("no such enrollment code");
@@ -682,10 +685,10 @@ export class DemoBackend {
 
   /* ---------------------------------------------------------------- Tailscale */
 
-  /** Public enrollment (Tailscale Funnel): off, and it stays off in the demo. */
+  /** Public enrollment (Tailscale Funnel): automatic, and closed (the demo publishes nothing); changes are refused. */
   private funnelStatus(): TsFunnelStatus {
     return {
-      enabled: false, state: "off", publicUrl: null, error: null, checkedAt: new Date().toISOString(), changedAt: null, changedBy: null,
+      mode: "auto", enabled: false, auto: { open: false, until: null, code: null }, state: "off", publicUrl: null, error: null, checkedAt: new Date().toISOString(), changedAt: null, changedBy: null,
       port: PUBLIC_ENROLL_PORT, path: PUBLIC_ENROLL_PATH,
       stats: { since: new Date(this.world.t0).toISOString(), requests: 0, enrolled: 0, failed: 0, rateLimited: 0, lastFailureAt: null },
     };
@@ -702,8 +705,8 @@ export class DemoBackend {
       return notFound();
     }
     if (path === "funnel" && m === "PUT") {
-      if (typeof b["enabled"] !== "boolean") return invalid("enabled: expected boolean");
-      if (b["enabled"]) return demoRefusal("publishing the enrollment endpoint to the internet (Tailscale Funnel)");
+      if (!["off", "on", "auto"].includes(String(b["mode"]))) return invalid("mode: expected off, on or auto");
+      if (b["mode"] !== "auto") return demoRefusal("public enrollment (Tailscale Funnel) stays automatic in the demo");
       return ok(this.funnelStatus());
     }
     if (path === "login") return demoRefusal("this server is already logged in to its tailnet");
