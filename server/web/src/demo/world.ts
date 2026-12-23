@@ -213,6 +213,8 @@ export interface World {
   /** The next row id of a stored configuration. */
   nextRow: number;
   nextAudit: number;
+  /** The running job a unit is in (the backend's jobs, jobs.ts), for NodeSummary.job. */
+  jobOf?: (unitId: string) => { id: string; kind: "network" | "template" | "rotate" | "firmware"; state: "running" | "done" | "failed" | "cancelled" } | null;
 }
 
 /* ---------------------------------------------------------------- fixed ids and places */

@@ -174,6 +174,8 @@ export function nodeSummary(w: World, u: UnitModel): NodeSummary {
     details: unitDetails(u),
     manage: manageOf(u, phone?.online ?? null),
     mgmt: mgmtOf(u),
+    relay: null,
+    job: w.jobOf?.(u.id) ?? null,
   };
 }
 

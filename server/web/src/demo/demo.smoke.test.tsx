@@ -147,6 +147,11 @@ beforeAll(async () => {
     import("../pages/map/MapPage"),
     import("../pages/map/GeoMapView"),
     import("../pages/nodes/NodeLocation"),
+    import("../pages/jobs/JobsPage"),
+    import("../pages/jobs/JobPage"),
+    import("../pages/jobs/NetworkJobPage"),
+    import("../pages/jobs/TemplatesPage"),
+    import("../pages/jobs/WaveJobPages"),
   ]);
 }, 120_000);
 
@@ -252,6 +257,28 @@ describe("demo smoke", { timeout: 60_000 }, () => {
       await renderAt(path);
       expect((await screen.findAllByText(text)).length, path).toBeGreaterThan(0);
     }
+  });
+
+  it("renders the jobs, a running job, the templates and the network wizard with its plan", async () => {
+    await renderAt("/jobs");
+    expect(await screen.findByText("Template Park time and DNS on 2 units")).toBeTruthy();
+    expect(screen.getByText("Firmware 1.9.1 on 2 units")).toBeTruthy();
+    cleanup();
+    await renderAt("/jobs/4");
+    expect(await screen.findByText("#4 Template Park time and DNS on 2 units")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel job" })).toBeTruthy();
+    cleanup();
+    await renderAt("/jobs/3");
+    expect(await screen.findByText(/Rolled back to 1\.9\.0 by itself/)).toBeTruthy();
+    cleanup();
+    await renderAt("/templates");
+    expect(await screen.findByText("Depot Wi-Fi uplink")).toBeTruthy();
+    cleanup();
+    await renderAt(`/jobs/new/network?ap=${UNIT_BASE}`);
+    fireEvent.change(await screen.findByLabelText("SSID"), { target: { value: "PARK-HALOW-2" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Show the plan" }));
+    expect(await screen.findByText("Old relay")).toBeTruthy();
+    expect(screen.getAllByText("can't be in the job").length).toBeGreaterThan(0);
   });
 
   it("refuses a restart with the demo's message", async () => {
