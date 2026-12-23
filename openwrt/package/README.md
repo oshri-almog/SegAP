@@ -9,6 +9,10 @@ This folder builds the SegAP packages for OpenWrt 22.03 and newer. GL.iNet firmw
 | `segap-lite_<version>_all.ipk` | The lite edition for routers with little flash (any arch): `segapd` in Lua on lua-eco, about 96 KB, with the same CLI, local API, files and scripts. No Tailscale node per network. See `../segap-lite` and "segap-lite" below. |
 | `segap-launcher_<version>_all.ipk` | The full edition for routers with little flash (P5b): a few KB on flash (the init and hotplug scripts, and `/usr/sbin/segapd` as a launcher), with segapd itself on an SD card or USB drive. See "segap-launcher" below. |
 | `luci-app-segap_<version>_all.ipk` | The LuCI pages (Services → SegAP), the rpcd plugin and its ACL. See `../luci-app-segap/README.md`. |
+| `segap-gl-ui_<version>_all.ipk` | SegAP's page in GL.iNet's own web UI (GL 4.x: Applications → SegAP) and its RPC object. See `../gl-segap-ui/README.md`. |
+| `install.sh` | The installer: looks at the router and installs the edition that fits, with its pages (below). |
+| `segapd-<arch>-unpacked` | segapd without UPX, for the launcher's storage (the installer puts it there). |
+| `SHA256SUMS` | The checksums of all of the above; the installer checks every file it downloads. |
 
 ## Build
 
@@ -44,6 +48,39 @@ The build reads these variables:
 | `BUILD_IMAGE` | The container image. The default is `debian:trixie-slim`. |
 
 ## Install
+
+The simple way is the installer, on the router:
+
+```sh
+wget -O /tmp/install.sh https://github.com/oshri-almog/SegAP/releases/download/openwrt-v<version>/install.sh
+sh /tmp/install.sh --dry-run && sh /tmp/install.sh
+```
+
+It reads the OpenWrt release (22.03+), the architecture, the flash free on `/overlay`, the RAM, SegAP storage (the
+first disk mounted under `/mnt` with 64 MB free that can run programs, or `--storage`), GL firmware and LuCI, and
+what is installed. Then:
+
+- **The edition** (`--edition auto`, the default): the one installed, else **full** when the flash holds `segap` plus
+  its missing dependencies with 256 KB to spare (mipsel_24kc and mips_24kc), else the **launcher** when there is
+  storage, else **lite**; or it says what is missing. A forced edition is checked the same way.
+- **The pages:** `luci-app-segap` from flash when about 320 KB would be left, from storage with the launcher (`segapd
+  luci-install`), else skipped with a note; `segap-gl-ui` on GL firmware.
+- **The files** come from `--source` (a folder or a URL), else the installer's own folder when it holds them, else the
+  GitHub release of its version. Each is checked against `SHA256SUMS` before use.
+- **Installing:** the missing dependencies (`opkg update` and `opkg install`, only when needed), another edition
+  removed first (`opkg remove --force-depends`: the settings in `/etc/segap` stay), the package (the full edition
+  over another version with `segapd upgrade`), for the launcher segapd copied to `<storage>/segap/bin/segapd`, the
+  pages, then the service enabled and started (its networks come up only if they were set up before). With
+  `--enroll '<link>'`, `segapd ctl mgmt_enroll` last.
+- `--dry-run` says all of that and changes nothing; without `--yes` it asks once before installing.
+
+Tested (2026-12-23): dry runs on the GL-MT1300 (full, installed) and the GL-AR300M (launcher; a forced full refused
+with the numbers; a forced lite says it removes the launcher first and skips LuCI), and a real install on the
+GL-AR300M after removing the launcher: the launcher chosen, segapd put on the USB drive, the launcher and the GL page
+installed, LuCI linked from the drive again, the settings and the enrollment kept byte for byte, the management
+connection back by itself.
+
+### By hand
 
 Copy the packages to the router, for example with `scp -O` (GL's dropbear has no sftp). Then install both packages together:
 

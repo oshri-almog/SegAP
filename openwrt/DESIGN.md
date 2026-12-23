@@ -171,8 +171,8 @@ Each network can use WireGuard in three ways, next to or instead of Tailscale:
 | ~~P4 WireGuard on routers~~ | Dropped (2026-12-22). | – |
 | P5 management | Agent and server changes: platform, router config fields, WireGuard secrets, Phones renamed Devices with a type, router icons in Topology and Map. | 1.5 weeks |
 | ~~P6 WireGuard in the Android app~~ | Dropped (2026-12-22). | – |
-| P7 Lua lite edition | The lite feature set against the same golden tests; installer edition choice. **Built 2026-12-22** (`openwrt/segap-lite`, §3b); the installer's edition choice is not built yet. | 2-3 weeks |
-| P8 GL UI page and polish | The GL.iNet page, profiles, LuCI device list and map tree, docs, release. | 1-1.5 weeks |
+| P7 Lua lite edition | The lite feature set against the same golden tests; installer edition choice. **Built 2026-12-22** (`openwrt/segap-lite`, §3b); the installer's edition choice came with P8 (`package/install.sh`). | 2-3 weeks |
+| P8 GL UI page and polish | The GL.iNet page, profiles, LuCI device list and map tree, docs, release. **Built and tested 2026-12-23:** `gl-segap-ui` (Applications → SegAP), LuCI Devices (with the HaLow devices and the map tree) and Profiles pages, the installer (`package/install.sh`, the edition choice of P7), `README.md`. | 1-1.5 weeks |
 
 ## 9. Decisions (2026-12-22)
 | # | Decision |

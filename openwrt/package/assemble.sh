@@ -18,7 +18,7 @@ trap 'rm -rf "$STAGE"' EXIT
 unix_text() {
 	find "$1" -type f | while read -r f; do
 		case "$f" in
-			*/usr/sbin/segapd) ;;
+			*/usr/sbin/segapd|*.gz) ;;
 			*) sed -i 's/\r$//' "$f" ;;
 		esac
 	done
@@ -88,8 +88,24 @@ build_luci() {
 	sh "$PKG/ipkg-build.sh" "$root" "$OUT"
 }
 
+# segap-gl-ui (Architecture all): SegAP's page in GL.iNet's own web UI (GL 4.x). The view is served gzip'd, as
+# GL's own views are (/www/views/gl-sdk4-ui-<name>.common.js.gz).
+build_glui() {
+	root=$STAGE/segap-gl-ui
+	mkdir -p "$root/CONTROL" "$root/www/views"
+	cp -R "$SRC/gl-segap-ui/root/." "$root/"
+	sed 's/\r$//' "$SRC/gl-segap-ui/src/segap-view.js" | gzip -9 -n > "$root/www/views/gl-sdk4-ui-segap.common.js.gz"
+	control "$PKG/segap-gl-ui/control" "$root/CONTROL/control" all
+	unix_text "$root"
+
+	find "$root" -type d -exec chmod 0755 {} +
+	find "$root" -type f -exec chmod 0644 {} +
+	sh "$PKG/ipkg-build.sh" "$root" "$OUT"
+}
+
 for arch in $ARCHES; do
 	build_segap "$arch"
 done
 build_launcher
 build_luci
+build_glui

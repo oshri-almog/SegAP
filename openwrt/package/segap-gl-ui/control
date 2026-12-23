@@ -1,0 +1,15 @@
+Package: segap-gl-ui
+Version: @VERSION@
+Depends: libc, segap
+Source: openwrt/gl-segap-ui
+SourceName: segap-gl-ui
+Section: utils
+URL: https://github.com/oshri-almog/SegAP
+Maintainer: SegAP
+Architecture: all
+Installed-Size: @SIZE@
+Description: SegAP's page in the GL.iNet web UI (GL firmware 4.x: Applications -> SegAP).
+ SegAP's state with Start / Stop, its networks, the devices, the HaLow boards,
+ the profile in use (switched with the automatic rollback) and the management
+ server enrollment, with links to the LuCI app for every other setting.
+ Talks to segapd through GL's /rpc (object "segap"), for logged-in admins only.

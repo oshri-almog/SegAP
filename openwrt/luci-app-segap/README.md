@@ -33,9 +33,11 @@ Its postrm clears LuCI's caches and sends SIGHUP to rpcd, so the menu entry and 
 | Page | What it does |
 |---|---|
 | **Status** | See "The Status page" below. It refreshes every 5 s. |
+| **Devices** | See "The Devices page" below. It refreshes every 5 s. |
 | **Networks** | See "The Networks page" below. |
 | **HaLow (USB)** | See "The HaLow (USB) page" below. |
 | **Wi-Fi** | See "The Wi-Fi page" below. |
+| **Profiles** | See "The Profiles page" below. |
 | **Fixed IPs** | Shows a device's fixed address in its network: MAC, network, IP and label. You can pick a connected device to fill the fields. |
 | **Management** | See "The Management page" below. It refreshes every 5 s. |
 | **Logs** | Shows segapd's recent log lines (100 to 1000), with optional refresh every 5 s. |
@@ -64,6 +66,31 @@ access to the tailnet, the Tailscale binary (version, SegAP storage or the route
 set`), SegAP storage (path, filesystem, free space) with **Install Tailscale 1.106.6** (`ts_install`; its progress
 follows in the status), the router's own Tailscale, and the memory (with the free swap and the part of it the guard counts, when there is swap; whether another node, about
 36 MB, can start with 60 MB to spare, and whether only by counting swap). The nodes are drawn again only when they changed, so an open QR code or a typed key stays.
+
+### The Devices page
+
+Every device SegAP knows of, in one table: the devices on SegAP's Wi-Fi networks (name, MAC, IP, network, band,
+signal, rates, data, connected time) and the devices in the HaLow networks of the boards on USB ("Via HaLow: <link>",
+with the unit and interface they are attached to, and when they were last seen if they are not active now).
+
+- **Search** by name, MAC or IP, a **network filter** (each network, each HaLow link), and **sorting** by any column
+  (click its title; again for the other order).
+- **Fixed IP** and **Block** on a Wi-Fi device: the change goes into the draft and opens the Fixed IPs or Wi-Fi page,
+  where "Save & Apply" applies it.
+- **Map:** the same as a tree. The router, its networks (subnet, bridge, state, Tailscale node) with their devices,
+  then each HaLow link with the HaLow network its board sees, by topology: an access point above its stations, each
+  unit with its address, firmware, uplink signal and ping time, and the devices attached to it. The board on the
+  router's USB is marked "(this board)" wherever it sits in the network.
+
+### The Profiles page
+
+A profile is a saved set of Wi-Fi settings, as in the app: the Wi-Fi name, bands, channels and widths, power, hidden,
+max devices, isolation. The profile in use always holds the current settings; networks, fixed IPs and HaLow links are
+shared by every profile.
+
+- **Use** makes a profile's settings the current ones and applies them at once, with the automatic rollback.
+- **Save current settings as a new profile** (a name, unique, at most 32 characters).
+- **Rename** and **Delete** (not the profile in use). Each change applies at once, with the rollback.
 
 ### The Management page
 

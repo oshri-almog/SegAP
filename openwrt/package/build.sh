@@ -98,5 +98,14 @@ if [ -z "${SKIP_LITE:-}" ] && [ -f "$PKG_DIR/segap-lite/build.sh" ]; then
 	cp "$PKG_DIR"/segap-lite/dist/segap-lite_"$VERSION"_all.ipk "$DIST/"
 fi
 
+# (4) for a release: the installer (this version's), the unpacked segapd binaries the launcher puts on storage,
+# and SHA256SUMS (the installer checks every file it downloads against it)
+sed -e 's/\r$//' -e "s/@VERSION@/$VERSION/g" "$PKG_DIR/install.sh" > "$DIST/install.sh"
+for arch in mipsel_24kc mips_24kc; do
+	u=$(find_bin "segapd-$arch-unpacked")
+	[ -n "$u" ] && cp "$u" "$DIST/segapd-$arch-unpacked"
+done
+(cd "$DIST" && sha256sum -- *.ipk install.sh segapd-*-unpacked 2>/dev/null | sed 's/ \*/  /' > SHA256SUMS)
+
 echo "== $DIST"
 ls -l "$DIST"

@@ -1,0 +1,270 @@
+--[[
+    @object-name: segap
+    @object-desc: SegAP (one Wi-Fi name, a network per password) for the GL.iNet web UI
+
+    The GL page (Applications → SegAP) calls these through GL's /rpc, which admits only a logged-in admin
+    session. Each call goes to segapd's local API on 127.0.0.1 (the token segapd wrote at its start, as the LuCI
+    app's rpcd plugin does), or, when the daemon isn't listening or refuses the token (nothing ran), to
+    `segapd ctl <method>` with the arguments on stdin. A call that may have run is never sent twice.
+
+    The config travels as a JSON string (config_json): GL's cjson would turn its empty arrays into objects on the
+    way back to segapd.
+--]]
+
+local cjson = require "cjson"
+
+local M = {}
+
+local SEGAPD = "/usr/sbin/segapd"
+local APIDIR = "/var/run/segapd"
+local APIPORT = 7380
+
+-- segapd ctl method → time limit (ms)
+local LIMITS = {
+    ["status"] = 10000, ["config-get"] = 10000, ["validate"] = 10000, ["apply"] = 45000, ["confirm"] = 10000,
+    ["rollback"] = 45000, ["start"] = 45000, ["stop"] = 45000,
+    ["mgmt_status"] = 10000, ["mgmt_enroll"] = 45000, ["mgmt_connect"] = 10000, ["mgmt_disconnect"] = 10000,
+    ["mgmt_remove"] = 30000,
+}
+
+local function readfile(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local function exists(path)
+    local f = io.open(path, "r")
+    if f then f:close() return true end
+    return false
+end
+
+-- The local API's envelope ({"result"} or {"error"}): the result as a raw JSON string, or nil + an error.
+local function unwrap(ctl, text)
+    local ok, env = pcall(cjson.decode, text or "")
+    if not ok or type(env) ~= "table" then
+        return nil, "segapd sent no JSON (" .. ctl .. ")"
+    end
+    if env.error ~= nil and env.error ~= cjson.null then
+        return nil, tostring(env.error)
+    end
+    if type(env.result) ~= "table" then
+        return nil, "segapd sent no result (" .. ctl .. ")"
+    end
+    -- the result's raw text: the envelope minus its wrapper (segapd writes {"result":...} exactly)
+    local raw = text:match('^%s*{%s*"result"%s*:%s*(.*)}%s*$')
+    if not raw then raw = cjson.encode(env.result) end
+    return raw
+end
+
+-- Through the local API. Returns raw, err; or nil, nil when nothing ran (no daemon, no token, refused).
+local function fast(ctl, params_json, limit)
+    local token = (readfile(APIDIR .. "/token") or ""):gsub("%s+", "")
+    local port = tonumber((readfile(APIDIR .. "/port") or ""):match("%d+")) or APIPORT
+    if #token < 16 or not token:match("^[0-9a-f]+$") then return nil, nil end
+
+    local sock = ngx.socket.tcp()
+    sock:settimeouts(2000, limit, limit)
+    local ok = sock:connect("127.0.0.1", port)
+    if not ok then return nil, nil end
+
+    local body = '{"token":"' .. token .. '","params":' .. (params_json or "null") .. '}'
+    local req = "POST /ctl/" .. ctl .. " HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" ..
+        "Content-Length: " .. #body .. "\r\n\r\n" .. body
+    local _, serr = sock:send(req)
+    if serr then
+        sock:close()
+        return nil, "segapd: " .. serr .. " (" .. ctl .. ")"
+    end
+    local data, rerr, partial = sock:receive("*a")
+    sock:close()
+    data = data or partial
+    if not data or data == "" then
+        return nil, (rerr == "timeout") and ("segapd did not answer within " .. math.floor(limit / 1000) .. " s (" .. ctl .. ")")
+            or ("segapd closed the connection without an answer (" .. ctl .. ")")
+    end
+    local code = tonumber(data:match("^HTTP/1%.[01] (%d%d%d)")) or 0
+    if code >= 400 and code < 500 then return nil, nil end -- refused (a stale token): nothing ran
+    local i = data:find("\r\n\r\n", 1, true)
+    if code ~= 200 or not i then
+        return nil, "segapd's local API answered " .. code .. " (" .. ctl .. ")"
+    end
+    local raw, err = unwrap(ctl, data:sub(i + 4))
+    if not raw then return nil, err end
+    return raw
+end
+
+-- Through `segapd ctl` (arguments as JSON on stdin).
+local function slow(ctl, params_json, limit)
+    local proc, err = ngx.pipe.spawn({ SEGAPD, "ctl", ctl }, {
+        read_timeout = limit, write_timeout = 5000, wait_timeout = limit, merge_stderr = false })
+    if not proc then return nil, "could not run segapd: " .. tostring(err) end
+    if params_json then proc:write(params_json) end
+    proc:shutdown("stdin")
+    local out = proc:stdout_read_all()
+    local _, reason, status = proc:wait()
+    if not out or out == "" then
+        return nil, "segapd ctl " .. ctl .. " failed (" .. tostring(reason) .. " " .. tostring(status) .. ")"
+    end
+    local ok, reply = pcall(cjson.decode, out)
+    if not ok or type(reply) ~= "table" then
+        return nil, "segapd ctl " .. ctl .. " sent no JSON"
+    end
+    if reply.error ~= nil and reply.error ~= cjson.null then return nil, tostring(reply.error) end
+    return out
+end
+
+-- One segapd call: raw JSON text of its answer, or nil + an error.
+local function call(ctl, params_json)
+    if not exists(SEGAPD) then return nil, "SegAP is not installed (" .. SEGAPD .. " is missing)" end
+    local limit = LIMITS[ctl] or 10000
+    local raw, err = fast(ctl, params_json, limit)
+    if raw or err then return raw, err end
+    return slow(ctl, params_json, limit)
+end
+
+local function decoded(raw, err)
+    if not raw then return { error = err or "no answer" } end
+    local ok, v = pcall(cjson.decode, raw)
+    if not ok or type(v) ~= "table" then return { error = "segapd sent no JSON" } end
+    return v
+end
+
+local function version()
+    for _, pkg in ipairs({ "segap", "segap-lite", "segap-launcher" }) do
+        local c = readfile("/usr/lib/opkg/info/" .. pkg .. ".control")
+        local v = c and c:match("\nVersion:%s*([^\n]+)")
+        if v then return v, pkg end
+    end
+    return nil, nil
+end
+
+--[[
+    @method-type: call
+    @method-name: get_status
+    @method-desc: SegAP's status, its management-server enrollment, the package and the LuCI app
+--]]
+function M.get_status()
+    local v, pkg = version()
+    local res = {
+        installed = exists(SEGAPD),
+        version = v,
+        package = pkg,
+        luci = exists("/www/luci-static/resources/view/segap/status.js"),
+    }
+    if not res.installed then return res end
+    res.status = decoded(call("status"))
+    res.mgmt = decoded(call("mgmt_status"))
+    -- the Wi-Fi name and the profiles (names and Wi-Fi names only: no passwords leave here)
+    local cg = decoded(call("config-get"))
+    local c = type(cg.config) == "table" and cg.config or {}
+    local profiles = {}
+    if type(c.profiles) == "table" then
+        for _, p in ipairs(c.profiles) do
+            if type(p) == "table" and type(p.id) == "string" then
+                profiles[#profiles + 1] = { id = p.id, name = p.name, ssid = p.ssid }
+            end
+        end
+    end
+    res.wifi = { ssid = c.ssid, activeProfile = c.activeProfile, profiles = profiles }
+    return res
+end
+
+--[[
+    @method-type: call
+    @method-name: config_get
+    @method-desc: The SegAP config, as a JSON string (config_json), and the hash of the applied one
+--]]
+function M.config_get()
+    local raw, err = call("config-get")
+    if not raw then return { error = err } end
+    return { raw = raw }
+end
+
+--[[
+    @method-type: call
+    @method-name: apply
+    @method-desc: Check and apply a config (config_json) with segapd's automatic rollback; the page confirms.
+--]]
+function M.apply(params)
+    local cj = params and params.config_json
+    if type(cj) ~= "string" or #cj > 262144 then return { error = "config_json missing or too large" } end
+    local ok, c = pcall(cjson.decode, cj)
+    if not ok or type(c) ~= "table" then return { error = "config_json is not JSON" } end
+    local raw, err = call("validate", '{"config":' .. cj .. '}')
+    if not raw then return { error = err } end
+    local v = decoded(raw)
+    if v.ok ~= true then return { ok = false, problems = v.problems or {} } end
+    local secs = tonumber(params.rollbackS) or 60
+    if secs < 30 or secs > 300 then secs = 60 end
+    return decoded(call("apply", '{"config":' .. cj .. ',"rollbackS":' .. math.floor(secs) .. '}'))
+end
+
+--[[
+    @method-type: call
+    @method-name: confirm
+    @method-desc: Keep the config just applied (its token)
+--]]
+function M.confirm(params)
+    local t = params and params.token
+    if type(t) ~= "string" or not t:match("^[%w%-_]+$") then return { error = "token missing" } end
+    return decoded(call("confirm", cjson.encode({ token = t })))
+end
+
+--[[
+    @method-type: call
+    @method-name: start
+    @method-desc: Start SegAP
+--]]
+function M.start() return decoded(call("start")) end
+
+--[[
+    @method-type: call
+    @method-name: stop
+    @method-desc: Stop SegAP (the router is as it was before it started)
+--]]
+function M.stop() return decoded(call("stop")) end
+
+--[[
+    @method-type: call
+    @method-name: enroll
+    @method-desc: Enroll in a SegAP management server with the link it gave (or its address and a code)
+--]]
+function M.enroll(params)
+    params = params or {}
+    local p = {}
+    for _, k in ipairs({ "link", "serverUrl", "code", "publicUrl" }) do
+        local x = params[k]
+        if type(x) == "string" and x ~= "" then
+            if #x > 2048 then return { error = k .. " is too long" } end
+            p[k] = x
+        end
+    end
+    if not p.link and not (p.serverUrl and p.code) then return { error = "Paste the enrollment link from the server" } end
+    return decoded(call("mgmt_enroll", cjson.encode(p)))
+end
+
+--[[
+    @method-type: call
+    @method-name: mgmt_connect
+    @method-desc: Connect to the management server again
+--]]
+function M.mgmt_connect() return decoded(call("mgmt_connect")) end
+
+--[[
+    @method-type: call
+    @method-name: mgmt_disconnect
+    @method-desc: Pause the management connection
+--]]
+function M.mgmt_disconnect() return decoded(call("mgmt_disconnect")) end
+
+--[[
+    @method-type: call
+    @method-name: mgmt_remove
+    @method-desc: Leave the management server (forget the enrollment)
+--]]
+function M.mgmt_remove() return decoded(call("mgmt_remove")) end
+
+return M
