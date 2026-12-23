@@ -426,6 +426,24 @@ export function wavesOf<T>(ids: readonly T[], size: number): T[][] {
 }
 
 /**
+ * [items] cut into waves of at most [size], in their order, where no two items of a wave are [apart] (a unit and
+ * one it is reached through: a restart of the one would cut the other off in the middle of the wave).
+ */
+export function wavesApart<T>(items: readonly T[], size: number, apart: (a: T, b: T) => boolean): T[][] {
+  const out: T[][] = [];
+  let cur: T[] = [];
+  for (const x of items) {
+    if (cur.length && (cur.length >= Math.max(1, size) || cur.some((y) => apart(x, y) || apart(y, x)))) {
+      out.push(cur);
+      cur = [];
+    }
+    cur.push(x);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/**
  * [units] ordered stations first: a unit comes after every unit of the list whose parent (`parentId`) it is, else
  * they keep their order. Cycles (they should not happen) keep the given order.
  */

@@ -60,8 +60,8 @@ describe("templates", () => {
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     const id = r.json.job.id as string;
     expect(r.json.job).toMatchObject({ kind: "template", phase: "waves", waveSize: 2, wave: 0 });
-    // stations first: the AP is in the last wave
-    expect(unitOf(r.json.job, USB).wave).toBe(1);
+    // stations first; the AP, which the stations are reached through (it is on the phone's USB), in a wave of its own
+    expect([unitOf(r.json.job, "remote").wave, unitOf(r.json.job, "sta2").wave, unitOf(r.json.job, "sta3").wave, unitOf(r.json.job, USB).wave]).toEqual([0, 0, 1, 2]);
     const j = await settled(id);
     expect(j.state, JSON.stringify(j.log)).toBe("done");
     for (const k of [USB, "remote", "sta2", "sta3"]) {
@@ -69,7 +69,7 @@ describe("templates", () => {
       expect(boards()[k].wifi.sta_pass).toBe("depot-uplink-1");
       expect(unitOf(j, k).state).toBe("confirmed");
     }
-    expect(j.log.some((l) => /wave 1 of 2 done/.test(l.message))).toBe(true);
+    expect(j.log.some((l) => /wave 1 of 3 done/.test(l.message))).toBe(true);
     // the second wave started only after the first was confirmed
     const posts = sim.httpCalls.slice(before).filter((x) => x["path"] === "/api/config" && x["method"] === "POST");
     for (const x of posts) expect(String(x["body"])).not.toContain("depot-uplink-1");
@@ -83,17 +83,20 @@ describe("templates", () => {
     const r2 = await t.api("POST", "/api/v1/templates", { name: "time zone", config: { sys: { tz: "Asia/Jerusalem" } } }, "op");
     const r = await t.api("POST", "/api/v1/jobs/template", { templateId: r2.json.template.id, nodeIds: [ids["remote"], ids["sta2"], ids["sta3"]], waveSize: 1 }, "op");
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    // the second wave's unit stops answering
+    // the second wave's unit stops answering: it is waited for (here 2 s, else 5 minutes), then it fails
     sim.unreachable.add("sta2");
+    process.env["MGMT_JOB_UNREACHED_S"] = "2";
     let j: JobDetail;
     try {
       j = await settled(r.json.job.id);
     } finally {
       sim.unreachable.delete("sta2");
+      delete process.env["MGMT_JOB_UNREACHED_S"];
     }
     expect(j.state).toBe("failed");
     expect(unitOf(j, "remote").state).toBe("confirmed");
-    expect(unitOf(j, "sta2").state).toBe("failed");
+    expect(unitOf(j, "sta2")).toMatchObject({ state: "failed", message: expect.stringMatching(/not reached for 2 s/) });
+    expect(j.log.some((l) => /sta-2: not reached yet .*trying again/.test(l.message))).toBe(true);
     expect(unitOf(j, "sta3")).toMatchObject({ state: "cancelled" });
     expect(boards()["sta3"].sys.tz).toBe("UTC");
     expect(j.message).toMatch(/wave 2 failed/);
@@ -103,6 +106,25 @@ describe("templates", () => {
 });
 
 describe("rotation", () => {
+  it("a unit out of reach while the unit it is reached through restarts waits for it, and is changed once back", async () => {
+    const { t, sim, ids, settled } = net;
+    const r = await t.api("POST", "/api/v1/jobs/rotate", { nodeIds: [ids["remote"], ids["sta2"]], secrets: ["sys.admin_pass"], waveSize: 1 });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    // the second wave's unit can't be reached for a moment (as when its way runs through a unit that restarts)
+    sim.unreachable.add("sta2");
+    const back = setTimeout(() => sim.unreachable.delete("sta2"), 1_500);
+    let j: JobDetail;
+    try {
+      j = await settled(r.json.job.id);
+    } finally {
+      clearTimeout(back);
+      sim.unreachable.delete("sta2");
+    }
+    expect(j.state, JSON.stringify(j.log)).toBe("done");
+    expect(unitOf(j, "sta2").state).toBe("confirmed");
+    expect(j.log.some((l) => /not reached yet/.test(l.message))).toBe(true);
+  });
+
   it("new random admin and rescue AP passwords per unit (admins only): sent encrypted, the server's login follows", async () => {
     const { t, sim, ids, boards, settled } = net;
     const body = { nodeIds: [ids["remote"], ids["sta2"]], secrets: ["sys.admin_pass", "wifi.ap_pass"], waveSize: 2 };

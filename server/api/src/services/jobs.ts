@@ -30,7 +30,7 @@
 import { randomBytes } from "node:crypto";
 import {
   applyNetworkChange, CONFIRM_S_DEFAULT, diffConfig, getPath, GUARD_REASONS, guardHits, JOB_UNIT_FINAL, JOB_UNIT_OK, networkChangeProblems,
-  networkPaths, networkTimers, NETWORK_TIMER_GAP_S, sendablePath, stationsFirst, subnetOf, unacknowledged, wavesOf,
+  networkPaths, networkTimers, NETWORK_TIMER_GAP_S, sendablePath, stationsFirst, subnetOf, unacknowledged, wavesApart,
   type FirmwarePlan, type FirmwarePlanUnit, type GuardRule, type JobCounts, type JobDetail, type JobKind, type JobLogEntry,
   type JobPhase, type JobState, type JobSummary, type JobUnit, type JobUnitRole, type JobUnitState, type NetworkChange,
   type NetworkJobPlan, type NetworkJobRequest, type NetworkPlanUnit,
@@ -48,6 +48,7 @@ import { bootTime, finish, openFirmwarePending, type C } from "./confirmer.js";
 import { blobIdFor, dropBlob, imageMeta, imageProblems, uploadImage, uploadRefusal, type ImageMeta } from "./images.js";
 import { mgmtCapsOf, type PendingRow } from "./manage.js";
 import { recordMgmt, signedCall, verifyCandidate } from "./mgmt.js";
+import { notOpened } from "./routing.js";
 import { getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
 import { templateClear } from "./templates.js";
 
@@ -933,6 +934,31 @@ async function nodeRows(c: JC, ids: string[]): Promise<NodeRow[]> {
   return rows;
 }
 
+/**
+ * Whether the server reaches unit [x] through unit [y]: [y] relays its tunnel, or [x] is reached by address through
+ * the phone or router that has [y] on its USB (the board's HaLow network is the way to it).
+ */
+export function reachedThrough(x: Pick<NodeRow, "id" | "relay_node_id" | "via_device_id" | "via_serial">,
+  y: Pick<NodeRow, "id" | "relay_node_id" | "via_device_id" | "via_serial">): boolean {
+  if (x.id === y.id) return false;
+  if (x.relay_node_id === y.id) return true;
+  return !!x.via_device_id && !x.via_serial && y.via_device_id === x.via_device_id && !!y.via_serial;
+}
+
+/**
+ * How long a unit of a wave may stay out of reach, nothing sent to it yet, before it fails (a unit it is reached
+ * through may be restarting): 5 minutes (MGMT_JOB_UNREACHED_S, for tests).
+ */
+function unreachedGraceS(): number {
+  const v = Number(process.env["MGMT_JOB_UNREACHED_S"]);
+  return Number.isFinite(v) && v > 0 ? v : 300;
+}
+
+/** Whether [e] only says the unit can't be reached now: nothing went to it. */
+function unreachedNow(e: unknown): boolean {
+  return e instanceof HttpError && (e.code === "offline" || e.code === "node_unreachable" || notOpened(e));
+}
+
 /** The units of a wave job in their order: stations first, else as given. */
 function orderUnits(rows: NodeRow[]): NodeRow[] {
   const ordered = stationsFirst(rows.map((r) => ({ id: r.id, parentId: r.parent_id, r })));
@@ -981,7 +1007,7 @@ async function createWaveJob(c: JC, kind: "template" | "rotate", ids: string[], 
      VALUES ($1, 'running', 'waves', $2, $3, $4, $5, $6, $7, 0, now()) RETURNING id::text AS id`,
     [kind, opts.title, JSON.stringify({ ...opts.params, confirmS: opts.confirmS, nodeIds: rows.map((r) => r.id) }), [...rules], opts.userId, opts.templateId, opts.waveSize]);
   const id = row!.id;
-  const waves = wavesOf(rows, opts.waveSize);
+  const waves = wavesApart(rows, opts.waveSize, reachedThrough);
   for (let w = 0; w < waves.length; w++) {
     for (let i = 0; i < waves[w]!.length; i++) {
       const n = waves[w]![i]!;
@@ -1064,14 +1090,23 @@ async function applyWaveUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> {
     await jobLog(c.db, job.id, u.node_id, "error", `${u.name}: ${msg}`);
   };
   if (!n) return fail("gone");
+  // out of reach before anything was sent (a unit it is reached through restarting in the wave before): it waits
+  const since = typeof u.data?.["unreachedSince"] === "number" ? (u.data["unreachedSince"] as number) : null;
+  const notReached = async (msg: string) => {
+    const grace = unreachedGraceS();
+    const span = grace >= 120 ? `${Math.round(grace / 60)} minutes` : `${grace} s`;
+    if (since !== null && Date.now() - since >= grace * 1000) return fail(`${msg} (not reached for ${span})`);
+    await setUnit(c.db, job.id, u.node_id, { state: "waiting", message: `not reached yet: ${msg}; trying again`, data: { unreachedSince: since ?? Date.now() } });
+    if (since === null) await jobLog(c.db, job.id, u.node_id, "warn", `${u.name}: not reached yet (${msg}): trying again for up to ${span}`);
+  };
   const ps = unitProblems(c.agents, n, { confirm: true, enc: true, jobId: job.id });
-  if (ps.length) return fail(ps.join("; "));
+  if (ps.length) return ps.every((p) => p === "offline" || p === "its phone is not connected") ? notReached(ps.join("; ")) : fail(ps.join("; "));
   await setUnit(c.db, job.id, u.node_id, { state: "checking" });
   let base: J;
   try {
     base = await freshConfig(c, n);
   } catch (e) {
-    return fail(`could not be read: ${errText(e)}`);
+    return unreachedNow(e) ? notReached(errText(e)) : fail(`could not be read: ${errText(e)}`);
   }
   let target: J;
   let acknowledge = job.acknowledge;
@@ -1103,7 +1138,8 @@ async function applyWaveUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> {
       message: "applied: the server confirms it once it reads it back" });
     await jobLog(c.db, job.id, n.id, "info", `${nodeName(n)}: applied (${job.kind === "rotate" ? "new passwords" : result.paths.join(", ")})`);
   } catch (e) {
-    return fail(errText(e));
+    // the phone could not open the way to it: the change never left (a read may time out after it arrived: that fails)
+    return notOpened(e) ? notReached(errText(e)) : fail(errText(e));
   }
 }
 

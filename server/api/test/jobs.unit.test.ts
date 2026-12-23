@@ -2,8 +2,9 @@
 import { describe, expect, it } from "vitest";
 import {
   applyNetworkChange, inSubnet, networkChangeProblems, networkChangeSchema, networkPaths, networkTimers, stationsFirst, subnetOf,
-  templatePathProblem, wavesOf,
+  templatePathProblem, wavesApart, wavesOf,
 } from "@segap/shared";
+import { reachedThrough } from "../src/services/jobs.js";
 
 const ap = { halow: { mode: "ap", region: "US", channel: 28, bw: 8, ssid: "lab", pass: "old-pass-1", open: false,
   lan: { ip: "192.168.150.1", mask: "255.255.255.0", dhcp_start: "192.168.150.100", dhcp_end: "192.168.150.199" } } };
@@ -74,5 +75,26 @@ describe("templates and waves", () => {
     const units = [{ id: "ap", parentId: null }, { id: "s1", parentId: "ap" }, { id: "x", parentId: null }, { id: "s2", parentId: "ap" }];
     expect(stationsFirst(units).map((u) => u.id)).toEqual(["s1", "s2", "ap", "x"]);
     expect(wavesOf([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+  });
+
+  it("keeps a unit out of the wave of a unit it is reached through, either way round", () => {
+    // 3 is reached through 4 (on the phone's USB), 5 through nothing
+    const through = (a: number, b: number) => a === 3 && b === 4;
+    expect(wavesApart([1, 2, 3, 4, 5], 2, through)).toEqual([[1, 2], [3], [4, 5]]);
+    expect(wavesApart([4, 3, 5], 3, through)).toEqual([[4], [3, 5]]);
+    expect(wavesApart([1, 2, 3, 4, 5], 2, () => false)).toEqual(wavesOf([1, 2, 3, 4, 5], 2));
+    expect(wavesApart([], 2, through)).toEqual([]);
+  });
+
+  it("tells which unit another is reached through: a tunnel's relay, or the board on the USB of the phone that reaches it by address", () => {
+    const n = (id: string, o: { relay?: string; dev?: string; serial?: string } = {}) =>
+      ({ id, relay_node_id: o.relay ?? null, via_device_id: o.dev ?? null, via_serial: o.serial ?? null });
+    const ap = n("ap", { dev: "phone", serial: "0E5EA100DD60" });
+    const sta = n("sta", { dev: "phone" });
+    expect(reachedThrough(sta, ap)).toBe(true);
+    expect(reachedThrough(ap, sta)).toBe(false);
+    expect(reachedThrough(n("far", { relay: "sta", dev: "phone" }), sta)).toBe(true);
+    expect(reachedThrough(n("other", { dev: "router" }), ap)).toBe(false);
+    expect(reachedThrough(ap, ap)).toBe(false);
   });
 });
