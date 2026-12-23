@@ -1,8 +1,8 @@
 import { Alert, Anchor, Badge, Button, Group, Paper, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
 import { IconLock, IconRouter, IconUsb } from "@tabler/icons-react";
 import type { DeviceSummary, NodeSummary } from "@segap/shared";
-import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { useDevices, useNodes } from "../../api/hooks";
 import { DataTable } from "../../components/DataTable";
 import { Empty, LinkText, OnlineBadge, PageHeader, QueryView, RelativeTime } from "../../components/common";
@@ -177,16 +177,35 @@ export function ReadOnlyExplanation({ node }: { node: Pick<NodeSummary, "via"> &
 
 const QUALITY_RANK = { poor: 0, fair: 1, good: 2, unknown: 3 } as const;
 
+/** A MAC as 12 upper-case hex digits (any separators), or null when [v] is not one. */
+function macKey(v: string | null | undefined): string | null {
+  const hex = (v ?? "").replace(/[^0-9A-Fa-f]/g, "").toUpperCase();
+  return hex.length === 12 && (v ?? "").replace(/[\s:.-]/g, "").length === 12 ? hex : null;
+}
+
 export function NodesPage() {
   const nodes = useNodes();
   const devices = useDevices();
   const navigate = useNavigate();
   const siteName = useSiteNames();
-  const [query, setQuery] = useState("");
+  // ?q= starts the search (the app's "Manage on the server" link gives a unit's factory MAC)
+  const [params] = useSearchParams();
+  const linked = params.get("q") ?? "";
+  const [query, setQuery] = useState(linked);
   const [site, setSite] = useState(ALL);
   const [state, setState] = useState("all");
   const [access, setAccess] = useState("all");
   const names = useMemo(() => new Map((nodes.data ?? []).map((n) => [n.id, n.name])), [nodes.data]);
+  // a link naming one unit by its factory MAC opens that unit (replacing the list in the history)
+  const linkedId = useMemo(() => {
+    const mac = macKey(linked);
+    if (!mac) return null;
+    const hits = (nodes.data ?? []).filter((n) => macKey(n.factoryMac) === mac);
+    return hits.length === 1 ? hits[0]!.id : null;
+  }, [nodes.data, linked]);
+  useEffect(() => {
+    if (linkedId) void navigate(`/nodes/${linkedId}`, { replace: true });
+  }, [linkedId, navigate]);
 
   const filtered = useMemo(
     () =>

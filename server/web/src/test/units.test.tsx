@@ -10,7 +10,7 @@
  * shown next to the phone still connected), and a failed save titled by who refused it (the server or the unit).
  */
 import type { ApRecommendation, DeviceSummary, NodeSummary, User } from "@segap/shared";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { sentence } from "../api/errors";
 import { applyLiveMessage } from "../api/live";
@@ -415,6 +415,19 @@ describe("units and errors", { timeout: 60_000 }, () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Load the phones list again" })[0]!);
     expect(await screen.findAllByText("Read-only now: its phone is not connected")).toHaveLength(2);
     expect(screen.queryByText("Read-only now")).toBeNull();
+  });
+
+  it("a link naming a unit by its factory MAC (the app's Manage on the server) opens it; another search only fills the box", async () => {
+    const mac = nodes[0]!.factoryMac!;
+    // any separators and case, as a phone may write it
+    await renderAt(`/nodes?q=${encodeURIComponent(mac.toLowerCase().replace(/:/g, "-"))}`);
+    await vi.waitFor(() => expect(window.location.pathname).toBe(`/nodes/${nodes[0]!.id}`));
+    cleanup();
+    await renderAt("/nodes?q=remote");
+    await screen.findByRole("link", { name: "remote-1" });
+    expect((screen.getByPlaceholderText("Name, MAC, IP, firmware…") as HTMLInputElement).value).toBe("remote");
+    expect(screen.queryByRole("link", { name: "BASE" })).toBeNull();
+    expect(window.location.pathname).toBe("/nodes");
   });
 
   it("the units list with no phones list: each read-only badge says the reason isn't known", async () => {
