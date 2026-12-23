@@ -563,6 +563,39 @@ reached by their address through the phone (`node.http`); the tunnel through the
   `rev`/`if_rev`, commit-confirm and firmware verify (timers scaled for tests), and a relay with `node.sign` and
   `usb.pair`; the tests run against it.
 
-Still open (Phase 2): the network job (an AP's radio change with every station first), templates and waves, firmware
-rollout across units, a pre-signed confirm the agent delivers if the WebSocket drops, routing through the RC32's tunnel,
-server-hosted firmware images. Positions from the clients sharing (`lat`/`lon`) are not used yet.
+**Phase 2** (`services/jobs.ts`, `arm.ts`, `routing.ts`, `templates.ts`; API.md "Jobs", "Routing through a tunnel";
+PROTOCOL.md "Tunnels", "Pre-signed confirms"):
+- **Jobs**, persisted (migration 014: `node_jobs`, `node_job_units`, `node_job_events`, `node_templates`;
+  `node_config_pending.job_id`/`job_hold`), moved on by the `JobRunner` every 3 s and audited at every step. A unit is in
+  at most one job; nothing else changes it meanwhile (`node_in_job`). A job's change either stays the job's to confirm
+  (`job_hold`: network jobs, rollouts; the confirmer leaves it alone) or the confirmer's (templates, rotation); a job that
+  stops releases what it holds (`job_hold` off, `auto_confirm` off): the confirmer only records how each unit ended.
+- **Network job** (S14): an AP and every station it lists, all paired and in the job; stations first with Ts, the AP last
+  with Ta < Ts (checked again before the AP is sent); every unit read back (the AP first, the stations once the AP runs
+  the change) before any confirm; then the AP, then each station. Any failure before that stops confirming: the units'
+  own timers bring everything back (the AP first). A new HaLow LAN adds the new subnet to the phone's USB link first
+  and removes the subnet the AP did not keep afterwards. A generated password is kept encrypted in the job only until
+  applied. After a restart: an interrupted apply stops the job; verifying resumes from fresh reads; a job confirming
+  with the AP not yet confirmed verifies again; never a confirm without a read after the restart.
+- **Templates, rotation** (S15): waves of N, stations first; the next wave after every change of the previous one is
+  confirmed; a failed wave stops the job. Rotation makes the secrets on the server, sends them only encrypted, keeps them
+  encrypted; a new admin password becomes the server's login once confirmed. The HaLow password only through a network
+  job.
+- **Firmware rollouts** (S16): lanes per AP side by side, one unit at a time per lane, stations first; each unit checked
+  first (clock, errors, update state), installed with `force` when needed and `confirm_s`, kept only once back healthy
+  (an AP: with every station it had); the first failure stops new units.
+- **Pre-signed confirms** (S17): right before confirming a verified group the server signs the confirms with nonces from
+  the units' latest signed answers (which it then never uses), and arms the agent the group goes through
+  (`node.confirm.arm`, `downMs` 15 s, `validMs` what is left of the nonces' 120 s minus 20 s). Silent for `downMs`, the agent
+  delivers them in order and stops at the first one not accepted; its report's answers are checked against the units'
+  keys. A unit found keeping the job's revision after that is confirmed (by the phone). The server cancels the arm once
+  it confirmed the group itself or decided not to.
+- **Routing** (S18): directly, or through a via unit's tunnel (`caps.mgmt.tunnel`, agents with `node.tunnel`): see API.md.
+  Leases per (agent, via unit) until 30 s before they expire, a `token` refusal retried once, a direct call the agent
+  could not open retried through the tunnel with the same signature. `nodes.relay_node_id` records the via unit in use,
+  `nodes.uplink_gw` a unit's own uplink gateway (to manage up the tree).
+- **Simulator**: managed stations in a simulated HaLow network (a station is on the AP only while its running HaLow
+  settings match; its address follows the AP's HaLow LAN), the phone's routed subnets, tunnels and leases, arms with
+  delivery after silence (`deaf`, `dropConnection`).
+
+Still open: server-hosted firmware images (Phase 3); positions from the clients sharing (`lat`/`lon`) are not used yet.

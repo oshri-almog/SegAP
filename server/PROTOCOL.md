@@ -62,8 +62,10 @@ Every message has `"t"` (type).
 ```
 
 `caps` may also hold `"node.sign"` (node.http passes HaLowRouter's `X-HLR-Auth` through and returns the `X-HLR-*`
-answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-board)) and `"usb.pair"` (the
-[`usb.pair`](#usbpair-prepare-a-board-for-management-over-its-usb-console) op).
+answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-board)), `"usb.pair"` (the
+[`usb.pair`](#usbpair-prepare-a-board-for-management-over-its-usb-console) op), `"node.tunnel"` (node.http through a
+HaLowRouter unit's tunnel: see [Tunnels](#tunnels-cap-nodetunnel)) and `"node.confirm"` (the agent holds confirms the
+server signed in advance: see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)).
 
 `configRev`: lowercase hex SHA-256 of the app's `config.json` text as `ConfigStore.toJson(config).toString()`
 (no indentation). The server compares it with its latest revision and fetches the config when they differ. It
@@ -137,6 +139,7 @@ parent (API.md, Nodes).
 | `hotspot.state` | `state`, `reason`: the engine changed state |
 | `rc32.attached` / `rc32.detached` | `serial`, `linkId` |
 | `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
+| `node.confirm.delivered` | `armId`, `reason` (`"silent"`), `results`: the agent delivered an arm of pre-signed confirms because it had lost the server (see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)). Kept while offline and sent after the next `welcome` |
 | `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
 
 ### server → agent: `req`, agent → server: `res`
@@ -163,6 +166,7 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 | `diag.ping` | `target` (IPv4 or host), `count` (1-10), `timeoutS` (1-10) | `{ "sent", "received", "lossPct", "rttMinMs", "rttAvgMs", "rttMaxMs", "output" }` |
 | `node.http` | see below | see below |
 | `usb.pair` | see below (cap `usb.pair`) | see below |
+| `node.confirm.arm` / `node.confirm.cancel` | see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm) (cap `node.confirm`) | see there |
 | `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes) |
 
 ### `node.http`: relay an HTTP call to a HaLowRouter board
@@ -278,6 +282,122 @@ to a unit (HaLowRouter `docs/MGMT.md`, bootstrap) and for pairing a 1.9 unit on 
   `forbidden`). The server sets it only for an admin's factory reset (the unit's name typed) and unpair; it never
   sends `/api/usb/flashmode`.
 - The server sends signed calls only through an agent with `node.sign`; a unit before 1.9 keeps `auth` (Basic).
+
+### Tunnels (cap `node.tunnel`)
+
+HaLowRouter 1.10 (`sys.caps.mgmt.tunnel`, HaLowRouter `docs/MGMT.md` §12) opens a tunnel: the **via unit**, the board on
+one of the agent's USB links, opens the TCP connection to another unit (the **destination**) from its own network stack
+and splices the bytes. The server uses it for units the agent cannot reach by address ("RC32 is the router" mode, NAT on
+the RC32's HaLow LAN, units behind a station's NAT, a USB RC32 that is itself a station managing the unit above it). The
+request inside is the destination's own signed request, end to end: the agent and the via unit only carry it.
+
+**The lease** is the server's business: it asks the via unit for one with a signed `POST /api/mgmt/tunnel` `{"ttl_s":300}`
+(an ordinary signed `node.http` to the board on the USB), which answers `{"ok":true,"port":8080,"token":"<32 hex>",
+"ttl_s":300,"max_conns":4,"expires_s":300}`. One lease per opener address (the agent's address on the USB link, as the
+board sees it): a new lease replaces the old one.
+
+**`node.http` with a tunnel target:**
+
+```json
+{ "target": { "via": { "serial": "2884859DD8EC", "port": 8080, "token": "<32 hex>" }, "ip": "192.168.150.7", "port": 80 },
+  "method": "GET", "path": "/api/status", "headers": { "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }, "timeoutMs": 10000 }
+```
+
+- `target.via.serial`: the board on one of the agent's USB links (up), 12 hex digits; `via.port` 1-65535; `via.token` 32
+  lowercase hex digits. `target.ip` a private IPv4 address, `target.port` 80 (the only port a via unit allows). Anything
+  else: `invalid`. The routed-set rule of plain `{ ip }` targets does not apply: the via unit decides what it reaches.
+- The agent connects to that board's address on the link at `via.port`, sends one line `HLRT1 <token> <ip> <port>\r\n`,
+  waits for one line (at most 5 s): `HLRT1 OK\r\n`, then sends the HTTP request exactly as for any other target (the same
+  headers, query order, `Content-Length`, `Accept-Encoding: identity`) over that stream and reads the answer; or
+  `HLRT1 ERR <code> <text>\r\n` (the via unit then closes).
+- A tunnelled request must carry `X-HLR-Auth` (`invalid` otherwise), and never carries Basic auth: `auth` is `invalid`,
+  and the login the agent keeps is never added. So the open `GET /api/mgmt` never goes through a tunnel either (the
+  server gets its first nonce from the unit's `401 nonce` refusal of a signed request, which carries one).
+- `dangerous` as for any target.
+- **Errors**: a refusal by the via unit is `unavailable` with `details: { "tunnel": "<code>" }` and the via unit's text as
+  the message: `token` (no such lease, expired, another opener: the server gets a new lease and tries once more; nothing
+  reached the destination), `dest` (not allowed), `busy` (`max_conns` reached), `memory`, `connect` (the destination did
+  not accept within 5 s). No connection to the via unit, or no answer line within 5 s: `unavailable` with
+  `details: { "tunnel": "via" }`. A timeout after `HLRT1 OK` is `timeout`, as for any target.
+- The token is a secret: never logged, never in an error message. The agent keeps nothing of it after the call.
+- `data` as for any target (`status`, `body`/`bodyB64`, `headers` with the `X-HLR-*` answer headers).
+
+### Pre-signed confirms (cap `node.confirm`)
+
+HaLowRouter's commit-confirm (MGMT.md §8) reverts a change unless the server confirms it in time. The server confirms
+only what it has read back over the signed path; when it confirms a group of changes in order (a network job: the AP,
+then each of its stations), losing the agent's WebSocket half-way would leave some units unconfirmed: they would revert,
+cut off from units that kept the change. So, right before it starts confirming such a group, the server hands the agent
+the confirms, signed in advance, and the agent delivers them itself if it loses the server.
+
+Why it is safe: each confirm is a complete signed request under the unit's own key, bound to a single-use nonce the unit
+issued (the `X-HLR-Next` of the unit's latest signed answer, which the server then never uses itself). The agent can
+deliver it or not; it cannot make, change or replay one. A nonce lasts 120 s on the unit: a confirm delivered later is
+refused (`401 nonce`) and the change reverts by itself, the safe outcome. A repeated confirm of the revision a unit
+already keeps answers 200 (MGMT.md §8), so the server's own confirm and the agent's never conflict. The server arms only
+changes it has verified, never before: a change that cut the server off must revert, not be confirmed by the agent.
+
+#### `node.confirm.arm`
+
+```json
+{ "t": "req", "id": "r-41", "op": "node.confirm.arm", "timeoutMs": 10000, "args": {
+  "armId": "job17-lq3k2x", "downMs": 15000, "validMs": 92000,
+  "confirms": [
+    { "target": { "serial": "2884859DDD60" }, "method": "POST", "path": "/api/config/confirm", "query": { "rev": "1a2b3c4d5e6f7081" },
+      "contentType": "application/json", "body": "", "headers": { "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }, "timeoutMs": 10000 },
+    { "target": { "ip": "192.168.150.100" }, "method": "POST", "path": "/api/config/confirm", "query": { "rev": "77aa01c3e9d2b456" },
+      "contentType": "application/json", "body": "", "headers": { "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }, "timeoutMs": 10000 } ] } }
+```
+→ `{ "armId": "job17-lq3k2x", "armed": 2 }`
+
+- `armId`: 1-64 characters `[A-Za-z0-9._:-]`. An arm with the id of one the agent holds replaces it.
+- `downMs` (1000-60000; the server sends 15000): how long the agent must hear nothing from the server before it delivers.
+- `validMs` (1000-120000): how long the arm lasts, counted from when the agent received it (relative, so the clocks
+  need not agree; the server already took off the time its nonces have been out and a margin). When it ends the agent
+  drops the arm without sending anything.
+- `confirms`: 1-16 entries, delivered in this order. Each is exactly a `node.http` args object, with these rules: `method`
+  `POST`; `path` `/api/config/confirm` or `/api/fwup/confirm` exactly; `headers` with `X-HLR-Auth` (required, the only
+  header, as for `node.http`); no `auth`; no `dangerous`; `body` absent or `""`; `target` any target this agent's
+  `node.http` accepts (`serial`, `ip`, or a tunnel `via` target, with the same checks at arm time).
+- The agent checks every entry when it arms (an entry its `node.http` would refuse makes the whole arm `invalid`; nothing
+  is armed), and holds at most 8 arms (`busy` for a ninth new id).
+- Held in memory only, never written to storage: a restart of the app drops every arm (the changes revert by
+  themselves). The `X-HLR-Auth` values are never logged.
+
+**Delivery.** The agent delivers an arm when, while it holds it (not cancelled, `validMs` not over), **no frame at all**
+has come from the server for `downMs`: messages and WebSocket pings count; a closed or failed connection is silent from
+its last frame on, and a new connection's frames (after its `welcome`) count again. Delivering means:
+1. it sends the confirms one by one, in order, each exactly as `node.http` would (the same header pass-through, query
+   keys sorted, `Content-Type: application/json`, `Content-Length: 0`, `Accept-Encoding: identity`, each with its
+   `timeoutMs`), without waiting for the server;
+2. it stops at the first confirm that fails (no connection, no answer in time, a refusal of its own) or whose answer is not
+   a 2xx status, and does not send the rest (a later unit must not keep its change when an earlier one, e.g. the AP,
+   did not);
+3. it forgets the arm, and treats the silent connection as dead (it closes it and reconnects as usual);
+4. it queues the event `node.confirm.delivered` and sends it after the next `welcome` (newest per `armId`, at most 8 kept):
+
+```json
+{ "t": "evt", "time": 1765300123000, "kind": "node.confirm.delivered",
+  "data": { "armId": "job17-lq3k2x", "reason": "silent", "results": [
+    { "index": 0, "status": 200, "body": "{\"ok\":true}", "headers": { "X-HLR-RSig": "…", "X-HLR-Next": "…" } },
+    { "index": 1, "status": null, "error": { "code": "timeout", "message": "no answer" } } ] } }
+```
+
+`results` holds one entry per confirm sent, in order (none for those not sent): `status`, `body` and `headers` as
+`node.http` would return them (`headers` the answer's `X-HLR-*` headers), or `status: null` with `error` (`code` as
+`node.http`'s error codes). The server checks each answer's `X-HLR-RSig` against the nonce of that confirm itself; the
+agent checks nothing.
+
+A frame from the server that arrives after delivery began does not stop it. A delivery is not a reason to stop
+reconnecting: the agent keeps its usual backoff.
+
+#### `node.confirm.cancel`
+
+`{ "armId": "job17-lq3k2x" }` → `{ "cancelled": true }` when the agent held it and nothing was sent (it is dropped now);
+`{ "cancelled": false, "delivered": <n> }` when delivery had begun (`n` confirms sent so far, or in all);
+`{ "cancelled": false, "delivered": null }` for an id it does not hold (never armed, replaced, or `validMs` over).
+The server cancels an arm once it has confirmed the group itself, or when it decides not to confirm (a unit refused,
+the job stopped). Close code 4001 (revoked) drops every arm without sending anything; other close codes keep them.
 
 ## Routers (segapd on OpenWrt)
 
@@ -400,7 +520,8 @@ The same as the phone's (`config.get`, `config.put` with the router fields, `pro
 `hotspot.stop` = SegAP start/stop, `network.enable`, `status.get`, `watch.set`, `logs.get` with `kind` app (segapd),
 radio or usb, `diag.ping`, `node.http` limited to the router's own boards and the networks segapd routes behind
 them (with the same rules as the app: `headers` with `X-HLR-Auth` only, `data.headers`, the saved login on port 80
-only, `dangerous`, the query in key order), `usb.pair`, `rc32.login.set`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
+only, `dangerous`, the query in key order; tunnel targets with `node.tunnel`), `usb.pair`, `rc32.login.set`,
+`node.confirm.arm` / `node.confirm.cancel` with `node.confirm`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
 problem **strings** (the messages, as the app's), never objects. Two more:
 
 | op | args | data |

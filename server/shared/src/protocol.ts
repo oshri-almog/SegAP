@@ -489,7 +489,7 @@ export type ArmedConfirm = NodeHttpArgs & { method: "POST"; path: "/api/config/c
 /** `node.confirm.arm` args (PROTOCOL.md "Pre-signed confirms"). */
 export interface ConfirmArmArgs {
   armId: string;
-  /** Deliver after this long without any frame from the server (5000-60000 ms). */
+  /** Deliver after this long without any frame from the server (1000-60000 ms; the server sends 15000). */
   downMs: number;
   /** The arm lasts this long from its receipt (1000-120000 ms): the confirms' nonces expire on the units. */
   validMs: number;
