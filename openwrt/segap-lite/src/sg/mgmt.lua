@@ -14,7 +14,8 @@ local M = {}
 local null = json.null
 
 M.Proto = 1
-M.Caps = { "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "openwrt", "usb-boards", "uplinks" }
+-- "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer headers (HaLowRouter signed management).
+M.Caps = { "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "openwrt", "usb-boards", "uplinks" }
 M.RemovedMessage = "This router was removed from the management server: enroll it again"
 local DefaultIntervalS, DefaultWatchIntervalS, DefaultReqTimeoutMs = 60, 5, 15000
 local MaxBatchItems, MaxBatchBytes = 300, 1000000
@@ -310,6 +311,34 @@ function M.relayPathOK(p)
 	return true
 end
 
+-- AuthHeader is HaLowRouter's signed-management header: the only request header the server may pass through
+-- node.http (docs/MGMT.md in the firmware repo). The dangerous paths wipe or strand a unit: relayed only when the
+-- server marks the call dangerous.
+M.AuthHeader = "X-HLR-Auth"
+local dangerous = { ["/api/factory"] = true, ["/api/usb/flashmode"] = true, ["/api/mgmt/unpair"] = true }
+function M.isDangerousPath(p)
+	return dangerous[((p or ""):gsub("/+$", "")):lower()] == true
+end
+
+local function printable(s, max)
+	return type(s) == "string" and s ~= "" and #s <= max and not s:find("[^\32-\126]")
+end
+
+-- replyHeaders: the answer's X-HLR-* headers (names in lower case from the board's reply), X-HLR-RSig and
+-- X-HLR-Next under those names, others in lower case; at most 16, printable values up to 1024.
+function M.replyHeaders(h)
+	local out, n = json.obj(), 0
+	for _, k in ipairs(U.keys(h or {})) do
+		local lower, v = k:lower(), U.trim(tostring(h[k]))
+		if lower:sub(1, 6) == "x-hlr-" and n < 16 and #v <= 1024 and not v:find("[^\32-\126]") then
+			if lower == "x-hlr-rsig" then lower = "X-HLR-RSig" elseif lower == "x-hlr-next" then lower = "X-HLR-Next" end
+			json.set(out, lower, v)
+			n = n + 1
+		end
+	end
+	return out
+end
+
 local function qesc(s)
 	return (s:gsub("[^A-Za-z0-9%-._~]", function(c) return ("%%%02X"):format(c:byte()) end))
 end
@@ -379,6 +408,27 @@ function M.parseRelay(a, reqTimeoutS)
 		r.timeout = a.timeoutMs / 1000
 	end
 	r.timeout = math.max(1, math.min(r.timeout, 60, reqTimeoutS - 1))
+	if a.headers ~= nil and a.headers ~= null then
+		if type(a.headers) ~= "table" or json.isarr(a.headers) then return nil, invalid("headers must be an object") end
+		local n = 0
+		for _, k in ipairs(U.keys(a.headers)) do
+			if type(k) ~= "string" or k:lower() ~= M.AuthHeader:lower() then
+				return nil, invalid("headers.%s isn't passed on (only %s)", clip(tostring(k), 64), M.AuthHeader)
+			end
+			n = n + 1
+			if not printable(a.headers[k], 512) then return nil, invalid("headers.%s is not valid", M.AuthHeader) end
+			r.authHeader = a.headers[k]
+		end
+		if n > 1 then return nil, invalid("headers.%s is given twice", M.AuthHeader) end
+	end
+	if r.authHeader and r.auth then return nil, invalid("auth (Basic) can't go with a signed request (%s)", M.AuthHeader) end
+	if a.dangerous ~= nil and a.dangerous ~= null then
+		if type(a.dangerous) ~= "boolean" then return nil, invalid("dangerous must be true or false") end
+		r.dangerous = a.dangerous
+	end
+	if M.isDangerousPath(r.path) and not r.dangerous then
+		return nil, opErr("forbidden", r.path .. " is refused unless the server marks the call dangerous")
+	end
 	return r
 end
 
@@ -406,17 +456,18 @@ function M.resolveRelay(r, boards)
 		if b.up and b.ownIP == r.ip then return nil, opErr("forbidden", r.ip .. " is this router") end
 	end
 	for _, b in ipairs(boards) do
-		if b.up and b.peer == r.ip then return r.ip, r.port, b.serial end
+		-- the board's own address: its saved login on port 80 only
+		if b.up and b.peer == r.ip then return r.ip, r.port, r.port == 80 and b.serial or "" end
 	end
+	-- inside a link's subnet or a network segap-lite routes behind the board now (never what a board merely lists)
 	for _, b in ipairs(boards) do
 		if b.up then
 			local ok = inCIDR(r.ip, b.subnet)
 			for _, s in ipairs(b.remotes or {}) do ok = ok or inCIDR(r.ip, s) end
-			for _, l in ipairs(b.listed or {}) do ok = ok or l == r.ip end
 			if ok then return r.ip, r.port, "" end
 		end
 	end
-	return nil, opErr("forbidden", r.ip .. " isn't on one of this router's board links or their HaLow networks")
+	return nil, opErr("forbidden", r.ip .. " isn't on one of this router's board links or the networks routed behind them")
 end
 
 local function isText(ct, body)
@@ -426,9 +477,10 @@ local function isText(ct, body)
 	return textual and utf8.len(body) ~= nil and not body:find("%z")
 end
 
-function M.relayResult(status, ct, body)
+function M.relayResult(status, ct, body, headers)
 	local o = json.obj({ { "status", status }, { "contentType", (ct or "") ~= "" and ct or null } })
 	if isText(ct, body) then json.set(o, "body", body) else json.set(o, "bodyB64", U.b64(body)) end
+	json.set(o, "headers", M.replyHeaders(headers))
 	return o
 end
 
@@ -1031,9 +1083,11 @@ function Agent:nodeHTTP(a, reqTimeoutS)
 	local usb = self.host.ctl.usb
 	local host, port, loginSerial = M.resolveRelay(r, usb:relayBoards())
 	if not host then return nil, port end
-	local headers = { { "X-Requested-With", "SegAP" }, { "Cache-Control", "no-cache" } }
+	local headers = { { "X-Requested-With", "SegAP" }, { "Cache-Control", "no-cache" }, { "Accept-Encoding", "identity" } }
 	local login = r.auth
-	if not login and loginSerial ~= "" then
+	if r.authHeader then
+		headers[#headers + 1] = { M.AuthHeader, r.authHeader } -- signed: never with Basic auth
+	elseif not login and loginSerial ~= "" then
 		local l = usb.logins:get(loginSerial)
 		login = { l.user, l.pass }
 	end
@@ -1051,7 +1105,7 @@ function Agent:nodeHTTP(a, reqTimeoutS)
 		return nil, opErr("unavailable", "Can't reach the board: " .. tostring(resp))
 	end
 	if #resp > MaxRelayBody then return nil, opErr("failed", "The board's answer is larger than 256 KB") end
-	return M.relayResult(head.code, head.headers["content-type"], resp)
+	return M.relayResult(head.code, head.headers["content-type"], resp, head.headers)
 end
 
 -- ---------------------------------------------------------------- confirming the server's changes

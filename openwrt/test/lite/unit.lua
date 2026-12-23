@@ -489,10 +489,45 @@ test("mgmt: node.http checks and targets", function()
 	eq(select(2, mg.resolveRelay({ ip = "8.8.8.8", port = 80 }, boards)).code, "forbidden", "public")
 	eq(select(2, mg.resolveRelay({ ip = "192.168.172.100", port = 80 }, boards)).code, "forbidden", "the router")
 	eq(mg.resolveRelay({ ip = "192.168.150.7", port = 80 }, boards), "192.168.150.7", "behind the board")
-	eq(mg.resolveRelay({ ip = "10.9.9.9", port = 80 }, boards), "10.9.9.9", "listed")
+	eq(select(2, mg.resolveRelay({ ip = "10.9.9.9", port = 80 }, boards)).code, "forbidden", "listed only (not routed)")
+	local _, _, l80 = mg.resolveRelay({ ip = "192.168.172.1", port = 80 }, boards)
+	local _, _, l81 = mg.resolveRelay({ ip = "192.168.172.1", port = 8080 }, boards)
+	eq(l80 .. "|" .. l81, "2884859DDD60|", "the saved login on port 80 only")
 	eq(select(2, mg.resolveRelay({ ip = "10.1.1.1", port = 80 }, boards)).code, "forbidden", "elsewhere")
 	local res = mg.relayResult(200, "image/png", "\137PNG")
 	ok(res.bodyB64 and not res.body, "binary as base64")
+end)
+
+test("mgmt: node.http signed requests (HaLowRouter 1.9)", function()
+	local base = { target = { ip = "192.168.150.7" }, method = "POST", path = "/api/config" }
+	local function with(extra)
+		local a = {}
+		for k, v in pairs(base) do a[k] = v end
+		for k, v in pairs(extra) do a[k] = v end
+		return a
+	end
+	local sig = "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=" .. ("ab"):rep(32)
+	local r, err = mg.parseRelay(with({ headers = { ["x-hlr-auth"] = sig } }), 15)
+	ok(r, err and err.message)
+	eq(r.authHeader, sig, "X-HLR-Auth passed (any case)")
+	eq(select(2, mg.parseRelay(with({ headers = { Cookie = "a" } }), 15)).code, "invalid", "other header")
+	eq(select(2, mg.parseRelay(with({ headers = { ["X-HLR-Auth"] = sig, ["x-hlr-auth"] = sig } }), 15)).code, "invalid", "twice")
+	eq(select(2, mg.parseRelay(with({ headers = { ["X-HLR-Auth"] = "a\nb" } }), 15)).code, "invalid", "control character")
+	eq(select(2, mg.parseRelay(with({ headers = { ["X-HLR-Auth"] = sig }, auth = { user = "admin", pass = "x" } }), 15)).code,
+		"invalid", "Basic with a signed request")
+	eq(select(2, mg.parseRelay(with({ path = "/api/factory" }), 15)).code, "forbidden", "factory without dangerous")
+	eq(select(2, mg.parseRelay(with({ path = "/api/MGMT/unpair/" }), 15)).code, "forbidden", "unpair, other case")
+	ok(mg.parseRelay(with({ path = "/api/factory", dangerous = true }), 15), "factory, dangerous")
+	eq(select(2, mg.parseRelay(with({ dangerous = "yes" }), 15)).code, "invalid", "dangerous not a boolean")
+	local q = mg.parseRelay(with({ query = { if_rev = "9f86d081884c7d65", confirm_s = "120", note = "a b" } }), 15)
+	eq(q.query, "confirm_s=120&if_rev=9f86d081884c7d65&note=a%20b", "query sorted by key, %20")
+	local res = mg.relayResult(200, "application/json", "{}", { ["x-hlr-rsig"] = ("cd"):rep(32), ["x-hlr-next"] = "ffeeddccbbaa998877665544",
+		["x-hlr-other"] = "1", ["set-cookie"] = "x", ["x-hlr-bad"] = "a\1b" })
+	eq(res.headers["X-HLR-RSig"], ("cd"):rep(32), "RSig")
+	eq(res.headers["X-HLR-Next"], "ffeeddccbbaa998877665544", "Next")
+	eq(res.headers["x-hlr-other"], "1", "other X-HLR-*")
+	ok(res.headers["set-cookie"] == nil and res.headers["x-hlr-bad"] == nil, "nothing else")
+	ok(mg.relayResult(200, "application/json", "{}").headers ~= nil, "headers always present")
 end)
 
 test("mgmt: diag.ping results (BusyBox output)", function()

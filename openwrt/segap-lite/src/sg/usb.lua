@@ -1558,7 +1558,8 @@ function Mgr:relayBoards()
 	if not self.cfg or not self.active then return out end
 	for _, l in ipairs(self.cfg.usbLinks) do
 		if l.enabled then
-			local b = { linkId = l.id, serial = l.serial, remotes = U.copy(l.remoteSubnets), listed = {} }
+			-- remotes: only what is routed behind the board now (node.http's targets), not the settings' list
+			local b = { linkId = l.id, serial = l.serial, remotes = {}, listed = {} }
 			local rt = self.links[l.id]
 			if rt and rt.info then
 				b.peer, b.ownIP, b.subnet = rt.info.peer or "", rt.info.ip or "", rt.info.subnet or ""
