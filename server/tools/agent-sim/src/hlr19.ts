@@ -5,15 +5,17 @@
  * X25519 pairing (LAN/USB with Basic, signed re-keying, the 30-minute parent window from the uplink side), unpairing,
  * AES-GCM secret fields, masked secrets with `*_set` flags, `rev` / `if_rev`, POST /api/config/check, commit-confirm
  * (a revert timer, confirm, revert, revert after 3 boots), and firmware installs that wait for their verify and roll
- * back without one.
+ * back without one. HaLowRouter 1.10 (MGMT.md §12): signed uploads of an image (POST /api/ota?size=&sha256=, fields 5-7
+ * of the canonical request fixed; the length, hash and board tag checked before anything is switched).
  *
  * Unit timers (confirm_s, the firmware verify window) run `scaleMs` milliseconds per unit second, so tests can watch a
  * revert happen.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { findImageTag, imageVersions } from "@segap/shared";
 import {
   argsProblem, decField, kidOf, MGMT_SECRET_PATHS, mgmtSig, newNonce, NONCE_RE, pairKey, pairProof, parseAuth, replySig, verifyRequest,
-  x25519Keypair, x25519Shared, CHALLENGE_RE, HDR_NEXT, HDR_RSIG, type MgmtArg,
+  x25519Keypair, x25519Shared, CHALLENGE_RE, HDR_NEXT, HDR_RSIG, HEX64_RE, UPLOAD_CONTENT_TYPE, type MgmtArg,
 } from "@segap/shared/mgmt";
 
 type J = Record<string, unknown>;
@@ -86,6 +88,16 @@ export interface MgmtUnitOptions {
   rebootMs: number;
 }
 
+/** What a signed upload brought (tests): its length and hash as sent and as signed, what the unit answered. */
+export interface SimUpload {
+  size: number;
+  sha256: string;
+  signedSize: number;
+  signedSha256: string;
+  status: number;
+  version: string | null;
+}
+
 export class MgmtUnit {
   key: Buffer | null = null;
   private nonces: { nonce: string; at: number }[] = [];
@@ -121,6 +133,10 @@ export class MgmtUnit {
   private timers = new Set<NodeJS.Timeout>();
   /** Called at each restart (the simulator switches the running login then). */
   onReboot: () => void = () => {};
+  /** Every signed upload of an image (tests). */
+  uploads: SimUpload[] = [];
+  /** Tests: a restart keeps the uptime counting (only the boot id tells the restart). */
+  stickyUptime = false;
 
   constructor(public opts: MgmtUnitOptions) {
     this.fw = opts.fw;
@@ -175,7 +191,7 @@ export class MgmtUnit {
   /** A restart: a new boot id, nonces gone, not answering for a while; a pending change counts the boot. */
   reboot(downMs = this.opts.rebootMs) {
     this.downUntil = Date.now() + downMs;
-    this.bootAt = this.downUntil;
+    if (!this.stickyUptime) this.bootAt = this.downUntil;
     this.boot = randomBytes(4).toString("hex");
     this.nonces = [];
     if (this.pending) {
@@ -250,6 +266,34 @@ export class MgmtUnit {
     }
     this.lastOkAt = Date.now();
     this.admitted.push({ method, path, args, body });
+    return { nonce: a.nonce, key: this.key };
+  }
+
+  /**
+   * Checks a signed upload (MGMT.md §12: POST /api/ota?size=&sha256=[&confirm_s=], multipart/form-data): fields 5-7 of
+   * the canonical request are fixed (content type multipart/form-data, the header's value before any `;`; length 0; body
+   * hash = the `sha256` argument). As [admit] otherwise.
+   */
+  admitUpload(path: string, query: J, contentType: string, auth: string): HttpAnswer | { nonce: string; key: Buffer } {
+    const refuse = (status: number, code: string, error: string): HttpAnswer => {
+      this.refused.push(code);
+      return json({ ok: false, error, code }, status, { [HDR_NEXT]: this.issueNonce() });
+    };
+    const a = parseAuth(auth);
+    const args = Object.entries(query).map(([k, v]) => [k, String(v)] as MgmtArg);
+    const sha = typeof query["sha256"] === "string" ? query["sha256"] : "";
+    if (!a || argsProblem(args) || contentType.split(";")[0]!.trim() !== UPLOAD_CONTENT_TYPE || !HEX64_RE.test(sha) || !/^\d+$/.test(String(query["size"] ?? ""))) {
+      return refuse(400, "canonical", "not a valid signed upload");
+    }
+    if (!this.key) return refuse(401, "unpaired", "not paired");
+    if (a.kid !== this.kid) return refuse(401, "kid", "unknown key");
+    if (!NONCE_RE.test(a.nonce) || !this.consume(a.nonce)) return refuse(401, "nonce", "nonce unknown or expired");
+    if (!verifyRequest(this.key, auth, { method: "POST", path, args, contentType: "", body: "", fm: this.opts.fm, uploadSha256: sha })) {
+      this.authFail += 1;
+      return refuse(401, "signature", "bad signature");
+    }
+    this.lastOkAt = Date.now();
+    this.admitted.push({ method: "POST", path, args, body: "" });
     return { nonce: a.nonce, key: this.key };
   }
 
@@ -372,31 +416,68 @@ export class MgmtUnit {
       this.fwDone = 1_000_000;
     });
     this.later(installMs, () => {
-      this.fwBefore = this.fw;
-      this.fw = version;
       this.fwState = "idle";
       this.fwInstalling = "";
       this.fwDone = this.fwTotal;
-      this.reboot();
-      // an unhealthy image fails its check before it ever answers
-      const bad = this.badFirmware.has(version);
-      const until = bad ? this.bootAt - 1 : this.bootAt + (confirmS ?? 60) * this.opts.scaleMs;
-      this.fwVerify = { until, needConfirm: confirmS !== null };
-      const verify = this.fwVerify;
-      this.later(until - Date.now(), () => {
-        if (this.fwVerify !== verify) return;
-        this.fwVerify = null;
-        if (bad || verify.needConfirm) {
-          // no verify (or unhealthy): back to the previous image
-          this.fwNote = `rolled back from ${version} (${bad ? "not healthy" : "not confirmed"})`;
-          this.fw = this.fwBefore ?? this.fw;
-          this.reboot();
-        } else {
-          this.fwNote = `kept ${version} (healthy for 60 s)`;
-        }
-      });
+      this.bootInto(version, confirmS);
     });
     return json({ ...this.fwupJson(), ok: true });
+  }
+
+  /** Restarts into the new image of [version], on trial: kept after its verify (and a confirm, with [confirmS]), else rolled back. */
+  private bootInto(version: string, confirmS: number | null) {
+    this.fwBefore = this.fw;
+    this.fw = version;
+    this.reboot();
+    // an unhealthy image fails its check before it ever answers
+    const bad = this.badFirmware.has(version);
+    const until = bad ? this.downUntil - 1 : this.downUntil + (confirmS ?? 60) * this.opts.scaleMs;
+    this.fwVerify = { until, needConfirm: confirmS !== null };
+    const verify = this.fwVerify;
+    this.later(until - Date.now(), () => {
+      if (this.fwVerify !== verify) return;
+      this.fwVerify = null;
+      if (bad || verify.needConfirm) {
+        // no verify (or unhealthy): back to the previous image
+        this.fwNote = `rolled back from ${version} (${bad ? "not healthy" : "not confirmed"})`;
+        this.fw = this.fwBefore ?? this.fw;
+        this.reboot();
+      } else {
+        this.fwNote = `kept ${version} (healthy for 60 s)`;
+      }
+    });
+  }
+
+  /**
+   * A signed upload (MGMT.md §12), admitted: the image's length and SHA-256 must be the signed `size` and `sha256` (else
+   * 400 "image hash mismatch", nothing switched), its board tag this unit's (imgtag.cpp); then the unit restarts into it
+   * (its version from the image's `HaLowRouter/<version>` text) and it boots on trial as after an install.
+   */
+  uploadImage(image: Buffer, query: J): HttpAnswer {
+    const size = Number(query["size"]);
+    const sha = String(query["sha256"]);
+    const confirmS = query["confirm_s"] !== undefined ? Number(query["confirm_s"]) : null;
+    const actual = createHash("sha256").update(image).digest("hex");
+    const versions = imageVersions(image);
+    const rec: SimUpload = { size: image.length, sha256: actual, signedSize: size, signedSha256: sha, status: 200, version: versions[0] ?? null };
+    this.uploads.push(rec);
+    const answer = (o: J, status = 200) => {
+      rec.status = status;
+      return json(o, status);
+    };
+    if (confirmS !== null && !(Number.isInteger(confirmS) && confirmS >= 60 && confirmS <= 900)) return answer({ ok: false, error: "confirm_s must be 60-900" }, 400);
+    if (this.fwState !== "idle") return answer({ ok: false, error: "an update is already running" }, 409);
+    if (this.fwVerify) return answer({ ok: false, error: "fw_pending_verify" }, 409);
+    if (this.pending) return answer({ ok: false, error: "pending_confirm", rev: this.pending.rev }, 409);
+    if (image.length !== size || actual !== sha) return answer({ ok: false, error: "image hash mismatch" }, 400);
+    const tag = findImageTag(image);
+    if (tag.found === -1) return answer({ ok: false, error: "the image has conflicting board tags" }, 400);
+    if (tag.found === 1 && tag.board !== this.opts.board) return answer({ ok: false, error: `this image is for the ${tag.board} board; this unit is ${this.opts.board}` }, 400);
+    if (tag.found === 0 && this.opts.board !== "rc32") return answer({ ok: false, error: "the image has no board tag" }, 400);
+    const version = versions[0] ?? `${this.fw}-custom`;
+    // the answer goes out first, then the unit restarts into the new image
+    this.later(20, () => this.bootInto(version, confirmS));
+    return answer({ ok: true, msg: "upload complete, rebooting", reboot: true });
   }
 
   /** POST /api/mgmt/tunnel `{ttl_s}` (signed): a new lease replaces the old one. */
