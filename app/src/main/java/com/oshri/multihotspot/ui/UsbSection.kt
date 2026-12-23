@@ -201,6 +201,7 @@ private fun UsbLinkCard(v: UsbView, link: UsbLink, color: Color, onEdit: () -> U
                     if (link.isPhoneRouter) {
                         Tag(if (link.internet) "Internet" else "No internet")
                         if (link.tailscale) Tag("Tailscale")
+                        if (link.managedHalow) Tag("Managed HaLow")
                     } else if (link.internetSource) Tag("Internet source")
                     if (reach.isNotEmpty()) Tag("Can reach ${reach.joinToString(", ")}")
                     if (reachIn.isNotEmpty()) Tag("Reached from ${reachIn.joinToString(", ")}")

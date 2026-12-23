@@ -113,6 +113,13 @@ data class UsbLink(
     val internetSource: Boolean = false,
     /** Other apps on the phone may open connections to the RC32 side (off: only SegAP, e.g. the RC32's web page). */
     val otherAppsMayReach: Boolean = false,
+    /**
+     * PHONE_ROUTER: a managed HaLow network. SegAP turned NAT off on the RC32's HaLow LAN (halow.lan.nat=false, over
+     * its console) and routes that LAN behind the RC32, so the management server reaches the units on it through the
+     * phone (their answers come back unchanged); its devices reach the internet through the phone's NAT, so the
+     * link needs [internet] or [tailscale]. Changed only in the app (it sets the RC32 first).
+     */
+    val managedHalow: Boolean = false,
 ) {
     val isPhoneRouter: Boolean get() = mode == UsbLinkMode.PHONE_ROUTER
 

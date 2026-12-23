@@ -108,9 +108,10 @@ object UsbOps {
      * link's static address for the board (the phone runs no DHCP server for links), always given explicitly so
      * no older uplink setting of the board is used. [sendWanAdmin]: also allow admin from the phone over the uplink
      * (only when the board's config doesn't have the setting yet: the user's own choice is kept). RC32_ROUTER: its
-     * USB LAN ("lan"), where the phone gets an address by DHCP.
+     * USB LAN ("lan"), where the phone gets an address by DHCP. [halowNat]: also set NAT on its HaLow LAN (a managed
+     * HaLow network: off in uplink mode, back on when the RC32 becomes the router); null leaves it.
      */
-    fun modeCommand(link: UsbLink, mode: UsbLinkMode, sendWanAdmin: Boolean): String {
+    fun modeCommand(link: UsbLink, mode: UsbLinkMode, sendWanAdmin: Boolean, halowNat: Boolean? = null): String {
         val o = if (mode == UsbLinkMode.PHONE_ROUTER) {
             JSONObject()
                 .put("usb", JSONObject().put("mode", "wan").apply { if (sendWanAdmin) put("wan_admin", true) })
@@ -120,7 +121,51 @@ object UsbOps {
         } else {
             JSONObject().put("usb", JSONObject().put("mode", "lan"))
         }
+        halowNat?.let { o.put("halow", JSONObject().put("lan", JSONObject().put("nat", it))) }
         return "config set $o"
+    }
+
+    /** The console command that turns NAT on the RC32's HaLow LAN on or off. */
+    fun halowNatCommand(on: Boolean): String =
+        "config set ${JSONObject().put("halow", JSONObject().put("lan", JSONObject().put("nat", on)))}"
+
+    /**
+     * What turning a managed HaLow network on or off ([on]) for [link] takes, from the RC32's own config ([board]:
+     * its console's "config"). [problems] stop it; [warnings] are for the user to accept; [halowLan] is the HaLow
+     * LAN's subnet (listed behind the RC32 when it is turned on); [command] is what the RC32 is told.
+     */
+    data class ManagedHalowPlan(val problems: List<String>, val warnings: List<String>, val halowLan: String?, val command: String)
+
+    fun managedHalowPlan(link: UsbLink, board: JSONObject, on: Boolean): ManagedHalowPlan {
+        if (!on) return ManagedHalowPlan(emptyList(), emptyList(), null, halowNatCommand(true))
+        val problems = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        if (!link.isPhoneRouter) problems += "Only for a \"Phone is the router\" link: when the RC32 is the router, its HaLow network needs its NAT"
+        if (!link.internet && !link.tailscale) {
+            problems += "Turn on Internet access or Reach your tailnet first: without NAT on the RC32, its HaLow network's devices go out through the phone"
+        }
+        val h = board.optJSONObject("halow")
+        when (val mode = h?.optString("mode", "off") ?: "off") {
+            "ap" -> {}
+            "mesh_gw" -> problems += "The RC32 is a HaLow mesh gateway: its mesh needs NAT on its HaLow network"
+            "off" -> problems += "The RC32's HaLow is off: it has no HaLow network"
+            else -> problems += "The RC32 is a HaLow ${if (mode == "sta") "station" else "mesh point"}, not the access point: it has no HaLow network of its own"
+        }
+        val lan = h?.optJSONObject("lan")
+        val ip = lan?.optString("ip", "")?.let { Ipv4.parse(it) }
+        val prefix = lan?.optString("mask", "")?.let { maskPrefix(it) }
+        val cidr = if (ip != null && prefix != null && prefix in 16..30) "${Ipv4.format(Ipv4.network(ip, prefix))}/$prefix" else null
+        if (cidr == null && problems.isEmpty()) problems += "The RC32's HaLow network has no usable address (halow.lan)"
+        // Its other uplinks: traffic that fails over to one of them leaves the RC32 without NAT.
+        val others = buildList {
+            if (board.optJSONObject("eth")?.optString("mode") == "wan") add("Ethernet")
+            if (board.optJSONObject("wifi")?.optString("mode") in setOf("sta", "apsta")) add("Wi-Fi client")
+        }
+        if (others.isNotEmpty()) {
+            warnings += "The RC32 has another uplink besides USB in its uplink order, wan.order (${others.joinToString(", ")}). When it switches to it, its HaLow " +
+                "devices' traffic leaves without NAT and loses the internet. Make USB its only uplink, or keep NAT on."
+        }
+        return ManagedHalowPlan(problems, warnings, cidr, halowNatCommand(false))
     }
 
     /** Moves the RC32's USB LAN to 192.168.[k].0/24 (router .1, DHCP .100-.199, as the board's own default). */

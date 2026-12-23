@@ -97,6 +97,7 @@ class ConfigStore(private val file: File) {
             put("internet", l.internet); put("tailscale", l.tailscale)
             put("canReach", JSONArray(l.canReach)); put("remoteSubnets", JSONArray(l.remoteSubnets))
             put("internetSource", l.internetSource); put("otherAppsMayReach", l.otherAppsMayReach)
+            put("managedHalow", l.managedHalow)
         }
 
         /**
@@ -117,6 +118,7 @@ class ConfigStore(private val file: File) {
                 canReach = strings("canReach"), remoteSubnets = strings("remoteSubnets"),
                 internetSource = l.optBoolean("internetSource", false),
                 otherAppsMayReach = l.optBoolean("otherAppsMayReach", false),
+                managedHalow = l.optBoolean("managedHalow", false),
             )
         }
 

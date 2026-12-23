@@ -969,15 +969,17 @@ object HotspotController {
         val c = _config.value
         val link = c.usbLink(id) ?: return "That USB link no longer exists"
         if (link.mode == mode) return null
-        val target = link.copy(mode = mode)
+        // A managed HaLow network ends when the RC32 becomes the router: its HaLow LAN gets its NAT back.
+        val restoreNat = link.managedHalow && mode == UsbLinkMode.RC32_ROUTER
+        val target = link.copy(mode = mode, managedHalow = link.managedHalow && !restoreNat)
         val candidate = c.copy(usbLinks = c.usbLinks.map { if (it.id == id) target else it })
         UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return it.joinToString("\n") }
         val what = if (mode == UsbLinkMode.PHONE_ROUTER) "Switching the RC32 to uplink mode... (about 15 s)"
             else "Switching the RC32 to LAN mode... (about 15 s)"
         return rc32Op(id, what) {
-            pushMode(target, null) ?: run {
+            pushMode(target, null, halowNat = if (restoreNat) true else null) ?: run {
                 val now = _config.value
-                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode) else it }))
+                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode, managedHalow = target.managedHalow) else it }))
                 null
             }
         }
@@ -1180,10 +1182,11 @@ object HotspotController {
     }
 
     /**
-     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing). [known]: its
-     * status if just read. Hold [consoleLock]. @return null, or why not.
+     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing; a managed HaLow
+     * network's NAT off again). [known]: its status if just read. [halowNat]: NAT on its HaLow LAN to set instead.
+     * Hold [consoleLock]. @return null, or why not.
      */
-    private suspend fun pushMode(link: UsbLink, known: Rc32Status?): String? {
+    private suspend fun pushMode(link: UsbLink, known: Rc32Status?, halowNat: Boolean? = null): String? {
         val st = known ?: readStatus(link.serial).getOrElse { return it.message }
         if (st.paused) return "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
         var sendWanAdmin = false
@@ -1193,7 +1196,60 @@ object HotspotController {
             val cfg = engine.usbConsole(link.serial, "config").json
             sendWanAdmin = cfg?.optJSONObject("usb")?.has("wan_admin") != true
         }
-        return consoleSet(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin))
+        val nat = halowNat ?: if (link.isPhoneRouter && link.managedHalow) false else null
+        return consoleSet(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin, nat))
+    }
+
+    /**
+     * What turning link [id]'s managed HaLow network on or off ([on]) would take, from its RC32's own config read
+     * over its console now: problems that stop it, warnings for the user (UsbOps.managedHalowPlan).
+     */
+    suspend fun checkManagedHalow(id: String, on: Boolean): Result<UsbOps.ManagedHalowPlan> {
+        val link = _config.value.usbLink(id) ?: return Result.failure(IllegalStateException("That USB link no longer exists"))
+        if (_root.value != true) return Result.failure(IllegalStateException(USB_NEEDS_ROOT))
+        return appScope.async {
+            consoleLock.withLock {
+                val st = readStatus(link.serial).getOrElse { return@withLock Result.failure(it) }
+                if (st.paused) return@withLock Result.failure(IllegalStateException("The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"))
+                val cfg = engine.usbConsole(link.serial, "config").json
+                    ?: return@withLock Result.failure(IllegalStateException("The RC32 didn't send its settings over USB"))
+                Result.success(UsbOps.managedHalowPlan(link, cfg, on))
+            }
+        }.await()
+    }
+
+    /**
+     * Turns link [id]'s managed HaLow network on or off ("Phone is the router" links): NAT on the RC32's HaLow LAN off
+     * (or back on) over its console, the RC32 restarts; turned on, that LAN is listed behind the RC32 so the phone
+     * routes it (and its devices reach the internet through the phone). Checked again first: nothing changes on a
+     * problem. @return null, or why not.
+     */
+    suspend fun setManagedHalow(id: String, on: Boolean): String? {
+        val link = _config.value.usbLink(id) ?: return "That USB link no longer exists"
+        if (link.managedHalow == on) return null
+        val what = if (on) "Turning off NAT on the RC32's HaLow network... (it restarts, about 15 s)"
+            else "Turning NAT back on on the RC32's HaLow network... (it restarts, about 15 s)"
+        return rc32Op(id, what) {
+            val st = readStatus(link.serial).getOrElse { return@rc32Op it.message }
+            if (st.paused) return@rc32Op "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
+            val cfg = engine.usbConsole(link.serial, "config").json ?: return@rc32Op "The RC32 didn't send its settings over USB"
+            val now = _config.value
+            val current = now.usbLink(id) ?: return@rc32Op "That USB link no longer exists"
+            val plan = UsbOps.managedHalowPlan(current, cfg, on)
+            if (plan.problems.isNotEmpty()) return@rc32Op plan.problems.joinToString("\n")
+            val lan = plan.halowLan?.takeIf { on && it !in current.remoteSubnets }
+            val target = current.copy(managedHalow = on, remoteSubnets = if (lan != null) current.remoteSubnets + lan else current.remoteSubnets)
+            val candidate = now.copy(usbLinks = now.usbLinks.map { if (it.id == id) target else it })
+            UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return@rc32Op it.joinToString("\n") }
+            consoleSet(link.serial, plan.command) ?: run {
+                val latest = _config.value
+                updateConfig(latest.copy(usbLinks = latest.usbLinks.map {
+                    if (it.id == id) it.copy(managedHalow = on, remoteSubnets = if (lan != null && lan !in it.remoteSubnets) it.remoteSubnets + lan else it.remoteSubnets)
+                    else it
+                }))
+                null
+            }
+        }
     }
 
     /**

@@ -180,6 +180,60 @@ class UsbControllerTest {
         assertEquals("""{"usb":{"mode":"lan"}}""", o.toString())
     }
 
+    // ------------------------------------------------------------------ a managed HaLow network (NAT off on the RC32's HaLow LAN)
+
+    /** An RC32's console "config": a HaLow access point on 192.168.150.0/24, USB its only uplink. */
+    private fun board(halowMode: String = "ap", eth: String = "lan", wifi: String = "ap", lan: String = """{"ip":"192.168.150.1","mask":"255.255.255.0","nat":true}""") =
+        JSONObject("""{"halow":{"mode":"$halowMode","lan":$lan},"eth":{"mode":"$eth"},"wifi":{"mode":"$wifi"},"usb":{"mode":"wan"},
+                       "wan":{"order":["eth","wifi","halow","usb"]}}""")
+
+    @Test fun managedHalowPlan() {
+        val p = UsbOps.managedHalowPlan(phone, board(), on = true)
+        assertTrue(p.problems.isEmpty())
+        assertTrue(p.warnings.isEmpty())
+        // Its HaLow LAN gets listed behind the RC32 (routed by the phone, NAT'ed by the phone's internet).
+        assertEquals("192.168.150.0/24", p.halowLan)
+        assertEquals("""{"halow":{"lan":{"nat":false}}}""", json(p.command).toString())
+        // Turning it off: NAT back on, nothing to check.
+        val off = UsbOps.managedHalowPlan(phone, board(halowMode = "mesh_gw"), on = false)
+        assertTrue(off.problems.isEmpty())
+        assertEquals("""{"halow":{"lan":{"nat":true}}}""", json(off.command).toString())
+    }
+
+    @Test fun managedHalowRefusals() {
+        fun problems(l: UsbLink, b: JSONObject) = UsbOps.managedHalowPlan(l, b, on = true).problems
+        // The link needs a way out for the HaLow devices: the phone's internet or the tailnet.
+        assertEquals(1, problems(phone.copy(internet = false, tailscale = false), board()).size)
+        assertTrue(problems(phone.copy(internet = false, tailscale = true), board()).isEmpty())
+        // Only where the phone is the router.
+        assertTrue(problems(rc32, board()).any { it.contains("Phone is the router") })
+        // Only an access point has a HaLow network of its own; a mesh gateway needs its NAT.
+        assertTrue(problems(phone, board(halowMode = "mesh_gw")).single().contains("mesh gateway"))
+        assertTrue(problems(phone, board(halowMode = "sta")).single().contains("station"))
+        assertTrue(problems(phone, board(halowMode = "mesh_point")).single().contains("mesh point"))
+        assertTrue(problems(phone, board(halowMode = "off")).single().contains("off"))
+        assertTrue(problems(phone, board(lan = """{"ip":"x","mask":"255.255.255.0"}""")).single().contains("halow.lan"))
+        assertTrue(problems(phone, JSONObject("{}")).isNotEmpty())
+    }
+
+    @Test fun managedHalowWarnsAboutOtherUplinks() {
+        val w = UsbOps.managedHalowPlan(phone, board(eth = "wan", wifi = "apsta"), on = true)
+        assertTrue(w.problems.isEmpty())
+        assertTrue(w.warnings.single().contains("Ethernet, Wi-Fi client"))
+        assertTrue(w.warnings.single().contains("wan.order"))
+        assertEquals(1, UsbOps.managedHalowPlan(phone, board(wifi = "sta"), on = true).warnings.size)
+        // Its rescue AP and a LAN on Ethernet are no uplinks.
+        assertTrue(UsbOps.managedHalowPlan(phone, board(eth = "lan", wifi = "ap"), on = true).warnings.isEmpty())
+    }
+
+    @Test fun modeCommandsKeepAManagedHalowNetwork() {
+        // "Set up the RC32" on a managed link sends its NAT off again; the RC32 becoming the router gets it back.
+        assertFalse(json(UsbOps.modeCommand(phone, UsbLinkMode.PHONE_ROUTER, false, halowNat = false)).getJSONObject("halow").getJSONObject("lan").getBoolean("nat"))
+        assertTrue(json(UsbOps.modeCommand(rc32, UsbLinkMode.RC32_ROUTER, false, halowNat = true)).getJSONObject("halow").getJSONObject("lan").getBoolean("nat"))
+        assertFalse(json(UsbOps.modeCommand(phone, UsbLinkMode.PHONE_ROUTER, false)).has("halow"))
+        assertEquals("""{"halow":{"lan":{"nat":true}}}""", json(UsbOps.halowNatCommand(true)).toString())
+    }
+
     @Test fun subnetAndPasswordCommands() {
         val lan = json(UsbOps.moveSubnetCommand(171)).getJSONObject("usb").getJSONObject("lan")
         assertEquals("192.168.171.1", lan.getString("ip"))

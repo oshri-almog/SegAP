@@ -237,6 +237,21 @@ class MgmtAgentOpsTest {
         assertTrue(put(host.config.copy(usbLinks = host.config.usbLinks + added)).getBoolean("ok"))
     }
 
+    @Test fun configPutLeavesAManagedHalowNetworkToTheApp() {
+        // The RC32's NAT changes over its console first: the server can't switch it with a config.
+        val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2")
+        host.config = host.config.copy(usbLinks = listOf(link))
+        val on = put(host.config.copy(usbLinks = listOf(link.copy(managedHalow = true))))
+        assertEquals("invalid", errorCode(on))
+        assertTrue(problems(on).single().startsWith("Roof: turn the managed HaLow network on or off in the app"))
+        // A new link can't come managed either; other changes of a managed link are fine.
+        assertEquals("invalid", errorCode(put(host.config.copy(usbLinks = listOf(link, link.copy(id = "u2", serial = "2884859DDDC4", gateway = "10.48.3.1", peerIp = "10.48.3.2", managedHalow = true))))))
+        host.config = host.config.copy(usbLinks = listOf(link.copy(managedHalow = true)))
+        assertTrue(put(host.config.copy(usbLinks = listOf(link.copy(managedHalow = true, name = "Mast")))).getBoolean("ok"))
+        assertTrue(host.saved!!.usbLinks.single().managedHalow)
+        assertEquals("Mast", host.saved!!.usbLinks.single().name)
+    }
+
     @Test fun configPutChangesUsbLinksOnlyWithRoot() {
         val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2", enabled = false)
         host.config = host.config.copy(usbLinks = listOf(link))

@@ -127,6 +127,8 @@ data class Rc32Status(
     val wifi: Rc32Wifi,
     val uplinks: List<Rc32Uplink>,
     val lans: List<Rc32Lan>,
+    /** Signed management (HaLowRouter 1.9, sys.caps.mgmt); null on firmware without it. */
+    val mgmt: Rc32Mgmt? = null,
 ) {
     val usbMode: String get() = usb.mode
 
@@ -198,12 +200,27 @@ data class Rc32Status(
                 lans = objects(o.optJSONArray("lans")).map {
                     Rc32Lan(it.optString("iface", ""), it.optBoolean("up"), it.optString("ip", ""), it.optString("mask", ""))
                 },
+                mgmt = caps?.optJSONObject("mgmt")?.let { m ->
+                    val st = sys.optJSONObject("mgmt")
+                    Rc32Mgmt(
+                        mask = m.optBoolean("mask"),
+                        paired = st?.takeIf { it.has("paired") }?.optBoolean("paired"),
+                        kid = st?.optString("kid", "")?.takeIf { it.isNotBlank() },
+                    )
+                },
             )
         }
 
         fun parse(text: String): Rc32Status? = runCatching { parse(JSONObject(text)) }.getOrNull()
     }
 }
+
+/**
+ * Signed management on the board (HaLowRouter 1.9, docs/MGMT.md §10): [mask] = it masks its secrets in GET
+ * /api/config ("" with *_set flags; "" on POST keeps them; open networks are explicit); [paired] and [kid] from
+ * sys.mgmt (null: not reported).
+ */
+data class Rc32Mgmt(val mask: Boolean, val paired: Boolean?, val kid: String?)
 
 /** A HaLowRouter unit in the HaLow network (/api/clients units[]); index 0 is the one asked. */
 data class Rc32Unit(

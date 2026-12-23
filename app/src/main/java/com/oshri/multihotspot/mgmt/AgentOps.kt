@@ -230,7 +230,10 @@ class AgentOps(private val host: AgentHost) {
      */
     private fun directionChanges(current: HotspotConfig, candidate: HotspotConfig): List<String> =
         candidate.usbLinks.filter { l -> current.usbLink(l.id)?.let { it.mode != l.mode } == true }
-            .map { "${it.name.ifBlank { it.id }}: change the direction in the app (it switches the RC32 first)" }
+            .map { "${it.name.ifBlank { it.id }}: change the direction in the app (it switches the RC32 first)" } +
+            // The same for a managed HaLow network: the RC32's NAT changes over its console first (a new link too).
+            candidate.usbLinks.filter { l -> l.managedHalow != (current.usbLink(l.id)?.managedHalow ?: false) }
+                .map { "${it.name.ifBlank { it.id }}: turn the managed HaLow network on or off in the app (it sets the RC32 first)" }
 
     /**
      * A new engine for the profile in use (the config's own engine choice, which the profile in use takes): refused
