@@ -28,6 +28,9 @@ const canonical = (v: unknown): string => {
 };
 
 /** The unit's id of a saved configuration: 16 hex digits that change whenever it changes. */
+
+/** The newest stable release the simulated units see on the release channel. */
+export const SIM_LATEST = "1.9.1";
 export const unitRev = (cfg: J): string => createHash("sha256").update(canonical(cfg)).digest("hex").slice(0, 16);
 
 const NONCE_TTL_MS = 120_000;
@@ -409,7 +412,7 @@ export class MgmtUnit {
 
   fwupJson(now = Date.now()): J {
     return {
-      installed: this.fw, board: this.opts.board, state: this.fwState, latest: "1.9.1", newer: this.fw !== "1.9.1", asset: "", checked_s: 5,
+      installed: this.fw, board: this.opts.board, state: this.fwState, latest: SIM_LATEST, newer: this.fw !== SIM_LATEST, asset: "", checked_s: 5,
       error: this.fwError, installing: this.fwInstalling, done: this.fwDone, total: this.fwTotal, auto: { on: false, hour: 4, clock: true, last: "", skip: "" },
       pending_verify: !!this.fwVerify, remaining_s: this.fwVerify ? Math.max(0, Math.ceil((this.fwVerify.until - now) / this.opts.scaleMs)) : 0,
       verify_note: this.fwNote,
@@ -421,6 +424,8 @@ export class MgmtUnit {
     if (this.fwState !== "idle" && this.fwState !== "error") return json({ ok: false, error: "an update is already running" }, 409);
     if (this.fwVerify) return json({ ok: false, error: "the running image waits for its verify" }, 409);
     if (version === this.fw && !force) return json({ ok: false, error: `${version} is already installed` }, 409);
+    // without force only the newest stable release (HaLowRouter fwupdate.cpp)
+    if (!force && version !== SIM_LATEST) return json({ ok: false, error: `v${version} is not the newest stable release (${SIM_LATEST})` }, 409);
     this.fwState = "downloading";
     this.fwInstalling = version;
     this.fwTotal = 1_500_000;

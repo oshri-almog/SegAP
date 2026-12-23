@@ -13,6 +13,8 @@ import { getNodeRow } from "../src/services/nodes.js";
 import { nodeAuth } from "../src/services/configs.js";
 import { startNetwork, USB, type Network } from "./network.js";
 
+type J = Record<string, unknown>;
+
 let net: Network;
 const unitOf = (j: JobDetail, key: string) => j.units.find((u) => u.nodeId === net.ids[key])!;
 
@@ -212,6 +214,13 @@ describe("firmware rollouts", () => {
     expect(sim.units["sta2"]!.fw).toBe("1.9.1");
     expect(sim.units["sta3"]!.fw).toBe("1.9.1");
     expect(sim.units[USB]!.fw).toBe("1.9.1");
+    // 1.9.2 is not the units' newest stable release (1.9.1, a pre-release say): installed with force, or they refuse it
+    const installs = sim.httpCalls.filter((x) => x["path"] === "/api/fwup/install" && (x["query"] as J)["version"] === "1.9.2");
+    expect(installs.length).toBeGreaterThan(0);
+    for (const x of installs) expect((x["query"] as J)["force"]).toBe("1");
+    const pre = (await t.api("POST", "/api/v1/jobs/firmware/plan", { nodeIds: [ids["sta3"]], version: "1.9.2" }, "op")).json as FirmwarePlan;
+    expect(pre.lanes[0]!.units[0]).toMatchObject({ force: true, skip: false });
+    expect(pre.lanes[0]!.units[0]!.warnings.join(" ")).toMatch(/not the newest stable release \(1\.9\.1\): installed with force/);
     // a downgrade is planned with force
     const plan = (await t.api("POST", "/api/v1/jobs/firmware/plan", { nodeIds: [ids["sta3"]], version: "1.9.0" }, "op")).json as FirmwarePlan;
     expect(plan.lanes[0]!.units[0]).toMatchObject({ force: true, skip: false });

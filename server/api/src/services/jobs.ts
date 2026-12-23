@@ -20,7 +20,7 @@
  *
  * Firmware rollout: one lane per access point, one unit at a time per lane, its stations first and the AP last; each
  * unit is checked first (its clock, its update state and errors), installed with the version, `force` when it is a
- * reinstall or a downgrade, and a verify timer; the job keeps the new firmware only once the unit is back healthy on
+ * reinstall or a downgrade or not the unit's newest stable release (a pre-release), and a verify timer; the job keeps the new firmware only once the unit is back healthy on
  * it (an AP: once every station it had is back). The first failure stops the rollout: no unit starts after it.
  * From a server image (services/images.ts) instead of the release channel: each unit gets a signed upload of the image
  * (HaLowRouter 1.10 caps.mgmt.ota) through the agent it is reached through, which is handed the image once and keeps it
@@ -1209,10 +1209,12 @@ export async function planFirmware(c: JC, ids: string[], req: { version?: string
     if (img) ps.push(...imageProblems(c.agents, n, img));
     const warnings: string[] = [];
     let fwNow = n.fw;
+    let latest: string | null = null;
     if (!ps.length) {
       try {
         const read = await readFwup(c, n);
         fwNow = read.fw?.installed ?? fwNow;
+        latest = read.fw?.latest ?? null;
         const f = fwupProblems(read, !!img);
         ps.push(...f.problems);
         warnings.push(...f.warnings);
@@ -1223,9 +1225,10 @@ export async function planFirmware(c: JC, ids: string[], req: { version?: string
     const skip = !!fwNow && fwNow === version;
     const older = !skip && !!fwNow && versionCmp(version, fwNow) <= 0;
     // an uploaded image needs no force: the unit takes whatever image it is sent (of its board)
-    const force = older && !img;
-    if (force) warnings.push(`${version} is not newer than ${fwNow}: installed with force (a reinstall or a downgrade)`);
-    else if (older) warnings.push(`${version} is not newer than ${fwNow}: a reinstall or a downgrade`);
+    const notLatest = !skip && !older && !!latest && latest !== version;
+    const force = !img && (older || notLatest);
+    if (older) warnings.push(`${version} is not newer than ${fwNow}: ${img ? "" : "installed with force ("}a reinstall or a downgrade${img ? "" : ")"}`);
+    else if (force) warnings.push(`${version} is not the newest stable release (${latest}): installed with force`);
     const lane = laneOf(n, byId);
     const unit: FirmwarePlanUnit = { nodeId: n.id, name: nodeName(n), role: n.halow_mode === "ap" ? "ap" : n.parent_id ? "station" : "unit",
       online: n.online, fw: fwNow, force, skip, ok: !ps.length, problems: ps, warnings };
@@ -1404,7 +1407,10 @@ async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> 
     await setUnit(c.db, job.id, u.node_id, { state: "skipped", message: `already runs ${version}`, data: { fwBefore: installed, fwAfter: installed } });
     return;
   }
-  const force = !installed || versionCmp(version, installed) <= 0;
+  // HaLowRouter installs only its newest stable release without force: a reinstall, a downgrade or another version
+  // (a pre-release) needs it
+  const latest = read.fw?.latest ?? null;
+  const force = !installed || versionCmp(version, installed) <= 0 || (!!latest && latest !== version);
   // its uptime now (a restart since shows as a shorter one); an AP: the stations it has now must all be back before its
   // new firmware is kept
   const st = await readUnit(c, n.id);
