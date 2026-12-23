@@ -119,7 +119,7 @@ class Rc32PrepareTest {
     @Test fun refusals() {
         val base = arrayOf("status" to status(mgmt = true, wifi = true), "config" to """{"sys":{"admin_user":"admin"}}""", "config set" to "OK saved, rebooting")
         // The board refuses to pair (or answers for another unit, or without a proof): nothing is changed.
-        for (ans in listOf("ERR mgmt: pairing is not allowed now", """{"ok":false,"error":"not now"}""", pairAnswer("2884859DDD60"),
+        for (ans in listOf("ERR mgmt: pairing is not allowed now", """{"ok":false,"error":"not now"}""", pairAnswer("0E5EA100DD60"),
             """{"ok":true,"pub":"${"0f".repeat(32)}","kid":"1cef34fc577dad9f","fm":"$serial"}""")) {
             val c = console(*base, "mgmt pair" to ans)
             assertEquals(ans, Rc32Prepare.Kind.FAILED, kind { Rc32Prepare.run(serial, Rc32Prepare.Plan(serverPub = pub), c::talk, store()) })

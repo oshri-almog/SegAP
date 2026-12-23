@@ -29,7 +29,7 @@ import org.junit.Test
 class UsbUiTest {
 
     private val phone = UsbLink(
-        id = "u1", name = "Roof", serial = "2A84859DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
+        id = "u1", name = "Roof", serial = "2A5EA10DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
         gateway = "10.48.1.1", prefix = 24, peerIp = "10.48.1.2",
     )
     private val rc32 = UsbLink(id = "u2", name = "Shed", serial = "2A84856A5E10", internetSource = true)
@@ -40,7 +40,7 @@ class UsbUiTest {
     fun phoneLinkUpShowsInterfaceAndBothAddresses() {
         val u = status(
             "USB=1",
-            "USBDEV 2A84859DDDC4 usb0 06:11:22:33:44:55 1.6.0 4071 -",
+            "USBDEV 2A5EA10DDDC4 usb0 06:11:22:33:44:55 1.6.0 4071 -",
             "USBLINK u1 up usb0 10.48.1.1 10.48.1.2 24 - - -",
         )
         val line = usbLinkLine(phone, u, null)
@@ -113,7 +113,7 @@ class UsbUiTest {
     @Test
     fun boardWithUsbNetworkingOffOffersToTurnItOn() {
         // The board reports its serial with colons while USB networking is off.
-        val u = status("USB=1", "USBDEV 2A:84:85:9D:DD:C4 - - - 1001 /dev/ttyACM0", "USBLINK u1 absent - - - - - - -")
+        val u = status("USB=1", "USBDEV 2A:5E:A1:0D:DD:C4 - - - 1001 /dev/ttyACM0", "USBLINK u1 absent - - - - - - -")
         val line = usbLinkLine(phone, u, null)
         assertEquals(UsbAction.TURN_ON_USB, line.action)
         assertTrue(line.problem)

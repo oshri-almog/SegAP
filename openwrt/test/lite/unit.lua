@@ -114,9 +114,9 @@ test("config: profiles, network on/off, USB link editing", function()
 	eq(c:setGroupEnabled("g2", false), true, "off")
 	local r, err = c:setGroupEnabled("g1", false)
 	eq(err, "At least one network has to stay on", "last one")
-	local l = c:suggestUsbLink("2884859ddd60", "", C.PHONE, { "10.48.1.1/24" })
+	local l = c:suggestUsbLink("0e5ea100dd60", "", C.PHONE, { "10.48.1.1/24" })
 	eq(l.id, "u1", "id")
-	eq(l.serial, "2884859DDD60", "serial")
+	eq(l.serial, "0E5EA100DD60", "serial")
 	eq(l.gateway, "10.48.2.1", "first free 10.48.K")
 	c:setUsbLink(l)
 	c.groups[1].canReach = { "u1" }
@@ -356,7 +356,7 @@ test("usb: boards found in a fake sysfs, the link comes up from a DHCP event", f
 	local base = "/sys/bus/usb/devices/1-1"
 	f.dirs["/sys/bus/usb/devices"] = { "1-1", "1-1:1.0", "usb1" }
 	f.files[base .. "/idVendor"], f.files[base .. "/idProduct"] = "303a\n", "4071\n"
-	f.files[base .. "/serial"], f.files[base .. "/bcdDevice"] = "28:84:85:9d:dd:60\n", "0181\n"
+	f.files[base .. "/serial"], f.files[base .. "/bcdDevice"] = "0e:5e:a1:00:dd:60\n", "0181\n"
 	f.dirs[base] = { "1-1:1.0", "1-1:1.2" }
 	f.dirs[base .. "/1-1:1.0/net"] = { "eth2" }
 	f.dirs[base .. "/1-1:1.2/tty"] = { "ttyACM0" }
@@ -368,7 +368,7 @@ test("usb: boards found in a fake sysfs, the link comes up from a DHCP event", f
 	local scan = usb.scan(f)
 	eq(#scan.boards, 1, "one board")
 	local b = scan.boards[1]
-	eq(b.serial, "2884859DDD60", "serial")
+	eq(b.serial, "0E5EA100DD60", "serial")
 	eq(b.fw, "1.8.1", "fw")
 	eq(b.iface .. " " .. b.tty .. " " .. b.mac, "eth2 ttyACM0 aa:bb:cc:00:11:22", "iface, tty, mac")
 	local m = usb.new(f, usb.defaultPaths(), function() end)
@@ -386,7 +386,7 @@ test("usb: boards found in a fake sysfs, the link comes up from a DHCP event", f
 	end
 	m.talk = function() return nil, "no console in the test" end
 	local c = C.default()
-	c:setUsbLink(assert(C.parseLink({ id = "u1", name = "Board", serial = "2884859DDD60", mode = "RC32_ROUTER", internetSource = true,
+	c:setUsbLink(assert(C.parseLink({ id = "u1", name = "Board", serial = "0E5EA100DD60", mode = "RC32_ROUTER", internetSource = true,
 		remoteSubnets = json.arr({ "192.168.150.0/24" }) })))
 	local res = m:pass(c, true)
 	ok(anyHas(f.calls, "/sbin/udhcpc -i eth2 -s /usr/libexec/segap/udhcpc.sh -p /tmp/segap/udhcpc.u1.pid"), "DHCP client")
@@ -476,23 +476,23 @@ test("mgmt: addresses, deep links, backoff, batches, the offline buffer", functi
 end)
 
 test("mgmt: node.http checks and targets", function()
-	local r, err = mg.parseRelay({ target = { serial = "2884859ddd60" }, method = "post", path = "/api/config", body = "{}",
+	local r, err = mg.parseRelay({ target = { serial = "0e5ea100dd60" }, method = "post", path = "/api/config", body = "{}",
 		query = { watch = "1", b = 2 } }, 15)
 	ok(r, err and err.message)
 	eq(r.method .. " " .. r.query .. " " .. r.timeout, "POST b=2&watch=1 10", "relay")
 	eq(select(2, mg.parseRelay({ target = { ip = "1.2.3.4" }, path = "/etc/passwd" }, 15)).message, "path must be an /api/ path", "path")
 	eq(select(2, mg.parseRelay({ target = { ip = "1.2.3.4" }, path = "/api/../x" }, 15)).message, "path must be an /api/ path", "dots")
-	local boards = { { serial = "2884859DDD60", up = true, peer = "192.168.172.1", ownIP = "192.168.172.100",
+	local boards = { { serial = "0E5EA100DD60", up = true, peer = "192.168.172.1", ownIP = "192.168.172.100",
 		subnet = "192.168.172.0/24", remotes = { "192.168.150.0/24" }, listed = { "10.9.9.9" } } }
-	local host, port, ls = mg.resolveRelay({ serial = "2884859DDD60" }, boards)
-	eq(host .. " " .. port .. " " .. ls, "192.168.172.1 80 2884859DDD60", "by serial")
+	local host, port, ls = mg.resolveRelay({ serial = "0E5EA100DD60" }, boards)
+	eq(host .. " " .. port .. " " .. ls, "192.168.172.1 80 0E5EA100DD60", "by serial")
 	eq(select(2, mg.resolveRelay({ ip = "8.8.8.8", port = 80 }, boards)).code, "forbidden", "public")
 	eq(select(2, mg.resolveRelay({ ip = "192.168.172.100", port = 80 }, boards)).code, "forbidden", "the router")
 	eq(mg.resolveRelay({ ip = "192.168.150.7", port = 80 }, boards), "192.168.150.7", "behind the board")
 	eq(select(2, mg.resolveRelay({ ip = "10.9.9.9", port = 80 }, boards)).code, "forbidden", "listed only (not routed)")
 	local _, _, l80 = mg.resolveRelay({ ip = "192.168.172.1", port = 80 }, boards)
 	local _, _, l81 = mg.resolveRelay({ ip = "192.168.172.1", port = 8080 }, boards)
-	eq(l80 .. "|" .. l81, "2884859DDD60|", "the saved login on port 80 only")
+	eq(l80 .. "|" .. l81, "0E5EA100DD60|", "the saved login on port 80 only")
 	eq(select(2, mg.resolveRelay({ ip = "10.1.1.1", port = 80 }, boards)).code, "forbidden", "elsewhere")
 	local res = mg.relayResult(200, "image/png", "\137PNG")
 	ok(res.bodyB64 and not res.body, "binary as base64")
@@ -597,8 +597,8 @@ test("mgmt: request handlers (config.get/put, refusals, lite-only answers)", fun
 	eq(select(2, run("bogus")).code, "unknown_op", "unknown op")
 	eq(select(2, run("diag.ping", { target = "-f" })).code, "invalid", "ping target")
 	eq(run("logs.get", { kind = "app", lines = 1 }).text, "line1\nline2", "logs")
-	assert(run("rc32.login.set", { serial = "2884859ddd60", user = "admin", pass = "secret" }))
-	eq(ctl.usb.logins:get("2884859DDD60").pass, "secret", "login kept")
+	assert(run("rc32.login.set", { serial = "0e5ea100dd60", user = "admin", pass = "secret" }))
+	eq(ctl.usb.logins:get("0E5EA100DD60").pass, "secret", "login kept")
 	local hello = json.decode(mg.hello(1, { name = "r", model = "GL-AR300M", os = "OpenWrt", arch = "mips_24kc" }, "0.7.0", "abc"))
 	eq(hello.device.platform, "openwrt", "platform")
 	ok(not has(hello.caps, "tailscale-nodes") and has(hello.caps, "config") and has(hello.caps, "watch"), "caps")

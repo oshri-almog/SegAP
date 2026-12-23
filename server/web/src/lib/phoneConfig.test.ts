@@ -42,7 +42,7 @@ describe("ipv4 helpers", () => {
     expect(networkCidr("192.168.10.77", 24)).toBe("192.168.10.0/24");
     expect(normalizeMac("AA-BB-CC-DD-EE-FF")).toBe("aa:bb:cc:dd:ee:ff");
     expect(normalizeMac("nope")).toBeNull();
-    expect(normalizeSerial("28:84:85:9d:dd:60")).toBe("2884859DDD60");
+    expect(normalizeSerial("0e:5e:a1:00:dd:60")).toBe("0E5EA100DD60");
   });
 
   it("makes random locally administered MACs and passwords", () => {
@@ -134,8 +134,8 @@ describe("phone config", () => {
 
   it("checks USB links", () => {
     const c = sample();
-    const link = suggestUsbLink(c, "28:84:85:9d:dd:60", "RC32 DD60", "PHONE_ROUTER");
-    expect(link.serial).toBe("2884859DDD60");
+    const link = suggestUsbLink(c, "0e:5e:a1:00:dd:60", "RC32 DD60", "PHONE_ROUTER");
+    expect(link.serial).toBe("0E5EA100DD60");
     expect(link.gateway).toBe("10.48.1.1");
     c.usbLinks = [link];
     expect(validateUsbLinks(c)).toEqual([]);

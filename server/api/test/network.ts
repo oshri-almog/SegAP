@@ -10,7 +10,7 @@ import { createSession } from "../src/auth.js";
 import type { JobRunner } from "../src/services/jobs.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
 
-export const USB = "2884859DDD60";
+export const USB = "0E5EA100DD60";
 
 export interface Network {
   t: TestServer;

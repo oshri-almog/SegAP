@@ -28,7 +28,7 @@ class UsbControllerTest {
     )
 
     private val phone = UsbLink(
-        id = "u1", name = "Roof", serial = "2A84859DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
+        id = "u1", name = "Roof", serial = "2A5EA10DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
         gateway = "10.48.1.1", prefix = 24, peerIp = "10.48.1.2", dns1 = "9.9.9.9", dns2 = "",
     )
     private val rc32 = UsbLink(id = "u2", name = "Shed", serial = "2A84856A5E10", gateway = "10.48.2.1", peerIp = "10.48.2.2")

@@ -23,7 +23,7 @@ let t: TestServer;
 let sim: SimAgent;
 let deviceId = "";
 const ids: Record<string, string> = {};
-const USB = "2884859DDD60";
+const USB = "0E5EA100DD60";
 const STATIONS = ["remote", "sta2", "sta3"] as const;
 const NAMES: Record<string, string> = { [USB]: "halow-router-dd60", remote: "halow-router-ddc4", sta2: "halow-sta-2", sta3: "halow-sta-3" };
 

@@ -164,7 +164,7 @@ check "no confirm within 4 s: rolled back (SSID, rules, table)" sh -c "uci -q ge
 check "a late confirm: too late" sh -c "/usr/sbin/segapd ctl confirm '{\"token\":\"$tok2\"}' | grep -q 'too late: that change was rolled back'"
 check "validate: problems with {path, message}" sh -c "/usr/sbin/segapd ctl validate '{\"config\":{\"ssid\":\"\",\"groups\":[]}}' | jsonfilter -e '@.problems[*].path' | grep -qx ssid"
 check "status: running, two networks, warnings" sh -c "/usr/sbin/segapd ctl status | jsonfilter -e '@.state' | grep -qx running && [ \"\$(/usr/sbin/segapd ctl status | jsonfilter -e '@.groups[*].id' | wc -l)\" = 2 ]"
-check "usb_link_save (no board on USB): saved, status lists it" sh -c "/usr/sbin/segapd ctl usb_link_save '{\"link\":{\"id\":\"u1\",\"name\":\"Board\",\"serial\":\"2884859ddd60\",\"mode\":\"RC32_ROUTER\"}}' | grep -q '\"ok\":true' && /usr/sbin/segapd ctl usb_status | jsonfilter -e '@.links[0].state' | grep -qx absent"
+check "usb_link_save (no board on USB): saved, status lists it" sh -c "/usr/sbin/segapd ctl usb_link_save '{\"link\":{\"id\":\"u1\",\"name\":\"Board\",\"serial\":\"0e5ea100dd60\",\"mode\":\"RC32_ROUTER\"}}' | grep -q '\"ok\":true' && /usr/sbin/segapd ctl usb_status | jsonfilter -e '@.links[0].state' | grep -qx absent"
 check "usb_link_delete" sh -c "/usr/sbin/segapd ctl usb_link_delete '{\"id\":\"u1\"}' | grep -q '\"ok\":true'"
 
 say "== the management agent (a fake server on lua-eco: plain HTTP)"

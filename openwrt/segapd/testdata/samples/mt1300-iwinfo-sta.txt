@@ -1,5 +1,5 @@
 wlan-sta0 ESSID: "HomeWiFi-5G"
-          Access Point: 94:83:C4:20:E1:54
+          Access Point: 0E:5E:A1:20:E1:54
           Mode: Client  Channel: 44 (5.220 GHz)  HT Mode: VHT80
           Center Channel 1: 42 2: unknown
           Tx-Power: 23 dBm  Link Quality: 48/70

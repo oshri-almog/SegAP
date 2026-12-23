@@ -23,11 +23,11 @@ class MgmtNodeHttpTest {
      */
     private val boards = listOf(
         NodeHttp.Board(
-            linkId = "u1", serial = "2884859DDD60", up = true, peer = "192.168.150.1", phoneIp = "192.168.150.23",
+            linkId = "u1", serial = "0E5EA100DD60", up = true, peer = "192.168.150.1", phoneIp = "192.168.150.23",
             subnet = cidr("192.168.150.0/24"), routed = listOf(cidr("192.168.150.0/24"), cidr("10.42.0.0/16")),
         ),
         NodeHttp.Board(
-            linkId = "u2", serial = "2884859DDDC4", up = false, peer = null, phoneIp = null,
+            linkId = "u2", serial = "0E5EA100DDC4", up = false, peer = null, phoneIp = null,
             subnet = cidr("10.48.2.0/24"), routed = listOf(cidr("172.20.0.0/16")),
         ),
     )
@@ -63,10 +63,10 @@ class MgmtNodeHttpTest {
 
     @Test fun parsesArgsWithinLimits() {
         val r = NodeHttp.parse(JSONObject(
-            """{"target":{"serial":"28:84:85:9d:dd:60"},"method":"post","path":"/api/config","query":{"watch":"1","n":2},
+            """{"target":{"serial":"0e:5e:a1:00:dd:60"},"method":"post","path":"/api/config","query":{"watch":"1","n":2},
                "body":"{}","contentType":"application/json","auth":{"user":"admin","pass":"pw"},"timeoutMs":120000}""",
         ), reqTimeoutMs = 90_000)
-        assertEquals(NodeHttp.Target.Serial("2884859DDD60"), r.target)
+        assertEquals(NodeHttp.Target.Serial("0E5EA100DD60"), r.target)
         assertEquals("POST", r.method)
         assertEquals(listOf("watch" to "1", "n" to "2"), r.query.sortedBy { it.first }.reversed())
         assertEquals("admin" to "pw", r.auth)
@@ -100,16 +100,16 @@ class MgmtNodeHttpTest {
     }
 
     @Test fun serialTargetIsTheBoardOnItsLink() {
-        assertEquals(NodeHttp.Resolved("192.168.150.1", 80, "2884859DDD60"), NodeHttp.resolve(NodeHttp.Target.Serial("2884859DDD60"), boards))
+        assertEquals(NodeHttp.Resolved("192.168.150.1", 80, "0E5EA100DD60"), NodeHttp.resolve(NodeHttp.Target.Serial("0E5EA100DD60"), boards))
         // Its link is down / no such link on this phone.
-        assertEquals("unavailable", code { NodeHttp.resolve(NodeHttp.Target.Serial("2884859DDDC4"), boards) })
+        assertEquals("unavailable", code { NodeHttp.resolve(NodeHttp.Target.Serial("0E5EA100DDC4"), boards) })
         assertEquals("unavailable", code { NodeHttp.resolve(NodeHttp.Target.Serial("AABBCCDDEEFF"), boards) })
     }
 
     @Test fun ipTargetsOnlyInsideTheLinksNetworks() {
         fun ip(a: String, port: Int = 80) = NodeHttp.resolve(NodeHttp.Target.Ip(a, port), boards)
         // The board itself, by address: its saved login.
-        assertEquals(NodeHttp.Resolved("192.168.150.1", 80, "2884859DDD60"), ip("192.168.150.1"))
+        assertEquals(NodeHttp.Resolved("192.168.150.1", 80, "0E5EA100DD60"), ip("192.168.150.1"))
         // The link's own subnet, a network the engine routes behind it: no login known.
         assertEquals(NodeHttp.Resolved("192.168.150.77", 8080, null), ip("192.168.150.77", 8080))
         assertEquals(NodeHttp.Resolved("10.42.9.9", 80, null), ip("10.42.9.9"))
@@ -138,9 +138,9 @@ class MgmtNodeHttpTest {
     @Test fun theSavedLoginOnlyOnPort80() {
         // The board's own address on another port: allowed (it is the board), but never with its saved login.
         assertEquals(NodeHttp.Resolved("192.168.150.1", 8080, null), NodeHttp.resolve(NodeHttp.Target.Ip("192.168.150.1", 8080), boards))
-        assertEquals(NodeHttp.Resolved("192.168.150.1", 80, "2884859DDD60"), NodeHttp.resolve(NodeHttp.Target.Ip("192.168.150.1", 80), boards))
+        assertEquals(NodeHttp.Resolved("192.168.150.1", 80, "0E5EA100DD60"), NodeHttp.resolve(NodeHttp.Target.Ip("192.168.150.1", 80), boards))
         // A serial target is always the board's web port.
-        assertEquals(80, NodeHttp.resolve(NodeHttp.Target.Serial("2884859DDD60"), boards).port)
+        assertEquals(80, NodeHttp.resolve(NodeHttp.Target.Serial("0E5EA100DD60"), boards).port)
     }
 
     @Test fun aSavedLoginOnlyForTheBoardsOnUsb() {
@@ -151,19 +151,19 @@ class MgmtNodeHttpTest {
                 runCatching { NodeHttp.resolve(NodeHttp.Target.Ip(a, 80), listOf(b)) }.getOrNull()?.let { a to it.loginSerial }
             }
         }.filter { it.second != null }
-        assertEquals(listOf("192.168.150.1" to "2884859DDD60"), logins)
-        assertEquals("2884859DDD60", NodeHttp.resolve(NodeHttp.Target.Serial("2884859DDD60"), boards).loginSerial)
+        assertEquals(listOf("192.168.150.1" to "0E5EA100DD60"), logins)
+        assertEquals("0E5EA100DD60", NodeHttp.resolve(NodeHttp.Target.Serial("0E5EA100DD60"), boards).loginSerial)
     }
 
     private val signedAuth = "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=" + "ab".repeat(32)
 
     @Test fun passesOnlyXHlrAuth() {
-        val r = NodeHttp.parse(JSONObject().put("target", JSONObject().put("serial", "2884859DDD60")).put("path", "/api/config")
+        val r = NodeHttp.parse(JSONObject().put("target", JSONObject().put("serial", "0E5EA100DD60")).put("path", "/api/config")
             .put("headers", JSONObject().put("x-hlr-auth", signedAuth)), 15_000)
         // Any case in, the canonical name out.
         assertEquals(mapOf("X-HLR-Auth" to signedAuth), r.headers)
         assertTrue(r.signed)
-        assertFalse(NodeHttp.parse(JSONObject("""{"target":{"serial":"2884859DDD60"},"path":"/api/status"}"""), 15_000).signed)
+        assertFalse(NodeHttp.parse(JSONObject("""{"target":{"serial":"0E5EA100DD60"},"path":"/api/status"}"""), 15_000).signed)
         fun bad(headers: Any) = code {
             NodeHttp.parse(JSONObject().put("target", JSONObject().put("ip", "10.42.1.2")).put("path", "/api/status").put("headers", headers), 15_000)
         }
@@ -198,7 +198,7 @@ class MgmtNodeHttpTest {
     }
 
     @Test fun destructivePathsNeedTheDangerousFlag() {
-        fun req(path: String, dangerous: Any? = null) = JSONObject().put("target", JSONObject().put("serial", "2884859DDD60"))
+        fun req(path: String, dangerous: Any? = null) = JSONObject().put("target", JSONObject().put("serial", "0E5EA100DD60"))
             .put("method", "POST").put("path", path).apply { if (dangerous != null) put("dangerous", dangerous) }
         for (p in listOf("/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair", "/api/factory/", "/api/Factory", "/api/USB/FlashMode/")) {
             assertEquals(p, "forbidden", code { NodeHttp.parse(req(p), 15_000) })
@@ -240,7 +240,7 @@ class MgmtNodeHttpTest {
     }
 
     @Test fun urlsAndHeaders() {
-        val r = NodeHttp.Resolved("192.168.150.1", 80, "2884859DDD60")
+        val r = NodeHttp.Resolved("192.168.150.1", 80, "0E5EA100DD60")
         assertEquals("http://192.168.150.1/api/clients?watch=1", NodeHttp.url(r, "/api/clients", listOf("watch" to "1")))
         assertEquals("http://10.42.1.2:8080/api/x?q=a%20b%26c%3Dd", NodeHttp.url(NodeHttp.Resolved("10.42.1.2", 8080, null), "/api/x", listOf("q" to "a b&c=d")))
         val h = NodeHttp.headers("admin" to "p:w")

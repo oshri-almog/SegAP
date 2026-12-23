@@ -169,7 +169,7 @@ describe("management server end to end", () => {
     }, "nodes");
     const ap = nodes.find((n) => n.name === "halow-router-dd60")!;
     const sta = nodes.find((n) => n.name === "halow-router-ddc4")!;
-    expect(ap.factoryMac).toBe("28:84:85:9D:DD:60");
+    expect(ap.factoryMac).toBe("0E:5E:A1:00:DD:60");
     expect(ap.usbAttached).toBe(true);
     expect(ap.manageable).toBe(true);
     expect(ap.position?.source).toBe("gps");
@@ -287,7 +287,7 @@ describe("management server end to end", () => {
     const put = await api("PUT", `/api/v1/nodes/${ap.id}/config`, { config: edited, baseRev: c.json.rev, apply: false, acknowledge: ["halow-radio"] }, "op");
     expect(put.status).toBe(200);
     expect(put.json.message).toContain("next reboot");
-    const board = (sim as unknown as { boardConfigs: Record<string, any> }).boardConfigs["2884859DDD60"];
+    const board = (sim as unknown as { boardConfigs: Record<string, any> }).boardConfigs["0E5EA100DD60"];
     expect(board.halow.channel).toBe(12);
     expect(board.halow.pass).toBe("halow-secret");
     const bad = structuredClone(edited);
@@ -423,7 +423,7 @@ describe("management server end to end", () => {
     const poller = new RemotePoller(db, ctx.ring, ctx.agents, ctx.ingest, () => {}, { warn() {} });
     expect(await poller.pollOnce(true)).toEqual([sta.id]);
     const staNode = (await api("GET", `/api/v1/nodes/${sta.id}`, undefined, "view")).json.node as NodeSummary;
-    expect(staNode.factoryMac).toBe("28:84:85:9D:DD:C4");
+    expect(staNode.factoryMac).toBe("0E:5E:A1:00:DD:C4");
     expect(staNode.position?.source).toBe("gps");
     expect(staNode.battery?.pct).toBe(95);
     await waitFor(async () => (await db.query("SELECT count(*)::int AS n FROM link_samples WHERE child_id = $1 AND location IS NOT NULL", [sta.id])).rows[0].n > 0, "located link samples");

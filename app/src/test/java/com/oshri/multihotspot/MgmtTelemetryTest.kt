@@ -101,7 +101,7 @@ class MgmtTelemetryTest {
 
     @Test fun rc32LinksCarryTheBoardsRawJson() {
         val link = Telemetry.Rc32Link(
-            linkId = "u1", serial = "2884859DDD60", name = "RC32 DD60", mode = "PHONE_ROUTER", enabled = true,
+            linkId = "u1", serial = "0E5EA100DD60", name = "RC32 DD60", mode = "PHONE_ROUTER", enabled = true,
             iface = "usb0", ip = "10.48.2.2", up = true, error = null,
             statusAt = 1_765_300_058_000, statusJson = """{"sys":{"fw":"1.7.0","future_field":[1,2]},"usb":{"mode":"wan"}}""",
             clientsAt = 1_765_300_057_000, clientsJson = """{"self":"rc32","units":[],"devices":[]}""",
@@ -112,7 +112,7 @@ class MgmtTelemetryTest {
         assertTrue(body.getBoolean("watch"))
         val r = body.getJSONArray("rc32").getJSONObject(0)
         assertEquals("u1", r.getString("linkId"))
-        assertEquals("2884859DDD60", r.getString("serial"))
+        assertEquals("0E5EA100DD60", r.getString("serial"))
         assertEquals("PHONE_ROUTER", r.getString("mode"))
         assertEquals("usb0", r.getString("iface"))
         // The board's address on the link, and the phone's own.

@@ -82,7 +82,7 @@ describe("HaLowRouter status parsing", () => {
         battery: { pct: 87, charging: true, tempC: 31.2 },
         location: { lat: 32.1, lon: 34.8, accM: 12, time: 1765300055000 },
       },
-      rc32: [{ linkId: "u1", serial: "2884859DDD60", up: true, nodeId: "n1", statusAt: "2026-12-21T10:00:00.000Z", status: rawStatus, clients: null }],
+      rc32: [{ linkId: "u1", serial: "0E5EA100DD60", up: true, nodeId: "n1", statusAt: "2026-12-21T10:00:00.000Z", status: rawStatus, clients: null }],
     });
     expect(t.engine?.state).toBe("RUNNING");
     expect(t.profileName).toBe("Field");

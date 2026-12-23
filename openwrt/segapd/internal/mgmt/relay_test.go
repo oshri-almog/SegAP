@@ -33,7 +33,7 @@ func relayCode(err error) string {
 const testSigned = "v1 kid=1cef34fc577dad9f nonce=00112233445566778899aabb sig=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
 func TestRelayHeaderAllowlist(t *testing.T) {
-	r, err := parseRelay(relayArgs(t, `{"target":{"serial":"2884859DDD60"},"path":"/api/config","headers":{"x-hlr-AUTH":"`+testSigned+`"}}`), 15*time.Second)
+	r, err := parseRelay(relayArgs(t, `{"target":{"serial":"0E5EA100DD60"},"path":"/api/config","headers":{"x-hlr-AUTH":"`+testSigned+`"}}`), 15*time.Second)
 	if err != nil || r.authHeader != testSigned {
 		t.Fatal(r, err)
 	}
@@ -66,21 +66,21 @@ func TestRelayHeaderAllowlist(t *testing.T) {
 func TestRelayDangerousPaths(t *testing.T) {
 	for _, p := range []string{"/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair", "/api/factory/", "/api/Factory", "/api/USB/FlashMode/"} {
 		for _, flag := range []string{"", `,"dangerous":false`, `,"dangerous":null`} {
-			_, err := parseRelay(relayArgs(t, `{"target":{"serial":"2884859DDD60"},"method":"POST","path":"`+p+`"`+flag+`}`), 15*time.Second)
+			_, err := parseRelay(relayArgs(t, `{"target":{"serial":"0E5EA100DD60"},"method":"POST","path":"`+p+`"`+flag+`}`), 15*time.Second)
 			if relayCode(err) != "forbidden" {
 				t.Errorf("%s%s: %v", p, flag, err)
 			}
 		}
-		r, err := parseRelay(relayArgs(t, `{"target":{"serial":"2884859DDD60"},"method":"POST","path":"`+p+`","dangerous":true}`), 15*time.Second)
+		r, err := parseRelay(relayArgs(t, `{"target":{"serial":"0E5EA100DD60"},"method":"POST","path":"`+p+`","dangerous":true}`), 15*time.Second)
 		if err != nil || !r.dangerous {
 			t.Errorf("%s with the flag: %v", p, err)
 		}
 	}
-	if _, err := parseRelay(relayArgs(t, `{"target":{"serial":"2884859DDD60"},"path":"/api/factory","dangerous":"yes"}`), 15*time.Second); relayCode(err) != "invalid" {
+	if _, err := parseRelay(relayArgs(t, `{"target":{"serial":"0E5EA100DD60"},"path":"/api/factory","dangerous":"yes"}`), 15*time.Second); relayCode(err) != "invalid" {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/api/mgmt/pair", "/api/reboot", "/api/config", "/api/factoryx", "/api/usb"} {
-		if _, err := parseRelay(relayArgs(t, `{"target":{"serial":"2884859DDD60"},"method":"POST","path":"`+p+`"}`), 15*time.Second); err != nil {
+		if _, err := parseRelay(relayArgs(t, `{"target":{"serial":"0E5EA100DD60"},"method":"POST","path":"`+p+`"}`), 15*time.Second); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
@@ -88,15 +88,15 @@ func TestRelayDangerousPaths(t *testing.T) {
 
 func TestRelayTargetsAndThePort80Rule(t *testing.T) {
 	boards := []usb.RelayBoard{
-		{LinkID: "u1", Serial: "2884859DDD60", Up: true, Peer: "192.168.150.1", OwnIP: "192.168.150.23", Subnet: "192.168.150.0/24",
+		{LinkID: "u1", Serial: "0E5EA100DD60", Up: true, Peer: "192.168.150.1", OwnIP: "192.168.150.23", Subnet: "192.168.150.0/24",
 			Remotes: []string{"10.42.0.0/16"}},
-		{LinkID: "u2", Serial: "2884859DDDC4", Up: false, Subnet: "10.48.2.0/24", Remotes: []string{"172.20.0.0/16"}},
+		{LinkID: "u2", Serial: "0E5EA100DDC4", Up: false, Subnet: "10.48.2.0/24", Remotes: []string{"172.20.0.0/16"}},
 	}
 	ip := func(a string, port int) (string, int, string, string) {
 		h, p, login, err := resolveRelay(&relayReq{ip: a, port: port}, boards)
 		return h, p, login, relayCode(err)
 	}
-	if h, p, l, c := ip("192.168.150.1", 80); h != "192.168.150.1" || p != 80 || l != "2884859DDD60" || c != "" {
+	if h, p, l, c := ip("192.168.150.1", 80); h != "192.168.150.1" || p != 80 || l != "0E5EA100DD60" || c != "" {
 		t.Fatal(h, p, l, c)
 	}
 	// The board's own address on another port: allowed, never with its saved login.
@@ -114,7 +114,7 @@ func TestRelayTargetsAndThePort80Rule(t *testing.T) {
 			t.Errorf("%s: %s", a, c)
 		}
 	}
-	if _, p, l, _ := resolveRelay(&relayReq{serial: "2884859DDD60"}, boards); p != 80 || l != "2884859DDD60" {
+	if _, p, l, _ := resolveRelay(&relayReq{serial: "0E5EA100DD60"}, boards); p != 80 || l != "0E5EA100DD60" {
 		t.Fatal(p, l)
 	}
 }
@@ -143,31 +143,31 @@ func TestRelayQueryOrderAndReplyHeaders(t *testing.T) {
 
 func TestPairArgs(t *testing.T) {
 	pub := strings.Repeat("7b", 32)
-	plan, serial, err := ParsePairArgs(relayArgs(t, `{"serial":"28:84:85:9d:dd:60","serverPub":"`+pub+`"}`))
-	if err != nil || serial != "2884859DDD60" || plan.ServerPub != pub || !plan.SetAdmin || !plan.SetAP || plan.AdminPass != "" ||
+	plan, serial, err := ParsePairArgs(relayArgs(t, `{"serial":"0e:5e:a1:00:dd:60","serverPub":"`+pub+`"}`))
+	if err != nil || serial != "0E5EA100DD60" || plan.ServerPub != pub || !plan.SetAdmin || !plan.SetAP || plan.AdminPass != "" ||
 		plan.AutoUpdate == nil || !*plan.AutoUpdate {
 		t.Fatalf("%+v %s %v", plan, serial, err)
 	}
-	plan, _, err = ParsePairArgs(relayArgs(t, `{"serial":"2884859DDD60","adminPass":"n3w-admin","apPass":"rescue-ap-1","autoUpdate":null}`))
+	plan, _, err = ParsePairArgs(relayArgs(t, `{"serial":"0E5EA100DD60","adminPass":"n3w-admin","apPass":"rescue-ap-1","autoUpdate":null}`))
 	if err != nil || plan.AdminPass != "n3w-admin" || plan.APPass != "rescue-ap-1" || plan.AutoUpdate != nil || plan.ServerPub != "" {
 		t.Fatalf("%+v %v", plan, err)
 	}
-	plan, _, err = ParsePairArgs(relayArgs(t, `{"serial":"2884859DDD60","setAdminPass":false,"setApPass":false,"autoUpdate":false}`))
+	plan, _, err = ParsePairArgs(relayArgs(t, `{"serial":"0E5EA100DD60","setAdminPass":false,"setApPass":false,"autoUpdate":false}`))
 	if err != nil || plan.SetAdmin || plan.SetAP || plan.AutoUpdate == nil || *plan.AutoUpdate {
 		t.Fatalf("%+v %v", plan, err)
 	}
 	for _, bad := range []string{
 		`{}`,
 		`{"serial":"nope"}`,
-		`{"serial":"2884859DDD60","serverPub":"` + strings.ToUpper(pub) + `"}`,
-		`{"serial":"2884859DDD60","serverPub":"abcd"}`,
-		`{"serial":"2884859DDD60","serverPub":5}`,
-		`{"serial":"2884859DDD60","adminPass":"abc"}`,
-		`{"serial":"2884859DDD60","adminPass":"tab\there"}`,
-		`{"serial":"2884859DDD60","apPass":"short"}`,
-		`{"serial":"2884859DDD60","setAdminPass":false,"adminPass":"n3w-admin"}`,
-		`{"serial":"2884859DDD60","setApPass":"no"}`,
-		`{"serial":"2884859DDD60","autoUpdate":"on"}`,
+		`{"serial":"0E5EA100DD60","serverPub":"` + strings.ToUpper(pub) + `"}`,
+		`{"serial":"0E5EA100DD60","serverPub":"abcd"}`,
+		`{"serial":"0E5EA100DD60","serverPub":5}`,
+		`{"serial":"0E5EA100DD60","adminPass":"abc"}`,
+		`{"serial":"0E5EA100DD60","adminPass":"tab\there"}`,
+		`{"serial":"0E5EA100DD60","apPass":"short"}`,
+		`{"serial":"0E5EA100DD60","setAdminPass":false,"adminPass":"n3w-admin"}`,
+		`{"serial":"0E5EA100DD60","setApPass":"no"}`,
+		`{"serial":"0E5EA100DD60","autoUpdate":"on"}`,
 	} {
 		if _, _, err := ParsePairArgs(relayArgs(t, bad)); relayCode(err) != "invalid" {
 			t.Errorf("%s: %v", bad, err)

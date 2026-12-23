@@ -13,24 +13,24 @@ class Rc32LinkFieldsTest {
 
     @Test fun accessPointStations() {
         val h = status(
-            """{"mode":"ap","bssid":"7A:72:64:ED:DD:C4","clients":[
-               {"mac":"78:72:64:ED:DD:60","aid":1,"state":"authorized","rssi":-58,"noise":-91,"bw":2,"last_seen_ms":120},
-               {"mac":"78:72:64:ED:DD:61","aid":2,"state":"associated","last_seen_ms":4000}]}""",
+            """{"mode":"ap","bssid":"7A:5E:A1:01:DD:C4","clients":[
+               {"mac":"78:5E:A1:01:DD:60","aid":1,"state":"authorized","rssi":-58,"noise":-91,"bw":2,"last_seen_ms":120},
+               {"mac":"78:5E:A1:01:DD:61","aid":2,"state":"associated","last_seen_ms":4000}]}""",
         )
         assertEquals(2, h.stations)
         assertEquals(0, h.peers)
-        assertEquals("7A:72:64:ED:DD:C4", h.bssid)
-        assertEquals(-58, h.clientRssi("78:72:64:ed:dd:60"))
+        assertEquals("7A:5E:A1:01:DD:C4", h.bssid)
+        assertEquals(-58, h.clientRssi("78:5e:a1:01:dd:60"))
         assertEquals(120L, h.clients[0].lastSeenMs)
         // No signal reading for it (mmipal failed): unknown, still a station.
-        assertNull(h.clientRssi("78:72:64:ED:DD:61"))
+        assertNull(h.clientRssi("78:5E:A1:01:DD:61"))
         assertNull(h.clientRssi("00:00:00:00:00:00"))
     }
 
     @Test fun stationAndMesh() {
-        val sta = status("""{"mode":"sta","connected":true,"bssid":"7A:72:64:ED:DD:C4","rssi":-71,"noise":-92}""")
+        val sta = status("""{"mode":"sta","connected":true,"bssid":"7A:5E:A1:01:DD:C4","rssi":-71,"noise":-92}""")
         assertEquals(-71, sta.rssi)
-        assertEquals("7A:72:64:ED:DD:C4", sta.bssid)
+        assertEquals("7A:5E:A1:01:DD:C4", sta.bssid)
         assertEquals(0, sta.stations)
 
         val mesh = status(

@@ -218,8 +218,8 @@ describe("what 1.9 units report", () => {
       boot: "1a2b3c4d", nonce: "00112233445566778899aabb", parentPair: { enabled: true, open: true, remainingS: 1200 } });
     expect(parseMgmtAnswer({ ok: true })).toBeNull();
     expect(parseFwup({ installed: "1.9.0", state: "idle", pending_verify: true, remaining_s: 30 })).toMatchObject({ installed: "1.9.0", pendingVerify: true, remainingS: 30 });
-    const c = parseClients({ units: [{ name: "a", fm: "2884859dddc4", mg: 2 }, { name: "b", fm: "nope", mg: 7 }] })!;
-    expect(c.units.map((u) => [u.fm, u.mg])).toEqual([["28:84:85:9D:DD:C4", 2], [null, null]]);
+    const c = parseClients({ units: [{ name: "a", fm: "0e5ea100ddc4", mg: 2 }, { name: "b", fm: "nope", mg: 7 }] })!;
+    expect(c.units.map((u) => [u.fm, u.mg])).toEqual([["0E:5E:A1:00:DD:C4", 2], [null, null]]);
     expect(versionCmp("1.9.0", "1.8.12")).toBe(1);
     expect(versionCmp("1.9.0-rc1", "1.9.0")).toBe(0);
   });

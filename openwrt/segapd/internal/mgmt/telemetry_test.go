@@ -34,7 +34,7 @@ func TestBuildTelFollowsTheSchema(t *testing.T) {
 	}
 	in := TelInputs{
 		NowMs: 1765300060000, ConfigRev: "9f2c", Config: cfg, Status: st,
-		Links: []usb.LinkTelemetry{{ID: "u1", Serial: "2884859DDD60", Name: "RC32 DD60", Mode: "RC32_ROUTER", Enabled: true, Iface: "usb0",
+		Links: []usb.LinkTelemetry{{ID: "u1", Serial: "0E5EA100DD60", Name: "RC32 DD60", Mode: "RC32_ROUTER", Enabled: true, Iface: "usb0",
 			Peer: "192.168.172.1", OwnIP: "192.168.172.100", Up: true, Status: json.RawMessage(`{"fw":"1.8.1"}`), StatusAt: 1765300058000,
 			Clients: json.RawMessage(`[1]`), ClientsAt: 1765300058000}},
 		Nodes: map[string]*ts.NodeStatus{"g2": {State: "NeedsLogin", Hostname: "segap-guests", AuthURL: "https://login.tailscale.com/a/x",

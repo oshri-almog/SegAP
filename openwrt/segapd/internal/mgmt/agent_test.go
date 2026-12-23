@@ -219,7 +219,7 @@ func (h *fakeHost) PairBoard(serial string, plan usb.PairPlan) (*usb.PairOutcome
 	h.mu.Lock()
 	h.pairs = append(h.pairs, plan)
 	h.mu.Unlock()
-	if serial == "2884859DDDC4" {
+	if serial == "0E5EA100DDC4" {
 		return nil, &usb.PairError{Code: "busy", Message: "wait until the board has finished: setting up the board"}
 	}
 	pass := "Gen3ratedPassw0rd"
@@ -256,7 +256,7 @@ func (h *fakeHost) BoardSerials() []string {
 }
 
 func (h *fakeHost) LinkOfSerial(serial string) string {
-	if serial == "2884859DDD60" {
+	if serial == "0E5EA100DD60" {
 		return "u1"
 	}
 	return ""
@@ -458,7 +458,7 @@ func TestAgentSession(t *testing.T) {
 	fs := newFakeServer(t, false)
 	logs := &logCapture{}
 	h := newFakeHost()
-	h.relay = []usb.RelayBoard{{LinkID: "u1", Serial: "2884859DDD60", Up: true, Peer: "192.168.4.1", OwnIP: "192.168.4.2",
+	h.relay = []usb.RelayBoard{{LinkID: "u1", Serial: "0E5EA100DD60", Up: true, Peer: "192.168.4.1", OwnIP: "192.168.4.2",
 		Subnet: "192.168.4.0/24", Remotes: []string{"192.168.150.0/24", "10.42.0.0/16"}}}
 	a, f := newAgent(h, logs, &Dialer{Timeout: 5 * time.Second})
 	res, err := a.Enroll(EnrollParams{ServerURL: fs.srv.URL + "/", Code: " K7Q2-M9XD-4H "})
@@ -592,7 +592,7 @@ func TestAgentSession(t *testing.T) {
 	}
 	// A board plugged in.
 	h.mu.Lock()
-	h.serials = []string{"2884859DDD60"}
+	h.serials = []string{"0E5EA100DD60"}
 	h.mu.Unlock()
 	for {
 		evt = read(t, c, "evt", &seen)
@@ -600,7 +600,7 @@ func TestAgentSession(t *testing.T) {
 			break
 		}
 	}
-	if d := evt["data"].(map[string]any); d["serial"] != "2884859DDD60" || d["linkId"] != "u1" {
+	if d := evt["data"].(map[string]any); d["serial"] != "0E5EA100DD60" || d["linkId"] != "u1" {
 		t.Fatalf("%v", evt)
 	}
 
@@ -668,7 +668,7 @@ func TestAgentSession(t *testing.T) {
 	h.locked(func() { h.pingDelay = 0 })
 
 	// node.http: the board by serial (its saved login), a unit on its HaLow network (no login), refusals.
-	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "28:84:85:9D:DD:60"}, "method": "GET", "path": "/api/status",
+	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "0E:5E:A1:00:DD:60"}, "method": "GET", "path": "/api/status",
 		"query": map[string]any{"watch": "1"}}, 5000, &seen)
 	if d := r["data"].(map[string]any); r["ok"] != true || d["status"] != 200.0 || d["body"] != `{"ok":true}` {
 		t.Fatalf("node.http %v", r)
@@ -689,14 +689,14 @@ func TestAgentSession(t *testing.T) {
 		t.Fatalf("%v", r)
 	}
 	// The answer's X-HLR-* headers come back under their names (nothing else).
-	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status"}, 5000, &seen)
+	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/api/status"}, 5000, &seen)
 	if hd := r["data"].(map[string]any)["headers"].(map[string]any); len(hd) != 2 || hd["X-HLR-RSig"] != strings.Repeat("e", 64) ||
 		hd["X-HLR-Next"] != "112233445566778899aabbcc" {
 		t.Fatalf("%v", r)
 	}
 	// A signed request: X-HLR-Auth passed through, no Basic auth even to the board with a saved login.
 	signed := "v1 kid=1cef34fc577dad9f nonce=00112233445566778899aabb sig=" + strings.Repeat("c", 64)
-	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/config",
+	r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "method": "POST", "path": "/api/config",
 		"query": map[string]any{"if_rev": "0123456789abcdef", "confirm_s": "120"}, "body": "{}", "contentType": "application/json",
 		"headers": map[string]any{"x-hlr-auth": signed}}, 5000, &seen)
 	h.locked(func() { calls = append([]string{}, h.httpCalls...) })
@@ -715,14 +715,14 @@ func TestAgentSession(t *testing.T) {
 		args map[string]any
 		code string
 	}{
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status", "headers": map[string]any{"Authorization": "Basic x"}}, "invalid"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status", "headers": map[string]any{"X-HLR-Auth": signed},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/api/status", "headers": map[string]any{"Authorization": "Basic x"}}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/api/status", "headers": map[string]any{"X-HLR-Auth": signed},
 			"auth": map[string]any{"user": "admin", "pass": "x"}}, "invalid"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/status", "headers": map[string]any{"X-HLR-Auth": signed + "\r\nX: 1"}}, "invalid"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/factory"}, "forbidden"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/usb/flashmode", "dangerous": false}, "forbidden"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/mgmt/unpair"}, "forbidden"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/factory", "dangerous": "yes"}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/api/status", "headers": map[string]any{"X-HLR-Auth": signed + "\r\nX: 1"}}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "method": "POST", "path": "/api/factory"}, "forbidden"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "method": "POST", "path": "/api/usb/flashmode", "dangerous": false}, "forbidden"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "method": "POST", "path": "/api/mgmt/unpair"}, "forbidden"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "method": "POST", "path": "/api/factory", "dangerous": "yes"}, "invalid"},
 		// Listed by the board or not routed: no target.
 		{map[string]any{"target": map[string]any{"ip": "10.43.0.7"}, "path": "/api/status"}, "forbidden"},
 	} {
@@ -734,17 +734,17 @@ func TestAgentSession(t *testing.T) {
 	if len(calls) != before {
 		t.Fatalf("refused calls were sent: %v", calls[before:])
 	}
-	if r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "method": "POST", "path": "/api/factory",
+	if r = call(t, c, "node.http", map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "method": "POST", "path": "/api/factory",
 		"dangerous": true}, 5000, &seen); r["ok"] != true {
 		t.Fatalf("%v", r)
 	}
 
 	// usb.pair: the board's answer goes back unchanged; refusals keep their code.
 	pub := strings.Repeat("7b", 32)
-	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDD60"}, 5000, &seen); errCode(r) != "invalid" {
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "0E5EA100DD60"}, 5000, &seen); errCode(r) != "invalid" {
 		t.Fatalf("a timeout too short for the console: %v", r)
 	}
-	r = call(t, c, "usb.pair", map[string]any{"serial": "28:84:85:9d:dd:60", "serverPub": pub}, 60000, &seen)
+	r = call(t, c, "usb.pair", map[string]any{"serial": "0e:5e:a1:00:dd:60", "serverPub": pub}, 60000, &seen)
 	if d, _ := r["data"].(map[string]any); r["ok"] != true || d["mgmt"] != true || d["pair"].(map[string]any)["kid"] != "1cef34fc577dad9f" ||
 		d["login"].(map[string]any)["pass"] != "Gen3ratedPassw0rd" {
 		t.Fatalf("%v", r)
@@ -754,10 +754,10 @@ func TestAgentSession(t *testing.T) {
 			t.Fatalf("%+v", p)
 		}
 	})
-	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDDC4"}, 60000, &seen); errCode(r) != "busy" {
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "0E5EA100DDC4"}, 60000, &seen); errCode(r) != "busy" {
 		t.Fatalf("%v", r)
 	}
-	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDD60", "serverPub": strings.ToUpper(pub)}, 60000, &seen); errCode(r) != "invalid" {
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "0E5EA100DD60", "serverPub": strings.ToUpper(pub)}, 60000, &seen); errCode(r) != "invalid" {
 		t.Fatalf("%v", r)
 	}
 	if strings.Contains(logs.text(), "Gen3ratedPassw0rd") {
@@ -771,9 +771,9 @@ func TestAgentSession(t *testing.T) {
 		{map[string]any{"target": map[string]any{"ip": "192.168.4.2"}, "path": "/api/status"}, "forbidden"},
 		{map[string]any{"target": map[string]any{"ip": "10.9.9.9"}, "path": "/api/status"}, "forbidden"},
 		{map[string]any{"target": map[string]any{"serial": "AAAAAAAAAAAA"}, "path": "/api/status"}, "unavailable"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/../etc"}, "invalid"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/cgi-bin/x"}, "invalid"},
-		{map[string]any{"target": map[string]any{"serial": "2884859DDD60"}, "path": "/api/x", "method": "DELETE"}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/api/../etc"}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/cgi-bin/x"}, "invalid"},
+		{map[string]any{"target": map[string]any{"serial": "0E5EA100DD60"}, "path": "/api/x", "method": "DELETE"}, "invalid"},
 	} {
 		if r = call(t, c, "node.http", bad.args, 5000, &seen); errCode(r) != bad.code {
 			t.Errorf("%v: %v", bad.args, r)
@@ -781,9 +781,9 @@ func TestAgentSession(t *testing.T) {
 	}
 
 	// rc32.login.set
-	r = call(t, c, "rc32.login.set", map[string]any{"serial": "2884859ddd60", "user": "admin", "pass": "n3w-pass"}, 5000, &seen)
+	r = call(t, c, "rc32.login.set", map[string]any{"serial": "0e5ea100dd60", "user": "admin", "pass": "n3w-pass"}, 5000, &seen)
 	h.locked(func() {
-		if r["ok"] != true || h.logins["2884859DDD60"] != [2]string{"admin", "n3w-pass"} {
+		if r["ok"] != true || h.logins["0E5EA100DD60"] != [2]string{"admin", "n3w-pass"} {
 			t.Fatalf("%v %v", r, h.logins)
 		}
 	})

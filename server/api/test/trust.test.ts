@@ -13,7 +13,7 @@ import { RemotePoller } from "../src/services/poller.js";
 import { sleep, startServer, waitFor, type TestServer } from "./harness.js";
 
 type J = Record<string, unknown>;
-const USB = "2884859DDD60";
+const USB = "0E5EA100DD60";
 const AP = "halow-router-dd60";
 const STA = "halow-router-ddc4";
 

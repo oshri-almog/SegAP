@@ -218,7 +218,7 @@ describe("routers", { timeout: 60_000 }, () => {
     // an RC32 that is the router and an internet source may be a network's uplink
     const usb = readPhoneConfig({
       ...structuredClone(routerConfig),
-      usbLinks: [{ id: "u1", name: "RC32", serial: "2884859DDD60", mode: "RC32_ROUTER", internetSource: true }],
+      usbLinks: [{ id: "u1", name: "RC32", serial: "0E5EA100DD60", mode: "RC32_ROUTER", internetSource: true }],
       groups: [{ ...routerConfig.groups[0]!, uplink: "usb:u1" }],
     });
     expect(validateRouterConfig(usb)).toEqual([]);

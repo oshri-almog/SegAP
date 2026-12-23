@@ -40,13 +40,13 @@ class WidgetTreeTest {
         id = "g2", name = "Guests", password = "password-g2", gateway = "192.168.45.1", prefix = 24,
         dhcpStart = "192.168.45.100", dhcpEnd = "192.168.45.200",
     )
-    private val dd60Link = UsbLink(id = "u2", name = "RC32 DD60", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.2.1", peerIp = "10.48.2.2")
+    private val dd60Link = UsbLink(id = "u2", name = "RC32 DD60", serial = "0E5EA100DD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.2.1", peerIp = "10.48.2.2")
     private val config = HotspotConfig(ssid = "Test", channel = 6, bssid = "02:00:00:00:00:01", groups = listOf(home, guests), usbLinks = listOf(dd60Link))
 
-    private val phoneHostMac = "2e:84:85:9d:dd:61"
+    private val phoneHostMac = "2e:5e:a1:00:dd:61"
     private val usbUp = UsbStatus(
         running = true,
-        devices = listOf(UsbDevice("2884859DDD60", "usb0", phoneHostMac, "1.6.0", UsbDevice.PID_NETWORK, "ttyACM0")),
+        devices = listOf(UsbDevice("0E5EA100DD60", "usb0", phoneHostMac, "1.6.0", UsbDevice.PID_NETWORK, "ttyACM0")),
         links = listOf(UsbLinkStatus("u2", "up", "usb0", "10.48.2.1", "10.48.2.2", 24, null, null, null)),
     )
 
@@ -54,10 +54,10 @@ class WidgetTreeTest {
     private val dd60Json = """
         {"self":"halow-router-dd60","share":true,"units":[
          {"name":"halow-router-dd60","ip":"10.48.2.2","mac":"","parent":"","gw":"10.48.2.1","fw":"1.6.0","self":true,"age_s":0},
-         {"name":"halow-router-ddc4","ip":"192.168.150.100","mac":"78:72:64:ED:DD:C4","parent":"halow-router-dd60","gw":"192.168.150.1","fw":"1.6.0","self":false,"age_s":8}],
+         {"name":"halow-router-ddc4","ip":"192.168.150.100","mac":"78:5E:A1:01:DD:C4","parent":"halow-router-dd60","gw":"192.168.150.1","fw":"1.6.0","self":false,"age_s":8}],
         "devices":[
-         {"mac":"78:72:64:ED:DD:C4","ip":"192.168.150.100","iface":"halow","host":"halow-router-ddc4","rssi":-16,"noise":-89,"state":"authorized","aid":1,"unit":"halow-router-dd60","kind":"router","dhcp":true,"active":true,"last_seen_s":0,"lease_s":562,"local":true},
-         {"mac":"28:84:85:9D:DD:C5","ip":"192.168.229.100","iface":"usb","host":"Tab-S8","rssi":null,"noise":null,"state":null,"aid":null,"unit":"halow-router-ddc4","kind":"client","dhcp":true,"active":true,"last_seen_s":9,"lease_s":null,"local":false}]}
+         {"mac":"78:5E:A1:01:DD:C4","ip":"192.168.150.100","iface":"halow","host":"halow-router-ddc4","rssi":-16,"noise":-89,"state":"authorized","aid":1,"unit":"halow-router-dd60","kind":"router","dhcp":true,"active":true,"last_seen_s":0,"lease_s":562,"local":true},
+         {"mac":"28:5E:A1:00:DD:C5","ip":"192.168.229.100","iface":"usb","host":"Tab-S8","rssi":null,"noise":null,"state":null,"aid":null,"unit":"halow-router-ddc4","kind":"client","dhcp":true,"active":true,"last_seen_s":9,"lease_s":null,"local":false}]}
     """.trimIndent()
 
     private fun build(
@@ -147,7 +147,7 @@ class WidgetTreeTest {
         )
         assertEquals(listOf(WidgetRowKind.PHONE, WidgetRowKind.ROUTER, WidgetRowKind.ROUTER, WidgetRowKind.DEVICE), rows.map { it.kind })
         assertEquals(listOf(MapColor.Link(0), MapColor.Conn(MapConn.HALOW), MapColor.Conn(MapConn.USB)), rows.drop(1).map { it.color })
-        assertEquals(listOf("phone", "unit:halow-router-dd60", "unit:halow-router-ddc4", "dev:28:84:85:9d:dd:c5"), rows.map { it.key })
+        assertEquals(listOf("phone", "unit:halow-router-dd60", "unit:halow-router-ddc4", "dev:28:5e:a1:00:dd:c5"), rows.map { it.key })
     }
 
     @Test fun guidesBelowAnAncestorWithMoreToComeAndAfterTheLast() {

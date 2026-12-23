@@ -20,12 +20,12 @@ class MgmtPreparedReportsTest {
         try {
             val r = PreparedReports(File(dir, "mgmt-prepared.json"))
             r.add(outcome("0E5EA1000042", "first"), null, 1_000)
-            r.add(outcome("2884859DDD60", "other"), "u1", 2_000)
+            r.add(outcome("0E5EA100DD60", "other"), "u1", 2_000)
             // Prepared again before it was reported: only the newest login counts.
             r.add(outcome("0E5EA1000042", "second"), null, 3_000)
             // Survives a restart of the app.
             val again = PreparedReports(File(dir, "mgmt-prepared.json")).all()
-            assertEquals(listOf("2884859DDD60", "0E5EA1000042"), again.map { it.data.getString("serial") })
+            assertEquals(listOf("0E5EA100DD60", "0E5EA1000042"), again.map { it.data.getString("serial") })
             val d = again.last().data
             assertEquals("second", d.getJSONObject("login").getString("pass"))
             assertEquals("Rescue-second", d.getString("apPass"))

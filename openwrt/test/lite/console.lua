@@ -40,17 +40,17 @@ check("an unknown command: ERR (the leading newline's ERR and the command's)", r
 -- the direction switch: a USB manager whose scan has the board on ttyACM7
 local usb = require "sg.usb"
 local m = usb.new(sys, usb.defaultPaths(), function(fmt, ...) io.stderr:write(fmt:format(...), "\n") end)
-m.scanRes = { boards = { { serial = "2884859DDD60", product = "4071", tty = "ttyACM7", iface = "eth9", dev = "1-1" } }, others = {} }
-local link = assert(C.parseLink({ id = "u1", name = "Board", serial = "2884859DDD60", mode = "PHONE_ROUTER", gateway = "10.48.3.1",
+m.scanRes = { boards = { { serial = "0E5EA100DD60", product = "4071", tty = "ttyACM7", iface = "eth9", dev = "1-1" } }, others = {} }
+local link = assert(C.parseLink({ id = "u1", name = "Board", serial = "0E5EA100DD60", mode = "PHONE_ROUTER", gateway = "10.48.3.1",
 	prefix = 24, peerIp = "10.48.3.2", dns1 = "1.1.1.1", dns2 = "8.8.8.8" }))
-local perr = m:withConsole("2884859DDD60", function(talk) return m:pushMode(link, nil, talk) end)
+local perr = m:withConsole("0E5EA100DD60", function(talk) return m:pushMode(link, nil, talk) end)
 check("pushMode (router is the router): status, config, config set confirmed", perr == nil, perr)
 local logf = io.open("/tmp/board-commands.log")
 local cmds = logf and logf:read("a") or ""
 if logf then logf:close() end
 check("the board got the uplink settings, wan_admin on (it had none)", cmds:find('config set {"usb":{"mode":"wan","wan_admin":true},"wan":{"ifs":{"usb":{"dhcp":false,"dns1":"1.1.1.1","dns2":"8.8.8.8","gw":"10.48.3.1","ip":"10.48.3.2","mask":"255.255.255.0"}}}}', 1, true), cmds)
 link.mode = "RC32_ROUTER"
-perr = m:withConsole("2884859DDD60", function(talk) return m:pushMode(link, nil, talk) end)
+perr = m:withConsole("0E5EA100DD60", function(talk) return m:pushMode(link, nil, talk) end)
 check('pushMode (the board is the router): config set {"usb":{"mode":"lan"}}', perr == nil, perr)
 -- The board's HTTP API (port 80 here, as on a board): Basic auth with the stored login, a pending password after
 -- a 401, chunked answers, X-Requested-With.
@@ -84,16 +84,16 @@ if mode == "termios" then
 		end
 	end)
 	local logins = B.logins(sys, "/tmp/rc32.json")
-	logins:setPending("2884859DDD60", "newpass1")
-	local api = B.api("127.0.0.1", "2884859DDD60", logins)
+	logins:setPending("0E5EA100DD60", "newpass1")
+	local api = B.api("127.0.0.1", "0E5EA100DD60", logins)
 	local v, aerr = api:get("/api/status")
 	check("board API: 401 with the saved login, then the pending password works", v and v.sys.fw == "1.8.1", aerr and aerr.message)
-	local l = logins:get("2884859DDD60")
+	local l = logins:get("0E5EA100DD60")
 	check("the pending password became the login (rc32.json 0600)", l.pass == "newpass1" and l.pendingPass == "" and
 		io.popen("ls -l /tmp/rc32.json"):read("a"):sub(1, 10) == "-rw-------", json.encode(l))
 	check("Basic auth and X-Requested-With: SegAP on every call", #seen == 2 and seen[1]:find("Basic " .. U.b64("admin:admin"), 1, true)
 		and seen[2]:find("SegAP", 1, true), table.concat(seen, "\n"))
-	logins:set("2884859DDD60", "admin", "wrong")
+	logins:set("0E5EA100DD60", "admin", "wrong")
 	local _, werr = api:get("/api/status")
 	check("a wrong password: 'Wrong board password'", werr and werr.message == "Wrong board password", werr and werr.message)
 	local _, uerr = B.api("127.0.0.9", "X", logins):get("/api/status")

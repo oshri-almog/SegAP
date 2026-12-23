@@ -83,7 +83,7 @@ class MgmtAgentOpsTest {
         override fun boards() = listOf(
             // The engine routes the HaLow LAN behind the board (10.42.0.0/16); a unit there picks no login.
             NodeHttp.Board(
-                "u1", "2884859DDD60", true, "192.168.150.1", "192.168.150.23", Ipv4.parseCidr("192.168.150.0/24"),
+                "u1", "0E5EA100DD60", true, "192.168.150.1", "192.168.150.23", Ipv4.parseCidr("192.168.150.0/24"),
                 listOfNotNull(Ipv4.parseCidr("192.168.150.0/24"), Ipv4.parseCidr("10.42.0.0/16")),
             ),
         )
@@ -238,7 +238,7 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun configPutLeavesALinksDirectionToTheApp() {
-        val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.RC32_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2")
+        val link = UsbLink(id = "u1", name = "Roof", serial = "0E5EA100DD60", mode = UsbLinkMode.RC32_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2")
         host.config = host.config.copy(usbLinks = listOf(link))
         val turned = put(host.config.copy(usbLinks = listOf(link.copy(mode = UsbLinkMode.PHONE_ROUTER))))
         assertEquals("invalid", errorCode(turned))
@@ -246,19 +246,19 @@ class MgmtAgentOpsTest {
         assertNull(host.saved)
         // Its other settings (and a new link, in any direction) are saved.
         assertTrue(put(host.config.copy(usbLinks = listOf(link.copy(name = "Shed")))).getBoolean("ok"))
-        val added = link.copy(id = "u2", name = "Mast", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
+        val added = link.copy(id = "u2", name = "Mast", serial = "0E5EA100DDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         assertTrue(put(host.config.copy(usbLinks = host.config.usbLinks + added)).getBoolean("ok"))
     }
 
     @Test fun configPutLeavesAManagedHalowNetworkToTheApp() {
         // The RC32's NAT changes over its console first: the server can't switch it with a config.
-        val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2")
+        val link = UsbLink(id = "u1", name = "Roof", serial = "0E5EA100DD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2")
         host.config = host.config.copy(usbLinks = listOf(link))
         val on = put(host.config.copy(usbLinks = listOf(link.copy(managedHalow = true))))
         assertEquals("invalid", errorCode(on))
         assertTrue(problems(on).single().startsWith("Roof: turn the managed HaLow network on or off in the app"))
         // A new link can't come managed either; other changes of a managed link are fine.
-        assertEquals("invalid", errorCode(put(host.config.copy(usbLinks = listOf(link, link.copy(id = "u2", serial = "2884859DDDC4", gateway = "10.48.3.1", peerIp = "10.48.3.2", managedHalow = true))))))
+        assertEquals("invalid", errorCode(put(host.config.copy(usbLinks = listOf(link, link.copy(id = "u2", serial = "0E5EA100DDC4", gateway = "10.48.3.1", peerIp = "10.48.3.2", managedHalow = true))))))
         host.config = host.config.copy(usbLinks = listOf(link.copy(managedHalow = true)))
         assertTrue(put(host.config.copy(usbLinks = listOf(link.copy(managedHalow = true, name = "Mast")))).getBoolean("ok"))
         assertTrue(host.saved!!.usbLinks.single().managedHalow)
@@ -266,7 +266,7 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun configPutChangesUsbLinksOnlyWithRoot() {
-        val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2", enabled = false)
+        val link = UsbLink(id = "u1", name = "Roof", serial = "0E5EA100DD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2", enabled = false)
         host.config = host.config.copy(usbLinks = listOf(link))
         host.root = false
         // Switched on (or readdressed) without root: neither the engine nor the board would get it. Not saved.
@@ -286,7 +286,7 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun configPutRefusesWhenTheAppChangedTheConfigDuringTheRootCheck() {
-        val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2", enabled = false)
+        val link = UsbLink(id = "u1", name = "Roof", serial = "0E5EA100DD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2", enabled = false)
         host.config = host.config.copy(usbLinks = listOf(link))
         val base = host.config
         // The user edits the hotspot in the app while su answers: the server's put must not overwrite it.
@@ -448,7 +448,7 @@ class MgmtAgentOpsTest {
 
     @Test fun nodeHttpSignedRequestPassesXHlrAuthAndNoBasic() {
         host.replyHeaders = listOf("X-HLR-RSig" to "ee".repeat(32), "X-HLR-Next" to "112233445566778899aabbcc", "Connection" to "close")
-        val args = JSONObject().put("target", JSONObject().put("serial", "2884859DDD60")).put("method", "POST").put("path", "/api/config")
+        val args = JSONObject().put("target", JSONObject().put("serial", "0E5EA100DD60")).put("method", "POST").put("path", "/api/config")
             .put("query", JSONObject().put("if_rev", "0123456789abcdef").put("confirm_s", "120"))
             .put("body", "{}").put("contentType", "application/json").put("headers", JSONObject().put("X-HLR-Auth", signedAuth))
         val d = req("node.http", args.toString()).getJSONObject("data")
@@ -473,11 +473,11 @@ class MgmtAgentOpsTest {
     @Test fun nodeHttpRefusesDestructivePathsUnlessDangerous() {
         val calls = host.httpCalls
         for (p in listOf("/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair")) {
-            val r = req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"POST","path":"$p"}""")
+            val r = req("node.http", """{"target":{"serial":"0E5EA100DD60"},"method":"POST","path":"$p"}""")
             assertEquals(p, "forbidden", errorCode(r))
         }
         assertEquals(calls, host.httpCalls)
-        assertTrue(req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"POST","path":"/api/factory","dangerous":true}""").getBoolean("ok"))
+        assertTrue(req("node.http", """{"target":{"serial":"0E5EA100DD60"},"method":"POST","path":"/api/factory","dangerous":true}""").getBoolean("ok"))
         assertEquals("http://192.168.150.1/api/factory", host.lastHttp!!.first)
     }
 
@@ -504,7 +504,7 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun nodeHttpUsesTheSavedLoginAndTheAllowlist() {
-        val d = req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"GET","path":"/api/status"}""").getJSONObject("data")
+        val d = req("node.http", """{"target":{"serial":"0E5EA100DD60"},"method":"GET","path":"/api/status"}""").getJSONObject("data")
         assertEquals(200, d.getInt("status"))
         assertEquals("""{"fw":"1.7.0"}""", d.getString("body"))
         val (url, headers) = host.lastHttp!!
@@ -512,7 +512,7 @@ class MgmtAgentOpsTest {
         assertEquals("SegAP", headers["X-Requested-With"])
         assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("admin:secret".toByteArray()), headers["Authorization"])
         assertEquals("forbidden", errorCode(req("node.http", """{"target":{"ip":"192.168.44.1"},"path":"/api/status"}""")))
-        assertEquals("invalid", errorCode(req("node.http", """{"target":{"serial":"2884859DDD60"},"path":"/"}""")))
+        assertEquals("invalid", errorCode(req("node.http", """{"target":{"serial":"0E5EA100DD60"},"path":"/"}""")))
         assertEquals("unavailable", errorCode(req("node.http", """{"target":{"serial":"AABBCCDDEEFF"},"path":"/api/status"}""")))
     }
 
@@ -564,10 +564,10 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun boardLogin() {
-        assertTrue(req("rc32.login.set", """{"serial":"28:84:85:9d:dd:60","user":"admin","pass":"n3w"}""").getBoolean("ok"))
-        assertEquals(Triple("2884859DDD60", "admin", "n3w"), host.login)
+        assertTrue(req("rc32.login.set", """{"serial":"0e:5e:a1:00:dd:60","user":"admin","pass":"n3w"}""").getBoolean("ok"))
+        assertEquals(Triple("0E5EA100DD60", "admin", "n3w"), host.login)
         assertEquals("invalid", errorCode(req("rc32.login.set", """{"serial":"x","user":"admin","pass":"n3w"}""")))
-        assertEquals("invalid", errorCode(req("rc32.login.set", """{"serial":"2884859DDD60","user":"admin"}""")))
+        assertEquals("invalid", errorCode(req("rc32.login.set", """{"serial":"0E5EA100DD60","user":"admin"}""")))
     }
 
     @Test fun slowOpsTimeOutAndFailuresAreReported() {
@@ -601,8 +601,8 @@ class MgmtAgentOpsTest {
 
     @Test fun confirmArmChecksEveryEntryLikeNodeHttp() {
         val ok = arm(
-            "job17-lq3k2x", confirm("""{"serial":"2884859DDD60"}""", "1a2b3c4d5e6f7081"), confirm("""{"ip":"10.42.0.100"}""", "77aa01c3e9d2b456"),
-            confirm("""{"via":{"serial":"2884859DDD60","port":8080,"token":"$token"},"ip":"192.168.77.9","port":80}""", "99bb01c3e9d2b456"),
+            "job17-lq3k2x", confirm("""{"serial":"0E5EA100DD60"}""", "1a2b3c4d5e6f7081"), confirm("""{"ip":"10.42.0.100"}""", "77aa01c3e9d2b456"),
+            confirm("""{"via":{"serial":"0E5EA100DD60","port":8080,"token":"$token"},"ip":"192.168.77.9","port":80}""", "99bb01c3e9d2b456"),
         )
         val r = req("node.confirm.arm", ok)
         assertTrue(r.toString(), r.getBoolean("ok"))
@@ -619,7 +619,7 @@ class MgmtAgentOpsTest {
             arm("a", c.replace("\"body\":\"\"", "\"dangerous\":false")),
             arm("a", c.replace("\"body\":\"\"", "\"auth\":{\"user\":\"admin\",\"pass\":\"x\"}")),
             arm("a", confirm("""{"ip":"192.168.77.1"}""", "77aa01c3e9d2b456")), // not routed: node.http says forbidden
-            arm("a", confirm("""{"serial":"2884859DDDC4"}""", "77aa01c3e9d2b456")), // not on this phone's USB
+            arm("a", confirm("""{"serial":"0E5EA100DDC4"}""", "77aa01c3e9d2b456")), // not on this phone's USB
         ).withIndex()) assertEquals("case $i", "invalid", errorCode(req("node.confirm.arm", bad)))
         // at most 8 arms: a ninth new id is busy, the same id replaces it
         for (i in 2..8) assertTrue(req("node.confirm.arm", arm("arm-$i", c)).getBoolean("ok"))
@@ -680,7 +680,7 @@ class MgmtAgentOpsTest {
         val b64 = java.util.Base64.getEncoder().encodeToString(img)
         val put = req("node.blob.put", """{"blobId":"tiny","size":${img.size},"sha256":"$sha","offset":0,"data":"$b64"}""")
         assertTrue(put.toString(), put.getJSONObject("data").getBoolean("complete"))
-        val upload = """{"target":{"via":{"serial":"2884859DDD60","port":8080,"token":"$token"},"ip":"192.168.77.9","port":80},"method":"POST",
+        val upload = """{"target":{"via":{"serial":"0E5EA100DD60","port":8080,"token":"$token"},"ip":"192.168.77.9","port":80},"method":"POST",
             "path":"/api/ota","query":{"size":"${img.size}","sha256":"$sha"},"headers":{"X-HLR-Auth":"$signed"},
             "bodyBlob":{"blobId":"tiny","field":"firmware","filename":"tiny.bin"},"timeoutMs":120000}"""
         assertTrue(req("node.http", upload, 130_000).getBoolean("ok"))

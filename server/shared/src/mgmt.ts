@@ -55,7 +55,7 @@ export function kidOf(key: Buffer): string {
   return createHash("sha256").update(Buffer.concat([utf8("HLR1 kid"), key])).digest("hex").slice(0, 16);
 }
 
-/** "28:84:85:9D:DD:EC" (any separators, any case) → "2884859DDDEC"; null when it is not a MAC. */
+/** "28:5E:A1:00:DD:EC" (any separators, any case) → "285EA100DDEC"; null when it is not a MAC. */
 export function fmOf(mac: string | null | undefined): string | null {
   if (!mac) return null;
   const hex = mac.replace(/[^0-9a-fA-F]/g, "").toUpperCase();

@@ -148,7 +148,7 @@ export function defaultConfig(): J {
         wifiMode: "KEEP", strictIsolation: true, band5: false, channel5: 0, txPower: 0, bandwidth40: false, macMode: "RANDOM" },
     ],
     activeProfile: "p1",
-    usbLinks: [{ id: "u1", name: "RC32 DD60", serial: "2884859DDD60", mode: "PHONE_ROUTER", enabled: true, gateway: "10.48.2.1",
+    usbLinks: [{ id: "u1", name: "RC32 DD60", serial: "0E5EA100DD60", mode: "PHONE_ROUTER", enabled: true, gateway: "10.48.2.1",
       prefix: 24, peerIp: "10.48.2.2", dns1: "1.1.1.1", dns2: "8.8.8.8", internet: true, tailscale: false, canReach: [],
       remoteSubnets: ["192.168.150.0/24"], internetSource: false, otherAppsMayReach: false }],
   };
@@ -196,7 +196,7 @@ export class SimAgent {
   received: J[] = [];
   /** Set: the board stopped answering at this time and the phone keeps sending its last answer. */
   boardFrozenAt: number | null = null;
-  /** Boards that do not answer node.http (the op fails with "unavailable"): "2884859DDD60" (USB) or "remote". */
+  /** Boards that do not answer node.http (the op fails with "unavailable"): "0E5EA100DD60" (USB) or "remote". */
   unreachable = new Set<string>();
   /** The board logins the server gave the app (`rc32.login.set`), by serial. */
   boardLogins: Record<string, { user: string; pass: string }> = {};
@@ -213,12 +213,12 @@ export class SimAgent {
    * Each board's running admin login, which its web server checks (null: none, every call is let in). Like the
    * firmware, a saved config's login runs once it is applied (a reboot).
    */
-  runningLogins: Record<string, { user: string; pass: string } | null> = { "2884859DDD60": null, remote: null };
+  runningLogins: Record<string, { user: string; pass: string } | null> = { "0E5EA100DD60": null, remote: null };
   private timer: NodeJS.Timeout | null = null;
   private t0 = Date.now();
   private seed = 42;
   private boardConfigs: Record<string, J> = {
-    "2884859DDD60": { sys: { hostname: "halow-router-dd60", admin_user: "admin", admin_pass: "", remote_admin: false },
+    "0E5EA100DD60": { sys: { hostname: "halow-router-dd60", admin_user: "admin", admin_pass: "", remote_admin: false },
       halow: { mode: "ap", ssid: "halow-lab", pass: "halow-secret", channel: 28, bases: [] }, wifi: { mode: "off", ap_pass: "wifi-ap-pass" } },
     "remote": { sys: { hostname: "halow-router-ddc4", admin_user: "admin", admin_pass: "", remote_admin: true },
       halow: { mode: "sta", ssid: "halow-lab", pass: "halow-secret", bases: ["0E:5E:A1:00:DD:60"] }, wifi: { mode: "ap", ap_pass: "wifi-ap-pass" } },
@@ -241,7 +241,7 @@ export class SimAgent {
   /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
   opHook: ((op: string, args: J) => { ok?: J; err?: { code: string; message: string } } | null) | null = null;
 
-  /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("2884859DDD60" on USB, "remote", "sta2"…). */
+  /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("0E5EA100DD60" on USB, "remote", "sta2"…). */
   units: Record<string, MgmtUnit> = {};
   /** Each board's running configuration (the saved one as of its last restart or live apply): what it runs on the air. */
   running: Record<string, J> = {};
@@ -270,7 +270,7 @@ export class SimAgent {
     this.config = this.router ? defaultRouterConfig() : defaultConfig();
     if (fw19(this.fw)) {
       const unit = (fm: string, usb: boolean) => new MgmtUnit({ fm, board: "rc32", fw: this.fw, usb, scaleMs: opts.scaleMs ?? 1000, rebootMs: opts.rebootMs ?? 300 });
-      this.units = { "2884859DDD60": unit("2884859DDD60", true), remote: unit("2884859DDDC4", false) };
+      this.units = { "0E5EA100DD60": unit("0E5EA100DD60", true), remote: unit("0E5EA100DDC4", false) };
       for (const i of this.extraNumbers()) {
         const key = `sta${i}`;
         this.boardConfigs[key] = {
@@ -290,8 +290,8 @@ export class SimAgent {
     }
     if (this.network) {
       // a managed HaLow network: the AP's HaLow LAN without NAT (SegAP's "managed HaLow network")
-      Object.assign(this.boardConfigs["2884859DDD60"]!["halow"] as J, { region: "US", bw: 8 });
-      (this.boardConfigs["2884859DDD60"]!["halow"] as J)["lan"] = { ip: "192.168.150.1", mask: "255.255.255.0", nat: false, dhcp: true,
+      Object.assign(this.boardConfigs["0E5EA100DD60"]!["halow"] as J, { region: "US", bw: 8 });
+      (this.boardConfigs["0E5EA100DD60"]!["halow"] as J)["lan"] = { ip: "192.168.150.1", mask: "255.255.255.0", nat: false, dhcp: true,
         dhcp_start: "192.168.150.100", dhcp_end: "192.168.150.199", lease_min: 120 };
     }
     this.running = structuredClone(this.boardConfigs);
@@ -321,7 +321,7 @@ export class SimAgent {
 
   /** The AP's HaLow LAN prefix ("192.168.150") as it runs. */
   private lanPrefix(): string {
-    const lan = ((this.running["2884859DDD60"]?.["halow"] as J | undefined)?.["lan"] ?? {}) as J;
+    const lan = ((this.running["0E5EA100DD60"]?.["halow"] as J | undefined)?.["lan"] ?? {}) as J;
     const ip = typeof lan["ip"] === "string" ? lan["ip"] : "192.168.150.1";
     return ip.split(".").slice(0, 3).join(".");
   }
@@ -340,9 +340,9 @@ export class SimAgent {
 
   /** Whether station [key] is on the AP now (always, outside a simulated network). */
   associated(key: string): boolean {
-    if (!this.network || key === "2884859DDD60") return true;
-    if (this.units["2884859DDD60"]?.down || this.units[key]?.down) return false;
-    const a = (this.running["2884859DDD60"]?.["halow"] ?? {}) as J;
+    if (!this.network || key === "0E5EA100DD60") return true;
+    if (this.units["0E5EA100DD60"]?.down || this.units[key]?.down) return false;
+    const a = (this.running["0E5EA100DD60"]?.["halow"] ?? {}) as J;
     const b = (this.running[key]?.["halow"] ?? {}) as J;
     if (b["mode"] !== "sta") return false;
     const norm = (h: J) => JSON.stringify([h["ssid"], h["open"] === true ? "" : h["pass"], h["open"] === true, h["region"] ?? "US"]);
@@ -352,7 +352,7 @@ export class SimAgent {
   /** Whether the phone routes [ip] (its USB link's own subnet or its remoteSubnets). */
   private routed(ip: string): boolean {
     const links = Array.isArray(this.config["usbLinks"]) ? (this.config["usbLinks"] as J[]) : [];
-    const link = links.find((l) => l["serial"] === "2884859DDD60");
+    const link = links.find((l) => l["serial"] === "0E5EA100DD60");
     if (!link) return false;
     const inNet = (cidr: string) => {
       const [net, len] = cidr.split("/");
@@ -508,13 +508,13 @@ export class SimAgent {
 
   /** A board's GET /api/status: "usb" (the board on the USB), "remote", or a managed station's key ("sta2"…). */
   boardStatus(which: string, now = Date.now()): J {
-    const key = which === "usb" ? "2884859DDD60" : which;
+    const key = which === "usb" ? "0E5EA100DD60" : which;
     const st = which === "usb" || which === "remote" ? this.boardStatus18(which, now) : this.stationStatus18(which);
     if (this.network) {
       const h = st["halow"] as J;
       const run = (this.running[key]?.["halow"] ?? {}) as J;
-      const apRun = (this.running["2884859DDD60"]?.["halow"] ?? {}) as J;
-      if (key === "2884859DDD60") {
+      const apRun = (this.running["0E5EA100DD60"]?.["halow"] ?? {}) as J;
+      if (key === "0E5EA100DD60") {
         Object.assign(h, { ssid: run["ssid"] ?? h["ssid"], channel: run["channel"] ?? h["channel"], ip: `${this.lanPrefix()}.1`,
           clients: this.stationKeys().filter((k) => this.associated(k)).map((k) => ({ mac: this.halowMacOf(k), rssi: -62, state: "authorized" })) });
       } else {
@@ -532,7 +532,7 @@ export class SimAgent {
       ...(this.ota ? { boot: u.boot } : {}),
       caps: { halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"], regions: null, wifi: true, eth: true, max_uplinks: 4,
         mgmt: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fw_verify: true,
-          tunnel: key === "2884859DDD60" && !!this.opts.tunnel, ...(this.ota ? { ota: true } : {}) } },
+          tunnel: key === "0E5EA100DD60" && !!this.opts.tunnel, ...(this.ota ? { ota: true } : {}) } },
       mgmt: { paired: u.paired, kid: u.kid, auth_fail: u.authFail, last_ok_s: u.lastOkAt ? Math.round((now - u.lastOkAt) / 1000) : null },
       config_pending: u.pendingJson(now),
     });
@@ -560,7 +560,7 @@ export class SimAgent {
     if (which === "usb") {
       return {
         sys: { fw: "1.8.1", hostname: "halow-router-dd60", uptime: this.usbUptimeS(now), heap_free: 105000 + Math.round(this.rnd() * 5000),
-          temp_c: 35 + this.rnd() * 3, mac: "28:84:85:9D:DD:60", board: "rc32", halow_backend: "heltec" },
+          temp_c: 35 + this.rnd() * 3, mac: "0E:5E:A1:00:DD:60", board: "rc32", halow_backend: "heltec" },
         halow: { mode: "ap", started: true, connected: true, mac: "0E:5E:A1:00:DD:60", ip: "192.168.150.1", ssid: "halow-lab",
           bssid: "0E:5E:A1:00:DD:60", channel: 28, bw: 8, freq_khz: 916000, clients: [{ mac: "0C:5E:A1:00:DD:C4", rssi: r - 2, state: "authorized" }] },
         battery: { enabled: true, state: "ok", voltage: 3.9, percent: 70 },
@@ -569,7 +569,7 @@ export class SimAgent {
       };
     }
     return {
-      sys: { fw: "1.8.1", hostname: "halow-router-ddc4", uptime: 7200, heap_free: 98000, temp_c: 42, mac: "28:84:85:9D:DD:C4", board: "rc32", halow_backend: "heltec" },
+      sys: { fw: "1.8.1", hostname: "halow-router-ddc4", uptime: 7200, heap_free: 98000, temp_c: 42, mac: "0E:5E:A1:00:DD:C4", board: "rc32", halow_backend: "heltec" },
       halow: { mode: "sta", connected: true, mac: "0C:5E:A1:00:DD:C4", ip: "192.168.150.100", ssid: "halow-lab", bssid: "0E:5E:A1:00:DD:60", channel: 28, rssi: r, clients: [] },
       battery: { enabled: true, state: "ok", voltage: 4.1, percent: 95 },
       gps: { enabled: true, state: "fix", fix: true, lat: pos.lat, lon: pos.lon, alt_m: 25, sats_used: 8, hdop: 1.1, fix_age_s: 1 },
@@ -583,7 +583,7 @@ export class SimAgent {
 
   boardClients(now = Date.now()): J {
     const c = this.boardClients18(now);
-    const usb = this.units["2884859DDD60"];
+    const usb = this.units["0E5EA100DD60"];
     const remote = this.units["remote"];
     if (!usb || !remote) return c;
     if (this.network) {
@@ -681,7 +681,7 @@ export class SimAgent {
         location: this.telemetry.location ? { lat: this.centre.lat, lon: this.centre.lon, accM: 8, altM: 30, time: now } : null,
       },
       rc32: [{
-        linkId: "u1", serial: "2884859DDD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2", phoneIp: "10.48.2.1",
+        linkId: "u1", serial: "0E5EA100DD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2", phoneIp: "10.48.2.1",
         up: true, error: null,
         statusAt: this.boardFrozenAt ?? now, status: this.boardStatus("usb", this.boardFrozenAt ?? now),
         clientsAt: this.boardFrozenAt ?? now, clients: this.boardClients(this.boardFrozenAt ?? now),
@@ -692,7 +692,7 @@ export class SimAgent {
   /** The rc32 part of a snapshot: the board on the USB. */
   private rc32Snapshot(now: number): J[] {
     return [{
-      linkId: "u1", serial: "2884859DDD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2",
+      linkId: "u1", serial: "0E5EA100DD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2",
       phoneIp: "10.48.2.1", up: true, error: null,
       statusAt: this.boardFrozenAt ?? now, status: this.boardStatus("usb", this.boardFrozenAt ?? now),
       clientsAt: this.boardFrozenAt ?? now, clients: this.boardClients(this.boardFrozenAt ?? now),
@@ -903,7 +903,7 @@ export class SimAgent {
   }
 
   /**
-   * The board [key] ("2884859DDD60" or "remote") restarts: like the firmware, it then runs the admin login of
+   * The board [key] ("0E5EA100DD60" or "remote") restarts: like the firmware, it then runs the admin login of
    * its saved config (a config saved with apply=0 included).
    */
   restartBoard(key: string) {
@@ -914,10 +914,10 @@ export class SimAgent {
     }
   }
 
-  /** Which simulated board a node.http call is for: "2884859DDD60" (the USB board), "remote", or null. */
+  /** Which simulated board a node.http call is for: "0E5EA100DD60" (the USB board), "remote", or null. */
   private boardKey(a: J): string | null {
     const target = (a["target"] ?? {}) as { serial?: string; ip?: string };
-    if (target.serial === "2884859DDD60") return "2884859DDD60";
+    if (target.serial === "0E5EA100DD60") return "0E5EA100DD60";
     if (!target.ip) return null;
     if (!this.network && target.ip === this.remoteIp) return "remote";
     return this.stationKeys().find((k) => this.ipOf(k) === target.ip && (k !== "remote" || this.network || target.ip === this.remoteIp)) ?? null;
@@ -941,10 +941,10 @@ export class SimAgent {
       const h = isObj(args["headers"]) ? (args["headers"] as J) : {};
       if (typeof h["X-HLR-Auth"] !== "string") return { err: { code: "invalid", message: "a tunnelled request must carry X-HLR-Auth" } };
       if (args["auth"]) return { err: { code: "invalid", message: "no Basic login through a tunnel" } };
-      if (target.via.serial !== "2884859DDD60" || typeof target.via.token !== "string" || !/^[0-9a-f]{32}$/.test(target.via.token)) {
+      if (target.via.serial !== "0E5EA100DD60" || typeof target.via.token !== "string" || !/^[0-9a-f]{32}$/.test(target.via.token)) {
         return { err: { code: "invalid", message: "via: not a board on this phone's USB, or a bad token" } };
       }
-      const via = this.units["2884859DDD60"];
+      const via = this.units["0E5EA100DD60"];
       if (!via || via.down) return { err: { code: "unavailable", message: "the via unit does not answer", details: { tunnel: "via" } } };
       this.tunnelCalls.push(structuredClone(args));
       const refused = via.leaseProblem(target.via.token);
@@ -962,7 +962,7 @@ export class SimAgent {
     const key = this.boardKey(args);
     if (key && this.unreachable.has(key)) return { err: { code: "unavailable", message: "the board does not answer" } };
     if (key && this.units[key]?.down) return { err: { code: "unavailable", message: "the board does not answer (restarting)" } };
-    if (key && key !== "2884859DDD60" && !this.associated(key)) return { err: { code: "timeout", message: "no answer (not on the AP's network)" } };
+    if (key && key !== "0E5EA100DD60" && !this.associated(key)) return { err: { code: "timeout", message: "no answer (not on the AP's network)" } };
     return { ok: this.nodeHttp(args) };
   }
 
@@ -1211,7 +1211,7 @@ export class SimAgent {
       return json({ ok: true });
     }
     if (q.path === "/api/mgmt/tunnel" && q.method === "POST") {
-      if (!this.opts.tunnel || key !== "2884859DDD60") return { status: 404, contentType: "text/plain", body: "not found" };
+      if (!this.opts.tunnel || key !== "0E5EA100DD60") return { status: 404, contentType: "text/plain", body: "not found" };
       if (!q.signed) return json({ ok: false, error: "signed only" }, 403);
       return u.openTunnel(q.body);
     }
@@ -1270,11 +1270,11 @@ export class SimAgent {
    */
   private usbPair(id: unknown, args: J) {
     this.usbPairs.push(structuredClone(args));
-    if (args["serial"] !== "2884859DDD60") return this.err(id, "unavailable", "no such board on this phone's USB");
-    const cfg = this.boardConfigs["2884859DDD60"]!;
+    if (args["serial"] !== "0E5EA100DD60") return this.err(id, "unavailable", "no such board on this phone's USB");
+    const cfg = this.boardConfigs["0E5EA100DD60"]!;
     const sys = cfg["sys"] as J;
     const wifi = cfg["wifi"] as J;
-    const u = this.units["2884859DDD60"];
+    const u = this.units["0E5EA100DD60"];
     const serverPub = typeof args["serverPub"] === "string" ? args["serverPub"] : null;
     let pair: J | null = null;
     let pairSkipped: string | null = null;
@@ -1302,9 +1302,9 @@ export class SimAgent {
       sys["auto_update"] = args["autoUpdate"] !== false;
       keys.push("sys.auto_update");
     }
-    this.restartBoard("2884859DDD60");
-    if (login) this.boardLogins["2884859DDD60"] = login;
-    return this.ok(id, { serial: "2884859DDD60", fw: u?.fw ?? this.fw, board: "rc32", mgmt: !!u, pair, pairSkipped,
+    this.restartBoard("0E5EA100DD60");
+    if (login) this.boardLogins["0E5EA100DD60"] = login;
+    return this.ok(id, { serial: "0E5EA100DD60", fw: u?.fw ?? this.fw, board: "rc32", mgmt: !!u, pair, pairSkipped,
       config: { keys, applied: true, reboot: false, error: null }, login, apPass, apSkipped: null });
   }
 
@@ -1315,7 +1315,7 @@ export class SimAgent {
 
   /** The simulated boards' API before 1.9 (and the parts 1.9 did not change). */
   private routes18(a: J, key: string): J {
-    const which = key === "2884859DDD60" ? "usb" : key;
+    const which = key === "0E5EA100DD60" ? "usb" : key;
     const path = String(a["path"]);
     const json = (o: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(o) });
     if (path === "/api/status") return json(this.boardStatus(which));

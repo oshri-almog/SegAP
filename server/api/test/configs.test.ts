@@ -24,7 +24,7 @@ let sim: SimAgent;
 let deviceId = "";
 let apId = "";
 let staId = "";
-const USB = "2884859DDD60";
+const USB = "0E5EA100DD60";
 
 /** The simulated boards' saved configs. */
 const boards = () => (sim as unknown as { boardConfigs: Record<string, any> }).boardConfigs;

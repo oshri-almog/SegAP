@@ -101,7 +101,7 @@ export const phoneConfig = {
   ],
   activeProfile: "p1",
   usbLinks: [
-    { id: "u1", name: "RC32 DD60", serial: "2884859DDD60", mode: "PHONE_ROUTER", enabled: true, gateway: "10.48.2.1", prefix: 24, peerIp: "10.48.2.2", dns1: "1.1.1.1", dns2: "8.8.8.8", internet: true, tailscale: false, canReach: [], remoteSubnets: ["192.168.150.0/24"], internetSource: false, otherAppsMayReach: false },
+    { id: "u1", name: "RC32 DD60", serial: "0E5EA100DD60", mode: "PHONE_ROUTER", enabled: true, gateway: "10.48.2.1", prefix: 24, peerIp: "10.48.2.2", dns1: "1.1.1.1", dns2: "8.8.8.8", internet: true, tailscale: false, canReach: [], remoteSubnets: ["192.168.150.0/24"], internetSource: false, otherAppsMayReach: false },
   ],
 };
 
@@ -156,7 +156,7 @@ export const telemetry = {
     battery: { pct: 87, charging: true, tempC: 31.2 },
     location: { lat: 32.1, lon: 34.8, accM: 12, time: now - 30_000 },
   },
-  rc32: [{ linkId: "u1", serial: "2884859DDD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2", phoneIp: "10.48.2.1", up: true, error: null, nodeId: "n1", statusAt: iso(4000), status: rawStatus, clientsAt: iso(4000), clients: null }],
+  rc32: [{ linkId: "u1", serial: "0E5EA100DD60", name: "RC32 DD60", mode: "PHONE_ROUTER", iface: "usb0", ip: "10.48.2.2", phoneIp: "10.48.2.1", up: true, error: null, nodeId: "n1", statusAt: iso(4000), status: rawStatus, clientsAt: iso(4000), clients: null }],
 };
 
 const link = (up: number | null, ap: number | null, rtt: number | null, loss: number | null) => ({ kind: "halow", upRssi: up, apRssi: ap, rttMs: rtt, loss, at: iso(10_000) });
@@ -200,7 +200,7 @@ export const nodes: NodeSummary[] = [
   {
     id: "n1",
     name: "BASE",
-    factoryMac: "28:84:85:9D:DD:60",
+    factoryMac: "0E:5E:A1:00:DD:60",
     halowMac: "aa:bb:cc:00:11:22",
     board: "rc32",
     backend: "heltec",
@@ -209,7 +209,7 @@ export const nodes: NodeSummary[] = [
     siteId: "s1",
     online: true,
     lastSeenAt: iso(4000),
-    via: { deviceId: "d1", deviceName: "Field S10", serial: "2884859DDD60", approved: true },
+    via: { deviceId: "d1", deviceName: "Field S10", serial: "0E5EA100DD60", approved: true },
     usbAttached: true,
     manageable: true,
     parentId: null,

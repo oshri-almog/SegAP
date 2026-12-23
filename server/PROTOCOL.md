@@ -102,7 +102,7 @@ Sent right after `welcome`, then every `intervalS` (every `watchIntervalS` while
     "location": { "lat": 32.1, "lon": 34.8, "accM": 12, "altM": 40, "time": 1765300055000 }
   },
   "rc32": [ {
-    "linkId": "u1", "serial": "2884859DDD60", "name": "RC32 DD60", "mode": "PHONE_ROUTER",
+    "linkId": "u1", "serial": "0E5EA100DD60", "name": "RC32 DD60", "mode": "PHONE_ROUTER",
     "iface": "usb0", "ip": "10.48.2.2", "up": true, "error": null,
     "statusAt": 1765300058000, "status": { "…": "raw GET /api/status JSON" },
     "clientsAt": 1765300058000, "clients": { "…": "raw GET /api/clients JSON" }
@@ -173,7 +173,7 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 ### `node.http`: relay an HTTP call to a HaLowRouter board
 
 ```json
-{ "target": { "serial": "2884859DDD60" }, "method": "POST", "path": "/api/config",
+{ "target": { "serial": "0E5EA100DD60" }, "method": "POST", "path": "/api/config",
   "query": { "watch": "1" }, "body": "{…}", "contentType": "application/json",
   "auth": { "user": "admin", "pass": "…" }, "timeoutMs": 10000 }
 ```
@@ -225,7 +225,7 @@ router's) USB, in any USB mode: it uses only the board's serial console, which n
 to a unit (HaLowRouter `docs/MGMT.md`, bootstrap) and for pairing a 1.9 unit on USB.
 
 ```json
-{ "serial": "2884859DDD60", "serverPub": "<64 lowercase hex>",
+{ "serial": "0E5EA100DD60", "serverPub": "<64 lowercase hex>",
   "adminPass": "…", "apPass": "…", "setAdminPass": true, "setApPass": true, "autoUpdate": true }
 ```
 
@@ -245,8 +245,8 @@ to a unit (HaLowRouter `docs/MGMT.md`, bootstrap) and for pairing a 1.9 unit on 
 `data`:
 
 ```json
-{ "serial": "2884859DDD60", "fw": "1.9.0", "board": "rc32", "mgmt": true,
-  "pair": { "ok": true, "pub": "…", "kid": "1cef34fc577dad9f", "fm": "2884859DDD60", "proof": "…" },
+{ "serial": "0E5EA100DD60", "fw": "1.9.0", "board": "rc32", "mgmt": true,
+  "pair": { "ok": true, "pub": "…", "kid": "1cef34fc577dad9f", "fm": "0E5EA100DD60", "proof": "…" },
   "pairSkipped": null,
   "config": { "keys": ["sys.auto_update", "sys.admin_pass", "wifi.ap_pass"], "applied": true, "reboot": true, "error": null },
   "login": { "user": "admin", "pass": "…" }, "apPass": "…", "apSkipped": null }
@@ -365,7 +365,7 @@ changes it has verified, never before: a change that cut the server off must rev
 { "t": "req", "id": "r-41", "op": "node.confirm.arm", "timeoutMs": 10000, "args": {
   "armId": "job17-lq3k2x", "downMs": 15000, "validMs": 92000,
   "confirms": [
-    { "target": { "serial": "2884859DDD60" }, "method": "POST", "path": "/api/config/confirm", "query": { "rev": "1a2b3c4d5e6f7081" },
+    { "target": { "serial": "0E5EA100DD60" }, "method": "POST", "path": "/api/config/confirm", "query": { "rev": "1a2b3c4d5e6f7081" },
       "contentType": "application/json", "body": "", "headers": { "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }, "timeoutMs": 10000 },
     { "target": { "ip": "192.168.150.100" }, "method": "POST", "path": "/api/config/confirm", "query": { "rev": "77aa01c3e9d2b456" },
       "contentType": "application/json", "body": "", "headers": { "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }, "timeoutMs": 10000 } ] } }

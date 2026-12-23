@@ -274,7 +274,7 @@ function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClos
   const [name, setName] = useState("");
   const n = normalizeSerial(serial);
   const taken = n !== null && config.usbLinks.some((l) => l.serial === n);
-  const error = serial === "" ? null : n === null ? "12 hex digits, like 2884859DDD60" : taken ? "This RC32 already has a USB link" : null;
+  const error = serial === "" ? null : n === null ? "12 hex digits, like 0E5EA100DD60" : taken ? "This RC32 already has a USB link" : null;
   return (
     <Modal opened onClose={onClose} title="New USB link">
       <form
@@ -287,7 +287,7 @@ function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClos
           <Text size="sm" c="dimmed">
             Usually the app adds the link when an RC32 is plugged in. Add one here to prepare a phone before the board arrives.
           </Text>
-          <TextInput label="RC32 serial" placeholder="2884859DDD60" value={serial} onChange={(e) => setSerial(e.currentTarget.value)} error={error} data-autofocus ff="monospace" />
+          <TextInput label="RC32 serial" placeholder="0E5EA100DD60" value={serial} onChange={(e) => setSerial(e.currentTarget.value)} error={error} data-autofocus ff="monospace" />
           <TextInput label="Name" placeholder={n ? `RC32 ${n.slice(-4)}` : "RC32"} value={name} onChange={(e) => setName(e.currentTarget.value)} />
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>

@@ -151,7 +151,7 @@ func TestPairRefusals(t *testing.T) {
 		return ""
 	}
 	// The board refuses to pair (or answers for another unit, or without a proof): nothing is changed.
-	for _, ans := range []string{"ERR unknown command\nERR mgmt: pairing is not allowed now", `{"ok":false,"error":"not now"}`, pairAnswer("2884859DDD60"),
+	for _, ans := range []string{"ERR unknown command\nERR mgmt: pairing is not allowed now", `{"ok":false,"error":"not now"}`, pairAnswer("0E5EA100DD60"),
 		`{"ok":true,"pub":"` + strings.Repeat("0f", 32) + `","kid":"1cef34fc577dad9f","fm":"` + pairSerial + `"}`} {
 		out, c, err := run(map[string]string{"mgmt pair": ans})
 		if code(err) != "failed" || out != nil || strings.HasPrefix(c.lines[len(c.lines)-1], "config set") {

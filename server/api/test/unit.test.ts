@@ -139,7 +139,7 @@ describe("HaLowRouter JSON", () => {
   it("parses a board status", () => {
     const st = parseStatus(sim.boardStatus("usb"))!;
     expect(st.hostname).toBe("halow-router-dd60");
-    expect(st.factoryMac).toBe("28:84:85:9D:DD:60");
+    expect(st.factoryMac).toBe("0E:5E:A1:00:DD:60");
     expect(st.halow.mode).toBe("ap");
     expect(st.halow.clients[0]!.mac).toBe("0C:5E:A1:00:DD:C4");
     expect(gpsPosition(st)).not.toBeNull();
@@ -219,7 +219,7 @@ describe("HaLowRouter JSON", () => {
   });
 
   it("normalises MACs", () => {
-    expect(normMac("28-84-85-9d-dd-60")).toBe("28:84:85:9D:DD:60");
+    expect(normMac("0e-5e-a1-00-dd-60")).toBe("0E:5E:A1:00:DD:60");
     expect(normMac("00:00:00:00:00:00")).toBeNull();
     expect(normMac("")).toBeNull();
   });
