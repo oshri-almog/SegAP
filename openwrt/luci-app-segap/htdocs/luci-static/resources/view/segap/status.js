@@ -7,6 +7,14 @@
 
 /* SegAP's state: networks, connected devices, radios, warnings; Start / Stop. Refreshed every 5 seconds. */
 
+/* Whether version a (0.6.0-1) is newer than b: numbers compared part by part (segapd's remoteup.Newer). */
+function newerThan(a, b) {
+	var pa = String(a || '').split(/[.-]/).map(Number), pb = String(b || '').split(/[.-]/).map(Number);
+	for (var i = 0; i < pa.length && i < pb.length; i++)
+		if (pa[i] !== pb[i]) return pa[i] > pb[i];
+	return pa.length > pb.length;
+}
+
 function table(titles) {
 	return E('table', { 'class': 'table' }, [
 		E('tr', { 'class': 'tr table-titles' }, titles.map(function(t) { return E('th', { 'class': 'th' }, t); }))
@@ -32,6 +40,7 @@ return view.extend({
 		this.radiosTable = table([ _('Radio'), _('Band'), _('Channel'), _('Access point'), _('Router\'s Wi-Fi uplink') ]);
 		this.usbTable = table([ _('USB link'), _('Direction'), _('State'), _('Board') ]);
 		this.halowTable = table([ _('MAC'), _('IP address'), _('Name'), _('Attached to'), _('Signal'), _('Link') ]);
+		this.swBox = E('div', {});
 		this.tsNodesBox = E('div', {});
 		this.tsInfoBox = E('div', {});
 
@@ -44,6 +53,7 @@ return view.extend({
 				_('There are unsaved SegAP changes in this browser: apply them from the Networks, Wi-Fi or Fixed IPs page.')) : '',
 			this.pendingBox,
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Service')), this.stateBox ]),
+			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Software')), this.swBox ]),
 			this.warnBox,
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Networks')), this.groupsTable ]),
 			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, _('Tailscale')), this.tsNodesBox, this.tsInfoBox ]),
@@ -55,7 +65,128 @@ return view.extend({
 
 		this.update(data.status, data.statusError);
 		poll.add(L.bind(this.poll, this), 5);
+		this.software();
 		return node;
+	},
+
+	/*
+	 * Software: SegAP's version and edition; "Check for updates" lists the published releases (GitHub), "Upgrade"
+	 * starts one (segapd fetches the release's files, checks them against its SHA256SUMS and upgrades: the full
+	 * edition safely on a router with little flash, the edition from storage with the old segapd kept until the new
+	 * one starts). The progress is followed every 3 s; segapd is briefly gone while its package is replaced.
+	 */
+	software: function() {
+		var self = this;
+		return segap.callUpgradeStatus().then(function(u) {
+			self.drawSoftware(u, null);
+			if (u && u.running) self.follow();
+		}, function(err) {
+			self.drawSoftware(null, segap.errText(err));
+		});
+	},
+
+	drawSoftware: function(u, err, releases) {
+		var self = this, ro = this.readonly, rows = [];
+		u = u || {};
+		var edition = { full: _('full'), launcher: _('full, from storage'), lite: _('lite') }[u.edition] || u.edition || '?';
+		rows.push(segap.row(_('Version'), E('span', {}, [ E('strong', {}, u.current || '?'), ' ', _('(%s edition)').format(edition) ])));
+		if (err) rows.push(segap.row('', E('span', { 'style': 'color:#c00' }, err)));
+		var f = u.fetch, res = u.result;
+		if (u.running) {
+			var text = f && f.phase === 'fetching'
+				? _('Fetching the release %s: %d of %d files').format(f.version, f.done || 0, L.toArray(f.files).length)
+				: _('Installing… SegAP restarts; this page may lose contact with SegAP for a minute.');
+			rows.push(segap.row(_('Upgrade'), E('span', { 'class': 'spinning' }, text)));
+			if (L.toArray(u.log).length)
+				rows.push(segap.row('', E('pre', { 'style': 'max-height:12em;overflow:auto;font-size:12px' }, L.toArray(u.log).slice(-8).join('\n'))));
+		}
+		else if (f && f.phase === 'failed' && (!res || !res.from)) {
+			rows.push(segap.row(_('Last upgrade'), E('span', { 'style': 'color:#c00' }, _('to %s failed: %s').format(f.version, f.message || '?'))));
+		}
+		else if (res && res.to) {
+			rows.push(segap.row(_('Last upgrade'), E('span', { 'style': res.ok ? '' : 'color:#c00' }, res.message || (res.ok ? _('done') : _('failed')))));
+		}
+		if (!ro && !u.running && u.edition !== 'lite') {
+			rows.push(segap.row('', E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(this, 'checkUpdates') }, _('Check for updates'))));
+		}
+		if (u.edition === 'lite')
+			rows.push(segap.row('', _('The lite edition is upgraded with the installer (sh install.sh) or opkg.')));
+		if (releases) {
+			var list = L.toArray(releases.releases);
+			if (!list.length) rows.push(segap.row(_('Releases'), _('none published yet')));
+			else {
+				var t = E('table', { 'class': 'table' }, [ E('tr', { 'class': 'tr table-titles' }, [
+					E('th', { 'class': 'th' }, _('Version')), E('th', { 'class': 'th' }, _('Published')), E('th', { 'class': 'th' }, '') ]) ]);
+				list.slice(0, 8).forEach(function(r) {
+					var newer = newerThan(r.version, u.current);
+					t.appendChild(E('tr', { 'class': 'tr' }, [
+						E('td', { 'class': 'td' }, [ E('strong', {}, r.version), r.prerelease ? [ ' ', segap.badge(_('pre-release'), '#c80') ] : '',
+							r.version === u.current ? [ ' ', segap.badge(_('installed'), '#4a4') ] : '' ]),
+						E('td', { 'class': 'td' }, r.published ? String(r.published).substring(0, 10) : '-'),
+						E('td', { 'class': 'td' }, (!ro && newer) ? E('button', { 'class': 'cbi-button cbi-button-apply',
+							'click': ui.createHandlerFn(self, 'askUpgrade', u.current, r.version) }, _('Upgrade to %s').format(r.version)) : '')
+					]));
+				});
+				rows.push(t);
+			}
+		}
+		dom.content(this.swBox, rows);
+	},
+
+	checkUpdates: function() {
+		var self = this;
+		return Promise.all([ segap.callUpgradeStatus(), segap.callUpgradeReleases() ]).then(function(r) {
+			if (r[1] && r[1].error) return self.drawSoftware(r[0], r[1].error);
+			self.drawSoftware(r[0], null, r[1]);
+		}, function(err) {
+			self.drawSoftware(null, segap.errText(err));
+		});
+	},
+
+	askUpgrade: function(from, to) {
+		var self = this;
+		ui.showModal(_('Upgrade SegAP'), [
+			E('p', {}, _('Upgrade SegAP from %s to %s?').format(from, to)),
+			E('p', {}, _('The router fetches the release, checks every file against its SHA256SUMS, and replaces SegAP: it restarts, and a management connection drops for about a minute. If the new version doesn\'t install or start, the old one is put back. Your settings stay.')),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, _('Cancel')), ' ',
+				E('button', { 'class': 'cbi-button cbi-button-apply', 'click': ui.createHandlerFn(self, function() {
+					return segap.callUpgradeRelease(to).then(function(r) {
+						ui.hideModal();
+						if (r && r.error) return ui.addNotification(null, E('p', {}, r.error), 'error');
+						self.follow();
+					}, function(err) {
+						ui.hideModal();
+						ui.addNotification(null, E('p', {}, segap.errText(err)), 'error');
+					});
+				}) }, _('Upgrade'))
+			])
+		]);
+	},
+
+	/* Follows a running upgrade every 3 s; segapd may be gone for a while (its package is being replaced). */
+	follow: function() {
+		var self = this;
+		if (this.following) return;
+		this.following = true;
+		var misses = 0;
+		var step = function() {
+			segap.callUpgradeStatus().then(function(u) {
+				if (u && u.error) throw new Error(u.error);
+				misses = 0;
+				self.drawSoftware(u, null);
+				if (u && u.running) return window.setTimeout(step, 3000);
+				self.following = false;
+				if (u && u.result && u.result.ok)
+					ui.addNotification(null, E('p', {}, _('SegAP was upgraded: reload this page to use its new pages.')), 'info');
+			}).catch(function() {
+				misses++;
+				dom.content(self.swBox, segap.row(_('Upgrade'), E('span', { 'class': 'spinning' }, _('Waiting for SegAP to come back…'))));
+				if (misses < 100) window.setTimeout(step, 3000);
+				else self.following = false;
+			});
+		};
+		step();
 	},
 
 	poll: function() {

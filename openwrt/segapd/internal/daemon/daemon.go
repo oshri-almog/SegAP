@@ -17,6 +17,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/upgrade"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
@@ -78,6 +79,8 @@ type Daemon struct {
 	RunDir   string
 	// Mgmt is the management agent (P5); nil: none (the mgmt_* methods fail).
 	Mgmt *mgmt.Agent
+	// Release is the upgrade from a release (upgrade_release, upgrade_releases, upgrade_status).
+	Release remoteup.Options
 
 	token string
 }
@@ -171,6 +174,9 @@ func (d *Daemon) Handle(req Request) (any, error) {
 			return res, err
 		}
 		if res, ok, err := d.handleMgmt(m, p); ok {
+			return res, err
+		}
+		if res, ok, err := HandleRelease(d.Ctl.Sys, d.Release, m, p, false); ok {
 			return res, err
 		}
 		if res, ok, err := HandleUpgrade(d.Ctl.Sys, upgrade.DefaultPaths(), m, p); ok {
@@ -292,6 +298,39 @@ func HandleUpgrade(s system.System, p upgrade.Paths, method string, params json.
 		return pl, true, nil
 	case "upgrade_status":
 		return upgrade.GetStatus(s, p), true, nil
+	}
+	return nil, false, nil
+}
+
+// HandleRelease runs upgrade_release {version, base?} (the upgrade from a release: checked, then fetched and started
+// in the background; wait: until the fetch is over, for the CLI without the daemon), upgrade_releases (the published
+// releases) and upgrade_status (the fetch and the runner); ok is false for any other method.
+func HandleRelease(s system.System, o remoteup.Options, method string, params json.RawMessage, wait bool) (any, bool, error) {
+	switch method {
+	case "upgrade_release":
+		var in struct {
+			Version string `json:"version"`
+			Base    string `json:"base"`
+		}
+		if err := decode(params, &in); err != nil {
+			return nil, true, err
+		}
+		f, err := remoteup.Start(s, o, in.Version, in.Base)
+		if err != nil {
+			return nil, true, err
+		}
+		if wait {
+			remoteup.Wait(s, o, 25*time.Minute)
+			return remoteup.Status(s, o), true, nil
+		}
+		return f, true, nil
+	case "upgrade_releases":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		res, err := remoteup.Releases(ctx, s, o)
+		return res, true, err
+	case "upgrade_status":
+		return remoteup.Status(s, o), true, nil
 	}
 	return nil, false, nil
 }

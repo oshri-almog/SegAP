@@ -798,6 +798,33 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 		return outcome{data: PingResult(out, count)}
 	case "node.http":
 		return a.nodeHTTP(args, timeout)
+	case "segapd.upgrade", "segapd.upgrade.status", "segapd.releases":
+		u, ok := h.(Upgrader)
+		if !ok {
+			return outcome{err: &OpError{Code: CodeUnavailable, Message: "this agent can't upgrade SegAP"}}
+		}
+		switch r.Op {
+		case "segapd.upgrade":
+			version, err := argString(args, "version")
+			if err != nil {
+				return outcome{err: err}
+			}
+			var base string
+			_ = json.Unmarshal(args["base"], &base)
+			res, err := u.SegapdUpgrade(version, base)
+			if err != nil {
+				return outcome{err: err}
+			}
+			return outcome{data: res}
+		case "segapd.upgrade.status":
+			return outcome{data: u.SegapdUpgradeStatus()}
+		default:
+			res, err := u.SegapdReleases(deadline.Add(-time.Second))
+			if err != nil {
+				return outcome{err: err}
+			}
+			return outcome{data: res}
+		}
 	case "rc32.login.set":
 		s, _ := argString(args, "serial")
 		serial := config.NormalizeSerial(s)

@@ -3,7 +3,7 @@
 		"description": "Grant access to SegAP (one Wi-Fi name, a network per password)",
 		"read": {
 			"ubus": {
-				"segap": [ "status", "config_get", "logs", "usb_status", "board_get", "watch", "ts_info", "ts_exit_nodes", "mgmt_status" ]
+				"segap": [ "status", "config_get", "logs", "usb_status", "board_get", "watch", "ts_info", "ts_exit_nodes", "mgmt_status", "upgrade_releases", "upgrade_status" ]
 			}
 		},
 		"write": {
@@ -12,7 +12,7 @@
 					"usb_link_save", "usb_link_delete", "usb_direction", "usb_enable_networking", "usb_move_subnet",
 					"board_set", "board_reboot", "board_fw", "board_login", "board_password_reset",
 					"ts_install", "ts_login", "ts_logout", "ts_auth_key", "ts_restart", "ts_gc",
-					"mgmt_enroll", "mgmt_connect", "mgmt_disconnect", "mgmt_remove" ]
+					"mgmt_enroll", "mgmt_connect", "mgmt_disconnect", "mgmt_remove", "upgrade_release" ]
 			}
 		}
 	}

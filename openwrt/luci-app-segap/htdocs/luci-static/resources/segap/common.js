@@ -97,6 +97,9 @@ function isLite(st) {
 	return isStatus(st) && st.edition === 'lite';
 }
 var callLogs = rpc.declare({ object: 'segap', method: 'logs', params: [ 'lines' ], reject: true });
+var callUpgradeReleases = rpc.declare({ object: 'segap', method: 'upgrade_releases', reject: true });
+var callUpgradeRelease = rpc.declare({ object: 'segap', method: 'upgrade_release', params: [ 'version' ], reject: true });
+var callUpgradeStatus = rpc.declare({ object: 'segap', method: 'upgrade_status', reject: true });
 
 var CHANNELS_24 = [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 ];
 /* Non-DFS 5 GHz channels (DFS channels make the access point wait for radar checks or move). */
@@ -1080,6 +1083,9 @@ return baseclass.extend({
 	callStart: callStart,
 	callStop: callStop,
 	callLogs: callLogs,
+	callUpgradeReleases: callUpgradeReleases,
+	callUpgradeRelease: callUpgradeRelease,
+	callUpgradeStatus: callUpgradeStatus,
 
 	parseIpv4: parseIpv4,
 	isInt: isInt,

@@ -24,7 +24,7 @@ local LIMITS = {
     ["status"] = 10000, ["config-get"] = 10000, ["validate"] = 10000, ["apply"] = 45000, ["confirm"] = 10000,
     ["rollback"] = 45000, ["start"] = 45000, ["stop"] = 45000,
     ["mgmt_status"] = 10000, ["mgmt_enroll"] = 45000, ["mgmt_connect"] = 10000, ["mgmt_disconnect"] = 10000,
-    ["mgmt_remove"] = 30000,
+    ["mgmt_remove"] = 30000, ["upgrade_releases"] = 25000, ["upgrade_release"] = 20000, ["upgrade_status"] = 10000,
 }
 
 local function readfile(path)
@@ -266,5 +266,30 @@ function M.mgmt_disconnect() return decoded(call("mgmt_disconnect")) end
     @method-desc: Leave the management server (forget the enrollment)
 --]]
 function M.mgmt_remove() return decoded(call("mgmt_remove")) end
+
+--[[
+    @method-type: call
+    @method-name: upgrade_status
+    @method-desc: SegAP's version and edition, and the upgrade from a release (running, its progress, the last result)
+--]]
+function M.upgrade_status() return decoded(call("upgrade_status")) end
+
+--[[
+    @method-type: call
+    @method-name: upgrade_releases
+    @method-desc: The published releases (GitHub), newest first, and the newer one if there is
+--]]
+function M.upgrade_releases() return decoded(call("upgrade_releases")) end
+
+--[[
+    @method-type: call
+    @method-name: upgrade_release
+    @method-desc: Upgrade to a release (version): segapd fetches its files, checks them and upgrades in the background
+--]]
+function M.upgrade_release(params)
+    local v = params and params.version
+    if type(v) ~= "string" or not v:match("^%d+%.%d+%.%d+%-%d+$") then return { error = "version must look like 0.6.0-1" } end
+    return decoded(call("upgrade_release", cjson.encode({ version = v })))
+end
 
 return M

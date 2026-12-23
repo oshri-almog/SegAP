@@ -1,6 +1,7 @@
 package mgmt
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
@@ -19,6 +21,8 @@ import (
 // RouterHost is the Host of segapd's daemon: the controller (config, apply, start/stop, status), its USB loop and
 // Tailscale part, the router's files and commands.
 type RouterHost struct {
+	// Release is the upgrade from a release (segapd.upgrade); nil: the ops answer unavailable.
+	Release *remoteup.Options
 	Ctl *apply.Controller
 	// Sys runs the read-only commands (not logged): ubus, logread, ping, df.
 	Sys system.System
@@ -288,4 +292,38 @@ func freeKB(s system.System, path string) int64 {
 
 func basicAuth(user, pass string) string {
 	return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+}
+
+// SegapdUpgrade starts an upgrade to a release (segapd.upgrade): checked now, fetched and run in the background.
+func (h *RouterHost) SegapdUpgrade(version, base string) (any, error) {
+	if h.Release == nil {
+		return nil, &OpError{Code: CodeUnavailable, Message: "upgrades from a release are not available here"}
+	}
+	f, err := remoteup.Start(h.Sys, *h.Release, version, base)
+	if err != nil {
+		return nil, &OpError{Code: CodeInvalid, Message: err.Error()}
+	}
+	return f, nil
+}
+
+// SegapdUpgradeStatus is the upgrade's state (segapd.upgrade.status).
+func (h *RouterHost) SegapdUpgradeStatus() any {
+	if h.Release == nil {
+		return map[string]any{"running": false}
+	}
+	return remoteup.Status(h.Sys, *h.Release)
+}
+
+// SegapdReleases lists the published releases (segapd.releases).
+func (h *RouterHost) SegapdReleases(until time.Time) (any, error) {
+	if h.Release == nil {
+		return nil, &OpError{Code: CodeUnavailable, Message: "upgrades from a release are not available here"}
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), until)
+	defer cancel()
+	res, err := remoteup.Releases(ctx, h.Sys, *h.Release)
+	if err != nil {
+		return nil, &OpError{Code: CodeUnavailable, Message: err.Error()}
+	}
+	return res, nil
 }

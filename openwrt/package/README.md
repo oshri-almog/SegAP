@@ -244,7 +244,31 @@ segapd ctl upgrade_status                              # {running, result, log}
    prints it, exit 0 when it worked; the log is also in syslog (`segap-upgrade`). `segapd upgrade` starts the runner
    and then becomes a shell (`exec /bin/sh`) that follows the log: nothing keeps running from the old binary.
 
-Not yet: a server request and a LuCI field for it (the server can't send a package yet).
+### Upgrading from a release (LuCI, the GL page, the management server)
+
+`segapd ctl upgrade_releases` lists the published releases (GitHub tags `openwrt-v<version>`, newest first, with the
+installed version and the newer one); `segapd ctl upgrade_release '{"version":"0.6.0-1"}'` upgrades to one. LuCI's
+Status page (Software: Check for updates, Upgrade to …), the GL page (Software) and the management server (the op
+`segapd.upgrade`, cap `segapd.upgrade`) use the same. segapd:
+
+1. checks at once (an edition it can upgrade, not the installed version, an https release address, no upgrade
+   running) and answers with the plan: the files it needs from the release;
+2. in the background reads the release's `SHA256SUMS`, fetches each file over HTTPS (its own small HTTP client,
+   following GitHub's redirects to its storage) and checks it against `SHA256SUMS` (a file with a wrong sum, or
+   missing from it, stops everything; nothing is installed);
+3. hands them to the edition's runner, detached (it goes on when segapd restarts):
+   - **full** (`segap`): the runner above (`segapd upgrade`), then `luci-app-segap` and `segap-gl-ui` of the new
+     version when they are installed (their failure is logged; the upgrade stands);
+   - **full from storage** (`segap-launcher`): the new segapd is fetched next to the old one on the storage
+     (`segapd.new`); it must say its version, else nothing changes; the old one is kept as `segapd.prev`, the new one
+     put in its place, then the launcher package (opkg), the LuCI pages on the storage (`segapd luci-install`) and
+     the GL page; if the launcher package doesn't install, or the launcher doesn't say the new version once SegAP is
+     back, the old segapd goes back;
+   - **lite**: not from a release (`sh install.sh` or opkg).
+4. `segapd ctl upgrade_status` follows it: `{running, current, edition, fetch: {phase: fetching|failed|started,
+   version, files, done, message}, result, log}` (`result` is the runner's `result.json`).
+
+The release's address can be given (`base`, https only) for a mirror; the files are the same names.
 
 ## Uninstall
 

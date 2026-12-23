@@ -76,7 +76,13 @@ const METHODS = {
 	mgmt_enroll:     { ctl: 'mgmt_enroll',     args: { serverUrl: '', code: '', link: '', publicUrl: '' }, timeout: 45000 },
 	mgmt_connect:    { ctl: 'mgmt_connect',    args: null,                                   timeout: 10000 },
 	mgmt_disconnect: { ctl: 'mgmt_disconnect', args: null,                                   timeout: 10000 },
-	mgmt_remove:     { ctl: 'mgmt_remove',     args: null,                                   timeout: 30000 }
+	mgmt_remove:     { ctl: 'mgmt_remove',     args: null,                                   timeout: 30000 },
+
+	/* Upgrades from a release: upgrade_releases asks GitHub (seconds); upgrade_release checks and starts it in
+	 * segapd (the fetch and the install go on in the background; upgrade_status follows them). */
+	upgrade_releases: { ctl: 'upgrade_releases', args: null,                       timeout: 25000 },
+	upgrade_release:  { ctl: 'upgrade_release',  args: { version: '', base: '' }, timeout: 20000 },
+	upgrade_status:   { ctl: 'upgrade_status',   args: null,                       timeout: 10000 }
 };
 
 function clip(s, n) {

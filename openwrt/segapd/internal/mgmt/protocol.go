@@ -19,7 +19,7 @@ const Proto = 1
 // makes the server fetch the config at hello, "watch" makes it send watch.set, "tailscale-nodes" ts.authkey and
 // ts.logout.
 var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch",
-	"openwrt", "tailscale-nodes", "usb-boards", "uplinks"}
+	"openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade"}
 
 // Error codes of a failed res.
 const (

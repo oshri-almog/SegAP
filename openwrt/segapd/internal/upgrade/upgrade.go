@@ -46,6 +46,9 @@ type Plan struct {
 	MarginKB  int64  `json:"marginKB"`  // left over at least
 	TmpFreeKB int64  `json:"tmpFreeKB"` // RAM for the copy of the old package
 	Started   bool   `json:"started,omitempty"`
+	// Extras are packages installed after a good upgrade (the LuCI pages and the GL page of the new version, from a
+	// release); their failure is logged, the upgrade stands.
+	Extras []string `json:"extras,omitempty"`
 	Log       string `json:"log"`
 	Result    string `json:"result"`
 }
@@ -176,6 +179,13 @@ func Start(s system.System, p Paths, pl *Plan) error {
 	script := p.Work + "/run.sh"
 	if err := s.WriteFile(script, []byte(runner)); err != nil {
 		return err
+	}
+	if len(pl.Extras) > 0 {
+		if err := s.WriteFile(p.Work+"/extras", []byte(strings.Join(pl.Extras, "\n")+"\n")); err != nil {
+			return err
+		}
+	} else {
+		_ = s.Remove(p.Work + "/extras")
 	}
 	i := func(n int64) string { return strconv.FormatInt(n, 10) }
 	if _, err := s.Spawn("sh", "-c", `exec sh "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" </dev/null >/dev/null 2>&1`, "sh", script,

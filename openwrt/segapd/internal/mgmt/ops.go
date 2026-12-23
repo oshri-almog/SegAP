@@ -55,6 +55,14 @@ type Host interface {
 	LinkOfSerial(serial string) string
 }
 
+// Upgrader is a Host that can upgrade SegAP from a release (segapd.upgrade, segapd.upgrade.status,
+// segapd.releases): RouterHost.
+type Upgrader interface {
+	SegapdUpgrade(version, base string) (any, error)
+	SegapdUpgradeStatus() any
+	SegapdReleases(until time.Time) (any, error)
+}
+
 // asOpError gives err the protocol's code.
 func asOpError(err error) *OpError {
 	var oe *OpError

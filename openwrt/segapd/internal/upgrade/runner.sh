@@ -239,6 +239,17 @@ else
 		msg="segap $TO did not install and segap $FROM could not be put back: install it by hand: opkg install $where"
 	fi
 fi
+# The pages of the new version (an upgrade from a release: <work>/extras lists luci-app-segap and segap-gl-ui when
+# they are installed): installed after a good upgrade; their failure is logged, the upgrade stands.
+if $ok && [ -s "$W/extras" ]; then
+	while read -r x; do
+		[ -f "$x" ] || continue
+		if opkg install "$x" >> "$LOG" 2>&1; then log "installed ${x##*/}"
+		else log "could not install ${x##*/} (SegAP works without it)"; msg="$msg; ${x##*/} not installed"; fi
+		rm -f "$x"
+	done < "$W/extras"
+fi
+rm -f "$W/extras"
 # Running and enabled at boot as before (the postinst enables it, and starts it when there is a config).
 if $WAS; then
 	"$INIT" running >/dev/null 2>&1 || "$INIT" start >> "$LOG" 2>&1

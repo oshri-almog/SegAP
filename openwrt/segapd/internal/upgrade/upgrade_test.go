@@ -109,6 +109,10 @@ remove)
 	date +%s > "$R/removed-at"
 	echo "Removing package segap from root..." ;;
 install)
+	case "$2" in *luci-app-segap_*|*segap-gl-ui_*)
+		[ -f "$R/fail-extra" ] && { echo " * Cannot install ${2##*/}"; exit 255; }
+		echo "Installing ${2##*/}"; exit 0 ;;
+	esac
 	t=$(mktemp -d)
 	tar -xzf "$2" -C "$t" && mkdir "$t/c" && tar -xzf "$t/control.tar.gz" -C "$t/c" || { echo " * malformed package"; exit 255; }
 	v=$(sed -n 's/^Version: //p' "$t/c/control")
@@ -496,5 +500,48 @@ func TestRunnerWhenNeitherVersionInstalls(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.etc, "segap/upgrade-failed.json")); err == nil {
 		t.Fatal("the failure record is left")
+	}
+}
+
+func TestRunnerInstallsTheExtrasAfterAGoodUpgrade(t *testing.T) {
+	r := newRunnerRig(t, true, true)
+	luci, gl := filepath.Join(r.work, "dl/luci-app-segap_0.5.0-1_all.ipk"), filepath.Join(r.work, "dl/segap-gl-ui_0.5.0-1_all.ipk")
+	_ = os.MkdirAll(filepath.Dir(luci), 0o755)
+	_ = os.WriteFile(luci, []byte("x"), 0o644)
+	_ = os.WriteFile(gl, []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(r.work, "extras"), []byte(luci+"\n"+gl+"\n"), 0o644)
+	res, calls := r.run()
+	if !res.OK || res.Installed != "0.5.0-1" {
+		t.Fatalf("%+v\n%s", res, r.logText())
+	}
+	i, j, k := strings.Index(calls, "opkg install "+r.ipk), strings.Index(calls, "opkg install "+luci), strings.Index(calls, "opkg install "+gl)
+	if i < 0 || j < i || k < j {
+		t.Fatalf("calls:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(r.work, "extras")); err == nil {
+		t.Error("extras left")
+	}
+	// a page that doesn't install: logged, the upgrade stands
+	r2 := newRunnerRig(t, true, true)
+	_ = os.MkdirAll(filepath.Join(r2.work, "dl"), 0o755)
+	l2 := filepath.Join(r2.work, "dl/luci-app-segap_0.5.0-1_all.ipk")
+	_ = os.WriteFile(l2, []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(r2.work, "extras"), []byte(l2+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(r2.root, "fail-extra"), nil, 0o644)
+	res, _ = r2.run()
+	if !res.OK || !strings.Contains(res.Message, "luci-app-segap_0.5.0-1_all.ipk not installed") {
+		t.Fatalf("%+v\n%s", res, r2.logText())
+	}
+}
+
+func TestRunnerIgnoresExtrasWhenTheUpgradeFails(t *testing.T) {
+	r := newRunnerRig(t, true, true)
+	_ = os.WriteFile(filepath.Join(r.root, "fail-0.5.0-1"), nil, 0o644)
+	luci := filepath.Join(r.work, "luci-app-segap_0.5.0-1_all.ipk")
+	_ = os.WriteFile(luci, []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(r.work, "extras"), []byte(luci+"\n"), 0o644)
+	res, calls := r.run()
+	if res.OK || !res.RolledBack || strings.Contains(calls, "opkg install "+luci) {
+		t.Fatalf("%+v\ncalls:\n%s", res, calls)
 	}
 }

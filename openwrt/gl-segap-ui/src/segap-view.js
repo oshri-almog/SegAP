@@ -71,14 +71,16 @@ module.exports = (function () {
   return {
     name: 'segap',
     data: function () {
-      return { st: null, loadErr: '', busy: '', msg: '', msgErr: false, link: '', profileId: '', pending: null, removeAsk: false };
+      return { st: null, loadErr: '', busy: '', msg: '', msgErr: false, link: '', profileId: '', pending: null, removeAsk: false,
+        up: null, releases: null, upAsk: '' };
     },
     created: function () {
       var self = this;
       this.refresh();
       this.timer = setInterval(function () { self.refresh(); }, 5000);
+      this.upStatus();
     },
-    beforeDestroy: function () { clearInterval(this.timer); },
+    beforeDestroy: function () { clearInterval(this.timer); clearTimeout(this.upTimer); },
     methods: {
       refresh: function () {
         var self = this;
@@ -145,6 +147,62 @@ module.exports = (function () {
           s.busy = '';
           s.say(errText(e), true);
         });
+      },
+      /* Software: the version, "Check for updates" (the published releases), "Upgrade" (segapd fetches the release,
+       * checks it and upgrades in the background; followed every 3 s; segapd is briefly gone meanwhile). */
+      upStatus: function () {
+        var s = this;
+        clearTimeout(this.upTimer);
+        return call('upgrade_status', {}, 15000).then(function (u) {
+          if (u && u.error) throw u.error;
+          var was = s.up && s.up.running;
+          s.up = u || {};
+          s.upMisses = 0;
+          if (s.up.running) s.upTimer = setTimeout(function () { s.upStatus(); }, 3000);
+          else if (was && s.up.result && s.up.result.ok) s.say('SegAP was upgraded to ' + (s.up.result.to || '?') + ': reload this page');
+        }, function () {
+          s.upMisses = (s.upMisses || 0) + 1;
+          if (s.up && s.up.running && s.upMisses < 100) s.upTimer = setTimeout(function () { s.upStatus(); }, 3000);
+        });
+      },
+      checkUpdates: function () {
+        var s = this;
+        this.run('check', 'upgrade_releases', {}, 30000).then(function (r) { if (r) s.releases = r; });
+      },
+      upgrade: function (v) {
+        var s = this;
+        this.upAsk = '';
+        this.run('upgrade', 'upgrade_release', { version: v }, 30000).then(function (r) {
+          if (r) { s.releases = null; s.up = { running: true, current: s.up && s.up.current, edition: s.up && s.up.edition }; s.upStatus(); }
+        });
+      },
+      softwareCard: function (h, btn, kv) {
+        var self = this, u = this.up || {}, r = this.releases;
+        var ed = { full: 'full', launcher: 'full, from storage', lite: 'lite' }[u.edition] || u.edition || '?';
+        var kids = [kv([['Version', (u.current || (this.st && this.st.version) || '?') + ' (' + ed + ' edition)']])];
+        var f = u.fetch, res = u.result;
+        if (u.running) {
+          kids.push(h('div', { 'class': 'note' }, f && f.phase === 'fetching'
+            ? 'Fetching release ' + f.version + ': ' + (f.done || 0) + ' of ' + arr(f.files).length + ' files'
+            : 'Installing… SegAP restarts; this page may lose contact with SegAP for a minute.'));
+        } else if (res && res.to) {
+          kids.push(h('div', { 'class': res.ok ? 'muted' : 'err' }, 'Last upgrade: ' + (res.message || (res.ok ? 'done' : 'failed'))));
+        } else if (f && f.phase === 'failed') {
+          kids.push(h('div', { 'class': 'err' }, 'Last upgrade to ' + f.version + ' failed: ' + (f.message || '?')));
+        }
+        if (u.edition === 'lite') kids.push(h('p', { 'class': 'muted' }, 'The lite edition is upgraded with the installer (sh install.sh).'));
+        else if (!u.running) {
+          var row = [btn('Check for updates', 'default', this.checkUpdates, 'check')];
+          if (r && r.newer) {
+            if (this.upAsk === r.newer)
+              row.push(h('span', ['Upgrade to ' + r.newer + '? SegAP restarts; the old version comes back if the new one fails. ',
+                btn('Yes, upgrade', 'primary', function () { self.upgrade(r.newer); }, 'upgrade'), ' ',
+                btn('Cancel', 'default', function () { self.upAsk = ''; }, 'cancelup')]));
+            else row.push(btn('Upgrade to ' + r.newer, 'primary', function () { self.upAsk = r.newer; }, 'askup'));
+          } else if (r) row.push(h('span', { 'class': 'muted' }, 'This is the newest version.'));
+          kids.push(h('div', { 'class': 'row' }, row));
+        }
+        return h('gl-card', { props: { capitalize: false, title: 'Software' } }, kids);
       },
       profileCard: function (h, btn, luci, kv) {
         var self = this, wifi = (this.st && this.st.wifi) || {}, list = arr(wifi.profiles);
@@ -309,6 +367,7 @@ module.exports = (function () {
           btn('Enroll', 'primary', this.enroll, 'enroll')
         ]));
       }
+      cards.push(this.softwareCard(h, btn, kv));
       cards.push(h('gl-card', { props: { capitalize: false, title: 'Management server', state: m.enrolled ? (phase === 'connected' ? 'success' : 'warn') : 'no' } }, mgmtKids));
       return h('div', { 'class': 'segap-gl' }, cards);
     },

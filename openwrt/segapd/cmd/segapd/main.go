@@ -38,6 +38,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/upgrade"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
@@ -55,7 +56,8 @@ func usage() {
                               board_password_reset | watch | usb_console (root only: {serial, line} to a board's console)
                               ts_info | ts_install | ts_login | ts_logout | ts_auth_key | ts_exit_nodes | ts_restart | ts_gc
                               mgmt_status | mgmt_enroll {serverUrl, code, publicUrl?} or {link} | mgmt_connect | mgmt_disconnect
-                              mgmt_remove | upgrade {ipk} | upgrade_status
+                              mgmt_remove | upgrade {ipk} | upgrade_status |
+                              upgrade_release {version[, base]} | upgrade_releases
                               (JSON params on stdin or as the argument)
   stop                        remove everything SegAP set up
   hotplug                     attach a new VLAN port (env ACTION, DEVICENAME)
@@ -124,14 +126,15 @@ func cmdRun(args []string) int {
 	paths := apply.DefaultPaths()
 	sys := system.Logged{System: system.Real{}, Logf: log.Logf}
 	ctl := apply.NewController(sys, paths, log.Logf)
-	host := &mgmt.RouterHost{Ctl: ctl, Sys: system.Real{}, Log: func(n int) []string { return log.Last(n) }}
+	release := remoteup.Defaults(system.Real{}, version)
+	host := &mgmt.RouterHost{Ctl: ctl, Sys: system.Real{}, Log: func(n int) []string { return log.Last(n) }, Release: &release}
 	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: mgmt.DefaultPaths(), Logf: log.Logf, Version: version, Node: ctl.Ts}
 	// Giving GL's tethering back restarts GL's Tailscale, which carries the management connection: the server is told.
 	ctl.Usb.OnHandBack = func() {
 		agent.Notify("router.reconnecting", map[string]any{"reason": "tethering", "expectedS": 60,
 			"message": "handing the HaLow board back to GL's tethering: GL restarts its Tailscale (the management connection reconnects)"})
 	}
-	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd", Mgmt: agent}
+	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd", Mgmt: agent, Release: release}
 	if err := d.Run(ctx); err != nil {
 		stderrf("segapd: %v", err)
 		return 1
@@ -145,7 +148,7 @@ var withParams = map[string]bool{"apply": true, "validate": true, "confirm": tru
 	"usb_move_subnet": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true,
 	"board_login": true, "board_password_reset": true, "watch": true, "usb_console": true,
 	"ts_install": true, "ts_login": true, "ts_logout": true, "ts_auth_key": true, "ts_exit_nodes": true, "ts_restart": true,
-	"mgmt_enroll": true, "upgrade": true}
+	"mgmt_enroll": true, "upgrade": true, "upgrade_release": true}
 
 // methods that wait for a board's API (up to 2 x 8 s with a pending password) or an apply.
 var slowMethods = map[string]bool{"apply": true, "start": true, "stop": true, "rollback": true, "usb_link_save": true,
@@ -292,7 +295,10 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 		return marshal(map[string]bool{"ok": true}, localController().Stop(true))
 	case "mgmt_status":
 		return marshal(mgmt.OfflineStatus(system.Real{}, mgmt.DefaultPaths()), nil)
-	case "upgrade", "upgrade_status":
+	case "upgrade_release", "upgrade_releases", "upgrade_status":
+		res, _, err := daemon.HandleRelease(system.Real{}, remoteup.Defaults(system.Real{}, version), method, params, true)
+		return marshal(res, err)
+	case "upgrade":
 		res, _, err := daemon.HandleUpgrade(system.Real{}, upgrade.DefaultPaths(), method, params)
 		return marshal(res, err)
 	case "mgmt_disconnect", "mgmt_remove":
