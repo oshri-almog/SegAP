@@ -386,6 +386,19 @@ describe("actions", () => {
     }
   });
 
+  it("records a reinstall whose download failed (the unit keeps running its image)", async () => {
+    sim.units[USB]!.failDownloadAt = 41_716;
+    const r = await t.api("POST", `/api/v1/nodes/${apId}/action`, { action: "fwup-install", args: { version: "1.9.1", force: true, confirm_s: 60 } }, "op");
+    expect(r.status).toBe(200);
+    const p = await confirmUntil(async () => {
+      const n = await node(apId);
+      return n.mgmt.pending?.kind === "firmware" && n.mgmt.pending.finishedAt ? n.mgmt.pending : null;
+    }, "the failed download recorded");
+    expect(p.state).toBe("failed");
+    expect(p.message).toMatch(/download incomplete/);
+    expect(sim.units[USB]!.fw).toBe("1.9.1");
+  });
+
   it("records a firmware that rolled back by itself", async () => {
     sim.units[USB]!.badFirmware.add("1.9.2");
     const r = await t.api("POST", `/api/v1/nodes/${apId}/action`, { action: "fwup-install", args: { version: "1.9.2", force: true } }, "op");

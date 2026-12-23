@@ -112,6 +112,9 @@ export class MgmtUnit {
   fwVerify: { until: number; needConfirm: boolean } | null = null;
   /** What became of the last image on trial (GET /api/fwup verify_note). */
   fwNote = "";
+  /** The next download stops after this many bytes (tests: a poor link); null: downloads complete. */
+  failDownloadAt: number | null = null;
+  fwError = "";
   /** Versions that fail their health check after the restart and roll back by themselves. */
   badFirmware = new Set<string>();
   /** Every signed request it admitted: method, path, args, body (tests). */
@@ -352,7 +355,7 @@ export class MgmtUnit {
   fwupJson(now = Date.now()): J {
     return {
       installed: this.fw, board: this.opts.board, state: this.fwState, latest: "1.9.1", newer: this.fw !== "1.9.1", asset: "", checked_s: 5,
-      error: "", installing: this.fwInstalling, done: this.fwDone, total: this.fwTotal, auto: { on: false, hour: 4, clock: true, last: "", skip: "" },
+      error: this.fwError, installing: this.fwInstalling, done: this.fwDone, total: this.fwTotal, auto: { on: false, hour: 4, clock: true, last: "", skip: "" },
       pending_verify: !!this.fwVerify, remaining_s: this.fwVerify ? Math.max(0, Math.ceil((this.fwVerify.until - now) / this.opts.scaleMs)) : 0,
       verify_note: this.fwNote,
     };
@@ -360,13 +363,25 @@ export class MgmtUnit {
 
   /** POST /api/fwup/install: downloads, flashes, restarts into [version], then waits for its verify. */
   install(version: string, force: boolean, confirmS: number | null, installMs: number): HttpAnswer {
-    if (this.fwState !== "idle") return json({ ok: false, error: "an update is already running" }, 409);
+    if (this.fwState !== "idle" && this.fwState !== "error") return json({ ok: false, error: "an update is already running" }, 409);
     if (this.fwVerify) return json({ ok: false, error: "the running image waits for its verify" }, 409);
     if (version === this.fw && !force) return json({ ok: false, error: `${version} is already installed` }, 409);
     this.fwState = "downloading";
     this.fwInstalling = version;
     this.fwTotal = 1_500_000;
     this.fwDone = 0;
+    this.fwError = "";
+    if (this.failDownloadAt !== null) {
+      const at = this.failDownloadAt;
+      this.failDownloadAt = null;
+      this.later(installMs / 2, () => {
+        this.fwState = "error";
+        this.fwInstalling = "";
+        this.fwDone = at;
+        this.fwError = `download incomplete (${at} of ${this.fwTotal} bytes)`;
+      });
+      return json({ ...this.fwupJson(), ok: true });
+    }
     this.later(installMs / 2, () => {
       this.fwState = "flashing";
       this.fwDone = 1_000_000;

@@ -215,6 +215,10 @@ async function stepFirmware(c: C, p: PendingRow, n: NodeRow): Promise<void> {
     if (p.fw_before === p.fw_version) {
       // a reinstall of the version it runs (force): the version proves nothing until the install is over and the unit
       // restarted into the new image; then its verify note tells a kept image from a rolled-back one
+      if (fw.state === "error" && fw.error) {
+        await finish(c, p, n, "failed", `the install failed: ${fw.error}`);
+        return;
+      }
       if (fw.state !== "idle" || fw.installing) {
         if (p.state === "applied" && fw.state) await update(c, p, { message: `installing: ${fw.state}` });
         return;
