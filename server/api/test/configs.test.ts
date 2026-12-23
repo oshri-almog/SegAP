@@ -9,7 +9,9 @@ import { SECRET_MASK, type NodeSummary } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
 import { canonicalJson, deviceRevisionId, nodeRevision, sha256hex } from "../src/crypto.js";
-import { nodeAuth, pendingNodeAuth, secureStoredConfigs } from "../src/services/configs.js";
+import type { AgentHub } from "../src/agents/hub.js";
+import { HttpError } from "../src/http.js";
+import { nodeAuth, pendingNodeAuth, pushDeviceConfig, secureStoredConfigs, storeRevision, syncDeviceConfig } from "../src/services/configs.js";
 import { RemotePoller } from "../src/services/poller.js";
 import { getNodeRow } from "../src/services/nodes.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
@@ -229,6 +231,161 @@ describe("configuration revisions", () => {
     label = `${cur.rev.slice(0, 8)} (#${newest.id})`;
     expect((await lastRollback("node", apId)).summary.endsWith(` back to ${label}`)).toBe(true);
     expect((await hist("nodes", apId))[0]!.comment).toBe(`rollback to ${label}`);
+  });
+});
+
+describe("the phone's own reports arriving out of order (a report taken before a change, ingested after it)", () => {
+  /** Every report of the phone says [rev] for its config (null: its real rev again), until cleared. */
+  const reportRev = (rev: string | null) => {
+    sim.telHook = rev === null ? null : (snap) => ({ ...snap, phone: { ...(snap["phone"] as object), configRev: rev } });
+  };
+  const configRev = async () => (await t.ctx.db.query("SELECT config_rev FROM devices WHERE id = $1", [deviceId])).rows[0].config_rev as string;
+
+  it("a rollback is not refused when the phone has exactly what the server stored last", async () => {
+    const cur = (await t.api("GET", `/api/v1/devices/${deviceId}/config`, undefined, "op")).json;
+    const before = sim.configRev;
+    const edited = structuredClone(cur.config);
+    edited.ssid = "RaceNet";
+    expect((await t.api("PUT", `/api/v1/devices/${deviceId}/config`, { config: edited, baseRev: cur.rev }, "op")).status).toBe(200);
+    expect(sim.config["ssid"]).toBe("RaceNet");
+    // a report from before the change, ingested after it: the device row says the old rev again
+    reportRev(before);
+    try {
+      sim.sendTel();
+      await waitFor(async () => (await configRev()) === before, "the stale report ingested");
+      const rb = await t.api("POST", `/api/v1/devices/${deviceId}/config/rollback`, { rev: cur.rev }, "op");
+      expect(rb.status, JSON.stringify(rb.json)).toBe(200);
+      expect(sim.config["ssid"]).not.toBe("RaceNet");
+    } finally {
+      reportRev(null);
+    }
+  });
+
+  it("still refuses a rollback over a change made on the phone the server has not seen", async () => {
+    const cur = (await t.api("GET", `/api/v1/devices/${deviceId}/config`, undefined, "op")).json;
+    await waitFor(async () => (await configRev()) === sim.configRev, "the device row at the phone's rev");
+    // changed on the phone, with no config.changed event, and its reports still saying the rev from before: the
+    // server never saw the change
+    reportRev(sim.configRev);
+    try {
+      sim.config = { ...sim.config, ssid: "ChangedOnThePhone" };
+      const rb = await t.api("POST", `/api/v1/devices/${deviceId}/config/rollback`, { rev: cur.rev }, "op");
+      expect(rb.status).toBe(409);
+      expect(sim.config["ssid"]).toBe("ChangedOnThePhone");
+      // the phone's config is stored now: a second rollback goes through
+      const latest = (await t.api("GET", `/api/v1/devices/${deviceId}/config`, undefined, "op")).json;
+      expect(latest.config.ssid).toBe("ChangedOnThePhone");
+      expect((await t.api("POST", `/api/v1/devices/${deviceId}/config/rollback`, { rev: cur.rev }, "op")).status).toBe(200);
+      expect(sim.config["ssid"]).toBe(cur.config.ssid);
+    } finally {
+      reportRev(null);
+    }
+  });
+});
+
+describe("pushDeviceConfig and syncDeviceConfig against a phone that answers on cue (a fake hub)", () => {
+  type Req = { op: string; baseRev?: string; config?: Record<string, unknown> };
+  /** A phone with [rev] and [config]: config.put on another base is a conflict carrying them, as the app answers. */
+  function fakePhone(rev: string, config: Record<string, unknown>, onGet?: () => Promise<void>) {
+    const phone = { rev, config, calls: [] as Req[] };
+    const hub = {
+      request: async (_id: string, op: string, args: Record<string, unknown>) => {
+        phone.calls.push({ op, baseRev: args["baseRev"] as string | undefined, config: args["config"] as Record<string, unknown> | undefined });
+        if (op === "config.get") {
+          const answer = { rev: phone.rev, config: phone.config };
+          await onGet?.();
+          return answer;
+        }
+        if (args["baseRev"] !== phone.rev) {
+          throw new HttpError(409, "conflict", "changed on the phone", { agentCode: "conflict", details: { config: phone.config, rev: phone.rev } });
+        }
+        phone.config = args["config"] as Record<string, unknown>;
+        phone.rev = `rev-${phone.calls.length}`;
+        return { rev: phone.rev, applied: true, config: phone.config };
+      },
+    } as unknown as AgentHub;
+    return { phone, hub };
+  }
+  const variant = (ssid: string) => ({ ...structuredClone(sim.config), ssid });
+  let seq = 0;
+  /** A device of its own with the stored revisions [revs] (oldest first). */
+  async function device(...revs: [string, Record<string, unknown>][]): Promise<string> {
+    const id = (await t.ctx.db.query("INSERT INTO devices (name) VALUES ($1) RETURNING id", [`Fake hub phone ${++seq}`])).rows[0].id as string;
+    for (const [rev, cfg] of revs) await storeRevision(t.ctx.db, t.ctx.ring, "device", id, rev, cfg, "device", null, null);
+    return id;
+  }
+  /** The operator's user id (who pushes). */
+  const opId = async () => (await t.ctx.db.query("SELECT id FROM users WHERE username = 'op'")).rows[0].id as string;
+  const latestRev = async (id: string) =>
+    (await t.ctx.db.query("SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [id])).rows[0]?.rev as string | undefined;
+
+  it("a put whose base has the phone's content under another rev is sent once more on the phone's rev", async () => {
+    const id = await device(["rev-a", variant("A")]);
+    const { phone, hub } = fakePhone("rev-a-again", variant("A"));
+    const res = await pushDeviceConfig(t.ctx.db, t.ctx.ring, hub, id, variant("B"), "rev-a", await opId(), null);
+    expect(res.applied).toBe(true);
+    expect(phone.calls.map((c) => c.baseRev)).toEqual(["rev-a", "rev-a-again"]);
+    expect(phone.config["ssid"]).toBe("B");
+    expect(await latestRev(id)).toBe(phone.rev);
+  });
+
+  it("a put over content that differs is refused (409), sent once, and the phone's config is stored with its rev on the device row", async () => {
+    const id = await device(["rev-a", variant("A")]);
+    const { phone, hub } = fakePhone("rev-c", variant("C"));
+    const err = await pushDeviceConfig(t.ctx.db, t.ctx.ring, hub, id, variant("B"), "rev-a", await opId(), null).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect((err as HttpError).status).toBe(409);
+    expect(phone.calls).toHaveLength(1);
+    expect(phone.config["ssid"]).toBe("C");
+    expect(await latestRev(id)).toBe("rev-c");
+    expect((await t.ctx.db.query("SELECT config_rev FROM devices WHERE id = $1", [id])).rows[0].config_rev).toBe("rev-c");
+  });
+
+  it("a stale base the client chose (a put) is not retried even when the phone has the latest stored content", async () => {
+    const id = await device(["rev-a", variant("A")], ["rev-b", variant("B")]);
+    const { phone, hub } = fakePhone("rev-b", variant("B"));
+    const err = await pushDeviceConfig(t.ctx.db, t.ctx.ring, hub, id, variant("D"), "rev-a", await opId(), null).catch((e: unknown) => e);
+    expect((err as HttpError).status).toBe(409);
+    expect(phone.calls).toHaveLength(1);
+    expect(phone.config["ssid"]).toBe("B");
+  });
+
+  it("a rollback (the server's base) on a stale device row goes through when the phone has the latest stored content", async () => {
+    const id = await device(["rev-a", variant("A")], ["rev-b", variant("B")]);
+    const { phone, hub } = fakePhone("rev-b", variant("B"));
+    await pushDeviceConfig(t.ctx.db, t.ctx.ring, hub, id, variant("A"), "rev-a", await opId(), "rollback", { serverBase: true });
+    expect(phone.calls.map((c) => c.baseRev)).toEqual(["rev-a", "rev-b"]);
+    expect(phone.config["ssid"]).toBe("A");
+    // a second conflict is not retried again
+    const id2 = await device(["rev-a", variant("A")], ["rev-b", variant("B")]);
+    const p2 = fakePhone("rev-b", variant("B"));
+    const realPut = p2.hub.request.bind(p2.hub);
+    let n = 0;
+    (p2.hub as unknown as { request: typeof realPut }).request = async (i, op, args) => {
+      if (op === "config.put" && ++n === 2) p2.phone.rev = "rev-moved";
+      return realPut(i, op, args);
+    };
+    const err = await pushDeviceConfig(t.ctx.db, t.ctx.ring, p2.hub, id2, variant("A"), "rev-a", await opId(), null, { serverBase: true })
+      .catch((e: unknown) => e);
+    expect((err as HttpError).status).toBe(409);
+    expect(p2.phone.calls.filter((c) => c.op === "config.put")).toHaveLength(2);
+  });
+
+  it("the sync after a hello keeps a revision stored while it waited for the phone's answer", async () => {
+    const id = await device(["rev-a", variant("A")]);
+    // an admin's change lands while the phone's config.get answer (A) is on its way
+    const { hub } = fakePhone("rev-a", variant("A"), async () => {
+      await storeRevision(t.ctx.db, t.ctx.ring, "device", id, "rev-b", variant("B"), "server", null, "an admin's change");
+      await t.ctx.db.query("UPDATE devices SET config_rev = 'rev-b' WHERE id = $1", [id]);
+    });
+    expect(await syncDeviceConfig(t.ctx.db, t.ctx.ring, hub, id)).toBe("rev-a");
+    expect(await latestRev(id)).toBe("rev-b");
+    expect((await t.ctx.db.query("SELECT config_rev FROM devices WHERE id = $1", [id])).rows[0].config_rev).toBe("rev-b");
+    // with nothing stored meanwhile it stores the answer as before
+    const id2 = await device(["rev-a", variant("A")]);
+    const p2 = fakePhone("rev-c", variant("C"));
+    expect(await syncDeviceConfig(t.ctx.db, t.ctx.ring, p2.hub, id2)).toBe("rev-c");
+    expect(await latestRev(id2)).toBe("rev-c");
   });
 });
 

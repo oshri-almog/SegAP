@@ -209,7 +209,12 @@ export function summarize(kind: Kind, a: Json, b: Json): string {
 
 /** Fetches the phone's config and stores it when new (source "device"). */
 export async function syncDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentHub, deviceId: string): Promise<string> {
+  const before = (await latestRow(db, "device", deviceId))?.id ?? null;
   const res = configGetResultSchema.parse(await hub.request(deviceId, "config.get", {}, 15_000));
+  // a revision stored meanwhile (an admin's change, the phone's own event) is newer than this answer: it stays the
+  // latest, and the device row keeps its rev
+  const now = (await latestRow(db, "device", deviceId))?.id ?? null;
+  if (String(now) !== String(before)) return res.rev;
   await storeRevision(db, ring, "device", deviceId, res.rev, res.config, "device", null, null);
   await exec(db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [deviceId, res.rev]);
   return res.rev;
@@ -229,13 +234,28 @@ export async function phoneRev(db: Queryable, deviceId: string, key: string): Pr
   return r?.rev ?? null;
 }
 
+/** Whether [config] (as the phone sent it, secrets in clear) has the content of the stored row [row]. */
+function sameContent(ring: KeyRing, row: RevRow | null, config: Json): boolean {
+  if (!row) return false;
+  try {
+    return canonicalJson(decryptSecrets(ring, row.config, SEGAP_SECRET_PATHS) as Json) === canonicalJson(config);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Pushes [config] (masked secrets = unchanged) to the phone on top of [baseRev] (a revision id as the API shows
- * it, or the phone's own rev). On a conflict the phone's current config is stored and a 409 carries its id.
- * Returns the new revision's id as the API shows it.
+ * it, or the phone's own rev). On a conflict the phone's current config is stored (and the device row's rev set to
+ * it) and a 409 carries its id. Returns the new revision's id as the API shows it.
+ *
+ * A conflict over nothing anyone changed is not one: when the phone's current config has the content of the base
+ * revision (the same content under another rev), or, with [opts.serverBase] (a rollback, whose base the server chose
+ * from the device row, which a report taken before a change but ingested after it can set back), the content of the
+ * latest revision the server stored, the config is sent once more on top of the phone's current rev.
  */
 export async function pushDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentHub, deviceId: string, config: Json,
-  baseRev: string, userId: string, comment: string | null): Promise<{ rev: string; applied: boolean }> {
+  baseRev: string, userId: string, comment: string | null, opts: { serverBase?: boolean } = {}): Promise<{ rev: string; applied: boolean }> {
   const problem = phoneConfigProblem(config);
   if (problem) throw badRequest(problem);
   // unknown ids go to the phone as they are: it answers "conflict" with its current revision
@@ -248,21 +268,39 @@ export async function pushDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentH
   } catch (e) {
     throw badRequest((e as Error).message);
   }
+  const put = (b: string) => hub.request(deviceId, "config.put", { config: clear, baseRev: b }, 30_000);
+  /** The phone's answer to a conflict: its current config and rev (when it sent them). */
+  const conflictOf = (e: unknown) => (e instanceof HttpError && e.code === "conflict"
+    ? (e.details as { details?: { config?: Json; rev?: string } } | undefined)?.details ?? {} : null);
+  let answer: unknown;
   try {
-    const res = configPutResultSchema.parse(await hub.request(deviceId, "config.put", { config: clear, baseRev: base }, 30_000));
-    // the phone may normalise what it saves: keep its version under its rev (older apps send none)
-    await storeRevision(db, ring, "device", deviceId, res.rev, res.config ?? clear, "server", userId, comment);
-    await exec(db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [deviceId, res.rev]);
-    return { rev: await deviceApiRev(db, ring, deviceId, res.rev), applied: res.applied };
+    try {
+      answer = await put(base);
+    } catch (e) {
+      const d = conflictOf(e);
+      if (!d || !d.config || typeof d.rev !== "string" || phoneConfigProblem(d.config)) throw e;
+      const baseRow = await one<RevRow>(db, "SELECT * FROM device_configs WHERE device_id = $1 AND rev = $2 ORDER BY id DESC LIMIT 1", [deviceId, base]);
+      const known = sameContent(ring, baseRow, d.config) || (opts.serverBase === true && sameContent(ring, latest, d.config));
+      if (!known) throw e;
+      answer = await put(d.rev);
+    }
   } catch (e) {
-    if (e instanceof HttpError && e.code === "conflict") {
-      const d = (e.details as { details?: { config?: Json; rev?: string } } | undefined)?.details;
-      if (d?.config && d.rev && !phoneConfigProblem(d.config)) await storeRevision(db, ring, "device", deviceId, d.rev, d.config, "device", null, null);
+    const d = conflictOf(e);
+    if (d) {
+      if (d.config && d.rev && !phoneConfigProblem(d.config)) {
+        await storeRevision(db, ring, "device", deviceId, d.rev, d.config, "device", null, null);
+        await exec(db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [deviceId, d.rev]);
+      }
       throw new HttpError(409, "conflict", "the configuration changed on the phone; reload and edit again",
-        { rev: typeof d?.rev === "string" ? await deviceApiRev(db, ring, deviceId, d.rev) : null });
+        { rev: typeof d.rev === "string" ? await deviceApiRev(db, ring, deviceId, d.rev) : null });
     }
     throw e;
   }
+  const res = configPutResultSchema.parse(answer);
+  // the phone may normalise what it saves: keep its version under its rev (older apps send none)
+  await storeRevision(db, ring, "device", deviceId, res.rev, res.config ?? clear, "server", userId, comment);
+  await exec(db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [deviceId, res.rev]);
+  return { rev: await deviceApiRev(db, ring, deviceId, res.rev), applied: res.applied };
 }
 
 /**

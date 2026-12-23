@@ -194,7 +194,9 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const target = await clearRevision(ctx.db, ctx.ring, "device", id, b.rev);
     const base = d.config_rev ?? (await latestRevision(ctx.db, ctx.ring, "device", id, false))?.rev;
     if (!base) throw notFound("no configuration received from this phone yet");
-    const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, target.config, base, me.id, b.comment ?? `rollback to ${target.label}`);
+    // the base is the server's (the device row): a report ingested out of order may have set it back (pushDeviceConfig)
+    const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, target.config, base, me.id, b.comment ?? `rollback to ${target.label}`,
+      { serverBase: true });
     await audit(ctx.db, { userId: me.id, action: "device.config.rollback", targetType: "device", targetId: id,
       summary: `rolled ${d.name} back to ${target.label}`, details: { to: { rev: target.rev, id: target.id }, rev: res.rev }, ip: req.ip });
     void ctx.live.pushDevice(id);
