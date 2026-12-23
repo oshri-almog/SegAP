@@ -36,14 +36,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -52,16 +48,12 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.File
-import java.io.IOException
-import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * The management agent (server/PROTOCOL.md): enrolls this phone with a self-hosted management server, keeps a
@@ -171,15 +163,23 @@ object MgmtAgent {
             .build()
     }
 
-    /** To the boards (node.http): never through a proxy, no redirects. */
-    private val boardClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .proxy(Proxy.NO_PROXY)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            .build()
-    }
+    /** To the boards (node.http): never through a proxy, no redirects; tunnels and image uploads. */
+    private val boardHttp: BoardHttp by lazy { BoardHttp() }
+
+    /** The pre-signed confirms' watch ([armLoop]): an arm arrived. */
+    private val armWake = Channel<Unit>(Channel.CONFLATED)
+    /** Awake while confirms are held (they must be delivered if the server goes silent). */
+    @Volatile private var armHold: Hold? = null
+    private var armHoldUntil = 0L
+    /** While confirms are held: how often the watch looks at the connection. */
+    private const val ARM_TICK_MS = 250L
+    /** How often the firmware images nothing uses are looked at. */
+    private const val BLOB_SWEEP_MS = 30_000L
+    /**
+     * Without a ping of its own ([WsPing.canPing] false) the app can't tell a healthy quiet connection (the server pings
+     * every 30 s) from a silent one sooner than this: it waits at least this long before delivering.
+     */
+    private const val FALLBACK_SILENCE_MS = 35_000L
 
     fun init(context: Context) {
         if (::appContext.isInitialized) return
@@ -191,6 +191,8 @@ object MgmtAgent {
         location = LocationTracker(appContext)
         prepared = PreparedReports(File(dir, "mgmt-prepared.json"))
         AgentWake.init(appContext)
+        // Firmware images kept for the server before a restart are gone (it sends them again).
+        ops.blobs.reset()
         _settings.value = store.load()
         _state.value = idleState()
     }
@@ -260,6 +262,8 @@ object MgmtAgent {
         buffer.clear()
         val old = _settings.value
         save(MgmtSettings(url, e.deviceId, e.token, e.serverName, shareLocation = old?.shareLocation ?: false))
+        // Confirms another server (or an old enrollment) signed aren't the new one's business.
+        ops.arms.dropAll()
         _pendingEnroll.value = null
         // Enrolled now, whatever the service does next (the screen must not say "not enrolled").
         _state.value = idleState()
@@ -300,6 +304,7 @@ object MgmtAgent {
         stop()
         store.clear()
         buffer.clear()
+        ops.arms.dropAll()
         _settings.value = null
         _pendingEnroll.value = null
         _state.value = idleState()
@@ -331,6 +336,7 @@ object MgmtAgent {
             coroutineScope {
                 launch { connectionLoop() }
                 launch { telLoop() }
+                launch { armLoop() }
                 launch(Dispatchers.Main) { watchApp() }
             }
         }
@@ -399,6 +405,8 @@ object MgmtAgent {
             val end = runSession(s)
             backoff.onClosed(end.upMs)
             if (end.removed) {
+                // Revoked (close code 4001, or 401): every arm dropped without sending anything.
+                ops.arms.dropAll().takeIf { it > 0 }?.let { Log.i(TAG, "dropped $it arm(s) of pre-signed confirms without sending them") }
                 updateSettings { it.copy(removed = true) }
                 _state.value = State(Phase.REMOVED, REMOVED_MESSAGE)
                 withContext(Dispatchers.Main) { MgmtService.notifyRemoved(appContext, s.displayName) }
@@ -420,6 +428,10 @@ object MgmtAgent {
     private class Session(val ws: WebSocket, val connecting: Hold) {
         @Volatile var welcomed = false
         @Volatile var problem: String? = null
+        /** The pings and pongs received when the arms' watch last looked ([WsPing.controlFramesIn]). */
+        var controlFrames = -1
+        /** When the arms' watch last pinged the server (elapsed time). */
+        var pingedAt = 0L
         fun send(o: JSONObject): Boolean = ws.send(o.toString())
         fun sendText(t: String): Boolean = ws.send(t)
     }
@@ -545,18 +557,22 @@ object MgmtAgent {
     }
 
     private fun onText(s: MgmtSettings, ses: Session, sessionScope: CoroutineScope, text: String) {
+        // Any frame of a welcomed connection: the server isn't silent (pre-signed confirms).
+        if (ses.welcomed) ops.arms.frame()
         val o = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (o.optString("t")) {
             "welcome" -> {
                 val w = MgmtProtocol.parseWelcome(o)
                 welcome = w
                 ses.welcomed = true
+                ops.arms.frame()
                 updateSettings { it.copy(deviceName = w.name.ifBlank { it.deviceName }, serverWantsLocation = w.location) }
                 _state.value = State(Phase.CONNECTED, since = System.currentTimeMillis())
                 Log.i(TAG, "connected to ${s.displayName}")
                 ses.connecting.release()
                 sessionScope.launch { AgentWake.held("flush", AgentClock.FLUSH_WAKE_MS) { flush(ses) } }
                 sessionScope.launch { flushPrepared(ses) }
+                sessionScope.launch { flushArmEvents(ses) }
             }
             "req" -> {
                 val r = MgmtProtocol.parseReq(o) ?: return
@@ -573,6 +589,7 @@ object MgmtAgent {
                         awake.release()
                         reqSlots.release()
                     }
+                    if (r.op == "node.confirm.arm") armWake.trySend(Unit)
                 }
             }
         }
@@ -616,6 +633,87 @@ object MgmtAgent {
         if (sent.isEmpty()) return
         val written = withTimeoutOrNull(60_000) { while (ses.ws.queueSize() > 0) delay(250) } != null
         if (written && session === ses) prepared.remove(sent)
+    }
+
+    // ---- pre-signed confirms (PROTOCOL.md "Pre-signed confirms") and firmware images
+
+    /**
+     * The arms' watch: while confirms are held it looks at the connection every [ARM_TICK_MS] (the pings and pongs
+     * OkHttp received count as frames; it pings the server every downMs / 3), drops the arms past their validity and,
+     * once the server has been silent for an arm's downMs, delivers the arms due ([AgentOps.deliver]) and treats the
+     * silent connection as dead (closed; reconnected with the usual backoff). The report goes after the next welcome.
+     * Also sweeps the idle firmware images.
+     */
+    private suspend fun armLoop() {
+        var sweptAt = SystemClock.elapsedRealtime()
+        if (!WsPing.canPing) Log.w(TAG, "this OkHttp has no ping SegAP can send: pre-signed confirms wait ${FALLBACK_SILENCE_MS / 1000} s at least")
+        try {
+            while (true) {
+                withTimeoutOrNull(if (ops.arms.heldCount > 0) ARM_TICK_MS else BLOB_SWEEP_MS) { armWake.receive() }
+                val now = SystemClock.elapsedRealtime()
+                if (now - sweptAt >= BLOB_SWEEP_MS) {
+                    sweptAt = now
+                    ops.blobs.sweep()
+                }
+                keepAwakeForArms()
+                if (ops.arms.heldCount == 0) continue
+                session?.takeIf { it.welcomed }?.let { ses ->
+                    WsPing.controlFramesIn(ses.ws)?.let { n ->
+                        if (n != ses.controlFrames) {
+                            if (ses.controlFrames >= 0) ops.arms.frame()
+                            ses.controlFrames = n
+                        }
+                    }
+                    val every = ops.arms.pingEveryMs()
+                    if (every > 0 && now - ses.pingedAt >= every && WsPing.ping(ses.ws)) ses.pingedAt = now
+                }
+                val due = ops.arms.due { a -> if (WsPing.canPing) a.downMs else maxOf(a.downMs, FALLBACK_SILENCE_MS) }
+                if (due.isEmpty()) continue
+                try {
+                    for (a in due) {
+                        Log.i(TAG, "the server was silent for ${a.downMs / 1000} s: delivering ${a.requests.size} pre-signed confirm(s) (${a.id})")
+                        val data = ops.deliver(a)
+                        Log.i(TAG, "delivered ${data.optJSONArray("results")?.length() ?: 0} of them (${a.id})")
+                        ops.arms.queueEvent(a.id, data)
+                    }
+                } finally {
+                    ops.arms.finished()
+                }
+                session?.takeIf { it.welcomed }?.ws?.cancel()
+                keepAwakeForArms()
+            }
+        } finally {
+            armHold?.release()
+            armHold = null
+        }
+    }
+
+    /** Keeps the phone awake while confirms are held (until the last one's validity ends), not longer. */
+    private fun keepAwakeForArms() {
+        val left = ops.arms.validLeftMs()
+        val now = SystemClock.elapsedRealtime()
+        if (left <= 0) {
+            armHold?.release()
+            armHold = null
+            return
+        }
+        if (armHold == null || now + left > armHoldUntil) {
+            val previous = armHold
+            armHold = AgentWake.hold("confirms", left + 5_000)
+            armHoldUntil = now + left
+            previous?.release()
+        }
+    }
+
+    /** Sends the deliveries' reports (node.confirm.delivered) after a welcome; each is forgotten once written out. */
+    private suspend fun flushArmEvents(ses: Session) {
+        for (e in ops.arms.pendingEvents()) {
+            if (!ses.send(MgmtProtocol.evt(System.currentTimeMillis(), "node.confirm.delivered", e.second))) return
+            val written = withTimeoutOrNull(60_000) { while (ses.ws.queueSize() > 0) delay(250) } != null
+            if (!written || session !== ses) return
+            ops.arms.eventSent(e)
+            Log.i(TAG, "reported the pre-signed confirms delivered (${e.first})")
+        }
     }
 
     // ---- telemetry
@@ -904,55 +1002,16 @@ object MgmtAgent {
 
         override fun setBoardLogin(serial: String, user: String, pass: String) = Rc32Manager.logins.set(serial, user, pass)
 
+        override val blobDir: File get() = File(appContext.cacheDir, "mgmt-blobs")
+
+        override fun elapsed(): Long = SystemClock.elapsedRealtime()
+
         override suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome =
             HotspotController.prepareRc32(serial, plan, fromServer = true).getOrThrow()
 
         override suspend fun http(
             method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long,
-        ): HttpAnswer {
-            val c = boardClient.newBuilder()
-                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .connectTimeout(minOf(timeoutMs, 10_000L), TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .build()
-            val rb = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }
-                .method(method, if (method == "POST") (body ?: ByteArray(0)).toRequestBody(contentType?.toMediaTypeOrNull()) else null)
-                .build()
-            val call = c.newCall(rb)
-            return suspendCancellableCoroutine { cont ->
-                cont.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        val err = when (e) {
-                            is InterruptedIOException -> OpError(Codes.TIMEOUT, "The board didn't answer within $timeoutMs ms")
-                            else -> OpError(Codes.UNAVAILABLE, "Can't reach the board: ${e.message ?: e.javaClass.simpleName}")
-                        }
-                        if (cont.isActive) cont.resumeWithException(err)
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        val result = runCatching {
-                            response.use { r ->
-                                val source = r.body?.source()
-                                val bytes = if (source == null) ByteArray(0) else {
-                                    source.request(NodeHttp.MAX_BODY + 1L)
-                                    if (source.buffer.size > NodeHttp.MAX_BODY) {
-                                        throw OpError(Codes.FAILED, "The board's answer is larger than 256 KB")
-                                    }
-                                    source.buffer.readByteArray()
-                                }
-                                HttpAnswer(r.code, r.header("Content-Type"), bytes, r.headers.map { it.first to it.second })
-                            }
-                        }
-                        if (!cont.isActive) return
-                        result.fold({ cont.resume(it) }, { e ->
-                            cont.resumeWithException(
-                                e as? OpError ?: OpError(Codes.UNAVAILABLE, "The board's answer broke off: ${e.message ?: e.javaClass.simpleName}"),
-                            )
-                        })
-                    }
-                })
-            }
-        }
+            tunnel: NodeHttp.Tunnel?, image: NodeHttp.Image?,
+        ): HttpAnswer = boardHttp.exchange(method, url, headers, body, contentType, timeoutMs, tunnel, image)
     }
 }

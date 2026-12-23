@@ -19,9 +19,14 @@ object MgmtProtocol {
 
     /**
      * What this agent can do (hello). "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer
-     * headers (HaLowRouter signed management); "usb.pair": prepares and pairs a board over its USB console.
+     * headers (HaLowRouter signed management); "usb.pair": prepares and pairs a board over its USB console. HaLowRouter
+     * 1.10: "node.tunnel" (node.http through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered
+     * when the server goes silent), "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob).
      */
-    val CAPS = listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair")
+    val CAPS = listOf(
+        "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
+        "node.tunnel", "node.confirm", "node.blob",
+    )
 
     /** Error codes of a failed `res`. */
     object Codes {

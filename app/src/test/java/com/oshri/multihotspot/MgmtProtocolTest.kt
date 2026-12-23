@@ -48,7 +48,10 @@ class MgmtProtocolTest {
         assertTrue(d.getBoolean("root"))
         assertEquals("Field S10", d.getString("name"))
         val caps = h.getJSONArray("caps").let { a -> (0 until a.length()).map { a.getString(it) } }
-        assertEquals(listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair"), caps)
+        assertEquals(
+            listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair", "node.tunnel", "node.confirm", "node.blob"),
+            caps,
+        )
         assertEquals("abc123", h.getString("configRev"))
     }
 

@@ -102,11 +102,24 @@ class MgmtAgentOpsTest {
         }
         var httpCalls = 0
         var replyHeaders: List<Pair<String, String>> = emptyList()
-        override suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer {
+        /** Every call: its URL, headers, tunnel and image. */
+        val calls = mutableListOf<Triple<String, Map<String, String>, Pair<NodeHttp.Tunnel?, NodeHttp.Image?>>>()
+        /** The status a call to that URL answers (default 200); null: no answer (unavailable). */
+        var statusFor: (String) -> Int? = { 200 }
+        override suspend fun http(
+            method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long,
+            tunnel: NodeHttp.Tunnel?, image: NodeHttp.Image?,
+        ): HttpAnswer {
             lastHttp = url to headers
             httpCalls++
-            return HttpAnswer(200, "application/json", """{"fw":"1.7.0"}""".toByteArray(), replyHeaders)
+            calls += Triple(url, headers, tunnel to image)
+            val status = statusFor(url) ?: throw OpError("unavailable", "Can't reach the board: connect timed out")
+            return HttpAnswer(status, "application/json", """{"fw":"1.7.0"}""".toByteArray(), replyHeaders)
         }
+        var blobs: java.io.File? = null
+        override val blobDir: java.io.File? get() = blobs
+        var clock = 0L
+        override fun elapsed() = clock
         override fun now() = 5_000L
     }
 
@@ -572,5 +585,120 @@ class MgmtAgentOpsTest {
         assertEquals("engine gone", f.getJSONObject("error").getString("message"))
         val u = runBlocking { throwing.handle(MgmtProtocol.Req("r-3", "watch.set", JSONObject().put("seconds", 5), 15_000)) }
         assertEquals("unavailable", errorCode(u))
+    }
+
+    // ---------------------------------------------------------------- HaLowRouter 1.10: arms, images, tunnels
+
+    private val signed = "v1 kid=1cef34fc577dad9f nonce=00112233445566778899aabb sig=" + "c".repeat(64)
+    private val token = "00112233445566778899aabbccddeeff"
+
+    private fun confirm(target: String, rev: String) =
+        """{"target":$target,"method":"POST","path":"/api/config/confirm","query":{"rev":"$rev"},"contentType":"application/json","body":"",
+            "headers":{"X-HLR-Auth":"$signed"},"timeoutMs":10000}"""
+
+    private fun arm(id: String, vararg confirms: String, downMs: Int = 15000, validMs: Int = 92000) =
+        """{"armId":"$id","downMs":$downMs,"validMs":$validMs,"confirms":[${confirms.joinToString(",")}]}"""
+
+    @Test fun confirmArmChecksEveryEntryLikeNodeHttp() {
+        val ok = arm(
+            "job17-lq3k2x", confirm("""{"serial":"2884859DDD60"}""", "1a2b3c4d5e6f7081"), confirm("""{"ip":"10.42.0.100"}""", "77aa01c3e9d2b456"),
+            confirm("""{"via":{"serial":"2884859DDD60","port":8080,"token":"$token"},"ip":"192.168.77.9","port":80}""", "99bb01c3e9d2b456"),
+        )
+        val r = req("node.confirm.arm", ok)
+        assertTrue(r.toString(), r.getBoolean("ok"))
+        assertEquals(3, r.getJSONObject("data").getInt("armed"))
+        assertEquals("job17-lq3k2x", r.getJSONObject("data").getString("armId"))
+        val c = confirm("""{"ip":"10.42.0.100"}""", "77aa01c3e9d2b456")
+        for ((i, bad) in listOf(
+            arm("a b", c), arm("a", c, downMs = 999), arm("a", c, downMs = 60001), arm("a", c, validMs = 120001), arm("a"),
+            arm("a", *Array(17) { c }),
+            arm("a", c.replace("\"POST\"", "\"GET\"")), arm("a", c.replace("\"POST\"", "\"post\"")),
+            arm("a", c.replace("/api/config/confirm", "/api/config")), arm("a", c.replace("/api/config/confirm", "/api/config/confirm/")),
+            arm("a", c.replace("\"headers\":{\"X-HLR-Auth\":\"$signed\"},", "")),
+            arm("a", c.replace("\"body\":\"\"", "\"body\":\"{}\"")),
+            arm("a", c.replace("\"body\":\"\"", "\"dangerous\":false")),
+            arm("a", c.replace("\"body\":\"\"", "\"auth\":{\"user\":\"admin\",\"pass\":\"x\"}")),
+            arm("a", confirm("""{"ip":"192.168.77.1"}""", "77aa01c3e9d2b456")), // not routed: node.http says forbidden
+            arm("a", confirm("""{"serial":"2884859DDDC4"}""", "77aa01c3e9d2b456")), // not on this phone's USB
+        ).withIndex()) assertEquals("case $i", "invalid", errorCode(req("node.confirm.arm", bad)))
+        // at most 8 arms: a ninth new id is busy, the same id replaces it
+        for (i in 2..8) assertTrue(req("node.confirm.arm", arm("arm-$i", c)).getBoolean("ok"))
+        assertEquals("busy", errorCode(req("node.confirm.arm", arm("arm-9", c))))
+        assertTrue(req("node.confirm.arm", ok).getBoolean("ok"))
+        assertTrue(req("node.confirm.cancel", """{"armId":"arm-2"}""").getJSONObject("data").getBoolean("cancelled"))
+        val again = req("node.confirm.cancel", """{"armId":"arm-2"}""").getJSONObject("data")
+        assertFalse(again.getBoolean("cancelled"))
+        assertTrue(again.isNull("delivered"))
+        assertEquals("invalid", errorCode(req("node.confirm.cancel", """{"armId":""}""")))
+    }
+
+    @Test fun deliveryStopsAtTheFirstConfirmThatIsNot2xx() = runBlocking {
+        host.statusFor = { url -> if ("10.42.0.101" in url) 409 else 200 }
+        host.replyHeaders = listOf("x-hlr-rsig" to "e".repeat(64), "X-HLR-Next" to "112233445566778899aabbcc")
+        assertTrue(req("node.confirm.arm", arm("j1", confirm("""{"ip":"10.42.0.100"}""", "1a2b3c4d5e6f7081"),
+            confirm("""{"ip":"10.42.0.101"}""", "77aa01c3e9d2b456"), confirm("""{"ip":"10.42.0.102"}""", "99bb01c3e9d2b456"))).getBoolean("ok"))
+        ops.arms.frame()
+        host.clock += 15_000
+        val due = ops.arms.due()
+        assertEquals(1, due.size)
+        val data = ops.deliver(due[0])
+        ops.arms.finished()
+        assertEquals("j1", data.getString("armId"))
+        assertEquals("silent", data.getString("reason"))
+        val results = data.getJSONArray("results")
+        assertEquals(2, results.length())
+        assertEquals(200, results.getJSONObject(0).getInt("status"))
+        assertEquals("e".repeat(64), results.getJSONObject(0).getJSONObject("headers").getString("X-HLR-RSig"))
+        assertEquals(409, results.getJSONObject(1).getInt("status"))
+        assertEquals(2, host.calls.size)
+        assertTrue(host.calls[0].first.endsWith("10.42.0.100/api/config/confirm?rev=1a2b3c4d5e6f7081"))
+        assertEquals(signed, host.calls[0].second["X-HLR-Auth"])
+        assertNull(host.calls[0].second["Authorization"])
+        val c = req("node.confirm.cancel", """{"armId":"j1"}""").getJSONObject("data")
+        assertFalse(c.getBoolean("cancelled"))
+        assertEquals(2, c.getInt("delivered"))
+        // no answer at all: the error, and nothing after it
+        host.calls.clear()
+        host.statusFor = { null }
+        assertTrue(req("node.confirm.arm", arm("j2", confirm("""{"ip":"10.42.0.100"}""", "1a2b3c4d5e6f7081"),
+            confirm("""{"ip":"10.42.0.102"}""", "99bb01c3e9d2b456"))).getBoolean("ok"))
+        ops.arms.frame()
+        host.clock += 15_000
+        val d2 = ops.deliver(ops.arms.due().single())
+        ops.arms.finished()
+        val r0 = d2.getJSONArray("results").getJSONObject(0)
+        assertTrue(r0.isNull("status"))
+        assertEquals("unavailable", r0.getJSONObject("error").getString("code"))
+        assertEquals(1, d2.getJSONArray("results").length())
+        assertEquals(1, host.calls.size)
+    }
+
+    @Test fun blobsThroughTheOps() {
+        host.blobs = java.io.File.createTempFile("segap-blobs", "").also { it.delete(); it.mkdirs(); it.deleteOnExit() }
+        val img = "a tiny fictional image".toByteArray()
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(img).joinToString("") { "%02x".format(it) }
+        val b64 = java.util.Base64.getEncoder().encodeToString(img)
+        val put = req("node.blob.put", """{"blobId":"tiny","size":${img.size},"sha256":"$sha","offset":0,"data":"$b64"}""")
+        assertTrue(put.toString(), put.getJSONObject("data").getBoolean("complete"))
+        val upload = """{"target":{"via":{"serial":"2884859DDD60","port":8080,"token":"$token"},"ip":"192.168.77.9","port":80},"method":"POST",
+            "path":"/api/ota","query":{"size":"${img.size}","sha256":"$sha"},"headers":{"X-HLR-Auth":"$signed"},
+            "bodyBlob":{"blobId":"tiny","field":"firmware","filename":"tiny.bin"},"timeoutMs":120000}"""
+        assertTrue(req("node.http", upload, 130_000).getBoolean("ok"))
+        val (url, headers, extra) = host.calls.single()
+        assertEquals("http://192.168.77.9/api/ota?sha256=$sha&size=${img.size}", url)
+        assertEquals(signed, headers["X-HLR-Auth"])
+        assertEquals("192.168.150.1", extra.first?.peer)
+        assertEquals(8080, extra.first?.viaPort)
+        assertEquals("firmware", extra.second?.field)
+        assertEquals(img.size.toLong(), extra.second?.size)
+        assertEquals("invalid", errorCode(req("node.http", upload.replace("\"tiny\",\"field", "\"other\",\"field"), 130_000)))
+        assertTrue(req("node.blob.drop", """{"blobId":"tiny"}""").getJSONObject("data").getBoolean("dropped"))
+        assertFalse(req("node.blob.drop", """{"blobId":"tiny"}""").getJSONObject("data").getBoolean("dropped"))
+        assertEquals("invalid", errorCode(req("node.http", upload, 130_000)))
+        assertEquals("invalid", errorCode(req("node.blob.drop", """{"blobId":"../x"}""")))
+    }
+
+    @Test fun capsHavePhase2() {
+        assertTrue(MgmtProtocol.CAPS.containsAll(listOf("node.tunnel", "node.confirm", "node.blob")))
     }
 }
