@@ -24,6 +24,7 @@ import { FUNNEL_BACKEND_PORT } from "./tailscale/funnel.js";
 import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
 import { Confirmer } from "./services/confirmer.js";
+import { JobRunner } from "./services/jobs.js";
 import { RemotePoller } from "./services/poller.js";
 import { TsHelper } from "./tailscale/helperclient.js";
 import { createTailscaleService } from "./tailscale/service.js";
@@ -89,6 +90,9 @@ async function main() {
   // changes applied with a revert timer, firmware waiting for its verify (HaLowRouter 1.9 signed management)
   ctx.confirmer = new Confirmer({ db, ring: ctx.ring, agents, log: app.log, live });
   ctx.confirmer.start();
+  // jobs over several units (network changes, templates in waves, rotations, rollouts); they survive a restart
+  ctx.jobs = new JobRunner({ db, ring: ctx.ring, agents, log: app.log, live });
+  ctx.jobs.start();
   tailscale.start();
 
   await app.listen({ host: cfg.host, port: cfg.port });
@@ -119,6 +123,7 @@ async function main() {
     app.log.info(`${sig}: shutting down`);
     ctx.poller?.stop();
     ctx.confirmer?.stop();
+    ctx.jobs?.stop();
     tailscale.stop();
     watchdog?.stop();
     stopSweeper();

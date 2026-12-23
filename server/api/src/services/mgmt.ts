@@ -13,7 +13,7 @@ import type { NodeHttpArgs, NodeHttpResult } from "@segap/shared";
 import { CAP_NODE_SIGN, nodeHttpResultSchema } from "@segap/shared";
 import {
   argsProblem, completePairing, encField, fmOf, HDR_AUTH, HDR_NEXT, HDR_RSIG, hexEqual, kidOf, MGMT_SECRET_PATHS, mgmtSig, newChallenge,
-  NONCE_RE, replySig, signRequest, x25519Keypair, type MgmtArg,
+  newNonce, NONCE_RE, replySig, signRequest, x25519Keypair, type MgmtArg,
 } from "@segap/shared/mgmt";
 import type { AgentHub } from "../agents/hub.js";
 import { decrypt, encrypt, type KeyRing } from "../crypto.js";
@@ -22,13 +22,18 @@ import { HttpError } from "../http.js";
 import { normMac, parseMgmtAnswer, type MgmtAnswer } from "../halow.js";
 import { answerMgmtPatch, type MgmtState } from "./manage.js";
 import { nodeRoute, type NodeRow } from "./nodes.js";
+import { chooseRoute, dropLease, notOpened, recordRelay, tunnelFor, tunnelRefusal, tunnelTarget, type ChosenRoute } from "./routing.js";
 
 type Json = Record<string, unknown>;
 type Log = { warn(o: unknown, msg?: string): void; info?(o: unknown, msg?: string): void };
 
 /* ---------------------------------------------------------------- the relay */
 
-export type Route = NonNullable<ReturnType<typeof nodeRoute>>;
+/** The agent a call goes through and its `node.http` target: a board's serial, an address, or a tunnel through a via unit. */
+export interface Route {
+  deviceId: string;
+  target: NodeHttpArgs["target"];
+}
 
 /** The unit's route, or 423 offline (no phone, or its phone is not connected). */
 export function routeOf(n: NodeRow): Route {
@@ -49,11 +54,18 @@ export async function relay(hub: AgentHub, route: Route, call: Omit<NodeHttpArgs
     return nodeHttpResultSchema.parse(await hub.request(route.deviceId, "node.http", args as unknown as Record<string, unknown>,
       (call.timeoutMs ?? 10_000) + 2_000));
   } catch (e) {
-    const agentCode = (e as HttpError).details && ((e as HttpError).details as { agentCode?: string }).agentCode;
-    if ("ip" in route.target && e instanceof HttpError && (e.status === 504 || agentCode === "timeout" || agentCode === "unavailable")) {
+    const details = (e as HttpError).details as { agentCode?: string; details?: unknown } | undefined;
+    const agentCode = details?.agentCode;
+    const tunnel = (details?.details as { tunnel?: unknown } | undefined)?.tunnel;
+    if ("via" in route.target && e instanceof HttpError && typeof tunnel === "string" && tunnel !== "token") {
+      throw new HttpError(504, "node_unreachable",
+        `the tunnel through the unit on the phone's USB could not reach ${route.target.ip} (${tunnel}): ${e.message}`, { agentCode, tunnel });
+    }
+    if ("ip" in route.target && !("via" in route.target) && e instanceof HttpError && (e.status === 504 || agentCode === "timeout" || agentCode === "unavailable")) {
       throw new HttpError(504, "node_unreachable",
         `the phone cannot open this unit's web API at ${route.target.ip}: check that the unit is up and that the phone's USB link lists ` +
-        "the unit's network under \"Networks behind the RC32\" (with NAT off on the RC32's HaLow LAN, in \"Phone is the router\" mode)");
+        "the unit's network under \"Networks behind the RC32\" (with NAT off on the RC32's HaLow LAN, in \"Phone is the router\" mode)",
+        { agentCode: agentCode ?? "timeout" });
     }
     throw e;
   }
@@ -133,6 +145,16 @@ function keepNonce(nodeId: string, kid: string, nonce: string | null) {
   if (nonce && NONCE_RE.test(nonce)) nonces.set(nodeId, { nonce, kid, at: Date.now() });
 }
 
+/**
+ * Takes the unit's cached nonce out of the cache for a confirm the server signs for an agent to hold (S17,
+ * services/arm.ts), with when it was issued; the server's own next call fetches a fresh one. Null when none is cached.
+ */
+export function reserveNonce(nodeId: string, kid: string): { nonce: string; at: number } | null {
+  const c = nonces.get(nodeId);
+  nonces.delete(nodeId);
+  return c && c.kid === kid && Date.now() - c.at < NONCE_USE_MS ? { nonce: c.nonce, at: c.at } : null;
+}
+
 /** Forgets every cached nonce (tests; a key change forgets the unit's). */
 export function forgetNonces(nodeId?: string) {
   if (nodeId) nonces.delete(nodeId);
@@ -202,6 +224,17 @@ export interface SignedResult {
   /** The parsed body when it is JSON, else null. */
   json: unknown;
   contentType: string | null;
+  /** The nonce the request was signed with, and the next one the unit issued in its answer (X-HLR-Next). */
+  nonce: string;
+  next: string;
+  /** The via unit the call went through (a tunnel), or null. */
+  via: { id: string; name: string } | null;
+}
+
+export interface SignedOptions {
+  /** This route instead of the one services/routing.ts chooses (a candidate address, a tunnel to it): nothing is recorded. */
+  route?: Route;
+  via?: NodeRow | null;
 }
 
 /** Whether the phone (or router) behind [route] relays signed calls: hello caps `node.sign`. */
@@ -229,17 +262,23 @@ const parseJson = (text: string): unknown => {
 
 /**
  * A signed call to unit [n] (it must be paired, and its phone must relay signed calls). Takes a nonce the unit issued
- * (the last X-HLR-Next, else a fresh GET /api/mgmt that also proves the unit holds the key), signs, sends, and
+ * (the last X-HLR-Next, else a fresh GET /api/mgmt that also proves the unit holds the key; through a tunnel, which
+ * carries signed requests only, the unit's 401 `nonce` refusal of a first request brings one), signs, sends, and
  * refuses any answer without a valid reply signature (502 node_signature). A 401 `nonce` is retried once with a fresh
  * nonce; 401 `unpaired`/`kid` is 409 node_unpaired (the unit lost the key); 401 `signature`/`canonical` is 502
  * node_signature. Any other status (the unit's own answer, signed) is returned.
+ *
+ * The route (services/routing.ts): the board on a phone's USB directly; another unit directly when the phone routes to
+ * it, else through a via unit's tunnel (a lease per agent and via unit, renewed once on a `token` refusal). A direct call
+ * the agent could not open is tried once more through a tunnel when there is one. `nodes.relay_node_id` records the
+ * via unit the call went through (null: directly).
  */
-export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, call: SignedCall, log?: Log): Promise<SignedResult> {
-  const route = routeOf(n);
+export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, call: SignedCall, log?: Log, opts: SignedOptions = {}): Promise<SignedResult> {
   const key = mgmtKey(ring, n);
   if (!key) throw new HttpError(409, "node_unpaired", "the server holds no key for this unit: an admin pairs it on its page");
   const kid = kidOf(key);
-  if (!routeSigns(hub, route)) {
+  let chosen: ChosenRoute = opts.route ? { route: opts.route, via: opts.via ?? null, fallback: null } : await chooseRoute(db, hub, n);
+  if (!routeSigns(hub, chosen.route)) {
     throw new HttpError(409, "agent_unsigned",
       `${n.via_device_name ?? "the phone"} (the phone or router this unit is reached through) can't relay signed calls yet: update SegAP or segapd there`);
   }
@@ -248,10 +287,17 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
   const body = call.method === "POST" ? (call.body ?? "") : "";
   return withUnitLock(n.id, async () => {
     let fm = unitFm(n);
+    let tokenRetried = false;
+    let fellBack = false;
     for (let attempt = 0; ; attempt++) {
+      const tunnel = chosen.via;
       let nonce = takeNonce(n.id, kid);
-      if (!nonce) {
-        const m = await readMgmt(db, hub, n, route, key);
+      if (!nonce && tunnel) {
+        // a tunnel carries signed requests only: a nonce the unit never issued is refused with a fresh one (401 nonce)
+        nonce = newNonce();
+        if (attempt > 0) throw new HttpError(502, "node_signature", "the unit gave no nonce through the tunnel");
+      } else if (!nonce) {
+        const m = await readMgmt(db, hub, n, chosen.route, key);
         if (!m.answer.paired || m.answer.kid !== kid) {
           throw new HttpError(409, "node_unpaired",
             m.answer.paired
@@ -266,6 +312,8 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
       const auth = signRequest(key, { method: call.method, path: call.path, args, contentType, body, nonce, fm });
       let res: NodeHttpResult;
       try {
+        const route = tunnel ? { deviceId: chosen.route.deviceId, target: await tunnelTarget(db, ring, hub, tunnel, (chosen.route.target as { ip: string }).ip, log) }
+          : chosen.route;
         res = await relay(hub, route, {
           method: call.method, path: call.path, query: Object.fromEntries(args), timeoutMs: call.timeoutMs ?? 10_000,
           ...(call.method === "POST" ? { body, contentType } : {}),
@@ -273,6 +321,24 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
           ...(call.dangerous ? { dangerous: true } : {}),
         });
       } catch (e) {
+        if (tunnel && tunnelRefusal(e) === "token" && !tokenRetried) {
+          // the lease ended (or another lease replaced it): nothing reached the unit, the nonce is still good
+          tokenRetried = true;
+          dropLease(tunnel);
+          keepNonce(n.id, kid, nonce);
+          attempt--;
+          continue;
+        }
+        if (!tunnel && chosen.fallback && !fellBack && (notOpened(e) || call.method === "GET")) {
+          // the phone could not open the routed path: through the tunnel instead (a GET is safe to send again anyway)
+          fellBack = true;
+          log?.info?.({ nodeId: n.id, via: chosen.fallback.via.id }, "a unit not reached directly: trying the tunnel");
+          if (notOpened(e)) keepNonce(n.id, kid, nonce);
+          else forgetNonces(n.id);
+          chosen = { route: { deviceId: chosen.fallback.via.via_device_id!, target: { ip: chosen.fallback.ip } }, via: chosen.fallback.via, fallback: null };
+          attempt = -1;
+          continue;
+        }
         forgetNonces(n.id);
         throw e;
       }
@@ -307,7 +373,8 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
           : "the answer is not signed by the unit: the phone or router relaying it does not pass the unit's reply headers on");
       }
       keepNonce(n.id, kid, next);
-      return { status: res.status, body: text, json, contentType: res.contentType ?? null };
+      if (!opts.route) await recordRelay(db, n.id, tunnel?.id ?? null);
+      return { status: res.status, body: text, json, contentType: res.contentType ?? null, nonce, next, via: tunnel ? { id: tunnel.id, name: tunnel.name ?? tunnel.hostname } : null };
     }
   });
 }
@@ -431,15 +498,29 @@ export async function forgetKey(db: Queryable, nodeId: string): Promise<void> {
 export async function verifyCandidate(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, log?: Log): Promise<boolean> {
   const key = mgmtKey(ring, n);
   if (!key || !n.ip_candidate || !n.ip_candidate_via || !hub.isOnline(n.ip_candidate_via)) return false;
-  const route: Route = { deviceId: n.ip_candidate_via, target: { ip: n.ip_candidate } };
-  let read: MgmtRead;
-  try {
-    read = await readMgmt(db, hub, n, route, key);
-  } catch (e) {
-    log?.warn({ err: e, nodeId: n.id, ip: n.ip_candidate }, "a paired unit's new address did not prove itself");
-    return false;
+  const tunnel = n.relay_node_id ? await tunnelFor(db, hub, n) : null;
+  if (tunnel) {
+    // reached through a tunnel (signed requests only): a signed answer from the new address proves it is the unit
+    try {
+      forgetNonces(n.id);
+      const r = await signedCall(db, ring, hub, n, { method: "GET", path: "/api/status", timeoutMs: 8_000 }, log,
+        { route: { deviceId: tunnel.via.via_device_id!, target: { ip: n.ip_candidate } }, via: tunnel.via });
+      if (r.status !== 200) return false;
+    } catch (e) {
+      log?.warn({ err: e, nodeId: n.id, ip: n.ip_candidate }, "a paired unit's new address did not prove itself through the tunnel");
+      return false;
+    }
+  } else {
+    const route: Route = { deviceId: n.ip_candidate_via, target: { ip: n.ip_candidate } };
+    let read: MgmtRead;
+    try {
+      read = await readMgmt(db, hub, n, route, key);
+    } catch (e) {
+      log?.warn({ err: e, nodeId: n.id, ip: n.ip_candidate }, "a paired unit's new address did not prove itself");
+      return false;
+    }
+    if (!read.proven) return false;
   }
-  if (!read.proven) return false;
   const moved = await exec(db,
     `UPDATE nodes SET ip = ip_candidate, ip_candidate = NULL, ip_candidate_via = NULL, ip_candidate_at = NULL
       WHERE id = $1 AND ip_candidate = $2 AND ip_candidate_via = $3`, [n.id, n.ip_candidate, n.ip_candidate_via]);

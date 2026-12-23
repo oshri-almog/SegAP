@@ -20,7 +20,7 @@
  * A phone no cached query holds (a unit page opened directly) is compared with its last message; its first
  * message counts as a connect or drop.
  */
-import type { DeviceDetail, DeviceSummary, LiveMessage, NodeSummary, Overview } from "@segap/shared";
+import type { DeviceDetail, DeviceSummary, JobSummary, LiveMessage, NodeSummary, Overview } from "@segap/shared";
 import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isObj } from "../lib/json";
@@ -196,6 +196,20 @@ export function applyLiveMessage(qc: QueryClient, msg: LiveMessage, throttle: (k
       });
       break;
     }
+    case "job": {
+      // the lists hold summaries: update the one that changed (a new job: fetch the lists again); its page has the units
+      const j = msg.job;
+      let missing = false;
+      qc.setQueriesData<{ jobs: JobSummary[] }>({ queryKey: qk.jobLists }, (old) => {
+        if (!old) return old;
+        const r = upsert(old.jobs, j);
+        if (!r.found) missing = true;
+        return { ...old, jobs: r.list };
+      });
+      if (missing) throttle("jobs", () => void qc.invalidateQueries({ queryKey: qk.jobLists }));
+      throttle(`job:${j.id}`, () => void qc.invalidateQueries({ queryKey: qk.job(j.id) }));
+      break;
+    }
     case "audit": {
       qc.setQueryData<Overview>(qk.overview, (old) =>
         old ? { ...old, recentEvents: [msg.entry, ...old.recentEvents.filter((e) => e.id !== msg.entry.id)].slice(0, 20) } : old,
@@ -215,6 +229,7 @@ function parseMessage(data: unknown): LiveMessage | null {
     if (m["type"] === "node" && isObj(m["node"])) return m as unknown as LiveMessage;
     if (m["type"] === "telemetry" && typeof m["deviceId"] === "string") return m as unknown as LiveMessage;
     if (m["type"] === "audit" && isObj(m["entry"])) return m as unknown as LiveMessage;
+    if (m["type"] === "job" && isObj(m["job"]) && typeof m["job"]["id"] === "string") return m as unknown as LiveMessage;
     return null;
   } catch {
     return null;

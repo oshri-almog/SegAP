@@ -271,6 +271,8 @@ export class Ingestor {
                                       AND NOT EXISTS (SELECT 1 FROM nodes o WHERE o.factory_mac = $14::text AND o.id <> n.id)
                                  THEN $14::text ELSE n.factory_mac END,
               mgmt_hint = coalesce($15::smallint, n.mgmt_hint),
+              -- its own uplink gateway (a station's via unit reaches the AP above it there: services/routing.ts)
+              uplink_gw = coalesce($16::text, n.uplink_gw),
               halow_mode = coalesce($8, n.halow_mode),
               hostname = CASE WHEN $11::boolean THEN n.hostname ELSE $7 END,
               battery_pct = CASE WHEN $9::real IS NOT NULL AND (n.last_status_at IS NULL OR n.last_status_at < now() - ${REPORT_WINDOW_SQL})
@@ -300,7 +302,7 @@ export class Ingestor {
       [id, seenAt, u.fw, u.ip, u.mac, deviceId, u.name, halowRole(u), u.battery, self,
         // the board's own status names it, unless this list is the fresher of the two
         self && statusT.getTime() > t.getTime(),
-        ageS, details && JSON.stringify(details), self ? null : u.fm, u.mg]);
+        ageS, details && JSON.stringify(details), self ? null : u.fm, u.mg, u.gw]);
     // this phone reaches the unit, whether or not that gave it the route
     await exec(c, RECORD_REACH_SQL, [id, deviceId, ageS]);
     return !!changed?.n;

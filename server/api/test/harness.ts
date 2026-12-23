@@ -17,6 +17,7 @@ import { Ingestor } from "../src/ingest.js";
 import { LiveHub } from "../src/live.js";
 import { migrate } from "../src/migrate.js";
 import { Confirmer } from "../src/services/confirmer.js";
+import { JobRunner } from "../src/services/jobs.js";
 import type { TailscaleService } from "../src/tailscale/service.js";
 
 export const ADMIN_URL = process.env["TEST_DATABASE_URL"] ?? "postgres://segap:segap-dev@127.0.0.1:55432/segap";
@@ -84,6 +85,8 @@ export async function startServer(name: string, cfgOver: Partial<AppConfig> = {}
   };
   // not started: a test moves pending changes on with ctx.confirmer.tick()
   ctx.confirmer = new Confirmer({ db, ring: ctx.ring, agents, log: quiet, live: ctx.live });
+  // not started either: a test moves jobs on with ctx.jobs.tick()
+  ctx.jobs = new JobRunner({ db, ring: ctx.ring, agents, log: quiet, live: ctx.live });
   if (opts.tailscale) ctx.tailscale = opts.tailscale(ctx);
   const offAudit = onAudit((entry) => ctx.live.broadcast({ type: "audit", entry }));
   const app = await buildApp(ctx, { logger: false });

@@ -167,6 +167,20 @@ HaLow credentials). The phone (or router) must run a SegAP that relays signed ca
   an operator does, with *Confirm*; *Revert now* goes back at once).
 - *Actions*: every action of the unit's web UI, firmware install of a chosen version (reinstall or downgrade with
   *force*), with a verify window that rolls back an image that is not kept; factory reset for admins only.
+- *Jobs* (several units at once, followed step by step on their own page, surviving a restart of the server):
+  - *Change the HaLow network…* (an access point's channel, width, region, SSID, password, HaLow LAN): every station
+    the AP lists must be paired and is in the job. The stations change first with a longer revert timer, the AP last
+    with a shorter one; the server confirms only once every unit is back with the change, the AP first. If anything
+    fails, nothing is confirmed and every unit goes back by itself. Use it to move off HaLowRouter's default HaLow
+    password (*generate a random one*) once every station is paired. A new HaLow LAN also updates the phone's
+    *Networks behind the RC32*.
+  - *Templates*: saved settings (key paths) applied to chosen units in waves, each change with a revert timer; a
+    failed wave stops the job.
+  - *New passwords* (admins): a random admin and rescue AP password per unit, kept encrypted by the server.
+  - *Firmware rollout*: one unit at a time per access point, its stations first and the AP last; a new firmware is
+    kept only once the unit is back healthy on it, and the first failure stops the rollout.
+- Units the phone can't reach by address (its HaLow LAN not routed, NAT on) are reached through the USB RC32's tunnel
+  when its firmware has one (HaLowRouter 1.10): the unit's page says "through" that RC32.
 
 **Before 1.9** a unit beyond the USB RC32 answers admin calls from its uplink side only when **remote admin** is on
 (*System* page of the unit; meant for bench units). Otherwise it is shown read-only, with the reason: its links,

@@ -1,4 +1,4 @@
-# Management server REST API (for the web UI), Phase 1
+# Management server REST API (for the web UI)
 
 Base path `/api/v1`. JSON in and out. Times are ISO-8601 strings in responses (`"2026-12-21T10:00:00.000Z"`)
 and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/shared/src/api.ts` and
@@ -25,6 +25,8 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
   | 409 | `config_conflict` | a signed save's `if_rev` no longer matches: the unit's configuration moved (on the unit, or another change); `details.rev`: the revision the server just stored from the unit. Reload |
   | 409 | `guard_unacknowledged` | the change hits guard rules the request did not acknowledge; `details.guard`: `[GuardHit]` (see Nodes, Signed management) |
   | 409 | `node_pending_confirm` | a change is waiting for its confirm on the unit (or a firmware install for its verify): confirm or revert it first |
+  | 409 | `node_in_job` | the unit is in a job (`details.jobId`; NodeSummary `job`): no other change, restart, uplink move or firmware action until the job is over; a change a job holds is confirmed by the job only |
+  | 409 | `job_refused` | a job can't start: `details.plan` (a network job's `NetworkJobPlan`) or `details.problems` (`[{ nodeId, name, problems: [string] }]`) says why |
   | 409 | `node_unpaired` | the unit needs pairing: it has signed management (HaLowRouter 1.9) and takes admin calls from its uplink side only signed, the server holds no key, or the unit lost it (factory reset, paired elsewhere) |
   | 409 | `node_fw_unsupported` | needs HaLowRouter 1.9 (signed management) |
   | 409 | `node_pair_refused` | the unit refused to pair (over HaLow: outside its 30-minute window, default credentials, parent pairing off) |
@@ -168,7 +170,11 @@ logged it out; logging it in again clears that), nor while the server's API acce
 `nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,
 via: { deviceId, deviceName, serial, approved, adminApproved, signs, usbPair } | null, usbAttached, manageable, parentId, ip,
 link: { kind, upRssi, apRssi, rttMs, loss, at } | null, battery: { pct, voltage } | null,
-temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed", at } | null, fixedPosition, details, manage, mgmt }`
+temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed", at } | null, fixedPosition, details, manage, mgmt, relay, job }`
+
+`relay`: `{ nodeId, name }` when the server reached the unit last through that unit's tunnel (HaLowRouter
+`caps.mgmt.tunnel`, see [Routing through a tunnel](#routing-through-a-tunnel)): the UI says "through <name>"; null when
+directly. `job`: `{ id, kind, state }` of the job the unit is in (running, or stopped and still settling), else null.
 
 `manage` (`NodeManage`): `{ path: "signed"|"basic"|null, reason, message }`, how admin calls go now; `manageable` is
 `path !== null`. `signed`: HaLowRouter 1.9 with the server's key, through a phone that relays signed calls; `basic`: the
@@ -330,6 +336,111 @@ phone's USB too, unless that phone can't sign: then its login, over USB); a unit
   `acknowledge`, `confirmS`, `ok`, `error`), `node.config.confirmed` / `reverted` / `failed` / `unexpected_reboot`,
   `node.fwup.*`, `node.mgmt.pair` / `unpair` / `prepare` / `prepared`, `node.login.rotate`, `node.config.changed_on_phone`,
   `node.<action>`; failures too.
+
+### Routing through a tunnel
+How the server reaches a unit for a signed call (`services/routing.ts`):
+1. the board on a phone's (or router's) USB: directly, by its serial;
+2. a unit the phone routes to (its address on the phone's USB link or in its "Networks behind the RC32", the link in
+   "Phone is the router" mode, NAT not on on that board's HaLow LAN; or nothing known about the phone's configuration):
+   directly, by its address, unless the server reached it through a tunnel last (`relay`), kept while it works;
+3. otherwise through the tunnel of a **via unit**: the nearest unit above it in the clients tree that is the board on a
+   connected agent's USB, paired, reporting `caps.mgmt.tunnel`, through an agent with the capabilities `node.sign` and
+   `node.tunnel` (the destination is the unit's address as listed); or, to manage up the tree, a station of the unit
+   that is such a board (the destination is that station's uplink gateway, its clients entry's `gw`);
+4. otherwise directly anyway (the phone answers why not).
+
+A direct call the agent refused or could not open (`forbidden`, `unavailable`: nothing reached the unit) is sent once
+more, with the same signature, through the tunnel when there is one; a GET also after a timeout. Leases (a signed
+`POST /api/mgmt/tunnel` on the via unit, PROTOCOL.md "Tunnels") are kept per (agent, via unit) until 30 s before they
+expire; a `token` refusal drops the lease and the call is tried once more with a new one. Only signed calls go through a
+tunnel: a unit reachable only that way is paired over USB or its LAN, and its restarts are told by its uptime (the open
+GET /api/mgmt does not go through tunnels).
+
+### Jobs
+Changes to several units at once, run by the server step by step in the background (every 3 s), persisted
+(`node_jobs`, `node_job_units`, `node_job_events`, migration 014: they survive a restart of the server) and audited at
+every step. Types: `server/shared/src/jobs.ts`. A unit is in at most one job; while it is, no other change, restart,
+uplink move or firmware action goes to it (409 `node_in_job`). Every unit of a job must be online, managed signed
+(HaLowRouter 1.9, paired) through a phone approved for it, with commit-confirm (config jobs) or firmware verify (rollouts),
+nothing pending on it.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/jobs` | V | query `kind?`, `state?`, `nodeId?`, `limit?` (≤200, default 100) → `{ jobs: [JobSummary] }`, newest first |
+| GET `/jobs/:id` | V | → `{ job: JobDetail }` |
+| POST `/jobs/network/plan` | O | `NetworkJobRequest` → `NetworkJobPlan`: what the job would do (nothing is saved; it reads the AP signed for the stations it lists now) |
+| POST `/jobs/network` | O | `NetworkJobRequest` → `{ job }`: starts a network job; 409 `job_refused` (`details.plan`) unless the plan is clean, 409 `guard_unacknowledged` (`details.guard`) until `acknowledge` lists the guard rules the change hits (`halow-radio`, `halow-ap`) |
+| POST `/jobs/template` | O | `{ templateId, nodeIds, waveSize?: 1-50 (1), confirmS?: 60-900 (180), acknowledge?, comment? }` → `{ job }`; 409 `job_refused` (`details.problems`), 409 `guard_unacknowledged` for the rules the template hits on any unit |
+| POST `/jobs/rotate` | A | `{ nodeIds, secrets: ["sys.admin_pass" \| "wifi.ap_pass"], waveSize?, confirmS?, comment? }` → `{ job }` |
+| POST `/jobs/firmware/plan` | O | `{ nodeIds, version }` → `FirmwarePlan` (reads each unit's update state signed) |
+| POST `/jobs/firmware` | O | `{ nodeIds, version, confirmS?: 60-900 (300), comment? }` → `{ job }`; 409 `job_refused` (`details.problems`) |
+| POST `/jobs/:id/cancel` | O | `{ reason? }` → `{ job }`: stops a running job (409 `conflict` otherwise): no unit starts after it, nothing the job holds is confirmed (those units go back by themselves); a template wave's changes under way are confirmed as usual |
+| GET `/templates` | V | → `{ templates: [NodeTemplate] }` |
+| GET `/templates/:id` | V | → `{ template }` |
+| POST `/templates` | O | `{ name, description?, config }` → `{ template }`; 400 `invalid` with `details` (`"<path>: <why>"`) for a key path a template may not set |
+| PUT `/templates/:id` | O | same → `{ template }`: a masked secret (`"••••••"`) keeps the stored one |
+| DELETE `/templates/:id` | O | → `{}`; 409 `conflict` while a running job applies it |
+
+**Network job** (`NetworkJobRequest` `{ apId, change, stationIds?, confirmS?, stationConfirmS?, acknowledge?, comment? }`;
+`change`: `{ region?, channel?, bw?: 1|2|4|8, ssid?, pass?: <8-63 printable> | { generate: true }, open?, lan?: { ip?, mask?,
+nat?, dhcp?, dhcp_start?, dhcp_end?, lease_min? } }`). The AP's radio changes only this way.
+- **Who is in it**: the AP and every station it lists (units under it over HaLow, and every HaLow MAC its status lists as
+  associated). Refused unless each is paired, managed signed, with commit-confirm, and in the job (`stationIds`, when
+  given, must be exactly those; a MAC the server knows no unit for is a problem). The network's keys (region, SSID,
+  password, open) go to the AP and every station; the channel, width and HaLow LAN to the AP only: a station that gets
+  nothing is only checked to come back (`unchanged`).
+- **Timers**: the AP's `confirmS` (Ta, default 240, 60-600), the stations' `stationConfirmS` (Ts, default
+  `min(900, Ta + max(240, 45 × stations))`, at least Ta + 120). The AP's timer must run out before any station's: the job
+  stops (nothing more applied) when applying the stations took too long for that.
+- **Steps**: (1) a new HaLow LAN: the phone the AP is on gets the new subnet added to its USB link's "Networks behind the
+  RC32" (`config.put`, as a save in the app); (2) the stations, one by one, each with Ts (it restarts into the change and is
+  cut off until the AP changes too); (3) the AP with Ta; (4) verify: the AP shows the change (a signed read of its
+  `sys.config_pending`), then each station is back with its change (or, unchanged, back on the AP's list read after its
+  restart), reached at its new address when the LAN changed (the address moves after a signed proof, as always); (5)
+  the phone is handed the confirms signed in advance (PROTOCOL.md "Pre-signed confirms"), then the AP is confirmed, then
+  each station; the arm is cancelled; the link keeps only the subnet the AP ended with. Nothing is confirmed before every
+  unit was read back. If a unit refuses its change, the AP does not come back with it, or a station is not back before
+  the AP's revert time (less than 30 s left), the job stops: nothing more is confirmed, every unit goes back by itself
+  (the AP at Ta, the stations at Ts), and the job follows them until each one's outcome is known (`settled`).
+- **Passwords**: `pass: { generate: true }` makes a random 24-character password; a given or made password is sent only
+  encrypted (MGMT.md §7), kept encrypted in the job until applied and in the units' revisions; `params.change.pass` says
+  `"generated"` or `"set"`.
+- **After a restart of the server**: a job that was applying stops (what reached the units reverts by itself); one that
+  was verifying goes on from fresh reads; one confirming whose AP was not confirmed yet verifies everything again; one
+  whose AP is confirmed confirms its stations, each after a fresh read.
+
+**Template and rotation jobs**: the units go stations first (a unit after the units of the list it is the AP of), then as
+given, in waves of `waveSize`. Each unit's change (the template's leaves set over its configuration read fresh; for a
+rotation a random 24-character admin password and a 16-character rescue AP password, the latter only on boards with
+Wi-Fi) goes with a revert timer and the confirmer confirms it once it reads it back; a unit the template changes nothing
+on is `skipped`. The next wave starts when every unit of the wave is confirmed or skipped; a failed or reverted unit
+fails its wave and the job stops (later waves `cancelled`). A rotated admin password becomes the server's login for the
+unit once confirmed (and the phone's, for a board on its USB). Templates may not set the HaLow network's keys
+(`halow.mode`, `ssid`, `pass`, `open`, `region`, `channel`, `bw`, `halow.lan.*`), `sys.hostname`, `sys.admin_pass`,
+`wifi.ap_pass`, what a unit only reports, nor the legacy `wan.*` keys; their secrets (`wifi.sta_pass`, `lora.link.key`) are
+kept encrypted and shown masked.
+
+**Firmware rollouts**: one lane per access point (a unit's lane: itself when it is an AP, its parent when that is an AP,
+else its parent or itself); lanes run side by side, one unit at a time in each, stations first and the AP last. Each unit
+is checked first (POST /api/fwup/check, then GET /api/fwup: idle, no error, a clock set, nothing on trial; it is
+`skipped` when it runs the version already), installed with `version`, `confirm_s` and `force` when the version is not
+newer than the one it runs (a reinstall or a downgrade), then followed: the new firmware is kept (POST /api/fwup/confirm)
+only once the unit runs it and answers a signed read, and, for an AP, once every station it had before the install is
+back on it (else it is left to roll back after 3 minutes of waiting). A firmware that rolled back (`reverted`), an error
+or a failed check stops the rollout: the units under way finish, no other starts (`cancelled`).
+
+`JobSummary`: `{ id, kind: "network"|"template"|"rotate"|"firmware", state: "running"|"done"|"failed"|"cancelled", phase,
+title, message, settled, createdAt, startedAt, finishedAt, user, counts: { total, ok, failed, active, waiting, cancelled },
+apId, templateId, version, waveSize, wave }`; `JobDetail` adds `params` (never a secret), `units: [JobUnit]` and `log`
+(`[{ at, nodeId, level, message }]`, at most 500). `JobUnit`: `{ nodeId, name, role: "ap"|"station"|"unit", lane, wave, seq,
+state, paths, confirmS, unitRev, pendingId, deadline, message, fwBefore, fwAfter, relay, verifiedAt, startedAt, finishedAt }`
+with `state` one of waiting, checking, applying, applied, installing, verifying, verified, confirming, confirmed,
+unchanged, skipped, failed, reverted, cancelled. The live socket sends `{ type: "job", job: JobSummary }` at every step.
+
+Audit: `job.create`, `job.done`, `job.failed`, `job.cancel`, `job.arm` (target `job`), and per unit `node.config.put` /
+`node.fwup-install` with `details.jobId`, `node.config.confirmed` / `reverted` / `failed`, `node.fwup.*`,
+`node.confirm.delivered` (the phone's delivery of a pre-signed confirm, `details.signed`/`ok`: the unit's answer checked);
+`template.create` / `update` / `delete`.
 
 ## Topology, overview, settings
 | Method, path | Role | Body → response |
@@ -553,7 +664,8 @@ and the UI. Everything else is 404: no other API route, no `/auth/password`, no 
 
 ## Live updates
 `GET /api/v1/live` (WebSocket, session cookie). Server → UI: `{ type: "device", device: deviceSummary }`,
-`{ type: "node", node: nodeSummary }`, `{ type: "telemetry", deviceId, at }`, `{ type: "audit", entry }`.
+`{ type: "node", node: nodeSummary }`, `{ type: "telemetry", deviceId, at }`, `{ type: "audit", entry }` (admins),
+`{ type: "job", job: JobSummary }` (every step of a job: see [Jobs](#jobs)).
 UI → server: `{ watch: { deviceId } }`, `{ watch: { nodeId } }` or `{ watch: { deviceIds: [...] } }` (1-16
 phones: the Topology page watches every online phone it shows). The server keeps each related phone in watch mode
 while at least one UI watches it, and a new message replaces the client's earlier watch. `{ watch: null }` stops it.

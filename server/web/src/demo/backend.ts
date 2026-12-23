@@ -37,6 +37,7 @@ import {
   settingsSchema,
 } from "@segap/shared";
 import { bestAp, coverage, recommendations, track } from "./geo";
+import { DemoJobs } from "./jobs";
 import { hash32, unit } from "./random";
 import { phoneSeries, unitSeries } from "./series";
 import { type Tailnet, createTailnet, tailnetDevices, tailnetStatus } from "./tailnet";
@@ -95,9 +96,13 @@ export class DemoBackend {
   emit: (msg: LiveMessage) => void = () => {};
   private seq = 0;
 
+  jobs: DemoJobs;
+
   constructor(now: number = Date.now()) {
     this.world = createWorld(now);
     this.tailnet = createTailnet(this.world, now);
+    this.jobs = new DemoJobs(this.world, now);
+    this.world.jobOf = (id) => this.jobs.jobOf(id);
   }
 
   /** Answers [method] [url] (a path under /api/v1, with its query) with [body] (parsed JSON). */
@@ -148,6 +153,9 @@ export class DemoBackend {
           return this.settings(m, b);
         case "tailscale":
           return this.tailscale(m, seg, b);
+        case "jobs":
+        case "templates":
+          return this.jobs.handle(m, seg, u.searchParams, b);
       }
       return notFound(`no route ${m} ${path}`);
     } catch (e) {

@@ -36,6 +36,17 @@ const SitesPage = lazy(() => import("./pages/admin/SitesPage").then((m) => ({ de
 const AuditPage = lazy(() => import("./pages/admin/AuditPage").then((m) => ({ default: m.AuditPage })));
 const SettingsPage = lazy(() => import("./pages/admin/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const TailscalePage = lazy(() => import("./pages/admin/TailscalePage").then((m) => ({ default: m.TailscalePage })));
+// Jobs (network changes, templates in waves, rollouts): loaded when opened.
+const JobsPage = lazy(() => import("./pages/jobs/JobsPage").then((m) => ({ default: m.JobsPage })));
+const JobPage = lazy(() => import("./pages/jobs/JobPage").then((m) => ({ default: m.JobPage })));
+const NetworkJobPage = lazy(() => import("./pages/jobs/NetworkJobPage").then((m) => ({ default: m.NetworkJobPage })));
+const TemplatesPage = lazy(() => import("./pages/jobs/TemplatesPage").then((m) => ({ default: m.TemplatesPage })));
+const TemplateJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.TemplateJobPage })));
+const FirmwareJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.FirmwareJobPage })));
+const RotateJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.RotateJobPage })));
+
+/** A page loaded when opened, with the loading state while it comes. */
+const later = (page: ReactNode) => <Suspense fallback={<Loading />}>{page}</Suspense>;
 
 /** The app's path on the server: "/" (the management server), "/SegAP" for the demo on GitHub Pages. */
 const ROUTER_BASENAME = import.meta.env.BASE_URL.replace(/\/+$/, "") || "/";
@@ -180,6 +191,13 @@ function TailnetRoutes() {
         <Route path="devices/:id/:tab?" element={<DevicePage />} />
         <Route path="nodes" element={<NodesPage />} />
         <Route path="nodes/:id/:tab?" element={<NodePage />} />
+        <Route path="jobs" element={later(<JobsPage />)} />
+        <Route path="jobs/new/network" element={later(<NetworkJobPage />)} />
+        <Route path="jobs/new/template" element={later(<TemplateJobPage />)} />
+        <Route path="jobs/new/firmware" element={later(<FirmwareJobPage />)} />
+        <Route path="jobs/new/rotate" element={later(<RotateJobPage />)} />
+        <Route path="jobs/:id" element={later(<JobPage />)} />
+        <Route path="templates" element={later(<TemplatesPage />)} />
         <Route
           path="topology"
           element={

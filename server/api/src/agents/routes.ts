@@ -16,6 +16,7 @@ import { HttpError, parse } from "../http.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
+import { onConfirmDelivered } from "../services/arm.js";
 import { tsNodes } from "../tsnodes.js";
 import { enrollDevice } from "./enroll.js";
 import { AgentConnection } from "./hub.js";
@@ -187,6 +188,9 @@ class AgentSession {
         } else if (m.kind === "rc32.prepared" || m.kind === "rc32.config.changed") {
           // the RC32 on its USB (HaLowRouter management over USB): never awaited by the socket's other messages' order
           background(ctx.log, `could not handle ${m.kind}`, onBoardEvent(ctx, this.deviceId, m.kind, m.data), { deviceId: this.deviceId });
+        } else if (m.kind === "node.confirm.delivered") {
+          // the agent delivered confirms the server signed in advance while it had lost the server (services/arm.ts)
+          background(ctx.log, "could not handle delivered confirms", onConfirmDelivered(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
         }
         void ctx.live.pushDevice(this.deviceId);
         return;

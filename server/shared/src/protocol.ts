@@ -315,7 +315,8 @@ export type AgentOp =
   | "config.get" | "config.put" | "profile.select" | "hotspot.start" | "hotspot.stop" | "network.enable"
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
   | "ts.authkey" | "ts.logout" | "usb.pair"
-  | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases";
+  | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases"
+  | "node.confirm.arm" | "node.confirm.cancel";
 
 /**
  * The capability (hello `caps`) of an agent that relays HaLowRouter signed management: `node.http` takes
@@ -329,6 +330,19 @@ export const CAP_NODE_SIGN = "node.sign";
  * a new rescue AP password and automatic updates.
  */
 export const CAP_USB_PAIR = "usb.pair";
+
+/**
+ * The capability of an agent that relays a call through a HaLowRouter tunnel (`node.http` target `{ via, ip, port }`,
+ * PROTOCOL.md "Tunnels"; HaLowRouter `caps.mgmt.tunnel`): it connects to the via unit (the board on one of its USB
+ * links) at the lease's port, sends `HLRT1 <token> <ip> <port>`, and relays the signed request over that stream.
+ */
+export const CAP_NODE_TUNNEL = "node.tunnel";
+
+/**
+ * The capability of an agent that holds confirms the server signed in advance and delivers them itself when it loses
+ * the server (`node.confirm.arm` / `node.confirm.cancel`, PROTOCOL.md "Pre-signed confirms").
+ */
+export const CAP_NODE_CONFIRM = "node.confirm";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
@@ -372,8 +386,15 @@ export const pingResultSchema = z.object({
 });
 export type PingResult = z.infer<typeof pingResultSchema>;
 
+/** A `node.http` target through a via unit's tunnel (cap `node.tunnel`): the lease's port and token, the destination. */
+export interface NodeHttpViaTarget {
+  via: { serial: string; port: number; token: string };
+  ip: string;
+  port: number;
+}
+
 export interface NodeHttpArgs {
-  target: { serial: string } | { ip: string; port?: number };
+  target: { serial: string } | { ip: string; port?: number } | NodeHttpViaTarget;
   method: "GET" | "POST";
   path: string;
   /**
@@ -459,3 +480,37 @@ export const rc32PreparedSchema = z.object({
   login: loginSchema.nullish(),
   apPass: z.string().max(128).nullish(),
 });
+
+/* ---------------------------------------------------------------- pre-signed confirms (cap node.confirm) */
+
+/** One confirm the agent may deliver: exactly the `node.http` arguments it sends (POST, a confirm path, X-HLR-Auth). */
+export type ArmedConfirm = NodeHttpArgs & { method: "POST"; path: "/api/config/confirm" | "/api/fwup/confirm"; headers: { "X-HLR-Auth": string } };
+
+/** `node.confirm.arm` args (PROTOCOL.md "Pre-signed confirms"). */
+export interface ConfirmArmArgs {
+  armId: string;
+  /** Deliver after this long without any frame from the server (1000-60000 ms; the server sends 15000). */
+  downMs: number;
+  /** The arm lasts this long from its receipt (1000-120000 ms): the confirms' nonces expire on the units. */
+  validMs: number;
+  confirms: ArmedConfirm[];
+}
+export const confirmArmResultSchema = z.object({ armId: z.string().max(64), armed: z.number().int() });
+export const confirmCancelResultSchema = z.object({ cancelled: z.boolean(), delivered: z.number().int().nullish() });
+
+/** evt `node.confirm.delivered`: the agent delivered an arm while it had lost the server; the answers as node.http returns them. */
+export const confirmDeliveredSchema = z.object({
+  armId: z.string().max(64),
+  reason: z.string().max(40).nullish(),
+  results: z.array(z.object({
+    index: z.number().int().min(0).max(15),
+    status: z.number().int().nullish(),
+    body: z.string().max(65_536).nullish(),
+    headers: z.record(z.string(), z.string()).nullish(),
+    error: z.object({ code: z.string().max(32), message: z.string().max(400).default("") }).nullish(),
+  })).max(16),
+});
+export type ConfirmDelivered = z.infer<typeof confirmDeliveredSchema>;
+
+/** A refusal by the via unit of a tunnelled `node.http` (error `unavailable`, `details.tunnel`): its HLRT1 ERR code, or `via`. */
+export const TUNNEL_ERRORS = ["token", "dest", "busy", "memory", "connect", "via"] as const;

@@ -55,6 +55,34 @@ export interface SimOptions {
   fwInstallMs?: number;
   /** The phone prepares its USB board over the console (hello caps "usb.pair", the op usb.pair); default: when it signs. */
   usbPair?: boolean;
+  /**
+   * 1.9 boards: more stations that are real 1.9 units answering node.http ("halow-sta-2"…, keys "sta2"…), beside the
+   * remote unit. With them the network is simulated (`network`).
+   */
+  managedStations?: number;
+  /**
+   * A HaLow network: a station is associated with the AP (listed in its status and clients list, reachable through it)
+   * only while both are up and its running HaLow SSID, password, open flag and region match the AP's; the stations'
+   * addresses follow the AP's HaLow LAN. Default: with managed stations.
+   */
+  network?: boolean;
+  /** node.http by address only inside the subnets the phone's USB link routes (its own subnet, remoteSubnets): else "forbidden". */
+  enforceRoutes?: boolean;
+  /** The USB board opens tunnels (caps.mgmt.tunnel, POST /api/mgmt/tunnel) and the phone relays through them (cap "node.tunnel"). */
+  tunnel?: boolean;
+  /** The phone holds pre-signed confirms (cap "node.confirm", node.confirm.arm/cancel); default: when it signs. */
+  confirmArm?: boolean;
+}
+
+/** A pre-signed confirm the simulated phone holds (node.confirm.arm). */
+interface SimArm {
+  armId: string;
+  downMs: number;
+  validMs: number;
+  armedAt: number;
+  confirms: J[];
+  started: boolean;
+  delivered: number;
 }
 
 /** Paths a relaying agent refuses unless the server marks the call dangerous (MGMT.md §11). */
@@ -190,8 +218,23 @@ export class SimAgent {
   /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
   opHook: ((op: string, args: J) => { ok?: J; err?: { code: string; message: string } } | null) | null = null;
 
-  /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("2884859DDD60" on USB, "remote"). */
+  /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("2884859DDD60" on USB, "remote", "sta2"…). */
   units: Record<string, MgmtUnit> = {};
+  /** Each board's running configuration (the saved one as of its last restart or live apply): what it runs on the air. */
+  running: Record<string, J> = {};
+  /** Pre-signed confirms held (node.confirm.arm), by arm id. */
+  arms = new Map<string, SimArm>();
+  /** When a frame from the server last arrived (the arms deliver after downMs of silence). */
+  lastServerFrameAt = Date.now();
+  /** Events waiting for a connection (node.confirm.delivered). */
+  queuedEvents: J[] = [];
+  /** Every arm delivered: its id and the results (tests). */
+  deliveries: { armId: string; results: J[] }[] = [];
+  /** Every node.http through a tunnel (tests). */
+  tunnelCalls: J[] = [];
+  private armTimer: NodeJS.Timeout | null = null;
+  /** Tests: the phone hears nothing from the server (a connection that went silent): frames are dropped, requests unanswered. */
+  deaf = false;
 
   constructor(public opts: SimOptions) {
     this.log = opts.log ?? (() => {});
@@ -199,6 +242,15 @@ export class SimAgent {
     if (fw19(this.fw)) {
       const unit = (fm: string, usb: boolean) => new MgmtUnit({ fm, board: "rc32", fw: this.fw, usb, scaleMs: opts.scaleMs ?? 1000, rebootMs: opts.rebootMs ?? 300 });
       this.units = { "2884859DDD60": unit("2884859DDD60", true), remote: unit("2884859DDDC4", false) };
+      for (const i of this.extraNumbers()) {
+        const key = `sta${i}`;
+        this.boardConfigs[key] = {
+          sys: { hostname: `halow-sta-${i}`, admin_user: "admin", admin_pass: "", remote_admin: false },
+          halow: { mode: "sta", ssid: "halow-lab", pass: "halow-secret", bases: ["0E:5E:A1:00:DD:60"] }, wifi: { mode: "ap", ap_pass: "wifi-ap-pass" },
+        };
+        this.runningLogins[key] = null;
+        this.units[key] = unit(`2884859DDE${i.toString(16).toUpperCase().padStart(2, "0")}`, false);
+      }
       for (const [k, u] of Object.entries(this.units)) u.onReboot = () => this.restartBoard(k);
       // a 1.9 station: remote admin off (the server manages it signed), the open-network flags
       (this.boardConfigs["remote"]!["sys"] as J)["remote_admin"] = false;
@@ -207,6 +259,81 @@ export class SimAgent {
         (c["wifi"] as J)["ap_open"] = false;
       }
     }
+    if (this.network) {
+      // a managed HaLow network: the AP's HaLow LAN without NAT (SegAP's "managed HaLow network")
+      Object.assign(this.boardConfigs["2884859DDD60"]!["halow"] as J, { region: "US", bw: 8 });
+      (this.boardConfigs["2884859DDD60"]!["halow"] as J)["lan"] = { ip: "192.168.150.1", mask: "255.255.255.0", nat: false, dhcp: true,
+        dhcp_start: "192.168.150.100", dhcp_end: "192.168.150.199", lease_min: 120 };
+    }
+    this.running = structuredClone(this.boardConfigs);
+    this.startArmWatch();
+  }
+
+  private startArmWatch() {
+    if (this.armTimer) return;
+    this.armTimer = setInterval(() => this.checkArms(), 100);
+    this.armTimer.unref?.();
+  }
+
+  /** The numbers of the managed stations beyond the remote unit (2, 3, …). */
+  private extraNumbers(): number[] {
+    return Array.from({ length: Math.max(0, this.opts.managedStations ?? 0) }, (_, i) => i + 2);
+  }
+
+  /** The HaLow network is simulated (association, addresses from the AP's HaLow LAN). */
+  get network(): boolean {
+    return this.opts.network ?? (this.opts.managedStations ?? 0) > 0;
+  }
+
+  /** The station boards that answer (the remote unit and the managed stations). */
+  stationKeys(): string[] {
+    return ["remote", ...this.extraNumbers().map((i) => `sta${i}`)];
+  }
+
+  /** The AP's HaLow LAN prefix ("192.168.150") as it runs. */
+  private lanPrefix(): string {
+    const lan = ((this.running["2884859DDD60"]?.["halow"] as J | undefined)?.["lan"] ?? {}) as J;
+    const ip = typeof lan["ip"] === "string" ? lan["ip"] : "192.168.150.1";
+    return ip.split(".").slice(0, 3).join(".");
+  }
+
+  /** A station board's address: in the network, its host number in the AP's HaLow LAN; else as set. */
+  ipOf(key: string): string {
+    const host = key === "remote" ? 100 : 100 + Number(key.slice(3));
+    if (this.network) return `${this.lanPrefix()}.${host}`;
+    return key === "remote" ? this.remoteIp : `192.168.150.${host}`;
+  }
+
+  /** A station's HaLow MAC. */
+  private halowMacOf(key: string): string {
+    return key === "remote" ? "0C:5E:A1:00:DD:C4" : `0C:5E:A1:00:DE:${(0xd0 + Number(key.slice(3))).toString(16).toUpperCase()}`;
+  }
+
+  /** Whether station [key] is on the AP now (always, outside a simulated network). */
+  associated(key: string): boolean {
+    if (!this.network || key === "2884859DDD60") return true;
+    if (this.units["2884859DDD60"]?.down || this.units[key]?.down) return false;
+    const a = (this.running["2884859DDD60"]?.["halow"] ?? {}) as J;
+    const b = (this.running[key]?.["halow"] ?? {}) as J;
+    if (b["mode"] !== "sta") return false;
+    const norm = (h: J) => JSON.stringify([h["ssid"], h["open"] === true ? "" : h["pass"], h["open"] === true, h["region"] ?? "US"]);
+    return norm(a) === norm(b);
+  }
+
+  /** Whether the phone routes [ip] (its USB link's own subnet or its remoteSubnets). */
+  private routed(ip: string): boolean {
+    const links = Array.isArray(this.config["usbLinks"]) ? (this.config["usbLinks"] as J[]) : [];
+    const link = links.find((l) => l["serial"] === "2884859DDD60");
+    if (!link) return false;
+    const inNet = (cidr: string) => {
+      const [net, len] = cidr.split("/");
+      const n = (x: string) => x.split(".").reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
+      const m = Number(len) === 0 ? 0 : (~0 << (32 - Number(len))) >>> 0;
+      return !!net && ((n(ip) & m) >>> 0) === ((n(net) & m) >>> 0);
+    };
+    const own = typeof link["gateway"] === "string" ? `${String(link["gateway"]).split(".").slice(0, 3).join(".")}.0/${Number(link["prefix"] ?? 24)}` : null;
+    const remote = Array.isArray(link["remoteSubnets"]) ? (link["remoteSubnets"] as string[]) : [];
+    return (!!own && inNet(own)) || remote.some(inNet);
   }
 
   /** The boards' firmware version. */
@@ -250,6 +377,7 @@ export class SimAgent {
   }
 
   connect(): Promise<Welcome> {
+    this.startArmWatch();
     const url = this.opts.server.replace(/^http/, "ws") + "/agent/v1/ws";
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url, { headers: { ...this.opts.headers, authorization: `Bearer ${this.opts.token}` } });
@@ -259,7 +387,9 @@ export class SimAgent {
       ws.on("error", (e) => { if (!welcomed) reject(e); });
       ws.on("open", () => {
         const caps = ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", ...(this.signs ? ["node.sign"] : []),
-          ...((this.opts.usbPair ?? this.signs) ? ["usb.pair"] : [])];
+          ...((this.opts.usbPair ?? this.signs) ? ["usb.pair"] : []), ...(this.opts.tunnel && this.signs ? ["node.tunnel"] : []),
+          ...((this.opts.confirmArm ?? this.signs) ? ["node.confirm"] : [])];
+        this.lastServerFrameAt = Date.now();
         const hook = this.helloHook ?? ((h: J) => h);
         this.send(hook(this.router
           ? { t: "hello", proto: 1, time: Date.now(), app: { version: "0.5.0-sim", code: 0 },
@@ -269,7 +399,12 @@ export class SimAgent {
             device: { model: "SIM-1", android: "14", root: true, name: this.opts.name ?? "Simulated phone" },
             caps, configRev: this.configRev }));
       });
+      ws.on("ping", () => {
+        if (!this.deaf) this.lastServerFrameAt = Date.now();
+      });
       ws.on("message", (raw) => {
+        if (this.ws !== ws || this.deaf) return;
+        this.lastServerFrameAt = Date.now();
         const m = JSON.parse(raw.toString()) as J;
         this.received.push(m);
         if (m["t"] === "welcome") {
@@ -277,6 +412,8 @@ export class SimAgent {
           this.telemetry = m["telemetry"] as typeof this.telemetry;
           this.sendTel();
           this.schedule();
+          // what waited for a connection (the confirms delivered while the server was out of reach)
+          for (const e of this.queuedEvents.splice(0)) this.send(e);
           resolve(m as unknown as Welcome);
         } else if (m["t"] === "req") void this.onReq(m);
       });
@@ -290,7 +427,17 @@ export class SimAgent {
   close() {
     if (this.timer) clearTimeout(this.timer);
     for (const u of Object.values(this.units)) u.close();
+    if (this.armTimer) clearInterval(this.armTimer);
+    this.armTimer = null;
     this.ws?.close();
+  }
+
+  /** The connection to the server drops at once (no close handshake): the server sees it go; the boards run on. */
+  dropConnection() {
+    if (this.timer) clearTimeout(this.timer);
+    const ws = this.ws;
+    this.ws = null;
+    ws?.terminate();
   }
 
   private schedule() {
@@ -320,21 +467,50 @@ export class SimAgent {
     return { lat: c.lat + (600 / 111_320) * Math.sin(a), lon: c.lon + (600 / (111_320 * Math.cos(c.lat * Math.PI / 180))) * Math.cos(a) };
   }
 
-  boardStatus(which: "usb" | "remote", now = Date.now()): J {
-    const st = this.boardStatus18(which, now);
-    const u = this.units[which === "usb" ? "2884859DDD60" : "remote"];
+  /** A board's GET /api/status: "usb" (the board on the USB), "remote", or a managed station's key ("sta2"…). */
+  boardStatus(which: string, now = Date.now()): J {
+    const key = which === "usb" ? "2884859DDD60" : which;
+    const st = which === "usb" || which === "remote" ? this.boardStatus18(which, now) : this.stationStatus18(which);
+    if (this.network) {
+      const h = st["halow"] as J;
+      const run = (this.running[key]?.["halow"] ?? {}) as J;
+      const apRun = (this.running["2884859DDD60"]?.["halow"] ?? {}) as J;
+      if (key === "2884859DDD60") {
+        Object.assign(h, { ssid: run["ssid"] ?? h["ssid"], channel: run["channel"] ?? h["channel"], ip: `${this.lanPrefix()}.1`,
+          clients: this.stationKeys().filter((k) => this.associated(k)).map((k) => ({ mac: this.halowMacOf(k), rssi: -62, state: "authorized" })) });
+      } else {
+        const on = this.associated(key);
+        Object.assign(h, { ssid: run["ssid"] ?? h["ssid"], connected: on, ip: on ? this.ipOf(key) : null, channel: on ? apRun["channel"] ?? 28 : null });
+      }
+    }
+    const u = this.units[key];
     if (!u) return st;
     // HaLowRouter 1.9: its firmware, uptime since its own boot, signed management and what waits for a confirm
     const sys = st["sys"] as J;
-    const login = this.runningLogins[which === "usb" ? "2884859DDD60" : "remote"];
+    const login = this.runningLogins[key];
     Object.assign(sys, {
       fw: u.fw, uptime: u.uptimeS(now), default_pass: !login || login.pass === "admin",
       caps: { halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"], regions: null, wifi: true, eth: true, max_uplinks: 4,
-        mgmt: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fw_verify: true, tunnel: false } },
+        mgmt: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fw_verify: true,
+          tunnel: key === "2884859DDD60" && !!this.opts.tunnel } },
       mgmt: { paired: u.paired, kid: u.kid, auth_fail: u.authFail, last_ok_s: u.lastOkAt ? Math.round((now - u.lastOkAt) / 1000) : null },
       config_pending: u.pendingJson(now),
     });
     return st;
+  }
+
+  /** A managed station's status before 1.9's additions. */
+  private stationStatus18(key: string): J {
+    const fm = this.units[key]?.opts.fm ?? "000000000000";
+    const sys = (this.boardConfigs[key]?.["sys"] ?? {}) as J;
+    return {
+      sys: { fw: "1.8.1", hostname: String(sys["hostname"] ?? key), uptime: 5000, heap_free: 99000, temp_c: 40, mac: fm.match(/../g)!.join(":"), board: "rc32",
+        halow_backend: "heltec" },
+      halow: { mode: "sta", connected: true, mac: this.halowMacOf(key), ip: this.ipOf(key), ssid: "halow-lab", bssid: "0E:5E:A1:00:DD:60", channel: 28, rssi: -61,
+        clients: [] },
+      battery: { enabled: false, state: "off" },
+      gps: { enabled: false },
+    };
   }
 
   private boardStatus18(which: "usb" | "remote", now: number): J {
@@ -370,6 +546,28 @@ export class SimAgent {
     const usb = this.units["2884859DDD60"];
     const remote = this.units["remote"];
     if (!usb || !remote) return c;
+    if (this.network) {
+      // the AP's network as it is: itself and the stations on it now, at their addresses in its HaLow LAN
+      const self = (c["units"] as J[]).find((x) => x["self"] === true)!;
+      Object.assign(self, { fm: usb.opts.fm, mg: usb.paired ? 2 : 1, fw: usb.fw, uptime_s: usb.uptimeS(now) });
+      const on = this.stationKeys().filter((k) => this.associated(k));
+      const name = (k: string) => String(((this.boardConfigs[k]?.["sys"] ?? {}) as J)["hostname"] ?? k);
+      return {
+        self: "halow-router-dd60", share: true,
+        units: [self, ...on.map((k) => {
+          const u = this.units[k]!;
+          return { name: name(k), ip: this.ipOf(k), mac: this.halowMacOf(k), parent: "halow-router-dd60", gw: `${this.lanPrefix()}.1`, fw: u.fw, self: false,
+            age_s: 2, up_rssi: -60, up_rtt_ms: 12, up_loss: 0, up_age_s: 2, ifs: [["halow", "sta", true]], battery: null, gps: null,
+            uptime_s: u.uptimeS(now), fm: u.opts.fm, mg: u.paired ? 2 : 1 };
+        })],
+        devices: [
+          ...on.map((k) => ({ mac: this.halowMacOf(k), ip: this.ipOf(k), name: name(k), iface: "halow", unit: "halow-router-dd60", rssi: -62,
+            state: "authorized", kind: "router", active: true, last_seen_s: 1, rtt_ms: 12, loss: 0 })),
+          { mac: SIM_PHONE_USB_MAC, ip: "10.48.2.1", name: "", iface: "usb", unit: "halow-router-dd60", rssi: null, kind: "client", active: true, last_seen_s: 0,
+            rtt_ms: null, loss: null },
+        ],
+      };
+    }
     // HaLowRouter 1.9 shares each unit's factory MAC and whether it can be (or is) managed signed
     for (const x of c["units"] as J[]) {
       const u = x["self"] === true ? usb : x["name"] === "halow-router-ddc4" ? remote : null;
@@ -608,13 +806,21 @@ export class SimAgent {
             if (Object.keys(h).some((k) => k !== "X-HLR-Auth") || String(h["X-HLR-Auth"] ?? "").length > 512) return this.err(id, "invalid", "headers: X-HLR-Auth only");
             if (args["auth"]) return this.err(id, "invalid", "X-HLR-Auth and auth together");
           }
-          const key = this.boardKey(args);
-          if (key && this.unreachable.has(key)) return this.err(id, "unavailable", "the board does not answer");
-          if (key && this.units[key]?.down) return this.err(id, "unavailable", "the board does not answer (restarting)");
-          return this.ok(id, this.nodeHttp(args));
+          const r = this.relayHttp(args);
+          if ("err" in r) return this.err(id, r.err.code, r.err.message, r.err.details);
+          return this.ok(id, r.ok);
         }
         case "usb.pair":
           return this.usbPair(id, args);
+        case "node.confirm.arm":
+          return this.armConfirms(id, args);
+        case "node.confirm.cancel": {
+          const arm = this.arms.get(String(args["armId"] ?? ""));
+          if (!arm) return this.ok(id, { cancelled: false, delivered: null });
+          if (arm.started) return this.ok(id, { cancelled: false, delivered: arm.delivered });
+          this.arms.delete(arm.armId);
+          return this.ok(id, { cancelled: true });
+        }
         case "ts.authkey": {
           if (!this.router) return this.err(id, "unknown_op", "unknown op ts.authkey");
           const group = String(args["group"] ?? "");
@@ -654,6 +860,7 @@ export class SimAgent {
    * its saved config (a config saved with apply=0 included).
    */
   restartBoard(key: string) {
+    if (this.boardConfigs[key]) this.running[key] = structuredClone(this.boardConfigs[key]!);
     const sys = (this.boardConfigs[key]?.["sys"] ?? {}) as J;
     if (typeof sys["admin_pass"] === "string" && sys["admin_pass"] !== "") {
       this.runningLogins[key] = { user: String(sys["admin_user"] ?? "admin"), pass: sys["admin_pass"] };
@@ -663,7 +870,102 @@ export class SimAgent {
   /** Which simulated board a node.http call is for: "2884859DDD60" (the USB board), "remote", or null. */
   private boardKey(a: J): string | null {
     const target = (a["target"] ?? {}) as { serial?: string; ip?: string };
-    return target.serial === "2884859DDD60" ? "2884859DDD60" : target.ip === this.remoteIp ? "remote" : null;
+    if (target.serial === "2884859DDD60") return "2884859DDD60";
+    if (!target.ip) return null;
+    if (!this.network && target.ip === this.remoteIp) return "remote";
+    return this.stationKeys().find((k) => this.ipOf(k) === target.ip && (k !== "remote" || this.network || target.ip === this.remoteIp)) ?? null;
+  }
+
+  /**
+   * node.http as the phone relays it (after its header and dangerous-path checks): a tunnel target through the USB board
+   * (cap node.tunnel: the lease's token, an allowed destination, a signed request), an address only when the phone routes
+   * it (`enforceRoutes`), a station only while it is on the AP (`network`), a board that is restarting or made
+   * unreachable answers nothing.
+   */
+  relayHttp(args: J): { ok: J } | { err: { code: string; message: string; details?: unknown } } {
+    const target = (args["target"] ?? {}) as { serial?: string; ip?: string; via?: { serial?: string; port?: number; token?: string }; port?: number };
+    if (target.via) {
+      if (!this.opts.tunnel || !this.signs) return { err: { code: "invalid", message: "this phone has no tunnels" } };
+      const h = isObj(args["headers"]) ? (args["headers"] as J) : {};
+      if (typeof h["X-HLR-Auth"] !== "string") return { err: { code: "invalid", message: "a tunnelled request must carry X-HLR-Auth" } };
+      if (args["auth"]) return { err: { code: "invalid", message: "no Basic login through a tunnel" } };
+      if (target.via.serial !== "2884859DDD60" || typeof target.via.token !== "string" || !/^[0-9a-f]{32}$/.test(target.via.token)) {
+        return { err: { code: "invalid", message: "via: not a board on this phone's USB, or a bad token" } };
+      }
+      const via = this.units["2884859DDD60"];
+      if (!via || via.down) return { err: { code: "unavailable", message: "the via unit does not answer", details: { tunnel: "via" } } };
+      this.tunnelCalls.push(structuredClone(args));
+      const refused = via.leaseProblem(target.via.token);
+      if (refused) return { err: { code: "unavailable", message: "HLRT1 ERR token no such lease", details: { tunnel: "token" } } };
+      const key = this.stationKeys().find((k) => this.ipOf(k) === target.ip);
+      if (!key || (target.port ?? 80) !== 80) return { err: { code: "unavailable", message: "HLRT1 ERR dest not allowed", details: { tunnel: "dest" } } };
+      if (this.unreachable.has(key) || this.units[key]?.down || !this.associated(key)) {
+        return { err: { code: "unavailable", message: "HLRT1 ERR connect the destination did not accept", details: { tunnel: "connect" } } };
+      }
+      return { ok: this.nodeHttp({ ...args, target: { ip: target.ip } }) };
+    }
+    if (target.ip && this.opts.enforceRoutes && !this.routed(target.ip)) {
+      return { err: { code: "forbidden", message: `${target.ip} is not in a subnet this phone routes to the RC32` } };
+    }
+    const key = this.boardKey(args);
+    if (key && this.unreachable.has(key)) return { err: { code: "unavailable", message: "the board does not answer" } };
+    if (key && this.units[key]?.down) return { err: { code: "unavailable", message: "the board does not answer (restarting)" } };
+    if (key && key !== "2884859DDD60" && !this.associated(key)) return { err: { code: "timeout", message: "no answer (not on the AP's network)" } };
+    return { ok: this.nodeHttp(args) };
+  }
+
+  /** `node.confirm.arm`: keeps the confirms; they are delivered after `downMs` without a frame from the server. */
+  private armConfirms(id: unknown, args: J) {
+    const armId = String(args["armId"] ?? "");
+    const confirms = Array.isArray(args["confirms"]) ? (args["confirms"] as J[]) : [];
+    const downMs = Number(args["downMs"]);
+    const validMs = Number(args["validMs"]);
+    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(armId) || !confirms.length || confirms.length > 16 || !(downMs >= 1000 && downMs <= 60_000) || !(validMs >= 1000 && validMs <= 120_000)) {
+      return this.err(id, "invalid", "bad arm");
+    }
+    for (const cf of confirms) {
+      const h = isObj(cf["headers"]) ? (cf["headers"] as J) : {};
+      if (cf["method"] !== "POST" || !["/api/config/confirm", "/api/fwup/confirm"].includes(String(cf["path"])) || typeof h["X-HLR-Auth"] !== "string" || cf["auth"]) {
+        return this.err(id, "invalid", "an armed confirm must be a signed POST to a confirm path");
+      }
+    }
+    if (!this.arms.has(armId) && this.arms.size >= 8) return this.err(id, "busy", "too many arms");
+    this.arms.set(armId, { armId, downMs, validMs, armedAt: Date.now(), confirms: structuredClone(confirms), started: false, delivered: 0 });
+    return this.ok(id, { armId, armed: confirms.length });
+  }
+
+  /** The arms' watch: one past its validity is dropped; one whose server has been silent for downMs is delivered. */
+  private checkArms() {
+    const now = Date.now();
+    for (const arm of [...this.arms.values()]) {
+      if (arm.started) continue;
+      if (now > arm.armedAt + arm.validMs) {
+        this.arms.delete(arm.armId);
+        continue;
+      }
+      if (now - this.lastServerFrameAt >= arm.downMs) void this.deliverArm(arm);
+    }
+  }
+
+  /** Delivers [arm]'s confirms in order, stopping at the first that fails or is not 2xx; then reports them (queued while offline). */
+  private async deliverArm(arm: SimArm) {
+    arm.started = true;
+    const results: J[] = [];
+    for (let i = 0; i < arm.confirms.length; i++) {
+      const r = this.relayHttp(arm.confirms[i]!);
+      arm.delivered = i + 1;
+      if ("err" in r) {
+        results.push({ index: i, status: null, error: { code: r.err.code, message: r.err.message } });
+        break;
+      }
+      const res = r.ok as { status: number; body?: string; headers?: Record<string, string> };
+      results.push({ index: i, status: res.status, body: res.body ?? "", headers: res.headers ?? {} });
+      if (res.status < 200 || res.status >= 300) break;
+    }
+    this.arms.delete(arm.armId);
+    this.deliveries.push({ armId: arm.armId, results });
+    // the connection that went silent counts as dead: the report goes out after the next welcome
+    this.queuedEvents.push({ t: "evt", time: Date.now(), kind: "node.confirm.delivered", data: { armId: arm.armId, reason: "silent", results } });
   }
 
   /** The simulated boards' API: /api/status, /api/clients, /api/config (GET/POST), /api/ping, /api/log, /api/reboot, scan, fwup. */
@@ -774,9 +1076,17 @@ export class SimAgent {
       return json({ ok: !errors.length, errors, warnings: [] });
     }
     if (q.path === "/api/config/confirm" && q.method === "POST") {
+      // a repeated confirm of the kept revision answers 200 (MGMT.md §8)
+      if (!u.pending && unitRev(cfg) === q.query["rev"]) return json({ ok: true, msg: "already confirmed" });
       if (!u.pending || u.pending.rev !== q.query["rev"]) return json({ ok: false, error: "no change of that revision waits for its confirm" }, 409);
       u.pending = null;
+      u.lastConfirmedRev = String(q.query["rev"]);
       return json({ ok: true });
+    }
+    if (q.path === "/api/mgmt/tunnel" && q.method === "POST") {
+      if (!this.opts.tunnel || key !== "2884859DDD60") return { status: 404, contentType: "text/plain", body: "not found" };
+      if (!q.signed) return json({ ok: false, error: "signed only" }, 403);
+      return u.openTunnel(q.body);
     }
     if (q.path === "/api/config/revert" && q.method === "POST") {
       const p = u.pending;
@@ -878,7 +1188,7 @@ export class SimAgent {
 
   /** The simulated boards' API before 1.9 (and the parts 1.9 did not change). */
   private routes18(a: J, key: string): J {
-    const which = key === "remote" ? "remote" : "usb";
+    const which = key === "2884859DDD60" ? "usb" : key;
     const path = String(a["path"]);
     const json = (o: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(o) });
     if (path === "/api/status") return json(this.boardStatus(which));

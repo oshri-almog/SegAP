@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { EngineState, Location, PingResult, Platform } from "./protocol.js";
 import type { TsFunnelMode, TsFunnelState, TsNodeKeys } from "./tailscale.js";
 import { CONFIRM_S_MAX, CONFIRM_S_MIN, GUARD_RULES, type GuardHit } from "./hlr/guard.js";
+import type { JobKind, JobState, JobSummary } from "./jobs.js";
 
 export const ROLES = ["viewer", "operator", "admin"] as const;
 export type Role = (typeof ROLES)[number];
@@ -377,6 +378,13 @@ export interface NodeSummary {
   manage: NodeManage;
   /** Signed management (HaLowRouter 1.9): the unit's key, what it says it can do, and a change waiting for its confirm. */
   mgmt: NodeMgmt;
+  /**
+   * The unit is reached through another unit's tunnel (HaLowRouter `caps.mgmt.tunnel`, its board on the phone's USB):
+   * the UI says "through <relay.name>". null: directly (the phone's routed path, or the board on its USB).
+   */
+  relay?: { nodeId: string; name: string } | null;
+  /** The job (network change, template, rollout…) the unit is in now, if any: no other change goes to it meanwhile. */
+  job?: { id: string; kind: JobKind; state: JobState } | null;
 }
 
 /* ---------------------------------------------------------------- signed management (HaLowRouter 1.9) */
@@ -780,7 +788,9 @@ export type LiveMessage =
   | { type: "device"; device: DeviceSummary }
   | { type: "node"; node: NodeSummary }
   | { type: "telemetry"; deviceId: string; at: string }
-  | { type: "audit"; entry: AuditEntry };
+  | { type: "audit"; entry: AuditEntry }
+  /** A job started, moved on or ended (GET /jobs/:id has its units). */
+  | { type: "job"; job: JobSummary };
 
 export type { Location, Platform };
 

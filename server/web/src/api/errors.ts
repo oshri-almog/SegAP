@@ -176,6 +176,8 @@ export function humanize(err: unknown): HumanError {
         return h("Changed on the unit", said || "The unit's configuration changed meanwhile. Reload and edit again.");
       case "guard_unacknowledged":
         return h("Needs your acknowledgement");
+      case "job_refused":
+        return h("The job can't start");
       case "agent_unsigned":
         return h("The phone can't relay signed calls");
       case "agent_unsupported":

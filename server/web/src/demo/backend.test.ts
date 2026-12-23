@@ -2,7 +2,9 @@
  * The demo's mock server: every route the UI calls answers, and its answers pass the UI's own parsers; writes
  * change the world; what the demo refuses comes back in the server's error format.
  */
-import { SECRET_MASK, type DeviceSummary, type NodeSummary, type Topology } from "@segap/shared";
+import {
+  SECRET_MASK, type DeviceSummary, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
+} from "@segap/shared";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
 import { humanize } from "../api/errors";
@@ -435,5 +437,92 @@ describe("demo simulation", () => {
       counts.add((get(b, `/devices/${PHONE_FIELD}`)["device"] as DeviceSummary).clientCount);
     }
     expect(counts.size).toBe(2);
+  });
+});
+
+describe("demo jobs and templates", () => {
+  const post = (b: DemoBackend, url: string, body: unknown) => b.handle("POST", `/api/v1${url}`, body);
+
+  it("lists four fictional jobs: a running template in waves, a failed rollout, a done network change and rotation", () => {
+    const b = new DemoBackend();
+    const jobs = get(b, "/jobs")["jobs"] as JobSummary[];
+    expect(jobs.map((j) => [j.id, j.kind, j.state])).toEqual([
+      ["4", "template", "running"], ["3", "firmware", "failed"], ["2", "network", "done"], ["1", "rotate", "done"],
+    ]);
+    expect((get(b, "/jobs?state=running")["jobs"] as JobSummary[]).map((j) => j.id)).toEqual(["4"]);
+    expect((get(b, `/jobs?nodeId=${UNIT_BASE}`)["jobs"] as JobSummary[]).map((j) => j.id)).toEqual(["2"]);
+    const fw = get(b, "/jobs/3")["job"] as JobDetail;
+    expect(fw.units.map((u) => u.state)).toEqual(["reverted", "cancelled"]);
+    expect(fw.counts).toMatchObject({ total: 2, failed: 1, cancelled: 1 });
+    expect(fw.log.length).toBeGreaterThan(2);
+    // the unit page knows the job it is in
+    expect((get(b, `/nodes/${UNIT_PATROL}`)["node"] as NodeSummary).job).toEqual({ id: "4", kind: "template", state: "running" });
+    expect((get(b, `/nodes/${UNIT_BASE}`)["node"] as NodeSummary).job).toBeNull();
+  });
+
+  it("the running template job moves with time: wave 1 confirms, wave 2's offline unit fails it", () => {
+    const b = new DemoBackend();
+    const now = Date.now();
+    const j = b.jobs.jobs.find((x) => x.id === "4")!;
+    expect(b.jobs.detail(j, now).units.map((u) => u.state)).toEqual(["verifying", "waiting"]);
+    const later = b.jobs.detail(j, now + 5 * 60_000);
+    expect(later.state).toBe("failed");
+    expect(later.units.map((u) => u.state)).toEqual(["confirmed", "failed"]);
+    expect(later.message).toMatch(/Pier is offline/);
+  });
+
+  it("plans honestly from the world: units before 1.9 or not paired can't be in a network job", () => {
+    const b = new DemoBackend();
+    const a = post(b, "/jobs/network/plan", { apId: UNIT_BASE, change: { channel: 28 } });
+    expect(a.status).toBe(200);
+    const plan = a.body as NetworkJobPlan;
+    expect(plan.ok).toBe(false);
+    expect(plan.ap.problems.join(" ")).toMatch(/1\.9/);
+    expect(plan.stations.map((s) => s.name)).toEqual(["Old relay", "Patrol"]);
+    expect(plan.ap.paths).toEqual(["halow.channel"]);
+    expect(plan.stations[0]!.paths).toEqual([]);
+    expect(plan.guard.map((g) => g.rule)).toEqual(["halow-radio"]);
+    const start = post(b, "/jobs/network", { apId: UNIT_BASE, change: { channel: 28 }, acknowledge: ["halow-radio"] });
+    expect(start.status).toBe(409);
+    expect(errorOf(start).code).toBe("job_refused");
+    expect(post(b, "/jobs/network/plan", { apId: UNIT_PATROL, change: { channel: 28 } }).status).toBe(400);
+    const fw = post(b, "/jobs/firmware/plan", { nodeIds: [UNIT_PATROL, UNIT_PIER, UNIT_BASE], version: "1.9.1" }).body as FirmwarePlan;
+    expect(fw.lanes.map((l) => l.name)).toEqual(["BASE", "Pier"]);
+    expect(fw.lanes[0]!.units.map((u) => [u.name, u.role])).toEqual([["Patrol", "station"], ["BASE", "ap"]]);
+    expect(fw.ok).toBe(false);
+    expect(post(b, "/jobs/firmware", { nodeIds: [UNIT_PATROL], version: "1.9.1" }).status).toBe(403);
+  });
+
+  it("starts a template job on units that qualify, refuses the others, and cancels", () => {
+    const b = new DemoBackend();
+    const t = (get(b, "/templates")["templates"] as NodeTemplate[]).find((x) => x.name === "Updates by the server")!;
+    const busy = post(b, "/jobs/template", { templateId: t.id, nodeIds: [UNIT_PATROL] });
+    expect(busy.status).toBe(409);
+    expect(errorOf(busy).code).toBe("job_refused");
+    // once job #4 is over, Patrol can take a new one
+    b.jobs.jobs = b.jobs.jobs.filter((j) => j.id !== "4");
+    const a = post(b, "/jobs/template", { templateId: t.id, nodeIds: [UNIT_PATROL], waveSize: 1 });
+    expect(a.status).toBe(200);
+    const job = (a.body as { job: JobDetail }).job;
+    expect(job).toMatchObject({ kind: "template", state: "running", waveSize: 1 });
+    expect(job.units[0]!.paths).toEqual(["sys.auto_update"]);
+    const c = post(b, `/jobs/${job.id}/cancel`, {});
+    expect(c.status).toBe(200);
+    expect((c.body as { job: JobDetail }).job.state).toBe("cancelled");
+  });
+
+  it("keeps templates: refuses keys a template may not set, masks secrets, keeps a masked one", () => {
+    const b = new DemoBackend();
+    const bad = post(b, "/templates", { name: "Radio", config: { halow: { channel: 12 } } });
+    expect(bad.status).toBe(400);
+    expect(humanize(errorOf(bad)).problems.join(" ")).toMatch(/network job/);
+    const uplink = (get(b, "/templates")["templates"] as NodeTemplate[]).find((x) => x.name === "Depot Wi-Fi uplink")!;
+    expect((uplink.config["wifi"] as Json)["sta_pass"]).toBe(SECRET_MASK);
+    const put = b.handle("PUT", `/api/v1/templates/${uplink.id}`, { name: uplink.name, config: uplink.config });
+    expect(put.status).toBe(200);
+    expect(b.jobs.templates.find((x) => x.id === uplink.id)!.config).toEqual({ wifi: { sta_ssid: "DEPOT-UPLINK", sta_pass: "depot-uplink-demo" } });
+    const made = post(b, "/templates", { name: "Display", config: { sys: { ntp: "time.example.org" } } });
+    expect(made.status).toBe(200);
+    expect(b.handle("DELETE", `/api/v1/templates/${(made.body as { template: NodeTemplate }).template.id}`).status).toBe(200);
   });
 });

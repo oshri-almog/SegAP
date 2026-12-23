@@ -15,6 +15,7 @@ import { adminRoutes } from "./routes/admin.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { softwareRoutes } from "./routes/software.js";
 import { geoRoutes } from "./routes/geo.js";
+import { jobRoutes } from "./routes/jobs.js";
 import { nodeRoutes } from "./routes/nodes.js";
 import { overviewRoutes } from "./routes/overview.js";
 import { sessionRoutes } from "./routes/session.js";
@@ -105,6 +106,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean | object } = {
   deviceRoutes(app, ctx);
   softwareRoutes(app, ctx);
   nodeRoutes(app, ctx);
+  jobRoutes(app, ctx);
   overviewRoutes(app, ctx);
   geoRoutes(app, ctx);
   tailscaleRoutes(app, ctx);
