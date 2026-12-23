@@ -64,8 +64,9 @@ Every message has `"t"` (type).
 `caps` may also hold `"node.sign"` (node.http passes HaLowRouter's `X-HLR-Auth` through and returns the `X-HLR-*`
 answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-board)), `"usb.pair"` (the
 [`usb.pair`](#usbpair-prepare-a-board-for-management-over-its-usb-console) op), `"node.tunnel"` (node.http through a
-HaLowRouter unit's tunnel: see [Tunnels](#tunnels-cap-nodetunnel)) and `"node.confirm"` (the agent holds confirms the
-server signed in advance: see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)).
+HaLowRouter unit's tunnel: see [Tunnels](#tunnels-cap-nodetunnel)), `"node.confirm"` (the agent holds confirms the
+server signed in advance: see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)) and `"node.blob"` (firmware
+images handed to the agent in pieces: see [Firmware images from the server](#firmware-images-from-the-server-cap-nodeblob)).
 
 `configRev`: lowercase hex SHA-256 of the app's `config.json` text as `ConfigStore.toJson(config).toString()`
 (no indentation). The server compares it with its latest revision and fetches the config when they differ. It
@@ -317,8 +318,8 @@ board sees it): a new lease replaces the old one.
 - **Errors**: a refusal by the via unit is `unavailable` with `details: { "tunnel": "<code>" }` and the via unit's text as
   the message: `token` (no such lease, expired, another opener: the server gets a new lease and tries once more; nothing
   reached the destination), `dest` (not allowed), `busy` (`max_conns` reached), `memory`, `connect` (the destination did
-  not accept within 5 s). No connection to the via unit, or no answer line within 5 s: `unavailable` with
-  `details: { "tunnel": "via" }`. A timeout after `HLRT1 OK` is `timeout`, as for any target.
+  not accept within 5 s). No connection to the via unit (also when its USB link is down), or no answer line within 5 s:
+  `unavailable` with `details: { "tunnel": "via" }`. A timeout after `HLRT1 OK` is `timeout`, as for any target.
 - The token is a secret: never logged, never in an error message. The agent keeps nothing of it after the call.
 - `data` as for any target (`status`, `body`/`bodyB64`, `headers` with the `X-HLR-*` answer headers).
 
@@ -386,8 +387,11 @@ changes it has verified, never before: a change that cut the server off must rev
   themselves). The `X-HLR-Auth` values are never logged.
 
 **Delivery.** The agent delivers an arm when, while it holds it (not cancelled, `validMs` not over), **no frame at all**
-has come from the server for `downMs`: messages and WebSocket pings count; a closed or failed connection is silent from
-its last frame on, and a new connection's frames (after its `welcome`) count again. Delivering means:
+has come from the server for `downMs`: messages and WebSocket pings count, and so do the server's pongs to the agent's own
+pings; a closed or failed connection is silent from its last frame on, and a new connection's frames (after its
+`welcome`) count again. The server pings only every 30 s, more than `downMs`, so while it holds arms the agent pings the
+server itself, more often than `downMs` (every `downMs / 3`), so that a healthy quiet connection is never taken for a
+silent one. Delivering means:
 1. it sends the confirms one by one, in order, each exactly as `node.http` would (the same header pass-through, query
    keys sorted, `Content-Type: application/json`, `Content-Length: 0`, `Accept-Encoding: identity`, each with its
    `timeoutMs`), without waiting for the server;
@@ -406,8 +410,9 @@ its last frame on, and a new connection's frames (after its `welcome`) count aga
 
 `results` holds one entry per confirm sent, in order (none for those not sent): `status`, `body` and `headers` as
 `node.http` would return them (`headers` the answer's `X-HLR-*` headers), or `status: null` with `error` (`code` as
-`node.http`'s error codes). The server checks each answer's `X-HLR-RSig` against the nonce of that confirm itself; the
-agent checks nothing.
+`node.http`'s error codes). The server takes a `body` of at most 65 536 characters and an error `message` of at most 400
+(an event with longer ones is dropped whole): the agent clips them. The server checks each answer's `X-HLR-RSig` against
+the nonce of that confirm itself; the agent checks nothing.
 
 A frame from the server that arrives after delivery began does not stop it. A delivery is not a reason to stop
 reconnecting: the agent keeps its usual backoff.
@@ -542,7 +547,8 @@ The same as the phone's (`config.get`, `config.put` with the router fields, `pro
 radio or usb, `diag.ping`, `node.http` limited to the router's own boards and the networks segapd routes behind
 them (with the same rules as the app: `headers` with `X-HLR-Auth` only, `data.headers`, the saved login on port 80
 only, `dangerous`, the query in key order; tunnel targets with `node.tunnel`), `usb.pair`, `rc32.login.set`,
-`node.confirm.arm` / `node.confirm.cancel` with `node.confirm`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
+`node.confirm.arm` / `node.confirm.cancel` with `node.confirm`, `node.blob.put` / `node.blob.drop` and `bodyBlob` with
+`node.blob`), with errors as the phone's: an `invalid` refusal of `config.put` carries `details`: a list of
 problem **strings** (the messages, as the app's), never objects. Two more:
 
 | op | args | data |
