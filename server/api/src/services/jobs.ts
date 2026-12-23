@@ -952,9 +952,14 @@ async function createWaveJob(c: JC, kind: "template" | "rotate", ids: string[], 
   const rules = new Set<string>();
   for (const n of rows) {
     const ps = unitProblems(c.agents, n, { confirm: true, enc: opts.enc });
+    if (!ps.length && !(await latestRow(c.db, "node", n.id))) {
+      // never read yet: read it now (the guard rules depend on it)
+      await fetchNodeConfig(c.db, c.ring, c.agents, n.id, false, true, c.log).catch((e) => ps.push(`its configuration could not be read: ${errText(e)}`));
+    }
     const cfg = await storedConfig(c, n.id);
-    if (!cfg) ps.push("its configuration is not known yet: open its configuration once");
-    else for (const r of opts.guardFor(n, cfg)) rules.add(r);
+    if (!cfg) {
+      if (!ps.length) ps.push("its configuration is not known yet");
+    } else for (const r of opts.guardFor(n, cfg)) rules.add(r);
     if (ps.length) problems.push({ nodeId: n.id, name: nodeName(n), problems: ps });
   }
   if (problems.length) throw refused(problems);
@@ -1261,12 +1266,11 @@ async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> 
     return;
   }
   const force = !installed || versionCmp(version, installed) <= 0;
-  // an AP: the stations it has now must all be back before its new firmware is kept
-  let stations: string[] = [];
-  if (u.role === "ap") {
-    const st = await readUnit(c, n.id);
-    stations = halowClients(st.raw);
-  }
+  // its uptime now (a restart since shows as a shorter one); an AP: the stations it has now must all be back before its
+  // new firmware is kept
+  const st = await readUnit(c, n.id);
+  const stations = u.role === "ap" ? halowClients(st.raw) : [];
+  const uptime = parseStatus(st.raw)?.uptimeS ?? null;
   await setUnit(c.db, job.id, u.node_id, { state: "applying", message: `installing ${version}${force ? " (force)" : ""}` });
   try {
     const query: Record<string, string> = { version, confirm_s: String(u.confirm_s ?? 300), ...(force ? { force: "1" } : {}) };
@@ -1275,7 +1279,7 @@ async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> 
     if (r.status >= 300 || j["ok"] === false) throw new HttpError(502, "device_error", `the unit refused the install (${r.status}): ${String(j["error"] ?? "")}`.trim());
     const p = await openFirmwarePending(c.db, n, job.user_id, version, u.confirm_s ?? 300, installed, null, { id: job.id, hold: true });
     await setUnit(c.db, job.id, u.node_id, { state: "installing", pendingId: p?.id ?? null, deadline: p?.deadline ?? null, message: "downloading and flashing",
-      data: { fwBefore: installed, stations, installAt: Date.now(), force } });
+      data: { fwBefore: installed, stations, installAt: Date.now(), uptime, force } });
     await jobLog(c.db, job.id, n.id, "info", `${nodeName(n)}: installing ${version}${force ? " with force" : ""} (${installed ?? "?"} before)`);
     await audit(c.db, { userId: job.user_id, action: "node.fwup-install", targetType: "node", targetId: n.id,
       summary: `job #${job.id}: install firmware ${version} on ${nodeName(n)}`, details: { jobId: job.id, args: query, ok: true } });
@@ -1362,9 +1366,14 @@ async function followFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void>
   if (fw.installed && fw.installed === before && (fw.state === "idle" || !fw.state) && !fw.installing) {
     // on the old version and idle: rolled back when it restarted since the install began
     const st = await readUnit(c, n.id);
+    const installAt = typeof u.data["installAt"] === "number" ? (u.data["installAt"] as number) : new Date(p.created_at).getTime();
+    const upBefore = typeof u.data["uptime"] === "number" ? (u.data["uptime"] as number) : null;
+    const upNow = parseStatus(st.raw)?.uptimeS ?? null;
     const boot = bootTime(st.raw);
-    const installAt = typeof u.data["installAt"] === "number" ? (u.data["installAt"] as number) / 1000 : new Date(p.created_at).getTime() / 1000;
-    if (boot !== null && boot > installAt + 1) {
+    // restarted since the install: a shorter uptime than then plus the time since (else a boot time after the install)
+    const restarted = upBefore !== null && upNow !== null ? upNow < upBefore + (Date.now() - installAt) / 1000 - 1.5
+      : boot !== null && boot > installAt / 1000 + 1;
+    if (restarted) {
       await finish(c, p, n, "reverted", `the unit runs ${before} again: the new firmware was rolled back`);
       return syncFromPending(c, job, u, (await pendingOf(c.db, u.pending_id))!);
     }
