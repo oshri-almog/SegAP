@@ -75,7 +75,7 @@ export async function armConfirms(c: C, armId: string, items: ArmItem[]): Promis
     if (!reserved) return { arm: null, reason: `${n.name ?? n.hostname} gave no nonce` };
     oldest = Math.min(oldest, reserved.at);
     const chosen = await chooseRoute(c.db, c.agents, (await getNodeRow(c.db, n.id)) ?? n);
-    if (deviceId && chosen.route.deviceId !== deviceId) return { arm: null, reason: "the units are reached through different phones" };
+    if (deviceId && chosen.route.deviceId !== deviceId) return { arm: null, reason: "the units are reached through different phones or routers" };
     deviceId = chosen.route.deviceId;
     // a lease that outlives the arm (a new lease would end the token the agent holds)
     const target = chosen.via
@@ -88,14 +88,14 @@ export async function armConfirms(c: C, armId: string, items: ArmItem[]): Promis
     entries.push({ nodeId: n.id, path: item.path, query: item.query, nonce: reserved.nonce, pendingId: item.pendingId });
   }
   const conn = deviceId ? c.agents.get(deviceId) : undefined;
-  if (!deviceId || !conn) return { arm: null, reason: "the phone is not connected" };
+  if (!deviceId || !conn) return { arm: null, reason: "the phone or router is not connected" };
   if (!conn.caps.includes(CAP_NODE_CONFIRM)) return { arm: null, reason: "the phone or router can't hold confirms (no node.confirm)" };
   const validMs = NONCE_TTL_MS - (Date.now() - oldest) - ARM_MARGIN_MS;
   if (validMs < ARM_MIN_MS) return { arm: null, reason: "the nonces are too old" };
   try {
     confirmArmResultSchema.parse(await c.agents.request(deviceId, "node.confirm.arm", { armId, downMs: armTiming.downMs, validMs, confirms }, 10_000));
   } catch (e) {
-    return { arm: null, reason: `the phone refused the arm: ${(e as Error).message}` };
+    return { arm: null, reason: `the phone or router refused the arm: ${(e as Error).message}` };
   }
   return { arm: { id: armId, deviceId, at: new Date().toISOString(), validMs, entries }, reason: null };
 }
@@ -110,6 +110,12 @@ export async function cancelArm(c: Pick<C, "agents" | "log">, arm: StoredArm | n
     c.log.warn({ err: e, armId: arm.id }, "could not cancel the confirms a phone holds");
     return null;
   }
+}
+
+/** The phone or router [deviceId] by name ("the phone" / "the router" when it has none). */
+export async function holderName(db: Ctx["db"], deviceId: string): Promise<string> {
+  const d = await one<{ name: string | null; platform: string | null }>(db, "SELECT name, platform FROM devices WHERE id = $1", [deviceId]);
+  return d?.name?.trim() || (d?.platform === "openwrt" ? "the router" : "the phone");
 }
 
 /**
@@ -129,6 +135,7 @@ export async function onConfirmDelivered(ctx: Pick<Ctx, "db" | "ring" | "agents"
     return;
   }
   const c: C = { db: ctx.db, ring: ctx.ring, agents: ctx.agents, log: ctx.log, live: ctx.live };
+  const holder = await holderName(ctx.db, deviceId);
   for (const r of d.data.results) {
     const e = arm.entries[r.index];
     if (!e) continue;
@@ -140,10 +147,10 @@ export async function onConfirmDelivered(ctx: Pick<Ctx, "db" | "ring" | "agents"
     const signed = typeof r.status === "number" && !!next && hexEqual(h["x-hlr-rsig"] ?? "", replySig(key, e.nonce, r.status, next, Buffer.from(r.body ?? "", "utf8")));
     const ok = signed && r.status! >= 200 && r.status! < 300;
     await audit(ctx.db, { userId: null, action: "node.confirm.delivered", targetType: "node", targetId: n.id,
-      summary: `${n.name ?? n.hostname}: the phone delivered the server's signed confirm while it had lost the server (${ok ? "accepted" : signed ? `refused, ${r.status}` : "the answer is not the unit's"})`,
+      summary: `${n.name ?? n.hostname}: ${holder} delivered the server's signed confirm while it had lost the server (${ok ? "accepted" : signed ? `refused, ${r.status}` : "the answer is not the unit's"})`,
       details: { jobId: job.id, armId: arm.id, index: r.index, status: r.status ?? null, signed, ok, error: r.error ?? null } });
     if (!ok || !e.pendingId) continue;
     const p = await one<PendingRow>(ctx.db, "SELECT * FROM node_config_pending WHERE id = $1 AND finished_at IS NULL", [e.pendingId]);
-    if (p) await finish(c, p, n, "confirmed", "confirmed by the phone, which held the server's signed confirm while it had lost the server");
+    if (p) await finish(c, p, n, "confirmed", `confirmed by ${holder}, which held the server's signed confirm while it had lost the server`);
   }
 }

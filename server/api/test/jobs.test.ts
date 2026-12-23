@@ -184,7 +184,7 @@ describe("T7: network changes", () => {
     const ops = sim.received.filter((m) => m["t"] === "req").map((m) => m["op"]);
     expect(ops).toEqual(expect.arrayContaining(["node.confirm.arm", "node.confirm.cancel"]));
     expect(sim.deliveries).toHaveLength(0);
-    expect(j.log.some((l) => /holds the 4 confirms/.test(l.message))).toBe(true);
+    expect(j.log.some((l) => /holds the 4 confirm\(s\)/.test(l.message))).toBe(true);
   });
 
   it("a forced failure: a station never comes back, nothing is confirmed, every unit goes back by itself", async () => {

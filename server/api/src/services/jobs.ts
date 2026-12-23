@@ -41,7 +41,7 @@ import { decrypt, decryptSecrets, encrypt, NODE_SECRET_PATHS, SEGAP_SECRET_PATHS
 import { exec, iso, many, one, type Queryable } from "../db.js";
 import { parseFwup, parseStatus, versionCmp } from "../halow.js";
 import { badRequest, HttpError, notFound } from "../http.js";
-import { armConfirms, cancelArm, type StoredArm } from "./arm.js";
+import { armConfirms, cancelArm, holderName, type StoredArm } from "./arm.js";
 import { callPath, fetchNodeConfig, latestRow, mergeKnown, pendingBlock, pushDeviceConfig, pushNodeConfig, storeSignedStatus } from "./configs.js";
 import { statusBoot } from "./boot.js";
 import { bootTime, finish, openFirmwarePending, type C } from "./confirmer.js";
@@ -719,8 +719,9 @@ async function verifyNetwork(c: JC, job: JobRow, units: UnitRow[]): Promise<void
         if (arm) {
           await setJob(c.db, job.id, { arm });
           job.arm = arm;
-          await jobLog(c.db, job.id, null, "info", `the phone holds the ${arm.entries.length} confirms, signed in advance, for ${Math.round(arm.validMs / 1000)} s in case it loses the server`);
-          await jobAudit(c.db, job, "job.arm", `job #${job.id}: armed ${arm.entries.length} pre-signed confirms on the phone`, { armId: arm.id, validMs: arm.validMs });
+          const holder = await holderName(c.db, arm.deviceId);
+          await jobLog(c.db, job.id, null, "info", `${holder} holds the ${arm.entries.length} confirm(s), signed in advance, for ${Math.round(arm.validMs / 1000)} s in case it loses the server`);
+          await jobAudit(c.db, job, "job.arm", `job #${job.id}: armed ${arm.entries.length} pre-signed confirm(s) on ${holder}`, { armId: arm.id, validMs: arm.validMs });
         } else {
           await jobLog(c.db, job.id, null, "info", `no confirms held by the phone (${reason})`);
         }
@@ -787,9 +788,9 @@ async function keeps(c: JC, job: JobRow, u: UnitRow): Promise<boolean> {
     return false;
   }
   const p = await pendingOf(c.db, u.pending_id);
-  if (p && !p.finished_at) await finish(c, p, n, "confirmed", "the unit keeps the change (confirmed by the phone that held the server's signed confirm)");
+  if (p && !p.finished_at) await finish(c, p, n, "confirmed", "the unit keeps the change (confirmed by the phone or router that held the server's signed confirm)");
   await setUnit(c.db, job.id, u.node_id, { state: "confirmed", message: "confirmed (by the phone, while the server was out of reach)" });
-  await jobLog(c.db, job.id, u.node_id, "info", `${u.name} keeps the change: confirmed by the phone while the server was out of reach`);
+  await jobLog(c.db, job.id, u.node_id, "info", `${u.name} keeps the change: confirmed by the phone or router that held its confirm while the server was out of reach`);
   u.state = "confirmed";
   return true;
 }
