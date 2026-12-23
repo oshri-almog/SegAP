@@ -19,13 +19,13 @@ class MgmtPreparedReportsTest {
         val dir = File.createTempFile("prep", "").apply { delete(); mkdirs(); deleteOnExit() }
         try {
             val r = PreparedReports(File(dir, "mgmt-prepared.json"))
-            r.add(outcome("2884859DD8EC", "first"), null, 1_000)
+            r.add(outcome("0E5EA1000042", "first"), null, 1_000)
             r.add(outcome("2884859DDD60", "other"), "u1", 2_000)
             // Prepared again before it was reported: only the newest login counts.
-            r.add(outcome("2884859DD8EC", "second"), null, 3_000)
+            r.add(outcome("0E5EA1000042", "second"), null, 3_000)
             // Survives a restart of the app.
             val again = PreparedReports(File(dir, "mgmt-prepared.json")).all()
-            assertEquals(listOf("2884859DDD60", "2884859DD8EC"), again.map { it.data.getString("serial") })
+            assertEquals(listOf("2884859DDD60", "0E5EA1000042"), again.map { it.data.getString("serial") })
             val d = again.last().data
             assertEquals("second", d.getJSONObject("login").getString("pass"))
             assertEquals("Rescue-second", d.getString("apPass"))
@@ -34,7 +34,7 @@ class MgmtPreparedReportsTest {
             assertEquals("u1", again.first().data.getString("linkId"))
             assertEquals(setOf("serial", "linkId", "time", "fw", "board", "mgmt", "keys", "login", "apPass"), d.keys().asSequence().toSet())
             r.remove(listOf(again.first().id))
-            assertEquals(listOf("2884859DD8EC"), r.all().map { it.data.getString("serial") })
+            assertEquals(listOf("0E5EA1000042"), r.all().map { it.data.getString("serial") })
             r.remove(r.all().map { it.id })
             assertTrue(r.all().isEmpty())
             assertTrue(!File(dir, "mgmt-prepared.json").exists())

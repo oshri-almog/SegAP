@@ -213,8 +213,8 @@ describe("what 1.9 units report", () => {
   });
 
   it("the open GET /api/mgmt, the firmware update state, the sharing's fm and mg", () => {
-    expect(parseMgmtAnswer({ api: 1, fw: "1.9.0", board: "rc32", fm: "2884859DD8EC", paired: false, kid: null, boot: "1a2b3c4d", nonce: "00112233445566778899aabb",
-      parent_pair: { enabled: true, open: true, remaining_s: 1200 } })).toEqual({ api: 1, fw: "1.9.0", board: "rc32", fm: "2884859DD8EC", paired: false, kid: null,
+    expect(parseMgmtAnswer({ api: 1, fw: "1.9.0", board: "rc32", fm: "0E5EA1000042", paired: false, kid: null, boot: "1a2b3c4d", nonce: "00112233445566778899aabb",
+      parent_pair: { enabled: true, open: true, remaining_s: 1200 } })).toEqual({ api: 1, fw: "1.9.0", board: "rc32", fm: "0E5EA1000042", paired: false, kid: null,
       boot: "1a2b3c4d", nonce: "00112233445566778899aabb", parentPair: { enabled: true, open: true, remainingS: 1200 } });
     expect(parseMgmtAnswer({ ok: true })).toBeNull();
     expect(parseFwup({ installed: "1.9.0", state: "idle", pending_verify: true, remaining_s: 30 })).toMatchObject({ installed: "1.9.0", pendingVerify: true, remainingS: 30 });

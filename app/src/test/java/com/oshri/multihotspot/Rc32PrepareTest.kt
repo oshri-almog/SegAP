@@ -18,7 +18,7 @@ import java.io.File
 /** Prepare for management / usb.pair over a scripted console (the same cases as segapd's pair_test.go). */
 class Rc32PrepareTest {
 
-    private val serial = "2884859DD8EC"
+    private val serial = "0E5EA1000042"
     private val pub = "7b".repeat(32)
 
     private fun status(mgmt: Boolean, wifi: Boolean?): String {

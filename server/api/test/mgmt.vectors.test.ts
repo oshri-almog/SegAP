@@ -120,7 +120,7 @@ describe("signed management: the shared vectors", () => {
 
   it("writes factory MACs as the protocol does", () => {
     expect(fmOf("28:84:85:9D:DD:EC")).toBe("2884859DDDEC");
-    expect(fmOf("2884859dd8ec")).toBe("2884859DD8EC");
+    expect(fmOf("0e5ea1000042")).toBe("0E5EA1000042");
     expect(fmOf("00:00:00:00:00:00")).toBeNull();
     expect(fmOf("")).toBeNull();
   });

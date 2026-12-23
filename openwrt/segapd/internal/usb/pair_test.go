@@ -9,7 +9,7 @@ import (
 
 // usb.pair over a scripted console.
 
-const pairSerial = "2884859DD8EC"
+const pairSerial = "0E5EA1000042"
 
 type scriptedConsole struct {
 	answers map[string]string // by the line's first word(s); "config set" etc.

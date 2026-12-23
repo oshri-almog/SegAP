@@ -505,7 +505,7 @@ class MgmtAgentOpsTest {
 
     @Test fun usbPairRelaysTheBoardsAnswerUnchanged() {
         val pub = "7b".repeat(32)
-        val r = req("usb.pair", """{"serial":"28:84:85:9d:d8:ec","serverPub":"$pub"}""", timeoutMs = 60_000)
+        val r = req("usb.pair", """{"serial":"0e:5e:a1:00:00:42","serverPub":"$pub"}""", timeoutMs = 60_000)
         val d = r.getJSONObject("data")
         // The board's answer as it gave it (extra keys too), the new logins for the server to keep.
         assertEquals(1, d.getJSONObject("pair").getInt("extra"))
@@ -514,37 +514,37 @@ class MgmtAgentOpsTest {
         assertEquals("Rescue4pPassw0rd", d.getString("apPass"))
         assertTrue(d.getJSONObject("config").getBoolean("reboot"))
         val (serial, plan) = host.pairs.single()
-        assertEquals("2884859DD8EC", serial)
+        assertEquals("0E5EA1000042", serial)
         assertEquals(Rc32Prepare.Plan(serverPub = pub), plan)
         // The server's own passwords, and autoUpdate left as it is.
-        req("usb.pair", """{"serial":"2884859DD8EC","adminPass":"n3w-admin","apPass":"rescue-ap-1","autoUpdate":null}""", timeoutMs = 60_000)
+        req("usb.pair", """{"serial":"0E5EA1000042","adminPass":"n3w-admin","apPass":"rescue-ap-1","autoUpdate":null}""", timeoutMs = 60_000)
         assertEquals(Rc32Prepare.Plan(adminPass = "n3w-admin", apPass = "rescue-ap-1", autoUpdate = null), host.pairs.last().second)
-        req("usb.pair", """{"serial":"2884859DD8EC","setAdminPass":false,"setApPass":false,"autoUpdate":false}""", timeoutMs = 60_000)
+        req("usb.pair", """{"serial":"0E5EA1000042","setAdminPass":false,"setApPass":false,"autoUpdate":false}""", timeoutMs = 60_000)
         assertEquals(Rc32Prepare.Plan(setAdminPass = false, setApPass = false, autoUpdate = false), host.pairs.last().second)
     }
 
     @Test fun usbPairRefusals() {
         val pub = "7b".repeat(32)
         for (bad in listOf(
-            "{}", """{"serial":"nope"}""", """{"serial":"2884859DD8EC","serverPub":"${pub.uppercase()}"}""",
-            """{"serial":"2884859DD8EC","serverPub":"abcd"}""", """{"serial":"2884859DD8EC","serverPub":5}""",
-            """{"serial":"2884859DD8EC","adminPass":"abc"}""", """{"serial":"2884859DD8EC","apPass":"short"}""",
-            """{"serial":"2884859DD8EC","setAdminPass":false,"adminPass":"n3w-admin"}""",
-            """{"serial":"2884859DD8EC","setApPass":"no"}""", """{"serial":"2884859DD8EC","autoUpdate":"on"}""",
+            "{}", """{"serial":"nope"}""", """{"serial":"0E5EA1000042","serverPub":"${pub.uppercase()}"}""",
+            """{"serial":"0E5EA1000042","serverPub":"abcd"}""", """{"serial":"0E5EA1000042","serverPub":5}""",
+            """{"serial":"0E5EA1000042","adminPass":"abc"}""", """{"serial":"0E5EA1000042","apPass":"short"}""",
+            """{"serial":"0E5EA1000042","setAdminPass":false,"adminPass":"n3w-admin"}""",
+            """{"serial":"0E5EA1000042","setApPass":"no"}""", """{"serial":"0E5EA1000042","autoUpdate":"on"}""",
         )) {
             assertEquals(bad, "invalid", errorCode(req("usb.pair", bad, timeoutMs = 60_000)))
         }
         // Four console exchanges take seconds each: a request that can't wait for them is refused up front.
-        assertEquals("invalid", errorCode(req("usb.pair", """{"serial":"2884859DD8EC"}""", timeoutMs = 15_000)))
+        assertEquals("invalid", errorCode(req("usb.pair", """{"serial":"0E5EA1000042"}""", timeoutMs = 15_000)))
         assertTrue(host.pairs.isEmpty())
         // No root: nothing to talk to the board with.
         host.root = false
-        assertEquals("unavailable", errorCode(req("usb.pair", """{"serial":"2884859DD8EC"}""", timeoutMs = 60_000)))
+        assertEquals("unavailable", errorCode(req("usb.pair", """{"serial":"0E5EA1000042"}""", timeoutMs = 60_000)))
         host.root = true
         // The board's refusals keep their codes.
         for ((k, code) in listOf(Rc32Prepare.Kind.BUSY to "busy", Rc32Prepare.Kind.UNAVAILABLE to "unavailable", Rc32Prepare.Kind.FAILED to "failed")) {
             host.pairFailure = Rc32Prepare.PrepareError(k, "The RC32 refused to pair: not now")
-            val r = req("usb.pair", """{"serial":"2884859DD8EC","serverPub":"$pub"}""", timeoutMs = 60_000)
+            val r = req("usb.pair", """{"serial":"0E5EA1000042","serverPub":"$pub"}""", timeoutMs = 60_000)
             assertEquals(code, errorCode(r))
             assertEquals("The RC32 refused to pair: not now", r.getJSONObject("error").getString("message"))
         }
