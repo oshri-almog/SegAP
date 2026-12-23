@@ -57,7 +57,7 @@ describe("signed management in the UI", { timeout: 60_000 }, () => {
   });
 
   it("an offline unit that is gone: an admin forgets it with its name typed, and the units list opens", async () => {
-    const gone: NodeSummary = { ...base, online: false, manageable: false, fw: "1.6.0", mgmt: null };
+    const gone: NodeSummary = { ...base, online: false, manageable: false, fw: "1.6.0", mgmt: mgmtNone };
     serve(gone);
     await renderAt("/nodes/n1/actions");
     fireEvent.click(await screen.findByRole("button", { name: "Forget unit…" }));
