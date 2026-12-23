@@ -6,6 +6,7 @@
  * over HaLow, a paired unit's address moving only after a signed check, firmware installs that wait for their verify,
  * the destructive actions, unpairing, and a phone that cannot relay signed calls.
  */
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SECRET_MASK, type NodeSummary } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
@@ -14,6 +15,7 @@ import { getNodeRow } from "../src/services/nodes.js";
 import { nodeAuth } from "../src/services/configs.js";
 import { forgetNonces } from "../src/services/mgmt.js";
 import { RemotePoller } from "../src/services/poller.js";
+import { onBoardEvent } from "../src/services/usbprep.js";
 import { startServer, sleep, waitFor, type TestServer } from "./harness.js";
 
 let t: TestServer;
@@ -264,6 +266,24 @@ describe("signed configuration changes", () => {
     expect((await auditOf(apId)).filter((a) => a.action === "node.config.reverted" && a.user).length).toBe(1);
   });
 
+  it("a guarded change saved for the next restart waits for that restart, then for its confirm", async () => {
+    const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
+    const edited = structuredClone(c.config);
+    edited.halow.max_stas = 6;
+    const r = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: edited, baseRev: c.rev, apply: false, acknowledge: ["halow-ap"] }, "op");
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ restartPending: true, pending: { state: "rebooting", reboot: true } });
+    expect((sim.httpCalls.filter((x) => x["path"] === "/api/config" && x["method"] === "POST").at(-1)!["query"] as Record<string, string>)).toMatchObject({ apply: "0", confirm_s: "180" });
+    // nothing restarted yet: it keeps waiting, not "confirmed on the unit"
+    for (let i = 0; i < 3; i++) await t.ctx.confirmer!.tick();
+    expect((await node(apId)).mgmt.pending?.state).toBe("rebooting");
+    expect((await node(apId)).mgmt.restartPending).toBe(true);
+    expect((await t.api("POST", `/api/v1/nodes/${apId}/action`, { action: "reboot" }, "op")).status).toBe(200);
+    await confirmUntil(async () => ((await node(apId)).mgmt.pending?.state === "confirmed" ? true : null), "confirmed after the restart");
+    expect(sim.units[USB]!.pending).toBeNull();
+    await waitFor(async () => ((await node(apId)).mgmt.restartPending === false ? true : null), "restart seen");
+  });
+
   it("answers 409 config_conflict when the unit's configuration moved behind the server's back", async () => {
     const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
     boards()[USB].halow.ssid = "changed-on-the-unit";
@@ -505,14 +525,10 @@ describe("management over USB (usb.pair) and the app's events", () => {
     await waitFor(async () => (nodeAuth(t.ctx.ring, (await getNodeRow(t.ctx.db, apId))!)?.pass === "phone-made-pass-1" ? true : null), "login kept");
     const prepared = await waitFor(async () => (await auditOf(apId)).find((a) => a.action === "node.mgmt.prepared"), "audited");
     expect(prepared.details).toMatchObject({ ok: true, login: true, apPass: true });
-    // a phone that is not approved for the unit: ignored, audited
-    const trust = await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1 RETURNING *", [apId]);
-    sim.event("rc32.prepared", { serial: USB, keys: [], login: { user: "admin", pass: "evil-pass-123" }, apPass: null });
-    await waitFor(async () => ((await auditOf(apId)).some((a) => a.action === "node.mgmt.prepared" && a.details.ok === false) ? true : null), "refused");
+    // from a device that is not approved for the unit: ignored, audited
+    await onBoardEvent(t.ctx, randomUUID(), "rc32.prepared", { serial: USB, keys: [], login: { user: "admin", pass: "evil-pass-123" }, apPass: null });
+    expect((await auditOf(apId)).some((a) => a.action === "node.mgmt.prepared" && a.details.ok === false)).toBe(true);
     expect(nodeAuth(t.ctx.ring, (await getNodeRow(t.ctx.db, apId))!)?.pass).toBe("phone-made-pass-1");
-    for (const row of trust.rows) {
-      await t.ctx.db.query("INSERT INTO node_trust (node_id, device_id, approved_by, source) VALUES ($1, $2, $3, $4)", [row.node_id, row.device_id, row.approved_by, row.source]);
-    }
   });
 
   it("reads the board again when the app changed it", async () => {

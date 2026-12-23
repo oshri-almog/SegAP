@@ -17,7 +17,7 @@ import { audit } from "../audit.js";
 import { parseStatus } from "../halow.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
-import { encryptSecretFields, mgmtKey, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
+import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
 import { getNodeRow, nodeRoute, type NodeRow } from "./nodes.js";
 
 type Json = Record<string, unknown>;
@@ -860,7 +860,9 @@ export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub
       /* plain text */
     }
   } else {
-    const out = await pushSigned(db, ring, hub, n, plan, opts);
+    // the login the change carries waits for its confirm: kept as pending before the change is (the confirmer adopts it)
+    const pre = boardLoginAfter(previous, clear, nodeAuth(ring, n), pendingNodeAuth(ring, n));
+    const out = await pushSigned(db, ring, hub, n, plan, opts, pre.changed ? pre.saved ?? null : null);
     rev = out.rev;
     message = out.message;
     pending = out.pending;
@@ -879,7 +881,8 @@ export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub
       await exec(db, "UPDATE nodes SET pending_credentials_enc = NULL WHERE id = $1", [nodeId]);
     }
   } else if (after.changed) {
-    await exec(db, "UPDATE nodes SET pending_credentials_enc = $2 WHERE id = $1", [nodeId, encrypt(ring, JSON.stringify(after.saved))]);
+    // (with a pending change: written before it, unless the confirmer already settled it)
+    if (!pending) await exec(db, "UPDATE nodes SET pending_credentials_enc = $2 WHERE id = $1", [nodeId, encrypt(ring, JSON.stringify(after.saved))]);
     message += pending
       ? "; the server switches to the new admin login once the change is confirmed"
       : "; the unit takes the new admin login when it restarts, and the server and the phone switch to it then";
@@ -892,7 +895,7 @@ export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub
 }
 
 /** The signed half of [pushNodeConfig]: POST the partial document, read the unit back, open the pending change. */
-async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, plan: PushPlan, opts: PushOptions):
+async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, plan: PushPlan, opts: PushOptions, login: Login | null = null):
   Promise<{ rev: string; message: string; pending: NodePending | null }> {
   const { apply, userId, comment, log } = opts;
   const key = mgmtKey(ring, n)!;
@@ -904,7 +907,10 @@ async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRo
   if (plan.caps?.rev && baseUnitRev) query["if_rev"] = baseUnitRev;
   if (plan.confirmS) query["confirm_s"] = String(plan.confirmS);
   if (!apply) query["apply"] = "0";
-  const bootBefore = mgmtState(n).boot ?? null;
+  // the boot it runs now (with a revert timer): the confirmer tells the restart that applies the change by another boot id
+  const bootBefore = plan.confirmS
+    ? ((await readMgmt(db, hub, n, routeOf(n), key).catch(() => null))?.answer.boot ?? mgmtState(n).boot ?? null)
+    : null;
   const r = await signedCall(db, ring, hub, n, { method: "POST", path: "/api/config", query, body: JSON.stringify(doc), timeoutMs: 20_000 }, log);
   const answer = (r.json && typeof r.json === "object" ? r.json : {}) as Json;
   if (r.status === 409) {
@@ -941,22 +947,27 @@ async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRo
   message += !apply ? "; it applies at the unit's next restart" : reboot ? "; the unit restarts to apply it" : "; applied";
   let pending: NodePending | null = null;
   if (plan.confirmS) {
+    if (login) await exec(db, "UPDATE nodes SET pending_credentials_enc = $2 WHERE id = $1", [n.id, encrypt(ring, JSON.stringify(login))]);
     const revRow = await latestRow(db, "node", n.id);
     const row = await one<PendingRow>(db,
       `INSERT INTO node_config_pending (node_id, kind, state, auto_confirm, user_id, confirm_s, reboot, unit_rev, prev_unit_rev, revision_id,
                                         prev_revision_id, boot_before, paths, deadline)
        VALUES ($1, 'config', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + make_interval(secs => $13))
        RETURNING *`,
-      [n.id, reboot ? "rebooting" : "verifying", opts.autoConfirm !== false, userId, plan.confirmS, reboot, stored.unitRev, baseUnitRev,
-        revRow?.id ?? null, latest?.id ?? null, bootBefore, plan.sent, plan.confirmS + (reboot ? REBOOT_ALLOWANCE_S : 0)]);
+      // saved for the next restart: it waits for that restart (a day at most here), then for its confirm
+      [n.id, reboot || !apply ? "rebooting" : "verifying", opts.autoConfirm !== false, userId, plan.confirmS, reboot || !apply, stored.unitRev, baseUnitRev,
+        revRow?.id ?? null, latest?.id ?? null, bootBefore, plan.sent, plan.confirmS + (reboot ? REBOOT_ALLOWANCE_S : !apply ? RESTART_WAIT_S : 0)]);
     pending = row ? toPending(row) : null;
-    message += `; it reverts by itself in ${plan.confirmS} s unless confirmed${opts.autoConfirm !== false ? " (the server confirms once it reads it back)" : ""}`;
+    message += `; it reverts by itself ${plan.confirmS} s after ${apply ? "it applied" : "the restart that applies it"} unless confirmed` +
+      `${opts.autoConfirm !== false ? " (the server confirms once it reads it back)" : ""}`;
   }
   return { rev: stored.rev, message, pending };
 }
 
 /** How long a unit may take to restart, on top of its revert timer, before the server counts the timer from then. */
 export const REBOOT_ALLOWANCE_S = 120;
+/** A change saved for the next restart with a revert timer: how long the server waits for that restart. */
+export const RESTART_WAIT_S = 24 * 3600;
 
 /** profile.select / network.enable changed the phone's config: store the result under the user who asked. */
 export async function storeChangeResult(db: Queryable, ring: KeyRing, deviceId: string, data: unknown, userId: string, comment: string) {

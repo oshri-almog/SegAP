@@ -65,10 +65,13 @@ export interface PendingChange {
   rev: string;
   prevConfig: J;
   prevRev: string;
-  /** When the timer runs out (ms), counted from the apply or from the restart it needed. */
+  /** When the timer runs out (ms), counted from the apply or from the restart it needed (Infinity: not started). */
   deadline: number;
   boots: number;
   live: boolean;
+  /** Saved for the next restart (apply=0): the timer starts at that restart. */
+  waitRestart: boolean;
+  confirmS: number;
 }
 
 export interface MgmtUnitOptions {
@@ -167,8 +170,32 @@ export class MgmtUnit {
     this.bootAt = this.downUntil;
     this.boot = randomBytes(4).toString("hex");
     this.nonces = [];
-    if (this.pending) this.pending.boots += 1;
+    if (this.pending) {
+      this.pending.boots += 1;
+      if (this.pending.waitRestart) {
+        // the change saved for this restart applies now: its timer starts
+        this.pending.waitRestart = false;
+        this.pending.live = false;
+        this.pending.deadline = this.bootAt + this.pending.confirmS * this.opts.scaleMs;
+        this.armPending(this.pending);
+      }
+    }
     this.onReboot();
+  }
+
+  private revertTo: ((cfg: J, reboot: boolean) => void) | null = null;
+
+  private armPending(pending: PendingChange) {
+    const check = () => {
+      if (this.pending !== pending) return;
+      if (Date.now() >= pending.deadline || pending.boots >= 3) {
+        this.pending = null;
+        this.revertTo?.(pending.prevConfig, !pending.live);
+        return;
+      }
+      this.later(Math.min(pending.deadline - Date.now(), this.opts.scaleMs * 5), check);
+    };
+    this.later(pending.deadline - Date.now(), check);
   }
 
   /* ---------------------------------------------------------------- the open endpoint */
@@ -294,27 +321,22 @@ export class MgmtUnit {
     return next;
   }
 
-  /** Starts commit-confirm for a change to [rev] from [prev]: the timer runs after the restart when there is one. */
-  startPending(rev: string, prev: J, confirmS: number, reboot: boolean, revert: (cfg: J, reboot: boolean) => void) {
+  /**
+   * Starts commit-confirm for a change to [rev] from [prev]: the timer runs after the restart when there is one, and
+   * from the next restart for a change saved for it ([waitRestart], apply=0). It reverts after 3 boots without a confirm.
+   */
+  startPending(rev: string, prev: J, confirmS: number, reboot: boolean, revert: (cfg: J, reboot: boolean) => void, waitRestart = false) {
     const start = reboot ? Date.now() + this.opts.rebootMs : Date.now();
-    this.pending = { rev, prevConfig: structuredClone(prev), prevRev: unitRev(prev), deadline: start + confirmS * this.opts.scaleMs, boots: 0, live: !reboot };
-    const pending = this.pending;
-    const check = () => {
-      if (this.pending !== pending) return;
-      if (Date.now() >= pending.deadline || pending.boots > 3) {
-        this.pending = null;
-        revert(pending.prevConfig, !pending.live);
-        return;
-      }
-      this.later(Math.min(pending.deadline - Date.now(), this.opts.scaleMs * 5), check);
-    };
-    this.later(pending.deadline - Date.now(), check);
+    this.revertTo = revert;
+    this.pending = { rev, prevConfig: structuredClone(prev), prevRev: unitRev(prev), deadline: waitRestart ? Number.POSITIVE_INFINITY : start + confirmS * this.opts.scaleMs,
+      boots: 0, live: !reboot && !waitRestart, waitRestart, confirmS };
+    if (!waitRestart) this.armPending(this.pending);
   }
 
   pendingJson(now = Date.now()): J | null {
     const p = this.pending;
     if (!p) return null;
-    return { rev: p.rev, prev_rev: p.prevRev, remaining_s: Math.max(0, Math.ceil((p.deadline - now) / this.opts.scaleMs)), boots: p.boots };
+    return { rev: p.rev, prev_rev: p.prevRev, remaining_s: p.waitRestart ? null : Math.max(0, Math.ceil((p.deadline - now) / this.opts.scaleMs)), boots: p.boots };
   }
 
   /* ---------------------------------------------------------------- firmware */

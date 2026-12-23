@@ -481,7 +481,8 @@ describe("everyday use without sites", () => {
         && ns.filter((n) => n !== ap).every((n) => n.parentId === ap.id && n.ip) ? ns : null;
     }, "7 units under the AP");
     for (const n of nodes) {
-      expect(n.via, n.name).toEqual({ deviceId: p.opts.deviceId, deviceName: "Field phone", serial: n.name === AP ? USB : null, approved: true });
+      expect(n.via, n.name).toEqual({ deviceId: p.opts.deviceId, deviceName: "Field phone", serial: n.name === AP ? USB : null, approved: true,
+        adminApproved: false, signs: false, usbPair: false });
     }
     expect(nodes.filter((n) => n.name !== AP).every((n) => n.parentId === nodes.find((x) => x.name === AP)!.id && n.ip)).toBe(true);
     const apId = nodes.find((n) => n.name === AP)!.id;

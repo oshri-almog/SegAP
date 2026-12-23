@@ -755,7 +755,7 @@ export class SimAgent {
           this.boardConfigs[key] = prev;
           if (rb) u.reboot();
           else this.restartBoard(key);
-        });
+        }, !apply);
       }
       if (reboot) soon(() => u.reboot());
       else if (apply) this.restartBoard(key);

@@ -145,7 +145,13 @@ async function stepConfig(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   const createdS = new Date(p.created_at).getTime() / 1000;
   const unitPending = st?.configPending ?? null;
   if (p.state === "rebooting") {
-    if (boot !== null && boot > createdS - 5) {
+    // restarted since the change was sent: another boot id than then (else, without one, a boot time after it)
+    let restarted = boot !== null && boot > createdS - 5;
+    if (p.boot_before) {
+      const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
+      restarted = !!m?.answer.boot && m.answer.boot !== p.boot_before;
+    }
+    if (restarted) {
       await noteBoot(c, p, n, boot, true);
       await update(c, p, { state: "verifying", message: "the unit restarted into the change", deadlineInS: unitPending?.remainingS ?? p.confirm_s,
         ...(unitPending?.rev && !p.unit_rev ? { unit_rev: unitPending.rev } : {}) });
