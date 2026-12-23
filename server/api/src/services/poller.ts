@@ -88,6 +88,7 @@ export class RemotePoller {
               // paired: the status over the signed path (its answer is the unit's, signed)
               const r = await signedCall(this.db, this.ring, this.agents, n, { method: "GET", path: "/api/status", timeoutMs: 8_000 }, this.log);
               if (r.status !== 200 || !r.json || typeof r.json !== "object") {
+                this.log.warn({ nodeId: n.id, status: r.status }, "a unit's signed status poll got no status: tried again in 10 minutes");
                 this.backoffUntil.set(backoffKey, now + BACKOFF_MS);
                 continue;
               }
@@ -128,7 +129,8 @@ export class RemotePoller {
             continue;
           }
           done.push(n.id);
-        } catch {
+        } catch (e) {
+          this.log.warn({ nodeId: n.id, err: e instanceof Error ? e.message : String(e) }, "a unit's status poll failed: tried again in 10 minutes");
           this.backoffUntil.set(backoffKey, now + BACKOFF_MS);
         }
       }
