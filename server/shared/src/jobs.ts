@@ -9,9 +9,10 @@
  *   timer; the next wave starts once every change of the wave is confirmed, and the job stops after a failed wave.
  * - rotate: new random secrets for each unit (its admin password, its rescue Wi-Fi AP password), made by the server,
  *   sent encrypted only, kept encrypted; in waves like a template. The HaLow password changes only with a network job.
- * - firmware: a firmware rollout from the release channel (the units' own online update): one unit at a time per
- *   access point, its stations first and the AP last, each install waiting for its verify; the server keeps a new
- *   firmware only once the unit is back healthy on it, and stops the rollout at the first failure.
+ * - firmware: a firmware rollout from the release channel (the units' own online update) or from a firmware image the
+ *   server keeps (a signed upload through the agent, HaLowRouter 1.10): one unit at a time per access point, its
+ *   stations first and the AP last, each install waiting for its verify; the server keeps a new firmware only once the
+ *   unit is back healthy on it, and stops the rollout at the first failure.
  *
  * Pure and shared: the types, the request schemas and the rules the server enforces and the UI previews.
  */
@@ -130,10 +131,11 @@ export interface JobSummary {
   finishedAt: string | null;
   user: { id: string; username: string } | null;
   counts: JobCounts;
-  /** network: the access point; template: the template; firmware: the version. */
+  /** network: the access point; template: the template; firmware: the version, and the server image installed (null: from the release channel). */
   apId: string | null;
   templateId: string | null;
   version: string | null;
+  imageId: string | null;
   /** Waves: units per wave, and the wave under way (0-based). */
   waveSize: number | null;
   wave: number | null;
@@ -447,14 +449,24 @@ export function stationsFirst<T extends { id: string; parentId: string | null }>
 
 export const VERSION_RE = /^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$/;
 
+const versionField = z.string().regex(VERSION_RE, "a version such as 1.9.1");
+const oneSource = (b: { version?: string; imageId?: string }) => !!b.version || !!b.imageId;
+const oneSourceMessage = { message: "a version (from the release channel) or an imageId (a firmware image on the server)" };
+
+/**
+ * A rollout of [version] from the release channel (each unit downloads it), or of the server's firmware image [imageId]
+ * (a signed upload through the agent each unit is reached through; HaLowRouter 1.10 `caps.mgmt.ota` and agents with
+ * `node.blob`). With an image, `version` may be left out (the image's); given, it must be the image's.
+ */
 export const firmwareJobSchema = z.object({
   nodeIds,
-  version: z.string().regex(VERSION_RE, "a version such as 1.9.1"),
+  version: versionField.optional(),
+  imageId: z.string().uuid().optional(),
   /** The verify timer (MGMT.md §9 confirm_s, default 300): the unit rolls back unless the server keeps the new firmware. */
   confirmS: z.number().int().min(CONFIRM_S_MIN).max(CONFIRM_S_MAX).optional(),
   comment: z.string().max(500).optional(),
-});
-export const firmwarePlanSchema = z.object({ nodeIds, version: firmwareJobSchema.shape.version });
+}).refine(oneSource, oneSourceMessage);
+export const firmwarePlanSchema = z.object({ nodeIds, version: versionField.optional(), imageId: z.string().uuid().optional() }).refine(oneSource, oneSourceMessage);
 
 export interface FirmwarePlanUnit {
   nodeId: string;
@@ -475,6 +487,8 @@ export interface FirmwarePlanUnit {
 export interface FirmwarePlan {
   ok: boolean;
   version: string;
+  /** The server image it installs (null: the release channel). */
+  image: { id: string; version: string; board: string; size: number; sha256: string; filename: string } | null;
   lanes: { lane: string; name: string; units: FirmwarePlanUnit[] }[];
   problems: string[];
 }

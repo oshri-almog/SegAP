@@ -12,6 +12,9 @@
  * A firmware install: applied (downloading, flashing) → (rebooting) → verifying (the new version runs, waiting for
  * its verify) → POST /api/fwup/confirm → confirmed; the previous version back → reverted (rolled back).
  *
+ * A restart is told by the unit's boot id (services/boot.ts): `sys.boot` in a signed status read (HaLowRouter 1.10),
+ * else the open GET /api/mgmt (not through a tunnel); a unit before 1.10 reached through a tunnel by its uptime.
+ *
  * The unit's own timer is what keeps a cut-off unit safe: the confirmer never needs to reach it for that.
  */
 import type { Ctx } from "../context.js";
@@ -22,6 +25,7 @@ import { HttpError } from "../http.js";
 import {
   adoptBoardLogin, callPath, fetchNodeConfig, latestRow, pendingNodeAuth, readUnitStatus, storeSignedStatus, type UnitCall,
 } from "./configs.js";
+import { statusBoot } from "./boot.js";
 import { mgmtState, toPending, type PendingRow } from "./manage.js";
 import { mgmtKey, readMgmt, recordMgmt, routeOf, signedCall } from "./mgmt.js";
 import { getNodeRow, type NodeRow } from "./nodes.js";
@@ -98,13 +102,28 @@ async function savedRev(c: C, n: NodeRow): Promise<string | null> {
   return r.status === 200 && typeof r.json?.["rev"] === "string" ? (r.json["rev"] as string) : null;
 }
 
-/** Counts a restart nobody expected while [p] is pending (its boot time moved). */
-async function noteBoot(c: C, p: PendingRow, n: NodeRow, boot: number | null, expected: boolean): Promise<void> {
-  if (boot === null) return;
-  const seen = p.boot_seen ? Number(p.boot_seen) : null;
-  if (seen !== null && Math.abs(boot - seen) <= BOOT_JITTER_S) return;
-  const first = seen === null;
-  await update(c, p, { boot_seen: String(boot), ...(first || expected ? {} : { reboots: p.reboots + 1 }) });
+/**
+ * Counts a restart nobody expected while [p] is pending: its status's boot id changed (`sys.boot`, 1.10; kept in
+ * boot_seen as "id:<boot id>"), else its boot time (now − uptime) moved.
+ */
+async function noteBoot(c: C, p: PendingRow, n: NodeRow, raw: Record<string, unknown> | null, expected: boolean): Promise<void> {
+  const id = statusBoot(raw);
+  const boot = bootTime(raw);
+  let key: string;
+  let first: boolean;
+  if (id) {
+    key = `id:${id}`;
+    if (p.boot_seen === key) return;
+    // the first boot id seen (also after the uptime counted until now: the unit restarted into 1.10)
+    first = !p.boot_seen?.startsWith("id:");
+  } else {
+    if (boot === null) return;
+    const seen = p.boot_seen && !p.boot_seen.startsWith("id:") ? Number(p.boot_seen) : null;
+    if (seen !== null && Math.abs(boot - seen) <= BOOT_JITTER_S) return;
+    key = String(boot);
+    first = seen === null;
+  }
+  await update(c, p, { boot_seen: key, ...(first || expected ? {} : { reboots: p.reboots + 1 }) });
   if (!first && !expected) {
     p.reboots += 1;
     await audit(c.db, { userId: null, action: `node.${p.kind === "firmware" ? "fwup" : "config"}.unexpected_reboot`, targetType: "node", targetId: n.id,
@@ -145,15 +164,17 @@ async function stepConfig(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   const createdS = new Date(p.created_at).getTime() / 1000;
   const unitPending = st?.configPending ?? null;
   if (p.state === "rebooting") {
-    // restarted since the change was sent: another boot id than then (else, without one, a boot time after it)
+    // restarted since the change was sent: another boot id than then (its status's sys.boot, else the open GET
+    // /api/mgmt, not through a tunnel), else, without one, a boot time after it
     let restarted = boot !== null && boot > createdS - 5;
-    if (p.boot_before && !n.relay_node_id) {
-      // another boot id than then (the open GET /api/mgmt; not through a tunnel, and else the uptime decides)
+    const id = statusBoot(raw);
+    if (p.boot_before && id) restarted = id !== p.boot_before;
+    else if (p.boot_before && !n.relay_node_id) {
       const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
       if (m?.answer.boot) restarted = m.answer.boot !== p.boot_before;
     }
     if (restarted) {
-      await noteBoot(c, p, n, boot, true);
+      await noteBoot(c, p, n, raw, true);
       await update(c, p, { state: "verifying", message: "the unit restarted into the change", deadlineInS: unitPending?.remainingS ?? p.confirm_s,
         ...(unitPending?.rev && !p.unit_rev ? { unit_rev: unitPending.rev } : {}) });
       return;
@@ -161,7 +182,7 @@ async function stepConfig(c: C, p: PendingRow, n: NodeRow): Promise<void> {
     if (now <= deadline) return;
     // no restart seen by the revert time: look at what it holds
   } else {
-    await noteBoot(c, p, n, boot, false);
+    await noteBoot(c, p, n, raw, false);
   }
   const unitRev = p.unit_rev ?? unitPending?.rev ?? null;
   if (!p.unit_rev && unitRev) await update(c, p, { unit_rev: unitRev });
@@ -182,13 +203,18 @@ async function stepConfig(c: C, p: PendingRow, n: NodeRow): Promise<void> {
   if (p.auto_confirm) await confirmOnUnit(c, { ...p, unit_rev: unitRev }, n, null);
 }
 
-/** Whether the unit restarted since install [p] began: another boot id than then, else a boot time after it. */
+/**
+ * Whether the unit restarted since install [p] began: another boot id than then (its status's sys.boot, else the open
+ * GET /api/mgmt, not through a tunnel), else a boot time after it.
+ */
 async function restartedSinceStart(c: C, p: PendingRow, n: NodeRow): Promise<boolean> {
-  if (p.boot_before) {
+  const raw = (await readUnitStatus(c.db, c.ring, c.agents, n, c.log).catch(() => null)) as Record<string, unknown> | null;
+  const id = statusBoot(raw);
+  if (p.boot_before && id) return id !== p.boot_before;
+  if (p.boot_before && !n.relay_node_id) {
     const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
     if (m?.answer.boot) return m.answer.boot !== p.boot_before;
   }
-  const raw = (await readUnitStatus(c.db, c.ring, c.agents, n, c.log).catch(() => null)) as Record<string, unknown> | null;
   const boot = bootTime(raw);
   return boot !== null && boot > new Date(p.created_at).getTime() / 1000 + 1;
 }
@@ -246,16 +272,7 @@ async function stepFirmware(c: C, p: PendingRow, n: NodeRow): Promise<void> {
     }
     if (fw.installed && fw.installed === p.fw_before && fw.state === "idle" && !fw.installing) {
       // idle on the old version: it restarted since the install began (rolled back), or has not started yet
-      let restarted = p.state === "rebooting";
-      if (!restarted && p.boot_before && !n.relay_node_id) {
-        // another boot id than when the install began
-        const m = await readMgmt(c.db, c.agents, n, routeOf(n), mgmtKey(c.ring, n)).catch(() => null);
-        restarted = !!m?.answer.boot && m.answer.boot !== p.boot_before;
-      } else if (!restarted) {
-        const raw = (await readUnitStatus(c.db, c.ring, c.agents, n, c.log).catch(() => null)) as Record<string, unknown> | null;
-        const boot = bootTime(raw);
-        restarted = boot !== null && boot > new Date(p.created_at).getTime() / 1000 + 1;
-      }
+      const restarted = p.state === "rebooting" || (await restartedSinceStart(c, p, n));
       if (restarted) {
         await finish(c, p, n, "reverted", `the unit runs ${fw.installed} again: the new firmware was rolled back`);
         return;

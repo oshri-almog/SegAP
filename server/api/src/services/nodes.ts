@@ -287,7 +287,8 @@ export function toNodeSummary(r: NodeRow): NodeSummary {
     lastSeenAt: iso(r.last_seen_at),
     via: r.via_device_id
       ? { deviceId: r.via_device_id, deviceName: r.via_device_name ?? "?", serial: r.via_serial, approved: !!r.via_approved,
-          adminApproved: !!r.via_admin_approved, signs: (r.via_caps ?? []).includes("node.sign"), usbPair: (r.via_caps ?? []).includes("usb.pair") }
+          adminApproved: !!r.via_admin_approved, signs: (r.via_caps ?? []).includes("node.sign"), usbPair: (r.via_caps ?? []).includes("usb.pair"),
+          blob: (r.via_caps ?? []).includes("node.blob") }
       : null,
     usbAttached,
     manageable: manage.path !== null,

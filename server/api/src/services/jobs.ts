@@ -22,6 +22,10 @@
  * unit is checked first (its clock, its update state and errors), installed with the version, `force` when it is a
  * reinstall or a downgrade, and a verify timer; the job keeps the new firmware only once the unit is back healthy on
  * it (an AP: once every station it had is back). The first failure stops the rollout: no unit starts after it.
+ * From a server image (services/images.ts) instead of the release channel: each unit gets a signed upload of the image
+ * (HaLowRouter 1.10 caps.mgmt.ota) through the agent it is reached through, which is handed the image once and keeps it
+ * for every unit behind it; the server drops it there once no unit of the rollout is left to install through that agent.
+ * Restarts are told by the unit's boot id (services/boot.ts), else its uptime.
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -39,7 +43,9 @@ import { parseFwup, parseStatus, versionCmp } from "../halow.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { armConfirms, cancelArm, type StoredArm } from "./arm.js";
 import { callPath, fetchNodeConfig, latestRow, mergeKnown, pendingBlock, pushDeviceConfig, pushNodeConfig, storeSignedStatus } from "./configs.js";
+import { statusBoot } from "./boot.js";
 import { bootTime, finish, openFirmwarePending, type C } from "./confirmer.js";
+import { blobIdFor, dropBlob, imageMeta, imageProblems, uploadImage, uploadRefusal, type ImageMeta } from "./images.js";
 import { mgmtCapsOf, type PendingRow } from "./manage.js";
 import { recordMgmt, signedCall, verifyCandidate } from "./mgmt.js";
 import { getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
@@ -137,7 +143,8 @@ function toSummary(j: JobRow, units: Pick<UnitRow, "state" | "started_at">[]): J
     id: j.id, kind: j.kind, state: j.state, phase: j.phase, title: j.title, message: j.message, settled: j.settled,
     createdAt: iso(j.created_at)!, startedAt: iso(j.started_at), finishedAt: iso(j.finished_at),
     user: j.user_id ? { id: j.user_id, username: j.username ?? "?" } : null,
-    counts: countsOf(units), apId: j.ap_id, templateId: j.template_id, version: j.version, waveSize: j.wave_size, wave: j.wave,
+    counts: countsOf(units), apId: j.ap_id, templateId: j.template_id, version: j.version,
+    imageId: typeof j.params?.["imageId"] === "string" ? (j.params["imageId"] as string) : null, waveSize: j.wave_size, wave: j.wave,
   };
 }
 
@@ -900,6 +907,7 @@ async function settle(c: JC, job: JobRow, units: UnitRow[]): Promise<void> {
   }
   if (!units.every((u) => isFinal(u.state))) return;
   if (job.kind === "network") await linkAfter(c, job, units);
+  if (job.kind === "firmware") await dropUnneededBlobs(c, job, units, true);
   await setJob(c.db, job.id, { settled: true, phase: "done" });
   await jobLog(c.db, job.id, null, "info", "every unit's outcome is known");
 }
@@ -1122,8 +1130,11 @@ async function readFwup(c: JC, n: NodeRow, timeoutMs = 8_000): Promise<FwRead> {
   return { fw, raw };
 }
 
-/** Problems of a unit's update state before an install: busy, an error, no clock, a firmware still on trial. */
-function fwupProblems(read: FwRead): { problems: string[]; warnings: string[] } {
+/**
+ * Problems of a unit's update state before an install: busy, an error, no clock (from the release channel only: an image
+ * from the server needs none), a firmware still on trial.
+ */
+function fwupProblems(read: FwRead, image = false): { problems: string[]; warnings: string[] } {
   const problems: string[] = [];
   const warnings: string[] = [];
   const f = read.fw;
@@ -1132,25 +1143,40 @@ function fwupProblems(read: FwRead): { problems: string[]; warnings: string[] } 
   if (f.error) problems.push(`its updater reports an error: ${f.error}`);
   if (f.pendingVerify) problems.push("its current firmware still waits for its verify");
   const auto = read.raw?.["auto"];
-  if (auto && typeof auto === "object" && (auto as J)["clock"] === false) problems.push("its clock is not set (no time from the network yet): it can't check the release");
+  if (!image && auto && typeof auto === "object" && (auto as J)["clock"] === false) problems.push("its clock is not set (no time from the network yet): it can't check the release");
   return { problems, warnings };
 }
 
-/** What a rollout of [version] on [ids] would do (POST /jobs/firmware/plan). */
-export async function planFirmware(c: JC, ids: string[], version: string): Promise<FirmwarePlan> {
+/** The image of a rollout ([imageId]) and its version; 400 when [version] is given and is not the image's. */
+async function rolloutSource(c: JC, req: { version?: string | undefined; imageId?: string | undefined }): Promise<{ version: string; img: ImageMeta | null }> {
+  const img = req.imageId ? await imageMeta(c.db, req.imageId) : null;
+  if (img && req.version && req.version !== img.version) throw badRequest(`the image is version ${img.version}, not ${req.version}`);
+  const version = img?.version ?? req.version;
+  if (!version) throw badRequest("a version (from the release channel) or an imageId (a firmware image on the server)");
+  return { version, img };
+}
+
+/**
+ * What a rollout on [ids] would do (POST /jobs/firmware/plan): of [req.version] from the release channel, or of the server
+ * image [req.imageId] (its version; each unit must take signed uploads, through an agent that holds images, and be of the
+ * image's board).
+ */
+export async function planFirmware(c: JC, ids: string[], req: { version?: string | undefined; imageId?: string | undefined }): Promise<FirmwarePlan> {
+  const { version, img } = await rolloutSource(c, req);
   const rows = await nodeRows(c, [...new Set(ids)]);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const lanes = new Map<string, FirmwarePlanUnit[]>();
   const problems: string[] = [];
   for (const n of orderUnits(rows)) {
     const ps = unitProblems(c.agents, n, { fwVerify: true });
+    if (img) ps.push(...imageProblems(c.agents, n, img));
     const warnings: string[] = [];
     let fwNow = n.fw;
     if (!ps.length) {
       try {
         const read = await readFwup(c, n);
         fwNow = read.fw?.installed ?? fwNow;
-        const f = fwupProblems(read);
+        const f = fwupProblems(read, !!img);
         ps.push(...f.problems);
         warnings.push(...f.warnings);
       } catch (e) {
@@ -1158,8 +1184,11 @@ export async function planFirmware(c: JC, ids: string[], version: string): Promi
       }
     }
     const skip = !!fwNow && fwNow === version;
-    const force = !skip && !!fwNow && versionCmp(version, fwNow) <= 0;
+    const older = !skip && !!fwNow && versionCmp(version, fwNow) <= 0;
+    // an uploaded image needs no force: the unit takes whatever image it is sent (of its board)
+    const force = older && !img;
     if (force) warnings.push(`${version} is not newer than ${fwNow}: installed with force (a reinstall or a downgrade)`);
+    else if (older) warnings.push(`${version} is not newer than ${fwNow}: a reinstall or a downgrade`);
     const lane = laneOf(n, byId);
     const unit: FirmwarePlanUnit = { nodeId: n.id, name: nodeName(n), role: n.halow_mode === "ap" ? "ap" : n.parent_id ? "station" : "unit",
       online: n.online, fw: fwNow, force, skip, ok: !ps.length, problems: ps, warnings };
@@ -1171,21 +1200,29 @@ export async function planFirmware(c: JC, ids: string[], version: string): Promi
     units.sort((a, b) => (a.role === "ap" ? 1 : 0) - (b.role === "ap" ? 1 : 0));
     out.push({ lane, name: nodeName(byId.get(lane) ?? rows.find((r) => r.id === lane) ?? { name: lane, hostname: lane }), units });
   }
-  return { ok: !problems.length && out.every((l) => l.units.every((u) => u.ok)), version, lanes: out, problems };
+  return {
+    ok: !problems.length && out.every((l) => l.units.every((u) => u.ok)), version, lanes: out, problems,
+    image: img ? { id: img.id, version: img.version, board: img.board, size: img.size, sha256: img.sha256, filename: img.filename } : null,
+  };
 }
 
 /** Starts a firmware rollout (POST /jobs/firmware): refused (409 job_refused) unless every unit passes its checks. */
-export async function createFirmwareJob(c: JC, req: { nodeIds: string[]; version: string; confirmS?: number; comment?: string }, userId: string): Promise<string> {
-  const plan = await planFirmware(c, req.nodeIds, req.version);
+export async function createFirmwareJob(c: JC, req: { nodeIds: string[]; version?: string | undefined; imageId?: string | undefined; confirmS?: number | undefined;
+  comment?: string | undefined }, userId: string): Promise<string> {
+  const plan = await planFirmware(c, req.nodeIds, req);
   const bad = plan.lanes.flatMap((l) => l.units).filter((u) => !u.ok);
   if (bad.length) throw refused(bad.map((u) => ({ nodeId: u.nodeId, name: u.name, problems: u.problems })));
   const confirmS = req.confirmS ?? 300;
+  const version = plan.version;
+  const img = plan.image;
   const units = plan.lanes.flatMap((l) => l.units);
   const row = await one<{ id: string }>(c.db,
     `INSERT INTO node_jobs (kind, state, phase, title, params, user_id, version, started_at) VALUES ('firmware', 'running', 'rolling', $1, $2, $3, $4, now())
      RETURNING id::text AS id`,
-    [`Firmware ${req.version} on ${units.length} unit(s)`, JSON.stringify({ version: req.version, confirmS, comment: req.comment ?? null, lanes: plan.lanes.length }),
-      userId, req.version]);
+    [`Firmware ${version}${img ? ` (server image ${img.filename})` : ""} on ${units.length} unit(s)`,
+      JSON.stringify({ version, confirmS, comment: req.comment ?? null, lanes: plan.lanes.length,
+        ...(img ? { imageId: img.id, imageSha256: img.sha256, imageFile: img.filename, blobs: {} } : {}) }),
+      userId, version]);
   const id = row!.id;
   for (const lane of plan.lanes) {
     for (let i = 0; i < lane.units.length; i++) {
@@ -1195,8 +1232,10 @@ export async function createFirmwareJob(c: JC, req: { nodeIds: string[]; version
     }
   }
   const job = (await getJobRow(c.db, id))!;
-  await jobLog(c.db, id, null, "info", `started: ${units.length} unit(s) in ${plan.lanes.length} lane(s), one unit at a time per AP, stations first, a ${confirmS} s verify timer`);
-  await jobAudit(c.db, job, "job.create", `started a firmware rollout: ${job.title}`, { version: req.version, units: units.map((u) => u.nodeId), confirmS }, userId);
+  await jobLog(c.db, id, null, "info", `started: ${units.length} unit(s) in ${plan.lanes.length} lane(s), one unit at a time per AP, stations first, a ${confirmS} s verify timer` +
+    (img ? `; from the server image ${img.filename} (SHA-256 ${img.sha256.slice(0, 12)}…), handed once to each phone or router the units are reached through` : ""));
+  await jobAudit(c.db, job, "job.create", `started a firmware rollout: ${job.title}`,
+    { version, units: units.map((u) => u.nodeId), confirmS, ...(img ? { imageId: img.id, sha256: img.sha256 } : {}) }, userId);
   void pushJob(c, id);
   return id;
 }
@@ -1221,6 +1260,7 @@ async function stepFirmware(c: JC, job: JobRow, units: UnitRow[]): Promise<void>
     }
   }
   const now = await jobUnits(c.db, job.id);
+  await dropUnneededBlobs(c, job, now);
   const bad = now.filter((u) => u.state === "failed" || u.state === "reverted");
   if (bad.length && job.params["stop"] === undefined) {
     const why = `${bad[0]!.name}: ${bad[0]!.message ?? bad[0]!.state}`;
@@ -1229,6 +1269,7 @@ async function stepFirmware(c: JC, job: JobRow, units: UnitRow[]): Promise<void>
     job.params["stop"] = why;
   }
   if (!now.every((u) => isFinal(u.state))) return;
+  await dropUnneededBlobs(c, job, now, true);
   if (bad.length || job.params["stop"] !== undefined) {
     await setJob(c.db, job.id, { state: "failed", phase: "done", settled: true, message: `stopped: ${String(job.params["stop"] ?? bad[0]?.message ?? "a unit failed")}` });
     await jobAudit(c.db, job, "job.failed", `job #${job.id} failed: ${String(job.params["stop"] ?? "a unit failed")}`);
@@ -1239,6 +1280,57 @@ async function stepFirmware(c: JC, job: JobRow, units: UnitRow[]): Promise<void>
   await jobAudit(c.db, job, "job.done", `job #${job.id} done: ${job.title}`);
 }
 
+/** The blobs a rollout from a server image put on agents: agent device id → blob id. */
+const jobBlobs = (job: JobRow): Record<string, string> => {
+  const b = job.params["blobs"];
+  return b && typeof b === "object" && !Array.isArray(b) ? { ...(b as Record<string, string>) } : {};
+};
+
+/**
+ * A rollout from a server image: drops the image on each agent no unit of the rollout still has to be installed through
+ * (every unit reached through it is done, or [all]: the rollout is over).
+ */
+async function dropUnneededBlobs(c: JC, job: JobRow, units: UnitRow[], all = false): Promise<void> {
+  const blobs = jobBlobs(job);
+  if (!Object.keys(blobs).length) return;
+  const needed = new Set<string>();
+  if (!all) {
+    for (const u of units) {
+      if (isFinal(u.state) || (u.state !== "waiting" && u.state !== "checking" && u.state !== "applying")) continue;
+      const n = await getNodeRow(c.db, u.node_id);
+      if (n?.via_device_id) needed.add(n.via_device_id);
+    }
+  }
+  let changed = false;
+  for (const [deviceId, blobId] of Object.entries(blobs)) {
+    if (needed.has(deviceId)) continue;
+    await dropBlob(c.agents, deviceId, blobId);
+    delete blobs[deviceId];
+    changed = true;
+    await jobLog(c.db, job.id, null, "info", "the firmware image was dropped from a phone or router: no unit left to install through it");
+  }
+  if (changed) {
+    await exec(c.db, "UPDATE node_jobs SET params = jsonb_set(params, '{blobs}', $2::jsonb), updated_at = now() WHERE id = $1::bigint", [job.id, JSON.stringify(blobs)]);
+    job.params["blobs"] = blobs;
+  }
+}
+
+/**
+ * Installs the rollout's server image [img] on unit [n] (a signed upload, services/images.ts uploadImage). The agent it
+ * goes through gets the image first, once per rollout (blob `job<id>-…`, recorded in the job's params), kept for the next
+ * units behind it.
+ */
+async function uploadRolloutImage(c: JC, job: JobRow, n: NodeRow, img: ImageMeta, confirmS: number): Promise<{ status: number; json: J }> {
+  const blobId = blobIdFor(img, `job${job.id}`);
+  return uploadImage(c, n, img, { confirmS, blobId, onAgent: async (deviceId) => {
+    const blobs = jobBlobs(job);
+    if (blobs[deviceId] === blobId) return;
+    blobs[deviceId] = blobId;
+    await exec(c.db, "UPDATE node_jobs SET params = jsonb_set(params, '{blobs}', $2::jsonb), updated_at = now() WHERE id = $1::bigint", [job.id, JSON.stringify(blobs)]);
+    job.params["blobs"] = blobs;
+  } });
+}
+
 async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> {
   const version = job.version!;
   const n = await getNodeRow(c.db, u.node_id);
@@ -1247,6 +1339,7 @@ async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> 
     await jobLog(c.db, job.id, u.node_id, "error", `${u.name}: ${msg}`);
   };
   if (!n) return fail("gone");
+  if (typeof job.params["imageId"] === "string") return startImageUnit(c, job, u, n, job.params["imageId"], fail);
   const ps = unitProblems(c.agents, n, { fwVerify: true, jobId: job.id });
   if (ps.length) return fail(ps.join("; "));
   await setUnit(c.db, job.id, u.node_id, { state: "checking", message: "checking its update state" });
@@ -1271,21 +1364,75 @@ async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> 
   const st = await readUnit(c, n.id);
   const stations = u.role === "ap" ? halowClients(st.raw) : [];
   const uptime = parseStatus(st.raw)?.uptimeS ?? null;
+  const boot = statusBoot(st.raw);
   await setUnit(c.db, job.id, u.node_id, { state: "applying", message: `installing ${version}${force ? " (force)" : ""}` });
   try {
     const query: Record<string, string> = { version, confirm_s: String(u.confirm_s ?? 300), ...(force ? { force: "1" } : {}) };
     const r = await signedCall(c.db, c.ring, c.agents, n, { method: "POST", path: "/api/fwup/install", query, timeoutMs: 30_000 }, c.log);
     const j = (r.json && typeof r.json === "object" ? r.json : {}) as J;
     if (r.status >= 300 || j["ok"] === false) throw new HttpError(502, "device_error", `the unit refused the install (${r.status}): ${String(j["error"] ?? "")}`.trim());
-    const p = await openFirmwarePending(c.db, n, job.user_id, version, u.confirm_s ?? 300, installed, null, { id: job.id, hold: true });
+    const p = await openFirmwarePending(c.db, n, job.user_id, version, u.confirm_s ?? 300, installed, boot, { id: job.id, hold: true });
     await setUnit(c.db, job.id, u.node_id, { state: "installing", pendingId: p?.id ?? null, deadline: p?.deadline ?? null, message: "downloading and flashing",
-      data: { fwBefore: installed, stations, installAt: Date.now(), uptime, force } });
+      data: { fwBefore: installed, stations, installAt: Date.now(), uptime, boot, force } });
     await jobLog(c.db, job.id, n.id, "info", `${nodeName(n)}: installing ${version}${force ? " with force" : ""} (${installed ?? "?"} before)`);
     await audit(c.db, { userId: job.user_id, action: "node.fwup-install", targetType: "node", targetId: n.id,
       summary: `job #${job.id}: install firmware ${version} on ${nodeName(n)}`, details: { jobId: job.id, args: query, ok: true } });
   } catch (e) {
     await audit(c.db, { userId: job.user_id, action: "node.fwup-install", targetType: "node", targetId: n.id,
       summary: `job #${job.id}: installing firmware ${version} on ${nodeName(n)} failed: ${errText(e)}`, details: { jobId: job.id, ok: false } });
+    return fail(errText(e));
+  }
+}
+
+/** A rollout unit from a server image: checked, the image handed to its agent (once), uploaded signed, followed. */
+async function startImageUnit(c: JC, job: JobRow, u: UnitRow, n: NodeRow, imageId: string, fail: (msg: string) => Promise<void>): Promise<void> {
+  const version = job.version!;
+  let img: ImageMeta;
+  try {
+    img = await imageMeta(c.db, imageId);
+  } catch {
+    return fail("the firmware image was deleted");
+  }
+  if (typeof job.params["imageSha256"] === "string" && job.params["imageSha256"] !== img.sha256) return fail("the firmware image changed since the rollout started");
+  const ps = [...unitProblems(c.agents, n, { fwVerify: true, jobId: job.id }), ...imageProblems(c.agents, n, img)];
+  if (ps.length) return fail(ps.join("; "));
+  await setUnit(c.db, job.id, u.node_id, { state: "checking", message: "checking its update state" });
+  let read: FwRead;
+  try {
+    read = await readFwup(c, n);
+  } catch (e) {
+    return fail(`its update state could not be read: ${errText(e)}`);
+  }
+  const f = fwupProblems(read, true);
+  if (f.problems.length) return fail(f.problems.join("; "));
+  const installed = read.fw?.installed ?? n.fw;
+  if (installed === version) {
+    await setUnit(c.db, job.id, u.node_id, { state: "skipped", message: `already runs ${version}`, data: { fwBefore: installed, fwAfter: installed } });
+    return;
+  }
+  // its boot and uptime now (a restart since shows as another boot id, else a shorter uptime); an AP: the stations it has
+  // now must all be back before its new firmware is kept
+  const st = await readUnit(c, n.id);
+  const stations = u.role === "ap" ? halowClients(st.raw) : [];
+  const uptime = parseStatus(st.raw)?.uptimeS ?? null;
+  const boot = statusBoot(st.raw);
+  const confirmS = u.confirm_s ?? 300;
+  await setUnit(c.db, job.id, u.node_id, { state: "applying", message: `uploading the image of ${version}` });
+  try {
+    const r = await uploadRolloutImage(c, job, n, img, confirmS);
+    const refusedBy = uploadRefusal(r);
+    if (refusedBy) throw refusedBy;
+    const p = await openFirmwarePending(c.db, n, job.user_id, version, confirmS, installed, boot, { id: job.id, hold: true });
+    await setUnit(c.db, job.id, u.node_id, { state: "installing", pendingId: p?.id ?? null, deadline: p?.deadline ?? null, message: "the image is written: restarting into it",
+      data: { fwBefore: installed, stations, installAt: Date.now(), uptime, boot, force: false, image: img.id } });
+    await jobLog(c.db, job.id, n.id, "info", `${nodeName(n)}: the server image of ${version} uploaded (${installed ?? "?"} before)`);
+    await audit(c.db, { userId: job.user_id, action: "node.fwup-image", targetType: "node", targetId: n.id,
+      summary: `job #${job.id}: install the server image of firmware ${version} on ${nodeName(n)}`,
+      details: { jobId: job.id, imageId: img.id, sha256: img.sha256, version, confirmS, ok: true } });
+  } catch (e) {
+    await audit(c.db, { userId: job.user_id, action: "node.fwup-image", targetType: "node", targetId: n.id,
+      summary: `job #${job.id}: installing the server image of firmware ${version} on ${nodeName(n)} failed: ${errText(e)}`,
+      details: { jobId: job.id, imageId: img.id, sha256: img.sha256, ok: false, error: e instanceof HttpError ? { code: e.code, message: e.message } : { message: errText(e) } } });
     return fail(errText(e));
   }
 }
@@ -1370,8 +1517,12 @@ async function followFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void>
     const upBefore = typeof u.data["uptime"] === "number" ? (u.data["uptime"] as number) : null;
     const upNow = parseStatus(st.raw)?.uptimeS ?? null;
     const boot = bootTime(st.raw);
-    // restarted since the install: a shorter uptime than then plus the time since (else a boot time after the install)
-    const restarted = upBefore !== null && upNow !== null ? upNow < upBefore + (Date.now() - installAt) / 1000 - 1.5
+    const bootBefore = typeof u.data["boot"] === "string" ? (u.data["boot"] as string) : null;
+    const bootId = statusBoot(st.raw);
+    // restarted since the install: another boot id (sys.boot, 1.10), else a shorter uptime than then plus the time since
+    // (else a boot time after the install)
+    const restarted = bootBefore && bootId ? bootId !== bootBefore
+      : upBefore !== null && upNow !== null ? upNow < upBefore + (Date.now() - installAt) / 1000 - 1.5
       : boot !== null && boot > installAt / 1000 + 1;
     if (restarted) {
       await finish(c, p, n, "reverted", `the unit runs ${before} again: the new firmware was rolled back`);

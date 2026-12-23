@@ -50,6 +50,8 @@ const envSchema = z.object({
    * server again inside the tailscale container's current network namespace (watchdog.ts).
    */
   MGMT_DB_WATCHDOG_S: z.coerce.number().int().min(0).max(24 * 3600).default(180),
+  /** Where HaLowRouter's release assets are (`<url>/v<version>/<asset>`), for importing firmware images: tests only. */
+  MGMT_FW_RELEASES_URL: z.preprocess(blank, z.string().url().optional()),
 });
 
 export type AppConfig = {
@@ -78,6 +80,8 @@ export type AppConfig = {
   localHost?: string;
   /** MGMT_LOCAL_URL: the local console's address on the Docker host (no trailing slash). */
   localUrl?: string;
+  /** MGMT_FW_RELEASES_URL: HaLowRouter's release downloads (missing: GitHub's; tests point it elsewhere). */
+  fwReleasesUrl?: string;
 };
 
 /** The settings the tools (tscheck) use. */
@@ -133,5 +137,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     logLevel: e.MGMT_LOG_LEVEL,
     sessionHours: e.MGMT_SESSION_HOURS,
     dbWatchdogS: e.MGMT_DB_WATCHDOG_S,
+    ...(e.MGMT_FW_RELEASES_URL ? { fwReleasesUrl: noSlash(e.MGMT_FW_RELEASES_URL) } : {}),
   };
 }

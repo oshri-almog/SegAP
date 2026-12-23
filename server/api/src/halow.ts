@@ -25,6 +25,8 @@ export interface BoardStatus {
   board: string | null;
   backend: string | null;
   uptimeS: number | null;
+  /** HaLowRouter 1.10: `sys.boot`, the boot id of GET /api/mgmt (a random id per boot): another one is a restart. */
+  boot: string | null;
   heapKb: number | null;
   tempC: number | null;
   halow: {
@@ -69,7 +71,7 @@ export function parseMgmtCaps(caps: unknown): MgmtCaps | null {
   if (!m || num(m["api"]) === null) return null;
   const b = (k: string) => m[k] === true;
   return { api: num(m["api"])!, sign: b("sign"), enc: b("enc"), confirm: b("confirm"), check: b("check"), rev: b("rev"), mask: b("mask"),
-    fwVerify: b("fw_verify"), tunnel: b("tunnel") };
+    fwVerify: b("fw_verify"), tunnel: b("tunnel"), ota: b("ota") };
 }
 
 function parseConfigPending(v: unknown): ConfigPending | null {
@@ -163,6 +165,7 @@ export function parseStatus(raw: unknown): BoardStatus | null {
     board: str(sys["board"]),
     backend: str(sys["halow_backend"]),
     uptimeS: num(sys["uptime"]),
+    boot: str(sys["boot"]),
     heapKb: heap === null ? null : Math.round(heap / 102.4) / 10,
     tempC: num(sys["temp_c"]),
     halow: {

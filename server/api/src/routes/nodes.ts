@@ -17,6 +17,7 @@ import {
   callPath, clearRevision, fetchNodeConfig, history, latestRow, nodeAuth, nodeJson, pendingBlock, planPush, pushNodeConfig, readUnitStatus, requireApprovedRoute,
   revision, unitCall,
 } from "../services/configs.js";
+import { bootNow } from "../services/boot.js";
 import { confirmChange, openFirmwarePending, revertChange } from "../services/confirmer.js";
 import { mgmtCapable, mgmtState, toPending } from "../services/manage.js";
 import { encryptSecretFields, forgetKey, mgmtKey, pairUnit, readMgmt, routeOf, routeSigns, signedCall } from "../services/mgmt.js";
@@ -535,10 +536,11 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
         const version = typeof args["version"] === "string" ? args["version"] : (res as { installing?: string } | null)?.installing || null;
         if (version) {
           const before = (res as { installed?: unknown } | null)?.installed;
-          // the boot it runs now: a restart since shows as another boot id (the open GET /api/mgmt, proven with the key)
-          const m = n.relay_node_id ? null : await readMgmt(ctx.db, ctx.agents, n, routeOf(n), mgmtKey(ctx.ring, n)).catch(() => null);
+          // the boot it runs now: a restart since shows as another boot id (the open GET /api/mgmt, proven with the key; through
+          // a tunnel a signed status's sys.boot, HaLowRouter 1.10)
+          const boot = await bootNow(ctx.db, ctx.ring, ctx.agents, n, ctx.log).catch(() => null);
           const p = await openFirmwarePending(ctx.db, n, me.id, version, typeof args["confirm_s"] === "number" ? args["confirm_s"] : null,
-            typeof before === "string" ? before : null, m?.answer.boot ?? null);
+            typeof before === "string" ? before : null, boot);
           return { ...(res as object), pending: p ? toPending(p) : null };
         }
       }

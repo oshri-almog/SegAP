@@ -362,6 +362,8 @@ export interface NodeSummary {
     /** The phone (or router) relays HaLowRouter signed calls (`node.sign`), and prepares its USB board over the console (`usb.pair`). */
     signs?: boolean;
     usbPair?: boolean;
+    /** It holds firmware images from the server and uploads them to units (`node.blob`). */
+    blob?: boolean;
   } | null;
   usbAttached: boolean;
   manageable: boolean;
@@ -405,7 +407,10 @@ export interface MgmtCaps {
   mask: boolean;
   /** Firmware updates wait for a verify and roll back without one. */
   fwVerify: boolean;
+  /** HaLowRouter 1.10: it opens tunnels to other units for the server (MGMT.md §12). */
   tunnel: boolean;
+  /** HaLowRouter 1.10: it takes a signed upload of a firmware image (POST /api/ota?size=&sha256=, MGMT.md §12). */
+  ota: boolean;
 }
 
 /**

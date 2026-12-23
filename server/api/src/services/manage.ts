@@ -65,7 +65,7 @@ export function mgmtCapsOf(r: Pick<ManageRow, "caps">): MgmtCaps | null {
   if (!m || typeof m["api"] !== "number") return null;
   const b = (k: string) => m[k] === true;
   return { api: m["api"] as number, sign: b("sign"), enc: b("enc"), confirm: b("confirm"), check: b("check"), rev: b("rev"), mask: b("mask"),
-    fwVerify: b("fw_verify"), tunnel: b("tunnel") };
+    fwVerify: b("fw_verify"), tunnel: b("tunnel"), ota: b("ota") };
 }
 
 /**

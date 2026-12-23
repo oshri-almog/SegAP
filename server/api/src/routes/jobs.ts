@@ -66,7 +66,7 @@ export function jobRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post("/api/v1/jobs/firmware/plan", async (req): Promise<FirmwarePlan> => {
     requireRole(req, "operator");
     const b = parse(firmwarePlanSchema, req.body);
-    return planFirmware(c(), b.nodeIds, b.version);
+    return planFirmware(c(), b.nodeIds, b);
   });
 
   app.post("/api/v1/jobs/firmware", async (req) => {
