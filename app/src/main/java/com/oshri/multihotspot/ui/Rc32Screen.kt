@@ -43,25 +43,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.oshri.multihotspot.HotspotController
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.rc32.Rc32Api
 import com.oshri.multihotspot.rc32.Rc32Error
 import com.oshri.multihotspot.rc32.Rc32Fwup
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.Rc32Status
+import com.oshri.multihotspot.rc32.Rc32Unit
+import com.oshri.multihotspot.rc32.UnitMgmt
 import com.oshri.multihotspot.rc32.UsbOps
+import com.oshri.multihotspot.rc32.factoryMac
+import com.oshri.multihotspot.rc32.unitMgmt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * "Manage RC32" (over the tabs): the RC32 of USB link [linkId], through its own API: its status, its main settings,
- * restart, firmware update, its full web pages ([onOpenWeb]) and the devices in its network. Its USB mode is only
- * shown: it changes together with the link ([onChangeDirection] opens the link editor), never on its own.
+ * restart, firmware update, its full web pages ([onOpenWeb]), the HaLowRouter units and the devices in its network.
+ * Its USB mode is only shown: it changes together with the link ([onChangeDirection] opens the link editor), never
+ * on its own. SegAP holds no management keys: while the phone is enrolled with a management server, the board and
+ * each unit open their page there ([MANAGE_ON_SERVER]).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -71,6 +80,9 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
     val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
     val switchingAll by HotspotController.usbSwitching.collectAsStateWithLifecycle()
     val states by Rc32Manager.states.collectAsStateWithLifecycle()
+    val mgmt by MgmtAgent.settings.collectAsStateWithLifecycle()
+    val serverUrl = mgmt?.takeIf { !it.removed }?.serverUrl
+    val uri = LocalUriHandler.current
     val showMessage = LocalShowMessage.current
     val scope = rememberCoroutineScope()
 
@@ -225,6 +237,9 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
                 OutlinedButton(onClick = { confirmReboot = true }, enabled = manageable) { Text("Restart") }
                 OutlinedButton(onClick = onOpenWeb, enabled = manageable) { Text("Open full web UI") }
                 OutlinedButton(onClick = { askPrepare = true }, enabled = usbAvailable && plugged && switching == null) { Text("Prepare for management...") }
+                // The board's factory MAC is its USB serial (also when it isn't answering now).
+                val fm = st?.mgmt?.fm ?: factoryMac(serial)
+                if (serverUrl != null && fm != null) OutlinedButton(onClick = { uri.openUri(serverUnitUrl(serverUrl, fm)) }) { Text(MANAGE_ON_SERVER) }
             }
             val f = fwup
             when {
@@ -265,6 +280,17 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
                 }, enabled = manageable && !fwBusy) { Text(if (fwBusy) "Checking..." else "Check for firmware update") }
             }
             fwMessage?.let { Hint(it) }
+
+            SectionLabel("HaLow units")
+            val units = state?.clients?.units
+            when {
+                units == null -> Hint(if (manageable) "Asking the RC32..." else "Shown while the RC32 is reachable.")
+                units.isEmpty() -> Hint("No units.")
+                else -> units.forEach { u ->
+                    val m = if (u.self) unitMgmt(u, st, serial) else unitMgmt(u, null)
+                    Rc32UnitRow(u, m, serverUrl?.let { url -> m?.fm?.let { fm -> { uri.openUri(serverUnitUrl(url, fm)) } } })
+                }
+            }
 
             SectionLabel("Devices on this RC32's network")
             val devices = state?.clients?.let { c ->
@@ -440,6 +466,29 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
             },
             dismissButton = { TextButton(onClick = { askReset = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** A HaLowRouter unit of the RC32's network: its name, address and firmware, its signed management. */
+@Composable
+private fun Rc32UnitRow(u: Rc32Unit, m: UnitMgmt?, onManageOnServer: (() -> Unit)?) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(u.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
+                    if (u.self) { Spacer(Modifier.width(6.dp)); Tag("this RC32") }
+                    m?.let { unitMgmtTag(it) }?.let { Spacer(Modifier.width(6.dp)); Tag(it) }
+                }
+                Text(
+                    listOfNotNull(u.ip.takeIf { it.isNotBlank() && it != "0.0.0.0" }, u.fw.takeIf { it.isNotBlank() }?.let { "HaLowRouter $it" })
+                        .joinToString(" · ").ifBlank { "address unknown" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Hint(m?.let { unitMgmtText(it) } ?: "Management: not known (it shares nothing about it)")
+            }
+            if (onManageOnServer != null) TextButton(onClick = onManageOnServer) { Text(MANAGE_ON_SERVER) }
+        }
     }
 }
 

@@ -58,6 +58,7 @@ import com.oshri.multihotspot.model.Group
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.shizukuNetwork
 import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.unitMgmt
 import kotlinx.coroutines.launch
 
 /**
@@ -80,6 +81,7 @@ fun NetworksTab(
     val usbErrors by HotspotController.usbErrors.collectAsStateWithLifecycle()
     val usbProbes by HotspotController.usbProbes.collectAsStateWithLifecycle()
     val remote by Rc32Manager.remoteDevices.collectAsStateWithLifecycle()
+    val rc32 by Rc32Manager.states.collectAsStateWithLifecycle()
     val showMessage = LocalShowMessage.current
     var qrFor by remember { mutableStateOf<Group?>(null) }
     val caps = capabilities()
@@ -138,7 +140,13 @@ fun NetworksTab(
             )
         }
         usbNetworksSection(
-            UsbView(config, usbAvailable, usb, usbSwitching, usbErrors, usbProbes, remote, busy, running),
+            UsbView(
+                config, usbAvailable, usb, usbSwitching, usbErrors, usbProbes, remote, busy, running,
+                units = config.usbLinks.associate { l ->
+                    val st = rc32[l.id]
+                    l.id to st?.clients?.units.orEmpty().map { u -> if (u.self) unitMgmt(u, st?.status, l.serial) else unitMgmt(u, null) }
+                },
+            ),
             onEdit = onEditUsbLink,
             onManage = onManageRc32,
             onMessage = showMessage,

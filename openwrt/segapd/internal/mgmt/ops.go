@@ -242,9 +242,13 @@ func RelayPathOK(p string) bool {
 }
 
 type relayReq struct {
-	serial      string
-	ip          string
-	port        int
+	serial string
+	ip     string
+	port   int
+	// via: through a via unit's tunnel to ip:port (cap node.tunnel); nil: directly.
+	via *tunnelVia
+	// blob: the body is a firmware image held for the server (bodyBlob, cap node.blob); nil: body.
+	blob        *blobRef
 	method      string
 	path        string
 	query       string
@@ -289,7 +293,27 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 		return nil, invalid("target is missing")
 	}
 	r := &relayReq{port: 80}
-	if raw, ok := t["serial"]; ok {
+	if raw, ok := t["via"]; ok && strings.TrimSpace(string(raw)) != "null" {
+		// A tunnel (PROTOCOL.md "Tunnels"): the via unit decides what it reaches, so the routed-set rule doesn't apply.
+		var v map[string]any
+		if json.Unmarshal(raw, &v) != nil || v == nil {
+			return nil, invalid("target.via must be {serial, port, token}")
+		}
+		via, err := parseVia(v)
+		if err != nil {
+			return nil, err
+		}
+		r.via = &via
+		if json.Unmarshal(t["ip"], &r.ip) != nil || !usb.CanonicalIPv4(r.ip) || !isPrivate(net.ParseIP(r.ip)) {
+			return nil, invalid("target.ip must be a private IPv4 address")
+		}
+		if p, ok := t["port"]; ok && strings.TrimSpace(string(p)) != "null" {
+			var f float64
+			if json.Unmarshal(p, &f) != nil || f != 80 {
+				return nil, invalid("target.port must be 80 through a tunnel")
+			}
+		}
+	} else if raw, ok := t["serial"]; ok {
 		var s string
 		_ = json.Unmarshal(raw, &s)
 		if r.serial = config.NormalizeSerial(s); r.serial == "" {
@@ -351,6 +375,19 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 		}
 		r.query = EncodeQuery(v)
 	}
+	if raw, ok := a["bodyBlob"]; ok && strings.TrimSpace(string(raw)) != "null" {
+		ref, err := parseBlobRef(raw)
+		if err != nil {
+			return nil, err
+		}
+		if r.method != "POST" || r.path != "/api/ota" {
+			return nil, invalid("bodyBlob goes only with POST /api/ota")
+		}
+		if b, ok := a["body"]; ok && strings.TrimSpace(string(b)) != "null" {
+			return nil, invalid("bodyBlob goes instead of body")
+		}
+		r.blob = ref
+	}
 	if raw, ok := a["body"]; ok && strings.TrimSpace(string(raw)) != "null" {
 		var s string
 		if json.Unmarshal(raw, &s) != nil {
@@ -386,8 +423,12 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 		}
 		r.timeout = time.Duration(f) * time.Millisecond
 	}
-	if r.timeout > maxRelayTimeout {
-		r.timeout = maxRelayTimeout
+	limit := maxRelayTimeout
+	if r.blob != nil {
+		limit = maxBlobTimeout // an image upload (PROTOCOL.md: up to 300 s)
+	}
+	if r.timeout > limit {
+		r.timeout = limit
 	}
 	if lim := reqTimeout - time.Second; r.timeout > lim {
 		r.timeout = lim
@@ -397,6 +438,12 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 	}
 	if err := parseRelayHeaders(a, r); err != nil {
 		return nil, err
+	}
+	if r.via != nil && r.authHeader == "" {
+		return nil, invalid("a request through a tunnel must carry %s", AuthHeader)
+	}
+	if r.blob != nil && r.authHeader == "" {
+		return nil, invalid("an upload with bodyBlob must carry %s", AuthHeader)
 	}
 	if r.authHeader != "" && r.auth != nil {
 		return nil, invalid("auth (Basic) can't go with a signed request (%s)", AuthHeader)
@@ -555,6 +602,39 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 		}
 	}
 	return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " isn't on one of this router's board links or the networks routed behind them"}
+}
+
+// relayDest is where a call goes: host:port directly (loginSerial: whose saved login it may use), or through the
+// tunnel of the via unit at peer.
+type relayDest struct {
+	host        string
+	port        int
+	loginSerial string
+	via         *tunnelVia
+	peer        string
+}
+
+// resolveTarget is resolveRelay with tunnel targets: the via board must be on one of the router's USB links (else
+// invalid) and up (else unavailable, details.tunnel "via").
+func resolveTarget(r *relayReq, boards []usb.RelayBoard) (*relayDest, error) {
+	if r.via == nil {
+		host, port, login, err := resolveRelay(r, boards)
+		if err != nil {
+			return nil, err
+		}
+		return &relayDest{host: host, port: port, loginSerial: login}, nil
+	}
+	for _, b := range boards {
+		if b.Serial != r.via.serial {
+			continue
+		}
+		if !b.Up || !usb.CanonicalIPv4(b.Peer) {
+			return nil, &OpError{Code: CodeUnavailable, Message: "The tunnel unit " + r.via.serial + " isn't up on its USB link (not plugged in, or not answering)",
+				Details: map[string]any{"tunnel": "via"}}
+		}
+		return &relayDest{host: r.ip, port: r.port, via: r.via, peer: b.Peer}, nil
+	}
+	return nil, invalid("target.via.serial: no USB link on this router has the board %s", r.via.serial)
 }
 
 // ---------------------------------------------------------------- usb.pair (the app's AgentOps.usbPair)

@@ -331,3 +331,69 @@ func (h *RouterHost) SegapdReleases(until time.Time) (any, error) {
 	}
 	return res, nil
 }
+
+// Where firmware images (node.blob) go: /tmp while the router has RAM to spare (tmpfs is RAM), else SegAP storage
+// (an SD card or USB drive), else /tmp while it still fits.
+const (
+	blobTmpDir      = "/tmp/segap-blobs"
+	blobRAMSpareMB  = 48 // MemAvailable left after the image: /tmp
+	blobRAMTightMB  = 16 // ... without SegAP storage: still /tmp
+	blobStorageSub  = "/segap/blobs"
+	blobStorageRoot = "/mnt"
+)
+
+func (h *RouterHost) storage() *ts.Storage {
+	configured := ""
+	if h.Ctl != nil && h.Ctl.Ts != nil && h.Ctl.Ts.FileStorage != nil {
+		configured = h.Ctl.Ts.FileStorage()
+	}
+	st := ts.FindStorage(h.Sys, configured, blobStorageRoot)
+	if !st.Usable() {
+		return nil
+	}
+	return st
+}
+
+// memAvailMB is MemAvailable from /proc/meminfo, -1 if unknown.
+func (h *RouterHost) memAvailMB() int64 {
+	m := regexp.MustCompile(`MemAvailable:\s*(\d+)`).FindStringSubmatch(h.read("/proc/meminfo"))
+	if m == nil {
+		return -1
+	}
+	kb, _ := strconv.ParseInt(m[1], 10, 64)
+	return kb / 1024
+}
+
+// BlobDir chooses the folder for a new image of size bytes. The images already held there count with what they still
+// have to write (pending): two images started together must not both take the same room.
+func (h *RouterHost) BlobDir(size int64, pending map[string]int64) (string, error) {
+	mb := func(b int64) int64 { return (b + (1 << 20) - 1) >> 20 }
+	needMB := mb(size)
+	tmpNeed := mb(size + pending[blobTmpDir])
+	mem := h.memAvailMB()
+	tmpFree := ts.FreeMB(h.Sys, "/tmp")
+	tmpFits := tmpFree < 0 || tmpFree >= tmpNeed+1
+	if tmpFits && (mem < 0 || mem-tmpNeed >= blobRAMSpareMB) {
+		return blobTmpDir, nil
+	}
+	if st := h.storage(); st != nil {
+		dir := st.Path + blobStorageSub
+		if free := ts.FreeMB(h.Sys, st.Path); free < 0 || free >= mb(size+pending[dir])+1 {
+			return dir, nil
+		}
+	}
+	if tmpFits && mem >= 0 && mem-tmpNeed >= blobRAMTightMB {
+		return blobTmpDir, nil
+	}
+	return "", &OpError{Code: CodeUnavailable, Message: "Not enough memory or SegAP storage on this router for a firmware image of " +
+		strconv.FormatInt(needMB, 10) + " MB"}
+}
+
+// BlobDirs are the folders BlobDir may choose.
+func (h *RouterHost) BlobDirs() []string {
+	dirs := []string{blobTmpDir}
+	if st := h.storage(); st != nil {
+		dirs = append(dirs, st.Path+blobStorageSub)
+	}
+	return dirs
+}

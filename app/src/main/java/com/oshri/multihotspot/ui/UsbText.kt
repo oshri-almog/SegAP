@@ -3,12 +3,15 @@ package com.oshri.multihotspot.ui
 import com.oshri.multihotspot.engine.UsbStatus
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.rc32.MgmtState
 import com.oshri.multihotspot.rc32.Rc32Mgmt
 import com.oshri.multihotspot.rc32.Rc32Prepare
+import com.oshri.multihotspot.rc32.UnitMgmt
 import com.oshri.multihotspot.rc32.RemoteDevice
 import com.oshri.multihotspot.rc32.UsbOps
 import org.json.JSONObject
 import java.net.URI
+import java.net.URLEncoder
 
 /*
  * What the USB screens say, as plain functions of the config and the engine's status (no Compose), so the wording
@@ -271,6 +274,37 @@ fun rc32MgmtText(m: Rc32Mgmt): String = when (m.paired) {
     false -> "not paired yet (pairing is done from the management server)"
     null -> "signed management"
 }
+
+/** A unit's signed management, for the network map and Manage RC32's list of units. */
+fun unitMgmtText(m: UnitMgmt): String = when (m.state) {
+    MgmtState.PAIRED -> "paired with a management server"
+    MgmtState.CAPABLE -> "can be paired (HaLowRouter 1.9) - pairing is done from the management server"
+    MgmtState.NONE -> "no signed management (firmware before HaLowRouter 1.9)"
+}
+
+/** The short form, next to a unit's name. */
+fun unitMgmtTag(m: UnitMgmt): String? = when (m.state) {
+    MgmtState.PAIRED -> "paired"
+    MgmtState.CAPABLE -> "not paired"
+    MgmtState.NONE -> null
+}
+
+/** A USB link card's tag: how many units of its HaLow network are paired, and can be (null: none has signed management). */
+fun usbUnitsMgmtTag(units: List<UnitMgmt?>): String? {
+    val paired = units.count { it?.state == MgmtState.PAIRED }
+    val open = units.count { it?.state == MgmtState.CAPABLE }
+    if (paired + open == 0) return null
+    return "Units: " + listOfNotNull(paired.takeIf { it > 0 }?.let { "$it paired" }, open.takeIf { it > 0 }?.let { "$it not paired" }).joinToString(", ")
+}
+
+/** The button that opens a unit's page on the management server (SegAP holds no keys: the server manages units). */
+const val MANAGE_ON_SERVER = "Manage on the server"
+
+/**
+ * The management server's page for the unit with factory MAC [fm], at [serverUrl] (the enrollment's address, which
+ * also serves the server's web UI): its HaLow units list, searched for that factory MAC.
+ */
+fun serverUnitUrl(serverUrl: String, fm: String): String = "${serverUrl.trimEnd('/')}/nodes?q=" + URLEncoder.encode(fm, "UTF-8")
 
 /** The supporting text of a masked password field ([set]: the board has one). */
 fun maskedPassHint(set: Boolean): String = if (set) "Set - leave empty to keep it, or type a new one." else "Not set - type one (8-63 characters)."

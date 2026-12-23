@@ -19,9 +19,11 @@ const Proto = 1
 // makes the server fetch the config at hello, "watch" makes it send watch.set, "tailscale-nodes" ts.authkey and
 // ts.logout. "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer headers (HaLowRouter
 // signed management); "usb.pair": prepares and pairs a board over its USB console; "segapd.upgrade": upgrades SegAP
-// from a release (segapd.upgrade, segapd.upgrade.status, segapd.releases).
+// from a release (segapd.upgrade, segapd.upgrade.status, segapd.releases). HaLowRouter 1.10: "node.tunnel" (node.http
+// through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered when the server goes silent),
+// "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob).
 var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
-	"openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade"}
+	"node.tunnel", "node.confirm", "node.blob", "openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade"}
 
 // Error codes of a failed res.
 const (

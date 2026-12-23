@@ -2,8 +2,9 @@
 --   POST /agent/v1/enroll   200 {deviceId, token, serverName} (403 for the code "BADCODE")
 --   GET  /agent/v1/ws       the agent's WebSocket (Bearer tok-abc, else 401): after hello it sends welcome, then
 --                           scripted requests (config.get, config.put with the new SSID, ts.authkey, an unknown
---                           op, status.get, watch.set), answers pings with pongs, and logs every message the agent
---                           sends, one JSON line each, to /tmp/fake-mgmt.log.
+--                           op, status.get, watch.set, node.blob.put/drop, node.confirm.arm/cancel), answers pings
+--                           with pongs, and logs every message the agent sends, one JSON line each, to
+--                           /tmp/fake-mgmt.log.
 --   eco fake-mgmt.lua <segap-lite/src>
 package.path = arg[1] .. "/?.lua;" .. package.path
 local socket = require "eco.socket"
@@ -91,6 +92,20 @@ local function wsSession(c, h)
 				req("status.get")
 			elseif m.t == "res" and m.id == "r6" then
 				req("watch.set", json.obj({ { "seconds", 30 } }))
+			elseif m.t == "res" and m.id == "r7" then
+				local img = "a tiny fictional image"
+				req("node.blob.put", json.obj({ { "blobId", "tiny" }, { "size", #img }, { "sha256", U.sha256hex(img) }, { "offset", 0 },
+					{ "data", U.b64(img) } }))
+			elseif m.t == "res" and m.id == "r8" then
+				req("node.blob.drop", json.obj({ { "blobId", "tiny" } }))
+			elseif m.t == "res" and m.id == "r9" then
+				-- a confirm for a board this router doesn't have on USB: the whole arm is invalid
+				req("node.confirm.arm", json.obj({ { "armId", "job1-x" }, { "downMs", 15000 }, { "validMs", 60000 }, { "confirms", json.arr({
+					json.obj({ { "target", json.obj({ { "serial", "0E5EA1000042" } }) }, { "method", "POST" }, { "path", "/api/config/confirm" },
+						{ "query", json.obj({ { "rev", "1a2b3c4d5e6f7081" } }) },
+						{ "headers", json.obj({ { "X-HLR-Auth", "v1 kid=1cef34fc577dad9f nonce=00112233445566778899aabb sig=" .. ("c"):rep(64) } }) } }) }) } }))
+			elseif m.t == "res" and m.id == "r10" then
+				req("node.confirm.cancel", json.obj({ { "armId", "job1-x" } }))
 			end
 		end
 	end

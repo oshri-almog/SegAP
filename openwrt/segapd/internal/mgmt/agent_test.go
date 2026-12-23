@@ -44,6 +44,8 @@ type fakeHost struct {
 	serials   []string
 	engine    string
 	pairs     []usb.PairPlan
+	// status answers a call to that host with this HTTP status (default 200).
+	status map[string]int
 }
 
 func newFakeHost() *fakeHost {
@@ -202,8 +204,14 @@ func (h *fakeHost) HTTP(method, host string, port int, path string, headers [][2
 	if path == "/api/bin" {
 		return &usb.Head{Code: 200, Header: map[string]string{"content-type": "application/octet-stream"}}, []byte{0, 1, 2}, nil
 	}
+	code := 200
+	h.mu.Lock()
+	if c, ok := h.status[host]; ok {
+		code = c
+	}
+	h.mu.Unlock()
 	// A 1.9 unit signs its answers (usb.ReadHead gives the names in lower case).
-	return &usb.Head{Code: 200, Header: map[string]string{"content-type": "application/json", "x-hlr-rsig": strings.Repeat("e", 64),
+	return &usb.Head{Code: code, Header: map[string]string{"content-type": "application/json", "x-hlr-rsig": strings.Repeat("e", 64),
 		"x-hlr-next": "112233445566778899aabbcc", "server": "HaLowRouter"}}, []byte(`{"ok":true}`), nil
 }
 

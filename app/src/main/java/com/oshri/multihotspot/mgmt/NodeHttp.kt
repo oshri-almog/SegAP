@@ -26,10 +26,23 @@ class OpError(val code: String, message: String, val details: Any? = null) : Exc
  * Signed management (HaLowRouter 1.9, docs/MGMT.md §11): the server's `X-HLR-Auth` header is passed through
  * unchanged ([PASS_HEADERS], nothing else), a signed request never carries Basic auth, and the answer's X-HLR-*
  * headers come back in the result. Destructive paths ([DANGEROUS_PATHS]) need the server's `dangerous` flag.
+ *
+ * HaLowRouter 1.10 (PROTOCOL.md "Tunnels", "Firmware images from the server"): a [Target.Via] goes through the tunnel
+ * of a via unit, the board on one of the phone's USB links, to a unit only it reaches (signed requests only, the lease's
+ * token never logged); `bodyBlob` ([BlobRef]) sends a firmware image the server handed over ([BlobStore]) as the
+ * multipart/form-data body of the signed POST /api/ota.
  */
 object NodeHttp {
     const val MAX_BODY = 256 * 1024
     const val MAX_TIMEOUT_MS = 60_000L
+    /** node.http with bodyBlob (an image upload): up to 300 s. */
+    const val MAX_BLOB_TIMEOUT_MS = 300_000L
+    /** The only path an image goes to. */
+    const val OTA_PATH = "/api/ota"
+    private val TOKEN = Regex("^[0-9a-f]{32}$")
+    val ID = Regex("^[A-Za-z0-9._:-]{1,64}$")
+    private val FIELD = Regex("^[A-Za-z0-9._-]{1,64}$")
+    private val FILENAME = Regex("^[A-Za-z0-9._-]{1,128}$")
     const val DEFAULT_TIMEOUT_MS = 10_000L
     private const val MAX_QUERY = 32
     private const val MAX_HEADER_VALUE = 512
@@ -54,7 +67,22 @@ object NodeHttp {
     sealed interface Target {
         data class Serial(val serial: String) : Target
         data class Ip(val ip: String, val port: Int) : Target
+        /** Through the tunnel of the via unit [serial] (its lease's [viaPort] and [token]) to [ip]:[port] (80). */
+        data class Via(val serial: String, val viaPort: Int, val token: String, val ip: String, val port: Int) : Target {
+            override fun toString() = "Via(serial=$serial, viaPort=$viaPort, ip=$ip, port=$port)" // never the token
+        }
     }
+
+    /** node.http's bodyBlob: the image [blobId] sent as the file part [field] named [filename]. */
+    data class BlobRef(val blobId: String, val field: String, val filename: String)
+
+    /** A tunnel to open for a call: the via unit [serial] at [peer]:[viaPort], its lease's [token], the destination. */
+    data class Tunnel(val serial: String, val peer: String, val viaPort: Int, val token: String, val ip: String, val port: Int) {
+        override fun toString() = "Tunnel(serial=$serial, peer=$peer, viaPort=$viaPort, ip=$ip, port=$port)"
+    }
+
+    /** A firmware image to send as the multipart/form-data body (the file part [field] named [filename]). */
+    class Image(val file: java.io.File, val size: Long, val field: String, val filename: String)
 
     data class Request(
         val target: Target,
@@ -70,6 +98,8 @@ object NodeHttp {
         val headers: Map<String, String> = emptyMap(),
         /** The server marked the call dangerous: a [DANGEROUS_PATHS] path may go. */
         val dangerous: Boolean = false,
+        /** The body is this image (bodyBlob) instead of [body]. */
+        val blob: BlobRef? = null,
     ) {
         /** A signed request (HaLowRouter 1.9): never with Basic auth. */
         val signed: Boolean get() = AUTH_HEADER in headers
@@ -98,12 +128,13 @@ object NodeHttp {
      * Where a call goes, and whose saved login it uses: [loginSerial] is set only for the RC32 on one of the phone's
      * USB links, on port 80 (null: no Authorization unless the server sent `auth`).
      */
-    data class Resolved(val host: String, val port: Int, val loginSerial: String?)
+    data class Resolved(val host: String, val port: Int, val loginSerial: String?, val tunnel: Tunnel? = null)
 
     /** Reads the `node.http` args; the timeout also stays within the request's own [reqTimeoutMs]. */
     fun parse(args: JSONObject, reqTimeoutMs: Long): Request {
         val t = args.optJSONObject("target") ?: throw invalid("target is missing")
         val target = when {
+            t.has("via") && !t.isNull("via") -> parseVia(t)
             t.has("serial") -> Target.Serial(
                 UsbLink.normalizeSerial(t.optString("serial", "")) ?: throw invalid("target.serial is not an RC32 serial number"),
             )
@@ -129,6 +160,7 @@ object NodeHttp {
             }.toList()
         } ?: emptyList()
         if (query.any { (k, v) -> k.isEmpty() || k.length > 64 || v.length > 1024 }) throw invalid("query parameter too long")
+        val blob = parseBlobRef(args, method, path)
         val body = if (args.has("body") && !args.isNull("body")) args.optString("body") else null
         if (body != null && body.toByteArray(Charsets.UTF_8).size > MAX_BODY) throw invalid("body is larger than 256 KB")
         val contentType = if (args.has("contentType") && !args.isNull("contentType")) args.optString("contentType") else null
@@ -143,8 +175,11 @@ object NodeHttp {
         }
         val wanted = if (args.has("timeoutMs")) args.optLong("timeoutMs", DEFAULT_TIMEOUT_MS) else DEFAULT_TIMEOUT_MS
         if (wanted <= 0) throw invalid("timeoutMs must be positive")
-        val timeout = minOf(wanted, MAX_TIMEOUT_MS, (reqTimeoutMs - 1_000).coerceAtLeast(1_000))
+        val limit = if (blob != null) MAX_BLOB_TIMEOUT_MS else MAX_TIMEOUT_MS
+        val timeout = minOf(wanted, limit, (reqTimeoutMs - 1_000).coerceAtLeast(1_000))
         val headers = passHeaders(args)
+        if (target is Target.Via && AUTH_HEADER !in headers) throw invalid("a request through a tunnel must carry $AUTH_HEADER")
+        if (blob != null && AUTH_HEADER !in headers) throw invalid("an upload with bodyBlob must carry $AUTH_HEADER")
         if (AUTH_HEADER in headers && auth != null) throw invalid("auth (Basic) can't go with a signed request ($AUTH_HEADER)")
         val dangerous = when (val d = args.opt("dangerous")) {
             null, JSONObject.NULL -> false
@@ -154,7 +189,35 @@ object NodeHttp {
         if (isDangerous(path) && !dangerous) {
             throw OpError(Codes.FORBIDDEN, "$path is refused unless the server marks the call dangerous")
         }
-        return Request(target, method, path, sortedQuery(query), body, contentType, auth, timeout, headers, dangerous)
+        return Request(target, method, path, sortedQuery(query), body, contentType, auth, timeout, headers, dangerous, blob)
+    }
+
+    /**
+     * A tunnel target: `via` {serial, port 1-65535, token 32 lowercase hex}, `ip` a private IPv4 address, `port` 80 (the
+     * only port a via unit allows). The routed-set rule of plain addresses doesn't apply: the via unit decides.
+     */
+    private fun parseVia(t: JSONObject): Target.Via {
+        val v = t.opt("via") as? JSONObject ?: throw invalid("target.via must be {serial, port, token}")
+        val serial = UsbLink.normalizeSerial(v.opt("serial") as? String ?: "") ?: throw invalid("target.via.serial is not an RC32 serial number")
+        val port = (v.opt("port") as? Number)?.toDouble()?.takeIf { it == Math.floor(it) && it in 1.0..65535.0 }?.toInt()
+            ?: throw invalid("target.via.port must be 1-65535")
+        val token = (v.opt("token") as? String)?.takeIf { TOKEN.matches(it) } ?: throw invalid("target.via.token must be 32 lowercase hex digits")
+        val ip = t.opt("ip") as? String ?: ""
+        if (!canonicalIpv4(ip) || Ipv4.parse(ip)?.let { Ipv4.isPrivate(it) } != true) throw invalid("target.ip must be a private IPv4 address")
+        if (t.has("port") && !t.isNull("port") && (t.opt("port") as? Number)?.toDouble() != 80.0) throw invalid("target.port must be 80 through a tunnel")
+        return Target.Via(serial, port, token, ip, 80)
+    }
+
+    /** bodyBlob {blobId, field, filename}: only with POST /api/ota, instead of body. */
+    private fun parseBlobRef(args: JSONObject, method: String, path: String): BlobRef? {
+        if (!args.has("bodyBlob") || args.isNull("bodyBlob")) return null
+        val b = args.opt("bodyBlob") as? JSONObject ?: throw invalid("bodyBlob must be {blobId, field, filename}")
+        val id = (b.opt("blobId") as? String)?.takeIf { ID.matches(it) } ?: throw invalid("bodyBlob.blobId must be 1-64 letters, digits or . _ : -")
+        val field = (b.opt("field") as? String)?.takeIf { FIELD.matches(it) } ?: throw invalid("bodyBlob.field must be 1-64 letters, digits or . _ -")
+        val name = (b.opt("filename") as? String)?.takeIf { FILENAME.matches(it) } ?: throw invalid("bodyBlob.filename must be 1-128 letters, digits or . _ -")
+        if (method != "POST" || path != OTA_PATH) throw invalid("bodyBlob goes only with POST $OTA_PATH")
+        if (args.has("body") && !args.isNull("body")) throw invalid("bodyBlob goes instead of body")
+        return BlobRef(id, field, name)
     }
 
     /**
@@ -203,6 +266,14 @@ object NodeHttp {
 
     /** Where [t] may go, from the phone's [boards]: see the class comment. */
     fun resolve(t: Target, boards: List<Board>): Resolved = when (t) {
+        is Target.Via -> {
+            // The via unit: a board on one of the phone's USB links (else invalid), up (else nothing reaches it).
+            val b = boards.firstOrNull { it.serial == t.serial }
+                ?: throw invalid("target.via.serial: no USB link on this phone has the RC32 ${t.serial}")
+            val peer = b.peer?.takeIf { b.up && canonicalIpv4(it) }
+                ?: throw OpError(Codes.UNAVAILABLE, "The tunnel unit ${t.serial} isn't up on its USB link (not plugged in, or not answering)", tunnelDetails("via"))
+            Resolved(t.ip, t.port, null, Tunnel(t.serial, peer, t.viaPort, t.token, t.ip, t.port))
+        }
         is Target.Serial -> {
             val b = boards.firstOrNull { it.serial == t.serial }
                 ?: throw OpError(Codes.UNAVAILABLE, "No USB link on this phone has the RC32 ${t.serial}")
@@ -299,6 +370,9 @@ object NodeHttp {
         val a = Ipv4.parse(s) ?: return false
         return Ipv4.format(a) == s && a != 0L
     }
+
+    /** `details` of a tunnel refusal (PROTOCOL.md "Tunnels"): `{ "tunnel": "<code>" }`. */
+    fun tunnelDetails(code: String): JSONObject = JSONObject().put("tunnel", code)
 
     private fun invalid(msg: String) = OpError(Codes.INVALID, msg)
 }

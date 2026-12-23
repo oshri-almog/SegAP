@@ -624,6 +624,299 @@ test("mgmt: telemetry has ts: [] and the router parts", function()
 	eq(t.uplinks[1].ip, "1.2.3.5", "uplink ip")
 end)
 
+-- ---------------------------------------------------------------- HaLowRouter 1.10 relaying (sg.relay)
+
+local R = require "sg.relay"
+local VIA, TOKEN = "0E5EA1000042", "00112233445566778899aabbccddeeff"
+local SIG = "v1 kid=1cef34fc577dad9f nonce=00112233445566778899aabb sig=" .. ("c"):rep(64)
+local function viaTarget(port, ip) return { via = { serial = VIA, port = port, token = TOKEN }, ip = ip or "192.168.150.7", port = 80 } end
+local function relayArgs(target, extra)
+	local a = { target = target, method = "GET", path = "/api/status", headers = { ["X-HLR-Auth"] = SIG } }
+	for k, v in pairs(extra or {}) do a[k] = v end
+	return a
+end
+local p2boards = { { serial = VIA, up = true, peer = "192.168.4.1", ownIP = "192.168.4.2", subnet = "192.168.4.0/24", remotes = { "192.168.150.0/24" } },
+	{ serial = "0E5EA1000043", up = false, subnet = "10.48.2.0/24", remotes = {} } }
+
+test("relay: tunnel targets, the HLRT1 lines", function()
+	local r, err = mg.parseRelay(relayArgs(viaTarget(8080)), 15)
+	ok(r, err and err.message)
+	eq(r.via.serial .. " " .. r.via.port .. " " .. r.ip .. " " .. r.port, VIA .. " 8080 192.168.150.7 80", "via target")
+	ok(mg.parseRelay(relayArgs({ via = { serial = VIA, port = 8080, token = TOKEN }, ip = "10.1.2.3" }), 15), "port 80 may be left out")
+	local bad = {
+		{ via = { serial = VIA, port = 8080, token = TOKEN:upper() }, ip = "192.168.150.7" },
+		{ via = { serial = VIA, port = 8080, token = TOKEN:sub(2) }, ip = "192.168.150.7" },
+		{ via = { serial = VIA, port = 0, token = TOKEN }, ip = "192.168.150.7" },
+		{ via = { serial = VIA, port = 65536, token = TOKEN }, ip = "192.168.150.7" },
+		{ via = { serial = VIA, port = 80.5, token = TOKEN }, ip = "192.168.150.7" },
+		{ via = { serial = "nope", port = 8080, token = TOKEN }, ip = "192.168.150.7" },
+		{ via = { serial = VIA, port = 8080, token = TOKEN }, ip = "8.8.8.8" },
+		{ via = { serial = VIA, port = 8080, token = TOKEN }, ip = "192.168.150.07" },
+		{ via = { serial = VIA, port = 8080, token = TOKEN }, ip = "192.168.150.7", port = 8080 },
+		{ via = "x", ip = "192.168.150.7" },
+	}
+	for i, t in ipairs(bad) do eq(select(2, mg.parseRelay(relayArgs(t), 15)).code, "invalid", "bad target " .. i) end
+	eq(select(2, mg.parseRelay(relayArgs(viaTarget(8080), { headers = json.null }), 15)).code, "invalid", "unsigned through a tunnel")
+	eq(select(2, mg.parseRelay(relayArgs(viaTarget(8080), { auth = { user = "admin", pass = "x" } }), 15)).code, "invalid", "Basic")
+	eq(select(2, mg.parseRelay(relayArgs(viaTarget(8080), { method = "POST", path = "/api/factory" }), 15)).code, "forbidden", "dangerous")
+	local d = assert(mg.resolveTarget(r, p2boards))
+	eq(d.host .. " " .. d.peer .. " " .. d.via.port, "192.168.150.7 192.168.4.1 8080", "through the via board")
+	r.via.serial = "0E5EA1000043"
+	local _, derr = mg.resolveTarget(r, p2boards)
+	eq(derr.code .. " " .. derr.details.tunnel, "unavailable via", "its link is down")
+	r.via.serial = "0E5EA1000044"
+	eq(select(2, mg.resolveTarget(r, p2boards)).code, "invalid", "not on any link")
+	eq(R.tunnelLine(TOKEN, "192.168.150.7", 80), "HLRT1 " .. TOKEN .. " 192.168.150.7 80\r\n", "line")
+	ok(R.parseTunnelAnswer("HLRT1 OK\r") == nil, "OK")
+	local e = R.parseTunnelAnswer("HLRT1 ERR busy max_conns reached")
+	eq(e.code .. "|" .. e.text, "busy|max_conns reached", "refusal")
+	eq(R.parseTunnelAnswer("HTTP/1.1 400 Bad").code, "via", "not HLRT1")
+	eq(R.parseTunnelAnswer("HLRT1 ERR BAD! x").code, "via", "bad code")
+end)
+
+test("relay: bodyBlob checks, up to 300 s", function()
+	local function upload(extra)
+		local a = { target = { ip = "192.168.150.7" }, method = "POST", path = "/api/ota", headers = { ["X-HLR-Auth"] = SIG }, timeoutMs = 600000,
+			bodyBlob = { blobId = "rc32-1.10.0", field = "firmware", filename = "rc32-1.10.0.bin" } }
+		for k, v in pairs(extra or {}) do a[k] = v end
+		return mg.parseRelay(a, 400)
+	end
+	local r, err = upload()
+	ok(r, err and err.message)
+	eq(r.blob.id .. " " .. r.blob.field .. " " .. r.timeout, "rc32-1.10.0 firmware 300", "parsed, 300 s")
+	for i, extra in ipairs({ { path = "/api/config" }, { method = "GET" }, { body = "{}" }, { headers = json.null },
+		{ bodyBlob = { blobId = "rc32-1.10.0", field = "firm ware", filename = "x.bin" } },
+		{ bodyBlob = { blobId = "rc32-1.10.0", field = "firmware", filename = 'x".bin' } },
+		{ bodyBlob = { blobId = "../x", field = "firmware", filename = "x.bin" } }, { bodyBlob = "x" } }) do
+		eq(select(2, upload(extra)).code, "invalid", "bad upload " .. i)
+	end
+	local head, tail, ct = R.multipart("segap-0123", "firmware", "x.bin")
+	eq(head, '--segap-0123\r\nContent-Disposition: form-data; name="firmware"; filename="x.bin"\r\nContent-Type: application/octet-stream\r\n\r\n', "head")
+	eq(tail .. "|" .. ct, "\r\n--segap-0123--\r\n|multipart/form-data; boundary=segap-0123", "tail and type")
+end)
+
+test("relay: sha256 in parts, base64 decoding", function()
+	local msg = ("HaLowRouter image "):rep(500)
+	for _, cut in ipairs({ 1, 63, 64, 65, 1000, #msg - 1 }) do
+		local st = U.sha256stream()
+		st.update(msg:sub(1, cut))
+		st.update(msg:sub(cut + 1))
+		eq(st.hex(), U.sha256hex(msg), "cut at " .. cut)
+	end
+	eq(U.sha256stream().hex(), U.sha256hex(""), "nothing")
+	for _, s in ipairs({ "", "a", "ab", "abc", "any carnal pleasu", "\0\255\1" }) do eq(U.b64decode(U.b64(s)), s, "b64 " .. #s) end
+	ok(U.b64decode("abc") == nil and U.b64decode("a=bc") == nil and U.b64decode("ab!c") == nil, "not base64")
+end)
+
+local function sh(cmd) local f = io.popen(cmd) local out = f:read("a") f:close() return out end
+
+test("relay: firmware images in pieces, in order, checked", function()
+	local dir = "/tmp/segap-lite-blob-test"
+	sh("rm -rf " .. dir .. "; mkdir -p " .. dir)
+	local t = 100
+	local store = R.blobs({ dir = function() return dir end, mkdir = function() end, hash = function(p) return R.hashFile(nil, p) end,
+		now = function() return t end })
+	local img = ("HaLowRouter image "):rep(1000)
+	local sha = U.sha256hex(img)
+	local function put(id, offset, data, extra)
+		local a = { blobId = id, size = #img, sha256 = sha, offset = offset, data = U.b64(data) }
+		for k, v in pairs(extra or {}) do a[k] = v end
+		local p, perr = R.parsePut(a)
+		if not p then return nil, perr end
+		return store.put(p)
+	end
+	for i, extra in ipairs({ { blobId = "" }, { blobId = "a/b" }, { blobId = ("x"):rep(65) }, { size = 0 }, { size = R.MaxBlobSize + 1 },
+		{ size = 1.5 }, { sha256 = sha:upper() }, { sha256 = "abc" }, { offset = -1 }, { data = "not base64!" }, { data = "" },
+		{ data = U.b64(("\0"):rep(R.MaxPiece + 1)) } }) do
+		eq(select(2, put("fw1", 0, img:sub(1, 100), extra)).code, "invalid", "bad put " .. i)
+	end
+	local _, e0 = put("fw1", 100, img:sub(101, 200))
+	eq(e0.code .. " " .. e0.details.received, "invalid 0", "a new blob starts at 0")
+	eq(assert(put("fw1", 0, img:sub(1, 5000))).received, 5000, "first piece")
+	local _, e1 = put("fw1", 4000, img:sub(4001, 6000))
+	eq(e1.code .. " " .. e1.details.received, "invalid 5000", "the next piece starts where the last ended")
+	eq(select(2, put("fw1", 5000, img:sub(5001), { size = #img + 1 })).code, "invalid", "another size")
+	eq(select(2, put("fw1", 5000, img:sub(5001) .. "x")).code, "invalid", "past its size")
+	local done = assert(put("fw1", 5000, img:sub(5001)))
+	ok(done.complete and done.received == #img, "complete")
+	local p = assert(R.parsePut({ blobId = "fw2", size = #img, sha256 = sha, offset = 0, data = U.b64("X" .. img:sub(2)) }))
+	eq(select(2, store.put(p)).code, "invalid", "a wrong hash")
+	eq(store.count(), 1, "dropped")
+	assert(put("fw2", 0, img:sub(1, 10)))
+	eq(select(2, put("fw3", 0, img:sub(1, 10))).code, "busy", "at most 2")
+	ok(store.drop("fw2") and not store.drop("fw2"), "drop")
+	local b = assert(store.open("fw1"))
+	eq(b.size, #img, "open")
+	eq(select(2, store.open("nope")).code, "invalid", "no such blob")
+	t = t + R.BlobIdle
+	store.sweep()
+	eq(store.count(), 1, "kept while in use")
+	store.release(b)
+	t = t + R.BlobIdle
+	store.sweep()
+	eq(store.count(), 0, "idle for 15 minutes")
+	sh("rm -rf " .. dir)
+end)
+
+test("relay: arms, due after downMs of silence, cancel, validity, events", function()
+	local t = 1000
+	local arms = R.arms(function() return t end)
+	assert(arms.arm({ id = "a", down = 15, valid = 60, reqs = { {} } }))
+	t = t + 20
+	eq(#arms.due(), 0, "no frame yet: nothing due")
+	arms.frame()
+	eq(arms.pingEvery(), 5, "pings every downMs / 3")
+	t = t + 14.9
+	eq(#arms.due(), 0, "not yet")
+	t = t + 0.1
+	local due = arms.due()
+	eq(#due, 1, "due")
+	eq(#arms.due(), 0, "delivering")
+	arms.delivered(due[1], 1)
+	arms.delivering = false
+	local c = arms.cancel("a")
+	eq(tostring(c.cancelled) .. " " .. c.delivered, "false 1", "cancel after delivery")
+	eq(arms.cancel("nope").delivered, json.null, "unknown arm")
+	assert(arms.arm({ id = "b", down = 15, valid = 10, reqs = { {} } }))
+	t = t + 10
+	arms.frame()
+	arms.due()
+	eq(arms.count(), 0, "past validMs: dropped")
+	for i = 1, 8 do assert(arms.arm({ id = "c" .. i, down = 15, valid = 60, reqs = { {} } })) end
+	eq(select(2, arms.arm({ id = "c9", down = 15, valid = 60, reqs = { {} } })).code, "busy", "at most 8")
+	ok(arms.arm({ id = "c1", down = 15, valid = 60, reqs = { {} } }), "the same id replaces")
+	eq(arms.cancel("c1").cancelled, true, "cancel before delivery")
+	eq(arms.dropAll(), 7, "dropAll")
+	for i = 1, 10 do arms.queueEvent("e" .. (i % 9), "t" .. i) end
+	eq(#arms.events, 8, "at most 8 events")
+end)
+
+test("relay: node.confirm.arm checks every entry like node.http; delivery stops at the first non-2xx", function()
+	local ctl = fakeCtl()
+	ctl.usb.relayBoards = function() return p2boards end
+	local host = mg.host(ctl, S.fake(), function() return {} end)
+	local a = mg.agent(host, S.fake(), { settings = "/etc/segap/mgmt.json", seq = "/etc/segap/mgmt-seq" }, function() end, "0.7.0")
+	local function run(op, args) return a:runOp({ id = "r1", op = op, args = args or {}, timeoutMs = 15000 }, { finished = false, expired = false }) end
+	local function confirm(target, rev)
+		return { target = target, method = "POST", path = "/api/config/confirm", query = { rev = rev }, contentType = "application/json", body = "",
+			headers = { ["X-HLR-Auth"] = SIG }, timeoutMs = 10000 }
+	end
+	local function arm(id, list, down, valid) return { armId = id, downMs = down or 15000, validMs = valid or 92000, confirms = json.arr(list) } end
+	local good = arm("job17-lq3k2x", { confirm({ serial = VIA }, "1a2b3c4d5e6f7081"), confirm({ ip = "192.168.150.100" }, "77aa01c3e9d2b456"),
+		confirm(viaTarget(8080, "10.42.0.9"), "99bb01c3e9d2b456") })
+	local res, err = run("node.confirm.arm", good)
+	ok(res, err and err.message)
+	eq(res.armed, 3, "armed")
+	local function mutate(f)
+		local c = confirm({ ip = "192.168.150.100" }, "77aa01c3e9d2b456")
+		local m = arm("x", { c })
+		f(m, c)
+		return m
+	end
+	for i, m in ipairs({
+		mutate(function(m) m.armId = "a b" end), mutate(function(m) m.downMs = 999 end), mutate(function(m) m.downMs = 60001 end),
+		mutate(function(m) m.validMs = 120001 end), mutate(function(m) m.confirms = json.arr({}) end),
+		mutate(function(m, c) local l = {} for _ = 1, 17 do l[#l + 1] = c end m.confirms = json.arr(l) end),
+		mutate(function(_, c) c.method = "GET" end), mutate(function(_, c) c.method = "post" end), mutate(function(_, c) c.path = "/api/config" end),
+		mutate(function(_, c) c.path = "/api/config/confirm/" end), mutate(function(_, c) c.headers = nil end),
+		mutate(function(_, c) c.auth = { user = "admin", pass = "x" } end), mutate(function(_, c) c.dangerous = false end),
+		mutate(function(_, c) c.body = "{}" end), mutate(function(_, c) c.target = { ip = "192.168.77.1" } end),
+		mutate(function(_, c) c.target = { serial = "0E5EA1000043" } end),
+	}) do
+		eq(select(2, run("node.confirm.arm", m)).code, "invalid", "bad arm " .. i)
+	end
+	for i = 2, 8 do assert(run("node.confirm.arm", arm("arm-" .. i, { confirm({ ip = "192.168.150.100" }, "77aa01c3e9d2b456") }))) end
+	eq(select(2, run("node.confirm.arm", arm("arm-9", { confirm({ ip = "192.168.150.100" }, "77aa01c3e9d2b456") }))).code, "busy", "ninth")
+	ok(run("node.confirm.arm", good), "the same id replaces")
+	eq(run("node.confirm.cancel", { armId = "arm-2" }).cancelled, true, "cancel")
+	eq(select(2, run("node.confirm.cancel", { armId = "" })).code, "invalid", "cancel without an id")
+	-- delivery: the relay answers 200, then 409 (the third is never sent); then no answer at all
+	local sent = {}
+	a.relay = function(_, r)
+		sent[#sent + 1] = r.ip or r.serial
+		if r.ip == "192.168.150.101" then return mg.relayResult(409, "application/json", "{}", {}) end
+		if r.ip == "192.168.150.199" then return nil, { code = "unavailable", message = "Can't reach the board: " .. ("x"):rep(500) } end
+		return mg.relayResult(200, "application/json", '{"ok":true}', { ["x-hlr-rsig"] = ("e"):rep(64), ["x-hlr-next"] = "112233445566778899aabbcc" })
+	end
+	local ar = { id = "j1", down = 15, valid = 60, received = U.uptime(), reqs = {} }
+	for _, ip in ipairs({ "192.168.150.100", "192.168.150.101", "192.168.150.102" }) do
+		ar.reqs[#ar.reqs + 1] = assert(mg.parseArmedConfirm(confirm({ ip = ip }, "1a2b3c4d5e6f7081"), p2boards))
+	end
+	a.arms.done.j1 = { delivered = 0, untilT = U.uptime() + 300 }
+	local ev = json.decode(json.encode(a:deliver(ar)))
+	eq(ev.armId .. " " .. ev.reason .. " " .. #ev.results, "j1 silent 2", "two sent")
+	eq(ev.results[1].status .. " " .. ev.results[1].headers["X-HLR-RSig"] .. " " .. ev.results[2].status, 200 .. " " .. ("e"):rep(64) .. " 409", "results")
+	eq(#sent, 2, "the third not sent")
+	eq(a.arms.cancel("j1").delivered, 2, "cancel says 2")
+	ar.reqs = { assert(mg.parseArmedConfirm(confirm({ ip = "192.168.150.199" }, "1a2b3c4d5e6f7081"), p2boards)), ar.reqs[1] }
+	local ev2 = json.decode(json.encode(a:deliver(ar)))
+	eq(#ev2.results .. " " .. ev2.results[1].error.code, "1 unavailable", "no answer")
+	ok(ev2.results[1].status == json.null, "status null")
+	eq(#ev2.results[1].error.message, 400, "message clipped to 400")
+	local hello = json.decode(mg.hello(1, { name = "r" }, "0.7.0", "abc"))
+	ok(has(hello.caps, "node.tunnel") and has(hello.caps, "node.confirm") and has(hello.caps, "node.blob"), "caps")
+end)
+
+test("relay: one file per image id; placement counts what held images still write", function()
+	local dir = "/tmp/segap-lite-blob-test2"
+	sh("rm -rf " .. dir .. "; mkdir -p " .. dir)
+	local seen = {}
+	local store = R.blobs({ dir = function(size, pending) seen[#seen + 1] = pending return dir end, mkdir = function() end,
+		hash = function(p) return R.hashFile(nil, p) end, now = function() return 0 end })
+	local one, two = "first fictional image", "second fictional image!"
+	assert(store.put(assert(R.parsePut({ blobId = "a:", size = #one, sha256 = U.sha256hex(one), offset = 0, data = U.b64(one) }))))
+	assert(store.put(assert(R.parsePut({ blobId = "a_c", size = #two, sha256 = U.sha256hex(two), offset = 0, data = U.b64(two) }))))
+	local function content(id)
+		local f = io.open(assert(store.open(id)).path, "rb")
+		local d = f:read("a")
+		f:close()
+		return d
+	end
+	eq(content("a:") .. "|" .. content("a_c"), one .. "|" .. two, "a: and a_c apart")
+	store.drop("a:")
+	store.drop("a_c")
+	local big = ("x"):rep(400000)
+	assert(store.put(assert(R.parsePut({ blobId = "fw1", size = #big, sha256 = U.sha256hex(big), offset = 0, data = U.b64(big:sub(1, 100000)) }))))
+	assert(store.put(assert(R.parsePut({ blobId = "fw2", size = 10, sha256 = U.sha256hex(big:sub(1, 10)), offset = 0, data = U.b64(big:sub(1, 10)) }))))
+	eq(seen[#seen][dir], 300000, "fw1 still writes 300000 bytes")
+	sh("rm -rf " .. dir)
+	-- the router: two 8 MiB images started together don't both go to a /tmp with room for one
+	local fs = S.fake()
+	fs.files["/proc/meminfo"] = "MemTotal: 125000 kB\nMemAvailable: 60000 kB\n"
+	fs.queries["df -Pk /tmp"] = "Filesystem 1024-blocks Used Available Capacity Mounted on\ntmpfs 62000 1000 61000 2% /tmp\n"
+	fs.dirs["/mnt"] = { "sda1" }
+	fs.dirs["/mnt/sda1"] = { "segap" }
+	fs.queries["df -Pk /mnt/sda1"] = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 30000000 1000 29999000 1% /mnt/sda1\n"
+	local ctl = fakeCtl()
+	ctl.currentConfig = function() return nil end
+	local host = mg.host(ctl, fs, function() return {} end)
+	local mib = 1048576
+	eq(host:blobDir(8 * mib, {}), "/tmp/segap-blobs", "the first: /tmp")
+	eq(host:blobDir(8 * mib, { ["/tmp/segap-blobs"] = 8 * mib }), "/mnt/sda1/segap/blobs", "the second: SegAP storage")
+	fs.dirs["/mnt"] = {}
+	eq(host:blobDir(8 * mib, { ["/tmp/segap-blobs"] = 8 * mib }), "/tmp/segap-blobs", "no storage: /tmp while it still fits")
+	fs.files["/proc/meminfo"] = "MemAvailable: 30000 kB\n"
+	eq(select(2, host:blobDir(8 * mib, { ["/tmp/segap-blobs"] = 8 * mib })).code, "unavailable", "no room")
+end)
+
+test("relay: after a delivery only the connection that went silent is closed", function()
+	local ctl = fakeCtl()
+	ctl.usb.relayBoards = function() return p2boards end
+	local a = mg.agent(mg.host(ctl, S.fake(), function() return {} end), S.fake(), { settings = "/etc/segap/mgmt.json", seq = "/etc/segap/mgmt-seq" },
+		function() end, "0.7.0")
+	a.relay = function() return mg.relayResult(200, "application/json", '{"ok":true}', {}) end
+	local function ses() return { welcomed = true, conn = { closeNow = function(c) c.closed = true end } } end
+	local silent, fresh = ses(), ses()
+	a.ses = fresh -- welcomed during the delivery
+	local r = assert(mg.parseArmedConfirm({ target = { ip = "192.168.150.100" }, method = "POST", path = "/api/config/confirm",
+		query = { rev = "1a2b3c4d5e6f7081" }, headers = { ["X-HLR-Auth"] = SIG } }, p2boards))
+	a.arms.delivering = true
+	a:deliverDue({ { id = "j1", down = 15, valid = 60, received = U.uptime(), reqs = { r } } }, silent)
+	ok(silent.conn.closed and not fresh.conn.closed, "the silent one closed, the new one kept")
+	eq(#a.arms.events, 1, "the report queued")
+	ok(not a.arms.delivering, "delivery over")
+end)
+
 -- ---------------------------------------------------------------- the daemon's dispatch
 
 test("daemon: ts_* answer that lite has no Tailscale nodes; unknown methods; logs", function()

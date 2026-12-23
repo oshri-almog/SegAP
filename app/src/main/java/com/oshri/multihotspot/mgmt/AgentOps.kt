@@ -103,10 +103,22 @@ interface AgentHost {
      */
     suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome
 
-    /** One HTTP exchange with a board; throws [OpError] when there is no answer. */
-    suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer
+    /**
+     * One HTTP exchange with a board ([BoardHttp]); throws [OpError] when there is no answer. Through the via unit's
+     * tunnel when [tunnel] is set; [image] (a firmware image) as the multipart/form-data body instead of [body].
+     */
+    suspend fun http(
+        method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long,
+        tunnel: NodeHttp.Tunnel? = null, image: NodeHttp.Image? = null,
+    ): HttpAnswer
+
+    /** Where the firmware images the server hands over are kept (node.blob); null: nowhere. */
+    val blobDir: java.io.File? get() = null
 
     fun now(): Long = System.currentTimeMillis()
+
+    /** Milliseconds that only go forward (the arms' and images' clocks). */
+    fun elapsed(): Long = System.nanoTime() / 1_000_000
 }
 
 /** One board answer: its status, Content-Type, body and every header (names as received; the relay keeps X-HLR-*). */
@@ -117,6 +129,12 @@ class HttpAnswer(val status: Int, val contentType: String?, val body: ByteArray,
  * a result, or an error with one of [MgmtProtocol.Codes]; it never throws except when its caller is cancelled.
  */
 class AgentOps(private val host: AgentHost) {
+
+    /** The pre-signed confirms held (node.confirm). */
+    val arms = ConfirmArms(host::elapsed)
+
+    /** The firmware images held (node.blob). */
+    val blobs = BlobStore({ host.blobDir }, host::elapsed)
 
     /**
      * Answers [req] through [send] while [awake] keeps the phone awake: taken when the request's frame arrived, it is
@@ -172,7 +190,14 @@ class AgentOps(private val host: AgentHost) {
             "watch.set" -> JSONObject().put("until", host.watch(int(a, "seconds", 0..300, null)))
             "logs.get" -> logs(a)
             "diag.ping" -> ping(a)
-            "node.http" -> nodeHttp(a, req.timeoutMs)
+            "node.http" -> relay(NodeHttp.parse(a, req.timeoutMs))
+            "node.confirm.arm" -> confirmArm(a)
+            "node.confirm.cancel" -> arms.cancel(armId(a))
+            "node.blob.put" -> blobs.put(BlobStore.parse(a))
+            "node.blob.drop" -> {
+                val id = (a.opt("blobId") as? String)?.takeIf { NodeHttp.ID.matches(it) } ?: throw invalid("blobId must be 1-64 letters, digits or . _ : -")
+                JSONObject().put("dropped", blobs.drop(id))
+            }
             "rc32.login.set" -> loginSet(a)
             "usb.pair" -> usbPair(a, req.timeoutMs)
             else -> throw OpError(Codes.UNKNOWN_OP, "Unknown op '${req.op.take(64)}'")
@@ -318,19 +343,91 @@ class AgentOps(private val host: AgentHost) {
         return pingResult(PingResult.parse(target, out, host.now()), count, out)
     }
 
-    private suspend fun nodeHttp(a: JSONObject, reqTimeoutMs: Long): JSONObject {
-        val r = NodeHttp.parse(a, reqTimeoutMs)
-        val dest = NodeHttp.resolve(r.target, host.boards())
-        // A signed request carries its own proof: never Basic auth with it (docs/MGMT.md §11).
-        val login = if (r.signed) null else r.auth ?: dest.loginSerial?.let { host.boardLogin(it) }
-        val post = r.method == "POST"
-        val answer = host.http(
-            r.method, NodeHttp.url(dest, r.path, r.query), NodeHttp.headers(login, r.headers),
-            if (post) (r.body ?: "").toByteArray(Charsets.UTF_8) else null,
-            if (post) r.contentType ?: "application/json" else null,
-            r.timeoutMs,
-        )
-        return NodeHttp.result(answer.status, answer.contentType, answer.body, answer.headers)
+    /** Sends a node.http call (also an armed confirm being delivered) and returns its data. */
+    suspend fun relay(r: NodeHttp.Request): JSONObject {
+        val use = r.blob?.let { blobs.open(it.blobId) }
+        val image = r.blob?.let { ref -> use?.let { NodeHttp.Image(it.file, it.size, ref.field, ref.filename) } }
+        try {
+            val dest = NodeHttp.resolve(r.target, host.boards())
+            // A signed request carries its own proof: never Basic auth with it (docs/MGMT.md §11).
+            val login = if (r.signed) null else r.auth ?: dest.loginSerial?.let { host.boardLogin(it) }
+            val post = r.method == "POST" && use == null
+            val answer = host.http(
+                r.method, NodeHttp.url(dest, r.path, r.query), NodeHttp.headers(login, r.headers),
+                if (post) (r.body ?: "").toByteArray(Charsets.UTF_8) else null,
+                if (post) r.contentType ?: "application/json" else null,
+                r.timeoutMs, dest.tunnel, image,
+            )
+            return NodeHttp.result(answer.status, answer.contentType, answer.body, answer.headers)
+        } finally {
+            use?.release?.invoke()
+        }
+    }
+
+    /**
+     * node.confirm.arm (PROTOCOL.md "Pre-signed confirms"): every confirm is checked as node.http checks it, its target
+     * resolved too; an entry node.http would refuse makes the whole arm invalid (nothing is armed).
+     */
+    private fun confirmArm(a: JSONObject): JSONObject {
+        val id = armId(a)
+        val down = int(a, "downMs", 1_000..60_000, null)
+        val valid = int(a, "validMs", 1_000..120_000, null)
+        val list = a.opt("confirms") as? JSONArray ?: throw invalid("confirms must be a list of node.http args")
+        if (list.length() !in 1..ConfirmArms.MAX_CONFIRMS) throw invalid("confirms must hold 1-${ConfirmArms.MAX_CONFIRMS} entries")
+        val boards = host.boards()
+        val requests = (0 until list.length()).map { i ->
+            try {
+                armedConfirm(list.opt(i) as? JSONObject ?: throw invalid("not an object"), boards)
+            } catch (e: OpError) {
+                throw invalid("confirms[$i]: ${e.message}")
+            }
+        }
+        val arm = ConfirmArms.Arm(id, down.toLong(), valid.toLong(), requests)
+        return JSONObject().put("armId", id).put("armed", arms.arm(arm))
+    }
+
+    /** One armed confirm: a node.http POST to a confirm path, signed, without auth, dangerous or a body. */
+    private fun armedConfirm(c: JSONObject, boards: List<NodeHttp.Board>): NodeHttp.Request {
+        if (c.opt("method") != "POST") throw invalid("method must be POST")
+        if (c.opt("path") !in ConfirmArms.CONFIRM_PATHS) throw invalid("path must be /api/config/confirm or /api/fwup/confirm")
+        for (k in listOf("auth", "dangerous", "bodyBlob")) if (c.has(k) && !c.isNull(k)) throw invalid("$k isn't allowed in a confirm")
+        if (c.has("body") && !c.isNull("body") && c.opt("body") != "") throw invalid("a confirm has no body")
+        // Its own timeoutMs (at most 60 s) applies, whatever the arm request's.
+        val r = NodeHttp.parse(c, NodeHttp.MAX_TIMEOUT_MS + 2_000)
+        if (!r.signed) throw invalid("a confirm must carry ${NodeHttp.AUTH_HEADER}")
+        NodeHttp.resolve(r.target, boards)
+        return r
+    }
+
+    /**
+     * Delivers [arm] (the server went silent): its confirms one by one, in order, each exactly as node.http sends it,
+     * stopping at the first one that fails or isn't 2xx. Returns the `node.confirm.delivered` data.
+     */
+    suspend fun deliver(arm: ConfirmArms.Arm): JSONObject {
+        val results = mutableListOf<JSONObject>()
+        for ((i, r) in arm.requests.withIndex()) {
+            if (!arms.stillValid(arm)) break // its nonces are about to expire: the rest would be refused anyway
+            var failure: OpError? = null
+            val data: JSONObject? = try {
+                relay(r)
+            } catch (e: OpError) {
+                failure = e
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = OpError(Codes.FAILED, e.message ?: e.javaClass.simpleName)
+                null
+            }
+            arms.delivered(arm, i + 1)
+            if (data == null) {
+                results += ConfirmArms.errorResult(i, failure?.code ?: Codes.FAILED, failure?.message ?: "failed")
+                break
+            }
+            results += ConfirmArms.answerResult(i, data)
+            if (data.optInt("status") !in 200..299) break
+        }
+        return ConfirmArms.eventData(arm.id, results)
     }
 
     /**
@@ -355,6 +452,9 @@ class AgentOps(private val host: AgentHost) {
             throw OpError(code, e.message ?: code)
         }
     }
+
+    private fun armId(a: JSONObject): String =
+        (a.opt("armId") as? String)?.takeIf { NodeHttp.ID.matches(it) } ?: throw invalid("armId must be 1-64 letters, digits or . _ : -")
 
     private fun loginSet(a: JSONObject): JSONObject {
         val serial = UsbLink.normalizeSerial(string(a, "serial")) ?: throw invalid("serial is not an RC32 serial number")
