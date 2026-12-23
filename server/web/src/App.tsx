@@ -25,6 +25,11 @@ import { DevicesPage } from "./pages/devices/DevicesPage";
 import { DevicePage } from "./pages/devices/DevicePage";
 import { NodesPage } from "./pages/nodes/NodesPage";
 import { NodePage } from "./pages/nodes/NodePage";
+import { JobPage } from "./pages/jobs/JobPage";
+import { JobsPage } from "./pages/jobs/JobsPage";
+import { NetworkJobPage } from "./pages/jobs/NetworkJobPage";
+import { TemplatesPage } from "./pages/jobs/TemplatesPage";
+import { FirmwareJobPage, RotateJobPage, TemplateJobPage } from "./pages/jobs/WaveJobPages";
 import { theme } from "./theme";
 
 // Loaded when opened: the map (@xyflow/react) and the admin pages (qrcode...).
@@ -180,6 +185,13 @@ function TailnetRoutes() {
         <Route path="devices/:id/:tab?" element={<DevicePage />} />
         <Route path="nodes" element={<NodesPage />} />
         <Route path="nodes/:id/:tab?" element={<NodePage />} />
+        <Route path="jobs" element={<JobsPage />} />
+        <Route path="jobs/new/network" element={<NetworkJobPage />} />
+        <Route path="jobs/new/template" element={<TemplateJobPage />} />
+        <Route path="jobs/new/firmware" element={<FirmwareJobPage />} />
+        <Route path="jobs/new/rotate" element={<RotateJobPage />} />
+        <Route path="jobs/:id" element={<JobPage />} />
+        <Route path="templates" element={<TemplatesPage />} />
         <Route
           path="topology"
           element={

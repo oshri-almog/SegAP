@@ -11,6 +11,7 @@ import { DASH, formatPct, formatTemp, formatVolts } from "../../lib/format";
 import { linkQuality } from "../../lib/linkQuality";
 import { matchesQuery } from "../../lib/sort";
 import { ApprovalBadge } from "./NodeTrust";
+import { RelayText } from "../jobs/parts";
 
 /**
  * Why a unit is read-only (`manageable` false): no phone reaches it; the phone it is reached through is not
@@ -254,6 +255,11 @@ export function NodesPage() {
                               {n.name}
                             </Anchor>
                             <ReadOnlyBadge node={n} phoneOnline={viaPhoneOnline(n, devices.data)} />
+                            {n.job?.state === "running" && (
+                              <Badge component={Link} to={`/jobs/${n.job.id}`} size="sm" variant="light" color="blue" onClick={(e) => e.stopPropagation()} style={{ cursor: "pointer" }}>
+                                job #{n.job.id}
+                              </Badge>
+                            )}
                           </Group>
                           <Text size="xs" c="dimmed">
                             {[n.board?.toUpperCase(), n.fw ? `fw ${n.fw}` : null, n.ip].filter(Boolean).join(" · ") || DASH}
@@ -276,6 +282,7 @@ export function NodesPage() {
                               {n.via.deviceName}
                             </Anchor>
                             {n.via.approved === false && <ApprovalBadge node={n} />}
+                            <RelayText relay={n.relay} />
                           </Group>
                         ) : (
                           DASH

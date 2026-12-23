@@ -12,12 +12,13 @@
  */
 import { Alert, Badge, Box, Button, Checkbox, Group, JsonInput, List, Modal, NumberInput, Paper, Radio, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconCheck, IconClockHour4, IconDeviceFloppy, IconEye, IconListCheck, IconLock, IconRefresh, IconRotate, IconWand } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCheck, IconClockHour4, IconDeviceFloppy, IconEye, IconListCheck, IconLock, IconRefresh, IconRotate, IconWand, IconWifi } from "@tabler/icons-react";
 import {
   CONFIRM_S_MAX, CONFIRM_S_MIN, diffConfig, guardHits, type GuardHit, type NodeConfigCheck, type NodeConfigPutResult, type NodeSummary,
 } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router";
 import { ApiError, api, seg } from "../../api/client";
 import { humanize, notifyError, notifySuccess, refusalProblems, sentence, unitSaveRefusalTitle } from "../../api/errors";
 import { fetchNodeRevision, qk, useNodeConfig, useNodeHistory } from "../../api/hooks";
@@ -27,6 +28,7 @@ import { DiffView } from "../../components/DiffView";
 import { ErrorAlert, InfoAlert, Loading, RelativeTime } from "../../components/common";
 import { formatDuration } from "../../lib/format";
 import { isObj, jsonEqual } from "../../lib/json";
+import { describeNetworkChange, isNetworkPath, networkChangeFromEdit } from "../../lib/jobs";
 import { Problems } from "../devices/config/shared";
 import { NodeConfigForm } from "./NodeConfigForm";
 
@@ -99,9 +101,29 @@ function SaveNodeDialog({ node, before, after, baseRev, saving, guardFromServer,
     if (timer !== null && confirmS === null) setConfirmS(timer);
   }, [timer]);
   const missing = guard.filter((g) => !acked.has(g.rule));
+  const navigate = useNavigate();
+  // an AP's HaLow network keys go to every station with it: a network job, not a save of the AP alone
+  const networkChange = useMemo(() => (node.halowMode === "ap" ? networkChangeFromEdit(before, after) : null), [node.halowMode, before, after]);
+  const networkOnly = useMemo(() => diffConfig(before, after).changed.every(isNetworkPath), [before, after]);
   return (
     <Modal opened onClose={onClose} title="Save the unit's configuration" size="xl">
       <Stack gap="md">
+        {networkChange && (
+          <Alert color="blue" variant="light" icon={<IconWifi size={18} />} title="This changes the HaLow network: make it a network job">
+            <Stack gap="xs">
+              <Text size="sm">
+                You change {describeNetworkChange(networkChange)} on this access point. Saved here alone, its stations lose it until someone changes
+                each of them. A network job changes the AP and every station it lists together: stations first with a longer revert timer, the AP
+                last, confirmed only once every unit is back{networkOnly ? "" : " (it carries only the network keys: save your other edits separately)"}.
+              </Text>
+              <Group>
+                <Button size="xs" leftSection={<IconWifi size={14} />} onClick={() => navigate(`/jobs/new/network?ap=${encodeURIComponent(node.id)}`, { state: { change: networkChange } })}>
+                  Make it a network job
+                </Button>
+              </Group>
+            </Stack>
+          </Alert>
+        )}
         <DiffView before={before} after={after} beforeLabel="unit" afterLabel="your edit" />
         {c && (
           <Stack gap={4}>
@@ -302,6 +324,7 @@ export function PendingBanners({ node, onChanged }: { node: NodeSummary; onChang
 
 export function NodeConfigTab({ node }: { node: NodeSummary }) {
   const { isOperator, isAdmin } = useRole();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const [secrets, setSecrets] = useState(false);
   const cfg = useNodeConfig(node.id, secrets);
@@ -324,8 +347,10 @@ export function NodeConfigTab({ node }: { node: NodeSummary }) {
   // the server refuses every change through a phone not approved for the unit (403 node_unapproved)
   const unapproved = node.via?.approved === false;
   const pendingOpen = !!node.mgmt?.pending && !node.mgmt.pending.finishedAt;
+  const inJob = node.job && node.job.state === "running" ? node.job : null;
   const cantSave = !node.online ? "The unit is offline" : unapproved ? `The phone it is reached through (${node.via?.deviceName}) is not approved for this unit`
-    : pendingOpen ? "A change is waiting for its confirm: confirm or revert it first" : null;
+    : pendingOpen ? "A change is waiting for its confirm: confirm or revert it first"
+    : inJob ? `The unit is in job #${inJob.id}: no other change until it ends` : null;
   const remoteChanged = !!cfg.data && loadedRev !== null && cfg.data.rev !== loadedRev && dirty;
 
   useEffect(() => {
@@ -469,6 +494,13 @@ export function NodeConfigTab({ node }: { node: NodeSummary }) {
                 onChange={(e) => setSecrets(e.currentTarget.checked)}
                 thumbIcon={secrets ? <IconEye size={10} /> : <IconLock size={10} />}
               />
+            </Tooltip>
+          )}
+          {isOperator && node.halowMode === "ap" && (
+            <Tooltip label="The AP and every station it lists together (a network job)" withArrow>
+              <Button variant="default" size="xs" leftSection={<IconWifi size={14} />} onClick={() => navigate(`/jobs/new/network?ap=${encodeURIComponent(node.id)}`)}>
+                Change the HaLow network…
+              </Button>
             </Tooltip>
           )}
           <Button variant="default" size="xs" leftSection={<IconRefresh size={14} />} onClick={() => void reload()} loading={cfg.isFetching} disabled={dirty}>

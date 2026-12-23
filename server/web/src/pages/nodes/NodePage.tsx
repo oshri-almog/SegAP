@@ -1,9 +1,9 @@
 import { Badge, Button, Group, Modal, PasswordInput, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
-import { IconChartLine, IconKey, IconListDetails, IconLock, IconMapPin, IconPencil, IconSettings, IconTool, IconUsb } from "@tabler/icons-react";
+import { IconChartLine, IconKey, IconListDetails, IconLock, IconMapPin, IconPencil, IconRoute, IconSettings, IconStack2, IconTool, IconUsb } from "@tabler/icons-react";
 import type { NodeSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { api, seg } from "../../api/client";
 import { notifySuccess } from "../../api/errors";
 import { qk, useNode } from "../../api/hooks";
@@ -152,6 +152,16 @@ export function NodePage() {
                     </Badge>
                   )}
                   {site && <Badge variant="outline" color="gray">{site}</Badge>}
+                  {n.job && (
+                    <Badge component={Link} to={`/jobs/${n.job.id}`} variant="light" color={n.job.state === "running" ? "blue" : "gray"} leftSection={<IconStack2 size={12} />} style={{ cursor: "pointer" }}>
+                      in job #{n.job.id}
+                    </Badge>
+                  )}
+                  {n.relay && (
+                    <Badge component={Link} to={`/nodes/${n.relay.nodeId}`} variant="outline" color="indigo" leftSection={<IconRoute size={12} />} style={{ cursor: "pointer", textTransform: "none" }}>
+                      through {n.relay.name}
+                    </Badge>
+                  )}
                 </Group>
               }
               subtitle={[n.board?.toUpperCase(), n.backend, n.fw ? `firmware ${n.fw}` : null, n.halowMode ? `HaLow ${n.halowMode}` : null, n.ip, n.factoryMac]

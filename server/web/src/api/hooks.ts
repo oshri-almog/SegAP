@@ -122,7 +122,22 @@ export const qk = {
   tailscaleDevices: ["tailscale", "devices"] as const,
   tailscaleCredentials: ["tailscale", "credentials"] as const,
   tailscaleFunnel: ["tailscale", "funnel"] as const,
+  /* Phase 2: jobs (network changes, templates in waves, rotations, firmware rollouts) and templates */
+  jobsAll: ["jobs"] as const,
+  jobLists: ["jobs", "list"] as const,
+  jobs: (f: JobFilters) => ["jobs", "list", f.kind ?? null, f.state ?? null, f.nodeId ?? null] as const,
+  job: (id: string) => ["jobs", "detail", id] as const,
+  templates: ["templates", "list"] as const,
+  template: (id: string) => ["templates", "detail", id] as const,
+  channels: (nodeId: string, region: string) => ["nodes", "channels", nodeId, region] as const,
 };
+
+/** GET /jobs filters. */
+export interface JobFilters {
+  kind?: string | null;
+  state?: string | null;
+  nodeId?: string | null;
+}
 
 export interface CoverageParams {
   cellM: number;
