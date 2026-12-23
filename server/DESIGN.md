@@ -563,6 +563,24 @@ reached by their address through the phone (`node.http`); the tunnel through the
   `rev`/`if_rev`, commit-confirm and firmware verify (timers scaled for tests), and a relay with `node.sign` and
   `usb.pair`; the tests run against it.
 
+**Tested on hardware (2026-12-23), end to end with the live server**, on a private test HaLow network (an RC32 as its
+AP, its own SSID and a non-default password, channel 44) next to the user's own network:
+- **A USB board through a router:** the server reached the RC32 on the GL-MT1300's USB through segapd. After an admin
+  approved the router for the unit, *Prepare* (`usb.pair` over the board's console) paired it (proof and key ID
+  checked), set a new random admin password and rescue AP password (kept encrypted) and turned automatic updates on.
+  Then, signed: a read with masked secrets; a plain change sent as one key path and applied live; a guarded change
+  (HaLow power) refused until acknowledged, then confirmed by the server within about 40 s of the unit's restart; the
+  same change left unconfirmed with a 60 s timer: the unit reverted by itself and the server recorded `reverted`; the
+  unit moved to the test network by a guarded change whose HaLow password went AES-GCM-encrypted (never in the server's
+  log), confirmed by reading it back over USB.
+- **Stations over HaLow (route B):** two stations (an RC32 with two uplinks and a XIAO) were "visited" (a non-default
+  admin password, remote admin off, automatic updates on, the test network); the server reached them through the
+  router and its USB RC32 (a fellow station: the stations saw its HaLow address, their uplink side). Unsigned admin
+  requests there stayed 403. The server paired both over HaLow inside the 30-minute window (Basic with the login an
+  admin gave it, through the admin-approved router), and the window closed once paired. A wrong HaLow password with a
+  120 s timer: the station dropped off, reverted by itself and was back about 150 s later, recorded `reverted`;
+  guarded and plain changes on both stations confirmed by the server within 11-30 s.
+
 Still open (Phase 2): the network job (an AP's radio change with every station first), templates and waves, firmware
 rollout across units, a pre-signed confirm the agent delivers if the WebSocket drops, routing through the RC32's tunnel,
 server-hosted firmware images. Positions from the clients sharing (`lat`/`lon`) are not used yet.
