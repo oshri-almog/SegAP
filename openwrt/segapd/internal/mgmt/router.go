@@ -23,7 +23,7 @@ import (
 type RouterHost struct {
 	// Release is the upgrade from a release (segapd.upgrade); nil: the ops answer unavailable.
 	Release *remoteup.Options
-	Ctl *apply.Controller
+	Ctl     *apply.Controller
 	// Sys runs the read-only commands (not logged): ubus, logread, ping, df.
 	Sys system.System
 	// Log is segapd's own log (logs.get app).
@@ -131,6 +131,10 @@ func (h *RouterHost) SetBoardLogin(s, u, p string) error { return h.Ctl.Usb.Logi
 func (h *RouterHost) BoardLogin(serial string) (string, string) {
 	l := h.Ctl.Usb.Logins.Get(serial)
 	return l.User, l.Pass
+}
+
+func (h *RouterHost) PairBoard(serial string, plan usb.PairPlan) (*usb.PairOutcome, error) {
+	return h.Ctl.Usb.Pair(serial, plan)
 }
 
 func (h *RouterHost) LinkOfSerial(serial string) string {

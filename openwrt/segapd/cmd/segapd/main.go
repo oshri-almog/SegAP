@@ -34,11 +34,11 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/daemon"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/upgrade"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )

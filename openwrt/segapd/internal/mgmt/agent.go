@@ -22,6 +22,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
 // TailnetNode is the router-level Tailscale node (P5b) of a router that enrolled through the server's public
@@ -844,6 +845,8 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 			return outcome{err: err}
 		}
 		return outcome{data: map[string]any{}}
+	case "usb.pair":
+		return a.usbPair(args, timeout)
 	case "ts.authkey":
 		group, err := argString(args, "group")
 		if err != nil {
@@ -899,6 +902,27 @@ func (a *Agent) logs(args map[string]json.RawMessage) outcome {
 	return outcome{err: invalid("kind must be app, radio or usb")}
 }
 
+// usbPair is usb.pair (server/PROTOCOL.md): prepare a board on the router's USB for management over its console.
+func (a *Agent) usbPair(args map[string]json.RawMessage, reqTimeout time.Duration) outcome {
+	plan, serial, err := ParsePairArgs(args)
+	if err != nil {
+		return outcome{err: err}
+	}
+	// Several console exchanges: an answer the server stopped waiting for would lose a pairing.
+	if reqTimeout < MinPairTimeout {
+		return outcome{err: invalid("usb.pair needs timeoutMs of at least %d", MinPairTimeout.Milliseconds())}
+	}
+	res, err := a.Host.PairBoard(serial, plan)
+	if err != nil {
+		var pe *usb.PairError
+		if errors.As(err, &pe) {
+			return outcome{err: &OpError{Code: pe.Code, Message: pe.Message}}
+		}
+		return outcome{err: err}
+	}
+	return outcome{data: res}
+}
+
 func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Duration) outcome {
 	r, err := parseRelay(args, reqTimeout)
 	if err != nil {
@@ -908,14 +932,19 @@ func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Durati
 	if err != nil {
 		return outcome{err: err}
 	}
-	headers := [][2]string{{"X-Requested-With", "SegAP"}, {"Cache-Control", "no-cache"}}
-	login := r.auth
-	if login == nil && loginSerial != "" {
-		u, p := a.Host.BoardLogin(loginSerial)
-		login = &[2]string{u, p}
-	}
-	if login != nil {
-		headers = append(headers, [2]string{"Authorization", "Basic " + basicAuth(login[0], login[1])})
+	headers := [][2]string{{"X-Requested-With", "SegAP"}, {"Cache-Control", "no-cache"}, {"Accept-Encoding", "identity"}}
+	if r.authHeader != "" {
+		// A signed request carries its own proof: never Basic auth with it (docs/MGMT.md §11).
+		headers = append(headers, [2]string{AuthHeader, r.authHeader})
+	} else {
+		login := r.auth
+		if login == nil && loginSerial != "" {
+			u, p := a.Host.BoardLogin(loginSerial)
+			login = &[2]string{u, p}
+		}
+		if login != nil {
+			headers = append(headers, [2]string{"Authorization", "Basic " + basicAuth(login[0], login[1])})
+		}
 	}
 	var body []byte
 	if r.method == "POST" {
@@ -947,7 +976,7 @@ func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Durati
 	if len(resp) > MaxRelayBody {
 		return outcome{err: &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}}
 	}
-	return outcome{data: relayResult(head.Code, head.Header["content-type"], resp)}
+	return outcome{data: relayResult(head.Code, head.Header["content-type"], resp, head.Header)}
 }
 
 // ---------------------------------------------------------------- confirming the server's changes

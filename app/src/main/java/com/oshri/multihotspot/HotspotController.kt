@@ -43,7 +43,10 @@ import com.oshri.multihotspot.model.suggestUsbLink
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.withSettingsOf
 import com.oshri.multihotspot.rc32.ConsoleReply
+import com.oshri.multihotspot.rc32.Rc32ConfigChange
+import com.oshri.multihotspot.rc32.Rc32Events
 import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import com.oshri.multihotspot.rc32.Rc32Status
 import com.oshri.multihotspot.rc32.UsbOps
 import com.oshri.multihotspot.service.HotspotService
@@ -966,15 +969,17 @@ object HotspotController {
         val c = _config.value
         val link = c.usbLink(id) ?: return "That USB link no longer exists"
         if (link.mode == mode) return null
-        val target = link.copy(mode = mode)
+        // A managed HaLow network ends when the RC32 becomes the router: its HaLow LAN gets its NAT back.
+        val restoreNat = link.managedHalow && mode == UsbLinkMode.RC32_ROUTER
+        val target = link.copy(mode = mode, managedHalow = link.managedHalow && !restoreNat)
         val candidate = c.copy(usbLinks = c.usbLinks.map { if (it.id == id) target else it })
         UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return it.joinToString("\n") }
         val what = if (mode == UsbLinkMode.PHONE_ROUTER) "Switching the RC32 to uplink mode... (about 15 s)"
             else "Switching the RC32 to LAN mode... (about 15 s)"
         return rc32Op(id, what) {
-            pushMode(target, null) ?: run {
+            pushMode(target, null, halowNat = if (restoreNat) true else null) ?: run {
                 val now = _config.value
-                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode) else it }))
+                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode, managedHalow = target.managedHalow) else it }))
                 null
             }
         }
@@ -1024,7 +1029,7 @@ object HotspotController {
             val k = UsbOps.freeRc32Octet(_config.value, _usb.value, engine.liveSubnets(), current)
                 ?: return@rc32Op "No free subnet in 192.168.170-249.x"
             _usbSwitching.update { it + (id to "Moving the RC32 to 192.168.$k.0/24... (about 15 s)") }
-            confirmed(engine.usbConsole(link.serial, UsbOps.moveSubnetCommand(k)))
+            consoleSet(link.serial, UsbOps.moveSubnetCommand(k))
         }
     }
 
@@ -1037,7 +1042,7 @@ object HotspotController {
         val s = UsbLink.normalizeSerial(serial) ?: return "'$serial' is not an RC32 serial number"
         val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
         return rc32Op(key, "Setting the RC32's password... (it restarts, about 15 s)") {
-            confirmed(engine.usbConsole(s, UsbOps.passwordCommand(newPass))) ?: run {
+            consoleSet(s, UsbOps.passwordCommand(newPass)) ?: run {
                 Rc32Manager.logins.set(s, Rc32Manager.logins.get(s).user, newPass)
                 null
             }
@@ -1177,10 +1182,11 @@ object HotspotController {
     }
 
     /**
-     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing). [known]: its
-     * status if just read. Hold [consoleLock]. @return null, or why not.
+     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing; a managed HaLow
+     * network's NAT off again). [known]: its status if just read. [halowNat]: NAT on its HaLow LAN to set instead.
+     * Hold [consoleLock]. @return null, or why not.
      */
-    private suspend fun pushMode(link: UsbLink, known: Rc32Status?): String? {
+    private suspend fun pushMode(link: UsbLink, known: Rc32Status?, halowNat: Boolean? = null): String? {
         val st = known ?: readStatus(link.serial).getOrElse { return it.message }
         if (st.paused) return "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
         var sendWanAdmin = false
@@ -1190,7 +1196,105 @@ object HotspotController {
             val cfg = engine.usbConsole(link.serial, "config").json
             sendWanAdmin = cfg?.optJSONObject("usb")?.has("wan_admin") != true
         }
-        return confirmed(engine.usbConsole(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin)))
+        val nat = halowNat ?: if (link.isPhoneRouter && link.managedHalow) false else null
+        return consoleSet(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin, nat))
+    }
+
+    /**
+     * What turning link [id]'s managed HaLow network on or off ([on]) would take, from its RC32's own config read
+     * over its console now: problems that stop it, warnings for the user (UsbOps.managedHalowPlan).
+     */
+    suspend fun checkManagedHalow(id: String, on: Boolean): Result<UsbOps.ManagedHalowPlan> {
+        val link = _config.value.usbLink(id) ?: return Result.failure(IllegalStateException("That USB link no longer exists"))
+        if (_root.value != true) return Result.failure(IllegalStateException(USB_NEEDS_ROOT))
+        return appScope.async {
+            consoleLock.withLock {
+                val st = readStatus(link.serial).getOrElse { return@withLock Result.failure(it) }
+                if (st.paused) return@withLock Result.failure(IllegalStateException("The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"))
+                val cfg = engine.usbConsole(link.serial, "config").json
+                    ?: return@withLock Result.failure(IllegalStateException("The RC32 didn't send its settings over USB"))
+                Result.success(UsbOps.managedHalowPlan(link, cfg, on))
+            }
+        }.await()
+    }
+
+    /**
+     * Turns link [id]'s managed HaLow network on or off ("Phone is the router" links): NAT on the RC32's HaLow LAN off
+     * (or back on) over its console, the RC32 restarts; turned on, that LAN is listed behind the RC32 so the phone
+     * routes it (and its devices reach the internet through the phone). Checked again first: nothing changes on a
+     * problem. @return null, or why not.
+     */
+    suspend fun setManagedHalow(id: String, on: Boolean): String? {
+        val link = _config.value.usbLink(id) ?: return "That USB link no longer exists"
+        if (link.managedHalow == on) return null
+        val what = if (on) "Turning off NAT on the RC32's HaLow network... (it restarts, about 15 s)"
+            else "Turning NAT back on on the RC32's HaLow network... (it restarts, about 15 s)"
+        return rc32Op(id, what) {
+            val st = readStatus(link.serial).getOrElse { return@rc32Op it.message }
+            if (st.paused) return@rc32Op "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
+            val cfg = engine.usbConsole(link.serial, "config").json ?: return@rc32Op "The RC32 didn't send its settings over USB"
+            val now = _config.value
+            val current = now.usbLink(id) ?: return@rc32Op "That USB link no longer exists"
+            val plan = UsbOps.managedHalowPlan(current, cfg, on)
+            if (plan.problems.isNotEmpty()) return@rc32Op plan.problems.joinToString("\n")
+            val lan = plan.halowLan?.takeIf { on && it !in current.remoteSubnets }
+            val target = current.copy(managedHalow = on, remoteSubnets = if (lan != null) current.remoteSubnets + lan else current.remoteSubnets)
+            val candidate = now.copy(usbLinks = now.usbLinks.map { if (it.id == id) target else it })
+            UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return@rc32Op it.joinToString("\n") }
+            consoleSet(link.serial, plan.command) ?: run {
+                val latest = _config.value
+                updateConfig(latest.copy(usbLinks = latest.usbLinks.map {
+                    if (it.id == id) it.copy(managedHalow = on, remoteSubnets = if (lan != null && lan !in it.remoteSubnets) it.remoteSubnets + lan else it.remoteSubnets)
+                    else it
+                }))
+                null
+            }
+        }
+    }
+
+    /**
+     * Sends a "config set" [line] to the board with [serial] over its console: null if it confirmed (reported to the
+     * management server as rc32.config.changed), else why not. Hold [consoleLock].
+     */
+    private suspend fun consoleSet(serial: String, line: String): String? {
+        val r = engine.usbConsole(serial, line)
+        return confirmed(r) ?: run {
+            Rc32Events.configChanged(Rc32ConfigChange(serial, Rc32Events.VIA_CONSOLE, Rc32Events.consoleKeys(line), r.result != "OK saved, applied"))
+            null
+        }
+    }
+
+    /**
+     * Prepares the board with [serial] for management over its USB console ([Rc32Prepare]: Prepare for management,
+     * and the server's usb.pair). It needn't have a link, nor USB networking. [fromServer]: the server's usb.pair,
+     * whose answer says what changed (no rc32.config.changed for it). Fails with a [Rc32Prepare.PrepareError].
+     */
+    suspend fun prepareRc32(serial: String, plan: Rc32Prepare.Plan, fromServer: Boolean = false): Result<Rc32Prepare.Outcome> {
+        val s = UsbLink.normalizeSerial(serial) ?: return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.INVALID, "'$serial' is not an RC32 serial number"))
+        if (_root.value != true) return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, USB_NEEDS_ROOT))
+        if (_usb.value?.device(s)?.tty == null) {
+            return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, "No RC32 $s with a USB console is plugged into this phone"))
+        }
+        val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
+        _usbSwitching.value[key]?.let { busy ->
+            return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.BUSY,
+                "Wait until the RC32 has finished: ${busy.substringBefore("...").replaceFirstChar { it.lowercase() }}"))
+        }
+        var outcome: Rc32Prepare.Outcome? = null
+        var failure: Rc32Prepare.PrepareError? = null
+        val err = rc32Op(key, "Preparing the RC32 for management... (it restarts, about 15 s)") {
+            try {
+                outcome = Rc32Prepare.run(s, plan, { line -> engine.usbConsole(s, line) }, Rc32Manager.logins) { change ->
+                    if (!fromServer) Rc32Events.configChanged(change)
+                }
+                null
+            } catch (e: Rc32Prepare.PrepareError) {
+                failure = e
+                e.message
+            }
+        }
+        outcome?.let { return Result.success(it) }
+        return Result.failure(failure ?: Rc32Prepare.PrepareError(Rc32Prepare.Kind.FAILED, err ?: "Something went wrong talking to the RC32"))
     }
 
     /** null if the board confirmed a "config set" ("OK saved, rebooting" / "OK saved, applied"), else why not. */

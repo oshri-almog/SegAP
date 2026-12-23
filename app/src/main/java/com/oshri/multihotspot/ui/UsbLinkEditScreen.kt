@@ -133,6 +133,15 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
     var fillMessage by remember { mutableStateOf<String?>(null) }
     // Something that lets more in while the RC32 still has its factory password: asked first (see below).
     var confirmRisk by remember { mutableStateOf<(() -> Unit)?>(null) }
+    // Managed HaLow network: the state asked for, what the RC32's config says about it (read over USB), and an error.
+    var askManaged by remember { mutableStateOf<Boolean?>(null) }
+    var managedPlan by remember { mutableStateOf<Result<UsbOps.ManagedHalowPlan>?>(null) }
+    var managedError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(askManaged) {
+        val on = askManaged ?: return@LaunchedEffect
+        managedPlan = null
+        managedPlan = HotspotController.checkManagedHalow(id, on)
+    }
 
     val switching = switchingAll[id]
     val plugged = usb?.device(serial) != null
@@ -275,6 +284,16 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                         "Devices on the RC32 side reach your tailnet (100.x) through the phone. Requires the Tailscale app on this phone to be connected.",
                         tailscale,
                     ) { tailscale = it }
+
+                    SectionLabel("Management server")
+                    SwitchRow(
+                        "Managed HaLow network",
+                        "The management server reaches the units on the RC32's HaLow network through this phone: NAT on that network is " +
+                            "off and the phone routes it. Applies at once (the RC32 restarts); save other changes first.",
+                        saved.managedHalow,
+                    ) { on -> if (plugged && switching == null) { managedError = null; askManaged = on } }
+                    if (!plugged) Hint("Plug the RC32 in to change it: SegAP sets the RC32 over USB.")
+                    managedError?.let { Hint(it, error = true) }
                 } else {
                     SectionLabel("Internet")
                     SwitchRow(
@@ -444,6 +463,47 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                 }) { Text("Switch") }
             },
             dismissButton = { TextButton(onClick = { askDirection = null }) { Text("Cancel") } },
+        )
+    }
+
+    askManaged?.let { on ->
+        val plan = managedPlan
+        AlertDialog(
+            onDismissRequest = { askManaged = null },
+            title = { Text(if (on) "Turn on the managed HaLow network?" else "Turn off the managed HaLow network?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(managedHalowIntro(on))
+                    when {
+                        plan == null -> {
+                            Text("Asking the RC32 over USB...", style = MaterialTheme.typography.bodySmall)
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        plan.isFailure -> Hint("Couldn't ask the RC32: ${plan.exceptionOrNull()?.message ?: "no answer"}", error = true)
+                        else -> {
+                            val p = plan.getOrThrow()
+                            p.problems.forEach { Hint(it, error = true) }
+                            p.warnings.forEach { Hint(it, error = true) }
+                            if (on && p.problems.isEmpty()) p.halowLan?.let { Hint("Its HaLow network $it is listed under Networks behind the RC32.") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = plan?.getOrNull()?.problems?.isEmpty() == true,
+                    onClick = {
+                        askManaged = null
+                        scope.launch {
+                            managedError = HotspotController.setManagedHalow(id, on)
+                            // Shown here; the card in the Networks tab needn't repeat it.
+                            if (managedError != null) HotspotController.clearUsbError(id)
+                            else subnets = HotspotController.config.value.usbLink(id)?.remoteSubnets ?: subnets
+                        }
+                    },
+                ) { Text(if (on) "Turn on" else "Turn off") }
+            },
+            dismissButton = { TextButton(onClick = { askManaged = null }) { Text("Cancel") } },
         )
     }
 

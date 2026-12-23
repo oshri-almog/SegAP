@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +54,8 @@ type Host interface {
 	TsLogout(group string, until time.Time) (string, error)
 	BoardSerials() []string
 	LinkOfSerial(serial string) string
+	// PairBoard prepares the board with serial for management over its USB console (usb.pair).
+	PairBoard(serial string, plan usb.PairPlan) (*usb.PairOutcome, error)
 }
 
 // Upgrader is a Host that can upgrade SegAP from a release (segapd.upgrade, segapd.upgrade.status,
@@ -198,13 +201,29 @@ func ms(s string) any {
 
 // node.http limits.
 const (
-	MaxRelayBody     = 256 * 1024
-	maxRelayTimeout  = 60 * time.Second
-	defRelayTimeout  = 10 * time.Second
-	maxRelayQuery    = 32
-	maxRelayPathLen  = 200
-	maxRelayCTypeLen = 100
+	MaxRelayBody        = 256 * 1024
+	maxRelayTimeout     = 60 * time.Second
+	defRelayTimeout     = 10 * time.Second
+	maxRelayQuery       = 32
+	maxRelayPathLen     = 200
+	maxRelayCTypeLen    = 100
+	maxRelayHeaderValue = 512
+	maxReplyHeaders     = 16
+	maxReplyHeaderValue = 1024
 )
+
+// AuthHeader is HaLowRouter's signed-management header (docs/MGMT.md §3 in the firmware repo): the only request
+// header the server may pass through node.http.
+const AuthHeader = "X-HLR-Auth"
+
+// dangerousPaths wipe or strand a unit (factory reset, USB flashing mode, forgetting its management key): relayed
+// only when the server marks the call dangerous (docs/MGMT.md §11).
+var dangerousPaths = map[string]bool{"/api/factory": true, "/api/usb/flashmode": true, "/api/mgmt/unpair": true}
+
+// IsDangerousPath: one of dangerousPaths, in any case, with or without trailing slashes.
+func IsDangerousPath(p string) bool {
+	return dangerousPaths[strings.ToLower(strings.TrimRight(p, "/"))]
+}
 
 var relayPathRe = regexp.MustCompile(`^/api/[A-Za-z0-9._~\-/]*$`)
 
@@ -233,6 +252,35 @@ type relayReq struct {
 	contentType string
 	auth        *[2]string
 	timeout     time.Duration
+	// authHeader is the server's X-HLR-Auth ("" for an unsigned request): never with Basic auth.
+	authHeader string
+	dangerous  bool
+}
+
+// EncodeQuery is the query as segapd sends it (the app does the same): keys in ascending byte order, each key and
+// value percent-encoded with %20 for a space. A signed request's canonical arguments are in the order sent
+// (docs/MGMT.md §3), so the server signs them sorted by key.
+func EncodeQuery(q map[string]string) string {
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(queryEscape(k))
+		b.WriteByte('=')
+		b.WriteString(queryEscape(q[k]))
+	}
+	return b.String()
+}
+
+// queryEscape is url.QueryEscape with %20 for a space (a literal "+" is %2B already).
+func queryEscape(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
 func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayReq, error) {
@@ -283,7 +331,7 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 		if len(q) > maxRelayQuery {
 			return nil, invalid("at most %d query parameters", maxRelayQuery)
 		}
-		v := url.Values{}
+		v := map[string]string{}
 		for k, x := range q {
 			var s string
 			switch y := x.(type) {
@@ -299,9 +347,9 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 			if k == "" || len(k) > 64 || len(s) > 1024 {
 				return nil, invalid("query parameter too long")
 			}
-			v.Set(k, s)
+			v[k] = s
 		}
-		r.query = v.Encode()
+		r.query = EncodeQuery(v)
 	}
 	if raw, ok := a["body"]; ok && strings.TrimSpace(string(raw)) != "null" {
 		var s string
@@ -347,7 +395,103 @@ func parseRelay(a map[string]json.RawMessage, reqTimeout time.Duration) (*relayR
 	if r.timeout < time.Second {
 		r.timeout = time.Second
 	}
+	if err := parseRelayHeaders(a, r); err != nil {
+		return nil, err
+	}
+	if r.authHeader != "" && r.auth != nil {
+		return nil, invalid("auth (Basic) can't go with a signed request (%s)", AuthHeader)
+	}
+	if raw, ok := a["dangerous"]; ok && strings.TrimSpace(string(raw)) != "null" {
+		if json.Unmarshal(raw, &r.dangerous) != nil {
+			return nil, invalid("dangerous must be true or false")
+		}
+	}
+	if IsDangerousPath(r.path) && !r.dangerous {
+		return nil, &OpError{Code: CodeForbidden, Message: r.path + " is refused unless the server marks the call dangerous"}
+	}
 	return r, nil
+}
+
+// parseRelayHeaders reads headers: only X-HLR-Auth (any case), a printable ASCII value; anything else is refused.
+func parseRelayHeaders(a map[string]json.RawMessage, r *relayReq) error {
+	raw, ok := a["headers"]
+	if !ok || strings.TrimSpace(string(raw)) == "null" {
+		return nil
+	}
+	var h map[string]json.RawMessage
+	if json.Unmarshal(raw, &h) != nil || h == nil {
+		return invalid("headers must be an object")
+	}
+	// Duplicate names differing in case only: Go's decoder keeps one, so count them in the raw text too.
+	seen := 0
+	for k, v := range h {
+		if !strings.EqualFold(k, AuthHeader) {
+			return invalid("headers.%s isn't passed on (only %s)", clip(k, 64), AuthHeader)
+		}
+		seen++
+		var s string
+		if json.Unmarshal(v, &s) != nil {
+			return invalid("headers.%s must be a string", AuthHeader)
+		}
+		if s == "" || len(s) > maxRelayHeaderValue || strings.ContainsFunc(s, func(c rune) bool { return c < ' ' || c > '~' }) {
+			return invalid("headers.%s is not valid", AuthHeader)
+		}
+		r.authHeader = s
+	}
+	if seen > 1 || countKeys(raw) > seen {
+		return invalid("headers.%s is given twice", AuthHeader)
+	}
+	return nil
+}
+
+// countKeys is the number of members in a JSON object's text (duplicates included); -1 if it isn't one.
+func countKeys(raw json.RawMessage) int {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return -1
+	}
+	n := 0
+	for dec.More() {
+		if _, err := dec.Token(); err != nil {
+			return -1
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return -1
+		}
+		n++
+	}
+	return n
+}
+
+// ReplyHeaders are the answer's X-HLR-* headers, the only ones passed back: X-HLR-RSig and X-HLR-Next under those
+// names (docs/MGMT.md §5), any other X-HLR-* header in lower case. At most 16; values that aren't printable ASCII
+// (or are longer than 1024) are left out. head's names are in lower case already (usb.ReadHead).
+func ReplyHeaders(header map[string]string) map[string]string {
+	names := make([]string, 0, len(header))
+	for k := range header {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	out := map[string]string{}
+	for _, k := range names {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if !strings.HasPrefix(lower, "x-hlr-") || len(out) >= maxReplyHeaders {
+			continue
+		}
+		v := strings.TrimSpace(header[k])
+		if len(v) > maxReplyHeaderValue || strings.ContainsFunc(v, func(c rune) bool { return c < ' ' || c > '~' }) {
+			continue
+		}
+		switch lower {
+		case "x-hlr-rsig":
+			lower = "X-HLR-RSig"
+		case "x-hlr-next":
+			lower = "X-HLR-Next"
+		}
+		out[lower] = v
+	}
+	return out
 }
 
 func isPrivate(ip net.IP) bool {
@@ -361,8 +505,10 @@ func inCIDR(ip net.IP, cidr string) bool {
 }
 
 // resolveRelay is where a call may go, and whose saved login it may use ("" none): a serial is the board of an up
-// link (its saved login); an IP must be a private address inside a link's own subnet, its networks behind the
-// board, or listed in the board's /api/clients (never with a saved login), or the board's own address on the link.
+// link (its saved login); an IP must be a private address inside a link's own subnet or a network segapd routes
+// behind the board now (never with a saved login), or the board's own address on the link (its saved login on port
+// 80 only). What a board merely lists in its /api/clients, or a link's settings list without segapd routing it, is
+// no target.
 func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, loginSerial string, err error) {
 	if r.serial != "" {
 		for _, b := range boards {
@@ -393,6 +539,9 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 	}
 	for _, b := range up {
 		if b.Peer == r.ip {
+			if r.port != 80 {
+				return r.ip, r.port, "", nil
+			}
 			return r.ip, r.port, b.Serial, nil
 		}
 	}
@@ -401,14 +550,100 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 		for _, s := range b.Remotes {
 			ok = ok || inCIDR(ip, s)
 		}
-		for _, l := range b.Listed {
-			ok = ok || l == r.ip
-		}
 		if ok {
 			return r.ip, r.port, "", nil
 		}
 	}
-	return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " isn't on one of this router's board links or their HaLow networks"}
+	return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " isn't on one of this router's board links or the networks routed behind them"}
+}
+
+// ---------------------------------------------------------------- usb.pair (the app's AgentOps.usbPair)
+
+// MinPairTimeout is the least request timeout usb.pair accepts (PROTOCOL.md asks for 60 s).
+const MinPairTimeout = 30 * time.Second
+
+// ParsePairArgs reads usb.pair's args: serial (required), serverPub (64 lowercase hex), adminPass / apPass (the
+// passwords to set, else random ones), setAdminPass / setApPass (default true), autoUpdate (default true; null
+// leaves sys.auto_update as it is).
+func ParsePairArgs(a map[string]json.RawMessage) (usb.PairPlan, string, error) {
+	var plan usb.PairPlan
+	s, _ := argString(a, "serial")
+	serial := config.NormalizeSerial(s)
+	if serial == "" {
+		return plan, "", invalid("serial is not an RC32 serial number")
+	}
+	optString := func(key string) (string, bool, error) {
+		raw, ok := a[key]
+		if !ok || strings.TrimSpace(string(raw)) == "null" {
+			return "", false, nil
+		}
+		var v string
+		if json.Unmarshal(raw, &v) != nil {
+			return "", false, invalid("%s must be a string", key)
+		}
+		return v, true, nil
+	}
+	optBool := func(key string, def bool) (bool, error) {
+		raw, ok := a[key]
+		if !ok {
+			return def, nil
+		}
+		var b bool
+		if json.Unmarshal(raw, &b) != nil {
+			return false, invalid("%s must be true or false", key)
+		}
+		return b, nil
+	}
+	pub, hasPub, err := optString("serverPub")
+	if err != nil {
+		return plan, "", err
+	}
+	if hasPub && !usb.ServerPubOK(pub) {
+		return plan, "", invalid("serverPub must be 64 lowercase hex digits (an X25519 public key)")
+	}
+	plan.ServerPub = pub
+	if plan.SetAdmin, err = optBool("setAdminPass", true); err != nil {
+		return plan, "", err
+	}
+	if plan.SetAP, err = optBool("setApPass", true); err != nil {
+		return plan, "", err
+	}
+	admin, hasAdmin, err := optString("adminPass")
+	if err != nil {
+		return plan, "", err
+	}
+	if hasAdmin {
+		if !plan.SetAdmin {
+			return plan, "", invalid("adminPass with setAdminPass false")
+		}
+		if p := usb.AdminPassProblem(admin); p != "" {
+			return plan, "", invalid("adminPass: %s", strings.ToLower(p))
+		}
+		plan.AdminPass = admin
+	}
+	ap, hasAP, err := optString("apPass")
+	if err != nil {
+		return plan, "", err
+	}
+	if hasAP {
+		if !plan.SetAP {
+			return plan, "", invalid("apPass with setApPass false")
+		}
+		if p := usb.APPassProblem(ap); p != "" {
+			return plan, "", invalid("apPass: %s", p)
+		}
+		plan.APPass = ap
+	}
+	on := true
+	plan.AutoUpdate = &on
+	if raw, ok := a["autoUpdate"]; ok {
+		if strings.TrimSpace(string(raw)) == "null" {
+			plan.AutoUpdate = nil
+		} else if json.Unmarshal(raw, &on) != nil {
+			return plan, "", invalid("autoUpdate must be true, false or null")
+		}
+	}
+	return plan, serial, nil
 }
 
 // isText: a textual type (or none) and valid UTF-8 without NUL bytes.
@@ -419,8 +654,8 @@ func isText(contentType string, body []byte) bool {
 	return textual && utf8.Valid(body) && !strings.ContainsRune(string(body), 0)
 }
 
-func relayResult(status int, contentType string, body []byte) map[string]any {
-	out := map[string]any{"status": status, "contentType": nil}
+func relayResult(status int, contentType string, body []byte, header map[string]string) map[string]any {
+	out := map[string]any{"status": status, "contentType": nil, "headers": ReplyHeaders(header)}
 	if contentType != "" {
 		out["contentType"] = contentType
 	}

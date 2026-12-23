@@ -83,8 +83,15 @@ class Rc32Api internal constructor(
     /** The running config (the admin password blanked by the board). */
     suspend fun config(): JSONObject = json(get("/api/config"))
 
-    /** Merges [partial] onto the board's running config; most changes restart the board about 1.5 s later. */
-    suspend fun postConfig(partial: JSONObject): PostResult = PostResult.parse(json(post("/api/config", partial.toString())))
+    /**
+     * Merges [partial] onto the board's running config; most changes restart the board about 1.5 s later. A change
+     * the board took is reported to the management server ([Rc32Events]: rc32.config.changed, keys only).
+     */
+    suspend fun postConfig(partial: JSONObject): PostResult {
+        val r = PostResult.parse(json(post("/api/config", partial.toString())))
+        if (r.ok) Rc32Events.configChanged(Rc32ConfigChange(serial, Rc32Events.VIA_API, Rc32Events.keyPaths(partial), r.reboot))
+        return r
+    }
 
     suspend fun reboot(): PostResult = PostResult.parse(json(post("/api/reboot", null)))
 

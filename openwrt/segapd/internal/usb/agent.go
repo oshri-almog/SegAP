@@ -79,15 +79,15 @@ func (m *Manager) LinkTelemetry(cfg *config.Config) []LinkTelemetry {
 // RelayBoard is a board on one of the router's USB links as node.http's allowlist sees it (the app's
 // NodeHttp.Board).
 type RelayBoard struct {
-	LinkID  string
-	Serial  string
-	Up      bool   // the link is up and the board's address known
-	Peer    string // the board's address on the link
-	OwnIP   string // the router's own address on the link: never a target
-	Subnet  string // the link's own subnet (CIDR)
+	LinkID string
+	Serial string
+	Up     bool   // the link is up and the board's address known
+	Peer   string // the board's address on the link
+	OwnIP  string // the router's own address on the link: never a target
+	Subnet string // the link's own subnet (CIDR)
+	// Remotes are the networks behind the board segapd routes now (the link's remoteSubnets that don't clash with
+	// the router's networks): never the configured list itself, never what the board lists in its /api/clients.
 	Remotes []string
-	// Listed are the addresses in the board's last /api/clients (its units and devices).
-	Listed []string
 }
 
 // RelayBoards are the enabled links' boards.
@@ -102,31 +102,15 @@ func (m *Manager) RelayBoards() []RelayBoard {
 		if !l.Enabled {
 			continue
 		}
-		b := RelayBoard{LinkID: l.ID, Serial: l.Serial, Remotes: append([]string{}, l.RemoteSubnets...)}
+		b := RelayBoard{LinkID: l.ID, Serial: l.Serial}
 		if rt := m.links[l.ID]; rt != nil {
 			b.Peer, b.OwnIP, b.Subnet = rt.info.Peer, rt.info.IP, rt.info.Subnet
 			b.Up = rt.info.Up() && CanonicalIPv4(rt.info.Peer)
-			if len(rt.info.Remotes) > 0 {
-				b.Remotes = append([]string{}, rt.info.Remotes...)
-			}
+			// What the routing pass installs for the link (render.UsbLinkInfo.Remotes), nothing else.
+			b.Remotes = append([]string{}, rt.info.Remotes...)
 		}
 		if b.Subnet == "" && l.IsPhoneRouter() {
 			b.Subnet = l.CIDR()
-		}
-		if bs := m.boards[l.ID]; bs != nil && bs.clients != nil {
-			seen := map[string]bool{}
-			for _, u := range bs.clients.Units {
-				if u.IP != "" && !seen[u.IP] {
-					seen[u.IP] = true
-					b.Listed = append(b.Listed, u.IP)
-				}
-			}
-			for _, d := range bs.clients.Devices {
-				if d.IP != "" && !seen[d.IP] {
-					seen[d.IP] = true
-					b.Listed = append(b.Listed, d.IP)
-				}
-			}
 		}
 		out = append(out, b)
 	}

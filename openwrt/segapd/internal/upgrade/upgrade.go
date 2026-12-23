@@ -49,8 +49,8 @@ type Plan struct {
 	// Extras are packages installed after a good upgrade (the LuCI pages and the GL page of the new version, from a
 	// release); their failure is logged, the upgrade stands.
 	Extras []string `json:"extras,omitempty"`
-	Log       string `json:"log"`
-	Result    string `json:"result"`
+	Log    string   `json:"log"`
+	Result string   `json:"result"`
 }
 
 // control reads a package's control fields (the first of each).

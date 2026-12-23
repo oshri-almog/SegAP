@@ -35,7 +35,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -197,6 +201,7 @@ private fun UsbLinkCard(v: UsbView, link: UsbLink, color: Color, onEdit: () -> U
                     if (link.isPhoneRouter) {
                         Tag(if (link.internet) "Internet" else "No internet")
                         if (link.tailscale) Tag("Tailscale")
+                        if (link.managedHalow) Tag("Managed HaLow")
                     } else if (link.internetSource) Tag("Internet source")
                     if (reach.isNotEmpty()) Tag("Can reach ${reach.joinToString(", ")}")
                     if (reachIn.isNotEmpty()) Tag("Reached from ${reachIn.joinToString(", ")}")
@@ -213,28 +218,36 @@ private fun NewRc32Card(v: UsbView, d: UsbDevice, onMessage: (String) -> Unit) {
     val probe = v.probes[d.serial]
     val name = probe?.status?.hostname?.takeIf { it.isNotBlank() }
     val fw = d.fw ?: probe?.status?.fw
+    var askPrepare by remember { mutableStateOf(false) }
+    if (askPrepare) PrepareRc32Dialog(d.serial, name ?: "RC32 ${d.serial.takeLast(4)}") { askPrepare = false }
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Usb, contentDescription = null)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    listOfNotNull("New RC32 plugged in", name, fw?.let { "firmware $it" }).joinToString(" · "),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    "Add it to use it: first as \"RC32 is the router\" - the phone gets an address from it. You can change the direction after.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        Column {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Usb, contentDescription = null)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        listOfNotNull("New RC32 plugged in", name, fw?.let { "firmware $it" }).joinToString(" · "),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "Add it to use it: first as \"RC32 is the router\" - the phone gets an address from it. You can change the direction after.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = {
+                    HotspotController.addUsbLink(d.serial).fold(
+                        onSuccess = { id -> onMessage("${HotspotController.config.value.usbLink(id)?.name ?: "RC32"} added - the phone gets an address from it") },
+                        onFailure = { onMessage(it.message ?: "Couldn't add the RC32") },
+                    )
+                }) { Text("Add") }
             }
-            Spacer(Modifier.width(8.dp))
-            FilledTonalButton(onClick = {
-                HotspotController.addUsbLink(d.serial).fold(
-                    onSuccess = { id -> onMessage("${HotspotController.config.value.usbLink(id)?.name ?: "RC32"} added - the phone gets an address from it") },
-                    onFailure = { onMessage(it.message ?: "Couldn't add the RC32") },
-                )
-            }) { Text("Add") }
+            // A unit visited on its own (a station): auto-updates and new passwords, without adding it.
+            if (d.tty != null && v.switching[d.serial] == null) {
+                TextButton(onClick = { askPrepare = true }, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)) { Text("Prepare for management...") }
+            }
         }
     }
 }
@@ -247,6 +260,8 @@ private fun UsbOffCard(v: UsbView, d: UsbDevice) {
     val name = probe.status?.hostname?.takeIf { it.isNotBlank() }
     val switching = v.switching[d.serial]
     val error = v.errors[d.serial]
+    var askPrepare by remember { mutableStateOf(false) }
+    if (askPrepare) PrepareRc32Dialog(d.serial, name ?: "RC32 ${d.serial.takeLast(4)}") { askPrepare = false }
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -271,7 +286,10 @@ private fun UsbOffCard(v: UsbView, d: UsbDevice) {
                 Text(switching, style = MaterialTheme.typography.bodyMedium)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else if (!probe.safeMode) {
-                OutlinedButton(onClick = { scope.launch { HotspotController.enableRc32Usb(d.serial) } }) { Text("Turn it on") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { scope.launch { HotspotController.enableRc32Usb(d.serial) } }) { Text("Turn it on") }
+                    if (d.tty != null) TextButton(onClick = { askPrepare = true }) { Text("Prepare for management...") }
+                }
             }
             if (error != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))

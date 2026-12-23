@@ -17,8 +17,11 @@ import java.security.MessageDigest
 object MgmtProtocol {
     const val PROTO = 1
 
-    /** What this agent can do (hello). */
-    val CAPS = listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch")
+    /**
+     * What this agent can do (hello). "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer
+     * headers (HaLowRouter signed management); "usb.pair": prepares and pairs a board over its USB console.
+     */
+    val CAPS = listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair")
 
     /** Error codes of a failed `res`. */
     object Codes {

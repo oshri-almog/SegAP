@@ -19,6 +19,7 @@ import com.oshri.multihotspot.model.asProfile
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.withSettingsOf
 import com.oshri.multihotspot.netmap.PingResult
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -80,14 +81,31 @@ class MgmtAgentOpsTest {
         override suspend fun usbLog(lines: Int): String? = null
         override suspend fun ping(target: String, count: Int, timeoutS: Int): String? { pingArgs = Triple(target, count, timeoutS); return pingOutput }
         override fun boards() = listOf(
-            // A unit on its HaLow network lists itself with the board's serial as its MAC: that picks no login.
-            NodeHttp.Board("u1", "2884859DDD60", true, "192.168.150.1", "192.168.150.23", Ipv4.parseCidr("192.168.150.0/24"), emptyList(), setOf("192.168.200.7")),
+            // The engine routes the HaLow LAN behind the board (10.42.0.0/16); a unit there picks no login.
+            NodeHttp.Board(
+                "u1", "2884859DDD60", true, "192.168.150.1", "192.168.150.23", Ipv4.parseCidr("192.168.150.0/24"),
+                listOfNotNull(Ipv4.parseCidr("192.168.150.0/24"), Ipv4.parseCidr("10.42.0.0/16")),
+            ),
         )
         override fun boardLogin(serial: String) = "admin" to "secret"
         override fun setBoardLogin(serial: String, user: String, pass: String) { login = Triple(serial, user, pass) }
+        var pairs = mutableListOf<Pair<String, Rc32Prepare.Plan>>()
+        var pairFailure: Rc32Prepare.PrepareError? = null
+        override suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome {
+            pairs += serial to plan
+            pairFailure?.let { throw it }
+            return Rc32Prepare.Outcome(
+                serial, "1.9.0", "rc32", true,
+                JSONObject("""{"ok":true,"pub":"${"0f".repeat(32)}","kid":"1cef34fc577dad9f","fm":"$serial","proof":"${"f9".repeat(32)}","extra":1}"""),
+                null, listOf("sys.auto_update", "sys.admin_pass", "wifi.ap_pass"), true, true, null, "admin" to "Gen3ratedPassw0rd", "Rescue4pPassw0rd", null,
+            )
+        }
+        var httpCalls = 0
+        var replyHeaders: List<Pair<String, String>> = emptyList()
         override suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer {
             lastHttp = url to headers
-            return HttpAnswer(200, "application/json", """{"fw":"1.7.0"}""".toByteArray())
+            httpCalls++
+            return HttpAnswer(200, "application/json", """{"fw":"1.7.0"}""".toByteArray(), replyHeaders)
         }
         override fun now() = 5_000L
     }
@@ -217,6 +235,21 @@ class MgmtAgentOpsTest {
         assertTrue(put(host.config.copy(usbLinks = listOf(link.copy(name = "Shed")))).getBoolean("ok"))
         val added = link.copy(id = "u2", name = "Mast", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         assertTrue(put(host.config.copy(usbLinks = host.config.usbLinks + added)).getBoolean("ok"))
+    }
+
+    @Test fun configPutLeavesAManagedHalowNetworkToTheApp() {
+        // The RC32's NAT changes over its console first: the server can't switch it with a config.
+        val link = UsbLink(id = "u1", name = "Roof", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.1.1", peerIp = "10.48.1.2")
+        host.config = host.config.copy(usbLinks = listOf(link))
+        val on = put(host.config.copy(usbLinks = listOf(link.copy(managedHalow = true))))
+        assertEquals("invalid", errorCode(on))
+        assertTrue(problems(on).single().startsWith("Roof: turn the managed HaLow network on or off in the app"))
+        // A new link can't come managed either; other changes of a managed link are fine.
+        assertEquals("invalid", errorCode(put(host.config.copy(usbLinks = listOf(link, link.copy(id = "u2", serial = "2884859DDDC4", gateway = "10.48.3.1", peerIp = "10.48.3.2", managedHalow = true))))))
+        host.config = host.config.copy(usbLinks = listOf(link.copy(managedHalow = true)))
+        assertTrue(put(host.config.copy(usbLinks = listOf(link.copy(managedHalow = true, name = "Mast")))).getBoolean("ok"))
+        assertTrue(host.saved!!.usbLinks.single().managedHalow)
+        assertEquals("Mast", host.saved!!.usbLinks.single().name)
     }
 
     @Test fun configPutChangesUsbLinksOnlyWithRoot() {
@@ -381,16 +414,58 @@ class MgmtAgentOpsTest {
     }
 
     @Test fun nodeHttpSendsASavedLoginOnlyToTheBoardOnUsb() {
-        // A unit listed in the board's /api/clients (whatever MAC it reports): no Authorization...
-        req("node.http", """{"target":{"ip":"192.168.200.7"},"path":"/api/status"}""")
-        assertEquals("http://192.168.200.7/api/status", host.lastHttp!!.first)
+        // A unit on the HaLow LAN the engine routes behind the board: no Authorization...
+        req("node.http", """{"target":{"ip":"10.42.0.7"},"path":"/api/status"}""")
+        assertEquals("http://10.42.0.7/api/status", host.lastHttp!!.first)
         assertNull(host.lastHttp!!.second["Authorization"])
         // ...unless the server sends the login itself.
-        req("node.http", """{"target":{"ip":"192.168.200.7"},"path":"/api/status","auth":{"user":"admin","pass":"unit"}}""")
+        req("node.http", """{"target":{"ip":"10.42.0.7"},"path":"/api/status","auth":{"user":"admin","pass":"unit"}}""")
         assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("admin:unit".toByteArray()), host.lastHttp!!.second["Authorization"])
-        // The board on USB, by the address the engine reports for it: its saved login.
+        // The board on USB, by the address the engine reports for it: its saved login, on port 80 only.
         req("node.http", """{"target":{"ip":"192.168.150.1"},"path":"/api/status"}""")
         assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("admin:secret".toByteArray()), host.lastHttp!!.second["Authorization"])
+        req("node.http", """{"target":{"ip":"192.168.150.1","port":8080},"path":"/api/status"}""")
+        assertEquals("http://192.168.150.1:8080/api/status", host.lastHttp!!.first)
+        assertNull(host.lastHttp!!.second["Authorization"])
+        // Listed in the board's /api/clients but not routed by the engine: not a target at all.
+        assertEquals("forbidden", errorCode(req("node.http", """{"target":{"ip":"192.168.200.7"},"path":"/api/status"}""")))
+    }
+
+    private val signedAuth = "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=" + "cd".repeat(32)
+
+    @Test fun nodeHttpSignedRequestPassesXHlrAuthAndNoBasic() {
+        host.replyHeaders = listOf("X-HLR-RSig" to "ee".repeat(32), "X-HLR-Next" to "112233445566778899aabbcc", "Connection" to "close")
+        val args = JSONObject().put("target", JSONObject().put("serial", "2884859DDD60")).put("method", "POST").put("path", "/api/config")
+            .put("query", JSONObject().put("if_rev", "0123456789abcdef").put("confirm_s", "120"))
+            .put("body", "{}").put("contentType", "application/json").put("headers", JSONObject().put("X-HLR-Auth", signedAuth))
+        val d = req("node.http", args.toString()).getJSONObject("data")
+        val (url, headers) = host.lastHttp!!
+        // The board on USB has a saved login, but a signed request never carries Basic auth.
+        assertNull(headers["Authorization"])
+        assertEquals(signedAuth, headers["X-HLR-Auth"])
+        assertEquals("SegAP", headers["X-Requested-With"])
+        assertEquals("http://192.168.150.1/api/config?confirm_s=120&if_rev=0123456789abcdef", url)
+        // The answer's X-HLR-* headers come back, nothing else.
+        val h = d.getJSONObject("headers")
+        assertEquals(setOf("X-HLR-RSig", "X-HLR-Next"), h.keys().asSequence().toSet())
+        assertEquals("112233445566778899aabbcc", h.getString("X-HLR-Next"))
+        // With Basic auth too: refused before anything is sent.
+        val calls = host.httpCalls
+        assertEquals("invalid", errorCode(req("node.http", JSONObject(args.toString()).put("auth", JSONObject().put("user", "a").put("pass", "b")).toString())))
+        // Another header: refused.
+        assertEquals("invalid", errorCode(req("node.http", JSONObject(args.toString()).put("headers", JSONObject().put("Authorization", "Basic x")).toString())))
+        assertEquals(calls, host.httpCalls)
+    }
+
+    @Test fun nodeHttpRefusesDestructivePathsUnlessDangerous() {
+        val calls = host.httpCalls
+        for (p in listOf("/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair")) {
+            val r = req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"POST","path":"$p"}""")
+            assertEquals(p, "forbidden", errorCode(r))
+        }
+        assertEquals(calls, host.httpCalls)
+        assertTrue(req("node.http", """{"target":{"serial":"2884859DDD60"},"method":"POST","path":"/api/factory","dangerous":true}""").getBoolean("ok"))
+        assertEquals("http://192.168.150.1/api/factory", host.lastHttp!!.first)
     }
 
     @Test fun answerHoldsTheWakeLockUntilTheResIsSent() {
@@ -426,6 +501,53 @@ class MgmtAgentOpsTest {
         assertEquals("forbidden", errorCode(req("node.http", """{"target":{"ip":"192.168.44.1"},"path":"/api/status"}""")))
         assertEquals("invalid", errorCode(req("node.http", """{"target":{"serial":"2884859DDD60"},"path":"/"}""")))
         assertEquals("unavailable", errorCode(req("node.http", """{"target":{"serial":"AABBCCDDEEFF"},"path":"/api/status"}""")))
+    }
+
+    @Test fun usbPairRelaysTheBoardsAnswerUnchanged() {
+        val pub = "7b".repeat(32)
+        val r = req("usb.pair", """{"serial":"28:84:85:9d:d8:ec","serverPub":"$pub"}""", timeoutMs = 60_000)
+        val d = r.getJSONObject("data")
+        // The board's answer as it gave it (extra keys too), the new logins for the server to keep.
+        assertEquals(1, d.getJSONObject("pair").getInt("extra"))
+        assertEquals("1cef34fc577dad9f", d.getJSONObject("pair").getString("kid"))
+        assertEquals("Gen3ratedPassw0rd", d.getJSONObject("login").getString("pass"))
+        assertEquals("Rescue4pPassw0rd", d.getString("apPass"))
+        assertTrue(d.getJSONObject("config").getBoolean("reboot"))
+        val (serial, plan) = host.pairs.single()
+        assertEquals("2884859DD8EC", serial)
+        assertEquals(Rc32Prepare.Plan(serverPub = pub), plan)
+        // The server's own passwords, and autoUpdate left as it is.
+        req("usb.pair", """{"serial":"2884859DD8EC","adminPass":"n3w-admin","apPass":"rescue-ap-1","autoUpdate":null}""", timeoutMs = 60_000)
+        assertEquals(Rc32Prepare.Plan(adminPass = "n3w-admin", apPass = "rescue-ap-1", autoUpdate = null), host.pairs.last().second)
+        req("usb.pair", """{"serial":"2884859DD8EC","setAdminPass":false,"setApPass":false,"autoUpdate":false}""", timeoutMs = 60_000)
+        assertEquals(Rc32Prepare.Plan(setAdminPass = false, setApPass = false, autoUpdate = false), host.pairs.last().second)
+    }
+
+    @Test fun usbPairRefusals() {
+        val pub = "7b".repeat(32)
+        for (bad in listOf(
+            "{}", """{"serial":"nope"}""", """{"serial":"2884859DD8EC","serverPub":"${pub.uppercase()}"}""",
+            """{"serial":"2884859DD8EC","serverPub":"abcd"}""", """{"serial":"2884859DD8EC","serverPub":5}""",
+            """{"serial":"2884859DD8EC","adminPass":"abc"}""", """{"serial":"2884859DD8EC","apPass":"short"}""",
+            """{"serial":"2884859DD8EC","setAdminPass":false,"adminPass":"n3w-admin"}""",
+            """{"serial":"2884859DD8EC","setApPass":"no"}""", """{"serial":"2884859DD8EC","autoUpdate":"on"}""",
+        )) {
+            assertEquals(bad, "invalid", errorCode(req("usb.pair", bad, timeoutMs = 60_000)))
+        }
+        // Four console exchanges take seconds each: a request that can't wait for them is refused up front.
+        assertEquals("invalid", errorCode(req("usb.pair", """{"serial":"2884859DD8EC"}""", timeoutMs = 15_000)))
+        assertTrue(host.pairs.isEmpty())
+        // No root: nothing to talk to the board with.
+        host.root = false
+        assertEquals("unavailable", errorCode(req("usb.pair", """{"serial":"2884859DD8EC"}""", timeoutMs = 60_000)))
+        host.root = true
+        // The board's refusals keep their codes.
+        for ((k, code) in listOf(Rc32Prepare.Kind.BUSY to "busy", Rc32Prepare.Kind.UNAVAILABLE to "unavailable", Rc32Prepare.Kind.FAILED to "failed")) {
+            host.pairFailure = Rc32Prepare.PrepareError(k, "The RC32 refused to pair: not now")
+            val r = req("usb.pair", """{"serial":"2884859DD8EC","serverPub":"$pub"}""", timeoutMs = 60_000)
+            assertEquals(code, errorCode(r))
+            assertEquals("The RC32 refused to pair: not now", r.getJSONObject("error").getString("message"))
+        }
     }
 
     @Test fun boardLogin() {

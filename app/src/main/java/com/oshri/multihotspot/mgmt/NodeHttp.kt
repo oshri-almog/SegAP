@@ -15,18 +15,41 @@ class OpError(val code: String, message: String, val details: Any? = null) : Exc
 /**
  * `node.http` (PROTOCOL.md): an HTTP call relayed to a HaLowRouter board. Only to the boards on the phone's own USB
  * links and the units of their HaLow networks: a [Target.Serial] is the RC32 of a link that is up (its address from
- * the engine); a [Target.Ip] must be a private IPv4 literal inside a link's own subnet, one of its networks behind
- * the RC32, or listed in that board's /api/clients. Only /api/ paths, GET and POST, 256 KB each way, 60 s at most.
+ * the engine); a [Target.Ip] must be a private IPv4 literal inside a link's own subnet or one of the subnets the
+ * engine installed routes for ([Board.routed]: what is routed now, never merely listed in the link's settings or in
+ * a board's /api/clients). Only /api/ paths, GET and POST, 256 KB each way, 60 s at most.
  *
- * The login SegAP keeps for a board only ever goes to that board on the phone's own USB port: a [Target.Serial], or
- * the address the engine reports for its end of the link (as in Rc32Api). Every other unit gets Authorization only
- * when the server sends `auth` itself: what units report about themselves (/api/clients) never picks a login.
+ * The login SegAP keeps for a board only ever goes to that board on the phone's own USB port, and only on port 80: a
+ * [Target.Serial], or the address the engine reports for its end of the link (as in Rc32Api). Every other unit gets
+ * Authorization only when the server sends `auth` itself: what units report about themselves never picks a login.
+ *
+ * Signed management (HaLowRouter 1.9, docs/MGMT.md §11): the server's `X-HLR-Auth` header is passed through
+ * unchanged ([PASS_HEADERS], nothing else), a signed request never carries Basic auth, and the answer's X-HLR-*
+ * headers come back in the result. Destructive paths ([DANGEROUS_PATHS]) need the server's `dangerous` flag.
  */
 object NodeHttp {
     const val MAX_BODY = 256 * 1024
     const val MAX_TIMEOUT_MS = 60_000L
     const val DEFAULT_TIMEOUT_MS = 10_000L
     private const val MAX_QUERY = 32
+    private const val MAX_HEADER_VALUE = 512
+    private const val MAX_REPLY_HEADERS = 16
+    private const val MAX_REPLY_HEADER_VALUE = 1024
+
+    /** The signed-management header (docs/MGMT.md §3). */
+    const val AUTH_HEADER = "X-HLR-Auth"
+
+    /** The only request headers the server may pass through, as they are sent. */
+    val PASS_HEADERS = listOf(AUTH_HEADER)
+
+    /**
+     * Paths that wipe or strand a unit (factory reset, USB flashing mode, forgetting its management key): relayed only
+     * when the server marks the call `dangerous` (docs/MGMT.md §11).
+     */
+    val DANGEROUS_PATHS = setOf("/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair")
+
+    /** Whether [path] is one of [DANGEROUS_PATHS] (any case, with or without trailing slashes). */
+    fun isDangerous(path: String): Boolean = path.trimEnd('/').lowercase() in DANGEROUS_PATHS
 
     sealed interface Target {
         data class Serial(val serial: String) : Target
@@ -43,7 +66,14 @@ object NodeHttp {
         /** user to pass; null = the login SegAP keeps for the board. */
         val auth: Pair<String, String>?,
         val timeoutMs: Long,
-    )
+        /** Headers passed through from the server ([PASS_HEADERS] only), by their canonical names. */
+        val headers: Map<String, String> = emptyMap(),
+        /** The server marked the call dangerous: a [DANGEROUS_PATHS] path may go. */
+        val dangerous: Boolean = false,
+    ) {
+        /** A signed request (HaLowRouter 1.9): never with Basic auth. */
+        val signed: Boolean get() = AUTH_HEADER in headers
+    }
 
     /** A board on one of the phone's USB links, as far as the allowlist goes. */
     data class Board(
@@ -57,15 +87,16 @@ object NodeHttp {
         val phoneIp: String?,
         /** The link's own subnet: network address and prefix. */
         val subnet: Pair<Long, Int>?,
-        /** The networks behind the RC32 (the link's remoteSubnets). */
-        val remoteSubnets: List<Pair<Long, Int>>,
-        /** Addresses in the board's last /api/clients (its devices and units). */
-        val listed: Set<String>,
+        /**
+         * The subnets the engine installed routes for on this link (its own subnet and the networks behind the RC32
+         * that don't clash): what is routed now, not what the link's settings list.
+         */
+        val routed: List<Pair<Long, Int>>,
     )
 
     /**
      * Where a call goes, and whose saved login it uses: [loginSerial] is set only for the RC32 on one of the phone's
-     * USB links (null: no Authorization unless the server sent `auth`).
+     * USB links, on port 80 (null: no Authorization unless the server sent `auth`).
      */
     data class Resolved(val host: String, val port: Int, val loginSerial: String?)
 
@@ -113,7 +144,49 @@ object NodeHttp {
         val wanted = if (args.has("timeoutMs")) args.optLong("timeoutMs", DEFAULT_TIMEOUT_MS) else DEFAULT_TIMEOUT_MS
         if (wanted <= 0) throw invalid("timeoutMs must be positive")
         val timeout = minOf(wanted, MAX_TIMEOUT_MS, (reqTimeoutMs - 1_000).coerceAtLeast(1_000))
-        return Request(target, method, path, query, body, contentType, auth, timeout)
+        val headers = passHeaders(args)
+        if (AUTH_HEADER in headers && auth != null) throw invalid("auth (Basic) can't go with a signed request ($AUTH_HEADER)")
+        val dangerous = when (val d = args.opt("dangerous")) {
+            null, JSONObject.NULL -> false
+            is Boolean -> d
+            else -> throw invalid("dangerous must be true or false")
+        }
+        if (isDangerous(path) && !dangerous) {
+            throw OpError(Codes.FORBIDDEN, "$path is refused unless the server marks the call dangerous")
+        }
+        return Request(target, method, path, sortedQuery(query), body, contentType, auth, timeout, headers, dangerous)
+    }
+
+    /**
+     * The query in the order it is sent: by key, comparing the UTF-8 bytes (as segapd does). A signed request's
+     * canonical arguments are in the order sent (docs/MGMT.md §3), so the server signs them sorted by key.
+     */
+    fun sortedQuery(query: List<Pair<String, String>>): List<Pair<String, String>> =
+        query.sortedWith { a, b -> compareUtf8(a.first, b.first) }
+
+    private fun compareUtf8(a: String, b: String): Int {
+        val x = a.toByteArray(Charsets.UTF_8)
+        val y = b.toByteArray(Charsets.UTF_8)
+        for (i in 0 until minOf(x.size, y.size)) {
+            val d = (x[i].toInt() and 0xff) - (y[i].toInt() and 0xff)
+            if (d != 0) return d
+        }
+        return x.size - y.size
+    }
+
+    /** `headers`: only [PASS_HEADERS] (any case), each a printable ASCII value; anything else is refused. */
+    private fun passHeaders(args: JSONObject): Map<String, String> {
+        if (!args.has("headers") || args.isNull("headers")) return emptyMap()
+        val h = args.opt("headers") as? JSONObject ?: throw invalid("headers must be an object")
+        val out = LinkedHashMap<String, String>()
+        for (k in h.keys()) {
+            val name = PASS_HEADERS.firstOrNull { it.equals(k, ignoreCase = true) }
+                ?: throw invalid("headers.${k.take(64)} isn't passed on (only ${PASS_HEADERS.joinToString(", ")})")
+            val v = h.opt(k) as? String ?: throw invalid("headers.$name must be a string")
+            if (v.isEmpty() || v.length > MAX_HEADER_VALUE || v.any { it < ' ' || it > '~' }) throw invalid("headers.$name is not valid")
+            if (out.put(name, v) != null) throw invalid("headers.$name is given twice")
+        }
+        return out
     }
 
     /**
@@ -142,15 +215,14 @@ object NodeHttp {
             if (!Ipv4.isPrivate(a)) throw OpError(Codes.FORBIDDEN, "${t.ip} is not a private address")
             val up = boards.filter { it.up }
             if (up.any { it.phoneIp == t.ip }) throw OpError(Codes.FORBIDDEN, "${t.ip} is this phone")
-            // The engine's address for a board on USB: that board, its saved login.
+            // The engine's address for a board on USB: that board, its saved login on its web port (80) only.
             val board = up.firstOrNull { it.peer == t.ip }
             when {
-                board != null -> Resolved(t.ip, t.port, board.serial)
-                // Any other unit: allowed, but never with a saved login (a unit's own report can't choose one).
+                board != null -> Resolved(t.ip, t.port, board.serial.takeIf { t.port == 80 })
+                // Any other unit: inside what the engine routes to this link, never with a saved login.
                 up.any { b -> b.subnet?.let { (n, p) -> Ipv4.inSubnet(a, n, p) } == true } ||
-                    up.any { b -> b.remoteSubnets.any { (n, p) -> Ipv4.inSubnet(a, n, p) } } ||
-                    up.any { b -> t.ip in b.listed } -> Resolved(t.ip, t.port, null)
-                else -> throw OpError(Codes.FORBIDDEN, "${t.ip} isn't on one of this phone's RC32 links or their HaLow networks")
+                    up.any { b -> b.routed.any { (n, p) -> Ipv4.inSubnet(a, n, p) } } -> Resolved(t.ip, t.port, null)
+                else -> throw OpError(Codes.FORBIDDEN, "${t.ip} isn't on one of this phone's RC32 links or the networks routed behind them")
             }
         }
     }
@@ -160,18 +232,54 @@ object NodeHttp {
             query.forEach { (k, v) -> addQueryParameter(k, v) }
         }.build().toString()
 
-    /** The headers SegAP adds: HaLowRouter's CSRF check, and Basic auth when there is a login. */
-    fun headers(login: Pair<String, String>?): Map<String, String> = buildMap {
+    /**
+     * The headers SegAP sends: HaLowRouter's CSRF check, the answer unencoded (a signed answer's hash covers its exact
+     * bytes), the [passed] headers, and Basic auth when there is a [login] (never with a signed request: see
+     * [Request.signed]).
+     */
+    fun headers(login: Pair<String, String>?, passed: Map<String, String> = emptyMap()): Map<String, String> = buildMap {
         put("X-Requested-With", "SegAP")
         put("Cache-Control", "no-cache")
-        login?.let { (u, p) -> put("Authorization", "Basic " + Base64.getEncoder().encodeToString("$u:$p".toByteArray(Charsets.UTF_8))) }
+        put("Accept-Encoding", "identity")
+        putAll(passed)
+        if (AUTH_HEADER !in passed) {
+            login?.let { (u, p) -> put("Authorization", "Basic " + Base64.getEncoder().encodeToString("$u:$p".toByteArray(Charsets.UTF_8))) }
+        }
     }
 
-    /** The `data` of a relayed answer: text as "body", anything else as "bodyB64". */
-    fun result(status: Int, contentType: String?, bytes: ByteArray): JSONObject {
+    /**
+     * The `data` of a relayed answer: text as "body", anything else as "bodyB64"; "headers": the answer's X-HLR-*
+     * headers ([replyHeaders]).
+     */
+    fun result(status: Int, contentType: String?, bytes: ByteArray, headers: List<Pair<String, String>> = emptyList()): JSONObject {
         val o = JSONObject().put("status", status).put("contentType", contentType ?: JSONObject.NULL)
+            .put("headers", JSONObject(replyHeaders(headers) as Map<*, *>))
         return if (isText(contentType, bytes)) o.put("body", String(bytes, Charsets.UTF_8))
         else o.put("bodyB64", Base64.getEncoder().encodeToString(bytes))
+    }
+
+    /**
+     * The answer's X-HLR-* headers, the only ones passed back: X-HLR-RSig and X-HLR-Next under those names (docs/MGMT.md
+     * §5), any other X-HLR-* header in lower case. A repeated header keeps its last value; values that aren't
+     * printable ASCII (or are longer than 1024) are left out, and at most 16 headers.
+     */
+    fun replyHeaders(headers: List<Pair<String, String>>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((k, v) in headers) {
+            val lower = k.trim().lowercase()
+            if (!lower.startsWith("x-hlr-")) continue
+            val value = v.trim()
+            if (value.length > MAX_REPLY_HEADER_VALUE || value.any { it < ' ' || it > '~' }) continue
+            val name = when (lower) {
+                "x-hlr-rsig" -> "X-HLR-RSig"
+                "x-hlr-next" -> "X-HLR-Next"
+                else -> lower
+            }
+            if (name !in out && out.size >= MAX_REPLY_HEADERS) continue
+            out.remove(name)
+            out[name] = value
+        }
+        return out
     }
 
     /** Text: a textual type (or none) and valid UTF-8 without NUL bytes. */

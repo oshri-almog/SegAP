@@ -216,8 +216,13 @@ object Validation {
                 remotes.filter { it.link > i && r.overlaps(it) }
                     .forEach { err("network behind the RC32 ${r.text} overlaps ${it.text} behind ${label(links[it.link])}") }
             }
+            if (l.managedHalow && !l.isPhoneRouter) err("a managed HaLow network needs \"Phone is the router\"")
             if (!l.isPhoneRouter) return@forEachIndexed
 
+            // A managed HaLow network has no NAT on the RC32: its devices go out through the phone's.
+            if (l.managedHalow && !l.internet && !l.tailscale) {
+                err("a managed HaLow network needs Internet access or Reach your tailnet (its devices go out through the phone)")
+            }
             // PHONE_ROUTER: the phone serves the link's subnet (like a group) and the RC32 has a static address in it.
             gateway(l.gateway, l.prefix).forEach { err(it) }
             val gw = Ipv4.parse(l.gateway)

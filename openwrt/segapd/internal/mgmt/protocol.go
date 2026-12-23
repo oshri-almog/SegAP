@@ -17,8 +17,10 @@ const Proto = 1
 
 // Caps are what this agent does (hello): the phone's caps it supports, plus the router's (ROUTER_CAPS). "config"
 // makes the server fetch the config at hello, "watch" makes it send watch.set, "tailscale-nodes" ts.authkey and
-// ts.logout.
-var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch",
+// ts.logout. "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer headers (HaLowRouter
+// signed management); "usb.pair": prepares and pairs a board over its USB console; "segapd.upgrade": upgrades SegAP
+// from a release (segapd.upgrade, segapd.upgrade.status, segapd.releases).
+var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
 	"openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade"}
 
 // Error codes of a failed res.

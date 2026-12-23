@@ -3,11 +3,16 @@ package com.oshri.multihotspot
 import com.oshri.multihotspot.engine.UsbLinkStatus
 import com.oshri.multihotspot.rc32.Rc32Api
 import com.oshri.multihotspot.rc32.Rc32Clients
+import com.oshri.multihotspot.rc32.Rc32ConfigChange
 import com.oshri.multihotspot.rc32.Rc32Error
+import com.oshri.multihotspot.rc32.Rc32Events
 import com.oshri.multihotspot.rc32.Rc32Fwup
 import com.oshri.multihotspot.rc32.Rc32Status
 import com.oshri.multihotspot.rc32.Rc32Store
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -178,6 +183,31 @@ class Rc32ApiTest {
         assertEquals(basic("admin", "admin"), headers["Authorization"])
         assertEquals("SegAP", headers["X-Requested-With"])
         assertEquals("no-cache", headers["Cache-Control"])
+    }
+
+    @Test fun postConfigIsReportedToTheServer() = runBlocking {
+        val seen = mutableListOf<Rc32ConfigChange>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { Rc32Events.changes.collect { seen += it } }
+        var answer = """{"ok":true,"msg":"saved","reboot":true}"""
+        val api = Rc32Api.forLink(link(), "2A84859DDDC4", store(), Fake { _, _, _, _ -> Rc32Api.Response(200, answer) })!!
+        api.postConfig(JSONObject().put("halow", JSONObject().put("ssid", "Field").put("pass", "s3cret-pass")).put("sys", JSONObject().put("hostname", "roof")))
+        yield()
+        // Keys only (a password's value never), and whether the board restarts.
+        assertEquals(listOf(Rc32ConfigChange("2A84859DDDC4", "api", listOf("halow.pass", "halow.ssid", "sys.hostname"), true)), seen)
+        // Refused: nothing changed, nothing reported.
+        answer = """{"ok":false,"error":"bad"}"""
+        api.postConfig(JSONObject().put("sys", JSONObject().put("hostname", "x")))
+        yield()
+        assertEquals(1, seen.size)
+        job.cancel()
+    }
+
+    @Test fun eventKeys() {
+        assertEquals(listOf("halow.lan.nat", "sys.admin_pass", "usb.mode", "wan.ifs.usb.ip"),
+            Rc32Events.consoleKeys("""config set {"usb":{"mode":"wan"},"wan":{"ifs":{"usb":{"ip":"10.48.1.2"}}},"sys":{"admin_pass":"x"},"halow":{"lan":{"nat":false}}}"""))
+        assertEquals(listOf("halow.bases"), Rc32Events.keyPaths(JSONObject("""{"halow":{"bases":["AA:BB:CC:DD:EE:FF"]}}""")))
+        assertTrue(Rc32Events.consoleKeys("status").isEmpty())
+        assertTrue(Rc32Events.consoleKeys("config set {broken").isEmpty())
     }
 
     @Test fun postConfigSendsJson() = runBlocking {

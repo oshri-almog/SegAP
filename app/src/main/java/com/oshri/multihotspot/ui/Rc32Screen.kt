@@ -105,7 +105,7 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
         if (!manageable || loaded != null) return@LaunchedEffect
         val a = api() ?: return@LaunchedEffect
         try {
-            val s = Rc32Settings.from(a.config())
+            val s = Rc32Settings.from(a.config(), masked = st?.mgmt?.mask == true)
             loaded = s
             form = s
             loadError = null
@@ -127,6 +127,8 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
     var confirmInstall by remember { mutableStateOf<String?>(null) }
     var askLogin by remember { mutableStateOf(false) }
     var askReset by remember { mutableStateOf(false) }
+    var askPrepare by remember { mutableStateOf(false) }
+    val plugged = usb?.device(serial)?.tty != null
 
     /** Follows the RC32's firmware update ([Rc32Api.fwupStatus]) while it checks or installs, for at most [maxS]. */
     suspend fun followFwup(maxS: Int) {
@@ -222,6 +224,7 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { confirmReboot = true }, enabled = manageable) { Text("Restart") }
                 OutlinedButton(onClick = onOpenWeb, enabled = manageable) { Text("Open full web UI") }
+                OutlinedButton(onClick = { askPrepare = true }, enabled = usbAvailable && plugged && switching == null) { Text("Prepare for management...") }
             }
             val f = fwup
             when {
@@ -401,6 +404,12 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
         )
     }
 
+    if (askPrepare) PrepareRc32Dialog(serial, st?.hostname?.takeIf { it.isNotBlank() } ?: link.name) {
+        askPrepare = false
+        Rc32Manager.refreshNow(linkId)
+        loaded = null
+    }
+
     if (askReset) {
         var pass by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf("") }
@@ -443,6 +452,7 @@ private fun Rc32StatusLines(st: Rc32Status) {
             InfoLine("Board", st.board)
             InfoLine("Firmware", st.fw)
             InfoLine("Up for", formatUptime(st.uptimeS))
+            st.mgmt?.let { m -> InfoLine("Management", rc32MgmtText(m)) }
             val h = st.halow
             InfoLine(
                 "HaLow",
@@ -527,7 +537,12 @@ private fun Rc32SettingsForm(
     if (form.halowMode != "off") {
         OutlinedTextField(form.halowSsid, { onChange(form.copy(halowSsid = it)) },
             label = { Text(if (form.halowMode.startsWith("mesh")) "Mesh ID" else "HaLow network name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
+        if (form.masked) {
+            // HaLowRouter 1.9 never shows a password back: an empty field keeps it, an open network is its own switch.
+            SwitchRow("Open network (no password)", "Anyone in range can join it.", form.halowOpen) { onChange(form.copy(halowOpen = it)) }
+            if (!form.halowOpen) OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), supportingText = { Text(maskedPassHint(form.halowPassSet)) }, modifier = Modifier.fillMaxWidth())
+        } else OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), supportingText = { Text("Empty = open network.") }, modifier = Modifier.fillMaxWidth())
         if (regions != null && regions.isNotEmpty()) {
             Text("Region", style = MaterialTheme.typography.bodyMedium)
@@ -548,7 +563,11 @@ private fun Rc32SettingsForm(
     }
     if (form.wifiMode == "ap" || form.wifiMode == "apsta") {
         OutlinedTextField(form.apSsid, { onChange(form.copy(apSsid = it)) }, label = { Text("Access point name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
+        if (form.masked) {
+            SwitchRow("Open network (no password)", "Anyone nearby can join it.", form.apOpen) { onChange(form.copy(apOpen = it)) }
+            if (!form.apOpen) OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), supportingText = { Text(maskedPassHint(form.apPassSet)) }, modifier = Modifier.fillMaxWidth())
+        } else OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), supportingText = { Text("8-63 characters; empty = open network.") }, modifier = Modifier.fillMaxWidth())
     }
     if (form.wifiMode == "sta" || form.wifiMode == "apsta") Hint("The network it joins as a client is set in the full web UI.")

@@ -331,7 +331,18 @@ root granted; on the S10 that means booting with Magisk, see [Requirements](#req
 Wi-Fi settings and admin password, restart, firmware update, the devices in its network, and its **full web UI**
 inside SegAP, signed in automatically — limited to the RC32's address on the USB link; every other link opens in
 the browser without the login. SegAP keeps the RC32's login on the phone (default admin / admin; change it).
-If the password is lost, *Reset the RC32 password over USB* sets a new one through the console.
+If the password is lost, *Reset the RC32 password over USB* sets a new one through the console. On HaLowRouter 1.9
+the form never shows a password back: an empty field keeps it, and an open network is its own switch.
+
+**Prepare for management** (*Manage RC32*, or the card of an RC32 plugged in without a link: a station you visit)
+sets over the console, without its login: automatic firmware updates on, a new random admin password (SegAP keeps
+it) and a new random password for its rescue Wi-Fi, shown once. An enrolled phone also sends them to the management
+server, which pairs the unit later (HaLowRouter 1.9: signed management).
+
+**Managed HaLow network** (link editor, *Phone is the router*): SegAP turns off NAT on the RC32's HaLow network and
+routes that network through the phone, so the management server reaches the units on it (their answers come back
+unchanged); their devices use the phone's internet, so the link needs *Internet access* or the tailnet. SegAP
+warns when the RC32 has another uplink besides USB (a failover would leave without NAT).
 
 <table>
 <tr>
@@ -435,8 +446,10 @@ phones and the HaLowRouter networks behind them from one web UI: their status an
 (optionally) location, the RC32 boards on their USB ports with the HaLow units behind them, and statistics over
 time. From the server you can change the whole SegAP configuration (with history), choose the profile in use,
 start and stop the hotspot, switch networks on and off, ping from the phone, read the phone's logs, and relay
-calls to the HaLowRouter boards' `/api/` (only to the phone's own boards and their HaLow networks). The protocol
-is in [server/PROTOCOL.md](server/PROTOCOL.md).
+calls to the HaLowRouter boards' `/api/` (only to the phone's own boards and the networks the phone routes behind
+them; never `/api/factory`, `/api/usb/flashmode` or `/api/mgmt/unpair` unless the server marks the call
+dangerous). For HaLowRouter 1.9 units the phone relays the server's signed requests unchanged and never adds the
+board's password to them. The protocol is in [server/PROTOCOL.md](server/PROTOCOL.md).
 
 Try it without installing anything: the [live demo](https://oshri-almog.github.io/SegAP/) is the same UI with fictional data.
 

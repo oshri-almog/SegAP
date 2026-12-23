@@ -16,7 +16,9 @@ import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.Validation
+import com.oshri.multihotspot.rc32.Rc32Events
 import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +100,7 @@ object MgmtAgent {
     private lateinit var buffer: TelBuffer
     private lateinit var seq: SeqCounter
     private lateinit var location: LocationTracker
+    private lateinit var prepared: PreparedReports
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Start/stop of the hotspot: they run to the end even when the request that asked gave up. */
@@ -186,6 +189,7 @@ object MgmtAgent {
         buffer = TelBuffer(File(dir, "mgmt-tel"))
         seq = SeqCounter(File(dir, "mgmt-seq"))
         location = LocationTracker(appContext)
+        prepared = PreparedReports(File(dir, "mgmt-prepared.json"))
         AgentWake.init(appContext)
         _settings.value = store.load()
         _state.value = idleState()
@@ -552,6 +556,7 @@ object MgmtAgent {
                 Log.i(TAG, "connected to ${s.displayName}")
                 ses.connecting.release()
                 sessionScope.launch { AgentWake.held("flush", AgentClock.FLUSH_WAKE_MS) { flush(ses) } }
+                sessionScope.launch { flushPrepared(ses) }
             }
             "req" -> {
                 val r = MgmtProtocol.parseReq(o) ?: return
@@ -589,6 +594,28 @@ object MgmtAgent {
         if (sent.isEmpty()) return
         val written = withTimeoutOrNull(60_000) { while (ses.ws.queueSize() > 0) delay(250) } != null
         if (written && session === ses) buffer.remove(sent)
+    }
+
+    /**
+     * A board was prepared for management in the app (Prepare for management): the server gets its new logins as
+     * rc32.prepared, now if connected, else after the next welcome. Not for the server's own usb.pair (its answer
+     * carries them).
+     */
+    fun reportPrepared(o: Rc32Prepare.Outcome) {
+        if (!::prepared.isInitialized || o.keys.isEmpty() || !o.applied) return
+        val linkId = HotspotController.config.value.usbLinks.firstOrNull { it.serial == o.serial }?.id
+        prepared.add(o, linkId, System.currentTimeMillis())
+        session?.takeIf { it.welcomed }?.let { ses -> scope.launch { flushPrepared(ses) } }
+    }
+
+    /** Sends the boards prepared while offline (rc32.prepared); each is forgotten once written out to the network. */
+    private suspend fun flushPrepared(ses: Session) {
+        val items = prepared.all()
+        if (items.isEmpty()) return
+        val sent = items.filter { ses.send(MgmtProtocol.evt(System.currentTimeMillis(), "rc32.prepared", it.data)) }.map { it.id }
+        if (sent.isEmpty()) return
+        val written = withTimeoutOrNull(60_000) { while (ses.ws.queueSize() > 0) delay(250) } != null
+        if (written && session === ses) prepared.remove(sent)
     }
 
     // ---- telemetry
@@ -712,6 +739,14 @@ object MgmtAgent {
                 // A change made while offline reaches the server with the next hello (its configRev).
                 if (first || ownRevs.remove(rev) || serverSaving > 0) return@collect
                 sendEvt("config.changed", JSONObject().put("rev", rev).put("config", ConfigStore.toJson(c)))
+            }
+        }
+        launch {
+            // SegAP changed a board's settings itself (Manage RC32, its console): the server re-reads it.
+            Rc32Events.changes.collect { c ->
+                val linkId = HotspotController.config.value.usbLinks.firstOrNull { it.serial == c.serial }?.id
+                sendEvt("rc32.config.changed", JSONObject().put("serial", c.serial).put("linkId", linkId ?: JSONObject.NULL)
+                    .put("via", c.via).put("keys", org.json.JSONArray(c.keys)).put("reboot", c.reboot ?: JSONObject.NULL))
             }
         }
         launch {
@@ -848,7 +883,6 @@ object MgmtAgent {
 
         override fun boards(): List<NodeHttp.Board> {
             val usb = HotspotController.usb.value
-            val states = Rc32Manager.states.value
             return config.usbLinks.filter { it.enabled }.map { l ->
                 val ls = usb?.link(l.id)
                 val ownIp = ls?.ip?.let { Ipv4.parse(it) }
@@ -858,15 +892,10 @@ object MgmtAgent {
                     l.isPhoneRouter && l.prefix in 16..30 -> Ipv4.parse(l.gateway)?.let { Ipv4.network(it, l.prefix) to l.prefix }
                     else -> null
                 }
-                // Addresses only: what units report about themselves never picks a login (NodeHttp).
-                val listed = mutableSetOf<String>()
-                states[l.id]?.clients?.let { cl ->
-                    cl.devices.forEach { d -> d.ip?.takeIf { it.isNotBlank() }?.let { listed += it } }
-                    cl.units.forEach { u -> if (u.ip.isNotBlank()) listed += u.ip }
-                }
+                // What the engine routes to this link now (never the settings' list, never what units report).
                 NodeHttp.Board(
                     linkId = l.id, serial = l.serial, up = ls?.up == true && ls.peer != null, peer = ls?.peer, phoneIp = ls?.ip,
-                    subnet = subnet, remoteSubnets = l.remoteSubnets.mapNotNull { Ipv4.parseCidr(it) }, listed = listed,
+                    subnet = subnet, routed = ls?.routed.orEmpty().mapNotNull { Ipv4.parseCidr(it) },
                 )
             }
         }
@@ -874,6 +903,9 @@ object MgmtAgent {
         override fun boardLogin(serial: String): Pair<String, String> = Rc32Manager.logins.get(serial).let { it.user to it.pass }
 
         override fun setBoardLogin(serial: String, user: String, pass: String) = Rc32Manager.logins.set(serial, user, pass)
+
+        override suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome =
+            HotspotController.prepareRc32(serial, plan, fromServer = true).getOrThrow()
 
         override suspend fun http(
             method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long,
@@ -909,7 +941,7 @@ object MgmtAgent {
                                     }
                                     source.buffer.readByteArray()
                                 }
-                                HttpAnswer(r.code, r.header("Content-Type"), bytes)
+                                HttpAnswer(r.code, r.header("Content-Type"), bytes, r.headers.map { it.first to it.second })
                             }
                         }
                         if (!cont.isActive) return
