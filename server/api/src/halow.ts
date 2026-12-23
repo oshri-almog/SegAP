@@ -2,7 +2,7 @@
  * Parsing the raw HaLowRouter JSON the phones forward (GET /api/status and GET /api/clients). Every field is
  * optional: older firmware lacks some, and a missing field must never break ingestion.
  */
-import type { UnitDetails, UnitInterface } from "@segap/shared";
+import type { MgmtCaps, NodeFwup, UnitDetails, UnitInterface } from "@segap/shared";
 
 type J = Record<string, unknown>;
 const obj = (v: unknown): J | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as J) : null);
@@ -43,7 +43,107 @@ export interface BoardStatus {
   battery: { pct: number | null; voltage: number | null } | null;
   gps: { fix: boolean; lat: number | null; lon: number | null; altM: number | null; sats: number | null; hdop: number | null; fixAgeS: number | null } | null;
   usb: { mode: string | null; ip: string | null } | null;
+  /** `sys.caps` as the unit sent it (what its board and firmware support), null when absent. */
+  caps: J | null;
+  /** HaLowRouter 1.9: `sys.caps.mgmt`, signed management; null before. */
+  mgmtCaps: MgmtCaps | null;
+  /** HaLowRouter 1.9: `sys.mgmt`, null before. */
+  mgmt: { paired: boolean | null; kid: string | null; authFail: number | null; lastOkS: number | null } | null;
+  /** HaLowRouter 1.9: `sys.config_pending` (null: nothing pending); undefined when the status does not carry the key. */
+  configPending: ConfigPending | null | undefined;
+  /** `sys.default_pass`: the unit runs its factory admin password. */
+  defaultPass: boolean | null;
 }
+
+/** A change waiting for its confirm on the unit (`sys.config_pending`, MGMT.md §8). */
+export interface ConfigPending {
+  rev: string | null;
+  prevRev: string | null;
+  remainingS: number | null;
+  boots: number | null;
+}
+
+/** `sys.caps.mgmt` (MGMT.md §10), or null when the unit has no signed management. */
+export function parseMgmtCaps(caps: unknown): MgmtCaps | null {
+  const m = obj(obj(caps)?.["mgmt"]);
+  if (!m || num(m["api"]) === null) return null;
+  const b = (k: string) => m[k] === true;
+  return { api: num(m["api"])!, sign: b("sign"), enc: b("enc"), confirm: b("confirm"), check: b("check"), rev: b("rev"), mask: b("mask"),
+    fwVerify: b("fw_verify"), tunnel: b("tunnel") };
+}
+
+function parseConfigPending(v: unknown): ConfigPending | null {
+  const p = obj(v);
+  if (!p) return null;
+  return { rev: str(p["rev"]), prevRev: str(p["prev_rev"]), remainingS: num(p["remaining_s"]), boots: num(p["boots"]) };
+}
+
+/** The open GET /api/mgmt answer (MGMT.md §4). */
+export interface MgmtAnswer {
+  api: number | null;
+  fw: string | null;
+  board: string | null;
+  /** The factory MAC as the protocol writes it (12 hex digits). */
+  fm: string | null;
+  paired: boolean | null;
+  kid: string | null;
+  boot: string | null;
+  nonce: string | null;
+  parentPair: { enabled: boolean; open: boolean; remainingS: number } | null;
+}
+
+export function parseMgmtAnswer(raw: unknown): MgmtAnswer | null {
+  const m = obj(raw);
+  if (!m || num(m["api"]) === null) return null;
+  const pp = obj(m["parent_pair"]);
+  const fm = str(m["fm"]);
+  const kid = str(m["kid"]);
+  const nonce = str(m["nonce"]);
+  return {
+    api: num(m["api"]),
+    fw: str(m["fw"]),
+    board: str(m["board"]),
+    fm: fm && /^[0-9A-F]{12}$/.test(fm) ? fm : null,
+    paired: bool(m["paired"]),
+    kid: kid && /^[0-9a-f]{16}$/.test(kid) ? kid : null,
+    boot: str(m["boot"]),
+    nonce: nonce && /^[0-9a-f]{24}$/.test(nonce) ? nonce : null,
+    parentPair: pp ? { enabled: pp["enabled"] === true, open: pp["open"] === true, remainingS: num(pp["remaining_s"]) ?? 0 } : null,
+  };
+}
+
+/** GET /api/fwup (online update state; 1.9 adds pending_verify and remaining_s), without `at`. */
+export function parseFwup(raw: unknown): Omit<NodeFwup, "at"> | null {
+  const f = obj(raw);
+  if (!f || (str(f["installed"]) === null && str(f["state"]) === null)) return null;
+  return {
+    installed: str(f["installed"]),
+    latest: str(f["latest"]),
+    newer: bool(f["newer"]),
+    state: str(f["state"]),
+    installing: str(f["installing"]),
+    done: num(f["done"]),
+    total: num(f["total"]),
+    error: str(f["error"]),
+    pendingVerify: bool(f["pending_verify"]),
+    remainingS: num(f["remaining_s"]),
+  };
+}
+
+/** Compares dotted version numbers ("1.9.0" > "1.8.12"); text after a dash is ignored. NaN parts count as 0. */
+export function versionCmp(a: string, b: string): number {
+  const parts = (v: string) => v.split("-")[0]!.split(".").map((x) => Number.parseInt(x, 10) || 0);
+  const x = parts(a);
+  const y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** The first firmware with signed management. */
+export const MGMT_FW = "1.9.0";
 
 export function parseStatus(raw: unknown): BoardStatus | null {
   const s = obj(raw);
@@ -91,6 +191,14 @@ export function parseStatus(raw: unknown): BoardStatus | null {
         }
       : null,
     usb: u ? { mode: str(u["mode"]), ip: str(u["ip"]) } : null,
+    caps: obj(sys["caps"]),
+    mgmtCaps: parseMgmtCaps(sys["caps"]),
+    mgmt: obj(sys["mgmt"])
+      ? { paired: bool(obj(sys["mgmt"])!["paired"]), kid: str(obj(sys["mgmt"])!["kid"]), authFail: num(obj(sys["mgmt"])!["auth_fail"]),
+          lastOkS: num(obj(sys["mgmt"])!["last_ok_s"]) }
+      : null,
+    configPending: "config_pending" in sys ? parseConfigPending(sys["config_pending"]) : undefined,
+    defaultPass: bool(sys["default_pass"]),
   };
 }
 
@@ -125,6 +233,10 @@ export interface ClientsUnit {
   ifs: UnitInterface[];
   /** The entry has `ifs` (HaLowRouter 1.8.1+, possibly empty): it carries the unit's details ([unitDetails]). */
   hasIfs: boolean;
+  /** HaLowRouter 1.9: the unit's factory MAC (`fm`, as a MAC with colons), null when not shared. A hint: unauthenticated. */
+  fm: string | null;
+  /** HaLowRouter 1.9: `mg`, signed management: 0 not capable, 1 capable, 2 paired; null when not shared. */
+  mg: number | null;
 }
 
 /** The HaLow role from a unit's `ifs` ("ap", "sta", "mesh"…), null when not reported. */
@@ -179,6 +291,8 @@ export function parseClients(raw: unknown): ClientsView | null {
       ifs: arr(u["ifs"]).filter((x): x is unknown[] => Array.isArray(x) && typeof x[0] === "string")
         .map((x) => ({ iface: String(x[0]), role: typeof x[1] === "string" ? x[1] : "", up: x[2] === true })),
       hasIfs: Array.isArray(u["ifs"]),
+      fm: typeof u["fm"] === "string" && /^[0-9A-Fa-f]{12}$/.test(u["fm"]) ? normMac(u["fm"]) : null,
+      mg: num(u["mg"]) !== null && [0, 1, 2].includes(num(u["mg"])!) ? num(u["mg"]) : null,
     })),
     devices: arr(c["devices"]).map(obj).filter((d): d is J => !!d && !!normMac(str(d["mac"]))).map((d) => ({
       mac: normMac(str(d["mac"]))!,

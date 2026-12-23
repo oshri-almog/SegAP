@@ -15,6 +15,7 @@ import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { getSettings } from "../services/settings.js";
+import { onBoardEvent } from "../services/usbprep.js";
 import { tsNodes } from "../tsnodes.js";
 import { enrollDevice } from "./enroll.js";
 import { AgentConnection } from "./hub.js";
@@ -183,6 +184,9 @@ class AgentSession {
                 summary: `configuration changed on the ${this.word}` });
             }
           }
+        } else if (m.kind === "rc32.prepared" || m.kind === "rc32.config.changed") {
+          // the RC32 on its USB (HaLowRouter management over USB): never awaited by the socket's other messages' order
+          background(ctx.log, `could not handle ${m.kind}`, onBoardEvent(ctx, this.deviceId, m.kind, m.data), { deviceId: this.deviceId });
         }
         void ctx.live.pushDevice(this.deviceId);
         return;

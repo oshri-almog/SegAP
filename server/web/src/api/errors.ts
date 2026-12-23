@@ -162,6 +162,24 @@ export function humanize(err: unknown): HumanError {
         return h("The unit refuses admin calls");
       case "node_unreachable":
         return h("Can't reach the unit");
+      case "node_unpaired":
+        return h("The unit is not paired");
+      case "node_fw_unsupported":
+        return h("Needs HaLowRouter 1.9");
+      case "node_signature":
+        return h("Not signed by the unit");
+      case "node_pair_refused":
+        return h("The unit refused to pair");
+      case "node_pending_confirm":
+        return h("A change is waiting for its confirm");
+      case "config_conflict":
+        return h("Changed on the unit", said || "The unit's configuration changed meanwhile. Reload and edit again.");
+      case "guard_unacknowledged":
+        return h("Needs your acknowledgement");
+      case "agent_unsigned":
+        return h("The phone can't relay signed calls");
+      case "agent_unsupported":
+        return h("Not possible through this phone");
       case "not_found":
         return h("Not found", said || "It may have been deleted meanwhile.");
       case "conflict":

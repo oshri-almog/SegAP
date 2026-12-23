@@ -22,6 +22,7 @@ import {
 import { type BoardStatus, halowStateText, ifaceName, parseBoardDevice, parseBoardStatus } from "../../lib/halowStatus";
 import { isNoReply } from "../../lib/linkQuality";
 import { NodeBattery } from "./NodesPage";
+import { NodeManagement } from "./NodeManagement";
 import { ApprovalBadge } from "./NodeTrust";
 
 function yesNo(v: boolean | null | undefined, yes = "yes", no = "no"): string {
@@ -237,6 +238,9 @@ export function NodeOverview({ detail }: { detail: NodeDetail }) {
         </Grid.Col>
         <Grid.Col span={{ base: 12, xl: 4 }}>
           <PositionCard node={n} />
+        </Grid.Col>
+        <Grid.Col span={{ base: 12, md: 6, xl: 4 }}>
+          <NodeManagement node={n} />
         </Grid.Col>
         {status ? (
           <StatusCards s={status} />

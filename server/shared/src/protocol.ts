@@ -314,8 +314,21 @@ export interface Welcome {
 export type AgentOp =
   | "config.get" | "config.put" | "profile.select" | "hotspot.start" | "hotspot.stop" | "network.enable"
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
-  | "ts.authkey" | "ts.logout"
+  | "ts.authkey" | "ts.logout" | "usb.pair"
   | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases";
+
+/**
+ * The capability (hello `caps`) of an agent that relays HaLowRouter signed management: `node.http` takes
+ * `headers: { "X-HLR-Auth" }` and returns the reply's X-HLR-* headers in `result.headers` (MGMT.md §11).
+ */
+export const CAP_NODE_SIGN = "node.sign";
+
+/**
+ * The capability of an agent that prepares the RC32 on its USB for management over the board's console (`usb.pair`:
+ * a rooted phone with SegAP, or segapd): pairs it with the server's key (HaLowRouter 1.9), sets a new admin password,
+ * a new rescue AP password and automatic updates.
+ */
+export const CAP_USB_PAIR = "usb.pair";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
@@ -363,16 +376,86 @@ export interface NodeHttpArgs {
   target: { serial: string } | { ip: string; port?: number };
   method: "GET" | "POST";
   path: string;
+  /**
+   * Sent in this order (the server sorts the keys byte-wise, which is also the order segapd's encoder uses): a signed
+   * call's signature covers the arguments in the order the unit receives them.
+   */
   query?: Record<string, string>;
   body?: string;
   contentType?: string;
   auth?: { user: string; pass: string };
   timeoutMs?: number;
+  /**
+   * HaLowRouter 1.9 signed management (agents with the capability "node.sign"): the one request header an agent
+   * passes through, `X-HLR-Auth`. A call with it never gets Basic auth added.
+   */
+  headers?: { "X-HLR-Auth": string };
+  /** Agents refuse /api/factory, /api/usb/flashmode and /api/mgmt/unpair unless the server sets this. */
+  dangerous?: boolean;
 }
 export const nodeHttpResultSchema = z.object({
   status: z.number().int(),
   contentType: z.string().nullish(),
   body: z.string().nullish(),
   bodyB64: z.string().nullish(),
+  /** Agents with "node.sign": the reply's X-HLR-* headers (X-HLR-RSig, X-HLR-Next), names in any case. */
+  headers: z.record(z.string(), z.string()).nullish(),
 });
 export type NodeHttpResult = z.infer<typeof nodeHttpResultSchema>;
+
+/* ---------------------------------------------------------------- HaLowRouter management over USB */
+
+/** `usb.pair` args (send with timeoutMs 60000; the agent refuses less than 30000). */
+export interface UsbPairArgs {
+  serial: string;
+  /** The server's X25519 public key (64 lowercase hex): the board pairs with it (1.9+); left out: no pairing. */
+  serverPub?: string;
+  /** A new admin password (4-63 printable characters); left out: the agent makes one. */
+  adminPass?: string;
+  /** A new rescue Wi-Fi AP password (8-63); left out: the agent makes one. */
+  apPass?: string;
+  setAdminPass?: boolean;
+  setApPass?: boolean;
+  /** sys.auto_update (default true; null: unchanged). */
+  autoUpdate?: boolean | null;
+}
+
+const loginSchema = z.object({ user: z.string().max(64), pass: z.string().max(128) });
+
+/** `usb.pair` result: `pair` is the board's own answer (the server checks its proof and kid before it stores the key). */
+export const usbPairResultSchema = z.object({
+  serial: z.string().max(32),
+  fw: z.string().max(40).nullish(),
+  board: z.string().max(40).nullish(),
+  mgmt: z.boolean().default(false),
+  pair: z.object({ pub: z.string().max(64), kid: z.string().max(16), fm: z.string().max(12), proof: z.string().max(64) }).nullish(),
+  pairSkipped: z.string().max(40).nullish(),
+  config: z.object({ keys: z.array(z.string().max(80)).max(64).default([]), applied: z.boolean().nullish(), reboot: z.boolean().nullish(),
+    error: z.string().max(400).nullish() }).nullish(),
+  login: loginSchema.nullish(),
+  apPass: z.string().max(128).nullish(),
+  apSkipped: z.string().max(40).nullish(),
+});
+export type UsbPairResult = z.infer<typeof usbPairResultSchema>;
+
+/** evt `rc32.config.changed`: the app changed the RC32 on its USB (its API or its console); key names only, never values. */
+export const rc32ConfigChangedSchema = z.object({
+  serial: z.string().max(32),
+  linkId: z.string().max(64).nullish(),
+  via: z.string().max(16).nullish(),
+  keys: z.array(z.string().max(80)).max(200).default([]),
+  reboot: z.boolean().nullish(),
+});
+
+/** evt `rc32.prepared`: the user ran "Prepare for management" in the app (accepted only from a phone approved for the unit). */
+export const rc32PreparedSchema = z.object({
+  serial: z.string().max(32),
+  linkId: z.string().max(64).nullish(),
+  time: z.number().nullish(),
+  fw: z.string().max(40).nullish(),
+  board: z.string().max(40).nullish(),
+  mgmt: z.boolean().nullish(),
+  keys: z.array(z.string().max(80)).max(64).default([]),
+  login: loginSchema.nullish(),
+  apPass: z.string().max(128).nullish(),
+});

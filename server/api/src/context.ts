@@ -5,6 +5,7 @@ import type { KeyRing } from "./crypto.js";
 import type { Db } from "./db.js";
 import type { Ingestor } from "./ingest.js";
 import type { LiveHub } from "./live.js";
+import type { Confirmer } from "./services/confirmer.js";
 import type { RemotePoller } from "./services/poller.js";
 import type { TailscaleService } from "./tailscale/service.js";
 
@@ -16,6 +17,8 @@ export interface Ctx {
   live: LiveHub;
   ingest: Ingestor;
   poller?: RemotePoller;
+  /** Moves the changes waiting for their confirm (services/confirmer.ts); absent in tests unless a test makes one. */
+  confirmer?: Confirmer;
   /** Admin -> Tailscale (tailscale/service.ts); absent: the /api/v1/tailscale routes answer 503. */
   tailscale?: TailscaleService;
   /** One-time setup token while no user exists (printed to the log), else null. */

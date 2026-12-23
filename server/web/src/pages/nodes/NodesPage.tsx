@@ -15,20 +15,26 @@ import { ApprovalBadge } from "./NodeTrust";
 /**
  * Why a unit is read-only (`manageable` false): no phone reaches it; the phone it is reached through is not
  * connected (its route stays with a phone that dropped until a phone that reaches the unit reports it again, which
- * an approved phone does at its next report, once per telemetry interval); or it takes no admin calls (not on a
- * phone's USB, remote admin off).
+ * an approved phone does at its next report, once per telemetry interval); or, with its phone connected, the reason
+ * the server gives (`manage.reason`): it takes no admin calls (firmware before 1.9 with remote admin off: `no_admin`,
+ * `fw_unsupported`), it has signed management but is not paired (`unpaired`), it lost the key (`key_mismatch`), or
+ * its phone can't relay signed calls (`agent_unsigned`).
  */
-export type ReadOnlyReason = "no_phone" | "phone_offline" | "no_admin";
+export type ReadOnlyReason = "no_phone" | "phone_offline" | "no_admin" | "fw_unsupported" | "unpaired" | "key_mismatch" | "agent_unsigned";
+
+const SERVER_REASONS = new Set<ReadOnlyReason>(["no_admin", "fw_unsupported", "unpaired", "key_mismatch", "agent_unsigned"]);
 
 /**
  * [phoneOnline]: whether the phone [node] is reached through is connected, undefined while not known (the phones
  * list is loading, or did not load). Then the reason is not known either (null): "no admin calls" is told only
  * once that phone is known to be connected, never for a phone that may have dropped.
  */
-export function readOnlyReason(node: Pick<NodeSummary, "via">, phoneOnline: boolean | undefined): ReadOnlyReason | null {
+export function readOnlyReason(node: Pick<NodeSummary, "via"> & { manage?: NodeSummary["manage"] }, phoneOnline: boolean | undefined): ReadOnlyReason | null {
   if (!node.via) return "no_phone";
   if (phoneOnline === undefined) return null;
-  return phoneOnline ? "no_admin" : "phone_offline";
+  if (!phoneOnline) return "phone_offline";
+  const r = node.manage?.reason as ReadOnlyReason | null | undefined;
+  return r && SERVER_REASONS.has(r) ? r : "no_admin";
 }
 
 /**
@@ -49,12 +55,20 @@ function readOnlyLabel(node: Pick<NodeSummary, "via">, reason: ReadOnlyReason | 
     case "phone_offline":
       return `Read-only now: ${node.via!.deviceName}, the phone it is reached through, is not connected (until a connected phone that reaches it reports it).`;
     case "no_admin":
-      return "Read-only: its status and links come from the USB RC32's network-wide client list. To manage it, turn on remote admin on the unit (a future HaLowRouter version will add a management path through the RC32).";
+      return "Read-only: its status and links come from the USB RC32's network-wide client list. To manage it, turn on remote admin on the unit (bench units only), or update it to HaLowRouter 1.9 and pair it here.";
+    case "fw_unsupported":
+      return "Read-only: it runs firmware before HaLowRouter 1.9, and its status and links come from the USB RC32's network-wide client list. To manage it, turn on remote admin on the unit (bench units only), or update it to 1.9 and pair it here.";
+    case "unpaired":
+      return "Read-only until it is paired: it has signed management (HaLowRouter 1.9). An admin pairs it on its page.";
+    case "key_mismatch":
+      return "Read-only: the unit no longer holds the key this server paired it with (a factory reset?). An admin pairs it again on its page.";
+    case "agent_unsigned":
+      return `Read-only now: ${node.via!.deviceName}, the phone it is reached through, can't relay signed calls yet. Update SegAP there.`;
   }
 }
 
 /** [phoneOnline]: as for [readOnlyReason]; undefined while the phones list is loading or failed to load. */
-export function ReadOnlyBadge({ node, phoneOnline }: { node: Pick<NodeSummary, "manageable" | "via">; phoneOnline: boolean | undefined }) {
+export function ReadOnlyBadge({ node, phoneOnline }: { node: Pick<NodeSummary, "manageable" | "via"> & { manage?: NodeSummary["manage"] }; phoneOnline: boolean | undefined }) {
   if (node.manageable) return null;
   return (
     <Tooltip withArrow multiline w={300} label={readOnlyLabel(node, readOnlyReason(node, phoneOnline))}>
@@ -77,7 +91,7 @@ export function NodeBattery({ battery }: { battery: NodeSummary["battery"] }) {
 }
 
 /** Why [node] is read-only, on its page: the reason as [readOnlyReason] finds it. */
-export function ReadOnlyExplanation({ node }: { node: Pick<NodeSummary, "via"> }) {
+export function ReadOnlyExplanation({ node }: { node: Pick<NodeSummary, "via"> & { manage?: NodeSummary["manage"] } }) {
   // the phones list is kept fresh by live updates, so this follows the phone going on and off line
   const devices = useDevices();
   const reason = readOnlyReason(node, viaPhoneOnline(node, devices.data));
@@ -125,13 +139,36 @@ export function ReadOnlyExplanation({ node }: { node: Pick<NodeSummary, "via"> }
       </Alert>
     );
   }
+  if (reason === "unpaired" || reason === "key_mismatch") {
+    return (
+      <Alert color="blue" variant="light" icon={<IconLock size={18} />} title={reason === "unpaired" ? "Read-only until it is paired" : "Read-only: the unit lost its key"}>
+        <Text size="sm">
+          {reason === "unpaired"
+            ? "This unit has signed management (HaLowRouter 1.9): the server manages it with a key of its own, from any address, without remote admin. "
+            : "The unit no longer holds the key this server paired it with (a factory reset, or it was paired elsewhere). "}
+          An admin pairs it in the Management card below (Overview), through a phone an admin approved for it. Over HaLow a station pairs only within
+          30 minutes after it booted, with a non-default admin password and non-default HaLow credentials; the RC32 on a phone's USB pairs any time.
+        </Text>
+      </Alert>
+    );
+  }
+  if (reason === "agent_unsigned") {
+    return (
+      <Alert color="gray" variant="light" icon={<IconLock size={18} />} title="Read-only now: its phone can't relay signed calls">
+        <Text size="sm">
+          This unit is paired, but {node.via!.deviceName}, the phone (or router) it is reached through, runs a SegAP that can't relay signed calls
+          yet (it doesn't report node.sign). Update SegAP (or segapd) there.
+        </Text>
+      </Alert>
+    );
+  }
   return (
     <Alert color="gray" variant="light" icon={<IconLock size={18} />} title="Read-only unit">
       <Text size="sm">
         This unit isn't on a phone's USB port, and it doesn't accept admin calls from its uplink side, so the server can only
-        show what the USB RC32's network-wide client list says about it (status, link). To configure, reboot or update it from
-        here, turn on <b>remote admin</b> on the unit (HaLowRouter web UI → System). A future HaLowRouter version will add a
-        management path through the RC32.
+        show what the USB RC32's network-wide client list says about it (status, link).
+        {reason === "fw_unsupported" ? " It runs firmware before HaLowRouter 1.9." : ""} To configure, reboot or update it from here, update it to
+        HaLowRouter 1.9 and pair it (signed management), or, on a bench unit only, turn on <b>remote admin</b> (HaLowRouter web UI → System).
       </Text>
     </Alert>
   );

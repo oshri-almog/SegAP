@@ -1,6 +1,12 @@
 /* Config revisions of phones (SegAP config.json) and nodes (HaLowRouter /api/config). */
-import type { ConfigRevision, NodeHttpArgs, NodeHttpResult, RevisionSummary } from "@segap/shared";
-import { configChangeResultSchema, configGetResultSchema, configPutResultSchema, nodeHttpResultSchema } from "@segap/shared";
+import type {
+  ConfigDiff, ConfigRevision, GuardHit, GuardRule, MgmtCaps, NodeConfigPutResult, NodeHttpArgs, NodeHttpResult, NodePending, RevisionSummary,
+} from "@segap/shared";
+import {
+  CONFIRM_S_DEFAULT, configChangeResultSchema, configGetResultSchema, configPutResultSchema, diffConfig, getPath, guardHits, partialDocument,
+  sendablePath, unacknowledged,
+} from "@segap/shared";
+import { MGMT_SECRET_PATHS } from "@segap/shared/mgmt";
 import type { AgentHub } from "../agents/hub.js";
 import {
   canonicalJson, clearSecretsSql, decrypt, decryptSecrets, deviceRevisionId, encrypt, encryptSecrets, maskSecrets, NODE_SECRET_PATHS,
@@ -8,7 +14,10 @@ import {
 } from "../crypto.js";
 import { exec, iso, many, one, type Queryable } from "../db.js";
 import { audit } from "../audit.js";
+import { parseStatus } from "../halow.js";
 import { badRequest, HttpError, notFound } from "../http.js";
+import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
+import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
 import { getNodeRow, nodeRoute, type NodeRow } from "./nodes.js";
 
 type Json = Record<string, unknown>;
@@ -27,6 +36,8 @@ interface RevRow {
   username: string | null;
   comment: string | null;
   created_at: Date;
+  /** node_configs: the unit's own id of this content (GET /api/config `rev`, HaLowRouter 1.9), when known. */
+  unit_rev?: string | null;
 }
 
 const TABLES = {
@@ -51,7 +62,7 @@ const toRevision = (ring: KeyRing, kind: Kind, r: RevRow, config: Json): ConfigR
   comment: r.comment,
 });
 
-async function latestRow(db: Queryable, kind: Kind, id: string): Promise<RevRow | null> {
+export async function latestRow(db: Queryable, kind: Kind, id: string): Promise<RevRow | null> {
   const t = TABLES[kind];
   return one<RevRow>(db,
     `SELECT c.*, u.username FROM ${t.table} c LEFT JOIN users u ON u.id = c.user_id WHERE c.${t.key} = $1 ORDER BY c.id DESC LIMIT 1`, [id]);
@@ -101,18 +112,27 @@ export function phoneConfigProblem(config: unknown): string | null {
  * is not a SegAP config.json ([phoneConfigProblem]) is refused (502 device_error).
  */
 export async function storeRevision(db: Queryable, ring: KeyRing, kind: Kind, id: string, rev: string, config: Json,
-  source: "device" | "server" | "node", userId: string | null, comment: string | null): Promise<boolean> {
+  source: "device" | "server" | "node", userId: string | null, comment: string | null, unitRev: string | null = null): Promise<boolean> {
   if (kind === "device") {
     const problem = phoneConfigProblem(config);
     if (problem) throw new HttpError(502, "device_error", `the phone sent a configuration the server cannot read: ${problem}`);
   }
   const latest = await latestRow(db, kind, id);
-  if (latest && latest.rev === rev && source !== "server") return false;
+  if (latest && latest.rev === rev && source !== "server") {
+    // the same content: the unit's own id of it may have come only now
+    if (kind === "node" && unitRev && latest.unit_rev !== unitRev) await exec(db, "UPDATE node_configs SET unit_rev = $2 WHERE id = $1", [latest.id, unitRev]);
+    return false;
+  }
   const t = TABLES[kind];
+  if (kind === "node") {
+    await exec(db,
+      `INSERT INTO node_configs (node_id, rev, rev_id, config, source, user_id, comment, unit_rev) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [id, rev, rev, JSON.stringify(encryptSecrets(ring, config, t.paths as SecretPath[])), source, userId, comment, unitRev]);
+    return true;
+  }
   await exec(db,
     `INSERT INTO ${t.table} (${t.key}, rev, rev_id, config, source, user_id, comment) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [id, rev, kind === "device" ? deviceRevisionId(ring, rev) : rev, JSON.stringify(encryptSecrets(ring, config, t.paths as SecretPath[])),
-      source, userId, comment]);
+    [id, rev, deviceRevisionId(ring, rev), JSON.stringify(encryptSecrets(ring, config, t.paths as SecretPath[])), source, userId, comment]);
   return true;
 }
 
@@ -359,35 +379,16 @@ export interface NodeHttpOptions {
 }
 
 /**
- * An HTTP call to a node through the phone it is reachable from. The stored login goes along only when that
- * phone is approved for the node (`via_approved`); otherwise the phone uses the login it keeps itself. With
- * [opts.db]: a 401 while a login is pending (saved with apply=0, the unit has restarted since) is retried with
- * the pending login, which becomes the node's login when the unit takes it (the phone of a USB board is told).
+ * An HTTP call to a node through the phone it is reachable from, with Basic auth (the path before HaLowRouter 1.9;
+ * signed calls: services/mgmt.ts). The stored login goes along only when that phone is approved for the node
+ * (`via_approved`); otherwise the phone uses the login it keeps itself. With [opts.db]: a 401 while a login is
+ * pending (saved with apply=0, the unit has restarted since) is retried with the pending login, which becomes the
+ * node's login when the unit takes it (the phone of a USB board is told).
  */
 export async function nodeHttp(hub: AgentHub, ring: KeyRing, n: NodeRow, call: Omit<NodeHttpArgs, "target">,
   opts: NodeHttpOptions = {}): Promise<NodeHttpResult> {
-  const route = nodeRoute(n);
-  if (!route) {
-    throw new HttpError(423, "offline", n.via_device_id
-      ? "the phone this unit is seen through is not connected"
-      : "no phone reaches this unit");
-  }
-  const send = async (auth: Login | undefined): Promise<NodeHttpResult> => {
-    const args: NodeHttpArgs = { ...call, target: route.target, ...(auth ? { auth } : {}) };
-    try {
-      return nodeHttpResultSchema.parse(await hub.request(route.deviceId, "node.http", args as unknown as Record<string, unknown>,
-        (call.timeoutMs ?? 10_000) + 2_000));
-    } catch (e) {
-      const agentCode = (e as HttpError).details && ((e as HttpError).details as { agentCode?: string }).agentCode;
-      if ("ip" in route.target && e instanceof HttpError && (e.status === 504 || agentCode === "timeout" || agentCode === "unavailable")) {
-        throw new HttpError(504, "node_unreachable",
-          `the phone cannot open this unit's web API at ${route.target.ip}. HaLowRouter units accept admin connections only ` +
-          "from their own LAN unless remote admin is on (System page of the unit); also check that the phone's USB link lists " +
-          "the unit's network under \"Networks behind the RC32\"");
-      }
-      throw e;
-    }
-  };
+  const route = routeOf(n);
+  const send = (auth: Login | undefined) => relay(hub, route, { ...call, ...(auth ? { auth } : {}) });
   // the unit's login goes only through a phone approved for it (any phone can claim to reach a unit)
   const auth = n.via_approved ? nodeAuth(ring, n) : undefined;
   const res = await send(auth);
@@ -402,27 +403,164 @@ export async function nodeHttp(hub: AgentHub, ring: KeyRing, n: NodeRow, call: O
 }
 
 /**
- * A node's answer as JSON, or an error that says why not (403: remote admin off; 401: wrong login). Only
- * through a phone approved for the node (else 403 node_unapproved): these are the admin calls of the UI
- * (configuration, actions), and what such a phone answered could not be trusted either.
+ * Which path a call to unit [n] takes now: `signed` (paired, firmware with signed management, a phone that relays
+ * signed calls), else `basic` (the unit's login). A paired unit off a phone's USB whose phone cannot relay signed calls
+ * is refused (409 agent_unsigned): from its uplink side a 1.9 unit takes only signed calls.
  */
-export async function nodeJson(hub: AgentHub, ring: KeyRing, db: Queryable, n: NodeRow, call: Omit<NodeHttpArgs, "target">,
-  log?: Log): Promise<unknown> {
-  requireApprovedRoute(n);
-  const res = await nodeHttp(hub, ring, n, call, { db, log });
-  const text = res.body ?? "";
-  if (res.status === 403 && /WAN/i.test(text)) {
+export function callPath(hub: AgentHub, n: NodeRow): "signed" | "basic" {
+  if (!n.mgmt_key_enc || !mgmtCapable(n) || keyMismatch(n)) return "basic";
+  const route = nodeRoute(n);
+  if (route && routeSigns(hub, route)) return "signed";
+  if (n.via_serial) return "basic";
+  throw new HttpError(409, "agent_unsigned",
+    `${n.via_device_name ?? "the phone"} (the phone or router this unit is reached through) can't relay signed calls yet: update SegAP ` +
+    "or segapd there");
+}
+
+export interface UnitCall {
+  method: "GET" | "POST";
+  path: string;
+  query?: Record<string, string>;
+  /** JSON text; POST only. */
+  body?: string;
+  timeoutMs?: number;
+  dangerous?: boolean;
+}
+
+export interface UnitAnswer {
+  status: number;
+  body: string;
+  signed: boolean;
+}
+
+/** A call to unit [n] by the path it takes now ([callPath]): signed (the answer's signature checked), or Basic. */
+export async function unitCall(hub: AgentHub, ring: KeyRing, db: Queryable, n: NodeRow, call: UnitCall, log?: Log): Promise<UnitAnswer> {
+  if (callPath(hub, n) === "signed") {
+    const r = await signedCall(db, ring, hub, n, call, log);
+    return { status: r.status, body: r.body, signed: true };
+  }
+  const res = await nodeHttp(hub, ring, n, {
+    method: call.method, path: call.path, ...(call.query ? { query: call.query } : {}), timeoutMs: call.timeoutMs ?? 10_000,
+    ...(call.method === "POST" ? { body: call.body ?? "", ...(call.body ? { contentType: "application/json" } : {}) } : {}),
+    ...(call.dangerous ? { dangerous: true } : {}),
+  }, { db, log });
+  return { status: res.status, body: res.body ?? (res.bodyB64 ? Buffer.from(res.bodyB64, "base64").toString("utf8") : ""), signed: false };
+}
+
+/**
+ * The error a unit's refusal [r] is, or null when it is not one (status below 400). A Basic call refused from the
+ * uplink side (403 "WAN") marks the unit not manageable that way.
+ */
+async function refusal(db: Queryable, n: NodeRow, r: UnitAnswer): Promise<HttpError | null> {
+  if (!r.signed && r.status === 403 && /WAN/i.test(r.body)) {
     await exec(db, "UPDATE nodes SET manageable = false WHERE id = $1", [n.id]);
-    throw new HttpError(403, "node_forbidden", "this unit refuses admin calls from its uplink side: turn on remote admin on it (or wait for HaLowRouter 1.8)");
+    return mgmtCapable(n)
+      ? new HttpError(409, "node_unpaired", "this unit takes admin calls from its uplink side only signed (HaLowRouter 1.9), and the server holds " +
+        "no key it has: an admin pairs it on its page")
+      : new HttpError(403, "node_forbidden", "this unit refuses admin calls from its uplink side: it needs HaLowRouter 1.9 (signed management; " +
+        "then pair it here), or remote admin on (for bench units only)");
   }
-  if (res.status === 401) throw new HttpError(403, "node_auth", "the unit refused the login: set its admin login on the node page");
-  if (res.status >= 400) throw new HttpError(502, "device_error", `the unit answered ${res.status}: ${text.slice(0, 300)}`);
-  if (!n.via_serial) await exec(db, "UPDATE nodes SET manageable = true WHERE id = $1 AND NOT manageable", [n.id]);
+  if (r.status === 401) return new HttpError(403, "node_auth", "the unit refused the login: set its admin login on the node page");
+  if (r.status >= 400) return new HttpError(502, "device_error", `the unit answered ${r.status}: ${r.body.slice(0, 300)}`);
+  return null;
+}
+
+/**
+ * A node's answer as JSON, or an error that says why not. Only through a phone approved for the node (else 403
+ * node_unapproved): these are the admin calls of the UI (configuration, actions), and what such a phone answered
+ * could not be trusted either.
+ */
+export async function nodeJson(hub: AgentHub, ring: KeyRing, db: Queryable, n: NodeRow, call: UnitCall, log?: Log): Promise<unknown> {
+  requireApprovedRoute(n);
+  const r = await unitCall(hub, ring, db, n, call, log);
+  const err = await refusal(db, n, r);
+  if (err) throw err;
+  if (!r.signed && !n.via_serial) await exec(db, "UPDATE nodes SET manageable = true WHERE id = $1 AND NOT manageable", [n.id]);
+  if (!r.body) return {};
   try {
-    return text ? JSON.parse(text) : {};
+    return JSON.parse(r.body);
   } catch {
-    return { text };
+    return { text: r.body };
   }
+}
+
+/**
+ * Secrets of a unit's configuration as it reads back ([cfg]: HaLowRouter blanks `sys.admin_pass`, and from 1.9 every
+ * secret, with a `<field>_set` flag) filled in from [known] (secrets in clear): the stored revision stays complete. A
+ * blank secret whose flag says it is not set stays blank (the unit has none).
+ */
+export function carrySecrets(cfg: Json, known: Json | null): Json {
+  if (!known) return cfg;
+  const SECRETS: [string[], string | null][] = [
+    [["sys", "admin_pass"], null], [["halow", "pass"], "pass_set"], [["wifi", "ap_pass"], "ap_pass_set"], [["wifi", "sta_pass"], "sta_pass_set"],
+    [["lora", "link", "key"], "key_set"],
+  ];
+  const at = (o: unknown, steps: string[]): Json | null => {
+    let cur: unknown = o;
+    for (const s of steps) cur = cur && typeof cur === "object" && !Array.isArray(cur) ? (cur as Json)[s] : undefined;
+    return cur && typeof cur === "object" && !Array.isArray(cur) ? (cur as Json) : null;
+  };
+  for (const [steps, flag] of SECRETS) {
+    const parent = at(cfg, steps.slice(0, -1));
+    const last = steps[steps.length - 1]!;
+    const prev = at(known, steps.slice(0, -1))?.[last];
+    if (!parent || parent[last] !== "" || typeof prev !== "string" || prev === "") continue;
+    if (flag === null || parent[flag] === true) parent[last] = prev;
+  }
+  return cfg;
+}
+
+/** [base] with the leaves of [known] set over it (both secrets in clear). */
+export function mergeKnown(base: Json, known: Json): Json {
+  const out = structuredClone(base);
+  const walk = (dst: Json, src: Json) => {
+    for (const [k, v] of Object.entries(src)) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        if (!dst[k] || typeof dst[k] !== "object" || Array.isArray(dst[k])) dst[k] = {};
+        walk(dst[k] as Json, v as Json);
+      } else dst[k] = v;
+    }
+  };
+  walk(out, known);
+  return out;
+}
+
+/**
+ * Keeps secrets the server learned without reading them from the unit ([known]: a new admin or AP password set over
+ * USB) in the node's stored revision: read back from the unit with them carried in, else (the unit restarting, not
+ * reachable) a revision of the stored configuration with them set (its unit rev unknown). Best effort.
+ */
+export async function keepKnownSecrets(db: Queryable, ring: KeyRing, hub: AgentHub, nodeId: string, known: Json, log?: Log): Promise<void> {
+  try {
+    await fetchNodeConfig(db, ring, hub, nodeId, false, false, log, known);
+    return;
+  } catch (e) {
+    log?.warn({ err: e, nodeId }, "could not read a unit back after new secrets were set: keeping them on the stored configuration");
+  }
+  const latest = await latestRow(db, "node", nodeId);
+  if (!latest) return;
+  const config = mergeKnown(decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json, known);
+  const rev = nodeRevision(ring, config);
+  await storeRevision(db, ring, "node", nodeId, rev, config, "node", null, "secrets set over USB (Prepare for management)");
+  await exec(db, "UPDATE nodes SET config_rev = $2 WHERE id = $1", [nodeId, rev]);
+}
+
+/** Takes the unit's own `rev` out of a configuration it sent (HaLowRouter 1.9): the config, and the rev. */
+export function splitUnitRev(cfg: Json): { config: Json; unitRev: string | null } {
+  const unitRev = typeof cfg["rev"] === "string" ? cfg["rev"] : null;
+  if ("rev" in cfg) delete cfg["rev"];
+  return { config: cfg, unitRev };
+}
+
+/** Stores a configuration read from the unit ([cfg] as it came) as the node's revision: secrets carried, its rev kept. */
+async function storeUnitConfig(db: Queryable, ring: KeyRing, nodeId: string, cfg: Json, known: Json | null, source: "node" | "server",
+  userId: string | null, comment: string | null): Promise<{ rev: string; unitRev: string | null }> {
+  const { config, unitRev } = splitUnitRev(cfg);
+  carrySecrets(config, known);
+  const rev = nodeRevision(ring, config);
+  await storeRevision(db, ring, "node", nodeId, rev, config, source, userId, comment, unitRev);
+  await exec(db, "UPDATE nodes SET config_rev = $2, unit_rev = coalesce($3, unit_rev) WHERE id = $1", [nodeId, rev, unitRev]);
+  return { rev, unitRev };
 }
 
 /**
@@ -433,10 +571,11 @@ export async function nodeJson(hub: AgentHub, ring: KeyRing, db: Queryable, n: N
  * [allowStored] false (for a change made on top of it): the board's current config or the error.
  * Through a phone not approved for the node the board is not read at all (node_unapproved, see nodeJson): what
  * such a phone answers never becomes a stored revision, so it is never the base of a later push (the blank
- * `admin_pass` carry-over below, unmaskSecrets, the login a push adopts).
+ * secrets carried over below, unmaskSecrets, the login a push adopts). A unit with signed management is asked for
+ * its saved configuration (`saved=1`: the one a change merges onto while a restart is pending).
  */
 export async function fetchNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub, nodeId: string, secrets: boolean,
-  allowStored = true, log?: Log): Promise<ConfigRevision> {
+  allowStored = true, log?: Log, known?: Json): Promise<ConfigRevision> {
   const n = await getNodeRow(db, nodeId);
   if (!n) throw notFound();
   let failure: unknown = null;
@@ -444,16 +583,15 @@ export async function fetchNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHu
     if (allowStored && !n.online && (await latestRow(db, "node", nodeId))) {
       throw new HttpError(423, "offline", `the unit is offline (last seen ${iso(n.last_seen_at)})`);
     }
-    const cfg = (await nodeJson(hub, ring, db, n, { method: "GET", path: "/api/config", timeoutMs: 10_000 }, log)) as Json;
-    // the board blanks its admin password: keep the stored one so the revision stays complete
+    const cfg = (await nodeJson(hub, ring, db, n, {
+      method: "GET", path: "/api/config", ...(mgmtCapable(n) ? { query: { saved: "1" } } : {}), timeoutMs: 10_000,
+    }, log)) as Json;
+    // the board blanks its secrets: keep the stored ones so the revision stays complete
     const latest = await latestRow(db, "node", nodeId);
-    const prev = latest ? (decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json) : null;
-    const sys = cfg["sys"] as Json | undefined;
-    const prevPass = (prev?.["sys"] as Json | undefined)?.["admin_pass"];
-    if (sys && sys["admin_pass"] === "" && typeof prevPass === "string") sys["admin_pass"] = prevPass;
-    const rev = nodeRevision(ring, cfg);
-    await storeRevision(db, ring, "node", nodeId, rev, cfg, "node", null, null);
-    await exec(db, "UPDATE nodes SET config_rev = $2 WHERE id = $1", [nodeId, rev]);
+    const stored = latest ? (decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json) : null;
+    // secrets the server learned another way (a phone's "Prepare for management") win over the stored ones
+    const prev = known ? mergeKnown(stored ?? {}, known) : stored;
+    await storeUnitConfig(db, ring, nodeId, cfg, prev, "node", null, null);
   } catch (e) {
     if (!allowStored) throw e;
     failure = e;
@@ -511,7 +649,7 @@ export function boardLoginAfter(prev: Json, next: Json, cur: Login | undefined, 
  * of a board on its USB gets it too (`rc32.login.set`, best effort: a failure is logged). [ifPending]: only
  * when the pending login stored is still this one (a 401 retry that raced with a newer push does nothing).
  */
-async function adoptBoardLogin(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, login: Login, log?: Log, ifPending?: string | null) {
+export async function adoptBoardLogin(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, login: Login, log?: Log, ifPending?: string | null) {
   const changed = ifPending
     ? await exec(db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1 AND pending_credentials_enc = $3",
       [n.id, encrypt(ring, JSON.stringify(login)), ifPending])
@@ -530,67 +668,306 @@ async function adoptBoardLogin(db: Queryable, ring: KeyRing, hub: AgentHub, n: N
   }
 }
 
+/* ---------------------------------------------------------------- pushing a change */
+
+export interface PushOptions {
+  /** false: saved on the unit for its next restart (apply=0). */
+  apply: boolean;
+  userId: string;
+  comment: string | null;
+  log?: Log;
+  /** The guard rules the operator acknowledged. */
+  acknowledge?: readonly string[];
+  /** Rules the request itself stands for (POST /nodes/:id/bases sets the BASE order: halow-bases). */
+  implied?: readonly GuardRule[];
+  /** Revert timer (signed units with commit-confirm); default CONFIRM_S_DEFAULT when a guard rule is hit. */
+  confirmS?: number;
+  /** With a revert timer: the server confirms once it read the change back (default true). */
+  autoConfirm?: boolean;
+}
+
+/** What a save of [config] on unit [n] would do: the paths, the guard rules, how it is sent. */
+export interface PushPlan {
+  previous: Json;
+  /** [config] with masked secrets filled in from [previous]. */
+  clear: Json;
+  diff: ConfigDiff;
+  guard: GuardHit[];
+  path: "signed" | "basic";
+  caps: MgmtCaps | null;
+  sends: "partial" | "whole";
+  /** The key paths sent. */
+  sent: string[];
+  /** signed: the partial document (secrets in clear; encrypted when sent). */
+  partial: Json | null;
+  /** The revert timer, or null. */
+  confirmS: number | null;
+}
+
+/** What the unit itself said within this long counts as its state now (its pending change, its firmware verify). */
+const FRESH_MS = 120_000;
+const fresh = (at: string | undefined) => !!at && Date.now() - Date.parse(at) < FRESH_MS;
+
 /**
- * Saves [config] on the board (it reboots unless [apply] is false). Masked secrets = unchanged. Only through
- * a phone approved for the node (the config goes out with every password in clear): else 403 node_unapproved.
- * The board's admin login: applied now, the login its saved config holds becomes the node's login (the phone
- * of a USB board is told); saved for the next restart (apply=false), it is kept as pending and taken over when
- * the unit refuses the current one (nodeHttp).
+ * Why no change may go to the unit now (409 node_pending_confirm), or null: a change of the server's waits for its
+ * confirm (or a firmware install for its verify), or the unit itself said lately that one does.
  */
-export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub, nodeId: string, config: Json, apply: boolean,
-  userId: string, comment: string | null, log?: Log): Promise<{ rev: string; message: string }> {
-  const n = await getNodeRow(db, nodeId);
-  if (!n) throw notFound();
-  requireApprovedRoute(n);
-  const latest = await latestRow(db, "node", nodeId);
-  const previous = latest ? decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) : {};
+export function pendingBlock(n: NodeRow): HttpError | null {
+  const p = n.pending as { finished_at: string | null; kind: string } | null;
+  const open = !!p && p.finished_at == null;
+  const st = mgmtState(n);
+  // a report read before the server's last change ended says nothing about now
+  const after = (at: string | undefined) => fresh(at) && (!p?.finished_at || Date.parse(at!) > Date.parse(p.finished_at));
+  const unitConfig = !!st.configPending && after(st.statusAt);
+  const unitFw = !!st.fwup?.pendingVerify && after(st.fwup.at);
+  if (!open && !unitConfig && !unitFw) return null;
+  const fw = open ? p!.kind === "firmware" : unitFw && !unitConfig;
+  return new HttpError(409, "node_pending_confirm", fw
+    ? "the unit's new firmware is waiting for its verify: no change until it is kept or rolled back"
+    : "a change is waiting for its confirm on this unit: confirm it or revert it first");
+}
+
+/** [cfg] without the keys a unit only reports (`rev`, the `*_set` flags of masked secrets), for a whole-document save. */
+export function stripUnitKeys(cfg: Json): Json {
+  const out = structuredClone(cfg);
+  delete out["rev"];
+  const walk = (o: unknown) => {
+    if (!o || typeof o !== "object" || Array.isArray(o)) return;
+    for (const k of Object.keys(o as Json)) {
+      if (/_set$/.test(k) && typeof (o as Json)[k] === "boolean") delete (o as Json)[k];
+      else walk((o as Json)[k]);
+    }
+  };
+  walk(out);
+  return out;
+}
+
+/** Plans a save of [config] (masked secrets = unchanged) on node [n] ([PushPlan]); refuses what cannot be sent. */
+export async function planPush(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, config: Json, confirmS: number | undefined, log?: Log): Promise<PushPlan> {
+  const latest = await latestRow(db, "node", n.id);
+  const previous = (latest ? decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) : {}) as Json;
   let clear: Json;
   try {
     clear = unmaskSecrets(config, previous, NODE_SECRET_PATHS) as Json;
   } catch (e) {
     throw badRequest((e as Error).message);
   }
-  const res = await nodeHttp(hub, ring, n, {
-    method: "POST", path: "/api/config", query: apply ? {} : { apply: "0" },
-    body: JSON.stringify(clear), contentType: "application/json", timeoutMs: 15_000,
-  }, { db, log });
-  const text = res.body ?? "";
-  if (res.status === 400) throw badRequest(`the unit refused the configuration: ${boardError(text)}`);
-  if (res.status === 403) throw new HttpError(403, "node_forbidden", "this unit refuses admin calls from its uplink side (remote admin off)");
-  if (res.status === 401) throw new HttpError(403, "node_auth", "the unit refused the login");
-  if (res.status >= 300) throw new HttpError(502, "device_error", `the unit answered ${res.status}: ${text.slice(0, 300)}`);
-  const rev = nodeRevision(ring, clear);
-  await storeRevision(db, ring, "node", nodeId, rev, clear, "server", userId, comment);
-  await exec(db, "UPDATE nodes SET config_rev = $2 WHERE id = $1", [nodeId, rev]);
-  let message = apply ? "saved; the unit restarts to apply it" : "saved; applies at the next restart";
-  try {
-    const j = JSON.parse(text) as Json;
-    if (typeof j["msg"] === "string" && j["msg"] !== "ok") message = apply && j["reboot"] === true ? `${j["msg"]}; the unit restarts to apply it` : String(j["msg"]);
-  } catch {
-    /* plain text */
+  const path = callPath(hub, n);
+  let caps = mgmtCapsOf(n);
+  if (path === "signed" && !caps) {
+    // a unit paired over HaLow before the server read its status: ask it now
+    await readUnitStatus(db, ring, hub, n, log).catch(() => null);
+    caps = mgmtCapsOf((await getNodeRow(db, n.id)) ?? n);
+  }
+  const diff = diffConfig(previous, clear);
+  const changed = diff.changed.filter(sendablePath);
+  const guard = guardHits(changed, { board: n.board, before: previous, after: clear });
+  if (path === "basic") {
+    if (confirmS !== undefined) throw badRequest("a revert timer needs signed management (HaLowRouter 1.9, paired with this server)");
+    return { previous, clear, diff, guard, path, caps, sends: "whole", sent: changed, partial: null, confirmS: null };
+  }
+  // a masked secret sent back blank means "unchanged" on the unit: it is not sent (an open network has its own flag)
+  const secretBlank = (p: string) => (MGMT_SECRET_PATHS as readonly string[]).includes(p) && getPath(clear, p) === "";
+  const { doc, paths } = partialDocument(clear, changed.filter((p) => !secretBlank(p)));
+  if (!caps?.enc && paths.some((p) => (MGMT_SECRET_PATHS as readonly string[]).includes(p))) {
+    throw badRequest("this unit cannot take encrypted secrets, and the server never sends one in clear");
+  }
+  if (confirmS !== undefined && !caps?.confirm) throw badRequest("this unit has no revert timer (commit-confirm)");
+  const timer = caps?.confirm ? (confirmS ?? (guard.length ? CONFIRM_S_DEFAULT : null)) : null;
+  return { previous, clear, diff, guard, path, caps, sends: "partial", sent: paths, partial: doc, confirmS: timer };
+}
+
+/** Refuses (409 guard_unacknowledged) a change that hits a guard rule the request did not acknowledge. */
+export function requireAcknowledged(plan: PushPlan, acknowledge: readonly string[] | undefined, implied: readonly string[] = []) {
+  const missing = unacknowledged(plan.guard, [...(acknowledge ?? []), ...implied]);
+  if (!missing.length) return;
+  throw new HttpError(409, "guard_unacknowledged",
+    `this change needs an acknowledgement: it ${missing.map((h) => h.reason.replace(/:.*/, "")).join("; it ")}. Send it again with acknowledge: ` +
+    `[${missing.map((h) => `"${h.rule}"`).join(", ")}]`, { guard: missing });
+}
+
+/** A signed GET /api/status of unit [n], stored like a polled status (its sys.caps and management state included). */
+export async function readUnitStatus(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, log?: Log): Promise<Json | null> {
+  const r = await signedCall(db, ring, hub, n, { method: "GET", path: "/api/status", timeoutMs: 8_000 }, log);
+  if (r.status !== 200 || !r.json || typeof r.json !== "object") return null;
+  await storeSignedStatus(db, n.id, r.json as Json);
+  return r.json as Json;
+}
+
+/** What a unit's status says about its management and capabilities (nodes.caps, nodes.mgmt, a pending restart). */
+export async function storeSignedStatus(db: Queryable, nodeId: string, raw: Json): Promise<void> {
+  const st = parseStatus(raw);
+  if (!st) return;
+  await exec(db, `UPDATE nodes SET ${statusMgmtSet(2, 3, 4)} WHERE id = $1`, [nodeId, ...statusMgmtParams(st)]);
+}
+
+/** The unit holds (or no longer holds) a saved change for its next restart. */
+export async function setRestartPending(db: Queryable, nodeId: string, on: boolean): Promise<void> {
+  await exec(db, "UPDATE nodes SET restart_pending = $2, restart_pending_at = CASE WHEN $2 THEN now() ELSE NULL END WHERE id = $1", [nodeId, on]);
+}
+
+/**
+ * Saves [config] on the board (masked secrets = unchanged). Only through a phone approved for the node (else 403
+ * node_unapproved). Refused while a change waits for its confirm (409 node_pending_confirm), and when it hits a guard
+ * rule the request did not acknowledge (409 guard_unacknowledged).
+ *
+ * Signed (HaLowRouter 1.9, paired): only what changed is sent, by key path (arrays whole, a BASE with its name, never a
+ * legacy wan.* key), secrets AES-GCM encrypted, with `if_rev` (the unit's rev of the stored base: 409 config_conflict
+ * when the unit's moved) and a revert timer (`confirm_s`) when a guard rule is hit or asked for. The unit's saved
+ * configuration is then read back and stored as the revision; with a timer, the change waits in node_config_pending
+ * for the confirmer (services/confirmer.ts), which confirms once a signed read shows it.
+ * Basic (older firmware, or a board on USB whose phone does not sign): the whole document, as before 1.9.
+ *
+ * The board's admin login: applied now (and no timer), the login its saved config holds becomes the node's login
+ * (the phone of a USB board is told); saved for the next restart (apply=false), or waiting for its confirm, it is
+ * kept as pending and taken over when the unit refuses the current one (nodeHttp), or when the change is confirmed.
+ */
+export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub, nodeId: string, config: Json, opts: PushOptions): Promise<NodeConfigPutResult> {
+  const { apply, userId, comment, log } = opts;
+  const n = await getNodeRow(db, nodeId);
+  if (!n) throw notFound();
+  requireApprovedRoute(n);
+  const blocked = pendingBlock(n);
+  if (blocked) throw blocked;
+  const plan = await planPush(db, ring, hub, n, config, opts.confirmS, log);
+  requireAcknowledged(plan, opts.acknowledge, opts.implied);
+  const { previous, clear } = plan;
+  let rev: string;
+  let message: string;
+  let pending: NodePending | null = null;
+  if (plan.path === "basic") {
+    const res = await nodeHttp(hub, ring, n, {
+      method: "POST", path: "/api/config", query: apply ? {} : { apply: "0" },
+      body: JSON.stringify(stripUnitKeys(clear)), contentType: "application/json", timeoutMs: 15_000,
+    }, { db, log });
+    const text = res.body ?? "";
+    if (res.status === 400) throw badRequest(`the unit refused the configuration: ${boardError(text)}`);
+    if (res.status === 403) {
+      throw mgmtCapable(n)
+        ? new HttpError(409, "node_unpaired", "this unit takes changes from its uplink side only signed: an admin pairs it on its page")
+        : new HttpError(403, "node_forbidden", "this unit refuses admin calls from its uplink side (it needs HaLowRouter 1.9, or remote admin on)");
+    }
+    if (res.status === 401) throw new HttpError(403, "node_auth", "the unit refused the login");
+    if (res.status >= 300) throw new HttpError(502, "device_error", `the unit answered ${res.status}: ${text.slice(0, 300)}`);
+    rev = nodeRevision(ring, clear);
+    await storeRevision(db, ring, "node", nodeId, rev, clear, "server", userId, comment);
+    await exec(db, "UPDATE nodes SET config_rev = $2 WHERE id = $1", [nodeId, rev]);
+    message = apply ? "saved; the unit restarts to apply it" : "saved; applies at the next restart";
+    try {
+      const j = JSON.parse(text) as Json;
+      if (typeof j["msg"] === "string" && j["msg"] !== "ok") message = apply && j["reboot"] === true ? `${j["msg"]}; the unit restarts to apply it` : String(j["msg"]);
+    } catch {
+      /* plain text */
+    }
+  } else {
+    // the login the change carries waits for its confirm: kept as pending before the change is (the confirmer adopts it)
+    const pre = boardLoginAfter(previous, clear, nodeAuth(ring, n), pendingNodeAuth(ring, n));
+    const out = await pushSigned(db, ring, hub, n, plan, opts, pre.changed ? pre.saved ?? null : null);
+    rev = out.rev;
+    message = out.message;
+    pending = out.pending;
   }
   // the logins as they are now (the call above may have switched to the pending one)
   const now = (await getNodeRow(db, nodeId)) ?? n;
   const cur = nodeAuth(ring, now);
-  const pending = pendingNodeAuth(ring, now);
-  const after = boardLoginAfter(previous as Json, clear, cur, pending);
-  if (apply) {
+  const pendingLogin = pendingNodeAuth(ring, now);
+  const after = boardLoginAfter(previous, clear, cur, pendingLogin);
+  if (apply && !pending) {
     // the unit restarts into its saved config, with the login it holds
     if (after.changed) {
       await adoptBoardLogin(db, ring, hub, now, after.saved!, log);
       message += "; the server and the phone use the new admin login";
-    } else if (pending) {
+    } else if (pendingLogin) {
       await exec(db, "UPDATE nodes SET pending_credentials_enc = NULL WHERE id = $1", [nodeId]);
     }
   } else if (after.changed) {
-    await exec(db, "UPDATE nodes SET pending_credentials_enc = $2 WHERE id = $1", [nodeId, encrypt(ring, JSON.stringify(after.saved))]);
-    message += "; the unit takes the new admin login when it restarts, and the server and the phone switch to it then";
-  } else if (pending) {
+    // (with a pending change: written before it, unless the confirmer already settled it)
+    if (!pending) await exec(db, "UPDATE nodes SET pending_credentials_enc = $2 WHERE id = $1", [nodeId, encrypt(ring, JSON.stringify(after.saved))]);
+    message += pending
+      ? "; the server switches to the new admin login once the change is confirmed"
+      : "; the unit takes the new admin login when it restarts, and the server and the phone switch to it then";
+  } else if (pendingLogin) {
     // saved back to the login it runs: nothing pending any more
     await exec(db, "UPDATE nodes SET pending_credentials_enc = NULL WHERE id = $1", [nodeId]);
   }
-  return { rev, message };
+  if (plan.path === "basic") await setRestartPending(db, nodeId, !apply);
+  return { rev, message, paths: plan.sent, pending, restartPending: !apply };
 }
+
+/** The signed half of [pushNodeConfig]: POST the partial document, read the unit back, open the pending change. */
+async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow, plan: PushPlan, opts: PushOptions, login: Login | null = null):
+  Promise<{ rev: string; message: string; pending: NodePending | null }> {
+  const { apply, userId, comment, log } = opts;
+  const key = mgmtKey(ring, n)!;
+  const latest = await latestRow(db, "node", n.id);
+  const baseUnitRev = latest?.unit_rev ?? n.unit_rev;
+  if (!plan.sent.length) return { rev: n.config_rev ?? nodeRevision(ring, plan.clear), message: "nothing to change: the unit has this configuration", pending: null };
+  const { doc } = encryptSecretFields(key, plan.partial!);
+  const query: Record<string, string> = {};
+  if (plan.caps?.rev && baseUnitRev) query["if_rev"] = baseUnitRev;
+  if (plan.confirmS) query["confirm_s"] = String(plan.confirmS);
+  if (!apply) query["apply"] = "0";
+  // the boot it runs now (with a revert timer): the confirmer tells the restart that applies the change by another boot id
+  const bootBefore = plan.confirmS
+    ? ((await readMgmt(db, hub, n, routeOf(n), key).catch(() => null))?.answer.boot ?? mgmtState(n).boot ?? null)
+    : null;
+  const r = await signedCall(db, ring, hub, n, { method: "POST", path: "/api/config", query, body: JSON.stringify(doc), timeoutMs: 20_000 }, log);
+  const answer = (r.json && typeof r.json === "object" ? r.json : {}) as Json;
+  if (r.status === 409) {
+    // the unit's saved configuration moved: store what it has now, so a reload starts from it
+    const fresh = await fetchNodeConfig(db, ring, hub, n.id, false, false, log).catch(() => null);
+    throw new HttpError(409, "config_conflict", "the unit's configuration changed since it was loaded (on the unit itself, or by another change): reload and edit again",
+      { rev: fresh?.rev ?? n.config_rev });
+  }
+  if (r.status === 400) throw badRequest(`the unit refused the configuration: ${boardError(r.body)}`, Array.isArray(answer["errors"]) ? answer["errors"] : undefined);
+  if (r.status >= 300) throw new HttpError(502, "device_error", `the unit answered ${r.status}: ${r.body.slice(0, 300)}`);
+  const reboot = apply && answer["reboot"] === true;
+  // the unit's saved configuration, as it holds it now (unless it is restarting into it)
+  let stored: { rev: string; unitRev: string | null } | null = null;
+  if (!reboot) {
+    try {
+      const back = await signedCall(db, ring, hub, n, { method: "GET", path: "/api/config", query: { saved: "1" }, timeoutMs: 10_000 }, log);
+      if (back.status === 200 && back.json && typeof back.json === "object") {
+        stored = await storeUnitConfig(db, ring, n.id, back.json as Json, plan.clear, "server", userId, comment);
+      }
+    } catch (e) {
+      log?.warn({ err: e, nodeId: n.id }, "could not read the unit's configuration back after a change");
+    }
+  }
+  if (!stored) {
+    const config = structuredClone(plan.clear);
+    const unitRev = typeof answer["rev"] === "string" ? answer["rev"] : null;
+    const rev = nodeRevision(ring, config);
+    await storeRevision(db, ring, "node", n.id, rev, config, "server", userId, comment, unitRev);
+    await exec(db, "UPDATE nodes SET config_rev = $2, unit_rev = coalesce($3, unit_rev) WHERE id = $1", [n.id, rev, unitRev]);
+    stored = { rev, unitRev };
+  }
+  await setRestartPending(db, n.id, !apply);
+  let message = typeof answer["msg"] === "string" && answer["msg"] !== "ok" ? String(answer["msg"]) : "saved";
+  message += !apply ? "; it applies at the unit's next restart" : reboot ? "; the unit restarts to apply it" : "; applied";
+  let pending: NodePending | null = null;
+  if (plan.confirmS) {
+    if (login) await exec(db, "UPDATE nodes SET pending_credentials_enc = $2 WHERE id = $1", [n.id, encrypt(ring, JSON.stringify(login))]);
+    const revRow = await latestRow(db, "node", n.id);
+    const row = await one<PendingRow>(db,
+      `INSERT INTO node_config_pending (node_id, kind, state, auto_confirm, user_id, confirm_s, reboot, unit_rev, prev_unit_rev, revision_id,
+                                        prev_revision_id, boot_before, paths, deadline)
+       VALUES ($1, 'config', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + make_interval(secs => $13))
+       RETURNING *`,
+      // saved for the next restart: it waits for that restart (a day at most here), then for its confirm
+      [n.id, reboot || !apply ? "rebooting" : "verifying", opts.autoConfirm !== false, userId, plan.confirmS, reboot || !apply, stored.unitRev, baseUnitRev,
+        revRow?.id ?? null, latest?.id ?? null, bootBefore, plan.sent, plan.confirmS + (reboot ? REBOOT_ALLOWANCE_S : !apply ? RESTART_WAIT_S : 0)]);
+    pending = row ? toPending(row) : null;
+    message += `; it reverts by itself ${plan.confirmS} s after ${apply ? "it applied" : "the restart that applies it"} unless confirmed` +
+      `${opts.autoConfirm !== false ? " (the server confirms once it reads it back)" : ""}`;
+  }
+  return { rev: stored.rev, message, pending };
+}
+
+/** How long a unit may take to restart, on top of its revert timer, before the server counts the timer from then. */
+export const REBOOT_ALLOWANCE_S = 120;
+/** A change saved for the next restart with a revert timer: how long the server waits for that restart. */
+export const RESTART_WAIT_S = 24 * 3600;
 
 /** profile.select / network.enable changed the phone's config: store the result under the user who asked. */
 export async function storeChangeResult(db: Queryable, ring: KeyRing, deviceId: string, data: unknown, userId: string, comment: string) {

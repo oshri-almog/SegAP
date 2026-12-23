@@ -481,7 +481,8 @@ describe("everyday use without sites", () => {
         && ns.filter((n) => n !== ap).every((n) => n.parentId === ap.id && n.ip) ? ns : null;
     }, "7 units under the AP");
     for (const n of nodes) {
-      expect(n.via, n.name).toEqual({ deviceId: p.opts.deviceId, deviceName: "Field phone", serial: n.name === AP ? USB : null, approved: true });
+      expect(n.via, n.name).toEqual({ deviceId: p.opts.deviceId, deviceName: "Field phone", serial: n.name === AP ? USB : null, approved: true,
+        adminApproved: false, signs: false, usbPair: false });
     }
     expect(nodes.filter((n) => n.name !== AP).every((n) => n.parentId === nodes.find((x) => x.name === AP)!.id && n.ip)).toBe(true);
     const apId = nodes.find((n) => n.name === AP)!.id;
@@ -493,7 +494,7 @@ describe("everyday use without sites", () => {
     expect((await w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: c.config, baseRev: c.rev, apply: false }, "op")).status).toBe(200);
     const changed = structuredClone(c.config);
     changed.halow.channel = 30;
-    const put = await w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: changed, baseRev: c.rev, apply: false }, "op");
+    const put = await w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: changed, baseRev: c.rev, apply: false, acknowledge: ["halow-radio"] }, "op");
     expect(put.status).toBe(200);
     const hist = (await w.t.api("GET", `/api/v1/nodes/${apId}/config/history`)).json.revisions as { summary: string }[];
     expect(hist.map((h) => h.summary)).toEqual(["halow", "no change", "first revision"]);

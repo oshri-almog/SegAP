@@ -4,6 +4,11 @@
  * every op of server/PROTOCOL.md, relaying node.http to simulated HaLowRouter boards (firmware 1.8.1: their
  * clients list has each unit's interfaces, battery, GPS and uptime, and each device's kind).
  *
+ * With `fw: "1.9.0"` (--fw 1.9.0) the boards run HaLowRouter 1.9 signed management (hlr19.ts: pairing, signed calls,
+ * masked secrets, commit-confirm, firmware verify) and the phone relays signed calls (the capability "node.sign":
+ * X-HLR-Auth through, X-HLR-* reply headers back, dangerous paths only when the server marks the call); the remote
+ * unit then refuses unsigned admin calls from its uplink side, as a 1.9 station with remote admin off does.
+ *
  * With `platform: "openwrt"` (--platform openwrt) it is a SegAP router (segapd, P5) instead: it enrolls with its
  * board name, OS and architecture, its config has the router fields (bands, width5, per-network uplink, location,
  * tailscaleStorage), its telemetry has no battery, its fixed position, the router's uptime, memory, flash, storage
@@ -11,7 +16,8 @@
  */
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
-import type { EnrollResponse, Platform, Welcome } from "@segap/shared";
+import { regionChannels, type EnrollResponse, type Platform, type Welcome } from "@segap/shared";
+import { MgmtUnit, unitRev, type HttpAnswer } from "./hlr19.js";
 
 export interface SimOptions {
   server: string;
@@ -37,7 +43,28 @@ export interface SimOptions {
   /** Headers on the enrollment request and the WebSocket upgrade (tests: X-Forwarded-For, the Funnel mark). */
   headers?: Record<string, string>;
   log?: (msg: string) => void;
+  /** The boards' firmware: "1.8.1" (default) or "1.9.0" and later (signed management, hlr19.ts). */
+  fw?: string;
+  /** The phone relays signed calls (hello caps "node.sign"); default: with 1.9 boards. */
+  sign?: boolean;
+  /** 1.9 boards: milliseconds per unit second of their timers (revert timer, firmware verify); default 1000. */
+  scaleMs?: number;
+  /** 1.9 boards: how long a restart keeps a board from answering (ms); default 300. */
+  rebootMs?: number;
+  /** 1.9 boards: how long a firmware download and flash take (ms); default 500. */
+  fwInstallMs?: number;
+  /** The phone prepares its USB board over the console (hello caps "usb.pair", the op usb.pair); default: when it signs. */
+  usbPair?: boolean;
 }
+
+/** Paths a relaying agent refuses unless the server marks the call dangerous (MGMT.md §11). */
+const DANGEROUS = ["/api/factory", "/api/usb/flashmode", "/api/mgmt/unpair"];
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** Whether [fw] has signed management (1.9 or later). */
+const fw19 = (fw: string) => {
+  const [a = 0, b = 0] = fw.split(".").map((x) => Number.parseInt(x, 10) || 0);
+  return a > 1 || (a === 1 && b >= 9);
+};
 
 type J = Record<string, unknown>;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -163,9 +190,33 @@ export class SimAgent {
   /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
   opHook: ((op: string, args: J) => { ok?: J; err?: { code: string; message: string } } | null) | null = null;
 
+  /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("2884859DDD60" on USB, "remote"). */
+  units: Record<string, MgmtUnit> = {};
+
   constructor(public opts: SimOptions) {
     this.log = opts.log ?? (() => {});
     this.config = this.router ? defaultRouterConfig() : defaultConfig();
+    if (fw19(this.fw)) {
+      const unit = (fm: string, usb: boolean) => new MgmtUnit({ fm, board: "rc32", fw: this.fw, usb, scaleMs: opts.scaleMs ?? 1000, rebootMs: opts.rebootMs ?? 300 });
+      this.units = { "2884859DDD60": unit("2884859DDD60", true), remote: unit("2884859DDDC4", false) };
+      for (const [k, u] of Object.entries(this.units)) u.onReboot = () => this.restartBoard(k);
+      // a 1.9 station: remote admin off (the server manages it signed), the open-network flags
+      (this.boardConfigs["remote"]!["sys"] as J)["remote_admin"] = false;
+      for (const c of Object.values(this.boardConfigs)) {
+        (c["halow"] as J)["open"] = false;
+        (c["wifi"] as J)["ap_open"] = false;
+      }
+    }
+  }
+
+  /** The boards' firmware version. */
+  get fw(): string {
+    return this.opts.fw ?? "1.8.1";
+  }
+
+  /** The phone relays signed calls (node.sign). */
+  get signs(): boolean {
+    return this.opts.sign ?? fw19(this.fw);
   }
 
   get router(): boolean {
@@ -207,7 +258,8 @@ export class SimAgent {
       ws.on("unexpected-response", (_req, res) => reject(new Error(`ws refused: ${res.statusCode}`)));
       ws.on("error", (e) => { if (!welcomed) reject(e); });
       ws.on("open", () => {
-        const caps = ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch"];
+        const caps = ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", ...(this.signs ? ["node.sign"] : []),
+          ...((this.opts.usbPair ?? this.signs) ? ["usb.pair"] : [])];
         const hook = this.helloHook ?? ((h: J) => h);
         this.send(hook(this.router
           ? { t: "hello", proto: 1, time: Date.now(), app: { version: "0.5.0-sim", code: 0 },
@@ -237,6 +289,7 @@ export class SimAgent {
 
   close() {
     if (this.timer) clearTimeout(this.timer);
+    for (const u of Object.values(this.units)) u.close();
     this.ws?.close();
   }
 
@@ -268,6 +321,23 @@ export class SimAgent {
   }
 
   boardStatus(which: "usb" | "remote", now = Date.now()): J {
+    const st = this.boardStatus18(which, now);
+    const u = this.units[which === "usb" ? "2884859DDD60" : "remote"];
+    if (!u) return st;
+    // HaLowRouter 1.9: its firmware, uptime since its own boot, signed management and what waits for a confirm
+    const sys = st["sys"] as J;
+    const login = this.runningLogins[which === "usb" ? "2884859DDD60" : "remote"];
+    Object.assign(sys, {
+      fw: u.fw, uptime: u.uptimeS(now), default_pass: !login || login.pass === "admin",
+      caps: { halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"], regions: null, wifi: true, eth: true, max_uplinks: 4,
+        mgmt: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fw_verify: true, tunnel: false } },
+      mgmt: { paired: u.paired, kid: u.kid, auth_fail: u.authFail, last_ok_s: u.lastOkAt ? Math.round((now - u.lastOkAt) / 1000) : null },
+      config_pending: u.pendingJson(now),
+    });
+    return st;
+  }
+
+  private boardStatus18(which: "usb" | "remote", now: number): J {
     const pos = which === "usb" ? this.centre : this.remotePos(now);
     const d = metres(this.centre, this.remotePos(now));
     const r = rssiAt(d, this.rnd);
@@ -296,6 +366,24 @@ export class SimAgent {
   }
 
   boardClients(now = Date.now()): J {
+    const c = this.boardClients18(now);
+    const usb = this.units["2884859DDD60"];
+    const remote = this.units["remote"];
+    if (!usb || !remote) return c;
+    // HaLowRouter 1.9 shares each unit's factory MAC and whether it can be (or is) managed signed
+    for (const x of c["units"] as J[]) {
+      const u = x["self"] === true ? usb : x["name"] === "halow-router-ddc4" ? remote : null;
+      if (!u) continue;
+      Object.assign(x, { fm: u.opts.fm, mg: u.paired ? 2 : 1, fw: u.fw, uptime_s: u.uptimeS(now), ...(u === remote ? { ip: this.remoteIp } : {}) });
+    }
+    for (const x of c["devices"] as J[]) if (x["mac"] === "0C:5E:A1:00:DD:C4") x["ip"] = this.remoteIp;
+    return c;
+  }
+
+  /** The remote unit's address on the HaLow LAN (tests move it). */
+  remoteIp = "192.168.150.100";
+
+  private boardClients18(now: number): J {
     const d = metres(this.centre, this.remotePos(now));
     const r = rssiAt(d, this.rnd);
     const rtt = Math.round(8 + d / 40 + this.rnd() * 10);
@@ -510,10 +598,23 @@ export class SimAgent {
           this.httpCalls.push(structuredClone(args));
           const hooked = this.httpHook?.(args);
           if (hooked) return this.ok(id, hooked);
+          // an agent with node.sign refuses the destructive paths unless the server marks the call dangerous
+          if (this.signs && DANGEROUS.includes(String(args["path"])) && args["dangerous"] !== true) {
+            return this.err(id, "forbidden", `${String(args["path"])} needs the server to mark the call dangerous`);
+          }
+          if (this.signs && isObj(args["headers"])) {
+            // the relay's checks: one header only, at most 512 characters, never with a Basic login
+            const h = args["headers"] as J;
+            if (Object.keys(h).some((k) => k !== "X-HLR-Auth") || String(h["X-HLR-Auth"] ?? "").length > 512) return this.err(id, "invalid", "headers: X-HLR-Auth only");
+            if (args["auth"]) return this.err(id, "invalid", "X-HLR-Auth and auth together");
+          }
           const key = this.boardKey(args);
           if (key && this.unreachable.has(key)) return this.err(id, "unavailable", "the board does not answer");
+          if (key && this.units[key]?.down) return this.err(id, "unavailable", "the board does not answer (restarting)");
           return this.ok(id, this.nodeHttp(args));
         }
+        case "usb.pair":
+          return this.usbPair(id, args);
         case "ts.authkey": {
           if (!this.router) return this.err(id, "unknown_op", "unknown op ts.authkey");
           const group = String(args["group"] ?? "");
@@ -562,7 +663,7 @@ export class SimAgent {
   /** Which simulated board a node.http call is for: "2884859DDD60" (the USB board), "remote", or null. */
   private boardKey(a: J): string | null {
     const target = (a["target"] ?? {}) as { serial?: string; ip?: string };
-    return target.serial === "2884859DDD60" ? "2884859DDD60" : target.ip === "192.168.150.100" ? "remote" : null;
+    return target.serial === "2884859DDD60" ? "2884859DDD60" : target.ip === this.remoteIp ? "remote" : null;
   }
 
   /** The simulated boards' API: /api/status, /api/clients, /api/config (GET/POST), /api/ping, /api/log, /api/reboot, scan, fwup. */
@@ -570,16 +671,216 @@ export class SimAgent {
     const target = a["target"] as { serial?: string; ip?: string };
     const key = this.boardKey(a);
     if (!key) return { status: 502, contentType: "text/plain", body: "no route to that board" };
+    const u = this.units[key];
+    if (u) return this.nodeHttp19(a, key, u) as unknown as J;
+    if (!this.basicOk(a, key, target)) return { status: 401, contentType: "text/plain", body: "unauthorized" };
+    return this.routes18(a, key);
+  }
+
+  /** Basic auth like the app sends it: the call's own login, else the one the app keeps for a USB board, else admin/admin. */
+  private basicOk(a: J, key: string, target: { serial?: string }): boolean {
+    const running = this.runningLogins[key];
+    if (!running) return true;
+    const auth = (a["auth"] as { user: string; pass: string } | undefined)
+      ?? (target.serial ? this.boardLogins[target.serial] : undefined) ?? { user: "admin", pass: "admin" };
+    return auth.user === running.user && auth.pass === running.pass;
+  }
+
+  /**
+   * A HaLowRouter 1.9 board: the open GET /api/mgmt; a request with X-HLR-Auth is checked as the unit does and its
+   * answer signed; an unsigned one is let in from the USB host (Basic) or, on the remote unit, only with remote admin on
+   * (else 403, like the firmware's WAN refusal), parent pairing excepted. An agent without node.sign drops the header
+   * on the way and returns no reply headers.
+   */
+  private nodeHttp19(a: J, key: string, u: MgmtUnit): HttpAnswer {
+    const target = a["target"] as { serial?: string; ip?: string };
+    const method = String(a["method"] ?? "GET").toUpperCase();
+    const path = String(a["path"]);
+    const query = isObj(a["query"]) ? (a["query"] as J) : {};
+    const body = method === "POST" ? String(a["body"] ?? "") : "";
+    // the relays send Content-Type on every POST (application/json unless the call names one), none on a GET
+    const contentType = method === "POST" ? (typeof a["contentType"] === "string" ? a["contentType"] : "application/json") : "";
+    const headers = this.signs && isObj(a["headers"]) ? (a["headers"] as J) : {};
+    const auth = typeof headers["X-HLR-Auth"] === "string" ? headers["X-HLR-Auth"] : null;
+    const out = (r: HttpAnswer): HttpAnswer => (this.signs ? { ...r, headers: r.headers ?? {} } : { status: r.status, contentType: r.contentType, body: r.body });
+    if (method === "GET" && path === "/api/mgmt") return out(u.mgmtAnswer(query));
+    let signed: { nonce: string; key: Buffer } | null = null;
+    if (auth) {
+      const adm = u.admit(method, path, query, contentType, body, auth);
+      if ("status" in adm) return out(adm);
+      signed = adm;
+    } else {
+      const sys = (this.boardConfigs[key]?.["sys"] ?? {}) as J;
+      if (!u.opts.usb && sys["remote_admin"] !== true && path !== "/api/mgmt/pair") {
+        return { status: 403, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Admin access from the WAN is disabled" }) };
+      }
+      if (!this.basicOk(a, key, target)) return { status: 401, contentType: "text/plain", body: "unauthorized" };
+    }
+    const r = this.routes19(a, key, u, { method, path, query, body, signed: !!auth });
+    return out(signed ? u.signReply(signed.nonce, signed.key, r) : r);
+  }
+
+  private routes19(a: J, key: string, u: MgmtUnit, q: { method: string; path: string; query: J; body: string; signed: boolean }): HttpAnswer {
+    const json = (o: unknown, status = 200): HttpAnswer => ({ status, contentType: "application/json", body: JSON.stringify(o) });
+    const soon = (fn: () => void) => setTimeout(fn, 20);
+    const cfg = this.boardConfigs[key]!;
+    const parse = (): J | null => {
+      try {
+        const v = JSON.parse(q.body || "{}") as unknown;
+        return isObj(v) ? v : null;
+      } catch {
+        return null;
+      }
+    };
+    const invalid = (doc: J): string | null => {
+      const h = doc["halow"];
+      return isObj(h) && typeof h["channel"] === "number" && h["channel"] > 100 ? "halow.channel out of range" : null;
+    };
+    if (q.path === "/api/config" && q.method === "GET") return json(u.publicConfig(cfg));
+    if (q.path === "/api/config" && q.method === "POST") {
+      const posted = parse();
+      if (!posted) return json({ ok: false, error: "the body is not a JSON object" }, 400);
+      const dec = u.decodeSecrets(posted);
+      if ("error" in dec) return json({ ok: false, error: dec.error }, 400);
+      const bad = invalid(dec.doc);
+      if (bad) return json({ ok: false, error: bad }, 400);
+      const ifRev = typeof q.query["if_rev"] === "string" ? q.query["if_rev"] : null;
+      if (ifRev && ifRev !== unitRev(cfg)) return json({ ok: false, error: "conflict", rev: unitRev(cfg) }, 409);
+      if (u.pending) return json({ ok: false, error: "a change waits for its confirm" }, 409);
+      const confirmS = q.query["confirm_s"] !== undefined ? Number(q.query["confirm_s"]) : null;
+      if (confirmS !== null && !(Number.isInteger(confirmS) && confirmS >= 60 && confirmS <= 900)) return json({ ok: false, error: "confirm_s must be 60-900" }, 400);
+      const apply = q.query["apply"] !== "0";
+      const next = u.apply(cfg, dec.doc);
+      this.boardConfigs[key] = next;
+      const rev = unitRev(next);
+      // what is outside sys needs a restart (sys applies live)
+      const reboot = apply && Object.keys(dec.doc).some((k) => k !== "sys");
+      if (confirmS !== null) {
+        u.startPending(rev, cfg, confirmS, reboot, (prev, rb) => {
+          this.boardConfigs[key] = prev;
+          if (rb) u.reboot();
+          else this.restartBoard(key);
+        }, !apply);
+      }
+      if (reboot) soon(() => u.reboot());
+      else if (apply) this.restartBoard(key);
+      return json({ ok: true, msg: apply ? "saved" : "saved, applies at next reboot", reboot, rev });
+    }
+    if (q.path === "/api/config/check" && q.method === "POST") {
+      const posted = parse();
+      if (!posted) return json({ ok: false, errors: ["the body is not a JSON object"], warnings: [] });
+      const dec = u.decodeSecrets(posted);
+      const errors = "error" in dec ? [dec.error] : [invalid(dec.doc)].filter((x): x is string => !!x);
+      return json({ ok: !errors.length, errors, warnings: [] });
+    }
+    if (q.path === "/api/config/confirm" && q.method === "POST") {
+      if (!u.pending || u.pending.rev !== q.query["rev"]) return json({ ok: false, error: "no change of that revision waits for its confirm" }, 409);
+      u.pending = null;
+      return json({ ok: true });
+    }
+    if (q.path === "/api/config/revert" && q.method === "POST") {
+      const p = u.pending;
+      if (!p) return json({ ok: false, error: "nothing to revert" }, 409);
+      u.pending = null;
+      this.boardConfigs[key] = structuredClone(p.prevConfig);
+      if (!p.live) soon(() => u.reboot());
+      return json({ ok: true, msg: "reverted", reboot: !p.live });
+    }
+    if (q.path === "/api/mgmt/pair" && q.method === "POST") {
+      if (!q.signed && !u.opts.usb) {
+        const login = this.runningLogins[key];
+        const h = (cfg["halow"] ?? {}) as J;
+        const defaultCreds = h["ssid"] === "HaLowRouter" || h["pass"] === "halowrouter";
+        if (!u.parentOpen() || !login || login.pass === "admin" || defaultCreds) {
+          return json({ ok: false, error: "pairing from the uplink side is not open" }, 403);
+        }
+      }
+      return u.pair(q.body);
+    }
+    if (q.path === "/api/mgmt/unpair" && q.method === "POST") {
+      if (!q.signed && !u.opts.usb) return json({ ok: false, error: "unpair: signed or from the LAN" }, 403);
+      u.unpair();
+      return json({ ok: true });
+    }
+    if (q.path === "/api/factory" && q.method === "POST") {
+      // the key is erased with the settings (MGMT.md §2)
+      u.unpair();
+      soon(() => u.reboot());
+      return json({ ok: true, msg: "factory defaults restored", reboot: true });
+    }
+    if (q.path === "/api/fwup" && q.method === "GET") return json(u.fwupJson());
+    if (q.path === "/api/fwup/check") return json(u.fwupJson());
+    if (q.path === "/api/fwup/install" && q.method === "POST") {
+      const force = q.query["force"] === "1";
+      const confirmS = q.query["confirm_s"] !== undefined ? Number(q.query["confirm_s"]) : null;
+      if ((force || confirmS !== null) && !q.signed) return json({ ok: false, error: "force and confirm_s are for signed callers" }, 403);
+      return u.install(typeof q.query["version"] === "string" ? q.query["version"] : "1.9.1", force, confirmS, this.opts.fwInstallMs ?? 500);
+    }
+    if (q.path === "/api/fwup/confirm" && q.method === "POST") return u.confirmFirmware();
+    if (q.path === "/api/reboot" && q.method === "POST") {
+      soon(() => u.reboot());
+      return json({ ok: true, msg: "rebooting", reboot: true });
+    }
+    return this.routes18(a, key) as unknown as HttpAnswer;
+  }
+
+  /** Every usb.pair the server asked for (its args; tests). */
+  usbPairs: J[] = [];
+
+  /**
+   * `usb.pair`: prepares the RC32 on the USB over its console, as a rooted SegAP does: pairs it with the server's key
+   * (1.9 boards), sets the admin and rescue AP passwords and automatic updates, and keeps the new login itself.
+   */
+  private usbPair(id: unknown, args: J) {
+    this.usbPairs.push(structuredClone(args));
+    if (args["serial"] !== "2884859DDD60") return this.err(id, "unavailable", "no such board on this phone's USB");
+    const cfg = this.boardConfigs["2884859DDD60"]!;
+    const sys = cfg["sys"] as J;
+    const wifi = cfg["wifi"] as J;
+    const u = this.units["2884859DDD60"];
+    const serverPub = typeof args["serverPub"] === "string" ? args["serverPub"] : null;
+    let pair: J | null = null;
+    let pairSkipped: string | null = null;
+    if (!u) pairSkipped = "unsupported";
+    else if (!serverPub) pairSkipped = "no_server_pub";
+    else {
+      const r = JSON.parse(u.pair(JSON.stringify({ pub: serverPub })).body) as J;
+      pair = { pub: r["pub"], kid: r["kid"], fm: r["fm"], proof: r["proof"] };
+    }
+    const keys: string[] = [];
+    let login: { user: string; pass: string } | null = null;
+    let apPass: string | null = null;
+    if (args["setAdminPass"] !== false) {
+      const pass = typeof args["adminPass"] === "string" ? args["adminPass"] : "sim-admin-pass";
+      sys["admin_pass"] = pass;
+      login = { user: String(sys["admin_user"] ?? "admin"), pass };
+      keys.push("sys.admin_pass");
+    }
+    if (args["setApPass"] !== false) {
+      apPass = typeof args["apPass"] === "string" ? args["apPass"] : "sim-ap-pass-1";
+      wifi["ap_pass"] = apPass;
+      keys.push("wifi.ap_pass");
+    }
+    if (args["autoUpdate"] !== null) {
+      sys["auto_update"] = args["autoUpdate"] !== false;
+      keys.push("sys.auto_update");
+    }
+    this.restartBoard("2884859DDD60");
+    if (login) this.boardLogins["2884859DDD60"] = login;
+    return this.ok(id, { serial: "2884859DDD60", fw: u?.fw ?? this.fw, board: "rc32", mgmt: !!u, pair, pairSkipped,
+      config: { keys, applied: true, reboot: false, error: null }, login, apPass, apSkipped: null });
+  }
+
+  /** Sends an event (`evt`) as the app does. */
+  event(kind: string, data: J) {
+    this.send({ t: "evt", time: Date.now(), kind, data });
+  }
+
+  /** The simulated boards' API before 1.9 (and the parts 1.9 did not change). */
+  private routes18(a: J, key: string): J {
     const which = key === "remote" ? "remote" : "usb";
     const path = String(a["path"]);
     const json = (o: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(o) });
-    // Basic auth like the app sends it: the call's own login, else the one the app keeps for a USB board, else admin/admin
-    const running = this.runningLogins[key];
-    if (running) {
-      const auth = (a["auth"] as { user: string; pass: string } | undefined)
-        ?? (target.serial ? this.boardLogins[target.serial] : undefined) ?? { user: "admin", pass: "admin" };
-      if (auth.user !== running.user || auth.pass !== running.pass) return { status: 401, contentType: "text/plain", body: "unauthorized" };
-    }
     if (path === "/api/status") return json(this.boardStatus(which));
     if (path === "/api/clients") return json(this.boardClients());
     if (path === "/api/config" && a["method"] === "GET") {
@@ -607,7 +908,21 @@ export class SimAgent {
       this.restartBoard(key);
       return json({ ok: true, msg: "rebooting", reboot: true });
     }
-    if (path === "/api/scan/halow") return json({ ok: true, results: [{ bssid: "0E:5E:A1:00:DD:60", ssid: "halow-lab", rssi: -60, channel: 28 }] });
+    const query = isObj(a["query"]) ? (a["query"] as J) : {};
+    if (path === "/api/scan/halow") {
+      const results = [{ bssid: "0E:5E:A1:00:DD:60", ssid: "halow-lab", rssi: -60, channel: 28 }];
+      return json(query["async"] === "1" ? { state: query["start"] === "1" ? "scanning" : "done", results } : { ok: true, results });
+    }
+    if (path === "/api/scan/wifi") return json({ ok: true, results: [{ ssid: "SimUplink", bssid: "AA:BB:CC:00:11:22", rssi: -58, channel: 6, open: false }] });
+    if (path === "/api/channels") {
+      const region = typeof query["region"] === "string" ? query["region"] : "US";
+      return json({ channels: (regionChannels(region) ?? []).map((c) => ({ ch: c.ch, bw: c.bw, freq_khz: 902000 + c.ch * 500, eirp: 30, duty: 0 })) });
+    }
+    if (path === "/api/log/clear" || path === "/api/gps/probe" || path === "/api/lora/advert" || path === "/api/lora/cmd" || path === "/api/halow/switch") return json({ ok: true });
+    if (path === "/api/uplink/use") return json({ ok: true, active: String(query["iface"] ?? "auto") });
+    if (path === "/api/mesh/use") return json({ ok: true, msg: `gateway ${String(query["gw"] ?? "auto")}` });
+    if (path === "/api/display") return json({ ok: true, msg: "done" });
+    if (path === "/api/lora/ping") return json({ ok: true, sent: Number(query["count"] ?? 1), received: Number(query["count"] ?? 1), rssi: -90 });
     if (path.startsWith("/api/fwup")) return json({ ok: true, current: "1.8.1", latest: "1.8.1" });
     return { status: 404, contentType: "text/plain", body: "not found" };
   }

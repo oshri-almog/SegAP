@@ -57,7 +57,7 @@ Every message has `"t"` (type).
 { "t": "hello", "proto": 1, "time": 1765300000000,
   "app": { "version": "1.5", "code": 6 },
   "device": { "model": "SM-G973F", "android": "12", "root": true, "name": "Field S10" },
-  "caps": ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch"],
+  "caps": ["config", "hotspot", "rc32", "node.http", "node.sign", "usb.pair", "diag.ping", "logs", "location", "watch"],
   "configRev": "9f2c…" }
 ```
 
@@ -263,6 +263,21 @@ to a unit (HaLowRouter `docs/MGMT.md`, bootstrap) and for pairing a 1.9 unit on 
   an answer at all, possibly the admin password, which the agent keeps trying).
 - After a `timeout` the operation may still have finished on the board. Run it again: the console may always re-pair
   (the new key replaces the old one), and new passwords replace the ones set before.
+
+**HaLowRouter 1.9 signed management** (HaLowRouter `docs/MGMT.md` §11; agents that send the cap `node.sign`):
+- `args.headers`: `{ "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }`, the only header passed through (≤ 512 characters).
+  A request with `X-HLR-Auth` and `auth` together is `invalid`; the agent never adds Basic auth to it.
+- `args.query` is sent with its keys in ascending UTF-8 byte order (spaces as `%20`): the server signs the
+  arguments in that order (it also sends them sorted). On POST the agent always sends `Content-Type`
+  (`args.contentType`, else `application/json`) and `Content-Length: 0` when there is no body; a GET has neither.
+  `Accept-Encoding: identity`.
+- `data.headers`: always present (`{}` when none), with the reply's `X-HLR-RSig` and `X-HLR-Next` under exactly those
+  names (other `X-HLR-*` lower-case). The server looks them up case-insensitively and refuses an answer to a signed
+  request without a valid `X-HLR-RSig`.
+- `args.dangerous: true` is required for `/api/factory`, `/api/usb/flashmode` and `/api/mgmt/unpair` (else
+  `forbidden`). The server sets it only for an admin's factory reset (the unit's name typed) and unpair; it never
+  sends `/api/usb/flashmode`.
+- The server sends signed calls only through an agent with `node.sign`; a unit before 1.9 keeps `auth` (Basic).
 
 ## Routers (segapd on OpenWrt)
 

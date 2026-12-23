@@ -1,5 +1,5 @@
 /* API answers for the render smoke tests (shapes from API.md and @segap/shared). */
-import type { ApRecommendation, BestApCell, CoverageCell, DeviceSummary, GeoMap, NodeSummary, Overview, Site, Topology, TopologyNode, TrackPoint, UnitDetails, User } from "@segap/shared";
+import type { ApRecommendation, BestApCell, CoverageCell, DeviceSummary, GeoMap, NodeMgmt, NodeSummary, Overview, Site, Topology, TopologyNode, TrackPoint, UnitDetails, User } from "@segap/shared";
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus } from "@segap/shared";
 
 const now = Date.now();
@@ -190,6 +190,12 @@ export const remote2Details = details(
   { batteryPct: 8, gps: { state: "fix", sats: 9 }, uptimeS: 79_320, at: iso(20_000) },
 );
 
+/** A unit without signed management (firmware before 1.9), as NodeSummary.mgmt shows it. */
+export const mgmtNone: NodeMgmt = {
+  capable: false, caps: null, paired: false, kid: null, pairedAt: null, unit: null, parentPair: null, authFail: null, defaultPass: null,
+  restartPending: false, pending: null, fwup: null,
+};
+
 export const nodes: NodeSummary[] = [
   {
     id: "n1",
@@ -214,6 +220,8 @@ export const nodes: NodeSummary[] = [
     position: { lat: 32.1, lon: 34.8, source: "gps", at: iso(10_000) },
     fixedPosition: null,
     details: baseDetails,
+    manage: { path: "basic", reason: null, message: null },
+    mgmt: mgmtNone,
   },
   {
     id: "n2",
@@ -239,6 +247,8 @@ export const nodes: NodeSummary[] = [
     fixedPosition: { lat: 32.11, lon: 34.81 },
     // HaLowRouter before 1.8.1: no details
     details: null,
+    manage: { path: null, reason: "fw_unsupported", message: "This unit runs firmware before HaLowRouter 1.9, which accepts admin calls from its uplink side only with remote admin on (meant for bench units). Update it to 1.9 (signed management) to manage it from here." },
+    mgmt: mgmtNone,
   },
 ];
 
@@ -248,6 +258,7 @@ nodes.push({
   name: "remote-2",
   halowMac: "aa:bb:cc:00:11:44",
   manageable: true,
+  manage: { path: "basic", reason: null, message: null },
   ip: "192.168.150.21",
   link: link(-75, -74, 20, 0),
   position: null,

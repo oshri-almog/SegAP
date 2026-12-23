@@ -23,6 +23,7 @@ import { buildPublicEnroll } from "./publicEnroll.js";
 import { FUNNEL_BACKEND_PORT } from "./tailscale/funnel.js";
 import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
+import { Confirmer } from "./services/confirmer.js";
 import { RemotePoller } from "./services/poller.js";
 import { TsHelper } from "./tailscale/helperclient.js";
 import { createTailscaleService } from "./tailscale/service.js";
@@ -85,6 +86,9 @@ async function main() {
 
   ctx.poller = new RemotePoller(db, ctx.ring, agents, ctx.ingest, (ids) => void live.pushNodes(ids), app.log);
   ctx.poller.start();
+  // changes applied with a revert timer, firmware waiting for its verify (HaLowRouter 1.9 signed management)
+  ctx.confirmer = new Confirmer({ db, ring: ctx.ring, agents, log: app.log, live });
+  ctx.confirmer.start();
   tailscale.start();
 
   await app.listen({ host: cfg.host, port: cfg.port });
@@ -114,6 +118,7 @@ async function main() {
   const stop = async (sig: string) => {
     app.log.info(`${sig}: shutting down`);
     ctx.poller?.stop();
+    ctx.confirmer?.stop();
     tailscale.stop();
     watchdog?.stop();
     stopSweeper();
