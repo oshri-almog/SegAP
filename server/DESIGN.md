@@ -580,6 +580,17 @@ AP, its own SSID and a non-default password, channel 44) next to the user's own 
   admin gave it, through the admin-approved router), and the window closed once paired. A wrong HaLow password with a
   120 s timer: the station dropped off, reverted by itself and was back about 150 s later, recorded `reverted`;
   guarded and plain changes on both stations confirmed by the server within 11-30 s.
+- **Firmware from GitHub (T5):** a forced reinstall of the released v1.9.0 on a XIAO station over HaLow; it found that
+  the confirmer closed a reinstall of the running version as kept before it had even downloaded (fixed: it waits for
+  the install and a restart, and reads the unit's verify note), and that a failed download stayed "restarting" (fixed:
+  recorded as failed, as on an RC32 station whose poor link cut the download at 41 KB).
+- **Network jobs (T7, Phase 2):** the AP and three stations (one the router's own USB RC32). A channel change (44 to
+  12): the AP restarted onto channel 12 with its 240 s timer, the stations followed it, the server read every unit back
+  and confirmed the AP within 16 s (the AP's log: `halow: AP 'SegAP-Bench' region US ch 12 bw 8 MHz -> ok`, then
+  `change … confirmed`). An SSID change with one station made unreachable for management (a blackhole route on the
+  router): the two stations that had taken it were stranded on an SSID nobody served, the job stopped at once without
+  touching the AP, and both stations reverted by themselves at their 480 s timers, each recorded `reverted`. On the way:
+  an AP without an uplink shares no address of its own; the server now takes the gateway its stations name.
 
 **Phase 2** (`services/jobs.ts`, `arm.ts`, `routing.ts`, `templates.ts`; API.md "Jobs", "Routing through a tunnel";
 PROTOCOL.md "Tunnels", "Pre-signed confirms"):
