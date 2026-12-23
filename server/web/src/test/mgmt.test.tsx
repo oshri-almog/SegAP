@@ -8,7 +8,7 @@
 import type { NodeConfigCheck, NodeSummary } from "@segap/shared";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { mgmtNone, nodes } from "./fixtures";
+import { mgmtNone, nodeConfig, nodes } from "./fixtures";
 import { type Answer, installHarness, ok, pathOf, renderAt } from "./harness";
 
 const h = installHarness();
@@ -158,6 +158,36 @@ describe("signed management in the UI", { timeout: 60_000 }, () => {
     expect(body.config.halow.ssid).toBe("WH-NEW");
     expect(body.acknowledge).toEqual(["halow-radio"]);
     expect([body.confirmS, body.autoConfirm]).toEqual([180, true]);
+  });
+
+  it("a 1.10 unit with remote admin on: the networks it is limited to, as tags, saved as a list", async () => {
+    const cfg = { ...nodeConfig, config: { sys: { hostname: "rc32-dd60", remote_admin: true, remote_admin_from: ["10.0.0.0/8"] }, halow: { mode: "ap", ssid: "WH-HaLow", channel: 44 } } };
+    h.read = (url) => {
+      const p = pathOf(url);
+      if (p === "/api/v1/nodes/n1") return detail({ ...signed, fw: "1.10.0" });
+      if (p === "/api/v1/nodes/n1/config") return ok(cfg);
+      return null;
+    };
+    h.write = (method, url) => {
+      if (pathOf(url) === "/api/v1/nodes/n1/config/check") {
+        return ok({ ok: true, errors: [], warnings: [], unitSkipped: null, changed: ["sys.remote_admin_from"], removed: [], sends: "partial",
+          sent: ["sys.remote_admin_from"], guard: [], confirmS: null, local: [] } satisfies NodeConfigCheck);
+      }
+      if (method === "PUT") return ok({ rev: "c0ffee009999", message: "saved; applied", paths: ["sys.remote_admin_from"], pending: null, restartPending: false });
+      return ok({});
+    };
+    await renderAt("/nodes/n1/config");
+    const input = (await screen.findByLabelText("Remote admin only from")) as HTMLInputElement;
+    expect(screen.getByText("10.0.0.0/8")).toBeTruthy();
+    // pasted: split into tags at commas and spaces
+    fireEvent.paste(input, { clipboardData: { getData: () => "192.168.1.0/24" } });
+    expect(await screen.findByText("192.168.1.0/24")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Review and save" }));
+    const dialog = await screen.findByRole("dialog", { name: "Save the unit's configuration" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Save to unit" }));
+    await vi.waitFor(() => expect(writes("PUT", "/api/v1/nodes/n1/config")).toHaveLength(1));
+    const body = writes("PUT", "/api/v1/nodes/n1/config")[0]!.body as { config: { sys: { remote_admin_from: string[] } } };
+    expect(body.config.sys.remote_admin_from).toEqual(["10.0.0.0/8", "192.168.1.0/24"]);
   });
 
   it("factory reset: the unit's name typed, sent as the server takes it", async () => {

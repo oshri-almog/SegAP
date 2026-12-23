@@ -27,7 +27,7 @@ export const HLR_SECTIONS: { id: HlrSection; label: string }[] = [
   { id: "battery", label: "Battery" },
 ];
 
-export type HlrKind = "text" | "secret" | "int" | "number" | "bool" | "enum" | "ip" | "mac";
+export type HlrKind = "text" | "secret" | "int" | "number" | "bool" | "enum" | "ip" | "mac" | "cidrs";
 
 /** A condition on another field: shown (and checked) only when the value at `path` is (or, with `not`, is not) one of `values`. */
 export interface HlrWhen {
@@ -192,6 +192,9 @@ export const HLR_FIELDS: HlrField[] = [
   { path: "sys.admin_pass", label: "Admin password", section: "system", kind: "secret", maxLen: 63, placeholder: "unchanged" },
   { path: "sys.remote_admin", label: "Allow web admin from the uplink side", section: "system", kind: "bool",
     help: "Off = the admin page answers only on LAN addresses (and signed management from this server, 1.9). Meant for bench units only." },
+  { path: "sys.remote_admin_from", label: "Remote admin only from", section: "system", kind: "cidrs", max: 8, since: "1.10.0",
+    when: [{ path: "sys.remote_admin", values: [true] }],
+    help: "Networks (a.b.c.d/n, or one address) the uplink-side admin page answers; empty = from everywhere. At most 8." },
   { path: "sys.share_clients", label: "Share the client list with other units", section: "system", kind: "bool",
     help: "The server finds the units behind the USB RC32 through these lists." },
   { path: "sys.dns_proxy", label: "DNS proxy on LANs", section: "system", kind: "bool" },
@@ -321,6 +324,14 @@ export function regionChannels(region: string): { ch: number; bw: number }[] | n
 const IP_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const MAC_RE = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
 
+/** "a.b.c.d/n" (n 0-32) or "a.b.c.d": what HaLowRouter takes in `sys.remote_admin_from`. */
+export function isCidr(v: unknown): boolean {
+  if (typeof v !== "string") return false;
+  const [ip, len, ...rest] = v.split("/");
+  if (rest.length || !IP_RE.test(ip ?? "")) return false;
+  return len === undefined || (/^\d{1,2}$/.test(len) && Number(len) <= 32);
+}
+
 /**
  * Problems the fields of [cfg] have, as "<path>: <what>" (advice: the unit's own validator decides). Fields that do
  * not apply (another mode, another board, newer firmware) are not checked. [masked]: the unit masks secrets (1.9),
@@ -351,6 +362,13 @@ export function validateUnitConfig(cfg: unknown, o: { fw?: string | null; board?
         break;
       case "mac":
         if (typeof v !== "string" || (v !== "" && !MAC_RE.test(v))) bad(`${JSON.stringify(v)} is not a MAC address (AA:BB:CC:DD:EE:FF) or empty`);
+        break;
+      case "cidrs":
+        if (!Array.isArray(v)) bad("must be a list of networks (a.b.c.d/n)");
+        else {
+          if (f.max !== undefined && v.length > f.max) bad(`at most ${f.max} networks`);
+          for (const c of v) if (!isCidr(c)) bad(`${JSON.stringify(c)} is not a network (a.b.c.d/n) or an address`);
+        }
         break;
       case "text":
       case "secret":

@@ -5,7 +5,7 @@
  * list (GET /nodes/:id/channels: the unit's own list, else the firmware's table). Keys the schema does not know are
  * kept as they are (Advanced, JSON). Hardware wiring (pins, SPI clocks) shows only with "Wiring".
  */
-import { Accordion, Badge, Group, NumberInput, PasswordInput, Select, SimpleGrid, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { Accordion, Badge, Group, NumberInput, PasswordInput, Select, SimpleGrid, Stack, Switch, TagsInput, Text, TextInput } from "@mantine/core";
 import {
   fieldShown, getPath, HLR_SECTIONS, schemaFor, SECRET_MASK, validateUnitConfig, type HalowChannels, type HlrField, type NodeSummary,
 } from "@segap/shared";
@@ -100,6 +100,19 @@ function FieldInput({ f, value, base, onChange, readOnly, error }: { f: HlrField
     case "number":
       return <NumberInput {...common} value={typeof v === "number" ? v : ""} min={f.min} max={f.max} allowDecimal={f.kind === "number"}
         onChange={(x) => typeof x === "number" && set(x)} />;
+    case "cidrs":
+      return (
+        <TagsInput
+          {...common}
+          value={Array.isArray(v) ? v.map(String) : []}
+          maxTags={f.max}
+          splitChars={[",", " "]}
+          clearable
+          placeholder={Array.isArray(v) && v.length ? undefined : "everywhere (e.g. 10.0.0.0/8)"}
+          onChange={(x) => !readOnly && set(x.map((c) => c.trim()).filter(Boolean))}
+          ff="monospace"
+        />
+      );
     case "secret": {
       const flag = getPath(value, `${f.path}_set`);
       const masked = v === SECRET_MASK;

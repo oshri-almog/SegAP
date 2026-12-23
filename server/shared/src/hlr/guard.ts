@@ -34,7 +34,7 @@ export const GUARD_REASONS: Record<GuardRule, string> = {
   "sharing": "turns client-list sharing on or off: the server finds units behind the USB RC32 through those lists",
   "hostname": "renames the unit: the server tells units apart by their hostname until it knows their factory MAC",
   "login": "changes the unit's admin login: the server, the phone and the unit's own web UI use it",
-  "remote-admin": "opens or closes admin access from the unit's uplink side",
+  "remote-admin": "opens, closes or narrows admin access from the unit's uplink side",
   "usb": "changes the USB link: the phone on the RC32's USB, and the server through it, can lose the unit",
   "lora-xiao": "changes LoRa on a XIAO, which shares the HaLow radio's SPI bus: a wrong setting can stop HaLow",
 };
@@ -74,7 +74,7 @@ export function guardHits(paths: readonly string[], ctx: GuardContext): GuardHit
   hit("sharing", any(paths, /^sys\.share_clients$/));
   hit("hostname", any(paths, /^sys\.hostname$/));
   hit("login", any(paths, /^sys\.admin_(user|pass)$/));
-  hit("remote-admin", any(paths, /^sys\.remote_admin$/));
+  hit("remote-admin", any(paths, /^sys\.remote_admin(_from)?$/));
   hit("usb", any(paths, /^usb(\..+)?$/));
   hit("lora-xiao", (ctx.board ?? "").toLowerCase() === "xiao" ? any(paths, /^lora(\..+)?$/) : []);
   return out;

@@ -191,6 +191,24 @@ describe("the firmware's schema", () => {
     expect(validateUnitConfig({ halow: { mode: "sta", region: "EU" } }, { board: "xiao" })).toEqual(["halow.region: the XIAO supports US, CA and AU"]);
   });
 
+  it("1.10's remote admin networks: a list of at most 8 CIDRs, shown with remote admin on, guarded like remote admin", () => {
+    const cfg = (from: unknown) => ({ sys: { remote_admin: true, remote_admin_from: from } });
+    expect(validateUnitConfig(cfg(["10.0.0.0/8", "192.168.1.7", "0.0.0.0/0"]), { fw: "1.10.0" })).toEqual([]);
+    expect(validateUnitConfig(cfg(["10.0.0.0/33", "10.0.0/8", 7]), { fw: "1.10.0" })).toEqual([
+      'sys.remote_admin_from: "10.0.0.0/33" is not a network (a.b.c.d/n) or an address',
+      'sys.remote_admin_from: "10.0.0/8" is not a network (a.b.c.d/n) or an address',
+      "sys.remote_admin_from: 7 is not a network (a.b.c.d/n) or an address",
+    ]);
+    expect(validateUnitConfig(cfg(Array.from({ length: 9 }, (_, i) => `10.0.${i}.0/24`)), { fw: "1.10.0" })).toEqual(["sys.remote_admin_from: at most 8 networks"]);
+    expect(validateUnitConfig(cfg("10.0.0.0/8"), { fw: "1.10.0" })).toEqual(["sys.remote_admin_from: must be a list of networks (a.b.c.d/n)"]);
+    // not on 1.9, and not while remote admin is off
+    expect(schemaFor("1.9.0", "rc32").fields.some((f) => f.path === "sys.remote_admin_from")).toBe(false);
+    expect(schemaFor("1.10.0", "rc32").fields.some((f) => f.path === "sys.remote_admin_from")).toBe(true);
+    const field = schemaFor("1.10.0", "rc32").fields.find((f) => f.path === "sys.remote_admin_from")!;
+    expect(fieldShown(field, { sys: { remote_admin: false } })).toBe(false);
+    expect(guardHits(["sys.remote_admin_from"], { board: "rc32", before: {}, after: {} }).map((h) => h.rule)).toEqual(["remote-admin"]);
+  });
+
   it("has the firmware's regulatory table", () => {
     expect(regionChannels("EU")).toEqual([{ ch: 1, bw: 1 }, { ch: 3, bw: 1 }, { ch: 5, bw: 1 }, { ch: 7, bw: 1 }, { ch: 9, bw: 1 }, { ch: 2, bw: 2 }, { ch: 6, bw: 2 }]);
     expect(regionChannels("US")!.filter((c) => c.bw === 8).map((c) => c.ch)).toEqual([12, 28, 44]);
