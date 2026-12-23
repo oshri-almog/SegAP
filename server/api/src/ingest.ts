@@ -4,7 +4,7 @@
  */
 import type { PhoneTelemetry, Rc32Telemetry, Tel } from "@segap/shared";
 import { exec, many, one, POINT_SQL, type Db, type Queryable } from "./db.js";
-import { endDevices, gpsPosition, halowRole, parseClients, parseStatus, unitDetails, unitLinks, type BoardStatus,
+import { endDevices, gpsPosition, halowRole, normMac, parseClients, parseStatus, unitDetails, unitLinks, type BoardStatus,
   type ClientsUnit } from "./halow.js";
 import { firstPhoneApproved, keepsRouteSql, mayIdentifySql, RECORD_REACH_SQL, REPORT_WINDOW_SQL, routeRefusedSql, samplePositionSql, sameUnit,
   unapprovedOf, withUnit } from "./services/nodes.js";
@@ -167,6 +167,23 @@ export class Ingestor {
       selfId = self.id;
       out.nodeIds.add(selfId);
       if (!self.out) refused.add(selfId);
+    } else if (live && r.up === true && r.serial) {
+      // up on this phone's USB, but its status unread: a login the phone does not have yet (a new admin password
+      // waiting for its confirm, which the phone is told once confirmed) or a board that just restarted. The unit
+      // routed through this phone by that serial (its factory MAC) keeps the route, so signed calls, which need no
+      // login, still reach it. Never a route another phone holds: only a unit already routed through this phone
+      const hex = r.serial.replace(/[^0-9A-Fa-f]/g, "").toUpperCase();
+      const kept = hex.length === 12
+        ? await one<{ id: string }>(db,
+          `UPDATE nodes SET via_serial = $3, via_seen_at = now()
+            WHERE id = (SELECT id FROM nodes WHERE via_device_id = $1 AND (via_serial = $3 OR (via_serial IS NULL AND factory_mac = $2))
+                         ORDER BY (via_serial = $3) DESC NULLS LAST LIMIT 1)
+            RETURNING id`, [deviceId, normMac(hex), r.serial])
+        : null;
+      if (kept) {
+        selfId = kept.id;
+        out.nodeIds.add(selfId);
+      }
     }
     // the board's own GPS fix at the time of this report (for buffered items, which never use nodes.position)
     const gps = st && !statusStale ? gpsPosition(st) : null;

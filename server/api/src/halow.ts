@@ -10,6 +10,11 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+/** A unit's address: 0.0.0.0 (no address yet, as right after a restart) is none. */
+const addr = (v: unknown): string | null => {
+  const s = str(v);
+  return s === "0.0.0.0" ? null : s;
+};
 
 export const normMac = (m: string | null): string | null => {
   if (!m) return null;
@@ -168,7 +173,7 @@ export function parseStatus(raw: unknown): BoardStatus | null {
     halow: {
       mode: str(h["mode"]),
       mac: normMac(str(h["mac"])),
-      ip: str(h["ip"]),
+      ip: addr(h["ip"]),
       ssid: str(h["ssid"]),
       bssid: normMac(str(h["bssid"])),
       channel: num(h["channel"]),
@@ -286,10 +291,10 @@ function parseClientsRaw(c: J): ClientsView {
     share: bool(c["share"]),
     units: arr(c["units"]).map(obj).filter((u): u is J => !!u && !!str(u["name"])).map((u) => ({
       name: str(u["name"])!,
-      ip: str(u["ip"]),
+      ip: addr(u["ip"]),
       mac: normMac(str(u["mac"])),
       parent: str(u["parent"]),
-      gw: str(u["gw"]),
+      gw: addr(u["gw"]),
       fw: str(u["fw"]),
       self: u["self"] === true,
       ageS: num(u["age_s"]),

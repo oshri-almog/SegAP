@@ -828,6 +828,44 @@ describe("node identity and routing", () => {
     expect(all.rows[0].n).toBe(1);
   });
 
+  it("a board up on the USB whose status the phone can't read (a login it doesn't have yet) keeps its route by serial; another phone takes none", async () => {
+    const G = await phone("phone G");
+    const H = await phone("phone H");
+    await siteOf(G, H);
+    const SER = "2884850000D1";
+    const st = status({ host: "usb-board", mac: "28:84:85:00:00:D1", halowMac: "7A:00:00:00:00:D1", ip: "192.168.150.7", mode: "sta" });
+    const unread = (up: boolean) => ({ ...rc32(SER, null, null), up, error: up ? "The board refuses SegAP: wrong password" : "down" });
+    await ing.ingest(G, tel(nowT(), [rc32(SER, st, null)]), true);
+    let b = await theNode("usb-board");
+    expect([b.via_device_id, b.via_serial]).toEqual([G, SER]);
+    // restarted with a new admin password: the link is up, the status unread
+    await ing.ingest(G, tel(nowT(), [unread(true)]), true);
+    b = await theNode("usb-board");
+    expect([b.via_device_id, b.via_serial]).toEqual([G, SER]);
+    // while the link is down the route is by IP, as for any board gone from the USB; up again, back by its serial
+    await ing.ingest(G, tel(nowT(), [unread(false)]), true);
+    expect((await theNode("usb-board")).via_serial).toBeNull();
+    await ing.ingest(G, tel(nowT(), [unread(true)]), true);
+    b = await theNode("usb-board");
+    expect([b.via_device_id, b.via_serial]).toEqual([G, SER]);
+    // another phone naming the same serial without a status takes nothing
+    await ing.ingest(H, tel(nowT(), [unread(true)]), true);
+    b = await theNode("usb-board");
+    expect([b.via_device_id, b.via_serial]).toEqual([G, SER]);
+    // a status read again: as before
+    await ing.ingest(G, tel(nowT(), [rc32(SER, st, null)]), true);
+    b = await theNode("usb-board");
+    expect([b.via_device_id, b.via_serial, b.ip]).toEqual([G, SER, "192.168.150.7"]);
+  });
+
+  it("a just-restarted board's 0.0.0.0 HaLow address leaves the unit's address", async () => {
+    const J = await phone("phone J");
+    const st = (ip: string) => status({ host: "zero-ip", mac: "28:84:85:00:00:D2", halowMac: "7A:00:00:00:00:D2", ip, mode: "sta" });
+    await ing.ingest(J, tel(nowT(), [rc32("2884850000D2", st("192.168.150.8"), null)]), true);
+    await ing.ingest(J, tel(nowT(), [rc32("2884850000D2", st("0.0.0.0"), null)]), true);
+    expect((await theNode("zero-ip")).ip).toBe("192.168.150.8");
+  });
+
   it("a unit without a parent has no link and no link samples", async () => {
     const F = await phone("phone F");
     const st = status({ host: "g-ap", mac: "28:84:85:00:0F:0F", halowMac: "7A:00:00:00:0F:0F", ip: "192.168.150.1" });
