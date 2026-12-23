@@ -154,6 +154,61 @@ GL-AR300M, with 160 KB shown free, even `opkg install --force-space` ran out of 
 - The init script, hotplug scripts, `fastcall.sh`, `udhcpc.sh` and the keep.d file are `segap`'s own. Removing it runs
   `segapd stop` (the storage's segapd) like `segap`.
 
+### Upgrading on routers with little flash
+
+`opkg install` of a new `segap` over the old one needs room for the whole new package while the old one is still
+there (on the GL-MT1300 with 0.4.0-1 installed: "Only have 1804kb available on filesystem /overlay, pkg segap needs
+2110"). Forcing it is risky: jffs2 must hold both binaries during the write. `segapd upgrade` removes the old package
+first, safely:
+
+```sh
+scp -O segap_0.5.0-1_mipsel_24kc.ipk root@<router>:/tmp/
+segapd upgrade /tmp/segap_0.5.0-1_mipsel_24kc.ipk      # or: segapd ctl upgrade '{"ipk":"/tmp/segap_…ipk"}'
+segapd ctl upgrade_status                              # {running, result, log}
+```
+
+1. **Checks** (nothing changes when one fails): the file is a `segap` package for this router's architecture (that of
+   the installed `segap`), another version than the installed one; the flash free now plus the installed package's
+   size covers the new one with at least 256 KB (or 10 %) to spare (else it says so with the numbers); `/tmp` can
+   hold a copy of the old package; no upgrade is running. `segap-launcher` and `segap-lite` are refused (opkg
+   upgrades them; the launcher's segapd is a file on the storage).
+2. **A detached runner** (`/tmp/segap-upgrade/run.sh`, its own session, SIGHUP ignored) does the rest, so it goes on
+   when segapd stops, and when the management connection or an SSH session over the tailnet drops:
+   - backs up `/etc/segap` (`/tmp/segap-upgrade/etc-segap.tgz`) and notes whether SegAP runs and is enabled at boot;
+   - rebuilds the installed package from its files and maintainer scripts as
+     `/tmp/segap-upgrade/segap_<old>_previous.ipk`;
+   - `opkg remove --force-depends segap` (its prerm stops SegAP: when SegAP had GL's tethering it gives it back, so
+     GL's Tailscale restarts once and the management connection drops and comes back); anything of `/etc/segap`
+     that went is put back before the new segapd starts (opkg keeps it: the config and `mgmt.json` stay as they are);
+   - stops whatever still runs the removed segapd (a process whose `/proc/<pid>/exe` or `maps` names
+     `/usr/sbin/segapd (deleted)`: a daemon not gone yet, the CLI of an older segapd following an upgrade): jffs2 can't
+     free a file a process still runs from. Each is asked to exit (TERM), and killed 5 s later if it is still there;
+     each is logged;
+   - waits for the flash to show the freed space: jffs2 frees it lazily (its garbage collection). After `sync` it polls
+     `df` every 2 s for up to 120 s until the package plus the margin fits, and installs only then. If it doesn't
+     show, nothing is installed: a 99 % full overlay is worse than a missing package. `--force-space` only when `df`
+     shows the room and opkg's own check is just more conservative ("Only have …kb available"), logged;
+   - `opkg install <ipk>`, then `segapd version` must say exactly the package's version (a package whose binary says
+     another version, 0.5.0-10 for 0.5.0-1 say, counts as failed);
+   - if that fails: what the failed install left is cleared first (opkg's record, the package's files by its data's
+     list, opkg's info files; `sync`), then the old package goes back from the copy, with the same holder check and
+     wait, retried up to three times;
+   - if neither version installs, or the space doesn't show: the copy of the old package is also on SegAP storage
+     when there is some (`<storage>/segap/pkg/segap_<old>_previous.ipk`, made before the removal: it survives a
+     reboot or a power cut), the result and the log's end go to `/etc/segap/upgrade-failed.json` too (removed by the
+     next good upgrade), and the message says why ("flash space not freed (pid … still runs …)") and which file to
+     install by hand;
+   - `/etc/segap` is checked after the removal: anything missing comes back before the new segapd starts (but
+     `state/`: the stop's tethering hand-back removes its marker on purpose);
+   - running and enabled at boot as before.
+3. **The outcome:** `/tmp/segap-upgrade/result.json` `{ok, from, to, installed, rolledBack, wasRunning, running,
+   restartedTailscale, etcKept, previous, kept, log, message}` (`kept`: the copy on storage) (`restartedTailscale`: whether GL's tailscaled has a new pid,
+   null without one; waited for up to 60 s when a tethering hand-back was due). `segapd upgrade` follows the log and
+   prints it, exit 0 when it worked; the log is also in syslog (`segap-upgrade`). `segapd upgrade` starts the runner
+   and then becomes a shell (`exec /bin/sh`) that follows the log: nothing keeps running from the old binary.
+
+Not yet: a server request and a LuCI field for it (the server can't send a package yet).
+
 ## Uninstall
 
 ```sh

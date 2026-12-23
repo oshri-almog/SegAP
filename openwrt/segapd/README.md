@@ -144,6 +144,13 @@ segapd version
 | `mgmt_connect` / `mgmt_disconnect` | – | `{ok}`. The connection on (tries at once) or off (the router disconnects, the server shows it offline; the enrollment stays). |
 | `mgmt_remove` | – | `{ok}`. Forgets the server: disconnects, deletes `mgmt.json` and the reports kept. P5b: the router node signs out of the tailnet, stops and its state is deleted (waited for up to 8 s; it goes on in the background). |
 
+**Upgrading the package (0.5.0):**
+
+| Method | In | Out |
+|---|---|---|
+| `upgrade` | `{ipk}` | The checked plan `{ipk, from, to, arch, freeKB, oldKB, newKB, marginKB, tmpFreeKB, started, log, result}`, at once; the upgrade runs detached (`internal/upgrade`: `runner.sh`): remove the old package, install the new one, put the old one back when that fails. Refused with the numbers when the flash free plus the installed package doesn't cover the new one with a margin. Also `segapd upgrade <ipk>`, which follows it. See `../package/README.md`, "Upgrading on routers with little flash". Works without the daemon. |
+| `upgrade_status` | – | `{running, result?, log?}`: the last upgrade's `result.json` and the end of its log. |
+
 `apply`, `confirm`, `rollback`, `start`, `mgmt_enroll` and `mgmt_connect` start the service (`/etc/init.d/segap start`) when the daemon isn't running. Method names may use `-` or `_`. Without the daemon, `usb_link_save`/`usb_link_delete` only save, `usb_status` shows the boards, and `usb_console` talks to the board itself. `port_hotplug {action, device}` is the net hotplug script's call (attach a VLAN port).
 
 ### The local API over HTTP (0.2.1)

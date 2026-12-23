@@ -345,6 +345,51 @@ if [ -n "$SEGAP_IPK" ] && [ -x "$REAL" ] && [ "${KEEP_RUNNING:-}" != 1 ]; then
 	rm -f /usr/sbin/segapd.real
 fi
 
+if [ -n "$SEGAP_IPK" ] && [ -x "$REAL" ] && [ "${KEEP_RUNNING:-}" != 1 ]; then
+	say "== segapd upgrade: the detached runner with the real opkg (remove, install, the old package put back)"
+	# This container takes mipsel packages for the test; the new package's segapd is a script that says its version.
+	cp /etc/opkg.conf /tmp/opkg.conf.orig
+	printf 'arch all 1\narch noarch 1\narch x86_64 10\narch mipsel_24kc 20\n' >> /etc/opkg.conf
+	repack() { # repack <version> <extra Depends> <out>
+		U=/tmp/repack && rm -rf $U && mkdir -p $U/o $U/d $U/c
+		tar -xzf "$SEGAP_IPK" -C $U/o && tar -xzf $U/o/data.tar.gz -C $U/d && tar -xzf $U/o/control.tar.gz -C $U/c
+		printf '#!/bin/sh\n[ "$1" = version ] && echo %s\n' "$1" > $U/d/usr/sbin/segapd
+		sed -i -e "s/^Version: .*/Version: $1/" -e "s/^Depends: /Depends: $2/" $U/c/control
+		(cd $U/d && tar -czf ../o/data.tar.gz .) && (cd $U/c && tar -czf ../o/control.tar.gz .) &&
+			(cd $U/o && tar -czf "$3" ./debian-binary ./data.tar.gz ./control.tar.gz)
+		rm -rf $U
+	}
+	same() { [ "$(md5sum < "$1")" = "$(md5sum < "$2")" ]; }
+	repack 9.9.9-1 "" /tmp/segap_9.9.9-1_mipsel_24kc.ipk
+	repack 9.9.9-2 "segap-no-such-package, " /tmp/segap_9.9.9-2_mipsel_24kc.ipk
+	mkdir -p /etc/segap && echo '{"ssid":"upgrade-kept"}' > /etc/segap/config.json && echo '{"serverUrl":"https://x","token":"t"}' > /etc/segap/mgmt.json
+	cp /etc/segap/config.json /tmp/config.before && cp /etc/segap/mgmt.json /tmp/mgmt.before
+	OLDV=$(sed -n 's/^Version: //p' /usr/lib/opkg/info/segap.control)
+	out=$("$REAL" upgrade /tmp/segap_9.9.9-1_mipsel_24kc.ipk 2>&1); rc=$?
+	res=$(cat /tmp/segap-upgrade/result.json 2>/dev/null)
+	if [ $rc = 0 ] && [ "$(printf '%s' "$res" | jsonfilter -e '@.installed')" = 9.9.9-1 ] && [ "$(/usr/sbin/segapd version)" = 9.9.9-1 ] &&
+		opkg list-installed segap | grep -q '9.9.9-1' && same /tmp/config.before /etc/segap/config.json && same /tmp/mgmt.before /etc/segap/mgmt.json; then
+		pass "segapd upgrade $OLDV -> 9.9.9-1: removed, installed, /etc/segap as before ($res)"
+	else
+		fail "segapd upgrade" "$out"
+	fi
+	check "the old package kept as an .ipk in /tmp (installable)" sh -c "tar -xzOf /tmp/segap-upgrade/segap_${OLDV}_previous.ipk ./control.tar.gz | tar -xzOf - ./control | grep -qx 'Version: $OLDV'"
+	out=$("$REAL" upgrade /tmp/segap_9.9.9-2_mipsel_24kc.ipk 2>&1); rc=$?
+	res=$(cat /tmp/segap-upgrade/result.json 2>/dev/null)
+	if [ $rc = 1 ] && [ "$(printf '%s' "$res" | jsonfilter -e '@.rolledBack')" = true ] && [ "$(/usr/sbin/segapd version)" = 9.9.9-1 ] &&
+		opkg list-installed segap | grep -q '9.9.9-1' && same /tmp/config.before /etc/segap/config.json; then
+		pass "a package that doesn't install: the previous one (rebuilt from its files) is put back by opkg ($(printf '%s' "$res" | jsonfilter -e '@.message'))"
+	else
+		fail "upgrade rollback" "$out"
+	fi
+	check "refused without room: the numbers" sh -c "printf '#!/bin/sh\necho \"Filesystem 1024-blocks Used Available Capacity Mounted on\"\necho \"overlayfs:/overlay 100 99 1 99%% /\"\n' > /tmp/df; chmod 755 /tmp/df; mkdir -p /tmp/fakedf && cp /tmp/df /tmp/fakedf/df; PATH=/tmp/fakedf:\$PATH $REAL ctl upgrade '{\"ipk\":\"$SEGAP_IPK\"}' | jsonfilter -e '@.error' | grep -q 'not enough flash: 1 KB free'"
+	# Back to the stub for the rest.
+	cp /tmp/opkg.conf.orig /etc/opkg.conf
+	sed 's/\r$//' "$T/stub/segapd" > /usr/sbin/segapd
+	chmod 755 /usr/sbin/segapd
+	rm -rf /tmp/segap-upgrade /tmp/fakedf /etc/segap/config.json /etc/segap/mgmt.json
+fi
+
 say "== ACL (rpcd logins with only luci-app-segap)"
 HASH=$(uhttpd -m segap-test)
 cat >> /etc/config/rpcd <<EOF

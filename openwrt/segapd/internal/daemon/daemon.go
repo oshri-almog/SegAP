@@ -16,6 +16,8 @@ import (
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/upgrade"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -171,6 +173,9 @@ func (d *Daemon) Handle(req Request) (any, error) {
 		if res, ok, err := d.handleMgmt(m, p); ok {
 			return res, err
 		}
+		if res, ok, err := HandleUpgrade(d.Ctl.Sys, upgrade.DefaultPaths(), m, p); ok {
+			return res, err
+		}
 	}
 	return nil, fmt.Errorf("unknown method %q", req.Method)
 }
@@ -264,6 +269,31 @@ func (d *Daemon) handleMgmt(method string, p json.RawMessage) (any, bool, error)
 	}
 	res, err := okOr(d.Mgmt.Remove())
 	return res, true, err
+}
+
+// HandleUpgrade runs upgrade {ipk} (checked, then started detached: the answer comes at once, the outcome in
+// upgrade_status) and upgrade_status; ok is false for any other method. Also without the daemon.
+func HandleUpgrade(s system.System, p upgrade.Paths, method string, params json.RawMessage) (any, bool, error) {
+	switch method {
+	case "upgrade":
+		var in struct {
+			IPK string `json:"ipk"`
+		}
+		if err := decode(params, &in); err != nil {
+			return nil, true, err
+		}
+		pl, err := upgrade.Check(s, p, strings.TrimSpace(in.IPK))
+		if err != nil {
+			return nil, true, err
+		}
+		if err := upgrade.Start(s, p, pl); err != nil {
+			return nil, true, err
+		}
+		return pl, true, nil
+	case "upgrade_status":
+		return upgrade.GetStatus(s, p), true, nil
+	}
+	return nil, false, nil
 }
 
 // usbParams are the arguments of the USB methods (each uses some).

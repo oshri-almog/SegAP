@@ -9,6 +9,7 @@
 //	segapd render --config F --sysinfo F --out DIR
 //	                                  write the plan's files without touching the router
 //	segapd sysinfo                    print what segapd reads from this router (a render --sysinfo input)
+//	segapd upgrade <ipk>              replace the segap package where flash can't hold two (detached; follows it)
 //	segapd version
 package main
 
@@ -37,6 +38,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/upgrade"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -53,7 +55,7 @@ func usage() {
                               board_password_reset | watch | usb_console (root only: {serial, line} to a board's console)
                               ts_info | ts_install | ts_login | ts_logout | ts_auth_key | ts_exit_nodes | ts_restart | ts_gc
                               mgmt_status | mgmt_enroll {serverUrl, code, publicUrl?} or {link} | mgmt_connect | mgmt_disconnect
-                              mgmt_remove
+                              mgmt_remove | upgrade {ipk} | upgrade_status
                               (JSON params on stdin or as the argument)
   stop                        remove everything SegAP set up
   hotplug                     attach a new VLAN port (env ACTION, DEVICENAME)
@@ -61,6 +63,9 @@ func usage() {
   usb-dhcp-event <event>      a USB link's DHCP event (udhcpc's environment)
   render --config F --sysinfo F --out DIR
   sysinfo                     print this router's sysinfo JSON
+  upgrade <ipk>               replace the segap package with <ipk> on a router whose flash can't hold both: checked,
+                              run detached (it survives segapd's stop and a dropped SSH or management connection),
+                              its progress followed here
   version
 `)
 }
@@ -88,6 +93,8 @@ func main() {
 		code = cmdRender(os.Args[2:])
 	case "sysinfo":
 		code = cmdSysinfo()
+	case "upgrade":
+		code = cmdUpgrade(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(version)
 	default:
@@ -138,7 +145,7 @@ var withParams = map[string]bool{"apply": true, "validate": true, "confirm": tru
 	"usb_move_subnet": true, "board_get": true, "board_set": true, "board_reboot": true, "board_fw": true,
 	"board_login": true, "board_password_reset": true, "watch": true, "usb_console": true,
 	"ts_install": true, "ts_login": true, "ts_logout": true, "ts_auth_key": true, "ts_exit_nodes": true, "ts_restart": true,
-	"mgmt_enroll": true}
+	"mgmt_enroll": true, "upgrade": true}
 
 // methods that wait for a board's API (up to 2 x 8 s with a pending password) or an apply.
 var slowMethods = map[string]bool{"apply": true, "start": true, "stop": true, "rollback": true, "usb_link_save": true,
@@ -285,6 +292,9 @@ func notRunning(method string, params json.RawMessage, paths apply.Paths, timeou
 		return marshal(map[string]bool{"ok": true}, localController().Stop(true))
 	case "mgmt_status":
 		return marshal(mgmt.OfflineStatus(system.Real{}, mgmt.DefaultPaths()), nil)
+	case "upgrade", "upgrade_status":
+		res, _, err := daemon.HandleUpgrade(system.Real{}, upgrade.DefaultPaths(), method, params)
+		return marshal(res, err)
 	case "mgmt_disconnect", "mgmt_remove":
 		// Without the daemon nothing is connected: the enrollment file only.
 		st := &mgmt.Store{Sys: system.Real{}, File: mgmt.DefaultPaths().Settings}
@@ -466,6 +476,59 @@ func WriteOutputs(dir string, files map[string]string) error {
 	}
 	return nil
 }
+
+// cmdUpgrade starts the upgrade (through the daemon when it runs, else here) and follows its log until its result:
+// the runner goes on by itself if this command is cut off (an SSH session over the tailnet drops with GL's
+// Tailscale).
+func cmdUpgrade(args []string) int {
+	if len(args) != 1 {
+		stderrf("usage: segapd upgrade <segap_<version>_<arch>.ipk>")
+		return 2
+	}
+	ipk, err := filepath.Abs(args[0])
+	if err != nil {
+		return fail(err)
+	}
+	params, _ := json.Marshal(map[string]string{"ipk": filepath.ToSlash(ipk)})
+	res, err := daemon.Call(apply.DefaultPaths().Socket, "upgrade", params, 60*time.Second)
+	if errors.Is(err, daemon.ErrNotRunning) {
+		var v any
+		if v, _, err = daemon.HandleUpgrade(system.Real{}, upgrade.DefaultPaths(), "upgrade", params); err == nil {
+			res, _ = json.Marshal(v)
+		}
+	}
+	if err != nil {
+		return fail(err)
+	}
+	var pl upgrade.Plan
+	_ = json.Unmarshal(res, &pl)
+	fmt.Printf("segap %s -> %s: started (flash: %d KB free + %d KB of the old package, %d KB needed)\n"+
+		"It goes on by itself; follow it with: segapd ctl upgrade_status, or tail -f %s\n", pl.From, pl.To, pl.FreeKB, pl.OldKB, pl.NewKB, pl.Log)
+	// Followed from a shell this process becomes: nothing may keep running from the segapd binary the upgrade
+	// removes (jffs2 can't free a file a process still runs from).
+	err = syscall.Exec("/bin/sh", []string{"sh", "-c", followScript, "sh", pl.Log, pl.Result}, os.Environ())
+	stderrf("segapd upgrade: can't follow it here (%v)", err)
+	return 0
+}
+
+// followScript prints the upgrade's log as it grows, then its result; exit 0 when it worked.
+const followScript = `n=0 t=0
+while [ $t -lt 1200 ]; do
+	if [ -f "$1" ]; then
+		c=$(wc -l < "$1")
+		[ "$c" -gt "$n" ] && sed -n "$((n + 1)),${c}p" "$1" && n=$c
+	fi
+	if [ -f "$2" ]; then
+		[ -f "$1" ] && sed -n "$((n + 1)),\$p" "$1"
+		cat "$2"
+		grep -q '"ok":true' "$2"
+		exit $?
+	fi
+	sleep 1
+	t=$((t + 1))
+done
+echo "no result after 20 minutes: see $1" >&2
+exit 1`
 
 func cmdSysinfo() int {
 	s := system.Real{}
