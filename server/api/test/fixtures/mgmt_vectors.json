@@ -118,6 +118,54 @@
       "auth": "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=de9b94d243608f344f46fc8042e428c6bceba8a5aa98881f85cb64fecb5a6242"
     }
   ],
+  "uploads": [
+    {
+      "name": "ota",
+      "path": "/api/ota",
+      "args": [
+        [
+          "sha256",
+          "d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca"
+        ],
+        [
+          "size",
+          "4096"
+        ]
+      ],
+      "image": "bytes(i % 251 for i in range(4096))",
+      "size": 4096,
+      "sha256": "d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca",
+      "nonce": "00112233445566778899aabb",
+      "fm": "0E5EA1000042",
+      "canonical": "HLR1\nPOST\n/api/ota\n6:sha25664:d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca4:size4:4096\nmultipart/form-data\n0\nd67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca\n00112233445566778899aabb\n0E5EA1000042\nba7d4e6aec199216",
+      "auth": "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=7743af03f809418d028a65c8424f50e8351cb414ba2f9daa08d6968d2d3c5510"
+    },
+    {
+      "name": "ota-confirm",
+      "path": "/api/ota",
+      "args": [
+        [
+          "confirm_s",
+          "300"
+        ],
+        [
+          "sha256",
+          "d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca"
+        ],
+        [
+          "size",
+          "4096"
+        ]
+      ],
+      "image": "bytes(i % 251 for i in range(4096))",
+      "size": 4096,
+      "sha256": "d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca",
+      "nonce": "00112233445566778899aabb",
+      "fm": "0E5EA1000042",
+      "canonical": "HLR1\nPOST\n/api/ota\n9:confirm_s3:3006:sha25664:d67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca4:size4:4096\nmultipart/form-data\n0\nd67c656e01756650d77717b0839985a056ec28ffe174601d690fc407a2ceffca\n00112233445566778899aabb\n0E5EA1000042\nba7d4e6aec199216",
+      "auth": "v1 kid=ba7d4e6aec199216 nonce=00112233445566778899aabb sig=367ecd9611d3d77a0bc5a17b5136a463d3579247103f5567cbac8b9ee420b65f"
+    }
+  ],
   "replies": [
     {
       "nonce": "00112233445566778899aabb",

@@ -448,9 +448,12 @@ export async function uploadImage(c: UploadContext, n: NodeRow, img: ImageMeta, 
 /** The unit's refusal of an upload as an error (its own words), or null when it took the image. */
 export function uploadRefusal(r: { status: number; json: Record<string, unknown> }): HttpError | null {
   if (r.status < 300 && r.json["ok"] !== false) return null;
-  const why = typeof r.json["error"] === "string" ? r.json["error"] : typeof r.json["msg"] === "string" ? r.json["msg"] : "";
+  const error = typeof r.json["error"] === "string" ? r.json["error"] : "";
+  const why = [error, typeof r.json["msg"] === "string" ? r.json["msg"] : ""].filter(Boolean).join(": ");
   if (r.status === 409) {
-    return new HttpError(409, "node_pending_confirm", `the unit refused the image (${r.status})${why ? `: ${why}` : ""}: a change or a firmware waits for its confirm or verify`);
+    // a change waiting for its confirm, a firmware on trial (MGMT.md §8, §9), an online update under way
+    const pending = error === "pending_confirm" || error === "fw_pending_verify";
+    return new HttpError(409, pending ? "node_pending_confirm" : "conflict", `the unit refused the image now${why ? `: ${why}` : ""}`);
   }
   return new HttpError(502, "device_error", `the unit refused the image (${r.status})${why ? `: ${why}` : ""}; nothing was switched`);
 }
