@@ -269,6 +269,18 @@ export interface ClientsView {
 export function parseClients(raw: unknown): ClientsView | null {
   const c = obj(raw);
   if (!c) return null;
+  const view = parseClientsRaw(c);
+  // An AP shares no address of its own (it has no uplink): its stations name it as their gateway (`gw`, the AP's HaLow
+  // LAN address). A unit without an address takes the gateway its stations agree on, so it can be reached.
+  for (const u of view.units) {
+    if (u.ip) continue;
+    const gws = new Set(view.units.filter((x) => x.parent && x.parent.toLowerCase() === u.name.toLowerCase() && x.gw).map((x) => x.gw!));
+    if (gws.size === 1) u.ip = [...gws][0]!;
+  }
+  return view;
+}
+
+function parseClientsRaw(c: J): ClientsView {
   return {
     self: str(c["self"]),
     share: bool(c["share"]),

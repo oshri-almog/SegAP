@@ -322,3 +322,21 @@ describe("helpers", () => {
     expect(isTailnetAddress("fd7a:115c:a1e0::1")).toBe(true);
   });
 });
+
+describe("parseClients: an AP's address from its stations", () => {
+  it("gives a unit without an address the gateway its stations agree on", () => {
+    const v = parseClients({ self: "sta-1", units: [
+      { name: "sta-1", ip: "192.168.160.102", parent: "ap-1", gw: "192.168.160.1", self: true },
+      { name: "ap-1", ip: "", parent: "" },
+      { name: "sta-2", ip: "192.168.160.101", parent: "ap-1", gw: "192.168.160.1" },
+    ] })!;
+    expect(v.units.find((u) => u.name === "ap-1")!.ip).toBe("192.168.160.1");
+    // its own address wins; stations that disagree give none
+    const w = parseClients({ units: [
+      { name: "ap-2", ip: "" }, { name: "s1", parent: "ap-2", gw: "10.0.0.1" }, { name: "s2", parent: "AP-2", gw: "10.0.0.9" },
+      { name: "ap-3", ip: "192.168.150.1" }, { name: "s3", parent: "ap-3", gw: "192.168.150.254" },
+    ] })!;
+    expect(w.units.find((u) => u.name === "ap-2")!.ip).toBeNull();
+    expect(w.units.find((u) => u.name === "ap-3")!.ip).toBe("192.168.150.1");
+  });
+});
