@@ -91,7 +91,16 @@ export interface MgmtRequest {
   nonce: string;
   /** The unit's factory MAC (FM_RE). */
   fm: string;
+  /**
+   * A signed upload (MGMT.md §12, `POST /api/ota?size=&sha256=`): the image's SHA-256 (the `sha256` argument). Fields 5-7
+   * are then fixed: content type [UPLOAD_CONTENT_TYPE] (the header's value before any `;`: the boundary is not signed),
+   * length `0`, body hash = this; `contentType` and `body` are not used.
+   */
+  uploadSha256?: string;
 }
+
+/** Field 5 of a signed upload's canonical request (MGMT.md §12). */
+export const UPLOAD_CONTENT_TYPE = "multipart/form-data";
 
 /** The bytes a request signature covers (MGMT.md §3): ten fields joined by "\n". Throws on what cannot be signed. */
 export function canonical(r: MgmtRequest & { kid: string }): Buffer {
@@ -99,10 +108,15 @@ export function canonical(r: MgmtRequest & { kid: string }): Buffer {
   if (!NONCE_RE.test(r.nonce) || !FM_RE.test(r.fm) || !KID_RE.test(r.kid)) throw new Error("bad nonce, fm or kid");
   const problem = argsProblem(r.args);
   if (problem) throw new Error(problem);
-  const body = typeof r.body === "string" ? utf8(r.body) : r.body;
-  return utf8([
-    "HLR1", r.method.toUpperCase(), r.path, canonArgs(r.args), r.contentType ?? "", String(body.length), sha256Hex(body), r.nonce, r.fm, r.kid,
-  ].join("\n"));
+  let fields: [string, string, string];
+  if (r.uploadSha256 !== undefined) {
+    if (!HEX64_RE.test(r.uploadSha256)) throw new Error("an upload's SHA-256 is 64 lowercase hex digits");
+    fields = [UPLOAD_CONTENT_TYPE, "0", r.uploadSha256];
+  } else {
+    const body = typeof r.body === "string" ? utf8(r.body) : r.body;
+    fields = [r.contentType ?? "", String(body.length), sha256Hex(body)];
+  }
+  return utf8(["HLR1", r.method.toUpperCase(), r.path, canonArgs(r.args), ...fields, r.nonce, r.fm, r.kid].join("\n"));
 }
 
 /** The X-HLR-Auth header value for [r] under [key]. */

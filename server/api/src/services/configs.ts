@@ -16,6 +16,7 @@ import { exec, iso, many, one, type Queryable } from "../db.js";
 import { audit } from "../audit.js";
 import { parseStatus } from "../halow.js";
 import { badRequest, HttpError, notFound } from "../http.js";
+import { bootNow } from "./boot.js";
 import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
 import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
 import { getNodeRow, nodeRoute, type NodeRow } from "./nodes.js";
@@ -799,11 +800,15 @@ export async function readUnitStatus(db: Queryable, ring: KeyRing, hub: AgentHub
   return r.json as Json;
 }
 
-/** What a unit's status says about its management and capabilities (nodes.caps, nodes.mgmt, a pending restart). */
+/**
+ * What a unit's signed status says about its management and capabilities (nodes.caps, nodes.mgmt, a pending restart),
+ * and its board, HaLow backend and firmware (signed: the unit's own words, also for a unit no phone polls).
+ */
 export async function storeSignedStatus(db: Queryable, nodeId: string, raw: Json): Promise<void> {
   const st = parseStatus(raw);
   if (!st) return;
-  await exec(db, `UPDATE nodes SET ${statusMgmtSet(2, 3, 4)} WHERE id = $1`, [nodeId, ...statusMgmtParams(st)]);
+  await exec(db, `UPDATE nodes SET ${statusMgmtSet(2, 3, 4)}, board = coalesce($5, board), backend = coalesce($6, backend), fw = coalesce($7, fw) WHERE id = $1`,
+    [nodeId, ...statusMgmtParams(st), st.board, st.backend, st.fw]);
 }
 
 /** The unit holds (or no longer holds) a saved change for its next restart. */
@@ -913,10 +918,9 @@ async function pushSigned(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRo
   if (plan.confirmS) query["confirm_s"] = String(plan.confirmS);
   if (!apply) query["apply"] = "0";
   // the boot it runs now (with a revert timer): the confirmer tells the restart that applies the change by another boot id
-  // (not through a tunnel, which carries signed requests only: the restart then shows in the unit's uptime)
-  const bootBefore = plan.confirmS && !n.relay_node_id
-    ? ((await readMgmt(db, hub, n, routeOf(n), key).catch(() => null))?.answer.boot ?? null)
-    : null;
+  // (the open GET /api/mgmt; through a tunnel, which carries signed requests only, a signed status's sys.boot, HaLowRouter
+  // 1.10; else the restart shows in the unit's uptime)
+  const bootBefore = plan.confirmS ? await bootNow(db, ring, hub, n, log) : null;
   const r = await signedCall(db, ring, hub, n, { method: "POST", path: "/api/config", query, body: JSON.stringify(doc), timeoutMs: 20_000 }, log);
   const answer = (r.json && typeof r.json === "object" ? r.json : {}) as Json;
   if (r.status === 409) {

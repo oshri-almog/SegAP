@@ -9,14 +9,18 @@
  * X-HLR-Auth through, X-HLR-* reply headers back, dangerous paths only when the server marks the call); the remote
  * unit then refuses unsigned admin calls from its uplink side, as a 1.9 station with remote admin off does.
  *
+ * With `fw: "1.10.0"` the boards also report `sys.boot` and take signed uploads of a firmware image (`caps.mgmt.ota`), and
+ * the phone holds images the server hands it in pieces (the capability "node.blob": node.blob.put / node.blob.drop, and
+ * node.http with `bodyBlob`, sent as multipart/form-data).
+ *
  * With `platform: "openwrt"` (--platform openwrt) it is a SegAP router (segapd, P5) instead: it enrolls with its
  * board name, OS and architecture, its config has the router fields (bands, width5, per-network uplink, location,
  * tailscaleStorage), its telemetry has no battery, its fixed position, the router's uptime, memory, flash, storage
  * and radios, its uplinks and one network's Tailscale node, and it answers ts.authkey and ts.logout.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import WebSocket from "ws";
-import { regionChannels, type EnrollResponse, type Platform, type Welcome } from "@segap/shared";
+import { BLOB_ID_RE, BLOB_MAX_BYTES, BLOB_MAX_HELD, BLOB_PIECE_BYTES, regionChannels, type EnrollResponse, type Platform, type Welcome } from "@segap/shared";
 import { MgmtUnit, unitRev, type HttpAnswer } from "./hlr19.js";
 
 export interface SimOptions {
@@ -72,6 +76,20 @@ export interface SimOptions {
   tunnel?: boolean;
   /** The phone holds pre-signed confirms (cap "node.confirm", node.confirm.arm/cancel); default: when it signs. */
   confirmArm?: boolean;
+  /** The phone holds firmware images from the server (cap "node.blob"); default: with 1.10 boards when it signs. */
+  blob?: boolean;
+  /** The boards take signed uploads of an image (caps.mgmt.ota) and report sys.boot; default: with 1.10 boards. */
+  ota?: boolean;
+}
+
+/** A firmware image the simulated phone holds (node.blob.put). */
+interface SimBlob {
+  size: number;
+  sha256: string;
+  pieces: Buffer[];
+  received: number;
+  complete: boolean;
+  at: number;
 }
 
 /** A pre-signed confirm the simulated phone holds (node.confirm.arm). */
@@ -92,6 +110,11 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const fw19 = (fw: string) => {
   const [a = 0, b = 0] = fw.split(".").map((x) => Number.parseInt(x, 10) || 0);
   return a > 1 || (a === 1 && b >= 9);
+};
+/** Whether [fw] has 1.10's additions (sys.boot, signed uploads). */
+const fw110 = (fw: string) => {
+  const [a = 0, b = 0] = fw.split(".").map((x) => Number.parseInt(x, 10) || 0);
+  return a > 1 || (a === 1 && b >= 10);
 };
 
 type J = Record<string, unknown>;
@@ -235,6 +258,12 @@ export class SimAgent {
   private armTimer: NodeJS.Timeout | null = null;
   /** Tests: the phone hears nothing from the server (a connection that went silent): frames are dropped, requests unanswered. */
   deaf = false;
+  /** Firmware images held (node.blob.put), by blob id. */
+  blobs = new Map<string, SimBlob>();
+  /** Every node.blob.put and node.blob.drop the server sent (without the data; tests). */
+  blobOps: { op: string; blobId: string; offset?: number; bytes?: number; size?: number }[] = [];
+  /** Tests: changes the image on its way to the unit (a relay that corrupts it: the unit must refuse it). */
+  uploadTamper: ((image: Buffer) => Buffer) | null = null;
 
   constructor(public opts: SimOptions) {
     this.log = opts.log ?? (() => {});
@@ -346,6 +375,16 @@ export class SimAgent {
     return this.opts.sign ?? fw19(this.fw);
   }
 
+  /** The phone holds firmware images (node.blob). */
+  get holdsBlobs(): boolean {
+    return this.opts.blob ?? (this.signs && fw110(this.fw));
+  }
+
+  /** The boards take signed uploads and report sys.boot (1.10). */
+  get ota(): boolean {
+    return this.opts.ota ?? fw110(this.fw);
+  }
+
   get router(): boolean {
     return this.opts.platform === "openwrt";
   }
@@ -388,7 +427,7 @@ export class SimAgent {
       ws.on("open", () => {
         const caps = ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", ...(this.signs ? ["node.sign"] : []),
           ...((this.opts.usbPair ?? this.signs) ? ["usb.pair"] : []), ...(this.opts.tunnel && this.signs ? ["node.tunnel"] : []),
-          ...((this.opts.confirmArm ?? this.signs) ? ["node.confirm"] : [])];
+          ...((this.opts.confirmArm ?? this.signs) ? ["node.confirm"] : []), ...(this.holdsBlobs ? ["node.blob"] : [])];
         this.lastServerFrameAt = Date.now();
         const hook = this.helloHook ?? ((h: J) => h);
         this.send(hook(this.router
@@ -490,9 +529,10 @@ export class SimAgent {
     const login = this.runningLogins[key];
     Object.assign(sys, {
       fw: u.fw, uptime: u.uptimeS(now), default_pass: !login || login.pass === "admin",
+      ...(this.ota ? { boot: u.boot } : {}),
       caps: { halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"], regions: null, wifi: true, eth: true, max_uplinks: 4,
         mgmt: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fw_verify: true,
-          tunnel: key === "2884859DDD60" && !!this.opts.tunnel } },
+          tunnel: key === "2884859DDD60" && !!this.opts.tunnel, ...(this.ota ? { ota: true } : {}) } },
       mgmt: { paired: u.paired, kid: u.kid, auth_fail: u.authFail, last_ok_s: u.lastOkAt ? Math.round((now - u.lastOkAt) / 1000) : null },
       config_pending: u.pendingJson(now),
     });
@@ -812,6 +852,13 @@ export class SimAgent {
         }
         case "usb.pair":
           return this.usbPair(id, args);
+        case "node.blob.put":
+        case "node.blob.drop": {
+          if (!this.holdsBlobs) return this.err(id, "unknown_op", `unknown op ${String(m["op"])}`);
+          const r = m["op"] === "node.blob.put" ? this.blobPut(args) : this.blobDrop(args);
+          if ("err" in r) return this.err(id, r.err.code, r.err.message, r.err.details);
+          return this.ok(id, r.ok);
+        }
         case "node.confirm.arm":
           return this.armConfirms(id, args);
         case "node.confirm.cancel": {
@@ -883,6 +930,11 @@ export class SimAgent {
    * unreachable answers nothing.
    */
   relayHttp(args: J): { ok: J } | { err: { code: string; message: string; details?: unknown } } {
+    if (args["bodyBlob"] !== undefined) {
+      const up = this.blobUpload(args);
+      if ("err" in up) return up;
+      args = { ...args, _upload: up };
+    }
     const target = (args["target"] ?? {}) as { serial?: string; ip?: string; via?: { serial?: string; port?: number; token?: string }; port?: number };
     if (target.via) {
       if (!this.opts.tunnel || !this.signs) return { err: { code: "invalid", message: "this phone has no tunnels" } };
@@ -912,6 +964,73 @@ export class SimAgent {
     if (key && this.units[key]?.down) return { err: { code: "unavailable", message: "the board does not answer (restarting)" } };
     if (key && key !== "2884859DDD60" && !this.associated(key)) return { err: { code: "timeout", message: "no answer (not on the AP's network)" } };
     return { ok: this.nodeHttp(args) };
+  }
+
+  /**
+   * `node.blob.put` (PROTOCOL.md "Firmware images from the server"): a piece at `offset`, in order (else `invalid` with
+   * `details.received`); complete once `received == size` and the SHA-256 matched (a mismatch drops it: `invalid`).
+   * At most 2 blobs of at most 8 MiB, pieces of at most 192 KiB.
+   */
+  blobPut(args: J): { ok: J } | { err: { code: string; message: string; details?: unknown } } {
+    const blobId = String(args["blobId"] ?? "");
+    const size = Number(args["size"]);
+    const sha = String(args["sha256"] ?? "");
+    const offset = Number(args["offset"]);
+    const data = typeof args["data"] === "string" ? Buffer.from(args["data"], "base64") : null;
+    this.blobOps.push({ op: "put", blobId, offset, bytes: data?.length ?? 0, size });
+    if (!BLOB_ID_RE.test(blobId) || !Number.isInteger(size) || size < 1 || size > BLOB_MAX_BYTES || !/^[0-9a-f]{64}$/.test(sha) || !Number.isInteger(offset)
+      || !data || data.length > BLOB_PIECE_BYTES || (data.length === 0 && size > 0)) {
+      return { err: { code: "invalid", message: "bad blob piece" } };
+    }
+    let b = this.blobs.get(blobId);
+    if (!b) {
+      if (this.blobs.size >= BLOB_MAX_HELD) return { err: { code: "busy", message: "two blobs held already" } };
+      b = { size, sha256: sha, pieces: [], received: 0, complete: false, at: Date.now() };
+      this.blobs.set(blobId, b);
+    }
+    if (b.size !== size || b.sha256 !== sha) return { err: { code: "invalid", message: "size or sha256 differ from the blob's", details: { received: b.received } } };
+    if (offset !== b.received || b.received + data.length > size) {
+      return { err: { code: "invalid", message: `the next piece starts at ${b.received}`, details: { received: b.received } } };
+    }
+    b.pieces.push(data);
+    b.received += data.length;
+    b.at = Date.now();
+    if (b.received === size) {
+      const whole = Buffer.concat(b.pieces);
+      if (createHash("sha256").update(whole).digest("hex") !== sha) {
+        this.blobs.delete(blobId);
+        return { err: { code: "invalid", message: "the blob's SHA-256 does not match: dropped" } };
+      }
+      b.pieces = [whole];
+      b.complete = true;
+    }
+    return { ok: { blobId, received: b.received, complete: b.complete } };
+  }
+
+  blobDrop(args: J): { ok: J } | { err: { code: string; message: string; details?: unknown } } {
+    const blobId = String(args["blobId"] ?? "");
+    this.blobOps.push({ op: "drop", blobId });
+    return { ok: { dropped: this.blobs.delete(blobId) } };
+  }
+
+  /**
+   * node.http with `bodyBlob`: POST /api/ota only, a complete blob, X-HLR-Auth, no body; the image goes as the file part
+   * of multipart/form-data with the phone's own boundary (the unit is given the image and the content type it would see).
+   */
+  private blobUpload(args: J): { image: Buffer; contentType: string } | { err: { code: string; message: string } } {
+    const bb = isObj(args["bodyBlob"]) ? (args["bodyBlob"] as J) : null;
+    if (!bb) return { err: { code: "invalid", message: "no bodyBlob" } };
+    if (!this.holdsBlobs) return { err: { code: "invalid", message: "this phone holds no blobs" } };
+    const h = isObj(args["headers"]) ? (args["headers"] as J) : {};
+    if (args["method"] !== "POST" || args["path"] !== "/api/ota" || typeof h["X-HLR-Auth"] !== "string" || args["body"] !== undefined) {
+      return { err: { code: "invalid", message: "bodyBlob: a signed POST to /api/ota without a body" } };
+    }
+    const b = this.blobs.get(String(bb["blobId"] ?? ""));
+    if (!b || !b.complete) return { err: { code: "invalid", message: "no such complete blob" } };
+    if (typeof bb["field"] !== "string" || typeof bb["filename"] !== "string") return { err: { code: "invalid", message: "bodyBlob needs field and filename" } };
+    b.at = Date.now();
+    const image = this.uploadTamper ? this.uploadTamper(Buffer.from(b.pieces[0]!)) : b.pieces[0]!;
+    return { image, contentType: `multipart/form-data; boundary=----segapsim${randomBytes(6).toString("hex")}` };
   }
 
   /** `node.confirm.arm`: keeps the confirms; they are delivered after `downMs` without a frame from the server. */
@@ -1006,6 +1125,14 @@ export class SimAgent {
     const auth = typeof headers["X-HLR-Auth"] === "string" ? headers["X-HLR-Auth"] : null;
     const out = (r: HttpAnswer): HttpAnswer => (this.signs ? { ...r, headers: r.headers ?? {} } : { status: r.status, contentType: r.contentType, body: r.body });
     if (method === "GET" && path === "/api/mgmt") return out(u.mgmtAnswer(query));
+    const upload = a["_upload"] as { image: Buffer; contentType: string } | undefined;
+    if (upload || (method === "POST" && path === "/api/ota")) {
+      // HaLowRouter 1.10: a signed upload (MGMT.md §12); 1.9 has no such route for a signed caller
+      if (!this.ota || !upload || !auth) return out({ status: upload && auth ? 404 : 403, contentType: "application/json", body: JSON.stringify({ ok: false, error: "signed uploads only" }) });
+      const adm = u.admitUpload(path, query, upload.contentType, auth);
+      if ("status" in adm) return out(adm);
+      return out(u.signReply(adm.nonce, adm.key, u.uploadImage(upload.image, query)));
+    }
     let signed: { nonce: string; key: Buffer } | null = null;
     if (auth) {
       const adm = u.admit(method, path, query, contentType, body, auth);

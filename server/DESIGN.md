@@ -516,7 +516,8 @@ and `tscheck`. The UI installs as an app (PWA).
 
 **Phase 3: operations.**
 Alert rules (offline, weak or lossy link, low battery, high temperature) with notifications (UI, webhook,
-ntfy, e-mail); Tailscale identity login; TOTP; backup/export; firmware rollout across many units.
+ntfy, e-mail); Tailscale identity login; TOTP; backup/export. Done: firmware rollout across many units (Phase 2, S16) and
+[server-hosted firmware images](#server-hosted-firmware-images-phase-3).
 
 ## Signed management (HaLowRouter 1.9)
 The wire contract is HaLowRouter `docs/MGMT.md` (api 1, with shared test vectors the server reproduces byte for byte).
@@ -627,4 +628,27 @@ PROTOCOL.md "Tunnels", "Pre-signed confirms"):
   settings match; its address follows the AP's HaLow LAN), the phone's routed subnets, tunnels and leases, arms with
   delivery after silence (`deaf`, `dropConnection`).
 
-Still open: server-hosted firmware images (Phase 3); positions from the clients sharing (`lat`/`lon`) are not used yet.
+Still open: positions from the clients sharing (`lat`/`lon`) are not used yet.
+
+## Server-hosted firmware images (Phase 3)
+The contract: HaLowRouter `docs/MGMT.md` §12 ("Signed upload", `caps.mgmt.ota`, and `sys.boot`) on the unit's side;
+PROTOCOL.md "Firmware images from the server" (`node.blob`) on the agents'. API.md "Firmware images".
+
+| Topic | Decision | Why |
+|---|---|---|
+| Where images are kept | **In the database** (`firmware_images`, migration 015): the image as `bytea`, `STORAGE EXTERNAL` (out of line, not compressed), at most 8 MiB (what an agent holds), one per SHA-256. | The deployment has no data volume for the server (its only volumes are Tailscale's sockets and state, and the database's): a new volume would be one more thing to back up and mount. `pg_dump` already is the backup. A few images of ~3 MB are small for PostgreSQL; `EXTERNAL` lets a 192 KiB piece be read with `substring()` without reading (or decompressing) the whole image. |
+| How an image reaches a unit | **Through the agent**: the server hands the image to the agent the unit is reached through (`node.blob.put`, in order, 192 KiB decoded each, the SHA-256 checked by the agent at the end), then has it upload the image to the unit as the file part of `multipart/form-data` (`node.http` with `bodyBlob`), signed by the server. | The units have no route to the server (it is on the tailnet; they are behind the phone or router), and the WebSocket to the agent is the server's only path. The agent only carries the image: the unit checks its length and SHA-256 against the signed arguments before it switches images. |
+| What is signed | MGMT.md §12: the method, the path and the arguments (`confirm_s`, `sha256`, `size`, sorted as sent), with fields 5-7 fixed: `multipart/form-data` (the boundary is not signed), length `0`, body hash = the `sha256` argument (shared `canonical` with `uploadSha256`). | The agent makes the multipart body (its own boundary), so the body bytes can't be signed; the image's hash in the signed arguments binds the upload to the image instead. A relay that changes the image is refused by the unit (400 `image hash mismatch`), and nothing is switched. |
+| Which image fits which unit | The board tag in the image (`HLRBOARD=…;HLRHALOW=…;`, read as `imgtag.cpp` does) against the unit's `sys.board`, with the firmware's own `imgTagAccept` rules (shared `imageBoardProblem`), before anything is sent. The version from the image's own `HaLowRouter/<version>` text. A merged image is refused. | The unit checks the board again itself; the server's check saves a pointless upload over HaLow and says why in words. A merged image (bootloader + partition table + application) must never be written to an OTA partition. |
+| Once per agent | A rollout puts the image on each agent once (blob `job<id>-…`) and reuses it for every unit behind it; it drops it once no unit is left to install through that agent (and when the rollout ends). An install by hand uses a blob of its own, dropped afterwards. What the server put on an agent is known per connection (a new connection: assume nothing) and trusted for 10 minutes after its last use (agents keep a blob 15). | The image goes over the phone's mobile data or the router's uplink once per site, not once per unit; agents hold at most two blobs. |
+| Following the install | The existing confirmer and rollout paths: a firmware pending (`node_config_pending`, kind `firmware`) with the image's version, the version before and the boot id; kept once the unit runs it (POST /api/fwup/confirm), a roll back recorded, a reinstall of the running version followed until the restart and its `verify_note`. | One way to follow a firmware install, whether the unit downloaded it or was sent it. |
+| Restarts | A unit's boot id: `sys.boot` in a signed status read (1.10) wherever the confirmer and the rollouts need it, else the open GET /api/mgmt (not through a tunnel), else (1.9 through a tunnel) the uptime (`services/boot.ts`). | A tunnel carries signed requests only, so the open GET /api/mgmt never told a tunnelled unit's restart; the uptime is fragile (a quick restart between two reads, a clock that moves). |
+
+- **Import from GitHub** (admins): a HaLowRouter release's images per board, each checked against the release's
+  `SHA256SUMS.txt` and as an upload, stored all or none; for a site whose units have no internet, fed once from the server.
+- **Security**: only admins upload, import, download and delete images; operators install them (as they install a release
+  version). The image is not secret; its integrity is the unit's check of the signed hash. Every step is audited.
+- **Simulator** (`tools/agent-sim`, `--fw 1.10.0`): units with `caps.mgmt.ota` and `sys.boot` that take signed multipart
+  uploads (the length, hash and board tag checked, nothing switched otherwise; a bad image rolls back), a phone with
+  `node.blob` (pieces in order, the hash at the end, at most two blobs); tests for an upload, a hash mismatch, another board, a
+  roll back, a reinstall, a rollout across an AP's stations, through a tunnel, and restarts told only by the boot id.

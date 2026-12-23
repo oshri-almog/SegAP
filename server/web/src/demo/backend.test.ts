@@ -3,7 +3,7 @@
  * change the world; what the demo refuses comes back in the server's error format.
  */
 import {
-  SECRET_MASK, type DeviceSummary, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
+  SECRET_MASK, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
 } from "@segap/shared";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
@@ -524,5 +524,30 @@ describe("demo jobs and templates", () => {
     const made = post(b, "/templates", { name: "Display", config: { sys: { ntp: "time.example.org" } } });
     expect(made.status).toBe(200);
     expect(b.handle("DELETE", `/api/v1/templates/${(made.body as { template: NodeTemplate }).template.id}`).status).toBe(200);
+  });
+});
+
+describe("demo firmware images", () => {
+  it("lists fictional images; notes and delete work; uploads, imports, downloads and installs are refused; a rollout plan says why", () => {
+    const b = new DemoBackend();
+    const list = get(b, "/firmware-images")["images"] as FirmwareImage[];
+    expect(list.map((i) => [i.version, i.board, i.source])).toEqual([["1.10.0", "rc32", "github"], ["1.10.0", "xiao", "github"], ["1.10.0-bench", "rc32", "upload"]]);
+    expect(list.every((i) => /^[0-9a-f]{64}$/.test(i.sha256))).toBe(true);
+    const bench = list[2]!;
+    expect(b.handle("PATCH", `/api/v1/firmware-images/${bench.id}`, { notes: "for the rig" }).status).toBe(200);
+    expect((get(b, `/firmware-images/${bench.id}`)["image"] as FirmwareImage).notes).toBe("for the rig");
+    for (const [m, url] of [["POST", "/firmware-images"], ["POST", "/firmware-images/import"], ["GET", `/firmware-images/${bench.id}/download`],
+      ["POST", `/nodes/${UNIT_BASE}/install-image`]] as const) {
+      const a = b.handle(m, `/api/v1${url}`, {});
+      expect(a.status, url).toBe(403);
+      expect(humanize(errorOf(a)).message).toMatch(/demo/);
+    }
+    const plan = b.handle("POST", "/api/v1/jobs/firmware/plan", { nodeIds: [UNIT_BASE], imageId: list[0]!.id }).body as FirmwarePlan;
+    expect(plan.version).toBe("1.10.0");
+    expect(plan.image?.id).toBe(list[0]!.id);
+    expect(plan.ok).toBe(false);
+    expect(plan.lanes[0]!.units[0]!.problems).toContain("its firmware takes no signed firmware upload (HaLowRouter 1.10 adds it)");
+    expect(b.handle("DELETE", `/api/v1/firmware-images/${bench.id}`).status).toBe(200);
+    expect((get(b, "/firmware-images")["images"] as FirmwareImage[]).length).toBe(2);
   });
 });

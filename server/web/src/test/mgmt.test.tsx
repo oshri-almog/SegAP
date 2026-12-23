@@ -18,7 +18,7 @@ beforeAll(async () => {
 }, 120_000);
 
 const at = new Date(Date.now() - 3_600_000).toISOString();
-const caps = { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false };
+const caps = { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false, ota: false };
 const KID = "ba7d4e6aec199216";
 const base = nodes[0]!;
 const signed: NodeSummary = {

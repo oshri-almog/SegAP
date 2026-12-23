@@ -5,8 +5,8 @@
  *
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
-import type { AuditEntry, Enrollment, Settings, Site, User } from "@segap/shared";
-import { macOf, offset, revOf } from "./random";
+import type { AuditEntry, Enrollment, FirmwareImage, Settings, Site, User } from "@segap/shared";
+import { hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
 
@@ -213,6 +213,8 @@ export interface World {
   /** The next row id of a stored configuration. */
   nextRow: number;
   nextAudit: number;
+  /** Firmware images on the server (fictional: no bytes; uploads, imports and installs are refused in the demo). */
+  images: FirmwareImage[];
   /** The running job a unit is in (the backend's jobs, jobs.ts), for NodeSummary.job. */
   jobOf?: (unitId: string) => { id: string; kind: "network" | "template" | "rotate" | "firmware"; state: "running" | "done" | "failed" | "cancelled" } | null;
 }
@@ -437,6 +439,25 @@ function dev(name: string, iface: UnitDeviceModel["iface"], ip: string, rssi: nu
   return { mac: macOf(`dev:${name}`), ip, name, iface, rssi, kind: "client", active: true, lastSeenS: 2, rttMs, loss: rttMs === null ? null : 0, ...over };
 }
 
+/** Fictional firmware images: two from a HaLowRouter release, one bench build. Their hashes are made up. */
+function demoImages(now: number, olga: User): FirmwareImage[] {
+  const hash = (seed: string) => Array.from({ length: 8 }, (_, i) => (hash32(`${seed}:${i}`) >>> 0).toString(16).padStart(8, "0")).join("");
+  const by = (u: User) => ({ id: u.id, username: u.username });
+  const release = (board: "rc32" | "xiao", size: number, ago: number): FirmwareImage => ({
+    id: `f1000000-0000-4000-8000-00000000000${board === "rc32" ? 1 : 2}`, filename: board === "rc32" ? "HaLowRouter-v1.10.0.bin" : "HaLowRouter-xiao-v1.10.0.bin",
+    version: "1.10.0", board, halow: board === "rc32" ? "heltec" : "morse", tagged: true, size, sha256: hash(`img:${board}`), notes: "HaLowRouter v1.10.0 release",
+    source: "github", sourceUrl: `https://github.com/oshri-almog/HaLowRouter/releases/download/v1.10.0/${board === "rc32" ? "HaLowRouter-v1.10.0.bin" : "HaLowRouter-xiao-v1.10.0.bin"}`,
+    createdAt: new Date(now - ago).toISOString(), user: by(olga), inUse: 0,
+  });
+  return [
+    release("rc32", 2_912_448, 6 * DAY),
+    release("xiao", 2_781_232, 6 * DAY),
+    { id: "f1000000-0000-4000-8000-000000000003", filename: "HaLowRouter-v1.10.0-bench.bin", version: "1.10.0-bench", board: "rc32", halow: "heltec", tagged: true,
+      size: 2_913_104, sha256: hash("img:bench"), notes: "Bench build with verbose HaLow logging: for the test rig only", source: "upload", sourceUrl: null,
+      createdAt: new Date(now - 2 * DAY).toISOString(), user: by(olga), inUse: 0 },
+  ];
+}
+
 export function createWorld(now: number = Date.now()): World {
   const me: User = {
     id: USER_DEMO,
@@ -471,6 +492,7 @@ export function createWorld(now: number = Date.now()): World {
     settings: { retention: { rawDays: 30, fiveMinDays: 180, hourDays: 1095 }, telemetry: { intervalS: 60, watchIntervalS: 5, location: true } },
     nextRow: 101,
     nextAudit: 1,
+    images: demoImages(now, olga),
   };
 
   /* ------------------------------------------------ phones */

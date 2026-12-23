@@ -5,13 +5,15 @@
  *   after a failed wave. Units go stations first (a unit after the stations it is the AP of).
  * - new passwords (POST /jobs/rotate, admins): a random admin password and rescue Wi-Fi AP password per unit, made by
  *   the server, sent encrypted, kept encrypted, in waves like a template.
- * - a firmware rollout (POST /jobs/firmware): its plan first (POST /jobs/firmware/plan: lanes, one per access point,
- *   stations first and the AP last; what each unit runs and whether it needs force), then the rollout: one unit at a
- *   time per AP, each install waiting for its verify, stopped at the first failure.
+ * - a firmware rollout (POST /jobs/firmware): from the release channel (the units download a version) or from a firmware
+ *   image the server keeps (a signed upload through each unit's phone; HaLowRouter 1.10); its plan first (POST
+ *   /jobs/firmware/plan: lanes, one per access point, stations first and the AP last; what each unit runs and whether it
+ *   needs force), then the rollout: one unit at a time per AP, each install waiting for its verify, stopped at the first
+ *   failure.
  * A 409 guard_unacknowledged asks for the guard rules the template hits; a 409 job_refused lists what each unit lacks.
  */
-import { Alert, Badge, Button, Checkbox, Group, NumberInput, Paper, Select, Stack, Table, Text, TextInput } from "@mantine/core";
-import { IconAlertTriangle, IconPlayerPlay } from "@tabler/icons-react";
+import { Alert, Badge, Button, Checkbox, Group, NumberInput, Paper, SegmentedControl, Select, Stack, Table, Text, TextInput } from "@mantine/core";
+import { IconAlertTriangle, IconCpu, IconPlayerPlay } from "@tabler/icons-react";
 import {
   CONFIRM_S_DEFAULT, CONFIRM_S_MAX, CONFIRM_S_MIN, ROTATE_SECRETS, stationsFirst, wavesOf,
   type FirmwarePlan, type GuardHit, type JobDetail, type NodeSummary, type RotateSecret,
@@ -22,9 +24,11 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { ApiError, api } from "../../api/client";
 import { notifyError, notifySuccess, sentence } from "../../api/errors";
 import { qk, useNodes } from "../../api/hooks";
+import { useFirmwareImages } from "../../api/firmware";
 import { useTemplates } from "../../api/jobs";
 import { useRole } from "../../auth/roles";
 import { InfoAlert, PageHeader, SectionCard } from "../../components/common";
+import { boardLabel, imageInstallProblem } from "../../lib/firmware";
 import { versionLatest } from "../../lib/jobs";
 import { GuardChecklist, UnitPicker, UnitProblems, signedChangeProblem, unitProblemsOf } from "./parts";
 
@@ -236,6 +240,12 @@ function newestLatest(nodes: NodeSummary[]): string {
 function FirmwarePlanView({ plan }: { plan: FirmwarePlan }) {
   return (
     <Stack gap="sm">
+      {plan.image && (
+        <Text size="sm">
+          The server image {plan.image.filename} (firmware {plan.image.version}, {boardLabel(plan.image.board)}, SHA-256 {plan.image.sha256.slice(0, 12)}…): handed once to
+          each phone or router the units are reached through, uploaded signed to each unit.
+        </Text>
+      )}
       {plan.lanes.map((l) => (
         <Paper key={l.lane} withBorder radius="sm" p="sm">
           <Text size="sm" fw={600} mb={4}>
@@ -280,37 +290,73 @@ function FirmwarePlanView({ plan }: { plan: FirmwarePlan }) {
 
 export function FirmwareJobPage() {
   const { isOperator } = useRole();
+  const [params] = useSearchParams();
   const nodes = useNodes();
+  const images = useFirmwareImages();
+  const [source, setSource] = useState<"release" | "image">(params.get("source") === "image" ? "image" : "release");
+  const [imageId, setImageId] = useState<string | null>(params.get("image"));
   const [ids, setIds] = useState<string[]>([]);
   const [version, setVersion] = useState<string | null>(null);
   const [confirmS, setConfirmS] = useState(300);
   const [comment, setComment] = useState("");
   const [plan, setPlan] = useState<FirmwarePlan | null>(null);
   const { start, refused, reset } = useStartJob("/jobs/firmware");
-  const v = (version ?? newestLatest(nodes.data ?? [])).trim();
+  const img = source === "image" ? (images.data ?? []).find((i) => i.id === imageId) ?? null : null;
+  const v = source === "image" ? img?.version ?? "" : (version ?? newestLatest(nodes.data ?? [])).trim();
+  const what = source === "image" ? { imageId } : { version: v };
   const planIt = useMutation({
-    mutationFn: () => api.post<FirmwarePlan>("/jobs/firmware/plan", { nodeIds: ids, version: v }),
+    mutationFn: () => api.post<FirmwarePlan>("/jobs/firmware/plan", { nodeIds: ids, ...what }),
     meta: { silent: true },
     onSuccess: setPlan,
     onError: (e) => notifyError(e, "No plan"),
   });
   if (!isOperator) return <InfoAlert>Operators and admins roll out firmware.</InfoAlert>;
-  const fwProblem = (n: NodeSummary) => (n.manage.path !== "signed" ? (n.mgmt.capable ? "not paired" : "needs 1.9") : !n.online ? "offline" : null);
+  const fwProblem = (n: NodeSummary) => (n.manage.path !== "signed" ? (n.mgmt.capable ? "not paired" : "needs 1.9") : !n.online ? "offline"
+    : source === "image" ? imageInstallProblem(n, img) : null);
+  const changed = () => { setPlan(null); reset(); };
   return (
     <>
-      <PageHeader back={{ to: "/jobs", label: "Jobs" }} title="Firmware rollout" subtitle="From the release channel: one unit at a time per AP, stations first and the AP last, each kept only once it is back healthy" />
+      <PageHeader back={{ to: "/jobs", label: "Jobs" }} title="Firmware rollout"
+        subtitle="One unit at a time per AP, stations first and the AP last, each kept only once it is back healthy" />
       <Stack gap="md">
-        <SectionCard title="Version and units">
+        <SectionCard title="Firmware and units">
           <Stack gap="sm">
-            <TextInput
-              label="Version"
-              description="A HaLowRouter release (the units download it themselves). Default: the newest any unit reported."
-              placeholder="1.9.1"
-              value={version ?? newestLatest(nodes.data ?? [])}
-              onChange={(e) => { setVersion(e.currentTarget.value); setPlan(null); }}
-              w={220}
+            <SegmentedControl
+              value={source}
+              onChange={(x) => { setSource(x as "release" | "image"); changed(); }}
+              data={[{ value: "release", label: "From the release channel (GitHub)" }, { value: "image", label: "From a server image" }]}
+              w="fit-content"
             />
-            <UnitPicker nodes={nodes.data ?? []} value={ids} onChange={(x) => { setIds(x); setPlan(null); reset(); }} label="Units" disabledReason={fwProblem} />
+            {source === "release" ? (
+              <TextInput
+                label="Version"
+                description="A HaLowRouter release (the units download it themselves). Default: the newest any unit reported."
+                placeholder="1.9.1"
+                value={version ?? newestLatest(nodes.data ?? [])}
+                onChange={(e) => { setVersion(e.currentTarget.value); changed(); }}
+                w={220}
+              />
+            ) : (
+              <Stack gap={4}>
+                <Select
+                  label="Image"
+                  description="An image on the Firmware images page: the server hands it once to each phone or router the units are reached through, and uploads it to each unit (HaLowRouter 1.10)"
+                  placeholder={images.isPending ? "Loading…" : (images.data ?? []).length ? "Pick an image" : "No images on the server yet"}
+                  data={(images.data ?? []).map((i) => ({ value: i.id, label: `${i.version} · ${boardLabel(i.board)} · ${i.filename}` }))}
+                  value={imageId}
+                  onChange={(x) => { setImageId(x); changed(); }}
+                  searchable
+                  leftSection={<IconCpu size={16} />}
+                  w={480}
+                />
+                {images.isSuccess && !images.data.length && (
+                  <Text size="sm">
+                    No images yet: <Link to="/firmware">upload one</Link>.
+                  </Text>
+                )}
+              </Stack>
+            )}
+            <UnitPicker nodes={nodes.data ?? []} value={ids} onChange={(x) => { setIds(x); changed(); }} label="Units" disabledReason={fwProblem} />
             <NumberInput
               label="Verify timer (seconds)"
               description="A new firmware rolls back by itself unless the server keeps it (it does once the unit is back healthy on it)"
@@ -323,7 +369,7 @@ export function FirmwareJobPage() {
             />
             <TextInput label="Comment (optional)" value={comment} onChange={(e) => setComment(e.currentTarget.value)} maxLength={500} w={480} />
             <Group>
-              <Button variant="default" disabled={!ids.length || !v} loading={planIt.isPending} onClick={() => planIt.mutate()}>
+              <Button variant="default" disabled={!ids.length || !v || (source === "image" && !img)} loading={planIt.isPending} onClick={() => planIt.mutate()}>
                 Show the plan
               </Button>
             </Group>
@@ -340,7 +386,7 @@ export function FirmwareJobPage() {
             leftSection={<IconPlayerPlay size={16} />}
             disabled={!plan || !plan.ok}
             loading={start.isPending}
-            onClick={() => start.mutate({ nodeIds: ids, version: v, confirmS, ...(comment.trim() ? { comment: comment.trim() } : {}) })}
+            onClick={() => start.mutate({ nodeIds: ids, ...what, confirmS, ...(comment.trim() ? { comment: comment.trim() } : {}) })}
           >
             Start the rollout
           </Button>

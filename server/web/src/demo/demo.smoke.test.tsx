@@ -152,6 +152,7 @@ beforeAll(async () => {
     import("../pages/jobs/NetworkJobPage"),
     import("../pages/jobs/TemplatesPage"),
     import("../pages/jobs/WaveJobPages"),
+    import("../pages/firmware/FirmwarePage"),
   ]);
 }, 120_000);
 
@@ -279,6 +280,15 @@ describe("demo smoke", { timeout: 60_000 }, () => {
     fireEvent.click(await screen.findByRole("button", { name: "Show the plan" }));
     expect(await screen.findByText("Old relay")).toBeTruthy();
     expect(screen.getAllByText("can't be in the job").length).toBeGreaterThan(0);
+  });
+
+  it("renders the firmware images and refuses an install with the demo's message", async () => {
+    await renderAt("/firmware");
+    expect(await screen.findByText("HaLowRouter-v1.10.0-bench.bin")).toBeTruthy();
+    expect(screen.getByText("Bench build with verbose HaLow logging: for the test rig only")).toBeTruthy();
+    cleanup();
+    await renderAt("/jobs/new/firmware?source=image");
+    expect(await screen.findByText("From a server image")).toBeTruthy();
   });
 
   it("refuses a restart with the demo's message", async () => {

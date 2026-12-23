@@ -44,6 +44,8 @@ const TemplatesPage = lazy(() => import("./pages/jobs/TemplatesPage").then((m) =
 const TemplateJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.TemplateJobPage })));
 const FirmwareJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.FirmwareJobPage })));
 const RotateJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.RotateJobPage })));
+// Firmware images on the server: loaded when opened.
+const FirmwarePage = lazy(() => import("./pages/firmware/FirmwarePage").then((m) => ({ default: m.FirmwarePage })));
 
 /** A page loaded when opened, with the loading state while it comes. */
 const later = (page: ReactNode) => <Suspense fallback={<Loading />}>{page}</Suspense>;
@@ -198,6 +200,7 @@ function TailnetRoutes() {
         <Route path="jobs/new/rotate" element={later(<RotateJobPage />)} />
         <Route path="jobs/:id" element={later(<JobPage />)} />
         <Route path="templates" element={later(<TemplatesPage />)} />
+        <Route path="firmware" element={later(<FirmwarePage />)} />
         <Route
           path="topology"
           element={

@@ -2,8 +2,9 @@
  * The demo's mock management server: answers every /api/v1 request the web UI makes from the in-memory world,
  * with the real server's shapes and error format (`{ error: { code, message, details } }`). Cheap writes change the
  * world (names, sites, users, enrollment codes, settings, configurations with a new history revision, hotspot on
- * and off); what needs real hardware or would break the demo (restart, firmware, Tailscale logout, publishing public
- * enrollment through Tailscale Funnel, deleting server things) is refused with a friendly 403.
+ * and off, notes on and deleting a firmware image); what needs real hardware or would break the demo (restart,
+ * firmware installs and uploads, Tailscale logout, publishing public enrollment through Tailscale Funnel, deleting
+ * server things) is refused with a friendly 403.
  *
  * Synchronous on purpose: index.ts adds a little latency, and the tests call it directly.
  */
@@ -156,11 +157,38 @@ export class DemoBackend {
         case "jobs":
         case "templates":
           return this.jobs.handle(m, seg, u.searchParams, b);
+        case "firmware-images":
+          return this.images(m, seg, b);
       }
       return notFound(`no route ${m} ${path}`);
     } catch (e) {
       return fail(500, "internal", e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /* ---------------------------------------------------------------- firmware images */
+
+  /** The fictional images: listed, annotated, deleted; never uploaded, imported, downloaded or installed (no bytes, no hardware). */
+  private images(m: string, seg: string[], b: Body): Answer {
+    const w = this.world;
+    if (seg.length === 1 && m === "GET") return ok({ images: w.images });
+    if (seg.length === 1 && m === "POST") return demoRefusal("uploading a firmware image needs a real server");
+    if (seg[1] === "import" && m === "POST") return demoRefusal("importing a release downloads it from GitHub, which the demo does not");
+    const img = w.images.find((i) => i.id === seg[1]);
+    if (!img) return notFound("no such firmware image");
+    if (seg.length === 2 && m === "GET") return ok({ image: img });
+    if (seg[2] === "download" && m === "GET") return demoRefusal("the demo's images are fictional: there is nothing to download");
+    if (seg.length === 2 && m === "PATCH") {
+      img.notes = typeof b["notes"] === "string" && b["notes"].trim() ? b["notes"].trim().slice(0, 500) : null;
+      this.audit("firmware.image.update", "firmware_image", img.id, `changed the notes of firmware image ${img.filename}`);
+      return ok({ image: img });
+    }
+    if (seg.length === 2 && m === "DELETE") {
+      w.images = w.images.filter((i) => i.id !== img.id);
+      this.audit("firmware.image.delete", "firmware_image", img.id, `deleted firmware image ${img.filename} (${img.version}, ${img.board})`);
+      return ok({});
+    }
+    return notFound(`no route ${m} /firmware-images/${seg.slice(1).join("/")}`);
   }
 
   /* ---------------------------------------------------------------- helpers */
@@ -583,6 +611,7 @@ export class DemoBackend {
       const apply = b["apply"] !== false;
       return ok({ rev: r.rev, message: apply ? `${x.name} uses the new BASE order now.` : `${x.name} uses the new BASE order after its next restart.` });
     }
+    if (sub === "install-image" && m === "POST") return demoRefusal("installing firmware needs the real hardware");
     if (sub === "action" && m === "POST") {
       const action = str(b, "action");
       if (action === "reboot") return demoRefusal("restarting a unit needs the real hardware");

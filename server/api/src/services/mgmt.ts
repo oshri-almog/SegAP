@@ -10,10 +10,10 @@
  * The agents only carry the calls: they can delay or drop one, never forge, replay or read a secret.
  */
 import type { NodeHttpArgs, NodeHttpResult } from "@segap/shared";
-import { CAP_NODE_SIGN, nodeHttpResultSchema } from "@segap/shared";
+import { CAP_NODE_BLOB, CAP_NODE_SIGN, nodeHttpResultSchema } from "@segap/shared";
 import {
   argsProblem, completePairing, encField, fmOf, HDR_AUTH, HDR_NEXT, HDR_RSIG, hexEqual, kidOf, MGMT_SECRET_PATHS, mgmtSig, newChallenge,
-  newNonce, NONCE_RE, replySig, signRequest, x25519Keypair, type MgmtArg,
+  newNonce, NONCE_RE, replySig, signRequest, UPLOAD_CONTENT_TYPE, x25519Keypair, type MgmtArg,
 } from "@segap/shared/mgmt";
 import type { AgentHub } from "../agents/hub.js";
 import { decrypt, encrypt, type KeyRing } from "../crypto.js";
@@ -216,6 +216,24 @@ export interface SignedCall {
   timeoutMs?: number;
   /** /api/factory, /api/mgmt/unpair: the agents refuse them unless the call says so. */
   dangerous?: boolean;
+  /**
+   * A signed upload of a firmware image the agent holds (MGMT.md §12, POST /api/ota with the query's `size` and
+   * `sha256`): signed with fields 5-7 fixed, relayed with `bodyBlob` (agents with `node.blob`).
+   */
+  upload?: SignedUpload;
+}
+
+/** The image of a signed upload: the blob the agent holds, and what puts it there first. */
+export interface SignedUpload {
+  blobId: string;
+  sha256: string;
+  size: number;
+  filename: string;
+  /**
+   * Makes sure the agent the call goes through ([deviceId]) holds the blob: called before each attempt takes its nonce
+   * (a fallback to a tunnel may go through another agent).
+   */
+  ensure: (deviceId: string) => Promise<void>;
 }
 
 export interface SignedResult {
@@ -282,16 +300,27 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
     throw new HttpError(409, "agent_unsigned",
       `${n.via_device_name ?? "the phone"} (the phone or router this unit is reached through) can't relay signed calls yet: update SegAP or segapd there`);
   }
+  const upload = call.upload;
+  if (upload && !(hub.get(chosen.route.deviceId)?.caps.includes(CAP_NODE_BLOB) ?? false)) {
+    throw new HttpError(409, "agent_unsupported",
+      `${n.via_device_name ?? "the phone"} (the phone or router this unit is reached through) can't hold firmware images from the server yet (no node.blob): update SegAP or segapd there`);
+  }
   const args = orderedArgs(call.query);
-  const contentType = call.method === "POST" ? "application/json" : "";
-  const body = call.method === "POST" ? (call.body ?? "") : "";
+  if (upload && (call.method !== "POST" || call.query?.["size"] !== String(upload.size) || call.query?.["sha256"] !== upload.sha256)) {
+    throw new HttpError(400, "invalid", "a signed upload is a POST with the image's size and sha256 in its query");
+  }
+  const contentType = upload ? UPLOAD_CONTENT_TYPE : call.method === "POST" ? "application/json" : "";
+  const body = call.method === "POST" && !upload ? (call.body ?? "") : "";
   return withUnitLock(n.id, async () => {
     let fm = unitFm(n);
     let tokenRetried = false;
     let fellBack = false;
     for (let attempt = 0; ; attempt++) {
       const tunnel = chosen.via;
+      // the image first, on the agent this attempt goes through (it may take a while: before the nonce is taken)
+      if (upload) await upload.ensure(chosen.route.deviceId);
       let nonce = takeNonce(n.id, kid);
+      const issued = !!nonce;
       if (!nonce && tunnel) {
         // a tunnel carries signed requests only: a nonce the unit never issued is refused with a fresh one (401 nonce)
         nonce = newNonce();
@@ -309,14 +338,20 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
         if (!nonce) throw new HttpError(502, "node_signature", "the unit's management answer has no nonce");
       }
       if (!fm) throw new HttpError(409, "node_unpaired", "the unit's factory MAC is not known: pair it again");
-      const auth = signRequest(key, { method: call.method, path: call.path, args, contentType, body, nonce, fm });
+      if (upload && tunnel && !issued) {
+        // an image is too large to send only to have it refused for its nonce: a signed GET with a nonce the unit never
+        // issued brings one first (its 401 nonce refusal carries a fresh one)
+        nonce = await tunnelNonce(db, ring, hub, key, fm, chosen.route.deviceId, tunnel, (chosen.route.target as { ip: string }).ip, log) ?? nonce;
+      }
+      const auth = signRequest(key, { method: call.method, path: call.path, args, contentType, body, nonce, fm, ...(upload ? { uploadSha256: upload.sha256 } : {}) });
       let res: NodeHttpResult;
       try {
         const route = tunnel ? { deviceId: chosen.route.deviceId, target: await tunnelTarget(db, ring, hub, tunnel, (chosen.route.target as { ip: string }).ip, log) }
           : chosen.route;
         res = await relay(hub, route, {
           method: call.method, path: call.path, query: Object.fromEntries(args), timeoutMs: call.timeoutMs ?? 10_000,
-          ...(call.method === "POST" ? { body, contentType } : {}),
+          ...(upload ? { bodyBlob: { blobId: upload.blobId, field: "firmware", filename: upload.filename } }
+            : call.method === "POST" ? { body, contentType } : {}),
           headers: { [HDR_AUTH]: auth } as { "X-HLR-Auth": string },
           ...(call.dangerous ? { dangerous: true } : {}),
         });
@@ -377,6 +412,25 @@ export async function signedCall(db: Queryable, ring: KeyRing, hub: AgentHub, n:
       return { status: res.status, body: text, json, contentType: res.contentType ?? null, nonce, next, via: tunnel ? { id: tunnel.id, name: tunnel.name ?? tunnel.hostname } : null };
     }
   });
+}
+
+/**
+ * A nonce of the unit behind [via]'s tunnel without sending a real request for it: a signed GET /api/fwup with a nonce the
+ * unit never issued, whose 401 `nonce` refusal carries a fresh one (unsigned, as every refusal before the signature check).
+ * Null when it did not come back that way.
+ */
+async function tunnelNonce(db: Queryable, ring: KeyRing, hub: AgentHub, key: Buffer, fm: string, deviceId: string, via: NodeRow, ip: string, log?: Log):
+  Promise<string | null> {
+  try {
+    const probe = newNonce();
+    const auth = signRequest(key, { method: "GET", path: "/api/fwup", args: [], contentType: "", body: "", nonce: probe, fm });
+    const res = await relay(hub, { deviceId, target: await tunnelTarget(db, ring, hub, via, ip, log) },
+      { method: "GET", path: "/api/fwup", query: {}, timeoutMs: 8_000, headers: { [HDR_AUTH]: auth } as { "X-HLR-Auth": string } });
+    const next = header(res, HDR_NEXT);
+    return res.status === 401 && next && NONCE_RE.test(next) ? next : null;
+  } catch {
+    return null;
+  }
 }
 
 /* ---------------------------------------------------------------- secret fields */

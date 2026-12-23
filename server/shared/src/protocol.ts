@@ -316,7 +316,7 @@ export type AgentOp =
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
   | "ts.authkey" | "ts.logout" | "usb.pair"
   | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases"
-  | "node.confirm.arm" | "node.confirm.cancel";
+  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop";
 
 /**
  * The capability (hello `caps`) of an agent that relays HaLowRouter signed management: `node.http` takes
@@ -343,6 +343,13 @@ export const CAP_NODE_TUNNEL = "node.tunnel";
  * the server (`node.confirm.arm` / `node.confirm.cancel`, PROTOCOL.md "Pre-signed confirms").
  */
 export const CAP_NODE_CONFIRM = "node.confirm";
+
+/**
+ * The capability of an agent that holds firmware images the server hands it in pieces (`node.blob.put` /
+ * `node.blob.drop`) and uploads one to a unit as a signed multipart POST /api/ota (`node.http` with `bodyBlob`;
+ * PROTOCOL.md "Firmware images from the server"; HaLowRouter 1.10 `caps.mgmt.ota`).
+ */
+export const CAP_NODE_BLOB = "node.blob";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
@@ -413,7 +420,43 @@ export interface NodeHttpArgs {
   headers?: { "X-HLR-Auth": string };
   /** Agents refuse /api/factory, /api/usb/flashmode and /api/mgmt/unpair unless the server sets this. */
   dangerous?: boolean;
+  /**
+   * Agents with `node.blob`: the body is a blob the agent holds (instead of `body`), sent as the file part `field` of
+   * `multipart/form-data` with the agent's own boundary. POST /api/ota only, with `X-HLR-Auth`; no `contentType`.
+   */
+  bodyBlob?: NodeHttpBodyBlob;
 }
+
+/** `node.http` `bodyBlob`: the blob, the multipart file field and its file name. */
+export interface NodeHttpBodyBlob {
+  blobId: string;
+  field: string;
+  filename: string;
+}
+
+/* ---------------------------------------------------------------- firmware images (cap node.blob) */
+
+/** The largest blob an agent holds (and the largest firmware image the server stores): 8 MiB. */
+export const BLOB_MAX_BYTES = 8 * 1024 * 1024;
+/** The largest piece of one `node.blob.put` (decoded): 192 KiB. */
+export const BLOB_PIECE_BYTES = 196_608;
+/** A blob id: 1-64 of `[A-Za-z0-9._:-]`. */
+export const BLOB_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+/** How many blobs an agent holds at most. */
+export const BLOB_MAX_HELD = 2;
+
+/** `node.blob.put` args: a piece of blob `blobId` at `offset` (pieces in order), `data` base64. */
+export interface NodeBlobPutArgs {
+  blobId: string;
+  size: number;
+  sha256: string;
+  offset: number;
+  data: string;
+}
+/** `node.blob.put` result: bytes received so far; `complete` once all of them are there and the SHA-256 matched. */
+export const blobPutResultSchema = z.object({ blobId: z.string().max(64), received: z.number().int().nonnegative(), complete: z.boolean() });
+export const blobDropResultSchema = z.object({ dropped: z.boolean() });
+
 export const nodeHttpResultSchema = z.object({
   status: z.number().int(),
   contentType: z.string().nullish(),

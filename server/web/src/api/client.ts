@@ -146,6 +146,62 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
   return (data === undefined ? {} : data) as T;
 }
 
+/**
+ * Sends [body] as the raw request body (`application/octet-stream`, e.g. a firmware image) with upload progress
+ * ([onProgress]: 0-1), as `request` does otherwise (CSRF header, the session cookie, ApiError, the 401 handler). Uses
+ * XMLHttpRequest, which reports the upload's progress; the demo (a mock server inside the page answers fetch only) uses
+ * fetch.
+ */
+export function uploadBinary<T>(path: string, body: Blob, query: Record<string, QueryValue>, onProgress: (fraction: number) => void,
+  opts: { demo?: boolean; signal?: AbortSignal } = {}): Promise<T> {
+  const url = buildUrl(path, query);
+  const fail = (status: number, data: unknown, statusText: string): ApiError => {
+    const err = isObj(data) && isObj(data["error"]) ? (data["error"] as Record<string, unknown>) : null;
+    const code = typeof err?.["code"] === "string" ? (err["code"] as string) : `http_${status}`;
+    const message = typeof err?.["message"] === "string" && err["message"] !== "" ? (err["message"] as string)
+      : status === 0 ? "Can't reach the management server" : statusText || `HTTP ${status}`;
+    if (status === 401) unauthorizedHandler?.();
+    return new ApiError(status, status === 0 ? "network" : code, message, err?.["details"]);
+  };
+  const parseBody = (text: string): unknown => {
+    try {
+      return text ? JSON.parse(text) : undefined;
+    } catch {
+      return text;
+    }
+  };
+  if (opts.demo || typeof XMLHttpRequest === "undefined") {
+    return fetch(url, { method: "POST", body, credentials: "same-origin", signal: opts.signal,
+      headers: { Accept: "application/json", [CSRF_HEADER]: CSRF_VALUE, "Content-Type": "application/octet-stream" } })
+      .then(async (res) => {
+        const data = parseBody(await res.text());
+        if (!res.ok) throw fail(res.status, data, res.statusText);
+        onProgress(1);
+        return (data ?? {}) as T;
+      });
+  }
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader(CSRF_HEADER, CSRF_VALUE);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      const data = parseBody(xhr.responseText);
+      if (xhr.status >= 200 && xhr.status < 300) resolve((data ?? {}) as T);
+      else reject(fail(xhr.status, data, xhr.statusText));
+    };
+    xhr.onerror = () => reject(fail(0, undefined, ""));
+    xhr.onabort = () => reject(new DOMException("The upload was cancelled", "AbortError"));
+    opts.signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(body);
+  });
+}
+
 export const api = {
   get: <T>(path: string, query?: Record<string, QueryValue>, opts: Omit<RequestOptions, "query" | "body"> = {}) =>
     request<T>("GET", path, { ...opts, query }),

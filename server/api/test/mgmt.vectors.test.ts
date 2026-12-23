@@ -3,10 +3,12 @@
  * (@segap/shared/mgmt) against the shared test vectors, byte for byte.
  *
  * fixtures/mgmt_vectors.json is a copy of HaLowRouter firmware/tests/mgmt_vectors.json, written by
- * firmware/tools/mgmt_ref.py (`python mgmt_ref.py vectors`), copied on 2026-12-23. The
+ * firmware/tools/mgmt_ref.py (`python mgmt_ref.py vectors`), copied on 2026-12-23 (firmware 1.10's, with the signed
+ * uploads of MGMT.md §12). The
  * firmware, the SegAP app, segapd and this server must all reproduce it. When the firmware repository is at hand,
  * HLR_VECTORS=<path to its mgmt_vectors.json> makes this test also check that the copy is still the same.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -25,6 +27,9 @@ interface Vectors {
   pair: { server_priv: string; server_pub: string; unit_priv: string; unit_pub: string; shared: string; fm: string; key: string; kid: string; proof: string };
   enc: { enc_key: string; fields: { path: string; plaintext: string; iv: string; value: { enc: string } }[] };
   invalid_requests: { why: string; args: [string, string][] }[];
+  /** Signed uploads (MGMT.md §12): fields 5-7 fixed. `image` is the Python expression of the test image. */
+  uploads: { name: string; path: string; args: [string, string][]; image: string; size: number; sha256: string; nonce: string; fm: string;
+    canonical: string; auth: string }[];
 }
 
 const FIXTURE = new URL("./fixtures/mgmt_vectors.json", import.meta.url);
@@ -54,6 +59,21 @@ describe("signed management: the shared vectors", () => {
       expect(verifyRequest(key, r.auth, req), r.name).toBe(true);
       expect(verifyRequest(key, r.auth, { ...req, body: r.body + " " }), r.name).toBe(false);
       expect(parseAuth(r.auth)).toEqual({ kid: v.kid, nonce: r.nonce, sig: r.auth.slice(-64) });
+    }
+  });
+
+  it("builds the signed uploads' canonical strings and X-HLR-Auth headers byte for byte (MGMT.md §12)", () => {
+    expect(v.uploads.length).toBeGreaterThanOrEqual(2);
+    for (const u of v.uploads) {
+      // the test image: bytes(i % 251 for i in range(size))
+      expect(u.image).toBe(`bytes(i % 251 for i in range(${u.size}))`);
+      const image = Buffer.from(Array.from({ length: u.size }, (_, i) => i % 251));
+      expect(createHash("sha256").update(image).digest("hex"), u.name).toBe(u.sha256);
+      const req = { method: "POST", path: u.path, args: u.args as MgmtArg[], contentType: "", body: "", nonce: u.nonce, fm: u.fm, uploadSha256: u.sha256 };
+      expect(canonical({ ...req, kid: v.kid }).toString("utf8"), u.name).toBe(u.canonical);
+      expect(signRequest(key, req), u.name).toBe(u.auth);
+      expect(verifyRequest(key, u.auth, req), u.name).toBe(true);
+      expect(verifyRequest(key, u.auth, { ...req, uploadSha256: "0".repeat(64) }), u.name).toBe(false);
     }
   });
 

@@ -13,6 +13,7 @@ import type { Ctx } from "./context.js";
 import { dbErrorToHttp, HttpError, sendError } from "./http.js";
 import { adminRoutes } from "./routes/admin.js";
 import { deviceRoutes } from "./routes/devices.js";
+import { firmwareRoutes } from "./routes/firmware.js";
 import { softwareRoutes } from "./routes/software.js";
 import { geoRoutes } from "./routes/geo.js";
 import { jobRoutes } from "./routes/jobs.js";
@@ -107,6 +108,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean | object } = {
   softwareRoutes(app, ctx);
   nodeRoutes(app, ctx);
   jobRoutes(app, ctx);
+  firmwareRoutes(app, ctx);
   overviewRoutes(app, ctx);
   geoRoutes(app, ctx);
   tailscaleRoutes(app, ctx);
