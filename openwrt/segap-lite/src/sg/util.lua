@@ -173,6 +173,50 @@ local function pad(msg)
 	return msg .. "\128" .. string.rep("\0", extra) .. string.pack(">I8", len * 8)
 end
 
+-- sha256stream hashes data given in parts: update(data) as often as needed, then digest() (32 raw bytes) or hex().
+function M.sha256stream()
+	local h = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
+	local w, buf, total = {}, "", 0
+	local function blocks(msg, last)
+		for blk = 1, last, 64 do
+			for i = 1, 16 do w[i] = string.unpack(">I4", msg, blk + (i - 1) * 4) end
+			for i = 17, 64 do
+				local a, b = w[i - 15], w[i - 2]
+				local s0 = rrot(a, 7) ~ rrot(a, 18) ~ (a >> 3)
+				local s1 = rrot(b, 17) ~ rrot(b, 19) ~ (b >> 10)
+				w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff
+			end
+			local a, b, c, d, e, f, g, hh = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]
+			for i = 1, 64 do
+				local S1 = rrot(e, 6) ~ rrot(e, 11) ~ rrot(e, 25)
+				local ch = (e & f) ~ (~e & g)
+				local t1 = (hh + S1 + ch + K256[i] + w[i]) & 0xffffffff
+				local S0 = rrot(a, 2) ~ rrot(a, 13) ~ rrot(a, 22)
+				local maj = (a & b) ~ (a & c) ~ (b & c)
+				local t2 = (S0 + maj) & 0xffffffff
+				hh, g, f, e, d, c, b, a = g, f, e, (d + t1) & 0xffffffff, c, b, a, (t1 + t2) & 0xffffffff
+			end
+			h[1], h[2], h[3], h[4] = (h[1] + a) & 0xffffffff, (h[2] + b) & 0xffffffff, (h[3] + c) & 0xffffffff, (h[4] + d) & 0xffffffff
+			h[5], h[6], h[7], h[8] = (h[5] + e) & 0xffffffff, (h[6] + f) & 0xffffffff, (h[7] + g) & 0xffffffff, (h[8] + hh) & 0xffffffff
+		end
+	end
+	local o = {}
+	function o.update(data)
+		total = total + #data
+		if #buf > 0 then data = buf .. data end
+		local n = #data - #data % 64
+		blocks(data, n)
+		buf = data:sub(n + 1)
+	end
+	function o.digest()
+		local tail = buf .. "\128" .. string.rep("\0", (55 - #buf) % 64) .. string.pack(">I8", total * 8)
+		blocks(tail, #tail)
+		return string.pack(">I4I4I4I4I4I4I4I4", table.unpack(h))
+	end
+	function o.hex() return M.hex(o.digest()) end
+	return o
+end
+
 -- sha256 returns the digest as 32 raw bytes.
 function M.sha256(msg)
 	local h = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
@@ -248,6 +292,26 @@ function M.b64(s)
 		out[#out + 1] = B64:sub((n >> 18) + 1, (n >> 18) + 1) .. B64:sub(((n >> 12) & 63) + 1, ((n >> 12) & 63) + 1)
 			.. (b and B64:sub(((n >> 6) & 63) + 1, ((n >> 6) & 63) + 1) or "=")
 			.. (c and B64:sub((n & 63) + 1, (n & 63) + 1) or "=")
+	end
+	return table.concat(out)
+end
+
+-- b64decode decodes standard base64 (with padding); nil when it isn't.
+function M.b64decode(s)
+	if #s % 4 ~= 0 or not s:match("^[A-Za-z0-9+/]*=?=?$") then return nil end
+	local val = {}
+	for i = 1, 64 do val[B64:byte(i)] = i - 1 end
+	local out = {}
+	for i = 1, #s, 4 do
+		local a, b, c, d = s:byte(i, i + 3)
+		local n = (val[a] << 18) | (val[b] << 12) | ((val[c] or 0) << 6) | (val[d] or 0)
+		if c == 61 then
+			out[#out + 1] = string.char(n >> 16)
+		elseif d == 61 then
+			out[#out + 1] = string.char(n >> 16, (n >> 8) & 255)
+		else
+			out[#out + 1] = string.char(n >> 16, (n >> 8) & 255, n & 255)
+		end
 	end
 	return table.concat(out)
 end

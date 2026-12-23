@@ -295,6 +295,7 @@ function Conn:readMessage()
 			if err == "protocol" then self:close(1002, "protocol error") elseif err == "too big" then self:close(1009, "too big") end
 			return nil, err
 		end
+		if self.onFrame then self.onFrame() end -- every frame, control frames too (pre-signed confirms)
 		if f.op == M.OP_PING then
 			self:write(M.OP_PONG, f.payload)
 		elseif f.op == M.OP_PONG then

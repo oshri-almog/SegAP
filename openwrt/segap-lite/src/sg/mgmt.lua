@@ -8,6 +8,7 @@ local U = require "sg.util"
 local C = require "sg.config"
 local B = require "sg.board"
 local WS = require "sg.ws"
+local R = require "sg.relay"
 local collect = require "sg.collect"
 
 local M = {}
@@ -15,7 +16,9 @@ local null = json.null
 
 M.Proto = 1
 -- "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer headers (HaLowRouter signed management).
-M.Caps = { "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "openwrt", "usb-boards", "uplinks" }
+-- HaLowRouter 1.10 (sg.relay): "node.tunnel", "node.confirm", "node.blob".
+M.Caps = { "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "node.tunnel", "node.confirm",
+	"node.blob", "openwrt", "usb-boards", "uplinks" }
 M.RemovedMessage = "This router was removed from the management server: enroll it again"
 local DefaultIntervalS, DefaultWatchIntervalS, DefaultReqTimeoutMs = 60, 5, 15000
 local MaxBatchItems, MaxBatchBytes = 300, 1000000
@@ -349,7 +352,21 @@ function M.parseRelay(a, reqTimeoutS)
 	local t = a.target
 	if type(t) ~= "table" or json.isarr(t) then return nil, invalid("target is missing") end
 	local r = { port = 80, method = "GET" }
-	if t.serial ~= nil then
+	if t.via ~= nil and t.via ~= null then
+		-- a tunnel (PROTOCOL.md "Tunnels"): the via unit decides what it reaches, so the routed-set rule doesn't apply
+		local v = t.via
+		if type(v) ~= "table" or json.isarr(v) then return nil, invalid("target.via must be {serial, port, token}") end
+		local serial = C.normalizeSerial(type(v.serial) == "string" and v.serial or "")
+		if serial == "" then return nil, invalid("target.via.serial is not an RC32 serial number") end
+		if type(v.port) ~= "number" or v.port ~= math.floor(v.port) or v.port < 1 or v.port > 65535 then
+			return nil, invalid("target.via.port must be 1-65535")
+		end
+		if not R.tokenOK(v.token) then return nil, invalid("target.via.token must be 32 lowercase hex digits") end
+		r.via = { serial = serial, port = math.tointeger(v.port), token = v.token }
+		r.ip = type(t.ip) == "string" and t.ip or ""
+		if not B.canonicalIPv4(r.ip) or not C.isPrivate(C.parseIPv4(r.ip)) then return nil, invalid("target.ip must be a private IPv4 address") end
+		if t.port ~= nil and t.port ~= null and t.port ~= 80 then return nil, invalid("target.port must be 80 through a tunnel") end
+	elseif t.serial ~= nil then
 		r.serial = C.normalizeSerial(type(t.serial) == "string" and t.serial or "")
 		if r.serial == "" then return nil, invalid("target.serial is not an RC32 serial number") end
 	elseif t.ip ~= nil then
@@ -383,6 +400,13 @@ function M.parseRelay(a, reqTimeoutS)
 		if n > 32 then return nil, invalid("at most %d query parameters", 32) end
 		r.query = table.concat(parts, "&")
 	end
+	if a.bodyBlob ~= nil and a.bodyBlob ~= null then
+		local ref, berr = R.parseBlobRef(a.bodyBlob)
+		if not ref then return nil, berr end
+		if r.method ~= "POST" or r.path ~= "/api/ota" then return nil, invalid("bodyBlob goes only with POST /api/ota") end
+		if a.body ~= nil and a.body ~= null then return nil, invalid("bodyBlob goes instead of body") end
+		r.blob = ref
+	end
 	if a.body ~= nil and a.body ~= null then
 		if type(a.body) ~= "string" then return nil, invalid("body must be a string") end
 		if #a.body > MaxRelayBody then return nil, invalid("body is larger than 256 KB") end
@@ -407,7 +431,7 @@ function M.parseRelay(a, reqTimeoutS)
 		if type(a.timeoutMs) ~= "number" or a.timeoutMs <= 0 then return nil, invalid("timeoutMs must be positive") end
 		r.timeout = a.timeoutMs / 1000
 	end
-	r.timeout = math.max(1, math.min(r.timeout, 60, reqTimeoutS - 1))
+	r.timeout = math.max(1, math.min(r.timeout, r.blob and 300 or 60, reqTimeoutS - 1))
 	if a.headers ~= nil and a.headers ~= null then
 		if type(a.headers) ~= "table" or json.isarr(a.headers) then return nil, invalid("headers must be an object") end
 		local n = 0
@@ -421,6 +445,8 @@ function M.parseRelay(a, reqTimeoutS)
 		end
 		if n > 1 then return nil, invalid("headers.%s is given twice", M.AuthHeader) end
 	end
+	if r.via and not r.authHeader then return nil, invalid("a request through a tunnel must carry %s", M.AuthHeader) end
+	if r.blob and not r.authHeader then return nil, invalid("an upload with bodyBlob must carry %s", M.AuthHeader) end
 	if r.authHeader and r.auth then return nil, invalid("auth (Basic) can't go with a signed request (%s)", M.AuthHeader) end
 	if a.dangerous ~= nil and a.dangerous ~= null then
 		if type(a.dangerous) ~= "boolean" then return nil, invalid("dangerous must be true or false") end
@@ -468,6 +494,26 @@ function M.resolveRelay(r, boards)
 		end
 	end
 	return nil, opErr("forbidden", r.ip .. " isn't on one of this router's board links or the networks routed behind them")
+end
+
+-- resolveTarget is resolveRelay with tunnel targets: {host, port, loginSerial} or {host, port, via, peer}. The via
+-- board must be on one of the router's USB links (else invalid) and up (else unavailable, details.tunnel "via").
+function M.resolveTarget(r, boards)
+	if not r.via then
+		local host, port, login = M.resolveRelay(r, boards)
+		if not host then return nil, port end
+		return { host = host, port = port, loginSerial = login }
+	end
+	for _, b in ipairs(boards) do
+		if b.serial == r.via.serial then
+			if not b.up or not B.canonicalIPv4(b.peer or "") then
+				return nil, opErr("unavailable", "The tunnel unit " .. r.via.serial .. " isn't up on its USB link (not plugged in, or not answering)",
+					R.tunnelDetails("via"))
+			end
+			return { host = r.ip, port = r.port, via = r.via, peer = b.peer }
+		end
+	end
+	return nil, invalid("target.via.serial: no USB link on this router has the board %s", r.via.serial)
 end
 
 local function isText(ct, body)
@@ -614,6 +660,50 @@ function M.host(ctl, sys, applog)
 	return setmetatable({ ctl = ctl, sys = sys, applog = applog, rates = M.rateTracker() }, Host)
 end
 
+-- Where firmware images (node.blob) go: /tmp while the router has RAM to spare (tmpfs is RAM), else SegAP storage
+-- (an SD card or USB drive: tailscaleStorage, else /mnt/*/segap), else /tmp while it still fits.
+local blobTmp = "/tmp/segap-blobs"
+
+function Host:storage()
+	local cfg = self.ctl:currentConfig()
+	local p = cfg and type(cfg.raw) == "table" and type(cfg.raw.tailscaleStorage) == "string" and U.trim(cfg.raw.tailscaleStorage) or ""
+	if p ~= "" then
+		p = p:gsub("/+$", "")
+		return self.sys:exists(p) and p or nil
+	end
+	for _, d in ipairs(self.sys:listDir("/mnt") or {}) do
+		if self.sys:exists("/mnt/" .. d .. "/segap") then return "/mnt/" .. d end
+	end
+end
+
+function Host:freeMB(path)
+	local out = self.sys:query({ "df", "-Pk", path })
+	local lines = out and U.split(U.trim(out), "\n") or {}
+	local kb = #lines >= 2 and tonumber(U.fields(lines[#lines])[4] or "")
+	return kb and kb // 1024
+end
+
+function Host:blobDir(size)
+	local needMB = (size + 1048575) // 1048576
+	local mem = tonumber((self.sys:readFile("/proc/meminfo") or ""):match("MemAvailable:%s*(%d+)") or "")
+	mem = mem and mem // 1024
+	local tmpFree = self:freeMB("/tmp")
+	local tmpFits = not tmpFree or tmpFree >= needMB + 1
+	if tmpFits and (not mem or mem - needMB >= 48) then return blobTmp end
+	local st = self:storage()
+	if st then
+		local free = self:freeMB(st)
+		if not free or free >= needMB + 1 then return st .. "/segap/blobs" end
+	end
+	if tmpFits and mem and mem - needMB >= 16 then return blobTmp end
+	return nil, opErr("unavailable", ("Not enough memory or SegAP storage on this router for a firmware image of %d MB"):format(needMB))
+end
+
+function Host:blobDirs()
+	local st = self:storage()
+	return { blobTmp, st and (st .. "/segap/blobs") or nil }
+end
+
 local function readTrim(sys, p)
 	local d = sys:readFile(p)
 	return d and U.trim(d) or ""
@@ -699,6 +789,11 @@ function M.agent(host, sys, paths, logf, version)
 	a.settings = loadSettings(sys, a.paths.settings)
 	a.phase = a:idlePhase()
 	a.cfgLock = U.mutex()
+	-- held in memory only: the pre-signed confirms (sg.relay), the firmware images (gone with a restart)
+	a.arms = R.arms(U.uptime)
+	a.blobs = R.blobs({ dir = function(size) return host:blobDir(size) end, mkdir = function(d) return sys:mkdirAll(d) end,
+		hash = function(p) return R.hashFile(sys, p) end })
+	if host.blobDirs then a.blobs.reset(host:blobDirs()) end
 	return a
 end
 
@@ -766,6 +861,7 @@ end
 function Agent:run()
 	U.go(function() self:telLoop() end)
 	U.go(function() self:watchLoop() end)
+	U.go(function() self:armLoop() end)
 	local attempt = 0
 	while true do
 		local s = copy(self.settings)
@@ -780,6 +876,8 @@ function Agent:run()
 			if fin.up and fin.up >= 60 then attempt = 0 end
 			if fin.removed then
 				self.logf("mgmt: the server refused this router's login: it was removed from the management server")
+				local n = self.arms.dropAll()
+				if n > 0 then self.logf("mgmt: dropped %d arm(s) of pre-signed confirms without sending them", n) end
 				local cur = copy(self.settings)
 				if cur and cur.token == s.token then
 					cur.removed = true
@@ -821,6 +919,8 @@ function Agent:session(s)
 	local ses = { conn = conn, welcomed = false }
 	local opened = U.uptime()
 	conn.onPong = function(p) self:onPong(p) end
+	-- every frame of a welcomed connection (pings and pongs too): the server isn't silent (pre-signed confirms)
+	conn.onFrame = function() if ses.welcomed then self.arms.frame() end end
 	self.ses = ses
 	self.phase, self.message = "connecting", "Signing in to " .. self:displayName(s) .. "..."
 	local rev = self.cfgLock.with(function()
@@ -881,11 +981,13 @@ function Agent:onText(s, ses, data)
 			local err = self:save(cur)
 			if err then self.logf("mgmt: %s", err) end
 		end
+		self.arms.frame()
 		self.phase, self.message, self.since = "connected", "", U.nowms()
 		self.logf("mgmt: connected to %s", self:displayName(s))
 		self:confirmNow("the server answered again")
 		self:watchBaseline()
 		U.go(function() self:flush(ses) end)
+		U.go(function() self:flushArmEvents(ses) end)
 	elseif m.t == "req" then
 		local r = M.parseReq(m)
 		if not r or not ses.welcomed then return end
@@ -1060,6 +1162,21 @@ function Agent:runOp(r, st)
 		return M.pingResult(out, count)
 	elseif op == "node.http" then
 		return self:nodeHTTP(a, r.timeoutMs / 1000)
+	elseif op == "node.confirm.arm" then
+		return self:confirmArm(a)
+	elseif op == "node.confirm.cancel" then
+		if not R.idOK(a.armId) then return nil, invalid("armId must be 1-64 letters, digits or . _ : -") end
+		return self.arms.cancel(a.armId)
+	elseif op == "node.blob.put" then
+		local p, perr = R.parsePut(a)
+		if not p then return nil, perr end
+		local res, berr = self.blobs.put(p)
+		if not res then return nil, berr end
+		if res.complete then self.logf("mgmt: firmware image %s received (%d bytes, SHA-256 checked)", p.id, res.received) end
+		return res
+	elseif op == "node.blob.drop" then
+		if not R.idOK(a.blobId) then return nil, invalid("blobId must be 1-64 letters, digits or . _ : -") end
+		return json.obj({ { "dropped", self.blobs.drop(a.blobId) } })
 	elseif op == "rc32.login.set" then
 		local serial = C.normalizeSerial(type(a.serial) == "string" and a.serial or "")
 		if serial == "" then return nil, invalid("serial is not an RC32 serial number") end
@@ -1080,32 +1197,174 @@ end
 function Agent:nodeHTTP(a, reqTimeoutS)
 	local r, err = M.parseRelay(a, reqTimeoutS)
 	if not r then return nil, err end
+	return self:relay(r)
+end
+
+-- relay sends a node.http call (also an armed confirm being delivered): its data, or nil and the refusal.
+function Agent:relay(r)
 	local usb = self.host.ctl.usb
-	local host, port, loginSerial = M.resolveRelay(r, usb:relayBoards())
-	if not host then return nil, port end
-	local headers = { { "X-Requested-With", "SegAP" }, { "Cache-Control", "no-cache" }, { "Accept-Encoding", "identity" } }
-	local login = r.auth
-	if r.authHeader then
-		headers[#headers + 1] = { M.AuthHeader, r.authHeader } -- signed: never with Basic auth
-	elseif not login and loginSerial ~= "" then
-		local l = usb.logins:get(loginSerial)
-		login = { l.user, l.pass }
+	local blob
+	if r.blob then
+		local berr
+		blob, berr = self.blobs.open(r.blob.id)
+		if not blob then return nil, berr end
 	end
-	if login then headers[#headers + 1] = { "Authorization", "Basic " .. U.b64(login[1] .. ":" .. login[2]) } end
-	local body
-	if r.method == "POST" then
-		headers[#headers + 1] = { "Content-Type", (r.contentType or "") ~= "" and r.contentType or "application/json" }
-		body = r.body or ""
+	local ok, data, err = pcall(function()
+		local dest, derr = M.resolveTarget(r, usb:relayBoards())
+		if not dest then return nil, derr end
+		local headers = { { "X-Requested-With", "SegAP" }, { "Cache-Control", "no-cache" }, { "Accept-Encoding", "identity" } }
+		local login = r.auth
+		if r.authHeader then
+			headers[#headers + 1] = { M.AuthHeader, r.authHeader } -- signed: never with Basic auth
+		elseif not login and (dest.loginSerial or "") ~= "" then
+			local l = usb.logins:get(dest.loginSerial)
+			login = { l.user, l.pass }
+		end
+		if login then headers[#headers + 1] = { "Authorization", "Basic " .. U.b64(login[1] .. ":" .. login[2]) } end
+		local body
+		if r.method == "POST" then
+			local ct = (r.contentType or "") ~= "" and r.contentType or "application/json"
+			if blob then
+				local head, tail
+				head, tail, ct = R.multipart("segap-" .. U.randhex(16), r.blob.field, r.blob.filename)
+				body = { length = #head + blob.size + #tail, parts = { head, { file = blob.path, length = blob.size }, tail } }
+			else
+				body = r.body or ""
+			end
+			headers[#headers + 1] = { "Content-Type", ct }
+		end
+		local path = r.path .. ((r.query or "") ~= "" and ("?" .. r.query) or "")
+		local head, resp
+		if dest.via then
+			local sock, refused = R.openTunnel(dest.peer, dest.via, dest.host, dest.port)
+			if not sock then
+				return nil, opErr("unavailable", (refused.text:gsub(dest.via.token, "...")), R.tunnelDetails(refused.code))
+			end
+			head, resp = B.exchangeOn(sock, r.method, dest.host, path, headers, body, MaxRelayBody + 1, r.timeout)
+		else
+			head, resp = B.exchange(r.method, dest.host, dest.port, path, headers, body, MaxRelayBody + 1, r.timeout)
+		end
+		if not head then
+			if resp == "timeout" then return nil, opErr("timeout", ("The board didn't answer within %d ms"):format(math.floor(r.timeout * 1000))) end
+			if tostring(resp):find("too large") then return nil, opErr("failed", "The board's answer is larger than 256 KB") end
+			local msg = tostring(resp)
+			if r.via then msg = msg:gsub(r.via.token, "...") end
+			return nil, opErr("unavailable", "Can't reach the board: " .. msg)
+		end
+		if #resp > MaxRelayBody then return nil, opErr("failed", "The board's answer is larger than 256 KB") end
+		return M.relayResult(head.code, head.headers["content-type"], resp, head.headers)
+	end)
+	if blob then self.blobs.release(blob) end
+	if not ok then error(data, 0) end
+	return data, err
+end
+
+-- ---------------------------------------------------------------- pre-signed confirms (sg.relay)
+
+-- confirmArm is node.confirm.arm: every confirm is checked as node.http checks it (its target resolved too); an entry
+-- node.http would refuse makes the whole arm invalid.
+function Agent:confirmArm(a)
+	if not R.idOK(a.armId) then return nil, invalid("armId must be 1-64 letters, digits or . _ : -") end
+	local down, derr = argInt(a, "downMs", 1000, 60000, -1)
+	if not down then return nil, derr end
+	local valid, verr = argInt(a, "validMs", 1000, 120000, -1)
+	if not valid then return nil, verr end
+	local list = a.confirms
+	if type(list) ~= "table" or not json.isarr(list) then return nil, invalid("confirms must be a list of node.http args") end
+	if #list < 1 or #list > R.MaxConfirms then return nil, invalid("confirms must hold 1-%d entries", R.MaxConfirms) end
+	local boards = self.host.ctl.usb:relayBoards()
+	local reqs = {}
+	for i, c in ipairs(list) do
+		local r, err = M.parseArmedConfirm(c, boards)
+		if not r then return nil, invalid("confirms[%d]: %s", i - 1, err.message) end
+		reqs[#reqs + 1] = r
 	end
-	local path = r.path .. ((r.query or "") ~= "" and ("?" .. r.query) or "")
-	local head, resp = B.exchange(r.method, host, port, path, headers, body, MaxRelayBody + 1, r.timeout)
-	if not head then
-		if resp == "timeout" then return nil, opErr("timeout", ("The board didn't answer within %d ms"):format(math.floor(r.timeout * 1000))) end
-		if tostring(resp):find("too large") then return nil, opErr("failed", "The board's answer is larger than 256 KB") end
-		return nil, opErr("unavailable", "Can't reach the board: " .. tostring(resp))
+	local n, aerr = self.arms.arm({ id = a.armId, down = down / 1000, valid = valid / 1000, reqs = reqs })
+	if not n then return nil, aerr end
+	self.logf("mgmt: holding %d pre-signed confirm(s) (%s) for %d s", n, a.armId, valid // 1000)
+	self:poke("armWake")
+	return json.obj({ { "armId", a.armId }, { "armed", n } })
+end
+
+-- parseArmedConfirm: a node.http POST to a confirm path, signed, without auth, dangerous or a body.
+function M.parseArmedConfirm(c, boards)
+	if type(c) ~= "table" or json.isarr(c) then return nil, invalid("not an object") end
+	if c.method ~= "POST" then return nil, invalid("method must be POST") end
+	if not R.ConfirmPaths[c.path] then return nil, invalid("path must be /api/config/confirm or /api/fwup/confirm") end
+	for _, k in ipairs({ "auth", "dangerous", "bodyBlob" }) do
+		if c[k] ~= nil and c[k] ~= null then return nil, invalid("%s isn't allowed in a confirm", k) end
 	end
-	if #resp > MaxRelayBody then return nil, opErr("failed", "The board's answer is larger than 256 KB") end
-	return M.relayResult(head.code, head.headers["content-type"], resp, head.headers)
+	if c.body ~= nil and c.body ~= null and c.body ~= "" then return nil, invalid("a confirm has no body") end
+	local r, err = M.parseRelay(c, 62) -- its own timeoutMs (at most 60 s) applies
+	if not r then return nil, err end
+	if not r.authHeader then return nil, invalid("a confirm must carry %s", M.AuthHeader) end
+	local dest, derr = M.resolveTarget(r, boards)
+	if not dest then return nil, derr end
+	return r
+end
+
+-- deliver sends an arm's confirms one by one, in order, stopping at the first that fails or isn't 2xx.
+function Agent:deliver(ar)
+	local results = json.arr()
+	for i, r in ipairs(ar.reqs) do
+		if not self.arms.stillValid(ar) then break end -- its nonces are about to expire: the rest would be refused anyway
+		local okr, data, err = pcall(self.relay, self, r)
+		if not okr then data, err = nil, opErr("failed", tostring(data)) end
+		self.arms.delivered(ar, i)
+		if not data then
+			results[#results + 1] = R.errorResult(i - 1, err.code or "failed", err.message)
+			self.logf("mgmt: pre-signed confirm %d of %s: %s", i, ar.id, err.code or "failed")
+			break
+		end
+		results[#results + 1] = R.answerResult(i - 1, data)
+		self.logf("mgmt: pre-signed confirm %d of %s: HTTP %d", i, ar.id, data.status)
+		if data.status < 200 or data.status > 299 then break end
+	end
+	return json.obj({ { "armId", ar.id }, { "reason", "silent" }, { "results", results } })
+end
+
+-- armLoop watches the arms (every 0.25 s while any is held): pings the server every downMs / 3 (its pongs count as
+-- frames: it pings only every 30 s), drops the arms past their validity and, once the server has been silent for an
+-- arm's downMs, delivers the arms due and treats the silent connection as dead (closed; reconnected as usual). It
+-- also sweeps the idle firmware images.
+function Agent:armLoop()
+	local swept, pinged = U.uptime(), 0
+	while true do
+		self:sleepOn("armWake", self.arms.count() > 0 and 0.25 or 5)
+		local now = U.uptime()
+		if now - swept >= 30 then
+			swept = now
+			self.blobs.sweep()
+		end
+		local ses = self:welcomedSession()
+		local every = self.arms.pingEvery()
+		if ses and every and now - pinged >= every then
+			pinged = now
+			ses.conn:ping("keepalive")
+		end
+		local due = self.arms.due()
+		if #due > 0 then
+			for _, ar in ipairs(due) do
+				self.logf("mgmt: the server was silent for %d s: delivering %d pre-signed confirm(s) (%s)", math.floor(ar.down), #ar.reqs, ar.id)
+				local okd, ev = pcall(self.deliver, self, ar)
+				if okd then self.arms.queueEvent(ar.id, M.evt(U.nowms(), "node.confirm.delivered", ev)) else self.logf("mgmt: %s", tostring(ev)) end
+			end
+			self.arms.delivering = false
+			local s = self:welcomedSession()
+			if s then s.conn:closeNow() end
+		end
+	end
+end
+
+-- flushArmEvents sends the deliveries' reports after a welcome; each is forgotten once sent.
+function Agent:flushArmEvents(ses)
+	for _, e in ipairs(U.copy(self.arms.events)) do
+		if self:send(ses, e.text) then return end
+		for i, x in ipairs(self.arms.events) do
+			if x == e then table.remove(self.arms.events, i) break end
+		end
+		self.logf("mgmt: reported the pre-signed confirms delivered (%s)", e.id)
+	end
 end
 
 -- ---------------------------------------------------------------- confirming the server's changes
@@ -1277,6 +1536,7 @@ function Agent:enroll(p)
 	if id == "" or token == "" then return nil, "The server's answer isn't a SegAP enrollment" end
 	local name = type(e.serverName) == "string" and U.trim(e.serverName) or ""
 	self.buf.clear()
+	self.arms.dropAll()
 	local err = self:save({ serverUrl = base, deviceId = id, token = token, serverName = name, enabled = true })
 	if err then return nil, err end
 	self.logf("mgmt: enrolled with %s as %s", M.hostOf(base), id)
@@ -1310,6 +1570,7 @@ function Agent:remove()
 	self.settings = nil
 	self.phase, self.message, self.retryAt = "off", "", nil
 	self.buf.clear()
+	self.arms.dropAll()
 	if had then self.logf("mgmt: the enrollment was removed") end
 	self.kicked = (self.kicked or 0) + 1
 	self:poke("kick")

@@ -28,13 +28,39 @@ function M.exchange(method, host, port, path, headers, body, max, readTimeout)
 	local socket = require "eco.socket"
 	local sock, err = socket.connect_tcp(host, port or 80)
 	if not sock then return nil, ("dial tcp %s:%d: %s"):format(host, port or 80, tostring(err)) end
+	return M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
+end
+
+-- exchangeOn is exchange over a connected socket (a tunnel's). body: a string, or a streamed one {length = n, parts =
+-- {string or {file = path, length = n}, ...}} (a firmware image, never held in memory whole).
+function M.exchangeOn(sock, method, host, path, headers, body, max, readTimeout)
 	local req = { ("%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"):format(method, path, host) }
 	for _, h in ipairs(headers or {}) do req[#req + 1] = h[1] .. ": " .. h[2] .. "\r\n" end
-	if body then req[#req + 1] = "Content-Length: " .. #body .. "\r\n" end
+	local streamed = type(body) == "table"
+	if body then req[#req + 1] = "Content-Length: " .. (streamed and body.length or #body) .. "\r\n" end
 	req[#req + 1] = "\r\n"
-	if body then req[#req + 1] = body end
+	if body and not streamed then req[#req + 1] = body end
 	local data = table.concat(req)
 	local _, serr = sock:send(data)
+	if streamed and not serr then
+		for _, part in ipairs(body.parts) do
+			if type(part) == "string" then
+				_, serr = sock:send(part)
+			else
+				local f, ferr = io.open(part.file, "rb")
+				if not f then serr = ferr end
+				local left = part.length
+				while f and not serr and left > 0 do
+					local d = f:read(math.min(left, 65536))
+					if not d then serr = "the image is shorter than its size" break end
+					left = left - #d
+					_, serr = sock:send(d)
+				end
+				if f then f:close() end
+			end
+			if serr then break end
+		end
+	end
 	if serr then
 		sock:close()
 		return nil, "write: " .. tostring(serr)

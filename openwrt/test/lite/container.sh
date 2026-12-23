@@ -177,7 +177,7 @@ check "mgmt_enroll: an unreachable server" sh -c "/usr/sbin/segapd ctl mgmt_enro
 check "mgmt_enroll: a refused code" sh -c "/usr/sbin/segapd ctl mgmt_enroll '{\"serverUrl\":\"http://127.0.0.1:18080\",\"code\":\"BADCODE\"}' | grep -q 'unknown, already used or expired'"
 check "mgmt_enroll: enrolled (mgmt.json 0600, no token in the answer)" sh -c "/usr/sbin/segapd ctl mgmt_enroll '{\"serverUrl\":\"http://127.0.0.1:18080\",\"code\":\"K7Q2-M9XD-4H\"}' | grep -q '\"deviceId\":\"dev-1\"' && [ \"\$(ls -l /etc/segap/mgmt.json | cut -c1-10)\" = -rw------- ] && ! /usr/sbin/segapd ctl mgmt_status | grep -q tok-abc"
 i=0
-while ! grep -q '"op":"watch.set"' /tmp/fake-mgmt.log 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+while ! grep -q '"op":"node.confirm.cancel"' /tmp/fake-mgmt.log 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
 sleep 6
 L=/tmp/fake-mgmt.log
 check "enroll body: platform openwrt, appCode 0, no android" sh -c "grep '\"kind\":\"enroll\"' $L | grep -q '\"platform\":\"openwrt\"' && grep '\"kind\":\"enroll\"' $L | grep -q '\"appCode\":0' && ! grep '\"kind\":\"enroll\"' $L | grep -q android"
@@ -189,6 +189,9 @@ check "config.put refused: code invalid, details a list of strings" sh -c "grep 
 check "ts.authkey: unavailable on lite; the key never logged" sh -c "grep '\"id\":\"r4\"' $L | grep -q '\"code\":\"unavailable\"' && ! grep -q tskey-auth-secret /tmp/segapd.log && ! /usr/sbin/segapd ctl logs '{\"lines\":1000}' | grep -q tskey-auth-secret"
 check "an unknown op: unknown_op" sh -c "grep '\"id\":\"r5\"' $L | grep -q '\"code\":\"unknown_op\"'"
 check "status.get and tel: phone, rc32, router, uplinks, ts: []" sh -c "grep '\"id\":\"r6\"' $L | grep -q '\"engine\":{\"state\":\"RUNNING\"' && grep '\"kind\":\"tel\"' $L | head -n 1 | grep -q '\"ts\":\[\]' && grep '\"kind\":\"tel\"' $L | head -n 1 | grep -q '\"uplinks\":\[{\"name\":\"wan\"'"
+check "HaLowRouter 1.10: caps node.tunnel, node.confirm, node.blob" sh -c "grep '\"kind\":\"hello\"' $L | grep -q '\"node.tunnel\",\"node.confirm\",\"node.blob\"'"
+check "node.blob.put: complete (SHA-256 checked); node.blob.drop" sh -c "grep '\"id\":\"r8\"' $L | grep -q '\"complete\":true' && grep '\"id\":\"r9\"' $L | grep -q '\"dropped\":true' && [ -z \"\$(ls /tmp/segap-blobs 2>/dev/null)\" ]"
+check "node.confirm.arm with a board not on USB: invalid; cancel: never held" sh -c "grep '\"id\":\"r10\"' $L | grep -q '\"code\":\"invalid\"' && grep '\"id\":\"r11\"' $L | grep -q '\"delivered\":null'"
 check "config.changed is not sent for the server's own change" sh -c "! grep -q 'config.changed' $L"
 /usr/sbin/segapd ctl apply < /tmp/apply1.json > /dev/null
 sleep 5

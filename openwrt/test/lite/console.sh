@@ -2,7 +2,8 @@
 # console.sh: the board console on a real pseudo-terminal, in alpine:3.17 with lua-eco from build-eco.sh's volume
 # and socat. A fake HaLowRouter console (log lines, "ERR unknown command" for the leading newline, a JSON status,
 # "OK saved, rebooting" for config set) sits behind /dev/ttyACM7. console.lua runs twice: with lua-eco's termios
-# module, then with BusyBox stty only (the two ways segap-lite sets the tty up).
+# module, then with BusyBox stty only (the two ways segap-lite sets the tty up). Then relay.lua: node.http through a
+# fake via unit's tunnel and a firmware image uploaded through it (HaLowRouter 1.10).
 #   docker run --rm -v segap-lite-eco:/eco:ro -v <openwrt/test>:/segap-test:ro -v <segap-lite/src>:/lite-src:ro \
 #     alpine:3.17 sh /segap-test/lite/console.sh
 set -u
@@ -33,4 +34,5 @@ cp /eco/extra/termios.so /usr/local/lib/lua/5.3/eco/termios.so
 rm -f /usr/local/lib/lua/5.3/eco/termios.so /tmp/board-commands.log
 stty -F /dev/ttyACM7 sane 2>/dev/null
 /usr/local/bin/eco /segap-test/lite/console.lua /lite-src stty || rc=1
+/usr/local/bin/eco /segap-test/lite/relay.lua /lite-src || rc=1
 exit $rc
