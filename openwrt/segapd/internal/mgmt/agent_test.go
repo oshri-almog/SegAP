@@ -733,7 +733,10 @@ func TestAgentSession(t *testing.T) {
 
 	// usb.pair: the board's answer goes back unchanged; refusals keep their code.
 	pub := strings.Repeat("7b", 32)
-	r = call(t, c, "usb.pair", map[string]any{"serial": "28:84:85:9d:dd:60", "serverPub": pub}, 5000, &seen)
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDD60"}, 5000, &seen); errCode(r) != "invalid" {
+		t.Fatalf("a timeout too short for the console: %v", r)
+	}
+	r = call(t, c, "usb.pair", map[string]any{"serial": "28:84:85:9d:dd:60", "serverPub": pub}, 60000, &seen)
 	if d, _ := r["data"].(map[string]any); r["ok"] != true || d["mgmt"] != true || d["pair"].(map[string]any)["kid"] != "1cef34fc577dad9f" ||
 		d["login"].(map[string]any)["pass"] != "Gen3ratedPassw0rd" {
 		t.Fatalf("%v", r)
@@ -743,10 +746,10 @@ func TestAgentSession(t *testing.T) {
 			t.Fatalf("%+v", p)
 		}
 	})
-	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDDC4"}, 5000, &seen); errCode(r) != "busy" {
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDDC4"}, 60000, &seen); errCode(r) != "busy" {
 		t.Fatalf("%v", r)
 	}
-	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDD60", "serverPub": strings.ToUpper(pub)}, 5000, &seen); errCode(r) != "invalid" {
+	if r = call(t, c, "usb.pair", map[string]any{"serial": "2884859DDD60", "serverPub": strings.ToUpper(pub)}, 60000, &seen); errCode(r) != "invalid" {
 		t.Fatalf("%v", r)
 	}
 	if strings.Contains(logs.text(), "Gen3ratedPassw0rd") {

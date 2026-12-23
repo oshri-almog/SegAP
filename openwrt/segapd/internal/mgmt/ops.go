@@ -551,6 +551,9 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 
 // ---------------------------------------------------------------- usb.pair (the app's AgentOps.usbPair)
 
+// MinPairTimeout is the least request timeout usb.pair accepts (PROTOCOL.md asks for 60 s).
+const MinPairTimeout = 30 * time.Second
+
 // ParsePairArgs reads usb.pair's args: serial (required), serverPub (64 lowercase hex), adminPass / apPass (the
 // passwords to set, else random ones), setAdminPass / setApPass (default true), autoUpdate (default true; null
 // leaves sys.auto_update as it is).

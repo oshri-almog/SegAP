@@ -819,7 +819,7 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 		}
 		return outcome{data: map[string]any{}}
 	case "usb.pair":
-		return a.usbPair(args)
+		return a.usbPair(args, timeout)
 	case "ts.authkey":
 		group, err := argString(args, "group")
 		if err != nil {
@@ -876,10 +876,14 @@ func (a *Agent) logs(args map[string]json.RawMessage) outcome {
 }
 
 // usbPair is usb.pair (server/PROTOCOL.md): prepare a board on the router's USB for management over its console.
-func (a *Agent) usbPair(args map[string]json.RawMessage) outcome {
+func (a *Agent) usbPair(args map[string]json.RawMessage, reqTimeout time.Duration) outcome {
 	plan, serial, err := ParsePairArgs(args)
 	if err != nil {
 		return outcome{err: err}
+	}
+	// Several console exchanges: an answer the server stopped waiting for would lose a pairing.
+	if reqTimeout < MinPairTimeout {
+		return outcome{err: invalid("usb.pair needs timeoutMs of at least %d", MinPairTimeout.Milliseconds())}
 	}
 	res, err := a.Host.PairBoard(serial, plan)
 	if err != nil {
