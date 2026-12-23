@@ -47,6 +47,17 @@ func (h *HTTP) Do(method, host, path string, headers [][2]string, body []byte) (
 
 // Exchange sends one request and returns the answer's status and headers, and its body (at most max bytes).
 func (h *HTTP) Exchange(method, host, path string, headers [][2]string, body []byte, max int) (*Head, []byte, error) {
+	var src io.Reader
+	if body != nil {
+		src = bytes.NewReader(body)
+	}
+	return h.Stream(method, host, path, headers, src, int64(len(body)), max)
+}
+
+// Stream is Exchange with a body of length bytes read from body as it is sent (nil: none; a POST still says
+// Content-Length: 0), for a firmware image that isn't held in memory. Read bounds the whole exchange after the
+// connection is made (h.Dial's own time included in Connect).
+func (h *HTTP) Stream(method, host, path string, headers [][2]string, body io.Reader, length int64, max int) (*Head, []byte, error) {
 	port := h.Port
 	if port == 0 {
 		port = 80
@@ -71,12 +82,23 @@ func (h *HTTP) Exchange(method, host, path string, headers [][2]string, body []b
 		fmt.Fprintf(&req, "%s: %s\r\n", kv[0], kv[1])
 	}
 	if body != nil || method == "POST" {
-		fmt.Fprintf(&req, "Content-Length: %d\r\n", len(body))
+		fmt.Fprintf(&req, "Content-Length: %d\r\n", length)
 	}
 	req.WriteString("\r\n")
-	req.Write(body)
+	if body != nil && length <= 64<<10 {
+		// A small body goes in the same write as the head (one packet, as before).
+		if _, err := io.CopyN(&req, body, length); err != nil {
+			return nil, nil, err
+		}
+		body = nil
+	}
 	if _, err := conn.Write(req.Bytes()); err != nil {
 		return nil, nil, err
+	}
+	if body != nil {
+		if n, err := io.CopyN(conn, body, length); err != nil {
+			return nil, nil, fmt.Errorf("sending the body (%d of %d bytes): %w", n, length, err)
+		}
 	}
 	r := bufio.NewReader(conn)
 	head, err := ReadHead(r)

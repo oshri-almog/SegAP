@@ -331,3 +331,65 @@ func (h *RouterHost) SegapdReleases(until time.Time) (any, error) {
 	}
 	return res, nil
 }
+
+// Where firmware images (node.blob) go: /tmp while the router has RAM to spare (tmpfs is RAM), else SegAP storage
+// (an SD card or USB drive), else /tmp while it still fits.
+const (
+	blobTmpDir      = "/tmp/segap-blobs"
+	blobRAMSpareMB  = 48 // MemAvailable left after the image: /tmp
+	blobRAMTightMB  = 16 // ... without SegAP storage: still /tmp
+	blobStorageSub  = "/segap/blobs"
+	blobStorageRoot = "/mnt"
+)
+
+func (h *RouterHost) storage() *ts.Storage {
+	configured := ""
+	if h.Ctl != nil && h.Ctl.Ts != nil && h.Ctl.Ts.FileStorage != nil {
+		configured = h.Ctl.Ts.FileStorage()
+	}
+	st := ts.FindStorage(h.Sys, configured, blobStorageRoot)
+	if !st.Usable() {
+		return nil
+	}
+	return st
+}
+
+// memAvailMB is MemAvailable from /proc/meminfo, -1 if unknown.
+func (h *RouterHost) memAvailMB() int64 {
+	m := regexp.MustCompile(`MemAvailable:\s*(\d+)`).FindStringSubmatch(h.read("/proc/meminfo"))
+	if m == nil {
+		return -1
+	}
+	kb, _ := strconv.ParseInt(m[1], 10, 64)
+	return kb / 1024
+}
+
+// BlobDir chooses the folder for a new image of size bytes.
+func (h *RouterHost) BlobDir(size int64) (string, error) {
+	needMB := (size + (1 << 20) - 1) >> 20
+	mem := h.memAvailMB()
+	tmpFree := ts.FreeMB(h.Sys, "/tmp")
+	tmpFits := tmpFree < 0 || tmpFree >= needMB+1
+	if tmpFits && (mem < 0 || mem-needMB >= blobRAMSpareMB) {
+		return blobTmpDir, nil
+	}
+	if st := h.storage(); st != nil {
+		if free := ts.FreeMB(h.Sys, st.Path); free < 0 || free >= needMB+1 {
+			return st.Path + blobStorageSub, nil
+		}
+	}
+	if tmpFits && mem-needMB >= blobRAMTightMB {
+		return blobTmpDir, nil
+	}
+	return "", &OpError{Code: CodeUnavailable, Message: "Not enough memory or SegAP storage on this router for a firmware image of " +
+		strconv.FormatInt(needMB, 10) + " MB"}
+}
+
+// BlobDirs are the folders BlobDir may choose.
+func (h *RouterHost) BlobDirs() []string {
+	dirs := []string{blobTmpDir}
+	if st := h.storage(); st != nil {
+		dirs = append(dirs, st.Path+blobStorageSub)
+	}
+	return dirs
+}

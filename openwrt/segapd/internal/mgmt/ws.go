@@ -205,6 +205,8 @@ type Conn struct {
 	MaxMessage   int64
 	// OnPong is called (on the reading goroutine) with the payload of each pong.
 	OnPong func([]byte)
+	// OnFrame is called (on the reading goroutine) for every frame read, control frames included.
+	OnFrame func()
 
 	wmu       sync.Mutex
 	closeSent bool
@@ -284,6 +286,9 @@ func (c *Conn) ReadMessage() (byte, []byte, error) {
 		}
 		if f.masked == c.client {
 			return 0, nil, c.fail(1002, fmt.Errorf("%w: masking", ErrProtocol))
+		}
+		if c.OnFrame != nil {
+			c.OnFrame()
 		}
 		switch f.op {
 		case opPing:

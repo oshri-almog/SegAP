@@ -5,12 +5,16 @@
 package mgmt
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -111,6 +115,10 @@ type Agent struct {
 	Node TailnetNode
 	// PingEvery and SilentAfter are the keepalive (0: DefaultPingEvery, DefaultSilentAfter).
 	PingEvery, SilentAfter time.Duration
+	// BoardDial connects to a board for tunnels and image uploads (nil: net.DialTimeout).
+	BoardDial func(network, addr string, timeout time.Duration) (net.Conn, error)
+	// BlobDir is where firmware images go when Host isn't a BlobPlacer ("": DefaultBlobDir).
+	BlobDir string
 
 	store *Store
 	buf   *TelBuffer
@@ -142,6 +150,10 @@ type Agent struct {
 	// The event watcher's last view (SegAP's state, the boards on USB), set at each welcome.
 	wmu sync.Mutex
 	wst *watchState
+
+	// arms are the pre-signed confirms held (node.confirm); blobs the firmware images (node.blob).
+	arms  arms
+	blobs BlobStore
 }
 
 // pendingConfirm is an apply the server made, waiting for proof that the server is still reachable after it.
@@ -191,6 +203,19 @@ func (a *Agent) initLocked() {
 	a.slots = make(chan struct{}, maxParallel)
 	a.settings = a.store.Load()
 	a.phase = a.idlePhaseLocked()
+	// Images held before a restart are gone (the server sends them again).
+	a.blobs.Now = a.Now
+	if p, ok := a.Host.(BlobPlacer); ok {
+		a.blobs.Dir = p.BlobDir
+		a.blobs.Reset(p.BlobDirs())
+	} else {
+		dir := a.BlobDir
+		if dir == "" {
+			dir = DefaultBlobDir
+		}
+		a.blobs.Dir = func(int64) (string, error) { return dir, nil }
+		a.blobs.Reset([]string{dir})
+	}
 }
 
 // Init loads the enrollment (Run calls it; the daemon's methods may come first).
@@ -253,6 +278,7 @@ func (a *Agent) Run(ctx context.Context) {
 	a.init()
 	go a.telLoop(ctx)
 	go a.watchLoop(ctx)
+	go a.armLoop(ctx.Done())
 	b := &Backoff{Random: a.Random}
 	for ctx.Err() == nil {
 		s := a.current()
@@ -300,6 +326,9 @@ func (a *Agent) Run(ctx context.Context) {
 		}
 		if end.removed {
 			a.Logf("mgmt: the server refused this router's login: it was removed from the management server")
+			if n := a.arms.dropAll(); n > 0 {
+				a.Logf("mgmt: dropped %d arm(s) of pre-signed confirms without sending them", n)
+			}
 			if cur := a.current(); cur != nil && cur.Token == s.Token {
 				cur.Removed = true
 				if err := a.save(cur); err != nil {
@@ -415,21 +444,42 @@ func (a *Agent) runSession(ctx context.Context, s *Settings) end {
 	ses := &session{conn: conn}
 	opened := a.Now()
 	conn.OnPong = a.onPong
+	// Every frame of a welcomed connection (pings and pongs too) is the server not being silent (pre-signed confirms).
+	conn.OnFrame = func() {
+		if ses.isWelcomed() {
+			a.arms.frame(a.Now())
+		}
+	}
 	conn.ReadTimeout = a.SilentAfter
 	alive := make(chan struct{})
 	defer close(alive)
 	go func() {
-		t := time.NewTicker(a.PingEvery)
+		// A ping every PingEvery; more often while confirms are held, so that a healthy connection is never silent for
+		// their downMs (the server pings only every 30 s; its pongs count as frames).
+		tick := armTick
+		if a.PingEvery < tick {
+			tick = a.PingEvery
+		}
+		t := time.NewTicker(tick)
 		defer t.Stop()
+		last := time.Now()
 		for {
 			select {
 			case <-alive:
 				return
 			case <-t.C:
-				if conn.Ping([]byte("keepalive")) != nil {
-					conn.CloseNow()
-					return
-				}
+			}
+			every := a.PingEvery
+			if d := a.arms.pingEvery(); d > 0 && d < every {
+				every = d
+			}
+			if time.Since(last)+tick/2 < every {
+				continue
+			}
+			last = time.Now()
+			if conn.Ping([]byte("keepalive")) != nil {
+				conn.CloseNow()
+				return
 			}
 		}
 	}()
@@ -562,11 +612,13 @@ func (a *Agent) onText(s *Settings, ses *session, data []byte) {
 				a.Logf("mgmt: %v", err)
 			}
 		}
+		a.arms.frame(a.Now())
 		a.setPhase(PhaseConnected, "", time.Time{})
 		a.Logf("mgmt: connected to %s", s.DisplayName())
 		a.confirmNow("the server answered again")
 		a.watchBaseline()
 		go a.flush(ses)
+		go a.flushArmEvents(ses)
 	case "req":
 		r, ok := ParseReq(data)
 		if !ok || !ses.isWelcomed() {
@@ -799,6 +851,29 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 		return outcome{data: PingResult(out, count)}
 	case "node.http":
 		return a.nodeHTTP(args, timeout)
+	case "node.confirm.arm":
+		return a.confirmArm(args)
+	case "node.confirm.cancel":
+		return a.confirmCancel(args)
+	case "node.blob.put":
+		p, err := ParseBlobPut(args)
+		if err != nil {
+			return outcome{err: err}
+		}
+		received, complete, err := a.blobs.Put(p)
+		if err != nil {
+			return outcome{err: err}
+		}
+		if complete {
+			a.Logf("mgmt: firmware image %s received (%d bytes, SHA-256 checked)", p.ID, received)
+		}
+		return outcome{data: map[string]any{"blobId": p.ID, "received": received, "complete": complete}}
+	case "node.blob.drop":
+		var id string
+		if json.Unmarshal(args["blobId"], &id) != nil || !idRe.MatchString(id) {
+			return outcome{err: invalid("blobId must be 1-64 letters, digits or . _ : -")}
+		}
+		return outcome{data: map[string]any{"dropped": a.blobs.Drop(id)}}
 	case "segapd.upgrade", "segapd.upgrade.status", "segapd.releases":
 		u, ok := h.(Upgrader)
 		if !ok {
@@ -928,9 +1003,35 @@ func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Durati
 	if err != nil {
 		return outcome{err: err}
 	}
-	host, port, loginSerial, err := resolveRelay(r, a.Host.RelayBoards())
+	data, err := a.relay(r)
 	if err != nil {
 		return outcome{err: err}
+	}
+	return outcome{data: data}
+}
+
+func (a *Agent) boardDial() func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	if a.BoardDial != nil {
+		return a.BoardDial
+	}
+	return net.DialTimeout
+}
+
+// relay sends a node.http call (also an armed confirm being delivered) and returns its data.
+func (a *Agent) relay(r *relayReq) (map[string]any, error) {
+	var image io.Reader
+	var imageSize int64
+	if r.blob != nil {
+		f, size, done, err := a.blobs.openBlob(r.blob.id)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		image, imageSize = f, size
+	}
+	dest, err := resolveTarget(r, a.Host.RelayBoards())
+	if err != nil {
+		return nil, err
 	}
 	headers := [][2]string{{"X-Requested-With", "SegAP"}, {"Cache-Control", "no-cache"}, {"Accept-Encoding", "identity"}}
 	if r.authHeader != "" {
@@ -938,8 +1039,8 @@ func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Durati
 		headers = append(headers, [2]string{AuthHeader, r.authHeader})
 	} else {
 		login := r.auth
-		if login == nil && loginSerial != "" {
-			u, p := a.Host.BoardLogin(loginSerial)
+		if login == nil && dest.loginSerial != "" {
+			u, p := a.Host.BoardLogin(dest.loginSerial)
 			login = &[2]string{u, p}
 		}
 		if login != nil {
@@ -947,36 +1048,72 @@ func (a *Agent) nodeHTTP(args map[string]json.RawMessage, reqTimeout time.Durati
 		}
 	}
 	var body []byte
+	var stream io.Reader
+	var length int64
 	if r.method == "POST" {
 		ct := r.contentType
 		if ct == "" {
 			ct = "application/json"
 		}
-		headers = append(headers, [2]string{"Content-Type", ct})
-		body = r.body
-		if body == nil {
-			body = []byte{}
+		if r.blob != nil {
+			stream, length, ct = multipartBody(boundary(), r.blob, image, imageSize)
+		} else {
+			body = r.body
+			if body == nil {
+				body = []byte{}
+			}
+			stream, length = bytes.NewReader(body), int64(len(body))
 		}
+		headers = append(headers, [2]string{"Content-Type", ct})
 	}
 	path := r.path
 	if r.query != "" {
 		path += "?" + r.query
 	}
-	head, resp, err := a.Host.HTTP(r.method, host, port, path, headers, body, r.timeout)
+	var head *usb.Head
+	var resp []byte
+	if dest.via == nil && r.blob == nil {
+		head, resp, err = a.Host.HTTP(r.method, dest.host, dest.port, path, headers, body, r.timeout)
+	} else {
+		connect := r.timeout
+		if connect > 10*time.Second {
+			connect = 10 * time.Second
+		}
+		c := &usb.HTTP{Port: dest.port, Connect: connect, Read: r.timeout, Dial: a.boardDial()}
+		if dest.via != nil {
+			c.Dial = tunnelDial(a.boardDial(), dest.peer, *dest.via, dest.host, dest.port)
+		}
+		head, resp, err = c.Stream(r.method, dest.host, path, headers, stream, length, MaxRelayBody+1)
+	}
 	if err != nil {
+		var te *TunnelError
+		if errors.As(err, &te) {
+			return nil, tunnelOpError(te, r.via.token)
+		}
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
-			return outcome{err: &OpError{Code: CodeTimeout, Message: fmt.Sprintf("The board didn't answer within %d ms", r.timeout.Milliseconds())}}
+			return nil, &OpError{Code: CodeTimeout, Message: fmt.Sprintf("The board didn't answer within %d ms", r.timeout.Milliseconds())}
 		}
 		if strings.Contains(err.Error(), "too large") {
-			return outcome{err: &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}}
+			return nil, &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}
 		}
-		return outcome{err: &OpError{Code: CodeUnavailable, Message: "Can't reach the board: " + err.Error()}}
+		msg := err.Error()
+		if r.via != nil {
+			msg = strings.ReplaceAll(msg, r.via.token, "…")
+		}
+		return nil, &OpError{Code: CodeUnavailable, Message: "Can't reach the board: " + msg}
 	}
 	if len(resp) > MaxRelayBody {
-		return outcome{err: &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}}
+		return nil, &OpError{Code: CodeFailed, Message: "The board's answer is larger than 256 KB"}
 	}
-	return outcome{data: relayResult(head.Code, head.Header["content-type"], resp, head.Header)}
+	return relayResult(head.Code, head.Header["content-type"], resp, head.Header), nil
+}
+
+// boundary is a multipart boundary of segapd's own.
+func boundary() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return "segap-" + hex.EncodeToString(b)
 }
 
 // ---------------------------------------------------------------- confirming the server's changes
@@ -1357,8 +1494,9 @@ func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
 			message += ": sign the router's Tailscale in with its login link (Management page, or segapd ctl mgmt_status)"
 		}
 	}
-	// Reports kept for another server (or an old enrollment) aren't the new one's business.
+	// Reports kept for another server (or an old enrollment) aren't the new one's business, nor its confirms.
 	a.buf.Clear()
+	a.arms.dropAll()
 	s := &Settings{ServerURL: base, DeviceID: e.DeviceID, Token: e.Token, ServerName: e.ServerName, Enabled: true, RouterNode: routerNode}
 	if old := a.current(); via == "tailnet" && old != nil && old.RouterNode && a.Node != nil {
 		// Reached over the tailnet with a router node running: it stays (it may be how the server is reached).
@@ -1446,6 +1584,7 @@ func (a *Agent) Remove() error {
 	a.phase, a.message, a.retryAt = PhaseOff, "", time.Time{}
 	a.mu.Unlock()
 	a.buf.Clear()
+	a.arms.dropAll()
 	if had {
 		a.Logf("mgmt: the enrollment was removed")
 	}
