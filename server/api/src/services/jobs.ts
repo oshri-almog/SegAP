@@ -1368,6 +1368,10 @@ async function uploadRolloutImage(c: JC, job: JobRow, n: NodeRow, img: ImageMeta
   } });
 }
 
+/** A rollout waits this long (tries × ms) for the release check it asked a unit for. */
+const CHECK_WAIT_TRIES = 15;
+const CHECK_WAIT_MS = 2_000;
+
 async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> {
   const version = job.version!;
   const n = await getNodeRow(c.db, u.node_id);
@@ -1385,6 +1389,11 @@ async function startFirmwareUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> 
     // the release channel first (the unit asks GitHub), then its state
     await signedCall(c.db, c.ring, c.agents, n, { method: "POST", path: "/api/fwup/check", timeoutMs: 30_000 }, c.log).catch(() => null);
     read = await readFwup(c, n);
+    // that check runs a few seconds on the unit (it asks GitHub): its updater is `checking` until it is done
+    for (let i = 0; i < CHECK_WAIT_TRIES && read.fw?.state === "checking"; i++) {
+      await new Promise((r) => setTimeout(r, CHECK_WAIT_MS));
+      read = await readFwup(c, n);
+    }
   } catch (e) {
     return fail(`its update state could not be read: ${errText(e)}`);
   }

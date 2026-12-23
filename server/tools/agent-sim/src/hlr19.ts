@@ -126,6 +126,8 @@ export class MgmtUnit {
   fwNote = "";
   /** The next download stops after this many bytes (tests: a poor link); null: downloads complete. */
   failDownloadAt: number | null = null;
+  /** How long a release check (POST /api/fwup/check) keeps the updater `checking`, in ms (tests; 0: done at once). */
+  checkMs = 0;
   fwError = "";
   /** Versions that fail their health check after the restart and roll back by themselves. */
   badFirmware = new Set<string>();
@@ -164,6 +166,15 @@ export class MgmtUnit {
   close() {
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
+  }
+
+  /** POST /api/fwup/check: the updater asks the release channel, `checking` for [checkMs]. */
+  checkRelease(): void {
+    if (this.checkMs <= 0 || (this.fwState !== "idle" && this.fwState !== "error")) return;
+    this.fwState = "checking";
+    this.later(this.checkMs, () => {
+      if (this.fwState === "checking") this.fwState = "idle";
+    });
   }
 
   private later(ms: number, fn: () => void) {

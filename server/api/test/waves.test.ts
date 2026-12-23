@@ -172,9 +172,16 @@ describe("firmware rollouts", () => {
   it("rolls out one unit at a time, each kept only once back healthy, the AP last", async () => {
     const { t, sim, ids, settled } = net;
     const before = sim.httpCalls.length;
+    // the release check the rollout asks each unit for keeps its updater `checking` for a moment: waited for, not a failure
+    for (const k of [USB, "remote", "sta2", "sta3"]) sim.units[k]!.checkMs = 2_500;
     const r = await t.api("POST", "/api/v1/jobs/firmware", { nodeIds: [ids[USB], ids["remote"], ids["sta2"], ids["sta3"]], version: "1.9.1", confirmS: 120 }, "op");
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    const j = await settled(r.json.job.id);
+    let j: JobDetail;
+    try {
+      j = await settled(r.json.job.id);
+    } finally {
+      for (const k of [USB, "remote", "sta2", "sta3"]) sim.units[k]!.checkMs = 0;
+    }
     expect(j.state, JSON.stringify(j.log)).toBe("done");
     for (const k of [USB, "remote", "sta2", "sta3"]) {
       expect(sim.units[k]!.fw).toBe("1.9.1");

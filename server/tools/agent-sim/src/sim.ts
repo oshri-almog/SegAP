@@ -1246,7 +1246,10 @@ export class SimAgent {
       return json({ ok: true, msg: "factory defaults restored", reboot: true });
     }
     if (q.path === "/api/fwup" && q.method === "GET") return json(u.fwupJson());
-    if (q.path === "/api/fwup/check") return json(u.fwupJson());
+    if (q.path === "/api/fwup/check") {
+      u.checkRelease();
+      return json(u.fwupJson());
+    }
     if (q.path === "/api/fwup/install" && q.method === "POST") {
       const force = q.query["force"] === "1";
       const confirmS = q.query["confirm_s"] !== undefined ? Number(q.query["confirm_s"]) : null;
