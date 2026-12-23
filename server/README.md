@@ -149,11 +149,28 @@ in *Admin → Tailscale*) shows a key once, e.g. to paste into LuCI before the r
 Keys are never stored or logged.
 
 ## Managing HaLowRouter units
-The phone relays the server's calls to the units. The RC32 on the phone's USB is always reachable. Other
-units in its HaLow network answer admin calls from their uplink side only when **remote admin** is on
-(*System* page of the unit), and the phone needs a route to them: list their network under *Networks behind
-the RC32* on the phone's USB link. Otherwise they are shown read-only: their links, battery and role still
-appear (from the USB RC32's network-wide client list).
+The phone relays the server's calls to the units. The RC32 on the phone's USB is always reachable. The phone
+needs a route to the other units of its HaLow network: list their network under *Networks behind the RC32* on the
+phone's USB link (in "Phone is the router" mode, with NAT off on the RC32's HaLow LAN).
+
+**HaLowRouter 1.9: signed management.** A unit on 1.9 is managed with a key of its own (HaLowRouter
+`docs/MGMT.md`): every call is signed and every answer checked, from any address, with remote admin off, and
+passwords never cross the network in clear. An admin pairs each unit once in the *Management* card on its page
+(*Overview*), through a phone an admin approved for it: the RC32 on a phone's USB any time (or *Prepare over USB*,
+which also sets a new admin and rescue AP password and automatic updates), a station over HaLow within 30 minutes
+after it booted on 1.9 (it needs a non-default admin password, set on the unit's page as its login, and non-default
+HaLow credentials). The phone (or router) must run a SegAP that relays signed calls. Then:
+- *Configuration*: edit field by field (the unit firmware's own settings) or as JSON (*Advanced*). A save sends only
+  what changed; *Check* asks the unit's own validator first. A change that can cut the unit off (its HaLow radio,
+  BASEs, uplinks, login, hostname, sharing, USB…) needs each warning acknowledged and goes with a revert timer: the
+  unit goes back by itself unless the change is confirmed, which the server does once it reads the change back (or
+  an operator does, with *Confirm*; *Revert now* goes back at once).
+- *Actions*: every action of the unit's web UI, firmware install of a chosen version (reinstall or downgrade with
+  *force*), with a verify window that rolls back an image that is not kept; factory reset for admins only.
+
+**Before 1.9** a unit beyond the USB RC32 answers admin calls from its uplink side only when **remote admin** is on
+(*System* page of the unit; meant for bench units). Otherwise it is shown read-only, with the reason: its links,
+battery and role still appear (from the USB RC32's network-wide client list).
 Set a unit's admin login on its page when it is not the default `admin` / `admin`.
 
 The server reads and changes a unit only through a phone **approved** for it: the first phone that reached the

@@ -353,7 +353,14 @@ export interface NodeSummary {
    * the unit's site; never a removed phone). Through a phone that is not approved the server sends no login,
    * reads no configuration and refuses every change and action (403 `node_unapproved`).
    */
-  via: { deviceId: string; deviceName: string; serial: string | null; approved?: boolean } | null;
+  via: {
+    deviceId: string; deviceName: string; serial: string | null; approved?: boolean;
+    /** An admin approved this phone for the unit (not only reaching it first): pairing goes only through such a phone. */
+    adminApproved?: boolean;
+    /** The phone (or router) relays HaLowRouter signed calls (`node.sign`), and prepares its USB board over the console (`usb.pair`). */
+    signs?: boolean;
+    usbPair?: boolean;
+  } | null;
   usbAttached: boolean;
   manageable: boolean;
   parentId: string | null;

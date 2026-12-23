@@ -69,6 +69,8 @@ export interface NodeRow {
   via_approved: boolean | null;
   /** The capabilities the phone the unit is reached through sent in its hello (`node.sign`: it relays signed calls). */
   via_caps: string[] | null;
+  /** That phone has a node_trust row an admin made (pairing goes only through such a phone). */
+  via_admin_approved: boolean | null;
   /** Signed management (migration 013): sys.caps, the state as last read (services/manage.ts MgmtState), the sharing's hint. */
   caps: unknown;
   mgmt: unknown;
@@ -251,6 +253,7 @@ export const NODE_SELECT = `SELECT n.id, n.hostname, n.name, n.factory_mac, n.ha
   ST_Y(n.fixed_position::geometry) AS fixed_lat, ST_X(n.fixed_position::geometry) AS fixed_lon, n.credentials_enc,
   n.pending_credentials_enc, n.config_rev, n.details, (n.last_seen_at > now() - ${REPORT_WINDOW_SQL}) AS online,
   ${approvedSql("n", "n.via_device_id")} AS via_approved, d.caps AS via_caps,
+  EXISTS (SELECT 1 FROM node_trust t WHERE t.node_id = n.id AND t.device_id = n.via_device_id AND t.source = 'admin') AS via_admin_approved,
   n.caps, n.mgmt, n.mgmt_hint, n.mgmt_key_enc, n.mgmt_kid, n.mgmt_paired_at, n.unit_rev, n.restart_pending, n.ip_candidate, n.ip_candidate_via,
   (SELECT to_jsonb(p) || jsonb_build_object('username', pu.username) FROM node_config_pending p LEFT JOIN users pu ON pu.id = p.user_id
     WHERE p.node_id = n.id AND (p.finished_at IS NULL OR p.finished_at > now() - interval '15 minutes')
@@ -273,7 +276,8 @@ export function toNodeSummary(r: NodeRow): NodeSummary {
     online: r.online,
     lastSeenAt: iso(r.last_seen_at),
     via: r.via_device_id
-      ? { deviceId: r.via_device_id, deviceName: r.via_device_name ?? "?", serial: r.via_serial, approved: !!r.via_approved }
+      ? { deviceId: r.via_device_id, deviceName: r.via_device_name ?? "?", serial: r.via_serial, approved: !!r.via_approved,
+          adminApproved: !!r.via_admin_approved, signs: (r.via_caps ?? []).includes("node.sign"), usbPair: (r.via_caps ?? []).includes("usb.pair") }
       : null,
     usbAttached,
     manageable: manage.path !== null,

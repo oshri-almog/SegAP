@@ -165,7 +165,36 @@ export interface UnitModel {
   halowSsid: string;
   halowChannel: number;
   wifiSsid: string | null;
+  /** HaLowRouter 1.9 signed management (absent: firmware before 1.9). */
+  mgmt?: DemoMgmt;
 }
+
+/** A demo unit's signed management: paired or not, and a change waiting for its confirm. */
+export interface DemoMgmt {
+  paired: boolean;
+  kid: string | null;
+  pairedAt: number | null;
+  /** Pairing over HaLow is open (30 minutes after a boot). */
+  parentOpen: boolean;
+  pending: DemoPending | null;
+  restartPending: boolean;
+}
+export interface DemoPending {
+  id: string;
+  state: "verifying" | "confirmed" | "reverted";
+  autoConfirm: boolean;
+  confirmS: number;
+  deadline: number;
+  paths: string[];
+  createdAt: number;
+  finishedAt: number | null;
+  message: string | null;
+  verified: boolean;
+  /** The configuration before the change (a revert restores it). */
+  before: Record<string, unknown>;
+}
+
+const isObjRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export interface World {
   /** When it was built (ms). */
@@ -768,7 +797,8 @@ export function createWorld(now: number = Date.now()): World {
       id: UNIT_PATROL,
       name: "Patrol",
       hostname: "halow-patrol",
-      fw: "1.8.1",
+      fw: "1.9.0",
+      mgmt: { paired: true, kid: "5e1f0c2ab7d94e31", pairedAt: now - 2 * DAY - 3 * HOUR, parentOpen: false, pending: null, restartPending: false },
       halowMode: "sta",
       siteId: SITE_NORTH,
       phoneId: PHONE_FIELD,
@@ -792,7 +822,8 @@ export function createWorld(now: number = Date.now()): World {
       id: UNIT_BASE2,
       name: "BASE 2",
       hostname: "halow-base2",
-      fw: "1.8.1",
+      fw: "1.9.0",
+      mgmt: { paired: false, kid: null, pairedAt: null, parentOpen: true, pending: null, restartPending: false },
       halowMode: "ap",
       siteId: SITE_NORTH,
       phoneId: PHONE_FIELD,
@@ -892,7 +923,8 @@ export function createWorld(now: number = Date.now()): World {
       id: UNIT_PIER,
       name: "Pier",
       hostname: "halow-pier",
-      fw: "1.8.1",
+      fw: "1.9.0",
+      mgmt: { paired: true, kid: "c03a9be1d2f46a07", pairedAt: now - 6 * DAY, parentOpen: false, pending: null, restartPending: false },
       halowMode: "mesh_point",
       siteId: SITE_RIVER,
       phoneId: PHONE_VAN,
@@ -957,6 +989,11 @@ export function createWorld(now: number = Date.now()): World {
   for (const u of units) {
     const c = cfgs[u.id];
     if (!c) continue;
+    if (u.mgmt) {
+      // HaLowRouter 1.9: open networks are explicit
+      (c["halow"] as Record<string, unknown>)["open"] = false;
+      if (isObjRec(c["wifi"])) (c["wifi"] as Record<string, unknown>)["ap_open"] = false;
+    }
     u.config = c;
     if (u.id === UNIT_BASE) {
       // two older revisions: the Wi-Fi channel was 11, and before that the HaLow channel 40

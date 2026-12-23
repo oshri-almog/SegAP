@@ -20,8 +20,16 @@ import {
   type Site,
   type TsFunnelStatus,
   type User,
+  CONFIRM_S_DEFAULT,
   ENROLLMENT_HOURS,
   PUBLIC_ENROLL_PATH,
+  diffConfig,
+  guardHits,
+  partialDocument,
+  regionChannels,
+  sendablePath,
+  unacknowledged,
+  validateUnitConfig,
   PUBLIC_ENROLL_PORT,
   ROLES,
   machineNameSchema,
@@ -45,7 +53,7 @@ import {
   topology,
   unmasked,
 } from "./views";
-import { type PhoneModel, type Revision, type UnitModel, type World, addAudit, clone, countSites, createWorld, storeRevision } from "./world";
+import { type DemoPending, type PhoneModel, type Revision, type UnitModel, type World, addAudit, clone, countSites, createWorld, storeRevision } from "./world";
 
 export interface Answer {
   status: number;
@@ -378,7 +386,7 @@ export class DemoBackend {
     const phone = this.phone(x.phoneId);
     const reachable = (): Answer | null => {
       if (!x.online) return fail(423, "offline", `the unit is offline (last seen ${new Date(x.lastSeenAt).toISOString()})`);
-      if (!x.manageable) return fail(403, "node_forbidden", "this unit refuses admin calls from its uplink side: turn on remote admin on it (or wait for HaLowRouter 1.8)");
+      if (!x.manageable) return fail(403, "node_forbidden", "this unit refuses admin calls from its uplink side: it needs HaLowRouter 1.9 (signed management; then pair it here), or remote admin on (for bench units only)");
       if (!phone?.online) return fail(423, "offline", "the phone it is reached through is offline");
       return null;
     };
@@ -419,7 +427,7 @@ export class DemoBackend {
     if (sub === "config" && m === "GET") {
       const cur = x.history[0];
       if (!x.manageable && !cur) {
-        return fail(403, "node_forbidden", "this unit refuses admin calls from its uplink side: turn on remote admin on it (or wait for HaLowRouter 1.8)");
+        return fail(403, "node_forbidden", "this unit refuses admin calls from its uplink side: it needs HaLowRouter 1.9 (signed management; then pair it here), or remote admin on (for bench units only)");
       }
       if (!cur) return fail(423, "offline", "the unit is not reachable and no configuration is stored yet");
       const view = revisionView("node", cur, q.get("secrets") === "1");
@@ -438,12 +446,84 @@ export class DemoBackend {
       if (isObj(halow) && typeof halow["channel"] === "number" && (halow["channel"] < 1 || halow["channel"] > 51)) {
         return invalid("the unit refused the configuration: halow.channel out of range");
       }
+      if (x.mgmt?.pending && !x.mgmt.pending.finishedAt) return fail(409, "node_pending_confirm", "a change is waiting for its confirm on this unit: confirm it or revert it first");
+      // the guard rules (shared): acknowledged, or refused as the server does
+      const before = x.config ?? {};
+      const d = diffConfig(before, next);
+      const changed = d.changed.filter(sendablePath);
+      const hits = guardHits(changed, { board: x.board, before, after: next });
+      const missing = unacknowledged(hits, Array.isArray(b["acknowledge"]) ? b["acknowledge"].map(String) : []);
+      if (missing.length) {
+        return fail(409, "guard_unacknowledged", `this change needs an acknowledgement: send it again with acknowledge: [${missing.map((h) => `"${h.rule}"`).join(", ")}]`, { guard: missing });
+      }
       const apply = b["apply"] !== false;
       const comment = str(b, "comment") ?? null;
       const r = storeRevision(w, x, next, "server", comment, "changed from the server");
       this.applyUnitConfig(x, next);
-      this.audit("node.config.put", "node", x.id, `changed the configuration of ${x.name}${comment ? `: ${comment}` : ""}`, { rev: r.rev, apply });
-      return ok({ rev: r.rev, message: apply ? "Saved: the unit applies it now." : "Saved: it takes effect at the unit's next restart." });
+      this.audit("node.config.put", "node", x.id, `changed the configuration of ${x.name}${comment ? `: ${comment}` : ""}`, { rev: r.rev, apply, paths: changed });
+      let pending: DemoPending | null = null;
+      if (x.mgmt?.paired && (hits.length || typeof b["confirmS"] === "number")) {
+        pending = this.startPending(x, before, changed, typeof b["confirmS"] === "number" ? b["confirmS"] : CONFIRM_S_DEFAULT, b["autoConfirm"] !== false);
+      }
+      if (x.mgmt) x.mgmt.restartPending = !apply;
+      const n = this.pushUnit(x);
+      return ok({
+        rev: r.rev, paths: x.mgmt?.paired ? changed : d.changed, restartPending: !apply, pending: pending ? n.mgmt.pending : null,
+        message: (apply ? "Saved: the unit applies it now." : "Saved: it takes effect at the unit's next restart.") +
+          (pending ? ` It reverts by itself in ${pending.confirmS} s unless confirmed${pending.autoConfirm ? " (the server confirms once it reads it back)" : ""}.` : ""),
+      });
+    }
+    if (sub === "config/check" && m === "POST") {
+      if (!isObj(b["config"])) return invalid("config must be an object");
+      const next = unmasked("node", b["config"], x.config ?? {});
+      const before = x.config ?? {};
+      const d = diffConfig(before, next);
+      const changed = d.changed.filter(sendablePath);
+      const hits = guardHits(changed, { board: x.board, before, after: next });
+      const signed = !!x.mgmt?.paired && !!phone?.online;
+      const halow = next["halow"];
+      const errors = isObj(halow) && typeof halow["channel"] === "number" && (halow["channel"] < 1 || halow["channel"] > 51) ? ["halow.channel out of range"] : [];
+      return ok({
+        ok: signed ? errors.length === 0 : null, errors: signed ? errors : [], warnings: [],
+        unitSkipped: signed ? null : "the unit's own check needs signed management (HaLowRouter 1.9, paired)",
+        changed: d.changed, removed: d.removed, sends: signed ? "partial" : "whole", sent: signed ? partialDocument(next, changed).paths : changed, guard: hits,
+        confirmS: signed && hits.length ? CONFIRM_S_DEFAULT : null, local: validateUnitConfig(next, { fw: x.fw, board: x.board, masked: !!x.mgmt }),
+      });
+    }
+    if (sub === "config/confirm" && m === "POST") {
+      const p = x.mgmt?.pending;
+      if (!p || p.finishedAt) return fail(409, "node_pending_confirm", "no change is waiting for its confirm on this unit");
+      Object.assign(p, { state: "confirmed", finishedAt: Date.now(), message: "confirmed by an operator", verified: true });
+      this.audit("node.config.confirmed", "node", x.id, `${x.name}: confirmed the change of ${p.paths.join(", ")}`);
+      return ok({ node: this.pushUnit(x) });
+    }
+    if (sub === "config/revert" && m === "POST") {
+      if (b["confirm"] !== true) return invalid("confirm: true is required");
+      const p = x.mgmt?.pending;
+      if (!p || p.finishedAt) return fail(409, "node_pending_confirm", "no change is waiting for its confirm on this unit");
+      this.revertPending(x, p, "reverted by an operator");
+      return ok({ node: this.pushUnit(x) });
+    }
+    if (sub === "pair" && m === "POST") {
+      if (!x.mgmt) return fail(409, "node_fw_unsupported", "this unit has no signed management (HaLowRouter 1.9 adds it)");
+      const refused = reachable();
+      if (refused) return refused;
+      const kid = (hash32(`${x.id}:${Date.now()}`) >>> 0).toString(16).padStart(8, "0") + (hash32(x.name) >>> 0).toString(16).padStart(8, "0");
+      Object.assign(x.mgmt, { paired: true, kid, pairedAt: Date.now(), parentOpen: false });
+      this.audit("node.mgmt.pair", "node", x.id, `paired ${x.name} with this server`, { kid, method: "basic" });
+      return ok({ node: this.pushUnit(x), kid, method: "basic", login: "kept", message: `paired: key ${kid}` });
+    }
+    if (sub === "unpair" && m === "POST") {
+      if (!x.mgmt?.paired) return fail(409, "node_unpaired", "the server holds no key for this unit");
+      if (str(b, "confirm")?.trim() !== x.name) return invalid(`type the unit's name (${x.name}) to unpair it`);
+      Object.assign(x.mgmt, { paired: false, kid: null, pairedAt: null });
+      this.audit("node.mgmt.unpair", "node", x.id, `unpaired ${x.name}`);
+      return ok({ node: this.pushUnit(x) });
+    }
+    if ((sub === "login" || sub === "prepare") && m === "POST") return demoRefusal(sub === "login" ? "setting a unit's admin password needs the real hardware" : "preparing a board over USB needs the real hardware");
+    if (sub === "channels" && m === "GET") {
+      const region = q.get("region") ?? "US";
+      return ok({ region, source: "table", channels: (regionChannels(region) ?? []).map((c) => ({ ch: c.ch, bw: c.bw, freqKhz: null, eirpDbm: null })) });
     }
     if (sub === "config/history" && m === "GET") return ok({ revisions: x.history.map(revisionSummary) });
     if (seg[2] === "config" && seg[3] === "history" && seg[4] && m === "GET") {
@@ -497,7 +577,19 @@ export class DemoBackend {
         return ok({ ok: true, results: scanResults(w, x) });
       }
       if (action === "log") return ok({ lines: unitLog(x) });
-      if (action === "fwup-check") return ok({ ok: true, current: x.fw, latest: "1.8.1", newer: x.fw !== "1.8.1", checked_s: 4, state: "idle" });
+      if (action === "fwup-check" || action === "fwup-status") {
+        const latest = x.mgmt ? "1.9.1" : "1.8.1";
+        return ok({ ok: true, installed: x.fw, current: x.fw, latest, newer: x.fw !== latest, checked_s: 4, state: "idle", done: 0, total: 0, error: "", installing: "",
+          pending_verify: false, remaining_s: 0 });
+      }
+      if (action === "factory-reset" || action === "fwup-confirm") return demoRefusal(action === "factory-reset" ? "a factory reset needs the real hardware" : "there is no firmware waiting for a verify");
+      if (action === "wifi-scan") return ok({ ok: true, results: [{ ssid: "PARK-GUEST", bssid: "02:00:5E:10:00:01", rssi: -61, channel: 6 }, { ssid: "CAFE-NET", bssid: "02:00:5E:10:00:02", rssi: -78, channel: 11 }] });
+      if (action === "scan-start") return ok({ state: "scanning", results: [] });
+      if (action === "scan-results") return ok({ state: "done", results: scanResults(w, x) });
+      if (action === "uplink-use") return ok({ ok: true, active: String(args["iface"] ?? "auto") });
+      if (action === "mesh-use") return ok({ ok: true, msg: `gateway ${String(args["gw"] ?? "auto")}` });
+      if (["halow-switch", "gps-probe", "display", "lora-cmd", "lora-advert", "log-clear"].includes(action ?? "")) return ok({ ok: true, msg: "done" });
+      if (action === "lora-ping") return ok({ ok: true, sent: Number(args["count"] ?? 1), received: Number(args["count"] ?? 1), rssi: -92, snr: 6.5 });
       return invalid("unknown action");
     }
     if (sub === "series" && m === "GET") {
@@ -511,6 +603,42 @@ export class DemoBackend {
       return ok({ points: track(w, x, from, to), telemetryIntervalS: w.settings.telemetry.intervalS });
     }
     return notFound(`no route ${m} /nodes/:id/${sub}`);
+  }
+
+  /**
+   * A change applied with a revert timer on a paired 1.9 unit: "verified" after a moment, then confirmed by the server
+   * (auto) or waiting for an operator; nobody confirms in time, and it reverts.
+   */
+  private startPending(x: UnitModel, before: Record<string, unknown>, paths: string[], confirmS: number, autoConfirm: boolean): DemoPending {
+    const now = Date.now();
+    const p: DemoPending = { id: String(now), state: "verifying", autoConfirm, confirmS, deadline: now + confirmS * 1000, paths, createdAt: now, finishedAt: null,
+      message: "the server is reading the change back", verified: false, before: clone(before) };
+    x.mgmt!.pending = p;
+    setTimeout(() => {
+      if (x.mgmt?.pending !== p || p.finishedAt) return;
+      p.verified = true;
+      if (autoConfirm) {
+        Object.assign(p, { state: "confirmed", finishedAt: Date.now(), message: "the server read the change back over the signed path and confirmed it" });
+        this.audit("node.config.confirmed", "node", x.id, `${x.name}: the change of ${paths.join(", ")} confirmed`);
+      } else p.message = "verified on the unit: waiting for an operator to confirm it";
+      this.pushUnit(x);
+    }, 2500);
+    if (!autoConfirm) {
+      setTimeout(() => {
+        if (x.mgmt?.pending === p && !p.finishedAt) {
+          this.revertPending(x, p, "the unit went back to the previous configuration (its revert timer ran out)");
+          this.pushUnit(x);
+        }
+      }, confirmS * 1000);
+    }
+    return p;
+  }
+
+  private revertPending(x: UnitModel, p: DemoPending, why: string) {
+    storeRevision(this.world, x, p.before, "device", null, "reverted");
+    this.applyUnitConfig(x, p.before);
+    Object.assign(p, { state: "reverted", finishedAt: Date.now(), message: why });
+    this.audit("node.config.reverted", "node", x.id, `${x.name}: the change of ${p.paths.join(", ")} reverted: ${why}`);
   }
 
   /** What a saved configuration changes in what the unit reports. */

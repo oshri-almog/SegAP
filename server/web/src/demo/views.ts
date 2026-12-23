@@ -161,7 +161,7 @@ export function nodeSummary(w: World, u: UnitModel): NodeSummary {
     siteId: u.siteId,
     online: u.online,
     lastSeenAt: iso(u.lastSeenAt),
-    via: phone ? { deviceId: phone.id, deviceName: phone.name, serial: u.serial, approved: u.approved } : null,
+    via: phone ? { deviceId: phone.id, deviceName: phone.name, serial: u.serial, approved: u.approved, adminApproved: u.approved, signs: true, usbPair: phone.platform !== "openwrt" } : null,
     usbAttached,
     manageable: u.manageable && !!phone?.online,
     parentId: u.parentId,
@@ -172,12 +172,48 @@ export function nodeSummary(w: World, u: UnitModel): NodeSummary {
     position: u.position ? { lat: u.position.lat, lon: u.position.lon, source: u.position.source, at: iso(u.position.at)! } : null,
     fixedPosition: u.fixedPosition ? { ...u.fixedPosition } : null,
     details: unitDetails(u),
-    manage: !phone ? { path: null, reason: "no_phone", message: "No phone reaches this unit, so the server can't make admin calls to it." }
-      : !phone.online ? { path: null, reason: "phone_offline", message: "The phone this unit is reached through is not connected." }
-      : u.manageable ? { path: "basic", reason: null, message: null }
-      : { path: null, reason: "fw_unsupported", message: "This unit runs firmware before HaLowRouter 1.9, which accepts admin calls from its uplink side only with remote admin on (meant for bench units). Update it to 1.9 (signed management) to manage it from here." },
-    mgmt: { capable: false, caps: null, paired: false, kid: null, pairedAt: null, unit: null, parentPair: null, authFail: null, defaultPass: null,
-      restartPending: false, pending: null, fwup: null },
+    manage: manageOf(u, phone?.online ?? null),
+    mgmt: mgmtOf(u),
+  };
+}
+
+const UNPAIRED = "This unit has signed management (HaLowRouter 1.9) but is not paired with this server yet: an admin pairs it on its page (through a phone an admin approved for it).";
+
+/** As the server's manageOf (services/manage.ts) for the demo's units. [phoneOnline]: null without a phone. */
+function manageOf(u: UnitModel, phoneOnline: boolean | null): NodeSummary["manage"] {
+  if (phoneOnline === null) return { path: null, reason: "no_phone", message: "No phone reaches this unit, so the server can't make admin calls to it." };
+  if (!phoneOnline) return { path: null, reason: "phone_offline", message: "The phone this unit is reached through is not connected." };
+  if (u.mgmt?.paired) return { path: "signed", reason: null, message: null };
+  if (u.mgmt) return u.manageable || u.serial ? { path: "basic", reason: "unpaired", message: UNPAIRED } : { path: null, reason: "unpaired", message: UNPAIRED };
+  if (u.manageable) return { path: "basic", reason: null, message: null };
+  return { path: null, reason: "fw_unsupported", message: "This unit runs firmware before HaLowRouter 1.9, which accepts admin calls from its uplink side only with remote admin on (meant for bench units). Update it to 1.9 (signed management) to manage it from here." };
+}
+
+/** As the server's mgmtSummary for the demo's units. */
+export function mgmtOf(u: UnitModel): NodeSummary["mgmt"] {
+  const m = u.mgmt;
+  if (!m) {
+    return { capable: false, caps: null, paired: false, kid: null, pairedAt: null, unit: null, parentPair: null, authFail: null, defaultPass: null,
+      restartPending: false, pending: null, fwup: null };
+  }
+  const p = m.pending;
+  return {
+    capable: true,
+    caps: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fwVerify: true, tunnel: false },
+    paired: m.paired,
+    kid: m.paired ? m.kid : null,
+    pairedAt: m.paired ? iso(m.pairedAt) : null,
+    unit: { paired: m.paired, kid: m.kid, at: iso(u.lastSeenAt)! },
+    parentPair: m.paired ? null : { enabled: true, open: m.parentOpen, remainingS: m.parentOpen ? 1260 : 0 },
+    authFail: 0,
+    defaultPass: false,
+    restartPending: m.restartPending,
+    pending: p ? {
+      id: p.id, kind: "config", state: p.state, autoConfirm: p.autoConfirm, confirmS: p.confirmS, deadline: iso(p.deadline)!,
+      remainingS: p.finishedAt ? null : Math.max(0, Math.round((p.deadline - Date.now()) / 1000)), reboot: false, paths: p.paths, fwVersion: null, fwBefore: null,
+      verified: p.verified, reboots: 0, message: p.message, createdAt: iso(p.createdAt)!, finishedAt: iso(p.finishedAt), user: { id: "demo", username: "demo" },
+    } : null,
+    fwup: null,
   };
 }
 

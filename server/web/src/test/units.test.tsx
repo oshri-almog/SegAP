@@ -525,11 +525,15 @@ describe("units and errors", { timeout: 60_000 }, () => {
     let answer: Answer = apiError(400, "invalid", "no stored value for the masked secret at sys.admin_pass");
     h.write = (method, url) => (method === "PUT" && pathOf(url) === "/api/v1/nodes/n1/config" ? answer : ok({}));
     await renderAt("/nodes/n1/config");
+    fireEvent.click(await screen.findByRole("tab", { name: "Advanced (JSON)" }));
     const editor = await screen.findByDisplayValue(/"WH-HaLow"/);
     fireEvent.change(editor, { target: { value: JSON.stringify({ ...nodeConfig.config, halow: { ...nodeConfig.config.halow, channel: 40 } }, null, 2) } });
     const save = async () => {
       fireEvent.click(await screen.findByRole("button", { name: "Review and save" }));
       const dialog = await screen.findByRole("dialog", { name: "Save the unit's configuration" });
+      // a HaLow channel change can cut the unit off: acknowledged before it can be saved
+      expect((within(dialog).getByRole("button", { name: "Save to unit" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: /changes the HaLow radio/ }));
       const puts = writes("PUT", "/api/v1/nodes/n1/config").length;
       fireEvent.click(within(dialog).getByRole("button", { name: "Save to unit" }));
       await vi.waitFor(() => expect(writes("PUT", "/api/v1/nodes/n1/config")).toHaveLength(puts + 1));

@@ -57,7 +57,7 @@ Every message has `"t"` (type).
 { "t": "hello", "proto": 1, "time": 1765300000000,
   "app": { "version": "1.5", "code": 6 },
   "device": { "model": "SM-G973F", "android": "12", "root": true, "name": "Field S10" },
-  "caps": ["config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch"],
+  "caps": ["config", "hotspot", "rc32", "node.http", "node.sign", "usb.pair", "diag.ping", "logs", "location", "watch"],
   "configRev": "9f2c…" }
 ```
 
@@ -132,6 +132,8 @@ parent (API.md, Nodes).
 | `config.changed` | `rev`, `config`: the user changed the config in the app (never for changes a `req` made: those return the new config in their result) |
 | `hotspot.state` | `state`, `reason`: the engine changed state |
 | `rc32.attached` / `rc32.detached` | `serial`, `linkId` |
+| `rc32.config.changed` | `serial`, `linkId` (or null), `via` (`api` \| `console`), `keys` (the key paths changed, never values), `reboot` (or null): the app changed the RC32 on its USB. Not buffered offline. The server audits it and reads the board's configuration again |
+| `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login: { user, pass }` (or null), `apPass` (or null): the user ran "Prepare for management" in the app. Accepted only from a phone approved for the unit: the server keeps the login and the AP password, encrypted |
 
 ### server → agent: `req`, agent → server: `res`
 
@@ -156,6 +158,7 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 | `logs.get` | `kind`: `app` \| `radio` \| `usb`, `lines` (≤ 2000) | `{ "text": "…" }` |
 | `diag.ping` | `target` (IPv4 or host), `count` (1-10), `timeoutS` (1-10) | `{ "sent", "received", "lossPct", "rttMinMs", "rttAvgMs", "rttMaxMs", "output" }` |
 | `node.http` | see below | see below |
+| `usb.pair` | `serial`, `serverPub?` (64 lowercase hex), `adminPass?` (4-63 printable), `apPass?` (8-63), `setAdminPass?` (default true), `setApPass?` (default true), `autoUpdate?` (default true; null: unchanged); `timeoutMs` 60000 | `{ serial, fw, board, mgmt, pair: { pub, kid, fm, proof } \| null, pairSkipped: "no_server_pub"\|"unsupported"\|null, config: { keys, applied, reboot, error }, login: { user, pass } \| null, apPass \| null, apSkipped: "no_wifi"\|null }`: prepares the RC32 on the USB over its console (cap `usb.pair`: a rooted phone, or segapd). `pair` is the board's own answer: the server checks its proof and kid (HaLowRouter MGMT.md §6) before it stores the key. A refused config still answers ok with `config.error` (and `login`/`apPass` null). Errors: `invalid`, `unavailable`, `busy`, `failed`. Sent only through an agent an admin approved for the unit |
 | `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes) |
 
 ### `node.http`: relay an HTTP call to a HaLowRouter board
@@ -178,6 +181,21 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 - Body ≤ 256 KB each way; timeout ≤ 60 s.
 - `data`: `{ "status": 200, "contentType": "application/json", "body": "…" }` (text; `bodyB64` instead
   of `body` for non-text). HTTP errors are a normal result with their status, not an `ok: false`.
+
+**HaLowRouter 1.9 signed management** (HaLowRouter `docs/MGMT.md` §11; agents that send the cap `node.sign`):
+- `args.headers`: `{ "X-HLR-Auth": "v1 kid=… nonce=… sig=…" }`, the only header passed through (≤ 512 characters).
+  A request with `X-HLR-Auth` and `auth` together is `invalid`; the agent never adds Basic auth to it.
+- `args.query` is sent with its keys in ascending UTF-8 byte order (spaces as `%20`): the server signs the
+  arguments in that order (it also sends them sorted). On POST the agent always sends `Content-Type`
+  (`args.contentType`, else `application/json`) and `Content-Length: 0` when there is no body; a GET has neither.
+  `Accept-Encoding: identity`.
+- `data.headers`: always present (`{}` when none), with the reply's `X-HLR-RSig` and `X-HLR-Next` under exactly those
+  names (other `X-HLR-*` lower-case). The server looks them up case-insensitively and refuses an answer to a signed
+  request without a valid `X-HLR-RSig`.
+- `args.dangerous: true` is required for `/api/factory`, `/api/usb/flashmode` and `/api/mgmt/unpair` (else
+  `forbidden`). The server sets it only for an admin's factory reset (the unit's name typed) and unpair; it never
+  sends `/api/usb/flashmode`.
+- The server sends signed calls only through an agent with `node.sign`; a unit before 1.9 keeps `auth` (Basic).
 
 ## Routers (segapd on OpenWrt)
 

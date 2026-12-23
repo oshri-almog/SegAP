@@ -257,6 +257,9 @@ describe("app smoke", { timeout: 60_000 }, () => {
 
   it("renders a unit's configuration and actions, and a read-only unit", async () => {
     await renderAt("/nodes/n1/config");
+    // the settings form first (the firmware's fields), the whole JSON under Advanced
+    expect(await screen.findByLabelText("HaLow SSID")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Advanced (JSON)" }));
     expect(await screen.findByText(/whole configuration/)).toBeTruthy();
     cleanup();
     await renderAt("/nodes/n1/actions");

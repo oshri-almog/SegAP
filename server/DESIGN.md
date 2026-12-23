@@ -156,10 +156,11 @@ Every state-changing request writes an **audit log** entry (who, when, what, bef
   draws the interfaces as the firmware's own network map does. A unit's HaLow mode is whichever came last, its
   status's (ap, sta, mesh_gw, mesh_point) or the list's role (ap, sta, gate, mesh): readers take both.
 - **Access path**: the agent relays HTTP calls to a board (`node.http`, see PROTOCOL.md). The RC32 on the
-  phone's USB is always reachable. Other units of the HaLow network answer admin calls from their uplink
-  side only with *remote admin* on (HaLowRouter `allowedSource()`); without it they are **read-only**: their
-  status and links still arrive through the USB RC32's network-wide `/api/clients`.
-  HaLowRouter 1.8 will add a proper path (see [Firmware work](#firmware-work-halowrouter-after-18)).
+  phone's USB is always reachable. From HaLowRouter 1.9 every unit is managed with **signed calls** under a key of
+  its own (see [Signed management](#signed-management-halowrouter-19)), from any address, with remote admin off.
+  Before 1.9, the other units of the HaLow network answer admin calls from their uplink side only with *remote
+  admin* on (HaLowRouter `allowedSource()`; for bench units); without it they are **read-only**, with the reason
+  (`manage.reason`): their status and links still arrive through the USB RC32's network-wide `/api/clients`.
 
 ## Statistics and signal by location
 
@@ -517,15 +518,51 @@ and `tscheck`. The UI installs as an app (PWA).
 Alert rules (offline, weak or lossy link, low battery, high temperature) with notifications (UI, webhook,
 ntfy, e-mail); Tailscale identity login; TOTP; backup/export; firmware rollout across many units.
 
-## Firmware work (HaLowRouter, after 1.8)
-Found in the hardware test (2026-12-21, an S10 with an RC32 AP and six HaLow stations on 1.8.0): the units
-beyond the USB RC32 answer ping from the phone, but their web server refuses TCP from outside their own LAN,
-so they stay read-only even with the phone's route to them ("Networks behind the RC32"). 1.8.1 (in progress)
-already shares per unit its battery %, interfaces with their roles, uptime and GPS *state* (no coordinates);
-the server uses those.
-- Share each unit's **position** (lat, lon, fix age) and **factory MAC** in the clients-sharing protocol, so
-  the USB RC32's `/api/clients` carries them for every unit.
-- A management path to units beyond the USB RC32 without opening *remote admin* to the whole uplink side:
-  either trust admin calls relayed by a unit of the same network (authenticated), or a relay endpoint on
-  the RC32.
-- Scan results with RSSI per BSSID in a compact form for `scan_samples`.
+## Signed management (HaLowRouter 1.9)
+The wire contract is HaLowRouter `docs/MGMT.md` (api 1, with shared test vectors the server reproduces byte for byte).
+Phase 1 topology: the AP RC32 on a phone's USB in "Phone is the router" mode, NAT off on its HaLow LAN, the stations
+reached by their address through the phone (`node.http`); the tunnel through the RC32 is Phase 2.
+
+- **Keys and pairing.** One 32-byte key per unit (never per site), made by X25519 (`POST /nodes/:id/pair`): the
+  server checks the unit's proof and key id before it stores the key, encrypted at rest like the other node secrets
+  (`nodes.mgmt_key_enc`). Pairing goes only through a phone (or router) an admin approved for the unit (`node_trust.source
+  = 'admin'`), never one approved only by reaching the unit first: an actively malicious relay could sit in the
+  middle of the exchange. Over HaLow a station pairs only in its 30-minute window after a boot, with non-default
+  credentials (the unit's rule); the RC32 on a phone's USB any time, also over its console (`usb.pair`, *Prepare over
+  USB*, which also sets a new admin and rescue AP password, kept encrypted). A unit still on its factory admin password
+  gets a random one right after pairing.
+- **Calls** (`services/mgmt.ts`). A paired unit gets signed calls only, through an agent with `node.sign`: a nonce the
+  unit issued (the last answer's `X-HLR-Next`, else the open GET /api/mgmt, which with a challenge proves which unit
+  answers), the canonical string over the method, path, arguments (sent and signed sorted byte-wise), content type,
+  length, body hash, nonce, factory MAC and key id; every answer must carry a valid reply signature (502
+  `node_signature`). One signed call per unit at a time (an in-process lock: the server is one process). A unit before
+  1.9 keeps the Basic path and the read-only-with-reason behaviour. The agents only carry the calls: they can delay or
+  drop one, never forge, replay or read a secret.
+- **Manageable** (`services/manage.ts`): `manage.path` signed, basic or none, with a reason (no_phone, phone_offline,
+  unpaired, key_mismatch, agent_unsigned, fw_unsupported, no_admin) instead of a sticky flag.
+- **Changes.** Only the changed key paths are sent (arrays whole, a BASE with its name, never the legacy `wan.*` keys),
+  secrets AES-256-GCM encrypted with the path as the AAD, `if_rev` (409 `config_conflict`), and a revert timer
+  (`confirm_s`) when a guard rule is hit (`shared/src/hlr/guard.ts`: each needs an acknowledgement in the API and the
+  UI). The unit's saved configuration is read back and stored as the revision; a change for the next restart is
+  tracked (`restart_pending`). The **confirmer** (`services/confirmer.ts`, in the background) follows each change in
+  `node_config_pending`: applied → rebooting (until a new boot) → verifying (a signed read shows the expected rev) →
+  confirmed; after the unit's timer, a signed read tells whether it reverted; restarts nobody expected are counted and
+  audited. Firmware installs (a version, force, a verify timer) are followed the same way until kept or rolled back.
+  No change while one waits for its confirm or a firmware for its verify.
+- **Schema per firmware** (`shared/src/hlr/schema.ts`): the fields of the unit's own web UI (labels, ranges, choices,
+  when they apply) and the regulatory channel table, from the firmware repository's `docs/demo/hlr-config.js` and
+  `firmware/web/index.html`; the editor's advice, the unit's own validator (POST /api/config/check) decides.
+- **Route trust.** A clients list is unauthenticated: a paired unit's new address from one becomes its address only
+  after a signed GET /api/mgmt from it proves the unit answers there (`nodes.ip_candidate`). Units are keyed by the
+  sharing's `fm` (factory MAC) when it carries one.
+- **Destructive actions**: factory reset and unpair for admins only, with the unit's name typed, sent marked
+  `dangerous` (the agents refuse those paths otherwise); a USB flash mode is never sent.
+- **Audit**: every attempt, failures included: the route, the revision before and after, the paths, the guard rules
+  acknowledged, the confirm outcome, pairing events.
+- **Simulator** (`tools/agent-sim`, `--fw 1.9.0`): 1.9 boards with pairing, nonces, signed replies, masked secrets,
+  `rev`/`if_rev`, commit-confirm and firmware verify (timers scaled for tests), and a relay with `node.sign` and
+  `usb.pair`; the tests run against it.
+
+Still open (Phase 2): the network job (an AP's radio change with every station first), templates and waves, firmware
+rollout across units, a pre-signed confirm the agent delivers if the WebSocket drops, routing through the RC32's tunnel,
+server-hosted firmware images. Positions from the clients sharing (`lat`/`lon`) are not used yet.

@@ -17,11 +17,19 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
   | 401 | `unauthenticated` | no session, or it ended; a wrong login (on the local console also a user who is not an admin) |
   | 403 | `forbidden` | your role does not allow it; also a wrong setup token, a missing CSRF header, a request not from the tailnet, on the local console a Host that is not a loopback name (the message says which) |
   | 403 | `console_code` | local console only: a login or setup without the current console code |
-  | 403 | `node_forbidden` | the unit refuses admin calls from its uplink side (remote admin off on it) |
+  | 403 | `node_forbidden` | a unit before HaLowRouter 1.9 refuses admin calls from its uplink side (remote admin off on it) |
   | 403 | `node_auth` | the unit refused the admin login the server or phone used: set it on the unit's page |
   | 403 | `node_unapproved` | a change, an action or a configuration read of a unit through a phone not approved for it (`via.approved` false, see Nodes); the message names the phone and says how to fix it: an admin approves the phone on the unit's page, or puts the phone and the unit in the same site |
   | 404 | `not_found` | |
   | 409 | `conflict` | changed meanwhile (`details.rev`: the current revision), or already exists |
+  | 409 | `config_conflict` | a signed save's `if_rev` no longer matches: the unit's configuration moved (on the unit, or another change); `details.rev`: the revision the server just stored from the unit. Reload |
+  | 409 | `guard_unacknowledged` | the change hits guard rules the request did not acknowledge; `details.guard`: `[GuardHit]` (see Nodes, Signed management) |
+  | 409 | `node_pending_confirm` | a change is waiting for its confirm on the unit (or a firmware install for its verify): confirm or revert it first |
+  | 409 | `node_unpaired` | the unit needs pairing: it has signed management (HaLowRouter 1.9) and takes admin calls from its uplink side only signed, the server holds no key, or the unit lost it (factory reset, paired elsewhere) |
+  | 409 | `node_fw_unsupported` | needs HaLowRouter 1.9 (signed management) |
+  | 409 | `node_pair_refused` | the unit refused to pair (over HaLow: outside its 30-minute window, default credentials, parent pairing off) |
+  | 409 | `agent_unsigned` | the phone (or router) the unit is reached through can't relay signed calls (no `node.sign`) |
+  | 409 | `agent_unsupported` | the phone can't do this (e.g. *Prepare over USB* needs `usb.pair`) |
   | 409 | `tailscale_no_credentials` | needs Tailscale API access, or the stored credential cannot do it (the message says what is missing: a scope, an OAuth client, a stored auth key; or the credential expired or cannot be decrypted) |
   | 409 | `tailscale_state` | not possible in Tailscale's current state: already logged in, not logged in, not waiting for approval, not turned off, still starting, busy, already tagged, the original key expiry passed or is unknown, a machine shared in from another tailnet |
   | 409 | `tailscale_self` | refused, or needs a confirmation, on this server's own machine, or while the server cannot tell which machine is its own |
@@ -29,6 +37,7 @@ and accepted as ISO strings or epoch ms in queries. The zod schemas in `server/s
   | 429 | `rate_limited` | too many attempts (logins, enrollment) |
   | 500 | `internal` | a server fault (in its log) |
   | 502 | `device_error` | the phone (or a unit through it) answered with an error; `details` carries the phone's `agentCode` |
+  | 502 | `node_signature` | a signed call's answer is not signed by the unit (or the signature does not check out), or the unit refused the signature (a relay that changes the request) |
   | 502 | `tailscale_api` | the Tailscale API refused or failed; `details: { status, requestId }` (`status` null: no usable answer, e.g. a timeout). A Tailscale 401 or 403 is never passed on as 401 or 403 |
   | 503 | `query_too_large` | an analysis ran out of time: narrow the time window or use larger cells |
   | 503 | `tailscale_unavailable` | no Tailscale control on this server, `tshelper` not answering, or the tailscale container not answering (the message says which and what to do) |
@@ -147,9 +156,28 @@ logged it out; logging it in again clears that), nor while the server's API acce
 
 ## Nodes (HaLowRouter units)
 `nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,
-via: { deviceId, deviceName, serial, approved } | null, usbAttached, manageable, parentId, ip,
+via: { deviceId, deviceName, serial, approved, adminApproved, signs, usbPair } | null, usbAttached, manageable, parentId, ip,
 link: { kind, upRssi, apRssi, rttMs, loss, at } | null, battery: { pct, voltage } | null,
-temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed", at } | null, fixedPosition, details }`
+temperatureC, position: { lat, lon, source: "gps"\|"phone"\|"fixed", at } | null, fixedPosition, details, manage, mgmt }`
+
+`manage` (`NodeManage`): `{ path: "signed"|"basic"|null, reason, message }`, how admin calls go now; `manageable` is
+`path !== null`. `signed`: HaLowRouter 1.9 with the server's key, through a phone that relays signed calls; `basic`: the
+unit's admin login (a board on a phone's USB, a 1.9 unit not paired yet over USB, or remote admin on). `reason` (why
+not, or, with `basic`, what to do): `no_phone`, `phone_offline`, `unpaired`, `key_mismatch` (the unit lost the key),
+`agent_unsigned` (its phone lacks `node.sign`), `fw_unsupported` (before 1.9, remote admin off), `no_admin`; `message`:
+the reason for people. `via.adminApproved`: an admin approved that phone (pairing goes only through such a phone);
+`via.signs` / `via.usbPair`: its hello caps `node.sign` / `usb.pair`.
+
+`mgmt` (`NodeMgmt`): `{ capable, caps, paired, kid, pairedAt, unit: { paired, kid, at } | null, parentPair: { enabled,
+open, remainingS } | null, authFail, defaultPass, restartPending, pending, fwup }`. `capable`: the firmware has signed
+management (`sys.caps.mgmt`, the open GET /api/mgmt, the clients sharing's `mg`, or 1.9+); `caps`: `{ api, sign, enc,
+confirm, check, rev, mask, fwVerify, tunnel }`; `paired`/`kid`: the server holds a key; `unit`: what the unit itself
+last said; `parentPair`: pairing over HaLow allowed and open now; `restartPending`: a saved change waits for the next
+restart; `pending` (`NodePending`): the change waiting for its confirm (or the firmware for its verify), else the
+latest that ended within 15 minutes: `{ id, kind: "config"|"firmware", state: applied|rebooting|verifying|confirmed|
+reverted|failed|cancelled, autoConfirm, confirmS, deadline, remainingS, reboot, paths, fwVersion, fwBefore, verified,
+reboots, message, createdAt, finishedAt, user }`; `fwup`: `GET /api/fwup` as last read (with `pendingVerify`,
+`remainingS`).
 
 `details` (`UnitDetails`): what the unit last said about itself in a clients list, HaLowRouter 1.8.1+; null before
 (older firmware never sends it, and a list from older firmware leaves the stored one as it is):
@@ -240,15 +268,58 @@ the unit is online).
 | GET `/nodes/:id` | V | → `{ node, status: <raw /api/status> \| null, statusAt, devices: [ device rows from the network's /api/clients attached to this unit ] }` |
 | PATCH `/nodes/:id` | O | `{ name?, siteId?, fixedPosition?: { lat, lon } \| null }` → `{ node }`; a changed `siteId` needs A (the unchanged value may be sent); A only: `{ credentials: { user, pass } }` (the unit's login; a login pending for its next restart is dropped; approves no phone) and `{ approveVia: true, viaDeviceId }` (approves phone `viaDeviceId` for this unit: send the `via.deviceId` the admin was shown, which is approved also when another phone took the route since; 400 without `viaDeviceId`, for a phone that is not enrolled or was removed, and for one that never reached the unit). Audited. |
 | GET `/nodes/:id/config` | V | query `secrets=1` (A, audited) → `{ id, rev, config, source, createdAt, user, comment, fetchError? }`: read from the board (stored as a revision when new); when the board cannot be read (its phone offline, the unit offline or refusing, a timeout, or the phone it is reached through is not approved for it: then it is not asked) the last stored revision with `fetchError`, the reason. The error itself (e.g. `node_unapproved`) only when nothing is stored. |
-| PUT `/nodes/:id/config` | O | `{ config, baseRev?, apply?: true, comment? }` → `{ rev, message }` (the board reboots unless `apply: false`). Only through an approved phone (`node_unapproved`). The admin login the board's saved config holds afterwards (a changed `sys.admin_pass` or `sys.admin_user`; empty `admin_pass` = unchanged): applied now, it becomes the login the server uses for the unit, and the phone of an RC32 on its USB gets it (`rc32.login.set`). With `apply: false` the board runs its current login until it restarts, and so does the server: the new one is kept as pending, and the first call the unit refuses after its restart (any restart; the server also asks a USB board every minute while a login is pending) is repeated with it, which then becomes the unit's login (the phone is told; audit `node.login.switched`). |
+| PUT `/nodes/:id/config` | O | `{ config, baseRev?, apply?: true, comment?, acknowledge?: [rule], confirmS?: 60-900, autoConfirm?: true }` → `{ rev, message, paths, pending, restartPending }` (the board reboots unless `apply: false`). Signed units (HaLowRouter 1.9, paired): only the changed key paths go out (see Signed management), with `if_rev` (409 `config_conflict`) and a revert timer when a guard rule is hit (`confirmS`, default 180) or asked for; `pending` is the change waiting for its confirm. Every unit: 409 `guard_unacknowledged` until each guard rule hit is in `acknowledge`; 409 `node_pending_confirm` while a change waits for its confirm. Only through an approved phone (`node_unapproved`). The admin login the board's saved config holds afterwards (a changed `sys.admin_pass` or `sys.admin_user`; empty `admin_pass` = unchanged): applied now, it becomes the login the server uses for the unit, and the phone of an RC32 on its USB gets it (`rc32.login.set`). With `apply: false` the board runs its current login until it restarts, and so does the server: the new one is kept as pending, and the first call the unit refuses after its restart (any restart; the server also asks a USB board every minute while a login is pending) is repeated with it, which then becomes the unit's login (the phone is told; audit `node.login.switched`). |
 | GET `/nodes/:id/config/history` | V | → `{ revisions: [{ id, rev, … }] }` |
 | GET `/nodes/:id/config/history/:rev` | V | `:rev` as for devices; query `secrets=1` (A, audited) → `{ id, rev, config, … }` |
-| POST `/nodes/:id/config/rollback` | O | `{ rev, comment? }` → `{ rev, message }`: the stored revision with its own passwords, applied (as PUT, also only through an approved phone). `rev` as for devices (1-18 digits: an `id`; else a `rev`, the newest row with it; 404 when none); comment and audit as for devices. |
-| POST `/nodes/:id/action` | O | `{ action: "reboot"\|"ping"\|"scan"\|"log"\|"fwup-check"\|"fwup-install", args? }` → board's JSON answer. Every action only through an approved phone (`node_unapproved`). |
+| POST `/nodes/:id/config/rollback` | O | `{ rev, comment?, acknowledge?, confirmS?, autoConfirm? }` → as PUT: the stored revision with its own passwords, applied (as PUT, also only through an approved phone, with the same guard rules). `rev` as for devices (1-18 digits: an `id`; else a `rev`, the newest row with it; 404 when none); comment and audit as for devices. |
+| POST `/nodes/:id/config/check` | O | `{ config, baseRev? }` → `NodeConfigCheck` `{ ok, errors, warnings, unitSkipped, changed, removed, sends: "partial"\|"whole", sent, guard: [GuardHit], confirmS, local }`: what a save would send, the guard rules it hits, the revert timer it would get, the server's field checks (`local`, the firmware's schema) and, signed, the unit's own validator (POST /api/config/check: `ok`, `errors`, `warnings`; `ok` null and `unitSkipped` when it was not asked). Nothing is saved |
+| POST `/nodes/:id/config/confirm` | O | `{}` → `{ node }`: confirms the change waiting on the unit (signed POST /api/config/confirm?rev=), or keeps a new firmware waiting for its verify |
+| POST `/nodes/:id/config/revert` | O | `{ confirm: true }` → `{ node }`: reverts the change waiting on the unit now (signed POST /api/config/revert) |
+| POST `/nodes/:id/action` | O | `{ action, args?, confirm? }` → board's JSON answer. `action`: `reboot`, `ping` (`host`, `count?`), `scan` (blocking HaLow scan; feeds the coverage map), `scan-start`, `scan-results` (the background scan), `wifi-scan`, `log`, `log-clear`, `fwup-status`, `fwup-check`, `fwup-install` (`version?`, `force?`, `confirm_s?`: force and the verify timer need signed management; signed installs are followed until kept or rolled back: `pending` in the answer), `fwup-confirm` (signed), `uplink-use` (`iface`: eth, halow, wifi, usb, auto), `mesh-use` (`gw`: auto, 1-4), `halow-switch` (`to`: auto, next, 1-4 or a BSSID), `gps-probe`, `display` (`cmd`: next, page N, test, wake, sleep), `lora-ping` (`count?` 1-5), `lora-cmd` (`peer`, `cmd`), `lora-advert`, `factory-reset` (A only, `confirm`: the unit's name; sent marked `dangerous`). Arguments are checked per action (400 for an unknown one). A USB flash mode is never offered. Every action only through an approved phone (`node_unapproved`). Audited: the dangerous ones, ping and scans, failures included |
+| POST `/nodes/:id/pair` | A | `{ setLogin?: true }` → `NodePairResult` `{ node, kid, method: "basic"\|"signed", login: "generated"\|"kept"\|"failed"\|null, message }`: pairs the unit (X25519, MGMT.md §6) through the phone it is reached through, which must be one an admin approved for it (403 `node_unapproved` for a phone approved only by reaching it first) and relay signed calls (409 `agent_unsigned`); signed with the current key when re-keying, else with the unit's login. While the unit runs its factory admin password (and `setLogin`), a random one is set (encrypted, with a revert timer) and kept as its login. Audited, failures included |
+| POST `/nodes/:id/prepare` | A | `{ pair?, setAdminPass?, setApPass?, autoUpdate? }` → `NodePrepareResult` `{ node, kid, fw, pairSkipped, config: { keys, applied, reboot, error } \| null, login: "set"\|null, apPass: "set"\|null, message }`: the RC32 on a phone's (or router's) USB, over its console (`usb.pair`, PROTOCOL.md): pairs it (the board's proof and kid checked before the key is stored), a new random admin password and rescue AP password (kept encrypted), automatic updates. Through an admin-approved agent with `usb.pair` (409 `agent_unsupported`) |
+| POST `/nodes/:id/login` | A | `{ confirm: true }` → `{ rev, message, pending, node }`: a new random admin password on the unit (signed, encrypted, revert timer), the unit's login once confirmed |
+| POST `/nodes/:id/unpair` | A | `{ confirm: <the unit's name>, forgetOnly? }` → `{ node }`: signed POST /api/mgmt/unpair (marked `dangerous`), then the server forgets the key; `forgetOnly`: the key only (a unit reset or replaced) |
+| GET `/nodes/:id/channels` | V | query `region` (`US`…) → `{ region, source: "unit"\|"table", channels: [{ ch, bw, freqKhz, eirpDbm }] }`: the unit's own list (GET /api/channels) when it can be asked, else the firmware's table |
 | GET `/nodes/:id/series` | V | query `metric`, `from`, `to`, `bucket?` → `{ points }` |
 
 Node metrics: `link` (`upRssi`, `apRssi`, `rttMs`, `loss`), `system` (`heapKb`, `tempC`, `uptimeS`),
 `battery` (`pct`, `voltage`), `clients` (count).
+
+### Signed management (HaLowRouter 1.9)
+The wire format is HaLowRouter `docs/MGMT.md` (api 1); the server's signer (`@segap/shared/mgmt`) reproduces its test
+vectors byte for byte (`api/test/fixtures/mgmt_vectors.json`). A paired unit gets signed calls only (the board on a
+phone's USB too, unless that phone can't sign: then its login, over USB); a unit before 1.9 keeps the Basic path.
+- **Signed calls.** Each request carries `X-HLR-Auth` under the unit's key, bound to a nonce the unit issued (the last
+  answer's `X-HLR-Next`, else the open GET /api/mgmt, which with a challenge also proves which unit answers). The query
+  is signed and sent with its keys sorted byte-wise; a POST always has `Content-Type: application/json`. Every answer
+  must carry a valid `X-HLR-RSig`, else 502 `node_signature`. One signed call per unit at a time.
+- **Changes.** Only the key paths that changed are sent (arrays whole, a BASE with its name, never the legacy `wan.*`
+  keys, never the unit's own `rev` or `*_set` flags); secrets AES-256-GCM encrypted under the unit's key with the path
+  as the AAD (a masked secret sent back blank means "unchanged"); `if_rev` = the unit's rev of the stored base. The
+  unit's saved configuration is read back and stored as the revision. Revisions keep secrets the unit masks (carried
+  from what the server knows).
+- **Guard rules** (`GuardHit` `{ rule, paths, reason }`, `GUARD_RULES` in shared): `halow-radio` (halow.mode, ssid, pass,
+  open, region, channel, bw, tx_power_dbm), `halow-bases` (bases, bases_only, failback, fail_s), `halow-mesh` (mesh_*),
+  `halow-ap` (on an AP: beacon_tu, dtim, max_stas, halow.lan.*), `uplinks` (wan.order, wan.ifs.halow.*), `wifi-uplink`
+  (wifi.mode to or from sta/apsta, wifi.sta_* in those modes), `eth-uplink` (eth.mode to or from wan), `sharing`
+  (sys.share_clients), `hostname`, `login` (sys.admin_user, admin_pass), `remote-admin`, `usb` (usb.*), `lora-xiao`
+  (lora.* on a XIAO). Each needs an acknowledgement; on a unit with commit-confirm the change goes with a revert timer.
+  POST `/nodes/:id/bases` stands for `halow-bases` itself.
+- **The confirmer** (background, every 5 s while something is pending) moves `pending`: after a restart the change
+  needs (a new boot seen), a signed read must show the expected rev; with `autoConfirm` it then confirms. When the
+  unit's timer runs out a signed read tells whether it reverted. Firmware installs started signed are followed the same
+  way (the new version running and waiting for its verify → POST /api/fwup/confirm; the old one back → `reverted`).
+  Restarts nobody expected are counted (`reboots`) and audited. A cut-off unit reverts by itself: the server's part is
+  only to confirm what it can read back.
+- **Route trust.** A paired unit's new address from a clients list (unauthenticated) becomes its address only once a
+  signed GET /api/mgmt from it proves the unit answers there. Units are keyed by the sharing's `fm` (factory MAC) when it
+  carries one.
+- **Keys** are stored encrypted like the other node secrets (`nodes.mgmt_key_enc`), never returned, logged or audited.
+- **Audit**: `node.config.put` / `node.config.rollback` (`details`: route, `revBefore`, `revAfter`, `paths`,
+  `acknowledge`, `confirmS`, `ok`, `error`), `node.config.confirmed` / `reverted` / `failed` / `unexpected_reboot`,
+  `node.fwup.*`, `node.mgmt.pair` / `unpair` / `prepare` / `prepared`, `node.login.rotate`, `node.config.changed_on_phone`,
+  `node.<action>`; failures too.
 
 ## Topology, overview, settings
 | Method, path | Role | Body → response |

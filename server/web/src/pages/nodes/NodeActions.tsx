@@ -1,13 +1,16 @@
 /*
- * Actions on a unit (POST /nodes/:id/action): reboot, ping from the unit, HaLow scan, system log, firmware check
- * and install. Answers are the board's own JSON (HaLowRouter /api/...), shown as the firmware's web UI does.
- * Every action goes only through a phone approved for the unit (else 403 node_unapproved, shown as the server words it).
+ * Actions on a unit (POST /nodes/:id/action): restart, ping from the unit, HaLow scans (blocking or in the background),
+ * Wi-Fi scan, system log (and clearing it), firmware (check, install a version, reinstall or downgrade with force, a
+ * verify timer, keep the new firmware), uplink / mesh gateway / BASE choices, GPS, display, LoRa, and the factory reset
+ * (admins, the unit's name typed). Answers are the board's own JSON (HaLowRouter /api/...), shown as the firmware's web
+ * UI does. Every action goes only through a phone approved for the unit (else 403 node_unapproved, shown as the server
+ * words it). A USB flash mode is never offered remotely.
  */
-import { Badge, Button, Group, NumberInput, SimpleGrid, Stack, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Group, Modal, NumberInput, Progress, Select, SimpleGrid, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconCloudDownload, IconDownload, IconFileText, IconPower, IconRadar, IconWifi } from "@tabler/icons-react";
-import type { NodeSummary } from "@segap/shared";
-import { useMutation } from "@tanstack/react-query";
+import { IconCloudDownload, IconDownload, IconEraser, IconFileText, IconPower, IconRadar, IconRotate2, IconTrash, IconWifi } from "@tabler/icons-react";
+import { CONFIRM_S_DEFAULT, CONFIRM_S_MAX, CONFIRM_S_MIN, type NodeAction, type NodeSummary } from "@segap/shared";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, seg } from "../../api/client";
 import { notifySuccess } from "../../api/errors";
 import { useRole } from "../../auth/roles";
@@ -19,12 +22,16 @@ import { useState } from "react";
 import { ReadOnlyExplanation } from "./NodesPage";
 import { unapprovedReason } from "./NodeTrust";
 
-type Action = "reboot" | "ping" | "scan" | "log" | "fwup-check" | "fwup-install";
+type Action = NodeAction;
 
 function useAction(nodeId: string) {
+  const qc = useQueryClient();
   return useMutation({
-    mutationFn: (v: { action: Action; args?: Record<string, string | number | boolean> }) => api.post<unknown>(`/nodes/${seg(nodeId)}/action`, v),
+    mutationFn: (v: { action: Action; args?: Record<string, string | number | boolean>; confirm?: string }) => api.post<unknown>(`/nodes/${seg(nodeId)}/action`, v),
     meta: { silent: true },
+    onSuccess: (_r, v) => {
+      if (v.action.startsWith("fwup") || v.action === "factory-reset") void qc.invalidateQueries({ queryKey: ["nodes"] });
+    },
   });
 }
 
@@ -114,6 +121,13 @@ function ScanCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) 
           <Button leftSection={<IconWifi size={16} />} onClick={() => scan.mutate({ action: "scan" })} loading={scan.isPending} disabled={disabled}>
             Scan
           </Button>
+          <Button variant="default" leftSection={<IconRotate2 size={16} />} disabled={disabled}
+            onClick={() => scan.mutate({ action: "scan-start" }, { onSuccess: () => notifySuccess("Scanning in the background: fetch the results in a few seconds.") })}>
+            Scan in the background
+          </Button>
+          <Button variant="subtle" disabled={disabled} onClick={() => scan.mutate({ action: "scan-results" })}>
+            Results
+          </Button>
           <Text size="xs" c="dimmed">
             Takes up to a minute. A station scanning leaves its channel briefly.
           </Text>
@@ -149,6 +163,7 @@ function ScanCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) 
 
 function LogCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
   const log = useAction(node.id);
+  const clear = useAction(node.id);
   const text = log.data !== undefined ? logText(log.data) : null;
   return (
     <SectionCard
@@ -165,9 +180,18 @@ function LogCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
       }
     >
       <Stack gap="sm">
-        <Button w="fit-content" leftSection={<IconFileText size={16} />} onClick={() => log.mutate({ action: "log" })} loading={log.isPending} disabled={disabled}>
-          Fetch log
-        </Button>
+        <Group gap="sm">
+          <Button w="fit-content" leftSection={<IconFileText size={16} />} onClick={() => log.mutate({ action: "log" })} loading={log.isPending} disabled={disabled}>
+            Fetch log
+          </Button>
+          <Button variant="subtle" color="gray" leftSection={<IconEraser size={16} />} disabled={disabled} loading={clear.isPending}
+            onClick={() => modals.openConfirmModal({
+              title: "Clear the unit's log?", children: <Text size="sm">The unit forgets its log so far.</Text>, labels: { confirm: "Clear", cancel: "Cancel" },
+              onConfirm: () => clear.mutate({ action: "log-clear" }, { onSuccess: () => notifySuccess("The log was cleared.") }),
+            })}>
+            Clear log
+          </Button>
+        </Group>
         {log.error && <ErrorAlert error={log.error} />}
         {log.data !== undefined && (text !== null ? <TextBlock text={text} maxHeight={480} /> : <JsonBlock value={log.data} />)}
       </Stack>
@@ -178,26 +202,47 @@ function LogCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
 function FirmwareCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
   const check = useAction(node.id);
   const install = useAction(node.id);
-  const f = install.data ?? check.data;
-  const latest = str(f, "latest");
-  const newer = bool(f, "newer") === true;
-  const state = str(f, "state");
+  const status = useAction(node.id);
+  const keep = useAction(node.id);
+  const signed = node.manage?.path === "signed";
+  const [version, setVersion] = useState("");
+  const [force, setForce] = useState(false);
+  const [verify, setVerify] = useState(false);
+  const [verifyS, setVerifyS] = useState<number>(CONFIRM_S_DEFAULT);
+  const f = status.data ?? install.data ?? check.data;
+  const live = node.mgmt?.fwup ?? null;
+  const latest = str(f, "latest") ?? live?.latest ?? null;
+  const newer = bool(f, "newer") === true || live?.newer === true;
+  const state = str(f, "state") ?? live?.state ?? null;
+  const done = num(f, "done") ?? live?.done ?? null;
+  const total = num(f, "total") ?? live?.total ?? null;
+  const pending = node.mgmt?.pending && node.mgmt.pending.kind === "firmware" ? node.mgmt.pending : null;
+  const waiting = (pending && !pending.finishedAt) || live?.pendingVerify === true || bool(f, "pending_verify") === true;
+  const target = version.trim() || latest || "";
   const confirmInstall = () => {
-    if (!latest) return;
+    if (!target) return;
     modals.openConfirmModal({
-      title: `Install firmware ${latest}?`,
+      title: `Install firmware ${target}?`,
       children: (
-        <Text size="sm">
-          The unit downloads the release from GitHub, writes it and restarts: its links and everything behind it drop for a minute
-          or two. A unit without internet can't download it.
-        </Text>
+        <Stack gap="xs">
+          <Text size="sm">
+            The unit downloads the release from GitHub, writes it and restarts: its links and everything behind it drop for a minute
+            or two. A unit without internet can't download it.
+          </Text>
+          {signed && (
+            <Text size="sm">
+              HaLowRouter 1.9 keeps the new firmware only once it has run healthy for a minute{verify ? `, and once it is confirmed within ${verifyS} s (the server confirms it when it reads the new version back)` : ""};
+              otherwise it goes back to the version it runs now.
+            </Text>
+          )}
+        </Stack>
       ),
       labels: { confirm: "Install and restart", cancel: "Cancel" },
       confirmProps: { color: "orange" },
       onConfirm: () =>
         install.mutate(
-          { action: "fwup-install", args: { version: latest } },
-          { onSuccess: () => notifySuccess(`Installing ${latest}: the unit restarts when it's done.`) },
+          { action: "fwup-install", args: { ...(target ? { version: target } : {}), ...(force ? { force: true } : {}), ...(signed && verify ? { confirm_s: verifyS } : {}) } },
+          { onSuccess: () => notifySuccess(`Installing ${target}: the unit restarts when it's done.`) },
         ),
     });
   };
@@ -209,22 +254,56 @@ function FirmwareCard({ node, disabled }: { node: NodeSummary; disabled: boolean
           <Button variant="default" leftSection={<IconCloudDownload size={16} />} onClick={() => check.mutate({ action: "fwup-check" })} loading={check.isPending} disabled={disabled}>
             Check for an update
           </Button>
-          {newer && latest && (
-            <Button color="orange" onClick={confirmInstall} loading={install.isPending} disabled={disabled}>
-              Install {latest}
-            </Button>
-          )}
+          <Button variant="subtle" onClick={() => status.mutate({ action: "fwup-status" })} loading={status.isPending} disabled={disabled}>
+            Refresh state
+          </Button>
         </Group>
-        {(check.error || install.error) && <ErrorAlert error={check.error ?? install.error} />}
-        {f !== undefined && (
+        {waiting && (
+          <InfoAlert color="orange" title={`The new firmware${pending?.fwVersion ? ` ${pending.fwVersion}` : ""} is waiting for its verify`}>
+            <Stack gap="xs">
+              <Text size="sm">
+                {pending?.message ? `${pending.message}. ` : ""}It rolls back to {pending?.fwBefore ?? "the previous version"} by itself unless it is kept
+                {pending?.autoConfirm ? " (the server keeps it once it reads the new version back)" : ""}. No configuration change meanwhile.
+              </Text>
+              {signed && (
+                <Group>
+                  <Button size="xs" color="teal" loading={keep.isPending} disabled={disabled}
+                    onClick={() => keep.mutate({ action: "fwup-confirm" }, { onSuccess: () => notifySuccess("The unit keeps the new firmware.") })}>
+                    Keep this firmware
+                  </Button>
+                </Group>
+              )}
+            </Stack>
+          </InfoAlert>
+        )}
+        {pending?.finishedAt && pending.state !== "confirmed" && (
+          <Text size="sm" c="orange">The last install {pending.state === "reverted" ? "was rolled back" : pending.state}: {pending.message}</Text>
+        )}
+        <Group align="flex-end" gap="sm" wrap="wrap">
+          <TextInput label="Version" placeholder={latest ?? "e.g. 1.9.1"} value={version} onChange={(e) => setVersion(e.currentTarget.value)} w={140} />
+          {signed && (
+            <Switch label="Reinstall or downgrade (force)" checked={force} onChange={(e) => setForce(e.currentTarget.checked)} mb={6} />
+          )}
+          {signed && <Switch label="Verify timer" checked={verify} onChange={(e) => setVerify(e.currentTarget.checked)} mb={6} />}
+          {signed && verify && (
+            <NumberInput label="Seconds" value={verifyS} onChange={(v) => setVerifyS(typeof v === "number" ? v : CONFIRM_S_DEFAULT)} min={CONFIRM_S_MIN} max={CONFIRM_S_MAX} w={100} allowDecimal={false} />
+          )}
+          <Button color="orange" onClick={confirmInstall} loading={install.isPending} disabled={disabled || !!waiting || (!target && !newer)}>
+            Install {target || "latest"}
+          </Button>
+        </Group>
+        {!signed && <Text size="xs" c="dimmed">Reinstalling, downgrading and a verify timer need signed management (HaLowRouter 1.9, paired).</Text>}
+        {(check.error || install.error || status.error || keep.error) && <ErrorAlert error={check.error ?? install.error ?? status.error ?? keep.error} />}
+        {state && state !== "idle" && total ? <Progress value={Math.round(((done ?? 0) / total) * 100)} animated /> : null}
+        {(f !== undefined || live) && (
           <KeyValue
             items={[
               ["Latest stable", latest ?? DASH],
               ["Update", latest ? (newer ? <Badge key="n" color="orange" variant="light">newer available</Badge> : "up to date") : DASH],
               state ? ["State", state] : null,
-              num(f, "total") ? ["Progress", `${Math.round(((num(f, "done") ?? 0) / (num(f, "total") ?? 1)) * 100)} %`] : null,
+              total ? ["Progress", `${Math.round(((done ?? 0) / (total ?? 1)) * 100)} %`] : null,
               num(f, "checked_s") !== null ? ["Checked", `${formatDuration(num(f, "checked_s"))} ago`] : null,
-              str(f, "error") ? ["Error", <Text key="e" size="sm" c="red">{str(f, "error")}</Text>] : null,
+              str(f, "error") || live?.error ? ["Error", <Text key="e" size="sm" c="red">{str(f, "error") ?? live?.error}</Text>] : null,
             ]}
           />
         )}
@@ -233,9 +312,142 @@ function FirmwareCard({ node, disabled }: { node: NodeSummary; disabled: boolean
   );
 }
 
+/** One action with a choice and a button; the board's answer shown below. */
+function ChoiceAction({ node, disabled, action, argName, label, button, data, initial }: {
+  node: NodeSummary; disabled: boolean; action: Action; argName: string; label: string; button: string; data: { value: string; label: string }[]; initial: string;
+}) {
+  const a = useAction(node.id);
+  const [v, setV] = useState(initial);
+  return (
+    <Stack gap={6}>
+      <Group align="flex-end" gap="sm">
+        <Select label={label} data={data} value={v} onChange={(x) => x && setV(x)} allowDeselect={false} w={200} searchable />
+        <Button variant="default" onClick={() => a.mutate({ action, args: { [argName]: v } }, { onSuccess: () => notifySuccess(`${button}: done.`) })} loading={a.isPending} disabled={disabled}>
+          {button}
+        </Button>
+      </Group>
+      {a.error && <ErrorAlert error={a.error} />}
+      {a.data !== undefined && <JsonBlock value={a.data} maxHeight={120} />}
+    </Stack>
+  );
+}
+
+function UplinksCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
+  return (
+    <SectionCard title="Uplinks and HaLow now">
+      <Stack gap="md">
+        <Text size="xs" c="dimmed">Each choice lasts until the unit restarts, or until it is set back to automatic.</Text>
+        <ChoiceAction node={node} disabled={disabled} action="uplink-use" argName="iface" label="Use this uplink" button="Use uplink" initial="auto"
+          data={[{ value: "auto", label: "Automatic" }, { value: "eth", label: "Ethernet" }, { value: "halow", label: "HaLow" }, { value: "wifi", label: "Wi-Fi" }, { value: "usb", label: "USB" }]} />
+        {(node.halowMode === "sta" || node.halowMode === "mesh_point" || node.halowMode === "mesh") && (
+          <ChoiceAction node={node} disabled={disabled} action={node.halowMode === "sta" ? "halow-switch" : "mesh-use"} argName={node.halowMode === "sta" ? "to" : "gw"}
+            label={node.halowMode === "sta" ? "Move to a BASE" : "Use a mesh gateway"} button={node.halowMode === "sta" ? "Move" : "Use gateway"} initial={node.halowMode === "sta" ? "next" : "auto"}
+            data={node.halowMode === "sta"
+              ? [{ value: "auto", label: "Automatic" }, { value: "next", label: "The next BASE" }, ...[1, 2, 3, 4].map((i) => ({ value: String(i), label: `BASE ${i}` }))]
+              : [{ value: "auto", label: "Automatic" }, ...[1, 2, 3, 4].map((i) => ({ value: String(i), label: `Gateway ${i}` }))]} />
+        )}
+      </Stack>
+    </SectionCard>
+  );
+}
+
+function PeripheralsCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
+  const gps = useAction(node.id);
+  const advert = useAction(node.id);
+  const ping = useAction(node.id);
+  const cmd = useAction(node.id);
+  const [peer, setPeer] = useState("");
+  const [command, setCommand] = useState("reboot");
+  return (
+    <SectionCard title="GPS, display, LoRa">
+      <Stack gap="md">
+        <Group gap="sm">
+          <Button variant="default" onClick={() => gps.mutate({ action: "gps-probe" }, { onSuccess: () => notifySuccess("The unit looks for its GPS receiver.") })} loading={gps.isPending} disabled={disabled}>
+            Look for the GPS receiver
+          </Button>
+          <Button variant="default" onClick={() => advert.mutate({ action: "lora-advert" }, { onSuccess: () => notifySuccess("MeshCore advert sent.") })} loading={advert.isPending} disabled={disabled}>
+            Send the MeshCore advert
+          </Button>
+          <Button variant="default" onClick={() => ping.mutate({ action: "lora-ping", args: { count: 3 } })} loading={ping.isPending} disabled={disabled}>
+            LoRa ping
+          </Button>
+        </Group>
+        {(gps.error || advert.error || ping.error) && <ErrorAlert error={gps.error ?? advert.error ?? ping.error} />}
+        {ping.data !== undefined && <JsonBlock value={ping.data} maxHeight={120} />}
+        <ChoiceAction node={node} disabled={disabled} action="display" argName="cmd" label="Display" button="Send" initial="next"
+          data={[{ value: "next", label: "Next page" }, { value: "wake", label: "Wake" }, { value: "sleep", label: "Sleep" }, { value: "test", label: "Test pattern" },
+            ...[1, 2, 3, 4].map((i) => ({ value: `page ${i}`, label: `Page ${i}` }))]} />
+        <Group align="flex-end" gap="sm">
+          <TextInput label="LoRa link: unit" placeholder="name or MAC" value={peer} onChange={(e) => setPeer(e.currentTarget.value)} w={180} />
+          <Select label="Command" data={[{ value: "reboot", label: "Restart" }, { value: "reconnect", label: "Reconnect HaLow" }]} value={command} onChange={(x) => x && setCommand(x)} w={170} />
+          <Button variant="default" onClick={() => cmd.mutate({ action: "lora-cmd", args: { peer: peer.trim(), cmd: command } }, { onSuccess: () => notifySuccess("Sent over the LoRa link.") })}
+            loading={cmd.isPending} disabled={disabled || !peer.trim()}>
+            Send over LoRa
+          </Button>
+        </Group>
+        {cmd.error && <ErrorAlert error={cmd.error} />}
+      </Stack>
+    </SectionCard>
+  );
+}
+
+function WifiScanCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
+  const scan = useAction(node.id);
+  const rows = arr(scan.data, "results").filter(isObj);
+  return (
+    <SectionCard title="Wi-Fi scan">
+      <Stack gap="sm">
+        <Button w="fit-content" variant="default" leftSection={<IconWifi size={16} />} onClick={() => scan.mutate({ action: "wifi-scan" })} loading={scan.isPending} disabled={disabled}>
+          Scan 2.4 GHz
+        </Button>
+        {scan.error && <ErrorAlert error={scan.error} />}
+        {scan.data !== undefined && (
+          <DataTable
+            data={rows}
+            rowKey={(x) => `${str(x, "bssid")}|${str(x, "ssid")}`}
+            minWidth={420}
+            initialSort={{ key: "rssi", dir: "desc" }}
+            empty={<Text size="sm" c="dimmed">No networks found.</Text>}
+            columns={[
+              { key: "ssid", header: "SSID", render: (x) => str(x, "ssid") || DASH, sort: (x) => str(x, "ssid") },
+              { key: "ch", header: "Ch", render: (x) => num(x, "channel") ?? DASH, align: "right" },
+              { key: "rssi", header: "RSSI", render: (x) => (num(x, "rssi") !== null ? `${num(x, "rssi")} dBm` : DASH), sort: (x) => num(x, "rssi"), align: "right" },
+            ]}
+          />
+        )}
+      </Stack>
+    </SectionCard>
+  );
+}
+
+function FactoryResetDialog({ node, onClose }: { node: NodeSummary; onClose: () => void }) {
+  const reset = useAction(node.id);
+  const [typed, setTyped] = useState("");
+  return (
+    <Modal opened onClose={onClose} title={`Factory reset ${node.name}?`}>
+      <Stack gap="sm">
+        <Text size="sm">
+          The unit erases its whole configuration (its networks, passwords and its management key) and restarts with its factory settings: it
+          leaves the HaLow network it is on, and someone may have to set it up again on site. The server then has to pair it again.
+        </Text>
+        <TextInput label={`Type the unit's name (${node.name}) to confirm`} value={typed} onChange={(e) => setTyped(e.currentTarget.value)} data-autofocus />
+        {reset.error && <ErrorAlert error={reset.error} />}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button color="red" leftSection={<IconTrash size={16} />} disabled={typed.trim() !== node.name} loading={reset.isPending}
+            onClick={() => reset.mutate({ action: "factory-reset", confirm: typed.trim() }, { onSuccess: () => { notifySuccess(`${node.name} is resetting to its factory settings.`); onClose(); } })}>
+            Reset to factory settings
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 export function NodeActions({ node }: { node: NodeSummary }) {
-  const { isOperator } = useRole();
+  const { isOperator, isAdmin } = useRole();
   const reboot = useAction(node.id);
+  const [resetting, setResetting] = useState(false);
   if (!isOperator) return <InfoAlert>Actions (reboot, ping, scan, log, firmware) are for operators and admins.</InfoAlert>;
   if (!node.manageable) return <ReadOnlyExplanation node={node} />;
   const unapproved = unapprovedReason(node);
@@ -278,7 +490,23 @@ export function NodeActions({ node }: { node: NodeSummary }) {
         <FirmwareCard node={node} disabled={disabled} />
       </SimpleGrid>
       <ScanCard node={node} disabled={disabled} />
+      <SimpleGrid cols={{ base: 1, xl: 2 }} spacing="md">
+        <UplinksCard node={node} disabled={disabled} />
+        <WifiScanCard node={node} disabled={disabled} />
+      </SimpleGrid>
+      <PeripheralsCard node={node} disabled={disabled} />
       <LogCard node={node} disabled={disabled} />
+      {isAdmin && (
+        <SectionCard title="Factory reset">
+          <Group gap="sm">
+            <Button color="red" variant="outline" leftSection={<IconTrash size={16} />} onClick={() => setResetting(true)} disabled={disabled}>
+              Factory reset…
+            </Button>
+            <Text size="xs" c="dimmed">Admins only. A USB flash mode is never offered from here.</Text>
+          </Group>
+          {resetting && <FactoryResetDialog node={node} onClose={() => setResetting(false)} />}
+        </SectionCard>
+      )}
     </Stack>
   );
 }
