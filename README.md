@@ -489,6 +489,15 @@ On the phone (Hotspot tab → *Management server*; the server's address is blurr
 - The server sees the configuration as it is, Wi-Fi passwords included, and keeps them encrypted. Enroll only
   with a server you run.
 
+## SegAP on OpenWrt routers (pre-release)
+
+The same SegAP runs on OpenWrt 22.03+ routers, GL.iNet firmware 4.x included: one Wi-Fi name with a password per
+network, each network with its own subnet and rules, a Tailscale node per network, HaLowRouter boards on the router's
+USB, and the management server. Routers appear with the phones on the server. It has its own pages in LuCI
+(Services → SegAP) and in GL.iNet's web UI (Applications → SegAP), and it upgrades itself from a release (from LuCI,
+the GL page or the server). Install it with one command on the router: see [openwrt/README.md](openwrt/README.md)
+and the release [openwrt-v0.6.0-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.6.0-1).
+
 ## Requirements
 
 - Android 11+ (minSdk 30), rooted with **Magisk**. On the S10, Magisk lives in the recovery partition: a
