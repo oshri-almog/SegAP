@@ -406,6 +406,8 @@ class MgmtPhase2Test {
         val port get() = server.localPort
         val opcodes: MutableList<Int> = Collections.synchronizedList(mutableListOf())
         @Volatile var socket: Socket? = null
+        /** Answers each ping with a pong (false: the test sends them). */
+        @Volatile var answerPings = true
 
         init {
             thread(isDaemon = true) {
@@ -438,7 +440,7 @@ class MgmtPhase2Test {
                     repeat(len.toInt()) { input.read() }
                     val op = b0 and 0x0f
                     opcodes += op
-                    if (op == 0x9) send(0xA) // a pong for each ping
+                    if (op == 0x9 && answerPings) send(0xA) // a pong for each ping
                 }
             }
         }
@@ -454,8 +456,11 @@ class MgmtPhase2Test {
     @Test fun wsPingRunsOnOkHttpsWriterAndThePongsAreCounted() = FakeWsServer().use { srv ->
         assertTrue(WsPing.canPing)
         val opened = CountDownLatch(1)
+        val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+        // As the agent's client: no interval pings of OkHttp's own (the agent's keepalive is the one pinger).
         val ws = OkHttpClient().newWebSocket(Request.Builder().url("http://127.0.0.1:${srv.port}/agent/v1/ws").build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = opened.countDown()
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = failed.set(true)
         })
         try {
             assertTrue(opened.await(5, TimeUnit.SECONDS))
@@ -466,12 +471,51 @@ class MgmtPhase2Test {
             // the server's own ping counts too
             srv.send(0x9)
             waitUntil { WsPing.controlFramesIn(ws) == 2 }
-            // one ping at a time: a second while the first waits for its pong would fail the socket
+            // one ping at a time: a second while the first waits for its pong would fail the socket, also before
+            // OkHttp's writer has sent the first
+            srv.answerPings = false
             assertTrue(WsPing.ping(ws))
-            waitUntil { WsPing.controlFramesIn(ws) == 3 }
+            assertFalse(WsPing.ping(ws))
+            assertTrue(WsPing.awaitingPong(ws))
+            waitUntil { srv.opcodes.count { it == 0x9 } == 2 }
+            Thread.sleep(200)
+            assertFalse(WsPing.ping(ws))
+            assertEquals(2, srv.opcodes.count { it == 0x9 })
+            srv.send(0xA)
+            waitUntil { !WsPing.awaitingPong(ws) }
+            srv.answerPings = true
+            assertTrue(WsPing.ping(ws))
+            waitUntil { WsPing.controlFramesIn(ws) == 4 && !WsPing.awaitingPong(ws) }
+            // the socket is still up: a message goes through
+            assertTrue(ws.send("still here"))
+            waitUntil { srv.opcodes.contains(0x1) }
+            assertFalse(failed.get())
         } finally {
             ws.cancel()
         }
+    }
+
+    @Test fun keepaliveSteps() {
+        // every 45 s; a pong missing for 45 s: dead
+        assertEquals(WsPing.Step.Wait(45_000), WsPing.step(1_000, 1_000, false, 45_000, 45_000))
+        assertEquals(WsPing.Step.Ping, WsPing.step(46_000, 1_000, false, 45_000, 45_000))
+        assertEquals(WsPing.Step.Wait(44_000), WsPing.step(2_000, 1_000, true, 5_000, 45_000))
+        assertEquals(WsPing.Step.Dead, WsPing.step(46_000, 1_000, true, 5_000, 45_000))
+        // armed: every downMs / 3
+        assertEquals(WsPing.Step.Ping, WsPing.step(6_000, 1_000, false, 5_000, 45_000))
+    }
+
+    @Test fun blobFilesAreOnePerId() {
+        val ids = listOf("a:", "a_c", "a.", "a_d", "a_", "a__")
+        assertEquals(ids.size, ids.map { BlobStore.fileName(it) }.toSet().size)
+        val dir = tempDir()
+        val store = BlobStore({ dir }, { 0L })
+        val one = "first fictional image".toByteArray()
+        val two = "second fictional image!".toByteArray()
+        store.put(BlobStore.Put("a:", one.size.toLong(), sha(one), 0, one))
+        store.put(BlobStore.Put("a_c", two.size.toLong(), sha(two), 0, two))
+        assertArrayEquals(one, store.open("a:").file.readBytes())
+        assertArrayEquals(two, store.open("a_c").file.readBytes())
     }
 
     private fun waitUntil(ok: () -> Boolean) {

@@ -125,8 +125,8 @@ class BlobStore(private val dir: () -> File?, private val clock: () -> Long) {
         const val IDLE_MS = 15 * 60_000L
         private val SHA256 = Regex("^[0-9a-f]{64}$")
 
-        /** The image's file: its id with the characters a file name shouldn't hold spelled out. */
-        fun fileName(id: String) = "blob-" + id.replace(":", "_c").replace(".", "_d")
+        /** The image's file: its id in hex, one file per id (ids may hold "." and ":"). */
+        fun fileName(id: String) = "blob-" + id.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
 
         /** Reads `node.blob.put`'s args (throws `invalid`). */
         fun parse(a: JSONObject): Put {

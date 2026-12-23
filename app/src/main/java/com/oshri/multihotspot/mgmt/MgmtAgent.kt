@@ -152,16 +152,26 @@ object MgmtAgent {
     private const val FRESH_MS = 2_500L
     private const val USB_LOG = "/data/adb/multihotspot/usb/usb.log"
 
-    /** To the server: client pings every 45 s, a missing pong ends the connection (dead after at most 90 s). */
+    /**
+     * To the server. The connection has one pinger: the agent's own [keepalive] (a ping every 45 s, a pong missing for
+     * 45 s ends the connection), or, where this OkHttp can't be pinged on demand ([WsPing.canPing] false), OkHttp's own
+     * interval pings at the same cadence. Never both: OkHttp fails the socket when its ping finds another one waiting.
+     */
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(45, TimeUnit.SECONDS)
+            .apply { if (!WsPing.canPing) pingInterval(PING_EVERY_MS, TimeUnit.MILLISECONDS) }
             .build()
     }
+
+    /** The keepalive: a ping this often (more often while confirms are held), dead when a pong is this late. */
+    private const val PING_EVERY_MS = 45_000L
+    private const val PONG_TIMEOUT_MS = 45_000L
+    /** The keepalive looks again: an arm arrived (its pings go faster). */
+    private val pingWake = Channel<Unit>(Channel.CONFLATED)
 
     /** To the boards (node.http): never through a proxy, no redirects; tunnels and image uploads. */
     private val boardHttp: BoardHttp by lazy { BoardHttp() }
@@ -430,8 +440,8 @@ object MgmtAgent {
         @Volatile var problem: String? = null
         /** The pings and pongs received when the arms' watch last looked ([WsPing.controlFramesIn]). */
         var controlFrames = -1
-        /** When the arms' watch last pinged the server (elapsed time). */
-        var pingedAt = 0L
+        /** When the keepalive last pinged the server (elapsed time; the connection's opening before the first). */
+        @Volatile var pingedAt = 0L
         fun send(o: JSONObject): Boolean = ws.send(o.toString())
         fun sendText(t: String): Boolean = ws.send(t)
     }
@@ -501,6 +511,8 @@ object MgmtAgent {
                 when (ev) {
                     Ev.Open -> {
                         openedAt = SystemClock.elapsedRealtime()
+                        ses.pingedAt = openedAt
+                        sessionScope.launch { keepalive(ses) }
                         _state.value = State(Phase.CONNECTING, "Signing in to ${s.displayName}...")
                         ses.send(MgmtProtocol.hello(System.currentTimeMillis(), device(), MgmtProtocol.configRev(HotspotController.config.value)))
                         sessionScope.launch {
@@ -564,8 +576,9 @@ object MgmtAgent {
             "welcome" -> {
                 val w = MgmtProtocol.parseWelcome(o)
                 welcome = w
-                ses.welcomed = true
+                // The welcome is a frame, counted before the connection is welcomed (see armLoop: the silent one).
                 ops.arms.frame()
+                ses.welcomed = true
                 updateSettings { it.copy(deviceName = w.name.ifBlank { it.deviceName }, serverWantsLocation = w.location) }
                 _state.value = State(Phase.CONNECTED, since = System.currentTimeMillis())
                 Log.i(TAG, "connected to ${s.displayName}")
@@ -589,7 +602,10 @@ object MgmtAgent {
                         awake.release()
                         reqSlots.release()
                     }
-                    if (r.op == "node.confirm.arm") armWake.trySend(Unit)
+                    if (r.op == "node.confirm.arm") {
+                        armWake.trySend(Unit)
+                        pingWake.trySend(Unit)
+                    }
                 }
             }
         }
@@ -638,11 +654,38 @@ object MgmtAgent {
     // ---- pre-signed confirms (PROTOCOL.md "Pre-signed confirms") and firmware images
 
     /**
+     * The connection's one pinger (OkHttp's interval pings are off, see [client]): a ping every 45 s, and every
+     * downMs / 3 while confirms are held (the server pings only every 30 s; its pongs count as frames); one at a time,
+     * and a pong missing for 45 s ends the connection ("went silent").
+     */
+    private suspend fun keepalive(ses: Session) {
+        if (!WsPing.canPing) return
+        while (true) {
+            val armed = ses.welcomed && ops.arms.heldCount > 0
+            val every = if (armed) ops.arms.pingEveryMs().coerceIn(ARM_TICK_MS, PING_EVERY_MS) else PING_EVERY_MS
+            val now = SystemClock.elapsedRealtime()
+            when (val step = WsPing.step(now, ses.pingedAt, WsPing.awaitingPong(ses.ws), every, PONG_TIMEOUT_MS)) {
+                WsPing.Step.Ping -> {
+                    // Not sent (it couldn't): tried again after another interval, not at once.
+                    WsPing.ping(ses.ws)
+                    ses.pingedAt = now
+                }
+                WsPing.Step.Dead -> {
+                    ses.problem = "The connection went silent"
+                    ses.ws.cancel()
+                    return
+                }
+                is WsPing.Step.Wait -> withTimeoutOrNull(minOf(step.ms, if (armed) ARM_TICK_MS else 5_000L)) { pingWake.receive() }
+            }
+        }
+    }
+
+    /**
      * The arms' watch: while confirms are held it looks at the connection every [ARM_TICK_MS] (the pings and pongs
-     * OkHttp received count as frames; it pings the server every downMs / 3), drops the arms past their validity and,
-     * once the server has been silent for an arm's downMs, delivers the arms due ([AgentOps.deliver]) and treats the
-     * silent connection as dead (closed; reconnected with the usual backoff). The report goes after the next welcome.
-     * Also sweeps the idle firmware images.
+     * OkHttp received count as frames; [keepalive] pings the server every downMs / 3), drops the arms past their
+     * validity and, once the server has been silent for an arm's downMs, delivers the arms due ([AgentOps.deliver]) and
+     * treats the connection that went silent as dead (closed; reconnected with the usual backoff). The report goes after
+     * the next welcome. Also sweeps the idle firmware images.
      */
     private suspend fun armLoop() {
         var sweptAt = SystemClock.elapsedRealtime()
@@ -664,11 +707,13 @@ object MgmtAgent {
                             ses.controlFrames = n
                         }
                     }
-                    val every = ops.arms.pingEveryMs()
-                    if (every > 0 && now - ses.pingedAt >= every && WsPing.ping(ses.ws)) ses.pingedAt = now
                 }
                 val due = ops.arms.due { a -> if (WsPing.canPing) a.downMs else maxOf(a.downMs, FALLBACK_SILENCE_MS) }
                 if (due.isEmpty()) continue
+                // The connection that went silent: the welcomed one now (a welcome counts as a frame, before the
+                // connection is welcomed, so one welcomed since the last frame would have kept the arms from being
+                // due). Only that one is closed afterwards, not one welcomed during the delivery.
+                val silent = session?.takeIf { it.welcomed }
                 try {
                     for (a in due) {
                         Log.i(TAG, "the server was silent for ${a.downMs / 1000} s: delivering ${a.requests.size} pre-signed confirm(s) (${a.id})")
@@ -679,7 +724,7 @@ object MgmtAgent {
                 } finally {
                     ops.arms.finished()
                 }
-                session?.takeIf { it.welcomed }?.ws?.cancel()
+                silent?.ws?.cancel()
                 keepAwakeForArms()
             }
         } finally {
