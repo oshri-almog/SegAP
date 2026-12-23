@@ -5,7 +5,7 @@
  * and geo checks of the same review.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SECRET_MASK, type NodeSummary } from "@segap/shared";
+import { GUARD_RULES, SECRET_MASK, type NodeSummary } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
 import { canonicalJson, deviceRevisionId, nodeRevision, sha256hex } from "../src/crypto.js";
@@ -15,6 +15,9 @@ import { nodeAuth, pendingNodeAuth, pushDeviceConfig, secureStoredConfigs, store
 import { RemotePoller } from "../src/services/poller.js";
 import { getNodeRow } from "../src/services/nodes.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
+
+/** Every guard rule acknowledged: these tests are about revisions and logins, not the guard (mgmt.test.ts). */
+const ACK = { acknowledge: [...GUARD_RULES] };
 
 let t: TestServer;
 let sim: SimAgent;
@@ -145,17 +148,17 @@ describe("configuration revisions", () => {
     expect((await latest()).summary).toBe("networks ~1");
     // the same for units: an unchanged save, then a new HaLow password
     const n = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
-    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: n.config, baseRev: n.rev, apply: false }, "op")).status).toBe(200);
+    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: n.config, baseRev: n.rev, apply: false }, "op")).status).toBe(200);
     const nodeLatest = async () => (await t.api("GET", `/api/v1/nodes/${apId}/config/history`, undefined, "view")).json.revisions[0].summary;
     expect(await nodeLatest()).toBe("no change");
     const halow = structuredClone(n.config);
     halow.halow.pass = "halow-secret-2";
-    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: halow, baseRev: n.rev, apply: false }, "op")).status).toBe(200);
+    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: halow, baseRev: n.rev, apply: false }, "op")).status).toBe(200);
     expect(await nodeLatest()).toBe("halow");
     // back as it was for the tests below (a masked password would keep the new one)
     const back = structuredClone(n.config);
     back.halow.pass = "halow-secret";
-    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: back, apply: false }, "op")).status).toBe(200);
+    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: back, apply: false }, "op")).status).toBe(200);
     expect(boards()[USB].halow.pass).toBe("halow-secret");
   });
 
@@ -196,7 +199,7 @@ describe("configuration revisions", () => {
     // a masked key sent back keeps the board's key
     const edited = structuredClone(v.json.config);
     edited.lora.link.beacon_s = 60;
-    const put = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: edited, baseRev: v.json.rev, apply: false }, "op");
+    const put = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: edited, baseRev: v.json.rev, apply: false }, "op");
     expect(put.status).toBe(200);
     expect(boards()[USB]!.lora.link).toMatchObject({ key: "lora-link-secret", beacon_s: 60 });
     expect(put.json.rev).toBe(nodeRevision(t.ctx.ring, { ...clear, lora: { ...clear.lora, link: { ...clear.lora.link, beacon_s: 60 } } }));
@@ -218,7 +221,7 @@ describe("configuration revisions", () => {
     // a unit (to the configuration it has now, so that nothing changes on the board), by row id
     expect((await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json.fetchError).toBeUndefined();
     const cur = (await hist("nodes", apId))[0]!;
-    expect((await t.api("POST", `/api/v1/nodes/${apId}/config/rollback`, { rev: cur.id }, "op")).status).toBe(200);
+    expect((await t.api("POST", `/api/v1/nodes/${apId}/config/rollback`, { ...ACK, rev: cur.id }, "op")).status).toBe(200);
     label = `${cur.rev.slice(0, 8)} (#${cur.id})`;
     entry = await lastRollback("node", apId);
     expect(entry.summary.endsWith(` back to ${label}`)).toBe(true);
@@ -227,7 +230,7 @@ describe("configuration revisions", () => {
     // by revision id: the newest row with it (the one the rollback above stored)
     const newest = (await hist("nodes", apId))[0]!;
     expect([newest.rev, newest.id === cur.id]).toEqual([cur.rev, false]);
-    expect((await t.api("POST", `/api/v1/nodes/${apId}/config/rollback`, { rev: cur.rev }, "op")).status).toBe(200);
+    expect((await t.api("POST", `/api/v1/nodes/${apId}/config/rollback`, { ...ACK, rev: cur.rev }, "op")).status).toBe(200);
     label = `${cur.rev.slice(0, 8)} (#${newest.id})`;
     expect((await lastRollback("node", apId)).summary.endsWith(` back to ${label}`)).toBe(true);
     expect((await hist("nodes", apId))[0]!.comment).toBe(`rollback to ${label}`);
@@ -422,7 +425,7 @@ describe("board logins", () => {
     const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
     const edited = structuredClone(c.config);
     edited.sys.admin_pass = "new-board-pass-1";
-    const put = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: edited, baseRev: c.rev }, "op");
+    const put = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: edited, baseRev: c.rev }, "op");
     expect(put.status).toBe(200);
     expect(put.json.message).toContain("new admin login");
     expect(sim.runningLogins[USB]).toEqual({ user: "admin", pass: "new-board-pass-1" });
@@ -436,7 +439,7 @@ describe("board logins", () => {
 
     // the password sent back masked (unchanged): nothing to tell
     sim.boardLogins = {};
-    const same = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: after.json.config, baseRev: after.json.rev }, "op");
+    const same = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: after.json.config, baseRev: after.json.rev }, "op");
     expect(same.status).toBe(200);
     expect(same.json.message).not.toContain("admin login");
     expect(sim.boardLogins).toEqual({});
@@ -444,7 +447,7 @@ describe("board logins", () => {
     // saved without applying: the board keeps its running login until it restarts, and so does the server
     const later = structuredClone(after.json.config);
     later.sys.admin_pass = "later-pass-2";
-    const saved = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: later, baseRev: same.json.rev, apply: false }, "op");
+    const saved = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: later, baseRev: same.json.rev, apply: false }, "op");
     expect(saved.status).toBe(200);
     expect(saved.json.message).toContain("takes the new admin login when it restarts");
     expect(sim.boardLogins).toEqual({});
@@ -471,7 +474,7 @@ describe("board logins", () => {
     const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
     const edited = structuredClone(c.config);
     edited.sys.admin_pass = "poll-pass-4";
-    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: edited, baseRev: c.rev, apply: false }, "op")).status).toBe(200);
+    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: edited, baseRev: c.rev, apply: false }, "op")).status).toBe(200);
     const poller = new RemotePoller(t.ctx.db, t.ctx.ring, t.ctx.agents, t.ctx.ingest, () => {}, { warn() {} });
     // not restarted yet: the current login still works, nothing changes
     await poller.pollOnce(true);
@@ -493,14 +496,14 @@ describe("board logins", () => {
     const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
     const edited = structuredClone(c.config);
     edited.sys.admin_pass = "pending-pass-5";
-    const first = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: edited, baseRev: c.rev, apply: false }, "op");
+    const first = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: edited, baseRev: c.rev, apply: false }, "op");
     expect(first.status).toBe(200);
     // another change, applied, with the password left empty ("unchanged" on the board: the saved pending one)
     const again = structuredClone(edited);
     again.sys.admin_pass = "";
     again.halow.channel = 30;
     sim.boardLogins = {};
-    const put = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: again, baseRev: first.json.rev }, "op");
+    const put = await t.api("PUT", `/api/v1/nodes/${apId}/config`, { ...ACK, config: again, baseRev: first.json.rev }, "op");
     expect(put.status).toBe(200);
     expect(put.json.message).toContain("new admin login");
     expect(sim.runningLogins[USB]).toEqual({ user: "admin", pass: "pending-pass-5" });
@@ -515,7 +518,7 @@ describe("board logins", () => {
     const c = (await t.api("GET", `/api/v1/nodes/${staId}/config`, undefined, "op")).json;
     const edited = structuredClone(c.config);
     edited.sys.admin_pass = "remote-pass-3";
-    const put = await t.api("PUT", `/api/v1/nodes/${staId}/config`, { config: edited, baseRev: c.rev }, "op");
+    const put = await t.api("PUT", `/api/v1/nodes/${staId}/config`, { ...ACK, config: edited, baseRev: c.rev }, "op");
     expect(put.status).toBe(200);
     expect(sim.runningLogins["remote"]).toEqual({ user: "admin", pass: "remote-pass-3" });
     expect(nodeAuth(t.ctx.ring, (await getNodeRow(t.ctx.db, staId))!)).toEqual({ user: "admin", pass: "remote-pass-3" });

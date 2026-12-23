@@ -493,7 +493,7 @@ describe("everyday use without sites", () => {
     expect((await w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: c.config, baseRev: c.rev, apply: false }, "op")).status).toBe(200);
     const changed = structuredClone(c.config);
     changed.halow.channel = 30;
-    const put = await w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: changed, baseRev: c.rev, apply: false }, "op");
+    const put = await w.t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: changed, baseRev: c.rev, apply: false, acknowledge: ["halow-radio"] }, "op");
     expect(put.status).toBe(200);
     const hist = (await w.t.api("GET", `/api/v1/nodes/${apId}/config/history`)).json.revisions as { summary: string }[];
     expect(hist.map((h) => h.summary)).toEqual(["halow", "no change", "first revision"]);

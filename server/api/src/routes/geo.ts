@@ -6,7 +6,7 @@ import { audit } from "../audit.js";
 import { requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { normMac } from "../halow.js";
-import { badRequest, conflict, idParam, notFound, parse, parseTime } from "../http.js";
+import { badRequest, conflict, HttpError, idParam, notFound, parse, parseTime } from "../http.js";
 import { fetchNodeConfig, pushNodeConfig } from "../services/configs.js";
 import { bestAp, coverage, mapLayer, recommendations, track, type GeoWindow } from "../services/geo.js";
 import { getNodeRow } from "../services/nodes.js";
@@ -92,10 +92,19 @@ export function geoRoutes(app: FastifyInstance, ctx: Ctx) {
     const oldNames = Array.isArray(cfg.halow["base_names"]) ? (cfg.halow["base_names"] as string[]) : [];
     cfg.halow["bases"] = bases;
     if (oldNames.length) cfg.halow["base_names"] = bases.map((x) => oldNames[oldBases.indexOf(x)] ?? "");
-    const res = await pushNodeConfig(ctx.db, ctx.ring, ctx.agents, id, cfg as Record<string, unknown>, b.apply !== false, me.id,
-      b.comment ?? "BASE order from the signal map", ctx.log);
-    await audit(ctx.db, { userId: me.id, action: "node.bases", targetType: "node", targetId: id,
-      summary: `${n.name ?? n.hostname}: BASE order ${bases.join(", ")}`, ip: req.ip });
-    return res;
+    // applying an order is what this request is: it stands for the BASE guard rule (and gets a revert timer on 1.9)
+    try {
+      const res = await pushNodeConfig(ctx.db, ctx.ring, ctx.agents, id, cfg as Record<string, unknown>, {
+        apply: b.apply !== false, userId: me.id, comment: b.comment ?? "BASE order from the signal map", log: ctx.log, implied: ["halow-bases"],
+      });
+      await audit(ctx.db, { userId: me.id, action: "node.bases", targetType: "node", targetId: id,
+        summary: `${n.name ?? n.hostname}: BASE order ${bases.join(", ")}`, details: { ok: true, rev: res.rev, paths: res.paths, pending: res.pending?.id ?? null }, ip: req.ip });
+      return res;
+    } catch (e) {
+      await audit(ctx.db, { userId: me.id, action: "node.bases", targetType: "node", targetId: id,
+        summary: `${n.name ?? n.hostname}: BASE order ${bases.join(", ")} (failed: ${(e as Error).message})`,
+        details: { ok: false, error: e instanceof HttpError ? { code: e.code, message: e.message } : { message: String(e) } }, ip: req.ip });
+      throw e;
+    }
   });
 }

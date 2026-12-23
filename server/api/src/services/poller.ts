@@ -1,8 +1,11 @@
 /*
  * Polls the status of units beyond the phones' USB boards (GET /api/status through the phone), so their GPS
  * position, battery, temperature and factory MAC are known: the phones forward /api/status only for the RC32
- * on their USB, and the network-wide /api/clients carries no positions (until HaLowRouter 1.8).
- * Units that refuse (remote admin off) are retried rarely.
+ * on their USB, and the network-wide /api/clients carries no positions.
+ * A paired unit with signed management (HaLowRouter 1.9) is polled signed; one that has it but is not paired yet
+ * answers only the open GET /api/mgmt (its pairing state and parent-pairing window); older firmware answers only with
+ * remote admin on. Units that refuse are retried rarely.
+ * A paired unit's new address from a clients list is checked (a signed GET /api/mgmt there) before it is used.
  * Also asks a USB board for its status while a login is pending for it (saved with apply=0): once it has
  * restarted with that login, the call switches the server and the phone to it (nodeHttp).
  */
@@ -11,6 +14,8 @@ import type { KeyRing } from "../crypto.js";
 import { exec, many, type Db } from "../db.js";
 import type { Ingestor } from "../ingest.js";
 import { nodeHttp } from "./configs.js";
+import { keyMismatch, mgmtCapable } from "./manage.js";
+import { readMgmt, routeOf, routeSigns, signedCall, verifyCandidate } from "./mgmt.js";
 import { NODE_SELECT, REPORT_WINDOW_SQL, type NodeRow } from "./nodes.js";
 
 const NORMAL_MS = 60_000;
@@ -22,6 +27,10 @@ const BACKOFF_MS = 10 * 60_000;
  * rename shows up this way until the network list brings the new name.
  */
 const MISMATCH_BACKOFF_MS = 2 * 60_000;
+/** A unit with signed management that is not paired: its open GET /api/mgmt this often (its parent-pairing window shows). */
+const MGMT_PROBE_MS = 60_000;
+/** A paired unit's candidate address is checked at most this often. */
+const CANDIDATE_MS = 15_000;
 
 export class RemotePoller {
   private timer: NodeJS.Timeout | null = null;
@@ -53,12 +62,19 @@ export class RemotePoller {
       const online = this.agents.onlineIds();
       if (!online.length) return [];
       const rows = await many<NodeRow>(this.db,
-        `${NODE_SELECT} WHERE n.via_device_id = ANY($1::uuid[])
+        `${NODE_SELECT} WHERE (n.via_device_id = ANY($1::uuid[])
             AND ((n.via_serial IS NULL AND n.ip IS NOT NULL AND n.last_seen_at > now() - greatest(interval '10 minutes', ${REPORT_WINDOW_SQL}))
-                 OR (n.via_serial IS NOT NULL AND n.pending_credentials_enc IS NOT NULL))`, [online]);
+                 OR (n.via_serial IS NOT NULL AND n.pending_credentials_enc IS NOT NULL)))
+            OR (n.ip_candidate IS NOT NULL AND n.mgmt_key_enc IS NOT NULL AND n.ip_candidate_via = ANY($1::uuid[]))`, [online]);
       const now = Date.now();
       const done: string[] = [];
       for (const n of rows) {
+        if (n.ip_candidate && n.mgmt_key_enc && (force || now - (this.lastPoll.get(`c:${n.id}`) ?? 0) >= CANDIDATE_MS)) {
+          this.lastPoll.set(`c:${n.id}`, now);
+          if (await verifyCandidate(this.db, this.ring, this.agents, n, this.log).catch(() => false)) done.push(n.id);
+          continue;
+        }
+        if (!n.via_device_id || !online.includes(n.via_device_id)) continue;
         const every = this.agents.isWatched(n.via_device_id!) ? WATCHED_MS : NORMAL_MS;
         const backoffKey = `${n.id} ${n.via_device_id}`;
         if (!force && (now < (this.backoffUntil.get(backoffKey) ?? 0) || now - (this.lastPoll.get(n.id) ?? 0) < every)) continue;
@@ -66,6 +82,28 @@ export class RemotePoller {
         if (usb && !n.via_approved) continue;
         this.lastPoll.set(n.id, now);
         try {
+          if (!usb && mgmtCapable(n)) {
+            const route = routeOf(n);
+            if (n.mgmt_key_enc && !keyMismatch(n) && routeSigns(this.agents, route)) {
+              // paired: the status over the signed path (its answer is the unit's, signed)
+              const r = await signedCall(this.db, this.ring, this.agents, n, { method: "GET", path: "/api/status", timeoutMs: 8_000 }, this.log);
+              if (r.status !== 200 || !r.json || typeof r.json !== "object") {
+                this.backoffUntil.set(backoffKey, now + BACKOFF_MS);
+                continue;
+              }
+              const raw = r.json as Record<string, unknown>;
+              const applied = await this.ingest.enqueue(n.via_device_id!, () => this.ingest.remoteStatus(n.id, n.via_device_id!, raw, new Date(), true));
+              if (applied) done.push(n.id);
+              continue;
+            }
+            // not paired yet (or by another key): the open management endpoint, then Basic only while remote admin works
+            const m = await readMgmt(this.db, this.agents, n, route, null).catch(() => null);
+            if (m) done.push(n.id);
+            if (!n.manageable) {
+              this.backoffUntil.set(backoffKey, now + (m ? MGMT_PROBE_MS : BACKOFF_MS));
+              continue;
+            }
+          }
           const res = await nodeHttp(this.agents, this.ring, n, { method: "GET", path: "/api/status", timeoutMs: 8_000 },
             { db: this.db, log: this.log });
           // a USB board's status comes with its phone's telemetry: this call was only for its pending login

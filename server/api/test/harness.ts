@@ -16,6 +16,7 @@ import { createPool } from "../src/db.js";
 import { Ingestor } from "../src/ingest.js";
 import { LiveHub } from "../src/live.js";
 import { migrate } from "../src/migrate.js";
+import { Confirmer } from "../src/services/confirmer.js";
 import type { TailscaleService } from "../src/tailscale/service.js";
 
 export const ADMIN_URL = process.env["TEST_DATABASE_URL"] ?? "postgres://segap:segap-dev@127.0.0.1:55432/segap";
@@ -81,6 +82,8 @@ export async function startServer(name: string, cfgOver: Partial<AppConfig> = {}
     db, cfg, agents, live: new LiveHub(db, agents, quiet), ingest: new Ingestor(db), ring: { current: cfg.secretKey, old: [] },
     setup: { token: "setup-token-123" }, log: quiet,
   };
+  // not started: a test moves pending changes on with ctx.confirmer.tick()
+  ctx.confirmer = new Confirmer({ db, ring: ctx.ring, agents, log: quiet, live: ctx.live });
   if (opts.tailscale) ctx.tailscale = opts.tailscale(ctx);
   const offAudit = onAudit((entry) => ctx.live.broadcast({ type: "audit", entry }));
   const app = await buildApp(ctx, { logger: false });

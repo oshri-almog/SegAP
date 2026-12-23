@@ -10,7 +10,8 @@ import pg from "pg";
 import { exec, iso, many, one, tx, type Db, type Queryable } from "../db.js";
 import { normMac } from "../halow.js";
 import { HttpError } from "../http.js";
-import { REPORT_WINDOW_SQL, samplePositionSql } from "./nodes.js";
+import { manageOf } from "./manage.js";
+import { NODE_SELECT, REPORT_WINDOW_SQL, samplePositionSql, type NodeRow } from "./nodes.js";
 
 /** At most this many samples feed one analysis (coverage, best AP, recommendations); more: `truncated`. */
 export const MAX_SAMPLES = 500_000;
@@ -218,10 +219,15 @@ export async function recommendations(db: Db, w: GeoWindow, radiusM = 75, margin
       `SELECT n.id, coalesce(n.name, n.hostname) AS name, n.parent_id, ST_Y(n.position::geometry) AS lat, ST_X(n.position::geometry) AS lon,
               (SELECT c.config->'halow'->'bases' FROM node_configs c WHERE c.node_id = n.id ORDER BY c.id DESC LIMIT 1) AS bases,
               n.last_seen_at > now() - ${REPORT_WINDOW_SQL} AS online,
-              -- as NodeSummary.manageable: on a connected phone's USB, or answering admin calls through a connected phone
-              (n.via_serial IS NOT NULL OR n.manageable) AND coalesce(d.online AND d.deleted_at IS NULL, false) AS manageable
-         FROM nodes n LEFT JOIN devices d ON d.id = n.via_device_id
+              false AS manageable
+         FROM nodes n
         WHERE n.parent_id IS NOT NULL AND n.position IS NOT NULL`);
+    // as NodeSummary.manageable (services/manage.ts manageOf): one rule for both
+    if (stations.length) {
+      const rows = await many<NodeRow>(c, `${NODE_SELECT} WHERE n.id = ANY($1::uuid[])`, [stations.map((s) => s.id)]);
+      const ok = new Map(rows.map((r) => [r.id, manageOf(r).path !== null]));
+      for (const s of stations) s.manageable = ok.get(s.id) ?? false;
+    }
     if (!stations.length) return { stations, near: [] as Near[], truncated: false };
     const truncated = await overCap(c, w, null, cap);
     const near = await many<Near>(c,

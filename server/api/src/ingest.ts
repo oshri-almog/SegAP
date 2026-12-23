@@ -8,6 +8,7 @@ import { endDevices, gpsPosition, halowRole, parseClients, parseStatus, unitDeta
   type ClientsUnit } from "./halow.js";
 import { firstPhoneApproved, keepsRouteSql, mayIdentifySql, RECORD_REACH_SQL, REPORT_WINDOW_SQL, routeRefusedSql, samplePositionSql, sameUnit,
   unapprovedOf, withUnit } from "./services/nodes.js";
+import { statusMgmtParams, statusMgmtSet } from "./services/manage.js";
 
 export interface IngestResult {
   nodeIds: Set<string>;
@@ -181,7 +182,9 @@ export class Ingestor {
     for (const u of cv.units) {
       const self = isSelf(u);
       const known = self ? selfId! : ids.get(u.name.toLowerCase());
-      const listed = await withUnit(this.db, { hostname: u.name, halowMac: u.mac }, deviceId,
+      // HaLowRouter 1.9 shares each unit's factory MAC (`fm`): units are keyed by it (a hint like the rest of the list:
+      // it decides which node an entry is, never a route or approval on its own, see listedUnit)
+      const listed = await withUnit(this.db, { hostname: u.name, halowMac: u.mac, factoryMac: self ? undefined : u.fm }, deviceId,
         (c, id) => (live ? this.listedUnit(c, id, deviceId, u, self, t, statusT) : this.mayAddSamples(c, id, deviceId)), known);
       const id = listed.id;
       if (!ids.has(u.name.toLowerCase()) || self) ids.set(u.name.toLowerCase(), id);
@@ -264,27 +267,40 @@ export class Ingestor {
     const changed = await one<{ n: number }>(c, firstPhoneApproved(
       `UPDATE nodes n SET last_seen_at = greatest(n.last_seen_at, $2), fw = coalesce($3, n.fw),
               halow_mac = CASE WHEN ${mayIdentifySql("n", "$6::uuid")} THEN coalesce(n.halow_mac, $5) ELSE n.halow_mac END,
+              factory_mac = CASE WHEN n.factory_mac IS NULL AND $14::text IS NOT NULL AND ${mayIdentifySql("n", "$6::uuid")}
+                                      AND NOT EXISTS (SELECT 1 FROM nodes o WHERE o.factory_mac = $14::text AND o.id <> n.id)
+                                 THEN $14::text ELSE n.factory_mac END,
+              mgmt_hint = coalesce($15::smallint, n.mgmt_hint),
               halow_mode = coalesce($8, n.halow_mode),
               hostname = CASE WHEN $11::boolean THEN n.hostname ELSE $7 END,
               battery_pct = CASE WHEN $9::real IS NOT NULL AND (n.last_status_at IS NULL OR n.last_status_at < now() - ${REPORT_WINDOW_SQL})
                                  THEN $9 ELSE n.battery_pct END,
               details = coalesce($13::jsonb, n.details),
-              (via_device_id, via_serial, via_seen_at, ip) = (
-                SELECT CASE WHEN k.keep THEN n.via_device_id ELSE $6::uuid END,
-                       CASE WHEN k.keep OR n.via_device_id = $6::uuid THEN n.via_serial ELSE NULL END,
-                       CASE WHEN k.keep THEN n.via_seen_at
-                            WHEN n.via_device_id = $6::uuid THEN greatest(n.via_seen_at, now() - make_interval(secs => $12))
-                            ELSE now() - make_interval(secs => $12) END,
-                       CASE WHEN k.keep OR $10::boolean THEN n.ip
-                            -- taken over: the address this phone lists, never one another phone reported
-                            WHEN n.via_device_id IS DISTINCT FROM $6::uuid THEN $4
-                            ELSE coalesce($4, n.ip) END
-                  FROM (SELECT ${keepsRouteSql("n", "$6::uuid", false)} AS keep) k)
+              -- a paired unit's address moves only once a signed GET /api/mgmt from the new one proves the unit answers
+              -- there (services/mgmt.ts verifyCandidates): until then the new address is a candidate
+              (via_device_id, via_serial, via_seen_at, ip, ip_candidate, ip_candidate_via, ip_candidate_at) = (
+                SELECT x.via, x.serial, x.seen,
+                       CASE WHEN x.hold THEN n.ip ELSE x.ip END,
+                       CASE WHEN x.hold THEN x.ip WHEN x.ip IS NOT DISTINCT FROM n.ip THEN NULL ELSE n.ip_candidate END,
+                       CASE WHEN x.hold THEN x.via WHEN x.ip IS NOT DISTINCT FROM n.ip THEN NULL ELSE n.ip_candidate_via END,
+                       CASE WHEN x.hold THEN coalesce(CASE WHEN n.ip_candidate IS NOT DISTINCT FROM x.ip THEN n.ip_candidate_at END, now())
+                            WHEN x.ip IS NOT DISTINCT FROM n.ip THEN NULL ELSE n.ip_candidate_at END
+                  FROM (SELECT y.*, (n.mgmt_key_enc IS NOT NULL AND y.ip IS NOT NULL AND y.ip IS DISTINCT FROM n.ip) AS hold
+                          FROM (SELECT CASE WHEN k.keep THEN n.via_device_id ELSE $6::uuid END AS via,
+                                       CASE WHEN k.keep OR n.via_device_id = $6::uuid THEN n.via_serial ELSE NULL END AS serial,
+                                       CASE WHEN k.keep THEN n.via_seen_at
+                                            WHEN n.via_device_id = $6::uuid THEN greatest(n.via_seen_at, now() - make_interval(secs => $12))
+                                            ELSE now() - make_interval(secs => $12) END AS seen,
+                                       CASE WHEN k.keep OR $10::boolean THEN n.ip
+                                            -- taken over: the address this phone lists, never one another phone reported
+                                            WHEN n.via_device_id IS DISTINCT FROM $6::uuid THEN $4
+                                            ELSE coalesce($4, n.ip) END AS ip
+                                  FROM (SELECT ${keepsRouteSql("n", "$6::uuid", false)} AS keep) k) y) x)
         WHERE n.id = $1 AND NOT ${routeRefusedSql("n", "$6::uuid")}`, "n.id, n.via_device_id, n.site_id, n.halow_mac"),
       [id, seenAt, u.fw, u.ip, u.mac, deviceId, u.name, halowRole(u), u.battery, self,
         // the board's own status names it, unless this list is the fresher of the two
         self && statusT.getTime() > t.getTime(),
-        ageS, details && JSON.stringify(details)]);
+        ageS, details && JSON.stringify(details), self ? null : u.fm, u.mg]);
     // this phone reaches the unit, whether or not that gave it the route
     await exec(c, RECORD_REACH_SQL, [id, deviceId, ageS]);
     return !!changed?.n;
@@ -320,11 +336,11 @@ export class Ingestor {
         `UPDATE nodes n SET hostname = $2, board = coalesce($3, board), backend = coalesce($4, backend), fw = coalesce($5, fw),
                 halow_mode = coalesce($6, halow_mode), ${boardIdentitySet(17, 7, 9)}, ip = coalesce($8, ip),
                 via_device_id = $9, via_serial = $10, via_seen_at = now(), manageable = true, last_seen_at = greatest(last_seen_at, $11),
-                last_status = $12, last_status_at = $13, battery_pct = $14, battery_v = $15, temp_c = $16
+                last_status = $12, last_status_at = $13, battery_pct = $14, battery_v = $15, temp_c = $16, ${statusMgmtSet(18, 19, 20)}
           WHERE n.id = $1 AND NOT ${routeRefusedSql("n", "$9::uuid")}`),
         [id, st.hostname, st.board, st.backend, st.fw, st.halow.mode, st.halow.mac, st.halow.ip, deviceId, r.serial ?? null,
           t, JSON.stringify(r.status), t,
-          st.battery?.pct ?? null, st.battery?.voltage ?? null, st.tempC, st.factoryMac]);
+          st.battery?.pct ?? null, st.battery?.voltage ?? null, st.tempC, st.factoryMac, ...statusMgmtParams(st, t)]);
       if (!took?.n) return false;
       // position: own GPS, else a fixed one set in the UI, else the phone it is plugged into
       if (gps) {
@@ -349,14 +365,15 @@ export class Ingestor {
   }
 
   /**
-   * A remote unit's own /api/status, polled through the phone by IP (services/poller.ts). Applied only when the
+   * A remote unit's own /api/status, polled through the phone by IP (services/poller.ts; [signed]: over the signed path,
+   * which leaves the Basic path's `manageable` as it is). Applied only when the
    * answer is from that unit (an address can belong to another unit by now): returns whether it was. Its factory
    * MAC and HaLow MAC are taken only through a phone that may set them (mayIdentifySql): a phone that is not
    * approved may carry the route to read the status, but what it answers never decides which unit is which.
    * Checked and written in withUnit of the unit, with the status's identity: on the row as every report of the
    * unit that came first left it, and never at the same time as a report of that identity.
    */
-  async remoteStatus(nodeId: string, deviceId: string, raw: Record<string, unknown>, t: Date): Promise<boolean> {
+  async remoteStatus(nodeId: string, deviceId: string, raw: Record<string, unknown>, t: Date, signed = false): Promise<boolean> {
     const st = parseStatus(raw);
     if (!st?.hostname) return false;
     const r = await withUnit(this.db, { factoryMac: st.factoryMac, halowMac: st.halow.mac, hostname: st.hostname }, deviceId, async (c) => {
@@ -376,13 +393,13 @@ export class Ingestor {
         `UPDATE nodes n SET board = coalesce($2, board), backend = coalesce($3, backend), fw = coalesce($4, fw),
                 halow_mode = coalesce($5, halow_mode),
                 halow_mac = CASE WHEN ${mayIdentifySql("n", "$12::uuid")} THEN coalesce($6, n.halow_mac) ELSE n.halow_mac END,
-                manageable = true,
+                manageable = CASE WHEN $13::boolean THEN n.manageable ELSE true END,
                 last_status = $7, last_status_at = $8, battery_pct = $9, battery_v = $10, temp_c = $11,
                 last_seen_at = greatest(last_seen_at, $8),
-                via_seen_at = CASE WHEN via_device_id = $12::uuid THEN now() ELSE via_seen_at END
+                via_seen_at = CASE WHEN via_device_id = $12::uuid THEN now() ELSE via_seen_at END, ${statusMgmtSet(14, 15, 16)}
           WHERE n.id = $1`,
         [nodeId, st.board, st.backend, st.fw, st.halow.mode, st.halow.mac, JSON.stringify(raw), t,
-          st.battery?.pct ?? null, st.battery?.voltage ?? null, st.tempC, deviceId]);
+          st.battery?.pct ?? null, st.battery?.voltage ?? null, st.tempC, deviceId, signed, ...statusMgmtParams(st, t)]);
       const gps = gpsPosition(st);
       if (gps) {
         await exec(c, `UPDATE nodes SET position = ${POINT_SQL(3, 2)}, position_source = 'gps', position_at = $4 WHERE id = $1`,

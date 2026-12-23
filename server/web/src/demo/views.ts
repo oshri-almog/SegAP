@@ -172,6 +172,12 @@ export function nodeSummary(w: World, u: UnitModel): NodeSummary {
     position: u.position ? { lat: u.position.lat, lon: u.position.lon, source: u.position.source, at: iso(u.position.at)! } : null,
     fixedPosition: u.fixedPosition ? { ...u.fixedPosition } : null,
     details: unitDetails(u),
+    manage: !phone ? { path: null, reason: "no_phone", message: "No phone reaches this unit, so the server can't make admin calls to it." }
+      : !phone.online ? { path: null, reason: "phone_offline", message: "The phone this unit is reached through is not connected." }
+      : u.manageable ? { path: "basic", reason: null, message: null }
+      : { path: null, reason: "fw_unsupported", message: "This unit runs firmware before HaLowRouter 1.9, which accepts admin calls from its uplink side only with remote admin on (meant for bench units). Update it to 1.9 (signed management) to manage it from here." },
+    mgmt: { capable: false, caps: null, paired: false, kid: null, pairedAt: null, unit: null, parentPair: null, authFail: null, defaultPass: null,
+      restartPending: false, pending: null, fwup: null },
   };
 }
 

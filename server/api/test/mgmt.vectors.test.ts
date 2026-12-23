@@ -3,7 +3,7 @@
  * (@segap/shared/mgmt) against the shared test vectors, byte for byte.
  *
  * fixtures/mgmt_vectors.json is a copy of HaLowRouter firmware/tests/mgmt_vectors.json, written by
- * firmware/tools/mgmt_ref.py (`python mgmt_ref.py vectors`), copied on 2026-12-23 (sha256 48ebb8a9…7e284e). The
+ * firmware/tools/mgmt_ref.py (`python mgmt_ref.py vectors`), copied on 2026-12-23. The
  * firmware, the SegAP app, segapd and this server must all reproduce it. When the firmware repository is at hand,
  * HLR_VECTORS=<path to its mgmt_vectors.json> makes this test also check that the copy is still the same.
  */

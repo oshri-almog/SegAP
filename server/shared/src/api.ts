@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { EngineState, Location, PingResult, Platform } from "./protocol.js";
 import type { TsFunnelMode, TsFunnelState, TsNodeKeys } from "./tailscale.js";
+import { CONFIRM_S_MAX, CONFIRM_S_MIN, GUARD_RULES, type GuardHit } from "./hlr/guard.js";
 
 export const ROLES = ["viewer", "operator", "admin"] as const;
 export type Role = (typeof ROLES)[number];
@@ -364,6 +365,136 @@ export interface NodeSummary {
   fixedPosition: { lat: number; lon: number } | null;
   /** Interfaces, battery, GPS state and uptime from the unit's last clients list; null before HaLowRouter 1.8.1. */
   details: UnitDetails | null;
+  /** How the server makes admin calls to the unit now, or why it cannot (`manageable` false). */
+  manage: NodeManage;
+  /** Signed management (HaLowRouter 1.9): the unit's key, what it says it can do, and a change waiting for its confirm. */
+  mgmt: NodeMgmt;
+}
+
+/* ---------------------------------------------------------------- signed management (HaLowRouter 1.9) */
+
+/** What a unit's firmware says about signed management (`sys.caps.mgmt` in its status, MGMT.md §10). */
+export interface MgmtCaps {
+  api: number;
+  sign: boolean;
+  /** Secret fields may be sent AES-GCM encrypted. */
+  enc: boolean;
+  /** Commit-confirm: POST /api/config?confirm_s= with a revert timer. */
+  confirm: boolean;
+  /** POST /api/config/check. */
+  check: boolean;
+  /** `rev` in GET /api/config, `if_rev` on POST. */
+  rev: boolean;
+  /** Secrets masked in GET /api/config (`*_set` flags; "" on POST keeps one). */
+  mask: boolean;
+  /** Firmware updates wait for a verify and roll back without one. */
+  fwVerify: boolean;
+  tunnel: boolean;
+}
+
+/**
+ * Why the server cannot make admin calls to a unit now (`NodeManage.reason`):
+ * - `no_phone`: no phone reaches it;
+ * - `phone_offline`: the phone it is reached through is not connected;
+ * - `unpaired`: its firmware has signed management (1.9+) but the server holds no key for it yet: an admin pairs it;
+ * - `key_mismatch`: the unit says it is not paired, or paired with another key: an admin pairs it again;
+ * - `agent_unsigned`: the unit is paired, but the phone (or router) it is reached through cannot relay signed calls
+ *   yet (no `node.sign` capability): update SegAP or segapd there;
+ * - `fw_unsupported`: firmware before 1.9, not on a phone's USB: it answers admin calls from its uplink side only with
+ *   remote admin on (for bench units), else it is read-only until it runs 1.9;
+ * - `no_admin`: it refused admin calls (firmware not known, remote admin off).
+ */
+export const MANAGE_REASONS = ["no_phone", "phone_offline", "unpaired", "key_mismatch", "agent_unsigned", "fw_unsupported", "no_admin"] as const;
+export type ManageReason = (typeof MANAGE_REASONS)[number];
+
+export interface NodeManage {
+  /**
+   * How admin calls go: `signed` (the unit's management key, from any address), `basic` (the unit's admin login: a
+   * board on a phone's USB, a unit not paired yet over USB, or a unit with remote admin on); null when they cannot.
+   */
+  path: "signed" | "basic" | null;
+  /** Why not (`path` null); also set while `path` is `basic` for a unit that should be paired (`unpaired`, `key_mismatch`, `agent_unsigned`). */
+  reason: ManageReason | null;
+  /** The reason in words, for people. */
+  message: string | null;
+}
+
+export const PENDING_STATES = ["applied", "rebooting", "verifying", "confirmed", "reverted", "failed", "cancelled"] as const;
+export type PendingState = (typeof PENDING_STATES)[number];
+
+/**
+ * A change applied with a revert timer (commit-confirm) or a firmware install waiting for its verify, as the server
+ * tracks it: `applied` (sent), `rebooting` (the unit restarts to apply it), `verifying` (the server reads the unit back
+ * over the signed path; with `autoConfirm` it confirms once the unit shows the change), then `confirmed`, `reverted`
+ * (the unit went back: its timer ran out, or an operator reverted), `failed` (not heard from in time to tell) or
+ * `cancelled`.
+ */
+export interface NodePending {
+  id: string;
+  kind: "config" | "firmware";
+  state: PendingState;
+  autoConfirm: boolean;
+  confirmS: number;
+  /** When the unit reverts by itself, as the server estimates it (the unit's own count, `remainingS`, wins). */
+  deadline: string;
+  /** The unit's own seconds left (`sys.config_pending.remaining_s`, `GET /api/fwup` remaining_s), when read. */
+  remainingS: number | null;
+  /** The unit restarts to apply it. */
+  reboot: boolean;
+  /** The key paths changed (config). */
+  paths: string[];
+  /** firmware: the version installed, and the one before. */
+  fwVersion: string | null;
+  fwBefore: string | null;
+  /** The server read the change back on the unit (it waits for a Confirm when `autoConfirm` is off). */
+  verified: boolean;
+  /** Unexpected restarts seen while it was pending. */
+  reboots: number;
+  message: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  user: { id: string; username: string } | null;
+}
+
+export interface NodeMgmt {
+  /** The firmware has signed management (`sys.caps.mgmt`, GET /api/mgmt, or the clients sharing says so). */
+  capable: boolean;
+  caps: MgmtCaps | null;
+  /** The server holds a key for the unit. */
+  paired: boolean;
+  kid: string | null;
+  pairedAt: string | null;
+  /** What the unit itself last said: paired or not, its key id, when (null: not read yet). */
+  unit: { paired: boolean; kid: string | null; at: string } | null;
+  /** Pairing over HaLow with the admin login (MGMT.md §6 rule 4): allowed on the unit, and open now (30 minutes after a boot). */
+  parentPair: { enabled: boolean; open: boolean; remainingS: number } | null;
+  /** Signature failures the unit counted (`sys.mgmt.auth_fail`). */
+  authFail: number | null;
+  /** The unit runs its factory admin password (`sys.default_pass`). */
+  defaultPass: boolean | null;
+  /** The unit holds a saved change it applies at its next restart. */
+  restartPending: boolean;
+  /** The change waiting for its confirm, or the firmware waiting for its verify; null when none. */
+  pending: NodePending | null;
+  /** Firmware update state (`GET /api/fwup`), as last read: progress and the verify window. */
+  fwup: NodeFwup | null;
+}
+
+/** A unit's online update (HaLowRouter GET /api/fwup), as last read. */
+export interface NodeFwup {
+  installed: string | null;
+  latest: string | null;
+  newer: boolean | null;
+  /** idle, checking, downloading, flashing, rebooting, error */
+  state: string | null;
+  installing: string | null;
+  done: number | null;
+  total: number | null;
+  error: string | null;
+  /** 1.9: the running image waits for its verify; rolls back after `remainingS`. */
+  pendingVerify: boolean | null;
+  remainingS: number | null;
+  at: string;
 }
 
 export const nodePatchSchema = z.object({
@@ -381,18 +512,152 @@ export const nodePatchSchema = z.object({
   viaDeviceId: z.string().uuid().optional(),
 });
 
+const confirmS = z.number().int().min(CONFIRM_S_MIN).max(CONFIRM_S_MAX);
+
 export const nodeConfigPutSchema = z.object({
   config: z.record(z.string(), z.unknown()),
   baseRev: z.string().max(128).optional(),
   apply: z.boolean().optional(),
   comment: z.string().max(500).optional(),
+  /** The guard rules (GuardHit.rule) the operator acknowledged: a change that hits one not listed is refused (409 guard_unacknowledged). */
+  acknowledge: z.array(z.enum(GUARD_RULES)).max(GUARD_RULES.length).optional(),
+  /**
+   * Revert timer in seconds (60-900) for a unit with commit-confirm: it reverts by itself unless the change is
+   * confirmed. Default: CONFIRM_S_DEFAULT when a guard rule is hit, else none.
+   */
+  confirmS: confirmS.optional(),
+  /** With a revert timer: the server confirms once it read the change back (default), or false: an operator confirms. */
+  autoConfirm: z.boolean().optional(),
 });
 
-export const NODE_ACTIONS = ["reboot", "ping", "scan", "log", "fwup-check", "fwup-install"] as const;
+/** POST /nodes/:id/config/check: what a save would send and the unit's own validator's answer, without saving. */
+export const nodeConfigCheckSchema = z.object({
+  config: z.record(z.string(), z.unknown()),
+  baseRev: z.string().max(128).optional(),
+});
+export interface NodeConfigCheck {
+  /** The unit's validator (POST /api/config/check, 1.9); null when it was not asked (older firmware, not reachable). */
+  ok: boolean | null;
+  errors: string[];
+  warnings: string[];
+  /** Why the unit was not asked (`ok` null). */
+  unitSkipped: string | null;
+  /** The key paths that differ from the stored configuration, and those the edit removes (a save cannot remove a key). */
+  changed: string[];
+  removed: string[];
+  /** The key paths a save sends: everything that changed (signed: a partial document), or the whole document (older firmware). */
+  sends: "partial" | "whole";
+  sent: string[];
+  /** The guard rules the change hits: each needs an acknowledgement, and the change goes with a revert timer. */
+  guard: GuardHit[];
+  /** The revert timer a save would use by default, or null (none: no guard rule hit, or the unit has no commit-confirm). */
+  confirmS: number | null;
+  /** Problems the server's own field checks found (the schema of the unit's firmware): advice, the unit decides. */
+  local: string[];
+}
+export interface NodeConfigPutResult {
+  rev: string;
+  message: string;
+  /** The key paths sent. */
+  paths: string[];
+  /** The change waiting for its confirm (a revert timer), or null. */
+  pending: NodePending | null;
+  /** The unit applies the change at its next restart. */
+  restartPending: boolean;
+}
+
+/** POST /nodes/:id/pair (admins): pair the unit, through a phone an admin approved for it. */
+export const nodePairSchema = z.object({
+  /** While the unit runs its factory admin password, set a random one (default true). */
+  setLogin: z.boolean().optional(),
+});
+export interface NodePairResult {
+  node: NodeSummary;
+  kid: string;
+  /** How the pairing request was admitted: the unit's admin login (`basic`), or signed with the key it replaces. */
+  method: "basic" | "signed";
+  /** The admin login: a random one was set (`generated`), the unit's was kept, setting one failed; null: not asked. */
+  login: "generated" | "kept" | "failed" | null;
+  message: string;
+}
+/**
+ * POST /nodes/:id/prepare (admins): prepare the RC32 on a phone's (or router's) USB for management over its console
+ * (`usb.pair`): pair it with this server (1.9+), a new random admin password, a new random rescue AP password, automatic
+ * updates. Through an agent with the capability `usb.pair` that an admin approved for the unit.
+ */
+export const nodePrepareSchema = z.object({
+  pair: z.boolean().optional(),
+  setAdminPass: z.boolean().optional(),
+  setApPass: z.boolean().optional(),
+  autoUpdate: z.boolean().nullable().optional(),
+});
+export interface NodePrepareResult {
+  node: NodeSummary;
+  /** The key id when it was paired, else null (`pairSkipped` says why). */
+  kid: string | null;
+  fw: string | null;
+  pairSkipped: string | null;
+  config: { keys: string[]; applied: boolean | null; reboot: boolean | null; error: string | null } | null;
+  /** The server keeps the new admin login / AP password (encrypted). */
+  login: "set" | null;
+  apPass: "set" | null;
+  message: string;
+}
+/** POST /nodes/:id/unpair (admins): `confirm` is the unit's name, typed. `forgetOnly`: forget the key without asking the unit (a unit reset or replaced). */
+export const nodeUnpairSchema = z.object({ confirm: z.string().min(1).max(80), forgetOnly: z.boolean().optional() });
+/** POST /nodes/:id/login (admins): set a new random admin password on the unit (signed, encrypted) and keep it as its login. */
+export const nodeLoginRotateSchema = z.object({ confirm: z.literal(true) });
+/** POST /nodes/:id/config/revert: `confirm` true, typed by the UI's dialog. */
+export const nodeRevertSchema = z.object({ confirm: z.literal(true) });
+
+export const NODE_ACTIONS = [
+  "reboot", "ping", "scan", "scan-start", "scan-results", "wifi-scan", "log", "log-clear", "fwup-status", "fwup-check", "fwup-install",
+  "fwup-confirm", "uplink-use", "mesh-use", "halow-switch", "gps-probe", "display", "lora-ping", "lora-cmd", "lora-advert", "factory-reset",
+] as const;
+export type NodeAction = (typeof NODE_ACTIONS)[number];
+
+/**
+ * What each action is: who may run it, whether it is audited as dangerous, what it needs. `factory-reset` needs the
+ * unit's name typed (`confirm`); a USB flash mode is never offered remotely.
+ */
+export const NODE_ACTION_INFO: Record<NodeAction, { label: string; role: "operator" | "admin"; danger: boolean; needsMgmt?: boolean }> = {
+  reboot: { label: "Restart", role: "operator", danger: true },
+  ping: { label: "Ping from the unit", role: "operator", danger: false },
+  scan: { label: "HaLow scan", role: "operator", danger: false },
+  "scan-start": { label: "Start a HaLow scan", role: "operator", danger: false },
+  "scan-results": { label: "HaLow scan results", role: "operator", danger: false },
+  "wifi-scan": { label: "Wi-Fi scan", role: "operator", danger: false },
+  log: { label: "System log", role: "operator", danger: false },
+  "log-clear": { label: "Clear the log", role: "operator", danger: true },
+  "fwup-status": { label: "Firmware update state", role: "operator", danger: false },
+  "fwup-check": { label: "Check for a firmware update", role: "operator", danger: false },
+  "fwup-install": { label: "Install firmware", role: "operator", danger: true },
+  "fwup-confirm": { label: "Keep the new firmware", role: "operator", danger: true, needsMgmt: true },
+  "uplink-use": { label: "Use an uplink now", role: "operator", danger: true },
+  "mesh-use": { label: "Use a mesh gateway now", role: "operator", danger: true },
+  "halow-switch": { label: "Move to a BASE now", role: "operator", danger: true },
+  "gps-probe": { label: "Look for the GPS receiver", role: "operator", danger: false },
+  display: { label: "Display command", role: "operator", danger: false },
+  "lora-ping": { label: "LoRa ping", role: "operator", danger: false },
+  "lora-cmd": { label: "Command over the LoRa link", role: "operator", danger: true },
+  "lora-advert": { label: "Send the MeshCore advert", role: "operator", danger: false },
+  "factory-reset": { label: "Factory reset", role: "admin", danger: true },
+};
+
+const actionArg = z.union([z.string().max(200), z.number(), z.boolean()]);
 export const nodeActionSchema = z.object({
   action: z.enum(NODE_ACTIONS),
-  args: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  args: z.record(z.string().max(32), actionArg).optional(),
+  /** factory-reset: the unit's name, typed. */
+  confirm: z.string().max(80).optional(),
 });
+
+/** GET /nodes/:id/channels?region=: the HaLow channels of a region, from the unit (`unit`) or the server's copy of the firmware's table (`table`). */
+export interface HalowChannels {
+  region: string;
+  source: "unit" | "table";
+  channels: { ch: number; bw: number; freqKhz: number | null; eirpDbm: number | null }[];
+}
 
 /* ---------------------------------------------------------------- topology, overview, settings */
 

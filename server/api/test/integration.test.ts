@@ -284,7 +284,7 @@ describe("management server end to end", () => {
     expect(c.json.config.halow.pass).toBe(SECRET_MASK);
     const edited = structuredClone(c.json.config);
     edited.halow.channel = 12;
-    const put = await api("PUT", `/api/v1/nodes/${ap.id}/config`, { config: edited, baseRev: c.json.rev, apply: false }, "op");
+    const put = await api("PUT", `/api/v1/nodes/${ap.id}/config`, { config: edited, baseRev: c.json.rev, apply: false, acknowledge: ["halow-radio"] }, "op");
     expect(put.status).toBe(200);
     expect(put.json.message).toContain("next reboot");
     const board = (sim as unknown as { boardConfigs: Record<string, any> }).boardConfigs["2884859DDD60"];
@@ -292,7 +292,7 @@ describe("management server end to end", () => {
     expect(board.halow.pass).toBe("halow-secret");
     const bad = structuredClone(edited);
     bad.halow.channel = 999;
-    const refused = await api("PUT", `/api/v1/nodes/${ap.id}/config`, { config: bad, baseRev: put.json.rev }, "op");
+    const refused = await api("PUT", `/api/v1/nodes/${ap.id}/config`, { config: bad, baseRev: put.json.rev, acknowledge: ["halow-radio"] }, "op");
     expect(refused.status).toBe(400);
     expect(refused.json.error.message).toContain("halow.channel out of range");
     // the station is reached by its IP through the phone
