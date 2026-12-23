@@ -592,6 +592,16 @@ AP, its own SSID and a non-default password, channel 44) next to the user's own 
   router): the two stations that had taken it were stranded on an SSID nobody served, the job stopped at once without
   touching the AP, and both stations reverted by themselves at their 480 s timers, each recorded `reverted`. On the way:
   an AP without an uplink shares no address of its own; the server now takes the gateway its stations name.
+- **Templates, rotation and pre-signed confirms (T6, S17; segapd 0.7.0-1):** new admin passwords on all four units in
+  waves of two. It found two bugs. (1) The USB RC32 always reverted: it restarted with a login the router did not have
+  yet, the router's status read was refused, and the server dropped the board's USB route, so nothing reached it until
+  its timer ran out (fixed: a board up on the USB without a readable status keeps its route; then confirmed in 45 s, and
+  the router got the new login). (2) The AP shared a wave with that RC32, the server's only way to it, and could not be
+  read while the RC32 restarted (fixed: a unit never shares a wave with the unit it is reached through, and a unit not
+  reached before anything was sent waits up to 5 minutes). Then all four units in three waves, confirmed in 91 s. A
+  channel change (12 to 44) with the router cut off from the server right after it took the arm: after 15 s of silence
+  the router delivered the AP's confirm itself (HTTP 200), reported it once back, and the server recorded the change
+  confirmed by the router.
 
 **Phase 2** (`services/jobs.ts`, `arm.ts`, `routing.ts`, `templates.ts`; API.md "Jobs", "Routing through a tunnel";
 PROTOCOL.md "Tunnels", "Pre-signed confirms"):
