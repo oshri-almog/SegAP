@@ -123,8 +123,9 @@ return view.extend({
 				list.slice(0, 8).forEach(function(r) {
 					var newer = newerThan(r.version, u.current);
 					t.appendChild(E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, [ E('strong', {}, r.version), r.prerelease ? [ ' ', segap.badge(_('pre-release'), '#c80') ] : '',
-							r.version === u.current ? [ ' ', segap.badge(_('installed'), '#4a4') ] : '' ]),
+						E('td', { 'class': 'td' }, [ E('strong', {}, r.version) ]
+							.concat(r.prerelease ? [ ' ', segap.badge(_('pre-release'), '#c80') ] : [])
+							.concat(r.version === u.current ? [ ' ', segap.badge(_('installed'), '#4a4') ] : [])),
 						E('td', { 'class': 'td' }, r.published ? String(r.published).substring(0, 10) : '-'),
 						E('td', { 'class': 'td' }, (!ro && newer) ? E('button', { 'class': 'cbi-button cbi-button-apply',
 							'click': ui.createHandlerFn(self, 'askUpgrade', u.current, r.version) }, _('Upgrade to %s').format(r.version)) : '')

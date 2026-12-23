@@ -270,6 +270,13 @@ Status page (Software: Check for updates, Upgrade to …), the GL page (Software
 
 The release's address can be given (`base`, https only) for a mirror; the files are the same names.
 
+**Tested (2026-12-23) with the release openwrt-v0.6.0-1 from GitHub:** the GL-MT1300 (full edition) from LuCI's
+Status page, 0.5.0-3 → 0.6.0-1: three files fetched and checked, the safe runner, then the LuCI pages and the GL page
+upgraded, the page following through segapd's absence, done in 2.5 minutes; the GL-AR300M (full edition from a USB
+drive) from the GL page: four files (the 8.8 MB segapd in about 25 s), the new segapd in place with the old one kept as
+`segapd.prev`, the launcher, LuCI on the drive and the GL page upgraded, the management connection back. Settings and
+enrollment byte for byte the same on both.
+
 ## Uninstall
 
 ```sh
