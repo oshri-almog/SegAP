@@ -341,10 +341,15 @@ func (m *Manager) Pair(serial string, plan PairPlan) (*PairOutcome, error) {
 		}
 		return nil, &PairError{Code: "failed", Message: err.Error()}
 	}
-	paired := ""
-	if out.Pair != nil {
-		paired = ", paired"
+	switch {
+	case out.Config.Applied && out.Pair != nil:
+		m.Logf("usb %s: paired and prepared for management (%s)", key, strings.Join(out.Config.Keys, ", "))
+	case out.Config.Applied:
+		m.Logf("usb %s: prepared for management (%s)", key, strings.Join(out.Config.Keys, ", "))
+	case out.Pair != nil:
+		m.Logf("usb %s: paired for management", key)
+	default:
+		m.Logf("usb %s: nothing to prepare", key)
 	}
-	m.Logf("usb %s: prepared for management (%s)%s", key, strings.Join(out.Config.Keys, ", "), paired)
 	return out, nil
 }

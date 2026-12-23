@@ -218,3 +218,55 @@ func TestRandomPasswords(t *testing.T) {
 		t.Fatal("pub rule")
 	}
 }
+
+func TestManagerPairOnARealBoardsConsole(t *testing.T) {
+	r := newRig(t)
+	r.boardConsole() // rc32-0f1e, fw 1.8.1
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	r.pass(c)
+	yes := true
+	out, err := r.m.Pair(serialA, PairPlan{ServerPub: strings.Repeat("7b", 32), SetAdmin: true, SetAP: true, AutoUpdate: &yes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1.8.1: no pairing, one "config set" (after the board's status and config).
+	if out.Mgmt || out.Pair != nil || *out.PairSkipped != "unsupported" || !out.Config.Applied || !out.Config.Reboot || out.Login == nil {
+		t.Fatalf("%+v", out)
+	}
+	if len(r.con.lines) != 3 || r.con.lines[0] != "status" || r.con.lines[1] != "config" || !strings.HasPrefix(r.con.lines[2], "config set ") {
+		t.Fatalf("%v", r.con.lines)
+	}
+	if l := r.m.Logins.Get(serialA); l.Pass != out.Login.Pass || l.PendingPass != "" {
+		t.Fatalf("%+v", l)
+	}
+	// Tracked as the link's operation until the board is back from its restart: a second one is busy.
+	r.m.mu.Lock()
+	o := r.m.ops["u1"]
+	r.m.mu.Unlock()
+	if o == nil || !o.Busy || o.Confirmed.IsZero() {
+		t.Fatalf("%+v", o)
+	}
+	var pe *PairError
+	if _, err := r.m.Pair(serialA, PairPlan{SetAdmin: true}); !errors.As(err, &pe) || pe.Code != "busy" {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Pair("AABBCCDDEEFF", PairPlan{}); !errors.As(err, &pe) || pe.Code != "unavailable" {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Pair("nope", PairPlan{}); !errors.As(err, &pe) || pe.Code != "invalid" {
+		t.Fatal(err)
+	}
+	// Nothing to change on another board: done at once, nothing tracked.
+	r.board("1-2", serialB, ProductNet, "eth2", 8)
+	r.pass(c)
+	r.con.lines = nil
+	if out, err := r.m.Pair(serialB, PairPlan{}); err != nil || out.Config.Applied {
+		t.Fatal(out, err)
+	}
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	if r.m.ops[serialB] != nil {
+		t.Fatal("tracked an operation that changed nothing")
+	}
+}
