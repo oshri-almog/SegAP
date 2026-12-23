@@ -3,6 +3,7 @@ package com.oshri.multihotspot.ui
 import com.oshri.multihotspot.engine.UsbStatus
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import com.oshri.multihotspot.rc32.RemoteDevice
 import com.oshri.multihotspot.rc32.UsbOps
 import org.json.JSONObject
@@ -214,6 +215,26 @@ data class Rc32Settings(
             )
         }
     }
+}
+
+/** What Prepare for management does, for its confirmation ([enrolled]: the phone is enrolled with a server). */
+fun prepareIntro(enrolled: Boolean): String = buildString {
+    append("SegAP sets these over the RC32's USB console (no login needed there):\n")
+    append("• automatic firmware updates on\n")
+    append("• a new random admin password (SegAP keeps it)\n")
+    append("• a new random password for its rescue Wi-Fi (boards with Wi-Fi)\n\n")
+    append("The RC32 restarts (about 15 s). Pairing it with the management server is done from the server.")
+    if (enrolled) append(" SegAP sends the new passwords to the management server.")
+}
+
+/** Prepare for management's result, line by line: the new passwords are shown this once. */
+fun prepareResultLines(o: Rc32Prepare.Outcome, enrolled: Boolean): List<String> = buildList {
+    add(if (o.applied && o.reboot) "Done - the RC32 restarts (about 15 s)." else if (o.applied) "Done." else "Nothing needed changing.")
+    o.login?.let { (u, p) -> add("Admin login: $u / $p (SegAP keeps it)") }
+    o.apPass?.let { add("Rescue Wi-Fi password: $it") }
+    if (o.apSkipped == "no_wifi") add("This board has no Wi-Fi: no rescue Wi-Fi to change.")
+    if ("sys.auto_update" in o.keys) add("Automatic firmware updates: on")
+    if (o.login != null || o.apPass != null) add("Note them down: SegAP shows them only now." + if (enrolled) " The management server gets them too." else "")
 }
 
 /** Uptime as "3 d 4 h", "2 h 5 min", "40 s". */

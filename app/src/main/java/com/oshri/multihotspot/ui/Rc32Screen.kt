@@ -127,6 +127,8 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
     var confirmInstall by remember { mutableStateOf<String?>(null) }
     var askLogin by remember { mutableStateOf(false) }
     var askReset by remember { mutableStateOf(false) }
+    var askPrepare by remember { mutableStateOf(false) }
+    val plugged = usb?.device(serial)?.tty != null
 
     /** Follows the RC32's firmware update ([Rc32Api.fwupStatus]) while it checks or installs, for at most [maxS]. */
     suspend fun followFwup(maxS: Int) {
@@ -222,6 +224,7 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { confirmReboot = true }, enabled = manageable) { Text("Restart") }
                 OutlinedButton(onClick = onOpenWeb, enabled = manageable) { Text("Open full web UI") }
+                OutlinedButton(onClick = { askPrepare = true }, enabled = usbAvailable && plugged && switching == null) { Text("Prepare for management...") }
             }
             val f = fwup
             when {
@@ -399,6 +402,12 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
             },
             dismissButton = { TextButton(onClick = { askLogin = false }) { Text("Cancel") } },
         )
+    }
+
+    if (askPrepare) PrepareRc32Dialog(serial, st?.hostname?.takeIf { it.isNotBlank() } ?: link.name) {
+        askPrepare = false
+        Rc32Manager.refreshNow(linkId)
+        loaded = null
     }
 
     if (askReset) {

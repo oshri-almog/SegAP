@@ -9,6 +9,7 @@ import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.UsbLink
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.netmap.PingResult
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import com.oshri.multihotspot.rc32.UsbOps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -96,6 +97,12 @@ interface AgentHost {
 
     fun setBoardLogin(serial: String, user: String, pass: String)
 
+    /**
+     * usb.pair: prepares the board with [serial] over its USB console (HotspotController.prepareRc32). Throws
+     * [Rc32Prepare.PrepareError].
+     */
+    suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome
+
     /** One HTTP exchange with a board; throws [OpError] when there is no answer. */
     suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer
 
@@ -167,6 +174,7 @@ class AgentOps(private val host: AgentHost) {
             "diag.ping" -> ping(a)
             "node.http" -> nodeHttp(a, req.timeoutMs)
             "rc32.login.set" -> loginSet(a)
+            "usb.pair" -> usbPair(a, req.timeoutMs)
             else -> throw OpError(Codes.UNKNOWN_OP, "Unknown op '${req.op.take(64)}'")
         }
     }
@@ -322,6 +330,29 @@ class AgentOps(private val host: AgentHost) {
         return NodeHttp.result(answer.status, answer.contentType, answer.body, answer.headers)
     }
 
+    /**
+     * usb.pair (PROTOCOL.md): prepares a board on this phone's USB for management over its console; on HaLowRouter 1.9
+     * with the server's key it is paired too, and the board's answer goes back unchanged.
+     */
+    private suspend fun usbPair(a: JSONObject, reqTimeoutMs: Long): JSONObject {
+        val (serial, plan) = parsePairArgs(a)
+        // Each console exchange takes seconds (four of them): an answer the server stopped waiting for would lose a
+        // pairing (it can only be repeated).
+        if (reqTimeoutMs < MIN_PAIR_TIMEOUT_MS) throw invalid("usb.pair needs timeoutMs of at least $MIN_PAIR_TIMEOUT_MS")
+        if (!host.rootForUsb()) throw OpError(Codes.UNAVAILABLE, "USB boards need root (Magisk), and SegAP has no root on this phone")
+        return try {
+            host.prepareBoard(serial, plan).toJson()
+        } catch (e: Rc32Prepare.PrepareError) {
+            val code = when (e.kind) {
+                Rc32Prepare.Kind.INVALID -> Codes.INVALID
+                Rc32Prepare.Kind.UNAVAILABLE -> Codes.UNAVAILABLE
+                Rc32Prepare.Kind.BUSY -> Codes.BUSY
+                Rc32Prepare.Kind.FAILED -> Codes.FAILED
+            }
+            throw OpError(code, e.message ?: code)
+        }
+    }
+
     private fun loginSet(a: JSONObject): JSONObject {
         val serial = UsbLink.normalizeSerial(string(a, "serial")) ?: throw invalid("serial is not an RC32 serial number")
         val user = (a.opt("user") as? String)?.trim().orEmpty()
@@ -338,6 +369,8 @@ class AgentOps(private val host: AgentHost) {
     companion object {
         const val ANSWER_MARGIN_MS = 500L
         const val MIN_BUDGET_MS = 1_000L
+        /** usb.pair: the least request timeout it accepts (PROTOCOL.md asks for 60 s). */
+        const val MIN_PAIR_TIMEOUT_MS = 30_000L
         const val MAX_LOG_LINES = 2000
         const val DEFAULT_LOG_LINES = 500
         private const val MAX_PING_OUTPUT = 16_000
@@ -365,6 +398,45 @@ class AgentOps(private val host: AgentHost) {
         }
 
         private fun invalid(msg: String) = OpError(Codes.INVALID, msg)
+
+        /**
+         * usb.pair's args: serial (required), serverPub (64 lowercase hex), adminPass / apPass (else random ones),
+         * setAdminPass / setApPass (default true), autoUpdate (default true; null leaves it). As segapd's ParsePairArgs.
+         */
+        fun parsePairArgs(a: JSONObject): Pair<String, Rc32Prepare.Plan> {
+            val serial = UsbLink.normalizeSerial((a.opt("serial") as? String).orEmpty()) ?: throw invalid("serial is not an RC32 serial number")
+            fun optString(key: String): String? = when (val v = a.opt(key)) {
+                null, JSONObject.NULL -> null
+                is String -> v
+                else -> throw invalid("$key must be a string")
+            }
+            fun optBool(key: String, def: Boolean): Boolean = when (val v = a.opt(key)) {
+                null -> def
+                is Boolean -> v
+                else -> throw invalid("$key must be true or false")
+            }
+            val pub = optString("serverPub")
+            if (pub != null && !Rc32Prepare.serverPubOk(pub)) throw invalid("serverPub must be 64 lowercase hex digits (an X25519 public key)")
+            val setAdmin = optBool("setAdminPass", true)
+            val setAp = optBool("setApPass", true)
+            val admin = optString("adminPass")
+            if (admin != null) {
+                if (!setAdmin) throw invalid("adminPass with setAdminPass false")
+                UsbOps.adminPassProblem(admin)?.let { throw invalid("adminPass: ${it.lowercase()}") }
+            }
+            val ap = optString("apPass")
+            if (ap != null) {
+                if (!setAp) throw invalid("apPass with setApPass false")
+                Rc32Prepare.apPassProblem(ap)?.let { throw invalid("apPass: $it") }
+            }
+            val autoUpdate = when (val v = a.opt("autoUpdate")) {
+                null -> true
+                JSONObject.NULL -> null
+                is Boolean -> v
+                else -> throw invalid("autoUpdate must be true, false or null")
+            }
+            return serial to Rc32Prepare.Plan(pub, setAdmin, admin, setAp, ap, autoUpdate)
+        }
 
         private fun string(a: JSONObject, key: String): String =
             (a.opt(key) as? String)?.takeIf { it.isNotBlank() } ?: throw invalid("$key is missing")

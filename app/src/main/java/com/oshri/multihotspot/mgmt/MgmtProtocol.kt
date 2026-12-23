@@ -19,9 +19,9 @@ object MgmtProtocol {
 
     /**
      * What this agent can do (hello). "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer
-     * headers (HaLowRouter signed management).
+     * headers (HaLowRouter signed management); "usb.pair": prepares and pairs a board over its USB console.
      */
-    val CAPS = listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign")
+    val CAPS = listOf("config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair")
 
     /** Error codes of a failed `res`. */
     object Codes {

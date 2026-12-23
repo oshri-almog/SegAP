@@ -136,6 +136,8 @@ parent (API.md, Nodes).
 | `config.changed` | `rev`, `config`: the user changed the config in the app (never for changes a `req` made: those return the new config in their result) |
 | `hotspot.state` | `state`, `reason`: the engine changed state |
 | `rc32.attached` / `rc32.detached` | `serial`, `linkId` |
+| `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
+| `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
 
 ### server → agent: `req`, agent → server: `res`
 
@@ -254,10 +256,13 @@ to a unit (HaLowRouter `docs/MGMT.md`, bootstrap) and for pairing a 1.9 unit on 
 - `login`: the admin login now set (its user is the board's `sys.admin_user`); `apPass`: the rescue AP password now
   set; both `null` when not set. `apSkipped`: `"no_wifi"` or `null`. These are secrets: store them like the other node
   logins, never log them.
-- Errors: `invalid` (args), `unavailable` (no root on the phone, no such board on USB, not a HaLowRouter board, in
-  flashing/safe mode, no answer on its console), `busy` (another operation on that board is under way), `failed`
-  (the board refused the pairing, with its message, or refused the settings when nothing was paired: then nothing
-  changed except, without an answer at all, possibly the admin password, which the agent keeps trying).
+- Errors: `invalid` (args, or `timeoutMs` under 30000: send 60000, the four console exchanges take seconds each),
+  `unavailable` (no root on the phone, no such board on USB, not a HaLowRouter board, in flashing/safe mode, no
+  answer on its console), `busy` (another operation on that board is under way), `failed` (the board refused the
+  pairing, with its message, or refused the settings when nothing was paired: then nothing changed except, without
+  an answer at all, possibly the admin password, which the agent keeps trying).
+- After a `timeout` the operation may still have finished on the board. Run it again: the console may always re-pair
+  (the new key replaces the old one), and new passwords replace the ones set before.
 
 ## Routers (segapd on OpenWrt)
 

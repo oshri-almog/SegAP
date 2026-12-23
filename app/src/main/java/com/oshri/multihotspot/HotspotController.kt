@@ -43,7 +43,10 @@ import com.oshri.multihotspot.model.suggestUsbLink
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.withSettingsOf
 import com.oshri.multihotspot.rc32.ConsoleReply
+import com.oshri.multihotspot.rc32.Rc32ConfigChange
+import com.oshri.multihotspot.rc32.Rc32Events
 import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import com.oshri.multihotspot.rc32.Rc32Status
 import com.oshri.multihotspot.rc32.UsbOps
 import com.oshri.multihotspot.service.HotspotService
@@ -1024,7 +1027,7 @@ object HotspotController {
             val k = UsbOps.freeRc32Octet(_config.value, _usb.value, engine.liveSubnets(), current)
                 ?: return@rc32Op "No free subnet in 192.168.170-249.x"
             _usbSwitching.update { it + (id to "Moving the RC32 to 192.168.$k.0/24... (about 15 s)") }
-            confirmed(engine.usbConsole(link.serial, UsbOps.moveSubnetCommand(k)))
+            consoleSet(link.serial, UsbOps.moveSubnetCommand(k))
         }
     }
 
@@ -1037,7 +1040,7 @@ object HotspotController {
         val s = UsbLink.normalizeSerial(serial) ?: return "'$serial' is not an RC32 serial number"
         val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
         return rc32Op(key, "Setting the RC32's password... (it restarts, about 15 s)") {
-            confirmed(engine.usbConsole(s, UsbOps.passwordCommand(newPass))) ?: run {
+            consoleSet(s, UsbOps.passwordCommand(newPass)) ?: run {
                 Rc32Manager.logins.set(s, Rc32Manager.logins.get(s).user, newPass)
                 null
             }
@@ -1190,7 +1193,49 @@ object HotspotController {
             val cfg = engine.usbConsole(link.serial, "config").json
             sendWanAdmin = cfg?.optJSONObject("usb")?.has("wan_admin") != true
         }
-        return confirmed(engine.usbConsole(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin)))
+        return consoleSet(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin))
+    }
+
+    /**
+     * Sends a "config set" [line] to the board with [serial] over its console: null if it confirmed (reported to the
+     * management server as rc32.config.changed), else why not. Hold [consoleLock].
+     */
+    private suspend fun consoleSet(serial: String, line: String): String? {
+        val r = engine.usbConsole(serial, line)
+        return confirmed(r) ?: run {
+            Rc32Events.configChanged(Rc32ConfigChange(serial, Rc32Events.VIA_CONSOLE, Rc32Events.consoleKeys(line), r.result != "OK saved, applied"))
+            null
+        }
+    }
+
+    /**
+     * Prepares the board with [serial] for management over its USB console ([Rc32Prepare]: Prepare for management,
+     * and the server's usb.pair). It needn't have a link, nor USB networking. Fails with a [Rc32Prepare.PrepareError].
+     */
+    suspend fun prepareRc32(serial: String, plan: Rc32Prepare.Plan): Result<Rc32Prepare.Outcome> {
+        val s = UsbLink.normalizeSerial(serial) ?: return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.INVALID, "'$serial' is not an RC32 serial number"))
+        if (_root.value != true) return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, USB_NEEDS_ROOT))
+        if (_usb.value?.device(s)?.tty == null) {
+            return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, "No RC32 $s with a USB console is plugged into this phone"))
+        }
+        val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
+        _usbSwitching.value[key]?.let { busy ->
+            return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.BUSY,
+                "Wait until the RC32 has finished: ${busy.substringBefore("...").replaceFirstChar { it.lowercase() }}"))
+        }
+        var outcome: Rc32Prepare.Outcome? = null
+        var failure: Rc32Prepare.PrepareError? = null
+        val err = rc32Op(key, "Preparing the RC32 for management... (it restarts, about 15 s)") {
+            try {
+                outcome = Rc32Prepare.run(s, plan, { line -> engine.usbConsole(s, line) }, Rc32Manager.logins)
+                null
+            } catch (e: Rc32Prepare.PrepareError) {
+                failure = e
+                e.message
+            }
+        }
+        outcome?.let { return Result.success(it) }
+        return Result.failure(failure ?: Rc32Prepare.PrepareError(Rc32Prepare.Kind.FAILED, err ?: "Something went wrong talking to the RC32"))
     }
 
     /** null if the board confirmed a "config set" ("OK saved, rebooting" / "OK saved, applied"), else why not. */

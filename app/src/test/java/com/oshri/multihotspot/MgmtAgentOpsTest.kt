@@ -19,6 +19,7 @@ import com.oshri.multihotspot.model.asProfile
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.withSettingsOf
 import com.oshri.multihotspot.netmap.PingResult
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -88,6 +89,17 @@ class MgmtAgentOpsTest {
         )
         override fun boardLogin(serial: String) = "admin" to "secret"
         override fun setBoardLogin(serial: String, user: String, pass: String) { login = Triple(serial, user, pass) }
+        var pairs = mutableListOf<Pair<String, Rc32Prepare.Plan>>()
+        var pairFailure: Rc32Prepare.PrepareError? = null
+        override suspend fun prepareBoard(serial: String, plan: Rc32Prepare.Plan): Rc32Prepare.Outcome {
+            pairs += serial to plan
+            pairFailure?.let { throw it }
+            return Rc32Prepare.Outcome(
+                serial, "1.9.0", "rc32", true,
+                JSONObject("""{"ok":true,"pub":"${"0f".repeat(32)}","kid":"1cef34fc577dad9f","fm":"$serial","proof":"${"f9".repeat(32)}","extra":1}"""),
+                null, listOf("sys.auto_update", "sys.admin_pass", "wifi.ap_pass"), true, true, null, "admin" to "Gen3ratedPassw0rd", "Rescue4pPassw0rd", null,
+            )
+        }
         var httpCalls = 0
         var replyHeaders: List<Pair<String, String>> = emptyList()
         override suspend fun http(method: String, url: String, headers: Map<String, String>, body: ByteArray?, contentType: String?, timeoutMs: Long): HttpAnswer {
@@ -474,6 +486,53 @@ class MgmtAgentOpsTest {
         assertEquals("forbidden", errorCode(req("node.http", """{"target":{"ip":"192.168.44.1"},"path":"/api/status"}""")))
         assertEquals("invalid", errorCode(req("node.http", """{"target":{"serial":"2884859DDD60"},"path":"/"}""")))
         assertEquals("unavailable", errorCode(req("node.http", """{"target":{"serial":"AABBCCDDEEFF"},"path":"/api/status"}""")))
+    }
+
+    @Test fun usbPairRelaysTheBoardsAnswerUnchanged() {
+        val pub = "7b".repeat(32)
+        val r = req("usb.pair", """{"serial":"28:84:85:9d:d8:ec","serverPub":"$pub"}""", timeoutMs = 60_000)
+        val d = r.getJSONObject("data")
+        // The board's answer as it gave it (extra keys too), the new logins for the server to keep.
+        assertEquals(1, d.getJSONObject("pair").getInt("extra"))
+        assertEquals("1cef34fc577dad9f", d.getJSONObject("pair").getString("kid"))
+        assertEquals("Gen3ratedPassw0rd", d.getJSONObject("login").getString("pass"))
+        assertEquals("Rescue4pPassw0rd", d.getString("apPass"))
+        assertTrue(d.getJSONObject("config").getBoolean("reboot"))
+        val (serial, plan) = host.pairs.single()
+        assertEquals("2884859DD8EC", serial)
+        assertEquals(Rc32Prepare.Plan(serverPub = pub), plan)
+        // The server's own passwords, and autoUpdate left as it is.
+        req("usb.pair", """{"serial":"2884859DD8EC","adminPass":"n3w-admin","apPass":"rescue-ap-1","autoUpdate":null}""", timeoutMs = 60_000)
+        assertEquals(Rc32Prepare.Plan(adminPass = "n3w-admin", apPass = "rescue-ap-1", autoUpdate = null), host.pairs.last().second)
+        req("usb.pair", """{"serial":"2884859DD8EC","setAdminPass":false,"setApPass":false,"autoUpdate":false}""", timeoutMs = 60_000)
+        assertEquals(Rc32Prepare.Plan(setAdminPass = false, setApPass = false, autoUpdate = false), host.pairs.last().second)
+    }
+
+    @Test fun usbPairRefusals() {
+        val pub = "7b".repeat(32)
+        for (bad in listOf(
+            "{}", """{"serial":"nope"}""", """{"serial":"2884859DD8EC","serverPub":"${pub.uppercase()}"}""",
+            """{"serial":"2884859DD8EC","serverPub":"abcd"}""", """{"serial":"2884859DD8EC","serverPub":5}""",
+            """{"serial":"2884859DD8EC","adminPass":"abc"}""", """{"serial":"2884859DD8EC","apPass":"short"}""",
+            """{"serial":"2884859DD8EC","setAdminPass":false,"adminPass":"n3w-admin"}""",
+            """{"serial":"2884859DD8EC","setApPass":"no"}""", """{"serial":"2884859DD8EC","autoUpdate":"on"}""",
+        )) {
+            assertEquals(bad, "invalid", errorCode(req("usb.pair", bad, timeoutMs = 60_000)))
+        }
+        // Four console exchanges take seconds each: a request that can't wait for them is refused up front.
+        assertEquals("invalid", errorCode(req("usb.pair", """{"serial":"2884859DD8EC"}""", timeoutMs = 15_000)))
+        assertTrue(host.pairs.isEmpty())
+        // No root: nothing to talk to the board with.
+        host.root = false
+        assertEquals("unavailable", errorCode(req("usb.pair", """{"serial":"2884859DD8EC"}""", timeoutMs = 60_000)))
+        host.root = true
+        // The board's refusals keep their codes.
+        for ((k, code) in listOf(Rc32Prepare.Kind.BUSY to "busy", Rc32Prepare.Kind.UNAVAILABLE to "unavailable", Rc32Prepare.Kind.FAILED to "failed")) {
+            host.pairFailure = Rc32Prepare.PrepareError(k, "The RC32 refused to pair: not now")
+            val r = req("usb.pair", """{"serial":"2884859DD8EC","serverPub":"$pub"}""", timeoutMs = 60_000)
+            assertEquals(code, errorCode(r))
+            assertEquals("The RC32 refused to pair: not now", r.getJSONObject("error").getString("message"))
+        }
     }
 
     @Test fun boardLogin() {
