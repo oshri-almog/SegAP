@@ -300,6 +300,7 @@ the unit is online).
 | POST `/nodes/:id/pair` | A | `{ setLogin?: true }` → `NodePairResult` `{ node, kid, method: "basic"\|"signed", login: "generated"\|"kept"\|"failed"\|null, message }`: pairs the unit (X25519, MGMT.md §6) through the phone it is reached through, which must be one an admin approved for it (403 `node_unapproved` for a phone approved only by reaching it first) and relay signed calls (409 `agent_unsigned`); signed with the current key when re-keying, else with the unit's login. While the unit runs its factory admin password (and `setLogin`), a random one is set (encrypted, with a revert timer) and kept as its login. Audited, failures included |
 | POST `/nodes/:id/prepare` | A | `{ pair?, setAdminPass?, setApPass?, autoUpdate? }` → `NodePrepareResult` `{ node, kid, fw, pairSkipped, config: { keys, applied, reboot, error } \| null, login: "set"\|null, apPass: "set"\|null, message }`: the RC32 on a phone's (or router's) USB, over its console (`usb.pair`, PROTOCOL.md): pairs it (the board's proof and kid checked before the key is stored), a new random admin password and rescue AP password (kept encrypted), automatic updates. Through an admin-approved agent with `usb.pair` (409 `agent_unsupported`) |
 | POST `/nodes/:id/login` | A | `{ confirm: true }` → `{ rev, message, pending, node }`: a new random admin password on the unit (signed, encrypted, revert timer), the unit's login once confirmed |
+| DELETE `/nodes/:id` | A | Forgets a unit that is gone (replaced, or a record left from firmware before 1.9 shared its factory MAC): its record, configurations and revisions, readings and links; nothing is sent to the unit, and reported again it comes back as a new unit → `{ ok: true }`. 409 `node_online` while it is online, 409 `node_paired` while the server holds its key (unpair it first, `forgetOnly` when it can't be reached), 409 `node_in_job` / `node_pending_confirm` while something waits on it. Audited `node.delete` |
 | POST `/nodes/:id/unpair` | A | `{ confirm: <the unit's name>, forgetOnly? }` → `{ node }`: signed POST /api/mgmt/unpair (marked `dangerous`), then the server forgets the key; `forgetOnly`: the key only (a unit reset or replaced) |
 | GET `/nodes/:id/channels` | V | query `region` (`US`…) → `{ region, source: "unit"\|"table", channels: [{ ch, bw, freqKhz, eirpDbm }] }`: the unit's own list (GET /api/channels) when it can be asked, else the firmware's table |
 | GET `/nodes/:id/series` | V | query `metric`, `from`, `to`, `bucket?` → `{ points }` |
@@ -416,7 +417,11 @@ nat?, dhcp?, dhcp_start?, dhcp_end?, lease_min? } }`). The AP's radio changes on
   whose AP is confirmed confirms its stations, each after a fresh read.
 
 **Template and rotation jobs**: the units go stations first (a unit after the units of the list it is the AP of), then as
-given, in waves of `waveSize`. Each unit's change (the template's leaves set over its configuration read fresh; for a
+given, in waves of at most `waveSize`; a unit never shares a wave with a unit the server reaches it through (the relay of
+its tunnel, or the board on the USB of the phone or router that reaches it by address), whose restart would cut it off
+mid-wave. A unit the server can't reach before anything was sent to it (offline, its phone not connected, the phone
+can't open the way to it) waits, `waiting` with the reason, and is tried again for up to 5 minutes before it fails.
+Each unit's change (the template's leaves set over its configuration read fresh; for a
 rotation a random 24-character admin password and a 16-character rescue AP password, the latter only on boards with
 Wi-Fi) goes with a revert timer and the confirmer confirms it once it reads it back; a unit the template changes nothing
 on is `skipped`. The next wave starts when every unit of the wave is confirmed or skipped; a failed or reverted unit

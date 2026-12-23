@@ -12,7 +12,7 @@ import { modals } from "@mantine/modals";
 import { IconCloudDownload, IconCpu, IconDownload, IconEraser, IconFileText, IconPower, IconRadar, IconRotate2, IconTrash, IconWifi } from "@tabler/icons-react";
 import { CONFIRM_S_DEFAULT, CONFIRM_S_MAX, CONFIRM_S_MIN, type NodeAction, type NodeInstallImageResult, type NodeSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { api, seg } from "../../api/client";
 import { notifyError, notifySuccess } from "../../api/errors";
 import { useFirmwareImages } from "../../api/firmware";
@@ -526,12 +526,75 @@ function FactoryResetDialog({ node, onClose }: { node: NodeSummary; onClose: () 
   );
 }
 
+function ForgetDialog({ node, onClose }: { node: NodeSummary; onClose: () => void }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [typed, setTyped] = useState("");
+  const forget = useMutation({
+    mutationFn: () => api.del<{ ok: true }>(`/nodes/${seg(node.id)}`),
+    meta: { silent: true },
+    onSuccess: () => {
+      notifySuccess(`${node.name} is forgotten.`, "Unit forgotten");
+      void qc.invalidateQueries({ queryKey: ["nodes"] });
+      onClose();
+      void navigate("/nodes", { replace: true });
+    },
+    onError: (e) => notifyError(e, "Not forgotten"),
+  });
+  return (
+    <Modal opened onClose={onClose} title={`Forget ${node.name}?`}>
+      <Stack gap="sm">
+        <Text size="sm">
+          The server removes the unit's record: its configurations and their history, its readings and its links. Nothing is sent to the unit.
+          If a phone or router reports it again, it comes back as a new unit.
+        </Text>
+        <TextInput label={`Type the unit's name (${node.name}) to confirm`} value={typed} onChange={(e) => setTyped(e.currentTarget.value)} data-autofocus />
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button color="red" leftSection={<IconEraser size={16} />} disabled={typed.trim() !== node.name} loading={forget.isPending} onClick={() => forget.mutate()}>
+            Forget unit
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+/** Forgetting a unit that is gone (admins; offline only, and unpaired: DELETE /nodes/:id). */
+function ForgetCard({ node }: { node: NodeSummary }) {
+  const [open, setOpen] = useState(false);
+  const paired = !!node.mgmt?.paired;
+  return (
+    <SectionCard title="Forget this unit">
+      <Group gap="sm" wrap="nowrap">
+        <Button color="red" variant="outline" leftSection={<IconEraser size={16} />} onClick={() => setOpen(true)} disabled={paired}>
+          Forget unit…
+        </Button>
+        <Text size="xs" c="dimmed">
+          {paired
+            ? "It is paired with this server: unpair it first (Overview tab, Management, Unpair; with \"Only forget the server's key\" when it can't be reached)."
+            : "Admins only, for a unit that is gone (replaced, or a record left from older firmware): the server removes its record and history."}
+        </Text>
+      </Group>
+      {open && <ForgetDialog node={node} onClose={() => setOpen(false)} />}
+    </SectionCard>
+  );
+}
+
 export function NodeActions({ node }: { node: NodeSummary }) {
   const { isOperator, isAdmin } = useRole();
   const reboot = useAction(node.id);
   const [resetting, setResetting] = useState(false);
   if (!isOperator) return <InfoAlert>Actions (reboot, ping, scan, log, firmware) are for operators and admins.</InfoAlert>;
-  if (!node.manageable) return <ReadOnlyExplanation node={node} />;
+  const forget = isAdmin && !node.online ? <ForgetCard node={node} /> : null;
+  if (!node.manageable) {
+    return (
+      <Stack gap="md">
+        <ReadOnlyExplanation node={node} />
+        {forget}
+      </Stack>
+    );
+  }
   const unapproved = unapprovedReason(node);
   const disabled = !node.online || !!unapproved;
 
@@ -589,6 +652,7 @@ export function NodeActions({ node }: { node: NodeSummary }) {
           {resetting && <FactoryResetDialog node={node} onClose={() => setResetting(false)} />}
         </SectionCard>
       )}
+      {forget}
     </Stack>
   );
 }

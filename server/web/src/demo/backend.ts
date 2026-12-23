@@ -445,6 +445,7 @@ export class DemoBackend {
       return null;
     };
     if (sub === "" && m === "GET") return ok(nodeDetail(w, x));
+    if (sub === "" && m === "DELETE") return demoRefusal("units can't be forgotten in the demo");
     if (sub === "" && m === "PATCH") {
       if (isObj(b["credentials"])) {
         this.audit("node.credentials", "node", x.id, `set the admin login of ${x.name}`);

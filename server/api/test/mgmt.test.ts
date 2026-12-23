@@ -23,7 +23,7 @@ let sim: SimAgent;
 let apId = "";
 let staId = "";
 let deviceId = "";
-const USB = "2884859DDD60";
+const USB = "0E5EA100DD60";
 
 /** The simulated boards' saved configs. */
 const boards = () => (sim as unknown as { boardConfigs: Record<string, any> }).boardConfigs;
@@ -75,7 +75,7 @@ describe("what 1.9 units report", () => {
     expect(ap.manageable).toBe(true);
     expect(ap.manage).toMatchObject({ path: "basic", reason: "unpaired" });
     expect(ap.mgmt.defaultPass).toBe(true);
-    expect(ap.factoryMac).toBe("28:84:85:9D:DD:60");
+    expect(ap.factoryMac).toBe("0E:5E:A1:00:DD:60");
   });
 
   it("the station beyond it: capable (the clients list says so, with its factory MAC), read-only until paired", async () => {
@@ -84,7 +84,7 @@ describe("what 1.9 units report", () => {
     expect(sta.manageable).toBe(false);
     expect(sta.manage.reason).toBe("unpaired");
     expect(sta.manage.message).toMatch(/pair/);
-    expect(sta.factoryMac).toBe("28:84:85:9D:DD:C4");
+    expect(sta.factoryMac).toBe("0E:5E:A1:00:DD:C4");
     // its unsigned admin is refused (remote admin off), in words that say what to do
     const r = await t.api("GET", `/api/v1/nodes/${staId}/config`, undefined, "op");
     expect(r.status).toBe(409);
@@ -455,7 +455,7 @@ describe("parent pairing over HaLow and the station's address", () => {
     // an impostor at the new address cannot prove the key
     sim.httpHook = (a) => ((a["target"] as { ip?: string }).ip === "192.168.150.140" && a["path"] === "/api/mgmt"
       ? { status: 200, contentType: "application/json", headers: { "X-HLR-RSig": "0".repeat(64) },
-        body: JSON.stringify({ api: 1, fw: "1.9.0", board: "rc32", fm: "2884859DDDC4", paired: true, kid: held.mgmt_kid, boot: "1", nonce: "a".repeat(24) }) }
+        body: JSON.stringify({ api: 1, fw: "1.9.0", board: "rc32", fm: "0E5EA100DDC4", paired: true, kid: held.mgmt_kid, boot: "1", nonce: "a".repeat(24) }) }
       : null);
     await poller.pollOnce(true);
     expect((await getNodeRow(t.ctx.db, staId))!.ip).toBe("192.168.150.100");
@@ -510,6 +510,28 @@ describe("unpairing and phones that cannot sign", () => {
     expect(sim.units["remote"]!.paired).toBe(false);
     expect(sim.httpCalls.filter((c) => c["path"] === "/api/mgmt/unpair").at(-1)!["dangerous"]).toBe(true);
     expect((await auditOf(staId)).find((a) => a.action === "node.mgmt.unpair")?.details.ok).toBe(true);
+  });
+
+  it("forgets a unit that is gone (admins): never one online or paired; its readings go with it", async () => {
+    // a record no phone reports any more (a board from before HaLowRouter 1.9 shared its factory MAC), never paired
+    const ghost = (await t.ctx.db.query(
+      `INSERT INTO nodes (hostname, halow_mac, first_seen_at, last_seen_at) VALUES ('old-sta', '78:00:00:00:99:01', now() - interval '2 days',
+         now() - interval '3 hours') RETURNING id`)).rows[0].id as string;
+    await t.ctx.db.query("INSERT INTO node_samples (time, node_id) VALUES (now() - interval '3 hours', $1)", [ghost]);
+    expect((await t.api("DELETE", `/api/v1/nodes/${ghost}`, undefined, "op")).status).toBe(403);
+    const online = await t.api("DELETE", `/api/v1/nodes/${apId}`);
+    expect([online.status, online.json.error.code]).toEqual([409, "node_online"]);
+    // paired (its key would go with it): unpair first
+    await t.ctx.db.query("UPDATE nodes SET mgmt_key_enc = 'x' WHERE id = $1", [ghost]);
+    const paired = await t.api("DELETE", `/api/v1/nodes/${ghost}`);
+    expect([paired.status, paired.json.error.code]).toEqual([409, "node_paired"]);
+    await t.ctx.db.query("UPDATE nodes SET mgmt_key_enc = NULL WHERE id = $1", [ghost]);
+    const r = await t.api("DELETE", `/api/v1/nodes/${ghost}`);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect((await t.api("GET", `/api/v1/nodes/${ghost}`)).status).toBe(404);
+    expect((await t.ctx.db.query("SELECT count(*)::int AS n FROM node_samples WHERE node_id = $1", [ghost])).rows[0].n).toBe(0);
+    expect((await t.api("GET", "/api/v1/audit?limit=50")).json.entries.some((a: { action: string; targetId: string }) =>
+      a.action === "node.delete" && a.targetId === ghost)).toBe(true);
   });
 
   it("a factory reset erases the unit's key: the server sees the mismatch and an admin pairs again", async () => {

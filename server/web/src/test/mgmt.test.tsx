@@ -56,6 +56,34 @@ describe("signed management in the UI", { timeout: 60_000 }, () => {
     expect(writes("POST", "/api/v1/nodes/n1/unpair")[0]!.body).toEqual({ confirm: "BASE", forgetOnly: false });
   });
 
+  it("an offline unit that is gone: an admin forgets it with its name typed, and the units list opens", async () => {
+    const gone: NodeSummary = { ...base, online: false, manageable: false, fw: "1.6.0", mgmt: null };
+    serve(gone);
+    await renderAt("/nodes/n1/actions");
+    fireEvent.click(await screen.findByRole("button", { name: "Forget unit…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Forget BASE?" });
+    const go = within(dialog).getByRole("button", { name: "Forget unit" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText(/Type the unit's name/), { target: { value: "BASE" } });
+    fireEvent.click(go);
+    await vi.waitFor(() => expect(writes("DELETE", "/api/v1/nodes/n1")).toHaveLength(1));
+    await vi.waitFor(() => expect(window.location.pathname).toBe("/nodes"));
+  });
+
+  it("an offline unit still paired is unpaired first: Forget says where", async () => {
+    serve({ ...signed, online: false });
+    await renderAt("/nodes/n1/actions");
+    expect(await screen.findByText(/unpair it first \(Overview tab, Management, Unpair/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Forget unit…" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("an online unit has no Forget", async () => {
+    serve(signed);
+    await renderAt("/nodes/n1/actions");
+    await screen.findByRole("button", { name: "Restart unit" });
+    expect(screen.queryByRole("button", { name: "Forget unit…" })).toBeNull();
+  });
+
   it("an unpaired 1.9 unit: read-only until it is paired, and Pair waits for an admin to approve its phone", async () => {
     serve(unpaired);
     await renderAt("/nodes/n2");

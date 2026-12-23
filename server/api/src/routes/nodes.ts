@@ -471,6 +471,34 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   /**
+   * Forgets a unit that is gone (a board replaced, a record left from before HaLowRouter 1.9 shared its factory MAC):
+   * its record, configurations, revisions, readings and links. Only while it is offline, holds no management key of
+   * this server (unpair it first; "the server's key only" when it can't be reached) and has nothing waiting or
+   * running. Reported again later, it comes back as a new unit.
+   */
+  app.delete("/api/v1/nodes/:id", async (req) => {
+    const me = requireRole(req, "admin");
+    const id = idParam(req);
+    const n = await mustExist(id);
+    const name = unitName(n);
+    if (n.online) throw new HttpError(409, "node_online", `${name} is online: only a unit that is gone can be forgotten`);
+    if (n.mgmt_key_enc) {
+      throw new HttpError(409, "node_paired", `${name} is paired with this server: unpair it first (its Actions tab; "the server's key only" when it can't be reached)`);
+    }
+    const blocked = pendingBlock(n);
+    if (blocked) throw blocked;
+    await tx(ctx.db, async (c) => {
+      // the readings have no foreign key (hypertables): the rest goes with the unit (ON DELETE CASCADE / SET NULL)
+      await c.query("DELETE FROM node_samples WHERE node_id = $1", [id]);
+      await c.query("DELETE FROM link_samples WHERE child_id = $1 OR parent_id = $1", [id]);
+      await c.query("DELETE FROM nodes WHERE id = $1", [id]);
+    });
+    await audit(ctx.db, { userId: me.id, action: "node.delete", targetType: "node", targetId: id, summary: `forgot ${name}`,
+      details: { hostname: n.hostname, factoryMac: n.factory_mac, halowMac: n.halow_mac, lastSeenAt: n.last_seen_at }, ip: req.ip });
+    return { ok: true };
+  });
+
+  /**
    * The HaLow channels of a region: the unit's own list (GET /api/channels?region=) when it can be asked, else the
    * server's copy of the firmware's table.
    */
