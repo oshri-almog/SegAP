@@ -322,6 +322,27 @@ board sees it): a new lease replaces the old one.
 - The token is a secret: never logged, never in an error message. The agent keeps nothing of it after the call.
 - `data` as for any target (`status`, `body`/`bodyB64`, `headers` with the `X-HLR-*` answer headers).
 
+### Firmware images from the server (cap `node.blob`)
+
+HaLowRouter 1.10 (`sys.caps.mgmt.ota`) takes a signed upload (`POST /api/ota?size=&sha256=[&confirm_s=]`, HaLowRouter
+`docs/MGMT.md` §12): the image as the file part of `multipart/form-data`, its length and SHA-256 in the signed arguments.
+The server hands the image to the agent in pieces first, then has the agent upload it to the unit.
+
+| op | args | data |
+|---|---|---|
+| `node.blob.put` | `blobId` (1-64 `[A-Za-z0-9._:-]`), `size` (bytes, 1-8 388 608), `sha256` (64 lowercase hex), `offset`, `data` (base64, at most 196 608 bytes decoded) | `{ "blobId", "received", "complete" }`: the piece is written at `offset` (pieces in order: `offset` must equal what was received so far, else `invalid` with `details: { received }`); `complete` once `received == size` and the SHA-256 matched (a mismatch: `invalid`, the blob is dropped) |
+| `node.blob.drop` | `blobId` | `{ "dropped": bool }` |
+
+- At most 2 blobs held, 8 MiB each, kept in the agent's own temporary storage (the app's cache; segapd's `/tmp`, or SegAP
+  storage on a router with little RAM), dropped 15 minutes after their last piece or use, and when the agent restarts.
+- **Using a blob:** `node.http` with `"bodyBlob": { "blobId", "field": "firmware", "filename": "<name>.bin" }` (instead of
+  `body`), method POST, path `/api/ota` only (else `invalid`), a complete blob (else `invalid`), `X-HLR-Auth` required.
+  The agent sends `multipart/form-data` with its own boundary, the blob as the file part named `field`, a correct
+  `Content-Length`; the query (`size`, `sha256`, `confirm_s`) is the server's, sorted as for any request. The unit checks
+  the length and hash itself before it switches images. Timeout up to 300 s for this call (`timeoutMs`); the agent
+  keeps the blob afterwards (the server drops it).
+- `data` as for any `node.http`: the unit's signed answer.
+
 ### Pre-signed confirms (cap `node.confirm`)
 
 HaLowRouter's commit-confirm (MGMT.md §8) reverts a change unless the server confirms it in time. The server confirms
