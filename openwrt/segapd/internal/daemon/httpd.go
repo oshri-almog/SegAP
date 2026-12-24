@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -42,9 +43,20 @@ const (
 
 var methodRe = regexp.MustCompile(`^[a-z][a-z_-]{0,39}$`)
 
+// localListen is plain TCP, never Multipath TCP. Go listens with MPTCP by default (since 1.24) when the kernel has
+// it, and GL's kernel for the GL-AXT1800 (5.4, ipq60xx) has an incomplete MPTCP backport ("mptcp need to implement
+// this function: subflow_v4_init_req"): a plain TCP client (BusyBox nc, uclient-fetch) connected, then got EPERM
+// or no answer, so every fastcall.sh call failed there (a USB link's lease never reached segapd).
+func localListen() net.ListenConfig {
+	var lc net.ListenConfig
+	lc.SetMultipathTCP(false)
+	return lc
+}
+
 // startHTTP listens on 127.0.0.1 and writes the token and port files.
 func (d *Daemon) startHTTP() (net.Listener, error) {
-	ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(d.HTTPPort)))
+	lc := localListen()
+	ln, err := lc.Listen(context.Background(), "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(d.HTTPPort)))
 	if err != nil {
 		return nil, err
 	}

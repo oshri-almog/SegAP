@@ -496,7 +496,7 @@ network, each network with its own subnet and rules, a Tailscale node per networ
 USB, and the management server. Routers appear with the phones on the server. It has its own pages in LuCI
 (Services → SegAP) and in GL.iNet's web UI (Applications → SegAP), and it upgrades itself from a release (from LuCI,
 the GL page or the server). Install it with one command on the router: see [openwrt/README.md](openwrt/README.md)
-and the release [openwrt-v0.7.0-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.7.0-1).
+and the release [openwrt-v0.8.0-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.8.0-1).
 
 ## Requirements
 

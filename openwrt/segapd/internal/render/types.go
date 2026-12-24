@@ -40,6 +40,8 @@ type Radio struct {
 	Channel  string `json:"channel"`
 	Htmode   string `json:"htmode"`
 	Txpower  string `json:"txpower,omitempty"`
+	// BeaconInt is the radio's beacon_int ("" = the default, 100).
+	BeaconInt string `json:"beaconInt,omitempty"`
 	// Ifaces are the router's own enabled wifi-ifaces on this radio (not SegAP's).
 	Ifaces []WifiIface `json:"ifaces,omitempty"`
 }
@@ -228,8 +230,8 @@ type Port struct {
 // Rule is an ip rule SegAP owns.
 type Rule struct {
 	Pref     int    `json:"pref"`
-	To       string `json:"to,omitempty"` // a destination prefix ("" = all)
-	Iif      string `json:"iif"`
+	To       string `json:"to,omitempty"`  // a destination prefix ("" = all)
+	Iif      string `json:"iif,omitempty"` // "" = any (only the local rules, below)
 	Table    string `json:"table"`
 	Suppress bool   `json:"suppress,omitempty"` // suppress_prefixlength 0
 }
@@ -240,7 +242,10 @@ func (r Rule) Args() []string {
 	if r.To != "" {
 		a = append(a, "to", r.To)
 	}
-	a = append(a, "iif", r.Iif, "lookup", r.Table)
+	if r.Iif != "" {
+		a = append(a, "iif", r.Iif)
+	}
+	a = append(a, "lookup", r.Table)
 	if r.Suppress {
 		a = append(a, "suppress_prefixlength", "0")
 	}
@@ -416,11 +421,18 @@ func RulePref(n int) int { return 960 + n }
 // uplinks' own subnets) in the main table, before its table's default route.
 func MainRulePref(n int) int { return 940 + n }
 
+// LocalRulePref is the pref of the rule that sends traffic to group n's subnet (replies to its clients, from the
+// router and from the internet) to the main table, where its bridge is: before any policy table that could catch
+// it first, such as the router's own Tailscale accepting a tailnet route that covers the subnet (table 52, rule
+// 5270 upstream, 1370 on GL). GL keeps its own LANs local the same way (pref 0 "to 192.168.8.0/24 lookup main").
+func LocalRulePref(n int) int { return 890 + n }
+
 // Owned rule prefs and tables (for cleanup of leftovers).
 const (
-	MainPrefFirst, MainPrefLast = 941, 948
-	PrefFirst, PrefLast         = 961, 968
-	TableFirst, TableLast       = 61101, 61108
+	LocalPrefFirst, LocalPrefLast = 891, 898
+	MainPrefFirst, MainPrefLast   = 941, 948
+	PrefFirst, PrefLast           = 961, 968
+	TableFirst, TableLast         = 61101, 61108
 )
 
 // BridgeMAC is the fixed, locally administered MAC of group id's bridge.

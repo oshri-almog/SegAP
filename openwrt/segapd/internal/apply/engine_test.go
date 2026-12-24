@@ -368,7 +368,9 @@ func TestStopRemovesEverything(t *testing.T) {
 	f, e := router(t, si)
 	before := map[string]string{"wireless": f.UCI.Show("wireless"), "firewall": f.UCI.Show("firewall")}
 	mustApply(t, e, planFor(t, cfgJSON("", groupSpec{"g1", "Home", "10", `,"uplink":"wan"`}, groupSpec{"g2", "Guest", "20", ""}), si))
-	f.Queries["ip -4 rule show"] = "0:\tfrom all lookup local\n941:\tfrom all iif br-sg-g1 lookup main suppress_prefixlength 0\n" +
+	f.Queries["ip -4 rule show"] = "0:\tfrom all lookup local\n0:\tfrom all to 192.168.8.0/24 lookup main\n" +
+		"891:\tfrom all to 192.168.10.0/24 lookup main\n892:\tfrom all to 192.168.20.0/24 lookup main\n" +
+		"941:\tfrom all iif br-sg-g1 lookup main suppress_prefixlength 0\n" +
 		"961:\tfrom all iif br-sg-g1 lookup 61101\n1001:\tfrom all iif wan lookup 1\n1370:\tfrom all lookup 52\n"
 	f.Queries["ip -4 route show table all"] = "default via 192.168.112.1 dev wan table 61101\ndefault via 192.168.112.1 dev wan table 1\n"
 	f.Queries["nft list tables"] = "table inet fw4\ntable inet segap\n"
@@ -385,12 +387,13 @@ func TestStopRemovesEverything(t *testing.T) {
 		"wifi reload radio0", "ip link del br-sg-g1", "ip link del br-sg-g2", "ip rule del pref 941 iif br-sg-g1 lookup main suppress_prefixlength 0",
 		"ip rule del pref 961 iif br-sg-g1 lookup 61101", "ip route flush table 61101", "rm -f /tmp/dnsmasq.d/segap.conf",
 		"/etc/init.d/dnsmasq restart", "fw4 reload", "nft delete table inet segap", "rm -f /etc/segap/radio-orig.json",
+		"ip rule del pref 891 to 192.168.10.0/24 lookup main", "ip rule del pref 892 to 192.168.20.0/24 lookup main",
 	} {
 		if !f.HasCall(want) {
 			t.Errorf("missing %q:\n%s", want, calls(f))
 		}
 	}
-	for _, never := range []string{"ip rule del pref 1001", "ip rule del pref 1370", "ip route flush table 1\n", "wifi reload radio1"} {
+	for _, never := range []string{"ip rule del pref 0 ", "ip rule del pref 1001", "ip rule del pref 1370", "ip route flush table 1\n", "wifi reload radio1"} {
 		if f.HasCall(never) {
 			t.Errorf("touched what isn't SegAP's: %q", never)
 		}
@@ -564,5 +567,125 @@ func TestTurnsOnForwarding(t *testing.T) {
 	mustApply(t, e, planFor(t, strings.Replace(two(""), `"ssid":"SegAP"`, `"ssid":"X"`, 1), si))
 	if f.HasCall("echo 1 > /proc/sys/net/ipv4/ip_forward") {
 		t.Fatal("written again")
+	}
+}
+
+// wifiStatus is `ubus call network.wireless status` with the router's own AP and SegAP's on radio0.
+const wifiStatus = `{"radio0":{"up":true,"pending":false,"interfaces":[` +
+	`{"section":"default_radio0","ifname":"wlan0","config":{"mode":"ap"}},` +
+	`{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}},` +
+	`{"section":"guest2g","config":{"mode":"ap","disabled":true}}]},` +
+	`"radio1":{"up":true,"interfaces":[{"section":"default_radio1","ifname":"wlan1","config":{"mode":"ap"}}]}}`
+
+func TestWifiThatComesBackKeepsTheApply(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiStatus
+	f.Queries["ubus list hostapd.*"] = "hostapd.wlan0\nhostapd.segap-2g\nhostapd.wlan1\n"
+	mustApply(t, e, planFor(t, two(""), si))
+}
+
+func TestWifiThatDoesNotComeBackFailsTheApply(t *testing.T) {
+	// A GL-AXT1800 (ath11k): hostapd can't add SegAP's network and gives up on the radio, the router's own Wi-Fi
+	// (wlan0) with it. The apply fails at once on hostapd's "Interface initialization failed".
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiStatus
+	f.Queries["ubus list hostapd.*"] = "hostapd.wlan1\n"
+	logs := 0
+	q := f.OnQuery
+	f.OnQuery = func(argv []string) (string, bool) {
+		if len(argv) == 1 && argv[0] == "logread" {
+			logs++
+			if logs == 1 { // before the reload
+				return "Thu Dec 24 12:16:27 2026 daemon.info hostapd: wlan1: STA x WPA: group key handshake completed (RSN)\n", true
+			}
+			return "Thu Dec 24 12:20:53 2026 daemon.err hostapd: Could not set interface segap-2g flags (UP): Resource busy\n" +
+				"Thu Dec 24 12:20:53 2026 daemon.err hostapd: Failed to add BSS (BSSID=96:83:c4:25:9e:3a)\n" +
+				"Thu Dec 24 12:20:53 2026 daemon.err hostapd: Interface initialization failed\n", true
+		}
+		if q != nil {
+			return q(argv)
+		}
+		return "", false
+	}
+	f.Queries["uci -q get wireless.radio0.beacon_int"] = "20\n"
+	slept := 0
+	e.Sleep = func(time.Duration) { slept++ }
+	_, err := e.Apply(planFor(t, two(""), si))
+	if err == nil || !strings.Contains(err.Error(), "didn't come back") || !strings.Contains(err.Error(), "wlan0, segap-2g") ||
+		!strings.Contains(err.Error(), "Resource busy") || !strings.Contains(err.Error(), "radio0's beacon interval is 20") || slept != 0 {
+		t.Fatalf("%v (slept %d)", err, slept)
+	}
+}
+
+func TestWifiStillStartingIsWaitedForThenFails(t *testing.T) {
+	// No failure in the log: the check waits for WifiWait, then the apply fails.
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiStatus
+	f.Queries["ubus list hostapd.*"] = "hostapd.wlan0\nhostapd.wlan1\n"
+	clk := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return clk }
+	e.Sleep = func(d time.Duration) { clk = clk.Add(d) }
+	e.WifiWait = 5 * time.Second
+	_, err := e.Apply(planFor(t, two(""), si))
+	if err == nil || !strings.Contains(err.Error(), "hostapd doesn't run segap-2g") || !clk.After(time.Date(2026, 12, 24, 12, 0, 4, 0, time.UTC)) {
+		t.Fatalf("%v at %v", err, clk)
+	}
+}
+
+func TestALowBeaconIntervalOnASharedRadioIsWarnedAbout(t *testing.T) {
+	// The GL-AXT1800's radios run the router's own Wi-Fi with beacon_int 20: ath11k refuses a second network then.
+	si := mt1300(t)
+	si.Radios[0].Ifaces = []render.WifiIface{{Section: "default_radio0", Mode: "ap", Ifname: "wlan0", Network: "lan"}}
+	si.Radios[0].BeaconInt = "20"
+	p := planFor(t, two(""), si)
+	if !strings.Contains(strings.Join(p.Warnings, "\n"), "radio0's beacon interval is 20") {
+		t.Fatalf("%q", p.Warnings)
+	}
+	si.Radios[0].BeaconInt = "100"
+	if p := planFor(t, two(""), si); strings.Contains(strings.Join(p.Warnings, "\n"), "beacon interval") {
+		t.Fatalf("%q", p.Warnings)
+	}
+}
+
+// The router's own Tailscale can accept a tailnet route that covers a group's subnet (another SegAP sharing the
+// same default 192.168.10.0/24, say): its "lookup 52" rule comes before main, and replies to the group's clients
+// went into the tunnel (GL-AXT1800: DHCP worked, nothing else). Each group's subnet is looked up in main first.
+func TestTrafficToAGroupStaysOnItsBridge(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	mustApply(t, e, planFor(t, two(""), si))
+	for _, want := range []string{"ip rule add pref 891 to 192.168.10.0/24 lookup main", "ip rule add pref 892 to 192.168.20.0/24 lookup main"} {
+		if !f.HasCall(want) {
+			t.Fatalf("missing %q:\n%s", want, calls(f))
+		}
+	}
+	// Applying the same groups again changes nothing; dropping one removes only its rule.
+	f.Reset()
+	mustApply(t, e, planFor(t, two(""), si))
+	if strings.Contains(calls(f), "ip rule") {
+		t.Fatalf("calls:\n%s", calls(f))
+	}
+	f.Reset()
+	mustApply(t, e, planFor(t, cfgJSON("", groupSpec{"g1", "Home", "10", ""}), si))
+	if !f.HasCall("ip rule del pref 892 to 192.168.20.0/24 lookup main") || strings.Contains(calls(f), "pref 891") {
+		t.Fatalf("calls:\n%s", calls(f))
+	}
+}
+
+func TestLocalRulesAreOwned(t *testing.T) {
+	rules := system.ParseIPRules("891:\tfrom all to 192.168.10.0/24 lookup main\n0:\tfrom all to 192.168.8.0/24 lookup main\n" +
+		"895:\tfrom all lookup main\n896:\tfrom all to 10.0.0.0/8 lookup 52\n897:\tfrom all to 10.1.0.0/16 iif eth0 lookup main\n")
+	want := []bool{true, false, false, false, false}
+	for i, r := range rules {
+		if ownRule(r) != want[i] {
+			t.Errorf("%s: own %v", r.Text, !want[i])
+		}
+	}
+	args := strings.Join(render.Rule{Pref: rules[0].Pref, To: rules[0].To, Iif: rules[0].Iif, Table: rules[0].Table}.Args(), " ")
+	if args != "pref 891 to 192.168.10.0/24 lookup main" {
+		t.Errorf("%s", args)
 	}
 }

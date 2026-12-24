@@ -75,8 +75,13 @@ case "$MAJOR" in ''|*[!0-9]*) MAJOR=0 ;; esac
 [ "$MAJOR" -ge 22 ] || [ "$REL" = SNAPSHOT ] || die "OpenWrt $REL: SegAP needs 22.03 or newer"
 
 ARCH=$(opkg print-architecture 2>/dev/null | awk '$2 != "all" && $2 != "noarch" { a = $2 } END { print a }')
-FULL_ARCH=0
-case "$ARCH" in mipsel_24kc|mips_24kc) FULL_ARCH=1 ;; esac
+# FULL_ARCH: a segap ipk (the full edition on flash) is built for it. LAUNCH_ARCH: a segapd the launcher runs from
+# storage: the MIPS ones, and every aarch64_* router with the one static arm64 build (BIN_ARCH).
+FULL_ARCH=0; LAUNCH_ARCH=0; BIN_ARCH=$ARCH
+case "$ARCH" in
+	mipsel_24kc|mips_24kc) FULL_ARCH=1; LAUNCH_ARCH=1 ;;
+	aarch64_*) LAUNCH_ARCH=1; BIN_ARCH=aarch64 ;;
+esac
 
 overlay_kb() { df -k /overlay 2>/dev/null | awk 'NR == 2 { print $4 }'; }
 FLASH=$(overlay_kb); [ -n "$FLASH" ] || FLASH=$(df -k / | awk 'NR == 2 { print $4 }')
@@ -129,7 +134,7 @@ want ip-full 420
 # ---------------------------------------------------------------- the edition
 
 fits_full() { [ "$FULL_ARCH" = 1 ] && [ "$FLASH" -ge $((FULL_KB + need_kb + 20 + MARGIN_KB)) ]; }
-fits_launcher() { [ "$FULL_ARCH" = 1 ] && [ -n "$STORAGE" ] && [ "$FLASH" -ge $((LAUNCHER_KB + need_kb + 20)) ]; }
+fits_launcher() { [ "$LAUNCH_ARCH" = 1 ] && [ -n "$STORAGE" ] && [ "$FLASH" -ge $((LAUNCHER_KB + need_kb + 20)) ]; }
 fits_lite() { [ "$FLASH" -ge $((LITE_KB + need_kb)) ]; }
 
 if [ "$EDITION" = auto ]; then
@@ -139,8 +144,9 @@ if [ "$EDITION" = auto ]; then
 	elif fits_full; then EDITION=full
 	elif fits_launcher; then EDITION=launcher
 	elif fits_lite; then EDITION=lite
+		[ "$LAUNCH_ARCH" = 1 ] && [ -z "$STORAGE" ] && say "  The full edition runs on $ARCH from an SD card or USB drive (ext4, mounted under /mnt): none is mounted, so lite"
 	else
-		[ "$FULL_ARCH" = 1 ] || say "  There is no full edition for $ARCH yet (only mipsel_24kc and mips_24kc)."
+		[ "$LAUNCH_ARCH" = 1 ] || say "  There is no full edition for $ARCH yet (mipsel_24kc, mips_24kc, and aarch64 from an SD card or USB drive)."
 		[ -n "$STORAGE" ] || say "  No SD card or USB drive is mounted under /mnt (the full edition can run from one)."
 		die "not enough flash: ${FLASH} KB free; the lite edition needs about $((LITE_KB + need_kb)) KB"
 	fi
@@ -149,7 +155,7 @@ case "$EDITION" in
 	full) [ "$FULL_ARCH" = 1 ] || die "there is no full edition for $ARCH"
 		[ "$CURRENT" = segap ] || fits_full || die "the full edition needs about $((FULL_KB + need_kb + MARGIN_KB)) KB of flash; ${FLASH} KB are free (try --edition launcher with a USB drive or SD card, or lite)"
 		PKG=segap; FILE=segap_${V}_$ARCH.ipk ;;
-	launcher) [ "$FULL_ARCH" = 1 ] || die "there is no full edition for $ARCH"
+	launcher) [ "$LAUNCH_ARCH" = 1 ] || die "there is no full edition for $ARCH"
 		[ -n "$STORAGE" ] || die "the launcher runs the full edition from an SD card or USB drive: none is mounted under /mnt (ext4, $STORAGE_MIN_MB MB free)"
 		want kmod-veth 12; want kmod-tun 16
 		PKG=segap-launcher; FILE=segap-launcher_${V}_all.ipk ;;
@@ -253,7 +259,7 @@ else
 			else run opkg install "$WORK/$FILE" || die "could not install $FILE"
 			fi ;;
 		launcher)
-			BIN=segapd-$ARCH-unpacked
+			BIN=segapd-$BIN_ARCH-unpacked
 			get "$BIN"
 			run mkdir -p "$STORAGE/segap/bin" "$STORAGE/segap/pkg"
 			run cp "$WORK/$BIN" "$STORAGE/segap/bin/segapd.new"

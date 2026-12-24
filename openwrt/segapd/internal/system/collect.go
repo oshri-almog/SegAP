@@ -181,7 +181,7 @@ func RadiosFromUCI(sections []*UCISection) []render.Radio {
 		}
 		radios = append(radios, render.Radio{
 			Name: s.Name, Band: band, Disabled: s.Get("disabled") == "1",
-			Channel: s.Get("channel"), Htmode: s.Get("htmode"), Txpower: s.Get("txpower"),
+			Channel: s.Get("channel"), Htmode: s.Get("htmode"), Txpower: s.Get("txpower"), BeaconInt: s.Get("beacon_int"),
 		})
 	}
 	for _, s := range sections {

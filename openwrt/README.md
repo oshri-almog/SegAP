@@ -6,8 +6,13 @@ node (an exit node, or the network shared with your tailnet). HaLowRouter boards
 both directions, and the router can be managed from the SegAP management server like a phone.
 
 It runs on OpenWrt 22.03 and newer, GL.iNet firmware 4.x included. Tested on a GL-MT1300 (MT7621, 4 MB of flash free),
-a GL-AR300M (ath79, 128 MB of RAM, about 180 KB of flash free, a USB drive) and a GL-MT300N (MT7620, 64 MB of RAM, plain
-OpenWrt 24.10, a USB drive). A router with 64 MB of RAM runs SegAP and its HaLow boards from a USB drive, but a Tailscale
+a GL-AR300M (ath79, 128 MB of RAM, about 180 KB of flash free, a USB drive), a GL-MT300N (MT7620, 64 MB of RAM, plain
+OpenWrt 24.10, a USB drive) and a GL-AXT1800 (ARM64, GL firmware 4.8 on OpenWrt 23.05, an SD card). On the GL-AXT1800 (ath11k) a radio carrying the
+router's own Wi-Fi runs SegAP's network only with a beacon interval of 100 (it was 20 there: the driver then refuses a
+second network); SegAP warns about that, and an apply whose Wi-Fi doesn't come back is rolled back at once. An RC32
+works plugged straight into its USB port; on an extension cable with an Ethernet hat on the board, or through a USB hub,
+the board's USB link kept failing. Its GL kernel has a broken Multipath TCP backport, so segapd's local API listens with
+plain TCP (Go would use MPTCP there by default). A router with 64 MB of RAM runs SegAP and its HaLow boards from a USB drive, but a Tailscale
 node doesn't fit next to it (tailscaled ran out of RAM and kept reading its code from the drive), so such a router can't
 reach the management server by itself.
 
@@ -16,7 +21,7 @@ reach the management server by itself.
 On the router, as root (SSH):
 
 ```sh
-wget -O /tmp/install.sh https://github.com/oshri-almog/SegAP/releases/download/openwrt-v0.7.0-1/install.sh
+wget -O /tmp/install.sh https://github.com/oshri-almog/SegAP/releases/download/openwrt-v0.8.0-1/install.sh
 sh /tmp/install.sh --dry-run     # what it would do, nothing changed
 sh /tmp/install.sh               # install
 ```
@@ -29,7 +34,7 @@ The installer looks at the router and picks the edition that fits:
 | Edition | Package | When | What you get |
 |---|---|---|---|
 | **Full** | `segap` | about 2.6 MB of flash free (MT7621 or ath79 MIPS) | everything |
-| **Full, from storage** | `segap-launcher` | little flash, but an SD card or USB drive (ext4) mounted under `/mnt` | everything, with segapd and LuCI's pages on the drive (a few KB on flash) |
+| **Full, from storage** | `segap-launcher` | little flash (MIPS), or any ARM64 router (`aarch64_*`), with an SD card or USB drive (ext4) mounted under `/mnt` | everything, with segapd and LuCI's pages on the drive (a few KB on flash) |
 | **Lite** | `segap-lite` | little flash and no drive (any architecture; needs `lua-eco`, which GL firmware has) | networks, multi-password Wi-Fi, HaLow boards, management; no Tailscale node per network |
 
 It also installs the LuCI pages (from flash when there is room, from the drive with the launcher) and, on GL.iNet

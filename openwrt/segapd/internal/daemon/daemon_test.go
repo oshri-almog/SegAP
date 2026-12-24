@@ -364,3 +364,12 @@ func TestMgmtMethods(t *testing.T) {
 		t.Fatal("connect without an enrollment")
 	}
 }
+
+// The local API never listens with Multipath TCP: GL's GL-AXT1800 kernel breaks plain TCP clients of an MPTCP
+// listener, and fastcall.sh (BusyBox nc, uclient-fetch) is plain TCP.
+func TestLocalAPIIsPlainTCP(t *testing.T) {
+	lc := localListen()
+	if lc.MultipathTCP() {
+		t.Fatal("the local API would listen with Multipath TCP")
+	}
+}

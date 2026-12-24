@@ -276,3 +276,30 @@ func TestRedirectsAreFollowed(t *testing.T) {
 		t.Fatalf("file: %v", err)
 	}
 }
+
+func TestLauncherEditionOnAarch64(t *testing.T) {
+	// A GL-AXT1800 (GL's aarch64_cortex-a53_neon-vfpv4): the launcher gets the one arm64 segapd; the full edition
+	// on flash isn't built for it.
+	bin := []byte("segapd 0.6.0-1 arm64")
+	srv := release(t, map[string][]byte{"segap-launcher_0.6.0-1_all.ipk": []byte("launcher ipk"), "segapd-aarch64-unpacked": bin})
+	f := system.NewFake()
+	installed(f, "segap-launcher")
+	o := opts(t, srv, "aarch64_cortex-a53_neon-vfpv4")
+	o.Storage = t.TempDir() + "/segap"
+	plan, err := Start(f, o, "0.6.0-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Files) != 2 || plan.Files[1].Name != "segapd-aarch64-unpacked" || plan.Files[1].Role != "bin" {
+		t.Fatalf("plan %+v", plan)
+	}
+	if got := wait(t, f, o); got.Phase != "started" {
+		t.Fatalf("fetch %+v", got)
+	}
+	if data, err := os.ReadFile(o.Storage + "/bin/segapd.new"); err != nil || string(data) != string(bin) {
+		t.Fatalf("segapd.new: %v", err)
+	}
+	if BinArch("mipsel_24kc") != "mipsel_24kc" || !LauncherArch("aarch64_cortex-a53") || FullArch("aarch64_cortex-a53") || LauncherArch("arm_cortex-a7") {
+		t.Error("arches")
+	}
+}

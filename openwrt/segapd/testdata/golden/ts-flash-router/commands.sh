@@ -296,6 +296,9 @@ set wireless.radio0.htmode='HT20'
 commit wireless
 EOF
 wifi reload radio0
+ip rule add pref 891 to 192.168.10.0/24 lookup main
+ip rule add pref 892 to 192.168.20.0/24 lookup main
+ip rule add pref 893 to 192.168.30.0/24 lookup main
 ip rule add pref 941 iif br-sg-g1 lookup main suppress_prefixlength 0
 ip rule add pref 961 iif br-sg-g1 lookup 61101
 ip rule add pref 931 iif sg7 lookup main suppress_prefixlength 0

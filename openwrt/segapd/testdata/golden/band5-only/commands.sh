@@ -116,3 +116,4 @@ set wireless.segap_s_5g_1.vid='1'
 commit wireless
 EOF
 wifi reload radio1
+ip rule add pref 891 to 192.168.10.0/24 lookup main

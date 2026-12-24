@@ -101,7 +101,7 @@ fi
 # (4) for a release: the installer (this version's), the unpacked segapd binaries the launcher puts on storage,
 # and SHA256SUMS (the installer checks every file it downloads against it)
 sed -e 's/\r$//' -e "s/@VERSION@/$VERSION/g" "$PKG_DIR/install.sh" > "$DIST/install.sh"
-for arch in mipsel_24kc mips_24kc; do
+for arch in mipsel_24kc mips_24kc aarch64; do
 	u=$(find_bin "segapd-$arch-unpacked")
 	[ -n "$u" ] && cp "$u" "$DIST/segapd-$arch-unpacked"
 done

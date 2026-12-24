@@ -41,6 +41,7 @@ func Render(c *config.Config, si *SysInfo) *Plan {
 	r.firewall()
 	r.dnsmasq()
 	r.bridges()
+	r.localRules()
 	r.uplinks()
 	r.tsRules()
 	r.nft()
@@ -170,6 +171,11 @@ func (r *renderer) radioSettings(band string, radio *Radio) {
 		}
 		r.warn("%s (%s) also carries the router's own Wi-Fi (%s): SegAP leaves its channel, width and power as they are",
 			radio.Name, bandLabel[band], strings.Join(names, ", "))
+		if bi, err := strconv.Atoi(strings.TrimSpace(radio.BeaconInt)); err == nil && bi > 0 && bi < 100 {
+			r.warn("%s's beacon interval is %d: some Wi-Fi drivers (ath11k, on the GL-AXT1800) can't run a second network "+
+				"beside the router's own below 100, so SegAP's network may not start (the apply then fails and rolls back). "+
+				"Set %s's beacon interval to 100", radio.Name, bi, radio.Name)
+		}
 		return
 	}
 	orig := RadioSettings{Channel: radio.Channel, Htmode: radio.Htmode, Txpower: radio.Txpower}
@@ -416,6 +422,13 @@ func (r *renderer) iface(name string) *Iface {
 		}
 	}
 	return nil
+}
+
+// localRules: traffic to a group's subnet stays on its bridge (see LocalRulePref).
+func (r *renderer) localRules() {
+	for _, a := range r.act {
+		r.p.Rules = append(r.p.Rules, Rule{Pref: LocalRulePref(a.n), To: a.g.CIDR(), Table: "main"})
+	}
 }
 
 // uplinks: a group pinned to an uplink gets its own table (default route via that uplink) and two rules before

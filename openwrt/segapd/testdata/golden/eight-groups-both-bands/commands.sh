@@ -651,3 +651,11 @@ commit wireless
 EOF
 wifi reload radio0
 wifi reload radio1
+ip rule add pref 891 to 192.168.10.0/24 lookup main
+ip rule add pref 892 to 192.168.20.0/24 lookup main
+ip rule add pref 893 to 192.168.30.0/24 lookup main
+ip rule add pref 894 to 192.168.40.0/24 lookup main
+ip rule add pref 895 to 192.168.50.0/24 lookup main
+ip rule add pref 896 to 192.168.60.0/24 lookup main
+ip rule add pref 897 to 192.168.70.0/24 lookup main
+ip rule add pref 898 to 192.168.80.0/24 lookup main

@@ -241,7 +241,8 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
    - UCI batches delete and create only sections named `segap_*`, found by `uci show`.
    - They run with `uci -t /tmp/segap/.uci`, so LuCI's uncommitted changes are never committed by SegAP.
    - The radio options (`channel`, `htmode`, `txpower`) are written only when SegAP is the radio's only user. If the radio carries a sta uplink or other enabled APs, SegAP leaves it and warns. The originals go to `radio-orig.json` first.
-   - ip rules are only prefs 941-948 and 961-968 with `iif br-sg*`; tables are only 61101-61108.
+   - ip rules are only prefs 941-948 and 961-968 with `iif br-sg*`, and 891-898 `to <a group's subnet> lookup main` with no `iif`;
+     tables are only 61101-61108.
    - The nft table is `inet segap`, a separate table, so `fw4 reload` leaves it alone.
    - `TestStopRemovesEverything` checks that GL's rules and tables are left alone.
 4. **Stop removes everything.**
@@ -355,6 +356,7 @@ sh -c 'export HOME=/var/run/segap/router TS_LOGS_DIR=/var/run/segap/router && ex
 | `dhcp-host=<mac>,<ip>` without `set:sg-<id>`. | With the tag, a device with a fixed IP that joins another network would also get the first network's router option. |
 | VLAN ports get `isolated` when `devicesSeeEachOther` is off. | With both bands, a network has two ports (2.4 and 5 GHz) in its bridge. Hairpin off only stops traffic on one port, and `isolated` stops it between the two. |
 | An extra rule per pinned group: pref 940+n `iif br-sg-<id> lookup main suppress_prefixlength 0`, before 960+n `lookup 61100+n`. | Otherwise the pinned table's default route would also catch traffic to the other SegAP networks and to the uplinks' own subnets. P2 uses 950+slot, so this stays clear of it. |
+| A rule per group: pref 890+n `to <its subnet> lookup main`. | Traffic to a group (replies to its clients, from the router and from the internet) stays on its bridge. Without it, a router whose own Tailscale accepts a tailnet route that covers the subnet (another SegAP sharing the same default 192.168.10.0/24) sends those replies into the tunnel: table 52 is looked up before main (rule 5270, 1370 on GL). On a GL-AXT1800 clients got a lease and nothing else. GL keeps its own LANs local the same way (pref 0). |
 | Uplink down and not strict: the pinned table is emptied and the lookup falls through to GL's rules. Strict: `unreachable default`. | |
 | Each bridge has a fixed, locally administered MAC from its group id, and `send_redirects=0`. | Fixed MAC: otherwise the gateway's MAC changes when a device joins on the other band. `send_redirects=0`: as on Android. |
 | Validation keeps the app's limits (max devices 1-10, the app's channel and power lists). The Android-only fields `bssid`, `iface`, `wifiMode` and `macMode` are not checked. Added router checks: `bands`, `width5`, `uplink` (not `lan`/`loopback`/`segap*`; `usb:<id>` must name a link), `location`, and control characters in the SSID. | The router keeps the app's limits so the server's editor accepts the same configs; the server becomes platform-aware in P5. |
