@@ -43,6 +43,7 @@ build() { # output GOARCH GOMIPS
 
 build segapd-mipsel_24kc mipsle softfloat
 build segapd-mips_24kc mips softfloat
+build segapd-aarch64 arm64 ""
 build segapd-x86_64 amd64 ""
 
 echo "segapd $VERSION"
@@ -52,6 +53,9 @@ for f in segapd-mipsel_24kc segapd-mips_24kc; do
 	upx -q --best --lzma "dist/$f" >/dev/null
 	printf '%-22s %9d bytes stripped, %9d bytes with UPX\n' "$f" "$raw" "$(stat -c %s "dist/$f")"
 done
+# aarch64: every aarch64_* router (the launcher runs it from storage; no UPX, no full edition on flash yet)
+cp dist/segapd-aarch64 dist/segapd-aarch64-unpacked
+printf '%-22s %9d bytes stripped\n' segapd-aarch64 "$(stat -c %s dist/segapd-aarch64)"
 printf '%-22s %9d bytes stripped\n' segapd-x86_64 "$(stat -c %s dist/segapd-x86_64)"
 cp dist/segapd-x86_64 dist/segapd-x86_64-upx
 upx -q --best --lzma dist/segapd-x86_64-upx >/dev/null

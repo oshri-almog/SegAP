@@ -83,7 +83,7 @@ func installedVersion(s system.System, info, pkg string) string {
 // Options are the router's facts.
 type Options struct {
 	Paths   upgrade.Paths
-	Arch    string // mipsel_24kc, mips_24kc (DISTRIB_ARCH)
+	Arch    string // mipsel_24kc, mips_24kc, aarch64_cortex-a53, … (DISTRIB_ARCH)
 	Storage string // the launcher's <storage>/segap folder ("" for the full edition)
 	Current string // segapd's own version
 	// TLS replaces the TLS config (tests: the test server's roots); default the router's CA bundle (CAFile).
@@ -253,7 +253,7 @@ func Start(s system.System, o Options, version, base string) (*Fetch, error) {
 	if upgrade.Running(s, o.Paths) || o.fetching(s) {
 		return nil, errors.New("an upgrade is running already")
 	}
-	if o.Arch != "mipsel_24kc" && o.Arch != "mips_24kc" {
+	if (ed == "full" && !FullArch(o.Arch)) || (ed == "launcher" && !LauncherArch(o.Arch)) {
 		return nil, fmt.Errorf("there is no full edition for %q", o.Arch)
 	}
 	if base = strings.TrimRight(strings.TrimSpace(base), "/"); base == "" {
@@ -275,7 +275,7 @@ func Start(s system.System, o Options, version, base string) (*Fetch, error) {
 			return nil, errors.New("can't find SegAP storage (the launcher's segapd runs from <storage>/segap/bin)")
 		}
 		add("segap-launcher_"+version+"_all.ipk", "main", tmp)
-		add("segapd-"+o.Arch+"-unpacked", "bin", o.Storage+"/bin")
+		add("segapd-"+BinArch(o.Arch)+"-unpacked", "bin", o.Storage+"/bin")
 		if _, err := s.ReadFile(o.Storage + "/luci/version"); err == nil || installedVersion(s, o.Paths.Info, "luci-app-segap") != "" {
 			add("luci-app-segap_"+version+"_all.ipk", "luci", o.Storage+"/pkg")
 		}
@@ -468,4 +468,20 @@ func Status(s system.System, o Options) map[string]any {
 		out["log"] = st.Log
 	}
 	return out
+}
+
+// FullArch: segap_<version>_<arch>.ipk, the full edition on flash, is built for arch.
+func FullArch(arch string) bool { return arch == "mipsel_24kc" || arch == "mips_24kc" }
+
+// LauncherArch: a segapd is built for arch that the launcher (an all package) runs from storage: the MIPS ones, and
+// every aarch64_* router (OpenWrt's aarch64_cortex-a53, GL's aarch64_cortex-a53_neon-vfpv4, …) with the one static
+// arm64 build.
+func LauncherArch(arch string) bool { return FullArch(arch) || strings.HasPrefix(arch, "aarch64") }
+
+// BinArch is the architecture in the name of the release's segapd-<arch>-unpacked for arch.
+func BinArch(arch string) string {
+	if strings.HasPrefix(arch, "aarch64") {
+		return "aarch64"
+	}
+	return arch
 }
