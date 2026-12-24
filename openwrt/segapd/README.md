@@ -21,6 +21,9 @@ networks on an OpenWrt 22.03+ router:
   one-off key, and SegAP runs a router-level `tailscaled` from SegAP storage (the router node) to reach the server
   over the tailnet. With `segap-launcher` (`../package`), segapd itself runs from that storage too (routers with
   little flash: the GL-AR300M).
+- The access policy: the router's share of the management server's fleet-wide policy (the config key `acl`,
+  `../../server/ACCESS-POLICY.md`) as fw4 rules, with client address sets kept filled from the DHCP leases (see "The
+  access policy").
 
 It implements `../P1-SPEC.md`, `../P2-SPEC.md`, `../P3-SPEC.md` and the agent parts of `../P5-SPEC.md` and
 `../P5B-SPEC.md`; the design is `../DESIGN.md`.
@@ -31,7 +34,7 @@ It implements `../P1-SPEC.md`, `../P2-SPEC.md`, `../P3-SPEC.md` and the agent pa
 |---|---|
 | `cmd/segapd` | The CLI: `run`, `ctl`, `stop`, `hotplug`, `render`, `sysinfo`, `version`. |
 | `internal/config` | The config model. It is the same JSON as the app's `ConfigStore` and the server's `PhoneConfig`, with the same names and defaults, and unknown keys survive a round trip. Also the router fields (`bands`, `width5`, per group `uplink` and `uplinkStrict`, `location`), the default config, `Normalize` (the app's `syncedProfiles`, plus a valid BSSID), and validation ported from `Validation.kt` (`config.put` = forStart + forSave + usbLinks), with JSON paths. |
-| `internal/render` | Pure: config + `SysInfo` → `Plan`. The plan holds the UCI sections (`segap_*` in wireless and firewall only), radio options, the dnsmasq drop-in, the nft table, bridges, VLAN ports, ip rules and routes, and warnings and problems. `ts.go` (P3): the Tailscale nodes' zones, forwardings and rules from `SysInfo.Ts`, and `TsNode`: a node's setup steps, its in-namespace nft table and its daemon command line. |
+| `internal/render` | Pure: config + `SysInfo` → `Plan`. `acl.go`: the access policy's share as fw4 rules and client sets (the config side is `config/acl.go`). The plan holds the UCI sections (`segap_*` in wireless and firewall only), radio options, the dnsmasq drop-in, the nft table, bridges, VLAN ports, ip rules and routes, and warnings and problems. `ts.go` (P3): the Tailscale nodes' zones, forwardings and rules from `SysInfo.Ts`, and `TsNode`: a node's setup steps, its in-namespace nft table and its daemon command line. |
 | `internal/system` | The `System` interface (`Query`/`Exec`/`ExecInput`/files/`ListDir`/`MkdirAll`) and `Real` (`os/exec`). Also `Fake`: it records changes as shell lines, has an in-memory UCI that runs `uci batch` and answers `uci show`, and simulates bridges. It also holds the collectors and parsers: `uci show`, `ubus network.interface dump`/`status`, `ip rule`, the dnsmasq config, and leases. |
 | `internal/apply` | `Engine` diffs the applied plan against the new one, applies only what changed, in a safe order, and stops (removing everything). `Controller` handles apply, confirm and rollback, start and stop, status, and the once-a-second tick. `RenderFiles` produces the `render` command's output. |
 | `internal/status` | Parsers for `ubus call hostapd.<if> get_clients`, `iwinfo assoclist`/`info` and `brforward`, and `Build`, which makes the status JSON. |
@@ -98,7 +101,7 @@ segapd version
 
 | Method | In | Out |
 |---|---|---|
-| `status` | – | `{running, state, error?, applied, pendingApply, groups[], clients[], radios[], warnings[]}`. Without the daemon: `running:false`. |
+| `status` | – | `{running, state, error?, applied, pendingApply, groups[], clients[], radios[], warnings[], acl?}`. `acl` (only with a share): `{rev, rules, applied, skipped[], error}`, see "The access policy". Without the daemon: `running:false`. |
 | `config-get` | – | `{config, applied}`. Without the daemon, it is read from the file. |
 | `validate` | `{config}` | `{ok, problems:[{path,message}], warnings}`. The config is checked against this router: a subnet that overlaps the LAN or an uplink is a problem. |
 | `apply` | `{config, rollbackS?:60}` | `{ok, token, problems?, warnings?, report}`. `rollbackS: 0` means no rollback. |
@@ -195,7 +198,8 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
   - `.uci/` (SegAP's own `uci -t` save directory);
   - `dirty`;
   - `usb.json`: the USB links' applied routing and the boards' interfaces' own sysctls (for a stop after a crash);
-  - `udhcpc.<link>.pid`.
+  - `udhcpc.<link>.pid`;
+  - `acl/c<k>`: the access policy's client sets, an address per line (fw4's ipset `loadfile`).
 - `<dnsmasq confdir>/segap.conf`.
 - Tailscale (P3):
   - `/etc/segap/ts/<id>/slot`: the node's slot N (1-250); without SegAP storage also its state (`tailscaled.state`:
@@ -238,7 +242,8 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
    - When a reloaded radio carries the router's Wi-Fi uplink, the apply returns a warning (render warns too).
    - Covered by `TestWifiChangesReloadOnlyTheirRadio`, `TestDhcpChangeOnlyRestartsDnsmasq`, `TestNoopReapplyMakesNoCalls` and `TestUplinkChangesTouchOnlyRoutes`.
 3. **Never touch what isn't SegAP's.**
-   - UCI batches delete and create only sections named `segap_*`, found by `uci show`.
+   - UCI batches delete and create only sections named `segap_*`, found by `uci show` (the access policy's rules
+     `segap_acl_<n>` and ipsets `segap_acl_c<k>` included).
    - They run with `uci -t /tmp/segap/.uci`, so LuCI's uncommitted changes are never committed by SegAP.
    - The radio options (`channel`, `htmode`, `txpower`) are written only when SegAP is the radio's only user. If the radio carries a sta uplink or other enabled APs, SegAP leaves it and warns. The originals go to `radio-orig.json` first.
    - ip rules are only prefs 941-948 and 961-968 with `iif br-sg*`, and 891-898 `to <a group's subnet> lookup main` with no `iif`;
@@ -247,7 +252,7 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
    - `TestStopRemovesEverything` checks that GL's rules and tables are left alone.
 4. **Stop removes everything.**
    - `Engine.Stop` works from what the router holds, not from state, so it also works after a crash, after a reboot and without the daemon.
-   - It removes the segap sections, gives the radios their original settings back, and removes the bridges, rules, tables, dnsmasq drop-in, firewall sections, nft table and `/tmp/segap`.
+   - It removes the segap sections, gives the radios their original settings back, and removes the bridges, rules, tables, dnsmasq drop-in, firewall sections, nft table and `/tmp/segap` (the access policy's set files in `/tmp/segap/acl` too).
    - `TestStopRemovesEverything` checks that `uci show wireless`/`firewall` are byte-identical to before, and that a second stop does nothing.
 
 ### The USB part (P2)
@@ -344,6 +349,47 @@ sh -c 'export HOME=/var/run/segap/router TS_LOGS_DIR=/var/run/segap/router && ex
   0600 file only while `tailscale up` reads it. Without a key the node waits with a login link (status, LuCI).
 - **Shown** in `status.tailscale.routerNode` and `ts_info.routerNode`, `mgmt_status.routerNode`, the telemetry's `ts[]`
   (first, `group: "router"`) and LuCI's Management page ("Router Tailscale: started by SegAP").
+
+### The access policy (acl)
+
+The management server compiles its fleet-wide policy into each device's share, the config key `acl`
+(`server/ACCESS-POLICY.md`, "Routers"). segapd keeps the key as it came and enforces it with fw4; the hello announces
+the cap `acl`.
+
+- **Syntax** is checked with the config (`config/acl.go`): `rev`, and per rule `id`, `action` (allow, deny), `src`
+  and `dst` (selectors of exactly one kind: `group` with an optional `mac`, `link` with an optional `cidr`, `self`,
+  `internet`, `tailnet`, `cidr`; IPv4 only), `proto` (any, tcp, udp, "tcp udp", icmp), `ports` (tcp/udp; "631",
+  "8000-8100"). A malformed share is a config problem (`acl.rules[2].ports[0]: ...`): the config is refused.
+- **Sections:** each device rule becomes fw4 rules `segap_acl_<n>` (one per source × destination pair, one per uplink
+  zone for the internet), before every other `segap_*` section. fw4 reads every rule before any forwarding, so in a
+  zone's chains the policy comes before SegAP's own input rules, the networks' forwardings and the zone's reject: an
+  allow (ACCEPT) opens what the settings close, a deny (REJECT) closes what they open. A network is its zone `sg_<id>`,
+  a client `src_mac` as a source and, as a destination, an fw4 ipset `segap_acl_c<k>` (its fixed IP and its leases in
+  the network: the anti-spoof sets let it use no other); a link is `su_<id>` (with `src_ip`/`dest_ip` for a subnet);
+  the router itself is an input rule; the internet is the uplink zones the network's own internet uses, without
+  private, tailnet and link-local destinations; the tailnet and other addresses are `dest '*'` + `dest_ip`, or as a
+  source `src '*'` + `src_ip`. `proto any` is `proto all` (fw4's default is tcp and udp only).
+- **Order:** fw4 matches a `src '*'` rule in its forward chain, before every zone's chain. Where such a subnet holds
+  one of SegAP's networks or links, that part becomes a rule in the zone's chain (at its place) and the `'*'` rule
+  leaves the subnet out (`src_ip '!…'`), so the first match still decides.
+- **Skipped and reported** (status, telemetry `acl.skipped`, "`<id>: <why>`"): a network or link the router doesn't
+  have, or that is off or unplugged; the internet or the router as a source; a pair with neither side a network or
+  link of the router's (it would act on the router's own traffic: from an outside subnet that holds some of SegAP's
+  networks to the router, the internet or another address, only those networks' parts are kept, and "the part of
+  `<cidr>` outside this router's networks and links is left out" is reported); a pair inside one network (its devices talk
+  through the access point); a link into the tailnet (no tailnet access for links on routers); past 512 sections. A
+  client set without an address yet is reported as "`<id>`: no fixed IP or lease for `<mac>` yet" (its rules match
+  nothing until then). `applied` is false while SegAP is stopped and when nothing could be applied (`error` says why).
+- **Client sets:** their files (`/tmp/segap/acl/c<k>`) are written before `fw4 reload`, which reads them; between
+  reloads the engine follows the leases every 2 s and puts the addresses in place in one nft transaction (`flush set` +
+  `add element` in `table inet fw4`). A set fw4 doesn't have (its reload failed) is left to its file.
+- **What an allow also needs:** a network allowed into the tailnet gets the tailnet route and masquerade of tailnet
+  access (rule 900+n, SegAP's `srcnat`), without its blanket ACCEPT; a network, link or subnet allowed into a board
+  that is the router passes `usb_out_<id>` (fw4 decides). With a share in force, the LAN and the USB links never reach
+  each other (`inet segap` drops it, as it does for the networks): no rule opens the router's LAN.
+- Not enforced on the router: a source in the tailnet reaching a network through its shared subnet arrives
+  translated to the node's address (198.18.N.2), so such rules are matched by the tailnet policy only (as on phones).
+  The selector's `ip` (the server's idea of a client's address) is not used: the router's own fixed IPs and leases are.
 
 ## Choices the spec left open (or that differ from it)
 
