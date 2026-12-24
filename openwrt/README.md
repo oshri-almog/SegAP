@@ -61,7 +61,10 @@ safely on a router with little flash) and adds the pages that are missing. Switc
   on the Map; their settings, Tailscale nodes and HaLow boards are managed from there. Enroll a router with a router
   code (Devices → Enroll a device → Router): paste the link in LuCI's Management page, in the GL page, or give it to
   the installer with `--enroll`. A router without Tailscale enrolls through the server's public enrollment address
-  and gets its own Tailscale node, set up by the server. See [../server/README.md](../server/README.md).
+  and gets its own Tailscale node, set up by the server. The server's access policy (who may reach what across
+  networks, HaLow boards, the tailnet and the internet, by port) is enforced on routers too, in both editions: each
+  router gets its share, turns it into firewall rules and reports what it applied and what it skipped. See
+  [../server/README.md](../server/README.md) and [../server/ACCESS-POLICY.md](../server/ACCESS-POLICY.md).
 
 ## Upgrade and uninstall
 

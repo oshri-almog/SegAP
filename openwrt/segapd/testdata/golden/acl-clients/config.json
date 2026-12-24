@@ -1,0 +1,194 @@
+{
+  "ssid": "SegAP",
+  "channel": 6,
+  "hidden": false,
+  "maxClients": 10,
+  "bssid": "02:5e:9a:11:22:33",
+  "iface": "swlan0",
+  "wifiMode": "KEEP",
+  "strictIsolation": true,
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Home",
+      "password": "password-g1-10",
+      "gateway": "192.168.10.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.10.100",
+      "dhcpEnd": "192.168.10.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g2",
+      "name": "Guest",
+      "password": "password-g2-20",
+      "gateway": "192.168.20.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.20.100",
+      "dhcpEnd": "192.168.20.200",
+      "leaseHours": 2,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    }
+  ],
+  "staticLeases": [
+    {
+      "mac": "AA-BB-CC-00-00-02",
+      "groupId": "g1",
+      "ip": "192.168.10.50",
+      "label": "NAS"
+    },
+    {
+      "mac": "aa:bb:cc:00:00:01",
+      "groupId": "g1",
+      "ip": "192.168.10.20",
+      "label": "Printer"
+    },
+    {
+      "mac": "aa:bb:cc:00:00:03",
+      "groupId": "g2",
+      "ip": "192.168.20.7",
+      "label": ""
+    }
+  ],
+  "blockedMacs": [],
+  "band5": false,
+  "channel5": 0,
+  "txPower": 0,
+  "bandwidth40": false,
+  "macMode": "RANDOM",
+  "profiles": [
+    {
+      "id": "p1",
+      "name": "Default",
+      "ssid": "SegAP",
+      "channel": 6,
+      "hidden": false,
+      "maxClients": 10,
+      "bssid": "02:5e:9a:11:22:33",
+      "iface": "swlan0",
+      "wifiMode": "KEEP",
+      "strictIsolation": true,
+      "band5": false,
+      "channel5": 0,
+      "txPower": 0,
+      "bandwidth40": false,
+      "macMode": "RANDOM"
+    }
+  ],
+  "activeProfile": "p1",
+  "usbLinks": [],
+  "acl": {
+    "rev": 12,
+    "rules": [
+      {
+        "id": "r1",
+        "action": "allow",
+        "src": [
+          {
+            "group": "g2"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g1",
+            "mac": "AA:BB:CC:00:00:01",
+            "ip": "192.168.10.20"
+          }
+        ],
+        "proto": "tcp",
+        "ports": [
+          "631",
+          "9100"
+        ]
+      },
+      {
+        "id": "r2",
+        "action": "allow",
+        "src": [
+          {
+            "group": "g2"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g1",
+            "mac": "0e:5e:a1:00:00:10"
+          },
+          {
+            "group": "g1",
+            "mac": "aa:bb:cc:00:00:01"
+          }
+        ]
+      },
+      {
+        "id": "r3",
+        "action": "deny",
+        "src": [
+          {
+            "group": "g2",
+            "mac": "aa:bb:cc:00:00:03"
+          }
+        ],
+        "dst": [
+          {
+            "internet": true
+          }
+        ]
+      },
+      {
+        "id": "r4",
+        "action": "allow",
+        "src": [
+          {
+            "group": "g1",
+            "mac": "aa:bb:cc:00:00:02"
+          }
+        ],
+        "dst": [
+          {
+            "self": true
+          }
+        ],
+        "proto": "icmp"
+      },
+      {
+        "id": "r5#1",
+        "action": "deny",
+        "src": [
+          {
+            "group": "g1"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g2",
+            "mac": "aa:bb:cc:00:00:03"
+          }
+        ],
+        "proto": "udp",
+        "ports": [
+          "5353"
+        ]
+      }
+    ]
+  }
+}

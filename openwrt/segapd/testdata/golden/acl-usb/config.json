@@ -1,0 +1,224 @@
+{
+  "ssid": "SegAP",
+  "channel": 6,
+  "hidden": false,
+  "maxClients": 10,
+  "bssid": "02:5e:9a:11:22:33",
+  "iface": "swlan0",
+  "wifiMode": "KEEP",
+  "strictIsolation": true,
+  "band5": false,
+  "channel5": 0,
+  "txPower": 0,
+  "bandwidth40": false,
+  "macMode": "RANDOM",
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Home",
+      "password": "password-g1-10",
+      "gateway": "192.168.10.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.10.100",
+      "dhcpEnd": "192.168.10.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [
+        "u1"
+      ],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g2",
+      "name": "Field",
+      "password": "password-g2-20",
+      "gateway": "192.168.20.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.20.100",
+      "dhcpEnd": "192.168.20.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true,
+      "uplink": "usb:u1",
+      "uplinkStrict": true
+    },
+    {
+      "id": "g3",
+      "name": "Guest",
+      "password": "password-g3-30",
+      "gateway": "192.168.30.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.30.100",
+      "dhcpEnd": "192.168.30.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true,
+      "uplink": "usb:u1"
+    }
+  ],
+  "usbLinks": [
+    {
+      "id": "u1",
+      "name": "Board u1",
+      "serial": "2A84859D0F1E",
+      "mode": "RC32_ROUTER",
+      "enabled": true,
+      "gateway": "10.48.1.1",
+      "prefix": 24,
+      "peerIp": "10.48.1.2",
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "internet": true,
+      "tailscale": false,
+      "canReach": [
+        "g1"
+      ],
+      "remoteSubnets": [
+        "192.168.150.0/24"
+      ],
+      "internetSource": true,
+      "otherAppsMayReach": false
+    }
+  ],
+  "staticLeases": [],
+  "blockedMacs": [],
+  "acl": {
+    "rev": "9.0b1c",
+    "rules": [
+      {
+        "id": "r1",
+        "action": "allow",
+        "src": [
+          {
+            "group": "g2"
+          }
+        ],
+        "dst": [
+          {
+            "link": "u1",
+            "cidr": "192.168.150.0/24"
+          }
+        ],
+        "proto": "tcp",
+        "ports": [
+          "80"
+        ]
+      },
+      {
+        "id": "r2",
+        "action": "deny",
+        "src": [
+          {
+            "group": "g1"
+          }
+        ],
+        "dst": [
+          {
+            "link": "u1"
+          }
+        ],
+        "proto": "tcp",
+        "ports": [
+          "22"
+        ]
+      },
+      {
+        "id": "r3",
+        "action": "allow",
+        "src": [
+          {
+            "link": "u1",
+            "cidr": "192.168.150.0/24"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g3"
+          }
+        ]
+      },
+      {
+        "id": "r4",
+        "action": "allow",
+        "src": [
+          {
+            "cidr": "10.20.0.0/16"
+          }
+        ],
+        "dst": [
+          {
+            "link": "u1"
+          }
+        ]
+      },
+      {
+        "id": "r5",
+        "action": "deny",
+        "src": [
+          {
+            "group": "g2"
+          }
+        ],
+        "dst": [
+          {
+            "internet": true
+          }
+        ]
+      },
+      {
+        "id": "r6",
+        "action": "allow",
+        "src": [
+          {
+            "link": "u1"
+          }
+        ],
+        "dst": [
+          {
+            "tailnet": "100.64.0.0/10"
+          },
+          {
+            "internet": true
+          }
+        ]
+      },
+      {
+        "id": "r7",
+        "action": "allow",
+        "src": [
+          {
+            "link": "u2"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g1"
+          }
+        ]
+      }
+    ]
+  }
+}

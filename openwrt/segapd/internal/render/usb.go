@@ -190,9 +190,11 @@ func (r *renderer) usbNftChains(b *strings.Builder) {
 		fmt.Fprintf(b, "\t# USB link %s: private destinations only for the networks that may reach it\n", oneLine(l.Label()))
 		fmt.Fprintf(b, "\tchain usb_out_%s {\n", l.ID)
 		b.WriteString("\t\tct state established,related return\n")
-		if from := r.usbReachers(l.ID); len(from) > 0 && len(own) > 0 {
+		from := r.usbReachers(l.ID)
+		if len(from) > 0 && len(own) > 0 {
 			fmt.Fprintf(b, "\t\tiifname %s ip daddr %s return\n", usbNftSet(from, true), usbNftSet(own, false))
 		}
+		r.aclNftReach(b, l.ID, from, own)
 		fmt.Fprintf(b, "\t\tip daddr %s counter drop\n", usbNftSet(usbPrivate, false))
 		b.WriteString("\t}\n\n")
 	}
