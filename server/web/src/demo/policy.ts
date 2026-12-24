@@ -35,7 +35,7 @@ import {
 import { formatIpv4, inSubnet, networkCidr, networkOf, parseCidr } from "../lib/ipv4";
 import { hash32 } from "./random";
 import type { Tailnet } from "./tailnet";
-import { type PhoneModel, type World, PHONE_CAR, PHONE_FIELD, PHONE_VAN, PRINTER_MAC, ROUTER_DEPOT, clone, storeRevision } from "./world";
+import { type PhoneModel, type World, NEWER_SEGAP, PRINTER_MAC, ROUTER_DEPOT, clone, storeRevision } from "./world";
 
 type Body = Record<string, unknown>;
 type Answer = { status: number; body: unknown };
@@ -46,7 +46,7 @@ const MARK_BEGIN = "// >>> SegAP access policy";
 const MARK_END = "// <<< SegAP access policy";
 
 /** The devices whose SegAP enforces a share (capability `acl`): every one but the spare phone (app 1.4). */
-const CAPABLE = new Set([PHONE_FIELD, PHONE_VAN, PHONE_CAR, ROUTER_DEPOT]);
+const CAPABLE = NEWER_SEGAP;
 
 const ok = (body: unknown): Answer => ({ status: 200, body });
 const fail = (status: number, code: string, message: string, details?: unknown): Answer => ({
@@ -303,6 +303,14 @@ export class DemoPolicy {
       return ok(this.writeTailnet(null, this.tsWrittenRev, this.tsPrevBlock));
     }
     return fail(404, "not_found", `no route ${m} /policy/${path}`);
+  }
+
+  /** Applies the applied revision again (the address plan moved networks its rules name); false when none is applied. */
+  reapply(): boolean {
+    const r = this.revs.find((x) => x.rev === this.appliedRev);
+    if (!r || this.compile(r.policy).problems.length > 0) return false;
+    this.apply(r, true);
+    return true;
   }
 
   /** GET /devices/:id/acl */

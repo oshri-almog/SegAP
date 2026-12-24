@@ -37,7 +37,7 @@ export const DEMO_POLICY_FILE = `{
 	},
 	"grants": [
 		// >>> SegAP access policy rev 2 (managed by the SegAP server: changes here are replaced)
-		{"src":["group:ops"],"dst":["192.168.61.0/24"],"ip":["tcp:554","tcp:80"]}, // Ops reach the depot cameras
+		{"src":["group:ops"],"dst":["10.192.9.0/24"],"ip":["tcp:554","tcp:80"]}, // Ops reach the depot cameras
 		// <<< SegAP access policy
 		{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
 		{"src": ["group:ops"], "dst": ["tag:infra", "tag:segap-node", "tag:segap-mgmt"], "ip": ["*"]},

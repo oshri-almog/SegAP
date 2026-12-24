@@ -26,7 +26,7 @@ const noise = () => Math.random() * 2 - 1;
 const VISITOR: Omit<HotspotClientModel, "connectedSince"> = {
   mac: clientMacOf("client:visitor-phone"),
   groupId: "g2",
-  ip: "192.168.20.142",
+  ip: "10.192.17.142",
   hostname: "visitor-phone",
   rssi: -67,
   linkDownKbps: 52_000,

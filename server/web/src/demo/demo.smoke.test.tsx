@@ -154,6 +154,8 @@ beforeAll(async () => {
     import("../pages/jobs/WaveJobPages"),
     import("../pages/firmware/FirmwarePage"),
     import("../pages/policy/PolicyPage"),
+    import("../pages/admin/SettingsPage"),
+    import("../pages/addressing/AddressPlanPage"),
   ]);
 }, 120_000);
 
@@ -278,6 +280,21 @@ describe("demo smoke", { timeout: 60_000 }, () => {
     cleanup();
     await renderAt(`/devices/${PHONE_SPARE}`);
     expect(await screen.findByText("This phone doesn't enforce access rules yet")).toBeTruthy();
+  });
+
+  it("renders the address plan in Settings and on a device's page", async () => {
+    await renderAt("/admin/settings");
+    expect(await screen.findByText("Address plan")).toBeTruthy();
+    expect(await screen.findByText("Spare on Spare A52 (192.168.50.0/24) is outside the device's block 10.192.24.0/21")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Renumber all now…" })).toBeTruthy();
+    cleanup();
+    await renderAt(`/devices/${ROUTER_DEPOT}`);
+    expect(await screen.findByText("10.192.8.0/21")).toBeTruthy();
+    expect(screen.getByText("no issues")).toBeTruthy();
+    cleanup();
+    await renderAt(`/devices/${PHONE_FIELD}/config`);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Networks/ }));
+    expect(await screen.findByText("A new network takes the next free /24 of the block: 10.192.18.0/24.")).toBeTruthy();
   });
 
   it("renders the jobs, a running job, the templates and the network wizard with its plan", async () => {
