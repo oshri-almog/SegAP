@@ -240,6 +240,10 @@ export class SimAgent {
   tsDelayMs = 0;
   /** For tests of a device that claims to be what it is not: rewrites its hello before it is sent. */
   helloHook: ((hello: J) => J) | null = null;
+  /** A phone that runs network nodes with server keys (NODE-NAMING.md): it takes ts.authkey / ts.logout like a router. */
+  phoneTsNodes = false;
+  /** The hostnames ts.authkey asked for. */
+  tsHostnames: { group: string; hostname: string }[] = [];
   /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
   opHook: ((op: string, args: J) => { ok?: J; err?: { code: string; message: string } } | null) | null = null;
 
@@ -872,12 +876,13 @@ export class SimAgent {
           return this.ok(id, { cancelled: true });
         }
         case "ts.authkey": {
-          if (!this.router) return this.err(id, "unknown_op", "unknown op ts.authkey");
+          if (!this.router && !this.phoneTsNodes) return this.err(id, "unknown_op", "unknown op ts.authkey");
           const group = String(args["group"] ?? "");
           if (!(group in this.tsState)) return this.err(id, "invalid", `network ${group} has no Tailscale node`);
           const key = String(args["key"] ?? "");
           if (!/^tskey-auth-/.test(key)) return this.err(id, "invalid", "not an auth key");
           this.tsKeys.push({ group, key });
+          if (typeof args["hostname"] === "string") this.tsHostnames.push({ group, hostname: args["hostname"] });
           if (this.tsHang) return;
           if (this.tsDelayMs) await new Promise((r) => setTimeout(r, this.tsDelayMs));
           if (this.tsRefuse) return this.err(id, this.tsRefuse, "tailscale up: invalid key: unable to validate API key");
@@ -886,7 +891,7 @@ export class SimAgent {
           return this.ok(id, { state: "Running" });
         }
         case "ts.logout": {
-          if (!this.router) return this.err(id, "unknown_op", "unknown op ts.logout");
+          if (!this.router && !this.phoneTsNodes) return this.err(id, "unknown_op", "unknown op ts.logout");
           const group = String(args["group"] ?? "");
           if (!(group in this.tsState)) return this.err(id, "invalid", `network ${group} has no Tailscale node`);
           this.tsLogouts.push(group);

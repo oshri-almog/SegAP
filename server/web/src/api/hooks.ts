@@ -29,6 +29,7 @@ import type {
   Topology,
   TsCredentials,
   TsDevicesResponse,
+  MachinesView,
   TsFunnelStatus,
   TsStatus,
   User,
@@ -128,6 +129,7 @@ export const qk = {
   tailscaleDevices: ["tailscale", "devices"] as const,
   tailscaleCredentials: ["tailscale", "credentials"] as const,
   tailscaleFunnel: ["tailscale", "funnel"] as const,
+  tailscaleSegapMachines: ["tailscale", "segap-machines"] as const,
   /* Phase 2: jobs (network changes, templates in waves, rotations, firmware rollouts) and templates */
   jobsAll: ["jobs"] as const,
   jobLists: ["jobs", "list"] as const,
@@ -494,4 +496,14 @@ export function useDeviceAcl(id: string, enabled = true) {
 /** The pool, each SegAP device's block and its networks with what is wrong with them. */
 export function useAddressPlan(enabled = true) {
   return useQuery({ queryKey: qk.addressing, queryFn: () => api.get<AddressPlanView>("/addressing"), enabled, staleTime: 30_000, refetchInterval: 60_000 });
+}
+
+/** SegAP's Tailscale machines (admins): their names, owners, what the next tidy changes, the auto-approver. */
+export function useSegapMachines(enabled = true) {
+  return useQuery({
+    queryKey: qk.tailscaleSegapMachines,
+    queryFn: () => api.get<MachinesView>("/tailscale/segap-machines"),
+    enabled,
+    staleTime: 60_000,
+  });
 }

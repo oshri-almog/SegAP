@@ -41,6 +41,7 @@ import {
 import { bestAp, coverage, recommendations, track } from "./geo";
 import { DemoJobs } from "./jobs";
 import { DemoAddressing } from "./addressing";
+import { DemoMachines } from "./machines";
 import { DemoPolicy } from "./policy";
 import { hash32, unit } from "./random";
 import { phoneSeries, unitSeries } from "./series";
@@ -105,6 +106,8 @@ export class DemoBackend {
   policy: DemoPolicy;
   /** The address plan (the pool, each device's block, renumbering). */
   addressing: DemoAddressing;
+  /** SegAP's machines in the tailnet (names, cleanup, routes). */
+  machines: DemoMachines;
 
   constructor(now: number = Date.now()) {
     this.world = createWorld(now);
@@ -113,6 +116,7 @@ export class DemoBackend {
     const audit = (a: string, tt: string | null, ti: string | null, summary: string, details?: unknown) => void this.audit(a, tt, ti, summary, details ?? null);
     this.policy = new DemoPolicy(this.world, this.tailnet, audit, (p) => void this.pushPhone(p), now);
     this.addressing = new DemoAddressing(this.world, audit, (p) => void this.pushPhone(p), () => this.policy.reapply());
+    this.machines = new DemoMachines(this.world, this.tailnet, () => (this.addressing.settings.enabled ? this.addressing.settings.pool : null), audit);
     this.world.jobOf = (id) => this.jobs.jobOf(id);
   }
 
@@ -902,8 +906,10 @@ export class DemoBackend {
       if (path === "devices") return ok(tailnetDevices(this.world, t));
       if (path === "credentials") return ok(t.credentials);
       if (path === "funnel") return ok(this.funnelStatus());
+      if (path === "segap-machines") return ok(this.machines.view());
       return notFound();
     }
+    if (path === "segap-machines/tidy" && m === "POST") return this.machines.tidy(b);
     if (path === "funnel" && m === "PUT") {
       if (!["off", "on", "auto"].includes(String(b["mode"]))) return invalid("mode: expected off, on or auto");
       if (b["mode"] !== "auto") return demoRefusal("public enrollment (Tailscale Funnel) stays automatic in the demo");

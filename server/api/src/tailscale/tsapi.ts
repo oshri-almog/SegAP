@@ -30,6 +30,8 @@ export interface ApiDevice {
   clientVersion: string; updateAvailable: boolean; created: string; connectedToControl?: boolean; lastSeen?: string;
   keyExpiryDisabled: boolean; expires: string; authorized: boolean; isExternal: boolean; isEphemeral: boolean;
   nodeKey: string; tags?: string[];
+  /** With fields=all only. */
+  advertisedRoutes?: string[]; enabledRoutes?: string[];
 }
 /** An auth key or access token. `key` (the secret) is only in createAuthKey's answer. */
 export interface ApiKey {
@@ -75,10 +77,11 @@ export class TailscaleApi {
     return { scopes: [...t.scopes], expiresAt: t.expiresAt };
   }
 
-  /** GET /tailnet/-/devices, optionally filtered on a top-level field (nodeKey). */
-  async listDevices(c: TsCred, filter: { nodeKey?: string } = {}): Promise<ApiDevice[]> {
+  /** GET /tailnet/-/devices, optionally filtered on a top-level field (nodeKey); `all`: every field (routes too). */
+  async listDevices(c: TsCred, filter: { nodeKey?: string; all?: boolean } = {}): Promise<ApiDevice[]> {
     const q = new URLSearchParams();
     if (filter.nodeKey) q.set("nodeKey", filter.nodeKey);
+    if (filter.all) q.set("fields", "all");
     const qs = q.toString();
     const j = await this.call(c, "GET", "/tailnet/-/devices" + (qs ? `?${qs}` : ""));
     const list = (j as { devices?: unknown } | null)?.devices;
@@ -108,6 +111,11 @@ export class TailscaleApi {
   /** Sets a machine's name (sticky: it no longer follows the OS hostname). */
   rename(c: TsCred, nodeId: string, name: string): Promise<void> {
     return this.write(c, "POST", `/device/${encodeURIComponent(nodeId)}/name`, { json: { name } });
+  }
+
+  /** Sets the subnet routes a machine may use (approved), from those it advertises. */
+  setRoutes(c: TsCred, nodeId: string, routes: string[]): Promise<void> {
+    return this.write(c, "POST", `/device/${encodeURIComponent(nodeId)}/routes`, { json: { routes } });
   }
 
   /** Replaces a machine's tags. */

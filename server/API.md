@@ -732,6 +732,18 @@ until it works or Tailscale's own expiry of the key has passed (`expired: true`)
 (`tailnet` or `public`) and `details.code` (`device` or `router`), and through Funnel the client's internet address as
 `ip`. `enrollment.create` has `details: { kind, hours }`.
 
+### SegAP's Tailscale machines
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/tailscale/segap-machines` | A | → `{ available, canAct, canWritePolicy, rows: [{ nodeId, name, expectedName, deviceId, deviceName, network, kind, online, lastSeen, owner, tagged, status: ok\|rename\|stale\|waiting\|legacy, unapproved }], pool, autoApprover, error }` |
+| POST `/tailscale/segap-machines/tidy` | A | `{ removeLegacy?: [nodeId] }` → `{ result: { renamed, migrated, approved, removed, autoApprover, errors }, view }` |
+
+The same round runs every 10 minutes and after the address plan changes (NODE-NAMING.md): SegAP machines are renamed
+`segap-<device>-<mac4>[-<network>]`, a phone's personal network node is moved to SegAP's key, routes inside the address
+plan's pool are approved, `tag:segap-node` machines no device claims are removed after 24 h offline (machines of a
+person's account only when listed in `removeLegacy`), and the policy file's auto-approver follows the plan. Audit:
+`tailscale.segap.tidy`, plus the usual `tailscale.device.*` entries.
+
 ## Local console
 A second listener for this server's Tailscale settings, for when the tailnet cannot reach the server (README,
 "Local console"). It listens on the shared network namespace's `eth0` address at `MGMT_LOCAL_PORT` (never on the

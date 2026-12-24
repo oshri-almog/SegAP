@@ -3,13 +3,13 @@
  * an admin, or created by the server through its Tailscale API access: TsNodeKeys), logging it out, and automatic
  * login.
  *
- * Who gets keys: only a router (devices.platform 'openwrt', set at enrollment and never changed by a hello) that is
+ * Who gets keys: a router or a phone (phones since NODE-NAMING.md: one kind of node) that is
  * connected, reports the cap "tailscale-nodes", and asks for a network that its stored configuration has and that has
  * a node there (an exit node with internet access, or a shared subnet). A device never gets more than one key at a
  * time, nor more than mintsPerHour (6) keys an hour, counted across episodes, networks and reconnections.
  *
- * Automatic login: when such a router reports a node in NeedsLogin and its automatic login is on (ts_auto_login: on
- * for routers, never for phones), the server creates a key and sends `ts.authkey` by itself, once per NeedsLogin
+ * Automatic login: when such a device reports a node in NeedsLogin and its automatic login is on (ts_auto_login, on
+ * by default), the server creates a key and sends `ts.authkey` by itself, once per NeedsLogin
  * episode. An episode ends when the node reports another state or is not reported (every live report is looked at,
  * an empty list included); a new one starts when it waits again. After a failure the next try waits 1, 5, 15, then 60
  * minutes, and that backoff is kept for an hour after the last failure, also across episodes, so a node that flaps
@@ -22,7 +22,7 @@
  * them), and served to admins only (GET /devices/:id/ts). Everything about a device but its key count is forgotten when
  * it disconnects, and a node's state an hour after its last report and failure.
  */
-import { parseTsKey, tsNodeResultSchema, type DeviceTailnetRemoval, type DeviceTsInfo, type Platform, type TsAutoAttempt, type TsNodeKeys,
+import { machineSuffix, parseTsKey, segapMachineName, tsNodeResultSchema, type DeviceTailnetRemoval, type DeviceTsInfo, type Platform, type TsAutoAttempt, type TsNodeKeys,
   type TsNodeLoginResult, type TsNodeTelemetry } from "@segap/shared";
 import { audit } from "./audit.js";
 import { background } from "./background.js";
@@ -75,7 +75,7 @@ interface NodeState {
   last: TsAutoAttempt | null;
 }
 
-interface DeviceTs { id: string; name: string; platform: Platform; ts_auto_login: boolean; ts_login_paused: string[]; last_tel: unknown }
+interface DeviceTs { id: string; name: string; platform: Platform; ts_auto_login: boolean; ts_login_paused: string[]; last_tel: unknown; mac: string | null }
 
 const NO_TAILSCALE: TsNodeKeys = { tag: null, source: null, canMint: false, reason: "Tailscale control is not set up on this server" };
 
@@ -162,7 +162,7 @@ export class TsNodeLogins {
     const d = await deviceTs(ctx, deviceId);
     // not now (not a router, switched off, logged out by an admin, no API access that can create keys): checked again
     // at the next report
-    if (!d || d.platform !== "openwrt" || !d.ts_auto_login || d.ts_login_paused.includes(group) || !ctx.tailscale) return;
+    if (!d || !d.ts_auto_login || d.ts_login_paused.includes(group) || !ctx.tailscale) return;
     if (!ctx.agents.get(deviceId)?.caps.includes(TS_NODES_CAP)) return;
     // only a network its stored configuration has, with a node
     const g = (await nodeGroups(ctx, deviceId))?.get(group);
@@ -183,7 +183,7 @@ export class TsNodeLogins {
     try {
       const k = await ctx.tailscale.mintNodeKey(`segap ${d.name} ${g.name}`);
       keyId = k.id;
-      const state = await this.send(deviceId, group, k.key);
+      const state = await this.send(deviceId, group, k.key, segapMachineName(d.name, machineSuffix(d.mac, d.id), g.name));
       s.done = true;
       s.failures = 0;
       s.nextAt = 0;
@@ -296,7 +296,7 @@ export class TsNodeLogins {
       }
       const method = how.auto ? "auto" : "key";
       try {
-        const state = await this.send(deviceId, group, key);
+        const state = await this.send(deviceId, group, key, segapMachineName(d.name, machineSuffix(d.mac, d.id), groupName));
         const s = this.states.get(k);
         if (s?.waiting) s.done = true;
         await audit(ctx.db, { userId: a.userId, action: "device.ts.login", targetType: "device", targetId: deviceId,
@@ -379,7 +379,6 @@ export class TsNodeLogins {
     const { ctx } = this;
     const d = await deviceTs(ctx, deviceId);
     if (!d) throw new HttpError(404, "not_found", "no such device");
-    if (d.platform !== "openwrt") throw badRequest(`${d.name} is a phone: only routers run Tailscale nodes per network`);
     const conn = ctx.agents.get(deviceId);
     if (!conn) throw new HttpError(423, "offline", "the device is not connected");
     if (!conn.caps.includes(TS_NODES_CAP)) {
@@ -403,15 +402,17 @@ export class TsNodeLogins {
   }
 
   /** Sends the key to the device (ts.authkey): the node's state after the login, as the device answered. */
-  private async send(deviceId: string, group: string, key: string): Promise<string | null> {
-    const r = tsNodeResultSchema.safeParse(await this.request(deviceId, "ts.authkey", { group, key }, this.loginTimeoutMs));
+  private async send(deviceId: string, group: string, key: string, hostname: string): Promise<string | null> {
+    // the name its machine should have (NODE-NAMING.md); a device that doesn't know the arg keeps its own, and the
+    // server renames the machine afterwards
+    const r = tsNodeResultSchema.safeParse(await this.request(deviceId, "ts.authkey", { group, key, hostname }, this.loginTimeoutMs));
     return r.success ? (r.data.state ?? null) : null;
   }
 }
 
 async function deviceTs(ctx: Ctx, id: string): Promise<DeviceTs | null> {
   return one<DeviceTs>(ctx.db,
-    "SELECT id, name, platform, ts_auto_login, ts_login_paused, last_tel FROM devices WHERE id = $1 AND deleted_at IS NULL", [id]);
+    "SELECT id, name, platform, ts_auto_login, ts_login_paused, last_tel, mac FROM devices WHERE id = $1 AND deleted_at IS NULL", [id]);
 }
 
 /**

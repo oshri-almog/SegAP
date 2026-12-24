@@ -155,7 +155,10 @@ export async function setPlan(ctx: Ctx, userId: string, enabled: boolean, pool: 
     userId, action: "addressing.update", targetType: "settings", targetId: null,
     summary: `address plan ${enabled ? "on" : "off"}, pool ${pool}${pool !== before.pool ? ` (was ${before.pool})` : ""}`,
   });
-  return enabled ? renumberDevices(ctx, userId) : { devices: [], policyReapplied: false };
+  const result = enabled ? await renumberDevices(ctx, userId) : { devices: [], policyReapplied: false };
+  // the tailnet's auto-approver follows the pool, and the renumbered networks' routes get approved (NODE-NAMING.md)
+  void import("./machines.js").then((m) => m.tidyMachines(ctx, userId)).catch((e: unknown) => ctx.log.warn({ err: e }, "SegAP machines after the address plan changed"));
+  return result;
 }
 
 interface ViewRow extends DevRow {

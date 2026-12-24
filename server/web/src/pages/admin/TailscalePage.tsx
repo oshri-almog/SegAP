@@ -1,6 +1,6 @@
 /*
  * Admin → Tailscale: this server on the tailnet, the tailnet's machines, access to the Tailscale API, the keys for
- * SegAP network nodes and public enrollment through Tailscale Funnel (admins
+ * SegAP network nodes, SegAP's machines (names, cleanup, routes) and public enrollment through Tailscale Funnel (admins
  * only; the server enforces every rule, the page mirrors them). `local`: served by the local console on the Docker
  * host, where the rest of the app is not: phone names are plain text, and a notice says where the console is.
  */
@@ -10,6 +10,7 @@ import { InfoAlert, PageHeader } from "../../components/common";
 import { AccessCard, AuthKeyCard, NodeKeysCard } from "./tailscale/Access";
 import { DevicesCard } from "./tailscale/Devices";
 import { FunnelCard } from "./tailscale/Funnel";
+import { SegapMachinesCard } from "./tailscale/SegapMachines";
 import { ThisServerCard } from "./tailscale/ThisServer";
 
 export function TailscalePage({ local = false }: { local?: boolean }) {
@@ -34,6 +35,8 @@ export function TailscalePage({ local = false }: { local?: boolean }) {
           <AuthKeyCard query={creds} status={status.data} />
         </SimpleGrid>
         <NodeKeysCard query={creds} />
+        {/* not on the local console: its rows link to devices, which the console doesn't serve */}
+        {!local && <SegapMachinesCard />}
         <FunnelCard query={funnel} />
       </Stack>
     </>

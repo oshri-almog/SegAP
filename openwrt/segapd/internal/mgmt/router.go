@@ -61,11 +61,15 @@ func (h *RouterHost) read(path string) string {
 
 var releaseRe = regexp.MustCompile(`(?m)^(DISTRIB_[A-Z]+)=['"]?([^'"\n]*)['"]?$`)
 
-// Device is the router: its host name, board name, OpenWrt release (and GL firmware) and package arch. Read once.
+// Device is the router: its host name, board name, OpenWrt release (and GL firmware), package arch and LAN MAC.
+// Read once (the MAC again while it isn't known: the LAN may not be up yet at boot).
 func (h *RouterHost) Device() Device {
 	h.devMu.Lock()
 	defer h.devMu.Unlock()
 	if h.device != nil {
+		if h.device.MAC == "" {
+			h.device.MAC = system.LanMAC(h.Sys)
+		}
 		return *h.device
 	}
 	d := Device{Name: h.read("/proc/sys/kernel/hostname"), Model: h.read("/tmp/sysinfo/model")}
@@ -87,6 +91,7 @@ func (h *RouterHost) Device() Device {
 	if d.Name == "" {
 		d.Name = d.Model
 	}
+	d.MAC = system.LanMAC(h.Sys)
 	h.device = &d
 	return d
 }
@@ -224,11 +229,11 @@ func (h *RouterHost) tsGroup(group string) error {
 	return nil
 }
 
-func (h *RouterHost) TsAuthKey(group, key string, until time.Time) (string, error) {
+func (h *RouterHost) TsAuthKey(group, key, hostname string, until time.Time) (string, error) {
 	if err := h.tsGroup(group); err != nil {
 		return "", err
 	}
-	return h.Ctl.Ts.AuthKeyLogin(group, key, until)
+	return h.Ctl.Ts.AuthKeyLogin(group, key, hostname, until)
 }
 
 func (h *RouterHost) TsLogout(group string, until time.Time) (string, error) {

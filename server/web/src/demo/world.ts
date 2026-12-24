@@ -721,7 +721,7 @@ export function createWorld(now: number = Date.now()): World {
       { name: "tethering", device: "usb1", up: false, gateway: null, metric: 30, internet: null, ip: null },
     ],
     ts: [{
-      group: "g2", state: "Running", hostname: "segap-cameras", ip: "100.64.0.21", authUrl: null, exit: null,
+      group: "g2", state: "Running", hostname: "segap-depot-router-0e5e-cameras", ip: "100.64.0.21", authUrl: null, exit: null,
       subnet: { cidr: "10.192.9.0/24", approved: true }, version: "1.106.6",
     }],
     tsAutoLogin: true,

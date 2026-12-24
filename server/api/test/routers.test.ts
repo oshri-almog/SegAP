@@ -80,8 +80,10 @@ describe("routers next to phones", () => {
       arch: "mipsel_24kc", android: null, appVersion: "0.5.0-sim", battery: null, tsAutoLogin: true, tsLoginPaused: [] });
     const p = await summary(phoneId);
     // automatic Tailscale login is for routers only
-    expect(p).toMatchObject({ platform: "android", os: null, arch: null, android: "14", tsAutoLogin: false });
-    expect((await call("PATCH", `/api/v1/devices/${phoneId}`, { tsAutoLogin: true })).status).toBe(400);
+    // automatic login is on for phones too (NODE-NAMING.md); it only acts once a phone announces tailscale-nodes
+    expect(p).toMatchObject({ platform: "android", os: null, arch: null, android: "14", tsAutoLogin: true });
+    expect((await call("PATCH", `/api/v1/devices/${phoneId}`, { tsAutoLogin: false })).json.device.tsAutoLogin).toBe(false);
+    expect((await call("PATCH", `/api/v1/devices/${phoneId}`, { tsAutoLogin: true })).json.device.tsAutoLogin).toBe(true);
     expect((await auditRows("device.enroll")).map((a) => a.details.platform).sort()).toEqual(["android", "openwrt"]);
   });
 
@@ -214,8 +216,15 @@ describe("per-network Tailscale nodes", () => {
     expect(a.details).toMatchObject({ group: "g2", method: "key", ok: true, state: "Running" });
   });
 
-  it("refuses a phone, also one that claims the cap tailscale-nodes", async () => {
-    phone.helloHook = (h) => ({ ...h, device: { ...(h["device"] as object), platform: "openwrt" }, caps: [...(h["caps"] as string[]), "tailscale-nodes"] });
+  it("gives a phone that runs network nodes keys like a router, with its machine's name (NODE-NAMING.md)", async () => {
+    // without the cap: refused
+    const key0 = fakeSecret("auth");
+    keys.push(key0);
+    const no = await call("POST", `/api/v1/devices/${phoneId}/ts/authkey`, { group: "g2", key: key0 });
+    expect(no.status).toBe(400);
+    expect(no.json.error.message).toMatch(/does not run Tailscale nodes per network/);
+    // with it (and its stored platform still a phone's): a network without a node of its own is refused
+    phone.helloHook = (h) => ({ ...h, device: { ...(h["device"] as object), mac: "0E:5E:A1:00:4F:2A" }, caps: [...(h["caps"] as string[]), "tailscale-nodes"] });
     phone.close();
     await waitFor(async () => !(await summary(phoneId)).online, "the phone offline");
     await phone.connect();
@@ -224,9 +233,27 @@ describe("per-network Tailscale nodes", () => {
     keys.push(key);
     const r = await call("POST", `/api/v1/devices/${phoneId}/ts/authkey`, { group: "g2", key });
     expect(r.status).toBe(400);
-    expect(r.json.error.message).toMatch(/is a phone/);
-    expect((await call("POST", `/api/v1/devices/${phoneId}/ts/logout`, { group: "g2" })).status).toBe(400);
-    expect(phone.received.filter((m) => m["t"] === "req" && String(m["op"]).startsWith("ts."))).toEqual([]);
+    expect(r.json.error.message).toMatch(/has no Tailscale node of its own/);
+    // its network shares its subnet: the key goes to the phone with the name its machine should have
+    const cur = await call("GET", `/api/v1/devices/${phoneId}/config`);
+    const cfg = { ...cur.json.config, groups: (cur.json.config.groups as any[]).map((g) => (g.id === "g2" ? { ...g, shareSubnet: true } : g)) };
+    expect((await call("PUT", `/api/v1/devices/${phoneId}/config`, { config: cfg, baseRev: cur.json.rev })).status).toBe(200);
+    phone.phoneTsNodes = true;
+    phone.tsState = { g2: "NeedsLogin" };
+    const ok = await call("POST", `/api/v1/devices/${phoneId}/ts/authkey`, { group: "g2", key });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect(phone.tsHostnames).toEqual([{ group: "g2", hostname: "segap-field-phone-4f2a-guests" }]);
+    // back as it was for the next tests: a phone without nodes, its network not shared
+    phone.phoneTsNodes = false;
+    phone.tsState = {};
+    const now = await call("GET", `/api/v1/devices/${phoneId}/config`);
+    const back = { ...now.json.config, groups: (now.json.config.groups as any[]).map((g) => (g.id === "g2" ? { ...g, shareSubnet: false } : g)) };
+    expect((await call("PUT", `/api/v1/devices/${phoneId}/config`, { config: back, baseRev: now.json.rev })).status).toBe(200);
+    phone.helloHook = null;
+    phone.close();
+    await waitFor(async () => !(await summary(phoneId)).online, "the phone offline");
+    await phone.connect();
+    await waitFor(async () => (await summary(phoneId)).online, "the phone back");
   });
 
   it("logs a node out and pauses automatic login for it", async () => {
@@ -323,17 +350,18 @@ describe("per-network Tailscale nodes", () => {
     keys.push(router.tsKeys.at(-1)!.key);
   });
 
-  it("gives no key for a network its stored config lacks or that has no node, nor to a phone that reports nodes", async () => {
+  it("gives no key for a network its stored config lacks or that has no node, nor to a phone without the cap tailscale-nodes", async () => {
     const before = created();
+    const seen = phone.received.length;
     router.telHook = (snap) => ({ ...snap, ts: [{ group: "g9", state: "NeedsLogin" }, { group: "g1", state: "NeedsLogin" }] });
     router.sendTel();
-    // a phone that claims the cap and reports a waiting node, even with automatic login forced on in the database
+    // a phone that reports a waiting node without announcing the cap, even with automatic login on in the database
     await t.ctx.db.query("UPDATE devices SET ts_auto_login = true WHERE id = $1", [phoneId]);
     phone.telHook = (snap) => ({ ...snap, ts: [{ group: "g2", state: "NeedsLogin" }, { group: "g1", state: "NeedsLogin" }] });
     phone.sendTel();
     await sleep(800);
     expect(created()).toBe(before);
-    expect(phone.received.filter((m) => m["t"] === "req" && String(m["op"]).startsWith("ts."))).toEqual([]);
+    expect(phone.received.slice(seen).filter((m) => m["t"] === "req" && String(m["op"]).startsWith("ts."))).toEqual([]);
     router.telHook = null;
     phone.telHook = null;
     await t.ctx.db.query("UPDATE devices SET ts_auto_login = false WHERE id = $1", [phoneId]);

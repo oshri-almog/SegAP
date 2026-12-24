@@ -81,7 +81,8 @@ describe("Admin → Tailscale", { timeout: 60_000 }, () => {
     expect(await screen.findByText("car-headunit")).toBeTruthy();
     expect(screen.getByText("segap-mgmt", { selector: "span" })).toBeTruthy();
     // the phone matched by its node links to the phone; the network match names the network and the phone
-    expect(screen.getByRole("link", { name: "Field S10" }).getAttribute("href")).toBe("/devices/d1");
+    // (the SegAP machines card further down links the phone too)
+    expect(screen.getAllByRole("link", { name: "Field S10" })[0]!.getAttribute("href")).toBe("/devices/d1");
     expect(screen.getByText("Network 'Car Wi-Fi' on Field S10")).toBeTruthy();
     expect(screen.getByText(/Enrolled phones not seen in the tailnet: Spare A52/)).toBeTruthy();
     // the server asks for the page's view of the status (the login-link hold)

@@ -55,6 +55,9 @@ type Device struct {
 	Model string // the board name ("GL.iNet GL-MT1300")
 	OS    string // "OpenWrt 22.03.4 r20123-38ccc47687 / GL 4.3.31"
 	Arch  string // "mipsel_24kc"
+	// MAC is the router's LAN MAC ("aa:bb:cc:dd:ee:ff", "" unknown): the server names its Tailscale machines with its
+	// last four hex digits (server/NODE-NAMING.md).
+	MAC string
 }
 
 func clip(s string, n int) string {
@@ -83,6 +86,9 @@ func deviceJSON(d Device, version string, withApp bool) map[string]any {
 	}
 	if v := clip(d.Arch, 40); v != "" {
 		o["arch"] = v
+	}
+	if d.MAC != "" {
+		o["mac"] = d.MAC
 	}
 	if withApp {
 		o["appVersion"] = clip(version, 20)

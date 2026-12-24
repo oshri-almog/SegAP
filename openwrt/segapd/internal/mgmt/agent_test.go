@@ -229,9 +229,9 @@ func (h *fakeHost) PairBoard(serial string, plan usb.PairPlan) (*usb.PairOutcome
 		Login:  &usb.PairLogin{User: "admin", Pass: pass}}, nil
 }
 
-func (h *fakeHost) TsAuthKey(group, key string, until time.Time) (string, error) {
+func (h *fakeHost) TsAuthKey(group, key, hostname string, until time.Time) (string, error) {
 	h.mu.Lock()
-	h.tsCalls = append(h.tsCalls, "authkey "+group)
+	h.tsCalls = append(h.tsCalls, strings.TrimSpace("authkey "+group+" "+hostname))
 	h.mu.Unlock()
 	switch group {
 	case "g1":
@@ -791,10 +791,20 @@ func TestAgentSession(t *testing.T) {
 		t.Fatalf("%v", r)
 	}
 
-	// ts.authkey, ts.logout
+	// ts.authkey (with the server's machine name, or one that isn't valid: ignored), ts.logout
 	r = call(t, c, "ts.authkey", map[string]any{"group": "g1", "key": testKey}, 5000, &seen)
 	if r["data"].(map[string]any)["state"] != "Running" {
 		t.Fatalf("%v", r)
+	}
+	for name, want := range map[string]string{"segap-gl-mt1300-7c33-home": "authkey g1 segap-gl-mt1300-7c33-home", "Bad_Name": "authkey g1",
+		"-x": "authkey g1", strings.Repeat("a", 64): "authkey g1"} {
+		h.locked(func() { h.tsCalls = nil })
+		r = call(t, c, "ts.authkey", map[string]any{"group": "g1", "key": testKey, "hostname": name}, 5000, &seen)
+		h.locked(func() {
+			if r["data"].(map[string]any)["state"] != "Running" || len(h.tsCalls) != 1 || h.tsCalls[0] != want {
+				t.Fatalf("%s: %v %v", name, r, h.tsCalls)
+			}
+		})
 	}
 	r = call(t, c, "ts.authkey", map[string]any{"group": "g2", "key": testKey}, 5000, &seen)
 	if errCode(r) != "failed" || strings.Contains(fmt.Sprint(r), "SECRETKEY") {

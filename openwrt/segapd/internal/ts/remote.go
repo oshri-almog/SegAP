@@ -35,7 +35,9 @@ const loginWait = time.Second
 // AuthKeyLogin signs group id's node in with key and waits until the login has finished: the node's state then
 // (Running, or NeedsMachineAuth when the tailnet wants an admin's approval). A node signed in already answers its
 // state at once without using the key. An interactive login waiting for its link is replaced. Gives up at until.
-func (m *Manager) AuthKeyLogin(id, key string, until time.Time) (string, error) {
+// hostname (the server's machine name, server/NODE-NAMING.md; "" or not valid: none) becomes the node's name from now
+// on: the login uses it, and a node signed in already takes it with its next settings.
+func (m *Manager) AuthKeyLogin(id, key, hostname string, until time.Time) (string, error) {
 	key = strings.TrimSpace(key)
 	if !authKeyRe.MatchString(key) {
 		return "", &LoginError{"invalid", "that is not a Tailscale auth key (tskey-...)"}
@@ -65,6 +67,9 @@ func (m *Manager) AuthKeyLogin(id, key string, until time.Time) (string, error) 
 	if problem != "" {
 		m.mu.Unlock()
 		return "", &LoginError{"unavailable", problem}
+	}
+	if err := m.keepHostnameLocked(id, hostname); err != nil {
+		m.Logf("tailscale %s: can't keep its name %s: %v", id, hostname, err)
 	}
 	if st := n.st; st != nil && m.Now().Sub(n.stAt) < StaleAfter && (st.BackendState == "Running" || st.BackendState == "NeedsMachineAuth") {
 		m.mu.Unlock()

@@ -15,7 +15,7 @@
  * control, no key minting, the API refusing) still enrolls, with `tailscale: null` and why; through the public
  * endpoint, a reason about this server's set-up is the generic PUBLIC_NO_KEY (the details go to the log).
  */
-import type { EnrollmentKind, EnrollRequest, EnrollResponse, EnrollTailscale } from "@segap/shared";
+import { machineSuffix, segapMachineName, type EnrollmentKind, type EnrollRequest, type EnrollResponse, type EnrollTailscale } from "@segap/shared";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
 import { newToken, normalizeCode, safeEqual, sha256 } from "../crypto.js";
@@ -75,10 +75,11 @@ export async function enrollDevice(ctx: Ctx, body: EnrollRequest, src: EnrollSou
     if (!e || (src.via === "public" && e.kind !== "router")) throw new HttpError(403, "forbidden", BAD_CODE);
     const name = e.name || body.device.name || body.device.model || (platform === "openwrt" ? "SegAP router" : "SegAP phone");
     const d = await one<{ id: string }>(c,
-      `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root, platform, os, arch, ts_auto_login)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $9 = 'openwrt') RETURNING id`,
+      `INSERT INTO devices (name, site_id, token_hash, app_version, app_code, model, android, root, platform, os, arch, ts_auto_login, mac)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12) RETURNING id`,
       [name, e.site_id, sha256(token), body.device.appVersion ?? null, body.device.appCode ?? null, body.device.model ?? null,
-        body.device.android ?? null, body.device.root ?? null, platform, body.device.os ?? null, body.device.arch ?? null]);
+        body.device.android ?? null, body.device.root ?? null, platform, body.device.os ?? null, body.device.arch ?? null,
+        body.device.mac?.toLowerCase() ?? null]);
     await exec(c, "UPDATE enrollments SET used_at = now(), device_id = $2 WHERE id = $1", [e.id, d!.id]);
     await audit(c, { userId: null, action: "device.enroll", targetType: "device", targetId: d!.id,
       summary: `enrolled ${name}${src.via === "public" ? " through the public enrollment endpoint (Tailscale Funnel)" : ""}`,
@@ -132,7 +133,9 @@ async function tailnetKey(ctx: Ctx, d: { deviceId: string; name: string; kind: E
     await exec(ctx.db,
       `UPDATE devices SET ts_enroll_key_id = $2, ts_enroll_key_until = $3, ts_enroll_key_expires = $4, ts_enroll_key_failures = 0,
               ts_enroll_key_next_at = NULL WHERE id = $1`, [d.deviceId, k.id, until, expires]);
-    const hostname = suggestHostname(d.name);
+    // the router node's name (NODE-NAMING.md): segap-<device>-<mac4>
+    const mac = await one<{ mac: string | null }>(ctx.db, "SELECT mac FROM devices WHERE id = $1", [d.deviceId]);
+    const hostname = segapMachineName(d.name, machineSuffix(mac?.mac ?? null, d.deviceId));
     await audit(ctx.db, { userId: null, action: "device.enroll.tailscale", targetType: "device", targetId: d.deviceId,
       summary: `${d.name}: gave it a single-use key to join the tailnet (${k.tags.join(", ")}), revoked at its first connection over the tailnet or at ${until.toISOString()}`,
       details: { ok: true, keyId: k.id, tags: k.tags, revokeAt: until.toISOString(), hostname, via: src.via }, ip: src.ip });

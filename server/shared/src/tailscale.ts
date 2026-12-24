@@ -254,3 +254,76 @@ export type TsKeyExpiryBody = z.infer<typeof tsKeyExpirySchema>;
 /** Tags this server and turns its key expiry off. tags: the OAuth client's tags when absent; needed with an access token. */
 export const tsTagSelfSchema = z.object({ tags: z.array(tsTagSchema).min(1).max(10).optional(), confirm: z.literal(true) });
 export type TsTagSelfBody = z.infer<typeof tsTagSelfSchema>;
+
+/* ---------------------------------------------------------------- SegAP's machines (NODE-NAMING.md) */
+
+/** A name part: lowercase, runs of other characters as one "-", trimmed, at most [max] characters. */
+export function nameSlug(s: string, max = 20): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "");
+}
+
+/** The last four hex digits of a MAC, else of the device's id. */
+export function machineSuffix(mac: string | null | undefined, deviceId: string): string {
+  const hex = (mac ?? "").toLowerCase().replace(/[^0-9a-f]/g, "");
+  if (hex.length === 12) return hex.slice(-4);
+  return deviceId.toLowerCase().replace(/[^0-9a-f]/g, "").slice(-4) || "0000";
+}
+
+/**
+ * The name of a SegAP machine: a device's own node `segap-<device>-<mac4>`, a network's `segap-<device>-<mac4>-<network>`
+ * (each part cut to 20 characters, the whole within 63).
+ */
+export function segapMachineName(deviceName: string, suffix: string, network?: string | null): string {
+  const dev = nameSlug(deviceName) || "device";
+  const parts = ["segap", dev, suffix];
+  const net = network ? nameSlug(network) : "";
+  if (net) parts.push(net);
+  return parts.join("-").slice(0, 63).replace(/-+$/g, "");
+}
+
+/*
+ * GET /tailscale/segap-machines and POST /tailscale/segap-machines/tidy (admins). These mirror the API's own
+ * interfaces (api/src/tailscale/machines.ts MachineRow, api/src/services/machines.ts MachinesView and TidyResult).
+ */
+
+/** ok: named right; rename: gets its expected name at the next tidy; waiting: no device claims it (removed after a
+ * day offline); stale: removed at the next tidy; legacy: an old SegAP machine of a person's account (shown only). */
+export type MachineStatus = "ok" | "rename" | "stale" | "waiting" | "legacy";
+
+export interface MachineRow {
+  nodeId: string;
+  name: string;
+  expectedName: string | null;
+  deviceId: string | null;
+  deviceName: string | null;
+  network: string | null;
+  kind: "device" | "network" | null;
+  online: boolean;
+  lastSeen: string | null;
+  owner: string | null;
+  tagged: boolean;
+  status: MachineStatus;
+  /** Routes it advertises inside the pool that aren't approved yet. */
+  unapproved: string[];
+}
+
+export interface MachinesView {
+  available: boolean;
+  canAct: boolean;
+  canWritePolicy: boolean;
+  rows: MachineRow[];
+  /** The address plan's pool, and the pool the tailnet policy file's auto-approver names now. */
+  pool: string | null;
+  autoApprover: string | null;
+  error: string | null;
+}
+
+export interface TidyResult {
+  renamed: { name: string; to: string }[];
+  /** Personal network nodes logged out to come back with SegAP's key. */
+  migrated: string[];
+  approved: { name: string; routes: string[] }[];
+  removed: string[];
+  autoApprover: "written" | "unchanged" | "skipped" | "failed";
+  errors: string[];
+}

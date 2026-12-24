@@ -44,6 +44,8 @@ export const enrollRequestSchema = z.object({
     appVersion: z.string().max(20).optional(),
     appCode: z.number().int().optional(),
     root: z.boolean().optional(),
+    /** The device's own MAC (NODE-NAMING.md): the router node's name at enrollment. */
+    mac: z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i).optional().catch(undefined),
     ...platformFields,
     /** Accepted here too; `needsTailnet` at the top level is the documented place. */
     needsTailnet: z.boolean().optional(),
@@ -266,6 +268,8 @@ export const helloSchema = z.object({
     android: z.string().max(20).optional(),
     root: z.boolean().optional(),
     name: z.string().max(80).optional(),
+    /** The device's own MAC (a router's LAN MAC, a phone's Wi-Fi MAC): its Tailscale machines' names (NODE-NAMING.md). */
+    mac: z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i).optional().catch(undefined),
     ...platformFields,
   }).default({}),
   caps: z.array(z.string().max(32)).max(64).default([]),

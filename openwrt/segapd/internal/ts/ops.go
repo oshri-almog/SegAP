@@ -92,6 +92,7 @@ func (m *Manager) finishLogout(n *node, spec render.TsNode, notSignedOut string)
 }
 
 func (m *Manager) removeState(id string) {
+	delete(m.hostnames, id) // its file goes with the flash dir
 	dirs := []string{m.Paths.FlashDir + "/" + id}
 	if m.storage.Usable() {
 		dirs = append(dirs, m.storage.Path+"/segap/ts/"+id)
@@ -383,6 +384,9 @@ func (m *Manager) Nodes(cfg *config.Config) map[string]*NodeStatus {
 			continue
 		}
 		ns := &NodeStatus{Hostname: g.TailscaleHostname()}
+		if h := m.nodeHostname(g.ID); h != "" {
+			ns.Hostname = h
+		}
 		if m.bin != nil {
 			ns.Version = m.bin.Version
 		}
