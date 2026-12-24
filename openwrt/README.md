@@ -10,7 +10,9 @@ a GL-AR300M (ath79, 128 MB of RAM, about 180 KB of flash free, a USB drive), a G
 OpenWrt 24.10, a USB drive) and a GL-AXT1800 (ARM64, GL firmware 4.8 on OpenWrt 23.05, an SD card). On the GL-AXT1800 (ath11k) a radio carrying the
 router's own Wi-Fi runs SegAP's network only with a beacon interval of 100 (it was 20 there: the driver then refuses a
 second network); SegAP warns about that, and an apply whose Wi-Fi doesn't come back is rolled back at once. An RC32
-straight on its USB 3 port lost most of the board's frames (not yet tried through a USB 2.0 hub). A router with 64 MB of RAM runs SegAP and its HaLow boards from a USB drive, but a Tailscale
+on its USB port doesn't work: straight on the port it lost most of the board's frames, and through a USB 2.0 hub (powered
+or not) the router's controller failed the board's transfers within 10-30 s and the board dropped off; the same board
+works on the GL-MT1300 and the GL-MT300N. A router with 64 MB of RAM runs SegAP and its HaLow boards from a USB drive, but a Tailscale
 node doesn't fit next to it (tailscaled ran out of RAM and kept reading its code from the drive), so such a router can't
 reach the management server by itself.
 

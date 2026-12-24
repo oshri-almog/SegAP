@@ -368,7 +368,9 @@ func TestStopRemovesEverything(t *testing.T) {
 	f, e := router(t, si)
 	before := map[string]string{"wireless": f.UCI.Show("wireless"), "firewall": f.UCI.Show("firewall")}
 	mustApply(t, e, planFor(t, cfgJSON("", groupSpec{"g1", "Home", "10", `,"uplink":"wan"`}, groupSpec{"g2", "Guest", "20", ""}), si))
-	f.Queries["ip -4 rule show"] = "0:\tfrom all lookup local\n941:\tfrom all iif br-sg-g1 lookup main suppress_prefixlength 0\n" +
+	f.Queries["ip -4 rule show"] = "0:\tfrom all lookup local\n0:\tfrom all to 192.168.8.0/24 lookup main\n" +
+		"891:\tfrom all to 192.168.10.0/24 lookup main\n892:\tfrom all to 192.168.20.0/24 lookup main\n" +
+		"941:\tfrom all iif br-sg-g1 lookup main suppress_prefixlength 0\n" +
 		"961:\tfrom all iif br-sg-g1 lookup 61101\n1001:\tfrom all iif wan lookup 1\n1370:\tfrom all lookup 52\n"
 	f.Queries["ip -4 route show table all"] = "default via 192.168.112.1 dev wan table 61101\ndefault via 192.168.112.1 dev wan table 1\n"
 	f.Queries["nft list tables"] = "table inet fw4\ntable inet segap\n"
@@ -385,12 +387,13 @@ func TestStopRemovesEverything(t *testing.T) {
 		"wifi reload radio0", "ip link del br-sg-g1", "ip link del br-sg-g2", "ip rule del pref 941 iif br-sg-g1 lookup main suppress_prefixlength 0",
 		"ip rule del pref 961 iif br-sg-g1 lookup 61101", "ip route flush table 61101", "rm -f /tmp/dnsmasq.d/segap.conf",
 		"/etc/init.d/dnsmasq restart", "fw4 reload", "nft delete table inet segap", "rm -f /etc/segap/radio-orig.json",
+		"ip rule del pref 891 to 192.168.10.0/24 lookup main", "ip rule del pref 892 to 192.168.20.0/24 lookup main",
 	} {
 		if !f.HasCall(want) {
 			t.Errorf("missing %q:\n%s", want, calls(f))
 		}
 	}
-	for _, never := range []string{"ip rule del pref 1001", "ip rule del pref 1370", "ip route flush table 1\n", "wifi reload radio1"} {
+	for _, never := range []string{"ip rule del pref 0 ", "ip rule del pref 1001", "ip rule del pref 1370", "ip route flush table 1\n", "wifi reload radio1"} {
 		if f.HasCall(never) {
 			t.Errorf("touched what isn't SegAP's: %q", never)
 		}
@@ -644,5 +647,45 @@ func TestALowBeaconIntervalOnASharedRadioIsWarnedAbout(t *testing.T) {
 	si.Radios[0].BeaconInt = "100"
 	if p := planFor(t, two(""), si); strings.Contains(strings.Join(p.Warnings, "\n"), "beacon interval") {
 		t.Fatalf("%q", p.Warnings)
+	}
+}
+
+// The router's own Tailscale can accept a tailnet route that covers a group's subnet (another SegAP sharing the
+// same default 192.168.10.0/24, say): its "lookup 52" rule comes before main, and replies to the group's clients
+// went into the tunnel (GL-AXT1800: DHCP worked, nothing else). Each group's subnet is looked up in main first.
+func TestTrafficToAGroupStaysOnItsBridge(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	mustApply(t, e, planFor(t, two(""), si))
+	for _, want := range []string{"ip rule add pref 891 to 192.168.10.0/24 lookup main", "ip rule add pref 892 to 192.168.20.0/24 lookup main"} {
+		if !f.HasCall(want) {
+			t.Fatalf("missing %q:\n%s", want, calls(f))
+		}
+	}
+	// Applying the same groups again changes nothing; dropping one removes only its rule.
+	f.Reset()
+	mustApply(t, e, planFor(t, two(""), si))
+	if strings.Contains(calls(f), "ip rule") {
+		t.Fatalf("calls:\n%s", calls(f))
+	}
+	f.Reset()
+	mustApply(t, e, planFor(t, cfgJSON("", groupSpec{"g1", "Home", "10", ""}), si))
+	if !f.HasCall("ip rule del pref 892 to 192.168.20.0/24 lookup main") || strings.Contains(calls(f), "pref 891") {
+		t.Fatalf("calls:\n%s", calls(f))
+	}
+}
+
+func TestLocalRulesAreOwned(t *testing.T) {
+	rules := system.ParseIPRules("891:\tfrom all to 192.168.10.0/24 lookup main\n0:\tfrom all to 192.168.8.0/24 lookup main\n" +
+		"895:\tfrom all lookup main\n896:\tfrom all to 10.0.0.0/8 lookup 52\n897:\tfrom all to 10.1.0.0/16 iif eth0 lookup main\n")
+	want := []bool{true, false, false, false, false}
+	for i, r := range rules {
+		if ownRule(r) != want[i] {
+			t.Errorf("%s: own %v", r.Text, !want[i])
+		}
+	}
+	args := strings.Join(render.Rule{Pref: rules[0].Pref, To: rules[0].To, Iif: rules[0].Iif, Table: rules[0].Table}.Args(), " ")
+	if args != "pref 891 to 192.168.10.0/24 lookup main" {
+		t.Errorf("%s", args)
 	}
 }

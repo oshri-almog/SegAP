@@ -1102,7 +1102,8 @@ func (e *Engine) observe(n *render.Plan) *render.Plan {
 
 func ownRule(r system.IPRule) bool {
 	inRange := (r.Pref >= render.MainPrefFirst && r.Pref <= render.MainPrefLast) || (r.Pref >= render.PrefFirst && r.Pref <= render.PrefLast)
-	return (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
+	local := r.Pref >= render.LocalPrefFirst && r.Pref <= render.LocalPrefLast && r.Iif == "" && r.To != "" && r.Table == "main"
+	return local || (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
 }
 
 // ownTable: a pinned group's table (the Tailscale nodes' exit tables belong to the package ts, which sets their

@@ -35,6 +35,10 @@ function M.portName(band, n) return ("%s-v%d"):format(M.apIfname(band), n) end
 function M.table(n) return 61100 + n end
 function M.rulePref(n) return 960 + n end
 function M.mainRulePref(n) return 940 + n end
+-- traffic to group n's subnet (replies to its clients) looks in main, where its bridge is, before any policy table
+-- that could catch it first (the router's own Tailscale accepting a tailnet route that covers the subnet)
+function M.localRulePref(n) return 890 + n end
+M.LocalPrefFirst, M.LocalPrefLast = 891, 898
 
 function M.bridgeMAC(id)
 	local h = U.sha256("segap-bridge:" .. id)
@@ -129,7 +133,8 @@ end
 function M.ruleArgs(r)
 	local a = { "pref", tostring(r.pref) }
 	if r.to and r.to ~= "" then U.append(a, { "to", r.to }) end
-	U.append(a, { "iif", r.iif, "lookup", r.table })
+	if r.iif and r.iif ~= "" then U.append(a, { "iif", r.iif }) end
+	U.append(a, { "lookup", r.table })
 	if r.suppress then U.append(a, { "suppress_prefixlength", "0" }) end
 	return a
 end
@@ -418,6 +423,12 @@ function R:bridges()
 			self.p.ports[#self.p.ports + 1] = { name = M.portName(b.band, a.n), bridge = M.bridgeName(a.g.id),
 				hairpin = a.g.devicesSeeEachOther, isolated = not a.g.devicesSeeEachOther }
 		end
+	end
+end
+
+function R:localRules()
+	for _, a in ipairs(self.act) do
+		self.p.rules[#self.p.rules + 1] = { pref = M.localRulePref(a.n), to = a.g:cidr(), table = "main" }
 	end
 end
 
@@ -777,6 +788,7 @@ function M.render(c, si)
 	r:firewall()
 	r:dnsmasq()
 	r:bridges()
+	r:localRules()
 	r:uplinks()
 	r:tsRules()
 	r:nft()

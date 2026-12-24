@@ -41,6 +41,7 @@ func Render(c *config.Config, si *SysInfo) *Plan {
 	r.firewall()
 	r.dnsmasq()
 	r.bridges()
+	r.localRules()
 	r.uplinks()
 	r.tsRules()
 	r.nft()
@@ -421,6 +422,13 @@ func (r *renderer) iface(name string) *Iface {
 		}
 	}
 	return nil
+}
+
+// localRules: traffic to a group's subnet stays on its bridge (see LocalRulePref).
+func (r *renderer) localRules() {
+	for _, a := range r.act {
+		r.p.Rules = append(r.p.Rules, Rule{Pref: LocalRulePref(a.n), To: a.g.CIDR(), Table: "main"})
+	}
 }
 
 // uplinks: a group pinned to an uplink gets its own table (default route via that uplink) and two rules before

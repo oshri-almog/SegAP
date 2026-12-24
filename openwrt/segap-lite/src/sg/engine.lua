@@ -666,6 +666,9 @@ end
 -- ---------------------------------------------------------------- what the router holds
 
 local function ownRule(r)
+	if r.pref >= R.LocalPrefFirst and r.pref <= R.LocalPrefLast then
+		return (r.iif or "") == "" and (r.to or "") ~= "" and r.table == "main"
+	end
 	local inRange = (r.pref >= R.MainPrefFirst and r.pref <= R.MainPrefLast) or (r.pref >= R.PrefFirst and r.pref <= R.PrefLast)
 	if inRange and U.has(r.iif, "br-sg") then return true end
 	-- the Tailscale rules (900+n access, and the full edition's 910+n, 920+n with br-sg*, 930+n, 970+n with sg<N>)

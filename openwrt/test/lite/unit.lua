@@ -917,6 +917,14 @@ test("relay: after a delivery only the connection that went silent is closed", f
 	ok(not a.arms.delivering, "delivery over")
 end)
 
+test("engine: the local rules (traffic to a group's subnet looks in main) are SegAP's; GL's own are not", function()
+	local rules = collect.parseIPRules("891:\tfrom all to 192.168.10.0/24 lookup main\n0:\tfrom all to 192.168.8.0/24 lookup main\n" ..
+		"895:\tfrom all lookup main\n896:\tfrom all to 10.0.0.0/8 lookup 52\n897:\tfrom all to 10.1.0.0/16 iif eth0 lookup main\n")
+	local want = { true, false, false, false, false }
+	for i, r in ipairs(rules) do eq(E.ownRule(r), want[i], r.text) end
+	eq(table.concat(require("sg.render").ruleArgs(rules[1]), " "), "pref 891 to 192.168.10.0/24 lookup main", "args")
+end)
+
 -- ---------------------------------------------------------------- the daemon's dispatch
 
 test("daemon: ts_* answer that lite has no Tailscale nodes; unknown methods; logs", function()
