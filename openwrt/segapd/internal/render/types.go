@@ -40,6 +40,8 @@ type Radio struct {
 	Channel  string `json:"channel"`
 	Htmode   string `json:"htmode"`
 	Txpower  string `json:"txpower,omitempty"`
+	// BeaconInt is the radio's beacon_int ("" = the default, 100).
+	BeaconInt string `json:"beaconInt,omitempty"`
 	// Ifaces are the router's own enabled wifi-ifaces on this radio (not SegAP's).
 	Ifaces []WifiIface `json:"ifaces,omitempty"`
 }

@@ -6,6 +6,7 @@ package apply
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -81,11 +82,17 @@ type Engine struct {
 	// ones, still up for a moment, must not be attached to the new bridges).
 	quietUntil time.Time
 	savedState string
+
+	// WifiWait is how long an apply waits for hostapd to run every access point of the radios it reloaded
+	// (checkWifi); Now and Sleep are its clock (tests).
+	WifiWait time.Duration
+	Now      func() time.Time
+	Sleep    func(time.Duration)
 }
 
 // NewEngine makes an engine and loads the applied plan of a previous run (if the router wasn't rebooted since).
 func NewEngine(s system.System, p Paths, logf func(string, ...any)) *Engine {
-	e := &Engine{Sys: s, Paths: p, Logf: logf, leaseFile: p.LeaseFile}
+	e := &Engine{Sys: s, Paths: p, Logf: logf, leaseFile: p.LeaseFile, WifiWait: 30 * time.Second, Now: time.Now, Sleep: time.Sleep}
 	if e.Logf == nil {
 		e.Logf = func(string, ...any) {}
 	}
@@ -309,6 +316,7 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 				shared[b.Radio] = true
 			}
 		}
+		failedBefore := e.hostapdFailures()
 		for _, r := range changed {
 			if err := e.Sys.Exec("wifi", "reload", r); err != nil {
 				return rep, err
@@ -318,6 +326,9 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 			if shared[r] {
 				rep.Warnings = append(rep.Warnings, "Reloading "+r+" briefly drops the router's Wi-Fi uplink on it")
 			}
+		}
+		if err := e.checkWifi(rep.ReloadedRadios, failedBefore); err != nil {
+			return rep, err
 		}
 	}
 
@@ -1271,4 +1282,139 @@ func (e *Engine) dnsmasqFiles() []string {
 	}
 	add(path.Join(system.DnsmasqInfo(e.Sys).ConfDir, "segap.conf"))
 	return files
+}
+
+// checkWifi waits until hostapd runs every access point of the radios just reloaded, the router's own and SegAP's.
+// On a driver that can't add SegAP's network (ath11k on a GL-AXT1800, GL's kernel 5.4: "Could not set interface
+// segap-2g flags (UP): Resource busy") hostapd gives up on the whole radio, the router's own Wi-Fi on it too: the
+// apply then fails, and the controller brings the previous config back at once instead of after the rollback
+// timer. Fails at once when hostapd logs "Interface initialization failed" again (failedBefore: how often before
+// the reload), else after WifiWait. When the router can't say (no ubus), it doesn't hold the apply up.
+func (e *Engine) checkWifi(radios []string, failedBefore int) error {
+	if len(radios) == 0 {
+		return nil
+	}
+	now, sleep := e.Now, e.Sleep
+	if now == nil {
+		now = time.Now
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	wait := e.WifiWait
+	if wait <= 0 {
+		wait = 30 * time.Second
+	}
+	deadline := now().Add(wait)
+	for {
+		missing, err := e.wifiMissing(radios)
+		if err != nil {
+			e.Logf("wifi check: %v (not checked)", err)
+			return nil
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		failed := e.hostapdFailures() > failedBefore
+		if failed || !now().Before(deadline) {
+			why := e.hostapdErrors()
+			if why != "" {
+				why = " (hostapd: " + why + ")"
+			}
+			if strings.Contains(why, "Resource busy") {
+				for _, r := range radios {
+					if bi, err := strconv.Atoi(strings.TrimSpace(e.uciGet("wireless." + r + ".beacon_int"))); err == nil && bi < 100 {
+						why += fmt.Sprintf(". %s's beacon interval is %d: the driver may need 100 for a second network", r, bi)
+					}
+				}
+			}
+			return fmt.Errorf("the Wi-Fi of %s didn't come back: hostapd doesn't run %s%s", strings.Join(radios, ", "),
+				strings.Join(missing, ", "), why)
+		}
+		sleep(time.Second)
+	}
+}
+
+// wifiMissing are the enabled access points of radios that hostapd doesn't run (by ifname, or section when netifd
+// gave it none), from `ubus call network.wireless status` and `ubus list hostapd.*`.
+func (e *Engine) wifiMissing(radios []string) ([]string, error) {
+	out, err := e.Sys.Query("ubus", "call", "network.wireless", "status")
+	if err != nil {
+		return nil, err
+	}
+	var st map[string]struct {
+		Interfaces []struct {
+			Section string `json:"section"`
+			Ifname  string `json:"ifname"`
+			Config  struct {
+				Mode     string `json:"mode"`
+				Disabled bool   `json:"disabled"`
+			} `json:"config"`
+		} `json:"interfaces"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st) == 0 {
+		return nil, errors.New("no wireless status")
+	}
+	list, err := e.Sys.Query("ubus", "list", "hostapd.*")
+	if err != nil {
+		list = ""
+	}
+	running := map[string]bool{}
+	for _, l := range strings.Fields(list) {
+		running[strings.TrimPrefix(l, "hostapd.")] = true
+	}
+	var missing []string
+	for _, r := range radios {
+		for _, i := range st[r].Interfaces {
+			if i.Config.Mode != "ap" || i.Config.Disabled {
+				continue
+			}
+			switch {
+			case i.Ifname == "":
+				missing = append(missing, i.Section)
+			case !running[i.Ifname]:
+				missing = append(missing, i.Ifname)
+			}
+		}
+	}
+	return missing, nil
+}
+
+// hostapdFailures is how often the system log says hostapd's "Interface initialization failed".
+func (e *Engine) hostapdFailures() int {
+	out, err := e.Sys.Query("logread")
+	if err != nil {
+		return 0
+	}
+	return strings.Count(out, "Interface initialization failed")
+}
+
+// hostapdErrors are hostapd's last error lines in the system log (for the failure message).
+func (e *Engine) hostapdErrors() string {
+	out, err := e.Sys.Query("logread")
+	if err != nil {
+		return ""
+	}
+	var errs []string
+	for _, l := range strings.Split(out, "\n") {
+		if !strings.Contains(l, "hostapd") || !strings.Contains(l, ".err ") {
+			continue
+		}
+		if _, msg, ok := strings.Cut(l, "hostapd: "); ok {
+			errs = append(errs, strings.TrimSpace(msg))
+		}
+	}
+	if len(errs) > 3 {
+		errs = errs[len(errs)-3:]
+	}
+	return strings.Join(errs, "; ")
+}
+
+// uciGet is one UCI value ("" when unset).
+func (e *Engine) uciGet(key string) string {
+	out, err := e.Sys.Query("uci", "-q", "get", key)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }

@@ -170,6 +170,11 @@ func (r *renderer) radioSettings(band string, radio *Radio) {
 		}
 		r.warn("%s (%s) also carries the router's own Wi-Fi (%s): SegAP leaves its channel, width and power as they are",
 			radio.Name, bandLabel[band], strings.Join(names, ", "))
+		if bi, err := strconv.Atoi(strings.TrimSpace(radio.BeaconInt)); err == nil && bi > 0 && bi < 100 {
+			r.warn("%s's beacon interval is %d: some Wi-Fi drivers (ath11k, on the GL-AXT1800) can't run a second network "+
+				"beside the router's own below 100, so SegAP's network may not start (the apply then fails and rolls back). "+
+				"Set %s's beacon interval to 100", radio.Name, bi, radio.Name)
+		}
 		return
 	}
 	orig := RadioSettings{Channel: radio.Channel, Htmode: radio.Htmode, Txpower: radio.Txpower}

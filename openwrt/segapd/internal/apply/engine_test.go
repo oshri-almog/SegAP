@@ -566,3 +566,83 @@ func TestTurnsOnForwarding(t *testing.T) {
 		t.Fatal("written again")
 	}
 }
+
+// wifiStatus is `ubus call network.wireless status` with the router's own AP and SegAP's on radio0.
+const wifiStatus = `{"radio0":{"up":true,"pending":false,"interfaces":[` +
+	`{"section":"default_radio0","ifname":"wlan0","config":{"mode":"ap"}},` +
+	`{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}},` +
+	`{"section":"guest2g","config":{"mode":"ap","disabled":true}}]},` +
+	`"radio1":{"up":true,"interfaces":[{"section":"default_radio1","ifname":"wlan1","config":{"mode":"ap"}}]}}`
+
+func TestWifiThatComesBackKeepsTheApply(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiStatus
+	f.Queries["ubus list hostapd.*"] = "hostapd.wlan0\nhostapd.segap-2g\nhostapd.wlan1\n"
+	mustApply(t, e, planFor(t, two(""), si))
+}
+
+func TestWifiThatDoesNotComeBackFailsTheApply(t *testing.T) {
+	// A GL-AXT1800 (ath11k): hostapd can't add SegAP's network and gives up on the radio, the router's own Wi-Fi
+	// (wlan0) with it. The apply fails at once on hostapd's "Interface initialization failed".
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiStatus
+	f.Queries["ubus list hostapd.*"] = "hostapd.wlan1\n"
+	logs := 0
+	q := f.OnQuery
+	f.OnQuery = func(argv []string) (string, bool) {
+		if len(argv) == 1 && argv[0] == "logread" {
+			logs++
+			if logs == 1 { // before the reload
+				return "Thu Dec 24 12:16:27 2026 daemon.info hostapd: wlan1: STA x WPA: group key handshake completed (RSN)\n", true
+			}
+			return "Thu Dec 24 12:20:53 2026 daemon.err hostapd: Could not set interface segap-2g flags (UP): Resource busy\n" +
+				"Thu Dec 24 12:20:53 2026 daemon.err hostapd: Failed to add BSS (BSSID=96:83:c4:25:9e:3a)\n" +
+				"Thu Dec 24 12:20:53 2026 daemon.err hostapd: Interface initialization failed\n", true
+		}
+		if q != nil {
+			return q(argv)
+		}
+		return "", false
+	}
+	f.Queries["uci -q get wireless.radio0.beacon_int"] = "20\n"
+	slept := 0
+	e.Sleep = func(time.Duration) { slept++ }
+	_, err := e.Apply(planFor(t, two(""), si))
+	if err == nil || !strings.Contains(err.Error(), "didn't come back") || !strings.Contains(err.Error(), "wlan0, segap-2g") ||
+		!strings.Contains(err.Error(), "Resource busy") || !strings.Contains(err.Error(), "radio0's beacon interval is 20") || slept != 0 {
+		t.Fatalf("%v (slept %d)", err, slept)
+	}
+}
+
+func TestWifiStillStartingIsWaitedForThenFails(t *testing.T) {
+	// No failure in the log: the check waits for WifiWait, then the apply fails.
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiStatus
+	f.Queries["ubus list hostapd.*"] = "hostapd.wlan0\nhostapd.wlan1\n"
+	clk := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return clk }
+	e.Sleep = func(d time.Duration) { clk = clk.Add(d) }
+	e.WifiWait = 5 * time.Second
+	_, err := e.Apply(planFor(t, two(""), si))
+	if err == nil || !strings.Contains(err.Error(), "hostapd doesn't run segap-2g") || !clk.After(time.Date(2026, 12, 24, 12, 0, 4, 0, time.UTC)) {
+		t.Fatalf("%v at %v", err, clk)
+	}
+}
+
+func TestALowBeaconIntervalOnASharedRadioIsWarnedAbout(t *testing.T) {
+	// The GL-AXT1800's radios run the router's own Wi-Fi with beacon_int 20: ath11k refuses a second network then.
+	si := mt1300(t)
+	si.Radios[0].Ifaces = []render.WifiIface{{Section: "default_radio0", Mode: "ap", Ifname: "wlan0", Network: "lan"}}
+	si.Radios[0].BeaconInt = "20"
+	p := planFor(t, two(""), si)
+	if !strings.Contains(strings.Join(p.Warnings, "\n"), "radio0's beacon interval is 20") {
+		t.Fatalf("%q", p.Warnings)
+	}
+	si.Radios[0].BeaconInt = "100"
+	if p := planFor(t, two(""), si); strings.Contains(strings.Join(p.Warnings, "\n"), "beacon interval") {
+		t.Fatalf("%q", p.Warnings)
+	}
+}
