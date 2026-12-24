@@ -62,6 +62,15 @@ describe("renumbering", () => {
     expect(renumber(nine, "10.192.8.0/21").full).toEqual(["g9"]);
   });
 
+  it("leaves the USB links' subnets and the networks behind their boards alone", () => {
+    const cfg = {
+      groups: [group("g1", "Home", "192.168.10.1")],
+      usbLinks: [{ id: "u1", gateway: "10.192.8.1", prefix: 24, remoteSubnets: ["10.192.9.0/24"] }],
+    };
+    expect(renumber(cfg, "10.192.8.0/21").moves[0]!.to).toBe("10.192.10.0/24");
+    expect(nextFreeSubnet(renumber(cfg, "10.192.8.0/21").config, "10.192.8.0/21")).toBe("10.192.11.0/24");
+  });
+
   it("knows when nothing is left to do", () => {
     const done = renumber({ groups: [group("g1", "Home", "192.168.10.1")] }, "10.192.8.0/21").config;
     expect(needsRenumber(done, "10.192.8.0/21")).toBe(false);

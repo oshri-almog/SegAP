@@ -45,6 +45,21 @@ export interface Renumbered {
   full: string[];
 }
 
+/** Subnets a new network must not take: the USB links' own subnets and the networks behind their boards. */
+function reservedOf(c: Json): string[] {
+  const links = Array.isArray(c["usbLinks"]) ? (c["usbLinks"] as unknown[]).filter((l): l is Json => !!l && typeof l === "object") : [];
+  const out: string[] = [];
+  for (const l of links) {
+    const own = networkCidr(s(l["gateway"]), typeof l["prefix"] === "number" ? (l["prefix"] as number) : 24);
+    if (own) out.push(own);
+    for (const r of Array.isArray(l["remoteSubnets"]) ? (l["remoteSubnets"] as unknown[]) : []) {
+      const c2 = typeof r === "string" ? parseCidr(r) : null;
+      if (c2) out.push(cidrString(c2));
+    }
+  }
+  return out;
+}
+
 const groupsOf = (c: Json): Json[] => (Array.isArray(c["groups"]) ? (c["groups"] as unknown[]).filter((g): g is Json => !!g && typeof g === "object") : []);
 const s = (v: unknown) => (typeof v === "string" ? v : "");
 const prefixOf = (g: Json) => (typeof g["prefix"] === "number" ? (g["prefix"] as number) : 24);
@@ -72,12 +87,14 @@ export function renumber(config: Json, block: string, netPrefix = NET_PREFIX): R
       stay.add(g);
     }
   }
+  const reserved = reservedOf(out);
+  const free = (x: string) => !used.has(x) && !reserved.some((r) => cidrOverlaps(r, x));
   const leases = Array.isArray(out["staticLeases"]) ? (out["staticLeases"] as unknown[]).filter((l): l is Json => !!l && typeof l === "object") : [];
   const moves: Move[] = [];
   const full: string[] = [];
   for (const g of groups) {
     if (stay.has(g)) continue;
-    const to = slots.find((x) => !used.has(x));
+    const to = slots.find(free);
     if (!to) {
       full.push(s(g["id"]));
       continue;
@@ -135,7 +152,7 @@ export function renumber(config: Json, block: string, netPrefix = NET_PREFIX): R
 
 /** The lowest free subnet of [block] for a new network of [config] (null: the block is full). */
 export function nextFreeSubnet(config: Json, block: string, netPrefix = NET_PREFIX): string | null {
-  const used = groupsOf(config).map(groupCidr).filter((c): c is string => c !== null);
+  const used = [...groupsOf(config).map(groupCidr).filter((c): c is string => c !== null), ...reservedOf(config)];
   return blockSlots(block, netPrefix).find((x) => !used.some((u) => cidrOverlaps(u, x))) ?? null;
 }
 
