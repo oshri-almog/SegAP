@@ -9,18 +9,21 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
 )
 
-// The hello announces that the access policy's share is enforced (server/ACCESS-POLICY.md, "What devices report").
-func TestHelloAnnouncesAcl(t *testing.T) {
+// The hello announces that the access policy's share is enforced (server/ACCESS-POLICY.md, "What devices report")
+// and that new networks take the address plan's block (server/ADDRESS-PLAN.md).
+func TestHelloAnnouncesAclAndAddressing(t *testing.T) {
 	var h map[string]any
 	if err := json.Unmarshal(Hello(1, Device{Name: "r"}, "v", ""), &h); err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, c := range h["caps"].([]any) {
-		found = found || c == "acl"
-	}
-	if !found {
-		t.Fatalf("caps %v", h["caps"])
+	for _, want := range []string{"acl", "addressing"} {
+		found := false
+		for _, c := range h["caps"].([]any) {
+			found = found || c == want
+		}
+		if !found {
+			t.Fatalf("no %s in caps %v", want, h["caps"])
+		}
 	}
 }
 

@@ -1044,5 +1044,78 @@ test("acl: status and telemetry report what was applied; the hello announces acl
 	ok(has(hello.caps, "acl"), "caps")
 end)
 
+-- ---------------------------------------------------------------- the address plan (addressing)
+
+local function planCfg(addressing)
+	return assert(C.parse([==[{"ssid":"S","channel":6,"bssid":"02:00:00:00:00:01","groups":[
+	 {"id":"g1","name":"Home","password":"password-g1","gateway":"10.192.8.1","prefix":24,"dhcpStart":"10.192.8.100","dhcpEnd":"10.192.8.200"},
+	 {"id":"g2","name":"Kids","password":"password-g2","gateway":"10.192.10.1","prefix":24,"dhcpStart":"10.192.10.100","dhcpEnd":"10.192.10.200","enabled":false}],
+	 "usbLinks":[{"id":"u1","name":"B","serial":"2A84859D0F1E","mode":"PHONE_ROUTER","gateway":"10.192.9.1","prefix":24,"peerIp":"10.192.9.2",
+	   "remoteSubnets":["10.192.11.0/24"]}]]==] .. addressing .. "}"))
+end
+local plan = ',"addressing":{"managed":true,"block":"10.192.8.0/21","prefix":24}'
+
+test("addressing: a new network takes the first free /24 of the block (as segapd's)", function()
+	local c = planCfg(plan)
+	local net, p = c:addressBlock()
+	eq(C.fmtIPv4(net) .. "/" .. p, "10.192.8.0/21", "block")
+	local s = c:newNetworkSubnet()
+	eq(s.gateway .. " " .. s.prefix .. " " .. s.dhcpStart .. " " .. s.dhcpEnd, "10.192.12.1 24 10.192.12.100 10.192.12.200", "first free")
+	eq(c:newNetworkSubnet({ "10.192.12.0/23", "junk" }).gateway, "10.192.14.1", "the router's own subnets count")
+	eq(planCfg(',"addressing":{"managed":true,"block":"10.192.8.0/22"}'):newNetworkSubnet(), nil, "a full block")
+	local h = planCfg(',"addressing":{"managed":true,"block":"10.192.13.7/24","prefix":24.0}')
+	eq(C.fmtIPv4((h:addressBlock())), "10.192.13.0", "host bits dropped")
+	for _, bad in ipairs({ "", ',"addressing":null', ',"addressing":"10.192.8.0/21"', ',"addressing":{"managed":false,"block":"10.192.8.0/21"}',
+		',"addressing":{"managed":"true","block":"10.192.8.0/21"}', ',"addressing":{"managed":true}',
+		',"addressing":{"managed":true,"block":"10.192.8.0"}', ',"addressing":{"managed":true,"block":"10.192.8.0/25"}',
+		',"addressing":{"managed":true,"block":"10.0.0.0/7"}', ',"addressing":{"managed":true,"block":"100.64.0.0/21"}',
+		',"addressing":{"managed":true,"block":"10.192.8.0/21","prefix":23}', ',"addressing":{"managed":true,"block":"10.192.8.0/21","prefix":"24"}',
+		',"addressing":{"managed":true,"block":7}' }) do
+		local b = planCfg(bad)
+		eq(b:addressBlock(), nil, bad)
+		eq(b:newNetworkSubnet(), nil, bad)
+		for _, pr in ipairs(C.validate(b)) do ok(not pr.path:find("addressing", 1, true), bad .. ": " .. pr.message) end
+	end
+	eq(C.default():addressBlock(), nil, "a fresh config: today's defaults")
+	eq(C.default().groups[1].gateway, "192.168.10.1", "default subnet")
+end)
+
+test("addressing: the key survives saves, profile switches, networks on and off, link edits, config.put", function()
+	local key = '{"managed":true,"block":"10.192.8.0/21","prefix":24,"future":[1,2]}'
+	local want = json.encode(json.decode(key))
+	local function kept(what, c)
+		eq(json.encode(json.decode(c:marshal()).addressing), want, what)
+	end
+	local c = planCfg(',"addressing":' .. key)
+	kept("marshal", c)
+	c:normalize()
+	kept("normalize", c)
+	local c2 = assert(C.parse(c:marshal()))
+	assert(c2:setGroupEnabled("g2", true))
+	kept("network on", c2)
+	c2.profiles[#c2.profiles + 1] = c2:asProfile("p2", "Other")
+	local c3 = assert(c2:selectProfile("p2"))
+	kept("profile select", c3)
+	c3:setUsbLink(c3:suggestUsbLink("2A84859D0F1F", "", C.RC32))
+	c3:removeUsbLink("u1")
+	kept("link edits", c3)
+	for _, p in ipairs(c3.profiles) do eq(p.raw.addressing, nil, "a profile holds it") end
+	-- the controller: apply (LuCI, ctl), config.put and network.enable from the server
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local d = json.decode(C.default():marshal())
+	d.addressing = json.decode(key)
+	assert(assert(ctl:apply({ config = d, rollbackS = 0 })).ok, "applied")
+	local function saved(what) eq(json.encode(json.decode(f.files["/etc/segap/config.json"]).addressing), want, what) end
+	saved("apply")
+	local cur, rev = ctl:remoteConfig()
+	assert(ctl:remotePut(cur, rev, 0))
+	saved("config.put")
+	assert(ctl:remoteChange(function(cfg) return cfg, cfg:setGroupEnabled("g2", false) end, 0))
+	saved("network.enable")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a" }, "0.8.1", ""))
+	ok(has(hello.caps, "addressing"), "caps")
+end)
+
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

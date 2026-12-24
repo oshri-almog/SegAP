@@ -1125,6 +1125,46 @@ function M.addressingChanged(old, new)
 		old.dns1 ~= new.dns1 or old.dns2 ~= new.dns2
 end
 
+-- ---------------------------------------------------------------- the address plan (the config key addressing)
+
+-- The management server gives each SegAP device a block of its pool (server/ADDRESS-PLAN.md) in the key
+-- {"managed": true, "block": "10.192.8.0/21", "prefix": 24}, kept as it came and read leniently (never a problem). A new
+-- network takes the lowest /24 of the block that overlaps none of the config's networks. The Go edition's
+-- config/addressing.go; LuCI's common.js suggestNewGroup does the same.
+
+-- addressBlock is the managed block (network, prefix), or nil (no key, not managed, or not what the plan writes).
+function Config:addressBlock()
+	local a = self.raw.addressing
+	if kind(a) ~= "o" or a.managed ~= true or type(a.block) ~= "string" then return nil end
+	if has(a, "prefix") and a.prefix ~= 24 then return nil end
+	local ip, pfx = M.parseCIDR(a.block)
+	if not ip or pfx < 8 or pfx > 24 or not M.isPrivate(M.network(ip, pfx)) then return nil end
+	return M.network(ip, pfx), pfx
+end
+
+-- newNetworkSubnet is a new network's addressing in the block ({gateway, prefix, dhcpStart, dhcpEnd}): the lowest /24
+-- overlapping none of the networks (switched-off ones too), the USB links' subnets and the networks behind their boards,
+-- or extra (the router's own subnets). nil without a managed block or when it is full: today's defaults then.
+function Config:newNetworkSubnet(extra)
+	local base, bp = self:addressBlock()
+	if not base then return nil end
+	local taken = self:usedSubnets()
+	for _, s in ipairs(extra or {}) do
+		local ip, p = M.parseCIDR(s)
+		if ip then taken[#taken + 1] = { ip, p } end
+	end
+	for i = 0, (1 << (24 - bp)) - 1 do
+		local net = base + (i << 8)
+		local free = true
+		for _, t in ipairs(taken) do
+			if M.overlaps(net, 24, t[1], t[2]) then free = false break end
+		end
+		if free then
+			return { gateway = M.fmtIPv4(net + 1), prefix = 24, dhcpStart = M.fmtIPv4(net + 100), dhcpEnd = M.fmtIPv4(net + 200) }
+		end
+	end
+end
+
 -- ---------------------------------------------------------------- the access policy's share (the config key acl)
 
 -- The management server compiles one fleet-wide policy into each device's share (server/ACCESS-POLICY.md). The key
