@@ -173,7 +173,7 @@ test("engine: a DHCP change restarts dnsmasq only; a Wi-Fi change reloads its ra
 	local c = cfgFrom(golden .. "/eight-groups-both-bands/config.json")
 	local e = E.new(f, E.defaultPaths())
 	e.applied = E.emptyPlan()
-	assert(not select(2, e:apply(R.render(c, si))))
+	assert(not select(2, e:apply(require("sg.render").render(c, si))))
 	f:reset()
 	c.groups[1].leaseHours = 5
 	local rep = e:apply(R.render(c, si))
@@ -197,7 +197,7 @@ test("engine: stop removes everything and UCI is byte-identical to before", func
 	local c = cfgFrom(golden .. "/usb-rc32-router/config.json")
 	local e = E.new(f, E.defaultPaths())
 	e.applied = E.emptyPlan()
-	assert(not select(2, e:apply(R.render(c, si))))
+	assert(not select(2, e:apply(require("sg.render").render(c, si))))
 	ok(f.uci:show("wireless"):find("segap_ap_2g", 1, true), "applied")
 	-- what the router shows after the apply: bridges, rules and tables
 	f.onQuery = function(argv)
@@ -937,6 +937,111 @@ test("daemon: ts_* answer that lite has no Tailscale nodes; unknown methods; log
 	eq(d:call("nope", nil).error, 'unknown method "nope"', "unknown")
 	ok(d:call("logs", { lines = 10 }).result.lines[1]:find("hello 1$"), "logs")
 	eq(d:call("mgmt_status", nil).error, "the management agent is not running", "no agent")
+end)
+
+-- ---------------------------------------------------------------- the access policy's share (acl)
+
+test("acl: the share is read, normalized and kept as it came", function()
+	local c = cfgFrom(golden .. "/acl-basic/config.json")
+	eq(#C.validate(c), 0, "problems")
+	eq(c.acl.rev, "7.3f2a", "rev")
+	eq(#c.acl.rules, 14, "rules")
+	-- the report, as the Go edition's (render/acl_test.go: aclBasicSkipped)
+	local plan = require("sg.render").render(c, collect.fromJSON(read(golden .. "/acl-basic/sysinfo.json")))
+	eq(plan.acl.sections, 16, "sections")
+	eq(table.concat(plan.acl.skipped, "\n"), table.concat({
+		"r8: network g4 is switched off",
+		"r8: network g9 isn't on this router",
+		"r9: the internet can't be a source",
+		"r9: the router itself can't be a source",
+		"r10: both sides are on network g1: its devices reach each other directly, not through the firewall",
+		"r12: neither side is a network or HaLow link of this router",
+		"r14: the part of 192.168.16.0/20 outside this router's networks and links is left out",
+	}, "\n"), "skipped")
+	local r6 = c.acl.rules[6]
+	eq(r6.proto, "tcp udp", "proto")
+	eq(r6.src[1].kind .. " " .. r6.src[1].cidr, "cidr 10.8.0.0/16", "src")
+	eq(cfgFrom(golden .. "/acl-clients/config.json").acl.rev, "12", "a number rev")
+	local m = C.parse([[{"ssid":"S","acl":{"rules":[{"id":"r1","action":"allow","src":[{"group":"g1","mac":"AA-BB-CC-00-00-01"}],
+		"dst":[{"cidr":"10.1.2.3/8"},{"link":"u1","cidr":"192.168.150.9"}],"proto":"udp tcp","ports":["80-80","8000-8100"]}],"x":1}}]])
+	local r = m.acl.rules[1]
+	eq(r.src[1].mac, "aa:bb:cc:00:00:01", "mac")
+	eq(r.dst[1].cidr, "10.0.0.0/8", "network address")
+	eq(r.dst[2].cidr, "192.168.150.9/32", "an address alone")
+	eq(r.proto, "tcp udp", "proto")
+	eq(table.concat(r.ports, ","), "80,8000-8100", "ports")
+	ok(json.decode(m:marshal()).acl.x == 1, "the key kept as it came")
+	eq(C.parse('{"ssid":"S"}').acl, nil, "no share")
+	for _, bad in ipairs({ "0", "65536", "08", "5-4", "1-2-3", "a" }) do eq(C.aclPort(bad), nil, "port " .. bad) end
+	eq(C.aclCIDR("fd7a::/48"), nil, "IPv6")
+end)
+
+test("acl: the engine keeps the client sets filled from the leases; stop removes their files", function()
+	local f, si = fakeRouter("acl-clients")
+	local c = cfgFrom(golden .. "/acl-clients/config.json")
+	local e = E.new(f, E.defaultPaths())
+	e.applied = E.emptyPlan()
+	f.files["/tmp/dhcp.leases"] = "1 02:00:00:00:00:0b 192.168.10.140 other *\n"
+	assert(not select(2, e:apply(require("sg.render").render(c, si))))
+	eq(f.files["/tmp/segap/acl/c1"], "192.168.10.20\n", "c1")
+	eq(f.files["/tmp/segap/acl/c2"], "", "c2 empty")
+	f:reset()
+	ok(not e:syncLeases(false), "sync")
+	eq(#f.calls, 0, "unchanged leases: nothing")
+	f.files["/tmp/dhcp.leases"] = "1 0e:5e:a1:00:00:10 192.168.10.137 phone *\n1 0e:5e:a1:00:00:10 192.168.20.9 phone *\n"
+	ok(not e:syncLeases(false), "sync")
+	local want = "nft -f - <<'EOF'\nflush set inet fw4 segap_acl_c1\nadd element inet fw4 segap_acl_c1 { 192.168.10.20 }\n" ..
+		"flush set inet fw4 segap_acl_c2\nadd element inet fw4 segap_acl_c2 { 192.168.10.137 }\n" ..
+		"flush set inet fw4 segap_acl_c3\nadd element inet fw4 segap_acl_c3 { 192.168.20.7 }\nEOF"
+	ok(has(f.calls, want), "live update:\n" .. table.concat(f.calls, "\n"))
+	eq(f.files["/tmp/segap/acl/c2"], "192.168.10.137\n", "c2 file")
+	eq(#e:aclAddrsNow().segap_acl_c2, 1, "addresses now")
+	-- a set fw4 doesn't have is left to its file
+	f.fail["nft -f -"] = "nft: Error: Could not process rule: No such file or directory"
+	f.files["/tmp/dhcp.leases"] = ""
+	f:reset()
+	ok(not e:syncAcl(e.applied, false), "tolerated")
+	eq(#f.calls, 1 + 1 + 3, "the file, then the transaction and each set")
+	f.fail["nft -f -"] = nil
+	f.queries["nft list tables"] = "table inet fw4\ntable inet segap\n"
+	ok(not e:stop(), "stop")
+	for p in pairs(f.files) do ok(not p:find("^/tmp/segap/acl"), "left " .. p) end
+	ok(not f.uci:show("firewall"):find("segap_acl", 1, true), "sections left")
+end)
+
+test("acl: status and telemetry report what was applied; the hello announces acl", function()
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local c = C.default()
+	local data = json.decode(c:marshal())
+	data.staticLeases = json.arr({ json.obj({ { "mac", "aa:bb:cc:00:00:01" }, { "groupId", "g1" }, { "ip", "192.168.10.20" } }) })
+	data.acl = json.decode([[{"rev":"4.ab12","rules":[
+		{"id":"print","action":"allow","src":[{"group":"g2"}],"dst":[{"group":"g1","mac":"aa:bb:cc:00:00:01"}],"proto":"tcp","ports":["631"]},
+		{"id":"phone","action":"allow","src":[{"group":"g2"}],"dst":[{"group":"g1","mac":"02:00:00:00:00:0a"}]},
+		{"id":"gone","action":"deny","src":[{"group":"g7"}],"dst":[{"group":"g1"}]}]}]])
+	local res = assert(ctl:apply({ config = data, rollbackS = 0 }))
+	ok(res.ok, "applied")
+	local st = ctl:status()
+	eq(st.acl.rev, "4.ab12", "rev")
+	eq(st.acl.rules, 3, "rules")
+	eq(st.acl.applied, true, "applied")
+	eq(table.concat(st.acl.skipped, "|"), "gone: network g7 isn't on this router|phone: no fixed IP or lease for 02:00:00:00:00:0a yet", "skipped")
+	local js = json.decode(json.encode(require("sg.status").toJSON(st)))
+	eq(js.acl.error, "", "status JSON")
+	local body = json.decode(json.encode(mg.buildTel({ nowMs = 1, configRev = "r", config = c, status = st, links = {}, radios = {} })))
+	eq(body.acl.rev, "4.ab12", "tel rev")
+	eq(#body.acl.skipped, 2, "tel skipped")
+	assert(not ctl:stop(true))
+	st = ctl:status()
+	eq(st.acl.applied, false, "stopped")
+	eq(st.acl.error, "SegAP isn't running", "stopped error")
+	local many = {}
+	for i = 1, 70 do many[i] = "r" .. i .. ": x" end
+	local t = mg.aclTel({ rev = "1", rules = 70, applied = true, skipped = many, error = "" })
+	eq(#t.skipped, 64, "at most 64")
+	eq(t.skipped[64], "7 more", "the rest counted")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a" }, "0.8.1", ""))
+	ok(has(hello.caps, "acl"), "caps")
 end)
 
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
