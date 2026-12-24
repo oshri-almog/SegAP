@@ -3,6 +3,7 @@
  * mutations can update or invalidate them by prefix.
  */
 import type {
+  AddressPlanView,
   ApRecommendation,
   AuditEntry,
   BestApCell,
@@ -142,6 +143,8 @@ export const qk = {
   policyRevisions: ["policy", "revisions"] as const,
   policyRevision: (rev: number) => ["policy", "revision", rev] as const,
   deviceAcl: (id: string) => ["devices", "acl", id] as const,
+  /* the address plan (ADDRESS-PLAN.md) */
+  addressing: ["addressing"] as const,
 };
 
 /** GET /jobs filters. */
@@ -484,4 +487,11 @@ export function usePolicyRevision(rev: number | null) {
 /** A device's share of the applied access policy and what it reported. */
 export function useDeviceAcl(id: string, enabled = true) {
   return useQuery({ queryKey: qk.deviceAcl(id), queryFn: () => api.get<DeviceAclView>(`/devices/${seg(id)}/acl`), enabled, refetchInterval: 60_000 });
+}
+
+/* ---------------------------------------------------------------- the address plan (everyone reads it) */
+
+/** The pool, each SegAP device's block and its networks with what is wrong with them. */
+export function useAddressPlan(enabled = true) {
+  return useQuery({ queryKey: qk.addressing, queryFn: () => api.get<AddressPlanView>("/addressing"), enabled, staleTime: 30_000, refetchInterval: 60_000 });
 }

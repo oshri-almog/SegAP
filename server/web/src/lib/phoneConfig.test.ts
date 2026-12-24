@@ -103,6 +103,16 @@ describe("phone config", () => {
     expect(syncDhcpRange("10.0.5.150", 24, "10.0.5.100", "10.0.5.200")).toEqual({ dhcpStart: "10.0.5.151", dhcpEnd: "10.0.5.200" });
   });
 
+  it("takes a new network's subnet from the device's address plan block, else today's default", () => {
+    const planned = readPhoneConfig({ ...sample(), addressing: { managed: true, block: "10.192.16.0/21", prefix: 24 },
+      groups: [{ id: "g1", name: "Crew", password: "crewpass1", gateway: "10.192.16.1", prefix: 24, dhcpStart: "10.192.16.100", dhcpEnd: "10.192.16.200" }] });
+    const g = suggestNewGroup(planned, "IoT");
+    expect([g.gateway, g.prefix, g.dhcpStart, g.dhcpEnd]).toEqual(["10.192.17.1", 24, "10.192.17.100", "10.192.17.200"]);
+    // a full block: the app's own subnets again
+    const full = readPhoneConfig({ ...planned, groups: Array.from({ length: 8 }, (_, i) => ({ id: `g${i + 1}`, name: `N${i}`, password: "password1", gateway: `10.192.${16 + i}.1`, prefix: 24 })) });
+    expect(suggestNewGroup(full, "IoT").gateway).toMatch(/^192\.168\./);
+  });
+
   it("removes a network with its fixed IPs and access", () => {
     const c = withoutGroup(sample(), "g2");
     expect(c.groups.map((g) => g.id)).toEqual(["g1"]);

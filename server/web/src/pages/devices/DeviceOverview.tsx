@@ -35,6 +35,7 @@ import { deviceNoun, isRouter } from "../../components/deviceType";
 import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
 import { RouterSoftwareCard } from "./RouterSoftware";
 import { DeviceAclCard } from "./DeviceAclCard";
+import { AddressPlanLine } from "../addressing/AddressPlanLine";
 import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 
 function offlineTip(online: boolean, noun: "phone" | "router" = "phone"): string | undefined {
@@ -378,6 +379,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
           available again once it reconnects.
         </InfoAlert>
       )}
+      <AddressPlanLine deviceId={device.id} config={config} />
       <Grid gap="md">
         <Grid.Col span={{ base: 12, md: 6 }}>
           {router ? (

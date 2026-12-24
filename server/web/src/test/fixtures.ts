@@ -1,7 +1,7 @@
 /* API answers for the render smoke tests (shapes from API.md and @segap/shared). */
 import type { ApRecommendation, BestApCell, CoverageCell, DeviceSummary, GeoMap, NodeMgmt, NodeSummary, Overview, Site, Topology, TopologyNode, TrackPoint, UnitDetails, User } from "@segap/shared";
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus } from "@segap/shared";
-import type { AclShare, Policy, PolicyCheckResult, PolicyRevisionSummary, PolicyTargetOption, PolicyView } from "@segap/shared";
+import type { AclShare, AddressPlanView, Policy, PolicyCheckResult, PolicyRevisionSummary, PolicyTargetOption, PolicyView } from "@segap/shared";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -740,6 +740,24 @@ export const policyCheck: PolicyCheckResult = {
   },
 };
 
+/* ---------------------------------------------------------------- the address plan */
+
+/** The plan on: the field phone's Home is still outside its block (the issue), the router's networks are in place. */
+export const addressPlan: AddressPlanView = {
+  settings: { enabled: true, pool: "10.192.0.0/12", blockPrefix: 21 },
+  devices: [
+    { deviceId: "r1", name: "Depot router", platform: "openwrt", online: true, block: "10.192.0.0/21", managesItself: true,
+      networks: [{ id: "g1", name: "Staff", cidr: "10.192.0.0/24", enabled: true, issues: [] }, { id: "g2", name: "Cameras", cidr: "10.192.1.0/24", enabled: false, issues: [] }] },
+    { deviceId: "d1", name: "Field S10", platform: "android", online: true, block: "10.192.8.0/21", managesItself: false,
+      networks: [
+        { id: "g1", name: "Home", cidr: "192.168.10.0/24", enabled: true, issues: ["Home on Field S10 (192.168.10.0/24) is outside the device's block 10.192.8.0/21"] },
+        { id: "g2", name: "Guest", cidr: "10.192.9.0/24", enabled: true, issues: [] },
+      ] },
+    { deviceId: "d2", name: "Spare A52", platform: "android", online: false, block: null, managesItself: false, networks: [] },
+  ],
+  issues: 1,
+};
+
 export function respond(method: string, path: string): { status: number; body: unknown } {
   const p = path.replace(/\?.*$/, "");
   const ok = (body: unknown) => ({ status: 200, body });
@@ -788,6 +806,7 @@ export function respond(method: string, path: string): { status: number; body: u
   if (p === "/api/v1/tailscale/devices") return ok(tsDevices);
   if (p === "/api/v1/tailscale/credentials") return ok(tsCredentials);
   if (p === "/api/v1/tailscale/funnel") return ok(tsFunnel);
+  if (p === "/api/v1/addressing") return ok(addressPlan);
   if (p === "/api/v1/policy") return ok(policyView);
   if (p === "/api/v1/policy/targets") return ok({ targets: policyTargets });
   if (p === "/api/v1/policy/revisions") return ok({ revisions: policyRevisions });
