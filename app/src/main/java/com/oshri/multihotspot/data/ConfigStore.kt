@@ -2,6 +2,7 @@ package com.oshri.multihotspot.data
 
 import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.model.Acl
+import com.oshri.multihotspot.model.Addressing
 import com.oshri.multihotspot.model.AclAction
 import com.oshri.multihotspot.model.AclRule
 import com.oshri.multihotspot.model.AclRules
@@ -84,6 +85,36 @@ class ConfigStore(private val file: File) {
             put("usbLinks", JSONArray().apply { c.usbLinks.forEach { put(usbLinkToJson(it)) } })
             // Only a share with rules: a phone without one keeps the revision it had before shares existed.
             c.acl?.takeIf { it.rules.isNotEmpty() }?.let { put("acl", aclToJson(it)) }
+            // The same for the address plan: only on a phone the server gave a block.
+            c.addressing?.let { put("addressing", addressingToJson(it)) }
+        }
+
+        fun addressingToJson(a: Addressing): JSONObject =
+            JSONObject().put("managed", a.managed).put("block", a.block).put("prefix", a.prefix)
+
+        /**
+         * The "addressing" key (server/ADDRESS-PLAN.md), read leniently: null for anything malformed (the key is
+         * dropped, never the config; the server sends it again): a block that isn't a private IPv4 CIDR of /8 to /24,
+         * a prefix outside it or past /24. "managed" defaults to false, "prefix" to 24.
+         */
+        fun addressingFromJson(o: JSONObject): Addressing? {
+            val managed = when (val m = o.opt("managed")) {
+                null, JSONObject.NULL -> false
+                is Boolean -> m
+                else -> return null
+            }
+            val block = (o.opt("block") as? String)?.trim() ?: return null
+            val (blockIp, blockPrefix) = Ipv4.parseCidr(block) ?: return null
+            // The networks' gateways must be private addresses (Validation.group).
+            if (!Ipv4.isPrivate(blockIp)) return null
+            val prefix = when (val p = o.opt("prefix")) {
+                null, JSONObject.NULL -> 24
+                is Int -> p
+                is Long -> p.toInt()
+                else -> return null
+            }
+            if (!Addressing.usable(blockPrefix, prefix)) return null
+            return Addressing(managed, block, prefix)
         }
 
         /** The share as the server sent it, every key in one order (the config's revision hashes this text). */
@@ -319,6 +350,7 @@ class ConfigStore(private val file: File) {
                     is JSONObject -> aclFromJson(a)
                     else -> throw IllegalArgumentException("acl must be an object")
                 },
+                addressing = (o.opt("addressing") as? JSONObject)?.let { runCatching { addressingFromJson(it) }.getOrNull() },
             )
         }
     }

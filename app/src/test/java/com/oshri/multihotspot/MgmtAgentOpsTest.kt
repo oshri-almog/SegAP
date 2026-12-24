@@ -245,6 +245,22 @@ class MgmtAgentOpsTest {
         assertNull(host.saved!!.acl)
     }
 
+    @Test fun configPutKeepsTheAddressPlan() {
+        val block = com.oshri.multihotspot.model.Addressing(managed = true, block = "10.192.8.0/21", prefix = 24)
+        val d = put(host.config.copy(addressing = block)).getJSONObject("data")
+        assertEquals(block, host.saved!!.addressing)
+        assertEquals(block, ConfigStore.fromJson(d.getJSONObject("config")).addressing)
+        assertEquals(MgmtProtocol.configRev(host.saved!!), d.getString("rev"))
+        // Not a share: nothing to apply live.
+        assertEquals(0, host.aclApplies)
+        // A malformed one is dropped, the rest of the config saved.
+        val json = ConfigStore.toJson(host.config.copy(ssid = "Field")).put("addressing", JSONObject().put("managed", true).put("block", "bad"))
+        val r = req("config.put", JSONObject().put("config", json).put("baseRev", MgmtProtocol.configRev(host.config)).toString())
+        assertTrue(r.toString(), r.getBoolean("ok"))
+        assertEquals("Field", host.saved!!.ssid)
+        assertNull(host.saved!!.addressing)
+    }
+
     @Test fun configPutRefusesAMalformedAccessPolicy() {
         val json = ConfigStore.toJson(host.config).put("acl", JSONObject(AclSamples.shareJson).apply {
             getJSONArray("rules").getJSONObject(2).put("ports", org.json.JSONArray().put("25-x"))

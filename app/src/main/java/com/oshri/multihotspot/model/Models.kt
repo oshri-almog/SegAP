@@ -191,6 +191,11 @@ data class HotspotConfig(
      * never with Apply (see [normalized]).
      */
     val acl: Acl? = null,
+    /**
+     * The block of subnets the management server gave this phone (null: none). New networks take theirs from it
+     * ([suggestNewGroup]); the server renumbers the existing ones. Never a reason for Apply.
+     */
+    val addressing: Addressing? = null,
 ) {
     fun group(id: String): Group? = groups.firstOrNull { it.id == id }
 
@@ -333,8 +338,8 @@ fun HotspotConfig.normalized(): HotspotConfig {
             .sortedWith(compareBy({ it.groupId }, { it.mac })),
         blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
         band5 = false, channel5 = 0, engineMode = null,
-        // The access policy applies live (mh_engine.sh "acl"): never a reason for Apply.
-        acl = null,
+        // The access policy applies live (mh_engine.sh "acl"): never a reason for Apply. Nor is the address plan.
+        acl = null, addressing = null,
     )
 }
 
@@ -352,7 +357,7 @@ fun HotspotConfig.shizukuView(): HotspotConfig = active().copy(
     txPower = 0, bandwidth40 = false, macMode = MacMode.RANDOM, engineMode = null,
     channel = if (band5) 0 else channel, channel5 = if (band5) channel5 else 0,
     blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
-    acl = null,
+    acl = null, addressing = null,
 )
 
 /**
@@ -365,10 +370,29 @@ private fun HotspotConfig.usbSubnets(): List<Pair<Long, Int>> = usbLinks.flatMap
 }
 
 /**
- * Suggests the next free 192.168.N.0/24 block for a new group. Skips the subnets RC32 boards use by default
- * ([UsbLink.RC32_LAN_OCTETS]): an RC32 on USB, or one the phone reaches, would clash with the group.
+ * The subnet a new network takes on a phone the management server manages the addresses of ([HotspotConfig.addressing]):
+ * the lowest subnet of its block that no network of the phone (switched on or not, USB links and the networks behind
+ * the boards included) overlaps. null: no managed block, or it is full.
+ */
+fun HotspotConfig.freeManagedSubnet(): Pair<Long, Int>? {
+    val a = addressing?.takeIf { it.managed } ?: return null
+    val taken = groups.mapNotNull { g -> Ipv4.parse(g.gateway)?.takeIf { g.prefix in 0..32 }?.let { it to g.prefix } } + usbSubnets()
+    return a.subnets().firstOrNull { (net, p) -> taken.none { (t, tp) -> Ipv4.overlaps(net, p, t, tp) } }
+}
+
+/**
+ * Suggests a subnet for a new group: the lowest free one of the management server's block ([freeManagedSubnet]:
+ * gateway .1, DHCP .100-.200), else the next free 192.168.N.0/24. That one skips the subnets RC32 boards use by
+ * default ([UsbLink.RC32_LAN_OCTETS]): an RC32 on USB, or one the phone reaches, would clash with the group.
  */
 fun HotspotConfig.suggestNewGroup(name: String): Group {
+    freeManagedSubnet()?.let { (net, p) ->
+        return Group(
+            id = nextGroupId(), name = name, password = Passwords.generate(),
+            gateway = Ipv4.format(net + 1), prefix = p,
+            dhcpStart = Ipv4.format(net + 100), dhcpEnd = Ipv4.format(net + 200),
+        )
+    }
     val used = groups.mapNotNull { Ipv4.parse(it.gateway) }.map { (it shr 8) and 255 }.toSet()
     val links = usbSubnets()
     fun free(third: Int) = third.toLong() !in used && third !in UsbLink.RC32_LAN_OCTETS &&

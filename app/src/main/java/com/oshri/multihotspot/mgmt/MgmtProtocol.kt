@@ -24,10 +24,12 @@ object MgmtProtocol {
      * when the server goes silent), "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob).
      * "acl": the config's "acl" (this phone's share of the access policy) is enforced and the telemetry reports it
      * (server/ACCESS-POLICY.md "What devices report"; the Shizuku engine as not applied: it has no firewall).
+     * "addressing": the config's "addressing" (the block the server gave this phone) is kept, and networks created on
+     * the phone take their subnets from it (server/ADDRESS-PLAN.md).
      */
     val CAPS = listOf(
         "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
-        "node.tunnel", "node.confirm", "node.blob", "acl",
+        "node.tunnel", "node.confirm", "node.blob", "acl", "addressing",
     )
 
     /** Error codes of a failed `res`. */
