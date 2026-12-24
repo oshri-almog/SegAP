@@ -1,0 +1,13 @@
+{
+  "name": "segap-mgmt",
+  "private": true,
+  "version": "0.1.0",
+  "description": "SegAP management server: manages SegAP phones and HaLowRouter networks",
+  "workspaces": ["shared", "api", "web", "tools/agent-sim"],
+  "scripts": {
+    "build": "npm run build -w shared && npm run build -w api && npm run build -w web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": { "node": ">=22" }
+}

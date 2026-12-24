@@ -13,7 +13,9 @@ import com.oshri.multihotspot.model.UsbLink
 import com.oshri.multihotspot.model.UsbLinkMode
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.WifiMode
+import com.oshri.multihotspot.model.asProfile
 import com.oshri.multihotspot.model.normalized
+import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.suggestNewGroup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -208,6 +210,31 @@ class ModelTest {
         assertNull(b.downloadBytes)
         assertNull(b.rssi)
         assertEquals(1200L, b.totalBytes)
+    }
+
+    @Test fun aWholeConfigSavedAtOnceIsCheckedLikeEachEditorChecksItsPart() {
+        val c = HotspotConfig.default().syncedProfiles()
+        assertEquals(emptyList<String>(), Validation.forSave(c))
+        val off = c.groups[1].copy(enabled = false)
+        // Switched-off networks count too (forStart skips them): a duplicate id, a bad one, a broken network.
+        val dup = c.copy(groups = listOf(c.groups[0], off.copy(id = "g1")))
+        assertTrue(Validation.forStart(dup, shizuku = false).isEmpty())
+        assertTrue(Validation.forSave(dup).contains("Duplicate network id g1"))
+        assertTrue(Validation.forSave(c.copy(groups = listOf(c.groups[0], off.copy(id = "G 2")))).any { it.endsWith("bad internal id") })
+        assertTrue(Validation.forSave(c.copy(groups = listOf(c.groups[0], off.copy(password = "short")))).any { it.contains("at least 8") })
+        // Shizuku starts only the first network; the others must still be valid to be saved.
+        val second = c.copy(groups = listOf(c.groups[0], c.groups[1].copy(dhcpStart = "x")))
+        assertTrue(Validation.forStart(second, shizuku = true).isEmpty())
+        assertTrue(Validation.forSave(second).any { it.contains("DHCP range") })
+        // Profiles: unique ids and names, a Wi-Fi name each (the one in use takes the config's own when saved).
+        val p2 = c.asProfile("p2", "Field")
+        assertEquals(emptyList<String>(), Validation.forSave(c.copy(profiles = c.profiles + p2)))
+        assertTrue(Validation.forSave(c.copy(profiles = c.profiles + p2.copy(id = "p1"))).contains("Duplicate profile id p1"))
+        assertTrue(Validation.forSave(c.copy(profiles = c.profiles + p2.copy(name = "default"))).any { it.contains("already a profile with that name") })
+        assertTrue(Validation.forSave(c.copy(profiles = c.profiles + p2.copy(ssid = ""))).contains("Profile Field: Network name is empty"))
+        assertTrue(Validation.forSave(c.copy(profiles = c.profiles + p2.copy(iface = "wlan0"))).any { it.contains("wlan0") })
+        val inUseEmpty = c.copy(profiles = c.profiles.map { it.copy(ssid = "") })
+        assertEquals(emptyList<String>(), Validation.forSave(inUseEmpty))
     }
 
     @Test fun validationRejectsUnknownReach() {

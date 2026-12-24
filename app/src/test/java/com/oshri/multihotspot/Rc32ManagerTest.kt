@@ -67,7 +67,7 @@ class Rc32ManagerTest {
     @Test fun routersAndOrder() {
         val a = clients(
             "rc32-a",
-            dev("78:72:64:ED:DD:60", unit = "rc32-a", local = true, kind = "router", host = "rc32-b"),
+            dev("78:5E:A1:01:DD:60", unit = "rc32-a", local = true, kind = "router", host = "rc32-b"),
             dev("AA:00:00:00:00:03", unit = "rc32-a", local = true, host = "tablet"),
         )
         val m = Rc32Manager.mergeDevices(listOf("u1" to a), setOf(phoneA))

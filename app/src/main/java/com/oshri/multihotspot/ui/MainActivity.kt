@@ -53,6 +53,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.oshri.multihotspot.HotspotController
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +70,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         HotspotController.init(this)
         startIntentPending = savedInstanceState == null
+        // Management server: an enrollment link (or its notification) opens its screen (the agent starts in onStart).
+        if (savedInstanceState == null) MgmtAgent.onIntent(intent)
         enableEdgeToEdge()
         // Draw beside the camera hole too (otherwise the system blacks out that strip); AppRoot pads content clear of it.
         window.attributes = window.attributes.apply {
@@ -87,11 +90,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Each time SegAP comes on screen (the activity may have stayed alive in the background): an enrolled phone's
+     * management agent starts if it isn't running (Android refused it in the background after enrolling, or its
+     * service died), and takes the location permission granted in Android's settings meanwhile.
+     */
+    override fun onStart() {
+        super.onStart()
+        MgmtAgent.startIfEnabled(this)
+    }
+
     /** singleTop: Android brings the running activity back for an RC32 that was plugged in. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         HotspotController.onUsbAttachedIntent(intent)
+        MgmtAgent.onIntent(intent)
     }
 
     // Dialogs, the keyboard or a swipe can bring the bars back; hide them again when we regain focus.
@@ -137,6 +151,8 @@ sealed interface Overlay {
     data class Rc32Web(val linkId: String) : Overlay
     /** Every device SegAP knows of, as a map and a list. */
     data object NetworkMap : Overlay
+    /** The management server: enrollment, connection, location sharing. */
+    data object Management : Overlay
 }
 
 /** [onListening]: called once the screen listens for "an RC32 was plugged in" (see [HotspotController.usbAttached]). */
@@ -183,6 +199,15 @@ fun AppRoot(onListening: () -> Unit = {}) {
             }
         }
         onListening()
+    }
+
+    // An enrollment link, or the management notification, opens the Management screen (once, on top).
+    LaunchedEffect(Unit) {
+        MgmtAgent.showScreen.collect { show ->
+            if (!show) return@collect
+            if (Overlay.Management !in overlays) open(Overlay.Management)
+            MgmtAgent.screenShown()
+        }
     }
 
     // Poll engine status while the app is visible.
@@ -259,6 +284,7 @@ private fun OverlayScreen(o: Overlay, close: () -> Unit, open: (Overlay) -> Unit
         )
         is Overlay.Rc32Web -> Rc32WebScreen(linkId = o.linkId, onDone = close)
         Overlay.NetworkMap -> NetworkMapScreen(onDone = close, onManageRc32 = { open(Overlay.Rc32(it)) })
+        Overlay.Management -> MgmtScreen(onDone = close)
     }
 }
 
@@ -266,7 +292,7 @@ private fun OverlayScreen(o: Overlay, close: () -> Unit, open: (Overlay) -> Unit
 private fun TabContent(tab: Tab, padding: PaddingValues, onOpen: (Overlay) -> Unit) {
     when (tab) {
         Tab.STATUS -> StatusTab(padding, onOpenMap = { onOpen(Overlay.NetworkMap) })
-        Tab.HOTSPOT -> HotspotTab(padding)
+        Tab.HOTSPOT -> HotspotTab(padding, onOpenManagement = { onOpen(Overlay.Management) })
         Tab.NETWORKS -> NetworksTab(
             padding,
             onEditGroup = { onOpen(Overlay.Network(it)) },

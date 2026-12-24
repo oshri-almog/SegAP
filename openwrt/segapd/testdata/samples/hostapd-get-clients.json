@@ -1,0 +1,47 @@
+{
+	"freq": 2437,
+	"clients": {
+		"02:11:22:33:44:01": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"rrm": [0, 0, 0, 0, 0],
+			"extended_capabilities": [4, 0, 8, 0, 0, 0, 0, 64],
+			"aid": 1,
+			"vlanid": 1,
+			"bytes": { "rx": 775841, "tx": 600198 },
+			"airtime": { "rx": 0, "tx": 0 },
+			"packets": { "rx": 3021, "tx": 2510 },
+			"rate": { "rx": 65000, "tx": 72200 },
+			"signal": -52
+		},
+		"02:11:22:33:44:02": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"wmm": true,
+			"ht": true,
+			"aid": 2,
+			"vlanid": 2,
+			"bytes": { "rx": 1200, "tx": 3400 },
+			"rate": { "rx": 6000, "tx": 144400 },
+			"signal": -71
+		},
+		"02:11:22:33:44:03": {
+			"auth": true,
+			"assoc": true,
+			"authorized": false,
+			"aid": 3,
+			"vlanid": 2,
+			"signal": -80
+		}
+	}
+}

@@ -1,0 +1,7 @@
+groups[2].uplinkStrict: uplinkStrict must be true or false
+bands: Bands must be "2g", "5g" or both
+width5: 5 GHz width must be 20, 40 or 80 MHz
+groups[0].uplink: Home: lan can't be an uplink
+groups[1].uplink: Board: the uplink USB link u9 doesn't exist
+groups[2].uplink: Bad: uplink 'wan 2' is not an interface name
+location: Location must be {lat, lon} in degrees, or null

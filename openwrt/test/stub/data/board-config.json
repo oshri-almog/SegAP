@@ -1,0 +1,1 @@
+{"sys": {"hostname": "rc32-0f1e", "admin_pass": ""}, "halow": {"mode": "sta", "ssid": "HaLowRouter", "pass": "fake-halow-pass", "region": "US"}, "wifi": {"mode": "off", "ap_ssid": "HaLowRouter-0F1E", "ap_pass": "fake-ap-pass"}}

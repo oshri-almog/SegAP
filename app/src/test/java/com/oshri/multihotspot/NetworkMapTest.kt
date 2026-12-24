@@ -38,13 +38,13 @@ class NetworkMapTest {
         id = "g1", name = "Home", password = "password-g1", gateway = "192.168.44.1", prefix = 24,
         dhcpStart = "192.168.44.100", dhcpEnd = "192.168.44.200",
     )
-    private val dd60Link = UsbLink(id = "u2", name = "RC32 DD60", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.2.1", peerIp = "10.48.2.2")
+    private val dd60Link = UsbLink(id = "u2", name = "RC32 DD60", serial = "0E5EA100DD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.2.1", peerIp = "10.48.2.2")
     private val config = HotspotConfig(ssid = "Test", channel = 6, bssid = "02:00:00:00:00:01", groups = listOf(home), usbLinks = listOf(dd60Link))
 
-    private val phoneHostMac = "2e:84:85:9d:dd:61"
+    private val phoneHostMac = "2e:5e:a1:00:dd:61"
     private val usbUp = UsbStatus(
         running = true,
-        devices = listOf(UsbDevice("2884859DDD60", "usb0", phoneHostMac, "1.6.0", UsbDevice.PID_NETWORK, "ttyACM0")),
+        devices = listOf(UsbDevice("0E5EA100DD60", "usb0", phoneHostMac, "1.6.0", UsbDevice.PID_NETWORK, "ttyACM0")),
         links = listOf(UsbLinkStatus("u2", "up", "usb0", "10.48.2.1", "10.48.2.2", 24, null, null, null)),
     )
 
@@ -52,10 +52,10 @@ class NetworkMapTest {
     private val dd60Json = """
         {"self":"halow-router-dd60","share":true,"units":[
          {"name":"halow-router-dd60","ip":"10.48.2.2","mac":"","parent":"","gw":"10.48.2.1","fw":"1.6.0","self":true,"age_s":0},
-         {"name":"halow-router-ddc4","ip":"192.168.150.100","mac":"78:72:64:ED:DD:C4","parent":"halow-router-dd60","gw":"192.168.150.1","fw":"1.6.0","self":false,"age_s":8}],
+         {"name":"halow-router-ddc4","ip":"192.168.150.100","mac":"78:5E:A1:01:DD:C4","parent":"halow-router-dd60","gw":"192.168.150.1","fw":"1.6.0","self":false,"age_s":8}],
         "devices":[
-         {"mac":"78:72:64:ED:DD:C4","ip":"192.168.150.100","iface":"halow","host":"halow-router-ddc4","rssi":-16,"noise":-89,"state":"authorized","aid":1,"unit":"halow-router-dd60","kind":"router","dhcp":true,"active":true,"last_seen_s":0,"lease_s":562,"local":true},
-         {"mac":"28:84:85:9D:DD:C5","ip":"192.168.229.100","iface":"usb","host":"Tab-S8","rssi":null,"noise":null,"state":null,"aid":null,"unit":"halow-router-ddc4","kind":"client","dhcp":true,"active":true,"last_seen_s":9,"lease_s":null,"local":false}]}
+         {"mac":"78:5E:A1:01:DD:C4","ip":"192.168.150.100","iface":"halow","host":"halow-router-ddc4","rssi":-16,"noise":-89,"state":"authorized","aid":1,"unit":"halow-router-dd60","kind":"router","dhcp":true,"active":true,"last_seen_s":0,"lease_s":562,"local":true},
+         {"mac":"28:5E:A1:00:DD:C5","ip":"192.168.229.100","iface":"usb","host":"Tab-S8","rssi":null,"noise":null,"state":null,"aid":null,"unit":"halow-router-ddc4","kind":"client","dhcp":true,"active":true,"last_seen_s":9,"lease_s":null,"local":false}]}
     """.trimIndent()
 
     private fun build(
@@ -98,18 +98,18 @@ class NetworkMapTest {
         assertEquals(MapConn.HALOW, ddc4.conn)
         assertEquals("192.168.150.100", ddc4.ip)
         assertEquals(-16, ddc4.rssi)
-        assertEquals("78:72:64:ED:DD:C4", ddc4.mac)
+        assertEquals("78:5E:A1:01:DD:C4", ddc4.mac)
         assertFalse(ddc4.upstream)
 
         // An end device of DDC4.
-        val tab = m["dev:28:84:85:9d:dd:c5"]!!
+        val tab = m["dev:28:5e:a1:00:dd:c5"]!!
         assertEquals("unit:halow-router-ddc4", tab.parentKey)
         assertEquals(MapConn.USB, tab.conn)
         assertEquals(MapColor.Conn(MapConn.USB), tab.color)
         assertEquals("halow-router-ddc4", tab.through)
 
         // The link between the two units is an edge, not a device.
-        assertNull(m["dev:78:72:64:ed:dd:c4"])
+        assertNull(m["dev:78:5e:a1:01:dd:c4"])
         // Internet, the phone, the laptop, the two units and the tablet.
         assertEquals(6, m.nodes.size)
         assertTrue(m.notes.isEmpty())
@@ -196,7 +196,7 @@ class NetworkMapTest {
 
     @Test fun twoRc32sInOneHalowNetwork() {
         // Both on the phone's USB, B a HaLow client of A: each under the phone (where the phone reaches it), each once.
-        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
+        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "0E5EA100DDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         val c = config.copy(usbLinks = listOf(dd60Link, linkB))
         val usb = usbUp.copy(links = usbUp.links + UsbLinkStatus("u3", "up", "usb1", "10.48.3.1", "10.48.3.2", 24, null, null, null))
         val units = listOf(unit("a", "10.48.2.2"), unit("b", "192.168.150.100", parent = "a", mac = "78:72:64:00:00:0B"))
@@ -229,7 +229,7 @@ class NetworkMapTest {
 
     @Test fun theLinkBetweenTwoRc32sOnUsb() {
         // As above, with link status: A pings B and hears it at -58, B hears A at -61.
-        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
+        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "0E5EA100DDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         val c = config.copy(usbLinks = listOf(dd60Link, linkB))
         val usb = usbUp.copy(links = usbUp.links + UsbLinkStatus("u3", "up", "usb1", "10.48.3.1", "10.48.3.2", 24, null, null, null))
         val units = listOf(unit("a", "10.48.2.2"), unit("b", "192.168.150.100", parent = "a", mac = "78:72:64:00:00:0B").copy(upRssi = -61, upRttMs = 9, upLoss = 0, upAgeS = 1))
@@ -270,7 +270,7 @@ class NetworkMapTest {
     @Test fun aFreshAnswerWinsOverAStaleOne() {
         // A stopped answering 40 s ago (its last answer stays); B answers. A's own entries and its own record lose to
         // what B says of the same devices and units.
-        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
+        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "0E5EA100DDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         val c = config.copy(usbLinks = listOf(dd60Link, linkB))
         val usb = usbUp.copy(links = usbUp.links + UsbLinkStatus("u3", "up", "usb1", "10.48.3.1", "10.48.3.2", 24, null, null, null))
         val units = listOf(unit("a", "10.48.2.2"), unit("b", "192.168.150.100", parent = "a", mac = "78:72:64:00:00:0B"))
@@ -395,7 +395,7 @@ class NetworkMapTest {
 
     @Test fun twoNetworksWithTheSameUnitNames() {
         // Two RC32s from different HaLow networks, both renamed "base": each stays, each with its own devices.
-        val linkB = UsbLink(id = "u3", name = "Other", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
+        val linkB = UsbLink(id = "u3", name = "Other", serial = "0E5EA100DDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         val c = config.copy(usbLinks = listOf(dd60Link, linkB))
         val usb = usbUp.copy(links = usbUp.links + UsbLinkStatus("u3", "up", "usb1", "10.48.3.1", "10.48.3.2", 24, null, null, null))
         val ka = Rc32Clients("base", true, listOf(unit("base", "10.48.2.2", self = true)), listOf(dev("EE:00:00:00:00:01", unit = "base", iface = "eth", host = "cam-a")))
@@ -423,7 +423,7 @@ class NetworkMapTest {
         // Every device but Internet, in map order: the phone first.
         assertEquals(m.nodes.size - 1, t.size - 1)
         assertTrue(t[1].startsWith("S10\t10.48.2.1\t"))
-        assertTrue(t.any { it.startsWith("Tab-S8\t192.168.229.100\t28:84:85:9D:DD:C5\tUSB\thalow-router-ddc4") })
+        assertTrue(t.any { it.startsWith("Tab-S8\t192.168.229.100\t28:5E:A1:00:DD:C5\tUSB\thalow-router-ddc4") })
         assertEquals(0xC0A80114L, ipSortKey("192.168.1.20"))
         assertNull(ipSortKey("192.168.1"))
         assertNull(ipSortKey("fe80::1"))
@@ -513,7 +513,7 @@ class NetworkMapTest {
         assertEquals(0L, l.ageS)
         assertEquals(Reply.OK, l.reply)
         // An end device: its unit's ping.
-        val tab = m["dev:28:84:85:9d:dd:c5"]!!.link!!
+        val tab = m["dev:28:5e:a1:00:dd:c5"]!!.link!!
         assertEquals(2f, tab.rttMs)
         assertEquals(20, tab.lossPct)
         assertEquals("halow-router-ddc4", tab.by)
@@ -538,7 +538,7 @@ class NetworkMapTest {
         val l = m["unit:halow-router-ddc4"]!!.link!!
         assertEquals(5f, l.rttMs)
         assertEquals(12L, l.ageS)
-        assertEquals(12L, m["dev:28:84:85:9d:dd:c5"]!!.link!!.ageS)
+        assertEquals(12L, m["dev:28:5e:a1:00:dd:c5"]!!.link!!.ageS)
         // The child's own ping: its age at the board, plus the answer's.
         val own = Rc32Clients.parse(json.replace(""""rtt_ms":5,"loss":0""", """"rtt_ms":null"""))
         assertEquals(15L, build(rc32 = mapOf("u2" to Rc32State(clients = own, clientsAt = NOW - 12_000)))["unit:halow-router-ddc4"]!!.link!!.ageS)
@@ -550,11 +550,11 @@ class NetworkMapTest {
         assertEquals("unit:halow-router-dd60", ddc4.parentKey)
         assertNull(ddc4.link)
         assertNull(ddc4.rssi)
-        assertNull(old["dev:28:84:85:9d:dd:c5"]!!.link)
+        assertNull(old["dev:28:5e:a1:00:dd:c5"]!!.link)
         assertNull(old["unit:halow-router-dd60"]!!.link)
 
         // A status too old: its radio's readings aren't used either.
-        val st = rc32Status("usb", """{"mode":"ap","clients":[{"mac":"78:72:64:ED:DD:C4","rssi":-44}]}""")
+        val st = rc32Status("usb", """{"mode":"ap","clients":[{"mac":"78:5E:A1:01:DD:C4","rssi":-44}]}""")
         val noRssi = Rc32Clients.parse(dd60Json.replace(""""rssi":-16""", """"rssi":null"""))
         fun ap(statusAge: Long) = build(rc32 = mapOf("u2" to Rc32State(status = st, statusAt = NOW - statusAge, clients = noRssi, clientsAt = NOW)))["unit:halow-router-ddc4"]!!.link
         assertEquals(-44, ap(20_000)!!.routerRssi)
@@ -572,14 +572,14 @@ class NetworkMapTest {
         assertNull(l.by)
         assertEquals(Reply.UNKNOWN, l.reply)
         // Nothing known at all: no link.
-        assertNull(m["dev:28:84:85:9d:dd:c5"]!!.link)
+        assertNull(m["dev:28:5e:a1:00:dd:c5"]!!.link)
         assertNull(m["unit:halow-router-dd60"]!!.link)
     }
 
     @Test fun theUsbAccessPointsOwnReading() {
         // DD60's entry for DDC4 has no signal; DD60's own status has its station's.
         val json = dd60Json.replace(""""rssi":-16""", """"rssi":null""")
-        val st = rc32Status("usb", """{"mode":"ap","clients":[{"mac":"78:72:64:ED:DD:C4","rssi":-44}]}""")
+        val st = rc32Status("usb", """{"mode":"ap","clients":[{"mac":"78:5E:A1:01:DD:C4","rssi":-44}]}""")
         val l = build(rc32 = mapOf("u2" to Rc32State(statusAt = NOW, clientsAt = NOW, status = st, clients = Rc32Clients.parse(json))))["unit:halow-router-ddc4"]!!.link!!
         assertEquals(-44, l.routerRssi)
     }

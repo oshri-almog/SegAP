@@ -28,7 +28,7 @@ class UsbControllerTest {
     )
 
     private val phone = UsbLink(
-        id = "u1", name = "Roof", serial = "2A84859DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
+        id = "u1", name = "Roof", serial = "2A5EA10DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
         gateway = "10.48.1.1", prefix = 24, peerIp = "10.48.1.2", dns1 = "9.9.9.9", dns2 = "",
     )
     private val rc32 = UsbLink(id = "u2", name = "Shed", serial = "2A84856A5E10", gateway = "10.48.2.1", peerIp = "10.48.2.2")
@@ -180,6 +180,60 @@ class UsbControllerTest {
         assertEquals("""{"usb":{"mode":"lan"}}""", o.toString())
     }
 
+    // ------------------------------------------------------------------ a managed HaLow network (NAT off on the RC32's HaLow LAN)
+
+    /** An RC32's console "config": a HaLow access point on 192.168.150.0/24, USB its only uplink. */
+    private fun board(halowMode: String = "ap", eth: String = "lan", wifi: String = "ap", lan: String = """{"ip":"192.168.150.1","mask":"255.255.255.0","nat":true}""") =
+        JSONObject("""{"halow":{"mode":"$halowMode","lan":$lan},"eth":{"mode":"$eth"},"wifi":{"mode":"$wifi"},"usb":{"mode":"wan"},
+                       "wan":{"order":["eth","wifi","halow","usb"]}}""")
+
+    @Test fun managedHalowPlan() {
+        val p = UsbOps.managedHalowPlan(phone, board(), on = true)
+        assertTrue(p.problems.isEmpty())
+        assertTrue(p.warnings.isEmpty())
+        // Its HaLow LAN gets listed behind the RC32 (routed by the phone, NAT'ed by the phone's internet).
+        assertEquals("192.168.150.0/24", p.halowLan)
+        assertEquals("""{"halow":{"lan":{"nat":false}}}""", json(p.command).toString())
+        // Turning it off: NAT back on, nothing to check.
+        val off = UsbOps.managedHalowPlan(phone, board(halowMode = "mesh_gw"), on = false)
+        assertTrue(off.problems.isEmpty())
+        assertEquals("""{"halow":{"lan":{"nat":true}}}""", json(off.command).toString())
+    }
+
+    @Test fun managedHalowRefusals() {
+        fun problems(l: UsbLink, b: JSONObject) = UsbOps.managedHalowPlan(l, b, on = true).problems
+        // The link needs a way out for the HaLow devices: the phone's internet or the tailnet.
+        assertEquals(1, problems(phone.copy(internet = false, tailscale = false), board()).size)
+        assertTrue(problems(phone.copy(internet = false, tailscale = true), board()).isEmpty())
+        // Only where the phone is the router.
+        assertTrue(problems(rc32, board()).any { it.contains("Phone is the router") })
+        // Only an access point has a HaLow network of its own; a mesh gateway needs its NAT.
+        assertTrue(problems(phone, board(halowMode = "mesh_gw")).single().contains("mesh gateway"))
+        assertTrue(problems(phone, board(halowMode = "sta")).single().contains("station"))
+        assertTrue(problems(phone, board(halowMode = "mesh_point")).single().contains("mesh point"))
+        assertTrue(problems(phone, board(halowMode = "off")).single().contains("off"))
+        assertTrue(problems(phone, board(lan = """{"ip":"x","mask":"255.255.255.0"}""")).single().contains("halow.lan"))
+        assertTrue(problems(phone, JSONObject("{}")).isNotEmpty())
+    }
+
+    @Test fun managedHalowWarnsAboutOtherUplinks() {
+        val w = UsbOps.managedHalowPlan(phone, board(eth = "wan", wifi = "apsta"), on = true)
+        assertTrue(w.problems.isEmpty())
+        assertTrue(w.warnings.single().contains("Ethernet, Wi-Fi client"))
+        assertTrue(w.warnings.single().contains("wan.order"))
+        assertEquals(1, UsbOps.managedHalowPlan(phone, board(wifi = "sta"), on = true).warnings.size)
+        // Its rescue AP and a LAN on Ethernet are no uplinks.
+        assertTrue(UsbOps.managedHalowPlan(phone, board(eth = "lan", wifi = "ap"), on = true).warnings.isEmpty())
+    }
+
+    @Test fun modeCommandsKeepAManagedHalowNetwork() {
+        // "Set up the RC32" on a managed link sends its NAT off again; the RC32 becoming the router gets it back.
+        assertFalse(json(UsbOps.modeCommand(phone, UsbLinkMode.PHONE_ROUTER, false, halowNat = false)).getJSONObject("halow").getJSONObject("lan").getBoolean("nat"))
+        assertTrue(json(UsbOps.modeCommand(rc32, UsbLinkMode.RC32_ROUTER, false, halowNat = true)).getJSONObject("halow").getJSONObject("lan").getBoolean("nat"))
+        assertFalse(json(UsbOps.modeCommand(phone, UsbLinkMode.PHONE_ROUTER, false)).has("halow"))
+        assertEquals("""{"halow":{"lan":{"nat":true}}}""", json(UsbOps.halowNatCommand(true)).toString())
+    }
+
     @Test fun subnetAndPasswordCommands() {
         val lan = json(UsbOps.moveSubnetCommand(171)).getJSONObject("usb").getJSONObject("lan")
         assertEquals("192.168.171.1", lan.getString("ip"))
@@ -200,6 +254,44 @@ class UsbControllerTest {
         assertTrue(UsbOps.addressingChanged(phone, phone.copy(peerIp = "10.48.1.3")))
         assertTrue(UsbOps.addressingChanged(phone, phone.copy(dns2 = "8.8.8.8")))
         assertTrue(UsbOps.addressingChanged(null, phone))
+    }
+
+    @Test fun aWholeConfigSavedAtOnceTellsPluggedInBoardsTheirNewAddressing() {
+        val plugged = setOf(phone.serial, rc32.serial)
+        fun setUp(new: HotspotConfig, on: Set<String> = plugged) = UsbOps.linksToSetUp(config, new) { it in on }
+        fun with(l: UsbLink) = config.copy(usbLinks = config.usbLinks.map { if (it.id == l.id) l else it })
+        // The phone-is-the-router link's address, its RC32's, its DNS: the board is told (it restarts).
+        assertEquals(listOf("u1"), setUp(with(phone.copy(gateway = "10.48.9.1", peerIp = "10.48.9.2"))))
+        assertEquals(listOf("u1"), setUp(with(phone.copy(dns1 = "1.1.1.1"))))
+        // Not plugged in, switched off, or nothing the board holds changed: nothing to tell.
+        assertEquals(emptyList<String>(), setUp(with(phone.copy(peerIp = "10.48.1.9")), on = setOf(rc32.serial)))
+        assertEquals(emptyList<String>(), setUp(with(phone.copy(peerIp = "10.48.1.9", enabled = false))))
+        assertEquals(emptyList<String>(), setUp(with(phone.copy(name = "Mast", internet = false))))
+        // An RC32-is-the-router link's (pre-filled) addressing isn't written into its board; nor is a new link's.
+        assertEquals(emptyList<String>(), setUp(with(rc32.copy(gateway = "10.48.7.1"))))
+        val added = phone.copy(id = "u3", serial = "2A84856A5E99", gateway = "10.48.5.1", peerIp = "10.48.5.2")
+        assertEquals(emptyList<String>(), setUp(config.copy(usbLinks = config.usbLinks + added), plugged + added.serial))
+    }
+
+    @Test fun aWholeConfigNeedsRootOnlyForWhatTheUsbPartOrABoardCarriesOut() {
+        fun needs(new: HotspotConfig) = UsbOps.linkChangesNeedRoot(config, new)
+        fun with(l: UsbLink) = config.copy(usbLinks = config.usbLinks.map { if (it.id == l.id) l else it })
+        // A link switched on or off, readdressed, added, deleted; a network's access to a link: only root applies them.
+        assertTrue(needs(with(rc32.copy(enabled = false))))
+        assertTrue(needs(with(phone.copy(peerIp = "10.48.1.9"))))
+        assertTrue(needs(with(phone.copy(canReach = listOf("g1")))))
+        assertTrue(needs(config.copy(usbLinks = config.usbLinks + phone.copy(id = "u3", serial = "2A84856A5E99", gateway = "10.48.5.1", peerIp = "10.48.5.2"))))
+        assertTrue(needs(UsbOps.withoutLink(config, "u2")))
+        assertTrue(needs(config.copy(groups = config.groups.map { if (it.id == "g2") it.copy(canReach = listOf("u1")) else it })))
+        // Nothing of the links: the same config, a network's own settings, a link's name, the links' order.
+        assertFalse(needs(config))
+        assertFalse(needs(config.copy(ssid = "Other", groups = config.groups.map { it.copy(password = "another-password") })))
+        assertFalse(needs(with(phone.copy(name = "Mast"))))
+        assertFalse(needs(config.copy(usbLinks = config.usbLinks.reversed())))
+        // A deleted network takes the links' access to it along: that alone needs no root.
+        val reaching = config.copy(usbLinks = listOf(phone.copy(canReach = listOf("g2", "u2")), rc32))
+        assertFalse(UsbOps.linkChangesNeedRoot(reaching, UsbOps.withoutGroup(reaching, "g2")))
+        assertTrue(UsbOps.linkChangesNeedRoot(reaching, reaching.copy(usbLinks = listOf(phone.copy(canReach = listOf("g2")), rc32))))
     }
 
     @Test fun freeSubnetForAnRc32() {

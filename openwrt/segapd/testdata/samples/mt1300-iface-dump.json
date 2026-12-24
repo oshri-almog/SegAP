@@ -1,0 +1,224 @@
+{
+	"interface": [
+		{
+			"interface": "loopback",
+			"up": true,
+			"l3_device": "lo",
+			"proto": "static",
+			"device": "lo",
+			"ipv4-address": [
+				{
+					"address": "127.0.0.1",
+					"mask": 8
+				}
+			],
+			"route": []
+		},
+		{
+			"interface": "lan",
+			"up": true,
+			"pending": false,
+			"available": true,
+			"autostart": true,
+			"dynamic": false,
+			"uptime": 4600,
+			"l3_device": "br-lan",
+			"proto": "static",
+			"device": "br-lan",
+			"metric": 0,
+			"dns_metric": 0,
+			"delegation": true,
+			"ipv4-address": [
+				{
+					"address": "192.168.81.1",
+					"mask": 24
+				}
+			],
+			"ipv6-address": [],
+			"ipv6-prefix": [],
+			"ipv6-prefix-assignment": [],
+			"route": [],
+			"dns-server": [],
+			"dns-search": [],
+			"neighbors": [],
+			"inactive": {},
+			"data": {}
+		},
+		{
+			"interface": "wan",
+			"up": true,
+			"pending": false,
+			"available": true,
+			"autostart": true,
+			"dynamic": false,
+			"uptime": 728,
+			"l3_device": "wan",
+			"proto": "dhcp",
+			"device": "wan",
+			"updated": [
+				"addresses",
+				"routes",
+				"data"
+			],
+			"metric": 0,
+			"dns_metric": 0,
+			"delegation": true,
+			"ipv4-address": [
+				{
+					"address": "192.168.112.101",
+					"mask": 24
+				}
+			],
+			"ipv6-address": [],
+			"ipv6-prefix": [],
+			"ipv6-prefix-assignment": [],
+			"route": [
+				{
+					"target": "0.0.0.0",
+					"mask": 0,
+					"nexthop": "192.168.112.1",
+					"source": "192.168.112.101/32"
+				}
+			],
+			"dns-server": [
+				"192.168.112.1"
+			],
+			"dns-search": [],
+			"neighbors": [],
+			"inactive": {
+				"ipv4-address": [],
+				"ipv6-address": [],
+				"route": [],
+				"dns-server": [],
+				"dns-search": [],
+				"neighbors": []
+			},
+			"data": {
+				"dhcpserver": "192.168.112.1",
+				"leasetime": 7200
+			}
+		},
+		{
+			"interface": "wwan",
+			"up": true,
+			"pending": false,
+			"available": true,
+			"autostart": true,
+			"dynamic": false,
+			"uptime": 4576,
+			"l3_device": "wlan-sta0",
+			"proto": "dhcp",
+			"device": "wlan-sta0",
+			"updated": [
+				"addresses",
+				"routes",
+				"data"
+			],
+			"metric": 20,
+			"dns_metric": 0,
+			"delegation": true,
+			"ipv4-address": [
+				{
+					"address": "192.168.8.103",
+					"mask": 24
+				}
+			],
+			"ipv6-address": [],
+			"ipv6-prefix": [],
+			"ipv6-prefix-assignment": [],
+			"route": [
+				{
+					"target": "0.0.0.0",
+					"mask": 0,
+					"nexthop": "192.168.8.1",
+					"source": "192.168.8.103/32"
+				}
+			],
+			"dns-server": [
+				"192.168.8.1"
+			],
+			"dns-search": [
+				"ts.net",
+				"lan"
+			],
+			"neighbors": [],
+			"inactive": {
+				"ipv4-address": [],
+				"ipv6-address": [],
+				"route": [],
+				"dns-server": [],
+				"dns-search": [],
+				"neighbors": []
+			},
+			"data": {
+				"dhcpserver": "192.168.8.1",
+				"hostname": "GL-MT1300",
+				"leasetime": 43200
+			}
+		},
+		{
+			"interface": "tethering",
+			"up": true,
+			"pending": false,
+			"available": true,
+			"autostart": true,
+			"dynamic": false,
+			"uptime": 689,
+			"l3_device": "eth1",
+			"proto": "dhcp",
+			"device": "eth1",
+			"updated": [
+				"addresses",
+				"routes",
+				"data"
+			],
+			"metric": 30,
+			"dns_metric": 0,
+			"delegation": true,
+			"ipv4-address": [
+				{
+					"address": "192.168.172.100",
+					"mask": 24
+				}
+			],
+			"ipv6-address": [],
+			"ipv6-prefix": [],
+			"ipv6-prefix-assignment": [],
+			"route": [
+				{
+					"target": "0.0.0.0",
+					"mask": 0,
+					"nexthop": "192.168.172.1",
+					"source": "192.168.172.100/32"
+				}
+			],
+			"dns-server": [
+				"192.168.172.1"
+			],
+			"dns-search": [],
+			"neighbors": [],
+			"inactive": {
+				"ipv4-address": [],
+				"ipv6-address": [],
+				"route": [],
+				"dns-server": [],
+				"dns-search": [],
+				"neighbors": []
+			},
+			"data": {
+				"dhcpserver": "192.168.172.1",
+				"leasetime": 7200
+			}
+		},
+		{
+			"interface": "guest",
+			"up": false,
+			"pending": false,
+			"available": false,
+			"autostart": false,
+			"proto": "static",
+			"ipv4-address": [],
+			"route": []
+		}
+	]
+}

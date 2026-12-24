@@ -1,0 +1,146 @@
+#!/bin/sh
+# segap-launcher's segapd: the full edition of SegAP (segapd, Go) runs from SegAP storage, for routers with
+# little flash (the GL-AR300M). This launcher finds the storage the way segapd does (the config's
+# tailscaleStorage, else the first disk filesystem mounted under /mnt that holds a folder segap) and runs
+# <storage>/segap/bin/segapd with the same arguments. At boot ("segapd run") it waits up to 60 s for the drive.
+# SegAP's LuCI pages can live on the storage too (<storage>/segap/luci, linked into LuCI at each start):
+#   segapd luci-install [ipk]    unpack luci-app-segap (default: <storage>/segap/pkg/luci-app-segap_<version>_all.ipk)
+#                                into <storage>/segap/luci and link it
+#   segapd luci-links [off]      make or repair the links (as at start), or remove them
+#   segapd ctl luci_install ['{"ipk":"..."}']   luci-install with a JSON answer
+V=@VERSION@
+M=${SEGAP_MOUNTS:-/proc/mounts}
+LINKS="www/luci-static/resources/segap www/luci-static/resources/view/segap usr/share/luci/menu.d/luci-app-segap.json
+usr/share/rpcd/acl.d/luci-app-segap.json usr/share/rpcd/ucode/segap.uc"
+JSON=
+[ "$1 $2" = "ctl luci_install" ] && JSON=1
+say() { echo "segapd: $*" >&2; }
+fail() {
+	if [ -n "$JSON" ]; then
+		printf '{"error":"%s"}\n' "$(printf '%s' "segapd: $*" | sed 's/["\\]/\\&/g')"
+	else
+		say "$*"
+	fi
+	exit 1
+}
+bin() {
+	s=$(jsonfilter -q -i /etc/segap/config.json -e '@.tailscaleStorage' 2>/dev/null)
+	if [ -n "$s" ]; then
+		echo "${s%/}/segap/bin/segapd"
+		return
+	fi
+	sort -k2,2 "$M" 2>/dev/null | while read -r dev dir fs rest; do
+		case "$dev:$fs:$dir" in
+		*:overlay:* | *:tmpfs:* | *:squashfs:* | *:jffs2:* | *:ubifs:* | *:ramfs:*) ;;
+		/dev/*:*:/mnt/?*) [ -d "$dir/segap" ] && { echo "$dir/segap/bin/segapd"; break; } ;;
+		esac
+	done
+}
+# reload: LuCI's caches go and rpcd reloads its plugins and ACLs (on SIGHUP it runs itself again, keeping the
+# sessions). A SIGHUP that comes while rpcd is still starting from the one before is lost (another package's
+# script may have sent it just now), so while SegAP's plugin is linked it is sent again until rpcd shows the
+# segap object: at most 3 times, 5 s each.
+reload() {
+	rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache/
+	n=0
+	while [ $n -lt 3 ]; do
+		killall -HUP rpcd 2>/dev/null || return 0
+		[ -e /usr/share/rpcd/ucode/segap.uc ] && [ -e /usr/lib/rpcd/ucode.so ] || return 0
+		t=0
+		while [ $t -lt 5 ]; do
+			sleep 1
+			ubus list segap >/dev/null 2>&1 && return 0
+			t=$((t + 1))
+		done
+		n=$((n + 1))
+	done
+	say "rpcd does not show the segap object after 3 reloads: restart it (/etc/init.d/rpcd restart)"
+}
+# links S: link LuCI for SegAP from S/luci (S = <storage>/segap) when its version is this launcher's; N = links made.
+links() {
+	N=0
+	[ -e /usr/lib/opkg/info/luci-app-segap.control ] && return 0 # LuCI for SegAP is on flash
+	[ -f "$1/luci/version" ] || return 0
+	v=$(cat "$1/luci/version")
+	[ "$v" = "$V" ] || { say "LuCI for SegAP on $1/luci is $v, not $V: not linked (segapd luci-install)"; return 0; }
+	for p in $LINKS; do
+		t=$1/luci/root/$p
+		[ -e "$t" ] && [ "$(readlink "/$p")" != "$t" ] || continue
+		if [ -d "/$p" ] && [ ! -L "/$p" ]; then
+			rmdir "/$p" 2>/dev/null || { say "/$p is a folder with files in it: not linked"; continue; }
+		fi
+		rm -f "/$p"
+		mkdir -p "/${p%/*}" && ln -s "$t" "/$p" && N=$((N + 1))
+	done
+	if [ $N -gt 0 ] || ! ubus list segap >/dev/null 2>&1; then
+		reload
+		say "LuCI for SegAP from $1/luci ($v): $N link(s) made, rpcd reloaded"
+		[ -e /usr/lib/rpcd/ucode.so ] || say "rpcd-mod-ucode is missing (its rpcd plugin needs it): opkg install rpcd-mod-ucode"
+	fi
+}
+B=$(bin)
+S=${B%/bin/segapd}
+C=$1
+[ -n "$JSON" ] && C=luci-install
+case "$C" in
+run)
+	n=0
+	while [ ! -x "$B" ] && [ $n -lt 30 ]; do
+		sleep 2
+		n=$((n + 1))
+		B=$(bin)
+	done
+	S=${B%/bin/segapd}
+	if [ -n "$B" ]; then links "$S"; else say "no SegAP storage: the links to its LuCI pages are left as they are"; fi
+	;;
+luci-links)
+	if [ "$2" = off ]; then
+		N=0
+		for p in $LINKS; do
+			case "$(readlink "/$p")" in */segap/luci/root/*) rm -f "/$p" && N=$((N + 1)) ;; esac
+		done
+		[ $N = 0 ] || reload
+	elif [ -n "$B" ]; then
+		links "$S"
+	else
+		say "no SegAP storage: the links to its LuCI pages are left as they are"
+	fi
+	exit 0
+	;;
+luci-install)
+	ipk=$2
+	[ -n "$JSON" ] && ipk=$(printf '%s' "$3" | jsonfilter -q -e '@.ipk' 2>/dev/null)
+	[ -n "$B" ] || fail "no SegAP storage (an SD card or USB drive with a folder segap, mounted under /mnt)"
+	[ -n "$ipk" ] || ipk=$S/pkg/luci-app-segap_${V}_all.ipk
+	[ -f "$ipk" ] || fail "no luci-app-segap package: copy luci-app-segap_${V}_all.ipk to $S/pkg/"
+	T=$S/luci.new
+	rm -rf "$T" && mkdir -p "$T/root" "$T/c" || fail "can't write to $S"
+	tar -xzf "$ipk" -C "$T" && tar -xzf "$T/data.tar.gz" -C "$T/root" && tar -xzf "$T/control.tar.gz" -C "$T/c" ||
+		{ rm -rf "$T"; fail "$ipk can't be unpacked"; }
+	v=$(sed -n 's/^Version: //p' "$T/c/control")
+	if ! grep -qx 'Package: luci-app-segap' "$T/c/control" || [ "$v" != "$V" ]; then
+		rm -rf "$T"
+		fail "$ipk is not luci-app-segap $V"
+	fi
+	echo "$v" > "$T/version"
+	rm -rf "$T/c" "$T/data.tar.gz" "$T/control.tar.gz" "$T/debian-binary" "$S/luci.old"
+	[ ! -d "$S/luci" ] || mv "$S/luci" "$S/luci.old"
+	mv "$T" "$S/luci" && rm -rf "$S/luci.old" || fail "can't move $T into place"
+	links "$S"
+	if [ -n "$JSON" ]; then printf '{"ok":true,"version":"%s","path":"%s/luci","links":%d}\n' "$v" "$S" "$N"; else say "LuCI for SegAP $v is on $S/luci"; fi
+	exit 0
+	;;
+esac
+[ -n "$B" ] && [ -x "$B" ] && exec "$B" "$@"
+if [ -n "$B" ] && [ -f "$B" ]; then
+	msg="segapd: $B can't be run (a noexec mount, or not executable: chmod 755 it; ext4 is recommended)"
+else
+	msg="segapd: the full edition is on external storage: ${B:-<storage>/segap/bin/segapd} not found"
+	[ -n "$B" ] || msg="$msg (no SD card or USB drive with a folder segap is mounted under /mnt)"
+fi
+if [ "$1" = ctl ]; then
+	printf '{"error":"%s"}\n' "$(printf '%s' "$msg" | sed 's/["\\]/\\&/g')"
+else
+	echo "$msg" >&2
+fi
+exit 1

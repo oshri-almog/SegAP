@@ -1,0 +1,1 @@
+USB link Board u1: access to the tailnet is not supported on the router yet and is ignored

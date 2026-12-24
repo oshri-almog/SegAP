@@ -1,0 +1,2 @@
+Cafe: its Tailscale node gets a slot when SegAP runs
+Kids: the router's own Tailscale isn't running, so the network has no access to the tailnet until it is

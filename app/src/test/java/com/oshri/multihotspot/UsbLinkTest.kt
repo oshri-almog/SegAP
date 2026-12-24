@@ -106,7 +106,7 @@ class UsbLinkTest {
             groups = base.groups.map { if (it.id == "g1") it.copy(canReach = listOf("g2", "u1")) else it },
             usbLinks = listOf(
                 phone("u1", 1, name = "Roof").copy(dns2 = "", internet = false, tailscale = true, canReach = listOf("g1", "u2"),
-                    remoteSubnets = listOf("192.168.150.0/24"), otherAppsMayReach = true, enabled = false),
+                    remoteSubnets = listOf("192.168.150.0/24"), otherAppsMayReach = true, enabled = false, managedHalow = true),
                 rc32("u2", 2, name = "Barn").copy(internetSource = true, canReach = listOf("g2")),
             ),
         )
@@ -263,6 +263,20 @@ class UsbLinkTest {
         assertEquals(emptyList<String>(), errs(ok.copy(gateway = "192.168.250.1", peerIp = "192.168.250.2")))
         // RC32_ROUTER: none of this applies.
         assertEquals(emptyList<String>(), errs(ok.copy(mode = UsbLinkMode.RC32_ROUTER, gateway = "", peerIp = "", dns1 = "x")))
+    }
+
+    @Test fun managedHalowNetworkRules() {
+        fun errs(l: UsbLink) = Validation.usbLinks(base.copy(usbLinks = listOf(l)))
+        val ok = phone("u1", 1, name = "Roof").copy(managedHalow = true, remoteSubnets = listOf("192.168.150.0/24"))
+        assertEquals(emptyList<String>(), errs(ok))
+        assertEquals(emptyList<String>(), errs(ok.copy(internet = false, tailscale = true)))
+        // Without NAT on the RC32, its HaLow devices need the phone's way out.
+        assertTrue(errs(ok.copy(internet = false, tailscale = false)).single().contains("Internet access or Reach your tailnet"))
+        // Only "Phone is the router".
+        assertTrue(errs(ok.copy(mode = UsbLinkMode.RC32_ROUTER)).single().contains("Phone is the router"))
+        // An older config: off.
+        val o = ConfigStore.usbLinkToJson(ok).apply { remove("managedHalow") }
+        assertFalse(ConfigStore.usbLinkFromJson(o)!!.managedHalow)
     }
 
     @Test fun linksNeverBlockTheHotspot() {

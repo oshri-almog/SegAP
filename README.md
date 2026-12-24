@@ -9,9 +9,9 @@ subnet, gateway, DHCP range, DNS and firewall policy.
 HaLow units, running in your browser (nothing is sent anywhere).
 
 <p align="center">
-<img src="docs/screenshots/status.png" alt="Status tab: the hotspot is on, connected devices with signal and live traffic" width="270">
+<img src="docs/screenshots/status.png" alt="Status tab: the hotspot is on, its profile, connected devices with signal and live traffic" width="270">
 &nbsp;
-<img src="docs/screenshots/networks.png" alt="Networks tab: Home, Guest and IoT, each with its own password and subnet" width="270">
+<img src="docs/screenshots/networks.png" alt="Networks tab: Home, Guest and IoT, each with its own password and subnet, each switched on or off" width="270">
 </p>
 
 Built for (and tested on) a rooted **Samsung Galaxy S10 (SM-G973F, Exynos, Android 12 / One UI 4.1, Magisk)**.
@@ -73,8 +73,9 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
   hotspot restarts with it, on the profile's engine); the Hotspot tab edits any profile without putting it in use.
   The lists show each profile's Wi-Fi name, the channel its engine really uses, and its engine when it isn't
   Automatic. The networks and their passwords are shared by all profiles.
-- **Home-screen widget**: hotspot on/off button, profile picker, Wi-Fi name, channel and internet source, and the connected
-  devices with their IPs and networks (Hotspot tab → *Add to home screen*, or from the launcher's widget list).
+- **Home-screen widget**: hotspot on/off button, profile picker, Wi-Fi name, channel and internet source, and every
+  device as a scrolling tree — each network with its devices, each RC32 with its HaLow units and theirs — with IPs
+  (Hotspot tab → *Add to home screen*, or from the launcher's widget list).
 - Foreground notification with device count; status is polled from the engine.
 - **Two engines**: root (everything above) or, without root, [Shizuku](#without-root-the-shizuku-engine)
   (the phone's own hotspot, one network; root-only settings are greyed out).
@@ -83,47 +84,54 @@ Without root, SegAP can still run the phone's own hotspot with one network throu
   hotspot, and a way into its HaLow network). Manage the RC32 from the app, and see the devices of its HaLow
   network in the Status tab and the widget. Use HaLowRouter 1.5.0 or newer (older versions weren't tested); the
   phone as the RC32's router needs 1.6.0 — see [RC32 (HaLow) over USB](#rc32-halow-over-usb).
+- **Management server** (preview, optional): enroll the phone with your own self-hosted server, reached over
+  Tailscale, to see and manage many phones and their HaLow networks from one web UI — see
+  [Management server (preview)](#management-server-preview).
 
 ## Screenshots
 
 From the Galaxy S10 with the root engine (for the no-root mode see [Without root](#without-root-the-shizuku-engine),
-for Tailscale [below](#tailscale-exit-nodes-and-shared-networks)). MAC addresses and tailnet addresses are
+for Tailscale [below](#tailscale-exit-nodes-and-shared-networks), for the RC32 [further below](#rc32-halow-over-usb)).
+MAC addresses, tailnet addresses, the management server's address and the names of private Wi-Fi networks are
 blurred, and the QR code is replaced by a sample.
 
 <table>
 <tr>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/status.png" width="250" alt="Status tab"><br><sub><b>Status</b> — hotspot, internet source, Tailscale, connected devices with signal and live traffic</sub></td>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/device-menu.png" width="250" alt="Device actions menu"><br><sub>Device actions: give it a fixed IP, or block it</sub></td>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/networks.png" width="250" alt="Networks tab"><br><sub><b>Networks</b> — one password each: show, QR code, copy, edit</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/status.png" width="250" alt="Status tab"><br><sub><b>Status</b> — the hotspot, internet source, Tailscale, the profile in use, connected devices with signal and live traffic (and, further down, the devices reached over HaLow), each list with a map</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/device-menu.png" width="250" alt="Device actions menu"><br><sub>Device actions: copy its IP or MAC, give it a fixed IP, or block it</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/networks.png" width="250" alt="Networks tab"><br><sub><b>Networks</b> — one password each, each switched on or off: show, QR code, copy, edit</sub></td>
 </tr>
 <tr>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/hotspot.png" width="250" alt="Hotspot tab"><br><sub><b>Hotspot</b> — Wi-Fi name, hidden, channel, max devices, the phone's own Wi-Fi</sub></td>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/hotspot-advanced.png" width="250" alt="Hotspot tab, lower part"><br><sub>Strict isolation, BSSID, radio interface, and the engine (root / Shizuku)</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/hotspot.png" width="250" alt="Hotspot tab"><br><sub><b>Hotspot</b> — profiles, Wi-Fi name, hidden network, channel</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/hotspot-radio.png" width="250" alt="Hotspot tab: channel, channel width and transmit power"><br><sub>Channel, channel width and transmit power</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/hotspot-advanced.png" width="250" alt="Hotspot tab, lower part"><br><sub>Strict isolation and the BSSID (random or the hardware's); further down the radio interface and the engine (root / Shizuku)</sub></td>
+</tr>
+<tr>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/qr.png" width="250" alt="QR code dialog"><br><sub>QR code to join a network (a sample code here: the real one holds the password)</sub></td>
-</tr>
-<tr>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/network-editor.png" width="250" alt="Network editor"><br><sub>Network editor — password and addressing: gateway, DHCP range, lease time, DNS</sub></td>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-other.png" width="250" alt="Network editor, lower part"><br><sub>Access to other networks, and the network's fixed IPs</sub></td>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/fixed-ips.png" width="250" alt="Fixed IPs tab"><br><sub><b>Fixed IPs</b> & blocked devices of all networks</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-other.png" width="250" alt="Network editor, lower part"><br><sub>Access to other networks (an RC32's USB link too), and the network's fixed IPs</sub></td>
 </tr>
 <tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/fixed-ips.png" width="250" alt="Fixed IPs tab"><br><sub><b>Fixed IPs</b> & blocked devices of all networks</sub></td>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/fixed-ip-add.png" width="250" alt="Add fixed IP dialog"><br><sub>Adding a fixed IP: network, device MAC, address</sub></td>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/logs.png" width="250" alt="Logs tab"><br><sub><b>Logs</b> — engine state and log; the radio log on request</sub></td>
-<td></td>
 </tr>
 </table>
 
 ### Home-screen widget
 
 The hotspot at a glance without opening the app: on/off, Wi-Fi name, channel and internet source, the profile in
-use, and the connected devices with their IP and network. **Turn on / Turn off** starts or stops the hotspot right
-from the home screen, the profile button opens a list to switch profile (the hotspot restarts with it), and tapping
-the widget opens the app. Add it from the Hotspot tab (*Add to home screen*) or the launcher's widget list.
+use, and every device SegAP knows of, as a tree under the phone (the network map's tree): each hotspot network with
+its device count and its devices, then each RC32 on USB with the HaLowRouter units behind it and each unit's
+devices. Each device shows its IP and, where known, its signal and ping; the list scrolls, however many there are.
+**Turn on / Turn off** starts or stops the hotspot right from the home screen, the profile button opens a list to
+switch profile (the hotspot restarts with it), and tapping the widget or a device opens the app. Add it from the
+Hotspot tab (*Add to home screen*) or the launcher's widget list.
 
 <table>
 <tr>
-<td align="center" valign="top" width="57%"><img src="docs/screenshots/widget.png" width="400" alt="SegAP home-screen widget: hotspot on, channel 12, two connected devices with IPs"><br><sub>The widget: state, channel, internet source, profile, connected devices</sub></td>
-<td align="center" valign="top" width="43%"><img src="docs/screenshots/widget-profiles.png" width="260" alt="Profile list opened from the widget"><br><sub>Tap the profile to switch</sub></td>
+<td align="center" valign="top" width="50%"><img src="docs/screenshots/widget.png" width="300" alt="SegAP home-screen widget: hotspot on, profile WH, and the device tree: the phone, its hotspot devices, the RC32 on its USB, the HaLow units behind it and their devices, with IPs, signal and ping"><br><sub>The widget: state, channel, internet source, profile, and the device tree — the hotspot's devices per network, the RC32 on USB, the HaLow units behind it and each unit's devices, with signal and ping</sub></td>
+<td align="center" valign="top" width="50%"><img src="docs/screenshots/widget-profiles.png" width="275" alt="Profile list opened from the widget"><br><sub>Tap the profile to switch</sub></td>
 </tr>
 </table>
 
@@ -207,7 +215,7 @@ is kept in `/data/adb/multihotspot/ts/<network>/`. Deleting the network signs it
 
 <table>
 <tr>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-access.png" width="250" alt="Network editor: access and Tailscale"><br><sub>Per network: access to the tailnet, and the network's own Tailscale device sharing its subnet</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-access.png" width="250" alt="Network editor: access and Tailscale"><br><sub>Per network: access to the tailnet through the Tailscale app, and the network's own Tailscale device: an exit node, sharing its subnet</sub></td>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/network-exit-node.png" width="250" alt="Network editor: exit node picker"><br><sub>Choosing the network's exit node from your tailnet's exit nodes</sub></td>
 <td></td>
 </tr>
@@ -323,13 +331,50 @@ root granted; on the S10 that means booting with Magisk, see [Requirements](#req
 Wi-Fi settings and admin password, restart, firmware update, the devices in its network, and its **full web UI**
 inside SegAP, signed in automatically — limited to the RC32's address on the USB link; every other link opens in
 the browser without the login. SegAP keeps the RC32's login on the phone (default admin / admin; change it).
-If the password is lost, *Reset the RC32 password over USB* sets a new one through the console.
+If the password is lost, *Reset the RC32 password over USB* sets a new one through the console. On HaLowRouter 1.9
+the form never shows a password back: an empty field keeps it, and an open network is its own switch.
+
+**Prepare for management** (*Manage RC32*, or the card of an RC32 plugged in without a link: a station you visit)
+sets over the console, without its login: automatic firmware updates on, a new random admin password (SegAP keeps
+it) and a new random password for its rescue Wi-Fi, shown once. An enrolled phone also sends them to the management
+server, which pairs the unit later (HaLowRouter 1.9: signed management).
+
+**Managed HaLow network** (link editor, *Phone is the router*): SegAP turns off NAT on the RC32's HaLow network and
+routes that network through the phone, so the management server reaches the units on it (their answers come back
+unchanged); their devices use the phone's internet, so the link needs *Internet access* or the tailnet. SegAP
+warns when the RC32 has another uplink besides USB (a failover would leave without NAT).
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/usb-rc32.png" width="250" alt="Networks tab: USB networks (RC32)"><br><sub><b>USB networks (RC32)</b> in the Networks tab: an RC32 on USB with the phone as its router, and 12 devices via HaLow</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/usb-rc32-edit.png" width="250" alt="USB link editor: direction"><br><sub>The link's editor: the direction (phone or RC32 as the router), with the RC32's firmware and USB mode</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/usb-rc32-access.png" width="250" alt="USB link editor: addressing and access"><br><sub>Phone is the router: the addresses SegAP writes into the RC32, internet, the tailnet, other networks</sub></td>
+</tr>
+<tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/rc32-manage.png" width="250" alt="Manage RC32: status"><br><sub><b>Manage RC32</b>: status, a warning while it keeps the default password, change direction</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/rc32-settings.png" width="250" alt="Manage RC32: settings"><br><sub>Its name, HaLow mode, network name, password and region; further down its 2.4 GHz Wi-Fi, admin password, restart, firmware update and devices</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/rc32-web.png" width="250" alt="The RC32's web UI inside SegAP"><br><sub>The RC32's full web UI inside SegAP, signed in automatically</sub></td>
+</tr>
+</table>
 
 **Devices**: the Status tab's *Via HaLow* section and the widget list every device in the RC32s' HaLow networks
 (one entry per device, without the phone itself). The **network map** (*Map* on the Status tab) shows them in
 place: each RC32 on USB under the phone, the other HaLowRouter units of its network below it (an RC32's own base
 station too, marked *upstream*), and each unit's devices with their connection (HaLow, Wi-Fi 2.4 GHz, Ethernet,
 USB). A unit with client-list sharing off shows only its own devices; the map says so.
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/status-halow.png" width="250" alt="Status tab: Via HaLow"><br><sub><b>Via HaLow</b> in the Status tab: the HaLowRouter units in the RC32's network with their signal, and the devices behind them</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-map.png" width="250" alt="Network map"><br><sub>The <b>network map</b>: the phone, the RC32 on USB, the HaLow units and their devices; each link with its signal (both ends), ping and loss</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-map-details.png" width="250" alt="Network map: a box's details"><br><sub>Tap a box: its addresses (to copy), connection, the phone's ping of it, firmware, devices</sub></td>
+</tr>
+<tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/network-map-devices.png" width="250" alt="Network map: device list"><br><sub>The map's <b>Devices</b> list: search by name, IP or MAC, sorted by map order, name, IP or connection</sub></td>
+<td></td>
+<td></td>
+</tr>
+</table>
 
 **Power.** One RC32 runs from the phone's port. For two or more, use a **self-powered** USB hub: the phone gives
 at most about 900 mA on OTG, and bus-powered hubs refuse the RC32's 500 mA configuration.
@@ -396,9 +441,15 @@ on USB that is a HaLow station, the phone's pings of its hotspot devices, other 
 
 ## Management server (preview)
 
-A self-hosted management server (Docker, web UI) that watches and manages many SegAP phones and the HaLowRouter
-networks behind them is in preview on the [`mgmt-server` branch](https://github.com/oshri-almog/SegAP/tree/mgmt-server)
-(see its README and [server/](https://github.com/oshri-almog/SegAP/tree/mgmt-server/server)).
+A self-hosted management server (`server/` in this repository, run with Docker) can watch and manage many SegAP
+phones and the HaLowRouter networks behind them from one web UI: their status and hotspot devices, battery and
+(optionally) location, the RC32 boards on their USB ports with the HaLow units behind them, and statistics over
+time. From the server you can change the whole SegAP configuration (with history), choose the profile in use,
+start and stop the hotspot, switch networks on and off, ping from the phone, read the phone's logs, and relay
+calls to the HaLowRouter boards' `/api/` (only to the phone's own boards and the networks the phone routes behind
+them; never `/api/factory`, `/api/usb/flashmode` or `/api/mgmt/unpair` unless the server marks the call
+dangerous). For HaLowRouter 1.9 units the phone relays the server's signed requests unchanged and never adds the
+board's password to them. The protocol is in [server/PROTOCOL.md](server/PROTOCOL.md).
 
 Try it without installing anything: the [live demo](https://oshri-almog.github.io/SegAP/) is the same UI with fictional data.
 
@@ -406,6 +457,46 @@ Try it without installing anything: the [live demo](https://oshri-almog.github.i
 <a href="https://oshri-almog.github.io/SegAP/"><img src="docs/screenshots/mgmt-topology.png" width="800" alt="SegAP management server: the Topology page with phones, the RC32 boards on their USB, HaLow units and the devices behind them (click to open the live demo)"></a><br>
 <sub><b>Topology</b>: phones, the boards on their USB, HaLow units and their devices, with live signal and ping. Click it to open the live demo.</sub>
 </p>
+
+On the phone (Hotspot tab → *Management server*; the server's address is blurred):
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/mgmt-server.png" width="250" alt="Management server screen on the phone"><br><sub>Enrolled: the server, the connection, <i>Connected to the server</i> and location sharing</sub></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/mgmt-enroll.png" width="250" alt="Enrolling with a server"><br><sub>Enrolling: the server's address and a one-time code from the server</sub></td>
+<td></td>
+</tr>
+</table>
+
+- **Enrolling**: create an enrollment code on the server, then on the phone open the Hotspot tab → *Management
+  server* → *Connect to a server*, enter the server's address and the code, and tap **Enroll**. Or scan the
+  server's QR code with the camera: it opens SegAP (`segap://mgmt/enroll?...`) with both filled in, and SegAP asks
+  before it enrolls. A code works once, for 24 hours. Enrolling again (with a new code) replaces the old enrollment;
+  *Forget this server* deletes it.
+- **Reachable only over Tailscale**: the server listens on its tailnet only, so the phone needs the Tailscale app
+  on and signed in to the same tailnet. The phone always connects out to the server (it works on mobile data and
+  behind any NAT) and keeps one connection open, reconnecting by itself.
+- **Notification**: while the phone is enrolled and *Connected to the server* is on, SegAP keeps a quiet
+  notification *Managed by <server>* (a foreground service, so Android doesn't stop it); it starts again after
+  the phone restarts. Turn *Connected to the server* off to disconnect without forgetting the server.
+- **Location sharing** is off by default. *Share this phone's location* asks for the location permission (allow
+  it while using the app) and then sends the phone's position (Android's GPS and network location, no Google
+  services) with its reports, only while the server asks for it, for maps of signal strength by place. With the
+  screen off the position keeps coming while the notification shows; after a restart it resumes once SegAP is
+  opened (Android allows location for a service started at boot only after that).
+- While the server can't be reached the phone keeps up to 24 hours of reports (one per 5 minutes) and sends them
+  when it is back. Changes made on the phone reach the server as a new revision of its configuration.
+- The server sees the configuration as it is, Wi-Fi passwords included, and keeps them encrypted. Enroll only
+  with a server you run.
+
+## SegAP on OpenWrt routers (pre-release)
+
+The same SegAP runs on OpenWrt 22.03+ routers, GL.iNet firmware 4.x included: one Wi-Fi name with a password per
+network, each network with its own subnet and rules, a Tailscale node per network, HaLowRouter boards on the router's
+USB, and the management server. Routers appear with the phones on the server. It has its own pages in LuCI
+(Services → SegAP) and in GL.iNet's web UI (Applications → SegAP), and it upgrades itself from a release (from LuCI,
+the GL page or the server). Install it with one command on the router: see [openwrt/README.md](openwrt/README.md)
+and the release [openwrt-v0.7.0-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.7.0-1).
 
 ## Requirements
 
@@ -443,7 +534,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Open the app on the phone and grant root when Magisk asks.
 
-`./gradlew assembleRelease` builds a shrunk (R8) release APK, about 2 MB. To sign it, add
+`./gradlew assembleRelease` builds a shrunk (R8) release APK, about 3.5 MB. To sign it, add
 `segap.signing=<path>` to `local.properties`, pointing to a properties file with `storeFile`, `storePassword`,
 `keyAlias` and `keyPassword`; without it the release APK is unsigned. A debug build and the published release are
 signed with different keys, so switching between them means uninstalling first (the app's settings are lost).
@@ -502,6 +593,8 @@ app/src/main/java/.../model         config model (networks, profiles, USB links)
                                     profile editing, rate tracking
 app/src/main/java/.../data          ConfigStore (saved config), Prefs
 app/src/main/java/.../rc32          RC32 (HaLowRouter) API client, logins, device list, console replies, USB link decisions
+app/src/main/java/.../mgmt          management agent: enrollment, the connection to the management server, telemetry,
+                                    the server's requests (AgentOps), offline reports (TelBuffer), its service
 app/src/main/java/.../netmap        the network map: one tree of every known device (NetworkMap) and its layout (MapLayout)
 app/src/main/java/.../ui            Compose screens (tabs: status, hotspot, networks, fixed IPs, logs; profile drop-down;
                                     network and USB link editors; Manage RC32 and its web page; network map; QR)
@@ -511,5 +604,5 @@ app/src/main/java/.../service       foreground service (notification, status pol
 app/src/main/java/.../root          HostapdCtl (optional root hostapd control client for debugging)
 native/                             mhwl.c (Broadcom sta_info reader) + build script
 app/src/test/                       unit tests (model, config writer, QR round-trip, rates, engine script guards, Shizuku
-                                    engine, profiles, USB links, RC32 API and console, network map)
+                                    engine, profiles, USB links, RC32 API and console, network map, management agent)
 ```

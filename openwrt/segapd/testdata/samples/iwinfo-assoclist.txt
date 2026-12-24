@@ -1,0 +1,10 @@
+02:11:22:33:44:01  -52 dBm / -92 dBm (SNR 40)  10 ms ago
+	RX: 65.0 MBit/s, MCS 7, 20MHz                      3021 Pkts.
+	TX: 72.2 MBit/s, MCS 7, 20MHz, short GI            2510 Pkts.
+	expected throughput: 43.9 MBit/s
+
+02:11:22:33:44:02  -71 dBm / -92 dBm (SNR 21)  1200 ms ago
+	RX: 6.0 MBit/s                                       41 Pkts.
+	TX: 144.4 MBit/s, MCS 15, 20MHz, short GI             77 Pkts.
+	expected throughput: unknown
+

@@ -1,0 +1,85 @@
+{
+  "radios": [
+    {
+      "name": "radio0",
+      "band": "2g",
+      "channel": "auto",
+      "htmode": "HT40"
+    },
+    {
+      "name": "radio1",
+      "band": "5g",
+      "channel": "44",
+      "htmode": "VHT80",
+      "ifaces": [
+        {
+          "section": "sta",
+          "mode": "sta",
+          "ifname": "wlan-sta0",
+          "network": "wwan"
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "name": "lan",
+      "up": true,
+      "device": "br-lan",
+      "addrs": [
+        "192.168.81.1/24"
+      ]
+    },
+    {
+      "name": "wan",
+      "up": true,
+      "device": "wan",
+      "gateway": "192.168.112.1",
+      "default": true,
+      "addrs": [
+        "192.168.112.101/24"
+      ]
+    },
+    {
+      "name": "wwan",
+      "up": false
+    },
+    {
+      "name": "tethering",
+      "up": false
+    },
+    {
+      "name": "guest",
+      "up": false
+    }
+  ],
+  "zones": [
+    {
+      "name": "lan",
+      "networks": [
+        "lan"
+      ]
+    },
+    {
+      "name": "wan",
+      "networks": [
+        "wan",
+        "wan6",
+        "wwan",
+        "tethering"
+      ],
+      "masq": true
+    },
+    {
+      "name": "guest",
+      "networks": [
+        "guest"
+      ]
+    }
+  ],
+  "dnsmasq": {
+    "confDir": "/tmp/dnsmasq.d",
+    "leaseFile": "/tmp/dhcp.leases"
+  },
+  "lanDevice": "br-lan"
+}

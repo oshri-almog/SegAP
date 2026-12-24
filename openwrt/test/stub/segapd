@@ -1,0 +1,138 @@
+#!/bin/sh
+# Stand-in for segapd in the container checks (never shipped): answers `segapd ctl <method>` the way the P1
+# spec says segapd does, from canned JSON in /usr/share/segap-stub, and records every call in
+# /tmp/segapd-stub/calls.log. Touch /tmp/segapd-stub/fail-<method> to make a method fail (exit 1 + {error}),
+# /tmp/segapd-stub/hang-<method> to make it hang, /tmp/segapd-stub/garbage-<method> to make it print non-JSON.
+# Like segapd, apply leaves the change pending (status pendingApply) until confirm or rollback. A config with
+# "PROBLEM" in it fails validate; once a config with "REJECT" in it is applied, confirm refuses the token.
+# Touch /tmp/segapd-stub/lite to answer like segap-lite: its status (edition "lite", no Tailscale nodes) and the
+# lite error for every ts_* method.
+STATE=/tmp/segapd-stub
+DATA=/usr/share/segap-stub
+mkdir -p "$STATE"
+
+cmd=$1
+[ $# -gt 0 ] && shift
+case "$cmd" in
+ctl)
+	m=$1
+	input=$(cat)
+	printf '%s %s\n' "$m" "$input" >> "$STATE/calls.log"
+	[ -e "$STATE/hang-$m" ] && sleep 60
+	[ -e "$STATE/garbage-$m" ] && { echo "panic: something broke"; echo "goroutine 1 [running]" >&2; exit 2; }
+	[ -e "$STATE/fail-$m" ] && { printf '{"error":"stub: %s failed"}\n' "$m"; exit 1; }
+	case "$m" in ts_*) [ -e "$STATE/lite" ] && { echo '{"error":"not available in segap-lite: per-network Tailscale nodes need the full SegAP edition (segapd)"}'; exit 1; } ;; esac
+	S=$DATA/status.json
+	[ -e "$STATE/lite" ] && S=$DATA/status-lite.json
+	case "$m" in
+	status)
+		# After ts_auth_key the Home network's node is signed in, its exit node in use and its subnet approved.
+		ts='s/"pendingApply": x/&/'
+		[ -e "$STATE/ts-running" ] && ts='s/"state": "NeedsLogin"/"state": "Running"/; s/"active": false/"active": true/; s/"approved": false/"approved": true/'
+		if [ -e "$STATE/pending" ]; then
+			sed 's/"pendingApply": false/"pendingApply": true/' "$S" | sed "$ts"
+		else
+			sed "$ts" "$S"
+		fi ;;
+	ts_info)
+		cat "$DATA/ts-info.json" ;;
+	ts_exit_nodes)
+		echo '{"nodes":[{"name":"home-server","ip":"100.101.102.103","online":true,"os":"linux","inUse":true},{"name":"vps-fra","ip":"100.70.0.9","online":false,"os":"linux"}]}' ;;
+	ts_auth_key)
+		touch "$STATE/ts-running"
+		echo '{"ok":true}' ;;
+	ts_login|ts_logout|ts_restart|ts_install)
+		echo '{"ok":true}' ;;
+	ts_gc)
+		echo '{"ok":true,"removed":[]}' ;;
+	config-get)
+		[ -s "$STATE/config.json" ] || cp "$DATA/config.json" "$STATE/config.json"
+		printf '{"config":%s,"applied":true}\n' "$(cat "$STATE/config.json")" ;;
+	validate)
+		if printf '%s' "$input" | grep -q PROBLEM; then
+			echo '{"ok":false,"problems":[{"path":"ssid","message":"stub: the Wi-Fi name has a PROBLEM"}]}'
+		else
+			echo '{"ok":true,"problems":[]}'
+		fi ;;
+	apply)
+		printf '%s' "$input" | jsonfilter -e '@.config' > "$STATE/config.json.new" && mv "$STATE/config.json.new" "$STATE/config.json"
+		touch "$STATE/pending"
+		echo '{"ok":true,"token":"stub-token-1","warnings":["stub: radio1 also carries the router'"'"'s Wi-Fi uplink"]}' ;;
+	confirm)
+		tok=$(printf '%s' "$input" | jsonfilter -e '@.token')
+		if [ "$tok" != "stub-token-1" ] || grep -q REJECT "$STATE/config.json" 2>/dev/null; then
+			echo '{"error":"unknown token"}'; exit 1
+		fi
+		rm -f "$STATE/pending"
+		echo '{"ok":true}' ;;
+	rollback)
+		rm -f "$STATE/pending"
+		echo '{"ok":true}' ;;
+	start|stop)
+		echo '{"ok":true}' ;;
+	logs)
+		n=$(printf '%s' "$input" | jsonfilter -e '@.lines')
+		printf '{"lines":["segapd: stub log line 1","segapd: stub log line 2","segapd: asked for %s lines"]}\n' "${n:-200}" ;;
+	usb_status)
+		cat "$DATA/usb-status.json" ;;
+	usb_link_save)
+		if printf '%s' "$input" | grep -q PROBLEM; then
+			echo '{"ok":false,"problems":[{"path":"usbLinks[0]","message":"stub: the link has a PROBLEM"}]}'
+		else
+			printf '{"ok":true,"id":"%s"}\n' "$(printf '%s' "$input" | jsonfilter -e '@.link.id')"
+		fi ;;
+	usb_link_delete|usb_direction|usb_enable_networking|usb_move_subnet|board_password_reset|board_login)
+		echo '{"ok":true}' ;;
+	board_get)
+		what=$(printf '%s' "$input" | jsonfilter -e '@.what')
+		printf '{"data":%s,"user":"admin","pendingPassword":false}\n' "$(cat "$DATA/board-$what.json" 2>/dev/null || echo '{}')" ;;
+	board_set)
+		echo '{"ok":true,"msg":"saved","reboot":true}' ;;
+	board_reboot)
+		echo '{"ok":true,"msg":"rebooting"}' ;;
+	board_fw)
+		cat "$DATA/board-fwup.json" ;;
+	watch)
+		echo '{"ok":true,"watching":true}' ;;
+	mgmt_status)
+		# The management server (P5): enrolled once mgmt_enroll ran; "enabled" follows mgmt_connect / mgmt_disconnect.
+		if [ -e "$STATE/mgmt-enrolled" ]; then
+			if [ -e "$STATE/mgmt-off" ]; then en=false; ph=paused; else en=true; ph=connected; fi
+			# Enrolled through the public address (P5b): SegAP's router node.
+			rn=''
+			[ -e "$STATE/mgmt-routernode" ] && rn=',"routerNode":{"state":"Running","hostname":"gl-ar300m","dnsName":"gl-ar300m.tail1234.ts.net","ip":"100.70.1.2","version":"1.106.6","memMB":31.5,"startedBy":"segap"}'
+			printf '{"enrolled":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001",'
+			printf '"deviceName":"Depot router","enabled":%s,"phase":"%s","since":1765300000000,"buffered":0,"lastTelAt":1765300060000,"running":true%s}\n' "$en" "$ph" "$rn"
+		else
+			echo '{"enrolled":false,"enabled":false,"phase":"off","buffered":0,"running":true}'
+		fi ;;
+	mgmt_enroll)
+		if printf '%s' "$input" | grep -q WRONG; then
+			echo '{"error":"The server doesn'"'"'t accept this code: it is unknown, already used or expired. Create a new one on the server."}'; exit 1
+		fi
+		touch "$STATE/mgmt-enrolled"; rm -f "$STATE/mgmt-off" "$STATE/mgmt-routernode"
+		if printf '%s' "$input" | grep -q '"publicUrl": *"[^"]'; then
+			touch "$STATE/mgmt-routernode"
+			echo '{"ok":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001","via":"public","routerNode":true}'
+		else
+			echo '{"ok":true,"serverUrl":"https://segap-mgmt.tail1234.ts.net","serverName":"SegAP management","deviceId":"dev-0001","via":"tailnet"}'
+		fi ;;
+	mgmt_connect)
+		rm -f "$STATE/mgmt-off"; echo '{"ok":true}' ;;
+	mgmt_disconnect)
+		touch "$STATE/mgmt-off"; echo '{"ok":true}' ;;
+	mgmt_remove)
+		rm -f "$STATE/mgmt-enrolled" "$STATE/mgmt-off" "$STATE/mgmt-routernode"; echo '{"ok":true}' ;;
+	*)
+		printf '{"error":"unknown method %s"}\n' "$m"; exit 1 ;;
+	esac ;;
+run)
+	echo "run" >> "$STATE/calls.log"
+	exec sleep 2147483647 ;;
+stop|hotplug|usb-hotplug)
+	echo "$cmd ACTION=$ACTION DEVICENAME=$DEVICENAME INTERFACE=$INTERFACE" >> "$STATE/calls.log" ;;
+usb-dhcp-event)
+	echo "$cmd $1 interface=$interface ip=$ip mask=$mask router=$router" >> "$STATE/calls.log" ;;
+*)
+	echo "usage: segapd ctl <method> | run | stop | hotplug | usb-hotplug | usb-dhcp-event <event>" >&2; exit 2 ;;
+esac

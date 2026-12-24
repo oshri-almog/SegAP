@@ -1,0 +1,13 @@
+segap-2g  ESSID: "SegAP"
+          Access Point: 02:AA:BB:CC:DD:01
+          Mode: Master  Channel: 6 (2.437 GHz)  HT Mode: HT20
+          Center Channel 1: 6 2: unknown
+          Tx-Power: 20 dBm  Link Quality: unknown/70
+          Signal: unknown  Noise: -92 dBm
+          Bit Rate: unknown
+          Encryption: WPA2 PSK (CCMP)
+          Type: nl80211  HW Mode(s): 802.11b/g/n
+          Hardware: 14C3:7615 7615:14C3 [MediaTek MT7615E]
+          TX power offset: none
+          Frequency offset: none
+          Supports VAPs: yes  PHY name: phy0

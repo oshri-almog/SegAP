@@ -1,0 +1,12 @@
+{
+    "index": 103,
+    "view": "segap",
+    "title": "SegAP",
+    "level": 2,
+    "parent": "applications",
+    "parent_icon": "application",
+    "parent_index": 20,
+    "show_mode": [
+        "router"
+    ]
+}

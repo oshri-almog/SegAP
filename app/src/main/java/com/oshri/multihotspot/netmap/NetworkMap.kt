@@ -10,7 +10,9 @@ import com.oshri.multihotspot.rc32.Rc32Device
 import com.oshri.multihotspot.rc32.Rc32State
 import com.oshri.multihotspot.rc32.Rc32Status
 import com.oshri.multihotspot.rc32.Rc32Unit
+import com.oshri.multihotspot.rc32.UnitMgmt
 import com.oshri.multihotspot.rc32.betterThan
+import com.oshri.multihotspot.rc32.unitMgmt
 
 /*
  * The network map: every device SegAP knows of, in one tree with the phone at the top (under "Internet"). Below the
@@ -91,6 +93,8 @@ data class MapNode(
      * network role: on an [upstream] node, [LinkStatus.routerRssi] is the signal at this node.
      */
     val link: LinkStatus? = null,
+    /** HaLowRouter units: their signed management (paired, can be paired) and factory MAC; null = not known. */
+    val mgmt: UnitMgmt? = null,
 ) {
     /** "HaLow", "Wi-Fi · Home", "USB · RC32 DD60", "HaLow · upstream". */
     val connLabel: String
@@ -415,6 +419,7 @@ class NetworkMap(
                     mac = own?.d?.mac ?: u.mac.takeIf { it.isNotBlank() }, parentKey = parentKey, through = through, conn = conn,
                     connDetail = detail, color = color, rssi = entry?.d?.rssi, active = entry?.d?.active ?: true,
                     lastSeenS = entry?.d?.lastSeenS, fw = u.fw.takeIf { it.isNotBlank() }, upstream = upstream, link = link,
+                    mgmt = unitMgmt(u, statusOf[u.name], links.firstOrNull { (_, l) -> selfOf[l.id] == u.name }?.second?.serial),
                 )
             }
 

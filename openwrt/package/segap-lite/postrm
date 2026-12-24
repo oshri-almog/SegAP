@@ -1,0 +1,6 @@
+#!/bin/sh
+# The code unpacked to RAM goes with the package.
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+rm -rf /tmp/segap-lite
+rmdir /usr/lib/segap-lite 2>/dev/null
+exit 0

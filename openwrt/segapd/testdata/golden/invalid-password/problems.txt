@@ -1,0 +1,4 @@
+groups[0].password: Short: Password must be at least 8 characters
+groups[1].password: Space: Password can't start or end with a space
+groups[2].password: Unicode: Use plain ASCII characters only
+groups[3].password: Long: Password must be at most 63 characters

@@ -1,0 +1,114 @@
+{
+ "sys": {
+  "fw": "1.8.1",
+  "hostname": "rc32-0f1e",
+  "uptime": 3725,
+  "heap_free": 231000,
+  "reset_reason": "software",
+  "temp_c": 47.2,
+  "time": 1765190000,
+  "board": "rc32",
+  "halow_backend": "heltec",
+  "mac": "2A:84:85:9D:0F:1E",
+  "default_pass": true,
+  "caps": {
+   "halow_modes": [
+    "off",
+    "ap",
+    "sta",
+    "mesh_gw",
+    "mesh_point"
+   ],
+   "regions": null,
+   "wifi": true,
+   "eth": true,
+   "max_uplinks": 4,
+   "usb_modes": [
+    "off",
+    "lan",
+    "wan"
+   ]
+  }
+ },
+ "wan": {
+  "iface": "halow",
+  "up": true,
+  "proto": "dhcp",
+  "ip": "192.168.150.102",
+  "mask": "255.255.255.0",
+  "gw": "192.168.150.1"
+ },
+ "uplinks": [
+  {
+   "iface": "halow",
+   "prio": 1,
+   "active": true,
+   "state": "healthy",
+   "link": true,
+   "proto": "dhcp",
+   "ip": "192.168.150.102",
+   "gw_ok": true
+  }
+ ],
+ "halow": {
+  "mode": "sta",
+  "started": true,
+  "connected": true,
+  "mac": "0E:5E:A1:00:0F:1E",
+  "ip": "192.168.150.102",
+  "region": "US",
+  "ssid": "HaLowRouter",
+  "channel": 28,
+  "bw": 8,
+  "freq_khz": 916000,
+  "rssi": -61,
+  "bssid": "0E:5E:A1:00:00:60"
+ },
+ "wifi": {
+  "mode": "off",
+  "ap_ssid": "HaLowRouter-0F1E",
+  "clients": []
+ },
+ "usb": {
+  "mode": "lan",
+  "started": true,
+  "mounted": true,
+  "suspended": false,
+  "link": true,
+  "lan_default": "192.168.172.1",
+  "mac": "2E:84:85:9D:0F:1E",
+  "host_mac": "02:00:5e:10:20:30",
+  "ip": "192.168.172.1",
+  "offer_gateway": true,
+  "wan_admin": true
+ },
+ "battery": {
+  "enabled": true,
+  "state": "discharging",
+  "percent": 93,
+  "voltage": 4.05
+ },
+ "gps": {
+  "enabled": true,
+  "state": "fix",
+  "fix": true,
+  "fix_type": "3d",
+  "lat": 32.08,
+  "lon": 34.78,
+  "sats_used": 9
+ },
+ "lans": [
+  {
+   "iface": "eth",
+   "up": false,
+   "ip": "192.168.112.1",
+   "mask": "255.255.255.0"
+  },
+  {
+   "iface": "usb",
+   "up": true,
+   "ip": "192.168.172.1",
+   "mask": "255.255.255.0"
+  }
+ ]
+}

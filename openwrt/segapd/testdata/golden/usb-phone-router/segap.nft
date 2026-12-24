@@ -1,0 +1,54 @@
+#!/usr/sbin/nft -f
+# SegAP: written by segapd, do not edit.
+table inet segap
+delete table inet segap
+
+table inet segap {
+	# Home: (MAC . IP) pairs from fixed IPs and DHCP leases
+	set ok_g1 {
+		type ether_addr . ipv4_addr
+	}
+
+	chain src_g1 {
+		udp sport 68 udp dport 67 return
+		ether saddr . ip saddr @ok_g1 return
+		counter drop
+	}
+
+	# USB link Board u1 (usb0): what may come from the board's side
+	chain usb_in_u1 {
+		ip saddr 10.48.1.1 counter drop
+		ip saddr { 10.48.1.0/24, 192.168.150.0/24 } return
+		counter drop
+	}
+
+	chain input {
+		type filter hook input priority -5; policy accept;
+		iifname "br-sg*" meta nfproto ipv6 drop
+		iifname "br-sg-g1" jump src_g1
+		iifname { "eth2", "usb0" } meta nfproto ipv6 drop
+		iifname "eth2" counter drop
+	}
+
+	chain forward {
+		type filter hook forward priority -5; policy accept;
+		iifname "br-sg*" meta nfproto ipv6 drop
+		oifname "br-sg*" meta nfproto ipv6 drop
+		iifname "br-sg-g1" jump src_g1
+		iifname "br-sg*" oifname "br-lan" counter drop
+		iifname "br-lan" oifname "br-sg*" counter drop
+		iifname { "eth2", "usb0" } meta nfproto ipv6 drop
+		oifname { "eth2", "usb0" } meta nfproto ipv6 drop
+		iifname "usb0" jump usb_in_u1
+		iifname "eth2" counter drop
+		oifname "eth2" counter drop
+	}
+
+	chain mangle_forward {
+		type filter hook forward priority mangle; policy accept;
+		iifname "br-sg*" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+		oifname "br-sg*" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+		iifname "usb0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+		oifname "usb0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+	}
+}

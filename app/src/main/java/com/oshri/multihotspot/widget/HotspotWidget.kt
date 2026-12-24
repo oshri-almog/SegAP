@@ -6,20 +6,22 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.View
 import android.widget.RemoteViews
-import androidx.compose.ui.graphics.toArgb
 import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.R
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
+import com.oshri.multihotspot.netmap.LinkProber
+import com.oshri.multihotspot.netmap.NetworkMap
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.service.HotspotService
-import com.oshri.multihotspot.ui.HALOW_COLOR
 import com.oshri.multihotspot.ui.MainActivity
-import com.oshri.multihotspot.ui.groupColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
@@ -27,10 +29,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Home-screen widget: hotspot on/off with a button, Wi-Fi name and channel, and the connected devices with their
- * IPs, then the devices on the HaLow side of the phone's RC32s. It is redrawn whenever the app learns something new
- * (see [observe]): every few seconds while the hotspot runs (the foreground service polls), and on demand (refresh
- * button, the system's periodic update).
+ * Home-screen widget: hotspot on/off with a button, Wi-Fi name and channel, and every device SegAP knows of, as a
+ * tree under the phone (the network map's, [widgetRows]): each hotspot network with its devices, each RC32 with the
+ * HaLowRouter units behind it and theirs. The list scrolls ([WidgetListService]). It is redrawn whenever the app
+ * learns something new (see [observe]): every few seconds while the hotspot runs (the foreground service polls), and
+ * on demand (refresh button, the system's periodic update).
  */
 class HotspotWidget : AppWidgetProvider() {
 
@@ -62,10 +65,13 @@ class HotspotWidget : AppWidgetProvider() {
 
     companion object {
         const val ACTION_REFRESH = "com.oshri.multihotspot.WIDGET_REFRESH"
-        private const val MAX_ROWS = 6
 
-        /** What the widgets show now; nothing is redrawn while it stays the same. */
+        /** What the widgets' header shows now; it isn't redrawn while it stays the same. */
         @Volatile private var lastShown: String? = null
+
+        /** The rows the list shows now ([WidgetListService] reads them), and when they were sent (elapsed ms). */
+        @Volatile private var shownRows: List<WidgetRow>? = null
+        @Volatile private var rowsAt = 0L
 
         /** Redraws the widgets whenever what they show may have changed. */
         fun observe(context: Context, scope: CoroutineScope) {
@@ -75,12 +81,16 @@ class HotspotWidget : AppWidgetProvider() {
                 combine(
                     listOf(
                         HotspotController.config, HotspotController.status, HotspotController.busy,
-                        HotspotController.error, HotspotController.backend, Rc32Manager.remoteDevices,
+                        HotspotController.error, HotspotController.backend, HotspotController.capabilities,
+                        HotspotController.usb, Rc32Manager.states, LinkProber.results,
                     ),
                 ) { }.collect { render(app) }
             }
         }
 
+        // The list's source and its updates: their replacement (RemoteCollectionItems) needs Android 12, and these
+        // work from Android 11 on.
+        @Suppress("DEPRECATION")
         fun render(context: Context, force: Boolean = false) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, HotspotWidget::class.java))
@@ -106,20 +116,50 @@ class HotspotWidget : AppWidgetProvider() {
                 if (running) add(shortRadio(c, s, backend))
                 if (running) add(if (s.upstream.isBlank()) "no internet source" else "via ${HotspotController.upstreamName(s.upstream)}")
             }.joinToString(" · ")
-            val clients = s.clients.map { cl ->
-                val idx = c.groups.indexOfFirst { it.id == cl.groupId }
-                Row(cl.hostname ?: "Unknown device", cl.ip ?: "…", c.group(cl.groupId)?.name ?: cl.groupId, groupColor(idx).toArgb())
-            }
-            // The HaLow side after the phone's own devices, labelled with the RC32 unit they are attached to. Shown
-            // whether the hotspot runs or not: the RC32s work without it.
-            val halowColor = HALOW_COLOR.toArgb()
-            val remote = Rc32Manager.remoteDevices.value.map { d -> Row(d.host ?: "Unknown device", d.ip ?: "…", d.unit.ifBlank { "HaLow" }, halowColor) }
-            val rows = clients + remote
+            // Every device, as on the network map: the hotspot's, and the HaLow side of the RC32s whether the hotspot
+            // runs or not (the RC32s work without it).
+            val rows = currentRows(context)
+            val empty = widgetEmptyText(s.state, busy != null, s.reason.isNotBlank())
             val message = error?.lineSequence()?.filter { it.isNotBlank() }?.take(2)?.joinToString(" ")
-            val key = listOf(title, info, message, running, rows, profile).toString()
-            if (!force && key == lastShown) return
-            lastShown = key
+            val key = listOf(title, info, message, running, profile, empty).toString()
+            val now = SystemClock.elapsedRealtime()
+            val headerDue = force || key != lastShown
+            val listDue = force || listRedrawDue(rows, shownRows, now - rowsAt)
+            if (!headerDue && !listDue) return
+            // The list reads them when told to (below), or when the launcher binds it anew.
+            if (listDue) {
+                shownRows = rows
+                rowsAt = now
+            }
+            if (headerDue) {
+                lastShown = key
+                manager.updateAppWidget(ids, header(context, title, info, profile, running, busy, message, empty))
+            }
+            if (listDue) manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
+        }
 
+        /** The rows of the list: as last drawn, or now when this process hasn't drawn yet. */
+        internal fun listRows(context: Context): List<WidgetRow> = shownRows ?: currentRows(context)
+
+        /** The network map now, as the widget's rows (see NetworkMapScreen: the map is built from the same state). */
+        private fun currentRows(context: Context): List<WidgetRow> {
+            val s = HotspotController.status.value
+            val running = s.state == EngineState.RUNNING
+            val map = NetworkMap.build(
+                config = HotspotController.config.value, clients = s.clients, hotspotRunning = running,
+                gatewaysKnown = HotspotController.capabilities.value.firewall, usb = HotspotController.usb.value,
+                rc32 = Rc32Manager.states.value, upstream = s.upstream.takeIf { it.isNotBlank() }?.let { HotspotController.upstreamName(it) },
+                phoneName = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL,
+                probes = LinkProber.results.value,
+            )
+            return widgetRows(map, running)
+        }
+
+        /** Everything but the list's rows: header, buttons, the list's source and its text when empty. */
+        @Suppress("DEPRECATION") // setRemoteAdapter(Intent): see render.
+        private fun header(
+            context: Context, title: String, info: String, profile: String?, running: Boolean, busy: String?, message: String?, empty: String,
+        ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_hotspot)
             views.setTextViewText(R.id.widget_title, title)
             views.setTextViewText(R.id.widget_info, info)
@@ -131,17 +171,15 @@ class HotspotWidget : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_message, if (message != null) View.VISIBLE else View.GONE)
             views.setTextViewText(R.id.widget_message, message ?: "")
 
-            views.removeAllViews(R.id.widget_clients)
-            if (running && clients.isEmpty()) views.addView(R.id.widget_clients, textRow(context, "No devices connected"))
-            rows.take(MAX_ROWS).forEach { r ->
-                val row = RemoteViews(context.packageName, R.layout.widget_client_row)
-                row.setTextColor(R.id.row_dot, r.color)
-                row.setTextViewText(R.id.row_name, r.name)
-                row.setTextViewText(R.id.row_ip, r.ip)
-                row.setTextViewText(R.id.row_network, r.network)
-                views.addView(R.id.widget_clients, row)
-            }
-            if (rows.size > MAX_ROWS) views.addView(R.id.widget_clients, textRow(context, "+${rows.size - MAX_ROWS} more"))
+            // The device tree: a list the launcher fills from WidgetListService, one adapter for every widget.
+            views.setRemoteAdapter(R.id.widget_list, Intent(context, WidgetListService::class.java))
+            views.setEmptyView(R.id.widget_list, R.id.widget_empty)
+            views.setTextViewText(R.id.widget_empty, empty)
+            // A row opens the app. Mutable, as a list's template must be (each row fills it in); explicit, so safe.
+            views.setPendingIntentTemplate(R.id.widget_list, PendingIntent.getActivity(
+                context, 2, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            ))
 
             views.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getActivity(
                 context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -161,7 +199,7 @@ class HotspotWidget : AppWidgetProvider() {
                 context, 0, Intent(context, HotspotService::class.java).setAction(HotspotService.ACTION_TOGGLE),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             ))
-            manager.updateAppWidget(ids, views)
+            return views
         }
 
         /** Band and channel in few words (the widget is narrow): the actual frequency for the phone's own hotspot. */
@@ -173,13 +211,6 @@ class HotspotWidget : AppWidgetProvider() {
                 backend == BackendKind.SHIZUKU && c.band5 -> if (c.channel5 == 0) "5 GHz" else "ch ${c.channel5} · 5 GHz"
                 else -> "ch ${c.channel} · 2.4 GHz"
             }
-        }
-
-        private data class Row(val name: String, val ip: String, val network: String, val color: Int)
-
-        private fun textRow(context: Context, text: String) = RemoteViews(context.packageName, R.layout.widget_client_row).apply {
-            setViewVisibility(R.id.row_dot, View.GONE)
-            setTextViewText(R.id.row_name, text)
         }
     }
 }

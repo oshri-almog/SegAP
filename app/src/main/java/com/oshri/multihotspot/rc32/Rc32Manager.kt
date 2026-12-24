@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -34,6 +35,9 @@ data class Rc32State(
      */
     val statusAt: Long = 0,
     val clientsAt: Long = 0,
+    /** [status] and [clients] as the board sent them (JSON text): the management agent passes them on unparsed. */
+    val statusJson: String? = null,
+    val clientsJson: String? = null,
 )
 
 /** A device in the HaLow network behind the phone's RC32s (merged over all links, see [Rc32Manager.mergeDevices]). */
@@ -164,7 +168,16 @@ object Rc32Manager {
         // Short timeouts of its own: the 3 s below can't stop a blocking HTTP call (at most 2 s per password tried).
         val api = Rc32Api.forLink(usb?.link(id), link.serial, store, widgetTransport) ?: return
         synchronized(running) { lastClients[id] = SystemClock.elapsedRealtime() }
-        withTimeoutOrNull(3_000) { fetch(id, { api.clients() }) { s, c, at -> s.copy(clients = c, clientsAt = at) } }
+        withTimeoutOrNull(3_000) { fetch(id, { api.clientsRaw() }) { s, c, at -> s.copy(clients = c.value, clientsJson = c.text, clientsAt = at) } }
+    }
+
+    /**
+     * Waits, at most [timeoutMs], for the calls in progress (the management agent sends the readings a status refresh
+     * just asked for, rather than the ones from the refresh before).
+     */
+    suspend fun awaitPolls(timeoutMs: Long) {
+        val jobs = synchronized(running) { running.values.filter { it.isActive } }
+        if (jobs.isNotEmpty()) withTimeoutOrNull(timeoutMs) { jobs.joinAll() }
     }
 
     /**
@@ -204,8 +217,8 @@ object Rc32Manager {
             if (plan.status) lastStatus[id] = now
             if (plan.clients) lastClients[id] = now
             running[id] = scope.launch {
-                if (plan.status) fetch(id, { api.status() }) { s, v, at -> s.copy(status = v, statusAt = at) }
-                if (plan.clients) fetch(id, { api.clients(plan.watch) }) { s, v, at -> s.copy(clients = v, clientsAt = at) }
+                if (plan.status) fetch(id, { api.statusRaw() }) { s, v, at -> s.copy(status = v.value, statusJson = v.text, statusAt = at) }
+                if (plan.clients) fetch(id, { api.clientsRaw(plan.watch) }) { s, v, at -> s.copy(clients = v.value, clientsJson = v.text, clientsAt = at) }
             }
         }
     }

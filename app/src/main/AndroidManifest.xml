@@ -11,6 +11,14 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Brings the USB links (RC32 boards) up after a restart, without opening SegAP first. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Management server (optional): the phone's location in its reports, only if the user turns on "Share this
+         phone's location". "location" is added to the management service's foreground types only then. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Management server: keeps the phone awake while the agent sends a report or answers a request (partial wake
+         locks with a timeout), and for the server's watch mode (at most 5 minutes). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- RC32 boards on USB. Not required: the hotspot works on phones without USB host mode. SegAP never claims a USB
          interface (that would detach the kernel's network and serial drivers); the root engine uses the board. -->
@@ -47,12 +55,31 @@
             <meta-data
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/rc32_device_filter" />
+            <!-- Management server enrollment link (the server's QR code): segap://mgmt/enroll?u=<server>&c=<code>.
+                 It only fills in the Management screen; the user confirms before anything is sent. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="segap" android:host="mgmt" android:path="/enroll" />
+            </intent-filter>
         </activity>
 
         <service
             android:name=".service.HotspotService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- The management agent's connection to the management server (see MgmtService for the types). -->
+        <service
+            android:name=".mgmt.MgmtService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|location" />
+
+        <!-- The management agent's alarm: wakes a sleeping phone for its next report or connection attempt. -->
+        <receiver
+            android:name=".mgmt.MgmtAlarmReceiver"
+            android:exported="false" />
 
         <!-- USB links come up after a restart or an update of SegAP (both broadcasts only come from the system). -->
         <receiver
@@ -85,6 +112,12 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/hotspot_widget_info" />
         </receiver>
+
+        <!-- The widget's device list (the launcher binds it through the system). -->
+        <service
+            android:name=".widget.WidgetListService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
 
         <!-- Receives the Shizuku binder (Shizuku engine). -->
         <provider

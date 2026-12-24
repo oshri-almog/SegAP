@@ -1,0 +1,87 @@
+{
+	"admin/services/segap": {
+		"title": "SegAP",
+		"order": 60,
+		"action": {
+			"type": "alias",
+			"path": "admin/services/segap/status"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-segap"
+			]
+		}
+	},
+	"admin/services/segap/status": {
+		"title": "Status",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "segap/status"
+		}
+	},
+	"admin/services/segap/devices": {
+		"title": "Devices",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "segap/devices"
+		}
+	},
+	"admin/services/segap/networks": {
+		"title": "Networks",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "segap/networks"
+		}
+	},
+	"admin/services/segap/usb": {
+		"title": "HaLow (USB)",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "segap/usb"
+		}
+	},
+	"admin/services/segap/wifi": {
+		"title": "Wi-Fi",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "segap/wifi"
+		}
+	},
+	"admin/services/segap/profiles": {
+		"title": "Profiles",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "segap/profiles"
+		}
+	},
+	"admin/services/segap/fixedips": {
+		"title": "Fixed IPs",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "segap/fixedips"
+		}
+	},
+	"admin/services/segap/management": {
+		"title": "Management",
+		"order": 45,
+		"action": {
+			"type": "view",
+			"path": "segap/management"
+		}
+	},
+	"admin/services/segap/logs": {
+		"title": "Logs",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "segap/logs"
+		}
+	}
+}

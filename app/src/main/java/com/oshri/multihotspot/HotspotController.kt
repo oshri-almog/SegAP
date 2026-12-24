@@ -12,15 +12,18 @@ import com.oshri.multihotspot.data.Prefs
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.engine.Capabilities
 import com.oshri.multihotspot.engine.Engine
+import com.oshri.multihotspot.engine.EngineChoice
 import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.engine.HotspotBackend
 import com.oshri.multihotspot.engine.RootBackend
+import com.oshri.multihotspot.engine.RootCheckOnce
 import com.oshri.multihotspot.engine.RootShell
 import com.oshri.multihotspot.engine.ShizukuBackend
 import com.oshri.multihotspot.engine.ShizukuSupport
 import com.oshri.multihotspot.engine.TailscalePackage
 import com.oshri.multihotspot.engine.UsbDevice
 import com.oshri.multihotspot.engine.UsbStatus
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
@@ -40,7 +43,10 @@ import com.oshri.multihotspot.model.suggestUsbLink
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.withSettingsOf
 import com.oshri.multihotspot.rc32.ConsoleReply
+import com.oshri.multihotspot.rc32.Rc32ConfigChange
+import com.oshri.multihotspot.rc32.Rc32Events
 import com.oshri.multihotspot.rc32.Rc32Manager
+import com.oshri.multihotspot.rc32.Rc32Prepare
 import com.oshri.multihotspot.rc32.Rc32Status
 import com.oshri.multihotspot.rc32.UsbOps
 import com.oshri.multihotspot.service.HotspotService
@@ -173,7 +179,8 @@ object HotspotController {
         _engineMode.value = _config.value.engineMode ?: EngineMode.AUTO
         _owner.value = prefs.owner
         // Shizuku hands over its binder asynchronously (and again after it restarts).
-        Shizuku.addBinderReceivedListenerSticky { _shizuku.value = ShizukuSupport.state(appContext); appScope.launch { refresh() } }
+        // Off screen (the management agent keeps the process): no su beyond the process's one check (see refresh).
+        Shizuku.addBinderReceivedListenerSticky { _shizuku.value = ShizukuSupport.state(appContext); appScope.launch { refresh(probeRoot = appVisible) } }
         Shizuku.addBinderDeadListener { _shizuku.value = ShizukuSupport.state(appContext) }
         HotspotWidget.observe(appContext, appScope)
     }
@@ -282,10 +289,44 @@ object HotspotController {
         val running = _status.value.state == EngineState.RUNNING
         val runningOn = _owner.value
         updateConfig(c.withSettingsOf(saved))
-        _root.value = _root.value.takeIf { it == true } // a "no root" from before may be stale now
+        forgetNoRoot()
         followProfileEngine(running, runningOn, saved, applyNow = false)
         return null
     }
+
+    /**
+     * Saves a whole config the management server sent (config.put) as the app's editors save its parts. The agent has
+     * refused what only the app's own steps change: a USB link's direction ([setUsbLinkDirection]), a new engine for
+     * the profile in use while an engine owns the hotspot, and any USB link change without root ([rootForRequest]).
+     * A new engine otherwise is followed as in [saveProfile] (an owner out of reach is dropped, a stale "no root"
+     * forgotten); a phone-is-the-router link whose addressing changed has it written into its plugged-in RC32, as in
+     * [saveUsbLink] (the USB part's status is read first if root was only just found). The hotspot's own settings
+     * wait for Apply.
+     */
+    suspend fun saveFromServer(newConfig: HotspotConfig) {
+        val old = _config.value
+        val engineChanged = (newConfig.engineMode ?: EngineMode.AUTO) != (old.engineMode ?: EngineMode.AUTO)
+        // The engine running the hotspot can't be reached any more (Shizuku stopped): forget that hotspot.
+        if (engineChanged && _owner.value != null && ownerUnreachable()) forgetOwner()
+        updateConfig(newConfig)
+        if (engineChanged) {
+            forgetNoRoot()
+            appScope.launch { refresh(probeRoot = appVisible) }
+        }
+        val saved = _config.value
+        if (UsbOps.linksToSetUp(old, saved) { true }.isEmpty()) return
+        // Which boards are plugged in: the USB part's status, read now if root was only just found (off screen).
+        if (_usb.value == null && _root.value == true) refreshUsb()
+        val usb = _usb.value
+        UsbOps.linksToSetUp(old, saved) { serial -> usb?.device(serial) != null }
+            .forEach { id -> appScope.launch { setUpRc32(id) } }
+    }
+
+    /**
+     * Root for a change the management server asked for that only root carries out (USB links): asked as a start
+     * asks it (again while missing, at most every 30 s; 10 min while Shizuku can stand in), not only what is known.
+     */
+    suspend fun rootForRequest(): Boolean = rootOk()
 
     /** Would the hotspot, if running now on [runningOn], move to another engine for a profile using [mode]? */
     fun movesEngine(runningOn: BackendKind?, mode: EngineMode?): Boolean =
@@ -336,7 +377,7 @@ object HotspotController {
         if (_owner.value != null) forgetOwner()
         // Saved with the profile in use (updateConfig keeps the active profile in step).
         updateConfig(_config.value.copy(engineMode = mode))
-        _root.value = _root.value.takeIf { it == true } // a "no root" from before may be stale now
+        forgetNoRoot()
         appScope.launch { refresh() }
     }
 
@@ -375,9 +416,23 @@ object HotspotController {
 
     private var lastRootCheck = 0L
 
-    /** Root, checked again while it's missing at most every 30 s (10 min while Shizuku can stand in); each check runs su. */
-    private suspend fun rootOk(): Boolean {
+    /** Off screen, root is asked once per process at most (the agent's reports, boot, the USB part's question). */
+    private val rootCheck = RootCheckOnce(appScope) { checkRoot() }
+
+    /** A "no root" from before may be stale now (another engine was chosen): forgotten, and may be asked once more. */
+    private fun forgetNoRoot() {
+        if (_root.value == true) return
+        _root.value = null
+        rootCheck.reopen()
+    }
+
+    /**
+     * Root, checked again while it's missing at most every 30 s (10 min while Shizuku can stand in); each check runs su.
+     * [probe] false (off screen): only what is known (see [refresh], which asks [rootCheck] first).
+     */
+    private suspend fun rootOk(probe: Boolean = true): Boolean {
         if (_root.value == true) return true
+        if (!probe) return false
         val wait = if (_shizuku.value == ShizukuSupport.State.READY) 600_000 else 30_000
         if (_root.value == false && SystemClock.elapsedRealtime() - lastRootCheck < wait) return false
         return checkRoot()
@@ -388,18 +443,18 @@ object HotspotController {
      * [forStart]: the start itself is choosing - it must not just keep the engine in use before (that is for status
      * polls during a start or stop); after switching to a profile with another engine that would restart the old one.
      */
-    private suspend fun chooseBackend(forStart: Boolean = false): BackendKind? {
+    private suspend fun chooseBackend(forStart: Boolean = false, probeRoot: Boolean = true): BackendKind? {
         val shz = ShizukuSupport.state(appContext).also { _shizuku.value = it }
         if (!forStart && (_busy.value != null || opLock.isLocked)) _backend.value?.let { return it }
         _owner.value?.let { owner ->
             // Without root nothing the root engine started can still run (e.g. rebooted without Magisk).
-            if (owner == BackendKind.ROOT && !rootOk()) forgetOwner() else return owner
+            if (owner == BackendKind.ROOT && !rootOk(probeRoot)) forgetOwner() else return owner
         }
         val ready = shz == ShizukuSupport.State.READY
         return when (_engineMode.value) {
-            EngineMode.ROOT -> BackendKind.ROOT.takeIf { rootOk() }
+            EngineMode.ROOT -> BackendKind.ROOT.takeIf { rootOk(probeRoot) }
             EngineMode.SHIZUKU -> BackendKind.SHIZUKU.takeIf { ready }
-            EngineMode.AUTO -> if (rootOk()) BackendKind.ROOT else BackendKind.SHIZUKU.takeIf { ready }
+            EngineMode.AUTO -> if (rootOk(probeRoot)) BackendKind.ROOT else BackendKind.SHIZUKU.takeIf { ready }
         }
     }
 
@@ -435,17 +490,33 @@ object HotspotController {
     private val rates = com.oshri.multihotspot.model.RateTracker({ android.os.SystemClock.elapsedRealtime() })
     private var tailscaleGcDone = false
 
-    suspend fun refresh() {
-        val kind = chooseBackend()
-        _backend.value = kind
-        _engineChecked.value = true
-        when (kind) {
-            null -> _status.value = EngineStatus(state = EngineState.UNKNOWN)
-            BackendKind.ROOT -> refreshRoot()
-            BackendKind.SHIZUKU -> refreshShizuku()
+    /** When [refresh] last finished (elapsed ms, 0 = never): the management agent refreshes only what is stale. */
+    @Volatile var lastRefreshAt = 0L
+        private set
+
+    /**
+     * Reads the engine's status (and the USB part's). [probeRoot] false (the management agent while SegAP isn't on
+     * screen): root is asked only by the process's one [rootCheck] (a "no" is never asked again: that would be a
+     * Magisk toast every report); while the engine to read depends on a root answer still unknown, the engine status
+     * stays as it was.
+     */
+    suspend fun refresh(probeRoot: Boolean = true) {
+        if (!probeRoot && EngineChoice.needsRootAnswer(_root.value, _owner.value, _engineMode.value)) {
+            rootCheck.ask(_root.value, busy = _busy.value != null)
+        }
+        if (probeRoot || !EngineChoice.needsRootAnswer(_root.value, _owner.value, _engineMode.value)) {
+            val kind = chooseBackend(probeRoot = probeRoot)
+            _backend.value = kind
+            _engineChecked.value = true
+            when (kind) {
+                null -> _status.value = EngineStatus(state = EngineState.UNKNOWN)
+                BackendKind.ROOT -> refreshRoot()
+                BackendKind.SHIZUKU -> refreshShizuku()
+            }
         }
         // Whatever engine the hotspot uses: USB links only need root.
         refreshUsb()
+        lastRefreshAt = SystemClock.elapsedRealtime()
     }
 
     private suspend fun refreshShizuku() {
@@ -734,20 +805,19 @@ object HotspotController {
         visibleActivities = (visibleActivities + if (visible) 1 else -1).coerceAtLeast(0)
     }
 
-    private val appVisible: Boolean get() = visibleActivities > 0
+    /** An activity of SegAP is on screen (started). */
+    val appVisible: Boolean get() = visibleActivities > 0
 
     /** The hotspot's internet source as the user knows it ("RC32 <link name>" instead of the RC32's routing table). */
     fun upstreamName(upstream: String): String = UsbOps.upstreamName(upstream, _usb.value, _config.value)
 
-    private var usbRootAsked = false
-
     private suspend fun refreshUsb() {
-        // A profile on Shizuku never runs su for the hotspot; links need root, so it is asked once (per process) if
-        // there are any, or once an RC32 is plugged in (Android lists USB devices without root): else a rooted phone
-        // on Shizuku could never add its first link.
-        if (_root.value == null && !usbRootAsked && _busy.value == null && (_config.value.usbLinks.isNotEmpty() || rc32Attached())) {
-            usbRootAsked = true
-            checkRoot()
+        // A profile on Shizuku never runs su for the hotspot; links need root, so it is asked once (per process, on
+        // screen or off: [rootCheck]) if there are any, switched on or not, or once an RC32 is plugged in (Android
+        // lists USB devices without root): else a rooted phone on Shizuku could never add its first link, and an
+        // enrolled phone off screen could never apply a link the server switches on or changes.
+        if (_root.value == null && (_config.value.usbLinks.isNotEmpty() || rc32Attached())) {
+            rootCheck.ask(_root.value, busy = _busy.value != null)
         }
         if (_root.value != true) {
             _usb.value = null
@@ -760,14 +830,16 @@ object HotspotController {
         _usb.value = u
         trackUsbOps(u)
         syncUsb(wait = false)
-        Rc32Manager.onUsbStatus(u, _config.value, observed = appVisible || HotspotService.running)
+        // The management agent observes too: its telemetry carries the boards' readings (it refreshes once per report).
+        Rc32Manager.onUsbStatus(u, _config.value, observed = appVisible || HotspotService.running || MgmtAgent.active)
         if (appVisible) probeBoards(u)
     }
 
     /** At boot (or after an update): brings the USB links up without waiting for the app to be opened. */
     suspend fun onBoot() {
         if (_config.value.usbLinks.none { it.enabled }) return // no su (and no Magisk toast) for phones without links
-        if (!checkRoot()) return
+        // The process's one check off screen (the management agent's first report may be asking it already).
+        if (rootCheck.ask(_root.value, busy = _busy.value != null) != true) return
         refreshUsb()
     }
 
@@ -897,15 +969,17 @@ object HotspotController {
         val c = _config.value
         val link = c.usbLink(id) ?: return "That USB link no longer exists"
         if (link.mode == mode) return null
-        val target = link.copy(mode = mode)
+        // A managed HaLow network ends when the RC32 becomes the router: its HaLow LAN gets its NAT back.
+        val restoreNat = link.managedHalow && mode == UsbLinkMode.RC32_ROUTER
+        val target = link.copy(mode = mode, managedHalow = link.managedHalow && !restoreNat)
         val candidate = c.copy(usbLinks = c.usbLinks.map { if (it.id == id) target else it })
         UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return it.joinToString("\n") }
         val what = if (mode == UsbLinkMode.PHONE_ROUTER) "Switching the RC32 to uplink mode... (about 15 s)"
             else "Switching the RC32 to LAN mode... (about 15 s)"
         return rc32Op(id, what) {
-            pushMode(target, null) ?: run {
+            pushMode(target, null, halowNat = if (restoreNat) true else null) ?: run {
                 val now = _config.value
-                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode) else it }))
+                updateConfig(now.copy(usbLinks = now.usbLinks.map { if (it.id == id) it.copy(mode = mode, managedHalow = target.managedHalow) else it }))
                 null
             }
         }
@@ -955,7 +1029,7 @@ object HotspotController {
             val k = UsbOps.freeRc32Octet(_config.value, _usb.value, engine.liveSubnets(), current)
                 ?: return@rc32Op "No free subnet in 192.168.170-249.x"
             _usbSwitching.update { it + (id to "Moving the RC32 to 192.168.$k.0/24... (about 15 s)") }
-            confirmed(engine.usbConsole(link.serial, UsbOps.moveSubnetCommand(k)))
+            consoleSet(link.serial, UsbOps.moveSubnetCommand(k))
         }
     }
 
@@ -968,7 +1042,7 @@ object HotspotController {
         val s = UsbLink.normalizeSerial(serial) ?: return "'$serial' is not an RC32 serial number"
         val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
         return rc32Op(key, "Setting the RC32's password... (it restarts, about 15 s)") {
-            confirmed(engine.usbConsole(s, UsbOps.passwordCommand(newPass))) ?: run {
+            consoleSet(s, UsbOps.passwordCommand(newPass)) ?: run {
                 Rc32Manager.logins.set(s, Rc32Manager.logins.get(s).user, newPass)
                 null
             }
@@ -1108,10 +1182,11 @@ object HotspotController {
     }
 
     /**
-     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing). [known]: its
-     * status if just read. Hold [consoleLock]. @return null, or why not.
+     * Tells the RC32 of [link] to use [link]'s mode (and, for its uplink mode, the link's addressing; a managed HaLow
+     * network's NAT off again). [known]: its status if just read. [halowNat]: NAT on its HaLow LAN to set instead.
+     * Hold [consoleLock]. @return null, or why not.
      */
-    private suspend fun pushMode(link: UsbLink, known: Rc32Status?): String? {
+    private suspend fun pushMode(link: UsbLink, known: Rc32Status?, halowNat: Boolean? = null): String? {
         val st = known ?: readStatus(link.serial).getOrElse { return it.message }
         if (st.paused) return "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
         var sendWanAdmin = false
@@ -1121,7 +1196,105 @@ object HotspotController {
             val cfg = engine.usbConsole(link.serial, "config").json
             sendWanAdmin = cfg?.optJSONObject("usb")?.has("wan_admin") != true
         }
-        return confirmed(engine.usbConsole(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin)))
+        val nat = halowNat ?: if (link.isPhoneRouter && link.managedHalow) false else null
+        return consoleSet(link.serial, UsbOps.modeCommand(link, link.mode, sendWanAdmin, nat))
+    }
+
+    /**
+     * What turning link [id]'s managed HaLow network on or off ([on]) would take, from its RC32's own config read
+     * over its console now: problems that stop it, warnings for the user (UsbOps.managedHalowPlan).
+     */
+    suspend fun checkManagedHalow(id: String, on: Boolean): Result<UsbOps.ManagedHalowPlan> {
+        val link = _config.value.usbLink(id) ?: return Result.failure(IllegalStateException("That USB link no longer exists"))
+        if (_root.value != true) return Result.failure(IllegalStateException(USB_NEEDS_ROOT))
+        return appScope.async {
+            consoleLock.withLock {
+                val st = readStatus(link.serial).getOrElse { return@withLock Result.failure(it) }
+                if (st.paused) return@withLock Result.failure(IllegalStateException("The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"))
+                val cfg = engine.usbConsole(link.serial, "config").json
+                    ?: return@withLock Result.failure(IllegalStateException("The RC32 didn't send its settings over USB"))
+                Result.success(UsbOps.managedHalowPlan(link, cfg, on))
+            }
+        }.await()
+    }
+
+    /**
+     * Turns link [id]'s managed HaLow network on or off ("Phone is the router" links): NAT on the RC32's HaLow LAN off
+     * (or back on) over its console, the RC32 restarts; turned on, that LAN is listed behind the RC32 so the phone
+     * routes it (and its devices reach the internet through the phone). Checked again first: nothing changes on a
+     * problem. @return null, or why not.
+     */
+    suspend fun setManagedHalow(id: String, on: Boolean): String? {
+        val link = _config.value.usbLink(id) ?: return "That USB link no longer exists"
+        if (link.managedHalow == on) return null
+        val what = if (on) "Turning off NAT on the RC32's HaLow network... (it restarts, about 15 s)"
+            else "Turning NAT back on on the RC32's HaLow network... (it restarts, about 15 s)"
+        return rc32Op(id, what) {
+            val st = readStatus(link.serial).getOrElse { return@rc32Op it.message }
+            if (st.paused) return@rc32Op "The RC32 is in flashing/safe mode - unplug it and plug it in again, then try again"
+            val cfg = engine.usbConsole(link.serial, "config").json ?: return@rc32Op "The RC32 didn't send its settings over USB"
+            val now = _config.value
+            val current = now.usbLink(id) ?: return@rc32Op "That USB link no longer exists"
+            val plan = UsbOps.managedHalowPlan(current, cfg, on)
+            if (plan.problems.isNotEmpty()) return@rc32Op plan.problems.joinToString("\n")
+            val lan = plan.halowLan?.takeIf { on && it !in current.remoteSubnets }
+            val target = current.copy(managedHalow = on, remoteSubnets = if (lan != null) current.remoteSubnets + lan else current.remoteSubnets)
+            val candidate = now.copy(usbLinks = now.usbLinks.map { if (it.id == id) target else it })
+            UsbOps.linkErrors(candidate, target).takeIf { it.isNotEmpty() }?.let { return@rc32Op it.joinToString("\n") }
+            consoleSet(link.serial, plan.command) ?: run {
+                val latest = _config.value
+                updateConfig(latest.copy(usbLinks = latest.usbLinks.map {
+                    if (it.id == id) it.copy(managedHalow = on, remoteSubnets = if (lan != null && lan !in it.remoteSubnets) it.remoteSubnets + lan else it.remoteSubnets)
+                    else it
+                }))
+                null
+            }
+        }
+    }
+
+    /**
+     * Sends a "config set" [line] to the board with [serial] over its console: null if it confirmed (reported to the
+     * management server as rc32.config.changed), else why not. Hold [consoleLock].
+     */
+    private suspend fun consoleSet(serial: String, line: String): String? {
+        val r = engine.usbConsole(serial, line)
+        return confirmed(r) ?: run {
+            Rc32Events.configChanged(Rc32ConfigChange(serial, Rc32Events.VIA_CONSOLE, Rc32Events.consoleKeys(line), r.result != "OK saved, applied"))
+            null
+        }
+    }
+
+    /**
+     * Prepares the board with [serial] for management over its USB console ([Rc32Prepare]: Prepare for management,
+     * and the server's usb.pair). It needn't have a link, nor USB networking. [fromServer]: the server's usb.pair,
+     * whose answer says what changed (no rc32.config.changed for it). Fails with a [Rc32Prepare.PrepareError].
+     */
+    suspend fun prepareRc32(serial: String, plan: Rc32Prepare.Plan, fromServer: Boolean = false): Result<Rc32Prepare.Outcome> {
+        val s = UsbLink.normalizeSerial(serial) ?: return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.INVALID, "'$serial' is not an RC32 serial number"))
+        if (_root.value != true) return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, USB_NEEDS_ROOT))
+        if (_usb.value?.device(s)?.tty == null) {
+            return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.UNAVAILABLE, "No RC32 $s with a USB console is plugged into this phone"))
+        }
+        val key = _config.value.usbLinks.firstOrNull { it.serial == s }?.id ?: s
+        _usbSwitching.value[key]?.let { busy ->
+            return Result.failure(Rc32Prepare.PrepareError(Rc32Prepare.Kind.BUSY,
+                "Wait until the RC32 has finished: ${busy.substringBefore("...").replaceFirstChar { it.lowercase() }}"))
+        }
+        var outcome: Rc32Prepare.Outcome? = null
+        var failure: Rc32Prepare.PrepareError? = null
+        val err = rc32Op(key, "Preparing the RC32 for management... (it restarts, about 15 s)") {
+            try {
+                outcome = Rc32Prepare.run(s, plan, { line -> engine.usbConsole(s, line) }, Rc32Manager.logins) { change ->
+                    if (!fromServer) Rc32Events.configChanged(change)
+                }
+                null
+            } catch (e: Rc32Prepare.PrepareError) {
+                failure = e
+                e.message
+            }
+        }
+        outcome?.let { return Result.success(it) }
+        return Result.failure(failure ?: Rc32Prepare.PrepareError(Rc32Prepare.Kind.FAILED, err ?: "Something went wrong talking to the RC32"))
     }
 
     /** null if the board confirmed a "config set" ("OK saved, rebooting" / "OK saved, applied"), else why not. */

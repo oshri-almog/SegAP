@@ -12,7 +12,7 @@ import org.junit.Test
 /** The RC32's serial console answers, as "mh_engine.sh usb console" prints them: firmware log lines in between. */
 class ConsoleReplyTest {
 
-    private val status = """{"sys":{"fw":"1.6.0","hostname":"roof","uptime":12,"mac":"2A:84:85:9D:DD:C4","default_pass":true,""" +
+    private val status = """{"sys":{"fw":"1.6.0","hostname":"roof","uptime":12,"mac":"2A:5E:A1:0D:DD:C4","default_pass":true,""" +
         """"caps":{"halow_modes":["off","ap"],"usb_modes":["off","lan","wan"]}},"usb":{"mode":"lan","link":true}}"""
 
     @Test fun configSetWithLogLinesAround() {
@@ -69,7 +69,7 @@ class ConsoleReplyTest {
     }
 
     @Test fun noConsoleOrNoMarkers() {
-        val none = ConsoleReply.parse("ERROR: no console for 2A84859DDDC4")
+        val none = ConsoleReply.parse("ERROR: no console for 2A5EA10DDDC4")
         assertEquals("SegAP can't find the RC32's USB console - is it plugged in?", none.failure)
         assertEquals("usage: usb console <serial> <line>", ConsoleReply.parse("ERROR: usage: usb console <serial> <line>").failure)
         assertFalse(none.ok)

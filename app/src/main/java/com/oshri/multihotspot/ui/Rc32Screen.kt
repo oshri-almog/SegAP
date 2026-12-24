@@ -43,25 +43,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.oshri.multihotspot.HotspotController
+import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.rc32.Rc32Api
 import com.oshri.multihotspot.rc32.Rc32Error
 import com.oshri.multihotspot.rc32.Rc32Fwup
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.Rc32Status
+import com.oshri.multihotspot.rc32.Rc32Unit
+import com.oshri.multihotspot.rc32.UnitMgmt
 import com.oshri.multihotspot.rc32.UsbOps
+import com.oshri.multihotspot.rc32.factoryMac
+import com.oshri.multihotspot.rc32.unitMgmt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * "Manage RC32" (over the tabs): the RC32 of USB link [linkId], through its own API: its status, its main settings,
- * restart, firmware update, its full web pages ([onOpenWeb]) and the devices in its network. Its USB mode is only
- * shown: it changes together with the link ([onChangeDirection] opens the link editor), never on its own.
+ * restart, firmware update, its full web pages ([onOpenWeb]), the HaLowRouter units and the devices in its network.
+ * Its USB mode is only shown: it changes together with the link ([onChangeDirection] opens the link editor), never
+ * on its own. SegAP holds no management keys: while the phone is enrolled with a management server, the board and
+ * each unit open their page there ([MANAGE_ON_SERVER]).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -71,6 +80,9 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
     val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
     val switchingAll by HotspotController.usbSwitching.collectAsStateWithLifecycle()
     val states by Rc32Manager.states.collectAsStateWithLifecycle()
+    val mgmt by MgmtAgent.settings.collectAsStateWithLifecycle()
+    val serverUrl = mgmt?.takeIf { !it.removed }?.serverUrl
+    val uri = LocalUriHandler.current
     val showMessage = LocalShowMessage.current
     val scope = rememberCoroutineScope()
 
@@ -105,7 +117,7 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
         if (!manageable || loaded != null) return@LaunchedEffect
         val a = api() ?: return@LaunchedEffect
         try {
-            val s = Rc32Settings.from(a.config())
+            val s = Rc32Settings.from(a.config(), masked = st?.mgmt?.mask == true)
             loaded = s
             form = s
             loadError = null
@@ -127,6 +139,8 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
     var confirmInstall by remember { mutableStateOf<String?>(null) }
     var askLogin by remember { mutableStateOf(false) }
     var askReset by remember { mutableStateOf(false) }
+    var askPrepare by remember { mutableStateOf(false) }
+    val plugged = usb?.device(serial)?.tty != null
 
     /** Follows the RC32's firmware update ([Rc32Api.fwupStatus]) while it checks or installs, for at most [maxS]. */
     suspend fun followFwup(maxS: Int) {
@@ -222,6 +236,10 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { confirmReboot = true }, enabled = manageable) { Text("Restart") }
                 OutlinedButton(onClick = onOpenWeb, enabled = manageable) { Text("Open full web UI") }
+                OutlinedButton(onClick = { askPrepare = true }, enabled = usbAvailable && plugged && switching == null) { Text("Prepare for management...") }
+                // The board's factory MAC is its USB serial (also when it isn't answering now).
+                val fm = st?.mgmt?.fm ?: factoryMac(serial)
+                if (serverUrl != null && fm != null) OutlinedButton(onClick = { uri.openUri(serverUnitUrl(serverUrl, fm)) }) { Text(MANAGE_ON_SERVER) }
             }
             val f = fwup
             when {
@@ -262,6 +280,17 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
                 }, enabled = manageable && !fwBusy) { Text(if (fwBusy) "Checking..." else "Check for firmware update") }
             }
             fwMessage?.let { Hint(it) }
+
+            SectionLabel("HaLow units")
+            val units = state?.clients?.units
+            when {
+                units == null -> Hint(if (manageable) "Asking the RC32..." else "Shown while the RC32 is reachable.")
+                units.isEmpty() -> Hint("No units.")
+                else -> units.forEach { u ->
+                    val m = if (u.self) unitMgmt(u, st, serial) else unitMgmt(u, null)
+                    Rc32UnitRow(u, m, serverUrl?.let { url -> m?.fm?.let { fm -> { uri.openUri(serverUnitUrl(url, fm)) } } })
+                }
+            }
 
             SectionLabel("Devices on this RC32's network")
             val devices = state?.clients?.let { c ->
@@ -401,6 +430,12 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
         )
     }
 
+    if (askPrepare) PrepareRc32Dialog(serial, st?.hostname?.takeIf { it.isNotBlank() } ?: link.name) {
+        askPrepare = false
+        Rc32Manager.refreshNow(linkId)
+        loaded = null
+    }
+
     if (askReset) {
         var pass by remember { mutableStateOf("") }
         var confirm by remember { mutableStateOf("") }
@@ -434,6 +469,29 @@ fun Rc32Screen(linkId: String, onDone: () -> Unit, onOpenWeb: () -> Unit, onChan
     }
 }
 
+/** A HaLowRouter unit of the RC32's network: its name, address and firmware, its signed management. */
+@Composable
+private fun Rc32UnitRow(u: Rc32Unit, m: UnitMgmt?, onManageOnServer: (() -> Unit)?) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(u.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
+                    if (u.self) { Spacer(Modifier.width(6.dp)); Tag("this RC32") }
+                    m?.let { unitMgmtTag(it) }?.let { Spacer(Modifier.width(6.dp)); Tag(it) }
+                }
+                Text(
+                    listOfNotNull(u.ip.takeIf { it.isNotBlank() && it != "0.0.0.0" }, u.fw.takeIf { it.isNotBlank() }?.let { "HaLowRouter $it" })
+                        .joinToString(" · ").ifBlank { "address unknown" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Hint(m?.let { unitMgmtText(it) } ?: "Management: not known (it shares nothing about it)")
+            }
+            if (onManageOnServer != null) TextButton(onClick = onManageOnServer) { Text(MANAGE_ON_SERVER) }
+        }
+    }
+}
+
 /** The RC32's status, the parts worth reading here. */
 @Composable
 private fun Rc32StatusLines(st: Rc32Status) {
@@ -443,6 +501,7 @@ private fun Rc32StatusLines(st: Rc32Status) {
             InfoLine("Board", st.board)
             InfoLine("Firmware", st.fw)
             InfoLine("Up for", formatUptime(st.uptimeS))
+            st.mgmt?.let { m -> InfoLine("Management", rc32MgmtText(m)) }
             val h = st.halow
             InfoLine(
                 "HaLow",
@@ -527,7 +586,12 @@ private fun Rc32SettingsForm(
     if (form.halowMode != "off") {
         OutlinedTextField(form.halowSsid, { onChange(form.copy(halowSsid = it)) },
             label = { Text(if (form.halowMode.startsWith("mesh")) "Mesh ID" else "HaLow network name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
+        if (form.masked) {
+            // HaLowRouter 1.9 never shows a password back: an empty field keeps it, an open network is its own switch.
+            SwitchRow("Open network (no password)", "Anyone in range can join it.", form.halowOpen) { onChange(form.copy(halowOpen = it)) }
+            if (!form.halowOpen) OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), supportingText = { Text(maskedPassHint(form.halowPassSet)) }, modifier = Modifier.fillMaxWidth())
+        } else OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), supportingText = { Text("Empty = open network.") }, modifier = Modifier.fillMaxWidth())
         if (regions != null && regions.isNotEmpty()) {
             Text("Region", style = MaterialTheme.typography.bodyMedium)
@@ -548,7 +612,11 @@ private fun Rc32SettingsForm(
     }
     if (form.wifiMode == "ap" || form.wifiMode == "apsta") {
         OutlinedTextField(form.apSsid, { onChange(form.copy(apSsid = it)) }, label = { Text("Access point name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
+        if (form.masked) {
+            SwitchRow("Open network (no password)", "Anyone nearby can join it.", form.apOpen) { onChange(form.copy(apOpen = it)) }
+            if (!form.apOpen) OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), supportingText = { Text(maskedPassHint(form.apPassSet)) }, modifier = Modifier.fillMaxWidth())
+        } else OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), supportingText = { Text("8-63 characters; empty = open network.") }, modifier = Modifier.fillMaxWidth())
     }
     if (form.wifiMode == "sta" || form.wifiMode == "apsta") Hint("The network it joins as a client is set in the full web UI.")

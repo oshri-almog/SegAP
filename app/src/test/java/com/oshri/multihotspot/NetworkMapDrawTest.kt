@@ -53,11 +53,11 @@ class NetworkMapDrawTest {
         id = "g1", name = "Home", password = "password-g1", gateway = "192.168.44.1", prefix = 24,
         dhcpStart = "192.168.44.100", dhcpEnd = "192.168.44.200",
     )
-    private val link = UsbLink(id = "u2", name = "RC32 DD60", serial = "2884859DDD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.2.1", peerIp = "10.48.2.2")
+    private val link = UsbLink(id = "u2", name = "RC32 DD60", serial = "0E5EA100DD60", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.2.1", peerIp = "10.48.2.2")
     private val config = HotspotConfig(ssid = "Test", channel = 6, bssid = "02:00:00:00:00:01", groups = listOf(home), usbLinks = listOf(link))
     private val usb = UsbStatus(
         running = true,
-        devices = listOf(UsbDevice("2884859DDD60", "usb0", "2e:84:85:9d:dd:61", "1.6.0", UsbDevice.PID_NETWORK, "ttyACM0")),
+        devices = listOf(UsbDevice("0E5EA100DD60", "usb0", "2e:5e:a1:00:dd:61", "1.6.0", UsbDevice.PID_NETWORK, "ttyACM0")),
         links = listOf(UsbLinkStatus("u2", "up", "usb0", "10.48.2.1", "10.48.2.2", 24, null, null, null)),
     )
 
@@ -213,7 +213,7 @@ class NetworkMapDrawTest {
     @Test fun aLinkBetweenTwoRc32sOnUsbHasRoom() {
         // Two RC32s on the phone's USB, B a HaLow station of A, each with devices and units below it, and the
         // phone's own devices: the line between A and B stays clear of every box and text.
-        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "2884859DDDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
+        val linkB = UsbLink(id = "u3", name = "RC32 B", serial = "0E5EA100DDC4", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.3.1", peerIp = "10.48.3.2")
         val usb2 = usb.copy(links = usb.links + UsbLinkStatus("u3", "up", "usb1", "10.48.3.1", "10.48.3.2", 24, null, null, null))
         val units = listOf(
             unit("a", "10.48.2.2"), unit("b", "192.168.150.100", parent = "a", mac = "78:72:64:00:00:0B"),
@@ -254,7 +254,7 @@ class NetworkMapDrawTest {
     @Test fun crossLinksPastAnotherBoxAreNotDrawn() {
         // Three RC32s on the phone's USB, A the access point of B and C, side by side in that order: A to B is drawn;
         // A to C would run under B, so it isn't, and its values stay off C's box (the list and details have them).
-        fun usbLink(i: Int) = UsbLink(id = "u$i", name = "RC32 $i", serial = "2884859DDD6$i", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.$i.1", peerIp = "10.48.$i.2")
+        fun usbLink(i: Int) = UsbLink(id = "u$i", name = "RC32 $i", serial = "0E5EA100DD6$i", mode = UsbLinkMode.PHONE_ROUTER, gateway = "10.48.$i.1", peerIp = "10.48.$i.2")
         val links = listOf(link, usbLink(3), usbLink(4))
         val usb3 = usb.copy(links = usb.links + (3..4).map { UsbLinkStatus("u$it", "up", "usb$it", "10.48.$it.1", "10.48.$it.2", 24, null, null, null) })
         val units = listOf(

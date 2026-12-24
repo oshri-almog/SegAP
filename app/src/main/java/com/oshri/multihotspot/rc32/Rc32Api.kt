@@ -58,21 +58,40 @@ class Rc32Api internal constructor(
 
     data class Response(val code: Int, val body: String)
 
-    suspend fun status(): Rc32Status = Rc32Status.parse(json(get("/api/status"))) ?: throw Rc32Error.BadResponse
+    /** An answer as SegAP reads it, and as the board sent it ([text]: the management server parses it itself). */
+    data class Raw<T>(val value: T, val text: String)
+
+    suspend fun status(): Rc32Status = statusRaw().value
+
+    suspend fun statusRaw(): Raw<Rc32Status> {
+        val text = get("/api/status")
+        return Raw(Rc32Status.parse(json(text)) ?: throw Rc32Error.BadResponse, text)
+    }
 
     /**
      * The HaLow network's devices. [watch]: someone is looking at the links (the network map is on screen), so the
      * board and the units it shares with ping their devices and uplinks for the next 60 s (?watch=1; firmware
      * without link status ignores it). Without it the board only reports what is still fresh and starts no pings.
      */
-    suspend fun clients(watch: Boolean = false): Rc32Clients =
-        Rc32Clients.parse(json(get(if (watch) "/api/clients?watch=1" else "/api/clients")))
+    suspend fun clients(watch: Boolean = false): Rc32Clients = clientsRaw(watch).value
+
+    suspend fun clientsRaw(watch: Boolean = false): Raw<Rc32Clients> {
+        val text = get(if (watch) "/api/clients?watch=1" else "/api/clients")
+        return Raw(Rc32Clients.parse(json(text)), text)
+    }
 
     /** The running config (the admin password blanked by the board). */
     suspend fun config(): JSONObject = json(get("/api/config"))
 
-    /** Merges [partial] onto the board's running config; most changes restart the board about 1.5 s later. */
-    suspend fun postConfig(partial: JSONObject): PostResult = PostResult.parse(json(post("/api/config", partial.toString())))
+    /**
+     * Merges [partial] onto the board's running config; most changes restart the board about 1.5 s later. A change
+     * the board took is reported to the management server ([Rc32Events]: rc32.config.changed, keys only).
+     */
+    suspend fun postConfig(partial: JSONObject): PostResult {
+        val r = PostResult.parse(json(post("/api/config", partial.toString())))
+        if (r.ok) Rc32Events.configChanged(Rc32ConfigChange(serial, Rc32Events.VIA_API, Rc32Events.keyPaths(partial), r.reboot))
+        return r
+    }
 
     suspend fun reboot(): PostResult = PostResult.parse(json(post("/api/reboot", null)))
 

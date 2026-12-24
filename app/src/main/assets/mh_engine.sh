@@ -2482,9 +2482,11 @@ usb_stop() {
 # usb status:
 #   USB=1|0                                   the loop runs
 #   USBDEV <serial> <iface|-> <host mac|-> <firmware|-> <4071|1001> <tty|->
-#   USBLINK <id> <state> <iface|-> <ip|-> <peer|-> <prefix|-> <inet 1|0|-> <table|-> <reason|->
+#   USBLINK <id> <state> <iface|-> <ip|-> <peer|-> <prefix|-> <inet 1|0|-> <table|-> <reason|-> <routed|->
 #   USBLOG <line>                             the last 10 lines of usb.log
-# Devices come from sysfs directly: they are listed whether or not the loop runs.
+# Devices come from sysfs directly: they are listed whether or not the loop runs. <routed>: the subnets usb_routes
+# installed for the link (its own subnet and the networks behind the RC32 that don't clash), comma-separated: what
+# the management agent may relay calls into (node.http), never the configured list.
 usb_status() {
   us_on=0; usb_loop_alive && us_on=1
   echo "USB=$us_on"
@@ -2497,7 +2499,8 @@ usb_status() {
       ls_st=""
       [ $us_on = 1 ] && [ -r $UST/link.$ls_id ] && read -r ls_st ls_x ls_ix ls_ip ls_pr ls_p ls_in2 ls_tb ls_r ls_rest < $UST/link.$ls_id
       if [ -n "$ls_st" ]; then
-        echo "USBLINK $ls_id $ls_st $ls_x $ls_ip $ls_pr $ls_p $ls_in2 $ls_tb $ls_r"
+        ls_rt=$(awk 'NF { printf "%s%s", s, $1; s = "," }' $UST/routes.$ls_id 2>/dev/null)
+        echo "USBLINK $ls_id $ls_st $ls_x $ls_ip $ls_pr $ls_p $ls_in2 $ls_tb ${ls_r:--} ${ls_rt:--}"
       elif [ $us_on = 1 ]; then
         echo "USBLINK $ls_id starting - - - - - - -"
       else

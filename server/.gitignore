@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-demo/
+*.tsbuildinfo
+.env
+coverage/
+.live/
