@@ -1,6 +1,7 @@
 /* API answers for the render smoke tests (shapes from API.md and @segap/shared). */
 import type { ApRecommendation, BestApCell, CoverageCell, DeviceSummary, GeoMap, NodeMgmt, NodeSummary, Overview, Site, Topology, TopologyNode, TrackPoint, UnitDetails, User } from "@segap/shared";
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus } from "@segap/shared";
+import type { AclShare, Policy, PolicyCheckResult, PolicyRevisionSummary, PolicyTargetOption, PolicyView } from "@segap/shared";
 
 const now = Date.now();
 const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -655,6 +656,9 @@ export const tsCredentials: TsCredentials = {
     canAct: true,
     canMint: true,
     canReadKeys: true,
+    // the access policy: it reads the tailnet policy file but can't write it (no Policy File: Write)
+    canReadPolicy: true,
+    canWritePolicy: false,
   },
   authKey: null,
   settings: { autoRelogin: true, reclaimName: true, nodeTag: "tag:segap-node" },
@@ -666,6 +670,74 @@ export const tsCredentials: TsCredentials = {
 export const tsFunnel: TsFunnelStatus = {
   mode: "auto", enabled: false, auto: { open: false, until: null, code: null }, state: "off", publicUrl: null, error: null, checkedAt: iso(5000), changedAt: null, changedBy: null, port: 8443, path: "/api/v1/agent/enroll",
   stats: { since: iso(3_600_000), requests: 0, enrolled: 0, failed: 0, rateLimited: 0, lastFailureAt: null },
+};
+
+/* ---------------------------------------------------------------- the access policy */
+
+/** The fleet-wide access policy, revision 4 saved and applied: two rules, a set, the tailnet block managed. */
+export const policy: Policy = {
+  rules: [
+    { id: "r1", name: "Kids may print", enabled: true, action: "allow", src: ["network:Kids"], dst: ["set:printers"], ports: ["tcp:631", "tcp:9100"], comment: "" },
+    { id: "r2", name: "No IoT to the tailnet", enabled: true, action: "deny", src: ["network:IoT"], dst: ["tailnet"], ports: ["*"], comment: "" },
+  ],
+  sets: { printers: ["client:0e:5e:a1:00:00:10"] },
+  tailnet: { manage: true },
+};
+
+export const policyView: PolicyView = {
+  rev: 4,
+  policy,
+  savedAt: iso(3_600_000),
+  savedBy: "admin",
+  comment: "Printing for the kids",
+  appliedRev: 4,
+  appliedAt: iso(3_000_000),
+  tailnet: { canRead: true, canWrite: false, writtenAt: null, writtenRev: null, lastError: null, canRollback: false },
+};
+
+export const policyTargets: PolicyTargetOption[] = [
+  { value: "internet", label: "The internet", group: "General" },
+  { value: "tailnet", label: "The whole tailnet", group: "General", detail: "100.64.0.0/10" },
+  { value: "network:Kids", label: "Kids", group: "Networks (every device)", detail: "Field S10" },
+  { value: "network:IoT", label: "IoT", group: "Networks (every device)", detail: "Depot router" },
+  { value: "network:d1/g1", label: "Kids on Field S10", group: "Networks (one device)", detail: "192.168.10.0/24" },
+  { value: "client:0e:5e:a1:00:00:10", label: "printer", group: "Devices on SegAP networks", detail: "0e:5e:a1:00:00:10 · fixed 192.168.10.50 on Field S10" },
+  { value: "segap:r1", label: "Depot router", group: "SegAP phones and routers", detail: "router" },
+  { value: "tag:infra", label: "tag:infra", group: "Tailnet tags" },
+  { value: "group:family", label: "group:family", group: "Tailnet groups", detail: "ada@example.org" },
+  { value: "user:ada@example.org", label: "ada@example.org", group: "Tailnet users" },
+];
+
+export const policyRevisions: PolicyRevisionSummary[] = [
+  { rev: 4, savedAt: iso(3_600_000), savedBy: "admin", comment: "Printing for the kids", rules: 2, applied: true },
+  { rev: 3, savedAt: iso(86_400_000), savedBy: "admin", comment: null, rules: 1, applied: false },
+];
+
+/** The field phone's share of revision 4 (Kids may print, to its fixed-IP printer). */
+export const fieldShare: AclShare = {
+  rev: "3f2a9c01b7de",
+  rules: [{ id: "r1", action: "allow", src: [{ group: "g1" }], dst: [{ group: "g1", mac: "0e:5e:a1:00:00:10" }], proto: "tcp", ports: ["631", "9100"] }],
+};
+
+/** A check of [policy]: a warning, the field phone enforcing, the router without the capability, and the block. */
+export const policyCheck: PolicyCheckResult = {
+  problems: [],
+  warnings: [{ rule: "r2", message: "No IoT to the tailnet: Tailscale's policy can't deny; SegAP devices enforce this rule where they forward the traffic" }],
+  devices: [
+    { deviceId: "d1", name: "Field S10", platform: "android", online: true, enforcement: "yes", share: fieldShare, changed: true,
+      status: { rev: "aaaaaaaaaaaa", rules: 1, applied: true, skipped: ["r1#2: no fixed IP or lease for 0e:5e:a1:00:00:20 yet"], error: "" } },
+    { deviceId: "d2", name: "Spare A52", platform: "android", online: false, enforcement: "nothing", share: null, changed: false, status: null },
+    { deviceId: "r1", name: "Depot router", platform: "openwrt", online: true, enforcement: "no-cap", share: { rev: "bbbbbbbbbbbb", rules: [] }, changed: true, status: null },
+  ],
+  tailnet: {
+    managed: true,
+    canRead: true,
+    canWrite: false,
+    grants: [{ src: ["group:family"], dst: ["192.168.10.0/24"], ip: ["*"] }],
+    block: '// >>> SegAP access policy rev 5 (managed by the SegAP server: changes here are replaced)\n{"src":["group:family"],"dst":["192.168.10.0/24"],"ip":["*"]}, // Family reaches home\n// <<< SegAP access policy',
+    current: "\t\t// >>> SegAP access policy rev 4 (managed by the SegAP server: changes here are replaced)\n\t\t// (no grants)\n\t\t// <<< SegAP access policy",
+    error: null,
+  },
 };
 
 export function respond(method: string, path: string): { status: number; body: unknown } {
@@ -716,5 +788,16 @@ export function respond(method: string, path: string): { status: number; body: u
   if (p === "/api/v1/tailscale/devices") return ok(tsDevices);
   if (p === "/api/v1/tailscale/credentials") return ok(tsCredentials);
   if (p === "/api/v1/tailscale/funnel") return ok(tsFunnel);
+  if (p === "/api/v1/policy") return ok(policyView);
+  if (p === "/api/v1/policy/targets") return ok({ targets: policyTargets });
+  if (p === "/api/v1/policy/revisions") return ok({ revisions: policyRevisions });
+  if (p === "/api/v1/policy/revisions/4") return ok({ rev: 4, policy, savedAt: iso(3_600_000), savedBy: "admin", comment: "Printing for the kids" });
+  if (p === "/api/v1/policy/revisions/3") return ok({ rev: 3, policy: { ...policy, rules: policy.rules.slice(1) }, savedAt: iso(86_400_000), savedBy: "admin", comment: null });
+  if (p === "/api/v1/devices/d1/acl") {
+    return ok({ share: fieldShare, pushedRev: fieldShare.rev, pushedAt: iso(3_000_000), pushError: null, capable: true,
+      status: { rev: fieldShare.rev, rules: 1, applied: true, skipped: ["r1#2: no fixed IP or lease for 0e:5e:a1:00:00:20 yet"], error: "" } });
+  }
+  if (p === "/api/v1/devices/r1/acl") return ok({ share: null, pushedRev: null, pushedAt: null, pushError: null, status: null, capable: false });
+  if (p === "/api/v1/devices/d2/acl") return ok({ share: null, pushedRev: null, pushedAt: null, pushError: null, status: null, capable: true });
   return { status: 404, body: { error: { code: "not_found", message: `no fixture for ${method} ${p}` } } };
 }

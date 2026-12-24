@@ -3,6 +3,8 @@
  * mutations can update or invalidate them by prefix.
  */
 import type {
+  AclShare,
+  AclStatus,
   ApRecommendation,
   AuditEntry,
   BestApCell,
@@ -16,6 +18,10 @@ import type {
   Enrollment,
   NodeSummary,
   Overview,
+  Policy,
+  PolicyRevisionSummary,
+  PolicyTargetOption,
+  PolicyView,
   RevisionSummary,
   SeriesPoint,
   Settings,
@@ -67,6 +73,26 @@ export interface NodeRevisionSummary {
   user: { id: string; username: string } | null;
   comment: string | null;
   summary?: string;
+}
+
+/** GET /policy/revisions/:rev: one saved access policy. */
+export interface PolicyRevisionDetail {
+  rev: number;
+  policy: Policy;
+  savedAt: string;
+  savedBy: string | null;
+  comment: string | null;
+}
+
+/** GET /devices/:id/acl: the device's share of the applied access policy, and what the device reported. */
+export interface DeviceAclView {
+  share: AclShare | null;
+  pushedRev: string | null;
+  pushedAt: string | null;
+  pushError: string | null;
+  status: AclStatus | null;
+  /** The device announces the capability `acl` (its SegAP enforces access rules). */
+  capable: boolean;
 }
 
 export interface AuditFilters {
@@ -130,6 +156,13 @@ export const qk = {
   templates: ["templates", "list"] as const,
   template: (id: string) => ["templates", "detail", id] as const,
   channels: (nodeId: string, region: string) => ["nodes", "channels", nodeId, region] as const,
+  /* the fleet-wide access policy (ACCESS-POLICY.md) */
+  policyAll: ["policy"] as const,
+  policy: ["policy", "current"] as const,
+  policyTargets: ["policy", "targets"] as const,
+  policyRevisions: ["policy", "revisions"] as const,
+  policyRevision: (rev: number) => ["policy", "revision", rev] as const,
+  deviceAcl: (id: string) => ["devices", "acl", id] as const,
 };
 
 /** GET /jobs filters. */
@@ -431,4 +464,45 @@ export function useTailscaleFunnel(enabled = true) {
     enabled,
     refetchInterval: 30_000,
   });
+}
+
+/* ---------------------------------------------------------------- the access policy (everyone reads it) */
+
+/** The saved access policy, its revision, the applied revision and the tailnet block's state. */
+export function usePolicy() {
+  return useQuery({ queryKey: qk.policy, queryFn: () => api.get<PolicyView>("/policy"), staleTime: 30_000 });
+}
+
+/** What rules can name: networks, clients, SegAP devices, boards, tailnet users, groups and tags. */
+export function usePolicyTargets(enabled = true) {
+  return useQuery({
+    queryKey: qk.policyTargets,
+    queryFn: () => api.get<{ targets: PolicyTargetOption[] }>("/policy/targets"),
+    select: (r) => r.targets,
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function usePolicyRevisions(enabled = true) {
+  return useQuery({
+    queryKey: qk.policyRevisions,
+    queryFn: () => api.get<{ revisions: PolicyRevisionSummary[] }>("/policy/revisions"),
+    select: (r) => r.revisions,
+    enabled,
+  });
+}
+
+export function usePolicyRevision(rev: number | null) {
+  return useQuery({
+    queryKey: qk.policyRevision(rev ?? 0),
+    queryFn: () => api.get<PolicyRevisionDetail>(`/policy/revisions/${rev}`),
+    enabled: rev !== null,
+    staleTime: Infinity,
+  });
+}
+
+/** A device's share of the applied access policy and what it reported. */
+export function useDeviceAcl(id: string, enabled = true) {
+  return useQuery({ queryKey: qk.deviceAcl(id), queryFn: () => api.get<DeviceAclView>(`/devices/${seg(id)}/acl`), enabled, refetchInterval: 60_000 });
 }

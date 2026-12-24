@@ -2,9 +2,9 @@
  * The demo's mock management server: answers every /api/v1 request the web UI makes from the in-memory world,
  * with the real server's shapes and error format (`{ error: { code, message, details } }`). Cheap writes change the
  * world (names, sites, users, enrollment codes, settings, configurations with a new history revision, hotspot on
- * and off, notes on and deleting a firmware image); what needs real hardware or would break the demo (restart,
- * firmware installs and uploads, Tailscale logout, publishing public enrollment through Tailscale Funnel, deleting
- * server things) is refused with a friendly 403.
+ * and off, notes on and deleting a firmware image, the access policy saved, applied and rolled back); what needs
+ * real hardware or would break the demo (restart, firmware installs and uploads, Tailscale logout, publishing public
+ * enrollment through Tailscale Funnel, deleting server things) is refused with a friendly 403.
  *
  * Synchronous on purpose: index.ts adds a little latency, and the tests call it directly.
  */
@@ -39,6 +39,7 @@ import {
 } from "@segap/shared";
 import { bestAp, coverage, recommendations, track } from "./geo";
 import { DemoJobs } from "./jobs";
+import { DemoPolicy } from "./policy";
 import { hash32, unit } from "./random";
 import { phoneSeries, unitSeries } from "./series";
 import { type Tailnet, createTailnet, tailnetDevices, tailnetStatus } from "./tailnet";
@@ -98,11 +99,14 @@ export class DemoBackend {
   private seq = 0;
 
   jobs: DemoJobs;
+  /** The fleet-wide access policy (its revisions, each device's share, the tailnet block). */
+  policy: DemoPolicy;
 
   constructor(now: number = Date.now()) {
     this.world = createWorld(now);
     this.tailnet = createTailnet(this.world, now);
     this.jobs = new DemoJobs(this.world, now);
+    this.policy = new DemoPolicy(this.world, this.tailnet, (a, tt, ti, summary, details) => void this.audit(a, tt, ti, summary, details ?? null), (p) => void this.pushPhone(p), now);
     this.world.jobOf = (id) => this.jobs.jobOf(id);
   }
 
@@ -159,6 +163,8 @@ export class DemoBackend {
           return this.jobs.handle(m, seg, u.searchParams, b);
         case "firmware-images":
           return this.images(m, seg, b);
+        case "policy":
+          return this.policy.handle(m, seg.slice(1), b);
       }
       return notFound(`no route ${m} ${path}`);
     } catch (e) {
@@ -275,7 +281,8 @@ export class DemoBackend {
       const cur = p.history[0]!;
       if (str(b, "baseRev") !== cur.rev) return fail(409, "conflict", "the configuration changed on the phone; reload and edit again", { rev: cur.rev });
       if (!isObj(b["config"])) return invalid("config must be an object");
-      const next = unmasked("device", b["config"], p.config);
+      // the access policy's share stays as the policy set it (`acl` isn't edited per device)
+      const next = this.policy.keepShare(p.id, unmasked("device", b["config"], p.config));
       const problems: string[] = [];
       for (const g of Array.isArray(next["groups"]) ? (next["groups"] as Body[]) : []) {
         const pw = String(g["password"] ?? "");
@@ -289,6 +296,7 @@ export class DemoBackend {
       return ok({ rev: r.rev, applied: p.engine?.state !== "RUNNING" });
     }
     if (sub === "config/history" && m === "GET") return ok({ revisions: p.history.map(revisionSummary) });
+    if (sub === "acl" && m === "GET") return this.policy.deviceShare(p);
     if (seg[2] === "config" && seg[3] === "history" && seg[4] && m === "GET") {
       const r = this.revision(p.history, seg[4]);
       return r ? ok(revisionView("device", r, q.get("secrets") === "1")) : notFound("no such revision");

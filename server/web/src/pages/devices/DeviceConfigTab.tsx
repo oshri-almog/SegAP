@@ -5,12 +5,13 @@
  * as the server's. A router (P5) shows its router fields (bands, 5 GHz width, uplinks, location, storage) and hides
  * the Android-only ones.
  */
-import { Alert, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh, IconShieldLock } from "@tabler/icons-react";
 import type { DeviceSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { ApiError, api, seg } from "../../api/client";
 import { invalidRefusedBy, notifyError, notifySuccess, refusalProblems } from "../../api/errors";
 import { fetchDeviceRevision, qk, useDevice, useDeviceConfig, useDeviceHistory } from "../../api/hooks";
@@ -36,6 +37,30 @@ interface Base {
   createdAt: string;
 }
 
+/** [next] with the `acl` of [from]: the access policy manages it, so editing the JSON never changes it. */
+function withAcl(next: PhoneConfig, from: PhoneConfig): PhoneConfig {
+  const out: PhoneConfig = { ...next };
+  if (from["acl"] !== undefined) out["acl"] = from["acl"];
+  else delete out["acl"];
+  return out;
+}
+
+/** `acl` is the device's share of the access policy: shown, never edited here. */
+export function AclNote({ config }: { config: PhoneConfig }) {
+  const acl = config["acl"];
+  const rules = isObj(acl) && Array.isArray(acl["rules"]) ? acl["rules"].length : null;
+  return (
+    <Text size="xs" c="dimmed">
+      <IconShieldLock size={12} style={{ verticalAlign: "-2px" }} /> {rules === null ? "No access rules from the access policy here. " : `acl: ${rules} access rule${rules === 1 ? "" : "s"} from the access policy. `}
+      The <code>acl</code> key is managed by the{" "}
+      <Anchor component={Link} to="/policy" size="xs">
+        Access policy
+      </Anchor>{" "}
+      page: it is read-only here, and saving keeps it as the policy set it.
+    </Text>
+  );
+}
+
 function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConfig; onChange: (c: PhoneConfig) => void; readOnly: boolean; router: boolean }) {
   const pretty = useMemo(() => JSON.stringify(draft, null, 2), [draft]);
   const [text, setText] = useState(pretty);
@@ -50,7 +75,7 @@ function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConf
     try {
       const parsed: unknown = JSON.parse(text);
       if (!isObj(parsed)) throw new Error("The configuration must be a JSON object");
-      const next = readPhoneConfig(parsed);
+      const next = withAcl(readPhoneConfig(parsed), draft);
       setError(null);
       onChange(next);
       setText(JSON.stringify(next, null, 2));
@@ -65,6 +90,7 @@ function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConf
         The configuration as {router ? "SegAP on the router" : "the app"} stores it (config.json).{" "}
         {readOnly ? "" : `Edit it here and apply it to the draft; missing fields get ${router ? "SegAP's" : "the app's"} defaults.`}
       </Text>
+      <AclNote config={draft} />
       <JsonInput
         value={text}
         onChange={(v) => {
@@ -308,6 +334,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
       </Group>
 
       {readOnly && <InfoAlert>You can look at the configuration; operators and admins can change it.</InfoAlert>}
+      {draft["acl"] !== undefined && section !== "json" && <AclNote config={draft} />}
       {!device.online && isOperator && (
         <InfoAlert color="gray" title={`The ${noun} is offline`}>
           This is its last known configuration. Saving needs the {noun} connected.

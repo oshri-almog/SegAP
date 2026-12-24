@@ -153,6 +153,7 @@ beforeAll(async () => {
     import("../pages/jobs/TemplatesPage"),
     import("../pages/jobs/WaveJobPages"),
     import("../pages/firmware/FirmwarePage"),
+    import("../pages/policy/PolicyPage"),
   ]);
 }, 120_000);
 
@@ -258,6 +259,25 @@ describe("demo smoke", { timeout: 60_000 }, () => {
       await renderAt(path);
       expect((await screen.findAllByText(text)).length, path).toBeGreaterThan(0);
     }
+  });
+
+  it("renders the access policy, checks it, tests access, and shows a device's share", async () => {
+    await renderAt("/policy");
+    expect(await screen.findByText("Crew may print")).toBeTruthy();
+    expect(screen.getByText("Rules (6)")).toBeTruthy();
+    expect(screen.getByText("Named sets (2)")).toBeTruthy();
+    expect(screen.getByText("Infra may log in to the depot router")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Check" })[0]!);
+    expect(await screen.findByText("Not enforced: no firewall")).toBeTruthy();
+    expect(screen.getByText("Not enforced: needs a SegAP update")).toBeTruthy();
+    expect(screen.getByText("The SegAP block (1 grant)")).toBeTruthy();
+    cleanup();
+    await renderAt(`/devices/${PHONE_FIELD}`);
+    expect(await screen.findByText(/2 rules, revision/)).toBeTruthy();
+    expect(screen.getByText(/^applied 2 rules/)).toBeTruthy();
+    cleanup();
+    await renderAt(`/devices/${PHONE_SPARE}`);
+    expect(await screen.findByText("This phone doesn't enforce access rules yet")).toBeTruthy();
   });
 
   it("renders the jobs, a running job, the templates and the network wizard with its plan", async () => {
