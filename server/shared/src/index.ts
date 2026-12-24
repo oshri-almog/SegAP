@@ -6,3 +6,5 @@ export * from "./hlr/partial.js";
 export * from "./hlr/schema.js";
 export * from "./jobs.js";
 export * from "./firmware.js";
+export * from "./policy.js";
+export * from "./addressing.js";

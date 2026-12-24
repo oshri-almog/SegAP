@@ -148,6 +148,44 @@ then leaves that network alone until it is logged in again). *Create a one-off l
 in *Admin → Tailscale*) shows a key once, e.g. to paste into LuCI before the router is connected to this server.
 Keys are never stored or logged.
 
+## Access policy
+One policy for the whole fleet says who may reach what: SegAP networks (by name, on every phone and router, or one
+network on one device), single devices on them (by MAC), HaLow boards, the tailnet's users, groups and tags, and
+the internet, optionally limited to protocols and ports. Rules are checked in order and the first that matches
+decides; where no rule matches, each network's own settings (*can reach*, *internet*, *tailnet access*, *devices
+see each other*) decide as before. The design is in [ACCESS-POLICY.md](ACCESS-POLICY.md).
+
+- **Edit:** *Access policy* (left menu) → *Add rule*; *Save* keeps a new revision and changes nothing on the devices.
+- **Check:** shows problems, warnings, what each phone and router would get and whether it enforces it, and the
+  tailnet block with a diff; Tailscale validates the block first.
+- **Apply** (admins): each device gets its share through its configuration (a revision "access policy rev N");
+  devices offline get it when they reconnect. Routers enforce it from SegAP for OpenWrt 0.9.0; phones from the
+  next app version (rooted engine only: the Shizuku engine has no firewall).
+- **Tailscale:** with *Manage the tailnet's rules* on, the server keeps a block of grants in the tailnet policy file
+  between two comment lines in its `grants` list, and leaves the rest as it is. It needs an OAuth client with
+  *Policy File: Write* (see [Tailscale API access](#tailscale-api-access): an existing client's scopes can't be
+  changed, so create a new one with the same scopes plus that one, paste it, then delete the old one). Tailscale
+  can only allow, so deny rules are enforced on SegAP devices only.
+- **Undo:** *History* → *Roll back* saves an older revision as the newest (then *Apply*); *Put the previous tailnet
+  block back* restores the block as it was before the last write.
+- **Test access:** asks who reaches what (from, to, port) and answers with the deciding rule and where it is
+  enforced.
+
+## Address plan
+With the address plan on, every SegAP network on every phone and router gets a subnet no other SegAP network uses,
+so networks can be shared into the tailnet and named by access-policy rules without colliding (the app's built-in
+subnets, 192.168.10.0/24 and so on, are the same on every device). Design: [ADDRESS-PLAN.md](ADDRESS-PLAN.md).
+
+- **Turn it on** (admins): *Admin → Settings → Address plan* → pool (default `10.192.0.0/12`) → *Turn on*. Each
+  device gets a block of eight `/24` subnets, and every connected device's networks move into its block at once: their
+  devices reconnect with new addresses (a phone's hotspot restarts). Devices offline move when they connect.
+- **New networks** created on a phone or router (from the next app version and SegAP for OpenWrt 0.9.0) or in the
+  configuration editor take the next free subnet of the device's block.
+- **Check:** the page lists every network with what is wrong with it (outside its block, overlapping another SegAP
+  network); *Renumber now* fixes one device or all.
+- A network shared into the tailnet advertises its new subnet: approve it in the Tailscale admin console (*Machines*
+  → the network's node → *Edit route settings*).
+
 ## Managing HaLowRouter units
 The phone relays the server's calls to the units. The RC32 on the phone's USB is always reachable. The phone
 needs a route to the other units of its HaLow network: list their network under *Networks behind the RC32* on the
@@ -425,6 +463,8 @@ the server mints a fresh single-use key from it whenever it must log in again.
    - Devices → **Core: Write**
    - Keys → **Auth Keys: Write** (leave it out if the server must not be able to create keys; it then logs back
      in only with a stored auth key or by hand)
+   - Policy File → **Write**, only if the [access policy](#access-policy) is to keep its block of the tailnet
+     policy file up to date (without it the page shows the block for you to paste)
    - Tags: **tag:segap-mgmt**, and **tag:segap-node** if the server is to log SegAP routers' network nodes in (it never
      gives them tag:segap-mgmt by itself)
    - *Generate*, then copy the **client secret** (`tskey-client-…`): it is shown only once.
