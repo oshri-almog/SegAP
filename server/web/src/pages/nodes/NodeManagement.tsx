@@ -17,6 +17,7 @@ import { qk } from "../../api/hooks";
 import { useRole } from "../../auth/roles";
 import { InfoAlert, KeyValue, RelativeTime, SectionCard } from "../../components/common";
 import { DASH, formatDuration } from "../../lib/format";
+import { ApproveForPairingButton } from "./NodeTrust";
 
 /** How admin calls go now, as a badge. */
 export function ManagePathBadge({ node }: { node: Pick<NodeSummary, "manage"> }) {
@@ -129,7 +130,7 @@ export function NodeManagement({ node }: { node: NodeSummary }) {
   const viaReady = !!node.via && node.online;
   const adminApproved = node.via?.adminApproved !== false;
   const pairBlocked = !viaReady ? "The unit and its phone must be online"
-    : !adminApproved ? `${node.via!.deviceName} was approved for this unit only because it reached it first: an admin approves it (top of this page, or Trust) before pairing goes through it`
+    : !adminApproved ? `${node.via!.deviceName} was approved for this unit only because it reached it first: an admin approves it for pairing first (Approve ${node.via!.deviceName} for pairing, below)`
     : node.via?.signs === false ? `${node.via!.deviceName} can't relay signed calls yet (update SegAP there)`
     : null;
   const confirmPrepare = () =>
@@ -200,6 +201,11 @@ export function NodeManagement({ node }: { node: NodeSummary }) {
                 <Button variant="light" color="red" leftSection={<IconLinkOff size={16} />} onClick={() => setUnpairing(true)}>
                   Unpair
                 </Button>
+              </Group>
+            )}
+            {!adminApproved && (
+              <Group gap="sm">
+                <ApproveForPairingButton node={node} />
               </Group>
             )}
             {!adminApproved && (
