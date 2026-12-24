@@ -173,7 +173,7 @@ export function portsText(ports: string[]): string {
 /** Who-reaches-what takes one port: `*`, `icmp`, or a protocol and one port (tcp:631). */
 export function testPortProblem(p: string): string | null {
   if (p === "*" || p === "icmp") return null;
-  if (!/^(tcp|udp|tcp\+udp):\d{1,5}$/.test(p)) return "One port: *, icmp, or tcp:, udp: with a number (tcp:631)";
+  if (!/^(tcp|udp):\d{1,5}$/.test(p)) return "One port: *, icmp, or tcp: or udp: with a number (tcp:631)";
   return portProblem(p);
 }
 
@@ -206,14 +206,6 @@ export const ENFORCEMENT_WORDS: Record<ShareEnforcement, { text: string; color: 
   },
   nothing: { text: "No rules for it", color: "gray", tip: "No rule starts or ends on this device's networks, clients, boards or itself." },
 };
-
-/** Lines without their leading indentation (the policy file's block is indented, the preview isn't). */
-export function unindent(text: string): string {
-  return text
-    .split("\n")
-    .map((l) => l.replace(/^[ \t]+/, ""))
-    .join("\n");
-}
 
 /** The sets that name [name] and the rules that use it: what a rename or a delete affects. */
 export function setUsers(policy: Policy, name: string): { rules: PolicyRule[]; sets: string[] } {

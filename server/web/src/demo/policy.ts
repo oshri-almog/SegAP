@@ -194,6 +194,10 @@ export class DemoPolicy {
   private tsPrevBlock: string | null = null;
   private acl = new Map<string, DeviceAcl>();
   private status = new Map<string, AclStatus>();
+  /** When each device sent the report in [status]. */
+  private statusAt = new Map<string, number>();
+  /** The block can be put back once after a write (the server's tailnet_can_rollback). */
+  private tsCanRollback = false;
 
   constructor(
     private w: World,
@@ -220,11 +224,15 @@ export class DemoPolicy {
         }
       }
       this.acl.set(p.id, { share: s.share, pushedRev: capable && s.share ? s.share.rev : null, pushedAt: capable && s.share ? at : null, pushError: null });
-      if (capable && s.share) this.status.set(p.id, this.reported(p, s.share));
+      if (capable && s.share) {
+        this.status.set(p.id, this.reported(p, s.share));
+        this.statusAt.set(p.id, p.online ? now - 40_000 : p.lastSeenAt);
+      }
     }
     this.t.policyFile = splice(this.t.policyFile, renderBlock(c.grants, 2));
     this.tsPrevBlock = renderBlock(this.compile(this.revs[0]!.policy).grants, 1);
     this.tsWrittenAt = at;
+    this.tsCanRollback = true;
     this.tsWrittenRev = 2;
     this.appliedRev = 2;
     this.appliedAt = at;
@@ -258,7 +266,7 @@ export class DemoPolicy {
     if (path === "check" && m === "POST") {
       const parsed = policyCheckSchema.safeParse(b);
       if (!parsed.success) return fail(400, "invalid", "the access policy isn't valid", parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })));
-      return ok(this.check(parsed.data.policy));
+      return ok(this.check(parsed.data.policy, parsed.data.rev));
     }
     if (path === "apply" && m === "POST") {
       const parsed = policyApplySchema.safeParse(b);
@@ -289,7 +297,9 @@ export class DemoPolicy {
       return ok(this.save(clone(r.policy), parsed.data.comment ?? `back to rev ${r.rev}`));
     }
     if (path === "tailnet/rollback" && m === "POST") {
-      if (this.tsWrittenAt === null) return fail(409, "conflict", "SegAP hasn't written the tailnet policy file yet");
+      if (!this.tsCanRollback) {
+        return fail(409, "conflict", this.tsWrittenAt ? "the tailnet block was already put back; apply the policy to write it again" : "SegAP hasn't written the tailnet policy file yet");
+      }
       return ok(this.writeTailnet(null, this.tsWrittenRev, this.tsPrevBlock));
     }
     return fail(404, "not_found", `no route ${m} /policy/${path}`);
@@ -304,6 +314,7 @@ export class DemoPolicy {
       pushedAt: a?.pushedAt ? new Date(a.pushedAt).toISOString() : null,
       pushError: a?.pushError ?? null,
       status: this.status.get(p.id) ?? null,
+      statusAt: this.status.has(p.id) && this.statusAt.has(p.id) ? new Date(this.statusAt.get(p.id)!).toISOString() : null,
       capable: CAPABLE.has(p.id),
     });
   }
@@ -342,7 +353,7 @@ export class DemoPolicy {
         writtenAt: this.tsWrittenAt ? new Date(this.tsWrittenAt).toISOString() : null,
         writtenRev: this.tsWrittenRev,
         lastError: this.tsError,
-        canRollback: this.tsWrittenAt !== null,
+        canRollback: this.tsCanRollback,
       },
     };
   }
@@ -534,11 +545,12 @@ export class DemoPolicy {
         parts.forEach((part, n) => rules.push({ id: parts.length > 1 ? `${r.id}#${n + 1}` : r.id, action: r.action, src: s, dst: x, proto: part.proto, ports: part.ports }));
       }
       const share: AclShare | null = rules.length ? { rev: shareRev(rules), rules } : null;
-      const now = (d.config["acl"] as { rev?: string } | undefined)?.rev ?? null;
+      // as the server: against the share in the device's configuration; a device that can't enforce one never holds
+      // one, so against the share it was last given
+      const now = CAPABLE.has(d.id) ? ((d.config["acl"] as { rev?: string } | undefined)?.rev ?? null) : (this.acl.get(d.id)?.share?.rev ?? null);
       const enforcement: ShareEnforcement = !share ? "nothing" : !CAPABLE.has(d.id) ? "no-cap" : d.platform !== "openwrt" && d.engine?.backend === "SHIZUKU" ? "no-firewall" : "yes";
       if (enforcement === "no-cap") warn(null, `${d.name} doesn't enforce access rules yet (update its SegAP)`);
       if (enforcement === "no-firewall") warn(null, `${d.name} runs the Shizuku engine, which has no firewall: its share isn't enforced (use the root engine)`);
-      // as the server: against the share in the device's configuration (a device that can't enforce one has none)
       return { deviceId: d.id, share, enforcement, changed: (share?.rev ?? null) !== now };
     });
     return { problems, warnings, shares, grants: p.tailnet.manage ? this.grants(p) : [] };
@@ -585,7 +597,10 @@ export class DemoPolicy {
         canWrite: !!api?.canWritePolicy,
         grants: c.grants.map((g) => ({ src: g.src, dst: g.dst, ip: g.ip })),
         block: p.tailnet.manage && c.problems.length === 0 ? renderBlock(c.grants, nextRev) : "",
-        current: findBlock(this.t.policyFile),
+        current: (() => {
+          const b = findBlock(this.t.policyFile);
+          return b === null ? null : unindentBlock(b);
+        })(),
         error: null,
       },
     };
@@ -609,8 +624,10 @@ export class DemoPolicy {
         else delete next["acl"];
         storeRevision(this.w, p, next, "server", `access policy rev ${r.rev}`, "acl");
         this.acl.set(p.id, { share: s.share, pushedRev: s.share?.rev ?? null, pushedAt: Date.now(), pushError: null });
-        if (s.share) this.status.set(p.id, this.reported(p, s.share));
-        else this.status.delete(p.id);
+        if (s.share) {
+          this.status.set(p.id, this.reported(p, s.share));
+          this.statusAt.set(p.id, Date.now());
+        } else this.status.delete(p.id);
         this.pushDevice(p);
         devices.push({ deviceId: p.id, name: p.name, result: "pushed", message: null });
       }
@@ -639,6 +656,8 @@ export class DemoPolicy {
     this.tsWrittenAt = Date.now();
     this.tsWrittenRev = rev;
     this.tsError = null;
+    // a rollback is undone by applying again, not by another rollback
+    this.tsCanRollback = restore === undefined;
     this.audit("policy.tailnet.write", "policy", rev ? String(rev) : null,
       restore !== undefined ? "the tailnet policy file's SegAP block was put back" : want ? `the tailnet policy file's SegAP block was written (rev ${rev})` : "the SegAP block was removed from the tailnet policy file");
     return { result: "written", message: null };

@@ -174,8 +174,8 @@ describe("access policy page", { timeout: 60_000 }, () => {
     expect(within(dialog).getByText("1 device's SegAP doesn't enforce access rules yet: Depot router.")).toBeTruthy();
     expect(within(dialog).getByText("1 device keeps the rules it has.")).toBeTruthy();
     expect(within(dialog).getByText(/The tailnet policy file can't be written/)).toBeTruthy();
-    // the saved revision is what is checked and applied
-    expect(writes("POST", "/api/v1/policy/check")[0]!.body).toEqual({ policy });
+    // the saved revision is what is checked (as itself: its block's marker) and applied
+    expect(writes("POST", "/api/v1/policy/check")[0]!.body).toEqual({ policy, rev: 4 });
     fireEvent.click(within(dialog).getByRole("button", { name: "Apply revision 4" }));
     await waitFor(() => expect(writes("POST", "/api/v1/policy/apply")).toHaveLength(1));
     expect(writes("POST", "/api/v1/policy/apply")[0]!.body).toEqual({ rev: 4, tailnet: true });
@@ -286,7 +286,8 @@ describe("a device's access policy", { timeout: 60_000 }, () => {
     const card = (await screen.findByText("Access policy", { selector: "p" })).closest(".mantine-Paper-root") as HTMLElement;
     expect(await within(card).findByText(/1 rule, revision/)).toBeTruthy();
     expect(within(card).getAllByText("3f2a9c01b7de").length).toBeGreaterThan(0);
-    expect(within(card).getByText("applied 1 rule (3f2a9c01), 1 skipped")).toBeTruthy();
+    // and when it reported it (statusAt)
+    expect(within(card).getByText("applied 1 rule (3f2a9c01), 1 skipped").textContent).toMatch(/\(\d+ min ago\)$/);
     expect(within(card).getByText("Rules it skipped")).toBeTruthy();
     expect(within(card).getByText("r1#2: no fixed IP or lease for 0e:5e:a1:00:00:20 yet")).toBeTruthy();
     expect(within(card).getByRole("link", { name: /Open the access policy/ }).getAttribute("href")).toBe("/policy");

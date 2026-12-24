@@ -109,7 +109,8 @@ export function ApplyResultView({ result }: { result: PolicyApplyResult }) {
 export function ApplyDialog({ rev, policy, onClose, onApplied }: { rev: number; policy: Policy; onClose: () => void; onApplied: (r: PolicyApplyResult) => void }) {
   const check = useQuery({
     queryKey: ["policy", "apply-check", rev],
-    queryFn: () => api.post<PolicyCheckResult>("/policy/check", { policy }),
+    // the saved revision itself: the tailnet block's marker names it, as Apply writes it
+    queryFn: () => api.post<PolicyCheckResult>("/policy/check", { policy, rev }),
     staleTime: 0,
     gcTime: 0,
     retry: false,

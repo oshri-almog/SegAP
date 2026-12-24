@@ -3,8 +3,6 @@
  * mutations can update or invalidate them by prefix.
  */
 import type {
-  AclShare,
-  AclStatus,
   ApRecommendation,
   AuditEntry,
   BestApCell,
@@ -12,13 +10,14 @@ import type {
   GeoMap,
   TrackPoint,
   ConfigRevision,
+  DeviceAclView,
   DeviceDetail,
   DeviceTsInfo,
   DeviceSummary,
   Enrollment,
   NodeSummary,
   Overview,
-  Policy,
+  PolicyRevisionDetail,
   PolicyRevisionSummary,
   PolicyTargetOption,
   PolicyView,
@@ -73,26 +72,6 @@ export interface NodeRevisionSummary {
   user: { id: string; username: string } | null;
   comment: string | null;
   summary?: string;
-}
-
-/** GET /policy/revisions/:rev: one saved access policy. */
-export interface PolicyRevisionDetail {
-  rev: number;
-  policy: Policy;
-  savedAt: string;
-  savedBy: string | null;
-  comment: string | null;
-}
-
-/** GET /devices/:id/acl: the device's share of the applied access policy, and what the device reported. */
-export interface DeviceAclView {
-  share: AclShare | null;
-  pushedRev: string | null;
-  pushedAt: string | null;
-  pushError: string | null;
-  status: AclStatus | null;
-  /** The device announces the capability `acl` (its SegAP enforces access rules). */
-  capable: boolean;
 }
 
 export interface AuditFilters {

@@ -130,6 +130,12 @@ export function DeviceAclCard({ deviceId, noun, config }: { deviceId: string; no
                     `What the ${noun} reported`,
                     <Text key="r" size="sm" c={reported.color}>
                       {reported.text}
+                      {a.status && a.statusAt ? (
+                        <Text span c="dimmed" inherit>
+                          {" "}
+                          (<RelativeTime value={a.statusAt} />)
+                        </Text>
+                      ) : null}
                     </Text>,
                   ],
                 ]}

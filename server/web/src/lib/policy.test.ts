@@ -16,7 +16,6 @@ import {
   setUsers,
   targetLabel,
   testPortProblem,
-  unindent,
 } from "./policy";
 
 const rule = (id: string, over: Partial<PolicyRule> = {}): PolicyRule => ({
@@ -61,6 +60,7 @@ describe("access policy page logic", () => {
     expect(portsText(["tcp:631", "tcp+udp:53", "udp:*", "icmp"])).toBe("TCP 631, TCP and UDP 53, all UDP, ping (ICMP)");
     expect(testPortProblem("tcp:631")).toBeNull();
     expect(testPortProblem("tcp:8000-8100")).toMatch(/One port/);
+    expect(testPortProblem("tcp+udp:53")).toMatch(/One port/);
   });
 
   it("names targets and the place of a problem in words", () => {
@@ -83,9 +83,5 @@ describe("access policy page logic", () => {
     expect(p.sets["family"]).toEqual(["group:family", "set:print"]);
     expect(samePolicy(policy, { ...policy, sets: { family: policy.sets["family"]!, printers: policy.sets["printers"]! } })).toBe(true);
     expect(samePolicy(policy, p)).toBe(false);
-  });
-
-  it("compares tailnet blocks without their indentation", () => {
-    expect(unindent("\t\t// >>> a\n\t\t{}\n  // <<< b")).toBe("// >>> a\n{}\n// <<< b");
   });
 });

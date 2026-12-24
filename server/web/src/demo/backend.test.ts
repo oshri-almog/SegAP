@@ -4,9 +4,8 @@
  */
 import {
   SECRET_MASK, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
-  type Policy, type PolicyApplyResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
+  type DeviceAclView, type Policy, type PolicyApplyResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
-import type { DeviceAclView } from "../api/hooks";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
 import { humanize } from "../api/errors";
@@ -256,6 +255,7 @@ describe("demo backend: reads", () => {
     expect(field.share?.rules.map((r) => r.id)).toEqual(["r1", "r2"]);
     expect(field.pushedRev).toBe(field.share?.rev);
     expect(field.status).toMatchObject({ applied: true, rules: 2, skipped: [] });
+    expect(Date.parse(field.statusAt ?? "")).toBeLessThan(Date.now());
     expect((get(b, `/devices/${PHONE_VAN}/acl`) as unknown as DeviceAclView).status).toMatchObject({ applied: false, error: "no firewall" });
     const spare = get(b, `/devices/${PHONE_SPARE}/acl`) as unknown as DeviceAclView;
     expect([spare.capable, spare.pushedRev, spare.status]).toEqual([false, null, null]);
@@ -460,7 +460,9 @@ describe("demo access policy", () => {
     expect(c.tailnet).toMatchObject({ managed: true, canWrite: true, error: null });
     expect(c.tailnet.grants).toEqual([{ src: ["group:ops"], dst: ["192.168.61.0/24"], ip: ["tcp:554", "tcp:80"] }]);
     expect(c.tailnet.block).toMatch(/^\/\/ >>> SegAP access policy rev 3 /);
-    expect(c.tailnet.current).toMatch(/^\t\t\/\/ >>> SegAP access policy rev 2 /);
+    expect(c.tailnet.current).toMatch(/^\/\/ >>> SegAP access policy rev 2 /);
+    // the saved revision previewed as itself: the same block as in the policy file
+    expect((post(b, "/policy/check", { policy, rev: 2 }).body as PolicyCheckResult).tailnet.block).toBe(c.tailnet.current);
     // a target that isn't one, a missing set and a bad port are problems (which stop an apply)
     const bad = { ...policy, rules: [...policy.rules, { id: "r9", name: "", enabled: true, action: "allow", src: ["nowhere"], dst: ["set:nope"], ports: ["tcp:99999"], comment: "" }] };
     expect((post(b, "/policy/check", { policy: bad }).body as PolicyCheckResult).problems.map((p) => p.path)).toEqual(["rules[6].src[0]", "rules[6].dst[0]", "rules[6].ports[0]"]);
@@ -493,7 +495,8 @@ describe("demo access policy", () => {
 
     const r = post(b, "/policy/apply", { rev: 3, tailnet: true }).body as PolicyApplyResult;
     const result = Object.fromEntries(r.devices.map((d) => [d.deviceId, d.result]));
-    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "skipped", [ROUTER_DEPOT]: "unchanged" });
+    // the spare phone can't enforce its share, which didn't change since it was last given: unchanged
+    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "unchanged", [ROUTER_DEPOT]: "unchanged" });
     expect(r.tailnet).toEqual({ result: "written", message: null });
     expect(b.tailnet.policyFile).toMatch(/SegAP access policy rev 3 /);
     expect(b.tailnet.policyFile).toMatch(/"dst":\["tag:infra"\],"ip":\["tcp:22"\]\}, \/\/ Crew reaches the depot Pi/);
@@ -513,6 +516,9 @@ describe("demo access policy", () => {
     // the previous tailnet block back, then revision 1 saved again as revision 4
     expect(post(b, "/policy/tailnet/rollback", {}).body).toEqual({ result: "written", message: null });
     expect(b.tailnet.policyFile).toMatch(/SegAP access policy rev 2 /);
+    // once per write: a second rollback would swap it back
+    expect((get(b, "/policy") as unknown as PolicyView).tailnet.canRollback).toBe(false);
+    expect(post(b, "/policy/tailnet/rollback", {}).status).toBe(409);
     const back = post(b, "/policy/rollback", { rev: 1 }).body as PolicyView;
     expect([back.rev, back.policy.rules.length, back.comment]).toEqual([4, 3, "back to rev 1"]);
     expect(b.world.audit.slice(0, 6).map((e) => e.action)).toEqual(expect.arrayContaining(["policy.save", "policy.tailnet.write", "device.config.put", "policy.apply"]));

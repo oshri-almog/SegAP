@@ -10,7 +10,7 @@ import { Link } from "react-router";
 import { DataTable } from "../../components/DataTable";
 import { TextDiffView } from "../../components/DiffView";
 import { CopyIcon, Mono, TextBlock } from "../../components/common";
-import { ENFORCEMENT_WORDS, problemPlace, unindent } from "../../lib/policy";
+import { ENFORCEMENT_WORDS, problemPlace } from "../../lib/policy";
 
 /** What a device said about its share, in words. */
 export function reportedText(s: AclStatus | null): { text: string; color?: string } {
@@ -139,7 +139,7 @@ export function TailnetPreview({ t, isAdmin }: { t: PolicyCheckResult["tailnet"]
               {t.canRead ? "There is no SegAP block in the tailnet policy file yet: it is added at the top of its grants." : "Unknown: the server can't read the policy file."}
             </Text>
           ) : (
-            <TextDiffView before={unindent(t.current)} after={unindent(t.block)} beforeLabel="in the policy file" afterLabel="after apply" />
+            <TextDiffView before={t.current} after={t.block} beforeLabel="in the policy file" afterLabel="after apply" />
           )}
         </Box>
       )}
