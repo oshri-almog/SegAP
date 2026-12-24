@@ -391,6 +391,20 @@ the cap `acl`.
   translated to the node's address (198.18.N.2), so such rules are matched by the tailnet policy only (as on phones).
   The selector's `ip` (the server's idea of a client's address) is not used: the router's own fixed IPs and leases are.
 
+### The address plan (addressing)
+
+The management server gives each SegAP device a block of its pool so every SegAP network in the fleet has a subnet
+of its own (`server/ADDRESS-PLAN.md`), and renumbers existing networks itself (`config.put`). segapd announces the cap
+`addressing` and keeps the config key `{"managed": true, "block": "10.192.8.0/21", "prefix": 24}` as it came (every
+save goes through `Marshal`, which keeps unknown keys: LuCI's and ctl's apply, `config.put`, `profile.select`,
+`network.enable`, the USB link editing; profiles never carry it). It is read leniently (`config.AddressBlock`: managed,
+a private IPv4 block from /8 to /24, networks of /24; anything else is ignored, never a problem). A network created
+on the router (LuCI's *Add network*: `common.js` `suggestNewGroup`; `config.NewNetworkSubnet` here and
+`Config:newNetworkSubnet` in the lite edition, the same rule) takes the lowest /24 of the block that overlaps none of
+the config's networks (switched-off ones too), the USB links' subnets and the networks behind their boards, or the
+router's own subnets: gateway .1, DHCP .100-.200. Without the key, or with the block full, the next free
+192.168.N.0/24 as before; a fresh config (no key) keeps Home 192.168.10.0/24 and Guest 192.168.20.0/24.
+
 ## Choices the spec left open (or that differ from it)
 
 | What | Why |
