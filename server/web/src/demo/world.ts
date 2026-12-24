@@ -6,7 +6,7 @@
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
 import type { AuditEntry, Enrollment, FirmwareImage, Settings, Site, User } from "@segap/shared";
-import { hash32, macOf, offset, revOf } from "./random";
+import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
 
@@ -418,9 +418,12 @@ function rev(w: World, config: Record<string, unknown>, at: number, source: "dev
   };
 }
 
+/** The field crew's printer (a fixed IP on Crew): the access policy's demo rules name it by this MAC. */
+export const PRINTER_MAC = "0E:5E:A1:00:00:10";
+
 function client(key: string, groupId: string, ip: string, hostname: string | null, rssi: number, since: number, down: number): HotspotClientModel {
   return {
-    mac: macOf(`client:${key}`),
+    mac: key === "printer" ? PRINTER_MAC : clientMacOf(`client:${key}`),
     groupId,
     ip,
     hostname,
@@ -508,7 +511,7 @@ export function createWorld(now: number = Date.now()): World {
       group({ id: "g2", name: "Guests", password: "guest-demo-5678", net: 20, seeEachOther: false, leaseHours: 4 }),
     ],
     usbLinks: [fieldUsb],
-    staticLeases: [{ mac: macOf("client:printer"), groupId: "g1", ip: "192.168.10.60", label: "printer" }],
+    staticLeases: [{ mac: PRINTER_MAC, groupId: "g1", ip: "192.168.10.60", label: "printer" }],
   });
   const field: PhoneModel = {
     id: PHONE_FIELD,

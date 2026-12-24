@@ -97,6 +97,11 @@ export function rssiAtDistance(m: number): number {
   return -30 - 20 * Math.log10(Math.max(1, m));
 }
 
+/** A hotspot client's MAC fixed by [key]: the demo's fictional 0E:5E:A1 prefix and three bytes from the key. */
+export function clientMacOf(key: string): string {
+  return `0E:5E:A1:${macOf(key).slice(9)}`;
+}
+
 /** A MAC address fixed by [key] (locally administered, upper case). */
 export function macOf(key: string): string {
   const h1 = hash32(key);

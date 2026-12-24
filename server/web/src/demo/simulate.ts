@@ -5,7 +5,7 @@
  */
 import type { LiveMessage } from "@segap/shared";
 import type { DemoBackend } from "./backend";
-import { clamp, macOf, metres, round1, rssiAtDistance } from "./random";
+import { clamp, clientMacOf, metres, round1, rssiAtDistance } from "./random";
 import { deviceSummary, nodeSummary } from "./views";
 import { type HotspotClientModel, PHONE_FIELD, UNIT_BASE, UNIT_MESH_B, UNIT_PATROL, addAudit, patrolPosition } from "./world";
 
@@ -24,7 +24,7 @@ export interface Simulation {
 const noise = () => Math.random() * 2 - 1;
 
 const VISITOR: Omit<HotspotClientModel, "connectedSince"> = {
-  mac: macOf("client:visitor-phone"),
+  mac: clientMacOf("client:visitor-phone"),
   groupId: "g2",
   ip: "192.168.20.142",
   hostname: "visitor-phone",
