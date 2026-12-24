@@ -3,6 +3,7 @@
  * unknown keys are dropped (the format grows on both sides).
  */
 import { z } from "zod";
+import { aclStatusSchema } from "./policy.js";
 
 export const PROTO_VERSION = 1;
 
@@ -237,6 +238,8 @@ const telemetryBody = {
   uplinks: z.array(uplinkTelemetrySchema).max(16).nullish(),
   /** Per-network Tailscale nodes (routers; phones may send it later). */
   ts: z.array(tsNodeTelemetrySchema).max(16).nullish(),
+  /** The access policy share the device applied (cap "acl"; ACCESS-POLICY.md "What devices report"). */
+  acl: aclStatusSchema.nullish(),
 };
 
 export const telSchema = z.object({ t: z.literal("tel"), seq: z.number().int().nonnegative(), ...telemetryBody });

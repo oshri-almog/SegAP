@@ -216,7 +216,8 @@ export function summarize(kind: Kind, a: Json, b: Json): string {
     const blockedB = new Set(Array.isArray(b["blockedMacs"]) ? (b["blockedMacs"] as string[]) : []);
     if (blockedA.size !== blockedB.size || [...blockedB].some((m) => !blockedA.has(m))) parts.push("blocked devices");
     if (a["activeProfile"] !== b["activeProfile"]) parts.push("profile in use");
-    const skip = new Set(["groups", "profiles", "staticLeases", "usbLinks", "blockedMacs", "activeProfile"]);
+    if (canonicalJson(a["acl"]) !== canonicalJson(b["acl"])) parts.push("access policy share");
+    const skip = new Set(["groups", "profiles", "staticLeases", "usbLinks", "blockedMacs", "activeProfile", "acl"]);
     const scalars = new Set([...Object.keys(a), ...Object.keys(b)].filter((k) => !skip.has(k) && canonicalJson(a[k]) !== canonicalJson(b[k])));
     if (scalars.size) parts.push(`hotspot settings (${[...scalars].slice(0, 4).join(", ")}${scalars.size > 4 ? ", …" : ""})`);
   } else {
@@ -276,7 +277,7 @@ function sameContent(ring: KeyRing, row: RevRow | null, config: Json): boolean {
  * latest revision the server stored, the config is sent once more on top of the phone's current rev.
  */
 export async function pushDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentHub, deviceId: string, config: Json,
-  baseRev: string, userId: string, comment: string | null, opts: { serverBase?: boolean } = {}): Promise<{ rev: string; applied: boolean }> {
+  baseRev: string, userId: string | null, comment: string | null, opts: { serverBase?: boolean } = {}): Promise<{ rev: string; applied: boolean }> {
   const problem = phoneConfigProblem(config);
   if (problem) throw badRequest(problem);
   // unknown ids go to the phone as they are: it answers "conflict" with its current revision
