@@ -58,6 +58,12 @@ describe("the plan", () => {
     expect(Object.fromEntries(p.rows.map((r) => [r.nodeId, r.status]))).toEqual({ old: "stale", recent: "waiting", up: "waiting", mine: "legacy" });
   });
 
+  it("gives a name to one machine only, the online one, when two claim it", () => {
+    const p = planMachines([claim("nOld", "segap-r-0001", { kind: "device" }), claim("nNew", "segap-r-0001", { kind: "device" })],
+      [m("nOld", "r-old", { online: false, lastSeen: ago(1) }), m("nNew", "r-new", { online: true })], null, NOW);
+    expect(p.renames).toEqual([{ nodeId: "nNew", from: "r-new", to: "segap-r-0001" }]);
+  });
+
   it("waits for a name another machine has, and renames once that one is removed", () => {
     const busy = planMachines([claim("n1", "segap-x-0001-home")],
       [m("n1", "segap-home"), m("n9", "segap-x-0001-home", { online: true })], null, NOW);
