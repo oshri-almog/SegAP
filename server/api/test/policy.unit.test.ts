@@ -122,6 +122,13 @@ describe("device shares", () => {
     expect(c.warnings.some((w) => w.message.includes("internet as a source"))).toBe(true);
   });
 
+  it("warn when a deny to a SegAP device would cut DHCP or DNS", () => {
+    const deny = (ports: string[]) => compile(pol([{ id: "x", action: "deny", src: ["network:Kids"], dst: ["segap:" + R], ports }]), fleet()).warnings;
+    expect(deny(["*"]).some((w) => w.message.includes("no address"))).toBe(true);
+    expect(deny(["udp:53"]).some((w) => w.message.includes("no address"))).toBe(true);
+    expect(deny(["tcp:22"]).some((w) => w.message.includes("no address"))).toBe(false);
+  });
+
   it("give no share (and no change) to a device no rule concerns", () => {
     const p = pol([{ id: "a", action: "allow", src: ["network:IoT"], dst: ["tag:printer"], ports: ["tcp:631"] }]);
     const c = compile(p, fleet());

@@ -593,6 +593,10 @@ export function compile(p: Policy, f: Fleet): Compiled {
         warn(r.id, `${r.name || r.id}: ${t} matches no tailnet machine now (SegAP devices enforce nothing for it until one appears)`);
       }
     }
+    // a deny to a SegAP device itself comes before its own DHCP/DNS rules: it can cut its networks off
+    if (r.action === "deny" && expandTargets(p, r.dst).some((t) => t.startsWith("segap:")) && (portCovered(r.ports, "udp:67") || portCovered(r.ports, "udp:53"))) {
+      warn(r.id, `${r.name || r.id}: denying DHCP or DNS to a SegAP device cuts the devices of its source networks off (they get no address): narrow the ports`);
+    }
     if (r.src.some((t) => t === "internet" || t === "autogroup:internet")) {
       warn(r.id, `${r.name || r.id}: the internet as a source never matches (devices on SegAP networks are behind NAT)`);
     }
