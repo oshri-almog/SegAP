@@ -838,7 +838,8 @@ object MgmtAgent {
             HotspotController.applied.value, readBattery(appContext), loc,
         )
         val acl = Telemetry.acl(c, HotspotController.applied.value, HotspotController.status.value, HotspotController.backend.value)
-        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c), acl)
+        val ts = Telemetry.ts(c, HotspotController.applied.value, HotspotController.status.value, HotspotController.backend.value)
+        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c), acl, ts)
     }
 
     private fun rc32Links(c: HotspotConfig): List<Telemetry.Rc32Link> {
@@ -944,6 +945,8 @@ object MgmtAgent {
         appCode = BuildConfig.VERSION_CODE,
         // Unknown until checked (left out of hello: the server keeps what it knew).
         root = HotspotController.rootAvailable.value,
+        // Root reads it (once, then kept); left out while the hotspot runs on Shizuku.
+        mac = HotspotController.wifiMac.takeIf { HotspotController.backend.value != BackendKind.SHIZUKU },
     )
 
     // ---- what the requests act on
@@ -964,6 +967,15 @@ object MgmtAgent {
         override suspend fun rootForUsb(): Boolean = withContext(Dispatchers.Main) { HotspotController.rootForRequest() }
 
         override fun applyAcl() = HotspotController.applyAclAsync()
+
+        override suspend fun tsAuthKey(group: String, key: String, hostname: String?): com.oshri.multihotspot.engine.TsKeyLogin.Outcome =
+            withContext(Dispatchers.Main) { HotspotController.tsAuthKey(group, key, hostname) }
+                ?: throw OpError(MgmtProtocol.Codes.UNAVAILABLE, "Per-network Tailscale nodes need root (Magisk)")
+
+        override suspend fun tsLogout(group: String): String? = withContext(Dispatchers.Main) {
+            if (!HotspotController.rootForRequest()) throw OpError(MgmtProtocol.Codes.UNAVAILABLE, "Per-network Tailscale nodes need root (Magisk)")
+            HotspotController.tsLogout(group)
+        }
 
         override suspend fun saveConfig(c: HotspotConfig): HotspotConfig = withContext(Dispatchers.Main) {
             val before = MgmtProtocol.configRev(HotspotController.config.value)

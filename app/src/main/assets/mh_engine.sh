@@ -13,6 +13,8 @@
 #   mh_engine.sh ts-up <group> [hostname]    start a group's Tailscale instance (prints ts-status)
 #   mh_engine.sh ts-status <group>           instance state, login URL and status JSON
 #   mh_engine.sh ts-down <group> | ts-logout <group>
+#   mh_engine.sh ts-authkey <group> <key file> [hostname]   sign a group's instance in with the management server's key
+#   mh_engine.sh wifi-mac                    the phone's factory Wi-Fi MAC, from every place it may be kept
 #   mh_engine.sh usb start <cfgdir>          start (or update) the USB links (RC32 boards), cfg: <cfgdir>/usb.conf
 #   mh_engine.sh usb stop | usb status       stop them and undo every change | boards on USB and link states
 #   mh_engine.sh usb console <serial> <line> send one line to an RC32's serial console, print its reply
@@ -467,7 +469,9 @@ ts_backend() { tsc $1 status --json --peers=false 2>/dev/null | sed -n 's/.*"Bac
 # which prints the login URL (ts_info shows it) and waits for the login. "up --reset" drops the exit node and the
 # advertised route: forget that they were set, so they're set again after the login.
 ts_session() {
-  ss_host=${2:-segap-$1}
+  # The name the management server gave the node with its key (ts_authkey) is kept for every later login.
+  ss_host=$(cat $TSD/$1/name 2>/dev/null)
+  [ -n "$ss_host" ] || ss_host=${2:-segap-$1}
   case "$3" in
     Running|Starting)
       if [ "$ss_host" != "$(cat $TSD/$1/host 2>/dev/null)" ]; then
@@ -498,7 +502,7 @@ ts_up() {
 # ts_probe <group> [subnet]: "<BackendState|down> <exit node online 0|1> <subnet route approved 0|1> <exit node IP|->"
 # from the instance itself (an approved, active route is listed in its PrimaryRoutes).
 ts_probe() {
-  tsc $1 status --json --peers=false 2>/dev/null | awk -v n="$2" '
+  tsc $1 status --json --peers=false 2>/dev/null | tee $TSD/$1/status.json | awk -v n="$2" '
     /"BackendState":/ { gsub(/[",]/, "", $2); b = $2 }
     /"ExitNodeStatus":/ { e = NR }
     e && NR <= e + 3 && /"Online": true/ { o = 1 }
@@ -624,6 +628,9 @@ apply_instances() {
     x_n=$(cat $TSD/$x_g/slot 2>/dev/null)
     echo "$x_bs" > $TSD/$x_g/bstate
     echo "$x_ok" > $TSD/$x_g/subnetok
+    echo "$x_on" > $TSD/$x_g/exiton
+    # Who the node is in the tailnet, kept while it is down (the server matches its machine by it).
+    case "$x_bs" in Running|NeedsMachineAuth) ts_self $x_g > $TSD/$x_g/self.new && [ -s $TSD/$x_g/self.new ] && mv $TSD/$x_g/self.new $TSD/$x_g/self ;; esac
     x_r=none
     if [ "$x_ip" != - ]; then
       x_r=fallback
@@ -671,6 +678,119 @@ ts_info() {
   rm -f $tn_j
 }
 
+# ts_self <group>: "<node id> <tailnet IPv4|-> <host name|->" of the instance, from its last status (status.json);
+# nothing without a node id.
+ts_self() {
+  awk '
+    !ip && /"TailscaleIPs": \[/ { t = 1; next }
+    t && /\]/ { t = 0 }
+    t && !ip { v = $0; gsub(/[ \t",]/, "", v); if (v ~ /^[0-9]+\./) ip = v }
+    /"Self": \{/ { s = 1; next }
+    s && id == "" && /"ID": "/ { v = $0; sub(/.*"ID": "/, "", v); sub(/".*/, "", v); id = v }
+    s && hn == "" && /"HostName": "/ { v = $0; sub(/.*"HostName": "/, "", v); sub(/".*/, "", v); hn = v }
+    END { if (id != "") print id, (ip == "" ? "-" : ip), (hn == "" ? "-" : hn) }' $TSD/$1/status.json 2>/dev/null
+}
+
+# ts_self_now <group>: the instance's status read now, its id cached (self) and printed as TSID.
+ts_self_now() {
+  tsc $1 status --json --peers=false > $TSD/$1/status.json 2>/dev/null
+  ts_self $1 > $TSD/$1/self.new && [ -s $TSD/$1/self.new ] && mv $TSD/$1/self.new $TSD/$1/self
+  sn_id=$(awk '{print $1; exit}' $TSD/$1/self 2>/dev/null)
+  [ -n "$sn_id" ] && echo "TSID=$sn_id"
+  return 0
+}
+
+# What "tailscale up" said when a key login failed: its last lines, keys removed.
+ts_up_failure() {
+  uf_m=$(tail -n 3 $TSD/$1/up.json 2>/dev/null | sed 's/tskey-[A-Za-z0-9_-]*/tskey-.../g' | tr -s '\r\n\t' '   ' | cut -c 1-300)
+  if [ -n "$uf_m" ]; then echo "Tailscale refused the login: $uf_m"; else echo "Tailscale did not sign the node in (it is ${2:-not answering})"; fi
+}
+
+# ts_authkey <group> <key file> [hostname]: sign the group's instance in with a one-off auth key (the management
+# server's: pre-authorized, tagged) under [hostname], which is kept for the node's later logins ($TSD/<group>/name).
+# The key comes in a file the app wrote, deleted at once: it is never on a command line, in a log or in an answer
+# (tailscale reads it from a 0600 file of the instance's: --auth-key=file:). A login already waiting for its link is
+# replaced; a node signed in already answers its state without using the key. Waits for the login (TS_KEY_WAIT s):
+#   TSSTATE=<BackendState> and TSID=<node id>, or TSFAIL=<invalid|unavailable|failed|timeout> <why>
+TS_KEY_WAIT=45
+ts_authkey() {
+  ak_g=$1; ak_t=$TSD/$1/authkey
+  case "$ak_g" in ''|*[!a-z0-9]*) rm -f "$2"; echo "TSFAIL=invalid bad network id"; return 1 ;; esac
+  mkdir -p $TSD/$ak_g; chmod 700 $TSD $TSD/$ak_g
+  rm -f $ak_t; ( umask 077; cat "$2" > $ak_t ) 2>/dev/null; rm -f "$2"
+  case "$(head -c 210 $ak_t 2>/dev/null)" in
+    tskey-*) ;;
+    *) rm -f $ak_t; echo "TSFAIL=invalid that is not a Tailscale auth key (tskey-...)"; return 1 ;;
+  esac
+  case "$3" in *[!a-z0-9-]*) rm -f $ak_t; echo "TSFAIL=invalid bad host name"; return 1 ;; esac
+  [ -n "$3" ] && echo "$3" > $TSD/$ak_g/name
+  ak_host=$(cat $TSD/$ak_g/name 2>/dev/null); ak_host=${ak_host:-segap-$ak_g}
+  if ! ts_bin_ok; then rm -f $ak_t; echo "TSFAIL=unavailable SegAP's Tailscale isn't installed on this phone"; return 1; fi
+  ts_lock $ak_g
+  if ! ts_net_up $ak_g >/dev/null 2>&1; then
+    ts_unlock $ak_g; rm -f $ak_t; echo "TSFAIL=unavailable this network's Tailscale node couldn't start"; return 1
+  fi
+  ak_bs=$(ts_backend $ak_g)
+  case "$ak_bs" in
+    Running|NeedsMachineAuth)
+      # (A new name goes in at the watchdog's next pass: ts_session.)
+      ts_unlock $ak_g; rm -f $ak_t
+      echo "TSSTATE=$ak_bs"; ts_self_now $ak_g; return 0 ;;
+  esac
+  pkill -f "$TSD/$ak_g/tailscaled[.]sock up" 2>/dev/null
+  rm -f $TSD/$ak_g/subnet $TSD/$ak_g/up.json
+  ( $TSD/bin/tailscale --socket=$TSD/$ak_g/tailscaled.sock up --json --reset --hostname="$ak_host" \
+      --accept-dns=false --accept-routes=false --netfilter-mode=off --auth-key=file:$ak_t --timeout=${TS_KEY_WAIT}s \
+      </dev/null >$TSD/$ak_g/up.json 2>&1; rm -f $ak_t ) &
+  ak_p=$!
+  echo "$ak_host" > $TSD/$ak_g/host
+  ts_unlock $ak_g
+  log "$ak_g: signing in with an auth key as $ak_host"
+  ak_w=0; ak_end=0
+  while :; do
+    sleep 1; ak_w=$((ak_w + 1))
+    ak_bs=$(ts_backend $ak_g)
+    case "$ak_bs" in
+      Running|NeedsMachineAuth)
+        rm -f $ak_t
+        log "$ak_g: signed in with the auth key ($ak_bs)"
+        echo "TSSTATE=$ak_bs"; ts_self_now $ak_g; return 0 ;;
+    esac
+    if ! kill -0 $ak_p 2>/dev/null; then
+      # "tailscale up" has ended: the state is looked at once more, a second later.
+      ak_end=$((ak_end + 1))
+      if [ $ak_end -gt 1 ]; then
+        rm -f $ak_t
+        ak_m=$(ts_up_failure $ak_g "$ak_bs")
+        log "$ak_g: the key login failed: $ak_m"
+        echo "TSFAIL=failed $ak_m"; return 1
+      fi
+    fi
+    if [ $ak_w -ge $((TS_KEY_WAIT + 5)) ]; then
+      rm -f $ak_t
+      echo "TSFAIL=timeout the Tailscale login did not finish in time (the node is ${ak_bs:-not answering})"; return 1
+    fi
+  done
+}
+
+# wifi_mac: the phone's factory Wi-Fi MAC from each place it may be kept, "<source> <value>" per line, the most
+# reliable first (the app picks the first that is a real, globally administered MAC): Samsung's EFS copy, the
+# bootloader's property, Qualcomm's persist file, and wlan0 itself (randomized while connected to a network that
+# uses a private MAC).
+wifi_mac() {
+  for wm_f in /efs/wifi/.mac.info /mnt/vendor/efs/wifi/.mac.info; do
+    [ -r $wm_f ] && echo "efs $(head -c 64 $wm_f | tr -d '\r\n\t ')"
+  done
+  for wm_p in ro.boot.wifimacaddr persist.vendor.wifi.mac ro.vendor.wifimac; do
+    wm_v=$(getprop $wm_p 2>/dev/null); [ -n "$wm_v" ] && echo "prop $wm_v"
+  done
+  for wm_f in /persist/wlan_mac.bin /mnt/vendor/persist/wlan_mac.bin; do
+    [ -r $wm_f ] && sed -n 's/^Intf0MacAddress=/qcom /p' $wm_f | head -1
+  done
+  wm_v=$(cat $SYS/class/net/wlan0/address 2>/dev/null); [ -n "$wm_v" ] && echo "sys $wm_v"
+  return 0
+}
+
 # ts_install <package.tgz> <sha256>: the official static linux/arm64 package -> $TSD/bin.
 ts_install() {
   [ -f "$1" ] || { echo "ERROR: $1 not found"; return 1; }
@@ -690,8 +810,10 @@ ts_install() {
   echo "OK $in_v"
 }
 
-# ts_logout <group>: sign the instance out of the tailnet and forget it.
+# ts_logout <group>: sign the instance out of the tailnet and forget it (its kept name too). TSID: the node's id, when
+# it was known (the management server deletes the machine by it).
 ts_logout() {
+  lo_id=$(awk '{print $1; exit}' $TSD/$1/self 2>/dev/null)
   if [ -f $TSD/$1/slot ] && ts_bin_ok; then
     ts_daemon_ok $1 || ts_net_up $1 >/dev/null 2>&1
     tsc $1 logout >/dev/null 2>&1
@@ -699,6 +821,7 @@ ts_logout() {
   ts_down $1
   rm -rf $TSD/$1
   ts_idle
+  [ -n "$lo_id" ] && echo "TSID=$lo_id"
   echo "OK"
 }
 
@@ -1630,6 +1753,24 @@ status() {
       x_bs=$(cat $TSD/$x_g/bstate 2>/dev/null || echo -)
       [ "$x_ip" != - ] && echo "EXIT $x_g $(cat $TSD/$x_g/route 2>/dev/null || echo fallback) $x_bs $x_ip"
       [ "$x_sn" = 1 ] && echo "SUBNET $x_g $(group_field "$x_g" 4) $(cat $TSD/$x_g/subnetok 2>/dev/null || echo 0) $x_bs"
+    done < $ST/cfg/ts.conf
+  fi
+  # Per group with an instance (ts.conf):
+  #   TSNODE <group> <state|down> <node id|-> <tailnet ip|-> <host name|-> <exit node online 0|1|->
+  #   TSNODEURL <group> <login URL>   (while it waits for a login)
+  # Its id, address and name as of its last sign-in seen: kept while the node is down.
+  if [ -s $ST/cfg/ts.conf ]; then
+    while read -r y_g y_ip y_sn y_rest; do
+      case "$y_g" in ''|\#*) continue ;; esac
+      y_bs=down; [ "$s_state" = running ] && y_bs=$(cat $TSD/$y_g/bstate 2>/dev/null || echo down)
+      y_id=-; y_a=-; y_h=-
+      [ -r $TSD/$y_g/self ] && read -r y_id y_a y_h y_x < $TSD/$y_g/self
+      y_on=-; [ "$y_ip" != - ] && [ "$s_state" = running ] && y_on=$(cat $TSD/$y_g/exiton 2>/dev/null || echo -)
+      echo "TSNODE $y_g $y_bs ${y_id:--} ${y_a:--} ${y_h:--} ${y_on:--}"
+      if [ "$y_bs" = NeedsLogin ]; then
+        y_u=$(sed -n 's/.*"AuthURL": "\(https:[^"]*\)".*/\1/p' $TSD/$y_g/status.json $TSD/$y_g/up.json 2>/dev/null | head -1)
+        [ -n "$y_u" ] && echo "TSNODEURL $y_g $y_u"
+      fi
     done < $ST/cfg/ts.conf
   fi
   # The access policy the firewall runs (ACL_REV, ACL_ERR) and what it and the USB links' part left out (ACL_SKIP).
@@ -2903,6 +3044,8 @@ case "$1" in
   ts-down)    ts_lock "$2"; ts_down "$2"; ts_unlock "$2"; ts_idle; echo "OK" ;;
   ts-logout)  ts_lock "$2"; ts_logout "$2" ;;
   ts-gc)      ts_gc "$2" ;;
+  ts-authkey) ts_authkey "$2" "$3" "$4" ;;
+  wifi-mac)   wifi_mac ;;
   daemon) daemon ;;
   usb)    shift; usb_cmd "$@" ;;
   acl)    acl_cmd "$2" ;;

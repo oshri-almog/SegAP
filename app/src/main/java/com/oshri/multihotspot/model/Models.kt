@@ -491,9 +491,12 @@ data class EngineStatus(
     val aclSkipped: List<String> = emptyList(),
     /** Why the engine couldn't apply the share at all ("" = it could). */
     val aclError: String = "",
+    /** Root engine: every group's Tailscale instance (exit node / shared subnet) and who it is in the tailnet. */
+    val tsNodes: List<TsNodeStatus> = emptyList(),
 ) {
     fun exit(groupId: String): ExitStatus? = exits.firstOrNull { it.groupId == groupId }
     fun subnet(groupId: String): SubnetStatus? = subnets.firstOrNull { it.groupId == groupId }
+    fun tsNode(groupId: String): TsNodeStatus? = tsNodes.firstOrNull { it.groupId == groupId }
 
     companion object {
         fun parse(output: String): EngineStatus {
@@ -503,6 +506,7 @@ data class EngineStatus(
             val exits = mutableListOf<ExitStatus>()
             val subnets = mutableListOf<SubnetStatus>()
             val aclSkipped = mutableListOf<String>()
+            val tsNodes = mutableListOf<TsNodeStatus>()
             var inLog = false
             for (raw in output.lineSequence()) {
                 val line = raw.trimEnd()
@@ -532,6 +536,22 @@ data class EngineStatus(
                             groupId = p[1], active = p[2] == "active",
                             backendState = p[3].takeIf { it != "-" } ?: "", nodeIp = p[4],
                         )
+                    }
+                    line.startsWith("TSNODE ") -> {
+                        // TSNODE <group> <state|down> <node id|-> <tailnet ip|-> <host name|-> <exit node online 0|1|->
+                        val p = line.split(" ")
+                        fun opt(i: Int) = p.getOrNull(i)?.takeIf { it != "-" && it.isNotEmpty() }
+                        if (p.size >= 3) tsNodes += TsNodeStatus(
+                            groupId = p[1], state = p[2], nodeId = opt(3), ip = opt(4), hostname = opt(5),
+                            exitOnline = opt(6)?.let { it == "1" },
+                        )
+                    }
+                    line.startsWith("TSNODEURL ") -> {
+                        val p = line.split(" ")
+                        if (p.size >= 3 && p[2].startsWith("https://")) {
+                            val i = tsNodes.indexOfFirst { it.groupId == p[1] }
+                            if (i >= 0) tsNodes[i] = tsNodes[i].copy(authUrl = p[2])
+                        }
                     }
                     // ACL_SKIP <rule id>: <why>
                     line.startsWith("ACL_SKIP ") -> line.removePrefix("ACL_SKIP ").trim().takeIf { it.isNotEmpty() }?.let { aclSkipped += it }
@@ -579,7 +599,7 @@ data class EngineStatus(
                     }
                 }
             }
-            return s.copy(clients = clients, log = log, exits = exits, subnets = subnets, aclSkipped = aclSkipped.distinct())
+            return s.copy(clients = clients, log = log, exits = exits, subnets = subnets, aclSkipped = aclSkipped.distinct(), tsNodes = tsNodes)
         }
     }
 }
@@ -608,6 +628,22 @@ data class PhoneHotspotSupport(
     val samsung: Boolean = false,
     /** 5 GHz channels allowed for a hotspot here (empty = none or unknown). */
     val channels5: List<Int> = emptyList(),
+)
+
+/**
+ * Engine's view of one group's Tailscale instance: its state (tailscaled's BackendState, or "down"), and who it is in
+ * the tailnet as of its last sign-in seen (kept while it is down: the management server matches its machine by it).
+ */
+data class TsNodeStatus(
+    val groupId: String,
+    val state: String,
+    val nodeId: String? = null,
+    val ip: String? = null,
+    val hostname: String? = null,
+    /** The group's exit node is online (null: no exit node, or not known). */
+    val exitOnline: Boolean? = null,
+    /** The login link while it waits for a login. */
+    val authUrl: String? = null,
 )
 
 /** Engine's view of one group shared with the tailnet (as of its watchdog's last pass). */

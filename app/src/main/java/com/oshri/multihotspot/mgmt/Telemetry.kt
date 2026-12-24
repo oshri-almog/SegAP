@@ -162,13 +162,58 @@ object Telemetry {
             .put("error", error)
     }
 
-    /** `status.get`'s answer: a `tel` without "t" and "seq". [acl]: what [acl] reports, if anything. */
-    fun body(time: Long, watch: Boolean, phone: JSONObject, rc32: List<Rc32Link>, acl: JSONObject? = null): JSONObject = JSONObject()
+    const val MAX_TS = 16
+
+    /**
+     * The networks' Tailscale nodes (`ts`, server/PROTOCOL.md; the root engine's instances for an exit node or a shared
+     * subnet): what the engine reports for each, with the network's exit node and shared subnet. [applied]: the config
+     * the running hotspot was started with. Empty with the Shizuku engine (it has no such nodes).
+     */
+    fun ts(config: HotspotConfig, applied: HotspotConfig?, status: EngineStatus, backend: BackendKind?): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        if (backend == BackendKind.SHIZUKU) return out
+        val c = if (status.state == EngineState.RUNNING) applied ?: config else config
+        status.tsNodes.take(MAX_TS).forEach { n ->
+            val g = c.group(n.groupId) ?: config.group(n.groupId)
+            val exit = status.exit(n.groupId)
+            val subnet = status.subnet(n.groupId)
+            val exitIp = exit?.nodeIp ?: g?.exitNodeIp?.takeIf { g.usesExitNode }
+            out.put(JSONObject()
+                .put("group", n.groupId.take(64))
+                .put("state", n.state.take(40))
+                .put("nodeId", n.nodeId?.take(64) ?: JSONObject.NULL)
+                .put("hostname", n.hostname?.take(80) ?: JSONObject.NULL)
+                .put("ip", n.ip?.take(64) ?: JSONObject.NULL)
+                .put("authUrl", n.authUrl?.takeIf { n.state == "NeedsLogin" }?.take(400) ?: JSONObject.NULL)
+                .put("exit", if (exitIp == null) JSONObject.NULL else JSONObject()
+                    .put("ip", exitIp.take(64))
+                    .put("name", g?.exitNodeName?.takeIf { it.isNotBlank() }?.take(80) ?: JSONObject.NULL)
+                    .put("online", n.exitOnline ?: JSONObject.NULL)
+                    .put("active", exit?.active ?: false))
+                .put("subnet", when {
+                    subnet != null -> JSONObject().put("cidr", subnet.subnet.take(64)).put("approved", subnet.approved)
+                    g?.shareSubnet == true -> JSONObject().put("cidr", g.networkCidr).put("approved", JSONObject.NULL)
+                    else -> JSONObject.NULL
+                })
+                .put("version", status.tailscaleVersion.takeIf { it.isNotBlank() }?.take(40) ?: JSONObject.NULL)
+                .put("error", if (n.state == "down" && status.state != EngineState.RUNNING) "the hotspot is off" else JSONObject.NULL))
+        }
+        return out
+    }
+
+    /**
+     * `status.get`'s answer: a `tel` without "t" and "seq". [acl]: what [acl] reports, [ts]: what [ts] does, if
+     * anything.
+     */
+    fun body(
+        time: Long, watch: Boolean, phone: JSONObject, rc32: List<Rc32Link>, acl: JSONObject? = null, ts: org.json.JSONArray? = null,
+    ): JSONObject = JSONObject()
         .put("time", time)
         .put("watch", watch)
         .put("phone", phone)
         .put("rc32", org.json.JSONArray().apply { rc32.take(MAX_RC32).forEach { put(rc32(it)) } })
         .apply { if (acl != null) put("acl", acl) }
+        .apply { if (ts != null) put("ts", ts) }
 
     /** A `tel` from [body] (which it changes). */
     fun tel(seq: Long, body: JSONObject): JSONObject = body.put("t", "tel").put("seq", seq)

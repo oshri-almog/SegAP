@@ -135,6 +135,38 @@ class Engine(private val context: Context) {
         RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 90_000)
     }
 
+    /**
+     * Signs the group's instance in with the management server's one-off auth [key] under [hostname] (kept for its
+     * later logins), waiting for the login ([TsKeyLogin]). The key goes in a file of the app's own, never on the
+     * command line; the engine deletes it at once, and so does this, whatever happens.
+     */
+    suspend fun tailscaleAuthKey(groupId: String, key: String, hostname: String?): TsKeyLogin.Outcome {
+        installScript()
+        val f = File(context.filesDir, "tskey-" + java.util.UUID.randomUUID().toString())
+        return try {
+            f.writeText(key.trim() + "\n")
+            f.setReadable(false, false); f.setReadable(true, true)
+            val r = RootShell.run(TsKeyLogin.command(script.absolutePath, groupId, f.absolutePath, hostname), TsKeyLogin.ROOT_TIMEOUT_MS)
+            TsKeyLogin.parse(r.exitCode, r.output, key)
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** [tailscaleLogout] for the management server: the node's id when it was known (it deletes the machine by it). */
+    suspend fun tailscaleSignOut(groupId: String): String? {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 90_000)
+        return r.output.lineSequence().firstOrNull { it.startsWith("TSID=") }?.substringAfter('=')?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** The phone's factory Wi-Fi MAC ([WifiMac]); null when it can't be found. */
+    suspend fun wifiMac(): String? {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} wifi-mac", 15_000)
+        return if (r.exitCode < 0) null else WifiMac.parse(r.output)
+    }
+
     // ---- USB part: RC32 boards on the phone's USB port (independent of the hotspot; see mh_engine.sh "usb")
 
     /**

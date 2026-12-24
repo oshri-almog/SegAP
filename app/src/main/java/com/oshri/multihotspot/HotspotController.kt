@@ -173,6 +173,7 @@ object HotspotController {
         attemptedStore = ConfigStore(File(appContext.filesDir, "attempted.json"))
         prefs = Prefs(appContext)
         engine = Engine(appContext)
+        wifiMac = runCatching { wifiMacFile().takeIf { it.exists() }?.readText()?.let { com.oshri.multihotspot.engine.WifiMac.normalize(it) } }.getOrNull()
         rootBackend = RootBackend(engine)
         shizukuBackend = ShizukuBackend(appContext)
         Rc32Manager.init(appContext)
@@ -522,6 +523,7 @@ object HotspotController {
         }
         // Whatever engine the hotspot uses: USB links only need root.
         refreshUsb()
+        ensureWifiMac()
         lastRefreshAt = SystemClock.elapsedRealtime()
     }
 
@@ -724,6 +726,40 @@ object HotspotController {
     }
 
     /** Signs the group's instance out of the tailnet and forgets it (network deleted or signed out). */
+    /**
+     * The management server's key login of [groupId]'s node (ts.authkey); null without root. Root is asked as a start
+     * asks it ([rootForRequest]).
+     */
+    suspend fun tsAuthKey(groupId: String, key: String, hostname: String?): com.oshri.multihotspot.engine.TsKeyLogin.Outcome? {
+        if (!rootForRequest()) return null
+        val r = engine.tailscaleAuthKey(groupId, key, hostname)
+        appScope.launch { refresh(probeRoot = appVisible) }
+        return r
+    }
+
+    /** ts.logout: [groupId]'s node signed out and forgotten; its node id when it was known. */
+    suspend fun tsLogout(groupId: String): String? = engine.tailscaleSignOut(groupId).also { appScope.launch { refresh(probeRoot = appVisible) } }
+
+    /**
+     * The phone's factory Wi-Fi MAC (hello's device.mac): read with root once per process, kept in a file so the first
+     * hello after a restart has it too. null: not known (yet).
+     */
+    @Volatile var wifiMac: String? = null
+        private set
+    private var wifiMacRead = false
+
+    private fun wifiMacFile() = File(appContext.filesDir, "wifi_mac")
+
+    private suspend fun ensureWifiMac() {
+        if (wifiMacRead || _root.value != true) return
+        wifiMacRead = true
+        val m = engine.wifiMac() ?: return
+        if (m != wifiMac) {
+            wifiMac = m
+            runCatching { wifiMacFile().writeText(m + "\n") }
+        }
+    }
+
     fun tailscaleLogoutAsync(groupId: String) {
         if (_root.value != true) return // instances only exist with root (ts-gc cleans up later otherwise)
         appScope.launch { engine.tailscaleLogout(groupId) }
