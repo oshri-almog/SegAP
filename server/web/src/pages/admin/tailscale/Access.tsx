@@ -58,13 +58,22 @@ function yesNo(v: boolean | null): string {
 
 /* ---------------------------------------------------------------- API access */
 
+/** What the credential may do with the tailnet policy file (the access policy's SegAP block), in words. */
+export function policyFileText(a: Pick<TsApiCredentialView, "canReadPolicy" | "canWritePolicy">): string {
+  if (a.canReadPolicy === undefined && a.canWritePolicy === undefined) return "Unknown (the server did not say)";
+  if (a.canWritePolicy) return "Reads and writes it: the access policy writes its SegAP block there";
+  if (a.canReadPolicy) return "Reads it, can't write it: the access policy shows its block for copying (add Policy File: Write to write it)";
+  return "No access: the access policy can't read or write its block (add Policy File: Write)";
+}
+
 /** No API access stored: what it adds. */
 function ApiAccessNone({ onAdd }: { onAdd: () => void }) {
   return (
     <Stack gap="sm">
       <Text size="sm">
         Without API access this page still shows this server's status and the machines it can see. With it you can also see machines waiting for approval;
-        approve, rename and remove machines; turn key expiry off; and let this server log itself back in.
+        approve, rename and remove machines; turn key expiry off; let this server log itself back in; and let the access policy write its block in the tailnet
+        policy file.
       </Text>
       <Group>
         <Button onClick={onAdd}>Add API access…</Button>
@@ -107,6 +116,12 @@ function ApiAccessSet({ a, onReplace }: { a: TsApiCredentialView; onReplace: () 
             "Can",
             <Text size="sm">
               {part(a.canRead, "read machines")} · {part(a.canAct, "approve, rename, remove")} · {part(a.canMint, "log this server back in")}
+            </Text>,
+          ],
+          [
+            "Policy file",
+            <Text size="sm">
+              {policyFileText(a)}
             </Text>,
           ],
           ["Saved", <Saved by={a.savedBy} at={a.savedAt} />],

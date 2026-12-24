@@ -613,8 +613,9 @@ export function ApiAccessDialog({ onClose }: { onClose: () => void }) {
             {kind === "oauth" ? (
               <>
                 <Hint>
-                  In the Tailscale admin console: Settings → Trust credentials → Credential → OAuth. Scopes: Devices → Core: Write, and Keys → Auth Keys: Write. Tag:
-                  tag:segap-mgmt (it must be in your tailnet policy's tagOwners first). Copy the client secret: it is shown once.
+                  In the Tailscale admin console: Settings → Trust credentials → Credential → OAuth. Scopes: Devices → Core: Write, and Keys → Auth Keys: Write;
+                  for the access policy to write its block in the tailnet policy file, also Policy File: Write. Tag: tag:segap-mgmt (it must be in your tailnet
+                  policy's tagOwners first). Copy the client secret: it is shown once.
                 </Hint>
                 <Anchor href={TS_TRUST_URL} target="_blank" rel="noreferrer" size="sm">
                   <Group gap={4} component="span">
