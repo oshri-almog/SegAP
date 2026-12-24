@@ -5,12 +5,12 @@
  * them, with "Renumber now". Admins change it (GET /addressing for everyone; PUT /addressing and POST
  * /addressing/renumber for admins); it sits in Admin → Settings and, read-only for the others, at /address-plan.
  */
-import { Alert, Anchor, Badge, Button, Group, List, Stack, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Group, List, Stack, Table, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconArrowsShuffle, IconCircleCheck, IconInfoCircle, IconX } from "@tabler/icons-react";
+import { IconArrowsShuffle, IconInfoCircle, IconX } from "@tabler/icons-react";
 import { addressPlanPutSchema, DEFAULT_ADDRESS_POOL, type AddressPlanDevice, type AddressPlanView, type RenumberResult } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../../api/client";
 import { notifySuccess } from "../../api/errors";
@@ -19,6 +19,7 @@ import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { InfoAlert, KeyValue, Mono, QueryView, SectionCard } from "../../components/common";
 import { moveText } from "../../lib/addressPlan";
+import { IssuesBadge } from "./IssuesBadge";
 
 /** What turning the plan on does, in plain words (the confirm dialog and the card say it). */
 export function WhatTurningOnDoes({ pool }: { pool: string }) {
@@ -140,21 +141,6 @@ function NetworkLine({ n }: { n: AddressPlanDevice["networks"][number] }) {
         </Text>
       ))}
     </Stack>
-  );
-}
-
-export function IssuesBadge({ count, tip }: { count: number; tip?: ReactNode }) {
-  const badge = (
-    <Badge size="sm" variant="light" color={count ? "red" : "teal"} tt="none" leftSection={count ? <IconAlertTriangle size={12} /> : <IconCircleCheck size={12} />}>
-      {count ? `${count} issue${count === 1 ? "" : "s"}` : "no issues"}
-    </Badge>
-  );
-  return tip && count ? (
-    <Tooltip label={tip} withArrow multiline maw={480} style={{ whiteSpace: "pre-line" }}>
-      {badge}
-    </Tooltip>
-  ) : (
-    badge
   );
 }
 

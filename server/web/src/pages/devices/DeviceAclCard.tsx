@@ -11,7 +11,7 @@ import { Link } from "react-router";
 import { useDeviceAcl } from "../../api/hooks";
 import { InfoAlert, KeyValue, Mono, QueryView, RelativeTime, SectionCard } from "../../components/common";
 import type { PhoneConfig } from "../../lib/phoneConfig";
-import { reportedText } from "../policy/CheckResult";
+import { reportedText } from "../../lib/policy";
 
 /** A selector of the share in this device's words ("Crew", "printer on Crew", "the internet"). */
 export function selectorText(s: AclSelector, config: PhoneConfig | null): string {

@@ -7,6 +7,7 @@ import {
   POLICY_MAX_TARGETS,
   portProblem,
   targetKind,
+  type AclStatus,
   type Policy,
   type PolicyRule,
   type PolicyTargetOption,
@@ -193,6 +194,15 @@ export function problemPlace(path: string, policy: Policy): string {
   const s = /^sets\.([^[]+)(?:\[(\d+)\])?$/.exec(path);
   if (s) return `Set ${s[1]}${s[2] !== undefined ? `, entry ${Number(s[2]) + 1}` : ""}`;
   return path;
+}
+
+/** What a device said about its share (telemetry `acl`), in words. */
+export function reportedText(s: AclStatus | null): { text: string; color?: string } {
+  if (!s) return { text: "nothing reported yet", color: "dimmed" };
+  if (s.error) return { text: `not applied: ${s.error}`, color: "red" };
+  if (!s.applied) return { text: "not applied", color: "orange" };
+  const skipped = s.skipped.length ? `, ${s.skipped.length} skipped` : "";
+  return { text: `applied ${s.rules} rule${s.rules === 1 ? "" : "s"}${s.rev ? ` (${s.rev.slice(0, 8)})` : ""}${skipped}`, color: s.skipped.length ? "orange" : undefined };
 }
 
 /** What a device's share means for it, in words. */

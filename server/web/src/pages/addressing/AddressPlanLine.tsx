@@ -10,7 +10,7 @@ import { useAddressPlan } from "../../api/hooks";
 import { Mono } from "../../components/common";
 import { addressingBlock, nextFreeSubnet } from "../../lib/addressPlan";
 import type { PhoneConfig } from "../../lib/phoneConfig";
-import { IssuesBadge } from "./AddressPlanPanel";
+import { IssuesBadge } from "./IssuesBadge";
 
 export function AddressPlanLine({ deviceId, config, editor = false }: { deviceId: string; config?: PhoneConfig | null; editor?: boolean }) {
   const plan = useAddressPlan();

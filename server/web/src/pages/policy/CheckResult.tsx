@@ -5,21 +5,12 @@
  */
 import { Alert, Anchor, Badge, Box, Group, List, Stack, Text, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconInfoCircle } from "@tabler/icons-react";
-import type { AclStatus, Policy, PolicyCheckResult, PolicyDeviceShare } from "@segap/shared";
+import type { Policy, PolicyCheckResult, PolicyDeviceShare } from "@segap/shared";
 import { Link } from "react-router";
 import { DataTable } from "../../components/DataTable";
 import { TextDiffView } from "../../components/DiffView";
 import { CopyIcon, Mono, TextBlock } from "../../components/common";
-import { ENFORCEMENT_WORDS, problemPlace } from "../../lib/policy";
-
-/** What a device said about its share, in words. */
-export function reportedText(s: AclStatus | null): { text: string; color?: string } {
-  if (!s) return { text: "nothing reported yet", color: "dimmed" };
-  if (s.error) return { text: `not applied: ${s.error}`, color: "red" };
-  if (!s.applied) return { text: "not applied", color: "orange" };
-  const skipped = s.skipped.length ? `, ${s.skipped.length} skipped` : "";
-  return { text: `applied ${s.rules} rule${s.rules === 1 ? "" : "s"}${s.rev ? ` (${s.rev.slice(0, 8)})` : ""}${skipped}`, color: s.skipped.length ? "orange" : undefined };
-}
+import { ENFORCEMENT_WORDS, problemPlace, reportedText } from "../../lib/policy";
 
 export function EnforcementBadge({ value }: { value: PolicyDeviceShare["enforcement"] }) {
   const w = ENFORCEMENT_WORDS[value];
