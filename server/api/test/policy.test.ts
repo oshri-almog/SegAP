@@ -163,6 +163,17 @@ describe("applying", () => {
     expect(share.json.pushedRev).toBe(cfgOf(router)["acl"].rev);
     const hist = await t.api("GET", `/api/v1/devices/${ids.router}/config/history`, undefined, "view");
     expect(hist.json.revisions[0].summary).toContain("access policy share");
+    // the device reports what it applied (telemetry `acl`), and the server keeps it
+    const rev = cfgOf(router)["acl"].rev;
+    router.telHook = (snap) => ({ ...snap, acl: { rev, rules: 2, applied: true, skipped: ["x#1: no lease yet"], error: "" } });
+    router.sendTel();
+    const reported = await waitFor(async () => {
+      const a = (await t.api("GET", `/api/v1/devices/${ids.router}/acl`, undefined, "view")).json;
+      return a.status ? a : null;
+    }, "the router's acl report");
+    expect(reported.status).toMatchObject({ rev, rules: 2, applied: true, skipped: ["x#1: no lease yet"] });
+    expect(reported.statusAt).not.toBeNull();
+    router.telHook = null;
     // the tailnet block went into the grants list; the tailnet's own policy is as it was
     expect(tn.text).toContain(`\t\t${MARK_BEGIN} rev 1`);
     expect(tn.text.replace(findBlock(tn.text)!.text + "\n", "")).toBe(OWN_POLICY);
