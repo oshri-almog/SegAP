@@ -43,6 +43,11 @@ export async function claims(ctx: Ctx): Promise<Claim[]> {
       const nodeId = typeof n["nodeId"] === "string" ? n["nodeId"] : null;
       if (!nodeId) continue;
       const gid = String(n["group"] ?? "");
+      // a router's own node (P5b) is reported as the group "router": the device's own machine, no network in its name
+      if (gid === "router") {
+        out.push({ nodeId, deviceId: r.id, deviceName: r.name, kind: "device", network: null, name: segapMachineName(r.name, suffix) });
+        continue;
+      }
       const g = groups.find((x) => x["id"] === gid);
       const network = typeof g?.["name"] === "string" && g["name"] ? (g["name"] as string) : gid;
       out.push({ nodeId, deviceId: r.id, deviceName: r.name, kind: "network", network, name: segapMachineName(r.name, suffix, network),

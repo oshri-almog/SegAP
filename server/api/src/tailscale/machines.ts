@@ -77,6 +77,14 @@ export function planMachines(claims: readonly Claim[], machines: readonly Machin
   const plan: MachinePlan = { rows: [], renames: [], removals: [], approvals: [], migrations: [] };
   const byNode = new Map(claims.map((c) => [c.nodeId, c]));
   const taken = new Set(machines.map((m) => m.name));
+  // one machine per name: when two claim the same one (an old identity still reported), the online one gets it
+  const wanted = new Set<string>();
+  const order = [...machines].sort((a, b) => Number(b.online) - Number(a.online));
+  const winner = new Map<string, string>();
+  for (const m of order) {
+    const c = byNode.get(m.nodeId);
+    if (c && m.tags.includes(SEGAP_NODE_TAG) && !winner.has(c.name)) winner.set(c.name, m.nodeId);
+  }
   const poolC = pool ? normCidr(pool) : null;
   for (const m of machines) {
     const tagged = m.tags.includes(SEGAP_NODE_TAG);
@@ -96,7 +104,10 @@ export function planMachines(claims: readonly Claim[], machines: readonly Machin
       if (tagged && m.name !== c.name) {
         row.status = "rename";
         // another machine has the name (an old node): rename once it's gone
-        if (!taken.has(c.name)) plan.renames.push({ nodeId: m.nodeId, from: m.name, to: c.name });
+        if (!taken.has(c.name) && winner.get(c.name) === m.nodeId && !wanted.has(c.name)) {
+          wanted.add(c.name);
+          plan.renames.push({ nodeId: m.nodeId, from: m.name, to: c.name });
+        }
       }
       if (tagged && poolC) {
         const enabled = new Set(m.enabledRoutes.map((r) => normCidr(r) ?? r));
@@ -120,7 +131,8 @@ export function planMachines(claims: readonly Claim[], machines: readonly Machin
   // after removals, a rename waiting for a removed machine's name can go too
   const freed = new Set(plan.removals.map((r) => machines.find((m) => m.nodeId === r.nodeId)?.name));
   for (const row of plan.rows) {
-    if (row.status === "rename" && row.expectedName && freed.has(row.expectedName) && !plan.renames.some((r) => r.nodeId === row.nodeId)) {
+    if (row.status === "rename" && row.expectedName && freed.has(row.expectedName) && winner.get(row.expectedName) === row.nodeId
+      && !plan.renames.some((r) => r.nodeId === row.nodeId || r.to === row.expectedName)) {
       plan.renames.push({ nodeId: row.nodeId, from: row.name, to: row.expectedName });
     }
   }

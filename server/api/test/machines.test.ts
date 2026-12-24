@@ -64,7 +64,9 @@ beforeAll(async () => {
   const e = await t.api("POST", "/api/v1/enrollments", { name: "Depot router" });
   router = new SimAgent({ server: t.base, name: "Depot router", platform: "openwrt", intervalS: 3600 });
   router.helloHook = (h) => ({ ...h, device: { ...(h["device"] as object), mac: "0E:5E:A1:20:7C:33" } });
-  router.telHook = (snap) => ({ ...snap, ts: [{ group: "g2", state: "Running", nodeId: "nGUESTS", hostname: "segap-guests", ip: "100.64.9.2" }] });
+  router.telHook = (snap) => ({ ...snap, ts: [{ group: "g2", state: "Running", nodeId: "nGUESTS", hostname: "segap-guests", ip: "100.64.9.2" },
+    // the router node (P5b) as segapd reports it: the group "router"
+    { group: "router", state: "Running", nodeId: "nROUTER", hostname: "depot-router" }] });
   await router.enroll(e.json.code);
   await router.connect();
   routerId = router.opts.deviceId!;
