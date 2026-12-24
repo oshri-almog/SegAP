@@ -26,6 +26,17 @@ type TelBody struct {
 	Router  *RouterTel  `json:"router"`
 	Uplinks []UplinkTel `json:"uplinks"`
 	Ts      []TsTel     `json:"ts"`
+	// Acl is what the router applied of the access policy's share (left out without a share).
+	Acl *AclTel `json:"acl,omitempty"`
+}
+
+// AclTel is the access policy's report (server/ACCESS-POLICY.md, "What devices report").
+type AclTel struct {
+	Rev     string   `json:"rev"`
+	Rules   int      `json:"rules"`
+	Applied bool     `json:"applied"`
+	Skipped []string `json:"skipped"`
+	Error   string   `json:"error"`
 }
 
 // PhoneTel is the phone part: SegAP's state, the Wi-Fi clients, no battery, the fixed location.
@@ -164,6 +175,7 @@ const (
 	maxRadios  = 8
 	maxUplinks = 16
 	maxTs      = 16
+	maxSkipped = 64
 )
 
 // str is a clipped string, nil when empty.
@@ -217,6 +229,7 @@ func BuildTel(in TelInputs) TelBody {
 	b.Router = routerPart(in)
 	b.Uplinks = uplinks(in.Ifaces)
 	b.Ts = tsPart(in.Config, in.Nodes)
+	b.Acl = aclPart(in.Status.Acl)
 	if n := in.RouterNode; n != nil {
 		// First, so the limit never drops it.
 		t := TsTel{Group: ts.RouterID, State: clip(n.State, 40), Hostname: str(n.Hostname, 80), IP: str(n.IP, 64), Version: str(n.Version, 40),
@@ -495,4 +508,20 @@ func (r *RateTracker) Apply(nowMs int64, clients []status.Client) map[string][2]
 		}
 	}
 	return out
+}
+
+// aclPart is the access policy's report within limits: the first 64 skipped rules (the last line says how many more).
+func aclPart(a *status.Acl) *AclTel {
+	if a == nil {
+		return nil
+	}
+	t := &AclTel{Rev: clip(a.Rev, 64), Rules: a.Rules, Applied: a.Applied, Skipped: []string{}, Error: clip(a.Error, 400)}
+	for i, s := range a.Skipped {
+		if i == maxSkipped-1 && len(a.Skipped) > maxSkipped {
+			t.Skipped = append(t.Skipped, strconv.Itoa(len(a.Skipped)-i)+" more")
+			break
+		}
+		t.Skipped = append(t.Skipped, clip(s, 300))
+	}
+	return t
 }

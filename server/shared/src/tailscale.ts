@@ -106,6 +106,9 @@ export interface TsApiCredentialView {
   canRead: boolean; canAct: boolean; canMint: boolean;
   /** Reads auth keys (a stored key's expiry and settings): Keys → Auth Keys, or an access token. */
   canReadKeys: boolean;
+  /** Reads / writes the tailnet policy file (the access policy's SegAP block): Policy File, or an access token. */
+  canReadPolicy?: boolean;
+  canWritePolicy?: boolean;
 }
 export interface TsAuthKeyView {
   keyId: string; key: typeof SECRET_MASK; expiresAt: string | null;

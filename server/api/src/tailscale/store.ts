@@ -227,7 +227,7 @@ export function credentialsView(row: TsRow, names: { api: string | null; authkey
       expiresAt: iso(row.api_expires_at), savedAt: iso(row.api_saved_at ?? row.updated_at)!, savedBy: names.api,
       lastOkAt: iso(row.api_last_ok_at),
       lastError: row.api_unusable ? "The stored secret cannot be decrypted (MGMT_SECRET_KEY changed?): store it again" : row.api_last_error,
-      canRead: a.canRead, canAct: a.canAct, canMint: a.canMint, canReadKeys: a.canReadKeys,
+      canRead: a.canRead, canAct: a.canAct, canMint: a.canMint, canReadKeys: a.canReadKeys, canReadPolicy: a.canReadPolicy, canWritePolicy: a.canWritePolicy,
     };
   }
   let authKey: TsAuthKeyView | null = null;

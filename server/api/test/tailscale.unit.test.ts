@@ -181,14 +181,19 @@ describe("apiAbility", () => {
   });
   it("an OAuth client: its scopes and tags", () => {
     const row = newTsRow({ api_kind: "oauth", api_scopes: ["devices:core", "auth_keys"], api_tags: [TAG] });
-    expect(apiAbility(row, NOW)).toEqual({ configured: true, kind: "oauth", expired: false, canRead: true, canAct: true, canMint: true, canReadKeys: true, tags: [TAG] });
+    expect(apiAbility(row, NOW)).toEqual({ configured: true, kind: "oauth", expired: false, canRead: true, canAct: true, canMint: true, canReadKeys: true, tags: [TAG],
+      canReadPolicy: false, canWritePolicy: false });
     expect(apiAbility({ ...row, api_scopes: ["devices:core:read"] }, NOW)).toMatchObject({ canRead: true, canAct: false, canMint: false });
+    // the access policy's tailnet block: the policy file scope (read, or write)
+    expect(apiAbility({ ...row, api_scopes: ["devices:core", "policy_file:read"] }, NOW)).toMatchObject({ canReadPolicy: true, canWritePolicy: false });
+    expect(apiAbility({ ...row, api_scopes: ["devices:core", "policy_file"] }, NOW)).toMatchObject({ canReadPolicy: true, canWritePolicy: true });
     // minting for re-login needs the client's tags
     expect(apiAbility({ ...row, api_tags: [] }, NOW).canMint).toBe(false);
   });
   it("an access token: its user's rights when no scopes are known; nothing once expired; never mints for re-login", () => {
     const row = newTsRow({ api_kind: "token", api_scopes: [], api_tags: [TAG], api_expires_at: at(DAY) });
-    expect(apiAbility(row, NOW)).toMatchObject({ canRead: true, canAct: true, canMint: false, canReadKeys: true, tags: [], expired: false });
+    expect(apiAbility(row, NOW)).toMatchObject({ canRead: true, canAct: true, canMint: false, canReadKeys: true, tags: [], expired: false,
+      canReadPolicy: true, canWritePolicy: true });
     expect(apiAbility({ ...row, api_expires_at: at(-1) }, NOW)).toMatchObject({ expired: true, canRead: false, canAct: false, canReadKeys: false });
   });
 });

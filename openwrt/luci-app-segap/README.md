@@ -153,6 +153,10 @@ installs firmware (`board_fw`), and tests and saves SegAP's login for the board 
 
 It lists the networks, with a switch to turn each on or off, and lets you add, edit or delete one.
 
+A new network gets the next free 192.168.N.0/24. On a router whose networks the management server numbers (the
+config key `addressing`, see `../../server/ADDRESS-PLAN.md`), it gets the lowest free /24 of the router's block
+instead (shown above *Add network*), and the server moves networks outside the block into it.
+
 The editor has every field of a network:
 
 - name and password (with a "Generate" button), and on/off;

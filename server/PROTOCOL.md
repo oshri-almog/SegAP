@@ -432,6 +432,36 @@ reconnecting: the agent keeps its usual backoff.
 The server cancels an arm once it has confirmed the group itself, or when it decides not to confirm (a unit refused,
 the job stopped). Close code 4001 (revoked) drops every arm without sending anything; other close codes keep them.
 
+### The access policy (cap `acl`)
+
+A phone or router that enforces the fleet-wide access policy (ACCESS-POLICY.md) sends the capability `acl` in its
+`hello`. The server then puts the device's share of the policy into its configuration as the top-level key `acl`
+(through `config.put`, like any configuration change, and again at the next `hello` when the device was offline):
+
+```json
+"acl": { "rev": "3f2a9c01b7de", "rules": [ { "id": "r1#1", "action": "allow",
+  "src": [{ "group": "g2" }], "dst": [{ "group": "g1", "mac": "0e:5e:a1:00:00:10" }, { "tailnet": "100.90.0.5/32" }],
+  "proto": "tcp", "ports": ["631"] } ] }
+```
+
+- The device keeps `acl` in its configuration (it must not drop it on save), writes it only when it has rules,
+  and applies a change without restarting the hotspot. Rules are in order; the first one that matches a new
+  connection decides; no match leaves the networks' own settings in charge. Selectors, protocols and ports are
+  described in ACCESS-POLICY.md "The share's rules in full".
+- It reports what it applied in every `tel` (and `status.get`) as the top-level key `acl`:
+  `{ rev, rules, applied, skipped: [string], error? }`: `skipped` lists rules it couldn't apply and why
+  (a network it doesn't have, a client with no address yet); `error` is set when nothing could be applied (a
+  phone on the Shizuku engine: `"no firewall"`).
+
+### The address plan (cap `addressing`)
+
+When the server's address plan is on (ADDRESS-PLAN.md), it renumbers a device's networks into the device's block
+through `config.put` (any device: only the networks' `gateway`, `prefix`, `dhcpStart`, `dhcpEnd`, fixed IPs and a DNS
+server on the old gateway change) and restarts a phone's running hotspot with `hotspot.start`. A device that sends the
+capability `addressing` also gets the top-level key `"addressing": { "managed": true, "block": "10.192.8.0/21",
+"prefix": 24 }`: it keeps it, and gives a network created on the device the lowest `/24` of the block that none of its
+networks uses (gateway `.1`, DHCP `.100`-`.200`).
+
 ## Routers (segapd on OpenWrt)
 
 A SegAP router (P5) is a device like a phone, with platform `openwrt`. Its additions are optional fields, so

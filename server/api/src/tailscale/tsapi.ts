@@ -44,7 +44,13 @@ const TOKEN_MARGIN_MS = 300_000;
 export const CONNECT_RETRY_MS = 250;
 
 interface CachedToken { token: string; until: number; scopes: string[]; expiresAt: number }
-type Body = { json: unknown } | { form: Record<string, string> } | null;
+type Body = { json: unknown } | { form: Record<string, string> } | { hujson: string } | null;
+
+/** The tailnet policy file as the API serves it (HuJSON) and its ETag (for If-Match). */
+export interface ApiPolicy {
+  text: string;
+  etag: string;
+}
 
 export class TailscaleApi {
   private readonly base: string;
@@ -142,6 +148,49 @@ export class TailscaleApi {
     return this.write(c, "DELETE", `/tailnet/-/keys/${encodeURIComponent(keyId)}`, null, true);
   }
 
+  /* ---------------------------------------------------------------- the tailnet policy file (scope policy_file) */
+
+  /** The policy file as HuJSON (comments kept) with its ETag. */
+  async getPolicy(c: TsCred): Promise<ApiPolicy> {
+    const res = await this.raw(c, "GET", "/tailnet/-/acl", null, { accept: "application/hujson" });
+    const text = await res.text();
+    const etag = res.headers.get("etag");
+    if (!etag) throw new TsApiError(0, "the Tailscale API sent the policy file without an ETag", res.headers.get("x-tailscale-request-id"));
+    return { text, etag };
+  }
+
+  /**
+   * Checks a policy file (HuJSON) without saving it, its tests included. Null when it is valid, else what the API
+   * said (its message and the errors it lists).
+   */
+  async validatePolicy(c: TsCred, text: string): Promise<string | null> {
+    const res = await this.raw(c, "POST", "/tailnet/-/acl/validate", { hujson: text }, { accept: "application/json", allowStatus: [400] });
+    const body = await res.text().catch(() => "");
+    let j: { message?: unknown; data?: unknown } | null = null;
+    try {
+      j = body.trim() === "" ? null : (JSON.parse(body) as { message?: unknown; data?: unknown });
+    } catch {
+      j = null;
+    }
+    const msg = typeof j?.message === "string" ? j.message : "";
+    const details = Array.isArray(j?.data)
+      ? (j!.data as { user?: unknown; errors?: unknown }[]).flatMap((d) => (Array.isArray(d?.errors) ? d.errors.map((e) => `${typeof d.user === "string" ? `${d.user}: ` : ""}${String(e)}`) : []))
+      : [];
+    if (res.status === 400 || msg !== "" || details.length > 0) {
+      return redactSecrets([msg || `HTTP ${res.status}`, ...details].join("; ").slice(0, 2000));
+    }
+    return null;
+  }
+
+  /** Saves the policy file if it still has [etag] (412 when it changed meanwhile). Returns the new ETag. */
+  async setPolicy(c: TsCred, text: string, etag: string): Promise<{ etag: string }> {
+    return this.serial(async () => {
+      const res = await this.raw(c, "POST", "/tailnet/-/acl", { hujson: text }, { accept: "application/hujson", ifMatch: etag });
+      await drain(res);
+      return { etag: res.headers.get("etag") ?? "" };
+    });
+  }
+
   /** Drops every cached access token (the credential changed or was removed). */
   forget(): void {
     this.tokens.clear();
@@ -186,6 +235,23 @@ export class TailscaleApi {
     return null;
   }
 
+  /** call() for answers that aren't JSON (the policy file): the response itself, after the same 401 retry. */
+  private async raw(c: TsCred, method: string, path: string, body: Body,
+    o: { accept: string; ifMatch?: string; allowStatus?: number[] }): Promise<Response> {
+    const extra = { accept: o.accept, ...(o.ifMatch ? { ifMatch: o.ifMatch } : {}) };
+    let token = await this.accessToken(c);
+    let res = await this.send(method, path, token, body, "call", extra);
+    if (res.status === 401 && c.kind === "oauth") {
+      await drain(res);
+      const key = cacheKey(c);
+      if (this.tokens.get(key)?.token === token) this.tokens.delete(key);
+      token = await this.accessToken(c);
+      res = await this.send(method, path, token, body, "call", extra);
+    }
+    if (!res.ok && !(o.allowStatus ?? []).includes(res.status)) throw await apiError(res);
+    return res;
+  }
+
   private async accessToken(c: TsCred): Promise<string> {
     if (c.kind === "token") return c.token;
     const t = this.tokens.get(cacheKey(c));
@@ -226,11 +292,16 @@ export class TailscaleApi {
     return p;
   }
 
-  private async send(method: string, path: string, token: string | null, body: Body, stage: "exchange" | "call" = "call"): Promise<Response> {
-    const headers: Record<string, string> = { Accept: "application/json", "User-Agent": "segap-mgmt" };
+  private async send(method: string, path: string, token: string | null, body: Body, stage: "exchange" | "call" = "call",
+    extra: { accept?: string; ifMatch?: string } = {}): Promise<Response> {
+    const headers: Record<string, string> = { Accept: extra.accept ?? "application/json", "User-Agent": "segap-mgmt" };
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (extra.ifMatch) headers["If-Match"] = extra.ifMatch;
     let payload: string | undefined;
-    if (body && "json" in body) {
+    if (body && "hujson" in body) {
+      headers["Content-Type"] = "application/hujson";
+      payload = body.hujson;
+    } else if (body && "json" in body) {
       headers["Content-Type"] = "application/json";
       payload = JSON.stringify(body.json);
     } else if (body && "form" in body) {

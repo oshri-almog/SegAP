@@ -501,6 +501,51 @@ createdAt, user, inUse }`.
 - **Audit**: `firmware.image.upload` / `import` / `download` / `update` / `delete`, `node.fwup-image` (with the image's id
   and SHA-256), failures included.
 
+## Access policy
+The fleet-wide access policy (ACCESS-POLICY.md): one policy for every SegAP network, client, HaLow board, the
+tailnet and the internet. Saving doesn't change any device; applying does.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/policy` | V | → `PolicyView` `{ rev, policy, savedAt, savedBy, comment, appliedRev, appliedAt, tailnet: { canRead, canWrite, writtenAt, writtenRev, lastError, canRollback } }` |
+| PUT `/policy` | A | `{ policy, baseRev, comment? }` → `PolicyView`; 409 `conflict` (`details.rev`: the current revision) when `baseRev` isn't it (`null` for the first) |
+| POST `/policy/check` | O | `{ policy }` → `{ problems: [{ path, message }], warnings: [{ rule, message }], devices: [PolicyDeviceShare], tailnet: { managed, canRead, canWrite, grants, block, current, error } }`; with a policy file it can read, Tailscale validates the block (`tailnet.error`) |
+| POST `/policy/apply` | A | `{ rev, tailnet?: true }` → `{ rev, devices: [{ deviceId, name, result: pushed\|unchanged\|pending\|skipped\|failed, message }], tailnet: { result: written\|unchanged\|skipped\|failed, message } }`; 400 when the revision has problems |
+| POST `/policy/test` | V | `{ src, dst, port?: "*", policy? }` → `{ decision: allow\|deny\|settings, rule, explanation, enforcedBy }` (the saved policy unless `policy` is given) |
+| GET `/policy/targets` | V | → `{ targets: [{ value, label, group, detail? }] }`: networks, clients, SegAP devices, boards, tailnet tags, groups, users, autogroups |
+| GET `/policy/revisions` | V | → `{ revisions: [{ rev, savedAt, savedBy, comment, rules, applied }] }` (newest first, 200) |
+| GET `/policy/revisions/:rev` | V | → `{ rev, policy, savedAt, savedBy, comment }` |
+| POST `/policy/rollback` | A | `{ rev, comment? }` → `PolicyView`: that revision's policy saved as the newest (apply it afterwards) |
+| POST `/policy/tailnet/rollback` | A | → `{ result, message }`: the tailnet block as it was before the last write |
+| GET `/devices/:id/acl` | V | → `{ share, pushedRev, pushedAt, pushError, status, capable }`: the device's share and what it reported |
+
+`PolicyDeviceShare`: `{ deviceId, name, platform, online, enforcement: yes|no-cap|no-firewall|nothing, share, changed, status }`
+(`share`: the `acl` it gets, null when no rule concerns it; `status`: its telemetry `acl`).
+
+- **Applying:** each SegAP device whose share changed gets it through `config.put` (a configuration revision
+  "access policy rev N"); devices without the capability `acl` are `skipped`, devices offline are `pending` and
+  get it at their next hello. The tailnet block is written when the policy manages the tailnet and the
+  credential can write the policy file (`skipped` otherwise); a policy without `tailnet.manage` removes the block.
+  A policy file edited between SegAP's read and write is read again once.
+- **Device configurations:** `PUT /devices/:id/config` and its rollback keep the device's share as the policy set
+  it (`acl` isn't edited per device).
+- Audit: `policy.save`, `policy.apply`, `policy.tailnet.write`.
+
+## Address plan
+Unique subnets for every SegAP network (ADDRESS-PLAN.md): a pool, a block per device, renumbering.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/addressing` | V | → `{ settings: { enabled, pool, blockPrefix }, devices: [{ deviceId, name, platform, online, block, managesItself, networks: [{ id, name, cidr, enabled, issues }] }], issues }` (`issues`: networks outside their block or overlapping another SegAP network) |
+| PUT `/addressing` | A | `{ enabled, pool }` → `{ result, view }`: turning it on (or a new pool: every block given out again) renumbers every SegAP device |
+| POST `/addressing/renumber` | A | `{ deviceId? }` → `{ result, view }` |
+
+`result`: `{ devices: [{ deviceId, name, result: renumbered\|unchanged\|pending\|failed, moves: [{ groupId, name, from, to }], message }], policyReapplied }`.
+A device offline is renumbered at its next hello. A phone whose hotspot runs is restarted (`hotspot.start`) so the new
+subnets take effect. Devices with the capability `addressing` also get the key `addressing` (`{ managed, block,
+prefix }`) and take new networks from their block; `PUT /devices/:id/config` keeps it. After renumbering, an applied
+access policy is applied again. Audit: `addressing.update`, `addressing.renumber`.
+
 ## Topology, overview, settings
 | Method, path | Role | Body → response |
 |---|---|---|

@@ -82,7 +82,7 @@ terms, in order, into the `acl` key of its configuration:
 
 ```json
 "acl": {
-  "rev": 7,
+  "rev": "3f2a9c01b7de",
   "rules": [
     { "id": "r1", "action": "allow",
       "src": [{ "group": "g3" }],
@@ -150,7 +150,7 @@ from its next version); the server sends a share only to such devices and shows 
 Its status report (telemetry) carries what it applied:
 
 ```json
-"acl": { "rev": "7.3f2a", "rules": 4, "applied": true, "skipped": ["r1#2: no fixed IP or lease for 0e:5e:a1:00:00:10 yet"], "error": "" }
+"acl": { "rev": "3f2a9c01b7de", "rules": 4, "applied": true, "skipped": ["r1#2: no fixed IP or lease for 0e:5e:a1:00:00:10 yet"], "error": "" }
 ```
 
 `skipped` lists device rules it couldn't apply (and why); `error` is set when nothing could be applied. The phone's
@@ -158,7 +158,7 @@ Shizuku engine reports `applied: false, error: "no firewall"`.
 
 ### The share's rules in full
 
-- `rev`: the policy revision and a short hash of the share, so a device's `rev` changes only when its share does.
+- `rev`: a short hash of the share's rules (12 hex digits), so a device's `rev` changes only when its share does.
 - A rule: `id` (the policy rule's id, `#n` for its parts), `action` (`allow` / `deny`), `src` and `dst` (lists of
   selectors: any source to any destination), `proto` (`any`, `tcp`, `udp`, `tcp udp`, `icmp`) and `ports` (for
   tcp/udp; ports and ranges such as `8000-8100`; empty means all ports).

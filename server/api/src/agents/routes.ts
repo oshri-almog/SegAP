@@ -14,6 +14,8 @@ import { exec, one } from "../db.js";
 import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
+import { deliverShare } from "../services/policy.js";
+import { atHello } from "../services/addressing.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
 import { onConfirmDelivered } from "../services/arm.js";
@@ -250,10 +252,19 @@ class AgentSession {
     background(ctx.log, "revoking the enrollment key failed", revokeEnrollKeyAtHello(ctx, this.deviceId, this.ip), { deviceId: this.deviceId });
     // fetch the config when the server's copy is not the phone's
     const latest = await one<{ rev: string }>(ctx.db, "SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [this.deviceId]);
+    const deviceId = this.deviceId;
+    // then its networks into its address block (ADDRESS-PLAN.md), then its access policy share when the applied
+    // policy has one it doesn't have yet (it was offline)
+    const deliver = () => atHello(ctx, deviceId)
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "address plan failed"))
+      .then(() => deliverShare(ctx, deviceId, m.caps))
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "access policy share failed"));
     if (m.caps.includes("config") && (!latest || (m.configRev && latest.rev !== m.configRev))) {
-      syncDeviceConfig(ctx.db, ctx.ring, ctx.agents, this.deviceId)
-        .then(() => ctx.live.pushDevice(this.deviceId))
-        .catch((e) => ctx.log.warn({ err: e, deviceId: this.deviceId }, "config sync failed"));
+      syncDeviceConfig(ctx.db, ctx.ring, ctx.agents, deviceId)
+        .then(() => ctx.live.pushDevice(deviceId))
+        .then(deliver, (e) => ctx.log.warn({ err: e, deviceId }, "config sync failed"));
+    } else {
+      void deliver();
     }
   }
 

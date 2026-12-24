@@ -52,7 +52,7 @@ end
 
 function M.new(sys, paths, logf)
 	local e = setmetatable({ sys = sys, paths = paths, logf = logf or function() end, leaseFile = paths.leaseFile,
-		leasesSig = "", quietUntil = 0, savedState = "" }, E)
+		leasesSig = "", quietUntil = 0, savedState = "", aclSig = "" }, E)
 	local data = sys:readFile(paths.stateFile)
 	if data then
 		local st = json.decode(data)
@@ -187,7 +187,11 @@ function E:doApply(n, dirty)
 		rep.dnsmasqRestarted = true
 	end
 
-	-- 4. Firewall: only SegAP's sections, then fw4 reload (no ifup, unlike netifd).
+	-- 4. Firewall: only SegAP's sections, then fw4 reload (no ifup, unlike netifd). The access policy's client sets
+	-- get their files first: fw4 reads them at its reload.
+	local aclAddrs = self:aclAddresses(n)
+	err = self:writeAclFiles(n, aclAddrs)
+	if err then return rep, err end
 	if R.firewallCanon(prev) ~= R.firewallCanon(n) or (dirty and #n.firewall > 0) then
 		rep.changed = true
 		local b = {}
@@ -199,7 +203,13 @@ function E:doApply(n, dirty)
 		err = sys:exec({ "fw4", "reload" })
 		if err then return rep, err end
 		rep.firewallReloaded = true
+	elseif M.aclSig(aclAddrs) ~= self.aclSig then
+		-- no reload (which reads the files): the client sets change in place
+		err = self:aclLive(n, aclAddrs)
+		if err then return rep, err end
 	end
+	self.aclSig, self.aclAddrs = M.aclSig(aclAddrs), aclAddrs
+	self:removeStaleAclFiles(n)
 
 	-- 5. SegAP's own nft table. fw4 reload leaves other tables alone.
 	if observed or (prev.nft or "") ~= n.nft then
@@ -634,10 +644,17 @@ function E:loadNft(n, mayExist)
 	self.leasesSig = leaseSig(elems)
 end
 
--- syncLeases puts the current DHCP leases in the anti-spoof sets when they changed.
+-- syncLeases puts the current DHCP leases in the anti-spoof sets, and the access policy's client sets, when they
+-- changed.
 function E:syncLeases(force)
 	local p = self.applied
 	if not p or (p.nft or "") == "" then return nil end
+	local err = self:syncAntiSpoof(p, force)
+	local aerr = self:syncAcl(p, force)
+	return err or aerr
+end
+
+function E:syncAntiSpoof(p, force)
 	local elems = self:leaseElems(p)
 	local sig = leaseSig(elems)
 	if sig == self.leasesSig and not force then return nil end
@@ -651,6 +668,111 @@ function E:syncLeases(force)
 	if err then return err end
 	self.leasesSig = sig
 end
+
+-- ---------------------------------------------------------------- the access policy's client sets
+
+-- A client as a destination is an fw4 ipset of its addresses in its network (its fixed IP and its DHCP leases). fw4
+-- reads each set's file (render.AclDir) at every reload; between reloads the sets change in place with nft. The Go
+-- edition's apply/acl.go.
+
+function E:aclAddresses(p)
+	local out = {}
+	if not p or not p.acl or #(p.acl.sets or {}) == 0 then return out end
+	local leases = {}
+	local data = self.sys:readFile(self.leaseFile)
+	if data then leases = collect.parseLeases(data) end
+	for _, s in ipairs(p.acl.sets) do
+		local net, pfx = C.parseCIDR(s.subnet)
+		local seen, ips = {}, {}
+		local function add(ip)
+			local v = C.parseIPv4(ip)
+			if v and net and C.inSubnet(v, net, pfx) and not seen[v] then
+				seen[v] = true
+				ips[#ips + 1] = v
+			end
+		end
+		for _, ip in ipairs(s.fixed or {}) do add(ip) end
+		for _, l in ipairs(leases) do
+			if l.mac == s.mac then add(l.ip) end
+		end
+		table.sort(ips)
+		local list = {}
+		for i, v in ipairs(ips) do list[i] = C.fmtIPv4(v) end
+		out[s.name] = list
+	end
+	return out
+end
+
+function M.aclSig(m)
+	local b = {}
+	for _, k in ipairs(U.keys(m)) do b[#b + 1] = k .. ":" .. table.concat(m[k], ",") .. ";" end
+	return table.concat(b)
+end
+
+local function aclFileText(ips)
+	if #ips == 0 then return "" end
+	return table.concat(ips, "\n") .. "\n"
+end
+
+function E:writeAclFiles(p, addrs)
+	if not p or not p.acl then return nil end
+	self.aclFiles = self.aclFiles or {}
+	for _, s in ipairs(p.acl.sets or {}) do
+		local text = aclFileText(addrs[s.name] or {})
+		if self.aclFiles[s.file] ~= text then
+			local ok, err = self.sys:writeFile(s.file, text)
+			if not ok then return err end
+			self.aclFiles[s.file] = text
+		end
+	end
+end
+
+function E:removeStaleAclFiles(p)
+	local want = {}
+	for _, s in ipairs(p and p.acl and p.acl.sets or {}) do want[s.file] = true end
+	for _, name in ipairs(self.sys:listDir(R.AclDir)) do
+		local f = R.AclDir .. "/" .. name
+		if not want[f] then
+			self.sys:remove(f)
+			if self.aclFiles then self.aclFiles[f] = nil end
+		end
+	end
+end
+
+local function aclNft(sets, addrs)
+	local b = {}
+	for _, s in ipairs(sets) do
+		b[#b + 1] = "flush set inet fw4 " .. s.name .. "\n"
+		local ips = addrs[s.name] or {}
+		if #ips > 0 then b[#b + 1] = ("add element inet fw4 %s { %s }\n"):format(s.name, table.concat(ips, ", ")) end
+	end
+	return table.concat(b)
+end
+
+-- aclLive puts the addresses in fw4's sets in one transaction; a set fw4 doesn't have is left to its file.
+function E:aclLive(p, addrs)
+	if not p or not p.acl or #(p.acl.sets or {}) == 0 then return nil end
+	local err = self.sys:execInput(aclNft(p.acl.sets, addrs), { "nft", "-f", "-" })
+	if not err or not err:find("No such file", 1, true) then return err end
+	for _, s in ipairs(p.acl.sets) do
+		err = self.sys:execInput(aclNft({ s }, addrs), { "nft", "-f", "-" })
+		if err and not err:find("No such file", 1, true) then return err end
+		if err then self.logf("access policy: fw4 has no set %s yet (it is filled at fw4's next reload)", s.name) end
+	end
+end
+
+function E:syncAcl(p, force)
+	if not p.acl or #(p.acl.sets or {}) == 0 then return nil end
+	local addrs = self:aclAddresses(p)
+	local sig = M.aclSig(addrs)
+	if sig == self.aclSig and not force then return nil end
+	local err = self:writeAclFiles(p, addrs) or self:aclLive(p, addrs)
+	if err then return err end
+	self.aclSig, self.aclAddrs = sig, addrs
+end
+
+-- aclAddrs are the client sets' addresses as last put in place (set name -> addresses).
+function E:aclAddrsNow() return self.aclAddrs or {} end
 
 -- ensureNft reloads SegAP's table if something removed it (a `fw4 restart`, `nft flush ruleset`).
 function E:ensureNft()
@@ -913,10 +1035,14 @@ function E:stop()
 	sys:remove(self.paths.nftFile)
 	sys:remove(self.paths.portsFile)
 	sys:remove(self.paths.stateFile)
+	-- the access policy's client sets' files (their fw4 sections went with the others)
+	for _, name in ipairs(sys:listDir(R.AclDir)) do sys:remove(R.AclDir .. "/" .. name) end
+	sys:remove(R.AclDir)
 	if #errs == 0 then sys:remove(self.paths.dirtyFile) end
 	self.savedState = ""
 	self.applied = emptyPlan()
 	self.leasesSig = ""
+	self.aclSig, self.aclAddrs, self.aclFiles = "", nil, nil
 	if #errs > 0 then return "stop: " .. table.concat(errs, "; ") end
 end
 

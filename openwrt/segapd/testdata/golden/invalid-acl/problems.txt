@@ -1,0 +1,23 @@
+acl.rev: The access policy's rev must be a string
+acl.rules[0].action: Access policy rule r1: action must be allow or deny
+acl.rules[0].ports: Access policy rule r1: ports need proto tcp, udp or "tcp udp"
+acl.rules[0].src[0].group: Access policy rule r1: src[0]: 'G1' is not a network id
+acl.rules[0].dst[0]: Access policy rule r1: dst[0] must have exactly one of group, link, self, internet, tailnet or cidr
+acl.rules[1].id: Access policy rule 2: id is missing
+acl.rules[1].src: Access policy rule 2: src must be a list of at least one selector
+acl.rules[1].dst[0].self: Access policy rule 2: dst[0]: self must be true
+acl.rules[2].id: Access policy rule 3: id must be 1-64 letters, digits or _ . : # @ + -
+acl.rules[2].ports[0]: Access policy rule 3: port '0' must be a port or a range such as 8000-8100 (1-65535)
+acl.rules[2].ports[1]: Access policy rule 3: port '70000' must be a port or a range such as 8000-8100 (1-65535)
+acl.rules[2].ports[2]: Access policy rule 3: port '9-8' must be a port or a range such as 8000-8100 (1-65535)
+acl.rules[2].ports[3]: Access policy rule 3: each port must be a string such as "631" or "8000-8100"
+acl.rules[2].src[0].cidr: Access policy rule 3: src[0]: '10.0.0.0/33' is not an IPv4 subnet (like 192.168.1.0/24)
+acl.rules[2].src[1].tailnet: Access policy rule 3: src[1]: 'fd7a::/48' is not an IPv4 subnet (like 100.64.0.0/10)
+acl.rules[2].dst[0].cidr: Access policy rule 3: dst[0]: 'x' is not an IPv4 subnet (like 192.168.150.0/24)
+acl.rules[3]: Access policy rule 4 must be an object
+acl.rules[4].proto: Access policy rule r5: proto must be any, tcp, udp, "tcp udp" or icmp
+acl.rules[4].src[0].mac: Access policy rule r5: src[0]: mac goes only with group
+acl.rules[4].dst[0].mac: Access policy rule r5: dst[0]: 'zz' is not a MAC address
+acl.rules[4].dst[0].ip: Access policy rule r5: dst[0]: '1.2.3' is not an IPv4 address
+acl.rules[4].dst[1].ip: Access policy rule r5: dst[1]: ip goes only with group and mac
+acl.rules[4].dst[2].internet: Access policy rule r5: dst[2]: internet must be true

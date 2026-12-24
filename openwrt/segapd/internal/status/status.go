@@ -33,6 +33,19 @@ type Status struct {
 	Usb *usb.Status `json:"usb,omitempty"`
 	// Tailscale is the Tailscale binary, SegAP storage, the router's own Tailscale and the memory (ts_info).
 	Tailscale *ts.Info `json:"tailscale,omitempty"`
+	// Acl is what the router applied of the access policy's share (only when the config has one).
+	Acl *Acl `json:"acl,omitempty"`
+}
+
+// Acl is the access policy's report (server/ACCESS-POLICY.md, "What devices report"): the share's revision and
+// device rules, whether they are in force, the rules (or parts) skipped and why, and an error when nothing could be
+// applied.
+type Acl struct {
+	Rev     string   `json:"rev"`
+	Rules   int      `json:"rules"`
+	Applied bool     `json:"applied"`
+	Skipped []string `json:"skipped"`
+	Error   string   `json:"error"`
 }
 
 // Group is one running network.
@@ -275,6 +288,7 @@ type Inputs struct {
 	Usb       *usb.Status
 	Ts        map[string]*ts.NodeStatus // group id -> its node
 	Tailscale *ts.Info
+	Acl       *Acl
 }
 
 // Build makes the status.
@@ -282,6 +296,7 @@ func Build(in Inputs) Status {
 	st := Status{
 		Running: in.Running, State: in.State, Error: in.Error, Applied: in.Applied, PendingApply: in.Pending,
 		Groups: []Group{}, Clients: []Client{}, Radios: []Radio{}, Warnings: []string{}, Usb: in.Usb, Tailscale: in.Tailscale,
+		Acl: in.Acl,
 	}
 	p := in.Plan
 	if p == nil {

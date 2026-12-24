@@ -24,6 +24,7 @@ type renderer struct {
 	si  *SysInfo
 	p   *Plan
 	act []active
+	acl *aclState // the access policy's share (acl.go)
 }
 
 // Render makes the plan for c on the router si. Problems (p.Problems) are things the router can't run, such as a
@@ -37,8 +38,11 @@ func Render(c *config.Config, si *SysInfo) *Plan {
 	}
 	r.conflicts()
 	r.groupsInfo()
+	r.aclRender()
 	r.wireless()
 	r.firewall()
+	// The access policy first: in fw4's chains it then comes before SegAP's own rules (see acl.go).
+	r.p.Firewall = append(append([]Section{}, r.acl.sections...), r.p.Firewall...)
 	r.dnsmasq()
 	r.bridges()
 	r.localRules()
@@ -534,6 +538,7 @@ func (r *renderer) nft() {
 		fmt.Fprintf(&b, "\t\tiifname \"br-sg*\" oifname %q counter drop\n", lan)
 		fmt.Fprintf(&b, "\t\tiifname %q oifname \"br-sg*\" counter drop\n", lan)
 	}
+	r.aclNftLan(&b)
 	r.usbNftForward(&b)
 	b.WriteString("\t}\n\n")
 	b.WriteString("\tchain mangle_forward {\n\t\ttype filter hook forward priority mangle; policy accept;\n")

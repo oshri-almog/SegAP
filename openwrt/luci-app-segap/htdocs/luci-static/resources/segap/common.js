@@ -346,12 +346,31 @@ function nextGroupId(c) {
 }
 
 /*
- * A new network in the next free 192.168.N.0/24: not used by another network, a USB link, the router's own
- * networks (LAN, uplinks), or a subnet HaLowRouter boards use by default.
+ * The address plan's block (server/ADDRESS-PLAN.md): the management server gives a managed router the config key
+ * addressing = { managed: true, block: "10.192.8.0/21", prefix: 24 }. [network, prefix] of the block, or null: no key,
+ * not managed, or not what the plan writes (ignored, never a problem). segapd's config.AddressBlock.
+ */
+function addressBlock(c) {
+	var a = c && c.addressing;
+	if (!L.isObject(a) || a.managed !== true || typeof(a.block) != 'string')
+		return null;
+	if (a.prefix != null && a.prefix !== 24)
+		return null;
+	var x = parseCidr(a.block);
+	if (!x || x[1] < 8 || x[1] > 24 || !isPrivate(networkOf(x[0], x[1])))
+		return null;
+	return [ networkOf(x[0], x[1]), x[1] ];
+}
+
+/*
+ * A new network. With the address plan's block: the lowest /24 of the block that overlaps none of the networks
+ * (switched-off ones too), the USB links and the networks behind their boards, or the router's own networks
+ * (segapd's config.NewNetworkSubnet). Otherwise (or with the block full) the next free 192.168.N.0/24: not used by
+ * another network, a USB link, the router's own networks (LAN, uplinks), or a subnet HaLowRouter boards use by default.
  */
 function suggestNewGroup(c, name, routerSubnets) {
 	var taken = [];
-	c.groups.forEach(function(g) { var gw = parseIpv4(g.gateway); if (gw !== null) taken.push([ gw, g.prefix ]); });
+	c.groups.forEach(function(g) { var gw = parseIpv4(g.gateway); if (gw !== null && isInt(g.prefix)) taken.push([ gw, g.prefix ]); });
 	objects(c, 'usbLinks').forEach(function(l) {
 		var gw = parseIpv4(l.gateway);
 		if (gw !== null && isInt(l.prefix)) taken.push([ gw, l.prefix ]);
@@ -359,21 +378,28 @@ function suggestNewGroup(c, name, routerSubnets) {
 	});
 	(routerSubnets || []).forEach(function(s) { var x = parseCidr(s.cidr); if (x) taken.push(x); });
 
-	function free(third) {
-		if (RC32_LAN_OCTETS.indexOf(third) > -1)
-			return false;
-		var net = parseIpv4('192.168.' + third + '.0');
-		return taken.every(function(t) { return !overlaps(net, 24, t[0], Math.min(t[1], 32)); });
+	function freeNet(net) {
+		return taken.every(function(t) { return !overlaps(net, 24, t[0], Math.min(Math.max(t[1], 0), 32)); });
 	}
-	var third = null;
-	for (var t = 10; t <= 250 && third === null; t += 10) if (free(t)) third = t;
-	for (var u = 1; u <= 254 && third === null; u++) if (free(u)) third = u;
-	if (third === null) third = 1;
+	var net = null, block = addressBlock(c);
+	if (block)
+		for (var i = 0; i < Math.pow(2, 24 - block[1]) && net === null; i++)
+			if (freeNet((block[0] + i * 256) >>> 0)) net = (block[0] + i * 256) >>> 0;
+
+	function free(third) {
+		return RC32_LAN_OCTETS.indexOf(third) < 0 && freeNet(parseIpv4('192.168.' + third + '.0'));
+	}
+	if (net === null) {
+		var third = null;
+		for (var t = 10; t <= 250 && third === null; t += 10) if (free(t)) third = t;
+		for (var u = 1; u <= 254 && third === null; u++) if (free(u)) third = u;
+		net = parseIpv4('192.168.' + (third === null ? 1 : third) + '.0');
+	}
 
 	return readGroup({
 		id: nextGroupId(c), name: name, password: generatePassword(),
-		gateway: '192.168.' + third + '.1', prefix: 24,
-		dhcpStart: '192.168.' + third + '.100', dhcpEnd: '192.168.' + third + '.200',
+		gateway: formatIpv4(net + 1), prefix: 24,
+		dhcpStart: formatIpv4(net + 100), dhcpEnd: formatIpv4(net + 200),
 		leaseHours: 12, internet: true, devicesSeeEachOther: true, dns1: '1.1.1.1', dns2: '8.8.8.8',
 		tailscale: false, canReach: [], exitNodeIp: '', exitNodeName: '', shareSubnet: false, enabled: true,
 		uplink: 'auto'
@@ -1104,6 +1130,7 @@ return baseclass.extend({
 	readGroup: readGroup,
 	forSave: forSave,
 	suggestNewGroup: suggestNewGroup,
+	addressBlock: addressBlock,
 	withoutGroup: withoutGroup,
 	syncDhcpRange: syncDhcpRange,
 	groupName: groupName,

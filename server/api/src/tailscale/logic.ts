@@ -141,12 +141,15 @@ export function backoffMs(failures: number): number {
  * read = list and read devices; act = approve, rename, key expiry, tags, delete; mint = create auth keys;
  * readKeys = read an auth key's settings.
  */
-export function hasScope(scopes: readonly string[], need: "read" | "act" | "mint" | "readKeys"): boolean {
+export function hasScope(scopes: readonly string[], need: "read" | "act" | "mint" | "readKeys" | "policyRead" | "policyWrite"): boolean {
   const ok: Record<typeof need, string[]> = {
     read: ["devices:core:read", "devices:core", "devices", "devices:read", "all", "all:read"],
     act: ["devices:core", "devices", "all"],
     mint: ["auth_keys", "devices", "all"],
     readKeys: ["auth_keys:read", "auth_keys", "devices", "devices:read", "all", "all:read"],
+    // the tailnet policy file (the access policy's SegAP block)
+    policyRead: ["policy_file:read", "policy_file", "acl:read", "acl", "all", "all:read"],
+    policyWrite: ["policy_file", "acl", "all"],
   };
   return scopes.some((s) => ok[need].includes(s.trim()));
 }
@@ -173,10 +176,14 @@ export function interfaceAddresses(ifaces: NodeJS.Dict<NetworkInterfaceInfo[]>, 
 export interface ApiAbility {
   configured: boolean; kind: "oauth" | "token" | null; expired: boolean;
   canRead: boolean; canAct: boolean; canMint: boolean; canReadKeys: boolean; tags: string[];
+  /** Reads / writes the tailnet policy file (scope policy_file, or an access token). */
+  canReadPolicy: boolean; canWritePolicy: boolean;
 }
 export function apiAbility(row: Pick<TsRow, "api_kind" | "api_scopes" | "api_tags" | "api_expires_at" | "api_unusable">, now: number): ApiAbility {
   const kind = row.api_kind;
-  if (!kind) return { configured: false, kind: null, expired: false, canRead: false, canAct: false, canMint: false, canReadKeys: false, tags: [] };
+  if (!kind) {
+    return { configured: false, kind: null, expired: false, canRead: false, canAct: false, canMint: false, canReadKeys: false, tags: [], canReadPolicy: false, canWritePolicy: false };
+  }
   const exp = ms(row.api_expires_at);
   const expired = kind === "token" && exp != null && exp <= now;
   const scopes = kind === "token" && row.api_scopes.length === 0 ? ["all"] : row.api_scopes;
@@ -189,6 +196,8 @@ export function apiAbility(row: Pick<TsRow, "api_kind" | "api_scopes" | "api_tag
     // minting for re-login needs tags: only an OAuth client has them
     canMint: live && kind === "oauth" && tags.length > 0 && hasScope(scopes, "mint"),
     canReadKeys: live && hasScope(scopes, "readKeys"),
+    canReadPolicy: live && hasScope(scopes, "policyRead"),
+    canWritePolicy: live && hasScope(scopes, "policyWrite"),
   };
 }
 

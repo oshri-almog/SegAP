@@ -173,7 +173,7 @@ test("engine: a DHCP change restarts dnsmasq only; a Wi-Fi change reloads its ra
 	local c = cfgFrom(golden .. "/eight-groups-both-bands/config.json")
 	local e = E.new(f, E.defaultPaths())
 	e.applied = E.emptyPlan()
-	assert(not select(2, e:apply(R.render(c, si))))
+	assert(not select(2, e:apply(require("sg.render").render(c, si))))
 	f:reset()
 	c.groups[1].leaseHours = 5
 	local rep = e:apply(R.render(c, si))
@@ -197,7 +197,7 @@ test("engine: stop removes everything and UCI is byte-identical to before", func
 	local c = cfgFrom(golden .. "/usb-rc32-router/config.json")
 	local e = E.new(f, E.defaultPaths())
 	e.applied = E.emptyPlan()
-	assert(not select(2, e:apply(R.render(c, si))))
+	assert(not select(2, e:apply(require("sg.render").render(c, si))))
 	ok(f.uci:show("wireless"):find("segap_ap_2g", 1, true), "applied")
 	-- what the router shows after the apply: bridges, rules and tables
 	f.onQuery = function(argv)
@@ -937,6 +937,184 @@ test("daemon: ts_* answer that lite has no Tailscale nodes; unknown methods; log
 	eq(d:call("nope", nil).error, 'unknown method "nope"', "unknown")
 	ok(d:call("logs", { lines = 10 }).result.lines[1]:find("hello 1$"), "logs")
 	eq(d:call("mgmt_status", nil).error, "the management agent is not running", "no agent")
+end)
+
+-- ---------------------------------------------------------------- the access policy's share (acl)
+
+test("acl: the share is read, normalized and kept as it came", function()
+	local c = cfgFrom(golden .. "/acl-basic/config.json")
+	eq(#C.validate(c), 0, "problems")
+	eq(c.acl.rev, "7.3f2a", "rev")
+	eq(#c.acl.rules, 14, "rules")
+	-- the report, as the Go edition's (render/acl_test.go: aclBasicSkipped)
+	local plan = require("sg.render").render(c, collect.fromJSON(read(golden .. "/acl-basic/sysinfo.json")))
+	eq(plan.acl.sections, 16, "sections")
+	eq(table.concat(plan.acl.skipped, "\n"), table.concat({
+		"r8: network g4 is switched off",
+		"r8: network g9 isn't on this router",
+		"r9: the internet can't be a source",
+		"r9: the router itself can't be a source",
+		"r10: both sides are on network g1: its devices reach each other directly, not through the firewall",
+		"r12: neither side is a network or HaLow link of this router",
+		"r14: the part of 192.168.16.0/20 outside this router's networks and links is left out",
+	}, "\n"), "skipped")
+	local r6 = c.acl.rules[6]
+	eq(r6.proto, "tcp udp", "proto")
+	eq(r6.src[1].kind .. " " .. r6.src[1].cidr, "cidr 10.8.0.0/16", "src")
+	eq(cfgFrom(golden .. "/acl-clients/config.json").acl.rev, "12", "a number rev")
+	local m = C.parse([[{"ssid":"S","acl":{"rules":[{"id":"r1","action":"allow","src":[{"group":"g1","mac":"AA-BB-CC-00-00-01"}],
+		"dst":[{"cidr":"10.1.2.3/8"},{"link":"u1","cidr":"192.168.150.9"}],"proto":"udp tcp","ports":["80-80","8000-8100"]}],"x":1}}]])
+	local r = m.acl.rules[1]
+	eq(r.src[1].mac, "aa:bb:cc:00:00:01", "mac")
+	eq(r.dst[1].cidr, "10.0.0.0/8", "network address")
+	eq(r.dst[2].cidr, "192.168.150.9/32", "an address alone")
+	eq(r.proto, "tcp udp", "proto")
+	eq(table.concat(r.ports, ","), "80,8000-8100", "ports")
+	ok(json.decode(m:marshal()).acl.x == 1, "the key kept as it came")
+	eq(C.parse('{"ssid":"S"}').acl, nil, "no share")
+	for _, bad in ipairs({ "0", "65536", "08", "5-4", "1-2-3", "a" }) do eq(C.aclPort(bad), nil, "port " .. bad) end
+	eq(C.aclCIDR("fd7a::/48"), nil, "IPv6")
+end)
+
+test("acl: the engine keeps the client sets filled from the leases; stop removes their files", function()
+	local f, si = fakeRouter("acl-clients")
+	local c = cfgFrom(golden .. "/acl-clients/config.json")
+	local e = E.new(f, E.defaultPaths())
+	e.applied = E.emptyPlan()
+	f.files["/tmp/dhcp.leases"] = "1 02:00:00:00:00:0b 192.168.10.140 other *\n"
+	assert(not select(2, e:apply(require("sg.render").render(c, si))))
+	eq(f.files["/tmp/segap/acl/c1"], "192.168.10.20\n", "c1")
+	eq(f.files["/tmp/segap/acl/c2"], "", "c2 empty")
+	f:reset()
+	ok(not e:syncLeases(false), "sync")
+	eq(#f.calls, 0, "unchanged leases: nothing")
+	f.files["/tmp/dhcp.leases"] = "1 0e:5e:a1:00:00:10 192.168.10.137 phone *\n1 0e:5e:a1:00:00:10 192.168.20.9 phone *\n"
+	ok(not e:syncLeases(false), "sync")
+	local want = "nft -f - <<'EOF'\nflush set inet fw4 segap_acl_c1\nadd element inet fw4 segap_acl_c1 { 192.168.10.20 }\n" ..
+		"flush set inet fw4 segap_acl_c2\nadd element inet fw4 segap_acl_c2 { 192.168.10.137 }\n" ..
+		"flush set inet fw4 segap_acl_c3\nadd element inet fw4 segap_acl_c3 { 192.168.20.7 }\nEOF"
+	ok(has(f.calls, want), "live update:\n" .. table.concat(f.calls, "\n"))
+	eq(f.files["/tmp/segap/acl/c2"], "192.168.10.137\n", "c2 file")
+	eq(#e:aclAddrsNow().segap_acl_c2, 1, "addresses now")
+	-- a set fw4 doesn't have is left to its file
+	f.fail["nft -f -"] = "nft: Error: Could not process rule: No such file or directory"
+	f.files["/tmp/dhcp.leases"] = ""
+	f:reset()
+	ok(not e:syncAcl(e.applied, false), "tolerated")
+	eq(#f.calls, 1 + 1 + 3, "the file, then the transaction and each set")
+	f.fail["nft -f -"] = nil
+	f.queries["nft list tables"] = "table inet fw4\ntable inet segap\n"
+	ok(not e:stop(), "stop")
+	for p in pairs(f.files) do ok(not p:find("^/tmp/segap/acl"), "left " .. p) end
+	ok(not f.uci:show("firewall"):find("segap_acl", 1, true), "sections left")
+end)
+
+test("acl: status and telemetry report what was applied; the hello announces acl", function()
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local c = C.default()
+	local data = json.decode(c:marshal())
+	data.staticLeases = json.arr({ json.obj({ { "mac", "aa:bb:cc:00:00:01" }, { "groupId", "g1" }, { "ip", "192.168.10.20" } }) })
+	data.acl = json.decode([[{"rev":"4.ab12","rules":[
+		{"id":"print","action":"allow","src":[{"group":"g2"}],"dst":[{"group":"g1","mac":"aa:bb:cc:00:00:01"}],"proto":"tcp","ports":["631"]},
+		{"id":"phone","action":"allow","src":[{"group":"g2"}],"dst":[{"group":"g1","mac":"02:00:00:00:00:0a"}]},
+		{"id":"gone","action":"deny","src":[{"group":"g7"}],"dst":[{"group":"g1"}]}]}]])
+	local res = assert(ctl:apply({ config = data, rollbackS = 0 }))
+	ok(res.ok, "applied")
+	local st = ctl:status()
+	eq(st.acl.rev, "4.ab12", "rev")
+	eq(st.acl.rules, 3, "rules")
+	eq(st.acl.applied, true, "applied")
+	eq(table.concat(st.acl.skipped, "|"), "gone: network g7 isn't on this router|phone: no fixed IP or lease for 02:00:00:00:00:0a yet", "skipped")
+	local js = json.decode(json.encode(require("sg.status").toJSON(st)))
+	eq(js.acl.error, "", "status JSON")
+	local body = json.decode(json.encode(mg.buildTel({ nowMs = 1, configRev = "r", config = c, status = st, links = {}, radios = {} })))
+	eq(body.acl.rev, "4.ab12", "tel rev")
+	eq(#body.acl.skipped, 2, "tel skipped")
+	assert(not ctl:stop(true))
+	st = ctl:status()
+	eq(st.acl.applied, false, "stopped")
+	eq(st.acl.error, "SegAP isn't running", "stopped error")
+	local many = {}
+	for i = 1, 70 do many[i] = "r" .. i .. ": x" end
+	local t = mg.aclTel({ rev = "1", rules = 70, applied = true, skipped = many, error = "" })
+	eq(#t.skipped, 64, "at most 64")
+	eq(t.skipped[64], "7 more", "the rest counted")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a" }, "0.8.1", ""))
+	ok(has(hello.caps, "acl"), "caps")
+end)
+
+-- ---------------------------------------------------------------- the address plan (addressing)
+
+local function planCfg(addressing)
+	return assert(C.parse([==[{"ssid":"S","channel":6,"bssid":"02:00:00:00:00:01","groups":[
+	 {"id":"g1","name":"Home","password":"password-g1","gateway":"10.192.8.1","prefix":24,"dhcpStart":"10.192.8.100","dhcpEnd":"10.192.8.200"},
+	 {"id":"g2","name":"Kids","password":"password-g2","gateway":"10.192.10.1","prefix":24,"dhcpStart":"10.192.10.100","dhcpEnd":"10.192.10.200","enabled":false}],
+	 "usbLinks":[{"id":"u1","name":"B","serial":"2A84859D0F1E","mode":"PHONE_ROUTER","gateway":"10.192.9.1","prefix":24,"peerIp":"10.192.9.2",
+	   "remoteSubnets":["10.192.11.0/24"]}]]==] .. addressing .. "}"))
+end
+local plan = ',"addressing":{"managed":true,"block":"10.192.8.0/21","prefix":24}'
+
+test("addressing: a new network takes the first free /24 of the block (as segapd's)", function()
+	local c = planCfg(plan)
+	local net, p = c:addressBlock()
+	eq(C.fmtIPv4(net) .. "/" .. p, "10.192.8.0/21", "block")
+	local s = c:newNetworkSubnet()
+	eq(s.gateway .. " " .. s.prefix .. " " .. s.dhcpStart .. " " .. s.dhcpEnd, "10.192.12.1 24 10.192.12.100 10.192.12.200", "first free")
+	eq(c:newNetworkSubnet({ "10.192.12.0/23", "junk" }).gateway, "10.192.14.1", "the router's own subnets count")
+	eq(planCfg(',"addressing":{"managed":true,"block":"10.192.8.0/22"}'):newNetworkSubnet(), nil, "a full block")
+	local h = planCfg(',"addressing":{"managed":true,"block":"10.192.13.7/24","prefix":24.0}')
+	eq(C.fmtIPv4((h:addressBlock())), "10.192.13.0", "host bits dropped")
+	for _, bad in ipairs({ "", ',"addressing":null', ',"addressing":"10.192.8.0/21"', ',"addressing":{"managed":false,"block":"10.192.8.0/21"}',
+		',"addressing":{"managed":"true","block":"10.192.8.0/21"}', ',"addressing":{"managed":true}',
+		',"addressing":{"managed":true,"block":"10.192.8.0"}', ',"addressing":{"managed":true,"block":"10.192.8.0/25"}',
+		',"addressing":{"managed":true,"block":"10.0.0.0/7"}', ',"addressing":{"managed":true,"block":"100.64.0.0/21"}',
+		',"addressing":{"managed":true,"block":"10.192.8.0/21","prefix":23}', ',"addressing":{"managed":true,"block":"10.192.8.0/21","prefix":"24"}',
+		',"addressing":{"managed":true,"block":7}' }) do
+		local b = planCfg(bad)
+		eq(b:addressBlock(), nil, bad)
+		eq(b:newNetworkSubnet(), nil, bad)
+		for _, pr in ipairs(C.validate(b)) do ok(not pr.path:find("addressing", 1, true), bad .. ": " .. pr.message) end
+	end
+	eq(C.default():addressBlock(), nil, "a fresh config: today's defaults")
+	eq(C.default().groups[1].gateway, "192.168.10.1", "default subnet")
+end)
+
+test("addressing: the key survives saves, profile switches, networks on and off, link edits, config.put", function()
+	local key = '{"managed":true,"block":"10.192.8.0/21","prefix":24,"future":[1,2]}'
+	local want = json.encode(json.decode(key))
+	local function kept(what, c)
+		eq(json.encode(json.decode(c:marshal()).addressing), want, what)
+	end
+	local c = planCfg(',"addressing":' .. key)
+	kept("marshal", c)
+	c:normalize()
+	kept("normalize", c)
+	local c2 = assert(C.parse(c:marshal()))
+	assert(c2:setGroupEnabled("g2", true))
+	kept("network on", c2)
+	c2.profiles[#c2.profiles + 1] = c2:asProfile("p2", "Other")
+	local c3 = assert(c2:selectProfile("p2"))
+	kept("profile select", c3)
+	c3:setUsbLink(c3:suggestUsbLink("2A84859D0F1F", "", C.RC32))
+	c3:removeUsbLink("u1")
+	kept("link edits", c3)
+	for _, p in ipairs(c3.profiles) do eq(p.raw.addressing, nil, "a profile holds it") end
+	-- the controller: apply (LuCI, ctl), config.put and network.enable from the server
+	local f = routerFake()
+	local ctl = newCtl(f)
+	local d = json.decode(C.default():marshal())
+	d.addressing = json.decode(key)
+	assert(assert(ctl:apply({ config = d, rollbackS = 0 })).ok, "applied")
+	local function saved(what) eq(json.encode(json.decode(f.files["/etc/segap/config.json"]).addressing), want, what) end
+	saved("apply")
+	local cur, rev = ctl:remoteConfig()
+	assert(ctl:remotePut(cur, rev, 0))
+	saved("config.put")
+	assert(ctl:remoteChange(function(cfg) return cfg, cfg:setGroupEnabled("g2", false) end, 0))
+	saved("network.enable")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a" }, "0.8.1", ""))
+	ok(has(hello.caps, "addressing"), "caps")
 end)
 
 print(("unit tests: %d passed, %d failed"):format(passed, failed))

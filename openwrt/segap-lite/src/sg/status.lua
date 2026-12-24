@@ -125,7 +125,7 @@ local function orNull(v) if v == nil then return null end return v end
 function M.build(inp)
 	local st = { running = inp.running, state = inp.state, error = (inp.error or "") ~= "" and inp.error or nil,
 		applied = inp.applied or "", pendingApply = inp.pending == true, groups = json.arr(), clients = json.arr(),
-		radios = json.arr(), warnings = json.arr(), usb = inp.usb, edition = "lite" }
+		radios = json.arr(), warnings = json.arr(), usb = inp.usb, edition = "lite", acl = inp.acl }
 	local p = inp.plan or { groups = {}, bands = {}, warnings = {} }
 	local byIndex, byBridge = {}, {}
 	for _, g in ipairs(p.groups or {}) do
@@ -192,11 +192,19 @@ function M.build(inp)
 	return st
 end
 
+-- aclJSON is the access policy's report ({rev, rules, applied, skipped, error}, server/ACCESS-POLICY.md).
+function M.aclJSON(a)
+	if not a then return nil end
+	return json.obj({ { "rev", a.rev or "" }, { "rules", a.rules or 0 }, { "applied", a.applied == true },
+		{ "skipped", json.arr(U.copy(a.skipped or {})) }, { "error", a.error or "" } })
+end
+
 -- toJSON orders a status as the Go edition writes it.
 function M.toJSON(st)
 	return json.obj({ { "running", st.running == true }, { "state", st.state }, { "error", st.error }, { "edition", "lite" },
 		{ "applied", st.applied or "" }, { "pendingApply", st.pendingApply == true }, { "groups", st.groups },
-		{ "clients", st.clients }, { "radios", st.radios }, { "warnings", st.warnings }, { "usb", st.usb } })
+		{ "clients", st.clients }, { "radios", st.radios }, { "warnings", st.warnings }, { "usb", st.usb },
+		{ "acl", M.aclJSON(st.acl) } })
 end
 
 return M

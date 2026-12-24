@@ -225,7 +225,8 @@ func (r *renderer) tsQuietUplinkZone(g *config.Group) string {
 func (r *renderer) tsRules() {
 	for _, a := range r.act {
 		g, br := a.g, BridgeName(a.g.ID)
-		if g.Tailscale {
+		// An allow of the access policy into the tailnet is routed like tailnet access (fw4 passes only what it allows).
+		if g.Tailscale || r.aclTailnet(g.ID) {
 			r.p.Rules = append(r.p.Rules, Rule{Pref: TsAccessPref + a.n, To: TsTailnet, Iif: br, Table: TsMainTable})
 		}
 		n := r.tsNode(g)
@@ -252,7 +253,7 @@ func (r *renderer) tsRules() {
 func (r *renderer) tsNftNat(b *strings.Builder) {
 	var nets []string
 	for _, a := range r.act {
-		if a.g.Tailscale {
+		if a.g.Tailscale || r.aclTailnet(a.g.ID) {
 			nets = append(nets, a.g.CIDR())
 		}
 	}

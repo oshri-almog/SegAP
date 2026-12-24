@@ -354,6 +354,7 @@ Ctl.status = locked(function(self)
 		assoc = {}, fdb = {}, bridgeUp = {}, apUp = {}, channels = {} }
 	inp.state = self.running and "running" or (self.lastErr and "error" or "stopped")
 	if self.usb then inp.usb = self.usb:status(self:statusConfig()) end
+	inp.acl = self:aclStatus(self:statusConfig(), p)
 	if not self.running or not p then return status.build(inp) end
 	inp.plan, inp.applied = p, p.configSha
 	local needAssoc, seen = false, {}
@@ -403,6 +404,40 @@ Ctl.status = locked(function(self)
 	inp.firstSeen = function(mac) return math.floor(now - (self.firstSeen[mac] or now)) end
 	return status.build(inp)
 end)
+
+-- aclStatus is the access policy's report: what the plan in effect applied of the config's share, with the client
+-- sets that have no address yet (their rules match nothing until the client has a fixed IP or a lease). nil without a
+-- share. The Go edition's Controller.aclStatus.
+function Ctl:aclStatus(cfg, p)
+	if not cfg or not cfg.acl then return nil end
+	local acl = cfg.acl
+	local st = { rev = acl.rev, rules = #acl.rules, applied = false, skipped = {}, error = "" }
+	if not self.running then
+		st.error = "SegAP isn't running"
+		return st
+	end
+	if not p or not p.acl then
+		st.error = "not applied yet"
+		return st
+	end
+	st.rev, st.rules = p.acl.rev, p.acl.rules
+	U.append(st.skipped, p.acl.skipped or {})
+	local addrs, seen = self.engine:aclAddrsNow(), {}
+	for _, s in ipairs(p.acl.sets or {}) do
+		if #(addrs[s.name] or {}) == 0 then
+			for _, id in ipairs(s.rules or {}) do
+				local line = id .. ": no fixed IP or lease for " .. s.mac .. " yet"
+				if not seen[line] then
+					seen[line] = true
+					st.skipped[#st.skipped + 1] = line
+				end
+			end
+		end
+	end
+	st.applied = (p.acl.sections or 0) > 0 or (p.acl.rules or 0) == 0
+	if not st.applied then st.error = "no rule of the share applies on this router" end
+	return st
+end
 
 function Ctl:trackSeen(seen, now)
 	for mac in pairs(seen) do

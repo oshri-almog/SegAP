@@ -40,6 +40,7 @@ import {
   IconQrcode,
   IconRouter,
   IconSettings,
+  IconShieldLock,
   IconStack2,
   IconSun,
   IconTopologyStar3,
@@ -72,6 +73,7 @@ const MAIN: NavItem[] = [
   { to: "/nodes", label: "HaLow units", icon: <IconRouter size={18} /> },
   { to: "/jobs", label: "Jobs", icon: <IconStack2 size={18} /> },
   { to: "/firmware", label: "Firmware images", icon: <IconCpu size={18} /> },
+  { to: "/policy", label: "Access policy", icon: <IconShieldLock size={18} /> },
   { to: "/topology", label: "Topology", icon: <IconTopologyStar3 size={18} /> },
   { to: "/map", label: "Map", icon: <IconMap2 size={18} /> },
 ];

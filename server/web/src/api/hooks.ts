@@ -3,6 +3,7 @@
  * mutations can update or invalidate them by prefix.
  */
 import type {
+  AddressPlanView,
   ApRecommendation,
   AuditEntry,
   BestApCell,
@@ -10,12 +11,17 @@ import type {
   GeoMap,
   TrackPoint,
   ConfigRevision,
+  DeviceAclView,
   DeviceDetail,
   DeviceTsInfo,
   DeviceSummary,
   Enrollment,
   NodeSummary,
   Overview,
+  PolicyRevisionDetail,
+  PolicyRevisionSummary,
+  PolicyTargetOption,
+  PolicyView,
   RevisionSummary,
   SeriesPoint,
   Settings,
@@ -130,6 +136,15 @@ export const qk = {
   templates: ["templates", "list"] as const,
   template: (id: string) => ["templates", "detail", id] as const,
   channels: (nodeId: string, region: string) => ["nodes", "channels", nodeId, region] as const,
+  /* the fleet-wide access policy (ACCESS-POLICY.md) */
+  policyAll: ["policy"] as const,
+  policy: ["policy", "current"] as const,
+  policyTargets: ["policy", "targets"] as const,
+  policyRevisions: ["policy", "revisions"] as const,
+  policyRevision: (rev: number) => ["policy", "revision", rev] as const,
+  deviceAcl: (id: string) => ["devices", "acl", id] as const,
+  /* the address plan (ADDRESS-PLAN.md) */
+  addressing: ["addressing"] as const,
 };
 
 /** GET /jobs filters. */
@@ -431,4 +446,52 @@ export function useTailscaleFunnel(enabled = true) {
     enabled,
     refetchInterval: 30_000,
   });
+}
+
+/* ---------------------------------------------------------------- the access policy (everyone reads it) */
+
+/** The saved access policy, its revision, the applied revision and the tailnet block's state. */
+export function usePolicy() {
+  return useQuery({ queryKey: qk.policy, queryFn: () => api.get<PolicyView>("/policy"), staleTime: 30_000 });
+}
+
+/** What rules can name: networks, clients, SegAP devices, boards, tailnet users, groups and tags. */
+export function usePolicyTargets(enabled = true) {
+  return useQuery({
+    queryKey: qk.policyTargets,
+    queryFn: () => api.get<{ targets: PolicyTargetOption[] }>("/policy/targets"),
+    select: (r) => r.targets,
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function usePolicyRevisions(enabled = true) {
+  return useQuery({
+    queryKey: qk.policyRevisions,
+    queryFn: () => api.get<{ revisions: PolicyRevisionSummary[] }>("/policy/revisions"),
+    select: (r) => r.revisions,
+    enabled,
+  });
+}
+
+export function usePolicyRevision(rev: number | null) {
+  return useQuery({
+    queryKey: qk.policyRevision(rev ?? 0),
+    queryFn: () => api.get<PolicyRevisionDetail>(`/policy/revisions/${rev}`),
+    enabled: rev !== null,
+    staleTime: Infinity,
+  });
+}
+
+/** A device's share of the applied access policy and what it reported. */
+export function useDeviceAcl(id: string, enabled = true) {
+  return useQuery({ queryKey: qk.deviceAcl(id), queryFn: () => api.get<DeviceAclView>(`/devices/${seg(id)}/acl`), enabled, refetchInterval: 60_000 });
+}
+
+/* ---------------------------------------------------------------- the address plan (everyone reads it) */
+
+/** The pool, each SegAP device's block and its networks with what is wrong with them. */
+export function useAddressPlan(enabled = true) {
+  return useQuery({ queryKey: qk.addressing, queryFn: () => api.get<AddressPlanView>("/addressing"), enabled, staleTime: 30_000, refetchInterval: 60_000 });
 }

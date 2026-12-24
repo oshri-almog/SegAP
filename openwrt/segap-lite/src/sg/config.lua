@@ -297,6 +297,7 @@ local function fromObj(o)
 			c.width5 = num(o, "width5", 0)
 		end
 	end
+	M.parseAcl(c, o)
 	return c
 end
 
@@ -1002,6 +1003,8 @@ function M.validate(c)
 	validateProfiles(c, p)
 	validateUsbLinks(c, p)
 	validateRouter(c, p)
+	-- the access policy's share: syntax only (what this router can't enforce is skipped by the renderer)
+	for _, ap in ipairs(c.aclProblems or {}) do p.add(ap.path, ap.message) end
 	return p.list
 end
 
@@ -1120,6 +1123,285 @@ end
 function M.addressingChanged(old, new)
 	return old == nil or old.gateway ~= new.gateway or old.prefix ~= new.prefix or old.peerIp ~= new.peerIp or
 		old.dns1 ~= new.dns1 or old.dns2 ~= new.dns2
+end
+
+-- ---------------------------------------------------------------- the address plan (the config key addressing)
+
+-- The management server gives each SegAP device a block of its pool (server/ADDRESS-PLAN.md) in the key
+-- {"managed": true, "block": "10.192.8.0/21", "prefix": 24}, kept as it came and read leniently (never a problem). A new
+-- network takes the lowest /24 of the block that overlaps none of the config's networks. The Go edition's
+-- config/addressing.go; LuCI's common.js suggestNewGroup does the same.
+
+-- addressBlock is the managed block (network, prefix), or nil (no key, not managed, or not what the plan writes).
+function Config:addressBlock()
+	local a = self.raw.addressing
+	if kind(a) ~= "o" or a.managed ~= true or type(a.block) ~= "string" then return nil end
+	if has(a, "prefix") and a.prefix ~= 24 then return nil end
+	local ip, pfx = M.parseCIDR(a.block)
+	if not ip or pfx < 8 or pfx > 24 or not M.isPrivate(M.network(ip, pfx)) then return nil end
+	return M.network(ip, pfx), pfx
+end
+
+-- newNetworkSubnet is a new network's addressing in the block ({gateway, prefix, dhcpStart, dhcpEnd}): the lowest /24
+-- overlapping none of the networks (switched-off ones too), the USB links' subnets and the networks behind their boards,
+-- or extra (the router's own subnets). nil without a managed block or when it is full: today's defaults then.
+function Config:newNetworkSubnet(extra)
+	local base, bp = self:addressBlock()
+	if not base then return nil end
+	local taken = self:usedSubnets()
+	for _, s in ipairs(extra or {}) do
+		local ip, p = M.parseCIDR(s)
+		if ip then taken[#taken + 1] = { ip, p } end
+	end
+	for i = 0, (1 << (24 - bp)) - 1 do
+		local net = base + (i << 8)
+		local free = true
+		for _, t in ipairs(taken) do
+			if M.overlaps(net, 24, t[1], t[2]) then free = false break end
+		end
+		if free then
+			return { gateway = M.fmtIPv4(net + 1), prefix = 24, dhcpStart = M.fmtIPv4(net + 100), dhcpEnd = M.fmtIPv4(net + 200) }
+		end
+	end
+end
+
+-- ---------------------------------------------------------------- the access policy's share (the config key acl)
+
+-- The management server compiles one fleet-wide policy into each device's share (server/ACCESS-POLICY.md). The key
+-- is kept as it came; this reads it. Malformed syntax is a config problem; a rule naming a network or link this
+-- router doesn't have, or a pair it can't enforce, is skipped by the renderer and reported. The Go edition's
+-- config/acl.go, message for message.
+
+local aclKinds = { "group", "link", "self", "internet", "tailnet", "cidr" }
+
+-- aclPort reads a destination port ("631") or range ("8000-8100") within 1-65535.
+function M.aclPort(text)
+	if type(text) ~= "string" then return nil end
+	local function n(s)
+		if s == "" or #s > 5 or (#s > 1 and s:sub(1, 1) == "0") or s:find("%D") then return nil end
+		local v = tonumber(s)
+		if v < 1 or v > 65535 then return nil end
+		return math.tointeger(v)
+	end
+	local t = U.trim(text)
+	local dash = t:find("-", 1, true)
+	local a = n(dash and t:sub(1, dash - 1) or t)
+	if not a then return nil end
+	if not dash then return tostring(a) end
+	local b = n(t:sub(dash + 1))
+	if not b or b < a then return nil end
+	if a == b then return tostring(a) end
+	return ("%d-%d"):format(a, b)
+end
+
+-- aclCIDR reads an IPv4 subnet ("a.b.c.d/p", or an address alone: /32) as "network/prefix".
+function M.aclCIDR(text)
+	if type(text) ~= "string" then return nil end
+	local t = U.trim(text)
+	if not t:find("/", 1, true) then
+		local ip = M.parseIPv4(t)
+		if not ip then return nil end
+		return M.fmtIPv4(ip) .. "/32"
+	end
+	local ip, pfx = M.parseCIDR(t)
+	if not ip then return nil end
+	return ("%s/%d"):format(M.fmtIPv4(M.network(ip, pfx)), pfx)
+end
+
+local function numText(n)
+	if n ~= n or n == math.huge or n == -math.huge then return "" end
+	if n == math.floor(n) and math.abs(n) < 1e15 then return ("%d"):format(math.tointeger(n) or math.floor(n)) end
+	return json.encode(n)
+end
+
+local function idOk(t) return type(t) == "string" and t:match("^[a-z0-9]+$") ~= nil and #t <= 16 end
+
+local function aclSelector(v, path, label, note)
+	if kind(v) ~= "o" then
+		note(path, label .. " must be an object")
+		return nil
+	end
+	local so = v
+	local kinds = {}
+	for _, k in ipairs(aclKinds) do
+		if has(so, k) and not (k == "cidr" and has(so, "link")) then kinds[#kinds + 1] = k end
+	end
+	if #kinds ~= 1 then
+		note(path, label .. " must have exactly one of group, link, self, internet, tailnet or cidr")
+		return nil
+	end
+	local s = { kind = kinds[1], group = "", mac = "", ip = "", link = "", cidr = "" }
+	local ok = true
+	local function fail(field, msg)
+		ok = false
+		note(path .. "." .. field, label .. ": " .. msg)
+	end
+	local function cidr(field, example)
+		local t = so[field]
+		local c = M.aclCIDR(t)
+		if type(t) == "string" and c then return c end
+		if type(t) == "string" then
+			fail(field, ("'%s' is not an IPv4 subnet (like %s)"):format(t, example))
+		else
+			fail(field, ("%s must be an IPv4 subnet (like %s)"):format(field, example))
+		end
+		return ""
+	end
+	local function id(field, what)
+		local t = so[field]
+		if idOk(t) then return t end
+		if type(t) == "string" then
+			fail(field, ("'%s' is not a %s id"):format(t, what))
+		else
+			fail(field, ("%s must be a %s id"):format(field, what))
+		end
+		return ""
+	end
+	if s.kind == "group" then
+		s.group = id("group", "network")
+	elseif s.kind == "link" then
+		s.link = id("link", "USB link")
+		if has(so, "cidr") then s.cidr = cidr("cidr", "192.168.150.0/24") end
+	elseif s.kind == "self" or s.kind == "internet" then
+		if so[s.kind] ~= true then fail(s.kind, s.kind .. " must be true") end
+	elseif s.kind == "tailnet" then
+		s.cidr = cidr("tailnet", "100.64.0.0/10")
+	else
+		s.cidr = cidr("cidr", "192.168.1.0/24")
+	end
+	if has(so, "mac") then
+		local m = so.mac
+		local norm = M.normalizeMAC(m)
+		if s.kind ~= "group" then
+			fail("mac", "mac goes only with group")
+		elseif type(m) == "string" and norm then
+			s.mac = norm
+		elseif type(m) == "string" then
+			fail("mac", ("'%s' is not a MAC address"):format(m))
+		else
+			fail("mac", "mac must be a MAC address")
+		end
+	end
+	if has(so, "ip") then
+		local ip = so.ip
+		local v = M.parseIPv4(ip)
+		if s.kind ~= "group" or not has(so, "mac") then
+			fail("ip", "ip goes only with group and mac")
+		elseif type(ip) == "string" and v then
+			s.ip = M.fmtIPv4(v)
+		elseif type(ip) == "string" then
+			fail("ip", ("'%s' is not an IPv4 address"):format(ip))
+		else
+			fail("ip", "ip must be an IPv4 address")
+		end
+	end
+	if not ok then return nil end
+	return s
+end
+
+local function aclRule(ro, i, path, add)
+	local bad = false
+	local function note(p, msg)
+		bad = true
+		add(p, msg)
+	end
+	local r = { id = "", action = "", src = {}, dst = {}, proto = "any", ports = {} }
+	local label = ("Access policy rule %d"):format(i + 1)
+	local idv = ro.id
+	if idv == nil or idv == null or idv == "" then
+		note(path .. ".id", label .. ": id is missing")
+	elseif type(idv) ~= "string" or not idv:match("^[%w_%.:#@%+%-]+$") or #idv > 64 then
+		note(path .. ".id", label .. ": id must be 1-64 letters, digits or _ . : # @ + -")
+	else
+		r.id = idv
+		label = "Access policy rule " .. r.id
+	end
+	r.action = str(ro, "action", "")
+	if r.action ~= "allow" and r.action ~= "deny" then note(path .. ".action", label .. ": action must be allow or deny") end
+	if has(ro, "proto") then
+		local p = str(ro, "proto", "")
+		if p == "any" or p == "tcp" or p == "udp" or p == "icmp" then
+			r.proto = p
+		elseif p == "tcp udp" or p == "udp tcp" then
+			r.proto = "tcp udp"
+		else
+			note(path .. ".proto", label .. ': proto must be any, tcp, udp, "tcp udp" or icmp')
+		end
+	end
+	if has(ro, "ports") then
+		if kind(ro.ports) ~= "a" then
+			note(path .. ".ports", label .. ": ports must be a list")
+		else
+			for k, pv in ipairs(ro.ports) do
+				local pp = ("%s.ports[%d]"):format(path, k - 1)
+				if type(pv) ~= "string" then
+					note(pp, label .. ': each port must be a string such as "631" or "8000-8100"')
+				else
+					local port = M.aclPort(pv)
+					if port then
+						r.ports[#r.ports + 1] = port
+					else
+						note(pp, label .. (": port '%s' must be a port or a range such as 8000-8100 (1-65535)"):format(pv))
+					end
+				end
+			end
+			if #ro.ports > 0 and r.proto ~= "tcp" and r.proto ~= "udp" and r.proto ~= "tcp udp" then
+				note(path .. ".ports", label .. ': ports need proto tcp, udp or "tcp udp"')
+			end
+		end
+	end
+	for _, side in ipairs({ "src", "dst" }) do
+		local list = ro[side]
+		if kind(list) ~= "a" or #list == 0 then
+			note(path .. "." .. side, label .. ": " .. side .. " must be a list of at least one selector")
+		else
+			for k, sv in ipairs(list) do
+				local sel = aclSelector(sv, ("%s.%s[%d]"):format(path, side, k - 1), ("%s: %s[%d]"):format(label, side, k - 1), note)
+				if sel then r[side][#r[side] + 1] = sel end
+			end
+		end
+	end
+	if bad then return nil end
+	return r
+end
+
+-- parseAcl reads the `acl` key into c.acl ({rev, rules}); its syntax problems go to c.aclProblems.
+function M.parseAcl(c, o)
+	c.aclProblems = {}
+	local raw = o.acl
+	if raw == nil or raw == null then return end
+	local function add(path, msg) c.aclProblems[#c.aclProblems + 1] = { path = path, message = msg } end
+	if kind(raw) ~= "o" then
+		add("acl", "The access policy (acl) must be an object")
+		return
+	end
+	local acl = { rev = "", rules = {} }
+	c.acl = acl
+	local rev = raw.rev
+	if rev ~= nil and rev ~= null then
+		if type(rev) == "string" then
+			acl.rev = rev
+		elseif type(rev) == "number" then
+			acl.rev = numText(rev)
+		else
+			add("acl.rev", "The access policy's rev must be a string")
+		end
+	end
+	local rules = raw.rules
+	if rules == nil or rules == null then return end
+	if kind(rules) ~= "a" then
+		add("acl.rules", "The access policy's rules must be a list")
+		return
+	end
+	for i, ro in ipairs(rules) do
+		local path = ("acl.rules[%d]"):format(i - 1)
+		if kind(ro) ~= "o" then
+			add(path, ("Access policy rule %d must be an object"):format(i))
+		else
+			local r = aclRule(ro, i - 1, path, add)
+			if r then acl.rules[#acl.rules + 1] = r end
+		end
+	end
 end
 
 M.Group, M.Link, M.Config = Group, Link, Config

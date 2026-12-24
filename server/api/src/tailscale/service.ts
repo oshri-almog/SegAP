@@ -48,7 +48,7 @@ import {
   type NodeLookup, type PhoneRow, type SelfIds, type TsRow,
 } from "./logic.js";
 import * as store from "./store.js";
-import { mintLoginKey, TsApiError, type ApiDevice, type TailscaleApi, type TsCred } from "./tsapi.js";
+import { mintLoginKey, TsApiError, type ApiDevice, type ApiPolicy, type TailscaleApi, type TsCred } from "./tsapi.js";
 import { redactSecrets, type IpnStatus, type KeyLoginResult, type PeerStatus } from "./types.js";
 
 /** Who did it: an admin (and the address they came from), or the monitor (userId null). */
@@ -60,6 +60,16 @@ export interface TailscaleService {
   /** "https://" + this server's HTTPS name (CertDomains[0]) from the last status read, or null. */
   httpsOrigin(): string | null;
   devices(reqIp: string, refresh: boolean): Promise<TsDevicesResponse>;
+  /** The access policy's view of the tailnet (services/policy.ts): what the credential may do with the policy file. */
+  policyAccess(): Promise<{ canRead: boolean; canWrite: boolean; canReadDevices: boolean }>;
+  /** The tailnet policy file (HuJSON) and its ETag. */
+  readPolicy(): Promise<ApiPolicy>;
+  /** Null when the policy file [text] is valid, else the API's reasons. */
+  validatePolicy(text: string): Promise<string | null>;
+  /** Saves the policy file if it still has [etag]. */
+  writePolicy(text: string, etag: string): Promise<{ etag: string }>;
+  /** The tailnet's machines with their addresses, tags and owner (cached 30 s). */
+  policyMachines(): Promise<{ name: string; ips: string[]; tags: string[]; owner: string | null }[]>;
   login(a: Actor, b: TsLoginBody): Promise<TsLoginResult>;
   logout(a: Actor, b: TsLogoutBody): Promise<TsStatus>;
   resume(a: Actor): Promise<TsStatus>;
@@ -1245,6 +1255,47 @@ class Service implements TailscaleService {
   }
 
   /* ---------------------------------------------------------------- machines */
+
+  async policyAccess(): Promise<{ canRead: boolean; canWrite: boolean; canReadDevices: boolean }> {
+    const a = apiAbility(await this.loadRow(), this.now());
+    return { canRead: a.canReadPolicy, canWrite: a.canWritePolicy, canReadDevices: a.canRead };
+  }
+
+  /** The credential, when it may [need] the policy file. */
+  private async policyCred(need: "read" | "write"): Promise<TsCred> {
+    const row = await this.loadRow();
+    const a = apiAbility(row, this.now());
+    const cred = this.credOf(row);
+    if (!cred || !(need === "read" ? a.canReadPolicy : a.canWritePolicy)) {
+      throw new HttpError(409, "no_credentials", need === "read"
+        ? "The Tailscale API credential can't read the tailnet policy file: give its OAuth client the Policy File scope (Admin → Tailscale → Tailscale API access)"
+        : "The Tailscale API credential can't change the tailnet policy file: give its OAuth client the Policy File (write) scope (Admin → Tailscale → Tailscale API access)");
+    }
+    return cred;
+  }
+
+  async readPolicy(): Promise<ApiPolicy> {
+    const cred = await this.policyCred("read");
+    return this.apiDo("read the tailnet policy file", () => this.api.getPolicy(cred));
+  }
+
+  async validatePolicy(text: string): Promise<string | null> {
+    const cred = await this.policyCred("read");
+    return this.apiDo("check the tailnet policy file", () => this.api.validatePolicy(cred, text));
+  }
+
+  async writePolicy(text: string, etag: string): Promise<{ etag: string }> {
+    const cred = await this.policyCred("write");
+    return this.apiDo("save the tailnet policy file", () => this.api.setPolicy(cred, text, etag));
+  }
+
+  async policyMachines(): Promise<{ name: string; ips: string[]; tags: string[]; owner: string | null }[]> {
+    const row = await this.loadRow();
+    const cred = this.credOf(row);
+    if (!cred || !apiAbility(row, this.now()).canRead) return [];
+    const { list } = await this.apiDeviceList(cred, false, this.now());
+    return list.map((d) => ({ name: d.name, ips: d.addresses ?? [], tags: d.tags ?? [], owner: d.tags && d.tags.length > 0 ? null : d.user || null }));
+  }
 
   async devices(reqIp: string, refresh: boolean): Promise<TsDevicesResponse> {
     return this.guard(async () => {

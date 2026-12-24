@@ -488,7 +488,8 @@ end
 -- the rule of the tailnet access (router's own Tailscale), between P1's and before GL's
 function R:tsRules()
 	for _, a in ipairs(self.act) do
-		if a.g.tailscale then
+		-- an allow of the access policy into the tailnet is routed like tailnet access (fw4 passes only what it allows)
+		if a.g.tailscale or self:aclTailnet(a.g.id) then
 			self.p.rules[#self.p.rules + 1] = { pref = M.TsAccessPref + a.n, to = M.TsTailnet, iif = M.bridgeName(a.g.id),
 				table = M.TsMainTable }
 		end
@@ -591,6 +592,12 @@ function R:usbReachers(id)
 	return out
 end
 
+function R:usbZonedIfaces()
+	local out = {}
+	for _, l in ipairs(self:usbLinks()) do out[self:usbInfo(l.id).iface] = true end
+	return out
+end
+
 function R:usbNftChains(b)
 	for _, l in ipairs(self:usbLinks()) do
 		local li = self:usbInfo(l.id)
@@ -613,6 +620,7 @@ function R:usbNftChains(b)
 				if #from > 0 and #own > 0 then
 					b[#b + 1] = ("\t\tiifname %s ip daddr %s return\n"):format(nftSet(from, true), nftSet(own, false))
 				end
+				self:aclNftReach(b, l.id, from, own)
 				b[#b + 1] = ("\t\tip daddr %s counter drop\n"):format(nftSet(M.usbPrivate, false))
 				b[#b + 1] = "\t}\n\n"
 			end
@@ -733,6 +741,7 @@ function R:nft()
 		b[#b + 1] = ('\t\tiifname "br-sg*" oifname %s counter drop\n'):format(nftQuote(lan))
 		b[#b + 1] = ('\t\tiifname %s oifname "br-sg*" counter drop\n'):format(nftQuote(lan))
 	end
+	self:aclNftLan(b)
 	self:usbNftForward(b)
 	b[#b + 1] = "\t}\n\n"
 	b[#b + 1] = "\tchain mangle_forward {\n\t\ttype filter hook forward priority mangle; policy accept;\n"
@@ -742,7 +751,7 @@ function R:nft()
 	b[#b + 1] = "\t}\n"
 	local nets = {}
 	for _, a in ipairs(self.act) do
-		if a.g.tailscale then nets[#nets + 1] = a.g:cidr() end
+		if a.g.tailscale or self:aclTailnet(a.g.id) then nets[#nets + 1] = a.g:cidr() end
 	end
 	if #nets > 0 then
 		b[#b + 1] = "\n\t# access to the tailnet through the router's own Tailscale\n"
@@ -784,8 +793,12 @@ function M.render(c, si)
 	end
 	r:conflicts()
 	r:groupsInfo()
+	r:aclRender()
 	r:wireless()
 	r:firewall()
+	-- the access policy first: in fw4's chains it then comes before SegAP's own rules
+	local fwAll = U.copy(r.acl.sections)
+	r.p.firewall = U.append(fwAll, r.p.firewall)
 	r:dnsmasq()
 	r:bridges()
 	r:localRules()
@@ -795,6 +808,337 @@ function M.render(c, si)
 	r:otherWarnings()
 	if next(r.p.radioOrig) == nil then r.p.radioOrig = nil end
 	return r.p
+end
+
+-- ---------------------------------------------------------------- the access policy's share (the Go edition's acl.go)
+
+-- Each device rule becomes fw4 rule sections segap_acl_<n>, in order, one per source x destination pair (and per
+-- uplink zone for the internet), before SegAP's other sections; a client as a destination is an fw4 ipset
+-- segap_acl_c<k> filled by the engine from the DHCP leases (its loadfile and nft). See render/acl.go.
+
+M.AclDir, M.MaxAclSections = "/tmp/segap/acl", 512
+function M.aclName(n) return ("segap_acl_%d"):format(n) end
+function M.aclSetName(k) return ("segap_acl_c%d"):format(k) end
+function M.aclSetFile(k) return ("%s/c%d"):format(M.AclDir, k) end
+local aclNotInternet = { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16" }
+
+function R:aclTailnet(id) return self.acl ~= nil and self.acl.tailnet[id] == true end
+
+function R:aclLocals()
+	local out = {}
+	for _, a in ipairs(self.act) do
+		out[#out + 1] = { zone = M.zoneName(a.g.id), iface = M.bridgeName(a.g.id), group = a.g.id, link = "", nets = { a.g:cidr() } }
+	end
+	for _, l in ipairs(self:usbLinks()) do
+		local li = self:usbInfo(l.id)
+		out[#out + 1] = { zone = M.usbZoneName(l.id), iface = li.iface, group = "", link = l.id, nets = usbOwnNets(li) }
+	end
+	return out
+end
+
+function R:aclGroup(id)
+	local g = self.c:group(id)
+	if not g then return "network " .. id .. " isn't on this router" end
+	if not g.enabled then return "network " .. id .. " is switched off" end
+end
+
+function R:aclLink(id)
+	local l = self.c:usbLink(id)
+	if not l then return "USB link " .. id .. " isn't on this router" end
+	if not l.enabled then return "USB link " .. id .. " is switched off" end
+	if not self:usbZoned(id) then return "USB link " .. id .. " isn't plugged in" end
+end
+
+-- the zones a group's internet goes out by: its board's (pinned to a link), then the router's uplink (unless strict)
+function R:aclInternetZones(g)
+	local out = {}
+	local u = g:uplinkName()
+	local usbUp = U.has(u, "usb:")
+	if usbUp and self:usbZoned(u:sub(5)) then out[#out + 1] = M.usbZoneName(u:sub(5)) end
+	if not (usbUp and g:strict()) then
+		local z
+		if u == "auto" or usbUp then
+			z = self:autoZone()
+		else
+			z = self:zoneOfNetwork(u)
+			if z == "" then z = self:autoZone() end
+		end
+		if z ~= "" then out[#out + 1] = z end
+	end
+	return out
+end
+
+function R:aclSource(s)
+	if s.kind == "group" then
+		local why = self:aclGroup(s.group)
+		if why then return nil, why end
+		return { ["local"] = true, zone = M.zoneName(s.group), iface = M.bridgeName(s.group), group = s.group, link = "", mac = s.mac, ip = {}, cidr = "" }
+	elseif s.kind == "link" then
+		local why = self:aclLink(s.link)
+		if why then return nil, why end
+		local e = { ["local"] = true, zone = M.usbZoneName(s.link), iface = self:usbInfo(s.link).iface, group = "", link = s.link, mac = "", ip = {}, cidr = "" }
+		if s.cidr ~= "" then e.ip = { s.cidr } end
+		return e
+	elseif s.kind == "self" then
+		return nil, "the router itself can't be a source"
+	elseif s.kind == "internet" then
+		return nil, "the internet can't be a source"
+	end
+	return { ["local"] = false, zone = "", iface = "", group = "", link = "", mac = "", ip = {}, cidr = s.cidr }
+end
+
+local function isTailnet(s)
+	if s.kind == "tailnet" then return true end
+	local ip, pfx = C.parseCIDR(s.cidr)
+	return s.kind == "cidr" and ip ~= nil and C.overlaps(ip, pfx, C.parseIPv4("100.64.0.0"), 10)
+end
+
+local function part(p, changes)
+	local q = {}
+	for k, v in pairs(p) do q[k] = v end
+	for k, v in pairs(changes or {}) do q[k] = v end
+	return q
+end
+
+-- aclTo: the sections from src (one of SegAP's zones, or an outside subnet into a network or link: its '*' rule,
+-- which aclSplit finishes) to d, or why the router skips the pair
+function R:aclTo(rule, src, d)
+	local p = { src = src.zone, srcMAC = src.mac, srcIP = src.ip, dest = "", destIP = {}, srcIface = src.iface, srcNet = "",
+		intoLink = "", tailnet = "" }
+	local why
+	if d.kind == "group" then
+		why = self:aclGroup(d.group)
+		if why then return nil, why end
+		if src.group == d.group then
+			return nil, "both sides are on network " .. d.group .. ": its devices reach each other directly, not through the firewall"
+		end
+		p.dest = M.zoneName(d.group)
+		if d.mac ~= "" then p.client = d end
+	elseif d.kind == "link" then
+		why = self:aclLink(d.link)
+		if why then return nil, why end
+		if src.link == d.link then return nil, "both sides are behind USB link " .. d.link end
+		p.dest, p.intoLink = M.usbZoneName(d.link), d.link
+		if d.cidr ~= "" then p.destIP = { d.cidr } end
+	elseif d.kind == "self" then
+	elseif d.kind == "internet" then
+		local zones
+		if src.group ~= "" then
+			zones = self:aclInternetZones(self.c:group(src.group))
+		else
+			local z = self:autoZone()
+			zones = z ~= "" and { z } or {}
+		end
+		if #zones == 0 then return nil, "the router has no firewall zone for its uplinks" end
+		local out = {}
+		for _, z in ipairs(zones) do
+			local ips = {}
+			for _, n in ipairs(aclNotInternet) do ips[#ips + 1] = "!" .. n end
+			out[#out + 1] = part(p, { dest = z, destIP = ips })
+		end
+		return out
+	else -- the tailnet, another address
+		if rule.action == "allow" and isTailnet(d) then
+			if src.group ~= "" then
+				p.tailnet = src.group
+			elseif d.kind == "tailnet" then
+				return nil, "a HaLow link has no access to the tailnet on a router"
+			end
+		end
+		p.dest, p.destIP = "*", { d.cidr }
+	end
+	return { p }
+end
+
+-- aclSplit finishes an outside source's rule into a network or link: the parts of its subnet that are SegAP's networks
+-- or links become rules in their zones' chains, and the '*' rule (matched before every zone's chain) leaves them out
+function R:aclSplit(p, src, d)
+	local sip, spfx = C.parseCIDR(src.cidr)
+	local out, neg, inside = {}, {}, false
+	for _, l in ipairs(self:aclLocals()) do
+		local hit = false
+		for _, n in ipairs(l.nets) do
+			local nip, npfx = C.parseCIDR(n)
+			if nip and C.overlaps(sip, spfx, nip, npfx) then
+				hit = true
+				if spfx >= npfx then inside = true else neg[#neg + 1] = "!" .. n end
+			end
+		end
+		local own = (l.group ~= "" and d.kind == "group" and l.group == d.group) or (l.link ~= "" and l.link == p.intoLink)
+		if hit and not own then
+			out[#out + 1] = part(p, { src = l.zone, srcIP = { src.cidr }, srcIface = l.iface })
+		end
+	end
+	if not inside then
+		local ips = { src.cidr }
+		U.append(ips, neg)
+		out[#out + 1] = part(p, { src = "*", srcIP = ips, srcNet = src.cidr, srcIface = "" })
+	end
+	if #out == 0 then return nil, { "its source is inside the destination" } end
+	return out, {}
+end
+
+-- aclPair: the sections of one source x destination pair, and why the router skips it (or part of it)
+function R:aclPair(rule, s, d)
+	local src, why = self:aclSource(s)
+	if not src then return nil, { why } end
+	if src["local"] or d.kind == "group" or d.kind == "link" then
+		local parts
+		parts, why = self:aclTo(rule, src, d)
+		if not parts then return nil, { why } end
+		if src["local"] then return parts, {} end
+		return self:aclSplit(parts[1], src, d)
+	end
+	-- from an outside subnet to the router, the internet or another address: only the parts of the subnet that are
+	-- SegAP's networks and links (the rest is the router's own traffic, not SegAP's)
+	local sip, spfx = C.parseCIDR(src.cidr)
+	local out, whys, rest = {}, {}, true
+	for _, l in ipairs(self:aclLocals()) do
+		local hit = false
+		for _, n in ipairs(l.nets) do
+			local nip, npfx = C.parseCIDR(n)
+			if nip and C.overlaps(sip, spfx, nip, npfx) then
+				hit = true
+				rest = rest and spfx < npfx
+			end
+		end
+		if hit then
+			local parts, w = self:aclTo(rule, { ["local"] = true, zone = l.zone, iface = l.iface, group = l.group, link = l.link,
+				mac = "", ip = { src.cidr }, cidr = "" }, d)
+			if w then whys[#whys + 1] = w end
+			U.append(out, parts or {})
+		end
+	end
+	if #out == 0 and #whys == 0 then
+		whys[#whys + 1] = "neither side is a network or HaLow link of this router"
+	elseif rest then
+		whys[#whys + 1] = "the part of " .. src.cidr .. " outside this router's networks and links is left out"
+	end
+	return out, whys
+end
+
+local function aclSection(n, rule, p, set)
+	local o = { opt("name", "SegAP ACL " .. rule.id), opt("src", p.src) }
+	if p.srcMAC ~= "" then o[#o + 1] = opt("src_mac", p.srcMAC) end
+	if #p.srcIP > 0 then o[#o + 1] = list("src_ip", table.unpack(p.srcIP)) end
+	if p.dest ~= "" then o[#o + 1] = opt("dest", p.dest) end
+	if #p.destIP > 0 then o[#o + 1] = list("dest_ip", table.unpack(p.destIP)) end
+	if set ~= "" then o[#o + 1] = opt("ipset", set) end
+	o[#o + 1] = opt("family", "ipv4")
+	if rule.proto == "tcp udp" then
+		o[#o + 1] = list("proto", "tcp", "udp")
+	elseif rule.proto == "any" then
+		o[#o + 1] = opt("proto", "all") -- fw4's default is tcp and udp only
+	else
+		o[#o + 1] = opt("proto", rule.proto)
+	end
+	if #rule.ports > 0 then o[#o + 1] = opt("dest_port", table.concat(rule.ports, " ")) end
+	o[#o + 1] = opt("target", rule.action == "allow" and "ACCEPT" or "REJECT")
+	return fw(M.aclName(n), "rule", o)
+end
+
+function R:aclNote(rule, p)
+	if rule.action ~= "allow" then return end
+	local st = self.acl
+	if p.tailnet ~= "" then st.tailnet[p.tailnet] = true end
+	if p.intoLink == "" then return end
+	st.reach[p.intoLink] = st.reach[p.intoLink] or {}
+	st.reachNet[p.intoLink] = st.reachNet[p.intoLink] or {}
+	if p.srcIface ~= "" and not U.contains(st.reach[p.intoLink], p.srcIface) then
+		table.insert(st.reach[p.intoLink], p.srcIface)
+	end
+	if p.srcNet ~= "" and not U.contains(st.reachNet[p.intoLink], p.srcNet) then
+		table.insert(st.reachNet[p.intoLink], p.srcNet)
+	end
+end
+
+function R:aclSet(k, c)
+	local g = self.c:group(c.group)
+	local s = { name = M.aclSetName(k), group = c.group, mac = c.mac, subnet = g:cidr(), fixed = {}, file = M.aclSetFile(k), rules = {} }
+	for _, f in ipairs(self:fixed(g)) do
+		if f.mac == c.mac then s.fixed[#s.fixed + 1] = f.ip end
+	end
+	return s
+end
+
+-- aclRender makes the share's sections (self.acl) and the plan's report (p.acl)
+function R:aclRender()
+	local st = { sections = {}, tailnet = {}, reach = {}, reachNet = {} }
+	self.acl = st
+	local acl = self.c.acl
+	if not acl then return end
+	local ap = { rev = acl.rev, rules = #acl.rules, sections = 0, skipped = {}, sets = {} }
+	self.p.acl = ap
+	local seen, sets, rules = {}, {}, {}
+	local function skip(id, why)
+		local line = id .. ": " .. why
+		if not seen[line] then
+			seen[line] = true
+			ap.skipped[#ap.skipped + 1] = line
+		end
+	end
+	for _, rule in ipairs(acl.rules) do
+		for _, s in ipairs(rule.src) do
+			for _, d in ipairs(rule.dst) do
+				local parts, whys = self:aclPair(rule, s, d)
+				for _, why in ipairs(whys) do skip(rule.id, why) end
+				for _, p in ipairs(parts or {}) do
+					if #rules >= M.MaxAclSections then
+						skip(rule.id, ("over this router's limit of %d access rules"):format(M.MaxAclSections))
+						break
+					end
+					local set = ""
+					if p.client then
+						local key = p.client.group .. " " .. p.client.mac
+						local k = sets[key]
+						if not k then
+							k = #ap.sets + 1
+							sets[key] = k
+							ap.sets[k] = self:aclSet(k, p.client)
+						end
+						local rs = ap.sets[k].rules
+						if #rs == 0 or rs[#rs] ~= rule.id then rs[#rs + 1] = rule.id end
+						set = ap.sets[k].name
+					end
+					rules[#rules + 1] = aclSection(#rules + 1, rule, p, set)
+					self:aclNote(rule, p)
+				end
+			end
+		end
+	end
+	ap.sections = #rules
+	for _, s in ipairs(ap.sets) do
+		st.sections[#st.sections + 1] = fw(s.name, "ipset", { opt("name", s.name), opt("family", "ipv4"), list("match", "dest_ip"),
+			opt("loadfile", s.file) })
+	end
+	U.append(st.sections, rules)
+end
+
+-- usb_out_<id>'s exception for what the share allows into a board that is the router (fw4 decides)
+function R:aclNftReach(b, id, from, own)
+	if not self.acl or #own == 0 then return end
+	local extra = {}
+	for _, i in ipairs(self.acl.reach[id] or {}) do
+		if not U.contains(from, i) then extra[#extra + 1] = i end
+	end
+	if #extra > 0 then
+		b[#b + 1] = ("\t\tiifname %s ip daddr %s return\n"):format(nftSet(extra, true), nftSet(own, false))
+	end
+	local nets = self.acl.reachNet[id] or {}
+	if #nets > 0 then
+		b[#b + 1] = ("\t\tip saddr %s ip daddr %s return\n"):format(nftSet(nets, false), nftSet(own, false))
+	end
+end
+
+-- with a share in force, the router's LAN and SegAP's USB links never reach each other either
+function R:aclNftLan(b)
+	local lan = self.si.lanDevice or ""
+	if not self.acl or #self.acl.sections == 0 or lan == "" then return end
+	local devs = U.keys(self:usbZonedIfaces())
+	if #devs == 0 then return end
+	local s = nftSet(devs, true)
+	b[#b + 1] = ("\t\tiifname %s oifname %s counter drop\n"):format(s, nftQuote(lan))
+	b[#b + 1] = ("\t\tiifname %s oifname %s counter drop\n"):format(nftQuote(lan), s)
 end
 
 -- ---------------------------------------------------------------- the USB links' own routing (UsbNetFor)

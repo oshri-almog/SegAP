@@ -110,8 +110,11 @@ return view.extend({
 		});
 		cbi_update_table(table, rows, E('em', {}, _('No networks yet. Add one: the Wi-Fi needs at least one.')));
 
+		var block = segap.addressBlock(c);
 		nodes.push(E('div', { 'class': 'cbi-section' }, [
 			table,
+			block ? E('p', { 'class': 'cbi-section-descr' }, _('The management server numbers this router\'s networks: a new network takes a free /24 of %s.')
+				.format(segap.formatIpv4(block[0]) + '/' + block[1])) : '',
 			E('div', { 'class': 'cbi-section-create' }, [
 				E('button', {
 					'class': 'cbi-button cbi-button-add',

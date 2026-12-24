@@ -4,6 +4,7 @@
  */
 import {
   SECRET_MASK, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
+  type AddressPlanView, type DeviceAclView, type Policy, type PolicyApplyResult, type RenumberResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
@@ -15,7 +16,7 @@ import { allProblems, readPhoneConfig } from "../lib/phoneConfig";
 import { parseDeviceTelemetry } from "../lib/telemetry";
 import { DemoBackend } from "./backend";
 import { createSimulation } from "./simulate";
-import { PHONE_FIELD, PHONE_SPARE, ROUTER_DEPOT, UNIT_BASE, UNIT_DEPOT, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
+import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, UNIT_BASE, UNIT_DEPOT, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
 
 type Json = Record<string, unknown>;
 
@@ -92,7 +93,7 @@ describe("demo backend: reads", () => {
     expect(tel.router?.radios.map((r) => r.band)).toEqual(["2g", "5g"]);
     expect(tel.router?.storage?.path).toBe("/mnt/sda1");
     expect(tel.uplinks.map((u) => u.name)).toEqual(["wan", "wwan", "tethering"]);
-    expect(tel.ts).toEqual([expect.objectContaining({ group: "g2", groupName: "Cameras", state: "Running", subnet: { cidr: "192.168.61.0/24", approved: true } })]);
+    expect(tel.ts).toEqual([expect.objectContaining({ group: "g2", groupName: "Cameras", state: "Running", subnet: { cidr: "10.192.9.0/24", approved: true } })]);
     expect(tel.rc32.map((l) => l.nodeId)).toEqual([UNIT_DEPOT]);
     const cfg = readPhoneConfig(get(b, `/devices/${ROUTER_DEPOT}/config?secrets=1`)["config"] as Json);
     expect(cfg).toMatchObject({ bands: ["2g", "5g"], width5: 80, tailscaleStorage: "/mnt/sda1" });
@@ -234,6 +235,43 @@ describe("demo backend: reads", () => {
     expect(ts.devices.filter((d) => d.authorized === false)).toHaveLength(1);
     expect(ts.devices.filter((d) => d.phone).length).toBe(6);
     expect((get(b, "/tailscale/credentials")["api"] as { kind: string }).kind).toBe("oauth");
+    // the access policy: revision 2 saved and applied, the tailnet block written by it
+    const policy = get(b, "/policy") as unknown as PolicyView;
+    expect([policy.rev, policy.appliedRev, policy.policy.rules.length]).toEqual([2, 2, 6]);
+    expect(policy.tailnet).toMatchObject({ canRead: true, canWrite: true, writtenRev: 2, lastError: null, canRollback: true });
+    const revs = get(b, "/policy/revisions")["revisions"] as PolicyRevisionSummary[];
+    expect(revs.map((r) => [r.rev, r.rules, r.applied])).toEqual([[2, 6, true], [1, 3, false]]);
+    expect((get(b, "/policy/revisions/1")["policy"] as Policy).rules.map((r) => r.id)).toEqual(["r1", "r2", "r4"]);
+    const targets = get(b, "/policy/targets")["targets"] as PolicyTargetOption[];
+    expect(targets.map((t) => t.value)).toEqual(expect.arrayContaining([
+      "internet", "tailnet", "network:Crew", "network:Cameras", `network:${ROUTER_DEPOT}/g2`, "client:0e:5e:a1:00:00:10", `segap:${ROUTER_DEPOT}`,
+      "board:7C9EBD3A7A30", "tag:segap-node", "tag:infra", "group:ops", "user:demo@example.org", "autogroup:member",
+    ]));
+    // every client the policy can name has the demo's fictional MAC prefix
+    expect(targets.filter((t) => t.value.startsWith("client:")).every((t) => t.value.startsWith("client:0e:5e:a1:"))).toBe(true);
+    // each device's share: the field phone enforces its rules, the van has no firewall, the spare can't take them
+    const field = get(b, `/devices/${PHONE_FIELD}/acl`) as unknown as DeviceAclView;
+    expect(field.capable).toBe(true);
+    expect(field.share?.rules.map((r) => r.id)).toEqual(["r1", "r2"]);
+    expect(field.pushedRev).toBe(field.share?.rev);
+    expect(field.status).toMatchObject({ applied: true, rules: 2, skipped: [] });
+    expect(Date.parse(field.statusAt ?? "")).toBeLessThan(Date.now());
+    expect((get(b, `/devices/${PHONE_VAN}/acl`) as unknown as DeviceAclView).status).toMatchObject({ applied: false, error: "no firewall" });
+    const spare = get(b, `/devices/${PHONE_SPARE}/acl`) as unknown as DeviceAclView;
+    expect([spare.capable, spare.pushedRev, spare.status]).toEqual([false, null, null]);
+    // a phone's configuration carries its share as `acl`
+    expect((get(b, `/devices/${PHONE_FIELD}/config`)["config"] as { acl?: { rev: string } }).acl?.rev).toBe(field.share?.rev);
+    // the address plan: on, a /21 per device in name order, every network in its block but the spare phone's
+    const plan = get(b, "/addressing") as unknown as AddressPlanView;
+    expect(plan.settings).toEqual({ enabled: true, pool: "10.192.0.0/12", blockPrefix: 21 });
+    expect(plan.devices.map((d) => [d.name, d.block, d.managesItself])).toEqual([
+      ["Car head unit", "10.192.0.0/21", true], ["Depot router", "10.192.8.0/21", true], ["Field S10", "10.192.16.0/21", true],
+      ["Spare A52", "10.192.24.0/21", false], ["Van Tab S8", "10.192.32.0/21", true],
+    ]);
+    expect(plan.issues).toBe(1);
+    expect(plan.devices.find((d) => d.deviceId === PHONE_SPARE)!.networks[0]!.issues).toEqual(["Spare on Spare A52 (192.168.50.0/24) is outside the device's block 10.192.24.0/21"]);
+    expect((get(b, `/devices/${ROUTER_DEPOT}/config`)["config"] as { addressing?: unknown }).addressing).toEqual({ managed: true, block: "10.192.8.0/21", prefix: 24 });
+    expect((get(b, `/devices/${PHONE_SPARE}/config`)["config"] as { addressing?: unknown }).addressing).toBeUndefined();
   });
 
   it("answers 404 in the server's error format for what it does not know", () => {
@@ -409,6 +447,128 @@ describe("demo backend: writes", () => {
     expect(b.handle("GET", "/api/v1/devices").status).toBe(401);
     expect(b.handle("POST", "/api/v1/auth/login", { username: "anyone", password: "anything" }).status).toBe(200);
     expect(b.handle("GET", "/api/v1/auth/me").status).toBe(200);
+  });
+});
+
+describe("demo access policy", () => {
+  const post = (b: DemoBackend, url: string, body: unknown) => b.handle("POST", `/api/v1${url}`, body);
+
+  it("checks the policy: no problems, the warnings, each device's share and enforcement, the tailnet block and its diff", () => {
+    const b = new DemoBackend();
+    const policy = (get(b, "/policy") as unknown as PolicyView).policy;
+    const c = post(b, "/policy/check", { policy }).body as PolicyCheckResult;
+    expect(c.problems).toEqual([]);
+    expect(c.warnings.map((w) => w.message).join("\n")).toMatch(/Tailscale's policy can't deny/);
+    expect(c.warnings.map((w) => w.message).join("\n")).toMatch(/Van Tab S8 runs the Shizuku engine/);
+    expect(c.warnings.map((w) => w.message).join("\n")).toMatch(/Spare A52 doesn't enforce access rules yet/);
+    const by = Object.fromEntries(c.devices.map((d) => [d.deviceId, d]));
+    expect(by[PHONE_FIELD]).toMatchObject({ enforcement: "yes", changed: false, online: true });
+    expect(by[PHONE_VAN]!.enforcement).toBe("no-firewall");
+    expect(by[PHONE_CAR]!.enforcement).toBe("yes");
+    expect(by[PHONE_SPARE]).toMatchObject({ enforcement: "no-cap", online: false });
+    expect(by[ROUTER_DEPOT]).toMatchObject({ enforcement: "yes", platform: "openwrt" });
+    expect(by[ROUTER_DEPOT]!.share!.rules.map((r) => r.id)).toEqual(["r1", "r3", "r4", "r5"]);
+    expect(c.tailnet).toMatchObject({ managed: true, canWrite: true, error: null });
+    expect(c.tailnet.grants).toEqual([{ src: ["group:ops"], dst: ["10.192.9.0/24"], ip: ["tcp:554", "tcp:80"] }]);
+    expect(c.tailnet.block).toMatch(/^\/\/ >>> SegAP access policy rev 3 /);
+    expect(c.tailnet.current).toMatch(/^\/\/ >>> SegAP access policy rev 2 /);
+    // the saved revision previewed as itself: the same block as in the policy file
+    expect((post(b, "/policy/check", { policy, rev: 2 }).body as PolicyCheckResult).tailnet.block).toBe(c.tailnet.current);
+    // a target that isn't one, a missing set and a bad port are problems (which stop an apply)
+    const bad = { ...policy, rules: [...policy.rules, { id: "r9", name: "", enabled: true, action: "allow", src: ["nowhere"], dst: ["set:nope"], ports: ["tcp:99999"], comment: "" }] };
+    expect((post(b, "/policy/check", { policy: bad }).body as PolicyCheckResult).problems.map((p) => p.path)).toEqual(["rules[6].src[0]", "rules[6].dst[0]", "rules[6].ports[0]"]);
+  });
+
+  it("answers who reaches what, by the deciding rule or the networks' settings", () => {
+    const b = new DemoBackend();
+    const test = (src: string, dst: string, port: string) => post(b, "/policy/test", { src, dst, port }).body as PolicyTestResult;
+    expect(test("network:Crew", "client:0e:5e:a1:00:00:10", "tcp:631")).toMatchObject({ decision: "allow", rule: { id: "r1" }, enforcedBy: ["Field S10"] });
+    expect(test("network:Cameras", "internet", "*")).toMatchObject({ decision: "deny", rule: { id: "r4" }, enforcedBy: ["Depot router"] });
+    expect(test("user:olga@example.org", "network:Cameras", "tcp:554").enforcedBy).toEqual(["Depot router", "the tailnet policy"]);
+    const s = test("network:Crew", "network:Guests", "tcp:22");
+    expect(s.decision).toBe("settings");
+    expect(s.explanation).toMatch(/Crew can reach Guests/);
+    // a draft is tested as it is
+    const policy = (get(b, "/policy") as unknown as PolicyView).policy;
+    const off = { ...policy, rules: policy.rules.map((r) => (r.id === "r4" ? { ...r, enabled: false } : r)) };
+    expect((post(b, "/policy/test", { src: "network:Cameras", dst: "internet", port: "*", policy: off }).body as PolicyTestResult).decision).toBe("settings");
+  });
+
+  it("saves (409 on a stale base), applies to devices and the tailnet, keeps a share on a config save, and rolls back", () => {
+    const b = new DemoBackend();
+    const policy = (get(b, "/policy") as unknown as PolicyView).policy;
+    const next: Policy = { ...policy, rules: [...policy.rules, { id: "r7", name: "Crew reaches the depot Pi", enabled: true, action: "allow", src: ["network:Crew"], dst: ["tag:infra"], ports: ["tcp:22"], comment: "" }] };
+    const stale = b.handle("PUT", "/api/v1/policy", { policy: next, baseRev: 1 });
+    expect(stale.status).toBe(409);
+    expect(errorOf(stale).details).toEqual({ rev: 2 });
+    const saved = b.handle("PUT", "/api/v1/policy", { policy: next, baseRev: 2, comment: "Crew reaches the Pi" }).body as PolicyView;
+    expect([saved.rev, saved.appliedRev, saved.comment]).toEqual([3, 2, "Crew reaches the Pi"]);
+
+    const r = post(b, "/policy/apply", { rev: 3, tailnet: true }).body as PolicyApplyResult;
+    const result = Object.fromEntries(r.devices.map((d) => [d.deviceId, d.result]));
+    // the spare phone can't enforce its share, which didn't change since it was last given: unchanged
+    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "unchanged", [ROUTER_DEPOT]: "unchanged" });
+    expect(r.tailnet).toEqual({ result: "written", message: null });
+    expect(b.tailnet.policyFile).toMatch(/SegAP access policy rev 3 /);
+    expect(b.tailnet.policyFile).toMatch(/"dst":\["tag:infra"\],"ip":\["tcp:22"\]\}, \/\/ Crew reaches the depot Pi/);
+    expect((get(b, "/policy") as unknown as PolicyView).appliedRev).toBe(3);
+    const field = get(b, `/devices/${PHONE_FIELD}/acl`) as unknown as DeviceAclView;
+    expect(field.share?.rules.map((x) => x.id)).toEqual(["r1", "r2", "r7"]);
+    expect(field.status?.rules).toBe(3);
+    const cfg = get(b, `/devices/${PHONE_FIELD}/config`);
+    expect((cfg["config"] as { acl: { rev: string } }).acl.rev).toBe(field.share!.rev);
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as { comment: string | null }[])[0]!.comment).toBe("access policy rev 3");
+
+    // an admin's save of the phone's configuration keeps the share, whatever the draft says
+    const { acl: _acl, ...without } = cfg["config"] as Record<string, unknown>;
+    expect(b.handle("PUT", `/api/v1/devices/${PHONE_FIELD}/config`, { config: without, baseRev: cfg["rev"] }).status).toBe(200);
+    expect((get(b, `/devices/${PHONE_FIELD}/config`)["config"] as { acl?: { rev: string } }).acl?.rev).toBe(field.share!.rev);
+
+    // the previous tailnet block back, then revision 1 saved again as revision 4
+    expect(post(b, "/policy/tailnet/rollback", {}).body).toEqual({ result: "written", message: null });
+    expect(b.tailnet.policyFile).toMatch(/SegAP access policy rev 2 /);
+    // once per write: a second rollback would swap it back
+    expect((get(b, "/policy") as unknown as PolicyView).tailnet.canRollback).toBe(false);
+    expect(post(b, "/policy/tailnet/rollback", {}).status).toBe(409);
+    const back = post(b, "/policy/rollback", { rev: 1 }).body as PolicyView;
+    expect([back.rev, back.policy.rules.length, back.comment]).toEqual([4, 3, "back to rev 1"]);
+    expect(b.world.audit.slice(0, 6).map((e) => e.action)).toEqual(expect.arrayContaining(["policy.save", "policy.tailnet.write", "device.config.put", "policy.apply"]));
+  });
+});
+
+describe("demo address plan", () => {
+  type Answer = { result: RenumberResult; view: AddressPlanView };
+
+  it("renumbers: the offline spare waits, a new pool moves everyone and applies the access policy again", () => {
+    const b = new DemoBackend();
+    const one = b.handle("POST", "/api/v1/addressing/renumber", { deviceId: PHONE_SPARE }).body as Answer;
+    expect(one.result.devices).toEqual([{ deviceId: PHONE_SPARE, name: "Spare A52", result: "pending",
+      moves: [{ groupId: "g1", name: "Spare", from: "192.168.50.0/24", to: "10.192.24.0/24" }], message: "offline: renumbered when it connects" }]);
+    expect(one.result.policyReapplied).toBe(false);
+    expect((b.handle("POST", "/api/v1/addressing/renumber", { deviceId: PHONE_FIELD }).body as Answer).result.devices[0]!.result).toBe("unchanged");
+    expect(b.handle("PUT", "/api/v1/addressing", { enabled: true, pool: "10.192.0.0/24" }).status).toBe(400);
+
+    const moved = b.handle("PUT", "/api/v1/addressing", { enabled: true, pool: "10.200.0.0/16" }).body as Answer;
+    const field = moved.result.devices.find((d) => d.deviceId === PHONE_FIELD)!;
+    expect(field).toMatchObject({ result: "renumbered", message: "the hotspot restarted with the new subnets" });
+    expect(field.moves.map((m) => `${m.name} ${m.from} → ${m.to}`)).toEqual(["Crew 10.192.16.0/24 → 10.200.16.0/24", "Guests 10.192.17.0/24 → 10.200.17.0/24"]);
+    expect(moved.result.policyReapplied).toBe(true);
+    expect(moved.view.devices.find((d) => d.deviceId === PHONE_FIELD)!.block).toBe("10.200.16.0/21");
+    // the configuration, its fixed IP and the connected devices moved with it
+    const cfg = get(b, `/devices/${PHONE_FIELD}/config`)["config"] as { groups: { gateway: string }[]; staticLeases: { ip: string }[]; addressing: { block: string } };
+    expect([cfg.groups[0]!.gateway, cfg.staticLeases[0]!.ip, cfg.addressing.block]).toEqual(["10.200.16.1", "10.200.16.60", "10.200.16.0/21"]);
+    expect(b.world.phones.find((p) => p.id === PHONE_FIELD)!.clients.map((c) => c.ip)).toContain("10.200.16.104");
+    // the access policy follows: the cameras' grant names their new subnet
+    expect(b.tailnet.policyFile).toMatch(/"dst":\["10\.200\.9\.0\/24"\]/);
+    expect(b.world.audit.slice(0, 12).map((e) => e.action)).toEqual(expect.arrayContaining(["addressing.update", "addressing.renumber", "policy.apply"]));
+
+    // an admin's save keeps the block; turning the plan off moves nothing
+    const cur = get(b, `/devices/${PHONE_CAR}/config`);
+    const { addressing: _a, ...without } = cur["config"] as Record<string, unknown>;
+    expect(b.handle("PUT", `/api/v1/devices/${PHONE_CAR}/config`, { config: without, baseRev: cur["rev"] }).status).toBe(200);
+    expect((get(b, `/devices/${PHONE_CAR}/config`)["config"] as { addressing?: { block: string } }).addressing?.block).toBe("10.200.0.0/21");
+    const offPlan = b.handle("PUT", "/api/v1/addressing", { enabled: false, pool: "10.200.0.0/16" }).body as Answer;
+    expect([offPlan.result.devices, offPlan.view.settings.enabled, offPlan.view.issues]).toEqual([[], false, 0]);
   });
 });
 

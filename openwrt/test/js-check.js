@@ -84,5 +84,47 @@ for (const f of files.filter((x) => x.endsWith('.json'))) {
 	}
 }
 
+// segap/common.js's new-network picker with the address plan's block (server/ADDRESS-PLAN.md), run on the class as
+// LuCI loads it, with stubs for the modules it requires: the same rule as segapd's config.NewNetworkSubnet.
+(function () {
+	const f = path.join(resources, 'segap', 'common.js');
+	let segap;
+	try {
+		const any = new Proxy(function () {}, { get: () => any, apply: () => any });
+		const L = { isObject: (v) => v !== null && typeof v === 'object' && !Array.isArray(v), bind: (fn, self) => fn.bind(self) };
+		const load = new Function('L', '_', 'N_', 'E', 'cbi_update_table', 'baseclass', 'rpc', 'ui', 'dom', 'network', 'qr', 'window',
+			'"use strict";\n' + fs.readFileSync(f, 'utf8'));
+		segap = load(L, (s) => s, (n, s) => s, any, any, { extend: (o) => o }, { declare: () => any }, any, any, any, any,
+			{ crypto: require('crypto').webcrypto });
+	} catch (e) {
+		bad('segap/common.js: could not be loaded for the picker check', e.stack);
+		return;
+	}
+	const cfg = (addressing, groups) => segap.readConfig(Object.assign({
+		groups: groups || [
+			{ id: 'g1', name: 'Home', gateway: '10.192.8.1', prefix: 24 },
+			{ id: 'g2', name: 'Kids', gateway: '10.192.10.1', prefix: 24, enabled: false }],
+		usbLinks: [{ id: 'u1', gateway: '10.192.9.1', prefix: 24, remoteSubnets: ['10.192.11.0/24'] }]
+	}, addressing === undefined ? {} : { addressing: addressing }));
+	const plan = { managed: true, block: '10.192.8.0/21', prefix: 24 };
+	const cases = [
+		['the first free /24 of the block (switched-off networks and links count)', cfg(plan), [], '10.192.12.1 10.192.12.100-10.192.12.200'],
+		['the router\'s own subnets count', cfg(plan), [{ cidr: '10.192.12.0/23' }], '10.192.14.1 10.192.14.100-10.192.14.200'],
+		['a full block: today\'s defaults', cfg({ managed: true, block: '10.192.8.0/22' }), [], '192.168.10.1 192.168.10.100-192.168.10.200'],
+		['no key: today\'s defaults', cfg(undefined, [{ id: 'g1', name: 'Home', gateway: '192.168.10.1', prefix: 24 }]), [], '192.168.20.1 192.168.20.100-192.168.20.200'],
+		['not managed: ignored', cfg({ managed: false, block: '10.192.8.0/21' }), [], '192.168.10.1 192.168.10.100-192.168.10.200'],
+		['another network size: ignored', cfg({ managed: true, block: '10.192.8.0/21', prefix: 23 }), [], '192.168.10.1 192.168.10.100-192.168.10.200'],
+		['a public block: ignored', cfg({ managed: true, block: '100.64.0.0/21' }), [], '192.168.10.1 192.168.10.100-192.168.10.200'],
+	];
+	for (const [what, c, routerNets, want] of cases) {
+		const g = segap.suggestNewGroup(c, 'New', routerNets);
+		const got = g.gateway + ' ' + g.dhcpStart + '-' + g.dhcpEnd;
+		if (got !== want || g.prefix !== 24 || !/^g\d+$/.test(g.id)) bad('suggestNewGroup: ' + what + ': ' + got + ', want ' + want);
+		else ok('suggestNewGroup: ' + what);
+	}
+	if (segap.readConfig({ addressing: plan }).addressing.block !== plan.block) bad('readConfig drops the addressing key');
+	else ok('readConfig keeps the addressing key');
+})();
+
 console.log(failed ? `js-check: ${failed} problem(s)` : 'js-check: all files OK');
 process.exit(failed ? 1 : 0);
