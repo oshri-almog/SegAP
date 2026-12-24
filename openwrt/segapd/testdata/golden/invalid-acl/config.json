@@ -1,0 +1,210 @@
+{
+  "ssid": "SegAP",
+  "channel": 6,
+  "hidden": false,
+  "maxClients": 10,
+  "bssid": "02:5e:9a:11:22:33",
+  "iface": "swlan0",
+  "wifiMode": "KEEP",
+  "strictIsolation": true,
+  "groups": [
+    {
+      "id": "g1",
+      "name": "Home",
+      "password": "password-g1-10",
+      "gateway": "192.168.10.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.10.100",
+      "dhcpEnd": "192.168.10.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [
+        "g2"
+      ],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g2",
+      "name": "Office",
+      "password": "password-g2-20",
+      "gateway": "192.168.20.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.20.100",
+      "dhcpEnd": "192.168.20.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [
+        "g3",
+        "g4"
+      ],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g3",
+      "name": "IoT",
+      "password": "password-g3-30",
+      "gateway": "192.168.30.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.30.100",
+      "dhcpEnd": "192.168.30.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": false,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": true
+    },
+    {
+      "id": "g4",
+      "name": "Old",
+      "password": "password-g4-40",
+      "gateway": "192.168.40.1",
+      "prefix": 24,
+      "dhcpStart": "192.168.40.100",
+      "dhcpEnd": "192.168.40.200",
+      "leaseHours": 12,
+      "internet": true,
+      "devicesSeeEachOther": true,
+      "dns1": "1.1.1.1",
+      "dns2": "8.8.8.8",
+      "tailscale": false,
+      "canReach": [],
+      "exitNodeIp": "",
+      "exitNodeName": "",
+      "shareSubnet": false,
+      "enabled": false
+    }
+  ],
+  "staticLeases": [],
+  "blockedMacs": [],
+  "band5": false,
+  "channel5": 0,
+  "txPower": 0,
+  "bandwidth40": false,
+  "macMode": "RANDOM",
+  "profiles": [
+    {
+      "id": "p1",
+      "name": "Default",
+      "ssid": "SegAP",
+      "channel": 6,
+      "hidden": false,
+      "maxClients": 10,
+      "bssid": "02:5e:9a:11:22:33",
+      "iface": "swlan0",
+      "wifiMode": "KEEP",
+      "strictIsolation": true,
+      "band5": false,
+      "channel5": 0,
+      "txPower": 0,
+      "bandwidth40": false,
+      "macMode": "RANDOM"
+    }
+  ],
+  "activeProfile": "p1",
+  "usbLinks": [],
+  "acl": {
+    "rev": true,
+    "rules": [
+      {
+        "id": "r1",
+        "action": "permit",
+        "src": [
+          {
+            "group": "G1"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g2",
+            "link": "u1"
+          }
+        ],
+        "proto": "icmp",
+        "ports": [
+          "22"
+        ]
+      },
+      {
+        "action": "allow",
+        "src": [],
+        "dst": [
+          {
+            "self": false
+          }
+        ]
+      },
+      {
+        "id": "r 3",
+        "action": "deny",
+        "src": [
+          {
+            "cidr": "10.0.0.0/33"
+          },
+          {
+            "tailnet": "fd7a::/48"
+          }
+        ],
+        "dst": [
+          {
+            "link": "u1",
+            "cidr": "x"
+          }
+        ],
+        "proto": "tcp",
+        "ports": [
+          "0",
+          "70000",
+          "9-8",
+          22,
+          "80-90"
+        ]
+      },
+      "nope",
+      {
+        "id": "r5",
+        "action": "allow",
+        "src": [
+          {
+            "self": true,
+            "mac": "aa:bb:cc:dd:ee:ff"
+          }
+        ],
+        "dst": [
+          {
+            "group": "g1",
+            "mac": "zz",
+            "ip": "1.2.3"
+          },
+          {
+            "group": "g1",
+            "ip": "1.2.3.4"
+          },
+          {
+            "internet": "yes"
+          }
+        ],
+        "proto": "sctp"
+      }
+    ]
+  }
+}

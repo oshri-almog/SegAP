@@ -59,6 +59,10 @@ func Validate(c *Config) []Problem {
 	validateProfiles(c, &p)
 	validateUsbLinks(c, &p)
 	validateRouter(c, &p)
+	// The access policy's share: syntax only (what this router can't enforce is skipped by the renderer).
+	for _, ap := range c.aclProblems {
+		p.add(ap.Path, ap.Message)
+	}
 	return p.list
 }
 

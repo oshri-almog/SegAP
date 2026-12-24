@@ -125,6 +125,8 @@ type Plan struct {
 	Groups      []GroupInfo              `json:"groups"`
 	Warnings    []string                 `json:"warnings,omitempty"`
 	Problems    []config.Problem         `json:"problems,omitempty"`
+	// Acl is the access policy's share as rendered (nil: the config has none).
+	Acl *AclPlan `json:"acl,omitempty"`
 }
 
 // BandAP is SegAP's access point on one band.

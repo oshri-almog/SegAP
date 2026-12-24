@@ -149,6 +149,9 @@ type Config struct {
 	Width5 *int     // 20 | 40 | 80; default: the 5 GHz radio's current width
 
 	typeProblems []Problem
+	// acl is the access policy's share (acl.go); aclProblems its syntax problems.
+	acl         *Acl
+	aclProblems []Problem
 }
 
 // EffectiveBands are the bands the SSID runs on.
@@ -256,6 +259,7 @@ func fromObj(o obj) *Config {
 			c.Width5 = &w
 		}
 	}
+	c.parseAcl(o)
 	return c
 }
 

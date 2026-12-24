@@ -21,9 +21,10 @@ const Proto = 1
 // signed management); "usb.pair": prepares and pairs a board over its USB console; "segapd.upgrade": upgrades SegAP
 // from a release (segapd.upgrade, segapd.upgrade.status, segapd.releases). HaLowRouter 1.10: "node.tunnel" (node.http
 // through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered when the server goes silent),
-// "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob).
+// "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob). "acl": the access policy's share (the
+// config key acl) is enforced, and tel carries what was applied (server/ACCESS-POLICY.md).
 var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
-	"node.tunnel", "node.confirm", "node.blob", "openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade"}
+	"node.tunnel", "node.confirm", "node.blob", "openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade", "acl"}
 
 // Error codes of a failed res.
 const (
