@@ -505,7 +505,8 @@ type Info struct {
 }
 
 // Info gathers ts_info. cfg (the file's config when SegAP is stopped) names the configured storage. detect: find
-// out what a binary the nodes haven't used yet can do (runs it: about 2 s on a MIPS router; the status doesn't).
+// out what a binary the nodes haven't used yet can do (runs it: about 2 s on a MIPS router, minutes on a GL-MT300N
+// with the binary on a USB drive; the status doesn't). Not while the manager is finding out already: it says then.
 func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 	m.mu.Lock()
 	storageCfg := m.storageCfg
@@ -527,6 +528,7 @@ func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 		running++ // the router node counts as a node (the memory guard sees its RAM gone too)
 	}
 	known := m.detected
+	detecting := m.detecting
 	rn := m.routerStatusLocked()
 	m.mu.Unlock()
 	st := FindStorage(m.Sys, storageCfg, m.Paths.Mnt)
@@ -539,7 +541,7 @@ func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 		case known != nil && known.Daemon == fb.Daemon && known.CLI == fb.CLI && (fb.Version == "" || fb.Version == known.Version):
 			c := *known
 			b = &c
-		case detect:
+		case detect && !detecting:
 			Detect(m.Sys, fb)
 			m.mu.Lock()
 			m.detected = fb

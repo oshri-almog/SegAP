@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -31,6 +32,12 @@ type Settings struct {
 	// ServerIPs are the server's tailnet addresses (from that enrollment): dialled, with the server's name for TLS and
 	// Host, when the router's DNS doesn't give a tailnet address for the name.
 	ServerIPs []string `json:"serverIps,omitempty"`
+	// RouterHostname is the router node's tailnet host name (the enrollment's), so a restart keeps it.
+	RouterHostname string `json:"routerHostname,omitempty"`
+	// RouterKey is the enrollment's Tailscale auth key, kept (in this root-only file, as the token) only until the
+	// router node has reached the server, so a restart before that still signs it in; RouterKeyUntil is its expiry.
+	RouterKey      string    `json:"routerKey,omitempty"`
+	RouterKeyUntil time.Time `json:"routerKeyUntil,omitempty"`
 }
 
 // String leaves the token out.

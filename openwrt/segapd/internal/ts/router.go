@@ -126,6 +126,23 @@ func (m *Manager) RouterWant(on bool) {
 	m.router.want = on
 }
 
+// RouterResume switches the router node on at boot with what mgmt.json kept: its host name ("": the node's own
+// stays) and the enrollment's key while it hasn't signed in yet ("" none), valid until keyUntil. Unlike RouterStart
+// it never signs a node out.
+func (m *Manager) RouterResume(key, hostname string, keyUntil time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := &m.router
+	r.want = true
+	if strings.TrimSpace(hostname) != "" {
+		r.hostname = RouterHostname(hostname)
+	}
+	if k := strings.TrimSpace(key); k != "" && authKeyRe.MatchString(k) && !m.routerHasStateLocked() {
+		r.key, r.keyUntil = k, keyUntil
+		m.Logf("tailscale router: resuming as %s with the enrollment's key (not signed in yet)", r.hostname)
+	}
+}
+
 // RouterStart switches the router node on with the enrollment's key (key "": it waits for a login with its link)
 // and host name, the key valid until keyUntil. A router node signed in already (another enrollment) is signed out
 // and its state removed first.
@@ -430,9 +447,12 @@ func (m *Manager) scanOwnTailscale(r *routerNode, now time.Time) string {
 		if err != nil {
 			continue
 		}
-		argv0, _, _ := strings.Cut(string(data), "\x00")
+		argv := strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
 		switch {
-		case path.Base(argv0) != "tailscaled":
+		case path.Base(argv[0]) != "tailscaled":
+		case probeArgs(argv[1:]):
+			// A look at the binary (SegAP's own Detect runs `tailscaled --help`), not a daemon: on a slow router
+			// with the binary on a USB drive it runs for minutes.
 		case !strings.Contains(string(data), "/var/run/segap/"):
 			return "the router's own Tailscale runs (tailscaled, pid " + p + ")"
 		case r.pid == 0 && strings.Contains(string(data), "--socket="+RouterSocket):
@@ -450,6 +470,17 @@ func (m *Manager) scanOwnTailscale(r *routerNode, now time.Time) string {
 	return ""
 }
 
+// probeArgs: a tailscaled asked for its help or version only, which never runs as a daemon.
+func probeArgs(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--help", "-help", "-h", "--version", "-version":
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) routerHasStateLocked() bool {
 	want := m.storageCfg
 	if want == "" && m.FileStorage != nil {
@@ -464,9 +495,13 @@ func (m *Manager) routerHasStateLocked() bool {
 
 // routerDaemonArgv starts tailscaled in the host namespace (no private /etc: --accept-dns=false keeps it off the
 // router's DNS), its log in RAM.
-func routerDaemonArgv(daemon, stateDir string, noLogs bool) []string {
+func routerDaemonArgv(daemon, stateDir string, noLogs, nftOnly bool) []string {
 	q := func(s string) string { return system.ShellLine([]string{s}) }
-	s := "export HOME=" + q(RouterRunDir) + " TS_LOGS_DIR=" + q(RouterRunDir) + " && exec " + q(daemon) + " --tun=" + render.TsMainIface +
+	fw := ""
+	if nftOnly {
+		fw = " TS_DEBUG_FIREWALL_MODE=nftables"
+	}
+	s := "export HOME=" + q(RouterRunDir) + " TS_LOGS_DIR=" + q(RouterRunDir) + fw + " && exec " + q(daemon) + " --tun=" + render.TsMainIface +
 		" --statedir=" + q(stateDir) + " --socket=" + q(RouterSocket) + " --port=0"
 	if noLogs {
 		s += " --no-logs-no-support"
@@ -515,9 +550,9 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 		return false
 	}
 	mem, memOK := ReadMemory(m.Sys)
-	if memOK && !RAMAllows(mem.EffectiveMB) {
+	if memOK && !RouterRAMAllows(mem.EffectiveMB) {
 		msg := fmt.Sprintf("not enough memory for the router's Tailscale: %d MB available%s, it needs about %d MB and %d MB must remain",
-			mem.EffectiveMB, mem.swapNote(), NodeMB, ReserveMB)
+			mem.EffectiveMB, mem.swapNote(), NodeMB, RouterReserveMB)
 		if r.refused != msg {
 			m.Logf("tailscale router: %s", msg)
 		}
@@ -525,14 +560,14 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 		return false
 	}
 	r.refused = ""
-	r.onSwap = memOK && !RAMAllows(mem.AvailableMB)
+	r.onSwap = memOK && !RouterRAMAllows(mem.AvailableMB)
 	if err := m.Sys.Exec("mkdir", "-p", RouterRunDir, stateDir); err != nil {
 		r.err, r.nextTry = "can't make the router node's folders: "+err.Error(), now.Add(NetRetry)
 		return false
 	}
 	_ = m.Sys.Remove(RouterRunDir + "/tailscaled.log")
 	_ = m.Sys.Remove(RouterSocket)
-	pid, err := m.Sys.Spawn(routerDaemonArgv(b.Daemon, stateDir, b.NoLogs)...)
+	pid, err := m.Sys.Spawn(routerDaemonArgv(b.Daemon, stateDir, b.NoLogs, NftOnly(m.Sys))...)
 	if err != nil {
 		r.err, r.nextTry = "can't start tailscaled: "+err.Error(), now.Add(NetRetry)
 		return false
@@ -710,11 +745,14 @@ func (m *Manager) routerSession(r *routerNode, stateDir string, b *Binary, now t
 			m.Logf("tailscale router: signed in (%s); the key is forgotten", st.BackendState)
 		}
 		p := r.prefs
-		if st.BackendState == "NeedsMachineAuth" || p == nil || !b.Set || (p.Hostname == r.hostname && !p.CorpDNS) || now.Sub(r.setAt) < SetRetry {
+		if st.BackendState == "NeedsMachineAuth" || p == nil || !b.Set || ((r.hostname == "" || p.Hostname == r.hostname) && !p.CorpDNS) || now.Sub(r.setAt) < SetRetry {
 			return
 		}
 		r.op, r.setAt = "set", now
 		gen, argv := r.gen, []string{b.CLI, "--socket=" + RouterSocket, "set", "--hostname=" + r.hostname, "--accept-dns=false"}
+		if r.hostname == "" { // a host name not known (a restart with an older mgmt.json): the node's own stays
+			argv = []string{b.CLI, "--socket=" + RouterSocket, "set", "--accept-dns=false"}
+		}
 		m.Go(func() {
 			err := m.Sys.Exec(argv...)
 			m.mu.Lock()

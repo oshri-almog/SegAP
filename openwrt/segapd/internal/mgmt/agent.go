@@ -38,6 +38,9 @@ type TailnetNode interface {
 	RouterStart(key, hostname string, keyUntil time.Time)
 	// RouterWant switches it on or off (at boot: mgmt.json's routerNode).
 	RouterWant(on bool)
+	// RouterResume switches it on at boot with the host name and the key (until keyUntil; "" none) mgmt.json kept,
+	// without the sign-out a new enrollment does. hostname "": the node's own stays.
+	RouterResume(key, hostname string, keyUntil time.Time)
 	// RouterReady: the server can be reached over the tailnet now; else why not.
 	RouterReady() (bool, string)
 	// RouterRemove starts its removal (sign-out, stop, state deleted); false when there is nothing to remove.
@@ -169,9 +172,14 @@ func (a *Agent) init() {
 	a.initLocked()
 	s := a.settings
 	a.mu.Unlock()
-	// The router node starts at boot when the enrollment uses it.
+	// The router node starts at boot when the enrollment uses it: with its host name, and with the enrollment's
+	// key while it hasn't reached the server yet (a restart before its first login).
 	if first && a.Node != nil && s != nil && s.RouterNode {
-		a.Node.RouterWant(true)
+		key, until := "", time.Time{}
+		if s.RouterKey != "" && a.Now().Before(s.RouterKeyUntil) {
+			key, until = s.RouterKey, s.RouterKeyUntil
+		}
+		a.Node.RouterResume(key, s.RouterHostname, until)
 	}
 }
 
@@ -608,8 +616,12 @@ func (a *Agent) onText(s *Settings, ses *session, data []byte) {
 		a.mu.Lock()
 		a.welcome = w
 		a.mu.Unlock()
-		if cur := a.current(); cur != nil && cur.Token == s.Token && w.Name != "" && cur.DeviceName != w.Name {
-			cur.DeviceName = w.Name
+		if cur := a.current(); cur != nil && cur.Token == s.Token && ((w.Name != "" && cur.DeviceName != w.Name) || cur.RouterKey != "") {
+			if w.Name != "" {
+				cur.DeviceName = w.Name
+			}
+			// Reached: the router node is signed in, its enrollment key isn't kept any longer.
+			cur.RouterKey, cur.RouterKeyUntil = "", time.Time{}
 			if err := a.save(cur); err != nil {
 				a.Logf("mgmt: %v", err)
 			}
@@ -1509,19 +1521,24 @@ func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
 	if t := e.Tailscale; t != nil && len(t.Server.IPs) > 0 && (t.Server.Name == "" || strings.EqualFold(t.Server.Name, HostOf(base))) {
 		s.ServerIPs = t.Server.IPs
 	}
+	var routerKey, routerHost string
+	var routerUntil time.Time
+	if routerNode {
+		routerHost = dev.Name
+		if t := e.Tailscale; t != nil {
+			routerKey, routerUntil = t.AuthKey, t.Expires(a.Now())
+			if t.Hostname != "" {
+				routerHost = t.Hostname
+			}
+		}
+		s.RouterHostname, s.RouterKey, s.RouterKeyUntil = routerHost, routerKey, routerUntil
+	}
 	if err := a.save(s); err != nil {
 		return nil, err
 	}
 	a.Logf("mgmt: enrolled with %s as %s (%s)", HostOf(base), e.DeviceID, via)
 	if routerNode {
-		key, host, until := "", dev.Name, time.Time{}
-		if t := e.Tailscale; t != nil {
-			key, until = t.AuthKey, t.Expires(a.Now())
-			if t.Hostname != "" {
-				host = t.Hostname
-			}
-		}
-		a.Node.RouterStart(key, host, until)
+		a.Node.RouterStart(routerKey, routerHost, routerUntil)
 	}
 	if message != "" {
 		a.Logf("mgmt: %s", message)

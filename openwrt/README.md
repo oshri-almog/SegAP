@@ -5,8 +5,11 @@ network**, and every network gets its own subnet, rules and internet path. Each 
 node (an exit node, or the network shared with your tailnet). HaLowRouter boards on the router's USB are driven in
 both directions, and the router can be managed from the SegAP management server like a phone.
 
-It runs on OpenWrt 22.03 and newer, GL.iNet firmware 4.x included. Tested on a GL-MT1300 (MT7621, 4 MB of flash free)
-and a GL-AR300M (ath79, 128 MB of RAM, about 180 KB of flash free, a USB drive).
+It runs on OpenWrt 22.03 and newer, GL.iNet firmware 4.x included. Tested on a GL-MT1300 (MT7621, 4 MB of flash free),
+a GL-AR300M (ath79, 128 MB of RAM, about 180 KB of flash free, a USB drive) and a GL-MT300N (MT7620, 64 MB of RAM, plain
+OpenWrt 24.10, a USB drive). A router with 64 MB of RAM runs SegAP and its HaLow boards from a USB drive, but a Tailscale
+node doesn't fit next to it (tailscaled ran out of RAM and kept reading its code from the drive), so such a router can't
+reach the management server by itself.
 
 ## Install
 
@@ -17,6 +20,9 @@ wget -O /tmp/install.sh https://github.com/oshri-almog/SegAP/releases/download/o
 sh /tmp/install.sh --dry-run     # what it would do, nothing changed
 sh /tmp/install.sh               # install
 ```
+
+On plain OpenWrt 24.10, `wget` (uclient-fetch) may time out on github.com: then `opkg update && opkg install curl` and
+fetch it with `curl -fsSL -o /tmp/install.sh <the same address>`. The installer uses curl when it is there.
 
 The installer looks at the router and picks the edition that fits:
 
@@ -29,7 +35,9 @@ The installer looks at the router and picks the edition that fits:
 It also installs the LuCI pages (from flash when there is room, from the drive with the launcher) and, on GL.iNet
 firmware, SegAP's page in GL's own web UI. Every download is checked against the release's `SHA256SUMS`. Options:
 `--edition full|launcher|lite`, `--storage <path>`, `--source <folder or URL>` (packages copied to the router
-yourself), `--enroll '<link>'` (enroll in a management server right away), `--no-luci`, `--no-gl`, `--yes`.
+yourself), `--enroll '<link>'` (enroll in a management server right away), `--no-luci`, `--no-gl`, `--luci-storage` (with the
+launcher, the LuCI pages on the drive too, only links on flash), `--yes`. The full edition and the launcher need
+`kmod-tun` and `kmod-veth`, installed from the feeds when missing (GL firmware has them).
 
 Nothing comes up until SegAP is set up: the router's own networks, Wi-Fi and internet are left as they are. Running
 the installer again keeps what is installed, upgrades another version (the full edition with `segapd upgrade`,

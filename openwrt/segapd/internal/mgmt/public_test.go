@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 )
 
@@ -29,6 +30,7 @@ type fakeNode struct {
 	ready    bool
 	wanted   bool
 	starts   []string // "key|hostname"
+	resumed  []string // "key|hostname" (RouterResume at boot)
 	until    time.Time
 	removed  int
 	removing int // RouterRemoving answers true this many times
@@ -44,6 +46,13 @@ func (n *fakeNode) RouterStart(key, hostname string, until time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.starts, n.until, n.wanted = append(n.starts, key+"|"+hostname), until, true
+}
+
+func (n *fakeNode) RouterResume(key, hostname string, until time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.resumed = append(n.resumed, key+"|"+hostname)
+	n.wanted = true
 }
 
 func (n *fakeNode) RouterWant(on bool) {
@@ -205,13 +214,26 @@ func TestEnrollThroughThePublicAddressThenConnectByTailnetIP(t *testing.T) {
 	if len(ps.bodies) != 1 || json.Unmarshal([]byte(ps.bodies[0]), &body) != nil || !body.NeedsTailnet || body.Device["platform"] != "openwrt" {
 		t.Fatalf("%v", ps.bodies)
 	}
-	// The router node got the key and the suggested name; the key is nowhere else.
+	// The router node got the key and the suggested name. The key is never logged; mgmt.json (root only, with the
+	// token) keeps it with the name only until the router node has reached the server, so a restart before its
+	// first login still signs it in.
 	if len(node.starts) != 1 || node.starts[0] != testKey+"|ar300m" || node.until.IsZero() || node.until.After(time.Now().Add(time.Hour+time.Minute)) {
 		t.Fatalf("%v %v", node.starts, node.until)
 	}
 	saved := string(f.Files["/etc/segap/mgmt.json"])
-	if strings.Contains(saved, "tskey-") || strings.Contains(logs.text(), "tskey-") {
-		t.Fatalf("the key was kept or logged:\n%s\n%s", saved, logs.text())
+	if ks := (&Store{Sys: f, File: "/etc/segap/mgmt.json"}).Load(); strings.Contains(logs.text(), "tskey-") || ks == nil || ks.RouterKey != testKey || ks.RouterHostname != "ar300m" || ks.RouterKeyUntil.IsZero() {
+		t.Fatalf("the key was logged, or not kept until the first login:\n%s\n%s", saved, logs.text())
+	}
+	// A restart before that: the router node resumes with the key and its name, and isn't signed out.
+	{
+		f2 := system.NewFake()
+		f2.Files["/etc/segap/mgmt.json"] = []byte(saved)
+		n0 := &fakeNode{}
+		a0 := &Agent{Host: newFakeHost(), Sys: f2, Paths: a.Paths, Node: n0}
+		a0.Init()
+		if len(n0.resumed) != 1 || n0.resumed[0] != testKey+"|ar300m" || len(n0.starts) != 0 || !n0.wanted {
+			t.Fatalf("resumed %v, started %v", n0.resumed, n0.starts)
+		}
 	}
 	s := (&Store{Sys: f, File: "/etc/segap/mgmt.json"}).Load()
 	if s == nil || !s.RouterNode || strings.Join(s.ServerIPs, ",") != "127.0.0.1,fd7a:115c:a1e0::9" {
@@ -234,6 +256,15 @@ func TestEnrollThroughThePublicAddressThenConnectByTailnetIP(t *testing.T) {
 	}
 	c.ReadTimeout = 10 * time.Second
 	read(t, c, "hello", nil)
+	// The server's welcome: the router node has reached it, the key goes from mgmt.json (the name stays).
+	_ = c.WriteText([]byte(`{"t":"welcome","deviceId":"dev-ar","name":"ar300m","telemetry":{"intervalS":3600,"watchIntervalS":5}}`))
+	waitFor(t, "the key forgotten", func() bool {
+		s := (&Store{Sys: f, File: "/etc/segap/mgmt.json"}).Load()
+		return s != nil && s.RouterKey == "" && s.RouterHostname == "ar300m"
+	})
+	if saved2 := string(f.Files["/etc/segap/mgmt.json"]); strings.Contains(saved2, "tskey-") {
+		t.Fatalf("the key is still kept:\n%s", saved2)
+	}
 	ps.mu.Lock()
 	sni, hosts := ps.sni, ps.hosts
 	ps.mu.Unlock()
@@ -263,8 +294,8 @@ func TestEnrollThroughThePublicAddressThenConnectByTailnetIP(t *testing.T) {
 	node2 := &fakeNode{}
 	a2 := &Agent{Host: newFakeHost(), Sys: f, Paths: a.Paths, Node: node2}
 	a2.Init()
-	if !node2.wanted {
-		t.Fatal("the router node is not started at boot")
+	if !node2.wanted || len(node2.resumed) != 1 || node2.resumed[0] != testKey+"|ar300m" || len(node2.starts) != 0 {
+		t.Fatalf("the router node is not resumed at boot: %v %v", node2.resumed, node2.starts)
 	}
 }
 
