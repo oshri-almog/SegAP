@@ -133,7 +133,8 @@ export const policyPutSchema = z.object({
   comment: z.string().max(500).optional(),
 }).strict();
 
-export const policyCheckSchema = z.object({ policy: policySchema }).strict();
+/** `rev`: the saved revision this policy is (the tailnet block's marker names it); default the next one. */
+export const policyCheckSchema = z.object({ policy: policySchema, rev: z.number().int().positive().optional() }).strict();
 
 export const policyApplySchema = z.object({
   rev: z.number().int().positive(),
@@ -146,7 +147,8 @@ export const policyRollbackSchema = z.object({ rev: z.number().int().positive(),
 export const policyTestSchema = z.object({
   src: target,
   dst: target,
-  port: z.string().max(24).default("*"),
+  /** `*` (every port), `icmp`, or one protocol and port (`tcp:22`, `udp:53`). */
+  port: z.string().regex(/^(?:\*|icmp|(?:tcp|udp):\d{1,5})$/, "a port like *, icmp, tcp:22 or udp:53").default("*"),
   policy: policySchema.optional(),
 }).strict();
 
@@ -177,14 +179,20 @@ export interface PolicyDeviceShare {
   status: AclStatus | null;
 }
 
+export interface PolicyGrant {
+  src: string[];
+  dst: string[];
+  ip: string[];
+}
+
 export interface PolicyTailnetPreview {
   managed: boolean;
   canRead: boolean;
   canWrite: boolean;
-  grants: unknown[];
-  /** The managed block as it would be written (HuJSON lines). */
+  grants: PolicyGrant[];
+  /** The managed block as it would be written (HuJSON lines, without indentation). */
   block: string;
-  /** The block written now (null if none or unknown). */
+  /** The block written now, without indentation (null if none or unknown). */
   current: string | null;
   error: string | null;
 }
@@ -242,4 +250,25 @@ export interface PolicyTargetOption {
   label: string;
   group: string;
   detail?: string;
+}
+
+/** GET /devices/:id/acl */
+export interface DeviceAclView {
+  share: AclShare | null;
+  pushedRev: string | null;
+  pushedAt: string | null;
+  pushError: string | null;
+  status: AclStatus | null;
+  /** When the device sent the report `status` comes from. */
+  statusAt: string | null;
+  capable: boolean;
+}
+
+/** GET /policy/revisions/:rev */
+export interface PolicyRevisionDetail {
+  rev: number;
+  policy: Policy;
+  savedAt: string;
+  savedBy: string | null;
+  comment: string | null;
 }

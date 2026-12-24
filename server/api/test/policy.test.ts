@@ -211,7 +211,11 @@ describe("applying", () => {
     expect(back.json).toEqual({ result: "written", message: null });
     expect(tn.text).toContain(`${MARK_BEGIN} rev 1`);
     expect(tn.text).toContain("(edited)");
+    // once: a second rollback would swap the block back
+    const twice = await t.api("POST", "/api/v1/policy/tailnet/rollback", {});
+    expect(twice.status).toBe(409);
     const cur = await t.api("GET", "/api/v1/policy", undefined, "view");
+    expect(cur.json.tailnet.canRollback).toBe(false);
     const off = await t.api("PUT", "/api/v1/policy", { policy: { ...POLICY, tailnet: { manage: false } }, baseRev: cur.json.rev });
     const r = await t.api("POST", "/api/v1/policy/apply", { rev: off.json.rev });
     expect(r.json.tailnet.result).toBe("written");
@@ -247,6 +251,7 @@ describe("history and tests", () => {
   });
 
   it("answers who reaches what", async () => {
+    expect((await t.api("POST", "/api/v1/policy/test", { src: "network:Home", dst: "internet", port: "tcp:8000-8100" }, "view")).status).toBe(400);
     const r = await t.api("POST", "/api/v1/policy/test", { policy: POLICY, src: "network:Home", dst: "internet", port: "tcp:443" }, "view");
     expect(r.json).toMatchObject({ decision: "deny", rule: { id: "no-home-out" } });
     expect(r.json.enforcedBy).toEqual(expect.arrayContaining(["Depot router", "Field phone"]));

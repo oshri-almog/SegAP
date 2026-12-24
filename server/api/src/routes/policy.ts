@@ -32,7 +32,7 @@ export function policyRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post("/api/v1/policy/check", compiling, async (req) => {
     requireRole(req, "operator");
     const b = parse(policyCheckSchema, req.body);
-    return checkPolicy(ctx, b.policy);
+    return checkPolicy(ctx, b.policy, b.rev);
   });
 
   app.post("/api/v1/policy/apply", compiling, async (req) => {
@@ -47,7 +47,7 @@ export function policyRoutes(app: FastifyInstance, ctx: Ctx) {
     return testPolicy(ctx, b.policy, b.src, b.dst, b.port);
   });
 
-  app.get("/api/v1/policy/targets", compiling, async (req) => {
+  app.get("/api/v1/policy/targets", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (req) => {
     requireRole(req, "viewer");
     return { targets: await targets(ctx) };
   });

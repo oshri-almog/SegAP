@@ -6,7 +6,7 @@
  */
 import {
   CAP_ACL, EMPTY_POLICY, aclStatusSchema, policySchema,
-  type AclShare, type AclStatus, type Policy, type PolicyApplyResult, type PolicyCheckResult, type PolicyRevisionSummary,
+  type AclShare, type DeviceAclView, type Policy, type PolicyApplyResult, type PolicyCheckResult, type PolicyRevisionSummary,
   type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
 import { audit } from "../audit.js";
@@ -40,6 +40,7 @@ interface StateRow {
   tailnet_rev: string | null;
   tailnet_written_at: Date | null;
   tailnet_error: string | null;
+  tailnet_can_rollback: boolean;
 }
 
 const REV_SELECT = `SELECT r.id, r.policy, r.comment, r.user_id, u.username, r.created_at
@@ -61,7 +62,7 @@ async function revisionRow(db: Queryable, rev: number): Promise<RevRow | null> {
 async function state(db: Queryable): Promise<StateRow> {
   return (await one<StateRow>(db, "SELECT * FROM access_policy_state WHERE id = 1")) ?? {
     applied_rev: null, applied_at: null, applied_by: null, tailnet_block: null, tailnet_prev_block: null, tailnet_etag: null,
-    tailnet_rev: null, tailnet_written_at: null, tailnet_error: null,
+    tailnet_rev: null, tailnet_written_at: null, tailnet_error: null, tailnet_can_rollback: false,
   };
 }
 
@@ -94,7 +95,7 @@ export async function policyView(ctx: Ctx): Promise<PolicyView> {
       writtenAt: s.tailnet_written_at ? iso(s.tailnet_written_at) : null,
       writtenRev: s.tailnet_rev ? Number(s.tailnet_rev) : null,
       lastError: s.tailnet_error,
-      canRollback: s.tailnet_written_at !== null,
+      canRollback: s.tailnet_can_rollback,
     },
   };
 }
@@ -191,11 +192,20 @@ function fleetDevice(r: FleetRow): FleetDevice {
 
 /** The fleet as the compiler sees it: every SegAP device with its latest configuration, and the tailnet. */
 export async function buildFleet(ctx: Ctx): Promise<{ fleet: Fleet; policyText: string | null; tailnetError: string | null }> {
-  const rows = await many<FleetRow>(ctx.db, `SELECT d.id, d.name, d.platform, d.caps, d.online, d.last_tel, d.tailnet_ip, c.config
+  const rows = await many<FleetRow & { share_rev: string | null }>(ctx.db, `SELECT d.id, d.name, d.platform, d.caps, d.online, d.last_tel, d.tailnet_ip,
+      c.config, a.share_rev
     FROM devices d
     LEFT JOIN LATERAL (SELECT config FROM device_configs WHERE device_id = d.id ORDER BY id DESC LIMIT 1) c ON true
+    LEFT JOIN device_acl a ON a.device_id = d.id
     WHERE d.deleted_at IS NULL ORDER BY d.name`);
-  const fleet: Fleet = { devices: rows.map(fleetDevice), tailnet: { machines: [], groups: {} } };
+  const fleet: Fleet = {
+    // a device that doesn't enforce shares never holds one: compare with the share it was last given instead
+    devices: rows.map((r) => {
+      const d = fleetDevice(r);
+      return d.caps.includes(CAP_ACL) ? d : { ...d, aclRev: r.share_rev };
+    }),
+    tailnet: { machines: [], groups: {} },
+  };
   let policyText: string | null = null;
   let tailnetError: string | null = null;
   if (ctx.tailscale) {
@@ -214,6 +224,8 @@ export async function buildFleet(ctx: Ctx): Promise<{ fleet: Fleet; policyText: 
 }
 
 /* ---------------------------------------------------------------- checking */
+
+const unindent = (t: string | null) => (t === null ? null : t.split("\n").map((l) => l.replace(/^[ \t]+/, "")).join("\n"));
 
 function tailnetBlock(c: Compiled, rev: number): (indent: string) => string {
   return (indent) => renderBlock(c.grants, rev, indent);
@@ -252,7 +264,7 @@ export async function checkPolicy(ctx: Ctx, policy: Policy, rev?: number): Promi
       canWrite: a.canWrite,
       grants: c.grants.map((g) => ({ src: g.src, dst: g.dst, ip: g.ip })),
       block,
-      current: policyText !== null ? (findBlock(policyText)?.text ?? null) : null,
+      current: policyText !== null ? unindent(findBlock(policyText)?.text ?? null) : null,
       error: tailnetErr,
     },
   };
@@ -371,8 +383,10 @@ async function writeTailnet(ctx: Ctx, userId: string | null, block: ((indent: st
         return { result: "failed", message: msg };
       }
       const w = await ts.writePolicy(next, cur.etag);
+      // a rollback can be undone by applying again, not by another rollback
       await exec(ctx.db, `UPDATE access_policy_state SET tailnet_block = $1, tailnet_prev_block = $2, tailnet_etag = $3, tailnet_rev = $4,
-        tailnet_written_at = now(), tailnet_error = NULL WHERE id = 1`, [findBlock(next)?.text ?? null, prev, w.etag, rev]);
+        tailnet_written_at = now(), tailnet_error = NULL, tailnet_can_rollback = $5 WHERE id = 1`,
+      [findBlock(next)?.text ?? null, prev, w.etag, rev, restore === undefined]);
       await audit(ctx.db, {
         userId, action: "policy.tailnet.write", targetType: "policy", targetId: rev ? String(rev) : null,
         summary: restore !== undefined ? "the tailnet policy file's SegAP block was put back" : block ? `the tailnet policy file's SegAP block was written (rev ${rev})` : "the SegAP block was removed from the tailnet policy file",
@@ -393,7 +407,7 @@ async function writeTailnet(ctx: Ctx, userId: string | null, block: ((indent: st
 export async function rollbackTailnet(ctx: Ctx, userId: string): Promise<PolicyApplyResult["tailnet"]> {
   if (!ctx.tailscale) throw new HttpError(503, "unavailable", "Tailscale isn't set up on this server");
   const s = await state(ctx.db);
-  if (!s.tailnet_written_at) throw conflict("SegAP hasn't written the tailnet policy file yet");
+  if (!s.tailnet_can_rollback) throw conflict(s.tailnet_written_at ? "the tailnet block was already put back; apply the policy to write it again" : "SegAP hasn't written the tailnet policy file yet");
   return writeTailnet(ctx, userId, null, s.tailnet_rev ? Number(s.tailnet_rev) : null, s.tailnet_prev_block);
 }
 
@@ -433,10 +447,9 @@ export async function keepShare(db: Queryable, deviceId: string, config: Json): 
   return out;
 }
 
-export async function deviceShare(ctx: Ctx, deviceId: string): Promise<{
-  share: AclShare | null; pushedRev: string | null; pushedAt: string | null; pushError: string | null; status: AclStatus | null; capable: boolean;
-}> {
-  const d = await one<{ caps: string[]; last_tel: Json | null }>(ctx.db, "SELECT caps, last_tel FROM devices WHERE id = $1 AND deleted_at IS NULL", [deviceId]);
+export async function deviceShare(ctx: Ctx, deviceId: string): Promise<DeviceAclView> {
+  const d = await one<{ caps: string[]; last_tel: Json | null; last_tel_at: Date | null }>(ctx.db,
+    "SELECT caps, last_tel, last_tel_at FROM devices WHERE id = $1 AND deleted_at IS NULL", [deviceId]);
   if (!d) throw notFound("no such device");
   const a = await one<AclRow>(ctx.db, "SELECT share, share_rev, pushed_rev, pushed_at, push_error FROM device_acl WHERE device_id = $1", [deviceId]);
   const st = aclStatusSchema.safeParse(d.last_tel?.["acl"]);
@@ -446,6 +459,7 @@ export async function deviceShare(ctx: Ctx, deviceId: string): Promise<{
     pushedAt: a?.pushed_at ? iso(a.pushed_at) : null,
     pushError: a?.push_error ?? null,
     status: st.success ? st.data : null,
+    statusAt: st.success && d.last_tel_at ? iso(d.last_tel_at) : null,
     capable: (d.caps ?? []).includes(CAP_ACL),
   };
 }

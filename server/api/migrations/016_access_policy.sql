@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS access_policy_state (
   tailnet_etag        text,
   tailnet_rev         bigint,
   tailnet_written_at  timestamptz,
-  tailnet_error       text
+  tailnet_error       text,
+  -- the block can be put back once after a write (a rollback is undone by applying again)
+  tailnet_can_rollback boolean NOT NULL DEFAULT false
 );
 INSERT INTO access_policy_state (id) VALUES (1) ON CONFLICT DO NOTHING;
 
