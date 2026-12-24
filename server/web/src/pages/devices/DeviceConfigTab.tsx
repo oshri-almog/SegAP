@@ -5,12 +5,13 @@
  * as the server's. A router (P5) shows its router fields (bands, 5 GHz width, uplinks, location, storage) and hides
  * the Android-only ones.
  */
-import { Alert, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
+import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh, IconShieldLock, IconTopologyRing3 } from "@tabler/icons-react";
 import type { DeviceSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { ApiError, api, seg } from "../../api/client";
 import { invalidRefusedBy, notifyError, notifySuccess, refusalProblems } from "../../api/errors";
 import { fetchDeviceRevision, qk, useDevice, useDeviceConfig, useDeviceHistory } from "../../api/hooks";
@@ -28,12 +29,58 @@ import { ProfilesEditor } from "./config/ProfilesEditor";
 import { RouterEditor } from "./config/RouterEditor";
 import { Problems } from "./config/shared";
 import { UsbLinksEditor } from "./config/UsbLinksEditor";
+import { AddressPlanLine } from "../addressing/AddressPlanLine";
 
 interface Base {
   rev: string;
   config: PhoneConfig;
   source: string;
   createdAt: string;
+}
+
+/** Keys the server manages, never edited per device: the access policy's share and the address plan's block. */
+const MANAGED_KEYS = ["acl", "addressing"] as const;
+
+/** [next] with the managed keys of [from], so editing the JSON never changes them. */
+function withManaged(next: PhoneConfig, from: PhoneConfig): PhoneConfig {
+  const out: PhoneConfig = { ...next };
+  for (const k of MANAGED_KEYS) {
+    if (from[k] !== undefined) out[k] = from[k];
+    else delete out[k];
+  }
+  return out;
+}
+
+/** `addressing` is the device's block of the address plan: shown, never edited here. */
+export function AddressingNote({ config }: { config: PhoneConfig }) {
+  const a = config["addressing"];
+  const block = isObj(a) && typeof a["block"] === "string" ? a["block"] : null;
+  return (
+    <Text size="xs" c="dimmed">
+      <IconTopologyRing3 size={12} style={{ verticalAlign: "-2px" }} /> {block ? `addressing: block ${block} from the address plan. ` : "No block from the address plan here. "}
+      The <code>addressing</code> key is managed by the{" "}
+      <Anchor component={Link} to="/address-plan" size="xs">
+        address plan
+      </Anchor>
+      : it is read-only here, and saving keeps it as the plan set it.
+    </Text>
+  );
+}
+
+/** `acl` is the device's share of the access policy: shown, never edited here. */
+export function AclNote({ config }: { config: PhoneConfig }) {
+  const acl = config["acl"];
+  const rules = isObj(acl) && Array.isArray(acl["rules"]) ? acl["rules"].length : null;
+  return (
+    <Text size="xs" c="dimmed">
+      <IconShieldLock size={12} style={{ verticalAlign: "-2px" }} /> {rules === null ? "No access rules from the access policy here. " : `acl: ${rules} access rule${rules === 1 ? "" : "s"} from the access policy. `}
+      The <code>acl</code> key is managed by the{" "}
+      <Anchor component={Link} to="/policy" size="xs">
+        Access policy
+      </Anchor>{" "}
+      page: it is read-only here, and saving keeps it as the policy set it.
+    </Text>
+  );
 }
 
 function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConfig; onChange: (c: PhoneConfig) => void; readOnly: boolean; router: boolean }) {
@@ -50,7 +97,7 @@ function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConf
     try {
       const parsed: unknown = JSON.parse(text);
       if (!isObj(parsed)) throw new Error("The configuration must be a JSON object");
-      const next = readPhoneConfig(parsed);
+      const next = withManaged(readPhoneConfig(parsed), draft);
       setError(null);
       onChange(next);
       setText(JSON.stringify(next, null, 2));
@@ -65,6 +112,8 @@ function RawJsonEditor({ draft, onChange, readOnly, router }: { draft: PhoneConf
         The configuration as {router ? "SegAP on the router" : "the app"} stores it (config.json).{" "}
         {readOnly ? "" : `Edit it here and apply it to the draft; missing fields get ${router ? "SegAP's" : "the app's"} defaults.`}
       </Text>
+      <AclNote config={draft} />
+      <AddressingNote config={draft} />
       <JsonInput
         value={text}
         onChange={(v) => {
@@ -308,6 +357,8 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
       </Group>
 
       {readOnly && <InfoAlert>You can look at the configuration; operators and admins can change it.</InfoAlert>}
+      {draft["acl"] !== undefined && section !== "json" && <AclNote config={draft} />}
+      {draft["addressing"] !== undefined && section !== "json" && <AddressingNote config={draft} />}
       {!device.online && isOperator && (
         <InfoAlert color="gray" title={`The ${noun} is offline`}>
           This is its last known configuration. Saving needs the {noun} connected.
@@ -376,7 +427,10 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
             <ProfilesEditor {...props} />
           </Tabs.Panel>
           <Tabs.Panel value="networks">
-            <NetworksEditor {...props} />
+            <Stack gap="sm">
+              <AddressPlanLine deviceId={device.id} config={draft} editor />
+              <NetworksEditor {...props} />
+            </Stack>
           </Tabs.Panel>
           <Tabs.Panel value="fixed">
             <FixedIpsEditor {...props} clients={clients} />

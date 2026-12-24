@@ -1,4 +1,7 @@
-/* Shows what changed between two configs: a list of changed paths and a unified or side-by-side line diff. */
+/*
+ * Shows what changed between two configs: a list of changed paths and a unified or side-by-side line diff.
+ * TextDiffView does the line diff alone, for text that isn't JSON (the tailnet policy file's SegAP block).
+ */
 import { Badge, Box, Group, ScrollArea, SegmentedControl, Stack, Switch, Text, Tooltip } from "@mantine/core";
 import { useMemo, useState } from "react";
 import {
@@ -8,6 +11,7 @@ import {
   diffPaths,
   diffStats,
   foldContext,
+  lineDiff,
   sideBySide,
 } from "../lib/configDiff";
 
@@ -178,6 +182,61 @@ export function DiffView({
       <ScrollArea.Autosize mah={520} type="auto" style={{ border: "1px solid var(--mantine-color-default-border)", borderRadius: 6 }}>
         <Box ff="monospace" fz={12} lh={1.55} style={{ minWidth: mode === "split" ? 900 : 500 }}>
           {mode === "unified" ? <Unified rows={rows} /> : <Split rows={rows} />}
+        </Box>
+      </ScrollArea.Autosize>
+    </Stack>
+  );
+}
+
+/** A line diff of two texts, unified or side by side (as DiffView shows a config's lines). */
+export function TextDiffView({
+  before,
+  after,
+  beforeLabel = "before",
+  afterLabel = "after",
+}: {
+  before: string;
+  after: string;
+  beforeLabel?: string;
+  afterLabel?: string;
+}) {
+  const [mode, setMode] = useState<"unified" | "split">("unified");
+  const lines = useMemo(() => lineDiff(before, after), [before, after]);
+  const stats = diffStats(lines);
+  if (stats.added === 0 && stats.removed === 0) {
+    return (
+      <Text size="sm" c="dimmed">
+        No differences between {beforeLabel} and {afterLabel}.
+      </Text>
+    );
+  }
+  return (
+    <Stack gap="sm">
+      <Group justify="space-between" wrap="wrap">
+        <Group gap="xs">
+          <Text size="sm">
+            {beforeLabel} → {afterLabel}:
+          </Text>
+          <Badge color="teal" variant="light">
+            +{stats.added}
+          </Badge>
+          <Badge color="red" variant="light">
+            −{stats.removed}
+          </Badge>
+        </Group>
+        <SegmentedControl
+          size="xs"
+          value={mode}
+          onChange={(v) => setMode(v as "unified" | "split")}
+          data={[
+            { value: "unified", label: "Unified" },
+            { value: "split", label: "Side by side" },
+          ]}
+        />
+      </Group>
+      <ScrollArea.Autosize mah={420} type="auto" style={{ border: "1px solid var(--mantine-color-default-border)", borderRadius: 6 }}>
+        <Box ff="monospace" fz={12} lh={1.55} style={{ minWidth: mode === "split" ? 900 : 500 }}>
+          {mode === "unified" ? <Unified rows={lines} /> : <Split rows={lines} />}
         </Box>
       </ScrollArea.Autosize>
     </Stack>

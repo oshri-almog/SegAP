@@ -46,6 +46,10 @@ const FirmwareJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) 
 const RotateJobPage = lazy(() => import("./pages/jobs/WaveJobPages").then((m) => ({ default: m.RotateJobPage })));
 // Firmware images on the server: loaded when opened.
 const FirmwarePage = lazy(() => import("./pages/firmware/FirmwarePage").then((m) => ({ default: m.FirmwarePage })));
+// The fleet-wide access policy: loaded when opened.
+const PolicyPage = lazy(() => import("./pages/policy/PolicyPage").then((m) => ({ default: m.PolicyPage })));
+// The address plan (also in Admin → Settings): loaded when opened.
+const AddressPlanPage = lazy(() => import("./pages/addressing/AddressPlanPage").then((m) => ({ default: m.AddressPlanPage })));
 
 /** A page loaded when opened, with the loading state while it comes. */
 const later = (page: ReactNode) => <Suspense fallback={<Loading />}>{page}</Suspense>;
@@ -201,6 +205,8 @@ function TailnetRoutes() {
         <Route path="jobs/:id" element={later(<JobPage />)} />
         <Route path="templates" element={later(<TemplatesPage />)} />
         <Route path="firmware" element={later(<FirmwarePage />)} />
+        <Route path="policy" element={later(<PolicyPage />)} />
+        <Route path="address-plan" element={later(<AddressPlanPage />)} />
         <Route
           path="topology"
           element={

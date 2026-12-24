@@ -10,6 +10,7 @@
  * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
  */
 import { SECRET_MASK } from "@segap/shared";
+import { addressingBlock, nextFreeSubnet } from "./addressPlan";
 import { isObj } from "./json";
 import {
   broadcastOf,
@@ -396,26 +397,38 @@ function usbSubnets(c: PhoneConfig): [number, number][] {
   return out;
 }
 
-/** A new network in the next free 192.168.N.0/24 that clashes with nothing (and not an RC32 default subnet). */
-export function suggestNewGroup(c: PhoneConfig, name: string): PhoneGroup {
+/**
+ * A new network's subnet: with the address plan (`addressing` in the configuration), the lowest /24 of the
+ * device's block that no network, USB link or board's subnet uses (as the server and the device pick it);
+ * otherwise, or with the block full, the next free 192.168.N.0/24 that clashes with nothing (and not an RC32
+ * default subnet). Its first three octets.
+ */
+function newGroupBase(c: PhoneConfig): string {
+  const block = addressingBlock(c);
+  const planned = block ? nextFreeSubnet(c, block) : null;
+  if (planned) return planned.replace(/\.0\/24$/, "");
   const used = new Set(c.groups.map((g) => parseIpv4(g.gateway)).filter((x): x is number => x !== null).map((x) => (x >>> 8) & 255));
   const links = usbSubnets(c);
   const free = (third: number) =>
     !used.has(third) &&
     !RC32_LAN_OCTETS.has(third) &&
     links.every(([a, p]) => !overlaps(parseIpv4(`192.168.${third}.0`)!, 24, a, p));
-  let third = 1;
   const tens = Array.from({ length: 25 }, (_, i) => 10 + i * 10);
   const any = Array.from({ length: 254 }, (_, i) => i + 1);
-  third = tens.find(free) ?? any.find(free) ?? 1;
+  return `192.168.${tens.find(free) ?? any.find(free) ?? 1}`;
+}
+
+/** A new network in a free /24 (newGroupBase): gateway .1, DHCP .100-.200. */
+export function suggestNewGroup(c: PhoneConfig, name: string): PhoneGroup {
+  const base = newGroupBase(c);
   return {
     id: nextGroupId(c),
     name,
     password: generatePassword(),
-    gateway: `192.168.${third}.1`,
+    gateway: `${base}.1`,
     prefix: 24,
-    dhcpStart: `192.168.${third}.100`,
-    dhcpEnd: `192.168.${third}.200`,
+    dhcpStart: `${base}.100`,
+    dhcpEnd: `${base}.200`,
     leaseHours: 12,
     internet: true,
     devicesSeeEachOther: true,

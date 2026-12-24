@@ -82,6 +82,10 @@ type Engine struct {
 	// ones, still up for a moment, must not be attached to the new bridges).
 	quietUntil time.Time
 	savedState string
+	// The access policy's client sets (acl.go): their addresses as last put in place, and the files written.
+	aclSig   string
+	aclAddrs map[string][]string
+	aclFiles map[string]string
 
 	// WifiWait is how long an apply waits for hostapd to run every access point of the radios it reloaded
 	// (checkWifi); Now and Sleep are its clock (tests).
@@ -261,7 +265,12 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 		rep.DnsmasqRestarted = true
 	}
 
-	// 4. Firewall zones, rules and forwardings: only SegAP's sections, then fw4 reload (no ifup, unlike netifd).
+	// 4. Firewall zones, rules and forwardings: only SegAP's sections, then fw4 reload (no ifup, unlike netifd). The
+	// access policy's client sets get their files first: fw4 reads them at its reload.
+	aclAddrs := e.aclAddresses(n)
+	if err := e.writeAclFiles(n, aclAddrs); err != nil {
+		return rep, err
+	}
 	if prev.FirewallCanon() != n.FirewallCanon() || (dirty && len(n.Firewall) > 0) {
 		rep.Changed = true
 		var b strings.Builder
@@ -281,7 +290,14 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 			return rep, err
 		}
 		rep.FirewallReloaded = true
+	} else if aclSig(aclAddrs) != e.aclSig {
+		// No reload (which reads the files): the client sets change in place.
+		if err := e.aclLive(n, aclAddrs); err != nil {
+			return rep, err
+		}
 	}
+	e.aclSig, e.aclAddrs = aclSig(aclAddrs), aclAddrs
+	e.removeStaleAclFiles(n)
 
 	// 5. SegAP's own nft table (anti-spoof, MSS, no way to the LAN). fw4 reload leaves other tables alone.
 	if observed || prev.Nft != n.Nft {
@@ -992,12 +1008,21 @@ func (e *Engine) loadNft(n *render.Plan, mayExist bool) error {
 	return nil
 }
 
-// SyncLeases puts the current DHCP leases in the anti-spoof sets when they changed (or always with force).
+// SyncLeases puts the current DHCP leases in the anti-spoof sets, and the access policy's client sets, when they
+// changed (or always with force).
 func (e *Engine) SyncLeases(force bool) error {
 	p := e.applied
 	if p == nil || p.Nft == "" {
 		return nil
 	}
+	err := e.syncAntiSpoof(p, force)
+	if aerr := e.syncAcl(p, force); err == nil {
+		err = aerr
+	}
+	return err
+}
+
+func (e *Engine) syncAntiSpoof(p *render.Plan, force bool) error {
 	elems := e.leaseElems(p)
 	sig := leaseSig(elems)
 	if sig == e.leasesSig && !force {
@@ -1255,12 +1280,20 @@ func (e *Engine) Stop() error {
 	_ = e.Sys.Remove(e.Paths.NftFile)
 	_ = e.Sys.Remove(e.Paths.PortsFile)
 	_ = e.Sys.Remove(e.Paths.StateFile)
+	// The access policy's client sets' files (their fw4 sections went with the others).
+	if names, err := e.Sys.ListDir(render.AclDir); err == nil {
+		for _, name := range names {
+			_ = e.Sys.Remove(render.AclDir + "/" + name)
+		}
+	}
+	_ = e.Sys.Remove(render.AclDir)
 	if len(errs) == 0 {
 		_ = e.Sys.Remove(e.Paths.DirtyFile)
 	}
 	e.savedState = ""
 	e.applied = &render.Plan{}
 	e.leasesSig = ""
+	e.aclSig, e.aclAddrs, e.aclFiles = "", nil, nil
 	if len(errs) > 0 {
 		return fmt.Errorf("stop: %s", strings.Join(errs, "; "))
 	}

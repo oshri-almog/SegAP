@@ -6,7 +6,7 @@
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
 import type { AuditEntry, Enrollment, FirmwareImage, Settings, Site, User } from "@segap/shared";
-import { hash32, macOf, offset, revOf } from "./random";
+import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
 
@@ -231,6 +231,12 @@ export const PHONE_SPARE = "d0000000-0000-4000-8000-000000000004";
 /** The SegAP router (segapd on a GL-MT1300) at the river depot. */
 export const ROUTER_DEPOT = "d0000000-0000-4000-8000-000000000005";
 
+/**
+ * The devices on a SegAP new enough to enforce the access policy and to number new networks from their address
+ * plan block (capabilities acl and addressing): all but the spare phone (app 1.4).
+ */
+export const NEWER_SEGAP: ReadonlySet<string> = new Set([PHONE_FIELD, PHONE_VAN, PHONE_CAR, ROUTER_DEPOT]);
+
 export const UNIT_BASE = "a0000000-0000-4000-8000-000000000001";
 export const UNIT_OLD = "a0000000-0000-4000-8000-000000000002";
 export const UNIT_PATROL = "a0000000-0000-4000-8000-000000000003";
@@ -268,7 +274,8 @@ interface GroupSpec {
   id: string;
   name: string;
   password: string;
-  net: number;
+  /** The /24's first three octets (10.192.16: the address plan's block of the device, ADDRESS-PLAN.md). */
+  net: string;
   internet?: boolean;
   seeEachOther?: boolean;
   leaseHours?: number;
@@ -280,10 +287,10 @@ function group(g: GroupSpec) {
     id: g.id,
     name: g.name,
     password: g.password,
-    gateway: `192.168.${g.net}.1`,
+    gateway: `${g.net}.1`,
     prefix: 24,
-    dhcpStart: `192.168.${g.net}.100`,
-    dhcpEnd: `192.168.${g.net}.200`,
+    dhcpStart: `${g.net}.100`,
+    dhcpEnd: `${g.net}.200`,
     leaseHours: g.leaseHours ?? 12,
     internet: g.internet ?? true,
     devicesSeeEachOther: g.seeEachOther ?? true,
@@ -418,9 +425,12 @@ function rev(w: World, config: Record<string, unknown>, at: number, source: "dev
   };
 }
 
+/** The field crew's printer (a fixed IP on Crew): the access policy's demo rules name it by this MAC. */
+export const PRINTER_MAC = "0E:5E:A1:00:00:10";
+
 function client(key: string, groupId: string, ip: string, hostname: string | null, rssi: number, since: number, down: number): HotspotClientModel {
   return {
-    mac: macOf(`client:${key}`),
+    mac: key === "printer" ? PRINTER_MAC : clientMacOf(`client:${key}`),
     groupId,
     ip,
     hostname,
@@ -504,11 +514,11 @@ export function createWorld(now: number = Date.now()): World {
       profile("p2", "Event day", "FIELD-EVENT", 11, "ROOT", { maxClients: 16, txPower: 14 }),
     ],
     groups: [
-      group({ id: "g1", name: "Crew", password: "crew-demo-1234", net: 10, canReach: ["g2"] }),
-      group({ id: "g2", name: "Guests", password: "guest-demo-5678", net: 20, seeEachOther: false, leaseHours: 4 }),
+      group({ id: "g1", name: "Crew", password: "crew-demo-1234", net: "10.192.16", canReach: ["g2"] }),
+      group({ id: "g2", name: "Guests", password: "guest-demo-5678", net: "10.192.17", seeEachOther: false, leaseHours: 4 }),
     ],
     usbLinks: [fieldUsb],
-    staticLeases: [{ mac: macOf("client:printer"), groupId: "g1", ip: "192.168.10.60", label: "printer" }],
+    staticLeases: [{ mac: PRINTER_MAC, groupId: "g1", ip: "10.192.16.60", label: "printer" }],
   });
   const field: PhoneModel = {
     id: PHONE_FIELD,
@@ -528,9 +538,9 @@ export function createWorld(now: number = Date.now()): World {
     tailnetIp: "100.64.0.10",
     notes: "Lives in the pavilion; BASE is on its USB.",
     clients: [
-      client("crew-laptop", "g1", "192.168.10.104", "crew-laptop", -52, now - 2 * HOUR, 72_200),
-      client("printer", "g1", "192.168.10.60", "printer", -61, now - 3 * HOUR, 24_000),
-      client("guest-phone", "g2", "192.168.20.117", null, -74, now - 25 * MIN, 39_000),
+      client("crew-laptop", "g1", "10.192.16.104", "crew-laptop", -52, now - 2 * HOUR, 72_200),
+      client("printer", "g1", "10.192.16.60", "printer", -61, now - 3 * HOUR, 24_000),
+      client("guest-phone", "g2", "10.192.17.117", null, -74, now - 25 * MIN, 39_000),
     ],
     config: fieldCfg,
     history: [],
@@ -558,7 +568,7 @@ export function createWorld(now: number = Date.now()): World {
   const vanUsb = usbLink("u1", "RC32 GATE", "7C9EBD3A6F20", 3, ["192.168.160.0/24"]);
   const vanCfg = phoneConfig({
     profiles: [profile("p1", "Depot", "VAN-NET", 11, "SHIZUKU")],
-    groups: [group({ id: "g1", name: "Van", password: "van-demo-2468", net: 30 })],
+    groups: [group({ id: "g1", name: "Van", password: "van-demo-2468", net: "10.192.32" })],
     usbLinks: [vanUsb],
   });
   const van: PhoneModel = {
@@ -579,8 +589,8 @@ export function createWorld(now: number = Date.now()): World {
     tailnetIp: "100.64.0.11",
     notes: "",
     clients: [
-      client("van-tablet", "g1", "192.168.30.112", "van-tablet", -45, now - 3 * HOUR, 86_700),
-      client("dashcam", "g1", "192.168.30.121", "dashcam", -58, now - 3 * HOUR, 26_000),
+      client("van-tablet", "g1", "10.192.32.112", "van-tablet", -45, now - 3 * HOUR, 86_700),
+      client("dashcam", "g1", "10.192.32.121", "dashcam", -58, now - 3 * HOUR, 26_000),
     ],
     config: vanCfg,
     history: [],
@@ -594,7 +604,7 @@ export function createWorld(now: number = Date.now()): World {
 
   const carCfg = phoneConfig({
     profiles: [profile("p1", "Car", "CAR-WIFI", 1, "ROOT", { maxClients: 4 })],
-    groups: [group({ id: "g1", name: "Car", password: "car-demo-1357", net: 40 })],
+    groups: [group({ id: "g1", name: "Car", password: "car-demo-1357", net: "10.192.0" })],
     usbLinks: [],
   });
   const car: PhoneModel = {
@@ -614,7 +624,7 @@ export function createWorld(now: number = Date.now()): World {
     location: { ...offset(PARK, -760, 260), accM: 6, at: now - 45_000 },
     tailnetIp: "100.64.0.12",
     notes: "Parked by the west entrance.",
-    clients: [client("rear-screen", "g1", "192.168.40.110", "rear-screen", -40, now - 40 * MIN, 144_400)],
+    clients: [client("rear-screen", "g1", "10.192.0.110", "rear-screen", -40, now - 40 * MIN, 144_400)],
     config: carCfg,
     history: [],
     usb: [],
@@ -623,7 +633,8 @@ export function createWorld(now: number = Date.now()): World {
 
   const spareCfg = phoneConfig({
     profiles: [profile("p1", "Default", "SPARE-NET", 6, "SHIZUKU")],
-    groups: [group({ id: "g1", name: "Spare", password: "spare-demo-9753", net: 50 })],
+    // still the app's own subnet: offline since before the address plan was turned on (it moves when it connects)
+    groups: [group({ id: "g1", name: "Spare", password: "spare-demo-9753", net: "192.168.50" })],
     usbLinks: [],
   });
   const spare: PhoneModel = {
@@ -660,8 +671,8 @@ export function createWorld(now: number = Date.now()): World {
   const depotCfg = phoneConfig({
     profiles: [depotProfile],
     groups: [
-      { ...group({ id: "g1", name: "Staff", password: "staff-demo-2468", net: 60, canReach: ["g2"] }), uplink: "auto" },
-      { ...group({ id: "g2", name: "Cameras", password: "cams-demo-1357", net: 61, seeEachOther: false }), shareSubnet: true, uplink: "wan", uplinkStrict: false },
+      { ...group({ id: "g1", name: "Staff", password: "staff-demo-2468", net: "10.192.8", canReach: ["g2"] }), uplink: "auto" },
+      { ...group({ id: "g2", name: "Cameras", password: "cams-demo-1357", net: "10.192.9", seeEachOther: false }), shareSubnet: true, uplink: "wan", uplinkStrict: false },
     ],
     usbLinks: [depotUsb],
   });
@@ -687,9 +698,9 @@ export function createWorld(now: number = Date.now()): World {
     tailnetIp: "100.64.0.14",
     notes: "On the depot shelf; DEPOT is on its USB, the dock cameras on its Cameras network.",
     clients: [
-      client("dock-laptop", "g1", "192.168.60.110", "dock-laptop", -50, now - 5 * HOUR, 144_400),
-      client("cam-gate", "g2", "192.168.61.120", "cam-gate", -63, now - 2 * DAY, 39_000),
-      client("cam-yard", "g2", "192.168.61.121", "cam-yard", -71, now - 2 * DAY, 26_000),
+      client("dock-laptop", "g1", "10.192.8.110", "dock-laptop", -50, now - 5 * HOUR, 144_400),
+      client("cam-gate", "g2", "10.192.9.120", "cam-gate", -63, now - 2 * DAY, 39_000),
+      client("cam-yard", "g2", "10.192.9.121", "cam-yard", -71, now - 2 * DAY, 26_000),
     ],
     config: depotCfg,
     history: [],
@@ -711,7 +722,7 @@ export function createWorld(now: number = Date.now()): World {
     ],
     ts: [{
       group: "g2", state: "Running", hostname: "segap-cameras", ip: "100.64.0.21", authUrl: null, exit: null,
-      subnet: { cidr: "192.168.61.0/24", approved: true }, version: "1.106.6",
+      subnet: { cidr: "10.192.9.0/24", approved: true }, version: "1.106.6",
     }],
     tsAutoLogin: true,
     tsLoginPaused: [],

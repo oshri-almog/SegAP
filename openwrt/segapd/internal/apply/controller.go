@@ -572,6 +572,7 @@ func (c *Controller) Status() status.Status {
 	in.Ts = c.Ts.Nodes(scfg)
 	info := c.Ts.Info(scfg, false)
 	in.Tailscale = &info
+	in.Acl = c.aclStatus(scfg, p)
 	if !c.running || p == nil {
 		return status.Build(in)
 	}

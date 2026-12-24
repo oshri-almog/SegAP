@@ -1,7 +1,8 @@
 /*
  * Admin → Tailscale in the demo: this server connected to a fictional tailnet (example.org), fifteen machines
  * (phones matched to enrolled phones, laptops, servers, one waiting for approval, an expired key, a key that
- * expires soon, one shared in from another tailnet), and API access through an OAuth client.
+ * expires soon, one shared in from another tailnet), API access through an OAuth client (which may also write the
+ * tailnet policy file), and that policy file with the access policy's SegAP block.
  */
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsStatus } from "@segap/shared";
 import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, type World } from "./world";
@@ -14,7 +15,36 @@ export interface Tailnet {
   status: TsStatus;
   devices: TsDevice[];
   credentials: TsCredentials;
+  /** The tailnet policy file (HuJSON), with the access policy's SegAP block in its grants. */
+  policyFile: string;
 }
+
+/**
+ * The demo tailnet's policy file, made up: a group, the tags' owners, its own grants, and the SegAP block (as the
+ * access policy's revision 2 wrote it; demo/policy.ts writes it again on Apply).
+ */
+export const DEMO_POLICY_FILE = `{
+	// The demo tailnet's access policy (fictional).
+	"groups": {
+		"group:ops": ["demo@example.org", "olga@example.org"],
+	},
+	"tagOwners": {
+		"tag:segap-mgmt": ["autogroup:admin"],
+		"tag:segap-node": ["tag:segap-mgmt"],
+		"tag:infra":      ["autogroup:admin"],
+		"tag:exit":       ["autogroup:admin"],
+		"tag:ci":         ["autogroup:admin"],
+	},
+	"grants": [
+		// >>> SegAP access policy rev 2 (managed by the SegAP server: changes here are replaced)
+		{"src":["group:ops"],"dst":["10.192.9.0/24"],"ip":["tcp:554","tcp:80"]}, // Ops reach the depot cameras
+		// <<< SegAP access policy
+		{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+		{"src": ["group:ops"], "dst": ["tag:infra", "tag:segap-node", "tag:segap-mgmt"], "ip": ["*"]},
+		{"src": ["tag:ci"], "dst": ["tag:infra"], "ip": ["tcp:22"]},
+	],
+}
+`;
 
 export function createTailnet(w: World, now = w.t0): Tailnet {
   const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
@@ -109,7 +139,7 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
       kind: "oauth",
       id: "kOauth1CNTRL",
       secret: SECRET_MASK,
-      scopes: ["devices:core", "auth_keys"],
+      scopes: ["devices:core", "auth_keys", "policy_file"],
       // tag:segap-node: the router nodes' own tag (never the server's)
       tags: ["tag:segap-mgmt", "tag:segap-node"],
       expiresAt: null,
@@ -121,13 +151,15 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
       canAct: true,
       canMint: true,
       canReadKeys: true,
+      canReadPolicy: true,
+      canWritePolicy: true,
     },
     authKey: null,
     settings: { autoRelogin: true, reclaimName: true, nodeTag: null },
     nodeKeys: { tag: "tag:segap-node", source: "default", canMint: true, reason: null },
   };
 
-  return { status, devices, credentials };
+  return { status, devices, credentials, policyFile: DEMO_POLICY_FILE };
 }
 
 /** GET /tailscale/devices: the machines, with the enrolled phone not on the tailnet. */

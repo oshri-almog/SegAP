@@ -8,6 +8,7 @@ import { notifySuccess } from "../../api/errors";
 import { qk, useSettings } from "../../api/hooks";
 import { Hint, PageHeader, QueryView, SectionCard } from "../../components/common";
 import { jsonEqual } from "../../lib/json";
+import { AddressPlanPanel } from "../addressing/AddressPlanPanel";
 import { SwitchRow } from "../devices/config/shared";
 
 function num(v: string | number): number {
@@ -87,8 +88,11 @@ export function SettingsPage() {
   const settings = useSettings();
   return (
     <>
-      <PageHeader title="Settings" subtitle="Server-wide telemetry and data retention" />
-      <QueryView query={settings}>{(s) => <SettingsForm initial={s} />}</QueryView>
+      <PageHeader title="Settings" subtitle="Server-wide telemetry, data retention and the address plan" />
+      <Stack gap="xl">
+        <QueryView query={settings}>{(s) => <SettingsForm initial={s} />}</QueryView>
+        <AddressPlanPanel />
+      </Stack>
     </>
   );
 }
