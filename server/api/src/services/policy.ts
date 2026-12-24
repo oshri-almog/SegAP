@@ -312,11 +312,12 @@ export async function applyPolicy(ctx: Ctx, userId: string, rev: number, withTai
       devices.push({ deviceId: d.id, name: d.name, result: "unchanged", message: null });
     } else if (!capable) {
       devices.push({ deviceId: d.id, name: d.name, result: "skipped", message: "this device's SegAP doesn't enforce access rules yet" });
-    } else if (!d.online) {
+    } else if (!ctx.agents.isOnline(d.id)) {
       devices.push({ deviceId: d.id, name: d.name, result: "pending", message: "offline: it gets its share when it connects" });
     } else {
       const why = await pushShare(ctx, d.id, s.share, userId, rev);
-      devices.push({ deviceId: d.id, name: d.name, result: why ? "failed" : "pushed", message: why });
+      const gone = why !== null && !ctx.agents.isOnline(d.id);
+      devices.push({ deviceId: d.id, name: d.name, result: gone ? "pending" : why ? "failed" : "pushed", message: gone ? "offline: it gets its share when it connects" : why });
     }
   }
 

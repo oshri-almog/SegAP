@@ -13,6 +13,7 @@ import { revokeEnrollKey } from "../enrollKeys.js";
 import { badRequest, forbidden, idParam, notFound, parse, parseTime } from "../http.js";
 import { clearRevision, history, latestRevision, pushDeviceConfig, revision, storeChangeResult } from "../services/configs.js";
 import { keepShare } from "../services/policy.js";
+import { keepAddressing } from "../services/addressing.js";
 import { deviceSummary, getDeviceRow, idNamesSql, listDevices, profileNames, toDeviceSummary } from "../services/devices.js";
 import { deviceSeries } from "../services/series.js";
 import { tsNodes } from "../tsnodes.js";
@@ -157,7 +158,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const d = await mustExist(id);
     const b = parse(configPutSchema, req.body);
     // `acl` is the access policy's (ACCESS-POLICY.md): an edit keeps the device's share as the policy set it
-    const config = await keepShare(ctx.db, id, b.config);
+    const config = await keepAddressing(ctx.db, id, await keepShare(ctx.db, id, b.config));
     const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, config, b.baseRev, me.id, b.comment ?? null);
     await audit(ctx.db, { userId: me.id, action: "device.config.put", targetType: "device", targetId: id,
       summary: `changed the configuration of ${d.name}${b.comment ? `: ${b.comment}` : ""}`, details: { rev: res.rev }, ip: req.ip });
@@ -198,7 +199,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const base = d.config_rev ?? (await latestRevision(ctx.db, ctx.ring, "device", id, false))?.rev;
     if (!base) throw notFound("no configuration received from this phone yet");
     // the base is the server's (the device row): a report ingested out of order may have set it back (pushDeviceConfig)
-    const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, await keepShare(ctx.db, id, target.config), base, me.id,
+    const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, id, await keepAddressing(ctx.db, id, await keepShare(ctx.db, id, target.config)), base, me.id,
       b.comment ?? `rollback to ${target.label}`, { serverBase: true });
     await audit(ctx.db, { userId: me.id, action: "device.config.rollback", targetType: "device", targetId: id,
       summary: `rolled ${d.name} back to ${target.label}`, details: { to: { rev: target.rev, id: target.id }, rev: res.rev }, ip: req.ip });
