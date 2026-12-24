@@ -23,6 +23,7 @@ import { buildPublicEnroll } from "./publicEnroll.js";
 import { FUNNEL_BACKEND_PORT } from "./tailscale/funnel.js";
 import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
+import { tidyMachines } from "./services/machines.js";
 import { Confirmer } from "./services/confirmer.js";
 import { JobRunner } from "./services/jobs.js";
 import { RemotePoller } from "./services/poller.js";
@@ -119,8 +120,17 @@ async function main() {
     : null;
   watchdog?.start();
 
+  // SegAP's Tailscale machines: names, routes, stale machines, the address plan's auto-approver (NODE-NAMING.md)
+  const tidyEvery = setInterval(() => {
+    tidyMachines(ctx, null).then((r) => {
+      if (r.errors.length) app.log.warn({ errors: r.errors }, "SegAP machines: some changes failed");
+    }, (err: unknown) => app.log.warn({ err }, "SegAP machines round failed"));
+  }, 10 * 60_000);
+  tidyEvery.unref();
+
   const stop = async (sig: string) => {
     app.log.info(`${sig}: shutting down`);
+    clearInterval(tidyEvery);
     ctx.poller?.stop();
     ctx.confirmer?.stop();
     ctx.jobs?.stop();

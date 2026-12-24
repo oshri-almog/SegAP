@@ -4,7 +4,7 @@
  */
 import {
   SECRET_MASK, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
-  type AddressPlanView, type DeviceAclView, type Policy, type PolicyApplyResult, type RenumberResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
+  type AddressPlanView, type DeviceAclView, type MachinesView, type Policy, type TidyResult, type PolicyApplyResult, type RenumberResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
@@ -230,11 +230,21 @@ describe("demo backend: reads", () => {
     expect(get(b, "/settings")["telemetry"]).toEqual({ intervalS: 60, watchIntervalS: 5, location: true });
     expect(get(b, "/tailscale/status")["state"]).toBe("Running");
     const ts = get(b, "/tailscale/devices") as { devices: { authorized: boolean | null; isSelf: boolean; phone: unknown }[] };
-    expect(ts.devices).toHaveLength(17);
+    expect(ts.devices).toHaveLength(18);
     expect(ts.devices.filter((d) => d.isSelf)).toHaveLength(1);
     expect(ts.devices.filter((d) => d.authorized === false)).toHaveLength(1);
     expect(ts.devices.filter((d) => d.phone).length).toBe(6);
     expect((get(b, "/tailscale/credentials")["api"] as { kind: string }).kind).toBe("oauth");
+    // SegAP's machines: the router's own node to rename, its Cameras node named right, a stale node, an old one of the demo account
+    const machines = get(b, "/tailscale/segap-machines") as unknown as MachinesView;
+    expect([machines.available, machines.canAct, machines.canWritePolicy, machines.pool, machines.autoApprover]).toEqual([true, true, true, "10.192.0.0/12", null]);
+    const by = Object.fromEntries(machines.rows.map((r) => [r.name, r]));
+    expect(by["depot-router"]).toMatchObject({ status: "rename", expectedName: "segap-depot-router-0e5e", deviceId: ROUTER_DEPOT, kind: "device", tagged: true });
+    expect(by["segap-depot-router-0e5e-cameras"]).toMatchObject({ status: "ok", network: "Cameras", kind: "network" });
+    expect(by["segap-depot-router-0e5e-staff"]).toMatchObject({ status: "stale", deviceId: null, online: false });
+    expect(by["segap-field-crew"]).toMatchObject({ status: "legacy", tagged: false, owner: "demo@example.org" });
+    expect(by["field-s10"]).toMatchObject({ status: "ok", tagged: false, expectedName: null, deviceId: PHONE_FIELD });
+    expect(machines.rows.filter((r) => r.status !== "ok")).toHaveLength(3);
     // the access policy: revision 2 saved and applied, the tailnet block written by it
     const policy = get(b, "/policy") as unknown as PolicyView;
     expect([policy.rev, policy.appliedRev, policy.policy.rules.length]).toEqual([2, 2, 6]);
@@ -569,6 +579,35 @@ describe("demo address plan", () => {
     expect((get(b, `/devices/${PHONE_CAR}/config`)["config"] as { addressing?: { block: string } }).addressing?.block).toBe("10.200.0.0/21");
     const offPlan = b.handle("PUT", "/api/v1/addressing", { enabled: false, pool: "10.200.0.0/16" }).body as Answer;
     expect([offPlan.result.devices, offPlan.view.settings.enabled, offPlan.view.issues]).toEqual([[], false, 0]);
+  });
+});
+
+describe("demo SegAP machines", () => {
+  it("tidies: renames, removes the stale node and the legacy one picked, writes the auto-approver; then nothing is left to do", () => {
+    const b = new DemoBackend();
+    const tidy = (body: unknown) => b.handle("POST", "/api/v1/tailscale/segap-machines/tidy", body).body as { result: TidyResult; view: MachinesView };
+    const first = tidy({ removeLegacy: ["nFieldNet1CNTRL"] });
+    expect(first.result).toEqual({
+      renamed: [{ name: "depot-router", to: "segap-depot-router-0e5e" }], migrated: [], approved: [],
+      removed: ["segap-depot-router-0e5e-staff", "segap-field-crew"], autoApprover: "written", errors: [],
+    });
+    expect(first.view.rows.every((r) => r.status === "ok")).toBe(true);
+    expect(first.view.autoApprover).toBe("10.192.0.0/12");
+    expect(b.tailnet.policyFile).toMatch(/\/\/ >>> SegAP address plan[^\n]*\n\s*"10\.192\.0\.0\/12": \["tag:segap-node"\]/);
+    expect((get(b, "/tailscale/devices")["devices"] as { name: string }[]).map((d) => d.name)).toContain("segap-depot-router-0e5e");
+    expect(b.world.audit[0]!.action).toBe("tailscale.segap.tidy");
+    const again = tidy({});
+    expect(again.result).toMatchObject({ renamed: [], removed: [], approved: [], autoApprover: "unchanged", errors: [] });
+
+    // a new pool moves the Cameras subnet: its new route waits for approval, the auto-approver follows the pool
+    b.handle("PUT", "/api/v1/addressing", { enabled: true, pool: "10.200.0.0/16" });
+    const cams = (get(b, "/tailscale/segap-machines") as unknown as MachinesView).rows.find((r) => r.network === "Cameras")!;
+    expect(cams.unapproved).toEqual(["10.200.9.0/24"]);
+    const third = tidy({});
+    expect(third.result.approved).toEqual([{ name: "segap-depot-router-0e5e-cameras", routes: ["10.200.9.0/24"] }]);
+    expect(third.result.autoApprover).toBe("written");
+    expect(third.view.autoApprover).toBe("10.200.0.0/16");
+    expect(b.world.phones.find((p) => p.id === ROUTER_DEPOT)!.ts![0]!.subnet).toEqual({ cidr: "10.200.9.0/24", approved: true });
   });
 });
 

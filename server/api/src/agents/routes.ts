@@ -216,11 +216,11 @@ class AgentSession {
     const row = await one<{ name: string; last_seq: number | null; connected_at: string; platform: string }>(ctx.db,
       `UPDATE devices SET online = true, connected_at = now(), last_seen_at = now(), app_version = $2, app_code = $3,
               model = coalesce($4, model), android = coalesce($5, android), root = coalesce($6, root), caps = $7,
-              os = coalesce($9, os), arch = coalesce($10, arch)
+              os = coalesce($9, os), arch = coalesce($10, arch), mac = coalesce($11, mac)
         WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, connected_at::text AS connected_at, platform`,
       // the platform is the enrollment's: a hello never changes it (it decides who may get Tailscale keys)
       [this.deviceId, m.app.version, m.app.code ?? null, m.device.model ?? null, m.device.android ?? null, m.device.root ?? null, m.caps,
-        this.tokenHash, m.device.os ?? null, m.device.arch ?? null]);
+        this.tokenHash, m.device.os ?? null, m.device.arch ?? null, m.device.mac?.toLowerCase() ?? null]);
     if (!row) {
       this.socket.close(4001, "revoked");
       return;

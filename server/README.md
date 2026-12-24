@@ -326,6 +326,23 @@ one answer for any bad code; refused and rate-limited attempts are logged (witho
 and an internet client is never told details of the server's set-up. Nothing but that route answers on port 8443.
 The listener is on 127.0.0.1:8082 inside the server's network namespace, where `tshelper` points the Funnel.
 
+### SegAP's machines in the tailnet
+The machines SegAP adds to the tailnet (a router's own node, and the node of a network with a shared subnet or an exit
+node) are named after their device and network, with the last four hex digits of the device's MAC so that many
+devices of one model stay apart: `segap-gl-mt1300-7c33`, `segap-gl-mt1300-7c33-home`. Design: [NODE-NAMING.md](NODE-NAMING.md).
+
+- Every 10 minutes the server renames SegAP machines that don't have their name, approves the routes they advertise
+  inside the address plan's pool, and removes `tag:segap-node` machines no device uses any more once they have been
+  offline for a day. With the address plan on, it keeps an auto-approver for the pool in the tailnet policy file
+  (`autoApprovers.routes`), so new SegAP subnets need no approval in the admin console.
+- Phones' network nodes join with SegAP's tagged keys like routers' (from the next app version), instead of the
+  person's own login; the server moves an existing one over once.
+- *Admin → Tailscale → SegAP machines* shows each machine with the name it should have and what will happen to it;
+  *Tidy now* runs the round at once, and an old machine of your own account (from before) is removed only when you
+  pick it there.
+- It needs the API credential's *Devices → Core: Write* (renames, routes, removals) and *Policy File: Write* (the
+  auto-approver).
+
 ### Logging back in automatically
 With *Log back in automatically* on (the default), and an OAuth client that can create auth keys or a stored
 auth key, the server logs itself back in when:

@@ -13,7 +13,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, seg } from "../../api/client";
 import { notifySuccess } from "../../api/errors";
-import { qk, useDeviceTs } from "../../api/hooks";
+import { qk, useDeviceTs, useSegapMachines } from "../../api/hooks";
 import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { Empty, Hint, KeyValue, Mono, OnlineBadge, RelativeTime, SectionCard } from "../../components/common";
@@ -199,8 +199,8 @@ function KeyLoginModal({ device, node, onClose }: { device: DeviceSummary; node:
   );
 }
 
-function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl }: { device: DeviceSummary; node: TsNode; nodeKeys: TsNodeKeys | null; paused: boolean;
-  autoLogin: boolean; authUrl: string | null }) {
+function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapName }: { device: DeviceSummary; node: TsNode; nodeKeys: TsNodeKeys | null; paused: boolean;
+  autoLogin: boolean; authUrl: string | null; segapName?: string | null }) {
   const qc = useQueryClient();
   const { isAdmin } = useRole();
   const [keying, setKeying] = useState(false);
@@ -298,6 +298,19 @@ function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl }: { devi
           labelWidth={120}
           items={[
             ["Machine name", <Mono key="h">{node.hostname ?? DASH}</Mono>],
+            segapName
+              ? [
+                  "SegAP's name",
+                  <Group key="sn" gap={6}>
+                    <Mono>{segapName}</Mono>
+                    {node.hostname !== segapName && (
+                      <Badge size="xs" variant="light" color="blue">
+                        renamed at the next tidy
+                      </Badge>
+                    )}
+                  </Group>,
+                ]
+              : null,
             ["Tailscale IP", <Mono key="i">{node.ip ?? DASH}</Mono>],
             node.exit
               ? [
@@ -350,6 +363,10 @@ export function TailscaleNodesCard({ device, tel }: { device: DeviceSummary; tel
   const { isAdmin } = useRole();
   const info = useDeviceTs(device.id, isAdmin);
   const nodeKeys = info.data?.nodeKeys ?? null;
+  // the name SegAP gives each network's machine (NODE-NAMING.md), from Admin → Tailscale's view of SegAP's machines
+  const machines = useSegapMachines(isAdmin && tel.ts.length > 0);
+  const segapName = (n: TsNode) =>
+    machines.data?.rows.find((r) => r.deviceId === device.id && r.kind === "network" && r.network === (n.groupName ?? n.group))?.expectedName ?? null;
   const toggle = useMutation({
     mutationFn: (on: boolean) => api.patch<{ device: DeviceSummary }>(`/devices/${seg(device.id)}`, { tsAutoLogin: on }),
     onSuccess: (_r, on) => {
@@ -390,7 +407,7 @@ export function TailscaleNodesCard({ device, tel }: { device: DeviceSummary; tel
         ) : (
           tel.ts.map((n) => (
             <NodeCard key={n.group} device={device} node={n} nodeKeys={nodeKeys} paused={device.tsLoginPaused.includes(n.group)} autoLogin={device.tsAutoLogin}
-              authUrl={n.state === "NeedsLogin" ? (info.data?.links.find((l) => l.group === n.group)?.authUrl ?? null) : null} />
+              authUrl={n.state === "NeedsLogin" ? (info.data?.links.find((l) => l.group === n.group)?.authUrl ?? null) : null} segapName={segapName(n)} />
           ))
         )}
       </Stack>

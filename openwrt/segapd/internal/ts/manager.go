@@ -151,6 +151,8 @@ type Manager struct {
 	factsKey   string
 	// router is the router-level node (router.go).
 	router routerNode
+	// hostnames are the network nodes' names from ts.authkey, by group id ("": the config's; naming.go).
+	hostnames map[string]string
 	// FileStorage is the config file's tailscaleStorage (the controller sets it): where the router node's checks
 	// look for SegAP storage before the first pass.
 	FileStorage func() string
@@ -485,7 +487,11 @@ func (m *Manager) specFor(g *config.Group, slot int) render.TsNode {
 	if b := m.usableBin(); b != nil {
 		ti.Daemon, ti.NoLogs, ti.NftOnly = b.Daemon, b.NoLogs, NftOnly(m.Sys)
 	}
-	return render.NewTsNode(g, slot, ti)
+	spec := render.NewTsNode(g, slot, ti)
+	if h := m.nodeHostname(g.ID); h != "" {
+		spec.Hostname = h // the management server's name (ts.authkey)
+	}
+	return spec
 }
 
 // runNode keeps a wanted node running and configured.

@@ -4,6 +4,7 @@
  * here, so app.ts -> this file -> service.ts -> app.ts is no cycle at run time).
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
 import {
   tailnetNodeIdSchema, tsApiCredentialSchema, tsAuthKeySchema, tsFunnelSchema, tsKeyExpirySchema, tsLoginSchema, tsLogoutSchema, tsOneOffKeySchema, tsRenameSchema,
   tsSettingsPatchSchema, tsTagSelfSchema, type TsFunnelStatus,
@@ -12,9 +13,12 @@ import { requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { HttpError, notFound, parse } from "../http.js";
 import { publicEnroll } from "../publicEnroll.js";
+import { machinesView, tidyMachines } from "../services/machines.js";
 import type { Actor, TailscaleService } from "../tailscale/service.js";
 
 const perMinute = (max: number) => ({ config: { rateLimit: { max, timeWindow: "1 minute" } } });
+
+const tidySchema = z.object({ removeLegacy: z.array(tailnetNodeIdSchema).max(100).default([]) }).strict();
 
 export function tailscaleRoutes(app: FastifyInstance, ctx: Ctx) {
   /** The admin making the request, and the service (503 when this server has none). */
@@ -155,5 +159,19 @@ export function tailscaleRoutes(app: FastifyInstance, ctx: Ctx) {
     const { ts, a } = admin(req);
     const st = await ts.setFunnel(a, parse(tsFunnelSchema, req.body));
     return { ...st, stats: publicEnroll(ctx).stats() };
+  });
+
+  /** SegAP's machines (NODE-NAMING.md): names, owners, what would change. */
+  app.get("/api/v1/tailscale/segap-machines", perMinute(30), async (req) => {
+    admin(req);
+    return machinesView(ctx);
+  });
+
+  /** Renames, approves routes, removes stale SegAP machines (and the old ones of a person's account picked here). */
+  app.post("/api/v1/tailscale/segap-machines/tidy", perMinute(10), async (req) => {
+    const { a } = admin(req);
+    const b = parse(tidySchema, req.body ?? {});
+    const result = await tidyMachines(ctx, a.userId, b.removeLegacy);
+    return { result, view: await machinesView(ctx) };
   });
 }

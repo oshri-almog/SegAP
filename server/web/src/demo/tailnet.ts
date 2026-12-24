@@ -1,7 +1,8 @@
 /*
  * Admin → Tailscale in the demo: this server connected to a fictional tailnet (example.org), fifteen machines
  * (phones matched to enrolled phones, laptops, servers, one waiting for approval, an expired key, a key that
- * expires soon, one shared in from another tailnet), API access through an OAuth client (which may also write the
+ * expires soon, one shared in from another tailnet; SegAP's own machines: a router node to rename, a network node named
+ * right, a stale one, an old one of the demo account), API access through an OAuth client (which may also write the
  * tailnet policy file), and that policy file with the access policy's SegAP block.
  */
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsStatus } from "@segap/shared";
@@ -120,7 +121,11 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
     machine({ nodeId: "nVan1CNTRL", name: "van-tab-s8", hostname: "SM-X906B", os: "android", ips: ["100.64.0.11", v6(11)], path: { kind: "derp", via: "ams" }, phone: ph(PHONE_VAN, "node"), createdAt: iso(21 * DAY) }),
     machine({ nodeId: "nCar1CNTRL", name: "car-headunit", hostname: "T10-Pro", os: "android", ips: ["100.64.0.12", v6(12)], clientVersion: "1.88.3", updateAvailable: true, phone: ph(PHONE_CAR, "ip"), createdAt: iso(12 * DAY) }),
     machine({ nodeId: "nDepot1CNTRL", name: "depot-router", hostname: "GL-MT1300", os: "linux", ips: ["100.64.0.14", v6(14)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, phone: ph(ROUTER_DEPOT, "node"), createdAt: iso(9 * DAY) }),
-    machine({ nodeId: "nDepotNet1CNTRL", name: "segap-cameras", hostname: "segap-cameras", os: "linux", ips: ["100.64.0.21", v6(21)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, path: { kind: "direct", via: null }, phone: ph(ROUTER_DEPOT, "network", "Cameras"), createdAt: iso(2 * DAY) }),
+    // SegAP's names (NODE-NAMING.md): the router's own node above still has its old name (renamed at the next tidy)
+    machine({ nodeId: "nDepotNet1CNTRL", name: "segap-depot-router-0e5e-cameras", hostname: "segap-depot-router-0e5e-cameras", os: "linux", ips: ["100.64.0.21", v6(21)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, path: { kind: "direct", via: null }, phone: ph(ROUTER_DEPOT, "network", "Cameras"), createdAt: iso(2 * DAY) }),
+    // the Staff network's node from when Staff shared its subnet: no device uses it, offline for three days
+    machine({ nodeId: "nDepotNet2CNTRL", name: "segap-depot-router-0e5e-staff", hostname: "segap-depot-router-0e5e-staff", os: "linux", ips: ["100.64.0.22", v6(22)], tags: ["tag:segap-node"], owner: null, online: false, lastSeen: iso(3 * DAY), keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, path: null, createdAt: iso(8 * DAY) }),
+    // an old network node of the demo account (before phones joined with SegAP's tagged keys)
     machine({ nodeId: "nFieldNet1CNTRL", name: "segap-field-crew", hostname: "segap-field-crew", os: "android", ips: ["100.64.0.20", v6(20)], path: { kind: "peer-relay", via: "field-s10" }, phone: ph(PHONE_FIELD, "network", "Crew"), createdAt: iso(6 * DAY) }),
     machine({ nodeId: "nLaptop1CNTRL", name: "demo-laptop", hostname: "DEMO-LAPTOP", os: "windows", ips: ["100.64.0.30", v6(30)], isYou: true, createdAt: iso(39 * DAY) }),
     machine({ nodeId: "nMac1CNTRL", name: "olga-macbook", hostname: "Olgas-MacBook-Air", os: "macOS", ips: ["100.64.0.31", v6(31)], owner: "olga@example.org", online: false, lastSeen: iso(5 * HOUR), keyExpiry: later(9 * DAY), keyExpiryOriginal: later(9 * DAY), createdAt: iso(171 * DAY) }),

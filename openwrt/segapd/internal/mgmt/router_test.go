@@ -117,13 +117,13 @@ func TestRouterHostSnapshotAndLogs(t *testing.T) {
 func TestRouterHostTailscaleChecks(t *testing.T) {
 	h, _ := routerHost(t)
 	until := time.Now().Add(time.Second)
-	if _, err := h.TsAuthKey("g1", testKey, until); asOpError(err).Code != CodeUnavailable {
+	if _, err := h.TsAuthKey("g1", testKey, "", until); asOpError(err).Code != CodeUnavailable {
 		t.Fatalf("stopped: %v", err)
 	}
 	if _, err := h.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.TsAuthKey("g9", testKey, until); asOpError(err).Code != CodeInvalid {
+	if _, err := h.TsAuthKey("g9", testKey, "", until); asOpError(err).Code != CodeInvalid {
 		t.Fatalf("no such network: %v", err)
 	}
 	if _, err := h.TsLogout("g1", until); asOpError(err).Code != CodeInvalid || !strings.Contains(err.Error(), "no Tailscale node") {

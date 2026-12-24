@@ -21,7 +21,7 @@ reach the management server by itself.
 On the router, as root (SSH):
 
 ```sh
-wget -O /tmp/install.sh https://github.com/oshri-almog/SegAP/releases/download/openwrt-v0.9.0-1/install.sh
+wget -O /tmp/install.sh https://github.com/oshri-almog/SegAP/releases/download/openwrt-v0.9.1-1/install.sh
 sh /tmp/install.sh --dry-run     # what it would do, nothing changed
 sh /tmp/install.sh               # install
 ```

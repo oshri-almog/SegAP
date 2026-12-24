@@ -59,7 +59,7 @@ func TestAuthKeyLoginWaitsForTheLogin(t *testing.T) {
 				"TailscaleIPs": []string{"100.90.1.2"}}}), `{}`)
 		}
 	})
-	state, err := r.m.AuthKeyLogin("g1", testKey, r.clk.now().Add(60*time.Second))
+	state, err := r.m.AuthKeyLogin("g1", testKey, "", r.clk.now().Add(60*time.Second))
 	if err != nil || state != "Running" {
 		t.Fatal(state, err)
 	}
@@ -84,7 +84,7 @@ func TestAuthKeyLoginWaitsForTheLogin(t *testing.T) {
 	r.clk.advance(ProbeEvery)
 	r.pass()
 	spawns := len(r.spawned("--auth-key"))
-	if state, err := r.m.AuthKeyLogin("g1", testKey, r.clk.now().Add(time.Minute)); err != nil || state != "Running" || len(r.spawned("--auth-key")) != spawns {
+	if state, err := r.m.AuthKeyLogin("g1", testKey, "", r.clk.now().Add(time.Minute)); err != nil || state != "Running" || len(r.spawned("--auth-key")) != spawns {
 		t.Fatal(state, err)
 	}
 }
@@ -101,20 +101,20 @@ func TestAuthKeyLoginRefused(t *testing.T) {
 			r.kill(n.upPid)
 		}
 	})
-	_, err := r.m.AuthKeyLogin("g1", testKey, r.clk.now().Add(60*time.Second))
+	_, err := r.m.AuthKeyLogin("g1", testKey, "", r.clk.now().Add(60*time.Second))
 	le, ok := err.(*LoginError)
 	if !ok || le.Code != "failed" || !strings.Contains(le.Message, "invalid key") || strings.Contains(le.Message, "kAbCdEf") {
 		t.Fatalf("%v", err)
 	}
 	// Not a key, no node, the deadline.
-	if _, err := r.m.AuthKeyLogin("g1", "hello", r.clk.now()); err == nil || err.(*LoginError).Code != "invalid" {
+	if _, err := r.m.AuthKeyLogin("g1", "hello", "", r.clk.now()); err == nil || err.(*LoginError).Code != "invalid" {
 		t.Fatal(err)
 	}
-	if _, err := r.m.AuthKeyLogin("g9", testKey, r.clk.now()); err == nil || err.(*LoginError).Code != "unavailable" {
+	if _, err := r.m.AuthKeyLogin("g9", testKey, "", r.clk.now()); err == nil || err.(*LoginError).Code != "unavailable" {
 		t.Fatal(err)
 	}
 	r.m.SetSleep(func(d time.Duration) { r.clk.advance(d) })
-	if _, err := r.m.AuthKeyLogin("g1", testKey, r.clk.now().Add(3*time.Second)); err == nil || err.(*LoginError).Code != "timeout" {
+	if _, err := r.m.AuthKeyLogin("g1", testKey, "", r.clk.now().Add(3*time.Second)); err == nil || err.(*LoginError).Code != "timeout" {
 		t.Fatal(err)
 	}
 }
@@ -125,7 +125,7 @@ func TestAuthKeyLoginWithoutMemory(t *testing.T) {
 	r.f.Files["/proc/meminfo"] = []byte("MemAvailable:    92160 kB\n")
 	r.pass()
 	r.pass()
-	_, err := r.m.AuthKeyLogin("g1", testKey, r.clk.now().Add(time.Minute))
+	_, err := r.m.AuthKeyLogin("g1", testKey, "", r.clk.now().Add(time.Minute))
 	if le, ok := err.(*LoginError); !ok || le.Code != "unavailable" || !strings.Contains(le.Message, "not enough memory") {
 		t.Fatal(err)
 	}

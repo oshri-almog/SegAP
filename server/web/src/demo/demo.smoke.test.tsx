@@ -206,7 +206,7 @@ describe("demo smoke", { timeout: 60_000 }, () => {
     await renderAt(`/devices/${ROUTER_DEPOT}`);
     expect(await screen.findByText("Tailscale per network (1)")).toBeTruthy();
     expect(screen.getByText("Uplinks (3)")).toBeTruthy();
-    expect(screen.getByText("segap-cameras")).toBeTruthy();
+    expect(screen.getAllByText("segap-depot-router-0e5e-cameras").length).toBeGreaterThan(0);
     expect(screen.queryByText("Battery")).toBeNull();
     cleanup();
     await renderAt(`/devices/${ROUTER_DEPOT}/config`);
@@ -256,6 +256,8 @@ describe("demo smoke", { timeout: 60_000 }, () => {
       ["/admin/audit", "device.config.put"],
       ["/admin/settings", "Raw samples (days)"],
       ["/admin/tailscale", "partner-gateway"],
+      ["/admin/tailscale", "will be renamed to segap-depot-router-0e5e"],
+      ["/admin/tailscale", "an old machine of your account"],
     ] as const) {
       cleanup();
       await renderAt(path);

@@ -84,7 +84,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     // automatic login creates Tailscale keys: admins only (the unchanged value may be sent), and for routers only
     if (b.tsAutoLogin !== undefined && b.tsAutoLogin !== d.ts_auto_login) {
       if (!hasRole(me, "admin")) throw forbidden("only admins switch automatic Tailscale login");
-      if (b.tsAutoLogin && d.platform !== "openwrt") throw badRequest("automatic Tailscale login is for routers only");
+      // phones too since NODE-NAMING.md (it acts once a phone announces tailscale-nodes)
     }
     await exec(ctx.db,
       `UPDATE devices SET name = coalesce($2, name), notes = coalesce($3, notes),

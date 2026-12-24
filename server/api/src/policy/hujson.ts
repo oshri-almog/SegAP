@@ -214,3 +214,123 @@ export function policyTags(text: string): string[] {
     return [];
   }
 }
+
+/* ---------------------------------------------------------------- the address plan's auto-approver (NODE-NAMING.md) */
+
+export const PLAN_BEGIN = "// >>> SegAP address plan";
+export const PLAN_END = "// <<< SegAP address plan";
+
+/** The object value of [key] directly inside the object opened at token [open] ({ ... }): its "{" and "}" offsets. */
+function objectValue(t: Tok[], open: number, key: string): { open: number; close: number } | null {
+  let depth = 0;
+  for (let i = open; i < t.length; i++) {
+    const k = t[i]!;
+    if (k.text === "{" || k.text === "[") depth += 1;
+    else if (k.text === "}" || k.text === "]") {
+      depth -= 1;
+      if (depth === 0) return null;
+    } else if (depth === 1 && k.kind === "str" && t[i + 1]?.text === ":" && JSON.parse(k.text) === key) {
+      const v = t[i + 2];
+      if (!v || v.text !== "{") throw new Error(`"${key}" in the policy file isn't an object`);
+      let d = 0;
+      for (let j = i + 2; j < t.length; j++) {
+        const x = t[j]!;
+        if (x.text === "{" || x.text === "[") d += 1;
+        else if (x.text === "}" || x.text === "]") {
+          d -= 1;
+          if (d === 0) return { open: v.start, close: x.start };
+        }
+      }
+      throw new Error(`"${key}" in the policy file isn't closed`);
+    }
+  }
+  return null;
+}
+
+const tokIndexAt = (t: Tok[], offset: number) => t.findIndex((k) => k.start === offset);
+
+/**
+ * [text] with the address plan's auto-approver for [pool] (`autoApprovers.routes["<pool>"] = [tag]`, between the
+ * plan's marker lines), or without it when [pool] is null. A missing "autoApprovers" or "routes" is added.
+ */
+export function spliceAutoApprover(text: string, pool: string | null, tag: string): string {
+  const b = text.indexOf(PLAN_BEGIN);
+  const e = b < 0 ? -1 : text.indexOf(PLAN_END, b);
+  if (b >= 0 && e >= 0) {
+    const start = text.lastIndexOf("\n", b) + 1;
+    const nl = text.indexOf("\n", e);
+    const end = nl < 0 ? text.length : nl;
+    const indent = /^[ \t]*/.exec(text.slice(start))![0];
+    if (pool === null) return dropEmpty(text.slice(0, start) + text.slice(text.charAt(end) === "\n" ? end + 1 : end));
+    return text.slice(0, start) + planLines(pool, tag, indent) + text.slice(end);
+  }
+  if (pool === null) return text;
+  const t = tokens(text);
+  const first = t[0];
+  if (!first || first.text !== "{") throw new Error("the policy file isn't a JSON object");
+  const unit = indentUnit(text);
+  const aa = objectValue(t, 0, "autoApprovers");
+  if (!aa) {
+    const at = first.start + 1;
+    return `${text.slice(0, at)}\n${unit}"autoApprovers": {\n${unit}${unit}"routes": {\n${planLines(pool, tag, unit + unit + unit)}\n${unit}${unit}},\n${unit}},${text.slice(at)}`;
+  }
+  const routes = objectValue(t, tokIndexAt(t, aa.open), "routes");
+  const outer = lineIndent(text, aa.open);
+  if (!routes) {
+    const at = aa.open + 1;
+    const rest = text.slice(at);
+    return `${text.slice(0, at)}\n${outer}${unit}"routes": {\n${planLines(pool, tag, outer + unit + unit)}\n${outer}${unit}},${/^[ \t]*\r?\n/.test(rest) ? "" : `\n${outer}${unit}`}${rest.replace(/^[ \t]+(?=\S)/, "")}`;
+  }
+  const rIndent = lineIndent(text, routes.open);
+  const at = routes.open + 1;
+  const rest = text.slice(at);
+  const sep = /^[ \t]*\r?\n/.test(rest) ? "" : `\n${rIndent}`;
+  return `${text.slice(0, at)}\n${planLines(pool, tag, rIndent + unit)}${sep}${rest.replace(/^[ \t]+(?=\S)/, (m) => (sep ? "" : m))}`;
+}
+
+function planLines(pool: string, tag: string, indent: string): string {
+  return [
+    `${indent}${PLAN_BEGIN} (managed by the SegAP server: changes here are replaced)`,
+    `${indent}${JSON.stringify(pool)}: [${JSON.stringify(tag)}],`,
+    `${indent}${PLAN_END}`,
+  ].join("\n");
+}
+
+/** The pool the policy file's auto-approver names now (null: none). */
+export function autoApproverPool(text: string): string | null {
+  const b = text.indexOf(PLAN_BEGIN);
+  const e = b < 0 ? -1 : text.indexOf(PLAN_END, b);
+  if (b < 0 || e < 0) return null;
+  const m = /"([0-9.]+\/\d+)"\s*:/.exec(text.slice(b, e));
+  return m ? m[1]! : null;
+}
+
+/** [text] without "autoApprovers.routes" and then "autoApprovers" when they hold nothing (what an empty plan entry leaves). */
+function dropEmpty(text: string): string {
+  const drop = (src: string, path: string[]): string => {
+    const t = tokens(src);
+    let open = 0;
+    let keyTok: Tok | null = null;
+    let val: { open: number; close: number } | null = null;
+    for (const key of path) {
+      val = objectValue(t, open, key);
+      if (!val) return src;
+      const vi = tokIndexAt(t, val.open);
+      keyTok = t[vi - 2] ?? null;
+      open = vi;
+    }
+    if (!val || !keyTok) return src;
+    // empty: nothing but whitespace and comments between the braces
+    const inner = tokens(`{${src.slice(val.open + 1, val.close)}}`);
+    if (inner.length !== 2) return src;
+    const ci = tokIndexAt(t, val.close);
+    const after = t[ci + 1];
+    let end = after?.text === "," ? after.end : val.close + 1;
+    const lineStart = src.lastIndexOf("\n", keyTok.start - 1) + 1;
+    const onlyIndent = /^[ \t]*$/.test(src.slice(lineStart, keyTok.start));
+    const start = onlyIndent ? lineStart : keyTok.start;
+    if (onlyIndent && src.charAt(end) === "\n") end += 1;
+    return src.slice(0, start) + src.slice(end);
+  };
+  return drop(drop(text, ["autoApprovers", "routes"]), ["autoApprovers"]);
+}

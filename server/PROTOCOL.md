@@ -462,6 +462,17 @@ capability `addressing` also gets the top-level key `"addressing": { "managed": 
 "prefix": 24 }`: it keeps it, and gives a network created on the device the lowest `/24` of the block that none of its
 networks uses (gateway `.1`, DHCP `.100`-`.200`).
 
+### SegAP's Tailscale machines (NODE-NAMING.md)
+
+- `hello.device.mac` (and the enrollment's `device.mac`): the device's own MAC, `aa:bb:cc:dd:ee:ff` (a router's LAN
+  MAC, a phone's Wi-Fi MAC; left out when unknown). The last four hex digits go into its machines' names.
+- `ts.authkey` args `{ group, key, hostname? }`: `hostname` (one DNS label) is the name the network's node logs in with
+  (`segap-<device>-<mac4>-<network>`); the device keeps it for that node's later logins. Without it the device keeps
+  its own name; the server renames machines through the Tailscale API either way.
+- **Phones** that run network nodes with the server's keys send the capability `tailscale-nodes` and take `ts.authkey`
+  and `ts.logout` like routers (answers `{ state, nodeId? }`), and report `ts[]`. The server logs a phone's network
+  node that still belongs to a person's account out once, so it comes back with SegAP's tagged key.
+
 ## Routers (segapd on OpenWrt)
 
 A SegAP router (P5) is a device like a phone, with platform `openwrt`. Its additions are optional fields, so

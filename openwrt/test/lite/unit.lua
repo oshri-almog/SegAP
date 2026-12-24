@@ -1117,5 +1117,48 @@ test("addressing: the key survives saves, profile switches, networks on and off,
 	ok(has(hello.caps, "addressing"), "caps")
 end)
 
+-- ---------------------------------------------------------------- Tailscale machine names (the hello's device.mac)
+
+test("naming: the hello carries the LAN MAC (br-lan's, else the first physical ethernet's; never SegAP's or a board's)", function()
+	local function router()
+		local f = S.fake()
+		f.uci = require("sg.uci").store("network.lan=interface\nnetwork.lan.device='br-lan'\n")
+		for dev, v in pairs({ ["br-lan"] = { "0E:5E:A1:12:7C:33", "1", "../../devices/virtual/net/br-lan" },
+			["br-sg-g1"] = { "02:5e:aa:bb:cc:dd", "1", "../../devices/virtual/net/br-sg-g1" },
+			eth0 = { "0e:5e:a1:12:7c:32", "1", "../../devices/platform/1e100000.ethernet/net/eth0" },
+			usb0 = { "0e:5e:a1:00:dd:60", "1", "../../devices/platform/1e1c0000.xhci/usb1/1-1/1-1:1.0/net/usb0" },
+			wlan0 = { "0e:5e:a1:12:7c:34", "1", "../../devices/platform/1e140000.pcie/net/wlan0" },
+			sg1 = { "aa:aa:aa:aa:aa:aa", "1", "../../devices/virtual/net/sg1" } }) do
+			f:addDir("/sys/class/net", dev)
+			f.files["/sys/class/net/" .. dev .. "/address"] = v[1] .. "\n"
+			f.files["/sys/class/net/" .. dev .. "/type"] = v[2] .. "\n"
+			f.links["/sys/class/net/" .. dev] = v[3]
+		end
+		f.files["/sys/class/net/wlan0/phy80211"] = "x"
+		return f
+	end
+	eq(collect.lanMAC(router()), "0e:5e:a1:12:7c:33", "br-lan")
+	local f = router()
+	f.uci = require("sg.uci").store("network.lan=interface\nnetwork.lan.device='eth0'\n")
+	eq(collect.lanMAC(f), "0e:5e:a1:12:7c:32", "network.lan's device")
+	f = router()
+	f.uci = require("sg.uci").store("network.lan=interface\nnetwork.lan.device='br-sg-g1'\n")
+	eq(collect.lanMAC(f), "0e:5e:a1:12:7c:33", "a SegAP bridge never")
+	f.files["/sys/class/net/br-lan/address"] = nil
+	eq(collect.lanMAC(f), "0e:5e:a1:12:7c:32", "the first physical ethernet")
+	f.files["/sys/class/net/eth0/address"] = nil
+	eq(collect.lanMAC(f), "", "no board, no Wi-Fi, no SegAP link")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a", mac = "0e:5e:a1:12:7c:33" }, "0.9.1", ""))
+	eq(hello.device.mac, "0e:5e:a1:12:7c:33", "hello")
+	eq(json.decode(mg.hello(1, { name = "r" }, "0.9.1", "")).device.mac, nil, "unknown: left out")
+	-- the host: read once, again while unknown
+	local f2 = router()
+	f2.files["/sys/class/net/br-lan/address"], f2.files["/sys/class/net/eth0/address"] = nil, nil
+	local host = mg.host({}, f2, function() return {} end)
+	eq(host:device().mac, "", "not up yet")
+	f2.files["/sys/class/net/br-lan/address"] = "0e:5e:a1:12:7c:33\n"
+	eq(host:device().mac, "0e:5e:a1:12:7c:33", "looked for again")
+end)
+
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

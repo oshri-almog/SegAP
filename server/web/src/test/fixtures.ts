@@ -1,6 +1,6 @@
 /* API answers for the render smoke tests (shapes from API.md and @segap/shared). */
 import type { ApRecommendation, BestApCell, CoverageCell, DeviceSummary, GeoMap, NodeMgmt, NodeSummary, Overview, Site, Topology, TopologyNode, TrackPoint, UnitDetails, User } from "@segap/shared";
-import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus } from "@segap/shared";
+import { SECRET_MASK, type MachinesView, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsFunnelStatus, type TsStatus } from "@segap/shared";
 import type { AclShare, AddressPlanView, Policy, PolicyCheckResult, PolicyRevisionSummary, PolicyTargetOption, PolicyView } from "@segap/shared";
 
 const now = Date.now();
@@ -758,6 +758,32 @@ export const addressPlan: AddressPlanView = {
   issues: 1,
 };
 
+/* ---------------------------------------------------------------- SegAP's Tailscale machines (NODE-NAMING.md) */
+
+const machineRow = (over: Partial<MachinesView["rows"][number]> & Pick<MachinesView["rows"][number], "nodeId" | "name" | "status">): MachinesView["rows"][number] => ({
+  expectedName: null, deviceId: null, deviceName: null, network: null, kind: null, online: true, lastSeen: null, owner: null, tagged: true, unapproved: [], ...over,
+});
+
+/** The router's own node and its Guest node to rename (one with a route to approve), a stale and a waiting node, two old ones of Ada's account, the phone's own app. */
+export const segapMachines: MachinesView = {
+  available: true,
+  canAct: true,
+  canWritePolicy: false,
+  pool: "10.192.0.0/12",
+  autoApprover: null,
+  error: null,
+  rows: [
+    machineRow({ nodeId: "nR1", name: "depot-router", status: "rename", expectedName: "segap-depot-router-7c33", deviceId: "r1", deviceName: "Depot router", kind: "device" }),
+    machineRow({ nodeId: "nR1g2", name: "segap-guest", status: "rename", expectedName: "segap-depot-router-7c33-guest", deviceId: "r1", deviceName: "Depot router",
+      kind: "network", network: "Guest", unapproved: ["10.192.1.0/24"] }),
+    machineRow({ nodeId: "nOld1", name: "segap-depot-router-7c33-staff", status: "stale", online: false, lastSeen: iso(3 * 86_400_000) }),
+    machineRow({ nodeId: "nOld2", name: "segap-depot-router-7c33-iot", status: "waiting", online: false, lastSeen: iso(2 * 3_600_000) }),
+    machineRow({ nodeId: "nLeg1", name: "segap-home", status: "legacy", tagged: false, owner: "ada@example.org", online: false, lastSeen: iso(86_400_000) }),
+    machineRow({ nodeId: "nLeg2", name: "segap-guest-1", status: "legacy", tagged: false, owner: "ada@example.org" }),
+    machineRow({ nodeId: "nF1", name: "field-s10", status: "ok", tagged: false, owner: "ada@example.org", deviceId: "d1", deviceName: "Field S10", kind: "device" }),
+  ],
+};
+
 export function respond(method: string, path: string): { status: number; body: unknown } {
   const p = path.replace(/\?.*$/, "");
   const ok = (body: unknown) => ({ status: 200, body });
@@ -806,6 +832,7 @@ export function respond(method: string, path: string): { status: number; body: u
   if (p === "/api/v1/tailscale/devices") return ok(tsDevices);
   if (p === "/api/v1/tailscale/credentials") return ok(tsCredentials);
   if (p === "/api/v1/tailscale/funnel") return ok(tsFunnel);
+  if (p === "/api/v1/tailscale/segap-machines") return ok(segapMachines);
   if (p === "/api/v1/addressing") return ok(addressPlan);
   if (p === "/api/v1/policy") return ok(policyView);
   if (p === "/api/v1/policy/targets") return ok({ targets: policyTargets });
