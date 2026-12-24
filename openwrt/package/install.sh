@@ -13,6 +13,8 @@
 #                                       the GitHub release of this version)
 #   --enroll <link>                     enroll in a SegAP management server with the link it gave
 #   --no-luci, --no-gl                  don't install the LuCI pages / the GL.iNet page
+#   --luci-storage                      with the launcher, keep the LuCI pages on the storage too (only links on
+#                                       flash), even when the flash has room for them
 #   --yes                               don't ask before installing
 #   --dry-run                           check and explain only; change nothing
 #
@@ -32,7 +34,7 @@ LITE_KB=160         # segap-lite: about 96 KB
 MARGIN_KB=256
 STORAGE_MIN_MB=64
 
-EDITION=auto; STORAGE=""; SOURCE=""; ENROLL=""; LUCI=1; GL=1; YES=0; DRY=0
+EDITION=auto; STORAGE=""; SOURCE=""; ENROLL=""; LUCI=1; LUCI_STORAGE=0; GL=1; YES=0; DRY=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--edition) EDITION=${2:-}; shift ;;
@@ -40,10 +42,11 @@ while [ $# -gt 0 ]; do
 		--source) SOURCE=${2:-}; shift ;;
 		--enroll) ENROLL=${2:-}; shift ;;
 		--no-luci) LUCI=0 ;;
+		--luci-storage) LUCI_STORAGE=1 ;;
 		--no-gl) GL=0 ;;
 		--yes|-y) YES=1 ;;
 		--dry-run|-n) DRY=1 ;;
-		-h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+		-h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
 		*) echo "install.sh: unknown option $1 (--help)" >&2; exit 2 ;;
 	esac
 	shift
@@ -148,12 +151,12 @@ case "$EDITION" in
 		PKG=segap; FILE=segap_${V}_$ARCH.ipk ;;
 	launcher) [ "$FULL_ARCH" = 1 ] || die "there is no full edition for $ARCH"
 		[ -n "$STORAGE" ] || die "the launcher runs the full edition from an SD card or USB drive: none is mounted under /mnt (ext4, $STORAGE_MIN_MB MB free)"
-		want kmod-veth 12
+		want kmod-veth 12; want kmod-tun 16
 		PKG=segap-launcher; FILE=segap-launcher_${V}_all.ipk ;;
 	lite) want lua-eco 120
 		PKG=segap-lite; FILE=segap-lite_${V}_all.ipk ;;
 esac
-[ "$EDITION" = full ] && want kmod-veth 12
+[ "$EDITION" = full ] && want kmod-veth 12 && want kmod-tun 16
 [ "$EDITION" = full ] && [ "$GLFW" = 1 ] && installed tailscale >/dev/null && say "  Tailscale: the router's own is used (or one on storage for each network)"
 
 say "  Edition: $EDITION ($PKG $V)"
@@ -172,7 +175,8 @@ if [ "$LUCI" = 1 ] && [ "$HAVE_LUCI" = 1 ]; then
 		left=$((FLASH - need_kb))
 		case "$EDITION" in full) left=$((left - FULL_KB)) ;; launcher) left=$((left - LAUNCHER_KB)) ;; lite) left=$((left - LITE_KB)) ;; esac
 		[ -n "$CURRENT" ] && left=$((FLASH - need_kb))
-		if [ "$left" -ge "$LUCI_MIN_KB" ]; then LUCI_HOW=flash
+		if [ "$EDITION" = launcher ] && [ "$LUCI_STORAGE" = 1 ]; then LUCI_HOW=storage
+		elif [ "$left" -ge "$LUCI_MIN_KB" ]; then LUCI_HOW=flash
 		elif [ "$EDITION" = launcher ]; then LUCI_HOW=storage
 		else say "  LuCI pages: skipped (they need about $LUCI_MIN_KB KB of flash; manage it from the management server or the GL page)"
 		fi
@@ -210,6 +214,11 @@ here=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 fetch() {
 	case "$SOURCE" in
 		http://*|https://*)
+			# curl first when it is there: OpenWrt 24.10's uclient-fetch (also its wget) timed out on github.com on a
+			# GL-MT300N whose curl got through.
+			if command -v curl >/dev/null 2>&1; then
+				curl -fsSL --connect-timeout 20 -m 300 -o "$WORK/$1" "$SOURCE/$1" && return 0
+			fi
 			uclient-fetch -q -T 60 -O "$WORK/$1" "$SOURCE/$1" || wget -q -O "$WORK/$1" "$SOURCE/$1" || return 1 ;;
 		*) cp "$SOURCE/$1" "$WORK/$1" || return 1 ;;
 	esac
@@ -291,5 +300,5 @@ rm -rf "$WORK"
 step "Done: $PKG $V"
 [ "$LUCI_HOW" != none ] && say "  LuCI: Services -> SegAP"
 [ "$GL_DO" = 1 ] && say "  GL.iNet web UI: Applications -> SegAP"
-say "  Command line: segapd status"
+say "  Command line: segapd ctl status"
 exit 0

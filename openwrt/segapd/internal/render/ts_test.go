@@ -25,3 +25,27 @@ func TestTsRulePrefsOrder(t *testing.T) {
 		t.Error("tables")
 	}
 }
+
+// A router with nft and no iptables: the node's tailscaled is told to use nftables; else not.
+func TestTsNodeDaemonFirewallMode(t *testing.T) {
+	n := TsNode{Netns: "segap-g1", EtcDir: "/var/run/segap/ts/g1/etc", RunDir: "/var/run/segap/ts/g1", Daemon: "/mnt/segap/segap/tailscale/tailscaled",
+		StateDir: "/mnt/segap/segap/ts/g1", StateView: "/mnt/segap/segap/ts/g1", Socket: "/var/run/segap/ts/g1.sock", Log: "/var/run/segap/ts/g1/tailscaled.log"}
+	argv := n.DaemonArgv()
+	if s := argv[len(argv)-1]; contains(s, "TS_DEBUG_FIREWALL_MODE") {
+		t.Fatal(s)
+	}
+	n.NftOnly = true
+	argv = n.DaemonArgv()
+	if s := argv[len(argv)-1]; !contains(s, "TS_LOGS_DIR=/var/run/segap/ts/g1 TS_DEBUG_FIREWALL_MODE=nftables && exec ") {
+		t.Fatal(s)
+	}
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

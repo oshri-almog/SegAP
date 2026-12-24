@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
 const sockG1 = "/var/run/segap/ts/g1.sock"
@@ -551,5 +552,55 @@ func TestHostnameChangeOnOldCLIGoesThroughUp(t *testing.T) {
 	if !r.has("/usr/sbin/tailscale --socket=/var/run/segap/ts/g1.sock up --reset --hostname=segap-home --accept-dns=false "+
 		"--accept-routes=false --netfilter-mode=off --exit-node=100.101.102.103") || r.has("/usr/sbin/tailscale --socket=/var/run/segap/ts/g1.sock set") {
 		t.Fatalf("%s", r.callsText())
+	}
+}
+
+func TestInfoDoesNotRunTheBinaryWhileTheManagerDoes(t *testing.T) {
+	// On a slow router the manager's own look at a new binary takes minutes: ts_info doesn't start a second one
+	// (and doesn't wait for it); it shows the binary as not looked at yet.
+	r := newRig(t, true)
+	runs := 0
+	q := r.f.OnQuery
+	r.f.OnQuery = func(argv []string) (string, bool) {
+		if strings.Contains(strings.Join(argv, " "), "--help") {
+			runs++
+		}
+		return q(argv)
+	}
+	r.m.mu.Lock()
+	r.m.detecting = true
+	r.m.mu.Unlock()
+	if info := r.m.Info(nil, true); info.Binary == nil || info.Binary.Detected || runs != 0 {
+		t.Fatalf("%+v runs=%d", info.Binary, runs)
+	}
+	r.m.mu.Lock()
+	r.m.detecting = false
+	r.m.mu.Unlock()
+	if info := r.m.Info(nil, true); info.Binary == nil || !info.Binary.Detected || runs == 0 {
+		t.Fatalf("%+v runs=%d", info.Binary, runs)
+	}
+}
+
+func TestExitReasonNamesWhatStoppedTailscaled(t *testing.T) {
+	f := system.NewFake()
+	log := "/var/run/segap/router/tailscaled.log"
+	for _, c := range []struct{ log, want string }{
+		// tailscaled 1.106.6 on plain OpenWrt 24.10 (a GL-MT300N): no kmod-tun; its iptables line is only a warning.
+		{"2026/12/24 07:40:51 linuxfw: clear iptables: exec: \"iptables\": executable file not found in $PATH\n" +
+			"2026/12/24 07:41:12 is CONFIG_TUN enabled in your kernel? `modprobe tun` failed with: \n" +
+			"2026/12/24 07:41:12 Missing required package kmod-tun; run: opkg install kmod-tun\n" +
+			"2026/12/24 07:41:12 getLocalBackend error: createEngine: tstun.New(\"tailscale0\"): CreateTUN(\"tailscale0\"): open /dev/net/tun: no such file or directory\n",
+			"the kernel has no TUN device: opkg install kmod-tun"},
+		// tailscaled 1.32 (GL's) on a router without iptables.
+		{"2026/12/22 17:21:00 wgengine.NewUserspaceEngine(tun \"tailscale0\") error: creating router: exec: \"iptables\": executable file not found in $PATH\n",
+			"this tailscaled needs iptables"},
+		// 1.106's warning alone: the last line says why.
+		{"2026/12/24 07:40:51 linuxfw: clear iptables: exec: \"iptables\": executable file not found in $PATH\n2026/12/24 07:41:00 logger closing down\n",
+			"logger closing down"},
+	} {
+		f.Files[log] = []byte(c.log)
+		if got := exitReason(f, log); !strings.HasPrefix(got, c.want) {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }

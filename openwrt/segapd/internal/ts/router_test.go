@@ -241,6 +241,26 @@ func TestRouterNodeRestartsWithBackoffAndIsTakenOver(t *testing.T) {
 	}
 }
 
+func TestRouterNodeStartsWhileSegAPLooksAtTheBinary(t *testing.T) {
+	// SegAP's own `tailscaled --help` (Detect) still running, as for minutes on a GL-MT300N with the binary on a USB
+	// drive: it isn't the router's own Tailscale, and the router node starts.
+	r := newRig(t, true)
+	r.f.Files["/proc/8161/cmdline"] = []byte("/mnt/segap/segap/tailscale/tailscaled\x00--help\x00")
+	r.f.Files["/proc/8162/cmdline"] = []byte("/mnt/segap/segap/tailscale/tailscaled\x00--version\x00")
+	if why, own := r.m.RouterPossible(); own {
+		t.Fatal(why, own)
+	}
+	r.m.RouterStart(routerKey, "mt300n", r.clk.now().Add(time.Hour))
+	r.routerPass()
+	r.routerPass()
+	if len(r.spawned("tailscaled --tun")) != 1 {
+		t.Fatalf("started:\n%s", r.callsText())
+	}
+	if st := r.m.RouterStatus(); st.State == "own" || st.StartedBy != "segap" {
+		t.Fatalf("%+v", st)
+	}
+}
+
 func TestRouterNodeNeverRunsWithTheRoutersOwnTailscale(t *testing.T) {
 	// GL's (or OpenWrt's) tailscaled runs: the router node is not started, and the connection goes through it.
 	r := newRig(t, true)
@@ -297,7 +317,7 @@ func TestRouterNodeNeedsStorage(t *testing.T) {
 
 func TestRouterNodeMemoryGuard(t *testing.T) {
 	r := newRig(t, true)
-	r.f.Files["/proc/meminfo"] = []byte("MemTotal: 125000 kB\nMemAvailable: 70000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+	r.f.Files["/proc/meminfo"] = []byte("MemTotal: 125000 kB\nMemAvailable: 40000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
 	r.m.RouterStart(routerKey, "ar300m", r.clk.now().Add(time.Hour))
 	r.routerPass()
 	r.routerPass()
@@ -308,7 +328,7 @@ func TestRouterNodeMemoryGuard(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	// A swap file on the storage (the AR300M): counted, it starts.
-	r.f.Files["/proc/meminfo"] = []byte("MemTotal: 125000 kB\nMemAvailable: 70000 kB\nSwapTotal: 262140 kB\nSwapFree: 262140 kB\n")
+	r.f.Files["/proc/meminfo"] = []byte("MemTotal: 125000 kB\nMemAvailable: 40000 kB\nSwapTotal: 262140 kB\nSwapFree: 262140 kB\n")
 	r.clk.advance(RAMRetry)
 	r.routerPass()
 	if len(r.spawned("tailscaled --tun")) != 1 || !r.m.RouterStatus().OnSwap {
@@ -425,5 +445,115 @@ func TestRouterNodeIsStartingWhileItsBinaryIsChecked(t *testing.T) {
 	r.m.mu.Unlock()
 	if st := r.m.RouterStatus(); st.State != "error" || st.Error == "" {
 		t.Fatalf("%+v", st)
+	}
+}
+
+func TestRouterNodeStartsOnceTheBinaryIsSeenToRunAfterAll(t *testing.T) {
+	// `tailscaled --help` timed out on a busy GL-MT300N (no help text): "doesn't run". It is looked at again 5 minutes
+	// later, answers, and the router node starts.
+	r := newRig(t, true)
+	help := "sh -c /mnt/segap/segap/tailscale/tailscaled --help 2>&1; true"
+	good := r.f.Queries[help]
+	r.f.Queries[help] = ""
+	r.m.RouterStart(routerKey, "mt300n", r.clk.now().Add(time.Hour))
+	r.routerPass()
+	r.routerPass()
+	if st := r.m.RouterStatus(); !strings.Contains(st.Error, "doesn't run") || len(r.spawned("tailscaled --tun")) != 0 {
+		t.Fatalf("%+v\n%s", st, r.callsText())
+	}
+	r.f.Queries[help] = good
+	r.clk.advance(time.Minute)
+	r.routerPass()
+	if len(r.spawned("tailscaled --tun")) != 0 {
+		t.Fatal("looked at again too soon")
+	}
+	r.clk.advance(redetectAfter)
+	r.routerPass()
+	r.routerPass()
+	if st := r.m.RouterStatus(); st.Error != "" || len(r.spawned("tailscaled --tun")) != 1 {
+		t.Fatalf("%+v\n%s", st, r.callsText())
+	}
+}
+
+func TestRouterNodeStartsOnARouterWith64MBOfRAMAndSwap(t *testing.T) {
+	// The GL-MT300N: 10 MB available in RAM and 505 MB of free swap on its USB drive. A network's node is refused
+	// there (60 MB must remain), the router node starts (it is the way to the management server): on swap.
+	r := newRig(t, true)
+	r.f.Files["/proc/meminfo"] = []byte("MemTotal: 56356 kB\nMemAvailable: 10196 kB\nSwapTotal: 524284 kB\nSwapFree: 517836 kB\n")
+	if info := r.m.Info(nil, false); info.CanStartNode || info.MemEffectiveMB != 73 {
+		t.Fatalf("%+v", info)
+	}
+	r.m.RouterStart(routerKey, "mt300n", r.clk.now().Add(time.Hour))
+	r.routerPass()
+	r.routerPass()
+	if st := r.m.RouterStatus(); len(r.spawned("tailscaled --tun")) != 1 || !st.OnSwap || st.State == "refused" {
+		t.Fatalf("%+v\n%s", st, r.callsText())
+	}
+}
+
+func TestRouterNodeResumesAtBootWithTheKeptKeyAndName(t *testing.T) {
+	// segapd restarted before the router node's first login (a slow GL-MT300N): mgmt.json kept the key and the name.
+	r := newRig(t, true)
+	r.m.RouterResume(routerKey, "GL-MT300N", r.clk.now().Add(time.Hour))
+	r.routerPass()
+	r.routerPass()
+	if r.m.router.pid == 0 || r.m.router.removing {
+		t.Fatalf("not started, or signing out:\n%s", r.callsText())
+	}
+	r.local.set(RouterSocket, statusJSON("NeedsLogin", nil), `{}`)
+	r.clk.advance(ProbeEvery)
+	r.routerPass()
+	r.clk.advance(ProbeEvery)
+	r.routerPass()
+	if r.m.router.upPid == 0 || !strings.Contains(r.callsText(), "--hostname=GL-MT300N") || !r.m.router.keyFile {
+		t.Fatalf("no key login as GL-MT300N:\n%s", r.callsText())
+	}
+}
+
+func TestRouterNodeResumedWithoutANameKeepsItsOwn(t *testing.T) {
+	// mgmt.json from before 0.7.1 has no routerHostname: the signed-in node keeps its tailnet name (no `set
+	// --hostname=` with an empty name, which would make it the router's OS host name).
+	r := newRig(t, true)
+	r.routerRunning()
+	m2 := New(r.f, DefaultPaths(), t.Logf)
+	m2.Now, m2.Go, m2.Local = r.clk.now, r.jobs.add, r.local
+	m2.Arch = func() string { return "mipsle" }
+	m2.SetSleep(func(time.Duration) {})
+	r.m = m2
+	r.m.RouterResume("", "", time.Time{})
+	r.local.set(RouterSocket, statusJSON("Running", map[string]any{"Self": map[string]any{"ID": "nRouter1", "HostName": "gl-ar300m",
+		"DNSName": "gl-ar300m.tail1234.ts.net.", "TailscaleIPs": []string{"100.70.1.2"}}}), `{"Hostname":"gl-ar300m","CorpDNS":false}`)
+	for i := 0; i < 4; i++ {
+		r.clk.advance(ProbeEvery)
+		r.routerPass()
+	}
+	if strings.Contains(r.callsText(), "set --hostname=") && !strings.Contains(r.callsText(), "set --hostname=GL-AR300M") {
+		t.Fatalf("the name was reset:\n%s", r.callsText())
+	}
+	if r.m.router.removing {
+		t.Fatal("signed out")
+	}
+}
+
+func TestRouterNodeUsesNftablesOnARouterWithoutIptables(t *testing.T) {
+	// Plain OpenWrt 24.10 (a GL-MT300N): nft and no iptables. tailscaled 1.80 (OpenWrt's package) chose iptables
+	// and stopped; it is told to use nftables, as OpenWrt's own init script does.
+	r := newRig(t, true)
+	r.f.Files["/usr/sbin/nft"] = []byte("ELF")
+	r.m.RouterStart(routerKey, "mt300n", r.clk.now().Add(time.Hour))
+	r.routerPass()
+	r.routerPass()
+	if sp := r.spawned("tailscaled --tun"); len(sp) != 1 || !strings.Contains(sp[0], "TS_DEBUG_FIREWALL_MODE=nftables") {
+		t.Fatalf("%v", sp)
+	}
+	// GL firmware (iptables-nft): left as it was.
+	r2 := newRig(t, true)
+	r2.f.Files["/usr/sbin/nft"] = []byte("ELF")
+	r2.f.Files["/usr/sbin/iptables"] = []byte("ELF")
+	r2.m.RouterStart(routerKey, "mt1300", r2.clk.now().Add(time.Hour))
+	r2.routerPass()
+	r2.routerPass()
+	if sp := r2.spawned("tailscaled --tun"); len(sp) != 1 || strings.Contains(sp[0], "TS_DEBUG_FIREWALL_MODE") {
+		t.Fatalf("%v", sp)
 	}
 }

@@ -94,6 +94,24 @@ describe("signed management in the UI", { timeout: 60_000 }, () => {
     expect(screen.getByText(/it goes only through a phone an admin approved for the unit/)).toBeTruthy();
   });
 
+  it("a phone approved only because it reached the unit first: the admin approves it for pairing from the Management card", async () => {
+    serve(unpaired);
+    await renderAt("/nodes/n2");
+    const phone = unpaired.via!.deviceName;
+    fireEvent.click(await screen.findByRole("button", { name: `Approve ${phone} for pairing` }));
+    const dialog = await screen.findByRole("dialog", { name: `Approve ${phone} for pairing ${unpaired.name}?` });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve phone" }));
+    await vi.waitFor(() => expect(writes("PATCH", "/api/v1/nodes/n2")).toHaveLength(1));
+    expect(writes("PATCH", "/api/v1/nodes/n2")[0]!.body).toEqual({ approveVia: true, viaDeviceId: unpaired.via!.deviceId });
+  });
+
+  it("a phone an admin approved: no approve-for-pairing button", async () => {
+    serve({ ...unpaired, via: { ...unpaired.via!, adminApproved: true } });
+    await renderAt("/nodes/n2");
+    await screen.findByRole("button", { name: "Pair with this server" });
+    expect(screen.queryByRole("button", { name: /for pairing$/ })).toBeNull();
+  });
+
   it("an unpaired unit whose phone an admin approved: Pair goes to the server", async () => {
     h.write = (_method, url) => (pathOf(url) === "/api/v1/nodes/n2/pair" ? ok({ node: unpaired, kid: KID, method: "basic", login: "kept", message: `paired: key ${KID}` }) : ok({}));
     serve({ ...unpaired, via: { ...unpaired.via!, adminApproved: true } });

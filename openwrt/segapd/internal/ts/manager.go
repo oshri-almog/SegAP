@@ -34,24 +34,29 @@ func DefaultPaths() Paths {
 
 // Timings and limits.
 const (
-	ProbeEvery   = 5 * time.Second  // a node's state, as Android's watchdog
-	StaleAfter   = 15 * time.Second // no answer for this long: the exit node is not used
-	NetRetry     = 30 * time.Second // after a failed namespace setup
-	RAMRetry     = 30 * time.Second
-	BackoffFirst = 5 * time.Second // a crashed tailscaled: 5 s, 10 s, 20 s ... 5 min
-	BackoffMax   = 5 * time.Minute
-	StableAfter  = 2 * time.Minute // running this long resets the backoff
-	SetRetry     = time.Minute     // the same settings are sent again at most this often
-	UpRetry      = 30 * time.Second
-	LogoutLimit  = 2 * time.Minute
-	KeyLoginTime = 2 * time.Minute
-	binEvery     = 30 * time.Second
-	LogMax       = 1 << 20 // a node's log is emptied above this
+	ProbeEvery    = 5 * time.Second  // a node's state, as Android's watchdog
+	StaleAfter    = 15 * time.Second // no answer for this long: the exit node is not used
+	NetRetry      = 30 * time.Second // after a failed namespace setup
+	RAMRetry      = 30 * time.Second
+	BackoffFirst  = 5 * time.Second // a crashed tailscaled: 5 s, 10 s, 20 s ... 5 min
+	BackoffMax    = 5 * time.Minute
+	StableAfter   = 2 * time.Minute // running this long resets the backoff
+	SetRetry      = time.Minute     // the same settings are sent again at most this often
+	UpRetry       = 30 * time.Second
+	LogoutLimit   = 2 * time.Minute
+	KeyLoginTime  = 2 * time.Minute
+	binEvery      = 30 * time.Second
+	redetectAfter = 5 * time.Minute // a binary found not to run is looked at again after this (a slow or busy router)
+	LogMax        = 1 << 20         // a node's log is emptied above this
 
 	// NodeMB is what one node needs (tailscaled 1.106.6: 36 MB RSS on the GL-MT1300); ReserveMB must remain
 	// available after it starts.
 	NodeMB    = 36
 	ReserveMB = 60
+	// RouterReserveMB is what must remain after the router node starts: less than after a network's node, as the
+	// router node is the router's way to the management server, and a router with 64 MB of RAM (the GL-MT300N,
+	// with swap on its SegAP storage) never has 60 MB left.
+	RouterReserveMB = 24
 	// SwapCreditMaxMB: free swap counts half, at most this much, on top of MemAvailable (a router with little RAM
 	// and a swap file on its SegAP storage, the GL-AR300M: one node, not two).
 	SwapCreditMaxMB = 64
@@ -138,7 +143,8 @@ type Manager struct {
 	bin        *Binary
 	binAt      time.Time
 	detecting  bool
-	detected   *Binary // the last binary whose capabilities were found out (a copy)
+	detected   *Binary   // the last binary whose capabilities were found out (a copy)
+	redetectAt time.Time // when a binary found not to run is looked at again (zero: it runs, or not looked at)
 	mainUp     bool
 	install    *InstallState
 	gcDone     bool
@@ -238,7 +244,7 @@ func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
 		ti.Storage = m.storage.Path
 	}
 	if m.bin != nil && m.bin.Detected && m.bin.Error == "" {
-		ti.Daemon, ti.NoLogs = m.bin.Daemon, m.bin.NoLogs
+		ti.Daemon, ti.NoLogs, ti.NftOnly = m.bin.Daemon, m.bin.NoLogs, NftOnly(m.Sys)
 	}
 	taken := m.usedSlots()
 	seen := map[string]bool{}
@@ -396,13 +402,21 @@ func (m *Manager) findBinaryLocked(want string, now time.Time) {
 	m.storageCfg, m.binAt = want, now
 	m.storage = FindStorage(m.Sys, want, m.Paths.Mnt)
 	b := FindBinary(m.Sys, m.storage)
+	// A binary found not to run is looked at again later: on a slow router (a GL-MT300N with the binary on a USB
+	// drive) `tailscaled --help` can take over a minute while the router is busy, and the timeout looks like a failure.
+	redo := b != nil && m.bin != nil && m.bin.Detected && m.bin.Error != "" && !m.detecting &&
+		!m.redetectAt.IsZero() && !now.Before(m.redetectAt)
 	switch {
 	case b == nil:
 		if m.bin != nil {
 			m.Logf("tailscale: no Tailscale binary any more")
 		}
 		m.bin = nil
-	case m.bin == nil || m.bin.Daemon != b.Daemon || m.bin.CLI != b.CLI || (b.Version != "" && b.Version != m.bin.Version):
+	case redo || m.bin == nil || m.bin.Daemon != b.Daemon || m.bin.CLI != b.CLI || (b.Version != "" && b.Version != m.bin.Version):
+		if redo {
+			m.Logf("tailscale: looking at %s again (%s)", b.Daemon, m.bin.Error)
+			m.detected, m.redetectAt = nil, time.Time{}
+		}
 		if d := m.detected; d != nil && d.Daemon == b.Daemon && d.CLI == b.CLI && (b.Version == "" || b.Version == d.Version) {
 			c := *d
 			m.bin = &c
@@ -419,6 +433,10 @@ func (m *Manager) findBinaryLocked(want string, now time.Time) {
 				m.detecting = false
 				c := d
 				m.detected = &c
+				m.redetectAt = time.Time{}
+				if d.Error != "" {
+					m.redetectAt = m.Now().Add(redetectAfter)
+				}
 				m.Logf("tailscale: %s %s (%s): set=%v no-logs=%v up --json=%v --timeout=%v auth-key file:=%v %s", d.Daemon,
 					d.Version, d.Source, d.Set, d.NoLogs, d.UpJSON, d.UpTimeout, d.AuthKeyFile, d.Error)
 				if m.bin == b {
@@ -465,7 +483,7 @@ func (m *Manager) specFor(g *config.Group, slot int) render.TsNode {
 		ti.Storage = m.storage.Path
 	}
 	if b := m.usableBin(); b != nil {
-		ti.Daemon, ti.NoLogs = b.Daemon, b.NoLogs
+		ti.Daemon, ti.NoLogs, ti.NftOnly = b.Daemon, b.NoLogs, NftOnly(m.Sys)
 	}
 	return render.NewTsNode(g, slot, ti)
 }
@@ -703,9 +721,21 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 	return true
 }
 
+// NftOnly: the router has nft and no iptables (plain OpenWrt 22.03+ with firewall4; GL firmware has iptables-nft).
+// tailscaled is then told to use nftables: 1.80 (OpenWrt's package) chose iptables otherwise and stopped.
+func NftOnly(s system.System) bool {
+	for _, p := range []string{"/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables"} {
+		if system.Exists(s, p) {
+			return false
+		}
+	}
+	return system.Exists(s, "/usr/sbin/nft") || system.Exists(s, "/sbin/nft")
+}
+
 // exitReason is why a node's tailscaled stopped, from the end of its log: its last line, or a hint for what is
-// known (tailscaled 1.32, GL's, can't start without iptables: GL firmware has iptables-nft, a plain fw4 router may
-// not).
+// known: no TUN device (plain OpenWrt without kmod-tun; GL firmware has it), or tailscaled 1.32, GL's, which can't
+// start without iptables (GL firmware has iptables-nft, a plain fw4 router may not). tailscaled 1.106's
+// "linuxfw: clear iptables: ... not found" is only a warning: it goes on with nftables.
 func exitReason(s system.System, log string) string {
 	data, err := s.ReadFile(log)
 	if err != nil || len(data) == 0 {
@@ -714,11 +744,22 @@ func exitReason(s system.System, log string) string {
 	if len(data) > 4096 {
 		data = data[len(data)-4096:]
 	}
-	text := string(data)
-	if strings.Contains(text, `"iptables": executable file not found`) {
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	tun, ipt := false, false
+	for _, l := range lines {
+		switch {
+		case strings.Contains(l, "Missing required package kmod-tun"), strings.Contains(l, "/dev/net/tun: no such file"):
+			tun = true
+		case strings.Contains(l, `"iptables": executable file not found`) && !strings.Contains(l, "linuxfw: clear iptables"):
+			ipt = true
+		}
+	}
+	switch {
+	case tun:
+		return "the kernel has no TUN device: opkg install kmod-tun"
+	case ipt:
 		return "this tailscaled needs iptables: opkg install iptables-nft (or install Tailscale " + PinnedVersion + " to SegAP storage)"
 	}
-	lines := strings.Split(strings.TrimSpace(text), "\n")
 	last := lines[len(lines)-1]
 	// Its time stamp (2026/12/22 17:21:00) goes.
 	if f := strings.SplitN(last, " ", 3); len(f) == 3 && strings.Count(f[0], "/") == 2 {
@@ -790,6 +831,9 @@ func (m Memory) swapNote() string {
 // RAMAllows is the RAM guard: another node (NodeMB) still leaves ReserveMB available (MB counted as Memory's
 // EffectiveMB: swap included).
 func RAMAllows(availMB int) bool { return availMB-NodeMB >= ReserveMB }
+
+// RouterRAMAllows is the RAM guard for the router node: RouterReserveMB remain.
+func RouterRAMAllows(availMB int) bool { return availMB-NodeMB >= RouterReserveMB }
 
 // killDaemon stops the node's tailscaled (SIGTERM, then SIGKILL after 3 s) and its `tailscale up`.
 func (m *Manager) killDaemon(n *node) {

@@ -29,6 +29,9 @@ type TsInfo struct {
 	// Daemon is the tailscaled the nodes run ("" = none found); NoLogs: it has --no-logs-no-support.
 	Daemon string `json:"daemon,omitempty"`
 	NoLogs bool   `json:"noLogs,omitempty"`
+	// NftOnly: the router has nft and no iptables (plain OpenWrt 22.03+): tailscaled is told so
+	// (TS_DEBUG_FIREWALL_MODE=nftables, as OpenWrt's own tailscale package does); before 1.106 it chose iptables.
+	NftOnly bool `json:"nftOnly,omitempty"`
 	// Nodes are the groups that have a node, with their slots.
 	Nodes []TsNodeInfo `json:"nodes,omitempty"`
 }
@@ -299,6 +302,7 @@ type TsNode struct {
 	StateView string
 	Daemon    string
 	NoLogs    bool
+	NftOnly   bool // TS_DEBUG_FIREWALL_MODE=nftables (TsInfo.NftOnly)
 	Log       string
 }
 
@@ -339,7 +343,7 @@ func NewTsNode(g *config.Group, n int, ti *TsInfo) TsNode {
 		t.DNS = []string{"1.1.1.1"}
 	}
 	if ti != nil {
-		t.Daemon, t.NoLogs = ti.Daemon, ti.NoLogs
+		t.Daemon, t.NoLogs, t.NftOnly = ti.Daemon, ti.NoLogs, ti.NftOnly
 	}
 	t.StateDir, t.StateView = TsStateDir(ti, g.ID), TsStateDir(ti, g.ID)
 	if strings.HasPrefix(t.StateDir, "/etc/") {
@@ -425,8 +429,12 @@ func (t *TsNode) DaemonArgv() []string {
 	if t.StateView != t.StateDir {
 		fmt.Fprintf(&s, "mount -o bind %s %s && ", shq(t.StateDir), shq(t.StateView))
 	}
-	fmt.Fprintf(&s, "mount -o bind %s /etc && export HOME=%s TS_LOGS_DIR=%s && exec %s --tun=%s --statedir=%s --socket=%s --port=0",
-		shq(t.EtcDir), shq(t.RunDir), shq(t.RunDir), shq(t.Daemon), TsMainIface, shq(t.StateView), shq(t.Socket))
+	fw := ""
+	if t.NftOnly {
+		fw = " TS_DEBUG_FIREWALL_MODE=nftables"
+	}
+	fmt.Fprintf(&s, "mount -o bind %s /etc && export HOME=%s TS_LOGS_DIR=%s%s && exec %s --tun=%s --statedir=%s --socket=%s --port=0",
+		shq(t.EtcDir), shq(t.RunDir), shq(t.RunDir), fw, shq(t.Daemon), TsMainIface, shq(t.StateView), shq(t.Socket))
 	if t.NoLogs {
 		s.WriteString(" --no-logs-no-support")
 	}

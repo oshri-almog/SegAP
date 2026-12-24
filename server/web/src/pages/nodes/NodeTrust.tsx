@@ -72,6 +72,40 @@ function useApproveVia(node: NodeSummary) {
   });
 }
 
+/**
+ * The admin's approval of a phone that is approved for [node] only because it reached it first (via.adminApproved
+ * false): pairing exchanges the unit's key through that phone, so it goes only through a phone an admin approved.
+ */
+export function ApproveForPairingButton({ node }: { node: NodeSummary }) {
+  const { isAdmin } = useRole();
+  const approve = useApproveVia(node);
+  if (!isAdmin || !node.via || node.via.adminApproved !== false || node.via.approved === false) return null;
+  const phone = node.via.deviceName;
+  const confirm = () => {
+    const shown: ShownPhone = { deviceId: node.via!.deviceId, deviceName: phone };
+    modals.openConfirmModal({
+      title: `Approve ${phone} for pairing ${node.name}?`,
+      children: (
+        <Stack gap="sm">
+          <Text size="sm">
+            {phone} is approved for {node.name} only because it was the first phone to reach it. Pairing exchanges the unit's key with this server
+            through {phone}, so it goes only through a phone an admin approved: a phone in the middle could otherwise pair the unit with itself.
+          </Text>
+          <Text size="sm">Approve it only if {phone} is one of your phones and is meant to reach this unit. The approval is for this unit only.</Text>
+        </Stack>
+      ),
+      labels: { confirm: "Approve phone", cancel: "Cancel" },
+      confirmProps: { color: "orange" },
+      onConfirm: () => approve.mutate(shown),
+    });
+  };
+  return (
+    <Button variant="default" leftSection={<IconShieldCheck size={16} />} loading={approve.isPending} onClick={confirm}>
+      Approve {phone} for pairing
+    </Button>
+  );
+}
+
 /** The unit page's notice when its phone is not approved, with the admin's "approve" action. */
 export function UnapprovedPhoneAlert({ node }: { node: NodeSummary }) {
   const { isAdmin } = useRole();
