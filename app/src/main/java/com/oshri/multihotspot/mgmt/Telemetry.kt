@@ -1,5 +1,6 @@
 package com.oshri.multihotspot.mgmt
 
+import com.oshri.multihotspot.engine.AclConf
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
@@ -123,12 +124,51 @@ object Telemetry {
         .put("clientsAt", l.clientsAt?.takeIf { it > 0 } ?: JSONObject.NULL)
         .put("clients", rawObject(l.clientsJson) ?: JSONObject.NULL)
 
-    /** `status.get`'s answer: a `tel` without "t" and "seq". */
-    fun body(time: Long, watch: Boolean, phone: JSONObject, rc32: List<Rc32Link>): JSONObject = JSONObject()
+    /** At most this many skipped parts are reported (the rest: one line saying how many more). */
+    const val MAX_ACL_SKIPPED = 50
+
+    /**
+     * What the phone does with its share of the access policy (ACCESS-POLICY.md "What devices report"): the share's
+     * [rev] and rule count, whether its firewall runs it ([applied]), the parts it can't enforce (the app's own
+     * findings, then the engine's) and, when nothing is applied, why. [applied] here: the config the running hotspot
+     * was started with (its networks are the ones the share is resolved against).
+     */
+    fun acl(config: HotspotConfig, applied: HotspotConfig?, status: EngineStatus, backend: BackendKind?): JSONObject {
+        val share = config.acl
+        val rev = share?.rev ?: ""
+        val rules = share?.rules?.size ?: 0
+        val running = status.state == EngineState.RUNNING
+        val compiled = AclConf.compile(AclConf.target(config, applied, running))
+        val error = when {
+            backend == BackendKind.SHIZUKU -> "no firewall"
+            rules == 0 -> ""
+            backend == null -> "no engine"
+            !running -> "the hotspot is off"
+            status.aclError.isNotEmpty() -> status.aclError
+            status.aclRev != rev -> "not applied yet"
+            compiled.lines == 0 -> "none of its rules can be enforced on this phone"
+            else -> ""
+        }
+        val skipped = if (backend == BackendKind.SHIZUKU) emptyList()
+            else (compiled.skipped + if (running && status.aclRev == rev) status.aclSkipped else emptyList()).distinct()
+        return JSONObject()
+            .put("rev", rev)
+            .put("rules", rules)
+            .put("applied", error.isEmpty())
+            .put("skipped", org.json.JSONArray().apply {
+                skipped.take(MAX_ACL_SKIPPED).forEach { put(it.take(400)) }
+                if (skipped.size > MAX_ACL_SKIPPED) put("... and ${skipped.size - MAX_ACL_SKIPPED} more")
+            })
+            .put("error", error)
+    }
+
+    /** `status.get`'s answer: a `tel` without "t" and "seq". [acl]: what [acl] reports, if anything. */
+    fun body(time: Long, watch: Boolean, phone: JSONObject, rc32: List<Rc32Link>, acl: JSONObject? = null): JSONObject = JSONObject()
         .put("time", time)
         .put("watch", watch)
         .put("phone", phone)
         .put("rc32", org.json.JSONArray().apply { rc32.take(MAX_RC32).forEach { put(rc32(it)) } })
+        .apply { if (acl != null) put("acl", acl) }
 
     /** A `tel` from [body] (which it changes). */
     fun tel(seq: Long, body: JSONObject): JSONObject = body.put("t", "tel").put("seq", seq)

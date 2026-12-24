@@ -76,6 +76,18 @@ class Engine(private val context: Context) {
         return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
+    /**
+     * Makes the access policy share [text] (ConfigWriter.aclConf; null = none) the engine's: a running hotspot's
+     * firewall applies it now, without a restart, and the USB links' loop on its next pass ("mh_engine.sh acl").
+     * Written into the hotspot's config dir, so the next start applies it too and the engine's CFGSUM still matches
+     * [writtenConfigSum].
+     */
+    suspend fun aclApply(text: String?): RootShell.Result {
+        installScript()
+        ConfigWriter.writeAcl(text, cfgDir)
+        return RootShell.run("sh ${quote(script.absolutePath)} acl ${quote(cfgDir.absolutePath)}", 60_000)
+    }
+
     // ---- Tailscale instances for exit nodes (one per group; see mh_engine.sh)
 
     /** Installs the downloaded official package (the engine checks [sha256] again). Returns the version or an error. */

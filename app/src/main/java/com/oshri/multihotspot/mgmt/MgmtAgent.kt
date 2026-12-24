@@ -837,7 +837,8 @@ object MgmtAgent {
             MgmtProtocol.configRev(c), HotspotController.status.value, HotspotController.backend.value, c,
             HotspotController.applied.value, readBattery(appContext), loc,
         )
-        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c))
+        val acl = Telemetry.acl(c, HotspotController.applied.value, HotspotController.status.value, HotspotController.backend.value)
+        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c), acl)
     }
 
     private fun rc32Links(c: HotspotConfig): List<Telemetry.Rc32Link> {
@@ -961,6 +962,8 @@ object MgmtAgent {
         override fun linkProblems(c: HotspotConfig): List<String> = Validation.usbLinks(c)
 
         override suspend fun rootForUsb(): Boolean = withContext(Dispatchers.Main) { HotspotController.rootForRequest() }
+
+        override fun applyAcl() = HotspotController.applyAclAsync()
 
         override suspend fun saveConfig(c: HotspotConfig): HotspotConfig = withContext(Dispatchers.Main) {
             val before = MgmtProtocol.configRev(HotspotController.config.value)

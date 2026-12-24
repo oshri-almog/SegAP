@@ -16,6 +16,8 @@
 #   mh_engine.sh usb start <cfgdir>          start (or update) the USB links (RC32 boards), cfg: <cfgdir>/usb.conf
 #   mh_engine.sh usb stop | usb status       stop them and undo every change | boards on USB and link states
 #   mh_engine.sh usb console <serial> <line> send one line to an RC32's serial console, print its reply
+#   mh_engine.sh acl <cfgdir>                the access policy share in <cfgdir>/acl.conf (none: no share) applies
+#                                            now, without a restart (see "access policy" below)
 #   (the USB links are independent of the hotspot: see "USB links" below)
 #
 # <cfgdir> must contain:
@@ -27,6 +29,7 @@
 #   static.conf  MAC GROUP IP   (optional fixed addresses)
 #   deny.txt     blocked MACs   (optional)
 #   ts.conf      GROUP EXIT_NODE_IP|- SUBNET(0|1) HOSTNAME   (optional: groups with their own Tailscale instance)
+#   acl.conf     the access policy share (optional; see "access policy")
 #
 # All sh variables are global: helpers called from loops use their own prefixes (h_, p_, d_...).
 
@@ -732,8 +735,11 @@ fw_teardown() {
   while $IPT -t nat -D POSTROUTING -j mh_NAT 2>/dev/null; do :; done
   while $IPT -t mangle -D FORWARD -j mh_MSS 2>/dev/null; do :; done
   for c in mh_IN mh_FWD mh_SRC mh_XG; do $IPT -F $c 2>/dev/null; $IPT -X $c 2>/dev/null; done
+  acl_drop ""; acl_drop _n
   $IPT -t nat -F mh_NAT 2>/dev/null; $IPT -t nat -X mh_NAT 2>/dev/null
+  $IPT -t nat -F mh_ACLNAT 2>/dev/null; $IPT -t nat -X mh_ACLNAT 2>/dev/null
   $IPT -t mangle -F mh_MSS 2>/dev/null; $IPT -t mangle -X mh_MSS 2>/dev/null
+  rm -f $ST/acl.result $ST/acl.ips
 }
 
 fw_setup() {
@@ -741,17 +747,23 @@ fw_setup() {
   fw_teardown
   $IPT -N mh_IN; $IPT -N mh_FWD; $IPT -N mh_SRC; $IPT -N mh_XG
   $IPT -t nat -N mh_NAT; $IPT -t mangle -N mh_MSS
+  # The access policy's chains (filled by acl_build, below): empty until then.
+  $IPT -N mh_ACL; $IPT -N mh_ACLIN; $IPT -t nat -N mh_ACLNAT
+  $IPT -t nat -A mh_NAT -j mh_ACLNAT
 
   # Traffic to the phone itself: DHCP always, ping from valid clients, nothing else.
   $IPT -A mh_IN -i $IF -p udp --dport 67 -j ACCEPT
   $IPT -A mh_IN -i $IF -j mh_SRC
+  $IPT -A mh_IN -i $IF -j mh_ACLIN
   $IPT -A mh_IN -i $IF -p icmp -j ACCEPT
   $IPT -A mh_IN -i $IF -m state --state ESTABLISHED,RELATED -j ACCEPT
   $IPT -A mh_IN -i $IF -j DROP
 
-  # Forwarding: anti-spoof first; device-to-device traffic is decided entirely in mh_XG; then replies from
-  # outside (upstream/Tailscale); then per-group policy.
+  # Forwarding: anti-spoof first; then the access policy (both directions: also what comes towards the networks);
+  # device-to-device traffic is decided entirely in mh_XG; then replies from outside (upstream/Tailscale); then
+  # per-group policy.
   $IPT -A mh_FWD -i $IF -j mh_SRC
+  $IPT -A mh_FWD -j mh_ACL
   $IPT -A mh_FWD -i $IF -o $IF -j mh_XG
   $IPT -A mh_FWD ! -i $IF -o $IF -m state --state ESTABLISHED,RELATED -j ACCEPT
   while read -r id gw pfx net mask inet iso ds de lt dns ts reach rest; do
@@ -805,11 +817,14 @@ fw_setup() {
   $IPT -I FORWARD $(hook_pos filter FORWARD) -j mh_FWD
   $IPT -t nat -I POSTROUTING $(hook_pos nat POSTROUTING) -j mh_NAT
   $IPT -t mangle -I FORWARD $(hook_pos mangle FORWARD) -j mh_MSS
+
+  # The access policy, after everything it is checked before is in place.
+  acl_build
 }
 
 fw_hooks_ok() {
   $IPT -C INPUT -j mh_IN 2>/dev/null && $IPT -C FORWARD -j mh_FWD 2>/dev/null \
-    && $IPT -t nat -C POSTROUTING -j mh_NAT 2>/dev/null
+    && $IPT -t nat -C POSTROUTING -j mh_NAT 2>/dev/null && acl_hooked
 }
 
 src_rule_del() {
@@ -823,6 +838,322 @@ src_rule() {
   src_rule_del "$1"
   s_net=$(group_field "$2" 4)
   [ -n "$s_net" ] && $IPT -I mh_SRC 1 -s "$s_net" -m mac --mac-source "$1" -j RETURN
+}
+
+# ---------------------------------------------------------------- access policy
+# The phone's share of the management server's access policy (server/ACCESS-POLICY.md), in cfg/acl.conf as the app
+# writes it (AclConf.kt):
+#   REV <rev>
+#   R <rule id> <allow|deny> <any|tcp|udp|icmp> <ports csv|-> <source> <destination>
+# An end: group,<id>,<subnet> | client,<id>,<subnet>,<mac>,<fixed ip|-> | link,<id>,<subnet>+<subnet>... ("@<id>": an
+# RC32-router link's leased subnet) | linknet,<id>,<cidr> | self | internet | tailnet,<cidr> | addr,<cidr>.
+# The rules keep their order, ahead of the networks' own rules: the first that matches a new connection decides, and
+# what none matches is left to the networks' settings.
+#   mh_ACL    (from mh_FWD right after the anti-spoof check, in both directions) the hotspot's networks: between
+#             them, to the internet, the tailnet and other addresses, and from the tailnet (a shared network's node)
+#   mh_ACLIN  (from mh_IN after the anti-spoof check) the networks' connections to the phone itself
+#   mh_ACLNAT (nat, first in mh_NAT) a network an allow lets out though its own settings keep it in
+#   mu_ACL, mu_ACLIN (built with the USB links' chains: acl_usb_build) anything about a link, and addresses that
+#             may be behind one
+# An allow is an ACCEPT, and an ESTABLISHED,RELATED ACCEPT for its replies (as mh_XG does for "can reach"). A deny is
+# a DROP of new connections only, as on the routers (fw4 accepts established and related traffic before any rule):
+# a deny never drops the replies of a connection opened the other way, and a connection already open when a deny
+# comes in keeps going until it ends. "The internet" is anything but a private, tailnet or SegAP address
+# (mh_ACLIA/mh_ACLID: those RETURN, the rest is accepted/dropped). The chains are rebuilt as a whole into fresh ones
+# (<name>_n), hooked where the old ones were, then the old ones go: never a moment without the policy. Never in
+# mh_SRC: "status" counts its MAC rules as the clients' bytes, and a client leaving deletes all of them.
+ACL_PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 198.18.0.0/15"
+
+# The watchdog, a client leaving and the app's "acl" may build at the same time.
+acl_lock() {
+  al_w=0
+  while ! mkdir $ST/acl.lock 2>/dev/null; do
+    al_w=$((al_w + 1))
+    [ $al_w -ge 50 ] && { rm -rf $ST/acl.lock; mkdir $ST/acl.lock 2>/dev/null; break; }
+    sleep 0.2
+  done
+}
+acl_unlock() { rmdir $ST/acl.lock 2>/dev/null; }
+
+# acl_drop <suffix>: delete the hotspot's policy chains mh_ACL*<suffix> (their jumps must be gone).
+acl_drop() {
+  for dr_c in mh_ACL mh_ACLIN mh_ACLIA mh_ACLID; do $IPT -F $dr_c$1 2>/dev/null; done
+  for dr_c in mh_ACL mh_ACLIN mh_ACLIA mh_ACLID; do $IPT -X $dr_c$1 2>/dev/null; done
+}
+
+# acl_pos <chain> <rule>: the number of the rule in <chain> that reads exactly <rule> (as "iptables -S" prints it).
+acl_pos() {
+  $IPT -S $1 2>/dev/null | awk -v r="$2" '$1 == "-A" { n++; if ($0 == r) { print n; exit } }'
+}
+
+# acl_hook <parent> <match> <chain>: the jump to <chain>_n takes the place of the jump to <chain> in <parent> (fw_setup
+# put it right after the anti-spoof check), then that one goes. A firewall an older engine built has none: then
+# right after the anti-spoof check.
+acl_hook() {
+  ah_n=$(acl_pos $1 "-A $1 $2-j $3")
+  if [ -z "$ah_n" ]; then
+    ah_n=$(acl_pos $1 "-A $1 -i $AIF -j mh_SRC")
+    [ -n "$ah_n" ] && ah_n=$((ah_n + 1))
+  fi
+  [ -n "$ah_n" ] || return 1
+  $IPT -I $1 $ah_n $2-j ${3}_n || return 1
+  while $IPT -D $1 $2-j $3 2>/dev/null; do :; done
+}
+
+# The hotspot's forwarding chain jumps to the policy (also halfway through a rebuild).
+acl_hooked() { $IPT -S mh_FWD 2>/dev/null | grep -qE -- '-j mh_ACL(_n)?$'; }
+
+# acl_parse <end>: one end of a rule -> e_k (its kind), e_id (network or link id), e_net (its subnets, space-
+# separated), e_mac, e_ip (a client's fixed IP, "-" = none). Fails for anything else.
+acl_parse() {
+  case "$1" in ''|*[!0-9a-z.,/:@+-]*) return 1 ;; esac
+  ap_ifs=$IFS; IFS=,; set -- $1; IFS=$ap_ifs
+  e_k=$1; e_id=""; e_net=""; e_mac=""; e_ip=-
+  case "$e_k" in
+    group) e_id=$2; e_net=$3 ;;
+    client) e_id=$2; e_net=$3; e_mac=$4; e_ip=${5:--} ;;
+    link) e_id=$2; ap_r=$3+; while [ -n "$ap_r" ]; do e_net="$e_net ${ap_r%%+*}"; ap_r=${ap_r#*+}; done ;;
+    linknet) e_id=$2; e_net=$3 ;;
+    tailnet|addr) e_net=$2 ;;
+    self|internet) return 0 ;;
+    *) return 1 ;;
+  esac
+  [ -n "$e_net" ]
+}
+
+# acl_ip <group> <mac> <subnet>: the address of a client connected to that network now (its lease in the subnet).
+acl_ip() {
+  [ -s $ST/connected ] && [ -s $ST/dnsmasq.leases ] || return 0
+  awk -v m="$2" -v g="$1" -v cidr="$3" 'function n(a,  p) { split(a, p, "."); return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4] }
+    BEGIN { split(cidr, c, "/"); d = 2 ^ (32 - c[2]) }
+    FNR == NR { if ($1 == m && $2 == g) on = 1; next }
+    on && tolower($2) == m && int(n($3) / d) == int(n(c[1]) / d) { print $3; exit }' $ST/connected $ST/dnsmasq.leases 2>/dev/null
+}
+
+# acl_client_ip <set> <group> <mac> <fixed ip|-> <subnet>: a client as a destination - its fixed IP, else its lease
+# (the USB links' part takes the one the hotspot's last build used: acl.ips).
+acl_client_ip() {
+  case "$4" in ''|-) ;; *) echo "$4"; return 0 ;; esac
+  if [ "$1" = mu ]; then awk -v m="$3" '$1 == m {print $2; exit}' $ST/acl.ips 2>/dev/null; return 0; fi
+  acl_ip "$2" "$3" "$5"
+}
+
+# Every client the policy has as a destination, with the address it has now: "<mac> <ip>" lines.
+acl_ips_now() {
+  awk '$1 == "R" {print $7}' $ST/cfg/acl.conf 2>/dev/null | grep '^client,' | sort -u | while read -r ai_w; do
+    acl_parse "$ai_w" || continue
+    ai_ip=$(acl_client_ip mh "$e_id" "$e_mac" "$e_ip" "$e_net")
+    [ -n "$ai_ip" ] && echo "$e_mac $ai_ip"
+  done
+}
+
+# acl_link <id>: the link's interface while it is up -> e_x (from usb_fw_build: fb_up).
+acl_link() {
+  e_x=""
+  [ -r $UST/link.$1 ] || return 1
+  read -r al_st al_x al_rest < $UST/link.$1
+  [ "$al_st" = up ] || return 1
+  case "$fb_up" in *" $al_x "*) e_x=$al_x; return 0 ;; esac
+  return 1
+}
+
+# acl_nets <subnets>: a link's subnets as addresses, one per line ("@<id>": its lease, while it has one).
+acl_nets() {
+  an_c=""
+  for an_n in $1; do an_c="$an_c,$an_n"; done
+  usb_reach "${an_c#,}"
+}
+
+acl_skip() { echo "SKIP $ar_id: $*" >> $AB_RES; }
+
+acl_add() { $IPT -A "$@" 2>/dev/null || acl_skip "the firewall refused: $*"; }
+
+# acl_rule <set> <id> <action> <proto> <ports> <source> <destination>: one acl.conf rule into a set of chains
+# (<set>_ACL_n, <set>_ACLIN_n): "mh" the hotspot's networks, "mu" the USB links. AIF: the access point's interface
+# (empty while the hotspot is off), AB_RES: where what couldn't be applied goes. Nothing for a pair that isn't the
+# set's business.
+acl_rule() {
+  ar_set=$1; ar_id=$2; ar_act=$3; ar_pr=$4; ar_po=$5
+  case "$ar_act:$ar_pr" in allow:any|allow:tcp|allow:udp|allow:icmp|deny:any|deny:tcp|deny:udp|deny:icmp) ;; *) return 0 ;; esac
+  case "$ar_po" in ''|*[!0-9,-]*) return 0 ;; esac
+  acl_parse "$6" || return 0
+  xs_k=$e_k; xs_id=$e_id; xs_net=$e_net; xs_mac=$e_mac
+  acl_parse "$7" || return 0
+  xd_k=$e_k; xd_id=$e_id; xd_net=$e_net; xd_mac=$e_mac; xd_ip=$e_ip
+  case "$ar_set:$xs_k:$xd_k" in
+    mh:group:link*|mh:client:link*|mu:tailnet:*) return 0 ;;
+    mh:group:*|mh:client:*|mh:tailnet:group|mh:tailnet:client|mh:addr:group|mh:addr:client) ;;
+    mu:link*|mu:*:link*|mu:group:addr|mu:client:addr|mu:addr:group|mu:addr:client) ;;
+    *) return 0 ;;
+  esac
+
+  # The source: where its connections come in (and their replies go out), its addresses.
+  xs_mm=""
+  case "$xs_k" in
+    group|client)
+      [ -n "$AIF" ] || return 0
+      xs_if="-i $AIF"; xs_rif="-o $AIF"; xs_nets=$xs_net
+      [ "$xs_k" = client ] && xs_mm="-m mac --mac-source $xs_mac" ;;
+    tailnet)
+      # From the tailnet the phone sees only the network's own node (its shared subnet), after it translated the
+      # connection: the network's side of the rule, whoever in the tailnet opened it (the tailnet policy decides who).
+      ar_n=""
+      awk -v g="$xd_id" '$1 == g && $3 == 1 {f = 1} END {exit !f}' $ST/cfg/ts.conf 2>/dev/null && ar_n=$(cat $TSD/$xd_id/slot 2>/dev/null)
+      case "$ar_n" in
+        ''|*[!0-9]*) [ "$ar_act" = allow ] && acl_skip "network $xd_id isn't shared with the tailnet"; return 0 ;;
+      esac
+      xs_if="-i sg$ar_n"; xs_rif="-o sg$ar_n"; xs_nets=198.18.$ar_n.2 ;;
+    addr) xs_if=""; xs_rif=""; xs_nets=$xs_net ;;
+    link|linknet)
+      acl_link "$xs_id" || return 0
+      xs_if="-i $e_x"; xs_rif="-o $e_x"; xs_nets=$(acl_nets "$xs_net")
+      [ -n "$xs_nets" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  # The destination: where its connections go out (and the replies come in), its addresses.
+  ar_ch=${ar_set}_ACL_n; xd_if=""; xd_rif=""; xd_nets=""
+  case "$xd_k" in
+    group) [ -n "$AIF" ] || return 0; xd_if="-o $AIF"; xd_rif="-i $AIF"; xd_nets=$xd_net ;;
+    client)
+      [ -n "$AIF" ] || return 0
+      ar_ip=$(acl_client_ip $ar_set "$xd_id" "$xd_mac" "$xd_ip" "$xd_net")
+      [ -n "$ar_ip" ] || { acl_skip "no fixed IP or lease for $xd_mac yet"; return 0; }
+      xd_if="-o $AIF"; xd_rif="-i $AIF"; xd_nets=$ar_ip/32 ;;
+    self) ar_ch=${ar_set}_ACLIN_n ;;
+    internet) [ "$ar_set" = mh ] && xd_if="! -o $AIF" ;;
+    tailnet) xd_if="-o tun+"; xd_rif="-i tun+"; xd_nets=$xd_net ;;
+    addr) xd_nets=$xd_net ;;
+    link|linknet)
+      acl_link "$xd_id" || return 0
+      xd_if="-o $e_x"; xd_rif="-i $e_x"; xd_nets=$(acl_nets "$xd_net")
+      [ -n "$xd_nets" ] || return 0 ;;
+    *) return 0 ;;
+  esac
+  if [ "$ar_act" = allow ]; then
+    ar_j="-j ACCEPT"; [ "$xd_k" = internet ] && ar_j="-j ${ar_set}_ACLIA_n"
+    # A network let out by the policy alone has no NAT of its own (only networks with internet or tailnet access do).
+    if [ "$ar_set" = mh ]; then
+      case "$xs_k:$xd_k" in group:internet|group:addr|client:internet|client:addr) echo "$xs_net" >> $ST/acl.nat.tmp ;; esac
+    fi
+  else
+    ar_j="-m state --state NEW -j DROP"; [ "$xd_k" = internet ] && ar_j="-m state --state NEW -j ${ar_set}_ACLID_n"
+  fi
+  for ar_sn in $xs_nets; do
+    for ar_dn in ${xd_nets:--}; do
+      ar_dm=""; [ "$ar_dn" != - ] && ar_dm="-d $ar_dn"
+      # One rule per port or range (no multiport: phones may lack it).
+      ar_ps=$ar_po,
+      while [ -n "$ar_ps" ]; do
+        ar_p=${ar_ps%%,*}; ar_ps=${ar_ps#*,}
+        case "$ar_pr:$ar_p" in
+          any:*) ar_pm="" ;;
+          icmp:*) ar_pm="-p icmp" ;;
+          *:-) ar_pm="-p $ar_pr" ;;
+          *:*-*) ar_pm="-p $ar_pr --dport ${ar_p%-*}:${ar_p#*-}" ;;
+          *) ar_pm="-p $ar_pr --dport $ar_p" ;;
+        esac
+        acl_add $ar_ch $xs_if -s $ar_sn $xs_mm $xd_if $ar_dm $ar_pm $ar_j
+      done
+      # The replies of what this pair may open, whatever its ports (ICMP errors too): only while the pair is allowed.
+      # The internet's replies come in through the hotspot's and the links' own rules; the phone's own aren't filtered.
+      if [ "$ar_act" = allow ] && [ "$ar_dn" != - ]; then
+        acl_add $ar_ch $xd_rif -s $ar_dn $xs_rif -d $ar_sn -m state --state ESTABLISHED,RELATED -j ACCEPT
+      fi
+    done
+  done
+}
+
+# acl_build: the hotspot's policy chains from cfg/acl.conf, swapped in for the old ones. acl.result says what was
+# applied ("REV <rev>", "SKIP <rule>: <why>", "ERR <why>"), acl.ips the clients' addresses it used. Nothing while the
+# hotspot's firewall isn't up (fw_setup calls this once it is).
+acl_build() {
+  AIF=$(cfg IFACE)
+  acl_lock
+  if [ -z "$AIF" ] || ! $IPT -S mh_FWD >/dev/null 2>&1; then
+    rm -f $ST/acl.result $ST/acl.ips
+    acl_unlock
+    return 1
+  fi
+  acl_drop _n
+  $IPT -N mh_ACL_n; $IPT -N mh_ACLIN_n; $IPT -N mh_ACLIA_n; $IPT -N mh_ACLID_n
+  for ab_p in $ACL_PRIVATE; do $IPT -A mh_ACLIA_n -d $ab_p -j RETURN; $IPT -A mh_ACLID_n -d $ab_p -j RETURN; done
+  $IPT -A mh_ACLIA_n -j ACCEPT
+  $IPT -A mh_ACLID_n -j DROP
+  AB_RES=$ST/acl.result.tmp; : > $AB_RES; : > $ST/acl.nat.tmp
+  if [ -r $ST/cfg/acl.conf ]; then
+    while read -r ab_w ab_id ab_act ab_pr ab_po ab_s ab_d ab_rest; do
+      case "$ab_w" in
+        REV) echo "REV $ab_id" >> $AB_RES ;;
+        R) acl_rule mh "$ab_id" "$ab_act" "$ab_pr" "$ab_po" "$ab_s" "$ab_d" ;;
+      esac
+    done < $ST/cfg/acl.conf
+  fi
+  if acl_hook mh_FWD "" mh_ACL && acl_hook mh_IN "-i $AIF " mh_ACLIN; then
+    acl_drop ""
+    for ab_c in mh_ACL mh_ACLIN mh_ACLIA mh_ACLID; do $IPT -E ${ab_c}_n $ab_c; done
+  else
+    while $IPT -D mh_FWD -j mh_ACL_n 2>/dev/null; do :; done
+    while $IPT -D mh_IN -i $AIF -j mh_ACLIN_n 2>/dev/null; do :; done
+    acl_drop _n
+    echo "ERR the hotspot's firewall has no place for the access policy: start the hotspot again" >> $AB_RES
+    log "access policy: no place for it in the firewall"
+  fi
+  $IPT -t nat -F mh_ACLNAT 2>/dev/null || $IPT -t nat -N mh_ACLNAT
+  $IPT -t nat -C mh_NAT -j mh_ACLNAT 2>/dev/null || $IPT -t nat -I mh_NAT 1 -j mh_ACLNAT
+  for ab_n in $(sort -u $ST/acl.nat.tmp); do $IPT -t nat -A mh_ACLNAT -s $ab_n ! -o $AIF -j MASQUERADE; done
+  rm -f $ST/acl.nat.tmp
+  acl_ips_now > $ST/acl.ips.tmp; mv $ST/acl.ips.tmp $ST/acl.ips
+  mv $AB_RES $ST/acl.result
+  acl_unlock
+}
+
+# What the firewall runs now, as "status" and "acl" print it.
+acl_report() { sed -n 's/^REV /ACL_REV=/p; s/^ERR /ACL_ERR=/p; s/^SKIP /ACL_SKIP /p' $ST/acl.result 2>/dev/null; }
+
+# The watchdog's pass: a client the policy has as a destination got an address, or another one.
+acl_refresh() {
+  grep -q ' client,' $ST/cfg/acl.conf 2>/dev/null || return 0
+  [ "$(acl_ips_now)" = "$(cat $ST/acl.ips 2>/dev/null)" ] && return 0
+  log "access policy: a client's address changed"
+  acl_build
+}
+
+# The USB links' part (from usb_fw_build, with its fb_*): every rule about a link, or about an address that may be
+# behind one, in mu_ACL - called for traffic into or out of an up link, after the anti-spoof checks and before any
+# link's own rules - and mu_ACLIN for the phone itself (from mu_IN). acl.result in $UST says what it left out.
+acl_usb_build() {
+  $IPT -N mu_ACL_n; $IPT -N mu_ACLIN_n; $IPT -N mu_ACLIA_n; $IPT -N mu_ACLID_n
+  for au_p in $ACL_PRIVATE; do $IPT -A mu_ACLIA_n -d $au_p -j RETURN; $IPT -A mu_ACLID_n -d $au_p -j RETURN; done
+  $IPT -A mu_ACLIA_n -j ACCEPT
+  $IPT -A mu_ACLID_n -j DROP
+  AIF=$fb_hif; AB_RES=$UST/acl.result.tmp; : > $AB_RES
+  if [ -r $ST/cfg/acl.conf ]; then
+    while read -r ab_w ab_id ab_act ab_pr ab_po ab_s ab_d ab_rest; do
+      [ "$ab_w" = R ] && acl_rule mu "$ab_id" "$ab_act" "$ab_pr" "$ab_po" "$ab_s" "$ab_d"
+    done < $ST/cfg/acl.conf
+  fi
+  mv $AB_RES $UST/acl.result
+  for au_x in $fb_up; do
+    $IPT -A mu_FWD_n -i $au_x -j mu_ACL_n
+    $IPT -A mu_FWD_n -o $au_x -j mu_ACL_n
+    $IPT -A mu_IN_n -i $au_x -j mu_ACLIN_n
+  done
+}
+
+# acl <cfgdir>: <cfgdir>/acl.conf (none: no share) becomes the engine's; a running hotspot's firewall takes it now,
+# the USB links' loop on its next pass. Never a restart.
+acl_cmd() {
+  [ -n "$1" ] || { echo "ERROR: bad config dir"; exit 1; }
+  mkdir -p $ST/cfg; chmod 700 $ST
+  if [ -f "$1/acl.conf" ]; then
+    cp "$1/acl.conf" $ST/acl.conf.tmp && mv $ST/acl.conf.tmp $ST/cfg/acl.conf || { echo "ERROR: can't copy acl.conf"; exit 1; }
+  else
+    rm -f $ST/cfg/acl.conf
+  fi
+  case "$(cat $ST/state 2>/dev/null)" in
+    running|starting) acl_build && acl_report ;;
+  esac
+  echo "OK"
 }
 
 # ---------------------------------------------------------------- ARP pinning
@@ -948,6 +1279,8 @@ on_disconnect() {
   unpin_mac "$mac"
   gen_hosts
   log "disconnect $mac"
+  # The access policy names it as a destination: its address is no longer its own.
+  grep -q ",$mac," $ST/cfg/acl.conf 2>/dev/null && acl_build
 }
 
 # Undo every network change. "soft": leave the interface itself alone (another hostapd may own it now).
@@ -1039,6 +1372,7 @@ watchdog() {
       while read -r w_m w_g w_s; do [ -n "$w_m" ] && src_rule "$w_m" "$w_g"; done < $ST/connected
     fi
     pin_leases
+    acl_refresh
     keep_txpower "$IF"
   done
 }
@@ -1083,6 +1417,7 @@ kill_engine_procs() {
   pkill -f "hostapd $HD/hostapd[.]conf" 2>/dev/null
   # A killed watchdog may have held instance locks; nobody else holds them now (the app's calls are serialized).
   rm -rf $TSD/*/.lock 2>/dev/null
+  rm -rf $ST/acl.lock 2>/dev/null
 }
 
 # ---------------------------------------------------------------- start / stop
@@ -1296,6 +1631,11 @@ status() {
       [ "$x_ip" != - ] && echo "EXIT $x_g $(cat $TSD/$x_g/route 2>/dev/null || echo fallback) $x_bs $x_ip"
       [ "$x_sn" = 1 ] && echo "SUBNET $x_g $(group_field "$x_g" 4) $(cat $TSD/$x_g/subnetok 2>/dev/null || echo 0) $x_bs"
     done < $ST/cfg/ts.conf
+  fi
+  # The access policy the firewall runs (ACL_REV, ACL_ERR) and what it and the USB links' part left out (ACL_SKIP).
+  if [ "$s_state" = running ]; then
+    acl_report
+    usb_loop_alive && sed -n 's/^SKIP /ACL_SKIP /p' $UST/acl.result 2>/dev/null
   fi
   echo "HOSTAPD=$s_hp"
   echo "DHCP=$s_dp"
@@ -2032,7 +2372,7 @@ usb_forwarding() {
 
 # ---- firewall
 # Chains: mu_FWD (FORWARD) with mu_SPF (anti-spoof, called from mu_FWD), mu_IN (INPUT), mu_OUT (OUTPUT), mu_NAT
-# (nat POSTROUTING), mu_MSS (mangle FORWARD). Hooked first in each built-in chain, ahead of the hotspot's mh_* and
+# (nat POSTROUTING), mu_MSS (mangle FORWARD); the access policy's mu_ACL (from mu_FWD) and mu_ACLIN (from mu_IN). Hooked first in each built-in chain, ahead of the hotspot's mh_* and
 # the instances' sg_*: their "! -o $IF" rules mean "the upstream" and would otherwise let Wi-Fi networks into any
 # RC32. Every filter rule names an RC32 interface (-i/-o), so nothing else is affected.
 # Rebuilt as a whole into fresh chains (<name>_n): the new chain is hooked first, then the old hook and chain go,
@@ -2047,8 +2387,10 @@ usb_fw_drop() {
     while $IPT -t $fd_tb -D $fd_b -j $fd_c 2>/dev/null; do :; done
     $IPT -t $fd_tb -F $fd_c 2>/dev/null; $IPT -t $fd_tb -X $fd_c 2>/dev/null
   done
-  # mu_SPF is called from mu_FWD only: it can go once mu_FWD is gone.
+  # mu_SPF is called from mu_FWD only: it can go once mu_FWD is gone. So are the access policy's (mu_ACLIN from mu_IN).
   $IPT -F mu_SPF$1 2>/dev/null; $IPT -X mu_SPF$1 2>/dev/null
+  for fd_c in mu_ACL mu_ACLIN mu_ACLIA mu_ACLID; do $IPT -F $fd_c$1 2>/dev/null; done
+  for fd_c in mu_ACL mu_ACLIN mu_ACLIA mu_ACLID; do $IPT -X $fd_c$1 2>/dev/null; done
 }
 
 # The hooks are in place and first. On some pass the backstop finds another chain in front (something inserted
@@ -2124,6 +2466,8 @@ usb_fw_build() {
     fi
     $IPT -A mu_FWD_n -i $fb_x -j mu_SPF_n
   done
+  # The access policy's rules about links, after the anti-spoof checks and before every link's own rules.
+  acl_usb_build
   # RC32 interfaces that are not an up link (not configured, disabled, error, no lease yet, going away): nothing
   # in or through them - except DHCP replies for an rc32 link still waiting for its lease.
   for fb_x in $fb_all; do
@@ -2195,7 +2539,7 @@ usb_fw_build() {
   $IPT -t nat -I POSTROUTING 1 -j mu_NAT_n
   $IPT -t mangle -I FORWARD 1 -j mu_MSS_n
   usb_fw_drop ""
-  for fb_c in mu_FWD mu_SPF mu_IN mu_OUT; do $IPT -E ${fb_c}_n $fb_c; done
+  for fb_c in mu_FWD mu_SPF mu_IN mu_OUT mu_ACL mu_ACLIN mu_ACLIA mu_ACLID; do $IPT -E ${fb_c}_n $fb_c; done
   $IPT -t nat -E mu_NAT_n mu_NAT
   $IPT -t mangle -E mu_MSS_n mu_MSS
 }
@@ -2376,7 +2720,7 @@ usb_pass() {
   # Internet sources leave before the firewall changes, and join after it (the hotspot only ever routes into
   # an RC32 whose rules are in place).
   usb_inet_removals
-  U_KEY="$U_KEY|$(cat $UST/cfg/usb.conf $ST/cfg/groups.conf 2>/dev/null | md5sum)|$(awk '{printf "%s:%s ", $2, $3}' $UST/devs)"
+  U_KEY="$U_KEY|$(cat $UST/cfg/usb.conf $ST/cfg/groups.conf $ST/cfg/acl.conf $ST/acl.ips 2>/dev/null | md5sum)|$(awk '{printf "%s:%s ", $2, $3}' $UST/devs)"
   U_KEY="$U_KEY|$(cat $ST/state 2>/dev/null) $(cfg IFACE)|$U_INET"
   if [ "$U_KEY" != "$U_FWKEY" ] || ! usb_fw_first; then
     usb_fw_build
@@ -2474,7 +2818,7 @@ usb_stop() {
     timeout 5 ndc ipfwd disable segap_usb >/dev/null 2>&1
     fwd_release usb
   fi
-  rm -f $UST/cfg/usb.conf $UST/slot.* $UST/udhcpc.*.sh $UST/devs.prev $UST/nets.* $UST/loop.sum
+  rm -f $UST/cfg/usb.conf $UST/slot.* $UST/udhcpc.*.sh $UST/devs.prev $UST/nets.* $UST/loop.sum $UST/acl.result
   usb_log "stopped"
   echo "OK"
 }
@@ -2561,5 +2905,6 @@ case "$1" in
   ts-gc)      ts_gc "$2" ;;
   daemon) daemon ;;
   usb)    shift; usb_cmd "$@" ;;
-  *) echo "usage: $0 start <cfgdir>|stop|status|ts-install|ts-up|ts-status|ts-down|ts-logout|ts-gc|usb"; exit 2 ;;
+  acl)    acl_cmd "$2" ;;
+  *) echo "usage: $0 start <cfgdir>|stop|status|ts-install|ts-up|ts-status|ts-down|ts-logout|ts-gc|usb|acl"; exit 2 ;;
 esac

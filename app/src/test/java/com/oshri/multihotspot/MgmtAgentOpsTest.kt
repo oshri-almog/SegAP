@@ -61,6 +61,10 @@ class MgmtAgentOpsTest {
         override suspend fun rootForUsb(): Boolean { rootAsked++; duringRootCheck?.invoke(); return root }
         // Like HotspotController.updateConfig: the profile in use takes the config's settings.
         override suspend fun saveConfig(c: HotspotConfig): HotspotConfig { val s = c.syncedProfiles(); saved = s; config = s; return s }
+        /** The access policy share applied live (HotspotController.applyAclAsync): how often, with which saved config. */
+        var aclApplies = 0
+        var aclAppliedWith: HotspotConfig? = null
+        override fun applyAcl() { aclApplies++; aclAppliedWith = config }
         override fun needsApply(c: HotspotConfig) = needsApplyFor(c)
         override suspend fun selectProfile(id: String): String? {
             selectAnswer?.let { return it }
@@ -217,6 +221,40 @@ class MgmtAgentOpsTest {
         assertEquals(MgmtProtocol.configRev(back), d.getString("rev"))
         assertEquals(host.config.ssid, back.profiles.first { it.id == inUse }.ssid)
         assertFalse(d.getJSONObject("config").has("futureKey"))
+    }
+
+    @Test fun configPutKeepsTheAccessPolicyAndAppliesItLive() {
+        val share = AclSamples.acl
+        val wanted = host.config.copy(acl = share)
+        val d = put(wanted).getJSONObject("data")
+        assertEquals(share, host.saved!!.acl)
+        // The answer is what the phone saved, share included, and its revision covers it.
+        assertEquals(share, ConfigStore.fromJson(d.getJSONObject("config")).acl)
+        assertEquals(MgmtProtocol.configRev(host.saved!!), d.getString("rev"))
+        assertTrue(d.getJSONObject("config").has("acl"))
+        // Applied at once (never with Apply), once the config is saved.
+        assertEquals(1, host.aclApplies)
+        assertEquals(share, host.aclAppliedWith!!.acl)
+        // Another change that leaves the share alone doesn't apply it again.
+        put(host.config.copy(ssid = "Field"))
+        assertEquals(1, host.aclApplies)
+        assertEquals(share, host.saved!!.acl)
+        // A share taken away is applied too (the engine drops its rules).
+        put(host.config.copy(acl = null))
+        assertEquals(2, host.aclApplies)
+        assertNull(host.saved!!.acl)
+    }
+
+    @Test fun configPutRefusesAMalformedAccessPolicy() {
+        val json = ConfigStore.toJson(host.config).put("acl", JSONObject(AclSamples.shareJson).apply {
+            getJSONArray("rules").getJSONObject(2).put("ports", org.json.JSONArray().put("25-x"))
+        })
+        val res = req("config.put", JSONObject().put("config", json).put("baseRev", MgmtProtocol.configRev(host.config)).toString())
+        assertEquals("invalid", errorCode(res))
+        val msg = res.getJSONObject("error").getString("message")
+        assertTrue(msg, msg.contains("acl: rule r3: port '25-x' must be a port (1-65535) or a range like 8000-8100"))
+        assertNull(host.saved)
+        assertEquals(0, host.aclApplies)
     }
 
     @Test fun configPutChecksEveryNetworkLikeTheNetworkEditor() {

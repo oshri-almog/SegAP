@@ -9,8 +9,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.oshri.multihotspot.data.ConfigStore
 import com.oshri.multihotspot.data.Prefs
+import com.oshri.multihotspot.engine.AclConf
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.engine.Capabilities
+import com.oshri.multihotspot.engine.ConfigWriter
 import com.oshri.multihotspot.engine.Engine
 import com.oshri.multihotspot.engine.EngineChoice
 import com.oshri.multihotspot.engine.EngineMode
@@ -191,8 +193,12 @@ object HotspotController {
         _config.value = c
         _engineMode.value = c.engineMode ?: EngineMode.AUTO
         store.save(c)
-        // USB links apply live (never with Apply): a link change, or access to a link, reaches the engine now.
-        appScope.launch { syncUsb(wait = true) }
+        // USB links apply live (never with Apply): a link change, or access to a link, reaches the engine now. So does
+        // the access policy (a new share, or a link it names changed).
+        appScope.launch {
+            syncUsb(wait = true)
+            syncAcl(wait = true)
+        }
     }
 
     /**
@@ -592,6 +598,11 @@ object HotspotController {
         }
         // The USB part follows the networks the hotspot now runs (they are what it protects and lets reach links).
         if (ok) syncUsb(wait = true)
+        // The start applied the access policy saved when it began; a share saved since goes in now.
+        if (ok) {
+            aclAppliedKnown = false
+            syncAcl(wait = true)
+        }
         return ok
     }
 
@@ -830,6 +841,7 @@ object HotspotController {
         _usb.value = u
         trackUsbOps(u)
         syncUsb(wait = false)
+        syncAcl(wait = false)
         // The management agent observes too: its telemetry carries the boards' readings (it refreshes once per report).
         Rc32Manager.onUsbStatus(u, _config.value, observed = appVisible || HotspotService.running || MgmtAgent.active)
         if (appVisible) probeBoards(u)
@@ -893,6 +905,52 @@ object HotspotController {
             }
         } finally {
             usbLock.unlock()
+        }
+    }
+
+    // ---- The access policy (the management server's; root engine only, applied live: mh_engine.sh "acl")
+
+    // The acl.conf the engine last accepted in this process (aclAppliedKnown false = not yet).
+    private val aclLock = Mutex()
+    private var aclApplied: String? = null
+    private var aclAppliedKnown = false
+    private var aclTriedText: String? = null
+    private var aclTriedAt = 0L
+
+    /** The share as the engine should run it now: resolved against the networks on the air ([AclConf.target]). */
+    private fun aclConfText(): String? = ConfigWriter.aclConf(
+        AclConf.target(_config.value, _applied.value, _status.value.state == EngineState.RUNNING)
+    )
+
+    /** The management server saved a new share: applied now, in the background (see [syncAcl]). */
+    fun applyAclAsync() {
+        appScope.launch { syncAcl(wait = true) }
+    }
+
+    /**
+     * Makes the engine run [aclConfText] when it changed since the engine last took it (or this process hasn't told
+     * it yet). Root only, and never while the hotspot starts or stops (a start writes the share itself and syncs
+     * again when it is done). [wait]: queue behind a change in progress; status polls skip instead. A failing apply
+     * is retried every 30 s at most.
+     */
+    private suspend fun syncAcl(wait: Boolean) {
+        if (_root.value != true || _busy.value != null) return
+        if (wait) aclLock.lock() else if (!aclLock.tryLock()) return
+        try {
+            val text = aclConfText()
+            if (aclAppliedKnown && text == aclApplied) return
+            val now = SystemClock.elapsedRealtime()
+            if (!wait && text == aclTriedText && aclTriedAt != 0L && now - aclTriedAt < 30_000) return
+            aclTriedText = text
+            aclTriedAt = now
+            val r = engine.aclApply(text)
+            if (r.ok && r.output.contains("OK")) {
+                aclApplied = text
+                aclAppliedKnown = true
+                aclTriedAt = 0L
+            }
+        } finally {
+            aclLock.unlock()
         }
     }
 

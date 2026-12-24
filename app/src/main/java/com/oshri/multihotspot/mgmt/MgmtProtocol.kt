@@ -22,10 +22,12 @@ object MgmtProtocol {
      * headers (HaLowRouter signed management); "usb.pair": prepares and pairs a board over its USB console. HaLowRouter
      * 1.10: "node.tunnel" (node.http through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered
      * when the server goes silent), "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob).
+     * "acl": the config's "acl" (this phone's share of the access policy) is enforced and the telemetry reports it
+     * (server/ACCESS-POLICY.md "What devices report"; the Shizuku engine as not applied: it has no firewall).
      */
     val CAPS = listOf(
         "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
-        "node.tunnel", "node.confirm", "node.blob",
+        "node.tunnel", "node.confirm", "node.blob", "acl",
     )
 
     /** Error codes of a failed `res`. */

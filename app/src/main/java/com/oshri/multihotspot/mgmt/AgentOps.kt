@@ -55,6 +55,12 @@ interface AgentHost {
     suspend fun saveConfig(c: HotspotConfig): HotspotConfig
 
     /**
+     * The saved config's access policy share changed: the root engine applies it now, in the background, without
+     * restarting the hotspot (HotspotController.applyAclAsync). What it applied is in the telemetry.
+     */
+    fun applyAcl()
+
+    /**
      * Whether what is on the air differs from [c]: a running hotspot that needs Apply changes
      * (HotspotController.needsApply), or a start or stop under way.
      */
@@ -241,6 +247,8 @@ class AgentOps(private val host: AgentHost) {
             )
         }
         val saved = host.saveConfig(candidate)
+        // The access policy never waits for Apply (it isn't part of needsApply).
+        if (saved.acl != now.acl) host.applyAcl()
         // What the phone saved (it may differ: the profile in use takes the settings, unreadable links are dropped).
         return savedConfig(saved).put("applied", !host.needsApply(saved))
     }

@@ -186,6 +186,11 @@ data class HotspotConfig(
     val activeProfile: String = "",
     /** RC32 boards on USB (root only). Shared by all profiles, like the networks; never part of the hotspot's own run. */
     val usbLinks: List<UsbLink> = emptyList(),
+    /**
+     * This phone's share of the management server's access policy (null: none). Applied live by the root engine,
+     * never with Apply (see [normalized]).
+     */
+    val acl: Acl? = null,
 ) {
     fun group(id: String): Group? = groups.firstOrNull { it.id == id }
 
@@ -316,7 +321,7 @@ fun HotspotConfig.active(): HotspotConfig {
  * Order-insensitive form of what the engine runs, so re-saving the same settings (or editing a network that is
  * switched off, or a profile's name) doesn't look like a change. 5 GHz is Shizuku-only.
  * USB links aren't part of the hotspot's run (the engine's USB part applies them live, without a restart), so they
- * and the link ids in a group's access list never ask for Apply.
+ * and the link ids in a group's access list never ask for Apply; nor does the access policy ([HotspotConfig.acl]).
  */
 fun HotspotConfig.normalized(): HotspotConfig {
     val a = active()
@@ -328,6 +333,8 @@ fun HotspotConfig.normalized(): HotspotConfig {
             .sortedWith(compareBy({ it.groupId }, { it.mac })),
         blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
         band5 = false, channel5 = 0, engineMode = null,
+        // The access policy applies live (mh_engine.sh "acl"): never a reason for Apply.
+        acl = null,
     )
 }
 
@@ -345,6 +352,7 @@ fun HotspotConfig.shizukuView(): HotspotConfig = active().copy(
     txPower = 0, bandwidth40 = false, macMode = MacMode.RANDOM, engineMode = null,
     channel = if (band5) 0 else channel, channel5 = if (band5) channel5 else 0,
     blockedMacs = blockedMacs.map { it.lowercase() }.sorted(),
+    acl = null,
 )
 
 /**
@@ -453,6 +461,12 @@ data class EngineStatus(
     val phoneHotspot: PhoneHotspotSupport? = null,
     /** [ShizukuConfigPrint] of the phone hotspot's live settings (Shizuku engine only). */
     val liveConfigPrint: String = "",
+    /** Root engine: the access policy share its firewall runs (its rev; null = none, e.g. the hotspot is off). */
+    val aclRev: String? = null,
+    /** "<rule id>: <why>" for parts of the share the engine couldn't apply now (a client without an address...). */
+    val aclSkipped: List<String> = emptyList(),
+    /** Why the engine couldn't apply the share at all ("" = it could). */
+    val aclError: String = "",
 ) {
     fun exit(groupId: String): ExitStatus? = exits.firstOrNull { it.groupId == groupId }
     fun subnet(groupId: String): SubnetStatus? = subnets.firstOrNull { it.groupId == groupId }
@@ -464,6 +478,7 @@ data class EngineStatus(
             val log = mutableListOf<String>()
             val exits = mutableListOf<ExitStatus>()
             val subnets = mutableListOf<SubnetStatus>()
+            val aclSkipped = mutableListOf<String>()
             var inLog = false
             for (raw in output.lineSequence()) {
                 val line = raw.trimEnd()
@@ -494,6 +509,8 @@ data class EngineStatus(
                             backendState = p[3].takeIf { it != "-" } ?: "", nodeIp = p[4],
                         )
                     }
+                    // ACL_SKIP <rule id>: <why>
+                    line.startsWith("ACL_SKIP ") -> line.removePrefix("ACL_SKIP ").trim().takeIf { it.isNotEmpty() }?.let { aclSkipped += it }
                     line.startsWith("SUBNET ") -> {
                         // SUBNET <group> <subnet> <approved 0|1> <tailscale backend state|->
                         val p = line.split(" ")
@@ -525,6 +542,8 @@ data class EngineStatus(
                             "CHANBW" -> s.copy(bandwidthMhz = v.toIntOrNull() ?: 0)
                             "TXPWR" -> s.copy(txPowerDbm = v.toIntOrNull())
                             "SHZ_CONF" -> s.copy(liveConfigPrint = v)
+                            "ACL_REV" -> s.copy(aclRev = v.trim().ifEmpty { null })
+                            "ACL_ERR" -> s.copy(aclError = v.trim())
                             "SHZ_MAXCLIENTS" -> s.copy(phoneHotspot = (s.phoneHotspot ?: PhoneHotspotSupport()).copy(maxClients = v == "1"))
                             "SHZ_BLOCK" -> s.copy(phoneHotspot = (s.phoneHotspot ?: PhoneHotspotSupport()).copy(blocking = v == "1"))
                             "SHZ_ISOLATION" -> s.copy(phoneHotspot = (s.phoneHotspot ?: PhoneHotspotSupport()).copy(isolation = v == "1"))
@@ -536,7 +555,7 @@ data class EngineStatus(
                     }
                 }
             }
-            return s.copy(clients = clients, log = log, exits = exits, subnets = subnets)
+            return s.copy(clients = clients, log = log, exits = exits, subnets = subnets, aclSkipped = aclSkipped.distinct())
         }
     }
 }
