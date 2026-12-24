@@ -346,6 +346,27 @@
         "ports": [
           "53"
         ]
+      },
+      {
+        "id": "r14",
+        "action": "deny",
+        "src": [
+          {
+            "cidr": "192.168.16.0/20"
+          }
+        ],
+        "dst": [
+          {
+            "self": true
+          },
+          {
+            "internet": true
+          }
+        ],
+        "proto": "tcp",
+        "ports": [
+          "22"
+        ]
       }
     ]
   }

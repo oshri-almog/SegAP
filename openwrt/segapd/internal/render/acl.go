@@ -23,8 +23,10 @@ import (
 //     ahead of every zone's chain: where its subnet holds one of SegAP's networks or links, that part becomes a rule
 //     in that zone's chain (in order) and the '*' rule leaves the subnet out;
 //   - the router enforces only pairs with a side of its own (a network or a link): the internet or the router as a
-//     source, or a pair between two outside addresses, is skipped and reported, as are networks and links it doesn't
-//     have (or that are off or unplugged) and pairs inside one network (its devices talk through the access point).
+//     source, or a pair between two outside addresses, is skipped and reported (from an outside subnet that holds some
+//     of SegAP's networks to the router, the internet or another address, only those networks' parts are kept), as
+//     are networks and links it doesn't have (or that are off or unplugged) and pairs inside one network (its devices
+//     talk through the access point).
 //
 // What else follows from an allow: a network sent to the tailnet is routed there and masqueraded as with tailnet
 // access (only the allowed traffic passes fw4); a network or link sent into a board that is the router passes
@@ -182,12 +184,57 @@ func isTailnet(s config.AclSelector) bool {
 	return s.Kind == config.AclCIDR && ok && config.Overlaps(ip, pfx, t, 10)
 }
 
-// aclPair is the sections of one source x destination pair, or why the router skips it.
-func (r *renderer) aclPair(rule *config.AclRule, s, d config.AclSelector) ([]aclPart, string) {
+// aclPair is the sections of one source x destination pair, and why the router skips it (or part of it).
+func (r *renderer) aclPair(rule *config.AclRule, s, d config.AclSelector) ([]aclPart, []string) {
 	src, why := r.aclSource(s)
 	if why != "" {
-		return nil, why
+		return nil, []string{why}
 	}
+	if src.local || d.Kind == config.AclGroup || d.Kind == config.AclLink {
+		parts, why := r.aclTo(rule, src, d)
+		switch {
+		case why != "":
+			return nil, []string{why}
+		case src.local:
+			return parts, nil
+		}
+		return r.aclSplit(parts[0], src, d)
+	}
+	// From an outside subnet to the router itself, the internet or another address: only the parts of the subnet that
+	// are SegAP's networks and links (the rest is the router's own traffic, not SegAP's).
+	sip, spfx, _ := config.ParseCIDR(src.cidr)
+	var out []aclPart
+	var whys []string
+	rest := true
+	for _, l := range r.aclLocals() {
+		hit := false
+		for _, n := range l.nets {
+			if nip, npfx, ok := config.ParseCIDR(n); ok && config.Overlaps(sip, spfx, nip, npfx) {
+				hit = true
+				rest = rest && spfx < npfx
+			}
+		}
+		if !hit {
+			continue
+		}
+		parts, why := r.aclTo(rule, aclEnd{local: true, zone: l.zone, iface: l.iface, group: l.group, link: l.link, ip: []string{src.cidr}}, d)
+		if why != "" {
+			whys = append(whys, why)
+		}
+		out = append(out, parts...)
+	}
+	switch {
+	case len(out) == 0 && len(whys) == 0:
+		whys = append(whys, "neither side is a network or HaLow link of this router")
+	case rest:
+		whys = append(whys, "the part of "+src.cidr+" outside this router's networks and links is left out")
+	}
+	return out, whys
+}
+
+// aclTo is the sections from src (one of SegAP's zones, or an outside subnet into a network or link: its '*' rule,
+// which aclSplit finishes) to d, or why the router skips the pair.
+func (r *renderer) aclTo(rule *config.AclRule, src aclEnd, d config.AclSelector) ([]aclPart, string) {
 	p := aclPart{src: src.zone, srcMAC: src.mac, srcIP: src.ip, srcIface: src.iface}
 	switch d.Kind {
 	case config.AclGroup:
@@ -213,35 +260,28 @@ func (r *renderer) aclPair(rule *config.AclRule, s, d config.AclSelector) ([]acl
 		if d.CIDR != "" {
 			p.destIP = []string{d.CIDR}
 		}
-	default:
-		if !src.local {
-			return nil, "neither side is a network or HaLow link of this router"
+	case config.AclSelf:
+	case config.AclInternet:
+		var zones []string
+		if src.group != "" {
+			zones = r.tsUplinkZones(r.c.Group(src.group))
+		} else if z := r.autoZone(); z != "" {
+			zones = []string{z}
 		}
-		switch d.Kind {
-		case config.AclSelf:
-			return []aclPart{p}, ""
-		case config.AclInternet:
-			var zones []string
-			if src.group != "" {
-				zones = r.tsUplinkZones(r.c.Group(src.group))
-			} else if z := r.autoZone(); z != "" {
-				zones = []string{z}
-			}
-			if len(zones) == 0 {
-				return nil, "the router has no firewall zone for its uplinks"
-			}
-			var out []aclPart
-			for _, z := range zones {
-				q := p
-				q.dest = z
-				for _, n := range aclNotInternet {
-					q.destIP = append(q.destIP, "!"+n)
-				}
-				out = append(out, q)
-			}
-			return out, ""
+		if len(zones) == 0 {
+			return nil, "the router has no firewall zone for its uplinks"
 		}
-		// the tailnet, another address
+		var out []aclPart
+		for _, z := range zones {
+			q := p
+			q.dest, q.destIP = z, nil
+			for _, n := range aclNotInternet {
+				q.destIP = append(q.destIP, "!"+n)
+			}
+			out = append(out, q)
+		}
+		return out, ""
+	default: // the tailnet, another address
 		if rule.Allow() && isTailnet(d) {
 			switch {
 			case src.group != "":
@@ -251,14 +291,14 @@ func (r *renderer) aclPair(rule *config.AclRule, s, d config.AclSelector) ([]acl
 			}
 		}
 		p.dest, p.destIP = "*", []string{d.CIDR}
-		return []aclPart{p}, ""
 	}
-	if src.local {
-		return []aclPart{p}, ""
-	}
-	// An outside source: fw4 matches src '*' in its forward chain, before every zone's chain. The parts of its subnet
-	// that are SegAP's networks or links become rules in their zones' chains (in order), and the '*' rule leaves
-	// them out.
+	return []aclPart{p}, ""
+}
+
+// aclSplit finishes an outside source's rule into a network or link. fw4 matches src '*' in its forward chain, before
+// every zone's chain: the parts of the subnet that are SegAP's networks or links become rules in their zones' chains
+// (in order), and the '*' rule leaves them out.
+func (r *renderer) aclSplit(p aclPart, src aclEnd, d config.AclSelector) ([]aclPart, []string) {
 	sip, spfx, _ := config.ParseCIDR(src.cidr)
 	var out []aclPart
 	var neg []string
@@ -290,9 +330,9 @@ func (r *renderer) aclPair(rule *config.AclRule, s, d config.AclSelector) ([]acl
 		out = append(out, q)
 	}
 	if len(out) == 0 {
-		return nil, "its source is inside the destination"
+		return nil, []string{"its source is inside the destination"}
 	}
-	return out, ""
+	return out, nil
 }
 
 // aclRender makes the share's sections (r.acl) and the plan's report (p.Acl).
@@ -317,10 +357,9 @@ func (r *renderer) aclRender() {
 	for _, rule := range acl.Rules {
 		for _, s := range rule.Src {
 			for _, d := range rule.Dst {
-				parts, why := r.aclPair(rule, s, d)
-				if why != "" {
+				parts, whys := r.aclPair(rule, s, d)
+				for _, why := range whys {
 					skip(rule.ID, why)
-					continue
 				}
 				for _, p := range parts {
 					if len(rules) >= MaxAclSections {

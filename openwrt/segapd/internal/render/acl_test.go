@@ -2,6 +2,8 @@ package render
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -187,6 +189,31 @@ func TestAclOutsideSourceSplitsAtSegapsNetworks(t *testing.T) {
 	}
 }
 
+// From an outside subnet to the router, the internet or another address: only the parts that are SegAP's networks and
+// links (the rest would be the router's own traffic).
+func TestAclOutsideSourceToTheRouterKeepsSegapsParts(t *testing.T) {
+	c := aclConfig(t, nil, `{"rules":[{"id":"o","action":"deny","src":[{"cidr":"192.168.16.0/20"}],"dst":[{"self":true},{"tailnet":"100.64.0.0/10"}]},
+	 {"id":"p","action":"allow","src":[{"cidr":"192.168.20.0/25"}],"dst":[{"internet":true}]}]}`)
+	p := Render(c, aclRouter())
+	var got []string
+	for _, s := range aclSections(p) {
+		got = append(got, get(s, "name")+": "+get(s, "src")+" "+get(s, "src_ip")+" > "+get(s, "dest")+" "+get(s, "dest_ip"))
+	}
+	want := []string{
+		"SegAP ACL o: sg_g2 192.168.16.0/20 >  ",
+		"SegAP ACL o: sg_g3 192.168.16.0/20 >  ",
+		"SegAP ACL o: sg_g2 192.168.16.0/20 > * 100.64.0.0/10",
+		"SegAP ACL o: sg_g3 192.168.16.0/20 > * 100.64.0.0/10",
+		"SegAP ACL p: sg_g2 192.168.20.0/25 > wan !10.0.0.0/8 !172.16.0.0/12 !192.168.0.0/16 !100.64.0.0/10 !169.254.0.0/16",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sections:\n%s", strings.Join(got, "\n"))
+	}
+	if !reflect.DeepEqual(p.Acl.Skipped, []string{"o: the part of 192.168.16.0/20 outside this router's networks and links is left out"}) {
+		t.Fatalf("skipped %v", p.Acl.Skipped)
+	}
+}
+
 func TestAclClientSetsAreSharedAndNamedInOrder(t *testing.T) {
 	c := aclConfig(t, nil, `{"rules":[
 	 {"id":"a","action":"allow","src":[{"group":"g2"}],"dst":[{"group":"g1","mac":"aa:bb:cc:00:00:05"},{"group":"g1","mac":"aa:bb:cc:00:00:01"}]},
@@ -280,5 +307,36 @@ func TestAclNamesFitFw4(t *testing.T) {
 	}
 	if n := AclSetName(MaxAclSections); len(n) > 31 || !strings.HasPrefix(n, "segap_acl_c") || strings.HasPrefix(AclName(1), "segap_acl_c") {
 		t.Fatal(n)
+	}
+}
+
+// The golden case's report (the lite edition checks the same list: test/lite/unit.lua).
+var aclBasicSkipped = []string{
+	"r8: network g4 is switched off",
+	"r8: network g9 isn't on this router",
+	"r9: the internet can't be a source",
+	"r9: the router itself can't be a source",
+	"r10: both sides are on network g1: its devices reach each other directly, not through the firewall",
+	"r12: neither side is a network or HaLow link of this router",
+	"r14: the part of 192.168.16.0/20 outside this router's networks and links is left out",
+}
+
+func TestAclGoldenReport(t *testing.T) {
+	dir := filepath.Join("..", "..", "testdata", "golden", "acl-basic")
+	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	si, err := LoadSysInfo(filepath.Join(dir, "sysinfo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Render(c, si)
+	if p.Acl.Rev != "7.3f2a" || p.Acl.Rules != 14 || p.Acl.Sections != 16 || !reflect.DeepEqual(p.Acl.Skipped, aclBasicSkipped) {
+		t.Fatalf("rev %q rules %d sections %d skipped:\n%s", p.Acl.Rev, p.Acl.Rules, p.Acl.Sections, strings.Join(p.Acl.Skipped, "\n"))
 	}
 }
