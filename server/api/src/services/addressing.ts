@@ -101,8 +101,8 @@ async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: 
   return { ...base, result: "renumbered", moves: r.moves, message };
 }
 
-/** After renumbering, the applied access policy is applied again (its shares and grants name subnets). */
-async function reapplyPolicy(ctx: Ctx, userId: string | null): Promise<boolean> {
+/** After renumbering (or a config set changed networks), the applied access policy is applied again (its shares and grants name subnets and network ids). */
+export async function reapplyPolicy(ctx: Ctx, userId: string | null): Promise<boolean> {
   const st = await one<{ applied_rev: string | null; applied_by: string | null }>(ctx.db, "SELECT applied_rev, applied_by FROM access_policy_state WHERE id = 1");
   const who = userId ?? st?.applied_by ?? null;
   if (!st?.applied_rev || !who) return false;

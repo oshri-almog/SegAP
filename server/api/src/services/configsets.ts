@@ -21,7 +21,7 @@ import {
 import { exec, iso, many, one, tx, type Queryable } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { pool } from "../pool.js";
-import { keepAddressing } from "./addressing.js";
+import { keepAddressing, reapplyPolicy } from "./addressing.js";
 import { latestRow, pushDeviceConfig } from "./configs.js";
 import { keepShare } from "./policy.js";
 import * as setunits from "./setunits.js";
@@ -76,6 +76,19 @@ export function clearDoc(ring: KeyRing, doc: unknown): ConfigSetDoc {
 const encDoc = (ring: KeyRing, doc: ConfigSetDoc) => JSON.stringify(encryptSecrets(ring, doc, PATHS));
 
 /** A SegAP device as config sets see it: which set it follows and what the merge needs. */
+const NETWORK_CHANGE = /^network ".*" (added|removed|taken over|kept as)/;
+let policyTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Re-applies the applied access policy once, a few seconds after the last set push that changed networks. */
+function reapplyPolicySoon(ctx: Ctx, userId: string | null): void {
+  if (policyTimer) clearTimeout(policyTimer);
+  policyTimer = setTimeout(() => {
+    policyTimer = null;
+    void reapplyPolicy(ctx, userId).catch((e: unknown) => ctx.log.warn({ err: e }, "config set: re-applying the access policy failed"));
+  }, 5_000);
+  policyTimer.unref?.();
+}
+
 export interface MemberRow {
   id: string;
   name: string;
@@ -264,8 +277,26 @@ async function syncNow(ctx: Ctx, deviceId: string, opts: SyncOptions, attempt: n
   void ctx.live.pushDevice(deviceId);
   try {
     const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, deviceId, desired, row!.rev, opts.userId, `config set ${set.name} (rev ${set.rev})`);
-    const message = res.applied ? null : "saved; the hotspot takes it at its next start (Restart the hotspot)";
+    // Linked: the set takes effect. A phone saves what its running hotspot can't change live and takes it at its next
+    // start: restart it (as the address plan does); a router applies at once.
+    let message: string | null = null;
+    const engine = ((d.last_tel?.["phone"] as Json | undefined)?.["engine"] ?? null) as Json | null;
+    if (!res.applied && d.platform !== "openwrt") {
+      if (engine?.["state"] === "RUNNING") {
+        try {
+          await ctx.agents.request(deviceId, "hotspot.start", {}, 90_000);
+          message = "the hotspot restarted with the set's changes";
+        } catch (e) {
+          message = `saved; restart the hotspot to use the set's changes (${errText(e)})`;
+        }
+      } else {
+        message = "saved; the hotspot takes it at its next start";
+      }
+    }
     await saveState(ctx.db, deviceId, { setId: set.id, status: "in-sync", message, managed: r.managed, appliedRev: set.rev, desiredHash: hash, failedHash: null, synced: true });
+    // networks added, removed, taken over or kept as the device's own: the access policy names them (by name, id and
+    // subnet): applied again once the pushes settle
+    if (r.summary.some((l) => NETWORK_CHANGE.test(l))) reapplyPolicySoon(ctx, opts.userId);
     await audit(ctx.db, { userId: opts.userId, action: "configset.device.sync", targetType: "device", targetId: deviceId,
       summary: `${d.name}: config set ${set.name} rev ${set.rev}: ${r.summary.join("; ") || "server keys"}`.slice(0, 500),
       details: { setId: set.id, rev: set.rev, summary: r.summary, rev_after: res.rev } });
