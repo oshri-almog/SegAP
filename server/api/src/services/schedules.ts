@@ -171,7 +171,7 @@ export class ScheduleRunner {
     const n = (k: string) => results.filter((x) => x === k).length;
     await exec(ctx.db, "UPDATE schedule_state SET reached = $3 WHERE set_id = $1 AND schedule_id = $2", [set.id, s.id, n("done")]);
     await audit(ctx.db, { userId: null, action: "schedule.edge", targetType: "config_set", targetId: set.id,
-      summary: `config set ${set.name}: schedule ${s.name} ${open ? "opened" : "closed"} (${what(s, open)}): ${n("done")} devices reached, ${n("waiting")} waiting (offline)` +
+      summary: `config set ${set.name}: schedule ${s.name} ${open ? "opened" : "closed"} (${what(s, open, storedDoc.activeProfile)}): ${n("done")} devices reached, ${n("waiting")} waiting (offline)` +
         `${n("skipped") ? `, ${n("skipped")} skipped` : ""}${n("failed") ? `, ${n("failed")} failed` : ""}`,
       details: { scheduleId: s.id, open, at: at.toISOString(), done: n("done"), waiting: n("waiting"), skipped: n("skipped"), failed: n("failed") } });
     // a network's state and a profile window are part of the merge: the devices' set state follows (nothing is pushed when it matches)
@@ -182,11 +182,12 @@ export class ScheduleRunner {
   }
 }
 
-function what(s: Sched, open: boolean): string {
+function what(s: Sched, open: boolean, setProfile: string | null): string {
   const t = s.target;
   if (t.kind === "hotspot") return open ? "hotspot on" : "hotspot off";
   if (t.kind === "network") return `network ${t.network} ${open ? "on" : "off"}`;
-  return open ? `profile ${t.profile}` : "back to the set's profile";
+  if (open) return `profile ${t.profile}`;
+  return setProfile ? `back to the set's profile ${setProfile}` : "back to the profile each device used before";
 }
 
 /**
@@ -225,7 +226,7 @@ export async function atHello(ctx: Ctx, deviceId: string): Promise<void> {
     }
     await recordDevice(ctx, deviceId, f.setId, s.id, r.edge_at, result, prev);
     await audit(ctx.db, { userId: null, action: "schedule.catchup", targetType: "device", targetId: deviceId,
-      summary: `${d.name}: schedule ${s.name} of config set ${set.name} (${what(s, r.open)}) after it came back: ${result}` });
+      summary: `${d.name}: schedule ${s.name} of config set ${set.name} (${what(s, r.open, doc.activeProfile)}) after it came back: ${result}` });
   }
 }
 
