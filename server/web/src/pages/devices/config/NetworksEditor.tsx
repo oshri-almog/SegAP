@@ -30,6 +30,7 @@ import {
 } from "../../../lib/phoneConfig";
 import type { RouterUplink } from "../../../lib/telemetry";
 import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow } from "./shared";
+import { FromSetBadge } from "../../config/FromSetBadge";
 
 /** Problems this edit brings (the app's GroupEditScreen.save checks; on a router also its uplink). */
 function groupSaveProblems(before: PhoneConfig, candidate: PhoneConfig, g: PhoneGroup, router: boolean): string[] {
@@ -52,11 +53,14 @@ function GroupForm({
   onCancel,
   router,
   uplinks,
+  lockedBy = null,
 }: {
   config: PhoneConfig;
   initial: PhoneGroup;
   isNew: boolean;
   readOnly: boolean;
+  /** The config set this network comes from (locked here), or null. */
+  lockedBy?: string | null;
   onSave: (c: PhoneConfig) => void;
   onCancel: () => void;
   router: boolean;
@@ -114,6 +118,11 @@ function GroupForm({
 
   return (
     <Stack gap="sm">
+      {lockedBy && (
+        <Text size="sm" c="dimmed">
+          This network comes from the config set {lockedBy}: it is locked here. Change it in the set (Global config); the device keeps its subnet.
+        </Text>
+      )}
       <Problems problems={problems} />
       {warnings.length > 0 && (
         <Text size="sm" c="orange">
@@ -299,8 +308,10 @@ function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: Phon
   );
 }
 
-export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [] }: EditorProps) {
+export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed }: EditorProps) {
   const [editing, setEditing] = useState<{ group: PhoneGroup; isNew: boolean } | null>(null);
+  // a network of a config set: locked here, changed in the set
+  const locked = (g: PhoneGroup) => !!managed?.networks.has(g.id);
   const leases = new Map<string, number>();
   for (const l of config.staticLeases) leases.set(l.groupId, (leases.get(l.groupId) ?? 0) + 1);
 
@@ -344,7 +355,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
               <Switch
                 size="sm"
                 checked={g.enabled}
-                disabled={readOnly}
+                disabled={readOnly || locked(g)}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => onChange({ ...config, groups: config.groups.map((x) => (x.id === g.id ? { ...x, enabled: e.currentTarget.checked } : x)) })}
                 aria-label={`Switch ${g.name}`}
@@ -356,9 +367,12 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             header: "Network",
             render: (g) => (
               <Stack gap={0}>
-                <Text size="sm" fw={500}>
-                  {g.name}
-                </Text>
+                <Group gap={6} wrap="nowrap">
+                  <Text size="sm" fw={500}>
+                    {g.name}
+                  </Text>
+                  {locked(g) && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
+                </Group>
                 <Text size="xs" c="dimmed">
                   {g.id} · password {isMasked(g.password) ? "hidden" : `${g.password.length} chars`}
                 </Text>
@@ -381,12 +395,12 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             align: "right",
             render: (g) => (
               <Group gap={4} justify="flex-end" wrap="nowrap" onClick={(e) => e.stopPropagation()}>
-                <Tooltip label={readOnly ? "View" : "Edit"} withArrow>
+                <Tooltip label={readOnly || locked(g) ? "View" : "Edit"} withArrow>
                   <ActionIcon variant="subtle" onClick={() => setEditing({ group: g, isNew: false })} aria-label="Edit">
                     <IconPencil size={16} />
                   </ActionIcon>
                 </Tooltip>
-                {!readOnly && config.groups.length > 1 && (
+                {!readOnly && !locked(g) && config.groups.length > 1 && (
                   <Tooltip label="Delete" withArrow>
                     <ActionIcon variant="subtle" color="red" onClick={() => remove(g)} aria-label="Delete">
                       <IconTrash size={16} />
@@ -403,7 +417,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
         onClose={() => setEditing(null)}
         position="right"
         size="lg"
-        title={editing ? (editing.isNew ? "New network" : `${readOnly ? "" : "Edit "}${editing.group.name}`) : ""}
+        title={editing ? (editing.isNew ? "New network" : `${readOnly || locked(editing.group) ? "" : "Edit "}${editing.group.name}`) : ""}
       >
         {editing && (
           <GroupForm
@@ -411,7 +425,8 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             config={config}
             initial={editing.group}
             isNew={editing.isNew}
-            readOnly={readOnly}
+            readOnly={readOnly || (!editing.isNew && locked(editing.group))}
+            lockedBy={!editing.isNew && locked(editing.group) ? managed?.setName ?? null : null}
             router={router}
             uplinks={uplinks}
             onCancel={() => setEditing(null)}

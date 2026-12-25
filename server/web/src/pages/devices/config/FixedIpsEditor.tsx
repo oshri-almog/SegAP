@@ -8,7 +8,8 @@ import { DASH } from "../../../lib/format";
 import { inSubnet, networkCidr, normalizeMac, parseIpv4 } from "../../../lib/ipv4";
 import type { PhoneConfig, StaticLease } from "../../../lib/phoneConfig";
 import type { HotspotClient } from "../../../lib/telemetry";
-import type { EditorProps } from "./shared";
+import { type EditorProps, hasMac } from "./shared";
+import { FromSetBadge } from "../../config/FromSetBadge";
 
 /** The add/edit dialog's checks (FixedIpsTab / GroupEditScreen). */
 export function leaseProblem(config: PhoneConfig, l: StaticLease, editingMac: string | null): string | null {
@@ -90,7 +91,7 @@ function LeaseModal({
   );
 }
 
-export function FixedIpsEditor({ config, onChange, readOnly, clients }: EditorProps & { clients: HotspotClient[] }) {
+export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }: EditorProps & { clients: HotspotClient[] }) {
   const [editing, setEditing] = useState<{ lease: StaticLease | null } | null>(null);
   const groupName = (id: string) => config.groups.find((g) => g.id === id)?.name ?? config.usbLinks.find((u) => u.id === id)?.name ?? `${id} (deleted)`;
   const order = new Map(config.groups.map((g, i) => [g.id, i]));
@@ -122,7 +123,17 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients }: EditorPr
         empty={<Empty title="No fixed IPs">Add one to give a device (a printer, a camera…) the same address every time.</Empty>}
         columns={[
           { key: "ip", header: "IP", render: (l) => <Mono>{l.ip}</Mono>, sort: (l) => parseIpv4(l.ip) },
-          { key: "label", header: "Label", render: (l) => l.label || <Text size="sm" c="dimmed">{DASH}</Text>, sort: (l) => l.label },
+          {
+            key: "label",
+            header: "Label",
+            render: (l) => (
+              <Group gap={6} wrap="nowrap">
+                {l.label || <Text size="sm" c="dimmed">{DASH}</Text>}
+                {hasMac(managed?.fixed, l.mac) && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
+              </Group>
+            ),
+            sort: (l) => l.label,
+          },
           { key: "mac", header: "MAC", render: (l) => <Mono>{l.mac}</Mono>, sort: (l) => l.mac },
           { key: "net", header: "Network", render: (l) => groupName(l.groupId), sort: (l) => (order.get(l.groupId) ?? 99) * 1e10 + (parseIpv4(l.ip) ?? 0) },
           {
@@ -130,7 +141,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients }: EditorPr
             header: "",
             align: "right",
             render: (l) =>
-              !readOnly && (
+              !readOnly && !hasMac(managed?.fixed, l.mac) && (
                 <Group gap={4} justify="flex-end" wrap="nowrap">
                   <ActionIcon variant="subtle" onClick={() => setEditing({ lease: l })} aria-label="Edit">
                     <IconPencil size={16} />
@@ -148,7 +159,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients }: EditorPr
   );
 }
 
-export function BlockedEditor({ config, onChange, readOnly, clients, router = false }: EditorProps & { clients: HotspotClient[] }) {
+export function BlockedEditor({ config, onChange, readOnly, clients, router = false, managed }: EditorProps & { clients: HotspotClient[] }) {
   const [mac, setMac] = useState("");
   const normalized = normalizeMac(mac);
   const already = normalized !== null && config.blockedMacs.some((m) => normalizeMac(m) === normalized);
@@ -207,13 +218,22 @@ export function BlockedEditor({ config, onChange, readOnly, clients, router = fa
         empty={<Empty title="No blocked devices">Block a device to keep it off every network of this {router ? "router" : "phone"}.</Empty>}
         columns={[
           { key: "mac", header: "MAC", render: (m) => <Mono>{m}</Mono>, sort: (m) => m },
-          { key: "name", header: "Seen as", render: (m) => names.get(normalizeMac(m)) ?? <Text size="sm" c="dimmed">{DASH}</Text> },
+          {
+            key: "name",
+            header: "Seen as",
+            render: (m) => (
+              <Group gap={6} wrap="nowrap">
+                {names.get(normalizeMac(m)) ?? <Text size="sm" c="dimmed">{DASH}</Text>}
+                {hasMac(managed?.blocked, m) && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
+              </Group>
+            ),
+          },
           {
             key: "actions",
             header: "",
             align: "right",
             render: (m) =>
-              !readOnly && (
+              !readOnly && !hasMac(managed?.blocked, m) && (
                 <Tooltip label="Unblock" withArrow>
                   <ActionIcon variant="subtle" color="red" onClick={() => onChange({ ...config, blockedMacs: config.blockedMacs.filter((x) => x !== m) })} aria-label="Unblock">
                     <IconTrash size={16} />

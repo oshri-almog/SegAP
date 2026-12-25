@@ -1,14 +1,31 @@
-import { ActionIcon, Button, Group, Modal, Paper, Stack, Text, TextInput, Textarea, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Group, Modal, Paper, Select, Stack, Text, TextInput, Textarea, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconBuilding, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import type { Site } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { Link } from "react-router";
 import { api, seg } from "../../api/client";
 import { notifySuccess } from "../../api/errors";
 import { qk, useSites } from "../../api/hooks";
 import { DataTable } from "../../components/DataTable";
 import { Empty, PageHeader, QueryView } from "../../components/common";
+import { cfgKeys, useConfigSetViews, useConfigSets } from "../../api/configSets";
+
+/**
+ * Each site's config set, from the sets' views (a set lists the sites that name it); a site without one follows the
+ * default set. Absent from the map: the default.
+ */
+function useSiteSets(): { sets: { id: string; name: string; isDefault: boolean }[] | null; bySite: Map<string, string> } {
+  const sets = useConfigSets();
+  const views = useConfigSetViews((sets.data ?? []).map((s) => s.id));
+  const bySite = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const q of views) for (const site of q.data?.set.members.sites ?? []) m.set(site.id, q.data!.set.id);
+    return m;
+  }, [views]);
+  return { sets: sets.data ?? null, bySite };
+}
 
 function SiteModal({ site, onClose }: { site: Site | null; onClose: () => void }) {
   const qc = useQueryClient();
@@ -51,6 +68,33 @@ function SiteModal({ site, onClose }: { site: Site | null; onClose: () => void }
 export function SitesPage() {
   const sites = useSites();
   const qc = useQueryClient();
+  const siteSets = useSiteSets();
+  const setSite = useMutation({
+    mutationFn: (v: { site: Site; setId: string | null }) => api.put(`/sites/${seg(v.site.id)}/config-set`, { setId: v.setId }),
+    onSuccess: (_r, v) => {
+      void qc.invalidateQueries({ queryKey: cfgKeys.all });
+      void qc.invalidateQueries({ queryKey: ["devices", "config-set"] });
+      void qc.invalidateQueries({ queryKey: ["nodes", "config-set"] });
+      const name = v.setId ? siteSets.sets?.find((x) => x.id === v.setId)?.name : null;
+      notifySuccess(name ? `${v.site.name} follows the set ${name} now.` : `${v.site.name} follows the default set now.`, "Site's config set changed");
+    },
+  });
+  const chooseSet = (s: Site, value: string | null) => {
+    const setId = value || null;
+    if (setId === (siteSets.bySite.get(s.id) ?? null)) return;
+    const name = setId ? siteSets.sets?.find((x) => x.id === setId)?.name ?? "the set" : "the default set";
+    modals.openConfirmModal({
+      title: `${s.name}: follow ${name}?`,
+      children: (
+        <Text size="sm">
+          Its {s.deviceCount} device(s) and {s.nodeCount} unit(s) that follow their site's set get {name} at once, and lose the items of the set they followed.
+          Devices and units with a set of their own keep it.
+        </Text>
+      ),
+      labels: { confirm: "Change", cancel: "Cancel" },
+      onConfirm: () => setSite.mutate({ site: s, setId }),
+    });
+  };
   const [editing, setEditing] = useState<{ site: Site | null } | null>(null);
   const remove = useMutation({
     mutationFn: (id: string) => api.del(`/sites/${seg(id)}`),
@@ -105,6 +149,23 @@ export function SitesPage() {
                 { key: "notes", header: "Notes", render: (s) => <Text size="sm" lineClamp={2}>{s.notes || "—"}</Text> },
                 { key: "devices", header: "Devices", render: (s) => s.deviceCount, sort: (s) => s.deviceCount, align: "right" },
                 { key: "nodes", header: "Units", render: (s) => s.nodeCount, sort: (s) => s.nodeCount, align: "right" },
+                ...(siteSets.sets
+                  ? [{
+                      key: "set",
+                      header: "Config set",
+                      render: (s: Site) => (
+                        <Select
+                          size="xs"
+                          aria-label={`Config set of ${s.name}`}
+                          data={[{ value: "", label: "Default set" }, ...siteSets.sets!.map((x) => ({ value: x.id, label: x.name }))]}
+                          value={siteSets.bySite.get(s.id) ?? ""}
+                          onChange={(v) => chooseSet(s, v)}
+                          allowDeselect={false}
+                          w={200}
+                        />
+                      ),
+                    }]
+                  : []),
                 {
                   key: "actions",
                   header: "",
@@ -129,6 +190,14 @@ export function SitesPage() {
           )}
         </QueryView>
       </Paper>
+      {siteSets.sets && (
+        <Text size="xs" c="dimmed" mt="sm">
+          A site's config set is followed by its devices and units that have no set of their own; "Default set" follows the default.{" "}
+          <Anchor component={Link} to="/config" size="xs">
+            Global config
+          </Anchor>
+        </Text>
+      )}
       {editing && <SiteModal site={editing.site} onClose={() => setEditing(null)} />}
     </>
   );

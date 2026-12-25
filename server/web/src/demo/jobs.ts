@@ -8,7 +8,7 @@
  * like a firmware install on a unit's page).
  */
 import {
-  CONFIRM_S_DEFAULT, JOB_UNIT_FINAL, JOB_UNIT_OK, NETWORK_TIMER_GAP_S, ROTATE_SECRETS, SECRET_MASK, TEMPLATE_SECRET_PATHS, applyNetworkChange,
+  CONFIRM_S_DEFAULT, JOB_KINDS, JOB_UNIT_FINAL, JOB_UNIT_OK, NETWORK_TIMER_GAP_S, ROTATE_SECRETS, SECRET_MASK, TEMPLATE_SECRET_PATHS, applyNetworkChange,
   getPath, guardHits, leafPaths, networkChangeProblems, networkChangeSchema, networkPaths, networkTimers, stationsFirst, subnetOf, templatePathProblem,
   unacknowledged, wavesOf, type FirmwarePlan, type FirmwarePlanUnit, type GuardHit, type JobCounts, type JobDetail, type JobKind, type JobLogEntry,
   type JobPhase, type JobState, type JobSummary, type JobUnit, type JobUnitRole, type JobUnitState, type NetworkChange, type NetworkJobPlan,
@@ -54,7 +54,12 @@ interface ScriptUnit {
   fwBefore: string | null;
   fwAfter: string | null;
   steps: Step[];
+  /** A mesh job: the unit's role in the mesh (its job role is "ap" for a gateway, "station" for a point). */
+  meshRole?: "gateway" | "point";
 }
+
+/** The job kind of a mesh's apply: "mesh" where the contract lists it, else filed as a network change. */
+const MESH_KIND = ((JOB_KINDS as readonly string[]).includes("mesh") ? "mesh" : "network") as JobKind;
 
 interface JobStep {
   at: number;
@@ -290,7 +295,8 @@ export class DemoJobs {
       message: s?.message ?? (state === "waiting" ? (j.kind === "network" ? "waits for the stations before it" : "waits for the wave before it") : null),
       fwBefore: u.fwBefore, fwAfter: j.kind === "firmware" ? (final ? u.fwAfter : null) : null, relay: null,
       verifiedAt: iso(verified?.at), startedAt: iso(first?.at), finishedAt: final ? iso(s?.at) : null,
-    };
+      ...(u.meshRole ? { data: { meshRole: u.meshRole } } : {}),
+    } as JobUnit;
   }
 
   summary(j: ScriptJob, now = Date.now()): JobSummary {
@@ -601,6 +607,67 @@ export class DemoJobs {
       log: [{ at: now, nodeId: null, level: "info", message: `stations first (${plan.stations.length}), then ${ap.name}` }],
     });
     return ok({ job: this.detail(job, now) });
+  }
+
+  /**
+   * A mesh job (Global config → a mesh's Apply, configsets.ts): like a network job with the gateways in the AP's
+   * place: the points first with the longer revert timer, the gateways last, every unit confirmed once all are back.
+   * The units keep the network job's roles ("ap" for a gateway, "station" for a point) with `data.meshRole`.
+   */
+  startMesh(o: { title: string; meshId: string; rev: number; points: { nodeId: string; paths: string[] }[]; gateways: { nodeId: string; paths: string[] }[]; confirmS: number; pointConfirmS: number; comment?: string }, now = Date.now()): { id: string; endAt: number } {
+    const units: ScriptUnit[] = o.points.map((u, i) => ({
+      nodeId: u.nodeId, role: "station" as const, lane: null, wave: 0, seq: i, paths: u.paths, confirmS: o.pointConfirmS, fwBefore: null, fwAfter: null, meshRole: "point" as const,
+      steps: u.paths.length
+        ? [{ at: now + (2 + i) * S, state: "applying" as const }, { at: now + (3 + i) * S, state: "applied" as const, deadline: now + (3 + i) * S + o.pointConfirmS * S },
+          { at: now + 20 * S, state: "verifying" as const }, { at: now + 30 * S, state: "verified" as const }, { at: now + 36 * S + i * S, state: "confirmed" as const }]
+        : [{ at: now + 20 * S, state: "verifying" as const }, { at: now + 30 * S, state: "unchanged" as const, message: "back in the changed mesh" }],
+    }));
+    o.gateways.forEach((u, i) => {
+      const t = now + (4 + o.points.length + i) * S;
+      units.push({
+        nodeId: u.nodeId, role: "ap", lane: null, wave: 1, seq: i, paths: u.paths, confirmS: o.confirmS, fwBefore: null, fwAfter: null, meshRole: "gateway",
+        steps: u.paths.length
+          ? [{ at: t, state: "applying" }, { at: t + S, state: "applied", deadline: t + S + o.confirmS * S }, { at: now + 20 * S, state: "verifying" },
+            { at: now + 30 * S, state: "verified" }, { at: now + 33 * S + i * S, state: "confirmed", message: "confirmed once every point was back" }]
+          : [{ at: now + 20 * S, state: "verifying" }, { at: now + 30 * S, state: "unchanged", message: "already had these settings" }],
+      });
+    });
+    const endAt = now + (40 + o.points.length) * S;
+    const job = this.add({
+      kind: MESH_KIND, title: o.title,
+      params: { meshId: o.meshId, meshRev: o.rev, change: "the mesh's plan", confirmS: o.confirmS, pointConfirmS: o.pointConfirmS, stationConfirmS: o.pointConfirmS, ...(o.comment ? { comment: o.comment } : {}) },
+      createdAt: now, user: { id: this.w.me.id, username: this.w.me.username }, apId: o.gateways[0]?.nodeId ?? null, templateId: null, version: null, waveSize: null, units,
+      timeline: [
+        { at: now, state: "running", phase: "applying", message: null, settled: false },
+        { at: now + 20 * S, state: "running", phase: "verifying", message: null, settled: false },
+        { at: now + 31 * S, state: "running", phase: "confirming", message: null, settled: false },
+        { at: endAt, state: "done", phase: "done", message: "Every member runs the mesh's plan.", settled: true },
+      ],
+      log: [{ at: now, nodeId: null, level: "info", message: `points first (${o.points.length}), then the gateways (${o.gateways.length})` }],
+    });
+    return { id: job.id, endAt };
+  }
+
+  /**
+   * A config set's job on its HaLow units (configsets.ts): a template-kind job without a template, in waves of 2,
+   * each change with a revert timer; started by the system (no user) unless it is someone's Sync now.
+   */
+  startSetJob(o: { setId: string; setRev: number; setName: string; manual: boolean; units: { nodeId: string; paths: string[] }[] }, now = Date.now()): { id: string; endAt: number } {
+    const W = 25 * S;
+    const units = o.units.map((u, i) => this.unitScript(u.nodeId, "unit", Math.floor(i / 2), i % 2, u.paths, CONFIRM_S_DEFAULT, now + Math.floor(i / 2) * W + (i % 2) * S, true));
+    const waves = Math.ceil(o.units.length / 2);
+    const endAt = now + (waves - 1) * W + 20 * S;
+    const job = this.add({
+      kind: "template", title: `Config set ${o.setName} rev ${o.setRev} on ${o.units.length} unit${o.units.length === 1 ? "" : "s"}`,
+      params: { setId: o.setId, setRev: o.setRev, setName: o.setName, system: !o.manual, manual: o.manual, confirmS: CONFIRM_S_DEFAULT },
+      createdAt: now, user: o.manual ? { id: this.w.me.id, username: this.w.me.username } : null, apId: null, templateId: null, version: null, waveSize: 2, units,
+      timeline: [
+        ...Array.from({ length: waves }, (_, i) => ({ at: now + i * W, state: "running" as const, phase: "waves" as const, message: null, settled: false, wave: i })),
+        { at: endAt, state: "done", phase: "done", message: "Every unit has the set's settings.", settled: true, wave: waves - 1 },
+      ],
+      log: [{ at: now, nodeId: null, level: "info", message: `config set ${o.setName} revision ${o.setRev}: ${o.units.length} unit(s) in waves of 2` }],
+    });
+    return { id: job.id, endAt };
   }
 
   private templateRoutes(m: string, seg: string[], b: Body, now: number): JobAnswer {

@@ -3,7 +3,7 @@ import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconExternalLink, IconPlayerPlay, IconPlayerStop, IconUsb } from "@tabler/icons-react";
 import type { DeviceDetail, DeviceSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { Link } from "react-router";
 import { api, seg } from "../../api/client";
 import { notifySuccess } from "../../api/errors";
@@ -37,6 +37,9 @@ import { RouterSoftwareCard } from "./RouterSoftware";
 import { DeviceAclCard } from "./DeviceAclCard";
 import { AddressPlanLine } from "../addressing/AddressPlanLine";
 import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
+
+// Global config's card (and its helpers) loads with the overview, not with the app.
+const DeviceSetCard = lazy(() => import("./DeviceSetCard").then((m) => ({ default: m.DeviceSetCard })));
 
 function offlineTip(online: boolean, noun: "phone" | "router" = "phone"): string | undefined {
   return online ? undefined : `The ${noun} is offline: actions need it connected to the server.`;
@@ -427,6 +430,9 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
       {router && <RouterSoftwareCard device={device} />}
       <ClientsCard clients={tel.clients} noun={noun} />
       <DeviceAclCard deviceId={device.id} noun={noun} config={config} />
+      <Suspense fallback={null}>
+        <DeviceSetCard deviceId={device.id} noun={noun} />
+      </Suspense>
       <Stack gap="sm">
         <Text fw={600} size="sm" tt="uppercase" c="dimmed">
           RC32 boards on USB ({tel.rc32.length})

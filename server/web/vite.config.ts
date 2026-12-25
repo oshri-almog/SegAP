@@ -71,7 +71,8 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir,
       sourcemap: !demo,
-      chunkSizeWarningLimit: 1200,
+      // the main chunk (the eagerly loaded pages) is about 1.2 MB; the maps, charts and admin pages load when opened
+      chunkSizeWarningLimit: 1250,
     },
   };
 });
