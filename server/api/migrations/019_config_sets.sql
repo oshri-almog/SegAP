@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS node_set_state (
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 
--- Schedules (CONFIG-SETS.md 3): each schedule's window state and its last edge; each device's last edge applied.
+-- Schedules (CONFIG-SETS.md 3): each schedule's window state and its last edge; each device's last edge applied
+-- (result: done, waiting while it was offline, skipped: …, failed: …; prev_profile: the profile it used when a
+-- profile schedule's window opened, used again when it closes and the set names no profile).
 CREATE TABLE IF NOT EXISTS schedule_state (
   set_id       uuid NOT NULL REFERENCES config_sets(id) ON DELETE CASCADE,
   schedule_id  text NOT NULL,
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS device_schedule_state (
   schedule_id  text NOT NULL,
   edge_at      timestamptz NOT NULL,
   result       text,
+  prev_profile text,
   applied_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (device_id, set_id, schedule_id)
 );

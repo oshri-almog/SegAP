@@ -112,8 +112,8 @@ The UI installs as an app from Chrome (a PWA):
 | Role | Can |
 |---|---|
 | viewer | see everything except passwords |
-| operator | also change configurations, start/stop hotspots, run diagnostics, reboot units |
-| admin | also see passwords, manage users, enrollment codes, devices and server settings, the Tailscale settings, and log routers' per-network Tailscale nodes in and out |
+| operator | also change configurations, start/stop hotspots, run diagnostics, reboot units, run bulk actions and *Sync now* of config sets |
+| admin | also see passwords, manage users, enrollment codes, devices and server settings, the Tailscale settings, config sets and which set each device and site follows, and log routers' per-network Tailscale nodes in and out |
 
 Every change is in *Admin → Audit log*.
 
@@ -185,6 +185,26 @@ subnets, 192.168.10.0/24 and so on, are the same on every device). Design: [ADDR
   network); *Renumber now* fixes one device or all.
 - A network shared into the tailnet advertises its new subnet: approve it in the Tailscale admin console (*Machines*
   → the network's node → *Edit route settings*).
+
+## Global configuration
+Config sets configure many phones, routers and HaLow units at once: hotspot profiles, networks, blocked clients and
+fixed addresses, schedules, radio and app defaults, HaLow unit defaults. Every device and unit follows the
+**Default** set unless its site or itself names another one; a device keeps its own profiles and networks and the
+set's are added. Design: [CONFIG-SETS.md](CONFIG-SETS.md); API: [API.md](API.md#global-configuration-config-sets-schedules-bulk-actions).
+
+- **Edit** (admins): *Global config* (left menu) → a set → its profiles, networks, clients, schedules and defaults →
+  *Check* (what each device would get) → *Save*. Each device following the set gets it at once; devices offline get
+  it when they connect. Each network of a set gets a subnet on each device (from the device's address-plan block when
+  the plan is on).
+- **Assign:** a device's page (*Config set*: its site's, a named one, or none) or a site's page (*Config set*). A
+  device that follows no set any more keeps the set's profiles and networks as its own.
+- **Linked:** a change of a set's item on the phone or in LuCI shows as *drift* and is put back within 5 minutes; on
+  the device page the set's items are locked. A device that refused the set (or a problem, such as more than 8
+  networks) shows *failed* with the reason and is tried again on *Sync now*.
+- **Schedules** turn hotspots, networks or a profile on and off by weekday and time (in the schedule's time zone);
+  **Bulk actions** start, stop or restart hotspots, use a profile, turn a network on or off, sync, or restart and
+  re-read HaLow units on a whole set, site or selection.
+- **Undo:** *History* → *Roll back* saves an older revision as the newest and syncs it.
 
 ## Managing HaLowRouter units
 The phone relays the server's calls to the units. The RC32 on the phone's USB is always reachable. The phone

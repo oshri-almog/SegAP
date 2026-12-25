@@ -546,6 +546,65 @@ subnets take effect. Devices with the capability `addressing` also get the key `
 prefix }`) and take new networks from their block; `PUT /devices/:id/config` keeps it. After renumbering, an applied
 access policy is applied again. Audit: `addressing.update`, `addressing.renumber`.
 
+## Global configuration (config sets, schedules, bulk actions)
+Named sets of hotspot profiles, networks, client controls, schedules, radio and app defaults (SegAP phones and
+routers) and HaLow unit defaults that devices and units follow (linked), one of them the default (CONFIG-SETS.md).
+Types and schemas: `server/shared/src/configsets.ts`; the merge: `configsets/merge.ts`.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/config-sets` | V | → `{ sets: [ConfigSetSummary] }` (the default first) |
+| POST `/config-sets` | A | `{ name, description?, copyFrom? }` → `{ set: ConfigSetView }` (rev 1; `copyFrom`: a copy of that set, secrets too); 409 `conflict` for a name taken (case ignored) |
+| GET `/config-sets/:id` | V | `?secrets=1` (admins, audited) → `{ set: ConfigSetView }` (secrets masked unless asked) |
+| PUT `/config-sets/:id` | A | `{ name, description, doc, baseRev, comment? }` → `{ set, sync: ConfigSetSyncResult }`; 409 `conflict` (`details.rev`) when `baseRev` isn't the current revision; 400 `invalid` with `details`: the set's problems (nothing saved) |
+| DELETE `/config-sets/:id` | A | → `{}`; its devices, units and sites follow their site's set or the default afterwards; 409 for the default set |
+| POST `/config-sets/:id/default` | A | → `{ sets }`: it is the default now (devices and units without a set of their own or their site's follow it) |
+| POST `/config-sets/:id/check` | O | `{ doc }` → `ConfigSetCheckResult` `{ problems, warnings, devices: [{ deviceId, name, change: none\|change\|problem\|pending, summary, problems }], units: [{ nodeId, name, change, paths, problems }] }`: what saving it would do (nothing changes) |
+| POST `/config-sets/:id/sync` | O | `{ deviceIds?, nodeIds? }` → `ConfigSetSyncResult`: **Sync now**, also retrying a failed device; with one list only that kind is synced |
+| GET `/config-sets/:id/revisions` | V | → `{ revisions: [{ rev, name, createdAt, user, comment }] }` (newest first) |
+| GET `/config-sets/:id/revisions/:rev` | V | `?secrets=1` (admins, audited) → `{ revision: { …, doc } }` |
+| POST `/config-sets/:id/rollback` | A | `{ rev, baseRev }` → `{ set, sync }`: that revision's document saved as the newest revision ("back to rev N") and synced |
+| GET `/config-sets/:id/schedules` | V | → `{ schedules: [ScheduleState] }` `{ scheduleId, name, enabled, open, lastEdgeAt, nextEdgeAt, reached, waiting }` |
+| GET `/devices/:id/config-set` | V | → `{ state: DeviceSetState }` `{ deviceId, mode, set: { id, name, rev }, via, status, message, problems, managed, appliedRev, syncedAt }` |
+| PUT `/devices/:id/config-set` | A | `{ mode: inherit\|set\|none, setId? }` → `{ state }` (the device syncs at once) |
+| PUT `/sites/:id/config-set` | A | `{ setId \| null }` → `{}`: the site's devices and units that inherit follow it (null: the default) |
+| POST `/bulk` | O | `{ scope: { setId?, siteId?, deviceIds?, nodeIds?, platforms? }, action, profile?, network? }` → `BulkResult` `{ action, results: [{ kind: device\|unit, id, name, result: done\|skipped\|offline\|failed, message }] }` |
+
+The units' set routes (`/nodes/:id/config-set`), meshes (`/meshes…`) and `/halow-networks` are in CONFIG-SETS.md
+section 5.
+
+- **The document** (`ConfigSetDoc`): `profiles` (SSID with `{device}`, `{mac4}`, `{site}`), `activeProfile`,
+  `networks` (with `platforms`, `canReach` by the set's ids, router `uplink`), `clients: { blocked, fixed }` (a fixed
+  client: MAC, a network of the set, a host number 2-99 or 201-254), `defaults`, `schedules`, `halow.config`. Item
+  ids are `f` + 9 of `[0-9a-z]`; the server gives one to an item sent without. Network passwords and `halow.config`'s
+  secrets are kept encrypted and shown as `••••••`: send the mask back to keep the stored value, `{ "generate": true }`
+  for a new random password.
+- **Which set:** `mode` `inherit` (its site's set, else the default), `set` (`setId`) or `none`; `via` says which
+  (`device`, `site`, `default`, `none`).
+- **Sync** (`status`: `in-sync`, `pending`, `syncing`, `drift`, `failed`, `none`): a saved or rolled-back set goes
+  to every device following it that is online (`config.put`, a revision "config set <name> (rev N)"); the others
+  get it at their hello (after the address plan, before the access policy share). A device whose configuration
+  changes an item of its set (it sends it) is in `drift` and is put back by the round every 5 minutes (devices in
+  `drift` or `pending` that are online, and the units' round). A result the device refused, or that has a problem
+  (`problems`: more than 8 networks, a password used twice, an SSID over 32 bytes once filled in, a fixed address in
+  the device's DHCP range, the app's and segapd's own checks), is `failed` and not tried again by itself until the
+  set, the device's configuration or its set changes, or **Sync now**. A device that follows no set any more keeps the
+  set's profiles and networks as its own (new `g<n>`/`p<n>` ids). `defaults.tsAutoLogin` sets the device's
+  automatic Tailscale login.
+- **Device configurations:** `PUT /devices/:id/config` and its rollback go through the same merge: the set's items
+  stay as the set has them (400 when the result has a problem).
+- **Schedules:** checked every minute in their time zone; at an edge the set's devices get `hotspot.start` /
+  `hotspot.stop` (skipped where the hotspot already is so), `network.enable`, or `profile.select` (the set's
+  `activeProfile`, else the profile used before, when the window closes). A device offline at an edge gets it when
+  it comes back while the window is still in that state. A network's window is also part of the merge.
+- **Bulk actions:** the union of the scope's devices and units (`platforms` narrows the devices), up to 8 at a time.
+  Devices: `hotspot.start`, `hotspot.stop`, `hotspot.restart`, `profile.select` (`profile`), `network.on` /
+  `network.off` (`network`), `config.sync` (read the configuration), `set.sync`; units: `unit.reboot` (`failed` for
+  a unit in a job), `unit.sync` (read its configuration and status), `set.sync`.
+- Audit: `configset.create`, `configset.save`, `configset.rollback`, `configset.delete`, `configset.default`,
+  `configset.sync`, `configset.secrets`, `configset.device.sync`, `configset.device.leave`, `device.configset`,
+  `site.configset`, `schedule.edge`, `schedule.catchup` (no user), `bulk.action` (one per action, with the counts).
+
 ## Topology, overview, settings
 | Method, path | Role | Body → response |
 |---|---|---|

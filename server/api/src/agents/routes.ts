@@ -16,6 +16,8 @@ import { HttpError, parse } from "../http.js";
 import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { deliverShare } from "../services/policy.js";
 import { atHello } from "../services/addressing.js";
+import { atHello as setAtHello, noteDeviceConfig } from "../services/configsets.js";
+import { atHello as schedulesAtHello } from "../services/schedules.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
 import { onConfirmDelivered } from "../services/arm.js";
@@ -185,6 +187,8 @@ class AgentSession {
             if (stored) {
               await audit(ctx.db, { userId: null, action: "device.config.local", targetType: "device", targetId: this.deviceId,
                 summary: `configuration changed on the ${this.word}` });
+              // a change of its config set's items is drift, put back at the next round (CONFIG-SETS.md 1.4)
+              background(ctx.log, "config set drift check failed", noteDeviceConfig(ctx, this.deviceId), { deviceId: this.deviceId });
             }
           }
         } else if (m.kind === "rc32.prepared" || m.kind === "rc32.config.changed") {
@@ -253,10 +257,15 @@ class AgentSession {
     // fetch the config when the server's copy is not the phone's
     const latest = await one<{ rev: string }>(ctx.db, "SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [this.deviceId]);
     const deviceId = this.deviceId;
-    // then its networks into its address block (ADDRESS-PLAN.md), then its access policy share when the applied
-    // policy has one it doesn't have yet (it was offline)
+    // then its networks into its address block (ADDRESS-PLAN.md), then its config set (CONFIG-SETS.md 1.4) and the
+    // schedule edges it missed, then its access policy share when the applied policy has one it doesn't have yet (it
+    // was offline)
     const deliver = () => atHello(ctx, deviceId)
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "address plan failed"))
+      .then(() => setAtHello(ctx, deviceId))
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "config set sync failed"))
+      .then(() => schedulesAtHello(ctx, deviceId))
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "schedule catch-up failed"))
       .then(() => deliverShare(ctx, deviceId, m.caps))
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "access policy share failed"));
     if (m.caps.includes("config") && (!latest || (m.configRev && latest.rev !== m.configRev))) {

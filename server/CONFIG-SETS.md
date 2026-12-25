@@ -43,7 +43,8 @@ every device. The app and segapd accept any id `^[a-z0-9]{1,16}$` and make their
 `f…` ids mark the set's items on a device. The server makes the id when a new item comes without one.
 
 Secrets (network passwords, `halow.config`'s secrets) are stored encrypted, shown as the mask `••••••`; sending the
-mask back keeps the stored value; `{ "generate": true }` as a network password makes a random one.
+mask back keeps the stored value; `{ "generate": true }` as a network password makes a random one. Admins may read
+them with `?secrets=1` (audited), as on the device page.
 
 ### 1.2 Which set a device or unit follows
 
@@ -84,14 +85,16 @@ new `managed`. Applied in this order:
    fixed address of the same MAC.
 7. **Problems** (the device keeps its configuration, the state shows why): more than 8 networks; two networks with
    one password (a set's network and the device's own); an SSID over 32 bytes after filling in; a fixed host number
-   in the DHCP range or used twice; every check of the shared validator (`segapConfig.ts`, the app's
-   `Validation.kt` and segapd's router checks).
+   in the DHCP range or used twice (or on the gateway, or outside the subnet); every check of the shared validator
+   (`segapConfig.ts`, the app's `Validation.kt` and segapd's router checks) that the merge brings: a problem the
+   device's own configuration already had (the device took it) is not the set's and blocks nothing.
 
 `managed` = the set's profile and network ids now on the device, the set's blocked MACs and fixed-client MACs.
 
 Before a push the server composes the other server-owned keys as it already does: `keepShare(keepAddressing(...))`
-(the access policy share and the address plan block), and pushes only when the result differs from the device's
-configuration (canonical JSON).
+(the access policy share and the address plan block). It pushes only when the merge changes the device's
+configuration (canonical JSON): a difference in those keys alone is their own service's business (the access
+policy skips devices that don't enforce shares), so the Default set never pushes anything.
 
 ### 1.4 Sync (linked)
 
@@ -110,8 +113,9 @@ When it syncs:
 A failure is not retried by itself for the same result (`failed_hash`): only when the set, the device's
 configuration or its assignment changes, or on **Sync now**.
 
-Drift: when a device sends a configuration (`source = device`), the server merges the set into it; if that changes
-anything the state becomes `drift`.
+Drift: when a device sends a configuration (`source = device`, the `config.changed` event), the server merges the set
+into it; if that changes anything the state becomes `drift` (`pending` while it was never synced with this set).
+A bulk `config.sync` checks the same way.
 
 The device page's editors show the set's profiles and networks locked ("From set <name>"); a configuration saved on
 the device page goes through the same merge (`keepSet`), so the set's items cannot be changed there.
@@ -177,6 +181,17 @@ The server checks every minute (`schedule_state` per set and schedule: open or n
 offline at an edge gets it when it comes back (`device_schedule_state`), if the window is still in the same state.
 Each edge is audited (system) with how many devices it reached.
 
+- The first check of a schedule (new, or switched on again) records its window's state without an edge: a window
+  that is open then was not opened by the server (a network's or profile's state still comes with the merge). A
+  schedule removed or switched off is forgotten.
+- At an edge each device following the set gets a `device_schedule_state` row: `done`, `waiting` (offline: it gets
+  it at its hello), `skipped: …` (the hotspot already is so, the network or profile is not on the device) or
+  `failed: …`. `prev_profile`: the profile it used when a profile window opened, used again when it closes and the
+  set names no profile. After a network or profile edge the online devices sync with their set (nothing is pushed
+  when they match).
+- The window math (`windowOpenAt`, `nextEdge`, `lastEdge`, shared `configsets/schedule.ts`) is pure: the wall clock
+  of the time zone decides (a start in the hour DST skips opens when the clock jumps past it).
+
 ## 4. Bulk actions
 
 `POST /api/v1/bulk { scope, action, … }`, scope: `setId`, `siteId`, `deviceIds`, `nodeIds`, `platforms` (any
@@ -185,7 +200,10 @@ combination; the union of the devices and units they name). Actions: `hotspot.st
 `network.off` (`network`: a network id), `config.sync` (read each device's configuration), `set.sync` (sync with its
 set now), `unit.reboot` (refused for a unit in a job), `unit.sync` (re-read a unit's configuration and status).
 Up to 8 at a time; each target's result: `done`, `skipped` (not applicable), `offline` or `failed` (with the reason).
-Operators and admins; one audit entry per action with the counts.
+Operators and admins; one audit entry per action with the counts. `platforms` narrows the devices the other parts
+name; a device action lists only devices, a unit action only units (`set.sync` both). `hotspot.start` and
+`hotspot.stop` skip a device whose hotspot already is so (`hotspot.start` on a running hotspot restarts it: that is
+`hotspot.restart`). An offline device with nothing to change is `done` for `set.sync` (it is in sync).
 
 ## 5. API
 
@@ -227,16 +245,19 @@ the mesh's **Use** / **Auto**.
 
 Migration 019 (config sets): `config_sets` (one `is_default`), `config_set_revisions`, `sites.config_set_id`,
 `devices` / `nodes` `config_set_mode` + `config_set_id`, `device_set_state`, `node_set_state`, `schedule_state`,
-`device_schedule_state`; a `Default` set that sets nothing (deploying changes no device). Migration 020 (meshes):
+`device_schedule_state` (with `prev_profile`); a `Default` set that sets nothing (deploying changes no device). Migration 020 (meshes):
 `meshes`, `mesh_revisions`, `mesh_members` (a unit in one mesh), and the `mesh` job kind.
 
 ## 7. Files
 
 - shared: `configsets.ts`, `meshes.ts` (types, schemas, `FLEET_ID_RE`), `segapConfig.ts` (the SegAP config model
-  and validator, moved from the web UI's `phoneConfig.ts` so the server checks the same rules), `configsets/merge.ts`
-  (`applySet`), `meshes/plan.ts` (`planMesh`).
-- api: `services/configsets.ts` (sets, assignment, device sync, drift), `services/schedules.ts`,
-  `services/bulk.ts`, `services/setunits.ts` (units in sets), `services/meshes.ts`, `routes/configsets.ts`,
-  `routes/bulk.ts`, `routes/meshes.ts`; jobs: kind `mesh`.
+  and validator, moved from the web UI's `phoneConfig.ts` so the server checks the same rules) with `segapIpv4.ts`
+  (its IPv4 and address-plan helpers, exported as the namespace `segapIpv4`), `configsets/merge.ts` (`applySet`,
+  `leaveSet`, `scheduleEffect`), `configsets/doc.ts` (item ids, `normalizeSetDoc`, `setDocProblems`, the secret
+  paths), `configsets/schedule.ts` (the window math), `meshes/plan.ts` (`planMesh`).
+- api: `services/configsets.ts` (sets, assignment, device sync, drift, `keepSet`, the 5-minute round),
+  `services/schedules.ts` (`ScheduleRunner`, the hello catch-up), `services/bulk.ts`, `services/setunits.ts` (units
+  in sets), `services/meshes.ts`, `routes/configsets.ts`, `routes/bulk.ts`, `routes/meshes.ts`; jobs: kind `mesh`.
+  The clock of sets and schedules is `ctx.now` (tests inject one).
 - web: `pages/config/*` (sets, set editor, meshes, HaLow networks, bulk actions), the device and unit pages' set
   cards and locked items, the site page's set picker, the demo's data.
