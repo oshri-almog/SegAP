@@ -8,7 +8,7 @@
  */
 import {
   EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
-  readSetDoc, scheduleEffect, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
+  readSetDoc, scheduleEffect, segapIpv4, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetDocInput, type ConfigSetMode, type ConfigSetPlatform, type ConfigSetRevision,
   type ConfigSetRevisionDetail, type ConfigSetStatusCounts, type ConfigSetSummary, type ConfigSetSyncResult, type ConfigSetVia,
   type ConfigSetView, type DeviceSetState, type SetDevice, type SetDeviceState, type SetManaged, type SetSyncStatus, type SetUnitState,
@@ -21,7 +21,7 @@ import {
 import { exec, iso, many, one, tx, type Queryable } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { pool } from "../pool.js";
-import { keepAddressing, reapplyPolicy } from "./addressing.js";
+import { keepAddressing, planSettings, reapplyPolicy } from "./addressing.js";
 import { latestRow, liveEngineState, pushDeviceConfig, storeChangeResult } from "./configs.js";
 import { keepShare } from "./policy.js";
 import * as setunits from "./setunits.js";
@@ -252,7 +252,22 @@ async function mergeFor(ctx: Ctx, d: MemberRow, set: SetRow, doc: ConfigSetDoc, 
   const row = await latestRow(ctx.db, "device", d.id);
   if (!row && !configOverride) return null;
   const clear = configOverride ?? (decryptSecrets(ctx.ring, row!.config, SEGAP_SECRET_PATHS) as Json);
-  const r = applySet({ config: clear, doc, device: setDevice(d), managed, schedules: scheduleEffect(doc, clock(ctx)) });
+  // With the address plan on, a set's new network takes a subnet of the device's block also on a device that doesn't
+  // keep the plan's key itself (an app before `addressing`): the key is given to the merge only, never pushed.
+  let input = clear;
+  let lent = false;
+  if (!segapIpv4.addressingBlock(clear) && (await planSettings(ctx.db)).enabled) {
+    const b = await one<{ block: string }>(ctx.db, "SELECT block FROM device_address_blocks WHERE device_id = $1", [d.id]);
+    if (b) {
+      input = { ...clear, addressing: { managed: true, block: b.block, prefix: 24 } };
+      lent = true;
+    }
+  }
+  let r = applySet({ config: input, doc, device: setDevice(d), managed, schedules: scheduleEffect(doc, clock(ctx)) });
+  if (lent) {
+    const { addressing: _lent, ...config } = r.config;
+    r = { ...r, config, changed: canonicalJson(config) !== canonicalJson(clear) };
+  }
   return { row, clear, r };
 }
 

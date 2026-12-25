@@ -360,4 +360,28 @@ describe("config sets", () => {
     const audit = (await t.api("GET", "/api/v1/audit?limit=300")).json.entries.map((e: any) => e.action);
     expect(audit).toEqual(expect.arrayContaining(["configset.delete", "configset.rollback", "site.configset", "configset.sync", "configset.device.leave"]));
   });
+
+  it("numbers a set's new network in the device's address-plan block, also on an app that doesn't keep the plan's key", async () => {
+    const on = await t.api("PUT", "/api/v1/addressing", { enabled: true, pool: "10.192.0.0/12" });
+    expect(on.status, JSON.stringify(on.json)).toBe(200);
+    const view = (await t.api("GET", "/api/v1/addressing")).json;
+    const block = (view.devices as J[]).find((d) => d.deviceId === ids.depot)!.block as string;
+    expect(block).toMatch(/^10\.(19[2-9]|20[0-7])\./);
+    const cur = (await t.api("GET", `/api/v1/config-sets/${ids.kit}`)).json.set;
+    const doc = { ...cur.doc, networks: [...cur.doc.networks, net({ id: "fplan00001", name: "Planned", password: "planned-pass-1", platforms: ["android", "openwrt"] })] };
+    const put = await t.api("PUT", `/api/v1/config-sets/${ids.kit}`, { name: cur.name, description: cur.description, doc, baseRev: cur.rev });
+    expect(put.status, JSON.stringify(put.json)).toBe(200);
+    await waitFor(async () => (groupNamed(depot, "Planned") ? true : null), "the set's network on the depot router");
+    const g = groupNamed(depot, "Planned")!;
+    const [base, prefix] = block.split("/") as [string, string];
+    const inBlock = (ip: string) => {
+      const n = (x: string) => x.split(".").reduce((a, o) => a * 256 + Number(o), 0);
+      const size = 2 ** (32 - Number(prefix));
+      return n(ip) >= n(base) && n(ip) < n(base) + size;
+    };
+    expect(inBlock(String(g["gateway"])), `${g["gateway"]} in ${block}`).toBe(true);
+    // the plan's key was only lent to the merge: the app that doesn't keep it never gets it
+    expect(depot.config["addressing"]).toBeUndefined();
+    expect((await t.api("PUT", "/api/v1/addressing", { enabled: false, pool: "10.192.0.0/12" })).status).toBe(200);
+  });
 });
