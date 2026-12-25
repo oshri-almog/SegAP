@@ -109,6 +109,15 @@ async function noteScheduledProfile(ctx: Ctx, deviceId: string, setId: string, d
     ON CONFLICT (device_id, set_id, schedule_id) DO UPDATE SET prev_profile = EXCLUDED.prev_profile`, [deviceId, setId, s.id, was]);
 }
 
+/**
+ * A phone without root runs the phone's own hotspot (the Shizuku engine, README "Without root"): one network, the first
+ * network's password. A set's networks reach its configuration, but are on the air only with the root engine.
+ */
+export const ONE_NETWORK_NOTE = "a phone without root (Shizuku engine) runs only its first network: the set's networks are kept for when it has root";
+function oneNetwork(m: Pick<MemberRow, "platform" | "root">, doc: Pick<ConfigSetDoc, "networks">): boolean {
+  return m.platform !== "openwrt" && m.root !== true && doc.networks.some((n) => n.platforms.includes("android"));
+}
+
 export function networkToggles(before: Json, after: Json): { groupId: string; name: string; on: boolean }[] | null {
   const a = Array.isArray(before["groups"]) ? (before["groups"] as Json[]) : [];
   const b = Array.isArray(after["groups"]) ? (after["groups"] as Json[]) : [];
@@ -127,6 +136,7 @@ export interface MemberRow {
   name: string;
   platform: string;
   online: boolean;
+  root?: boolean | null;
   mac: string | null;
   caps: string[];
   ts_auto_login: boolean;
@@ -138,7 +148,7 @@ export interface MemberRow {
   config_set_id: string | null;
 }
 
-const MEMBERS = `SELECT d.id, d.name, d.platform, d.online, d.mac, d.caps, d.ts_auto_login, d.last_tel, d.site_id, s.name AS site_name,
+const MEMBERS = `SELECT d.id, d.name, d.platform, d.online, d.root, d.mac, d.caps, d.ts_auto_login, d.last_tel, d.site_id, s.name AS site_name,
     s.config_set_id AS site_set_id, d.config_set_mode, d.config_set_id
   FROM devices d LEFT JOIN sites s ON s.id = d.site_id WHERE d.deleted_at IS NULL`;
 
@@ -650,14 +660,15 @@ async function fleet(ctx: Ctx): Promise<Fleet> {
   return { def, members, states: new Map(states.map((s) => [s.device_id, s])), sites };
 }
 
-function deviceStates(fl: Fleet, setId: string): SetDeviceState[] {
+function deviceStates(fl: Fleet, setId: string, doc?: ConfigSetDoc): SetDeviceState[] {
   return fl.members.flatMap((m) => {
     const f = resolveSet(m, fl.def);
     if (f.setId !== setId) return [];
     const st = fl.states.get(m.id);
     const s = statusOf(st, setId);
+    const message = s.message ?? (s.status === "in-sync" && doc && oneNetwork(m, doc) ? ONE_NETWORK_NOTE : null);
     return [{
-      deviceId: m.id, name: m.name, platform: m.platform, online: m.online, via: f.via, siteName: m.site_name, status: s.status, message: s.message,
+      deviceId: m.id, name: m.name, platform: m.platform, online: m.online, via: f.via, siteName: m.site_name, status: s.status, message,
       problems: st?.set_id === setId ? st.problems ?? [] : [], appliedRev: st?.set_id === setId ? st.applied_rev : null,
       syncedAt: st?.set_id === setId ? iso(st.synced_at) : null,
     }];
@@ -665,8 +676,8 @@ function deviceStates(fl: Fleet, setId: string): SetDeviceState[] {
 }
 
 function summaryOf(ctx: Ctx, r: SetRow, fl: Fleet, units: SetUnitState[]): ConfigSetSummary {
-  const devices = deviceStates(fl, r.id);
   const doc = clearDoc(ctx.ring, r.doc);
+  const devices = deviceStates(fl, r.id, doc);
   return {
     id: r.id, name: r.name, description: r.description, isDefault: r.is_default, rev: r.rev, updatedAt: iso(r.updated_at)!,
     updatedBy: r.updated_by ? { id: r.updated_by, username: r.username ?? "?" } : null,
@@ -692,7 +703,7 @@ export async function setView(ctx: Ctx, id: string, secrets = false): Promise<Co
   return {
     ...summaryOf(ctx, r, fl, units),
     doc: secrets ? doc : maskSetDoc(doc),
-    members: { devices: deviceStates(fl, id), units, sites: fl.sites.filter((s) => s.config_set_id === id).map((s) => ({ id: s.id, name: s.name })) },
+    members: { devices: deviceStates(fl, id, doc), units, sites: fl.sites.filter((s) => s.config_set_id === id).map((s) => ({ id: s.id, name: s.name })) },
   };
 }
 
@@ -856,7 +867,7 @@ export async function checkSet(ctx: Ctx, id: string, input: ConfigSetDocInput): 
     }
     const x = merged.r;
     const change = x.problems.length ? "problem" : !x.changed ? "none" : m.online ? "change" : "pending";
-    devices.push({ deviceId: m.id, name: m.name, change, summary: x.summary, problems: x.problems });
+    devices.push({ deviceId: m.id, name: m.name, change, summary: oneNetwork(m, p.doc) ? [...x.summary, ONE_NETWORK_NOTE] : x.summary, problems: x.problems });
   }
   return { problems: p.problems, warnings: p.warnings, devices, units: p.units };
 }
@@ -871,9 +882,10 @@ export async function deviceSetState(ctx: Ctx, deviceId: string): Promise<Device
   const set = f.setId ? await setRow(ctx.db, f.setId) : null;
   const mine = !!set && st?.set_id === set.id;
   const s = set ? statusOf(st ?? undefined, set.id) : { status: (st && st.status === "pending" ? "pending" : "none") as SetSyncStatus, message: st?.message ?? null };
+  const message = s.message ?? (set && s.status === "in-sync" && oneNetwork(d, clearDoc(ctx.ring, set.doc)) ? ONE_NETWORK_NOTE : null);
   return {
     deviceId, mode: d.config_set_mode, set: set ? { id: set.id, name: set.name, rev: set.rev } : null, via: f.via,
-    status: s.status, message: s.message, problems: mine ? st!.problems ?? [] : [], managed: mine ? managedOf(st) : EMPTY_MANAGED,
+    status: s.status, message, problems: mine ? st!.problems ?? [] : [], managed: mine ? managedOf(st) : EMPTY_MANAGED,
     appliedRev: mine ? st!.applied_rev : null, syncedAt: mine ? iso(st!.synced_at) : null,
   };
 }

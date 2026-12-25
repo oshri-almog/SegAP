@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SECRET_MASK } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
-import { setRound } from "../src/services/configsets.js";
+import { ONE_NETWORK_NOTE, setRound } from "../src/services/configsets.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
 
 type J = Record<string, any>;
@@ -383,5 +383,20 @@ describe("config sets", () => {
     // the plan's key was only lent to the merge: the app that doesn't keep it never gets it
     expect(depot.config["addressing"]).toBeUndefined();
     expect((await t.api("PUT", "/api/v1/addressing", { enabled: false, pool: "10.192.0.0/12" })).status).toBe(200);
+  });
+
+  it("notes that a phone without root runs only its first network (the Shizuku engine)", async () => {
+    // the depot router follows the set; van 2 becomes a phone without root that follows it too
+    await t.ctx.db.query("UPDATE devices SET root = false WHERE id = $1", [ids.van2]);
+    expect((await t.api("PUT", `/api/v1/devices/${ids.van2}/config-set`, { mode: "set", setId: ids.kit })).status).toBe(200);
+    const view = (await t.api("GET", `/api/v1/config-sets/${ids.kit}`)).json.set;
+    const v2 = (view.members.devices as J[]).find((d) => d.deviceId === ids.van2)!;
+    expect(v2).toMatchObject({ status: "in-sync", message: ONE_NETWORK_NOTE });
+    const depotRow = (view.members.devices as J[]).find((d) => d.deviceId === ids.depot)!;
+    expect(depotRow.message).toBeNull();
+    const c = await t.api("POST", `/api/v1/config-sets/${ids.kit}/check`, { doc: view.doc }, "admin");
+    expect((c.json.devices as J[]).find((d) => d.deviceId === ids.van2)!.summary).toContain(ONE_NETWORK_NOTE);
+    expect((await t.api("GET", `/api/v1/devices/${ids.van2}/config-set`)).json.state.message).toBe(ONE_NETWORK_NOTE);
+    await t.ctx.db.query("UPDATE devices SET root = true WHERE id = $1", [ids.van2]);
   });
 });
