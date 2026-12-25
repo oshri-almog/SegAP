@@ -15,3 +15,4 @@ export * as segapIpv4 from "./segapIpv4.js";
 export * from "./configsets/merge.js";
 export * from "./configsets/doc.js";
 export * from "./configsets/schedule.js";
+export * from "./meshes/plan.js";

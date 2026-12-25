@@ -125,10 +125,15 @@ Tailscale auto-login (`defaults.tsAutoLogin`) sets `devices.ts_auto_login` at ea
 ### 1.5 HaLow units in a set
 
 A unit's state (`node_set_state`): the same states. The server compares the unit's stored configuration with
-`halow.config` at its key paths (minus the paths the unit's mesh owns, section 2); units that differ are changed by
-one template-style job per round (waves of 2, each change with a revert timer, `params.setId`), started by the system
-(no user) and audited. A unit in another job, offline or not manageable is `pending`; a refused change is `failed`
-(not retried by itself for the same paths and values). Rounds: on save, every 5 minutes, and **Sync now**.
+`halow.config` at its key paths (minus the paths the unit's mesh owns, section 2, and those of a section the unit does
+not have, such as `wifi` on a XIAO); units that differ are changed by one template-style job per round (kind
+`template` without a template, `params.setId` / `setRev`, waves of 2, each change with a revert timer; the guard rules
+the changes hit count as acknowledged and are kept with the job), started by the system (no user; the user of a **Sync
+now** or an assignment) and audited. A unit in another job, offline or not manageable is `pending`; a refused change is
+`failed` (not retried by itself for the same paths and values, `failed_hash`); a unit in sync whose configuration no
+longer has the set's values is `drift`. Rounds: on save, when a unit's set changes, every 5 minutes (the configuration of
+each online unit in sync is read again first) and **Sync now** (services/setunits.ts; the job's outcome is written back
+by services/jobs.ts after each of its steps).
 
 ## 2. HaLow meshes
 
@@ -146,17 +151,23 @@ at most one mesh. Only RC32 units on the Heltec backend can be members (the Mors
 - point: `halow.mode` `mesh_point`, `halow.mesh_select` (`auto` default, `1`-`4`, `off`), `halow.mesh_failback_s`
   (default 60), `halow.fail_s` (default 40), `sys.dns_proxy` on unless `off`;
 - every member: `halow.region`, `halow.channel` (from the region's table with the bandwidth), `halow.bw`,
-  `halow.ssid`, `halow.pass` or `halow.open`, `halow.tx_power_dbm` when set, `halow.mesh_peers.0-3` (the chosen
-  peers' HaLow MACs with `restrictPeers`, else empty: any peer with the mesh's ID and password);
+  `halow.ssid`, `halow.pass` or `halow.open`, `halow.tx_power_dbm` when set, `halow.mesh_peers` (one key path: the
+  firmware takes the 4 entries as one list; the chosen peers' HaLow MACs with `restrictPeers`, else empty: any peer with
+  the mesh's ID and password; a configuration without the key counts as empty, the firmware's default);
 - problems: no gateway, more than 4, a duplicate number, a member that cannot mesh, a channel the region does not
   have, a subnet that is not a private /24, a point preferring a gateway number no gateway has, more than 4 peers, a
   unit in another mesh; warnings: more than 8 points per gateway (the firmware lists 8 per gateway, ~16 leases).
+- the plan also has `guard` (the guard rules the members' changes hit: the apply needs each acknowledged) and `timers`
+  (the gateways' 240 s and the points' `min(900, gateway + max(240, 45 × points))` by default); API.md lists every
+  problem and warning.
 
 **Apply** (`POST /api/v1/meshes/:id/apply`, a job of kind `mesh`): like a network job with the gateways in the AP's
 place: the points first with the longer revert timer, the gateways last with the shorter one; the server confirms
 the gateways, then the points, only once every unit is back and shows the change; if anything fails it stops
 confirming and every unit goes back by itself. Units not changing are `unchanged`. A member removed from the mesh
-keeps its configuration (the server stops managing its mesh keys).
+keeps its configuration (the server stops managing its mesh keys). In `node_job_units` the gateways are role `ap` and
+the points `station` (`data.meshRole`), so the job pages show them as a network job's. When no member changes, the
+revision is marked applied without a job (`{ jobId: null }`).
 
 **Live view and controls** (`GET /api/v1/meshes/:id/live`): each member's reported role, the gateway it uses, the
 gateways it hears (number, address, internet, priority), conflicts the firmware reports (`halow.mesh` in
@@ -207,8 +218,8 @@ name; a device action lists only devices, a unit action only units (`set.sync` b
 
 ## 5. API
 
-Everyone signed in reads; admins change sets, meshes and assignments; operators run bulk actions, **Sync now** and
-the mesh's **Use** / **Auto**.
+Everyone signed in reads; admins change sets, meshes and assignments (a mesh's plan preview and apply too); operators
+run bulk actions, **Sync now** and the mesh's **Use** / **Auto**.
 
 | Method | Path | Body → answer |
 |---|---|---|
@@ -246,7 +257,8 @@ the mesh's **Use** / **Auto**.
 Migration 019 (config sets): `config_sets` (one `is_default`), `config_set_revisions`, `sites.config_set_id`,
 `devices` / `nodes` `config_set_mode` + `config_set_id`, `device_set_state`, `node_set_state`, `schedule_state`,
 `device_schedule_state` (with `prev_profile`); a `Default` set that sets nothing (deploying changes no device). Migration 020 (meshes):
-`meshes`, `mesh_revisions`, `mesh_members` (a unit in one mesh), and the `mesh` job kind.
+`meshes` (the password encrypted in `doc`; `applied_rev`, `job_id`), `mesh_revisions`, `mesh_members` (a unit in one
+mesh), and the `mesh` job kind.
 
 ## 7. Files
 

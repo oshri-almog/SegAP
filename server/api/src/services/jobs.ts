@@ -29,8 +29,8 @@
  */
 import { randomBytes } from "node:crypto";
 import {
-  applyNetworkChange, CONFIRM_S_DEFAULT, diffConfig, getPath, GUARD_REASONS, guardHits, JOB_UNIT_FINAL, JOB_UNIT_OK, networkChangeProblems,
-  networkPaths, networkTimers, NETWORK_TIMER_GAP_S, sendablePath, stationsFirst, subnetOf, unacknowledged, wavesApart,
+  applyNetworkChange, canonText, CONFIRM_S_DEFAULT, diffConfig, getPath, GUARD_REASONS, guardHits, JOB_UNIT_FINAL, JOB_UNIT_OK, networkChangeProblems,
+  networkPaths, networkTimers, NETWORK_TIMER_GAP_S, sendablePath, stationsFirst, subnetOf, unacknowledged, wavesApart, withMeshTarget,
   type FirmwarePlan, type FirmwarePlanUnit, type GuardRule, type JobCounts, type JobDetail, type JobKind, type JobLogEntry,
   type JobPhase, type JobState, type JobSummary, type JobUnit, type JobUnitRole, type JobUnitState, type NetworkChange,
   type NetworkJobPlan, type NetworkJobRequest, type NetworkPlanUnit,
@@ -50,6 +50,7 @@ import { mgmtCapsOf, type PendingRow } from "./manage.js";
 import { recordMgmt, signedCall, verifyCandidate } from "./mgmt.js";
 import { notOpened } from "./routing.js";
 import { getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
+import { setPartial, setRevisionHalow } from "./setconfig.js";
 import { templateClear } from "./templates.js";
 
 type J = Record<string, unknown>;
@@ -861,6 +862,283 @@ async function linkAfter(c: JC, job: JobRow, units: UnitRow[]): Promise<void> {
   }
 }
 
+/* ---------------------------------------------------------------- mesh jobs */
+
+/** One member of a mesh job as services/meshes.ts plans it. */
+export interface MeshJobUnit {
+  nodeId: string;
+  role: "gateway" | "point";
+  /** What it gets by key path, the password masked (the job keeps the password encrypted until it is applied). */
+  target: J;
+  /** The key paths that change ([]: unchanged, the job only checks it comes back). */
+  paths: string[];
+}
+
+/**
+ * Starts a mesh job (POST /meshes/:id/apply, CONFIG-SETS.md section 2): [units] in their apply order (each group's units
+ * reached through another member before it), the points first with the longer revert timer, the gateways last with the
+ * shorter one. [pass]: the mesh's password in clear when a member gets it (kept encrypted with the job until it is
+ * applied). Refusals (problems, guard rules) are the caller's.
+ */
+export async function createMeshJob(c: JC, req: { meshId: string; meshName: string; rev: number; units: MeshJobUnit[]; timers: { gateway: number; point: number };
+  pass: string | null; acknowledge: string[]; comment: string | null; warnings: string[]; userId: string }): Promise<string> {
+  const gws = req.units.filter((u) => u.role === "gateway");
+  const points = req.units.filter((u) => u.role === "point");
+  const title = `Mesh ${req.meshName} revision ${req.rev}: ${gws.length} gateway(s), ${points.length} point(s)`;
+  const params: J = {
+    meshId: req.meshId, meshName: req.meshName, meshRev: req.rev, timers: req.timers, comment: req.comment, warnings: req.warnings,
+    members: req.units.map((u) => ({ nodeId: u.nodeId, role: u.role, gw: typeof u.target["halow.mesh_gw_id"] === "number" ? u.target["halow.mesh_gw_id"] : null })),
+    pass: req.pass ? "set" : null,
+  };
+  const row = await one<{ id: string }>(c.db,
+    `INSERT INTO node_jobs (kind, state, phase, title, params, secrets_enc, acknowledge, user_id, started_at)
+     VALUES ('mesh', 'running', 'applying', $1, $2, $3, $4, $5, now()) RETURNING id::text AS id`,
+    [title, JSON.stringify(params), req.pass ? encrypt(c.ring, JSON.stringify({ pass: req.pass })) : null, req.acknowledge, req.userId]);
+  const id = row!.id;
+  const add = (u: MeshJobUnit, role: "ap" | "station", wave: number, seq: number, confirmS: number) => exec(c.db,
+    `INSERT INTO node_job_units (job_id, node_id, role, wave, seq, paths, confirm_s, data) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7, $8)`,
+    [id, u.nodeId, role, wave, seq, u.paths, u.paths.length ? confirmS : null,
+      JSON.stringify({ meshRole: u.role, target: u.target, mode: u.target["halow.mode"] ?? null })]);
+  for (let i = 0; i < points.length; i++) await add(points[i]!, "station", 0, i, req.timers.point);
+  for (let i = 0; i < gws.length; i++) await add(gws[i]!, "ap", 1, i, req.timers.gateway);
+  const job = (await getJobRow(c.db, id))!;
+  await jobLog(c.db, id, null, "info", `started: ${title}; the gateways' revert timer ${req.timers.gateway} s, the points' ${req.timers.point} s`);
+  await jobAudit(c.db, job, "job.create", `started a mesh job: ${title}`, { meshId: req.meshId, rev: req.rev, timers: req.timers, acknowledge: req.acknowledge,
+    units: req.units.map((u) => ({ nodeId: u.nodeId, role: u.role, paths: u.paths })), pass: req.pass ? "set" : null }, req.userId);
+  void pushJob(c, id);
+  return id;
+}
+
+/** What a mesh member should report as its HaLow mode, when its status says (true when it does not say). */
+function modeShown(raw: J | null, u: UnitRow): boolean {
+  const want = typeof u.data["mode"] === "string" ? (u.data["mode"] as string) : null;
+  const mode = parseStatus(raw)?.halow.mode ?? null;
+  return !want || !mode || mode === want;
+}
+
+/** The apply step of a mesh job: the points (the longer timer), the timer check, the gateways; then it verifies. */
+async function applyMesh(c: JC, job: JobRow, units: UnitRow[]): Promise<void> {
+  const secrets = await jobSecrets(c, job);
+  if (job.params["pass"] === "set" && !secrets.pass) {
+    return failJob(c, job, "the mesh's password is no longer available (the server restarted before it was applied): nothing was changed; apply the mesh again");
+  }
+  const timers = (job.params["timers"] ?? {}) as { gateway: number; point: number };
+  const points = units.filter((u) => u.role === "station");
+  const gws = units.filter((u) => u.role === "ap");
+  // the rules a mesh change stands for, and those acknowledged when it started
+  const acknowledge = [...new Set([...job.acknowledge, "halow-radio", "halow-mesh", "halow-bases", "halow-ap"])];
+  const send = async (u: UnitRow, confirmS: number, what: string): Promise<PendingRow> => {
+    const n = await getNodeRow(c.db, u.node_id);
+    if (!n) throw new HttpError(404, "not_found", "the unit is gone");
+    const target = withMeshTarget(await freshConfig(c, n), (u.data["target"] ?? {}) as J, secrets.pass ?? null);
+    const { pending } = await applyToUnit(c, job, u, n, target, { confirmS, hold: true, acknowledge });
+    if (!pending) throw new HttpError(409, "conflict", "the unit took the change without a revert timer");
+    await setUnit(c.db, job.id, u.node_id, { state: "applied", pendingId: pending.id, unitRev: pending.unit_rev, deadline: pending.deadline, message: what });
+    await jobLog(c.db, job.id, n.id, "info", `${nodeName(n)}: applied with a ${confirmS} s revert timer`);
+    return pending;
+  };
+  let first: number | null = null;
+  for (const u of points.filter((x) => x.paths.length)) {
+    try {
+      const p = await send(u, timers.point, "applied; it restarts into the mesh and is cut off until the gateways change too");
+      first ??= new Date(p.created_at).getTime();
+    } catch (e) {
+      await setUnit(c.db, job.id, u.node_id, { state: "failed", message: errText(e) });
+      await jobLog(c.db, job.id, u.node_id, "error", `${u.name}: ${errText(e)}`);
+      return failJob(c, job, `${u.name} did not take the change (${errText(e)}): no gateway was changed; the points that took it go back by themselves`);
+    }
+  }
+  // the gateways' timers must run out first: their revert time (from about now) before every point's
+  const changing = gws.filter((g) => g.paths.length);
+  if (first !== null && changing.length) {
+    const gwEnd = Date.now() + (AP_RESTART_EST_S * changing.length + timers.gateway + CONFIRM_MARGIN_S) * 1000;
+    if (gwEnd > first + timers.point * 1000) {
+      return failJob(c, job, "applying the points took too long: the gateways' revert timer would no longer run out before theirs; no gateway was changed and the points go back by themselves");
+    }
+  }
+  for (const g of changing) {
+    try {
+      await send(g, timers.gateway, "applied; it restarts into the mesh");
+    } catch (e) {
+      await setUnit(c.db, job.id, g.node_id, { state: "failed", message: errText(e) });
+      await jobLog(c.db, job.id, g.node_id, "error", `${g.name}: ${errText(e)}`);
+      return failJob(c, job, `${g.name} (a gateway) did not take the change (${errText(e)}): the members that took it go back by themselves`);
+    }
+  }
+  for (const u of units.filter((x) => !x.paths.length)) await setUnit(c.db, job.id, u.node_id, { state: "verifying", message: "unchanged: waiting for it to come back" });
+  await setJob(c.db, job.id, { phase: "verifying", clearSecrets: true, message: "applied: waiting for every member to come back with the change" });
+  await jobLog(c.db, job.id, null, "info", "applied to every member that changes: waiting for each to come back with the change");
+}
+
+/** The least time a changed gateway has left before it reverts (s), from its last read; null when no gateway changes. */
+function gatewaysRemaining(gws: UnitRow[]): number | null {
+  const left = gws.filter((g) => g.paths.length && g.state !== "confirmed").map(apRemaining).filter((x): x is number => x !== null);
+  return left.length ? Math.min(...left) : null;
+}
+
+/**
+ * Reads member [u] back (its new address first, when it has one): true when it is back with the change (a changed
+ * unit waits for the job's revision, an unchanged one answers in its mode), false when not yet, or the message of a
+ * failure (it no longer waits for the job's change, or waits for another one).
+ */
+async function readMember(c: JC, job: JobRow, u: UnitRow): Promise<boolean | string> {
+  const n = await getNodeRow(c.db, u.node_id);
+  if (!n) return false;
+  if (n.ip_candidate) await verifyCandidate(c.db, c.ring, c.agents, n, c.log).catch(() => false);
+  const r = await readUnit(c, u.node_id);
+  if (!r.raw) return false;
+  if (u.paths.length) {
+    if (!r.pending && (await keeps(c, job, u))) return true;
+    if (!r.pending) return `${u.name} no longer waits for the change (it went back, or it was reverted on the unit)`;
+    if (r.pending.rev !== u.unit_rev) return `${u.name} waits for another change than the job's`;
+    await setUnit(c.db, job.id, u.node_id, { data: { remainingS: r.pending.remainingS, readAt: Date.now() } });
+    u.data = { ...u.data, remainingS: r.pending.remainingS, readAt: Date.now() };
+    return true;
+  }
+  return modeShown(r.raw, u);
+}
+
+/**
+ * The verify (and confirm) step of a mesh job: every gateway back with the change, then every point; then the
+ * gateways are confirmed, then the points. Any failure before that stops the job: nothing more is confirmed and every
+ * member goes back by itself (the gateways first: their timers are shorter).
+ */
+async function verifyMesh(c: JC, job: JobRow, units: UnitRow[]): Promise<void> {
+  const gws = units.filter((u) => u.role === "ap");
+  const points = units.filter((u) => u.role === "station");
+  // the gateways are confirmed (or need none) once the job confirms: then only the points are left
+  const gwConfirmed = job.phase === "confirming" && gws.every((g) => g.state === "confirmed" || !g.paths.length);
+  if (!gwConfirmed) {
+    // the gateways
+    for (const g of gws) {
+      if (isFinal(g.state) || (g.state === "verified" && !g.paths.length)) continue;
+      const back = await readMember(c, job, g);
+      if (typeof back === "string") return failJob(c, job, `${back}: nothing is confirmed, every member goes back by itself`);
+      if (!back || g.state === "confirmed") continue;
+      if (g.state !== "verified") {
+        await setUnit(c.db, job.id, g.node_id, { state: "verified", verified: true, message: g.paths.length ? "runs the change" : "back in the mesh" });
+        await jobLog(c.db, job.id, g.node_id, "info", `${g.name} (a gateway) ${g.paths.length ? "runs the change" : "is back"}`);
+        g.state = "verified";
+      }
+    }
+    const lateGw = gws.filter((g) => g.state !== "verified" && g.state !== "confirmed" && !isFinal(g.state));
+    if (lateGw.length) {
+      const remaining = gatewaysRemaining(gws);
+      if (lateGw.some((g) => g.paths.length && giveUp(g)) || (remaining !== null && remaining < CONFIRM_MARGIN_S)) {
+        return failJob(c, job, `not every gateway came back with the change before its revert time (${lateGw.map((g) => g.name).join(", ")}): every member goes back by itself`);
+      }
+      if (remaining === null && points.some((p) => p.paths.length && giveUp(p))) {
+        return failJob(c, job, `a gateway did not come back (${lateGw.map((g) => g.name).join(", ")}) before the points' revert time: every member goes back by itself`);
+      }
+      return;
+    }
+    // the points, now that every gateway runs the change
+    for (const s of points) {
+      if (s.state === "verified" || isFinal(s.state)) continue;
+      const back = await readMember(c, job, s);
+      if (typeof back === "string") return failJob(c, job, `${back}: nothing more is confirmed, every member goes back by itself`);
+      if (!back || isFinal(s.state)) continue;
+      await setUnit(c.db, job.id, s.node_id, { state: "verified", verified: true, message: s.paths.length ? "back with the change" : "back in the mesh" });
+      await jobLog(c.db, job.id, s.node_id, "info", `${s.name} is back${s.paths.length ? " with the change" : " in the mesh"}`);
+      s.state = "verified";
+    }
+    if (gws.some((g) => g.paths.length) && gws.every((g) => g.state === "confirmed" || !g.paths.length)) {
+      // every changed gateway was confirmed meanwhile (by the phone that held the server's confirms): the points next round
+      await setJob(c.db, job.id, { phase: "confirming", message: "the gateways are confirmed: confirming the points" });
+      return;
+    }
+    if (!points.every((s) => s.state === "verified" || isFinal(s.state))) {
+      const remaining = gatewaysRemaining(gws);
+      const late = points.filter((s) => s.state !== "verified" && !isFinal(s.state)).map((s) => s.name).join(", ");
+      if (remaining !== null && remaining < CONFIRM_MARGIN_S) {
+        return failJob(c, job, `not every point came back before the gateways' revert time (${late}): nothing is confirmed, every member goes back by itself`);
+      }
+      if (remaining === null && points.some((s) => s.paths.length && s.state !== "verified" && giveUp(s))) {
+        return failJob(c, job, `not every point came back before its revert time (${late}): nothing is confirmed, every member goes back by itself`);
+      }
+      return;
+    }
+    if (job.phase !== "confirming") {
+      await setJob(c.db, job.id, { phase: "confirming", message: "every member runs the change: confirming the gateways, then the points" });
+      await jobLog(c.db, job.id, null, "info", "every member is back with the change: confirming the gateways, then the points");
+    }
+    // the agent holds the confirms, signed in advance, in case it loses the server from here on
+    if (!job.arm) {
+      const items = [...gws, ...points].filter((u) => u.paths.length && u.state !== "confirmed");
+      const rows = await Promise.all(items.map((u) => getNodeRow(c.db, u.node_id)));
+      if (items.length && rows.every((r): r is NodeRow => !!r)) {
+        const { arm, reason } = await armConfirms(c, `job${job.id}-${Date.now().toString(36)}`, items.map((u, i) => ({
+          n: rows[i]!, path: "/api/config/confirm" as const, query: { rev: u.unit_rev ?? "" }, pendingId: u.pending_id,
+        })));
+        if (arm) {
+          await setJob(c.db, job.id, { arm });
+          job.arm = arm;
+          const holder = await holderName(c.db, arm.deviceId);
+          await jobLog(c.db, job.id, null, "info", `${holder} holds the ${arm.entries.length} confirm(s), signed in advance, for ${Math.round(arm.validMs / 1000)} s in case it loses the server`);
+          await jobAudit(c.db, job, "job.arm", `job #${job.id}: armed ${arm.entries.length} pre-signed confirm(s) on ${holder}`, { armId: arm.id, validMs: arm.validMs });
+        } else {
+          await jobLog(c.db, job.id, null, "info", `no confirms held by the phone (${reason})`);
+        }
+      }
+    }
+    // the gateways first
+    for (const g of gws) {
+      if (!g.paths.length || g.state === "confirmed") continue;
+      const ok = await confirmUnit(c, job, g);
+      if (ok === false) {
+        await cancelArm(c, job.arm);
+        return failJob(c, job, `${g.name} (a gateway) did not take the confirm: nothing more is confirmed; the members go back by themselves`);
+      }
+      if (ok === null) return; // not answering now: the next round tries again (its timer still runs)
+    }
+  }
+  // then each point that changed (the gateways are confirmed: a point not confirmed in time is cut off from them)
+  for (const g of gws) {
+    if (!g.paths.length && !isFinal(g.state)) await setUnit(c.db, job.id, g.node_id, { state: "unchanged", message: "nothing to change: it came back in the mesh" });
+  }
+  let open = false;
+  for (const s of points) {
+    if (isFinal(s.state)) continue;
+    if (!s.paths.length) {
+      await setUnit(c.db, job.id, s.node_id, { state: "unchanged", message: "nothing to change: it came back in the mesh" });
+      continue;
+    }
+    if (s.state !== "verified" && s.state !== "confirming") {
+      // not read back in this process (a restart after the gateways were confirmed): a read first, never a confirm without one
+      const r = await readUnit(c, s.node_id);
+      if (r.raw && !r.pending && (await keeps(c, job, s))) continue;
+      if (!r.raw || !r.pending || r.pending.rev !== s.unit_rev) {
+        if (r.raw && !r.pending) await setUnit(c.db, job.id, s.node_id, { state: "failed", message: "no longer waits for the change: it went back (the gateways keep it)" });
+        else open = true;
+        continue;
+      }
+      await setUnit(c.db, job.id, s.node_id, { state: "verified", verified: true });
+    }
+    const ok = await confirmUnit(c, job, s);
+    if (ok === null) open = true;
+  }
+  if (open) return;
+  await cancelArm(c, job.arm);
+  const after = await jobUnits(c.db, job.id);
+  const failed = after.filter((u) => u.state === "failed" || u.state === "reverted");
+  if (failed.length) {
+    await setJob(c.db, job.id, { state: "failed", phase: "done", settled: true, message: `the gateways are confirmed, but ${failed.map((u) => u.name).join(", ")} could not be: check them` });
+    await jobAudit(c.db, job, "job.failed", `job #${job.id} failed: ${failed.map((u) => u.name).join(", ")} not confirmed`);
+    return;
+  }
+  await setJob(c.db, job.id, { state: "done", phase: "done", settled: true, message: "every member runs the mesh's revision" });
+  await jobLog(c.db, job.id, null, "info", "done: every member runs the mesh's revision");
+  await jobAudit(c.db, job, "job.done", `job #${job.id} done: ${job.title}`);
+  // the members run this revision of the mesh
+  const meshId = typeof job.params["meshId"] === "string" ? job.params["meshId"] : null;
+  const rev = Number(job.params["meshRev"]);
+  if (meshId && Number.isInteger(rev)) {
+    await exec(c.db, "UPDATE meshes SET applied_rev = $2 WHERE id = $1 AND (applied_rev IS NULL OR applied_rev < $2)", [meshId, rev]);
+    await audit(c.db, { userId: job.user_id, action: "mesh.applied", targetType: "mesh", targetId: meshId,
+      summary: `mesh ${String(job.params["meshName"] ?? meshId)}: its members run revision ${rev} (job #${job.id})`, details: { jobId: job.id, rev, automatic: !job.user_id } });
+  }
+}
+
 /* ---------------------------------------------------------------- stopping, settling */
 
 /** The unit's job state from its pending change once that ended. */
@@ -920,6 +1198,7 @@ export async function cancelJob(c: JC, id: string, userId: string, reason: strin
   if (!job) throw notFound("no such job");
   if (job.state !== "running") throw new HttpError(409, "conflict", `the job is ${job.state} already`);
   await failJob(c, job, reason ? `cancelled: ${reason}` : "cancelled by an operator", "cancelled", userId);
+  if (job.kind === "template") await reflectSetJob(c, id);
   void pushJob(c, id);
 }
 
@@ -980,8 +1259,14 @@ const newApPass = () => randomBytes(12).toString("base64url");
 /** Whether unit [n] has a Wi-Fi AP password to renew (its board has Wi-Fi: not a XIAO). */
 const hasWifi = (n: NodeRow, cfg: J | null) => (n.board ?? "").toLowerCase() !== "xiao" && (!cfg || getPath(cfg, "wifi") !== undefined);
 
+/**
+ * Starts a wave job of [kind] on units [ids]. [ackAll]: the guard rules the changes hit count as acknowledged (a job
+ * the system starts for a config set: the admin who saved the set stood for them); [unitData]: what each unit's step
+ * keeps (never a secret).
+ */
 async function createWaveJob(c: JC, kind: "template" | "rotate", ids: string[], opts: { waveSize: number; confirmS: number; acknowledge: string[];
-  templateId: string | null; title: string; params: J; userId: string; enc: boolean; guardFor: (n: NodeRow, cfg: J) => string[] }): Promise<string> {
+  templateId: string | null; title: string; params: J; userId: string | null; enc: boolean; guardFor: (n: NodeRow, cfg: J) => string[];
+  ackAll?: boolean; unitData?: (n: NodeRow) => J }): Promise<string> {
   const rows = orderUnits(await nodeRows(c, [...new Set(ids)]));
   const problems: { nodeId: string; name: string; problems: string[] }[] = [];
   const rules = new Set<string>();
@@ -999,7 +1284,7 @@ async function createWaveJob(c: JC, kind: "template" | "rotate", ids: string[], 
   }
   if (problems.length) throw refused(problems);
   const missing = [...rules].filter((r) => !opts.acknowledge.includes(r));
-  if (missing.length) {
+  if (missing.length && !opts.ackAll) {
     const guard = missing.map((rule) => ({ rule, paths: [], reason: GUARD_TEXT(rule) }));
     throw new HttpError(409, "guard_unacknowledged", `this change needs an acknowledgement: ${missing.join(", ")}`, { guard });
   }
@@ -1012,8 +1297,8 @@ async function createWaveJob(c: JC, kind: "template" | "rotate", ids: string[], 
   for (let w = 0; w < waves.length; w++) {
     for (let i = 0; i < waves[w]!.length; i++) {
       const n = waves[w]![i]!;
-      await exec(c.db, `INSERT INTO node_job_units (job_id, node_id, role, wave, seq, confirm_s) VALUES ($1::bigint, $2, $3, $4, $5, $6)`,
-        [id, n.id, n.halow_mode === "ap" ? "ap" : n.parent_id ? "station" : "unit", w, i, opts.confirmS]);
+      await exec(c.db, `INSERT INTO node_job_units (job_id, node_id, role, wave, seq, confirm_s, data) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7)`,
+        [id, n.id, n.halow_mode === "ap" ? "ap" : n.parent_id ? "station" : "unit", w, i, opts.confirmS, JSON.stringify(opts.unitData?.(n) ?? {})]);
     }
   }
   const job = (await getJobRow(c.db, id))!;
@@ -1052,6 +1337,75 @@ export async function createRotateJob(c: JC, req: { nodeIds: string[]; secrets: 
     params: { secrets, comment: req.comment ?? null }, userId, enc: true,
     guardFor: () => (secrets.includes("sys.admin_pass") ? ["login"] : []),
   });
+}
+
+/**
+ * Starts the wave job that brings units to their config set's HaLow unit defaults (CONFIG-SETS.md 1.5; services/setunits.ts
+ * picks the units): kind `template` without a template (`params.setId`, `setRev`), waves of 2, each change with a revert
+ * timer. [units]: each unit with the key paths it gets (its mesh's left out) and the hash of their values (its
+ * node_set_state.failed_hash when it fails). [userId] null: the system started it. The guard rules the changes hit count
+ * as acknowledged (the admin who saved the set stood for them); each is recorded with the job.
+ */
+export async function createSetJob(c: JC, req: { setId: string; setRev: number; setName: string; units: { nodeId: string; paths: string[]; hash: string }[];
+  userId: string | null; manual: boolean }): Promise<string> {
+  const cfg = await setRevisionHalow(c.db, c.ring, req.setId, req.setRev);
+  if (!cfg) throw notFound("no such config set revision");
+  const byId = new Map(req.units.map((u) => [u.nodeId, u]));
+  return createWaveJob(c, "template", req.units.map((u) => u.nodeId), {
+    waveSize: 2, confirmS: CONFIRM_S_DEFAULT, acknowledge: [], templateId: null, ackAll: true,
+    title: `Config set ${req.setName} (revision ${req.setRev}) on ${req.units.length} unit(s)`,
+    params: { setId: req.setId, setRev: req.setRev, setName: req.setName, system: !req.userId, manual: req.manual }, userId: req.userId,
+    enc: req.units.some((u) => u.paths.some((p) => p === "wifi.sta_pass" || p === "lora.link.key")),
+    guardFor: (n, base) => {
+      const after = withTemplate(base, setPartial(cfg, byId.get(n.id)?.paths ?? []));
+      return guardHits(diffConfig(base, after).changed.filter(sendablePath), { board: n.board, before: base, after }).map((h) => h.rule);
+    },
+    unitData: (n) => ({ setPaths: byId.get(n.id)?.paths ?? [], setHash: byId.get(n.id)?.hash ?? null }),
+  });
+}
+
+/**
+ * After a step of a config set's job (CONFIG-SETS.md 1.5): each unit the job has finished with, and that node_set_state
+ * still shows as syncing in it, becomes `in-sync` (it runs the set's values: its stored configuration has them at
+ * every path) or `failed` (refused, reverted, or the unit keeps other values: not retried by itself for the same
+ * values), or `pending` again when the job stopped before it.
+ */
+export async function reflectSetJob(c: Pick<C, "db" | "ring">, jobId: string): Promise<void> {
+  const job = await getJobRow(c.db, jobId);
+  if (!job || job.kind !== "template" || typeof job.params["setId"] !== "string") return;
+  const rev = Number(job.params["setRev"]);
+  const units = (await jobUnits(c.db, jobId)).filter((u) => isFinal(u.state));
+  if (!units.length) return;
+  const waiting = new Set((await many<{ node_id: string }>(c.db,
+    "SELECT node_id FROM node_set_state WHERE job_id = $1::bigint AND status = 'syncing' AND node_id = ANY($2::uuid[])", [jobId, units.map((u) => u.node_id)]))
+    .map((r) => r.node_id));
+  if (!waiting.size) return;
+  const cfg = await setRevisionHalow(c.db, c.ring, job.params["setId"], rev);
+  for (const u of units) {
+    if (!waiting.has(u.node_id)) continue;
+    const hash = typeof u.data["setHash"] === "string" ? (u.data["setHash"] as string) : null;
+    let status: "in-sync" | "failed" | "pending";
+    let message: string | null = null;
+    if (JOB_UNIT_OK.includes(u.state)) {
+      // the unit's stored configuration (read back by the job) must now hold the set's values
+      const stored = await storedConfig(c, u.node_id);
+      const paths = (u.data["setPaths"] as string[] | undefined) ?? [];
+      const off = cfg && stored ? paths.filter((p) => canonText(getPath(stored, p)) !== canonText(getPath(cfg, p))) : [];
+      status = off.length ? "failed" : "in-sync";
+      if (off.length) message = `the unit keeps other values at ${off.join(", ")} after job #${jobId}`;
+    } else if (u.state === "cancelled") {
+      status = "pending";
+      message = `job #${jobId} stopped before it: it is changed at the next round`;
+    } else {
+      status = "failed";
+      message = `job #${jobId}: ${u.message ?? u.state}`;
+    }
+    await exec(c.db,
+      `UPDATE node_set_state SET status = $3, message = $4, failed_hash = CASE WHEN $3 = 'failed' THEN $5 ELSE NULL END,
+              applied_rev = CASE WHEN $3 = 'in-sync' THEN $6 ELSE applied_rev END, synced_at = CASE WHEN $3 = 'in-sync' THEN now() ELSE synced_at END,
+              updated_at = now()
+        WHERE node_id = $1 AND job_id = $2::bigint AND status = 'syncing'`, [u.node_id, jobId, status, message, hash, rev]);
+  }
 }
 
 /** One wave job step: applies the wave's units, follows them, moves to the next wave or stops. */
@@ -1111,7 +1465,15 @@ async function applyWaveUnit(c: JC, job: JobRow, u: UnitRow): Promise<void> {
   }
   let target: J;
   let acknowledge = job.acknowledge;
-  if (job.kind === "template") {
+  if (job.kind === "template" && typeof job.params["setId"] === "string") {
+    // a config set's job: the set revision's values at the unit's paths
+    const cfg = await setRevisionHalow(c.db, c.ring, job.params["setId"], Number(job.params["setRev"]));
+    if (!cfg) return fail("the config set (or that revision of it) was deleted");
+    target = withTemplate(base, setPartial(cfg, (u.data?.["setPaths"] as string[] | undefined) ?? []));
+    // started for the set: the guard rules its change hits count as acknowledged (the set's admin stood for them)
+    const hits = guardHits(diffConfig(base, target).changed.filter(sendablePath), { board: n.board, before: base, after: target }).map((h) => h.rule);
+    acknowledge = [...new Set([...acknowledge, ...hits])];
+  } else if (job.kind === "template") {
     const tpl = job.template_id ? await templateClear(c.db, c.ring, job.template_id) : null;
     if (!tpl) return fail("the template was deleted");
     target = withTemplate(base, tpl.config);
@@ -1639,8 +2001,13 @@ export class JobRunner {
       else if (job.kind === "network") {
         if (job.phase === "applying") await applyNetwork(this.c, job, units);
         else await verifyNetwork(this.c, job, units);
+      } else if (job.kind === "mesh") {
+        if (job.phase === "applying") await applyMesh(this.c, job, units);
+        else await verifyMesh(this.c, job, units);
       } else if (job.kind === "firmware") await stepFirmware(this.c, job, units);
       else await stepWaves(this.c, job, units);
+      // a config set's job: the units it finished with show it in their set state
+      if (job.kind === "template") await reflectSetJob(this.c, job.id);
     } catch (e) {
       this.c.log.warn({ err: e, jobId: job.id }, "job step failed");
       await jobLog(this.c.db, job.id, null, "warn", `a step failed: ${errText(e)}`).catch(() => {});
@@ -1658,17 +2025,20 @@ export class JobRunner {
    */
   private async resume(job: JobRow, units: UnitRow[]): Promise<boolean> {
     if (job.state !== "running") return false;
-    if (job.kind === "network") {
+    if (job.kind === "network" || job.kind === "mesh") {
       if (job.phase === "applying" && units.some((u) => u.state !== "waiting")) {
         await failJob(this.c, job, "the server restarted while it applied the change: nothing more is applied or confirmed; the units that took it go back by themselves");
         return true;
       }
-      const ap = units.find((u) => u.role === "ap");
-      if (job.phase === "confirming" && ap && ap.state !== "confirmed") {
+      // the AP of a network job, the gateways of a mesh job that change: confirmed first
+      const heads = units.filter((u) => u.role === "ap" && u.paths.length);
+      if (job.phase === "confirming" && heads.some((h) => h.state !== "confirmed")) {
         await setJob(this.c.db, job.id, { phase: "verifying", arm: null, message: "the server restarted: verifying every unit again before any confirm" });
         await exec(this.c.db, `UPDATE node_job_units SET state = CASE WHEN paths = '{}' THEN 'verifying' ELSE 'applied' END, verified_at = NULL
                                 WHERE job_id = $1::bigint AND state IN ('verified', 'confirming')`, [job.id]);
-        await jobLog(this.c.db, job.id, null, "warn", "the server restarted before the AP was confirmed: every unit is verified again before any confirm");
+        await jobLog(this.c.db, job.id, null, "warn", job.kind === "mesh"
+          ? "the server restarted before the gateways were confirmed: every member is verified again before any confirm"
+          : "the server restarted before the AP was confirmed: every unit is verified again before any confirm");
         return true;
       }
       if (job.phase === "verifying") await jobLog(this.c.db, job.id, null, "info", "the server restarted: verifying goes on from fresh reads");

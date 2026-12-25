@@ -264,6 +264,22 @@ is not recorded while both phones report them. A phone enrolled again is a new p
 *Devices*; a unit no other phone is approved for then approves the phone it is reached through at its next
 report.
 
+### HaLow meshes and units in config sets
+*Global config → HaLow* (CONFIG-SETS.md, API.md "HaLow meshes and units in config sets"):
+- *HaLow networks*: each access point with its stations, and each mesh.
+- *Meshes*: an 802.11s mesh of RC32 units (Heltec backend; a XIAO has no mesh) with up to 4 gateways, planned by the
+  server: the gateways' numbers, addresses (.1-.4 of the mesh's /24) and DHCP pools, the points' gateway choice, and
+  optionally which units peer with which. A unit is in one mesh at most. *Apply* changes every member in one job, the
+  points first and the gateways last, each with a revert timer: the server confirms only once every member is back
+  with the change, and if anything fails every member goes back by itself. The live view shows each member's role, the
+  gateways it hears and the one it uses; on a point *Use gateway* (until it restarts) or *Auto*. Paired units only
+  (signed management): pair every member first.
+- *Config sets* reach HaLow units too: a set's HaLow unit defaults (key paths, the template rules) go to every unit that
+  follows the set (the default set, its site's or its own; on the unit's page) in jobs of 2 units at a time, started by
+  the server, each change with a revert timer. A change made on the unit itself is put back at the next round (every 5
+  minutes); a change a unit refused is not tried again until the set changes or someone clicks *Sync now*. The keys a
+  unit's mesh owns (its HaLow network, LAN, DNS proxy) are left to the mesh.
+
 ## Tailscale settings
 *Admin → Tailscale* (admins only) shows and changes how this server is on the tailnet:
 - **This server**: whether it is logged in, its machine name, HTTPS address, Tailscale IPs, key expiry, owner (a
