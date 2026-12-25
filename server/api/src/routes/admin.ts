@@ -112,13 +112,13 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   /* ---------------------------------------------------------------- sites */
-  const siteRows = () => many<{ id: string; name: string; notes: string; device_count: number; node_count: number }>(ctx.db,
-    `SELECT s.id, s.name, s.notes,
+  const siteRows = () => many<{ id: string; name: string; notes: string; device_count: number; node_count: number; config_set_id: string | null }>(ctx.db,
+    `SELECT s.id, s.name, s.notes, s.config_set_id,
             (SELECT count(*)::int FROM devices d WHERE d.site_id = s.id AND d.deleted_at IS NULL) AS device_count,
             (SELECT count(*)::int FROM nodes n WHERE n.site_id = s.id) AS node_count
        FROM sites s ORDER BY lower(s.name)`);
-  const toSite = (r: { id: string; name: string; notes: string; device_count: number; node_count: number }): Site =>
-    ({ id: r.id, name: r.name, notes: r.notes, deviceCount: r.device_count, nodeCount: r.node_count });
+  const toSite = (r: { id: string; name: string; notes: string; device_count: number; node_count: number; config_set_id?: string | null }): Site =>
+    ({ id: r.id, name: r.name, notes: r.notes, deviceCount: r.device_count, nodeCount: r.node_count, configSetId: r.config_set_id ?? null });
 
   app.get("/api/v1/sites", async (req) => {
     requireRole(req, "viewer");

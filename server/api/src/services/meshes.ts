@@ -168,6 +168,23 @@ async function planFor(ctx: Ctx, doc: MeshDoc, meshId: string | null, o: { stric
       if (left.length) u.warnings.push(`it is a HaLow access point: its stations not in the mesh (${left.map((k) => k.name).join(", ")}) lose it`);
     }
   }
+  // members reached only over the mesh: the device a USB-attached gateway is on must route the mesh's subnet behind it
+  // (a network job updates that route itself; a mesh job does not), else they are reached through a tunnel at best
+  const overMesh = doc.members.filter((m) => !rows.get(m.nodeId)?.via_serial);
+  if (overMesh.length) {
+    for (const u of plan.units) {
+      const n = rows.get(u.nodeId);
+      if (u.role !== "gateway" || !n?.via_serial || !n.via_device_id) continue;
+      const dev = await latestRow(ctx.db, "device", n.via_device_id);
+      const links = Array.isArray(dev?.config?.["usbLinks"]) ? (dev!.config["usbLinks"] as J[]) : [];
+      const l = links.find((x) => String(x["serial"] ?? "").toUpperCase() === n.via_serial!.toUpperCase());
+      const behind = Array.isArray(l?.["remoteSubnets"]) ? (l!["remoteSubnets"] as unknown[]).map(String) : [];
+      if (!behind.includes(doc.subnet)) {
+        u.warnings.push(`${n.via_device_name ?? "the device it is on"} does not route ${doc.subnet} behind this board (its USB link's "Networks behind the RC32": ${behind.join(", ") || "none"}): ` +
+          "the members reached only over the mesh are then reached through a tunnel at best; add the mesh's subnet there");
+      }
+    }
+  }
   plan.ok = !plan.problems.length && plan.units.every((u) => !u.problems.length);
   plan.timers = meshTimers(plan.units.filter((u) => u.role === "point").length);
   return { plan, rows };

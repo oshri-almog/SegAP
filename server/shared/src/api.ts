@@ -61,6 +61,8 @@ export interface Site {
   notes: string;
   deviceCount: number;
   nodeCount: number;
+  /** The config set the site names (CONFIG-SETS.md 1.2); null: its devices and units follow the default set. */
+  configSetId?: string | null;
 }
 export const siteCreateSchema = z.object({ name: z.string().min(1).max(80), notes: z.string().max(2000).optional() });
 export const sitePatchSchema = siteCreateSchema.partial();

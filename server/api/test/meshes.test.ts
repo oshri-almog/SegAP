@@ -80,6 +80,12 @@ describe("a mesh of two gateways and two points", () => {
     expect(plan.ok, JSON.stringify(plan)).toBe(true);
     expect(plan.timers).toEqual({ gateway: 240, point: 480 });
     expect(plan.guard!.map((g) => g.rule).sort()).toEqual(["halow-ap", "halow-bases", "halow-mesh", "halow-radio"]);
+    // the phone routes the mesh's subnet behind its USB board: no warning; another subnet: the USB gateway warns
+    const usbOf = (p: MeshPlan) => p.units.find((u) => u.nodeId === net.ids[USB])!;
+    expect(usbOf(plan).warnings.filter((w) => w.includes("does not route"))).toEqual([]);
+    const other = (await t.api("POST", `/api/v1/meshes/${meshId}/plan`, { doc: doc({ pass: "••••••", subnet: "192.168.177.0/24" }) })).json as MeshPlan;
+    expect(usbOf(other).warnings.find((w) => w.includes("does not route 192.168.177.0/24")), JSON.stringify(usbOf(other).warnings)).toBeTruthy();
+    expect(other.units.filter((u) => u.nodeId !== net.ids[USB]).every((u) => !u.warnings.some((w) => w.includes("does not route")))).toBe(true);
     expect((await mesh()).rev).toBe(1);
     const r = await t.api("POST", `/api/v1/meshes/${meshId}/apply`, {});
     expect(r.status).toBe(409);
