@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { SECRET_MASK } from "./api.js";
-import { CONFIRM_S_MAX, CONFIRM_S_MIN, GUARD_RULES } from "./hlr/guard.js";
+import { CONFIRM_S_MAX, CONFIRM_S_MIN, GUARD_RULES, type GuardHit } from "./hlr/guard.js";
 import { HALOW_REGIONS } from "./hlr/schema.js";
 
 /** At most 4 gateways on one mesh (the firmware's limit). */
@@ -129,6 +129,10 @@ export interface MeshPlan {
   problems: string[];
   warnings: string[];
   units: MeshPlanUnit[];
+  /** The guard rules the members' changes hit: POST /meshes/:id/apply needs each in `acknowledge`. */
+  guard?: GuardHit[];
+  /** The revert timers an apply would use (s): the gateways' and the points' (plan previews and the apply's answer). */
+  timers?: { gateway: number; point: number };
 }
 
 export interface MeshView extends MeshSummary {

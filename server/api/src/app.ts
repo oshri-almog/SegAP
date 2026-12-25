@@ -17,6 +17,7 @@ import { firmwareRoutes } from "./routes/firmware.js";
 import { softwareRoutes } from "./routes/software.js";
 import { geoRoutes } from "./routes/geo.js";
 import { jobRoutes } from "./routes/jobs.js";
+import { meshRoutes } from "./routes/meshes.js";
 import { nodeRoutes } from "./routes/nodes.js";
 import { overviewRoutes } from "./routes/overview.js";
 import { sessionRoutes } from "./routes/session.js";
@@ -110,6 +111,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean | object } = {
   softwareRoutes(app, ctx);
   nodeRoutes(app, ctx);
   jobRoutes(app, ctx);
+  meshRoutes(app, ctx);
   firmwareRoutes(app, ctx);
   overviewRoutes(app, ctx);
   geoRoutes(app, ctx);
