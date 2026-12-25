@@ -289,6 +289,9 @@ describe("config sets", () => {
     expect(groups(van2).map((g) => g["name"])).toEqual(["Home", "Guests", "Night"]);
     const l = await t.api("GET", "/api/v1/config-sets", undefined, "view");
     expect(l.json.sets.find((x: any) => x.id === ids.night)).toMatchObject({ devices: 2, sites: 1 });
+    // the sites list names each site's set
+    const sites = (await t.api("GET", "/api/v1/sites", undefined, "view")).json.sites as J[];
+    expect(sites.find((x) => x.id === ids.site)).toMatchObject({ name: "North yard", configSetId: ids.night });
     // a site removed: back to the default
     expect((await t.api("DELETE", `/api/v1/sites/${ids.site}`)).status).toBe(200);
     await waitFor(async () => ((await state(ids.van2)).via === "default" && groupNamed(van2, "Crew") ? true : null), "van 2 back on the default");

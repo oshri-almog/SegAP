@@ -16,14 +16,20 @@ import { cfgKeys, useConfigSetViews, useConfigSets } from "../../api/configSets"
  * Each site's config set, from the sets' views (a set lists the sites that name it); a site without one follows the
  * default set. Absent from the map: the default.
  */
-function useSiteSets(): { sets: { id: string; name: string; isDefault: boolean }[] | null; bySite: Map<string, string> } {
+function useSiteSets(sites: readonly Site[] | undefined): { sets: { id: string; name: string; isDefault: boolean }[] | null; bySite: Map<string, string> } {
   const sets = useConfigSets();
-  const views = useConfigSetViews((sets.data ?? []).map((s) => s.id));
+  // the server names each site's set (Site.configSetId); an older one doesn't: then from the sets' views
+  const named = !!sites?.length && sites.every((s) => s.configSetId !== undefined);
+  const views = useConfigSetViews(named ? [] : (sets.data ?? []).map((s) => s.id));
   const bySite = useMemo(() => {
     const m = new Map<string, string>();
+    if (named) {
+      for (const s of sites!) if (s.configSetId) m.set(s.id, s.configSetId);
+      return m;
+    }
     for (const q of views) for (const site of q.data?.set.members.sites ?? []) m.set(site.id, q.data!.set.id);
     return m;
-  }, [views]);
+  }, [named, sites, views]);
   return { sets: sets.data ?? null, bySite };
 }
 
@@ -68,11 +74,12 @@ function SiteModal({ site, onClose }: { site: Site | null; onClose: () => void }
 export function SitesPage() {
   const sites = useSites();
   const qc = useQueryClient();
-  const siteSets = useSiteSets();
+  const siteSets = useSiteSets(sites.data);
   const setSite = useMutation({
     mutationFn: (v: { site: Site; setId: string | null }) => api.put(`/sites/${seg(v.site.id)}/config-set`, { setId: v.setId }),
     onSuccess: (_r, v) => {
       void qc.invalidateQueries({ queryKey: cfgKeys.all });
+      void qc.invalidateQueries({ queryKey: qk.sites });
       void qc.invalidateQueries({ queryKey: ["devices", "config-set"] });
       void qc.invalidateQueries({ queryKey: ["nodes", "config-set"] });
       const name = v.setId ? siteSets.sets?.find((x) => x.id === v.setId)?.name : null;
