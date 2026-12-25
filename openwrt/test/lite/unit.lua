@@ -413,6 +413,76 @@ test("usb: boards found in a fake sysfs, the link comes up from a DHCP event", f
 	ok(anyHas(f.calls, "ip rule del pref 950 from 192.168.172.100 lookup 61000"), "stop removes the rule")
 end)
 
+test("usb: a silent board's link starts over, with a doubling wait; gone interfaces leave no records", function()
+	local f = S.fake()
+	local base = "/sys/bus/usb/devices/1-1"
+	local function plug(ifindex)
+		f.dirs["/sys/bus/usb/devices"] = { "1-1", "1-1:1.0", "usb1" }
+		f.files[base .. "/idVendor"], f.files[base .. "/idProduct"] = "303a\n", "4071\n"
+		f.files[base .. "/serial"], f.files[base .. "/bcdDevice"] = "0e:5e:a1:00:dd:60\n", "0181\n"
+		f.dirs[base] = { "1-1:1.0", "1-1:1.2" }
+		f.dirs[base .. "/1-1:1.0/net"] = { "eth2" }
+		f.dirs[base .. "/1-1:1.2/tty"] = { "ttyACM0" }
+		f.files[base .. "/1-1:1.0/net/eth2/ifindex"] = ifindex .. "\n"
+		f.files[base .. "/1-1:1.0/net/eth2/address"] = "AA:BB:CC:00:11:22\n"
+		f.files["/sys/class/net/eth2/ifindex"] = ifindex .. "\n"
+		f.files["/sys/class/net/eth2/flags"] = "0x1003\n"
+	end
+	plug(7)
+	f.dirs["/sbin"] = { "udhcpc" }
+	local answers = true
+	f.onQuery = function(argv)
+		if argv[1] == "ping" and argv[#argv] == "192.168.172.1" then return answers and "1 packets received" or nil end
+		return nil
+	end
+	local m = usb.new(f, usb.defaultPaths(), function() end)
+	local t = 1000
+	m.now = function() return t end
+	m.api = function() return { get = function() return nil, "no board API in the test" end } end
+	m.talk = function() return nil, "no console in the test" end
+	local c = C.default()
+	c:setUsbLink(assert(C.parseLink({ id = "u1", name = "Board", serial = "0E5EA100DD60", mode = "RC32_ROUTER" })))
+	m:pass(c, true)
+	ok(m:dhcp({ event = "bound", interface = "eth2", ip = "192.168.172.100", mask = "24", router = "192.168.172.1" }), "lease")
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "up", "up")
+	for _ = 1, 12 do t = t + 10; m:pass(c, true) end
+	eq(m:facts().links[1].state, "up", "up while it answers")
+	answers = false
+	t = t + usb.BoardSilent - 10
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "up", "still up before BoardSilent")
+	f:reset()
+	t = t + 10
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "starting", "started over")
+	eq(m:facts().links[1].id, "u1", "keeps its id")
+	f:reset()
+	m:pass(c, true)
+	ok(anyHas(f.calls, "/sbin/udhcpc -i eth2"), "a new DHCP client")
+	-- A new lease, still silent: the next restart waits twice as long.
+	ok(m:dhcp({ event = "bound", interface = "eth2", ip = "192.168.172.100", mask = "24", router = "192.168.172.1" }), "lease 2")
+	m:pass(c, true)
+	t = t + usb.BoardSilent + 10
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "up", "no restart before the doubled wait")
+	t = t + 2 * usb.BoardRestart - usb.BoardSilent
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "starting", "restarted after the doubled wait")
+	-- The board restarts and comes back as a new interface: the old record goes.
+	m:pass(c, true)
+	f.dirs[base .. "/1-1:1.0/net"] = nil
+	f.files["/sys/class/net/eth2/ifindex"] = nil
+	f.dirs["/sys/bus/usb/devices"] = { "usb1" }
+	m:pass(c, true)
+	plug(9)
+	m:pass(c, true)
+	local keys = {}
+	for k in pairs(m.orig) do keys[#keys + 1] = k end
+	table.sort(keys)
+	eq(table.concat(keys, ","), "eth2/9", "only the live interface's record")
+end)
+
 -- ---------------------------------------------------------------- the WebSocket codec
 
 local WS = require "sg.ws"

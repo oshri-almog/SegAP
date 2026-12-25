@@ -38,16 +38,21 @@ func DefaultPaths() Paths {
 
 // Timings of the link state machine (the Android engine's).
 const (
-	PeerFresh    = 15 * time.Second // a phone-is-the-router board heard from within this is there
-	PeerGrace    = 20 * time.Second // no_peer_yet, then no_peer_wrong_mode
-	LeaseGrace   = 20 * time.Second // no lease this long after the board appeared: not in LAN mode
-	PingEvery    = 10 * time.Second // peer ping, internet probe
-	DhcpStartup  = 10 * time.Second // a DHCP client just started counts as running (its pid file may lag)
-	MaxSlots     = 4
-	clientsEvery = 5 * time.Second
-	statusEvery  = 15 * time.Second
-	statusFast   = 5 * time.Second
-	pollSlack    = time.Second
+	PeerFresh   = 15 * time.Second // a phone-is-the-router board heard from within this is there
+	PeerGrace   = 20 * time.Second // no_peer_yet, then no_peer_wrong_mode
+	LeaseGrace  = 20 * time.Second // no lease this long after the board appeared: not in LAN mode
+	PingEvery   = 10 * time.Second // peer ping, internet probe
+	DhcpStartup = 10 * time.Second // a DHCP client just started counts as running (its pid file may lag)
+	// A board that is the router and holds a lease but answers neither ARP nor ping this long: the link starts over
+	// (a new DHCP client and lease), at most every BoardRestart, doubling up to BoardRestartMax while it stays silent.
+	BoardSilent     = 60 * time.Second
+	BoardRestart    = 60 * time.Second
+	BoardRestartMax = 16 * time.Minute
+	MaxSlots        = 4
+	clientsEvery    = 5 * time.Second
+	statusEvery     = 15 * time.Second
+	statusFast      = 5 * time.Second
+	pollSlack       = time.Second
 )
 
 // lease is what the board's DHCP server gave.
@@ -87,10 +92,15 @@ type link struct {
 	probeAt  time.Time // last internet probe started
 	probing  bool
 	probeRes *bool
-	// PHONE_ROUTER
+	// Both: when the board last answered at its address (PHONE_ROUTER: the board's own; RC32_ROUTER: the lease's
+	// router), and the background ping.
 	peerSeen time.Time
 	pingAt   time.Time
 	pinging  bool
+	// RC32_ROUTER: restarts of a silent board's link in a row (kept across the restart) and when the last one was.
+	silentRestarts int
+	silentAt       time.Time
+	answered       bool // the board answered (ARP or ping) since the link was taken over, not just its lease
 
 	info    render.UsbLinkInfo
 	skipped []string
@@ -226,6 +236,7 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 	now := m.Now()
 	m.cfg = cfg
 	m.scan = ScanUSB(m.Sys)
+	m.pruneOrig()
 	m.logPlugs(now)
 	if m.anyBoard() {
 		m.boardSeen = now
@@ -358,6 +369,19 @@ func (m *Manager) origOf(iface string, ifindex int) (*sysctls, bool) {
 	o := &sysctls{Iface: iface, Ifindex: ifindex}
 	m.orig[key] = o
 	return o, true
+}
+
+// pruneOrig forgets the settings of board interfaces that are gone: a board that restarts or is replugged comes
+// back as a new interface (a new index), the old one has nothing left to restore, and the record would grow with
+// every re-enumeration. An interface counts as gone only when sysfs says so (its name is missing, or carries
+// another index now), never because one scan missed a board.
+func (m *Manager) pruneOrig() {
+	for key, o := range m.orig {
+		v, err := m.Sys.ReadFile("/sys/class/net/" + o.Iface + "/ifindex")
+		if err != nil || strings.TrimSpace(string(v)) != strconv.Itoa(o.Ifindex) {
+			delete(m.orig, key)
+		}
+	}
 }
 
 func (m *Manager) readSysctl(path string) string {
@@ -640,26 +664,8 @@ func (m *Manager) phonePass(l *config.UsbLink, rt *link, nets []netEntry, now ti
 		m.noteConflict(rt, subnet+" overlaps "+c)
 		return
 	}
-	// The board answers at its address: a neighbour entry that isn't stale-dead, or a ping (in the background,
-	// at most every 10 s: the loop never waits for one).
-	if out, err := m.Sys.Query("ip", "neigh", "show", rt.info.Peer, "dev", rt.iface); err == nil &&
-		(strings.Contains(out, "REACHABLE") || strings.Contains(out, "STALE") || strings.Contains(out, "DELAY") || strings.Contains(out, "PERMANENT")) {
-		rt.peerSeen = now
-	} else if now.Sub(rt.pingAt) >= PingEvery && !rt.pinging {
-		rt.pingAt, rt.pinging = now, true
-		iface, peer, gen := rt.iface, rt.info.Peer, rt.gen
-		m.Go(func() {
-			ok := m.ping(iface, peer, 1)
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if m.links[rt.id] == rt && rt.gen == gen {
-				rt.pinging = false
-				if ok {
-					rt.peerSeen = m.Now()
-				}
-			}
-		})
-	}
+	// The board answers at its address.
+	m.peerAnswers(rt, rt.info.Peer, now, false)
 	reason := ""
 	if now.Sub(rt.peerSeen) > PeerFresh {
 		from := rt.since
@@ -736,6 +742,9 @@ func (m *Manager) rc32Pass(l *config.UsbLink, rt *link, nets []netEntry, now tim
 			return
 		}
 		rt.hadLease = true
+		if m.boardSilent(rt, ls.Router, now) {
+			return
+		}
 		if l.InternetSource {
 			rt.info.Inet = m.health(rt, now)
 		}
@@ -758,6 +767,69 @@ func (m *Manager) rc32Pass(l *config.UsbLink, rt *link, nets []netEntry, now tim
 	default:
 		rt.info.State = "starting"
 	}
+}
+
+// peerAnswers notes when the board at [peer] answers: a neighbour entry, or a ping in the background at most every
+// PingEvery (the loop never waits for one). [strict]: only a confirmed entry (REACHABLE, PERMANENT) counts, not one
+// that merely hasn't been used lately (STALE, DELAY): a board that went silent keeps a STALE entry for as long as
+// nothing is sent to it.
+func (m *Manager) peerAnswers(rt *link, peer string, now time.Time, strict bool) {
+	if out, err := m.Sys.Query("ip", "neigh", "show", peer, "dev", rt.iface); err == nil &&
+		(strings.Contains(out, "REACHABLE") || strings.Contains(out, "PERMANENT") ||
+			(!strict && (strings.Contains(out, "STALE") || strings.Contains(out, "DELAY")))) {
+		rt.peerSeen, rt.answered = now, true
+		return
+	}
+	if now.Sub(rt.pingAt) < PingEvery || rt.pinging {
+		return
+	}
+	rt.pingAt, rt.pinging = now, true
+	iface, gen := rt.iface, rt.gen
+	m.Go(func() {
+		ok := m.ping(iface, peer, 1)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.links[rt.id] == rt && rt.gen == gen {
+			rt.pinging = false
+			if ok {
+				rt.peerSeen, rt.answered = m.Now(), true
+			}
+		}
+	})
+}
+
+// boardSilent watches a board that is the router and holds a lease: one that has answered neither ARP nor ping for
+// BoardSilent (a board that restarted into a broken USB network, or a DHCP client left on an interface that was
+// replaced) makes the link start over: a new interface take-over, DHCP client and lease. At most every
+// BoardRestart, doubling up to BoardRestartMax while the board stays silent. It reports whether it did (the link is
+// then "starting").
+func (m *Manager) boardSilent(rt *link, router string, now time.Time) bool {
+	if rt.peerSeen.IsZero() {
+		rt.peerSeen = now // the lease itself: the board just answered DHCP
+	}
+	m.peerAnswers(rt, router, now, true)
+	if rt.answered && rt.silentRestarts > 0 {
+		m.Logf("usb %s: the board answers again at %s", rt.id, router)
+		rt.silentRestarts, rt.silentAt = 0, time.Time{}
+	}
+	silent := now.Sub(rt.peerSeen)
+	if silent < BoardSilent {
+		return false
+	}
+	wait := BoardRestart << min(rt.silentRestarts, 4)
+	if wait > BoardRestartMax {
+		wait = BoardRestartMax
+	}
+	if !rt.silentAt.IsZero() && now.Sub(rt.silentAt) < wait {
+		return false
+	}
+	n := rt.silentRestarts + 1
+	m.Logf("usb %s: the board has not answered at %s for %s: starting the link over (%d)", rt.id, router, silent.Round(time.Second), n)
+	info := rt.info
+	m.linkDown(rt, false)
+	rt.silentRestarts, rt.silentAt = n, now
+	rt.info = render.UsbLinkInfo{ID: info.ID, Mode: info.Mode, Iface: info.Iface, State: "starting"}
+	return true
 }
 
 // health: the board reaches the internet. A background ping (1.1.1.1, else 8.8.8.8, through the link) every
@@ -1114,7 +1186,14 @@ func (m *Manager) saveState() {
 	for _, o := range m.orig {
 		st.Sysctls = append(st.Sysctls, *o)
 	}
-	sort.Slice(st.Sysctls, func(i, j int) bool { return st.Sysctls[i].Iface < st.Sysctls[j].Iface })
+	// By name, then index: a board that restarted comes back under the same name with a new index, and an unstable
+	// order would make the file differ (and be written, and logged) on every pass.
+	sort.Slice(st.Sysctls, func(i, j int) bool {
+		if st.Sysctls[i].Iface != st.Sysctls[j].Iface {
+			return st.Sysctls[i].Iface < st.Sysctls[j].Iface
+		}
+		return st.Sysctls[i].Ifindex < st.Sysctls[j].Ifindex
+	})
 	data, _ := json.Marshal(st)
 	if string(data) == m.savedState {
 		return

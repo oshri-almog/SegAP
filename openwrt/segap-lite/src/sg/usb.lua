@@ -17,6 +17,10 @@ M.Vendor, M.ProductNet, M.ProductConsole, M.SysUSB = "303a", "4071", "1001", "/s
 local PeerFresh, PeerGrace, LeaseGrace, PingEvery, DhcpStartup = 15, 20, 20, 10, 10
 local MaxSlots, clientsEvery, statusEvery, statusFast, pollSlack = 4, 5, 15, 5, 1
 local NoBoardGrace, PendingGrace = 15, 120
+-- A board that is the router and holds a lease but answers neither ARP nor ping this long: the link starts over (a
+-- new DHCP client and lease), at most every BoardRestart, doubling up to BoardRestartMax while it stays silent.
+local BoardSilent, BoardRestart, BoardRestartMax = 60, 60, 960
+M.BoardSilent, M.BoardRestart = BoardSilent, BoardRestart
 
 function M.defaultPaths()
 	return { runDir = "/tmp/segap", stateFile = "/tmp/segap/usb.json", loginsFile = "/etc/segap/rc32.json",
@@ -281,6 +285,7 @@ function Mgr:pass(cfg, running)
 	local now = self.now()
 	self.cfg = cfg
 	self.scanRes = M.scan(self.sys)
+	self:pruneOrig()
 	self:logPlugs(now)
 	if #self.scanRes.boards > 0 then self.boardSeen = now end
 	if not running or not cfg then
@@ -361,6 +366,15 @@ function Mgr:logPlugs(now)
 			say(serial, "unplugged")
 			self.plugs[serial].sig = ""
 		end
+	end
+end
+
+-- pruneOrig forgets the settings of board interfaces that are gone: a board that restarts or is replugged comes back
+-- as a new interface (a new index), the old one has nothing left to restore, and the record would grow with every
+-- re-enumeration. Gone only when sysfs says so (the name missing, or another index), never because a scan missed it.
+function Mgr:pruneOrig()
+	for key, o in pairs(self.orig) do
+		if readTrim(self.sys, "/sys/class/net/" .. o.iface .. "/ifindex") ~= tostring(o.ifindex) then self.orig[key] = nil end
 	end
 end
 
@@ -562,20 +576,7 @@ function Mgr:phonePass(l, rt, nets, now)
 		self:noteConflict(rt, subnet .. " overlaps " .. c)
 		return
 	end
-	local out = self.sys:query({ "ip", "neigh", "show", rt.info.peer, "dev", rt.iface })
-	if out and (out:find("REACHABLE") or out:find("STALE") or out:find("DELAY") or out:find("PERMANENT")) then
-		rt.peerSeen = now
-	elseif now - (rt.pingAt or -1e9) >= PingEvery and not rt.pinging then
-		rt.pingAt, rt.pinging = now, true
-		local iface, peer, gen = rt.iface, rt.info.peer, rt.gen
-		U.go(function()
-			local okp = self:ping(iface, peer, 1)
-			if self.links[rt.id] == rt and rt.gen == gen then
-				rt.pinging = false
-				if okp then rt.peerSeen = self.now() end
-			end
-		end)
-	end
+	self:peerAnswers(rt, rt.info.peer, now, false)
 	local reason = ""
 	if now - (rt.peerSeen or -1e9) > PeerFresh then
 		local from = rt.since or now
@@ -584,6 +585,48 @@ function Mgr:phonePass(l, rt, nets, now)
 	end
 	if reason == "" and #bad > 0 then reason = "remote_conflict" end
 	rt.info.state, rt.info.reason = "up", reason ~= "" and reason or nil
+end
+
+-- peerAnswers notes when the board at [peer] answers: a neighbour entry, or a ping in the background at most every
+-- PingEvery. [strict]: only a confirmed entry (REACHABLE, PERMANENT) counts, not a STALE or DELAY one.
+function Mgr:peerAnswers(rt, peer, now, strict)
+	local out = self.sys:query({ "ip", "neigh", "show", peer, "dev", rt.iface })
+	if out and (out:find("REACHABLE") or out:find("PERMANENT") or (not strict and (out:find("STALE") or out:find("DELAY")))) then
+		rt.peerSeen, rt.answered = now, true
+		return
+	end
+	if now - (rt.pingAt or -1e9) < PingEvery or rt.pinging then return end
+	rt.pingAt, rt.pinging = now, true
+	local iface, gen = rt.iface, rt.gen
+	U.go(function()
+		local okp = self:ping(iface, peer, 1)
+		if self.links[rt.id] == rt and rt.gen == gen then
+			rt.pinging = false
+			if okp then rt.peerSeen, rt.answered = self.now(), true end
+		end
+	end)
+end
+
+-- boardSilent watches a board that is the router and holds a lease (segapd's Manager.boardSilent): silent for
+-- BoardSilent, the link starts over, at most every BoardRestart doubling up to BoardRestartMax. True when it did.
+function Mgr:boardSilent(rt, router, now)
+	rt.peerSeen = rt.peerSeen or now -- the lease itself: the board just answered DHCP
+	self:peerAnswers(rt, router, now, true)
+	if rt.answered and (rt.silentRestarts or 0) > 0 then
+		self.logf("usb %s: the board answers again at %s", rt.id, router)
+		rt.silentRestarts, rt.silentAt = 0, nil
+	end
+	local silent = now - rt.peerSeen
+	if silent < BoardSilent then return false end
+	local wait = math.min(BoardRestart * (2 ^ math.min(rt.silentRestarts or 0, 4)), BoardRestartMax)
+	if rt.silentAt and now - rt.silentAt < wait then return false end
+	local n = (rt.silentRestarts or 0) + 1
+	self.logf("usb %s: the board has not answered at %s for %ds: starting the link over (%d)", rt.id, router, math.floor(silent + 0.5), n)
+	local info = rt.info or {}
+	self:linkDown(rt, false)
+	rt.silentRestarts, rt.silentAt = n, now
+	rt.info = { id = info.id, mode = info.mode, iface = info.iface, state = "starting" }
+	return true
 end
 
 function Mgr:slot(id)
@@ -627,6 +670,7 @@ function Mgr:rc32Pass(l, rt, nets, now)
 			return
 		end
 		rt.hadLease = true
+		if self:boardSilent(rt, ls.router, now) then return end
 		if l.internetSource then rt.info.inet = self:health(rt, now) end
 		rt.info.state = "up"
 		if #bad > 0 then rt.info.reason = "remote_conflict" end
