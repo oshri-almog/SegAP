@@ -191,27 +191,27 @@ export class DemoJobs {
     {
       const t = now - DAY - 2 * HOUR;
       this.add({
-        kind: "firmware", title: "Firmware 1.9.1 on 2 units", params: { version: "1.9.1", confirmS: 300 },
-        createdAt: t, user: me, apId: null, templateId: null, version: "1.9.1", waveSize: null,
+        kind: "firmware", title: "Firmware 1.10.1 on 2 units", params: { version: "1.10.1", confirmS: 300 },
+        createdAt: t, user: me, apId: null, templateId: null, version: "1.10.1", waveSize: null,
         units: [
           { nodeId: UNIT_PATROL, role: "station", lane: UNIT_BASE, wave: 0, seq: 0, paths: [], confirmS: 300, fwBefore: "1.9.0", fwAfter: "1.9.0",
             steps: [
               { at: t + 2 * S, state: "checking", message: "clock set, no error, idle" },
-              { at: t + 6 * S, state: "installing", message: "downloading 1.9.1" },
-              { at: t + 70 * S, state: "verifying", message: "runs 1.9.1, waiting for its verify", deadline: t + 70 * S + 600 * S },
-              { at: t + 11 * MIN, state: "reverted", message: "rolled back to 1.9.0 by itself: 1.9.1 did not stay healthy (its uplink did not come up)" },
+              { at: t + 6 * S, state: "installing", message: "downloading 1.10.1" },
+              { at: t + 70 * S, state: "verifying", message: "runs 1.10.1, waiting for its verify", deadline: t + 70 * S + 600 * S },
+              { at: t + 11 * MIN, state: "reverted", message: "rolled back to 1.9.0 by itself: 1.10.1 did not stay healthy (its uplink did not come up)" },
             ] },
           { nodeId: UNIT_PIER, role: "unit", lane: UNIT_PIER, wave: 0, seq: 0, paths: [], confirmS: 300, fwBefore: "1.9.0", fwAfter: null,
             steps: [{ at: t + 11 * MIN, state: "cancelled", message: "not started: the rollout stopped at its first failure" }] },
         ],
         timeline: [
           { at: t, state: "running", phase: "rolling", message: null, settled: false },
-          { at: t + 11 * MIN, state: "failed", phase: "done", message: "Patrol rolled back to 1.9.0 (1.9.1 did not stay healthy): the rollout stopped before Pier.", settled: true },
+          { at: t + 11 * MIN, state: "failed", phase: "done", message: "Patrol rolled back to 1.9.0 (1.10.1 did not stay healthy): the rollout stopped before Pier.", settled: true },
         ],
         log: [
           { at: t, nodeId: null, level: "info", message: "2 lanes: BASE (Patrol), Pier" },
-          { at: t + 6 * S, nodeId: UNIT_PATROL, level: "info", message: "install 1.9.1 with a 300 s verify timer" },
-          { at: t + 70 * S, nodeId: UNIT_PATROL, level: "warn", message: "back on 1.9.1, but its HaLow uplink is down: not kept" },
+          { at: t + 6 * S, nodeId: UNIT_PATROL, level: "info", message: "install 1.10.1 with a 300 s verify timer" },
+          { at: t + 70 * S, nodeId: UNIT_PATROL, level: "warn", message: "back on 1.10.1, but its HaLow uplink is down: not kept" },
           { at: t + 11 * MIN, nodeId: UNIT_PATROL, level: "error", message: "rolled back to 1.9.0" },
           { at: t + 11 * MIN, nodeId: null, level: "error", message: "stopped at the first failure" },
         ],
