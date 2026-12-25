@@ -214,6 +214,7 @@ export const MESH_STATUS_LABELS: Record<MeshStatus, string> = {
   changed: "changed, not applied",
   applying: "applying",
   failed: "failed",
+  drift: "changed on the units",
 };
 
 export const MESH_STATUS_COLORS: Record<MeshStatus, string> = {
@@ -222,6 +223,7 @@ export const MESH_STATUS_COLORS: Record<MeshStatus, string> = {
   changed: "yellow",
   applying: "blue",
   failed: "red",
+  drift: "orange",
 };
 
 export const SELECT_LABELS: Record<string, string> = {

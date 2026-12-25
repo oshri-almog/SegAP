@@ -87,7 +87,8 @@ export const meshApplySchema = z.object({
 }).strict();
 export const meshUseSchema = z.object({ gw: z.enum(["auto", "1", "2", "3", "4"]) }).strict();
 
-export type MeshStatus = "never" | "applied" | "changed" | "applying" | "failed";
+/** drift: the revision was applied, but a member no longer runs it (changed on the unit, or rolled back). */
+export type MeshStatus = "never" | "applied" | "changed" | "applying" | "failed" | "drift";
 
 export interface MeshSummary {
   id: string;

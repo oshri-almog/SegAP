@@ -170,6 +170,23 @@ describe("a mesh of two gateways and two points", () => {
     expect(audit.filter((a: string) => a === "node.mesh-use")).toHaveLength(2);
   });
 
+  it("shows drift when a member no longer runs the applied revision (changed on the unit)", async () => {
+    const { t, ids } = net;
+    // the unit's stored configuration differs from the plan (as after a change made on the unit)
+    const row = await t.ctx.db.query(
+      `INSERT INTO node_configs (node_id, rev, rev_id, config, source, comment)
+         SELECT node_id, rev || '-drift', rev_id || '-drift', jsonb_set(config, '{halow,mesh_failback_s}', '120'::jsonb), 'node', 'drift test'
+           FROM node_configs WHERE node_id = $1 ORDER BY id DESC LIMIT 1 RETURNING id`, [ids["remote"]]);
+    const m = await mesh();
+    expect(m.status).toBe("drift");
+    expect(m.plan.units.find((u) => u.nodeId === ids["remote"])!.changes).toContain("halow.mesh_failback_s");
+    const list = (await t.api("GET", "/api/v1/meshes", undefined, "view")).json.meshes as { id: string; status: string }[];
+    expect(list.find((x) => x.id === meshId)!.status).toBe("drift");
+    // back as the plan has it: applied again
+    await t.ctx.db.query("DELETE FROM node_configs WHERE id = $1", [row.rows[0].id]);
+    expect((await mesh()).status).toBe("applied");
+  });
+
   it("refuses an edit from an old revision", async () => {
     const r = await net.t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ pass: "••••••" }), baseRev: 7 });
     expect(r.status).toBe(409);

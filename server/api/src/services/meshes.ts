@@ -70,6 +70,11 @@ function statusOf(r: MeshRow): MeshStatus {
   return r.applied_rev === null ? "never" : "changed";
 }
 
+/** An applied mesh whose members no longer all run it (their stored configurations differ from the plan): drift. */
+function driftOf(status: MeshStatus, plan: MeshPlan): MeshStatus {
+  return status === "applied" && plan.units.some((u) => u.changes.length > 0) ? "drift" : status;
+}
+
 async function summaryOf(db: Queryable, r: MeshRow): Promise<MeshSummary> {
   const doc = r.doc as unknown as MeshDoc;
   const members = Array.isArray(doc.members) ? doc.members : [];
@@ -172,14 +177,20 @@ async function planFor(ctx: Ctx, doc: MeshDoc, meshId: string | null, o: { stric
 
 export async function listMeshes(ctx: Ctx): Promise<MeshSummary[]> {
   const rows = await many<MeshRow>(ctx.db, `${MESH_SELECT} ORDER BY lower(m.name)`);
-  return Promise.all(rows.map((r) => summaryOf(ctx.db, r)));
+  return Promise.all(rows.map(async (r) => {
+    const s = await summaryOf(ctx.db, r);
+    if (s.status !== "applied") return s;
+    const { plan } = await planFor(ctx, clearDoc(ctx, r.doc), r.id, { strict: false, fresh: false, jobId: r.job_id });
+    return { ...s, status: driftOf(s.status, plan) };
+  }));
 }
 
 export async function getMesh(ctx: Ctx, id: string): Promise<MeshView> {
   const r = await getMeshRow(ctx.db, id);
   if (!r) throw notFound("no such mesh");
   const { plan } = await planFor(ctx, clearDoc(ctx, r.doc), id, { strict: false, fresh: false, jobId: r.job_id });
-  return { ...(await summaryOf(ctx.db, r)), doc: maskedDoc(r.doc), plan };
+  const summary = await summaryOf(ctx.db, r);
+  return { ...summary, status: driftOf(summary.status, plan), doc: maskedDoc(r.doc), plan };
 }
 
 /* ---------------------------------------------------------------- writes */
