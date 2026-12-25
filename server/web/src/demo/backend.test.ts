@@ -83,6 +83,18 @@ describe("demo backend: reads", () => {
     expect(parseDeviceTelemetry(get(b, `/devices/${PHONE_FIELD}`)["telemetry"]).rc32).toHaveLength(1);
   });
 
+  it("runs the router on the current SegAP for OpenWrt release and lists the latest releases; nothing newer to upgrade to", () => {
+    const sw = get(b, `/devices/${ROUTER_DEPOT}/software`);
+    expect(sw["version"]).toBe("0.9.2-1");
+    const rel = sw["releases"] as { current: string; releases: { version: string }[]; newer?: string };
+    expect(rel.releases.map((r) => r.version)).toEqual(["0.9.2-1", "0.9.1-1", "0.9.0-1"]);
+    expect(rel.newer).toBeUndefined();
+    const down = b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.9.1-1" });
+    expect(down.status).toBe(400);
+    expect(b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.6.0-1" }).status).toBe(400);
+    expect(b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/software/upgrade`, { version: "0.9.2-1" }).status).toBe(400);
+  });
+
   it("gives the router its own parts: no battery, a fixed position, radios, uplinks and a Tailscale node", () => {
     const d = get(b, `/devices/${ROUTER_DEPOT}`);
     const dev = d["device"] as DeviceSummary;
@@ -731,7 +743,7 @@ describe("demo firmware images", () => {
   it("lists fictional images; notes and delete work; uploads, imports, downloads and installs are refused; a rollout plan says why", () => {
     const b = new DemoBackend();
     const list = get(b, "/firmware-images")["images"] as FirmwareImage[];
-    expect(list.map((i) => [i.version, i.board, i.source])).toEqual([["1.10.0", "rc32", "github"], ["1.10.0", "xiao", "github"], ["1.10.0-bench", "rc32", "upload"]]);
+    expect(list.map((i) => [i.version, i.board, i.source])).toEqual([["1.10.1", "rc32", "github"], ["1.10.1", "xiao", "github"], ["1.10.1-bench", "rc32", "upload"]]);
     expect(list.every((i) => /^[0-9a-f]{64}$/.test(i.sha256))).toBe(true);
     const bench = list[2]!;
     expect(b.handle("PATCH", `/api/v1/firmware-images/${bench.id}`, { notes: "for the rig" }).status).toBe(200);
@@ -743,7 +755,7 @@ describe("demo firmware images", () => {
       expect(humanize(errorOf(a)).message).toMatch(/demo/);
     }
     const plan = b.handle("POST", "/api/v1/jobs/firmware/plan", { nodeIds: [UNIT_BASE], imageId: list[0]!.id }).body as FirmwarePlan;
-    expect(plan.version).toBe("1.10.0");
+    expect(plan.version).toBe("1.10.1");
     expect(plan.image?.id).toBe(list[0]!.id);
     expect(plan.ok).toBe(false);
     expect(plan.lanes[0]!.units[0]!.problems).toContain("its firmware takes no signed firmware upload (HaLowRouter 1.10 adds it)");

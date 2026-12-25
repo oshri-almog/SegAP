@@ -454,15 +454,15 @@ function demoImages(now: number, olga: User): FirmwareImage[] {
   const hash = (seed: string) => Array.from({ length: 8 }, (_, i) => (hash32(`${seed}:${i}`) >>> 0).toString(16).padStart(8, "0")).join("");
   const by = (u: User) => ({ id: u.id, username: u.username });
   const release = (board: "rc32" | "xiao", size: number, ago: number): FirmwareImage => ({
-    id: `f1000000-0000-4000-8000-00000000000${board === "rc32" ? 1 : 2}`, filename: board === "rc32" ? "HaLowRouter-v1.10.0.bin" : "HaLowRouter-xiao-v1.10.0.bin",
-    version: "1.10.0", board, halow: board === "rc32" ? "heltec" : "morse", tagged: true, size, sha256: hash(`img:${board}`), notes: "HaLowRouter v1.10.0 release",
-    source: "github", sourceUrl: `https://github.com/oshri-almog/HaLowRouter/releases/download/v1.10.0/${board === "rc32" ? "HaLowRouter-v1.10.0.bin" : "HaLowRouter-xiao-v1.10.0.bin"}`,
+    id: `f1000000-0000-4000-8000-00000000000${board === "rc32" ? 1 : 2}`, filename: board === "rc32" ? "HaLowRouter-v1.10.1.bin" : "HaLowRouter-xiao-v1.10.1.bin",
+    version: "1.10.1", board, halow: board === "rc32" ? "heltec" : "morse", tagged: true, size, sha256: hash(`img:${board}`), notes: "HaLowRouter v1.10.1 release",
+    source: "github", sourceUrl: `https://github.com/oshri-almog/HaLowRouter/releases/download/v1.10.1/${board === "rc32" ? "HaLowRouter-v1.10.1.bin" : "HaLowRouter-xiao-v1.10.1.bin"}`,
     createdAt: new Date(now - ago).toISOString(), user: by(olga), inUse: 0,
   });
   return [
     release("rc32", 2_912_448, 6 * DAY),
     release("xiao", 2_781_232, 6 * DAY),
-    { id: "f1000000-0000-4000-8000-000000000003", filename: "HaLowRouter-v1.10.0-bench.bin", version: "1.10.0-bench", board: "rc32", halow: "heltec", tagged: true,
+    { id: "f1000000-0000-4000-8000-000000000003", filename: "HaLowRouter-v1.10.1-bench.bin", version: "1.10.1-bench", board: "rc32", halow: "heltec", tagged: true,
       size: 2_913_104, sha256: hash("img:bench"), notes: "Bench build with verbose HaLow logging: for the test rig only", source: "upload", sourceUrl: null,
       createdAt: new Date(now - 2 * DAY).toISOString(), user: by(olga), inUse: 0 },
   ];
@@ -685,7 +685,7 @@ export function createWorld(now: number = Date.now()): World {
     model: "GL.iNet GL-MT1300",
     android: "",
     root: false,
-    appVersion: "0.5.0",
+    appVersion: "0.9.2-1",
     platform: "openwrt",
     os: "OpenWrt 22.03.4 r20123 / GL 4.3.31",
     arch: "mipsel_24kc",

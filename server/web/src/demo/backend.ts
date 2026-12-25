@@ -67,6 +67,13 @@ export interface Answer {
   body: unknown;
 }
 
+/** a newer than b: numbers compared part by part, as the router's Software card does (0.9.2-1 > 0.9.1-1). */
+function newerVersion(a: string, b: string): boolean {
+  const pa = a.split(/[.-]/).map(Number), pb = b.split(/[.-]/).map(Number);
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) if (pa[i] !== pb[i]) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  return pa.length > pb.length;
+}
+
 const ok = (body: unknown): Answer => ({ status: 200, body });
 const fail = (status: number, code: string, message: string, details?: unknown): Answer => ({
   status,
@@ -398,18 +405,25 @@ export class DemoBackend {
       return ok({ text: phoneLog(p, q.get("kind") ?? "app", Number(q.get("lines")) || 300) });
     }
     if (sub === "software" || sub === "software/status" || sub === "software/upgrade") {
-      // a router's SegAP software (routes/software.ts): the demo's routers list one newer release and upgrade at once
+      // a router's SegAP software (routes/software.ts): the demo's routers list the latest releases (newest first, as
+      // GitHub does) and upgrade to a newer one at once
       if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
       if (!p.online) return fail(423, "offline", "the device is not connected");
-      const release = { version: "0.6.0-1", name: "SegAP for OpenWrt 0.6.0-1", prerelease: true, published: "2026-12-23T08:00:00Z" };
+      const releases = [
+        { version: "0.9.2-1", name: "SegAP for OpenWrt 0.9.2-1", prerelease: true, published: "2026-12-25T13:45:41Z" },
+        { version: "0.9.1-1", name: "SegAP for OpenWrt 0.9.1-1", prerelease: true, published: "2026-12-24T20:46:28Z" },
+        { version: "0.9.0-1", name: "SegAP for OpenWrt 0.9.0-1", prerelease: true, published: "2026-12-24T18:29:52Z" },
+      ];
+      const newer = releases.find((r) => newerVersion(r.version, p.appVersion));
       const status = { running: false, current: p.appVersion, edition: "full", ...(p.lastUpgrade ? { result: p.lastUpgrade } : {}) };
       if (sub === "software" && m === "GET")
         return ok({ supported: true, version: p.appVersion, status, releasesError: null,
-          releases: { current: p.appVersion, edition: "full", releases: [release], ...(p.appVersion !== release.version ? { newer: release.version } : {}) } });
+          releases: { current: p.appVersion, edition: "full", releases, ...(newer ? { newer: newer.version } : {}) } });
       if (sub === "software/status" && m === "GET") return ok(status);
       if (sub === "software/upgrade" && m === "POST") {
         const v = str(b, "version") ?? "";
-        if (v !== release.version) return invalid(`there is no release ${v}`);
+        if (!releases.some((r) => r.version === v)) return invalid(`there is no release ${v}`);
+        if (!newerVersion(v, p.appVersion)) return invalid(`${v} is not newer than ${p.appVersion}`);
         p.lastUpgrade = { ok: true, from: p.appVersion, to: v, message: `segap ${p.appVersion} -> ${v}: done` };
         p.appVersion = v;
         return ok({ phase: "started", version: v, from: p.lastUpgrade.from, edition: "full", files: [] });
@@ -687,7 +701,7 @@ export class DemoBackend {
       }
       if (action === "log") return ok({ lines: unitLog(x) });
       if (action === "fwup-check" || action === "fwup-status") {
-        const latest = x.mgmt ? "1.9.1" : "1.8.1";
+        const latest = "1.10.1"; // the release channel's newest, HaLowRouter v1.10.1
         return ok({ ok: true, installed: x.fw, current: x.fw, latest, newer: x.fw !== latest, checked_s: 4, state: "idle", done: 0, total: 0, error: "", installing: "",
           pending_verify: false, remaining_s: 0 });
       }

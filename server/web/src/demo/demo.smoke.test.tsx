@@ -308,7 +308,7 @@ describe("demo smoke", { timeout: 60_000 }, () => {
   it("renders the jobs, a running job, the templates and the network wizard with its plan", async () => {
     await renderAt("/jobs");
     expect(await screen.findByText("Template Park time and DNS on 2 units")).toBeTruthy();
-    expect(screen.getByText("Firmware 1.9.1 on 2 units")).toBeTruthy();
+    expect(screen.getByText("Firmware 1.10.1 on 2 units")).toBeTruthy();
     cleanup();
     await renderAt("/jobs/4");
     expect(await screen.findByText("#4 Template Park time and DNS on 2 units")).toBeTruthy();
@@ -329,7 +329,7 @@ describe("demo smoke", { timeout: 60_000 }, () => {
 
   it("renders the firmware images and refuses an install with the demo's message", async () => {
     await renderAt("/firmware");
-    expect(await screen.findByText("HaLowRouter-v1.10.0-bench.bin")).toBeTruthy();
+    expect(await screen.findByText("HaLowRouter-v1.10.1-bench.bin")).toBeTruthy();
     expect(screen.getByText("Bench build with verbose HaLow logging: for the test rig only")).toBeTruthy();
     cleanup();
     await renderAt("/jobs/new/firmware?source=image");
