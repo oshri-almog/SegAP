@@ -41,6 +41,7 @@ import {
 import { bestAp, coverage, recommendations, track } from "./geo";
 import { DemoJobs } from "./jobs";
 import { DemoAddressing } from "./addressing";
+import { DemoConfigSets } from "./configsets";
 import { DemoMachines } from "./machines";
 import { DemoPolicy } from "./policy";
 import { hash32, unit } from "./random";
@@ -108,14 +109,29 @@ export class DemoBackend {
   addressing: DemoAddressing;
   /** SegAP's machines in the tailnet (names, cleanup, routes). */
   machines: DemoMachines;
+  /** The global configuration: config sets, HaLow meshes, schedules, bulk actions. */
+  configSets: DemoConfigSets;
 
   constructor(now: number = Date.now()) {
     this.world = createWorld(now);
     this.tailnet = createTailnet(this.world, now);
     this.jobs = new DemoJobs(this.world, now);
     const audit = (a: string, tt: string | null, ti: string | null, summary: string, details?: unknown) => void this.audit(a, tt, ti, summary, details ?? null);
-    this.policy = new DemoPolicy(this.world, this.tailnet, audit, (p) => void this.pushPhone(p), now);
     this.addressing = new DemoAddressing(this.world, audit, (p) => void this.pushPhone(p), () => this.policy.reapply());
+    // before the access policy: the devices already carry their set's items when the policy's shares are worked out
+    this.configSets = new DemoConfigSets(
+      this.world,
+      this.jobs,
+      audit,
+      (p, config, comment) => {
+        const next = this.addressing.keepAddressing(p.id, this.policy.keepShare(p.id, config));
+        storeRevision(this.world, p, next, "server", comment, "from its config set");
+        this.pushPhone(p);
+      },
+      (x) => void this.pushUnit(x),
+      now,
+    );
+    this.policy = new DemoPolicy(this.world, this.tailnet, audit, (p) => void this.pushPhone(p), now);
     this.machines = new DemoMachines(this.world, this.tailnet, () => (this.addressing.settings.enabled ? this.addressing.settings.pool : null), audit);
     this.world.jobOf = (id) => this.jobs.jobOf(id);
   }
@@ -177,6 +193,21 @@ export class DemoBackend {
           return this.policy.handle(m, seg.slice(1), b);
         case "addressing":
           return this.addressing.handle(m, seg.slice(1), b);
+        case "config-sets":
+          return this.configSets.handleSets(m, seg.slice(1), b);
+        case "meshes":
+          return this.configSets.handleMeshes(m, seg.slice(1), b);
+        case "halow-networks":
+          return m === "GET" ? this.configSets.halowNetworks() : notFound();
+        case "bulk":
+          return m === "POST"
+            ? this.configSets.bulk(b, (p, change, what) => {
+                const next = clone(p.config);
+                change(next);
+                storeRevision(this.world, p, next, "device", null, what);
+                this.pushPhone(p);
+              })
+            : notFound();
       }
       return notFound(`no route ${m} ${path}`);
     } catch (e) {
@@ -293,8 +324,8 @@ export class DemoBackend {
       const cur = p.history[0]!;
       if (str(b, "baseRev") !== cur.rev) return fail(409, "conflict", "the configuration changed on the phone; reload and edit again", { rev: cur.rev });
       if (!isObj(b["config"])) return invalid("config must be an object");
-      // the access policy's share and the address plan's block stay as the server set them (not edited per device)
-      const next = this.addressing.keepAddressing(p.id, this.policy.keepShare(p.id, unmasked("device", b["config"], p.config)));
+      // the access policy's share, the address plan's block and the config set's items stay as the server set them (not edited per device)
+      const next = this.addressing.keepAddressing(p.id, this.policy.keepShare(p.id, this.configSets.keepSet(p, unmasked("device", b["config"], p.config))));
       const problems: string[] = [];
       for (const g of Array.isArray(next["groups"]) ? (next["groups"] as Body[]) : []) {
         const pw = String(g["password"] ?? "");
@@ -309,6 +340,7 @@ export class DemoBackend {
     }
     if (sub === "config/history" && m === "GET") return ok({ revisions: p.history.map(revisionSummary) });
     if (sub === "acl" && m === "GET") return this.policy.deviceShare(p);
+    if (sub === "config-set" && (m === "GET" || m === "PUT")) return this.configSets.deviceSet(m, p, b);
     if (seg[2] === "config" && seg[3] === "history" && seg[4] && m === "GET") {
       const r = this.revision(p.history, seg[4]);
       return r ? ok(revisionView("device", r, q.get("secrets") === "1")) : notFound("no such revision");
@@ -465,6 +497,7 @@ export class DemoBackend {
       return null;
     };
     if (sub === "" && m === "GET") return ok(nodeDetail(w, x));
+    if (sub === "config-set" && (m === "GET" || m === "PUT")) return this.configSets.nodeSet(m, x, b);
     if (sub === "" && m === "DELETE") return demoRefusal("units can't be forgotten in the demo");
     if (sub === "" && m === "PATCH") {
       if (isObj(b["credentials"])) {
@@ -801,6 +834,7 @@ export class DemoBackend {
     }
     const site = w.sites.find((s) => s.id === seg[1]);
     if (!site) return notFound("no such site");
+    if (seg[2] === "config-set" && m === "PUT") return this.configSets.siteSetRoute(site.id, b);
     if (m === "PATCH") {
       if (typeof b["name"] === "string" && b["name"].trim()) site.name = b["name"].trim().slice(0, 80);
       if (typeof b["notes"] === "string") site.notes = b["notes"].slice(0, 2000);

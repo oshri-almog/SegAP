@@ -17,12 +17,15 @@ import { firmwareRoutes } from "./routes/firmware.js";
 import { softwareRoutes } from "./routes/software.js";
 import { geoRoutes } from "./routes/geo.js";
 import { jobRoutes } from "./routes/jobs.js";
+import { meshRoutes } from "./routes/meshes.js";
 import { nodeRoutes } from "./routes/nodes.js";
 import { overviewRoutes } from "./routes/overview.js";
 import { sessionRoutes } from "./routes/session.js";
 import { tailscaleRoutes } from "./routes/tailscale.js";
 import { policyRoutes } from "./routes/policy.js";
 import { addressingRoutes } from "./routes/addressing.js";
+import { configSetRoutes } from "./routes/configsets.js";
+import { bulkRoutes } from "./routes/bulk.js";
 
 /** Tailscale's CGNAT range and its IPv6 ULA prefix. */
 export function isTailnetAddress(ip: string): boolean {
@@ -110,12 +113,15 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean | object } = {
   softwareRoutes(app, ctx);
   nodeRoutes(app, ctx);
   jobRoutes(app, ctx);
+  meshRoutes(app, ctx);
   firmwareRoutes(app, ctx);
   overviewRoutes(app, ctx);
   geoRoutes(app, ctx);
   tailscaleRoutes(app, ctx);
   policyRoutes(app, ctx);
   addressingRoutes(app, ctx);
+  configSetRoutes(app, ctx);
+  bulkRoutes(app, ctx);
 
   await registerWebUi(app, ctx.cfg.webDir);
   return app;

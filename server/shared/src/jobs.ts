@@ -13,6 +13,9 @@
  *   server keeps (a signed upload through the agent, HaLowRouter 1.10): one unit at a time per access point, its
  *   stations first and the AP last, each install waiting for its verify; the server keeps a new firmware only once the
  *   unit is back healthy on it, and stops the rollout at the first failure.
+ * - mesh: a HaLow mesh's revision applied to its members (CONFIG-SETS.md section 2): like a network job with the
+ *   gateways in the AP's place (role `ap`) and the points in the stations' (role `station`): the points first with the
+ *   longer revert timer, the gateways last, confirmed gateways first once every member is back with the change.
  *
  * Pure and shared: the types, the request schemas and the rules the server enforces and the UI previews.
  */
@@ -23,7 +26,7 @@ import { HALOW_REGIONS, regionChannels } from "./hlr/schema.js";
 
 type J = Record<string, unknown>;
 
-export const JOB_KINDS = ["network", "template", "rotate", "firmware"] as const;
+export const JOB_KINDS = ["network", "template", "rotate", "firmware", "mesh"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 export const JOB_KIND_LABELS: Record<JobKind, string> = {
@@ -31,6 +34,7 @@ export const JOB_KIND_LABELS: Record<JobKind, string> = {
   template: "Template",
   rotate: "New passwords",
   firmware: "Firmware rollout",
+  mesh: "Mesh change",
 };
 
 /**

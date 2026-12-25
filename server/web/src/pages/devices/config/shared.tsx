@@ -3,7 +3,8 @@ import { ActionIcon, Alert, Badge, Box, Group, PasswordInput, Stack, Switch, Tex
 import { SECRET_MASK } from "@segap/shared";
 import { IconAlertTriangle, IconRefresh } from "@tabler/icons-react";
 import type { ReactNode } from "react";
-import { generatePassword } from "../../../lib/ipv4";
+import type { DeviceSetState } from "@segap/shared";
+import { generatePassword, normalizeMac } from "../../../lib/ipv4";
 import type { PhoneConfig, PhoneGroup } from "../../../lib/phoneConfig";
 import type { RouterUplink } from "../../../lib/telemetry";
 
@@ -15,6 +16,40 @@ export interface EditorProps {
   router?: boolean;
   /** Router: its uplinks from its last telemetry (the networks' uplink choices). */
   uplinks?: RouterUplink[];
+  /** The items a config set put on the device: shown locked, changed only in the set. */
+  managed?: ManagedItems | null;
+}
+
+/** What a config set manages on a device (GET /devices/:id/config-set `managed`), for the editors' locks. */
+export interface ManagedItems {
+  setId: string | null;
+  setName: string;
+  profiles: ReadonlySet<string>;
+  networks: ReadonlySet<string>;
+  /** Normalized MACs (aa:bb:cc:dd:ee:ff). */
+  blocked: ReadonlySet<string>;
+  fixed: ReadonlySet<string>;
+}
+
+/** The set's items on a device, or null when it follows no set or the set put nothing there. */
+export function managedItems(state: DeviceSetState | null | undefined): ManagedItems | null {
+  if (!state) return null;
+  const m = state.managed;
+  const macs = (list: string[]) => new Set(list.map((x) => normalizeMac(x) ?? x.toLowerCase()));
+  const items: ManagedItems = {
+    setId: state.set?.id ?? null,
+    setName: state.set?.name ?? "a config set",
+    profiles: new Set(m.profiles),
+    networks: new Set(m.networks),
+    blocked: macs(m.blocked),
+    fixed: macs(m.fixed),
+  };
+  return items.profiles.size + items.networks.size + items.blocked.size + items.fixed.size > 0 ? items : null;
+}
+
+/** Whether MAC [mac] is in [set] (normalized). */
+export function hasMac(set: ReadonlySet<string> | undefined, mac: string): boolean {
+  return !!set && set.has(normalizeMac(mac) ?? mac.toLowerCase());
 }
 
 export function Problems({ title = "Please fix", problems }: { title?: string; problems: string[] }) {

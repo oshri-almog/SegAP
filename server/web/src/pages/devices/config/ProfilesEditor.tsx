@@ -28,6 +28,7 @@ import {
 } from "../../../lib/phoneConfig";
 import { Hint } from "../../../components/common";
 import { type EditorProps, SectionLabel, SwitchRow } from "./shared";
+import { FromSetBadge } from "../../config/FromSetBadge";
 
 function channelFrequency(ch: number): number {
   return ch === 14 ? 2484 : 2407 + 5 * ch;
@@ -89,11 +90,14 @@ const WIDTH_CHOICES = [
   { value: "80", label: "80 MHz" },
 ];
 
-export function ProfilesEditor({ config, onChange, readOnly, router = false }: EditorProps) {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, managed }: EditorProps) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
   const profile = synced.profiles.find((p) => p.id === selected) ?? synced.profiles.find((p) => p.id === synced.activeProfile) ?? synced.profiles[0]!;
+  // a profile of a config set: locked here, changed in the set
+  const locked = !!managed?.profiles.has(profile.id);
+  const readOnly = readOnlyAll || locked;
   const inUse = profile.id === synced.activeProfile;
   const edit = (patch: Partial<HotspotProfile>) => onChange(saveProfile(config, { ...profile, ...patch }));
   const engine: EngineMode = profile.engineMode ?? "AUTO";
@@ -130,12 +134,13 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
                   <Chip key={p.id} value={p.id} size="sm">
                     {p.name}
                     {p.id === synced.activeProfile ? " · in use" : ""}
+                    {managed?.profiles.has(p.id) ? " · from set" : ""}
                   </Chip>
                 ))}
               </Group>
             </Chip.Group>
           </Stack>
-          {!readOnly && (
+          {!readOnlyAll && (
             <Menu position="bottom-end" withArrow>
               <Menu.Target>
                 <Button variant="default" size="xs" rightSection={<IconDots size={14} />}>
@@ -146,10 +151,10 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
                 <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => setNaming("new")}>
                   New profile from "{profile.name}"
                 </Menu.Item>
-                <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => setNaming("rename")}>
+                <Menu.Item leftSection={<IconPencil size={14} />} disabled={locked} onClick={() => setNaming("rename")}>
                   Rename "{profile.name}"
                 </Menu.Item>
-                <Menu.Item leftSection={<IconTrash size={14} />} color="red" disabled={inUse} onClick={remove}>
+                <Menu.Item leftSection={<IconTrash size={14} />} color="red" disabled={inUse || locked} onClick={remove}>
                   Delete "{profile.name}"
                 </Menu.Item>
               </Menu.Dropdown>
@@ -166,7 +171,14 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
       <Group gap="xs">
         <Text fw={600}>{profile.name}</Text>
         {inUse ? <Badge variant="light">in use</Badge> : <Badge variant="light" color="gray">not in use: saving changes nothing now</Badge>}
+        {locked && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
       </Group>
+      {locked && !readOnlyAll && (
+        <Text size="xs" c="dimmed">
+          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set (Global config); the profile in use is still chosen on the
+          Overview tab.
+        </Text>
+      )}
 
       <TextInput
         label="Wi-Fi name (SSID)"

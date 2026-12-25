@@ -13,6 +13,12 @@
  * the phone holds images the server hands it in pieces (the capability "node.blob": node.blob.put / node.blob.drop, and
  * node.http with `bodyBlob`, sent as multipart/form-data).
  *
+ * In a simulated HaLow network, the boards can also form an 802.11s mesh (HaLowRouter "Mesh with several gateways"):
+ * once the USB board runs a mesh mode, a board is on the mesh while it runs a mesh mode with the same mesh ID, password,
+ * region, channel and width and reaches the USB board over peers that allow each other; a gateway k is reached at its
+ * HaLow LAN address (.k), a point at its usual one; their status has `halow.mesh` (role, the gateways heard, the
+ * selection, duplicate-number conflicts) and a point takes POST /api/mesh/use until it restarts.
+ *
  * With `platform: "openwrt"` (--platform openwrt) it is a SegAP router (segapd, P5) instead: it enrolls with its
  * board name, OS and architecture, its config has the router fields (bands, width5, per-network uplink, location,
  * tailscaleStorage), its telemetry has no battery, its fixed position, the router's uptime, memory, flash, storage
@@ -253,6 +259,8 @@ export class SimAgent {
   running: Record<string, J> = {};
   /** Pre-signed confirms held (node.confirm.arm), by arm id. */
   arms = new Map<string, SimArm>();
+  /** Mesh points' gateway chosen with Use (POST /api/mesh/use), by board key, until the board restarts. */
+  meshPins: Record<string, number> = {};
   /** When a frame from the server last arrived (the arms deliver after downMs of silence). */
   lastServerFrameAt = Date.now();
   /** Events waiting for a connection (node.confirm.delivered). */
@@ -335,6 +343,11 @@ export class SimAgent {
   /** A station board's address: in the network, its host number in the AP's HaLow LAN; else as set. */
   ipOf(key: string): string {
     const host = key === "remote" ? 100 : 100 + Number(key.slice(3));
+    if (this.network && this.runMode(key) === "mesh_gw") {
+      // a mesh gateway: its HaLow LAN address (.k on the mesh's /24)
+      const ip = (((this.running[key]?.["halow"] ?? {}) as J)["lan"] as J | undefined)?.["ip"];
+      if (typeof ip === "string" && ip) return ip;
+    }
     if (this.network) return `${this.lanPrefix()}.${host}`;
     return key === "remote" ? this.remoteIp : `192.168.150.${host}`;
   }
@@ -344,15 +357,107 @@ export class SimAgent {
     return key === "remote" ? "0C:5E:A1:00:DD:C4" : `0C:5E:A1:00:DE:${(0xd0 + Number(key.slice(3))).toString(16).toUpperCase()}`;
   }
 
-  /** Whether station [key] is on the AP now (always, outside a simulated network). */
+  /** Whether station [key] is on the AP now (always, outside a simulated network); in a mesh, whether it is on the mesh. */
   associated(key: string): boolean {
     if (!this.network || key === "0E5EA100DD60") return true;
     if (this.units["0E5EA100DD60"]?.down || this.units[key]?.down) return false;
+    if (this.meshMode("0E5EA100DD60")) return this.meshMembers().has(key);
     const a = (this.running["0E5EA100DD60"]?.["halow"] ?? {}) as J;
     const b = (this.running[key]?.["halow"] ?? {}) as J;
     if (b["mode"] !== "sta") return false;
     const norm = (h: J) => JSON.stringify([h["ssid"], h["open"] === true ? "" : h["pass"], h["open"] === true, h["region"] ?? "US"]);
     return norm(a) === norm(b);
+  }
+
+  /** The HaLow mode board [key] runs, or null. */
+  runMode(key: string): string | null {
+    const m = ((this.running[key]?.["halow"] ?? {}) as J)["mode"];
+    return typeof m === "string" ? m : null;
+  }
+
+  /** Board [key] runs a mesh mode (mesh_gw or mesh_point). */
+  meshMode(key: string): boolean {
+    const m = this.runMode(key);
+    return m === "mesh_gw" || m === "mesh_point";
+  }
+
+  /** A board's HaLow MAC as mesh peers list it (the USB board's is its own MAC). */
+  meshMacOf(key: string): string {
+    return key === "0E5EA100DD60" ? "0E:5E:A1:00:DD:60" : this.halowMacOf(key);
+  }
+
+  /**
+   * The boards on the simulated mesh (the USB board runs a mesh mode): those up and running a mesh mode with the USB
+   * board's mesh ID, password, region, channel and width, that reach the USB board over peer links both ends allow (an
+   * empty halow.mesh_peers allows any peer).
+   */
+  meshMembers(): Set<string> {
+    const out = new Set<string>();
+    const usb = "0E5EA100DD60";
+    if (!this.network || !this.meshMode(usb) || this.units[usb]?.down) return out;
+    const sig = (k: string) => {
+      const h = (this.running[k]?.["halow"] ?? {}) as J;
+      return JSON.stringify([h["ssid"], h["open"] === true ? "" : h["pass"], h["open"] === true, h["region"] ?? "US", h["channel"] ?? null, h["bw"] ?? null]);
+    };
+    const peers = (k: string) => (Array.isArray(((this.running[k]?.["halow"] ?? {}) as J)["mesh_peers"]) ? (((this.running[k]!["halow"] as J)["mesh_peers"]) as unknown[]) : [])
+      .filter((x): x is string => typeof x === "string" && x !== "").map((x) => x.toUpperCase());
+    const allows = (a: string, b: string) => {
+      const p = peers(a);
+      return !p.length || p.includes(this.meshMacOf(b));
+    };
+    const want = sig(usb);
+    const cands = this.stationKeys().filter((k) => this.meshMode(k) && !this.units[k]?.down && sig(k) === want);
+    out.add(usb);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const k of cands) {
+        if (out.has(k)) continue;
+        if ([...out].some((m) => allows(k, m) && allows(m, k))) {
+          out.add(k);
+          grew = true;
+        }
+      }
+    }
+    return out;
+  }
+
+  /** `halow.mesh` of board [key] (meshgwStatusJson): its role, the gateways it hears on the mesh, a point's selection. */
+  meshStatusOf(key: string): J {
+    const h = (this.running[key]?.["halow"] ?? {}) as J;
+    const members = this.meshMembers();
+    const name = (k: string) => String(((this.boardConfigs[k]?.["sys"] ?? {}) as J)["hostname"] ?? k);
+    const heard = !members.has(key) ? [] : [...members].filter((k) => k !== key && this.runMode(k) === "mesh_gw" && Number(((this.running[k]!["halow"]) as J)["mesh_gw_id"]) >= 1)
+      .map((k) => {
+        const g = this.running[k]!["halow"] as J;
+        const id = Number(g["mesh_gw_id"]);
+        return { id, name: name(k), ip: this.ipOf(k), mac: this.meshMacOf(k), prio: Number(g["mesh_prio"] ?? 5), inet: true as boolean | null,
+          pool: [100 + 25 * (id - 1), 124 + 25 * (id - 1)], age_s: 1, up_s: 3600, rx: 720, loss_pct: 0, reboots: 0, state: "fresh", conflict: "" } as J;
+      });
+    const dup = (list: J[]) => list.filter((g, i) => list.some((x, j) => j !== i && x["id"] === g["id"]));
+    if (this.runMode(key) === "mesh_gw") {
+      const k = Number(h["mesh_gw_id"] ?? 0);
+      if (!(k >= 1)) return { role: "gw", multi: false };
+      const oct = (ip: unknown) => Number(String(ip ?? "").split(".")[3]) || 0;
+      const lan = (h["lan"] ?? {}) as J;
+      const conflicts = heard.filter((g) => g["id"] === k).map((g) => ({ kind: "id", text: `${String(g["name"])} announces gateway number ${k}, this unit's`, since_s: 1 }));
+      for (const g of heard) if (g["id"] === k) g["state"] = "conflict";
+      return { role: "gw", multi: true, gw_id: k, prio: Number(h["mesh_prio"] ?? 5), share: [100 + 25 * (k - 1), 124 + 25 * (k - 1)],
+        pool: [oct(lan["dhcp_start"]), oct(lan["dhcp_end"])], inet: true, inet_basis: "probe", listening: true, error: "", gws: heard,
+        conflict: conflicts[0]?.text ?? "", conflicts };
+    }
+    const select = String(h["mesh_select"] ?? "auto");
+    if (select === "off") return { role: "point", multi: false, select: "off" };
+    const pin = this.meshPins[key] ?? 0;
+    const best = [...heard].sort((a, b) => Number(a["prio"]) - Number(b["prio"]) || Number(a["id"]) - Number(b["id"]))[0];
+    const pick = heard.find((g) => pin && g["id"] === pin) ?? (/^[1-4]$/.test(select) ? heard.find((g) => String(g["id"]) === select) : undefined) ?? best ?? null;
+    for (const g of heard) {
+      g["tier"] = 3;
+      g["state"] = g === pick ? "selected" : "standby";
+    }
+    const conflicts = dup(heard).map((g) => ({ kind: "id", text: `two gateways announce number ${String(g["id"])}`, since_s: 1 }));
+    return { role: "point", multi: !!pick, select, listening: true, active: !!pick, error: "", failback_s: Number(h["mesh_failback_s"] ?? 60), fail_s: Number(h["fail_s"] ?? 40),
+      selected: pick ? pick["ip"] : null, selected_id: pick ? pick["id"] : 0, selected_name: pick ? pick["name"] : "", pinned: pick && pick["id"] === pin ? pin : 0,
+      switches: pick ? 1 : 0, gws: heard, conflict: conflicts[0]?.text ?? "", conflicts };
   }
 
   /** Whether the phone routes [ip] (its USB link's own subnet or its remoteSubnets). */
@@ -521,12 +626,14 @@ export class SimAgent {
       const run = (this.running[key]?.["halow"] ?? {}) as J;
       const apRun = (this.running["0E5EA100DD60"]?.["halow"] ?? {}) as J;
       if (key === "0E5EA100DD60") {
-        Object.assign(h, { ssid: run["ssid"] ?? h["ssid"], channel: run["channel"] ?? h["channel"], ip: `${this.lanPrefix()}.1`,
+        Object.assign(h, { mode: run["mode"] ?? h["mode"], ssid: run["ssid"] ?? h["ssid"], channel: run["channel"] ?? h["channel"], ip: `${this.lanPrefix()}.1`,
           clients: this.stationKeys().filter((k) => this.associated(k)).map((k) => ({ mac: this.halowMacOf(k), rssi: -62, state: "authorized" })) });
       } else {
         const on = this.associated(key);
-        Object.assign(h, { ssid: run["ssid"] ?? h["ssid"], connected: on, ip: on ? this.ipOf(key) : null, channel: on ? apRun["channel"] ?? 28 : null });
+        Object.assign(h, { mode: run["mode"] ?? h["mode"], ssid: run["ssid"] ?? h["ssid"], connected: on, ip: on ? this.ipOf(key) : null,
+          channel: on ? apRun["channel"] ?? 28 : null });
       }
+      if (this.meshMode(key)) h["mesh"] = this.meshStatusOf(key);
     }
     const u = this.units[key];
     if (!u) return st;
@@ -536,7 +643,7 @@ export class SimAgent {
     Object.assign(sys, {
       fw: u.fw, uptime: u.uptimeS(now), default_pass: !login || login.pass === "admin",
       ...(this.ota ? { boot: u.boot } : {}),
-      caps: { halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"], regions: null, wifi: true, eth: true, max_uplinks: 4,
+      caps: { halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"], regions: null, wifi: true, eth: true, max_uplinks: 4, mesh_gw_max: 4,
         mgmt: { api: 1, sign: true, enc: true, confirm: true, check: true, rev: true, mask: true, fw_verify: true,
           tunnel: key === "0E5EA100DD60" && !!this.opts.tunnel, ...(this.ota ? { ota: true } : {}) } },
       mgmt: { paired: u.paired, kid: u.kid, auth_fail: u.authFail, last_ok_s: u.lastOkAt ? Math.round((now - u.lastOkAt) / 1000) : null },
@@ -596,6 +703,9 @@ export class SimAgent {
       // the AP's network as it is: itself and the stations on it now, at their addresses in its HaLow LAN
       const self = (c["units"] as J[]).find((x) => x["self"] === true)!;
       Object.assign(self, { fm: usb.opts.fm, mg: usb.paired ? 2 : 1, fw: usb.fw, uptime_s: usb.uptimeS(now) });
+      // a mesh member's HaLow role, as the firmware's clients list names it: gate (a mesh gateway) or mesh (a point)
+      const role = (k: string) => (this.runMode(k) === "mesh_gw" ? "gate" : this.runMode(k) === "mesh_point" ? "mesh" : k === "0E5EA100DD60" ? "ap" : "sta");
+      if (this.meshMode("0E5EA100DD60")) self["ifs"] = [["halow", role("0E5EA100DD60"), true], ["usb", "wan", true]];
       const on = this.stationKeys().filter((k) => this.associated(k));
       const name = (k: string) => String(((this.boardConfigs[k]?.["sys"] ?? {}) as J)["hostname"] ?? k);
       return {
@@ -603,7 +713,7 @@ export class SimAgent {
         units: [self, ...on.map((k) => {
           const u = this.units[k]!;
           return { name: name(k), ip: this.ipOf(k), mac: this.halowMacOf(k), parent: "halow-router-dd60", gw: `${this.lanPrefix()}.1`, fw: u.fw, self: false,
-            age_s: 2, up_rssi: -60, up_rtt_ms: 12, up_loss: 0, up_age_s: 2, ifs: [["halow", "sta", true]], battery: null, gps: null,
+            age_s: 2, up_rssi: -60, up_rtt_ms: 12, up_loss: 0, up_age_s: 2, ifs: [["halow", role(k), true]], battery: null, gps: null,
             uptime_s: u.uptimeS(now), fm: u.opts.fm, mg: u.paired ? 2 : 1 };
         })],
         devices: [
@@ -916,6 +1026,7 @@ export class SimAgent {
    */
   restartBoard(key: string) {
     if (this.boardConfigs[key]) this.running[key] = structuredClone(this.boardConfigs[key]!);
+    delete this.meshPins[key];
     const sys = (this.boardConfigs[key]?.["sys"] ?? {}) as J;
     if (typeof sys["admin_pass"] === "string" && sys["admin_pass"] !== "") {
       this.runningLogins[key] = { user: String(sys["admin_user"] ?? "admin"), pass: sys["admin_pass"] };
@@ -1268,6 +1379,18 @@ export class SimAgent {
     if (q.path === "/api/reboot" && q.method === "POST") {
       soon(() => u.reboot());
       return json({ ok: true, msg: "rebooting", reboot: true });
+    }
+    if (q.path === "/api/mesh/use" && q.method === "POST" && this.network) {
+      // a mesh point uses gateway 1-4 until it restarts, or chooses by itself again (auto)
+      if (this.runMode(key) !== "mesh_point") return json({ ok: false, error: "not a mesh point" }, 409);
+      const gw = String(q.query["gw"] ?? "auto");
+      if (gw === "auto") {
+        delete this.meshPins[key];
+        return json({ ok: true, msg: "automatic gateway choice" });
+      }
+      if (!/^[1-4]$/.test(gw)) return json({ ok: false, error: "gw: 1-4 or auto" }, 400);
+      this.meshPins[key] = Number(gw);
+      return json({ ok: true, msg: `using gateway ${gw}` });
     }
     return this.routes18(a, key) as unknown as HttpAnswer;
   }

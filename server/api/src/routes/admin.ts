@@ -12,6 +12,7 @@ import { canonicalJson, newEnrollmentCode, normalizeCode, sha256 } from "../cryp
 import { exec, iso, many, one, tx, type Queryable } from "../db.js";
 import { badRequest, conflict, idParam, notFound, parse } from "../http.js";
 import { getSettings, saveSettings } from "../services/settings.js";
+import { resyncAfterSiteRemoved } from "../services/configsets.js";
 
 interface EnrollRow {
   id: string;
@@ -145,9 +146,13 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.delete("/api/v1/sites/:id", async (req) => {
     const me = requireRole(req, "admin");
     const id = idParam(req);
+    // its devices and units that followed its config set follow the default one afterwards
+    const members = await many<{ id: string; kind: "device" | "unit" }>(ctx.db,
+      `SELECT id, 'device' AS kind FROM devices WHERE site_id = $1 AND deleted_at IS NULL UNION ALL SELECT id, 'unit' AS kind FROM nodes WHERE site_id = $1`, [id]);
     const n = await exec(ctx.db, "DELETE FROM sites WHERE id = $1", [id]);
     if (!n) throw notFound();
     await audit(ctx.db, { userId: me.id, action: "site.delete", targetType: "site", targetId: id, summary: "deleted a site", ip: req.ip });
+    void resyncAfterSiteRemoved(ctx, members, me.id).catch((err: unknown) => ctx.log.warn({ err }, "config sets after a site was removed"));
     return {};
   });
 

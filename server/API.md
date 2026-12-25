@@ -451,7 +451,11 @@ restarted, or dropped it after 15 minutes) gets it again. The image can't be del
 **Restarts** (the confirmer and the rollouts): a unit's boot id tells them, `sys.boot` in a signed status read (HaLowRouter
 1.10), else the open GET /api/mgmt's `boot` (not through a tunnel); a unit before 1.10 reached through a tunnel by its uptime.
 
-`JobSummary`: `{ id, kind: "network"|"template"|"rotate"|"firmware", state: "running"|"done"|"failed"|"cancelled", phase,
+**Mesh jobs** (kind `mesh`): a HaLow mesh's revision applied to its members, the gateways in a network job's AP place: see
+[HaLow meshes and units in config sets](#halow-meshes-and-units-in-config-sets). **A config set's units**: a template job
+without a template (`params.setId`), started by the system: see the same section.
+
+`JobSummary`: `{ id, kind: "network"|"template"|"rotate"|"firmware"|"mesh", state: "running"|"done"|"failed"|"cancelled", phase,
 title, message, settled, createdAt, startedAt, finishedAt, user, counts: { total, ok, failed, active, waiting, cancelled },
 apId, templateId, version, imageId, waveSize, wave }`; `JobDetail` adds `params` (never a secret), `units: [JobUnit]` and `log`
 (`[{ at, nodeId, level, message }]`, at most 500). `JobUnit`: `{ nodeId, name, role: "ap"|"station"|"unit", lane, wave, seq,
@@ -501,6 +505,113 @@ createdAt, user, inUse }`.
 - **Audit**: `firmware.image.upload` / `import` / `download` / `update` / `delete`, `node.fwup-image` (with the image's id
   and SHA-256), failures included.
 
+## HaLow meshes and units in config sets
+Global config → HaLow (CONFIG-SETS.md sections 1.5, 2 and 5). Types: `server/shared/src/meshes.ts` (bodies and answers),
+`server/shared/src/meshes/plan.ts` (the planner, `planMesh`, pure), `server/shared/src/configsets.ts` (`NodeSetState`,
+`SetUnitState`). Storage: migration 020 (`meshes`, `mesh_revisions`, `mesh_members`: a unit is a member of at most one
+mesh; the job kind `mesh`), migration 019 (`nodes.config_set_mode` / `config_set_id`, `node_set_state`).
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/meshes` | V | → `{ meshes: [MeshSummary] }` (by name) |
+| POST `/meshes` | A | `meshCreateSchema` `{ name, description?, doc: MeshDoc }` → `{ mesh: MeshView }`; 409 `conflict` for a name taken or a member of another mesh (`details.units`), 400 for an unknown unit |
+| GET `/meshes/:id` | V | → `{ mesh: MeshView }`: the document (password masked) and its plan over the stored configurations (what keeps a unit out of a job now, offline, not paired, in another job, as unit warnings) |
+| PUT `/meshes/:id` | A | `meshPutSchema` `{ name, description, doc, baseRev }` → `{ mesh }`: a new revision; 409 `conflict` (`details.rev`) when `baseRev` is not the current revision; the mask keeps the stored password |
+| DELETE `/meshes/:id` | A | → `{}`: the members keep their configuration (the server stops managing their mesh keys); 409 while its job runs |
+| POST `/meshes/:id/plan` | A | `{ doc }` → `MeshPlan` (nothing is saved): the planner over the stored configurations, with what keeps each unit out of a job now as its problems; `guard` (the rules an apply must acknowledge) and `timers` (the defaults) |
+| POST `/meshes/:id/apply` | A | `meshApplySchema` `{ confirmS?, pointConfirmS?, acknowledge?, comment? }` → `{ jobId }`: applies the current revision as one job of kind `mesh`; 409 `job_refused` (`details.plan`), 409 `guard_unacknowledged` (`details.guard`), 409 `conflict` while its job runs; `jobId` null when every member runs the revision already (it is marked applied) |
+| GET `/meshes/:id/live` | V | → `MeshLive` |
+| POST `/meshes/:id/units/:nodeId/use` | O | `{ gw: "auto" \| "1"-"4" }` → `{}`: a point uses gateway k until it restarts, or chooses by itself again; 404 for a unit not in the mesh, 409 for a gateway, 409 `node_in_job` |
+| GET `/halow-networks` | V | → `{ networks: [HalowNetworkSummary] }`: each access point (`kind: "ap"`, its node id, SSID, region, channel and width from its configuration) with its stations, then each mesh (`kind: "mesh"`) with its members |
+| GET `/nodes/:id/config-set` | V | → `{ state: NodeSetState }` |
+| PUT `/nodes/:id/config-set` | A | `assignmentSchema` `{ mode: "inherit" \| "set" \| "none", setId? }` → `{ state }`: audited; the unit then syncs with the set it follows now (it keeps its configuration either way) |
+
+**A mesh** (`MeshDoc`): `region`, `channel` and `bw` (from the region's table), `ssid` (the mesh ID), `pass` (WPA3-SAE, 8-63
+printable characters, `{ generate: true }`: a random 24-character one, the mask `"••••••"`: the stored one; `null` with
+`open: true`), `subnet` (a private `/24`), `txPower?` (`halow.tx_power_dbm` on every member; absent: each unit's own),
+`restrictPeers` and `members: [{ nodeId, role: "gateway" | "point", gw?, prio?, select?, failbackS?, failS?, peers? }]`. Only
+RC32 units on the Heltec backend can be members (a XIAO, the Morse backend, `sys.caps.mesh_gw_max` 0 or an unknown board
+are problems; the plan reads a unit's status first when its board is not known yet).
+
+**The plan** (`MeshPlan`: `ok`, `problems`, `warnings`, `units: [MeshPlanUnit]`, `guard?`, `timers?`), the firmware's rules
+(HaLowRouter firmware/README.md "Mesh with several gateways"):
+- gateways: 1 to 4, numbered 1-4 (a gateway's own `gw`, else the lowest free number in member order); gateway k gets
+  `halow.mode` `mesh_gw`, `halow.mesh_gw_id` k, `halow.mesh_prio` (`prio`, default 5), `halow.lan.ip` `<subnet>.k`,
+  `halow.lan.mask` `255.255.255.0`, `halow.lan.dhcp` on with `dhcp_start` / `dhcp_end` `.100+25(k-1)` / `.124+25(k-1)`,
+  `halow.lan.nat` on, `sys.dns_proxy` on;
+- points: `halow.mode` `mesh_point`, `halow.mesh_select` (`select`: `auto` default, `1`-`4`, `off`),
+  `halow.mesh_failback_s` (`failbackS`, 60), `halow.fail_s` (`failS`, 40), `sys.dns_proxy` on unless `off`;
+- every member: `halow.region`, `channel`, `bw`, `ssid`, `pass` and `open` (an open mesh: `open` on, no password),
+  `halow.tx_power_dbm` when set, and `halow.mesh_peers` (one key path: the firmware's 4 entries, upper case, `""` for
+  none): with `restrictPeers` the HaLow MACs of the member's `peers` (at most 4), else none (any unit with the mesh ID and
+  password peers). A unit whose configuration has no `mesh_peers` counts as having none (the firmware's default);
+- `MeshPlanUnit`: `{ nodeId, name, role, gw, ip, pool, target, changes, problems, warnings }`: `target` by key path (the
+  password masked), `changes` the key paths that differ from its stored configuration (all of them when it is not
+  known yet), its router IP and pool for a gateway;
+- problems: no gateway, more than 4, a number given twice, a unit listed twice, a unit that is not one or cannot mesh, a
+  unit in another mesh, a channel the region's table does not have at that width, a subnet that is not a private /24, a
+  closed mesh without a password, a point preferring a gateway number no gateway has, no number left for a fifth
+  gateway; with `restrictPeers` a member with no peer listed (an empty list would let it peer with any unit), more than 4
+  peers, a peer that is not a member, itself, or a peer whose HaLow MAC the server does not know yet;
+- warnings: more than 8 points per gateway (the firmware lists 8, about 16 live leases each), an open mesh, a gateway's
+  settings on a point (or a point's on a gateway: not used), peers listed without `restrictPeers`, a peer that does not list
+  the member back, a point with no chain of mutually listed peers to a gateway, an access point whose stations are not
+  in the mesh (they lose it), a configuration not known yet;
+- `guard`: the guard rules the members' changes hit (`halow-radio`, `halow-mesh`, `halow-bases` for `fail_s`, `halow-ap`
+  for an access point's HaLow LAN), each with its paths; `timers`: `{ gateway: 240, point: min(900, gateway + max(240,
+  45 × points)) }`.
+
+**Apply** (a job of kind `mesh`; [Jobs](#jobs)): every member's configuration is read fresh and the plan made again; it must be
+clean, with every member online, managed signed through an approved phone, with commit-confirm (and encrypted secrets
+when the password changes), in no other job. Then, as a network job with the gateways in the AP's place: the points that
+change first, each with the longer revert timer (`pointConfirmS`, at least `confirmS` + 120 s, at most 900), the
+gateways last with `confirmS` (60-600, default 240), each group in its order (a member the server reaches through another
+one first: the board on the phone's USB last of all); the gateways' timer must still run out before the points' when they
+are applied (else nothing more is applied). Then every gateway must be back with the change (a signed read of its
+`sys.config_pending` naming the job's revision; a member that changes nothing: back in its mode), then every point (at a
+new address, after its signed proof, when it moved); the phone is handed the confirms signed in advance, and the gateways
+are confirmed, then the points. If a member refuses its change, a gateway is not back before its revert time, a point is
+not back before the gateways' revert time (less than 30 s left) or a member no longer waits for the change, nothing more
+is confirmed and every member goes back by itself (the gateways first: their timers are shorter); the job follows them
+until each one's outcome is known. Members that change nothing are `unchanged`. In `node_job_units` the gateways are role
+`ap` (wave 1) and the points `station` (wave 0); `data.meshRole` says which, `data.target` what it gets (never the
+password: the job keeps it encrypted until it is applied, `params.pass: "set"`). On success `meshes.applied_rev` is the
+job's revision (`params.meshRev`) and the mesh is `applied`. After a restart of the server: a job that was applying stops,
+one confirming whose gateways are not all confirmed verifies every member again. A member removed from the mesh keeps its
+configuration.
+
+`MeshSummary.status`: `applying` (its job runs), `applied` (its members run the current revision), `failed` (its last job,
+of the current revision, failed or was cancelled), `never` (never applied) or `changed` (edited since it was applied).
+
+**Live view** (`MeshLive` `{ units: [MeshLiveUnit], readAt }`): for each member, its status read fresh over the signed path
+when it can be (else the status stored last), its `halow.mesh` parsed: `reportedMode` (`halow.mode`), `selectedGw` (a point:
+`selected_id`), `manual` (chosen with Use: `pinned`), `heard` (`gws`: `{ gw, ip, internet, prio }`), `conflicts` (the texts
+the unit reports, most severe first), `rssi` (`halow.rssi`), `statusAt`. **Use** is the unit's POST `/api/mesh/use?gw=`
+(the `mesh-use` action), until it restarts: a persistent preference is the member's `select`, then Apply.
+
+**Units in config sets** (CONFIG-SETS.md 1.5): a unit follows its own set (`mode: "set"`, `via: "unit"`), its site's
+(`via: "site"`), the default set (`via: "default"`), or none. The server compares the unit's stored configuration with the
+set's `halow.config` at its key paths, leaving out the paths the unit's mesh owns (`halow.mode`, `region`, `channel`, `bw`,
+`ssid`, `pass`, `open`, `fail_s`, `halow.lan.*`, `halow.mesh_*`, `sys.dns_proxy`, and `halow.tx_power_dbm` when the mesh
+sets it) and those of a section the unit does not have (a XIAO has no `wifi`). The units that differ and can be changed now
+go into one wave job: kind `template` without a template (`templateId` null), `params: { setId, setRev, setName, system,
+manual }`, waves of 2, each change with a 180 s revert timer, started by the system (`user` null) or by the user of a
+**Sync now** or an assignment; the guard rules the changes hit count as acknowledged (the admin who saved the set stood
+for them) and are kept in the job's `acknowledge`; `node_job_units.data` keeps each unit's `setPaths` and `setHash`. The
+values come from that set revision (`config_set_revisions`, secrets decrypted only to be sent encrypted). `NodeSetState.status`
+/ `SetUnitState.status`: `in-sync`, `pending` (offline, its phone not connected, not managed signed, in another job, its
+configuration not known yet: `message` says which), `syncing` (in the set's job, `jobId`), `drift` (it ran the set's values
+and no longer does), `failed` (refused, reverted, or it keeps other values after its change: not retried by itself for
+the same values, `node_set_state.failed_hash`, only by Sync now or when the set's values change) or `none`. The job's
+outcome is written back after each of its steps: confirmed or skipped units `in-sync` (`appliedRev` the set's revision),
+failed ones `failed`, units the stopped job never started `pending`. Rounds: when a set is saved (services/configsets.ts),
+when a unit's set changes, on Sync now, and every 5 minutes (`unitRound`: the configuration of each online unit in sync
+is read again first, so a change made on the unit shows as drift and is put back).
+
+**Audit**: `mesh.create`, `mesh.update`, `mesh.delete`, `mesh.apply`, `mesh.applied` (target `mesh`), the job's
+`job.create` / `job.done` / `job.failed` / `job.arm` and per unit `node.config.put`; `node.mesh-use` (failures included);
+`node.config-set` (an assignment), `config-set.units.sync` (a job for a set's units, or a Sync now; `details.automatic`).
+
 ## Access policy
 The fleet-wide access policy (ACCESS-POLICY.md): one policy for every SegAP network, client, HaLow board, the
 tailnet and the internet. Saving doesn't change any device; applying does.
@@ -545,6 +656,65 @@ A device offline is renumbered at its next hello. A phone whose hotspot runs is 
 subnets take effect. Devices with the capability `addressing` also get the key `addressing` (`{ managed, block,
 prefix }`) and take new networks from their block; `PUT /devices/:id/config` keeps it. After renumbering, an applied
 access policy is applied again. Audit: `addressing.update`, `addressing.renumber`.
+
+## Global configuration (config sets, schedules, bulk actions)
+Named sets of hotspot profiles, networks, client controls, schedules, radio and app defaults (SegAP phones and
+routers) and HaLow unit defaults that devices and units follow (linked), one of them the default (CONFIG-SETS.md).
+Types and schemas: `server/shared/src/configsets.ts`; the merge: `configsets/merge.ts`.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/config-sets` | V | → `{ sets: [ConfigSetSummary] }` (the default first) |
+| POST `/config-sets` | A | `{ name, description?, copyFrom? }` → `{ set: ConfigSetView }` (rev 1; `copyFrom`: a copy of that set, secrets too); 409 `conflict` for a name taken (case ignored) |
+| GET `/config-sets/:id` | V | `?secrets=1` (admins, audited) → `{ set: ConfigSetView }` (secrets masked unless asked) |
+| PUT `/config-sets/:id` | A | `{ name, description, doc, baseRev, comment? }` → `{ set, sync: ConfigSetSyncResult }`; 409 `conflict` (`details.rev`) when `baseRev` isn't the current revision; 400 `invalid` with `details`: the set's problems (nothing saved) |
+| DELETE `/config-sets/:id` | A | → `{}`; its devices, units and sites follow their site's set or the default afterwards; 409 for the default set |
+| POST `/config-sets/:id/default` | A | → `{ sets }`: it is the default now (devices and units without a set of their own or their site's follow it) |
+| POST `/config-sets/:id/check` | A | `{ doc }` → `ConfigSetCheckResult` `{ problems, warnings, devices: [{ deviceId, name, change: none\|change\|problem\|pending, summary, problems }], units: [{ nodeId, name, change, paths, problems }] }`: what saving it would do (nothing changes) |
+| POST `/config-sets/:id/sync` | O | `{ deviceIds?, nodeIds? }` → `ConfigSetSyncResult`: **Sync now**, also retrying a failed device; with one list only that kind is synced |
+| GET `/config-sets/:id/revisions` | V | → `{ revisions: [{ rev, name, createdAt, user, comment }] }` (newest first) |
+| GET `/config-sets/:id/revisions/:rev` | V | `?secrets=1` (admins, audited) → `{ revision: { …, doc } }` |
+| POST `/config-sets/:id/rollback` | A | `{ rev, baseRev }` → `{ set, sync }`: that revision's document saved as the newest revision ("back to rev N") and synced |
+| GET `/config-sets/:id/schedules` | V | → `{ schedules: [ScheduleState] }` `{ scheduleId, name, enabled, open, lastEdgeAt, nextEdgeAt, reached, waiting }` |
+| GET `/devices/:id/config-set` | V | → `{ state: DeviceSetState }` `{ deviceId, mode, set: { id, name, rev }, via, status, message, problems, managed, appliedRev, syncedAt }` |
+| PUT `/devices/:id/config-set` | A | `{ mode: inherit\|set\|none, setId? }` → `{ state }` (the device syncs at once) |
+| PUT `/sites/:id/config-set` | A | `{ setId \| null }` → `{}`: the site's devices and units that inherit follow it (null: the default) |
+| POST `/bulk` | O | `{ scope: { setId?, siteId?, deviceIds?, nodeIds?, platforms? }, action, profile?, network? }` → `BulkResult` `{ action, results: [{ kind: device\|unit, id, name, result: done\|skipped\|offline\|failed, message }] }` |
+
+The units' set routes (`/nodes/:id/config-set`), meshes (`/meshes…`) and `/halow-networks` are in CONFIG-SETS.md
+section 5.
+
+- **The document** (`ConfigSetDoc`): `profiles` (SSID with `{device}`, `{mac4}`, `{site}`), `activeProfile`,
+  `networks` (with `platforms`, `canReach` by the set's ids, router `uplink`), `clients: { blocked, fixed }` (a fixed
+  client: MAC, a network of the set, a host number 2-99 or 201-254), `defaults`, `schedules`, `halow.config`. Item
+  ids are `f` + 9 of `[0-9a-z]`; the server gives one to an item sent without. Network passwords and `halow.config`'s
+  secrets are kept encrypted and shown as `••••••`: send the mask back to keep the stored value, `{ "generate": true }`
+  for a new random password.
+- **Which set:** `mode` `inherit` (its site's set, else the default), `set` (`setId`) or `none`; `via` says which
+  (`device`, `site`, `default`, `none`).
+- **Sync** (`status`: `in-sync`, `pending`, `syncing`, `drift`, `failed`, `none`): a saved or rolled-back set goes
+  to every device following it that is online (`config.put`, a revision "config set <name> (rev N)"); the others
+  get it at their hello (after the address plan, before the access policy share). A device whose configuration
+  changes an item of its set (it sends it) is in `drift` and is put back by the round every 5 minutes (devices in
+  `drift` or `pending` that are online, and the units' round). A result the device refused, or that has a problem
+  (`problems`: more than 8 networks, a password used twice, an SSID over 32 bytes once filled in, a fixed address in
+  the device's DHCP range, the app's and segapd's own checks), is `failed` and not tried again by itself until the
+  set, the device's configuration or its set changes, or **Sync now**. A device that follows no set any more keeps the
+  set's profiles and networks as its own (new `g<n>`/`p<n>` ids). `defaults.tsAutoLogin` sets the device's
+  automatic Tailscale login.
+- **Device configurations:** `PUT /devices/:id/config` and its rollback go through the same merge: the set's items
+  stay as the set has them (400 when the result has a problem).
+- **Schedules:** checked every minute in their time zone; at an edge the set's devices get `hotspot.start` /
+  `hotspot.stop` (skipped where the hotspot already is so), `network.enable`, or `profile.select` (the set's
+  `activeProfile`, else the profile used before, when the window closes). A device offline at an edge gets it when
+  it comes back while the window is still in that state. A network's window is also part of the merge.
+- **Bulk actions:** the union of the scope's devices and units (`platforms` narrows the devices), up to 8 at a time.
+  Devices: `hotspot.start`, `hotspot.stop`, `hotspot.restart`, `profile.select` (`profile`), `network.on` /
+  `network.off` (`network`), `config.sync` (read the configuration), `set.sync`; units: `unit.reboot` (`failed` for
+  a unit in a job), `unit.sync` (read its configuration and status), `set.sync`.
+- Audit: `configset.create`, `configset.save`, `configset.rollback`, `configset.delete`, `configset.default`,
+  `configset.sync`, `configset.secrets`, `configset.device.sync`, `configset.device.leave`, `device.configset`,
+  `site.configset`, `schedule.edge`, `schedule.catchup` (no user), `bulk.action` (one per action, with the counts).
 
 ## Topology, overview, settings
 | Method, path | Role | Body → response |

@@ -6,7 +6,7 @@
 import { Alert, Anchor, Badge, Button, Group, Paper, Stack, Table, Text, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconPlayerStop } from "@tabler/icons-react";
-import { JOB_KIND_LABELS, type JobDetail, type JobUnit } from "@segap/shared";
+import type { JobDetail, JobUnit } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
 import { api, seg } from "../../api/client";
@@ -17,14 +17,23 @@ import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { KeyValue, PageHeader, QueryView, RelativeTime, SectionCard, useNow } from "../../components/common";
 import { DASH, formatDateTime, formatDuration } from "../../lib/format";
-import { secondsUntil, unitFinal } from "../../lib/jobs";
+import { jobKindLabel, meshRoleOf, secondsUntil, setJobOf, setJobText, unitFinal } from "../../lib/jobs";
 import { JobProgress, JobStateBadge, KindBadge, RelayText, UnitStateBadge } from "./parts";
 
 const ROLE_LABEL: Record<JobUnit["role"], string> = { ap: "access point", station: "station", unit: "unit" };
 
-/** Where a unit is in its job: a network job's order, a wave, or a firmware lane. */
+/** A unit's role: a mesh job's Gateway or Point (`data.meshRole`), else its role in the job. */
+function roleText(u: JobUnit): string {
+  const mesh = meshRoleOf(u);
+  return mesh === "gateway" ? "Gateway" : mesh === "point" ? "Point" : ROLE_LABEL[u.role];
+}
+
+/** A mesh job (the gateways in the AP's place, the points as its stations). */
+const isMesh = (job: JobDetail) => (job.kind as string) === "mesh";
+
+/** Where a unit is in its job: a network or mesh job's order, a wave, or a firmware lane. */
 function placeOf(job: JobDetail, u: JobUnit, lanes: Map<string, string>): string {
-  if (job.kind === "network") return u.role === "ap" ? "last" : `#${u.seq + 1}`;
+  if (job.kind === "network" || isMesh(job)) return u.role === "ap" ? "last" : `#${u.seq + 1}`;
   if (job.kind === "firmware") return `${lanes.get(u.lane ?? "") ?? "lane"} · #${u.wave + 1}`;
   return `wave ${u.wave + 1}`;
 }
@@ -52,8 +61,8 @@ function UnitsTable({ job }: { job: JobDetail }) {
           ),
           sort: (u) => u.name,
         },
-        { key: "role", header: "Role", render: (u) => <Text size="sm">{ROLE_LABEL[u.role]}</Text>, sort: (u) => u.role },
-        { key: "place", header: job.kind === "firmware" ? "Lane" : job.kind === "network" ? "Order" : "Wave", render: (u) => <Text size="sm">{placeOf(job, u, lanes)}</Text>, sort: (u) => u.wave * 1000 + u.seq },
+        { key: "role", header: "Role", render: (u) => <Text size="sm">{roleText(u)}</Text>, sort: (u) => roleText(u) },
+        { key: "place", header: job.kind === "firmware" ? "Lane" : job.kind === "network" || isMesh(job) ? "Order" : "Wave", render: (u) => <Text size="sm">{placeOf(job, u, lanes)}</Text>, sort: (u) => u.wave * 1000 + u.seq },
         { key: "state", header: "State", render: (u) => <UnitStateBadge state={u.state} />, sort: (u) => u.state },
         {
           key: "what",
@@ -135,6 +144,15 @@ function paramItems(job: JobDetail): [string, string][] {
     add("AP revert timer (s)", p["confirmS"]);
     add("Stations' revert timer (s)", p["stationConfirmS"]);
   }
+  if (isMesh(job)) {
+    add("Gateways' revert timer (s)", p["confirmS"]);
+    add("Points' revert timer (s)", p["pointConfirmS"] ?? p["stationConfirmS"]);
+  }
+  const set = setJobOf(job);
+  if (set) {
+    add("Config set", setJobText(set));
+    add("Started", set.manual ? "with Sync now" : "by the system");
+  }
   if (job.kind === "template" || job.kind === "rotate") {
     add("Units per wave", job.waveSize);
     add("Revert timer (s)", p["confirmS"]);
@@ -168,6 +186,7 @@ export function JobPage() {
           No unit starts after this, and the server confirms nothing more: units that took a change and were not confirmed yet go back
           to their configuration before it by themselves (their revert timers){j.kind === "firmware" ? ", and a firmware not kept yet rolls back" : ""}.
           {j.kind === "network" ? " A network change is all or nothing: the AP and its stations go back together." : ""}
+          {isMesh(j) ? " A mesh change is all or nothing: the gateways and the points go back together." : ""}
         </Text>
       ),
       labels: { confirm: "Cancel the job", cancel: "Keep it running" },
@@ -187,8 +206,8 @@ export function JobPage() {
                 <JobStateBadge job={j} />
               </Group>
             }
-            subtitle={[JOB_KIND_LABELS[j.kind], j.user ? `by ${j.user.username}` : null, `created ${formatDateTime(j.createdAt)}`,
-              j.finishedAt ? `ended ${formatDateTime(j.finishedAt)}` : null].filter(Boolean).join(" · ")}
+            subtitle={[setJobOf(j) ? setJobText(setJobOf(j)!) : jobKindLabel(j.kind), j.user ? `by ${j.user.username}` : setJobOf(j) ? "started by the system" : null,
+              `created ${formatDateTime(j.createdAt)}`, j.finishedAt ? `ended ${formatDateTime(j.finishedAt)}` : null].filter(Boolean).join(" · ")}
             actions={
               isOperator && j.state === "running" ? (
                 <Button color="orange" variant="light" leftSection={<IconPlayerStop size={16} />} loading={cancel.isPending} onClick={() => askCancel(j)}>

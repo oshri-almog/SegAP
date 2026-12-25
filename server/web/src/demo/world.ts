@@ -5,7 +5,7 @@
  *
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
-import type { AuditEntry, Enrollment, FirmwareImage, Settings, Site, User } from "@segap/shared";
+import type { AuditEntry, Enrollment, FirmwareImage, JobKind, Settings, Site, User } from "@segap/shared";
 import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
@@ -216,7 +216,7 @@ export interface World {
   /** Firmware images on the server (fictional: no bytes; uploads, imports and installs are refused in the demo). */
   images: FirmwareImage[];
   /** The running job a unit is in (the backend's jobs, jobs.ts), for NodeSummary.job. */
-  jobOf?: (unitId: string) => { id: string; kind: "network" | "template" | "rotate" | "firmware"; state: "running" | "done" | "failed" | "cancelled" } | null;
+  jobOf?: (unitId: string) => { id: string; kind: JobKind; state: "running" | "done" | "failed" | "cancelled" } | null;
 }
 
 /* ---------------------------------------------------------------- fixed ids and places */
