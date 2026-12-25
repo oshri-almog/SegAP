@@ -67,8 +67,9 @@ export function configSetRoutes(app: FastifyInstance, ctx: Ctx) {
     return { sets: await makeDefault(ctx, me.id, idParam(req)) };
   });
 
+  // admins only: a draft's problems tell whether a password matches a device's own (a secret only admins read)
   app.post("/api/v1/config-sets/:id/check", heavy, async (req) => {
-    requireRole(req, "operator");
+    requireRole(req, "admin");
     const id = idParam(req);
     const b = parse(configSetCheckSchema, req.body);
     return checkSet(ctx, id, b.doc);

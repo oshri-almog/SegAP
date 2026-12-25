@@ -110,6 +110,23 @@ describe("bulk actions", () => {
     expect((depot.config["groups"] as J[]).find((g) => g["id"] === "g2")!["enabled"]).toBe(true);
   });
 
+  it("leave a set's own networks and its chosen profile to the set (a bulk change would be put back)", async () => {
+    const cur = (await t.api("GET", `/api/v1/config-sets/${ids.set}`)).json.set;
+    const net = { id: "fbulk00001", name: "Bulk crew", password: "bulk-pass-1", internet: true, devicesSeeEachOther: true, dns1: "1.1.1.1", dns2: "",
+      leaseHours: 12, tailscale: false, canReach: [], exitNodeIp: "", exitNodeName: "", shareSubnet: false, enabled: true, platforms: ["android", "openwrt"] };
+    const put = await t.api("PUT", `/api/v1/config-sets/${ids.set}`, { name: cur.name, description: cur.description, baseRev: cur.rev,
+      doc: { ...cur.doc, networks: [...cur.doc.networks, net] } });
+    expect(put.status, JSON.stringify(put.json)).toBe(200);
+    await waitFor(async () => ((van1.config["groups"] as J[]).some((g) => g["id"] === "fbulk00001") ? true : null), "the set's network on van 1");
+    const off = await bulk({ scope: { deviceIds: [ids.van1] }, action: "network.off", network: "fbulk00001" });
+    expect(off.json.results).toEqual([{ kind: "device", id: ids.van1, name: "Van 1", result: "skipped",
+      message: `a network of config set ${cur.name}: turn it on or off in the set, or with a schedule` }]);
+    expect((van1.config["groups"] as J[]).find((g) => g["id"] === "fbulk00001")!["enabled"]).toBe(true);
+    // back as it was
+    const now = (await t.api("GET", `/api/v1/config-sets/${ids.set}`)).json.set;
+    expect((await t.api("PUT", `/api/v1/config-sets/${ids.set}`, { name: now.name, description: now.description, baseRev: now.rev, doc: cur.doc })).status).toBe(200);
+  });
+
   it("read configurations and sync devices and units with their set", async () => {
     van1.config = { ...van1.config, ssid: "ChangedOnPhone" };
     const r = await bulk({ scope: { deviceIds: [ids.van1] }, action: "config.sync" });
@@ -119,8 +136,12 @@ describe("bulk actions", () => {
     const s = await bulk({ scope: { setId: ids.set, nodeIds: [ids.ap] }, action: "set.sync" });
     // nothing to change (the Default set sets nothing), so also the offline van is in sync
     expect(byName(s)).toMatchObject({ "Van 1": { result: "done", message: "in sync already" }, "Depot": { result: "done" }, "Van 2": { result: "done", message: "in sync already" } });
-    // the units are synced by services/setunits.ts (each one listed)
-    expect((s.json.results as J[]).filter((x) => x.kind === "unit").map((x) => x.id)).toEqual([ids.ap]);
+    // the units are synced by services/setunits.ts, each one listed: the set's units (every simulated unit follows the
+    // Default set) together with the one named
+    const units = (s.json.results as J[]).filter((x) => x.kind === "unit").map((x) => x.id);
+    const setUnits = ((await t.api("GET", `/api/v1/config-sets/${ids.set}`)).json.set.members.units as J[]).map((u) => u.nodeId);
+    expect(units).toContain(ids.ap);
+    expect([...units].sort()).toEqual([...new Set([...setUnits, ids.ap])].sort());
   });
 
   it("restart and re-read HaLow units, refusing a unit in a job", async () => {
@@ -148,7 +169,7 @@ describe("bulk actions", () => {
   it("are audited once per action, with the counts", async () => {
     const audit = (await t.api("GET", "/api/v1/audit?limit=200")).json.entries as J[];
     const mine = audit.filter((e) => e.action === "bulk.action");
-    expect(mine.length).toBe(13);
+    expect(mine.length).toBe(14); // every bulk request above, the skipped set network included
     expect(mine.find((e) => e.details.action === "hotspot.start" && e.summary.includes("2 targets"))!.summary)
       .toBe("start the hotspot on 2 targets: 1 done, 0 skipped, 1 offline, 0 failed");
   });

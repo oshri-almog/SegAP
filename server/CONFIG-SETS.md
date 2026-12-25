@@ -218,8 +218,9 @@ name; a device action lists only devices, a unit action only units (`set.sync` b
 
 ## 5. API
 
-Everyone signed in reads; admins change sets, meshes and assignments (a mesh's plan preview and apply too); operators
-run bulk actions, **Sync now** and the mesh's **Use** / **Auto**.
+Everyone signed in reads; admins change sets, meshes and assignments (a set's draft check, a mesh's plan preview and
+apply too: a draft's problems tell whether a password matches a device's own); operators run bulk actions, **Sync now**
+and the mesh's **Use** / **Auto**.
 
 | Method | Path | Body → answer |
 |---|---|---|

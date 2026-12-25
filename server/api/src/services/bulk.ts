@@ -5,15 +5,15 @@
  * entry per action with the counts.
  */
 import {
-  BULK_ACTION_LABELS, hotspotResultSchema,
+  BULK_ACTION_LABELS, hotspotResultSchema, readSetDoc, scheduleEffect,
   type BulkAction, type BulkRequest, type BulkResult,
 } from "@segap/shared";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
-import { many } from "../db.js";
+import { many, one } from "../db.js";
 import { HttpError } from "../http.js";
 import { pool } from "../pool.js";
-import { callPath, fetchNodeConfig, latestRow, nodeJson, readUnitStatus, storeChangeResult, syncDeviceConfig } from "./configs.js";
+import { callPath, fetchNodeConfig, latestRow, liveEngineState, nodeJson, readUnitStatus, storeChangeResult, syncDeviceConfig } from "./configs.js";
 import { defaultSetId, noteDeviceConfig, resolveSet, setMembers, syncDevice } from "./configsets.js";
 import { getNodeRow } from "./nodes.js";
 import * as setunits from "./setunits.js";
@@ -74,6 +74,16 @@ async function itemIds(ctx: Ctx, deviceId: string, kind: "profiles" | "groups"):
   return Array.isArray(v) ? v.map((x) => (x && typeof x === "object" ? String((x as Json)["id"] ?? "") : "")) : [];
 }
 
+/** The set the device follows and what it holds there: its networks, and whether the set (or an open schedule) chooses the profile. */
+async function setHold(ctx: Ctx, deviceId: string): Promise<{ name: string; networks: string[]; profileChosen: boolean } | null> {
+  const r = await one<{ name: string; doc: Json; managed: Json | null }>(ctx.db,
+    `SELECT s.name, s.doc, st.managed FROM device_set_state st JOIN config_sets s ON s.id = st.set_id WHERE st.device_id = $1 AND st.status <> 'none'`, [deviceId]);
+  if (!r) return null;
+  const doc = readSetDoc(r.doc);
+  const networks = Array.isArray(r.managed?.["networks"]) ? (r.managed!["networks"] as unknown[]).map(String) : [];
+  return { name: r.name, networks, profileChosen: doc.activeProfile !== null || scheduleEffect(doc, ctx.now?.() ?? new Date()).profile !== null };
+}
+
 async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Promise<Result> {
   const base = { kind: "device" as const, id: d.id, name: d.name };
   const ok = (message: string | null = null): Result => ({ ...base, result: "done", message });
@@ -87,13 +97,13 @@ async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Pr
   if (!ctx.agents.isOnline(d.id)) return { ...base, result: "offline", message: null };
   switch (b.action) {
     case "hotspot.start": {
-      const st = engineState(d);
+      const st = (await liveEngineState(ctx.agents, d.id)) ?? engineState(d);
       if (st === "RUNNING" || st === "STARTING") return skip("the hotspot runs already");
       const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.start", {}, 45_000));
       return ok(r.success ? r.data.state : null);
     }
     case "hotspot.stop": {
-      if (engineState(d) === "STOPPED") return skip("the hotspot is off already");
+      if (((await liveEngineState(ctx.agents, d.id)) ?? engineState(d)) === "STOPPED") return skip("the hotspot is off already");
       const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.stop", {}, 45_000));
       return ok(r.success ? r.data.state : null);
     }
@@ -104,6 +114,9 @@ async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Pr
     }
     case "profile.select": {
       if (!(await itemIds(ctx, d.id, "profiles")).includes(b.profile!)) return skip(`no profile ${b.profile} on this device`);
+      // the set it follows chooses the profile in use: it would be put back at the next sync
+      const hold = await setHold(ctx, d.id);
+      if (hold?.profileChosen) return skip(`config set ${hold.name} chooses the profile in use: change it in the set`);
       const data = await ctx.agents.request(d.id, "profile.select", { id: b.profile }, 30_000);
       await storeChangeResult(ctx.db, ctx.ring, d.id, data, userId, `profile ${b.profile} (bulk action)`);
       void noteDeviceConfig(ctx, d.id).catch(() => {});
@@ -112,6 +125,9 @@ async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Pr
     case "network.on":
     case "network.off": {
       if (!(await itemIds(ctx, d.id, "groups")).includes(b.network!)) return skip(`no network ${b.network} on this device`);
+      // a network of the set it follows: switched in the set (or by a schedule), else put back at the next sync
+      const hold = await setHold(ctx, d.id);
+      if (hold?.networks.includes(b.network!)) return skip(`a network of config set ${hold.name}: turn it on or off in the set, or with a schedule`);
       const on = b.action === "network.on";
       const data = await ctx.agents.request(d.id, "network.enable", { groupId: b.network, on }, 30_000);
       await storeChangeResult(ctx.db, ctx.ring, d.id, data, userId, `network ${b.network} ${on ? "on" : "off"} (bulk action)`);

@@ -94,7 +94,9 @@ export function normalizeSetDoc(input: ConfigSetDocInput, stored: ConfigSetDoc |
     const out: Omit<FleetNetwork, "password"> & { id: string; password: string } = { ...structuredClone(n), id, password };
     return out;
   });
-  const halow = structuredClone(input.halow.config) as Json;
+  // nested form first: a dotted key ({"wifi.sta_pass": …}) is the same setting, and the secrets' paths only see nested ones
+  const halow: Json = {};
+  for (const [path, v] of leafPaths(input.halow.config)) setPath(halow, path, structuredClone(v));
   for (const p of SET_HALOW_SECRET_PATHS) {
     if (getPath(halow, p) !== SECRET_MASK) continue;
     const prev = stored ? getPath(stored.halow.config, p) : undefined;

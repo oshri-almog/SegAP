@@ -982,7 +982,21 @@ export const REBOOT_ALLOWANCE_S = 120;
 export const RESTART_WAIT_S = 24 * 3600;
 
 /** profile.select / network.enable changed the phone's config: store the result under the user who asked. */
-export async function storeChangeResult(db: Queryable, ring: KeyRing, deviceId: string, data: unknown, userId: string, comment: string) {
+/**
+ * The device's hotspot engine state now (status.get), or null when it doesn't say: decisions to start or restart a
+ * hotspot never go by telemetry, which at hello is still the previous session's.
+ */
+export async function liveEngineState(hub: AgentHub, deviceId: string): Promise<string | null> {
+  try {
+    const data = (await hub.request(deviceId, "status.get", {}, 15_000)) as Json | null;
+    const st = ((data?.["phone"] as Json | undefined)?.["engine"] as Json | undefined)?.["state"];
+    return typeof st === "string" ? st : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function storeChangeResult(db: Queryable, ring: KeyRing, deviceId: string, data: unknown, userId: string | null, comment: string) {
   const r = configChangeResultSchema.safeParse(data);
   if (!r.success || !r.data.rev || !r.data.config) return;
   await storeRevision(db, ring, "device", deviceId, r.data.rev, r.data.config, "server", userId, comment);

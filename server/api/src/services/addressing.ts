@@ -13,7 +13,7 @@ import type { Ctx } from "../context.js";
 import { decryptSecrets, SEGAP_SECRET_PATHS } from "../crypto.js";
 import { exec, many, one, tx, type Db, type Queryable } from "../db.js";
 import { HttpError } from "../http.js";
-import { latestRow, pushDeviceConfig } from "./configs.js";
+import { latestRow, liveEngineState, pushDeviceConfig } from "./configs.js";
 import { applyPolicy } from "./policy.js";
 
 type Json = Record<string, unknown>;
@@ -79,8 +79,7 @@ async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: 
   try {
     const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, d.id, r.config, row.rev, userId, `address plan${what ? `: ${what}` : ""}`);
     // a phone saves the new subnets; its hotspot takes them at its next start: restart it when it runs
-    const engine = ((d.last_tel?.["phone"] as Json | undefined)?.["engine"] ?? null) as Json | null;
-    if (d.platform !== "openwrt" && r.moves.length > 0 && !res.applied && engine?.["state"] === "RUNNING") {
+    if (d.platform !== "openwrt" && r.moves.length > 0 && !res.applied && (await liveEngineState(ctx.agents, d.id)) === "RUNNING") {
       try {
         await ctx.agents.request(d.id, "hotspot.start", {}, 90_000);
         message = "the hotspot restarted with the new subnets";

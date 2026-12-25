@@ -39,7 +39,7 @@ import type { Ctx } from "../context.js";
 import { audit } from "../audit.js";
 import { decrypt, decryptSecrets, encrypt, NODE_SECRET_PATHS, SEGAP_SECRET_PATHS } from "../crypto.js";
 import { exec, iso, many, one, type Queryable } from "../db.js";
-import { parseFwup, parseStatus, versionCmp } from "../halow.js";
+import { parseFwup, parseMeshStatus, parseStatus, versionCmp } from "../halow.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { armConfirms, cancelArm, holderName, type StoredArm } from "./arm.js";
 import { callPath, fetchNodeConfig, latestRow, mergeKnown, pendingBlock, pushDeviceConfig, pushNodeConfig, storeSignedStatus } from "./configs.js";
@@ -916,6 +916,12 @@ function modeShown(raw: J | null, u: UnitRow): boolean {
   return !want || !mode || mode === want;
 }
 
+/** A changed member that runs the change is in the mesh: in its mode, and its firmware reports no mesh conflict. */
+function meshing(raw: J | null, u: UnitRow): boolean {
+  if (!modeShown(raw, u)) return false;
+  return !(parseMeshStatus(raw)?.conflicts.length);
+}
+
 /** The apply step of a mesh job: the points (the longer timer), the timer check, the gateways; then it verifies. */
 async function applyMesh(c: JC, job: JobRow, units: UnitRow[]): Promise<void> {
   const secrets = await jobSecrets(c, job);
@@ -988,12 +994,14 @@ async function readMember(c: JC, job: JobRow, u: UnitRow): Promise<boolean | str
   const r = await readUnit(c, u.node_id);
   if (!r.raw) return false;
   if (u.paths.length) {
-    if (!r.pending && (await keeps(c, job, u))) return true;
+    if (!r.pending && (await keeps(c, job, u))) return meshing(r.raw, u);
     if (!r.pending) return `${u.name} no longer waits for the change (it went back, or it was reverted on the unit)`;
     if (r.pending.rev !== u.unit_rev) return `${u.name} waits for another change than the job's`;
     await setUnit(c.db, job.id, u.node_id, { data: { remainingS: r.pending.remainingS, readAt: Date.now() } });
     u.data = { ...u.data, remainingS: r.pending.remainingS, readAt: Date.now() };
-    return true;
+    // runs the change: back only once it meshes in its role, without a conflict the firmware reports (a duplicate
+    // gateway number, an address that doesn't match): until then it waits, and reverts by itself at its time
+    return meshing(r.raw, u);
   }
   return modeShown(r.raw, u);
 }

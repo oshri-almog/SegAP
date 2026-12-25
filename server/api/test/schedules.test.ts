@@ -26,6 +26,10 @@ const at = async (iso: string) => {
 };
 const groupNamed = (s: SimAgent, name: string) => (s.config["groups"] as J[]).find((g) => g["name"] === name);
 const ops = (s: SimAgent, op: string) => s.received.filter((m) => m["t"] === "req" && m["op"] === op).length;
+/** The hotspot starts the set's save caused (restarts that make its changes take effect), before any schedule edge. */
+let saveStarts = { van1: 0, van2: 0 };
+/** The hotspot starts schedule edges caused. */
+const edgeStarts = (s: SimAgent, which: "van1" | "van2") => ops(s, "hotspot.start") - saveStarts[which];
 const schedules = async () => (await t.api("GET", `/api/v1/config-sets/${setId}/schedules`, undefined, "admin")).json.schedules as J[];
 const engine = async (id: string) => (await t.api("GET", `/api/v1/devices/${id}`)).json.device.engine?.state;
 
@@ -89,6 +93,11 @@ describe("schedules", () => {
   it("are recorded at the first check without an edge; a network's window is part of the merge", async () => {
     const s = await t.api("PUT", `/api/v1/config-sets/${setId}`, { name: "Default", description: "", doc: doc(), baseRev: 1 });
     expect(s.status, JSON.stringify(s.json)).toBe(200);
+    // the set's networks and profiles take effect: the phones' running hotspots restart once, the router applies live
+    expect(ops(van1, "hotspot.start")).toBe(1);
+    expect(ops(van2, "hotspot.start")).toBe(1);
+    expect(ops(depot, "hotspot.start")).toBe(0);
+    saveStarts = { van1: ops(van1, "hotspot.start"), van2: ops(van2, "hotspot.start") };
     // 07:58: the Crew hour is closed: the network is off on every device
     for (const v of [van1, van2, depot]) expect(groupNamed(v, "Crew")).toMatchObject({ enabled: false });
     // van 1's hotspot is off
@@ -98,24 +107,24 @@ describe("schedules", () => {
     await at("2026-12-25T07:58:00Z");
     const rows = (await t.ctx.db.query("SELECT schedule_id, open FROM schedule_state ORDER BY schedule_id")).rows;
     expect(rows).toEqual([{ schedule_id: "fsch000001", open: false }, { schedule_id: "fsch000002", open: false }, { schedule_id: "fsch000003", open: false }]);
-    expect(ops(van1, "hotspot.start")).toBe(0);
+    expect(edgeStarts(van1, "van1")).toBe(0);
     const v = await schedules();
     expect(v.find((x) => x.scheduleId === "fsch000001")).toMatchObject({ open: false, nextEdgeAt: "2026-12-25T08:00:00.000Z" });
   });
 
   it("start the hotspot when the window opens, only where it is off", async () => {
     await at("2026-12-25T08:00:30Z");
-    expect(ops(van1, "hotspot.start")).toBe(1);
+    expect(edgeStarts(van1, "van1")).toBe(1);
     expect(van1.state.engine).toBe("RUNNING");
     // the others' hotspots run already
-    expect(ops(van2, "hotspot.start")).toBe(0);
+    expect(edgeStarts(van2, "van2")).toBe(0);
     expect(ops(depot, "hotspot.start")).toBe(0);
     const v = (await schedules()).find((x) => x.scheduleId === "fsch000001")!;
     expect(v).toMatchObject({ open: true, lastEdgeAt: "2026-12-25T08:00:00.000Z", nextEdgeAt: "2026-12-25T18:00:00.000Z", reached: 1, waiting: 0 });
     // nothing more while the window stays open, whatever happens to the hotspot
     van1.state.engine = "STOPPED";
     await at("2026-12-25T08:30:00Z");
-    expect(ops(van1, "hotspot.start")).toBe(1);
+    expect(edgeStarts(van1, "van1")).toBe(1);
     van1.state.engine = "RUNNING";
     van1.sendTel();
     const audit = (await t.api("GET", "/api/v1/audit?limit=50")).json.entries as J[];

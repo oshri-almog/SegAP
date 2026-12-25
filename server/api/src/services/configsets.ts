@@ -8,7 +8,7 @@
  */
 import {
   EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
-  readSetDoc, scheduleEffect, setDocProblems, SET_SECRET_PATHS,
+  readSetDoc, scheduleEffect, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetDocInput, type ConfigSetMode, type ConfigSetPlatform, type ConfigSetRevision,
   type ConfigSetRevisionDetail, type ConfigSetStatusCounts, type ConfigSetSummary, type ConfigSetSyncResult, type ConfigSetVia,
   type ConfigSetView, type DeviceSetState, type SetDevice, type SetDeviceState, type SetManaged, type SetSyncStatus, type SetUnitState,
@@ -22,7 +22,7 @@ import { exec, iso, many, one, tx, type Queryable } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { pool } from "../pool.js";
 import { keepAddressing, reapplyPolicy } from "./addressing.js";
-import { latestRow, pushDeviceConfig } from "./configs.js";
+import { latestRow, liveEngineState, pushDeviceConfig, storeChangeResult } from "./configs.js";
 import { keepShare } from "./policy.js";
 import * as setunits from "./setunits.js";
 
@@ -87,6 +87,39 @@ function reapplyPolicySoon(ctx: Ctx, userId: string | null): void {
     void reapplyPolicy(ctx, userId).catch((e: unknown) => ctx.log.warn({ err: e }, "config set: re-applying the access policy failed"));
   }, 5_000);
   policyTimer.unref?.();
+}
+
+/**
+ * The networks a merge only switches on or off ([before] and [after] equal otherwise, the same networks in the same
+ * order), or null when anything else changes.
+ */
+/**
+ * A sync that switched the device onto an open profile schedule's profile (it came back, or joined the set, inside the
+ * window) records the profile it used before, for the window's close (services/schedules.ts).
+ */
+async function noteScheduledProfile(ctx: Ctx, deviceId: string, setId: string, doc: ConfigSetDoc, before: Json, after: Json): Promise<void> {
+  const was = typeof before["activeProfile"] === "string" ? (before["activeProfile"] as string) : null;
+  const now = after["activeProfile"];
+  if (!was || was === now) return;
+  const at = clock(ctx);
+  const s = doc.schedules.find((x) => x.enabled && x.target.kind === "profile" && x.target.profile === now && windowOpenAt(x, at));
+  if (!s) return;
+  await exec(ctx.db, `INSERT INTO device_schedule_state (device_id, set_id, schedule_id, edge_at, result, prev_profile)
+      VALUES ($1, $2, $3, now(), 'done', $4)
+    ON CONFLICT (device_id, set_id, schedule_id) DO UPDATE SET prev_profile = EXCLUDED.prev_profile`, [deviceId, setId, s.id, was]);
+}
+
+export function networkToggles(before: Json, after: Json): { groupId: string; name: string; on: boolean }[] | null {
+  const a = Array.isArray(before["groups"]) ? (before["groups"] as Json[]) : [];
+  const b = Array.isArray(after["groups"]) ? (after["groups"] as Json[]) : [];
+  if (a.length !== b.length || a.some((g, i) => g["id"] !== b[i]!["id"])) return null;
+  const strip = (c: Json): Json => ({ ...c, groups: (Array.isArray(c["groups"]) ? (c["groups"] as Json[]) : []).map((g) => ({ ...g, enabled: null })) });
+  if (canonicalJson(strip(before)) !== canonicalJson(strip(after))) return null;
+  const out: { groupId: string; name: string; on: boolean }[] = [];
+  b.forEach((g, i) => {
+    if ((a[i]!["enabled"] !== false) !== (g["enabled"] !== false)) out.push({ groupId: String(g["id"]), name: String(g["name"] ?? g["id"]), on: g["enabled"] !== false });
+  });
+  return out;
 }
 
 export interface MemberRow {
@@ -275,14 +308,37 @@ async function syncNow(ctx: Ctx, deviceId: string, opts: SyncOptions, attempt: n
   }
   await saveState(ctx.db, deviceId, { setId: set.id, status: "syncing", desiredHash: hash });
   void ctx.live.pushDevice(deviceId);
+  // Only networks switched on or off (a schedule's window): switched live, one by one, without a push or a restart.
+  const toggles = networkToggles(m.clear, r.config);
+  if (toggles?.length) {
+    try {
+      for (const t of toggles) {
+        const data = await ctx.agents.request(deviceId, "network.enable", { groupId: t.groupId, on: t.on }, 30_000);
+        await storeChangeResult(ctx.db, ctx.ring, deviceId, data, opts.userId, `config set ${set.name}: network ${t.name} ${t.on ? "on" : "off"}`);
+      }
+      await saveState(ctx.db, deviceId, { setId: set.id, status: "in-sync", message: null, managed: r.managed, appliedRev: set.rev, desiredHash: hash, failedHash: null, synced: true });
+      await audit(ctx.db, { userId: opts.userId, action: "configset.device.sync", targetType: "device", targetId: deviceId,
+        summary: `${d.name}: config set ${set.name} rev ${set.rev}: ${r.summary.join("; ") || "networks switched"}`.slice(0, 500),
+        details: { setId: set.id, rev: set.rev, summary: r.summary, toggles } });
+      void ctx.live.pushDevice(deviceId);
+      return { ...base, result: "pushed", message: `switched live: ${toggles.map((t) => `${t.name} ${t.on ? "on" : "off"}`).join(", ")}` };
+    } catch (e) {
+      if (e instanceof HttpError && e.code === "offline") {
+        const message = "offline: it gets the change when it connects";
+        await saveState(ctx.db, deviceId, { setId: set.id, status: "pending", message, desiredHash: hash });
+        return { ...base, result: "pending", message };
+      }
+      // the device's own switch refused: the whole configuration is pushed instead (below)
+      ctx.log.warn({ err: e, deviceId }, "config set: switching a network live failed; pushing the configuration");
+    }
+  }
   try {
     const res = await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, deviceId, desired, row!.rev, opts.userId, `config set ${set.name} (rev ${set.rev})`);
     // Linked: the set takes effect. A phone saves what its running hotspot can't change live and takes it at its next
     // start: restart it (as the address plan does); a router applies at once.
     let message: string | null = null;
-    const engine = ((d.last_tel?.["phone"] as Json | undefined)?.["engine"] ?? null) as Json | null;
     if (!res.applied && d.platform !== "openwrt") {
-      if (engine?.["state"] === "RUNNING") {
+      if ((await liveEngineState(ctx.agents, deviceId)) === "RUNNING") {
         try {
           await ctx.agents.request(deviceId, "hotspot.start", {}, 90_000);
           message = "the hotspot restarted with the set's changes";
@@ -294,6 +350,7 @@ async function syncNow(ctx: Ctx, deviceId: string, opts: SyncOptions, attempt: n
       }
     }
     await saveState(ctx.db, deviceId, { setId: set.id, status: "in-sync", message, managed: r.managed, appliedRev: set.rev, desiredHash: hash, failedHash: null, synced: true });
+    await noteScheduledProfile(ctx, deviceId, set.id, doc, m.clear, r.config);
     // networks added, removed, taken over or kept as the device's own: the access policy names them (by name, id and
     // subnet): applied again once the pushes settle
     if (r.summary.some((l) => NETWORK_CHANGE.test(l))) reapplyPolicySoon(ctx, opts.userId);
@@ -333,23 +390,28 @@ async function leaveNow(ctx: Ctx, d: MemberRow, st: StateRow | null, opts: SyncO
   const l = leaveSet(clear);
   if (!l.changed) return none();
   const oldSet = st?.set_id ?? null;
+  const desired = await keepShare(ctx.db, d.id, await keepAddressing(ctx.db, d.id, l.config));
+  const hash = sha256hex(canonicalJson(desired));
+  // refused before for the same result: not pushed again by itself (Sync now does)
+  if (!opts.manual && st?.status === "failed" && st.failed_hash === hash) return { ...base, result: "failed", message: st.message };
   if (!ctx.agents.isOnline(d.id)) {
     const message = "offline: the set's items become its own when it connects";
     await saveState(ctx.db, d.id, { setId: oldSet, status: "pending", message });
     return { ...base, result: "pending", message };
   }
   try {
-    const desired = await keepShare(ctx.db, d.id, await keepAddressing(ctx.db, d.id, l.config));
     await pushDeviceConfig(ctx.db, ctx.ring, ctx.agents, d.id, desired, row.rev, opts.userId, "left its config set: the set's items are its own now");
     await audit(ctx.db, { userId: opts.userId, action: "configset.device.leave", targetType: "device", targetId: d.id,
       summary: `${d.name} follows no config set: ${l.summary.join("; ")}`.slice(0, 500), details: { summary: l.summary } });
     void ctx.live.pushDevice(d.id);
     await saveState(ctx.db, d.id, { setId: null, status: "none", managed: EMPTY_MANAGED, appliedRev: null, desiredHash: null, failedHash: null });
+    // the set's networks have new ids now (its own): the access policy names them
+    if (l.summary.some((x) => NETWORK_CHANGE.test(x))) reapplyPolicySoon(ctx, opts.userId);
     return { ...base, result: "pushed", message: null };
   } catch (e) {
     const offline = e instanceof HttpError && e.code === "offline";
     const message = offline ? "offline: the set's items become its own when it connects" : `the device refused the configuration: ${errText(e)}`;
-    await saveState(ctx.db, d.id, { setId: oldSet, status: offline ? "pending" : "failed", message: message.slice(0, 2000) });
+    await saveState(ctx.db, d.id, { setId: oldSet, status: offline ? "pending" : "failed", message: message.slice(0, 2000), ...(offline ? {} : { failedHash: hash }) });
     return { ...base, result: offline ? "pending" : "failed", message };
   }
 }

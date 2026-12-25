@@ -89,7 +89,9 @@ describe("config sets", () => {
     expect(l.json.sets).toHaveLength(1);
     const d = l.json.sets[0];
     ids.def = d.id;
-    expect(d).toMatchObject({ name: "Default", isDefault: true, rev: 1, devices: 3, sites: 0, status: { inSync: 3, pending: 0, failed: 0 } });
+    // the status counts the devices and the HaLow units following the set (the simulator's units follow the Default set too)
+    expect(d).toMatchObject({ name: "Default", isDefault: true, rev: 1, devices: 3, sites: 0, status: { pending: 0, failed: 0 } });
+    expect(d.status.inSync).toBe(3 + d.units);
     expect(d.counts).toEqual({ profiles: 0, networks: 0, blocked: 0, fixed: 0, schedules: 0, defaults: 0, halowPaths: 0 });
     for (const s of [van1, depot, van2]) expect(puts(s)).toBe(0);
     await setRound(t.ctx);
@@ -332,7 +334,7 @@ describe("config sets", () => {
     draft.profiles[0].ssid = "Ops2-{mac4}";
     // the phones' own Home has this password (the simulated app's)
     draft.networks.push(net({ id: "fspare0001", name: "Spare", password: "home-pass-1", platforms: ["android"] }));
-    const c = await t.api("POST", `/api/v1/config-sets/${ids.kit}/check`, { doc: draft }, "op");
+    const c = await t.api("POST", `/api/v1/config-sets/${ids.kit}/check`, { doc: draft }, "admin");
     expect(c.status).toBe(200);
     expect(c.json.problems).toEqual([]);
     const byName = Object.fromEntries((c.json.devices as any[]).map((d) => [d.name, d]));
@@ -341,6 +343,8 @@ describe("config sets", () => {
     expect(byName["Van 2"].problems).toEqual(['"Spare" (from the set) and the device\'s own "Home" have the same password: each network needs its own']);
     // nothing was saved
     expect((await docOf(ids.kit)).networks.map((n: J) => n.name)).toEqual(["Crew", "Cams"]);
+    // admins only: the problems tell whether a password matches a device's own
+    expect((await t.api("POST", `/api/v1/config-sets/${ids.kit}/check`, { doc: draft }, "op")).status).toBe(403);
     expect((await t.api("POST", `/api/v1/config-sets/${ids.kit}/check`, { doc: draft }, "view")).status).toBe(403);
   });
 

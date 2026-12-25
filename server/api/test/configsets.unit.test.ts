@@ -445,6 +445,16 @@ describe("a set's document", () => {
     expect(masked.halow.config).toEqual({ wifi: { sta_pass: SECRET_MASK }, lora: { link: { key: SECRET_MASK } } });
   });
 
+  it("takes HaLow keys written with dots as the nested settings they are: their secrets masked and kept", () => {
+    const n = normalizeSetDoc(input({ halow: { config: { "wifi.sta_pass": "dotted-secret", lora: { "link.key": "dotted-key-1" }, "sys.tz": "UTC" } } }), null);
+    expect(n.problems).toEqual([]);
+    expect(n.doc.halow.config).toEqual({ wifi: { sta_pass: "dotted-secret" }, lora: { link: { key: "dotted-key-1" } }, sys: { tz: "UTC" } });
+    expect(maskSetDoc(n.doc).halow.config).toEqual({ wifi: { sta_pass: SECRET_MASK }, lora: { link: { key: SECRET_MASK } }, sys: { tz: "UTC" } });
+    // the mask sent back with dots keeps the stored value
+    const again = normalizeSetDoc(input({ halow: { config: { "wifi.sta_pass": SECRET_MASK, "lora.link.key": SECRET_MASK, "sys.tz": "UTC" } } }), n.doc);
+    expect(again.doc.halow.config).toEqual(n.doc.halow.config);
+  });
+
   it("refuses a mask with nothing stored", () => {
     const n = normalizeSetDoc(input({ networks: [{ ...net({ id: "fnew000001" }), password: SECRET_MASK }], halow: { config: { wifi: { sta_pass: SECRET_MASK } } } }), null);
     expect(n.problems).toEqual(['network "Crew": there is no stored password to keep: type one or generate one', "halow.config.wifi.sta_pass: there is no stored value to keep: type it"]);

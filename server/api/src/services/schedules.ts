@@ -16,7 +16,7 @@ import type { Ctx } from "../context.js";
 import { exec, iso, many, one } from "../db.js";
 import { HttpError, notFound } from "../http.js";
 import { pool } from "../pool.js";
-import { latestRow, storeRevision } from "./configs.js";
+import { latestRow, liveEngineState, storeRevision } from "./configs.js";
 import { clock, defaultSetId, resolveSet, setMembers, syncDevice, type MemberRow } from "./configsets.js";
 
 type Json = Record<string, unknown>;
@@ -62,7 +62,7 @@ async function applyEdge(ctx: Ctx, d: Pick<MemberRow, "id" | "name" | "last_tel"
   Promise<{ result: string; prev?: string | null }> {
   const t = s.target;
   if (t.kind === "hotspot") {
-    const st = engineState(d);
+    const st = (await liveEngineState(ctx.agents, d.id)) ?? engineState(d);
     if (open && (st === "RUNNING" || st === "STARTING")) return { result: "skipped: the hotspot runs already" };
     if (!open && st === "STOPPED") return { result: "skipped: the hotspot is off already" };
     await ctx.agents.request(d.id, open ? "hotspot.start" : "hotspot.stop", {}, 45_000);
@@ -76,7 +76,9 @@ async function applyEdge(ctx: Ctx, d: Pick<MemberRow, "id" | "name" | "last_tel"
     return { result: "done" };
   }
   const target = open ? t.profile : doc.activeProfile ?? prevProfile;
-  const prev = open ? items.active : undefined;
+  // the profile used before the window: never the window's own (a set sync may have switched to it already, and
+  // recorded the one before: services/configsets.ts noteScheduledProfile)
+  const prev = open && items.active !== t.profile ? items.active : undefined;
   if (!target) return { result: "skipped: no profile to go back to", prev };
   if (!items.profiles.includes(target)) return { result: "skipped: the profile is not on this device", prev };
   if (items.active === target) return { result: "done", prev };

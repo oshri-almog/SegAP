@@ -670,7 +670,7 @@ Types and schemas: `server/shared/src/configsets.ts`; the merge: `configsets/mer
 | PUT `/config-sets/:id` | A | `{ name, description, doc, baseRev, comment? }` → `{ set, sync: ConfigSetSyncResult }`; 409 `conflict` (`details.rev`) when `baseRev` isn't the current revision; 400 `invalid` with `details`: the set's problems (nothing saved) |
 | DELETE `/config-sets/:id` | A | → `{}`; its devices, units and sites follow their site's set or the default afterwards; 409 for the default set |
 | POST `/config-sets/:id/default` | A | → `{ sets }`: it is the default now (devices and units without a set of their own or their site's follow it) |
-| POST `/config-sets/:id/check` | O | `{ doc }` → `ConfigSetCheckResult` `{ problems, warnings, devices: [{ deviceId, name, change: none\|change\|problem\|pending, summary, problems }], units: [{ nodeId, name, change, paths, problems }] }`: what saving it would do (nothing changes) |
+| POST `/config-sets/:id/check` | A | `{ doc }` → `ConfigSetCheckResult` `{ problems, warnings, devices: [{ deviceId, name, change: none\|change\|problem\|pending, summary, problems }], units: [{ nodeId, name, change, paths, problems }] }`: what saving it would do (nothing changes) |
 | POST `/config-sets/:id/sync` | O | `{ deviceIds?, nodeIds? }` → `ConfigSetSyncResult`: **Sync now**, also retrying a failed device; with one list only that kind is synced |
 | GET `/config-sets/:id/revisions` | V | → `{ revisions: [{ rev, name, createdAt, user, comment }] }` (newest first) |
 | GET `/config-sets/:id/revisions/:rev` | V | `?secrets=1` (admins, audited) → `{ revision: { …, doc } }` |
