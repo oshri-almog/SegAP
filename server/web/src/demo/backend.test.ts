@@ -117,7 +117,8 @@ describe("demo backend: reads", () => {
       expect(revs[0]!.rev).toBe(d.configRev);
       for (const r of revs) expect(get(b, `/devices/${d.id}/config/history/${r.id}`)["rev"]).toBe(r.rev);
     }
-    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(4);
+    // four of its own, and the one its config set (Park crew) brought
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(5);
   });
 
   it("charts every phone metric, and stops where an offline phone went away", () => {
@@ -320,7 +321,7 @@ describe("demo backend: writes", () => {
     const clear = get(b, `/devices/${PHONE_FIELD}/config?secrets=1`)["config"] as typeof config;
     expect(clear.groups[0]!.leaseHours).toBe(6);
     expect(clear.groups[0]!.password).toBe("crew-demo-1234");
-    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(5);
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(6);
     // a password the phone refuses
     config.groups[0]!.password = "short";
     const bad = b.handle("PUT", `/api/v1/devices/${PHONE_FIELD}/config`, { config, baseRev: rev });

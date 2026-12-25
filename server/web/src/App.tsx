@@ -50,6 +50,12 @@ const FirmwarePage = lazy(() => import("./pages/firmware/FirmwarePage").then((m)
 const PolicyPage = lazy(() => import("./pages/policy/PolicyPage").then((m) => ({ default: m.PolicyPage })));
 // The address plan (also in Admin → Settings): loaded when opened.
 const AddressPlanPage = lazy(() => import("./pages/addressing/AddressPlanPage").then((m) => ({ default: m.AddressPlanPage })));
+// Global config (config sets, HaLow networks and meshes, bulk actions): loaded when opened.
+const ConfigSetsPage = lazy(() => import("./pages/config/ConfigSetsPage").then((m) => ({ default: m.ConfigSetsPage })));
+const ConfigSetPage = lazy(() => import("./pages/config/ConfigSetPage").then((m) => ({ default: m.ConfigSetPage })));
+const HalowPage = lazy(() => import("./pages/config/HalowPage").then((m) => ({ default: m.HalowPage })));
+const MeshPage = lazy(() => import("./pages/config/MeshPage").then((m) => ({ default: m.MeshPage })));
+const BulkPage = lazy(() => import("./pages/config/BulkPage").then((m) => ({ default: m.BulkPage })));
 
 /** A page loaded when opened, with the loading state while it comes. */
 const later = (page: ReactNode) => <Suspense fallback={<Loading />}>{page}</Suspense>;
@@ -207,6 +213,11 @@ function TailnetRoutes() {
         <Route path="firmware" element={later(<FirmwarePage />)} />
         <Route path="policy" element={later(<PolicyPage />)} />
         <Route path="address-plan" element={later(<AddressPlanPage />)} />
+        <Route path="config" element={later(<ConfigSetsPage />)} />
+        <Route path="config/sets/:id/:tab?" element={later(<ConfigSetPage />)} />
+        <Route path="config/halow" element={later(<HalowPage />)} />
+        <Route path="config/meshes/:id/:tab?" element={later(<MeshPage />)} />
+        <Route path="config/bulk" element={later(<BulkPage />)} />
         <Route
           path="topology"
           element={

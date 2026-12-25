@@ -7,9 +7,9 @@
  */
 import { Alert, Anchor, Badge, Box, Button, Group, JsonInput, Modal, Paper, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh, IconShieldLock, IconTopologyRing3 } from "@tabler/icons-react";
-import type { DeviceSummary } from "@segap/shared";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { IconAlertTriangle, IconDeviceFloppy, IconEye, IconLock, IconPlayerPlay, IconRefresh, IconShieldLock, IconStack3, IconTopologyRing3 } from "@tabler/icons-react";
+import type { DeviceSetState, DeviceSummary } from "@segap/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { ApiError, api, seg } from "../../api/client";
@@ -27,7 +27,7 @@ import { BlockedEditor, FixedIpsEditor } from "./config/FixedIpsEditor";
 import { NetworksEditor } from "./config/NetworksEditor";
 import { ProfilesEditor } from "./config/ProfilesEditor";
 import { RouterEditor } from "./config/RouterEditor";
-import { Problems } from "./config/shared";
+import { type ManagedItems, Problems, managedItems } from "./config/shared";
 import { UsbLinksEditor } from "./config/UsbLinksEditor";
 import { AddressPlanLine } from "../addressing/AddressPlanLine";
 
@@ -63,6 +63,24 @@ export function AddressingNote({ config }: { config: PhoneConfig }) {
         address plan
       </Anchor>
       : it is read-only here, and saving keeps it as the plan set it.
+    </Text>
+  );
+}
+
+/** The items a config set put on the device: locked in the editors, changed only in the set. */
+export function SetNote({ managed }: { managed: ManagedItems }) {
+  const n = managed.profiles.size + managed.networks.size + managed.blocked.size + managed.fixed.size;
+  return (
+    <Text size="xs" c="dimmed">
+      <IconStack3 size={12} style={{ verticalAlign: "-2px" }} /> {n} item{n === 1 ? "" : "s"} here come{n === 1 ? "s" : ""} from the config set{" "}
+      {managed.setId ? (
+        <Anchor component={Link} to={`/config/sets/${managed.setId}`} size="xs">
+          {managed.setName}
+        </Anchor>
+      ) : (
+        managed.setName
+      )}{" "}
+      (marked "From set"): they are read-only here, and saving keeps them as the set says.
     </Text>
   );
 }
@@ -194,6 +212,16 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
   const cfg = useDeviceConfig(device.id, secrets);
   const detail = useDevice(device.id);
   const history = useDeviceHistory(device.id);
+  // the device's config set (the same query as api/configSets' useDeviceSetState, kept here so the device pages
+  // don't load Global config's hooks): a server without it answers 404, and nothing is locked
+  const setState = useQuery({
+    queryKey: ["devices", "config-set", device.id],
+    queryFn: () => api.get<{ state: DeviceSetState }>(`/devices/${seg(device.id)}/config-set`),
+    select: (r) => r.state,
+    retry: false,
+    refetchInterval: 60_000,
+  });
+  const managed = useMemo(() => managedItems(setState.data), [setState.data]);
   const tel = useMemo(() => parseDeviceTelemetry(detail.data?.telemetry), [detail.data?.telemetry]);
   const clients = tel.clients;
   const noun = deviceNoun(device);
@@ -322,7 +350,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
   if (cfg.isError && !base) return <ErrorAlert error={cfg.error} onRetry={() => void cfg.refetch()} />;
   if (!base || !draft) return <Loading />;
 
-  const props = { config: draft, onChange: setDraft, readOnly, router, uplinks: tel.uplinks };
+  const props = { config: draft, onChange: setDraft, readOnly, router, uplinks: tel.uplinks, managed };
 
   return (
     <Stack gap="md" pb={dirty ? 80 : 0}>
@@ -359,6 +387,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
       {readOnly && <InfoAlert>You can look at the configuration; operators and admins can change it.</InfoAlert>}
       {draft["acl"] !== undefined && section !== "json" && <AclNote config={draft} />}
       {draft["addressing"] !== undefined && section !== "json" && <AddressingNote config={draft} />}
+      {managed && section !== "json" && <SetNote managed={managed} />}
       {!device.online && isOperator && (
         <InfoAlert color="gray" title={`The ${noun} is offline`}>
           This is its last known configuration. Saving needs the {noun} connected.

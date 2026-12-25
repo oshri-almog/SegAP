@@ -186,25 +186,71 @@ subnets, 192.168.10.0/24 and so on, are the same on every device). Design: [ADDR
 - A network shared into the tailnet advertises its new subnet: approve it in the Tailscale admin console (*Machines*
   → the network's node → *Edit route settings*).
 
-## Global configuration
-Config sets configure many phones, routers and HaLow units at once: hotspot profiles, networks, blocked clients and
-fixed addresses, schedules, radio and app defaults, HaLow unit defaults. Every device and unit follows the
-**Default** set unless its site or itself names another one; a device keeps its own profiles and networks and the
-set's are added. Design: [CONFIG-SETS.md](CONFIG-SETS.md); API: [API.md](API.md#global-configuration-config-sets-schedules-bulk-actions).
+## Global config
+*Global config* (left menu) configures many phones, routers and HaLow units at once. Its three tabs are *Config
+sets*, *HaLow networks and meshes* and *Bulk actions*. Design: [CONFIG-SETS.md](CONFIG-SETS.md).
 
-- **Edit** (admins): *Global config* (left menu) → a set → its profiles, networks, clients, schedules and defaults →
-  *Check* (what each device would get) → *Save*. Each device following the set gets it at once; devices offline get
-  it when they connect. Each network of a set gets a subnet on each device (from the device's address-plan block when
-  the plan is on).
-- **Assign:** a device's page (*Config set*: its site's, a named one, or none) or a site's page (*Config set*). A
-  device that follows no set any more keeps the set's profiles and networks as its own.
-- **Linked:** a change of a set's item on the phone or in LuCI shows as *drift* and is put back within 5 minutes; on
-  the device page the set's items are locked. A device that refused the set (or a problem, such as more than 8
-  networks) shows *failed* with the reason and is tried again on *Sync now*.
-- **Schedules** turn hotspots, networks or a profile on and off by weekday and time (in the schedule's time zone);
-  **Bulk actions** start, stop or restart hotspots, use a profile, turn a network on or off, sync, or restart and
-  re-read HaLow units on a whole set, site or selection.
-- **Undo:** *History* → *Roll back* saves an older revision as the newest and syncs it.
+- **Config sets.** A set holds hotspot profiles, networks, client controls, schedules, radio and app defaults, and
+  settings for HaLow units. One set is the **default** (badge *default*). A device or unit follows the set chosen on
+  its page, else its site's set, else the default. It keeps its own profiles and networks; the set's are added, and a
+  change made on the device to one of them is put back at the next sync (status *drift*).
+  - *New set* (admins) makes one, empty or as a copy of another. In the list, the *⋯* menu has *Make default* and
+    *Delete* (not for the default set). Click a set to open it.
+  - A set's tabs: *Hotspot profiles* (Wi-Fi name with `{device}`, `{mac4}` and `{site}`, previewed for the set's
+    devices; *Profile in use on every device*), *Networks* (*Generate at save* makes a random password; a masked one
+    is kept), *Clients* (blocked MACs, fixed addresses by host number 2-99 or 201-254), *Schedules* (with each one's
+    state now), *Radio & app* (each value *Device's own* or forced), *HaLow units* (*Add a setting*; the HaLow
+    network's keys, hostnames, passwords and mesh keys are not offered), *Members* (each device's and unit's status,
+    *Sync now* and *Sync selected*) and *History* (*View*, *Roll back*).
+  - Edits stay in a draft: *Review changes* shows what saving does on each device and unit, then *Save and apply*
+    stores a new revision and sends it to every member (offline ones get it when they come back). If someone saved
+    first, *Reload (discard my edits)*.
+  - On a device's page the *Config set* card chooses its set (admins) and has *Sync now*. In its configuration the
+    set's items are marked *From set …* and can't be changed there. A unit's page has the same card, with the mesh
+    it is in. *Admin → Sites* has a *Config set* column for each site (*Default set* when none). The set's HaLow
+    settings reach its units by a job, two units at a time: *Jobs* lists it as *Config set <name> rev <n>*, started
+    by the system (or by whoever pressed *Sync now*).
+- **HaLow networks and meshes.** Each access point network with its stations (*Change* opens the network job), and
+  the meshes. *New mesh* (admins) makes one: a mesh's *Settings* (region, channel, mesh ID, password, subnet, TX
+  power, *Restrict peers*), *Members* (*Add units*: only RC32 units can mesh; each a gateway with its number and
+  priority, or a point with its gateway choice), *Plan* (each unit's role, address, pool and what changes) and
+  *Live* (what each unit reports; operators may *Use gateway* 1-4 or *Auto* on a point, until it restarts). *Save*
+  keeps a revision; *Apply…* asks you to acknowledge the guard rules the change hits, then starts one job (points
+  first, gateways last; everything goes back by itself if a unit fails) and links to it: *Jobs* shows its units as
+  Gateway and Point. When every member already runs the plan it says *Nothing to change: the mesh is applied*.
+- **Bulk actions** (operators and admins). Pick a config set, a site, devices and units, optionally only phones or
+  routers, then an action (start, stop or restart the hotspot, use a profile, turn a network on or off, read the
+  configuration, sync with the set, restart or re-read HaLow units) and *Run…*. The confirm names how many devices
+  and units it reaches; the results list each one as done, skipped, offline or failed.
+
+Viewers read everything here; operators also sync, run bulk actions and use *Use gateway*/*Auto*; admins change
+sets, meshes and who follows which set.
+
+How it behaves (API: [API.md](API.md#global-configuration-config-sets-schedules-bulk-actions)):
+- Each network of a set gets a subnet on each device: from the device's address-plan block when the plan is on, else
+  a free `192.168.N.0/24`. A device's own network with the same name is taken over (it keeps its subnet).
+- A change pushed to a phone whose running hotspot can't apply it live restarts the hotspot once; a router applies at
+  once; a network a schedule only switches on or off is switched live, without a restart.
+- A device that refused the set (or a problem, such as more than 8 networks or two networks with one password) shows
+  *failed* with the reason and is tried again on *Sync now*, or when the set or the device's configuration changes.
+- A device that follows no set any more keeps the set's profiles and networks as its own.
+- *History* → *Roll back* saves an older revision as the newest and syncs it.
+
+### HaLow meshes and units in config sets
+*Global config → HaLow* (CONFIG-SETS.md, API.md "HaLow meshes and units in config sets"):
+- *HaLow networks*: each access point with its stations, and each mesh.
+- *Meshes*: an 802.11s mesh of RC32 units (Heltec backend; a XIAO has no mesh) with up to 4 gateways, planned by the
+  server: the gateways' numbers, addresses (.1-.4 of the mesh's /24) and DHCP pools, the points' gateway choice, and
+  optionally which units peer with which. A unit is in one mesh at most. *Apply* changes every member in one job, the
+  points first and the gateways last, each with a revert timer: the server confirms only once every member is back
+  with the change, and if anything fails every member goes back by itself. The live view shows each member's role, the
+  gateways it hears and the one it uses; on a point *Use gateway* (until it restarts) or *Auto*. Paired units only
+  (signed management): pair every member first.
+- *Config sets* reach HaLow units too: a set's HaLow unit defaults (key paths, the template rules) go to every unit that
+  follows the set (the default set, its site's or its own; on the unit's page) in jobs of 2 units at a time, started by
+  the server, each change with a revert timer. A change made on the unit itself is put back at the next round (every 5
+  minutes); a change a unit refused is not tried again until the set changes or someone clicks *Sync now*. The keys a
+  unit's mesh owns (its HaLow network, LAN, DNS proxy) are left to the mesh.
 
 ## Managing HaLowRouter units
 The phone relays the server's calls to the units. The RC32 on the phone's USB is always reachable. The phone
@@ -263,22 +309,6 @@ refused with a message that says what to do, and a link between two units that d
 is not recorded while both phones report them. A phone enrolled again is a new phone: remove its old entry under
 *Devices*; a unit no other phone is approved for then approves the phone it is reached through at its next
 report.
-
-### HaLow meshes and units in config sets
-*Global config → HaLow* (CONFIG-SETS.md, API.md "HaLow meshes and units in config sets"):
-- *HaLow networks*: each access point with its stations, and each mesh.
-- *Meshes*: an 802.11s mesh of RC32 units (Heltec backend; a XIAO has no mesh) with up to 4 gateways, planned by the
-  server: the gateways' numbers, addresses (.1-.4 of the mesh's /24) and DHCP pools, the points' gateway choice, and
-  optionally which units peer with which. A unit is in one mesh at most. *Apply* changes every member in one job, the
-  points first and the gateways last, each with a revert timer: the server confirms only once every member is back
-  with the change, and if anything fails every member goes back by itself. The live view shows each member's role, the
-  gateways it hears and the one it uses; on a point *Use gateway* (until it restarts) or *Auto*. Paired units only
-  (signed management): pair every member first.
-- *Config sets* reach HaLow units too: a set's HaLow unit defaults (key paths, the template rules) go to every unit that
-  follows the set (the default set, its site's or its own; on the unit's page) in jobs of 2 units at a time, started by
-  the server, each change with a revert timer. A change made on the unit itself is put back at the next round (every 5
-  minutes); a change a unit refused is not tried again until the set changes or someone clicks *Sync now*. The keys a
-  unit's mesh owns (its HaLow network, LAN, DNS proxy) are left to the mesh.
 
 ## Tailscale settings
 *Admin → Tailscale* (admins only) shows and changes how this server is on the tailnet:

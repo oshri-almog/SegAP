@@ -42,6 +42,7 @@ import {
   IconSettings,
   IconShieldLock,
   IconStack2,
+  IconStack3,
   IconSun,
   IconTopologyStar3,
   IconUsers,
@@ -74,6 +75,7 @@ const MAIN: NavItem[] = [
   { to: "/jobs", label: "Jobs", icon: <IconStack2 size={18} /> },
   { to: "/firmware", label: "Firmware images", icon: <IconCpu size={18} /> },
   { to: "/policy", label: "Access policy", icon: <IconShieldLock size={18} /> },
+  { to: "/config", label: "Global config", icon: <IconStack3 size={18} /> },
   { to: "/topology", label: "Topology", icon: <IconTopologyStar3 size={18} /> },
   { to: "/map", label: "Map", icon: <IconMap2 size={18} /> },
 ];
