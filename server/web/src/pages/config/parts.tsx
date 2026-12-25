@@ -40,13 +40,16 @@ export function SetStatusBadge({ status, size = "sm" }: { status: SetSyncStatus;
 }
 
 /** "3 in sync · 1 pending" as small badges, or a dash when nothing follows the set. */
+/** A badge that keeps its whole label in a narrow table column (Mantine's badge shrinks with an ellipsis). */
+export const FULL_BADGE = { root: { minWidth: "max-content" }, label: { overflow: "visible" } } as const;
+
 export function StatusCounts({ counts, empty = "nothing follows it" }: { counts: ConfigSetStatusCounts; empty?: string }) {
   const parts = statusParts(counts);
   if (parts.length === 0) return <Text size="xs" c="dimmed">{empty}</Text>;
   return (
     <Group gap={4} wrap="wrap">
       {parts.map((p) => (
-        <Badge key={p.status} size="sm" variant="light" color={SET_STATUS_COLORS[p.status]} tt="none">
+        <Badge key={p.status} size="sm" variant="light" color={SET_STATUS_COLORS[p.status]} tt="none" styles={FULL_BADGE}>
           {p.count} {SET_STATUS_LABELS[p.status]}
         </Badge>
       ))}

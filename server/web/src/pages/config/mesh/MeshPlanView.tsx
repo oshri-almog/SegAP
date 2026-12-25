@@ -9,7 +9,7 @@ import type { MeshPlan, MeshPlanUnit } from "@segap/shared";
 import { Link } from "react-router";
 import { DataTable } from "../../../components/DataTable";
 import { Mono } from "../../../components/common";
-import { ProblemList } from "../parts";
+import { FULL_BADGE, ProblemList } from "../parts";
 
 export function MeshPlanView({ plan }: { plan: MeshPlan }) {
   const changing = plan.units.filter((u) => u.changes.length > 0).length;
@@ -45,7 +45,7 @@ export function MeshPlanView({ plan }: { plan: MeshPlan }) {
             header: "Role",
             sort: (u) => (u.role === "gateway" ? `0${u.gw ?? 9}` : "1"),
             render: (u) => (
-              <Badge size="sm" variant="light" color={u.role === "gateway" ? "blue" : "gray"} tt="none">
+              <Badge size="sm" variant="light" color={u.role === "gateway" ? "blue" : "gray"} tt="none" styles={FULL_BADGE}>
                 {u.role === "gateway" ? `gateway ${u.gw ?? "?"}` : "point"}
               </Badge>
             ),
