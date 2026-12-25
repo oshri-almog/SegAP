@@ -18,10 +18,10 @@ import { GuardChecklist } from "../../jobs/parts";
 /** A plan's optional parts: the guard rules Apply must acknowledge, and the default revert timers. */
 export interface MeshPlanExtras {
   guard?: GuardHit[];
-  timers?: { confirmS: number; pointConfirmS: number };
+  timers?: { gateway: number; point: number };
 }
 
-export const DEFAULT_TIMERS = { confirmS: 180, pointConfirmS: 360 };
+export const DEFAULT_TIMERS = { gateway: 240, point: 480 };
 
 export function MeshApplyDialog({ meshId, rev, plan, onClose, onDone }: {
   meshId: string;
@@ -33,8 +33,8 @@ export function MeshApplyDialog({ meshId, rev, plan, onClose, onDone }: {
 }) {
   const extras = plan as MeshPlan & MeshPlanExtras;
   const timers = extras.timers ?? DEFAULT_TIMERS;
-  const [confirmS, setConfirmS] = useState(timers.confirmS);
-  const [pointConfirmS, setPointConfirmS] = useState(timers.pointConfirmS);
+  const [confirmS, setConfirmS] = useState(timers.gateway);
+  const [pointConfirmS, setPointConfirmS] = useState(timers.point);
   const [guard, setGuard] = useState<GuardHit[]>(extras.guard ?? []);
   const [acked, setAcked] = useState<Set<string>>(new Set());
   const [comment, setComment] = useState("");
@@ -100,7 +100,7 @@ export function MeshApplyDialog({ meshId, rev, plan, onClose, onDone }: {
           <Group grow align="flex-start">
             <NumberInput
               label="Gateways' revert timer (s)"
-              description={`60-600; the plan suggests ${timers.confirmS}`}
+              description={`60-600; the plan suggests ${timers.gateway}`}
               min={CONFIRM_S_MIN}
               max={600}
               allowDecimal={false}
@@ -109,7 +109,7 @@ export function MeshApplyDialog({ meshId, rev, plan, onClose, onDone }: {
             />
             <NumberInput
               label="Points' revert timer (s)"
-              description={`At least the gateways' + 120, at most ${CONFIRM_S_MAX}; the plan suggests ${timers.pointConfirmS}`}
+              description={`At least the gateways' + 120, at most ${CONFIRM_S_MAX}; the plan suggests ${timers.point}`}
               min={CONFIRM_S_MIN + 120}
               max={CONFIRM_S_MAX}
               allowDecimal={false}

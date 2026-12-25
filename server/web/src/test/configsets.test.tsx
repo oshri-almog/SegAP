@@ -105,7 +105,7 @@ const meshView: MeshView = {
       { nodeId: "n4", name: "Patrol", role: "point", gw: null, ip: null, pool: null, target: {}, changes: ["halow.channel", "halow.mesh_select"], problems: [], warnings: [] },
     ],
     // the plan's optional parts: the guard rules Apply acknowledges, the default timers
-    ...({ guard: [{ rule: "halow-radio", paths: ["halow.channel"], reason: GUARD_REASONS["halow-radio"] }], timers: { confirmS: 240, pointConfirmS: 420 } } as object),
+    ...({ guard: [{ rule: "halow-radio", paths: ["halow.channel"], reason: GUARD_REASONS["halow-radio"] }], timers: { gateway: 240, point: 420 } } as object),
   },
 };
 const live: MeshLive = {

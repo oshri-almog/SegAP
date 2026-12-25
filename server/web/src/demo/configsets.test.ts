@@ -230,7 +230,7 @@ describe("demo global configuration: meshes", () => {
     expect(v.plan.units.find((u) => u.nodeId === UNIT_GATE)!.changes).toEqual(["halow.channel"]);
     const plan = v.plan as DemoMeshPlan;
     expect(plan.guard.map((g) => g.rule)).toEqual(["halow-mesh", "halow-radio"]);
-    expect(plan.timers).toEqual({ confirmS: 180, pointConfirmS: 360 });
+    expect(plan.timers).toEqual({ gateway: 240, point: 480 });
     // a draft with a unit that can't mesh and no gateway
     const draft = { ...v.doc, members: [{ nodeId: UNIT_OLD, role: "point" }] };
     const bad = call(b, "POST", `/meshes/${MESH_RIVER}/plan`, { doc: draft }).body as unknown as MeshPlan;

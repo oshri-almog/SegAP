@@ -127,7 +127,7 @@ export const LOST_TABLET_MAC = "0E:5E:A1:00:7C:31";
 export const KIOSK_MAC = "0E:5E:A1:00:7C:42";
 
 /** A mesh plan's optional parts (the guard rules Apply must acknowledge, the default timers). */
-export type DemoMeshPlan = MeshPlan & { guard: GuardHit[]; timers: { confirmS: number; pointConfirmS: number } };
+export type DemoMeshPlan = MeshPlan & { guard: GuardHit[]; timers: { gateway: number; point: number } };
 
 /* ---------------------------------------------------------------- the demo's sets */
 
@@ -597,7 +597,7 @@ function meshPlan(doc: MeshDoc, units: UnitModel[], appliedDoc: MeshDoc | null, 
   const radioPaths = [...changed].filter((p) => /^halow\.(mode|ssid|pass|open|region|channel|bw|tx_power_dbm)$/.test(p));
   if (meshPaths.length) guard.push({ rule: "halow-mesh", paths: meshPaths, reason: GUARD_REASONS["halow-mesh"] });
   if (radioPaths.length) guard.push({ rule: "halow-radio", paths: radioPaths, reason: GUARD_REASONS["halow-radio"] });
-  return { ok: problems.length === 0, problems, warnings, units: planUnits, guard, timers: { confirmS: 180, pointConfirmS: 360 } };
+  return { ok: problems.length === 0, problems, warnings, units: planUnits, guard, timers: { gateway: 240, point: 480 } };
 }
 
 function riverMeshDoc(rev: 1 | 2 | 3): MeshDoc {
@@ -1457,8 +1457,8 @@ export class DemoConfigSets {
       if (missing.length) {
         return fail(409, "guard_unacknowledged", `this change needs an acknowledgement: send it again with acknowledge: [${missing.map((g) => `"${g.rule}"`).join(", ")}]`, { guard: missing });
       }
-      const confirmS = p.data.confirmS ?? plan.timers.confirmS;
-      const pointConfirmS = p.data.pointConfirmS ?? Math.max(confirmS + 120, plan.timers.pointConfirmS);
+      const confirmS = p.data.confirmS ?? plan.timers.gateway;
+      const pointConfirmS = p.data.pointConfirmS ?? Math.max(confirmS + 120, plan.timers.point);
       if (pointConfirmS < confirmS + 120) return fail(400, "invalid", "pointConfirmS: at least the gateways' timer + 120 s");
       const job = this.jobs.startMesh({
         title: `Mesh ${cur.name}: revision ${cur.rev} on ${plan.units.length} units`, meshId: mesh.id, rev: cur.rev,
