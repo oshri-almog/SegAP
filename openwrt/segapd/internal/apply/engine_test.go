@@ -731,6 +731,62 @@ func TestOneFailedRadioDoesNotTakeTheOtherDown(t *testing.T) {
 	}
 }
 
+// netifd gave the radio up because hostapd answered late (a busy GL-AR300M): the access point may still appear, but
+// the radio, with the router's uplink, stays down until someone brings it up.
+func TestFailedRadioIsBroughtUpAgain(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	mustApply(t, e, planFor(t, two(""), si))
+	const status = "ubus call network.wireless status"
+	radio := func(state, sta string) string {
+		return `{"radio0":{` + state + `,"interfaces":[{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}},` +
+			`{"section":"sta"` + sta + `,"config":{"mode":"sta"}}]}}`
+	}
+	clk := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return clk }
+	e.Sleep = func(d time.Duration) { clk = clk.Add(d) }
+	ups := func() (n int) {
+		for _, c := range f.Calls {
+			if c == "wifi up radio0" {
+				n++
+			}
+		}
+		return
+	}
+	run := func(d time.Duration) int {
+		f.Reset()
+		for end := clk.Add(d); clk.Before(end); clk = clk.Add(10 * time.Second) {
+			e.EnsureWifi()
+		}
+		return ups()
+	}
+	const failed, up = `"up":false,"pending":false,"retry_setup_failed":true`, `"up":true,"pending":false,"retry_setup_failed":false`
+	f.Queries["ubus list hostapd.*"] = "hostapd.segap-2g\n"
+	f.Queries[status] = radio(up, `,"ifname":"wlan-sta0"`)
+	if n := run(5 * time.Minute); n != 0 {
+		t.Fatalf("healthy, brought up %d times", n)
+	}
+	f.Queries[status] = radio(failed, "")
+	if n := run(40 * time.Second); n != 1 {
+		t.Fatalf("gave up: %d", n)
+	}
+	if n := run(time.Hour); n < 3 || n > 7 {
+		t.Fatalf("no growing pause: %d in an hour", n)
+	}
+	f.Queries[status] = radio(up, `,"ifname":"wlan-sta0"`)
+	run(10 * time.Second)
+	f.Queries[status] = radio(up, "") // up without the uplink
+	if n := run(40 * time.Second); n != 1 {
+		t.Fatalf("no uplink: %d", n)
+	}
+	// A start waits for it too, and doesn't take the late access point for success.
+	f.Queries[status] = radio(failed, "")
+	f.Reset()
+	if _, err := e.checkWifi([]string{"radio0"}, 0); err == nil || ups() == 0 {
+		t.Fatalf("%v, %d", err, ups())
+	}
+}
+
 // hostapd's own lists (netifd loses the wifi-station sections when GL's repeater removes the uplink's section).
 func TestPasswordListsAreSegapsOwn(t *testing.T) {
 	si := mt1300(t)

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,8 @@ type System interface {
 	// Spawn starts a command in the background (its own session, no stdio) and returns its pid without waiting
 	// for it: a DHCP client, a ping.
 	Spawn(argv ...string) (int, error)
+	// SpawnLow is Spawn at a lower CPU priority: Tailscale, whose sign-in keeps a small router busy for a minute.
+	SpawnLow(argv ...string) (int, error)
 	// Readlink is a symlink's target (/sys/class/net/<dev> -> its device path).
 	Readlink(path string) (string, error)
 }
@@ -214,6 +217,24 @@ func (l Logged) Exec(argv ...string) error {
 func (l Logged) ExecInput(stdin string, argv ...string) error {
 	l.Logf("run: %s (%d input lines)", ShellLine(argv), strings.Count(stdin, "\n"))
 	return l.System.ExecInput(stdin, argv...)
+}
+
+// SpawnLow forks from a thread at the lower priority, which the child and all its threads inherit.
+func (r Real) SpawnLow(argv ...string) (int, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if syscall.Setpriority(syscall.PRIO_PROCESS, 0, lowNice) == nil {
+		defer func() { _ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, 0) }()
+	}
+	return r.Spawn(argv...)
+}
+
+// lowNice is the nice value of SpawnLow's commands.
+const lowNice = 10
+
+func (l Logged) SpawnLow(argv ...string) (int, error) {
+	l.Logf("run: %s &", ShellLine(argv))
+	return l.System.SpawnLow(argv...)
 }
 
 func (l Logged) Spawn(argv ...string) (int, error) {

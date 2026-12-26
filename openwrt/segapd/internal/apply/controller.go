@@ -656,7 +656,7 @@ func (c *Controller) trackSeen(seen map[string]bool, now float64) {
 // ---------------------------------------------------------------- periodic work
 
 // Tick runs once a second: the rollback deadline; leases into the anti-spoof sets (2 s); pinned uplinks, missed
-// VLAN ports and connected-time tracking (5 s); SegAP's nft table still loaded (10 s); radios switched on or off (30 s).
+// VLAN ports and connected-time tracking (5 s); SegAP's nft table still loaded and its radios set up (10 s); radios switched on or off (30 s).
 func (c *Controller) Tick() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -694,6 +694,7 @@ func (c *Controller) Tick() {
 	}
 	if c.tick%10 == 0 {
 		c.Engine.EnsureNft()
+		c.Engine.EnsureWifi()
 	}
 	if c.tick%30 == 0 && c.si != nil && system.RefreshRadios(c.Sys, c.si) {
 		c.reapplyLocked("a radio was switched on or off")

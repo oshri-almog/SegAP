@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,7 +78,9 @@ type Engine struct {
 
 	applied   *render.Plan // nil: unknown (after a reboot or a failure): the next apply looks at the router
 	leaseFile string
-	leasesSig string
+	// radioTried are the radios whose setup failed and when they were last brought up again.
+	radioTried map[string]radioRetry
+	leasesSig  string
 	// quietUntil: after a Wi-Fi reload, EnsurePorts waits until hostapd has re-created its VLAN ports (the old
 	// ones, still up for a moment, must not be attached to the new bridges).
 	quietUntil time.Time
@@ -94,8 +97,20 @@ type Engine struct {
 	Sleep    func(time.Duration)
 }
 
-// DefaultWifiWait: a GL-AR300M whose one radio also carries the router's Wi-Fi uplink needs about 52 s.
-const DefaultWifiWait = 75 * time.Second
+// DefaultWifiWait: a GL-AR300M whose one radio also carries the router's Wi-Fi uplink needed 65 s.
+const DefaultWifiWait = 120 * time.Second
+
+// A radio whose setup failed is brought up again; the pause doubles from radioRetryMin to radioRetryMax while that
+// doesn't help.
+const (
+	radioRetryMin = 45 * time.Second
+	radioRetryMax = 30 * time.Minute
+)
+
+type radioRetry struct {
+	at  time.Time
+	gap time.Duration
+}
 
 // NewEngine makes an engine and loads the applied plan of a previous run (if the router wasn't rebooted since).
 func NewEngine(s system.System, p Paths, logf func(string, ...any)) *Engine {
@@ -1087,6 +1102,49 @@ func (e *Engine) syncAntiSpoof(p *render.Plan, force bool) error {
 	return nil
 }
 
+// EnsureWifi brings up again a radio of SegAP's whose setup failed. netifd gives up for good when hostapd takes over
+// 30 s to answer, as on a busy GL-AR300M: no hotspot, and no Wi-Fi uplink on that radio either. The next setup can
+// leave the uplink out: that radio too.
+func (e *Engine) EnsureWifi() {
+	if e.applied == nil || len(e.applied.Bands) == 0 {
+		return
+	}
+	if w, err := e.wifiState(nil); err == nil {
+		now := time.Now
+		if e.Now != nil {
+			now = e.Now
+		}
+		bad := append(w.failed, w.partly...)
+		for r := range e.radioTried {
+			if !slices.Contains(bad, r) && !slices.Contains(w.pending, r) {
+				delete(e.radioTried, r)
+			}
+		}
+		e.retryRadios(bad, now())
+	}
+}
+
+func (e *Engine) retryRadios(radios []string, now time.Time) {
+	sort.Strings(radios)
+	for _, r := range radios {
+		gap := radioRetryMin
+		if t, ok := e.radioTried[r]; ok {
+			if now.Sub(t.at) < t.gap {
+				continue
+			}
+			gap = min(2*t.gap, radioRetryMax)
+		}
+		if e.radioTried == nil {
+			e.radioTried = map[string]radioRetry{}
+		}
+		e.radioTried[r] = radioRetry{now, gap}
+		e.Logf("the setup of %s failed: bringing it up again", r)
+		if err := e.Sys.Exec("wifi", "up", r); err != nil {
+			e.Logf("wifi up %s: %v", r, err)
+		}
+	}
+}
+
 // EnsureNft reloads SegAP's table if something removed it (a `fw4 restart`, a `nft flush ruleset`).
 func (e *Engine) EnsureNft() {
 	p := e.applied
@@ -1395,6 +1453,7 @@ func (e *Engine) checkWifi(radios []string, failedBefore int) (warning string, e
 			e.Logf("wifi check: %v (not checked)", err)
 			return "", nil
 		}
+		e.retryRadios(w.failed, now())
 		if len(w.missing) == 0 {
 			if len(w.off) > 0 && w.segapRunning == 0 {
 				return "", fmt.Errorf("%s is switched off in the router's Wi-Fi settings: switch it on, then start SegAP",
@@ -1432,6 +1491,9 @@ type wifiState struct {
 	missingOn    []string // their radios
 	ownMissing   bool     // one of them is the router's own
 	off          []string // radios switched off in the router's settings, with a network of SegAP's
+	failed       []string // radios with a network of SegAP's whose setup netifd gave up
+	partly       []string // such radios that are up without one of their interfaces (the uplink's)
+	pending      []string // radios being set up
 	segapRunning int      // SegAP's access points that run, on every radio
 }
 
@@ -1444,6 +1506,9 @@ func (e *Engine) wifiState(radios []string) (w wifiState, err error) {
 	}
 	var st map[string]struct {
 		Disabled   bool `json:"disabled"`
+		Up         bool `json:"up"`
+		Pending    bool `json:"pending"`
+		Failed     bool `json:"retry_setup_failed"`
 		Interfaces []struct {
 			Section string `json:"section"`
 			Ifname  string `json:"ifname"`
@@ -1464,11 +1529,24 @@ func (e *Engine) wifiState(radios []string) (w wifiState, err error) {
 	for _, l := range strings.Fields(list) {
 		running[strings.TrimPrefix(l, "hostapd.")] = true
 	}
-	for _, d := range st {
+	// hostapd may still get to an access point after netifd gave the radio up: such a radio doesn't count as running.
+	gaveUp := func(r string) bool { return st[r].Failed && !st[r].Up && !st[r].Pending && !st[r].Disabled }
+	for name, d := range st {
+		if d.Pending {
+			w.pending = append(w.pending, name)
+		}
+		own, partly := false, false
 		for _, i := range d.Interfaces {
-			if !d.Disabled && strings.HasPrefix(i.Section, "segap_") && i.Ifname != "" && running[i.Ifname] {
+			own = own || strings.HasPrefix(i.Section, "segap_")
+			partly = partly || (d.Up && !d.Pending && !d.Disabled && !i.Config.Disabled && i.Ifname == "")
+			if !d.Disabled && !gaveUp(name) && strings.HasPrefix(i.Section, "segap_") && i.Ifname != "" && running[i.Ifname] {
 				w.segapRunning++
 			}
+		}
+		if own && gaveUp(name) {
+			w.failed = append(w.failed, name)
+		} else if own && partly {
+			w.partly = append(w.partly, name)
 		}
 	}
 	for _, r := range radios {
@@ -1478,7 +1556,7 @@ func (e *Engine) wifiState(radios []string) (w wifiState, err error) {
 		}
 		bad := false
 		for _, i := range st[r].Interfaces {
-			if i.Config.Mode != "ap" || i.Config.Disabled || (i.Ifname != "" && running[i.Ifname]) {
+			if i.Config.Mode != "ap" || i.Config.Disabled || (i.Ifname != "" && running[i.Ifname] && !gaveUp(r)) {
 				continue
 			}
 			name := i.Ifname

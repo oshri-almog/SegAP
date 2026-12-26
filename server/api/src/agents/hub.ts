@@ -6,10 +6,10 @@ import type { AgentOp, Req } from "@segap/shared";
 import { HttpError } from "../http.js";
 
 /**
- * Requests that restart the hotspot: a router whose one radio also carries its Wi-Fi uplink needs about a minute
- * (segapd waits up to 75 s for the radio).
+ * Requests that restart the hotspot: a router whose one radio also carries its Wi-Fi uplink needs over 100 s
+ * (segapd waits up to 120 s for the radio).
  */
-export const HOTSPOT_TIMEOUT_MS = 120_000;
+export const HOTSPOT_TIMEOUT_MS = 200_000;
 
 /**
  * Starting or stopping SegAP on a radio that carries the router's uplink drops this very connection. Both can be asked

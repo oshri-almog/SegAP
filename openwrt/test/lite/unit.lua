@@ -1269,5 +1269,29 @@ test("radio off: SegAP's access point is off with its radio, and a switch of the
 	ok(collect.refreshRadios(sys, si) and ap() == nil, "switched on")
 end)
 
+test("failed radio: brought up again, with growing pauses, and one that is up without its uplink too", function()
+	local E = require("sg.engine")
+	local ups, state = 0, nil
+	local eng = E.new({
+		readFile = function() end,
+		query = function() return state end,
+		exec = function(_, a) if table.concat(a, " ") == "wifi up radio0" then ups = ups + 1 end end }, {})
+	eng.applied = { bands = { {} } }
+	local function radio(up, failed, sta)
+		state = ('{"radio0":{"up":%s,"pending":false,"retry_setup_failed":%s,"interfaces":[{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}},{"section":"sta"%s,"config":{"mode":"sta"}}]}}'):format(up, failed, sta and ',"ifname":"wlan-sta0"' or "")
+	end
+	local now = 1000
+	local function run(s)
+		ups = 0
+		for _ = 1, s // 10 do eng:ensureWifi(now); now = now + 10 end
+		return ups
+	end
+	radio(true, false, true); eq(run(300), 0)
+	radio(false, true, false); eq(run(40), 1)
+	local n = run(3600); ok(n >= 3 and n <= 7, "in an hour: " .. n)
+	radio(true, false, true); run(10)
+	radio(true, false, false); eq(run(40), 1)
+end)
+
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

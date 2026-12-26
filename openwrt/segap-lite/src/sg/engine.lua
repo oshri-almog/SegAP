@@ -801,6 +801,36 @@ end
 -- aclAddrs are the client sets' addresses as last put in place (set name -> addresses).
 function E:aclAddrsNow() return self.aclAddrs or {} end
 
+-- ensureWifi brings up again a radio of SegAP's whose setup failed. netifd gives up for good when hostapd takes over
+-- 30 s to answer, as on a busy GL-AR300M: no hotspot, and no Wi-Fi uplink on that radio either. The next setup can leave
+-- the uplink out: that radio too. The pause doubles from 45 s to 30 min while it doesn't help. now: seconds.
+function E:ensureWifi(now)
+	if not self.applied or #(self.applied.bands or {}) == 0 then return end
+	local out = self.sys:query({ "ubus", "call", "network.wireless", "status" })
+	local good, st = pcall(json.decode, out or "")
+	if not good or type(st) ~= "table" then return end
+	self.radioTried = self.radioTried or {}
+	for r, d in pairs(st) do
+		if type(d) == "table" and not d.pending then
+			local own, partly = false, false
+			for _, i in ipairs(d.interfaces or {}) do
+				own = own or U.has(i.section or "", "segap_")
+				partly = partly or ((i.ifname or "") == "" and not (i.config or {}).disabled)
+			end
+			local bad = own and not d.disabled and (d.up and partly or not d.up and d.retry_setup_failed == true)
+			local t = self.radioTried[r]
+			if not bad then
+				self.radioTried[r] = nil
+			elseif not t or now - t.at >= t.gap then
+				self.radioTried[r] = { at = now, gap = t and math.min(2 * t.gap, 1800) or 45 }
+				self.logf("the setup of %s failed: bringing it up again", r)
+				local err = self.sys:exec({ "wifi", "up", r })
+				if err then self.logf("wifi up %s: %s", r, err) end
+			end
+		end
+	end
+end
+
 -- ensureNft reloads SegAP's table if something removed it (a `fw4 restart`, `nft flush ruleset`).
 function E:ensureNft()
 	local p = self.applied

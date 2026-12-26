@@ -29,7 +29,7 @@ var callStopRaw = rpc.declare({ object: 'segap', method: 'stop', reject: true })
  * that can take longer than LuCI's 20 s RPC timeout on a slow router. The rpcd plugin allows them 120 s
  * (a GL-AR300M whose one radio also carries its Wi-Fi uplink needs about a minute).
  */
-var SLOW_RPC_S = 130;
+var SLOW_RPC_S = 210;
 function slow(fn) {
 	return function() {
 		var args = arguments, saved = L.env.rpctimeout;
