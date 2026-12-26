@@ -850,6 +850,8 @@ local function ownRule(r)
 	end
 	local inRange = (r.pref >= R.MainPrefFirst and r.pref <= R.MainPrefLast) or (r.pref >= R.PrefFirst and r.pref <= R.PrefLast)
 	if inRange and U.has(r.iif, "br-sg") then return true end
+	-- a USB link's access to the tailnet
+	if r.pref == R.TsUsbPref then return (r.iif or "") ~= "" and r.to == R.TsTailnet and r.table == R.TsMainTable end
 	-- the Tailscale rules (900+n access, and the full edition's 910+n, 920+n with br-sg*, 930+n, 970+n with sg<N>)
 	local function inR(base) return r.pref > base and r.pref <= base + 8 end
 	if inR(900) or inR(910) or inR(920) then return U.has(r.iif, "br-sg") end

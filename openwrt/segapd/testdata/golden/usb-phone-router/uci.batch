@@ -77,4 +77,13 @@ set firewall.segap_f_u_u1_wan.dest='wan'
 set firewall.segap_f_u_u1_to_g1=forwarding
 set firewall.segap_f_u_u1_to_g1.src='su_u1'
 set firewall.segap_f_u_u1_to_g1.dest='sg_g1'
+set firewall.segap_r_u_u1_tailnet=rule
+set firewall.segap_r_u_u1_tailnet.name='SegAP USB u1 tailnet'
+set firewall.segap_r_u_u1_tailnet.src='su_u1'
+set firewall.segap_r_u_u1_tailnet.dest='*'
+set firewall.segap_r_u_u1_tailnet.device='tailscale0'
+set firewall.segap_r_u_u1_tailnet.direction='out'
+set firewall.segap_r_u_u1_tailnet.family='ipv4'
+set firewall.segap_r_u_u1_tailnet.proto='all'
+set firewall.segap_r_u_u1_tailnet.target='ACCEPT'
 commit firewall

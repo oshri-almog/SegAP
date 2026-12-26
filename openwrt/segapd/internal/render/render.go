@@ -572,9 +572,4 @@ func (r *renderer) nft() {
 func (r *renderer) otherWarnings() {
 	r.p.Warnings = append(r.p.Warnings, config.UsbWarnings(r.c)...)
 	r.tsWarnings()
-	for _, l := range r.c.UsbLinks {
-		if l.Enabled && l.IsPhoneRouter() && l.Tailscale {
-			r.warn("USB link %s: access to the tailnet is not supported on the router yet and is ignored", l.Label())
-		}
-	}
 }

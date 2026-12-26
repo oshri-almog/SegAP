@@ -48,7 +48,7 @@ end
 M.UsbTableFirst, M.UsbTableLast, M.UsbPrefFirst, M.UsbPrefLast, M.UsbRouteProto = 61000, 61003, 950, 953, "83"
 M.MainPrefFirst, M.MainPrefLast, M.PrefFirst, M.PrefLast = 941, 948, 961, 968
 M.TableFirst, M.TableLast = 61101, 61108
-M.TsMainIface, M.TsMainTable, M.TsTailnet, M.TsAccessPref = "tailscale0", "52", "100.64.0.0/10", 900
+M.TsMainIface, M.TsMainTable, M.TsTailnet, M.TsAccessPref, M.TsUsbPref = "tailscale0", "52", "100.64.0.0/10", 900, 909
 
 -- ---------------------------------------------------------------- plan helpers
 
@@ -389,6 +389,11 @@ function R:firewall()
 				opt("family", "ipv4"), opt("proto", "all"), opt("target", "ACCEPT") })
 		end
 	end
+	for _, l in ipairs(self:tailnetLinks()) do
+		F[#F + 1] = fw("segap_r_u_" .. l.id .. "_tailnet", "rule", { opt("name", "SegAP USB " .. l.id .. " tailnet"),
+			opt("src", M.usbZoneName(l.id)), opt("dest", "*"), opt("device", M.TsMainIface), opt("direction", "out"),
+			opt("family", "ipv4"), opt("proto", "all"), opt("target", "ACCEPT") })
+	end
 end
 
 function R:fixed(g)
@@ -498,8 +503,20 @@ function R:usbUplink(a, tbl)
 	end
 end
 
+-- tailnetLinks are the plugged-in links with access to the tailnet: boards whose router this router is.
+function R:tailnetLinks()
+	local out = {}
+	for _, l in ipairs(self:usbLinks()) do
+		if l.tailscale and l:isPhone() and self:usbInfo(l.id).mode == "PHONE_ROUTER" then out[#out + 1] = l end
+	end
+	return out
+end
+
 -- the rule of the tailnet access (router's own Tailscale), between P1's and before GL's
 function R:tsRules()
+	for _, l in ipairs(self:tailnetLinks()) do
+		self.p.rules[#self.p.rules + 1] = { pref = M.TsUsbPref, to = M.TsTailnet, iif = self:usbInfo(l.id).iface, table = M.TsMainTable }
+	end
 	for _, a in ipairs(self.act) do
 		-- an allow of the access policy into the tailnet is routed like tailnet access (fw4 passes only what it allows)
 		if a.g.tailscale or self:aclTailnet(a.g.id) then
@@ -766,6 +783,7 @@ function R:nft()
 	for _, a in ipairs(self.act) do
 		if a.g.tailscale or self:aclTailnet(a.g.id) then nets[#nets + 1] = a.g:cidr() end
 	end
+	for _, l in ipairs(self:tailnetLinks()) do U.append(nets, usbOwnNets(self:usbInfo(l.id))) end
 	if #nets > 0 then
 		b[#b + 1] = "\n\t# access to the tailnet through the router's own Tailscale\n"
 		b[#b + 1] = "\tchain srcnat {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n"
@@ -788,8 +806,8 @@ function R:otherWarnings()
 		end
 	end
 	for _, l in ipairs(self.c.usbLinks) do
-		if l.enabled and l:isPhone() and l.tailscale then
-			self:warn("USB link %s: access to the tailnet is not supported on the router yet and is ignored", l:label())
+		if l.enabled and l:isPhone() and l.tailscale and not mainUp then
+			self:warn("USB link %s: the router's own Tailscale isn't running, so the link has no access to the tailnet until it is", l:label())
 		end
 	end
 end

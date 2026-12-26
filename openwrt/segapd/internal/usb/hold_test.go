@@ -1,6 +1,7 @@
 package usb
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -53,5 +54,28 @@ func TestChangedSettingsEndTheHold(t *testing.T) {
 	r.pass(c)
 	if res := r.pass(r.cfg(cfgWith(phoneLink("p1", serialA, `,"remoteSubnets":["192.168.77.0/24"]`), ""))); !res.Changed || r.m.Facts().Links[0].Up() {
 		t.Fatalf("held: %+v", r.m.Facts())
+	}
+}
+
+// The board came back while segapd was not running: the saved state has the link's address, the interface doesn't.
+func TestALostAddressIsSetAgain(t *testing.T) {
+	r := newRig(t)
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(phoneLink("p1", serialA, ""), ""))
+	r.pass(c)
+	r.pass(c)
+	r.m.applied.Routes = nil // as after a restart that could not set them
+	r.f.Fail["ip route replace"] = errors.New("RTNETLINK answers: Network unreachable")
+	r.pass(c)
+	delete(r.f.Fail, "ip route replace")
+	r.f.Reset()
+	r.pass(c)
+	if !r.has("ip addr replace 10.48.1.1/24 dev eth1") || !r.has("ip route replace 192.168.150.0/24") {
+		t.Fatalf("not set again:\n%s", r.calls())
+	}
+	r.f.Reset()
+	r.pass(c)
+	if r.has("ip addr") || r.has("ip route") {
+		t.Fatalf("again:\n%s", r.calls())
 	}
 }

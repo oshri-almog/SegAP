@@ -71,6 +71,15 @@ set firewall.segap_f_u_u1_wan.dest='wan'
 set firewall.segap_f_u_u1_to_g1=forwarding
 set firewall.segap_f_u_u1_to_g1.src='su_u1'
 set firewall.segap_f_u_u1_to_g1.dest='sg_g1'
+set firewall.segap_r_u_u1_tailnet=rule
+set firewall.segap_r_u_u1_tailnet.name='SegAP USB u1 tailnet'
+set firewall.segap_r_u_u1_tailnet.src='su_u1'
+set firewall.segap_r_u_u1_tailnet.dest='*'
+set firewall.segap_r_u_u1_tailnet.device='tailscale0'
+set firewall.segap_r_u_u1_tailnet.direction='out'
+set firewall.segap_r_u_u1_tailnet.family='ipv4'
+set firewall.segap_r_u_u1_tailnet.proto='all'
+set firewall.segap_r_u_u1_tailnet.target='ACCEPT'
 commit firewall
 EOF
 fw4 reload
@@ -128,6 +137,12 @@ table inet segap {
 		iifname "usb0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
 		oifname "usb0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
 	}
+
+	# access to the tailnet through the router's own Tailscale
+	chain srcnat {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "tailscale0" ip saddr { 10.48.1.0/24, 192.168.150.0/24 } masquerade
+	}
 }
 EOF
 nft -f /tmp/segap/segap.nft
@@ -174,3 +189,4 @@ commit wireless
 EOF
 wifi reload radio0
 ip rule add pref 891 to 192.168.10.0/24 lookup main
+ip rule add pref 909 to 100.64.0.0/10 iif usb0 lookup 52

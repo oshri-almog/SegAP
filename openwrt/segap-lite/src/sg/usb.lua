@@ -946,6 +946,11 @@ function Mgr:applyNet(nextNet)
 			if err then
 				self.logf("usb: %s", err)
 				ok = false
+				-- the link's address may be gone although the saved state has it (the board came back while segapd was
+				-- not running): the next pass sets it again
+				for i = #now.addrs, 1, -1 do
+					if now.addrs[i].dev == r.dev then table.remove(now.addrs, i) end
+				end
 			end
 		end
 		if ok then now.routes[#now.routes + 1] = r end

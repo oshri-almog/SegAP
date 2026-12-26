@@ -13,7 +13,7 @@ networks on an OpenWrt 22.03+ router:
   network's units and devices.
 - Tailscale per network (P3): a network that uses an exit node or shares its subnet gets its own Tailscale node (a
   `tailscaled` in a network namespace of its own, with a private `/etc`), with the exit node's fallback, subnet
-  sharing, login link, QR code or auth key; and a network can reach the tailnet through the router's own Tailscale.
+  sharing, login link, QR code or auth key; and a network, or a USB link whose board has the router as its router, can reach the tailnet through the router's own Tailscale.
 - The management server (P5): the router enrolls with a SegAP management server and keeps a WebSocket to it over its
   own Tailscale, like the Android app's agent: telemetry, events, and the server's requests (config, start/stop,
   logs, ping, the HaLow boards' API, and a network's Tailscale login with a one-off key).

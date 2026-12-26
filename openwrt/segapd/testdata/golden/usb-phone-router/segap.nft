@@ -51,4 +51,10 @@ table inet segap {
 		iifname "usb0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
 		oifname "usb0" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
 	}
+
+	# access to the tailnet through the router's own Tailscale
+	chain srcnat {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "tailscale0" ip saddr { 10.48.1.0/24, 192.168.150.0/24 } masquerade
+	}
 }

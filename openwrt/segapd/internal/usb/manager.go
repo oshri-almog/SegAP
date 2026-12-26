@@ -1165,6 +1165,15 @@ func (m *Manager) applyNet(next *render.UsbNet) {
 		if _, ok := pr[key]; !ok {
 			if err := m.Sys.Exec(append([]string{"ip", "route", "replace"}, r.Args()...)...); err != nil {
 				m.Logf("usb: %v", err)
+				// The link's address may be gone although the saved state has it (the board came back while segapd was
+				// not running): the next pass sets it again.
+				kept := now.Addrs[:0]
+				for _, a := range now.Addrs {
+					if a.Dev != r.Dev {
+						kept = append(kept, a)
+					}
+				}
+				now.Addrs = kept
 				continue
 			}
 		}
