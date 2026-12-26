@@ -221,6 +221,33 @@ describe("applySet: profiles and defaults", () => {
     for (const o of [rr.config, ...(rr.config["profiles"] as J[])]) expect(o).toMatchObject({ txPower: 11, bands: ["2g"], width5: 40 });
   });
 
+  it("an automatic 2.4 GHz channel and the radio's own width: only where the device takes them", () => {
+    const d = doc({ profiles: [prof({ channel: 0, keepWidth24: true })], activeProfile: "fprof00001" });
+    const r = merge(phone(), d);
+    expect(r.config).toMatchObject({ channel: 0, keepWidth24: true });
+    expect(allProblems(readPhoneConfig(r.config), "android")).toEqual([]);
+    // an older version refuses channel 0: it keeps the channel it has
+    const old = merge(phone(), d, { device: { ...dev, auto24: false } });
+    expect(old.problems).toEqual([]);
+    expect(old.config).toMatchObject({ channel: 6, bandwidth40: false });
+    expect(old.config["keepWidth24"]).toBeUndefined();
+    // the same set after its update, then with a fixed width again
+    expect(merge(old.config, d).config).toMatchObject({ channel: 0, keepWidth24: true });
+    const back = merge(r.config, doc({ profiles: [prof({ channel: 11, bandwidth40: true })], activeProfile: "fprof00001" }), { managed: r.managed });
+    expect(back.config).toMatchObject({ channel: 11, bandwidth40: true });
+    expect(back.config["keepWidth24"]).toBeUndefined();
+  });
+
+  it("the default 2.4 GHz width: as the radio is set, or a width that ends it", () => {
+    const own = merge(phone(), doc({ defaults: { bandwidth40: false, keepWidth24: true } }));
+    for (const o of [own.config, ...(own.config["profiles"] as J[])]) expect(o).toMatchObject({ keepWidth24: true });
+    const fixed = merge(own.config, doc({ defaults: { bandwidth40: true } }));
+    for (const o of [fixed.config, ...(fixed.config["profiles"] as J[])]) {
+      expect(o["bandwidth40"]).toBe(true);
+      expect(o["keepWidth24"]).toBeUndefined();
+    }
+  });
+
   it("uses the set's profile everywhere, or a schedule's while its window is open", () => {
     const d = doc({ profiles: [prof(), prof({ id: "fprof00002", name: "Late", ssid: "Late" })], activeProfile: "fprof00001" });
     const r = merge(phone(), d);

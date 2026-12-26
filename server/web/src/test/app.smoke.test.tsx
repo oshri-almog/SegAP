@@ -3,6 +3,7 @@
  * Render smoke tests: the whole app against a mocked API (fixtures.ts), one route at a time. They catch runtime
  * errors (bad props, missing providers, crashes on real data shapes) that typechecking can't.
  */
+import { profileOptions } from "../components/hotspotActions";
 import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { respond } from "./fixtures";
@@ -210,6 +211,14 @@ async function renderAt(path: string) {
   return render(<App />);
 }
 
+/** Opens [select] and picks the option [name] of its own list. */
+async function pick(select: HTMLElement, name: string) {
+  fireEvent.click(select);
+  const find = () => [...(document.getElementById(select.getAttribute("aria-controls") ?? "")?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find((o) => o.textContent === name);
+  await vi.waitFor(() => expect(find()).toBeTruthy());
+  fireEvent.click(find()!);
+}
+
 describe("app smoke", { timeout: 60_000 }, () => {
   it("renders the dashboard", async () => {
     await renderAt("/");
@@ -336,6 +345,52 @@ describe("app smoke", { timeout: 60_000 }, () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Apply now" }));
     await vi.waitFor(() => expect(sent.some((r) => r.url === "/api/v1/devices/d1/hotspot")).toBe(true));
     expect(sent.find((r) => r.url === "/api/v1/devices/d1/hotspot")!.body).toEqual({ action: "start" });
+    answerWrite = () => ({ status: 200, body: {} });
+  });
+
+  it("starts and stops a hotspot and picks its profile from the Dashboard and the Devices list", async () => {
+    for (const path of ["/", "/devices"]) {
+      sent.length = 0;
+      answerWrite = (_m, url) => ({ status: 200, body: url.endsWith("/hotspot") ? { state: "STOPPED" } : {} });
+      const view = await renderAt(path);
+      fireEvent.click(await screen.findByRole("button", { name: "Stop the hotspot of Field S10" }));
+      const stop = await screen.findByRole("dialog", { name: "Stop the hotspot of Field S10?" });
+      fireEvent.click(within(stop).getByRole("button", { name: "Stop hotspot" }));
+      await vi.waitFor(() => expect(sent.find((r) => r.url === "/api/v1/devices/d1/hotspot")?.body).toEqual({ action: "stop" }));
+
+      const select = screen.getByRole("combobox", { name: "Profile of Field S10" }) as HTMLInputElement;
+      expect(select.value).toBe("Default");
+      await pick(select, "Field");
+      const use = await screen.findByRole("dialog", { name: /use profile "Field"/ });
+      fireEvent.click(within(use).getByRole("button", { name: "Use this profile" }));
+      await vi.waitFor(() => expect(sent.find((r) => r.url === "/api/v1/devices/d1/profile")?.body).toEqual({ profileId: "p2" }));
+      // offline: both wait for the device
+      expect((screen.getByRole("button", { name: "Start the hotspot of Spare A52" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole("combobox", { name: "Profile of Spare A52" }) as HTMLInputElement).disabled).toBe(true);
+      view?.unmount?.();
+    }
+    answerWrite = () => ({ status: 200, body: {} });
+  });
+
+  it("groups the profiles into the set's and the device's own", () => {
+    const own = { id: "p1", name: "Default", fromSet: false };
+    expect(profileOptions([own], undefined)).toEqual([{ value: "p1", label: "Default" }]);
+    expect(profileOptions([own, { id: "fprof00001", name: "Ops", fromSet: true }], "Fleet")).toEqual([
+      { group: "Global: Fleet", items: [{ value: "fprof00001", label: "Ops" }] },
+      { group: "Local: this device's own", items: [{ value: "p1", label: "Default" }] },
+    ]);
+  });
+
+  it("offers an automatic 2.4 GHz channel and the radio's own width", async () => {
+    sent.length = 0;
+    answerWrite = () => ({ status: 200, body: { rev: "new0rev00000", applied: true } });
+    await renderAt("/devices/d1/config");
+    await pick(await screen.findByRole("combobox", { name: "Channel (2.4 GHz)" }), "Auto");
+    await pick(screen.getByRole("combobox", { name: /Channel width \(2\.4 GHz/ }), "As the radio is set");
+    fireEvent.click(await screen.findByRole("button", { name: /Review and save/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Save to phone/ }));
+    await vi.waitFor(() => expect(sent.some((r) => r.method === "PUT")).toBe(true));
+    expect((sent.find((r) => r.method === "PUT")!.body as { config: unknown }).config).toMatchObject({ channel: 0, keepWidth24: true, bandwidth40: false });
     answerWrite = () => ({ status: 200, body: {} });
   });
 

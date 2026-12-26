@@ -7,7 +7,7 @@
  * services/setunits.ts.
  */
 import {
-  EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
+  CAP_AUTO24, EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
   readSetDoc, scheduleEffect, segapIpv4, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetDocInput, type ConfigSetMode, type ConfigSetPlatform, type ConfigSetRevision,
   type ConfigSetRevisionDetail, type ConfigSetStatusCounts, type ConfigSetSummary, type ConfigSetSyncResult, type ConfigSetVia,
@@ -170,7 +170,8 @@ export function resolveSet(r: { config_set_mode: ConfigSetMode; config_set_id: s
 }
 
 const platformOf = (p: string): ConfigSetPlatform => (p === "openwrt" ? "openwrt" : "android");
-const setDevice = (d: MemberRow): SetDevice => ({ platform: platformOf(d.platform), name: d.name, mac4: machineSuffix(d.mac, d.id), site: d.site_name });
+const setDevice = (d: MemberRow): SetDevice => ({ platform: platformOf(d.platform), name: d.name, mac4: machineSuffix(d.mac, d.id), site: d.site_name,
+  auto24: d.caps.includes(CAP_AUTO24) });
 
 interface StateRow {
   device_id: string;

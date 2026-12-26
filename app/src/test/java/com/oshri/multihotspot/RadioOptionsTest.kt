@@ -67,4 +67,18 @@ class RadioOptionsTest {
     @Test fun rootOnlyOptionsDontNeedApplyWithShizuku() {
         assertEquals(config.shizukuView(), config.copy(txPower = 5, bandwidth40 = true, macMode = MacMode.HARDWARE).shizukuView())
     }
+
+    @Test fun automaticChannelAndTheRadiosOwnWidth() {
+        val auto = config.copy(channel = 0, keepWidth24 = true, bandwidth40 = true)
+        assertTrue(Validation.config(auto).none { "hannel" in it })
+        val conf = ConfigWriter.hostapdConf(auto, "IL")
+        assertTrue("channel=0\n" in conf)
+        assertFalse("ht_capab" in conf)
+        // kept through the store and in its profile; not written when off (older versions' configs stay the same)
+        val back = ConfigStore.fromJson(ConfigStore.toJson(auto.syncedProfiles()))
+        assertEquals(0, back.channel); assertTrue(back.keepWidth24)
+        assertTrue(back.profiles.first { it.id == back.activeProfile }.keepWidth24)
+        assertFalse(ConfigStore.toJson(config).has("keepWidth24"))
+        assertTrue("radio.auto24" in com.oshri.multihotspot.mgmt.MgmtProtocol.CAPS)
+    }
 }

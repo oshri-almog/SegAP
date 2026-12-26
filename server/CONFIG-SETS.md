@@ -29,12 +29,12 @@ bulk actions use the agent operations devices already have (`hotspot.start`, `ho
 
 | Part | Goes to | What |
 |---|---|---|
-| `profiles` | phones, routers | Hotspot profiles: SSID (may contain `{device}`, `{mac4}`, `{site}`), channel, 5 GHz, power, hidden, max clients, isolation, MAC mode, Wi-Fi mode, engine mode, router bands and width. A device keeps its own radio interface and BSSID. |
+| `profiles` | phones, routers | Hotspot profiles: SSID (may contain `{device}`, `{mac4}`, `{site}`), channel (0 = automatic; a device without the cap `radio.auto24` keeps its own), 2.4 GHz width (20, 40 or as the radio is set), 5 GHz, power, hidden, max clients, isolation, MAC mode, Wi-Fi mode, engine mode, router bands and width. A device keeps its own radio interface and BSSID. |
 | `activeProfile` | phones, routers | A profile of the set every device uses, or null (each device keeps its choice). |
 | `networks` | phones, routers (`platforms`) | Networks: name, password, internet, clients see each other, DNS, lease time, Tailscale, which other networks of the set it reaches, exit node, share subnet, on/off, router uplink. Each device numbers them itself (1.3). |
 | `clients.blocked` | phones, routers | Client MACs blocked on every device. |
 | `clients.fixed` | phones, routers | Fixed addresses for known clients: MAC, a network of the set, the host number (2-99 or 201-254; the same number on every device). |
-| `defaults` | phones, routers | Radio and app settings forced on every device and in every profile (its own ones too) or left to the device: engine mode, Wi-Fi mode, MAC mode, TX power, 40 MHz, bands, 5 GHz width, max clients, isolation, hidden SSID; and the server's Tailscale auto-login for the device. |
+| `defaults` | phones, routers | Radio and app settings forced on every device and in every profile (its own ones too) or left to the device: engine mode, Wi-Fi mode, MAC mode, TX power, 2.4 GHz width, bands, 5 GHz width, max clients, isolation, hidden SSID; and the server's Tailscale auto-login for the device. |
 | `schedules` | phones, routers | Section 3. |
 | `halow.config` | HaLow units | A partial HaLowRouter configuration by key path, with the template rules (no HaLow network keys, no per-unit hostname or passwords) and no `halow.mesh_*` key (a mesh owns those). Secrets it may carry: `wifi.sta_pass`, `lora.link.key`. |
 

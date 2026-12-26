@@ -11,7 +11,7 @@ module.exports = (function () {
   'use strict';
 
   var SETTING_KEYS = ['ssid', 'channel', 'hidden', 'maxClients', 'bssid', 'iface', 'wifiMode', 'strictIsolation', 'band5',
-    'channel5', 'txPower', 'bandwidth40', 'macMode', 'engineMode', 'bands', 'width5'];
+    'channel5', 'txPower', 'bandwidth40', 'macMode', 'engineMode', 'bands', 'width5', 'keepWidth24'];
   var LUCI = '/cgi-bin/luci/admin/services/segap/';
   var ROLLBACK_S = 60;
 

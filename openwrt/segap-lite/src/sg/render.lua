@@ -261,8 +261,9 @@ function R:radioSettings(band, radio)
 	local want = { channel = orig.channel, htmode = orig.htmode, txpower = orig.txpower }
 	local family = U.has(orig.htmode, "HE") and "HE" or "HT"
 	if band == "2g" then
-		want.channel = tostring(c.channel)
-		want.htmode = family .. (c.bandwidth40 and "40" or "20")
+		want.channel = c.channel ~= 0 and tostring(c.channel) or "auto"
+		-- keepWidth24: as the radio is set
+		if not c.keepWidth24 then want.htmode = family .. (c.bandwidth40 and "40" or "20") end
 	else
 		want.channel = c.channel5 ~= 0 and tostring(c.channel5) or "auto"
 		if c.width5 then

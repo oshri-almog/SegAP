@@ -209,7 +209,8 @@ class HotspotWidget : AppWidgetProvider() {
                 backend == BackendKind.SHIZUKU && f > 0 ->
                     if (f < 3000) "ch ${(f - 2407) / 5} · 2.4 GHz" else "ch ${(f - 5000) / 5} · 5 GHz"
                 backend == BackendKind.SHIZUKU && c.band5 -> if (c.channel5 == 0) "5 GHz" else "ch ${c.channel5} · 5 GHz"
-                else -> "ch ${c.channel} · 2.4 GHz"
+                s.state == EngineState.RUNNING && f in 2412..2472 -> "ch ${(f - 2407) / 5} · 2.4 GHz"
+                else -> if (c.channel == 0) "2.4 GHz" else "ch ${c.channel} · 2.4 GHz"
             }
         }
     }

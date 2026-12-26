@@ -1230,5 +1230,23 @@ test("naming: the hello carries the LAN MAC (br-lan's, else the first physical e
 	eq(host:device().mac, "0e:5e:a1:12:7c:33", "looked for again")
 end)
 
+test("auto24: channel 0 is auto, keepWidth24 leaves the radio's width, and goes with its profile", function()
+	local groups = '"groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]'
+	local function opts(fields, htmode)
+		local c = assert(require("sg.config").parse('{"ssid":"S",' .. fields .. "," .. groups .. "}"))
+		local got = {}
+		for _, o in ipairs(require("sg.render").render(c, { radios = { { name = "radio0", band = "2g", channel = "3", htmode = htmode } } }).radioOpts) do got[o.option] = o.value end
+		return got.channel .. " " .. got.htmode
+	end
+	eq(opts('"channel":0', "HT40"), "auto HT20")
+	eq(opts('"channel":11,"keepWidth24":true', "HT40"), "11 HT40")
+	eq(opts('"channel":0,"keepWidth24":true,"bandwidth40":true', "HE20"), "auto HE20")
+	local c = assert(require("sg.config").parse('{"ssid":"S","channel":0,"keepWidth24":true,"activeProfile":"p1","profiles":[{"id":"p1","name":"A","ssid":"S"},{"id":"p2","name":"B","ssid":"T","channel":6}]}'))
+	local b = c:selectProfile("p2")
+	ok(not b.keepWidth24 and b.channel == 6, "p2 took p1's radio")
+	local a = b:selectProfile("p1")
+	ok(a.keepWidth24 and a.channel == 0, "back to p1")
+end)
+
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

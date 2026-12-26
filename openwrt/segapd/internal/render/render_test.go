@@ -74,3 +74,26 @@ func TestRadioWidths(t *testing.T) {
 		}
 	}
 }
+
+// Channel 0 is "auto" in UCI; keepWidth24 leaves the 2.4 GHz radio's own width, whatever bandwidth40 says.
+func TestAuto24(t *testing.T) {
+	const groups = `"groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]`
+	for _, tc := range []struct{ fields, radio, channel, htmode string }{
+		{`"channel":0`, "HT40", "auto", "HT20"},
+		{`"channel":0,"bandwidth40":true`, "HE20", "auto", "HE40"},
+		{`"channel":11,"keepWidth24":true`, "HT40", "11", "HT40"},
+		{`"channel":0,"keepWidth24":true,"bandwidth40":true`, "HE20", "auto", "HE20"},
+	} {
+		c, err := config.Parse([]byte(`{"ssid":"S",` + tc.fields + "," + groups + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, o := range Render(c, &SysInfo{Radios: []Radio{{Name: "radio0", Band: "2g", Channel: "3", Htmode: tc.radio}}}).RadioOpts {
+			got[o.Option] = o.Value
+		}
+		if got["channel"] != tc.channel || got["htmode"] != tc.htmode {
+			t.Errorf("%s on %s: got %v", tc.fields, tc.radio, got)
+		}
+	}
+}

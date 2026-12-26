@@ -14,7 +14,7 @@ import type {
   TopologyNode,
   UnitDetails,
 } from "@segap/shared";
-import { SECRET_MASK } from "@segap/shared";
+import { FLEET_ID_RE, SECRET_MASK } from "@segap/shared";
 import { type PhoneModel, type Revision, type UnitModel, type World, clone } from "./world";
 
 const iso = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(ms).toISOString());
@@ -31,7 +31,7 @@ export function profileOf(p: PhoneModel): { id: string; name: string; ssid: stri
 
 const isRouter = (p: PhoneModel) => p.platform === "openwrt";
 
-export function deviceSummary(_w: World, p: PhoneModel): DeviceSummary {
+export function deviceSummary(w: World, p: PhoneModel): DeviceSummary {
   const prof = profileOf(p);
   const running = p.online && p.engine?.state === "RUNNING";
   const router = isRouter(p);
@@ -55,6 +55,12 @@ export function deviceSummary(_w: World, p: PhoneModel): DeviceSummary {
     engine: p.engine
       ? { state: p.engine.state, backend: p.engine.backend, profileId: prof?.id ?? null, profileName: prof?.name ?? null, ssid: prof?.ssid ?? null, channel: prof?.channel ?? null }
       : null,
+    profiles: (Array.isArray(p.config["profiles"]) ? (p.config["profiles"] as Record<string, unknown>[]) : []).map((x) => ({
+      id: String(x["id"]), name: String(x["name"]), fromSet: FLEET_ID_RE.test(String(x["id"])),
+    })),
+    activeProfileId: prof?.id ?? null,
+    configSet: w.configSetOf?.(p) ?? null,
+    auto24: true,
     clientCount: running ? p.clients.length : 0,
     rc32Count: p.online ? p.usb.length : 0,
     battery: p.battery ? { ...p.battery } : null,

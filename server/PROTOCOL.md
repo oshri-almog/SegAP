@@ -66,7 +66,9 @@ answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-bo
 [`usb.pair`](#usbpair-prepare-a-board-for-management-over-its-usb-console) op), `"node.tunnel"` (node.http through a
 HaLowRouter unit's tunnel: see [Tunnels](#tunnels-cap-nodetunnel)), `"node.confirm"` (the agent holds confirms the
 server signed in advance: see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)) and `"node.blob"` (firmware
-images handed to the agent in pieces: see [Firmware images from the server](#firmware-images-from-the-server-cap-nodeblob)).
+images handed to the agent in pieces: see [Firmware images from the server](#firmware-images-from-the-server-cap-nodeblob)). `"radio.auto24"`: the configuration's 2.4 GHz `channel` may be 0
+(automatic) and `keepWidth24: true` (the radio's own 2.4 GHz width; `bandwidth40` is then not used). A device without it
+refuses channel 0, so a configuration set leaves it the channel it has.
 
 `configRev`: lowercase hex SHA-256 of the app's `config.json` text as `ConfigStore.toJson(config).toString()`
 (no indentation). The server compares it with its latest revision and fetches the config when they differ. It

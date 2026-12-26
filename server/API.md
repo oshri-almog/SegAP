@@ -84,7 +84,13 @@ Passwords: at least 10 characters.
 `deviceSummary`: `{ id, name, siteId, online, connectedAt, lastSeenAt, appVersion, model, android, root,
 platform, os, arch, tsAutoLogin, tsLoginPaused, engine: { state, backend, profileId, profileName, ssid, channel } | null,
 clientCount, rc32Count, battery: { pct, charging, tempC } | null, location: { lat, lon, accM, at } | null, configRev,
-enrolledAt, notes }`
+enrolledAt, notes, profiles: [{ id, name, fromSet }], activeProfileId, configSet: { id, name, choosesProfile } | null,
+auto24 }`
+
+`profiles` and `activeProfileId` come from the device's latest stored configuration; `fromSet`: the profile is its
+configuration set's (global), not the device's own (local). `configSet` is the set the device follows;
+`choosesProfile`: the set, or an open schedule of it, decides the profile in use, so one picked on the device would be
+put back. `auto24`: the device takes an automatic 2.4 GHz channel (cap `radio.auto24`).
 
 `platform`: `"android"` (a phone, the SegAP app) or `"openwrt"` (a router, segapd), set at enrollment only (a
 `hello` never changes it: it decides who may get Tailscale keys); `os` and `arch` (routers: e.g. "OpenWrt 22.03.4

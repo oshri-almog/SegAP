@@ -23,10 +23,11 @@ const Proto = 1
 // through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered when the server goes silent),
 // "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob). "acl": the access policy's share (the
 // config key acl) is enforced, and tel carries what was applied (server/ACCESS-POLICY.md). "addressing": the config
-// key addressing is kept and new networks take their subnet from its block (server/ADDRESS-PLAN.md).
+// key addressing is kept and new networks take their subnet from its block (server/ADDRESS-PLAN.md). "radio.auto24":
+// the 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (keepWidth24).
 var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
 	"node.tunnel", "node.confirm", "node.blob", "openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade", "acl",
-	"addressing"}
+	"addressing", "radio.auto24"}
 
 // Error codes of a failed res.
 const (

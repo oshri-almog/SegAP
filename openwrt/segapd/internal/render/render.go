@@ -189,10 +189,15 @@ func (r *renderer) radioSettings(band string, radio *Radio) {
 		family = "HE"
 	}
 	if band == "2g" {
-		want.Channel = strconv.Itoa(r.c.Channel)
-		if r.c.Bandwidth40 {
+		want.Channel = "auto"
+		if r.c.Channel != 0 {
+			want.Channel = strconv.Itoa(r.c.Channel)
+		}
+		switch {
+		case r.c.KeepWidth24: // as the radio is set
+		case r.c.Bandwidth40:
 			want.Htmode = family + "40"
-		} else {
+		default:
 			want.Htmode = family + "20"
 		}
 	} else {
