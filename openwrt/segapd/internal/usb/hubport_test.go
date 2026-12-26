@@ -100,3 +100,42 @@ func TestABoardThatDoesNotComeBackGetsItsHubPortReset(t *testing.T) {
 		t.Fatalf("root port: %v", resets)
 	}
 }
+
+func TestTheKernelGivesUpSoonerWhileABoardIsAway(t *testing.T) {
+	r := newRig(t)
+	r.m.ResetPort = func(string, int) (bool, error) { return true, nil }
+	r.f.Files[SysUSB+"/1-1/idVendor"] = []byte("214b\n")
+	r.f.Files[SysUSB+"/1-1/busnum"] = []byte("1\n")
+	r.f.Files[SysUSB+"/1-1/devnum"] = []byte("2\n")
+	r.f.Files[descTimeout] = []byte("5000\n")
+	want := func(when, v string) {
+		t.Helper()
+		if got := strings.TrimSpace(string(r.f.Files[descTimeout])); got != v {
+			t.Fatalf("%s: %s, want %s", when, got, v)
+		}
+	}
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	r.board("1-1.2", serialA, ProductNet, "eth1", 7)
+	r.pass(c)
+	want("plugged in", "5000")
+	r.unplug("1-1.2")
+	r.pass(c)
+	want("away", "1000")
+	r.board("1-1.2", serialA, ProductNet, "eth1", 8)
+	r.pass(c)
+	want("back", "5000")
+	r.unplug("1-1.2")
+	r.pass(c)
+	r.clk.advance(descTimeoutFor)
+	r.pass(c)
+	want("away for long", "5000")
+	r.board("1-1.2", serialA, ProductNet, "eth1", 9)
+	r.pass(c)
+	r.unplug("1-1.2")
+	r.pass(c)
+	want("away again", "1000")
+	if err := r.m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	want("stopped", "5000")
+}

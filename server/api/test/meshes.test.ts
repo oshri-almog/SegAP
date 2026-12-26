@@ -78,11 +78,18 @@ describe("a mesh of two gateways and two points", () => {
     const kept = (await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1 RETURNING *", [net.ids["remote"]])).rows;
     const site = (await t.ctx.db.query("SELECT site_id FROM nodes WHERE id = $1", [net.ids["remote"]])).rows[0].site_id;
     await t.ctx.db.query("UPDATE nodes SET site_id = NULL WHERE id = $1", [net.ids["remote"]]);
-    expect(await w()).toHaveLength(1);
+    // the phone's next report approves it again (the first phone that reaches a unit nobody is approved for)
+    let got = await w();
+    for (let i = 0; i < 20 && !got.length; i++) {
+      await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1", [net.ids["remote"]]);
+      got = await w();
+    }
+    expect(got).toHaveLength(1);
     await t.ctx.db.query("UPDATE nodes SET site_id = $2 WHERE id = $1", [net.ids["remote"], site]);
+    await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1", [net.ids["remote"]]);
     for (const r of kept) {
       const k = Object.keys(r);
-      await t.ctx.db.query(`INSERT INTO node_trust (${k.join(",")}) VALUES (${k.map((_, i) => `$${i + 1}`).join(",")})`, k.map((x) => r[x]));
+      await t.ctx.db.query(`INSERT INTO node_trust (${k.join(",")}) VALUES (${k.map((_, i) => `$${i + 1}`).join(",")}) ON CONFLICT (node_id, device_id) DO UPDATE SET source = excluded.source`, k.map((x) => r[x]));
     }
     expect(await w()).toEqual([]);
   });

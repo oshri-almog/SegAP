@@ -149,6 +149,7 @@ type Manager struct {
 	orig       map[string]*sysctls // by "iface/ifindex": the boards' interfaces' settings before SegAP changed them
 	plugs      map[string]plug
 	fresh      map[string]bool      // interfaces that are new since the last applyNet: the kernel has none of their addresses and routes
+	descOrig   string               // the kernel's descriptor timeout while SegAP shortened it (hubport.go)
 	lost       map[string]lostBoard // boards behind a hub, by serial (hubport.go)
 	boards     map[string]*boardState
 	probes     map[string]*probe
@@ -1308,6 +1309,7 @@ func (m *Manager) handBackLocked() error {
 }
 
 func (m *Manager) stopLocked(restoreTethering bool) error {
+	m.quickEnumeration(false)
 	for _, rt := range m.links {
 		m.linkDown(rt, false)
 	}

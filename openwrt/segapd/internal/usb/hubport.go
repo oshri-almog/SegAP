@@ -25,6 +25,38 @@ const (
 	portEmptyTries = 6 // the port also says empty for a moment while the kernel itself powers it off and on
 )
 
+// While a board is away the kernel asks it for its descriptor with a shorter timeout: with its own 5 s it holds the hub
+// for 2 to 4 minutes before it gives up and the reset can go through, longer than a unit waits for a change's confirm.
+// A device that works answers within milliseconds.
+const (
+	descTimeout     = "/sys/module/usbcore/parameters/initial_descriptor_timeout"
+	descTimeoutMs   = "1000"
+	descTimeoutOrig = "5000"
+	descTimeoutFor  = 5 * time.Minute
+)
+
+// quickEnumeration shortens the kernel's timeout ([on]) or gives its own value back.
+func (m *Manager) quickEnumeration(on bool) {
+	if on == (m.descOrig != "") {
+		return
+	}
+	if !on {
+		_ = m.write(descTimeout, m.descOrig)
+		m.descOrig = ""
+		return
+	}
+	v := m.readSysctl(descTimeout)
+	if v == "" {
+		return // no such setting
+	}
+	if v == descTimeoutMs { // left by a segapd that was killed
+		v = descTimeoutOrig
+	}
+	if m.write(descTimeout, descTimeoutMs) == nil {
+		m.descOrig = v
+	}
+}
+
 // lostBoard is a board seen on a hub's port, and since when it is away.
 type lostBoard struct {
 	dev   string // its sysfs device then (1-1.2: port 2 of the hub 1-1)
@@ -54,6 +86,8 @@ func (m *Manager) hubPorts(now time.Time) {
 			delete(m.lost, b.Serial)
 		}
 	}
+	away := false
+	defer func() { m.quickEnumeration(away) }()
 	for serial, l := range m.lost {
 		if m.scan.Board(serial) != nil {
 			continue
@@ -65,6 +99,7 @@ func (m *Manager) hubPorts(now time.Time) {
 		if l.since.IsZero() {
 			l.since = now
 		}
+		away = away || now.Sub(l.since) < descTimeoutFor
 		if !l.busy && now.Sub(l.since) >= portResetAfter && l.tries < portResetTries && (l.tried.IsZero() || now.Sub(l.tried) >= portResetEvery) {
 			l.busy = true
 			l.tries++
