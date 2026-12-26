@@ -16,7 +16,9 @@ local null = json.null
 M.Vendor, M.ProductNet, M.ProductConsole, M.SysUSB = "303a", "4071", "1001", "/sys/bus/usb/devices"
 local PeerFresh, PeerGrace, LeaseGrace, PingEvery, DhcpStartup = 15, 20, 20, 10, 10
 local MaxSlots, clientsEvery, statusEvery, statusFast, pollSlack = 4, 5, 15, 5, 1
-local NoBoardGrace, PendingGrace = 15, 120
+-- without a board GL gets its tethering back: after NoBoardGrace with a phone or modem to use it, else after RestartGrace
+-- (a restarting board comes back within it; giving it back restarts GL's Tailscale)
+local NoBoardGrace, RestartGrace, PendingGrace = 15, 120, 120
 -- A board that is the router and holds a lease but answers neither ARP nor ping this long: the link starts over (a
 -- new DHCP client and lease), at most every BoardRestart, doubling up to BoardRestartMax while it stays silent.
 local BoardSilent, BoardRestart, BoardRestartMax = 60, 60, 960
@@ -115,12 +117,13 @@ function M.decideTethering(t)
 		if t.marker then return { kind = "forget" } end
 		return { kind = "" }
 	end
-	if t.ifname ~= "" and U.contains(t.boards, t.ifname) and not t.disabled then
-		if #t.others > 0 then return { kind = "switch", ifname = t.others[#t.others] } end
+	if t.ifname ~= "" and U.contains(t.boards, t.ifname) then
+		-- also when it is off already: fw4 counts the interface it names as GL's wan, and refuses the board's traffic there
+		if #t.others > 0 and not t.disabled then return { kind = "switch", ifname = t.others[#t.others] } end
 		return { kind = "disable" }
 	end
 	if t.marker and not t.disabled then return { kind = "forget" } end
-	if t.marker and t.disabled and #t.boards == 0 and t.noBoardFor >= NoBoardGrace then return { kind = "restore" } end
+	if t.marker and t.disabled and #t.boards == 0 and (t.noBoardFor >= RestartGrace or #t.others > 0 and t.noBoardFor >= NoBoardGrace) then return { kind = "restore" } end
 	if t.marker and t.disabled and t.ifname ~= "" and not U.contains(t.boards, t.ifname) and U.contains(t.others, t.ifname) then
 		return { kind = "restore" }
 	end
@@ -148,7 +151,17 @@ end
 local function tetherBatch(sys, saveDir, text)
 	sys:mkdirAll(saveDir)
 	sys:remove(saveDir .. "/network")
-	return sys:execInput(text, { "uci", "-t", saveDir, "batch" })
+	return uci.commit(sys, saveDir, text)
+end
+
+-- linkKey is a link's settings as one text.
+local function linkKey(l)
+	local b = {}
+	for k, v in pairs(l) do
+		b[#b + 1] = k .. "=" .. (type(v) == "table" and table.concat(v, ",") or tostring(v))
+	end
+	table.sort(b)
+	return table.concat(b, "|")
 end
 
 local function netdevExists(sys, name) return name ~= "" and sys:exists("/sys/class/net/" .. name) end
@@ -182,13 +195,13 @@ local function restoreTether(sys, p)
 			b[#b + 1] = "set network.tethering." .. t.option .. "=" .. U.uq(ifname) .. "\n"
 		end
 	end
-	if t.disabled then b[#b + 1] = "delete network.tethering.disabled\n" end
+	if t.disabled and not mk.off then b[#b + 1] = "delete network.tethering.disabled\n" end
 	if #b > 0 then
 		b[#b + 1] = "commit network\n"
 		local err = tetherBatch(sys, p.uciSaveDir, table.concat(b))
 		if err then return err end
 	end
-	if ifname ~= "" and (t.disabled or repaired) then
+	if ifname ~= "" and (t.disabled or repaired) and not mk.off then
 		if repaired then
 			local err = sys:exec({ "ip", "link", "set", "dev", ifname, "up" })
 			if err then return err end
@@ -207,16 +220,18 @@ local function applyTether(sys, p, t, a, logf)
 		if err then return err end
 		return sys:exec({ "ifup", "tethering" })
 	elseif a.kind == "disable" then
-		logf("GL's USB tethering was on a HaLow board (%s): turned off (SegAP runs the board)", t.ifname)
-		local orig = t.ifname
+		logf(t.disabled and "GL's USB tethering is off but names a HaLow board (%s): the name is taken out"
+			or "GL's USB tethering was on a HaLow board (%s): turned off (SegAP runs the board)", t.ifname)
+		local orig, off = t.ifname, t.disabled and not t.marker -- off: it was before SegAP, and stays so when given back
 		local old = json.decode(sys:readFile(p.tetherMarker) or "")
-		if type(old) == "table" and type(old.ifname) == "string" and old.ifname ~= "" then orig = old.ifname end
+		if type(old) == "table" and type(old.ifname) == "string" and old.ifname ~= "" then orig, off = old.ifname, old.off == true end
 		local ok, err = sys:writeFile(p.tetherMarker, json.encode(json.obj({ { "ifname", orig },
-			{ "at", os.date("!%Y-%m-%dT%H:%M:%SZ") } })) .. "\n")
+			{ "at", os.date("!%Y-%m-%dT%H:%M:%SZ") }, off and { "off", true } or nil })) .. "\n")
 		if not ok then return err end
-		err = tetherBatch(sys, p.uciSaveDir, "set network.tethering.disabled='1'\ncommit network\n")
-		if err then return err end
-		return sys:exec({ "ifdown", "tethering" })
+		err = tetherBatch(sys, p.uciSaveDir, "set network.tethering.disabled='1'\ndelete network.tethering." .. t.option .. "\ncommit network\n")
+		if not err and not t.disabled then err = sys:exec({ "ifdown", "tethering" }) end
+		-- netifd forgets the name, then the firewall does
+		return err or sys:exec({ "ubus", "call", "network", "reload" }) or sys:exec({ "fw4", "reload" })
 	elseif a.kind == "restore" then
 		logf("GL's USB tethering given back (%s)", U.trim(t.ifname))
 		return restoreTether(sys, p)
@@ -321,6 +336,7 @@ function Mgr:pass(cfg, running)
 	end
 	self:buildFacts()
 	self:applyNet(R.usbNetFor(cfg, self.factsV))
+	self:holdFacts(now)
 	self:saveState()
 	local res = { addLinks = self:pendingReady(now) }
 	self:trackOps(now)
@@ -416,7 +432,7 @@ function Mgr:tether(now)
 	t.boards = netdevs(self.scanRes)
 	t.others = self.scanRes.others
 	t.noBoardFor = 0
-	if #self.scanRes.boards == 0 then t.noBoardFor = self.boardSeen == 0 and NoBoardGrace or now - self.boardSeen end
+	if #self.scanRes.boards == 0 then if self.boardSeen == 0 then self.boardSeen = now end t.noBoardFor = now - self.boardSeen end
 	local a = M.decideTethering(t)
 	self.lastTether = t
 	if a.kind == "" or (not t.exists and a.kind ~= "forget") then return end
@@ -547,9 +563,38 @@ function Mgr:linkDown(rt, down)
 			self.sys:exec({ "ip", "link", "set", "dev", rt.iface, "down" })
 		end
 	end
-	local id, gen, logged = rt.id, (rt.gen or 0) + 1, rt.logged
+	local id, gen, logged, held = rt.id, (rt.gen or 0) + 1, rt.logged, rt.held
 	for k in pairs(rt) do rt[k] = nil end
-	rt.id, rt.gen, rt.logged = id, gen, logged
+	rt.id, rt.gen, rt.logged, rt.held = id, gen, logged, held
+end
+
+-- holdFacts keeps a link in the facts, as it was, while its board restarts (PHONE_ROUTER, for at most RestartGrace):
+-- the firewall is not written to flash and reloaded twice for every restart, and the board has internet as soon as it
+-- is back. Only while nothing else on the router has the interface's name, and with the same settings.
+function Mgr:holdFacts(now)
+	local cfgs = {}
+	for _, l in ipairs(self.cfg.usbLinks) do
+		cfgs[l.id] = linkKey(l)
+		if not l.enabled and self.links[l.id] then self.links[l.id].held = nil end
+	end
+	local f = self.factsV
+	for i, info in ipairs(f.links) do
+		local rt = self.links[info.id]
+		if info.mode ~= "PHONE_ROUTER" then
+			rt.held = nil
+		elseif info.state == "up" and (info.iface or "") ~= "" then
+			rt.held = { info = info, at = now, cfg = cfgs[info.id] }
+		elseif rt.held then
+			local h = rt.held
+			if info.state ~= "absent" or now - h.at >= RestartGrace or h.cfg ~= cfgs[info.id] or netdevExists(self.sys, h.info.iface) then
+				rt.held = nil
+			else
+				f.links[i] = h.info
+				f.netdevs[#f.netdevs + 1] = h.info.iface
+				table.sort(f.netdevs)
+			end
+		end
+	end
 end
 
 function Mgr:noteConflict(rt, text)
@@ -901,6 +946,11 @@ function Mgr:applyNet(nextNet)
 			if err then
 				self.logf("usb: %s", err)
 				ok = false
+				-- the link's address may be gone although the saved state has it (the board came back while segapd was
+				-- not running): the next pass sets it again
+				for i = #now.addrs, 1, -1 do
+					if now.addrs[i].dev == r.dev then table.remove(now.addrs, i) end
+				end
 			end
 		end
 		if ok then now.routes[#now.routes + 1] = r end

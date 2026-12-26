@@ -345,7 +345,9 @@ test("usb: GL's tethering correction decisions", function()
 	end
 	eq(d({ exists = true, ifname = "eth1", boards = { "eth1" } }), "disable", "board only")
 	eq(usb.decideTethering({ exists = true, ifname = "eth1", boards = { "eth1" }, others = { "usb0", "usb1" }, noBoardFor = 0 }).ifname, "usb1", "switch")
-	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 16 }), "restore", "no board for 15 s")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 121 }), "restore", "no board for 2 min")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 60 }), "", "the board restarting")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, others = { "usb1" }, noBoardFor = 16 }), "restore", "a phone to use")
 	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 5 }), "", "grace")
 	eq(d({ exists = true, ifname = "eth1", marker = true }), "forget", "turned on by someone else")
 	eq(d({ exists = false, marker = true }), "forget", "gone")
@@ -1228,6 +1230,117 @@ test("naming: the hello carries the LAN MAC (br-lan's, else the first physical e
 	eq(host:device().mac, "", "not up yet")
 	f2.files["/sys/class/net/br-lan/address"] = "0e:5e:a1:12:7c:33\n"
 	eq(host:device().mac, "0e:5e:a1:12:7c:33", "looked for again")
+end)
+
+test("auto24: channel 0 is auto, keepWidth24 leaves the radio's width, and goes with its profile", function()
+	local groups = '"groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]'
+	local function opts(fields, htmode)
+		local c = assert(require("sg.config").parse('{"ssid":"S",' .. fields .. "," .. groups .. "}"))
+		local got = {}
+		for _, o in ipairs(require("sg.render").render(c, { radios = { { name = "radio0", band = "2g", channel = "3", htmode = htmode } } }).radioOpts) do got[o.option] = o.value end
+		return got.channel .. " " .. got.htmode
+	end
+	eq(opts('"channel":0', "HT40"), "auto HT20")
+	eq(opts('"channel":11,"keepWidth24":true', "HT40"), "11 HT40")
+	eq(opts('"channel":0,"keepWidth24":true,"bandwidth40":true', "HE20"), "auto HE20")
+	local c = assert(require("sg.config").parse('{"ssid":"S","channel":0,"keepWidth24":true,"activeProfile":"p1","profiles":[{"id":"p1","name":"A","ssid":"S"},{"id":"p2","name":"B","ssid":"T","channel":6}]}'))
+	local b = c:selectProfile("p2")
+	ok(not b.keepWidth24 and b.channel == 6, "p2 took p1's radio")
+	local a = b:selectProfile("p1")
+	ok(a.keepWidth24 and a.channel == 0, "back to p1")
+end)
+
+test("radio off: SegAP's access point is off with its radio, and a switch of the radio is seen", function()
+	local c = assert(require("sg.config").parse('{"ssid":"S","groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]}'))
+	local si = { radios = { { name = "radio0", band = "2g", channel = "3", htmode = "HT20" } } }
+	local function ap()
+		for _, s in ipairs(require("sg.render").render(c, si).wireless) do
+			if s.name == "segap_ap_2g" then
+				for _, o in ipairs(s.opts) do if o.name == "disabled" then return o.values[1] end end
+			end
+		end
+	end
+	local show = "wireless.radio0=wifi-device\nwireless.radio0.band='2g'\n"
+	local sys = { query = function() return show end }
+	local collect = require("sg.collect")
+	ok(not collect.refreshRadios(sys, si) and ap() == nil, "on")
+	show = show .. "wireless.radio0.disabled='1'\n"
+	ok(collect.refreshRadios(sys, si) and ap() == "1", "switched off")
+	ok(not collect.refreshRadios(sys, si), "seen once")
+	show = show:gsub("wireless.radio0.disabled='1'\n", "")
+	ok(collect.refreshRadios(sys, si) and ap() == nil, "switched on")
+end)
+
+test("failed radio: brought up again, with growing pauses, and one that is up without its uplink too", function()
+	local E = require("sg.engine")
+	local ups, state = 0, nil
+	local eng = E.new({
+		readFile = function() end,
+		query = function() return state end,
+		exec = function(_, a) if table.concat(a, " ") == "wifi up radio0" then ups = ups + 1 end end }, {})
+	eng.applied = { bands = { {} } }
+	local function radio(up, failed, sta)
+		state = ('{"radio0":{"up":%s,"pending":false,"retry_setup_failed":%s,"interfaces":[{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}},{"section":"sta"%s,"config":{"mode":"sta"}}]}}'):format(up, failed, sta and ',"ifname":"wlan-sta0"' or "")
+	end
+	local now = 1000
+	local function run(s)
+		ups = 0
+		for _ = 1, s // 10 do eng:ensureWifi(now); now = now + 10 end
+		return ups
+	end
+	radio(true, false, true); eq(run(300), 0)
+	radio(false, true, false); eq(run(40), 1)
+	local n = run(3600); ok(n >= 3 and n <= 7, "in an hour: " .. n)
+	radio(true, false, true); run(10)
+	radio(true, false, false); eq(run(40), 1)
+end)
+
+test("a full flash: settings are refused before uci runs, and a config uci lost is put back", function()
+	local uci, S = require("sg.uci"), require("sg.sys")
+	local text = "set firewall.segap_z=zone\ncommit firewall\n"
+	local low = "Filesystem 1K-blocks Used Available Use% Mounted on\noverlayfs:/overlay 1792 1712 80 96% /\n"
+	local function fake(o)
+		local f = { ran = 0, files = { ["/etc/config/firewall"] = "config zone 'lan'\n" } }
+		function f:query(a) if a[1] == "df" then return o.df end return o.show end
+		function f:readFile(x) return self.files[x] end
+		function f:writeFile(x, d) if o.full then return nil, "No space left on device" end self.files[x] = d return true end
+		function f:remove(x) self.files[x] = nil return true end
+		function f:execInput() self.ran = self.ran + 1 if o.lose then self.files["/etc/config/firewall"] = "" end end
+		return f
+	end
+	local f = fake({ df = low, full = true })
+	local err = uci.commit(f, "/tmp/x", text)
+	ok(err and err:find("flash is full (80 KB left)", 1, true) and f.ran == 0, "refused: " .. tostring(err))
+	f = fake({ df = low, show = "firewall.segap_z=zone\n" })
+	eq(uci.commit(f, "/tmp/x", text), nil); eq(f.ran, 1); eq(f.files["/etc/segap/room"], nil)
+	f = fake({ lose = true, show = "" })
+	ok((uci.commit(f, "/tmp/x", text) or ""):find("could not save", 1, true), "lost")
+	eq(f.files["/etc/config/firewall"], "config zone 'lan'\n")
+	f = fake({ show = "firewall.lan=zone\n" })
+	ok(uci.commit(f, "/tmp/x", text), "a section that is missing")
+end)
+
+test("a restarting board keeps its link in the facts for two minutes, not with other settings", function()
+	local usb = require("sg.usb")
+	local up = { id = "p1", mode = "PHONE_ROUTER", state = "up", iface = "usb0" }
+	local gone = { id = "p1", mode = "PHONE_ROUTER", state = "absent" }
+	local link = { id = "p1", enabled = true, gateway = "10.48.1.1", remoteSubnets = { "192.168.77.0/24" } }
+	local m = usb.new({ exists = function(_, x) return x == "/sys/class/net/usb9" end }, usb.defaultPaths(), function() end)
+	m.links = { p1 = { id = "p1" } }
+	local function step(info, now)
+		m.cfg = { usbLinks = { link } }
+		m.factsV = { netdevs = {}, links = { info } }
+		m:holdFacts(now)
+		return m.factsV.links[1].state .. " " .. table.concat(m.factsV.netdevs, ",")
+	end
+	eq(step(gone, 0), "absent ")
+	eq(step(up, 10), "up ")
+	eq(step(gone, 20), "up usb0")
+	eq(step(gone, 131), "absent ")
+	eq(step(up, 200), "up "); link.gateway = "10.48.2.1"
+	eq(step(gone, 202), "absent ", "other settings")
+	step({ id = "p1", mode = "PHONE_ROUTER", state = "up", iface = "usb9" }, 210)
+	eq(step(gone, 212), "absent ", "the name is another device's")
 end)
 
 print(("unit tests: %d passed, %d failed"):format(passed, failed))

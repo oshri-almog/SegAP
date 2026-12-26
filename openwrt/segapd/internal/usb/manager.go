@@ -105,6 +105,10 @@ type link struct {
 	info    render.UsbLinkInfo
 	skipped []string
 	logged  string // state + reason last logged
+	// PHONE_ROUTER: the link as it last was up, for its firewall while the board restarts (buildFacts).
+	held    render.UsbLinkInfo
+	heldAt  time.Time
+	heldCfg string // the link\'s settings then: other ones end it
 }
 
 // Result is what a pass tells the controller.
@@ -128,6 +132,8 @@ type Manager struct {
 	// OnHandBack is told just before GL's tethering is given back (its ifup restarts GL's Tailscale, and so the
 	// management connection); it must not block.
 	OnHandBack func()
+	// ResetPort resets a hub's port when something is plugged in there (hubport.go); tests replace it.
+	ResetPort func(node string, port int) (bool, error)
 
 	mu         sync.Mutex
 	active     bool
@@ -142,6 +148,7 @@ type Manager struct {
 	handBackAt time.Time           // a hand-back of GL's tethering waiting (a remote stop: its answer goes out first)
 	orig       map[string]*sysctls // by "iface/ifindex": the boards' interfaces' settings before SegAP changed them
 	plugs      map[string]plug
+	lost       map[string]lostBoard // boards behind a hub, by serial (hubport.go)
 	boards     map[string]*boardState
 	probes     map[string]*probe
 	ops        map[string]*op
@@ -166,7 +173,7 @@ func New(s system.System, p Paths, logf func(string, ...any)) *Manager {
 		logf = func(string, ...any) {}
 	}
 	m := &Manager{Sys: s, Paths: p, Logf: logf, Now: time.Now, Go: func(f func()) { go f() },
-		Console: TTY{Dir: "/dev"}, HTTP: NewHTTP()}
+		Console: TTY{Dir: "/dev"}, HTTP: NewHTTP(), ResetPort: resetHubPort, lost: map[string]lostBoard{}}
 	m.Logins = &Logins{Sys: s, File: p.LoginsFile}
 	m.reset()
 	return m
@@ -258,6 +265,7 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 		return Result{}
 	}
 	m.active = true
+	m.hubPorts(now)
 	m.ipv6Off()
 	m.tether(now)
 
@@ -291,6 +299,7 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 	}
 	m.buildFacts()
 	m.applyNet(render.UsbNetFor(cfg, &m.facts))
+	m.holdFacts(now)
 	m.saveState()
 
 	res := Result{AddLinks: m.pendingReady(now)}
@@ -429,10 +438,10 @@ func (m *Manager) tether(now time.Time) {
 	t.Boards = m.scan.Netdevs()
 	t.Others = m.scan.Others
 	if !m.anyBoard() {
-		t.NoBoardFor = now.Sub(m.boardSeen)
 		if m.boardSeen.IsZero() {
-			t.NoBoardFor = NoBoardGrace
+			m.boardSeen = now // SegAP just started: the board may still be starting too
 		}
+		t.NoBoardFor = now.Sub(m.boardSeen)
 	}
 	a := DecideTethering(t)
 	m.lastTether = &t
@@ -648,7 +657,7 @@ func (m *Manager) linkDown(rt *link, down bool) {
 			_ = m.Sys.Exec("ip", "link", "set", "dev", rt.iface, "down")
 		}
 	}
-	*rt = link{id: rt.id, gen: rt.gen + 1, logged: rt.logged}
+	*rt = link{id: rt.id, gen: rt.gen + 1, logged: rt.logged, held: rt.held, heldAt: rt.heldAt, heldCfg: rt.heldCfg}
 }
 
 func (m *Manager) phonePass(l *config.UsbLink, rt *link, nets []netEntry, now time.Time) {
@@ -962,6 +971,37 @@ func (m *Manager) buildFacts() {
 	m.facts = f
 }
 
+// holdFacts keeps a link in the facts, as it was, while its board restarts (PHONE_ROUTER, for at most RestartGrace):
+// the firewall is not written to flash and reloaded twice for every restart, and the board has internet as soon as it
+// is back. Only while nothing else on the router has the interface's name: its rules must not meet another device.
+func (m *Manager) holdFacts(now time.Time) {
+	cfgs := map[string]string{}
+	for _, l := range m.cfg.UsbLinks {
+		data, _ := json.Marshal(l)
+		cfgs[l.ID] = string(data)
+		if rt := m.links[l.ID]; rt != nil && !l.Enabled {
+			rt.heldAt = time.Time{}
+		}
+	}
+	for i := range m.facts.Links {
+		info := &m.facts.Links[i]
+		rt := m.links[info.ID]
+		switch {
+		case info.Mode != config.ModePhoneRouter:
+			rt.heldAt = time.Time{}
+		case info.Up():
+			rt.held, rt.heldAt, rt.heldCfg = *info, now, cfgs[info.ID]
+		case rt.heldAt.IsZero():
+		case info.State != "absent" || now.Sub(rt.heldAt) >= RestartGrace || rt.heldCfg != cfgs[info.ID] || system.Exists(m.Sys, "/sys/class/net/"+rt.held.Iface):
+			rt.heldAt = time.Time{}
+		default:
+			*info = rt.held
+			m.facts.Netdevs = append(m.facts.Netdevs, rt.held.Iface)
+			sort.Strings(m.facts.Netdevs)
+		}
+	}
+}
+
 // ---------------------------------------------------------------- DHCP events
 
 // DhcpEvent is what udhcpc's script hands over (its environment).
@@ -1125,6 +1165,15 @@ func (m *Manager) applyNet(next *render.UsbNet) {
 		if _, ok := pr[key]; !ok {
 			if err := m.Sys.Exec(append([]string{"ip", "route", "replace"}, r.Args()...)...); err != nil {
 				m.Logf("usb: %v", err)
+				// The link's address may be gone although the saved state has it (the board came back while segapd was
+				// not running): the next pass sets it again.
+				kept := now.Addrs[:0]
+				for _, a := range now.Addrs {
+					if a.Dev != r.Dev {
+						kept = append(kept, a)
+					}
+				}
+				now.Addrs = kept
 				continue
 			}
 		}

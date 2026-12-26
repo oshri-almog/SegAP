@@ -7,12 +7,13 @@
  * services/setunits.ts.
  */
 import {
-  EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
+  CAP_AUTO24, EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
   readSetDoc, scheduleEffect, segapIpv4, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetDocInput, type ConfigSetMode, type ConfigSetPlatform, type ConfigSetRevision,
   type ConfigSetRevisionDetail, type ConfigSetStatusCounts, type ConfigSetSummary, type ConfigSetSyncResult, type ConfigSetVia,
   type ConfigSetView, type DeviceSetState, type SetDevice, type SetDeviceState, type SetManaged, type SetSyncStatus, type SetUnitState,
 } from "@segap/shared";
+import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
 import {
@@ -29,7 +30,7 @@ import * as setunits from "./setunits.js";
 type Json = Record<string, unknown>;
 
 const PATHS = SET_SECRET_PATHS as SecretPath[];
-/** Devices synced at once (each a config.put of up to 30 s). */
+/** Devices synced at once (each a config.put of up to two minutes). */
 const SYNC_PARALLEL = 8;
 /** A sync left "syncing" this long (the server restarted meanwhile) is tried again by the round. */
 const STUCK_MS = 2 * 60_000;
@@ -170,7 +171,8 @@ export function resolveSet(r: { config_set_mode: ConfigSetMode; config_set_id: s
 }
 
 const platformOf = (p: string): ConfigSetPlatform => (p === "openwrt" ? "openwrt" : "android");
-const setDevice = (d: MemberRow): SetDevice => ({ platform: platformOf(d.platform), name: d.name, mac4: machineSuffix(d.mac, d.id), site: d.site_name });
+const setDevice = (d: MemberRow): SetDevice => ({ platform: platformOf(d.platform), name: d.name, mac4: machineSuffix(d.mac, d.id), site: d.site_name,
+  auto24: d.caps.includes(CAP_AUTO24) });
 
 interface StateRow {
   device_id: string;
@@ -338,7 +340,7 @@ async function syncNow(ctx: Ctx, deviceId: string, opts: SyncOptions, attempt: n
   if (toggles?.length) {
     try {
       for (const t of toggles) {
-        const data = await ctx.agents.request(deviceId, "network.enable", { groupId: t.groupId, on: t.on }, 30_000);
+        const data = await ctx.agents.request(deviceId, "network.enable", { groupId: t.groupId, on: t.on }, HOTSPOT_TIMEOUT_MS);
         await storeChangeResult(ctx.db, ctx.ring, deviceId, data, opts.userId, `config set ${set.name}: network ${t.name} ${t.on ? "on" : "off"}`);
       }
       await saveState(ctx.db, deviceId, { setId: set.id, status: "in-sync", message: null, managed: r.managed, appliedRev: set.rev, desiredHash: hash, failedHash: null, synced: true });

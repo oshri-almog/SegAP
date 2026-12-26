@@ -67,7 +67,9 @@ class ConfigStore(private val file: File) {
             put("blockedMacs", JSONArray(c.blockedMacs))
             put("band5", c.band5)
             put("channel5", c.channel5)
-            put("txPower", c.txPower); put("bandwidth40", c.bandwidth40); put("macMode", c.macMode.name)
+            put("txPower", c.txPower); put("bandwidth40", c.bandwidth40)
+            if (c.keepWidth24) put("keepWidth24", true)
+            put("macMode", c.macMode.name)
             c.engineMode?.let { put("engineMode", it.name) }
             put("profiles", JSONArray().apply {
                 c.profiles.forEach { put(profileToJson(it)) }
@@ -86,7 +88,9 @@ class ConfigStore(private val file: File) {
             put("hidden", pr.hidden); put("maxClients", pr.maxClients); put("bssid", pr.bssid)
             put("iface", pr.iface); put("wifiMode", pr.wifiMode.name); put("strictIsolation", pr.strictIsolation)
             put("band5", pr.band5); put("channel5", pr.channel5)
-            put("txPower", pr.txPower); put("bandwidth40", pr.bandwidth40); put("macMode", pr.macMode.name)
+            put("txPower", pr.txPower); put("bandwidth40", pr.bandwidth40)
+            if (pr.keepWidth24) put("keepWidth24", true)
+            put("macMode", pr.macMode.name)
             pr.engineMode?.let { put("engineMode", it.name) }
         }
 
@@ -133,6 +137,7 @@ class ConfigStore(private val file: File) {
                 strictIsolation = p.optBoolean("strictIsolation", true),
                 band5 = p.optBoolean("band5", false), channel5 = p.optInt("channel5", 0),
                 txPower = p.optInt("txPower", 0), bandwidth40 = p.optBoolean("bandwidth40", false),
+                keepWidth24 = p.optBoolean("keepWidth24", false),
                 macMode = macMode(p.optString("macMode")),
                 engineMode = engineMode(p.optString("engineMode")),
             )
@@ -187,6 +192,7 @@ class ConfigStore(private val file: File) {
                 channel5 = o.optInt("channel5", 0),
                 txPower = o.optInt("txPower", 0),
                 bandwidth40 = o.optBoolean("bandwidth40", false),
+                keepWidth24 = o.optBoolean("keepWidth24", false),
                 macMode = macMode(o.optString("macMode")),
                 engineMode = engineMode(o.optString("engineMode")),
                 profiles = profiles,

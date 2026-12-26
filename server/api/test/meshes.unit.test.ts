@@ -273,3 +273,23 @@ describe("halow.mesh in a unit's status", () => {
     expect(parseMeshStatus(null)).toBeNull();
   });
 });
+
+describe("what a unit would refuse", () => {
+  it("a mesh subnet that a member's own network already uses, when that network is on", () => {
+    const cfg = { wifi: { mode: "ap", lan: { ip: "192.168.4.1", mask: "255.255.255.0" } }, eth: { mode: "lan", lan: { ip: "192.168.110.1", mask: "255.255.254.0" } },
+      usb: { mode: "wan", lan: { ip: "192.168.201.1", mask: "255.255.255.0" } } };
+    const problems = (subnet: string, n = 2) => {
+      const plan = planMesh(doc([gw(1), pt(2)], { subnet }), nodes(1, 2), { [ID(n)]: cfg });
+      return [plan.ok, unit(plan, n).problems.join()];
+    };
+    for (const n of [1, 2]) expect(problems("192.168.4.0/24", n)).toEqual([false, expect.stringContaining("Wi-Fi access point's network (192.168.4.1)")]);
+    expect(problems("192.168.111.0/24")).toEqual([false, expect.stringContaining("Ethernet network")]);
+    expect(problems("192.168.112.0/24")).toEqual([true, ""]);
+    expect(problems("192.168.201.0/24")).toEqual([true, ""]); // its USB network is off (an uplink)
+  });
+
+  it("a mesh ID over 32 bytes", () => {
+    const ok = (ssid: string) => meshDocSchema.safeParse(doc([gw(1)], { ssid })).success;
+    expect([ok("a".repeat(32)), ok("א".repeat(16)), ok("א".repeat(17))]).toEqual([true, true, false]);
+  });
+});

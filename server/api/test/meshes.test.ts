@@ -203,10 +203,10 @@ describe("a mesh of two gateways and two points", () => {
 describe("a member that does not come back", () => {
   it("nothing is confirmed, the job fails, every member goes back by itself; the mesh shows the failure", async () => {
     const { t, sim, boards, ids, runUntil, job, settled } = net;
-    const put = await t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ ssid: "mesh-field-2", pass: "••••••" }), baseRev: 1 });
+    const put = await t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ ssid: "mesh-field-2", pass: "another-pass-99" }), baseRev: 1 });
     expect(put.status, JSON.stringify(put.json)).toBe(200);
     expect(put.json.mesh).toMatchObject({ rev: 2, appliedRev: 1, status: "changed" });
-    expect(put.json.mesh.plan.units.every((u: { changes: string[] }) => u.changes.join() === "halow.ssid")).toBe(true);
+    expect(put.json.mesh.plan.units.every((u: { changes: string[] }) => [...u.changes].sort().join() === "halow.pass,halow.ssid")).toBe(true);
     const r = await t.api("POST", `/api/v1/meshes/${meshId}/apply`, { acknowledge: ["halow-radio"] });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     const jobId = r.json.jobId as string;
@@ -233,6 +233,13 @@ describe("a member that does not come back", () => {
     expect(await mesh()).toMatchObject({ rev: 2, appliedRev: 1, status: "failed" });
     expect(pass).not.toBe("");
     expect(boards()["remote"].halow.pass).toBe(pass);
+    // back on the password before: the server knows it again, so the next apply sends the new one
+    for (const k of [USB, "remote"]) {
+      const c = (await t.api("GET", `/api/v1/nodes/${ids[k]}/config?secrets=1`)).json;
+      expect(c.fetchError).toBeUndefined();
+      expect(c.config.halow, k).toMatchObject({ ssid: "mesh-field", pass });
+    }
+    expect((await mesh()).plan!.units.every((u) => u.changes.includes("halow.pass"))).toBe(true);
   });
 
   it("deletes the mesh: its members keep their configuration", async () => {

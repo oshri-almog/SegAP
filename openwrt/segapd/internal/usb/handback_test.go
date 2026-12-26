@@ -78,7 +78,7 @@ func TestStopAfterATakeoverHandsBackExactlyOnce(t *testing.T) {
 	if err := r.m.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	r.clk.advance(NoBoardGrace)
+	r.clk.advance(RestartGrace)
 	r.m.Pass(nil, false)
 	if r.broughtUp() || r.has("uci") || handed != 1 {
 		t.Fatalf("again:\n%s", r.calls())

@@ -50,7 +50,8 @@ export const fleetProfileSchema = z.object({
   name: z.string().trim().min(1).max(30),
   /** May contain {device}, {mac4}, {site}; at most 32 bytes once filled in (checked per device). */
   ssid: z.string().min(1).max(64),
-  channel: z.number().int().min(1).max(13),
+  /** The 2.4 GHz channel; 0 = automatic. */
+  channel: z.number().int().min(0).max(13),
   hidden: z.boolean(),
   maxClients: z.number().int().min(1).max(10),
   strictIsolation: z.boolean(),
@@ -59,6 +60,8 @@ export const fleetProfileSchema = z.object({
   channel5: z.number().int().min(0).max(165),
   txPower,
   bandwidth40: z.boolean(),
+  /** The 2.4 GHz width as each radio is set (bandwidth40 is then not used). */
+  keepWidth24: z.boolean().optional(),
   /** Absent: each device's own. */
   macMode: z.enum(SET_MAC_MODES).optional(),
   wifiMode: z.enum(SET_WIFI_MODES).optional(),
@@ -113,6 +116,8 @@ export const fleetDefaultsSchema = z.object({
   macMode: z.enum(SET_MAC_MODES).optional(),
   txPower: txPower.optional(),
   bandwidth40: z.boolean().optional(),
+  /** With bandwidth40: the 2.4 GHz width as each radio is set. */
+  keepWidth24: z.boolean().optional(),
   bands: bands.optional(),
   width5: width5.optional(),
   maxClients: z.number().int().min(1).max(10).optional(),
@@ -322,6 +327,10 @@ export interface SetManaged {
   networks: string[];
   blocked: string[];
   fixed: string[];
+  /** The device's own profile that was in use before one of the set's: back in use when the set no longer gives one. */
+  ownProfile?: string;
+  /** The device's own values under the set's defaults, by profile id ("" = the settings in effect): back when the set drops the default. */
+  overridden?: Record<string, Record<string, { own: unknown; forced: unknown }>>;
 }
 
 export interface DeviceSetState {

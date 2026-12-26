@@ -149,6 +149,14 @@ table inet segap {
 }
 EOF
 nft -f /tmp/segap/segap.nft
+cat > /etc/segap-wifi/segap-2g.psk <<'EOF'
+vlanid=1 00:00:00:00:00:00 it's a 'secret'
+vlanid=2 00:00:00:00:00:00 pa$$ w0rd`x
+EOF
+cat > /etc/segap-wifi/segap-2g.vlan <<'EOF'
+1 segap-2g-v1
+2 segap-2g-v2
+EOF
 cat > /etc/segap/radio-orig.json <<'EOF'
 {
   "radio0": {
@@ -170,6 +178,8 @@ set wireless.segap_ap_2g.isolate='1'
 set wireless.segap_ap_2g.encryption='psk2'
 set wireless.segap_ap_2g.key='it'\''s a '\''secret'\'''
 set wireless.segap_ap_2g.dynamic_vlan='2'
+set wireless.segap_ap_2g.wpa_psk_file='/etc/segap-wifi/segap-2g.psk'
+set wireless.segap_ap_2g.vlan_file='/etc/segap-wifi/segap-2g.vlan'
 set wireless.segap_v_2g_1=wifi-vlan
 set wireless.segap_v_2g_1.iface='segap_ap_2g'
 set wireless.segap_v_2g_1.name='v1'

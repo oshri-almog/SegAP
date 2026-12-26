@@ -5,6 +5,21 @@
 import type { AgentOp, Req } from "@segap/shared";
 import { HttpError } from "../http.js";
 
+/**
+ * Requests that restart the hotspot: a router whose one radio also carries its Wi-Fi uplink needs over 100 s
+ * (segapd waits up to 120 s for the radio).
+ */
+export const HOTSPOT_TIMEOUT_MS = 200_000;
+
+/**
+ * Starting or stopping SegAP on a radio that carries the router's uplink drops this very connection. Both can be asked
+ * again (a hotspot in that state already answers at once, after the first one is done), so the answer isn't lost.
+ */
+const REPEATABLE: ReadonlySet<AgentOp> = new Set<AgentOp>(["hotspot.start", "hotspot.stop"]);
+
+/** The connection closed before the answer, and the device may come back. */
+class ConnectionLost extends HttpError {}
+
 export interface AgentSocket {
   send(data: string): void;
   close(code?: number, reason?: string): void;
@@ -65,10 +80,10 @@ export class AgentConnection {
     }
   }
 
-  failAll(reason: string) {
+  failAll(reason: string, mayReturn = false) {
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
-      p.reject(new HttpError(423, "offline", reason));
+      p.reject(mayReturn ? new ConnectionLost(423, "offline", reason) : new HttpError(423, "offline", reason));
       this.pending.delete(id);
     }
   }
@@ -80,6 +95,7 @@ const WATCH_SECONDS = 120;
 
 export class AgentHub {
   private conns = new Map<string, AgentConnection>();
+  private closed = false;
   /** Connections that passed the token check but have not finished `hello` yet, per device. */
   private pending = new Map<string, Set<AgentConnection>>();
   private watchers = new Map<string, { count: number; timer: NodeJS.Timeout | null }>();
@@ -122,7 +138,7 @@ export class AgentHub {
   add(c: AgentConnection) {
     const old = this.conns.get(c.deviceId);
     if (old && old !== c) {
-      old.failAll("the phone reconnected");
+      old.failAll("the phone reconnected", true);
       try {
         old.socket.close(4000, "replaced");
       } catch {
@@ -134,8 +150,8 @@ export class AgentHub {
   }
 
   /** Forgets [c] if it is still the device's current connection; true then. */
-  remove(c: AgentConnection): boolean {
-    c.failAll("the phone disconnected");
+  remove(c: AgentConnection, mayReturn = true): boolean {
+    c.failAll("the phone disconnected", mayReturn);
     if (this.conns.get(c.deviceId) !== c) return false;
     this.conns.delete(c.deviceId);
     return true;
@@ -149,7 +165,7 @@ export class AgentHub {
     }
     const c = this.conns.get(deviceId);
     if (!c) return;
-    this.remove(c);
+    this.remove(c, false);
     closeQuietly(c.socket, code, reason);
   }
 
@@ -166,7 +182,25 @@ export class AgentHub {
   async request<T = unknown>(deviceId: string, op: AgentOp, args: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
     const c = this.conns.get(deviceId);
     if (!c) throw new HttpError(423, "offline", "the device is not connected");
-    return (await c.request(op, args, timeoutMs)) as T;
+    const until = Date.now() + timeoutMs;
+    try {
+      return (await c.request(op, args, timeoutMs)) as T;
+    } catch (e) {
+      if (!(e instanceof ConnectionLost) || !REPEATABLE.has(op)) throw e;
+      const again = await this.reconnected(c, until);
+      if (!again) throw e;
+      return (await again.request(op, args, Math.max(until - Date.now(), 15_000))) as T;
+    }
+  }
+
+  /** The connection that replaces [old], or undefined when none came by [until]. */
+  private async reconnected(old: AgentConnection, until: number): Promise<AgentConnection | undefined> {
+    for (;;) {
+      const c = this.conns.get(old.deviceId);
+      if (c && c !== old) return c;
+      if (this.closed || Date.now() >= until) return undefined;
+      await new Promise((r) => setTimeout(r, 250));
+    }
   }
 
   /** Someone looks at [deviceId]: fast telemetry until the returned release is called. */
@@ -209,6 +243,7 @@ export class AgentHub {
   }
 
   closeAll() {
+    this.closed = true;
     for (const w of this.watchers.values()) if (w.timer) clearInterval(w.timer);
     this.watchers.clear();
     for (const s of this.pending.values()) for (const p of s) closeQuietly(p.socket, 1001, "server shutting down");

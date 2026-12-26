@@ -260,6 +260,11 @@ func (c *Controller) startLocked() error {
 	_ = c.Sys.Remove(c.Paths.StoppedMarker)
 	rep, err := c.applyPlan(plan)
 	if err != nil {
+		// Undone: never an access point on the air without its addresses and rules (devices join and get nothing).
+		c.Logf("start failed: %v; undoing it", err)
+		if serr := c.Engine.Stop(); serr != nil {
+			c.Logf("undo: %v", serr)
+		}
 		c.lastErr = err.Error()
 		c.running = false
 		return fmt.Errorf("start failed: %w", err)
@@ -481,14 +486,9 @@ func (c *Controller) restoreLocked(p *Pending) error {
 		return err
 	}
 	if err := c.startLocked(); err != nil {
-		// The previous config can't run any more: leave the router clean rather than half set up.
-		c.Logf("the previous config doesn't start (%v): stopping", err)
-		stopErr := c.Engine.Stop()
+		// The previous config can't run any more; startLocked left the router clean.
 		c.running = false
-		if stopErr != nil {
-			return fmt.Errorf("%v; stop: %v", err, stopErr)
-		}
-		return err
+		return fmt.Errorf("the previous config doesn't start: %w", err)
 	}
 	return nil
 }
@@ -656,7 +656,7 @@ func (c *Controller) trackSeen(seen map[string]bool, now float64) {
 // ---------------------------------------------------------------- periodic work
 
 // Tick runs once a second: the rollback deadline; leases into the anti-spoof sets (2 s); pinned uplinks, missed
-// VLAN ports and connected-time tracking (5 s); SegAP's nft table still loaded (10 s).
+// VLAN ports and connected-time tracking (5 s); SegAP's nft table still loaded and its radios set up (10 s); radios switched on or off (30 s).
 func (c *Controller) Tick() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -694,6 +694,10 @@ func (c *Controller) Tick() {
 	}
 	if c.tick%10 == 0 {
 		c.Engine.EnsureNft()
+		c.Engine.EnsureWifi()
+	}
+	if c.tick%30 == 0 && c.si != nil && system.RefreshRadios(c.Sys, c.si) {
+		c.reapplyLocked("a radio was switched on or off")
 	}
 }
 
@@ -712,17 +716,7 @@ func (c *Controller) refreshUplinks() {
 	if len(names) == 0 || !system.RefreshUplinks(c.Sys, c.si, names) {
 		return
 	}
-	c.si.Ts = c.Ts.Facts(c.cfg, true)
-	plan := render.Render(c.cfg, c.si)
-	if len(plan.Problems) > 0 {
-		return
-	}
-	rep, err := c.applyPlan(plan)
-	if err != nil {
-		c.Logf("uplink change: %v", err)
-		return
-	}
-	c.logReport("uplink change", rep)
+	c.reapplyLocked("uplink change")
 }
 
 func (c *Controller) trackClients() {

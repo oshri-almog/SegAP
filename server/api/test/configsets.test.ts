@@ -100,6 +100,16 @@ describe("config sets", () => {
     expect(st).toMatchObject({ mode: "inherit", via: "default", set: { id: ids.def, name: "Default", rev: 1 }, status: "in-sync" });
   });
 
+  it("shows in the device list the profiles, whose they are, and whether the set chooses the one in use", async () => {
+    const van = async () => (await t.api("GET", "/api/v1/devices", undefined, "view")).json.devices.find((d: J) => d["id"] === ids.van1);
+    const before = await van();
+    expect(before.configSet).toEqual({ id: ids.def, name: "Default", choosesProfile: false });
+    expect(before.profiles.length).toBeGreaterThan(0);
+    expect(before.profiles.every((p: J) => p["fromSet"] === false)).toBe(true);
+    expect(before.profiles.map((p: J) => p["id"])).toContain(before.activeProfileId);
+    expect(before.auto24).toBe(false);
+  });
+
   it("only lets admins change sets", async () => {
     expect((await t.api("POST", "/api/v1/config-sets", { name: "Nope" }, "op")).status).toBe(403);
     expect((await t.api("PUT", `/api/v1/config-sets/${ids.def}`, { name: "Default", description: "", doc: emptyDoc(), baseRev: 1 }, "view")).status).toBe(403);

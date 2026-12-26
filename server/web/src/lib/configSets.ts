@@ -412,7 +412,7 @@ export const DEFAULT_FIELDS: DefaultField[] = [
   { key: "txPower", label: "Transmit power", platforms: "both", help: "Lower: shorter range and less interference.",
     options: [{ value: "0", label: "Maximum" }, ...[17, 14, 11, 8, 5].map((p) => ({ value: String(p), label: `${p} dBm` }))] },
   { key: "bandwidth40", label: "Channel width (2.4 GHz)", platforms: "both", help: "40 MHz only where no neighbouring network overlaps.",
-    options: [{ value: "false", label: "20 MHz" }, { value: "true", label: "40 MHz" }] },
+    options: [{ value: "radio", label: "As the radio is set" }, { value: "false", label: "20 MHz" }, { value: "true", label: "40 MHz" }] },
   { key: "bands", label: "Bands (routers)", platforms: "openwrt", help: "The bands a router runs the Wi-Fi name on.",
     options: [{ value: "2g", label: "2.4 GHz" }, { value: "5g", label: "5 GHz" }, { value: "2g,5g", label: "Both" }] },
   { key: "width5", label: "Channel width (5 GHz, routers)", platforms: "openwrt", help: "The 5 GHz radio's width.",
@@ -428,6 +428,7 @@ export const DEFAULT_FIELDS: DefaultField[] = [
 
 /** A default's value as the select shows it ("" = the device's own). */
 export function defaultToText(d: FleetDefaults, key: keyof FleetDefaults): string {
+  if (key === "bandwidth40" && d.keepWidth24) return "radio";
   const v = d[key];
   if (v === undefined) return "";
   return Array.isArray(v) ? v.join(",") : String(v);
@@ -436,6 +437,11 @@ export function defaultToText(d: FleetDefaults, key: keyof FleetDefaults): strin
 /** The defaults with [key] set from the select's [text] ("" removes it: the device's own). */
 export function defaultFromText(d: FleetDefaults, key: keyof FleetDefaults, text: string): FleetDefaults {
   const next = { ...d } as Record<string, unknown>;
+  // the 2.4 GHz width is one choice in two keys
+  if (key === "bandwidth40") {
+    delete next["keepWidth24"];
+    if (text === "radio") next["keepWidth24"] = true;
+  }
   if (text === "") {
     delete next[key];
     return next as FleetDefaults;

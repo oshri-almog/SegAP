@@ -219,9 +219,14 @@ function E:doApply(n, dirty)
 	end
 
 	-- 6. Wi-Fi: the segap_* sections and radio options, then `wifi reload` of the radios whose part changed.
+	-- hostapd reads the password and VLAN lists when the radio starts: a radio whose lists were not as they should be
+	-- starts again.
+	local stale
+	stale, err = self:writeWifiFiles(n)
+	if err then return rep, err end
 	local changed = {}
 	for _, r in ipairs(union(R.radios(prev), R.radios(n))) do
-		if R.radioCanon(prev, r) ~= R.radioCanon(n, r) or dirty then changed[#changed + 1] = r end
+		if R.radioCanon(prev, r) ~= R.radioCanon(n, r) or dirty or stale[r] then changed[#changed + 1] = r end
 	end
 	err = self:writePorts(n)
 	if err then return rep, err end
@@ -274,7 +279,7 @@ function E:uciBatch(text)
 	local ok, err = self.sys:mkdirAll(d)
 	if not ok then return err end
 	for _, cfg in ipairs({ "wireless", "firewall" }) do self.sys:remove(d .. "/" .. cfg) end
-	return self.sys:execInput(text, { "uci", "-t", d, "batch" })
+	return uci.commit(self.sys, d, text)
 end
 
 function E:bridgeUp(b, oldAddr, had)
@@ -496,6 +501,28 @@ function E:saveRadioOrig(m)
 	if old == data then return nil end
 	local ok, err = self.sys:writeFile(self.paths.radioOrigFile, data)
 	return not ok and err or nil
+end
+
+-- writeWifiFiles puts the password and VLAN lists in place (those of a band no longer used go) and returns whose
+-- radios had others, or nil and the error.
+function E:writeWifiFiles(n)
+	local stale, want = {}, {}
+	for _, f in ipairs(n.wifiFiles or {}) do
+		want[f.path:match("[^/]*$")] = true
+		if self.sys:readFile(f.path) ~= f.text then
+			local err = self:write(f.path, f.text)
+			if err then return nil, err end
+			stale[f.radio] = true
+		end
+	end
+	self:removeWifiFiles(want)
+	return stale
+end
+
+function E:removeWifiFiles(except)
+	for _, name in ipairs(self.sys:listDir(R.WifiDir) or {}) do
+		if not except[name] then self.sys:remove(R.WifiDir .. "/" .. name) end
+	end
 end
 
 function E:wireless(n)
@@ -774,6 +801,36 @@ end
 -- aclAddrs are the client sets' addresses as last put in place (set name -> addresses).
 function E:aclAddrsNow() return self.aclAddrs or {} end
 
+-- ensureWifi brings up again a radio of SegAP's whose setup failed. netifd gives up for good when hostapd takes over
+-- 30 s to answer, as on a busy GL-AR300M: no hotspot, and no Wi-Fi uplink on that radio either. The next setup can leave
+-- the uplink out: that radio too. The pause doubles from 45 s to 30 min while it doesn't help. now: seconds.
+function E:ensureWifi(now)
+	if not self.applied or #(self.applied.bands or {}) == 0 then return end
+	local out = self.sys:query({ "ubus", "call", "network.wireless", "status" })
+	local good, st = pcall(json.decode, out or "")
+	if not good or type(st) ~= "table" then return end
+	self.radioTried = self.radioTried or {}
+	for r, d in pairs(st) do
+		if type(d) == "table" and not d.pending then
+			local own, partly = false, false
+			for _, i in ipairs(d.interfaces or {}) do
+				own = own or U.has(i.section or "", "segap_")
+				partly = partly or ((i.ifname or "") == "" and not (i.config or {}).disabled)
+			end
+			local bad = own and not d.disabled and (d.up and partly or not d.up and d.retry_setup_failed == true)
+			local t = self.radioTried[r]
+			if not bad then
+				self.radioTried[r] = nil
+			elseif not t or now - t.at >= t.gap then
+				self.radioTried[r] = { at = now, gap = t and math.min(2 * t.gap, 1800) or 45 }
+				self.logf("the setup of %s failed: bringing it up again", r)
+				local err = self.sys:exec({ "wifi", "up", r })
+				if err then self.logf("wifi up %s: %s", r, err) end
+			end
+		end
+	end
+end
+
 -- ensureNft reloads SegAP's table if something removed it (a `fw4 restart`, `nft flush ruleset`).
 function E:ensureNft()
 	local p = self.applied
@@ -793,6 +850,8 @@ local function ownRule(r)
 	end
 	local inRange = (r.pref >= R.MainPrefFirst and r.pref <= R.MainPrefLast) or (r.pref >= R.PrefFirst and r.pref <= R.PrefLast)
 	if inRange and U.has(r.iif, "br-sg") then return true end
+	-- a USB link's access to the tailnet
+	if r.pref == R.TsUsbPref then return (r.iif or "") ~= "" and r.to == R.TsTailnet and r.table == R.TsMainTable end
 	-- the Tailscale rules (900+n access, and the full edition's 910+n, 920+n with br-sg*, 930+n, 970+n with sg<N>)
 	local function inR(base) return r.pref > base and r.pref <= base + 8 end
 	if inR(900) or inR(910) or inR(920) then return U.has(r.iif, "br-sg") end
@@ -1032,6 +1091,8 @@ function E:stop()
 	if not out or out:find("inet segap", 1, true) then
 		fail(self:run({ "No such file" }, { "nft", "delete", "table", "inet", "segap" }))
 	end
+	self:removeWifiFiles({})
+	sys:remove(R.WifiDir)
 	sys:remove(self.paths.nftFile)
 	sys:remove(self.paths.portsFile)
 	sys:remove(self.paths.stateFile)

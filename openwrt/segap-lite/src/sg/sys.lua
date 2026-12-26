@@ -143,6 +143,7 @@ function Real:writeFile(path, data, mode)
 	local dir = path:match("^(.*)/[^/]*$")
 	if dir and dir ~= "" then self:mkdirAll(dir) end
 	local private = mode == "0600" or U.has(path, "/etc/segap/") or U.has(path, "/var/run/segap")
+		or U.has(path, "/etc/segap-wifi/")
 	local tmp = path .. ".tmp"
 	os.remove(tmp)
 	if efile then
@@ -164,6 +165,10 @@ function Real:writeFile(path, data, mode)
 		f:write(data)
 		f:close()
 		if private then os.execute("chmod 600 " .. U.shq(tmp)) end
+	end
+	-- hostapd's password and VLAN lists: hostapd runs as the user network (as root on an older OpenWrt)
+	if U.has(path, "/etc/segap-wifi/") then
+		os.execute("chgrp network " .. U.shq(tmp) .. " 2>/dev/null && chmod 640 " .. U.shq(tmp))
 	end
 	local ok, err = os.rename(tmp, path)
 	if not ok then return nil, err end

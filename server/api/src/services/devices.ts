@@ -1,4 +1,5 @@
 /* Devices (SegAP phones and routers): rows and their API summary. */
+import { CAP_AUTO24, isFleetId, readSetDoc, scheduleEffect } from "@segap/shared";
 import type { DeviceSummary, EngineState, Platform, RouterTelemetry, TsNodeTelemetry, UplinkTelemetry } from "@segap/shared";
 import { iso, many, one, type Queryable } from "../db.js";
 
@@ -69,20 +70,35 @@ export const idNamesSql = (expr: string) =>
       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${expr}) = 'array' THEN ${expr} ELSE '[]'::jsonb END) e
      WHERE jsonb_typeof(e) = 'object')`;
 
-/** Profile names by id from the device's latest stored config (names are not secret). */
-export async function profileNames(db: Queryable, deviceIds: string[]): Promise<Map<string, Map<string, string>>> {
-  const out = new Map<string, Map<string, string>>();
+/** What a device's summary shows from its latest stored config and its config set. */
+export type DeviceExtras = Pick<DeviceSummary, "profiles" | "activeProfileId" | "configSet">;
+
+export async function deviceExtras(db: Queryable, deviceIds: string[], now = new Date()): Promise<Map<string, DeviceExtras>> {
+  const out = new Map<string, DeviceExtras>();
   if (!deviceIds.length) return out;
-  const rows = await many<{ device_id: string; profiles: { id: string | null; name: string | null }[] | null }>(db,
-    `SELECT DISTINCT ON (device_id) device_id, ${idNamesSql("config->'profiles'")} AS profiles
+  const configs = await many<{ device_id: string; active: string | null; profiles: { id: string | null; name: string | null }[] | null }>(db,
+    `SELECT DISTINCT ON (device_id) device_id, config->>'activeProfile' AS active, ${idNamesSql("config->'profiles'")} AS profiles
        FROM device_configs WHERE device_id = ANY($1) ORDER BY device_id, id DESC`, [deviceIds]);
-  for (const r of rows) {
-    out.set(r.device_id, new Map((r.profiles ?? []).filter((p) => p.id != null).map((p) => [p.id!, p.name ?? ""])));
+  for (const r of configs) {
+    const profiles = (r.profiles ?? []).filter((p) => p.id != null).map((p) => ({ id: p.id!, name: p.name ?? "", fromSet: isFleetId(p.id) }));
+    out.set(r.device_id, { profiles, activeProfileId: profiles.some((p) => p.id === r.active) ? r.active : null, configSet: null });
+  }
+  const sets = await many<{ device_id: string; id: string; name: string; doc: Record<string, unknown> }>(db,
+    `SELECT st.device_id, s.id, s.name, s.doc FROM device_set_state st JOIN config_sets s ON s.id = st.set_id
+      WHERE st.device_id = ANY($1) AND st.status <> 'none'`, [deviceIds]);
+  const chooses = new Map<string, boolean>();
+  for (const s of sets) {
+    if (!chooses.has(s.id)) {
+      const doc = readSetDoc(s.doc);
+      chooses.set(s.id, doc.activeProfile !== null || scheduleEffect(doc, now).profile !== null);
+    }
+    const e = out.get(s.device_id) ?? { profiles: [], activeProfileId: null, configSet: null };
+    out.set(s.device_id, { ...e, configSet: { id: s.id, name: s.name, choosesProfile: chooses.get(s.id)! } });
   }
   return out;
 }
 
-export function toDeviceSummary(r: DeviceRow, profiles?: Map<string, string>): DeviceSummary {
+export function toDeviceSummary(r: DeviceRow, extras?: DeviceExtras): DeviceSummary {
   const tel = r.last_tel;
   const eng = tel?.phone?.engine ?? null;
   const bat = tel?.phone?.battery ?? null;
@@ -107,11 +123,15 @@ export function toDeviceSummary(r: DeviceRow, profiles?: Map<string, string>): D
           state: eng.state,
           backend: eng.backend ?? null,
           profileId: eng.profileId ?? null,
-          profileName: (eng.profileId && profiles?.get(eng.profileId)) || null,
+          profileName: (eng.profileId && extras?.profiles.find((p) => p.id === eng.profileId)?.name) || null,
           ssid: eng.ssid ?? null,
           channel: eng.channel ?? null,
         }
       : null,
+    profiles: extras?.profiles ?? [],
+    activeProfileId: extras?.activeProfileId ?? null,
+    configSet: extras?.configSet ?? null,
+    auto24: (r.caps ?? []).includes(CAP_AUTO24),
     clientCount: tel?.phone?.clients?.length ?? 0,
     rc32Count: tel?.rc32?.length ?? 0,
     battery: bat ? { pct: bat.pct ?? null, charging: bat.charging ?? null, tempC: bat.tempC ?? null } : null,
@@ -131,7 +151,7 @@ export async function getDeviceRow(db: Queryable, id: string): Promise<DeviceRow
 export async function deviceSummary(db: Queryable, id: string): Promise<DeviceSummary | null> {
   const r = await getDeviceRow(db, id);
   if (!r) return null;
-  return toDeviceSummary(r, (await profileNames(db, [id])).get(id));
+  return toDeviceSummary(r, (await deviceExtras(db, [id])).get(id));
 }
 
 export async function listDevices(db: Queryable, filter: { siteId?: string; platform?: Platform } = {}): Promise<DeviceSummary[]> {
@@ -140,6 +160,6 @@ export async function listDevices(db: Queryable, filter: { siteId?: string; plat
   if (filter.siteId) where.push(`d.site_id = $${params.push(filter.siteId)}`);
   if (filter.platform) where.push(`d.platform = $${params.push(filter.platform)}`);
   const rows = await many<DeviceRow>(db, `SELECT ${DEVICE_COLUMNS} FROM devices d WHERE ${where.join(" AND ")} ORDER BY lower(d.name)`, params);
-  const names = await profileNames(db, rows.map((r) => r.id));
-  return rows.map((r) => toDeviceSummary(r, names.get(r.id)));
+  const extras = await deviceExtras(db, rows.map((r) => r.id));
+  return rows.map((r) => toDeviceSummary(r, extras.get(r.id)));
 }

@@ -58,10 +58,12 @@ return view.extend({
 			widget: 'radio', name: 'segap-bands', orientation: 'horizontal', optional: false, disabled: ro, sort: [ '2g', '5g', 'both' ]
 		});
 
-		var ch24 = {};
+		var ch24 = { '0': _('Auto') };
 		segap.CHANNELS_24.forEach(function(n) { ch24[n] = String(n); });
 		w.channel = new ui.Select(String(c.channel), ch24, { widget: 'select', optional: false, disabled: ro });
-		w.width24 = new ui.Select(c.bandwidth40 ? '40' : '20', { '20': _('20 MHz'), '40': _('40 MHz') }, { widget: 'select', optional: false, disabled: ro });
+		w.width24 = new ui.Select(c.keepWidth24 === true ? 'radio' : (c.bandwidth40 ? '40' : '20'),
+			{ radio: _("Radio's current width"), '20': _('20 MHz'), '40': _('40 MHz') },
+			{ widget: 'select', optional: false, disabled: ro, sort: [ 'radio', '20', '40' ] });
 
 		var ch5 = { '0': _('Auto') };
 		segap.CHANNELS_5.forEach(function(n) { ch5[n] = String(n); });
@@ -97,7 +99,7 @@ return view.extend({
 		var radioBox = E('div', {});
 		var sec24 = E('div', {}, [
 			E('h4', {}, _('2.4 GHz')),
-			segap.row(_('Channel'), w.channel.render(), _('1, 6 and 11 don\'t overlap each other.')),
+			segap.row(_('Channel'), w.channel.render(), _('Auto: the router picks a free channel when the radio starts. 1, 6 and 11 don\'t overlap each other.')),
 			segap.row(_('Channel width'), w.width24.render(),
 				_('40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the radio uses 20 MHz.'))
 		]);
@@ -166,6 +168,8 @@ return view.extend({
 		c.bands = BANDS[w.bands.getValue()] || [ '2g' ];
 		c.channel = segap.toInt(w.channel.getValue());
 		c.bandwidth40 = w.width24.getValue() === '40';
+		if (w.width24.getValue() === 'radio') c.keepWidth24 = true;
+		else delete c.keepWidth24;
 		c.channel5 = segap.toInt(w.channel5.getValue());
 		var w5 = w.width5.getValue();
 		if (w5 === '' || w5 == null) delete c.width5;

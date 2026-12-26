@@ -26,6 +26,8 @@ object MgmtProtocol {
     val CAPS = listOf(
         "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
         "node.tunnel", "node.confirm", "node.blob",
+        // the 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (keepWidth24)
+        "radio.auto24",
     )
 
     /** Error codes of a failed `res`. */

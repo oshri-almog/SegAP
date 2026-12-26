@@ -12,7 +12,7 @@
  */
 
 var SETTING_KEYS = [ 'ssid', 'channel', 'hidden', 'maxClients', 'bssid', 'iface', 'wifiMode', 'strictIsolation', 'band5',
-	'channel5', 'txPower', 'bandwidth40', 'macMode', 'engineMode', 'bands', 'width5' ];
+	'channel5', 'txPower', 'bandwidth40', 'macMode', 'engineMode', 'bands', 'width5', 'keepWidth24' ];
 var NAME_MAX = 32;
 
 function profilesOf(c) {
@@ -78,7 +78,7 @@ function bandsText(p) {
 
 function channelsText(p) {
 	var b = Array.isArray(p.bands) ? p.bands : (p.band5 ? [ '5g' ] : [ '2g' ]), out = [];
-	if (b.indexOf('2g') > -1) out.push(String(p.channel || 6));
+	if (b.indexOf('2g') > -1) out.push(p.channel === 0 ? _('auto') : String(p.channel || 6));
 	if (b.indexOf('5g') > -1) out.push(p.channel5 ? String(p.channel5) : _('auto'));
 	return out.join(' / ');
 }

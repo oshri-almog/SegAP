@@ -1085,6 +1085,45 @@ kill_engine_procs() {
   rm -rf $TSD/*/.lock 2>/dev/null
 }
 
+# ---------------------------------------------------------------- automatic channel (channel=0 in hostapd.conf)
+
+# The 2.4 GHz channel of the phone's own Wi-Fi connection (the radio is shared: the same channel is best), or nothing.
+sta_channel() {
+  { cmd wifi status 2>/dev/null; dumpsys wifi 2>/dev/null | grep -m1 mWifiInfo; } |
+    sed -n 's/.*Frequency: *\([0-9][0-9]*\) *MHz.*/\1/p' | head -1 | awk '$1>=2412 && $1<=2472 {print ($1-2407)/5}'
+}
+
+# The quietest of 1, 6 and 11 from "cmd wifi list-scan-results" on stdin (BSSID, frequency, signal...): each network
+# weighs by its signal and by how much it overlaps the channel. Nothing without 2.4 GHz networks in the list.
+quiet_channel() {
+  awk '$2>=2412 && $2<=2472 {
+      n++; ch=($2-2407)/5; w=$3+95; if (w<1) w=1
+      for (c=1; c<=11; c+=5) { d=ch-c; if (d<0) d=-d; if (d<5) s[c]+=w*(5-d)/5 }
+    }
+    END { if (!n) exit; b=1; for (c=6; c<=11; c+=5) if (s[c]+0<s[b]+0) b=c; print b }'
+}
+
+pick_channel() {
+  pc=$(sta_channel)
+  [ -n "$pc" ] && { echo "$pc"; return; }
+  pc=$(cmd wifi list-scan-results 2>/dev/null | quiet_channel)
+  if [ -z "$pc" ] && wifi_is_on; then
+    cmd wifi start-scan >/dev/null 2>&1; sleep 4
+    pc=$(cmd wifi list-scan-results 2>/dev/null | quiet_channel)
+  fi
+  echo "${pc:-6}"
+}
+
+# Puts the channel in the running copy of hostapd.conf (cfg/ keeps channel=0: its fingerprint is the app's config).
+set_auto_channel() {
+  grep -q '^channel=0$' $HD/hostapd.conf || return 0
+  ac=$1; side=+; [ "$ac" -gt 7 ] && side=-
+  sed -e "s/^channel=0\$/channel=$ac/" -e "s/\[HT40[+-]\]/[HT40$side]/" $HD/hostapd.conf > $ST/hostapd.auto &&
+    cat $ST/hostapd.auto > $HD/hostapd.conf   # (in place: the file keeps its owner and SELinux label)
+  rm -f $ST/hostapd.auto
+  log "automatic channel: $ac"
+}
+
 # ---------------------------------------------------------------- start / stop
 
 start() {
@@ -1109,6 +1148,9 @@ start() {
   cp $ST/cfg/psk.txt $HD/psk.txt
   if [ -f $ST/cfg/deny.txt ]; then cp $ST/cfg/deny.txt $HD/deny.txt; else rm -f $HD/deny.txt; fi
   chown -R wifi:wifi $HD; chmod 770 $HD; chmod 660 $HD/*; restorecon -R $HD
+
+  # Before Wi-Fi may be turned off below: the scan results go with it.
+  grep -q '^channel=0$' $HD/hostapd.conf && set_auto_channel "$(pick_channel)"
 
   cmd wifi stop-softap >/dev/null 2>&1
   if [ "$WM" = off ]; then
@@ -1308,13 +1350,18 @@ status() {
   # Radio stats (RSSI, byte counters, link rates) from the driver via the native helper, if present.
   s_wl=${1:-$(wl_helper)}   # the app passes the current path (it moves when the app is updated)
   : > $s_st
+  # The channel in use: the one hostapd was started with, or the driver's own word below.
+  s_ch=$(sed -n 's/^channel=//p' $HD/hostapd.conf 2>/dev/null)
   # Channel width actually in use (chanspec bandwidth bits) and the transmit power limit (quarter dBm, 127 = none).
   if [ "$s_state" = running ] && [ -n "$s_wl" ] && [ -x "$s_wl" ]; then
     s_cs=$("$s_wl" -g "$(cfg IFACE)" chanspec 2>/dev/null | awk '{print $2}')
     case "$(( ${s_cs:-0} & 0x3800 ))" in 4096) echo "CHANBW=20" ;; 6144) echo "CHANBW=40" ;; 8192) echo "CHANBW=80" ;; esac
+    # A 20 MHz chanspec's low byte is the channel (a wider one's is the middle of its channels).
+    [ "$(( ${s_cs:-0} & 0x3800 ))" = 4096 ] && s_ch=$(( s_cs & 0xff ))
     s_tp=$("$s_wl" -g "$(cfg IFACE)" qtxpower 2>/dev/null | awk '{print $2}')
     [ -n "$s_tp" ] && echo "TXPWR=$(( (s_tp & 0x7fffffff) >= 127 ? 0 : (s_tp & 0x7fffffff) / 4 ))"
   fi
+  [ "$s_state" = running ] && [ "${s_ch:-0}" -ge 1 ] && [ "$s_ch" -le 13 ] && echo "FREQ=$((2407 + 5 * s_ch))"
   if [ -n "$s_wl" ] && [ -x "$s_wl" ] && [ -s $ST/connected ]; then
     "$s_wl" "$(cfg IFACE)" $(awk '{print $1}' $ST/connected) > $s_st 2>/dev/null
   fi

@@ -33,7 +33,7 @@ The exact same JSON object as the app's ConfigStore and the server's `PhoneConfi
 - **Validation:** port `Validation.kt`'s rules (limits, address and DHCP rules, overlaps, passwords, ids `^[a-z0-9]{1,16}$`, …). Apply returns `{ok:false, problems:[{path, message}]}` on failure. Android-only fields (iface, wifiMode, macMode, bssid, engineMode) are kept but ignored.
 
 **Router fields** (optional; the defaults reproduce the app's behaviour):
-- `bands`: `["2g"]` | `["5g"]` | `["2g","5g"]`. Default: `["5g"]` if `band5`, else `["2g"]`. 2.4 GHz uses `channel` and `bandwidth40` (HT40 vs HT20). 5 GHz uses `channel5` and HT/VHT80 (whatever the radio's current htmode is, unless `width5` is set: 20|40|80). `txPower` applies to both, 0 meaning default.
+- `bands`: `["2g"]` | `["5g"]` | `["2g","5g"]`. Default: `["5g"]` if `band5`, else `["2g"]`. 2.4 GHz uses `channel` (0 = automatic: UCI `auto`) and `bandwidth40` (HT40 vs HT20); with `keepWidth24: true` the radio's own htmode stays. 5 GHz uses `channel5` and HT/VHT80 (whatever the radio's current htmode is, unless `width5` is set: 20|40|80). `txPower` applies to both, 0 meaning default.
 - Per group `uplink`: `"auto"` (default: the router's main routing table, whatever GL's multi-WAN picks) or the name of a netifd interface that is an uplink (`wan`, `wwan`, `tethering`, `modem_*`). A pinned group uses `ip rule iif br-sg-<id> lookup <table>`. segapd keeps that table's default route equal to the interface's current gateway, read from `ubus call network.interface.<name> status` and its events. If the uplink is down, it falls back to main unless `uplinkStrict` is true (then: no internet).
 - `location`: `{lat, lon}` | null (P5 sends it; stored only).
 

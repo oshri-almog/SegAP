@@ -7,6 +7,7 @@ import { DeviceTypeIcon } from "../components/deviceType";
 import { useDevices, useOverview } from "../api/hooks";
 import { useRole } from "../auth/roles";
 import { DataTable } from "../components/DataTable";
+import { hotspotColumns } from "../components/hotspotActions";
 import { EngineBadge, Empty, LinkText, OnlineBadge, PageHeader, QueryView, RelativeTime, SectionCard } from "../components/common";
 import { linkQuality, qualityColor } from "../lib/linkQuality";
 
@@ -126,6 +127,7 @@ function RecentEvents({ events, isAdmin }: { events: Overview["recentEvents"]; i
 function DevicesCard() {
   const devices = useDevices();
   const navigate = useNavigate();
+  const { isOperator } = useRole();
   return (
     <SectionCard
       title="Devices"
@@ -141,7 +143,7 @@ function DevicesCard() {
           <DataTable
             data={list}
             rowKey={(d) => d.id}
-            minWidth={520}
+            minWidth={780}
             onRowClick={(d) => navigate(`/devices/${d.id}`)}
             initialSort={{ key: "online", dir: "desc" }}
             columns={[
@@ -158,6 +160,7 @@ function DevicesCard() {
               },
               { key: "online", header: "State", render: (d) => <OnlineBadge online={d.online} lastSeenAt={d.lastSeenAt} />, sort: (d) => d.online },
               { key: "engine", header: "Hotspot", render: (d) => <EngineBadge state={d.engine?.state} />, sort: (d) => d.engine?.state },
+              ...hotspotColumns(isOperator),
               { key: "clients", header: "Clients", render: (d) => d.clientCount, sort: (d) => d.clientCount, align: "right" },
               { key: "rc32", header: "RC32", render: (d) => d.rc32Count, sort: (d) => d.rc32Count, align: "right" },
             ]}

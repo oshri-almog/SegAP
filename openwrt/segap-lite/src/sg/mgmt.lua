@@ -18,9 +18,10 @@ M.Proto = 1
 -- "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer headers (HaLowRouter signed management).
 -- HaLowRouter 1.10 (sg.relay): "node.tunnel", "node.confirm", "node.blob".
 -- "acl": the access policy's share (the config key acl) is enforced, and tel carries what was applied. "addressing": the
--- config key addressing is kept and new networks take their subnet from its block.
+-- config key addressing is kept and new networks take their subnet from its block. "radio.auto24": channel 0 (automatic)
+-- and keepWidth24 (the width as the radio is set) on 2.4 GHz.
 M.Caps = { "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "node.tunnel", "node.confirm",
-	"node.blob", "openwrt", "usb-boards", "uplinks", "acl", "addressing" }
+	"node.blob", "openwrt", "usb-boards", "uplinks", "acl", "addressing", "radio.auto24" }
 M.RemovedMessage = "This router was removed from the management server: enroll it again"
 local DefaultIntervalS, DefaultWatchIntervalS, DefaultReqTimeoutMs = 60, 5, 15000
 local MaxBatchItems, MaxBatchBytes = 300, 1000000

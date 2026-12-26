@@ -1,1 +1,1 @@
-USB link Board u1: access to the tailnet is not supported on the router yet and is ignored
+USB link Board u1: the router's own Tailscale isn't running, so the link has no access to the tailnet until it is

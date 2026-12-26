@@ -109,6 +109,64 @@ end
 local Store = {}
 Store.__index = Store
 
+-- commit runs uci batch with SegAP's own save dir and makes sure its commits were written (segapd's UCIBatch). On a full
+-- flash uci says nothing and exits 0, and an older one leaves the config cut short or empty. So with little flash left
+-- the room is tried first, and every section the batch makes is looked for afterwards; when one is missing the
+-- config's file is put back as it was. Returns an error or nil.
+local LowFlashKB, RoomFile = 512, "/etc/segap/room"
+
+local function room(sys, need)
+	local out = sys:query({ "df", "-k", "/etc" })
+	local free = out and tonumber(out:match("(%d+)%s+%d+%%%s+%S+%s*$"))
+	if not free or free >= LowFlashKB then return nil end
+	local f = io.open("/dev/urandom", "rb") -- random: jffs2 compresses
+	local data = f and f:read(need) or ("x"):rep(need)
+	if f then f:close() end
+	local ok, err = sys:writeFile(RoomFile, data)
+	sys:remove(RoomFile)
+	sys:remove(RoomFile .. ".tmp")
+	if ok then return nil end
+	return ("the router's flash is full (%d KB left): its settings were not changed; free some space on it: %s"):format(free, tostring(err))
+end
+
+function M.commit(sys, saveDir, text)
+	local made, cfgs, old, need = {}, {}, {}, 4096 + #text
+	for line in text:gmatch("[^\n]+") do
+		local c = line:match("^commit%s+(%S+)")
+		if c then cfgs[#cfgs + 1] = c end
+		local cfg, sec = line:match("^set ([^.=]+)%.([^.=]+)=")
+		if cfg then
+			made[cfg] = made[cfg] or {}
+			table.insert(made[cfg], sec)
+		end
+	end
+	for _, c in ipairs(cfgs) do
+		old[c] = sys:readFile("/etc/config/" .. c)
+		need = need + #(old[c] or "")
+	end
+	local err = room(sys, need) or sys:execInput(text, { "uci", "-t", saveDir, "batch" })
+	if err then return err end
+	for _, c in ipairs(cfgs) do
+		local file = "/etc/config/" .. c
+		local now = sys:readFile(file)
+		local bad = (old[c] or "") ~= "" and now and not now:find("%S")
+		local out = not bad and sys:query({ "uci", "-q", "show", c })
+		if out then
+			local have = {}
+			for _, s in ipairs(M.parseShow(out)) do have[s.name] = true end
+			for _, s in ipairs(made[c] or {}) do bad = bad or not have[s] end
+		end
+		if bad then
+			if old[c] and old[c] ~= now then
+				local ok, werr = sys:writeFile(file, old[c])
+				if not ok then return ("the router could not save %s, and its settings before could not be put back: %s"):format(file, tostring(werr)) end
+			end
+			return ("the router could not save %s (is its flash full?): it was left as it was"):format(file)
+		end
+	end
+	return nil
+end
+
 function M.store(...)
 	local st = setmetatable({ configs = {} }, Store)
 	for _, t in ipairs({ ... }) do

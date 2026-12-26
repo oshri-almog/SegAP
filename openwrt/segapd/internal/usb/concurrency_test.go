@@ -50,6 +50,8 @@ func (l *lockedSys) MkdirAll(p string) error {
 	defer l.mu.Unlock()
 	return l.f.MkdirAll(p)
 }
+func (l *lockedSys) SpawnLow(argv ...string) (int, error) { return l.Spawn(argv...) }
+
 func (l *lockedSys) Spawn(argv ...string) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

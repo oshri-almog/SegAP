@@ -29,12 +29,12 @@ bulk actions use the agent operations devices already have (`hotspot.start`, `ho
 
 | Part | Goes to | What |
 |---|---|---|
-| `profiles` | phones, routers | Hotspot profiles: SSID (may contain `{device}`, `{mac4}`, `{site}`), channel, 5 GHz, power, hidden, max clients, isolation, MAC mode, Wi-Fi mode, engine mode, router bands and width. A device keeps its own radio interface and BSSID. |
+| `profiles` | phones, routers | Hotspot profiles: SSID (may contain `{device}`, `{mac4}`, `{site}`), channel (0 = automatic; a device without the cap `radio.auto24` keeps its own), 2.4 GHz width (20, 40 or as the radio is set), 5 GHz, power, hidden, max clients, isolation, MAC mode, Wi-Fi mode, engine mode, router bands and width. A device keeps its own radio interface and BSSID. |
 | `activeProfile` | phones, routers | A profile of the set every device uses, or null (each device keeps its choice). |
 | `networks` | phones, routers (`platforms`) | Networks: name, password, internet, clients see each other, DNS, lease time, Tailscale, which other networks of the set it reaches, exit node, share subnet, on/off, router uplink. Each device numbers them itself (1.3). |
 | `clients.blocked` | phones, routers | Client MACs blocked on every device. |
 | `clients.fixed` | phones, routers | Fixed addresses for known clients: MAC, a network of the set, the host number (2-99 or 201-254; the same number on every device). |
-| `defaults` | phones, routers | Radio and app settings forced on every device and in every profile (its own ones too) or left to the device: engine mode, Wi-Fi mode, MAC mode, TX power, 40 MHz, bands, 5 GHz width, max clients, isolation, hidden SSID; and the server's Tailscale auto-login for the device. |
+| `defaults` | phones, routers | Radio and app settings forced on every device and in every profile (its own ones too) or left to the device: engine mode, Wi-Fi mode, MAC mode, TX power, 2.4 GHz width, bands, 5 GHz width, max clients, isolation, hidden SSID; and the server's Tailscale auto-login for the device. |
 | `schedules` | phones, routers | Section 3. |
 | `halow.config` | HaLow units | A partial HaLowRouter configuration by key path, with the template rules (no HaLow network keys, no per-unit hostname or passwords) and no `halow.mesh_*` key (a mesh owns those). Secrets it may carry: `wifi.sta_pass`, `lora.link.key`. |
 
@@ -77,9 +77,11 @@ new `managed`. Applied in this order:
    - Router-only fields (`uplink`, `uplinkStrict`) only on `openwrt`.
 3. **Profiles** of the set, by id or taking over a same-name profile of the device's own; each keeps the device's
    radio interface and BSSID; `{device}` / `{mac4}` / `{site}` in the SSID are filled in.
-4. **Defaults** on the hotspot settings in effect and on every profile (the device's own too).
+4. **Defaults** on the hotspot settings in effect and on every profile (the device's own too). The own values they
+   replace are kept with the device's state (`managed.overridden`) and come back when the set drops the default or
+   another set follows, unless the setting was changed on the device since.
 5. **Profile in use**: a schedule's profile while its window is open, else the set's `activeProfile`, else the
-   device's own choice (the first profile if its choice was removed); the settings in effect become that profile's.
+   device's own choice (when its choice was removed: its own profile that was in use before the set's, else the first one); the settings in effect become that profile's.
 6. **Clients**: `blockedMacs` = the device's own (without the set's earlier ones it no longer has) plus the set's;
    fixed clients of the set on its networks present here (address = the network's subnet + host number) replace any
    fixed address of the same MAC.
@@ -155,7 +157,8 @@ at most one mesh. Only RC32 units on the Heltec backend can be members (the Mors
   firmware takes the 4 entries as one list; the chosen peers' HaLow MACs with `restrictPeers`, else empty: any peer with
   the mesh's ID and password; a configuration without the key counts as empty, the firmware's default);
 - problems: no gateway, more than 4, a duplicate number, a member that cannot mesh, a channel the region does not
-  have, a subnet that is not a private /24, a point preferring a gateway number no gateway has, more than 4 peers, a
+  have, a mesh ID over 32 bytes, a subnet that is not a private /24 or that a member's own network (Wi-Fi access point,
+  Ethernet, USB; those switched on) overlaps, a point preferring a gateway number no gateway has, more than 4 peers, a
   unit in another mesh; warnings: more than 8 points per gateway (the firmware lists 8 per gateway, ~16 leases).
 - the plan also has `guard` (the guard rules the members' changes hit: the apply needs each acknowledged) and `timers`
   (the gateways' 240 s and the points' `min(900, gateway + max(240, 45 × points))` by default); API.md lists every
@@ -164,7 +167,8 @@ at most one mesh. Only RC32 units on the Heltec backend can be members (the Mors
 **Apply** (`POST /api/v1/meshes/:id/apply`, a job of kind `mesh`): like a network job with the gateways in the AP's
 place: the points first with the longer revert timer, the gateways last with the shorter one; the server confirms
 the gateways, then the points, only once every unit is back and shows the change; if anything fails it stops
-confirming and every unit goes back by itself. Units not changing are `unchanged`. A member removed from the mesh
+confirming and every unit goes back by itself, and the server goes back to the passwords it stored with that
+configuration (matched by the unit's own `rev`). Units not changing are `unchanged`. A member removed from the mesh
 keeps its configuration (the server stops managing its mesh keys). In `node_job_units` the gateways are role `ap` and
 the points `station` (`data.meshRole`), so the job pages show them as a network job's. When no member changes, the
 revision is marked applied without a job (`{ jobId: null }`).

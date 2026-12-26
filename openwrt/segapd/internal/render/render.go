@@ -143,12 +143,22 @@ func (r *renderer) wireless() {
 			// is only let in with a VLAN, which every password in the PSK list carries.
 			opt("key", r.act[0].g.Password),
 			opt("dynamic_vlan", "2"),
+			opt("wpa_psk_file", WifiDir+"/"+APIfname(band)+".psk"),
+			opt("vlan_file", WifiDir+"/"+APIfname(band)+".vlan"),
 		}}
+		if radio.Disabled {
+			// Not left enabled on a radio that is off: GL's repeater waits for every enabled access point and, as this
+			// one never comes, restarts all Wi-Fi every 20 s.
+			s.Opts = append(s.Opts, opt("disabled", "1"))
+		}
 		if len(blocked) > 0 {
 			s.Opts = append(s.Opts, opt("macfilter", "deny"), list("maclist", blocked...))
 		}
 		r.p.Wireless = append(r.p.Wireless, s)
+		var psk, vlan strings.Builder
 		for _, a := range r.act {
+			fmt.Fprintf(&psk, "vlanid=%d 00:00:00:00:00:00 %s\n", a.n, a.g.Password)
+			fmt.Fprintf(&vlan, "%d %s-v%d\n", a.n, APIfname(band), a.n)
 			r.p.Wireless = append(r.p.Wireless,
 				Section{Config: "wireless", Name: fmt.Sprintf("segap_v_%s_%d", band, a.n), Type: "wifi-vlan", Radio: radio.Name,
 					Opts: []Opt{opt("iface", ap), opt("name", fmt.Sprintf("v%d", a.n)), opt("vid", strconv.Itoa(a.n))}},
@@ -156,6 +166,9 @@ func (r *renderer) wireless() {
 					Opts: []Opt{opt("iface", ap), opt("key", a.g.Password), opt("vid", strconv.Itoa(a.n))}},
 			)
 		}
+		r.p.WifiFiles = append(r.p.WifiFiles,
+			WifiFile{Path: WifiDir + "/" + APIfname(band) + ".psk", Radio: radio.Name, Text: psk.String()},
+			WifiFile{Path: WifiDir + "/" + APIfname(band) + ".vlan", Radio: radio.Name, Text: vlan.String()})
 		r.radioSettings(band, radio)
 	}
 }
@@ -189,10 +202,15 @@ func (r *renderer) radioSettings(band string, radio *Radio) {
 		family = "HE"
 	}
 	if band == "2g" {
-		want.Channel = strconv.Itoa(r.c.Channel)
-		if r.c.Bandwidth40 {
+		want.Channel = "auto"
+		if r.c.Channel != 0 {
+			want.Channel = strconv.Itoa(r.c.Channel)
+		}
+		switch {
+		case r.c.KeepWidth24: // as the radio is set
+		case r.c.Bandwidth40:
 			want.Htmode = family + "40"
-		} else {
+		default:
 			want.Htmode = family + "20"
 		}
 	} else {
@@ -554,9 +572,4 @@ func (r *renderer) nft() {
 func (r *renderer) otherWarnings() {
 	r.p.Warnings = append(r.p.Warnings, config.UsbWarnings(r.c)...)
 	r.tsWarnings()
-	for _, l := range r.c.UsbLinks {
-		if l.Enabled && l.IsPhoneRouter() && l.Tailscale {
-			r.warn("USB link %s: access to the tailnet is not supported on the router yet and is ignored", l.Label())
-		}
-	}
 }

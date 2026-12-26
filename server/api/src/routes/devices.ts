@@ -5,6 +5,7 @@ import {
   pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail, type DeviceTailnetRemoval,
 } from "@segap/shared";
 import { z } from "zod";
+import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { audit } from "../audit.js";
 import { hasRole, requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -15,7 +16,7 @@ import { clearRevision, history, latestRevision, pushDeviceConfig, revision, sto
 import { keepShare } from "../services/policy.js";
 import { keepAddressing } from "../services/addressing.js";
 import { afterDeviceMoved, keepSet, noteDeviceConfig } from "../services/configsets.js";
-import { deviceSummary, getDeviceRow, idNamesSql, listDevices, profileNames, toDeviceSummary } from "../services/devices.js";
+import { deviceSummary, getDeviceRow, idNamesSql, listDevices, deviceExtras, toDeviceSummary } from "../services/devices.js";
 import { deviceSeries } from "../services/series.js";
 import { tsNodes } from "../tsnodes.js";
 
@@ -38,7 +39,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     requireRole(req, "viewer");
     const id = idParam(req);
     const d = await mustExist(id);
-    const names = (await profileNames(ctx.db, [id])).get(id);
+    const extras = (await deviceExtras(ctx.db, [id])).get(id);
     // the boards' node ids, by factory MAC from their status
     const tel = d.last_tel;
     const rc32 = [];
@@ -56,7 +57,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
       `SELECT ${idNamesSql("config->'groups'")} AS g FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1`, [id]);
     const groupNames = Object.fromEntries((groups?.g ?? []).filter((g) => g.id != null).map((g) => [g.id!, g.name ?? g.id!]));
     const profileId = tel?.phone?.engine?.profileId ?? null;
-    const device = toDeviceSummary(d, names);
+    const device = toDeviceSummary(d, extras);
     // a node's login link lets whoever opens it put the node (and the subnet it shares) in their own tailnet: never
     // stored (ingest.ts), and served to admins only by GET /devices/:id/ts
     const ts = tel?.ts ? tel.ts.map((n) => ({ ...n, authUrl: null })) : undefined;
@@ -64,7 +65,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
       device,
       // the phone's configRev is a plain hash of its config (passwords included): only its revision id is shown
       telemetry: tel
-        ? { ...tel, phone: { ...tel.phone, configRev: device.configRev, profileName: (profileId && names?.get(profileId)) || null, groupNames }, rc32,
+        ? { ...tel, phone: { ...tel.phone, configRev: device.configRev, profileName: (profileId && extras?.profiles.find((p) => p.id === profileId)?.name) || null, groupNames }, rc32,
           ...(ts ? { ts } : {}) }
         : null,
       telemetryAt: iso(d.last_tel_at),
@@ -222,10 +223,12 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const d = await mustExist(id);
     const b = parse(profileSelectSchema, req.body);
-    const data = await ctx.agents.request(id, "profile.select", { id: b.profileId }, 30_000);
+    const data = await ctx.agents.request(id, "profile.select", { id: b.profileId }, HOTSPOT_TIMEOUT_MS);
     await storeChangeResult(ctx.db, ctx.ring, id, data, me.id, `profile ${b.profileId}`);
     await audit(ctx.db, { userId: me.id, action: "device.profile", targetType: "device", targetId: id,
       summary: `${d.name}: profile ${b.profileId}`, ip: req.ip });
+    void noteDeviceConfig(ctx, id).catch((err: unknown) => ctx.log.warn({ err, deviceId: id }, "config set state after a profile change"));
+    void ctx.live.pushDevice(id);
     return {};
   });
 
@@ -234,9 +237,10 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const d = await mustExist(id);
     const b = parse(hotspotActionSchema, req.body);
-    const res = hotspotResultSchema.parse(await ctx.agents.request(id, b.action === "start" ? "hotspot.start" : "hotspot.stop", {}, 45_000));
+    const res = hotspotResultSchema.parse(await ctx.agents.request(id, b.action === "start" ? "hotspot.start" : "hotspot.stop", {}, HOTSPOT_TIMEOUT_MS));
     await audit(ctx.db, { userId: me.id, action: `device.hotspot.${b.action}`, targetType: "device", targetId: id,
       summary: `${b.action === "start" ? "started" : "stopped"} the hotspot on ${d.name}`, ip: req.ip });
+    void ctx.live.pushDevice(id);
     return res;
   });
 
@@ -245,7 +249,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const d = await mustExist(id);
     const b = parse(networkEnableSchema, req.body);
-    const data = await ctx.agents.request(id, "network.enable", { groupId: b.groupId, on: b.on }, 30_000);
+    const data = await ctx.agents.request(id, "network.enable", { groupId: b.groupId, on: b.on }, HOTSPOT_TIMEOUT_MS);
     await storeChangeResult(ctx.db, ctx.ring, id, data, me.id, `network ${b.groupId} ${b.on ? "on" : "off"}`);
     await audit(ctx.db, { userId: me.id, action: "device.network", targetType: "device", targetId: id,
       summary: `${d.name}: network ${b.groupId} ${b.on ? "on" : "off"}`, ip: req.ip });

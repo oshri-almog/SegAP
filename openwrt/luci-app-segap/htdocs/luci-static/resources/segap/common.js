@@ -26,9 +26,10 @@ var callStopRaw = rpc.declare({ object: 'segap', method: 'stop', reject: true })
 
 /*
  * apply, start, stop and rollback reload the firewall and radios, and start segapd first if it isn't running:
- * that can take longer than LuCI's 20 s RPC timeout on a slow router. The rpcd plugin allows them 45 s.
+ * that can take longer than LuCI's 20 s RPC timeout on a slow router. The rpcd plugin allows them 120 s
+ * (a GL-AR300M whose one radio also carries its Wi-Fi uplink needs about a minute).
  */
-var SLOW_RPC_S = 60;
+var SLOW_RPC_S = 210;
 function slow(fn) {
 	return function() {
 		var args = arguments, saved = L.env.rpctimeout;
@@ -301,12 +302,12 @@ function readConfig(raw) {
 		blockedMacs: strings(c, 'blockedMacs')
 	});
 	out.bands = readBands(c);
-	/* width5 (absent = the radio's current width) and every other key are kept as given. */
+	/* width5 (absent = the radio's current width), keepWidth24 (true = the same on 2.4 GHz) and every other key are kept as given. */
 	return out;
 }
 
 var SETTING_KEYS = [ 'ssid', 'channel', 'hidden', 'maxClients', 'bssid', 'iface', 'wifiMode', 'strictIsolation', 'band5',
-	'channel5', 'txPower', 'bandwidth40', 'macMode', 'engineMode', 'bands', 'width5' ];
+	'channel5', 'txPower', 'bandwidth40', 'macMode', 'engineMode', 'bands', 'width5', 'keepWidth24' ];
 
 /*
  * What is sent to the router. The profile in use holds the current hotspot settings, as the app keeps it
@@ -528,7 +529,8 @@ function validateConfig(c) {
 		errors.push(_('All networks are switched off - switch one on'));
 	var ss = validateSsid(c.ssid);
 	if (ss) errors.push(ss);
-	if (CHANNELS_24.indexOf(c.channel) < 0) errors.push(_('Channel must be 1-13'));
+	/* 0: automatic */
+	if (c.channel !== 0 && CHANNELS_24.indexOf(c.channel) < 0) errors.push(_('Channel must be 1-13'));
 	if (c.channel5 !== 0 && CHANNELS_5.indexOf(c.channel5) < 0) errors.push(_("5 GHz channel %s isn't supported").format(c.channel5));
 	if (c.txPower !== 0 && TX_POWERS.indexOf(c.txPower) < 0) errors.push(_("Transmit power %s dBm isn't one of the choices").format(c.txPower));
 	if (!(isInt(c.maxClients) && c.maxClients >= 1 && c.maxClients <= MAX_CLIENTS)) errors.push(_('Max devices must be 1-%d').format(MAX_CLIENTS));

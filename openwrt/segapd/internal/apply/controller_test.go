@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
@@ -331,5 +332,60 @@ func TestTickFollowsUplinks(t *testing.T) {
 	}
 	if !f.HasCall("ip route flush table 61101") || f.HasCall("wifi reload") || f.HasCall("fw4") {
 		t.Fatalf("calls:\n%s", calls(f))
+	}
+}
+
+// SegAP's access point is off while its radio is (GL's repeater restarts all Wi-Fi for an enabled one that never
+// comes), and on again once the radio is.
+func TestTickFollowsARadioSwitchedOff(t *testing.T) {
+	f, c, _ := newController(t)
+	c.Init()
+	applyCfg(t, c, two(""), 0)
+	tick := func() {
+		for i := 0; i < 30; i++ {
+			c.Tick()
+		}
+	}
+	f.Reset()
+	tick()
+	if f.HasCall("wifi reload") {
+		t.Fatalf("no change, but:\n%s", calls(f))
+	}
+	for _, off := range []bool{true, false} {
+		cmd, want := "delete wireless.radio0.disabled", ""
+		if off {
+			cmd, want = "set wireless.radio0.disabled='1'", "1"
+		}
+		if err := f.ExecInput(cmd+"\ncommit wireless\n", "uci", "batch"); err != nil {
+			t.Fatal(err)
+		}
+		f.Reset()
+		tick()
+		if got := uciValue(f, "wireless", "segap_ap_2g", "disabled"); got != want {
+			t.Errorf("radio off %v: segap_ap_2g disabled %q\n%s", off, got, calls(f))
+		}
+		if got := uciValue(f, "wireless", "segap_ap_5g", "disabled"); got != "" {
+			t.Errorf("radio off %v: segap_ap_5g disabled %q", off, got)
+		}
+	}
+}
+
+// A start that fails half-way is undone: no access point stays on the air without DHCP and rules.
+func TestFailedStartIsUndone(t *testing.T) {
+	f, c, _ := newController(t)
+	c.Init()
+	f.Files["/etc/segap/config.json"] = []byte(two(""))
+	f.Queries["ubus call network.wireless status"] = `{"radio0":{"interfaces":[{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}}]}}`
+	c.Engine.WifiWait = time.Nanosecond
+	c.Engine.Sleep = func(time.Duration) {}
+	if err := c.Start(); err == nil || !strings.Contains(err.Error(), "didn't come back") {
+		t.Fatal(err)
+	}
+	if c.Running() || ownCount(f, "wireless") != 0 || ownCount(f, "firewall") != 0 {
+		t.Fatalf("left behind: running %v\n%s", c.Running(), f.UCI.Show("wireless"))
+	}
+	delete(f.Queries, "ubus call network.wireless status")
+	if err := c.Start(); err != nil || !c.Running() || ownCount(f, "wireless") == 0 {
+		t.Fatalf("a later start: %v", err)
 	}
 }

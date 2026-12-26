@@ -41,7 +41,7 @@ fun HotspotProfile.summary(rootAvailable: Boolean?): String {
         EngineMode.SHIZUKU -> false
         else -> rootAvailable == true
     }
-    val radio = if (band5 && !onRoot) "channel ${if (channel5 == 0) "auto" else channel5} (5 GHz)" else "channel $channel"
+    val radio = if (band5 && !onRoot) "channel ${if (channel5 == 0) "auto" else channel5} (5 GHz)" else "channel ${if (channel == 0) "auto" else channel}"
     return "$ssid · $radio" + when (engineMode) {
         EngineMode.ROOT -> " · root"
         EngineMode.SHIZUKU -> " · Shizuku"

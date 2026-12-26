@@ -37,11 +37,11 @@ const METHODS = {
 	status:     { ctl: 'status',     args: null,                         timeout: 10000 },
 	config_get: { ctl: 'config-get', args: null,                         timeout: 10000 },
 	validate:   { ctl: 'validate',   args: { config: {} },               timeout: 10000 },
-	apply:      { ctl: 'apply',      args: { config: {}, rollbackS: 0 }, timeout: 45000 },
+	apply:      { ctl: 'apply',      args: { config: {}, rollbackS: 0 }, timeout: 200000 },
 	confirm:    { ctl: 'confirm',    args: { token: '' },                timeout: 10000 },
-	rollback:   { ctl: 'rollback',   args: null,                         timeout: 45000 },
-	start:      { ctl: 'start',      args: null,                         timeout: 45000 },
-	stop:       { ctl: 'stop',       args: null,                         timeout: 45000 },
+	rollback:   { ctl: 'rollback',   args: null,                         timeout: 200000 },
+	start:      { ctl: 'start',      args: null,                         timeout: 200000 },
+	stop:       { ctl: 'stop',       args: null,                         timeout: 200000 },
 	logs:       { ctl: 'logs',       args: { lines: 0 },                 timeout: 10000 },
 
 	/* HaLow boards on USB (P2) */

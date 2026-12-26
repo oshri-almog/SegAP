@@ -101,6 +101,9 @@ func (f *Fake) Spawn(argv ...string) (int, error) {
 	return 999 + f.nextPID, nil
 }
 
+// SpawnLow is Spawn (the priority is not recorded).
+func (f *Fake) SpawnLow(argv ...string) (int, error) { return f.Spawn(argv...) }
+
 func (f *Fake) ExecInput(stdin string, argv ...string) error {
 	f.Calls = append(f.Calls, ShellLine(argv)+" <<'EOF'\n"+ensureNL(stdin)+"EOF")
 	if err := f.failure(argv); err != nil {
