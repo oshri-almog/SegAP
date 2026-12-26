@@ -216,6 +216,17 @@ describe("a mesh of two gateways and two points", () => {
     expect((await mesh()).status).toBe("applied");
   });
 
+  it("warns of a unit that is no member (any more) but runs the mesh", async () => {
+    const { t, ids } = net;
+    const warned = async (over: Record<string, unknown>) =>
+      ((await t.api("POST", `/api/v1/meshes/${meshId}/plan`, { doc: doc({ pass: "••••••", ...over }) })).json as MeshPlan).warnings.filter((w) => w.includes("is not a member but runs"));
+    const without = doc().members.filter((m) => m.nodeId !== ids["sta2"]);
+    expect(await warned({})).toEqual([]);
+    expect(await warned({ members: without })).toEqual([expect.stringMatching(/^halow-sta-2 is not a member.*points can still use it/)]);
+    // another password: it can't join any more
+    expect(await warned({ members: without, pass: "another-pass-123" })).toEqual([]);
+  });
+
   it("refuses an edit from an old revision", async () => {
     const r = await net.t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ pass: "••••••" }), baseRev: 7 });
     expect(r.status).toBe(409);

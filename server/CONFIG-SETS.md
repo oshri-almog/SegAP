@@ -169,7 +169,8 @@ place: the points first with the longer revert timer, the gateways last with the
 the gateways, then the points, only once every unit is back and shows the change; if anything fails it stops
 confirming and every unit goes back by itself, and the server goes back to the passwords it stored with that
 configuration (matched by the unit's own `rev`). Units not changing are `unchanged`. A member removed from the mesh
-keeps its configuration (the server stops managing its mesh keys). In `node_job_units` the gateways are role `ap` and
+keeps its configuration (the server stops managing its mesh keys): it stays in the mesh, and the plan warns of every unit
+that is no member but runs the mesh. In `node_job_units` the gateways are role `ap` and
 the points `station` (`data.meshRole`), so the job pages show them as a network job's. When no member changes, the
 revision is marked applied without a job (`{ jobId: null }`).
 

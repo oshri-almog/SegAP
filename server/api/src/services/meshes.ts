@@ -199,6 +199,17 @@ async function planFor(ctx: Ctx, doc: MeshDoc, meshId: string | null, o: { stric
         `an admin approves ${d.name} on the unit's page once it is reached through it`);
     }
   }
+  // a unit that is no member but runs this mesh (a removed member keeps its configuration): it stays in it
+  const others = await many<{ id: string; name: string }>(ctx.db,
+    "SELECT id, coalesce(name, hostname) AS name FROM nodes WHERE halow_mode IN ('gate', 'mesh') AND NOT (id = ANY($1::uuid[])) ORDER BY 2", [[...memberIds]]);
+  for (const n of others) {
+    const h = (await storedConfig(ctx, n.id))?.["halow"] as J | undefined;
+    if (!h || !String(h["mode"]).startsWith("mesh") || h["ssid"] !== doc.ssid || h["channel"] !== doc.channel || !!h["open"] !== doc.open) continue;
+    if (!doc.open && h["pass"] !== doc.pass) continue;
+    plan.warnings.push(`${n.name} is not a member but runs this mesh (a member that was removed keeps its settings): ` +
+      (h["mode"] === "mesh_gw" ? "points can still use it as their gateway, and a change of the mesh can fail" : "it stays in the mesh") +
+      ". Change its HaLow mode on its page, or give the mesh a new password");
+  }
   plan.ok = !plan.problems.length && plan.units.every((u) => !u.problems.length);
   plan.timers = meshTimers(plan.units.filter((u) => u.role === "point").length);
   return { plan, rows };
