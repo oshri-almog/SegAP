@@ -110,6 +110,8 @@ type Plan struct {
 	Bands     []BandAP   `json:"bands"`
 	Wireless  []Section  `json:"wireless"`
 	RadioOpts []RadioOpt `json:"radioOpts,omitempty"`
+	// WifiFiles are the password and VLAN lists hostapd reads (WifiDir).
+	WifiFiles []WifiFile `json:"wifiFiles,omitempty"`
 	// RadioOrig are the router's own settings of the radios SegAP manages (restored on stop).
 	RadioOrig   map[string]RadioSettings `json:"radioOrig,omitempty"`
 	Firewall    []Section                `json:"firewall"`
@@ -127,6 +129,19 @@ type Plan struct {
 	Problems    []config.Problem         `json:"problems,omitempty"`
 	// Acl is the access policy's share as rendered (nil: the config has none).
 	Acl *AclPlan `json:"acl,omitempty"`
+}
+
+// WifiDir holds each access point's password list (<ifname>.psk) and VLAN list (<ifname>.vlan). SegAP writes them
+// itself: netifd makes its own from the wifi-station and wifi-vlan sections, but loses those when another interface
+// of the radio disappears (GL's repeater deletes the uplink's section while it reconnects), and the network then
+// refuses every device. The sections stay: a password that changes there makes `wifi reload` restart the radio.
+const WifiDir = "/etc/segap-wifi"
+
+// WifiFile is one of them.
+type WifiFile struct {
+	Path  string `json:"path"`
+	Radio string `json:"radio"`
+	Text  string `json:"text"`
 }
 
 // BandAP is SegAP's access point on one band.

@@ -113,6 +113,19 @@ function M.parseLeases(text)
 	return out
 end
 
+-- refreshRadios re-reads which radios are switched off in the router's settings into si and says whether that changed.
+function M.refreshRadios(sys, si)
+	local w = sys:query({ "uci", "-q", "show", "wireless" })
+	if not w then return false end
+	local changed = false
+	for _, now in ipairs(M.radiosFromUCI(uci.parseShow(w))) do
+		for _, r in ipairs(si.radios or {}) do
+			if r.name == now.name and r.disabled ~= now.disabled then r.disabled, changed = now.disabled, true end
+		end
+	end
+	return changed
+end
+
 function M.radiosFromUCI(sections)
 	local radios = {}
 	for _, s in ipairs(sections) do

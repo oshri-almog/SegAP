@@ -66,7 +66,9 @@ answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-bo
 [`usb.pair`](#usbpair-prepare-a-board-for-management-over-its-usb-console) op), `"node.tunnel"` (node.http through a
 HaLowRouter unit's tunnel: see [Tunnels](#tunnels-cap-nodetunnel)), `"node.confirm"` (the agent holds confirms the
 server signed in advance: see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)) and `"node.blob"` (firmware
-images handed to the agent in pieces: see [Firmware images from the server](#firmware-images-from-the-server-cap-nodeblob)).
+images handed to the agent in pieces: see [Firmware images from the server](#firmware-images-from-the-server-cap-nodeblob)). `"radio.auto24"`: the configuration's 2.4 GHz `channel` may be 0
+(automatic) and `keepWidth24: true` (the radio's own 2.4 GHz width; `bandwidth40` is then not used). A device without it
+refuses channel 0, so a configuration set leaves it the channel it has.
 
 `configRev`: lowercase hex SHA-256 of the app's `config.json` text as `ConfigStore.toJson(config).toString()`
 (no indentation). The server compares it with its latest revision and fetches the config when they differ. It
@@ -109,7 +111,8 @@ Sent right after `welcome`, then every `intervalS` (every `watchIntervalS` while
   } ] }
 ```
 
-- `seq` increases by one per `tel` the app creates (also while offline); the server drops duplicates.
+- `seq` increases by one per `tel` the app creates (also while offline); the server drops duplicates (a number it has already
+  passed, and a `time` not after the last one's: an agent that lost its counter goes on being heard).
 - `engine.state`: STOPPED, STARTING, RUNNING, FAILED, UNKNOWN. `backend`: ROOT, SHIZUKU or null.
 - `battery`, `location`: null when unknown/not allowed. `location` only when `telemetry.location` is true.
 - `rc32[].ip`: the board's address on the link; `phoneIp`: the phone's own address on it (both null when
@@ -168,7 +171,7 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 | `node.http` | see below | see below |
 | `usb.pair` | see below (cap `usb.pair`) | see below |
 | `node.confirm.arm` / `node.confirm.cancel` | see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm) (cap `node.confirm`) | see there |
-| `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes) |
+| `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes). Also when the board refuses the login of a phone or router an admin approved for it (it was plugged in there since), at most every 10 minutes |
 
 ### `node.http`: relay an HTTP call to a HaLowRouter board
 

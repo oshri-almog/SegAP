@@ -471,7 +471,13 @@ Ctl.tick = locked(function(self)
 		self:trackClients()
 		self:followTailscale()
 	end
-	if self.tickN % 10 == 0 then self.engine:ensureNft() end
+	if self.tickN % 10 == 0 then
+		self.engine:ensureNft()
+		self.engine:ensureWifi(self.uptime())
+	end
+	if self.tickN % 30 == 0 and self.si and collect.refreshRadios(self.sys, self.si) then
+		self:reapplyLocked("a radio was switched on or off")
+	end
 end)
 
 function Ctl:refreshUplinks()

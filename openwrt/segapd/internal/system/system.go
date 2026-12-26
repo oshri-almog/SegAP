@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +39,8 @@ type System interface {
 	// Spawn starts a command in the background (its own session, no stdio) and returns its pid without waiting
 	// for it: a DHCP client, a ping.
 	Spawn(argv ...string) (int, error)
+	// SpawnLow is Spawn at a lower CPU priority: Tailscale, whose sign-in keeps a small router busy for a minute.
+	SpawnLow(argv ...string) (int, error)
 	// Readlink is a symlink's target (/sys/class/net/<dev> -> its device path).
 	Readlink(path string) (string, error)
 }
@@ -107,14 +111,43 @@ func (Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/etc/segap/") || strings.HasPrefix(path, "/var/run/segap/") {
 		mode = 0o600
 	}
+	// hostapd's password and VLAN lists: hostapd runs as the user network (as root on an older OpenWrt).
+	gid := -1
+	if strings.HasPrefix(path, "/etc/segap-wifi/") {
+		mode = 0o600
+		if gid = groupID("network"); gid >= 0 {
+			mode = 0o640
+		}
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, mode); err != nil {
 		return err
+	}
+	if gid >= 0 {
+		if err := os.Chown(tmp, 0, gid); err != nil {
+			return err
+		}
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// groupID is a group's number from /etc/group, -1 when there is none.
+func groupID(name string) int {
+	data, err := os.ReadFile("/etc/group")
+	if err != nil {
+		return -1
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		if f := strings.Split(l, ":"); len(f) >= 3 && f[0] == name {
+			if id, err := strconv.Atoi(f[2]); err == nil {
+				return id
+			}
+		}
+	}
+	return -1
 }
 
 func (Real) Remove(path string) error {
@@ -184,6 +217,24 @@ func (l Logged) Exec(argv ...string) error {
 func (l Logged) ExecInput(stdin string, argv ...string) error {
 	l.Logf("run: %s (%d input lines)", ShellLine(argv), strings.Count(stdin, "\n"))
 	return l.System.ExecInput(stdin, argv...)
+}
+
+// SpawnLow forks from a thread at the lower priority, which the child and all its threads inherit.
+func (r Real) SpawnLow(argv ...string) (int, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if syscall.Setpriority(syscall.PRIO_PROCESS, 0, lowNice) == nil {
+		defer func() { _ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, 0) }()
+	}
+	return r.Spawn(argv...)
+}
+
+// lowNice is the nice value of SpawnLow's commands.
+const lowNice = 10
+
+func (l Logged) SpawnLow(argv ...string) (int, error) {
+	l.Logf("run: %s &", ShellLine(argv))
+	return l.System.SpawnLow(argv...)
 }
 
 func (l Logged) Spawn(argv ...string) (int, error) {

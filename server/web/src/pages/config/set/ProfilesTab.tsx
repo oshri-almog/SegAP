@@ -5,7 +5,7 @@
  * (each device keeps its choice) or one of the set's.
  */
 import {
-  ActionIcon, Alert, Badge, Button, Chip, Drawer, Group, NumberInput, Select, SegmentedControl, Stack, Table, Text, TextInput, Tooltip,
+  ActionIcon, Alert, Badge, Button, Drawer, Group, NumberInput, Select, SegmentedControl, Stack, Table, Text, TextInput, Tooltip,
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
@@ -38,7 +38,7 @@ function previewDevices(view: SetTabProps["view"]): FillIns[] {
 /** Which of the set's defaults override a profile's fields on every device. */
 function forcedByDefaults(d: FleetDefaults): string[] {
   const names: Record<string, string> = {
-    engineMode: "engine", wifiMode: "own Wi-Fi", macMode: "MAC address", txPower: "transmit power", bandwidth40: "2.4 GHz width", bands: "bands",
+    engineMode: "engine", wifiMode: "own Wi-Fi", macMode: "MAC address", txPower: "transmit power", bandwidth40: "2.4 GHz width", keepWidth24: "2.4 GHz width", bands: "bands",
     width5: "5 GHz width", maxClients: "max devices", strictIsolation: "isolation", hidden: "hidden network",
   };
   return Object.keys(d).filter((k) => k in names && d[k as keyof FleetDefaults] !== undefined).map((k) => names[k]!);
@@ -181,38 +181,37 @@ function ProfileForm({
           w={160}
         />
       </Group>
-      <Stack gap={4}>
-        <Text size="sm" fw={500}>
-          Channel (2.4 GHz)
-        </Text>
-        <Chip.Group value={String(p.channel)} onChange={(v) => canEdit && set({ channel: Number(v) })}>
-          <Group gap={4}>
-            {CHANNELS_24GHZ.map((c) => (
-              <Chip key={c} value={String(c)} size="xs" disabled={readOnly}>
-                {c}
-              </Chip>
-            ))}
-          </Group>
-        </Chip.Group>
-        <Hint>1, 6 and 11 don't overlap each other.</Hint>
-      </Stack>
+      <Group gap="md" align="flex-end" wrap="wrap">
+        <Select
+          label="Channel (2.4 GHz)"
+          data={[{ value: "0", label: "Auto" }, ...CHANNELS_24GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+          value={String(p.channel)}
+          onChange={(v) => set({ channel: Number(v ?? 0) })}
+          allowDeselect={false}
+          readOnly={readOnly}
+          w={240}
+        />
+        <Select
+          label="Channel width (2.4 GHz)"
+          data={[
+            { value: "radio", label: "As the radio is set" },
+            { value: "20", label: "20 MHz" },
+            { value: "40", label: "40 MHz" },
+          ]}
+          value={p.keepWidth24 ? "radio" : p.bandwidth40 ? "40" : "20"}
+          onChange={(v) => set({ bandwidth40: v === "40", keepWidth24: v === "radio" ? true : undefined })}
+          allowDeselect={false}
+          readOnly={readOnly}
+          w={220}
+        />
+      </Group>
+      <Hint>
+        Auto: each device picks a quiet channel when its hotspot starts. 1, 6 and 11 don't overlap each other. As the radio is set: a router keeps its radio's width, a phone uses
+        its usual 20 MHz. Devices with an older SegAP keep their current channel, and 20 MHz, until they are updated.
+      </Hint>
 
       <SectionLabel>Radio</SectionLabel>
       <Group gap="md" align="flex-start" wrap="wrap">
-        <Stack gap={4}>
-          <Text size="sm" fw={500}>
-            Channel width (2.4 GHz)
-          </Text>
-          <SegmentedControl
-            value={p.bandwidth40 ? "40" : "20"}
-            onChange={(v) => set({ bandwidth40: v === "40" })}
-            data={[
-              { value: "20", label: "20 MHz" },
-              { value: "40", label: "40 MHz" },
-            ]}
-            disabled={readOnly}
-          />
-        </Stack>
         <Select
           label="Transmit power"
           data={[{ value: "0", label: "Maximum" }, ...TX_POWERS.map((x) => ({ value: String(x), label: `${x} dBm` }))]}
@@ -366,7 +365,7 @@ export function ProfilesTab({ draft, onChange, canEdit, view }: SetTabProps) {
             header: "Radio",
             render: (p) => (
               <Text size="sm">
-                {p.band5 ? `5 GHz ch ${p.channel5 || "auto"}` : `2.4 GHz ch ${p.channel}`}
+                {p.band5 ? `5 GHz ch ${p.channel5 || "auto"}` : `2.4 GHz ch ${p.channel || "auto"}`}
                 {p.bands ? ` · routers ${p.bands.map((b) => (b === "2g" ? "2.4" : "5")).join(" + ")} GHz` : ""}
                 {p.txPower ? ` · ${p.txPower} dBm` : ""}
               </Text>

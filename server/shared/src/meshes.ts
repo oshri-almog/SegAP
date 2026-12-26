@@ -49,7 +49,7 @@ export const meshDocSchema = z.object({
   channel: z.number().int().min(1).max(51),
   bw: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]),
   /** The mesh ID (halow.ssid on every member). */
-  ssid: z.string().min(1).max(32),
+  ssid: z.string().min(1).max(32).refine((s) => new TextEncoder().encode(s).length <= 32, "at most 32 bytes (letters outside English take 2 to 4 each)"),
   /** WPA3-SAE password, the mask (keep the stored one), `{ generate: true }`, or null with `open`. */
   pass: z.union([z.string().regex(/^[\x20-\x7e]{8,63}$/, "8-63 printable characters"), z.literal(SECRET_MASK), z.object({ generate: z.literal(true) }).strict()]).nullable(),
   open: z.boolean(),

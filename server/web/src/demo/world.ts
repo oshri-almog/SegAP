@@ -5,7 +5,7 @@
  *
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
-import type { AuditEntry, Enrollment, FirmwareImage, JobKind, Settings, Site, User } from "@segap/shared";
+import type { AuditEntry, DeviceSummary, Enrollment, FirmwareImage, JobKind, Settings, Site, User } from "@segap/shared";
 import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
@@ -199,6 +199,8 @@ export interface DemoPending {
 const isObjRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export interface World {
+  /** The config set a device follows, as its summary shows it (set by the demo's config sets). */
+  configSetOf?: (p: PhoneModel) => DeviceSummary["configSet"];
   /** When it was built (ms). */
   t0: number;
   signedIn: boolean;

@@ -21,6 +21,8 @@ export interface SetDevice {
   mac4: string;
   /** Its site's name ({site}), or null. */
   site: string | null;
+  /** It takes an automatic 2.4 GHz channel and keepWidth24 (the cap radio.auto24); absent: yes. */
+  auto24?: boolean;
 }
 
 /** What the set's schedules decide now: networks on or off by their windows, the profile of an open profile window. */
@@ -59,9 +61,9 @@ export const EMPTY_MANAGED: SetManaged = { profiles: [], networks: [], blocked: 
 /** Settings a profile holds (Models.kt); the optional ones are left out when unset. */
 const SETTING_KEYS = [
   "ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5",
-  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5",
+  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5", "keepWidth24",
 ] as const;
-const OPTIONAL_KEYS = ["engineMode", "bands", "width5"] as const;
+const OPTIONAL_KEYS = ["engineMode", "bands", "width5", "keepWidth24"] as const;
 /** Radio and app defaults (fleetDefaultsSchema) that go into the settings in effect and every profile. */
 const DEFAULT_KEYS = ["engineMode", "wifiMode", "macMode", "txPower", "bandwidth40", "maxClients", "strictIsolation", "hidden"] as const;
 const ROUTER_DEFAULT_KEYS = ["bands", "width5"] as const;
@@ -140,6 +142,7 @@ function changedFields(a: Json, b: Json, labels: Record<string, string>, skip: r
 export function applySet(input: ApplySetInput): ApplySetResult {
   const { doc, device } = input;
   const router = device.platform === "openwrt";
+  const auto24 = device.auto24 !== false;
   const fx = input.schedules ?? { networks: {}, profile: null };
   const before = clone(input.config) ?? {};
   const c: Json = clone(input.config) ?? {};
@@ -231,10 +234,15 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     const prev = idx >= 0 ? profiles[idx]! : null;
     const ssid = fillSsid(sp.ssid, device);
     if (ssidBytes(ssid) > 32) problems.push(`profile "${sp.name}": the network name "${ssid}" is longer than 32 bytes once filled in`);
+    // an older version refuses an automatic 2.4 GHz channel: it keeps the channel it has until it is updated
+    const had = prev?.["channel"] ?? c["channel"];
+    const channel = sp.channel !== 0 || auto24 ? sp.channel : typeof had === "number" && had >= 1 && had <= 13 ? had : 6;
     const next: Json = {
-      ...(prev ?? {}), id: sp.id, name: sp.name, ssid, channel: sp.channel, hidden: sp.hidden, maxClients: sp.maxClients,
+      ...(prev ?? {}), id: sp.id, name: sp.name, ssid, channel, hidden: sp.hidden, maxClients: sp.maxClients,
       strictIsolation: sp.strictIsolation, band5: sp.band5, channel5: sp.channel5, txPower: sp.txPower, bandwidth40: sp.bandwidth40,
     };
+    if (sp.keepWidth24 && auto24) next["keepWidth24"] = true;
+    else delete next["keepWidth24"];
     if (!prev) {
       for (const k of ["iface", "bssid"] as const) if (c[k] !== undefined) next[k] = clone(c[k]);
     }
@@ -257,9 +265,35 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   const dkeys = [...DEFAULT_KEYS, ...(router ? ROUTER_DEFAULT_KEYS : [])].filter((k) => defaults[k] !== undefined);
   const applyDefaults = (o: Json) => {
     for (const k of dkeys) o[k] = clone(defaults[k]);
+    if (defaults["keepWidth24"] === true && auto24) o["keepWidth24"] = true;
+    else if (defaults["bandwidth40"] !== undefined) delete o["keepWidth24"];
   };
-  applyDefaults(c);
-  for (const p of profiles) applyDefaults(p);
+  // The device's own values under a default are kept in `managed`: they come back when the set drops the default
+  // (unless the setting was changed on the device since).
+  const overridden: NonNullable<SetManaged["overridden"]> = {};
+  const same = (a: unknown, b: unknown) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
+  let restored = 0;
+  const withDefaults = (o: Json, key: string) => {
+    const was = input.managed.overridden?.[key] ?? {};
+    for (const [k, v] of Object.entries(was)) {
+      if (!same(o[k], v.forced)) continue;
+      if (same(v.own, v.forced)) continue;
+      if (v.own === null || v.own === undefined) delete o[k];
+      else o[k] = clone(v.own);
+    }
+    const own: Json = { ...o };
+    applyDefaults(o);
+    const kept: Record<string, { own: unknown; forced: unknown }> = {};
+    for (const k of [...dkeys, "keepWidth24"]) if (!same(own[k], o[k])) kept[k] = { own: clone(own[k]) ?? null, forced: clone(o[k]) ?? null };
+    if (Object.keys(kept).length > 0) overridden[key] = kept;
+    restored += Object.keys(was).filter((k) => !(k in kept)).length;
+  };
+  withDefaults(c, "");
+  for (const p of profiles) {
+    if (isFleetId(p["id"])) applyDefaults(p);
+    else withDefaults(p, str(p["id"]));
+  }
+  if (restored > 0) summary.push("the device's own settings are back where the set no longer has a default");
 
   /* 5. the profile in use (a schedule's, the set's, else the device's own; the first one when its choice was removed) */
   const cur = str(c["activeProfile"]);
@@ -271,11 +305,14 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     profiles.push(p);
     ids.push("p1");
   }
+  const own = input.managed.ownProfile;
   let target: string | null = null;
   if (fx.profile && ids.includes(fx.profile)) target = fx.profile;
   else if (doc.activeProfile && ids.includes(doc.activeProfile)) target = doc.activeProfile;
   else if (ids.includes(cur)) target = cur;
-  else if (removedProfiles.has(cur) || (cur === "" && removedProfiles.size > 0)) target = ids[0] ?? null;
+  else if (removedProfiles.has(cur) || (cur === "" && removedProfiles.size > 0)) target = own && ids.includes(own) ? own : ids[0] ?? null;
+  const inUse = target ?? cur;
+  const ownProfile = !isFleetId(inUse) ? undefined : !isFleetId(cur) && ids.includes(cur) ? cur : own && ids.includes(own) ? own : undefined;
   if (target !== null && (target !== cur || isFleetId(target))) {
     const p = profiles.find((x) => x["id"] === target)!;
     for (const k of SETTING_KEYS) if (p[k] !== undefined) c[k] = clone(p[k]);
@@ -408,6 +445,8 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     networks: setNets.map((n) => n.id).filter((id) => groups.some((g) => g["id"] === id)),
     blocked: setBlocked,
     fixed: appliedFixed,
+    ...(ownProfile ? { ownProfile } : {}),
+    ...(Object.keys(overridden).length > 0 ? { overridden } : {}),
   };
   const changed = canonicalJson(before) !== canonicalJson(c);
   return { config: c, problems, managed, summary: changed ? summary : [], changed };

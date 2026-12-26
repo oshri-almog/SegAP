@@ -149,6 +149,13 @@ export interface EngineSummary {
   channel: number | null;
 }
 
+/** A profile on a device; `fromSet`: it comes from the config set the device follows (else the device's own). */
+export interface DeviceProfileRef {
+  id: string;
+  name: string;
+  fromSet: boolean;
+}
+
 /** A SegAP device: a phone (the app, platform "android") or a router (segapd, platform "openwrt"). */
 export interface DeviceSummary {
   id: string;
@@ -176,6 +183,14 @@ export interface DeviceSummary {
   /** Networks (group ids) whose node an admin logged out: automatic login leaves them until one is logged in again. */
   tsLoginPaused: string[];
   engine: EngineSummary | null;
+  /** The hotspot profiles of its latest configuration, in its order. */
+  profiles: DeviceProfileRef[];
+  /** The profile in use there (also while the hotspot is off); null without one. */
+  activeProfileId: string | null;
+  /** The config set whose items it holds; `choosesProfile`: the set (or an open schedule window of it) picks the profile in use. */
+  configSet: { id: string; name: string; choosesProfile: boolean } | null;
+  /** It takes an automatic 2.4 GHz channel and "as the radio is set" as the width (the cap radio.auto24). */
+  auto24: boolean;
   clientCount: number;
   rc32Count: number;
   battery: { pct: number | null; charging: boolean | null; tempC: number | null } | null;

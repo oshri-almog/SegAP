@@ -13,7 +13,7 @@ import { sha256 } from "../crypto.js";
 import { exec, one } from "../db.js";
 import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
-import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
+import { giveRefusedLogins, phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { deliverShare } from "../services/policy.js";
 import { atHello } from "../services/addressing.js";
 import { atHello as setAtHello, noteDeviceConfig } from "../services/configsets.js";
@@ -75,6 +75,8 @@ class AgentSession {
   private welcomed = false;
   private closed = false;
   private lastSeq: number | null = null;
+  /** The device's own time of the last report stored. */
+  private lastTime = 0;
   /** devices.connected_at as this connection's `hello` set it: a newer connection of the phone sets another. */
   private connectedAt: string | null = null;
   /** What the server's log calls it: "router" (platform openwrt) once `hello` said so, else "device". */
@@ -153,9 +155,11 @@ class AgentSession {
         return;
       }
       case "tel": {
-        // a resend of something already stored; far below means the app's counter was reset (reinstall): take it
-        if (this.lastSeq !== null && m.seq <= this.lastSeq && this.lastSeq - m.seq < 1000) return;
+        // a resend of something already stored: not when it is far below (a reinstalled app) or newer than the last one
+        // stored (a router that could not save its counter: a full flash, a power cut)
+        if (this.lastSeq !== null && m.seq <= this.lastSeq && this.lastSeq - m.seq < 1000 && m.time <= this.lastTime) return;
         this.lastSeq = m.seq;
+        this.lastTime = m.time;
         const res = await ctx.ingest.enqueue(this.deviceId, () => ctx.ingest.ingest(this.deviceId, m, true));
         await exec(ctx.db, "UPDATE devices SET last_seq = $2 WHERE id = $1", [this.deviceId, m.seq]);
         void ctx.live.pushDevice(this.deviceId);
@@ -164,6 +168,8 @@ class AgentSession {
         // per-network Tailscale nodes (every live report, none included: episodes end when a node is not reported) and
         // their automatic login (tsnodes.ts), never awaited here
         tsNodes(ctx).onTelemetry(this.deviceId, m.ts ?? []);
+        void giveRefusedLogins(ctx.db, ctx.ring, ctx.agents, this.deviceId, m.rc32, ctx.log)
+          .catch((e) => ctx.log?.warn({ err: e, deviceId: this.deviceId }, "giving a unit's login failed"));
         return;
       }
       case "tel.batch": {
@@ -217,11 +223,11 @@ class AgentSession {
     }
     this.conn.caps = m.caps;
     // the device may have been removed (or its token replaced) since the upgrade
-    const row = await one<{ name: string; last_seq: number | null; connected_at: string; platform: string }>(ctx.db,
+    const row = await one<{ name: string; last_seq: number | null; last_time: number | null; connected_at: string; platform: string }>(ctx.db,
       `UPDATE devices SET online = true, connected_at = now(), last_seen_at = now(), app_version = $2, app_code = $3,
               model = coalesce($4, model), android = coalesce($5, android), root = coalesce($6, root), caps = $7,
               os = coalesce($9, os), arch = coalesce($10, arch), mac = coalesce($11, mac)
-        WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, connected_at::text AS connected_at, platform`,
+        WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, (last_tel->>'time')::float8 AS last_time, connected_at::text AS connected_at, platform`,
       // the platform is the enrollment's: a hello never changes it (it decides who may get Tailscale keys)
       [this.deviceId, m.app.version, m.app.code ?? null, m.device.model ?? null, m.device.android ?? null, m.device.root ?? null, m.caps,
         this.tokenHash, m.device.os ?? null, m.device.arch ?? null, m.device.mac?.toLowerCase() ?? null]);
@@ -238,6 +244,7 @@ class AgentSession {
     }
     ctx.agents.removePending(this.conn);
     this.lastSeq = row.last_seq;
+    this.lastTime = row.last_time ?? 0;
     this.connectedAt = row.connected_at;
     this.registered = true;
     ctx.agents.add(this.conn);

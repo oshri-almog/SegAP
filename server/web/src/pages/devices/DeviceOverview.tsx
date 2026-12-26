@@ -1,6 +1,5 @@
-import { Anchor, Badge, Button, Grid, Group, Paper, Select, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
-import { modals } from "@mantine/modals";
-import { IconAlertTriangle, IconExternalLink, IconPlayerPlay, IconPlayerStop, IconUsb } from "@tabler/icons-react";
+import { Anchor, Badge, Grid, Group, Paper, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
+import { IconAlertTriangle, IconExternalLink, IconUsb } from "@tabler/icons-react";
 import type { DeviceDetail, DeviceSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useMemo } from "react";
@@ -10,6 +9,7 @@ import { notifySuccess } from "../../api/errors";
 import { qk, useDeviceConfig } from "../../api/hooks";
 import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
+import { HotspotButton, ProfileSelect, offlineTip } from "../../components/hotspotActions";
 import { EngineBadge, Empty, InfoAlert, KeyValue, Mono, OnlineBadge, RelativeTime, SectionCard, SignalText } from "../../components/common";
 import { boardSummary, halowStateText, ifaceName } from "../../lib/halowStatus";
 import {
@@ -27,7 +27,7 @@ import {
   osmLink,
 } from "../../lib/format";
 import { networkCidr } from "../../lib/ipv4";
-import { type PhoneConfig, readPhoneConfig, syncedProfiles } from "../../lib/phoneConfig";
+import { type PhoneConfig, readPhoneConfig } from "../../lib/phoneConfig";
 import { type DeviceTelemetry, type HotspotClient, type Rc32Link, USB_MODE_LABELS, parseDeviceTelemetry } from "../../lib/telemetry";
 import { BatteryText } from "./DevicesPage";
 import { AccessBadges } from "./config/shared";
@@ -41,87 +41,16 @@ import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 // Global config's card (and its helpers) loads with the overview, not with the app.
 const DeviceSetCard = lazy(() => import("./DeviceSetCard").then((m) => ({ default: m.DeviceSetCard })));
 
-function offlineTip(online: boolean, noun: "phone" | "router" = "phone"): string | undefined {
-  return online ? undefined : `The ${noun} is offline: actions need it connected to the server.`;
-}
-
-function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: DeviceTelemetry; config: PhoneConfig | null }) {
-  const qc = useQueryClient();
+function HotspotCard({ device, tel }: { device: DeviceSummary; tel: DeviceTelemetry }) {
   const { isOperator } = useRole();
   const engine = tel.engine;
   const state = engine?.state ?? device.engine?.state ?? null;
-  const running = state === "RUNNING" || state === "STARTING";
-  const profiles = config ? syncedProfiles(config).profiles : [];
-  const activeId = engine?.profileId ?? device.engine?.profileId ?? config?.activeProfile ?? null;
   const noun = deviceNoun(device);
-
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: qk.device(device.id) });
-    void qc.invalidateQueries({ queryKey: qk.deviceConfigAll(device.id) });
-    void qc.invalidateQueries({ queryKey: qk.deviceHistory(device.id) });
-  };
-
-  const hotspot = useMutation({
-    mutationFn: (action: "start" | "stop") => api.post<{ state: string }>(`/devices/${seg(device.id)}/hotspot`, { action }),
-    onSuccess: (r, action) => {
-      notifySuccess(`Hotspot ${action === "start" ? "started" : "stopped"}: ${r.state.toLowerCase()}.`);
-      refresh();
-    },
-  });
-  const profile = useMutation({
-    mutationFn: (profileId: string) => api.post(`/devices/${seg(device.id)}/profile`, { profileId }),
-    onSuccess: () => {
-      notifySuccess(running ? "Profile changed: the hotspot restarts with its settings." : "Profile changed: it is used at the next start.");
-      refresh();
-    },
-  });
-
-  const chooseProfile = (id: string | null) => {
-    if (!id || id === activeId) return;
-    const p = profiles.find((x) => x.id === id);
-    modals.openConfirmModal({
-      title: `Use profile "${p?.name ?? id}"?`,
-      children: (
-        <Text size="sm">
-          {running
-            ? "The hotspot is running: it restarts with this profile's Wi-Fi name, channel and radio settings. Connected devices drop off briefly."
-            : "The hotspot uses this profile at its next start."}
-        </Text>
-      ),
-      labels: { confirm: "Use this profile", cancel: "Cancel" },
-      onConfirm: () => profile.mutate(id),
-    });
-  };
-
-  const stop = () =>
-    modals.openConfirmModal({
-      title: "Stop the hotspot?",
-      children: <Text size="sm">Every device on the {noun}'s networks loses its connection until the hotspot is started again.</Text>,
-      labels: { confirm: "Stop hotspot", cancel: "Cancel" },
-      confirmProps: { color: "red" },
-      onConfirm: () => hotspot.mutate("stop"),
-    });
 
   return (
     <SectionCard
       title={noun === "router" ? "SegAP Wi-Fi" : "Hotspot"}
-      actions={
-        isOperator && (
-          <Tooltip label={offlineTip(device.online, noun)} disabled={device.online} withArrow>
-            <Group gap={6}>
-              {running ? (
-                <Button size="xs" color="red" variant="light" leftSection={<IconPlayerStop size={14} />} onClick={stop} loading={hotspot.isPending} disabled={!device.online}>
-                  Stop
-                </Button>
-              ) : (
-                <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={() => hotspot.mutate("start")} loading={hotspot.isPending} disabled={!device.online}>
-                  Start
-                </Button>
-              )}
-            </Group>
-          </Tooltip>
-        )
-      }
+      actions={isOperator && <HotspotButton device={device} state={state} />}
     >
       <Stack gap="sm">
         <KeyValue
@@ -139,15 +68,11 @@ function HotspotCard({ device, tel, config }: { device: DeviceSummary; tel: Devi
             engine?.iface ? ["Interface", `${engine.iface}${engine.upstream ? ` → ${engine.upstream}` : ""}`] : null,
           ]}
         />
-        <Select
+        <ProfileSelect
+          device={device}
+          state={state}
           label="Profile in use"
           description={isOperator ? "The hotspot settings it runs; edit profiles under Configuration." : undefined}
-          data={profiles.map((p) => ({ value: p.id, label: p.name }))}
-          value={activeId}
-          onChange={chooseProfile}
-          disabled={!isOperator || !device.online || profiles.length === 0 || profile.isPending}
-          placeholder={config ? "No profiles" : "Loading…"}
-          allowDeselect={false}
         />
       </Stack>
     </SectionCard>
@@ -419,7 +344,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
           )}
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 6 }}>
-          <HotspotCard device={device} tel={tel} config={config} />
+          <HotspotCard device={device} tel={tel} />
         </Grid.Col>
         <Grid.Col span={12}>
           <NetworksCard device={device} config={config} clients={tel.clients} />

@@ -714,7 +714,7 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 	}
 	_ = m.Sys.Remove(spec.Log)
 	_ = m.Sys.Remove(spec.Socket)
-	pid, err := m.Sys.Spawn(spec.DaemonArgv()...)
+	pid, err := m.Sys.SpawnLow(spec.DaemonArgv()...)
 	if err != nil {
 		n.err = "can't start tailscaled: " + err.Error()
 		n.nextTry = now.Add(NetRetry)
@@ -992,7 +992,7 @@ func (m *Manager) startUp(n *node, spec render.TsNode, b *Binary, now time.Time)
 		argv = append(argv, "--timeout=600s")
 	}
 	out := spec.RunDir + "/up.json"
-	pid, err := m.Sys.Spawn("sh", "-c", "exec "+system.ShellLine(argv)+" >"+system.ShellLine([]string{out})+" 2>&1")
+	pid, err := m.Sys.SpawnLow("sh", "-c", "exec "+system.ShellLine(argv)+" >"+system.ShellLine([]string{out})+" 2>&1")
 	n.upAt = now
 	if err != nil {
 		n.opErr = err.Error()

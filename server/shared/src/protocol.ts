@@ -358,6 +358,9 @@ export const CAP_NODE_CONFIRM = "node.confirm";
  */
 export const CAP_NODE_BLOB = "node.blob";
 
+/** The 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (`keepWidth24`). */
+export const CAP_AUTO24 = "radio.auto24";
+
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
 

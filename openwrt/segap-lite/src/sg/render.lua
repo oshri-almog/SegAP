@@ -48,7 +48,7 @@ end
 M.UsbTableFirst, M.UsbTableLast, M.UsbPrefFirst, M.UsbPrefLast, M.UsbRouteProto = 61000, 61003, 950, 953, "83"
 M.MainPrefFirst, M.MainPrefLast, M.PrefFirst, M.PrefLast = 941, 948, 961, 968
 M.TableFirst, M.TableLast = 61101, 61108
-M.TsMainIface, M.TsMainTable, M.TsTailnet, M.TsAccessPref = "tailscale0", "52", "100.64.0.0/10", 900
+M.TsMainIface, M.TsMainTable, M.TsTailnet, M.TsAccessPref, M.TsUsbPref = "tailscale0", "52", "100.64.0.0/10", 900, 909
 
 -- ---------------------------------------------------------------- plan helpers
 
@@ -222,19 +222,31 @@ function R:wireless()
 			local s = { config = "wireless", name = ap, type = "wifi-iface", radio = radio.name, opts = {
 				opt("device", radio.name), opt("mode", "ap"), opt("ifname", M.apIfname(band)), opt("ssid", c.ssid),
 				opt("hidden", b01(c.hidden)), opt("maxassoc", tostring(c.maxClients)), opt("isolate", b01(c.strictIsolation)),
-				opt("encryption", "psk2"), opt("key", self.act[1].g.password), opt("dynamic_vlan", "2") } }
+				opt("encryption", "psk2"), opt("key", self.act[1].g.password), opt("dynamic_vlan", "2"),
+				opt("wpa_psk_file", M.WifiDir .. "/" .. M.apIfname(band) .. ".psk"),
+				opt("vlan_file", M.WifiDir .. "/" .. M.apIfname(band) .. ".vlan") } }
+			-- Not left enabled on a radio that is off: GL's repeater waits for every enabled access point and, as this one
+			-- never comes, restarts all Wi-Fi every 20 s.
+			if radio.disabled then s.opts[#s.opts + 1] = opt("disabled", "1") end
 			if #blocked > 0 then
 				s.opts[#s.opts + 1] = opt("macfilter", "deny")
 				s.opts[#s.opts + 1] = list("maclist", table.unpack(blocked))
 			end
 			self.p.wireless[#self.p.wireless + 1] = s
+			local psk, vlan = {}, {}
 			for _, a in ipairs(self.act) do
+				psk[#psk + 1] = ("vlanid=%d 00:00:00:00:00:00 %s\n"):format(a.n, a.g.password)
+				vlan[#vlan + 1] = ("%d %s-v%d\n"):format(a.n, M.apIfname(band), a.n)
 				self.p.wireless[#self.p.wireless + 1] = { config = "wireless", name = ("segap_v_%s_%d"):format(band, a.n),
 					type = "wifi-vlan", radio = radio.name,
 					opts = { opt("iface", ap), opt("name", "v" .. a.n), opt("vid", tostring(a.n)) } }
 				self.p.wireless[#self.p.wireless + 1] = { config = "wireless", name = ("segap_s_%s_%d"):format(band, a.n),
 					type = "wifi-station", radio = radio.name,
 					opts = { opt("iface", ap), opt("key", a.g.password), opt("vid", tostring(a.n)) } }
+			end
+			for _, f in ipairs({ { ".psk", psk }, { ".vlan", vlan } }) do
+				self.p.wifiFiles[#self.p.wifiFiles + 1] = { path = M.WifiDir .. "/" .. M.apIfname(band) .. f[1], radio = radio.name,
+					text = table.concat(f[2]) }
 			end
 			self:radioSettings(band, radio)
 		end
@@ -261,8 +273,9 @@ function R:radioSettings(band, radio)
 	local want = { channel = orig.channel, htmode = orig.htmode, txpower = orig.txpower }
 	local family = U.has(orig.htmode, "HE") and "HE" or "HT"
 	if band == "2g" then
-		want.channel = tostring(c.channel)
-		want.htmode = family .. (c.bandwidth40 and "40" or "20")
+		want.channel = c.channel ~= 0 and tostring(c.channel) or "auto"
+		-- keepWidth24: as the radio is set
+		if not c.keepWidth24 then want.htmode = family .. (c.bandwidth40 and "40" or "20") end
 	else
 		want.channel = c.channel5 ~= 0 and tostring(c.channel5) or "auto"
 		if c.width5 then
@@ -376,6 +389,11 @@ function R:firewall()
 				opt("family", "ipv4"), opt("proto", "all"), opt("target", "ACCEPT") })
 		end
 	end
+	for _, l in ipairs(self:tailnetLinks()) do
+		F[#F + 1] = fw("segap_r_u_" .. l.id .. "_tailnet", "rule", { opt("name", "SegAP USB " .. l.id .. " tailnet"),
+			opt("src", M.usbZoneName(l.id)), opt("dest", "*"), opt("device", M.TsMainIface), opt("direction", "out"),
+			opt("family", "ipv4"), opt("proto", "all"), opt("target", "ACCEPT") })
+	end
 end
 
 function R:fixed(g)
@@ -485,8 +503,20 @@ function R:usbUplink(a, tbl)
 	end
 end
 
+-- tailnetLinks are the plugged-in links with access to the tailnet: boards whose router this router is.
+function R:tailnetLinks()
+	local out = {}
+	for _, l in ipairs(self:usbLinks()) do
+		if l.tailscale and l:isPhone() and self:usbInfo(l.id).mode == "PHONE_ROUTER" then out[#out + 1] = l end
+	end
+	return out
+end
+
 -- the rule of the tailnet access (router's own Tailscale), between P1's and before GL's
 function R:tsRules()
+	for _, l in ipairs(self:tailnetLinks()) do
+		self.p.rules[#self.p.rules + 1] = { pref = M.TsUsbPref, to = M.TsTailnet, iif = self:usbInfo(l.id).iface, table = M.TsMainTable }
+	end
 	for _, a in ipairs(self.act) do
 		-- an allow of the access policy into the tailnet is routed like tailnet access (fw4 passes only what it allows)
 		if a.g.tailscale or self:aclTailnet(a.g.id) then
@@ -753,6 +783,7 @@ function R:nft()
 	for _, a in ipairs(self.act) do
 		if a.g.tailscale or self:aclTailnet(a.g.id) then nets[#nets + 1] = a.g:cidr() end
 	end
+	for _, l in ipairs(self:tailnetLinks()) do U.append(nets, usbOwnNets(self:usbInfo(l.id))) end
 	if #nets > 0 then
 		b[#b + 1] = "\n\t# access to the tailnet through the router's own Tailscale\n"
 		b[#b + 1] = "\tchain srcnat {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n"
@@ -775,8 +806,8 @@ function R:otherWarnings()
 		end
 	end
 	for _, l in ipairs(self.c.usbLinks) do
-		if l.enabled and l:isPhone() and l.tailscale then
-			self:warn("USB link %s: access to the tailnet is not supported on the router yet and is ignored", l:label())
+		if l.enabled and l:isPhone() and l.tailscale and not mainUp then
+			self:warn("USB link %s: the router's own Tailscale isn't running, so the link has no access to the tailnet until it is", l:label())
 		end
 	end
 end
@@ -785,7 +816,7 @@ end
 function M.render(c, si)
 	si = si or {}
 	local r = setmetatable({ c = c, si = si, act = {}, p = {
-		configSha = c:sha(), bands = {}, wireless = {}, radioOpts = {}, radioOrig = {}, firewall = {}, dnsmasqPath = "",
+		configSha = c:sha(), bands = {}, wireless = {}, wifiFiles = {}, radioOpts = {}, radioOrig = {}, firewall = {}, dnsmasqPath = "",
 		dnsmasq = "", nft = "", sets = {}, bridges = {}, ports = {}, rules = {}, tables = {}, routes = {}, groups = {},
 		warnings = {}, problems = {} } }, R)
 	for i, g in ipairs(c.groups) do
@@ -816,6 +847,8 @@ end
 -- uplink zone for the internet), before SegAP's other sections; a client as a destination is an fw4 ipset
 -- segap_acl_c<k> filled by the engine from the DHCP leases (its loadfile and nft). See render/acl.go.
 
+-- hostapd's password and VLAN lists, written by SegAP itself (segapd's render.WifiDir says why)
+M.WifiDir = "/etc/segap-wifi"
 M.AclDir, M.MaxAclSections = "/tmp/segap/acl", 512
 function M.aclName(n) return ("segap_acl_%d"):format(n) end
 function M.aclSetName(k) return ("segap_acl_c%d"):format(k) end

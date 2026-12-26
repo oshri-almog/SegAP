@@ -264,6 +264,19 @@ describe("halow.mesh in a unit's status", () => {
     expect(m.conflicts).toEqual(["two gateways announce number 1", "pool overlap"]);
   });
 
+  it("leaves out that a gateway does not announce itself once the unit hears it announce itself", () => {
+    const said = "a DHCP server at 192.168.150.1 answers on the mesh but does not announce itself (a gateway without a number, older firmware or another router)";
+    const got = (state: string, ip = "192.168.150.1", text = said) => parseMeshStatus({ halow: { mesh: { role: "gw", multi: true, gw_id: 2,
+      gws: [{ id: 1, name: "unit-1", ip, mac: "0e:5e:a1:00:7c:01", prio: 5, inet: true, state, age_s: 1 }],
+      conflict: text, conflicts: [{ kind: "foreign_dhcp", text, since_s: 40 }] } } })!.conflicts;
+    expect(got("fresh")).toEqual([]);
+    expect(got("standby", undefined, "leased from 192.168.150.1, which does not announce itself (gateway number 0 or older firmware)")).toEqual([]);
+    // another server, a gateway not heard any more, another conflict: kept
+    expect(got("fresh", "192.168.150.3")).toEqual([said]);
+    expect(got("stale")).toEqual([said]);
+    expect(got("fresh", undefined, "gateway 1 (unit-1) announces 192.168.150.1, which does not match its number or is used by another unit")).toHaveLength(1);
+  });
+
   it("a gateway, the only gateway, a point without a gateway yet, no mesh at all", () => {
     expect(parseMeshStatus({ halow: { mesh: { role: "gw", multi: true, gw_id: 3, prio: 2, gws: [], conflict: "", conflicts: [] } } }))
       .toMatchObject({ role: "gw", gwId: 3, prio: 2, heard: [], conflicts: [], selectedId: null });
@@ -271,5 +284,25 @@ describe("halow.mesh in a unit's status", () => {
     expect(parseMeshStatus({ halow: { mesh: { role: "point", multi: false, selected: null, selected_id: 0 } } })).toMatchObject({ selectedId: null, selectedIp: null });
     expect(parseMeshStatus({ halow: { mode: "ap" } })).toBeNull();
     expect(parseMeshStatus(null)).toBeNull();
+  });
+});
+
+describe("what a unit would refuse", () => {
+  it("a mesh subnet that a member's own network already uses, when that network is on", () => {
+    const cfg = { wifi: { mode: "ap", lan: { ip: "192.168.4.1", mask: "255.255.255.0" } }, eth: { mode: "lan", lan: { ip: "192.168.110.1", mask: "255.255.254.0" } },
+      usb: { mode: "wan", lan: { ip: "192.168.201.1", mask: "255.255.255.0" } } };
+    const problems = (subnet: string, n = 2) => {
+      const plan = planMesh(doc([gw(1), pt(2)], { subnet }), nodes(1, 2), { [ID(n)]: cfg });
+      return [plan.ok, unit(plan, n).problems.join()];
+    };
+    for (const n of [1, 2]) expect(problems("192.168.4.0/24", n)).toEqual([false, expect.stringContaining("Wi-Fi access point's network (192.168.4.1)")]);
+    expect(problems("192.168.111.0/24")).toEqual([false, expect.stringContaining("Ethernet network")]);
+    expect(problems("192.168.112.0/24")).toEqual([true, ""]);
+    expect(problems("192.168.201.0/24")).toEqual([true, ""]); // its USB network is off (an uplink)
+  });
+
+  it("a mesh ID over 32 bytes", () => {
+    const ok = (ssid: string) => meshDocSchema.safeParse(doc([gw(1)], { ssid })).success;
+    expect([ok("a".repeat(32)), ok("א".repeat(16)), ok("א".repeat(17))]).toEqual([true, true, false]);
   });
 });

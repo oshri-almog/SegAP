@@ -176,7 +176,7 @@ export const networkChangeSchema = z.object({
   region: z.enum(HALOW_REGIONS as [string, ...string[]]).optional(),
   channel: z.number().int().min(1).max(51).optional(),
   bw: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8)]).optional(),
-  ssid: z.string().min(1).max(32).optional(),
+  ssid: z.string().min(1).max(32).refine((s) => new TextEncoder().encode(s).length <= 32, "at most 32 bytes (letters outside English take 2 to 4 each)").optional(),
   /** A new HaLow password, or `{ generate: true }`: the server makes a random one (it is never shown, only sent encrypted and kept encrypted). */
   pass: z.union([z.string().regex(HALOW_PASS_RE, "8-63 printable characters"), z.object({ generate: z.literal(true) })]).optional(),
   /** An open HaLow network (no password; HaLowRouter 1.9 `halow.open`). Not together with `pass`. */

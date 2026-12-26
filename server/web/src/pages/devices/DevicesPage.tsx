@@ -8,6 +8,7 @@ import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { EngineBadge, Empty, OnlineBadge, PageHeader, QueryView, RelativeTime } from "../../components/common";
 import { ALL, SearchInput, SiteFilter, siteMatches, useSiteNames } from "../../components/filters";
+import { hotspotColumns } from "../../components/hotspotActions";
 import { DeviceTypeBadge, DeviceTypeIcon, isRouter, typeLabel } from "../../components/deviceType";
 import { DASH, formatPct } from "../../lib/format";
 import { matchesQuery } from "../../lib/sort";
@@ -30,7 +31,7 @@ export function BatteryText({ battery }: { battery: DeviceSummary["battery"] }) 
 export function DevicesPage() {
   const devices = useDevices();
   const navigate = useNavigate();
-  const { isAdmin } = useRole();
+  const { isAdmin, isOperator } = useRole();
   const siteName = useSiteNames();
   const [query, setQuery] = useState("");
   const [site, setSite] = useState(ALL);
@@ -111,7 +112,7 @@ export function DevicesPage() {
                 <DataTable
                   data={filtered}
                   rowKey={(d) => d.id}
-                  minWidth={1060}
+                  minWidth={1320}
                   onRowClick={(d) => navigate(`/devices/${d.id}`)}
                   initialSort={{ key: "name", dir: "asc" }}
                   empty={<Empty title="No devices match the filters">Clear the search or pick another site, type or state.</Empty>}
@@ -143,16 +144,16 @@ export function DevicesPage() {
                       render: (d) => (
                         <Stack gap={0}>
                           <EngineBadge state={d.engine?.state} />
-                          {d.engine?.profileName && (
+                          {d.engine?.ssid && (
                             <Text size="xs" c="dimmed">
-                              {d.engine.profileName}
-                              {d.engine.ssid ? ` · ${d.engine.ssid}` : ""}
+                              {d.engine.ssid}
                             </Text>
                           )}
                         </Stack>
                       ),
                       sort: (d) => d.engine?.state,
                     },
+                    ...hotspotColumns(isOperator),
                     { key: "clients", header: "Clients", render: (d) => d.clientCount, sort: (d) => d.clientCount, align: "right" },
                     { key: "rc32", header: "RC32", render: (d) => d.rc32Count, sort: (d) => d.rc32Count, align: "right" },
                     { key: "battery", header: "Battery", render: (d) => <BatteryText battery={d.battery} />, sort: (d) => d.battery?.pct },

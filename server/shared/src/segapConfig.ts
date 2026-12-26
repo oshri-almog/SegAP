@@ -98,6 +98,8 @@ export interface HotspotSettings {
   bands?: string[];
   /** Router: the 5 GHz channel width, 20, 40 or 80 MHz (absent: the radio's current width). */
   width5?: number;
+  /** The 2.4 GHz width as the radio is set (`bandwidth40` is then not used); absent: 20 or 40 MHz by bandwidth40. */
+  keepWidth24?: boolean;
 }
 
 export interface HotspotProfile extends HotspotSettings {
@@ -220,6 +222,7 @@ function readSettings(o: Record<string, unknown>): HotspotSettings {
   // router fields, only when present with their type (otherwise the raw value stays, for the checks to name)
   if (Array.isArray(o["bands"])) settings.bands = strings(o, "bands");
   if (typeof o["width5"] === "number") settings.width5 = n(o, "width5", 0);
+  if (o["keepWidth24"] === true) settings.keepWidth24 = true;
   return settings;
 }
 
@@ -310,10 +313,10 @@ export function isMasked(v: unknown): boolean {
 
 const SETTING_KEYS: (keyof HotspotSettings)[] = [
   "ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5",
-  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5",
+  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5", "keepWidth24",
 ];
 /** Settings a profile holds only when they are set (left out otherwise, as the app and segapd write them). */
-const OPTIONAL_KEYS = ["engineMode", "bands", "width5"] as const;
+const OPTIONAL_KEYS = ["engineMode", "bands", "width5", "keepWidth24"] as const;
 
 function settingsOf(src: HotspotSettings): HotspotSettings {
   const out = {} as Record<string, unknown>;
@@ -622,7 +625,8 @@ export function validateConfig(c: PhoneConfig, router = false): string[] {
   const errors: string[] = [];
   const ss = validateSsid(c.ssid);
   if (ss) errors.push(ss);
-  if (!CHANNELS_24GHZ.includes(c.channel)) errors.push("Channel must be 1-13");
+  // 0: automatic
+  if (c.channel !== 0 && !CHANNELS_24GHZ.includes(c.channel)) errors.push("Channel must be 1-13");
   if (c.channel5 !== 0 && !CHANNELS_5GHZ.includes(c.channel5)) errors.push(`5 GHz channel ${c.channel5} isn't supported`);
   if (c.txPower !== 0 && !TX_POWERS.includes(c.txPower)) errors.push(`Transmit power ${c.txPower} dBm isn't one of the choices`);
   if (!(c.maxClients >= 1 && c.maxClients <= MAX_CLIENTS)) errors.push(`Max devices must be 1-${MAX_CLIENTS}`);

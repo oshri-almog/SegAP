@@ -453,7 +453,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
         </Tabs.List>
         <Paper withBorder radius="md" p="md">
           <Tabs.Panel value="profiles">
-            <ProfilesEditor {...props} />
+            <ProfilesEditor {...props} auto24={device.auto24} />
           </Tabs.Panel>
           <Tabs.Panel value="networks">
             <Stack gap="sm">

@@ -17,8 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -29,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +59,26 @@ import com.oshri.multihotspot.model.WifiMode
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.roundToInt
+
+/** One of [choices] as a drop-down list. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> ChoiceDropdown(label: String, choices: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+        OutlinedTextField(
+            value = choices.firstOrNull { it.first == selected }?.second ?: "$selected",
+            onValueChange = {}, readOnly = true, singleLine = true, label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            choices.forEach { (value, text) ->
+                DropdownMenuItem(text = { Text(text) }, onClick = { expanded = false; onSelect(value) })
+            }
+        }
+    }
+}
 
 /** Keeps the editor across tab switches and screen rotation. */
 private val EditSaver = Saver<ProfileEdit, String>(
@@ -183,7 +209,8 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
             } else {
                 SectionLabel("Channel (2.4 GHz)")
                 Text(
-                    "Channel ${draft.channel} · ${channelFrequency(draft.channel)} MHz. 1, 6 and 11 don't overlap each other. " +
+                    (if (draft.channel == 0) "Auto: a quiet channel is picked each time the hotspot starts. "
+                    else "Channel ${draft.channel} · ${channelFrequency(draft.channel)} MHz. 1, 6 and 11 don't overlap each other. ") +
                         when {
                             !shizuku -> "SegAP's own access point uses 2.4 GHz (5 GHz was refused when tested); the Shizuku engine can run the phone's own hotspot on 5 GHz where the phone allows it."
                             caps.band5GHz -> ""
@@ -192,21 +219,23 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                         },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HotspotConfig.CHANNELS_24GHZ.forEach { ch ->
-                        FilterChip(selected = ch == draft.channel, onClick = { edit { copy(channel = ch) } }, label = { Text("$ch") })
-                    }
-                }
+                ChoiceDropdown(
+                    label = "Channel",
+                    choices = listOf(0 to "Auto") + HotspotConfig.CHANNELS_24GHZ.map { it to "$it" },
+                    selected = draft.channel,
+                ) { ch -> edit { copy(channel = ch) } }
             }
 
             Gated(caps.radioDetails) {
                 SectionLabel("Channel width")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = !draft.bandwidth40, onClick = { edit { copy(bandwidth40 = false) } }, label = { Text("20 MHz") })
-                    FilterChip(selected = draft.bandwidth40, onClick = { edit { copy(bandwidth40 = true) } }, label = { Text("40 MHz") })
-                }
+                ChoiceDropdown(
+                    label = "Channel width (2.4 GHz)",
+                    choices = listOf(null to "As the radio is set", false to "20 MHz", true to "40 MHz"),
+                    selected = if (draft.keepWidth24) null else draft.bandwidth40,
+                ) { w -> edit { copy(bandwidth40 = w == true, keepWidth24 = w == null) } }
                 Text(
-                    if (draft.bandwidth40) "Up to twice as fast, but the 2.4 GHz band has room for only one such channel. Wi-Fi's " +
+                    if (draft.keepWidth24) "The phone's usual width: 20 MHz."
+                    else if (draft.bandwidth40) "Up to twice as fast, but the 2.4 GHz band has room for only one such channel. Wi-Fi's " +
                         "rules allow 40 MHz only when no neighbouring network overlaps it - otherwise the hotspot uses 20 MHz. " +
                         "The Status tab shows the width actually in use."
                     else "20 MHz: the most reliable choice on the crowded 2.4 GHz band.",

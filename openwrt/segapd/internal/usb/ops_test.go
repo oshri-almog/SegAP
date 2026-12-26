@@ -341,3 +341,41 @@ func TestConsoleLineForSupport(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A board with another login (the management server's): it is still seen, through its console, and isn't asked again
+// and again with the wrong one (it blocks the router's address after 5).
+func TestBoardThatRefusesTheLogin(t *testing.T) {
+	b := newFakeBoard(t)
+	b.pass = "the-server's"
+	r := newRig(t)
+	r.m.HTTP = b.http()
+	r.con.answers["status"] = string(fixture(t, "console-status.txt"))
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, `,"remoteSubnets":[]`), ""))
+	r.f.Queries["ip -4 -o addr show"] = ""
+	r.f.OnQuery = func(argv []string) (string, bool) { return "", argv[0] == "ping" }
+	r.pass(c)
+	r.udhcpcRuns("u1", "eth1", "1000")
+	r.m.Dhcp(DhcpEvent{Event: "bound", Interface: "eth1", IP: "127.0.0.2", Mask: "24", Router: "127.0.0.1"})
+	r.pass(c)
+	l := r.link("u1").Board
+	if l == nil || !l.WrongPassword || l.Error == "" || len(l.Status) == 0 || l.Summary == nil || l.Summary.Hostname == "" {
+		t.Fatalf("%+v", l)
+	}
+	was := l.StatusAt
+	for i := 0; i < 11; i++ {
+		r.clk.advance(20 * time.Second)
+		r.pass(c)
+	}
+	if l = r.link("u1").Board; len(b.requests) != 1 || !l.WrongPassword || l.StatusAt <= was {
+		t.Fatalf("%v %+v", b.requests, l)
+	}
+	if err := r.m.Logins.Set(serialA, "admin", "the-server's"); err != nil { // rc32.login.set
+		t.Fatal(err)
+	}
+	r.clk.advance(20 * time.Second)
+	r.pass(c)
+	if l = r.link("u1").Board; l.WrongPassword || l.Error != "" || l.Devices == 0 {
+		t.Fatalf("%+v", l)
+	}
+}

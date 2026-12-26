@@ -34,11 +34,12 @@ object ConfigWriter {
         appendLine("ctrl_interface=/data/vendor/wifi/hostapd/ctrl")
         appendLine("country_code=$countryCode")
         appendLine("hw_mode=g")
+        // 0 = automatic: mh_engine.sh picks the channel when it starts (and moves the 40 MHz side with it).
         appendLine("channel=${c.channel}")
         appendLine("ieee80211n=1")
         // 40 MHz: the second 20 MHz channel above (1-7) or below (8-13). hostapd only uses it when no neighbouring
         // network overlaps (802.11n 20/40 coexistence); otherwise it stays at 20 MHz.
-        if (c.bandwidth40) appendLine("ht_capab=[${if (c.channel <= 7) "HT40+" else "HT40-"}][SHORT-GI-20][SHORT-GI-40]")
+        if (c.bandwidth40 && !c.keepWidth24) appendLine("ht_capab=[${if (c.channel <= 7) "HT40+" else "HT40-"}][SHORT-GI-20][SHORT-GI-40]")
         appendLine("wmm_enabled=1")
         // Sleeping clients wake for buffered traffic every DTIM beacon: 1 = every 100 ms (driver default 2 = 200 ms).
         appendLine("beacon_int=100")
