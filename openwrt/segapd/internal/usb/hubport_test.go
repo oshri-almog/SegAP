@@ -75,6 +75,21 @@ func TestABoardThatDoesNotComeBackGetsItsHubPortReset(t *testing.T) {
 	if len(resets) != 2+portResetTries {
 		t.Fatalf("empty for a moment: %v", resets)
 	}
+	// The hub answers late: no second reset waits behind the first.
+	r.board("1-1.2", serialA, ProductNet, "eth1", 9)
+	pass(0)
+	resets = nil
+	r.unplug("1-1.2")
+	r.m.Pass(c, true)
+	for i := 0; i < 3; i++ {
+		r.clk.advance(portResetEvery)
+		r.m.Pass(c, true)
+	}
+	if r.q.drain(); len(resets) != 1 {
+		t.Fatalf("a late answer: %v", resets)
+	}
+	r.board("1-1.2", serialA, ProductNet, "eth1", 9)
+	pass(0)
 	// On the router's own port there is no hub to ask.
 	r.board("1-1", serialB, ProductNet, "eth2", 10)
 	pass(0)

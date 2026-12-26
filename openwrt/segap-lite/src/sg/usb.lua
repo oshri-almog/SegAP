@@ -529,6 +529,10 @@ function Mgr:linkPass(l, rt, nets, now)
 	end
 	if rt.mode ~= l.mode or rt.iface ~= b.iface or rt.ifindex ~= b.ifindex then
 		if (rt.iface or "") ~= "" then self:linkDown(rt, false) end
+		if rt.ifindex ~= b.ifindex then -- the same name can be a new interface: a board that restarted between two passes
+			self.fresh = self.fresh or {}
+			self.fresh[b.iface] = true
+		end
 		self:prepare(rt, b)
 		rt.mode, rt.iface, rt.ifindex, rt.since = l.mode, b.iface, b.ifindex, now
 	end
@@ -894,6 +898,8 @@ function Mgr:applyNet(nextNet)
 	local na, nr, nu = items(nextNet)
 	local now = { addrs = {}, routes = {}, rules = {} }
 	local sys = self.sys
+	local fresh = self.fresh or {} -- new interfaces: the kernel has none of their addresses and routes
+	self.fresh = nil
 	for _, key in ipairs(U.keys(pu)) do
 		if not nu[key] then
 			local err = sys:exec(U.append({ "ip", "rule", "del" }, R.usbRuleArgs(pu[key])))
@@ -930,7 +936,7 @@ function Mgr:applyNet(nextNet)
 	end
 	for _, a in ipairs(nextNet.addrs) do
 		local ok = true
-		if not pa[a.dev .. " " .. a.addr] then
+		if fresh[a.dev] or not pa[a.dev .. " " .. a.addr] then
 			local err = sys:exec({ "ip", "addr", "replace", a.addr, "dev", a.dev })
 			if err then
 				self.logf("usb: %s", err)
@@ -941,7 +947,7 @@ function Mgr:applyNet(nextNet)
 	end
 	for _, r in ipairs(nextNet.routes) do
 		local ok = true
-		if not pr[table.concat(R.usbRouteArgs(r), " ")] then
+		if fresh[r.dev] or not pr[table.concat(R.usbRouteArgs(r), " ")] then
 			local err = sys:exec(U.append({ "ip", "route", "replace" }, R.usbRouteArgs(r)))
 			if err then
 				self.logf("usb: %s", err)

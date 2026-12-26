@@ -148,6 +148,7 @@ type Manager struct {
 	handBackAt time.Time           // a hand-back of GL's tethering waiting (a remote stop: its answer goes out first)
 	orig       map[string]*sysctls // by "iface/ifindex": the boards' interfaces' settings before SegAP changed them
 	plugs      map[string]plug
+	fresh      map[string]bool      // interfaces that are new since the last applyNet: the kernel has none of their addresses and routes
 	lost       map[string]lostBoard // boards behind a hub, by serial (hubport.go)
 	boards     map[string]*boardState
 	probes     map[string]*probe
@@ -173,7 +174,7 @@ func New(s system.System, p Paths, logf func(string, ...any)) *Manager {
 		logf = func(string, ...any) {}
 	}
 	m := &Manager{Sys: s, Paths: p, Logf: logf, Now: time.Now, Go: func(f func()) { go f() },
-		Console: TTY{Dir: "/dev"}, HTTP: NewHTTP(), ResetPort: resetHubPort, lost: map[string]lostBoard{}}
+		Console: TTY{Dir: "/dev"}, HTTP: NewHTTP(), ResetPort: resetHubPort, lost: map[string]lostBoard{}, fresh: map[string]bool{}}
 	m.Logins = &Logins{Sys: s, File: p.LoginsFile}
 	m.reset()
 	return m
@@ -607,6 +608,9 @@ func (m *Manager) linkPass(l *config.UsbLink, rt *link, nets []netEntry, now tim
 	if rt.mode != l.Mode || rt.iface != b.Iface || rt.ifindex != b.Ifindex {
 		if rt.iface != "" {
 			m.linkDown(rt, false)
+		}
+		if rt.ifindex != b.Ifindex { // the same name can be a new interface: a board that restarted between two passes
+			m.fresh[b.Iface] = true
 		}
 		m.prepare(rt, b)
 		rt.mode, rt.iface, rt.ifindex, rt.since = l.Mode, b.Iface, b.Ifindex, now
@@ -1152,7 +1156,7 @@ func (m *Manager) applyNet(next *render.UsbNet) {
 	}
 	for _, a := range next.Addrs {
 		key := a.Dev + " " + a.Addr
-		if _, ok := pa[key]; !ok {
+		if _, ok := pa[key]; !ok || m.fresh[a.Dev] {
 			if err := m.Sys.Exec("ip", "addr", "replace", a.Addr, "dev", a.Dev); err != nil {
 				m.Logf("usb: %v", err)
 				continue
@@ -1162,7 +1166,7 @@ func (m *Manager) applyNet(next *render.UsbNet) {
 	}
 	for _, r := range next.Routes {
 		key := strings.Join(r.Args(), " ")
-		if _, ok := pr[key]; !ok {
+		if _, ok := pr[key]; !ok || m.fresh[r.Dev] {
 			if err := m.Sys.Exec(append([]string{"ip", "route", "replace"}, r.Args()...)...); err != nil {
 				m.Logf("usb: %v", err)
 				// The link's address may be gone although the saved state has it (the board came back while segapd was
@@ -1190,6 +1194,7 @@ func (m *Manager) applyNet(next *render.UsbNet) {
 		now.Rules = append(now.Rules, r)
 	}
 	m.applied = now
+	clear(m.fresh)
 }
 
 func sortedKeys[T any](m map[string]T) []string {

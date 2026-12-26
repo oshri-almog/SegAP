@@ -30,8 +30,9 @@ type lostBoard struct {
 	dev   string // its sysfs device then (1-1.2: port 2 of the hub 1-1)
 	since time.Time
 	tried time.Time
-	tries int // resets, and asks not answered yet
-	empty int // times its port said nothing is plugged in
+	tries int  // resets, and asks not answered yet
+	empty int  // times its port said nothing is plugged in
+	busy  bool // a reset is on its way: the hub answers only once the kernel gave up, up to 2 min
 }
 
 // hubPort splits a sysfs device behind a hub: "1-1.2" is port 2 of the hub "1-1". A root port has no hub to ask.
@@ -64,13 +65,20 @@ func (m *Manager) hubPorts(now time.Time) {
 		if l.since.IsZero() {
 			l.since = now
 		}
-		if now.Sub(l.since) >= portResetAfter && l.tries < portResetTries && (l.tried.IsZero() || now.Sub(l.tried) >= portResetEvery) {
+		if !l.busy && now.Sub(l.since) >= portResetAfter && l.tries < portResetTries && (l.tried.IsZero() || now.Sub(l.tried) >= portResetEvery) {
+			l.busy = true
 			l.tries++
 			l.tried = now
 			hub, port, _ := hubPort(l.dev)
 			node := usbNode(m.Sys, hub)
 			m.Go(func() {
 				reset, err := m.ResetPort(node, port)
+				m.mu.Lock()
+				if c, ok := m.lost[serial]; ok && c.dev == l.dev && c.since.Equal(l.since) {
+					c.busy = false
+					m.lost[serial] = c
+				}
+				m.mu.Unlock()
 				switch {
 				case err != nil:
 					m.Logf("usb board %s: resetting its port (%s): %v", serial, l.dev, err)

@@ -79,3 +79,23 @@ func TestALostAddressIsSetAgain(t *testing.T) {
 		t.Fatalf("again:\n%s", r.calls())
 	}
 }
+
+// A board that restarts between two passes comes back under the same name as a new interface, which has no address.
+func TestAQuickRestartSetsTheAddressAgain(t *testing.T) {
+	r := newRig(t)
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(phoneLink("p1", serialA, ""), ""))
+	r.pass(c)
+	r.pass(c)
+	r.board("1-1", serialA, ProductNet, "eth1", 8)
+	r.f.Reset()
+	r.pass(c)
+	if !r.has("ip addr replace 10.48.1.1/24 dev eth1") || !r.has("ip route replace 192.168.150.0/24") {
+		t.Fatalf("not set again:\n%s", r.calls())
+	}
+	r.f.Reset()
+	r.pass(c)
+	if r.has("ip addr") || r.has("ip route") {
+		t.Fatalf("again:\n%s", r.calls())
+	}
+}
