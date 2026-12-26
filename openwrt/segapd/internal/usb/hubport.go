@@ -1,0 +1,151 @@
+package usb
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+)
+
+// A board behind a USB hub (GL-AR300M: every board, its port is one) that restarts sometimes never comes back: the
+// hub's translator for full-speed devices hangs, the kernel gives up ("unable to enumerate USB device") and only a
+// restart of the router helped. When a board stays away while its port says something is plugged in, SegAP resets the
+// translator and the port: a hub request, the hub's other ports (the USB storage) keep working.
+
+const (
+	portResetAfter = 25 * time.Second // a restarting board is back on USB within a few seconds
+	portResetEvery = 40 * time.Second
+	portResetTries = 3
+)
+
+// lostBoard is a board seen on a hub's port, and since when it is away.
+type lostBoard struct {
+	dev   string // its sysfs device then (1-1.2: port 2 of the hub 1-1)
+	since time.Time
+	tried time.Time
+	tries int
+}
+
+// hubPort splits a sysfs device behind a hub: "1-1.2" is port 2 of the hub "1-1". A root port has no hub to ask.
+func hubPort(dev string) (hub string, port int, ok bool) {
+	i := strings.LastIndex(dev, ".")
+	if i < 0 {
+		return "", 0, false
+	}
+	port, err := strconv.Atoi(dev[i+1:])
+	return dev[:i], port, err == nil && port > 0
+}
+
+// hubPorts follows the boards' ports and resets the one of a board that doesn't come back.
+func (m *Manager) hubPorts(now time.Time) {
+	for _, b := range m.scan.Boards {
+		if _, _, ok := hubPort(b.Dev); ok {
+			m.lost[b.Serial] = lostBoard{dev: b.Dev}
+		} else {
+			delete(m.lost, b.Serial)
+		}
+	}
+	for serial, l := range m.lost {
+		if m.scan.Board(serial) != nil {
+			continue
+		}
+		if system.Exists(m.Sys, SysUSB+"/"+l.dev+"/idVendor") {
+			delete(m.lost, serial) // something else is on its port
+			continue
+		}
+		if l.since.IsZero() {
+			l.since = now
+		}
+		if now.Sub(l.since) >= portResetAfter && l.tries < portResetTries && (l.tries == 0 || now.Sub(l.tried) >= portResetEvery) {
+			l.tries++
+			l.tried = now
+			hub, port, _ := hubPort(l.dev)
+			node := usbNode(m.Sys, hub)
+			m.Go(func() {
+				reset, err := m.ResetPort(node, port)
+				switch {
+				case err != nil:
+					m.Logf("usb board %s: resetting its port (%s): %v", serial, l.dev, err)
+				case reset:
+					m.Logf("usb board %s did not come back: reset its port (%s)", serial, l.dev)
+				default: // nothing is plugged in there: unplugged
+					m.mu.Lock()
+					if m.lost[serial].dev == l.dev && m.scan.Board(serial) == nil {
+						delete(m.lost, serial)
+					}
+					m.mu.Unlock()
+				}
+			})
+		}
+		m.lost[serial] = l
+	}
+}
+
+// usbNode is the device node of a sysfs USB device (/dev/bus/usb/001/002), "" when it is gone.
+func usbNode(s system.System, dev string) string {
+	bus, err1 := strconv.Atoi(readTrim(s, SysUSB+"/"+dev+"/busnum"))
+	num, err2 := strconv.Atoi(readTrim(s, SysUSB+"/"+dev+"/devnum"))
+	if err1 != nil || err2 != nil {
+		return ""
+	}
+	return fmt.Sprintf("/dev/bus/usb/%03d/%03d", bus, num)
+}
+
+// usbControl is struct usbdevfs_ctrltransfer.
+type usbControl struct {
+	typ, req             uint8
+	value, index, length uint16
+	timeout              uint32 // ms
+	data                 unsafe.Pointer
+}
+
+// resetHubPort resets the translator and port [port] of the hub at [node], when something is plugged in there.
+func resetHubPort(node string, port int) (bool, error) {
+	if node == "" {
+		return false, fmt.Errorf("its hub is gone")
+	}
+	f, err := os.OpenFile(node, os.O_RDWR, 0)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	call := func(typ, req uint8, value, index uint16, buf []byte) error {
+		c := &usbControl{typ: typ, req: req, value: value, index: index, length: uint16(len(buf)), timeout: 2000}
+		if len(buf) > 0 {
+			c.data = unsafe.Pointer(&buf[0])
+		}
+		// USBDEVFS_CONTROL, _IOWR('U', 0, struct usbdevfs_ctrltransfer): the same on every architecture built for
+		_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0xC0005500|unsafe.Sizeof(*c)<<16, uintptr(unsafe.Pointer(c)))
+		runtime.KeepAlive(c)
+		if e != 0 {
+			return e
+		}
+		return nil
+	}
+	const (
+		get, clear, set      = 0, 1, 3 // GET_STATUS, CLEAR_FEATURE, SET_FEATURE
+		resetTT              = 9
+		portOut, portIn      = 0x23, 0xA3 // class requests to a port
+		portPower            = 8
+		connected       byte = 1
+	)
+	st := make([]byte, 4)
+	if err := call(portIn, get, 0, uint16(port), st); err != nil {
+		return false, err
+	}
+	if st[0]&connected == 0 {
+		return false, nil
+	}
+	_ = call(portOut, resetTT, 0, 1, nil) // a hub with a translator per port refuses port 1's for the others: the port's power is what counts then
+	if err := call(portOut, clear, portPower, uint16(port), nil); err != nil {
+		return false, err
+	}
+	time.Sleep(800 * time.Millisecond)
+	return true, call(portOut, set, portPower, uint16(port), nil)
+}

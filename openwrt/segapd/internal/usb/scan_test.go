@@ -84,7 +84,10 @@ func TestDecideTethering(t *testing.T) {
 		{"off by the user", Tether{Exists: true, Ifname: "eth1", Disabled: true, Boards: []string{"eth1"}}, TetherAction{}},
 		{"off by SegAP, board there", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, Boards: []string{"eth1"}}, TetherAction{}},
 		{"off by SegAP, board re-enumerating", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, NoBoardFor: 3 * time.Second}, TetherAction{}},
-		{"off by SegAP, no board for a while", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, NoBoardFor: NoBoardGrace},
+		{"off by SegAP, the board restarting", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, NoBoardFor: time.Minute}, TetherAction{}},
+		{"off by SegAP, no board, a phone to use", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, Others: []string{"usb1"}, NoBoardFor: NoBoardGrace},
+			TetherAction{Kind: "restore"}},
+		{"off by SegAP, no board for a while", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, NoBoardFor: RestartGrace},
 			TetherAction{Kind: "restore"}},
 		{"off by SegAP, GL moved it to a phone", Tether{Exists: true, Ifname: "usb1", Disabled: true, Marker: true, Boards: []string{"usb0"}, Others: []string{"usb1"}},
 			TetherAction{Kind: "restore"}},
@@ -140,7 +143,7 @@ func TestTetheringTakenOffTheBoardAndGivenBack(t *testing.T) {
 	}
 	// Unplugged for good: given back after the grace time, once. Its interface is gone and no other USB one is
 	// there, so tethering is only switched back on (no ifup: GL's hotplug sets it up when a USB interface comes).
-	r.clk.advance(NoBoardGrace)
+	r.clk.advance(RestartGrace)
 	r.f.Reset()
 	r.pass(c)
 	if !r.has("uci -t /tmp/segap/.uci batch <<'EOF'\ndelete network.tethering.disabled\ncommit network\nEOF") || r.broughtUp() ||
@@ -160,7 +163,7 @@ func TestTetheringTakenOffTheBoardAndGivenBack(t *testing.T) {
 	r2.unplug("1-1")
 	r2.pass(c)
 	r2.phone("2-1", "usb1")
-	r2.clk.advance(NoBoardGrace)
+	r2.clk.advance(RestartGrace)
 	r2.f.Reset()
 	r2.pass(c)
 	if !r2.has("uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.ifname='usb1'") || !r2.has("ip link set dev usb1 up") || !r2.has(tetherUpCall) {
@@ -284,7 +287,7 @@ func TestTetheringRestoreWithoutAUsbInterface(t *testing.T) {
 	r.unplug("1-1")
 	r.pass(c)
 	r.glRemovesIfname()
-	r.clk.advance(NoBoardGrace)
+	r.clk.advance(RestartGrace)
 	r.f.Reset()
 	r.pass(c)
 	// Switched back on for GL (its hotplug sets the interface when a USB one comes), but no ifname and no ifup.

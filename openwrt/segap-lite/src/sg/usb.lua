@@ -16,7 +16,9 @@ local null = json.null
 M.Vendor, M.ProductNet, M.ProductConsole, M.SysUSB = "303a", "4071", "1001", "/sys/bus/usb/devices"
 local PeerFresh, PeerGrace, LeaseGrace, PingEvery, DhcpStartup = 15, 20, 20, 10, 10
 local MaxSlots, clientsEvery, statusEvery, statusFast, pollSlack = 4, 5, 15, 5, 1
-local NoBoardGrace, PendingGrace = 15, 120
+-- without a board GL gets its tethering back: after NoBoardGrace with a phone or modem to use it, else after RestartGrace
+-- (a restarting board comes back within it; giving it back restarts GL's Tailscale)
+local NoBoardGrace, RestartGrace, PendingGrace = 15, 120, 120
 -- A board that is the router and holds a lease but answers neither ARP nor ping this long: the link starts over (a
 -- new DHCP client and lease), at most every BoardRestart, doubling up to BoardRestartMax while it stays silent.
 local BoardSilent, BoardRestart, BoardRestartMax = 60, 60, 960
@@ -120,7 +122,7 @@ function M.decideTethering(t)
 		return { kind = "disable" }
 	end
 	if t.marker and not t.disabled then return { kind = "forget" } end
-	if t.marker and t.disabled and #t.boards == 0 and t.noBoardFor >= NoBoardGrace then return { kind = "restore" } end
+	if t.marker and t.disabled and #t.boards == 0 and (t.noBoardFor >= RestartGrace or #t.others > 0 and t.noBoardFor >= NoBoardGrace) then return { kind = "restore" } end
 	if t.marker and t.disabled and t.ifname ~= "" and not U.contains(t.boards, t.ifname) and U.contains(t.others, t.ifname) then
 		return { kind = "restore" }
 	end
@@ -416,7 +418,7 @@ function Mgr:tether(now)
 	t.boards = netdevs(self.scanRes)
 	t.others = self.scanRes.others
 	t.noBoardFor = 0
-	if #self.scanRes.boards == 0 then t.noBoardFor = self.boardSeen == 0 and NoBoardGrace or now - self.boardSeen end
+	if #self.scanRes.boards == 0 then if self.boardSeen == 0 then self.boardSeen = now end t.noBoardFor = now - self.boardSeen end
 	local a = M.decideTethering(t)
 	self.lastTether = t
 	if a.kind == "" or (not t.exists and a.kind ~= "forget") then return end

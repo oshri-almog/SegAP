@@ -584,28 +584,29 @@ export function resetCandidateFailures(): void {
 /** Whether the unit answers at its candidate address with its own proof. */
 async function proveCandidate(db: Queryable, ring: KeyRing, hub: AgentHub, n: NodeRow & { ip_candidate: string; ip_candidate_via: string },
   key: NonNullable<ReturnType<typeof mgmtKey>>, log?: Log): Promise<boolean> {
-  const tunnel = n.relay_node_id ? await tunnelFor(db, hub, n) : null;
+  const tunnel = await tunnelFor(db, hub, n, n.ip_candidate);
+  const direct = async () => {
+    const route: Route = { deviceId: n.ip_candidate_via, target: { ip: n.ip_candidate } };
+    try {
+      return (await readMgmt(db, hub, n, route, key)).proven;
+    } catch (e) {
+      if (!tunnel) log?.warn({ err: e, nodeId: n.id, ip: n.ip_candidate }, "a paired unit's new address did not prove itself");
+      return false;
+    }
+  };
+  if (!n.relay_node_id || !tunnel) {
+    if (await direct()) return true;
+  }
   if (tunnel) {
     // reached through a tunnel (signed requests only): a signed answer from the new address proves it is the unit
     try {
       forgetNonces(n.id);
       const r = await signedCall(db, ring, hub, n, { method: "GET", path: "/api/status", timeoutMs: 8_000 }, log,
         { route: { deviceId: tunnel.via.via_device_id!, target: { ip: n.ip_candidate } }, via: tunnel.via });
-      if (r.status !== 200) return false;
+      return r.status === 200;
     } catch (e) {
       log?.warn({ err: e, nodeId: n.id, ip: n.ip_candidate }, "a paired unit's new address did not prove itself through the tunnel");
-      return false;
     }
-  } else {
-    const route: Route = { deviceId: n.ip_candidate_via, target: { ip: n.ip_candidate } };
-    let read: MgmtRead;
-    try {
-      read = await readMgmt(db, hub, n, route, key);
-    } catch (e) {
-      log?.warn({ err: e, nodeId: n.id, ip: n.ip_candidate }, "a paired unit's new address did not prove itself");
-      return false;
-    }
-    if (!read.proven) return false;
   }
-  return true;
+  return false;
 }

@@ -567,7 +567,7 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 	}
 	_ = m.Sys.Remove(RouterRunDir + "/tailscaled.log")
 	_ = m.Sys.Remove(RouterSocket)
-	pid, err := m.Sys.SpawnLow(routerDaemonArgv(b.Daemon, stateDir, b.NoLogs, NftOnly(m.Sys))...)
+	pid, err := m.Sys.Spawn(routerDaemonArgv(b.Daemon, stateDir, b.NoLogs, NftOnly(m.Sys))...)
 	if err != nil {
 		r.err, r.nextTry = "can't start tailscaled: "+err.Error(), now.Add(NetRetry)
 		return false
@@ -731,7 +731,7 @@ func (m *Manager) routerSession(r *routerNode, stateDir string, b *Binary, now t
 		if b.UpTimeout {
 			argv = append(argv, "--timeout=600s")
 		}
-		pid, err := m.Sys.SpawnLow("sh", "-c", "exec "+system.ShellLine(argv)+" >"+system.ShellLine([]string{out})+" 2>&1")
+		pid, err := m.Sys.Spawn("sh", "-c", "exec "+system.ShellLine(argv)+" >"+system.ShellLine([]string{out})+" 2>&1")
 		if err != nil {
 			r.opErr = err.Error()
 			return

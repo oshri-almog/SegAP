@@ -285,7 +285,23 @@ func (c *Controller) UsbDirection(id, mode string) error {
 	if err := linkProblems(cfg, target); err != nil {
 		return err
 	}
+	if err := c.canSave(cfg); err != nil {
+		return err
+	}
 	return c.Usb.Direction(target)
+}
+
+// canSave tries the file the config will be saved in, before a board is told anything: on a router whose flash is
+// full the board would change its direction and the link would not.
+func (c *Controller) canSave(cfg *config.Config) error {
+	try := c.Paths.ConfigFile + ".try"
+	err := c.Sys.WriteFile(try, cfg.Marshal())
+	_ = c.Sys.Remove(try)
+	_ = c.Sys.Remove(try + ".tmp")
+	if err != nil {
+		return fmt.Errorf("the router can't save its settings, so the board was left as it is: %w", err)
+	}
+	return nil
 }
 
 // UsbEnableNetworking turns on USB networking of a board without it (USB id 1001), in mode, and adds a link for it

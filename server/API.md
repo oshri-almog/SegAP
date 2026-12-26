@@ -359,7 +359,8 @@ How the server reaches a unit for a signed call (`services/routing.ts`):
 3. otherwise through the tunnel of a **via unit**: the nearest unit above it in the clients tree that is the board on a
    connected agent's USB, paired, reporting `caps.mgmt.tunnel`, through an agent with the capabilities `node.sign` and
    `node.tunnel` (the destination is the unit's address as listed); or, to manage up the tree, a station of the unit
-   that is such a board (the destination is that station's uplink gateway, its clients entry's `gw`);
+   that is such a board (the destination is that station's uplink gateway, its clients entry's `gw`); or a station
+   beside it on the same access point; or, for a mesh point, any gateway of its mesh (one /24), whichever it uses;
 4. otherwise directly anyway (the phone answers why not).
 
 A direct call the agent refused or could not open (`forbidden`, `unavailable`: nothing reached the unit) is sent once

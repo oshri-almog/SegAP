@@ -41,8 +41,13 @@ type TetherAction struct {
 	Ifname string
 }
 
-// NoBoardGrace is how long no board must be on USB before SegAP gives tethering back.
-const NoBoardGrace = 15 * time.Second
+// How long no board must be on USB before SegAP gives tethering back: NoBoardGrace with a phone or modem there to use
+// it, else RestartGrace. A board that restarts (a change, a firmware) is away for up to a minute, and giving tethering
+// back restarts GL's Tailscale, which takes a slow router off the management server for minutes.
+const (
+	NoBoardGrace = 15 * time.Second
+	RestartGrace = 2 * time.Minute
+)
 
 func contains(list []string, v string) bool {
 	for _, x := range list {
@@ -68,7 +73,7 @@ func DecideTethering(t Tether) TetherAction {
 		return TetherAction{Kind: "disable"}
 	case t.Marker && !t.Disabled:
 		return TetherAction{Kind: "forget"} // turned back on by someone else (and not on a board)
-	case t.Marker && t.Disabled && len(t.Boards) == 0 && t.NoBoardFor >= NoBoardGrace:
+	case t.Marker && t.Disabled && len(t.Boards) == 0 && (t.NoBoardFor >= RestartGrace || len(t.Others) > 0 && t.NoBoardFor >= NoBoardGrace):
 		return TetherAction{Kind: "restore"}
 	case t.Marker && t.Disabled && t.Ifname != "" && !contains(t.Boards, t.Ifname) && contains(t.Others, t.Ifname):
 		// GL pointed it at a phone or modem plugged in since: that one may be the uplink again.

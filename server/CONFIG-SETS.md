@@ -157,7 +157,8 @@ at most one mesh. Only RC32 units on the Heltec backend can be members (the Mors
   firmware takes the 4 entries as one list; the chosen peers' HaLow MACs with `restrictPeers`, else empty: any peer with
   the mesh's ID and password; a configuration without the key counts as empty, the firmware's default);
 - problems: no gateway, more than 4, a duplicate number, a member that cannot mesh, a channel the region does not
-  have, a subnet that is not a private /24, a point preferring a gateway number no gateway has, more than 4 peers, a
+  have, a mesh ID over 32 bytes, a subnet that is not a private /24 or that a member's own network (Wi-Fi access point,
+  Ethernet, USB; those switched on) overlaps, a point preferring a gateway number no gateway has, more than 4 peers, a
   unit in another mesh; warnings: more than 8 points per gateway (the firmware lists 8 per gateway, ~16 leases).
 - the plan also has `guard` (the guard rules the members' changes hit: the apply needs each acknowledged) and `timers`
   (the gateways' 240 s and the points' `min(900, gateway + max(240, 45 × points))` by default); API.md lists every
@@ -166,7 +167,8 @@ at most one mesh. Only RC32 units on the Heltec backend can be members (the Mors
 **Apply** (`POST /api/v1/meshes/:id/apply`, a job of kind `mesh`): like a network job with the gateways in the AP's
 place: the points first with the longer revert timer, the gateways last with the shorter one; the server confirms
 the gateways, then the points, only once every unit is back and shows the change; if anything fails it stops
-confirming and every unit goes back by itself. Units not changing are `unchanged`. A member removed from the mesh
+confirming and every unit goes back by itself, and the server goes back to the passwords it stored with that
+configuration (matched by the unit's own `rev`). Units not changing are `unchanged`. A member removed from the mesh
 keeps its configuration (the server stops managing its mesh keys). In `node_job_units` the gateways are role `ap` and
 the points `station` (`data.meshRole`), so the job pages show them as a network job's. When no member changes, the
 revision is marked applied without a job (`{ jobId: null }`).

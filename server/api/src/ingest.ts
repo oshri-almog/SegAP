@@ -215,6 +215,9 @@ export class Ingestor {
     for (const u of cv.units) {
       const child = ids.get(u.name.toLowerCase())!;
       const parent = u.parent ? ids.get(u.parent.toLowerCase()) ?? null : null;
+      // a parent this list doesn't have (a mesh point on another router's gateway): the one known stays, that router's
+      // list names it
+      if (u.parent && !parent) continue;
       // a unit without a parent (a root, or its uplink is down) has no link either
       if (live && mayLink(child, parent)) {
         await exec(db,

@@ -81,9 +81,11 @@ export function canTunnel(hub: AgentHub, via: NodeRow): boolean {
 /**
  * The tunnel unit [n] can be reached through, or null: the nearest ancestor in the clients tree that can tunnel (the
  * destination is the unit's address as listed), else a station of the unit that can tunnel, whose uplink gateway the
- * unit is (the destination is that gateway's address, as the station reports it).
+ * unit is (the destination is that gateway's address, as the station reports it), else a station beside
+ * it on the same access point, else a gateway of the unit's mesh.
+ * [ip]: another address of the unit (a new one to prove).
  */
-export async function tunnelFor(db: Queryable, hub: AgentHub, n: NodeRow): Promise<TunnelChoice | null> {
+export async function tunnelFor(db: Queryable, hub: AgentHub, n: NodeRow, ip: string | null = n.ip): Promise<TunnelChoice | null> {
   if (!n.mgmt_key_enc) return null;
   let parentId = n.parent_id;
   const seen = new Set([n.id]);
@@ -91,12 +93,22 @@ export async function tunnelFor(db: Queryable, hub: AgentHub, n: NodeRow): Promi
     seen.add(parentId);
     const p = await getNodeRow(db, parentId);
     if (!p) break;
-    if (n.ip && canTunnel(hub, p)) return { via: p, ip: n.ip };
+    if (ip && canTunnel(hub, p)) return { via: p, ip };
     parentId = p.parent_id;
   }
   // managing up the tree: a station of [n] whose own uplink gateway is [n]
   const kids = await many<NodeRow>(db, `${NODE_SELECT} WHERE n.parent_id = $1 AND n.via_serial IS NOT NULL AND n.uplink_gw IS NOT NULL`, [n.id]);
   for (const k of kids) if (k.uplink_gw && canTunnel(hub, k)) return { via: k, ip: k.uplink_gw };
+  // a station beside it, on the same access point: its clients tree has the unit too (an access point no agent has on USB)
+  if (ip && n.parent_id) {
+    const beside = await many<NodeRow>(db, `${NODE_SELECT} WHERE n.parent_id = $1 AND n.id <> $2 AND n.via_serial IS NOT NULL AND n.uplink_gw IS NOT NULL`, [n.parent_id, n.id]);
+    for (const b of beside) if (inSubnet(ip, subnetOf(b.uplink_gw, "255.255.255.0")) && canTunnel(hub, b)) return { via: b, ip };
+  }
+  // a mesh point: any gateway of its mesh (one /24) reaches it, whichever one it uses
+  if (ip) {
+    const gws = await many<NodeRow>(db, `${NODE_SELECT} WHERE n.id <> $1 AND n.via_serial IS NOT NULL AND n.halow_mode IN ('mesh_gw', 'gate') AND n.ip IS NOT NULL`, [n.id]);
+    for (const g of gws) if (inSubnet(ip, subnetOf(g.ip, "255.255.255.0")) && canTunnel(hub, g)) return { via: g, ip };
+  }
   return null;
 }
 

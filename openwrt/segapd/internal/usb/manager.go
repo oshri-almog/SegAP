@@ -128,6 +128,8 @@ type Manager struct {
 	// OnHandBack is told just before GL's tethering is given back (its ifup restarts GL's Tailscale, and so the
 	// management connection); it must not block.
 	OnHandBack func()
+	// ResetPort resets a hub's port when something is plugged in there (hubport.go); tests replace it.
+	ResetPort func(node string, port int) (bool, error)
 
 	mu         sync.Mutex
 	active     bool
@@ -142,6 +144,7 @@ type Manager struct {
 	handBackAt time.Time           // a hand-back of GL's tethering waiting (a remote stop: its answer goes out first)
 	orig       map[string]*sysctls // by "iface/ifindex": the boards' interfaces' settings before SegAP changed them
 	plugs      map[string]plug
+	lost       map[string]lostBoard // boards behind a hub, by serial (hubport.go)
 	boards     map[string]*boardState
 	probes     map[string]*probe
 	ops        map[string]*op
@@ -166,7 +169,7 @@ func New(s system.System, p Paths, logf func(string, ...any)) *Manager {
 		logf = func(string, ...any) {}
 	}
 	m := &Manager{Sys: s, Paths: p, Logf: logf, Now: time.Now, Go: func(f func()) { go f() },
-		Console: TTY{Dir: "/dev"}, HTTP: NewHTTP()}
+		Console: TTY{Dir: "/dev"}, HTTP: NewHTTP(), ResetPort: resetHubPort, lost: map[string]lostBoard{}}
 	m.Logins = &Logins{Sys: s, File: p.LoginsFile}
 	m.reset()
 	return m
@@ -258,6 +261,7 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 		return Result{}
 	}
 	m.active = true
+	m.hubPorts(now)
 	m.ipv6Off()
 	m.tether(now)
 
@@ -429,10 +433,10 @@ func (m *Manager) tether(now time.Time) {
 	t.Boards = m.scan.Netdevs()
 	t.Others = m.scan.Others
 	if !m.anyBoard() {
-		t.NoBoardFor = now.Sub(m.boardSeen)
 		if m.boardSeen.IsZero() {
-			t.NoBoardFor = NoBoardGrace
+			m.boardSeen = now // SegAP just started: the board may still be starting too
 		}
+		t.NoBoardFor = now.Sub(m.boardSeen)
 	}
 	a := DecideTethering(t)
 	m.lastTether = &t

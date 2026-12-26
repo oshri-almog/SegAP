@@ -2,6 +2,7 @@ package apply
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -263,6 +264,16 @@ func TestUsbDirectionSavesTheLinkAfterTheBoard(t *testing.T) {
 	// Without the pinned network, the switch goes through: the board first, the link after its OK.
 	applyCfg(t, r.c, cfgJSON(`"usbLinks":[`+rc32U1+`]`, groupSpec{"g1", "Home", "10", ""}), 0)
 	r.lines = nil
+	// With no room to save the link, the board isn't told either.
+	r.f.Fail["write /etc/segap/config.json"] = errors.New("no space left on device")
+	if err := r.c.UsbDirection("u1", config.ModePhoneRouter); err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Fatal(err)
+	}
+	r.drain()
+	if len(r.lines) != 0 {
+		t.Fatalf("told the board: %v", r.lines)
+	}
+	delete(r.f.Fail, "write /etc/segap/config.json")
 	if err := r.c.UsbDirection("u1", config.ModePhoneRouter); err != nil {
 		t.Fatal(err)
 	}
