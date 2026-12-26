@@ -689,3 +689,74 @@ func TestLocalRulesAreOwned(t *testing.T) {
 		t.Errorf("%s", args)
 	}
 }
+
+// A GL-MT1300 with its 2.4 GHz radio switched off in the router's settings: SegAP runs on 5 GHz.
+const wifiOneOff = `{"radio0":{"up":false,"disabled":true,"interfaces":[{"section":"segap_ap_2g","config":{"mode":"ap"}}]},` +
+	`"radio1":{"up":true,"interfaces":[{"section":"segap_ap_5g","ifname":"segap-5g","config":{"mode":"ap"}}]}}`
+
+func TestARadioSwitchedOffIsNotWaitedFor(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = wifiOneOff
+	f.Queries["ubus list hostapd.*"] = "hostapd.segap-5g\n"
+	e.Sleep = func(time.Duration) { t.Fatal("waited") }
+	if w, err := e.checkWifi([]string{"radio0", "radio1"}, 0); err != nil || w != "" {
+		t.Fatalf("%q %v", w, err)
+	}
+	// Nothing on the air at all: that is a failure, and it says why.
+	if _, err := e.checkWifi([]string{"radio0"}, 0); err != nil {
+		t.Fatalf("SegAP runs on radio1: %v", err)
+	}
+	f.Queries["ubus call network.wireless status"] = `{"radio0":{"disabled":true,"interfaces":[{"section":"segap_ap_2g","config":{"mode":"ap"}}]}}`
+	f.Queries["ubus list hostapd.*"] = ""
+	if _, err := e.checkWifi([]string{"radio0"}, 0); err == nil || !strings.Contains(err.Error(), "radio0 is switched off") {
+		t.Fatal(err)
+	}
+}
+
+func TestOneFailedRadioDoesNotTakeTheOtherDown(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	f.Queries["ubus call network.wireless status"] = strings.Replace(wifiOneOff, `"disabled":true,`, "", 1)
+	f.Queries["ubus list hostapd.*"] = "hostapd.segap-5g\n"
+	clk := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return clk }
+	e.Sleep = func(d time.Duration) { clk = clk.Add(d) }
+	w, err := e.checkWifi([]string{"radio0", "radio1"}, 0)
+	if err != nil || !strings.Contains(w, "the Wi-Fi of radio0 didn't") {
+		t.Fatalf("%q %v", w, err)
+	}
+	if waited := clk.Sub(time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)); waited < 60*time.Second {
+		t.Fatalf("a GL-AR300M needs 52 s, gave up after %v", waited)
+	}
+}
+
+// hostapd's own lists (netifd loses the wifi-station sections when GL's repeater removes the uplink's section).
+func TestPasswordListsAreSegapsOwn(t *testing.T) {
+	si := mt1300(t)
+	f, e := router(t, si)
+	mustApply(t, e, planFor(t, two(""), si))
+	psk := render.WifiDir + "/segap-2g.psk"
+	want := string(f.Files[psk])
+	if strings.Count(want, "vlanid=") != 2 || string(f.Files[render.WifiDir+"/segap-2g.vlan"]) != "1 segap-2g-v1\n2 segap-2g-v2\n" {
+		t.Fatalf("%q", want)
+	}
+	f.Reset()
+	mustApply(t, e, planFor(t, two(""), si))
+	if f.HasCall("wifi reload") {
+		t.Fatal("reloaded for nothing")
+	}
+	// Lost (a firmware upgrade keeps the config but not the lists): written again, and the radio restarts.
+	delete(f.Files, psk)
+	f.Reset()
+	mustApply(t, e, planFor(t, two(""), si))
+	if string(f.Files[psk]) != want || !f.HasCall("wifi reload radio0") {
+		t.Fatalf("calls:\n%s", calls(f))
+	}
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, left := f.Files[psk]; left {
+		t.Fatal("the passwords stay after a stop")
+	}
+}

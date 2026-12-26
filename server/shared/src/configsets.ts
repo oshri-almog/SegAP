@@ -327,6 +327,10 @@ export interface SetManaged {
   networks: string[];
   blocked: string[];
   fixed: string[];
+  /** The device's own profile that was in use before one of the set's: back in use when the set no longer gives one. */
+  ownProfile?: string;
+  /** The device's own values under the set's defaults, by profile id ("" = the settings in effect): back when the set drops the default. */
+  overridden?: Record<string, Record<string, { own: unknown; forced: unknown }>>;
 }
 
 export interface DeviceSetState {

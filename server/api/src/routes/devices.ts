@@ -5,6 +5,7 @@ import {
   pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail, type DeviceTailnetRemoval,
 } from "@segap/shared";
 import { z } from "zod";
+import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { audit } from "../audit.js";
 import { hasRole, requireRole } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -222,7 +223,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const d = await mustExist(id);
     const b = parse(profileSelectSchema, req.body);
-    const data = await ctx.agents.request(id, "profile.select", { id: b.profileId }, 30_000);
+    const data = await ctx.agents.request(id, "profile.select", { id: b.profileId }, HOTSPOT_TIMEOUT_MS);
     await storeChangeResult(ctx.db, ctx.ring, id, data, me.id, `profile ${b.profileId}`);
     await audit(ctx.db, { userId: me.id, action: "device.profile", targetType: "device", targetId: id,
       summary: `${d.name}: profile ${b.profileId}`, ip: req.ip });
@@ -236,7 +237,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const d = await mustExist(id);
     const b = parse(hotspotActionSchema, req.body);
-    const res = hotspotResultSchema.parse(await ctx.agents.request(id, b.action === "start" ? "hotspot.start" : "hotspot.stop", {}, 45_000));
+    const res = hotspotResultSchema.parse(await ctx.agents.request(id, b.action === "start" ? "hotspot.start" : "hotspot.stop", {}, HOTSPOT_TIMEOUT_MS));
     await audit(ctx.db, { userId: me.id, action: `device.hotspot.${b.action}`, targetType: "device", targetId: id,
       summary: `${b.action === "start" ? "started" : "stopped"} the hotspot on ${d.name}`, ip: req.ip });
     void ctx.live.pushDevice(id);
@@ -248,7 +249,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const d = await mustExist(id);
     const b = parse(networkEnableSchema, req.body);
-    const data = await ctx.agents.request(id, "network.enable", { groupId: b.groupId, on: b.on }, 30_000);
+    const data = await ctx.agents.request(id, "network.enable", { groupId: b.groupId, on: b.on }, HOTSPOT_TIMEOUT_MS);
     await storeChangeResult(ctx.db, ctx.ring, id, data, me.id, `network ${b.groupId} ${b.on ? "on" : "off"}`);
     await audit(ctx.db, { userId: me.id, action: "device.network", targetType: "device", targetId: id,
       summary: `${d.name}: network ${b.groupId} ${b.on ? "on" : "off"}`, ip: req.ip });

@@ -1248,5 +1248,26 @@ test("auto24: channel 0 is auto, keepWidth24 leaves the radio's width, and goes 
 	ok(a.keepWidth24 and a.channel == 0, "back to p1")
 end)
 
+test("radio off: SegAP's access point is off with its radio, and a switch of the radio is seen", function()
+	local c = assert(require("sg.config").parse('{"ssid":"S","groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]}'))
+	local si = { radios = { { name = "radio0", band = "2g", channel = "3", htmode = "HT20" } } }
+	local function ap()
+		for _, s in ipairs(require("sg.render").render(c, si).wireless) do
+			if s.name == "segap_ap_2g" then
+				for _, o in ipairs(s.opts) do if o.name == "disabled" then return o.values[1] end end
+			end
+		end
+	end
+	local show = "wireless.radio0=wifi-device\nwireless.radio0.band='2g'\n"
+	local sys = { query = function() return show end }
+	local collect = require("sg.collect")
+	ok(not collect.refreshRadios(sys, si) and ap() == nil, "on")
+	show = show .. "wireless.radio0.disabled='1'\n"
+	ok(collect.refreshRadios(sys, si) and ap() == "1", "switched off")
+	ok(not collect.refreshRadios(sys, si), "seen once")
+	show = show:gsub("wireless.radio0.disabled='1'\n", "")
+	ok(collect.refreshRadios(sys, si) and ap() == nil, "switched on")
+end)
+
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

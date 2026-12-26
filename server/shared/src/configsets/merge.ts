@@ -268,8 +268,32 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     if (defaults["keepWidth24"] === true && auto24) o["keepWidth24"] = true;
     else if (defaults["bandwidth40"] !== undefined) delete o["keepWidth24"];
   };
-  applyDefaults(c);
-  for (const p of profiles) applyDefaults(p);
+  // The device's own values under a default are kept in `managed`: they come back when the set drops the default
+  // (unless the setting was changed on the device since).
+  const overridden: NonNullable<SetManaged["overridden"]> = {};
+  const same = (a: unknown, b: unknown) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
+  let restored = 0;
+  const withDefaults = (o: Json, key: string) => {
+    const was = input.managed.overridden?.[key] ?? {};
+    for (const [k, v] of Object.entries(was)) {
+      if (!same(o[k], v.forced)) continue;
+      if (same(v.own, v.forced)) continue;
+      if (v.own === null || v.own === undefined) delete o[k];
+      else o[k] = clone(v.own);
+    }
+    const own: Json = { ...o };
+    applyDefaults(o);
+    const kept: Record<string, { own: unknown; forced: unknown }> = {};
+    for (const k of [...dkeys, "keepWidth24"]) if (!same(own[k], o[k])) kept[k] = { own: clone(own[k]) ?? null, forced: clone(o[k]) ?? null };
+    if (Object.keys(kept).length > 0) overridden[key] = kept;
+    restored += Object.keys(was).filter((k) => !(k in kept)).length;
+  };
+  withDefaults(c, "");
+  for (const p of profiles) {
+    if (isFleetId(p["id"])) applyDefaults(p);
+    else withDefaults(p, str(p["id"]));
+  }
+  if (restored > 0) summary.push("the device's own settings are back where the set no longer has a default");
 
   /* 5. the profile in use (a schedule's, the set's, else the device's own; the first one when its choice was removed) */
   const cur = str(c["activeProfile"]);
@@ -281,11 +305,14 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     profiles.push(p);
     ids.push("p1");
   }
+  const own = input.managed.ownProfile;
   let target: string | null = null;
   if (fx.profile && ids.includes(fx.profile)) target = fx.profile;
   else if (doc.activeProfile && ids.includes(doc.activeProfile)) target = doc.activeProfile;
   else if (ids.includes(cur)) target = cur;
-  else if (removedProfiles.has(cur) || (cur === "" && removedProfiles.size > 0)) target = ids[0] ?? null;
+  else if (removedProfiles.has(cur) || (cur === "" && removedProfiles.size > 0)) target = own && ids.includes(own) ? own : ids[0] ?? null;
+  const inUse = target ?? cur;
+  const ownProfile = !isFleetId(inUse) ? undefined : !isFleetId(cur) && ids.includes(cur) ? cur : own && ids.includes(own) ? own : undefined;
   if (target !== null && (target !== cur || isFleetId(target))) {
     const p = profiles.find((x) => x["id"] === target)!;
     for (const k of SETTING_KEYS) if (p[k] !== undefined) c[k] = clone(p[k]);
@@ -418,6 +445,8 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     networks: setNets.map((n) => n.id).filter((id) => groups.some((g) => g["id"] === id)),
     blocked: setBlocked,
     fixed: appliedFixed,
+    ...(ownProfile ? { ownProfile } : {}),
+    ...(Object.keys(overridden).length > 0 ? { overridden } : {}),
   };
   const changed = canonicalJson(before) !== canonicalJson(c);
   return { config: c, problems, managed, summary: changed ? summary : [], changed };

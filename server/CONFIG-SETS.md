@@ -77,9 +77,11 @@ new `managed`. Applied in this order:
    - Router-only fields (`uplink`, `uplinkStrict`) only on `openwrt`.
 3. **Profiles** of the set, by id or taking over a same-name profile of the device's own; each keeps the device's
    radio interface and BSSID; `{device}` / `{mac4}` / `{site}` in the SSID are filled in.
-4. **Defaults** on the hotspot settings in effect and on every profile (the device's own too).
+4. **Defaults** on the hotspot settings in effect and on every profile (the device's own too). The own values they
+   replace are kept with the device's state (`managed.overridden`) and come back when the set drops the default or
+   another set follows, unless the setting was changed on the device since.
 5. **Profile in use**: a schedule's profile while its window is open, else the set's `activeProfile`, else the
-   device's own choice (the first profile if its choice was removed); the settings in effect become that profile's.
+   device's own choice (when its choice was removed: its own profile that was in use before the set's, else the first one); the settings in effect become that profile's.
 6. **Clients**: `blockedMacs` = the device's own (without the set's earlier ones it no longer has) plus the set's;
    fixed clients of the set on its networks present here (address = the network's subnet + host number) replace any
    fixed address of the same MAC.

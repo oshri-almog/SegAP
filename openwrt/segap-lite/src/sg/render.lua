@@ -222,19 +222,31 @@ function R:wireless()
 			local s = { config = "wireless", name = ap, type = "wifi-iface", radio = radio.name, opts = {
 				opt("device", radio.name), opt("mode", "ap"), opt("ifname", M.apIfname(band)), opt("ssid", c.ssid),
 				opt("hidden", b01(c.hidden)), opt("maxassoc", tostring(c.maxClients)), opt("isolate", b01(c.strictIsolation)),
-				opt("encryption", "psk2"), opt("key", self.act[1].g.password), opt("dynamic_vlan", "2") } }
+				opt("encryption", "psk2"), opt("key", self.act[1].g.password), opt("dynamic_vlan", "2"),
+				opt("wpa_psk_file", M.WifiDir .. "/" .. M.apIfname(band) .. ".psk"),
+				opt("vlan_file", M.WifiDir .. "/" .. M.apIfname(band) .. ".vlan") } }
+			-- Not left enabled on a radio that is off: GL's repeater waits for every enabled access point and, as this one
+			-- never comes, restarts all Wi-Fi every 20 s.
+			if radio.disabled then s.opts[#s.opts + 1] = opt("disabled", "1") end
 			if #blocked > 0 then
 				s.opts[#s.opts + 1] = opt("macfilter", "deny")
 				s.opts[#s.opts + 1] = list("maclist", table.unpack(blocked))
 			end
 			self.p.wireless[#self.p.wireless + 1] = s
+			local psk, vlan = {}, {}
 			for _, a in ipairs(self.act) do
+				psk[#psk + 1] = ("vlanid=%d 00:00:00:00:00:00 %s\n"):format(a.n, a.g.password)
+				vlan[#vlan + 1] = ("%d %s-v%d\n"):format(a.n, M.apIfname(band), a.n)
 				self.p.wireless[#self.p.wireless + 1] = { config = "wireless", name = ("segap_v_%s_%d"):format(band, a.n),
 					type = "wifi-vlan", radio = radio.name,
 					opts = { opt("iface", ap), opt("name", "v" .. a.n), opt("vid", tostring(a.n)) } }
 				self.p.wireless[#self.p.wireless + 1] = { config = "wireless", name = ("segap_s_%s_%d"):format(band, a.n),
 					type = "wifi-station", radio = radio.name,
 					opts = { opt("iface", ap), opt("key", a.g.password), opt("vid", tostring(a.n)) } }
+			end
+			for _, f in ipairs({ { ".psk", psk }, { ".vlan", vlan } }) do
+				self.p.wifiFiles[#self.p.wifiFiles + 1] = { path = M.WifiDir .. "/" .. M.apIfname(band) .. f[1], radio = radio.name,
+					text = table.concat(f[2]) }
 			end
 			self:radioSettings(band, radio)
 		end
@@ -786,7 +798,7 @@ end
 function M.render(c, si)
 	si = si or {}
 	local r = setmetatable({ c = c, si = si, act = {}, p = {
-		configSha = c:sha(), bands = {}, wireless = {}, radioOpts = {}, radioOrig = {}, firewall = {}, dnsmasqPath = "",
+		configSha = c:sha(), bands = {}, wireless = {}, wifiFiles = {}, radioOpts = {}, radioOrig = {}, firewall = {}, dnsmasqPath = "",
 		dnsmasq = "", nft = "", sets = {}, bridges = {}, ports = {}, rules = {}, tables = {}, routes = {}, groups = {},
 		warnings = {}, problems = {} } }, R)
 	for i, g in ipairs(c.groups) do
@@ -817,6 +829,8 @@ end
 -- uplink zone for the internet), before SegAP's other sections; a client as a destination is an fw4 ipset
 -- segap_acl_c<k> filled by the engine from the DHCP leases (its loadfile and nft). See render/acl.go.
 
+-- hostapd's password and VLAN lists, written by SegAP itself (segapd's render.WifiDir says why)
+M.WifiDir = "/etc/segap-wifi"
 M.AclDir, M.MaxAclSections = "/tmp/segap/acl", 512
 function M.aclName(n) return ("segap_acl_%d"):format(n) end
 function M.aclSetName(k) return ("segap_acl_c%d"):format(k) end

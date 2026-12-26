@@ -267,6 +267,23 @@ func CollectSysInfo(s System, orig map[string]render.RadioSettings) (*render.Sys
 	return si, nil
 }
 
+// RefreshRadios re-reads which radios are switched off in the router's settings into si and says whether that changed.
+func RefreshRadios(s System, si *render.SysInfo) bool {
+	w, err := s.Query("uci", "-q", "show", "wireless")
+	if err != nil {
+		return false
+	}
+	changed := false
+	for _, now := range RadiosFromUCI(ParseUCIShow(w)) {
+		for i := range si.Radios {
+			if r := &si.Radios[i]; r.Name == now.Name && r.Disabled != now.Disabled {
+				r.Disabled, changed = now.Disabled, true
+			}
+		}
+	}
+	return changed
+}
+
 // RefreshUplinks re-reads the status of the named interfaces (`ubus call network.interface.<name> status`) into si.
 // It returns whether anything changed.
 func RefreshUplinks(s System, si *render.SysInfo, names []string) bool {

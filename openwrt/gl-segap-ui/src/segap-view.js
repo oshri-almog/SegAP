@@ -96,7 +96,7 @@ module.exports = (function () {
         if (this.busy) return Promise.resolve();
         this.busy = label;
         this.say('');
-        return call(method, params, timeout || 60000).then(function (r) {
+        return call(method, params, timeout || 130000).then(function (r) {
           if (r && r.error) throw r.error;
           return r;
         }).then(function (r) {

@@ -94,9 +94,12 @@ type Engine struct {
 	Sleep    func(time.Duration)
 }
 
+// DefaultWifiWait: a GL-AR300M whose one radio also carries the router's Wi-Fi uplink needs about 52 s.
+const DefaultWifiWait = 75 * time.Second
+
 // NewEngine makes an engine and loads the applied plan of a previous run (if the router wasn't rebooted since).
 func NewEngine(s system.System, p Paths, logf func(string, ...any)) *Engine {
-	e := &Engine{Sys: s, Paths: p, Logf: logf, leaseFile: p.LeaseFile, WifiWait: 30 * time.Second, Now: time.Now, Sleep: time.Sleep}
+	e := &Engine{Sys: s, Paths: p, Logf: logf, leaseFile: p.LeaseFile, WifiWait: DefaultWifiWait, Now: time.Now, Sleep: time.Sleep}
 	if e.Logf == nil {
 		e.Logf = func(string, ...any) {}
 	}
@@ -308,10 +311,16 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 	}
 
 	// 6. Wi-Fi: the segap_* sections (and radio options), then `wifi reload` of the radios whose part changed.
+	// hostapd reads the password and VLAN lists when the radio starts: a radio whose lists were not as they should be
+	// starts again.
+	staleFiles, err := e.writeWifiFiles(n)
+	if err != nil {
+		return rep, err
+	}
 	var changed []string
 	radios := union(prev.Radios(), n.Radios())
 	for _, r := range radios {
-		if prev.RadioCanon(r) != n.RadioCanon(r) || dirty {
+		if prev.RadioCanon(r) != n.RadioCanon(r) || dirty || staleFiles[r] {
 			changed = append(changed, r)
 		}
 	}
@@ -343,8 +352,13 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 				rep.Warnings = append(rep.Warnings, "Reloading "+r+" briefly drops the router's Wi-Fi uplink on it")
 			}
 		}
-		if err := e.checkWifi(rep.ReloadedRadios, failedBefore); err != nil {
+		warning, err := e.checkWifi(rep.ReloadedRadios, failedBefore)
+		if err != nil {
 			return rep, err
+		}
+		if warning != "" {
+			e.Logf("%s", warning)
+			rep.Warnings = append(rep.Warnings, warning)
 		}
 	}
 
@@ -389,6 +403,36 @@ func union(a, b []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// writeWifiFiles puts the password and VLAN lists in place (those of a band no longer used go) and says whose radios
+// had others.
+func (e *Engine) writeWifiFiles(n *render.Plan) (map[string]bool, error) {
+	stale, want := map[string]bool{}, map[string]bool{}
+	for _, f := range n.WifiFiles {
+		want[path.Base(f.Path)] = true
+		if data, err := e.Sys.ReadFile(f.Path); err == nil && string(data) == f.Text {
+			continue
+		}
+		if err := e.Sys.WriteFile(f.Path, []byte(f.Text)); err != nil {
+			return nil, err
+		}
+		stale[f.Radio] = true
+	}
+	e.removeWifiFiles(want)
+	return stale, nil
+}
+
+func (e *Engine) removeWifiFiles(except map[string]bool) {
+	names, err := e.Sys.ListDir(render.WifiDir)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		if !except[name] {
+			_ = e.Sys.Remove(render.WifiDir + "/" + name)
+		}
+	}
 }
 
 // uciBatch runs uci batch with SegAP's own save dir (uci -t): LuCI's uncommitted changes in /tmp/.uci are never
@@ -1277,6 +1321,8 @@ func (e *Engine) Stop() error {
 	if out, err := e.Sys.Query("nft", "list", "tables"); err != nil || strings.Contains(out, "inet segap") {
 		fail(e.run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap"))
 	}
+	e.removeWifiFiles(nil)
+	_ = e.Sys.Remove(render.WifiDir)
 	_ = e.Sys.Remove(e.Paths.NftFile)
 	_ = e.Sys.Remove(e.Paths.PortsFile)
 	_ = e.Sys.Remove(e.Paths.StateFile)
@@ -1324,9 +1370,12 @@ func (e *Engine) dnsmasqFiles() []string {
 // apply then fails, and the controller brings the previous config back at once instead of after the rollback
 // timer. Fails at once when hostapd logs "Interface initialization failed" again (failedBefore: how often before
 // the reload), else after WifiWait. When the router can't say (no ubus), it doesn't hold the apply up.
-func (e *Engine) checkWifi(radios []string, failedBefore int) error {
+//
+// Radios switched off in the router's settings are not waited for. When only SegAP's network on one radio is
+// missing and it runs on another, the apply goes on with a warning: one bad radio doesn't take the good one down.
+func (e *Engine) checkWifi(radios []string, failedBefore int) (warning string, err error) {
 	if len(radios) == 0 {
-		return nil
+		return "", nil
 	}
 	now, sleep := e.Now, e.Sleep
 	if now == nil {
@@ -1337,17 +1386,21 @@ func (e *Engine) checkWifi(radios []string, failedBefore int) error {
 	}
 	wait := e.WifiWait
 	if wait <= 0 {
-		wait = 30 * time.Second
+		wait = DefaultWifiWait
 	}
 	deadline := now().Add(wait)
 	for {
-		missing, err := e.wifiMissing(radios)
+		w, err := e.wifiState(radios)
 		if err != nil {
 			e.Logf("wifi check: %v (not checked)", err)
-			return nil
+			return "", nil
 		}
-		if len(missing) == 0 {
-			return nil
+		if len(w.missing) == 0 {
+			if len(w.off) > 0 && w.segapRunning == 0 {
+				return "", fmt.Errorf("%s is switched off in the router's Wi-Fi settings: switch it on, then start SegAP",
+					strings.Join(w.off, ", "))
+			}
+			return "", nil
 		}
 		failed := e.hostapdFailures() > failedBefore
 		if failed || !now().Before(deadline) {
@@ -1362,21 +1415,35 @@ func (e *Engine) checkWifi(radios []string, failedBefore int) error {
 					}
 				}
 			}
-			return fmt.Errorf("the Wi-Fi of %s didn't come back: hostapd doesn't run %s%s", strings.Join(radios, ", "),
-				strings.Join(missing, ", "), why)
+			msg := fmt.Sprintf("the Wi-Fi of %s didn't come back: hostapd doesn't run %s%s", strings.Join(w.missingOn, ", "),
+				strings.Join(w.missing, ", "), why)
+			if !w.ownMissing && w.segapRunning > 0 {
+				return msg + ". SegAP runs on the other radio", nil
+			}
+			return "", errors.New(msg)
 		}
 		sleep(time.Second)
 	}
 }
 
-// wifiMissing are the enabled access points of radios that hostapd doesn't run (by ifname, or section when netifd
-// gave it none), from `ubus call network.wireless status` and `ubus list hostapd.*`.
-func (e *Engine) wifiMissing(radios []string) ([]string, error) {
+// wifiState is what hostapd runs of the access points that should be on the air.
+type wifiState struct {
+	missing      []string // enabled access points hostapd doesn't run (by ifname, or section when netifd gave it none)
+	missingOn    []string // their radios
+	ownMissing   bool     // one of them is the router's own
+	off          []string // radios switched off in the router's settings, with a network of SegAP's
+	segapRunning int      // SegAP's access points that run, on every radio
+}
+
+// wifiState looks at radios (segapRunning: at all of them), from `ubus call network.wireless status` and
+// `ubus list hostapd.*`.
+func (e *Engine) wifiState(radios []string) (w wifiState, err error) {
 	out, err := e.Sys.Query("ubus", "call", "network.wireless", "status")
 	if err != nil {
-		return nil, err
+		return w, err
 	}
 	var st map[string]struct {
+		Disabled   bool `json:"disabled"`
 		Interfaces []struct {
 			Section string `json:"section"`
 			Ifname  string `json:"ifname"`
@@ -1387,7 +1454,7 @@ func (e *Engine) wifiMissing(radios []string) ([]string, error) {
 		} `json:"interfaces"`
 	}
 	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st) == 0 {
-		return nil, errors.New("no wireless status")
+		return w, errors.New("no wireless status")
 	}
 	list, err := e.Sys.Query("ubus", "list", "hostapd.*")
 	if err != nil {
@@ -1397,21 +1464,38 @@ func (e *Engine) wifiMissing(radios []string) ([]string, error) {
 	for _, l := range strings.Fields(list) {
 		running[strings.TrimPrefix(l, "hostapd.")] = true
 	}
-	var missing []string
-	for _, r := range radios {
-		for _, i := range st[r].Interfaces {
-			if i.Config.Mode != "ap" || i.Config.Disabled {
-				continue
-			}
-			switch {
-			case i.Ifname == "":
-				missing = append(missing, i.Section)
-			case !running[i.Ifname]:
-				missing = append(missing, i.Ifname)
+	for _, d := range st {
+		for _, i := range d.Interfaces {
+			if !d.Disabled && strings.HasPrefix(i.Section, "segap_") && i.Ifname != "" && running[i.Ifname] {
+				w.segapRunning++
 			}
 		}
 	}
-	return missing, nil
+	for _, r := range radios {
+		if st[r].Disabled {
+			w.off = append(w.off, r)
+			continue
+		}
+		bad := false
+		for _, i := range st[r].Interfaces {
+			if i.Config.Mode != "ap" || i.Config.Disabled || (i.Ifname != "" && running[i.Ifname]) {
+				continue
+			}
+			name := i.Ifname
+			if name == "" {
+				name = i.Section
+			}
+			w.missing = append(w.missing, name)
+			bad = true
+			if !strings.HasPrefix(i.Section, "segap_") {
+				w.ownMissing = true
+			}
+		}
+		if bad {
+			w.missingOn = append(w.missingOn, r)
+		}
+	}
+	return w, nil
 }
 
 // hostapdFailures is how often the system log says hostapd's "Interface initialization failed".

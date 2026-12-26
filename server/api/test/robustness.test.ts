@@ -288,6 +288,38 @@ describe("agent hub", () => {
     expect(hub.isOnline(id)).toBe(false);
   });
 
+  it("asks for a start again on the new connection when the start itself dropped the old one", async () => {
+    const hub = new AgentHub();
+    const id = randomUUID();
+    const conn = () => {
+      const sent: { id: string; op: string }[] = [];
+      const c = new AgentConnection(id, { send: (d: string) => void sent.push(JSON.parse(d)), close() {} });
+      return { c, sent };
+    };
+    const first = conn();
+    hub.add(first.c);
+    const start = hub.request(id, "hotspot.start", {}, 5_000);
+    const ping = hub.request(id, "diag.ping", {}, 5_000);
+    ping.catch(() => {});
+    hub.remove(first.c);
+    await expect(ping).rejects.toThrow("the phone disconnected"); // only what is safe to repeat
+    const second = conn();
+    hub.add(second.c);
+    await vi.waitFor(() => expect(second.sent.map((x) => x.op)).toEqual(["hotspot.start"]));
+    second.c.settle(second.sent[0]!.id, true, { state: "RUNNING" });
+    expect(await start).toEqual({ state: "RUNNING" });
+
+    // gone for good, or revoked: the caller hears it
+    const stop = hub.request(id, "hotspot.stop", {}, 300);
+    hub.remove(second.c);
+    await expect(stop).rejects.toThrow("the phone disconnected");
+    const third = conn();
+    hub.add(third.c);
+    const revoked = hub.request(id, "hotspot.stop", {}, 60_000);
+    hub.kick(id);
+    await expect(revoked).rejects.toThrow("the phone disconnected");
+  });
+
   it("reconnectAll asks every phone to reconnect with 4004", () => {
     const hub = new AgentHub();
     const a = new AgentConnection(randomUUID(), sock());

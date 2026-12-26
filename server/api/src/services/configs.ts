@@ -15,6 +15,7 @@ import {
 import { exec, iso, many, one, type Queryable } from "../db.js";
 import { audit } from "../audit.js";
 import { parseStatus } from "../halow.js";
+import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { bootNow } from "./boot.js";
 import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
@@ -290,7 +291,7 @@ export async function pushDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentH
   } catch (e) {
     throw badRequest((e as Error).message);
   }
-  const put = (b: string) => hub.request(deviceId, "config.put", { config: clear, baseRev: b }, 30_000);
+  const put = (b: string) => hub.request(deviceId, "config.put", { config: clear, baseRev: b }, HOTSPOT_TIMEOUT_MS);
   /** The phone's answer to a conflict: its current config and rev (when it sent them). */
   const conflictOf = (e: unknown) => (e instanceof HttpError && e.code === "conflict"
     ? (e.details as { details?: { config?: Json; rev?: string } } | undefined)?.details ?? {} : null);

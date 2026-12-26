@@ -219,9 +219,14 @@ function E:doApply(n, dirty)
 	end
 
 	-- 6. Wi-Fi: the segap_* sections and radio options, then `wifi reload` of the radios whose part changed.
+	-- hostapd reads the password and VLAN lists when the radio starts: a radio whose lists were not as they should be
+	-- starts again.
+	local stale
+	stale, err = self:writeWifiFiles(n)
+	if err then return rep, err end
 	local changed = {}
 	for _, r in ipairs(union(R.radios(prev), R.radios(n))) do
-		if R.radioCanon(prev, r) ~= R.radioCanon(n, r) or dirty then changed[#changed + 1] = r end
+		if R.radioCanon(prev, r) ~= R.radioCanon(n, r) or dirty or stale[r] then changed[#changed + 1] = r end
 	end
 	err = self:writePorts(n)
 	if err then return rep, err end
@@ -496,6 +501,28 @@ function E:saveRadioOrig(m)
 	if old == data then return nil end
 	local ok, err = self.sys:writeFile(self.paths.radioOrigFile, data)
 	return not ok and err or nil
+end
+
+-- writeWifiFiles puts the password and VLAN lists in place (those of a band no longer used go) and returns whose
+-- radios had others, or nil and the error.
+function E:writeWifiFiles(n)
+	local stale, want = {}, {}
+	for _, f in ipairs(n.wifiFiles or {}) do
+		want[f.path:match("[^/]*$")] = true
+		if self.sys:readFile(f.path) ~= f.text then
+			local err = self:write(f.path, f.text)
+			if err then return nil, err end
+			stale[f.radio] = true
+		end
+	end
+	self:removeWifiFiles(want)
+	return stale
+end
+
+function E:removeWifiFiles(except)
+	for _, name in ipairs(self.sys:listDir(R.WifiDir) or {}) do
+		if not except[name] then self.sys:remove(R.WifiDir .. "/" .. name) end
+	end
 end
 
 function E:wireless(n)
@@ -1032,6 +1059,8 @@ function E:stop()
 	if not out or out:find("inet segap", 1, true) then
 		fail(self:run({ "No such file" }, { "nft", "delete", "table", "inet", "segap" }))
 	end
+	self:removeWifiFiles({})
+	sys:remove(R.WifiDir)
 	sys:remove(self.paths.nftFile)
 	sys:remove(self.paths.portsFile)
 	sys:remove(self.paths.stateFile)

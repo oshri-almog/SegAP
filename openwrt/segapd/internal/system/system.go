@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -107,14 +108,43 @@ func (Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/etc/segap/") || strings.HasPrefix(path, "/var/run/segap/") {
 		mode = 0o600
 	}
+	// hostapd's password and VLAN lists: hostapd runs as the user network (as root on an older OpenWrt).
+	gid := -1
+	if strings.HasPrefix(path, "/etc/segap-wifi/") {
+		mode = 0o600
+		if gid = groupID("network"); gid >= 0 {
+			mode = 0o640
+		}
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, mode); err != nil {
 		return err
+	}
+	if gid >= 0 {
+		if err := os.Chown(tmp, 0, gid); err != nil {
+			return err
+		}
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// groupID is a group's number from /etc/group, -1 when there is none.
+func groupID(name string) int {
+	data, err := os.ReadFile("/etc/group")
+	if err != nil {
+		return -1
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		if f := strings.Split(l, ":"); len(f) >= 3 && f[0] == name {
+			if id, err := strconv.Atoi(f[2]); err == nil {
+				return id
+			}
+		}
+	}
+	return -1
 }
 
 func (Real) Remove(path string) error {

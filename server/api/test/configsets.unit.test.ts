@@ -221,6 +221,35 @@ describe("applySet: profiles and defaults", () => {
     for (const o of [rr.config, ...(rr.config["profiles"] as J[])]) expect(o).toMatchObject({ txPower: 11, bands: ["2g"], width5: 40 });
   });
 
+  it("the device's own values are back when the set drops a default, or another set follows", () => {
+    const start = phone();
+    const forced = merge(start, doc({ defaults: { txPower: 14, maxClients: 5, bandwidth40: true } }));
+    const again = merge(forced.config, doc({ defaults: { txPower: 14, maxClients: 5, bandwidth40: true } }), { managed: forced.managed });
+    expect(again.changed).toBe(false);
+    expect(again.managed).toEqual(forced.managed);
+    // one default dropped: only that one comes back
+    const some = merge(again.config, doc({ defaults: { txPower: 14 } }), { managed: again.managed });
+    for (const o of [some.config, ...(some.config["profiles"] as J[])]) expect(o).toMatchObject({ txPower: 14, maxClients: 10, bandwidth40: false });
+    const none = merge(some.config, doc(), { managed: some.managed });
+    expect(none.config).toEqual(start);
+    expect(none.managed).toEqual(EMPTY_MANAGED);
+    // changed on the device since: the change stays
+    const edited = structuredClone(forced.config);
+    (edited["profiles"] as J[])[1]!["txPower"] = 9;
+    const kept = merge(edited, doc(), { managed: forced.managed });
+    expect((kept.config["profiles"] as J[]).map((p) => p["txPower"])).toEqual([0, 9]);
+  });
+
+  it("the profile in use before the set's is back when the set's is removed", () => {
+    const start = { ...phone(), ssid: "FieldNight", channel: 11, activeProfile: "p2" };
+    const on = merge(start, doc({ profiles: [prof()], activeProfile: "fprof00001" }));
+    expect(on.config["activeProfile"]).toBe("fprof00001");
+    const other = merge(on.config, doc({ profiles: [prof({ id: "fprof00002", name: "Ops 2" })], activeProfile: "fprof00002" }), { managed: on.managed });
+    const off = merge(other.config, doc(), { managed: other.managed });
+    expect(off.config).toMatchObject({ activeProfile: "p2", ssid: "FieldNight" });
+    expect(off.managed).toEqual(EMPTY_MANAGED);
+  });
+
   it("an automatic 2.4 GHz channel and the radio's own width: only where the device takes them", () => {
     const d = doc({ profiles: [prof({ channel: 0, keepWidth24: true })], activeProfile: "fprof00001" });
     const r = merge(phone(), d);
