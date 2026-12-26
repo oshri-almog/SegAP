@@ -459,7 +459,7 @@ func (e *Engine) uciBatch(text string) error {
 	for _, cfg := range []string{"wireless", "firewall"} {
 		_ = e.Sys.Remove(path.Join(e.Paths.UCISaveDir, cfg))
 	}
-	return e.Sys.ExecInput(text, "uci", "-t", e.Paths.UCISaveDir, "batch")
+	return system.UCIBatch(e.Sys, e.Paths.UCISaveDir, text)
 }
 
 // bridgeUp creates the bridge (or moves its address): IPv6 off as on Android, gateway address, link up.

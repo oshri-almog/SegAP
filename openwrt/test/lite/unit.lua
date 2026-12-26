@@ -1295,5 +1295,53 @@ test("failed radio: brought up again, with growing pauses, and one that is up wi
 	radio(true, false, false); eq(run(40), 1)
 end)
 
+test("a full flash: settings are refused before uci runs, and a config uci lost is put back", function()
+	local uci, S = require("sg.uci"), require("sg.sys")
+	local text = "set firewall.segap_z=zone\ncommit firewall\n"
+	local low = "Filesystem 1K-blocks Used Available Use% Mounted on\noverlayfs:/overlay 1792 1712 80 96% /\n"
+	local function fake(o)
+		local f = { ran = 0, files = { ["/etc/config/firewall"] = "config zone 'lan'\n" } }
+		function f:query(a) if a[1] == "df" then return o.df end return o.show end
+		function f:readFile(x) return self.files[x] end
+		function f:writeFile(x, d) if o.full then return nil, "No space left on device" end self.files[x] = d return true end
+		function f:remove(x) self.files[x] = nil return true end
+		function f:execInput() self.ran = self.ran + 1 if o.lose then self.files["/etc/config/firewall"] = "" end end
+		return f
+	end
+	local f = fake({ df = low, full = true })
+	local err = uci.commit(f, "/tmp/x", text)
+	ok(err and err:find("flash is full (80 KB left)", 1, true) and f.ran == 0, "refused: " .. tostring(err))
+	f = fake({ df = low, show = "firewall.segap_z=zone\n" })
+	eq(uci.commit(f, "/tmp/x", text), nil); eq(f.ran, 1); eq(f.files["/etc/segap/room"], nil)
+	f = fake({ lose = true, show = "" })
+	ok((uci.commit(f, "/tmp/x", text) or ""):find("could not save", 1, true), "lost")
+	eq(f.files["/etc/config/firewall"], "config zone 'lan'\n")
+	f = fake({ show = "firewall.lan=zone\n" })
+	ok(uci.commit(f, "/tmp/x", text), "a section that is missing")
+end)
+
+test("a restarting board keeps its link in the facts for two minutes, not with other settings", function()
+	local usb = require("sg.usb")
+	local up = { id = "p1", mode = "PHONE_ROUTER", state = "up", iface = "usb0" }
+	local gone = { id = "p1", mode = "PHONE_ROUTER", state = "absent" }
+	local link = { id = "p1", enabled = true, gateway = "10.48.1.1", remoteSubnets = { "192.168.77.0/24" } }
+	local m = usb.new({ exists = function(_, x) return x == "/sys/class/net/usb9" end }, usb.defaultPaths(), function() end)
+	m.links = { p1 = { id = "p1" } }
+	local function step(info, now)
+		m.cfg = { usbLinks = { link } }
+		m.factsV = { netdevs = {}, links = { info } }
+		m:holdFacts(now)
+		return m.factsV.links[1].state .. " " .. table.concat(m.factsV.netdevs, ",")
+	end
+	eq(step(gone, 0), "absent ")
+	eq(step(up, 10), "up ")
+	eq(step(gone, 20), "up usb0")
+	eq(step(gone, 131), "absent ")
+	eq(step(up, 200), "up "); link.gateway = "10.48.2.1"
+	eq(step(gone, 202), "absent ", "other settings")
+	step({ id = "p1", mode = "PHONE_ROUTER", state = "up", iface = "usb9" }, 210)
+	eq(step(gone, 212), "absent ", "the name is another device's")
+end)
+
 print(("unit tests: %d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

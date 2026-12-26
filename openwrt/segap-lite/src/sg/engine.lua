@@ -279,7 +279,7 @@ function E:uciBatch(text)
 	local ok, err = self.sys:mkdirAll(d)
 	if not ok then return err end
 	for _, cfg in ipairs({ "wireless", "firewall" }) do self.sys:remove(d .. "/" .. cfg) end
-	return self.sys:execInput(text, { "uci", "-t", d, "batch" })
+	return uci.commit(self.sys, d, text)
 end
 
 function E:bridgeUp(b, oldAddr, had)

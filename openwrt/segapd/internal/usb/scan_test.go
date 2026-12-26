@@ -81,8 +81,10 @@ func TestDecideTethering(t *testing.T) {
 		{"on a board, a phone too", Tether{Exists: true, Ifname: "eth1", Boards: []string{"eth1"}, Others: []string{"usb1", "usb2"}},
 			TetherAction{Kind: "switch", Ifname: "usb2"}},
 		{"on the phone already", Tether{Exists: true, Ifname: "usb1", Boards: []string{"eth1"}, Others: []string{"usb1"}}, TetherAction{}},
-		{"off by the user", Tether{Exists: true, Ifname: "eth1", Disabled: true, Boards: []string{"eth1"}}, TetherAction{}},
-		{"off by SegAP, board there", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, Boards: []string{"eth1"}}, TetherAction{}},
+		{"off by the user, names the board", Tether{Exists: true, Ifname: "eth1", Disabled: true, Boards: []string{"eth1"}}, TetherAction{Kind: "disable"}},
+		{"off by the user", Tether{Exists: true, Ifname: "usb1", Disabled: true, Boards: []string{"eth1"}}, TetherAction{}},
+		{"off by SegAP, names the board", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, Boards: []string{"eth1"}}, TetherAction{Kind: "disable"}},
+		{"off by SegAP, board there", Tether{Exists: true, Disabled: true, Marker: true, Boards: []string{"eth1"}}, TetherAction{}},
 		{"off by SegAP, board re-enumerating", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, NoBoardFor: 3 * time.Second}, TetherAction{}},
 		{"off by SegAP, the board restarting", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, NoBoardFor: time.Minute}, TetherAction{}},
 		{"off by SegAP, no board, a phone to use", Tether{Exists: true, Ifname: "eth1", Disabled: true, Marker: true, Others: []string{"usb1"}, NoBoardFor: NoBoardGrace},
@@ -109,15 +111,17 @@ func TestTetheringTakenOffTheBoardAndGivenBack(t *testing.T) {
 	r.pass(c)
 	want := []string{
 		"cat > /etc/segap/state/tethering-off",
-		"uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.disabled='1'\ncommit network\nEOF",
+		"uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering.disabled='1'\ndelete network.tethering.ifname\ncommit network\nEOF",
 		"ifdown tethering",
+		"ubus call network reload",
+		"fw4 reload", // the interface leaves GL's wan zone
 	}
 	for _, w := range want {
 		if !r.has(w) {
 			t.Fatalf("missing %q in\n%s", w, r.calls())
 		}
 	}
-	for _, never := range []string{"ifup", "/etc/init.d/network", "ubus call network reload"} {
+	for _, never := range []string{"ifup", "/etc/init.d/network", tetherUpCall} {
 		if r.has(never) {
 			t.Fatalf("%q in\n%s", never, r.calls())
 		}
@@ -193,9 +197,8 @@ func TestStopGivesTetheringBack(t *testing.T) {
 	if !r.has(tetherUpCall) || r.f.Files["/etc/segap/state/tethering-off"] != nil {
 		t.Fatalf("%s", r.calls())
 	}
-	// Its interface still exists: tethering keeps it, nothing else is touched.
-	if r.has("uci -t /tmp/segap/.uci batch <<'EOF'\nset network.tethering") || r.has("ip link set dev") ||
-		uciValue(r.f, "network", "tethering", "ifname") != "eth1" {
+	// Its interface still exists: tethering gets it back.
+	if uciValue(r.f, "network", "tethering", "disabled") != "" || uciValue(r.f, "network", "tethering", "ifname") != "eth1" {
 		t.Fatalf("%s", r.calls())
 	}
 	// Without SegAP having turned it off, stop leaves tethering alone.
@@ -217,6 +220,9 @@ func uciValue(f *system.Fake, cfg, sec, opt string) string {
 // GL's 31-tethering, on a remove while SegAP has tethering off: the interface is gone, so it deletes the ifname
 // (and its add branch sets it again only while tethering is on).
 func (r *rig) glRemovesIfname() {
+	if uciValue(r.f, "network", "tethering", "ifname") == "" {
+		return
+	}
 	if err := r.f.UCI.Batch("delete network.tethering.ifname\n"); err != nil {
 		r.t.Fatal(err)
 	}
@@ -305,3 +311,29 @@ const tetherUpCall = "ubus call network.interface up '{\"interface\":\"tethering
 
 // broughtUp: GL's tethering was brought up (ifup, or the hand-back's netifd reload and up).
 func (r *rig) broughtUp() bool { return r.has("ifup") || r.has("ubus call network") }
+
+// The user had tethering off, on what is now a board: the name goes (the board would be in GL's wan zone), and stop
+// puts it back without turning tethering on.
+func TestTetheringTheUserTurnedOffStaysOff(t *testing.T) {
+	r := newRig(t)
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	if err := r.f.UCI.Batch("set network.tethering.disabled='1'\n"); err != nil {
+		t.Fatal(err)
+	}
+	c := r.cfg(cfgWith(phoneLink("p1", serialA, ""), ""))
+	r.pass(c)
+	if uciValue(r.f, "network", "tethering", "ifname") != "" || !r.has("fw4 reload") || r.has("ifdown") {
+		t.Fatalf("%s", r.calls())
+	}
+	r.f.Reset()
+	r.pass(c)
+	if r.has("uci") || r.has("fw4") {
+		t.Fatalf("again:\n%s", r.calls())
+	}
+	if err := r.m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if uciValue(r.f, "network", "tethering", "ifname") != "eth1" || uciValue(r.f, "network", "tethering", "disabled") != "1" || r.broughtUp() {
+		t.Fatalf("%s", r.calls())
+	}
+}

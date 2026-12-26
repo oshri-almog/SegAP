@@ -66,8 +66,10 @@ func DecideTethering(t Tether) TetherAction {
 			return TetherAction{Kind: "forget"}
 		}
 		return TetherAction{}
-	case t.Ifname != "" && contains(t.Boards, t.Ifname) && !t.Disabled:
-		if len(t.Others) > 0 {
+	case t.Ifname != "" && contains(t.Boards, t.Ifname):
+		// Also when it is off already: fw4 counts the interface it names as GL's wan, and the board's traffic would be
+		// refused there before it gets to its link's rules.
+		if len(t.Others) > 0 && !t.Disabled {
 			return TetherAction{Kind: "switch", Ifname: t.Others[len(t.Others)-1]}
 		}
 		return TetherAction{Kind: "disable"}
@@ -107,6 +109,7 @@ func readTether(s system.System) Tether {
 type tetherMarker struct {
 	Ifname string `json:"ifname"`
 	At     string `json:"at"`
+	Off    bool   `json:"off,omitempty"` // it was off before SegAP: it stays off when given back
 }
 
 // tetherBatch runs uci batch on network with SegAP's own save dir (LuCI's and GL's pending changes stay theirs).
@@ -115,7 +118,7 @@ func tetherBatch(s system.System, saveDir, text string) error {
 		return err
 	}
 	_ = s.Remove(path.Join(saveDir, "network"))
-	return s.ExecInput(text, "uci", "-t", saveDir, "batch")
+	return system.UCIBatch(s, saveDir, text)
 }
 
 // applyTether carries out an action.
@@ -128,24 +131,38 @@ func applyTether(s system.System, p Paths, t Tether, a TetherAction, logf func(s
 		}
 		return s.Exec("ifup", "tethering")
 	case "disable":
-		logf("GL's USB tethering was on a HaLow board (%s): turned off (SegAP runs the board)", t.Ifname)
+		if t.Disabled {
+			logf("GL's USB tethering is off but names a HaLow board (%s): the name is taken out", t.Ifname)
+		} else {
+			logf("GL's USB tethering was on a HaLow board (%s): turned off (SegAP runs the board)", t.Ifname)
+		}
 		// The marker keeps the interface tethering had when SegAP first turned it off.
-		orig := t.Ifname
+		mk := tetherMarker{Ifname: t.Ifname, Off: t.Disabled && !t.Marker}
 		if data, err := s.ReadFile(p.TetherMarker); err == nil {
 			var old tetherMarker
 			if json.Unmarshal(data, &old) == nil && old.Ifname != "" {
-				orig = old.Ifname
+				mk.Ifname, mk.Off = old.Ifname, old.Off
 			}
 		}
-		data, _ := json.Marshal(tetherMarker{Ifname: orig, At: time.Now().UTC().Format(time.RFC3339)})
+		mk.At = time.Now().UTC().Format(time.RFC3339)
+		data, _ := json.Marshal(mk)
 		// The marker first: if anything below fails, stop still knows to give tethering back.
 		if err := s.WriteFile(p.TetherMarker, append(data, '\n')); err != nil {
 			return err
 		}
-		if err := tetherBatch(s, p.UCISaveDir, "set network.tethering.disabled='1'\ncommit network\n"); err != nil {
+		if err := tetherBatch(s, p.UCISaveDir, "set network.tethering.disabled='1'\ndelete network.tethering."+t.Option+"\ncommit network\n"); err != nil {
 			return err
 		}
-		return s.Exec("ifdown", "tethering")
+		if !t.Disabled {
+			if err := s.Exec("ifdown", "tethering"); err != nil {
+				return err
+			}
+		}
+		// netifd forgets the name, then the firewall does.
+		if err := s.Exec("ubus", "call", "network", "reload"); err != nil {
+			return err
+		}
+		return s.Exec("fw4", "reload")
 	case "restore":
 		logf("GL's USB tethering given back (%s)", strings.TrimSpace(t.Ifname))
 		return restoreTether(s, p)
@@ -209,7 +226,7 @@ func restoreTether(s system.System, p Paths) error {
 			b.WriteString("set network.tethering." + t.Option + "=" + render.Quote(ifname) + "\n")
 		}
 	}
-	if t.Disabled {
+	if t.Disabled && !mk.Off {
 		b.WriteString("delete network.tethering.disabled\n")
 	}
 	if b.Len() > 0 {
@@ -218,7 +235,7 @@ func restoreTether(s system.System, p Paths) error {
 			return err
 		}
 	}
-	if ifname != "" && (t.Disabled || repaired) {
+	if ifname != "" && (t.Disabled || repaired) && !mk.Off {
 		if repaired {
 			// After GL's ifdown the interface is down; netifd's DHCP client needs it up.
 			if err := s.Exec("ip", "link", "set", "dev", ifname, "up"); err != nil {

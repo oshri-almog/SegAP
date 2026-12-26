@@ -257,8 +257,14 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
 
 ### The USB part (P2)
 
+- **A full flash:** `uci commit` says nothing when it can't write (exit 0), and an older one leaves the config empty.
+  `system.UCIBatch` tries the room first when under 512 KB are left, looks for its sections afterwards, and puts the
+  config's file back when they are missing. While a board restarts (up to 2 minutes) its link's firewall stays, so a
+  restart writes nothing.
 - **Rule 1, with the one exception P2-SPEC.md makes:** GL's `network.tethering` is changed only by the tethering
-  correction (`usb/tethering.go`): `disabled=1` + `ifdown tethering` when it points at a HaLow board; `ifup
+  correction (`usb/tethering.go`): `disabled=1` + `ifdown tethering` when it points at a HaLow board, and its interface
+  name taken out (`fw4` counts a switched-off interface's device as GL's `wan` and would refuse the board's traffic), kept
+  in the marker, then a netifd and `fw4` reload; `ifup
   tethering` only to give it back (stop, no board left for 2 minutes, or for 15 s with a phone or modem to use it, GL pointed it at a phone or modem) or to move it to
   another USB uplink. GL's `31-tethering` deletes `tethering.ifname` when its interface goes away (a board
   re-enumerating) and sets it again only while tethering is enabled: so the restore first sets a missing or dead
