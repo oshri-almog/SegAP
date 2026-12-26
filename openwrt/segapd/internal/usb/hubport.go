@@ -22,6 +22,7 @@ const (
 	portResetAfter = 25 * time.Second // a restarting board is back on USB within a few seconds
 	portResetEvery = 40 * time.Second
 	portResetTries = 3
+	portEmptyTries = 6 // the port also says empty for a moment while the kernel itself powers it off and on
 )
 
 // lostBoard is a board seen on a hub's port, and since when it is away.
@@ -29,7 +30,8 @@ type lostBoard struct {
 	dev   string // its sysfs device then (1-1.2: port 2 of the hub 1-1)
 	since time.Time
 	tried time.Time
-	tries int
+	tries int // resets, and asks not answered yet
+	empty int // times its port said nothing is plugged in
 }
 
 // hubPort splits a sysfs device behind a hub: "1-1.2" is port 2 of the hub "1-1". A root port has no hub to ask.
@@ -62,7 +64,7 @@ func (m *Manager) hubPorts(now time.Time) {
 		if l.since.IsZero() {
 			l.since = now
 		}
-		if now.Sub(l.since) >= portResetAfter && l.tries < portResetTries && (l.tries == 0 || now.Sub(l.tried) >= portResetEvery) {
+		if now.Sub(l.since) >= portResetAfter && l.tries < portResetTries && (l.tried.IsZero() || now.Sub(l.tried) >= portResetEvery) {
 			l.tries++
 			l.tried = now
 			hub, port, _ := hubPort(l.dev)
@@ -74,10 +76,14 @@ func (m *Manager) hubPorts(now time.Time) {
 					m.Logf("usb board %s: resetting its port (%s): %v", serial, l.dev, err)
 				case reset:
 					m.Logf("usb board %s did not come back: reset its port (%s)", serial, l.dev)
-				default: // nothing is plugged in there: unplugged
+				default: // nothing is plugged in there: not a try, and unplugged when it keeps saying so
 					m.mu.Lock()
-					if m.lost[serial].dev == l.dev && m.scan.Board(serial) == nil {
-						delete(m.lost, serial)
+					if c, ok := m.lost[serial]; ok && c.dev == l.dev && c.since.Equal(l.since) {
+						c.tries--
+						c.empty++
+						if m.lost[serial] = c; c.empty >= portEmptyTries {
+							delete(m.lost, serial)
+						}
 					}
 					m.mu.Unlock()
 				}

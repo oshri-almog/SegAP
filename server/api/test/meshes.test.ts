@@ -71,6 +71,22 @@ describe("a mesh of two gateways and two points", () => {
     expect(taken.json.error.message).toMatch(/halow-sta-3 is in mesh field mesh/);
   });
 
+  it("warns of a point that a gateway's device is not approved for", async () => {
+    const { t } = net;
+    const w = async () => (await mesh()).plan.units.find((u) => u.nodeId === net.ids["remote"])!.warnings.filter((x) => x.includes("is not approved for it: while"));
+    expect(await w()).toEqual([]);
+    const kept = (await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1 RETURNING *", [net.ids["remote"]])).rows;
+    const site = (await t.ctx.db.query("SELECT site_id FROM nodes WHERE id = $1", [net.ids["remote"]])).rows[0].site_id;
+    await t.ctx.db.query("UPDATE nodes SET site_id = NULL WHERE id = $1", [net.ids["remote"]]);
+    expect(await w()).toHaveLength(1);
+    await t.ctx.db.query("UPDATE nodes SET site_id = $2 WHERE id = $1", [net.ids["remote"], site]);
+    for (const r of kept) {
+      const k = Object.keys(r);
+      await t.ctx.db.query(`INSERT INTO node_trust (${k.join(",")}) VALUES (${k.map((_, i) => `$${i + 1}`).join(",")})`, k.map((x) => r[x]));
+    }
+    expect(await w()).toEqual([]);
+  });
+
   it("previews a document (nothing saved) and refuses an apply until its guard rules are acknowledged", async () => {
     const { t } = net;
     const bad = (await t.api("POST", `/api/v1/meshes/${meshId}/plan`, { doc: doc({ channel: 3, pass: "••••••" }) })).json as MeshPlan;

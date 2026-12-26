@@ -24,7 +24,7 @@ import { parseMeshStatus, parseStatus } from "../halow.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { callPath, fetchNodeConfig, latestRow, nodeJson, readUnitStatus } from "./configs.js";
 import { createMeshJob, unitProblems, type MeshJobUnit } from "./jobs.js";
-import { getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
+import { approvedSql, getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
 
 type J = Record<string, unknown>;
 
@@ -183,6 +183,20 @@ async function planFor(ctx: Ctx, doc: MeshDoc, meshId: string | null, o: { stric
         u.warnings.push(`${n.via_device_name ?? "the device it is on"} does not route ${doc.subnet} behind this board (its USB link's "Networks behind the RC32": ${behind.join(", ") || "none"}): ` +
           "the members reached only over the mesh are then reached through a tunnel at best; add the mesh's subnet there");
       }
+    }
+  }
+  // a point is reached through the device of whichever gateway it uses: one that is not approved for it can't change it
+  const hubs = plan.units.map((u) => rows.get(u.nodeId)).filter((n): n is NodeRow => !!n?.via_serial && !!n.via_device_id);
+  for (const u of plan.units) {
+    const n = rows.get(u.nodeId);
+    if (!n || n.via_serial || !hubs.length) continue;
+    const not = await many<{ name: string }>(ctx.db,
+      `SELECT d.name FROM devices d, nodes n WHERE n.id = $1 AND d.id = ANY($2::uuid[]) AND NOT ${approvedSql("n", "d.id")} ORDER BY d.name`,
+      [n.id, [...new Set(hubs.map((h) => h.via_device_id))]]);
+    for (const d of not) {
+      const gws = hubs.filter((h) => h.via_device_name === d.name).map((h) => h.name ?? h.hostname);
+      u.warnings.push(`${d.name} is not approved for it: while the mesh takes it through ${gws.join(", ")}, the server can't change it, and a change of the mesh can fail; ` +
+        `an admin approves ${d.name} on the unit's page once it is reached through it`);
     }
   }
   plan.ok = !plan.problems.length && plan.units.every((u) => !u.problems.length);

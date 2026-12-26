@@ -48,17 +48,32 @@ func TestABoardThatDoesNotComeBackGetsItsHubPortReset(t *testing.T) {
 	if len(resets) != portResetTries || resets[0] != "/dev/bus/usb/001/002 port 2" || !strings.Contains(logs.text(), "did not come back: reset its port (1-1.2)") {
 		t.Fatalf("%v\n%s", resets, logs.text())
 	}
-	// Back, then unplugged by hand (the port is empty): asked once, then left alone.
+	// Back, then unplugged by hand (the port is empty): asked a few times, then left alone.
 	r.board("1-1.2", serialA, ProductNet, "eth1", 9)
 	pass(0)
 	resets, plugged = nil, false
 	r.unplug("1-1.2")
 	pass(0)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < portEmptyTries+3; i++ {
 		pass(portResetEvery)
 	}
-	if len(resets) != 1 {
+	if len(resets) != portEmptyTries {
 		t.Fatalf("unplugged: %v", resets)
+	}
+	// Empty only while the kernel power-cycles the port: still reset once it says something is plugged in.
+	r.board("1-1.2", serialA, ProductNet, "eth1", 9)
+	pass(0)
+	resets = nil
+	r.unplug("1-1.2")
+	pass(0)
+	pass(portResetEvery)
+	pass(portResetEvery)
+	plugged = true
+	for i := 0; i < 6; i++ {
+		pass(portResetEvery)
+	}
+	if len(resets) != 2+portResetTries {
+		t.Fatalf("empty for a moment: %v", resets)
 	}
 	// On the router's own port there is no hub to ask.
 	r.board("1-1", serialB, ProductNet, "eth2", 10)
