@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SECRET_MASK } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
-import { ONE_NETWORK_NOTE, setRound } from "../src/services/configsets.js";
+import { ONE_NETWORK_NOTE, setRound, syncWait } from "../src/services/configsets.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
 
 type J = Record<string, any>;
@@ -411,5 +411,32 @@ describe("config sets", () => {
     expect((c.json.devices as J[]).find((d) => d.deviceId === ids.van2)!.summary).toContain(ONE_NETWORK_NOTE);
     expect((await t.api("GET", `/api/v1/devices/${ids.van2}/config-set`)).json.state.message).toBe(ONE_NETWORK_NOTE);
     await t.ctx.db.query("UPDATE devices SET root = true WHERE id = $1", [ids.van2]);
+  });
+
+  it("saves at once when a device never answers: the others get it, the silent one goes on by itself", async () => {
+    const was = syncWait.ms;
+    syncWait.ms = 700;
+    const onReq = (depot as unknown as { onReq: (m: J) => Promise<unknown> }).onReq;
+    let held: J | null = null;
+    // the router takes the change and is silent (its answer could not be built)
+    (depot as unknown as { onReq: unknown }).onReq = async (m: J) => (m["op"] === "config.put" && !held ? void (held = m) : onReq.call(depot, m));
+    try {
+      const doc = await docOf(ids.kit);
+      (doc["networks"] as J[])[0]!["dns2"] = "9.9.9.9";
+      const t0 = Date.now();
+      const r = await save(ids.kit, doc);
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(Date.now() - t0).toBeLessThan(8000);
+      const res = (id: string) => (r.json.sync.devices as J[]).find((d) => d.deviceId === id)!;
+      expect(res(ids.van2)["result"]).toBe("pushed");
+      expect(res(ids.depot)).toMatchObject({ name: "Depot", result: "running" });
+      expect((await state(ids.depot)).status).toBe("syncing");
+      // it answers after all: the push finishes without anyone waiting for it
+      await onReq.call(depot, held!);
+      await waitState(ids.depot, "in-sync");
+    } finally {
+      syncWait.ms = was;
+      (depot as unknown as { onReq: unknown }).onReq = onReq;
+    }
   });
 });

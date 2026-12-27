@@ -170,6 +170,8 @@ function Real:writeFile(path, data, mode)
 	if U.has(path, "/etc/segap-wifi/") then
 		os.execute("chgrp network " .. U.shq(tmp) .. " 2>/dev/null && chmod 640 " .. U.shq(tmp))
 	end
+	-- the settings are on the flash before they replace the old ones: a power cut would leave an empty file otherwise
+	if U.has(path, "/etc/segap/") then os.execute("sync") end
 	local ok, err = os.rename(tmp, path)
 	if not ok then return nil, err end
 	return true

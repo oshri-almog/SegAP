@@ -324,6 +324,10 @@ func ResError(id, code, message string, details any) []byte {
 	if details != nil {
 		e["details"] = details
 	}
+	if _, err := json.Marshal(details); err != nil {
+		// the refusal itself must arrive: without it the server waits for the answer until its limit
+		delete(e, "details")
+	}
 	return marshal(map[string]any{"t": "res", "id": id, "ok": false, "error": e})
 }
 

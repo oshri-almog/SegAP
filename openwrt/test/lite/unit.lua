@@ -1183,6 +1183,11 @@ test("addressing: the key survives saves, profile switches, networks on and off,
 	local cur, rev = ctl:remoteConfig()
 	assert(ctl:remotePut(cur, rev, 0))
 	saved("config.put")
+	local whole = f.files["/etc/segap/config.json"]
+	f.files["/etc/segap/config.json"] = ""
+	assert(ctl:remotePut(cur, "another", 0))
+	saved("config.put over an empty config.json")
+	eq(f.files["/etc/segap/config.json"], whole, "the server's config replaces an empty one")
 	assert(ctl:remoteChange(function(cfg) return cfg, cfg:setGroupEnabled("g2", false) end, 0))
 	saved("network.enable")
 	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a" }, "0.8.1", ""))
