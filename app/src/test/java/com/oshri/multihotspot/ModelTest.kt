@@ -266,5 +266,9 @@ class ModelTest {
         assertTrue(s.daemonAlive)
         assertEquals("Starting again by itself...", startingText(s.reason))
         assertEquals("Starting...", startingText(""))
+        // Settings changed meanwhile have to reach it, as on a running one.
+        assertTrue(s.onOrComingBack)
+        assertTrue(EngineStatus(state = EngineState.RUNNING).onOrComingBack)
+        for (off in listOf(EngineState.STARTING, EngineState.STOPPED, EngineState.FAILED)) assertFalse(EngineStatus(state = off).onOrComingBack)
     }
 }

@@ -508,6 +508,9 @@ data class EngineStatus(
 ) {
     val onUsbRadio: Boolean get() = radio == "usb"
 
+    /** On the air, or on its way back by the engine's own restart after a sleep: changed settings have to reach it. */
+    val onOrComingBack: Boolean get() = state == EngineState.RUNNING || (state == EngineState.STARTING && reason.isNotBlank())
+
     fun exit(groupId: String): ExitStatus? = exits.firstOrNull { it.groupId == groupId }
     fun subnet(groupId: String): SubnetStatus? = subnets.firstOrNull { it.groupId == groupId }
     fun tsNode(groupId: String): TsNodeStatus? = tsNodes.firstOrNull { it.groupId == groupId }

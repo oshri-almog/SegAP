@@ -1519,8 +1519,8 @@ restore_wifi() {
     setsid sh $ST/mh_engine.sh wifi-back </dev/null >/dev/null 2>&1 &
     return 0
   fi
-  rm -f $ST/wifi_was_on
   wifi_set enabled
+  rm -f $ST/wifi_was_on   # last: a stop that kills this half-way does it again
 }
 wifi_back() {
   while [ -f $ST/wifi_was_on ] && system_hotspot_running; do sleep 10; done
@@ -1529,6 +1529,7 @@ wifi_back() {
 
 watchdog() {
   IF=$(ap_if)
+  radio_held && { wake_note; W_GOOD=$W_SLEPT; }
   while true; do
     sleep 5
     [ "$(cat $ST/state 2>/dev/null)" = running ] || continue
@@ -1543,7 +1544,7 @@ watchdog() {
         w_reason="The access point stopped unexpectedly (driver or radio reset). Start again; see Log for details."
       fi
       if [ -n "$RL_WHY" ]; then log "the radio is gone - cleaning up: $w_reason"; else log "hostapd died - cleaning up: $w_reason"; fi
-      wake_again && wake_spawn
+      w_wait=0; if wake_again; then wake_spawn; elif wake_may_sleep; then w_wait=1; fi
       # Clean up once (firewall, DHCP, routes, Wi-Fi-off) and leave the radio to whoever has it now.
       w_soft=""; radio_held || w_soft=soft
       radio_held && hostapd_end
@@ -1561,8 +1562,10 @@ watchdog() {
       w_p=$(cat $ST/daemon.pid 2>/dev/null); pid_ok "$w_p" "mh_engine[.]sh daemon" && kill "$w_p" 2>/dev/null
       pkill -f "logcat -T 1 -b main -s hostap[d]" 2>/dev/null
       rm -f $ST/daemon.pid $ST/watchdog.pid
+      [ $w_wait = 0 ] || wake_wait
       exit 0
     fi
+    [ "${RL_DOWN:-0}" = 0 ] && W_GOOD=$W_SLEPT
     if [ -z "$(dnsmasq_pid)" ]; then
       log "dnsmasq died - restarting"
       start_dnsmasq
@@ -1622,7 +1625,10 @@ restore_sta_role() {
 # config: the watchdog cleans up as always, and a process of its own ("wake-start") then runs the normal start, up to
 # WAKE_TRIES times per wake. Any stop or start from outside ends that (kill_engine_procs). Only for a radio SegAP holds
 # alone (radio_held). $ST/wake: "<uptime at the last wake> <starts tried since>", only while the hotspot is wanted.
-WAKE_WINDOW=120; WAKE_TRIES=3
+# The unit falls asleep in steps (many sleeps of a second or two, then the long one), and the driver may give the access
+# point up at the first of them: WAKE_SHORT seconds asleep in all since it was last seen fine (W_GOOD: slept_s then), or
+# soon after it was lost, count like a long sleep - when it ended by itself.
+WAKE_WINDOW=120; WAKE_TRIES=3; WAKE_SHORT=3
 
 up_s() { read -r us_u us_x < $UPTIME; echo ${us_u%%.*}; }
 
@@ -1641,12 +1647,21 @@ wake_note() {
   W_SLEPT=$wn_s
 }
 
+# lost_by_itself: nobody turned anything on or pulled anything out: the driver gave the access point up, hostapd ended.
+lost_by_itself() {
+  [ "${RL_DOWN:-0}" -gt 0 ] || [ -z "$RL_WHY" ] || { [ "$(radio_type)" != usb ] && ! wifi_is_on; }
+}
+
 # wake_again: whether the hotspot that was just lost has to come back by itself.
 wake_again() {
   radio_held || return 1
   wake_note
   wa_t=""; [ -r $ST/wake ] && read -r wa_t wa_n < $ST/wake
-  [ -n "$wa_t" ] || return 1
+  if [ -z "$wa_t" ] || [ $(($(up_s) - wa_t)) -gt $WAKE_WINDOW ]; then
+    wa_n=0
+    [ -n "$W_GOOD" ] && [ $((W_SLEPT - W_GOOD)) -ge $WAKE_SHORT ] && lost_by_itself || return 1
+    wa_t=$(up_s); echo "$wa_t 0" > $ST/wake
+  fi
   wa_s=$(($(up_s) - wa_t))
   [ $wa_s -le $WAKE_WINDOW ] || return 1
   [ $wa_n -lt $WAKE_TRIES ] || { log "lost again ${wa_s}s after the device woke up: already started again $wa_n times, not once more"; return 1; }
@@ -1656,6 +1671,29 @@ wake_again() {
     [ $wa_n -gt 0 ] && wifi_is_on && { log "Wi-Fi was turned on again after the hotspot was back: it stays on"; return 1; }
   fi
   log "the device woke up ${wa_s}s ago: the hotspot will be started again (Wi-Fi setting: $(settings get global wifi_on 2>/dev/null), Wi-Fi scanning: $(settings get global wifi_scan_always_enabled 2>/dev/null))"
+}
+
+# wake_may_sleep: it was lost while the device was awake, but maybe on its way to sleep. wake_wait, after the cleanup:
+# whether it does sleep in the next two minutes (awake time). A stop or start ends this process like any watchdog.
+wake_may_sleep() {
+  radio_held && [ -n "$W_SLEPT" ] && [ "${wa_n:-0}" -lt $WAKE_TRIES ] && lost_by_itself || return 1
+  [ "$(radio_type)" = usb ] || { ! wifi_is_on && ! system_hotspot_recent; }
+}
+wake_wait() {
+  wl_s=$W_SLEPT; wl_off=0; wifi_is_on || wl_off=1
+  wl_n=0
+  while [ $wl_n -lt $((WAKE_WINDOW / 5)) ]; do
+    sleep 5; wl_n=$((wl_n + 1))
+    [ "$(cat $ST/state 2>/dev/null)" = failed ] || return 0
+    wl_t=$(slept_s); [ -n "$wl_t" ] || return 0
+    if [ $((wl_t - wl_s)) -ge $WAKE_SHORT ]; then
+      echo "$(up_s) 0" > $ST/wake
+      log "the device went to sleep right after the hotspot was lost: it will be started again"
+      wake_spawn
+      return 0
+    fi
+    [ $wl_off = 1 ] && wifi_is_on && return 0   # by hand: the radio is Android's now
+  done
 }
 
 wake_alive() { pid_ok "$(cat $ST/wake.pid 2>/dev/null)" "mh_engine[.]sh wake-start"; }
@@ -1675,24 +1713,35 @@ wake_kill() {
   rm -f $ST/wake.pid
 }
 
-# wake_settle: until Android's Wi-Fi and the Wi-Fi interfaces have stayed as they are for 8 s (a USB adapter: until it is
-# there), 60 s at most.
+# A head unit also ends every app when it goes to sleep, SegAP's too: its notification (with "Stop") and its management
+# agent come back with the hotspot. Without them nobody would see, or could end, what happens here.
+wake_app() {
+  timeout 20 am start-foreground-service -n com.oshri.multihotspot/.service.HotspotService -a com.oshri.multihotspot.WAKE </dev/null >/dev/null 2>&1 &
+}
+
+usb_there() { [ -n "$(usb_wifi_ifs; usb_wifi_driverless)" ]; }
+
+# wake_settle: until the device has been awake, and Android's Wi-Fi and the Wi-Fi interfaces have stayed as they are, for
+# 8 s (a USB adapter: until it is there), 60 s at most since the last sleep.
 wake_settle() {
-  wt_n=0; wt_same=0; wt_old=""
+  wt_n=0; wt_same=0; wt_old=""; wt_s=$W_SLEPT
   while [ $wt_n -lt 30 ] && [ $wt_same -lt 4 ]; do
     sleep 2; wt_n=$((wt_n + 1))
     wake_note
+    # (2: the difference of two clocks in whole seconds goes up and down by one)
+    [ -n "$W_SLEPT" ] && [ $((W_SLEPT - ${wt_s:-0})) -ge 2 ] && { wt_s=$W_SLEPT; wt_n=0; wt_old=""; }
     wt_new=$(settings get global wifi_on 2>/dev/null; for wt_i in $SYS/class/net/*; do
       is_wifi_if ${wt_i##*/} && echo "$wt_i $(cat $wt_i/ifindex $wt_i/flags 2>/dev/null)"; done)
     if [ "$wt_new" = "$wt_old" ]; then wt_same=$((wt_same + 1)); else wt_same=0; fi
     wt_old=$wt_new
-    [ "$(radio_type)" != usb ] || [ -n "$(usb_wifi_ifs; usb_wifi_driverless)" ] || wt_same=0
+    [ "$(radio_type)" != usb ] || usb_there || wt_same=0
   done
 }
 
 wake_start() {
   echo $$ > $ST/wake.pid
-  WAKE_RUN=1; W_SLEPT=""
+  WAKE_RUN=1; W_SLEPT=""; wr_off=0
+  wake_app
   wr_n=0; while [ -f $ST/watchdog.pid ] && [ $wr_n -lt 90 ]; do sleep 1; wr_n=$((wr_n + 1)); done
   # (start() keeps the log this time.)
   tail -n 400 $ST/engine.log > $ST/engine.log.tmp 2>/dev/null && cat $ST/engine.log.tmp > $ST/engine.log; rm -f $ST/engine.log.tmp
@@ -1700,14 +1749,20 @@ wake_start() {
     wake_settle
     wr_t=""; [ -r $ST/wake ] && read -r wr_t wr_n < $ST/wake
     [ -n "$wr_t" ] || { rm -f $ST/wake.pid; exit 0; }   # stopped
-    [ $wr_n -lt $WAKE_TRIES ] || break
+    if [ "$(radio_type)" = usb ] && ! usb_there; then wr_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."; break; fi
+    # Off after the last try and on now, without a sleep in between (it sets the count to 0): somebody wants it on.
+    [ $wr_n -gt 0 ] && [ $wr_off = 1 ] && wifi_is_on && { wr_why=$RL_WIFI; break; }
     wr_n=$((wr_n + 1)); echo "$wr_t $wr_n" > $ST/wake
     log "starting the hotspot again after the sleep (try $wr_n of $WAKE_TRIES)"
     ( start $ST/cfg ) >/dev/null 2>&1
     wake_note   # (the device may have slept again meanwhile)
     [ "$(cat $ST/state 2>/dev/null)" = running ] && { log "the hotspot is back after the sleep"; rm -f $ST/wake.pid; exit 0; }
+    [ -r $ST/wake ] && read -r wr_t wr_n < $ST/wake
+    wr_why=$(head -n 1 $ST/reason 2>/dev/null)
+    [ $wr_n -gt 0 ] && [ "$wr_why" = "$RL_WIFI" ] && break
+    [ $wr_n -lt $WAKE_TRIES ] || { wr_why="The hotspot could not start again after the device woke up ($WAKE_TRIES tries). $wr_why"; break; }
+    wr_off=0; wifi_is_on || [ -f $ST/wifi_was_on ] || wr_off=1
   done
-  wr_why="The hotspot could not start again after the device woke up ($WAKE_TRIES tries). $(head -n 1 $ST/reason 2>/dev/null)"
   log "$wr_why"
   echo failed > $ST/state; echo "$wr_why" > $ST/reason
   rm -f $ST/wake $ST/wake.pid
@@ -2191,6 +2246,10 @@ start_failed() {
   exit 1
 }
 
+# own_why <reason>: why the start failed on the phone's only Wi-Fi interface. start() saw Wi-Fi off: when it is on now,
+# somebody turned it on meanwhile.
+own_why() { if [ $ALONE = 1 ] && [ $w_gone = 1 ] && wifi_is_on; then echo "$RL_WIFI"; else echo "$1"; fi; }
+
 start() {
   CFG=$1
   [ -f "$CFG/engine.conf" ] && [ -f "$CFG/hostapd.conf" ] && [ -f "$CFG/groups.conf" ] || { echo "ERROR: bad config dir"; exit 1; }
@@ -2236,8 +2295,8 @@ start() {
   elif [ -f $ST/wifi_was_on ]; then
     restore_wifi
   fi
-  w_own=-
-  if [ $ALONE = 1 ]; then own_claim $w_off || start_failed "$R_WHY"; w_own=own; fi
+  w_own=-; w_gone=1; wifi_is_on && w_gone=0
+  if [ $ALONE = 1 ]; then own_claim $w_off || start_failed "$(own_why "$R_WHY")"; w_own=own; fi
   # From here on the real interface: the state files, then hostapd's copy of the config.
   w_kind=broadcom; w_h=$(wl_helper)
   if [ $RADIO = usb ]; then w_kind=generic
@@ -2289,7 +2348,7 @@ start() {
     w_why="access point did not start (the Wi-Fi driver refused the settings - see the radio log)"
     if [ $RADIO = usb ] && [ ! -d $SYS/class/net/$IF ]; then w_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
     elif [ $SCAN_ON = 1 ]; then w_why="$w_why. Android's \"Wi-Fi scanning\" (Settings, Location) still uses the radio: turn it off and try again"; fi
-    start_failed "$w_why"
+    start_failed "$(own_why "$w_why")"
   fi
   log "AP up after ${n}s"
 
