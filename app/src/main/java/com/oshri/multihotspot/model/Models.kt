@@ -460,9 +460,12 @@ data class Client(
     val totalBytes: Long get() = uploadBytes + (downloadBytes ?: 0)
 }
 
+/** What [EngineState.STARTING] is: a start, or (with a reason) the engine's own restart after the device slept. */
+fun startingText(reason: String): String = if (reason.isBlank()) "Starting..." else "Starting again by itself..."
+
 data class EngineStatus(
     val state: EngineState = EngineState.UNKNOWN,
-    /** Why the engine is in FAILED state (from the engine), if known. */
+    /** Why the engine is in FAILED state (from the engine), if known; in STARTING: why it starts the hotspot again by itself. */
     val reason: String = "",
     /** The interface the hotspot runs on (while it doesn't, maybe the config's value: [RadioIface]). */
     val iface: String = "",

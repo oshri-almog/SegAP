@@ -64,6 +64,7 @@ import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.model.Client
 import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.StaticLease
@@ -388,7 +389,7 @@ private fun StatusCard(
                     Text(
                         when (state) {
                             EngineState.RUNNING -> "Hotspot is on"
-                            EngineState.STARTING -> "Starting..."
+                            EngineState.STARTING -> startingText(reason)
                             EngineState.FAILED -> "Hotspot stopped (error)"
                             EngineState.UNKNOWN -> if (reason.isNotBlank()) "Hotspot state unknown" else "Hotspot is off"
                             else -> "Hotspot is off"
@@ -421,6 +422,11 @@ private fun StatusCard(
                             color = if (ok) Color.Unspecified else MaterialTheme.colorScheme.error,
                         )
                     }
+                    if (state == EngineState.STARTING && reason.isNotBlank()) Text(
+                        reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                     if ((state == EngineState.FAILED || state == EngineState.UNKNOWN) && reason.isNotBlank()) Text(
                         reason,
                         style = MaterialTheme.typography.bodyMedium,

@@ -16,6 +16,7 @@ import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.R
 import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.ui.MainActivity
 import com.oshri.multihotspot.ui.radioLine
 import kotlinx.coroutines.CoroutineScope
@@ -114,6 +115,7 @@ class HotspotService : Service() {
                         (if (s.upstream.isBlank()) " · no internet source" else " · via ${HotspotController.upstreamName(s.upstream)}") +
                         (if (s.tailscale.isNotBlank()) " · Tailscale" else "")
                 }
+                EngineState.STARTING -> startingText(s.reason)
                 EngineState.FAILED -> if (news) "Hotspot stopped unexpectedly - open the app" else "Hotspot is off"
                 EngineState.UNKNOWN -> if (s.reason.isNotBlank()) "Can't check the hotspot - open the app" else "Hotspot is off"
                 else -> "Hotspot is off"

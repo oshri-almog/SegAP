@@ -383,7 +383,7 @@ class WifiIfaceEngineTest {
         run("start $root/app")
         assertEquals("", run("radio_lost wlan0; echo \"\$RL_WHY\""))
         File(tmp, "wifi_on").writeText("1\n")
-        assertTrue(run("radio_lost wlan0; echo \"\$RL_WHY\"").startsWith("Wi-Fi was turned on."))
+        assertTrue(run("radio_lost wlan0; echo \"\$RL_WHY\"").startsWith("Android's Wi-Fi was turned on."))
         File(tmp, "calls").writeText("")
         run("stop")
         assertEquals(listOf("hostapd ends", "wifi disabled", "wifi enabled"), calls())
@@ -577,5 +577,198 @@ class WifiIfaceEngineTest {
         // The phone's own connection decides only when the radio is shared with it.
         assertEquals("11", run("timeout() { echo 'mWifiInfo SSID: x, Frequency: 2462MHz, y'; }; pick_channel"))
         assertEquals("6", run("timeout() { echo 'mWifiInfo SSID: x, Frequency: 2462MHz, y'; }; pick_channel quiet"))
+    }
+
+    // ---- back after a sleep
+
+    /** What the tests below add to [android]: the two clocks (wake <seconds slept>), and a watchdog that sees a story. */
+    private val clocks = """
+        TIMERS="@R/timers"; UPTIME="@R/uptime"
+        clock() { echo "@1.52 3000.10" > @UPTIME; printf 'Timer List Version: v0.8\nHRTIMER_MAX_CLOCK_BASES: 8\nnow at %s123456789 nsecs\n\n' @2 > @TIMERS; }
+        # At the watchdog's third pass @LATER happens; it is ended when nothing ends it.
+        story() { clock 1000 1000; st_n=0; clock 1000 1000
+          sleep() { st_n=@((st_n + 1)); [ @st_n = 3 ] && eval "@LATER"; [ @st_n -lt 40 ] || { note "goes on"; exit 0; }; }
+          setsid() { note "again"; }; wake_alive() { :; }; watchdog; }
+    """.trimIndent().replace("@", "${'$'}")
+
+    private fun state() = File(tmp, "st/state").readText().trim()
+    private fun reason() = File(tmp, "st/reason").takeIf { it.exists() }?.readText()?.trim().orEmpty()
+
+    /** The hotspot runs on [iface] ([radio]: $ST/radio); [later] happens. Whether it will be started again. */
+    private fun comesBack(later: String, radio: String = "builtin generic own", iface: String = "wlan0", state: String = "running"): Boolean {
+        File(tmp, "android.sh").writeText("$android\n$clocks\n")
+        config("swlan0")
+        File(tmp, "st/cfg/groups.conf").writeText("")
+        mapOf("state" to state, "iface" to iface, "radio" to radio, "ifindex" to "9").forEach { (f, v) -> File(tmp, "st/$f").writeText("$v\n") }
+        listOf("reason", "wake", "wifi_was_on").forEach { File(tmp, "st/$it").delete() }
+        File(tmp, "hostapd_service").delete()
+        File(tmp, "hostapd.pid").writeText("99\n")
+        File(tmp, "wifi_on").writeText("0\n")
+        forgetCalls()
+        run("LATER=\"$later\"; story")
+        val c = calls()
+        assertEquals("$later: $c", state != "running", c.contains("goes on"))
+        if (state == "running") assertEquals(later, "failed", state())
+        return c.contains("again")
+    }
+
+    @Test fun whenTheHotspotComesBackByItself() {
+        tree("car")
+        val wifiOn = "echo 1 > \$R/wifi_on"
+        val down = "echo down > \$R/down"   // (hostapd goes on, the driver gave the access point up)
+        File(tmp, "helper").let { it.writeText(it.readText().replace("-u) [", "-u) [ ! -f $root/down ] && [")) }
+
+        assertTrue("Wi-Fi came on at the wake", comesBack("clock 5000 1010; $wifiOn"))
+        assertEquals("Android's Wi-Fi was turned on. This device has one Wi-Fi radio, so the hotspot stopped.", reason())
+        assertFalse("turned on by hand", comesBack(wifiOn))
+        assertEquals("Android's Wi-Fi was turned on. This device has one Wi-Fi radio, so the hotspot stopped.", reason())
+        assertFalse("a short suspend is no sleep", comesBack("clock 1012 1007; $wifiOn"))
+        assertTrue("just after the wake", comesBack("echo 4900 0 > \$ST/wake; clock 5000 5000; $wifiOn"))
+        assertFalse("long after it", comesBack("echo 4870 0 > \$ST/wake; clock 5000 5000; $wifiOn"))
+        assertFalse("the kernel tells no awake time", comesBack("clock 5000 1010; rm \$TIMERS; $wifiOn"))
+        assertFalse("not running before the sleep", comesBack("clock 5000 1010; $wifiOn", state = "failed"))
+        assertFalse("Android's own hotspot", comesBack("clock 5000 1010; echo running > \$R/hostapd_service"))
+
+        // Once it was back after this wake, Wi-Fi on is somebody's wish; a lost radio alone isn't, up to three times.
+        assertFalse(comesBack("echo 4950 1 > \$ST/wake; clock 5000 5000; $wifiOn"))
+        assertTrue(comesBack("echo 4950 1 > \$ST/wake; clock 5000 5000; $down"))
+        assertTrue(reason(), reason().contains("the Wi-Fi driver turned it off"))
+        assertFalse(comesBack("echo 4950 3 > \$ST/wake; clock 5000 5000; $down"))
+
+        // A USB adapter that comes up as a new device; the S10's own second interface as before.
+        assertTrue(comesBack("clock 5000 1010; echo 12 > \$SYS/class/net/wlan0/ifindex", radio = "usb generic -"))
+        assertFalse(comesBack("clock 5000 1010; rm \$R/hostapd.pid", radio = "builtin broadcom -", iface = "swlan0"))
+        assertFalse(File(tmp, "st/wake").exists())
+    }
+
+    /** The restart itself, from where the watchdog has cleaned up. */
+    private fun wakeStart(code: String): String {
+        val app = car("swlan0")
+        app.copyRecursively(File(tmp, "st/cfg"), overwrite = true)
+        File(tmp, "android.sh").writeText("$android\n$clocks\n")
+        mapOf("state" to "failed", "reason" to "lost", "iface" to "-", "radio" to "builtin generic own", "wake" to "4990 0", "engine.log" to "before")
+            .forEach { (f, v) -> File(tmp, "st/$f").writeText("$v\n") }
+        run("clock 5000 1010; $code; wake_start")
+        return File(tmp, "st/engine.log").readText()
+    }
+
+    @Test fun restartAfterASleepWithTheSameConfig() {
+        // The first try fails; then the device sleeps once more, which counts as a new wake.
+        val log = wakeStart("own_claim() { oc_t=\$((\$(cat \$R/t 2>/dev/null) + 1)); echo \$oc_t > \$R/t; [ \$oc_t = 1 ] && { clock 9000 1020; R_WHY=no; return 1; }; IF=wlan0; }")
+        assertEquals("running", state())
+        assertEquals("", reason())
+        assertEquals("9000 1", File(tmp, "st/wake").readText().trim())
+        assertEquals("the log goes on", "before", log.lines().first())
+        assertEquals(2, Regex("""\(try 1 of 3\)""").findAll(log).count())
+        assertTrue(log, log.contains("the hotspot is back after the sleep"))
+        assertEquals(sum(File(tmp, "app")), sum(File(tmp, "st/cfg")))
+        assertFalse(File(tmp, "st/wake.pid").exists())
+        // Stopped by the user: later it starts again as it did.
+        run("stop")
+        assertFalse(File(tmp, "st/wake").exists())
+        assertEquals("wifi enabled", calls().last())
+    }
+
+    @Test fun afterThreeFailedTriesItSaysWhy() {
+        File(tmp, "dead").writeText("")
+        val log = wakeStart(":")
+        assertEquals("failed", state())
+        assertEquals("The hotspot could not start again after the device woke up (3 tries). The Wi-Fi driver did not start again after Wi-Fi was turned off.", reason())
+        assertEquals(listOf("1", "2", "3"), Regex("""\(try (\d) of 3\)""").findAll(log).map { it.groupValues[1] }.toList())
+        assertEquals("Android has its Wi-Fi", "1", File(tmp, "wifi_on").readText().trim())
+        assertFalse(File(tmp, "st/wake").exists() || File(tmp, "st/wake.pid").exists())
+    }
+
+    @Test fun stoppedWhileItWaited() {
+        wakeStart("wake_settle() { stop >/dev/null; WAKE_RUN=1; }; WAKE_RUN=\"\"; stop() { echo stopped > \$ST/state; rm \$ST/wake; }")
+        assertEquals("stopped", state())
+        assertEquals(emptyList<String>(), calls())
+    }
+
+    /** What the app sees while it starts again: neither an error nor "off", and something it can stop. */
+    @Test fun statusDuringTheRestart() {
+        config("swlan0")
+        for (left in listOf("failed", "stopped", "starting")) {
+            File(tmp, "st/state").writeText("$left\n")
+            File(tmp, "st/reason").writeText("lost\n")
+            val out = run("wake_alive() { :; }; status").lines()
+            assertEquals("STATE=starting", out.first())
+            assertTrue(out[1], out[1].startsWith("REASON=The device slept, and Android took the Wi-Fi radio"))
+            assertTrue(out.contains("DAEMON=1"))
+        }
+        // Another boot: what was going on is forgotten, and nothing starts.
+        File(tmp, "st/boot_id").writeText("an earlier boot\n")
+        File(tmp, "st/wake").writeText("4990 0\n")
+        assertTrue(run("status").lines().contains("STATE=stopped"))
+        assertFalse(File(tmp, "st/wake").exists())
+    }
+
+    // ...and the engine's own processes for real (daemon, watchdog, wake-start), each with the stand-ins.
+
+    private val live = """
+        sleep() { command sleep 0.02; }
+        setsid() { case "@1" in
+            *hostapd) note "hostapd @(grep '^interface=' "@2")"; echo 99 > @R/hostapd.pid ;;
+            *) ( set -m; @* & ) ;; esac; }
+        procs() { for pr_d in /proc/[0-9]*; do
+            pr_c=@({ tr '\0' ' ' < @pr_d/cmdline; } 2>/dev/null)
+            case "@pr_c" in *"@R/st/mh_engine.sh "*) echo "@pr_c" | grep -q -- "@1" && echo @{pr_d#/proc/} ;; esac; done; }
+        pgrep() { procs "@2"; }
+        pkill() { pk_s=-TERM; [ "@1" = -9 ] && { pk_s=-9; shift; }
+          case "@2" in *hostapd\ *) [ -f @R/hostapd.pid ] && note "hostapd ends"; rm -f @R/hostapd.pid ;;
+            *mh_engine*) pk_p=@(procs "@2"); [ -z "@pk_p" ] || kill @pk_s @pk_p 2>/dev/null ;; esac; return 0; }
+        wifi_is_on() { echo x >> @R/looked; [ "@(cat @R/wifi_on)" = 1 ]; }
+        insmod() { note "insmod @{1##*/}"; while [ -f @R/slowdriver ]; do command sleep 0.1; done; driver_in; }
+    """.trimIndent().replace("@", "${'$'}")
+
+    private fun engine(args: String) = sh("sh ./mh_engine.sh $args").second.trim()
+
+    private fun until(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + 180_000_000_000L
+        while (!done()) {
+            assertTrue("$what: never happened. ${state()} ${reason()} ${calls()}\n${File(tmp, "st/engine.log").readText()}", System.nanoTime() < end)
+            Thread.sleep(50)
+        }
+    }
+
+    /** Two wakes in a row, and a stop in the middle of the second restart: the driver is loading, Wi-Fi is off. */
+    @Test fun wakesAndAStopWithTheRealProcesses() {
+        car("swlan0")
+        File(tmp, "android.sh").appendText("$clocks\n$live\n")
+        File(tmp, "mh_engine.sh").let { it.writeText(it.readText().replace("\n[ \"\$1\" = __test ]", "\n. \$R/android.sh\n[ \"\$1\" = __test ]")) }
+        val restarting = { File(tmp, "st/wake.pid").exists() }
+        fun wake(uptime: Int, awake: Int) {
+            // Two passes of the watchdog: it knows how long the device has slept until now.
+            File(tmp, "looked").writeText("")
+            until("a pass") { File(tmp, "looked").length() >= 4 }
+            engine("__test 'clock $uptime $awake'")
+            File(tmp, "wifi_on").writeText("1\n")
+            until("restart") { restarting() }
+        }
+        try {
+            engine("__test 'clock 1000 1000'")
+            assertEquals("OK", engine("start $root/app").lines().last())
+            wake(5000, 1010)
+            val seen = mutableSetOf<String>()
+            while (restarting()) seen += engine("status").lines().first { it.startsWith("STATE=") }
+            assertTrue("$seen", "STATE=starting" in seen && seen.all { it == "STATE=starting" || it == "STATE=running" })
+            assertEquals("running", state())
+            assertEquals("Wi-Fi is off for it", "0", File(tmp, "wifi_on").readText().trim())
+
+            File(tmp, "slowdriver").writeText("")
+            forgetCalls()
+            wake(9000, 1110)
+            until("the driver loads") { calls().contains("insmod sprdwl_ng.ko") }
+            assertEquals("OK", engine("stop").lines().last())
+            File(tmp, "slowdriver").delete()
+            assertEquals("nothing of it goes on", "", engine("__test 'procs mh_engine'"))
+            assertEquals("stopped", state())
+            assertTrue(engine("status").lines().contains("STATE=stopped"))
+            assertTrue(calls().none { it.startsWith("hostapd interface") })
+            assertEquals("Wi-Fi is back", "1", File(tmp, "wifi_on").readText().trim())
+        } finally {
+            File(tmp, "slowdriver").delete()
+            engine("stop")
+        }
     }
 }
