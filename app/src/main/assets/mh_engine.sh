@@ -52,6 +52,8 @@ PREF=21500     # ip rule: forwarded traffic from the AP -> upstream table
 TS_PREF=21400  # ip rule: groups with Tailscale access -> Tailscale VPN table (checked first)
 LOCAL_PREF=10500  # ip rule: the phone's own traffic to hotspot subnets -> local_network (see start())
 IPT="iptables -w"
+DRV=$ST/drivers   # USB Wi-Fi drivers that come with the app, see "drivers for USB adapters" below
+DRV_ERR=${MH_DRV_ERR:-}   # why the app couldn't put them there (start only)
 UST=$ST/usb       # state of the USB links (RC32 boards), see "USB links" below
 # sysfs and /proc/sys roots of the USB links and the shared ip_forward helpers: the real ones on the phone; the
 # engine's tests point them at a fake tree.
@@ -141,7 +143,7 @@ stale_boot() { [ -f $ST/boot_id ] && [ "$(cat $ST/boot_id)" != "$(cat /proc/sys/
 reset_stale() {
   stale_boot || return 1
   rm -f $ST/*.pid $ST/*.orig $ST/pins $ST/boot_id
-  rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module
+  rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module $ST/usb_modules
   fwd_base >/dev/null || rm -f $ST/ip_forward.base
   rm -f $ST/ts/*/*.pid $ST/ts/*/exit $ST/ts/*/route $ST/ts/*/routeip $ST/ts/*/bstate $ST/ts/*/subnet $ST/ts/*/subnetok $ST/ts/ip_forward.orig
   rm -rf $ST/ts/*/.lock
@@ -1526,7 +1528,7 @@ wifi_back() {
 }
 
 watchdog() {
-  IF=$(ap_if)
+  IF=$(ap_if); w_run=0
   while true; do
     sleep 5
     [ "$(cat $ST/state 2>/dev/null)" = running ] || continue
@@ -1547,6 +1549,7 @@ watchdog() {
       net_teardown $w_soft
       [ $w_taken = 1 ] || restore_sta_role "$IF"
       own_release
+      usb_drv_unload
       restore_wifi
       reset_txpower
       # The interface may be the phone's own again: nothing of ours touches it until the next start.
@@ -1575,6 +1578,8 @@ watchdog() {
     pin_leases
     acl_refresh
     keep_txpower "$IF"
+    # A minute without a crash: the USB adapter's driver can be trusted (see usb_drv_load).
+    w_run=$((w_run + 1)); [ $w_run = 12 ] && drv_trust "$IF"
   done
 }
 
@@ -1732,7 +1737,7 @@ usb_wifi_driverless() {
   for dl_d in $SYS/bus/usb/devices/*; do
     dl_b=${dl_d##*/}
     case "$dl_b" in *:*) continue ;; esac
-    usb_dev_id "$dl_d" && usb_wifi_known "$ud_id" "$ud_name" || continue
+    usb_dev_id "$dl_d" && { usb_wifi_known "$ud_id" "$ud_name" || [ -n "$(usb_driver_for "$ud_id")" ]; } || continue
     dl_net=0
     for dl_n in "$dl_d"/net/* "$dl_d":*/net/*; do [ -e "$dl_n" ] && dl_net=1; done
     # Bluetooth alone (a combined chip has other parts too): not a Wi-Fi adapter.
@@ -1787,9 +1792,9 @@ radio_pick() {
   ALONE=1
 }
 
-usb_pick() {
-  up_c=$(cfg IFACE); up_m=${up_c#usb}; up_m=${up_m#:}
-  up_no=""; up_other=0
+# usb_look: a USB adapter with an interface that fits the config -> IF. Else up_no names one without an access point
+# mode, and up_other=1 says that there is one with another address than the chosen.
+usb_look() {
   usb_wifi_ifs > $ST/adapters
   while read -r up_i up_a up_d up_id up_n; do
     [ -z "$up_m" ] || [ "$up_a" = "$up_m" ] || { up_other=1; continue; }
@@ -1799,13 +1804,44 @@ usb_pick() {
     break
   done < $ST/adapters
   rm -f $ST/adapters
-  [ -n "$IF" ] && return 0
-  up_l=$(usb_wifi_driverless | head -1)
+  [ -n "$IF" ]
+}
+
+usb_pick() {
+  up_c=$(cfg IFACE); up_m=${up_c#usb}; up_m=${up_m#:}
+  up_no=""; up_other=0
+  usb_look && return 0
+  [ -n "$DRV_ERR" ] && log "the app could not install its USB Wi-Fi drivers: $DRV_ERR"
+  # An adapter without a driver: SegAP may have one. (A driver kept from the last run is of no use now; it isn't tried
+  # again if it did bring an interface, only not the right one.)
+  kp_done=" "
+  if [ -s $ST/usb_modules ]; then
+    [ -n "$up_no" ] || [ $up_other = 1 ] && kp_done=" $(tr '\n' ' ' < $ST/usb_modules)"
+    usb_drv_unload
+  fi
+  kp_none=""; kp_why=""; kp_t=$(date +%s)
+  usb_wifi_driverless > $ST/driverless
+  while read -r kp_id kp_n <&3; do
+    kp_l=$(usb_driver_for "$kp_id")
+    [ -n "$kp_l" ] || { [ -n "$kp_none" ] || kp_none="${kp_n:+$kp_n, }$kp_id"; continue; }
+    kp_x=$(echo "$kp_l" | cut -d' ' -f2)
+    case "$kp_done" in *" $kp_x "*) continue ;; esac
+    [ $(($(date +%s) - kp_t)) -lt 60 ] || { log "no time left to try the driver $kp_x"; break; }
+    kp_done="$kp_done$kp_x "
+    usb_drv_load $kp_l; kp_r=$?
+    [ $kp_r = 0 ] && { rm -f $ST/driverless; return 0; }
+    [ -n "$kp_why" ] || kp_why=$R_WHY
+    [ $kp_r = 2 ] && { rm -f $ST/driverless; return 1; }
+  done 3< $ST/driverless
+  rm -f $ST/driverless
   if [ -n "$up_no" ]; then
     R_WHY="The USB Wi-Fi adapter ($up_no) can't run a hotspot: its driver has no access point mode."
-  elif [ -n "$up_l" ]; then
-    up_n=${up_l#* }
-    R_WHY="This device has no driver for the USB Wi-Fi adapter that is plugged in (${up_n:+$up_n, }${up_l%% *})."
+  elif [ -n "$kp_why" ]; then
+    R_WHY=$kp_why
+  elif [ -n "$kp_none" ]; then
+    kp_own="has none for its system ($(kernel_release))"
+    [ -n "$DRV_ERR" ] && kp_own="could not install its own drivers: $DRV_ERR"
+    R_WHY="This device has no driver for the USB Wi-Fi adapter that is plugged in ($kp_none), and SegAP $kp_own."
   elif [ $up_other = 1 ]; then
     R_WHY="The chosen USB Wi-Fi adapter ($up_m) is not plugged in. Another one is: choose it, or \"any adapter\"."
   else
@@ -1813,6 +1849,197 @@ usb_pick() {
   fi
   return 1
 }
+
+# ---- drivers for USB adapters
+# The app puts the driver files (kernel modules) that fit this device's kernel in $DRV, with $DRV/index
+# (<module>: the name inside the file, as in /proc/modules):
+#   <kernel release> <module> <file> <sha256> <modules it needs, csv|-> <usb ids vid:pid, csv|-> <chip>
+# No such folder: SegAP has none for this device. They are loaded only by a start that needs one, and unloaded when the
+# hotspot ends. $ST/usb_modules: what SegAP loaded, in load order.
+# A bad driver can crash the kernel, and the device restarts then. $ST/drv_try has a line "<boot id> <module>" for a
+# driver from before it is loaded until it has run for a minute or is unloaded: found after a restart, a start that wants
+# this driver fails instead, once. "<boot id> <module> crashed": insmod was killed or hangs. Nothing touches that driver
+# until the device restarts.
+
+# drv_noted <module>: its line.
+drv_noted() { awk -v m="$1" '$2 == m { print; exit }' $ST/drv_try 2>/dev/null; }
+drv_crashed() { [ "$(drv_noted "$1")" = "$(this_boot) $1 crashed" ]; }
+
+# drv_note <module> [crashed]: write its line, in place of an older one. The caller syncs.
+drv_note() {
+  { awk -v m="$1" '$2 != m' $ST/drv_try 2>/dev/null; echo "$(this_boot) $1${2:+ $2}"; } > $ST/drv_try.new
+  [ -s $ST/drv_try.new ] && mv $ST/drv_try.new $ST/drv_try
+}
+
+# drv_forget <module>...: remove the lines of these, from the disk too: the power may go right after a stop.
+drv_forget() {
+  [ $# -gt 0 ] && [ -f $ST/drv_try ] || return 0
+  awk -v l=" $* " '!index(l, " " $2 " ")' $ST/drv_try > $ST/drv_try.new || { rm -f $ST/drv_try.new; return 0; }   # (disk full: keep all)
+  if [ -s $ST/drv_try.new ]; then mv $ST/drv_try.new $ST/drv_try; else rm -f $ST/drv_try $ST/drv_try.new; fi
+  sync
+}
+
+# drv_unloaded: forget the drivers of this boot that aren't loaded any more.
+drv_unloaded() {
+  [ -f $ST/drv_try ] || return 0
+  du_l=""
+  while read -r du_b du_m du_x; do
+    [ "$du_b" = "$(this_boot)" ] && [ -z "$du_x" ] && ! mod_loaded "$du_m" && du_l="$du_l $du_m"
+  done < $ST/drv_try
+  drv_forget $du_l
+}
+
+# drv_trust <iface>: the hotspot has run on it for a minute. A "crashed" driver that runs it was only slow.
+drv_trust() {
+  [ -f $ST/drv_try ] || return 0
+  dt_l=""
+  while read -r dt_b dt_m dt_x; do
+    [ "$dt_b" = "$(this_boot)" ] || continue
+    [ -z "$dt_x" ] || drv_runs "$dt_m" "$1" || continue
+    dt_l="$dt_l $dt_m"
+  done < $ST/drv_try
+  drv_forget $dt_l
+}
+
+# drv_runs <module> <iface>: the interface's driver is in that module.
+drv_runs() { [ -e "$SYS/module/$1/drivers/usb:$(if_driver "$2")" ]; }
+
+kernel_release() { kr_r=$(cat $PROCSYS/kernel/osrelease 2>/dev/null); echo "${kr_r:-$(uname -r)}"; }
+
+# usb_driver_for <vid:pid>: the index line of its driver for this device's kernel, or nothing.
+usb_driver_for() {
+  [ -r $DRV/index ] || return 0
+  awk -v k="$(kernel_release)" -v u="$1" '{ sub(/\r$/, ""); $1 = $1 }
+    $1 == k { n = split($6, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) { print; exit } }' $DRV/index
+}
+
+# usb_drv_files <module>: "<module> <file> <sha256>" of what it needs and then itself, in load order ("-" = no such line).
+usb_drv_files() {
+  awk -v k="$(kernel_release)" -v m="$1" '
+    function add(x,  a, n, i) {
+      if (x in seen) return
+      seen[x] = 1; n = split(needs[x], a, ",")
+      for (i = 1; i <= n; i++) if (a[i] != "" && a[i] != "-") add(a[i])
+      print x, (x in file) ? file[x] : "- -"
+    }
+    { sub(/\r$/, "") }
+    $1 == k && !($2 in file) { file[$2] = $3 " " $4; needs[$2] = $5 }
+    END { add(m) }' $DRV/index
+}
+
+# usb_drv_load <index line>: load that driver and wait for the adapter's interface -> IF. Else everything is unloaded
+# again: 1 = R_WHY, or none if an interface came that doesn't fit (see usb_look); 2 = no other driver may be tried now.
+usb_drv_load() {
+  kl_m=$2; kl_c=$7; kl_k=$(mod_of "$2"); R_WHY=""   # (kl_k: as /proc/modules spells it)
+  drv_crashed "$kl_k" && { drv_dead "$kl_m"; return 2; }
+  kl_b=$(drv_noted "$kl_k"); kl_b=${kl_b%% *}
+  if [ -n "$kl_b" ] && [ "$kl_b" != "$(this_boot)" ]; then
+    drv_forget "$kl_k"
+    log "the device restarted while $kl_m was in use: not loaded this time"
+    R_WHY="The device restarted while SegAP used the driver for this adapter ($kl_c). Start again to try it once more."
+    return 2
+  fi
+  kl_had=$(usb_wifi_ifs | cut -d' ' -f1); kl_new=0; kl_r=0
+  usb_drv_files "$kl_m" > $ST/drv_files
+  while read -r kl_x kl_f kl_s <&4; do
+    usb_drv_insmod "$kl_x" "$kl_f" "$kl_s"; kl_r=$?
+    [ $kl_r = 0 ] || break
+  done 4< $ST/drv_files
+  rm -f $ST/drv_files
+  [ $kl_r = 0 ] || { usb_drv_unload; return $kl_r; }
+  # Some adapters restart with their firmware first. (Someone else's driver had its chance before.)
+  kl_n=0; kl_g=0; kl_max=20; [ $kl_new = 1 ] || kl_max=3
+  while [ $kl_n -lt $kl_max ] || { [ $kl_g -gt 0 ] && [ $kl_n -lt $((kl_max + 5)) ]; }; do
+    sleep 1; kl_n=$((kl_n + 1))
+    kl_i=$(usb_wifi_ifs | cut -d' ' -f1)
+    [ -n "$kl_i" ] && [ "$kl_i" != "$kl_had" ] || { kl_g=0; continue; }
+    kl_g=$((kl_g + 1)); [ $kl_g -ge 2 ] || continue
+    usb_free_names
+    usb_look && { log "the driver $kl_m is ready after ${kl_n}s: $IF"; return 0; }
+    [ $kl_g -ge 5 ] && break   # (a second adapter with the same driver may come a moment later)
+  done
+  if [ $kl_g = 0 ]; then
+    log "no interface ${kl_n}s after loading $kl_m"
+    R_WHY="SegAP loaded the driver for the USB Wi-Fi adapter ($kl_c), but the adapter did not start with it. Unplug it, plug it in again, then start again."
+  else
+    log "$kl_m: not the adapter to use"
+  fi
+  usb_drv_unload
+  return 1
+}
+
+drv_dead() {
+  log "$1 crashed or hangs since it was loaded: left alone until the device restarts"
+  R_WHY="The driver for the USB Wi-Fi adapter ($kl_c) crashed or hangs. Restart the device before you use this adapter again."
+}
+
+# usb_drv_insmod <module> <file> <sha256>: load one file (kl_* from usb_drv_load). A module that is there already isn't
+# SegAP's: used as it is, and never unloaded.
+usb_drv_insmod() {
+  set -- "$(mod_of "$1")" "$2" "$3"   # (as /proc/modules spells it)
+  drv_crashed "$1" && { drv_dead "$1"; return 2; }
+  mod_loaded "$1" && { log "$1 is loaded already"; return 0; }
+  if [ ! -f "$DRV/$2" ] || [ "$(sha256sum < "$DRV/$2" | cut -d' ' -f1)" != "$3" ]; then
+    log "driver file of $1 missing or changed ($2)"
+    R_WHY="SegAP's driver for the USB Wi-Fi adapter ($kl_c) is missing or damaged on this device${DRV_ERR:+ and could not be installed again: $DRV_ERR}. Update or reinstall the app."
+    return 1
+  fi
+  [ $kl_new = 1 ] || { kl_new=1; drv_note "$kl_k"; }
+  echo "$1" >> $ST/usb_modules
+  sync
+  log "loading $1 ($2)"
+  rm -f $ST/drv.rc
+  { insmod "$DRV/$2" 2> $ST/drv.out; echo $? > $ST/drv.rc; } </dev/null >/dev/null 2>&1 &
+  ki_n=0; while [ ! -s $ST/drv.rc ] && [ $ki_n -lt 40 ]; do sleep 0.5; ki_n=$((ki_n + 1)); done
+  ki_r=$(cat $ST/drv.rc 2>/dev/null); ki_o=$(head -n 1 $ST/drv.out 2>/dev/null | cut -c 1-120)
+  rm -f $ST/drv.rc $ST/drv.out
+  if [ "$ki_r" = 0 ]; then
+    mod_loaded "$1" || log "warning: $2 is not called $1: it can't be unloaded"
+    return 0
+  fi
+  log "insmod $1: ${ki_r:-no answer} $ki_o"
+  if [ -z "$ki_r" ] || [ "$ki_r" -ge 128 ]; then   # (killed: the kernel crashed in it, and may restart in seconds)
+    drv_note "$kl_k" crashed; [ "$1" = "$kl_k" ] || drv_note "$1" crashed
+    sync; drv_dead "$1"
+    return 2
+  fi
+  # Refused: nothing to unload.
+  sed '$d' $ST/usb_modules > $ST/usb_modules.new; mv $ST/usb_modules.new $ST/usb_modules
+  mod_loaded "$1" && return 0   # (loaded by someone else meanwhile)
+  R_WHY="This device's system refused the driver for the USB Wi-Fi adapter ($kl_c): ${ki_o:-error $ki_r}"
+  return 1
+}
+
+# usb_drv_unload: unload what SegAP loaded, the last one first, never under hostapd. What stays loaded stays noted. A
+# driver that crashed isn't touched, nor what was loaded before it (it may need that).
+usb_drv_unload() {
+  [ -f $ST/usb_modules ] || return 0
+  hostapd_end
+  ku_l=""; while read -r ku_m; do ku_l="$ku_m $ku_l"; done < $ST/usb_modules
+  ku_left=""; ku_max=10; ku_dead=""
+  for ku_m in $ku_l; do
+    mod_loaded "$ku_m" || continue
+    drv_crashed "$ku_m" && ku_dead=$ku_m
+    [ -z "$ku_dead" ] || { log "driver $ku_m not unloaded: $ku_dead crashed or hangs"; ku_left="$ku_m $ku_left"; continue; }
+    for ku_i in $(usb_wifi_ifs | cut -d' ' -f1); do
+      drv_runs "$ku_m" "$ku_i" && ip link set $ku_i down 2>/dev/null
+    done
+    ku_n=0
+    while mod_loaded "$ku_m" && [ $ku_n -lt $ku_max ] && [ -z "$(hostapd_pid)" ]; do
+      rmmod "$ku_m" 2>/dev/null
+      mod_loaded "$ku_m" || break
+      sleep 0.5; ku_n=$((ku_n + 1))
+    done
+    if mod_loaded "$ku_m"; then log "couldn't unload the driver $ku_m"; ku_left="$ku_m $ku_left"; ku_max=1
+    else log "driver $ku_m unloaded"; fi
+  done
+  if [ -n "$ku_left" ]; then for ku_m in $ku_left; do echo "$ku_m"; done > $ST/usb_modules
+  else rm -f $ST/usb_modules; fi
+  drv_unloaded
+}
+
+# A restart whose new config ($CFG) runs on a USB adapter too: the driver stays loaded.
+usb_drv_keep() { case "$(sed -n 's/^IFACE=//p' "$CFG/engine.conf" 2>/dev/null | head -1)" in usb|usb:*) return 0 ;; esac; return 1; }
 
 # ---- the phone's only Wi-Fi interface: taken from Android, given back as Android expects it
 
@@ -2008,7 +2235,8 @@ conf_ht() {
 # wifi-ifaces: the Wi-Fi adapters the hotspot can run on. Changes nothing; works while it runs or not.
 #   BUILTIN <iface> <0|1>    what "built-in" means here; 1 = next to the phone's own Wi-Fi, 0 = that is off meanwhile
 #   WIFIIF <iface> <builtin|usb> <permanent mac|-> <access point mode 1|0|-> <driver|-> <vid:pid|-> <name, may be empty>
-#   WIFIUSB <vid:pid> <name>  a plugged-in USB Wi-Fi adapter this device has no driver for
+#   WIFIDRV <vid:pid> <module> <chip> <name, may be empty>  a plugged-in USB Wi-Fi adapter whose driver start will load
+#   WIFIUSB <vid:pid> <name>  one that neither this device nor SegAP has a driver for
 wifi_ifaces() {
   if has_swlan0; then echo "BUILTIN swlan0 1"; else wi_n=$(own_wifi_if); echo "BUILTIN ${wi_n:-wlan0} 0"; fi
   for wi_i in $SYS/class/net/*; do
@@ -2020,7 +2248,11 @@ wifi_ifaces() {
   usb_wifi_ifs | while read -r wi_n wi_m wi_d wi_id wi_t; do
     printf '%s\n' "WIFIIF $wi_n usb $wi_m $(ap_mode "$wi_n") $wi_d $wi_id${wi_t:+ $wi_t}"
   done
-  usb_wifi_driverless | sed 's/^/WIFIUSB /'
+  usb_wifi_driverless | while read -r wi_id wi_t; do
+    wi_l=$(usb_driver_for "$wi_id")
+    if [ -n "$wi_l" ]; then printf '%s\n' "WIFIDRV $wi_id $(echo "$wi_l" | cut -d' ' -f2,7)${wi_t:+ $wi_t}"
+    else printf '%s\n' "WIFIUSB $wi_id $wi_t"; fi
+  done
 }
 
 # ---------------------------------------------------------------- automatic channel (channel=0 in hostapd.conf)
@@ -2299,8 +2531,10 @@ stop() {
   radio_held && hostapd_end
   if radio_taken; then net_teardown soft; else restore_sta_role "$(ap_if)"; net_teardown; fi
   own_release
+  [ "$1" = keepwifi ] && usb_drv_keep || usb_drv_unload
   [ "$1" = keepwifi ] || restore_wifi
-  echo stopped > $ST/state; rm -f $ST/reason $ST/boot_id $ST/iface $ST/radio $ST/ifindex $ST/channel
+  [ -f $ST/usb_modules ] || rm -f $ST/boot_id   # (that list means nothing after a reboot)
+  echo stopped > $ST/state; rm -f $ST/reason $ST/iface $ST/radio $ST/ifindex $ST/channel
   # A restart (start runs "stop keepwifi") keeps the exit-node instances: the new run reuses them.
   [ "$1" = keepwifi ] || ts_down_all
   log "stopped"

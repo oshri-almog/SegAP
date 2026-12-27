@@ -19,6 +19,7 @@ import com.oshri.multihotspot.ui.adapterChoices
 import com.oshri.multihotspot.ui.adapterLine
 import com.oshri.multihotspot.ui.bandNote
 import com.oshri.multihotspot.ui.driverlessText
+import com.oshri.multihotspot.ui.loadableText
 import com.oshri.multihotspot.ui.plugInText
 import com.oshri.multihotspot.ui.powerNote
 import com.oshri.multihotspot.ui.txPowerHelp
@@ -189,8 +190,53 @@ class WifiAdapterTest {
     @Test fun adapterWithoutADriver() {
         val r = look(car, "WIFIUSB 0bda:8812 Realtek 802.11ac NIC", "WIFIUSB 148f:5370")
         assertNull(plugInText(r))
-        assertEquals("Realtek 802.11ac NIC (0bda:8812) is plugged in, but this device has no driver for it, so the hotspot can't use it.", driverlessText(r.driverless[0]))
-        assertTrue(driverlessText(r.driverless[1]).startsWith("The adapter 148f:5370 is plugged in"))
+        assertEquals("Realtek 802.11ac NIC (0bda:8812) is plugged in, but this device has no driver for it, and SegAP has none for this device's system " +
+            "(4.14.133). The hotspot can't use it.", driverlessText(r.driverless[0], "4.14.133"))
+        assertTrue(driverlessText(r.driverless[1], null).startsWith("The adapter 148f:5370 is plugged in"))
+        assertTrue("for this device's system. The" in driverlessText(r.driverless[1], null))
+        // SegAP may have one, but couldn't install it.
+        assertEquals("Realtek 802.11ac NIC (0bda:8812) is plugged in, but this device has no driver for it, and SegAP couldn't install its own " +
+            "drivers: No space left on device. The hotspot can't use it.", driverlessText(r.driverless[0], "4.14.133", "No space left on device"))
+    }
+
+    // ---- an adapter whose driver SegAP brings
+
+    private val loadable = "WIFIDRV 0bda:b812 88x2bu RTL8812BU Realtek 802.11ac NIC"
+
+    @Test fun parsesDriversOfSegAP() {
+        val r = look(car, loadable, "WIFIDRV 148f:7601 mt7601u MT7601U", "WIFIDRV 1234:5678 other -", "WIFIDRV 1234:5678", "WIFIDRV", "WIFIUSB 0e8d:7961")
+        assertEquals(listOf("0bda:b812", "148f:7601", "1234:5678"), r.loadable.map { it.usbId })
+        assertEquals(listOf("88x2bu", "mt7601u", "other"), r.loadable.map { it.module })
+        assertEquals(listOf("RTL8812BU", "MT7601U", "other"), r.loadable.map { it.chip })
+        assertEquals(listOf("Realtek 802.11ac NIC", null, null), r.loadable.map { it.product })
+        assertEquals(listOf("0e8d:7961"), r.driverless.map { it.usbId })
+        assertTrue(r.usb.isEmpty())
+        assertEquals(1, WifiIfaces.parse(loadable)!!.loadable.size)
+        assertTrue(look(car, dongle).loadable.isEmpty())
+    }
+
+    @Test fun choicesWithADriverOfSegAP() {
+        fun any(vararg lines: String) = adapterChoices(look(car, *lines), listOf("usb:$mac")).single { it.value == "usb" }.also { assertTrue(it.enabled) }.note
+        assertEquals("Realtek 802.11ac NIC: SegAP loads its driver when the hotspot starts.", any(loadable))
+        assertEquals("MT7601U: SegAP loads its driver when the hotspot starts.", any("WIFIDRV 148f:7601 mt7601u MT7601U", "WIFIUSB 0e8d:7961"))
+        assertTrue(any(loadable, "WIFIDRV 148f:7601 mt7601u MT7601U")!!.startsWith("Uses one of those plugged in"))
+        // One that has an interface comes first, unless it can't run a hotspot.
+        assertEquals("Uses whichever one is plugged in.", any(dongle, loadable))
+        assertTrue("loads its driver" in any("WIFIIF wlan2 usb 00:11:22:33:44:55 0 rtl8xxxu 0bda:8176 ", loadable)!!)
+        // Which one it is shows only once its driver is loaded.
+        val r = look(car, loadable)
+        val saved = adapterChoices(r, listOf("usb:$mac")).single { it.value == "usb:$mac" }
+        assertEquals("$mac · looked for when the hotspot starts", saved.note)
+        assertTrue(saved.enabled)
+        assertNull(plugInText(r))
+    }
+
+    @Test fun textAboutADriverOfSegAP() {
+        val r = look(car, loadable, "WIFIDRV 148f:7601 mt7601u MT7601U")
+        val t = loadableText(r.loadable[0], "usb")
+        assertTrue(t, t.startsWith("Realtek 802.11ac NIC (RTL8812BU, 0bda:b812) is plugged in.") && "SegAP has one" in t && "choose" !in t)
+        assertTrue("choose \"Any USB Wi-Fi adapter\"" in loadableText(r.loadable[0], "swlan0"))
+        assertTrue(loadableText(r.loadable[1], "usb:$mac").startsWith("The adapter 148f:7601 (MT7601U) is plugged in."))
     }
 
     // ---- status

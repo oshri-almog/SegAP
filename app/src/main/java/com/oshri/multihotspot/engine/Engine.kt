@@ -1,6 +1,7 @@
 package com.oshri.multihotspot.engine
 
 import android.content.Context
+import android.util.Log
 import com.oshri.multihotspot.engine.RootShell.quote
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
@@ -18,6 +19,18 @@ class Engine(private val context: Context) {
     private val usbDir = File(context.filesDir, "usbcfg")
 
     private var scriptChecked = false
+
+    private val usbDrivers = UsbDrivers(
+        release = System.getProperty("os.version").orEmpty(),
+        staging = File(context.filesDir, "drivers"),
+        open = { context.assets.open("drivers/$it") },
+        run = { command, timeoutMs -> RootShell.run(command, timeoutMs) },
+    )
+
+    /** [UsbDrivers.install], for the commands that look at the drivers. After a failure they go on: [UsbDrivers.problem]. */
+    private suspend fun installDrivers(force: Boolean = false) {
+        usbDrivers.install(force)?.let { Log.w("SegAP", "USB Wi-Fi drivers: $it") }
+    }
 
     /**
      * Makes filesDir/mh_engine.sh match the app's copy. Runs at every start and once per process otherwise, so
@@ -47,8 +60,9 @@ class Engine(private val context: Context) {
 
     suspend fun start(config: HotspotConfig): RootShell.Result {
         installScript(force = true)
+        installDrivers(force = true)
         ConfigWriter.writeAll(config, countryCode(), cfgDir, wlHelper())
-        return RootShell.run("sh ${quote(script.absolutePath)} start ${quote(cfgDir.absolutePath)}", 120_000)
+        return RootShell.run(startCommand(script.absolutePath, cfgDir.absolutePath, usbDrivers.problem), START_TIMEOUT_MS)
     }
 
     suspend fun stop(): RootShell.Result {
@@ -167,8 +181,9 @@ class Engine(private val context: Context) {
     /** The Wi-Fi adapters the hotspot can run on, running or not; null when they can't be read. Changes nothing. */
     suspend fun wifiIfaces(): WifiIfaces? {
         installScript()
+        installDrivers()
         val r = RootShell.run("sh ${quote(script.absolutePath)} wifi-ifaces", 10_000)
-        return if (r.exitCode < 0) null else WifiIfaces.parse(r.output)
+        return if (r.exitCode < 0) null else WifiIfaces.parse(r.output)?.copy(driversError = usbDrivers.problem)
     }
 
     // ---- USB part: RC32 boards on the phone's USB port (independent of the hotspot; see mh_engine.sh "usb")
@@ -226,4 +241,16 @@ class Engine(private val context: Context) {
     /** Last lines of hostapd's own log, for diagnosing start failures. */
     suspend fun hostapdLog(): String =
         RootShell.run("logcat -d -s hostapd:* | grep -i -E 'fail|error|invalid|not permitted|busy|AP-' | tail -n 12", 15_000).output
+
+    internal companion object {
+        /** [driversError]: why SegAP's USB Wi-Fi drivers aren't there; the engine says it when a start needs one. */
+        fun startCommand(script: String, cfgDir: String, driversError: String?): String =
+            (if (driversError != null) "MH_DRV_ERR=${quote(driversError)} " else "") + "sh ${quote(script)} start ${quote(cfgDir)}"
+
+        /**
+         * Longer than all of the start's waits together: about 65 s without a USB driver, and up to 130 s for loading
+         * drivers (none is begun after 60 s, and the last one may take that long again).
+         */
+        private const val START_TIMEOUT_MS = 240_000L
+    }
 }

@@ -89,7 +89,7 @@ and [how it works](https://github.com/oshri-almog/SegAP/wiki/How-it-works). The 
 | Folder | What |
 |---|---|
 | [`app/`](app/) | The Android app (Kotlin, Jetpack Compose) and its root engine (`mh_engine.sh`) |
-| [`native/`](native/) | `libmhwl.so`, the Broadcom `sta_info` reader for per-device signal and traffic |
+| [`native/`](native/) | `libmhwl.so`, the Broadcom `sta_info` reader for per-device signal and traffic; [`usbwifi/`](native/usbwifi/README.md): about the drivers for USB Wi-Fi adapters |
 | [`server/`](server/) | The management server: API, web UI and live demo (TypeScript, Docker) |
 | [`openwrt/`](openwrt/) | SegAP on OpenWrt: segapd (Go), the lite edition (Lua), the LuCI and GL pages, packaging |
 | [`docs/screenshots/`](docs/screenshots/) | The screenshots used here and in the wiki |

@@ -1,0 +1,3 @@
+# Drivers for USB Wi-Fi adapters (kernel modules, the .ko files in this folder), one line each:
+# <kernel release> <module name> <file> <sha256> <modules it needs: csv or -> <usb ids vid:pid: csv or -> <chip, no spaces>
+# The kernel release is what "uname -r" says on the device, the module name the one inside the file (/proc/modules).

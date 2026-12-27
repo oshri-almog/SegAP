@@ -40,7 +40,8 @@ fun WifiAdapterSection(
             "Wi-Fi adapter for the hotspot",
             "Built-in Wi-Fi: the Wi-Fi of this device itself.\n\n" +
                 "A USB Wi-Fi adapter: the hotspot runs on the adapter, and the phone's own Wi-Fi can stay connected and give it " +
-                "internet. The device needs a driver for the adapter.\n\n" +
+                "internet. The device needs a driver for the adapter. SegAP has its own for some adapters and devices, and loads it " +
+                "while the hotspot runs.\n\n" +
                 "Any USB Wi-Fi adapter: whichever one is plugged in when the hotspot starts.\n\n" +
                 "wlan0, where it is offered: the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile. When the " +
                 "hotspot stops, SegAP switches the interface back to normal Wi-Fi.",
@@ -48,7 +49,8 @@ fun WifiAdapterSection(
         adapterChoices(found, listOf(iface, saved)).forEach { c ->
             OptionRow(c.title, selected = c.value == iface, enabled = c.enabled, note = c.note) { onSelect(c.value) }
         }
-        found?.driverless?.forEach { MessageCard("No driver for this adapter", driverlessText(it), error = true) }
+        found?.loadable?.forEach { MessageCard("SegAP has a driver for this adapter", loadableText(it, iface), error = false) }
+        found?.driverless?.forEach { MessageCard("No driver for this adapter", driverlessText(it, System.getProperty("os.version"), found.driversError), error = true) }
         val text = if (look.failed) "Couldn't read this device's Wi-Fi adapters." else plugInText(found)
         if (text != null) Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (active) OutlinedButton(onClick = { HotspotController.lookForWifiAdapters() }, enabled = !look.looking) {

@@ -17,7 +17,10 @@ data class WifiIface(
     val product: String?,
 )
 
-/** A USB Wi-Fi adapter that is plugged in, but that this device has no driver for. */
+/** A plugged-in USB Wi-Fi adapter that has no driver until the hotspot starts: SegAP loads its own then ([UsbDrivers]). */
+data class LoadableAdapter(val usbId: String, val module: String, val chip: String, val product: String?)
+
+/** A USB Wi-Fi adapter that is plugged in, but that neither this device nor SegAP has a driver for. */
 data class DriverlessAdapter(val usbId: String, val product: String?)
 
 /** This device's Wi-Fi adapters, from "mh_engine.sh wifi-ifaces". */
@@ -28,6 +31,9 @@ data class WifiIfaces(
     val alongside: Boolean? = null,
     val ifaces: List<WifiIface> = emptyList(),
     val driverless: List<DriverlessAdapter> = emptyList(),
+    val loadable: List<LoadableAdapter> = emptyList(),
+    /** Why SegAP's own drivers couldn't be installed ([UsbDrivers.problem]): one of [driverless] may have one after all. */
+    val driversError: String? = null,
 ) {
     val usb: List<WifiIface> get() = ifaces.filter { it.usb }
 
@@ -38,6 +44,7 @@ data class WifiIfaces(
          *     BUILTIN <iface> <0|1>
          *     WIFIIF <iface> <builtin|usb> <mac|-> <ap 1|0|-> <driver|-> <vid:pid|-> <name to the end of the line>
          *     WIFIUSB <vid:pid> <name to the end of the line>
+         *     WIFIDRV <vid:pid> <module> <chip> <name to the end of the line>
          *
          * null: none of them (an engine without the command, or an error).
          */
@@ -65,6 +72,12 @@ data class WifiIfaces(
                     "WIFIUSB" -> {
                         val id = opt(1) ?: continue
                         r = r.copy(driverless = r.driverless + DriverlessAdapter(id, line.split(' ', limit = 3).getOrNull(2)?.trim()?.ifEmpty { null }))
+                    }
+                    "WIFIDRV" -> {
+                        val id = opt(1) ?: continue
+                        val module = opt(2) ?: continue
+                        val name = line.split(' ', limit = 5).getOrNull(4)?.trim()?.ifEmpty { null }
+                        r = r.copy(loadable = r.loadable + LoadableAdapter(id, module, opt(3) ?: module, name))
                     }
                     else -> continue
                 }
