@@ -480,6 +480,8 @@ data class EngineStatus(
     val log: List<String> = emptyList(),
     /** Version of SegAP's own Tailscale binaries on the phone (empty = not installed). */
     val tailscaleVersion: String = "",
+    /** How the root engine runs those: "ns" in network namespaces, "main" on a kernel without them (car head units). */
+    val tailscaleMode: String = "",
     /** Per group using an exit node: whether its traffic currently goes through it. */
     val exits: List<ExitStatus> = emptyList(),
     /** Per group shared with the tailnet: whether its subnet route is approved. */
@@ -564,6 +566,12 @@ data class EngineStatus(
                             if (i >= 0) tsNodes[i] = tsNodes[i].copy(authUrl = p[2])
                         }
                     }
+                    line.startsWith("TSNODEERR ") -> {
+                        // TSNODEERR <group> <why it can't start>
+                        val p = line.split(" ", limit = 3)
+                        val i = tsNodes.indexOfFirst { it.groupId == p.getOrNull(1) }
+                        if (i >= 0) tsNodes[i] = tsNodes[i].copy(error = p.getOrNull(2)?.trim()?.ifEmpty { null })
+                    }
                     // ACL_SKIP <rule id>: <why>
                     line.startsWith("ACL_SKIP ") -> line.removePrefix("ACL_SKIP ").trim().takeIf { it.isNotEmpty() }?.let { aclSkipped += it }
                     line.startsWith("SUBNET ") -> {
@@ -594,6 +602,7 @@ data class EngineStatus(
                             "DHCP" -> s.copy(dhcpAlive = v == "1")
                             "DAEMON" -> s.copy(daemonAlive = v == "1")
                             "TSBIN" -> s.copy(tailscaleVersion = v)
+                            "TSMODE" -> s.copy(tailscaleMode = v.trim())
                             "FREQ" -> s.copy(frequencyMhz = v.toIntOrNull() ?: 0)
                             "CHANBW" -> s.copy(bandwidthMhz = v.toIntOrNull() ?: 0)
                             "TXPWR" -> s.copy(txPowerDbm = v.toIntOrNull())
@@ -656,6 +665,8 @@ data class TsNodeStatus(
     val exitOnline: Boolean? = null,
     /** The login link while it waits for a login. */
     val authUrl: String? = null,
+    /** Why it can't start (null: it can, or the engine doesn't say). */
+    val error: String? = null,
 )
 
 /** Engine's view of one group shared with the tailnet (as of its watchdog's last pass). */
@@ -670,7 +681,10 @@ data class SubnetStatus(
 /** Engine's view of one exit-node group (as of its watchdog's last pass, every few seconds). */
 data class ExitStatus(
     val groupId: String,
-    /** The group's internet goes through the exit node right now (else: normal internet). */
+    /**
+     * The group's internet goes through the exit node right now, or waits for it for a moment ([backendState] isn't
+     * Running then); else: normal internet.
+     */
     val active: Boolean,
     /** Tailscale state of the group's instance: Running, NeedsLogin, Starting, down... */
     val backendState: String,

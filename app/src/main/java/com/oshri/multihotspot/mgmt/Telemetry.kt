@@ -198,7 +198,7 @@ object Telemetry {
                     else -> JSONObject.NULL
                 })
                 .put("version", status.tailscaleVersion.takeIf { it.isNotBlank() }?.take(40) ?: JSONObject.NULL)
-                .put("error", if (n.state == "down" && status.state != EngineState.RUNNING) "the hotspot is off" else JSONObject.NULL))
+                .put("error", if (n.state == "down" && status.state != EngineState.RUNNING) "the hotspot is off" else n.error?.take(200) ?: JSONObject.NULL))
         }
         return out
     }

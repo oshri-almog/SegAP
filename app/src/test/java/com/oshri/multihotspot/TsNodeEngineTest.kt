@@ -78,6 +78,7 @@ class TsNodeEngineTest {
         val f = File(tmp, "cmd.sh").apply { writeText(code + "\n") }
         val pb = ProcessBuilder(bash, f.name).redirectErrorStream(true).directory(tmp)
         pb.environment()["COPY"] = copy.absolutePath.replace('\\', '/')
+        pb.environment()["MH_TSMODE"] = "ns" // Git Bash has no /proc/self/ns; the other mode: TsMainEngineTest
         val p = pb.start()
         val out = p.inputStream.bufferedReader().readText()
         assertTrue("bash timed out: $code", p.waitFor(120, TimeUnit.SECONDS))

@@ -72,6 +72,8 @@ class AclEngineTest {
         val f = File(tmp, "cmd.sh").apply { writeText(code + "\n") }
         val pb = ProcessBuilder(bash, f.name).redirectErrorStream(true).directory(tmp)
         pb.environment()["COPY"] = copy.absolutePath.replace('\\', '/')
+        // (Git Bash has no /proc/self/ns: the engine would take it for a kernel without namespaces. That: TsMainEngineTest.)
+        pb.environment()["MH_TSMODE"] = "ns"
         val p = pb.start()
         val out = p.inputStream.bufferedReader().readText()
         assertTrue("bash timed out: $code", p.waitFor(120, TimeUnit.SECONDS))
