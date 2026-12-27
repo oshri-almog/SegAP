@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +67,7 @@ import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.StaticLease
+import com.oshri.multihotspot.model.tookOnlyWifi
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.RemoteDevice
 import kotlinx.coroutines.launch
@@ -87,6 +89,9 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val problems = remember(config, backend) { HotspotController.problems(config, backend) }
+    val wifi by HotspotController.wifiLook.collectAsStateWithLifecycle()
+    // The USB Wi-Fi adapter's name: read once per adapter the hotspot runs on.
+    LaunchedEffect(status.onUsbRadio, status.iface) { if (status.onUsbRadio) HotspotController.lookForWifiAdapters() }
 
     var fixedIpFor by remember { mutableStateOf<Client?>(null) }
     var blockFor by remember { mutableStateOf<Client?>(null) }
@@ -105,6 +110,8 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
                 ssid = config.ssid,
                 radio = radioLine(config, status, backend),
                 bandNote = bandNote(config, status, backend),
+                powerNote = powerNote(applied, status, backend),
+                adapter = adapterLine(status, wifi.found),
                 engine = backend,
                 // An RC32 as the internet source is named after its link, not its routing table.
                 upstream = status.upstream.takeIf { it.isNotBlank() }?.let { HotspotController.upstreamName(it) } ?: "",
@@ -284,9 +291,20 @@ fun bandNote(config: HotspotConfig, status: EngineStatus, backend: BackendKind?)
     backend == BackendKind.SHIZUKU && config.band5 && status.frequencyMhz in 1..2999 ->
         "5 GHz isn't possible right now, so the phone uses 2.4 GHz. This usually happens while the phone itself is on Wi-Fi."
     backend == BackendKind.ROOT && config.bandwidth40 && !config.keepWidth24 && status.bandwidthMhz == 20 ->
-        "40 MHz isn't possible here: a neighbouring network overlaps the wider channel, so Wi-Fi's rules keep it at 20 MHz."
+        // Which of the two it is, only the engine's log says.
+        if (status.onUsbRadio) "40 MHz isn't possible here (the USB adapter can't do it, or a neighbouring network overlaps): using 20 MHz."
+        else "40 MHz isn't possible here: a neighbouring network overlaps the wider channel, so Wi-Fi's rules keep it at 20 MHz."
     else -> null
 }
+
+/**
+ * The running hotspot ([applied]: its settings) has a power limit that the Wi-Fi driver didn't take. Not on phones with
+ * an access point interface of their own: there the limit works, and is put back when the driver drops it.
+ */
+fun powerNote(applied: HotspotConfig?, status: EngineStatus, backend: BackendKind?): String? =
+    if (status.state == EngineState.RUNNING && backend == BackendKind.ROOT && applied != null && applied.txPower > 0 &&
+        status.txPowerDbm == 0 && (status.onUsbRadio || status.tookOnlyWifi(applied))
+    ) "The transmit power limit of ${applied.txPower} dBm isn't in effect: this Wi-Fi adapter's driver didn't accept it." else null
 
 /** Snackbar text after a settings change: while the hotspot runs, changes wait for Apply. */
 fun savedMessage(what: String, state: EngineState): String =
@@ -334,6 +352,10 @@ private fun StatusCard(
     radio: String,
     /** Why the hotspot runs on another band than chosen, if it does. */
     bandNote: String?,
+    /** The transmit power limit isn't in effect, if one was chosen. */
+    powerNote: String?,
+    /** The USB Wi-Fi adapter the hotspot runs on, if it does. */
+    adapter: String?,
     engine: BackendKind?,
     upstream: String,
     devices: Int,
@@ -375,6 +397,8 @@ private fun StatusCard(
                     )
                     Text("$ssid · $radio", style = MaterialTheme.typography.bodyMedium)
                     if (bandNote != null) Text(bandNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (powerNote != null) Text(powerNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (adapter != null) Text(adapter, style = MaterialTheme.typography.bodyMedium)
                     if (engine == BackendKind.SHIZUKU) Text(
                         "Shizuku engine · the phone's own hotspot",
                         style = MaterialTheme.typography.bodySmall,

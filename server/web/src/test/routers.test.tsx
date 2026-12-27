@@ -13,7 +13,7 @@ import type { Topology } from "@segap/shared";
 import { allProblems, readPhoneConfig, validateRouterConfig } from "../lib/phoneConfig";
 import { formatDateTime } from "../lib/format";
 import { routerEnrollCommand } from "../pages/admin/EnrollmentPage";
-import { routerConfig, routerDevice, topology } from "./fixtures";
+import { phoneConfig, routerConfig, routerDevice, topology } from "./fixtures";
 import { installHarness, ok, pathOf, renderAt } from "./harness";
 
 const h = installHarness();
@@ -158,7 +158,7 @@ describe("routers", { timeout: 60_000 }, () => {
     expect(screen.getByRole("radio", { name: "Both" })).toBeTruthy();
     expect((screen.getByRole("radio", { name: "Both" }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText("Channel width (5 GHz)")).toBeTruthy();
-    for (const androidOnly of ["Engine", "Radio interface", "Access point MAC address (BSSID)", "Phone's own Wi-Fi while the hotspot runs"]) {
+    for (const androidOnly of ["Engine", "Wi-Fi adapter for the hotspot", "Access point MAC address (BSSID)", "Phone's own Wi-Fi while the hotspot runs"]) {
       expect(screen.queryByText(androidOnly), androidOnly).toBeNull();
     }
     // 5 GHz only: the 2.4 GHz channels go away
@@ -186,11 +186,40 @@ describe("routers", { timeout: 60_000 }, () => {
     expect(await screen.findByText(/problem/)).toBeTruthy();
   });
 
+  it("lets a phone's hotspot use a USB Wi-Fi adapter", async () => {
+    const adapter = "usb:0e:5e:a1:00:7c:31";
+    const config = structuredClone(phoneConfig);
+    config.iface = config.profiles[0]!.iface = adapter;
+    h.read = (url) => (pathOf(url) === "/api/v1/devices/d1/config" ? ok({ rev: "a1a1a1a1a1a1", config, source: "device", createdAt: new Date().toISOString(), user: null, comment: null }) : null);
+    h.write = () => ok({ rev: "b2b2b2b2b2b2", applied: true });
+    await renderAt("/devices/d1/config");
+    const radio = (name: string | RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement;
+    expect(await screen.findByText("Wi-Fi adapter for the hotspot")).toBeTruthy();
+    const saved = "USB Wi-Fi adapter 0e:5e:a1:00:7c:31";
+    expect(radio(saved).checked).toBe(true);
+    fireEvent.click(radio("Built-in Wi-Fi"));
+    await waitFor(() => expect(radio("Built-in Wi-Fi").checked).toBe(true));
+    // the saved adapter stays a choice; wlan0 turns the phone's Wi-Fi off, the others give it back
+    fireEvent.click(radio(/wlan0/));
+    await waitFor(() => expect(radio("Turn Wi-Fi off").checked).toBe(true));
+    fireEvent.click(radio(saved));
+    await waitFor(() => expect(radio("Keep as is").checked).toBe(true));
+    fireEvent.click(radio("Any USB Wi-Fi adapter"));
+    await waitFor(() => expect(radio("Any USB Wi-Fi adapter").checked).toBe(true));
+    expect(screen.queryByText(/Unknown radio interface/)).toBeNull();
+    // it saves
+    fireEvent.click(screen.getByRole("button", { name: "Review and save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save to phone" }));
+    await waitFor(() => expect(writes("PUT", "/api/v1/devices/d1/config")).toHaveLength(1));
+    const put = writes("PUT", "/api/v1/devices/d1/config")[0]!.body as { config: typeof config };
+    expect([put.config.iface, put.config.profiles[0]!.iface, put.config.wifiMode]).toEqual(["usb", "usb", "KEEP"]);
+  });
+
   it("checks router configs as segapd does", () => {
     const ok = readPhoneConfig(structuredClone(routerConfig) as Record<string, unknown>);
     expect(allProblems(ok, "openwrt")).toEqual([]);
     // the Android-only checks are not a router's
-    expect(allProblems({ ...ok, bssid: "", iface: "wlan9" }, "openwrt")).toEqual([]);
+    for (const iface of ["wlan9", "usb", "usb:0e:5e:a1:00:7c:31"]) expect(allProblems({ ...ok, bssid: "", iface }, "openwrt")).toEqual([]);
     expect(allProblems({ ...ok, bssid: "" }, "android")).toContain("Invalid BSSID");
     const bad = readPhoneConfig({
       ...structuredClone(routerConfig),

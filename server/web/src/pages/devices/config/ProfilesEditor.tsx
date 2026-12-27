@@ -7,7 +7,7 @@
 import { Badge, Button, Chip, Group, Menu, Modal, NumberInput, Paper, Radio, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconCopy, IconDots, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { randomLocalMac } from "../../../lib/ipv4";
 import {
   CHANNELS_24GHZ,
@@ -20,6 +20,7 @@ import {
   addProfile,
   deleteProfile,
   effectiveBands,
+  isUsbIface,
   saveProfile,
   ssidBytes,
   syncedProfiles,
@@ -107,6 +108,9 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   const on5 = !router ? profile.band5 : bands.includes("5g");
   const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
   const noun = router ? "router" : "phone";
+  // the specific USB adapters the profiles name; one stays a choice after another is picked, until the page is left
+  const adapters = useRef(new Set<string>());
+  for (const p of synced.profiles) if (p.iface !== "usb" && isUsbIface(p.iface)) adapters.current.add(p.iface);
 
   const remove = () =>
     modals.openConfirmModal({
@@ -352,13 +356,17 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Stack>
       </Radio.Group>
 
-      <SectionLabel>Radio interface</SectionLabel>
+      <SectionLabel>Wi-Fi adapter for the hotspot</SectionLabel>
       <Radio.Group
         value={profile.iface}
-        onChange={(v) => edit(v === "wlan0" ? { iface: "wlan0", wifiMode: "OFF" } : { iface: "swlan0", wifiMode: profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
+        onChange={(v) => edit({ iface: v, wifiMode: v === "wlan0" ? "OFF" : profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
       >
         <Stack gap={6}>
-          <Radio value="swlan0" label="swlan0 (recommended)" description="Works alongside the phone's own Wi-Fi connection." disabled={readOnly} />
+          <Radio value="swlan0" label="Built-in Wi-Fi" description="On most phones it works alongside the phone's own Wi-Fi connection; on the others Wi-Fi is off meanwhile." disabled={readOnly} />
+          {[...adapters.current].map((a) => (
+            <Radio key={a} value={a} label={`USB Wi-Fi adapter ${a.slice(4)}`} description="Only this adapter." disabled={readOnly} />
+          ))}
+          <Radio value="usb" label="Any USB Wi-Fi adapter" description="Whichever one is plugged in when the hotspot starts. The phone's own Wi-Fi can stay connected." disabled={readOnly} />
           <Radio value="wlan0" label="wlan0 (not recommended)" description="Uses the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile." disabled={readOnly} />
         </Stack>
       </Radio.Group>

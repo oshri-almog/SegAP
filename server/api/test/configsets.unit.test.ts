@@ -201,6 +201,28 @@ describe("applySet: profiles and defaults", () => {
     expect(fillSsid("{site}-x", { name: "a", mac4: "b", site: null })).toBe("-x");
   });
 
+  it("leaves a phone's USB Wi-Fi adapter as it is, also with a forced Wi-Fi mode", () => {
+    for (const iface of ["usb", "usb:0e:5e:a1:00:7c:44"]) {
+      const c = { ...phone(), iface };
+      c["profiles"] = (c["profiles"] as J[]).map((p) => ({ ...p, iface }));
+      expect(allProblems(readPhoneConfig(c), "android")).toEqual([]);
+      for (const wifiMode of ["KEEP", "OFF"] as const) {
+        const r = merge(c, doc({ profiles: [prof()], activeProfile: "fprof00001", defaults: { wifiMode } }));
+        expect(r.problems).toEqual([]);
+        expect(r.config).toMatchObject({ iface, wifiMode, activeProfile: "fprof00001" });
+        expect((r.config["profiles"] as J[]).map((p) => p["iface"])).toEqual([iface, iface, iface]);
+      }
+    }
+  });
+
+  it("switches to a profile on the USB Wi-Fi adapter", () => {
+    const c = phone();
+    (c["profiles"] as J[])[1]!["iface"] = "usb";
+    const r = merge(c, doc({ profiles: [prof({ id: "fnight0001", name: "Night" })], activeProfile: "fnight0001" }));
+    expect(r.problems).toEqual([]);
+    expect(r.config).toMatchObject({ iface: "usb", activeProfile: "fnight0001" });
+  });
+
   it("takes over a profile of the same name, and the profile in use follows", () => {
     const c = phone();
     c["activeProfile"] = "p2";

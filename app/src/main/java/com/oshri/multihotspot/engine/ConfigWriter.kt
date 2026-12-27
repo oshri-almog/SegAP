@@ -28,11 +28,12 @@ object ConfigWriter {
     fun defaultGroupId(c: HotspotConfig): String =
         (c.groups.firstOrNull { !it.internet } ?: c.groups.firstOrNull { !it.devicesSeeEachOther } ?: c.groups.last()).id
 
-    fun hostapdConf(c: HotspotConfig, countryCode: String): String = buildString {
+    /** [countryCode]: the device's own ([CountryCode]); null = not known, and hostapd leaves the driver's rules as they are. */
+    fun hostapdConf(c: HotspotConfig, countryCode: String?): String = buildString {
         appendLine("interface=${c.iface}")
         appendLine("driver=nl80211")
         appendLine("ctrl_interface=/data/vendor/wifi/hostapd/ctrl")
-        appendLine("country_code=$countryCode")
+        if (countryCode != null) appendLine("country_code=$countryCode")
         appendLine("hw_mode=g")
         // 0 = automatic: mh_engine.sh picks the channel when it starts (and moves the 40 MHz side with it).
         appendLine("channel=${c.channel}")
@@ -191,7 +192,7 @@ object ConfigWriter {
     }
 
     /** Writes all engine files into [dir] (replacing its previous content). */
-    fun writeAll(c: HotspotConfig, countryCode: String, dir: File, wlHelper: String = "") {
+    fun writeAll(c: HotspotConfig, countryCode: String?, dir: File, wlHelper: String = "") {
         dir.deleteRecursively()
         dir.mkdirs()
         File(dir, "engine.conf").writeText(engineConf(c, wlHelper))

@@ -75,6 +75,8 @@ object Telemetry {
             .put("iface", status.iface)
             .put("upstream", status.upstream)
             .put("reason", status.reason)
+        // "usb": on a USB Wi-Fi adapter. Servers that don't know the field skip it.
+        if (running && status.radio.isNotEmpty()) engine.put("radio", status.radio)
         val clients = org.json.JSONArray()
         status.clients.take(MAX_CLIENTS).forEach { cl ->
             clients.put(JSONObject()

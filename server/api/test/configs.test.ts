@@ -332,6 +332,15 @@ describe("pushDeviceConfig and syncDeviceConfig against a phone that answers on 
     expect(await latestRev(id)).toBe(phone.rev);
   });
 
+  it("a phone's USB Wi-Fi adapter goes to the phone and into the history as it is", async () => {
+    const id = await device(["rev-a", variant("A")]);
+    const { phone, hub } = fakePhone("rev-a", variant("A"));
+    const iface = "usb:0e:5e:a1:00:7c:31";
+    await pushDeviceConfig(t.ctx.db, t.ctx.ring, hub, id, { ...variant("A"), iface }, "rev-a", await opId(), null);
+    expect(phone.config["iface"]).toBe(iface);
+    expect((await t.ctx.db.query("SELECT config->>'iface' AS iface FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [id])).rows[0].iface).toBe(iface);
+  });
+
   it("a put over content that differs is refused (409), sent once, and the phone's config is stored with its rev on the device row", async () => {
     const id = await device(["rev-a", variant("A")]);
     const { phone, hub } = fakePhone("rev-c", variant("C"));

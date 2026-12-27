@@ -36,13 +36,10 @@ class Engine(private val context: Context) {
         scriptChecked = true
     }
 
-    /** Regulatory country the Wi-Fi driver is currently using (never chosen by the user). */
-    private suspend fun countryCode(): String? {
-        val r = RootShell.run("cmd wifi get-country-code", 10_000)
-        // "Wifi Country Code = IL" (Android 11+; Android 10's "cmd wifi" has no such command)
-        if (!r.output.contains("Country Code", ignoreCase = true)) return null
-        return Regex("\\b([A-Z]{2})\\b").find(r.output.substringAfterLast("="))?.groupValues?.get(1)
-    }
+    /** The Wi-Fi country this device is set to ([CountryCode]); null when it doesn't say. */
+    private suspend fun countryCode(): String? =
+        CountryCode.fromCommand(RootShell.run(CountryCode.ASK, 10_000).output)
+            ?: CountryCode.fromDevice(RootShell.run(CountryCode.LOOK, 15_000).output)
 
     /** Native helper for per-device radio stats, extracted from the APK (jniLibs) by the installer. */
     private fun wlHelper(): String =
@@ -50,8 +47,7 @@ class Engine(private val context: Context) {
 
     suspend fun start(config: HotspotConfig): RootShell.Result {
         installScript(force = true)
-        val cc = countryCode() ?: "IL"
-        ConfigWriter.writeAll(config, cc, cfgDir, wlHelper())
+        ConfigWriter.writeAll(config, countryCode(), cfgDir, wlHelper())
         return RootShell.run("sh ${quote(script.absolutePath)} start ${quote(cfgDir.absolutePath)}", 120_000)
     }
 
@@ -166,6 +162,13 @@ class Engine(private val context: Context) {
         installScript()
         val r = RootShell.run("sh ${quote(script.absolutePath)} wifi-mac", 15_000)
         return if (r.exitCode < 0) null else WifiMac.parse(r.output)
+    }
+
+    /** The Wi-Fi adapters the hotspot can run on, running or not; null when they can't be read. Changes nothing. */
+    suspend fun wifiIfaces(): WifiIfaces? {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} wifi-ifaces", 10_000)
+        return if (r.exitCode < 0) null else WifiIfaces.parse(r.output)
     }
 
     // ---- USB part: RC32 boards on the phone's USB port (independent of the hotspot; see mh_engine.sh "usb")

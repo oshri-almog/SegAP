@@ -38,6 +38,10 @@ class MgmtTelemetryTest {
         assertEquals(11, e.getInt("channel"))
         assertEquals("swlan0", e.getString("iface"))
         assertEquals("rmnet_data1", e.getString("upstream"))
+        // The adapter's kind, once the engine says it.
+        assertFalse(e.has("radio"))
+        val onUsb = Telemetry.phone("rev1", running.copy(radio = "usb"), BackendKind.ROOT, config, applied, null, null).getJSONObject("engine")
+        assertEquals("usb", onUsb.getString("radio"))
         val c = p.getJSONArray("clients")
         assertEquals(2, c.length())
         val a = c.getJSONObject(0)

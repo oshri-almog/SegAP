@@ -402,7 +402,7 @@ export function mergeSet(p: PhoneModel, doc: ConfigSetDoc, prev: SetManaged, ctx
       }
     }
     if (!pr) {
-      pr = { id: sp.id, iface: "swlan0", bssid: macOf(`bssid:${p.id}:${sp.id}`) };
+      pr = { id: sp.id, iface: c["iface"] ?? "swlan0", bssid: macOf(`bssid:${p.id}:${sp.id}`) };
       profiles.push(pr);
       summary.push(`adds profile ${sp.name}`);
     }

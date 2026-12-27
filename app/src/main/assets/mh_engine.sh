@@ -9,12 +9,14 @@
 #   mh_engine.sh stop             stop and undo every change
 #   mh_engine.sh status [helper]  print state and connected clients (helper = path of the native stats tool)
 #   mh_engine.sh daemon           (internal) event loop + watchdog
+#   mh_engine.sh wifi-back        (internal) Wi-Fi back on once Android's own hotspot is off (see restore_wifi)
 #   mh_engine.sh ts-install <tgz> <sha256>   install the official Tailscale package (exit nodes)
 #   mh_engine.sh ts-up <group> [hostname]    start a group's Tailscale instance (prints ts-status)
 #   mh_engine.sh ts-status <group>           instance state, login URL and status JSON
 #   mh_engine.sh ts-down <group> | ts-logout <group>
 #   mh_engine.sh ts-authkey <group> <key file> [hostname]   sign a group's instance in with the management server's key
 #   mh_engine.sh wifi-mac                    the phone's factory Wi-Fi MAC, from every place it may be kept
+#   mh_engine.sh wifi-ifaces                 the Wi-Fi adapters the hotspot can run on (see "the radio" below)
 #   mh_engine.sh usb start <cfgdir>          start (or update) the USB links (RC32 boards), cfg: <cfgdir>/usb.conf
 #   mh_engine.sh usb stop | usb status       stop them and undo every change | boards on USB and link states
 #   mh_engine.sh usb console <serial> <line> send one line to an RC32's serial console, print its reply
@@ -25,7 +27,13 @@
 # <cfgdir> must contain:
 #   engine.conf  KEY=VALUE lines: IFACE, MAC (address or "hw" = the AP interface's own hardware MAC), WIFI_MODE (keep|off),
 #                UPSTREAM (auto|<iface>), DEFAULT_GROUP, WL_HELPER, TXPOWER (dBm limit, 0/absent = none)
-#   hostapd.conf complete hostapd config (wpa_psk_file must point to $HD/psk.txt)
+#                IFACE is the Wi-Fi the hotspot runs on:
+#                  swlan0     the built-in Wi-Fi: swlan0 if there is one, else wlan0 with the phone's Wi-Fi off
+#                  wlan0      the phone's own Wi-Fi interface (WIFI_MODE off)
+#                  usb        any plugged-in USB Wi-Fi adapter (the phone's own Wi-Fi may stay on)
+#                  usb:<mac>  the USB Wi-Fi adapter with this permanent address (lower case)
+#   hostapd.conf complete hostapd config (wpa_psk_file must point to $HD/psk.txt); its interface= line holds IFACE's
+#                value, the running copy gets the real interface
 #   psk.txt      hostapd wpa_psk_file, one "keyid=<group> 00:00:00:00:00:00 <passphrase>" per group
 #   groups.conf  ID GW PREFIX NETCIDR NETMASK INTERNET(0|1) ISOLATE(0|1) DHCP_START DHCP_END LEASE DNS(csv) TAILSCALE(0|1) REACH(csv ids|-)
 #   static.conf  MAC GROUP IP   (optional fixed addresses)
@@ -49,17 +57,34 @@ UST=$ST/usb       # state of the USB links (RC32 boards), see "USB links" below
 # engine's tests point them at a fake tree.
 SYS=${MH_SYS:-/sys}
 PROCSYS=${MH_PROCSYS:-/proc/sys}
+MODULES=/proc/modules   # loaded kernel modules; Android's code that loads the Wi-Fi driver; where driver files are
+WIFI_HAL="/vendor/lib64/libwifi-hal.so /vendor/lib/libwifi-hal.so /odm/lib64/libwifi-hal.so"
+KO_DIRS="/vendor/lib/modules /vendor_dlkm/lib/modules /odm/lib/modules /mnt/vendor /system/lib/modules /lib/modules"
 
 log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> $ST/engine.log; }
 fail() { log "ERROR: $*"; echo "ERROR: $*"; echo failed > $ST/state; echo "$*" > $ST/reason; }
 
 cfg() { sed -n "s/^$1=//p" $ST/cfg/engine.conf 2>/dev/null | head -1; }
 
+# The interface the hotspot runs on ($ST/iface, "-" = none; see "the radio"). A hotspot started by an engine without
+# that file runs on the interface its config names. Nothing while stopped: the interface may be the phone's own again.
+ap_if() {
+  ai_i=""
+  if [ -r $ST/iface ]; then
+    read -r ai_i < $ST/iface
+  elif [ "$(cat $ST/state 2>/dev/null)" != stopped ]; then
+    ai_i=$(cfg IFACE)
+    case "$ai_i" in usb|usb:*) ai_i="" ;; esac
+  fi
+  [ "$ai_i" = - ] || echo "$ai_i"
+}
+
 # The radio helper (libmhwl.so). Its path changes when the app is updated, so the one recorded at start may be
 # gone by the time the hotspot stops: then look for the installed app's copy.
 wl_helper() {
   wh_w=$(cfg WL_HELPER)
-  [ -x "$wh_w" ] || wh_w=$(ls /data/app/*/com.oshri.multihotspot*/lib/arm64/libmhwl.so 2>/dev/null | head -1)
+  # (Android 10 has the app's directory right in /data/app, later versions one level down.)
+  [ -x "$wh_w" ] || wh_w=$(ls /data/app/*/com.oshri.multihotspot*/lib/arm64/libmhwl.so /data/app/com.oshri.multihotspot*/lib/arm64/libmhwl.so 2>/dev/null | head -1)
   [ -x "$wh_w" ] && echo "$wh_w"
 }
 
@@ -111,16 +136,19 @@ in_cidr() {
     BEGIN { split(cidr, c, "/"); m = 2 ^ (32 - c[2]); exit !(int(n(ip) / m) == int(n(c[1]) / m)) }'
 }
 
-# State left from before a reboot is meaningless (processes, sysctls, rules are gone).
+# reset_stale [keepwifi]: state left from before a reboot is meaningless (processes, sysctls, rules are gone).
 stale_boot() { [ -f $ST/boot_id ] && [ "$(cat $ST/boot_id)" != "$(cat /proc/sys/kernel/random/boot_id)" ]; }
 reset_stale() {
   stale_boot || return 1
   rm -f $ST/*.pid $ST/*.orig $ST/pins $ST/boot_id
+  rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module
   fwd_base >/dev/null || rm -f $ST/ip_forward.base
   rm -f $ST/ts/*/*.pid $ST/ts/*/exit $ST/ts/*/route $ST/ts/*/routeip $ST/ts/*/bstate $ST/ts/*/subnet $ST/ts/*/subnetok $ST/ts/ip_forward.orig
   rm -rf $ST/ts/*/.lock
   : > $ST/connected; : > $ST/upstream; : > $ST/map
   [ "$(cat $ST/state 2>/dev/null)" = stopped ] || echo stopped > $ST/state
+  # Except this: the device went down while the hotspot had its only Wi-Fi interface, and Android starts with Wi-Fi off.
+  [ "$1" != keepwifi ] && [ "$(cat $ST/wifi_was_on 2>/dev/null)" = own ] && restore_wifi
   return 0
 }
 
@@ -183,7 +211,7 @@ netd_default_table() {
 }
 
 apply_upstream() {
-  IF=$(cfg IFACE)
+  IF=$(ap_if)
   T=$(upstream_table)
   if [ -z "$T" ]; then
     [ -s $ST/upstream ] && log "upstream lost"
@@ -215,7 +243,7 @@ tailscale_iface() {
 # $ST/tailscale = "<iface> <ifindex> <app-exit 0|1>": a rebuilt tun gets a new ifindex and so a new table number
 # (netd: 1000 + ifindex), even under the same name - the rules must follow it.
 apply_tailscale() {
-  IF=$(cfg IFACE)
+  IF=$(ap_if)
   a_ts=$(tailscale_iface)
   a_want=$(awk '$1 !~ /^#/ && $12 == "1" {print $4}' $ST/cfg/groups.conf)
   [ -z "$a_want" ] && a_ts=""
@@ -328,7 +356,7 @@ ts_unlock() { rmdir $TSD/$1/.lock 2>/dev/null; }
 # replies, shared subnets - after its anti-spoof check). Nothing from an instance may reach the phone itself:
 # a shared subnet's gateway address is the phone.
 ts_fw() {
-  fw_ap=$(cfg IFACE); fw_ap=${fw_ap:-swlan0}
+  fw_ap=$(ap_if); fw_ap=${fw_ap:-swlan0}
   if $IPT -C FORWARD -j sg_FWD 2>/dev/null && $IPT -C sg_FWD -i sg+ -o $fw_ap -j RETURN 2>/dev/null \
     && $IPT -t nat -C POSTROUTING -j sg_NAT 2>/dev/null && $IPT -C INPUT -j sg_IN 2>/dev/null; then
     return 0
@@ -617,7 +645,7 @@ ts_resume_exits() {
 # while that node is usable - online, still offered as an exit node, and selected - otherwise the group keeps
 # the normal upstream (rule PREF). With a shared subnet, advertise it.
 apply_instances() {
-  IF=$(cfg IFACE)
+  IF=$(ap_if)
   [ -s $ST/cfg/ts.conf ] || return 0
   while read -r x_g x_ip x_sn x_host x_rest; do
     case "$x_g" in ''|\#*) continue ;; esac
@@ -798,7 +826,7 @@ wifi_mac() {
   for wm_f in /persist/wlan_mac.bin /mnt/vendor/persist/wlan_mac.bin; do
     [ -r $wm_f ] && sed -n 's/^Intf0MacAddress=/qcom /p' $wm_f | head -1
   done
-  wm_v=$(cat $SYS/class/net/wlan0/address 2>/dev/null); [ -n "$wm_v" ] && echo "sys $wm_v"
+  wm_v=$(cat $SYS/class/net/wlan0/address 2>/dev/null); [ -n "$wm_v" ] && ! usb_if wlan0 && echo "sys $wm_v"
   return 0
 }
 
@@ -1201,7 +1229,7 @@ acl_rule() {
 # applied ("REV <rev>", "SKIP <rule>: <why>", "ERR <why>"), acl.ips the clients' addresses it used. Nothing while the
 # hotspot's firewall isn't up (fw_setup calls this once it is).
 acl_build() {
-  AIF=$(cfg IFACE)
+  AIF=$(ap_if)
   acl_lock
   if [ -z "$AIF" ] || ! $IPT -S mh_FWD >/dev/null 2>&1; then
     rm -f $ST/acl.result $ST/acl.ips
@@ -1296,7 +1324,7 @@ acl_cmd() {
 # neighbour entry for every connected client's current lease; permanent entries ignore ARP updates.
 
 pin_leases() {
-  IF=$(cfg IFACE)
+  IF=$(ap_if)
   : > $ST/pins.new
   while read -r p_mac p_grp p_since; do
     [ -z "$p_mac" ] && continue
@@ -1318,7 +1346,7 @@ pin_leases() {
 
 unpin_mac() {
   [ -f $ST/pins ] || return
-  grep "^$1 " $ST/pins | while read -r u_mac u_ip; do ip neigh del "$u_ip" dev $(cfg IFACE) 2>/dev/null; done
+  grep "^$1 " $ST/pins | while read -r u_mac u_ip; do ip neigh del "$u_ip" dev $(ap_if) 2>/dev/null; done
   grep -v "^$1 " $ST/pins > $ST/pins.tmp; mv $ST/pins.tmp $ST/pins
 }
 
@@ -1417,9 +1445,29 @@ on_disconnect() {
   grep -q ",$mac," $ST/cfg/acl.conf 2>/dev/null && acl_build
 }
 
+# A driver that isn't the S10's may restart the access point by itself, on another channel too (the car's does when
+# mobile data disturbs it). The kernel drops the interface's routes meanwhile: put them back.
+on_ap_event() {
+  case "$1" in
+    *ACS-COMPLETED*) e_c=$(echo "$1" | sed -n 's/.* channel=\([0-9][0-9]*\).*/\1/p'); [ -n "$e_c" ] && echo "$e_c" > $ST/channel ;;
+  esac
+  [ "$(cat $ST/state 2>/dev/null)" = running ] || return 0
+  case "$1" in
+    *AP-DISABLED*) log "the driver stopped the access point" ;;
+    *AP-ENABLED*)
+      log "the driver started the access point again"
+      while read -r id gw pfx net rest; do
+        case "$id" in ''|\#*) continue ;; esac
+        ip addr add $gw/$pfx dev $IF 2>/dev/null
+        ip route replace $net dev $IF table local_network src $gw
+      done < $ST/cfg/groups.conf ;;
+    *ACS-COMPLETED*) log "the driver moved the access point to channel $e_c" ;;
+  esac
+}
+
 # Undo every network change. "soft": leave the interface itself alone (another hostapd may own it now).
 net_teardown() {
-  t_if=$(cfg IFACE)
+  t_if=$(ap_if)
   t_p=$(dnsmasq_pid); [ -n "$t_p" ] && kill "$t_p" 2>/dev/null
   pkill -f "dnsmasq -C $ST/dnsmasq[.]conf" 2>/dev/null
   rm -f $ST/dnsmasq.pid
@@ -1440,12 +1488,12 @@ net_teardown() {
     done < $ST/cfg/groups.conf
     ip neigh flush dev $t_if nud permanent 2>/dev/null
     rm -f $ST/pins
-    echo 0 > /proc/sys/net/ipv4/conf/$t_if/proxy_arp 2>/dev/null
-    echo 0 > /proc/sys/net/ipv4/conf/$t_if/proxy_arp_pvlan 2>/dev/null
-    if [ -f $ST/disable_ipv6.orig ]; then
-      cat $ST/disable_ipv6.orig > /proc/sys/net/ipv6/conf/$t_if/disable_ipv6 2>/dev/null
-      rm -f $ST/disable_ipv6.orig
+    if [ -d /proc/sys/net/ipv4/conf/$t_if ]; then   # (an unplugged adapter's is gone)
+      echo 0 > /proc/sys/net/ipv4/conf/$t_if/proxy_arp 2>/dev/null
+      echo 0 > /proc/sys/net/ipv4/conf/$t_if/proxy_arp_pvlan 2>/dev/null
+      [ -f $ST/disable_ipv6.orig ] && cat $ST/disable_ipv6.orig > /proc/sys/net/ipv6/conf/$t_if/disable_ipv6 2>/dev/null
     fi
+    rm -f $ST/disable_ipv6.orig
     if [ "$1" != soft ]; then
       ip addr flush dev $t_if 2>/dev/null
       ip link set $t_if down 2>/dev/null
@@ -1460,30 +1508,49 @@ net_teardown() {
   : > $ST/connected 2>/dev/null; : > $ST/map 2>/dev/null; : > $ST/upstream 2>/dev/null
 }
 
+# $ST/wifi_was_on: SegAP turned Wi-Fi off. "own" in it: to take the phone's only Wi-Fi interface.
 restore_wifi() {
-  if [ -f $ST/wifi_was_on ]; then
-    rm -f $ST/wifi_was_on
-    wifi_set enabled
+  [ -f $ST/wifi_was_on ] || return 0
+  if [ "$(cat $ST/wifi_was_on)" = own ] && system_hotspot_running; then
+    # Wi-Fi would end Android's hotspot, which has that interface now: once it is off (a start or stop ends the wait).
+    log "Wi-Fi comes back on when Android's hotspot is off"
+    setsid sh $ST/mh_engine.sh wifi-back </dev/null >/dev/null 2>&1 &
+    return 0
   fi
+  rm -f $ST/wifi_was_on
+  wifi_set enabled
+}
+wifi_back() {
+  while [ -f $ST/wifi_was_on ] && system_hotspot_running; do sleep 10; done
+  restore_wifi
 }
 
 watchdog() {
-  IF=$(cfg IFACE)
+  IF=$(ap_if)
   while true; do
     sleep 5
     [ "$(cat $ST/state 2>/dev/null)" = running ] || continue
-    if [ -z "$(hostapd_pid)" ]; then
-      if system_hotspot_recent; then
+    radio_lost "$IF"
+    if [ -n "$RL_WHY" ] || [ -z "$(hostapd_pid)" ]; then
+      if [ -n "$RL_WHY" ]; then
+        w_reason=$RL_WHY
+      elif [ "$(radio_type)" != usb ] && system_hotspot_recent; then
         w_reason="The phone's built-in hotspot (or a Samsung feature using it, e.g. Quick Share / Smart View) took over the Wi-Fi radio. Turn it off, then start again."
       else
         w_reason="The access point stopped unexpectedly (driver or radio reset). Start again; see Log for details."
       fi
-      log "hostapd died - cleaning up: $w_reason"
+      if [ -n "$RL_WHY" ]; then log "the radio is gone - cleaning up: $w_reason"; else log "hostapd died - cleaning up: $w_reason"; fi
       # Clean up once (firewall, DHCP, routes, Wi-Fi-off) and leave the radio to whoever has it now.
-      net_teardown soft
-      restore_sta_role "$IF"
+      w_soft=""; radio_held || w_soft=soft
+      radio_held && hostapd_end
+      w_taken=0; radio_taken && { w_taken=1; w_soft=soft; }
+      net_teardown $w_soft
+      [ $w_taken = 1 ] || restore_sta_role "$IF"
+      own_release
       restore_wifi
       reset_txpower
+      # The interface may be the phone's own again: nothing of ours touches it until the next start.
+      { radio_held || [ "$IF" = wlan0 ]; } && echo - > $ST/iface
       echo failed > $ST/state
       echo "$w_reason" > $ST/reason
       ts_down_all
@@ -1512,7 +1579,7 @@ watchdog() {
 }
 
 daemon() {
-  IF=$(cfg IFACE)
+  IF=$(ap_if)
   echo $$ > $ST/daemon.pid
   watchdog &
   echo $! > $ST/watchdog.pid
@@ -1521,6 +1588,7 @@ daemon() {
       case "$line" in
         *"$IF: AP-STA-CONNECTED "*) on_connect "$line" ;;
         *"$IF: AP-STA-DISCONNECTED "*) on_disconnect "$line" ;;
+        *"$IF: AP-ENABLED"*|*"$IF: AP-DISABLED"*|*"$IF: ACS-COMPLETED "*) radio_generic && on_ap_event "$line" ;;
       esac
     done
     sleep 1
@@ -1533,6 +1601,8 @@ daemon() {
 # that alone changes nothing: flip to AP and back so the driver re-applies the client role.
 restore_sta_role() {
   [ "$1" = wlan0 ] || return 0
+  # Not a USB adapter, nor an interface that goes away with its driver right after this.
+  [ "$(radio_type)" = usb ] || [ -f $ST/wifi_module ] && return 0
   rs_n=0; while [ -n "$(hostapd_pid)" ] && [ $rs_n -lt 10 ]; do sleep 0.3; rs_n=$((rs_n+1)); done
   rs_w=$(wl_helper)
   [ -x "$rs_w" ] || { log "can't put wlan0 back in client mode: no radio helper"; return 0; }
@@ -1547,6 +1617,7 @@ kill_engine_procs() {
     rm -f $ST/$f.pid
   done
   pkill -f "mh_engine[.]sh daemon" 2>/dev/null
+  pkill -f "mh_engine[.]sh wifi-bac[k]" 2>/dev/null
   pkill -f "logcat -T 1 -b main -s hostap[d]" 2>/dev/null
   pkill -f "hostapd $HD/hostapd[.]conf" 2>/dev/null
   # A killed watchdog may have held instance locks; nobody else holds them now (the app's calls are serialized).
@@ -1554,11 +1625,409 @@ kill_engine_procs() {
   rm -rf $ST/acl.lock 2>/dev/null
 }
 
+# ---------------------------------------------------------------- the radio
+# The config's IFACE is a choice (see the top of this file); start() turns it into a real interface:
+#   - the S10 has two built-in interfaces: swlan0 works next to the phone's own Wi-Fi (wlan0).
+#   - with wlan0 alone (the car's head unit) the hotspot takes the phone's own Wi-Fi interface, so that Wi-Fi is off
+#     meanwhile. Android may also unload the driver when it turns Wi-Fi off, and the interface goes with it: SegAP
+#     then loads the driver itself, and unloads it again before Android's Wi-Fi comes back (Android loads it anew).
+#   - a USB adapter is found by the USB device it belongs to, never by name: its name is the next free wlan<N>, even
+#     wlan0 when it is plugged in while the built-in driver isn't loaded.
+# While it runs: $ST/iface the interface ("-" = none), $ST/ifindex its number (a replugged adapter gets a new one),
+# $ST/radio "<builtin|usb> <broadcom|generic> <own|->" (own = the phone's only Wi-Fi interface, taken from Android),
+# $ST/wifi_module "<module> <file>" the driver SegAP loaded ($ST/wifi_ko: kept for next time), $ST/channel the channel the driver moved to by itself.
+
+radio_type() {  # builtin | usb
+  rt_t=""; [ -r $ST/radio ] && read -r rt_t rt_x < $ST/radio
+  [ -n "$rt_t" ] || case "$(cfg IFACE)" in usb|usb:*) rt_t=usb ;; *) rt_t=builtin ;; esac
+  echo "$rt_t"
+}
+# Not Broadcom's driver: the helper's nl80211 functions instead of the firmware's variables.
+radio_generic() { rg_t=""; rg_k=""; [ -r $ST/radio ] && read -r rg_t rg_k rg_x < $ST/radio; [ "$rg_k" = generic ]; }
+# The interface is SegAP's alone while the hotspot runs: a USB adapter, or the phone's only one, taken from Android.
+radio_held() { rh_a=""; rh_o=""; [ -r $ST/radio ] && read -r rh_a rh_k rh_o < $ST/radio; [ "$rh_a" = usb ] || [ "$rh_o" = own ]; }
+# ...but Android's own hotspot has started on that one meanwhile: hands off the interface.
+radio_taken() { radio_held && [ "$rh_a" != usb ] && system_hotspot_running; }
+
+is_wifi_if() {
+  case "$1" in p2p*|aware*|wifi-aware*|nan*) return 1 ;; esac
+  [ -e $SYS/class/net/$1/phy80211 ] || [ -d $SYS/class/net/$1/wireless ] || grep -qx 'DEVTYPE=wlan' $SYS/class/net/$1/uevent 2>/dev/null
+}
+
+# usb_if <iface>: it belongs to a USB device.
+usb_if() {
+  for ui_d in $SYS/bus/usb/devices/*/net/$1; do [ -e "$ui_d" ] && return 0; done
+  return 1
+}
+
+if_driver() { sed -n 's/^DRIVER=//p' $SYS/class/net/$1/device/uevent 2>/dev/null | head -1; }
+
+# perm_mac <iface>: the radio's permanent address, whatever the interface uses now. A driver may not name one: then the
+# interface's own, which start() notes before it sets the hotspot's ($ST/usb_macs: "<boot> <ifindex> <mac>").
+perm_mac() {
+  pm_m=""; [ -r $SYS/class/net/$1/phy80211/macaddress ] && read -r pm_m < $SYS/class/net/$1/phy80211/macaddress
+  case "$pm_m" in ''|00:00:00:00:00:00)
+    if [ "$(cat $SYS/class/net/$1/addr_assign_type 2>/dev/null)" = 0 ]; then pm_m=$(cat $SYS/class/net/$1/address 2>/dev/null)
+    else pm_m=$(grep "^$(this_boot) $(cat $SYS/class/net/$1/ifindex 2>/dev/null) " $ST/usb_macs 2>/dev/null | tail -n 1 | cut -d' ' -f3); fi ;;
+  esac
+  is_mac "$pm_m" && echo "$pm_m" | tr 'A-F' 'a-f'
+}
+this_boot() { tb_b=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); echo "${tb_b:--}"; }
+note_usb_mac() {
+  [ "$(cat $SYS/class/net/$1/addr_assign_type 2>/dev/null)" = 0 ] || return 0
+  { grep "^$(this_boot) " $ST/usb_macs 2>/dev/null; echo "$(this_boot) $(cat $SYS/class/net/$1/ifindex) $(cat $SYS/class/net/$1/address)"; } > $ST/usb_macs.new
+  mv $ST/usb_macs.new $ST/usb_macs
+}
+
+# usb_dev_id <USB device's sysfs dir> -> ud_id "vid:pid", ud_name (may be empty).
+usb_dev_id() {
+  [ -r "$1/idVendor" ] && [ -r "$1/idProduct" ] || return 1
+  ud_v=""; ud_p=""; ud_m=""; ud_name=""
+  read -r ud_v < "$1/idVendor"; read -r ud_p < "$1/idProduct"
+  ud_id=$ud_v:$ud_p
+  [ -r "$1/manufacturer" ] && read -r ud_m < "$1/manufacturer"
+  [ -r "$1/product" ] && read -r ud_name < "$1/product"
+  case "$ud_name" in "$ud_m"*) ;; *) ud_name="$ud_m${ud_name:+ $ud_name}" ;; esac
+  return 0
+}
+
+# usb_wifi_ifs: the plugged-in USB Wi-Fi adapters that have a driver: "<iface> <mac|-> <driver|-> <vid:pid> <name>".
+usb_wifi_ifs() {
+  for uw_i in $SYS/bus/usb/devices/*/net/*; do
+    [ -e "$uw_i" ] || continue
+    uw_n=${uw_i##*/}
+    is_wifi_if "$uw_n" || continue
+    # The interface sits under the USB interface (1-1:1.0) or, with some drivers, under the device itself (1-1).
+    uw_d=${uw_i%/net/*}; uw_b=${uw_d##*/}
+    usb_dev_id "${uw_d%/*}/${uw_b%%:*}" || continue
+    uw_m=$(perm_mac "$uw_n"); uw_r=$(if_driver "$uw_n")
+    printf '%s\n' "$uw_n ${uw_m:--} ${uw_r:--} $ud_id $ud_name"
+  done
+}
+
+# usb_wifi_known <vid:pid> <name>: a Wi-Fi adapter, going by its USB ids. The makers' other products (Ethernet and
+# Bluetooth adapters, card readers, hubs) share the vendor ids, so most entries name products. The "disk" ids are
+# adapters that first show up as a drive with their Windows driver.
+usb_wifi_known() {
+  case "$1" in
+    303a:*|2001:3c05) return 1 ;;                                            # Espressif boards; D-Link DUB-E100 (Ethernet)
+    0bda:0179|0bda:018a|0bda:0811|0bda:082[13]|0bda:1a2b|0bda:172[45]|0bda:317f) return 0 ;;        # Realtek
+    0bda:81[789][0-9a-f]|0bda:871[23]|0bda:881[1-3abc]|0bda:882[12]|0bda:885[0-9a-c]|0bda:8912) return 0 ;;
+    0bda:a8[58][0-9a-f]|0bda:b7[1-3][0-9a-f]|0bda:b8[1-5][0-9a-f]|0bda:c8[1-5][0-9a-f]|0bda:d723|0bda:f179|0bda:35b[2c]) return 0 ;;
+    148f:*) return 0 ;;                                                      # Ralink
+    0e8d:76[0-9a-f][0-9a-f]|0e8d:7902|0e8d:792[125]|0e8d:7961|0e8d:2870) return 0 ;;                   # MediaTek
+    0cf3:100[26]|0cf3:1010|0cf3:701[05]|0cf3:9170|0cf3:9271|0cf3:937[45]|0cf3:20ff|0cf3:b00[0-9]) return 0 ;;  # Atheros
+    a69c:*|368b:*) return 0 ;;                                               # AIC
+    2357:01[0-9a-f][0-9a-f]|35bc:01[0-9a-f][0-9a-f]|2c4e:01[0-9a-f][0-9a-f]) return 0 ;;                 # TP-Link, Mercusys
+    2001:33[0-9a-f][0-9a-f]|2001:3c[0-9a-f][0-9a-f]|2001:3d0[0-9a-f]) return 0 ;;                       # D-Link
+    0846:9[0-9a-f][0-9a-f][0-9a-f]|2604:00[0-9a-f][0-9a-f]|7392:[67ab][0-9a-f][0-9a-f][0-9a-f]) return 0 ;; # Netgear, Tenda, Edimax
+    0b05:17[abde][0-9a-f]|0b05:184[01c]|0b05:185[23]|0b05:187[04]|0b05:18f[01]|0b05:1997|0b05:19aa|0b05:1a62) return 0 ;;    # ASUS
+  esac
+  case "$2" in *802.11*|*WLAN*) return 0 ;; esac
+  return 1
+}
+
+# usb_wifi_driverless: "<vid:pid> <name>" of each plugged-in USB Wi-Fi adapter this device has no driver for.
+usb_wifi_driverless() {
+  for dl_d in $SYS/bus/usb/devices/*; do
+    dl_b=${dl_d##*/}
+    case "$dl_b" in *:*) continue ;; esac
+    usb_dev_id "$dl_d" && usb_wifi_known "$ud_id" "$ud_name" || continue
+    dl_net=0
+    for dl_n in "$dl_d"/net/* "$dl_d":*/net/*; do [ -e "$dl_n" ] && dl_net=1; done
+    # Bluetooth alone (a combined chip has other parts too): not a Wi-Fi adapter.
+    dl_bt=0; dl_o=0
+    for dl_c in "$dl_d":*/bInterfaceClass; do
+      [ -r "$dl_c" ] || continue
+      read -r dl_v < "$dl_c"; if [ "$dl_v" = e0 ]; then dl_bt=1; else dl_o=1; fi
+    done
+    [ $dl_net = 1 ] || { [ $dl_bt = 1 ] && [ $dl_o = 0 ]; } || printf '%s\n' "$ud_id $ud_name"
+  done
+}
+
+# own_wifi_if: the interface of the phone's own Wi-Fi - wlan0, unless a USB adapter had the name first.
+own_wifi_if() {
+  [ -e $SYS/class/net/wlan0 ] && ! usb_if wlan0 && { echo wlan0; return 0; }
+  for ow_i in $SYS/class/net/wlan*; do
+    ow_n=${ow_i##*/}
+    [ -e "$ow_i" ] && is_wifi_if "$ow_n" && ! usb_if "$ow_n" && { echo "$ow_n"; return 0; }
+  done
+  return 1
+}
+has_swlan0() { [ -d $SYS/class/net/swlan0 ] && ! usb_if swlan0; }
+
+# The names the built-in Wi-Fi needs: an adapter that took one gets another.
+usb_free_names() {
+  for un_i in wlan0 swlan0; do
+    usb_if $un_i || continue
+    un_n=0; while [ -e $SYS/class/net/wusb$un_n ]; do un_n=$((un_n + 1)); done
+    ip link set $un_i down
+    if ip link set $un_i name wusb$un_n; then log "USB Wi-Fi adapter $un_i is now called wusb$un_n"; else log "couldn't rename the USB Wi-Fi adapter $un_i"; fi
+  done
+}
+
+# ap_mode <iface>: 1 = it can run an access point, 0 = it can't, "-" = not known.
+ap_mode() {
+  am_w=$(wl_helper); am_v=""
+  [ -n "$am_w" ] && am_v=$("$am_w" -a "$1" 2>/dev/null | sed -n 's/^AP \([01]\) .*/\1/p')
+  echo "${am_v:--}"
+}
+
+# radio_pick: the config's IFACE -> RADIO (builtin|usb), IF, and ALONE=1 when the hotspot takes the phone's only Wi-Fi
+# interface (IF comes from own_claim then, once Wi-Fi is off). Fails with the reason in R_WHY.
+radio_pick() {
+  RADIO=builtin; ALONE=0; IF=""; R_WHY=""
+  rp_c=$(cfg IFACE)
+  case "$rp_c" in
+    usb|usb:*) RADIO=usb; usb_free_names; usb_pick; return ;;
+    swlan0) if has_swlan0; then IF=swlan0; return 0; fi ;;
+    wlan0) if has_swlan0 && [ -d $SYS/class/net/wlan0 ] && ! usb_if wlan0; then IF=wlan0; return 0; fi ;;
+    *) IF=$rp_c; [ -n "$IF" ] && [ -d $SYS/class/net/$IF ] && return 0; R_WHY="interface $IF not found"; return 1 ;;
+  esac
+  ALONE=1
+}
+
+usb_pick() {
+  up_c=$(cfg IFACE); up_m=${up_c#usb}; up_m=${up_m#:}
+  up_no=""; up_other=0
+  usb_wifi_ifs > $ST/adapters
+  while read -r up_i up_a up_d up_id up_n; do
+    [ -z "$up_m" ] || [ "$up_a" = "$up_m" ] || { up_other=1; continue; }
+    if [ "$(ap_mode "$up_i")" = 0 ]; then up_no=${up_n:-$up_id}; continue; fi
+    IF=$up_i
+    log "USB Wi-Fi adapter: $up_i ($up_a, ${up_n:-$up_id}, driver $up_d)"
+    break
+  done < $ST/adapters
+  rm -f $ST/adapters
+  [ -n "$IF" ] && return 0
+  up_l=$(usb_wifi_driverless | head -1)
+  if [ -n "$up_no" ]; then
+    R_WHY="The USB Wi-Fi adapter ($up_no) can't run a hotspot: its driver has no access point mode."
+  elif [ -n "$up_l" ]; then
+    up_n=${up_l#* }
+    R_WHY="This device has no driver for the USB Wi-Fi adapter that is plugged in (${up_n:+$up_n, }${up_l%% *})."
+  elif [ $up_other = 1 ]; then
+    R_WHY="The chosen USB Wi-Fi adapter ($up_m) is not plugged in. Another one is: choose it, or \"any adapter\"."
+  else
+    R_WHY="No USB Wi-Fi adapter is plugged in."
+  fi
+  return 1
+}
+
+# ---- the phone's only Wi-Fi interface: taken from Android, given back as Android expects it
+
+mod_loaded() { grep -q "^$1 " $MODULES 2>/dev/null; }
+mod_of() { mo_b=${1##*/}; echo "${mo_b%.ko}" | tr - _; }
+
+# hal_kos: the driver files Android's Wi-Fi code loads and unloads (their paths are strings in it).
+hal_kos() {
+  for hk_l in $WIFI_HAL; do
+    [ -r "$hk_l" ] && tr -c 'A-Za-z0-9_./-' '\n' < "$hk_l" | grep '^/.*[.]ko$'
+  done
+}
+
+# wifi_ko: the file of the Wi-Fi driver Android unloaded: the one its own code names, best one whose module went away
+# (OM_BEFORE = the modules from before Wi-Fi went off); else that module's file, wherever this device keeps it.
+wifi_ko() {
+  wk_gone=" "; for wk_m in $OM_BEFORE; do mod_loaded "$wk_m" || wk_gone="$wk_gone$wk_m "; done
+  wk_f=""
+  for wk_p in $(hal_kos); do
+    [ -r "$wk_p" ] || continue
+    case "$wk_gone" in *" $(mod_of "$wk_p") "*) echo "$wk_p"; return 0 ;; esac
+    [ -n "$wk_f" ] || wk_f=$wk_p
+  done
+  [ -n "$wk_f" ] || wk_f=$(cat $ST/wifi_ko 2>/dev/null)   # the one that worked last time
+  [ -n "$wk_f" ] && [ -r "$wk_f" ] && { echo "$wk_f"; return 0; }
+  for wk_m in $wk_gone; do
+    wk_p=$(timeout 5 find $KO_DIRS -name "$(echo "$wk_m" | tr _ '?').ko" 2>/dev/null | head -1)
+    [ -n "$wk_p" ] && { echo "$wk_p"; return 0; }
+  done
+  return 1
+}
+
+if_up() { [ -n "$1" ] && [ $(( $(cat $SYS/class/net/$1/flags 2>/dev/null || echo 0) & 1 )) = 1 ]; }
+
+# own_claim <1 = Wi-Fi was turned off just now>: Android let go of its Wi-Fi interface -> IF. Fails with R_WHY.
+own_claim() {
+  oc_n=0; while [ $oc_n -lt 3 ] && system_hotspot_running; do sleep 1; oc_n=$((oc_n + 1)); done
+  if system_hotspot_running; then
+    R_WHY="Android's own hotspot is on and uses the Wi-Fi radio. Turn it off, then start again."; return 1
+  fi
+  if wifi_is_on && wifi_enabled_now; then
+    R_WHY="Wi-Fi could not be turned off, and the hotspot needs its radio."; return 1
+  fi
+  # Android unloads the driver a few seconds after it says that Wi-Fi is off.
+  oc_m=""; for oc_p in $(hal_kos); do oc_x=$(mod_of "$oc_p"); case " $OM_BEFORE " in *" $oc_x "*) oc_m=$oc_x ;; esac; done
+  if [ -n "$oc_m" ]; then
+    oc_l=2; [ "$1" = 1 ] && oc_l=12
+    oc_n=0; while [ $oc_n -lt $oc_l ] && mod_loaded "$oc_m"; do sleep 1; oc_n=$((oc_n + 1)); done
+    mod_loaded "$oc_m" || sleep 1
+  fi
+  usb_free_names
+  oc_s=$(settings get global wifi_scan_always_enabled 2>/dev/null)
+  # With "Wi-Fi scanning" on, Android may unload the driver and load it again at once, to scan with.
+  oc_n=0; while [ "$oc_s" = 1 ] && [ $oc_n -lt 6 ] && ! if_up "$(own_wifi_if)"; do sleep 1; oc_n=$((oc_n + 1)); done
+  if IF=$(own_wifi_if) && [ "$oc_s" = 1 ] && if_up "$IF"; then
+    # Android gives the interface up once it goes down, and unloads the driver: that has to be over before hostapd uses
+    # it. (A driver that is part of the kernel keeps its interface: go on with it.)
+    log "\"Wi-Fi scanning\" (Android's Location settings) keeps $IF in use although Wi-Fi is off: turning it down"
+    SCAN_ON=1
+    ip link set $IF down
+    oc_n=0; while [ $oc_n -lt 12 ] && own_wifi_if >/dev/null; do sleep 1; oc_n=$((oc_n + 1)); done
+    if IF=$(own_wifi_if); then log "$IF is still there"; else SCAN_ON=0; sleep 1; fi
+  fi
+  [ -n "$IF" ] || own_load
+}
+
+# own_load: load the Wi-Fi driver Android unloaded -> IF. The driver says "loaded" even when it found no radio: only the
+# interface counts. A cold radio may take 30 s to start.
+own_load() {
+  ol_f=$(wifi_ko) || { R_WHY="The Wi-Fi interface went away with Wi-Fi, and SegAP found no driver file to bring it back. Turn Wi-Fi on, then start again."; return 1; }
+  ol_m=$(mod_of "$ol_f"); ol_t=0; ol_try=1
+  log "loading the Wi-Fi driver ($ol_f)"
+  while true; do
+    mod_loaded "$ol_m" && rmmod "$ol_m" 2>/dev/null   # (loaded, but without its interface)
+    rm -f $ST/insmod.rc
+    echo "$ol_m $ol_f" > $ST/wifi_module              # before it is: a start killed half-way still unloads it
+    { insmod "$ol_f" 2> $ST/insmod.out; echo $? > $ST/insmod.rc; } </dev/null >/dev/null 2>&1 &
+    ol_g=0
+    while [ $ol_t -lt 40 ]; do
+      sleep 1; ol_t=$((ol_t + 1))
+      [ -f $ST/insmod.rc ] && ol_g=$((ol_g + 1))
+      IF=$(own_wifi_if) && [ $ol_g -ge 1 ] && break 2
+      [ $ol_g -ge 3 ] && break
+    done
+    [ -n "$IF" ] && break
+    [ $ol_try = 1 ] && [ $ol_g -ge 3 ] || break
+    ol_try=2; log "the Wi-Fi driver brought no interface ($(head -c 200 $ST/insmod.out 2>/dev/null)) - trying again"
+  done
+  if [ -z "$IF" ]; then
+    log "no Wi-Fi interface after ${ol_t}s: $(head -c 200 $ST/insmod.out 2>/dev/null)"
+    R_WHY="The Wi-Fi driver did not start again after Wi-Fi was turned off."; return 1
+  fi
+  # insmod refused, yet the interface is there: Android loaded the driver itself meanwhile, so it isn't ours to unload.
+  [ "$(cat $ST/insmod.rc 2>/dev/null || echo 0)" = 0 ] || rm -f $ST/wifi_module
+  rm -f $ST/insmod.rc $ST/insmod.out
+  echo "$ol_f" > $ST/wifi_ko
+  log "Wi-Fi driver loaded after ${ol_t}s: $IF"
+}
+
+hostapd_end() {
+  pkill -f "hostapd $HD/hostapd[.]conf" 2>/dev/null
+  he_n=0; while [ -n "$(hostapd_pid)" ] && [ $he_n -lt 10 ]; do sleep 0.5; he_n=$((he_n + 1)); done
+  [ -z "$(hostapd_pid)" ] || { pkill -9 -f "hostapd $HD/hostapd[.]conf" 2>/dev/null; sleep 1; }
+}
+
+# own_release: Android gets its Wi-Fi interface back - before restore_wifi, and after hostapd has ended. A driver that
+# own_load loaded is unloaded (never under hostapd): Android then loads it itself, as after any "Wi-Fi off".
+own_release() {
+  wu_m=""; [ -s $ST/wifi_module ] && read -r wu_m wu_f < $ST/wifi_module
+  [ -n "$wu_m" ] || { radio_held && [ "$(radio_type)" != usb ] && [ -n "$(ap_if)" ]; } || return 0
+  hostapd_end
+  if system_hotspot_running; then
+    log "Android's hotspot uses the Wi-Fi radio now: left as it is"
+    rm -f $ST/wifi_module; return 0
+  fi
+  if wifi_is_on; then
+    # Turned on while the hotspot ran: Android took over the interface as it was. Off, and on again by restore_wifi.
+    echo own > $ST/wifi_was_on
+    wifi_set disabled
+    sleep 3
+    wu_n=0; while [ -n "$wu_m" ] && [ $wu_n -lt 10 ] && mod_loaded "$wu_m"; do sleep 1; wu_n=$((wu_n + 1)); done
+  fi
+  [ -n "$wu_m" ] || return 0
+  wu_i=$(own_wifi_if) && ip link set $wu_i down 2>/dev/null
+  wu_n=0
+  while mod_loaded "$wu_m" && [ $wu_n -lt 10 ] && [ -z "$(hostapd_pid)" ]; do
+    rmmod "$wu_m" 2>/dev/null
+    mod_loaded "$wu_m" || break
+    sleep 0.5; wu_n=$((wu_n + 1))
+  done
+  if mod_loaded "$wu_m"; then log "couldn't unload the Wi-Fi driver ($wu_m)"; else log "Wi-Fi driver unloaded"; fi
+  rm -f $ST/wifi_module
+}
+
+# ---- while it runs
+
+# ap_up <iface>: the access point is on the air. Some drivers (the car's) raise the link only once a device joins: there
+# the interface having a network name (nl80211) says so.
+ap_up() {
+  [ "$(cat $SYS/class/net/$1/operstate 2>/dev/null)" = up ] && return 0
+  radio_generic || return 1
+  au_w=$(wl_helper)
+  [ -n "$au_w" ] && [ "$("$au_w" -u "$1" 2>/dev/null)" = up ]
+}
+
+# radio_lost <iface>: why the hotspot can't go on, in RL_WHY (empty: it can) - for a radio SegAP holds alone.
+radio_lost() {
+  RL_WHY=""
+  radio_held || return 0
+  if [ "$(cat $SYS/class/net/$1/ifindex 2>/dev/null)" != "$(cat $ST/ifindex 2>/dev/null)" ]; then
+    if [ "$(radio_type)" = usb ]; then RL_WHY="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
+    else RL_WHY="Android took the Wi-Fi radio back. Start again."; fi
+    return 0
+  fi
+  if [ "$(radio_type)" != usb ]; then
+    if system_hotspot_running; then
+      RL_WHY="Android's own hotspot was turned on and took over the Wi-Fi radio. Turn it off, then start again."
+    elif wifi_is_on; then
+      RL_WHY="Wi-Fi was turned on. This device has one Wi-Fi radio, so the hotspot stopped."
+    fi
+    [ -n "$RL_WHY" ] && return 0
+  fi
+  # hostapd may live on while its driver has given the access point up (about 30 s).
+  rl_w=$(wl_helper)
+  if [ -n "$rl_w" ] && radio_generic && [ "$("$rl_w" -u "$1" 2>/dev/null)" = down ]; then
+    RL_DOWN=$((${RL_DOWN:-0} + 1))
+    [ $RL_DOWN -ge 6 ] && RL_WHY="The access point stopped (the Wi-Fi driver turned it off). Start again; see Log for details."
+  else
+    RL_DOWN=0
+  fi
+  return 0
+}
+
+# ---- hostapd.conf's running copy (cfg/ stays as the app wrote it: its fingerprint is the app's config)
+
+conf_edit() {  # <sed expression>...  (in place: the file keeps its owner and SELinux label)
+  sed "$@" $HD/hostapd.conf > $ST/hostapd.new && cat $ST/hostapd.new > $HD/hostapd.conf
+  rm -f $ST/hostapd.new
+}
+conf_iface() { grep -qx "interface=$1" $HD/hostapd.conf || conf_edit -e "s/^interface=.*/interface=$1/"; }
+
+# conf_ht <iface>: hostapd refuses to start with 40 MHz or short guard intervals the radio doesn't have: leave those out.
+conf_ht() {
+  ch_w=$(wl_helper); [ -n "$ch_w" ] && grep -q '^ht_capab=' $HD/hostapd.conf || return 0
+  ch_c=$("$ch_w" -a "$1" 2>/dev/null | sed -n 's/^AP . HT \(0x[0-9a-f]*\)$/\1/p')
+  [ -n "$ch_c" ] || return 0
+  [ $((ch_c & 0x20)) != 0 ] || conf_edit -e 's/\[SHORT-GI-20\]//'
+  [ $((ch_c & 0x40)) != 0 ] || conf_edit -e 's/\[SHORT-GI-40\]//'
+  [ $((ch_c & 0x02)) != 0 ] || ! grep -q '^ht_capab=.*HT40' $HD/hostapd.conf || { conf_edit -e 's/\[HT40[+-]\]//' -e 's/\[SHORT-GI-40\]//'; log "this Wi-Fi adapter has no 40 MHz channels: using 20 MHz"; }
+  conf_edit -e '/^ht_capab=$/d'
+}
+
+# wifi-ifaces: the Wi-Fi adapters the hotspot can run on. Changes nothing; works while it runs or not.
+#   BUILTIN <iface> <0|1>    what "built-in" means here; 1 = next to the phone's own Wi-Fi, 0 = that is off meanwhile
+#   WIFIIF <iface> <builtin|usb> <permanent mac|-> <access point mode 1|0|-> <driver|-> <vid:pid|-> <name, may be empty>
+#   WIFIUSB <vid:pid> <name>  a plugged-in USB Wi-Fi adapter this device has no driver for
+wifi_ifaces() {
+  if has_swlan0; then echo "BUILTIN swlan0 1"; else wi_n=$(own_wifi_if); echo "BUILTIN ${wi_n:-wlan0} 0"; fi
+  for wi_i in $SYS/class/net/*; do
+    wi_n=${wi_i##*/}
+    is_wifi_if "$wi_n" && ! usb_if "$wi_n" || continue
+    wi_m=$(perm_mac "$wi_n"); wi_d=$(if_driver "$wi_n")
+    echo "WIFIIF $wi_n builtin ${wi_m:--} $(ap_mode "$wi_n") ${wi_d:--} -"
+  done
+  usb_wifi_ifs | while read -r wi_n wi_m wi_d wi_id wi_t; do
+    printf '%s\n' "WIFIIF $wi_n usb $wi_m $(ap_mode "$wi_n") $wi_d $wi_id${wi_t:+ $wi_t}"
+  done
+  usb_wifi_driverless | sed 's/^/WIFIUSB /'
+}
+
 # ---------------------------------------------------------------- automatic channel (channel=0 in hostapd.conf)
 
 # The 2.4 GHz channel of the phone's own Wi-Fi connection (the radio is shared: the same channel is best), or nothing.
 sta_channel() {
-  { cmd wifi status 2>/dev/null; dumpsys wifi 2>/dev/null | grep -m1 mWifiInfo; } |
+  { [ "$SDK" -ge 30 ] && cmd wifi status 2>/dev/null; timeout 10 dumpsys wifi 2>/dev/null | grep -m1 mWifiInfo; } |
     sed -n 's/.*Frequency: *\([0-9][0-9]*\) *MHz.*/\1/p' | head -1 | awk '$1>=2412 && $1<=2472 {print ($1-2407)/5}'
 }
 
@@ -1572,13 +2041,23 @@ quiet_channel() {
     END { if (!n) exit; b=1; for (c=6; c<=11; c+=5) if (s[c]+0<s[b]+0) b=c; print b }'
 }
 
+# Android 10's "cmd wifi" has no scan results: what its Wi-Fi services remember, in the same columns.
+scan_results() {
+  if [ "$SDK" -ge 30 ]; then cmd wifi list-scan-results 2>/dev/null; return; fi
+  for sr_s in wifiscanner wifi; do
+    sr_o=$(timeout 5 dumpsys $sr_s 2>/dev/null | grep -E '^ *([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2} +2[0-9]{3} +-[0-9]')
+    [ -n "$sr_o" ] && { echo "$sr_o"; return; }
+  done
+}
+
+# pick_channel [quiet]: "quiet" when the hotspot doesn't share its radio with the phone's own Wi-Fi connection.
 pick_channel() {
-  pc=$(sta_channel)
+  pc=""; [ "$1" = quiet ] || pc=$(sta_channel)
   [ -n "$pc" ] && { echo "$pc"; return; }
-  pc=$(cmd wifi list-scan-results 2>/dev/null | quiet_channel)
-  if [ -z "$pc" ] && wifi_is_on; then
+  pc=$(scan_results | quiet_channel)
+  if [ -z "$pc" ] && [ "$SDK" -ge 30 ] && wifi_is_on; then
     cmd wifi start-scan >/dev/null 2>&1; sleep 4
-    pc=$(cmd wifi list-scan-results 2>/dev/null | quiet_channel)
+    pc=$(scan_results | quiet_channel)
   fi
   echo "${pc:-6}"
 }
@@ -1587,13 +2066,19 @@ pick_channel() {
 set_auto_channel() {
   grep -q '^channel=0$' $HD/hostapd.conf || return 0
   ac=$1; side=+; [ "$ac" -gt 7 ] && side=-
-  sed -e "s/^channel=0\$/channel=$ac/" -e "s/\[HT40[+-]\]/[HT40$side]/" $HD/hostapd.conf > $ST/hostapd.auto &&
-    cat $ST/hostapd.auto > $HD/hostapd.conf   # (in place: the file keeps its owner and SELinux label)
-  rm -f $ST/hostapd.auto
+  conf_edit -e "s/^channel=0\$/channel=$ac/" -e "s/\[HT40[+-]\]/[HT40$side]/"
   log "automatic channel: $ac"
 }
 
 # ---------------------------------------------------------------- start / stop
+
+# start_failed <reason>: undo what start() did so far (Wi-Fi comes back on if it was).
+start_failed() {
+  stop >/dev/null 2>&1
+  echo - > $ST/iface   # (the state is "failed", not "stopped": see ap_if)
+  fail "$*"
+  exit 1
+}
 
 start() {
   CFG=$1
@@ -1607,11 +2092,14 @@ start() {
   : > $ST/engine.log; : > $ST/map; : > $ST/connected; : > $ST/hosts.dhcp; : > $ST/upstream
   touch $ST/cfg/static.conf
   cat /proc/sys/kernel/random/boot_id > $ST/boot_id
+  rm -f $ST/radio $ST/ifindex $ST/channel; echo - > $ST/iface
   echo starting > $ST/state; rm -f $ST/reason
 
-  IF=$(cfg IFACE); MAC=$(cfg MAC); WM=$(cfg WIFI_MODE)
-  [ -d /sys/class/net/$IF ] || { fail "interface $IF not found"; exit 1; }
-  log "start iface=$IF wifi_mode=$WM"
+  MAC=$(cfg MAC); WM=$(cfg WIFI_MODE); SCAN_ON=0
+  radio_pick || start_failed "$R_WHY"
+  [ $ALONE = 1 ] && WM=off
+  if [ $ALONE = 1 ]; then log "start on the phone's own Wi-Fi interface (the only built-in one) wifi_mode=off"
+  else log "start iface=$IF wifi_mode=$WM"; fi
 
   cp $ST/cfg/hostapd.conf $HD/hostapd.conf
   cp $ST/cfg/psk.txt $HD/psk.txt
@@ -1619,18 +2107,39 @@ start() {
   chown -R wifi:wifi $HD; chmod 770 $HD; chmod 660 $HD/*; restorecon -R $HD
 
   # Before Wi-Fi may be turned off below: the scan results go with it.
-  grep -q '^channel=0$' $HD/hostapd.conf && set_auto_channel "$(pick_channel)"
+  pc_how=""; if [ $RADIO = usb ] || [ $ALONE = 1 ]; then pc_how=quiet; fi
+  grep -q '^channel=0$' $HD/hostapd.conf && set_auto_channel "$(pick_channel $pc_how)"
 
   [ "$SDK" -ge 30 ] && cmd wifi stop-softap >/dev/null 2>&1
+  OM_BEFORE=$(cut -d' ' -f1 $MODULES 2>/dev/null | tr '\n' ' '); w_off=0
   if [ "$WM" = off ]; then
-    if [ ! -f $ST/wifi_was_on ] && wifi_is_on; then
-      touch $ST/wifi_was_on
+    if { [ $ALONE = 1 ] || [ ! -f $ST/wifi_was_on ]; } && wifi_is_on; then w_off=1; touch $ST/wifi_was_on; fi
+    [ $ALONE = 1 ] && [ -f $ST/wifi_was_on ] && echo own > $ST/wifi_was_on
+    if [ $w_off = 1 ]; then
       wifi_set disabled
       n=0; while [ $n -lt 8 ] && wifi_enabled_now; do sleep 1; n=$((n+1)); done
       sleep 1
     fi
   elif [ -f $ST/wifi_was_on ]; then
     restore_wifi
+  fi
+  w_own=-
+  if [ $ALONE = 1 ]; then own_claim $w_off || start_failed "$R_WHY"; w_own=own; fi
+  # From here on the real interface: the state files, then hostapd's copy of the config.
+  w_kind=broadcom; w_h=$(wl_helper)
+  if [ $RADIO = usb ]; then w_kind=generic
+  elif [ -n "$w_h" ]; then case "$("$w_h" -k $IF 2>/dev/null)" in generic*) w_kind=generic ;; esac; fi
+  echo "$RADIO $w_kind $w_own" > $ST/radio
+  cat $SYS/class/net/$IF/ifindex > $ST/ifindex 2>/dev/null
+  echo "$IF" > $ST/iface
+  conf_iface $IF
+  if [ $w_kind = generic ]; then
+    log "Wi-Fi driver of $IF: $(if_driver $IF)"
+    conf_ht $IF
+    # Files outside SegAP that change the car's access point behind its back.
+    for w_f in /data/vendor/wifi/softap.ini /data/local/tmp/suding/bt_addr.conf; do
+      [ -f $w_f ] && log "warning: $w_f exists - the Wi-Fi software of this device may replace hotspot settings with it"
+    done
   fi
 
   cat /proc/sys/net/ipv4/conf/all/send_redirects > $ST/send_redirects.orig
@@ -1640,25 +2149,34 @@ start() {
   setsid sh $ST/mh_engine.sh daemon </dev/null >/dev/null 2>&1 &
 
   ip link set $IF down
-  save_hw_mac $IF
+  # (A killed hostapd may have left the interface in access point mode: it takes a new address only as a client.)
+  [ $w_kind = generic ] && [ -n "$w_h" ] && [ "$("$w_h" -t $IF 2>/dev/null)" = ap ] && "$w_h" -t $IF station >/dev/null 2>&1
+  [ $RADIO = usb ] || save_hw_mac $IF
   if [ "$MAC" = hw ]; then
-    MAC=$(hw_mac $IF)
+    MAC=""; [ $RADIO = usb ] || MAC=$(hw_mac $IF)
+    [ -z "$MAC" ] && [ "$RADIO $w_own" != "builtin -" ] && MAC=$(perm_mac $IF)
     if [ -n "$MAC" ]; then log "using the interface's hardware MAC"; else log "hardware MAC not known yet (restart the phone once) - keeping the interface's address"; fi
   fi
+  [ $RADIO = usb ] && note_usb_mac $IF
   [ -n "$MAC" ] && ip link set $IF address $MAC
+  if [ $w_kind = generic ] && [ -n "$MAC" ]; then
+    w_m=$(cat $SYS/class/net/$IF/address 2>/dev/null)
+    [ "$w_m" = "$(echo "$MAC" | tr 'A-F' 'a-f')" ] || log "the Wi-Fi driver keeps its own address ($w_m)"
+  fi
   rm -f $CTRL_DIR/$IF
   setsid $HOSTAPD $HD/hostapd.conf </dev/null >/dev/null 2>&1 &
 
-  n=0; up=0
-  while [ $n -lt 15 ]; do
+  n=0; up=0; w_max=15; [ $w_kind = generic ] && w_max=25
+  while [ $n -lt $w_max ]; do
     sleep 1; n=$((n+1))
     [ -n "$(hostapd_pid)" ] || break
-    [ "$(cat /sys/class/net/$IF/operstate 2>/dev/null)" = up ] && { up=1; break; }
+    ap_up $IF && { up=1; break; }
   done
   if [ $up != 1 ]; then
-    stop >/dev/null 2>&1
-    fail "access point did not start (the Wi-Fi driver refused the settings - see the radio log)"
-    exit 1
+    w_why="access point did not start (the Wi-Fi driver refused the settings - see the radio log)"
+    if [ $RADIO = usb ] && [ ! -d $SYS/class/net/$IF ]; then w_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
+    elif [ $SCAN_ON = 1 ]; then w_why="$w_why. Android's \"Wi-Fi scanning\" (Settings, Location) still uses the radio: turn it off and try again"; fi
+    start_failed "$w_why"
   fi
   log "AP up after ${n}s"
 
@@ -1698,11 +2216,7 @@ start() {
   [ -s $ST/cfg/ts.conf ] && ts_fw
 
   gen_dnsmasq $IF
-  if ! start_dnsmasq; then
-    stop >/dev/null 2>&1
-    fail "DHCP server failed to start"
-    exit 1
-  fi
+  start_dnsmasq || start_failed "DHCP server failed to start"
 
   # Last: the driver resets the power limit while the access point finishes coming up.
   set_txpower $IF
@@ -1716,8 +2230,8 @@ start() {
 # reboot. The driver's own address is saved the first time it's seen untouched (addr_assign_type 0, i.e.
 # not set by us since boot) and stays the same across boots.
 save_hw_mac() {
-  [ "$(cat /sys/class/net/$1/addr_assign_type 2>/dev/null)" = 0 ] || return 0
-  sh_m=$(cat /sys/class/net/$1/address 2>/dev/null)
+  [ "$(cat $SYS/class/net/$1/addr_assign_type 2>/dev/null)" = 0 ] || return 0
+  sh_m=$(cat $SYS/class/net/$1/address 2>/dev/null)
   is_mac "$sh_m" && echo "$sh_m" > $ST/hwmac.$1
 }
 hw_mac() {
@@ -1725,13 +2239,21 @@ hw_mac() {
   is_mac "$hm_m" && echo "$hm_m"
 }
 
-# Transmit power limit (TXPOWER dBm, via the firmware's "qtxpower" in quarter dBm). It is a limit, never above
-# the regulatory maximum, and applies to the whole radio (the phone's own Wi-Fi too) - so it's undone on stop.
+# tx_limit <helper> <iface> <dBm|0>: limit the transmit power (0 = no limit).
+tx_limit() {
+  if radio_generic; then
+    if [ "$3" = 0 ]; then "$1" -p $2 auto; else "$1" -p $2 $3; fi
+  elif [ "$3" = 0 ]; then "$1" -s $2 qtxpower 127
+  else "$1" -s $2 qtxpower $(($3 * 4)); fi >/dev/null 2>&1
+}
+
+# Transmit power limit (TXPOWER dBm, via the firmware's "qtxpower" in quarter dBm; nl80211 on other drivers). It is a
+# limit, never above the regulatory maximum, and applies to the whole radio (the phone's own Wi-Fi too) - so it's undone on stop.
 set_txpower() {
   tp_w=$(wl_helper); tp_p=$(cfg TXPOWER)
   [ -n "$tp_w" ] && [ -x "$tp_w" ] || { [ -n "$tp_p" ] && log "transmit power: no radio helper on this phone"; return 0; }
   if [ -n "$tp_p" ] && [ "$tp_p" != 0 ]; then
-    if "$tp_w" -s $1 qtxpower $((tp_p * 4)) >/dev/null 2>&1; then
+    if tx_limit "$tp_w" $1 $tp_p; then
       echo "$1" > $ST/txpower_set; log "transmit power limited to ${tp_p} dBm"
     else
       log "transmit power: the driver refused the limit"
@@ -1745,6 +2267,11 @@ set_txpower() {
 keep_txpower() {
   [ -f $ST/txpower_set ] || return 0
   kt_p=$(cfg TXPOWER); kt_w=$(wl_helper)
+  if radio_generic; then
+    kt_v=$("$kt_w" -p $1 2>/dev/null | sed -n 's/^TXPOWER \([0-9][0-9]*\)$/\1/p')
+    [ -n "$kt_v" ] && [ -n "$kt_p" ] && [ "$kt_v" -gt "$kt_p" ] && tx_limit "$kt_w" $1 $kt_p && log "transmit power limit (${kt_p} dBm) re-applied"
+    return 0
+  fi
   kt_v=$("$kt_w" -g $1 qtxpower 2>/dev/null | awk '{print $2}')
   [ -n "$kt_v" ] && [ -n "$kt_p" ] || return 0
   if [ $(( kt_v & 0x7fffffff )) != $(( kt_p * 4 )) ] && "$kt_w" -s $1 qtxpower $(( kt_p * 4 )) >/dev/null 2>&1; then
@@ -1756,22 +2283,24 @@ keep_txpower() {
 reset_txpower() {
   [ -f $ST/txpower_set ] || return 0
   rt_w=$(wl_helper); read -r rt_a rt_b < $ST/txpower_set; rt_if=${rt_b:-$rt_a}   # older files: "<helper> <iface>"
-  for rt_i in $rt_if wlan0; do
-    [ -d /sys/class/net/$rt_i ] && [ -x "$rt_w" ] && "$rt_w" -s $rt_i qtxpower 127 >/dev/null 2>&1 && { log "transmit power limit removed"; break; }
+  rt_all="$rt_if wlan0"; radio_generic && rt_all=$rt_if
+  for rt_i in $rt_all; do
+    [ -d $SYS/class/net/$rt_i ] && [ -x "$rt_w" ] && tx_limit "$rt_w" $rt_i 0 && { log "transmit power limit removed"; break; }
   done
   rm -f $ST/txpower_set
 }
 
 # stop [keepwifi]
 stop() {
-  reset_stale >/dev/null
+  reset_stale "$1" >/dev/null
   # First, while the interface is still up (the driver refuses it once it's down). A restart sets it again.
   reset_txpower
   kill_engine_procs
-  restore_sta_role "$(cfg IFACE)"
-  net_teardown
+  radio_held && hostapd_end
+  if radio_taken; then net_teardown soft; else restore_sta_role "$(ap_if)"; net_teardown; fi
+  own_release
   [ "$1" = keepwifi ] || restore_wifi
-  echo stopped > $ST/state; rm -f $ST/reason $ST/boot_id
+  echo stopped > $ST/state; rm -f $ST/reason $ST/boot_id $ST/iface $ST/radio $ST/ifindex $ST/channel
   # A restart (start runs "stop keepwifi") keeps the exit-node instances: the new run reuses them.
   [ "$1" = keepwifi ] || ts_down_all
   log "stopped"
@@ -1791,7 +2320,9 @@ status() {
   fi
   echo "STATE=$s_state"
   [ -n "$s_reason" ] && echo "REASON=$s_reason"
-  echo "IFACE=$(cfg IFACE)"
+  s_if=$(ap_if); [ -n "$s_if" ] || s_if=$(cfg IFACE)
+  echo "IFACE=$s_if"
+  echo "RADIO=$(radio_type)"
   echo "UPSTREAM=$(cat $ST/upstream 2>/dev/null)"
   echo "TAILSCALE=$(cut -d' ' -f1 $ST/tailscale 2>/dev/null)"
   echo "TSBIN=$(cat $TSD/bin/version 2>/dev/null)"
@@ -1846,16 +2377,26 @@ status() {
   s_ch=$(sed -n 's/^channel=//p' $HD/hostapd.conf 2>/dev/null)
   # Channel width actually in use (chanspec bandwidth bits) and the transmit power limit (quarter dBm, 127 = none).
   if [ "$s_state" = running ] && [ -n "$s_wl" ] && [ -x "$s_wl" ]; then
-    s_cs=$("$s_wl" -g "$(cfg IFACE)" chanspec 2>/dev/null | awk '{print $2}')
-    case "$(( ${s_cs:-0} & 0x3800 ))" in 4096) echo "CHANBW=20" ;; 6144) echo "CHANBW=40" ;; 8192) echo "CHANBW=80" ;; esac
-    # A 20 MHz chanspec's low byte is the channel (a wider one's is the middle of its channels).
-    [ "$(( ${s_cs:-0} & 0x3800 ))" = 4096 ] && s_ch=$(( s_cs & 0xff ))
-    s_tp=$("$s_wl" -g "$(cfg IFACE)" qtxpower 2>/dev/null | awk '{print $2}')
-    [ -n "$s_tp" ] && echo "TXPWR=$(( (s_tp & 0x7fffffff) >= 127 ? 0 : (s_tp & 0x7fffffff) / 4 ))"
+    if radio_generic; then
+      # CHAN <MHz|-> <width|->; a driver that doesn't say: the channel hostapd reported, else the one it started with.
+      [ -s $ST/channel ] && s_ch=$(cat $ST/channel)
+      set -- $("$s_wl" -c "$s_if" 2>/dev/null)
+      case "$1 $3" in "CHAN 20"|"CHAN 40"|"CHAN 80") echo "CHANBW=$3" ;; esac
+      case "$1 $2" in "CHAN 24"[0-9][0-9]) s_ch=$((($2 - 2407) / 5)) ;; esac
+      s_tp=0; [ -f $ST/txpower_set ] && s_tp=$(cfg TXPOWER)
+      echo "TXPWR=${s_tp:-0}"
+    else
+      s_cs=$("$s_wl" -g "$s_if" chanspec 2>/dev/null | awk '{print $2}')
+      case "$(( ${s_cs:-0} & 0x3800 ))" in 4096) echo "CHANBW=20" ;; 6144) echo "CHANBW=40" ;; 8192) echo "CHANBW=80" ;; esac
+      # A 20 MHz chanspec's low byte is the channel (a wider one's is the middle of its channels).
+      [ "$(( ${s_cs:-0} & 0x3800 ))" = 4096 ] && s_ch=$(( s_cs & 0xff ))
+      s_tp=$("$s_wl" -g "$s_if" qtxpower 2>/dev/null | awk '{print $2}')
+      [ -n "$s_tp" ] && echo "TXPWR=$(( (s_tp & 0x7fffffff) >= 127 ? 0 : (s_tp & 0x7fffffff) / 4 ))"
+    fi
   fi
   [ "$s_state" = running ] && [ "${s_ch:-0}" -ge 1 ] && [ "$s_ch" -le 13 ] && echo "FREQ=$((2407 + 5 * s_ch))"
   if [ -n "$s_wl" ] && [ -x "$s_wl" ] && [ -s $ST/connected ]; then
-    "$s_wl" "$(cfg IFACE)" $(awk '{print $1}' $ST/connected) > $s_st 2>/dev/null
+    "$s_wl" "$s_if" $(awk '{print $1}' $ST/connected) > $s_st 2>/dev/null
   fi
   while read -r c_mac c_grp c_since; do
     [ -z "$c_mac" ] && continue
@@ -2062,7 +2603,7 @@ usb_state() {
 # (" iface=addr/prefix ..." for every interface).
 usb_nets_now() {
   nn_ex=" $(awk '$2 != "-" {printf "%s ", $2}' $UST/devs 2>/dev/null)"
-  [ "$(cat $ST/state 2>/dev/null)" = running ] && nn_ex="$nn_ex$(cfg IFACE) "
+  [ "$(cat $ST/state 2>/dev/null)" = running ] && nn_ex="$nn_ex$(ap_if) "
   U_ADDRS=" $(ip -4 -o addr show 2>/dev/null | awk '{ i = $2; sub(/@.*/, "", i); printf "%s=%s ", i, $4 }')"
   {
     for nn_a in $U_ADDRS; do
@@ -2627,7 +3168,7 @@ usb_fw_build() {
   usb_fw_drop _n
   $IPT -N mu_FWD_n; $IPT -N mu_SPF_n; $IPT -N mu_IN_n; $IPT -N mu_OUT_n
   $IPT -t nat -N mu_NAT_n; $IPT -t mangle -N mu_MSS_n
-  fb_hif=""; [ "$(cat $ST/state 2>/dev/null)" = running ] && fb_hif=$(cfg IFACE)
+  fb_hif=""; [ "$(cat $ST/state 2>/dev/null)" = running ] && fb_hif=$(ap_if)
   fb_nets=$(usb_reach "$(awk '$1 == "NETS" {print $2; exit}' $UST/cfg/usb.conf)")
   fb_app=$(awk '$1 == "APP" {print $2; exit}' $UST/cfg/usb.conf); case "$fb_app" in ''|*[!0-9]*) fb_app="" ;; esac
   fb_all=$(awk '$2 != "-" {printf "%s ", $2}' $UST/devs 2>/dev/null)
@@ -2920,7 +3461,7 @@ usb_pass() {
   # an RC32 whose rules are in place).
   usb_inet_removals
   U_KEY="$U_KEY|$(cat $UST/cfg/usb.conf $ST/cfg/groups.conf $ST/cfg/acl.conf $ST/acl.ips 2>/dev/null | md5sum)|$(awk '{printf "%s:%s ", $2, $3}' $UST/devs)"
-  U_KEY="$U_KEY|$(cat $ST/state 2>/dev/null) $(cfg IFACE)|$U_INET"
+  U_KEY="$U_KEY|$(cat $ST/state 2>/dev/null) $(ap_if)|$U_INET"
   if [ "$U_KEY" != "$U_FWKEY" ] || ! usb_fw_first; then
     usb_fw_build
     U_FWKEY=$U_KEY
@@ -3104,8 +3645,10 @@ case "$1" in
   ts-gc)      ts_gc "$2" ;;
   ts-authkey) ts_authkey "$2" "$3" "$4" ;;
   wifi-mac)   wifi_mac ;;
+  wifi-ifaces) wifi_ifaces ;;
   daemon) daemon ;;
+  wifi-back) wifi_back ;;
   usb)    shift; usb_cmd "$@" ;;
   acl)    acl_cmd "$2" ;;
-  *) echo "usage: $0 start <cfgdir>|stop|status|ts-install|ts-up|ts-status|ts-down|ts-logout|ts-gc|usb|acl"; exit 2 ;;
+  *) echo "usage: $0 start <cfgdir>|stop|status|ts-install|ts-up|ts-status|ts-down|ts-logout|ts-gc|wifi-mac|wifi-ifaces|usb|acl"; exit 2 ;;
 esac

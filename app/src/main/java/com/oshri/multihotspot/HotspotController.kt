@@ -25,6 +25,7 @@ import com.oshri.multihotspot.engine.ShizukuSupport
 import com.oshri.multihotspot.engine.TailscalePackage
 import com.oshri.multihotspot.engine.UsbDevice
 import com.oshri.multihotspot.engine.UsbStatus
+import com.oshri.multihotspot.engine.WifiIfaces
 import com.oshri.multihotspot.mgmt.MgmtAgent
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
@@ -43,6 +44,7 @@ import com.oshri.multihotspot.model.shizukuNetwork
 import com.oshri.multihotspot.model.shizukuView
 import com.oshri.multihotspot.model.suggestUsbLink
 import com.oshri.multihotspot.model.syncedProfiles
+import com.oshri.multihotspot.model.tookOnlyWifi
 import com.oshri.multihotspot.model.withSettingsOf
 import com.oshri.multihotspot.rc32.ConsoleReply
 import com.oshri.multihotspot.rc32.Rc32ConfigChange
@@ -568,6 +570,13 @@ object HotspotController {
             }
         }
         trackApplied(s, BackendKind.ROOT)
+        rememberOnlyWifi(s)
+    }
+
+    /** For [onBoot]: whether a power cut now would leave the device without its Wi-Fi. */
+    private fun rememberOnlyWifi(s: EngineStatus) {
+        if (s.state == EngineState.UNKNOWN || s.state == EngineState.STARTING) return
+        prefs.tookOnlyWifi = s.tookOnlyWifi(_applied.value ?: _config.value)
     }
 
     private fun trackApplied(s: EngineStatus, kind: BackendKind) {
@@ -760,6 +769,36 @@ object HotspotController {
         }
     }
 
+    /** The look for this device's Wi-Fi adapters (root only). */
+    data class WifiLook(
+        val looking: Boolean = false,
+        /** As last read; null = not read (yet). */
+        val found: WifiIfaces? = null,
+        val failed: Boolean = false,
+    )
+
+    private val _wifiLook = MutableStateFlow(WifiLook())
+    /** The adapters the hotspot can run on, as of the last [lookForWifiAdapters]. */
+    val wifiLook: StateFlow<WifiLook> = _wifiLook.asStateFlow()
+    private var wifiLookAgain = false
+
+    /** Reads the adapters again, in the background; asked while a look is under way, another one follows it. */
+    fun lookForWifiAdapters() {
+        if (_root.value != true) return
+        if (_wifiLook.value.looking) {
+            wifiLookAgain = true
+            return
+        }
+        _wifiLook.update { it.copy(looking = true) }
+        appScope.launch {
+            do {
+                wifiLookAgain = false
+                val found = engine.wifiIfaces()
+                _wifiLook.value = WifiLook(looking = wifiLookAgain, found = found, failed = found == null)
+            } while (wifiLookAgain)
+        }
+    }
+
     fun tailscaleLogoutAsync(groupId: String) {
         if (_root.value != true) return // instances only exist with root (ts-gc cleans up later otherwise)
         appScope.launch { engine.tailscaleLogout(groupId) }
@@ -883,8 +922,12 @@ object HotspotController {
         if (appVisible) probeBoards(u)
     }
 
-    /** At boot (or after an update): brings the USB links up without waiting for the app to be opened. */
+    /**
+     * At boot (or after an update), without waiting for the app to be opened: the engine's status turns Wi-Fi back on
+     * if the device went down while the hotspot had its only Wi-Fi interface, and the USB links come up.
+     */
     suspend fun onBoot() {
+        if (prefs.tookOnlyWifi && rootCheck.ask(_root.value, busy = _busy.value != null) == true) rememberOnlyWifi(engine.status())
         if (_config.value.usbLinks.none { it.enabled }) return // no su (and no Magisk toast) for phones without links
         // The process's one check off screen (the management agent's first report may be asking it already).
         if (rootCheck.ask(_root.value, busy = _busy.value != null) != true) return

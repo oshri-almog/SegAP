@@ -618,6 +618,14 @@ export function validateGroup(g: PhoneGroup): string[] {
 }
 
 /**
+ * `iface` for a plugged-in USB Wi-Fi adapter: "usb" (any) or "usb:<its MAC, lower case>". The others: "swlan0" (the
+ * built-in Wi-Fi) and "wlan0" (the phone's own Wi-Fi interface, with its Wi-Fi off).
+ */
+export function isUsbIface(iface: string): boolean {
+  return /^usb(:[0-9a-f]{2}(:[0-9a-f]{2}){5})?$/.test(iface);
+}
+
+/**
  * Whole-config check (Validation.config): human-readable problems, empty = OK. [router]: segapd's version, without
  * the Android-only checks (BSSID, radio interface, wlan0).
  */
@@ -632,7 +640,7 @@ export function validateConfig(c: PhoneConfig, router = false): string[] {
   if (!(c.maxClients >= 1 && c.maxClients <= MAX_CLIENTS)) errors.push(`Max devices must be 1-${MAX_CLIENTS}`);
   if (!router) {
     if (normalizeMac(c.bssid) === null) errors.push("Invalid BSSID");
-    if (c.iface !== "swlan0" && c.iface !== "wlan0") errors.push(`Unknown radio interface ${c.iface}`);
+    if (c.iface !== "swlan0" && c.iface !== "wlan0" && !isUsbIface(c.iface)) errors.push(`Unknown radio interface ${c.iface}`);
     if (c.iface === "wlan0" && c.wifiMode !== "OFF") errors.push("Using wlan0 requires turning the phone's Wi-Fi off");
   }
   if (c.groups.length === 0) errors.push("Add at least one network");

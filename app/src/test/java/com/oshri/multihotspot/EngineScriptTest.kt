@@ -171,7 +171,7 @@ class EngineScriptTest {
         val h = body("acl_hook")
         assertTrue(h.indexOf("-I \$1 \$ah_n \$2-j \${3}_n") in 0 until h.indexOf("-D \$1 \$2-j \$3"))
         // One builder at a time (the watchdog, a client leaving, the app).
-        assertTrue(b.trimStart().startsWith("AIF=\$(cfg IFACE)\n  acl_lock"))
+        assertTrue(b.trimStart().startsWith("AIF=\$(ap_if)\n  acl_lock"))
         assertTrue(b.trimEnd().endsWith("acl_unlock"))
         assertTrue(body("kill_engine_procs").contains("rm -rf \$ST/acl.lock"))
     }

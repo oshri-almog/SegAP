@@ -184,11 +184,13 @@ class NetworkMap(
             }
         }.filter { Ipv4.parse(it) != null }.distinct()
 
-        /** "rmnet_data0" -> "Mobile data", "wlan0" -> "Wi-Fi"; other names as they are. */
+        /** "rmnet_data0" (Qualcomm), "ccmni0" (MediaTek), "seth_lte9" (Unisoc) -> "Mobile data", "wlan0" -> "Wi-Fi"; other names as they are. */
         fun upstreamLabel(name: String?): String? {
             val n = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            // "v4-rmnet_data0": the same connection's IPv4 side on an IPv6-only network.
+            val base = n.removePrefix("v4-")
             return when {
-                n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("v4-rmnet") -> "Mobile data"
+                base.startsWith("rmnet") || base.startsWith("ccmni") || base.startsWith("seth_") -> "Mobile data"
                 n.startsWith("wlan") -> "Wi-Fi"
                 n.startsWith("eth") -> "Ethernet"
                 n.startsWith("tun") -> "VPN"

@@ -81,6 +81,21 @@ describe("phone config", () => {
     expect(problems).toContain("Fixed IP: 'bad' is not a MAC address");
   });
 
+  it("knows the radio interfaces, a USB Wi-Fi adapter included", () => {
+    const check = (iface: string, wifiMode: "KEEP" | "OFF" = "KEEP") => validateConfig({ ...sample(), iface, wifiMode });
+    for (const iface of ["swlan0", "usb", "usb:0e:5e:a1:00:7c:31"]) {
+      expect(check(iface)).toEqual([]);
+      expect(check(iface, "OFF")).toEqual([]);
+    }
+    expect(check("wlan0", "OFF")).toEqual([]);
+    expect(check("wlan0")).toEqual(["Using wlan0 requires turning the phone's Wi-Fi off"]);
+    for (const iface of ["", "wlan1", "usb:", "usb0", "usb:0E:5E:A1:00:7C:31", "usb:0e:5e:a1:00:7c", "xusb"]) {
+      expect(check(iface)).toEqual([`Unknown radio interface ${iface}`]);
+    }
+    // read and saved as it is
+    expect(readPhoneConfig({ ...sample(), iface: "usb:0e:5e:a1:00:7c:31" }).iface).toBe("usb:0e:5e:a1:00:7c:31");
+  });
+
   it("does not check masked secrets", () => {
     const c = sample();
     c.groups[0]!.password = SECRET_MASK;

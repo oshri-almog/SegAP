@@ -160,7 +160,8 @@ data class HotspotConfig(
     val hidden: Boolean = false,
     val maxClients: Int = 10,
     val bssid: String,
-    val iface: String = "swlan0",
+    /** The Wi-Fi adapter the hotspot runs on ([RadioIface]). */
+    val iface: String = RadioIface.BUILT_IN,
     val wifiMode: WifiMode = WifiMode.KEEP,
     /** When false, devices may talk to each other directly over Wi-Fi (needed for casting/discovery), weaker isolation. */
     val strictIsolation: Boolean = true,
@@ -258,7 +259,8 @@ data class HotspotProfile(
     val hidden: Boolean = false,
     val maxClients: Int = 10,
     val bssid: String,
-    val iface: String = "swlan0",
+    /** The Wi-Fi adapter the hotspot runs on ([RadioIface]). */
+    val iface: String = RadioIface.BUILT_IN,
     val wifiMode: WifiMode = WifiMode.KEEP,
     val strictIsolation: Boolean = true,
     val band5: Boolean = false,
@@ -462,7 +464,10 @@ data class EngineStatus(
     val state: EngineState = EngineState.UNKNOWN,
     /** Why the engine is in FAILED state (from the engine), if known. */
     val reason: String = "",
+    /** The interface the hotspot runs on (while it doesn't, maybe the config's value: [RadioIface]). */
     val iface: String = "",
+    /** Root engine: what [iface] is, "builtin" or "usb" (a USB Wi-Fi adapter); empty = not said. */
+    val radio: String = "",
     val upstream: String = "",
     /** Tailscale VPN interface the engine routes to (empty = not connected / not used). */
     val tailscale: String = "",
@@ -498,6 +503,8 @@ data class EngineStatus(
     /** Root engine: every group's Tailscale instance (exit node / shared subnet) and who it is in the tailnet. */
     val tsNodes: List<TsNodeStatus> = emptyList(),
 ) {
+    val onUsbRadio: Boolean get() = radio == "usb"
+
     fun exit(groupId: String): ExitStatus? = exits.firstOrNull { it.groupId == groupId }
     fun subnet(groupId: String): SubnetStatus? = subnets.firstOrNull { it.groupId == groupId }
     fun tsNode(groupId: String): TsNodeStatus? = tsNodes.firstOrNull { it.groupId == groupId }
@@ -579,6 +586,7 @@ data class EngineStatus(
                             })
                             "REASON" -> s.copy(reason = v)
                             "IFACE" -> s.copy(iface = v)
+                            "RADIO" -> s.copy(radio = v.trim())
                             "UPSTREAM" -> s.copy(upstream = v)
                             "TAILSCALE" -> s.copy(tailscale = v)
                             "CFGSUM" -> s.copy(configSum = v)

@@ -247,7 +247,7 @@ function ProfileForm({
         <Select label="Phone's own Wi-Fi" data={ownOr(WIFI_LABELS, SET_WIFI_MODES)} value={p.wifiMode ?? OWN} onChange={(v) => set({ wifiMode: (v || undefined) as DraftProfile["wifiMode"] })} allowDeselect={false} readOnly={readOnly} w={200} />
         <Select label="Engine" data={ownOr(ENGINE_LABELS, SET_ENGINE_MODES)} value={p.engineMode ?? OWN} onChange={(v) => set({ engineMode: (v || undefined) as DraftProfile["engineMode"] })} allowDeselect={false} readOnly={readOnly} w={200} />
       </Group>
-      <Hint>Each device keeps its own radio interface and access point address (BSSID).</Hint>
+      <Hint>Each device keeps its own Wi-Fi adapter and access point address (BSSID).</Hint>
 
       {canEdit && problems.length > 0 && (
         <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title="Please fix">
