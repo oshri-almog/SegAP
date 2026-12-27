@@ -341,8 +341,8 @@ ts_main() {
   [ ! -e $NS_NET ] || [ -e $TSD/noveth ]
 }
 ts_mode() { if ts_main; then echo main; else echo ns; fi; }
-# Main mode ran on this phone: there may be something of it to remove.
-ts_main_used() { [ -d $TSD/ipw ]; }
+# There may be something of main mode to remove: it is this phone's mode, or was (ts_idle takes the wrapper away last).
+ts_main_used() { ts_main || [ -d $TSD/ipw ]; }
 
 ts_uptime() { read -r ut_s ut_x < /proc/uptime; echo ${ut_s%%.*}; }
 # ts_young <file> <seconds>: <file> holds an uptime less than <seconds> ago.
@@ -587,7 +587,10 @@ ts_main_up() {
   fi
   [ -e /dev/net/tun ] || { mkdir -p /dev/net; ln -s ../tun /dev/net/tun; }
   ts_uptime > $tm_d/starting; [ -e $tm_d/uptable ] || : > $tm_d/uptable
-  ts_ipw || { ts_main_fail $tm_g "Tailscale could not be prepared (no space on the phone?)"; return 1; }
+  # (Locked: a ts_idle that began before "starting" was there may be removing the wrapper right now, and without it
+  # tailscaled would use the real "ip".)
+  ts_lock ipw; ts_ipw; tm_r=$?; ts_unlock ipw
+  [ $tm_r = 0 ] || { ts_main_fail $tm_g "Tailscale could not be prepared (no space on the phone?)"; return 1; }
   ts_addr_note $tm_g $2
   ts_fw_main || { ts_main_fail $tm_g "This phone's firewall lacks a function Tailscale needs ($FW_BAD)"; return 1; }
   ts_uplink_main $tm_g
@@ -996,7 +999,9 @@ ts_idle() {
     # Another group's instance may be coming up right now: look again while nobody can build the firewall.
     ts_lock ipw
     if ts_holders_alive || ! ts_fw_teardown; then ts_unlock ipw; return 0; fi
+    rm -f "${TSD:?}/ipw/ip" "${TSD:?}/ipw/ip.new"
     ts_unlock ipw
+    rmdir $TSD/ipw 2>/dev/null   # (stays while somebody holds or waits for the lock)
   else
     ts_fw_teardown
   fi

@@ -46,6 +46,6 @@ left() {
   for t in filter nat mangle; do for f in INPUT FORWARD OUTPUT POSTROUTING PREROUTING; do [ -s "$FAKE_IPT/$t/$f" ] && echo "hook $t $f: $(<"$FAKE_IPT/$t/$f")"; done; done
   for f in 4 6; do [ -s "$FAKE_IP/rules$f" ] && echo "rules$f: $(<"$FAKE_IP/rules$f")"; done
   [ -s "$FAKE_IP/routes" ] && echo "routes: $(<"$FAKE_IP/routes")"
-  for f in "$TSD"/*/uptable "$TSD"/*/netready "$TSD"/*/starting "$TSD"/*/started "$TSD"/*/addr "$TSD"/*/err "$TSD"/fwkey; do [ -e "$f" ] && echo "file ${f#"$TSD"/}"; done
+  for f in "$TSD"/*/uptable "$TSD"/*/netready "$TSD"/*/starting "$TSD"/*/started "$TSD"/*/addr "$TSD"/*/err "$TSD"/fwkey "$TSD"/ipw; do [ -e "$f" ] && echo "file ${f#"$TSD"/}"; done
   return 0
 }

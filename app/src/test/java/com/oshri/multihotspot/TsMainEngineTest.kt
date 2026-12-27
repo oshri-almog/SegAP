@@ -372,6 +372,23 @@ class TsMainEngineTest {
         assertEquals("", engine("fw_setup wlan0; apply_instances; ts_down_all; net_teardown; left"))
     }
 
+    /** The wrapper goes with the last instance, but never from under one that is starting: it would use the real "ip". */
+    @Test fun theWrapperGoesWithTheLastInstanceOnly() {
+        engine("ts_net_up g1; ts_net_up g2; ts_down g1; ts_idle")
+        assertTrue(has("st/ts/ipw/ip"))
+        engine("ts_down g2; ts_idle")
+        assertFalse(has("st/ts/ipw"))
+        // A ts_idle that found nothing alive holds the lock until the start of g1 gets it: by then the wrapper is gone.
+        put("st/ts/ipw/ip", "old")
+        engine("eval \"real_\$(declare -f ts_lock)\"; ts_lock() { [ \$1 != ipw ] || [ -n \"\$gone\" ] || { gone=1; rm -rf \$TSD/ipw; }; real_ts_lock \$1; }; ts_net_up g1")
+        assertTrue(has("run/g1")); assertTrue(text("st/ts/ipw/ip").startsWith("#!/system/bin/sh"))
+        engine("ts_down g1; ts_idle")
+        // A shared network whose Tailscale isn't installed any more: its rule goes with the hotspot all the same.
+        engine("fw_setup wlan0; ts_idle; ts_ret_rule $net1 1")
+        assertEquals(1, rules().size)
+        assertEquals("", engine("net_teardown; left"))
+    }
+
     @Test fun anInstanceThatCannotBeGuardedDoesNotRun() {
         // The kernel gives it no tun.
         put("notun", "")
