@@ -128,27 +128,11 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
                     val g = config.group(e.groupId)
                     val name = g?.name ?: e.groupId
                     val node = g?.takeIf { it.exitNodeIp == e.nodeIp }?.exitNodeName?.ifBlank { null } ?: e.nodeIp
-                    when {
-                        e.active -> "$name: internet via exit node $node" to true
-                        e.backendState == "NeedsLogin" ->
-                            "$name: Tailscale sign-in needed (edit the network) - normal internet for now" to false
-                        e.backendState == "NeedsMachineAuth" ->
-                            "$name: approve ${g?.tailscaleHostname ?: "its device"} in the Tailscale admin console - normal internet for now" to false
-                        e.backendState == "Running" -> "$name: exit node $node unreachable - normal internet for now" to false
-                        else -> "$name: connecting to Tailscale - normal internet for now" to false
-                    }
+                    exitLine(name, node, g?.tailscaleHostname, e, status.tsNode(e.groupId))
                 } + status.subnets.map { sn ->
                     val g = config.group(sn.groupId)
                     val name = g?.name ?: sn.groupId
-                    when {
-                        sn.approved -> "$name: shared with your tailnet (${sn.subnet})" to true
-                        sn.backendState == "NeedsLogin" -> "$name: Tailscale sign-in needed to share ${sn.subnet} (edit the network)" to false
-                        sn.backendState == "NeedsMachineAuth" ->
-                            "$name: approve ${g?.tailscaleHostname ?: "its device"} in the Tailscale admin console to share ${sn.subnet}" to false
-                        sn.backendState == "Running" ->
-                            "$name: approve ${sn.subnet} for ${g?.tailscaleHostname ?: "its device"} in the Tailscale admin console" to false
-                        else -> "$name: connecting to Tailscale to share ${sn.subnet}" to false
-                    }
+                    subnetLine(name, g?.tailscaleHostname, sn, status.tsNode(sn.groupId))
                 },
                 onStart = { HotspotController.startAsync() },
                 onStop = { HotspotController.stopAsync() },

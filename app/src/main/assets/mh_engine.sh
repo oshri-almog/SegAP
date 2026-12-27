@@ -142,6 +142,8 @@ in_cidr() {
 stale_boot() { [ -f $ST/boot_id ] && [ "$(cat $ST/boot_id)" != "$(cat /proc/sys/kernel/random/boot_id)" ]; }
 reset_stale() {
   stale_boot || return 1
+  for rt_f in uptable starting started netready; do rm -f "${ST:?}"/ts/*/$rt_f; done
+  rm -f "${ST:?}/ts/fwkey" "${ST:?}/ts/noveth"
   rm -f $ST/*.pid $ST/*.orig $ST/pins $ST/boot_id
   rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module $ST/usb_modules
   fwd_base >/dev/null || rm -f $ST/ip_forward.base
@@ -236,10 +238,11 @@ apply_upstream() {
 # up first; destinations it doesn't cover fall through to the upstream rule.
 
 # Newest interface holding a 100.64.0.0/10 address: while Tailscale rebuilds its VPN (any change: peers, exit
-# node, network) the old and new tun briefly coexist, and the name alternates tun0/tun1.
+# node, network) the old and new tun briefly coexist, and the name alternates tun0/tun1. Never SegAP's own instances
+# (sg<N>), whose tuns hold such addresses too where they have no namespace.
 tailscale_iface() {
   ip -4 -o addr show 2>/dev/null | awk '{ split($4, a, "/"); split(a[1], o, ".");
-    if (o[1] == 100 && o[2] >= 64 && o[2] <= 127 && $1 + 0 > m) { m = $1 + 0; n = $2 } } END { if (n != "") print n }'
+    if ($2 !~ /^sg[0-9]/ && o[1] == 100 && o[2] >= 64 && o[2] <= 127 && $1 + 0 > m) { m = $1 + 0; n = $2 } } END { if (n != "") print n }'
 }
 
 # $ST/tailscale = "<iface> <ifindex> <app-exit 0|1>": a rebuilt tun gets a new ifindex and so a new table number
@@ -291,7 +294,8 @@ apply_tailscale() {
 # ---------------------------------------------------------------- per-group Tailscale instances (exit node, subnet route)
 # A group can send its internet out through a Tailscale exit node of its own. The Tailscale app holds one exit
 # node for the whole phone, so SegAP runs a separate tailscaled per such group (the official static binary; a
-# separate device in the tailnet), each in its own network namespace, joined to the phone by a veth pair:
+# separate device in the tailnet), each in its own network namespace, joined to the phone by a veth pair (a kernel
+# without them: see "main mode" below):
 #   phone: sg<N> 198.18.<N>.1/30  <--->  198.18.<N>.2/30 sg<N>p  [namespace: tailscaled, tun "tailscale0"]
 # Inside its namespace tailscaled installs its usual policy routing (rules 52xx, table 52) without touching
 # Android's. The group's traffic enters through table TS_TABLE+N; the instance's own traffic (control, DERP,
@@ -305,6 +309,347 @@ TS_UP_PREF=21310      # ip rule: instance uplinks -> upstream table
 EXIT_PREF=21450       # ip rule: groups using an exit node -> their instance (after TS_PREF, before PREF)
 TS_TABLE=60000        # + slot: "default via the instance"
 TS_HOLD=900000000     # + slot: the namespace holder runs "sleep <this>" (unique per slot, ~28 years)
+
+# ---- main mode: instances without a namespace
+# A kernel without network namespaces or veth (car head units) can't have the above. There the same tailscaled runs in
+# the phone's own network, its tun named sg<N> - the name the link has in namespace mode, so every "sg+" rule keeps
+# matching. ts_mode picks it: no /proc/self/ns/net, or a veth the kernel refused ($TSD/noveth, until the next reboot);
+# MH_TSMODE=ns|main forces one (tests only). Everything a namespace kept apart is kept apart here by:
+#   - the "ip" wrapper ($TSD/ipw/ip): TS_DEBUG_USE_IP_COMMAND makes tailscaled do its routing through "ip" from PATH;
+#     the wrapper lets it set up its own tun (IPv4 address, link up) and swallows every rule, route and IPv6 address;
+#   - the instances' own traffic (control, DERP, WireGuard) carries tailscaled's mark TS_OWN: rule TS_OWN_PREF sends it
+#     to the upstream table, the next one makes it unreachable without an upstream - never into the Tailscale app's VPN.
+#     One rule serves all instances, so each remembers the table it started on ($TSD/<group>/uptable);
+#   - a group's exit: table TS_TABLE+N holds "default dev sg<N>" and a black hole behind it. The tun goes away with
+#     its daemon; the black hole stays, so nothing leaks until the watchdog decides (apply_instances);
+#   - a shared group: connections the tailnet opened carry the connection mark TS_M_IN, what comes back from the device
+#     gets it as packet mark, and rule TS_RET_PREF returns that to its instance. The device sees the gateway's address;
+#   - the firewall (ts_fw_main): what the namespace's own chains and links did.
+# Signs of life of an instance: uptable (from before its first start until ts_down) and "starting" (while it comes up).
+# While one is there, or any sg<N> interface, nobody takes the firewall or the TS_OWN rules away (ts_idle).
+TS_OWN_PREF=9900      # ip rule: the instances' own traffic -> upstream table; TS_OWN_PREF+1: unreachable
+TS_IN_PREF=10490      # ip rule: out of an instance's tun -> local_network
+TS_RET_PREF=10505     # ip rule: answers on connections the tailnet opened -> their instance
+TS_OWN=0x80000/0xff0000       # tailscaled's mark (netd uses 0xc0000/0xd0000 there)
+TS_M_IN=0x200000/0x200000     # connection and packet mark: opened from the tailnet
+TS_M_EX=0x400000/0x400000     # connection mark: went out through an instance
+TS_PRIVATE="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3"
+TS_CHAINS="filter:FORWARD:sg_FWD filter:INPUT:sg_IN filter:OUTPUT:sg_OUT nat:POSTROUTING:sg_NAT mangle:PREROUTING:sg_PRE mangle:FORWARD:sg_MF"
+TS_GRACE=30           # s: how long a group's exit stays closed while its instance comes back (both modes)
+NS_NET=/proc/self/ns/net
+
+ts_main() {
+  case "$MH_TSMODE" in main) return 0 ;; ns) return 1 ;; esac
+  [ ! -e $NS_NET ] || [ -e $TSD/noveth ]
+}
+ts_mode() { if ts_main; then echo main; else echo ns; fi; }
+# There may be something of main mode to remove: it is this phone's mode, or was (ts_idle takes the wrapper away last).
+ts_main_used() { ts_main || [ -d $TSD/ipw ]; }
+
+ts_uptime() { read -r ut_s ut_x < /proc/uptime; echo ${ut_s%%.*}; }
+# ts_young <file> <seconds>: <file> holds an uptime less than <seconds> ago.
+ts_young() {
+  yo_s=$(cat $1 2>/dev/null); case "$yo_s" in ''|*[!0-9]*) return 1 ;; esac
+  yo_a=$(($(ts_uptime) - yo_s)); [ $yo_a -ge 0 ] && [ $yo_a -lt $2 ]
+}
+
+# ts_started <group>: its tailscaled was (re)started while the group's internet went through it: from the first such
+# restart on, the exit gets TS_GRACE seconds to come back (apply_instances) - however often it restarts meanwhile.
+ts_started() {
+  [ "$(cat $TSD/$1/route 2>/dev/null)" = active ] && [ ! -s $TSD/$1/started ] && ts_uptime > $TSD/$1/started
+  return 0
+}
+
+ts_ipw() {
+  iw_t='#!/system/bin/sh
+# "ip" for the tailscaled in the phones own network (mh_engine.sh, main mode): its tun only. No rules, routes or IPv6.
+v=""; for x in "$@"; do case "$x" in -6|*:*:*) v=6 ;; esac; done
+o=""; for x in "$@"; do case "$x" in -*) ;; *) o=$x; break ;; esac; done
+case "$o" in
+  rule|route) case "$*" in *help*) ;; *) exit 0 ;; esac ;;
+  addr|address) case "$v:$*" in 6:*add*|6:*del*) exit 0 ;; esac ;;
+  link) case "$*" in *" up") for x in "$@"; do case "$x" in sg[0-9]*) echo 1 > /proc/sys/net/ipv6/conf/$x/disable_ipv6 ;; esac; done ;; esac ;;
+esac
+exec /system/bin/ip "$@"'
+  mkdir -p $TSD/ipw; chmod 700 $TSD/ipw
+  if [ "$(cat $TSD/ipw/ip 2>/dev/null)" != "$iw_t" ]; then
+    printf '%s\n' "$iw_t" > $TSD/ipw/ip.new && mv $TSD/ipw/ip.new $TSD/ipw/ip
+  fi
+  chmod 700 $TSD/ipw/ip 2>/dev/null
+  # Without it tailscaled would find the real "ip" and change the phone's routing.
+  [ "$(cat $TSD/ipw/ip 2>/dev/null)" = "$iw_t" ]
+}
+
+# ts_addr_note <group> <slot>: the instance's tailnet address (kept while it is down, so its rule in sg_IN is there
+# before the instance is).
+ts_addr_note() {
+  nt_a=$(ip -4 -o addr show dev sg$2 2>/dev/null | sed -n 's/.* inet \(100\.[0-9.]*\)[/ ].*/\1/p' | head -1)
+  [ -z "$nt_a" ] && [ ! -s $TSD/$1/addr ] && nt_a=$(awk '$2 ~ /^[0-9.]+$/ {print $2} {exit}' $TSD/$1/self 2>/dev/null)
+  [ -n "$nt_a" ] && [ "$nt_a" != "$(cat $TSD/$1/addr 2>/dev/null)" ] && echo "$nt_a" > $TSD/$1/addr
+  return 0
+}
+
+# ts_fw_drop <suffix>: unhook and delete the instances' chains sg_*<suffix> ("_n": a half-built set).
+ts_fw_drop() {
+  while $IPT -D mh_FWD -j sg_FWD$1 2>/dev/null; do :; done
+  for fw_h in $TS_CHAINS; do
+    fw_t=${fw_h%%:*}; fw_c=${fw_h##*:}$1; fw_p=${fw_h#*:}; fw_p=${fw_p%:*}
+    while $IPT -t $fw_t -D $fw_p -j $fw_c 2>/dev/null; do :; done
+    $IPT -t $fw_t -F $fw_c 2>/dev/null; $IPT -t $fw_t -X $fw_c 2>/dev/null
+  done
+}
+
+# fw_put <table> <chain> <rule...>: append a rule; FW_BAD names the table that refused one.
+fw_put() {
+  fw_t=$1; shift
+  $IPT -t $fw_t -A "$@" 2>/dev/null && return 0
+  [ -n "$FW_BAD" ] || { FW_BAD=$fw_t; log "Tailscale: the firewall refused ($fw_t) $*"; }
+  return 1
+}
+
+# fw_swap <table> <parent> <chain>: <chain>_n, built completely, takes the place of <chain>: hooked before that one goes.
+fw_swap() {
+  $IPT -t $1 -I $2 $(hook_pos $1 $2) -j ${3}_n 2>/dev/null || { FW_BAD=$1; return 1; }
+  if [ $3 = sg_FWD ] && $IPT -S mh_FWD >/dev/null 2>&1; then
+    $IPT -I mh_FWD 1 -j sg_FWD_n
+    while $IPT -D mh_FWD -j sg_FWD 2>/dev/null; do :; done
+  fi
+  while $IPT -t $1 -D $2 -j $3 2>/dev/null; do :; done
+  $IPT -t $1 -F $3 2>/dev/null; $IPT -t $1 -X $3 2>/dev/null
+  $IPT -t $1 -E ${3}_n $3 2>/dev/null || { FW_BAD=$1; return 1; }
+}
+
+ts_fw_in_ok() { $IPT -C INPUT -j sg_IN 2>/dev/null && $IPT -C sg_IN -i sg+ -j DROP 2>/dev/null; }
+ts_fw_out_ok() { $IPT -C OUTPUT -j sg_OUT 2>/dev/null && $IPT -C sg_OUT -o sg+ -m mark --mark $TS_OWN -j DROP 2>/dev/null; }
+
+# Built completely (fwkey is written last), for this access point, and every hook still there (netd may have flushed them).
+ts_fw_main_ok() {
+  [ "$(cat $TSD/fwkey 2>/dev/null)" = "$fw_ap main" ] && ts_fw_in_ok && ts_fw_out_ok \
+    && $IPT -C FORWARD -j sg_FWD 2>/dev/null && $IPT -C sg_FWD -o sg+ -j DROP 2>/dev/null \
+    && $IPT -t nat -C POSTROUTING -j sg_NAT 2>/dev/null && $IPT -t nat -C sg_NAT -o sg+ -j MASQUERADE 2>/dev/null \
+    && $IPT -t mangle -C PREROUTING -j sg_PRE 2>/dev/null && $IPT -t mangle -C FORWARD -j sg_MF 2>/dev/null \
+    && $IPT -t mangle -C sg_PRE -i sg+ -m state --state NEW -j CONNMARK --set-xmark $TS_M_IN 2>/dev/null
+}
+
+ts_fw_main_build() {
+  rm -f "${TSD:?}/fwkey"
+  ts_fw_drop _n
+  $IPT -t mangle -N sg_PRE_n; $IPT -t mangle -N sg_MF_n; $IPT -t nat -N sg_NAT_n; $IPT -N sg_FWD_n
+  # Marks: a connection the tailnet opened, and its answers from the devices; one that went out through an instance.
+  fw_put mangle sg_PRE_n -i sg+ -m state --state NEW -j CONNMARK --set-xmark $TS_M_IN
+  fw_put mangle sg_PRE_n -i $fw_ap -m connmark --mark $TS_M_IN -j MARK --set-xmark $TS_M_IN
+  fw_put mangle sg_MF_n -i $fw_ap -o sg+ -m state --state NEW -j CONNMARK --set-xmark $TS_M_EX
+  # The tunnel's MTU is 1280.
+  fw_put mangle sg_MF_n -o sg+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240
+  fw_put mangle sg_MF_n -i sg+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1240
+  # An exit node accepts only the instance's own address; the devices answer their gateway.
+  fw_put nat sg_NAT_n -o sg+ -j MASQUERADE
+  fw_put nat sg_NAT_n -o $fw_ap -m connmark --mark $TS_M_IN -j MASQUERADE
+  # Answers to the tailnet go back into an instance and nowhere else.
+  fw_put filter sg_FWD_n -i $fw_ap -o sg+ -m connmark --mark $TS_M_IN -m state --state ESTABLISHED,RELATED -j RETURN
+  fw_put filter sg_FWD_n -i $fw_ap -m connmark --mark $TS_M_IN -j DROP
+  # Into the hotspot: its own chain decides (fw_setup).
+  fw_put filter sg_FWD_n -i sg+ -o $fw_ap -j RETURN
+  # Out through an instance: public addresses only - not the tailnet, not the exit node's LAN or its subnet routes.
+  for fw_d in $TS_PRIVATE; do fw_put filter sg_FWD_n -i $fw_ap -o sg+ -d $fw_d -j DROP; done
+  # A connection opened the other way before the group switched between its exit and the upstream: reset it, so its
+  # app reconnects at once. TCP only: a REJECT would keep a UDP flow's old NAT entry alive for ever, while the kernel
+  # drops such an entry by itself when the flow leaves through another interface.
+  fw_put filter sg_FWD_n -i $fw_ap -o sg+ -p tcp -m state --state ESTABLISHED,RELATED -m connmark --mark 0/0x400000 -j REJECT --reject-with tcp-reset
+  fw_put filter sg_FWD_n -i $fw_ap ! -o sg+ -p tcp -m connmark --mark $TS_M_EX -j REJECT --reject-with tcp-reset
+  fw_put filter sg_FWD_n -i $fw_ap -o sg+ -j RETURN
+  fw_put filter sg_FWD_n -i sg+ -j DROP
+  fw_put filter sg_FWD_n -o sg+ -j DROP
+  # These two don't name the access point: once there, they stay as they are.
+  if ! ts_fw_in_ok; then
+    # Nothing from the tailnet reaches the phone itself. Its apps don't reach an instance's PeerAPI over lo either
+    # (they would come with the instance's own address): one rule per instance, see ts_fw_self.
+    $IPT -N sg_IN_n
+    for fw_d in $(cat $TSD/*/addr 2>/dev/null | sort -u); do fw_put filter sg_IN_n -d $fw_d/32 -i lo -j DROP; done
+    fw_put filter sg_IN_n -i sg+ -j DROP
+  fi
+  if ! ts_fw_out_ok; then
+    # The instances offer all of the phone's addresses to their peers: a peer that answers through the Tailscale app's
+    # subnet route would put one tunnel into the other (over lo). Nor does one instance's traffic enter another.
+    $IPT -N sg_OUT_n
+    fw_put filter sg_OUT_n -o lo -p udp -m mark --mark $TS_OWN -j DROP
+    fw_put filter sg_OUT_n -o sg+ -m mark --mark $TS_OWN -j DROP
+  fi
+  if [ -z "$FW_BAD" ]; then
+    for fw_h in INPUT:sg_IN OUTPUT:sg_OUT; do
+      $IPT -S ${fw_h#*:}_n >/dev/null 2>&1 && fw_swap filter ${fw_h%:*} ${fw_h#*:}
+    done
+    fw_swap mangle PREROUTING sg_PRE; fw_swap mangle FORWARD sg_MF
+    fw_swap nat POSTROUTING sg_NAT; fw_swap filter FORWARD sg_FWD
+  fi
+  [ -z "$FW_BAD" ] && { echo "$fw_ap main" > $TSD/fwkey; return 0; }
+  ts_fw_drop _n
+  return 1
+}
+
+# The hotspot's chain asks sg_FWD first: it lets its networks out "to anything but the access point", which here
+# includes the tuns, and after an Apply it stands before sg_FWD in FORWARD. (sg_FWD stays hooked there for while
+# the hotspot is off.)
+ts_fw_first() {
+  $IPT -S mh_FWD >/dev/null 2>&1 || return 0
+  case "$($IPT -S mh_FWD 1 2>/dev/null)" in *"-j sg_FWD") return 0 ;; esac
+  $IPT -I mh_FWD 1 -j sg_FWD 2>/dev/null || { FW_BAD=filter; return 1; }
+}
+
+# One "-i lo" rule in sg_IN per instance's tailnet address, following the addresses.
+ts_fw_self() {
+  fs_w=" $(cat $TSD/*/addr 2>/dev/null | sort -u | tr '\n' ' ')"
+  fs_h=" $($IPT -S sg_IN 2>/dev/null | sed -n 's|^-A sg_IN -d \([0-9.]*\)/32 -i lo -j DROP$|\1|p' | tr '\n' ' ')"
+  for fs_a in $fs_w; do
+    case "$fs_h" in *" $fs_a "*) ;; *) $IPT -I sg_IN 1 -d $fs_a/32 -i lo -j DROP 2>/dev/null || { FW_BAD=filter; return 1; } ;; esac
+  done
+  for fs_a in $fs_h; do
+    case "$fs_w" in *" $fs_a "*) ;; *) $IPT -D sg_IN -d $fs_a/32 -i lo -j DROP 2>/dev/null ;; esac
+  done
+  return 0
+}
+
+# The instances' firewall in main mode; fails when this phone's iptables can't do it (FW_BAD: the table). One at a time
+# for all groups (the lock is ipw's: "ipw" is no group), also against ts_idle.
+ts_fw_main() {
+  fw_ap=$(ap_if); fw_ap=${fw_ap:-swlan0}; FW_BAD=""
+  ts_lock ipw
+  { ts_fw_main_ok || ts_fw_main_build; } && ts_fw_first && ts_fw_self
+  fw_r=$?
+  ts_unlock ipw
+  return $fw_r
+}
+
+# ts_uplink in main mode: <group>. Returns 2 when the running instance started on another upstream table. (The same table
+# with a new address - mobile data after the car slept - needs no restart: tailscaled sees the change itself.)
+ts_uplink_main() {
+  ul_t=$(upstream_table)
+  ts_lock ipw
+  for ul_v in -4 -6; do
+    [ $ul_v = -6 ] && [ ! -d $PROCSYS/net/ipv6 ] && continue
+    ip $ul_v rule 2>/dev/null | grep -q "^$((TS_OWN_PREF + 1)):.*fwmark $TS_OWN unreachable" \
+      || ip $ul_v rule add pref $((TS_OWN_PREF + 1)) fwmark $TS_OWN unreachable
+  done
+  if [ -n "$ul_t" ]; then rule_set $TS_OWN_PREF fwmark $TS_OWN $ul_t; else rule_clear $TS_OWN_PREF fwmark $TS_OWN; fi
+  ts_unlock ipw
+  [ -n "$ul_t" ] && ts_daemon_ok $1 && [ "$ul_t" != "$(cat $TSD/$1/uptable 2>/dev/null)" ] && return 2
+  return 0
+}
+
+# What must stand while a tun is up: nothing gets into the phone, and the instances' own traffic has its rules.
+ts_main_guarded() {
+  ts_fw_in_ok && $IPT -C FORWARD -j sg_FWD 2>/dev/null || return 1
+  for gd_v in -4 -6; do
+    [ $gd_v = -6 ] && [ ! -d $PROCSYS/net/ipv6 ] && continue
+    ip $gd_v rule 2>/dev/null | grep -q "^$((TS_OWN_PREF + 1)):.*fwmark $TS_OWN unreachable" || return 1
+  done
+  [ -z "$ul_t" ] || ip rule | grep -qE "^$TS_OWN_PREF:.*fwmark $TS_OWN lookup $ul_t( |\$)"
+}
+
+# ts_main_foreign: tailscaled got past the wrapper -> what it left in the phone's routing or firewall (mf_l).
+ts_main_foreign() {
+  mf_l=$( { ip rule; ip -6 rule; } 2>/dev/null | grep -E '^(5210|5230|5250|5270):' | head -1)
+  [ -z "$mf_l" ] && $IPT -S ts-input >/dev/null 2>&1 && mf_l="the chain ts-input"
+  [ -n "$mf_l" ]
+}
+ts_main_foreign_del() {
+  for mf_v in -4 -6; do
+    for mf_p in 5210 5230 5250; do while ip $mf_v rule del pref $mf_p fwmark $TS_OWN 2>/dev/null; do :; done; done
+    while ip $mf_v rule del pref 5270 lookup 52 2>/dev/null; do :; done
+  done
+  for mf_h in filter:INPUT:ts-input filter:FORWARD:ts-forward nat:POSTROUTING:ts-postrouting; do
+    mf_t=${mf_h%%:*}; mf_c=${mf_h##*:}; mf_p=${mf_h#*:}
+    while $IPT -t $mf_t -D ${mf_p%:*} -j $mf_c 2>/dev/null; do :; done
+    $IPT -t $mf_t -F $mf_c 2>/dev/null; $IPT -t $mf_t -X $mf_c 2>/dev/null
+  done
+}
+
+# ts_main_fail <group> <message>: no instance rather than one without its guards. The message stays in "err" for the
+# app's status while it can't start, and is logged once.
+ts_main_fail() {
+  ts_daemon_kill $1
+  pkill -f "statedir=$TSD/$1 " 2>/dev/null
+  rm -f "${TSD:?}/${1:?}/starting"
+  [ "$2" = "$(cat $TSD/$1/err 2>/dev/null)" ] || log "$1: $2"
+  echo "$2" > $TSD/$1/err
+  echo "TSERR=$2"
+  return 1
+}
+
+# ts_main_up <group> <slot>: ts_net_up's part in main mode. The order matters: the firewall and the rules stand before
+# the tun exists, the exit's route comes last.
+ts_main_up() {
+  tm_g=$1; tm_d=$TSD/$1; tm_v=sg$2; tm_t=$((TS_TABLE + $2)); tm_new=0
+  if [ "$(cat $tm_d/netready 2>/dev/null)" != main ]; then
+    # The first start, one that didn't finish, or an instance in a namespace (a test's change of mode).
+    ts_daemon_kill $tm_g
+    tm_h=$(ts_holder $tm_g $2); [ -n "$tm_h" ] && kill $tm_h 2>/dev/null
+    ts_net_down $tm_g $2
+    rm -f "${tm_d:?}/holder.pid" "${tm_d:?}/subnet"
+  fi
+  [ -e /dev/net/tun ] || { mkdir -p /dev/net; ln -s ../tun /dev/net/tun; }
+  ts_uptime > $tm_d/starting; [ -e $tm_d/uptable ] || : > $tm_d/uptable
+  # (Locked: a ts_idle that began before "starting" was there may be removing the wrapper right now, and without it
+  # tailscaled would use the real "ip".)
+  ts_lock ipw; ts_ipw; tm_r=$?; ts_unlock ipw
+  [ $tm_r = 0 ] || { ts_main_fail $tm_g "Tailscale could not be prepared (no space on the phone?)"; return 1; }
+  ts_addr_note $tm_g $2
+  ts_fw_main || { ts_main_fail $tm_g "This phone's firewall lacks a function Tailscale needs ($FW_BAD)"; return 1; }
+  ts_uplink_main $tm_g
+  [ $? = 2 ] && { log "$tm_g: upstream changed - restarting its Tailscale"; ts_daemon_kill $tm_g; }
+  ip route replace blackhole default metric 1000 table $tm_t
+  rule_set $TS_IN_PREF iif $tm_v local_network
+  [ "$(stat -c %s $tm_d/tailscaled.log 2>/dev/null || echo 0)" -gt 2000000 ] && : > $tm_d/tailscaled.log
+  if ! ts_daemon_ok $tm_g; then
+    tm_new=1
+    # A tun without a daemon we know: never two of them with one login.
+    [ -d $SYS/class/net/$tm_v ] && { pkill -f "statedir=$tm_d " 2>/dev/null; sleep 1; ip link del $tm_v 2>/dev/null; }
+    rm -f "${tm_d:?}/tailscaled.sock"
+    echo "$ul_t" > $tm_d/uptable
+    # setsid: a head unit stops its apps when it goes to sleep, and with them what their root shells started.
+    HOME=$tm_d PATH=$TSD/ipw:/system/bin TS_DEBUG_USE_IP_COMMAND=1 TS_PORTLIST=false setsid $TSD/bin/tailscaled --tun=$tm_v \
+      --statedir=$tm_d --socket=$tm_d/tailscaled.sock --port=0 --no-logs-no-support </dev/null >>$tm_d/tailscaled.log 2>&1 &
+    echo $! > $tm_d/tailscaled.pid
+    ts_started $tm_g
+  fi
+  # The tun exists before it is up, and takes no route until then.
+  tm_w=0
+  while [ $tm_w -lt 20 ] && ! if_up $tm_v; do
+    [ $tm_w -ge 4 ] && ! ts_daemon_ok $tm_g && break
+    sleep 0.5; tm_w=$((tm_w + 1))
+  done
+  if_up $tm_v || { ts_main_fail $tm_g "Tailscale could not create its network interface"; return 1; }
+  if [ $tm_new = 1 ]; then
+    # The way back to a tailnet address is found by mark (TS_RET_PREF), which a strict reverse path check doesn't see.
+    echo 2 > $PROCSYS/net/ipv4/conf/$tm_v/rp_filter 2>/dev/null
+    log "$tm_g: Tailscale runs on $tm_v, without a namespace (upstream ${ul_t:-none}, rp_filter all=$(cat $PROCSYS/net/ipv4/conf/all/rp_filter 2>/dev/null))"
+    # Somebody may have taken the firewall or the rules away meanwhile (netd restarting).
+    if ! ts_main_guarded; then
+      ts_fw_main; ts_uplink_main $tm_g
+      ts_main_guarded || { ts_main_fail $tm_g "This phone's firewall lacks a function Tailscale needs (${FW_BAD:-rules})"; return 1; }
+    fi
+    tm_w=0; while [ $tm_w -lt 20 ] && [ ! -S $tm_d/tailscaled.sock ]; do sleep 0.5; tm_w=$((tm_w + 1)); done
+    sleep 1
+  fi
+  # On every pass: a login or a new setting may be what makes it write rules.
+  if ts_main_foreign; then
+    log "$tm_g: tailscaled changed the phone's routing: $mf_l"
+    ts_main_fail $tm_g "This Tailscale version changes the phone's own routing - stopped it"
+    ts_main_foreign_del
+    return 1
+  fi
+  ip route replace default dev $tm_v table $tm_t 2>/dev/null \
+    || { ts_main_fail $tm_g "Tailscale could not create its network interface"; return 1; }
+  echo main > $tm_d/netready
+  rm -f "${tm_d:?}/starting" "${tm_d:?}/err"
+  return 0
+}
+
+# ts_ret_rule <subnet> <slot>: main mode: the group's answers to the tailnet go back into its instance.
+ts_ret_rule() {
+  ts_main && [ -n "$1" ] && [ -n "$2" ] || return 0
+  rule_set $TS_RET_PREF from $1 fwmark $TS_M_IN iif $IF $((TS_TABLE + $2))
+}
 
 ts_bin_ok() { [ -x $TSD/bin/tailscaled ] && [ -x $TSD/bin/tailscale ]; }
 
@@ -323,10 +668,14 @@ ts_slot() {
 ts_holder() { ho_p=$(cat $TSD/$1/holder.pid 2>/dev/null); pid_ok "$ho_p" "sleep $((TS_HOLD + $2)) " && echo "$ho_p"; }
 
 # ts_ready <group> <slot>: the namespace was set up completely (ts_net_up writes the holder's pid to "netready"
-# only at the very end; an engine killed half-way leaves it missing) and its link still exists.
+# only at the very end; an engine killed half-way leaves it missing) and its link still exists. In main mode: it runs
+# and has its tun.
 ts_ready() {
+  if ts_main; then
+    [ "$(cat $TSD/$1/netready 2>/dev/null)" = main ] && ts_daemon_ok $1 && [ -d $SYS/class/net/sg$2 ]; return
+  fi
   rd_h=$(ts_holder $1 $2)
-  [ -n "$rd_h" ] && [ "$(cat $TSD/$1/netready 2>/dev/null)" = "$rd_h" ] && [ -d /sys/class/net/sg$2 ]
+  [ -n "$rd_h" ] && [ "$(cat $TSD/$1/netready 2>/dev/null)" = "$rd_h" ] && [ -d $SYS/class/net/sg$2 ]
 }
 
 ts_daemon_ok() { pid_ok "$(cat $TSD/$1/tailscaled.pid 2>/dev/null)" "statedir=$TSD/$1 "; }
@@ -342,12 +691,13 @@ ts_daemon_kill() {
 
 # The watchdog and the app (network editor) may both bring up or tear down the same instance: one at a time.
 # mkdir is atomic. The engine clears all locks when it kills its watchdog (kill_engine_procs); any other stale
-# lock is broken after 30 s. The group directory itself may vanish meanwhile (ts_logout): re-create it.
+# lock is broken after 30 s - in main mode, where a start may take longer than that, after 90 s. The group directory
+# itself may vanish meanwhile (ts_logout): re-create it.
 ts_lock() {
-  lk_w=0
+  lk_w=0; lk_m=60; [ "$1" != ipw ] && ts_main && lk_m=180
   while ! { mkdir -p $TSD/$1 2>/dev/null; mkdir $TSD/$1/.lock 2>/dev/null; }; do
     lk_w=$((lk_w + 1))
-    [ $lk_w -ge 60 ] && { rm -rf $TSD/$1/.lock; mkdir -p $TSD/$1/.lock 2>/dev/null; break; }
+    [ $lk_w -ge $lk_m ] && { rm -rf $TSD/$1/.lock; mkdir -p $TSD/$1/.lock 2>/dev/null; break; }
     sleep 0.5
   done
 }
@@ -356,8 +706,10 @@ ts_unlock() { rmdir $TSD/$1/.lock 2>/dev/null; }
 # Main-namespace firewall for the instances. Their own traffic (control, DERP, WireGuard) may go out to the
 # upstream. Anything between an instance and the AP interface is left to the hotspot's chain (exit-node traffic,
 # replies, shared subnets - after its anti-spoof check). Nothing from an instance may reach the phone itself:
-# a shared subnet's gateway address is the phone.
+# a shared subnet's gateway address is the phone. (Main mode: ts_fw_main.)
 ts_fw() {
+  if ts_main; then ts_fw_main; return; fi
+  [ -e $TSD/fwkey ] && { ts_fw_drop _n; ts_fw_drop ""; rm -f "${TSD:?}/fwkey"; }   # left by main mode
   fw_ap=$(ap_if); fw_ap=${fw_ap:-swlan0}
   if $IPT -C FORWARD -j sg_FWD 2>/dev/null && $IPT -C sg_FWD -i sg+ -o $fw_ap -j RETURN 2>/dev/null \
     && $IPT -t nat -C POSTROUTING -j sg_NAT 2>/dev/null && $IPT -C INPUT -j sg_IN 2>/dev/null; then
@@ -380,6 +732,15 @@ ts_fw() {
 }
 
 ts_fw_teardown() {
+  if ts_main_used; then
+    # Never while a tun is there: without sg_IN the tailnet would reach the phone itself.
+    for fw_i in $SYS/class/net/sg[0-9]*; do [ -e "$fw_i" ] && return 1; done
+    ts_fw_drop _n; ts_fw_drop ""; rm -f "${TSD:?}/fwkey"
+    for fw_v in -4 -6; do
+      for fw_p in $TS_OWN_PREF $((TS_OWN_PREF + 1)); do while ip $fw_v rule del pref $fw_p fwmark $TS_OWN 2>/dev/null; do :; done; done
+    done
+    return 0
+  fi
   while $IPT -D FORWARD -j sg_FWD 2>/dev/null; do :; done
   while $IPT -D INPUT -j sg_IN 2>/dev/null; do :; done
   while $IPT -t nat -D POSTROUTING -j sg_NAT 2>/dev/null; do :; done
@@ -387,9 +748,10 @@ ts_fw_teardown() {
   $IPT -t nat -F sg_NAT 2>/dev/null; $IPT -t nat -X sg_NAT 2>/dev/null
 }
 
-# ts_uplink <slot>: the instance's own traffic follows the phone's current upstream. Returns 2 when it moved
+# ts_uplink <slot> <group>: the instance's own traffic follows the phone's current upstream. Returns 2 when it moved
 # from another upstream: the instance's connections are NATed to the old one and must be reopened.
 ts_uplink() {
+  if ts_main; then ts_uplink_main $2; return; fi
   ul_v=sg$1; ul_t=$(upstream_table)
   [ -n "$ul_t" ] && ip rule | grep -qE "^$TS_UP_PREF:.* iif $ul_v lookup $ul_t( |\$)" && return 0
   ul_old=$(ip rule | grep -E "^$TS_UP_PREF:.* iif $ul_v lookup " | head -1)
@@ -406,14 +768,19 @@ ts_net_down() {
   while ip rule del pref $TS_LOCAL_PREF to 198.18.$2.0/30 2>/dev/null; do :; done
   while ip rule del pref $TS_UP_PREF iif sg$2 2>/dev/null; do :; done
   while ip rule del pref $EXIT_PREF lookup $((TS_TABLE + $2)) 2>/dev/null; do :; done
+  if ts_main_used; then
+    while ip rule del pref $TS_IN_PREF iif sg$2 2>/dev/null; do :; done
+    while ip rule del pref $TS_RET_PREF lookup $((TS_TABLE + $2)) 2>/dev/null; do :; done
+  fi
   ip route flush table $((TS_TABLE + $2)) 2>/dev/null
   rm -f $TSD/$1/netready
 }
 
 # ts_relink <slot>: drop every connection NATed onto the group's link (removing an address makes the kernel flush
 # MASQUERADE entries of that interface), e.g. after the group fell back to the normal upstream: those flows
-# would otherwise leave the upstream with a 198.18 source and hang.
+# would otherwise leave the upstream with a 198.18 source and hang. (Main mode: sg_FWD resets them.)
 ts_relink() {
+  ts_main && return 0
   ip addr del 198.18.$1.1/30 dev sg$1 2>/dev/null
   ip addr add 198.18.$1.1/30 dev sg$1
   ip route replace 198.18.$1.0/30 dev sg$1 table local_network
@@ -421,7 +788,7 @@ ts_relink() {
 }
 
 # ts_net_up <group>: make sure the group's instance runs: namespace (rebuilt if missing or half-built), link,
-# firewall, uplink and tailscaled.
+# firewall, uplink and tailscaled. Without namespaces: ts_main_up.
 ts_net_up() {
   tu_g=$1
   ts_bin_ok || { echo "TSERR=Tailscale for SegAP is not installed"; return 1; }
@@ -430,6 +797,7 @@ ts_net_up() {
   tu_v=sg$tu_n; tu_vn=sg${tu_n}p
   # Instances talk to the internet through the phone: forwarding must be on even while the hotspot is off.
   fwd_need
+  if ts_main; then ts_main_up $tu_g $tu_n; return; fi
   if ! ts_ready $tu_g $tu_n; then
     ts_daemon_kill $tu_g
     tu_h=$(ts_holder $tu_g $tu_n); [ -n "$tu_h" ] && kill $tu_h 2>/dev/null
@@ -441,8 +809,15 @@ ts_net_up() {
     sleep 1
     tu_h=$(ts_holder $tu_g $tu_n)
     [ -n "$tu_h" ] || { echo "TSERR=Could not create a network namespace"; return 1; }
-    if ! { ip link add $tu_v type veth peer name $tu_vn && ip link set $tu_vn netns $tu_h; }; then
+    if ! { tu_e=$(ip link add $tu_v type veth peer name $tu_vn 2>&1) && ip link set $tu_vn netns $tu_h; }; then
       kill $tu_h 2>/dev/null; ts_net_down $tu_g $tu_n
+      # A kernel with namespaces but without veth.
+      case "$tu_e" in
+        *"not supported"*|*"nknown device type"*)
+          log "this kernel has no veth: Tailscale runs without namespaces"
+          : > $TSD/noveth
+          if ts_main; then ts_main_up $tu_g $tu_n; return; fi ;;
+      esac
       echo "TSERR=Could not create the link to the Tailscale instance"; return 1
     fi
     ip addr add 198.18.$tu_n.1/30 dev $tu_v
@@ -489,7 +864,7 @@ ts_net_up() {
     echo $tu_h > $TSD/$tu_g/netready
   fi
   ts_fw
-  ts_uplink $tu_n
+  ts_uplink $tu_n $tu_g
   [ $? = 2 ] && { log "$tu_g: upstream changed - restarting its Tailscale"; ts_daemon_kill $tu_g; }
   # Appending (">>"), so truncating a large log takes effect while the daemon runs.
   [ "$(stat -c %s $TSD/$tu_g/tailscaled.log 2>/dev/null || echo 0)" -gt 2000000 ] && : > $TSD/$tu_g/tailscaled.log
@@ -498,6 +873,7 @@ ts_net_up() {
     HOME=$TSD/$tu_g nsenter -t $(ts_holder $tu_g $tu_n) -n -- $TSD/bin/tailscaled --tun=tailscale0 --statedir=$TSD/$tu_g \
       --socket=$TSD/$tu_g/tailscaled.sock --port=0 --no-logs-no-support </dev/null >>$TSD/$tu_g/tailscaled.log 2>&1 &
     echo $! > $TSD/$tu_g/tailscaled.pid
+    ts_started $tu_g
     tu_w=0; while [ $tu_w -lt 20 ] && [ ! -S $TSD/$tu_g/tailscaled.sock ]; do sleep 0.5; tu_w=$((tu_w + 1)); done
     sleep 1
   fi
@@ -568,8 +944,18 @@ ts_set_exit() {
 # phone: the main namespace's sg_IN drops that) and NATed to this end of the link, so the devices' replies come
 # back here instead of going to the Tailscale app's VPN. The tailnet still has to approve the route (admin
 # console, or autoApprovers).
+# Main mode has all that in its firewall (fw_setup). There the node of a group that isn't shared also refuses every
+# connection from the tailnet itself (shields up; the file "shields" remembers it for a later change of mode).
 ts_set_subnet() {
   [ "$(cat $TSD/$1/subnet 2>/dev/null)" = "$3" ] && return 0
+  if ts_main; then
+    sn_a=""; sn_up=true; [ "$3" != - ] && { sn_a=$3; sn_up=false; }
+    tsc $1 set --advertise-routes="$sn_a" --shields-up=$sn_up >/dev/null 2>&1 || return 1
+    echo $sn_up > $TSD/$1/shields; echo "$3" > $TSD/$1/subnet
+    if [ -n "$sn_a" ]; then log "$1: subnet $sn_a advertised to the tailnet"; else log "$1: subnet not advertised"; fi
+    return 0
+  fi
+  [ -e $TSD/$1/shields ] && tsc $1 set --shields-up=false >/dev/null 2>&1 && rm -f "${TSD:?}/${1:?}/shields"
   sn_h=$(ts_holder $1 $2); [ -n "$sn_h" ] || return 1
   sn_a=""; [ "$3" != - ] && sn_a=$3
   tsc $1 set --advertise-routes="$sn_a" >/dev/null 2>&1 || return 1
@@ -592,14 +978,17 @@ ts_down() {
   td_h=$(ts_holder $1 $td_n); [ -n "$td_h" ] && kill $td_h 2>/dev/null
   ts_net_down $1 $td_n
   rm -f $TSD/$1/tailscaled.pid $TSD/$1/holder.pid $TSD/$1/route $TSD/$1/routeip $TSD/$1/bstate $TSD/$1/tailscaled.sock \
-    $TSD/$1/subnet $TSD/$1/subnetok
+    $TSD/$1/subnet $TSD/$1/subnetok $TSD/$1/started
+  # Last: main mode's signs of life.
+  for td_f in addr err starting uptable; do rm -f "${TSD:?}/${1:?}/$td_f"; done
 }
 
-# Some group's instance (its namespace holder) is alive.
+# Some group's instance (its namespace holder; in main mode: its signs of life) is alive.
 ts_holders_alive() {
   for ti_d in $TSD/*/; do
     ti_g=$(basename "$ti_d"); ti_n=$(cat "$ti_d/slot" 2>/dev/null) || continue
     [ -n "$ti_n" ] && [ -n "$(ts_holder $ti_g $ti_n)" ] && return 0
+    { [ -e "$ti_d/uptable" ] || ts_young "$ti_d/starting" 60; } && return 0
   done
   return 1
 }
@@ -608,7 +997,16 @@ ts_holders_alive() {
 # links may still need it: fwd_release decides).
 ts_idle() {
   ts_holders_alive && return 0
-  ts_fw_teardown
+  if ts_main_used; then
+    # Another group's instance may be coming up right now: look again while nobody can build the firewall.
+    ts_lock ipw
+    if ts_holders_alive || ! ts_fw_teardown; then ts_unlock ipw; return 0; fi
+    rm -f "${TSD:?}/ipw/ip" "${TSD:?}/ipw/ip.new"
+    ts_unlock ipw
+    rmdir $TSD/ipw 2>/dev/null   # (stays while somebody holds or waits for the lock)
+  else
+    ts_fw_teardown
+  fi
   fwd_release ts
 }
 
@@ -635,6 +1033,7 @@ ts_resume_exits() {
   [ -s $ST/cfg/ts.conf ] || return 0
   while read -r x_g x_ip x_sn x_rest; do
     case "$x_g" in ''|\#*) continue ;; esac
+    ts_ret_rule "$(group_field "$x_g" 4)" "$(cat $TSD/$x_g/slot 2>/dev/null)"
     # Only if the instance still points at the node this config wants (Apply may have changed it).
     [ "$x_ip" != - ] && [ "$(cat $TSD/$x_g/route 2>/dev/null)" = active ] && [ "$(cat $TSD/$x_g/routeip 2>/dev/null)" = "$x_ip" ] || continue
     x_n=$(cat $TSD/$x_g/slot 2>/dev/null); x_net=$(group_field "$x_g" 4)
@@ -645,7 +1044,9 @@ ts_resume_exits() {
 
 # Groups with an instance (ts.conf): keep it running and configured. With an exit node, route the group into it
 # while that node is usable - online, still offered as an exit node, and selected - otherwise the group keeps
-# the normal upstream (rule PREF). With a shared subnet, advertise it.
+# the normal upstream (rule PREF). With a shared subnet, advertise it. An instance SegAP itself restarted (the upstream
+# changed, it had died) gets TS_GRACE seconds to come back: until then its group stays routed into it - no internet
+# for a moment, instead of a moment of the normal upstream at every change of network.
 apply_instances() {
   IF=$(ap_if)
   [ -s $ST/cfg/ts.conf ] || return 0
@@ -667,6 +1068,7 @@ apply_instances() {
       fi
     fi
     x_n=$(cat $TSD/$x_g/slot 2>/dev/null)
+    ts_ret_rule "$x_net" "$x_n"
     echo "$x_bs" > $TSD/$x_g/bstate
     echo "$x_ok" > $TSD/$x_g/subnetok
     echo "$x_on" > $TSD/$x_g/exiton
@@ -682,6 +1084,12 @@ apply_instances() {
       fi
     fi
     x_old=$(cat $TSD/$x_g/route 2>/dev/null)
+    if [ $x_r = fallback ] && [ "$x_old" = active ] && [ "$(cat $TSD/$x_g/routeip 2>/dev/null)" = "$x_ip" ] \
+      && ts_young $TSD/$x_g/started $TS_GRACE; then
+      x_r=active
+    else
+      rm -f "${TSD:?}/${x_g:?}/started"
+    fi
     if [ $x_r = active ]; then
       echo "$x_ip" > $TSD/$x_g/routeip
       ip rule | grep -qE "^$EXIT_PREF:.*from $x_net iif $IF lookup $((TS_TABLE + x_n))( |\$)" \
@@ -703,7 +1111,9 @@ apply_instances() {
 ts_info() {
   tn_n=$(cat $TSD/$1/slot 2>/dev/null)
   if [ -n "$tn_n" ] && ts_ready $1 $tn_n; then
-    ts_uplink $tn_n
+    # (While the hotspot is off no watchdog repairs the firewall: netd restarting takes it away.)
+    if ts_main; then ts_addr_note $1 $tn_n; ts_fw_main || ts_main_fail $1 "This phone's firewall lacks a function Tailscale needs ($FW_BAD)"; fi
+    ts_uplink $tn_n $1
     [ $? = 2 ] && { log "$1: upstream changed - restarting its Tailscale"; ts_daemon_kill $1; }
   fi
   if ! ts_daemon_ok $1; then echo "TSSTATE=down"; return 0; fi
@@ -768,8 +1178,10 @@ ts_authkey() {
   ak_host=$(cat $TSD/$ak_g/name 2>/dev/null); ak_host=${ak_host:-segap-$ak_g}
   if ! ts_bin_ok; then rm -f $ak_t; echo "TSFAIL=unavailable SegAP's Tailscale isn't installed on this phone"; return 1; fi
   ts_lock $ak_g
-  if ! ts_net_up $ak_g >/dev/null 2>&1; then
-    ts_unlock $ak_g; rm -f $ak_t; echo "TSFAIL=unavailable this network's Tailscale node couldn't start"; return 1
+  ts_net_up $ak_g >$TSD/$ak_g/up.err 2>&1; ak_r=$?
+  ak_m=$(sed -n 's/^TSERR=//p' $TSD/$ak_g/up.err | head -1); rm -f "${TSD:?}/${ak_g:?}/up.err"
+  if [ $ak_r != 0 ]; then
+    ts_unlock $ak_g; rm -f $ak_t; echo "TSFAIL=unavailable this network's Tailscale node couldn't start${ak_m:+: $ak_m}"; return 1
   fi
   ak_bs=$(ts_backend $ak_g)
   case "$ak_bs" in
@@ -962,6 +1374,12 @@ fw_setup() {
       [ "$f_sn" = 1 ] || continue
       f_net=$(group_field "$f_g" 4); [ -n "$f_net" ] || continue
       mkdir -p $TSD/$f_g; f_n=$(ts_slot "$f_g") || continue
+      if ts_main; then
+        # The tailnet's real addresses. Only connections it opened: never those of a network's own exit through sg<N>.
+        $IPT -A mh_FWD -i sg$f_n -o $IF -d $f_net -m connmark --mark $TS_M_IN -j ACCEPT
+        $IPT -A mh_FWD -i $IF -o sg$f_n -s $f_net -m connmark --mark $TS_M_IN -m state --state ESTABLISHED,RELATED -j ACCEPT
+        continue
+      fi
       $IPT -A mh_FWD -i sg$f_n -o $IF -s 198.18.$f_n.2 -d $f_net -j ACCEPT
       $IPT -A mh_FWD -i $IF -o sg$f_n -s $f_net -d 198.18.$f_n.2 -m state --state ESTABLISHED,RELATED -j ACCEPT
     done < $ST/cfg/ts.conf
@@ -976,6 +1394,11 @@ fw_setup() {
   # Upstream MTU is often < 1500 (mobile data): clamp TCP MSS.
   $IPT -t mangle -A mh_MSS -i $IF -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
   $IPT -t mangle -A mh_MSS -o $IF -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+
+  # In main mode sg_FWD is asked before any rule of mh_FWD (ts_fw_first): in place before mh_FWD is.
+  if ts_main && { [ -s $ST/cfg/ts.conf ] || ts_holders_alive; }; then
+    ts_fw_main || log "the firewall lacks a function Tailscale needs ($FW_BAD)"
+  fi
 
   $IPT -I INPUT $(hook_pos filter INPUT) -j mh_IN
   $IPT -I FORWARD $(hook_pos filter FORWARD) -j mh_FWD
@@ -1152,7 +1575,7 @@ acl_rule() {
   esac
 
   # The source: where its connections come in (and their replies go out), its addresses.
-  xs_mm=""
+  xs_mm=""; xs_cm=""
   case "$xs_k" in
     group|client)
       [ -n "$AIF" ] || return 0
@@ -1161,12 +1584,18 @@ acl_rule() {
     tailnet)
       # From the tailnet the phone sees only the network's own node (its shared subnet), after it translated the
       # connection: the network's side of the rule, whoever in the tailnet opened it (the tailnet policy decides who).
+      # Main mode sees the tailnet's own addresses: the rule's source counts ("the whole tailnet" includes what is
+      # behind its subnet routers), on connections the tailnet opened.
       ar_n=""
       awk -v g="$xd_id" '$1 == g && $3 == 1 {f = 1} END {exit !f}' $ST/cfg/ts.conf 2>/dev/null && ar_n=$(cat $TSD/$xd_id/slot 2>/dev/null)
       case "$ar_n" in
         ''|*[!0-9]*) [ "$ar_act" = allow ] && acl_skip "network $xd_id isn't shared with the tailnet"; return 0 ;;
       esac
-      xs_if="-i sg$ar_n"; xs_rif="-o sg$ar_n"; xs_nets=198.18.$ar_n.2 ;;
+      xs_if="-i sg$ar_n"; xs_rif="-o sg$ar_n"; xs_nets=198.18.$ar_n.2
+      if ts_main; then
+        xs_nets=$xs_net; [ "$xs_net" = 100.64.0.0/10 ] && xs_nets=0.0.0.0/0
+        xs_cm="-m connmark --mark $TS_M_IN"
+      fi ;;
     addr) xs_if=""; xs_rif=""; xs_nets=$xs_net ;;
     link|linknet)
       acl_link "$xs_id" || return 0
@@ -1216,12 +1645,12 @@ acl_rule() {
           *:*-*) ar_pm="-p $ar_pr --dport ${ar_p%-*}:${ar_p#*-}" ;;
           *) ar_pm="-p $ar_pr --dport $ar_p" ;;
         esac
-        acl_add $ar_ch $xs_if -s $ar_sn $xs_mm $xd_if $ar_dm $ar_pm $ar_j
+        acl_add $ar_ch $xs_if -s $ar_sn $xs_mm $xd_if $ar_dm $ar_pm $xs_cm $ar_j
       done
       # The replies of what this pair may open, whatever its ports (ICMP errors too): only while the pair is allowed.
       # The internet's replies come in through the hotspot's and the links' own rules; the phone's own aren't filtered.
       if [ "$ar_act" = allow ] && [ "$ar_dn" != - ]; then
-        acl_add $ar_ch $xd_rif -s $ar_dn $xs_rif -d $ar_sn -m state --state ESTABLISHED,RELATED -j ACCEPT
+        acl_add $ar_ch $xd_rif -s $ar_dn $xs_rif -d $ar_sn $xs_cm -m state --state ESTABLISHED,RELATED -j ACCEPT
       fi
     done
   done
@@ -1478,6 +1907,7 @@ net_teardown() {
   while ip rule del pref $PREF 2>/dev/null; do :; done
   while ip rule del pref $TS_PREF 2>/dev/null; do :; done
   while ip rule del pref $EXIT_PREF 2>/dev/null; do :; done
+  ts_main_used && while ip rule del pref $TS_RET_PREF fwmark $TS_M_IN 2>/dev/null; do :; done
   while ip rule del pref $LOCAL_PREF 2>/dev/null; do :; done
   : > $ST/tailscale 2>/dev/null
   # (Route state files stay: a restart re-routes exit groups whose instance is still active, see ts_resume_exits.)
@@ -2560,6 +2990,7 @@ status() {
   echo "UPSTREAM=$(cat $ST/upstream 2>/dev/null)"
   echo "TAILSCALE=$(cut -d' ' -f1 $ST/tailscale 2>/dev/null)"
   echo "TSBIN=$(cat $TSD/bin/version 2>/dev/null)"
+  echo "TSMODE=$(ts_mode)"
   # Fingerprint of the config the engine runs (files in name order), so the app can tell which settings are live.
   [ "$s_state" = running ] && echo "CFGSUM=$(cat $ST/cfg/* 2>/dev/null | md5sum | cut -d' ' -f1)"
   # As of the watchdog's last pass:
@@ -2576,6 +3007,7 @@ status() {
   # Per group with an instance (ts.conf):
   #   TSNODE <group> <state|down> <node id|-> <tailnet ip|-> <host name|-> <exit node online 0|1|->
   #   TSNODEURL <group> <login URL>   (while it waits for a login)
+  #   TSNODEERR <group> <why it can't start>
   # Its id, address and name as of its last sign-in seen: kept while the node is down.
   if [ -s $ST/cfg/ts.conf ]; then
     while read -r y_g y_ip y_sn y_rest; do
@@ -2589,6 +3021,7 @@ status() {
         y_u=$(sed -n 's/.*"AuthURL": "\(https:[^"]*\)".*/\1/p' $TSD/$y_g/status.json $TSD/$y_g/up.json 2>/dev/null | head -1)
         [ -n "$y_u" ] && echo "TSNODEURL $y_g $y_u"
       fi
+      if [ "$s_state" = running ] && [ -s $TSD/$y_g/err ]; then echo "TSNODEERR $y_g $(head -n 1 $TSD/$y_g/err)"; fi
     done < $ST/cfg/ts.conf
   fi
   # The access policy the firewall runs (ACL_REV, ACL_ERR) and what it and the USB links' part left out (ACL_SKIP).

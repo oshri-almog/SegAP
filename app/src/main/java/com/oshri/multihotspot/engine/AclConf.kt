@@ -140,7 +140,7 @@ object AclConf {
             s.kind in ON_AP && d.kind in ON_AP && s.id == d.id ->
                 "source and destination are on the same network (${s.id}): devices see each other decides"
             s.kind in ON_LINK && d.kind in ON_LINK && s.id == d.id -> "source and destination are behind the same USB link (${s.id})"
-            // From the tailnet the phone sees only a shared network's Tailscale node (ACCESS-POLICY.md "Phones").
+            // From the tailnet only into a shared network, through its Tailscale node (ACCESS-POLICY.md "Phones").
             s.kind == Kind.TAILNET && d.kind in ON_LINK -> if (allow) "the tailnet can't reach USB links through this phone" else NOTHING_TO_DO
             s.kind == Kind.TAILNET && d.kind in ON_AP && c.group(d.id!!)?.shareSubnet != true ->
                 if (allow) "network ${d.id} isn't shared with the tailnet" else NOTHING_TO_DO

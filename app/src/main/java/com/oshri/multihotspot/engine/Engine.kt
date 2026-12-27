@@ -99,7 +99,8 @@ class Engine(private val context: Context) {
         return RootShell.run("sh ${quote(script.absolutePath)} acl ${quote(cfgDir.absolutePath)}", 60_000)
     }
 
-    // ---- Tailscale instances for exit nodes (one per group; see mh_engine.sh)
+    // ---- Tailscale instances for exit nodes (one per group; see mh_engine.sh). The time limits include waiting for the
+    // watchdog, which may be starting the same instance (its lock: up to 90 s without namespaces).
 
     /** Installs the downloaded official package (the engine checks [sha256] again). Returns the version or an error. */
     suspend fun tailscaleInstall(tgz: File, sha256: String): Result<String> {
@@ -115,20 +116,20 @@ class Engine(private val context: Context) {
     suspend fun tailscaleUp(groupId: String, hostname: String): com.oshri.multihotspot.model.TailscaleInstance {
         installScript()
         return com.oshri.multihotspot.model.TailscaleInstance.parse(
-            RootShell.run("sh ${quote(script.absolutePath)} ts-up ${quote(groupId)} ${quote(hostname)}", 90_000).output
+            RootShell.run("sh ${quote(script.absolutePath)} ts-up ${quote(groupId)} ${quote(hostname)}", 150_000).output
         )
     }
 
     suspend fun tailscaleStatus(groupId: String): com.oshri.multihotspot.model.TailscaleInstance {
         installScript()
         return com.oshri.multihotspot.model.TailscaleInstance.parse(
-            RootShell.run("sh ${quote(script.absolutePath)} ts-status ${quote(groupId)}", 30_000).output
+            RootShell.run("sh ${quote(script.absolutePath)} ts-status ${quote(groupId)}", 60_000).output
         )
     }
 
     suspend fun tailscaleDown(groupId: String) {
         installScript()
-        RootShell.run("sh ${quote(script.absolutePath)} ts-down ${quote(groupId)}", 30_000)
+        RootShell.run("sh ${quote(script.absolutePath)} ts-down ${quote(groupId)}", 120_000)
     }
 
     /**
