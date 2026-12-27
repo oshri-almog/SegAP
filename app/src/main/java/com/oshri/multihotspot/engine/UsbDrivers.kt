@@ -57,7 +57,8 @@ class UsbDrivers(
         hasDrivers = lines.isNotEmpty()
         if (lines.isEmpty()) return failure(run(removeCommand(dir), 15_000))
         val index = lines.joinToString("") { it.text + "\n" }
-        val wanted = lines.associate { it.file to it.sha256 } + (INDEX to sha256(index.byteInputStream()))
+        val wanted = lines.associate { it.file to it.sha256 } + lines.flatMap { it.firmware.entries }.associate { "$FIRMWARE/${it.key}" to it.value } +
+            (INDEX to sha256(index.byteInputStream()))
         val there = run(listCommand(dir), 30_000)
         if (there.exitCode < 0) return failure(there)
         if (parseList(there.output) == wanted) return null
@@ -65,7 +66,10 @@ class UsbDrivers(
             staging.deleteRecursively()
             staging.mkdirs()
             File(staging, INDEX).writeText(index)
-            for (f in wanted.keys - INDEX) open(f).use { from -> File(staging, f).outputStream().use { from.copyTo(it) } }
+            for (f in wanted.keys - INDEX) {
+                val to = File(staging, f).apply { parentFile!!.mkdirs() }
+                open(f).use { from -> to.outputStream().use { from.copyTo(it) } }
+            }
             return failure(run(installCommand(staging.absolutePath, dir, wanted), 60_000))
         } finally {
             staging.deleteRecursively()
@@ -74,13 +78,15 @@ class UsbDrivers(
 
     private fun failure(r: RootShell.Result): String? = if (r.ok) null else r.output.takeLast(300).ifBlank { "error ${r.exitCode}" }
 
-    /** A line of the index; [text]: as the engine gets it. */
-    data class Line(val file: String, val sha256: String, val text: String)
+    /** A line of the index; [firmware]: path below [FIRMWARE] to sha256; [text]: as the engine gets it. */
+    data class Line(val file: String, val sha256: String, val text: String, val firmware: Map<String, String> = emptyMap())
 
     companion object {
         /** $ST/drivers in mh_engine.sh. */
         const val DIR = "/data/adb/multihotspot/drivers"
         const val INDEX = "index"
+        /** The folder in it with the files that the kernel reads for some adapters. */
+        const val FIRMWARE = "fw"
         private const val FAILED = "couldn't install the USB Wi-Fi drivers"
 
         /** What the commands printed, without the [FAILED] at its end, unless that is all. */
@@ -95,9 +101,18 @@ class UsbDrivers(
         /** The lines of the index [text] for the kernel [release] (see the top of assets/drivers/index), others skipped. */
         fun linesFor(text: String, release: String): List<Line> = text.lineSequence().mapNotNull { raw ->
             val p = raw.trim().split(Regex("\\s+"))
-            if (p.size != 7 || p[0] != release || p[2] == INDEX || !FILE.matches(p[2]) || !SHA256.matches(p[3])) null
-            else Line(p[2], p[3], p.joinToString(" "))
+            if (p.size !in 7..8 || p[0] != release || p[2] == INDEX || p[2] == FIRMWARE || !FILE.matches(p[2]) || !SHA256.matches(p[3])) return@mapNotNull null
+            val firmware = p.getOrNull(7)?.let { firmware(it) ?: return@mapNotNull null }
+            Line(p[2], p[3], p.joinToString(" "), firmware.orEmpty())
         }.toList()
+
+        /** The last field of a line, "<path>=<sha256>,..."; null when it isn't that, or a path could lead out of the folder. */
+        private fun firmware(field: String): Map<String, String>? = field.split(",").associate {
+            val path = it.substringBefore('=')
+            val sum = it.substringAfter('=', "")
+            if (!path.split("/").all(FILE::matches) || !SHA256.matches(sum)) return null
+            path to sum
+        }
 
         fun sha256(from: InputStream): String {
             val md = MessageDigest.getInstance("SHA-256")
@@ -114,7 +129,7 @@ class UsbDrivers(
 
         /** Prints "<sha256> <file>" for what is in [dir]; nothing when it isn't there. */
         fun listCommand(dir: String): String =
-            "cd ${quote(dir)} 2>/dev/null || exit 0; for f in *; do echo \"\$(sha256sum < \"\$f\" | cut -d' ' -f1) \$f\"; done"
+            "cd ${quote(dir)} 2>/dev/null || exit 0; find . ! -type d | while read -r f; do echo \"\$(sha256sum < \"\$f\" | cut -d' ' -f1) \${f#./}\"; done"
 
         fun parseList(output: String): Map<String, String> = output.lineSequence().map { it.trim() }.filter { ' ' in it }
             .associate { it.substringAfter(' ') to it.substringBefore(' ') }
@@ -126,12 +141,14 @@ class UsbDrivers(
         fun installCommand(from: String, dir: String, files: Map<String, String>): String {
             val new = "$dir.new"
             val parent = dir.substringBeforeLast('/')
+            val folders = files.keys.flatMap { f -> f.indices.filter { f[it] == '/' }.map { f.take(it) } }.distinct().sorted().map { quote("$new/$it") }
             val copies = files.entries.joinToString("") { (name, sum) ->
                 val to = quote("$new/$name")
                 " && cp ${quote("$from/$name")} $to && [ \"\$(sha256sum < $to | cut -d' ' -f1)\" = $sum ]"
             }
-            return "umask 077; mkdir -p ${quote(parent)} && chmod 700 ${quote(parent)} && rm -rf ${quote(new)} && mkdir ${quote(new)}$copies" +
-                " && chown -R 0:0 ${quote(new)} && chmod 700 ${quote(new)} && chmod 600 ${quote(new)}/*" +
+            return "umask 077; mkdir -p ${quote(parent)} && chmod 700 ${quote(parent)} && rm -rf ${quote(new)} && mkdir ${(listOf(quote(new)) + folders).joinToString(" ")}$copies" +
+                " && chown -R 0:0 ${quote(new)} && chmod 700 ${(listOf(quote(new)) + folders).joinToString(" ")}" +
+                " && chmod 600 ${files.keys.joinToString(" ") { quote("$new/$it") }}" +
                 " && rm -rf ${quote(dir)} && mv ${quote(new)} ${quote(dir)}" +
                 " || { rm -rf ${quote(new)}; echo \"$FAILED\"; exit 1; }"
         }

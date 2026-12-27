@@ -59,6 +59,7 @@ UST=$ST/usb       # state of the USB links (RC32 boards), see "USB links" below
 # engine's tests point them at a fake tree.
 SYS=${MH_SYS:-/sys}
 PROCSYS=${MH_PROCSYS:-/proc/sys}
+CRYPTO=/proc/crypto
 MODULES=/proc/modules   # loaded kernel modules; Android's code that loads the Wi-Fi driver; where driver files are
 WIFI_HAL="/vendor/lib64/libwifi-hal.so /vendor/lib/libwifi-hal.so /odm/lib64/libwifi-hal.so"
 KO_DIRS="/vendor/lib/modules /vendor_dlkm/lib/modules /odm/lib/modules /mnt/vendor /system/lib/modules /lib/modules"
@@ -1813,14 +1814,26 @@ usb_pick() {
   usb_look && return 0
   [ -n "$DRV_ERR" ] && log "the app could not install its USB Wi-Fi drivers: $DRV_ERR"
   # An adapter without a driver: SegAP may have one. (A driver kept from the last run is of no use now; it isn't tried
-  # again if it did bring an interface, only not the right one.)
+  # again if it did bring an interface, only not the right one - unless an adapter that came later is without one: with a
+  # driver that needs firmware, only those that were there at its start get any.)
   kp_done=" "
   if [ -s $ST/usb_modules ]; then
     [ -n "$up_no" ] || [ $up_other = 1 ] && kp_done=" $(tr '\n' ' ' < $ST/usb_modules)"
+    for kp_x in $(usb_wifi_driverless | cut -d' ' -f1); do
+      kp_x=$(usb_driver_for "$kp_x" | awk 'NF > 7 { print $2 }')
+      case "$kp_done" in *" $kp_x "*) kp_done=" " ;; esac
+    done
     usb_drv_unload
   fi
   kp_none=""; kp_why=""; kp_t=$(date +%s)
   usb_wifi_driverless > $ST/driverless
+  # Some adapters start anew when their driver is unloaded (at the last stop, say), and are away for 2 or 3 seconds.
+  kp_n=0
+  while [ -r $DRV/index ] && [ ! -s $ST/driverless ] && [ -z "$up_no" ] && [ $up_other = 0 ] && [ $kp_n -lt 4 ]; do
+    sleep 1; kp_n=$((kp_n + 1))
+    usb_free_names; usb_look && { rm -f $ST/driverless; return 0; }
+    usb_wifi_driverless > $ST/driverless
+  done
   while read -r kp_id kp_n <&3; do
     kp_l=$(usb_driver_for "$kp_id")
     [ -n "$kp_l" ] || { [ -n "$kp_none" ] || kp_none="${kp_n:+$kp_n, }$kp_id"; continue; }
@@ -1853,7 +1866,8 @@ usb_pick() {
 # ---- drivers for USB adapters
 # The app puts the driver files (kernel modules) that fit this device's kernel in $DRV, with $DRV/index
 # (<module>: the name inside the file, as in /proc/modules):
-#   <kernel release> <module> <file> <sha256> <modules it needs, csv|-> <usb ids vid:pid, csv|-> <chip>
+#   <kernel release> <module> <file> <sha256> <modules it needs, csv|-> <usb ids vid:pid, csv|-> <chip> [<firmware>]
+# <firmware>: the files the kernel reads for this module, csv of <path below $DRV/fw>=<sha256> (see "firmware" below).
 # No such folder: SegAP has none for this device. They are loaded only by a start that needs one, and unloaded when the
 # hotspot ends. $ST/usb_modules: what SegAP loaded, in load order.
 # A bad driver can crash the kernel, and the device restarts then. $ST/drv_try has a line "<boot id> <module>" for a
@@ -1906,6 +1920,72 @@ drv_runs() { [ -e "$SYS/module/$1/drivers/usb:$(if_driver "$2")" ]; }
 
 kernel_release() { kr_r=$(cat $PROCSYS/kernel/osrelease 2>/dev/null); echo "${kr_r:-$(uname -r)}"; }
 
+# Firmware: some adapters get their program from a file, which the kernel reads when their driver starts them. It looks
+# in /vendor/firmware, then in the folder that $FWP names. That is SegAP's only from right before such a driver is loaded
+# until the adapter has its interface, or the start gives up. $ST/fw_path holds "<boot id> <pid>" and the value from
+# before (a "." behind it) until that is back: whoever finds it after a killed start puts it back.
+# The drivers keep the firmware in memory for "interface up" and the end of a sleep. Only an adapter that is plugged in
+# again (or had no power during the sleep) needs the file again, and it doesn't get it: it has no interface then, the
+# hotspot ends as for any unplugged adapter, and the next start loads the driver anew.
+FWP=$SYS/module/firmware_class/parameters/path
+NL='
+'
+
+# fw_path_now: the kernel's value -> fp_v. (The kernel adds one line end; any other is part of the value.)
+fw_path_now() { { fp_v=$(cat $FWP; echo .); } 2>/dev/null; fp_v=${fp_v%.}; fp_v=${fp_v%"$NL"}; }
+fw_path_ours() { [ "$fp_v" = "$DRV/fw" ] || [ "$fp_v" = "$ST/fw" ]; }
+# fw_path_write <value>: writing nothing at all would change nothing, so "empty" is one zero byte.
+fw_path_write() { { if [ -n "$1" ]; then printf '%s' "$1" > $FWP; else printf '\0' > $FWP; fi; } 2>/dev/null; }
+
+# fw_path_set <firmware>: the kernel finds these files from now on. If other drivers of the device have a folder there,
+# theirs are still found: ours is then $ST/fw, with links to both.
+fw_path_set() {
+  fw_path_back || return 1
+  fw_path_now; fs_old=$fp_v; fs_d=$DRV/fw
+  fw_path_ours && fs_old=""   # (left behind without a note)
+  case "$fs_old" in
+    ""|/vendor/firmware|/vendor/firmware/) ;;   # (searched first anyway)
+    *)
+      fs_d=$ST/fw; fs_l=.
+      rm -rf $ST/fw; mkdir $ST/fw || return 1
+      for fs_f in $(echo "$1" | tr ',' ' '); do
+        fs_f=${fs_f%=*}
+        case "$fs_f" in */*) mkdir -p "$ST/fw/${fs_f%/*}"; fs_l="$fs_l ${fs_f%/*}" ;; esac
+        ln -s "$DRV/fw/$fs_f" "$ST/fw/$fs_f"
+      done
+      for fs_f in $fs_l; do ln -s "$fs_old/$fs_f"/* "$ST/fw/$fs_f/" 2>/dev/null; done ;;   # (not over ours)
+  esac
+  printf '%s\n' "$(this_boot) $$" "$fs_old." > $ST/fw_path || { rm -rf $ST/fw_path $ST/fw; return 1; }
+  trap 'fw_path_back; exit 1' HUP INT TERM
+  fw_path_write "$fs_d"; fw_path_now
+  [ "$fp_v" = "$fs_d" ] && return 0
+  fw_path_back
+  return 1
+}
+
+# fw_path_back: the value from before, unless someone else has changed it since.
+fw_path_back() {
+  [ -f $ST/fw_path ] || return 0
+  read -r fo_b fo_p < $ST/fw_path
+  if [ "$fo_b" = "$(this_boot)" ]; then   # (a restart of the device resets it)
+    fw_path_now
+    if fw_path_ours; then
+      fo_v=$(sed 1d $ST/fw_path); fo_v=${fo_v%.}
+      fw_path_write "$fo_v"; fw_path_now
+      [ "$fp_v" = "$fo_v" ] || { log "couldn't put the kernel's firmware folder back (${fo_v:-none})"; return 1; }
+    fi
+  fi
+  rm -rf $ST/fw_path $ST/fw
+  trap - HUP INT TERM
+}
+
+# fw_path_left: ...only if the start that set it is gone.
+fw_path_left() {
+  [ -f $ST/fw_path ] || return 0
+  read -r fl_b fl_p < $ST/fw_path
+  pid_ok "$fl_p" "mh_engine[.]sh start " || fw_path_back
+}
+
 # usb_driver_for <vid:pid>: the index line of its driver for this device's kernel, or nothing.
 usb_driver_for() {
   [ -r $DRV/index ] || return 0
@@ -1913,7 +1993,8 @@ usb_driver_for() {
     $1 == k { n = split($6, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) { print; exit } }' $DRV/index
 }
 
-# usb_drv_files <module>: "<module> <file> <sha256>" of what it needs and then itself, in load order ("-" = no such line).
+# usb_drv_files <module>: "<module> <file> <sha256> [<firmware>]" of what it needs and then itself, in load order ("-" =
+# no such line).
 usb_drv_files() {
   awk -v k="$(kernel_release)" -v m="$1" '
     function add(x,  a, n, i) {
@@ -1923,13 +2004,18 @@ usb_drv_files() {
       print x, (x in file) ? file[x] : "- -"
     }
     { sub(/\r$/, "") }
-    $1 == k && !($2 in file) { file[$2] = $3 " " $4; needs[$2] = $5 }
+    $1 == k && !($2 in file) { file[$2] = $3 " " $4 (NF > 7 ? " " $8 : ""); needs[$2] = $5 }
     END { add(m) }' $DRV/index
 }
 
 # usb_drv_load <index line>: load that driver and wait for the adapter's interface -> IF. Else everything is unloaded
 # again: 1 = R_WHY, or none if an interface came that doesn't fit (see usb_look); 2 = no other driver may be tried now.
 usb_drv_load() {
+  usb_drv_try "$@"; kl_e=$?
+  fw_path_back
+  return $kl_e
+}
+usb_drv_try() {
   kl_m=$2; kl_c=$7; kl_k=$(mod_of "$2"); R_WHY=""   # (kl_k: as /proc/modules spells it)
   drv_crashed "$kl_k" && { drv_dead "$kl_m"; return 2; }
   kl_b=$(drv_noted "$kl_k"); kl_b=${kl_b%% *}
@@ -1939,10 +2025,10 @@ usb_drv_load() {
     R_WHY="The device restarted while SegAP used the driver for this adapter ($kl_c). Start again to try it once more."
     return 2
   fi
-  kl_had=$(usb_wifi_ifs | cut -d' ' -f1); kl_new=0; kl_r=0
+  kl_had=$(usb_wifi_ifs | cut -d' ' -f1); kl_new=0; kl_r=0; kl_fw=0
   usb_drv_files "$kl_m" > $ST/drv_files
-  while read -r kl_x kl_f kl_s <&4; do
-    usb_drv_insmod "$kl_x" "$kl_f" "$kl_s"; kl_r=$?
+  while read -r kl_x kl_f kl_s kl_w <&4; do
+    usb_drv_insmod "$kl_x" "$kl_f" "$kl_s" "$kl_w"; kl_r=$?
     [ $kl_r = 0 ] || break
   done 4< $ST/drv_files
   rm -f $ST/drv_files
@@ -1961,6 +2047,11 @@ usb_drv_load() {
   if [ $kl_g = 0 ]; then
     log "no interface ${kl_n}s after loading $kl_m"
     R_WHY="SegAP loaded the driver for the USB Wi-Fi adapter ($kl_c), but the adapter did not start with it. Unplug it, plug it in again, then start again."
+    kl_i=""; [ $kl_fw = 0 ] || kl_i=$(fw_trouble)
+    if [ -n "$kl_i" ]; then
+      log "kernel: $kl_i"
+      R_WHY="The USB Wi-Fi adapter ($kl_c) did not start: this device's system could not read the firmware that SegAP has for it. See Log for details."
+    fi
   else
     log "$kl_m: not the adapter to use"
   fi
@@ -1973,16 +2064,39 @@ drv_dead() {
   R_WHY="The driver for the USB Wi-Fi adapter ($kl_c) crashed or hangs. Restart the device before you use this adapter again."
 }
 
-# usb_drv_insmod <module> <file> <sha256>: load one file (kl_* from usb_drv_load). A module that is there already isn't
-# SegAP's: used as it is, and never unloaded.
+# fw_trouble: what the kernel said about a firmware that it couldn't read, since $kl_d: the last line of its log before
+# the driver was loaded.
+fw_trouble() {
+  dmesg 2>/dev/null | L="$kl_d" awk 'f && /no firmware found|[Ff]ailed to read firmware|loading .*\/fw\/.* failed/ { l = $0 }
+    $0 == ENVIRON["L"] { f = 1; l = "" }
+    END { print substr(l, 1, 200) }'
+}
+
+# drv_file_ok <file below $DRV> <sha256>
+drv_file_ok() { [ -f "$DRV/$1" ] && [ "$(sha256sum < "$DRV/$1" | cut -d' ' -f1)" = "$2" ]; }
+
+# usb_drv_insmod <module> <file> <sha256> [<firmware>]: load one file (kl_* from usb_drv_load). A module that is there
+# already isn't SegAP's: used as it is, and never unloaded.
 usb_drv_insmod() {
-  set -- "$(mod_of "$1")" "$2" "$3"   # (as /proc/modules spells it)
+  set -- "$(mod_of "$1")" "$2" "$3" "$4"   # (as /proc/modules spells it)
   drv_crashed "$1" && { drv_dead "$1"; return 2; }
   mod_loaded "$1" && { log "$1 is loaded already"; return 0; }
-  if [ ! -f "$DRV/$2" ] || [ "$(sha256sum < "$DRV/$2" | cut -d' ' -f1)" != "$3" ]; then
-    log "driver file of $1 missing or changed ($2)"
+  # (mac80211 needs it only where the kernel has no AES-CCM of its own.)
+  [ "$1" = ccm ] && grep -q ': ccm(aes)$' $CRYPTO 2>/dev/null && { log "$1 is not needed"; return 0; }
+  ki_f=""; drv_file_ok "$2" "$3" || ki_f=$2
+  for ki_w in $(echo "$4" | tr ',' ' '); do drv_file_ok "fw/${ki_w%=*}" "${ki_w##*=}" || ki_f=fw/${ki_w%=*}; done
+  if [ -n "$ki_f" ]; then
+    log "driver file of $1 missing or changed ($ki_f)"
     R_WHY="SegAP's driver for the USB Wi-Fi adapter ($kl_c) is missing or damaged on this device${DRV_ERR:+ and could not be installed again: $DRV_ERR}. Update or reinstall the app."
     return 1
+  fi
+  if [ -n "$4" ]; then
+    kl_fw=1; kl_d=$(dmesg 2>/dev/null | tail -n 1)
+    fw_path_set "$4" || {
+      log "the kernel does not take a firmware folder ($FWP)"
+      R_WHY="The driver for the USB Wi-Fi adapter ($kl_c) needs a firmware file, and this device's system doesn't let SegAP say where it is."
+      return 1
+    }
   fi
   [ $kl_new = 1 ] || { kl_new=1; drv_note "$kl_k"; }
   echo "$1" >> $ST/usb_modules
@@ -2531,6 +2645,7 @@ stop() {
   radio_held && hostapd_end
   if radio_taken; then net_teardown soft; else restore_sta_role "$(ap_if)"; net_teardown; fi
   own_release
+  fw_path_back   # (after a start that was killed while it loaded a driver)
   [ "$1" = keepwifi ] && usb_drv_keep || usb_drv_unload
   [ "$1" = keepwifi ] || restore_wifi
   [ -f $ST/usb_modules ] || rm -f $ST/boot_id   # (that list means nothing after a reboot)
@@ -2543,6 +2658,7 @@ stop() {
 
 status() {
   reset_stale >/dev/null
+  fw_path_left
   s_state=$(cat $ST/state 2>/dev/null || echo stopped)
   s_hp=0; [ -n "$(hostapd_pid)" ] && s_hp=1
   s_dp=0; [ -n "$(dnsmasq_pid)" ] && s_dp=1
