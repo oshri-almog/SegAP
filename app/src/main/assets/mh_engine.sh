@@ -91,6 +91,17 @@ system_hotspot_recent() {
 # settings wifi_on: 1 = on, 2 = on in airplane mode.
 wifi_is_on() { case "$(settings get global wifi_on 2>/dev/null)" in 1|2) return 0 ;; esac; return 1; }
 
+# "cmd wifi" has set-wifi-enabled, status and stop-softap from Android 11 (SDK 30); Android 10 has svc and dumpsys.
+SDK=$(getprop ro.build.version.sdk 2>/dev/null); case "$SDK" in ''|*[!0-9]*) SDK=30 ;; esac
+wifi_set() {  # enabled | disabled
+  if [ "$SDK" -ge 30 ]; then cmd wifi set-wifi-enabled "$1"
+  elif [ "$1" = enabled ]; then svc wifi enable; else svc wifi disable; fi
+}
+wifi_enabled_now() {  # the radio's state, not the setting
+  if [ "$SDK" -ge 30 ]; then cmd wifi status 2>/dev/null | grep -q "Wifi is enabled"
+  else dumpsys wifi 2>/dev/null | grep -q "^Wi-Fi is enabled"; fi
+}
+
 # Another tethering (USB, Bluetooth, Android hotspot) has rules in netd's chain besides the final DROP.
 other_tethering_active() { $IPT -S tetherctrl_FORWARD 2>/dev/null | grep -v -e '^-N ' -e '^-A tetherctrl_FORWARD -j DROP$' | grep -q .; }
 
@@ -1452,7 +1463,7 @@ net_teardown() {
 restore_wifi() {
   if [ -f $ST/wifi_was_on ]; then
     rm -f $ST/wifi_was_on
-    cmd wifi set-wifi-enabled enabled
+    wifi_set enabled
   fi
 }
 
@@ -1610,12 +1621,12 @@ start() {
   # Before Wi-Fi may be turned off below: the scan results go with it.
   grep -q '^channel=0$' $HD/hostapd.conf && set_auto_channel "$(pick_channel)"
 
-  cmd wifi stop-softap >/dev/null 2>&1
+  [ "$SDK" -ge 30 ] && cmd wifi stop-softap >/dev/null 2>&1
   if [ "$WM" = off ]; then
     if [ ! -f $ST/wifi_was_on ] && wifi_is_on; then
       touch $ST/wifi_was_on
-      cmd wifi set-wifi-enabled disabled
-      n=0; while [ $n -lt 8 ] && cmd wifi status 2>/dev/null | grep -q "Wifi is enabled"; do sleep 1; n=$((n+1)); done
+      wifi_set disabled
+      n=0; while [ $n -lt 8 ] && wifi_enabled_now; do sleep 1; n=$((n+1)); done
       sleep 1
     fi
   elif [ -f $ST/wifi_was_on ]; then

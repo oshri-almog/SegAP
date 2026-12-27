@@ -39,7 +39,8 @@ class Engine(private val context: Context) {
     /** Regulatory country the Wi-Fi driver is currently using (never chosen by the user). */
     private suspend fun countryCode(): String? {
         val r = RootShell.run("cmd wifi get-country-code", 10_000)
-        // "Wifi Country Code = IL"
+        // "Wifi Country Code = IL" (Android 11+; Android 10's "cmd wifi" has no such command)
+        if (!r.output.contains("Country Code", ignoreCase = true)) return null
         return Regex("\\b([A-Z]{2})\\b").find(r.output.substringAfterLast("="))?.groupValues?.get(1)
     }
 

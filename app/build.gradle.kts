@@ -13,10 +13,10 @@ android {
 
     defaultConfig {
         applicationId = "com.oshri.multihotspot"
-        minSdk = 30
+        minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 11
+        versionName = "1.6-test5"
     }
 
     // The release key lives outside the repo. local.properties (not committed) may contain
