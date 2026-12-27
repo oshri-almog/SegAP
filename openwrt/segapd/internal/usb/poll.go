@@ -25,7 +25,13 @@ type boardState struct {
 	lastOK       time.Time
 	err          string
 	wrongPass    bool
+	refusedAt    time.Time // when the board last refused SegAP's login
+	refusedPass  string    // the login it refused then
 }
+
+// loginRetry is the pause after a refused login, unless SegAP gets another one: a board blocks an address after 5
+// refused logins, for longer each time. Its status comes from its USB console meanwhile, which needs no login.
+const loginRetry = 5 * time.Minute
 
 func (m *Manager) api(host, serial string) *API {
 	return &API{Host: host, Serial: serial, Logins: m.Logins, HTTP: m.HTTP}
@@ -59,8 +65,10 @@ func (m *Manager) poll(now time.Time) {
 		if fast {
 			every = statusFast
 		}
+		login := m.Logins.Get(l.Serial)
+		refused := !bs.refusedAt.IsZero() && now.Sub(bs.refusedAt) < loginRetry && login.User+":"+login.Pass == bs.refusedPass
 		wantStatus := bs.askedStatus.IsZero() || now.Sub(bs.askedStatus) >= every-pollSlack
-		wantClients := bs.askedClients.IsZero() || now.Sub(bs.askedClients) >= clientsEvery-pollSlack
+		wantClients := !refused && (bs.askedClients.IsZero() || now.Sub(bs.askedClients) >= clientsEvery-pollSlack)
 		if !wantStatus && !wantClients {
 			continue
 		}
@@ -71,14 +79,25 @@ func (m *Manager) poll(now time.Time) {
 			bs.askedClients = now
 		}
 		bs.inFlight = true
-		api, id, watch := m.api(rt.info.Peer, l.Serial), l.ID, wantClients && fast
+		api, id, watch, serial := m.api(rt.info.Peer, l.Serial), l.ID, wantClients && fast, l.Serial
 		m.Go(func() {
 			var st, cl json.RawMessage
 			var errS, errC error
-			if wantStatus {
+			if wantStatus && !refused {
 				st, errS = api.Get("/api/status")
 			}
-			if wantClients {
+			var con json.RawMessage
+			var conAt time.Time
+			if wantStatus && (refused || loginRefused(errS)) {
+				_ = m.withConsole(serial, func(talk talkFunc) error {
+					_, raw, err := readStatus(talk)
+					if err == nil {
+						con, conAt = raw, m.Now()
+					}
+					return err
+				})
+			}
+			if wantClients && !loginRefused(errS) {
 				path := "/api/clients"
 				if watch {
 					path += "?watch=1"
@@ -99,13 +118,20 @@ func (m *Manager) poll(now time.Time) {
 					bs.err, bs.wrongPass = err.Error(), IsUnauthorized(err)
 				}
 			}
-			if wantStatus {
+			if con != nil {
+				bs.status, bs.statusAt, bs.summary = con, conAt, ParseBoardStatus(con).Summarize()
+			}
+			if loginRefused(errS) || loginRefused(errC) {
+				bs.refusedAt, bs.refusedPass = at, login.User+":"+login.Pass
+			}
+			if wantStatus && !refused {
 				note(errS)
 				if errS == nil {
+					bs.refusedAt = time.Time{}
 					bs.status, bs.statusAt, bs.summary = st, at, ParseBoardStatus(st).Summarize()
 				}
 			}
-			if wantClients {
+			if wantClients && !loginRefused(errS) {
 				note(errC)
 				if errC == nil {
 					if c := ParseClients(cl); c != nil {
@@ -153,7 +179,7 @@ func (m *Manager) RefreshNow(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if bs := m.boards[id]; bs != nil {
-		bs.askedStatus, bs.askedClients = time.Time{}, time.Time{}
+		bs.askedStatus, bs.askedClients, bs.refusedAt = time.Time{}, time.Time{}, time.Time{}
 	}
 }
 

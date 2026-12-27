@@ -13,9 +13,11 @@ import { sha256 } from "../crypto.js";
 import { exec, one } from "../db.js";
 import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
-import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
+import { giveRefusedLogins, phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { deliverShare } from "../services/policy.js";
 import { atHello } from "../services/addressing.js";
+import { atHello as setAtHello, noteDeviceConfig } from "../services/configsets.js";
+import { atHello as schedulesAtHello } from "../services/schedules.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
 import { onConfirmDelivered } from "../services/arm.js";
@@ -73,6 +75,8 @@ class AgentSession {
   private welcomed = false;
   private closed = false;
   private lastSeq: number | null = null;
+  /** The device's own time of the last report stored. */
+  private lastTime = 0;
   /** devices.connected_at as this connection's `hello` set it: a newer connection of the phone sets another. */
   private connectedAt: string | null = null;
   /** What the server's log calls it: "router" (platform openwrt) once `hello` said so, else "device". */
@@ -151,9 +155,11 @@ class AgentSession {
         return;
       }
       case "tel": {
-        // a resend of something already stored; far below means the app's counter was reset (reinstall): take it
-        if (this.lastSeq !== null && m.seq <= this.lastSeq && this.lastSeq - m.seq < 1000) return;
+        // a resend of something already stored: not when it is far below (a reinstalled app) or newer than the last one
+        // stored (a router that could not save its counter: a full flash, a power cut)
+        if (this.lastSeq !== null && m.seq <= this.lastSeq && this.lastSeq - m.seq < 1000 && m.time <= this.lastTime) return;
         this.lastSeq = m.seq;
+        this.lastTime = m.time;
         const res = await ctx.ingest.enqueue(this.deviceId, () => ctx.ingest.ingest(this.deviceId, m, true));
         await exec(ctx.db, "UPDATE devices SET last_seq = $2 WHERE id = $1", [this.deviceId, m.seq]);
         void ctx.live.pushDevice(this.deviceId);
@@ -162,6 +168,8 @@ class AgentSession {
         // per-network Tailscale nodes (every live report, none included: episodes end when a node is not reported) and
         // their automatic login (tsnodes.ts), never awaited here
         tsNodes(ctx).onTelemetry(this.deviceId, m.ts ?? []);
+        void giveRefusedLogins(ctx.db, ctx.ring, ctx.agents, this.deviceId, m.rc32, ctx.log)
+          .catch((e) => ctx.log?.warn({ err: e, deviceId: this.deviceId }, "giving a unit's login failed"));
         return;
       }
       case "tel.batch": {
@@ -185,6 +193,8 @@ class AgentSession {
             if (stored) {
               await audit(ctx.db, { userId: null, action: "device.config.local", targetType: "device", targetId: this.deviceId,
                 summary: `configuration changed on the ${this.word}` });
+              // a change of its config set's items is drift, put back at the next round (CONFIG-SETS.md 1.4)
+              background(ctx.log, "config set drift check failed", noteDeviceConfig(ctx, this.deviceId), { deviceId: this.deviceId });
             }
           }
         } else if (m.kind === "rc32.prepared" || m.kind === "rc32.config.changed") {
@@ -213,14 +223,14 @@ class AgentSession {
     }
     this.conn.caps = m.caps;
     // the device may have been removed (or its token replaced) since the upgrade
-    const row = await one<{ name: string; last_seq: number | null; connected_at: string; platform: string }>(ctx.db,
+    const row = await one<{ name: string; last_seq: number | null; last_time: number | null; connected_at: string; platform: string }>(ctx.db,
       `UPDATE devices SET online = true, connected_at = now(), last_seen_at = now(), app_version = $2, app_code = $3,
               model = coalesce($4, model), android = coalesce($5, android), root = coalesce($6, root), caps = $7,
-              os = coalesce($9, os), arch = coalesce($10, arch)
-        WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, connected_at::text AS connected_at, platform`,
+              os = coalesce($9, os), arch = coalesce($10, arch), mac = coalesce($11, mac)
+        WHERE id = $1 AND deleted_at IS NULL AND token_hash = $8 RETURNING name, last_seq, (last_tel->>'time')::float8 AS last_time, connected_at::text AS connected_at, platform`,
       // the platform is the enrollment's: a hello never changes it (it decides who may get Tailscale keys)
       [this.deviceId, m.app.version, m.app.code ?? null, m.device.model ?? null, m.device.android ?? null, m.device.root ?? null, m.caps,
-        this.tokenHash, m.device.os ?? null, m.device.arch ?? null]);
+        this.tokenHash, m.device.os ?? null, m.device.arch ?? null, m.device.mac?.toLowerCase() ?? null]);
     if (!row) {
       this.socket.close(4001, "revoked");
       return;
@@ -234,6 +244,7 @@ class AgentSession {
     }
     ctx.agents.removePending(this.conn);
     this.lastSeq = row.last_seq;
+    this.lastTime = row.last_time ?? 0;
     this.connectedAt = row.connected_at;
     this.registered = true;
     ctx.agents.add(this.conn);
@@ -253,10 +264,15 @@ class AgentSession {
     // fetch the config when the server's copy is not the phone's
     const latest = await one<{ rev: string }>(ctx.db, "SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [this.deviceId]);
     const deviceId = this.deviceId;
-    // then its networks into its address block (ADDRESS-PLAN.md), then its access policy share when the applied
-    // policy has one it doesn't have yet (it was offline)
+    // then its networks into its address block (ADDRESS-PLAN.md), then its config set (CONFIG-SETS.md 1.4) and the
+    // schedule edges it missed, then its access policy share when the applied policy has one it doesn't have yet (it
+    // was offline)
     const deliver = () => atHello(ctx, deviceId)
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "address plan failed"))
+      .then(() => setAtHello(ctx, deviceId))
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "config set sync failed"))
+      .then(() => schedulesAtHello(ctx, deviceId))
+      .catch((e) => ctx.log.warn({ err: e, deviceId }, "schedule catch-up failed"))
       .then(() => deliverShare(ctx, deviceId, m.caps))
       .catch((e) => ctx.log.warn({ err: e, deviceId }, "access policy share failed"));
     if (m.caps.includes("config") && (!latest || (m.configRev && latest.rev !== m.configRev))) {

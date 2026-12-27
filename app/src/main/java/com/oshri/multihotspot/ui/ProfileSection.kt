@@ -61,8 +61,16 @@ fun ProfileSection(config: HotspotConfig, editing: String, dirty: Boolean, busy:
 
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Edit profile")
-            Box(Modifier.weight(1f))
+            Box(Modifier.weight(1f)) {
+                SectionLabel(
+                    "Edit profile",
+                    "Tap a profile to edit it. A profile holds the hotspot settings below: Wi-Fi name, channel, max devices, radio " +
+                        "settings and engine. The networks and their passwords are shared by all profiles.\n\n" +
+                        "In use (the one the hotspot runs, with the hotspot icon): \"${inUse?.name ?: ""}\", chosen in the Status tab or the " +
+                        "widget. Its saved settings take effect when you tap Apply changes, or at the next start. Saving another " +
+                        "profile changes nothing until you choose it.",
+                )
+            }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Profile actions") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -103,13 +111,6 @@ fun ProfileSection(config: HotspotConfig, editing: String, dirty: Boolean, busy:
                 )
             }
         }
-        Text(
-            "Tap a profile to edit it. In use (the one the hotspot runs): \"${inUse?.name ?: ""}\", " +
-                "chosen in the Status tab or the widget. A profile holds the hotspot settings below: Wi-Fi name, " +
-                "channel, max devices, radio settings and engine. The networks and their passwords are shared by all profiles.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     nameEdit?.let { edit ->

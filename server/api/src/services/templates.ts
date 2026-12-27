@@ -5,7 +5,7 @@
  * one per unit). The secrets it may carry (the Wi-Fi uplink password, the LoRa link key) are kept encrypted like the
  * other node secrets and shown masked.
  */
-import { leafPaths, SECRET_MASK, sendablePath, templatePathProblem, TEMPLATE_SECRET_PATHS, type NodeTemplate } from "@segap/shared";
+import { leafPaths, SECRET_MASK, sendablePath, setPath, templatePathProblem, TEMPLATE_SECRET_PATHS, type NodeTemplate } from "@segap/shared";
 import { decryptSecrets, encryptSecrets, maskSecrets, unmaskSecrets, type KeyRing, type SecretPath } from "../crypto.js";
 import { iso, many, one, type Queryable } from "../db.js";
 import { badRequest } from "../http.js";
@@ -62,7 +62,9 @@ export async function templateClear(db: Queryable, ring: KeyRing, id: string): P
 
 /** Creates or replaces a template ([id] given: replaces; masked secrets keep the stored ones). */
 export async function saveTemplate(db: Queryable, ring: KeyRing, body: { name: string; description?: string | null; config: J }, userId: string, id?: string): Promise<NodeTemplate> {
-  let config = body.config;
+  // nested form: a dotted key is the same setting, and the secrets' paths only see nested ones
+  let config: J = {};
+  for (const [path, v] of leafPaths(body.config)) setPath(config, path, v);
   if (id) {
     const prev = await templateClear(db, ring, id);
     if (!prev) throw badRequest("no such template");

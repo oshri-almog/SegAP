@@ -18,9 +18,10 @@ M.Proto = 1
 -- "node.sign": node.http passes X-HLR-Auth through and returns the X-HLR-* answer headers (HaLowRouter signed management).
 -- HaLowRouter 1.10 (sg.relay): "node.tunnel", "node.confirm", "node.blob".
 -- "acl": the access policy's share (the config key acl) is enforced, and tel carries what was applied. "addressing": the
--- config key addressing is kept and new networks take their subnet from its block.
+-- config key addressing is kept and new networks take their subnet from its block. "radio.auto24": channel 0 (automatic)
+-- and keepWidth24 (the width as the radio is set) on 2.4 GHz.
 M.Caps = { "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "node.tunnel", "node.confirm",
-	"node.blob", "openwrt", "usb-boards", "uplinks", "acl", "addressing" }
+	"node.blob", "openwrt", "usb-boards", "uplinks", "acl", "addressing", "radio.auto24" }
 M.RemovedMessage = "This router was removed from the management server: enroll it again"
 local DefaultIntervalS, DefaultWatchIntervalS, DefaultReqTimeoutMs = 60, 5, 15000
 local MaxBatchItems, MaxBatchBytes = 300, 1000000
@@ -170,7 +171,7 @@ end
 
 function M.deviceJSON(d, version, withApp)
 	local o = json.obj({ { "platform", "openwrt" }, { "name", strOrNil(d.name, 80) }, { "model", strOrNil(d.model, 80) },
-		{ "os", strOrNil(d.os, 120) }, { "arch", strOrNil(d.arch, 40) } })
+		{ "os", strOrNil(d.os, 120) }, { "arch", strOrNil(d.arch, 40) }, { "mac", strOrNil(d.mac, 17) } })
 	if withApp then
 		json.set(o, "appVersion", clip(version, 20))
 		json.set(o, "appCode", 0)
@@ -734,7 +735,11 @@ local function readTrim(sys, p)
 end
 
 function Host:device()
-	if self.dev then return self.dev end
+	if self.dev then
+		-- the LAN MAC again while it isn't known (the LAN may not be up yet at boot)
+		if (self.dev.mac or "") == "" then self.dev.mac = collect.lanMAC(self.sys) end
+		return self.dev
+	end
 	local sys = self.sys
 	local d = { name = readTrim(sys, "/proc/sys/kernel/hostname"), model = readTrim(sys, "/tmp/sysinfo/model") }
 	local rel = {}
@@ -748,6 +753,8 @@ function Host:device()
 	d.arch = rel.DISTRIB_ARCH or ""
 	if d.model == "" then d.model = readTrim(sys, "/tmp/sysinfo/board_name") end
 	if d.name == "" then d.name = d.model end
+	-- the LAN MAC: the server names the router's Tailscale machines with its last four hex digits
+	d.mac = collect.lanMAC(sys)
 	self.dev = d
 	return d
 end

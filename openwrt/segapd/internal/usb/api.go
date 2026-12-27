@@ -167,6 +167,12 @@ func IsUnauthorized(err error) bool {
 	return ok && e.Kind == "unauthorized"
 }
 
+// loginRefused: the login is wrong, or the board no longer listens to this address after too many wrong ones.
+func loginRefused(err error) bool {
+	e, ok := err.(*APIError)
+	return ok && (e.Kind == "unauthorized" || e.Code == 429)
+}
+
 // API is one board's HTTP API. Host is only ever the address of the board at the other end of an up link (an
 // IPv4 literal from the USB loop), so the login only goes to the board on the router's own USB port.
 type API struct {

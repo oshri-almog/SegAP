@@ -47,6 +47,7 @@ import {
   reclaimDone, reclaimFailed, reclaimGiveUp, reclaimStillOnline, selfIds, shouldUnpause, classifyNeedsLogin, decideRelogin,
   type NodeLookup, type PhoneRow, type SelfIds, type TsRow,
 } from "./logic.js";
+import { shortName, type Machine } from "./machines.js";
 import * as store from "./store.js";
 import { mintLoginKey, TsApiError, type ApiDevice, type ApiPolicy, type TailscaleApi, type TsCred } from "./tsapi.js";
 import { redactSecrets, type IpnStatus, type KeyLoginResult, type PeerStatus } from "./types.js";
@@ -70,6 +71,10 @@ export interface TailscaleService {
   writePolicy(text: string, etag: string): Promise<{ etag: string }>;
   /** The tailnet's machines with their addresses, tags and owner (cached 30 s). */
   policyMachines(): Promise<{ name: string; ips: string[]; tags: string[]; owner: string | null }[]>;
+  /** Every machine with its routes (read now), for SegAP's machines (services/machines.ts); canAct: renames and removals are possible. */
+  segapMachineList(): Promise<{ machines: Machine[]; canAct: boolean; canWritePolicy: boolean }>;
+  /** Approves [routes] of a machine (its approved routes become exactly these). */
+  approveRoutes(a: Actor, nodeId: string, routes: string[]): Promise<void>;
   login(a: Actor, b: TsLoginBody): Promise<TsLoginResult>;
   logout(a: Actor, b: TsLogoutBody): Promise<TsStatus>;
   resume(a: Actor): Promise<TsStatus>;
@@ -1295,6 +1300,33 @@ class Service implements TailscaleService {
     if (!cred || !apiAbility(row, this.now()).canRead) return [];
     const { list } = await this.apiDeviceList(cred, false, this.now());
     return list.map((d) => ({ name: d.name, ips: d.addresses ?? [], tags: d.tags ?? [], owner: d.tags && d.tags.length > 0 ? null : d.user || null }));
+  }
+
+  async segapMachineList(): Promise<{ machines: Machine[]; canAct: boolean; canWritePolicy: boolean }> {
+    const row = await this.loadRow();
+    const a = apiAbility(row, this.now());
+    const cred = this.credOf(row);
+    if (!cred || !a.canRead) return { machines: [], canAct: false, canWritePolicy: false };
+    const list = await this.apiDo("list the tailnet's machines with their routes", () => this.api.listDevices(cred, { all: true }));
+    return {
+      canAct: a.canAct,
+      canWritePolicy: a.canWritePolicy,
+      machines: list.map((d) => ({
+        nodeId: d.nodeId, name: shortName(d.name), tags: d.tags ?? [], online: d.connectedToControl ?? false,
+        lastSeen: d.lastSeen ?? null, owner: d.tags && d.tags.length > 0 ? null : d.user || null,
+        advertisedRoutes: d.advertisedRoutes ?? [], enabledRoutes: d.enabledRoutes ?? [],
+      })),
+    };
+  }
+
+  async approveRoutes(a: Actor, nodeId: string, routes: string[]): Promise<void> {
+    return this.guard(async () => {
+      const { cred, dev } = await this.target(nodeId);
+      if (dev.isExternal) throw stateError(SHARED_IN);
+      await this.apiDo("approve a machine's routes", () => this.api.setRoutes(cred, dev.nodeId, routes));
+      this.invalidateDevices();
+      await this.auditDevice(a, "tailscale.device.routes", `approved the routes ${routes.join(", ")} of ${this.nameOf(dev)}`, dev);
+    });
   }
 
   async devices(reqIp: string, refresh: boolean): Promise<TsDevicesResponse> {

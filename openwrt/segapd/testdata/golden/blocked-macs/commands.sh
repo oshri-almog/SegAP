@@ -93,6 +93,12 @@ table inet segap {
 }
 EOF
 nft -f /tmp/segap/segap.nft
+cat > /etc/segap-wifi/segap-2g.psk <<'EOF'
+vlanid=1 00:00:00:00:00:00 password-g1-10
+EOF
+cat > /etc/segap-wifi/segap-2g.vlan <<'EOF'
+1 segap-2g-v1
+EOF
 cat > /etc/segap/radio-orig.json <<'EOF'
 {
   "radio0": {
@@ -114,6 +120,8 @@ set wireless.segap_ap_2g.isolate='1'
 set wireless.segap_ap_2g.encryption='psk2'
 set wireless.segap_ap_2g.key='password-g1-10'
 set wireless.segap_ap_2g.dynamic_vlan='2'
+set wireless.segap_ap_2g.wpa_psk_file='/etc/segap-wifi/segap-2g.psk'
+set wireless.segap_ap_2g.vlan_file='/etc/segap-wifi/segap-2g.vlan'
 set wireless.segap_ap_2g.macfilter='deny'
 add_list wireless.segap_ap_2g.maclist='aa:bb:cc:dd:ee:01'
 add_list wireless.segap_ap_2g.maclist='aa:bb:cc:dd:ee:02'

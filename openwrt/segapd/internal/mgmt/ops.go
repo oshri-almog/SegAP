@@ -49,7 +49,8 @@ type Host interface {
 	BoardLogin(serial string) (string, string)
 	SetBoardLogin(serial, user, pass string) error
 	HTTP(method, host string, port int, path string, headers [][2]string, body []byte, timeout time.Duration) (*usb.Head, []byte, error)
-	TsAuthKey(group, key string, until time.Time) (string, error)
+	// TsAuthKey logs network group's node in with key; hostname ("": none) is its machine name from now on.
+	TsAuthKey(group, key, hostname string, until time.Time) (string, error)
 	// TsLogout signs the node out; it returns the node's Tailscale node ID when known.
 	TsLogout(group string, until time.Time) (string, error)
 	BoardSerials() []string

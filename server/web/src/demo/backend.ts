@@ -41,6 +41,8 @@ import {
 import { bestAp, coverage, recommendations, track } from "./geo";
 import { DemoJobs } from "./jobs";
 import { DemoAddressing } from "./addressing";
+import { DemoConfigSets } from "./configsets";
+import { DemoMachines } from "./machines";
 import { DemoPolicy } from "./policy";
 import { hash32, unit } from "./random";
 import { phoneSeries, unitSeries } from "./series";
@@ -63,6 +65,13 @@ import { type DemoPending, type PhoneModel, type Revision, type UnitModel, type 
 export interface Answer {
   status: number;
   body: unknown;
+}
+
+/** a newer than b: numbers compared part by part, as the router's Software card does (0.9.2-1 > 0.9.1-1). */
+function newerVersion(a: string, b: string): boolean {
+  const pa = a.split(/[.-]/).map(Number), pb = b.split(/[.-]/).map(Number);
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) if (pa[i] !== pb[i]) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  return pa.length > pb.length;
 }
 
 const ok = (body: unknown): Answer => ({ status: 200, body });
@@ -105,14 +114,32 @@ export class DemoBackend {
   policy: DemoPolicy;
   /** The address plan (the pool, each device's block, renumbering). */
   addressing: DemoAddressing;
+  /** SegAP's machines in the tailnet (names, cleanup, routes). */
+  machines: DemoMachines;
+  /** The global configuration: config sets, HaLow meshes, schedules, bulk actions. */
+  configSets: DemoConfigSets;
 
   constructor(now: number = Date.now()) {
     this.world = createWorld(now);
     this.tailnet = createTailnet(this.world, now);
     this.jobs = new DemoJobs(this.world, now);
     const audit = (a: string, tt: string | null, ti: string | null, summary: string, details?: unknown) => void this.audit(a, tt, ti, summary, details ?? null);
-    this.policy = new DemoPolicy(this.world, this.tailnet, audit, (p) => void this.pushPhone(p), now);
     this.addressing = new DemoAddressing(this.world, audit, (p) => void this.pushPhone(p), () => this.policy.reapply());
+    // before the access policy: the devices already carry their set's items when the policy's shares are worked out
+    this.configSets = new DemoConfigSets(
+      this.world,
+      this.jobs,
+      audit,
+      (p, config, comment) => {
+        const next = this.addressing.keepAddressing(p.id, this.policy.keepShare(p.id, config));
+        storeRevision(this.world, p, next, "server", comment, "from its config set");
+        this.pushPhone(p);
+      },
+      (x) => void this.pushUnit(x),
+      now,
+    );
+    this.policy = new DemoPolicy(this.world, this.tailnet, audit, (p) => void this.pushPhone(p), now);
+    this.machines = new DemoMachines(this.world, this.tailnet, () => (this.addressing.settings.enabled ? this.addressing.settings.pool : null), audit);
     this.world.jobOf = (id) => this.jobs.jobOf(id);
   }
 
@@ -173,6 +200,21 @@ export class DemoBackend {
           return this.policy.handle(m, seg.slice(1), b);
         case "addressing":
           return this.addressing.handle(m, seg.slice(1), b);
+        case "config-sets":
+          return this.configSets.handleSets(m, seg.slice(1), b);
+        case "meshes":
+          return this.configSets.handleMeshes(m, seg.slice(1), b);
+        case "halow-networks":
+          return m === "GET" ? this.configSets.halowNetworks() : notFound();
+        case "bulk":
+          return m === "POST"
+            ? this.configSets.bulk(b, (p, change, what) => {
+                const next = clone(p.config);
+                change(next);
+                storeRevision(this.world, p, next, "device", null, what);
+                this.pushPhone(p);
+              })
+            : notFound();
       }
       return notFound(`no route ${m} ${path}`);
     } catch (e) {
@@ -289,8 +331,8 @@ export class DemoBackend {
       const cur = p.history[0]!;
       if (str(b, "baseRev") !== cur.rev) return fail(409, "conflict", "the configuration changed on the phone; reload and edit again", { rev: cur.rev });
       if (!isObj(b["config"])) return invalid("config must be an object");
-      // the access policy's share and the address plan's block stay as the server set them (not edited per device)
-      const next = this.addressing.keepAddressing(p.id, this.policy.keepShare(p.id, unmasked("device", b["config"], p.config)));
+      // the access policy's share, the address plan's block and the config set's items stay as the server set them (not edited per device)
+      const next = this.addressing.keepAddressing(p.id, this.policy.keepShare(p.id, this.configSets.keepSet(p, unmasked("device", b["config"], p.config))));
       const problems: string[] = [];
       for (const g of Array.isArray(next["groups"]) ? (next["groups"] as Body[]) : []) {
         const pw = String(g["password"] ?? "");
@@ -305,6 +347,7 @@ export class DemoBackend {
     }
     if (sub === "config/history" && m === "GET") return ok({ revisions: p.history.map(revisionSummary) });
     if (sub === "acl" && m === "GET") return this.policy.deviceShare(p);
+    if (sub === "config-set" && (m === "GET" || m === "PUT")) return this.configSets.deviceSet(m, p, b);
     if (seg[2] === "config" && seg[3] === "history" && seg[4] && m === "GET") {
       const r = this.revision(p.history, seg[4]);
       return r ? ok(revisionView("device", r, q.get("secrets") === "1")) : notFound("no such revision");
@@ -362,18 +405,25 @@ export class DemoBackend {
       return ok({ text: phoneLog(p, q.get("kind") ?? "app", Number(q.get("lines")) || 300) });
     }
     if (sub === "software" || sub === "software/status" || sub === "software/upgrade") {
-      // a router's SegAP software (routes/software.ts): the demo's routers list one newer release and upgrade at once
+      // a router's SegAP software (routes/software.ts): the demo's routers list the latest releases (newest first, as
+      // GitHub does) and upgrade to a newer one at once
       if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
       if (!p.online) return fail(423, "offline", "the device is not connected");
-      const release = { version: "0.6.0-1", name: "SegAP for OpenWrt 0.6.0-1", prerelease: true, published: "2026-12-23T08:00:00Z" };
+      const releases = [
+        { version: "0.9.2-1", name: "SegAP for OpenWrt 0.9.2-1", prerelease: true, published: "2026-12-25T13:45:41Z" },
+        { version: "0.9.1-1", name: "SegAP for OpenWrt 0.9.1-1", prerelease: true, published: "2026-12-24T20:46:28Z" },
+        { version: "0.9.0-1", name: "SegAP for OpenWrt 0.9.0-1", prerelease: true, published: "2026-12-24T18:29:52Z" },
+      ];
+      const newer = releases.find((r) => newerVersion(r.version, p.appVersion));
       const status = { running: false, current: p.appVersion, edition: "full", ...(p.lastUpgrade ? { result: p.lastUpgrade } : {}) };
       if (sub === "software" && m === "GET")
         return ok({ supported: true, version: p.appVersion, status, releasesError: null,
-          releases: { current: p.appVersion, edition: "full", releases: [release], ...(p.appVersion !== release.version ? { newer: release.version } : {}) } });
+          releases: { current: p.appVersion, edition: "full", releases, ...(newer ? { newer: newer.version } : {}) } });
       if (sub === "software/status" && m === "GET") return ok(status);
       if (sub === "software/upgrade" && m === "POST") {
         const v = str(b, "version") ?? "";
-        if (v !== release.version) return invalid(`there is no release ${v}`);
+        if (!releases.some((r) => r.version === v)) return invalid(`there is no release ${v}`);
+        if (!newerVersion(v, p.appVersion)) return invalid(`${v} is not newer than ${p.appVersion}`);
         p.lastUpgrade = { ok: true, from: p.appVersion, to: v, message: `segap ${p.appVersion} -> ${v}: done` };
         p.appVersion = v;
         return ok({ phase: "started", version: v, from: p.lastUpgrade.from, edition: "full", files: [] });
@@ -461,6 +511,7 @@ export class DemoBackend {
       return null;
     };
     if (sub === "" && m === "GET") return ok(nodeDetail(w, x));
+    if (sub === "config-set" && (m === "GET" || m === "PUT")) return this.configSets.nodeSet(m, x, b);
     if (sub === "" && m === "DELETE") return demoRefusal("units can't be forgotten in the demo");
     if (sub === "" && m === "PATCH") {
       if (isObj(b["credentials"])) {
@@ -650,7 +701,7 @@ export class DemoBackend {
       }
       if (action === "log") return ok({ lines: unitLog(x) });
       if (action === "fwup-check" || action === "fwup-status") {
-        const latest = x.mgmt ? "1.9.1" : "1.8.1";
+        const latest = "1.10.1"; // the release channel's newest, HaLowRouter v1.10.1
         return ok({ ok: true, installed: x.fw, current: x.fw, latest, newer: x.fw !== latest, checked_s: 4, state: "idle", done: 0, total: 0, error: "", installing: "",
           pending_verify: false, remaining_s: 0 });
       }
@@ -797,6 +848,7 @@ export class DemoBackend {
     }
     const site = w.sites.find((s) => s.id === seg[1]);
     if (!site) return notFound("no such site");
+    if (seg[2] === "config-set" && m === "PUT") return this.configSets.siteSetRoute(site.id, b);
     if (m === "PATCH") {
       if (typeof b["name"] === "string" && b["name"].trim()) site.name = b["name"].trim().slice(0, 80);
       if (typeof b["notes"] === "string") site.notes = b["notes"].slice(0, 2000);
@@ -902,8 +954,10 @@ export class DemoBackend {
       if (path === "devices") return ok(tailnetDevices(this.world, t));
       if (path === "credentials") return ok(t.credentials);
       if (path === "funnel") return ok(this.funnelStatus());
+      if (path === "segap-machines") return ok(this.machines.view());
       return notFound();
     }
+    if (path === "segap-machines/tidy" && m === "POST") return this.machines.tidy(b);
     if (path === "funnel" && m === "PUT") {
       if (!["off", "on", "auto"].includes(String(b["mode"]))) return invalid("mode: expected off, on or auto");
       if (b["mode"] !== "auto") return demoRefusal("public enrollment (Tailscale Funnel) stays automatic in the demo");

@@ -497,3 +497,163 @@ func TestADownInterfaceIsBroughtUp(t *testing.T) {
 		t.Fatalf("%s", r.calls())
 	}
 }
+
+// A board that is the router and holds a lease but stops answering (seen on a GL-AXT1800: an RC32 restarted and its
+// USB network stayed silent for hours while the link said "up"): after BoardSilent the link starts over, then again
+// after a doubling wait while it stays silent; answering again resets the wait.
+func TestSilentBoardRestartsTheLink(t *testing.T) {
+	r := newRig(t)
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	answers := true
+	r.f.OnQuery = func(argv []string) (string, bool) {
+		if argv[0] == "ping" && argv[len(argv)-1] == "192.168.172.1" {
+			return "", answers
+		}
+		return "", false
+	}
+	r.pass(c)
+	r.udhcpcRuns("u1", "eth1", "1000")
+	r.m.Dhcp(bound("eth1", "192.168.172.100", "192.168.172.1"))
+	r.pass(c)
+	expectState(t, r.link("u1"), "up", "")
+	// It answers pings: up for as long as it does.
+	for i := 0; i < 12; i++ {
+		r.clk.advance(PingEvery)
+		r.pass(c)
+	}
+	expectState(t, r.link("u1"), "up", "")
+	// Silent: still up until BoardSilent has passed, then the link starts over (the DHCP client killed and started).
+	answers = false
+	r.clk.advance(BoardSilent - PingEvery)
+	r.pass(c)
+	expectState(t, r.link("u1"), "up", "")
+	r.f.Reset()
+	r.clk.advance(PingEvery)
+	r.pass(c)
+	if !r.has("kill 1000") {
+		t.Fatalf("the silent board's link was not started over:\n%s", r.calls())
+	}
+	expectState(t, r.link("u1"), "starting", "")
+	if l := r.link("u1"); l.ID != "u1" || l.Iface != "eth1" {
+		t.Fatalf("the restarted link lost its identity: %+v", l)
+	}
+	// The next pass takes the interface over again with a new DHCP client.
+	r.f.Reset()
+	r.pass(c)
+	if !r.has("/sbin/udhcpc -i eth1") {
+		t.Fatalf("no new DHCP client:\n%s", r.calls())
+	}
+	// A new lease from a board that still doesn't answer pings: the second restart waits 2 x BoardRestart.
+	r.udhcpcRuns("u1", "eth1", "1001")
+	r.m.Dhcp(bound("eth1", "192.168.172.100", "192.168.172.1"))
+	r.pass(c)
+	r.f.Reset()
+	r.clk.advance(BoardSilent + PingEvery)
+	r.pass(c)
+	if r.has("kill 1001") {
+		t.Fatal("restarted again before the doubled wait")
+	}
+	r.clk.advance(2*BoardRestart - BoardSilent)
+	r.pass(c)
+	if !r.has("kill 1001") {
+		t.Fatalf("not restarted after the doubled wait:\n%s", r.calls())
+	}
+	// It answers again after the next lease: the count starts over.
+	r.pass(c)
+	r.udhcpcRuns("u1", "eth1", "1002")
+	r.m.Dhcp(bound("eth1", "192.168.172.100", "192.168.172.1"))
+	answers = true
+	r.pass(c)
+	r.clk.advance(PingEvery)
+	r.pass(c)
+	expectState(t, r.link("u1"), "up", "")
+	if n := r.m.links["u1"].silentRestarts; n != 0 {
+		t.Fatalf("silent restarts %d after the board answered again", n)
+	}
+}
+
+// A neighbour entry counts as an answer (no ping needed).
+func TestBoardSeenByNeighbourEntry(t *testing.T) {
+	r := newRig(t)
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	r.f.OnQuery = func(argv []string) (string, bool) {
+		if argv[0] == "ip" && len(argv) > 1 && argv[1] == "neigh" {
+			return "192.168.172.1 lladdr 02:00:5e:10:20:31 REACHABLE\n", true
+		}
+		return "", false // no ping answers
+	}
+	r.pass(c)
+	r.udhcpcRuns("u1", "eth1", "1000")
+	r.m.Dhcp(bound("eth1", "192.168.172.100", "192.168.172.1"))
+	r.pass(c)
+	for i := 0; i < 20; i++ {
+		r.clk.advance(PingEvery)
+		r.pass(c)
+	}
+	expectState(t, r.link("u1"), "up", "")
+}
+
+// Every restart of a board brings its interface back with a new index: the records of the gone ones are dropped,
+// and the state file stays the same from pass to pass (it was rewritten, and logged, every pass).
+func TestReEnumeratedBoardsLeaveNoRecords(t *testing.T) {
+	r := newRig(t)
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	for i, idx := range []int{7, 8, 9, 10} {
+		if i > 0 {
+			r.unplug("1-1")
+			r.pass(c)
+		}
+		r.board("1-1", serialA, ProductNet, "eth1", idx)
+		r.pass(c)
+	}
+	if len(r.m.orig) != 1 {
+		t.Fatalf("records %v, want only eth1/10", r.m.orig)
+	}
+	if _, ok := r.m.orig["eth1/10"]; !ok {
+		t.Fatalf("records %v", r.m.orig)
+	}
+	// Two records with one name (a board back under its old name before the old record was pruned): a stable order.
+	r.m.orig["eth1/3"] = &sysctls{Iface: "eth1", Ifindex: 3, RpFilter: "1"}
+	r.f.Files["/sys/class/net/eth1/ifindex"] = []byte("10\n")
+	r.m.savedState = ""
+	r.m.saveState()
+	first := r.m.savedState
+	for i := 0; i < 20; i++ {
+		r.m.savedState = ""
+		r.m.saveState()
+		if r.m.savedState != first {
+			t.Fatalf("state differs between passes:\n%s\n%s", first, r.m.savedState)
+		}
+	}
+}
+
+// A STALE neighbour entry is no answer for a board that is the router: it is pinged, and silent it is restarted.
+func TestStaleNeighbourIsNoAnswer(t *testing.T) {
+	r := newRig(t)
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	c := r.cfg(cfgWith(rc32Link("u1", serialA, ""), ""))
+	pinged := 0
+	r.f.OnQuery = func(argv []string) (string, bool) {
+		if argv[0] == "ip" && len(argv) > 1 && argv[1] == "neigh" {
+			return "192.168.172.1 lladdr 02:00:5e:10:20:31 STALE\n", true
+		}
+		if argv[0] == "ping" {
+			pinged++
+		}
+		return "", false
+	}
+	r.pass(c)
+	r.udhcpcRuns("u1", "eth1", "1000")
+	r.m.Dhcp(bound("eth1", "192.168.172.100", "192.168.172.1"))
+	r.pass(c)
+	r.f.Reset()
+	for i := 0; i < 6; i++ {
+		r.clk.advance(PingEvery)
+		r.pass(c)
+	}
+	if pinged == 0 || !r.has("kill 1000") {
+		t.Fatalf("pinged %d; calls:\n%s", pinged, r.calls())
+	}
+}

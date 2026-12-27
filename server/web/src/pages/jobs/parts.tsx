@@ -2,10 +2,10 @@
 import { Alert, Anchor, Badge, Checkbox, Group, MultiSelect, Progress, Stack, Text, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconRoute } from "@tabler/icons-react";
 import {
-  JOB_KIND_LABELS, type GuardHit, type JobCounts, type JobKind, type JobSummary, type JobUnitState, type NodeSummary,
+  type GuardHit, type JobCounts, type JobKind, type JobSummary, type JobUnitState, type NodeSummary,
 } from "@segap/shared";
 import { Link } from "react-router";
-import { JOB_PHASE_LABEL, JOB_STATE_COLOR, UNIT_STATE_COLOR, UNIT_STATE_HELP, progressParts } from "../../lib/jobs";
+import { JOB_PHASE_LABEL, JOB_STATE_COLOR, UNIT_STATE_COLOR, UNIT_STATE_HELP, jobKindLabel, progressParts } from "../../lib/jobs";
 
 export function JobStateBadge({ job, size = "sm" }: { job: Pick<JobSummary, "state" | "phase" | "settled">; size?: string }) {
   const label = job.state === "running" ? JOB_PHASE_LABEL[job.phase] ?? job.phase : job.state;
@@ -28,7 +28,7 @@ export function JobStateBadge({ job, size = "sm" }: { job: Pick<JobSummary, "sta
 export function KindBadge({ kind }: { kind: JobKind }) {
   return (
     <Badge variant="light" color="gray" size="sm" tt="none">
-      {JOB_KIND_LABELS[kind]}
+      {jobKindLabel(kind)}
     </Badge>
   );
 }

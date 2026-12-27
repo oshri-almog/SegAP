@@ -211,6 +211,73 @@ export function parseStatus(raw: unknown): BoardStatus | null {
   };
 }
 
+/** A gateway a mesh member hears (`halow.mesh.gws[]`, HaLowRouter 1.3+ "Mesh with several gateways"). */
+export interface MeshHeard {
+  gw: number;
+  name: string | null;
+  ip: string | null;
+  mac: string | null;
+  /** It has internet: true, false, or null (not known). */
+  internet: boolean | null;
+  prio: number | null;
+  /** fresh, stale, selected, standby, unreachable, conflict, ignored. */
+  state: string | null;
+  ageS: number | null;
+}
+
+/** `halow.mesh` of a unit's GET /api/status (meshgwStatusJson), as the server uses it. */
+export interface MeshStatus {
+  role: "gw" | "point" | null;
+  /** A numbered gateway, or a point that follows several gateways. */
+  multi: boolean | null;
+  /** A gateway: its number (0: the only gateway) and priority. */
+  gwId: number | null;
+  prio: number | null;
+  /** A point: its gateway choice, the gateway it uses (number and address), the one chosen with Use (0: none). */
+  select: string | null;
+  selectedId: number | null;
+  selectedIp: string | null;
+  pinned: number | null;
+  heard: MeshHeard[];
+  /** The conflicts the unit reports, most severe first (their text), without outdated ones ([outdated]). */
+  conflicts: string[];
+}
+
+/**
+ * "A DHCP server at X ... does not announce itself" stays for 10 min after the unit saw X answer, also when X is a gateway
+ * that announces itself by now (gateways that start together: one's DHCP answers before its first announcement).
+ */
+function outdated(conflict: string, heard: MeshHeard[]): boolean {
+  const ip = /(?:\bDHCP server at|\bleased from) (\d+\.\d+\.\d+\.\d+)\b.*does not announce itself/.exec(conflict)?.[1];
+  return !!ip && heard.some((g) => g.ip === ip && g.gw > 0 && g.state !== "stale" && g.state !== "conflict");
+}
+
+/** `halow.mesh` of a raw status (null when the unit reports none: not in a mesh mode, or older firmware). */
+export function parseMeshStatus(raw: unknown): MeshStatus | null {
+  const m = obj(obj(obj(raw)?.["halow"])?.["mesh"]);
+  if (!m) return null;
+  const role = str(m["role"]);
+  const conflicts = arr(m["conflicts"]).map((c) => (typeof c === "string" ? c : str(obj(c)?.["text"]))).filter((c): c is string => !!c);
+  const top = str(m["conflict"]);
+  if (top && !conflicts.includes(top)) conflicts.unshift(top);
+  const heard = arr(m["gws"]).map(obj).filter((g): g is J => !!g && num(g["id"]) !== null).map((g) => ({
+    gw: num(g["id"])!, name: str(g["name"]), ip: addr(g["ip"]), mac: normMac(str(g["mac"])), internet: bool(g["inet"]), prio: num(g["prio"]),
+    state: str(g["state"]), ageS: num(g["age_s"]),
+  }));
+  return {
+    role: role === "gw" || role === "point" ? role : null,
+    multi: bool(m["multi"]),
+    gwId: num(m["gw_id"]),
+    prio: num(m["prio"]),
+    select: typeof m["select"] === "string" ? m["select"] : typeof m["select"] === "number" ? String(m["select"]) : null,
+    selectedId: num(m["selected_id"]) || null,
+    selectedIp: addr(m["selected"]),
+    pinned: num(m["pinned"]),
+    heard,
+    conflicts: conflicts.filter((c) => !outdated(c, heard)),
+  };
+}
+
 /** A GPS position worth storing: a fix, plausible coordinates, not older than [maxAgeS]. */
 export function gpsPosition(st: BoardStatus | null, maxAgeS = 120): { lat: number; lon: number } | null {
   const g = st?.gps;

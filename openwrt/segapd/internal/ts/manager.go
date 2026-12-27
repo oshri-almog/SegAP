@@ -151,6 +151,8 @@ type Manager struct {
 	factsKey   string
 	// router is the router-level node (router.go).
 	router routerNode
+	// hostnames are the network nodes' names from ts.authkey, by group id ("": the config's; naming.go).
+	hostnames map[string]string
 	// FileStorage is the config file's tailscaleStorage (the controller sets it): where the router node's checks
 	// look for SegAP storage before the first pass.
 	FileStorage func() string
@@ -485,7 +487,11 @@ func (m *Manager) specFor(g *config.Group, slot int) render.TsNode {
 	if b := m.usableBin(); b != nil {
 		ti.Daemon, ti.NoLogs, ti.NftOnly = b.Daemon, b.NoLogs, NftOnly(m.Sys)
 	}
-	return render.NewTsNode(g, slot, ti)
+	spec := render.NewTsNode(g, slot, ti)
+	if h := m.nodeHostname(g.ID); h != "" {
+		spec.Hostname = h // the management server's name (ts.authkey)
+	}
+	return spec
 }
 
 // runNode keeps a wanted node running and configured.
@@ -708,7 +714,7 @@ func (m *Manager) daemonUp(n *node, spec render.TsNode, b *Binary, now time.Time
 	}
 	_ = m.Sys.Remove(spec.Log)
 	_ = m.Sys.Remove(spec.Socket)
-	pid, err := m.Sys.Spawn(spec.DaemonArgv()...)
+	pid, err := m.Sys.SpawnLow(spec.DaemonArgv()...)
 	if err != nil {
 		n.err = "can't start tailscaled: " + err.Error()
 		n.nextTry = now.Add(NetRetry)
@@ -986,7 +992,7 @@ func (m *Manager) startUp(n *node, spec render.TsNode, b *Binary, now time.Time)
 		argv = append(argv, "--timeout=600s")
 	}
 	out := spec.RunDir + "/up.json"
-	pid, err := m.Sys.Spawn("sh", "-c", "exec "+system.ShellLine(argv)+" >"+system.ShellLine([]string{out})+" 2>&1")
+	pid, err := m.Sys.SpawnLow("sh", "-c", "exec "+system.ShellLine(argv)+" >"+system.ShellLine([]string{out})+" 2>&1")
 	n.upAt = now
 	if err != nil {
 		n.opErr = err.Error()

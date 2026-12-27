@@ -160,7 +160,7 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
             MessageCard(title = "Fix before starting", text = problems.joinToString("\n") { "• $it" }, error = true)
         }
 
-        item { SectionHeader("Connected devices (${status.clients.size})", "Map", Icons.Default.AccountTree, onOpenMap) }
+        item { SectionHeader("Connected devices (${status.clients.size})", "Map", Icons.Default.AccountTree, onAction = onOpenMap) }
         if (status.clients.isEmpty()) item {
             Text(
                 if (status.state == EngineState.RUNNING) "No devices connected yet." else "Start the hotspot to see devices.",
@@ -187,7 +187,7 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
 
         // The HaLow networks behind the phone's RC32s (only once there is a USB link).
         if (usbAvailable && config.usbLinks.isNotEmpty()) {
-            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onOpenMap) }
+            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onAction = onOpenMap) }
             if (remote.isEmpty()) item(key = "halow:empty") {
                 Text(
                     if (config.usbLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
@@ -266,7 +266,12 @@ fun radioLine(config: HotspotConfig, status: EngineStatus, backend: BackendKind?
             if (f < 3000) "2.4 GHz channel ${(f - 2407) / 5} ($f MHz)" else "5 GHz channel ${(f - 5000) / 5} ($f MHz)"
         phoneHotspot && config.band5 ->
             if (config.channel5 == 0) "5 GHz, channel chosen by the phone" else "5 GHz channel ${config.channel5}"
-        else -> "2.4 GHz channel ${config.channel} (${channelFrequency(config.channel)} MHz)" +
+        else -> when {
+            // the root engine reports the channel actually in use (picked by it when automatic)
+            running && f in 2412..2472 -> "2.4 GHz channel ${(f - 2407) / 5} ($f MHz)" + if (config.channel == 0) ", automatic" else ""
+            config.channel == 0 -> "2.4 GHz, automatic channel"
+            else -> "2.4 GHz channel ${config.channel} (${channelFrequency(config.channel)} MHz)"
+        } +
             // While running, the root engine reports the width and power limit actually in effect.
             (if (status.state == EngineState.RUNNING && status.bandwidthMhz > 0) " · ${status.bandwidthMhz} MHz" else "") +
             (if (status.state == EngineState.RUNNING && (status.txPowerDbm ?: 0) > 0) " · max ${status.txPowerDbm} dBm" else "")
@@ -278,7 +283,7 @@ fun bandNote(config: HotspotConfig, status: EngineStatus, backend: BackendKind?)
     status.state != EngineState.RUNNING -> null
     backend == BackendKind.SHIZUKU && config.band5 && status.frequencyMhz in 1..2999 ->
         "5 GHz isn't possible right now, so the phone uses 2.4 GHz. This usually happens while the phone itself is on Wi-Fi."
-    backend == BackendKind.ROOT && config.bandwidth40 && status.bandwidthMhz == 20 ->
+    backend == BackendKind.ROOT && config.bandwidth40 && !config.keepWidth24 && status.bandwidthMhz == 20 ->
         "40 MHz isn't possible here: a neighbouring network overlaps the wider channel, so Wi-Fi's rules keep it at 20 MHz."
     else -> null
 }
@@ -622,10 +627,15 @@ fun SectionHeader(
     title: String,
     actionLabel: String? = null,
     actionIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Add,
+    /** What the section is, behind a help icon. */
+    help: String? = null,
     onAction: () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+            if (help != null) HelpIcon(title, help)
+        }
         if (actionLabel != null) FilledTonalButton(onClick = onAction) {
             Icon(actionIcon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))

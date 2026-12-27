@@ -4,7 +4,7 @@
  */
 import {
   SECRET_MASK, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
-  type AddressPlanView, type DeviceAclView, type Policy, type PolicyApplyResult, type RenumberResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
+  type AddressPlanView, type DeviceAclView, type MachinesView, type Policy, type TidyResult, type PolicyApplyResult, type RenumberResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
@@ -83,6 +83,18 @@ describe("demo backend: reads", () => {
     expect(parseDeviceTelemetry(get(b, `/devices/${PHONE_FIELD}`)["telemetry"]).rc32).toHaveLength(1);
   });
 
+  it("runs the router on the current SegAP for OpenWrt release and lists the latest releases; nothing newer to upgrade to", () => {
+    const sw = get(b, `/devices/${ROUTER_DEPOT}/software`);
+    expect(sw["version"]).toBe("0.9.2-1");
+    const rel = sw["releases"] as { current: string; releases: { version: string }[]; newer?: string };
+    expect(rel.releases.map((r) => r.version)).toEqual(["0.9.2-1", "0.9.1-1", "0.9.0-1"]);
+    expect(rel.newer).toBeUndefined();
+    const down = b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.9.1-1" });
+    expect(down.status).toBe(400);
+    expect(b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.6.0-1" }).status).toBe(400);
+    expect(b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/software/upgrade`, { version: "0.9.2-1" }).status).toBe(400);
+  });
+
   it("gives the router its own parts: no battery, a fixed position, radios, uplinks and a Tailscale node", () => {
     const d = get(b, `/devices/${ROUTER_DEPOT}`);
     const dev = d["device"] as DeviceSummary;
@@ -117,7 +129,8 @@ describe("demo backend: reads", () => {
       expect(revs[0]!.rev).toBe(d.configRev);
       for (const r of revs) expect(get(b, `/devices/${d.id}/config/history/${r.id}`)["rev"]).toBe(r.rev);
     }
-    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(4);
+    // four of its own, and the one its config set (Park crew) brought
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(5);
   });
 
   it("charts every phone metric, and stops where an offline phone went away", () => {
@@ -230,11 +243,21 @@ describe("demo backend: reads", () => {
     expect(get(b, "/settings")["telemetry"]).toEqual({ intervalS: 60, watchIntervalS: 5, location: true });
     expect(get(b, "/tailscale/status")["state"]).toBe("Running");
     const ts = get(b, "/tailscale/devices") as { devices: { authorized: boolean | null; isSelf: boolean; phone: unknown }[] };
-    expect(ts.devices).toHaveLength(17);
+    expect(ts.devices).toHaveLength(18);
     expect(ts.devices.filter((d) => d.isSelf)).toHaveLength(1);
     expect(ts.devices.filter((d) => d.authorized === false)).toHaveLength(1);
     expect(ts.devices.filter((d) => d.phone).length).toBe(6);
     expect((get(b, "/tailscale/credentials")["api"] as { kind: string }).kind).toBe("oauth");
+    // SegAP's machines: the router's own node to rename, its Cameras node named right, a stale node, an old one of the demo account
+    const machines = get(b, "/tailscale/segap-machines") as unknown as MachinesView;
+    expect([machines.available, machines.canAct, machines.canWritePolicy, machines.pool, machines.autoApprover]).toEqual([true, true, true, "10.192.0.0/12", null]);
+    const by = Object.fromEntries(machines.rows.map((r) => [r.name, r]));
+    expect(by["depot-router"]).toMatchObject({ status: "rename", expectedName: "segap-depot-router-0e5e", deviceId: ROUTER_DEPOT, kind: "device", tagged: true });
+    expect(by["segap-depot-router-0e5e-cameras"]).toMatchObject({ status: "ok", network: "Cameras", kind: "network" });
+    expect(by["segap-depot-router-0e5e-staff"]).toMatchObject({ status: "stale", deviceId: null, online: false });
+    expect(by["segap-field-crew"]).toMatchObject({ status: "legacy", tagged: false, owner: "demo@example.org" });
+    expect(by["field-s10"]).toMatchObject({ status: "ok", tagged: false, expectedName: null, deviceId: PHONE_FIELD });
+    expect(machines.rows.filter((r) => r.status !== "ok")).toHaveLength(3);
     // the access policy: revision 2 saved and applied, the tailnet block written by it
     const policy = get(b, "/policy") as unknown as PolicyView;
     expect([policy.rev, policy.appliedRev, policy.policy.rules.length]).toEqual([2, 2, 6]);
@@ -310,7 +333,7 @@ describe("demo backend: writes", () => {
     const clear = get(b, `/devices/${PHONE_FIELD}/config?secrets=1`)["config"] as typeof config;
     expect(clear.groups[0]!.leaseHours).toBe(6);
     expect(clear.groups[0]!.password).toBe("crew-demo-1234");
-    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(5);
+    expect((get(b, `/devices/${PHONE_FIELD}/config/history`)["revisions"] as unknown[]).length).toBe(6);
     // a password the phone refuses
     config.groups[0]!.password = "short";
     const bad = b.handle("PUT", `/api/v1/devices/${PHONE_FIELD}/config`, { config, baseRev: rev });
@@ -572,6 +595,35 @@ describe("demo address plan", () => {
   });
 });
 
+describe("demo SegAP machines", () => {
+  it("tidies: renames, removes the stale node and the legacy one picked, writes the auto-approver; then nothing is left to do", () => {
+    const b = new DemoBackend();
+    const tidy = (body: unknown) => b.handle("POST", "/api/v1/tailscale/segap-machines/tidy", body).body as { result: TidyResult; view: MachinesView };
+    const first = tidy({ removeLegacy: ["nFieldNet1CNTRL"] });
+    expect(first.result).toEqual({
+      renamed: [{ name: "depot-router", to: "segap-depot-router-0e5e" }], migrated: [], approved: [],
+      removed: ["segap-depot-router-0e5e-staff", "segap-field-crew"], autoApprover: "written", errors: [],
+    });
+    expect(first.view.rows.every((r) => r.status === "ok")).toBe(true);
+    expect(first.view.autoApprover).toBe("10.192.0.0/12");
+    expect(b.tailnet.policyFile).toMatch(/\/\/ >>> SegAP address plan[^\n]*\n\s*"10\.192\.0\.0\/12": \["tag:segap-node"\]/);
+    expect((get(b, "/tailscale/devices")["devices"] as { name: string }[]).map((d) => d.name)).toContain("segap-depot-router-0e5e");
+    expect(b.world.audit[0]!.action).toBe("tailscale.segap.tidy");
+    const again = tidy({});
+    expect(again.result).toMatchObject({ renamed: [], removed: [], approved: [], autoApprover: "unchanged", errors: [] });
+
+    // a new pool moves the Cameras subnet: its new route waits for approval, the auto-approver follows the pool
+    b.handle("PUT", "/api/v1/addressing", { enabled: true, pool: "10.200.0.0/16" });
+    const cams = (get(b, "/tailscale/segap-machines") as unknown as MachinesView).rows.find((r) => r.network === "Cameras")!;
+    expect(cams.unapproved).toEqual(["10.200.9.0/24"]);
+    const third = tidy({});
+    expect(third.result.approved).toEqual([{ name: "segap-depot-router-0e5e-cameras", routes: ["10.200.9.0/24"] }]);
+    expect(third.result.autoApprover).toBe("written");
+    expect(third.view.autoApprover).toBe("10.200.0.0/16");
+    expect(b.world.phones.find((p) => p.id === ROUTER_DEPOT)!.ts![0]!.subnet).toEqual({ cidr: "10.200.9.0/24", approved: true });
+  });
+});
+
 describe("demo simulation", () => {
   it("moves the network a little at every tick, and the patrol along its loop", () => {
     const b = new DemoBackend();
@@ -691,7 +743,7 @@ describe("demo firmware images", () => {
   it("lists fictional images; notes and delete work; uploads, imports, downloads and installs are refused; a rollout plan says why", () => {
     const b = new DemoBackend();
     const list = get(b, "/firmware-images")["images"] as FirmwareImage[];
-    expect(list.map((i) => [i.version, i.board, i.source])).toEqual([["1.10.0", "rc32", "github"], ["1.10.0", "xiao", "github"], ["1.10.0-bench", "rc32", "upload"]]);
+    expect(list.map((i) => [i.version, i.board, i.source])).toEqual([["1.10.1", "rc32", "github"], ["1.10.1", "xiao", "github"], ["1.10.1-bench", "rc32", "upload"]]);
     expect(list.every((i) => /^[0-9a-f]{64}$/.test(i.sha256))).toBe(true);
     const bench = list[2]!;
     expect(b.handle("PATCH", `/api/v1/firmware-images/${bench.id}`, { notes: "for the rig" }).status).toBe(200);
@@ -703,7 +755,7 @@ describe("demo firmware images", () => {
       expect(humanize(errorOf(a)).message).toMatch(/demo/);
     }
     const plan = b.handle("POST", "/api/v1/jobs/firmware/plan", { nodeIds: [UNIT_BASE], imageId: list[0]!.id }).body as FirmwarePlan;
-    expect(plan.version).toBe("1.10.0");
+    expect(plan.version).toBe("1.10.1");
     expect(plan.image?.id).toBe(list[0]!.id);
     expect(plan.ok).toBe(false);
     expect(plan.lanes[0]!.units[0]!.problems).toContain("its firmware takes no signed firmware upload (HaLowRouter 1.10 adds it)");

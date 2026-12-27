@@ -97,23 +97,15 @@ fun NetworksTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Column {
-                SectionHeader("One Wi-Fi name, one password each", actionLabel = if (canAdd) "Add" else null) { onEditGroup(null) }
-                Text(
-                    when {
-                        !caps.multipleNetworks -> "With the Shizuku engine there is one network: devices join \"${config.ssid}\" " +
-                            "with ${shizukuNet?.name ?: "the first switched-on network"}'s password (the first network that is " +
-                            "switched on). Running the others too needs root."
-                        canAdd -> "Devices joining \"${config.ssid}\" land in the network whose password they used. " +
-                            "A switched-off network's password doesn't work."
-                        else -> "Devices joining \"${config.ssid}\" land in the network whose password they used. " +
-                            "You have the maximum of ${Validation.MAX_GROUPS} networks."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
+            SectionHeader(
+                "One Wi-Fi name, one password each",
+                actionLabel = if (canAdd) "Add" else null,
+                help = if (!caps.multipleNetworks) "With the Shizuku engine there is one network: devices join \"${config.ssid}\" " +
+                    "with ${shizukuNet?.name ?: "the first switched-on network"}'s password (the first network that is " +
+                    "switched on). Running the others too needs root."
+                else "Devices joining \"${config.ssid}\" land in the network whose password they used. A switched-off " +
+                    "network's password doesn't work. You can have up to ${Validation.MAX_GROUPS} networks.",
+            ) { onEditGroup(null) }
         }
         items(config.groups, key = { it.id }) { g ->
             val idx = config.groups.indexOf(g)

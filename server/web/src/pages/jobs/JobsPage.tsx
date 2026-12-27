@@ -5,7 +5,8 @@
  */
 import { Anchor, Button, Group, Menu, Paper, SegmentedControl, Select, Stack, Text } from "@mantine/core";
 import { IconChevronDown, IconCpu, IconKey, IconListDetails, IconPlus, IconTemplate, IconWifi } from "@tabler/icons-react";
-import { JOB_KIND_LABELS, JOB_KINDS, type JobSummary } from "@segap/shared";
+import { JOB_KINDS, type JobSummary } from "@segap/shared";
+import { jobKindLabel } from "../../lib/jobs";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useJobs } from "../../api/jobs";
@@ -72,7 +73,7 @@ export function JobsPage() {
               clearable
               value={kind}
               onChange={setKind}
-              data={JOB_KINDS.map((k) => ({ value: k, label: JOB_KIND_LABELS[k] }))}
+              data={JOB_KINDS.map((k) => ({ value: k, label: jobKindLabel(k) }))}
               w={200}
               aria-label="Kind"
             />

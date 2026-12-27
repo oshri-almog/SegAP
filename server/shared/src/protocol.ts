@@ -44,6 +44,8 @@ export const enrollRequestSchema = z.object({
     appVersion: z.string().max(20).optional(),
     appCode: z.number().int().optional(),
     root: z.boolean().optional(),
+    /** The device's own MAC (NODE-NAMING.md): the router node's name at enrollment. */
+    mac: z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i).optional().catch(undefined),
     ...platformFields,
     /** Accepted here too; `needsTailnet` at the top level is the documented place. */
     needsTailnet: z.boolean().optional(),
@@ -266,6 +268,8 @@ export const helloSchema = z.object({
     android: z.string().max(20).optional(),
     root: z.boolean().optional(),
     name: z.string().max(80).optional(),
+    /** The device's own MAC (a router's LAN MAC, a phone's Wi-Fi MAC): its Tailscale machines' names (NODE-NAMING.md). */
+    mac: z.string().regex(/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i).optional().catch(undefined),
     ...platformFields,
   }).default({}),
   caps: z.array(z.string().max(32)).max(64).default([]),
@@ -353,6 +357,9 @@ export const CAP_NODE_CONFIRM = "node.confirm";
  * PROTOCOL.md "Firmware images from the server"; HaLowRouter 1.10 `caps.mgmt.ota`).
  */
 export const CAP_NODE_BLOB = "node.blob";
+
+/** The 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (`keepWidth24`). */
+export const CAP_AUTO24 = "radio.auto24";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;

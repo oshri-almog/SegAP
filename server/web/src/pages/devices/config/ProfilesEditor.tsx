@@ -28,6 +28,7 @@ import {
 } from "../../../lib/phoneConfig";
 import { Hint } from "../../../components/common";
 import { type EditorProps, SectionLabel, SwitchRow } from "./shared";
+import { FromSetBadge } from "../../config/FromSetBadge";
 
 function channelFrequency(ch: number): number {
   return ch === 14 ? 2484 : 2407 + 5 * ch;
@@ -89,11 +90,14 @@ const WIDTH_CHOICES = [
   { value: "80", label: "80 MHz" },
 ];
 
-export function ProfilesEditor({ config, onChange, readOnly, router = false }: EditorProps) {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, managed }: EditorProps & { auto24?: boolean }) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
   const profile = synced.profiles.find((p) => p.id === selected) ?? synced.profiles.find((p) => p.id === synced.activeProfile) ?? synced.profiles[0]!;
+  // a profile of a config set: locked here, changed in the set
+  const locked = !!managed?.profiles.has(profile.id);
+  const readOnly = readOnlyAll || locked;
   const inUse = profile.id === synced.activeProfile;
   const edit = (patch: Partial<HotspotProfile>) => onChange(saveProfile(config, { ...profile, ...patch }));
   const engine: EngineMode = profile.engineMode ?? "AUTO";
@@ -130,12 +134,13 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
                   <Chip key={p.id} value={p.id} size="sm">
                     {p.name}
                     {p.id === synced.activeProfile ? " · in use" : ""}
+                    {managed?.profiles.has(p.id) ? " · from set" : ""}
                   </Chip>
                 ))}
               </Group>
             </Chip.Group>
           </Stack>
-          {!readOnly && (
+          {!readOnlyAll && (
             <Menu position="bottom-end" withArrow>
               <Menu.Target>
                 <Button variant="default" size="xs" rightSection={<IconDots size={14} />}>
@@ -146,10 +151,10 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
                 <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => setNaming("new")}>
                   New profile from "{profile.name}"
                 </Menu.Item>
-                <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => setNaming("rename")}>
+                <Menu.Item leftSection={<IconPencil size={14} />} disabled={locked} onClick={() => setNaming("rename")}>
                   Rename "{profile.name}"
                 </Menu.Item>
-                <Menu.Item leftSection={<IconTrash size={14} />} color="red" disabled={inUse} onClick={remove}>
+                <Menu.Item leftSection={<IconTrash size={14} />} color="red" disabled={inUse || locked} onClick={remove}>
                   Delete "{profile.name}"
                 </Menu.Item>
               </Menu.Dropdown>
@@ -166,7 +171,14 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
       <Group gap="xs">
         <Text fw={600}>{profile.name}</Text>
         {inUse ? <Badge variant="light">in use</Badge> : <Badge variant="light" color="gray">not in use: saving changes nothing now</Badge>}
+        {locked && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
       </Group>
+      {locked && !readOnlyAll && (
+        <Text size="xs" c="dimmed">
+          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set (Global config); the profile in use is still chosen on the
+          Overview tab.
+        </Text>
+      )}
 
       <TextInput
         label="Wi-Fi name (SSID)"
@@ -235,41 +247,43 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
         </Group>
       ) : null}
       {on24 && (
-      <Stack gap={4}>
-        <Text size="sm" fw={500}>
-          Channel (2.4 GHz){!router && profile.band5 ? " — used when 5 GHz isn't available" : ""}
-        </Text>
-        <Chip.Group value={String(profile.channel)} onChange={(v) => !readOnly && edit({ channel: Number(v) })}>
-          <Group gap={4}>
-            {CHANNELS_24GHZ.map((c) => (
-              <Chip key={c} value={String(c)} size="xs" disabled={readOnly}>
-                {c}
-              </Chip>
-            ))}
+        <Stack gap={4}>
+          <Group gap="md" align="flex-end">
+            <Select
+              label="Channel (2.4 GHz)"
+              data={[{ value: "0", label: "Auto", disabled: !auto24 }, ...CHANNELS_24GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+              value={String(profile.channel)}
+              onChange={(v) => edit({ channel: Number(v ?? 0) })}
+              allowDeselect={false}
+              w={200}
+              readOnly={readOnly}
+            />
+            <Select
+              label={router ? "Channel width (2.4 GHz)" : "Channel width (2.4 GHz, root engine)"}
+              data={[{ value: "radio", label: "As the radio is set", disabled: !auto24 }, { value: "20", label: "20 MHz" }, { value: "40", label: "40 MHz" }]}
+              value={profile.keepWidth24 ? "radio" : profile.bandwidth40 ? "40" : "20"}
+              onChange={(v) => edit({ bandwidth40: v === "40", keepWidth24: v === "radio" ? true : undefined })}
+              allowDeselect={false}
+              w={260}
+              readOnly={readOnly}
+            />
           </Group>
-        </Chip.Group>
-        <Hint>
-          Channel {profile.channel} · {channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.
-        </Hint>
-      </Stack>
+          <Hint>
+            {profile.channel === 0
+              ? `Auto: the ${noun} picks a quiet channel when the hotspot starts.`
+              : `Channel ${profile.channel} · ${channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.`}{" "}
+            {profile.keepWidth24
+              ? router ? "The radio keeps the width the router is set to." : "The phone uses its usual 20 MHz."
+              : profile.bandwidth40
+                ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
+                : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}
+            {auto24 ? "" : ` Auto and "As the radio is set" need a newer SegAP on this ${noun}.`}
+          </Hint>
+        </Stack>
       )}
 
       <SectionLabel>{router ? "Radio" : "Radio (root engine)"}</SectionLabel>
       <Group gap="md" align="flex-start" wrap="wrap">
-        <Stack gap={4}>
-          <Text size="sm" fw={500}>
-            {router ? "Channel width (2.4 GHz)" : "Channel width"}
-          </Text>
-          <SegmentedControl
-            value={profile.bandwidth40 ? "40" : "20"}
-            onChange={(v) => edit({ bandwidth40: v === "40" })}
-            data={[
-              { value: "20", label: "20 MHz" },
-              { value: "40", label: "40 MHz" },
-            ]}
-            disabled={readOnly}
-          />
-        </Stack>
         <Select
           label="Transmit power"
           data={[{ value: "0", label: "Maximum" }, ...TX_POWERS.map((p) => ({ value: String(p), label: `${p} dBm` }))]}
@@ -292,9 +306,6 @@ export function ProfilesEditor({ config, onChange, readOnly, router = false }: E
         />
       </Group>
       <Hint>
-        {profile.bandwidth40
-          ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
-          : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}{" "}
         Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the hotspot runs.
       </Hint>
 

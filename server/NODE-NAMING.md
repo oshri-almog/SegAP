@@ -25,7 +25,7 @@ same network names still get distinct names.
 - `<mac4>`: the last four hex digits of the MAC the device reports in its `hello` (`device.mac`, lowercase): a
   router's LAN MAC, a phone's Wi-Fi MAC. A device that doesn't report one uses the last four hex digits of its
   SegAP device id.
-- Examples: `segap-gl-mt1300-e153`, `segap-gl-mt1300-e153-home`, `segap-s10-4f2a-home`.
+- Examples: `segap-gl-mt1300-7c33`, `segap-gl-mt1300-7c33-home`, `segap-s10-4f2a-home`.
 - The device's own Tailscale app or the router's own (GL) Tailscale is the user's machine: SegAP never renames it.
 
 ## How a name is set

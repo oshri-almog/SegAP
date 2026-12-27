@@ -24,6 +24,8 @@ export interface Ctx {
   jobs?: JobRunner;
   /** Admin -> Tailscale (tailscale/service.ts); absent: the /api/v1/tailscale routes answer 503. */
   tailscale?: TailscaleService;
+  /** The clock of config sets and their schedules (services/configsets.ts, schedules.ts); tests inject one. Default: the system's. */
+  now?: () => Date;
   /** One-time setup token while no user exists (printed to the log), else null. */
   setup: { token: string | null };
   log: {

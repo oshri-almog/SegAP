@@ -60,6 +60,7 @@ const (
 	// The ip rules of a group at index n (1-based), in the order they apply. All come before GL's own (multi-WAN
 	// 1001+, its Tailscale 1370):
 	//   900+n  iif br-sg-<id> to 100.64.0.0/10 lookup 52             access to the tailnet (router's Tailscale)
+	//   909    iif <board> to 100.64.0.0/10 lookup 52                 the same for a USB link (PHONE_ROUTER)
 	//   910+n  iif br-sg-<id> lookup main suppress_prefixlength 0      exit node: SegAP's other networks and the
 	//                                                                  router's own subnets stay local
 	//   920+n  iif br-sg-<id> lookup 60000+N                           exit node in use (only while usable)
@@ -67,6 +68,7 @@ const (
 	//   970+n  iif sg<N> lookup 61100+n                                its own traffic follows the group's uplink
 	// P1's pinned-uplink rules are 940+n and 960+n, the USB links' 950-953.
 	TsAccessPref   = 900
+	TsUsbPref      = 909
 	TsExitMainPref = 910
 	TsExitPref     = 920
 	TsNodeMainPref = 930
@@ -172,6 +174,12 @@ func (r *renderer) tsFirewall() {
 			}})
 		}
 	}
+	for _, l := range r.tailnetLinks() {
+		r.p.Firewall = append(r.p.Firewall, Section{Config: "firewall", Name: "segap_r_u_" + l.ID + "_tailnet", Type: "rule", Opts: []Opt{
+			opt("name", "SegAP USB "+l.ID+" tailnet"), opt("src", UsbZoneName(l.ID)), opt("dest", "*"), opt("device", TsMainIface),
+			opt("direction", "out"), opt("family", "ipv4"), opt("proto", "all"), opt("target", "ACCEPT"),
+		}})
+	}
 	// Nodes signing out (their network was deleted): their link keeps its zone and its way out until they are gone.
 	if r.si.Ts == nil {
 		return
@@ -221,8 +229,22 @@ func (r *renderer) tsQuietUplinkZone(g *config.Group) string {
 	return r.autoZone()
 }
 
+// tailnetLinks are the plugged-in links with access to the tailnet: boards whose router this router is.
+func (r *renderer) tailnetLinks() []*config.UsbLink {
+	var out []*config.UsbLink
+	for _, l := range r.usbLinks() {
+		if l.Tailscale && l.IsPhoneRouter() && r.usbInfo(l.ID).Mode == config.ModePhoneRouter {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 // tsRules are the rules of the table at the top of this file.
 func (r *renderer) tsRules() {
+	for _, l := range r.tailnetLinks() {
+		r.p.Rules = append(r.p.Rules, Rule{Pref: TsUsbPref, To: TsTailnet, Iif: r.usbInfo(l.ID).Iface, Table: TsMainTable})
+	}
 	for _, a := range r.act {
 		g, br := a.g, BridgeName(a.g.ID)
 		// An allow of the access policy into the tailnet is routed like tailnet access (fw4 passes only what it allows).
@@ -257,6 +279,9 @@ func (r *renderer) tsNftNat(b *strings.Builder) {
 			nets = append(nets, a.g.CIDR())
 		}
 	}
+	for _, l := range r.tailnetLinks() {
+		nets = append(nets, usbOwnNets(r.usbInfo(l.ID))...)
+	}
 	if len(nets) == 0 {
 		return
 	}
@@ -274,6 +299,11 @@ func (r *renderer) tsWarnings() {
 		}
 		if a.g.HasTsNode() && r.si.Ts != nil && r.tsNode(a.g) == nil {
 			r.warn("%s: its Tailscale node gets a slot when SegAP runs", a.g.Name)
+		}
+	}
+	for _, l := range r.c.UsbLinks {
+		if l.Enabled && l.IsPhoneRouter() && l.Tailscale && !mainUp {
+			r.warn("USB link %s: the router's own Tailscale isn't running, so the link has no access to the tailnet until it is", l.Label())
 		}
 	}
 }

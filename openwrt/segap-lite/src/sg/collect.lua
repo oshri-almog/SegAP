@@ -113,6 +113,19 @@ function M.parseLeases(text)
 	return out
 end
 
+-- refreshRadios re-reads which radios are switched off in the router's settings into si and says whether that changed.
+function M.refreshRadios(sys, si)
+	local w = sys:query({ "uci", "-q", "show", "wireless" })
+	if not w then return false end
+	local changed = false
+	for _, now in ipairs(M.radiosFromUCI(uci.parseShow(w))) do
+		for _, r in ipairs(si.radios or {}) do
+			if r.name == now.name and r.disabled ~= now.disabled then r.disabled, changed = now.disabled, true end
+		end
+	end
+	return changed
+end
+
 function M.radiosFromUCI(sections)
 	local radios = {}
 	for _, s in ipairs(sections) do
@@ -162,6 +175,46 @@ end
 
 -- collect reads the router. orig: the radio settings SegAP saved before changing them (the renderer works from
 -- the router's own values).
+-- lanMAC is the router's own MAC for the management server (hello device.mac, server/NODE-NAMING.md): the LAN's
+-- (network.lan's device, else br-lan), else the first physical ethernet interface's by name (not virtual, not wireless,
+-- not on USB: a HaLow board's), never one of SegAP's own. Lower case with colons; "" when none has one. The Go
+-- edition's system.LanMAC.
+local function segapNetdev(d)
+	if U.has(d, "br-sg") or U.has(d, "segap") or U.has(d, "tailscale") then return true end
+	return d:match("^sg%d+p?$") ~= nil
+end
+
+local function netdevMAC(sys, d)
+	local m = C.normalizeMAC(U.trim(sys:readFile("/sys/class/net/" .. d .. "/address") or ""))
+	if not m or m == "00:00:00:00:00:00" then return "" end
+	return m
+end
+
+function M.lanMAC(sys)
+	local cands = {}
+	local n = sys:query({ "uci", "-q", "show", "network" })
+	if n then cands[#cands + 1] = M.lanDeviceFromUCI(uci.parseShow(n)) end
+	cands[#cands + 1] = "br-lan"
+	for _, d in ipairs(cands) do
+		if not segapNetdev(d) then
+			local m = netdevMAC(sys, d)
+			if m ~= "" then return m end
+		end
+	end
+	for _, d in ipairs(sys:listDir("/sys/class/net")) do
+		local dir = "/sys/class/net/" .. d
+		if d ~= "lo" and not segapNetdev(d) and U.trim(sys:readFile(dir .. "/type") or "") == "1" then
+			local link = sys:readlink(dir)
+			if link and not link:find("/virtual/", 1, true) and not link:find("/usb", 1, true) and
+				not sys:exists(dir .. "/wireless") and not sys:exists(dir .. "/phy80211") then
+				local m = netdevMAC(sys, d)
+				if m ~= "" then return m end
+			end
+		end
+	end
+	return ""
+end
+
 function M.collect(sys, orig)
 	local si = { radios = {}, interfaces = {}, zones = {} }
 	local w = sys:query({ "uci", "-q", "show", "wireless" })

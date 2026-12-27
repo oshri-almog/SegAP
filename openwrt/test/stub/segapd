@@ -36,6 +36,8 @@ ctl)
 		fi ;;
 	ts_info)
 		cat "$DATA/ts-info.json" ;;
+	upgrade_status)
+		echo '{"running":false}' ;;
 	ts_exit_nodes)
 		echo '{"nodes":[{"name":"home-server","ip":"100.101.102.103","online":true,"os":"linux","inUse":true},{"name":"vps-fra","ip":"100.70.0.9","online":false,"os":"linux"}]}' ;;
 	ts_auth_key)

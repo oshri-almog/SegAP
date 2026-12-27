@@ -98,11 +98,12 @@ end
 
 -- Through `segapd ctl` (arguments as JSON on stdin).
 local function slow(ctl, params_json, limit)
-    local proc, err = ngx.pipe.spawn({ SEGAPD, "ctl", ctl }, {
+    -- head ends segapd's stdin after the arguments: an older OpenResty (GL-AR300M) can't close it (no proc:shutdown)
+    local params = params_json or ""
+    local proc, err = ngx.pipe.spawn({ "/bin/sh", "-c", 'head -c "$1" | "$2" ctl "$3"', "sh", tostring(#params), SEGAPD, ctl }, {
         read_timeout = limit, write_timeout = 5000, wait_timeout = limit, merge_stderr = false })
     if not proc then return nil, "could not run segapd: " .. tostring(err) end
-    if params_json then proc:write(params_json) end
-    proc:shutdown("stdin")
+    if params ~= "" then proc:write(params) end
     local out = proc:stdout_read_all()
     local _, reason, status = proc:wait()
     if not out or out == "" then

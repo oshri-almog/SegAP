@@ -944,7 +944,16 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 		if err != nil {
 			return outcome{err: err}
 		}
-		state, err := h.TsAuthKey(group, key, deadline)
+		// hostname (optional): the machine name the server wants (server/NODE-NAMING.md); one that isn't a DNS label
+		// is ignored, so the node keeps its own.
+		var hostname string
+		if json.Unmarshal(args["hostname"], &hostname) != nil || !ts.ValidHostname(hostname) {
+			if hostname != "" {
+				a.Logf("mgmt: ts.authkey: hostname %q is not a machine name: ignored", clip(hostname, 80))
+			}
+			hostname = ""
+		}
+		state, err := h.TsAuthKey(group, key, hostname, deadline)
 		if err != nil {
 			return outcome{err: err}
 		}

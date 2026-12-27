@@ -1,6 +1,7 @@
 import { SECRET_MASK } from "@segap/shared";
 import { describe, expect, it } from "vitest";
-import { describeNetworkChange, isNetworkPath, networkChangeFromEdit, progressParts, secondsUntil, versionCmp, versionLatest } from "./jobs";
+import { describeNetworkChange, isNetworkPath, jobKindLabel, meshRoleOf, networkChangeFromEdit, progressParts, secondsUntil, setJobOf, setJobText, versionCmp, versionLatest } from "./jobs";
+import type { JobUnit } from "@segap/shared";
 
 const ap = {
   sys: { hostname: "base", admin_pass: SECRET_MASK },
@@ -56,5 +57,29 @@ describe("small helpers", () => {
     expect(progressParts({ total: 0, ok: 0, failed: 0, active: 0, waiting: 0, cancelled: 0 }).ok).toBe(0);
     expect(secondsUntil(new Date(10_000).toISOString(), 4_000)).toBe(6);
     expect(secondsUntil(null)).toBeNull();
+  });
+});
+
+describe("mesh jobs and config set jobs", () => {
+  it("names every job kind, a mesh's too", () => {
+    expect(jobKindLabel("network")).toBe("Network change");
+    expect(jobKindLabel("mesh")).toMatch(/mesh/i);
+    expect(jobKindLabel("whatever")).toBe("whatever");
+  });
+
+  it("tells a config set's job from a template's, by its params", () => {
+    const params = { setId: "s1", setRev: 3, setName: "Park crew", system: true, manual: false };
+    expect(setJobOf({ kind: "template", templateId: null, params })).toEqual({ setId: "s1", setName: "Park crew", setRev: 3, system: true, manual: false });
+    expect(setJobText(setJobOf({ kind: "template", templateId: null, params })!)).toBe("Config set Park crew rev 3");
+    expect(setJobOf({ kind: "template", templateId: "t1", params: { confirmS: 180 } })).toBeNull();
+    expect(setJobOf({ kind: "network", templateId: null, params })).toBeNull();
+  });
+
+  it("reads a mesh job unit's role from data.meshRole", () => {
+    const unit = (data?: unknown) => ({ nodeId: "n1", role: "ap", ...(data !== undefined ? { data } : {}) }) as unknown as JobUnit;
+    expect(meshRoleOf(unit({ meshRole: "gateway" }))).toBe("gateway");
+    expect(meshRoleOf(unit({ meshRole: "point" }))).toBe("point");
+    expect(meshRoleOf(unit())).toBeNull();
+    expect(meshRoleOf(unit({ meshRole: "other" }))).toBeNull();
   });
 });

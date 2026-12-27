@@ -7,6 +7,7 @@
 import { cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Demo } from "./index";
+import { MESH_RIVER, SET_PARK } from "./configsets";
 import { PHONE_FIELD, PHONE_SPARE, ROUTER_DEPOT, UNIT_BASE, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
 
 /* MapLibre needs WebGL, which jsdom lacks. */
@@ -156,6 +157,11 @@ beforeAll(async () => {
     import("../pages/policy/PolicyPage"),
     import("../pages/admin/SettingsPage"),
     import("../pages/addressing/AddressPlanPage"),
+    import("../pages/config/ConfigSetsPage"),
+    import("../pages/config/ConfigSetPage"),
+    import("../pages/config/HalowPage"),
+    import("../pages/config/MeshPage"),
+    import("../pages/config/BulkPage"),
   ]);
 }, 120_000);
 
@@ -206,7 +212,7 @@ describe("demo smoke", { timeout: 60_000 }, () => {
     await renderAt(`/devices/${ROUTER_DEPOT}`);
     expect(await screen.findByText("Tailscale per network (1)")).toBeTruthy();
     expect(screen.getByText("Uplinks (3)")).toBeTruthy();
-    expect(screen.getByText("segap-cameras")).toBeTruthy();
+    expect(screen.getAllByText("segap-depot-router-0e5e-cameras").length).toBeGreaterThan(0);
     expect(screen.queryByText("Battery")).toBeNull();
     cleanup();
     await renderAt(`/devices/${ROUTER_DEPOT}/config`);
@@ -256,6 +262,8 @@ describe("demo smoke", { timeout: 60_000 }, () => {
       ["/admin/audit", "device.config.put"],
       ["/admin/settings", "Raw samples (days)"],
       ["/admin/tailscale", "partner-gateway"],
+      ["/admin/tailscale", "will be renamed to segap-depot-router-0e5e"],
+      ["/admin/tailscale", "an old machine of your account"],
     ] as const) {
       cleanup();
       await renderAt(path);
@@ -300,7 +308,7 @@ describe("demo smoke", { timeout: 60_000 }, () => {
   it("renders the jobs, a running job, the templates and the network wizard with its plan", async () => {
     await renderAt("/jobs");
     expect(await screen.findByText("Template Park time and DNS on 2 units")).toBeTruthy();
-    expect(screen.getByText("Firmware 1.9.1 on 2 units")).toBeTruthy();
+    expect(screen.getByText("Firmware 1.10.1 on 2 units")).toBeTruthy();
     cleanup();
     await renderAt("/jobs/4");
     expect(await screen.findByText("#4 Template Park time and DNS on 2 units")).toBeTruthy();
@@ -321,11 +329,55 @@ describe("demo smoke", { timeout: 60_000 }, () => {
 
   it("renders the firmware images and refuses an install with the demo's message", async () => {
     await renderAt("/firmware");
-    expect(await screen.findByText("HaLowRouter-v1.10.0-bench.bin")).toBeTruthy();
+    expect(await screen.findByText("HaLowRouter-v1.10.1-bench.bin")).toBeTruthy();
     expect(screen.getByText("Bench build with verbose HaLow logging: for the test rig only")).toBeTruthy();
     cleanup();
     await renderAt("/jobs/new/firmware?source=image");
     expect(await screen.findByText("From a server image")).toBeTruthy();
+  });
+
+  it("renders the global configuration: sets, a set's tabs, the meshes, a mesh's plan and live view, bulk actions", async () => {
+    await renderAt("/config");
+    expect(await screen.findByText("Fleet baseline")).toBeTruthy();
+    expect(screen.getByText("River ops")).toBeTruthy();
+    for (const [tab, text] of [
+      ["", "PARK-{device}"],
+      ["/networks", "Guests"],
+      ["/clients", "Kiosk"],
+      ["/schedules", "Hotspot in opening hours"],
+      ["/defaults", "Phones and routers"],
+      ["/halow", "Timezone (POSIX TZ)"],
+      ["/members", "Old relay"],
+      ["/history", "Guests: 4 h leases; event nights (off for now)"],
+    ] as const) {
+      cleanup();
+      await renderAt(`/config/sets/${SET_PARK}${tab}`);
+      expect((await screen.findAllByText(text)).length, tab).toBeGreaterThan(0);
+    }
+    cleanup();
+    await renderAt("/config/halow");
+    expect((await screen.findAllByText("River mesh")).length).toBeGreaterThan(0);
+    expect(screen.getByText("changed, not applied")).toBeTruthy();
+    cleanup();
+    await renderAt(`/config/meshes/${MESH_RIVER}/plan`);
+    expect(await screen.findByText("The plan works")).toBeTruthy();
+    expect(screen.getByText("gateway 2")).toBeTruthy();
+    cleanup();
+    await renderAt(`/config/meshes/${MESH_RIVER}/live`);
+    expect((await screen.findAllByRole("button", { name: "Use gateway 1" })).length).toBeGreaterThan(0);
+    cleanup();
+    await renderAt("/config/bulk");
+    expect(await screen.findByText("Which devices and units")).toBeTruthy();
+    cleanup();
+    await renderAt(`/devices/${PHONE_FIELD}`);
+    expect((await screen.findAllByText("Park crew")).length).toBeGreaterThan(0);
+    cleanup();
+    await renderAt(`/devices/${PHONE_FIELD}/config`);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Networks/ }));
+    expect((await screen.findAllByText("From set Park crew")).length).toBeGreaterThan(0);
+    cleanup();
+    await renderAt(`/nodes/${UNIT_GATE}`);
+    expect((await screen.findAllByText("River mesh")).length).toBeGreaterThan(0);
   });
 
   it("refuses a restart with the demo's message", async () => {

@@ -345,7 +345,9 @@ test("usb: GL's tethering correction decisions", function()
 	end
 	eq(d({ exists = true, ifname = "eth1", boards = { "eth1" } }), "disable", "board only")
 	eq(usb.decideTethering({ exists = true, ifname = "eth1", boards = { "eth1" }, others = { "usb0", "usb1" }, noBoardFor = 0 }).ifname, "usb1", "switch")
-	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 16 }), "restore", "no board for 15 s")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 121 }), "restore", "no board for 2 min")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 60 }), "", "the board restarting")
+	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, others = { "usb1" }, noBoardFor = 16 }), "restore", "a phone to use")
 	eq(d({ exists = true, ifname = "eth1", disabled = true, marker = true, noBoardFor = 5 }), "", "grace")
 	eq(d({ exists = true, ifname = "eth1", marker = true }), "forget", "turned on by someone else")
 	eq(d({ exists = false, marker = true }), "forget", "gone")
@@ -411,6 +413,76 @@ test("usb: boards found in a fake sysfs, the link comes up from a DHCP event", f
 	f:reset()
 	assert(not m:stop())
 	ok(anyHas(f.calls, "ip rule del pref 950 from 192.168.172.100 lookup 61000"), "stop removes the rule")
+end)
+
+test("usb: a silent board's link starts over, with a doubling wait; gone interfaces leave no records", function()
+	local f = S.fake()
+	local base = "/sys/bus/usb/devices/1-1"
+	local function plug(ifindex)
+		f.dirs["/sys/bus/usb/devices"] = { "1-1", "1-1:1.0", "usb1" }
+		f.files[base .. "/idVendor"], f.files[base .. "/idProduct"] = "303a\n", "4071\n"
+		f.files[base .. "/serial"], f.files[base .. "/bcdDevice"] = "0e:5e:a1:00:dd:60\n", "0181\n"
+		f.dirs[base] = { "1-1:1.0", "1-1:1.2" }
+		f.dirs[base .. "/1-1:1.0/net"] = { "eth2" }
+		f.dirs[base .. "/1-1:1.2/tty"] = { "ttyACM0" }
+		f.files[base .. "/1-1:1.0/net/eth2/ifindex"] = ifindex .. "\n"
+		f.files[base .. "/1-1:1.0/net/eth2/address"] = "AA:BB:CC:00:11:22\n"
+		f.files["/sys/class/net/eth2/ifindex"] = ifindex .. "\n"
+		f.files["/sys/class/net/eth2/flags"] = "0x1003\n"
+	end
+	plug(7)
+	f.dirs["/sbin"] = { "udhcpc" }
+	local answers = true
+	f.onQuery = function(argv)
+		if argv[1] == "ping" and argv[#argv] == "192.168.172.1" then return answers and "1 packets received" or nil end
+		return nil
+	end
+	local m = usb.new(f, usb.defaultPaths(), function() end)
+	local t = 1000
+	m.now = function() return t end
+	m.api = function() return { get = function() return nil, "no board API in the test" end } end
+	m.talk = function() return nil, "no console in the test" end
+	local c = C.default()
+	c:setUsbLink(assert(C.parseLink({ id = "u1", name = "Board", serial = "0E5EA100DD60", mode = "RC32_ROUTER" })))
+	m:pass(c, true)
+	ok(m:dhcp({ event = "bound", interface = "eth2", ip = "192.168.172.100", mask = "24", router = "192.168.172.1" }), "lease")
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "up", "up")
+	for _ = 1, 12 do t = t + 10; m:pass(c, true) end
+	eq(m:facts().links[1].state, "up", "up while it answers")
+	answers = false
+	t = t + usb.BoardSilent - 10
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "up", "still up before BoardSilent")
+	f:reset()
+	t = t + 10
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "starting", "started over")
+	eq(m:facts().links[1].id, "u1", "keeps its id")
+	f:reset()
+	m:pass(c, true)
+	ok(anyHas(f.calls, "/sbin/udhcpc -i eth2"), "a new DHCP client")
+	-- A new lease, still silent: the next restart waits twice as long.
+	ok(m:dhcp({ event = "bound", interface = "eth2", ip = "192.168.172.100", mask = "24", router = "192.168.172.1" }), "lease 2")
+	m:pass(c, true)
+	t = t + usb.BoardSilent + 10
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "up", "no restart before the doubled wait")
+	t = t + 2 * usb.BoardRestart - usb.BoardSilent
+	m:pass(c, true)
+	eq(m:facts().links[1].state, "starting", "restarted after the doubled wait")
+	-- The board restarts and comes back as a new interface: the old record goes.
+	m:pass(c, true)
+	f.dirs[base .. "/1-1:1.0/net"] = nil
+	f.files["/sys/class/net/eth2/ifindex"] = nil
+	f.dirs["/sys/bus/usb/devices"] = { "usb1" }
+	m:pass(c, true)
+	plug(9)
+	m:pass(c, true)
+	local keys = {}
+	for k in pairs(m.orig) do keys[#keys + 1] = k end
+	table.sort(keys)
+	eq(table.concat(keys, ","), "eth2/9", "only the live interface's record")
 end)
 
 -- ---------------------------------------------------------------- the WebSocket codec
@@ -1111,10 +1183,169 @@ test("addressing: the key survives saves, profile switches, networks on and off,
 	local cur, rev = ctl:remoteConfig()
 	assert(ctl:remotePut(cur, rev, 0))
 	saved("config.put")
+	local whole = f.files["/etc/segap/config.json"]
+	f.files["/etc/segap/config.json"] = ""
+	assert(ctl:remotePut(cur, "another", 0))
+	saved("config.put over an empty config.json")
+	eq(f.files["/etc/segap/config.json"], whole, "the server's config replaces an empty one")
 	assert(ctl:remoteChange(function(cfg) return cfg, cfg:setGroupEnabled("g2", false) end, 0))
 	saved("network.enable")
 	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a" }, "0.8.1", ""))
 	ok(has(hello.caps, "addressing"), "caps")
+end)
+
+-- ---------------------------------------------------------------- Tailscale machine names (the hello's device.mac)
+
+test("naming: the hello carries the LAN MAC (br-lan's, else the first physical ethernet's; never SegAP's or a board's)", function()
+	local function router()
+		local f = S.fake()
+		f.uci = require("sg.uci").store("network.lan=interface\nnetwork.lan.device='br-lan'\n")
+		for dev, v in pairs({ ["br-lan"] = { "0E:5E:A1:12:7C:33", "1", "../../devices/virtual/net/br-lan" },
+			["br-sg-g1"] = { "02:5e:aa:bb:cc:dd", "1", "../../devices/virtual/net/br-sg-g1" },
+			eth0 = { "0e:5e:a1:12:7c:32", "1", "../../devices/platform/1e100000.ethernet/net/eth0" },
+			usb0 = { "0e:5e:a1:00:dd:60", "1", "../../devices/platform/1e1c0000.xhci/usb1/1-1/1-1:1.0/net/usb0" },
+			wlan0 = { "0e:5e:a1:12:7c:34", "1", "../../devices/platform/1e140000.pcie/net/wlan0" },
+			sg1 = { "aa:aa:aa:aa:aa:aa", "1", "../../devices/virtual/net/sg1" } }) do
+			f:addDir("/sys/class/net", dev)
+			f.files["/sys/class/net/" .. dev .. "/address"] = v[1] .. "\n"
+			f.files["/sys/class/net/" .. dev .. "/type"] = v[2] .. "\n"
+			f.links["/sys/class/net/" .. dev] = v[3]
+		end
+		f.files["/sys/class/net/wlan0/phy80211"] = "x"
+		return f
+	end
+	eq(collect.lanMAC(router()), "0e:5e:a1:12:7c:33", "br-lan")
+	local f = router()
+	f.uci = require("sg.uci").store("network.lan=interface\nnetwork.lan.device='eth0'\n")
+	eq(collect.lanMAC(f), "0e:5e:a1:12:7c:32", "network.lan's device")
+	f = router()
+	f.uci = require("sg.uci").store("network.lan=interface\nnetwork.lan.device='br-sg-g1'\n")
+	eq(collect.lanMAC(f), "0e:5e:a1:12:7c:33", "a SegAP bridge never")
+	f.files["/sys/class/net/br-lan/address"] = nil
+	eq(collect.lanMAC(f), "0e:5e:a1:12:7c:32", "the first physical ethernet")
+	f.files["/sys/class/net/eth0/address"] = nil
+	eq(collect.lanMAC(f), "", "no board, no Wi-Fi, no SegAP link")
+	local hello = json.decode(mg.hello(1, { name = "r", model = "m", os = "o", arch = "a", mac = "0e:5e:a1:12:7c:33" }, "0.9.1", ""))
+	eq(hello.device.mac, "0e:5e:a1:12:7c:33", "hello")
+	eq(json.decode(mg.hello(1, { name = "r" }, "0.9.1", "")).device.mac, nil, "unknown: left out")
+	-- the host: read once, again while unknown
+	local f2 = router()
+	f2.files["/sys/class/net/br-lan/address"], f2.files["/sys/class/net/eth0/address"] = nil, nil
+	local host = mg.host({}, f2, function() return {} end)
+	eq(host:device().mac, "", "not up yet")
+	f2.files["/sys/class/net/br-lan/address"] = "0e:5e:a1:12:7c:33\n"
+	eq(host:device().mac, "0e:5e:a1:12:7c:33", "looked for again")
+end)
+
+test("auto24: channel 0 is auto, keepWidth24 leaves the radio's width, and goes with its profile", function()
+	local groups = '"groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]'
+	local function opts(fields, htmode)
+		local c = assert(require("sg.config").parse('{"ssid":"S",' .. fields .. "," .. groups .. "}"))
+		local got = {}
+		for _, o in ipairs(require("sg.render").render(c, { radios = { { name = "radio0", band = "2g", channel = "3", htmode = htmode } } }).radioOpts) do got[o.option] = o.value end
+		return got.channel .. " " .. got.htmode
+	end
+	eq(opts('"channel":0', "HT40"), "auto HT20")
+	eq(opts('"channel":11,"keepWidth24":true', "HT40"), "11 HT40")
+	eq(opts('"channel":0,"keepWidth24":true,"bandwidth40":true', "HE20"), "auto HE20")
+	local c = assert(require("sg.config").parse('{"ssid":"S","channel":0,"keepWidth24":true,"activeProfile":"p1","profiles":[{"id":"p1","name":"A","ssid":"S"},{"id":"p2","name":"B","ssid":"T","channel":6}]}'))
+	local b = c:selectProfile("p2")
+	ok(not b.keepWidth24 and b.channel == 6, "p2 took p1's radio")
+	local a = b:selectProfile("p1")
+	ok(a.keepWidth24 and a.channel == 0, "back to p1")
+end)
+
+test("radio off: SegAP's access point is off with its radio, and a switch of the radio is seen", function()
+	local c = assert(require("sg.config").parse('{"ssid":"S","groups":[{"id":"g1","name":"A","password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]}'))
+	local si = { radios = { { name = "radio0", band = "2g", channel = "3", htmode = "HT20" } } }
+	local function ap()
+		for _, s in ipairs(require("sg.render").render(c, si).wireless) do
+			if s.name == "segap_ap_2g" then
+				for _, o in ipairs(s.opts) do if o.name == "disabled" then return o.values[1] end end
+			end
+		end
+	end
+	local show = "wireless.radio0=wifi-device\nwireless.radio0.band='2g'\n"
+	local sys = { query = function() return show end }
+	local collect = require("sg.collect")
+	ok(not collect.refreshRadios(sys, si) and ap() == nil, "on")
+	show = show .. "wireless.radio0.disabled='1'\n"
+	ok(collect.refreshRadios(sys, si) and ap() == "1", "switched off")
+	ok(not collect.refreshRadios(sys, si), "seen once")
+	show = show:gsub("wireless.radio0.disabled='1'\n", "")
+	ok(collect.refreshRadios(sys, si) and ap() == nil, "switched on")
+end)
+
+test("failed radio: brought up again, with growing pauses, and one that is up without its uplink too", function()
+	local E = require("sg.engine")
+	local ups, state = 0, nil
+	local eng = E.new({
+		readFile = function() end,
+		query = function() return state end,
+		exec = function(_, a) if table.concat(a, " ") == "wifi up radio0" then ups = ups + 1 end end }, {})
+	eng.applied = { bands = { {} } }
+	local function radio(up, failed, sta)
+		state = ('{"radio0":{"up":%s,"pending":false,"retry_setup_failed":%s,"interfaces":[{"section":"segap_ap_2g","ifname":"segap-2g","config":{"mode":"ap"}},{"section":"sta"%s,"config":{"mode":"sta"}}]}}'):format(up, failed, sta and ',"ifname":"wlan-sta0"' or "")
+	end
+	local now = 1000
+	local function run(s)
+		ups = 0
+		for _ = 1, s // 10 do eng:ensureWifi(now); now = now + 10 end
+		return ups
+	end
+	radio(true, false, true); eq(run(300), 0)
+	radio(false, true, false); eq(run(40), 1)
+	local n = run(3600); ok(n >= 3 and n <= 7, "in an hour: " .. n)
+	radio(true, false, true); run(10)
+	radio(true, false, false); eq(run(40), 1)
+end)
+
+test("a full flash: settings are refused before uci runs, and a config uci lost is put back", function()
+	local uci, S = require("sg.uci"), require("sg.sys")
+	local text = "set firewall.segap_z=zone\ncommit firewall\n"
+	local low = "Filesystem 1K-blocks Used Available Use% Mounted on\noverlayfs:/overlay 1792 1712 80 96% /\n"
+	local function fake(o)
+		local f = { ran = 0, files = { ["/etc/config/firewall"] = "config zone 'lan'\n" } }
+		function f:query(a) if a[1] == "df" then return o.df end return o.show end
+		function f:readFile(x) return self.files[x] end
+		function f:writeFile(x, d) if o.full then return nil, "No space left on device" end self.files[x] = d return true end
+		function f:remove(x) self.files[x] = nil return true end
+		function f:execInput() self.ran = self.ran + 1 if o.lose then self.files["/etc/config/firewall"] = "" end end
+		return f
+	end
+	local f = fake({ df = low, full = true })
+	local err = uci.commit(f, "/tmp/x", text)
+	ok(err and err:find("flash is full (80 KB left)", 1, true) and f.ran == 0, "refused: " .. tostring(err))
+	f = fake({ df = low, show = "firewall.segap_z=zone\n" })
+	eq(uci.commit(f, "/tmp/x", text), nil); eq(f.ran, 1); eq(f.files["/etc/segap/room"], nil)
+	f = fake({ lose = true, show = "" })
+	ok((uci.commit(f, "/tmp/x", text) or ""):find("could not save", 1, true), "lost")
+	eq(f.files["/etc/config/firewall"], "config zone 'lan'\n")
+	f = fake({ show = "firewall.lan=zone\n" })
+	ok(uci.commit(f, "/tmp/x", text), "a section that is missing")
+end)
+
+test("a restarting board keeps its link in the facts for two minutes, not with other settings", function()
+	local usb = require("sg.usb")
+	local up = { id = "p1", mode = "PHONE_ROUTER", state = "up", iface = "usb0" }
+	local gone = { id = "p1", mode = "PHONE_ROUTER", state = "absent" }
+	local link = { id = "p1", enabled = true, gateway = "10.48.1.1", remoteSubnets = { "192.168.77.0/24" } }
+	local m = usb.new({ exists = function(_, x) return x == "/sys/class/net/usb9" end }, usb.defaultPaths(), function() end)
+	m.links = { p1 = { id = "p1" } }
+	local function step(info, now)
+		m.cfg = { usbLinks = { link } }
+		m.factsV = { netdevs = {}, links = { info } }
+		m:holdFacts(now)
+		return m.factsV.links[1].state .. " " .. table.concat(m.factsV.netdevs, ",")
+	end
+	eq(step(gone, 0), "absent ")
+	eq(step(up, 10), "up ")
+	eq(step(gone, 20), "up usb0")
+	eq(step(gone, 131), "absent ")
+	eq(step(up, 200), "up "); link.gateway = "10.48.2.1"
+	eq(step(gone, 202), "absent ", "other settings")
+	step({ id = "p1", mode = "PHONE_ROUTER", state = "up", iface = "usb9" }, 210)
+	eq(step(gone, 212), "absent ", "the name is another device's")
 end)
 
 print(("unit tests: %d passed, %d failed"):format(passed, failed))

@@ -9,7 +9,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { NodeSummary } from "@segap/shared";
 import { getNodeRow } from "../src/services/nodes.js";
-import { waitFor } from "./harness.js";
+import { tunnelFor } from "../src/services/routing.js";
+import { sleep, waitFor } from "./harness.js";
 import { startNetwork, USB, type Network } from "./network.js";
 
 let net: Network;
@@ -123,5 +124,47 @@ describe("through the AP's tunnel", () => {
     expect((calls[0]!["headers"] as Record<string, string>)["X-HLR-Auth"]).toBe((calls[1]!["headers"] as Record<string, string>)["X-HLR-Auth"]);
     const n = (await t.api("GET", "/api/v1/nodes", undefined, "view")).json.nodes as NodeSummary[];
     expect(n.find((x) => x.id === ids["sta2"])!.relay?.name).toBe("halow-router-dd60");
+  });
+});
+
+describe("a mesh point that two routers' gateways list", () => {
+  it("keeps its parent when a list names one it doesn't have, and is reached through any gateway of its mesh", async () => {
+    const { t, ids, sim } = net;
+    const remote = ids["remote"]!, usb = ids[USB]!;
+    const db = t.ctx.db;
+    expect((await getNodeRow(db, remote))!.parent_id).toBe(usb);
+    const hook = sim.telHook;
+    sim.telHook = (snap) => {
+      const s = hook ? hook(snap) : snap;
+      const c = (s["rc32"] as { clients?: { units?: { name: string; parent: string }[] } }[])[0]?.clients;
+      for (const u of c?.units ?? []) if (u.parent) u.parent = "the-other-routers-gateway";
+      return s;
+    };
+    await sleep(3500);
+    expect((await getNodeRow(db, remote))!.parent_id).toBe(usb);
+    // without a parent: the gateway of its mesh, for its address and for a new one
+    await waitFor(async () => {
+      await db.query("UPDATE nodes SET parent_id = NULL WHERE id = $1", [remote]);
+      await db.query("UPDATE nodes SET halow_mode = 'mesh_gw', ip = '192.168.150.1' WHERE id = $1", [usb]);
+      const n = (await getNodeRow(db, remote))!;
+      const [own, moved, other] = [await tunnelFor(db, t.ctx.agents, n), await tunnelFor(db, t.ctx.agents, n, "192.168.150.77"), await tunnelFor(db, t.ctx.agents, n, "192.168.99.5")];
+      return own?.via.id === usb && moved?.ip === "192.168.150.77" && other === null ? true : null;
+    }, "the tunnel through the mesh's gateway");
+    sim.telHook = hook;
+  });
+});
+
+describe("a router that lost its report counter (its flash was full)", () => {
+  it("is still heard: a lower number with a newer time is not a repeat", async () => {
+    const { t, sim, deviceId } = net;
+    const db = t.ctx.db;
+    const last = async () => (await db.query("SELECT last_seq, (last_tel->>'time')::float8 AS time FROM devices WHERE id = $1", [deviceId])).rows[0] as { last_seq: number; time: number };
+    await waitFor(async () => ((await last()).last_seq > 6 ? true : null), "some reports");
+    const before = await last();
+    (sim as unknown as { seq: number }).seq = 1;
+    await waitFor(async () => {
+      const now = await last();
+      return now.time > before.time + 1 && now.last_seq < before.last_seq ? true : null;
+    }, "a report with the lower number", 8000);
   });
 });

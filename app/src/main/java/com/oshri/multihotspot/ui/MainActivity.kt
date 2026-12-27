@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -46,6 +48,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.TextUnit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -129,6 +134,26 @@ enum class Tab(val label: String, val title: String, val icon: ImageVector) {
     NETWORKS("Networks", "Networks", Icons.Default.Lan),
     FIXED("Fixed IPs", "Fixed IPs & blocked devices", Icons.Default.PushPin),
     LOGS("Logs", "Logs", Icons.Default.Description),
+}
+
+/**
+ * A tab's name in the bottom bar, whole at any font size: when the longest name doesn't fit its place, all of them
+ * get smaller, by as much as that one needs.
+ */
+@Composable
+private fun TabLabel(tab: Tab) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current
+    BoxWithConstraints {
+        val room = constraints.maxWidth
+        val fitted = remember(measurer, style, room, LocalDensity.current) {
+            fun fits(size: TextUnit) = Tab.entries.all {
+                measurer.measure(it.label, style.copy(fontSize = size), softWrap = false, maxLines = 1).size.width <= room
+            }
+            generateSequence(style.fontSize) { it * 0.95f }.take(20).let { sizes -> sizes.firstOrNull(::fits) ?: sizes.last() }
+        }
+        Text(tab.label, fontSize = fitted, maxLines = 1, softWrap = false)
+    }
 }
 
 /** One snackbar host for all tabs. */
@@ -255,7 +280,7 @@ fun AppRoot(onListening: () -> Unit = {}) {
                                 selected = t == tab,
                                 onClick = { tab = t },
                                 icon = { Icon(t.icon, contentDescription = null) },
-                                label = { Text(t.label, maxLines = 1) },
+                                label = { TabLabel(t) },
                             )
                         }
                     }

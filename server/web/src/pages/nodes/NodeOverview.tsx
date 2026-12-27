@@ -1,7 +1,7 @@
 import { Anchor, Badge, Grid, Group, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import type { NodeSummary } from "@segap/shared";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { Link } from "react-router";
 import { type NodeDetail, useNodes } from "../../api/hooks";
 import { DataTable } from "../../components/DataTable";
@@ -24,6 +24,9 @@ import { isNoReply } from "../../lib/linkQuality";
 import { NodeBattery } from "./NodesPage";
 import { NodeManagement } from "./NodeManagement";
 import { ApprovalBadge } from "./NodeTrust";
+
+// Global config's card (and its helpers) loads with the overview, not with the app.
+const NodeSetCard = lazy(() => import("./NodeSetCard").then((m) => ({ default: m.NodeSetCard })));
 
 function yesNo(v: boolean | null | undefined, yes = "yes", no = "no"): string {
   return v === null || v === undefined ? DASH : v ? yes : no;
@@ -241,6 +244,11 @@ export function NodeOverview({ detail }: { detail: NodeDetail }) {
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 6, xl: 4 }}>
           <NodeManagement node={n} />
+        </Grid.Col>
+        <Grid.Col span={{ base: 12, md: 6, xl: 4 }}>
+          <Suspense fallback={null}>
+            <NodeSetCard nodeId={n.id} />
+          </Suspense>
         </Grid.Col>
         {status ? (
           <StatusCards s={status} />

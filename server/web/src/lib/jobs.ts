@@ -4,7 +4,7 @@
  */
 import type { MantineColor } from "@mantine/core";
 import {
-  JOB_UNIT_FINAL, SECRET_MASK, getPath, type JobCounts, type JobPhase, type JobState, type JobUnitState, type NetworkChange,
+  JOB_KIND_LABELS, JOB_UNIT_FINAL, SECRET_MASK, getPath, type JobCounts, type JobPhase, type JobState, type JobUnit, type JobUnitState, type NetworkChange,
 } from "@segap/shared";
 
 type J = Record<string, unknown>;
@@ -58,6 +58,45 @@ export const UNIT_STATE_HELP: Record<JobUnitState, string> = {
 };
 
 export const unitFinal = (s: JobUnitState) => JOB_UNIT_FINAL.includes(s);
+
+/** A job kind in words (JOB_KIND_LABELS; a kind it doesn't list yet, such as a HaLow mesh's, still reads). */
+export function jobKindLabel(kind: string): string {
+  return (JOB_KIND_LABELS as Record<string, string>)[kind] ?? (kind === "mesh" ? "HaLow mesh" : kind);
+}
+
+/** A config set's job on its HaLow units: kind template without a template, `params` { setId, setRev, setName, system, manual }. */
+export interface SetJobInfo {
+  setId: string | null;
+  setName: string;
+  setRev: number | null;
+  /** Started by the server (a set saved, its round every 5 minutes), not by someone's Sync now. */
+  system: boolean;
+  manual: boolean;
+}
+
+export function setJobOf(job: { kind: string; templateId: string | null; params?: Record<string, unknown> | null }): SetJobInfo | null {
+  const p = job.params ?? {};
+  if (job.kind !== "template" || job.templateId !== null || typeof p["setName"] !== "string") return null;
+  return {
+    setId: typeof p["setId"] === "string" ? p["setId"] : null,
+    setName: p["setName"],
+    setRev: typeof p["setRev"] === "number" ? p["setRev"] : null,
+    system: p["system"] === true,
+    manual: p["manual"] === true,
+  };
+}
+
+/** "Config set Park crew rev 3". */
+export function setJobText(s: SetJobInfo): string {
+  return `Config set ${s.setName}${s.setRev !== null ? ` rev ${s.setRev}` : ""}`;
+}
+
+/** A mesh job unit's role in the mesh (`data.meshRole`; the unit's role is "ap" for gateways, "station" for points), or null. */
+export function meshRoleOf(u: JobUnit): "gateway" | "point" | null {
+  const data = (u as JobUnit & { data?: unknown }).data;
+  const r = data && typeof data === "object" ? (data as { meshRole?: unknown }).meshRole : undefined;
+  return r === "gateway" || r === "point" ? r : null;
+}
 
 /** Percentages for a progress bar: ok, failed, active (of all units). */
 export function progressParts(c: JobCounts): { ok: number; failed: number; active: number } {

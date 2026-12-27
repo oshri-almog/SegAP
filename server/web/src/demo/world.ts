@@ -5,7 +5,7 @@
  *
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
-import type { AuditEntry, Enrollment, FirmwareImage, Settings, Site, User } from "@segap/shared";
+import type { AuditEntry, DeviceSummary, Enrollment, FirmwareImage, JobKind, Settings, Site, User } from "@segap/shared";
 import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
@@ -199,6 +199,8 @@ export interface DemoPending {
 const isObjRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export interface World {
+  /** The config set a device follows, as its summary shows it (set by the demo's config sets). */
+  configSetOf?: (p: PhoneModel) => DeviceSummary["configSet"];
   /** When it was built (ms). */
   t0: number;
   signedIn: boolean;
@@ -216,7 +218,7 @@ export interface World {
   /** Firmware images on the server (fictional: no bytes; uploads, imports and installs are refused in the demo). */
   images: FirmwareImage[];
   /** The running job a unit is in (the backend's jobs, jobs.ts), for NodeSummary.job. */
-  jobOf?: (unitId: string) => { id: string; kind: "network" | "template" | "rotate" | "firmware"; state: "running" | "done" | "failed" | "cancelled" } | null;
+  jobOf?: (unitId: string) => { id: string; kind: JobKind; state: "running" | "done" | "failed" | "cancelled" } | null;
 }
 
 /* ---------------------------------------------------------------- fixed ids and places */
@@ -454,15 +456,15 @@ function demoImages(now: number, olga: User): FirmwareImage[] {
   const hash = (seed: string) => Array.from({ length: 8 }, (_, i) => (hash32(`${seed}:${i}`) >>> 0).toString(16).padStart(8, "0")).join("");
   const by = (u: User) => ({ id: u.id, username: u.username });
   const release = (board: "rc32" | "xiao", size: number, ago: number): FirmwareImage => ({
-    id: `f1000000-0000-4000-8000-00000000000${board === "rc32" ? 1 : 2}`, filename: board === "rc32" ? "HaLowRouter-v1.10.0.bin" : "HaLowRouter-xiao-v1.10.0.bin",
-    version: "1.10.0", board, halow: board === "rc32" ? "heltec" : "morse", tagged: true, size, sha256: hash(`img:${board}`), notes: "HaLowRouter v1.10.0 release",
-    source: "github", sourceUrl: `https://github.com/oshri-almog/HaLowRouter/releases/download/v1.10.0/${board === "rc32" ? "HaLowRouter-v1.10.0.bin" : "HaLowRouter-xiao-v1.10.0.bin"}`,
+    id: `f1000000-0000-4000-8000-00000000000${board === "rc32" ? 1 : 2}`, filename: board === "rc32" ? "HaLowRouter-v1.10.1.bin" : "HaLowRouter-xiao-v1.10.1.bin",
+    version: "1.10.1", board, halow: board === "rc32" ? "heltec" : "morse", tagged: true, size, sha256: hash(`img:${board}`), notes: "HaLowRouter v1.10.1 release",
+    source: "github", sourceUrl: `https://github.com/oshri-almog/HaLowRouter/releases/download/v1.10.1/${board === "rc32" ? "HaLowRouter-v1.10.1.bin" : "HaLowRouter-xiao-v1.10.1.bin"}`,
     createdAt: new Date(now - ago).toISOString(), user: by(olga), inUse: 0,
   });
   return [
     release("rc32", 2_912_448, 6 * DAY),
     release("xiao", 2_781_232, 6 * DAY),
-    { id: "f1000000-0000-4000-8000-000000000003", filename: "HaLowRouter-v1.10.0-bench.bin", version: "1.10.0-bench", board: "rc32", halow: "heltec", tagged: true,
+    { id: "f1000000-0000-4000-8000-000000000003", filename: "HaLowRouter-v1.10.1-bench.bin", version: "1.10.1-bench", board: "rc32", halow: "heltec", tagged: true,
       size: 2_913_104, sha256: hash("img:bench"), notes: "Bench build with verbose HaLow logging: for the test rig only", source: "upload", sourceUrl: null,
       createdAt: new Date(now - 2 * DAY).toISOString(), user: by(olga), inUse: 0 },
   ];
@@ -685,7 +687,7 @@ export function createWorld(now: number = Date.now()): World {
     model: "GL.iNet GL-MT1300",
     android: "",
     root: false,
-    appVersion: "0.5.0",
+    appVersion: "0.9.2-1",
     platform: "openwrt",
     os: "OpenWrt 22.03.4 r20123 / GL 4.3.31",
     arch: "mipsel_24kc",
@@ -721,7 +723,7 @@ export function createWorld(now: number = Date.now()): World {
       { name: "tethering", device: "usb1", up: false, gateway: null, metric: 30, internet: null, ip: null },
     ],
     ts: [{
-      group: "g2", state: "Running", hostname: "segap-cameras", ip: "100.64.0.21", authUrl: null, exit: null,
+      group: "g2", state: "Running", hostname: "segap-depot-router-0e5e-cameras", ip: "100.64.0.21", authUrl: null, exit: null,
       subnet: { cidr: "10.192.9.0/24", approved: true }, version: "1.106.6",
     }],
     tsAutoLogin: true,

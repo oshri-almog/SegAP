@@ -636,7 +636,7 @@ describe("the enroll answer", () => {
     const res = r.json as EnrollResponse;
     keys.push(res.tailscale!.authKey);
     expect(res.tailscale).toEqual({
-      authKey: expect.stringMatching(/^tskey-auth-/), tags: ["tag:segap-node"], expiresAt: expect.any(String), hostname: "depot-router-2",
+      authKey: expect.stringMatching(/^tskey-auth-/), tags: ["tag:segap-node"], expiresAt: expect.any(String), hostname: expect.stringMatching(/^segap-depot-router-2-[0-9a-f]{4}$/),
       server: { name: NAME, ips: FAKE_SELF.TailscaleIPs },
     });
     expect(res.tailscaleReason).toBeUndefined();
@@ -652,13 +652,13 @@ describe("the enroll answer", () => {
     expect(fake.keys.has(keyId)).toBe(true);
     expect(new Date(d.ts_enroll_key_until).toISOString()).toBe(res.tailscale!.expiresAt);
     const a = (await auditRows("device.enroll.tailscale")).at(-1)!;
-    expect(a.details).toMatchObject({ ok: true, keyId, tags: ["tag:segap-node"], hostname: "depot-router-2", via: "public" });
+    expect(a.details).toMatchObject({ ok: true, keyId, tags: ["tag:segap-node"], hostname: expect.stringMatching(/^segap-depot-router-2-[0-9a-f]{4}$/), via: "public" });
     expect(a.ip).toBe("198.51.100.43");
     routerToken = res.token;
     routerId = res.deviceId;
     // device.needsTailnet with a router code on the tailnet endpoint is the same request
     const tj = (await tailnetEnroll({ code: await newCode(), device: { ...routerDevice("Shed router"), needsTailnet: true } })).json as EnrollResponse;
-    expect(tj.tailscale?.hostname).toBe("shed-router");
+    expect(tj.tailscale?.hostname).toMatch(/^segap-shed-router-[0-9a-f]{4}$/);
     keys.push(tj.tailscale!.authKey);
     // never connects: its key is revoked after its hour (below)
     shedKeyId = (await deviceRow(tj.deviceId)).ts_enroll_key_id as string;

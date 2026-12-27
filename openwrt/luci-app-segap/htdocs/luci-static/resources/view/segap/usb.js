@@ -274,6 +274,7 @@ return view.extend({
 		w.dns1 = new ui.Textfield(l.dns1, { optional: true });
 		w.dns2 = new ui.Textfield(l.dns2, { optional: true });
 		w.internet = checkbox(l.internet);
+		w.tailscale = checkbox(l.tailscale);
 		w.internetSource = checkbox(l.internetSource);
 		w.remotes = new ui.DynamicList(l.remoteSubnets, null, { optional: true, placeholder: '192.168.150.0/24',
 			validate: function(x) { return (x === '' || !segap.remoteSubnetProblem(x)) ? true : segap.remoteSubnetProblem(x); } });
@@ -301,7 +302,7 @@ return view.extend({
 			segap.row(_('Board\'s DNS 1'), w.dns1.render()),
 			segap.row(_('Board\'s DNS 2'), w.dns2.render()),
 			segap.row(_('Internet for the board'), w.internet.render(), _('The board\'s side uses the router\'s internet (NAT through the router\'s uplinks).')),
-			segap.row(_('Access to the tailnet'), checkbox(l.tailscale, true).render(), _('Coming in a later version of SegAP for routers; kept as it is.'))
+			segap.row(_('Access to the tailnet'), w.tailscale.render(), _('The board\'s side reaches your tailnet (100.x) through the router\'s own Tailscale.'))
 		]);
 		var boardRows = E('div', {}, [
 			segap.row(_('Internet source'), w.internetSource.render(),
@@ -338,7 +339,7 @@ return view.extend({
 			var out = Object.assign(segap.clone(l), {
 				name: v('name').trim(), serial: segap.normalizeSerial(v('serial')) || v('serial').trim(), enabled: v('enabled') === '1',
 				mode: v('mode') || l.mode, gateway: v('gateway').trim(), prefix: segap.toInt(v('prefix')), peerIp: v('peerIp').trim(),
-				dns1: v('dns1').trim(), dns2: v('dns2').trim(), internet: v('internet') === '1', internetSource: v('internetSource') === '1',
+				dns1: v('dns1').trim(), dns2: v('dns2').trim(), internet: v('internet') === '1', tailscale: v('tailscale') === '1', internetSource: v('internetSource') === '1',
 				remoteSubnets: L.toArray(w.remotes.getValue()).map(function(x) { return x.trim(); }).filter(function(x) { return x; }),
 				canReach: w.canReach ? order.filter(function(id) { return L.toArray(w.canReach.getValue()).indexOf(id) > -1; }) : l.canReach
 			});

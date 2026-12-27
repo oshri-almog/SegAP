@@ -304,3 +304,13 @@ func TestSeqCounterWritesRarelyAndNeverGoesBack(t *testing.T) {
 		t.Fatalf("went back to %d", n)
 	}
 }
+
+func TestResErrorArrivesWithoutDetailsItCannotEncode(t *testing.T) {
+	var m map[string]any
+	if err := json.Unmarshal(ResError("7", "conflict", "changed", map[string]any{"config": json.RawMessage("")}), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["id"] != "7" || m["ok"] != false || m["error"].(map[string]any)["code"] != "conflict" {
+		t.Fatalf("%v", m)
+	}
+}
