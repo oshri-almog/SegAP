@@ -190,20 +190,20 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
                 label = { Text("Wi-Fi password for this network") },
                 singleLine = true,
                 visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
-                supportingText = { Text("Devices that join with this password land in this network. 8-63 characters, unique per network.") },
+                supportingText = { Text("8-63 characters, unique per network") },
                 trailingIcon = {
-                    Row {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        HelpIcon(
+                            "Wi-Fi password for this network",
+                            "Devices that join with this password land in this network." +
+                                if (caps.addressing) "" else "\n\nWith the Shizuku engine, devices use this network's password; Android " +
+                                    "chooses the addresses. The settings below that need root are kept for when root is available.",
+                        )
                         IconButton(onClick = { showPw = !showPw }) { Icon(if (showPw) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Show") }
                         IconButton(onClick = { password = Passwords.generate(); showPw = true }) { Icon(Icons.Default.Autorenew, "Generate") }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            )
-
-            if (!caps.addressing) Text(
-                "With the Shizuku engine, devices use this network's password; Android chooses the addresses. " +
-                    "The settings below that need root are kept for when root is available.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Gated(caps.addressing) {
@@ -233,7 +233,10 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
                 }
             }
 
-            SectionLabel("Access")
+            SectionLabel(
+                "Access",
+                "Devices in different networks can't reach each other, except as allowed under Access to other networks below.",
+            )
             Gated(caps.firewall) {
                 SwitchRow("Internet access", "Off = devices only reach the phone (LAN-only network, e.g. for IoT).", internet) { internet = it }
             }
@@ -244,11 +247,9 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
                     seeEachOther,
                 ) { seeEachOther = it }
             }
-            if (caps.firewall) Text(
-                if (config.strictIsolation) "Devices in different networks can't reach each other, except as allowed under Access to other networks below."
-                else "Strict isolation is OFF in Settings: all devices on all passwords can reach each other directly, and this switch has no effect.",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (config.strictIsolation) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+            if (caps.firewall && !config.strictIsolation) Text(
+                "Strict isolation is OFF in Settings: all devices on all passwords can reach each other directly, and this switch has no effect.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
             )
             Gated(caps.tailscale) {
                 SwitchRow(
@@ -293,7 +294,14 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
             )
 
             Gated(caps.firewall) {
-                SectionLabel("Access to other networks")
+                SectionLabel(
+                    "Access to other networks",
+                    "Devices in this network can open connections to devices in the selected networks " +
+                        "(e.g. Home -> IoT to control smart devices). One-way: those devices can only answer, " +
+                        "not start connections back, unless you allow it in their settings too.\n\n" +
+                        "USB links: the RC32's side - its USB network and the networks behind it. Applies at once when saved" +
+                        (if (usbAvailable) "." else " (USB links need root)."),
+                )
                 val others = config.groups.filter { it.id != original.id }
                 // RC32s on USB, either direction: this network's devices may open connections to their side.
                 val links = config.usbLinks
@@ -301,12 +309,6 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
                     Text("Add another network to allow access between them.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text(
-                        "Devices in this network can open connections to devices in the selected networks " +
-                            "(e.g. Home -> IoT to control smart devices). One-way: those devices can only answer, " +
-                            "not start connections back, unless you allow it in their settings too.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         others.forEach { o ->
                             FilterChip(
@@ -324,11 +326,6 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
                             )
                         }
                     }
-                    if (links.isNotEmpty()) Text(
-                        "USB links: the RC32's side - its USB network and the networks behind it. Applies at once when saved" +
-                            (if (usbAvailable) "." else " (USB links need root)."),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     val back = others.filter { original.id in it.canReach }.map { it.name } +
                         links.filter { original.id in it.canReach }.map { it.name }
                     if (back.isNotEmpty()) Text(
@@ -422,20 +419,3 @@ fun GroupEditScreen(groupId: String?, onDone: () -> Unit) {
 }
 
 private const val MAGIC_DNS = "100.100.100.100"
-
-@Composable
-fun SectionLabel(text: String) {
-    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp))
-}
-
-@Composable
-fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
-}

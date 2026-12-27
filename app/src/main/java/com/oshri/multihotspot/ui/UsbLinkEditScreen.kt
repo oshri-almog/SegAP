@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,7 +35,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
@@ -222,19 +220,20 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                 (usb?.device(serial)?.fw?.let { " · firmware $it" } ?: "") + if (plugged) " · plugged in" else " · not plugged in")
 
             Gated(usbAvailable, HotspotController.USB_NEEDS_ROOT) {
-                SectionLabel("Direction")
+                SectionLabel(
+                    "Direction",
+                    "Phone is the router (RC32 uplink): the RC32 gets its internet from the phone, and its HaLow network with it. " +
+                        "Needs RC32 firmware with the USB uplink mode.\n\n" +
+                        "RC32 is the router: the phone gets an address from the RC32's USB network, like any device of the RC32.",
+                )
                 val busyText = switching
                 Column {
-                    DirectionRow(
-                        "Phone is the router (RC32 uplink)",
-                        "The RC32 gets its internet from the phone, and its HaLow network with it. Needs RC32 firmware with the USB uplink mode.",
-                        saved.mode == UsbLinkMode.PHONE_ROUTER, enabled = busyText == null && plugged,
-                    ) { if (saved.mode != UsbLinkMode.PHONE_ROUTER) askDirection = UsbLinkMode.PHONE_ROUTER }
-                    DirectionRow(
-                        "RC32 is the router",
-                        "The phone gets an address from the RC32's USB network, like any device of the RC32.",
-                        saved.mode == UsbLinkMode.RC32_ROUTER, enabled = busyText == null && plugged,
-                    ) { if (saved.mode != UsbLinkMode.RC32_ROUTER) askDirection = UsbLinkMode.RC32_ROUTER }
+                    OptionRow("Phone is the router (RC32 uplink)", saved.mode == UsbLinkMode.PHONE_ROUTER, enabled = busyText == null && plugged) {
+                        if (saved.mode != UsbLinkMode.PHONE_ROUTER) askDirection = UsbLinkMode.PHONE_ROUTER
+                    }
+                    OptionRow("RC32 is the router", saved.mode == UsbLinkMode.RC32_ROUTER, enabled = busyText == null && plugged) {
+                        if (saved.mode != UsbLinkMode.RC32_ROUTER) askDirection = UsbLinkMode.RC32_ROUTER
+                    }
                 }
                 when {
                     busyText != null -> {
@@ -258,7 +257,7 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                 directionError?.let { Hint(it, error = true) }
 
                 if (saved.isPhoneRouter) {
-                    SectionLabel("Addressing")
+                    SectionLabel("Addressing", ADDRESSING_HELP)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(gateway, { gateway = it }, label = { Text("Phone's address") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(2f))
@@ -275,7 +274,6 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                         OutlinedTextField(dns2, { dns2 = it }, label = { Text("DNS 2 (optional)") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                     }
-                    Hint("SegAP writes these into the RC32 when you save (it restarts). The phone runs no DHCP server here: the RC32's address is fixed.")
 
                     SectionLabel("Access")
                     SwitchRow("Internet access", "The RC32 side uses the phone's internet connection.", internet) { internet = it }
@@ -295,20 +293,18 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                     if (!plugged) Hint("Plug the RC32 in to change it: SegAP sets the RC32 over USB.")
                     managedError?.let { Hint(it, error = true) }
                 } else {
-                    SectionLabel("Internet")
+                    SectionLabel("Internet", "The phone's own apps keep using the phone's connection.")
                     SwitchRow(
                         "Use as internet source for the hotspot",
                         "When the RC32 has internet, the hotspot's devices use it - only the internet, not the RC32's own networks. Otherwise the phone's own connection.",
                         internetSource,
                     ) { on -> if (on) guarded { internetSource = true } else internetSource = false }
-                    Hint("The phone's own apps keep using the phone's connection.")
                 }
 
-                SectionLabel("Access to other networks")
+                SectionLabel("Access to other networks", REACH_HELP)
                 val groups = config.groups
                 val links = config.usbLinks.filter { it.id != id }
                 if (groups.isEmpty() && links.isEmpty()) Hint("There are no other networks.") else {
-                    Hint("Devices on the RC32 side can open connections to devices in the selected networks. One-way: those can only answer.")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         groups.forEach { g ->
                             FilterChip(
@@ -328,9 +324,8 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                     }
                 }
 
-                SectionLabel("Which Wi-Fi networks may reach the RC32 side")
+                SectionLabel("Which Wi-Fi networks may reach the RC32 side", REACHED_HELP)
                 if (groups.isEmpty()) Hint("There are no Wi-Fi networks.") else {
-                    Hint("Their devices can open connections to the RC32 and the networks behind it (its HaLow network...). One-way: the RC32 side can only answer.")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         groups.forEach { g ->
                             FilterChip(
@@ -347,11 +342,7 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                     if (back.isNotEmpty()) Hint("Also reached from: ${back.joinToString(", ")}")
                 }
 
-                SectionLabel("Networks behind the RC32 (optional)")
-                Hint(
-                    "Subnets the RC32 serves itself (its HaLow or Wi-Fi network), so the phone's networks can reach them through it. " +
-                        "Like 192.168.150.0/24.",
-                )
+                SectionLabel("Networks behind the RC32 (optional)", BEHIND_HELP)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     subnets.forEach { s ->
                         InputChip(
@@ -401,7 +392,7 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                     otherApps,
                 ) { otherApps = it }
 
-                SectionLabel("RC32 login")
+                SectionLabel("RC32 login", LOGIN_HELP)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(loginUser, { loginUser = it; loginEdited = true }, label = { Text("User") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(
@@ -415,7 +406,6 @@ fun UsbLinkEditScreen(id: String, onDone: () -> Unit, onManage: () -> Unit) {
                         modifier = Modifier.weight(1.4f),
                     )
                 }
-                Hint("SegAP signs in to the RC32 with this. Kept on this phone, apart from the settings (the factory login is admin / admin).")
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
                         testing = true
@@ -570,19 +560,15 @@ private fun phoneNetworks(): List<Triple<String, Long, Int>> = runCatching {
     }
 }.getOrDefault(emptyList())
 
-@Composable
-private fun DirectionRow(title: String, subtitle: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().selectable(selected = selected, enabled = enabled, onClick = onSelect).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = onSelect, enabled = enabled)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
+private const val ADDRESSING_HELP = "SegAP writes these into the RC32 when you save (it restarts). The phone runs no DHCP server here: " +
+    "the RC32's address is fixed."
+private const val REACH_HELP = "Devices on the RC32 side can open connections to devices in the selected networks. One-way: those can only answer."
+private const val REACHED_HELP = "Their devices can open connections to the RC32 and the networks behind it (its HaLow network...). " +
+    "One-way: the RC32 side can only answer."
+private const val BEHIND_HELP = "Subnets the RC32 serves itself (its HaLow or Wi-Fi network), so the phone's networks can reach them " +
+    "through it. Like 192.168.150.0/24."
+private const val LOGIN_HELP = "SegAP signs in to the RC32 with this. Kept on this phone, apart from the settings (the factory login is " +
+    "admin / admin)."
 
 @Composable
 private fun Hint(text: String, error: Boolean = false) {

@@ -160,7 +160,7 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
             MessageCard(title = "Fix before starting", text = problems.joinToString("\n") { "• $it" }, error = true)
         }
 
-        item { SectionHeader("Connected devices (${status.clients.size})", "Map", Icons.Default.AccountTree, onOpenMap) }
+        item { SectionHeader("Connected devices (${status.clients.size})", "Map", Icons.Default.AccountTree, onAction = onOpenMap) }
         if (status.clients.isEmpty()) item {
             Text(
                 if (status.state == EngineState.RUNNING) "No devices connected yet." else "Start the hotspot to see devices.",
@@ -187,7 +187,7 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
 
         // The HaLow networks behind the phone's RC32s (only once there is a USB link).
         if (usbAvailable && config.usbLinks.isNotEmpty()) {
-            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onOpenMap) }
+            item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onAction = onOpenMap) }
             if (remote.isEmpty()) item(key = "halow:empty") {
                 Text(
                     if (config.usbLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
@@ -627,10 +627,15 @@ fun SectionHeader(
     title: String,
     actionLabel: String? = null,
     actionIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Add,
+    /** What the section is, behind a help icon. */
+    help: String? = null,
     onAction: () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+            if (help != null) HelpIcon(title, help)
+        }
         if (actionLabel != null) FilledTonalButton(onClick = onAction) {
             Icon(actionIcon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))

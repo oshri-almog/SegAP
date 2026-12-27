@@ -4,10 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
@@ -16,7 +14,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -81,7 +78,9 @@ fun Gated(available: Boolean, reason: String = NEEDS_ROOT, content: @Composable 
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         UnavailableNote(reason)
-        Column(Modifier.unavailable(reason), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        WithHelpOnTop {
+            Column(Modifier.unavailable(reason), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        }
     }
 }
 
@@ -169,7 +168,12 @@ fun EngineSection(mode: EngineMode, profileName: String, inUse: Boolean, onSelec
     val locked = busy != null
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SectionLabel("Engine")
+        SectionLabel(
+            "Engine",
+            "Automatic: root when available, Shizuku otherwise.\n\nRoot only: never fall back to Shizuku.\n\n" +
+                "Shizuku only: the phone's own hotspot, even when root is available.\n\n" +
+                "Saved with \"$profileName\": each profile can use its own engine. Settings the chosen engine can't use are greyed out.",
+        )
         Text(
             when (backend) {
                 BackendKind.ROOT -> "In use now: Root - SegAP's own access point, with every feature."
@@ -178,39 +182,18 @@ fun EngineSection(mode: EngineMode, profileName: String, inUse: Boolean, onSelec
             },
             style = MaterialTheme.typography.bodyMedium,
         )
-        Text(
-            "Saved with \"$profileName\": each profile can use its own engine. Settings the chosen engine can't use are greyed out." +
-                if (inUse && HotspotController.movesEngine(owner, mode)) " Saving moves the running hotspot to this engine (it restarts)." else "",
+        if (inUse && HotspotController.movesEngine(owner, mode)) Text(
+            "Saving moves the running hotspot to this engine (it restarts).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        EngineRow("Automatic", "Root when available, Shizuku otherwise.", mode == EngineMode.AUTO, !locked) {
-            onSelect(EngineMode.AUTO)
+        OptionRow("Automatic", mode == EngineMode.AUTO, !locked) { onSelect(EngineMode.AUTO) }
+        OptionRow("Root only", mode == EngineMode.ROOT, !locked, note = if (root == false) "Root isn't available right now." else null) {
+            onSelect(EngineMode.ROOT)
         }
-        EngineRow(
-            "Root only",
-            if (root == false) "Root isn't available right now." else "Never fall back to Shizuku.",
-            mode == EngineMode.ROOT, !locked,
-        ) { onSelect(EngineMode.ROOT) }
-        EngineRow(
-            "Shizuku only",
-            "The phone's own hotspot, even when root is available. ${shizuku.message}",
-            mode == EngineMode.SHIZUKU, !locked,
-        ) { onSelect(EngineMode.SHIZUKU) }
+        OptionRow("Shizuku only", mode == EngineMode.SHIZUKU, !locked, note = shizuku.message.takeIf { shizuku != ShizukuSupport.State.READY }) {
+            onSelect(EngineMode.SHIZUKU)
+        }
         if (mode != EngineMode.ROOT && backend != BackendKind.ROOT) ShizukuStep(shizuku)
-    }
-}
-
-@Composable
-private fun EngineRow(title: String, subtitle: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().selectable(selected = selected, enabled = enabled, onClick = onSelect).padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = onSelect, enabled = enabled)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 }
