@@ -709,6 +709,9 @@ section 5.
   set, the device's configuration or its set changes, or **Sync now**. A device that follows no set any more keeps the
   set's profiles and networks as its own (new `g<n>`/`p<n>` ids). `defaults.tsAutoLogin` sets the device's
   automatic Tailscale login.
+- **Slow devices**: a save, rollback, *Sync now* or change of who follows a set waits up to 10 s for each device.
+  One that has not answered by then is in the answer as `result: "running"`: its push goes on by itself, and its
+  state shows the result.
 - **Device configurations:** `PUT /devices/:id/config` and its rollback go through the same merge: the set's items
   stay as the set has them (400 when the result has a problem).
 - **Schedules:** checked every minute in their time zone; at an edge the set's devices get `hotspot.start` /

@@ -97,6 +97,21 @@ func (r Real) ExecInput(stdin string, argv ...string) error {
 
 func (Real) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
 
+func writeSync(path string, data []byte, mode os.FileMode, flush bool) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil && flush {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
 func (Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/") {
 		return os.WriteFile(path, data, 0o644)
@@ -120,7 +135,8 @@ func (Real) WriteFile(path string, data []byte) error {
 		}
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	// The settings are on the flash before they replace the old ones: a power cut would leave an empty file otherwise.
+	if err := writeSync(tmp, data, mode, strings.HasPrefix(path, "/etc/segap/")); err != nil {
 		return err
 	}
 	if gid >= 0 {

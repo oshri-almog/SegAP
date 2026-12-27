@@ -852,7 +852,8 @@ Ctl.remotePut = locked(function(self, data, baseRev, rollbackS)
 	local cur, err = self:loadConfigFile()
 	if not cur then return nil, err end
 	local rev = C.shaBytes(cur)
-	if baseRev ~= rev then
+	-- an empty or damaged config.json (a power cut while it was written) is replaced by the server's
+	if baseRev ~= rev and C.parse(cur) then
 		return nil, remoteErr("conflict", "The config on the router changed since that revision",
 			json.obj({ { "config", compact(cur) }, { "rev", rev } }))
 	end

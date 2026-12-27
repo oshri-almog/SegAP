@@ -302,7 +302,7 @@ export interface ConfigSetCheckResult {
 }
 
 export interface ConfigSetSyncResult {
-  devices: { deviceId: string; name: string; result: "pushed" | "unchanged" | "pending" | "failed"; message: string | null }[];
+  devices: { deviceId: string; name: string; result: "pushed" | "unchanged" | "pending" | "running" | "failed"; message: string | null }[];
   units: { nodeId: string; name: string; result: "job" | "unchanged" | "pending" | "failed"; message: string | null }[];
   /** The job changing units, when one started. */
   jobId: string | null;

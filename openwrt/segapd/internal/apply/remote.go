@@ -88,7 +88,9 @@ func (c *Controller) RemotePut(data json.RawMessage, baseRev string, rollbackS i
 	if err != nil {
 		return nil, err
 	}
-	if rev := config.SHABytes(cur); baseRev != rev {
+	// A config.json that is empty or damaged (a power cut while it was written) is no revision anyone could build on:
+	// the server's configuration replaces it.
+	if rev := config.SHABytes(cur); baseRev != rev && json.Valid(cur) {
 		return nil, &RemoteError{Code: "conflict", Message: "The config on the router changed since that revision",
 			Details: map[string]any{"config": json.RawMessage(cur), "rev": rev}}
 	}

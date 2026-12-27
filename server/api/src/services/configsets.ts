@@ -32,6 +32,11 @@ type Json = Record<string, unknown>;
 const PATHS = SET_SECRET_PATHS as SecretPath[];
 /** Devices synced at once (each a config.put of up to two minutes). */
 const SYNC_PARALLEL = 8;
+/**
+ * How long a request (saving a set, Sync now, changing who follows it) waits for one device: a push goes on after it
+ * and its result shows on the device and the set's members. A device that doesn't answer never holds up the save.
+ */
+export const syncWait = { ms: 10_000 };
 /** A sync left "syncing" this long (the server restarted meanwhile) is tried again by the round. */
 const STUCK_MS = 2 * 60_000;
 
@@ -520,13 +525,28 @@ export async function setMembers(ctx: Ctx, setId: string): Promise<(MemberRow & 
   });
 }
 
+/** syncDevice, answered after syncWait at the latest: the push goes on by itself then. */
+async function syncWithin(ctx: Ctx, m: { id: string; name: string }, opts: SyncOptions): Promise<DeviceSyncResult> {
+  const done = syncDevice(ctx, m.id, opts)
+    .catch((e: unknown): DeviceSyncResult => ({ deviceId: m.id, name: m.name, result: "failed", message: errText(e) }));
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<DeviceSyncResult>((r) => {
+    timer = setTimeout(() => r({ deviceId: m.id, name: m.name, result: "running",
+      message: "no answer yet: it goes on by itself, see Members for the result" }), syncWait.ms);
+  });
+  try {
+    return await Promise.race([done, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Syncs the devices of set [setId] (all, or [deviceIds] among them) and its units. */
 export async function syncSet(ctx: Ctx, setId: string, opts: SyncOptions & { deviceIds?: string[]; nodeIds?: string[]; devices?: boolean; units?: boolean }):
   Promise<ConfigSetSyncResult> {
   const members = await setMembers(ctx, setId);
   const chosen = opts.deviceIds ? members.filter((m) => opts.deviceIds!.includes(m.id)) : members;
-  const devices = opts.devices === false ? [] : await pool(chosen, SYNC_PARALLEL, (m) =>
-    syncDevice(ctx, m.id, opts).catch((e: unknown): DeviceSyncResult => ({ deviceId: m.id, name: m.name, result: "failed", message: errText(e) })));
+  const devices = opts.devices === false ? [] : await pool(chosen, SYNC_PARALLEL, (m) => syncWithin(ctx, m, opts));
   let units: ConfigSetSyncResult["units"] = [];
   let jobId: string | null = null;
   if (opts.units !== false) {
@@ -581,8 +601,7 @@ export async function setRound(ctx: Ctx): Promise<void> {
 
 /** Re-syncs devices whose set may have changed (an assignment, a site's set, the default, a set removed), in the background. */
 function resyncDevices(ctx: Ctx, ids: string[], userId: string | null): Promise<DeviceSyncResult[]> {
-  return pool(ids, SYNC_PARALLEL, (id) => syncDevice(ctx, id, { manual: false, userId })
-    .catch((e: unknown): DeviceSyncResult => ({ deviceId: id, name: "?", result: "failed", message: errText(e) })));
+  return pool(ids, SYNC_PARALLEL, (id) => syncWithin(ctx, { id, name: "?" }, { manual: false, userId }));
 }
 
 interface NodeMemberRow {
