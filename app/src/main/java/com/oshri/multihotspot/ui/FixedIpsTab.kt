@@ -104,12 +104,12 @@ fun FixedIpsTab(padding: PaddingValues) {
     ) {
         item {
             Column {
-                SectionHeader("Fixed IPs (${leases.size})", actionLabel = if (caps.fixedIps) "Add" else null) {
+                SectionHeader("Fixed IPs (${leases.size})", actionLabel = if (caps.fixedIps) "Add" else null,
+                    help = "A device with a fixed IP always gets the same address in its network. Phones use a different random MAC " +
+                        "for each Wi-Fi name, so pick the device from the connected list after it joins once.") {
                     leaseEdit = LeaseEdit(StaticLease("", config.groups.firstOrNull()?.id ?: "", "", ""), editing = null)
                 }
                 leaseReason?.let { UnavailableNote(it, Modifier.padding(top = 4.dp)) }
-                Hint("A device with a fixed IP always gets the same address in its network. Phones use a different random MAC " +
-                    "for each Wi-Fi name, so pick the device from the connected list after it joins once.")
             }
         }
         if (leases.isEmpty()) item { Hint("None yet.") }
@@ -132,9 +132,9 @@ fun FixedIpsTab(padding: PaddingValues) {
 
         item {
             Column(Modifier.padding(top = 8.dp)) {
-                SectionHeader("Blocked devices (${config.blockedMacs.size})", actionLabel = if (caps.blocking) "Block" else null) { blocking = true }
+                SectionHeader("Blocked devices (${config.blockedMacs.size})", actionLabel = if (caps.blocking) "Block" else null,
+                    help = "Blocked devices can't join any of your networks, whatever password they use.") { blocking = true }
                 blockReason?.let { UnavailableNote(it, Modifier.padding(top = 4.dp)) }
-                Hint("Blocked devices can't join any of your networks, whatever password they use.")
             }
         }
         if (config.blockedMacs.isEmpty()) item { Hint("None.") }

@@ -87,12 +87,9 @@ fun LazyListScope.usbNetworksSection(
 ) {
     item(key = "usb:header") {
         Column {
-            SectionHeader("USB networks (RC32)")
-            Text(
-                "Plug an RC32 into the phone's USB port. The phone can be its router, or it can be yours.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
+            SectionHeader(
+                "USB networks (RC32)",
+                help = "Plug an RC32 into the phone's USB port. The phone can be its router, or it can be yours.",
             )
             if (!v.available) UnavailableNote(HotspotController.USB_NEEDS_ROOT, Modifier.padding(top = 6.dp))
         }

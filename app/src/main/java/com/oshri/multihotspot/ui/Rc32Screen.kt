@@ -588,7 +588,7 @@ private fun Rc32SettingsForm(
             label = { Text(if (form.halowMode.startsWith("mesh")) "Mesh ID" else "HaLow network name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         if (form.masked) {
             // HaLowRouter 1.9 never shows a password back: an empty field keeps it, an open network is its own switch.
-            SwitchRow("Open network (no password)", "Anyone in range can join it.", form.halowOpen) { onChange(form.copy(halowOpen = it)) }
+            SwitchRow("Open network (no password)", "Anyone in range can join it.", form.halowOpen, note = if (form.halowOpen) "Anyone in range can join it." else null) { onChange(form.copy(halowOpen = it)) }
             if (!form.halowOpen) OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), supportingText = { Text(maskedPassHint(form.halowPassSet)) }, modifier = Modifier.fillMaxWidth())
         } else OutlinedTextField(form.halowPass, { onChange(form.copy(halowPass = it)) }, label = { Text("HaLow password") }, singleLine = true,
@@ -613,7 +613,7 @@ private fun Rc32SettingsForm(
     if (form.wifiMode == "ap" || form.wifiMode == "apsta") {
         OutlinedTextField(form.apSsid, { onChange(form.copy(apSsid = it)) }, label = { Text("Access point name (SSID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         if (form.masked) {
-            SwitchRow("Open network (no password)", "Anyone nearby can join it.", form.apOpen) { onChange(form.copy(apOpen = it)) }
+            SwitchRow("Open network (no password)", "Anyone nearby can join it.", form.apOpen, note = if (form.apOpen) "Anyone nearby can join it." else null) { onChange(form.copy(apOpen = it)) }
             if (!form.apOpen) OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), supportingText = { Text(maskedPassHint(form.apPassSet)) }, modifier = Modifier.fillMaxWidth())
         } else OutlinedTextField(form.apPass, { onChange(form.copy(apPass = it)) }, label = { Text("Access point password") }, singleLine = true,
@@ -621,13 +621,12 @@ private fun Rc32SettingsForm(
     }
     if (form.wifiMode == "sta" || form.wifiMode == "apsta") Hint("The network it joins as a client is set in the full web UI.")
 
-    Text("Admin password", style = MaterialTheme.typography.bodyLarge)
+    SettingLabel("Admin password", "SegAP keeps the new password and signs in with it once the RC32 has restarted.")
     OutlinedTextField(adminPass, onAdminPass, label = { Text("New admin password") }, singleLine = true,
         visualTransformation = PasswordVisualTransformation(), supportingText = { Text("4-63 characters. Empty = keep the current one.") },
         modifier = Modifier.fillMaxWidth())
     if (adminPass.isNotEmpty()) OutlinedTextField(adminConfirm, onAdminConfirm, label = { Text("New admin password again") }, singleLine = true,
         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-    Hint("SegAP keeps the new password and signs in with it once the RC32 has restarted.")
 }
 
 @Composable
