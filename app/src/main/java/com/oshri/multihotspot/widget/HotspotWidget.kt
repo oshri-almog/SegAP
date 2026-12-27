@@ -15,6 +15,7 @@ import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.R
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.netmap.LinkProber
@@ -105,7 +106,7 @@ class HotspotWidget : AppWidgetProvider() {
             val title = when {
                 busy != null -> busy
                 running -> "Hotspot on"
-                s.state == EngineState.STARTING -> "Starting..."
+                s.state == EngineState.STARTING -> startingText(s.reason)
                 s.state == EngineState.FAILED -> "Hotspot stopped (error)"
                 s.state == EngineState.UNKNOWN && s.reason.isNotBlank() -> "Hotspot state unknown"
                 else -> "Hotspot off"

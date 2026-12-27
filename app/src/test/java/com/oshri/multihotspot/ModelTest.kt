@@ -15,6 +15,7 @@ import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.WifiMode
 import com.oshri.multihotspot.model.asProfile
 import com.oshri.multihotspot.model.normalized
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.model.syncedProfiles
 import com.oshri.multihotspot.model.suggestNewGroup
 import org.junit.Assert.assertEquals
@@ -256,5 +257,18 @@ class ModelTest {
         )
         val back = ConfigStore.fromJson(ConfigStore.toJson(c))
         assertEquals(c, back)
+    }
+
+    /** The engine starts the hotspot again by itself after a sleep: not an error, and it can be stopped. */
+    @Test fun statusOfARestartAfterASleep() {
+        val s = EngineStatus.parse("STATE=starting\nREASON=The device slept. It starts again by itself.\nDAEMON=1\n")
+        assertEquals(EngineState.STARTING, s.state)
+        assertTrue(s.daemonAlive)
+        assertEquals("Starting again by itself...", startingText(s.reason))
+        assertEquals("Starting...", startingText(""))
+        // Settings changed meanwhile have to reach it, as on a running one.
+        assertTrue(s.onOrComingBack)
+        assertTrue(EngineStatus(state = EngineState.RUNNING).onOrComingBack)
+        for (off in listOf(EngineState.STARTING, EngineState.STOPPED, EngineState.FAILED)) assertFalse(EngineStatus(state = off).onOrComingBack)
     }
 }

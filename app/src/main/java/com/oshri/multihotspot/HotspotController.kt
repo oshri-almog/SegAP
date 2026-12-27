@@ -225,7 +225,7 @@ object HotspotController {
     }
 
     private fun applyIfRunning() {
-        if (_status.value.state == EngineState.RUNNING) startAsync()
+        if (_status.value.onOrComingBack) startAsync()
     }
 
     /**
@@ -249,7 +249,7 @@ object HotspotController {
         val p = c.profiles.firstOrNull { it.id == id } ?: return "That profile no longer exists"
         if (c.activeProfile == id) return null
         if (_busy.value != null) return "Wait until the hotspot has finished ${_busy.value?.trimEnd('.')?.lowercase()}"
-        val running = _status.value.state == EngineState.RUNNING
+        val running = _status.value.onOrComingBack
         val runningOn = _owner.value
         updateConfig(c.syncedProfiles().withSettingsOf(p))
         followProfileEngine(running, runningOn, p, applyNow = true)
@@ -295,7 +295,7 @@ object HotspotController {
         if (_busy.value != null) return "Wait until the hotspot has finished ${_busy.value?.trimEnd('.')?.lowercase()}"
         // The engine running the hotspot can't be reached any more (Shizuku stopped): forget that hotspot.
         if (_owner.value != null && ownerUnreachable()) forgetOwner()
-        val running = _status.value.state == EngineState.RUNNING
+        val running = _status.value.onOrComingBack
         val runningOn = _owner.value
         updateConfig(c.withSettingsOf(saved))
         forgetNoRoot()
