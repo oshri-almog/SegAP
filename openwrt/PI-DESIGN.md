@@ -390,16 +390,19 @@ the third column, which the parser accepts [S: hostapd/config_file.c]:
 ```
 
 hostapd leaves a bridge alone that existed before it [S], and the engine creates the bridges first. segapd still sets
-hairpin and isolation on the port, on a netlink event and in the 5-second check.
+isolation on the port, on a netlink event and in the 5-second check. **Hairpin stays off in vlan mode, always** (measured, §17.2): mac80211
+forwards between the devices of one network by itself, so hairpin only doubles every broadcast, and together with the egress rule it stops
+unicast. Devices may see each other: no egress rule. They may not: egress rule.
 
 **`ap_isolate=1` is not enough here** (measured, §17.2). mac80211 keeps the flag on the access point, not on its AP/VLAN
 interfaces, and forwards frames between two devices of one VLAN itself, past the bridge [S: net/mac80211 rx.c, cfg.c]. So every
 AP/VLAN port of a network whose devices must not see each other also gets, in `table netdev sgap`, a chain
 `type filter hook egress device "segap-5g-v1" priority 0` with `meta protocol 0x0001 drop`: only frames forwarded that way carry this
-protocol number. Whether the routers have the same gap is to be tested on a real one.
+protocol number. The routers had the same gap (measured on kernel 5.10; `tc` closes it there, where nft has no egress).
 
 **Load it before hostapd starts.** On kernel 6.18.71 with nft 1.1.3 the rule was accepted before the port existed and went on working
-when hostapd made the ports anew (§17.5), so there is no open moment. Where the kernel refuses a rule for a missing device, it is set right after
+when hostapd made the ports anew (§17.5; the same on the Pi's 6.18.65, also after `kill -9` and a reload of the driver), so there is no open
+moment. One chain per port with its exact name: nft accepts a wildcard such as `sgv-*`, but it matches nothing. Where the kernel refuses a rule for a missing device, it is set right after
 the start, before the network counts as up. In both cases it is read back, also in the 5-second check.
 
 **A copied MAC.** A device that takes another one's MAC and joins with the password of *another* network got none of its traffic, but the
@@ -1121,6 +1124,8 @@ the client limit, the 43455 chip. What package N must keep to:
   an access point too.
 - **Devices of one network, AP/VLAN:** with `ap_isolate=1` alone they reached each other (4 of 4 pings). With the egress rule of §6.1: 0 of 4, no
   frame arrived. Two physical radios, with a control. Different networks were separate in both cases.
+- **Repeated with two physical clients:** the same result in both networks and directions, and different networks separate in every case. With
+  hairpin on, every broadcast arrived twice.
 - **An adapter can go deaf.** `rtw88_usb` never submits a receive request again after it ended with a USB error (-71). After four
   of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors. Not fixed in any
   kernel as of today. Our fix, with three kernel commits, is in `openwrt/package/linux/rtw88`: 1040 real errors in 28.6 minutes survived.
@@ -1128,15 +1133,26 @@ the client limit, the 43455 chip. What package N must keep to:
 - **So SegAP watches for both.** Deaf: no client frame for a minute, then a monitor interface on the radio for 5 to 10 seconds; no frame twice in a
   row, *and* clients were lost. Not sending: clients that were active answer no ARP for 60 seconds. The remedy is one: stop hostapd, load the driver of
   **that one adapter** again (only if no other adapter uses it), start. A restart of hostapd alone did not help. Never a reset of the hub or of another
-  device. At most three times in 30 minutes, then the status says: use another port or a powered hub, or move the HaLow board away.
+  device. In a disturbed phase the adapter was deaf again 8 to 30 seconds after each reload, about 80 times in one evening. So after three times in
+  30 minutes SegAP waits 5 and then 15 minutes and tries again, because calm phases return, and the status says: the USB connection is
+  disturbed, use another port or a powered hub.
+- **With the original driver this adapter is not good enough,** with or without a HaLow board: a 30-minute run failed twice. Our driver fix is a
+  condition for supporting it; until then the GUI says "works, but may stop receiving".
+- After hostapd is killed the devices believe they are still connected: start it again at once.
 - An adapter that dropped off and came back needs hostapd, ports and rules anew, although the old hostapd process still runs.
 - NetworkManager's `driver:rtw88_*` did not hold it off the adapter; the permanent MAC does (§6.4).
 - Set the country before the first start of an access point, not through hostapd: starts take 1 to 3 seconds instead of 5 to 10, and the RTL8192CU
   blocked the 2.4 GHz band around it twice exactly then.
 - Channels offered on 5 GHz: 36 to 48, and 149 up where the country allows; none that needs radar detection.
+- **Another country announced by the home router:** the kernel then uses what both countries allow (`iw reg get` says 98), every start takes about
+  5 seconds longer, and `iw reg set` changes nothing until the next restart. The GUI says "Your router announces country X, the Pi is set to Y".
+- **`country_code` always stands in hostapd's config, and the transmit power is read back after the start.** Without the line the kernel took the
+  router's country over, and the adapter was set to 30 dBm instead of the 20 dBm allowed. Above the limit: set it down, or stop.
 - `tx retries` and `tx failed` are always 0 with these drivers: not shown.
 - By their source, MT7612U and MT7921AU stop at the *first* such error; RT5370, ath9k and rtlwifi recover. Untested, so there is no
   recommended adapter yet.
+- **Measured with a real load on the air:** an adapter that sends without a pause on 2.4 GHz cost the Pi's own Wi-Fi 20 to 40 % of its packets, also
+  on another channel; the same on 5 GHz 0 to 0.2 %.
 - **5 GHz is the default on an adapter that has it** while the Pi's own Wi-Fi is on 2.4 GHz: an access point on 2.4 GHz next to it made the
   Pi lose its home Wi-Fi several times. This overrides "2.4 GHz if the radio has it" in §6.4 for that case; the warning about devices
   that know only 2.4 GHz stays.
@@ -1147,11 +1163,12 @@ the client limit, the 43455 chip. What package N must keep to:
 - With an unsuitable supply the hub reported "bus powered", and the kernel refused the adapter and the HaLow board ("rejected 1 configuration due to
   insufficient available bus power"). **The facts list refused USB devices**, and the GUI says: use a hub with its own plain 5 V supply
   (3 A), or a USB-A charger with an A-to-C cable. A USB-C laptop charger may give such a hub nothing.
-- **USB errors (-71): the cause is open.** They came on every device while a HaLow board was connected and working, on two different hubs, and
-  stopped when it was gone. But a later run on the board *with the hub hat* had them **without any HaLow board**, under heavy traffic of the USB Wi-Fi
-  adapters: the cable adapter's error counter went from 2356 to over 18000 in three hours, and both adapters went deaf. So a HaLow board makes it
-  worse but is not needed. Not separated yet: the hub hat, the load, the adapters' own transmitting, the power. The cable adapter and the board
-  recover by themselves.
+- **USB errors (-71): the cause is open.** They hit every device on the bus. A HaLow board is not needed for them, and neither is load: on the board
+  with the hub hat, without a HaLow board and with both USB radios switched off, 373 of 640 transfers of the cable adapter failed in 20 seconds.
+  They come in phases of minutes. The cable adapter hides them (1 of 1650 pings lost); a Wi-Fi adapter does not. Almost all of them sit on a
+  102.4 ms raster, the length of a Wi-Fi beacon interval, which drifts like the home router's clock: the Pi's own Wi-Fi chip is a suspect, not proven.
+  With a HaLow board the rhythm was another one (30/60 ms). To separate by hand, during a phase: the Pi's own Wi-Fi off for two minutes; the same
+  devices without the hub hat; other cables; the HaLow board by itself.
 - `ethN` names swap between boots and re-plugs, and so do `wlanN`. Every device is known by its MAC.
 - At one boot `cdc_ncm` failed to bind the cable adapter; binding it again helped. This is the Pi's own connection, so SegAP only reports it.
 
