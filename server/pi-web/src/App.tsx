@@ -1,179 +1,90 @@
 /*
- * SegAP's web page on a Raspberry Pi: the frame, the menu and the pages. The addresses are in the fragment
- * (/#/networks), because segapd serves one page only. A page without a component is still to be built.
+ * SegAP's web page on a Raspberry Pi. This part is what the login page needs, and is loaded first; the pages come with
+ * Shell.tsx once somebody is logged in. When the session ends while somebody works, the pages stay as they are under
+ * the login, with the unsaved changes.
  */
-import { ActionIcon, AppShell, Burger, Group, MantineProvider, NavLink, Stack, Text, Title, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
-import { ModalsProvider } from "@mantine/modals";
-import {
-  IconAccessPoint,
-  IconAdjustments,
-  IconAntenna,
-  IconDevices,
-  IconFileText,
-  IconGauge,
-  IconMenu2,
-  IconMoon,
-  IconNetwork,
-  IconPin,
-  IconServer,
-  IconSettings,
-  IconSun,
-  IconUsersGroup,
-  IconWifi,
-} from "@tabler/icons-react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import type { ComponentType } from "react";
-import { HashRouter, Link, Navigate, Route, Routes, useLocation } from "react-router";
-import { InfoAlert, Loading } from "@web/components/basics";
-import { theme } from "@web/theme";
-import { getSession } from "./api";
-import { DraftProvider } from "./draft";
-import { NetworksPage } from "./pages/NetworksPage";
-import { SaveBar } from "./SaveBar";
+import { Center, Loader, MantineProvider, Stack, Text } from "@mantine/core";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { type Session, getSession, loggedIn, onLoggedOut } from "./api";
+import { LoginForm } from "./login/LoginForm";
+import { Frame } from "./login/parts";
+import { SetupPage } from "./login/SetupPage";
+import { Reloadable } from "./Reloadable";
+import { theme } from "./theme";
 
-interface Page {
-  path: string;
-  label: string;
-  /** In the bottom bar, where the label is too long. */
-  short?: string;
-  icon: ComponentType<{ size?: number }>;
-  component?: ComponentType;
-}
+const Shell = lazy(() => import("./Shell"));
 
-/** The menu; a phone's bottom bar has the first four and "More". */
-const PAGES: Page[] = [
-  { path: "/status", label: "Status", icon: IconGauge },
-  { path: "/devices", label: "Devices", icon: IconDevices },
-  { path: "/networks", label: "Networks", icon: IconUsersGroup, component: NetworksPage },
-  { path: "/boards", label: "HaLow boards", short: "HaLow", icon: IconAntenna },
-  { path: "/wifi", label: "Wi-Fi", icon: IconWifi },
-  { path: "/profiles", label: "Profiles", icon: IconAdjustments },
-  { path: "/fixed", label: "Fixed IPs", icon: IconPin },
-  { path: "/tailscale", label: "Tailscale", icon: IconNetwork },
-  { path: "/management", label: "Management", icon: IconServer },
-  { path: "/system", label: "System", icon: IconSettings },
-  { path: "/logs", label: "Logs", icon: IconFileText },
-];
+const Wait = () => (
+  <Center mih="60vh">
+    <Loader aria-label="Loading" />
+  </Center>
+);
 
-function NotBuilt({ label }: { label: string }) {
-  return (
-    <>
-      <Title order={2} fz={{ base: "h3", sm: "h2" }}>
-        {label}
-      </Title>
-      <InfoAlert>This page is not built yet.</InfoAlert>
-    </>
-  );
-}
-
-function SchemeButton() {
-  const { setColorScheme } = useMantineColorScheme();
-  const dark = useComputedColorScheme("light") === "dark";
-  return (
-    <ActionIcon variant="default" size="lg" onClick={() => setColorScheme(dark ? "light" : "dark")} aria-label={dark ? "Light colours" : "Dark colours"}>
-      {dark ? <IconSun size={18} /> : <IconMoon size={18} />}
-    </ActionIcon>
-  );
-}
-
-function BarItem({ label, icon: Icon, active }: { label: string; icon: Page["icon"]; active?: boolean }) {
-  return (
-    <Stack gap={2} align="center" c={active ? "blue" : "dimmed"}>
-      <Icon size={20} />
-      <Text size="xs">{label}</Text>
-    </Stack>
-  );
-}
-
-function Shell({ hostname }: { hostname: string | undefined }) {
-  const [menu, { toggle, close }] = useDisclosure(false);
-  const { pathname } = useLocation();
-  return (
-    <AppShell
-      header={{ height: 52 }}
-      navbar={{ width: 210, breakpoint: "sm", collapsed: { mobile: !menu } }}
-      footer={{ height: { base: 56, sm: 0 } }}
-      padding="md"
-    >
-      <AppShell.Header px="md">
-        <Group h="100%" justify="space-between" wrap="nowrap">
-          <Group gap="xs" wrap="nowrap">
-            <Burger opened={menu} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Menu" />
-            <IconAccessPoint size={22} color="var(--mantine-color-blue-6)" />
-            <Text fw={700}>SegAP</Text>
-            {hostname && (
-              <Text size="sm" c="dimmed" truncate>
-                {hostname}
-              </Text>
-            )}
-          </Group>
-          <SchemeButton />
-        </Group>
-      </AppShell.Header>
-      <AppShell.Navbar p="xs" style={{ overflowY: "auto" }}>
-        {PAGES.map((p) => (
-          <NavLink key={p.path} component={Link} to={p.path} label={p.label} leftSection={<p.icon size={18} />} active={pathname === p.path} onClick={close} />
-        ))}
-      </AppShell.Navbar>
-      <AppShell.Main>
-        <Stack gap="md">
-          <Routes>
-            {PAGES.map((p) => (
-              <Route key={p.path} path={p.path} element={p.component ? <p.component /> : <NotBuilt label={p.label} />} />
-            ))}
-            <Route path="*" element={<Navigate to="/networks" replace />} />
-          </Routes>
-          <SaveBar />
-        </Stack>
-      </AppShell.Main>
-      <AppShell.Footer hiddenFrom="sm" px="xs">
-        <Group h="100%" grow gap={0} wrap="nowrap">
-          {PAGES.slice(0, 4).map((p) => (
-            <UnstyledButton key={p.path} component={Link} to={p.path} onClick={close}>
-              <BarItem label={p.short ?? p.label} icon={p.icon} active={pathname === p.path} />
-            </UnstyledButton>
-          ))}
-          <UnstyledButton onClick={toggle}>
-            <BarItem label="More" icon={IconMenu2} />
-          </UnstyledButton>
-        </Group>
-      </AppShell.Footer>
-    </AppShell>
-  );
-}
+const RETRY_MS = 5000;
 
 function Gate() {
-  const session = useQuery({ queryKey: ["session"], queryFn: getSession });
-  if (session.isPending) return <Loading />;
-  if (session.isError) {
+  const [session, setSession] = useState<Session | null>(null);
+  const [lost, setLost] = useState(false);
+  // somebody was logged in since the page was loaded: the pages stay
+  const [entered, setEntered] = useState(false);
+
+  const look = useCallback(async () => {
+    try {
+      const s = await getSession();
+      if (s.state === "ok") {
+        loggedIn();
+        setEntered(true);
+      }
+      setSession(s);
+      setLost(false);
+    } catch {
+      setLost(true);
+    }
+  }, []);
+  useEffect(() => {
+    void look();
+  }, [look]);
+  useEffect(() => onLoggedOut(() => void look()), [look]);
+  useEffect(() => {
+    if (!lost) return;
+    const t = setInterval(() => void look(), RETRY_MS);
+    return () => clearInterval(t);
+  }, [lost, look]);
+
+  if (!session) {
+    if (!lost) return <Wait />;
     return (
-      <InfoAlert color="red" title="No connection">
-        {session.error.message}
-      </InfoAlert>
+      <Frame title="No connection">
+        <Stack gap="sm" role="status">
+          <Text size="sm">The Pi does not answer. Check that it is switched on and that you are in the same network.</Text>
+          <Text size="sm" c="dimmed">
+            This page tries again by itself.
+          </Text>
+        </Stack>
+      </Frame>
     );
   }
-  // the Setup and Login pages come here
-  if (session.data.state !== "ok") return <NotBuilt label={session.data.state === "setup" ? "Set up" : "Log in"} />;
+  if (session.state === "setup") return <SetupPage version={session.version} onDone={look} />;
+  if (session.state === "login" && !entered) {
+    return (
+      <Frame title="Log in" version={session.version}>
+        <LoginForm onDone={look} />
+      </Frame>
+    );
+  }
   return (
-    <DraftProvider>
-      <Shell hostname={session.data.hostname} />
-    </DraftProvider>
+    <Reloadable>
+      <Suspense fallback={<Wait />}>
+        <Shell session={session} onLogin={look} onLogout={() => window.location.reload()} />
+      </Suspense>
+    </Reloadable>
   );
 }
 
 export function App() {
   return (
     <MantineProvider theme={theme} defaultColorScheme="auto">
-      <QueryClientProvider client={queryClient}>
-        <ModalsProvider>
-          <HashRouter>
-            <Gate />
-          </HashRouter>
-        </ModalsProvider>
-      </QueryClientProvider>
+      <Gate />
     </MantineProvider>
   );
 }
-
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });

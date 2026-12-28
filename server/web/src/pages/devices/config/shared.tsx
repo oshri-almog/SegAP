@@ -28,6 +28,8 @@ export interface EditorProps {
   ownPage?: boolean;
   /** The button that sends the draft, as the page names it; default "Save to <noun>". */
   saveLabel?: string;
+  /** The own page: the subnets the device itself is in (the home network), which no network may overlap. */
+  ownSubnets?: string[];
   /** Router: its uplinks from its last telemetry (the networks' uplink choices). */
   uplinks?: RouterUplink[];
   /** The items a config set put on the device: shown locked, changed only in the set. */
@@ -184,7 +186,7 @@ function AccessBadge({ label, tip, color }: { label: string; tip: string; color:
 }
 
 /** A network's access rules as short badges, each with a tooltip. */
-export function AccessBadges({ g, full = false, router = false, homeNetwork = false, ...p }: { g: PhoneGroup; full?: boolean } & Pick<EditorProps, "router" | "noun" | "homeNetwork">) {
+export function AccessBadges({ g, full = false, router = false, homeNetwork = false, ownPage = false, ...p }: { g: PhoneGroup; full?: boolean } & Pick<EditorProps, "router" | "noun" | "homeNetwork" | "ownPage">) {
   const noun = nounOf({ router, ...p });
   const uplink = router && g.internet && g.uplink && g.uplink !== "auto" ? g.uplink : null;
   return (
@@ -192,9 +194,9 @@ export function AccessBadges({ g, full = false, router = false, homeNetwork = fa
       {g.internet ? (
         <AccessBadge label="internet" tip="Devices in this network reach the internet." color="blue" />
       ) : (
-        <AccessBadge label="LAN only" tip={`No internet: devices only reach the ${noun}.`} color="gray" />
+        <AccessBadge label={ownPage ? "no internet" : "LAN only"} tip={`No internet: devices only reach the ${noun}.`} color="gray" />
       )}
-      {full && !g.devicesSeeEachOther && <AccessBadge label="isolated" tip="Devices in this network can't reach each other." color="gray" />}
+      {full && !g.devicesSeeEachOther && <AccessBadge label={ownPage ? "devices kept apart" : "isolated"} tip="Devices in this network can't reach each other." color="gray" />}
       {uplink && (
         <AccessBadge
           label={`via ${uplink}`}
@@ -205,7 +207,7 @@ export function AccessBadges({ g, full = false, router = false, homeNetwork = fa
       {homeNetwork && g.internet && g.uplinkLan !== false && (
         <AccessBadge label="home network" tip={`Devices in this network also reach the home network behind the ${noun}.`} color="pink" />
       )}
-      {g.tailscale && <AccessBadge label="tailnet" tip={`Devices reach the Tailscale network through the ${noun}.`} color="grape" />}
+      {g.tailscale && <AccessBadge label={ownPage ? "Tailscale" : "tailnet"} tip={`Devices reach the Tailscale network through the ${noun}.`} color="grape" />}
       {g.exitNodeIp && (
         <AccessBadge label="exit node" tip={`Internet goes out through the Tailscale exit node ${g.exitNodeName || g.exitNodeIp}.`} color="orange" />
       )}

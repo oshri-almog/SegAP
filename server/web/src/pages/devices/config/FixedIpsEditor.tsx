@@ -28,20 +28,25 @@ export function leaseProblem(config: PhoneConfig, l: StaticLease, editingMac: st
   return null;
 }
 
-function LeaseModal({
+export function LeaseModal({
   config,
   initial,
+  suggested,
+  ownPage = false,
   clients,
   onClose,
   onSave,
 }: {
   config: PhoneConfig;
   initial: StaticLease | null;
+  /** A new one's values to start with (a connected device's). */
+  suggested?: StaticLease;
+  ownPage?: boolean;
   clients: HotspotClient[];
   onClose: () => void;
   onSave: (l: StaticLease) => void;
 }) {
-  const [l, setL] = useState<StaticLease>(initial ?? { mac: "", groupId: config.groups[0]?.id ?? "", ip: "", label: "" });
+  const [l, setL] = useState<StaticLease>(initial ?? suggested ?? { mac: "", groupId: config.groups[0]?.id ?? "", ip: "", label: "" });
   const problem = leaseProblem(config, l, initial?.mac ?? null);
   const touched = l.mac !== "" || l.ip !== "";
   const pick = clients.filter((c) => !config.staticLeases.some((s) => normalizeMac(s.mac) === normalizeMac(c.mac)));
@@ -54,7 +59,7 @@ function LeaseModal({
         }}
       >
         <Stack gap="sm">
-          {!initial && pick.length > 0 && (
+          {!initial && !suggested && pick.length > 0 && (
             <Select
               label="From a connected device"
               placeholder="Pick one (optional)"
@@ -76,7 +81,11 @@ function LeaseModal({
           />
           <TextInput label="IP address" value={l.ip} onChange={(e) => setL({ ...l, ip: e.currentTarget.value.trim() })} error={touched ? problem : undefined} ff="monospace" />
           <TextInput label="Label (optional)" value={l.label} onChange={(e) => setL({ ...l, label: e.currentTarget.value })} />
-          <Hint>Tip: phones use a random MAC per network; copy it from the hotspot clients after the device connected once.</Hint>
+          <Hint>
+            {ownPage
+              ? "A phone may show each Wi-Fi another MAC (its private address): use the one it has here. The device takes the address the next time it joins."
+              : "Tip: phones use a random MAC per network; copy it from the hotspot clients after the device connected once."}
+          </Hint>
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
@@ -155,7 +164,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, o
           },
         ]}
       />
-      {editing && <LeaseModal config={config} initial={editing.lease} clients={clients} onClose={() => setEditing(null)} onSave={save} />}
+      {editing && <LeaseModal config={config} initial={editing.lease} ownPage={ownPage} clients={clients} onClose={() => setEditing(null)} onSave={save} />}
     </Stack>
   );
 }

@@ -2,15 +2,17 @@
  * Networks (groups): one password each on the shared Wi-Fi name, with its own subnet, DHCP and access rules
  * (the app's Networks tab and GroupEditScreen). On a router each network also picks its uplink (automatic, one of
  * the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to the main route; on a
- * Raspberry Pi also whether its devices may reach the home network behind it (homeNetwork).
+ * Raspberry Pi also whether its devices may reach the home network behind it (homeNetwork). That device's own page
+ * (ownPage) has the same form in plainer words, with what most people change first and the rest folded away.
  */
-import { ActionIcon, Button, Chip, Drawer, Group, NumberInput, Select, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
+import { Accordion, ActionIcon, Button, Chip, Drawer, Group, NumberInput, Select, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconPencil, IconPlus, IconTrash, IconUsb } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
+import type { Column } from "../../../components/DataTable";
 import { Empty, Hint, InfoAlert, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
-import { netmaskText, networkCidr } from "../../../lib/ipv4";
+import { netmaskText, networkCidr, overlaps, parseCidr, parseIpv4 } from "../../../lib/ipv4";
 import {
   MAGIC_DNS,
   MAX_GROUPS,
@@ -32,6 +34,30 @@ import type { RouterUplink } from "../../../lib/telemetry";
 import { EditorTable } from "./EditorTable";
 import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
+
+/** What the device's own page adds to the list and the form: it can ask the device, the server's app can't. */
+export interface OwnParts {
+  /** Shown after the network's name. */
+  columns?: Column<PhoneGroup>[];
+  /** Buttons of a row, before the pencil. */
+  actions?: (g: PhoneGroup) => ReactNode;
+  /** Below the password of a network the device has already. */
+  password?: (g: PhoneGroup) => ReactNode;
+  /** Finds the exit node in the tailnet. */
+  exitNode?: (g: PhoneGroup, pick: (ip: string, name: string) => void) => ReactNode;
+}
+
+const columns = (list: (Column<PhoneGroup> | false)[]) => list.filter((c) => c !== false);
+
+/** The subnet of [subnets] that [g]'s overlaps, if any. */
+export function overlapping(g: Pick<PhoneGroup, "gateway" | "prefix">, subnets: readonly string[]): string | null {
+  const gw = parseIpv4(g.gateway);
+  if (gw === null || !(g.prefix >= 0 && g.prefix <= 32)) return null;
+  return subnets.find((s) => {
+    const c = parseCidr(s);
+    return c !== null && overlaps(gw, g.prefix, c[0], c[1]);
+  }) ?? null;
+}
 
 /** Problems this edit brings (the app's GroupEditScreen.save checks; on a router also its uplink). */
 function groupSaveProblems(before: PhoneConfig, candidate: PhoneConfig, g: PhoneGroup, router: boolean): string[] {
@@ -58,6 +84,9 @@ function GroupForm({
   saveLabel,
   uplinks,
   lockedBy = null,
+  ownPage,
+  ownSubnets,
+  own,
 }: {
   config: PhoneConfig;
   initial: PhoneGroup;
@@ -72,6 +101,9 @@ function GroupForm({
   homeNetwork: boolean;
   saveLabel: string;
   uplinks: RouterUplink[];
+  ownPage: boolean;
+  ownSubnets: readonly string[];
+  own: OwnParts;
 }) {
   const [g, setG] = useState<PhoneGroup>(initial);
   const [useExit, setUseExit] = useState(initial.exitNodeIp.trim() !== "");
@@ -115,6 +147,8 @@ function GroupForm({
     const groups = isNew ? [...config.groups, built] : config.groups.map((x) => (x.id === built.id ? built : x));
     const candidate = { ...config, groups };
     const p = groupSaveProblems(config, candidate, built, router);
+    const home = built.enabled ? overlapping(built, ownSubnets) : null;
+    if (home) p.push(`${networkCidr(built.gateway, built.prefix)} overlaps ${home}, the network the ${noun} itself is connected to. Choose other addresses`);
     setProblems(p);
     if (p.length === 0) onSave(candidate);
   };
@@ -123,6 +157,158 @@ function GroupForm({
     const next = { ...g, ...patch };
     setG({ ...next, ...syncDhcpRange(next.gateway, next.prefix, next.dhcpStart, next.dhcpEnd) });
   };
+
+  const addressing = (
+    <>
+      <Group grow align="flex-start">
+        <TextInput
+          label={ownPage ? `The ${noun}'s address here (gateway)` : `Gateway (${noun}) IP`}
+          value={g.gateway}
+          onChange={(e) => onAddressing({ gateway: e.currentTarget.value })}
+          readOnly={readOnly}
+        />
+        <NumberInput
+          label="Prefix /"
+          value={g.prefix}
+          min={16}
+          max={30}
+          allowDecimal={false}
+          onChange={(v) => onAddressing({ prefix: typeof v === "number" ? v : Number(v) || 0 })}
+          readOnly={readOnly}
+          maw={110}
+        />
+      </Group>
+      {cidr && <Hint>Subnet {cidr} · mask {netmaskText(g.prefix)}</Hint>}
+      <Group grow>
+        <TextInput label={ownPage ? "Devices get addresses from (DHCP)" : "DHCP from"} value={g.dhcpStart} onChange={(e) => set({ dhcpStart: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={ownPage ? "to" : "DHCP to"} value={g.dhcpEnd} onChange={(e) => set({ dhcpEnd: e.currentTarget.value })} readOnly={readOnly} />
+      </Group>
+      <NumberInput
+        label={ownPage ? "A device keeps its address for (hours)" : "Lease time (hours)"}
+        value={g.leaseHours}
+        min={1}
+        max={168}
+        allowDecimal={false}
+        onChange={(v) => set({ leaseHours: typeof v === "number" ? v : Number(v) || 0 })}
+        readOnly={readOnly}
+        maw={ownPage ? 300 : 200}
+      />
+      <Group grow>
+        <TextInput label={ownPage ? "DNS server 1" : "DNS 1"} value={g.dns1} onChange={(e) => set({ dns1: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={ownPage ? "DNS server 2 (optional)" : "DNS 2 (optional)"} value={g.dns2} onChange={(e) => set({ dns2: e.currentTarget.value })} readOnly={readOnly} />
+      </Group>
+      {ownPage && <Hint>DNS servers find the address behind a name such as example.com. The {noun}'s own address here means: the ones the {noun} uses itself.</Hint>}
+    </>
+  );
+
+  const internet = (
+    <SwitchRow
+      label="Internet access"
+      description={ownPage ? `Off: devices here reach only the ${noun}. For cameras and other devices that should not call home.` : `Off = devices only reach the ${noun} (LAN-only network, e.g. for IoT).`}
+      checked={g.internet}
+      onChange={(v) => set({ internet: v })}
+      disabled={readOnly}
+    />
+  );
+  const uplink = router && g.internet && <UplinkChoice config={config} g={g} noun={noun} uplinks={uplinks} readOnly={readOnly} onChange={set} ownPage={ownPage} />;
+  const home = homeNetwork && g.internet && (
+    <SwitchRow
+      label="May reach the home network"
+      description={`On: devices here also reach the devices on the network the ${noun} itself is connected to, such as a printer or the home router's page. Off: only the internet (recommended for guests). While any network has this on, all networks that use the ${noun}'s DNS can look up the names of those devices, but not reach them.`}
+      checked={g.uplinkLan !== false}
+      onChange={(v) => set({ uplinkLan: v })}
+      disabled={readOnly}
+    />
+  );
+  const eachOther = (
+    <>
+      <SwitchRow
+        label="Devices can see each other"
+        description={ownPage ? "On: for example, a phone can print or cast to a TV in this network. Off: every device is alone (recommended for guests)." : "Off = every device is isolated from the others in this network (recommended for guests)."}
+        checked={g.devicesSeeEachOther}
+        onChange={(v) => set({ devicesSeeEachOther: v })}
+        disabled={readOnly}
+      />
+      {!config.strictIsolation && (
+        <Text size="xs" c="red">
+          {ownPage
+            ? 'This switch has no effect now: "Keep networks apart" is off on the Wi-Fi page, so all devices reach each other.'
+            : "Strict isolation is OFF in the hotspot profile: all devices on all passwords can reach each other directly, and this switch has no effect."}
+        </Text>
+      )}
+    </>
+  );
+  const tailnet = (
+    <>
+      <SwitchRow
+        label={ownPage ? "May reach your Tailscale network" : "Access to Tailscale network"}
+        description={
+          router
+            ? `Devices can reach your tailnet (100.x addresses and its subnet routes) through the ${noun}'s own Tailscale, which must be connected.`
+            : "Devices can reach your tailnet (100.x addresses and its subnet routes) through this phone. Requires the Tailscale app on the phone to be connected."
+        }
+        checked={g.tailscale}
+        onChange={(v) => set({ tailscale: v })}
+        disabled={readOnly}
+      />
+      {g.tailscale && g.dns1 !== MAGIC_DNS && !readOnly && (
+        <Button variant="subtle" size="compact-sm" w="fit-content" onClick={() => set({ dns2: g.dns1, dns1: MAGIC_DNS })}>
+          Use Tailscale DNS (MagicDNS) so tailnet names resolve
+        </Button>
+      )}
+    </>
+  );
+  const node = (
+    <>
+      <SwitchRow
+        label="Use a Tailscale exit node"
+        description="This network's internet goes out through a device in your tailnet (SegAP runs a Tailscale instance for it). While the node is unreachable the network uses the normal internet."
+        checked={useExit}
+        onChange={setUseExit}
+        disabled={readOnly}
+      />
+      {useExit && (
+        <>
+          <Group grow>
+            <TextInput label="Exit node address (100.x)" value={g.exitNodeIp} onChange={(e) => set({ exitNodeIp: e.currentTarget.value })} readOnly={readOnly} />
+            <TextInput label="Exit node name (display only)" value={g.exitNodeName} onChange={(e) => set({ exitNodeName: e.currentTarget.value })} readOnly={readOnly} />
+          </Group>
+          {!readOnly && own.exitNode?.(initial, (ip, name) => set({ exitNodeIp: ip, exitNodeName: name }))}
+        </>
+      )}
+      <SwitchRow
+        label="Share this network with your tailnet"
+        description="Its Tailscale instance advertises this network's subnet, so tailnet devices reach its devices (once the route is approved)."
+        checked={g.shareSubnet}
+        onChange={(v) => set({ shareSubnet: v })}
+        disabled={readOnly}
+      />
+    </>
+  );
+  const reach =
+    others.length === 0 && links.length === 0 ? (
+      <Hint>Add another network to allow access between them.</Hint>
+    ) : (
+      <>
+        <Hint>Devices in this network can open connections to devices in the selected networks. One-way: those devices can only answer.</Hint>
+        <Chip.Group multiple value={g.canReach} onChange={(v) => !readOnly && set({ canReach: v })}>
+          <Group gap={6}>
+            {others.map((o) => (
+              <Chip key={o.id} value={o.id} size="sm" disabled={readOnly}>
+                {o.name} · {networkCidr(o.gateway, o.prefix) || "?"}
+              </Chip>
+            ))}
+            {links.map((l) => (
+              <Chip key={l.id} value={l.id} size="sm" disabled={readOnly} icon={<IconUsb size={12} />}>
+                {l.name}
+                {l.mode === "PHONE_ROUTER" && linkCidr(l) ? ` · ${linkCidr(l)}` : ""}
+              </Chip>
+            ))}
+          </Group>
+        </Chip.Group>
+        {reachedFrom.length > 0 && <Hint>Can be reached from: {reachedFrom.join(", ")}</Hint>}
+      </>
+    );
 
   return (
     <Stack gap="sm">
@@ -151,6 +337,7 @@ function GroupForm({
         readOnly={readOnly}
         withGenerate
       />
+      {!isNew && own.password?.(g)}
       <SwitchRow
         label="Switched on"
         description="Off: its password doesn't work and it isn't set up at all (kept for switching back on)."
@@ -159,125 +346,37 @@ function GroupForm({
         disabled={readOnly}
       />
 
-      <SectionLabel>{router ? "Addressing" : "Addressing (root engine)"}</SectionLabel>
-      <Group grow align="flex-start">
-        <TextInput label={`Gateway (${noun}) IP`} value={g.gateway} onChange={(e) => onAddressing({ gateway: e.currentTarget.value })} readOnly={readOnly} />
-        <NumberInput
-          label="Prefix /"
-          value={g.prefix}
-          min={16}
-          max={30}
-          allowDecimal={false}
-          onChange={(v) => onAddressing({ prefix: typeof v === "number" ? v : Number(v) || 0 })}
-          readOnly={readOnly}
-          maw={110}
-        />
-      </Group>
-      {cidr && <Hint>Subnet {cidr} · mask {netmaskText(g.prefix)}</Hint>}
-      <Group grow>
-        <TextInput label="DHCP from" value={g.dhcpStart} onChange={(e) => set({ dhcpStart: e.currentTarget.value })} readOnly={readOnly} />
-        <TextInput label="DHCP to" value={g.dhcpEnd} onChange={(e) => set({ dhcpEnd: e.currentTarget.value })} readOnly={readOnly} />
-      </Group>
-      <NumberInput
-        label="Lease time (hours)"
-        value={g.leaseHours}
-        min={1}
-        max={168}
-        allowDecimal={false}
-        onChange={(v) => set({ leaseHours: typeof v === "number" ? v : Number(v) || 0 })}
-        readOnly={readOnly}
-        maw={200}
-      />
-      <Group grow>
-        <TextInput label="DNS 1" value={g.dns1} onChange={(e) => set({ dns1: e.currentTarget.value })} readOnly={readOnly} />
-        <TextInput label="DNS 2 (optional)" value={g.dns2} onChange={(e) => set({ dns2: e.currentTarget.value })} readOnly={readOnly} />
-      </Group>
-
-      <SectionLabel>Access</SectionLabel>
-      <SwitchRow label="Internet access" description={`Off = devices only reach the ${noun} (LAN-only network, e.g. for IoT).`} checked={g.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
-      {router && g.internet && <UplinkChoice config={config} g={g} noun={noun} uplinks={uplinks} readOnly={readOnly} onChange={set} />}
-      {homeNetwork && g.internet && (
-        <SwitchRow
-          label="May reach the home network"
-          description={`On: devices here also reach the devices on the network the ${noun} itself is connected to, such as a printer or the home router's page. Off: only the internet (recommended for guests). While any network has this on, all networks that use the ${noun}'s DNS can look up the names of those devices, but not reach them.`}
-          checked={g.uplinkLan !== false}
-          onChange={(v) => set({ uplinkLan: v })}
-          disabled={readOnly}
-        />
-      )}
-      <SwitchRow
-        label="Devices can see each other"
-        description="Off = every device is isolated from the others in this network (recommended for guests)."
-        checked={g.devicesSeeEachOther}
-        onChange={(v) => set({ devicesSeeEachOther: v })}
-        disabled={readOnly}
-      />
-      {!config.strictIsolation && (
-        <Text size="xs" c="red">
-          Strict isolation is OFF in the hotspot profile: all devices on all passwords can reach each other directly, and this switch has no effect.
-        </Text>
-      )}
-      <SwitchRow
-        label="Access to Tailscale network"
-        description={
-          router
-            ? `Devices can reach your tailnet (100.x addresses and its subnet routes) through the ${noun}'s own Tailscale, which must be connected.`
-            : "Devices can reach your tailnet (100.x addresses and its subnet routes) through this phone. Requires the Tailscale app on the phone to be connected."
-        }
-        checked={g.tailscale}
-        onChange={(v) => set({ tailscale: v })}
-        disabled={readOnly}
-      />
-      {g.tailscale && g.dns1 !== MAGIC_DNS && !readOnly && (
-        <Button variant="subtle" size="compact-sm" w="fit-content" onClick={() => set({ dns2: g.dns1, dns1: MAGIC_DNS })}>
-          Use Tailscale DNS (MagicDNS) so tailnet names resolve
-        </Button>
-      )}
-
-      <SectionLabel>Tailscale exit node and sharing</SectionLabel>
-      <SwitchRow
-        label="Use a Tailscale exit node"
-        description="This network's internet goes out through a device in your tailnet (SegAP runs a Tailscale instance for it). While the node is unreachable the network uses the normal internet."
-        checked={useExit}
-        onChange={setUseExit}
-        disabled={readOnly}
-      />
-      {useExit && (
-        <Group grow>
-          <TextInput label="Exit node address (100.x)" value={g.exitNodeIp} onChange={(e) => set({ exitNodeIp: e.currentTarget.value })} readOnly={readOnly} />
-          <TextInput label="Exit node name (display only)" value={g.exitNodeName} onChange={(e) => set({ exitNodeName: e.currentTarget.value })} readOnly={readOnly} />
-        </Group>
-      )}
-      <SwitchRow
-        label="Share this network with your tailnet"
-        description="Its Tailscale instance advertises this network's subnet, so tailnet devices reach its devices (once the route is approved)."
-        checked={g.shareSubnet}
-        onChange={(v) => set({ shareSubnet: v })}
-        disabled={readOnly}
-      />
-
-      <SectionLabel>Access to other networks</SectionLabel>
-      {others.length === 0 && links.length === 0 ? (
-        <Hint>Add another network to allow access between them.</Hint>
+      {ownPage ? (
+        <>
+          <SectionLabel>What its devices may do</SectionLabel>
+          {internet}
+          {home}
+          {eachOther}
+          <SectionLabel>Other networks they may reach</SectionLabel>
+          {reach}
+          <Accordion variant="separated" multiple keepMounted={false}>
+            {uplink && <Fold value="path" title="Internet connection it uses">{uplink}</Fold>}
+            <Fold value="addresses" title="Addresses">{addressing}</Fold>
+            <Fold value="tailscale" title="Tailscale">
+              {tailnet}
+              {node}
+            </Fold>
+          </Accordion>
+        </>
       ) : (
         <>
-          <Hint>Devices in this network can open connections to devices in the selected networks. One-way: those devices can only answer.</Hint>
-          <Chip.Group multiple value={g.canReach} onChange={(v) => !readOnly && set({ canReach: v })}>
-            <Group gap={6}>
-              {others.map((o) => (
-                <Chip key={o.id} value={o.id} size="sm" disabled={readOnly}>
-                  {o.name} · {networkCidr(o.gateway, o.prefix) || "?"}
-                </Chip>
-              ))}
-              {links.map((l) => (
-                <Chip key={l.id} value={l.id} size="sm" disabled={readOnly} icon={<IconUsb size={12} />}>
-                  {l.name}
-                  {l.mode === "PHONE_ROUTER" && linkCidr(l) ? ` · ${linkCidr(l)}` : ""}
-                </Chip>
-              ))}
-            </Group>
-          </Chip.Group>
-          {reachedFrom.length > 0 && <Hint>Can be reached from: {reachedFrom.join(", ")}</Hint>}
+          <SectionLabel>{router ? "Addressing" : "Addressing (root engine)"}</SectionLabel>
+          {addressing}
+          <SectionLabel>Access</SectionLabel>
+          {internet}
+          {uplink}
+          {home}
+          {eachOther}
+          {tailnet}
+          <SectionLabel>Tailscale exit node and sharing</SectionLabel>
+          {node}
+          <SectionLabel>Access to other networks</SectionLabel>
+          {reach}
         </>
       )}
 
@@ -289,17 +388,33 @@ function GroupForm({
           <Button onClick={save}>{isNew ? "Add network" : "Apply"}</Button>
         </Group>
       )}
-      <Hint>Changes go into the draft; send them to the {noun} with "{saveLabel}".</Hint>
+      <Hint>{ownPage ? `The ${noun} uses the changes after "${saveLabel}".` : `Changes go into the draft; send them to the ${noun} with "${saveLabel}".`}</Hint>
     </Stack>
   );
 }
 
+/** A folded part of the own page's form. */
+function Fold({ value, title, children }: { value: string; title: string; children: ReactNode }) {
+  return (
+    <Accordion.Item value={value}>
+      <Accordion.Control>
+        <Text size="sm" fw={600}>
+          {title}
+        </Text>
+      </Accordion.Control>
+      <Accordion.Panel>
+        <Stack gap="sm">{children}</Stack>
+      </Accordion.Panel>
+    </Accordion.Item>
+  );
+}
+
 /** Router: which uplink the network's internet uses, and whether it may fall back to the router's main route. */
-function UplinkChoice({ config, g, noun, uplinks, readOnly, onChange }: { config: PhoneConfig; g: PhoneGroup; noun: string; uplinks: RouterUplink[]; readOnly: boolean;
+function UplinkChoice({ config, g, noun, uplinks, readOnly, ownPage, onChange }: { config: PhoneConfig; g: PhoneGroup; noun: string; uplinks: RouterUplink[]; readOnly: boolean; ownPage: boolean;
   onChange: (patch: Partial<PhoneGroup>) => void }) {
   const value = g.uplink && g.uplink !== "" ? g.uplink : "auto";
   const data = [
-    { value: "auto", label: `Automatic (the ${noun}'s main route)` },
+    { value: "auto", label: ownPage ? `Automatic (the ${noun}'s main connection)` : `Automatic (the ${noun}'s main route)` },
     ...uplinks.map((u) => ({ value: u.name, label: `${u.name}${u.device ? ` (${u.device})` : ""}${u.up ? "" : " · down"}` })),
     ...usbUplinks(config),
   ];
@@ -308,8 +423,12 @@ function UplinkChoice({ config, g, noun, uplinks, readOnly, onChange }: { config
   return (
     <Stack gap={6}>
       <Select
-        label="Uplink"
-        description="Where this network's internet goes out. A Wi-Fi, USB-tethering or modem uplink, or an RC32 whose link is an internet source."
+        label={ownPage ? "Internet connection" : "Uplink"}
+        description={
+          ownPage
+            ? `Where this network's internet comes from: one of the ${noun}'s own connections, or a HaLow board that is an internet source.`
+            : "Where this network's internet goes out. A Wi-Fi, USB-tethering or modem uplink, or an RC32 whose link is an internet source."
+        }
         data={data}
         value={value}
         onChange={(v) => onChange(v === "auto" ? { uplink: "auto", uplinkStrict: undefined } : { uplink: v ?? "auto" })}
@@ -319,8 +438,8 @@ function UplinkChoice({ config, g, noun, uplinks, readOnly, onChange }: { config
       />
       {value !== "auto" && (
         <SwitchRow
-          label="Only this uplink"
-          description={`On: no internet while it is down. Off: the ${noun}'s main route meanwhile.`}
+          label={ownPage ? "Only this connection" : "Only this uplink"}
+          description={ownPage ? `On: no internet while it is down. Off: the ${noun}'s main connection meanwhile.` : `On: no internet while it is down. Off: the ${noun}'s main route meanwhile.`}
           checked={g.uplinkStrict === true}
           onChange={(v) => onChange({ uplinkStrict: v })}
           disabled={readOnly}
@@ -330,7 +449,7 @@ function UplinkChoice({ config, g, noun, uplinks, readOnly, onChange }: { config
   );
 }
 
-export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed, homeNetwork = false, ownPage, ...p }: EditorProps) {
+export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed, homeNetwork = false, ownPage = false, ownSubnets = [], own = {}, ...p }: EditorProps & { own?: OwnParts }) {
   const noun = nounOf({ router, ...p });
   const [editing, setEditing] = useState<{ group: PhoneGroup; isNew: boolean } | null>(null);
   // a network of a config set: locked here, changed in the set
@@ -351,14 +470,16 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
     <Stack gap="sm">
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
-          Each network is one password on the shared Wi-Fi name, with its own subnet and access rules. At most {MAX_GROUPS}.
+          {ownPage
+            ? `One Wi-Fi name, and a password for each network. The password decides which network a device is in, and so what it may do. At most ${MAX_GROUPS}.`
+            : `Each network is one password on the shared Wi-Fi name, with its own subnet and access rules. At most ${MAX_GROUPS}.`}
         </Text>
         {!readOnly && (
           <Button
             size="xs"
             leftSection={<IconPlus size={14} />}
             disabled={config.groups.length >= MAX_GROUPS}
-            onClick={() => setEditing({ group: suggestNewGroup(config, `Network ${config.groups.length + 1}`), isNew: true })}
+            onClick={() => setEditing({ group: suggestNewGroup(config, `Network ${config.groups.length + 1}`, ownSubnets), isNew: true })}
           >
             Add network
           </Button>
@@ -371,7 +492,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
         minWidth={820}
         onRowClick={(g) => setEditing({ group: g, isNew: false })}
         empty={<Empty title="No networks">The hotspot needs at least one network.</Empty>}
-        columns={[
+        columns={columns([
           {
             key: "on",
             header: "On",
@@ -398,18 +519,19 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
                   {locked(g) && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
                 </Group>
                 <Text size="xs" c="dimmed">
-                  {g.id} · password {isMasked(g.password) ? "hidden" : `${g.password.length} chars`}
+                  {ownPage ? "" : `${g.id} · `}password {isMasked(g.password) ? "hidden" : `${g.password.length} chars`}
                 </Text>
               </Stack>
             ),
             sort: (g) => g.name,
           },
+          ...(own.columns ?? []),
           { key: "subnet", header: "Subnet", render: (g) => <Mono>{networkCidr(g.gateway, g.prefix) || DASH}</Mono> },
-          { key: "dhcp", header: "DHCP", render: (g) => <Text size="sm">{g.dhcpStart} – {g.dhcpEnd}</Text>, wide: true },
+          !ownPage && { key: "dhcp", header: "DHCP", render: (g) => <Text size="sm">{g.dhcpStart} – {g.dhcpEnd}</Text>, wide: true },
           {
             key: "access",
-            header: "Access",
-            render: (g) => <AccessBadges g={g} full router={router} noun={noun} homeNetwork={homeNetwork} />,
+            header: ownPage ? "Its devices" : "Access",
+            render: (g) => <AccessBadges g={g} full router={router} noun={noun} homeNetwork={homeNetwork} ownPage={ownPage} />,
             width: 220,
           },
           { key: "leases", header: "Fixed IPs", render: (g) => leases.get(g.id) ?? 0, align: "right", wide: true },
@@ -419,6 +541,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             align: "right",
             render: (g) => (
               <Group gap={4} justify="flex-end" wrap="nowrap" onClick={(e) => e.stopPropagation()}>
+                {own.actions?.(g)}
                 <Tooltip label={readOnly || locked(g) ? "View" : "Edit"} withArrow>
                   <ActionIcon variant="subtle" onClick={() => setEditing({ group: g, isNew: false })} aria-label="Edit">
                     <IconPencil size={16} />
@@ -434,7 +557,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
               </Group>
             ),
           },
-        ]}
+        ])}
       />
       <Drawer
         opened={editing !== null}
@@ -456,6 +579,9 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             homeNetwork={homeNetwork}
             saveLabel={p.saveLabel ?? `Save to ${noun}`}
             uplinks={uplinks}
+            ownPage={ownPage}
+            ownSubnets={ownSubnets}
+            own={own}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);

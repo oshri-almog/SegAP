@@ -1,5 +1,6 @@
-import "@mantine/core/styles.css";
+import "./login/styles";
 import "@web/styles.css";
+import "./page.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

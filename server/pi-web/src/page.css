@@ -1,0 +1,50 @@
+/* What the Pi's page adds to Mantine's styles and the shared ones. */
+
+/* Long names of devices and networks never push the page sideways. */
+#root {
+  overflow-wrap: anywhere;
+}
+
+/* On a phone everything that is pressed is at least 40 px high. */
+@media (max-width: 47.99em) {
+  .mantine-Button-root,
+  .mantine-SegmentedControl-label,
+  .mantine-Chip-label {
+    min-height: 40px;
+  }
+
+  .mantine-ActionIcon-root:not(.mantine-PasswordInput-visibilityToggle) {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  /* Safari zooms into a field with smaller text. */
+  .mantine-Input-input {
+    font-size: 16px;
+  }
+}
+
+/* The tree of the Devices page: lines from a parent to what hangs on it. */
+.segap-tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 18px;
+  border-left: 1px solid var(--mantine-color-default-border);
+}
+
+.segap-tree > ul {
+  padding-left: 0;
+  border-left: none;
+}
+
+.segap-tree li {
+  padding: 3px 0;
+}
+
+.segap-log {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
