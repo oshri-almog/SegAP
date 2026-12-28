@@ -340,9 +340,14 @@ func (f *fw) forwarding(s render.Section) {
 	var lines []string
 	up := f.uplink(o.one("dest"))
 	if up != nil && closed(src) {
-		// Its own DNS servers stay reachable, also in the home network.
+		// Its own DNS servers stay reachable, also in the home network. One pinned to a VPN still finds them at home: the
+		// routes there come before the VPN's.
 		if dns := f.homeDNS(src.group); len(dns) > 0 {
-			lines = append(lines, fmt.Sprintf("%s ip daddr %s meta l4proto { tcp, udp } th dport 53 goto ok", out, set(dns)))
+			ask := fmt.Sprintf(" ip daddr %s meta l4proto { tcp, udp } th dport 53 goto ok", set(dns))
+			lines = append(lines, out+ask)
+			if up.Name != wanZone {
+				lines = append(lines, "oifname @uplinks"+ask)
+			}
 		}
 		lines = append(lines, out+" ip daddr @home4 goto no")
 	}
@@ -388,13 +393,37 @@ func (f *fw) sources() []string {
 		}
 	}
 	for _, z := range f.zones {
-		for _, d := range z.devs {
-			if n, err := strconv.Atoi(strings.TrimPrefix(d, "sg")); err == nil && render.TsVeth(n) == d {
-				out = append(out, fmt.Sprintf("198.18.%d.0/30", n))
-			}
+		if n := z.node(); n > 0 {
+			out = append(out, fmt.Sprintf("198.18.%d.0/30", n))
 		}
 	}
 	return widestNets(out)
+}
+
+// node is the slot of the Tailscale node whose link z is (0: it is something else).
+func (z *zone) node() int {
+	for _, d := range z.devs {
+		if n, err := strconv.Atoi(strings.TrimPrefix(d, "sg")); err == nil && render.TsVeth(n) == d {
+			return n
+		}
+	}
+	return 0
+}
+
+// translated are the matches for the ways out where the sender's address is replaced by the device's own.
+func (f *fw) translated() []string {
+	var out []string
+	for _, z := range f.uplinks {
+		if z.Name == wanZone || len(z.Devices) > 0 {
+			out = append(out, f.out(z.Name))
+		}
+	}
+	for _, z := range f.zones {
+		if z.masq {
+			out = append(out, "oifname "+names(z.devs))
+		}
+	}
+	return out
 }
 
 func (f *fw) text() string {
@@ -440,11 +469,13 @@ func (f *fw) text() string {
 		end()
 	}
 
+	leaving := f.translated()
 	for _, z := range f.zones {
 		open("chain in_%s", z.name)
 		line("ct state established,related goto ok")
 		// Before the access policy: nothing opens these.
 		line("meta l4proto tcp ct original proto-dst %s goto no", set(f.guarded()))
+		line("tcp dport %s goto no", set(f.guarded())) // also where another program's redirect leads to them
 		for _, r := range f.input[z.name] {
 			line("%s", r)
 		}
@@ -452,6 +483,17 @@ func (f *fw) text() string {
 		end()
 		open("chain fw_%s", z.name)
 		line("ct state established,related goto ok")
+		// The kernel translates no address of a packet it can't place: it would leave with the sender's own (as in fw4).
+		for _, out := range leaving {
+			line("ct state invalid %s drop", out)
+		}
+		if z.node() > 0 {
+			// The policy's rules for any source hold for a node too. (In the plan they leave out the networks and the
+			// boards, which have rules of their own.)
+			for _, r := range f.outside {
+				line("%s", r)
+			}
+		}
 		for _, r := range f.forward[z.name] {
 			line("%s", r)
 		}
@@ -499,7 +541,8 @@ func (f *fw) text() string {
 			line("iifname %q return", n)
 			line("oifname %q return", n)
 		}
-		line("counter drop")
+		// IPv4 alone: SegAP doesn't switch on IPv6 routing, so where there is some it is the user's.
+		line("meta nfproto ipv4 counter drop")
 		end()
 	}
 

@@ -45,7 +45,7 @@ func adaptInterfaces(c *config.Config, si *render.SysInfo, o Options) {
 		}
 	}
 	for _, u := range pinned {
-		if a, ok := alias(u, ifs, o); ok {
+		if a, ok := alias(u, ifs, boards, o); ok {
 			a.Name = u
 			ifs = append(ifs, a)
 		}
@@ -79,8 +79,9 @@ func segapDevice(name string) bool {
 }
 
 // alias finds the interface a config made for routers means: "wan" is the cable, "wwan" the Wi-Fi. The one with the
-// default route and the lowest metric counts.
-func alias(name string, ifs []render.Iface, o Options) (render.Iface, bool) {
+// default route and the lowest metric counts. Never a board that no link uses: it may have handed out the best default
+// route, but SegAP cuts it off.
+func alias(name string, ifs []render.Iface, boards map[string]bool, o Options) (render.Iface, bool) {
 	if name != "wan" && name != "wwan" {
 		return render.Iface{}, false
 	}
@@ -89,7 +90,7 @@ func alias(name string, ifs []render.Iface, o Options) (render.Iface, bool) {
 		if i.Name == name {
 			return render.Iface{}, false // the device has one of that name
 		}
-		if i.Device == "" || !i.Default || isWifi(i.Device, o) != (name == "wwan") || !(isWifi(i.Device, o) || isWired(i.Device)) {
+		if i.Device == "" || !i.Default || boards[i.Device] || isWifi(i.Device, o) != (name == "wwan") || !(isWifi(i.Device, o) || isWired(i.Device)) {
 			continue
 		}
 		if best < 0 || i.Up && !ifs[best].Up || i.Up == ifs[best].Up && i.Metric < ifs[best].Metric {

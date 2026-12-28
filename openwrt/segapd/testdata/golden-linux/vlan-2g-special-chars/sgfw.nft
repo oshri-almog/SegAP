@@ -37,6 +37,7 @@ table inet sgfw {
 	chain in_sg_g1 {
 		ct state established,related goto ok
 		meta l4proto tcp ct original proto-dst { 22, 8443 } goto no
+		tcp dport { 22, 8443 } goto no
 		meta nfproto ipv4 meta l4proto udp th dport 67 goto ok comment "SegAP g1 DHCP"
 		ct original ip daddr 192.168.10.1 meta l4proto { tcp, udp } ct original proto-dst 53 goto ok comment "SegAP g1 DNS"
 		ct original ip daddr 192.168.10.1 icmp type echo-request goto ok comment "SegAP g1 ping"
@@ -45,6 +46,7 @@ table inet sgfw {
 
 	chain fw_sg_g1 {
 		ct state established,related goto ok
+		ct state invalid oifname @uplinks drop
 		oifname "br-sg-g1" goto ok
 		oifname @uplinks goto ok
 		goto no
@@ -53,6 +55,7 @@ table inet sgfw {
 	chain in_sghf39dac6c {
 		ct state established,related goto ok
 		meta l4proto tcp ct original proto-dst { 22, 8443 } goto no
+		tcp dport { 22, 8443 } goto no
 		meta nfproto ipv4 meta l4proto udp th dport 67 goto ok comment "SegAP abcdefghijklmnop DHCP"
 		ct original ip daddr 192.168.20.1 meta l4proto { tcp, udp } ct original proto-dst 53 goto ok comment "SegAP abcdefghijklmnop DNS"
 		ct original ip daddr 192.168.20.1 icmp type echo-request goto ok comment "SegAP abcdefghijklmnop ping"
@@ -61,6 +64,7 @@ table inet sgfw {
 
 	chain fw_sghf39dac6c {
 		ct state established,related goto ok
+		ct state invalid oifname @uplinks drop
 		oifname "br-sghf39dac6cb" goto ok
 		oifname @uplinks goto ok
 		goto no
@@ -69,6 +73,7 @@ table inet sgfw {
 	chain in_sg_g4 {
 		ct state established,related goto ok
 		meta l4proto tcp ct original proto-dst { 22, 8443 } goto no
+		tcp dport { 22, 8443 } goto no
 		meta nfproto ipv4 meta l4proto udp th dport 67 goto ok comment "SegAP g4 DHCP"
 		ct original ip daddr 192.168.40.1 meta l4proto { tcp, udp } ct original proto-dst 53 goto ok comment "SegAP g4 DNS"
 		ct original ip daddr 192.168.40.1 icmp type echo-request goto ok comment "SegAP g4 ping"
@@ -77,6 +82,7 @@ table inet sgfw {
 
 	chain fw_sg_g4 {
 		ct state established,related goto ok
+		ct state invalid oifname @uplinks drop
 		oifname "br-sg-g4" goto ok
 		oifname @uplinks goto ok
 		goto no
