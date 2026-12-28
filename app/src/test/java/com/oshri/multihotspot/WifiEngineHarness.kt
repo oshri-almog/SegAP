@@ -41,7 +41,7 @@ abstract class WifiEngineHarness {
     """.trimIndent()
 
     /** What stands in for Android in [run]: the car's behaviour (its Wi-Fi code loads and unloads the driver). */
-    private val android = """
+    protected val android = """
         WIFI_HAL="${'$'}R/libwifi-hal.so"; MODULES="${'$'}R/modules"; KO_DIRS="${'$'}R/ko"; HD="${'$'}R/hd"; CTRL_DIR="${'$'}R/ctrl"; SDK=29
         note() { echo "${'$'}*" >> ${'$'}R/calls; }
         sleep() { :; }

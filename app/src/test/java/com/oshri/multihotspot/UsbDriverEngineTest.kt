@@ -427,6 +427,71 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         assertEquals(inserted, loads())
     }
 
+    /** The restart after a sleep, from where the watchdog has cleaned up; its log. */
+    private fun wakeStart(): String {
+        File(tmp, "app").copyRecursively(File(tmp, "st/cfg"), overwrite = true)
+        mapOf("state" to "failed", "iface" to "-", "radio" to "usb generic -", "wake" to "1 0", "engine.log" to "before")
+            .forEach { (f, v) -> file(f).writeText("$v\n") }
+        go("wake_app() { :; }; wake_start; wait")
+        return file("engine.log").readText()
+    }
+    private fun tries(log: String) = Regex("""\(try (\d) of 3\)""").findAll(log).map { it.groupValues[1] }.toList()
+
+    /** Only a person tries a driver again that crashed the device. */
+    @Test fun crashedDriverIsNotLoadedByARestart() {
+        oneAdapter()
+        file("drv_try").writeText("earlier-boot 88x2bu\n")
+        var log = wakeStart()
+        assertEquals(log, listOf("1"), tries(log))
+        assertEquals("$restarted (RTL8812BU), so the hotspot did not start again by itself.", reason())
+        assertEquals("failed", file("state").readText().trim())
+        assertEquals(emptyList<String>(), loads())
+        assertEquals(listOf("earlier-boot 88x2bu"), notes())
+        failed(start(), "$restarted (RTL8812BU). Start again to try it once more.")
+        started()
+        go("stop")
+        // Crashed since the device started: no other try is of any use.
+        file("drv_try").writeText("${boot()} 88x2bu crashed\n")
+        forgetCalls()
+        log = wakeStart()
+        assertEquals(log, listOf("1"), tries(log))
+        assertEquals(dead, reason())
+        assertEquals(emptyList<String>(), loads())
+        // Any other failure is tried again.
+        file("drv_try").delete()
+        File(tmp, "refuse_88x2bu").writeText("no\n")
+        log = wakeStart()
+        assertEquals(log, listOf("1", "2", "3"), tries(log))
+    }
+
+    /** The end of a hotspot may crash a driver too, however long it has run: noted before anything touches the adapter. */
+    @Test fun notedAgainWhileItIsUnloaded() {
+        val watch = "eval \"real_\$(declare -f rmmod)\"; rmmod() { echo \"\$1: \$(cat \$ST/drv_try)\" >> \$R/seen; real_rmmod \$1; }; " +
+            "eval \"real_\$(declare -f ip)\"; ip() { case \"\$*\" in *' down') echo \"down: \$(cat \$ST/drv_try)\" >> \$R/seen ;; esac; real_ip \"\$@\"; }"
+        fun seen() = File(tmp, "seen").let { f -> f.readLines().distinct().also { f.delete() } }
+        oneAdapter()
+        val all = listOf("down", "88x2bu", "rtw_core").map { "$it: ${boot()} 88x2bu" }
+        started()
+        go("drv_trust wlan1")
+        assertEquals(emptyList<String>(), notes())
+        go("$watch; stop")
+        assertEquals(all, seen())
+        assertEquals(emptyList<String>(), notes())
+        // The watchdog's cleanup.
+        started()
+        go("drv_trust wlan1")
+        File(tmp, "hostapd.pid").delete()
+        go("$watch; $quiet; watchdog")
+        assertEquals(all, seen())
+        assertEquals(emptyList<String>(), notes())
+        // It can't be unloaded, but nothing happened: trusted as before.
+        started()
+        go("drv_trust wlan1")
+        File(tmp, "busy_88x2bu").writeText("")
+        go("stop")
+        assertEquals(emptyList<String>(), notes())
+    }
+
     @Test fun anotherDriversCrashIsNoReason() {
         oneAdapter()
         file("drv_try").writeText("earlier-boot 8821cu\n")
@@ -704,11 +769,24 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         assertEquals(listOf("mali_kbase", "sprdwl_ng"), modules())
     }
 
+    /** For code within [engine]: the start that is at work is "mh_engine.sh [args]" (the test's own has another command line). */
+    private fun alive(args: String) = "pid_ok() { [ -d /proc/\\$1 ] && echo \\\"sh mh_engine.sh $args \\\" | grep -q -- \\\"\\$2\\\"; };"
+
+    /** The app comes back with a restart after a sleep, and asks for the status every 3 s. */
+    @Test fun statusWhileARestartLoadsTheDriver() {
+        firmwareAdapter()
+        on("88x2bu", "$engine ${alive("wake-start")} status\" > /dev/null")
+        val log = wakeStart()
+        assertEquals(log, listOf("1"), tries(log))
+        assertEquals("88x2bu: $ours", asked().last())
+        assertEquals("running", file("state").readText().trim())
+        pathIsBack()
+    }
+
     /** The start is gone in the middle: the next status puts it back, the next start and stop too. */
     @Test fun startKilledWhileItLoads() {
         firmwareAdapter("/x")
-        // (The test's own start has another command line.)
-        val alive = "pid_ok() { [ -d /proc/\\$1 ] && [ \\\"\\$2\\\" = \\\"mh_engine[.]sh start \\\" ]; };"
+        val alive = alive("start /x")
         on("88x2bu", "$engine $alive status\" > /dev/null; cat \$FWP > \$R/meanwhile; kill -9 \$\$; exit")
         for (next in listOf("status", "stop", "start $root/app")) {
             assertFalse(start().endsWith("OK"))

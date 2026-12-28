@@ -182,6 +182,26 @@ class AclEngineTest {
         assertEquals("", File(st, "acl.result").readText())
     }
 
+    /** The watchdog and a client that leaves build at the same time, where "mkdir" answers 0 for what is there (Android 12). */
+    @Test fun twoBuildsAtOnce() {
+        val mkdir = "mkdir() { command mkdir \"\$@\"; return 0; }"
+        engine("$mkdir; fw_setup swlan0").also { assertEquals(it.second, 0, it.first) }
+        // (Builds are slow here: more time for the one that waits.)
+        engine("$mkdir; sleep() { command sleep 1; }; acl_build & acl_build & command sleep 0.3; acl_build & wait")
+        assertEquals(hotspotRules, chain("mh_ACL"))
+        assertEquals(privateFirst("DROP"), chain("mh_ACLID"))
+        assertEquals(listOf("-j mh_ACL"), chain("mh_FWD").filter { it.contains("mh_ACL") })
+        assertEquals(listOf("-i swlan0 -j mh_ACLIN"), chain("mh_IN").filter { it.contains("mh_ACL") })
+        assertFalse(chains().toString(), chains().any { it.endsWith("_n") })
+        assertEquals(emptyList<String>(), st.list()!!.filter { it.startsWith("acl.lock") })
+        // Held; left by a process that was killed; by an engine from before (a directory).
+        val count = "sleep() { n=\$((n + 1)); }; n=0; acl_lock; echo \$n; acl_unlock"
+        assertEquals("149\n", engine("acl_lock; $count").second)
+        assertEquals("0\n", engine("( acl_lock ); $count").second)
+        assertEquals("0\n", engine("mkdir \$ST/acl.lock; $count").second)
+        assertEquals(emptyList<String>(), st.list()!!.filter { it.startsWith("acl.lock") })
+    }
+
     @Test fun usbLinksGetTheirPartInTheirOwnChains() {
         // One phone-is-the-router link, up on usb0; the hotspot runs (its anti-spoof chain exists) and its last build
         // found the phone's address.

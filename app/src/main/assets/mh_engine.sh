@@ -103,6 +103,36 @@ pid_ok() {
   timeout 2 cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q -- "$2"
 }
 
+# Lock files, for processes of the engine that may run side by side. The file holds "<uptime when taken> <pid>" and is made
+# with "noclobber", which is atomic. (Not a directory: Android 12's toybox answers 0 to "mkdir" of one that is there, so
+# such a lock kept nobody out.) A holder may be killed at any time - a head unit ends its apps when it goes to sleep, and
+# the calls of theirs - so a lock whose holder is gone counts for nothing.
+# lock_take <file>: one try.
+lock_take() {
+  read -r lo_me lo_x < /proc/self/stat   # (not $$, which in a subshell is the parent's pid)
+  ( set -C; echo "$(ts_uptime) $lo_me" > $1 ) 2>/dev/null
+}
+# lock_free <file>: removes it if its holder is gone. An empty one is being written just now. <file>.old: one process at a
+# time does this, and only to the lock it has looked at - another may have been faster, and what is there now is a new one.
+lock_free() {
+  lo_o=$(cat $1 2>/dev/null)
+  [ -n "$lo_o" ] || [ -d $1 ] || return 1
+  lock_dead $lo_o && ( set -C; : > $1.old ) 2>/dev/null || return 1
+  [ "$(cat $1 2>/dev/null)" != "$lo_o" ] || rm -rf $1
+  rm -f $1.old
+}
+# lock_force <file>: takes it, whoever has it.
+lock_force() { rm -rf $1 $1.old; lock_take $1; }
+# lock_dead <uptime> [<pid>]: taken before a reboot, or by a process that is gone (its pid may be another's after a
+# while), or no lock of this kind.
+lock_dead() {
+  case "$1" in ''|*[!0-9]*) return 0 ;; esac
+  ld_a=$(($(ts_uptime) - $1)); [ $ld_a -ge 0 ] || return 0
+  if [ -z "$2" ]; then [ $ld_a -ge 120 ]; return; fi
+  [ -d /proc/$2 ] || return 0
+  [ $ld_a -ge 120 ] && ! pid_ok "$2" "mh_engine[.]sh"
+}
+
 hostapd_pid() { pgrep -f "hostapd $HD/hostapd[.]conf" | head -1; }
 dnsmasq_pid() { d_p=$(cat $ST/dnsmasq.pid 2>/dev/null); pid_ok "$d_p" dnsmasq && echo "$d_p"; }
 # "mh_engine.sh daemon", not just "mh_engine": a recycled pid must never match the USB loop ("mh_engine.sh usb loop").
@@ -151,7 +181,7 @@ reset_stale() {
   rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module $ST/usb_modules
   fwd_base >/dev/null || rm -f $ST/ip_forward.base
   rm -f $ST/ts/*/*.pid $ST/ts/*/exit $ST/ts/*/route $ST/ts/*/routeip $ST/ts/*/bstate $ST/ts/*/subnet $ST/ts/*/subnetok $ST/ts/ip_forward.orig
-  rm -rf $ST/ts/*/.lock $ST/wake
+  rm -rf $ST/ts/*/.lock $ST/ts/*/.lock.old $ST/acl.lock $ST/acl.lock.old $ST/wake $ST/wake_exits
   : > $ST/connected; : > $ST/upstream; : > $ST/map
   [ "$(cat $ST/state 2>/dev/null)" = stopped ] || echo stopped > $ST/state
   # Except this: the device went down while the hotspot had its only Wi-Fi interface, and Android starts with Wi-Fi off.
@@ -181,7 +211,8 @@ fwd_need() {
 # fwd_release [hotspot|ts|usb]: the named owner is leaving (it may still look alive to the checks below).
 fwd_release() {
   fr_v=$(fwd_base) || { rm -f $ST/ip_forward.base; return 0; }
-  [ "$1" != hotspot ] && [ "$(cat $ST/state 2>/dev/null)" = running ] && return 0
+  # (Starting: a restart after a sleep runs side by side with the app's calls. One that fails says "stopped" first.)
+  [ "$1" != hotspot ] && case "$(cat $ST/state 2>/dev/null)" in running|starting) return 0 ;; esac
   [ "$1" != usb ] && [ -f $UST/forwarding ] && usb_loop_alive && return 0
   [ "$1" != ts ] && ts_holders_alive && return 0
   # Leave forwarding on if another tethering needs it; netd turns it off itself later.
@@ -226,7 +257,8 @@ apply_upstream() {
     : > $ST/upstream
     return 1
   fi
-  if [ "$T" = "$(cat $ST/upstream 2>/dev/null)" ] && ip rule | grep -q "^$PREF:.*iif $IF"; then
+  # (The table too: an upstream interface that came back under its name has a new number, and netd's table with it.)
+  if [ "$T" = "$(cat $ST/upstream 2>/dev/null)" ] && ip rule | grep -qE "^$PREF:.*iif $IF( \[detached\])? lookup $T( |\$)"; then
     return 0
   fi
   while ip rule del pref $PREF 2>/dev/null; do :; done
@@ -739,22 +771,19 @@ ts_stray_kill() {
 }
 
 # The watchdog and the app (network editor) may both bring up or tear down the same instance: one at a time.
-# The lock is a file with the uptime it was taken at, made with "noclobber", which is atomic. (Not a directory: Android
-# 12's toybox answers 0 to "mkdir" of one that is there, so such a lock kept nobody out.) The engine clears all locks
-# when it kills its watchdog (kill_engine_procs); any other stale lock is broken after 30 s - in main mode, where a start
-# may take longer than that, after 90 s - or at once if it is 2 minutes old. The group directory itself may vanish
-# meanwhile (ts_logout): re-create it. ts_lock <group> <uptime>: gives up at that uptime instead (1).
+# (See lock_take. One whose holder is gone is broken at once, any other after 30 s - in main mode, where a start may take
+# longer than that, after 90 s.) The group directory itself may vanish meanwhile (ts_logout): re-create it.
+# ts_lock <group> <uptime>: gives up at that uptime instead (1).
 ts_lock() {
   lk_w=0; lk_m=60; [ "$1" != ipw ] && ts_main && lk_m=180
-  while ! { mkdir -p $TSD/$1 2>/dev/null; ( set -C; ts_uptime > $TSD/$1/.lock ) 2>/dev/null; }; do
+  while ! { mkdir -p $TSD/$1 2>/dev/null; lock_take $TSD/$1/.lock; }; do
     lk_w=$((lk_w + 1))
-    # (Older than any start, or from before a reboot. Empty: being written just now.)
-    [ -s $TSD/$1/.lock ] && ! ts_young $TSD/$1/.lock 120 && { rm -rf $TSD/$1/.lock; continue; }
+    lock_free $TSD/$1/.lock && continue
     if [ -n "$2" ]; then
       [ $(ts_uptime) -ge $2 ] && return 1
       sleep 0.5; continue
     fi
-    [ $lk_w -ge $lk_m ] && { rm -rf $TSD/$1/.lock; ts_uptime > $TSD/$1/.lock 2>/dev/null; break; }
+    [ $lk_w -ge $lk_m ] && { lock_force $TSD/$1/.lock; break; }
     sleep 0.5
   done
 }
@@ -1091,6 +1120,7 @@ ts_down_unused() {
 # lets nothing out - and the watchdog's first pass restarts it and counts its TS_GRACE seconds.
 ts_resume_exits() {
   [ -s $ST/cfg/ts.conf ] || return 0
+  [ "$WAKE_RUN" != 1 ] || exits_back
   while read -r x_g x_ip x_sn x_rest; do
     case "$x_g" in ''|\#*) continue ;; esac
     ts_ret_rule "$(group_field "$x_g" 4)" "$(cat $TSD/$x_g/slot 2>/dev/null)"
@@ -1375,7 +1405,7 @@ ts_logout() {
 # ts_gc <group ids the app knows, comma-separated>: instances nobody needs. The app runs this once when it
 # starts: an editor that was open when the app died couldn't clean up. Instances of networks the app doesn't know
 # (a new network that was never saved) are signed out of the tailnet; the others are stopped - while the hotspot
-# runs only those of groups without an instance.
+# runs, starts or is about to start again after a sleep only those of groups without an instance.
 ts_gc() {
   if [ -n "$1" ]; then
     for gc_d in $TSD/*/; do
@@ -1386,7 +1416,8 @@ ts_gc() {
       esac
     done
   fi
-  if [ "$(cat $ST/state 2>/dev/null)" = running ]; then ts_down_unused; ts_idle; else ts_down_all; fi
+  gc_s=$(cat $ST/state 2>/dev/null); [ "$gc_s" != starting ] && wake_alive && gc_s=starting
+  case "$gc_s" in running|starting) ts_down_unused; ts_idle ;; *) ts_down_all ;; esac
   echo "OK"
 }
 
@@ -1545,16 +1576,17 @@ src_rule() {
 # mh_SRC: "status" counts its MAC rules as the clients' bytes, and a client leaving deletes all of them.
 ACL_PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 198.18.0.0/15"
 
-# The watchdog, a client leaving and the app's "acl" may build at the same time.
+# The watchdog, a client leaving and the app's "acl" may build at the same time: one after the other (see lock_take).
 acl_lock() {
   al_w=0
-  while ! mkdir $ST/acl.lock 2>/dev/null; do
+  while ! lock_take $ST/acl.lock; do
     al_w=$((al_w + 1))
-    [ $al_w -ge 50 ] && { rm -rf $ST/acl.lock; mkdir $ST/acl.lock 2>/dev/null; break; }
+    lock_free $ST/acl.lock && continue
+    [ $al_w -ge 150 ] && { lock_force $ST/acl.lock; break; }
     sleep 0.2
   done
 }
-acl_unlock() { rmdir $ST/acl.lock 2>/dev/null; }
+acl_unlock() { rm -f $ST/acl.lock; }
 
 # acl_drop <suffix>: delete the hotspot's policy chains mh_ACL*<suffix> (their jumps must be gone).
 acl_drop() {
@@ -2068,7 +2100,8 @@ watchdog() {
         w_reason="The access point stopped unexpectedly (driver or radio reset). Start again; see Log for details."
       fi
       if [ -n "$RL_WHY" ]; then log "the radio is gone - cleaning up: $w_reason"; else log "hostapd died - cleaning up: $w_reason"; fi
-      w_wait=0; if wake_again; then wake_spawn; elif wake_may_sleep; then w_wait=1; fi
+      w_wait=0; if wake_again; then exits_keep; wake_spawn; elif wake_may_sleep; then exits_keep; w_wait=1; fi
+      drv_leave
       # Clean up once (firewall, DHCP, routes, Wi-Fi-off) and leave the radio to whoever has it now.
       w_soft=""; radio_held || w_soft=soft
       radio_held && hostapd_end
@@ -2174,9 +2207,11 @@ wake_note() {
   W_SLEPT=$wn_s
 }
 
-# lost_by_itself: nobody turned anything on or pulled anything out: the driver gave the access point up, hostapd ended.
+# lost_by_itself: nobody turned anything on: the driver gave the access point up, hostapd ended. A USB adapter that went
+# away counts too: on the way to sleep it loses its power, or comes up as a new device. If it was pulled out, wake_start
+# doesn't find it, and says so.
 lost_by_itself() {
-  [ "${RL_DOWN:-0}" -gt 0 ] || [ -z "$RL_WHY" ] || { [ "$(radio_type)" != usb ] && ! wifi_is_on; }
+  [ "$(radio_type)" = usb ] || [ "${RL_DOWN:-0}" -gt 0 ] || [ -z "$RL_WHY" ] || ! wifi_is_on
 }
 
 # wake_again: whether the hotspot that was just lost has to come back by itself.
@@ -2207,7 +2242,7 @@ wake_may_sleep() {
   [ "$(radio_type)" = usb ] || { ! wifi_is_on && ! system_hotspot_recent; }
 }
 wake_wait() {
-  wl_s=$W_SLEPT; wl_off=0; wifi_is_on || wl_off=1
+  wl_s=$W_SLEPT; wl_off=0; [ "$(radio_type)" = usb ] || wifi_is_on || wl_off=1
   wl_n=0
   while [ $wl_n -lt $((WAKE_WINDOW / 5)) ]; do
     sleep 5; wl_n=$((wl_n + 1))
@@ -2221,6 +2256,25 @@ wake_wait() {
     fi
     [ $wl_off = 1 ] && wifi_is_on && return 0   # by hand: the radio is Android's now
   done
+}
+
+# The networks whose internet went through their exit node when the hotspot was lost ($ST/wake_exits: "<group> <node>"):
+# the restart is SegAP's own doing, so their devices wait for the node like after any other (TS_GRACE), instead of using
+# the normal upstream meanwhile. The cleanup has taken their instances down completely: "netready" says so to ts_main_up,
+# which would open the exit with a cleanup of its own. Main mode only: without its namespace there is nothing that
+# could hold the packets back in the other.
+exits_keep() {
+  for ek_d in $TSD/*/; do
+    [ "$(cat "$ek_d/route" 2>/dev/null)" = active ] && [ -s "$ek_d/routeip" ] && echo "$(basename "$ek_d") $(cat "$ek_d/routeip")"
+  done > $ST/wake_exits
+}
+exits_back() {
+  ts_main && [ -s $ST/wake_exits ] || return 0
+  while read -r eb_g eb_ip; do
+    [ -s $TSD/$eb_g/slot ] || continue
+    echo "$eb_ip" > $TSD/$eb_g/routeip; ts_uptime > $TSD/$eb_g/started
+    echo main > $TSD/$eb_g/netready; echo active > $TSD/$eb_g/route
+  done < $ST/wake_exits
 }
 
 wake_alive() { pid_ok "$(cat $ST/wake.pid 2>/dev/null)" "mh_engine[.]sh wake-start"; }
@@ -2275,24 +2329,26 @@ wake_start() {
   while true; do
     wake_settle
     wr_t=""; [ -r $ST/wake ] && read -r wr_t wr_n < $ST/wake
-    [ -n "$wr_t" ] || { rm -f $ST/wake.pid; exit 0; }   # stopped
+    [ -n "$wr_t" ] || { rm -f $ST/wake.pid $ST/wake_exits; exit 0; }   # stopped
     if [ "$(radio_type)" = usb ] && ! usb_there; then wr_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."; break; fi
-    # Off after the last try and on now, without a sleep in between (it sets the count to 0): somebody wants it on.
+    # Off after the last try and on now, without a sleep in between (it sets the count to 0): somebody wants it on. (A
+    # USB adapter doesn't mind.)
     [ $wr_n -gt 0 ] && [ $wr_off = 1 ] && wifi_is_on && { wr_why=$RL_WIFI; break; }
     wr_n=$((wr_n + 1)); echo "$wr_t $wr_n" > $ST/wake
     log "starting the hotspot again after the sleep (try $wr_n of $WAKE_TRIES)"
-    ( start $ST/cfg ) >/dev/null 2>&1
+    ( start $ST/cfg ) >/dev/null 2>&1; wr_e=$?
     wake_note   # (the device may have slept again meanwhile)
-    [ "$(cat $ST/state 2>/dev/null)" = running ] && { log "the hotspot is back after the sleep"; rm -f $ST/wake.pid; exit 0; }
+    [ "$(cat $ST/state 2>/dev/null)" = running ] && { log "the hotspot is back after the sleep"; rm -f $ST/wake.pid $ST/wake_exits; exit 0; }
     [ -r $ST/wake ] && read -r wr_t wr_n < $ST/wake
     wr_why=$(head -n 1 $ST/reason 2>/dev/null)
+    [ $wr_e = 2 ] && break   # (no try could be of any use)
     [ $wr_n -gt 0 ] && [ "$wr_why" = "$RL_WIFI" ] && break
     [ $wr_n -lt $WAKE_TRIES ] || { wr_why="The hotspot could not start again after the device woke up ($WAKE_TRIES tries). $wr_why"; break; }
-    wr_off=0; wifi_is_on || [ -f $ST/wifi_was_on ] || wr_off=1
+    wr_off=0; [ "$(radio_type)" = usb ] || wifi_is_on || [ -f $ST/wifi_was_on ] || wr_off=1
   done
   log "$wr_why"
   echo failed > $ST/state; echo "$wr_why" > $ST/reason
-  rm -f $ST/wake $ST/wake.pid
+  rm -f $ST/wake $ST/wake.pid $ST/wake_exits
 }
 
 kill_engine_procs() {
@@ -2302,15 +2358,15 @@ kill_engine_procs() {
   done
   pkill -f "mh_engine[.]sh daemon" 2>/dev/null
   # A start or stop from outside ends the restart after a sleep, and what that may just have started.
-  [ "$WAKE_RUN" = 1 ] || { rm -f $ST/wake; wake_kill; pkill -f "mh_engine[.]sh daemon" 2>/dev/null; }
+  [ "$WAKE_RUN" = 1 ] || { rm -f $ST/wake $ST/wake_exits; wake_kill; pkill -f "mh_engine[.]sh daemon" 2>/dev/null; }
   pkill -f "mh_engine[.]sh wifi-bac[k]" 2>/dev/null
   pkill -f "logcat -T 1 -b main -s hostap[d]" 2>/dev/null
   pkill -f "hostapd $HD/hostapd[.]conf" 2>/dev/null
   # A killed watchdog may have held instance locks; nobody else holds them now (the app's calls are serialized).
-  # (A restart after a sleep isn't one of the app's calls, and its watchdog ended by itself.)
+  # (A restart after a sleep isn't one of the app's calls: they may be at work. A lock that the watchdog killed above
+  # held is broken by whoever needs it next: lock_free.)
   [ "$WAKE_RUN" = 1 ] && return 0
-  rm -rf $TSD/*/.lock 2>/dev/null
-  rm -rf $ST/acl.lock 2>/dev/null
+  rm -rf $TSD/*/.lock $TSD/*/.lock.old $ST/acl.lock $ST/acl.lock.old 2>/dev/null
 }
 
 # ---------------------------------------------------------------- the radio
@@ -2554,8 +2610,9 @@ usb_pick() {
 # hotspot ends. $ST/usb_modules: what SegAP loaded, in load order.
 # A bad driver can crash the kernel, and the device restarts then. $ST/drv_try has a line "<boot id> <module>" for a
 # driver from before it is loaded until it has run for a minute or is unloaded: found after a restart, a start that wants
-# this driver fails instead, once. "<boot id> <module> crashed": insmod was killed or hangs. Nothing touches that driver
-# until the device restarts.
+# this driver fails instead, once - and a restart after a sleep fails every time: only a person tries it again. "<boot
+# id> <module> crashed": insmod was killed or hangs. Nothing touches that driver until the device restarts. A driver that
+# is trusted gets its line back while the hotspot ends (drv_leave): it may crash when its adapter goes down, too.
 
 # drv_noted <module>: its line.
 drv_noted() { awk -v m="$1" '$2 == m { print; exit }' $ST/drv_try 2>/dev/null; }
@@ -2595,6 +2652,18 @@ drv_trust() {
     dt_l="$dt_l $dt_m"
   done < $ST/drv_try
   drv_forget $dt_l
+}
+
+# drv_leave: before the adapter's interface goes down and its driver is unloaded. (The last one in the list is the
+# adapter's driver, the others are what that one needs. One that crashed isn't touched.) dv_new: the line is from here,
+# see usb_drv_unload.
+drv_leave() {
+  [ -s $ST/usb_modules ] || return 0
+  dv_m=""
+  while read -r dv_x; do mod_loaded "$dv_x" && dv_m=$dv_x; done < $ST/usb_modules
+  [ -n "$dv_m" ] && [ -z "$(drv_noted "$dv_m")" ] || return 0
+  dv_new=$dv_m
+  drv_note "$dv_m"; sync
 }
 
 # drv_runs <module> <iface>: the interface's driver is in that module.
@@ -2665,7 +2734,7 @@ fw_path_back() {
 fw_path_left() {
   [ -f $ST/fw_path ] || return 0
   read -r fl_b fl_p < $ST/fw_path
-  pid_ok "$fl_p" "mh_engine[.]sh start " || fw_path_back
+  pid_ok "$fl_p" "mh_engine[.]sh start " || pid_ok "$fl_p" "mh_engine[.]sh wake-start " || fw_path_back
 }
 
 # usb_driver_for <vid:pid>: the index line of its driver for this device's kernel, or nothing.
@@ -2702,6 +2771,12 @@ usb_drv_try() {
   drv_crashed "$kl_k" && { drv_dead "$kl_m"; return 2; }
   kl_b=$(drv_noted "$kl_k"); kl_b=${kl_b%% *}
   if [ -n "$kl_b" ] && [ "$kl_b" != "$(this_boot)" ]; then
+    if [ "$WAKE_RUN" = 1 ]; then
+      log "the device restarted while $kl_m was in use: not loaded without a person"
+      R_WHY="The device restarted while SegAP used the driver for this adapter ($kl_c), so the hotspot did not start again by itself."
+      NO_TRY=1
+      return 2
+    fi
     drv_forget "$kl_k"
     log "the device restarted while $kl_m was in use: not loaded this time"
     R_WHY="The device restarted while SegAP used the driver for this adapter ($kl_c). Start again to try it once more."
@@ -2744,6 +2819,7 @@ usb_drv_try() {
 drv_dead() {
   log "$1 crashed or hangs since it was loaded: left alone until the device restarts"
   R_WHY="The driver for the USB Wi-Fi adapter ($kl_c) crashed or hangs. Restart the device before you use this adapter again."
+  NO_TRY=1
 }
 
 # fw_trouble: what the kernel said about a firmware that it couldn't read, since $kl_d: the last line of its log before
@@ -2810,6 +2886,7 @@ usb_drv_insmod() {
 # driver that crashed isn't touched, nor what was loaded before it (it may need that).
 usb_drv_unload() {
   [ -f $ST/usb_modules ] || return 0
+  drv_leave
   hostapd_end
   ku_l=""; while read -r ku_m; do ku_l="$ku_m $ku_l"; done < $ST/usb_modules
   ku_left=""; ku_max=10; ku_dead=""
@@ -2832,6 +2909,9 @@ usb_drv_unload() {
   if [ -n "$ku_left" ]; then for ku_m in $ku_left; do echo "$ku_m"; done > $ST/usb_modules
   else rm -f $ST/usb_modules; fi
   drv_unloaded
+  # Still loaded, and nothing happened: trusted as before.
+  [ -z "$dv_new" ] || drv_crashed "$dv_new" || drv_forget "$dv_new"
+  dv_new=""
 }
 
 # A restart whose new config ($CFG) runs on a USB adapter too: the driver stays loaded.
@@ -2976,10 +3056,15 @@ own_release() {
 # the interface having a network name (nl80211) says so.
 ap_up() {
   [ "$(cat $SYS/class/net/$1/operstate 2>/dev/null)" = up ] && return 0
-  radio_generic || return 1
+  radio_generic && ! usb_dead "$1" || return 1
   au_w=$(wl_helper)
   [ -n "$au_w" ] && [ "$("$au_w" -u "$1" 2>/dev/null)" = up ]
 }
+
+# usb_dead <iface>: a USB adapter whose link is off while hostapd runs on it. It may still have its interface, and the
+# kernel its settings, but it does nothing any more. (Not for the built-in one: see ap_up.)
+usb_dead() { [ "$(radio_type)" = usb ] && [ "$(cat $SYS/class/net/$1/carrier 2>/dev/null)" = 0 ]; }
+USB_DEAD="The USB Wi-Fi adapter does not work any more. Unplug it, plug it in again, then start again."
 
 # radio_lost <iface>: why the hotspot can't go on, in RL_WHY (empty: it can) - for a radio SegAP holds alone.
 RL_WIFI="Android's Wi-Fi was turned on. This device has one Wi-Fi radio, so the hotspot stopped."
@@ -3001,11 +3086,14 @@ radio_lost() {
     [ -n "$RL_WHY" ] && return 0
   fi
   # hostapd may live on while its driver has given the access point up (about 30 s).
-  rl_w=$(wl_helper)
-  if [ -n "$rl_w" ] && radio_generic && [ "$("$rl_w" -u "$1" 2>/dev/null)" = down ]; then
+  rl_w=$(wl_helper); rl_d=0
+  if usb_dead "$1"; then rl_d=1
+  elif [ -n "$rl_w" ] && radio_generic && [ "$("$rl_w" -u "$1" 2>/dev/null)" = down ]; then rl_d=2; fi
+  if [ $rl_d != 0 ]; then
     RL_DOWN=$((${RL_DOWN:-0} + 1))
     if [ $RL_DOWN -ge 6 ]; then
       RL_WHY="The access point stopped (the Wi-Fi driver turned it off). Start again; see Log for details."
+      [ $rl_d = 1 ] && RL_WHY=$USB_DEAD
       [ "$(radio_type)" != usb ] && wifi_is_on && RL_WHY=$RL_WIFI   # (since the look above)
     fi
   else
@@ -3105,12 +3193,13 @@ set_auto_channel() {
 
 # ---------------------------------------------------------------- start / stop
 
-# start_failed <reason>: undo what start() did so far (Wi-Fi comes back on if it was).
+# start_failed <reason>: undo what start() did so far (Wi-Fi comes back on if it was). It ends with 2 if another try would
+# fail as well (NO_TRY: see wake_start).
 start_failed() {
   stop >/dev/null 2>&1
   echo - > $ST/iface   # (the state is "failed", not "stopped": see ap_if)
   fail "$*"
-  exit 1
+  exit $((1 + ${NO_TRY:-0}))
 }
 
 # own_why <reason>: why the start failed on the phone's only Wi-Fi interface. start() saw Wi-Fi off: when it is on now,
@@ -3214,6 +3303,7 @@ start() {
   if [ $up != 1 ]; then
     w_why="access point did not start (the Wi-Fi driver refused the settings - see the radio log)"
     if [ $RADIO = usb ] && [ ! -d $SYS/class/net/$IF ]; then w_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
+    elif [ -n "$(hostapd_pid)" ] && usb_dead $IF; then w_why=$USB_DEAD
     elif [ $SCAN_ON = 1 ]; then w_why="$w_why. Android's \"Wi-Fi scanning\" (Settings, Location) still uses the radio: turn it off and try again"; fi
     start_failed "$(own_why "$w_why")"
   fi
@@ -3332,6 +3422,7 @@ reset_txpower() {
 # stop [keepwifi]
 stop() {
   reset_stale "$1" >/dev/null
+  drv_leave
   # First, while the interface is still up (the driver refuses it once it's down). A restart sets it again.
   reset_txpower
   kill_engine_procs

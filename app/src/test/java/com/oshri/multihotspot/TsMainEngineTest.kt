@@ -149,10 +149,10 @@ class TsMainEngineTest {
         gone("st/ts/noveth")
         assertEquals("main", engine("ts_mode", "main"))
         // A reboot (another kernel?) finds out again, and leaves no sign of life.
-        listOf("noveth", "fwkey", "g1/uptable", "g1/starting", "g1/started", "g1/netready").forEach { put("st/ts/$it", "x") }
+        listOf("noveth", "fwkey", "g1/uptable", "g1/starting", "g1/started", "g1/netready", "g1/.lock", "../acl.lock", "../wake_exits").forEach { put("st/ts/$it", "x") }
         put("st/boot_id", "an earlier boot")
         engine("reset_stale")
-        listOf("noveth", "fwkey", "g1/uptable", "g1/starting", "g1/started", "g1/netready").forEach { assertFalse(it, has("st/ts/$it")) }
+        listOf("noveth", "fwkey", "g1/uptable", "g1/starting", "g1/started", "g1/netready", "g1/.lock", "../acl.lock", "../wake_exits").forEach { assertFalse(it, has("st/ts/$it")) }
     }
 
     @Test fun aKernelWithoutVethGoesOnInMainMode() {
@@ -617,9 +617,73 @@ class TsMainEngineTest {
         // One from before a reboot (its uptime is ahead), or that old: at once.
         for (old in listOf("5000", "870")) assertEquals(old, "0", engine("sleep() { n=\$((n + 1)); }; n=0; echo $old > \$TSD/g1/.lock; ts_lock g1; echo \$n"))
         // It keeps others out where "mkdir" says 0 to a directory that is there (Android 12), and one of many gets it.
-        engine("rm -rf \$TSD/g1; mkdir() { command mkdir \"\$@\"; return 0; }; ts_lock g1")
-        assertEquals("179", engine("mkdir() { command mkdir \"\$@\"; return 0; }; sleep() { n=\$((n + 1)); }; n=0; ts_lock g1; echo \$n"))
-        assertEquals("1", engine("ts_unlock g1; for i in 1 2 3 4 5 6 7 8; do ( ts_lock g1 1000 && echo won ) & done; wait").lines().count { it == "won" }.toString())
+        assertEquals("179", engine("rm -rf \$TSD/g1; mkdir() { command mkdir \"\$@\"; return 0; }; ts_lock g1; sleep() { n=\$((n + 1)); }; n=0; ts_lock g1; echo \$n"))
+        val many = "for i in 1 2 3 4 5 6 7 8; do ( ts_lock g1 1000 && { echo won; command sleep 8; } ) & done; wait"
+        assertEquals(1, engine("ts_unlock g1; $many").lines().count { it == "won" })
+        // Its holder was killed (with the app, or as the old watchdog of a restart after a sleep): at once, and again for one of many.
+        assertEquals("0", engine("rm -rf \$TSD/g1; ( ts_lock g1 ); sleep() { n=\$((n + 1)); }; n=0; ts_lock g1; echo \$n"))
+        assertEquals(1, engine("rm -rf \$TSD/g1; ( ts_lock g1 ); $many").lines().count { it == "won" })
+        // One that slept while it had the lock still has it; a process that has nothing to do with it doesn't.
+        assertEquals("kept", engine("echo 100 \$\$ > \$TSD/g1/.lock; ts_lock g1 1000 || echo kept"))
+        assertEquals("0", engine("command sleep 60 & echo 100 \$! > \$TSD/g1/.lock; sleep() { n=\$((n + 1)); }; n=0; ts_lock g1; echo \$n; command kill \$!"))
+        assertEquals(emptyList<String>(), File(tmp, "st/ts/g1").list()!!.filter { it.endsWith(".old") })
+    }
+
+    /** The app comes back while the hotspot starts again after a sleep, and cleans up what nobody needs: not this. */
+    @Test fun theAppsCleanupDuringARestart() {
+        put("st/state", "starting")
+        engine("fwd_need; ts_gc g1,g2")
+        assertEquals("1", text("proc/net/ipv4/ip_forward"))
+        assertEquals("0 b1", text("st/ip_forward.base"))
+        engine("ts_net_up g1; ts_net_up g2; ts_gc g1,g2")
+        assertTrue("in use", has("run/g1")); assertFalse("in ts.conf no more", has("run/g2"))
+        // Between the old watchdog's end and the new start.
+        put("st/state", "failed")
+        engine("wake_alive() { :; }; ts_gc g1,g2")
+        assertTrue(has("run/g1"))
+        engine("ts_gc g1,g2")
+        assertFalse(has("run/g1"))
+        assertEquals("0", text("proc/net/ipv4/ip_forward"))
+        assertFalse(has("st/ip_forward.base"))
+    }
+
+    /** A restart after a sleep is SegAP's own doing: like after Apply no device uses the normal upstream meanwhile. */
+    @Test fun theExitStaysClosedInARestartAfterASleep() {
+        put("probe.g1", "Running 1 1 100.99.0.1")
+        engine("fw_setup wlan0; apply_instances")
+        assertTrue(exitRule in rules())
+        engine("exits_keep; net_teardown; ts_down_all")
+        assertEquals("g1 100.99.0.1", text("st/wake_exits"))
+        assertFalse(exitRule in rules()); assertFalse(has("st/ts/g1/route")); assertEquals(emptyList<String>(), routes())
+        // Its start: closed before the upstream's rule is there, and the first passes don't open it.
+        put("probe.g1", "Starting 0 0 -"); put("uptime", "1100.00 1.0"); newLog()
+        engine("WAKE_RUN=1; fw_setup wlan0; ts_resume_exits; apply_upstream")
+        assertTrue(at("rule add pref 21450") < at("rule add pref 21500"))
+        assertEquals(listOf("60001 blackhole default metric 1000"), routes())
+        put("uptime", "1110.00 1.0"); newLog()
+        engine("apply_instances")
+        assertTrue(has("run/g1")); assertTrue(exitRule in rules())
+        assertFalse(log().any { "rule del pref 21450" in it || "route flush table 60001" in it })
+        // Half a minute at most.
+        put("uptime", "1131.00 1.0")
+        engine("apply_instances")
+        assertFalse(exitRule in rules())
+        // A start by hand, and one with another exit node: as before.
+        engine("net_teardown; ts_down_all; fw_setup wlan0; ts_resume_exits")
+        assertFalse(exitRule in rules())
+        put("st/cfg/ts.conf", "g1 100.99.0.2 1 segap-g1")
+        engine("WAKE_RUN=1; ts_resume_exits")
+        assertFalse(rules().any { it.startsWith("21450") })
+    }
+
+    /** The upstream interface came back under its name: its table has another number. */
+    @Test fun theUpstreamRuleFollowsTheTable() {
+        put("ip/up", "seth_lte9"); put("st/upstream", "seth_lte9")
+        engine("ip rule add pref 21500 iif wlan0 lookup 1009; apply_upstream")
+        assertEquals(listOf("21500: from all iif wlan0 lookup seth_lte9"), rules())
+        newLog()
+        engine("apply_upstream")
+        assertEquals(emptyList<String>(), log())
     }
 
     /** Namespace mode as it was: its rules word for word, and nothing of main mode anywhere. */

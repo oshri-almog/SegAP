@@ -456,6 +456,8 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
         File(tmp, "wifi_on").writeText("0\n")
         forgetCalls()
         File(tmp, "down").delete()
+        File(tmp, "sys/class/net/$iface/carrier").delete()
+        File(tmp, "sys/class/net/$iface/ifindex").takeIf { it.exists() }?.writeText("9\n")
         File(tmp, "each").writeText(each + "\n")
         run("LATER=\"$later\"; EACH='. \$R/each'; story")
         val c = calls()
@@ -516,7 +518,49 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
         assertTrue(File(tmp, "st/wake").readText().startsWith("5000 0"))
         assertFalse("Wi-Fi turned on by hand meanwhile", comesBack(down, each = "[ \$st_n != 12 ] || echo 1 > \$R/wifi_on; [ \$st_n != 14 ] || clock 5000 1070"))
         assertFalse("turned on by hand, then a sleep", comesBack("echo 1 > \$R/wifi_on", each = "[ \$st_n != 14 ] || clock 5000 1070"))
-        assertFalse("unplugged, then a sleep", comesBack("echo 12 > \$SYS/class/net/wlan0/ifindex", radio = "usb generic -", each = "[ \$st_n != 14 ] || clock 5000 1070"))
+
+        // A USB adapter loses its power on the way, or comes up as a new device. (If it was pulled out, the restart finds
+        // out: usbAdapterPulledOutAfterTheWake.)
+        val usb = "usb generic -"
+        val new = "echo 12 > \$SYS/class/net/wlan0/ifindex"
+        assertTrue("in the first steps", comesBack(new, radio = usb, each = steps))
+        assertTrue("in a sleep of 5 s", comesBack("clock 1012 1007; $new", radio = usb))
+        assertTrue("before the first sleep", comesBack(new, radio = usb, each = "[ \$st_n != 14 ] || clock 5000 1070"))
+        assertTrue("Wi-Fi doesn't matter to it", comesBack(new, radio = usb, each = "[ \$st_n != 12 ] || echo 1 > \$R/wifi_on; [ \$st_n != 14 ] || clock 5000 1070"))
+        assertFalse("no sleep", comesBack(new, radio = usb))
+        assertEquals("The USB Wi-Fi adapter was unplugged. Plug it in, then start again.", reason())
+        assertTrue("gone from the bus", comesBack("rm -r \$SYS/class/net/wlan0", radio = usb, each = "[ \$st_n != 14 ] || clock 5000 1070"))
+    }
+
+    /** A USB adapter that is dead after the sleep, but still there: hostapd lives on, and so does the kernel's word for it. */
+    @Test fun deadUsbAdapter() {
+        val dead = "The USB Wi-Fi adapter does not work any more. Unplug it, plug it in again, then start again."
+        val off = "echo 0 > \$SYS/class/net/wlan0/carrier"
+        tree("car")
+        // Networks that used their exit node: the restart knows them.
+        mapOf("g1/route" to "active", "g1/routeip" to "100.99.0.1", "g2/route" to "fallback", "g2/routeip" to "100.99.0.2")
+            .forEach { (f, v) -> File(tmp, "st/ts/$f").apply { parentFile!!.mkdirs() }.writeText("$v\n") }
+        assertTrue(comesBack("clock 5000 1010; $off", radio = "usb generic -"))
+        assertEquals(dead, reason())
+        assertEquals("g1 100.99.0.1", File(tmp, "st/wake_exits").readText().trim())
+        assertFalse("awake", comesBack(off, radio = "usb generic -"))
+        assertEquals(dead, reason())
+        // Off for a moment only; and the car's own radio raises its link only when a device joins.
+        val looks = "RL_DOWN=0; for i in 1 2 3 4 5; do radio_lost wlan0; done; echo \"\$RL_DOWN \$RL_WHY\""
+        fun look(radio: String, code: String): String {
+            File(tmp, "st/radio").writeText("$radio\n"); File(tmp, "hostapd.pid").writeText("99\n")
+            File(tmp, "sys/class/net/wlan0/ifindex").writeText("9\n")
+            return run("echo 0 > \$R/wifi_on; $off; $code").trim()
+        }
+        assertEquals("5", look("usb generic -", looks))
+        assertEquals("0", look("usb generic -", looks.replace("; echo ", "; echo 1 > \$SYS/class/net/wlan0/carrier; radio_lost wlan0; echo ")))
+        assertEquals("0", look("builtin generic own", looks))
+        // A start on one says so, and doesn't call it running.
+        car("usb")
+        tree("dongle 1-1 wlan1 00:0f:00:00:00:01 12; echo 0 > \$MH_SYS/class/net/wlan1/carrier")
+        val out = run("start $root/app")
+        assertTrue(out, out.endsWith("ERROR: $dead"))
+        assertEquals("failed", state())
     }
 
     /** A sleep while the hotspot was still starting: the watchdog knows what was before its first look. */
@@ -601,6 +645,16 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
         tree("dongle 1-1 wlan1 00:0f:00:00:00:01 12")
         val back = wakeStart(":", iface = "usb", radio = "usb generic -")
         assertTrue(back, back.contains("the hotspot is back after the sleep"))
+        assertEquals("running", state())
+    }
+
+    /** Wi-Fi may come on between two tries: a USB adapter doesn't need its radio. */
+    @Test fun wifiOnIsNoReasonForAUsbAdapter() {
+        tree("dongle 1-1 wlan1 00:0f:00:00:00:01 12")
+        val log = wakeStart("echo 0 > \$R/wifi_on; setsid() { case \"\$1\" in *hostapd) note try; [ ! -f \$R/on ] || echo 99 > \$R/hostapd.pid ;; esac; }; " +
+            "eval \"real_\$(declare -f wake_settle)\"; wake_settle() { real_wake_settle; [ ! -f \$R/once ] || { echo 1 > \$R/wifi_on; touch \$R/on; }; touch \$R/once; }",
+            iface = "usb", radio = "usb generic -")
+        assertEquals(log, listOf("1", "2"), Regex("""\(try (\d) of 3\)""").findAll(log).map { it.groupValues[1] }.toList())
         assertEquals("running", state())
     }
 
