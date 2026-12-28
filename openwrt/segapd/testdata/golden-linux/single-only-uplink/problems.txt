@@ -1,0 +1,1 @@
+platform.radios: The Raspberry Pi's own Wi-Fi (home) is its only way to the internet, so SegAP can't use that radio. Use a USB Wi-Fi adapter, or connect the Raspberry Pi with a cable first

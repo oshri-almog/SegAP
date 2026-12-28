@@ -1,0 +1,74 @@
+#!/usr/sbin/nft -f
+# SegAP's firewall: written by segapd, do not edit.
+table inet sgfw
+delete table inet sgfw
+
+table inet sgfw {
+	# the ways to the internet
+	set uplinks {
+		type ifname
+		elements = { "eth0", "wlan0" }
+	}
+
+	# addresses that are not the internet: private ones, and the uplinks' own networks
+	set home4 {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 }
+	}
+
+	chain ok {
+		meta mark set meta mark | 0x01000000 accept
+	}
+
+	chain no {
+		meta l4proto tcp reject with tcp reset
+		reject
+	}
+
+	chain dns {
+		type nat hook prerouting priority dstnat - 5; policy accept;
+		iifname "br-sg-g1" ip daddr 192.168.10.1 meta l4proto { tcp, udp } th dport 53 redirect to :10053
+	}
+
+	chain in_sg_g1 {
+		ct state established,related goto ok
+		meta l4proto tcp ct original proto-dst { 22, 8443 } goto no
+		meta nfproto ipv4 meta l4proto udp th dport 67 goto ok comment "SegAP g1 DHCP"
+		ct original ip daddr 192.168.10.1 meta l4proto { tcp, udp } ct original proto-dst 53 goto ok comment "SegAP g1 DNS"
+		ct original ip daddr 192.168.10.1 icmp type echo-request goto ok comment "SegAP g1 ping"
+		goto no
+	}
+
+	chain fw_sg_g1 {
+		ct state established,related goto ok
+		oifname @uplinks goto ok
+		goto no
+	}
+
+	chain input {
+		type filter hook input priority filter - 4; policy accept;
+		iifname "br-sg-g1" jump in_sg_g1
+		iifname "br-sg*" drop
+		iifname "segap-*" drop
+	}
+
+	chain to_segap {
+		ct state established,related goto ok
+		goto no
+	}
+
+	chain forward {
+		type filter hook forward priority filter - 4; policy accept;
+		iifname "br-sg-g1" jump fw_sg_g1
+		iifname "br-sg*" drop
+		iifname "segap-*" drop
+		oifname "br-sg*" jump to_segap
+	}
+
+	chain post {
+		type nat hook postrouting priority srcnat - 5; policy accept;
+		ip saddr 192.168.10.0/24 oifname @uplinks masquerade
+	}
+}

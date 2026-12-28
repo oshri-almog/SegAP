@@ -1,0 +1,2 @@
+The Raspberry Pi's own Wi-Fi (home) is off while SegAP runs, as SegAP uses its radio
+2.4 GHz runs 20 MHz wide, not 40: the driver doesn't report more

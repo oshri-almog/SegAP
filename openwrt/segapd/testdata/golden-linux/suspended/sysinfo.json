@@ -1,0 +1,26 @@
+{
+  "radios": [],
+  "interfaces": [
+    {
+      "name": "wlan0",
+      "up": true,
+      "device": "wlan0",
+      "gateway": "192.168.1.1",
+      "default": true,
+      "addrs": ["192.168.1.50/24"],
+      "metric": 600
+    },
+    {
+      "name": "docker0",
+      "up": true,
+      "device": "docker0",
+      "addrs": ["172.17.0.1/16"]
+    }
+  ],
+  "zones": [],
+  "dnsmasq": {
+    "confDir": "",
+    "leaseFile": "/run/segap/dhcp.leases"
+  },
+  "lanDevice": ""
+}

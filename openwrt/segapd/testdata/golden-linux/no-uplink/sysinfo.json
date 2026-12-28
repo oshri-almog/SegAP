@@ -1,0 +1,10 @@
+{
+  "radios": [],
+  "interfaces": [],
+  "zones": [],
+  "dnsmasq": {
+    "confDir": "",
+    "leaseFile": "/run/segap/dhcp.leases"
+  },
+  "lanDevice": ""
+}
