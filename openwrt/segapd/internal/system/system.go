@@ -261,6 +261,53 @@ func (l Logged) ExecInput(stdin string, argv ...string) error {
 	return l.System.ExecInput(stdin, argv...)
 }
 
+// Beating calls Beat when a command begins and ends, and every BeatEvery while it runs. Work that gets on, however
+// slowly, is told apart from a hang that way: every command ends after Real.Timeout.
+type Beating struct {
+	System
+	Beat func()
+}
+
+// BeatEvery is how often Beating calls Beat during a command.
+var BeatEvery = 5 * time.Second
+
+// during calls Beat until the function it returns is called.
+func (b Beating) during() func() {
+	b.Beat()
+	done := make(chan struct{})
+	t := time.NewTicker(BeatEvery)
+	go func() {
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				b.Beat()
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		b.Beat()
+	}
+}
+
+func (b Beating) Query(argv ...string) (string, error) {
+	defer b.during()()
+	return b.System.Query(argv...)
+}
+
+func (b Beating) Exec(argv ...string) error {
+	defer b.during()()
+	return b.System.Exec(argv...)
+}
+
+func (b Beating) ExecInput(stdin string, argv ...string) error {
+	defer b.during()()
+	return b.System.ExecInput(stdin, argv...)
+}
+
 // SpawnLow forks from a thread at the lower priority, which the child and all its threads inherit.
 func (r Real) SpawnLow(argv ...string) (int, error) {
 	runtime.LockOSThread()

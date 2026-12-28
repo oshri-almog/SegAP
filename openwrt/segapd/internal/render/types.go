@@ -30,6 +30,9 @@ type SysInfo struct {
 	Ts *TsInfo `json:"ts,omitempty"`
 	// Suspended are groups that can't run at the moment (id -> why): treated as switched off, keeping their number.
 	Suspended map[string]string `json:"suspended,omitempty"`
+	// Platform are the platform's own settings to plan with when they aren't the stored ones: a change that is only
+	// checked, or not yet written (empty: the stored ones). For the backend; the renderer doesn't look at them.
+	Platform json.RawMessage `json:"-"`
 }
 
 // Radio is a wifi-device. Channel, Htmode and Txpower are the router's own settings: when SegAP has changed them,

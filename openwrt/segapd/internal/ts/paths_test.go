@@ -3,6 +3,7 @@ package ts
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
@@ -38,6 +39,45 @@ func TestEachTailscaleProgramIsLookedUpByItself(t *testing.T) {
 	}
 	if !p.nftOnly(f) || DefaultPaths().nftOnly(f) {
 		t.Fatal("nftables")
+	}
+}
+
+// A device whose distribution has Tailscale installed but not running: the router node runs from that package, and
+// nothing is downloaded.
+func TestTheRouterNodeRunsFromAnInstalledPackage(t *testing.T) {
+	r := newRig(t, false)
+	r.m.Paths = otherPaths()
+	r.m.SetSleep(r.clk.advance) // a download never ends here: it is given up
+	r.f.Files["/proc/mounts"] = []byte("/dev/mmcblk0p2 / ext4 rw,noatime 0 0\n")
+	r.f.Files["/usr/bin/tailscale"], r.f.Files["/usr/sbin/tailscaled"] = []byte("ELF"), []byte("ELF")
+	r.f.Queries["/usr/bin/tailscale version"] = "1.90.1\n"
+	r.f.Queries["sh -c /usr/bin/tailscale set --help 2>&1; true"] = help1066Set
+	r.f.Queries["sh -c /usr/bin/tailscale up --help 2>&1; true"] = help1066Up
+	r.f.Queries["sh -c /usr/sbin/tailscaled --help 2>&1; true"] = helpDaemon
+	if why, own := r.m.RouterPossible(); why != "" || own {
+		t.Fatal(why, own)
+	}
+	r.m.RouterStart(routerKey, "pi", r.clk.now().Add(time.Hour))
+	for i := 0; i < 720; i++ {
+		r.routerPass()
+		r.clk.advance(10 * time.Second)
+	}
+	if n := len(r.spawned("tailscaled --tun")); n != 1 || !r.has("mkdir -p /run/segap/router /var/lib/segap/ts/router") {
+		t.Fatalf("%d starts:\n%s", n, r.callsText())
+	}
+	if len(r.spawned(".tgz")) != 0 || r.m.Info(nil, false).Install != nil {
+		t.Fatalf("downloaded:\n%s", r.callsText())
+	}
+	if st := r.m.RouterStatus(); st == nil || st.State != "starting" || st.Version != "1.90.1" {
+		t.Fatalf("%+v", st)
+	}
+	// The package is removed: the pinned build is installed.
+	delete(r.f.Files, "/usr/bin/tailscale")
+	delete(r.f.Files, "/usr/sbin/tailscaled")
+	r.clk.advance(time.Minute)
+	r.routerPass()
+	if r.m.Info(nil, false).Install == nil || r.m.router.pid != 0 {
+		t.Fatal("no install without the package")
 	}
 }
 

@@ -84,8 +84,9 @@ type Daemon struct {
 	// Extra answers a platform's own methods (ok: it did). It is asked before the release and .ipk handlers, so it can
 	// also take those over.
 	Extra func(method string, p json.RawMessage) (res any, ok bool, err error)
-	// OnTick runs after every maintenance tick, once a second (a sign of life for a service manager).
-	OnTick func()
+	// Alive is a sign of life for a service manager (nil: none is wanted): it runs after every maintenance tick, once a
+	// second. The first tick comes after the start at boot, and a tick waits for an apply: cli.App.Alive covers those.
+	Alive func()
 
 	token string
 }
@@ -101,13 +102,11 @@ func (d *Daemon) Handle(req Request) (any, error) {
 	case "config_get":
 		return d.Ctl.ConfigGet()
 	case "validate":
-		var in struct {
-			Config json.RawMessage `json:"config"`
-		}
+		var in apply.ValidateParams
 		if err := decode(p, &in); err != nil {
 			return nil, err
 		}
-		return d.Ctl.Validate(in.Config)
+		return d.Ctl.ValidateChange(in)
 	case "apply":
 		var in apply.ApplyParams
 		if err := decode(p, &in); err != nil {
@@ -540,8 +539,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 				return
 			case <-t.C:
 				d.Ctl.Tick()
-				if d.OnTick != nil {
-					d.OnTick()
+				if d.Alive != nil {
+					d.Alive()
 				}
 			}
 		}

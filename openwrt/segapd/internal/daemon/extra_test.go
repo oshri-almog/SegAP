@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -26,5 +27,19 @@ func TestExtraComesBeforeTheUpgradesAndAfterTheRest(t *testing.T) {
 		if m == "ping" || m == "ts_info" {
 			t.Errorf("asked for %s", m)
 		}
+	}
+}
+
+func TestValidateTakesThePlatformsSettings(t *testing.T) {
+	f := system.NewFake()
+	d := &Daemon{Log: NewLogBuf(10), Ctl: apply.NewController(f, apply.DefaultPaths(), nil)}
+	d.Ctl.Collect = func() (*render.SysInfo, error) { return &render.SysInfo{}, nil }
+	// A router has none: they change nothing there.
+	res, err := d.Handle(Request{Method: "validate", Params: json.RawMessage(`{"config":{"ssid":"A","groups":[]},"platform":{"country":"DE"}}`)})
+	if v, ok := res.(*apply.ValidateResult); err != nil || !ok || v.OK {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if _, err := d.Handle(Request{Method: "validate", Params: json.RawMessage(`{"platform":{"country":"DE"}}`)}); err == nil {
+		t.Fatal("validate without a config")
 	}
 }

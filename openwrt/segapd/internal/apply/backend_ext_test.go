@@ -23,6 +23,7 @@ import (
 const platformFile, platformPrev = "/etc/segap/platform.json", "/etc/segap/platform.prev.json"
 
 type fakeOS struct {
+	f         *system.Fake
 	si        *render.SysInfo
 	steps     []string
 	causes    []apply.Cause
@@ -30,11 +31,42 @@ type fakeOS struct {
 	suspended map[string]string
 	uplinks   bool // RefreshUplinks' answer
 	wifiErr   error
+	country   bool // a plan needs a country in the platform's settings
 }
 
 var _ apply.Backend = (*fakeOS)(nil)
 
 func (b *fakeOS) step(s string) { b.steps = append(b.steps, s) }
+
+// flash is the fake system with what /etc holds after every change of it, while on.
+type flash struct {
+	*system.Fake
+	on    bool
+	snaps []map[string][]byte
+}
+
+func (f *flash) snap(path string) {
+	if !f.on || !strings.HasPrefix(path, "/etc/") {
+		return
+	}
+	now := map[string][]byte{}
+	for p, data := range f.Files {
+		if strings.HasPrefix(p, "/etc/") {
+			now[p] = append([]byte{}, data...)
+		}
+	}
+	f.snaps = append(f.snaps, now)
+}
+
+func (f *flash) WriteFile(path string, data []byte) error {
+	defer f.snap(path)
+	return f.Fake.WriteFile(path, data)
+}
+
+func (f *flash) Remove(path string) error {
+	defer f.snap(path)
+	return f.Fake.Remove(path)
+}
 
 func (b *fakeOS) Name() string { return "fake" }
 
@@ -47,6 +79,15 @@ func (b *fakeOS) Collect(e *apply.Engine) (*render.SysInfo, error) {
 func (b *fakeOS) AdaptSysInfo(c *config.Config, si *render.SysInfo) { si.Suspended = b.suspended }
 
 func (b *fakeOS) Compile(c *config.Config, si *render.SysInfo, p *render.Plan) {
+	if b.country {
+		st := si.Platform
+		if len(st) == 0 {
+			st = b.f.Files[platformFile]
+		}
+		if !strings.Contains(string(st), `"country"`) {
+			p.Problems = append(p.Problems, config.Problem{Path: "platform", Message: "Set the Wi-Fi country"})
+		}
+	}
 	p.Os = &render.OsPlan{Fw: "table inet sgfw {}\n", Files: []render.OsFile{{Path: "/run/segap/wifi/segap-2g.conf", Text: "ssid=" + c.SSID + "\n", Unit: "x"}},
 		Radios: []render.OsRadio{{Band: "2g", Netdev: "wlan1", Ifname: "segap-2g", Mode: "vlan", ClientLimit: 32}}}
 	for i, br := range p.Bridges {
@@ -54,7 +95,8 @@ func (b *fakeOS) Compile(c *config.Config, si *render.SysInfo, p *render.Plan) {
 	}
 }
 
-func (b *fakeOS) RefreshUplinks(*render.SysInfo, []string) bool {
+func (b *fakeOS) RefreshUplinks(si *render.SysInfo, _ []string) bool {
+	si.Interfaces = append([]render.Iface{}, b.si.Interfaces...)
 	v := b.uplinks
 	b.uplinks = false
 	return v
@@ -126,6 +168,7 @@ func (b *fakeOS) Stations(*apply.Engine, *render.Plan) apply.Stations {
 type rig struct {
 	t      *testing.T
 	f      *system.Fake
+	flash  *flash
 	os     *fakeOS
 	c      *apply.Controller
 	uptime float64
@@ -141,6 +184,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{t: t, f: system.NewFake(), os: &fakeOS{si: si}, uptime: 100, boot: "boot-1", ready: true}
+	r.os.f, r.flash = r.f, &flash{Fake: r.f}
 	r.f.SeedFromSysInfo(si)
 	r.daemon()
 	return r
@@ -148,7 +192,7 @@ func newRig(t *testing.T) *rig {
 
 // daemon is a new segapd on the same system.
 func (r *rig) daemon() {
-	r.c = apply.NewControllerWith(r.f, apply.DefaultPaths(), apply.Options{
+	r.c = apply.NewControllerWith(r.flash, apply.DefaultPaths(), apply.Options{
 		Backend: r.os, NoTethering: true, Retry: true, Ready: func() bool { return r.ready }}, r.t.Logf)
 	r.c.Uptime = func() float64 { return r.uptime }
 	r.c.BootID = func() string { return r.boot }
@@ -350,6 +394,244 @@ func TestARefusedOrFailedApplyPutsThePlatformsSettingsBack(t *testing.T) {
 	}
 	if string(r.f.Files[platformFile]) != `{"country":"DE"}` || r.ssid() != "A" {
 		t.Fatalf("%s %s", r.f.Files[platformFile], r.ssid())
+	}
+}
+
+// cut is the system after segapd was killed when /etc was as in snap; reboot: by a power cut.
+func (r *rig) cut(snap map[string][]byte, reboot bool) {
+	for p := range r.f.Files {
+		if strings.HasPrefix(p, "/etc/") || (reboot && (strings.HasPrefix(p, "/tmp/") || strings.HasPrefix(p, "/run/"))) {
+			delete(r.f.Files, p)
+		}
+	}
+	for p, data := range snap {
+		r.f.Files[p] = data
+	}
+	if reboot {
+		r.boot, r.uptime = r.boot+"+", 20
+	}
+	r.daemon()
+	r.c.Init()
+}
+
+func TestAChangeCutOffInTheMiddleIsUndone(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		for _, reboot := range []bool{true, false} {
+			r := confirmed(t)
+			// An older checkpoint than A's: it must not come back.
+			if err := r.c.Confirm(r.apply("A", `{"country":"AT"}`).Token); err != nil {
+				t.Fatal(err)
+			}
+			if stopped {
+				if err := r.c.Stop(true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.flash.on = true
+			r.apply("B", `{"country":"FR"}`)
+			if err := r.c.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			r.flash.on = false
+			if len(r.flash.snaps) < 10 {
+				t.Fatalf("only %d changes of /etc", len(r.flash.snaps))
+			}
+			for i, snap := range r.flash.snaps {
+				r.cut(snap, reboot)
+				r.tick(apply.DefaultRollbackS + 1) // a kill after the apply was done: its deadline
+				if id, _, _ := r.c.Pending(); id != "" || r.f.Files["/etc/segap/pending.json"] != nil || r.ssid() != "A" ||
+					string(r.f.Files[platformFile]) != `{"country":"AT"}` || r.c.Running() == stopped || (r.f.Files["/etc/segap/stopped"] != nil) != stopped {
+					t.Fatalf("stopped before %v, reboot %v, cut after change %d: %q %s %s running %v", stopped, reboot, i, id, r.ssid(), r.f.Files[platformFile], r.c.Running())
+				}
+			}
+		}
+	}
+}
+
+func TestASettingThatCantBeNotedIsNotApplied(t *testing.T) {
+	r := confirmed(t)
+	r.f.Fail["write /etc/segap/pending.json"] = errors.New("no space left on device")
+	r.os.steps = nil
+	if _, err := r.c.Apply(apply.ApplyParams{Config: cfg("B"), Platform: json.RawMessage(`{"country":"FR"}`)}); err == nil {
+		t.Fatal("applied without a way back")
+	}
+	if r.ssid() != "A" || string(r.f.Files[platformFile]) != `{"country":"DE"}` || !r.c.Running() || strings.Contains(strings.Join(r.os.steps, " "), "before") {
+		t.Fatalf("%s %s %v", r.ssid(), r.f.Files[platformFile], r.os.steps)
+	}
+}
+
+func TestTheConfigAndThePlatformsSettingsGoBackTogether(t *testing.T) {
+	r := confirmed(t)
+	if err := r.c.Confirm(r.apply("B", `{"country":"FR"}`).Token); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.c.Apply(apply.ApplyParams{Config: json.RawMessage(`{"ssid":"","groups":[]}`), Platform: json.RawMessage(`{"country":"IT"}`)})
+	if err != nil || res.OK {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if string(r.f.Files[platformFile]) != `{"country":"FR"}` {
+		t.Fatalf("a refused change was written: %s", r.f.Files[platformFile])
+	}
+	if err := r.c.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if r.ssid() != "A" || string(r.f.Files[platformFile]) != `{"country":"DE"}` {
+		t.Fatalf("%s with %s", r.ssid(), r.f.Files[platformFile])
+	}
+}
+
+func TestAConfigIsCheckedWithTheSettingsThatComeWithIt(t *testing.T) {
+	r := newRig(t)
+	r.os.country = true
+	r.c.Init()
+	for platform, want := range map[string]bool{"": false, "null": false, `{"country":"DE"}`: true} {
+		v, err := r.c.ValidateChange(apply.ValidateParams{Config: cfg("A"), Platform: json.RawMessage(platform)})
+		if err != nil || v.OK != want {
+			t.Fatalf("%q: %v %+v", platform, err, v)
+		}
+	}
+	if r.f.Files[platformFile] != nil || len(r.os.steps) != 0 {
+		t.Fatalf("a check wrote something: %v", r.os.steps)
+	}
+	r.apply("A", `{"country":"DE"}`)
+	if v, err := r.c.Validate(cfg("B")); err != nil || !v.OK {
+		t.Fatalf("with the stored settings: %v %+v", err, v)
+	}
+}
+
+func TestAChangeKeptAtOnceStaysReversibleWhileTheGuardWatches(t *testing.T) {
+	r := confirmed(t)
+	r.os.verdict = apply.Verdict{Guarded: true, Left: 60}
+	now := 0
+	res, err := r.c.Apply(apply.ApplyParams{Config: cfg("B"), Platform: json.RawMessage(`{"country":"FR"}`), RollbackS: &now})
+	if err != nil || !res.OK {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if _, _, conf := r.c.Pending(); !conf {
+		t.Fatal("not reversible")
+	}
+	if err := r.c.Confirm(res.Token); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(5)
+	if r.ssid() != "B" {
+		t.Fatal("rolled back without a reason")
+	}
+	r.os.verdict = apply.Verdict{Do: "rollback", Reason: "route gone"}
+	r.tick(1)
+	if r.ssid() != "A" || string(r.f.Files[platformFile]) != `{"country":"DE"}` || !r.c.Running() {
+		t.Fatalf("%s %s", r.ssid(), r.f.Files[platformFile])
+	}
+	// Without a guard nothing stays pending.
+	r.os.verdict = apply.Verdict{}
+	if _, err := r.c.Apply(apply.ApplyParams{Config: cfg("C"), RollbackS: &now}); err != nil {
+		t.Fatal(err)
+	}
+	if id, _, _ := r.c.Pending(); id != "" || r.f.Files["/etc/segap/pending.json"] != nil || r.ssid() != "C" {
+		t.Fatal("still pending")
+	}
+}
+
+func TestAConfirmedChangeThatBrokeTheUplinkIsUndoneAfterARestart(t *testing.T) {
+	for _, fails := range []bool{false, true} { // the start after the restart fails once
+		r := confirmed(t)
+		r.os.verdict = apply.Verdict{Guarded: true, Left: 60}
+		if err := r.c.Confirm(r.apply("B", "").Token); err != nil {
+			t.Fatal(err)
+		}
+		r.ready = false
+		if fails {
+			r.os.wifiErr = errors.New("busy")
+		}
+		r.daemon()
+		r.c.Init()
+		r.os.wifiErr = nil
+		r.tick(apply.RetryFirst + 1)
+		if id, _, _ := r.c.Pending(); id == "" || !r.c.Running() || r.ssid() != "B" {
+			t.Fatalf("fails %v: pending %q, running %v", fails, id, r.c.Running())
+		}
+		r.os.verdict = apply.Verdict{Do: "rollback", Reason: "route gone"}
+		r.tick(1)
+		if r.ssid() != "A" || !r.c.Running() {
+			t.Fatalf("fails %v: A is not back", fails)
+		}
+	}
+}
+
+func TestAConfirmedChangeThatDoesntStartBlocksNothingForLong(t *testing.T) {
+	r := confirmed(t)
+	r.os.verdict = apply.Verdict{Guarded: true, Left: 60}
+	if err := r.c.Confirm(r.apply("B", "").Token); err != nil {
+		t.Fatal(err)
+	}
+	r.os.wifiErr = errors.New("no such radio")
+	r.daemon()
+	r.c.Init()
+	r.tick(apply.RetryFirst + 2)
+	if id, _, _ := r.c.Pending(); id != "" {
+		t.Fatal("still pending")
+	}
+	r.os.wifiErr = nil
+	r.apply("C", "")
+}
+
+func TestARollbackBringsBackAStartThatWaited(t *testing.T) {
+	r := confirmed(t)
+	r.ready = false
+	r.daemon()
+	r.c.Init() // waits for the uplink
+	r.apply("B", "")
+	r.tick(apply.DefaultRollbackS + 1)
+	if r.ssid() != "A" || !r.c.Running() || r.f.Files["/etc/segap/stopped"] != nil {
+		t.Fatalf("%s, running %v", r.ssid(), r.c.Running())
+	}
+}
+
+func TestARollbackToStoppedForgetsTheNextTry(t *testing.T) {
+	r := confirmed(t)
+	if err := r.c.Stop(true); err != nil {
+		t.Fatal(err)
+	}
+	r.apply("B", "")
+	r.os.wifiErr = errors.New("busy")
+	r.daemon()
+	r.c.Init() // B doesn't start: the next try is due before or after the deadline
+	r.tick(apply.DefaultRollbackS + 1)
+	r.os.wifiErr = nil
+	r.tick(2 * apply.RetryMax)
+	if r.c.Running() || r.ssid() != "A" || r.f.Files["/etc/segap/stopped"] == nil {
+		t.Fatalf("%s, running %v", r.ssid(), r.c.Running())
+	}
+}
+
+func TestAServersConfigCanBeUndoneWhileAStartWaits(t *testing.T) {
+	r := confirmed(t)
+	r.os.verdict = apply.Verdict{Do: "stop", Reason: "route gone"}
+	r.tick(1)
+	r.os.verdict = apply.Verdict{}
+	if r.c.Running() {
+		t.Fatal("not stopped")
+	}
+	res, err := r.c.RemotePut(cfg("S"), r.c.ConfigRev(), 60)
+	if err != nil || res.Token == "" || !r.c.Running() {
+		t.Fatalf("%v %+v", err, res)
+	}
+	r.tick(61)
+	if r.ssid() != "A" || !r.c.Running() {
+		t.Fatalf("%s, running %v", r.ssid(), r.c.Running())
+	}
+}
+
+func TestTheInterfacesStayCurrentWhileStopped(t *testing.T) {
+	r := confirmed(t)
+	if err := r.c.Stop(true); err != nil {
+		t.Fatal(err)
+	}
+	n := len(r.c.Interfaces())
+	r.os.si.Interfaces = append(r.os.si.Interfaces, render.Iface{Name: "eth1", Up: true, Default: true})
+	r.tick(10)
+	if got := r.c.Interfaces(); len(got) != n+1 || got[n].Name != "eth1" {
+		t.Fatalf("%+v", got)
 	}
 }
 

@@ -25,7 +25,8 @@ import (
 const DefaultRollbackS = 60
 
 // Pending is an apply waiting for confirm. It is kept on flash: if the router reboots (or the daemon dies)
-// before the confirm, the previous config comes back.
+// before the confirm, the previous config comes back. Except on a router it is written before the change itself, with
+// a deadline of 0: a change that was cut off in the middle is undone as well.
 type Pending struct {
 	Token       string  `json:"token"`
 	BootID      string  `json:"bootId"`
@@ -221,22 +222,23 @@ func (c *Controller) prepare(data []byte, persist bool) (*config.Config, *render
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return c.prepareParsed(cfg, persist)
+	return c.prepareParsed(cfg, nil, persist)
 }
 
-func (c *Controller) prepareParsed(cfg *config.Config, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
+func (c *Controller) prepareParsed(cfg *config.Config, platform json.RawMessage, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
 	cfg.Normalize()
 	if _, err := c.collect(); err != nil {
 		return nil, nil, nil, err
 	}
-	plan := c.render(cfg, persist)
+	plan := c.renderWith(cfg, platform, persist)
 	probs := append(config.Validate(cfg), plan.Problems...)
 	return cfg, plan, probs, nil
 }
 
 // prepareChange is prepare for a config that replaces config.json: where uplinkLan has an effect (not on a router), a
-// network that was closed stays closed when the new config doesn't say, with a warning.
-func (c *Controller) prepareChange(data []byte, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
+// network that was closed stays closed when the new config doesn't say, with a warning. platform: the backend's settings
+// that come with it (empty: the stored ones stay).
+func (c *Controller) prepareChange(data []byte, platform json.RawMessage, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
 	cfg, err := config.Parse(data)
 	if err != nil {
 		return nil, nil, nil, err
@@ -249,7 +251,7 @@ func (c *Controller) prepareChange(data []byte, persist bool) (*config.Config, *
 			}
 		}
 	}
-	cfg, plan, probs, err := c.prepareParsed(cfg, persist)
+	cfg, plan, probs, err := c.prepareParsed(cfg, platform, persist)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -262,11 +264,16 @@ func (c *Controller) prepareChange(data []byte, persist bool) (*config.Config, *
 // render makes cfg's plan from the facts at hand: the backend adapts them, the renderer runs, the backend completes
 // the plan. Nothing else may call the renderer.
 func (c *Controller) render(cfg *config.Config, persist bool) *render.Plan {
+	return c.renderWith(cfg, nil, persist)
+}
+
+// renderWith is render with settings of the backend that aren't stored yet (empty: the stored ones).
+func (c *Controller) renderWith(cfg *config.Config, platform json.RawMessage, persist bool) *render.Plan {
 	os := c.Engine.backend()
 	si := *c.si
 	si.Interfaces, si.Zones = append([]render.Iface{}, si.Interfaces...), append([]render.Zone{}, si.Zones...)
 	si.Radios = append([]render.Radio{}, si.Radios...)
-	si.Suspended = nil
+	si.Suspended, si.Platform = nil, platform
 	os.AdaptSysInfo(cfg, &si)
 	si.Ts = c.Ts.Facts(withoutSuspended(cfg, si.Suspended), persist)
 	c.si.Ts = si.Ts
@@ -364,7 +371,9 @@ func (c *Controller) Init() {
 		c.Logf("stopped (start it from " + config.DeviceUI + " or with segapd ctl start)")
 		return
 	}
-	if c.opt.Ready != nil && !c.opt.Ready() {
+	// With a change pending in this boot there is no wait: it may be what broke the connection, and only the backend's
+	// verdict on the running change (or its deadline) undoes it.
+	if c.pending == nil && c.opt.Ready != nil && !c.opt.Ready() {
 		c.Logf("waiting for the internet connection before starting (at most %d s)", BootWait)
 		c.waitUntil = c.Uptime() + BootWait
 		return
@@ -373,6 +382,9 @@ func (c *Controller) Init() {
 		c.Logf("start: %v", err)
 	}
 }
+
+// starting: SegAP is switched on, but its start waits for the connection or for its next try.
+func (c *Controller) starting() bool { return c.waitUntil > 0 || c.retry.at > 0 }
 
 func problemsError(probs []config.Problem) error {
 	var msgs []string
@@ -539,6 +551,7 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 	if len(params.Config) == 0 {
 		return nil, errors.New("apply needs {config}")
 	}
+	params.Platform = noNull(params.Platform)
 	if c.pending != nil && (c.pending.Confirmed || len(params.Platform) > 0) {
 		return nil, c.pendingError()
 	}
@@ -547,37 +560,18 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 			return nil, errConflict(cur)
 		}
 	}
-	// The backend's settings first: the plan is made from them. A change on top of one that waits keeps the checkpoint
-	// of the first.
-	undo := func() {}
-	if c.pending == nil {
-		si := c.si
-		undo = func() {
-			if err := c.Engine.backend().Restore(c.Engine); err != nil {
-				c.Logf("restore: %v", err)
-			}
-			if len(params.Platform) > 0 && si != nil {
-				c.si = si
-			}
-		}
-		if err := c.Engine.backend().Checkpoint(c.Engine, params.Platform); err != nil {
-			undo()
-			return nil, err
-		}
-	}
-	cfg, plan, probs, err := c.prepareChange(params.Config, true)
+	cfg, plan, probs, err := c.prepareChange(params.Config, params.Platform, true)
 	if err != nil {
-		undo()
 		return nil, err
 	}
 	if len(probs) > 0 {
-		undo()
 		return &ApplyResult{OK: false, Problems: probs, Warnings: plan.Warnings}, nil
 	}
 	// What a rollback restores: the last confirmed state (an apply already waiting keeps its own).
-	pend := c.pending
+	pend, token := c.pending, c.NewToken()
+	undo := func() {}
 	if pend == nil {
-		pend = &Pending{PrevRunning: c.running}
+		pend = &Pending{PrevRunning: c.running || c.starting()}
 		prev, err := c.Sys.ReadFile(c.Paths.ConfigFile)
 		pend.PrevExisted = err == nil
 		if pend.PrevExisted {
@@ -586,6 +580,15 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 			err = c.Sys.Remove(c.Paths.PrevConfigFile)
 		}
 		if err != nil {
+			return nil, err
+		}
+		undo = func() {
+			if err := c.Engine.backend().Restore(c.Engine); err != nil {
+				c.Logf("restore: %v", err)
+			}
+			c.clearPending()
+		}
+		if err := c.checkpoint(*pend, token, params.Platform); err != nil {
 			undo()
 			return nil, err
 		}
@@ -599,7 +602,6 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 	rep, err := c.applyPlan(plan, CauseApply)
 	if err != nil {
 		c.Logf("apply failed: %v; restoring the previous config", err)
-		c.clearPending()
 		if rerr := c.restoreLocked(pend); rerr != nil {
 			c.Logf("restore: %v", rerr)
 		}
@@ -607,22 +609,53 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 	}
 	c.cfg, c.running, c.lastErr = cfg, true, ""
 	c.logReport("applied", rep)
-	res := &ApplyResult{OK: true, Token: c.NewToken(), Warnings: append(append([]string{}, plan.Warnings...), rep.Warnings...), Report: rep}
+	res := &ApplyResult{OK: true, Token: token, Warnings: append(append([]string{}, plan.Warnings...), rep.Warnings...), Report: rep}
 	secs := DefaultRollbackS
 	if params.RollbackS != nil {
 		secs = *params.RollbackS
 	}
-	if secs > 0 {
-		next := *pend
-		next.Token, next.BootID, next.Deadline = res.Token, c.BootID(), c.Uptime()+float64(secs)
-		c.pending = &next
-		if err := c.savePending(c.pending); err != nil {
-			c.Logf("can't save the pending apply: %v", err)
+	next := *pend
+	next.Token, next.BootID, next.Deadline = token, c.BootID(), c.Uptime()+float64(max(secs, 0))
+	c.pending = &next
+	if secs <= 0 {
+		// Kept without a confirm; the backend's guard has its say all the same.
+		if err := c.confirmLocked(); err != nil {
+			return nil, err
 		}
-	} else {
-		c.clearPending()
+		return res, nil
+	}
+	if err := c.savePending(c.pending); err != nil {
+		c.Logf("can't save the pending apply: %v", err)
 	}
 	return res, nil
+}
+
+// checkpoint keeps the backend's settings, notes the change p as unconfirmed, and only then writes its new settings:
+// from here on a power cut or a crash brings the old ones back. (A router notes a change once it runs, as it always
+// did.)
+func (c *Controller) checkpoint(p Pending, token string, platform json.RawMessage) error {
+	os := c.Engine.backend()
+	if err := os.Checkpoint(c.Engine, nil); err != nil {
+		return err
+	}
+	if os.Name() != "openwrt" {
+		p.Token, p.BootID = token, c.BootID()
+		if err := c.savePending(&p); err != nil {
+			return err
+		}
+	}
+	if len(platform) == 0 {
+		return nil
+	}
+	return os.Checkpoint(c.Engine, platform)
+}
+
+// noNull is data, empty when it is JSON's null.
+func noNull(data json.RawMessage) json.RawMessage {
+	if string(data) == "null" {
+		return nil
+	}
+	return data
 }
 
 // Confirm keeps the applied config.
@@ -777,7 +810,6 @@ func (c *Controller) rollbackLocked() error {
 		pend = &Pending{PrevExisted: true, PrevRunning: true}
 	}
 	c.rolledBack = pend.Token
-	c.clearPending()
 	err := c.restoreLocked(pend)
 	if err == nil {
 		c.Logf("rolled back to the previous config")
@@ -785,28 +817,34 @@ func (c *Controller) rollbackLocked() error {
 	return err
 }
 
-// restoreLocked brings back the config and state an apply replaced.
+// restoreLocked brings back the config and state an apply replaced, and ends the pending change. pending.json goes only
+// when the files are back: cut off before that, the next start does it again.
 func (c *Controller) restoreLocked(p *Pending) error {
+	c.pending = nil
 	if err := c.Engine.backend().Restore(c.Engine); err != nil {
 		c.Logf("restore: %v", err)
 	}
 	if p.PrevExisted {
 		data, err := c.Sys.ReadFile(c.Paths.PrevConfigFile)
-		if err != nil {
-			return err
+		if err == nil {
+			err = c.Sys.WriteFile(c.Paths.ConfigFile, data)
 		}
-		if err := c.Sys.WriteFile(c.Paths.ConfigFile, data); err != nil {
+		if err != nil {
+			c.clearPending()
 			return err
 		}
 	}
 	if !p.PrevRunning {
 		err := c.Engine.Stop()
 		c.running, c.suspended = false, nil
+		c.waitUntil, c.retry = 0, retry{}
 		if werr := c.Sys.WriteFile(c.Paths.StoppedMarker, []byte("rolled back\n")); werr != nil && err == nil {
 			err = werr
 		}
+		c.clearPending()
 		return err
 	}
+	c.clearPending()
 	if err := c.startLocked(CauseRestore); err != nil {
 		// The previous config can't run any more; startLocked left the router clean.
 		c.running = false
@@ -855,14 +893,27 @@ type ValidateResult struct {
 	Warnings []string         `json:"warnings,omitempty"`
 }
 
+// ValidateParams are validate's input.
+type ValidateParams struct {
+	Config json.RawMessage `json:"config"`
+	// Platform are the backend's settings the config would be applied with (ApplyParams.Platform); empty: the stored
+	// ones.
+	Platform json.RawMessage `json:"platform,omitempty"`
+}
+
 // Validate checks a config (and how it fits this router) without applying it.
 func (c *Controller) Validate(data json.RawMessage) (*ValidateResult, error) {
+	return c.ValidateChange(ValidateParams{Config: data})
+}
+
+// ValidateChange checks what Apply would be given. Nothing is written.
+func (c *Controller) ValidateChange(params ValidateParams) (*ValidateResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(data) == 0 {
+	if len(params.Config) == 0 {
 		return nil, errors.New("validate needs {config}")
 	}
-	_, plan, probs, err := c.prepareChange(data, false)
+	_, plan, probs, err := c.prepareChange(params.Config, noNull(params.Platform), false)
 	if err != nil {
 		return nil, err
 	}
@@ -968,6 +1019,9 @@ func (c *Controller) Tick() {
 	if !c.running {
 		c.laterStart()
 	}
+	if !c.running {
+		c.refreshStopped()
+	}
 	if c.tick%2 == 0 {
 		c.usbPass()
 	}
@@ -1006,8 +1060,10 @@ func (c *Controller) Tick() {
 
 // laterStart is the start that waits: at boot for the internet connection, after a failure for its next try.
 func (c *Controller) laterStart() {
-	if c.pending != nil && c.pending.Confirmed {
-		c.clearPending() // SegAP doesn't run: no guard watches
+	// SegAP doesn't run: no guard watches a confirmed change. It stays reversible until the first new try of a start
+	// that failed (after a restart of segapd); later ones are after the guard's window.
+	if c.pending != nil && c.pending.Confirmed && (c.retry.at == 0 || c.retry.wait > RetryFirst) {
+		c.clearPending()
 	}
 	now := c.Uptime()
 	switch {
@@ -1018,6 +1074,21 @@ func (c *Controller) laterStart() {
 	}
 	if err := c.startLocked(CauseStart); err != nil {
 		c.Logf("start: %v", err)
+	}
+}
+
+// refreshStopped keeps the facts current while SegAP is stopped, for the status and the management server. (A router is
+// asked for each report instead.)
+func (c *Controller) refreshStopped() {
+	os := c.Engine.backend()
+	if c.si == nil || os.Name() == "openwrt" {
+		return
+	}
+	if c.tick%10 == 0 {
+		os.RefreshUplinks(c.si, nil)
+	}
+	if c.tick%30 == 0 {
+		os.RefreshRadios(c.si)
 	}
 }
 

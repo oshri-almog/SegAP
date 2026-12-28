@@ -47,6 +47,16 @@ func Load(s system.System) (Settings, error) {
 	return st, json.Unmarshal(data, &st)
 }
 
+// Planned are the settings a plan is made with: next (render.SysInfo.Platform, those of a change that isn't stored yet),
+// else the stored ones.
+func Planned(s system.System, next json.RawMessage) (Settings, error) {
+	if len(next) == 0 {
+		return Load(s)
+	}
+	var st Settings
+	return st, json.Unmarshal(next, &st)
+}
+
 // Radio is a Wi-Fi radio of the device.
 type Radio struct {
 	Netdev  string `json:"netdev"` // wlan1

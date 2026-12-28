@@ -73,7 +73,7 @@ type Cause string
 
 const (
 	CauseStart   Cause = "start"   // the saved config, from a stopped state
-	CauseApply   Cause = "apply"   // a changed config (Checkpoint ran before it)
+	CauseApply   Cause = "apply"   // a changed config (Checkpoint ran before it, with its settings)
 	CauseRestore Cause = "restore" // the config before a change that failed or was undone (Restore ran before it)
 	CauseUpdate  Cause = "update"  // the running config again: an uplink, a radio, a board or a node changed
 )

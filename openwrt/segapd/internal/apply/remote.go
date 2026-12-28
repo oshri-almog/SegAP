@@ -156,7 +156,8 @@ func (c *Controller) remoteSaveLocked(cur []byte, cand *config.Config, rollbackS
 	}
 	data := cand.Marshal()
 	res := &RemoteResult{}
-	if c.running {
+	// A start that waits for its next try counts as running: it would take the new config without a way back.
+	if c.running || c.starting() {
 		ar, err := c.applyLocked(ApplyParams{Config: data, RollbackS: &rollbackS})
 		if err != nil {
 			return nil, &RemoteError{Code: "failed", Message: err.Error()}
@@ -166,7 +167,7 @@ func (c *Controller) remoteSaveLocked(cur []byte, cand *config.Config, rollbackS
 		}
 		res.Token = ar.Token
 	} else {
-		cfg, _, probs, err := c.prepareChange(data, false)
+		cfg, _, probs, err := c.prepareChange(data, nil, false)
 		if err != nil {
 			return nil, &RemoteError{Code: "failed", Message: err.Error()}
 		}
@@ -259,7 +260,8 @@ func (c *Controller) Radios() []render.Radio {
 	return append([]render.Radio{}, c.si.Radios...)
 }
 
-// Interfaces are the device's network interfaces as last read (read now when nothing was read yet).
+// Interfaces are the device's network interfaces as last read (read now when nothing was read yet). Except on a router,
+// Tick keeps them current, also while SegAP is stopped.
 func (c *Controller) Interfaces() []render.Iface {
 	c.mu.Lock()
 	defer c.mu.Unlock()

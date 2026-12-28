@@ -22,6 +22,8 @@ import (
 // networks run or not. It never touches the router's DNS (--accept-dns=false) or firewall (--netfilter-mode=off).
 // If the router has a Tailscale of its own (a tailscaled SegAP didn't start, GL's switched on, a tailscale0 that
 // isn't the node's), the node is never started, and it stops when one appears.
+// Where Paths.Binaries says where a Tailscale package puts its programs, the node runs from an installed package whose
+// own daemon doesn't run, as the networks' nodes do there.
 
 // Router node names and numbers.
 const (
@@ -267,7 +269,7 @@ func (m *Manager) routerStatusLocked() *RouterNodeStatus {
 		s.Error = "installing Tailscale " + m.install.Version + " to SegAP storage: " + m.install.Step
 	case r.refused != "":
 		s.State, s.Error = "refused", r.refused
-	case r.pid == 0 && m.storage.Usable() && (m.bin == nil || m.bin.Source != "storage"):
+	case r.pid == 0 && m.storage.Usable() && !m.routerCanUse(m.bin):
 		s.State = "notInstalled"
 	case r.pid == 0 && !r.nextTry.IsZero() && now.Before(r.nextTry):
 		s.State = "down"
@@ -355,7 +357,7 @@ func (m *Manager) RouterPass(storageCfg func() string) {
 		}
 	case st.NoExec:
 		r.err = st.Path + " is mounted noexec: Tailscale can't run from it"
-	case m.bin == nil || m.bin.Source != "storage":
+	case !m.routerCanUse(m.bin):
 		r.err = "Tailscale isn't installed on SegAP storage"
 		if m.install != nil && m.install.State == "failed" {
 			r.err = "installing Tailscale failed: " + m.install.Error
@@ -380,13 +382,13 @@ func (m *Manager) RouterPass(storageCfg func() string) {
 			r.err = m.bin.Error
 		}
 	}
-	if !st.Usable() || st.NoExec || b == nil || b.Source != "storage" {
+	if !st.Usable() || st.NoExec || !m.routerCanUse(b) {
 		if r.removing && (r.pid == 0 || now.Sub(r.since) > LogoutLimit) {
 			m.routerFinishRemoval(r, st, "there is no Tailscale to sign it out with")
 		}
 		// The storage or the binary is gone: a node still running from it stops (not while the binary's
 		// capabilities are being found out: a node taken over after a segapd restart keeps running).
-		if gone := !st.Usable() || st.NoExec || m.bin == nil || m.bin.Source != "storage"; gone && r.pid > 0 && !r.removing {
+		if gone := !st.Usable() || st.NoExec || !m.routerCanUse(m.bin); gone && r.pid > 0 && !r.removing {
 			m.routerDownLocked(r)
 		}
 		return
@@ -406,6 +408,12 @@ func (m *Manager) RouterPass(storageCfg func() string) {
 	m.routerProbe(r, now)
 	m.routerSession(r, stateDir, b, now)
 	m.routerHousekeeping(r, now)
+}
+
+// routerCanUse: the router node runs from SegAP storage, never from a router's own package (GL ships 1.32.3). A
+// distribution's package (Paths.Binaries) is as good, and is the one found while it is installed.
+func (m *Manager) routerCanUse(b *Binary) bool {
+	return b != nil && (b.Source == "storage" || m.Paths.Binaries != nil)
 }
 
 // routerAdopt takes over a router node an earlier segapd started (by its pid file).

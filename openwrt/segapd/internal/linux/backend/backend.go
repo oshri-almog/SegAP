@@ -87,6 +87,7 @@ func (*Linux) Name() string { return "linux" }
 
 func (l *Linux) Collect(e *apply.Engine) (*render.SysInfo, error) { return facts.Collect(e.Sys) }
 
+// AdaptSysInfo and Compile plan with platform.Planned(l.Sys, si.Platform).
 func (l *Linux) AdaptSysInfo(c *config.Config, si *render.SysInfo) {}
 
 func (l *Linux) Compile(c *config.Config, si *render.SysInfo, p *render.Plan) {

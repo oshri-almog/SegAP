@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -58,8 +59,29 @@ type App struct {
 	Extra func(s system.System, c *apply.Controller) func(method string, p json.RawMessage) (any, bool, error)
 	// Web starts the web server, which works through d.Handle, and returns at once; it ends with ctx.
 	Web func(ctx context.Context, d *daemon.Daemon) error
-	// OnTick is daemon.Daemon.OnTick.
-	OnTick func()
+	// Alive tells a service manager's watchdog that segapd works: after every tick, and while the start at boot, an
+	// apply or a stop gets on with its commands, which can take longer than the watchdog waits. Silence means a hang.
+	// It runs at most once a second, in any goroutine, and must return at once. A wait without a command (for a
+	// socket) has no sign of life: it must be shorter than the watchdog's time.
+	Alive func()
+}
+
+// alive is Alive, at most once a second.
+func (a *App) alive() func() {
+	var mu sync.Mutex
+	var last time.Time
+	return func() {
+		mu.Lock()
+		now := time.Now()
+		due := last.IsZero() || now.Sub(last) >= time.Second
+		if due {
+			last = now
+		}
+		mu.Unlock()
+		if due {
+			a.Alive()
+		}
+	}
 }
 
 func (a *App) sys() system.System {
@@ -173,7 +195,15 @@ func (a *App) cmdRun(args []string) int {
 	log.Logf("segapd %s", a.Version)
 	paths := a.Paths
 	sys := system.Logged{System: a.sys(), Logf: log.Logf}
-	ctl := a.NewController(sys, log.Logf)
+	var alive func()
+	ctlSys := system.System(sys)
+	if a.Alive != nil {
+		alive = a.alive()
+		alive()
+		// Only the controller's commands count: the management agent goes on when the controller hangs.
+		ctlSys = system.Beating{System: sys, Beat: alive}
+	}
+	ctl := a.NewController(ctlSys, log.Logf)
 	release := a.release()
 	host := &mgmt.RouterHost{Ctl: ctl, Sys: a.sys(), Log: func(n int) []string { return log.Last(n) }, Release: &release}
 	if a.Platform != nil {
@@ -185,7 +215,7 @@ func (a *App) cmdRun(args []string) int {
 		agent.Notify("router.reconnecting", map[string]any{"reason": "tethering", "expectedS": 60,
 			"message": "handing the HaLow board back to GL's tethering: GL restarts its Tailscale (the management connection reconnects)"})
 	}
-	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: a.RunDir, Mgmt: agent, Release: release, OnTick: a.OnTick}
+	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: a.RunDir, Mgmt: agent, Release: release, Alive: alive}
 	if a.Extra != nil {
 		d.Extra = a.Extra(sys, ctl)
 	}
@@ -325,15 +355,13 @@ func (a *App) notRunning(method string, params json.RawMessage, timeout time.Dur
 	case "config-get":
 		return marshal(apply.ConfigGetLocal(a.localController()))
 	case "validate":
-		var in struct {
-			Config json.RawMessage `json:"config"`
-		}
+		var in apply.ValidateParams
 		if len(params) > 0 {
 			if err := json.Unmarshal(params, &in); err != nil {
 				return nil, err
 			}
 		}
-		return marshal(a.localController().Validate(in.Config))
+		return marshal(a.localController().ValidateChange(in))
 	case "logs":
 		return marshal(map[string][]string{"lines": {}}, nil)
 	case "usb_link_save", "usb_link_delete":
