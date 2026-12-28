@@ -1,0 +1,1 @@
+There is no Wi-Fi radio for SegAP on 2.4 GHz: connect a USB Wi-Fi adapter with AP/VLAN support, or choose a radio on the Wi-Fi page. SegAP's 2.4 GHz network is not set up

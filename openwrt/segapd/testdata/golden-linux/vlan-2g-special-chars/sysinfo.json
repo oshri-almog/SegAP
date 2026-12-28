@@ -1,0 +1,20 @@
+{
+  "radios": [],
+  "interfaces": [
+    {
+      "name": "eth0",
+      "up": true,
+      "device": "eth0",
+      "gateway": "10.20.0.1",
+      "default": true,
+      "addrs": ["10.20.0.50/24"],
+      "metric": 100
+    }
+  ],
+  "zones": [],
+  "dnsmasq": {
+    "confDir": "",
+    "leaseFile": "/run/segap/dhcp.leases"
+  },
+  "lanDevice": ""
+}

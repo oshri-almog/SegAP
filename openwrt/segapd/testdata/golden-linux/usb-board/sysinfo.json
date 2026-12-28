@@ -1,0 +1,54 @@
+{
+  "radios": [],
+  "interfaces": [
+    {
+      "name": "wlan0",
+      "up": true,
+      "device": "wlan0",
+      "gateway": "192.168.1.1",
+      "default": true,
+      "addrs": ["192.168.1.50/24"],
+      "metric": 600
+    },
+    {
+      "name": "usb0",
+      "up": true,
+      "device": "usb0",
+      "addrs": ["192.168.172.100/24"]
+    }
+  ],
+  "zones": [],
+  "dnsmasq": {
+    "confDir": "",
+    "leaseFile": "/run/segap/dhcp.leases"
+  },
+  "lanDevice": "",
+  "usb": {
+    "netdevs": ["usb0", "usb1", "usb2"],
+    "links": [
+      {
+        "id": "u1",
+        "mode": "RC32_ROUTER",
+        "state": "up",
+        "iface": "usb0",
+        "ip": "192.168.172.100",
+        "prefix": 24,
+        "peer": "192.168.172.1",
+        "subnet": "192.168.172.0/24",
+        "remotes": ["192.168.150.0/24"],
+        "inet": true,
+        "table": 61000
+      },
+      {
+        "id": "u2",
+        "mode": "PHONE_ROUTER",
+        "state": "up",
+        "iface": "usb1",
+        "ip": "192.168.60.1",
+        "prefix": 24,
+        "peer": "192.168.60.2",
+        "subnet": "192.168.60.0/24"
+      }
+    ]
+  }
+}
