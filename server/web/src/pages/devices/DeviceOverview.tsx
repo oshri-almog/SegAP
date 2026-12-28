@@ -35,6 +35,7 @@ import { deviceNoun, isRouter } from "../../components/deviceType";
 import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
 import { RouterSoftwareCard } from "./RouterSoftware";
 import { DeviceAclCard } from "./DeviceAclCard";
+import { LinuxPasswordsCard } from "./LinuxPasswords";
 import { AddressPlanLine } from "../addressing/AddressPlanLine";
 import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 
@@ -428,6 +429,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
       {router && <RadiosAndUplinks tel={tel} />}
       {router && <TailscaleNodesCard device={device} tel={tel} />}
       {router && <RouterSoftwareCard device={device} />}
+      {router && <LinuxPasswordsCard device={device} />}
       <ClientsCard clients={tel.clients} noun={noun} />
       <DeviceAclCard deviceId={device.id} noun={noun} config={config} />
       <Suspense fallback={null}>

@@ -1,9 +1,10 @@
 import { Anchor, Button, Group, Paper, SegmentedControl, Select, Stack, Text, Tooltip } from "@mantine/core";
-import { IconBatteryCharging, IconDevices, IconQrcode } from "@tabler/icons-react";
+import { IconBatteryCharging, IconDevices, IconKey, IconQrcode } from "@tabler/icons-react";
 import type { DeviceSummary } from "@segap/shared";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useDevices } from "../../api/hooks";
+import { useLinuxBoards } from "../../api/linuxPasswords";
 import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { EngineBadge, Empty, OnlineBadge, PageHeader, QueryView, RelativeTime } from "../../components/common";
@@ -11,6 +12,7 @@ import { ALL, SearchInput, SiteFilter, siteMatches, useSiteNames } from "../../c
 import { DeviceTypeBadge, DeviceTypeIcon, isRouter, typeLabel } from "../../components/deviceType";
 import { DASH, formatPct } from "../../lib/format";
 import { matchesQuery } from "../../lib/sort";
+import { LinuxPasswordsDialog } from "./LinuxPasswords";
 
 export function BatteryText({ battery }: { battery: DeviceSummary["battery"] }) {
   if (!battery || battery.pct === null) return <Text size="sm" c="dimmed">{DASH}</Text>;
@@ -37,6 +39,8 @@ export function DevicesPage() {
   const [state, setState] = useState("all");
   const [engine, setEngine] = useState<string | null>(null);
   const [type, setType] = useState("all");
+  const boards = useLinuxBoards(isAdmin).data ?? [];
+  const [passwords, setPasswords] = useState(false);
 
   const filtered = useMemo(
     () =>
@@ -58,12 +62,20 @@ export function DevicesPage() {
         subtitle="SegAP phones and routers enrolled on this server"
         actions={
           isAdmin && (
-            <Button component={Link} to="/admin/enrollment" variant="light" leftSection={<IconQrcode size={16} />}>
-              Enroll a device
-            </Button>
+            <>
+              {boards.length > 0 && (
+                <Button variant="default" leftSection={<IconKey size={16} />} onClick={() => setPasswords(true)}>
+                  Set SegAP passwords…
+                </Button>
+              )}
+              <Button component={Link} to="/admin/enrollment" variant="light" leftSection={<IconQrcode size={16} />}>
+                Enroll a device
+              </Button>
+            </>
           )
         }
       />
+      {passwords && <LinuxPasswordsDialog boards={boards} onClose={() => setPasswords(false)} />}
       <Paper withBorder radius="md" p="sm">
         <Stack gap="sm">
           <Group gap="sm" wrap="wrap">

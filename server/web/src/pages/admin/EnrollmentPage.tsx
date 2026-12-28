@@ -1,7 +1,7 @@
-import { ActionIcon, Alert, Anchor, Badge, Button, Code, Group, Modal, NumberInput, Paper, SegmentedControl, Select, SimpleGrid, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Badge, Button, Code, Divider, Group, Modal, NumberInput, Paper, SegmentedControl, Select, SimpleGrid, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconPlus, IconQrcode, IconTrash } from "@tabler/icons-react";
-import { ENROLLMENT_HOURS, type Enrollment, type EnrollmentCreated, type EnrollmentKind } from "@segap/shared";
+import { ENROLLMENT_HOURS, LINUX_PASSWORD_ENROLL_MIN, LINUX_USERS, type Enrollment, type EnrollmentCreated, type EnrollmentKind } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -11,11 +11,13 @@ import { qk, useEnrollments } from "../../api/hooks";
 import { DataTable } from "../../components/DataTable";
 import { CopyIcon, Empty, PageHeader, QueryView, RelativeTime } from "../../components/common";
 import { useSiteNames, useSiteOptions } from "../../components/filters";
+import { LinuxPasswordFields } from "../../components/LinuxPasswordFields";
 import { QrCode } from "../../components/QrCode";
 import { formatDateTime } from "../../lib/format";
+import { choicesBody, emptyChoices } from "../../lib/linuxUsers";
 
 /** The two kinds of code, as the creation dialog offers them. */
-const KIND_LABEL: Record<EnrollmentKind, string> = { device: "Phone (SegAP app)", router: "Router (OpenWrt)" };
+const KIND_LABEL: Record<EnrollmentKind, string> = { device: "Phone (SegAP app)", router: "Router or Linux board" };
 
 function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (r: EnrollmentCreated) => void }) {
   const qc = useQueryClient();
@@ -24,9 +26,15 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
   const [name, setName] = useState("");
   const [siteId, setSiteId] = useState("");
   const [hours, setHours] = useState<number>(ENROLLMENT_HOURS.device.default);
+  const [linux, setLinux] = useState(emptyChoices);
   const lim = ENROLLMENT_HOURS[kind];
+  const linuxUsers = kind === "router" ? choicesBody(linux, LINUX_PASSWORD_ENROLL_MIN) : null;
+  // a password typed only in part, or too easy to guess
+  const linuxPending = kind === "router" && !linuxUsers && LINUX_USERS.some((u) => linux[u].mode !== "keep");
   const create = useMutation({
-    mutationFn: () => api.post<EnrollmentCreated>("/enrollments", { kind, name: name.trim() || undefined, siteId: siteId || undefined, hours }),
+    // the answer holds the code and the generated passwords: only the dialog that shows them keeps it
+    gcTime: 0,
+    mutationFn: () => api.post<EnrollmentCreated>("/enrollments", { kind, name: name.trim() || undefined, siteId: siteId || undefined, hours, ...(linuxUsers ? { linuxUsers } : {}) }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: qk.enrollments });
       onCreated(r);
@@ -62,11 +70,26 @@ function CreateModal({ onClose, onCreated }: { onClose: () => void; onCreated: (
           <TextInput label="Device name (optional)" placeholder={kind === "router" ? "Depot router" : "Field S10"} value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} data-autofocus />
           <Select label="Site (optional)" data={siteOptions} value={siteId} onChange={(v) => setSiteId(v ?? "")} allowDeselect={false} />
           <NumberInput key={kind} label="Valid for (hours)" value={hours} onChange={(v) => setHours(typeof v === "number" ? v : lim.default)} min={1} max={lim.max} allowDecimal={false} clampBehavior="strict" w={160} />
+          {kind === "router" && (
+            <Stack gap="sm" data-testid="enroll-linux">
+              <Divider label="SegAP passwords on a Linux board" labelPosition="left" />
+              <Text size="xs" c="dimmed">
+                Only for a Linux board such as a Raspberry Pi: the board gets them when it first connects, also in place of a password set during its
+                installation. An OpenWrt router never gets them.
+              </Text>
+              <LinuxPasswordFields
+                value={linux}
+                onChange={setLinux}
+                min={LINUX_PASSWORD_ENROLL_MIN}
+                typedNote={<Text size="xs" c="orange">Whoever uses this code first gets a scrambled copy of this password. Don't use it for other boards.</Text>}
+              />
+            </Stack>
+          )}
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" loading={create.isPending} leftSection={<IconQrcode size={16} />}>
+            <Button type="submit" loading={create.isPending} disabled={linuxPending} leftSection={<IconQrcode size={16} />}>
               Create code
             </Button>
           </Group>
@@ -100,6 +123,20 @@ function CodeLine({ label, value, mono = true, small = false }: { label: string;
   );
 }
 
+/** The passwords generated for SegAP's accounts on a Linux board: beside the code, never in the command or link. */
+function LinuxPasswordLines({ r }: { r: EnrollmentCreated }) {
+  if (!r.linuxPasswords) return null;
+  return (
+    <Stack gap="sm" data-testid="enroll-linux-passwords">
+      <Divider label="SegAP passwords on the Linux board" labelPosition="left" />
+      {LINUX_USERS.map((u) => r.linuxPasswords![u] && <CodeLine key={u} label={u} value={r.linuxPasswords![u]} />)}
+      <Text size="xs" c="dimmed">
+        Shown only now. The board gets {Object.keys(r.linuxPasswords).length ? "them" : "the typed password"} when it first connects; its page here shows when it has.
+      </Text>
+    </Stack>
+  );
+}
+
 function RouterEnrollment({ r }: { r: EnrollmentCreated }) {
   const publicUrl = r.publicEnrollUrl ?? null;
   const command = routerEnrollCommand(r.serverUrl, r.code, publicUrl);
@@ -122,6 +159,7 @@ function RouterEnrollment({ r }: { r: EnrollmentCreated }) {
       <CodeLine label="Link (LuCI takes it too)" value={r.link} small />
       {publicUrl && <CodeLine label="Public enrollment URL" value={publicUrl} small />}
       <PublicEnrollNote r={r} />
+      <LinuxPasswordLines r={r} />
     </Stack>
   );
 }
@@ -231,7 +269,7 @@ function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => voi
     <Modal opened onClose={onClose} title={router ? "Router enrollment code" : "Enrollment code"} size="lg" closeOnClickOutside={false}>
       <Stack gap="md">
         <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />}>
-          The code is shown only now. Note it or scan it before closing this window.
+          {r.linuxPasswords ? "The code and the passwords are shown only now. Note them before closing this window." : "The code is shown only now. Note it or scan it before closing this window."}
         </Alert>
         {router ? <RouterEnrollment r={r} /> : <PhoneEnrollment r={r} />}
         <Text size="sm">

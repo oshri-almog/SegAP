@@ -16,7 +16,8 @@ import { allProblems, readPhoneConfig } from "../lib/phoneConfig";
 import { parseDeviceTelemetry } from "../lib/telemetry";
 import { DemoBackend } from "./backend";
 import { createSimulation } from "./simulate";
-import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, UNIT_BASE, UNIT_DEPOT, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
+import type { LinuxBoardView, LinuxPasswordsResult } from "@segap/shared";
+import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, BOARD_PI, UNIT_BASE, UNIT_DEPOT, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
 
 type Json = Record<string, unknown>;
 
@@ -45,12 +46,12 @@ describe("demo backend: reads", () => {
     expect(me.role).toBe("admin");
   });
 
-  it("lists four phones (one offline), a router and nine units (one offline, one without details)", () => {
+  it("lists four phones (one offline), a router, a Linux board and nine units (one offline, one without details)", () => {
     const devices = get(b, "/devices")["devices"] as DeviceSummary[];
-    expect(devices).toHaveLength(5);
+    expect(devices).toHaveLength(6);
     expect(devices.filter((d) => !d.online).map((d) => d.name)).toEqual(["Spare A52"]);
-    expect(devices.filter((d) => d.platform === "openwrt").map((d) => d.name)).toEqual(["Depot router"]);
-    expect((get(b, "/devices?platform=openwrt")["devices"] as DeviceSummary[]).map((d) => d.id)).toEqual([ROUTER_DEPOT]);
+    expect(devices.filter((d) => d.platform === "openwrt").map((d) => d.name)).toEqual(["Depot router", "Workshop Pi"]);
+    expect((get(b, "/devices?platform=openwrt")["devices"] as DeviceSummary[]).map((d) => d.id)).toEqual([ROUTER_DEPOT, BOARD_PI]);
     expect((get(b, "/devices?platform=android")["devices"] as DeviceSummary[])).toHaveLength(4);
     const nodes = get(b, "/nodes")["nodes"] as NodeSummary[];
     expect(nodes).toHaveLength(9);
@@ -60,7 +61,7 @@ describe("demo backend: reads", () => {
     expect(nodes.filter((n) => n.usbAttached)).toHaveLength(3);
     expect(nodes.find((n) => n.id === UNIT_DEPOT)!.via?.deviceName).toBe("Depot router");
     const ov = get(b, "/overview") as { devices: { online: number }; nodes: { online: number }; clients: number; weakLinks: unknown[]; recentEvents: unknown[] };
-    expect(ov.devices.online).toBe(4);
+    expect(ov.devices.online).toBe(5);
     expect(ov.nodes.online).toBe(8);
     expect(ov.clients).toBeGreaterThan(4);
     expect(ov.weakLinks.length).toBeGreaterThan(0);
@@ -93,6 +94,23 @@ describe("demo backend: reads", () => {
     expect(down.status).toBe(400);
     expect(b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.6.0-1" }).status).toBe(400);
     expect(b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/software/upgrade`, { version: "0.9.2-1" }).status).toBe(400);
+  });
+
+  it("has a Linux board with one password from this server and one changed on the board, and sets new ones for show", () => {
+    const b = new DemoBackend();
+    const board = () => get(b, `/devices/${BOARD_PI}/linux-passwords`)["board"] as LinuxBoardView;
+    expect(board()).toMatchObject({ deviceName: "Workshop Pi", users: { segapduser: { by: "server", byThisServer: true }, segapmanaguser: { by: "board", byThisServer: false } } });
+    expect(get(b, `/devices/${ROUTER_DEPOT}/linux-passwords`)).toEqual({ board: null });
+    expect(get(b, "/linux-passwords")["boards"]).toHaveLength(1);
+    const r = b.handle("POST", "/api/v1/linux-passwords", { deviceIds: [BOARD_PI, ROUTER_DEPOT], users: { segapmanaguser: { mode: "generate" } } }).body as LinuxPasswordsResult;
+    expect(r.results[0]!.users.segapmanaguser).toEqual({ ok: true, password: expect.stringMatching(/^[0-9a-z]{4}(-[0-9a-z]{4}){3}$/) });
+    expect(r.results[1]!.users.segapmanaguser).toMatchObject({ ok: false, code: "not_linux" });
+    expect(board().users.segapmanaguser.request).toMatchObject({ state: "waiting" });
+    expect(b.handle("DELETE", `/api/v1/devices/${BOARD_PI}/linux-passwords/segapmanaguser`).status).toBe(200);
+    expect(board().users.segapmanaguser).toMatchObject({ by: "board", request: null });
+    expect(b.handle("POST", "/api/v1/linux-passwords", { deviceIds: [BOARD_PI], users: { segapduser: { mode: "typed", password: "short" } } }).status).toBe(400);
+    const e = b.handle("POST", "/api/v1/enrollments", { kind: "router", linuxUsers: { segapduser: { mode: "generate" } } }).body as { linuxPasswords: Record<string, string>; link: string };
+    expect(e.link).not.toContain(e.linuxPasswords["segapduser"]);
   });
 
   it("gives the router its own parts: no battery, a fixed position, radios, uplinks and a Tailscale node", () => {
@@ -195,7 +213,7 @@ describe("demo backend: reads", () => {
       expect(ids.has(e.to), e.to).toBe(true);
     }
     expect(topo.nodes.filter((n) => n.kind === "unit")).toHaveLength(9);
-    expect(topo.nodes.filter((n) => n.kind === "phone")).toHaveLength(5);
+    expect(topo.nodes.filter((n) => n.kind === "phone")).toHaveLength(6);
     expect(topo.nodes.find((n) => n.refId === ROUTER_DEPOT)!.phone!.platform).toBe("openwrt");
     expect(topo.nodes.filter((n) => n.kind === "device").length).toBeGreaterThan(10);
     expect(new Set(topo.edges.map((e) => e.kind))).toEqual(new Set(["uplink", "wifi", "usb", "halow", "mesh", "eth"]));
@@ -289,7 +307,7 @@ describe("demo backend: reads", () => {
     expect(plan.settings).toEqual({ enabled: true, pool: "10.192.0.0/12", blockPrefix: 21 });
     expect(plan.devices.map((d) => [d.name, d.block, d.managesItself])).toEqual([
       ["Car head unit", "10.192.0.0/21", true], ["Depot router", "10.192.8.0/21", true], ["Field S10", "10.192.16.0/21", true],
-      ["Spare A52", "10.192.24.0/21", false], ["Van Tab S8", "10.192.32.0/21", true],
+      ["Spare A52", "10.192.24.0/21", false], ["Van Tab S8", "10.192.32.0/21", true], ["Workshop Pi", "10.192.40.0/21", true],
     ]);
     expect(plan.issues).toBe(1);
     expect(plan.devices.find((d) => d.deviceId === PHONE_SPARE)!.networks[0]!.issues).toEqual(["Spare on Spare A52 (192.168.50.0/24) is outside the device's block 10.192.24.0/21"]);
@@ -530,7 +548,7 @@ describe("demo access policy", () => {
     const r = post(b, "/policy/apply", { rev: 3, tailnet: true }).body as PolicyApplyResult;
     const result = Object.fromEntries(r.devices.map((d) => [d.deviceId, d.result]));
     // the spare phone can't enforce its share, which didn't change since it was last given: unchanged
-    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "unchanged", [ROUTER_DEPOT]: "unchanged" });
+    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "unchanged", [ROUTER_DEPOT]: "unchanged", [BOARD_PI]: "unchanged" });
     expect(r.tailnet).toEqual({ result: "written", message: null });
     expect(b.tailnet.policyFile).toMatch(/SegAP access policy rev 3 /);
     expect(b.tailnet.policyFile).toMatch(/"dst":\["tag:infra"\],"ip":\["tcp:22"\]\}, \/\/ Crew reaches the depot Pi/);
@@ -632,8 +650,8 @@ describe("demo simulation", () => {
     const t = Date.now();
     const msgs = sim.tick(t + 240_000);
     expect(msgs.filter((m) => m.type === "node")).toHaveLength(8);
-    expect(msgs.filter((m) => m.type === "device")).toHaveLength(4);
-    expect(msgs.filter((m) => m.type === "telemetry")).toHaveLength(4);
+    expect(msgs.filter((m) => m.type === "device")).toHaveLength(5);
+    expect(msgs.filter((m) => m.type === "telemetry")).toHaveLength(5);
     const after = (get(b, "/nodes")["nodes"] as NodeSummary[]).find((n) => n.id === UNIT_PATROL)!;
     expect(after.position).not.toEqual(before.position);
     for (let i = 0; i < 60; i++) sim.tick(t + 243_000 + i * 3000);
