@@ -134,6 +134,10 @@ type Manager struct {
 	OnHandBack func()
 	// ResetPort resets a hub's port when something is plugged in there (hubport.go); tests replace it.
 	ResetPort func(node string, port int) (bool, error)
+	// NoTethering: there is no GL tethering to take a board from.
+	NoTethering bool
+	// Foreign names the network interfaces of boards that are the device's own internet connection (nil: none).
+	Foreign func(netdev string) bool
 
 	mu         sync.Mutex
 	active     bool
@@ -244,7 +248,7 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 	defer m.mu.Unlock()
 	now := m.Now()
 	m.cfg = cfg
-	m.scan = ScanUSB(m.Sys)
+	m.scan = m.scanUSB()
 	m.pruneOrig()
 	m.logPlugs(now)
 	if m.anyBoard() {
@@ -317,6 +321,16 @@ func (m *Manager) Pass(cfg *config.Config, running bool) Result {
 }
 
 func (m *Manager) anyBoard() bool { return len(m.scan.Boards) > 0 }
+
+func (m *Manager) scanUSB() Scan {
+	sc := ScanUSB(m.Sys)
+	for i := range sc.Boards {
+		if b := &sc.Boards[i]; b.Iface != "" && m.Foreign != nil {
+			b.Foreign = m.Foreign(b.Iface)
+		}
+	}
+	return sc
+}
 
 // logPlugs logs boards plugged in, re-enumerated (a mode switch) and unplugged; at most one line a minute per board.
 func (m *Manager) logPlugs(now time.Time) {
@@ -406,7 +420,7 @@ func (m *Manager) readSysctl(path string) string {
 // kept for stop.
 func (m *Manager) ipv6Off() {
 	for _, b := range m.scan.Boards {
-		if b.Iface == "" {
+		if b.Iface == "" || b.Foreign {
 			continue
 		}
 		o, first := m.origOf(b.Iface, b.Ifindex)
@@ -429,6 +443,9 @@ func (m *Manager) write(path, value string) error {
 
 // tether is the tethering correction (tethering.go).
 func (m *Manager) tether(now time.Time) {
+	if m.NoTethering {
+		return
+	}
 	_, markErr := m.Sys.ReadFile(m.Paths.TetherMarker)
 	marker := markErr == nil
 	if !m.anyBoard() && !marker {
@@ -516,7 +533,7 @@ func (m *Manager) liveNets() []netEntry {
 			if name == "lo" || strings.HasPrefix(name, "br-sg") || m.scan.IsBoardNetdev(name) {
 				continue
 			}
-			add(f[3], "the router's "+name, "if", "")
+			add(f[3], "the "+config.DeviceWord+"'s "+name, "if", "")
 		}
 	}
 	for _, g := range m.cfg.Groups {
@@ -596,13 +613,16 @@ func (m *Manager) remotes(nets []netEntry, l *config.UsbLink, linkNet string, rc
 
 func (m *Manager) linkPass(l *config.UsbLink, rt *link, nets []netEntry, now time.Time) {
 	b := m.scan.Board(l.Serial)
-	if b == nil || !b.Networking() {
+	if b == nil || !b.Networking() || b.Foreign {
 		// Unplugged, or without USB networking: undo it all at once (rules match interface names, and the next
 		// board to get this name must not inherit them).
 		if rt.iface != "" || rt.dhcpPid != 0 || rt.lease != nil {
 			m.linkDown(rt, false)
 		}
 		rt.info = render.UsbLinkInfo{ID: l.ID, Mode: l.Mode, State: "absent"}
+		if b != nil && b.Foreign {
+			rt.info.Reason = "foreign"
+		}
 		return
 	}
 	// Another interface (replugged, re-enumerated, another board took the name) or another direction: start over.

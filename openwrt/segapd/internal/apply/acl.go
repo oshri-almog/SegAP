@@ -128,7 +128,7 @@ func (c *Controller) aclStatus(cfg *config.Config, p *render.Plan) *status.Acl {
 	}
 	st.Applied = p.Acl.Sections > 0 || p.Acl.Rules == 0
 	if !st.Applied {
-		st.Error = "no rule of the share applies on this router"
+		st.Error = "no rule of the share applies on this " + config.DeviceWord
 	}
 	return st
 }

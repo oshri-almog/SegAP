@@ -32,7 +32,7 @@ type renderer struct {
 func Render(c *config.Config, si *SysInfo) *Plan {
 	r := &renderer{c: c, si: si, p: &Plan{ConfigSHA: c.SHA(), RadioOrig: map[string]RadioSettings{}}}
 	for i, g := range c.Groups {
-		if g.Enabled {
+		if g.Enabled && si.Suspended[g.ID] == "" {
 			r.act = append(r.act, active{g, i + 1, i})
 		}
 	}
@@ -76,7 +76,7 @@ func (r *renderer) conflicts() {
 				if config.Overlaps(gw, a.g.Prefix, ip, pfx) {
 					r.p.Problems = append(r.p.Problems, config.Problem{
 						Path:    fmt.Sprintf("groups[%d].gateway", a.i),
-						Message: fmt.Sprintf("%s: %s overlaps the router's network %s (%s)", a.g.Name, a.g.CIDR(), ifc.Name, addr),
+						Message: fmt.Sprintf("%s: %s overlaps the "+config.DeviceWord+"'s network %s (%s)", a.g.Name, a.g.CIDR(), ifc.Name, addr),
 					})
 				}
 			}
@@ -121,11 +121,11 @@ func (r *renderer) wireless() {
 	for _, band := range r.c.EffectiveBands() {
 		radio := r.radioFor(band)
 		if radio == nil {
-			r.warn("This router has no %s radio: SegAP's %s network is not set up", bandLabel[band], bandLabel[band])
+			r.warn("This "+config.DeviceWord+" has no %s radio: SegAP's %s network is not set up", bandLabel[band], bandLabel[band])
 			continue
 		}
 		if radio.Disabled {
-			r.warn("%s (%s) is switched off in the router's Wi-Fi settings: SegAP's %s network runs once it is switched on",
+			r.warn("%s (%s) is switched off in the "+config.DeviceWord+"'s Wi-Fi settings: SegAP's %s network runs once it is switched on",
 				radio.Name, bandLabel[band], bandLabel[band])
 		}
 		ap := "segap_ap_" + band
@@ -176,7 +176,7 @@ func (r *renderer) wireless() {
 // radioSettings: channel, width and power are written only when SegAP is the radio's only user.
 func (r *renderer) radioSettings(band string, radio *Radio) {
 	if sta := radio.Sta(); sta != nil {
-		r.warn("%s (%s) also carries the router's Wi-Fi uplink (%s): SegAP's %s network follows the uplink's channel, "+
+		r.warn("%s (%s) also carries the "+config.DeviceWord+"'s Wi-Fi uplink (%s): SegAP's %s network follows the uplink's channel, "+
 			"and its channel, width and power settings are not applied. A change to SegAP's %s Wi-Fi reloads %s and briefly drops that uplink",
 			radio.Name, bandLabel[band], ifaceLabel(sta), bandLabel[band], bandLabel[band], radio.Name)
 		return
@@ -186,11 +186,11 @@ func (r *renderer) radioSettings(band string, radio *Radio) {
 		for _, i := range radio.Ifaces {
 			names = append(names, i.Section)
 		}
-		r.warn("%s (%s) also carries the router's own Wi-Fi (%s): SegAP leaves its channel, width and power as they are",
+		r.warn("%s (%s) also carries the "+config.DeviceWord+"'s own Wi-Fi (%s): SegAP leaves its channel, width and power as they are",
 			radio.Name, bandLabel[band], strings.Join(names, ", "))
 		if bi, err := strconv.Atoi(strings.TrimSpace(radio.BeaconInt)); err == nil && bi > 0 && bi < 100 {
 			r.warn("%s's beacon interval is %d: some Wi-Fi drivers (ath11k, on the GL-AXT1800) can't run a second network "+
-				"beside the router's own below 100, so SegAP's network may not start (the apply then fails and rolls back). "+
+				"beside the "+config.DeviceWord+"'s own below 100, so SegAP's network may not start (the apply then fails and rolls back). "+
 				"Set %s's beacon interval to 100", radio.Name, bi, radio.Name)
 		}
 		return
@@ -327,7 +327,7 @@ func (r *renderer) firewall() {
 					r.p.Firewall = append(r.p.Firewall, Section{Config: "firewall", Name: "segap_f_" + id + "_wan", Type: "forwarding",
 						Opts: []Opt{opt("src", zone), opt("dest", dest)}})
 				} else {
-					r.warn("%s: the router has no wan firewall zone, so the network has no internet", g.Name)
+					r.warn("%s: the "+config.DeviceWord+" has no wan firewall zone, so the network has no internet", g.Name)
 				}
 			}
 		}
@@ -474,7 +474,7 @@ func (r *renderer) uplinks() {
 		ifc := r.iface(u)
 		switch {
 		case ifc == nil:
-			r.warn("%s: uplink %s doesn't exist on this router", a.g.Name, u)
+			r.warn("%s: uplink %s doesn't exist on this "+config.DeviceWord, a.g.Name, u)
 		case ifc.Up && ifc.Device != "":
 			r.p.Routes = append(r.p.Routes, Route{Table: table, Type: "unicast", Via: ifc.Gateway, Dev: ifc.Device})
 			continue
@@ -485,7 +485,7 @@ func (r *renderer) uplinks() {
 				r.warn("%s: uplink %s is down, so the network has no internet (strict)", a.g.Name, u)
 			}
 		} else if ifc != nil {
-			r.warn("%s: uplink %s is down; the network uses the router's main route until it is back", a.g.Name, u)
+			r.warn("%s: uplink %s is down; the network uses the "+config.DeviceWord+"'s main route until it is back", a.g.Name, u)
 		}
 	}
 }
@@ -509,7 +509,7 @@ func (r *renderer) usbUplink(a active, table int) {
 		r.p.Routes = append(r.p.Routes, Route{Table: table, Type: "unreachable"})
 		r.warn("%s: the HaLow board of %s has no internet now, so the network has none (strict)", a.g.Name, name)
 	} else {
-		r.warn("%s: the HaLow board of %s has no internet now; the network uses the router's main route until it has", a.g.Name, name)
+		r.warn("%s: the HaLow board of %s has no internet now; the network uses the "+config.DeviceWord+"'s main route until it has", a.g.Name, name)
 	}
 }
 

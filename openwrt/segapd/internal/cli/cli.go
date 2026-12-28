@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -40,6 +41,53 @@ type App struct {
 	NewController func(s system.System, logf func(string, ...any)) *apply.Controller
 	// StartService starts the service for a `ctl` method that needs the daemon; daemon.ErrNotRunning: there is none.
 	StartService func() error
+
+	// What follows is left empty on a router.
+
+	Sys      system.System // nil: system.Real{}
+	TsPaths  ts.Paths      // no RunDir: ts.DefaultPaths
+	Mgmt     mgmt.Paths    // no Settings: mgmt.DefaultPaths
+	RunDir   string        // the local HTTP API's token and port; "": /var/run/segapd
+	HTTPPort int           // the local HTTP API's default port; 0: daemon.DefaultHTTPPort, below 0: off
+	// Release are the options of an upgrade from a release (nil: remoteup.Defaults).
+	Release func(s system.System, version string) remoteup.Options
+	// Platform and Caps are what the management agent says of the device.
+	Platform func(s system.System, c *apply.Controller) *mgmt.Platform
+	Caps     []string
+	// Extra makes the daemon's additional methods (daemon.Daemon.Extra).
+	Extra func(s system.System, c *apply.Controller) func(method string, p json.RawMessage) (any, bool, error)
+	// Web starts the web server, which works through d.Handle, and returns at once; it ends with ctx.
+	Web func(ctx context.Context, d *daemon.Daemon) error
+	// OnTick is daemon.Daemon.OnTick.
+	OnTick func()
+}
+
+func (a *App) sys() system.System {
+	if a.Sys != nil {
+		return a.Sys
+	}
+	return system.Real{}
+}
+
+func (a *App) tsPaths() ts.Paths {
+	if a.TsPaths.RunDir != "" {
+		return a.TsPaths
+	}
+	return ts.DefaultPaths()
+}
+
+func (a *App) mgmtPaths() mgmt.Paths {
+	if a.Mgmt.Settings != "" {
+		return a.Mgmt
+	}
+	return mgmt.DefaultPaths()
+}
+
+func (a *App) release() remoteup.Options {
+	if a.Release != nil {
+		return a.Release(a.sys(), a.Version)
+	}
+	return remoteup.Defaults(a.sys(), a.Version)
 }
 
 func usage() {
@@ -106,7 +154,11 @@ func stderrf(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...
 
 func (a *App) cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	httpPort := fs.Int("http-port", daemon.DefaultHTTPPort, "the local API's port on 127.0.0.1 (0: off)")
+	port := a.HTTPPort
+	if port == 0 {
+		port = daemon.DefaultHTTPPort
+	}
+	httpPort := fs.Int("http-port", max(port, 0), "the local API's port on 127.0.0.1 (0: off)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -120,17 +172,29 @@ func (a *App) cmdRun(args []string) int {
 	log := daemon.NewLogBuf(1000)
 	log.Logf("segapd %s", a.Version)
 	paths := a.Paths
-	sys := system.Logged{System: system.Real{}, Logf: log.Logf}
+	sys := system.Logged{System: a.sys(), Logf: log.Logf}
 	ctl := a.NewController(sys, log.Logf)
-	release := remoteup.Defaults(system.Real{}, a.Version)
-	host := &mgmt.RouterHost{Ctl: ctl, Sys: system.Real{}, Log: func(n int) []string { return log.Last(n) }, Release: &release}
-	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: mgmt.DefaultPaths(), Logf: log.Logf, Version: a.Version, Node: ctl.Ts}
+	release := a.release()
+	host := &mgmt.RouterHost{Ctl: ctl, Sys: a.sys(), Log: func(n int) []string { return log.Last(n) }, Release: &release}
+	if a.Platform != nil {
+		host.Platform = a.Platform(sys, ctl)
+	}
+	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: a.mgmtPaths(), Logf: log.Logf, Version: a.Version, Node: ctl.Ts, Caps: a.Caps}
 	// Giving GL's tethering back restarts GL's Tailscale, which carries the management connection: the server is told.
 	ctl.Usb.OnHandBack = func() {
 		agent.Notify("router.reconnecting", map[string]any{"reason": "tethering", "expectedS": 60,
 			"message": "handing the HaLow board back to GL's tethering: GL restarts its Tailscale (the management connection reconnects)"})
 	}
-	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: "/var/run/segapd", Mgmt: agent, Release: release}
+	d := &daemon.Daemon{Ctl: ctl, Log: log, Path: paths.Socket, HTTPPort: *httpPort, RunDir: a.RunDir, Mgmt: agent, Release: release, OnTick: a.OnTick}
+	if a.Extra != nil {
+		d.Extra = a.Extra(sys, ctl)
+	}
+	if a.Web != nil {
+		if err := a.Web(ctx, d); err != nil {
+			// Not fatal: SegAP and the command line work without it.
+			log.Logf("web: %v", err)
+		}
+	}
 	if err := d.Run(ctx); err != nil {
 		stderrf("segapd: %v", err)
 		return 1
@@ -194,7 +258,7 @@ func fail(err error) int {
 }
 
 func (a *App) localController() *apply.Controller {
-	return a.NewController(system.Real{}, stderrf)
+	return a.NewController(a.sys(), stderrf)
 }
 
 func (a *App) cmdCtl(args []string) int {
@@ -238,15 +302,15 @@ func (a *App) notRunning(method string, params json.RawMessage, timeout time.Dur
 	switch method {
 	case "status":
 		st := status.NotRunning()
-		us := usb.OfflineStatus(system.Real{}, fileConfig(paths))
+		us := a.localController().Usb.Offline(fileConfig(paths))
 		st.Usb = &us
-		info := ts.New(system.Real{}, ts.DefaultPaths(), nil).Info(fileConfig(paths), false)
+		info := ts.New(a.sys(), a.tsPaths(), nil).Info(fileConfig(paths), false)
 		st.Tailscale = &info
 		return marshal(st, nil)
 	case "usb_status":
-		return marshal(usb.OfflineStatus(system.Real{}, fileConfig(paths)), nil)
+		return marshal(a.localController().Usb.Offline(fileConfig(paths)), nil)
 	case "ts_info":
-		return marshal(ts.New(system.Real{}, ts.DefaultPaths(), nil).Info(fileConfig(paths), true), nil)
+		return marshal(ts.New(a.sys(), a.tsPaths(), nil).Info(fileConfig(paths), true), nil)
 	case "usb_console":
 		var in struct {
 			Serial string `json:"serial"`
@@ -257,7 +321,7 @@ func (a *App) notRunning(method string, params json.RawMessage, timeout time.Dur
 				return nil, err
 			}
 		}
-		return marshal(usb.New(system.Real{}, paths.Usb, nil).ConsoleLine(in.Serial, in.Line))
+		return marshal(usb.New(a.sys(), paths.Usb, nil).ConsoleLine(in.Serial, in.Line))
 	case "config-get":
 		return marshal(apply.ConfigGetLocal(a.localController()))
 	case "validate":
@@ -291,22 +355,22 @@ func (a *App) notRunning(method string, params json.RawMessage, timeout time.Dur
 	case "stop":
 		return marshal(map[string]bool{"ok": true}, a.localController().Stop(true))
 	case "mgmt_status":
-		return marshal(mgmt.OfflineStatus(system.Real{}, mgmt.DefaultPaths()), nil)
+		return marshal(mgmt.OfflineStatus(a.sys(), a.mgmtPaths()), nil)
 	case "upgrade_release", "upgrade_releases", "upgrade_status":
-		res, _, err := daemon.HandleRelease(system.Real{}, remoteup.Defaults(system.Real{}, a.Version), method, params, true)
+		res, _, err := daemon.HandleRelease(a.sys(), a.release(), method, params, true)
 		return marshal(res, err)
 	case "upgrade":
-		res, _, err := daemon.HandleUpgrade(system.Real{}, upgrade.DefaultPaths(), method, params)
+		res, _, err := daemon.HandleUpgrade(a.sys(), upgrade.DefaultPaths(), method, params)
 		return marshal(res, err)
 	case "mgmt_disconnect", "mgmt_remove":
 		// Without the daemon nothing is connected: the enrollment file only.
-		st := &mgmt.Store{Sys: system.Real{}, File: mgmt.DefaultPaths().Settings}
+		st := &mgmt.Store{Sys: a.sys(), File: a.mgmtPaths().Settings}
 		if method == "mgmt_remove" {
 			return marshal(map[string]bool{"ok": true}, st.Clear())
 		}
 		s := st.Load()
 		if s == nil {
-			return nil, errors.New("this router is not enrolled with a management server")
+			return nil, errors.New("this " + config.DeviceWord + " is not enrolled with a management server")
 		}
 		s.Enabled = false
 		return marshal(map[string]bool{"ok": true}, st.Save(s))
@@ -345,9 +409,9 @@ func (a *App) cmdStop() int {
 	paths := a.Paths
 	_, err := daemon.Call(paths.Socket, "teardown", nil, 180*time.Second)
 	if errors.Is(err, daemon.ErrNotRunning) {
-		s := system.Real{}
-		terr := ts.Cleanup(s, ts.DefaultPaths(), stderrf)
-		ts.RouterCleanup(s, stderrf)
+		s := a.sys()
+		terr := ts.Cleanup(s, a.tsPaths(), stderrf)
+		ts.RouterCleanupAt(s, a.tsPaths(), stderrf)
 		uerr := usb.Cleanup(s, paths.Usb, true, stderrf)
 		err = a.localController().Engine.Stop()
 		if err == nil {
@@ -458,7 +522,8 @@ func cmdRender(args []string) int {
 // OutputNames are every file render may write (stale ones are removed).
 var OutputNames = []string{"uci.batch", "dnsmasq.conf", "segap.nft", "commands.sh", "usb.sh", "ts.sh", "warnings.txt", "problems.txt"}
 
-// WriteOutputs writes the render files into dir and removes outputs of an earlier render that are not in files.
+// WriteOutputs writes the render files into dir (another backend's plan has more than OutputNames) and removes outputs
+// of an earlier render that are not in files.
 func WriteOutputs(dir string, files map[string]string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -471,6 +536,14 @@ func WriteOutputs(dir string, files map[string]string) error {
 			continue
 		}
 		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	for n, content := range files {
+		if slices.Contains(OutputNames, n) {
+			continue // written
+		}
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(content), 0o644); err != nil {
 			return err
 		}
 	}
@@ -493,7 +566,7 @@ func (a *App) cmdUpgrade(args []string) int {
 	res, err := daemon.Call(a.Paths.Socket, "upgrade", params, 60*time.Second)
 	if errors.Is(err, daemon.ErrNotRunning) {
 		var v any
-		if v, _, err = daemon.HandleUpgrade(system.Real{}, upgrade.DefaultPaths(), "upgrade", params); err == nil {
+		if v, _, err = daemon.HandleUpgrade(a.sys(), upgrade.DefaultPaths(), "upgrade", params); err == nil {
 			res, _ = json.Marshal(v)
 		}
 	}
@@ -531,8 +604,7 @@ echo "no result after 20 minutes: see $1" >&2
 exit 1`
 
 func (a *App) cmdSysinfo() int {
-	s := system.Real{}
-	si, err := system.CollectSysInfo(s, apply.LoadRadioOrig(s, a.Paths.RadioOrigFile))
+	si, err := a.localController().Collect()
 	if err != nil {
 		stderrf("%v", err)
 		return 1

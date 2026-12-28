@@ -160,7 +160,7 @@ func (m *Manager) GC(cfg *config.Config) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.storage == nil {
-		m.storage = FindStorage(m.Sys, cfg.TailscaleStorage(), m.Paths.Mnt)
+		m.storage = m.Paths.storage(m.Sys, cfg.TailscaleStorage())
 	}
 	return m.gcLocked(cfg, m.Now())
 }
@@ -535,12 +535,12 @@ func (m *Manager) Info(cfg *config.Config, detect bool) Info {
 	detecting := m.detecting
 	rn := m.routerStatusLocked()
 	m.mu.Unlock()
-	st := FindStorage(m.Sys, storageCfg, m.Paths.Mnt)
+	st := m.Paths.storage(m.Sys, storageCfg)
 	if st != nil && st.Error == "" {
 		st.FreeMB = FreeMB(m.Sys, st.Path)
 	}
 	var b *Binary
-	if fb := FindBinary(m.Sys, st); fb != nil {
+	if fb := m.Paths.binary(m.Sys, st); fb != nil {
 		switch {
 		case known != nil && known.Daemon == fb.Daemon && known.CLI == fb.CLI && (fb.Version == "" || fb.Version == known.Version):
 			c := *known

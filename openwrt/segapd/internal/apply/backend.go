@@ -17,15 +17,19 @@ type Backend interface {
 	Collect(e *Engine) (*render.SysInfo, error)
 	// AdaptSysInfo changes the facts before the renderer gets them.
 	AdaptSysInfo(c *config.Config, si *render.SysInfo)
-	// Compile completes the rendered plan and may add Problems and Warnings to it.
+	// Compile completes the rendered plan and may add Problems and Warnings to it. Both see a copy of the facts the
+	// controller keeps: si.Suspended is empty when AdaptSysInfo gets them.
 	Compile(c *config.Config, si *render.SysInfo, p *render.Plan)
 	// RefreshUplinks updates si's interfaces and says whether something changed. pinned: the uplinks networks name.
 	RefreshUplinks(si *render.SysInfo, pinned []string) bool
 	// RefreshRadios updates si's radios and says whether something changed.
 	RefreshRadios(si *render.SysInfo) bool
 
-	// The platform's own settings, as part of apply and rollback.
-	Checkpoint(e *Engine, next json.RawMessage) error // keep the old ones, write the new ones (next may be empty)
+	// The platform's own settings, as part of apply and rollback. Checkpoint keeps the old ones and writes the new ones
+	// (next may be empty: nothing changes, but Restore must still find the old ones). It runs before the config is
+	// checked, so it only writes files; Before puts them in force. Restore writes the old ones back: after a rollback,
+	// and when the config is refused.
+	Checkpoint(e *Engine, next json.RawMessage) error
 	Restore(e *Engine) error
 
 	// Steps of an apply, in this order.
@@ -51,7 +55,8 @@ type Backend interface {
 	StopFirewall(e *Engine) error
 	StopLast(e *Engine) error // after everything else of SegAP's is gone
 
-	// Ensure is the periodic repair, once a second while SegAP runs (tick counts the seconds).
+	// Ensure is the periodic repair, once a second while SegAP runs (tick counts the seconds). tick 0: nothing to
+	// repair, only the verdict is asked (a change was just confirmed).
 	Ensure(e *Engine, tick int) Verdict
 	// Stations are the devices on SegAP's access points.
 	Stations(e *Engine, p *render.Plan) Stations
@@ -62,6 +67,7 @@ type Verdict struct {
 	Do      string // "" | "rollback" | "stop" | "rerender"
 	Reason  string // for the log, the GUI and the server
 	Guarded bool   // the guard's window is still open: a confirmed change stays reversible
+	Left    int    // seconds until it closes, for the page
 }
 
 // Stations is what SegAP's access points report.

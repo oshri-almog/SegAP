@@ -67,6 +67,17 @@ type Report struct {
 	Warnings         []string `json:"warnings,omitempty"`
 }
 
+// Cause is why a plan is applied: only the user's changes are guarded by a checkpoint, and a backend may treat its
+// own follow-ups (an uplink that moved) differently from them.
+type Cause string
+
+const (
+	CauseStart   Cause = "start"   // the saved config, from a stopped state
+	CauseApply   Cause = "apply"   // a changed config (Checkpoint ran before it)
+	CauseRestore Cause = "restore" // the config before a change that failed or was undone (Restore ran before it)
+	CauseUpdate  Cause = "update"  // the running config again: an uplink, a radio, a board or a node changed
+)
+
 // Engine applies plans.
 type Engine struct {
 	Sys   system.System
@@ -74,6 +85,8 @@ type Engine struct {
 	Logf  func(format string, a ...any)
 	// OS is what the steps do on this kind of device (backend.go); nil: OpenWrt.
 	OS Backend
+	// Cause is why the plan at hand is applied (the controller sets it before Apply).
+	Cause Cause
 
 	applied   *render.Plan // nil: unknown (after a reboot or a failure): the next apply looks at the router
 	leaseFile string
@@ -242,7 +255,7 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 	newBridge := map[string]bool{}
 	for _, b := range n.Bridges {
 		pb, had := prevBr[b.Name]
-		if had && pb.Addr == b.Addr {
+		if had && pb.Addr == b.Addr && pb.ProxyArp == b.ProxyArp {
 			continue
 		}
 		rep.Changed = true
@@ -251,6 +264,11 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 		}
 		if err := e.bridgeUp(b, pb.Addr, had); err != nil {
 			return rep, err
+		}
+		if b.ProxyArp || pb.ProxyArp {
+			if err := e.Write("/proc/sys/net/ipv4/conf/"+b.Name+"/proxy_arp_pvlan", b01(b.ProxyArp)); err != nil {
+				return rep, err
+			}
 		}
 	}
 
@@ -538,6 +556,40 @@ func (e *Engine) syncRules(prev, n *render.Plan, rep *Report) error {
 	return nil
 }
 
+// EnsureRules puts back the plan's ip rules something deleted. (A Linux backend calls it: NetworkManager and VPNs
+// change rules there. Nothing on a router does, and the command costs on a small one.)
+func (e *Engine) EnsureRules() {
+	if e.applied == nil || len(e.applied.Rules) == 0 {
+		return
+	}
+	out, err := e.Sys.Query("ip", "-4", "rule", "show")
+	if err != nil {
+		return
+	}
+	have := map[string]bool{}
+	for _, r := range system.ParseIPRules(out) {
+		have[ruleKey(render.Rule{Pref: r.Pref, To: r.To, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress})] = true
+	}
+	for _, r := range e.applied.Rules {
+		if have[ruleKey(r)] {
+			continue
+		}
+		e.Logf("ip rule %d is gone: adding it again", r.Pref)
+		if err := e.Run([]string{"File exists"}, append([]string{"ip", "rule", "add"}, r.Args()...)...); err != nil {
+			e.Logf("ip rule: %v", err)
+		}
+	}
+}
+
+// FlushConnections drops the tracked connections from ip. OpenWrt's kernel flushes an address's connections when it
+// is written to /proc/net/nf_conntrack; elsewhere conntrack(8) does it.
+func (e *Engine) FlushConnections(ip string) error {
+	if e.backend().Name() == "openwrt" && e.Sys.WriteFile("/proc/net/nf_conntrack", []byte(ip)) == nil {
+		return nil
+	}
+	return e.Run([]string{"0 flow entries"}, "conntrack", "-D", "-s", ip)
+}
+
 func routeOf(p *render.Plan, table int) *render.Route {
 	for i := range p.Routes {
 		if p.Routes[i].Table == table {
@@ -701,6 +753,14 @@ func (e *Engine) syncAntiSpoof(p *render.Plan, force bool) error {
 	return e.backend().Leases(e, p, elems)
 }
 
+// ReloadNft loads SegAP's table again, with the leases of now in its sets.
+func (e *Engine) ReloadNft() error {
+	if e.applied == nil || e.applied.Nft == "" {
+		return nil
+	}
+	return e.loadNft(e.applied, false)
+}
+
 // EnsureNft reloads SegAP's table if something removed it (a `fw4 restart`, a `nft flush ruleset`).
 func (e *Engine) EnsureNft() {
 	p := e.applied
@@ -745,7 +805,7 @@ func ownRule(r system.IPRule) bool {
 	inRange := (r.Pref >= render.MainPrefFirst && r.Pref <= render.MainPrefLast) || (r.Pref >= render.PrefFirst && r.Pref <= render.PrefLast)
 	local := r.Pref >= render.LocalPrefFirst && r.Pref <= render.LocalPrefLast && r.Iif == "" && r.To != "" && r.Table == "main"
 	link := r.Pref == render.TsUsbPref && r.Iif != "" && r.To == render.TsTailnet && r.Table == render.TsMainTable
-	return local || link || (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
+	return local || link || render.OwnMainRule(r.Pref, r.Iif) || (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
 }
 
 // ownTable: a pinned group's table (the Tailscale nodes' exit tables belong to the package ts, which sets their

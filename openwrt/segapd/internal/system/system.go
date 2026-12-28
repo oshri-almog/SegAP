@@ -48,6 +48,11 @@ type System interface {
 // Real runs on the router.
 type Real struct {
 	Timeout time.Duration
+	// Private are more path prefixes ("/run/segap/") whose files only root may read.
+	Private []string
+	// SyncDir: a settings file's folder is synced after the file is replaced, so that a power cut can't bring the old
+	// one back (needed on ext4; the routers' flash filesystems keep the order).
+	SyncDir bool
 }
 
 func (r Real) timeout() time.Duration {
@@ -112,7 +117,7 @@ func writeSync(path string, data []byte, mode os.FileMode, flush bool) error {
 	return err
 }
 
-func (Real) WriteFile(path string, data []byte) error {
+func (r Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/") {
 		return os.WriteFile(path, data, 0o644)
 	}
@@ -126,6 +131,11 @@ func (Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/etc/segap/") || strings.HasPrefix(path, "/var/run/segap/") {
 		mode = 0o600
 	}
+	for _, p := range r.Private {
+		if strings.HasPrefix(path, p) {
+			mode = 0o600
+		}
+	}
 	// hostapd's password and VLAN lists: hostapd runs as the user network (as root on an older OpenWrt).
 	gid := -1
 	if strings.HasPrefix(path, "/etc/segap-wifi/") {
@@ -136,7 +146,8 @@ func (Real) WriteFile(path string, data []byte) error {
 	}
 	tmp := path + ".tmp"
 	// The settings are on the flash before they replace the old ones: a power cut would leave an empty file otherwise.
-	if err := writeSync(tmp, data, mode, strings.HasPrefix(path, "/etc/segap/")); err != nil {
+	settings := strings.HasPrefix(path, "/etc/segap/")
+	if err := writeSync(tmp, data, mode, settings); err != nil {
 		return err
 	}
 	if gid >= 0 {
@@ -147,7 +158,22 @@ func (Real) WriteFile(path string, data []byte) error {
 	if err := os.Chmod(tmp, mode); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if settings && r.SyncDir {
+		return syncDir(filepath.Dir(path))
+	}
+	return nil
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // groupID is a group's number from /etc/group, -1 when there is none.

@@ -304,7 +304,7 @@ func (m *Manager) Pair(serial string, plan PairPlan) (*PairOutcome, error) {
 	}
 	m.mu.Lock()
 	if m.scan.Board(s) == nil {
-		m.scan = ScanUSB(m.Sys)
+		m.scan = m.scanUSB()
 	}
 	b := m.scan.Board(s)
 	key := s
@@ -315,7 +315,7 @@ func (m *Manager) Pair(serial string, plan PairPlan) (*PairOutcome, error) {
 	}
 	m.mu.Unlock()
 	if b == nil || b.Tty == "" {
-		return nil, &PairError{Code: "unavailable", Message: "no board " + s + " with a USB console on this router"}
+		return nil, &PairError{Code: "unavailable", Message: "no board " + s + " with a USB console on this " + config.DeviceWord}
 	}
 	var out *PairOutcome
 	err := m.runOp(key, "Preparing the board for management... (it restarts, about 15 s)", func() error {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -207,7 +208,7 @@ func (m *Manager) RouterReady() (bool, string) {
 	if s.State == "Running" {
 		return true, ""
 	}
-	why := "the router's Tailscale is " + s.State
+	why := "the " + config.DeviceWord + "'s Tailscale is " + s.State
 	if s.Error != "" {
 		why += ": " + s.Error
 	}
@@ -227,10 +228,10 @@ func (m *Manager) RouterPossible() (why string, own bool) {
 		return o, true
 	}
 	m.mu.Unlock()
-	st := FindStorage(m.Sys, want, m.Paths.Mnt)
+	st := m.Paths.storage(m.Sys, want)
 	switch {
 	case st == nil:
-		return "the router's Tailscale needs SegAP storage: an SD card or USB drive with a folder \"segap\"", false
+		return "the " + config.DeviceWord + "'s Tailscale needs SegAP storage: an SD card or USB drive with a folder \"segap\"", false
 	case st.Error != "":
 		return st.Error, false
 	case st.NoExec:
@@ -294,7 +295,7 @@ func (m *Manager) routerStatusLocked() *RouterNodeStatus {
 		if s.State == "NeedsLogin" {
 			s.AuthURL = r.st.AuthURL
 			if s.AuthURL == "" {
-				if mm := authURLRe.FindStringSubmatch(m.readText(RouterRunDir + "/up.json")); mm != nil {
+				if mm := authURLRe.FindStringSubmatch(m.readText(m.Paths.routerDir() + "/up.json")); mm != nil {
 					s.AuthURL = mm[1]
 				}
 			}
@@ -348,7 +349,7 @@ func (m *Manager) RouterPass(storageCfg func() string) {
 	b := m.usableBin()
 	switch {
 	case !st.Usable():
-		r.err = "the router's Tailscale needs SegAP storage: an SD card or USB drive with a folder \"segap\""
+		r.err = "the " + config.DeviceWord + "'s Tailscale needs SegAP storage: an SD card or USB drive with a folder \"segap\""
 		if st != nil {
 			r.err = st.Error
 		}
@@ -412,11 +413,11 @@ func (m *Manager) routerAdopt(r *routerNode, now time.Time) {
 	if r.pid > 0 {
 		return
 	}
-	data, err := m.Sys.ReadFile(RouterRunDir + "/pid")
+	data, err := m.Sys.ReadFile(m.Paths.routerDir() + "/pid")
 	if err != nil {
 		return
 	}
-	if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(m.Sys, pid, RouterSocket) {
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(m.Sys, pid, m.Paths.routerSocket()) {
 		r.pid, r.started = pid, now
 		if m.bin != nil {
 			r.daemon = m.bin.Daemon
@@ -453,9 +454,10 @@ func (m *Manager) scanOwnTailscale(r *routerNode, now time.Time) string {
 		case probeArgs(argv[1:]):
 			// A look at the binary (SegAP's own Detect runs `tailscaled --help`), not a daemon: on a slow router
 			// with the binary on a USB drive it runs for minutes.
-		case !strings.Contains(string(data), "/var/run/segap/"):
-			return "the router's own Tailscale runs (tailscaled, pid " + p + ")"
-		case r.pid == 0 && strings.Contains(string(data), "--socket="+RouterSocket):
+		case !strings.Contains(string(data), "/var/run/segap/") && !strings.Contains(string(data), m.Paths.RunDir+"/") &&
+			!strings.Contains(string(data), "--socket="+m.Paths.routerSocket()):
+			return "the " + config.DeviceWord + "'s own Tailscale runs (tailscaled, pid " + p + ")"
+		case r.pid == 0 && strings.Contains(string(data), "--socket="+m.Paths.routerSocket()):
 			// The router node, its pid file lost: taken over.
 			r.pid, _ = strconv.Atoi(p)
 			r.started = now
@@ -465,7 +467,7 @@ func (m *Manager) scanOwnTailscale(r *routerNode, now time.Time) string {
 		return "the router's own Tailscale is switched on"
 	}
 	if r.pid == 0 && system.Exists(m.Sys, "/sys/class/net/"+render.TsMainIface) {
-		return "the router has a Tailscale interface of its own (tailscale0)"
+		return "the " + config.DeviceWord + " has a Tailscale interface of its own (tailscale0)"
 	}
 	return ""
 }
@@ -488,30 +490,30 @@ func (m *Manager) routerHasStateLocked() bool {
 	}
 	st := m.storage
 	if st == nil || !st.Usable() {
-		st = FindStorage(m.Sys, want, m.Paths.Mnt)
+		st = m.Paths.storage(m.Sys, want)
 	}
 	return st.Usable() && system.Exists(m.Sys, st.Path+"/segap/ts/"+RouterID)
 }
 
 // routerDaemonArgv starts tailscaled in the host namespace (no private /etc: --accept-dns=false keeps it off the
 // router's DNS), its log in RAM.
-func routerDaemonArgv(daemon, stateDir string, noLogs, nftOnly bool) []string {
+func routerDaemonArgv(p Paths, daemon, stateDir string, noLogs, nftOnly bool) []string {
 	q := func(s string) string { return system.ShellLine([]string{s}) }
 	fw := ""
 	if nftOnly {
 		fw = " TS_DEBUG_FIREWALL_MODE=nftables"
 	}
-	s := "export HOME=" + q(RouterRunDir) + " TS_LOGS_DIR=" + q(RouterRunDir) + fw + " && exec " + q(daemon) + " --tun=" + render.TsMainIface +
-		" --statedir=" + q(stateDir) + " --socket=" + q(RouterSocket) + " --port=0"
+	s := "export HOME=" + q(p.routerDir()) + " TS_LOGS_DIR=" + q(p.routerDir()) + fw + " && exec " + q(daemon) + " --tun=" + render.TsMainIface +
+		" --statedir=" + q(stateDir) + " --socket=" + q(p.routerSocket()) + " --port=0"
 	if noLogs {
 		s += " --no-logs-no-support"
 	}
-	return []string{"sh", "-c", s + " >>" + q(RouterRunDir+"/tailscaled.log") + " 2>&1"}
+	return []string{"sh", "-c", s + " >>" + q(p.routerDir()+"/tailscaled.log") + " 2>&1"}
 }
 
 // routerLoginArgs are `tailscale up`'s flags for the router node.
-func routerLoginArgs(cli, hostname string) []string {
-	return []string{cli, "--socket=" + RouterSocket, "up", "--reset", "--hostname=" + hostname, "--accept-dns=false",
+func routerLoginArgs(p Paths, cli, hostname string) []string {
+	return []string{cli, "--socket=" + p.routerSocket(), "up", "--reset", "--hostname=" + hostname, "--accept-dns=false",
 		"--accept-routes=false", "--netfilter-mode=off"}
 }
 
@@ -524,7 +526,7 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 		r.fails, r.nextTry = 0, time.Time{}
 	}
 	if r.pid > 0 {
-		if isNode(m.Sys, r.pid, RouterSocket) {
+		if isNode(m.Sys, r.pid, m.Paths.routerSocket()) {
 			if r.fails > 0 && now.Sub(r.started) >= StableAfter {
 				r.fails = 0
 			}
@@ -541,7 +543,7 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 			delay = BackoffMax
 		}
 		r.nextTry = now.Add(delay)
-		why := exitReason(m.Sys, RouterRunDir+"/tailscaled.log")
+		why := exitReason(m.Sys, m.Paths.routerDir()+"/tailscaled.log")
 		m.Logf("tailscale router: tailscaled exited after %s (%s): restarting in %s", ran.Round(time.Second), why, delay)
 		m.routerDownLocked(r)
 		r.err = "tailscaled exited: " + why
@@ -551,7 +553,7 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 	}
 	mem, memOK := ReadMemory(m.Sys)
 	if memOK && !RouterRAMAllows(mem.EffectiveMB) {
-		msg := fmt.Sprintf("not enough memory for the router's Tailscale: %d MB available%s, it needs about %d MB and %d MB must remain",
+		msg := fmt.Sprintf("not enough memory for the "+config.DeviceWord+"'s Tailscale: %d MB available%s, it needs about %d MB and %d MB must remain",
 			mem.EffectiveMB, mem.swapNote(), NodeMB, RouterReserveMB)
 		if r.refused != msg {
 			m.Logf("tailscale router: %s", msg)
@@ -561,18 +563,18 @@ func (m *Manager) routerDaemonUp(r *routerNode, stateDir string, b *Binary, now 
 	}
 	r.refused = ""
 	r.onSwap = memOK && !RouterRAMAllows(mem.AvailableMB)
-	if err := m.Sys.Exec("mkdir", "-p", RouterRunDir, stateDir); err != nil {
+	if err := m.Sys.Exec("mkdir", "-p", m.Paths.routerDir(), stateDir); err != nil {
 		r.err, r.nextTry = "can't make the router node's folders: "+err.Error(), now.Add(NetRetry)
 		return false
 	}
-	_ = m.Sys.Remove(RouterRunDir + "/tailscaled.log")
-	_ = m.Sys.Remove(RouterSocket)
-	pid, err := m.Sys.Spawn(routerDaemonArgv(b.Daemon, stateDir, b.NoLogs, NftOnly(m.Sys))...)
+	_ = m.Sys.Remove(m.Paths.routerDir() + "/tailscaled.log")
+	_ = m.Sys.Remove(m.Paths.routerSocket())
+	pid, err := m.Sys.Spawn(routerDaemonArgv(m.Paths, b.Daemon, stateDir, b.NoLogs, m.Paths.nftOnly(m.Sys))...)
 	if err != nil {
 		r.err, r.nextTry = "can't start tailscaled: "+err.Error(), now.Add(NetRetry)
 		return false
 	}
-	_ = m.Sys.WriteFile(RouterRunDir+"/pid", []byte(strconv.Itoa(pid)+"\n"))
+	_ = m.Sys.WriteFile(m.Paths.routerDir()+"/pid", []byte(strconv.Itoa(pid)+"\n"))
 	r.pid, r.daemon, r.started, r.err = pid, b.Daemon, now, ""
 	r.st, r.prefs, r.probeAt, r.upPid, r.setAt = nil, nil, time.Time{}, 0, time.Time{}
 	m.Logf("tailscale router: tailscaled %s started (pid %d) as %s, state in %s", b.Version, pid, r.hostname, stateDir)
@@ -610,22 +612,22 @@ func (m *Manager) routerRulesLocked(r *routerNode, on bool) {
 // routerDownLocked stops the router node's tailscaled and `tailscale up` and removes its rules and run files; its
 // state stays.
 func (m *Manager) routerDownLocked(r *routerNode) {
-	if r.upPid > 0 && isNode(m.Sys, r.upPid, RouterSocket) {
+	if r.upPid > 0 && isNode(m.Sys, r.upPid, m.Paths.routerSocket()) {
 		_ = m.Sys.Exec("kill", strconv.Itoa(r.upPid))
 	}
 	pid := r.pid
 	if pid == 0 {
-		if data, err := m.Sys.ReadFile(RouterRunDir + "/pid"); err == nil {
+		if data, err := m.Sys.ReadFile(m.Paths.routerDir() + "/pid"); err == nil {
 			pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
 		}
 	}
-	if pid > 0 && isNode(m.Sys, pid, RouterSocket) {
-		killWait(m.Sys, pid, RouterSocket, m.sleep)
+	if pid > 0 && isNode(m.Sys, pid, m.Paths.routerSocket()) {
+		killWait(m.Sys, pid, m.Paths.routerSocket(), m.sleep)
 	}
 	r.rules = true // looked at again: deleted if there
 	m.routerRulesLocked(r, false)
-	if system.Exists(m.Sys, RouterRunDir) {
-		_ = m.Sys.Exec("rm", "-rf", RouterRunDir)
+	if system.Exists(m.Sys, m.Paths.routerDir()) {
+		_ = m.Sys.Exec("rm", "-rf", m.Paths.routerDir())
 	}
 	r.pid, r.upPid, r.keyFile, r.st, r.prefs, r.probing, r.op = 0, 0, false, nil, nil, false, ""
 	r.gen++
@@ -636,14 +638,19 @@ func (m *Manager) routerDownLocked(r *routerNode) {
 func (m *Manager) RouterShutdown() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if r := &m.router; r.pid > 0 || system.Exists(m.Sys, RouterRunDir) {
+	if r := &m.router; r.pid > 0 || system.Exists(m.Sys, m.Paths.routerDir()) {
 		m.routerDownLocked(r)
 	}
 }
 
 // RouterCleanup stops a router node from what the router holds (without the daemon: `segapd stop`).
 func RouterCleanup(s system.System, logf func(string, ...any)) {
-	m := New(s, DefaultPaths(), logf)
+	RouterCleanupAt(s, DefaultPaths(), logf)
+}
+
+// RouterCleanupAt is RouterCleanup where the files are elsewhere.
+func RouterCleanupAt(s system.System, p Paths, logf func(string, ...any)) {
+	m := New(s, p, logf)
 	m.routerDownLocked(&m.router)
 }
 
@@ -656,12 +663,12 @@ func (m *Manager) routerProbe(r *routerNode, now time.Time) {
 	m.Go(func() {
 		var st *Status
 		var pr *Prefs
-		data, err := m.Local.Get(RouterSocket, "/localapi/v0/status?peers=false")
+		data, err := m.Local.Get(m.Paths.routerSocket(), "/localapi/v0/status?peers=false")
 		if err == nil {
 			st, err = ParseStatus(data)
 		}
 		if err == nil {
-			if pd, perr := m.Local.Get(RouterSocket, "/localapi/v0/prefs"); perr == nil {
+			if pd, perr := m.Local.Get(m.Paths.routerSocket(), "/localapi/v0/prefs"); perr == nil {
 				pr, _ = ParsePrefs(pd)
 			}
 		}
@@ -690,14 +697,14 @@ func (m *Manager) routerProbe(r *routerNode, now time.Time) {
 // routerSession signs the node in: with the enrollment's key while it is valid, else `tailscale up` with a login
 // link (the status shows it). Once it runs, its name and --accept-dns=false are kept.
 func (m *Manager) routerSession(r *routerNode, stateDir string, b *Binary, now time.Time) {
-	upAlive := r.upPid > 0 && isNode(m.Sys, r.upPid, RouterSocket)
+	upAlive := r.upPid > 0 && isNode(m.Sys, r.upPid, m.Paths.routerSocket())
 	if r.keyFile && (now.After(r.keyFileUntil) || !upAlive) {
-		_ = m.Sys.Remove(RouterRunDir + "/authkey")
+		_ = m.Sys.Remove(m.Paths.routerDir() + "/authkey")
 		r.keyFile = false
 	}
 	if r.key != "" && now.After(r.keyUntil) {
 		r.key = ""
-		r.err = "the enrollment's Tailscale key expired before the router's Tailscale signed in: sign it in with its login link, or enroll again"
+		r.err = "the enrollment's Tailscale key expired before the " + config.DeviceWord + "'s Tailscale signed in: sign it in with its login link, or enroll again"
 		m.Logf("tailscale router: the enrollment's key expired unused (it was forgotten)")
 	}
 	st := r.st
@@ -712,11 +719,11 @@ func (m *Manager) routerSession(r *routerNode, stateDir string, b *Binary, now t
 		if upAlive || r.keyFile || (!r.upAt.IsZero() && now.Sub(r.upAt) < UpRetry) {
 			return
 		}
-		out := RouterRunDir + "/up.json"
-		argv := routerLoginArgs(b.CLI, r.hostname)
+		out := m.Paths.routerDir() + "/up.json"
+		argv := routerLoginArgs(m.Paths, b.CLI, r.hostname)
 		r.upAt = now
 		if r.key != "" {
-			pid, err := m.spawnKeyLogin(argv, r.key, RouterRunDir+"/authkey", out, b)
+			pid, err := m.spawnKeyLogin(argv, r.key, m.Paths.routerDir()+"/authkey", out, b)
 			if err != nil {
 				r.opErr = Redact(err.Error(), r.key)
 				return
@@ -749,9 +756,9 @@ func (m *Manager) routerSession(r *routerNode, stateDir string, b *Binary, now t
 			return
 		}
 		r.op, r.setAt = "set", now
-		gen, argv := r.gen, []string{b.CLI, "--socket=" + RouterSocket, "set", "--hostname=" + r.hostname, "--accept-dns=false"}
+		gen, argv := r.gen, []string{b.CLI, "--socket=" + m.Paths.routerSocket(), "set", "--hostname=" + r.hostname, "--accept-dns=false"}
 		if r.hostname == "" { // a host name not known (a restart with an older mgmt.json): the node's own stays
-			argv = []string{b.CLI, "--socket=" + RouterSocket, "set", "--accept-dns=false"}
+			argv = []string{b.CLI, "--socket=" + m.Paths.routerSocket(), "set", "--accept-dns=false"}
 		}
 		m.Go(func() {
 			err := m.Sys.Exec(argv...)
@@ -798,7 +805,7 @@ func (m *Manager) routerRemovalPass(r *routerNode, st *Storage, stateDir string,
 		return
 	}
 	r.op = "logout"
-	gen, argv := r.gen, []string{b.CLI, "--socket=" + RouterSocket, "logout"}
+	gen, argv := r.gen, []string{b.CLI, "--socket=" + m.Paths.routerSocket(), "logout"}
 	m.Go(func() {
 		err := m.Sys.Exec(argv...)
 		m.mu.Lock()
@@ -840,7 +847,7 @@ func (m *Manager) routerHousekeeping(r *routerNode, now time.Time) {
 	}
 	if now.Sub(r.logAt) >= time.Minute {
 		r.logAt = now
-		log := RouterRunDir + "/tailscaled.log"
+		log := m.Paths.routerDir() + "/tailscaled.log"
 		if out, err := m.Sys.Query("wc", "-c", log); err == nil {
 			if size, err := strconv.Atoi(strings.Fields(out + " 0")[0]); err == nil && size > LogMax {
 				_ = m.Sys.Exec("sh", "-c", ": > "+system.ShellLine([]string{log}))

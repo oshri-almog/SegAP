@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 )
 
 // Firmware images from the server (server/PROTOCOL.md "Firmware images from the server", cap node.blob): the server
@@ -207,7 +209,7 @@ func (s *BlobStore) Put(p *BlobPut) (int64, bool, error) {
 			return 0, false, &OpError{Code: CodeInvalid, Message: fmt.Sprintf("blob %s starts at offset 0", p.ID), Details: map[string]any{"received": 0}}
 		}
 		if len(s.blobs) >= MaxBlobs {
-			return 0, false, &OpError{Code: CodeBusy, Message: fmt.Sprintf("this router holds %d firmware images already: drop one first", MaxBlobs)}
+			return 0, false, &OpError{Code: CodeBusy, Message: fmt.Sprintf("this "+config.DeviceWord+" holds %d firmware images already: drop one first", MaxBlobs)}
 		}
 		dir := DefaultBlobDir
 		if s.Dir != nil {
@@ -276,7 +278,7 @@ func (s *BlobStore) openBlob(id string) (*os.File, int64, func(), error) {
 	defer s.mu.Unlock()
 	b := s.blobs[id]
 	if b == nil {
-		return nil, 0, nil, invalid("bodyBlob: no blob %s on this router", clip(id, 64))
+		return nil, 0, nil, invalid("bodyBlob: no blob %s on this "+config.DeviceWord, clip(id, 64))
 	}
 	if !b.complete {
 		return nil, 0, nil, invalid("bodyBlob: blob %s isn't complete (%d of %d bytes)", id, b.received, b.size)

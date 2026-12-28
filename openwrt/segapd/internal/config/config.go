@@ -52,6 +52,7 @@ type Group struct {
 	// Router fields: nil when absent.
 	Uplink       *string // "auto" or a netifd interface name (wan, wwan, tethering, modem_*), or "usb:<linkId>" (P2)
 	UplinkStrict *bool   // when the pinned uplink is down: no internet (true) or the router's main route (false)
+	UplinkLan    *bool   // may reach the private networks behind the uplink; nil: the platform's default (yes on a router)
 }
 
 // UplinkName is the group's uplink choice, "auto" when not set.
@@ -64,6 +65,14 @@ func (g *Group) UplinkName() string {
 
 // Strict reports uplinkStrict.
 func (g *Group) Strict() bool { return g.UplinkStrict != nil && *g.UplinkStrict }
+
+// MayReachUplinkLan reports uplinkLan, with def for a config that doesn't say.
+func (g *Group) MayReachUplinkLan(def bool) bool {
+	if g.UplinkLan == nil {
+		return def
+	}
+	return *g.UplinkLan
+}
 
 // CIDR is the group's subnet ("" if the gateway is not valid).
 func (g *Group) CIDR() string { return CIDR(g.Gateway, g.Prefix) }
@@ -313,6 +322,14 @@ func groupFromObj(g obj, problems *[]Problem, i int) *Group {
 			gr.UplinkStrict = &b
 		}
 	}
+	if g.has("uplinkLan") {
+		if kind(g["uplinkLan"]) != 'b' {
+			*problems = append(*problems, Problem{fmt.Sprintf("groups[%d].uplinkLan", i), "uplinkLan must be true or false"})
+		} else {
+			b := g.boolean("uplinkLan", false)
+			gr.UplinkLan = &b
+		}
+	}
 	return gr
 }
 
@@ -464,6 +481,11 @@ func (g *Group) toObj() obj {
 		o.set("uplinkStrict", *g.UplinkStrict)
 	} else {
 		delete(o, "uplinkStrict")
+	}
+	if g.UplinkLan != nil {
+		o.set("uplinkLan", *g.UplinkLan)
+	} else {
+		delete(o, "uplinkLan")
 	}
 	return o
 }

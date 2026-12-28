@@ -43,7 +43,15 @@ func (*OpenWrt) Collect(e *Engine) (*render.SysInfo, error) {
 
 func (*OpenWrt) AdaptSysInfo(*config.Config, *render.SysInfo) {}
 
-func (*OpenWrt) Compile(*config.Config, *render.SysInfo, *render.Plan) {}
+// Compile: the rendered sections are what a router runs. uplinkLan can't be switched off there.
+func (*OpenWrt) Compile(c *config.Config, _ *render.SysInfo, p *render.Plan) {
+	for _, g := range c.Groups {
+		if g.Enabled && g.Internet && !g.MayReachUplinkLan(true) {
+			p.Warnings = append(p.Warnings, g.Name+": \"May reach the home network\" is off, but a router can't keep a network away from "+
+				"the networks behind its uplink: it reaches them")
+		}
+	}
+}
 
 // RefreshUplinks: the firewall's zones name the uplinks, so only the pinned networks' tables follow them.
 func (o *OpenWrt) RefreshUplinks(si *render.SysInfo, pinned []string) bool {
@@ -358,7 +366,7 @@ func (o *OpenWrt) StopLast(e *Engine) error {
 
 // Ensure: a radio whose setup failed is brought up again (every 10 s).
 func (*OpenWrt) Ensure(e *Engine, tick int) Verdict {
-	if tick%10 == 0 {
+	if tick > 0 && tick%10 == 0 {
 		e.EnsureWifi()
 	}
 	return Verdict{}
@@ -688,7 +696,7 @@ func (e *Engine) wireless(n *render.Plan) error {
 // radio back puts its options back in that order and `uci show wireless` is as before, byte for byte. The controller
 // calls it before an apply (the golden commands.sh, an apply on a router where SegAP isn't set up, stays as it is).
 func (e *Engine) NoteRadioOrder(n *render.Plan) {
-	if len(n.RadioOrig) == 0 || e.Paths.RadioOrderFile == "" {
+	if e.backend().Name() != "openwrt" || len(n.RadioOrig) == 0 || e.Paths.RadioOrderFile == "" {
 		return
 	}
 	known := e.loadRadioOrig()

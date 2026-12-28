@@ -81,6 +81,11 @@ type Daemon struct {
 	Mgmt *mgmt.Agent
 	// Release is the upgrade from a release (upgrade_release, upgrade_releases, upgrade_status).
 	Release remoteup.Options
+	// Extra answers a platform's own methods (ok: it did). It is asked before the release and .ipk handlers, so it can
+	// also take those over.
+	Extra func(method string, p json.RawMessage) (res any, ok bool, err error)
+	// OnTick runs after every maintenance tick, once a second (a sign of life for a service manager).
+	OnTick func()
 
 	token string
 }
@@ -175,6 +180,11 @@ func (d *Daemon) Handle(req Request) (any, error) {
 		}
 		if res, ok, err := d.handleMgmt(m, p); ok {
 			return res, err
+		}
+		if d.Extra != nil {
+			if res, ok, err := d.Extra(m, p); ok {
+				return res, err
+			}
 		}
 		if res, ok, err := HandleRelease(d.Ctl.Sys, d.Release, m, p, false); ok {
 			return res, err
@@ -530,6 +540,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 				return
 			case <-t.C:
 				d.Ctl.Tick()
+				if d.OnTick != nil {
+					d.OnTick()
+				}
 			}
 		}
 	}()
