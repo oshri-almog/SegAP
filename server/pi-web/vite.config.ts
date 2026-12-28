@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { type Plugin, defineConfig, runnerImport } from "vite";
+import { type Plugin, type ProxyOptions, defineConfig, runnerImport } from "vite";
 
 // Only what this file reads from Node (the tsconfig has browser types only).
 declare const process: { env: Record<string, string | undefined> };
@@ -9,6 +9,17 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 /** The segapd that `npm run dev` talks to: a Pi (its certificate is self-signed), e.g. SEGAP_PI=https://raspberrypi.local:8443. */
 const PI = process.env["SEGAP_PI"] ?? "https://127.0.0.1:8443";
+
+/** `npm run dev`'s way to it. segapd refuses a POST from another origin (PI-DESIGN.md, 9.3), and changeOrigin only sets the Host header. */
+const TO_PI: ProxyOptions = {
+  target: PI,
+  secure: false,
+  changeOrigin: true,
+  configure: (proxy) =>
+    proxy.on("proxyReq", (req) => {
+      if (req.getHeader("origin")) req.setHeader("origin", new URL(PI).origin);
+    }),
+};
 
 /**
  * What must not get into the page: of the management server's app only the editors, the plain components and the pure
@@ -51,7 +62,7 @@ export default defineConfig(async ({ mode }) => {
     },
     server: {
       port: 5610,
-      proxy: mode === "mock" ? undefined : { "/api": { target: PI, secure: false, changeOrigin: true } },
+      proxy: mode === "mock" ? undefined : { "/api": TO_PI },
     },
     preview: { port: 5611 },
     build: { outDir: "dist", sourcemap: false, chunkSizeWarningLimit: 700 },

@@ -19,7 +19,7 @@ export function NetworksPage() {
       </Title>
       {d.config ? (
         <Paper withBorder radius="md" p="md">
-          <NetworksEditor config={d.config} onChange={d.change} readOnly={d.saving} router noun="Pi" homeNetwork saveLabel={SAVE_LABEL} uplinks={uplinks} />
+          <NetworksEditor config={d.config} onChange={d.change} readOnly={d.saving} router noun="Pi" ownPage homeNetwork saveLabel={SAVE_LABEL} uplinks={uplinks} />
         </Paper>
       ) : d.loadError ? (
         <InfoAlert color="red" title="The settings can't be loaded">

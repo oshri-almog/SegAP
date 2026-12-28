@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, createContext, useContext, useMemo, useState } from "react";
 import { jsonEqual } from "@web/lib/json";
 import { type PhoneConfig, readPhoneConfig } from "@web/lib/phoneConfig";
-import { type Checked, type ConfigGet, PiError, type Status, post, rpc } from "./api";
+import { type Checked, type ConfigGet, PiError, type Status, isLost, post, rpc } from "./api";
 
 /** Save refused by the checks of the page or the Pi. */
 export class Refused extends Error {
@@ -28,6 +28,8 @@ export interface Draft {
   discard: () => void;
   save: () => void;
   saving: boolean;
+  /** While saving: the Pi does not answer at the moment. */
+  silent: boolean;
   saveError: Error | null;
   /** The settings changed on the Pi since the edits began: send them anyway, on top of the new revision. */
   keepMine: () => void;
@@ -42,27 +44,47 @@ export function useDraft(): Draft {
 }
 
 const POLL_MS = 2000;
+/** For the answers while the network may be changing: a connection that hangs is given up for a new one. */
+const ANSWER_MS = 5000;
+/** The Pi answers apply when it is done; after this long the page asks for the status instead. */
+const APPLY_MS = 30_000;
 /** Longer than the Pi waits for the confirm. */
 const GIVE_UP_MS = 120_000;
 
-/** Waits until the applied change runs, then keeps it. */
-async function settle(): Promise<void> {
+const WENT_BACK = "The Pi went back to the old settings.";
+
+/**
+ * Waits until the applied change runs, then keeps it. The connection may break at any point while the network changes,
+ * and a lost answer (of apply too: [answered] false) does not say whether the Pi did it. So the Pi is asked again, and
+ * its `pending` and the settings' revision decide. [onSilent] hears whether it answers at the moment.
+ */
+async function settle(baseRev: string, answered: boolean, onSilent: (silent: boolean) => void): Promise<void> {
+  let kept = false; // keep was sent
   for (const end = Date.now() + GIVE_UP_MS; Date.now() < end; ) {
     await new Promise((r) => setTimeout(r, POLL_MS));
-    const s = await rpc<Status>("status").catch((e: unknown) => {
-      // the connection may be away for a moment while the network changes
-      if (e instanceof PiError && e.status === 0) return null;
-      throw e;
-    });
-    if (!s) continue;
-    if (!s.pending) throw new Error("The Pi went back to the old settings.");
-    if (s.pending.confirmed) return;
-    if (s.state === "running" && !s.error) {
-      await post("/api/keep", { id: s.pending.id });
-      return;
+    try {
+      const s = await rpc<Status>("status", {}, ANSWER_MS);
+      onSilent(false);
+      if (s.pending?.confirmed) return;
+      if (!s.pending) {
+        if (answered && !kept) throw new Error(WENT_BACK);
+        const { rev } = await rpc<ConfigGet>("config_get", {}, ANSWER_MS);
+        if (rev === baseRev) throw new Error(answered || kept ? WENT_BACK : "The connection broke, and the Pi still has the old settings. Try again.");
+        if (kept) return;
+        // refused, or done and settled by someone else: the user has to look
+        throw new PiError(409, "The settings changed meanwhile.");
+      }
+      if (s.state === "running" && !s.error) {
+        kept = true;
+        await post("/api/keep", { id: s.pending.id }, ANSWER_MS);
+        return;
+      }
+    } catch (e) {
+      if (!isLost(e)) throw e;
+      onSilent(true);
     }
   }
-  throw new Error("The Pi does not answer. It returns to the old settings by itself.");
+  throw new Error(kept ? "The Pi does not answer. Load this page again to see which settings it uses." : "The Pi does not answer. It returns to the old settings by itself.");
 }
 
 export function DraftProvider({ children }: { children: ReactNode }) {
@@ -72,14 +94,21 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   // the edits, with the revision they started from
   const [edit, setEdit] = useState<{ rev: string; config: PhoneConfig } | null>(null);
 
+  const [silent, setSilent] = useState(false);
   const save = useMutation({
     mutationFn: async (e: { rev: string; config: PhoneConfig }) => {
+      setSilent(false);
       const refuse = (r: Checked) => {
         if (!r.ok) throw new Refused((r.problems ?? []).map((p) => p.message));
       };
       refuse(await rpc<Checked>("validate", { config: e.config }));
-      refuse(await rpc<Checked>("apply", { config: e.config, baseRev: e.rev }));
-      await settle();
+      const answer = await rpc<Checked>("apply", { config: e.config, baseRev: e.rev }, APPLY_MS).catch((err: unknown) => {
+        if (isLost(err)) return null;
+        throw err;
+      });
+      if (answer) refuse(answer);
+      else setSilent(true);
+      await settle(e.rev, answer !== null, setSilent);
     },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["config"] });
@@ -103,6 +132,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
       if (edit) save.mutate(edit);
     },
     saving: save.isPending,
+    silent,
     saveError: save.error,
     keepMine: () => {
       void loaded.refetch().then((r) => {

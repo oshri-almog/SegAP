@@ -4,7 +4,7 @@
  */
 
 export class PiError extends Error {
-  /** The HTTP status; 0: the Pi did not answer. */
+  /** The HTTP status; 0: no answer came, which does not say whether the Pi did what was asked. */
   readonly status: number;
 
   constructor(status: number, message: string) {
@@ -14,23 +14,34 @@ export class PiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** Whether [e] is a lost answer. */
+export const isLost = (e: unknown): boolean => e instanceof PiError && e.status === 0;
+
+/** [timeoutMs]: how long to wait for the answer; without it as long as the browser does. */
+async function request<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   let res: Response;
+  let text: string;
   try {
-    res = await fetch(path, { credentials: "same-origin", ...init });
+    res = await fetch(path, { credentials: "same-origin", ...init, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
+    text = await res.text();
   } catch {
     throw new PiError(0, "The Pi does not answer.");
   }
-  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  let body: { error?: unknown } | null = null;
+  try {
+    body = JSON.parse(text) as { error?: unknown } | null;
+  } catch {
+    // no JSON: the status tells
+  }
   if (!res.ok) throw new PiError(res.status, typeof body?.error === "string" ? body.error : `The Pi answered with status ${res.status}.`);
   return body as T;
 }
 
-export const post = <T>(path: string, body: unknown = {}): Promise<T> =>
-  request<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "segap-ui" }, body: JSON.stringify(body) });
+export const post = <T>(path: string, body: unknown = {}, timeoutMs?: number): Promise<T> =>
+  request<T>(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "segap-ui" }, body: JSON.stringify(body) }, timeoutMs);
 
 /** Calls a daemon method of the allow-list. */
-export const rpc = <T>(method: string, params: unknown = {}): Promise<T> => post<T>(`/api/rpc/${method}`, params);
+export const rpc = <T>(method: string, params: unknown = {}, timeoutMs?: number): Promise<T> => post<T>(`/api/rpc/${method}`, params, timeoutMs);
 
 export const getSession = (): Promise<Session> => request<Session>("/api/session");
 

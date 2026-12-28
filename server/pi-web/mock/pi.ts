@@ -26,8 +26,8 @@ const RADIO = { ssid: "SegAP-Pi", channel: 6, hidden: false, maxClients: 10, str
 const settings = (): Json => ({
   ...RADIO,
   groups: [
-    network("g1", "Family", "10.77.1", { uplinkLan: true, canReach: ["g3"] }),
-    network("g2", "Guests", "10.77.2", { devicesSeeEachOther: false, leaseHours: 2, dns1: "1.1.1.1", dns2: "8.8.8.8" }),
+    network("g1", "Family", "10.77.1", { canReach: ["g3"] }),
+    network("g2", "Guests", "10.77.2", { uplinkLan: false, devicesSeeEachOther: false, leaseHours: 2, dns1: "1.1.1.1", dns2: "8.8.8.8" }),
     network("g3", "Cameras", "10.77.3", { internet: false, devicesSeeEachOther: false }),
     network("g4", "Field", "10.77.4", { uplink: "usb:u1", uplinkStrict: true, enabled: false }),
   ],
@@ -57,14 +57,17 @@ export interface Pi {
 export function createPi(now: () => number = Date.now): Pi {
   let config = settings();
   let rev = 1;
-  let pending: { id: string; prev: Json; end: number } | null = null;
+  let revs = 1;
+  let pending: { id: string; prev: Json; prevRev: number; end: number } | null = null;
+  let rolledBack = "";
 
   const put = (next: Json) => {
     config = next;
-    rev += 1;
+    rev = ++revs;
   };
+  /** The old settings with their old revision: segapd's is the file's checksum. */
   const rollback = () => {
-    if (pending) put(pending.prev);
+    if (pending) [config, rev, rolledBack] = [pending.prev, pending.prevRev, pending.id];
     pending = null;
   };
   const ok = (body: unknown = { ok: true }): Answer => ({ status: 200, body });
@@ -96,7 +99,7 @@ export function createPi(now: () => number = Date.now): Pi {
         const next = unmasked(p["config"] as Json);
         const checked = check(next);
         if (!checked.ok) return ok(checked);
-        pending = { id: `a${rev}`, prev: config, end: now() + ROLLBACK_S * 1000 };
+        pending = { id: `a${rev}`, prev: config, prevRev: rev, end: now() + ROLLBACK_S * 1000 };
         put(next);
         return ok(checked);
       }
@@ -122,7 +125,8 @@ export function createPi(now: () => number = Date.now): Pi {
       if (requestedWith !== "segap-ui") return error(403, "the header X-Requested-With is missing");
       try {
         if (path === "/api/keep") {
-          if (pending?.id !== body["id"]) return error(400, "that change is not waiting");
+          if (body["id"] === rolledBack) return error(400, "too late: that change was rolled back");
+          if (pending && pending.id !== body["id"]) return error(400, "unknown change");
           pending = null;
           return ok();
         }

@@ -34,7 +34,11 @@ export function SaveBar() {
         )}
         <Group justify="space-between" wrap="wrap" gap="sm">
           <Text size="sm" fw={600}>
-            {d.saving ? "Applying, and checking that the Pi still answers…" : "Unsaved changes"}
+            {!d.saving
+              ? "Unsaved changes"
+              : d.silent
+                ? "The Pi does not answer at the moment. If it can't be reached again, it returns to the old settings by itself."
+                : "Applying, and checking that the Pi still answers…"}
           </Text>
           <Group gap="xs">
             <Button variant="default" onClick={d.discard} disabled={d.saving}>
