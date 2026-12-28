@@ -1,0 +1,27 @@
+# The console on the USB port, in every role and without the SegAP service. Settings as in serial-getty@.service: "login"
+# turns this program into agetty.
+[Unit]
+Description=SegAP console on the USB port
+BindsTo=dev-ttyGS0.device
+After=dev-ttyGS0.device
+Conflicts=segap-usbport-login.service
+# If it can't run, there is the plain login prompt instead.
+OnFailure=segap-usbport-login.service
+StartLimitIntervalSec=60
+StartLimitBurst=20
+
+[Service]
+ExecStart=/usr/sbin/segapd usbport console
+# It ends when the cable goes and when somebody logs out.
+Restart=always
+RestartSec=1
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/ttyGS0
+TTYReset=yes
+TTYVHangup=yes
+UtmpIdentifier=ttyGS0
+KillMode=process
+IgnoreSIGPIPE=no
+SendSIGHUP=yes

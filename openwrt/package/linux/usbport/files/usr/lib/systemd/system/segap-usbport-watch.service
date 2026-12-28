@@ -1,0 +1,14 @@
+# The way back from a change of the port that nobody confirmed. `segapd usbport set` starts it and changes nothing
+# without it.
+[Unit]
+Description=SegAP USB port: watch it and undo changes that nobody keeps
+After=segap-usbport.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/segapd usbport watch
+Restart=always
+RestartSec=2
+WatchdogSec=60
+UMask=0077
