@@ -23,7 +23,7 @@ const (
 	HostapdDir  = RunDir + "/hostapd" // its control sockets
 	HostFile    = RunDir + "/host.json"
 	LeaseFile   = RunDir + "/dhcp.leases"
-	DnsmasqDir  = RunDir + "/dnsmasq"  // its two dnsmasq's files
+	DnsmasqDir  = RunDir + "/dnsmasq"  // the renderer's place for a router's dnsmasq file, which is never written here
 	UsbState    = RunDir + "/usb.json" // the USB loop's: the addresses and routes it set on the boards
 	GuiPort     = 8443
 	DefaultWord = "Raspberry Pi" // config.DeviceWord
@@ -69,9 +69,15 @@ type Radio struct {
 
 	Bands       map[string][]int `json:"bands"`       // band -> channels an access point may use now
 	ApVlan      bool             `json:"apVlan"`      // it takes a VLAN per network
-	ClientLimit int              `json:"clientLimit"` // 0: not known
+	ClientLimit int              `json:"clientLimit"` // how many devices it is said to take, for warnings (0: not known)
 	TwoChannels bool             `json:"twoChannels"` // iw phy: a combination with 2 channels
 	InUse       string           `json:"inUse"`       // "" | the device's own connection or saved profile that uses it
+
+	// Widths are the channel widths in MHz (20, 40, 80) that the driver has and the country allows an access point, by
+	// band. Not known: 20 MHz, as hostapd doesn't start with one that is refused.
+	Widths map[string][]int `json:"widths,omitempty"`
+	// Channel is the one the radio is connected on now, as a client on 2.4 or 5 GHz (0: it isn't).
+	Channel int `json:"channel,omitempty"`
 
 	Ap      bool     `json:"ap"`      // it can be an access point at all
 	HwBands []string `json:"hwBands"` // the bands it has, also those without a channel in Bands (the country forbids them)

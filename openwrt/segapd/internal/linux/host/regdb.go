@@ -3,7 +3,10 @@ package host
 import (
 	"encoding/binary"
 	"errors"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -17,6 +20,66 @@ const regdbFile = "/lib/firmware/regulatory.db"
 type band struct {
 	from, to, width uint32
 	auto            bool // AUTO-BW: a channel may reach into the neighbouring ranges
+	noAP            bool // no access point may start there by itself: radar has priority, or others have to go first
+}
+
+// Rules are what a country allows (frequencies and widths in MHz).
+type Rules struct{ bands []band }
+
+// CountryRules are cc's, whatever country is in force now.
+func CountryRules(s system.System, cc string) (Rules, error) {
+	bands, err := countryBands(s, cc)
+	if err == nil && len(bands) == 0 {
+		err = errors.New("Wi-Fi country " + cc + " is not known")
+	}
+	return Rules{bands}, err
+}
+
+var ruleRe = regexp.MustCompile(`^\((\d+) - (\d+) @ (\d+)\),(.*)$`)
+
+// RulesInForce reads the whole device's rules in `iw reg get` (what follows them are the radios' own), and their country.
+func RulesInForce(out string) (cc string, r Rules) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "country "); ok {
+			if cc != "" {
+				break
+			}
+			cc, _, _ = strings.Cut(rest, ":")
+		}
+		m := ruleRe.FindStringSubmatch(line)
+		if m == nil || cc == "" {
+			continue
+		}
+		var n [3]uint32
+		for i := range n {
+			v, _ := strconv.ParseUint(m[i+1], 10, 21) // in kHz it still has room; a larger one is nonsense
+			n[i] = uint32(v) * 1000
+		}
+		has := func(flag string) bool { return strings.Contains(m[4], flag) }
+		r.bands = append(r.bands, band{from: n[0], to: n[1], width: n[2], auto: has("AUTO-BW"),
+			noAP: has("DFS") || has("PASSIVE-SCAN") || has("NO-IR") || has("NO-IBSS")})
+	}
+	return cc, r
+}
+
+// AP reports whether an access point may start on the 20 MHz channel around freq.
+func (r Rules) AP(freq uint32) bool {
+	for _, b := range r.bands {
+		if b.holds(freq) && !b.noAP && b.width >= 20000 {
+			return true
+		}
+	}
+	return false
+}
+
+// Width is the widest channel that the 20 MHz channel around freq may be a part of, as far as its own range goes (0: it
+// isn't allowed at all). The other parts have to be allowed too.
+func (r Rules) Width(freq uint32) uint32 { return maxWidth(r.bands, freq) / 1000 }
+
+// holds: the 20 MHz channel around freq (MHz) lies in the range.
+func (b band) holds(freq uint32) bool {
+	return freq >= 10 && (freq-10)*1000 >= b.from && (freq+10)*1000 <= b.to
 }
 
 var errRegdb = errors.New("the list of the countries' Wi-Fi channels (" + regdbFile + ", package wireless-regdb) can't be read")
@@ -68,7 +131,8 @@ func parseRegdb(d []byte, cc string) ([]band, error) {
 			if r == nil {
 				return nil, errRegdb
 			}
-			out = append(out, band{from: be.Uint32(r[4:]), to: be.Uint32(r[8:]), width: be.Uint32(r[12:]), auto: r[1]&16 != 0})
+			out = append(out, band{from: be.Uint32(r[4:]), to: be.Uint32(r[8:]), width: be.Uint32(r[12:]),
+				auto: r[1]&16 != 0, noAP: r[1]&(4|8) != 0}) // DFS, no IR
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].from < out[j].from })
 		return out, nil
@@ -82,27 +146,32 @@ func allowed(bands []band, center, width uint32) bool {
 		width = 20
 	}
 	for f := center - width/2 + 10; f < center+width/2; f += 20 {
-		ok := false
-		for i, b := range bands {
-			if (f-10)*1000 < b.from || (f+10)*1000 > b.to {
-				continue
-			}
-			max := b.width
-			if b.auto {
-				lo, hi := i, i
-				for lo > 0 && bands[lo-1].to == bands[lo].from {
-					lo--
-				}
-				for hi < len(bands)-1 && bands[hi].to == bands[hi+1].from {
-					hi++
-				}
-				max = bands[hi].to - bands[lo].from
-			}
-			ok = ok || max >= width*1000
-		}
-		if !ok {
+		if maxWidth(bands, f) < width*1000 {
 			return false
 		}
 	}
 	return true
+}
+
+// maxWidth is the widest channel (kHz) the ranges allow that has the 20 MHz channel around freq (MHz) in it.
+func maxWidth(bands []band, freq uint32) uint32 {
+	var most uint32
+	for i, b := range bands {
+		if !b.holds(freq) {
+			continue
+		}
+		w := b.width
+		if b.auto {
+			lo, hi := i, i
+			for lo > 0 && bands[lo-1].to == bands[lo].from {
+				lo--
+			}
+			for hi < len(bands)-1 && bands[hi].to == bands[hi+1].from {
+				hi++
+			}
+			w = bands[hi].to - bands[lo].from
+		}
+		most = max(most, w)
+	}
+	return most
 }

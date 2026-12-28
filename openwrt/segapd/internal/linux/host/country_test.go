@@ -118,3 +118,42 @@ func TestCountryFailures(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The kernel's answer and its file say the same about a country.
+func TestRules(t *testing.T) {
+	cc, now := RulesInForce("global\ncountry US: DFS-FCC\n\t(902 - 904 @ 2), (N/A, 30), (N/A)\n\t(2400 - 2472 @ 40), (N/A, 30), (N/A)\n" +
+		"\t(5150 - 5250 @ 80), (N/A, 23), (N/A), AUTO-BW\n\t(5250 - 5350 @ 80), (N/A, 24), (0 ms), DFS, AUTO-BW\n" +
+		"\t(5730 - 5850 @ 80), (N/A, 30), (N/A)\n\t(5850 - 5895 @ 40), (N/A, 27), (N/A), NO-OUTDOOR, PASSIVE-SCAN\n\n" +
+		"phy#0\ncountry 99: DFS-UNSET\n\t(5140 - 5860 @ 160), (N/A, 30), (N/A)\n")
+	if cc != "US" {
+		t.Error(cc)
+	}
+	b := newBox(t)
+	b.Files[regdbFile] = regdb(map[string][]dbRule{"US": {{902, 904, 2, 0}, {2400, 2472, 40, 0}, {5150, 5250, 80, autoBW}, {5250, 5350, 80, autoBW | 4},
+		{5730, 5850, 80, 0}, {5850, 5895, 40, 2 | 8}}}, "US")
+	file, err := CountryRules(b, "US")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		freq, width uint32
+		ap          bool
+	}{
+		{2412, 40, true}, {2462, 40, true}, {2472, 0, false}, {5180, 200, true}, {5260, 200, false}, {5500, 0, false},
+		{5745, 80, true}, {5845, 0, false}, {5865, 40, false}, {903, 0, false}, {0, 0, false},
+	} {
+		for name, r := range map[string]Rules{"iw": now, "file": file} {
+			if w := r.Width(x.freq); w != x.width || r.AP(x.freq) != x.ap {
+				t.Errorf("%s: %d MHz: %d MHz wide, access point %v", name, x.freq, w, r.AP(x.freq))
+			}
+		}
+	}
+	if _, err := CountryRules(b, "DE"); err == nil {
+		t.Error("a country that isn't in the list")
+	}
+	for _, bad := range []string{"", "country", "(5150 - 5250 @ 80), (N/A, 23), (N/A)", "country US\n(99999999999 - 99999999999999 @ 9999999999999), x"} {
+		if _, r := RulesInForce(bad); r.AP(5180) || r.Width(5180) != 0 {
+			t.Errorf("%q allows something", bad)
+		}
+	}
+}

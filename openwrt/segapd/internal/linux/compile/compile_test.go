@@ -315,7 +315,7 @@ func TestChoiceOfRadio(t *testing.T) {
 		bands  []string
 		radios []platform.Radio
 		named  map[string]string
-		own    int
+		own    int    // the channel a dual-band chip of the device is connected on
 		want   string // "2g=wlan1 5g=wlan2"
 	}{
 		{"both, one radio", []string{"2g", "5g"}, []platform.Radio{builtin(""), dual}, nil, 0, "2g=wlan1"},
@@ -323,7 +323,14 @@ func TestChoiceOfRadio(t *testing.T) {
 		{"both, one radio, own Wi-Fi on 2.4", []string{"2g", "5g"}, []platform.Radio{dual}, nil, 6, "5g=wlan1"},
 		{"both, one radio, own Wi-Fi on 5", []string{"2g", "5g"}, []platform.Radio{dual}, nil, 44, "2g=wlan1"},
 		{"both, one radio without 5, own Wi-Fi on 2.4", []string{"5g", "2g"}, []platform.Radio{builtin("home"), radio("wlan1", only("2g"))}, nil, 0, "2g=wlan1"},
+		{"both, one radio, a dual-band chip that isn't connected", []string{"2g", "5g"},
+			[]platform.Radio{radio("wlan0", func(r *platform.Radio) { r.Bus, r.ApVlan, r.InUse = "sdio", false, "home" }), dual}, nil, 0, "2g=wlan1"},
+		{"both, one radio, own connections on both bands", []string{"2g", "5g"},
+			[]platform.Radio{radio("wlan3", func(r *platform.Radio) { r.InUse, r.Channel = "x", 11 }), dual}, nil, 44, "5g=wlan1"},
 		{"both, two radios", []string{"2g", "5g"}, []platform.Radio{dual2, dual}, nil, 0, "2g=wlan1 5g=wlan2"},
+		{"one has no interface", []string{"2g", "5g"}, []platform.Radio{dual2, radio("wlan1", func(r *platform.Radio) { r.Netdev = "" })}, nil, 0, "2g=wlan2"},
+		{"the named one has no interface", []string{"5g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.Netdev = "" })},
+			map[string]string{"5g": "02:00:00:00:00:01"}, 0, ""},
 		{"both, one of them knows only 2.4", []string{"2g", "5g"}, []platform.Radio{dual, radio("wlan2", only("2g"))}, nil, 0, "2g=wlan2 5g=wlan1"},
 		{"the built-in one is never taken unasked", []string{"2g"}, []platform.Radio{builtin("")}, nil, 0, ""},
 		{"nor an adapter the device uses", []string{"2g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.InUse = "home" })}, nil, 0, ""},
@@ -336,7 +343,10 @@ func TestChoiceOfRadio(t *testing.T) {
 		{"no channel allowed", []string{"5g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.Bands["5g"] = nil })}, nil, 0, ""},
 	} {
 		t.Run(x.name, func(t *testing.T) {
-			ch := choose(&config.Config{Bands: x.bands}, Options{Radios: x.radios, OwnChannel: x.own, Platform: platform.Settings{Radios: x.named}})
+			if x.own > 0 {
+				x.radios = append(x.radios, radio("wlan0", func(r *platform.Radio) { r.Bus, r.ApVlan, r.InUse, r.Channel = "sdio", false, "home", x.own }))
+			}
+			ch := choose(&config.Config{Bands: x.bands}, Options{Radios: x.radios, Platform: platform.Settings{Radios: x.named}})
 			var got []string
 			for _, b := range []string{"2g", "5g"} {
 				r, ok := ch.radio[b]
@@ -376,7 +386,10 @@ func TestChannelAndWidth(t *testing.T) {
 		{"5g", 0, 0, 80, []int{36, 40}, 36, 40},
 		{"5g", 0, 0, 80, []int{165}, 165, 20},
 	} {
-		k := &compiler{o: Options{Auto: map[string]int{x.band: x.auto}}, own: x.own}
+		k := &compiler{o: Options{Auto: map[string]int{x.band: x.auto}}, own: []int{x.own}}
+		if x.own == 0 {
+			k.own = nil
+		}
 		ch := k.autoChannel(x.band, x.allowed, x.width)
 		w := x.width
 		for w > 20 && !fits(x.band, ch, w, x.allowed) {
@@ -398,6 +411,44 @@ func TestChannelAndWidth(t *testing.T) {
 	}
 }
 
+// Two connections of the device: the channel that is far from both.
+func TestAutoChannelBesideTwo(t *testing.T) {
+	k := &compiler{own: []int{1, 40, 6}}
+	if ch := k.autoChannel("2g", []int{1, 6, 11}, 20); ch != 11 {
+		t.Error(ch)
+	}
+	if ch := k.autoChannel("5g", config.Channels5, 80); ch != 149 {
+		t.Error(ch)
+	}
+}
+
+// What a radio is said to take is a warning, not hostapd's limit.
+func TestClientLimitIsAWarning(t *testing.T) {
+	c, si, o := golden(t, "vlan")
+	c.MaxClients = 9
+	o.Radios[1].ClientLimit = 7
+	p := plan(c, si, o)
+	if !strings.Contains(file(p, ApConf("5g")), "\nmax_num_sta=9\n") || !strings.Contains(strings.Join(p.Warnings, "\n"), "about 7 devices") {
+		t.Errorf("%q", p.Warnings)
+	}
+}
+
+// What the Wi-Fi manager needs of the radio beside hostapd's files.
+func TestOsRadio(t *testing.T) {
+	c, si, o := golden(t, "vlan")
+	c.TxPower = 11
+	o.Radios[1].PermMAC = "02-00-00-00-00-11"
+	r := plan(c, si, o).Os.Radios[0]
+	if r.MAC != "02:00:00:00:00:11" || r.TxPower != 11 {
+		t.Errorf("%+v", r)
+	}
+	c, si, o = golden(t, "vlan")
+	c.TxPower = 0
+	if r := plan(c, si, o).Os.Radios[0]; r.TxPower != 0 {
+		t.Errorf("%+v", r)
+	}
+}
+
 func TestFixedChannelMustBeAllowed(t *testing.T) {
 	c, si, o := golden(t, "vlan")
 	c.Channel5 = 149
@@ -411,7 +462,7 @@ func TestFixedChannelMustBeAllowed(t *testing.T) {
 func TestWidthNotKnown(t *testing.T) {
 	c, si, o := golden(t, "vlan")
 	w := 80
-	c.Width5, o.Widths = &w, nil
+	c.Width5, o.Radios[1].Widths = &w, nil
 	p := plan(c, si, o)
 	conf := file(p, ApConf("5g"))
 	if strings.Contains(conf, "ht_capab") || strings.Contains(conf, "80211ac") {

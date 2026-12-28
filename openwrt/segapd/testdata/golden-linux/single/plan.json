@@ -5,7 +5,8 @@
       "netdev": "wlan0",
       "ifname": "segap-2g",
       "mode": "single",
-      "channel": 11
+      "channel": 11,
+      "mac": "02:00:00:00:00:01"
     }
   ],
   "files": [

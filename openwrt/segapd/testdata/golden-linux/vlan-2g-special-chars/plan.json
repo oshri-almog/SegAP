@@ -6,6 +6,7 @@
       "ifname": "segap-2g",
       "mode": "vlan",
       "channel": 1,
+      "mac": "02:00:00:00:00:11",
       "clientLimit": 30
     }
   ],

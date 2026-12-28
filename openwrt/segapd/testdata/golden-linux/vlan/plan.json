@@ -5,7 +5,9 @@
       "netdev": "wlan1",
       "ifname": "segap-5g",
       "mode": "vlan",
-      "channel": 44
+      "channel": 44,
+      "mac": "02:00:00:00:00:11",
+      "txPower": 14
     }
   ],
   "files": [
@@ -16,7 +18,6 @@
     "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
     "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
   ],
-  "txPower": 14,
   "bridges": [
     {
       "name": "br-sg-g1",

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
@@ -26,7 +27,16 @@ type phyInfo struct {
 	Ap, ApVlan  bool
 	ClientLimit int
 	TwoChannels bool
-	Bands       map[string][]int // band -> channels an access point may use now (empty: it has the band, but none)
+	Bands       map[string][]apChan // band -> the channels it has
+	HT40        map[string]bool     // band -> its driver has 40 MHz channels
+	VHT80       bool                // and 80 MHz ones, on 5 GHz
+}
+
+// apChan is a channel of a radio.
+type apChan struct {
+	number int
+	freq   uint32 // MHz
+	ok     bool   // an access point may start there now
 }
 
 var (
@@ -38,38 +48,44 @@ var (
 // apChannel reads one frequency: its band ("" for one SegAP has no use for: 6 GHz, 60 GHz, HaLow) and whether an access
 // point may start there now. Not where the country switches the channel off or lets only others go first (no IR; older
 // kernels say passive scan and no IBSS), and not where radar has priority: that would mean minutes of silence.
-func apChannel(line string) (band string, channel int, ok bool) {
+func apChannel(line string) (band string, ch apChan) {
 	m := freqRe.FindStringSubmatch(line)
 	if m == nil {
-		return "", 0, false
+		return "", ch
 	}
 	mhz, _ := strconv.Atoi(m[1])
-	channel, _ = strconv.Atoi(m[2])
-	switch {
-	case mhz >= 2412 && mhz <= 2472:
-		band = "2g"
-	case mhz >= 5170 && mhz <= 5895:
-		band = "5g"
-	default: // also channel 14: 802.11b only
-		return "", 0, false
+	if band = bandOf(mhz); band == "" {
+		return "", ch
 	}
+	ch.freq, ch.ok = uint32(mhz), true
+	ch.number, _ = strconv.Atoi(m[2])
 	flags := strings.ToLower(m[3])
 	for _, no := range []string{"disabled", "no ir", "passive", "no ibss", "radar"} {
-		if strings.Contains(flags, no) {
-			return band, channel, false
-		}
+		ch.ok = ch.ok && !strings.Contains(flags, no)
 	}
-	return band, channel, true
+	return band, ch
+}
+
+// bandOf is the band of a channel's middle ("": neither 2.4 nor 5 GHz, or channel 14, which is for 802.11b only).
+func bandOf(mhz int) string {
+	switch {
+	case mhz >= 2412 && mhz <= 2472:
+		return "2g"
+	case mhz >= 5170 && mhz <= 5895:
+		return "5g"
+	}
+	return ""
 }
 
 // parsePhys reads `iw phy`.
 func parsePhys(out string) []phyInfo {
 	var list []phyInfo
 	section := ""
+	ht40, vht := false, false // of the band that is being read: what it can do comes before its channels
 	for _, line := range strings.Split(out, "\n") {
 		text := strings.TrimSpace(line)
 		if name, ok := strings.CutPrefix(line, "Wiphy "); ok {
-			list = append(list, phyInfo{Index: -1, Name: strings.TrimSpace(name), Bands: map[string][]int{}})
+			list = append(list, phyInfo{Index: -1, Name: strings.TrimSpace(name), Bands: map[string][]apChan{}, HT40: map[string]bool{}})
 			section = ""
 			continue
 		}
@@ -78,7 +94,7 @@ func parsePhys(out string) []phyInfo {
 		}
 		p := &list[len(list)-1]
 		if !strings.HasPrefix(line, "\t\t") { // one tab: a new section
-			section = text
+			section, ht40, vht = text, false, false
 			if v, ok := strings.CutPrefix(text, "wiphy index: "); ok {
 				if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 					p.Index = n
@@ -103,14 +119,15 @@ func parsePhys(out string) []phyInfo {
 				p.TwoChannels = p.TwoChannels || n >= 2
 			}
 		case strings.HasPrefix(section, "Band "):
-			band, ch, ok := apChannel(text)
+			ht40 = ht40 || text == "HT20/HT40"
+			vht = vht || strings.HasPrefix(text, "VHT Capabilities")
+			band, ch := apChannel(text)
 			if band == "" {
 				continue
 			}
-			if p.Bands[band] == nil {
-				p.Bands[band] = []int{}
-			}
-			if ok && !slices.Contains(p.Bands[band], ch) {
+			p.HT40[band] = p.HT40[band] || ht40
+			p.VHT80 = p.VHT80 || band == "5g" && vht // 80 MHz is what every 802.11ac radio has
+			if !slices.ContainsFunc(p.Bands[band], func(c apChan) bool { return c.number == ch.number }) {
 				p.Bands[band] = append(p.Bands[band], ch)
 			}
 		}
@@ -125,7 +142,10 @@ type wifiDev struct {
 	Index int
 	Type  string
 	SSID  string // of a client: the network it is connected to
+	Chan  int    // 0: none, or not on 2.4 or 5 GHz
 }
+
+var devChanRe = regexp.MustCompile(`^([0-9]{1,3}) \(([0-9]{4}) MHz\)`)
 
 // parseDevs reads `iw dev`.
 func parseDevs(out string) []wifiDev {
@@ -158,6 +178,12 @@ func parseDevs(out string) []wifiDev {
 			d.Type = v
 		case "ssid":
 			d.SSID = v
+		case "channel":
+			if m := devChanRe.FindStringSubmatch(v); m != nil {
+				if mhz, _ := strconv.Atoi(m[2]); bandOf(mhz) != "" {
+					d.Chan, _ = strconv.Atoi(m[1])
+				}
+			}
 		}
 	}
 	return list
@@ -200,7 +226,11 @@ func unescapeSSID(v string) string {
 
 // Radios are the device's Wi-Fi radios, also those SegAP doesn't use: the built-in ones first, then by MAC, so that the
 // order stays when the names swap. A radio whose interface was deleted has an empty Netdev.
-func Radios(s system.System) ([]platform.Radio, error) {
+func Radios(s system.System) ([]platform.Radio, error) { return RadiosIn(s, "") }
+
+// RadiosIn are the radios with the channels they will have once country cc is set ("": those of the one in force). A
+// change of the country has to be planned before it is made: without one, a radio has no 5 GHz channel at all.
+func RadiosIn(s system.System, cc string) ([]platform.Radio, error) {
 	names, err := s.ListDir(sysPhys)
 	if err != nil {
 		return nil, err
@@ -220,9 +250,13 @@ func Radios(s system.System) ([]platform.Radio, error) {
 		return nil, err
 	}
 	devs := parseDevs(out)
+	law, err := rulesFor(s, phys, cc)
+	if err != nil {
+		return nil, err
+	}
 	radios := make([]platform.Radio, 0, len(phys))
 	for i := range phys {
-		radios = append(radios, newRadio(s, &phys[i], devs))
+		radios = append(radios, newRadio(s, &phys[i], devs, law))
 	}
 	sort.SliceStable(radios, func(i, j int) bool {
 		if a, b := radios[i].BuiltIn(), radios[j].BuiltIn(); a != b {
@@ -235,12 +269,65 @@ func Radios(s system.System) ([]platform.Radio, error) {
 		for _, d := range devs {
 			if d.Phy == p.Index && d.Type == "managed" && d.SSID != "" {
 				ssids[p.Name] = unescapeSSID(d.SSID)
+				for i := range radios {
+					if radios[i].Phy == p.Name && d.Chan > 0 {
+						radios[i].Channel = d.Chan
+					}
+				}
 			}
 		}
 	}
 	profiles, known := wifiProfiles(s)
 	markInUse(radios, ssids, profiles, known)
 	return radios, nil
+}
+
+// rulesFor are the rules for the widths. For another country than the one in force they also decide which channels an
+// access point may use. (98 is the kernel's mix of the country set with an access point's: it takes no other until that
+// connection ends, so what is in force counts.)
+func rulesFor(s system.System, phys []phyInfo, cc string) (host.Rules, error) {
+	out, _ := s.Query("iw", "reg", "get") // without an answer no wide channel is offered
+	now, law := host.RulesInForce(out)
+	if cc == "" || cc == now || now == "98" {
+		return law, nil
+	}
+	law, err := host.CountryRules(s, cc)
+	if err != nil {
+		return law, err
+	}
+	for i := range phys {
+		for _, list := range phys[i].Bands {
+			for k := range list {
+				list[k].ok = law.AP(list[k].freq)
+			}
+		}
+	}
+	return law, nil
+}
+
+// widths are the ones every channel of the band allows that can be used and has a place in a wide one: which channel it
+// will be isn't known here, and hostapd doesn't start with a width that is refused.
+func (p *phyInfo) widths(band string, law host.Rules) []int {
+	out := []int{20}
+	for _, w := range []int{40, 80} {
+		if w == 40 && !p.HT40[band] || w == 80 && (band != "5g" || !p.VHT80) {
+			break
+		}
+		wide := false
+		for _, c := range p.Bands[band] {
+			if !c.ok || c.number > 161 { // 165 and up stand alone
+				continue
+			}
+			if wide = law.Width(c.freq) >= uint32(w); !wide {
+				break
+			}
+		}
+		if !wide {
+			break
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 func linkBase(s system.System, p string) string {
@@ -251,7 +338,7 @@ func linkBase(s system.System, p string) string {
 	return path.Base(t)
 }
 
-func newRadio(s system.System, p *phyInfo, devs []wifiDev) platform.Radio {
+func newRadio(s system.System, p *phyInfo, devs []wifiDev, law host.Rules) platform.Radio {
 	dir := sysPhys + "/" + p.Name
 	r := platform.Radio{
 		Phy: p.Name, Driver: linkBase(s, dir+"/device/driver"), Bus: bus(s, dir),
@@ -261,14 +348,24 @@ func newRadio(s system.System, p *phyInfo, devs []wifiDev) platform.Radio {
 		r.Netdev = d.Name
 	}
 	for _, b := range []string{"2g", "5g"} {
-		ch, ok := p.Bands[b]
+		list, ok := p.Bands[b]
 		if !ok {
 			continue
 		}
 		r.HwBands = append(r.HwBands, b)
+		var ch []int
+		for _, c := range list {
+			if c.ok {
+				ch = append(ch, c.number)
+			}
+		}
 		if p.Ap && len(ch) > 0 { // no band rather than an empty one: it can't be used now
 			sort.Ints(ch)
 			r.Bands[b] = ch
+			if r.Widths == nil {
+				r.Widths = map[string][]int{}
+			}
+			r.Widths[b] = p.widths(b, law)
 		}
 	}
 	if r.ClientLimit == 0 {
