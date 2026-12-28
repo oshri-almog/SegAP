@@ -1,0 +1,95 @@
+#!/usr/sbin/nft -f
+# SegAP's firewall: written by segapd, do not edit.
+table inet sgfw
+delete table inet sgfw
+
+table inet sgfw {
+	# the ways to the internet
+	set uplinks {
+		type ifname
+		elements = { "wlan0" }
+	}
+
+	# addresses that are not the internet: private ones, and the uplinks' own networks
+	set home4 {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15 }
+	}
+
+	chain ok {
+		meta mark set meta mark | 0x01000000 accept
+	}
+
+	chain no {
+		meta l4proto tcp reject with tcp reset
+		reject
+	}
+
+	chain in_otg {
+		ct state established,related goto ok
+		meta l4proto { 1, 58 } goto ok
+		meta nfproto ipv4 udp dport 67 goto ok
+		ct original ip daddr 192.168.198.1 meta l4proto { tcp, udp } ct original proto-dst 53 goto ok
+		ip daddr 192.168.198.1 tcp dport { 22, 8443 } goto ok
+		ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport { 22, 8443 } goto ok
+		ip saddr 192.168.198.0/24 goto no
+	}
+
+	chain fw_otg {
+		tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+		ct state established,related goto ok
+		ct state invalid oifname @uplinks drop
+		meta nfproto ipv6 goto no
+		ip saddr != 192.168.198.0/24 goto no
+		oifname @uplinks goto ok
+		goto no
+	}
+
+	chain to_otg {
+		tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu
+		ct state established,related goto ok
+		goto no
+	}
+
+	chain input {
+		type filter hook input priority filter - 4; policy accept;
+		iifname "usbotg0" jump in_otg
+		iifname "br-sg*" drop
+		iifname "segap-*" drop
+	}
+
+	chain to_segap {
+		ct state established,related goto ok
+		goto no
+	}
+
+	chain forward {
+		type filter hook forward priority filter - 4; policy accept;
+		oifname "usbotg0" jump to_otg
+		iifname "usbotg0" jump fw_otg
+		iifname "br-sg*" drop
+		iifname "segap-*" drop
+		oifname "br-sg*" jump to_segap
+		jump others
+	}
+
+	# SegAP switched routing on: between the device's other networks it stays off, as before
+	chain others {
+		iifname "docker*" return
+		oifname "docker*" return
+		iifname "br-*" return
+		oifname "br-*" return
+		iifname "virbr*" return
+		oifname "virbr*" return
+		iifname "tailscale*" return
+		oifname "tailscale*" return
+		meta nfproto ipv4 counter drop
+	}
+
+	chain post {
+		type nat hook postrouting priority srcnat - 5; policy accept;
+		ip saddr 192.168.198.0/24 oifname @uplinks masquerade
+	}
+}

@@ -76,7 +76,9 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
    waits 2 s so the answer gets out, then re-plugs in the new role. Without a running watcher nothing changes.
    What doesn't touch how the board is reached (home network, networks to reach, `hostMaySwitch`, the settings of a role that
    isn't in use) is stored at once, without a confirm. Switching `internet` in LAN does need one while the gateway is
-   offered: the host learns of the gateway only by a re-plug.
+   offered: the host learns of the gateway only by a re-plug. The page decides the same (`usbPort.ts`, `needsKeep`).
+   When such settings are stored but the port can't take them now, the answer is a success with a `warning`; the port's
+   notice says so, too, and the watcher tries again every 30 seconds.
 3. Wait for a confirm:
 
 | Started from | Kept when | Otherwise |
@@ -130,12 +132,22 @@ Two layers that fail closed:
 - **Required code changes**
   - `host/coexist.go:370`: no change for `inet sgusb`: its chains at the hooks neither have a drop policy nor drop without a
     condition. Until the move, `inet usb_rescue` must be exempt.
-  - `compile/firewall.go`: zone `otg` (its chain `fw_otg` in `sgfw` is what the port waits for before it offers a gateway and DNS); an exception from the closed SSH and page ports (line 447); its subnet in the masquerade sources (373-398).
-  - `seg/apply/engine.go:241`: switch on routing also when there is an LAN port but no network.
+  - `compile/firewall.go` (done): zone `otg`, made from `usbport.LanZone` in the role LAN alone.
+    - `fw_otg`: from the cable to the internet, the home network and the ticked SegAP networks. It is also what the port
+      waits for before it offers a gateway and DNS. Only the port's own subnet, and no IPv6.
+    - `to_otg`: to the cable go only replies. It is the first rule, so neither a network nor the access policy opens the
+      computer on the cable. The policy isn't asked about what the owner ticked on the board either.
+    - `in_otg`: marks what the guard lets in, so that ufw lets it in too. It refuses the rest only to the LAN subnet:
+      with segapd dead after a change of role this table is an old one, and must not close SSH in Off or WAN.
+    - Off needs nothing in `sgfw`, the guard drops everything. WAN needs nothing of its own: the port is an uplink there.
+  - `seg/apply/engine.go` (done): routing is on also when the plan has the port in LAN (`OsPlan.UsbLan`) but no network runs.
+  - The backend asks for a new plan when `compile.UsbLanChanged` says that the port isn't as the applied plan has it.
   - `facts/links.go`: a kind of its own for the port, so it is not taken for a network cable.
 - The port's DHCP and DNS run in their own dnsmasq, so the networks' dnsmasq code does not change.
 
-**LAN and SegAP's state:** internet over the cable needs SegAP running. On a board that was never set up, choosing LAN starts SegAP with no networks, which needs no Wi-Fi country. If the user stopped SegAP, the page and the console say "No internet over USB while SegAP is stopped".
+**LAN and SegAP's state:** internet over the cable needs SegAP running. On a board that was never set up SegAP can start
+with the port in LAN alone: without a Wi-Fi country every network is suspended, with that reason. Choosing LAN doesn't start
+SegAP by itself yet. If the user stopped SegAP, the page and the console say "No internet over USB while SegAP is stopped".
 
 ## 8. WAN priority
 
@@ -158,6 +170,9 @@ Two layers that fail closed:
 **Console protocol, unchanged:**
 - `status` returns `sys.fw`, `sys.kind:"linux"`, name, model, MAC, `caps.usb_modes:["lan","wan"]` and the `usb` object. Existing parsers accept that (`usb/board.go:137`, `Rc32Status.kt:152-155`).
 - `config` returns only the USB part and always includes `wan_admin`.
+- `usb.host_may_switch` says whether the connected device may change the role. `usb.internet` is what the board gives the
+  host, so it is `none` in Off and WAN.
+- `wan.ifs.usb.dns1` and `dns2` count only with a fixed address, as on the HaLowRouter.
 - `config set` accepts only `usb.mode`, `usb.lan.*`, `usb.wan_admin` and `wan.ifs.usb.*`, and answers `OK saved, rebooting`. Anything else gets `ERR`. It cannot open the home network, SegAP networks, passwords or `hostMaySwitch`.
 - The console does not echo and stays silent until asked, so old text never mixes into an answer.
 
@@ -207,7 +222,7 @@ Tailscale over the cable adapter on the HOST port is the second way in and must 
 
 **Needs the cable moved by the user:** WAN and LAN on the rooted S10, on an OpenWrt router's USB port, and on a phone without SegAP; two boards on one host; a full power cut.
 
-**Without hardware:** Go tests with a fake sysfs, golden firewall cases (`otg-off`, `otg-lan`, `otg-lan-no-networks`, `otg-lan-home-closed`, `otg-wan`), and console transcripts replayed through the existing Go, Kotlin and Lua parsers.
+**Without hardware:** Go tests with a fake sysfs, golden firewall cases (`segapd/testdata/golden-linux-otg`, whose `check.sh` also sends packets through them), and console transcripts replayed through the existing Go, Kotlin and Lua parsers.
 
 ## 14. Order
 

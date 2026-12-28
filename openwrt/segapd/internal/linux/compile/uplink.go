@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 )
 
@@ -60,7 +61,8 @@ func adaptInterfaces(c *config.Config, si *render.SysInfo, o Options) {
 	}
 	zones := []render.Zone{}
 	for _, i := range ifs {
-		if i.Default || !i.Up || i.Device == "" || !has(pinned, i.Name) || has(wan.Devices, i.Device) || boards[i.Device] {
+		// The USB port without a default route isn't a way out: there is a computer on it, or nothing yet.
+		if i.Default || !i.Up || i.Device == "" || !has(pinned, i.Name) || has(wan.Devices, i.Device) || boards[i.Device] || i.Device == usbport.Dev {
 			wan.Networks = append(wan.Networks, i.Name)
 			continue
 		}

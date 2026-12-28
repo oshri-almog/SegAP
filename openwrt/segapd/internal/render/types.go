@@ -145,6 +145,9 @@ type OsPlan struct {
 	Radios []OsRadio `json:"radios"`
 	Files  []OsFile  `json:"files"` // hostapd and dnsmasq files; written 0600
 	Fw     string    `json:"fw"`    // nft text: table inet sgfw (and bridge sgbr in flat mode)
+	// UsbLan is the device's own USB port in the role LAN as Fw was made for it ("": it isn't in that role). Routing is
+	// on for it also without any network.
+	UsbLan string `json:"usbLan,omitempty"`
 }
 
 // OsRadio is one access point of SegAP's.

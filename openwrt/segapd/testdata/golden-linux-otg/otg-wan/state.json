@@ -1,0 +1,7 @@
+{
+  "role": "wan",
+  "address": "192.168.137.20",
+  "prefix": 24,
+  "gateway": "192.168.137.1",
+  "up": true
+}

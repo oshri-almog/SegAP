@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 )
 
@@ -17,7 +18,8 @@ import (
 //     device itself (in_<zone>) and one for what goes through it (fw_<zone>). Both hold fw4's order: replies, the rules in
 //     the plan's order (the access policy first), the forwardings, reject;
 //   - what comes from elsewhere into SegAP's interfaces goes through to_segap;
-//   - every packet it lets pass gets a mark, by which SegAP's rules in other firewalls (ufw, Docker) know it.
+//   - every packet it lets pass gets a mark, by which SegAP's rules in other firewalls (ufw, Docker) know it;
+//   - the device's own USB port in the role LAN is a zone too (otg), but not one of the renderer's (usbLan).
 //
 // DNS is redirected from port 53 of a network's gateway to SegAP's own. The rules about the device itself therefore match
 // the port the device was asked for (ct original), never the one after the redirect.
@@ -62,7 +64,7 @@ func (k *compiler) firewall() string {
 			f.zone(s)
 		}
 	}
-	if len(f.zones) == 0 && !k.o.CloseForward {
+	if len(f.zones) == 0 && !k.o.CloseForward && k.o.UsbLan == nil {
 		return ""
 	}
 	// All rules before any forwarding, as fw4 has them.
@@ -397,6 +399,9 @@ func (f *fw) sources() []string {
 			out = append(out, fmt.Sprintf("198.18.%d.0/30", n))
 		}
 	}
+	if f.o.UsbLan != nil {
+		out = append(out, f.o.UsbLan.Net)
+	}
 	return widestNets(out)
 }
 
@@ -500,11 +505,18 @@ func (f *fw) text() string {
 		line("goto no")
 		end()
 	}
+	usb := f.o.UsbLan
+	if usb != nil {
+		f.usbLan(open, line, end)
+	}
 
 	open("chain input")
 	line("type filter hook input priority filter - 4; policy accept;")
 	for _, z := range f.zones {
 		line("iifname %s jump in_%s", names(z.devs), z.name)
+	}
+	if usb != nil {
+		line("iifname %q jump in_otg", usbport.Dev)
 	}
 	f.strays(line)
 	end()
@@ -519,6 +531,11 @@ func (f *fw) text() string {
 
 	open("chain forward")
 	line("type filter hook forward priority filter - 4; policy accept;")
+	if usb != nil {
+		// First: no rule of a network or of the access policy opens the computer on the cable.
+		line("oifname %q jump to_otg", usbport.Dev)
+		line("iifname %q jump %s", usbport.Dev, usbport.OnwardChain)
+	}
 	for _, z := range f.zones {
 		line("iifname %s jump fw_%s", names(z.devs), z.name)
 	}
@@ -549,6 +566,58 @@ func (f *fw) text() string {
 	f.nat(open, line, end)
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// usbLan are the chains of the board's own USB port in the role LAN. The guard, the port's own table (usbport/guard.go),
+// has the last word on what the cable reaches on the board, and is there without segapd too. So in_otg only marks what is
+// open, and refuses the rest to the port's subnet alone: after a change of role this table can be an old one, and must not
+// lock out who manages the board over the cable then.
+func (f *fw) usbLan(open, line func(string, ...any), end func()) {
+	z := f.o.UsbLan
+	open("chain in_otg")
+	line("ct state established,related goto ok")
+	line("meta l4proto { 1, 58 } goto ok") // ICMP, by number as in the guard
+	line("meta nfproto ipv4 udp dport 67 goto ok")
+	line("ct original ip daddr %s meta l4proto { tcp, udp } ct original proto-dst 53 goto ok", z.Address)
+	if len(z.Ports) > 0 {
+		ports := portSet(z.Ports)
+		line("ip daddr %s tcp dport %s goto ok", z.Address, ports)
+		line("ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport %s goto ok", ports)
+	}
+	line("ip saddr %s goto no", z.Net)
+	end()
+
+	open("chain %s", usbport.OnwardChain)
+	line("tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu")
+	line("ct state established,related goto ok")
+	for _, out := range f.translated() {
+		line("ct state invalid %s drop", out)
+	}
+	// Nothing leaves that the masquerade doesn't know. IPv6 is only for managing the board.
+	line("meta nfproto ipv6 goto no")
+	line("ip saddr != %s goto no", z.Net)
+	// The board's owner has ticked these on the board: the access policy, which is about SegAP's networks, isn't asked.
+	for _, g := range f.p.Groups {
+		if has(z.CanReach, g.ID) {
+			line("oifname %q goto ok", g.Bridge)
+		}
+	}
+	switch {
+	case z.Internet && z.HomeNetwork:
+		line("oifname @uplinks goto ok")
+	case z.Internet:
+		line("oifname @uplinks ip daddr != @home4 goto ok")
+	case z.HomeNetwork:
+		line("oifname @uplinks ip daddr @home4 goto ok")
+	}
+	line("goto no")
+	end()
+
+	open("chain to_otg")
+	line("tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu")
+	line("ct state established,related goto ok")
+	line("goto no")
+	end()
 }
 
 // strays: nothing comes in from a bridge that is no longer in the plan, or from an access point's interface that isn't in
@@ -646,6 +715,14 @@ func addresses(key string, list []string) []string {
 		out = append(out, key+" != "+set(widestNets(neg)))
 	}
 	return out
+}
+
+func portSet(ports []int) string {
+	var list []string
+	for _, p := range ports {
+		list = append(list, strconv.Itoa(p))
+	}
+	return set(portList(strings.Join(list, " ")))
 }
 
 func only(list []string, allowed ...string) bool {

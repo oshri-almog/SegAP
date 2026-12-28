@@ -24,6 +24,14 @@ docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --cgroupns private --sec
   sh /src/test/linux/usbport/systemd.sh
 ```
 
+SegAP's own firewall with the port in it (zone `otg`), with the real `nft` and packets between network namespaces:
+
+```sh
+docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+  --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
+  -v "$PWD:/src:ro" debian:trixie bash /src/testdata/golden-linux-otg/check.sh
+```
+
 ## On a board without SegAP
 
 Build and pack (`arm` for a 32-bit system):
