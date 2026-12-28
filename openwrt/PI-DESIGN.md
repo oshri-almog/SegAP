@@ -392,6 +392,13 @@ the third column, which the parser accepts [S: hostapd/config_file.c]:
 hostapd leaves a bridge alone that existed before it [S], and the engine creates the bridges first. segapd still sets
 hairpin and isolation on the port, on a netlink event and in the 5-second check.
 
+**`ap_isolate=1` is not enough here** (measured, §17.2). mac80211 keeps the flag on the access point, not on its AP/VLAN
+interfaces, and forwards frames between two devices of one VLAN itself, past the bridge [S: net/mac80211 rx.c, cfg.c]. So every
+AP/VLAN port of a network whose devices must not see each other also gets, in `table netdev sgap`, a chain
+`type filter hook egress device "segap-5g-v1" priority 0` with `meta protocol 0x0001 drop`: only frames forwarded that way carry this
+protocol number. It is set after every start of hostapd, before the network counts as up, and checked with the port. Whether the routers
+have the same gap is to be tested on a real one.
+
 ### 6.2 Built-in chip: single mode
 
 One plain access point with one network's password, attached to that network's bridge. A config with more than one enabled
@@ -1078,12 +1085,24 @@ Open: two real phones downloading at once, the client limit, the 43455 chip. Wha
 
 - **AP/VLAN with two networks works** on an RTL8812CU (rtw88_8822cu), up to 96 Mbit/s. An RTL8192CU (rtl8192cu, 2.4 GHz only) ran as
   an access point too.
+- **Devices of one network, AP/VLAN:** with `ap_isolate=1` alone they reached each other (4 of 4 pings). With the egress rule of §6.1: 0 of 4, no
+  frame arrived. Two physical radios, with a control. Different networks were separate in both cases.
 - **An adapter can go deaf.** `rtw88_usb` never submits a receive request again after it ended with a USB error (-71). After four
-  of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors, on
-  both USB host drivers (dwc_otg and dwc2). A corrected driver is being tested; it is not in the kernel yet.
-- **So SegAP watches for it (packages C and D):** a radio that has lost all its clients at once and hears nothing is started again:
-  first hostapd; if that does not help, the driver of **that one adapter** is unbound and bound again. Never a reset of the hub or of
-  another device. At most three times an hour, with the reason in the status.
+  of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors. Not fixed in any
+  kernel as of today. Our fix, with three kernel commits, is in `openwrt/package/linux/rtw88`: 1040 real errors in 28.6 minutes survived.
+- **Second fault, not cured by the fix:** on a badly disturbed bus the adapter stops *sending*, or drops off the bus and comes back.
+- **So SegAP watches for both.** Deaf: no client frame for a minute, then a monitor interface on the radio for 5 to 10 seconds; no frame twice in a
+  row, *and* clients were lost. Not sending: clients that were active answer no ARP for 60 seconds. The remedy is one: stop hostapd, load the driver of
+  **that one adapter** again (only if no other adapter uses it), start. A restart of hostapd alone did not help. Never a reset of the hub or of another
+  device. At most three times in 30 minutes, then the status says: use another port or a powered hub, or move the HaLow board away.
+- An adapter that dropped off and came back needs hostapd, ports and rules anew, although the old hostapd process still runs.
+- NetworkManager's `driver:rtw88_*` did not hold it off the adapter; the permanent MAC does (§6.4).
+- Set the country before the first start of an access point, not through hostapd: starts take 1 to 3 seconds instead of 5 to 10, and the RTL8192CU
+  blocked the 2.4 GHz band around it twice exactly then.
+- Channels offered on 5 GHz: 36 to 48, and 149 up where the country allows; none that needs radar detection.
+- `tx retries` and `tx failed` are always 0 with these drivers: not shown.
+- By their source, MT7612U and MT7921AU stop at the *first* such error; RT5370, ath9k and rtlwifi recover. Untested, so there is no
+  recommended adapter yet.
 - **5 GHz is the default on an adapter that has it** while the Pi's own Wi-Fi is on 2.4 GHz: an access point on 2.4 GHz next to it made the
   Pi lose its home Wi-Fi several times. This overrides "2.4 GHz if the radio has it" in §6.4 for that case; the warning about devices
   that know only 2.4 GHz stays.
