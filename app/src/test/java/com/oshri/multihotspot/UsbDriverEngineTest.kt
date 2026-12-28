@@ -419,10 +419,10 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         (if (why == "") "" else "; gu=\$(cat \$R/dmesg 2>/dev/null | wc -l); echo \"[  93.\$((100000 + gu))] $why\" >> \$R/dmesg; " +
             "echo \"[  93.\$((100001 + gu))] RTW: ERROR wlan1 adapter is dead, reload the module\" >> \$R/dmesg")
 
-    /** The watchdog; it is ended at its 30th pass. The number of passes. */
-    private fun watched(before: String): Int {
+    /** The watchdog; it is ended at its [max]th pass. The number of passes. */
+    private fun watched(before: String, max: Int = 30): Int {
         val f = File(tmp, "passes5").apply { delete() }
-        go("$quiet; $before; sleep() { [ \"\$1\" = 5 ] || return 0; echo x >> \$R/passes5; [ \$(wc -l < \$R/passes5) -lt 30 ] || exit; }; watchdog")
+        go("$quiet; $before; sleep() { [ \"\$1\" = 5 ] || return 0; echo x >> \$R/passes5; [ \$(wc -l < \$R/passes5) -lt $max ] || exit; }; watchdog")
         return f.readLines().size
     }
     private fun log() = file("engine.log").readText()
@@ -453,22 +453,62 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         assertEquals(again, reason())
     }
 
-    /** ...or it is started again before the watchdog has ended the hotspot; also if only the link is off. */
+    /** ...or it is started again before the watchdog has ended the hotspot. */
     @Test fun restartWithADeadAdapter() {
         oneAdapter()
-        for (dead in listOf(giveUp(), "echo 0 > $net/carrier")) {
-            started()
+        started()
+        for (why in listOf("", cause)) {
             forgetCalls()
-            val out = go("$dead; start $root/app")
+            val out = go("${giveUp(why)}; start $root/app")
             assertTrue(out, out.endsWith("OK"))
             assertEquals(removed + inserted, loads())
             assertFalse(calls().toString(), "UNDER HOSTAPD" in calls())
             assertTrue(log(), log().contains("the USB Wi-Fi adapter had stopped working"))
+            assertEquals(why != "", log().contains("had stopped working - kernel: [  93.") && log().contains(cause))
             assertEquals(listOf("${boot()} 88x2bu"), notes())
         }
-        assertFalse(log(), log().contains(cause))
-        go("${giveUp()}; start $root/app")
-        assertTrue(log(), log().contains("had stopped working - kernel: [  93.") && log().contains(cause))
+    }
+
+    /** Only the link is off. After a short sleep that is a good adapter: hostapd turns it on again, the driver stays. */
+    @Test fun restartAfterAShortSleep() {
+        oneAdapter()
+        started()
+        forgetCalls()
+        val out = go("eval \"real_\$(declare -f setsid)\"; setsid() { real_setsid \"\$@\"; case \"\$1\" in *hostapd) echo 1 > $net/carrier ;; esac; }; " +
+            "echo 0 > $net/carrier; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals(emptyList<String>(), loads())
+        assertFalse(log(), log().contains("stopped working"))
+        // It stays off: a dead one, after all. The next start loads the driver again.
+        failed(go("echo 0 > $net/carrier; start $root/app"), again)
+        started()
+        assertEquals(removed + inserted, loads())
+    }
+
+    /** The AR9271's driver closes nothing when the adapter's firmware has crashed: it says so in a parameter. */
+    @Test fun crashedFirmware() {
+        car("usb")
+        plug("1-1", "0cf3:9271")
+        driver("ath9k_htc", "0cf3:9271", "AR9271")
+        brings("ath9k_htc", "1-1 wlan1 $mac 12")
+        val dead = "\$SYS/module/ath9k_htc/parameters/target_dead"
+        on("ath9k_htc", "mk $dead 0")
+        started()
+        assertEquals("goes on", 9, watched("echo 1 > $net/carrier", 9))
+        val line = "[  93.100000] ath: phy1: the firmware does not answer any more, reload the module"
+        forgetCalls()
+        assertEquals("30 s", 6, watched("echo 1 > $dead; echo '$line' >> \$R/dmesg"))
+        assertEquals(again, reason())
+        assertTrue(log(), log().contains("kernel: $line"))
+        assertEquals(listOf("hostapd ends", "rmmod ath9k_htc"), calls())
+        started()
+        // Started again before that.
+        forgetCalls()
+        val out = go("echo 1 > $dead; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals(listOf("rmmod ath9k_htc", "insmod ath9k_htc"), loads())
+        // Another adapter's hotspot doesn't mind.
+        assertEquals("goes on", 9, watched("echo 1 > $dead; echo DRIVER=other > $net/device/uevent", 9))
     }
 
     /** Nobody knew it: the start finds out when it opens the interface. */

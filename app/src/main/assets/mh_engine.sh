@@ -3111,15 +3111,19 @@ ap_up() {
   [ -n "$au_w" ] && [ "$("$au_w" -u "$1" 2>/dev/null)" = up ]
 }
 
-# usb_dead <iface>: a USB adapter that does nothing any more, while hostapd runs on it. Its driver closes the interface
+# usb_dead <iface> [sure]: a USB adapter that does nothing any more, while hostapd runs on it. Its driver closes the interface
 # when it gives the adapter up ("up" is refused from then on; hostapd only says INTERFACE-DISABLED and goes on), or the
 # link is off. (carrier can't be read while the interface is closed. Not for the built-in one: see ap_up.) SegAP itself only
 # closes the interface when its hostapd has ended, and the watchdog looks at nothing while a hotspot starts. But hostapd
 # may close it for a moment when it starts: whoever asks looks more than once.
+# SegAP's driver for the AR9271 (ath9k_htc) closes nothing: it says in target_dead that the adapter's firmware has crashed.
+# "sure": only if the driver has given it up. A link that is off can also be a good adapter after a short sleep: the kernel
+# ended its access point, and hostapd doesn't know.
 usb_dead() {
   [ "$(radio_type)" = usb ] && [ -e $SYS/class/net/$1/flags ] && [ -n "$(hostapd_pid)" ] || return 1
   if_up "$1" || return 0
-  [ "$(cat $SYS/class/net/$1/carrier 2>/dev/null)" = 0 ]
+  [ "$(cat $SYS/module/ath9k_htc/parameters/target_dead 2>/dev/null)" = 1 ] && drv_runs ath9k_htc "$1" && return 0
+  [ "$2" != sure ] && [ "$(cat $SYS/class/net/$1/carrier 2>/dev/null)" = 0 ]
 }
 USB_DEAD="The USB Wi-Fi adapter does not work any more. Unplug it, plug it in again, then start again."
 USB_AGAIN="The USB Wi-Fi adapter stopped working. Start again: SegAP then loads its driver anew. If that does not help, unplug the adapter, plug it in again, then start again."
@@ -3556,11 +3560,11 @@ reset_txpower() {
 # stop [keepwifi]
 stop() {
   reset_stale "$1" >/dev/null
-  # A restart on an adapter that is dead (the watchdog takes its time): its driver has to be loaded again. Seen while
-  # hostapd still runs, and not only for a moment.
+  # A restart on an adapter that its driver has given up (the watchdog takes its time): that has to be loaded again. Seen
+  # while hostapd still runs, and not only for a moment.
   sp_dead=0
   if [ "$1" = keepwifi ] && [ "$(cat $ST/state 2>/dev/null)" = running ]; then
-    while [ $sp_dead -lt 3 ] && usb_dead "$(ap_if)"; do sp_dead=$((sp_dead + 1)); [ $sp_dead = 3 ] || sleep 1; done
+    while [ $sp_dead -lt 3 ] && usb_dead "$(ap_if)" sure; do sp_dead=$((sp_dead + 1)); [ $sp_dead = 3 ] || sleep 1; done
     [ $sp_dead != 3 ] || sp_why=$(usb_why)   # (for start's log, which is emptied first)
   fi
   drv_leave
