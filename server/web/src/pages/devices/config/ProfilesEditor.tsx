@@ -90,7 +90,11 @@ const WIDTH_CHOICES = [
   { value: "80", label: "80 MHz" },
 ];
 
-export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, managed, ...p }: EditorProps & { auto24?: boolean }) {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, bothBands = true, managed, ownPage = false, ...p }: EditorProps & {
+  auto24?: boolean;
+  /** Router: it has a radio for each band. Without, "Both" is offered only where a profile has it already. */
+  bothBands?: boolean;
+}) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
@@ -106,6 +110,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   const on24 = !router ? !profile.band5 : bands.includes("2g");
   const on5 = !router ? profile.band5 : bands.includes("5g");
   const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
+  const offerBoth = bothBands || bandValue === "both";
   const noun = nounOf({ router, ...p });
 
   const remove = () =>
@@ -163,8 +168,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Group>
         <Hint>
           A profile holds the hotspot settings below: Wi-Fi name, {router ? "bands, channels" : "channel"}, max devices, radio settings
-          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles. The profile in use is chosen on the
-          Overview tab.
+          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles.
+          {ownPage ? "" : " The profile in use is chosen on the Overview tab."}
         </Hint>
       </Paper>
 
@@ -175,8 +180,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       </Group>
       {locked && !readOnlyAll && (
         <Text size="xs" c="dimmed">
-          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set (Global config); the profile in use is still chosen on the
-          Overview tab.
+          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set{ownPage ? " on the management server." : " (Global config); the profile in use is still chosen on the Overview tab."}
         </Text>
       )}
 
@@ -196,12 +200,12 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           <SegmentedControl
             value={bandValue}
             onChange={(v) => edit({ bands: v === "both" ? ["2g", "5g"] : [v] })}
-            data={BAND_CHOICES}
+            data={BAND_CHOICES.filter((b) => b.value !== "both" || offerBoth)}
             disabled={readOnly}
             w="fit-content"
             aria-label="Bands"
           />
-          <Hint>The {noun} runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).</Hint>
+          <Hint>{offerBoth ? `The ${noun} runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).` : `Both bands at once need a second radio on the ${noun}.`}</Hint>
         </>
       ) : (
         <>
@@ -385,7 +389,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           title={naming === "new" ? "New profile" : "Rename profile"}
           initial={naming === "new" ? `Profile ${synced.profiles.length + 1}` : profile.name}
           others={synced.profiles.filter((p) => naming === "new" || p.id !== profile.id).map((p) => p.name)}
-          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use: choose that on the Overview tab.` : undefined}
+          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use${ownPage ? "" : ": choose that on the Overview tab"}.` : undefined}
           onClose={() => setNaming(null)}
           onSubmit={(name) => {
             if (naming === "new") {

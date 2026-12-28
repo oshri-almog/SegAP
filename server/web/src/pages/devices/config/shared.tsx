@@ -17,10 +17,15 @@ export interface EditorProps {
   /** What the texts call the device; default "router" or "phone". The Raspberry Pi's own page says "Pi". */
   noun?: string;
   /**
-   * Router: the device keeps the home network behind it closed to its networks (segapd on Linux), so each network gets
-   * the switch that opens it (`uplinkLan`). Not for OpenWrt routers, whose networks reach it unless told otherwise.
+   * Router: the device can keep a network away from the home network behind it (segapd on Linux), so each network gets
+   * the switch for it (`uplinkLan`). Not for OpenWrt routers, whose networks always reach it.
    */
   homeNetwork?: boolean;
+  /**
+   * The device's own page (a Raspberry Pi's), not the server's app: nothing points to the app, LuCI or the server's
+   * pages, and on a narrow screen the lists are cards.
+   */
+  ownPage?: boolean;
   /** The button that sends the draft, as the page names it; default "Save to <noun>". */
   saveLabel?: string;
   /** Router: its uplinks from its last telemetry (the networks' uplink choices). */
@@ -197,7 +202,7 @@ export function AccessBadges({ g, full = false, router = false, homeNetwork = fa
           color="indigo"
         />
       )}
-      {homeNetwork && g.internet && g.uplinkLan === true && (
+      {homeNetwork && g.internet && g.uplinkLan !== false && (
         <AccessBadge label="home network" tip={`Devices in this network also reach the home network behind the ${noun}.`} color="pink" />
       )}
       {g.tailscale && <AccessBadge label="tailnet" tip={`Devices reach the Tailscale network through the ${noun}.`} color="grape" />}

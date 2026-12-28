@@ -2,12 +2,12 @@
 import { ActionIcon, Button, Group, Modal, Select, Stack, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconBan, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
-import { DataTable } from "../../../components/DataTable";
 import { Empty, Hint, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { inSubnet, networkCidr, normalizeMac, parseIpv4 } from "../../../lib/ipv4";
 import type { PhoneConfig, StaticLease } from "../../../lib/phoneConfig";
 import type { HotspotClient } from "../../../lib/telemetry";
+import { EditorTable } from "./EditorTable";
 import { type EditorProps, hasMac, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
@@ -91,7 +91,7 @@ function LeaseModal({
   );
 }
 
-export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }: EditorProps & { clients: HotspotClient[] }) {
+export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, ownPage }: EditorProps & { clients: HotspotClient[] }) {
   const [editing, setEditing] = useState<{ lease: StaticLease | null } | null>(null);
   const groupName = (id: string) => config.groups.find((g) => g.id === id)?.name ?? config.usbLinks.find((u) => u.id === id)?.name ?? `${id} (deleted)`;
   const order = new Map(config.groups.map((g, i) => [g.id, i]));
@@ -107,7 +107,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }:
     <Stack gap="sm">
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
-          A device with a fixed IP always gets the same address in its network (root engine).
+          A device with a fixed IP always gets the same address in its network{ownPage ? "" : " (root engine)"}.
         </Text>
         {!readOnly && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setEditing({ lease: null })} disabled={config.groups.length === 0}>
@@ -115,7 +115,8 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }:
           </Button>
         )}
       </Group>
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.staticLeases}
         rowKey={(l) => `${l.mac}|${l.groupId}|${l.ip}`}
         minWidth={560}
@@ -159,7 +160,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }:
   );
 }
 
-export function BlockedEditor({ config, onChange, readOnly, clients, managed, ...p }: EditorProps & { clients: HotspotClient[] }) {
+export function BlockedEditor({ config, onChange, readOnly, clients, managed, ownPage, ...p }: EditorProps & { clients: HotspotClient[] }) {
   const [mac, setMac] = useState("");
   const normalized = normalizeMac(mac);
   const already = normalized !== null && config.blockedMacs.some((m) => normalizeMac(m) === normalized);
@@ -211,7 +212,8 @@ export function BlockedEditor({ config, onChange, readOnly, clients, managed, ..
           )}
         </Group>
       )}
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.blockedMacs}
         rowKey={(m) => m}
         minWidth={360}

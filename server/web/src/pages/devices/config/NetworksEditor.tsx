@@ -8,8 +8,7 @@ import { ActionIcon, Button, Chip, Drawer, Group, NumberInput, Select, Stack, Sw
 import { modals } from "@mantine/modals";
 import { IconPencil, IconPlus, IconTrash, IconUsb } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
-import { DataTable } from "../../../components/DataTable";
-import { Empty, Hint, Mono } from "../../../components/basics";
+import { Empty, Hint, InfoAlert, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { netmaskText, networkCidr } from "../../../lib/ipv4";
 import {
@@ -30,6 +29,7 @@ import {
   withoutGroup,
 } from "../../../lib/phoneConfig";
 import type { RouterUplink } from "../../../lib/telemetry";
+import { EditorTable } from "./EditorTable";
 import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
@@ -95,8 +95,8 @@ function GroupForm({
     exitNodeIp: useExit ? g.exitNodeIp.trim() : "",
     exitNodeName: useExit ? g.exitNodeName.trim() : "",
     ...(router && g.uplink !== undefined ? { uplink: g.uplink.trim() } : {}),
-    // the switch shows only with internet: without it, nothing stays open unseen
-    ...(homeNetwork && !g.internet && g.uplinkLan ? { uplinkLan: false } : {}),
+    // said outright: the id may have been a closed network's, which the device would keep closed
+    ...(homeNetwork && isNew ? { uplinkLan: g.uplinkLan !== false } : {}),
   });
 
   const warnings = useMemo(() => {
@@ -132,6 +132,11 @@ function GroupForm({
         </Text>
       )}
       <Problems problems={problems} />
+      {homeNetwork && isNew && g.internet && g.uplinkLan !== false && (
+        <InfoAlert>
+          Its devices reach the home network behind the {noun} too. If this network is for guests, switch "May reach the home network" off below.
+        </InfoAlert>
+      )}
       {warnings.length > 0 && (
         <Text size="sm" c="orange">
           {warnings.join(" ")}
@@ -194,8 +199,8 @@ function GroupForm({
       {homeNetwork && g.internet && (
         <SwitchRow
           label="May reach the home network"
-          description={`Off: only the internet; the network the ${noun} itself is connected to stays closed. On: devices here also reach the devices there, such as a printer or the home router's page. While any network has this on, all networks that use the ${noun}'s DNS can look up the names of those devices, but not reach them.`}
-          checked={g.uplinkLan === true}
+          description={`On: devices here also reach the devices on the network the ${noun} itself is connected to, such as a printer or the home router's page. Off: only the internet (recommended for guests). While any network has this on, all networks that use the ${noun}'s DNS can look up the names of those devices, but not reach them.`}
+          checked={g.uplinkLan !== false}
           onChange={(v) => set({ uplinkLan: v })}
           disabled={readOnly}
         />
@@ -325,7 +330,7 @@ function UplinkChoice({ config, g, noun, uplinks, readOnly, onChange }: { config
   );
 }
 
-export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed, homeNetwork = false, ...p }: EditorProps) {
+export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed, homeNetwork = false, ownPage, ...p }: EditorProps) {
   const noun = nounOf({ router, ...p });
   const [editing, setEditing] = useState<{ group: PhoneGroup; isNew: boolean } | null>(null);
   // a network of a config set: locked here, changed in the set
@@ -359,7 +364,8 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
           </Button>
         )}
       </Group>
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.groups}
         rowKey={(g) => g.id}
         minWidth={820}

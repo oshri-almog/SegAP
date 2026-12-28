@@ -59,7 +59,7 @@ export interface PhoneGroup {
   uplinkStrict?: boolean;
   /**
    * Router: whether devices here may reach the private networks behind the uplink (at home: the home network). Absent:
-   * yes on OpenWrt, no on Linux (a Raspberry Pi), whose uplink usually is the home network.
+   * yes. Only segapd on Linux (a Raspberry Pi) can close it; there a closed network stays closed until this says true.
    */
   uplinkLan?: boolean;
   [key: string]: unknown;
