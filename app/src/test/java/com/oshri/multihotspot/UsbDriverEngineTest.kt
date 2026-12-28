@@ -23,6 +23,7 @@ class UsbDriverEngineTest : WifiEngineHarness() {
      * The kernel's part. A module <m> brings the interfaces in ifs_<m> ("<usb device> <iface> <mac> <ifindex>"), or is
      * refused with the text in refuse_<m>, or crashes (crash_<m>); one with a file busy_<m> can't be unloaded. With a
      * file fw_<m> it asks for the firmware files named there, and brings nothing without them. on_<m>: more shell code.
+     * dead_<m>: its adapter is broken, the interface can't be opened.
      */
     private val kernel = """
         sleep() { command sleep 0.1; }
@@ -38,7 +39,7 @@ class UsbDriverEngineTest : WifiEngineHarness() {
           [ -f ${'$'}R/fw_${'$'}m ] && { echo "${'$'}m: ${'$'}(cat ${'$'}FWP)" >> ${'$'}R/asked
             for x in ${'$'}(cat ${'$'}R/fw_${'$'}m); do [ -f "${'$'}(cat ${'$'}FWP)/${'$'}x" ] || return 0; done; }
           [ -f ${'$'}R/ifs_${'$'}m ] && while read -r b i a x; do [ -e ${'$'}SYS/bus/usb/devices/${'$'}b ] || continue
-            wifi ${'$'}i rtl_${'$'}m ${'$'}a ${'$'}x; usbnet ${'$'}b ${'$'}i; done < ${'$'}R/ifs_${'$'}m
+            wifi ${'$'}i rtl_${'$'}m ${'$'}a ${'$'}x; usbnet ${'$'}b ${'$'}i; [ ! -f ${'$'}R/dead_${'$'}m ] || touch ${'$'}SYS/class/net/${'$'}i/dead; done < ${'$'}R/ifs_${'$'}m
           return 0; }
         rmmod() { note "rmmod ${'$'}1"; echo "rmmod ${'$'}1" >> ${'$'}R/links
           [ -f ${'$'}R/hostapd.pid ] && note "UNDER HOSTAPD"
@@ -404,6 +405,219 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         started()
         go("$quiet; n=0; keep_txpower() { n=\$((n + 1)); [ -f \$ST/drv_try ] && echo \$n >> \$R/passes; [ \$n -lt 14 ] || rm -f \$R/hostapd.pid; }; watchdog")
         assertEquals("12 passes of 5 s", (1..12).toList(), File(tmp, "passes").readLines().map { it.toInt() })
+    }
+
+    // ---- a driver that gives its adapter up: it closes the interface, hostapd goes on, "up" is refused until it is loaded again
+
+    private val again = "The USB Wi-Fi adapter stopped working. Start again: SegAP then loads its driver anew. If that does not help, unplug the adapter, plug it in again, then start again."
+    private val broken = "The USB Wi-Fi adapter does not work any more. Unplug it, plug it in again, then start again."
+    private val cause = "RTW: ERROR usb rx error -71: adapter given up"
+    private val net = "\$SYS/class/net/wlan1"
+
+    /** The driver gives wlan1's adapter up, with [why] in the kernel's log. */
+    private fun giveUp(why: String = cause) = "echo 0x1002 > $net/flags; rm -f $net/carrier; touch $net/dead" +
+        (if (why == "") "" else "; gu=\$(cat \$R/dmesg 2>/dev/null | wc -l); echo \"[  93.\$((100000 + gu))] $why\" >> \$R/dmesg; " +
+            "echo \"[  93.\$((100001 + gu))] RTW: ERROR wlan1 adapter is dead, reload the module\" >> \$R/dmesg")
+
+    /** The watchdog; it is ended at its 30th pass. The number of passes. */
+    private fun watched(before: String): Int {
+        val f = File(tmp, "passes5").apply { delete() }
+        go("$quiet; $before; sleep() { [ \"\$1\" = 5 ] || return 0; echo x >> \$R/passes5; [ \$(wc -l < \$R/passes5) -lt 30 ] || exit; }; watchdog")
+        return f.readLines().size
+    }
+    private fun log() = file("engine.log").readText()
+
+    @Test fun adapterGivenUpWhileItRuns() {
+        oneAdapter()
+        File(tmp, "dmesg").writeText("[  1.000000] an old one: adapter given up\n")
+        started()
+        forgetCalls()
+        assertEquals("30 s", 6, watched(giveUp()))
+        assertEquals(again, reason())
+        assertEquals("failed", file("state").readText().trim())
+        assertEquals(listOf("hostapd ends") + removed, calls())
+        assertTrue(log(), Regex("""kernel: \[  93\.\d+] """ + Regex.escape(cause) + "\n").containsMatchIn(log()))
+        assertFalse(log(), log().contains("an old one"))
+        assertEquals("no crash", emptyList<String>(), notes())
+        // The next start loads the driver again.
+        forgetCalls()
+        started()
+        assertEquals(inserted, loads())
+        assertEquals("running", file("state").readText().trim())
+        // hostapd ended as well.
+        watched("${giveUp()}; rm \$R/hostapd.pid")
+        assertEquals(again, reason())
+        // Its link is off, without a word.
+        started()
+        assertEquals(6, watched("echo 0 > $net/carrier"))
+        assertEquals(again, reason())
+    }
+
+    /** ...or it is started again before the watchdog has ended the hotspot; also if only the link is off. */
+    @Test fun restartWithADeadAdapter() {
+        oneAdapter()
+        for (dead in listOf(giveUp(), "echo 0 > $net/carrier")) {
+            started()
+            forgetCalls()
+            val out = go("$dead; start $root/app")
+            assertTrue(out, out.endsWith("OK"))
+            assertEquals(removed + inserted, loads())
+            assertFalse(calls().toString(), "UNDER HOSTAPD" in calls())
+            assertTrue(log(), log().contains("the USB Wi-Fi adapter had stopped working"))
+            assertEquals(listOf("${boot()} 88x2bu"), notes())
+        }
+        assertFalse(log(), log().contains(cause))
+        go("${giveUp()}; start $root/app")
+        assertTrue(log(), log().contains("had stopped working - kernel: [  93.") && log().contains(cause))
+    }
+
+    /** Nobody knew it: the start finds out when it opens the interface. */
+    @Test fun startOnADeadAdapter() {
+        oneAdapter()
+        started()
+        file("state").writeText("starting\n")   // (a start that was killed)
+        File(tmp, "hostapd.pid").delete()
+        forgetCalls()
+        var out = go("${giveUp()}; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals(removed + inserted, loads())
+        assertTrue(log(), log().contains("wlan1 can't be turned on (RTNETLINK answers: I/O error)") && log().contains(cause))
+        assertEquals("wlan1", file("iface").readText().trim())
+        assertEquals(listOf("${boot()} 88x2bu"), notes())
+
+        // Loading it again doesn't help.
+        File(tmp, "dead_88x2bu").writeText("")
+        forgetCalls()
+        failed(go("${giveUp()}; start $root/app"), broken)
+        assertEquals(removed + inserted + removed, loads())
+        assertFalse(calls().any { it.startsWith("hostapd interface") })
+        assertEquals("not twice, when this start has just loaded it", broken, start().let { reason() })
+        assertEquals(inserted, loads().takeLast(4).take(2))
+        assertEquals(removed + inserted + removed + inserted + removed, loads())
+        assertEquals(emptyList<String>(), notes())
+        File(tmp, "dead_88x2bu").delete()
+
+        // It doesn't show up any more once its driver is unloaded.
+        started()
+        out = go("${giveUp()}; eval \"real_\$(declare -f rmmod)\"; rmmod() { real_rmmod \$1; rm -rf \$SYS/bus/usb/devices/1-1*; }; start $root/app")
+        failed(out, broken)
+    }
+
+    /** The device's own driver: SegAP doesn't unload it. */
+    @Test fun deadAdapterWithTheDevicesDriver() {
+        car("usb")
+        tree("dongle 1-1 wlan1 $mac 12; touch \$MH_SYS/class/net/wlan1/dead")
+        failed(start(), broken)
+        assertEquals(emptyList<String>(), loads())
+        tree("rm \$MH_SYS/class/net/wlan1/dead")
+        started()
+        watched(giveUp())
+        assertEquals(broken, reason())
+        assertEquals(emptyList<String>(), loads())
+    }
+
+    /** Given up while hostapd starts, and it ends or goes on: not the settings' fault. */
+    @Test fun givenUpWhileHostapdStarts() {
+        oneAdapter()
+        for (hostapd in listOf(":", "echo 99 > \$R/hostapd.pid")) {
+            val dies = "setsid() { case \"\$1\" in *hostapd) ${giveUp()}; $hostapd ;; esac; }"
+            failed(go("$dies; start $root/app"), broken)   // (loaded just now)
+            started()
+            failed(go("$dies; start $root/app"), again)
+            assertFalse(file("usb_modules").exists())
+        }
+    }
+
+    /** A restart after a sleep whose cleanup could not unload the driver. */
+    @Test fun wakeWithADeadAdapter() {
+        oneAdapter()
+        started()
+        File(tmp, "hostapd.pid").delete()
+        forgetCalls()
+        go(giveUp())
+        val log = wakeStart()
+        assertEquals(log, listOf("1"), tries(log))
+        assertTrue(log, log.contains("the hotspot is back after the sleep"))
+        assertEquals(removed + inserted, loads())
+        assertEquals("running", file("state").readText().trim())
+    }
+
+    /** SegAP closes the interface itself, and hostapd does when it starts: never a dead adapter. */
+    @Test fun closedForAMoment() {
+        oneAdapter()
+        val spy = "eval \"real_\$(declare -f ip)\"; ip() { real_ip \"\$@\"; ip_r=\$?; case \"\$*\" in *' down') echo x >> \$R/downs; " +
+            "usb_dead wlan1 && [ \"\$(cat \$ST/state)\" = running ] && note \"dead at \$*\" ;; esac; return \$ip_r; }"
+        repeat(2) { assertTrue(go("$spy; start $root/app").endsWith("OK")) }
+        assertEquals(inserted, loads())
+        go("$spy; stop")
+        assertTrue(File(tmp, "downs").readLines().size >= 4)
+        assertFalse(calls().toString(), calls().any { it.startsWith("dead at") })
+        // hostapd closes it for its first seconds, longer than the watchdog would wait.
+        val slow = "h=0; sleep() { command sleep 0.05; [ -f \$R/hostapd.pid ] || return 0; h=\$((h + 1)); [ \$h != 9 ] || echo 0x1003 > $net/flags; }; " +
+            "setsid() { case \"\$1\" in *hostapd) echo 99 > \$R/hostapd.pid; echo 0x1002 > $net/flags ;; esac; }"
+        val out = go("$slow; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        // Closed at the moment of an Apply only.
+        forgetCalls()
+        assertTrue(go("echo 0x1002 > $net/flags; sleep() { [ ! -f \$R/hostapd.pid ] || echo 0x1003 > $net/flags; }; start $root/app").endsWith("OK"))
+        assertEquals(emptyList<String>(), loads())
+        // The watchdog looks at nothing while a hotspot starts, and has patience after that.
+        val story = "sleep() { [ \"\$1\" = 5 ] || return 0; echo x >> \$R/passes5; case \$(wc -l < \$R/passes5) in 10) echo running > \$ST/state ;; " +
+            "15) echo 0x1003 > $net/flags ;; 16) echo 0x1002 > $net/flags ;; 20) echo 0x1003 > $net/flags ;; 30) note goes on; exit ;; esac; }"
+        go("$quiet; echo starting > \$ST/state; echo 0x1002 > $net/flags; $story; watchdog")
+        assertTrue(calls().toString(), "goes on" in calls())
+    }
+
+    /** hostapd's word for it, in the Log. */
+    @Test fun interfaceDisabledInTheLog() {
+        oneAdapter()
+        started()
+        fun says(line: String, before: String): String {
+            file("engine.log").writeText("")
+            go("$before; watchdog() { :; }; sleep() { exit; }; logcat() { echo \"12-28 10:00:00.000  99  99 I hostapd : $line\"; }; daemon")
+            return log()
+        }
+        val closed = "wlan1: INTERFACE-DISABLED"
+        assertEquals("open again", "", says(closed, ":"))
+        assertTrue(says(closed, giveUp("")).endsWith("the USB Wi-Fi adapter's interface wlan1 was closed (no reason in the kernel log)\n"))
+        assertEquals("while it starts", "", says(closed, "echo starting > \$ST/state"))
+        file("state").writeText("running\n")
+        val given = says(closed, giveUp())
+        assertTrue(given, given.contains("the driver has given the USB Wi-Fi adapter up and closed its interface wlan1 - kernel: [  93.") && given.endsWith("$cause\n"))
+        assertEquals("another one", "", says("wlan2: INTERFACE-DISABLED", ":"))
+        // The words of the other drivers.
+        fun why(vararg lines: String): String {
+            File(tmp, "dmesg").writeText((listOf("[1.0] x: load the module again", "[2.0] mark") + lines).joinToString("\n") + "\n")
+            file("kmsg").writeText("[2.0] mark\n")
+            return go("usb_why")
+        }
+        assertEquals("", why("[3.0] usb 1-1: new high-speed USB device", "[3.1] RTW: ERROR USB receive error -71"))
+        val last = "[3.2] RTW: ERROR the USB adapter does not answer, interface closed: load the module again"
+        assertEquals("[3.1] RTW: ERROR USB receive error -71", why("[3.1] RTW: ERROR USB receive error -71", last))
+        assertEquals(last, why(last))
+        assertEquals("[3.1] 8192cu: USB read does not work any more (-32)", why("[3.1] 8192cu: USB read does not work any more (-32)", "[3.2] 8192cu: interface closed, load the module again"))
+    }
+
+    /** An adapter that doesn't answer keeps insmod for a long time: slow, not crashed. */
+    @Test fun insmodTakesHalfAMinute() {
+        oneAdapter()
+        on("88x2bu", "n=0; while [ \$(wc -l < \$R/halves) -lt 60 ] && [ \$n -lt 300 ]; do command sleep 0.1; n=\$((n + 1)); done")
+        val out = go("sleep() { [ \"\$1\" != 0.5 ] || echo x >> \$R/halves; command sleep 0.05; }; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals(inserted, loads())
+        assertEquals(listOf("${boot()} 88x2bu"), notes())
+    }
+
+    /** A stop while its insmod is still at work: unloaded once that is over. */
+    @Test fun stopWaitsForInsmod() {
+        oneAdapter()
+        started()
+        File(tmp, "modules").let { it.writeText(it.readText().replace("88x2bu 1 0 - Live", "88x2bu 1 0 - Loading 0x0")) }
+        forgetCalls()
+        go("h=0; sleep() { h=\$((h + 1)); [ \$h != 30 ] || sed -i s/Loading/Live/ \$MODULES; }; eval \"real_\$(declare -f rmmod)\"; " +
+            "rmmod() { if grep -q \"^\$1 .* Loading\" \$MODULES; then note busy; return 1; fi; real_rmmod \$1; }; stop")
+        assertEquals(listOf("hostapd ends") + removed, calls())
+        assertEquals(emptyList<String>(), notes())
     }
 
     // ---- a driver that crashes the kernel

@@ -67,7 +67,7 @@ class Engine(private val context: Context) {
 
     suspend fun stop(): RootShell.Result {
         installScript()
-        return RootShell.run("sh ${quote(script.absolutePath)} stop", 60_000)
+        return RootShell.run("sh ${quote(script.absolutePath)} stop", STOP_TIMEOUT_MS)
     }
 
     suspend fun status(): EngineStatus {
@@ -242,7 +242,7 @@ class Engine(private val context: Context) {
 
     /** Last lines of hostapd's own log, for diagnosing start failures. */
     suspend fun hostapdLog(): String =
-        RootShell.run("logcat -d -s hostapd:* | grep -i -E 'fail|error|invalid|not permitted|busy|AP-' | tail -n 12", 15_000).output
+        RootShell.run("logcat -d -s hostapd:* | grep -i -E 'fail|error|invalid|not permitted|busy|AP-|INTERFACE-' | tail -n 12", 15_000).output
 
     internal companion object {
         /** [driversError]: why SegAP's USB Wi-Fi drivers aren't there; the engine says it when a start needs one. */
@@ -250,9 +250,13 @@ class Engine(private val context: Context) {
             (if (driversError != null) "MH_DRV_ERR=${quote(driversError)} " else "") + "sh ${quote(script)} start ${quote(cfgDir)}"
 
         /**
-         * Longer than all of the start's waits together: about 65 s without a USB driver, and up to 130 s for loading
-         * drivers (none is begun after 60 s, and the last one may take that long again).
+         * Longer than all of the start's waits together: about 65 s without a USB driver, up to 140 s for loading drivers
+         * (none is begun after 60 s, and the last one may take 45 s for insmod and 25 s for its interface), and 30 s for
+         * an adapter that is dead (its interface refuses to open, its driver is unloaded).
          */
-        private const val START_TIMEOUT_MS = 240_000L
+        private const val START_TIMEOUT_MS = 300_000L
+
+        /** A driver may still be loading, and one whose adapter doesn't answer takes its time to close and unload. */
+        private const val STOP_TIMEOUT_MS = 120_000L
     }
 }

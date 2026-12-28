@@ -458,6 +458,7 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
         File(tmp, "down").delete()
         File(tmp, "sys/class/net/$iface/carrier").delete()
         File(tmp, "sys/class/net/$iface/ifindex").takeIf { it.exists() }?.writeText("9\n")
+        File(tmp, "sys/class/net/$iface/flags").takeIf { it.exists() }?.writeText("0x1003\n")
         File(tmp, "each").writeText(each + "\n")
         run("LATER=\"$later\"; EACH='. \$R/each'; story")
         val c = calls()
@@ -545,22 +546,57 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
         assertEquals("g1 100.99.0.1", File(tmp, "st/wake_exits").readText().trim())
         assertFalse("awake", comesBack(off, radio = "usb generic -"))
         assertEquals(dead, reason())
+        // Its driver closed the interface, then carrier can't be read.
+        val closed = "echo 0x1002 > \$SYS/class/net/wlan0/flags; rm -f \$SYS/class/net/wlan0/carrier"
+        assertTrue(comesBack("clock 5000 1010; $closed", radio = "usb generic -"))
+        assertEquals(dead, reason())
+        assertFalse("awake", comesBack(closed, radio = "usb generic -"))
+        assertEquals(dead, reason())
         // Off for a moment only; and the car's own radio raises its link only when a device joins.
         val looks = "RL_DOWN=0; for i in 1 2 3 4 5; do radio_lost wlan0; done; echo \"\$RL_DOWN \$RL_WHY\""
         fun look(radio: String, code: String): String {
             File(tmp, "st/radio").writeText("$radio\n"); File(tmp, "hostapd.pid").writeText("99\n")
             File(tmp, "sys/class/net/wlan0/ifindex").writeText("9\n")
+            File(tmp, "sys/class/net/wlan0/flags").writeText("0x1003\n")
             return run("echo 0 > \$R/wifi_on; $off; $code").trim()
         }
         assertEquals("5", look("usb generic -", looks))
         assertEquals("0", look("usb generic -", looks.replace("; echo ", "; echo 1 > \$SYS/class/net/wlan0/carrier; radio_lost wlan0; echo ")))
         assertEquals("0", look("builtin generic own", looks))
+        // The same with a closed interface.
+        assertEquals("5", look("usb generic -", "$closed; $looks"))
+        assertEquals("0", look("usb generic -", "$closed; " + looks.replace("; echo ", "; echo 0x1003 > \$SYS/class/net/wlan0/flags; radio_lost wlan0; echo ")))
+        assertEquals("0", look("builtin generic own", "$closed; $looks"))
+        assertEquals("up", look("builtin generic own", "$closed; ap_up wlan0 && echo up"))
+        assertEquals("", look("usb generic -", "$closed; ap_up wlan0 && echo up"))
+        assertEquals("", look("usb generic -", "$closed; rm \$R/hostapd.pid; usb_dead wlan0 && echo dead"))
         // A start on one says so, and doesn't call it running.
         car("usb")
         tree("dongle 1-1 wlan1 00:0f:00:00:00:01 12; echo 0 > \$MH_SYS/class/net/wlan1/carrier")
         val out = run("start $root/app")
         assertTrue(out, out.endsWith("ERROR: $dead"))
         assertEquals("failed", state())
+    }
+
+    /** Closed and opened again for hostapd only when it is a USB adapter; the built-in ones as before. */
+    @Test fun linkBeforeHostapd() {
+        fun order(iface: String) = links().filter { it.endsWith(" $iface") && !it.startsWith("flush") }
+        car("usb")
+        tree("dongle 1-1 wlan1 00:0f:00:00:00:01 12")
+        assertTrue(run("start $root/app").endsWith("OK"))
+        assertEquals(listOf("down wlan1", "up wlan1", "hostapd wlan1", "up wlan1"), order("wlan1"))
+        // Again, after a hostapd that was killed in the middle of a start.
+        File(tmp, "st/state").writeText("starting\n")
+        File(tmp, "hostapd.pid").delete()
+        forgetCalls()
+        assertTrue(run("start $root/app").endsWith("OK"))
+        assertEquals(listOf("down wlan1", "up wlan1", "hostapd wlan1", "up wlan1"), order("wlan1").takeLast(4))
+        run("stop")
+        // The car's own radio.
+        car("wlan0")
+        forgetCalls()
+        assertTrue(run("start $root/app").endsWith("OK"))
+        assertEquals(listOf("down wlan0", "hostapd wlan0", "up wlan0"), order("wlan0"))
     }
 
     /** A sleep while the hotspot was still starting: the watchdog knows what was before its first look. */

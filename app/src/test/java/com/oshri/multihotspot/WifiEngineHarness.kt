@@ -50,7 +50,11 @@ abstract class WifiEngineHarness {
               for d in ${'$'}SYS/bus/usb/devices/*/net/${'$'}3; do mv "${'$'}d" "${'$'}{d%/*}/${'$'}5"; done ;;
             "rule del "*) return 1 ;;   # nothing left to delete
             "link set "*" address "*) note "address ${'$'}3 ${'$'}5"; echo ${'$'}5 > ${'$'}SYS/class/net/${'$'}3/address; echo 3 > ${'$'}SYS/class/net/${'$'}3/addr_assign_type ;;
+            "link set "*" up") echo "up ${'$'}3" >> ${'$'}R/links   # refused by a driver that has given its adapter up (file "dead")
+              [ -f ${'$'}SYS/class/net/${'$'}3/dead ] && { echo "RTNETLINK answers: I/O error" >&2; return 2; }
+              [ -d ${'$'}SYS/class/net/${'$'}3 ] && echo 0x1003 > ${'$'}SYS/class/net/${'$'}3/flags ;;
             "link set "*" down") echo "down ${'$'}3" >> ${'$'}R/links
+              [ -d ${'$'}SYS/class/net/${'$'}3 ] && echo 0x1002 > ${'$'}SYS/class/net/${'$'}3/flags
               [ ${'$'}3 = wlan0 ] && [ -f ${'$'}R/scanmode ] && { rm ${'$'}R/scanmode; driver_out; } ;;
             "addr flush dev "*) echo "flush ${'$'}4" >> ${'$'}R/links ;;
           esac; return 0; }
@@ -67,8 +71,11 @@ abstract class WifiEngineHarness {
         getprop() { [ "${'$'}1" = init.svc.hostapd ] && cat ${'$'}R/hostapd_service 2>/dev/null; return 0; }
         hostapd_pid() { cat ${'$'}R/hostapd.pid 2>/dev/null; }
         # (In the background, and start looks for it soon: nothing slow before the pid is there.)
-        setsid() { case "${'$'}1" in *hostapd) while read -r si; do case "${'$'}si" in interface=*) note "hostapd ${'$'}si" ;; esac; done < "${'$'}2"; echo 99 > ${'$'}R/hostapd.pid ;; esac; }
+        setsid() { case "${'$'}1" in *hostapd) while read -r si; do case "${'$'}si" in interface=*) note "hostapd ${'$'}si"; si_i=${'$'}{si#*=} ;; esac; done < "${'$'}2"
+          echo "hostapd ${'$'}si_i" >> ${'$'}R/links; [ -f ${'$'}SYS/class/net/${'$'}si_i/dead ] && return   # (it opens the interface)
+          echo 99 > ${'$'}R/hostapd.pid; echo 0x1003 > ${'$'}SYS/class/net/${'$'}si_i/flags ;; esac; }
         pkill() { case "${'$'}*" in *hostapd\ *) [ -f ${'$'}R/hostapd.pid ] && note "hostapd ends"; rm -f ${'$'}R/hostapd.pid ;; esac; return 0; }
+        dmesg() { cat ${'$'}R/dmesg 2>/dev/null; }
         pgrep() { :; }; chown() { :; }; restorecon() { :; }; cmd() { :; }; logcat() { :; }; dumpsys() { :; }; dnsmasq_pid() { :; }
         fw_setup() { note "firewall ${'$'}1"; }; fw_teardown() { :; }; fwd_need() { :; }; fwd_release() { :; }; start_dnsmasq() { :; }
         apply_upstream() { :; }; apply_tailscale() { :; }; ts_down_unused() { :; }; ts_down_all() { :; }
@@ -151,7 +158,7 @@ abstract class WifiEngineHarness {
 
     protected fun calls() = File(tmp, "calls").readLines().filter { it.isNotBlank() }
 
-    /** Interfaces turned down, emptied of their addresses or switched to another mode. */
+    /** Interfaces turned down or up, emptied of their addresses or switched to another mode, and given to hostapd. */
     protected fun links() = File(tmp, "links").readLines().filter { it.isNotBlank() }
 
     protected fun forgetCalls() = listOf("calls", "links").forEach { File(tmp, it).writeText("") }

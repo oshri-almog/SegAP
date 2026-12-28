@@ -178,7 +178,7 @@ reset_stale() {
   for rt_f in uptable starting started netready; do rm -f "${ST:?}"/ts/*/$rt_f; done
   rm -f "${ST:?}/ts/fwkey" "${ST:?}/ts/noveth"
   rm -f $ST/*.pid $ST/*.orig $ST/pins $ST/boot_id
-  rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module $ST/usb_modules
+  rm -f $ST/iface $ST/radio $ST/ifindex $ST/channel $ST/wifi_module $ST/usb_modules $ST/kmsg
   fwd_base >/dev/null || rm -f $ST/ip_forward.base
   rm -f $ST/ts/*/*.pid $ST/ts/*/exit $ST/ts/*/route $ST/ts/*/routeip $ST/ts/*/bstate $ST/ts/*/subnet $ST/ts/*/subnetok $ST/ts/ip_forward.orig
   rm -rf $ST/ts/*/.lock $ST/ts/*/.lock.old $ST/acl.lock $ST/acl.lock.old $ST/wake $ST/wake_exits
@@ -2022,6 +2022,18 @@ on_ap_event() {
   esac
 }
 
+# hostapd says that its interface was closed, and goes on: a USB adapter's driver does that when it gives the adapter up.
+# (Not when SegAP does it: this process is gone by then. The hotspot is ended by the watchdog, see radio_lost.)
+on_if_closed() {
+  [ -e $SYS/class/net/$IF/flags ] && ! if_up "$IF" || return 0   # (unplugged: the watchdog says so; or up again)
+  if [ "$(radio_type)" = usb ]; then
+    oi_k=$(usb_why)
+    # (While it starts, hostapd itself may close it for a moment.)
+    if [ -n "$oi_k" ]; then log "the driver has given the USB Wi-Fi adapter up and closed its interface $IF - kernel: $oi_k"
+    elif [ "$(cat $ST/state 2>/dev/null)" = running ]; then log "the USB Wi-Fi adapter's interface $IF was closed (no reason in the kernel log)"; fi
+  elif [ "$(cat $ST/state 2>/dev/null)" = running ]; then log "the interface $IF was closed"; fi
+}
+
 # Undo every network change. "soft": leave the interface itself alone (another hostapd may own it now).
 net_teardown() {
   t_if=$(ap_if)
@@ -2094,12 +2106,15 @@ watchdog() {
     if [ -n "$RL_WHY" ] || [ -z "$(hostapd_pid)" ]; then
       if [ -n "$RL_WHY" ]; then
         w_reason=$RL_WHY
+      elif [ "$(radio_type)" = usb ] && [ -n "$(usb_why)" ]; then
+        w_reason=$(usb_dead_why "$IF")
       elif [ "$(radio_type)" != usb ] && system_hotspot_recent; then
         w_reason="The phone's built-in hotspot (or a Samsung feature using it, e.g. Quick Share / Smart View) took over the Wi-Fi radio. Turn it off, then start again."
       else
         w_reason="The access point stopped unexpectedly (driver or radio reset). Start again; see Log for details."
       fi
       if [ -n "$RL_WHY" ]; then log "the radio is gone - cleaning up: $w_reason"; else log "hostapd died - cleaning up: $w_reason"; fi
+      if [ "$(radio_type)" = usb ]; then usb_log_why; fi
       w_wait=0; if wake_again; then exits_keep; wake_spawn; elif wake_may_sleep; then exits_keep; w_wait=1; fi
       drv_leave
       # Clean up once (firewall, DHCP, routes, Wi-Fi-off) and leave the radio to whoever has it now.
@@ -2156,6 +2171,7 @@ daemon() {
         *"$IF: AP-STA-CONNECTED "*) on_connect "$line" ;;
         *"$IF: AP-STA-DISCONNECTED "*) on_disconnect "$line" ;;
         *"$IF: AP-ENABLED"*|*"$IF: AP-DISABLED"*|*"$IF: ACS-COMPLETED "*) radio_generic && on_ap_event "$line" ;;
+        *"$IF: INTERFACE-DISABLED"*) radio_generic && on_if_closed ;;
       esac
     done
     sleep 1
@@ -2330,7 +2346,7 @@ wake_start() {
     wake_settle
     wr_t=""; [ -r $ST/wake ] && read -r wr_t wr_n < $ST/wake
     [ -n "$wr_t" ] || { rm -f $ST/wake.pid $ST/wake_exits; exit 0; }   # stopped
-    if [ "$(radio_type)" = usb ] && ! usb_there; then wr_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."; break; fi
+    if [ "$(radio_type)" = usb ] && ! usb_there; then wr_why=$USB_GONE; break; fi
     # Off after the last try and on now, without a sleep in between (it sets the count to 0): somebody wants it on. (A
     # USB adapter doesn't mind.)
     [ $wr_n -gt 0 ] && [ $wr_off = 1 ] && wifi_is_on && { wr_why=$RL_WIFI; break; }
@@ -2783,8 +2799,10 @@ usb_drv_files() {
 # usb_drv_load <index line>: load that driver and wait for the adapter's interface -> IF. Else everything is unloaded
 # again: 1 = R_WHY, or none if an interface came that doesn't fit (see usb_look); 2 = no other driver may be tried now.
 usb_drv_load() {
+  kmsg_mark
   usb_drv_try "$@"; kl_e=$?
   fw_path_back
+  [ $kl_e != 0 ] || DRV_NEW=1   # (for the rest of this start)
   return $kl_e
 }
 usb_drv_try() {
@@ -2889,7 +2907,8 @@ usb_drv_insmod() {
   log "loading $1 ($2)"
   rm -f $ST/drv.rc
   { insmod "$DRV/$2" 2> $ST/drv.out; echo $? > $ST/drv.rc; } </dev/null >/dev/null 2>&1 &
-  ki_n=0; while [ ! -s $ST/drv.rc ] && [ $ki_n -lt 40 ]; do sleep 0.5; ki_n=$((ki_n + 1)); done
+  # (An adapter that doesn't answer can keep it for 17 s.)
+  ki_n=0; while [ ! -s $ST/drv.rc ] && [ $ki_n -lt 90 ]; do sleep 0.5; ki_n=$((ki_n + 1)); done
   ki_r=$(cat $ST/drv.rc 2>/dev/null); ki_o=$(head -n 1 $ST/drv.out 2>/dev/null | cut -c 1-120)
   rm -f $ST/drv.rc $ST/drv.out
   if [ "$ki_r" = 0 ]; then
@@ -2924,6 +2943,8 @@ usb_drv_unload() {
     for ku_i in $(usb_wifi_ifs | cut -d' ' -f1); do
       drv_runs "$ku_m" "$ku_i" && ip link set $ku_i down 2>/dev/null
     done
+    # (Still in its insmod, whose start was ended: that has to be over first.)
+    ku_n=0; while mod_loading "$ku_m" && [ $ku_n -lt 50 ]; do sleep 0.5; ku_n=$((ku_n + 1)); done
     ku_n=0
     while mod_loaded "$ku_m" && [ $ku_n -lt $ku_max ] && [ -z "$(hostapd_pid)" ]; do
       rmmod "$ku_m" 2>/dev/null
@@ -2947,6 +2968,7 @@ usb_drv_keep() { case "$(sed -n 's/^IFACE=//p' "$CFG/engine.conf" 2>/dev/null | 
 # ---- the phone's only Wi-Fi interface: taken from Android, given back as Android expects it
 
 mod_loaded() { grep -q "^$1 " $MODULES 2>/dev/null; }
+mod_loading() { grep -q "^$1 .* Loading " $MODULES 2>/dev/null; }
 mod_of() { mo_b=${1##*/}; echo "${mo_b%.ko}" | tr - _; }
 
 # hal_kos: the driver files Android's Wi-Fi code loads and unloads (their paths are strings in it).
@@ -3081,17 +3103,56 @@ own_release() {
 
 # ap_up <iface>: the access point is on the air. Some drivers (the car's) raise the link only once a device joins: there
 # the interface having a network name (nl80211) says so.
+# (A USB adapter's link is up before hostapd starts, see link_ready: there it is never the link that says so.)
 ap_up() {
-  [ "$(cat $SYS/class/net/$1/operstate 2>/dev/null)" = up ] && return 0
-  radio_generic && ! usb_dead "$1" || return 1
   au_w=$(wl_helper)
+  [ -n "$au_w" ] && [ "$(radio_type)" = usb ] || [ "$(cat $SYS/class/net/$1/operstate 2>/dev/null)" != up ] || return 0
+  radio_generic && ! usb_dead "$1" || return 1
   [ -n "$au_w" ] && [ "$("$au_w" -u "$1" 2>/dev/null)" = up ]
 }
 
-# usb_dead <iface>: a USB adapter whose link is off while hostapd runs on it. It may still have its interface, and the
-# kernel its settings, but it does nothing any more. (Not for the built-in one: see ap_up.)
-usb_dead() { [ "$(radio_type)" = usb ] && [ "$(cat $SYS/class/net/$1/carrier 2>/dev/null)" = 0 ]; }
+# usb_dead <iface>: a USB adapter that does nothing any more, while hostapd runs on it. Its driver closes the interface
+# when it gives the adapter up ("up" is refused from then on; hostapd only says INTERFACE-DISABLED and goes on), or the
+# link is off. (carrier can't be read while the interface is closed. Not for the built-in one: see ap_up.) SegAP itself only
+# closes the interface when its hostapd has ended, and the watchdog looks at nothing while a hotspot starts. But hostapd
+# may close it for a moment when it starts: whoever asks looks more than once.
+usb_dead() {
+  [ "$(radio_type)" = usb ] && [ -e $SYS/class/net/$1/flags ] && [ -n "$(hostapd_pid)" ] || return 1
+  if_up "$1" || return 0
+  [ "$(cat $SYS/class/net/$1/carrier 2>/dev/null)" = 0 ]
+}
 USB_DEAD="The USB Wi-Fi adapter does not work any more. Unplug it, plug it in again, then start again."
+USB_AGAIN="The USB Wi-Fi adapter stopped working. Start again: SegAP then loads its driver anew. If that does not help, unplug the adapter, plug it in again, then start again."
+USB_GONE="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
+
+# usb_drv_ours <iface>: its driver is one that SegAP loaded, and may load again.
+usb_drv_ours() {
+  [ -s $ST/usb_modules ] || return 1
+  while read -r uo_m; do drv_runs "$uo_m" "$1" && ! drv_crashed "$uo_m" && return 0; done < $ST/usb_modules
+  return 1
+}
+# usb_dead_why <iface>: what the user can do about a dead adapter. Only a new start of its driver brings it back: the next
+# start does that if the driver is SegAP's, unless this start has just done it.
+usb_dead_why() { if [ -z "$DRV_NEW" ] && usb_drv_ours "$1"; then echo "$USB_AGAIN"; else echo "$USB_DEAD"; fi; }
+
+# kmsg_mark: what the kernel says from now on is about the adapter as it is now ($ST/kmsg: the last line of its log).
+kmsg_mark() { dmesg 2>/dev/null | tail -n 1 > $ST/kmsg; }
+# usb_why: why the driver has given the adapter up since then, in the kernel's log; nothing if it hasn't. (Some name the
+# USB error in a line of its own before that.)
+usb_why() {
+  dmesg 2>/dev/null | L="$(cat $ST/kmsg 2>/dev/null)" awk '
+    ENVIRON["L"] != "" && $0 == ENVIRON["L"] { v = r = ""; next }
+    v != "" { next }
+    /USB (receive|transmit) error|USB .* does not work any more/ { r = $0 }
+    /adapter given up/ { v = $0 }
+    /(load|reload) the module/ { v = r != "" ? r : $0 }
+    END { print substr(v, 1, 200) }'
+}
+# usb_log_why: into the log, once.
+usb_log_why() {
+  ul_k=$(usb_why)
+  [ -z "$ul_k" ] || grep -qF -- "$ul_k" $ST/engine.log 2>/dev/null || log "kernel: $ul_k"
+}
 
 # radio_lost <iface>: why the hotspot can't go on, in RL_WHY (empty: it can) - for a radio SegAP holds alone.
 RL_WIFI="Android's Wi-Fi was turned on. This device has one Wi-Fi radio, so the hotspot stopped."
@@ -3099,7 +3160,7 @@ radio_lost() {
   RL_WHY=""
   radio_held || return 0
   if [ "$(cat $SYS/class/net/$1/ifindex 2>/dev/null)" != "$(cat $ST/ifindex 2>/dev/null)" ]; then
-    if [ "$(radio_type)" = usb ]; then RL_WHY="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
+    if [ "$(radio_type)" = usb ]; then RL_WHY=$USB_GONE
     elif wifi_is_on; then RL_WHY=$RL_WIFI
     else RL_WHY="Android took the Wi-Fi radio back. Start again."; fi
     return 0
@@ -3120,7 +3181,7 @@ radio_lost() {
     RL_DOWN=$((${RL_DOWN:-0} + 1))
     if [ $RL_DOWN -ge 6 ]; then
       RL_WHY="The access point stopped (the Wi-Fi driver turned it off). Start again; see Log for details."
-      [ $rl_d = 1 ] && RL_WHY=$USB_DEAD
+      [ $rl_d = 1 ] && RL_WHY=$(usb_dead_why "$1")
       [ "$(radio_type)" != usb ] && wifi_is_on && RL_WHY=$RL_WIFI   # (since the look above)
     fi
   else
@@ -3233,6 +3294,61 @@ start_failed() {
 # somebody turned it on meanwhile.
 own_why() { if [ $ALONE = 1 ] && [ $w_gone = 1 ] && wifi_is_on; then echo "$RL_WIFI"; else echo "$1"; fi; }
 
+# link_ready: $IF closed and with the hotspot's address, for hostapd. A USB adapter's is opened again, and that before
+# every start of hostapd: the access point of a hostapd that was killed, or ended while it started, goes on in the kernel
+# until its interface has been closed, and the next one fails ("Could not set channel for kernel driver"). It fails if the
+# adapter refuses (lu_e): its driver has given it up. (That may take 5 s.)
+link_ready() {
+  ip link set $IF down
+  # (A killed hostapd may have left the interface in access point mode: it takes a new address only as a client.)
+  [ $w_kind = generic ] && [ -n "$w_h" ] && [ "$("$w_h" -t $IF 2>/dev/null)" = ap ] && "$w_h" -t $IF station >/dev/null 2>&1
+  [ $RADIO = usb ] || save_hw_mac $IF
+  MAC=$(cfg MAC)
+  if [ "$MAC" = hw ]; then
+    MAC=""; [ $RADIO = usb ] || MAC=$(hw_mac $IF)
+    [ -z "$MAC" ] && [ "$RADIO $w_own" != "builtin -" ] && MAC=$(perm_mac $IF)
+    if [ -n "$MAC" ]; then log "using the interface's hardware MAC"; else log "hardware MAC not known yet (restart the phone once) - keeping the interface's address"; fi
+  fi
+  [ $RADIO = usb ] && note_usb_mac $IF
+  [ -n "$MAC" ] && ip link set $IF address $MAC
+  if [ $w_kind = generic ] && [ -n "$MAC" ]; then
+    w_m=$(cat $SYS/class/net/$IF/address 2>/dev/null)
+    [ "$w_m" = "$(echo "$MAC" | tr 'A-F' 'a-f')" ] || log "the Wi-Fi driver keeps its own address ($w_m)"
+  fi
+  [ $RADIO != usb ] || link_up $IF
+}
+link_up() {
+  lu_e=$(ip link set $1 up 2>&1) && return 0
+  case "$lu_e" in *RF-kill*) return 0 ;; esac   # (switched off, not broken: hostapd's to say)
+  return 1
+}
+
+# usb_ready: link_ready for a USB adapter. One that was given up comes back when its driver is loaded again, if that is
+# SegAP's: once, unless this start has just loaded it. IF may be another one then. Fails with R_WHY.
+usb_ready() {
+  link_ready && { kmsg_mark; return 0; }
+  R_WHY=$USB_GONE; [ -d $SYS/class/net/$IF ] || return 1
+  R_WHY=$USB_DEAD
+  log "the USB Wi-Fi adapter does not work any more: $IF can't be turned on ($lu_e)"
+  usb_log_why
+  [ -z "$DRV_NEW" ] && usb_drv_ours "$IF" || return 1
+  log "loading its driver again"
+  usb_drv_unload
+  [ ! -s $ST/usb_modules ] || ! usb_drv_ours "$IF" || return 1
+  radio_pick || { usb_not_back; return 1; }
+  link_ready && { kmsg_mark; return 0; }
+  log "...and it still can't be turned on ($lu_e)"
+  usb_log_why
+  R_WHY=$USB_DEAD
+  return 1
+}
+
+# usb_not_back: no adapter to use after a dead one's driver was unloaded: it is still in its socket, but doesn't even show
+# up any more.
+usb_not_back() {
+  case "$R_WHY" in "No USB Wi-Fi adapter is plugged in."|"The chosen USB Wi-Fi adapter "*) R_WHY=$USB_DEAD ;; esac
+}
+
 start() {
   CFG=$1
   [ -f "$CFG/engine.conf" ] && [ -f "$CFG/hostapd.conf" ] && [ -f "$CFG/groups.conf" ] || { echo "ERROR: bad config dir"; exit 1; }
@@ -3244,14 +3360,15 @@ start() {
   [ "$CFG" = $ST/cfg ] || { rm -rf $ST/cfg; mkdir $ST/cfg; cp "$CFG"/* $ST/cfg/; }
   [ "$(readlink -f "$0")" != "$ST/mh_engine.sh" ] && cp "$0" $ST/mh_engine.sh
   [ "$WAKE_RUN" = 1 ] || : > $ST/engine.log
+  [ "$sp_dead" != 3 ] || log "the USB Wi-Fi adapter had stopped working${sp_why:+ - kernel: $sp_why}"
   : > $ST/map; : > $ST/connected; : > $ST/hosts.dhcp; : > $ST/upstream
   touch $ST/cfg/static.conf
   cat /proc/sys/kernel/random/boot_id > $ST/boot_id
   rm -f $ST/radio $ST/ifindex $ST/channel; echo - > $ST/iface
   echo starting > $ST/state; rm -f $ST/reason
 
-  MAC=$(cfg MAC); WM=$(cfg WIFI_MODE); SCAN_ON=0
-  radio_pick || start_failed "$R_WHY"
+  WM=$(cfg WIFI_MODE); SCAN_ON=0; DRV_NEW=""
+  radio_pick || { [ "$sp_dead" != 3 ] || usb_not_back; start_failed "$R_WHY"; }
   [ $ALONE = 1 ] && WM=off
   if [ $ALONE = 1 ]; then log "start on the phone's own Wi-Fi interface (the only built-in one) wifi_mode=off"
   else log "start iface=$IF wifi_mode=$WM"; fi
@@ -3284,6 +3401,8 @@ start() {
   w_kind=broadcom; w_h=$(wl_helper)
   if [ $RADIO = usb ]; then w_kind=generic
   elif [ -n "$w_h" ]; then case "$("$w_h" -k $IF 2>/dev/null)" in generic*) w_kind=generic ;; esac; fi
+  # (Before anything is made for the interface: it may become another one.)
+  [ $RADIO != usb ] || usb_ready || start_failed "$R_WHY"
   echo "$RADIO $w_kind $w_own" > $ST/radio
   cat $SYS/class/net/$IF/ifindex > $ST/ifindex 2>/dev/null
   echo "$IF" > $ST/iface
@@ -3303,21 +3422,7 @@ start() {
   fw_setup $IF
   setsid sh $ST/mh_engine.sh daemon </dev/null >/dev/null 2>&1 &
 
-  ip link set $IF down
-  # (A killed hostapd may have left the interface in access point mode: it takes a new address only as a client.)
-  [ $w_kind = generic ] && [ -n "$w_h" ] && [ "$("$w_h" -t $IF 2>/dev/null)" = ap ] && "$w_h" -t $IF station >/dev/null 2>&1
-  [ $RADIO = usb ] || save_hw_mac $IF
-  if [ "$MAC" = hw ]; then
-    MAC=""; [ $RADIO = usb ] || MAC=$(hw_mac $IF)
-    [ -z "$MAC" ] && [ "$RADIO $w_own" != "builtin -" ] && MAC=$(perm_mac $IF)
-    if [ -n "$MAC" ]; then log "using the interface's hardware MAC"; else log "hardware MAC not known yet (restart the phone once) - keeping the interface's address"; fi
-  fi
-  [ $RADIO = usb ] && note_usb_mac $IF
-  [ -n "$MAC" ] && ip link set $IF address $MAC
-  if [ $w_kind = generic ] && [ -n "$MAC" ]; then
-    w_m=$(cat $SYS/class/net/$IF/address 2>/dev/null)
-    [ "$w_m" = "$(echo "$MAC" | tr 'A-F' 'a-f')" ] || log "the Wi-Fi driver keeps its own address ($w_m)"
-  fi
+  [ $RADIO = usb ] || link_ready
   rm -f $CTRL_DIR/$IF
   setsid $HOSTAPD $HD/hostapd.conf </dev/null >/dev/null 2>&1 &
 
@@ -3329,8 +3434,10 @@ start() {
   done
   if [ $up != 1 ]; then
     w_why="access point did not start (the Wi-Fi driver refused the settings - see the radio log)"
-    if [ $RADIO = usb ] && [ ! -d $SYS/class/net/$IF ]; then w_why="The USB Wi-Fi adapter was unplugged. Plug it in, then start again."
-    elif [ -n "$(hostapd_pid)" ] && usb_dead $IF; then w_why=$USB_DEAD
+    if [ $RADIO = usb ] && [ ! -d $SYS/class/net/$IF ]; then w_why=$USB_GONE
+    elif [ $RADIO = usb ] && { usb_dead $IF || [ -n "$(usb_why)" ] || { [ -z "$(hostapd_pid)" ] && ! link_up $IF; }; }; then
+      # Given up while hostapd started: hostapd goes on without it, or could not open the interface.
+      usb_log_why; w_why=$(usb_dead_why $IF)
     elif [ $SCAN_ON = 1 ]; then w_why="$w_why. Android's \"Wi-Fi scanning\" (Settings, Location) still uses the radio: turn it off and try again"; fi
     start_failed "$(own_why "$w_why")"
   fi
@@ -3449,6 +3556,13 @@ reset_txpower() {
 # stop [keepwifi]
 stop() {
   reset_stale "$1" >/dev/null
+  # A restart on an adapter that is dead (the watchdog takes its time): its driver has to be loaded again. Seen while
+  # hostapd still runs, and not only for a moment.
+  sp_dead=0
+  if [ "$1" = keepwifi ] && [ "$(cat $ST/state 2>/dev/null)" = running ]; then
+    while [ $sp_dead -lt 3 ] && usb_dead "$(ap_if)"; do sp_dead=$((sp_dead + 1)); [ $sp_dead = 3 ] || sleep 1; done
+    [ $sp_dead != 3 ] || sp_why=$(usb_why)   # (for start's log, which is emptied first)
+  fi
   drv_leave
   # First, while the interface is still up (the driver refuses it once it's down). A restart sets it again.
   reset_txpower
@@ -3457,7 +3571,7 @@ stop() {
   if radio_taken; then net_teardown soft; else restore_sta_role "$(ap_if)"; net_teardown; fi
   own_release
   fw_path_back   # (after a start that was killed while it loaded a driver)
-  [ "$1" = keepwifi ] && usb_drv_keep || usb_drv_unload
+  [ "$1" = keepwifi ] && [ $sp_dead != 3 ] && usb_drv_keep || usb_drv_unload
   [ "$1" = keepwifi ] || restore_wifi
   [ -f $ST/usb_modules ] || rm -f $ST/boot_id   # (that list means nothing after a reboot)
   echo stopped > $ST/state; rm -f $ST/reason $ST/iface $ST/radio $ST/ifindex $ST/channel
