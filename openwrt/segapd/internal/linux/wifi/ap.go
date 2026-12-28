@@ -46,16 +46,18 @@ type ap struct {
 	ctl     *ctrl
 	ears    hearing
 
-	conf   conf
-	phy    string
-	on     string // the radio (phy) its interface was last made on
-	mac    string // the radio's permanent MAC
-	ports  []render.Port
-	psk    []pass // the passwords hostapd has
-	asked  bool   // NetworkManager was asked to let go
-	reload bool   // the password file has to be read again: it changed while hostapd was starting, or the last time failed
-	run    string // the unit's run (unitState.invocation) that is up
-	lost   bool   // the socket was away: it may be another run by now
+	conf    conf
+	phy     string
+	on      string // the radio (phy) its interface was last made on
+	mac     string // the radio's permanent MAC
+	ports   []render.Port
+	psk     []pass // the passwords hostapd has
+	asked   bool   // NetworkManager was asked to let go
+	reload  bool   // the password file has to be read again: it changed while hostapd was starting, or the last time failed
+	given   []pass // the list of a reload whose devices aren't all sent off yet
+	givenAt time.Time
+	run     string // the unit's run (unitState.invocation) that is up
+	lost    bool   // the socket was away: it may be another run by now
 
 	sampled   time.Time
 	lookNow   atomic.Bool // don't wait for the next sample
@@ -63,6 +65,7 @@ type ap struct {
 	suspect   string      // why the radio may have been deaf when the access point was last taken down
 	unwell    time.Time   // hostapd doesn't answer, or isn't ENABLED, since
 	portsBad  string      // the last complaint about its ports, so that it is logged once
+	pskBad    string      // the same about its passwords
 	portsDue  atomic.Bool
 	portsBusy atomic.Bool
 
@@ -179,7 +182,7 @@ func (m *Manager) begin(a *ap, byMAC bool) error {
 	if err := m.addInterface(a.phy, a.ifname, a.mac); err != nil {
 		return err
 	}
-	a.on = a.phy
+	a.on, a.given, a.givenAt = a.phy, nil, time.Time{}
 	a.set(func() { a.conf, a.ports, a.psk, a.asked, a.reload, a.unwell = c, ports, psk, false, false, time.Time{} })
 	a.enter(phUnmanaged, "it is starting", m.now())
 	return nil
@@ -514,10 +517,14 @@ func (m *Manager) watch(a *ap) {
 	}
 	a.set(func() { a.unwell = time.Time{} })
 	if a.reload {
-		a.reload = false
+		bad := ""
 		if err := m.reloadPasswords(a); err != nil {
-			m.Logf("%s: %v", a.ifname, err)
+			bad = err.Error()
 		}
+		if bad != "" && bad != a.pskBad {
+			m.Logf("%s: %s", a.ifname, bad)
+		}
+		a.pskBad = bad
 		m.save(a)
 	}
 	m.listen(a)
@@ -665,8 +672,9 @@ func (m *Manager) reloadPasswords(a *ap) error {
 	if err != nil {
 		return err
 	}
-	before := map[string]station{}
-	if len(gone) > 0 {
+	before, reloaded := map[string]station{}, a.givenAt
+	again := a.reload && !reloaded.IsZero() && slices.Equal(psk, a.given) // who came since then has the new password
+	if len(gone) > 0 && !again {
 		list, err := walk(c, m.Limits)
 		if err != nil && !errors.Is(err, errPartial) {
 			return err
@@ -683,12 +691,16 @@ func (m *Manager) reloadPasswords(a *ap) error {
 	if err := c.do("RELOAD_WPA_PSK", m.Limits.Command); err != nil {
 		return fmt.Errorf("hostapd can't read the new passwords: %w", err)
 	}
+	if !again {
+		reloaded = m.now()
+		a.given, a.givenAt = psk, reloaded
+	}
 	if len(gone) > 0 {
-		if err := m.sendOff(a, c, gone, before, m.now()); err != nil {
+		if err := m.sendOff(a, c, gone, before, reloaded); err != nil {
 			return err
 		}
 	}
-	a.reload = false
+	a.reload, a.given, a.givenAt = false, nil, time.Time{}
 	a.set(func() { a.psk = psk })
 	return nil
 }

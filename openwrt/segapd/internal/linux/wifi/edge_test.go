@@ -1,6 +1,7 @@
 package wifi
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,19 @@ func TestSendingOffThatFails(t *testing.T) {
 		w.psk(pwA, "password-new")
 		if err := w.m.ReloadPasswords("segap-5g"); err == nil {
 			t.Fatal("no error")
+		}
+		w.run(60)
+		if n := strings.Count(strings.Join(w.logs, "\n"), "couldn't be disconnected"); n != 1 {
+			t.Errorf("logged %d times in a minute", n)
+		}
+		// One that came with the new password meanwhile isn't sent off with every try.
+		h.with(func() {
+			now := w.now()
+			h.stas = slices.Insert(h.stas, 0, &fakeSta{mac: devA, vlan: 2, pw: "password-new", auth: true, heard: now, joined: now})
+		})
+		w.run(20)
+		if !h.isOn(devA) {
+			t.Error("a device with the new password was sent off")
 		}
 		h.with(func() { c.listFails = 0 })
 		if again {
@@ -204,9 +218,11 @@ func TestALostSocketIsNotANewHostapd(t *testing.T) {
 func TestSlowAnswersComeWithASignOfLife(t *testing.T) {
 	w := newWorld(t)
 	h := up(t, w)
-	for i := 0; i < 50; i++ {
-		h.stas = append(h.stas, &fakeSta{mac: "02:00:00:00:02:" + string("0123456789abcdef"[i>>4]) + string("0123456789abcdef"[i&15]), vlan: 1, auth: true})
-	}
+	h.with(func() {
+		for i := 0; i < 50; i++ {
+			h.stas = append(h.stas, &fakeSta{mac: fmt.Sprintf("02:00:00:00:02:%02x", i), vlan: 1, auth: true})
+		}
+	})
 	h.with(func() { h.delay = 60 * time.Millisecond })
 	n := 0
 	w.mu.Lock()
