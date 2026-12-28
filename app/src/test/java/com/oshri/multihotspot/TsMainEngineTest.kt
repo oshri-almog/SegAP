@@ -282,10 +282,147 @@ class TsMainEngineTest {
         assertTrue(has("run/g1")); assertFalse(log().any { "rule del pref 21450" in it })
         assertTrue(exitRule in rules()); assertEquals("active", text("st/ts/g1/route")); assertEquals("Starting", text("st/ts/g1/bstate"))
         assertEquals(listOf("60001 blackhole default metric 1000", "60001 default dev sg1"), routes())
+        // "Apply" while it is down (the watchdog was killed between stopping and starting it): closed all the same, before
+        // any device can use the upstream, and the watchdog's first pass brings it back.
+        for (started in listOf("", "990")) {
+            engine("die g1; rm -f \$TSD/g1/started; [ -z \"$started\" ] || echo $started > \$TSD/g1/started; net_teardown; ip route flush table 60001; ts_resume_exits")
+            assertTrue("started=$started", exitRule in rules())
+            assertEquals(listOf("60001 blackhole default metric 1000"), routes())
+            engine("fw_setup wlan0; apply_instances")
+            assertEquals("started=$started", 1, rules().count { it == exitRule })
+            assertEquals("active", text("st/ts/g1/route"))
+        }
+        // Not when it has been trying for longer than its 30 s, nor for another exit node.
+        engine("die g1; echo 960 > \$TSD/g1/started; net_teardown; ts_resume_exits")
+        assertFalse(rules().any { it.startsWith("21450") })
+        engine("rm -f \$TSD/g1/started; sed -i s/100.99.0.1/100.99.0.2/ \$ST/cfg/ts.conf; ts_resume_exits")
+        assertFalse(rules().any { it.startsWith("21450") })
+        put("st/cfg/ts.conf", "g1 100.99.0.1 1 segap-g1")
+        engine("fw_setup wlan0; apply_instances")
+        assertTrue(exitRule in rules())
+
         // Back, and the next restart would get its own 30 s.
         put("probe.g1", "Running 1 1 100.99.0.1")
         engine("apply_instances")
         assertFalse(has("st/ts/g1/started")); assertTrue(exitRule in rules())
+    }
+
+    /** A tun without an address: what the devices sent into it would be NATed to a wrong address, and stay so. */
+    @Test fun theExitOpensOnlyWhenTheTunHasItsAddress() {
+        val hole = "60001 blackhole default metric 1000"
+        put("probe.g1", "Running 1 1 100.99.0.1")
+        engine("fw_setup wlan0; apply_instances")
+        assertEquals(listOf(hole, "60001 default dev sg1"), routes())
+        // It restarts; its address takes longer than the pass waits.
+        gone("ip.g1"); put("probe.g1", "Starting 0 0 -"); put("ip/up", "seth_lte9"); newLog()
+        engine("apply_instances")
+        assertEquals(listOf(hole), routes())
+        assertTrue(exitRule in rules()); assertEquals("active", text("st/ts/g1/route"))
+        assertTrue(has("run/g1")); assertEquals("main", text("st/ts/g1/netready")); assertFalse(has("st/ts/g1/err"))
+        assertFalse(log().any { "route replace default" in it })
+        // The next pass finds it.
+        put("sys/class/net/sg1/ip4", "100.99.74.98"); newLog()
+        engine("apply_instances")
+        assertEquals(listOf(hole, "60001 default dev sg1"), routes())
+        assertFalse(log().any { it.startsWith("daemon") })
+        // Or it comes while the pass still waits: the route follows at once, after the other groups had their turn.
+        put("st/cfg/ts.conf", "g1 100.99.0.1 1 segap-g1\ng2 - 1 segap-g2"); put("ip/up", "wlan0"); put("ip4.late", "100.99.74.98"); newLog()
+        engine("eval \"real_\$(declare -f ts_main_routes)\"; ts_main_routes() { note \"waiting for \$*\"; echo 5 g1 > \$R/late; real_ts_main_routes \"\$@\"; }; apply_instances")
+        assertTrue(at("daemon g2 sg2") < at("waiting for 1")); assertTrue(at("waiting for 1") < at("address g1"))
+        assertTrue(at("address g1") < at("route replace default dev sg1 table 60001"))
+        assertTrue("60001 default dev sg1" in routes())
+        // Signed out: the address goes, and the way in with it; nobody waits, and it is no error.
+        put("st/cfg/ts.conf", "g1 100.99.0.1 1 segap-g1"); gone("sys/class/net/sg1/ip4"); put("probe.g1", "NeedsLogin 0 0 -"); newLog()
+        assertEquals("0", engine("ts_net_up g1; echo \$?"))
+        assertEquals(listOf(hole), routes().filter { it.startsWith("60001") })
+        engine("ts_main_routes() { note \"waiting for \$*\"; }; die g1; apply_instances")
+        assertTrue("waiting for " in log().map { "$it " }.toString()); assertFalse(log().any { it.startsWith("waiting for 1") })
+        assertTrue(has("run/g1")); assertFalse(has("st/ts/g1/err"))
+    }
+
+    /** reset_stale forgets instances that were started since the reboot: they must not get a second daemon each. */
+    @Test fun neverTwoDaemonsWithOneLogin() {
+        put("st/state", "stopped")
+        engine("ts_net_up g1"); assertTrue(has("run/g1"))
+        put("st/boot_id", "an earlier boot"); newLog()
+        engine("reset_stale keepwifi")
+        assertTrue(has("run/g1")); assertFalse(has("st/ts/g1/tailscaled.pid"))
+        assertEquals("0", engine("ts_net_up g1; echo \$?"))
+        assertTrue(at("stray g1") < at("daemon g1 sg1"))
+        assertEquals(1, log().count { it.startsWith("daemon") }); assertFalse(log().any { it.startsWith("TWO") })
+        assertGuarded("swlan0".takeIf { !has("st/iface") } ?: "wlan0")
+        // The pid file never written (the watchdog killed right then), the rest as it should be.
+        gone("st/ts/g1/tailscaled.pid"); newLog()
+        engine("ts_net_up g1")
+        assertTrue(at("stray g1") < at("daemon g1 sg1")); assertFalse(log().any { it.startsWith("TWO") })
+        // Stopping finds it too.
+        gone("st/ts/g1/tailscaled.pid")
+        engine("ts_down g1; ts_idle")
+        assertFalse(has("run/g1")); assertEquals("", engine("net_teardown; left"))
+        // One that can't be stopped: no second one.
+        engine("ts_net_up g1"); gone("st/ts/g1/tailscaled.pid"); newLog()
+        assertEquals("TSERR=This network's earlier Tailscale process can't be stopped", engine("pkill() { note pkill \$1; }; ts_net_up g1"))
+        assertTrue(log().contains("pkill -9")); assertFalse(log().any { it.startsWith("daemon") })
+        // Another group's is none of its business.
+        engine("ts_down g1; ts_net_up g2"); gone("st/ts/g2/tailscaled.pid"); newLog()
+        engine("ts_net_up g1"); assertTrue(has("run/g2")); assertFalse(log().any { it.startsWith("stray") })
+    }
+
+    /** The management server's key login with the hotspot off: nobody else would close the node's PeerAPI to the phone's apps. */
+    @Test fun aNewNodesPeerApiIsClosedAtOnce() {
+        val rule = "-d 100.99.74.98/32 -i lo -j DROP"
+        put("st/state", "stopped"); gone("st/iface"); gone("ip.g1")
+        put("json.g1", "\"BackendState\": \"NeedsLogin\"")
+        File(tmp, "st/ts/bin/tailscale").writeText(
+            "#!/bin/bash\necho '\"BackendState\": \"Running\"' > $root/json.g1; echo 100.99.74.98 > $root/sys/class/net/sg1/ip4\n",
+        )
+        put("key", "tskey-auth-good")
+        assertEquals("TSSTATE=Running", engine("ts_authkey g1 \$R/key segap-x"))
+        assertEquals(listOf(rule, "-i sg+ -j DROP"), chain("sg_IN"))
+        assertFalse(has("st/ts/g1/authkey")); assertFalse(has("st/ts/g1/.lock"))
+        // Signed in already: the same.
+        gone("st/ts/g1/addr"); engine("iptables -D sg_IN $rule"); put("key", "tskey-auth-good")
+        assertEquals("TSSTATE=Running", engine("ts_authkey g1 \$R/key segap-x"))
+        assertEquals(listOf(rule, "-i sg+ -j DROP"), chain("sg_IN"))
+        // The editor's login: the status call that first sees it signed in.
+        gone("st/ts/g1/addr"); engine("iptables -D sg_IN $rule"); gone("sys/class/net/sg1/ip4")
+        engine("ts_main() { [ -z \"\$late\" ] || echo 100.99.74.98 > \$SYS/class/net/sg1/ip4; return 0; }; ts_uplink() { late=1; }; ts_info g1")
+        assertEquals(listOf(rule, "-i sg+ -j DROP"), chain("sg_IN"))
+    }
+
+    /** The app waits 58 s for a key login: whatever takes the time, the engine has answered by then. */
+    @Test fun aKeyLoginAnswersInTime() {
+        val clock = "sleep() { u=\$(ts_uptime); d=\${1%%.*}; [ \$d != 0 ] || { h=\$((1 - \${h:-0})); d=\$h; }; echo \$((u + d)).5 1.0 > \$R/uptime; }; "
+        fun login(code: String): Pair<String, Int> {
+            put("uptime", "1000.50 1.0"); put("key", "tskey-auth-good"); newLog()
+            val out = engine("$clock$code; ts_authkey g1 \$R/key segap-x")
+            assertFalse(has("key")); assertFalse(has("st/ts/g1/authkey"))
+            return out to text("uptime").substringBefore('.').toInt() - 1000
+        }
+        put("json.g1", "\"BackendState\": \"NeedsLogin\"")
+        File(tmp, "st/ts/bin/tailscale").writeText("#!/bin/bash\necho \"\$*\" > $root/up.args\n")
+        // Another start holds the instance: its lock isn't broken, the key isn't used.
+        login("mkdir -p \$TSD/g1; echo 995 > \$TSD/g1/.lock").let { (out, s) ->
+            assertEquals("TSFAIL=timeout this network's Tailscale node is busy starting - the key was not used", out)
+            assertTrue("$s s", s in 20..24)
+        }
+        assertTrue(has("st/ts/g1/.lock")); assertFalse(has("up.args")); assertFalse(has("run/g1"))
+        // A lock left behind long ago is.
+        put("st/ts/g1/.lock", "800")
+        // The start took nearly all of it.
+        login("ts_net_up() { sleep 45; }").let { (out, _) ->
+            assertEquals("TSFAIL=timeout this network's Tailscale node took too long to start - the key was not used", out)
+        }
+        assertFalse(has("up.args")); assertFalse(has("st/ts/g1/.lock"))
+        // The start takes some of it, and the login doesn't come: "tailscale up" ends too.
+        login("ts_net_up() { sleep 20; }").let { (out, s) ->
+            assertEquals("TSFAIL=timeout the Tailscale login did not finish in time (the node is NeedsLogin)", out)
+            assertTrue("$s s", s in 48..50)
+        }
+        assertTrue(text("up.args"), text("up.args").endsWith("--timeout=33s"))
+        assertTrue(log().last { it.startsWith("pkill") }.endsWith("/g1/tailscaled[.]sock up"))
+        // (The last look itself is short, and the app's limit leaves room for it.)
+        assertTrue(script.contains("TS_KEY_WAIT=48\n") && script.contains("TSC_T=5\n") && com.oshri.multihotspot.engine.TsKeyLogin.ROOT_TIMEOUT_MS >= 57_000)
     }
 
     @Test fun theExitStaysClosedForHalfAMinuteAtMost() {
@@ -473,10 +610,16 @@ class TsMainEngineTest {
     }
 
     @Test fun aLockHeldByASlowStartIsNotBroken() {
-        val code = "sleep() { n=\$((n + 1)); [ \$n -lt 400 ] || exit 9; }; n=0; mkdir -p \$TSD/%s/.lock; ts_lock %s; echo \$n"
-        assertEquals("179", engine(code.format("g1", "g1"), "main"))
-        assertEquals("59", engine(code.format("g1", "g1"), "ns"))
-        assertEquals("59", engine(code.format("ipw", "ipw"), "main"))
+        val code = "sleep() { n=\$((n + 1)); [ \$n -lt 400 ] || exit 9; }; n=0; mkdir -p \$TSD/%s; : > \$TSD/%1\$s/.lock; ts_lock %1\$s; echo \$n"
+        assertEquals("179", engine(code.format("g1"), "main"))
+        assertEquals("59", engine(code.format("g1"), "ns"))
+        assertEquals("59", engine(code.format("ipw"), "main"))
+        // One from before a reboot (its uptime is ahead), or that old: at once.
+        for (old in listOf("5000", "870")) assertEquals(old, "0", engine("sleep() { n=\$((n + 1)); }; n=0; echo $old > \$TSD/g1/.lock; ts_lock g1; echo \$n"))
+        // It keeps others out where "mkdir" says 0 to a directory that is there (Android 12), and one of many gets it.
+        engine("rm -rf \$TSD/g1; mkdir() { command mkdir \"\$@\"; return 0; }; ts_lock g1")
+        assertEquals("179", engine("mkdir() { command mkdir \"\$@\"; return 0; }; sleep() { n=\$((n + 1)); }; n=0; ts_lock g1; echo \$n"))
+        assertEquals("1", engine("ts_unlock g1; for i in 1 2 3 4 5 6 7 8; do ( ts_lock g1 1000 && echo won ) & done; wait").lines().count { it == "won" }.toString())
     }
 
     /** Namespace mode as it was: its rules word for word, and nothing of main mode anywhere. */

@@ -8,7 +8,10 @@ package com.oshri.multihotspot.engine
  */
 object TsKeyLogin {
 
-    /** How long the engine waits for the login (its TS_KEY_WAIT plus a few seconds), and the root call with it. */
+    /**
+     * The root call's limit. The engine answers before it: it counts its TS_KEY_WAIT (48 s, plus up to 6 s for the last
+     * look) from the call, with whatever it had to wait for before the login.
+     */
     const val ROOT_TIMEOUT_MS = 58_000L
 
     private val KEY = Regex("^tskey-[A-Za-z0-9_-]{8,200}$")
