@@ -42,6 +42,3 @@ func Start(ctx context.Context, o Options) (*Server, error) {
 
 // SetupCode makes a new one-time code for the first password (segapd webui setup-code).
 func SetupCode(etcDir string) (string, error) { return "", errNotYet }
-
-// SetPassword replaces the password and ends every session (segapd webui passwd).
-func SetPassword(etcDir, password string) error { return errNotYet }
