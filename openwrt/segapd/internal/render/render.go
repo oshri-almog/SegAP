@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 )
@@ -366,7 +367,7 @@ func (r *renderer) dnsmasq() {
 	listOnly := len(r.si.Dnsmasq.Interfaces) > 0
 	for _, a := range r.act {
 		g, tag := a.g, "sg-"+a.g.ID
-		b.WriteString("\n# " + oneLine(g.Name) + " (" + g.CIDR() + ")\n")
+		b.WriteString("\n# " + shortName(g.Name) + " (" + g.CIDR() + ")\n")
 		if listOnly {
 			// dnsmasq listens only on its interface= list: add the bridge. Without such a list it listens on every
 			// interface (bind-dynamic), and an interface= line here would take the LAN away from it.
@@ -417,6 +418,23 @@ func canonIP(s string) string {
 }
 
 func oneLine(s string) string { return strings.NewReplacer("\n", " ", "\r", " ").Replace(s) }
+
+// maxComment is far below the 1024 bytes dnsmasq reads of a line, and enough for 100 letters of any script.
+const maxComment = 512
+
+// shortName is a network's name for a comment in dnsmasq's file. A name has no limit, and dnsmasq takes the rest of a
+// line that is too long for the next one, so a long name could add options.
+func shortName(s string) string {
+	s = oneLine(s)
+	if len(s) <= maxComment {
+		return s
+	}
+	cut := maxComment
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut-- // not in the middle of a letter
+	}
+	return s[:cut]
+}
 
 func (r *renderer) bridges() {
 	for _, a := range r.act {

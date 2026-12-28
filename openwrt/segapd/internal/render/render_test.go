@@ -1,8 +1,10 @@
 package render
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 )
@@ -94,6 +96,45 @@ func TestAuto24(t *testing.T) {
 		}
 		if got["channel"] != tc.channel || got["htmode"] != tc.htmode {
 			t.Errorf("%s on %s: got %v", tc.fields, tc.radio, got)
+		}
+	}
+}
+
+// dnsmasq takes at most 1024 bytes for a line and reads the rest as the next one: a name must not reach that far.
+func TestLongNameInDnsmasqsComment(t *testing.T) {
+	comment := func(name string) string {
+		data, _ := json.Marshal(name)
+		c, err := config.Parse([]byte(`{"ssid":"S","groups":[{"id":"g1","name":` + string(data) +
+			`,"password":"password1","gateway":"10.0.0.1","prefix":24,"dhcpStart":"10.0.0.10","dhcpEnd":"10.0.0.20"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := Render(c, &SysInfo{Radios: []Radio{{Name: "radio0", Band: "2g", Channel: "1", Htmode: "HT20"}}})
+		found := ""
+		for _, l := range strings.Split(p.Dnsmasq, "\n") {
+			if len(l) >= 1000 {
+				t.Errorf("a line of %d bytes", len(l))
+			}
+			if strings.Contains(l, "evil") {
+				t.Errorf("%.60q", l)
+			}
+			if strings.HasPrefix(l, "# ") {
+				found = l
+			}
+		}
+		if !strings.HasSuffix(found, " (10.0.0.0/24)") || !utf8.ValidString(found) {
+			t.Errorf("%q", found)
+		}
+		return strings.TrimSuffix(strings.TrimPrefix(found, "# "), " (10.0.0.0/24)")
+	}
+	whole := strings.Repeat("\U0001F600", 100)
+	if got := comment(whole); got != whole {
+		t.Errorf("100 letters of 4 bytes were cut to %d bytes", len(got))
+	}
+	for _, name := range []string{strings.Repeat("x", 1021) + "\ndhcp-script=/evil", strings.Repeat("x", 1022) + "dhcp-script=/evil",
+		"a" + strings.Repeat("\U0001F600", 400) + "evil", strings.Repeat("\u05d0", 5000)} {
+		if got := comment(name); len(got) < 500 || len(got) > 512 {
+			t.Errorf("%d bytes are left of %d", len(got), len(name))
 		}
 	}
 }
