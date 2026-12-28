@@ -35,11 +35,14 @@ type box struct {
 	stubborn map[string]bool     // NetworkManager keeps this interface although its files say otherwise
 	told     map[string]string   // nmcli device set
 	noNM     bool                // it doesn't run
+	noDBus   bool                // nor does D-Bus
 	udevSays map[string]bool     // interface: NM_UNMANAGED as of its last event
 	ipt      map[string]*filter  // by variant
 	nft      string              // JSON of other nft tables ("{...}, " each)
 	silent   map[string]bool     // gateways that answer neither pings nor ARP
 	quiet    map[string][]string // gateways that ignore pings: the neighbour's states
+	noPing   bool                // the program isn't installed
+	wayTo    map[string]string   // address -> the interface its packets leave by, if not eth0
 	ss, ssu  string
 	addrs    []string // JSON objects
 	routes4  []string
@@ -179,6 +182,10 @@ func (b *box) effect(argv []string) error {
 		}
 	case argv[0] == "iw" && argv[3] == "set":
 		b.power[argv[2]] = argv[5]
+	case line == "nmcli general reload conf" && b.noDBus:
+		return errors.New("nmcli: exit status 1: Error: failed to reload: Could not connect: No such file or directory")
+	case line == "nmcli general reload conf" && b.noNM:
+		return errors.New("nmcli: exit status 1: Error: failed to reload: NetworkManager is not running")
 	case argv[0] == "nmcli" && b.noNM:
 		return errors.New("nmcli: exit status 8: Error: NetworkManager is not running.")
 	case line == "nmcli general reload conf":
@@ -331,6 +338,9 @@ func (b *box) Query(argv ...string) (string, error) {
 		}
 		return "Power save: " + b.power[argv[2]] + "\n", nil
 	case strings.HasPrefix(line, "nmcli -g GENERAL.STATE device show "):
+		if b.noDBus {
+			return "", errors.New("exit status 1: Error: Could not create NMClient object: Could not connect: No such file or directory.")
+		}
 		if b.noNM {
 			return "", errors.New("exit status 8: Error: NetworkManager is not running.")
 		}
@@ -363,6 +373,14 @@ func (b *box) Query(argv ...string) (string, error) {
 		return list(b.routes4)
 	case line == "ip -j -6 route show table main default":
 		return list(b.routes6)
+	case strings.HasPrefix(line, "ip -j -4 route get "):
+		dev := b.wayTo[argv[5]]
+		if dev == "" {
+			dev = "eth0"
+		}
+		return `[{"dst":"` + argv[5] + `","dev":"` + dev + `","flags":[],"uid":0,"cache":[]}]`, nil
+	case argv[0] == "ping" && b.noPing:
+		return "", errors.New(`ping: exec: "ping": executable file not found in $PATH: `)
 	case argv[0] == "ping":
 		gw := argv[len(argv)-1]
 		if b.silent[gw] || b.quiet[gw] != nil {

@@ -77,13 +77,26 @@ func RestoreCountry(s system.System, old string) error {
 	if old == "" {
 		return nil
 	}
-	if !ccRe.MatchString(old) {
-		old = "00" // none, or a mix the kernel makes again by itself
+	cur, err := Country(s)
+	if err == nil && cur == old {
+		return nil
 	}
-	if cur, err := Country(s); err == nil && cur == old {
+	if old != "00" && !ccRe.MatchString(old) {
+		// A mix with an access point's country, which can't be set. It came from the one the system has set.
+		old = systemCountry(s)
+	}
+	if err == nil && cur == old {
 		return nil
 	}
 	return setCountry(s, old)
+}
+
+// systemCountry is the one the system sets at boot (raspi-config puts it on the kernel's command line); "00": none.
+func systemCountry(s system.System) string {
+	if cc, err := readTrim(s, "/sys/module/cfg80211/parameters/ieee80211_regdom"); err == nil && ccRe.MatchString(cc) {
+		return cc
+	}
+	return "00"
 }
 
 func setCountry(s system.System, cc string) error {

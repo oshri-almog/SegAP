@@ -155,6 +155,9 @@ func TestRealCoexist(t *testing.T) {
 		{"nft, a last drop", "iptables-nft -A INPUT -j DROP; iptables-nft -A FORWARD -j REJECT", true},
 		{"legacy, a last drop", "iptables-legacy -A INPUT -j REJECT --reject-with icmp-host-prohibited; iptables-legacy -A FORWARD -j DROP", true},
 		{"nft, Docker's", "iptables-nft -N DOCKER-USER; iptables-nft -A FORWARD -j DOCKER-USER; iptables-nft -P FORWARD DROP; iptables-nft -A INPUT -j DROP", true},
+		{"nft, a chain that logs and drops", "iptables-nft -N LOGGING; iptables-nft -A LOGGING -m limit --limit 2/min -j LOG; iptables-nft -A LOGGING -j DROP; " +
+			"iptables-nft -A INPUT -j LOGGING; iptables-nft -A FORWARD -g LOGGING", true},
+		{"legacy, with a remark", `iptables-legacy -A INPUT -m comment --comment "say \"no\" -j ACCEPT" -j DROP; iptables-legacy -A FORWARD -m comment --comment last -j REJECT`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reset(t)
@@ -271,6 +274,8 @@ func TestRealConflict(t *testing.T) {
 		{"table inet filter { chain input { type filter hook input priority 0; policy drop; iifname \"eth0\" accept; }; }", "table inet filter"},
 		{"table inet filter { chain passing { type filter hook forward priority 0; ct state established accept; counter drop; }; }", "chain passing"},
 		{"table inet filter { chain input { type filter hook input priority 0; tcp dport 23 drop; }; }", ""},
+		{"table inet mine { chain rest { counter drop; }; chain input { type filter hook input priority 0; iifname eth0 accept; jump rest; }; }", "chain input"},
+		{"table inet mine { chain input { type filter hook input priority 0; jump { ip saddr 192.0.2.1 drop; }; }; }", ""},
 		{"table ip filter { chain INPUT { type filter hook input priority 0; policy drop; ip saddr { 192.0.2.1, 192.0.2.2 } accept; }; }", "?"},
 	} {
 		reset(t)
@@ -376,6 +381,17 @@ func TestRealRoutesAndGuard(t *testing.T) {
 	t.Log(reason, took)
 	if !strings.Contains(reason, "has not answered") || took < silence {
 		t.Errorf("the gateway is silent: %q after %v", reason, took)
+	}
+	// A bridge of SegAP's with the addresses of the device's own network takes the packets to the gateway.
+	for _, on := range []string{addr[:strings.LastIndex(addr, ".")] + ".253/24", r.Defaults[0].Gateway + "/32"} {
+		g.Open(r, GuardWindow)
+		sh(t, "ip link add br-sg-g9 type bridge; ip addr add "+on+" dev br-sg-g9; ip link set br-sg-g9 up; ip route replace "+r.Defaults[0].Gateway+"/32 dev br-sg-g9 2>/dev/null || true")
+		reason := look(8 * time.Second)
+		t.Log(on, sh(t, "ip route get "+r.Defaults[0].Gateway), reason)
+		if !strings.Contains(reason, "same addresses") {
+			t.Errorf("not noticed: %q", reason)
+		}
+		sh(t, "ip link del br-sg-g9")
 	}
 	g.Close()
 }
@@ -525,5 +541,28 @@ func TestRealNetworkManager(t *testing.T) {
 	t.Logf("given back: va %s", state("va"))
 	if strings.HasPrefix(state("va"), "10 ") || files() != before {
 		t.Errorf("not as before: %s", files())
+	}
+}
+
+// Holding and giving back while NetworkManager doesn't run: the file counts when it starts.
+func TestRealNoNetworkManager(t *testing.T) {
+	s := wifiVeth{real(t)}
+	if _, err := exec.LookPath("nmcli"); err != nil {
+		t.Skip("nmcli isn't installed")
+	}
+	wires(t)
+	sh(t, "pkill -x NetworkManager; sleep 1; true")
+	mac := strings.TrimSpace(sh(t, "cat "+sysNet+"/va/address"))
+	for _, bus := range []string{"pkill -x dbus-daemon; sleep 1; rm -f /run/dbus/*; true", "mkdir -p /run/dbus; dbus-daemon --system --fork"} {
+		sh(t, bus)
+		if err := HoldRadio(s, mac, true); err != nil {
+			t.Errorf("%s: %v", bus, err)
+		}
+		if err := HoldRadio(s, mac, false); err != nil {
+			t.Errorf("%s: %v", bus, err)
+		}
+		if _, err := os.Stat(RadioFile); err == nil {
+			t.Errorf("%s: the file stays", bus)
+		}
 	}
 }

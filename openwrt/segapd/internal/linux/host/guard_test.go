@@ -212,10 +212,21 @@ func TestGuard(t *testing.T) {
 		"an address nobody uses": {first: func(b *box) {
 			b.addrs[1] = addrJSON(2, "eth0", "02:00:00:00:00:02", "192.0.2.10", "fe80::10")
 		}},
-		"the cable is pulled":            {first: func(b *box) { replug(b, false); dropEth(b) }},
-		"pulled, the route still there":  {first: func(b *box) { replug(b, false); b.silent["192.0.2.1"] = true }},
-		"pulled and in again":            {first: func(b *box) { replug(b, false); dropEth(b) }, sec: 10, then: func(b *box) { replug(b, true) }, want: "is gone", lo: 20, hi: 24},
-		"the cable adapter is unplugged": {first: func(b *box) { b.gone("eth0"); dropEth(b); b.addrs = []string{lo, b.addrs[2]} }},
+		"the cable is pulled":           {first: func(b *box) { replug(b, false); dropEth(b) }},
+		"pulled, the route still there": {first: func(b *box) { replug(b, false); b.silent["192.0.2.1"] = true }},
+		"pulled and in again":           {first: func(b *box) { replug(b, false); dropEth(b) }, sec: 10, then: func(b *box) { replug(b, true) }, want: "is gone", lo: 20, hi: 24},
+		// A second radio can take the power of the hub that the cable's adapter is on, too.
+		"the cable adapter vanishes": {first: func(b *box) { b.gone("eth0"); dropEth(b); b.addrs = []string{lo, b.addrs[2]} },
+			want: "192.0.2.1 (eth0) is gone", lo: 20, hi: 24},
+		"the cable is pulled, then its adapter": {first: func(b *box) { replug(b, false); dropEth(b) }, sec: 10, then: func(b *box) {
+			b.gone("eth0")
+			b.addrs = []string{lo, b.addrs[2]}
+		}},
+		"a network of SegAP takes the home network": {first: func(b *box) { b.wayTo = map[string]string{"192.0.2.1": "br-sg-g1"} },
+			want: "same addresses", lo: 1, hi: 8},
+		"it has the gateway's own address": {first: func(b *box) { b.wayTo = map[string]string{"198.51.100.1": "lo"} },
+			want: "same addresses", lo: 1, hi: 8},
+		"two uplinks in one network": {first: func(b *box) { b.wayTo = map[string]string{"198.51.100.1": "eth0"} }},
 		"the cable is in, the port is off": {first: func(b *box) {
 			delete(b.Files, sysNet+"/eth0/carrier")
 			dropEth(b)

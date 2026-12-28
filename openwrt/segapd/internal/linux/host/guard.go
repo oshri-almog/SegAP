@@ -21,13 +21,16 @@ const (
 	// settle: a route or address must be missing for so long. NetworkManager takes a route away and sets it again when
 	// its metric changes.
 	settle = 3 * time.Second
+	// overtime ends a window in any case: a change must not stay open because the device can't be read.
+	overtime = 60 * time.Second
 
 	lookEvery = 2 * time.Second // a whole look is a few commands
 	askEvery  = 5 * time.Second // each gateway; every look while it is silent
 )
 
 // Guard watches after a change that the device's own connections still work. Nothing else about them matters: a new
-// uplink, another metric and an unplugged cable are not SegAP's doing.
+// uplink, another metric and an unplugged cable are not SegAP's doing. A network adapter that vanishes can be: one more
+// radio that sends may be too much for the USB hub's power.
 type Guard struct {
 	Sys system.System
 	Now func() time.Time
@@ -45,8 +48,9 @@ type watched struct {
 	route *Default
 	local *Local
 
+	index   int       // the interface's, last; another one: it was plugged in again
 	out     bool      // its cable is out
-	back    time.Time // when the cable came back
+	back    time.Time // when the cable or the adapter came back
 	missing time.Time // since when it isn't there (zero: it is)
 	asked   time.Time // the gateway, last
 	silent  time.Time // since when it hasn't answered
@@ -76,12 +80,12 @@ func (g *Guard) start(before Routes, d time.Duration) {
 	for i := range before.Defaults {
 		if before.Defaults[i].Works {
 			r := before.Defaults[i]
-			g.watch = append(g.watch, &watched{route: &r})
+			g.watch = append(g.watch, &watched{route: &r, index: r.Index})
 		}
 	}
 	for i := range before.Locals {
 		l := before.Locals[i]
-		g.watch = append(g.watch, &watched{local: &l})
+		g.watch = append(g.watch, &watched{local: &l, index: l.Index})
 	}
 }
 
@@ -115,7 +119,7 @@ func (g *Guard) close() {
 }
 
 // Left is how long it still watches (0: it doesn't). A window that ends while something is in doubt goes on until that
-// is decided.
+// is decided, but not longer than overtime.
 func (g *Guard) Left() time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -140,6 +144,9 @@ func (g *Guard) Check() (ok bool, reason string) {
 	g.looked = now
 	w, err := readWorld(g.Sys)
 	if err != nil {
+		if now.Sub(g.until) >= overtime {
+			g.close()
+		}
 		return true, "" // not seen is not gone; the window stays open
 	}
 	doubt := false
@@ -151,7 +158,7 @@ func (g *Guard) Check() (ok bool, reason string) {
 		}
 		doubt = doubt || unsure
 	}
-	if !now.Before(g.until) && !doubt {
+	if !now.Before(g.until) && (!doubt || now.Sub(g.until) >= overtime) {
 		g.close()
 	}
 	return true, ""
@@ -161,19 +168,23 @@ func (g *Guard) Check() (ok bool, reason string) {
 func (x *watched) look(s system.System, w *world, now time.Time) (reason string, unsure bool) {
 	link := x.link()
 	cur, there := w.find(link)
-	if link.Kind == "cable" && (!there || unplugged(s, cur)) {
-		*x = watched{route: x.route, local: x.local, out: true}
+	if (there && unplugged(s, cur)) || (!there && x.out) {
+		*x = watched{route: x.route, local: x.local, index: x.index, out: true}
 		return "", false
 	}
-	if x.out {
-		x.out, x.back = false, now
+	if there && (x.out || cur.Index != x.index) {
+		x.out, x.index, x.back = false, cur.Index, now
+	}
+	patience := settle
+	if !there && link.Kind == "cable" {
+		patience = silence // the hub may find it again
 	}
 	fresh := !x.back.IsZero() && now.Sub(x.back) < silence
 	if !there || !x.present(w, cur) {
 		if x.missing.IsZero() {
 			x.missing = now
 		}
-		if fresh || now.Sub(x.missing) < settle {
+		if fresh || now.Sub(x.missing) < patience {
 			return "", true
 		}
 		if x.local != nil {
@@ -191,6 +202,9 @@ func (x *watched) look(s system.System, w *world, now time.Time) (reason string,
 	x.asked = now
 	d := *x.route
 	d.Link = cur
+	if taken(s, d) {
+		return fmt.Sprintf("a network of SegAP has the same addresses as the %s's own at %s", config.DeviceWord, x.route), false
+	}
 	switch askGateway(s, d) {
 	case "yes", "":
 		x.silent, x.misses = time.Time{}, 0

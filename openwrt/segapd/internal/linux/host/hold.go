@@ -91,11 +91,15 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 	if !hold {
 		next.forced = with(old.forced, mac, false)
 	}
-	return switchHeld(s, heldKind{
+	return switchHeld(s, radioKind(s), old, next)
+}
+
+func radioKind(s system.System) heldKind {
+	return heldKind{
 		file: RadioFile, text: held.radioText,
-		reload: func(...string) error { return ignoreNoNM(s.Exec("nmcli", "general", "reload", "conf")) },
+		reload: func(...string) error { return reloadNM(s) },
 		devs:   func(id string) ([]string, error) { return radioDevs(s, id) },
-	}, old, next)
+	}
 }
 
 // radioDevs are the interfaces of the radio with the permanent MAC mac, without SegAP's access points.
@@ -216,6 +220,14 @@ func ReleaseHeld(s system.System) error {
 			errs = append(errs, err.Error())
 		}
 	}
+	if err == nil && len(h.ids) == 0 {
+		// A file without its list (edited, or cut short by a power loss) goes all the same.
+		if err := switchHeld(s, radioKind(s), held{}, held{}); err != nil {
+			errs = append(errs, err.Error())
+		} else if err := s.Remove(RadioFile); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
 	if err := HoldBoards(s, nil); err != nil {
 		errs = append(errs, err.Error())
 	}
@@ -331,10 +343,23 @@ func waitUnmanaged(s system.System, dev string) (bool, error) {
 	}
 }
 
-// noNM: NetworkManager isn't installed or doesn't run (nmcli(1): exit status 8). Then nobody holds anything, and the
-// file counts when it starts.
+// reloadNM makes NetworkManager read its configuration again. This command ends with status 1 for every failure, also
+// when NetworkManager doesn't run, so another one is asked about that.
+func reloadNM(s system.System) error {
+	err := s.Exec("nmcli", "general", "reload", "conf")
+	if err == nil || noNM(err) {
+		return nil
+	}
+	if _, e := s.Query("nmcli", "-g", "GENERAL.STATE", "device", "show", "lo"); e != nil && noNM(e) {
+		return nil
+	}
+	return err
+}
+
+// noNM: NetworkManager isn't installed or doesn't run (nmcli(1): exit status 8), or not even D-Bus does. Then nobody
+// holds anything, and the file counts when it starts.
 func noNM(err error) bool {
-	return missing(err) || strings.Contains(err.Error(), "exit status 8")
+	return missing(err) || strings.Contains(err.Error(), "exit status 8") || strings.Contains(err.Error(), "NMClient object: Could not connect")
 }
 
 func ignoreNoNM(err error) error {

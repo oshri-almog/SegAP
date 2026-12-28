@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
@@ -145,27 +146,31 @@ func parseIptables(variant, text string) *ipt {
 			continue
 		}
 		chain := f[1]
-		drops := false
 		switch f[0] {
 		case "-P":
-			drops = len(f) > 2 && f[2] != "ACCEPT"
-			t.output = t.output || (drops && chain == "OUTPUT")
+			t.need[chain] = len(f) > 2 && f[2] != "ACCEPT"
 		case "-N":
 			t.own[chain] = chain == chainIn || chain == chainFwd
 		case "-A":
-			rule := strings.Join(f[2:], " ")
-			t.rules[chain] = append(t.rules[chain], rule)
-			drops = dropsRest(rule) || strings.HasPrefix(target(rule), "ufw-")
-			t.output = t.output || (dropsRest(rule) && chain == "OUTPUT")
+			t.rules[chain] = append(t.rules[chain], strings.Join(f[2:], " "))
 		}
-		t.need[chain] = t.need[chain] || drops
+	}
+	t.output = t.need["OUTPUT"] || t.dropsRest("OUTPUT", 0)
+	for _, h := range hooks {
+		t.need[h.hook] = t.need[h.hook] || t.dropsRest(h.hook, 0)
+		for _, r := range t.rules[h.hook] {
+			t.need[h.hook] = t.need[h.hook] || strings.HasPrefix(target(r), "ufw-")
+		}
 	}
 	return t
 }
 
+// comment is a rule's remark, which is no condition (and may look like a part of a rule).
+var comment = regexp.MustCompile(`-m comment --comment ("(\\.|[^"\\])*"|\S+) ?`)
+
 // target is the chain or verdict a rule jumps to.
 func target(rule string) string {
-	f := strings.Fields(rule)
+	f := strings.Fields(comment.ReplaceAllString(rule, ""))
 	for i := 0; i+1 < len(f); i++ {
 		if f[i] == "-j" || f[i] == "-g" {
 			return f[i+1]
@@ -174,9 +179,39 @@ func target(rule string) string {
 	return ""
 }
 
-// dropsRest: the rule drops whatever reaches it.
-func dropsRest(rule string) bool {
-	return rule == "-j DROP" || rule == "-j REJECT" || strings.HasPrefix(rule, "-j REJECT --reject-with")
+// maxDepth ends a walk from chain to chain (the kernel allows 16 jumps).
+const maxDepth = 16
+
+// always is the target of a rule that takes every packet ("": it has a condition, or no target).
+func always(rule string) string {
+	rule = comment.ReplaceAllString(rule, "")
+	if strings.HasPrefix(rule, "-j ") || strings.HasPrefix(rule, "-g ") {
+		return target(rule)
+	}
+	return ""
+}
+
+// dropsRest: whatever no rule of the chain has decided is dropped at its end, there or in a chain it goes on to (many
+// firewalls end in one that logs and drops).
+func (t *ipt) dropsRest(chain string, depth int) bool {
+	for _, r := range t.rules[chain] {
+		switch always(r) {
+		case "":
+		case "ACCEPT", "RETURN":
+			return false
+		default:
+			if t.drops(r, depth) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// drops: the rule drops whatever reaches it.
+func (t *ipt) drops(rule string, depth int) bool {
+	to := always(rule)
+	return to == "DROP" || to == "REJECT" || (to != "" && depth < maxDepth && t.dropsRest(to, depth+1))
 }
 
 // ownRules are the rules of SegAP's chains, as iptables -S prints them.
@@ -207,7 +242,7 @@ func (t *ipt) want(devs []string) string {
 			}
 			if jumps++; jumps == 1 {
 				for _, before := range t.rules[h.hook][:i] {
-					inFront = inFront && !mayDrop(before)
+					inFront = inFront && !t.mayDrop(before)
 				}
 			}
 		}
@@ -241,9 +276,9 @@ func (t *ipt) want(devs []string) string {
 
 // mayDrop: a rule in front of SegAP's that can drop its packets. Others (fail2ban's) may stay in front: moving to the
 // top each time would be a race with programs that do the same.
-func mayDrop(rule string) bool {
+func (t *ipt) mayDrop(rule string) bool {
 	to := target(rule)
-	return dropsRest(rule) || strings.HasPrefix(to, "ufw-") || strings.HasPrefix(to, "DOCKER")
+	return t.drops(rule, 0) || strings.HasPrefix(to, "ufw-") || strings.HasPrefix(to, "DOCKER")
 }
 
 // back puts SegAP's chains back as t found them.
@@ -303,7 +338,8 @@ type ruleset struct{ chains []*nftChain }
 
 type nftChain struct {
 	Family, Table, Name, Type, Hook, Policy string
-	drops                                   bool // a rule without a condition drops the rest
+	// ends are the verdicts of its rules without a condition: "drop", "accept", or the chain that such a rule goes on to.
+	ends []string
 }
 
 func nftRules(s system.System) (*ruleset, error) {
@@ -312,7 +348,7 @@ func nftRules(s system.System) (*ruleset, error) {
 			Chain *nftChain
 			Rule  *struct {
 				Family, Table, Chain string
-				Expr                 []map[string]json.RawMessage
+				Expr                 []json.RawMessage
 			}
 		}
 	}
@@ -331,26 +367,53 @@ func nftRules(s system.System) (*ruleset, error) {
 			continue
 		}
 		if c := rs.chain(o.Rule.Family, o.Rule.Table, o.Rule.Chain); c != nil {
-			c.drops = c.drops || unconditionalDrop(o.Rule.Expr)
+			if v := verdict(o.Rule.Expr); v != "" {
+				c.ends = append(c.ends, v)
+			}
 		}
 	}
 	return rs, nil
 }
 
-func unconditionalDrop(expr []map[string]json.RawMessage) bool {
-	drop := false
-	for _, e := range expr {
-		for k := range e {
+// verdict is what a rule without a condition ends in, as nftChain.ends has it; "" for any other rule.
+func verdict(expr []json.RawMessage) string {
+	v := ""
+	for _, raw := range expr {
+		var e map[string]json.RawMessage
+		if json.Unmarshal(raw, &e) != nil {
+			return "" // nft prints what it has no JSON for as plain text
+		}
+		for k, arg := range e {
 			switch k {
 			case "drop", "reject":
-				drop = true
-			case "counter", "log":
+				v = "drop"
+			case "accept", "return":
+				v = "accept"
+			case "jump", "goto":
+				var to struct{ Target string }
+				_ = json.Unmarshal(arg, &to)
+				v = "chain " + to.Target
+			case "counter", "log", "last", "mangle":
 			default:
-				return false
+				return ""
 			}
 		}
 	}
-	return drop
+	return v
+}
+
+// drops: whatever no rule of the chain has decided is dropped at its end, there or in a chain it goes on to.
+func (rs *ruleset) drops(c *nftChain, depth int) bool {
+	for _, v := range c.ends {
+		if v == "drop" || v == "accept" {
+			return v == "drop"
+		}
+		to := rs.chain(c.Family, c.Table, strings.TrimPrefix(v, "chain "))
+		if to != nil && depth < maxDepth && rs.drops(to, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 func (rs *ruleset) chain(family, table, name string) *nftChain {
@@ -378,7 +441,7 @@ func (rs *ruleset) conflict(tables []*ipt) (warnings []string, err error) {
 		iptNft = iptNft || t.variant == "nft"
 	}
 	for _, c := range rs.chains {
-		if c.Type != "filter" || (c.Policy != "drop" && !c.drops) || ownTables[c.Family+" "+c.Table] ||
+		if c.Type != "filter" || (c.Policy != "drop" && !rs.drops(c, 0)) || ownTables[c.Family+" "+c.Table] ||
 			(c.Family != "ip" && c.Family != "inet" && c.Family != "bridge") {
 			continue
 		}

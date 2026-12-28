@@ -183,7 +183,8 @@ func ForgetRoutes(s system.System) error { return s.Remove(RoutesFile) }
 // RoutesBefore are the routes from before the change at hand: the kept ones while an earlier step, or segapd before a
 // restart, has not finished (reading them now could take the damage for the normal state); else read now, and kept.
 func RoutesBefore(s system.System) (Routes, error) {
-	if r, ok, err := LoadRoutes(s); ok || err != nil {
+	// Kept ones without anything in them are from before the device had a connection: they would guard nothing.
+	if r, ok, err := LoadRoutes(s); (ok && !r.Empty()) || err != nil {
 		return r, err
 	}
 	r, err := ReadRoutes(s)
@@ -318,10 +319,12 @@ func unplugged(s system.System, l Link) bool {
 	return err == nil && v == "0"
 }
 
-// waitGateway asks d's gateway until it answers or is known to be silent.
+// waitGateway asks d's gateway until it answers or is known to be silent. One that can't be asked (no ping program)
+// counts as working: then at least its route is guarded.
 func waitGateway(s system.System, d Default) bool {
+	answer := ""
 	for i := 0; i < 8; i++ {
-		switch askGateway(s, d) {
+		switch answer = askGateway(s, d); answer {
 		case "yes":
 			return true
 		case "no":
@@ -331,7 +334,20 @@ func waitGateway(s system.System, d Default) bool {
 		}
 		sleep(200 * time.Millisecond)
 	}
-	return false
+	return answer == ""
+}
+
+// taken: the device's packets to the gateway d now go to one of SegAP's own networks (or to the device itself), because
+// that network has the addresses of the device's own. The ping of askGateway wouldn't notice: it names the interface.
+func taken(s system.System, d Default) bool {
+	if a, err := netip.ParseAddr(d.Gateway); err != nil || !a.Is4() {
+		return false // SegAP's networks have no IPv6
+	}
+	var routes []struct{ Dev string }
+	if err := queryJSON(s, &routes, "ip", "-j", "-4", "route", "get", d.Gateway); err != nil {
+		return false
+	}
+	return len(routes) > 0 && (ownDev(routes[0].Dev) || routes[0].Dev == "lo")
 }
 
 // askGateway sends one ping and nothing else. A gateway may ignore pings; the kernel had to ask for its MAC then, and
