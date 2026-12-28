@@ -40,7 +40,9 @@ describe("toSend", () => {
 describe("needsKeep", () => {
   it.each([
     ["another role", lan(), wan(), true],
-    ["the switches in LAN", lan(), { ...lan({ internet: false, homeNetwork: false, canReach: ["g1"] }), hostMaySwitch: false }, false],
+    ["the switches in LAN", lan(), { ...lan({ homeNetwork: false, canReach: ["g1"] }), hostMaySwitch: false }, false],
+    ["internet in LAN", lan(), lan({ internet: false }), true],
+    ["no gateway in either way", lan({ offerGateway: false }), lan({ offerGateway: false, internet: false }), false],
     ["the address in LAN", lan(), lan({ ip: "192.168.50.1" }), true],
     ["the gateway in LAN", lan(), lan({ offerGateway: false }), true],
     ["management in LAN", lan(), { ...lan(), manage: false }, true],
@@ -48,7 +50,8 @@ describe("needsKeep", () => {
     ["the priority in WAN", wan(), wan({ prefer: "first" }), true],
     ["DHCP in WAN", fixed(), wan(), true],
     ["the address in WAN", fixed(), fixed({ ip: "10.48.1.3" }), true],
-    ["an address that DHCP leaves unused", wan(), wan({ ip: "10.48.1.3", prefix: 28, gateway: "10.48.1.4" }), false],
+    ["DNS in WAN", fixed(), fixed({ dns1: "1.1.1.1" }), true],
+    ["what DHCP leaves unused", wan(), wan({ ip: "10.48.1.3", prefix: 28, gateway: "10.48.1.4", dns1: "1.1.1.1", dns2: "8.8.8.8" }), false],
     ["the settings of LAN in WAN", wan(), { ...wan(), lan: { ...lan().lan, ip: "192.168.50.1" } }, false],
   ])("%s", (_, now, next, keep) => {
     expect(needsKeep(now, next)).toBe(keep);

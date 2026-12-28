@@ -15,6 +15,7 @@
 //	guard.go    the firewall table of the port
 //	dhcp.go     the DHCP server (dnsmasq), the DHCP client (udhcpc), the WAN role's route and DNS
 //	port.go     bring the port into a role; set, keep, revert, get
+//	zone.go     what SegAP's firewall has to know of the port
 //	watch.go    the watcher's step
 //	console.go  the console's commands
 //	cli.go, *_linux.go  the command line and what needs the kernel
@@ -85,6 +86,14 @@ type WanConfig struct {
 	DNS1    string `json:"dns1"`
 	DNS2    string `json:"dns2"`
 	Prefer  string `json:"prefer"` // last | first: before or after the board's other ways to the internet
+}
+
+// inForce is w without what DHCP leaves unused: the address and, as on the HaLowRouter, the DNS servers.
+func (w WanConfig) inForce() WanConfig {
+	if w.DHCP {
+		return WanConfig{DHCP: true, Prefer: w.Prefer}
+	}
+	return w
 }
 
 // Config is usbport.json. It belongs to the board: neither a config set nor the server changes it.
@@ -235,7 +244,8 @@ func checkWan(ip uint32, prefix int) error {
 	return nil
 }
 
-// needsConfirm: going from c to n changes how the board can be reached. Everything else is stored at once.
+// needsConfirm: going from c to n changes how the board can be reached. Everything else is stored at once. (The page
+// decides the same before it asks: server/pi-web/src/pages/usbport/usbPort.ts, needsKeep.)
 func (c Config) needsConfirm(n Config) bool {
 	reach := func(x Config) Config {
 		r := Config{Role: x.Role, Manage: x.Manage}
@@ -245,9 +255,7 @@ func (c Config) needsConfirm(n Config) bool {
 		case Lan:
 			r.Lan = LanConfig{IP: x.Lan.IP, OfferGateway: x.Lan.gateway()}
 		case Wan:
-			if r.Wan = x.Wan; x.Wan.DHCP {
-				r.Wan = WanConfig{DHCP: true, DNS1: x.Wan.DNS1, DNS2: x.Wan.DNS2, Prefer: x.Wan.Prefer}
-			}
+			r.Wan = x.Wan.inForce()
 		}
 		return r
 	}

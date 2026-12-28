@@ -87,7 +87,7 @@ export function toSend(edit: UsbPortConfig, stored: UsbPortConfig, networks: Net
   const known = (ids: string[]) => (networks ? networks.map((n) => n.id).filter((id) => ids.includes(id)) : ids);
   // the order of the ids, and one of a deleted network, are no edit
   const canReach = jsonEqual(known(lan.canReach), known(stored.lan.canReach)) ? stored.lan.canReach : known(lan.canReach);
-  // DNS servers typed for a fixed address must not stay in force, unseen, instead of the connected device's own
+  // DNS servers typed for a fixed address go with it: they don't count with DHCP
   const dhcp = stored.wan.dhcp ? {} : { dns1: "", dns2: "" };
   const fixed = { ip: wan.ip.trim(), prefix: wan.prefix, gateway: wan.gateway.trim(), dns1: wan.dns1.trim(), dns2: wan.dns2.trim() };
   return {
@@ -106,8 +106,10 @@ export function toSend(edit: UsbPortConfig, stored: UsbPortConfig, networks: Net
 export function needsKeep(now: UsbPortConfig, next: UsbPortConfig): boolean {
   const reach = ({ role, lan, wan, manage }: UsbPortConfig) => {
     if (role === "off") return { role };
-    if (role === "lan") return { role, manage, ip: lan.ip, offerGateway: lan.offerGateway };
-    return { role, manage, ...(wan.dhcp ? { ...wan, ip: "", prefix: 0, gateway: "" } : wan) };
+    // the connected device learns of a gateway, or that there is none, only when the port is plugged in again
+    if (role === "lan") return { role, manage, ip: lan.ip, gateway: lan.offerGateway && lan.internet };
+    // the DNS servers count only with a fixed address
+    return { role, manage, ...(wan.dhcp ? { dhcp: true, prefer: wan.prefer } : wan) };
   };
   return !jsonEqual(reach(now), reach(next));
 }

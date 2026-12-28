@@ -16,6 +16,7 @@ type UsbPortSetParams struct {
 // UsbPortSet is its answer: the change that now waits for usb_port_keep, or null for one that needed no confirm.
 type UsbPortSet struct {
 	Pending *usbport.PendingInfo `json:"pending"`
+	Warning string               `json:"warning,omitempty"` // of settings that are stored but not in force yet
 }
 
 // usbPort answers usb_port_get, usb_port_set, usb_port_keep and usb_port_revert; ok is false for any other method.
@@ -46,7 +47,7 @@ func usbPortOn(p *usbport.Port, method string, params json.RawMessage) (any, boo
 		if err != nil {
 			return nil, true, err
 		}
-		return UsbPortSet{Pending: p.Info(pd)}, true, nil
+		return UsbPortSet{Pending: p.Info(pd), Warning: p.Warning}, true, nil
 	case "usb_port_keep":
 		return done(p.Keep())
 	case "usb_port_revert":

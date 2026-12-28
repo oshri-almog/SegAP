@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -24,6 +23,9 @@ type Port struct {
 	Lock    func(wait time.Duration) (unlock func(), err error)
 	FreeTTY func(path string) (stillOpen string) // ends the programs that have a terminal open
 	Poke    func(ip string)                      // sends ip one small packet: a living device answers ARP
+
+	// Warning is what the last Set stored but couldn't put to work, for the one who asked ("": nothing).
+	Warning string
 }
 
 // New is the port on s.
@@ -137,7 +139,7 @@ func sameLink(a, b *State) bool {
 		return false
 	}
 	if a.Role == Wan {
-		return a.Config.Wan == b.Config.Wan
+		return a.Config.Wan.inForce() == b.Config.Wan.inForce()
 	}
 	return a.Address == b.Address && a.Prefix == b.Prefix &&
 		(a.Role != Lan || a.Config.Lan.gateway() == b.Config.Lan.gateway()) // the host asks anew after a re-plug
@@ -347,8 +349,10 @@ func sentence(err error) string {
 }
 
 // Set stores c, or starts the change to it when it touches how the board is reached: the watcher then makes the change,
-// and undoes it unless it is confirmed in time (Pending.By says how).
+// and undoes it unless it is confirmed in time (Pending.By says how). What is stored is no error, also when the port
+// doesn't take it now: see Warning.
 func (p *Port) Set(c Config, by string) (*Pending, error) {
+	p.Warning = ""
 	c = c.normal()
 	if err := c.Check(); err != nil {
 		return nil, err
@@ -363,14 +367,18 @@ func (p *Port) Set(c Config, by string) (*Pending, error) {
 	}
 	now, _ := Load(p.Sys)
 	if !now.needsConfirm(c) {
-		if equal(now, c) {
+		st := p.state()
+		if equal(now, c) && (st == nil || !st.lags(c)) {
 			return nil, nil
 		}
 		if err := p.store(c); err != nil {
 			return nil, err
 		}
-		if p.state() != nil && p.present() {
-			return nil, p.bring(c) // the same link with the new settings
+		if st != nil && p.present() {
+			if err := p.bring(c); err != nil { // the same link with the new settings
+				p.Warning = lagging + " " + sentence(err)
+				p.Logf("usb port: %s", p.Warning)
+			}
 		}
 		return nil, nil
 	}
@@ -411,6 +419,13 @@ func (p *Port) Set(c Config, by string) (*Pending, error) {
 	p.Logf("usb port: %s to %s, asked for by the %s", now.Role, c.Role, by)
 	return pd, nil
 }
+
+// lagging is said while the port doesn't have settings that are stored without a confirm. The watcher tries again.
+const lagging = "The settings are stored, but the port doesn't have them yet."
+
+// lags: the port doesn't have c yet, which it could take without a confirm. (Off in the place of a role that doesn't
+// work is another thing, and has its own words.)
+func (st *State) lags(c Config) bool { return !equal(st.Config, c) && !st.Config.needsConfirm(c) }
 
 func equal(a, b Config) bool {
 	x, _ := json.Marshal(a)
@@ -549,6 +564,9 @@ func (p *Port) Get() *Status {
 	}
 	l.Role, l.Address, l.Prefix, l.SSHOnly = st.Role, st.Address, st.Prefix, st.Role == Off
 	l.Notice = strings.TrimSpace(st.Trouble + " " + l.Notice)
+	if st.lags(out.Config) {
+		l.Notice = strings.TrimSpace(l.Notice + " " + lagging)
+	}
 	if seen, err := strconv.ParseFloat(readTrim(p.Sys, seenFile), 64); err == nil {
 		l.Link = "now-unknown"
 		if p.uptime()-seen < seenFor {
@@ -576,13 +594,4 @@ func (p *Port) Get() *Status {
 		}
 	}
 	return out
-}
-
-// LanNet is the subnet the port serves now, for SegAP's firewall; ok is false in the other roles.
-func LanNet(s system.System) (cidr string, ok bool) {
-	st := (&Port{Sys: s}).state()
-	if st == nil || st.Role != Lan {
-		return "", false
-	}
-	return config.CIDR(st.Address, st.Prefix), true
 }

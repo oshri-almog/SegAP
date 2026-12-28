@@ -124,6 +124,9 @@ func (p *Port) cliSet(arg string) error {
 	}
 	if pd == nil {
 		fmt.Println("Stored.")
+		if p.Warning != "" {
+			fmt.Println(p.Warning)
+		}
 		return nil
 	}
 	in := p.Info(pd)

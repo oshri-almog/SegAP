@@ -309,6 +309,81 @@ func TestSettingsWithoutARiskAreStoredAtOnce(t *testing.T) {
 	}
 }
 
+// The rows that server/pi-web/src/pages/usbport/usbPort.test.ts has too ("needsKeep").
+func TestWhatWaitsForKeep(t *testing.T) {
+	fixed := with(Wan, func(c *Config) { c.Wan = WanConfig{IP: "10.48.1.2", Prefix: 24, Gateway: "10.48.1.1", Prefer: "last"} })
+	but := func(c Config, change func(*Config)) Config { change(&c); return c }
+	for name, x := range map[string]struct {
+		now, next Config
+		keep      bool
+	}{
+		"another role":             {with(Lan), with(Wan), true},
+		"the switches in LAN":      {with(Lan), with(Lan, func(c *Config) { c.Lan.HomeNetwork, c.Lan.CanReach, c.HostMaySwitch = false, []string{"g1"}, false }), false},
+		"internet in LAN":          {with(Lan), with(Lan, func(c *Config) { c.Lan.Internet = false }), true},
+		"no gateway in either way": {with(Lan, func(c *Config) { c.Lan.OfferGateway = false }), with(Lan, func(c *Config) { c.Lan.Internet, c.Lan.OfferGateway = false, false }), false},
+		"the address in LAN":       {with(Lan), with(Lan, func(c *Config) { c.Lan.IP = "192.168.50.1" }), true},
+		"the gateway in LAN":       {with(Lan), with(Lan, func(c *Config) { c.Lan.OfferGateway = false }), true},
+		"management in LAN":        {with(Lan), with(Lan, func(c *Config) { c.Manage = false }), true},
+		"management in Off":        {with(Off), with(Off, func(c *Config) { c.Manage = false }), false},
+		"the priority in WAN":      {with(Wan), with(Wan, func(c *Config) { c.Wan.Prefer = "first" }), true},
+		"DHCP in WAN":              {fixed, with(Wan), true},
+		"the address in WAN":       {fixed, but(fixed, func(c *Config) { c.Wan.IP = "10.48.1.3" }), true},
+		"DNS in WAN":               {fixed, but(fixed, func(c *Config) { c.Wan.DNS1 = "1.1.1.1" }), true},
+		"what DHCP leaves unused": {with(Wan), with(Wan, func(c *Config) {
+			c.Wan.IP, c.Wan.Prefix, c.Wan.Gateway, c.Wan.DNS1, c.Wan.DNS2 = "10.48.1.3", 28, "10.48.1.4", "1.1.1.1", "8.8.8.8"
+		}), false},
+		"the settings of LAN in WAN": {with(Wan), with(Wan, func(c *Config) { c.Lan.IP = "192.168.50.1" }), false},
+	} {
+		if x.now.needsConfirm(x.next) != x.keep {
+			t.Errorf("%s: want %v", name, x.keep)
+		}
+	}
+}
+
+func TestStoredButNotInForceYet(t *testing.T) {
+	b := newBoard(t)
+	b.Files[File] = []byte(`{"role":"lan"}`)
+	b.onward = true
+	b.must(b.p.Up())
+	works := b.OnExec
+	b.OnExec = func(argv []string) error {
+		if strings.Join(argv, " ") == "systemctl restart "+unitDHCP {
+			return errors.New("no memory")
+		}
+		return works(argv)
+	}
+	closed := with(Lan, func(c *Config) { c.Lan.HomeNetwork = false })
+	pd, err := b.p.Set(closed, ByUser)
+	if pd != nil || err != nil || !strings.Contains(b.p.Warning, "stored") || !strings.Contains(b.p.Warning, "no memory") {
+		t.Fatalf("%v %v %q", pd, err, b.p.Warning)
+	}
+	if c, _ := Load(b); c.Lan.HomeNetwork {
+		t.Error("not stored")
+	}
+	if n := b.p.Get().State.Notice; !strings.Contains(n, lagging) {
+		t.Errorf("%q", n)
+	}
+	if z := LanZone(b); z == nil || z.HomeNetwork {
+		t.Error("SegAP's firewall has to close it all the same")
+	}
+	// The same once more is a new try, and the watcher tries, too.
+	if _, err := b.p.Set(closed, ByUser); err != nil || b.p.Warning == "" {
+		t.Error(err)
+	}
+	b.OnExec = works
+	b.run(40)
+	if l := b.p.Get().State; l.Notice != "" || l.Role != Lan || b.p.state().Config.Lan.HomeNetwork || b.plugs != 1 {
+		t.Errorf("%+v %d plugs", l, b.plugs)
+	}
+	if _, err := b.p.Set(closed, ByUser); err != nil || b.p.Warning != "" {
+		t.Error(err, b.p.Warning)
+	}
+	// A role that doesn't work now isn't tried by the way: that would take the port off the cable each time.
+	b.must(b.p.store(with(Wan)))
+	b.run(100)
+	b.role(Lan, "192.168.198.1")
+}
+
 // Switching "Internet" changes what the host is offered: it asks anew only after a re-plug, which can cut somebody off.
 func TestInternetOffTakesTheGatewayBack(t *testing.T) {
 	b := newBoard(t)

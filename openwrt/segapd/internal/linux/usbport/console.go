@@ -139,9 +139,13 @@ func (p *Port) consoleStatus() obj {
 	if s.State.Address != "" {
 		mask = config.FormatIPv4(config.Mask(s.State.Prefix))
 	}
+	internet := s.State.Internet // here: what the board gives the host
+	if s.State.Role == Wan {
+		internet = "none"
+	}
 	usb := obj{"mode": s.State.Role, "link": s.State.Link == "seen", "ip": s.State.Address, "mask": mask, "gw": "",
-		"wan_admin": s.Config.Manage, "offer_gateway": s.Config.Lan.OfferGateway, "internet": s.State.Internet,
-		"may_switch": s.Config.HostMaySwitch, "notice": s.State.Notice}
+		"wan_admin": s.Config.Manage, "offer_gateway": s.Config.Lan.OfferGateway, "internet": internet,
+		"host_may_switch": s.Config.HostMaySwitch, "notice": s.State.Notice}
 	if id.valid() {
 		usb["lan_default"] = fmt.Sprintf("192.168.%d.1", lanThird(id.mac()))
 	}
@@ -274,6 +278,9 @@ func (p *Port) consoleSet(data []byte) (string, error) {
 		return "", err
 	}
 	if pd == nil {
+		if p.Warning != "" {
+			return "saved. " + p.Warning, nil
+		}
 		return "saved, applied", nil
 	}
 	// The apps know this text of the HaLowRouter: the board goes off the cable and comes back.

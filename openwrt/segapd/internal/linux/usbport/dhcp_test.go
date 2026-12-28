@@ -57,6 +57,14 @@ func TestLeaseComesAndGoes(t *testing.T) {
 	if b.HasCall("ip -4 addr flush") {
 		t.Error("a renewed lease must not end the connections")
 	}
+	// DNS servers belong to a fixed address, as on the HaLowRouter.
+	b.must(b.p.store(with(Wan, func(c *Config) { c.Wan.DNS1 = "192.0.2.53" })))
+	b.must(b.p.bringStored())
+	b.must(b.p.DHCPEvent("renew", get))
+	w := wan{}
+	if readJSON(b, wanFile, &w); strings.Join(w.DNS, " ") != "192.168.137.1" || b.plugs != 1 {
+		t.Errorf("%+v, %d plugs", w, b.plugs)
+	}
 	delete(env, "router")
 	b.must(b.p.DHCPEvent("renew", get))
 	if !b.HasCall("ip -4 route flush default dev usbotg0") {

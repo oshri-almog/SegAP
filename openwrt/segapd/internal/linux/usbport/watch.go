@@ -304,6 +304,12 @@ func (w *watcher) firewall(st *State, now float64) {
 // changed; and the board's DNS over the cable.
 func (w *watcher) networks(st *State, now float64) {
 	p := w.p
+	if want := Current(p.Sys); st.lags(want) {
+		err := p.bring(want) // Set stored them, and it didn't work then
+		w.reset()
+		w.report(err)
+		return
+	}
 	if st.Role == Wan {
 		w.wanNetwork(st)
 		return

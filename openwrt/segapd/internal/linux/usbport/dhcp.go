@@ -248,9 +248,6 @@ func (p *Port) DHCPEvent(event string, env func(string) string) error {
 		if err != nil {
 			return p.dropWan(st, "The board doesn't take the address it got over USB: "+sentence(err), nil)
 		}
-		if cfg := st.Config.Wan; cfg.DNS1 != "" || cfg.DNS2 != "" {
-			w.DNS = servers(cfg)
-		}
 		return p.setWan(st, &w)
 	case "deconfig":
 		return p.dropWan(st, "", nil)

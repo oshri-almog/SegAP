@@ -45,9 +45,15 @@ func TestAHostReadsTheStatus(t *testing.T) {
 		s.Paused() || len(s.LanSubnets()) != 0 {
 		t.Errorf("%+v", s)
 	}
-	var kind struct{ Sys struct{ Kind string } }
-	if json.Unmarshal(b.host("status").JSON, &kind) != nil || kind.Sys.Kind != "linux" {
+	var more struct {
+		Sys struct{ Kind string }
+		Usb map[string]any
+	}
+	if json.Unmarshal(b.host("status").JSON, &more) != nil || more.Sys.Kind != "linux" {
 		t.Error("a host can't tell it from a HaLowRouter")
+	}
+	if may, ok := more.Usb["host_may_switch"].(bool); !ok || !may || more.Usb["internet"] != "none" {
+		t.Errorf("%v", more.Usb)
 	}
 	var cfg struct {
 		Usb map[string]any
@@ -100,6 +106,10 @@ func TestAHostSwitchesTheRole(t *testing.T) {
 	b.stored(Wan)
 	if s := usb.ParseBoardStatus(b.host("status").JSON); s.Usb.Mode != "wan" || s.Usb.IP != "10.48.3.2" || s.Usb.Gw != "10.48.3.1" {
 		t.Errorf("%+v", s)
+	}
+	// "internet" is what the board gives the host, not what it gets.
+	if out := b.talk("status\n"); b.p.Get().State.Internet != "on" || !strings.Contains(out, `"internet":"none"`) {
+		t.Error(out)
 	}
 }
 
