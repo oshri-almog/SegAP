@@ -23,6 +23,8 @@ const (
 	HostapdDir  = RunDir + "/hostapd" // its control sockets
 	HostFile    = RunDir + "/host.json"
 	LeaseFile   = RunDir + "/dhcp.leases"
+	DnsmasqDir  = RunDir + "/dnsmasq"  // its two dnsmasq's files
+	UsbState    = RunDir + "/usb.json" // the USB loop's: the addresses and routes it set on the boards
 	GuiPort     = 8443
 	DefaultWord = "Raspberry Pi" // config.DeviceWord
 )
@@ -70,4 +72,10 @@ type Radio struct {
 	ClientLimit int              `json:"clientLimit"` // 0: not known
 	TwoChannels bool             `json:"twoChannels"` // iw phy: a combination with 2 channels
 	InUse       string           `json:"inUse"`       // "" | the device's own connection or saved profile that uses it
+
+	Ap      bool     `json:"ap"`      // it can be an access point at all
+	HwBands []string `json:"hwBands"` // the bands it has, also those without a channel in Bands (the country forbids them)
 }
+
+// BuiltIn: the device's own chip, not something on USB.
+func (r Radio) BuiltIn() bool { return r.Bus != "usb" }
