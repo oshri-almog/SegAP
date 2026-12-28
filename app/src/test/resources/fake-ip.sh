@@ -70,7 +70,7 @@ ip() {
   [ -e "$FAKE_IP/routes" ] || : > "$FAKE_IP/routes"
   while :; do case "$1" in -4) ;; -6) fi_v=6 ;; -o) ;; *) break ;; esac; shift; done
   case "$1 $2" in
-    "rule add"|"rule del"|"route replace"|"route flush"|"link "*) echo "ip$fi_v $*" >> "$FAKE_IPT/log" ;;
+    "rule add"|"rule del"|"route replace"|"route del"|"route flush"|"link "*) echo "ip$fi_v $*" >> "$FAKE_IPT/log" ;;
   esac
   case "$1 $2" in
     "rule add"|"rule del") fi_d=$2; shift 2; fi_rule "$FAKE_IP/rules$fi_v" $fi_d "$@" ;;
@@ -85,6 +85,9 @@ ip() {
       fi
       fi_r=${fi_r% table $fi_t}
       fi_routes_drop "$fi_t $fi_r "; echo "$fi_t $fi_r" >> "$FAKE_IP/routes" ;;
+    "route del") fi_t=${*: -1}; shift 2; fi_r="$*"; fi_r=${fi_r% table $fi_t}   # (always with "table <n>" at the end)
+      grep -qxF "$fi_t $fi_r" "$FAKE_IP/routes" || { echo "RTNETLINK answers: No such process" >&2; return 2; }
+      fi_routes_drop "$fi_t $fi_r " ;;
     "route flush") fi_routes_drop "$4 *" ;;
     "addr show")
       for fi_d in "$SYS"/class/net/*/ip4; do

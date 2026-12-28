@@ -100,7 +100,8 @@ class Engine(private val context: Context) {
     }
 
     // ---- Tailscale instances for exit nodes (one per group; see mh_engine.sh). The time limits include waiting for the
-    // watchdog, which may be starting the same instance (its lock: up to 90 s without namespaces).
+    // watchdog, which may be starting the same instance (its lock: up to 90 s without namespaces). The login with a key
+    // keeps to a shorter one by itself: TsKeyLogin.ROOT_TIMEOUT_MS.
 
     /** Installs the downloaded official package (the engine checks [sha256] again). Returns the version or an error. */
     suspend fun tailscaleInstall(tgz: File, sha256: String): Result<String> {
@@ -144,7 +145,7 @@ class Engine(private val context: Context) {
     /** Signs the group's instance out of the tailnet and deletes its state. */
     suspend fun tailscaleLogout(groupId: String) {
         installScript()
-        RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 90_000)
+        RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 120_000)
     }
 
     /**
@@ -168,7 +169,7 @@ class Engine(private val context: Context) {
     /** [tailscaleLogout] for the management server: the node's id when it was known (it deletes the machine by it). */
     suspend fun tailscaleSignOut(groupId: String): String? {
         installScript()
-        val r = RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 90_000)
+        val r = RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 120_000)
         return r.output.lineSequence().firstOrNull { it.startsWith("TSID=") }?.substringAfter('=')?.trim()?.takeIf { it.isNotEmpty() }
     }
 

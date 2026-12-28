@@ -322,8 +322,9 @@ TS_HOLD=900000000     # + slot: the namespace holder runs "sleep <this>" (unique
 #   - the instances' own traffic (control, DERP, WireGuard) carries tailscaled's mark TS_OWN: rule TS_OWN_PREF sends it
 #     to the upstream table, the next one makes it unreachable without an upstream - never into the Tailscale app's VPN.
 #     One rule serves all instances, so each remembers the table it started on ($TSD/<group>/uptable);
-#   - a group's exit: table TS_TABLE+N holds "default dev sg<N>" and a black hole behind it. The tun goes away with
-#     its daemon; the black hole stays, so nothing leaks until the watchdog decides (apply_instances);
+#   - a group's exit: table TS_TABLE+N holds "default dev sg<N>" (once the tun has its address: ts_main_route) and a
+#     black hole behind it. The tun goes away with its daemon; the black hole stays, so nothing leaks until the watchdog
+#     decides (apply_instances);
 #   - a shared group: connections the tailnet opened carry the connection mark TS_M_IN, what comes back from the device
 #     gets it as packet mark, and rule TS_RET_PREF returns that to its instance. The device sees the gateway's address;
 #   - the firewall (ts_fw_main): what the namespace's own chains and links did.
@@ -570,12 +571,38 @@ ts_main_foreign_del() {
 # app's status while it can't start, and is logged once.
 ts_main_fail() {
   ts_daemon_kill $1
-  pkill -f "statedir=$TSD/$1 " 2>/dev/null
+  ts_stray_kill $1
   rm -f "${TSD:?}/${1:?}/starting"
   [ "$2" = "$(cat $TSD/$1/err 2>/dev/null)" ] || log "$1: $2"
   echo "$2" > $TSD/$1/err
   echo "TSERR=$2"
   return 1
+}
+
+# ts_main_route <slot>: the exit's way into the tun, only while the tun has an address. It gets one when tailscaled is
+# connected again, seconds after it is up: a device's packet sent into it before that would be NATed to another address
+# of the phone's, and its connection would keep that one, hanging, for as long as the device goes on sending. Until then
+# the black hole takes the packet, and no connection entry is made. Fails without an address (1; no error: a node that
+# isn't signed in has none) and when the route is refused (2).
+ts_main_route() {
+  if ip -4 -o addr show dev sg$1 2>/dev/null | grep -q ' inet '; then
+    ip route replace default dev sg$1 table $((TS_TABLE + $1)) 2>/dev/null || return 2
+    return 0
+  fi
+  ip route del default dev sg$1 table $((TS_TABLE + $1)) 2>/dev/null
+  return 1
+}
+
+# ts_main_routes <slot...>: the instances just started: their routes as soon as their addresses are there, for 8 s (after
+# that the next pass does it).
+ts_main_routes() {
+  mr_w=0
+  while [ $# -gt 0 ] && [ $mr_w -lt 16 ]; do
+    sleep 0.5; mr_w=$((mr_w + 1)); mr_l=""
+    for mr_n in "$@"; do ts_main_route $mr_n || mr_l="$mr_l $mr_n"; done
+    set -- $mr_l
+  done
+  return 0
 }
 
 # ts_main_up <group> <slot>: ts_net_up's part in main mode. The order matters: the firewall and the rules stand before
@@ -585,6 +612,7 @@ ts_main_up() {
   if [ "$(cat $tm_d/netready 2>/dev/null)" != main ]; then
     # The first start, one that didn't finish, or an instance in a namespace (a test's change of mode).
     ts_daemon_kill $tm_g
+    ts_stray_kill $tm_g
     tm_h=$(ts_holder $tm_g $2); [ -n "$tm_h" ] && kill $tm_h 2>/dev/null
     ts_net_down $tm_g $2
     rm -f "${tm_d:?}/holder.pid" "${tm_d:?}/subnet"
@@ -604,8 +632,9 @@ ts_main_up() {
   [ "$(stat -c %s $tm_d/tailscaled.log 2>/dev/null || echo 0)" -gt 2000000 ] && : > $tm_d/tailscaled.log
   if ! ts_daemon_ok $tm_g; then
     tm_new=1
-    # A tun without a daemon we know: never two of them with one login.
-    [ -d $SYS/class/net/$tm_v ] && { pkill -f "statedir=$tm_d " 2>/dev/null; sleep 1; ip link del $tm_v 2>/dev/null; }
+    # Never two of them with one login.
+    ts_stray_kill $tm_g || { ts_main_fail $tm_g "This network's earlier Tailscale process can't be stopped"; return 1; }
+    [ -d $SYS/class/net/$tm_v ] && ip link del $tm_v 2>/dev/null
     rm -f "${tm_d:?}/tailscaled.sock"
     echo "$ul_t" > $tm_d/uptable
     # setsid: a head unit stops its apps when it goes to sleep, and with them what their root shells started.
@@ -640,8 +669,8 @@ ts_main_up() {
     ts_main_foreign_del
     return 1
   fi
-  ip route replace default dev $tm_v table $tm_t 2>/dev/null \
-    || { ts_main_fail $tm_g "Tailscale could not create its network interface"; return 1; }
+  ts_main_route $2
+  [ $? = 2 ] && { ts_main_fail $tm_g "Tailscale could not create its network interface"; return 1; }
   echo main > $tm_d/netready
   rm -f "${tm_d:?}/starting" "${tm_d:?}/err"
   return 0
@@ -656,7 +685,7 @@ ts_ret_rule() {
 ts_bin_ok() { [ -x $TSD/bin/tailscaled ] && [ -x $TSD/bin/tailscale ]; }
 
 # tsc <group> <tailscale args...>: the CLI of <group>'s instance (bounded: a wedged daemon must not hang us).
-tsc() { c_g=$1; shift; timeout 20 $TSD/bin/tailscale --socket=$TSD/$c_g/tailscaled.sock "$@"; }
+tsc() { c_g=$1; shift; timeout ${TSC_T:-20} $TSD/bin/tailscale --socket=$TSD/$c_g/tailscaled.sock "$@"; }
 
 ts_slot() {
   [ -s $TSD/$1/slot ] && { cat $TSD/$1/slot; return 0; }
@@ -691,19 +720,44 @@ ts_daemon_kill() {
   rm -f $TSD/$1/tailscaled.pid $TSD/$1/tailscaled.sock
 }
 
+# ts_stray_kill <group>: main mode: stop a tailscaled of the group that ts_daemon_kill doesn't know: its pid file is gone
+# (reset_stale, after a reboot with the hotspot running, also when the instance was started since) or was never written
+# (Apply killed the watchdog right then). Without a namespace nothing else would stop it: two would share one login.
+ts_stray_kill() {
+  ts_main_used || return 0
+  sk_w=0
+  while pgrep -f "statedir=$TSD/$1 " >/dev/null 2>&1; do
+    case $sk_w in
+      0) log "$1: stopping a Tailscale process left over"; pkill -f "statedir=$TSD/$1 " 2>/dev/null ;;
+      10) pkill -9 -f "statedir=$TSD/$1 " 2>/dev/null ;;
+      15) return 1 ;;
+    esac
+    sleep 0.3; sk_w=$((sk_w + 1))
+  done
+  return 0
+}
+
 # The watchdog and the app (network editor) may both bring up or tear down the same instance: one at a time.
-# mkdir is atomic. The engine clears all locks when it kills its watchdog (kill_engine_procs); any other stale
-# lock is broken after 30 s - in main mode, where a start may take longer than that, after 90 s. The group directory
-# itself may vanish meanwhile (ts_logout): re-create it.
+# The lock is a file with the uptime it was taken at, made with "noclobber", which is atomic. (Not a directory: Android
+# 12's toybox answers 0 to "mkdir" of one that is there, so such a lock kept nobody out.) The engine clears all locks
+# when it kills its watchdog (kill_engine_procs); any other stale lock is broken after 30 s - in main mode, where a start
+# may take longer than that, after 90 s - or at once if it is 2 minutes old. The group directory itself may vanish
+# meanwhile (ts_logout): re-create it. ts_lock <group> <uptime>: gives up at that uptime instead (1).
 ts_lock() {
   lk_w=0; lk_m=60; [ "$1" != ipw ] && ts_main && lk_m=180
-  while ! { mkdir -p $TSD/$1 2>/dev/null; mkdir $TSD/$1/.lock 2>/dev/null; }; do
+  while ! { mkdir -p $TSD/$1 2>/dev/null; ( set -C; ts_uptime > $TSD/$1/.lock ) 2>/dev/null; }; do
     lk_w=$((lk_w + 1))
-    [ $lk_w -ge $lk_m ] && { rm -rf $TSD/$1/.lock; mkdir -p $TSD/$1/.lock 2>/dev/null; break; }
+    # (Older than any start, or from before a reboot. Empty: being written just now.)
+    [ -s $TSD/$1/.lock ] && ! ts_young $TSD/$1/.lock 120 && { rm -rf $TSD/$1/.lock; continue; }
+    if [ -n "$2" ]; then
+      [ $(ts_uptime) -ge $2 ] && return 1
+      sleep 0.5; continue
+    fi
+    [ $lk_w -ge $lk_m ] && { rm -rf $TSD/$1/.lock; ts_uptime > $TSD/$1/.lock 2>/dev/null; break; }
     sleep 0.5
   done
 }
-ts_unlock() { rmdir $TSD/$1/.lock 2>/dev/null; }
+ts_unlock() { rm -f "${TSD:?}/$1/.lock"; }
 
 # Main-namespace firewall for the instances. Their own traffic (control, DERP, WireGuard) may go out to the
 # upstream. Anything between an instance and the AP interface is left to the hotspot's chain (exit-node traffic,
@@ -977,6 +1031,7 @@ ts_down() {
   td_n=$(cat $TSD/$1/slot 2>/dev/null); [ -n "$td_n" ] || return 0
   pkill -f "$TSD/$1/tailscaled[.]sock up" 2>/dev/null
   ts_daemon_kill $1
+  ts_stray_kill $1
   td_h=$(ts_holder $1 $td_n); [ -n "$td_h" ] && kill $td_h 2>/dev/null
   ts_net_down $1 $td_n
   rm -f $TSD/$1/tailscaled.pid $TSD/$1/holder.pid $TSD/$1/route $TSD/$1/routeip $TSD/$1/bstate $TSD/$1/tailscaled.sock \
@@ -1030,7 +1085,9 @@ ts_down_unused() {
 }
 
 # After a restart (Apply keeps the instances), route exit groups whose instance was active straight back into it,
-# instead of leaving their devices on the normal upstream until the watchdog's next pass.
+# instead of leaving their devices on the normal upstream until the watchdog's next pass. Also when its tailscaled is
+# down just now (the upstream changed, it died): the group stays closed - the namespace, or in main mode the black hole,
+# lets nothing out - and the watchdog's first pass restarts it and counts its TS_GRACE seconds.
 ts_resume_exits() {
   [ -s $ST/cfg/ts.conf ] || return 0
   while read -r x_g x_ip x_sn x_rest; do
@@ -1039,7 +1096,12 @@ ts_resume_exits() {
     # Only if the instance still points at the node this config wants (Apply may have changed it).
     [ "$x_ip" != - ] && [ "$(cat $TSD/$x_g/route 2>/dev/null)" = active ] && [ "$(cat $TSD/$x_g/routeip 2>/dev/null)" = "$x_ip" ] || continue
     x_n=$(cat $TSD/$x_g/slot 2>/dev/null); x_net=$(group_field "$x_g" 4)
-    [ -n "$x_n" ] && [ -n "$x_net" ] && ts_ready $x_g $x_n && ts_daemon_ok $x_g || continue
+    [ -n "$x_n" ] && [ -n "$x_net" ] || continue
+    if ! ts_ready $x_g $x_n || ! ts_daemon_ok $x_g; then
+      [ ! -s $TSD/$x_g/started ] || ts_young $TSD/$x_g/started $TS_GRACE || continue
+      ts_main || ts_ready $x_g $x_n || continue
+    fi
+    ts_main && ip route replace blackhole default metric 1000 table $((TS_TABLE + x_n))
     ip rule add pref $EXIT_PREF from $x_net iif $IF lookup $((TS_TABLE + x_n))
   done < $ST/cfg/ts.conf
 }
@@ -1050,13 +1112,13 @@ ts_resume_exits() {
 # changed, it had died) gets TS_GRACE seconds to come back: until then its group stays routed into it - no internet
 # for a moment, instead of a moment of the normal upstream at every change of network.
 apply_instances() {
-  IF=$(ap_if)
+  IF=$(ap_if); x_new=""
   [ -s $ST/cfg/ts.conf ] || return 0
   while read -r x_g x_ip x_sn x_host x_rest; do
     case "$x_g" in ''|\#*) continue ;; esac
     x_net=$(group_field "$x_g" 4); [ -n "$x_net" ] || continue
     x_want=-; [ "$x_sn" = 1 ] && x_want=$x_net
-    ts_lock "$x_g"
+    ts_lock "$x_g"; tm_new=0
     if ! ts_net_up "$x_g" >/dev/null 2>&1; then
       x_bs=down; x_on=0; x_ok=0; x_cur=-
     else
@@ -1092,6 +1154,10 @@ apply_instances() {
     else
       rm -f "${TSD:?}/${x_g:?}/started"
     fi
+    # (Its address may have come since ts_net_up looked.)
+    if [ "$x_bs" != down ] && ts_main && ! ts_main_route $x_n && [ $tm_new = 1 ]; then
+      case "$x_bs" in NeedsLogin|NeedsMachineAuth|Stopped) ;; *) x_new="$x_new $x_n" ;; esac
+    fi
     if [ $x_r = active ]; then
       echo "$x_ip" > $TSD/$x_g/routeip
       ip rule | grep -qE "^$EXIT_PREF:.*from $x_net iif $IF lookup $((TS_TABLE + x_n))( |\$)" \
@@ -1107,6 +1173,16 @@ apply_instances() {
       [ $x_r != none ] && log "exit $x_g: $x_r (node $x_ip, tailscale ${x_bs:-down})"
     fi
   done < $ST/cfg/ts.conf
+  # Last, so that no other group's instance waits for it.
+  ts_main_routes $x_new
+}
+
+# ts_self_guard <group>: main mode: the address of a node that has just signed in is known: the phone's apps must not
+# reach its PeerAPI (ts_fw_self), also while the hotspot is off and no watchdog comes by.
+ts_self_guard() {
+  ts_main || return 0
+  ts_addr_note $1 $(cat $TSD/$1/slot 2>/dev/null)
+  ts_fw_main || ts_main_fail $1 "This phone's firewall lacks a function Tailscale needs ($FW_BAD)" >/dev/null
 }
 
 # ts_info <group>: instance state for the app: TSSTATE, TSAUTH (login URL) and the full status JSON.
@@ -1122,6 +1198,8 @@ ts_info() {
   tn_j=$TSD/$1/status.$$
   tsc $1 status --json > $tn_j 2>/dev/null
   tn_bs=$(sed -n 's/.*"BackendState": "\([A-Za-z]*\)".*/\1/p' $tn_j | head -1)
+  # (Signed in since the look above.)
+  case "$tn_bs" in Running|NeedsMachineAuth) [ -s $TSD/$1/addr ] || ts_self_guard $1 ;; esac
   echo "TSSTATE=${tn_bs:-starting}"
   tn_u=$(sed -n 's/.*"AuthURL": "\(https:[^"]*\)".*/\1/p' $tn_j | head -1)
   [ -z "$tn_u" ] && tn_u=$(sed -n 's/.*"AuthURL": "\(https:[^"]*\)".*/\1/p' $TSD/$1/up.json 2>/dev/null | head -1)
@@ -1163,11 +1241,15 @@ ts_up_failure() {
 # server's: pre-authorized, tagged) under [hostname], which is kept for the node's later logins ($TSD/<group>/name).
 # The key comes in a file the app wrote, deleted at once: it is never on a command line, in a log or in an answer
 # (tailscale reads it from a 0600 file of the instance's: --auth-key=file:). A login already waiting for its link is
-# replaced; a node signed in already answers its state without using the key. Waits for the login (TS_KEY_WAIT s):
+# replaced; a node signed in already answers its state without using the key. Waits for the login:
 #   TSSTATE=<BackendState> and TSID=<node id>, or TSFAIL=<invalid|unavailable|failed|timeout> <why>
-TS_KEY_WAIT=45
+# The answer comes within TS_KEY_WAIT s of the call (and a few more for the last look), whatever the time went into -
+# another start holding the instance's lock (main mode: TS_KEY_LOCK s), this one, the login: the app waits for 58 s
+# (TsKeyLogin.kt). After a timeout tailscaled itself may still finish the login; the server revokes the key 5 min later.
+TS_KEY_WAIT=48
+TS_KEY_LOCK=22
 ts_authkey() {
-  ak_g=$1; ak_t=$TSD/$1/authkey
+  ak_g=$1; ak_t=$TSD/$1/authkey; ak_t0=$(ts_uptime); ak_till=$((ak_t0 + TS_KEY_WAIT)); TSC_T=5
   case "$ak_g" in ''|*[!a-z0-9]*) rm -f "$2"; echo "TSFAIL=invalid bad network id"; return 1 ;; esac
   mkdir -p $TSD/$ak_g; chmod 700 $TSD $TSD/$ak_g
   rm -f $ak_t; ( umask 077; cat "$2" > $ak_t ) 2>/dev/null; rm -f "$2"
@@ -1179,7 +1261,10 @@ ts_authkey() {
   [ -n "$3" ] && echo "$3" > $TSD/$ak_g/name
   ak_host=$(cat $TSD/$ak_g/name 2>/dev/null); ak_host=${ak_host:-segap-$ak_g}
   if ! ts_bin_ok; then rm -f $ak_t; echo "TSFAIL=unavailable SegAP's Tailscale isn't installed on this phone"; return 1; fi
-  ts_lock $ak_g
+  ak_l=""; ts_main && ak_l=$((ak_t0 + TS_KEY_LOCK))
+  if ! ts_lock $ak_g $ak_l; then
+    rm -f $ak_t; echo "TSFAIL=timeout this network's Tailscale node is busy starting - the key was not used"; return 1
+  fi
   ts_net_up $ak_g >$TSD/$ak_g/up.err 2>&1; ak_r=$?
   ak_m=$(sed -n 's/^TSERR=//p' $TSD/$ak_g/up.err | head -1); rm -f "${TSD:?}/${ak_g:?}/up.err"
   if [ $ak_r != 0 ]; then
@@ -1190,26 +1275,31 @@ ts_authkey() {
     Running|NeedsMachineAuth)
       # (A new name goes in at the watchdog's next pass: ts_session.)
       ts_unlock $ak_g; rm -f $ak_t
-      echo "TSSTATE=$ak_bs"; ts_self_now $ak_g; return 0 ;;
+      echo "TSSTATE=$ak_bs"; ts_self_now $ak_g; ts_self_guard $ak_g; return 0 ;;
   esac
+  ak_left=$((ak_till - $(ts_uptime)))
+  if [ $ak_left -lt 5 ]; then
+    ts_unlock $ak_g; rm -f $ak_t
+    echo "TSFAIL=timeout this network's Tailscale node took too long to start - the key was not used"; return 1
+  fi
   pkill -f "$TSD/$ak_g/tailscaled[.]sock up" 2>/dev/null
   rm -f $TSD/$ak_g/subnet $TSD/$ak_g/up.json
   ( $TSD/bin/tailscale --socket=$TSD/$ak_g/tailscaled.sock up --json --reset --hostname="$ak_host" \
-      --accept-dns=false --accept-routes=false --netfilter-mode=off --auth-key=file:$ak_t --timeout=${TS_KEY_WAIT}s \
+      --accept-dns=false --accept-routes=false --netfilter-mode=off --auth-key=file:$ak_t --timeout=$((ak_left + 5))s \
       </dev/null >$TSD/$ak_g/up.json 2>&1; rm -f $ak_t ) &
   ak_p=$!
   echo "$ak_host" > $TSD/$ak_g/host
   ts_unlock $ak_g
   log "$ak_g: signing in with an auth key as $ak_host"
-  ak_w=0; ak_end=0
+  ak_end=0
   while :; do
-    sleep 1; ak_w=$((ak_w + 1))
+    sleep 1
     ak_bs=$(ts_backend $ak_g)
     case "$ak_bs" in
       Running|NeedsMachineAuth)
         rm -f $ak_t
         log "$ak_g: signed in with the auth key ($ak_bs)"
-        echo "TSSTATE=$ak_bs"; ts_self_now $ak_g; return 0 ;;
+        echo "TSSTATE=$ak_bs"; ts_self_now $ak_g; ts_self_guard $ak_g; return 0 ;;
     esac
     if ! kill -0 $ak_p 2>/dev/null; then
       # "tailscale up" has ended: the state is looked at once more, a second later.
@@ -1221,7 +1311,8 @@ ts_authkey() {
         echo "TSFAIL=failed $ak_m"; return 1
       fi
     fi
-    if [ $ak_w -ge $((TS_KEY_WAIT + 5)) ]; then
+    if [ $(ts_uptime) -ge $ak_till ]; then
+      pkill -f "$TSD/$ak_g/tailscaled[.]sock up" 2>/dev/null
       rm -f $ak_t
       echo "TSFAIL=timeout the Tailscale login did not finish in time (the node is ${ak_bs:-not answering})"; return 1
     fi
