@@ -4,3 +4,7 @@
 *.jar binary
 *.png binary
 *.ko binary
+*.fw binary
+*.bin binary
+# Some patch files with CRLF line ends: they must stay as they are.
+native/usbwifi/**/*.patch -text

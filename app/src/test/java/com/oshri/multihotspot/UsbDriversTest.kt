@@ -81,6 +81,64 @@ class UsbDriversTest : WifiEngineHarness() {
         assertTrue(script.contains("\nST=${UsbDrivers.DIR.removeSuffix("/drivers")}\n") && script.contains("\nDRV=\$ST/drivers "))
     }
 
+    private fun withFirmware() {
+        twoKernels()
+        assets["index"] = assets["index"]!! + line("htc", "driver H", ids = "0cf3:9271") + " chips/htc-1.4.0.fw=${sum("F1")},rt.bin=${sum("F2")}\n"
+        assets["htc-$release.ko"] = "driver H"
+        assets["fw/chips/htc-1.4.0.fw"] = "F1"
+        assets["fw/rt.bin"] = "F2"
+    }
+
+    @Test fun firmwareLines() {
+        withFirmware()
+        val l = UsbDrivers.linesFor(assets["index"]!!, release)
+        assertEquals(mapOf("chips/htc-1.4.0.fw" to sum("F1"), "rt.bin" to sum("F2")), l.last().firmware)
+        assertEquals(emptyMap<String, String>(), l.first().firmware)
+        val x = line("htc", "x")
+        for (bad in listOf("../a", "a/../b", "/a", "a//b", "a/", ".a", "a/.b", "a'b", "")) {
+            assertTrue(bad, UsbDrivers.linesFor("$x $bad=${sum("x")}", release).isEmpty())
+        }
+        for (bad in listOf("a", "a=", "a=12", "-", "a=${sum("x")},", "a=${sum("x")} more")) assertTrue(bad, UsbDrivers.linesFor("$x $bad", release).isEmpty())
+    }
+
+    /** Firmware files are installed under the same rules as the drivers. */
+    @Test fun installsFirmware() {
+        withFirmware()
+        val d = app()
+        assertNull(d.go())
+        assertEquals("F1", File(installed, "fw/chips/htc-1.4.0.fw").readText())
+        assertEquals("F2", File(installed, "fw/rt.bin").readText())
+        val c = calls()
+        assertTrue(c.toString(), "chmod 700 " + listOf("", "/fw", "/fw/chips").joinToString(" ") { "$root/st/drivers.new$it" } in c)
+        assertTrue(c.toString(), c.any { it.startsWith("chmod 600 ") && it.contains("/fw/chips/htc-1.4.0.fw") && it.contains("/fw/rt.bin") })
+        File(tmp, "proc/kernel/osrelease").writeText("$release\n")
+        assertEquals("0", fn("set -- \$(usb_drv_files htc); drv_file_ok \$2 \$3 && drv_file_ok fw/rt.bin ${sum("F2")} && drv_file_ok fw/chips/htc-1.4.0.fw ${sum("F1")}; echo \$?"))
+        // Looked at like the drivers: unchanged, damaged, one too many.
+        commands.clear()
+        assertNull(d.go(force = true))
+        assertEquals(1, commands.size)
+        File(installed, "fw/rt.bin").writeText("bad")
+        assertNull(d.go(force = true))
+        assertEquals("F2", File(installed, "fw/rt.bin").readText())
+        File(installed, "fw/chips/old.fw").writeText("x")
+        assertNull(d.go(force = true))
+        assertFalse(File(installed, "fw/chips/old.fw").exists())
+        // Not complete: everything stays as it was.
+        assets["index"] = assets["index"]!!.replace("RTL-core", "RTL-new")
+        assets["fw/rt.bin"] = "damaged"
+        assertTrue("couldn't install" in d.go(force = true)!!)
+        assertFalse(File(tmp, "st/drivers.new").exists())
+        assertEquals("F2", File(installed, "fw/rt.bin").readText())
+        assertFalse("RTL-new" in File(installed, "index").readText())
+        assets.remove("fw/rt.bin")
+        assertNotNull(d.go(force = true))
+        assertEquals("F1", File(installed, "fw/chips/htc-1.4.0.fw").readText())
+        // A version without that driver takes the firmware away.
+        twoKernels()
+        assertNull(d.go(force = true))
+        assertFalse(File(installed, "fw").exists())
+    }
+
     @Test fun onlyWhenChanged() {
         twoKernels()
         val d = app()
@@ -167,10 +225,16 @@ class UsbDriversTest : WifiEngineHarness() {
 
     /** What is in the repository now has the form the app takes: no line is skipped by mistake. */
     @Test fun theAppsIndex() {
-        val text = File("src/main/assets/drivers/index").readText()
+        val folder = File(System.getenv("SEGAP_DRIVERS") ?: "src/main/assets/drivers")   // (see UsbDriverEngineTest.index)
+        val text = File(folder, "index").readText()
         val lines = text.lines().filter { it.isNotBlank() && !it.trim().startsWith("#") }
         for (r in lines.map { it.trim().substringBefore(' ') }.distinct()) {
             assertEquals(lines.count { it.trim().startsWith("$r ") }, UsbDrivers.linesFor(text, r).size)
+            // The real files, installed.
+            val d = UsbDrivers(r, staging, { File(folder, it).inputStream() }, { c, _ -> sh("chown() { :; }\n( $c ) </dev/null 2>&1").let { RootShell.Result(it.first, it.second.trimEnd()) } }, "$root/st/drivers")
+            assertNull(d.go())
+            val wanted = UsbDrivers.linesFor(text, r).flatMap { l -> listOf(l.file) + l.firmware.keys.map { "fw/$it" } }.toSet() + "index"
+            assertEquals(wanted, installed.walk().filter { it.isFile }.map { it.relativeTo(installed).invariantSeparatorsPath }.toSet())
         }
     }
 }
