@@ -1,0 +1,1 @@
+SegAP has one Wi-Fi radio, and that runs one band at a time: it runs 2.4 GHz, not 5 GHz

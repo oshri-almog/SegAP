@@ -1,0 +1,79 @@
+package roothelper
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"net"
+	"time"
+)
+
+// Client asks the helper: segapd for its web page and the management server, and the USB console.
+type Client struct {
+	Path string // "": Socket
+}
+
+// ErrNotRunning: nothing answers on the helper's socket, or it doesn't take this user.
+var ErrNotRunning = errors.New("SegAP's root helper doesn't answer (service segap-root)")
+
+// State reports both accounts. It also notices a password that was changed with another program.
+func (c Client) State() (Report, error) {
+	var rep Report
+	return rep, c.call("password_state", nil, &rep)
+}
+
+// Check is one try to log in. from is FromCable or the address of the web page's visitor. The account it returns has
+// the change number a session belongs to. A refusal is an *Error.
+func (c Client) Check(user, password, from string) (Account, error) {
+	var acc Account
+	return acc, c.call("password_check", checkParams{user, password, from}, &acc)
+}
+
+// Set changes a password and returns the new state. A refusal is an *Error.
+func (c Client) Set(s Set) (Report, error) {
+	var rep Report
+	return rep, c.call("password_set", s, &rep)
+}
+
+func (c Client) call(action string, params, result any) error {
+	path := c.Path
+	if path == "" {
+		path = Socket
+	}
+	req := request{Action: action}
+	if params != nil {
+		var err error
+		if req.Params, err = json.Marshal(params); err != nil {
+			return err
+		}
+	}
+	line, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	conn, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		return ErrNotRunning
+	}
+	defer conn.Close()
+	// A change checks the present password and sets the new one, maybe after somebody else's.
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return ErrNotRunning
+	}
+	data, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return ErrNotRunning
+	}
+	var ans struct {
+		Result json.RawMessage `json:"result"`
+		Error  *Error          `json:"error"`
+	}
+	if err := json.Unmarshal(data, &ans); err != nil {
+		return errors.New("the root helper's answer can't be read")
+	}
+	if ans.Error != nil {
+		return ans.Error
+	}
+	return json.Unmarshal(ans.Result, result)
+}

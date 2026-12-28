@@ -1,0 +1,20 @@
+{
+  "radios": null,
+  "files": [
+    "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
+    "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
+  ],
+  "bridges": [
+    {
+      "name": "br-sg-g1",
+      "group": "g1",
+      "addr": "192.168.10.1/24",
+      "mac": "02:5e:5c:65:80:37"
+    }
+  ],
+  "ports": null,
+  "rules": [
+    "pref 891 to 192.168.10.0/24 lookup main",
+    "pref 981 iif br-sg-g1 lookup main"
+  ]
+}

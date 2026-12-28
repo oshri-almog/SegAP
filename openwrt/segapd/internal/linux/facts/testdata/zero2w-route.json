@@ -1,0 +1,10 @@
+[
+{"dst":"default","gateway":"192.168.50.1","dev":"eth0","protocol":"dhcp","prefsrc":"192.168.50.112","metric":50,"flags":[]},
+{"dst":"default","gateway":"192.168.60.1","dev":"eth1","protocol":"dhcp","prefsrc":"192.168.60.100","metric":101,"flags":[]},
+{"dst":"default","gateway":"192.168.70.1","dev":"wlan0","protocol":"dhcp","prefsrc":"192.168.70.201","metric":600,"flags":[]},
+{"dst":"10.77.1.0/24","dev":"br-sg-ga","protocol":"kernel","scope":"link","prefsrc":"10.77.1.1","flags":[]},
+{"dst":"10.77.2.0/24","dev":"br-sg-gb","protocol":"kernel","scope":"link","prefsrc":"10.77.2.1","flags":[]},
+{"dst":"192.168.70.0/24","dev":"wlan0","protocol":"kernel","scope":"link","prefsrc":"192.168.70.201","metric":600,"flags":[]},
+{"dst":"192.168.50.0/24","dev":"eth0","protocol":"kernel","scope":"link","prefsrc":"192.168.50.112","metric":50,"flags":[]},
+{"dst":"192.168.60.0/24","dev":"eth1","protocol":"kernel","scope":"link","prefsrc":"192.168.60.100","metric":101,"flags":[]}
+]

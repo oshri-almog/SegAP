@@ -1,0 +1,9 @@
+eth0:ethernet:connected:00000000-0000-4000-8000-000000000001
+eth1:ethernet:connected:00000000-0000-4000-8000-000000000003
+wlan0:wifi:connected:00000000-0000-4000-8000-000000000002
+tailscale0:tun:connected (externally):00000000-0000-4000-8000-000000000008
+lo:loopback:connected (externally):00000000-0000-4000-8000-000000000009
+p2p-dev-wlan0:wifi-p2p:disconnected:
+br-sg-ga:bridge:unmanaged:
+br-sg-gb:bridge:unmanaged:
+wlan1:wifi:unmanaged:

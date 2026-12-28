@@ -319,7 +319,7 @@ Because `Os` is part of the plan, the state file, "what changed" and rollback wo
 - `remoteup.Options` gains `TagPrefix`, `Edition`, `Files(version) []File` and the existing `Launch` hook.
 - `system.Real.Private []string`: path prefixes written 0600 (adds `/run/segap/`).
 - `internal/cli.App{Version, Paths, NewController, StartService, Extra, Web}`. `cmd/segapd-pi` adds `webui setup-code`,
-  `webui passwd` and `unit-stop`.
+  `passwd`, `root-helper` and `unit-stop`.
 - **Config:** `Group.uplinkLan *bool`, "may reach the private networks behind the uplink". Absent means *yes* on
   every platform (the owner's decision; today's behaviour on OpenWrt, no golden changes). The editors write `false` to close
   a network. **A closed network never opens by accident:** when a new config lacks the key for a network (same id) that was
@@ -336,7 +336,7 @@ countries, warnings), `secret_get` (`kind: "network"`, `id`: one Wi-Fi password,
 |---|---|---|
 | `/etc/segap/config.json`, `config.prev.json`, `pending.json`, `stopped` | 0600 | As on the router |
 | `/etc/segap/platform.json`, `platform.prev.json` | 0600 | Country, radios by permanent MAC. Not in the config, so a config set or the server cannot change it |
-| `/etc/segap/webui.json`, `webui-auth.json` | 0600 | Port; password hash |
+| `/etc/segap/webui.json` | 0600 | Port. No password: that is the Linux account's (§11) |
 | `/etc/segap/tls/` | 0700 | The GUI's certificate and key |
 | `/etc/segap/rc32.json` | 0600 | Board logins, as today |
 | `/etc/NetworkManager/conf.d/90-segap-radio.conf` | 0644 | Written by segapd: the radios given to SegAP, by permanent MAC (§6.4). Removed on stop |
@@ -392,6 +392,23 @@ the third column, which the parser accepts [S: hostapd/config_file.c]:
 hostapd leaves a bridge alone that existed before it [S], and the engine creates the bridges first. segapd still sets
 hairpin and isolation on the port, on a netlink event and in the 5-second check.
 
+**`ap_isolate=1` is not enough here** (measured, §17.2). mac80211 keeps the flag on the access point, not on its AP/VLAN
+interfaces, and forwards frames between two devices of one VLAN itself, past the bridge [S: net/mac80211 rx.c, cfg.c]. So every
+AP/VLAN port of a network whose devices must not see each other also gets, in `table netdev sgap`, a chain
+`type filter hook egress device "segap-5g-v1" priority 0` with `meta protocol 0x0001 drop`: only frames forwarded that way carry this
+protocol number. Whether the routers have the same gap is to be tested on a real one.
+
+**Load it before hostapd starts.** On kernel 6.18.71 with nft 1.1.3 the rule was accepted before the port existed and went on working
+when hostapd made the ports anew (§17.5), so there is no open moment. Where the kernel refuses a rule for a missing device, it is set right after
+the start, before the network counts as up. In both cases it is read back, also in the 5-second check.
+
+**A copied MAC.** A device that takes another one's MAC and joins with the password of *another* network got none of its traffic, but the
+real device was offline as long as the copy stayed. With the password of the *same* network it took over address and traffic. Firewall rules
+cannot stop this. SegAP reports a MAC that joins a second network while it is connected in the first; the documentation names the limit.
+
+**A removed password** needs no restart: write the file, then `RELOAD_WPA_PSK`. hostapd 2.10 disconnects exactly the devices whose
+password is gone; the others stay (measured on both kinds of chip).
+
 ### 6.2 Built-in chip: single mode
 
 One plain access point with one network's password, attached to that network's bridge. A config with more than one enabled
@@ -421,6 +438,11 @@ The driver refuses AP/VLAN interfaces [S: brcmfmac cfg80211.c]. Instead:
   `AP-STA-CONNECTED` [S: `ap_sta_set_authorized` returns early]. So segapd also acts on `EAPOL-4WAY-HS-COMPLETED <mac>` [S],
   asks `STA`, and moves the device. A move also clears its neighbour entry and connections on the old network.
 - Every 5 seconds, and first of all after a segapd restart, the lists are compared with hostapd's own.
+- **The guard is required, not an extra** (§17.1): on every "new station" event of the kernel the MAC is taken off all lists until its password is
+  proven, and each port drops frames to MACs that are not on its list. Without both, a device with a copied MAC read frames of the real one.
+- When a password is removed or changed, `RELOAD_WPA_PSK` makes hostapd 2.10 disconnect its devices itself. segapd only has to move or
+  disconnect a device when the *same* password now belongs to another network: hostapd does nothing then.
+- After a crash of hostapd the access point interface stays for about 2 seconds with old stations and old lists. Clear the lists before the next start.
 
 **If segapd is away, nobody moves devices.** The registration goroutine feeds a systemd watchdog (30 seconds). A crash means a
 restart after 5 seconds; five failures in 2 minutes stop the access points (§8.5). In that window a device could keep a
@@ -465,6 +487,8 @@ There is no second method in reserve. If macvlan fails on the real driver, the b
   bound to it. A profile bound to no interface counts for the radio it is active on, else for the built-in chip. The default
   route plays no part. Picking such a radio asks once: "The Pi's own Wi-Fi (*name*) will be off while SegAP runs." It is refused
   while it is the only way to the internet.
+- With exactly one radio, and that one on USB, an unbound profile counts for it. The user then picks the radio by hand once. When
+  NetworkManager doesn't answer, a radio is "in use: unknown", never free.
 - **A radio given to SegAP is taken from NetworkManager for good,** not only at run time: segapd writes `90-segap-radio.conf`
   (`match-device=mac:<permanent MAC>`, `managed=0` [S: NetworkManager.conf(5)]) and reloads NetworkManager's configuration.
   Without the file, NetworkManager could join the home Wi-Fi through the *adapter* at the next boot, before SegAP starts. The
@@ -561,6 +585,9 @@ table inet sgfw {
 
 - Input rules match the **original** port, because the DNS redirect has already changed it. Port 10053 itself is
   therefore not reachable.
+- **Also dropped: everything that comes in directly on `segap-*`**, not through a bridge. Without SegAP's rules a Wi-Fi client reached the board's
+  SSH on *all* its addresses, Tailscale's included (measured, §17.5).
+- **`sgfw` is loaded before the first access point starts.** If loading fails, none starts.
 - It judges only traffic that enters or leaves a SegAP interface. SSH and the Pi's own services are not affected. A device
   in a network reaches nothing on the Pi except DHCP, DNS and ping, whichever of the Pi's addresses it tries.
 - The rule "bridge to itself" is needed on every Pi with Docker: Docker can switch on bridge filtering, and bridged frames
@@ -600,6 +627,7 @@ a router. On a Pi it would cut the internet of someone who already uses a board 
 
 - A board that carries an active NetworkManager connection or a default route that is not SegAP's is **foreign**: it is left
   out of the board list the renderer gets, and treated as a normal uplink. A golden case covers it.
+- While NetworkManager doesn't answer, a board that has a default route or addresses that aren't SegAP's counts as foreign.
 - Raspberry Pi OS has one wired profile that is bound to no adapter. Seen on the test Pi: after a USB re-plug the board took
   it and became the default route, and the real network cable got none (§17). So a board that holds only such an unbound
   profile, while another wired adapter exists, is not foreign, and the GUI offers to keep it out of NetworkManager.
@@ -765,12 +793,12 @@ answer is a conflict, and the page offers "Load the new settings" or "Keep mine"
 | Subject | Decision |
 |---|---|
 | First visit | Needs a **one-time setup code** printed by the installer. `sudo segapd webui setup-code` prints a new one. Valid 30 minutes, 5 wrong tries, once. No default password |
-| Reset | Only `sudo segapd webui passwd` on the Pi |
-| Password | 10 to 128 characters. PBKDF2-HMAC-SHA256, 600,000 rounds, from Go's standard library (segapd has no dependencies). One check at a time |
+| Reset | `sudo segapd passwd` on the Pi, or a new password from the management server |
+| Password | The Linux password of `segapduser`, checked and set through the root helper (`PI-USERS-DESIGN.md` 3). The helper takes a *first* password without proof, so the web server checks the setup code before it calls `Set` |
 | Session | 32 random bytes, stored hashed in `/run/segap`. 12 hours idle, 7 days in all. Cookie `__Host-segap`: Secure, HttpOnly, SameSite=Strict |
 | Every POST | JSON content type, header `x-requested-with: segap-ui`, matching Origin and Sec-Fetch-Site when present. No CORS |
 | Host header | Must be the address the connection arrived on, the host name, `<name>.local`, or the Pi's Tailscale name. This stops DNS rebinding |
-| Wrong passwords | 5 free tries per address, then a delay that doubles to 5 minutes. No permanent lock |
+| Wrong passwords | 5 free tries per address, then a delay that doubles to 5 minutes. No permanent lock. Counted by the root helper |
 | HTTPS | Always, port 8443, self-signed. The installer and the System page show the fingerprint |
 | Where it listens | Physical interfaces that are not SegAP's (with a private address) and the Pi's Tailscale. Not on Docker, libvirt or VPN interfaces, SegAP's networks or board links. A Pi carried to a foreign Wi-Fi shows its login page there; the documentation says so |
 | Second layer | `sgfw` rejects the port from SegAP's networks. A guest cannot open the GUI through any address of the Pi |
@@ -824,7 +852,16 @@ migration, would be refused by every older server, and would get no network from
 A new Pi works with an old server: it appears as a router with its own model name. A Pi used only through the server still needs
 one visit for the country, unless Raspberry Pi Imager already set it.
 
+**The device's MAC** (names its Tailscale machines): not simply eth0's, because names swap. A built-in or PCI port first; a MAC given by software
+counts on a wired port that isn't on USB, unless the kernel made it up. In the first two minutes after boot none from a USB adapter: the
+answer is then empty and is asked again.
+
 ## 11. Packages and updates
+
+**Users.** segapd will run as `segapduser` with a small root helper, and the management server as `segapmanaguser`, each with its own password
+(the owner's request, 2026-12-28; `PI-USERS-DESIGN.md`, branch `rpi-users`). First everything is made to work as root on the test boards, then the
+unit's user is switched; the first public package waits for that. So the web page has no password of its own, and the list of allowed
+methods with the masking of passwords is one package, `linux/gate`, for the web page and the USB console.
 
 **One package:** `segap_<version>_arm64.deb`, with segapd and the GUI inside. An `amd64` package is built for the test machine
 only and not released. The version is `package/VERSION`, shared with the router.
@@ -1052,21 +1089,25 @@ Read on 2026-12-28.
 - OWASP Password Storage Cheat Sheet
 - Reports: raspberrypi/linux issues 3010, 3619, 7092; raspberrypi/firmware issue 1991
 
-## 17. Results on the test Pi
+## 17. Results on the test boards
 
-Measured on 2026-12-28: two Zero 2 W boards, Raspberry Pi OS Trixie, kernel 6.18, 415 MB RAM. Shell prototypes, not the real
-program. An independent repeat of the isolation tests and tests with real phones are still to come.
+Measured on 2026-12-28: two Zero 2 W boards, Raspberry Pi OS Trixie, kernel 6.18, 415 MB RAM (§17.5: another board). Shell prototypes, not the
+real program. Tests with several real phones are still to come.
 
 ### 17.1 Built-in chip (43430b0): several networks work
 
 | Question | Answer |
 |---|---|
-| U1 isolation | Yes with `ap_isolate=1`, on both boards; the control run without it leaked, as it should |
+| U1 isolation | Yes with `ap_isolate=1`, on both boards. Repeated with two physical clients, one of them a PC, in all four layouts: nothing got through; the control run without it leaked in every direction |
+| Is there an open moment at the start? | No: isolation read 1 at ENABLED (0.15 s), the first client connected after 0.26 s |
+| Copied MAC, password of the same network | 2035 frames of the real device read without protection, 8 to 20 per attack with the port filter alone, 0 with filter *and* guard (§6.3) |
+| 15 minutes, two clients | No error, memory flat, at most 48 C; after a restart of the access point the clients were back in 1 to 4 s |
 | U3 passwords with keyid | Yes |
 | U4 macvlan in source mode as a bridge port | Yes: DHCP, internet, about 42 to 45 Mbit/s down |
 | U7 access point beside the Pi's own Wi-Fi | Yes, on the uplink's channel; restarting the access point did not drop the uplink |
 
-Open: two real phones downloading at once, the client limit, the 43455 chip. What package N must keep to:
+One good client got 38 Mbit/s. The 5 to 8 Mbit/s seen with two clients came from a slow test client. Open: two real phones downloading at once,
+the client limit, the 43455 chip. What package N must keep to:
 
 - `ap_isolate` read back right after a start gave 0, 0, 0 and then 1. It counts only once hostapd says ENABLED. No real password
   is loaded before that, and it is checked again at every comparison.
@@ -1078,12 +1119,24 @@ Open: two real phones downloading at once, the client limit, the 43455 chip. Wha
 
 - **AP/VLAN with two networks works** on an RTL8812CU (rtw88_8822cu), up to 96 Mbit/s. An RTL8192CU (rtl8192cu, 2.4 GHz only) ran as
   an access point too.
+- **Devices of one network, AP/VLAN:** with `ap_isolate=1` alone they reached each other (4 of 4 pings). With the egress rule of §6.1: 0 of 4, no
+  frame arrived. Two physical radios, with a control. Different networks were separate in both cases.
 - **An adapter can go deaf.** `rtw88_usb` never submits a receive request again after it ended with a USB error (-71). After four
-  of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors, on
-  both USB host drivers (dwc_otg and dwc2). A corrected driver is being tested; it is not in the kernel yet.
-- **So SegAP watches for it (packages C and D):** a radio that has lost all its clients at once and hears nothing is started again:
-  first hostapd; if that does not help, the driver of **that one adapter** is unbound and bound again. Never a reset of the hub or of
-  another device. At most three times an hour, with the reason in the status.
+  of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors. Not fixed in any
+  kernel as of today. Our fix, with three kernel commits, is in `openwrt/package/linux/rtw88`: 1040 real errors in 28.6 minutes survived.
+- **Second fault, not cured by the fix:** on a badly disturbed bus the adapter stops *sending*, or drops off the bus and comes back.
+- **So SegAP watches for both.** Deaf: no client frame for a minute, then a monitor interface on the radio for 5 to 10 seconds; no frame twice in a
+  row, *and* clients were lost. Not sending: clients that were active answer no ARP for 60 seconds. The remedy is one: stop hostapd, load the driver of
+  **that one adapter** again (only if no other adapter uses it), start. A restart of hostapd alone did not help. Never a reset of the hub or of another
+  device. At most three times in 30 minutes, then the status says: use another port or a powered hub, or move the HaLow board away.
+- An adapter that dropped off and came back needs hostapd, ports and rules anew, although the old hostapd process still runs.
+- NetworkManager's `driver:rtw88_*` did not hold it off the adapter; the permanent MAC does (§6.4).
+- Set the country before the first start of an access point, not through hostapd: starts take 1 to 3 seconds instead of 5 to 10, and the RTL8192CU
+  blocked the 2.4 GHz band around it twice exactly then.
+- Channels offered on 5 GHz: 36 to 48, and 149 up where the country allows; none that needs radar detection.
+- `tx retries` and `tx failed` are always 0 with these drivers: not shown.
+- By their source, MT7612U and MT7921AU stop at the *first* such error; RT5370, ath9k and rtlwifi recover. Untested, so there is no
+  recommended adapter yet.
 - **5 GHz is the default on an adapter that has it** while the Pi's own Wi-Fi is on 2.4 GHz: an access point on 2.4 GHz next to it made the
   Pi lose its home Wi-Fi several times. This overrides "2.4 GHz if the radio has it" in §6.4 for that case; the warning about devices
   that know only 2.4 GHz stays.
@@ -1094,8 +1147,11 @@ Open: two real phones downloading at once, the client limit, the 43455 chip. Wha
 - With an unsuitable supply the hub reported "bus powered", and the kernel refused the adapter and the HaLow board ("rejected 1 configuration due to
   insufficient available bus power"). **The facts list refused USB devices**, and the GUI says: use a hub with its own plain 5 V supply
   (3 A), or a USB-A charger with an A-to-C cable. A USB-C laptop charger may give such a hub nothing.
-- USB errors (-71) on every device came while a HaLow board was connected and working, on two different hubs, and stopped without it.
-  The cause is open. The cable adapter and the board recover by themselves.
+- **USB errors (-71): the cause is open.** They came on every device while a HaLow board was connected and working, on two different hubs, and
+  stopped when it was gone. But a later run on the board *with the hub hat* had them **without any HaLow board**, under heavy traffic of the USB Wi-Fi
+  adapters: the cable adapter's error counter went from 2356 to over 18000 in three hours, and both adapters went deaf. So a HaLow board makes it
+  worse but is not needed. Not separated yet: the hub hat, the load, the adapters' own transmitting, the power. The cable adapter and the board
+  recover by themselves.
 - `ethN` names swap between boots and re-plugs, and so do `wlanN`. Every device is known by its MAC.
 - At one boot `cdc_ncm` failed to bind the cable adapter; binding it again helped. This is the Pi's own connection, so SegAP only reports it.
 
@@ -1104,3 +1160,20 @@ Open: two real phones downloading at once, the client limit, the 43455 chip. Wha
 The `[device-*]` sections of §6.4 and §7.3 stay the way. Where `unmanaged-devices` is used at all, it is `+=`, never `=`, which would
 drop the user's own entries. The files are written and reloaded **before** an
 interface is created.
+
+### 17.5 Another board: Allwinner H618 with a built-in RTL8723DS (SDIO), Armbian
+
+Measured by one tester and repeated by a second one with a set-up of their own. Kernel 6.18.71, hostapd 2.10, nft 1.1.3.
+
+- AP/VLAN works on this chip as on a USB adapter: two passwords, two subnets, DHCP, internet. The flat mode is not needed.
+- `ap_isolate=1` does not separate the devices of one network here either. The egress rule of §6.1 does: 0 of 300 frames each way, also while a
+  client changed networks and over two restarts of hostapd.
+- `wpa_ptk_rekey` works here and failed on the Pi's chip: it stays out everywhere.
+- **systemd-networkd deletes foreign `ip rule` entries** whenever one of its interfaces is set up, also with a protocol number of their own.
+  `ManageForeignRoutingPolicyRules=no` and `ManageForeignRoutes=no` in `networkd.conf.d` keep them. A file `03-segap.network` with
+  `Name=br-sg-* segap-* sgv-* sgn-*` and `Unmanaged=yes` keeps networkd off SegAP's interfaces. A user's file with `Name=*` takes the address off
+  `tailscale0`: warn about it.
+- **A deaf built-in chip:** a patch in Armbian's kernel ("wifi: rtw88: sdio: Fix RCU stalls / interrupt storm") makes the radio deaf after 6 to 45
+  seconds as an access point; the module from the plain 6.18.71 source does not have the fault. Look there first when an SDIO rtw88 radio goes deaf.
+- **The sign to trust for a deaf radio** is connected devices that stop answering ARP. A monitor interface once showed nothing on a healthy radio,
+  so by itself it never triggers the remedy of §17.2.

@@ -1,0 +1,1 @@
+platform.radios: The built-in Wi-Fi can run one network. Use a USB Wi-Fi adapter for more, or switch the others off.
