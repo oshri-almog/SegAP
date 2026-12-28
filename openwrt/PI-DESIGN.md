@@ -188,6 +188,9 @@ type Stations struct {
   `LeaseFile()`, `Hold(d)` (today's `quietUntil`), next to `Sys`, `Paths`, `Logf`, `Now`, `Sleep`, `Applied()`,
   `AclAddrs()`. The radio retry state moves into each backend. Package 0 proves the interface with a small fake backend **in
   another package**.
+- As built in stage 1: an apply calls `Checkpoint(e, nil)` (keep the stored settings) and then, if there are new settings,
+  `Checkpoint(e, next)`. `validate` takes `platform` too, which reaches the backend as `SysInfo.Platform`; settings that can't be
+  used are a Problem from `Compile`. Signs of life go through `cli.App.Alive`.
 - `Engine` stays a concrete struct (tests set its fields) and gains `OS Backend`; nil means OpenWrt.
 - **One `Controller.render(cfg)`** does adapt, render, compile. It replaces the five direct calls of `render.Render`
   (`controller.go:180`, `files.go:25`, `usb.go:42, 92, 105`). No other place may call the renderer.
@@ -397,7 +400,7 @@ others off." `ap_isolate` follows "devices see each other"; kernel 6.18 hands it
 firmware obeys is open (U1). RaspAP's documentation says isolation does not work with the 43455 chip [R]; it gives no
 date or kernel.
 
-### 6.3 Built-in chip, several networks: flat mode (package N, only after U1, U3 and U4 pass)
+### 6.3 Built-in chip, several networks: flat mode (package N; U1, U3 and U4 passed on a Zero 2 W, see §17)
 
 The driver refuses AP/VLAN interfaces [S: brcmfmac cfg80211.c]. Instead:
 
@@ -597,6 +600,9 @@ a router. On a Pi it would cut the internet of someone who already uses a board 
 
 - A board that carries an active NetworkManager connection or a default route that is not SegAP's is **foreign**: it is left
   out of the board list the renderer gets, and treated as a normal uplink. A golden case covers it.
+- Raspberry Pi OS has one wired profile that is bound to no adapter. Seen on the test Pi: after a USB re-plug the board took
+  it and became the default route, and the real network cable got none (§17). So a board that holds only such an unbound
+  profile, while another wired adapter exists, is not foreign, and the GUI offers to keep it out of NetworkManager.
 - A board becomes unmanaged by NetworkManager only when its serial is in an enabled SegAP link; segapd writes that into its
   udev rule file. Making a link for a foreign board says that the Pi loses that connection, and is refused if it is the only one.
 
@@ -1045,3 +1051,55 @@ Read on 2026-12-28.
 - Raspberry Pi Zero 2 W product page; RaspAP's documentation on AP-STA mode (read) and AP isolation (search excerpt only)
 - OWASP Password Storage Cheat Sheet
 - Reports: raspberrypi/linux issues 3010, 3619, 7092; raspberrypi/firmware issue 1991
+
+## 17. Results on the test Pi
+
+Measured on 2026-12-28: two Zero 2 W boards, Raspberry Pi OS Trixie, kernel 6.18, 415 MB RAM. Shell prototypes, not the real
+program. An independent repeat of the isolation tests and tests with real phones are still to come.
+
+### 17.1 Built-in chip (43430b0): several networks work
+
+| Question | Answer |
+|---|---|
+| U1 isolation | Yes with `ap_isolate=1`, on both boards; the control run without it leaked, as it should |
+| U3 passwords with keyid | Yes |
+| U4 macvlan in source mode as a bridge port | Yes: DHCP, internet, about 42 to 45 Mbit/s down |
+| U7 access point beside the Pi's own Wi-Fi | Yes, on the uplink's channel; restarting the access point did not drop the uplink |
+
+Open: two real phones downloading at once, the client limit, the 43455 chip. What package N must keep to:
+
+- `ap_isolate` read back right after a start gave 0, 0, 0 and then 1. It counts only once hostapd says ENABLED. No real password
+  is loaded before that, and it is checked again at every comparison.
+- A keyid counts only together with `[AUTHORIZED]`. Devices are disconnected when a password changes.
+- No `wpa_ptk_rekey`; `ieee80211w=0`; a fixed MAC of our own for the access point interface; permanent neighbour entries.
+- Bridges `arp_ignore=1`, plus a rule against using another network's gateway. Access point interface: `arp_ignore=8`, no address, dropped by nft.
+
+### 17.2 USB adapters
+
+- **AP/VLAN with two networks works** on an RTL8812CU (rtw88_8822cu), up to 96 Mbit/s. An RTL8192CU (rtl8192cu, 2.4 GHz only) ran as
+  an access point too.
+- **An adapter can go deaf.** `rtw88_usb` never submits a receive request again after it ended with a USB error (-71). After four
+  of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors, on
+  both USB host drivers (dwc_otg and dwc2). A corrected driver is being tested; it is not in the kernel yet.
+- **So SegAP watches for it (packages C and D):** a radio that has lost all its clients at once and hears nothing is started again:
+  first hostapd; if that does not help, the driver of **that one adapter** is unbound and bound again. Never a reset of the hub or of
+  another device. At most three times an hour, with the reason in the status.
+- **5 GHz is the default on an adapter that has it** while the Pi's own Wi-Fi is on 2.4 GHz: an access point on 2.4 GHz next to it made the
+  Pi lose its home Wi-Fi several times. This overrides "2.4 GHz if the radio has it" in §6.4 for that case; the warning about devices
+  that know only 2.4 GHz stays.
+- Some adapters first appear as a driver CD (0bda:1a2b). The package depends on `usb-modeswitch`, and the GUI names an adapter that is stuck there.
+
+### 17.3 USB and power
+
+- With an unsuitable supply the hub reported "bus powered", and the kernel refused the adapter and the HaLow board ("rejected 1 configuration due to
+  insufficient available bus power"). **The facts list refused USB devices**, and the GUI says: use a hub with its own plain 5 V supply
+  (3 A), or a USB-A charger with an A-to-C cable. A USB-C laptop charger may give such a hub nothing.
+- USB errors (-71) on every device came while a HaLow board was connected and working, on two different hubs, and stopped without it.
+  The cause is open. The cable adapter and the board recover by themselves.
+- `ethN` names swap between boots and re-plugs, and so do `wlanN`. Every device is known by its MAC.
+- At one boot `cdc_ncm` failed to bind the cable adapter; binding it again helped. This is the Pi's own connection, so SegAP only reports it.
+
+### 17.4 NetworkManager
+
+Our files use `unmanaged-devices+=`, never `=`, which would drop the user's own entries. They are written and reloaded **before** an
+interface is created.
