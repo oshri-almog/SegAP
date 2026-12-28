@@ -1101,5 +1101,6 @@ Open: two real phones downloading at once, the client limit, the 43455 chip. Wha
 
 ### 17.4 NetworkManager
 
-Our files use `unmanaged-devices+=`, never `=`, which would drop the user's own entries. They are written and reloaded **before** an
+The `[device-*]` sections of §6.4 and §7.3 stay the way. Where `unmanaged-devices` is used at all, it is `+=`, never `=`, which would
+drop the user's own entries. The files are written and reloaded **before** an
 interface is created.
