@@ -85,39 +85,67 @@ END
 	sleep 1
 }
 O="-p 2022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1"
+# These run a command: with nologin it would fail even after a login, so they need an account with a shell.
 by_password() { sshpass -p "$P2" ssh $O -o PubkeyAuthentication=no -o PreferredAuthentications="$2" "$1"@127.0.0.1 true; }
 by_key() { ssh $O -o BatchMode=yes -i /tmp/key "$1"@127.0.0.1 true; }
-# A tunnel asks for no shell: it would also work for an account whose shell is nologin.
-by_tunnel() {
-	ssh $O -o BatchMode=yes -o ExitOnForwardFailure=yes -i /tmp/key -N -L 127.0.0.1:2099:127.0.0.1:2098 "$1"@127.0.0.1 &
+# A tunnel asks for no shell: it would also work for an account whose shell is nologin. ssh opens its end after the login
+# and ends itself when it is refused: a slow login must not pass for a refusal.
+by_tunnel() { # user, key|password
+	T="-o ExitOnForwardFailure=yes -N -L 127.0.0.1:2099:127.0.0.1:2098"
+	if [ "$2" = key ]; then
+		ssh $O $T -o BatchMode=yes -i /tmp/key "$1"@127.0.0.1 &
+	else
+		sshpass -p "$P2" ssh $O $T -o PubkeyAuthentication=no -o PreferredAuthentications=password "$1"@127.0.0.1 &
+	fi
 	ssh_pid=$!
 	nc -N -l 127.0.0.1 2098 < /tmp/hello >/dev/null &
 	nc_pid=$!
-	sleep 1.5
-	got=$(nc -w 2 127.0.0.1 2099 </dev/null 2>/dev/null || true)
+	got=
+	for i in $(seq 200); do
+		if grep -q ':0833 00000000:0000 0A' /proc/net/tcp; then # it listens on port 2099
+			got=$(nc -w 5 127.0.0.1 2099 </dev/null 2>/dev/null || true)
+			break
+		fi
+		kill -0 $ssh_pid 2>/dev/null || break
+		[ $i -lt 200 ] || bad "neither a tunnel nor a refusal after 20 s"
+		sleep 0.1
+	done
 	kill $ssh_pid $nc_pid 2>/dev/null || true
 	wait $ssh_pid $nc_pid 2>/dev/null || true
 	[ "$got" = "tunnel works" ]
 }
+# Every way in, each of which must work (yes_) or be refused (no_).
+shell_ways() { # yes_|no_ user text
+	$1 "$3 by password" by_password $2 password
+	[ $pam = no ] || $1 "$3 by keyboard-interactive" by_password $2 keyboard-interactive
+	$1 "$3 by key" by_key $2
+}
+tunnel_ways() {
+	$1 "$3 a tunnel by password" by_tunnel $2 password
+	$1 "$3 a tunnel by key" by_tunnel $2 key
+}
 for pam in yes no; do
+	: > /tmp/sshd.log
 	sshd_with $pam
-	yes_ "UsePAM $pam: tester gets in by password" by_password tester password
-	yes_ "UsePAM $pam: tester gets in by key" by_key tester
-	yes_ "UsePAM $pam: tester gets a tunnel" by_tunnel tester
-	no_ "UsePAM $pam: $U by password" by_password $U password
-	[ $pam = no ] || {
-		yes_ "UsePAM $pam: tester by keyboard-interactive" by_password tester keyboard-interactive
-		no_ "UsePAM $pam: $U by keyboard-interactive" by_password $U keyboard-interactive
-	}
-	no_ "UsePAM $pam: $U by key" by_key $U
-	no_ "UsePAM $pam: $U by tunnel" by_tunnel $U
-	# What nologin alone would leave open.
+	shell_ways yes_ tester "UsePAM $pam: tester"
+	tunnel_ways yes_ tester "UsePAM $pam: tester"
+	# As it is installed, and with a shell, so that only the expiry stands in the way.
+	tunnel_ways no_ $U "UsePAM $pam: $U refused,"
+	usermod --shell /bin/bash $U
+	shell_ways no_ $U "UsePAM $pam: $U with a shell refused,"
+	if [ $pam = yes ]; then reason="Access denied for user $U by PAM account" ways=4; else reason="User $U not allowed because account is locked" ways=4; fi
+	# keyboard-interactive: PAM says no inside its own questions, and sshd gives no reason.
+	n=$(grep -c "$reason" /tmp/sshd.log || true)
+	[ "$n" -ge $ways ] && ok "UsePAM $pam: sshd's reason is the account each time" || bad "UsePAM $pam: $n times '$reason': $(cat /tmp/sshd.log)"
+	grep -q "Accepted .* for $U " /tmp/sshd.log && bad "UsePAM $pam: a login of $U was accepted" || ok "UsePAM $pam: no login of $U was accepted"
+	# The same without the expiry.
 	usermod --expiredate '' $U
-	yes_ "UsePAM $pam: without the expiry the tunnel is open" by_tunnel $U
+	shell_ways yes_ $U "UsePAM $pam: $U with a shell, without the expiry,"
+	usermod --shell /usr/sbin/nologin $U
+	tunnel_ways yes_ $U "UsePAM $pam: $U without a shell, without the expiry,"
 	usermod --expiredate 1970-01-02 $U
 done
 kill $SSHD
-grep -iE 'expired|not allowed because account' /tmp/sshd.log | sed 's/^/     /' | sort | uniq -c
 
 echo "== login and su"
 # As the console's login prompt: a terminal, and the password typed.
@@ -130,7 +158,16 @@ expect "incorrect" { exit 4 } "expired" { exit 5 } eof { exit 6 } timeout { exit
 expect "in-as-$user" { exit 0 } timeout { exit 8 }
 exit 9
 END
-by_login() { expect /tmp/login.exp "$1" "$P2" > /tmp/typed 2>&1; }
+# login closes its terminal once and opens it again. On a busy computer expect may take that for the end, before the
+# question for the password: then once more.
+by_login() {
+	for i in 1 2 3 4 5; do
+		rc_=0
+		expect /tmp/login.exp "$1" "$P2" > /tmp/typed 2>&1 || rc_=$?
+		grep -q assword: /tmp/typed && break
+	done
+	return $rc_
+}
 by_su() { echo "$P2" | setpriv --reuid=nobody --regid=nogroup --clear-groups timeout 10 su -s /bin/sh "$1" -c "echo in"; }
 yes_ "login: tester" by_login tester
 usermod --shell /bin/bash $U # so that only the expiry stands in the way
