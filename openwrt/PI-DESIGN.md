@@ -319,7 +319,7 @@ Because `Os` is part of the plan, the state file, "what changed" and rollback wo
 - `remoteup.Options` gains `TagPrefix`, `Edition`, `Files(version) []File` and the existing `Launch` hook.
 - `system.Real.Private []string`: path prefixes written 0600 (adds `/run/segap/`).
 - `internal/cli.App{Version, Paths, NewController, StartService, Extra, Web}`. `cmd/segapd-pi` adds `webui setup-code`,
-  `webui passwd` and `unit-stop`.
+  `passwd`, `root-helper` and `unit-stop`.
 - **Config:** `Group.uplinkLan *bool`, "may reach the private networks behind the uplink". Absent means *yes* on
   every platform (the owner's decision; today's behaviour on OpenWrt, no golden changes). The editors write `false` to close
   a network. **A closed network never opens by accident:** when a new config lacks the key for a network (same id) that was
@@ -336,7 +336,7 @@ countries, warnings), `secret_get` (`kind: "network"`, `id`: one Wi-Fi password,
 |---|---|---|
 | `/etc/segap/config.json`, `config.prev.json`, `pending.json`, `stopped` | 0600 | As on the router |
 | `/etc/segap/platform.json`, `platform.prev.json` | 0600 | Country, radios by permanent MAC. Not in the config, so a config set or the server cannot change it |
-| `/etc/segap/webui.json`, `webui-auth.json` | 0600 | Port; password hash |
+| `/etc/segap/webui.json` | 0600 | Port. No password: that is the Linux account's (§11) |
 | `/etc/segap/tls/` | 0700 | The GUI's certificate and key |
 | `/etc/segap/rc32.json` | 0600 | Board logins, as today |
 | `/etc/NetworkManager/conf.d/90-segap-radio.conf` | 0644 | Written by segapd: the radios given to SegAP, by permanent MAC (§6.4). Removed on stop |
@@ -793,12 +793,12 @@ answer is a conflict, and the page offers "Load the new settings" or "Keep mine"
 | Subject | Decision |
 |---|---|
 | First visit | Needs a **one-time setup code** printed by the installer. `sudo segapd webui setup-code` prints a new one. Valid 30 minutes, 5 wrong tries, once. No default password |
-| Reset | Only `sudo segapd webui passwd` on the Pi |
-| Password | 10 to 128 characters. PBKDF2-HMAC-SHA256, 600,000 rounds, from Go's standard library (segapd has no dependencies). One check at a time |
+| Reset | `sudo segapd passwd` on the Pi, or a new password from the management server |
+| Password | The Linux password of `segapduser`, checked and set through the root helper (`PI-USERS-DESIGN.md` 3). The helper takes a *first* password without proof, so the web server checks the setup code before it calls `Set` |
 | Session | 32 random bytes, stored hashed in `/run/segap`. 12 hours idle, 7 days in all. Cookie `__Host-segap`: Secure, HttpOnly, SameSite=Strict |
 | Every POST | JSON content type, header `x-requested-with: segap-ui`, matching Origin and Sec-Fetch-Site when present. No CORS |
 | Host header | Must be the address the connection arrived on, the host name, `<name>.local`, or the Pi's Tailscale name. This stops DNS rebinding |
-| Wrong passwords | 5 free tries per address, then a delay that doubles to 5 minutes. No permanent lock |
+| Wrong passwords | 5 free tries per address, then a delay that doubles to 5 minutes. No permanent lock. Counted by the root helper |
 | HTTPS | Always, port 8443, self-signed. The installer and the System page show the fingerprint |
 | Where it listens | Physical interfaces that are not SegAP's (with a private address) and the Pi's Tailscale. Not on Docker, libvirt or VPN interfaces, SegAP's networks or board links. A Pi carried to a foreign Wi-Fi shows its login page there; the documentation says so |
 | Second layer | `sgfw` rejects the port from SegAP's networks. A guest cannot open the GUI through any address of the Pi |
