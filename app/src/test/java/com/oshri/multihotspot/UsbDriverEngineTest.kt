@@ -151,7 +151,7 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         // Nothing in the folder that no line names, except the licences.
         val named = lines.flatMap { f -> listOf(f[2]) + f.getOrNull(7)?.split(",").orEmpty().map { "fw/" + it.substringBefore('=') } } + "index"
         val there = index.parentFile!!.walk().filter { it.isFile }.map { it.relativeTo(index.parentFile!!).invariantSeparatorsPath }
-        assertEquals(emptyList<String>(), there.filterNot { it in named || it.substringAfterLast('/').startsWith("LICENCE") || it == "COPYING" }.toList())
+        assertEquals(emptyList<String>(), there.filterNot { it in named || it.substringAfterLast('/').startsWith("LICENCE") || it in listOf("COPYING", "SOURCES.md") }.toList())
     }
 
     @Test fun wifiIfacesTellsButNeverLoads() {
@@ -800,6 +800,66 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         }
     }
 
+    /** Another engine process, for which the start in the test's shell is one that is at work. */
+    private fun other(command: String) = "sh ./mh_engine.sh __test '. ./other.sh; $command' > /dev/null".also {
+        File(tmp, "other.sh").writeText(". ./android.sh; . ./kernel.sh\npid_ok() { [ -n \"\$1\" ] && [ -d /proc/\$1 ] && [ \"\$2\" = \"mh_engine[.]sh start \" ]; }\n")
+    }
+
+    /** A status in the moment in which the start writes down the old value. */
+    @Test fun statusWhileTheNoteIsWritten() {
+        firmwareAdapter("/x")
+        File(tmp, "race.sh").writeText("printf() { [ \"\$2\" = \"\$(this_boot) \$\$\" ] && { echo x >> \$R/raced; ${other("status")}; }; command printf \"\$@\"; }\n")
+        val out = go(". ./race.sh; start $root/app")
+        assertEquals("x\n", File(tmp, "raced").readText())
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals("88x2bu: $root/st/fw", asked().last())
+        pathIsBack("/x")
+    }
+
+    /** A stop after that, before the kernel has the new value: the start knows the old one without its note. */
+    @Test fun stopBeforeTheFolderIsSet() {
+        firmwareAdapter("/x")
+        File(tmp, "race.sh").writeText("fw_path_write() { [ \"\$1\" = \$ST/fw ] && { echo x >> \$R/raced; ${other("stop")}; }; printf '%s' \"\$1\" > \$FWP; }\n")
+        go(". ./race.sh; start $root/app")
+        assertEquals("x\n", File(tmp, "raced").readText())
+        pathIsBack("/x")
+        started()
+        pathIsBack("/x")
+    }
+
+    /** A folder of the device's own is only away while it has to be: other users than root don't get through ours. */
+    @Test fun ownFolderGoesBackEarly() {
+        val watch = "sleep() { command sleep 0.05; [ -f \$R/loaded ] && { cat \$FWP; echo; } | tr -d '\\0' | grep . >> \$R/ticks; return 0; }"
+        fun ticks() = File(tmp, "ticks").run { readLines().also { delete() } }
+        firmwareAdapter("/x")
+        brings("88x2bu")
+        on("88x2bu", "touch \$R/loaded")
+        failed(go("$watch; start $root/app"), "SegAP loaded the driver for the USB Wi-Fi adapter (RTL8812BU), but the adapter did not start with it.")
+        val t = ticks()
+        assertTrue("$t", t.size >= 20 && t.count { it == "$root/st/fw" } <= 4 && t.takeLast(16).all { it == "/x" })
+        assertTrue(file("engine.log").readText().contains("this device's own firmware folder: /x"))
+        pathIsBack("/x")
+        // Without one nobody misses anything.
+        parameter.writeText("\n")
+        File(tmp, "loaded").delete()
+        go("$watch; start $root/app")
+        assertEquals(20, ticks().takeLast(20).count { it == ours })
+        pathIsBack()
+    }
+
+    /** ...but it is still ours when an adapter comes back that was away while the driver was loaded. */
+    @Test fun folderWaitsForAnAdapterThatIsAway() {
+        firmwareAdapter("/x")
+        File(tmp, "ifs_88x2bu").delete()
+        on("88x2bu", "rm -r \$SYS/bus/usb/devices/1-1*; touch \$R/loaded")
+        val late = "sleep() { command sleep 0.1; [ -f \$R/loaded ] || return 0; echo x >> \$R/ticks; [ \$(wc -l < \$R/ticks) = 6 ] || return 0" +
+            "\n echo \"late: \$(cat \$FWP)\" >> \$R/asked; . \$R/makers.sh; usb 1-1 0bda b812 Realtek X; wifi wlan1 rtl_88x2bu $mac 12; usbnet 1-1 wlan1; }"
+        val out = go("$late; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals("late: $root/st/fw", asked().last())
+        pathIsBack("/x")
+    }
+
     @Test fun startEndedWhileItLoads() {
         firmwareAdapter("/x")
         on("88x2bu", "kill \$\$; command sleep 1")
@@ -913,6 +973,22 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         go("stop")
         tree("rm -r \$MH_SYS/bus/usb/devices/1-1*")
         failed(start(), "No USB Wi-Fi adapter is plugged in.")
+    }
+
+    /** ...also if others are plugged in: one without a driver, one that can't run an access point, not the chosen one. */
+    @Test fun adapterThatIsAwayBesideAnotherWithoutDriver() = awayBeside { plug("1-3", "0bda:ffff") }
+    @Test fun adapterThatIsAwayBesideOneWithoutApMode() = awayBeside { tree("dongle 1-3 wlan7 00:0f:00:00:00:02 13") }
+    @Test fun adapterThatIsAwayBesideAnotherThanTheChosen() = awayBeside("usb:$mac") { tree("dongle 1-3 wlan3 00:0f:00:00:00:02 13") }
+
+    private fun awayBeside(iface: String = "usb", others: () -> Unit) {
+        firmwareAdapter(iface = iface)
+        tree("rm -r \$MH_SYS/bus/usb/devices/1-1*")
+        others()
+        val back = "sleep() { command sleep 0.1; echo x >> \$R/ticks; [ \$(wc -l < \$R/ticks) = 2 ] && { . \$R/makers.sh; usb 1-1 0bda b812 Realtek X; }; return 0; }"
+        val out = go("$back; start $root/app")
+        assertTrue(out, out.endsWith("OK"))
+        assertEquals("wlan1", file("iface").readText().trim())
+        assertEquals(inserted, loads())
     }
 
     /** The kernel's own AES-CCM is as good. */
