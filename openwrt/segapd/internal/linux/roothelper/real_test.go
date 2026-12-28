@@ -9,11 +9,15 @@ import (
 )
 
 // TestReal asks the running helper of a Debian system (test/linux/users/helper.sh): ROOTHELPER_REAL=1 as root, segapd
-// as segapduser. It uses up the tries of a minute.
+// as segapduser; change and wrong: only one request (realOne). It uses up the tries of a minute.
 func TestReal(t *testing.T) {
 	who := os.Getenv("ROOTHELPER_REAL")
 	if who == "" {
 		t.Skip("only in test/linux/users/helper.sh")
+	}
+	if who == "change" || who == "wrong" {
+		realOne(t, who)
+		return
 	}
 	data, err := os.ReadFile("/tmp/secrets")
 	if err != nil {
@@ -76,5 +80,29 @@ func TestReal(t *testing.T) {
 	}
 	if _, err := c.Check(Segapd, p2, "198.51.100.7"); code(err) != CodeWait {
 		t.Errorf("after five wrong ones: %v", err)
+	}
+}
+
+// realOne is a change by the server, or a wrong password from ROOTHELPER_FROM.
+func realOne(t *testing.T, what string) {
+	c := Client{}
+	if what == "wrong" {
+		if _, err := c.Check(Segapd, "test-only-wrong", os.Getenv("ROOTHELPER_FROM")); code(err) != CodeWrong {
+			t.Error(err)
+		}
+		return
+	}
+	data, err := os.ReadFile("/tmp/secrets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := c.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, n := strings.Split(string(data), "\n")[3], rep.Users[Segapd].N
+	rep, err = c.Set(Set{User: Segapd, By: ByServer, Hash: hash, Op: "real-op-stop", Record: rep.Record, N: n})
+	if a := rep.Users[Segapd]; err != nil || a.State != StateSet || a.N != n+1 || a.Op != "real-op-stop" {
+		t.Errorf("%+v %v", a, err)
 	}
 }

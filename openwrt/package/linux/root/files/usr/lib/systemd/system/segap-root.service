@@ -9,6 +9,8 @@ Type=notify
 ExecStart=/usr/sbin/segapd root-helper
 Restart=always
 RestartSec=2
+# Only the helper is told to stop, not its chpasswd: it finishes the change that runs and answers.
+KillMode=mixed
 UMask=0077
 # What the passwords need: /etc/shadow, and no way to the network. More actions may need more.
 NoNewPrivileges=yes

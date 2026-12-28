@@ -2,6 +2,7 @@ package roothelper
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,8 @@ type world struct {
 	logs []string
 	salt int
 	fail string // chpasswd fails and says this
+	cut  func() // what happens right after chpasswd stored the password
+	own  []netip.Addr
 }
 
 const (
@@ -42,6 +45,7 @@ func newWorld(t *testing.T) *world {
 	w.pw = &Passwords{dir: w.dir + "/state", passwd: w.dir + "/passwd", shadow: w.dir + "/shadow", run: w.run,
 		now: w.clock, logf: logf}
 	w.h = newHelper(w.pw, w.clock, logf)
+	w.h.own = func() []netip.Addr { return w.own }
 	return w
 }
 
@@ -100,6 +104,9 @@ func (w *world) run(stdin string, argv ...string) (string, int, error) {
 			secret = w.hash(secret)
 		}
 		w.field("shadow", user, 1, secret)
+		if w.cut != nil {
+			w.cut()
+		}
 		return "", 0, nil
 	case argv[0] == chkpwd && len(argv) == 3 && argv[2] == "nonull":
 		f, err := fields(w.pw.shadow, argv[1], 9)

@@ -5,8 +5,8 @@ The program is `segapd/internal/linux/roothelper`; the account script and the un
 
 | Script | What it shows |
 |---|---|
-| `accounts.sh` | With Debian's own programs only: an expired account's password can be set (`chpasswd`, also with a ready hash) and checked (`unix_chkpwd`), while sshd (password, key, tunnel; `UsePAM` yes and no), `login` and `su` refuse it. Each refusal has a counterpart that gets in |
-| `helper.sh` | `segapd root-helper` and `segapd passwd` with the same programs: who may ask, modes, planted links, and that no password or hash is in the log, the record or the process list |
+| `accounts.sh` | With Debian's own programs only: an expired account's password can be set (`chpasswd`, also with a ready hash) and checked (`unix_chkpwd`), while sshd (password, key and a tunnel by either; `UsePAM` yes and no), `login` and `su` refuse it. Each refusal has a counterpart that gets in: the same account, set up the same way, without the expiry |
+| `helper.sh` | `segapd root-helper` and `segapd passwd` with the same programs: who may ask, modes, planted links, a stop in the middle of a change, and that no password or hash is in the log, the record or the process list |
 
 ```sh
 cd openwrt/segapd
@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd
 CMD ["/sbin/init"]
 END
 docker run -d --rm --name segap-pw-systemd --cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-  --security-opt writable-cgroups=true --tmpfs /run --tmpfs /tmp -v "$PWD:/src:ro" segap-pw-systemd
+  --security-opt writable-cgroups=true --sysctl net.ipv6.conf.lo.disable_ipv6=0 --tmpfs /run --tmpfs /tmp -v "$PWD:/src:ro" segap-pw-systemd
 docker exec segap-pw-systemd sh /src/test/linux/users/helper.sh
 docker stop segap-pw-systemd
 ```

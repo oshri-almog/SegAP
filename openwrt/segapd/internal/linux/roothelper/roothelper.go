@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -85,6 +86,7 @@ func (p peer) root() bool { return p.uid == 0 }
 type Helper struct {
 	pw    *Passwords
 	limit *limiter
+	own   func() []netip.Addr // the board's addresses
 	logf  func(format string, a ...any)
 
 	mu sync.Mutex // one password check or change at a time
@@ -95,7 +97,7 @@ type Helper struct {
 }
 
 func newHelper(pw *Passwords, now func() time.Time, logf func(string, ...any)) *Helper {
-	h := &Helper{pw: pw, limit: newLimiter(now), logf: logf}
+	h := &Helper{pw: pw, limit: newLimiter(now), own: ownAddresses, logf: logf}
 	h.actions = map[string]func(peer, json.RawMessage) (any, error){
 		"password_state": h.passwordState,
 		"password_check": h.passwordCheck,

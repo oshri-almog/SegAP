@@ -361,7 +361,7 @@ Decided: one password for the web page and the console; the management server ma
 
 **Problem:** The limit of 20 checks a minute over all sources lets anyone on the network lock the owner out, also at the cable. Four addresses with 5 free tries each use it up, and more addresses keep it used up. This contradicts the design's own aim that one way in cannot lock out another.
 
-**Change:** Replace the sentence with: "The cable and the web page have separate limits: 6 checks a minute for the cable, 14 for the web. A web address that logged in successfully in the last 30 days keeps a reserved share of 4. IPv6 addresses count per /64. A success clears that source's delay." Test: with the web limit used up, a login over the cable still works at once.
+**Change:** Replace the sentence with: "The cable and the web page have separate limits: 6 checks a minute for the cable, 14 for the web. A web address that logged in successfully in the last 30 days keeps a reserved share of 4. IPv6 addresses count per /64 (not in the board's own networks: 12.19). A success clears that source's delay." Test: with the web limit used up, a login over the cable still works at once.
 
 **Evidence:** Design 3.3: 5 free tries per source, "Over all sources there are at most 20 checks a minute". PI-DESIGN.md 9.3: the login page listens on all of the board's own networks, also a foreign Wi-Fi.
 
@@ -452,6 +452,26 @@ Decided: one password for the web page and the console; the management server ma
 **Change:** In 3.3 add a random 128-bit record number, made whenever the record is created. The report carries it, and linux.passwd.set must name both it and n. Before comparing, the helper checks the hash's fingerprint under its lock, so a change by plain passwd counts.
 
 **Evidence:** Design 7.2 relies on ifN alone against replay and a restored database; 3.3 keeps n in a file on the board, which a purge or an older image resets.
+
+### 12.19 (minor, found while building piece 1)
+
+**Problem:** All devices of a network share its IPv6 /64, and every interface has the same link-local one. Counted per /64 (12.7), one device that guesses on the board's upstream network makes the owner wait as well, and counts as known once the owner has logged in.
+
+**Change:** A link-local address counts by itself, together with its interface; so does an address in the /64 of one of the board's own addresses. All others count per /64. A device that changes its address then gets its free tries again, as with IPv4; the limit of 10 checks a minute for unknown addresses holds it back.
+
+### 12.20 (minor, found while building piece 1)
+
+**Problem:** The helper can end between chpasswd and its record. The report would then say "changed on the board", and the server would show its own password as not sent.
+
+**Change:** Before chpasswd the helper notes the request and the fingerprint of its hash. If that hash is stored at the next look, the report names the server and the request. A hash that is stored already counts as done with any n. The helper's unit has KillMode=mixed, so that stopping it lets a running change finish.
+
+### 12.21 (facts from piece 1)
+
+- `useradd --system` leaves out an expiry date without a word: `usermod --expiredate` always follows (`account.sh`).
+- `su` refuses an expired account also when root calls it. Programs that switch to one of the accounts (2.4, 12.8) use `setpriv` or systemd's `User=`.
+- Waits count per source and account: a login with one account's password must not clear the guesses at the other. The limits of a minute are common.
+- With `UsePAM no` sshd refuses the expired account itself (12.11, tested with password, key and tunnels).
+- The helper takes `record` and `n` for a change by the server; both are required (12.18, over 3.3 and 7.2). `ifN` of the server's request is its `n`.
 
 ## 13. Pieces
 

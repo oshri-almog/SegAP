@@ -118,7 +118,7 @@ func TestAPasswordFromTheServer(t *testing.T) {
 			t.Errorf("%s: %q", name, c)
 		}
 	}
-	if c := set(h2, "op", rep.Record, 1); c != CodeRequest {
+	if c := set(h2, "an op", rep.Record, 1); c != CodeRequest {
 		t.Errorf("a bad op: %q", c)
 	}
 	if c := set(pw1, "op-000002", rep.Record, 1); c != CodeHash {
@@ -140,6 +140,80 @@ func TestAPasswordFromTheServer(t *testing.T) {
 	}
 	if _, err := w.pw.SetPlain(Segapd, pw2, ByBoard, nil); err != nil {
 		t.Errorf("the board itself, switched off: %v", err)
+	}
+}
+
+// The helper ends right after chpasswd, or can't write the record then: the server must still learn that its password is
+// in place. It goes by the request's name in the next report.
+func TestAServersPasswordWhoseRecordWasCutOff(t *testing.T) {
+	h1, h2 := sha(pw1, "serversalt000001"), sha(pw2, "serversalt000002")
+	for name, first := range map[string]func(w *world, record string){
+		"somebody looks first": func(w *world, _ string) { w.state() },
+		"the same request again": func(w *world, record string) {
+			if _, err := w.pw.SetHash(Segapd, h1, "op-000001", record, 0); err != nil {
+				t.Errorf("the same request again: %v", err)
+			}
+		},
+	} {
+		w := newWorld(t)
+		rep := w.state()
+		block := w.dir + "/state/passwd.json.tmp"
+		w.cut = func() {
+			if err := os.MkdirAll(block+"/x", 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.pw.SetHash(Segapd, h1, "op-000001", rep.Record, 0); err == nil {
+			t.Fatalf("%s: the record was written", name)
+		}
+		w.cut = nil
+		if err := os.RemoveAll(block); err != nil {
+			t.Fatal(err)
+		}
+		runs := len(w.runs)
+		w.pass(time.Minute)
+		first(w, rep.Record)
+		if a := w.state().Users[Segapd]; a != (Account{State: StateSet, N: 1, By: ByServer, At: w.now.UnixMilli(), Op: "op-000001"}) {
+			t.Errorf("%s: %+v", name, a)
+		}
+		if len(w.runs) != runs {
+			t.Errorf("%s: set again", name)
+		}
+		// The note is used up, and a later change on the board is the board's.
+		w.otherProgram(pw2)
+		if a := w.state().Users[Segapd]; a.N != 2 || a.By != ByBoard || a.Op != "" {
+			t.Errorf("%s: %+v", name, a)
+		}
+		if _, err := w.pw.SetHash(Segapd, h1, "op-000001", rep.Record, 0); code(err) != CodeConflict {
+			t.Errorf("%s: an old request comes through: %v", name, err)
+		}
+	}
+
+	// Nothing was written down before: a hash that is stored already is done, with the old number and with the new one.
+	for _, n := range []int{0, 1} {
+		w := newWorld(t)
+		rep := w.state()
+		w.field("shadow", Segapd, 1, h1)
+		if a := w.state().Users[Segapd]; a.By != ByBoard || a.N != 1 {
+			t.Fatalf("%+v", a)
+		}
+		if _, err := w.pw.SetHash(Segapd, h1, "op-000001", strings.Repeat("0", 32), n); code(err) != CodeConflict {
+			t.Errorf("%d: another record: %v", n, err)
+		}
+		rep, err := w.pw.SetHash(Segapd, h1, "op-000001", rep.Record, n)
+		if a := rep.Users[Segapd]; err != nil || a.N != 1 || a.By != ByServer || a.Op != "op-000001" || len(w.runs) != 0 {
+			t.Errorf("%d: %+v %v %v", n, a, err, w.runs)
+		}
+	}
+
+	// Without a place for the note nothing is changed.
+	w := newWorld(t)
+	rep := w.state()
+	if err := os.MkdirAll(w.dir+"/state/passwd.json.tmp/x", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.pw.SetHash(Segapd, h2, "op-000002", rep.Record, 0); err == nil || len(w.runs) != 0 {
+		t.Errorf("%v %v", err, w.runs)
 	}
 }
 

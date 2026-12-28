@@ -2,6 +2,7 @@ package roothelper
 
 import (
 	"encoding/json"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,64 @@ func TestLoginsAreCountedPerSource(t *testing.T) {
 	}
 }
 
+// In a network of the board's own all devices share the /64, and every interface has the same link-local one: a device
+// that guesses there must not keep the owner out, and doesn't count as known because the owner logged in.
+func TestAGuesserInTheBoardsOwnNetwork(t *testing.T) {
+	for name, a := range map[string]struct{ owner, guesser string }{
+		"link-local":                          {"fe80::1111%br0", "fe80::2222%br0"},
+		"the same address, another interface": {"fe80::1111%br0", "fe80::1111%wlan0"},
+		"the upstream network's /64":          {"2001:db8:1:2::1111", "2001:db8:1:2::2222"},
+	} {
+		w := newWorld(t)
+		w.own = []netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("fe80::9"), netip.MustParseAddr("2001:db8:1:2::9")}
+		if _, err := w.pw.SetPlain(Segapd, pw1, ByBoard, nil); err != nil {
+			t.Fatal(err)
+		}
+		if c := w.check(segapd, Segapd, pw1, a.owner); c != "" {
+			t.Fatalf("%s: %q", name, c)
+		}
+		for i := 0; i < 5; i++ {
+			if c := w.check(segapd, Segapd, pw2, a.guesser); c != CodeWrong {
+				t.Fatalf("%s: %d: %q", name, i, c)
+			}
+		}
+		if c := w.check(segapd, Segapd, pw1, a.guesser); c != CodeWait {
+			t.Errorf("%s: the guesser: %q", name, c)
+		}
+		if c := w.check(segapd, Segapd, pw1, a.owner); c != "" {
+			t.Errorf("%s: the owner: %q", name, c)
+		}
+		if yes, err := w.pw.known(a.guesser); yes || err != nil {
+			t.Errorf("%s: the guesser is known: %v", name, err)
+		}
+		if yes, err := w.pw.known(a.owner); !yes || err != nil {
+			t.Errorf("%s: the owner isn't known: %v", name, err)
+		}
+	}
+	w := newWorld(t)
+	for from, want := range map[string]string{
+		"2001:db8:1:2::5":               "2001:db8:1:2::/64", // not the board's own
+		"2001:db8:1:2::5%br0":           "2001:db8:1:2::/64",
+		"fe80::5%an-interface-too-long": "",
+		"fe80::5%br0\nroot logged in":   "",
+		"fe80::5%br 0":                  "",
+		"fe80::5":                       "fe80::5",
+		"::ffff:192.0.2.7":              "192.0.2.7",
+	} {
+		got, err := w.h.source(from)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q %v", from, got, err)
+		}
+	}
+	found := false
+	for _, a := range ownAddresses() {
+		found = found || a.IsLoopback()
+	}
+	if !found {
+		t.Errorf("the system's addresses: %v", ownAddresses())
+	}
+}
+
 func TestKnownAddressesHaveALimit(t *testing.T) {
 	w := newWorld(t)
 	for i := 0; i < maxKnown+5; i++ {
@@ -188,7 +247,7 @@ func TestKnownAddressesHaveALimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r, _, err := w.pw.load()
+	r, err := w.pw.load()
 	if err != nil || len(r.Known) != maxKnown || r.Known["192.0.2."+string(rune('a'))] != 0 || r.Known["192.0.2."+string(rune('a'+maxKnown+4))] == 0 {
 		t.Errorf("%v %v", r.Known, err)
 	}

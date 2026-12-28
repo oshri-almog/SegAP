@@ -117,6 +117,36 @@ if [ -n "$SYSTEMD" ]; then
 	rm /run/segap-root
 	systemd-tmpfiles --create segap-root.conf
 	yes_ "with its own folder it starts again" systemctl restart segap-root
+
+	echo "== stopped while it changes a password"
+	# Holds the lock of the system's password files (lckpwdf), so that chpasswd has to wait.
+	perl -MFcntl -e '$l = pack("s s x4 q q i x4", F_WRLCK, 0, 0, 0, 0); open(F, "+>>", "/etc/.pwd.lock") or die;
+		fcntl(F, F_SETLK, $l) or die; open(G, ">", "/tmp/held"); sleep 5' &
+	holder=$!
+	until [ -e /tmp/held ] || ! kill -0 $holder 2>/dev/null; do sleep 0.1; done
+	[ -e /tmp/held ] || bad "can't hold the lock"
+	ROOTHELPER_REAL=change roothelper.test -test.run '^TestReal$' >/tmp/change 2>&1 &
+	change=$!
+	i=0
+	until grep -qs chpasswd $(sed 's|^|/proc/|; s|$|/comm|' /sys/fs/cgroup$(systemctl show -P ControlGroup segap-root)/cgroup.procs); do
+		i=$((i + 1)); [ $i -lt 40 ] || { bad "chpasswd didn't start: $(cat /tmp/change)"; break; }
+		sleep 0.1
+	done
+	systemctl stop segap-root
+	[ "$(systemctl show -P ActiveState segap-root)" = inactive ] && ok "it stops" || bad "$(systemctl show -P ActiveState segap-root)"
+	wait $change && ok "the change is finished and answered" || bad "the change: $(cat /tmp/change)"
+	[ "$(getent shadow segapduser | cut -d: -f2)" = "$H2" ] && ok "the password is in place" || bad "the password isn't in place"
+	status segapduser | grep -q "set by the management server" && ok "the record says so" || bad "$(segapd passwd --status)"
+
+	echo "== the service sees the board's own networks"
+	systemctl start segap-root
+	if grep -q ' lo$' /proc/net/if_inet6 2>/dev/null; then
+		ROOTHELPER_REAL=wrong ROOTHELPER_FROM=::5 roothelper.test -test.run '^TestReal$' >/tmp/out 2>&1 || bad "$(cat /tmp/out)"
+		ROOTHELPER_REAL=wrong ROOTHELPER_FROM=2001:db8::5 roothelper.test -test.run '^TestReal$' >/tmp/out 2>&1 || bad "$(cat /tmp/out)"
+		log | grep -q 'wrong, from ::5$' && log | grep -q 'wrong, from 2001:db8::/64$' && ok "one address there, a /64 elsewhere" || bad "$(log | grep 'wrong, from')"
+	else
+		echo "note no IPv6 in this container"
+	fi
 fi
 
 echo "== secrets"

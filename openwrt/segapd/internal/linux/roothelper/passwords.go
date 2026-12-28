@@ -81,7 +81,8 @@ func hashOK(hash string) bool {
 	return err == nil && n >= 5000 && n <= 200000
 }
 
-var opRe = regexp.MustCompile(`^[0-9A-Za-z_-]{8,64}$`)
+// opRe is what the management server's requests are called (server/PROTOCOL.md: any request's id).
+var opRe = regexp.MustCompile(`^[0-9A-Za-z._:-]{1,64}$`)
 
 const (
 	chkpwd   = "/usr/sbin/unix_chkpwd"
@@ -110,6 +111,8 @@ type record struct {
 	ServerOK bool              `json:"server"`
 	Users    map[string]*entry `json:"users"`
 	Known    map[string]int64  `json:"known,omitempty"` // web addresses that logged in -> when, in seconds
+
+	stored string // its text in the file, "" for a new one
 }
 
 type entry struct {
@@ -118,6 +121,14 @@ type entry struct {
 	At    int64  `json:"at,omitempty"`
 	Op    string `json:"op,omitempty"`
 	Print string `json:"print,omitempty"` // the fingerprint of the stored hash: another program's change shows in it
+	Next  *next  `json:"next,omitempty"`
+}
+
+// next is a hash of the server that is about to be stored. It is written down before, so that the change is known as the
+// server's also if the helper ends in the middle. One that never came is harmless: nobody else has a hash with this salt.
+type next struct {
+	Op    string `json:"op"`
+	Print string `json:"print"`
 }
 
 func newRecord(serverOK bool) *record {
@@ -178,7 +189,7 @@ func (p *Passwords) locked(f func(r *record) error) error {
 		return err
 	}
 	defer unlock()
-	r, before, err := p.load()
+	r, err := p.load()
 	if err != nil {
 		return err
 	}
@@ -193,43 +204,53 @@ func (p *Passwords) locked(f func(r *record) error) error {
 			r.Users[user] = e
 		}
 		if now := fingerprint(field); now != e.Print {
-			*e = entry{N: e.N + 1, By: ByBoard, At: p.now().UnixMilli(), Print: now}
+			by, op := ByBoard, ""
+			if e.Next != nil && e.Next.Print == now {
+				by, op = ByServer, e.Next.Op
+			}
+			*e = entry{N: e.N + 1, By: by, At: p.now().UnixMilli(), Op: op, Print: now}
 		}
 	}
 	ferr := f(r)
 	// Also after an error: what the look above found stays found.
-	after, err := json.Marshal(r)
-	if err == nil && string(after) != before {
-		err = writeOwnFile(p.dir, "passwd.json", after)
-	}
+	err = p.save(r)
 	if ferr != nil {
 		return ferr
+	}
+	return err
+}
+
+// save writes the record if it changed.
+func (p *Passwords) save(r *record) error {
+	text, err := json.Marshal(r)
+	if err == nil && string(text) != r.stored {
+		err = writeOwnFile(p.dir, "passwd.json", text)
 	}
 	if err != nil {
 		return fmt.Errorf("can't store the record of the passwords: %w", err)
 	}
+	r.stored = string(text)
 	return nil
 }
 
-// load reads the record; before is its text, "" for a new one.
-func (p *Passwords) load() (r *record, before string, err error) {
+func (p *Passwords) load() (*record, error) {
 	data, err := readOwnFile(p.dir, "passwd.json")
 	if errors.Is(err, errNoFile) {
-		return newRecord(true), "", nil
+		return newRecord(true), nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	r = &record{}
+	r := &record{stored: string(data)}
 	if json.Unmarshal(data, r) != nil || r.ID == "" {
 		// The owner may have switched the server off, which nobody can tell any more: off is the safe side.
 		p.logf("The record of the passwords can't be read. A new one is made, and the management server can't set passwords until \"sudo segapd passwd --server on\".")
-		return newRecord(false), "", nil
+		return newRecord(false), nil
 	}
 	if r.Users == nil {
 		r.Users = map[string]*entry{}
 	}
-	return r, string(data), nil
+	return r, nil
 }
 
 func (p *Passwords) report(r *record) (Report, error) {
@@ -298,8 +319,8 @@ func (p *Passwords) SetPlain(user, password, by string, seen *Account) (Report, 
 }
 
 // SetHash sets a hash that the management server made. recordID and n are what the server last heard from the board:
-// they don't match after any other change, so an old request can't come through later. The same request again, after a
-// lost answer, changes nothing and gets the same answer.
+// they don't match after any other change, so an old request can't come through later. A hash that is stored already, as
+// after a lost answer, is done whatever n says: its salt is random, so it can only be the server's own.
 func (p *Passwords) SetHash(user, hash, op, recordID string, n int) (Report, error) {
 	if !validUser(user) || !opRe.MatchString(op) {
 		return Report{}, errRequest
@@ -312,12 +333,14 @@ func (p *Passwords) SetHash(user, hash, op, recordID string, n int) (Report, err
 		switch {
 		case !r.ServerOK:
 			return false, refuse(CodeServerOff, "The owner of this board doesn't let the management server set passwords.")
-		case r.ID == recordID && e.Op == op && e.Print == fingerprint(hash):
+		case r.ID == recordID && e.Print == fingerprint(hash):
+			e.By, e.Op = ByServer, op
 			return true, nil
 		case r.ID != recordID || e.N != n:
 			return false, errConflict
 		}
-		return false, nil
+		e.Next = &next{Op: op, Print: fingerprint(hash)}
+		return false, p.save(r)
 	}, chpasswd, "-e")
 }
 
@@ -342,14 +365,18 @@ func (p *Passwords) set(user, by, op, secret string, may func(*record) (done boo
 				return err
 			}
 			out, exit, err := p.run(user+":"+secret+"\n", argv...)
-			if err != nil {
-				return err
-			}
 			_, field, serr := p.stored(user)
 			if serr != nil {
 				return serr
 			}
-			if exit != 0 || field == old || (by == ByServer && field != secret) {
+			took := err == nil && exit == 0 && field != old
+			if by == ByServer {
+				took = field == secret // what is stored counts, whatever the program says
+			}
+			if !took {
+				if err != nil {
+					return err
+				}
 				// The program has no reason to repeat it, but nobody promises that.
 				out = strings.ReplaceAll(strings.TrimSpace(out), secret, "...")
 				return fmt.Errorf("the system didn't take the password (chpasswd ends with %d): %s", exit, out)

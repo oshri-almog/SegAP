@@ -2,14 +2,20 @@ package roothelper
 
 import (
 	"encoding/json"
+	"net"
 	"net/netip"
+	"regexp"
 )
 
 // FromCable is a login over the USB console. Any other source is the web page's: the address that asks.
 const FromCable = "cable"
 
-// source is one source of tries: the cable, an IPv4 address or an IPv6 /64, which one device has as a whole.
-func source(from string) (string, error) {
+// zoneRe is the name of an interface, as it stands behind a link-local address.
+var zoneRe = regexp.MustCompile(`^[!-~]{0,15}$`)
+
+// source is one source of tries: the cable, an IPv4 address or an IPv6 /64, which one device elsewhere has as a whole. In
+// the board's own networks all devices share it: there each address counts, or one of them could keep the owner out.
+func (h *Helper) source(from string) (string, error) {
 	if from == FromCable {
 		return from, nil
 	}
@@ -17,10 +23,36 @@ func source(from string) (string, error) {
 	if err != nil {
 		return "", errRequest
 	}
-	if a = a.Unmap().WithZone(""); a.Is4() {
+	if a = a.Unmap(); a.Is4() {
 		return a.String(), nil
 	}
-	return netip.PrefixFrom(a, 64).Masked().String(), nil
+	if a.IsLinkLocalUnicast() { // the same address may be another device on another interface
+		if !zoneRe.MatchString(a.Zone()) {
+			return "", errRequest
+		}
+		return a.String(), nil
+	}
+	a = a.WithZone("")
+	whole := netip.PrefixFrom(a, 64).Masked()
+	for _, own := range h.own() {
+		if whole.Contains(own) {
+			return a.String(), nil
+		}
+	}
+	return whole.String(), nil
+}
+
+// ownAddresses are the addresses of the board's interfaces now. Without them every /64 counts as somebody else's.
+func ownAddresses() (own []netip.Addr) {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok {
+				own = append(own, ip.Unmap())
+			}
+		}
+	}
+	return own
 }
 
 type checkParams struct {
@@ -58,7 +90,7 @@ func (h *Helper) passwordCheck(p peer, params json.RawMessage) (any, error) {
 	if err := decode(params, &in); err != nil || !validUser(in.User) {
 		return nil, errRequest
 	}
-	from, err := source(in.From)
+	from, err := h.source(in.From)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +168,7 @@ func (h *Helper) passwordSet(p peer, params json.RawMessage) (any, error) {
 	if in.Hash != "" || in.Op != "" || in.Record != "" || in.N != 0 {
 		return nil, errRequest
 	}
-	from, err := source(in.From)
+	from, err := h.source(in.From)
 	if err != nil {
 		return nil, err
 	}
