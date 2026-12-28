@@ -451,15 +451,12 @@ func conflicts(s system.System) (warnings []string, err error) {
 				Fix: "switch it off (NetworkManager: sudo nmcli device disconnect " + d.Name + ", and no autoconnect in its profile)"}
 		}
 	}
-	return dhcpServers(s)
+	return dhcpServers(s), nil
 }
 
 // dhcpServers warns of a program that answers DHCP on every interface, SegAP's networks included.
-func dhcpServers(s system.System) ([]string, error) {
-	out, err := s.Query("ss", "-H", "-ulnp", "sport = :67")
-	if err != nil {
-		return nil, err
-	}
+func dhcpServers(s system.System) []string {
+	out, _ := s.Query("ss", "-H", "-ulnp", "sport = :67")
 	var warnings []string
 	for _, k := range parseSS(out) {
 		if k.host != "0.0.0.0" && k.host != "*" && k.host != "::" {
@@ -476,7 +473,7 @@ func dhcpServers(s system.System) ([]string, error) {
 			warnings = append(warnings, w)
 		}
 	}
-	return warnings, nil
+	return warnings
 }
 
 func cgroup(s system.System, pid string) string {

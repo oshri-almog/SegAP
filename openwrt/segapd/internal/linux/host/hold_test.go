@@ -29,6 +29,25 @@ func freed(dev string) func(*box) string {
 	}
 }
 
+func isHeld(free func(*testing.T) *box, hold func(*box) error) func(*testing.T) *box {
+	return func(t *testing.T) *box {
+		b := free(t)
+		if err := hold(b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+}
+
+func managedAgain(dev string) func(*box) string {
+	return func(b *box) string {
+		if !b.managed(dev) {
+			return dev + " wasn't given back"
+		}
+		return ""
+	}
+}
+
 func TestHoldRadio(t *testing.T) {
 	hold := func(b *box) error { return HoldRadio(b, strings.ToUpper(adapter), true) }
 	giveBack := func(b *box) error { return HoldRadio(b, adapter, false) }
@@ -37,6 +56,10 @@ func TestHoldRadio(t *testing.T) {
 	// NetworkManager keeps it although the file says otherwise.
 	stubborn := func(t *testing.T) *box { b := adapterBox(t); b.stubborn["wlan1"] = true; return b }
 	everyFailure(t, stubborn, hold, freed("wlan1"), giveBack)
+	// Giving it back fails: then it stays held.
+	for _, free := range []func(*testing.T) *box{adapterBox, stubborn} {
+		everyFailure(t, isHeld(free, hold), giveBack, managedAgain("wlan1"), hold)
+	}
 
 	b := adapterBox(t)
 	if err := hold(b); err != nil {
@@ -113,6 +136,9 @@ func TestHoldBoards(t *testing.T) {
 	everyFailure(t, boardBox, hold, freed("eth1"), func(b *box) error { return ReleaseHeld(b) })
 	stubborn := func(t *testing.T) *box { b := boardBox(t); b.stubborn["eth1"] = true; return b }
 	everyFailure(t, stubborn, hold, freed("eth1"), giveBack)
+	for _, free := range []func(*testing.T) *box{boardBox, stubborn} {
+		everyFailure(t, isHeld(free, hold), giveBack, managedAgain("eth1"), hold)
+	}
 
 	b := boardBox(t)
 	if err := hold(b); err != nil {
