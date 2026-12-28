@@ -155,3 +155,96 @@ func TestHoldBoards(t *testing.T) {
 		t.Error("the board is still held", err)
 	}
 }
+
+// blockedBox is a fresh Raspberry Pi OS: every radio is switched off.
+func blockedBox(t *testing.T) *box {
+	b := adapterBox(t)
+	for i, x := range [][3]string{{"wlan", "phy0", "02:00:00:00:00:03"}, {"bluetooth", "hci0", ""}, {"wlan", "phy1", adapter}} {
+		dir := sysRfkill + "/rfkill" + string(rune('0'+i))
+		b.Files[dir+"/type"], b.Files[dir+"/name"] = []byte(x[0]+"\n"), []byte(x[1]+"\n")
+		b.Files[dir+"/soft"], b.Files[dir+"/hard"] = []byte("1\n"), []byte("0\n")
+		if x[2] != "" {
+			b.Files[sysPhys+"/"+x[1]+"/macaddress"] = []byte(x[2] + "\n")
+		}
+	}
+	return b
+}
+
+func (b *box) switches() string {
+	return b.val(sysRfkill+"/rfkill0/soft") + b.val(sysRfkill+"/rfkill1/soft") + b.val(sysRfkill+"/rfkill2/soft")
+}
+
+func TestHoldRadioSwitchesItOn(t *testing.T) {
+	hold := func(b *box) error { return HoldRadio(b, adapter, true) }
+	giveBack := func(b *box) error { return HoldRadio(b, adapter, false) }
+	on := func(b *box) string {
+		if s := b.switches(); s != "110" {
+			return "the switches are " + s
+		}
+		return freed("wlan1")(b)
+	}
+	everyFailure(t, blockedBox, hold, on, giveBack)
+	everyFailure(t, blockedBox, hold, on, func(b *box) error { return ReleaseHeld(b) })
+	stubborn := func(t *testing.T) *box { b := blockedBox(t); b.stubborn["wlan1"] = true; return b }
+	everyFailure(t, stubborn, hold, on, giveBack)
+	off := func(b *box) string {
+		if s := b.switches(); s != "111" {
+			return "the switches are " + s
+		}
+		return managedAgain("wlan1")(b)
+	}
+	everyFailure(t, isHeld(blockedBox, hold), giveBack, off, hold)
+
+	// The order: NetworkManager is told first, and has it back last.
+	b := blockedBox(t)
+	if err := hold(b); err != nil {
+		t.Fatal(err)
+	}
+	if last := b.Calls[len(b.Calls)-1]; last != "echo 0 > "+sysRfkill+"/rfkill2/soft" {
+		t.Error(last)
+	}
+	b.Reset()
+	if err := giveBack(b); err != nil || b.Calls[0] != "echo 1 > "+sysRfkill+"/rfkill2/soft" {
+		t.Error(err, b.Calls)
+	}
+
+	// It was on: it stays on when it is given back. Something switched it off meanwhile: the next call helps.
+	b = blockedBox(t)
+	b.Files[sysRfkill+"/rfkill2/soft"] = []byte("0\n")
+	if err := hold(b); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(b.Calls)
+	if err := hold(b); err != nil || len(b.Calls) != calls {
+		t.Error("holding it twice changed something", err)
+	}
+	if err := giveBack(b); err != nil || b.switches() != "110" {
+		t.Error(err, b.switches())
+	}
+	if err := hold(b); err != nil {
+		t.Fatal(err)
+	}
+	b.Files[sysRfkill+"/rfkill2/soft"] = []byte("1\n")
+	if err := hold(b); err != nil || b.switches() != "110" {
+		t.Error("it stays off", err)
+	}
+
+	// After a reboot it is on, as the system keeps the last state; what it was before SegAP is still known.
+	if err := ReleaseHeld(b); err != nil || b.switches() != "111" {
+		t.Error(err, b.switches())
+	}
+}
+
+func TestUnmanaged(t *testing.T) {
+	b := adapterBox(t)
+	if ok, err := Unmanaged(b, "wlan1"); ok || err != nil {
+		t.Error(ok, err)
+	}
+	if ok, err := Unmanaged(b, "segap-5g"); !ok || err != nil {
+		t.Error(ok, err)
+	}
+	b.noNM = true
+	if ok, err := Unmanaged(b, "wlan1"); !ok || err != nil {
+		t.Error(ok, err)
+	}
+}
