@@ -1,8 +1,6 @@
 package apply
 
 import (
-	"fmt"
-	"path"
 	"sort"
 	"strings"
 
@@ -70,90 +68,7 @@ func aclSig(m map[string][]string) string {
 	return b.String()
 }
 
-func aclFileText(ips []string) string {
-	if len(ips) == 0 {
-		return ""
-	}
-	return strings.Join(ips, "\n") + "\n"
-}
-
-// writeAclFiles writes the sets' files whose addresses changed.
-func (e *Engine) writeAclFiles(p *render.Plan, addrs map[string][]string) error {
-	if p == nil || p.Acl == nil {
-		return nil
-	}
-	if e.aclFiles == nil {
-		e.aclFiles = map[string]string{}
-	}
-	for _, s := range p.Acl.Sets {
-		text := aclFileText(addrs[s.Name])
-		if old, ok := e.aclFiles[s.File]; ok && old == text {
-			continue
-		}
-		if err := e.Sys.WriteFile(s.File, []byte(text)); err != nil {
-			return err
-		}
-		e.aclFiles[s.File] = text
-	}
-	return nil
-}
-
-// removeStaleAclFiles removes the files of sets the plan no longer has.
-func (e *Engine) removeStaleAclFiles(p *render.Plan) {
-	want := map[string]bool{}
-	if p != nil && p.Acl != nil {
-		for _, s := range p.Acl.Sets {
-			want[s.File] = true
-		}
-	}
-	names, err := e.Sys.ListDir(render.AclDir)
-	if err != nil {
-		return
-	}
-	for _, name := range names {
-		f := path.Join(render.AclDir, name)
-		if !want[f] {
-			_ = e.Sys.Remove(f)
-			delete(e.aclFiles, f)
-		}
-	}
-}
-
-// aclNft is the nft transaction that gives the sets their addresses.
-func aclNft(sets []render.AclSet, addrs map[string][]string) string {
-	var b strings.Builder
-	for _, s := range sets {
-		b.WriteString("flush set inet fw4 " + s.Name + "\n")
-		if ips := addrs[s.Name]; len(ips) > 0 {
-			fmt.Fprintf(&b, "add element inet fw4 %s { %s }\n", s.Name, strings.Join(ips, ", "))
-		}
-	}
-	return b.String()
-}
-
-// aclLive puts the addresses in fw4's sets in one transaction. A set fw4 doesn't have (it wasn't reloaded yet, or
-// its reload failed) is left out: its file is read at fw4's next reload.
-func (e *Engine) aclLive(p *render.Plan, addrs map[string][]string) error {
-	if p == nil || p.Acl == nil || len(p.Acl.Sets) == 0 {
-		return nil
-	}
-	err := e.Sys.ExecInput(aclNft(p.Acl.Sets, addrs), "nft", "-f", "-")
-	if err == nil || !strings.Contains(err.Error(), "No such file") {
-		return err
-	}
-	for _, s := range p.Acl.Sets {
-		err := e.Sys.ExecInput(aclNft([]render.AclSet{s}, addrs), "nft", "-f", "-")
-		if err != nil && !strings.Contains(err.Error(), "No such file") {
-			return err
-		}
-		if err != nil {
-			e.Logf("access policy: fw4 has no set %s yet (it is filled at fw4's next reload)", s.Name)
-		}
-	}
-	return nil
-}
-
-// syncAcl follows the leases: the files, then the sets in place.
+// syncAcl follows the leases.
 func (e *Engine) syncAcl(p *render.Plan, force bool) error {
 	if p.Acl == nil || len(p.Acl.Sets) == 0 {
 		return nil
@@ -163,10 +78,7 @@ func (e *Engine) syncAcl(p *render.Plan, force bool) error {
 	if sig == e.aclSig && !force {
 		return nil
 	}
-	if err := e.writeAclFiles(p, addrs); err != nil {
-		return err
-	}
-	if err := e.aclLive(p, addrs); err != nil {
+	if err := e.backend().SetAcl(e, p.Acl.Sets, addrs); err != nil {
 		return err
 	}
 	e.aclSig, e.aclAddrs = sig, addrs

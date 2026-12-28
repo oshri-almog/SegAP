@@ -84,7 +84,7 @@ func NewController(s system.System, p Paths, logf func(string, ...any)) *Control
 		return strings.TrimSpace(string(data))
 	}
 	c.Collect = func() (*render.SysInfo, error) {
-		return system.CollectSysInfo(s, LoadRadioOrig(s, p.RadioOrigFile))
+		return c.Engine.backend().Collect(c.Engine)
 	}
 	c.NewToken = func() string {
 		b := make([]byte, 16)
@@ -555,8 +555,7 @@ func (c *Controller) Status() status.Status {
 	p := c.Engine.Applied()
 	in := status.Inputs{
 		Running: true, Error: c.lastErr, Pending: c.pending != nil, SysInfo: c.si,
-		APClients: map[string][]status.HostapdClient{}, Assoc: map[string]status.Assoc{}, FDB: map[string]string{},
-		BridgeUp: map[string]bool{}, APUp: map[string]bool{}, Channels: map[string]int{},
+		FDB: map[string]string{}, BridgeUp: map[string]bool{},
 	}
 	switch {
 	case c.running:
@@ -577,45 +576,12 @@ func (c *Controller) Status() status.Status {
 		return status.Build(in)
 	}
 	in.Plan, in.Applied = p, p.ConfigSHA
-	needAssoc := false
+	sta := c.Engine.backend().Stations(c.Engine, p)
+	in.APClients, in.Assoc, in.APUp, in.Channels = sta.Clients, sta.Assoc, sta.Up, sta.Channel
 	seen := map[string]bool{}
-	for _, b := range p.Bands {
-		out, err := c.Sys.Query("ubus", "call", "hostapd."+b.Ifname, "get_clients")
-		if err != nil {
-			continue
-		}
-		cl, err := status.ParseGetClients([]byte(out))
-		if err != nil {
-			continue
-		}
-		in.APUp[b.Band] = true
-		in.APClients[b.Band] = cl
+	for _, cl := range sta.Clients {
 		for _, x := range cl {
 			seen[x.MAC] = true
-			if x.Signal == nil || x.TxRate == nil {
-				needAssoc = true
-			}
-		}
-		if info, err := c.Sys.Query("iwinfo", b.Ifname, "info"); err == nil {
-			in.Channels[b.Band] = status.ParseIwinfoChannel(info)
-		}
-	}
-	devs := map[string]bool{}
-	if list, err := c.Sys.ListDir("/sys/class/net"); err == nil {
-		for _, d := range list {
-			devs[d] = true
-		}
-	}
-	if needAssoc {
-		for _, port := range p.Ports {
-			if !devs[port.Name] {
-				continue
-			}
-			if out, err := c.Sys.Query("iwinfo", port.Name, "assoclist"); err == nil {
-				for mac, a := range status.ParseAssoclist(out) {
-					in.Assoc[mac] = a
-				}
-			}
 		}
 	}
 	if data, err := c.Sys.ReadFile(c.Engine.leaseFile); err == nil {
@@ -694,9 +660,9 @@ func (c *Controller) Tick() {
 	}
 	if c.tick%10 == 0 {
 		c.Engine.EnsureNft()
-		c.Engine.EnsureWifi()
 	}
-	if c.tick%30 == 0 && c.si != nil && system.RefreshRadios(c.Sys, c.si) {
+	c.Engine.backend().Ensure(c.Engine, c.tick)
+	if c.tick%30 == 0 && c.si != nil && c.Engine.backend().RefreshRadios(c.si) {
 		c.reapplyLocked("a radio was switched on or off")
 	}
 }
@@ -713,10 +679,9 @@ func (c *Controller) refreshUplinks() {
 			names = append(names, u)
 		}
 	}
-	if len(names) == 0 || !system.RefreshUplinks(c.Sys, c.si, names) {
-		return
+	if c.Engine.backend().RefreshUplinks(c.si, names) {
+		c.reapplyLocked("uplink change")
 	}
-	c.reapplyLocked("uplink change")
 }
 
 func (c *Controller) trackClients() {
@@ -724,13 +689,17 @@ func (c *Controller) trackClients() {
 	if p == nil {
 		return
 	}
+	os := c.Engine.backend()
+	var clients map[string][]status.HostapdClient
+	if o, ok := os.(interface {
+		Clients(*Engine, *render.Plan) map[string][]status.HostapdClient
+	}); ok {
+		clients = o.Clients(c.Engine, p)
+	} else {
+		clients = os.Stations(c.Engine, p).Clients
+	}
 	seen := map[string]bool{}
-	for _, b := range p.Bands {
-		out, err := c.Sys.Query("ubus", "call", "hostapd."+b.Ifname, "get_clients")
-		if err != nil {
-			continue
-		}
-		cl, _ := status.ParseGetClients([]byte(out))
+	for _, cl := range clients {
 		for _, x := range cl {
 			seen[x.MAC] = true
 		}
