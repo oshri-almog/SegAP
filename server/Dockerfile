@@ -5,6 +5,7 @@ COPY package.json package-lock.json ./
 COPY shared/package.json shared/
 COPY api/package.json api/
 COPY web/package.json web/
+COPY pi-web/package.json pi-web/
 COPY tools/agent-sim/package.json tools/agent-sim/
 RUN npm ci --no-audit --no-fund
 COPY tsconfig.base.json ./
