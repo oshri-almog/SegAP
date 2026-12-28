@@ -57,7 +57,8 @@ New package `seg/linux/usbport`, used by both the boot unit and segapd.
 
 ## 5. Switching without lockout
 
-**State:** `/etc/segap/usbport.json`, the previous copy, and a pending note with the boot id.
+**State:** `/etc/segap/usbport.json` and the previous copy. A change that waits is only in `/run/segap/usbport/pending.json`;
+`usbport.json` keeps the old settings until the change is kept. A restart or a power cut then has nothing to undo.
 
 ```json
 {"role":"lan",
@@ -71,7 +72,10 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
 
 **Steps of a change**
 1. Check it, and refuse it while a settings change waits for its confirm or the connection guard's window is open.
-2. Save the old state and the pending note, answer the caller, wait about 2 s so the answer gets out, then re-plug in the new role.
+2. Save the pending note, make sure that the watcher (`segap-usbport-watch.service`) runs, and answer the caller. The watcher
+   waits 2 s so the answer gets out, then re-plugs in the new role. Without a running watcher nothing changes.
+   What doesn't touch how the board is reached (internet, home network, networks to reach, `hostMaySwitch`, the settings of a
+   role that isn't in use) is stored at once, without a confirm.
 3. Wait for a confirm:
 
 | Started from | Kept when | Otherwise |
@@ -101,7 +105,8 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
 
 Two layers that fail closed:
 
-1. **Guard, table `inet segap_usb`**, loaded by the boot unit. It decides what the cable reaches on the board itself. Its forward chain runs after `sgfw`.
+1. **Guard, table `inet sgusb`**, loaded by the boot unit. (Not `segap_usb`: `seg/apply/engine.go` looks for the text
+   "inet segap" in `nft list tables` to see whether its main table is there, so such a name would hide a missing one.) It decides what the cable reaches on the board itself. Its forward chain runs after `sgfw`.
    - Off and LAN: drop everything onward that lacks `sgfw`'s mark (`compile/firewall.go:26, 427`).
    - WAN: drop new connections coming from the host into anything behind the board.
 2. **`sgfw`** gets a zone `otg` in LAN that grants the onward traffic.
@@ -119,8 +124,9 @@ Two layers that fail closed:
 
 - In WAN, a SegAP network with "May reach the home network" off cannot reach the host's subnet either. That follows from existing code, which adds the uplinks' subnets (`compile/firewall.go:94-110`).
 - **Required code changes**
-  - `host/coexist.go:370`: exempt `inet segap_usb`. Today such a table stops SegAP. Until the move, `inet usb_rescue` must be exempt too.
-  - `compile/firewall.go`: zone `otg`; an exception from the closed SSH and page ports (line 447); its subnet in the masquerade sources (373-398).
+  - `host/coexist.go:370`: no change for `inet sgusb`: its chains at the hooks neither have a drop policy nor drop without a
+    condition. Until the move, `inet usb_rescue` must be exempt.
+  - `compile/firewall.go`: zone `otg` (its chain `fw_otg` in `sgfw` is what the port waits for before it offers a gateway and DNS); an exception from the closed SSH and page ports (line 447); its subnet in the masquerade sources (373-398).
   - `seg/apply/engine.go:241`: switch on routing also when there is an LAN port but no network.
   - `facts/links.go`: a kind of its own for the port, so it is not taken for a network cable.
 - The port's DHCP and DNS run in their own dnsmasq, so the networks' dnsmasq code does not change.

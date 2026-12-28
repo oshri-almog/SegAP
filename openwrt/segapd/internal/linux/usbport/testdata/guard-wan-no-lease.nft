@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# SegAP's USB port: written by segapd, do not edit.
+table inet sgusb
+delete table inet sgusb
+
+table inet sgusb {
+	chain input {
+		type filter hook input priority filter - 3; policy accept;
+		iifname "usbotg0" jump cable
+	}
+
+	chain cable {
+		ct state established,related accept
+		meta l4proto { 1, 58 } accept
+		meta nfproto ipv4 udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport { 22, 8443 } accept
+		drop
+	}
+
+	# after sgfw, which marks what it lets pass
+	chain forward {
+		type filter hook forward priority filter - 3; policy accept;
+		iifname "usbotg0" jump onward
+	}
+
+	chain onward {
+		ct state established,related accept
+		drop
+	}
+}
