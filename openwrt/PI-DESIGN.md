@@ -472,6 +472,8 @@ There is no second method in reserve. If macvlan fails on the real driver, the b
   bound to it. A profile bound to no interface counts for the radio it is active on, else for the built-in chip. The default
   route plays no part. Picking such a radio asks once: "The Pi's own Wi-Fi (*name*) will be off while SegAP runs." It is refused
   while it is the only way to the internet.
+- With exactly one radio, and that one on USB, an unbound profile counts for it. The user then picks the radio by hand once. When
+  NetworkManager doesn't answer, a radio is "in use: unknown", never free.
 - **A radio given to SegAP is taken from NetworkManager for good,** not only at run time: segapd writes `90-segap-radio.conf`
   (`match-device=mac:<permanent MAC>`, `managed=0` [S: NetworkManager.conf(5)]) and reloads NetworkManager's configuration.
   Without the file, NetworkManager could join the home Wi-Fi through the *adapter* at the next boot, before SegAP starts. The
@@ -607,6 +609,7 @@ a router. On a Pi it would cut the internet of someone who already uses a board 
 
 - A board that carries an active NetworkManager connection or a default route that is not SegAP's is **foreign**: it is left
   out of the board list the renderer gets, and treated as a normal uplink. A golden case covers it.
+- While NetworkManager doesn't answer, a board that has a default route or addresses that aren't SegAP's counts as foreign.
 - Raspberry Pi OS has one wired profile that is bound to no adapter. Seen on the test Pi: after a USB re-plug the board took
   it and became the default route, and the real network cable got none (§17). So a board that holds only such an unbound
   profile, while another wired adapter exists, is not foreign, and the GUI offers to keep it out of NetworkManager.
@@ -831,7 +834,16 @@ migration, would be refused by every older server, and would get no network from
 A new Pi works with an old server: it appears as a router with its own model name. A Pi used only through the server still needs
 one visit for the country, unless Raspberry Pi Imager already set it.
 
+**The device's MAC** (names its Tailscale machines): not simply eth0's, because names swap. A built-in or PCI port first; a MAC given by software
+counts on a wired port that isn't on USB, unless the kernel made it up. In the first two minutes after boot none from a USB adapter: the
+answer is then empty and is asked again.
+
 ## 11. Packages and updates
+
+**Users.** segapd will run as `segapduser` with a small root helper, and the management server as `segapmanaguser`, each with its own password
+(the owner's request, 2026-12-28; `PI-USERS-DESIGN.md`, branch `rpi-users`). First everything is made to work as root on the test boards, then the
+unit's user is switched; the first public package waits for that. So the web page has no password of its own, and the list of allowed
+methods with the masking of passwords is one package, `linux/gate`, for the web page and the USB console.
 
 **One package:** `segap_<version>_arm64.deb`, with segapd and the GUI inside. An `amd64` package is built for the test machine
 only and not released. The version is `package/VERSION`, shared with the router.
