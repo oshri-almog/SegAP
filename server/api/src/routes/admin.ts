@@ -11,6 +11,7 @@ import type { Ctx } from "../context.js";
 import { canonicalJson, newEnrollmentCode, normalizeCode, sha256 } from "../crypto.js";
 import { exec, iso, many, one, tx, type Queryable } from "../db.js";
 import { badRequest, conflict, idParam, notFound, parse } from "../http.js";
+import { enrollmentPasswords } from "../services/linuxusers.js";
 import { getSettings, saveSettings } from "../services/settings.js";
 import { resyncAfterSiteRemoved } from "../services/configsets.js";
 
@@ -165,26 +166,31 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
     return { enrollments: rows.map(toEnrollment) };
   });
 
-  app.post("/api/v1/enrollments", async (req) => {
+  app.post("/api/v1/enrollments", async (req, reply) => {
     const me = requireRole(req, "admin");
+    // the code, and passwords generated for a Linux board, are in this answer only
+    void reply.header("cache-control", "no-store");
     const b = parse(enrollmentCreateSchema, req.body);
     const kind = b.kind ?? "device";
     const hours = b.hours ?? ENROLLMENT_HOURS[kind].default;
     const code = newEnrollmentCode();
+    const linux = await enrollmentPasswords(ctx, b.linuxUsers);
     const r = await one<{ id: string }>(ctx.db,
-      `INSERT INTO enrollments (code_hash, name, site_id, created_by, expires_at, kind)
-       VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5), $6) RETURNING id`,
-      [sha256(normalizeCode(code)), b.name ?? null, b.siteId ?? null, me.id, hours, kind]);
+      `INSERT INTO enrollments (code_hash, name, site_id, created_by, expires_at, kind, linux_users)
+       VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5), $6, $7) RETURNING id`,
+      [sha256(normalizeCode(code)), b.name ?? null, b.siteId ?? null, me.id, hours, kind, linux.stored ? JSON.stringify(linux.stored) : null]);
     const row = await one<EnrollRow>(ctx.db, `${enrollSelect} WHERE e.id = $1`, [r!.id]);
     await audit(ctx.db, { userId: me.id, action: "enrollment.create", targetType: "enrollment", targetId: r!.id,
-      summary: `${kind === "router" ? "router " : ""}enrollment code${b.name ? ` for ${b.name}` : ""}, valid ${hours} h`, details: { kind, hours }, ip: req.ip });
+      summary: `${kind === "router" ? "router " : ""}enrollment code${b.name ? ` for ${b.name}` : ""}, valid ${hours} h`,
+      details: { kind, hours, ...(linux.stored ? { linuxUsers: linux.kinds } : {}) }, ip: req.ip });
     // router codes: public enrollment (Tailscale Funnel) opens now in mode "auto"; the public URL once it is published
     const pe = kind === "router" && ctx.tailscale ? await ctx.tailscale.routerCodeCreated().catch(() => null) : null;
     const publicEnrollUrl = pe?.publicUrl ?? null;
     const link = `segap://mgmt/enroll?u=${encodeURIComponent(ctx.cfg.publicUrl)}&c=${encodeURIComponent(code)}`
       + (publicEnrollUrl ? `&p=${encodeURIComponent(publicEnrollUrl)}` : "");
     const out: EnrollmentCreated = { enrollment: toEnrollment(row!), code, link, serverUrl: ctx.cfg.publicUrl, publicEnrollUrl,
-      publicEnroll: pe ? { mode: pe.mode, state: pe.state, error: pe.error } : null };
+      publicEnroll: pe ? { mode: pe.mode, state: pe.state, error: pe.error } : null,
+      ...(linux.stored ? { linuxPasswords: linux.generated } : {}) };
     return out;
   });
 

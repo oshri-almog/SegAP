@@ -3,6 +3,7 @@
  * unknown keys are dropped (the format grows on both sides).
  */
 import { z } from "zod";
+import { linuxUsersReportSchema } from "./linuxusers.js";
 import { aclStatusSchema } from "./policy.js";
 
 export const PROTO_VERSION = 1;
@@ -274,6 +275,8 @@ export const helloSchema = z.object({
   }).default({}),
   caps: z.array(z.string().max(32)).max(64).default([]),
   configRev: z.string().max(128).nullish(),
+  /** Linux boards: SegAP's two accounts (linuxusers.ts); one that can't be read never costs the board its connection. */
+  linuxUsers: linuxUsersReportSchema.nullish().catch(undefined),
 });
 export type Hello = z.infer<typeof helloSchema>;
 
@@ -323,7 +326,8 @@ export type AgentOp =
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
   | "ts.authkey" | "ts.logout" | "usb.pair"
   | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases"
-  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop";
+  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop"
+  | "linux.passwd.set";
 
 /**
  * The capability (hello `caps`) of an agent that relays HaLowRouter signed management: `node.http` takes

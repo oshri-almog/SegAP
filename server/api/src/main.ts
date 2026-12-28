@@ -25,6 +25,7 @@ import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
 import { tidyMachines } from "./services/machines.js";
 import { setRound } from "./services/configsets.js";
+import { startLinuxUserSweeper } from "./services/linuxusers.js";
 import { ScheduleRunner } from "./services/schedules.js";
 import { Confirmer } from "./services/confirmer.js";
 import { JobRunner } from "./services/jobs.js";
@@ -103,6 +104,7 @@ async function main() {
 
   const publicApp = await startPublicEnroll(ctx);
   const stopSweeper = startEnrollKeySweeper(ctx);
+  const stopLinuxUsers = startLinuxUserSweeper(ctx);
   const consoleApp = await startLocalConsole(ctx);
   if (ctx.setup.token) {
     const alt = consoleApp ? " (or the local console, see above)" : "";
@@ -150,6 +152,7 @@ async function main() {
     tailscale.stop();
     watchdog?.stop();
     stopSweeper();
+    stopLinuxUsers();
     agents.closeAll();
     await publicApp?.close().catch(() => {});
     await consoleApp?.close().catch(() => {});
