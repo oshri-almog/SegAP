@@ -492,6 +492,18 @@ An empty value counts as not set. The tools in the server image:
   no password change. While it runs, other containers can reach it (Docker Desktop: `host.docker.internal`),
   which the code covers.
 
+### Passwords on Linux boards
+
+- The server sets the passwords of SegAP's two accounts on a Linux board (PROTOCOL.md "Passwords on a Linux board"). It keeps no
+  password: it makes a SHA-512-crypt hash in a worker thread (`api/src/shacrypt.ts`), keeps it encrypted with `MGMT_SECRET_KEY` only
+  while it waits for the board, and erases it on delivery, cancel, refusal and after 7 days. A board's own error text is not kept, as it
+  could quote the hash.
+- Debian's stronger format, yescrypt, isn't in Node. Generated passwords have 80 random bits, so the format does not matter for
+  them; typed ones get 25,000 rounds.
+- A request names the state it replaces (the board's record and change number), so an old database or a replayed request changes nothing.
+- A server that was taken over could set these passwords. It gains little: it can already change every setting of an enrolled
+  board, and the accounts give no shell. The board's owner can switch it off there.
+
 ## Phases
 
 **Phase 1: foundation (end to end).**

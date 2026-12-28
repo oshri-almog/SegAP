@@ -67,6 +67,8 @@ answer headers: see [node.http](#nodehttp-relay-an-http-call-to-a-halowrouter-bo
 HaLowRouter unit's tunnel: see [Tunnels](#tunnels-cap-nodetunnel)), `"node.confirm"` (the agent holds confirms the
 server signed in advance: see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)) and `"node.blob"` (firmware
 images handed to the agent in pieces: see [Firmware images from the server](#firmware-images-from-the-server-cap-nodeblob)).
+A Linux board adds `"linux"`, `linuxUsers` and, while it takes passwords, `"linux.passwd"`: see
+[Passwords on a Linux board](#passwords-on-a-linux-board-cap-linuxpasswd).
 
 `configRev`: lowercase hex SHA-256 of the app's `config.json` text as `ConfigStore.toJson(config).toString()`
 (no indentation). The server compares it with its latest revision and fetches the config when they differ. It
@@ -142,6 +144,7 @@ parent (API.md, Nodes).
 | `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
 | `node.confirm.delivered` | `armId`, `reason` (`"silent"`), `results`: the agent delivered an arm of pre-signed confirms because it had lost the server (see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)). Kept while offline and sent after the next `welcome` |
 | `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
+| `linux.users.changed` | `linuxUsers`: a Linux board's accounts, after a change on the board, or when it starts or stops taking passwords (see [Passwords on a Linux board](#passwords-on-a-linux-board-cap-linuxpasswd)). Not buffered: `hello` carries the same |
 
 ### server → agent: `req`, agent → server: `res`
 
@@ -611,3 +614,48 @@ enrollment) with the cap `tailscale-nodes`, for a network of its stored config t
 key is out per device, at most 6 an hour. After a timeout the server revokes the key 5 minutes later, so a login still
 running must finish within that. The error's `message` and `details` (problem strings, or nothing) are passed on to
 the admin with `tskey-…` and login links redacted; anything else in `details` is dropped.
+
+## Passwords on a Linux board (cap `linux.passwd`)
+
+A Linux board (segapd on Debian, e.g. a Raspberry Pi) is a router on the wire: `platform` `"openwrt"`, its own `model`, `os`
+and `arch`, the router's capabilities and `"linux"`. SegAP has two accounts of its own there: `segapduser` (the board's web
+page and SegAP on its USB console) and `segapmanaguser` (the management server on the board, console only). Neither opens a
+shell. The server can set their passwords; phones and OpenWrt routers never announce the capability and never get the request.
+
+**Report**, in every `hello` and in the event `linux.users.changed`, never with a hash:
+
+```json
+"linuxUsers": { "record": "6f1c…",
+  "segapduser": { "state": "set", "n": 3, "by": "server", "at": 1798980120000, "op": "2b0e…" },
+  "segapmanaguser": { "state": "missing", "n": 0 } }
+```
+
+- `state`: `set`, `none` (no password: the login is locked) or `missing` (the account isn't on the board).
+- `n`: the change number, one higher at every change, also one made with plain `passwd`. `record`: a random 128-bit number
+  (1-64 of `[A-Za-z0-9_-]`) made with the board's record. `n` counts only together with it, so a request can't match a
+  board installed anew or restored from an image.
+- `by`: who changed it last: `board` (its command line), `web`, `console` or `server`. `at`: epoch ms by the board's clock (shown,
+  never relied on). `op`: the server's request that did it.
+- `refused`: why the board takes no password from this server; left out when it does. `off`: its owner switched it off. `http`: it
+  reaches the server without HTTPS, and the server doesn't run on the board itself (a loopback address or one of its own).
+  `helper`: its root helper doesn't run; `state` is then left out, and what the board said before still stands.
+- The board announces `linux.passwd` while at least one account has no `refused`. Without it the server sends nothing. The event
+  moves the capability of the connection the same way.
+- A report the server can't read is ignored; it never costs the board its connection.
+
+**Request** `linux.passwd.set` `{ "user", "hash", "op", "record", "ifN" }` (the server waits 30 s) → `{ "linuxUsers": … }`, the new report.
+
+- `hash`: exactly `$6$rounds=<5000-200000>$<8-16 characters>$<86 characters>` (SHA-512-crypt); anything else is `invalid`. It never
+  goes into a log, an error or a report.
+- `record` and `ifN`: the state the request replaces. If the board is past it, or doesn't have the account, it answers `conflict` and
+  changes nothing. This stops a replay, a database restored from a backup and a lost race, without relying on the board's clock.
+- A request whose `op` the account already reports was carried out: it is answered with the report, not done again.
+- `forbidden`: the board takes no passwords from this server. `unavailable`: the helper doesn't run. `conflict`, `forbidden` and
+  `unavailable` carry the report in `details` as `{ "linuxUsers": … }`.
+
+What the server does: it makes the hash when it gets the password and forgets the password; the hash is stored encrypted and
+only until the board has it, at most 7 days. It is not in the enrollment's answer: an older agent would drop it without a word. That
+protects against old agents, not against a stolen code: whoever uses a code first also makes the first connection and gets the hash.
+After a lost answer the next report tells by `op` whether the request arrived; if not, it is sent again. A request overtaken by a
+change on the board is dropped, and an admin decides. After `unavailable`, `busy` or a timeout the server asks again every minute;
+any other refusal ends the request, and the board's message is not kept.

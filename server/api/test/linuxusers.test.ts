@@ -6,13 +6,17 @@
  * audit log, the server's log, the database or any answer but the one that made it.
  * Made-up passwords only.
  */
+import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LinuxBoardView, LinuxPasswordsResult, LinuxUser, LinuxUserView } from "@segap/shared";
 import { SimAgent, type SimOptions } from "../../tools/agent-sim/src/sim.js";
 import { decrypt, encrypt } from "../src/crypto.js";
+import { migrate } from "../src/migrate.js";
 import { sweepLinuxUsers } from "../src/services/linuxusers.js";
 import { sha512crypt } from "../src/shacrypt.js";
-import { sleep, startServer, waitFor, type TestServer } from "./harness.js";
+import { createTestDb, MIGRATIONS, sleep, startServer, waitFor, type TestServer } from "./harness.js";
 
 let t: TestServer;
 const sims: SimAgent[] = [];
@@ -442,6 +446,26 @@ describe("everything else", () => {
     expect(await row(b.id)).toBeUndefined();
     expect((await call("GET", `/api/v1/devices/${b.id}/linux-passwords`)).status).toBe(404);
     expect((await call("GET", API)).json.boards.map((x: LinuxBoardView) => x.deviceName)).not.toContain("Pi gone");
+  });
+
+  it("migrates a database in use without changing its rows", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "segap-mig-"));
+    for (const f of (await readdir(MIGRATIONS)).filter((n) => n < "021")) await copyFile(join(MIGRATIONS, f), join(dir, f));
+    const tdb = await createTestDb("linuxmig", dir);
+    try {
+      await tdb.db.query("INSERT INTO devices (name, platform, caps) VALUES ('A phone', 'android', '{config}'), ('A router', 'openwrt', '{config,openwrt}')");
+      await tdb.db.query("INSERT INTO enrollments (code_hash, name, expires_at, kind) VALUES ('\\x01', 'open', now() + interval '1 hour', 'router')");
+      const rows = async (table: string) => (await tdb.db.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
+      const before = { devices: await rows("devices"), enrollments: await rows("enrollments") };
+      expect(await migrate(tdb.db, MIGRATIONS)).toEqual(["021_linux_users.sql"]);
+      expect(await rows("devices")).toEqual(before.devices);
+      expect(await rows("enrollments")).toEqual(before.enrollments.map((e) => ({ ...e, linux_users: null })));
+      // a hash can't be stored for a request that doesn't wait for its board
+      await expect(tdb.db.query("INSERT INTO device_linux_users (device_id, user_name, req_hash) SELECT id, 'segapduser', 'v1:x' FROM devices LIMIT 1")).rejects.toThrow(/check constraint/);
+    } finally {
+      await tdb.drop();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("connects a board whose report can't be read", async () => {
