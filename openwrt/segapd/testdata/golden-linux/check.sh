@@ -55,7 +55,8 @@ parses() { # the config is good when hostapd got as far as asking for the interf
   ! grep -qE "errors? found in configuration file|Failed to set up interface with" "$W/hostapd.log" && grep -q "Could not read interface segap-.* flags: No such device" "$W/hostapd.log"
 }
 passwords() { # the access point comes up with the "none" driver: every line of the password list was read
-  sed 's/^driver=.*/driver=none/' "$1" >"$W/none.conf"
+  # Without a radio there is no country to set and no channel.
+  sed 's/^driver=.*/driver=none/; /^\(country_code\|ieee80211\|hw_mode\|channel\|ht_\|vht_\)/d' "$1" >"$W/none.conf"
   timeout -s INT 3 hostapd "$W/none.conf" >"$W/none.log" 2>&1
   grep -q "AP-ENABLED" "$W/none.log" && ! grep -qE "Invalid|not readable|not found|Unrecognized" "$W/none.log"
 }

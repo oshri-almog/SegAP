@@ -134,9 +134,13 @@ func TestUnknownIsAProblem(t *testing.T) {
 		"wifi-station":       add("wifi-station", "", opt("mac", "02:00:00:00:00:09")),
 		"wireless section":   func(p *render.Plan) { p.Wireless = append(p.Wireless, sec("wireless", "x", "wifi-iface")) },
 		"dnsmasq line":       func(p *render.Plan) { p.Dnsmasq += "dhcp-script=/bin/true\n" },
-		"radio option":       func(p *render.Plan) { p.RadioOpts = append(p.RadioOpts, render.RadioOpt{Radio: "wlan1", Option: "noscan", Value: "1"}) },
-		"radio mode":         func(p *render.Plan) { p.RadioOpts = append(p.RadioOpts, render.RadioOpt{Radio: "wlan1", Option: "htmode", Value: "EHT320"}) },
-		"radio":              func(p *render.Plan) { p.Bands[0].Radio = "wlan7" },
+		"radio option": func(p *render.Plan) {
+			p.RadioOpts = append(p.RadioOpts, render.RadioOpt{Radio: "wlan1", Option: "noscan", Value: "1"})
+		},
+		"radio mode": func(p *render.Plan) {
+			p.RadioOpts = append(p.RadioOpts, render.RadioOpt{Radio: "wlan1", Option: "htmode", Value: "EHT320"})
+		},
+		"radio": func(p *render.Plan) { p.Bands[0].Radio = "wlan7" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, si, o := golden(t, "vlan")
