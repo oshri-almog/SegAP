@@ -33,6 +33,7 @@ check() {
 	[ -z "$miss" ] || die "Missing programs: apt install$miss"
 	[ -n "$(ls /sys/class/udc 2>/dev/null)" ] || die "This board has no USB device port that is switched on."
 	ours || die "$PROG is a whole SegAP: its package brings the USB port along. Nothing to test here."
+	chmod 755 "$HERE/segapd"
 	"$HERE/segapd" version >/dev/null 2>&1 || die "The program doesn't run on this board (wrong processor type?)."
 	! systemctl is-enabled --quiet segap-usbport.service 2>/dev/null || echo "Installed and kept already."
 	echo "Ready."

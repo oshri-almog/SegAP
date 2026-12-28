@@ -1,6 +1,7 @@
 package usbport
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,6 +163,36 @@ echo "GOT ip=$ip router=$router dns=$dns lease=$lease"
 	r.must(r.p.Down())
 	if out := r.sh("nft list tables"); out != "" {
 		t.Error(out)
+	}
+}
+
+// TestRealWatcher: the watcher tells systemd that it runs, goes on doing so, and ends when it is told.
+func TestRealWatcher(t *testing.T) {
+	if os.Getenv("SEGAP_USBPORT_REAL") == "" {
+		t.Skip("only in test/linux/usbport/container.sh")
+	}
+	_ = os.RemoveAll("/run/segap")
+	sock := t.TempDir() + "/notify"
+	l, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c := exec.Command("/usr/sbin/segapd", "usbport", "watch")
+	c.Env = append(os.Environ(), "NOTIFY_SOCKET="+sock)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"READY=1", "WATCHDOG=1", "WATCHDOG=1", "WATCHDOG=1"} {
+		b := make([]byte, 64)
+		_ = l.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if n, err := l.Read(b); err != nil || string(b[:n]) != want {
+			t.Errorf("%q %v, want %s", b[:n], err, want)
+		}
+	}
+	_ = c.Process.Signal(syscall.SIGTERM)
+	if err := c.Wait(); err != nil {
+		t.Error(err)
 	}
 }
 
