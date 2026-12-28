@@ -26,8 +26,8 @@ import {
   validateProfileName,
   validateSsid,
 } from "../../../lib/phoneConfig";
-import { Hint } from "../../../components/common";
-import { type EditorProps, SectionLabel, SwitchRow } from "./shared";
+import { Hint } from "../../../components/basics";
+import { type EditorProps, SectionLabel, SwitchRow, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
 function channelFrequency(ch: number): number {
@@ -90,7 +90,11 @@ const WIDTH_CHOICES = [
   { value: "80", label: "80 MHz" },
 ];
 
-export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, managed }: EditorProps & { auto24?: boolean }) {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, bothBands = true, managed, ownPage = false, ...p }: EditorProps & {
+  auto24?: boolean;
+  /** Router: it has a radio for each band. Without, "Both" is offered only where a profile has it already. */
+  bothBands?: boolean;
+}) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
@@ -106,7 +110,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   const on24 = !router ? !profile.band5 : bands.includes("2g");
   const on5 = !router ? profile.band5 : bands.includes("5g");
   const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
-  const noun = router ? "router" : "phone";
+  const offerBoth = bothBands || bandValue === "both";
+  const noun = nounOf({ router, ...p });
 
   const remove = () =>
     modals.openConfirmModal({
@@ -163,8 +168,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Group>
         <Hint>
           A profile holds the hotspot settings below: Wi-Fi name, {router ? "bands, channels" : "channel"}, max devices, radio settings
-          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles. The profile in use is chosen on the
-          Overview tab.
+          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles.
+          {ownPage ? "" : " The profile in use is chosen on the Overview tab."}
         </Hint>
       </Paper>
 
@@ -175,8 +180,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       </Group>
       {locked && !readOnlyAll && (
         <Text size="xs" c="dimmed">
-          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set (Global config); the profile in use is still chosen on the
-          Overview tab.
+          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set{ownPage ? " on the management server." : " (Global config); the profile in use is still chosen on the Overview tab."}
         </Text>
       )}
 
@@ -196,12 +200,12 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           <SegmentedControl
             value={bandValue}
             onChange={(v) => edit({ bands: v === "both" ? ["2g", "5g"] : [v] })}
-            data={BAND_CHOICES}
+            data={BAND_CHOICES.filter((b) => b.value !== "both" || offerBoth)}
             disabled={readOnly}
             w="fit-content"
             aria-label="Bands"
           />
-          <Hint>The router runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).</Hint>
+          <Hint>{offerBoth ? `The ${noun} runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).` : `Both bands at once need a second radio on the ${noun}.`}</Hint>
         </>
       ) : (
         <>
@@ -273,7 +277,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
               ? `Auto: the ${noun} picks a quiet channel when the hotspot starts.`
               : `Channel ${profile.channel} · ${channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.`}{" "}
             {profile.keepWidth24
-              ? router ? "The radio keeps the width the router is set to." : "The phone uses its usual 20 MHz."
+              ? router ? `The radio keeps the width the ${noun} is set to.` : "The phone uses its usual 20 MHz."
               : profile.bandwidth40
                 ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
                 : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}
@@ -375,7 +379,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       )}
       <Hint>
         {inUse
-          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the ${router ? "router" : "app"} (a running hotspot restarts when needed).`
+          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the ${router ? noun : "app"} (a running hotspot restarts when needed).`
           : `"${profile.name}" isn't in use: saving changes nothing now.`}
       </Hint>
 
@@ -385,7 +389,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           title={naming === "new" ? "New profile" : "Rename profile"}
           initial={naming === "new" ? `Profile ${synced.profiles.length + 1}` : profile.name}
           others={synced.profiles.filter((p) => naming === "new" || p.id !== profile.id).map((p) => p.name)}
-          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use: choose that on the Overview tab.` : undefined}
+          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use${ownPage ? "" : ": choose that on the Overview tab"}.` : undefined}
           onClose={() => setNaming(null)}
           onSubmit={(name) => {
             if (naming === "new") {
