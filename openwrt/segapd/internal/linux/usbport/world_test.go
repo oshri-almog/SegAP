@@ -162,7 +162,7 @@ func (b *board) WriteFile(p string, data []byte) error {
 		if !b.dirs[path.Dir(p)] {
 			return &fs.PathError{Op: "open", Path: p, Err: fs.ErrNotExist}
 		}
-		if path.Dir(p) == ncmFunc && b.linked(ncmFunc) {
+		if path.Dir(p) == ncmFunc && b.linked(ncmFunc) || p == acmFunc+"/protocol" && b.linked(acmFunc) {
 			return &fs.PathError{Op: "write", Path: p, Err: syscall.EBUSY}
 		}
 		if p == gadget+"/UDC" {
@@ -295,8 +295,10 @@ func (b *board) exec(argv []string) error {
 		}
 	case strings.HasPrefix(line, "nft -f "):
 		b.guard = string(b.Files[argv[2]])
-	case line == "systemctl start "+unitWatch:
+	case line == "systemctl start "+unitWatch, line == "systemctl start --no-block "+unitWatch:
 		b.watching = true
+	case strings.HasPrefix(line, "systemctl stop ") && strings.Contains(line, unitWatch):
+		b.watching = false
 	}
 	return nil
 }

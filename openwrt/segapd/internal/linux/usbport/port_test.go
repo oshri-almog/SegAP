@@ -309,6 +309,44 @@ func TestSettingsWithoutARiskAreStoredAtOnce(t *testing.T) {
 	}
 }
 
+// Switching "Internet" changes what the host is offered: it asks anew only after a re-plug, which can cut somebody off.
+func TestInternetOffTakesTheGatewayBack(t *testing.T) {
+	b := newBoard(t)
+	b.Files[File] = []byte(`{"role":"lan"}`)
+	b.onward = true
+	b.must(b.p.Up())
+	conf := func() string { return string(b.Files[dnsmasqConf]) }
+	if !strings.Contains(conf(), "dhcp-option=3,192.168.198.1\n") || strings.Contains(conf(), "=121") {
+		t.Errorf("no gateway:\n%s", conf())
+	}
+	closed := with(Lan, func(c *Config) { c.Lan.Internet = false })
+	pd, err := b.p.Set(closed, ByUser)
+	if err != nil || pd == nil {
+		t.Fatal(pd, err)
+	}
+	b.run(5)
+	b.must(b.p.Keep())
+	if b.plugs != 2 || !strings.Contains(conf(), "dhcp-option=3\n") || !strings.Contains(conf(), "dhcp-option=6\n") ||
+		!strings.Contains(conf(), "dhcp-option=121,192.0.2.0/24,192.168.198.1\n") || !strings.Contains(conf(), ",10m\n") {
+		t.Errorf("%d plugs, the host would lose its own internet or not find the home network:\n%s", b.plugs, conf())
+	}
+	// The home network is another one now.
+	b.addrs = `[{"ifname":"eth0","addr_info":[{"local":"198.51.100.10","prefixlen":24}]}]`
+	b.routes = `[{"dst":"default","gateway":"198.51.100.1","dev":"eth0"},{"dst":"198.51.100.0/24","dev":"eth0"}]`
+	b.w.net = true
+	b.run(20)
+	if b.plugs != 2 || !strings.Contains(conf(), "dhcp-option=121,198.51.100.0/24,192.168.198.1\n") {
+		t.Errorf("%d plugs\n%s", b.plugs, conf())
+	}
+	closed.Lan.HomeNetwork = false
+	if pd, err := b.p.Set(closed, ByUser); err != nil || pd != nil {
+		t.Error(pd, err)
+	}
+	if strings.Contains(conf(), "=121") {
+		t.Errorf("a route to a closed network:\n%s", conf())
+	}
+}
+
 func TestChecks(t *testing.T) {
 	for name, c := range map[string]Config{
 		"role":         with("both"),
@@ -319,7 +357,13 @@ func TestChecks(t *testing.T) {
 		"prefer":       with(Wan, func(c *Config) { c.Wan.Prefer = "" }),
 		"no address":   with(Wan, func(c *Config) { c.Wan.DHCP = false }),
 		"gateway":      with(Wan, func(c *Config) { c.Wan.DHCP, c.Wan.IP, c.Wan.Gateway = false, "10.48.1.2", "10.49.1.1" }),
-		"dns":          with(Wan, func(c *Config) { c.Wan.DNS1 = "one.example" }),
+		"public wan": with(Wan, func(c *Config) {
+			c.Wan.DHCP, c.Wan.IP, c.Wan.Prefix, c.Wan.Gateway = false, "8.0.0.2", 24, "8.0.0.1"
+		}),
+		"wide wan": with(Wan, func(c *Config) {
+			c.Wan.DHCP, c.Wan.IP, c.Wan.Prefix, c.Wan.Gateway = false, "10.48.1.2", 8, "10.48.1.1"
+		}),
+		"dns": with(Wan, func(c *Config) { c.Wan.DNS1 = "one.example" }),
 	} {
 		if c.Check() == nil {
 			t.Errorf("%s: accepted", name)
@@ -372,6 +416,14 @@ func TestOffAlwaysWorks(t *testing.T) {
 	if n := b.p.Get().State.Notice; !strings.Contains(n, "10.55.0.2") || !strings.Contains(n, "works as Off") {
 		t.Error(n)
 	}
+	b.Files[File] = []byte(`{"role":"off"}`)
+	b.must(b.p.bringStored())
+	if _, err := b.p.Set(with(Off, func(c *Config) { c.HostMaySwitch = false }), ByUser); err != nil {
+		t.Errorf("a setting that is stored is reported as failed: %v", err)
+	}
+	if st := b.p.state(); st.Config.HostMaySwitch || !strings.Contains(st.Trouble, "10.55.0.2") {
+		t.Errorf("%+v", st)
+	}
 }
 
 func TestDownFreesTheConsoleFirst(t *testing.T) {
@@ -387,8 +439,14 @@ func TestDownFreesTheConsoleFirst(t *testing.T) {
 	if b.plugs != plugs {
 		t.Error("the watcher brought it back")
 	}
+	if b.watching {
+		t.Error("the watcher runs without a port")
+	}
 	b.must(b.p.Up())
 	b.role(Off, "10.55.0.1")
+	if !b.watching {
+		t.Error("up again, but nobody watches: systemd doesn't start the watcher in a restart of the unit")
+	}
 
 	b.p.FreeTTY = func(string) string { return "bash" }
 	if err := b.p.Down(); err == nil || !b.dirs[acmFunc] {

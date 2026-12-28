@@ -3,8 +3,10 @@ package usbport
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -64,19 +66,63 @@ func bindTo(c *net.UDPConn, dev string) error {
 	return errors.Join(err, e)
 }
 
+// apart runs this command again in a session of its own, when it was typed on a terminal: `down` ends every program on the
+// console, which can be the shell it was typed in, a sudo around it (which takes its command along) and the command itself.
+// again is false when this is the process to do the work.
+func apart(tty string) (again bool, err error) {
+	on := ttyOf("self") != 0
+	for fd := 0; fd < 3; fd++ {
+		to, _ := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+		on = on || to == tty
+	}
+	if !on {
+		// Whoever reads the output may be gone before the work is done.
+		signal.Ignore(syscall.SIGPIPE, syscall.SIGHUP)
+		return false, nil
+	}
+	// The output comes through a pipe: the new process must not have the terminal open.
+	out := struct{ io.Writer }{os.Stderr}
+	c := &exec.Cmd{Path: "/proc/self/exe", Args: os.Args, Stdout: out, Stderr: out, SysProcAttr: &syscall.SysProcAttr{Setsid: true}}
+	if err := c.Run(); err != nil {
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			return true, errTold
+		}
+		return true, err
+	}
+	return true, nil
+}
+
+// ttyOf is the number of a process's controlling terminal, 0 for none.
+func ttyOf(pid string) uint64 {
+	data, _ := os.ReadFile("/proc/" + pid + "/stat")
+	// "<pid> (<name, with anything in it>) <state> <parent> <group> <session> <tty> ..."
+	f := strings.Fields(string(data[strings.LastIndexByte(string(data), ')')+1:]))
+	if len(f) < 5 {
+		return 0
+	}
+	n, _ := strconv.ParseInt(f[4], 10, 64)
+	return uint64(uint32(n))
+}
+
 // freeTTY ends the programs that have path open, a shell somebody left logged in among them, and says who stays.
 func freeTTY(path string) string {
+	var tty syscall.Stat_t
+	_ = syscall.Stat(path, &tty)
+	holds := func(pid, to string) bool {
+		return to == path || to == "/dev/tty" && tty.Rdev != 0 && ttyOf(pid) == uint64(tty.Rdev)
+	}
 	for i := 0; ; i++ {
 		var who []string
 		dirs, _ := filepath.Glob("/proc/[0-9]*/fd")
 		for _, d := range dirs {
 			fds, _ := os.ReadDir(d)
 			for _, fd := range fds {
-				if to, err := os.Readlink(d + "/" + fd.Name()); err == nil && to == path {
-					pid, _ := strconv.Atoi(strings.Split(d, "/")[2])
-					if pid != os.Getpid() {
-						name, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
-						who = append(who, strings.TrimSpace(string(name)))
+				to, err := os.Readlink(d + "/" + fd.Name())
+				if num := strings.Split(d, "/")[2]; err == nil && holds(num, to) {
+					pid, _ := strconv.Atoi(num)
+					name, _ := os.ReadFile("/proc/" + num + "/comm")
+					who = append(who, strings.TrimSpace(string(name)))
+					if pid != os.Getpid() { // it can't free itself, but must not say that it is free
 						_ = syscall.Kill(pid, map[bool]syscall.Signal{true: syscall.SIGHUP, false: syscall.SIGKILL}[i == 0])
 					}
 					break

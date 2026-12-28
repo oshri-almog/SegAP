@@ -73,6 +73,9 @@ type LanConfig struct {
 	CanReach     []string `json:"canReach"` // ids of SegAP networks
 }
 
+// gateway: the board offers itself as the way to the internet.
+func (l LanConfig) gateway() bool { return l.OfferGateway && l.Internet }
+
 // WanConfig is the role wan.
 type WanConfig struct {
 	DHCP    bool   `json:"dhcp"`
@@ -192,16 +195,15 @@ func (c Config) Check() error {
 		return errors.New("prefer must be last or first")
 	}
 	if !w.DHCP {
-		if w.Prefix < 8 || w.Prefix > 30 {
-			return errors.New("the subnet size for WAN must be 8 to 30")
-		}
 		ip, ok := config.ParseIPv4(w.IP)
 		gw, gok := config.ParseIPv4(w.Gateway)
 		switch {
 		case !ok || !gok:
 			return errors.New("WAN without DHCP needs the board's address and the gateway")
-		case !hostAddress(ip, w.Prefix) || !hostAddress(gw, w.Prefix):
-			return errors.New("the address or the gateway for WAN can't be used by a device")
+		case checkWan(ip, w.Prefix) != nil:
+			return checkWan(ip, w.Prefix)
+		case !hostAddress(gw, w.Prefix):
+			return errors.New("the gateway for WAN can't be used by a device")
 		case ip == gw || !config.InSubnet(gw, ip, w.Prefix):
 			return errors.New("the gateway for WAN must be another address in the same subnet")
 		}
@@ -218,6 +220,21 @@ func hostAddress(ip uint32, prefix int) bool {
 	return ip>>24 != 0 && ip>>24 != 127 && ip>>28 < 14 && ip != config.Network(ip, prefix) && ip != config.Broadcast(ip, prefix)
 }
 
+// checkWan says why the board doesn't take ip/prefix as its address in the role wan. The cable's subnet gets a route, which
+// goes before the default route of the board's other connections whatever its metric is. A wide or a public network would
+// draw their traffic onto the cable.
+func checkWan(ip uint32, prefix int) error {
+	switch {
+	case prefix < 16 || prefix > 30:
+		return errors.New("the subnet size for WAN must be 16 to 30")
+	case !config.IsPrivate(ip) && ip>>22 != 100<<2|1 && ip>>16 != 169<<8|254: // and 100.64.0.0/10, 169.254.0.0/16
+		return errors.New("the address for WAN must be a private one like 192.168.137.2")
+	case !hostAddress(ip, prefix):
+		return errors.New("the address for WAN can't be used by a device")
+	}
+	return nil
+}
+
 // needsConfirm: going from c to n changes how the board can be reached. Everything else is stored at once.
 func (c Config) needsConfirm(n Config) bool {
 	reach := func(x Config) Config {
@@ -226,7 +243,7 @@ func (c Config) needsConfirm(n Config) bool {
 		case Off:
 			r.Manage = false // SSH always is open there
 		case Lan:
-			r.Lan = LanConfig{IP: x.Lan.IP, OfferGateway: x.Lan.OfferGateway}
+			r.Lan = LanConfig{IP: x.Lan.IP, OfferGateway: x.Lan.gateway()}
 		case Wan:
 			if r.Wan = x.Wan; x.Wan.DHCP {
 				r.Wan = WanConfig{DHCP: true, DNS1: x.Wan.DNS1, DNS2: x.Wan.DNS2, Prefer: x.Wan.Prefer}

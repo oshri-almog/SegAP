@@ -32,13 +32,18 @@ func Main(args []string, version string) int {
 			fmt.Fprint(os.Stderr, usage)
 			return 2
 		}
-		fmt.Fprintln(os.Stderr, "segapd usbport:", err)
+		if !errors.Is(err, errTold) {
+			fmt.Fprintln(os.Stderr, "segapd usbport:", err)
+		}
 		return 1
 	}
 	return 0
 }
 
-var errUsage = errors.New("usage")
+var (
+	errUsage = errors.New("usage")
+	errTold  = errors.New("the command has said it itself")
+)
 
 func (p *Port) command(args []string) error {
 	if len(args) == 0 {
@@ -79,6 +84,9 @@ func (p *Port) command(args []string) error {
 	case "up":
 		return p.Up()
 	case "down":
+		if again, err := apart(consoleTTY); again {
+			return err
+		}
 		return p.Down()
 	case "keep":
 		return p.Keep()

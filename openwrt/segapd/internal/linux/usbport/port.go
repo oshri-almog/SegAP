@@ -46,6 +46,9 @@ type State struct {
 	Board   string `json:"board"`   // the two ends' MACs
 	Host    string `json:"host"`
 	Trouble string `json:"trouble"` // why it doesn't work as the settings say
+
+	Ways    []string `json:"ways,omitempty"`    // lan without internet: the networks the host gets a route to
+	Blocked *wan     `json:"blocked,omitempty"` // wan: the address that waits until its network is free
 }
 
 func (p *Port) state() *State {
@@ -113,6 +116,11 @@ func (p *Port) plan(c Config, id identity, now *State) (*State, error) {
 		}
 	case Lan:
 		st.Onward = p.onwardThere()
+		if !c.Lan.Internet {
+			if st.Ways, err = p.ways(c.Lan, used); err != nil {
+				return nil, err
+			}
+		}
 	case Wan:
 		if w := c.Wan; !w.DHCP {
 			st.Address, st.Prefix, st.Gateway = w.IP, w.Prefix, w.Gateway
@@ -132,7 +140,7 @@ func sameLink(a, b *State) bool {
 		return a.Config.Wan == b.Config.Wan
 	}
 	return a.Address == b.Address && a.Prefix == b.Prefix &&
-		(a.Role != Lan || a.Config.Lan.OfferGateway == b.Config.Lan.OfferGateway) // the host asks anew after a re-plug
+		(a.Role != Lan || a.Config.Lan.gateway() == b.Config.Lan.gateway()) // the host asks anew after a re-plug
 }
 
 // bring puts the port into the role of c. The guard is loaded before the new device is on the cable.
@@ -156,12 +164,13 @@ func (p *Port) bring(c Config) error {
 	if sameLink(now, st) {
 		if st.Role == Wan {
 			st.Address, st.Prefix, st.Gateway, st.Up, st.Trouble = now.Address, now.Prefix, now.Gateway, now.Up, now.Trouble
+			st.Blocked = now.Blocked
 		}
 		if err := p.loadGuard(st); err != nil {
 			return err
 		}
 		if st.Role != Wan && st.Address != "" {
-			if err := p.startServer(st); err != nil {
+			if err := p.serve(st); err != nil {
 				return err
 			}
 		}
@@ -198,13 +207,8 @@ func (p *Port) bring(c Config) error {
 		if err := p.address(st.Address, st.Prefix); err != nil {
 			return err
 		}
-		if err := p.startServer(st); err != nil && st.Role == Lan {
+		if err := p.serve(st); err != nil {
 			return err
-		} else if err != nil {
-			// Off is the last way in: it works for somebody who sets the address by hand.
-			p.warn(err)
-			st.Trouble = strings.TrimSpace(st.Trouble + " The connected computer gets no address: " + sentence(err) +
-				" Give it 10.55.0.2 with the mask 255.255.255.240, or use the console.")
 		}
 	}
 	if err := p.saveState(st); err != nil {
@@ -219,6 +223,18 @@ func (p *Port) bring(c Config) error {
 		return p.Sys.Exec("systemctl", "restart", unitClient)
 	}
 	return p.setWan(st, &fixed)
+}
+
+// serve starts the DHCP server. Off works without it, too: it is the last way in, for somebody who sets the address by hand.
+func (p *Port) serve(st *State) error {
+	err := p.startServer(st)
+	if err == nil || st.Role == Lan {
+		return err
+	}
+	p.warn(err)
+	st.Trouble = strings.TrimSpace(st.Trouble + " The connected computer gets no address: " + sentence(err) +
+		" Give it 10.55.0.2 with the mask 255.255.255.240, or use the console.")
+	return nil
 }
 
 // programs says which one is missing for c.
@@ -268,6 +284,9 @@ func (p *Port) Up() error {
 	}
 	defer unlock()
 	_ = p.Sys.Remove(downFile)
+	// The unit's Wants= isn't enough: in a restart of the unit, systemd sees the watcher that Down is about to stop and
+	// plans no start. (--no-block: the watcher is ordered after the unit that runs this.)
+	p.warn(p.Sys.Exec("systemctl", "start", "--no-block", unitWatch))
 	if pd := loadPending(p.Sys); pd != nil && !pd.Undo {
 		return nil // a change is under way, the watcher does the rest
 	}

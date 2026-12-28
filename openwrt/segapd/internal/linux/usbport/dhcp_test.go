@@ -20,6 +20,12 @@ func TestLease(t *testing.T) {
 		{map[string]string{"ip": "0.0.0.0", "mask": "24"}, "", "", 0, ""},
 		{map[string]string{"ip": "10.0.0.5", "mask": "0"}, "", "", 0, ""},
 		{map[string]string{"ip": "10.0.0.5; reboot", "mask": "24"}, "", "", 0, ""},
+		{map[string]string{"ip": "100.64.0.5", "mask": "24"}, "100.64.0.5", "", 24, ""},
+		// They would draw the traffic of the board's other connections onto the cable.
+		{map[string]string{"ip": "192.0.2.2", "subnet": "128.0.0.0"}, "", "", 0, ""},
+		{map[string]string{"ip": "10.0.0.5", "mask": "8"}, "", "", 0, ""},
+		{map[string]string{"ip": "8.8.8.5", "mask": "24"}, "", "", 0, ""},
+		{map[string]string{"ip": "192.168.1.1", "mask": "32"}, "", "", 0, ""},
 	} {
 		w, err := leaseOf(func(k string) string { return c.env[k] })
 		if (err != nil) != (c.ip == "") || w.IP != c.ip || w.Gateway != c.gw || w.Prefix != c.prefix || strings.Join(w.DNS, " ") != c.dns {
@@ -47,11 +53,7 @@ func TestLeaseComesAndGoes(t *testing.T) {
 		t.Errorf("no DNS: %q", got)
 	}
 	b.Reset()
-	b.addrs = `[{"ifname":"eth0","addr_info":[{"local":"192.168.137.9","prefixlen":24}]}]`
 	b.must(b.p.DHCPEvent("renew", get))
-	if n := b.p.Get().State.Notice; !strings.Contains(n, "overlaps 192.168.137.0/24 on eth0") {
-		t.Error(n)
-	}
 	if b.HasCall("ip -4 addr flush") {
 		t.Error("a renewed lease must not end the connections")
 	}
@@ -70,6 +72,63 @@ func TestLeaseComesAndGoes(t *testing.T) {
 	b.must(b.p.bringStored())
 	b.must(b.p.DHCPEvent("bound", get))
 	b.role(Off, "10.55.0.1")
+}
+
+// The device on the cable may choose WAN and its own addresses. It must not get what goes over the board's other links.
+func TestWanTakesNothingFromTheOtherLinks(t *testing.T) {
+	b := newBoard(t)
+	b.must(b.p.Up())
+	free := b.addrs
+	b.addrs = `[{"ifname":"eth0","addr_info":[{"local":"192.168.8.20","prefixlen":24}]}]`
+	_, err := b.p.Set(with(Wan), ByHost)
+	b.must(err)
+	b.run(5)
+	b.Reset()
+	event := func(env map[string]string) { b.must(b.p.DHCPEvent("bound", func(k string) string { return env[k] })) }
+	small := map[string]string{"ip": "192.168.8.2", "mask": "30", "router": "192.168.8.1"} // the home router's address
+	b.answers["192.168.8.1"] = true
+	for _, env := range []map[string]string{small, {"ip": "192.0.2.2", "subnet": "128.0.0.0", "router": "192.0.2.1"}} {
+		event(env)
+		b.role(Wan, "")
+		if n := b.p.Get().State.Notice; !strings.Contains(n, "in use already: 192.168.8.0/24 on eth0") && !strings.Contains(n, "subnet size") {
+			t.Error(n)
+		}
+	}
+	event(small)
+	b.run(100)
+	if b.HasCall("ip -4 route replace 192.") || b.HasCall("ip -4 route replace 128.") || b.HasCall("ip -4 route replace default") {
+		t.Error(b.Changes())
+	}
+	b.role(Off, "10.55.0.1") // it proves nothing, so the change goes back
+	if n := b.p.Get().State.Notice; !strings.Contains(n, "was undone") || !strings.Contains(n, "in use already") {
+		t.Error(n)
+	}
+
+	// The other link comes after the lease, and goes again.
+	b.addrs = free
+	b.Files[File] = []byte(`{"role":"wan"}`)
+	b.must(b.p.bringStored())
+	event(small)
+	b.role(Wan, "192.168.8.2")
+	b.addrs, b.w.net = `[{"ifname":"eth0","addr_info":[{"local":"192.168.8.20","prefixlen":24}]}]`, true
+	b.run(6)
+	b.role(Wan, "")
+	b.addrs, b.w.net = free, true
+	b.Reset()
+	b.run(6)
+	b.role(Wan, "192.168.8.2")
+	if !b.HasCall("ip -4 route replace default via 192.168.8.1 dev usbotg0") {
+		t.Error("no way to the internet after that")
+	}
+
+	// A fixed address that is stored, at boot.
+	b.Files[File] = []byte(`{"role":"wan","wan":{"dhcp":false,"ip":"10.48.1.2","gateway":"10.48.1.1"}}`)
+	b.addrs = `[{"ifname":"wlan0","addr_info":[{"local":"10.48.1.77","prefixlen":24}]}]`
+	b.reboot()
+	b.role(Wan, "")
+	b.addrs, b.w.net = free, true
+	b.run(6)
+	b.role(Wan, "10.48.1.2")
 }
 
 func TestDNS(t *testing.T) {

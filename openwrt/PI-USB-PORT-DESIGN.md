@@ -74,8 +74,9 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
 1. Check it, and refuse it while a settings change waits for its confirm or the connection guard's window is open.
 2. Save the pending note, make sure that the watcher (`segap-usbport-watch.service`) runs, and answer the caller. The watcher
    waits 2 s so the answer gets out, then re-plugs in the new role. Without a running watcher nothing changes.
-   What doesn't touch how the board is reached (internet, home network, networks to reach, `hostMaySwitch`, the settings of a
-   role that isn't in use) is stored at once, without a confirm.
+   What doesn't touch how the board is reached (home network, networks to reach, `hostMaySwitch`, the settings of a role that
+   isn't in use) is stored at once, without a confirm. Switching `internet` in LAN does need one while the gateway is
+   offered: the host learns of the gateway only by a re-plug.
 3. Wait for a confirm:
 
 | Started from | Kept when | Otherwise |
@@ -99,6 +100,9 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
 - **Two boards on one host** share N in about 1 of 80 cases. The host's existing "move the board's subnet" fixes it (`usb/ops.go` `FreeOctet`, `usb/console.go:132`). The board accepts the same command.
 - **The host's own networks:** the board cannot see them. A SegAP host already detects the clash and offers the move. For other hosts, the page has the address field.
 - **WAN:** static 10.48.K.2 with gateway 10.48.K.1, written by a SegAP host as today (`usb/console.go:115-127`); DHCP for a PC, router or phone without SegAP.
+  Only private addresses with a subnet size of 16 to 30, and none in a network the board has elsewhere: a small or a very
+  wide network on USB would take over the traffic of the board's other connections, whatever its metric. Such an address
+  waits until the network is free.
 - **Off:** 10.55.0.1/28 on every board, so the address is always known. Two boards in Off on one host clash: use the console, or put one in LAN.
 
 ## 7. Firewall
@@ -119,7 +123,7 @@ Two layers that fail closed:
 | SSH | yes | if management is on | only from the host itself (its gateway address) or link-local |
 | Web page, 8443 | no | if management is on | only from the host itself |
 | Internet | no | if on (default) | – |
-| Home network behind the board | no | switch, open by default like the SegAP networks | – |
+| Home network behind the board | no | switch, open by default like the SegAP networks. With "Internet" off the host gets routes to it (DHCP option 121) instead of a gateway | – |
 | SegAP networks | no | only those ticked, none by default | never |
 
 - In WAN, a SegAP network with "May reach the home network" off cannot reach the host's subnet either. That follows from existing code, which adds the uplinks' subnets (`compile/firewall.go:94-110`).

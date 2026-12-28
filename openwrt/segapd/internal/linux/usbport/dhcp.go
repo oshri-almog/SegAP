@@ -26,7 +26,8 @@ var dnsmasqPaths = []string{"/usr/sbin/dnsmasq", "/sbin/dnsmasq"}
 
 // dnsmasqText is the port's own dnsmasq. In lan it gives the gateway and answers DNS only while the board really passes
 // the traffic on: a computer that took a dead gateway could lose the internet it has. Until then the lease is short, so
-// that the connected device asks again soon and learns of the way.
+// that the connected device asks again soon and learns of the way. With "Internet" switched off it gets routes to the
+// networks it may reach instead, and keeps its own gateway and DNS.
 func dnsmasqText(st *State) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
@@ -37,7 +38,9 @@ func dnsmasqText(st *State) string {
 		first, last, lease = net+strconv.Itoa(dhcpFirst), net+strconv.Itoa(dhcpLast), "2m"
 	}
 	if st.Onward {
-		lease = "120m"
+		if lease = "120m"; !st.Config.Lan.Internet {
+			lease = "10m" // the routes can change without a re-plug
+		}
 		line("port=%d", dnsPort)
 		line("resolv-file=/etc/resolv.conf")
 		line("no-hosts")
@@ -56,15 +59,22 @@ func dnsmasqText(st *State) string {
 	line("dhcp-authoritative")
 	line("dhcp-leasefile=%s", leaseFile)
 	line("dhcp-range=%s,%s,%s,%s", first, last, mask, lease)
-	if st.Onward && st.Config.Lan.OfferGateway {
+	if st.Onward && st.Config.Lan.gateway() {
 		line("dhcp-option=3,%s", st.Address)
 	} else {
 		line("dhcp-option=3") // none: the host keeps its own way to the internet
 	}
-	if st.Onward {
+	if st.Onward && st.Config.Lan.Internet {
 		line("dhcp-option=6,%s", st.Address)
 	} else {
 		line("dhcp-option=6")
+	}
+	if st.Onward && len(st.Ways) > 0 {
+		s := "dhcp-option=121"
+		for _, net := range st.Ways {
+			s += "," + net + "," + st.Address
+		}
+		line("%s", s)
 	}
 	return b.String()
 }
@@ -184,8 +194,11 @@ func leaseOf(env func(string) string) (wan, error) {
 	} else if m := env("subnet"); m != "" {
 		w.Prefix = prefixOf(m)
 	}
-	if !ok || w.Prefix < 1 || w.Prefix > 32 || w.Prefix < 31 && !hostAddress(ip, w.Prefix) {
-		return wan{}, fmt.Errorf("the lease has no usable address (%q)", env("ip"))
+	if !ok {
+		return wan{}, errors.New("it isn't one")
+	}
+	if err := checkWan(ip, w.Prefix); err != nil {
+		return wan{}, fmt.Errorf("%s/%d: %w", w.IP, w.Prefix, err)
 	}
 	if gw := first(env("router")); config.ValidIPv4(gw) && gw != w.IP {
 		w.Gateway = gw
@@ -233,14 +246,14 @@ func (p *Port) DHCPEvent(event string, env func(string) string) error {
 	case "bound", "renew":
 		w, err := leaseOf(env)
 		if err != nil {
-			return err
+			return p.dropWan(st, "The board doesn't take the address it got over USB: "+sentence(err), nil)
 		}
 		if cfg := st.Config.Wan; cfg.DNS1 != "" || cfg.DNS2 != "" {
 			w.DNS = servers(cfg)
 		}
 		return p.setWan(st, &w)
 	case "deconfig":
-		return p.setWan(st, nil)
+		return p.dropWan(st, "", nil)
 	}
 	return nil
 }
@@ -250,7 +263,7 @@ func overlap(n *network) string {
 	if n == nil {
 		return ""
 	}
-	return fmt.Sprintf("The network on USB overlaps %s. The other one goes first.", n)
+	return fmt.Sprintf("WAN is not connected, because the network on USB is in use already: %s.", n)
 }
 
 func servers(c WanConfig) []string {
@@ -275,30 +288,38 @@ func (c Config) metric() int {
 	return metricLast
 }
 
-// setWan gives the board its address in the role wan, or takes it away (nil).
+// dropWan takes the board's address in the role wan away, with the reason to show ("": none). blocked is an address that
+// the watcher sets as soon as its network is free.
+func (p *Port) dropWan(st *State, why string, blocked *wan) error {
+	if system.Exists(p.Sys, wanFile) || st.Address != "" {
+		if err := p.Sys.Exec("ip", "-4", "addr", "flush", "dev", Dev); err != nil {
+			return err
+		}
+		p.dropDNS()
+	}
+	_ = p.Sys.Remove(wanFile)
+	st.Address, st.Prefix, st.Gateway, st.Up, st.Trouble, st.Blocked = "", 0, "", false, why, blocked
+	return errors.Join(p.loadGuard(st), p.saveState(st))
+}
+
+// setWan gives the board its address in the role wan. Not one in a network that the board has elsewhere: the smaller of
+// the two would win, whatever the metric, and the home router's address could be on the cable then.
 func (p *Port) setWan(st *State, w *wan) error {
+	used, err := p.used()
+	if err != nil {
+		return err
+	}
+	if n := clash(w.IP, w.Prefix, used); n != nil {
+		return p.dropWan(st, overlap(n), w)
+	}
 	old := wan{}
 	had := readJSON(p.Sys, wanFile, &old)
-	if w == nil {
-		if had || st.Address != "" {
-			if err := p.Sys.Exec("ip", "-4", "addr", "flush", "dev", Dev); err != nil {
-				return err
-			}
-			p.dropDNS()
-		}
-		_ = p.Sys.Remove(wanFile)
-		st.Address, st.Prefix, st.Gateway, st.Up = "", 0, "", false
-		return errors.Join(p.loadGuard(st), p.saveState(st))
-	}
 	if had && (old.IP != w.IP || old.Prefix != w.Prefix) {
 		if err := p.Sys.Exec("ip", "-4", "addr", "flush", "dev", Dev); err != nil {
 			return err
 		}
 	}
-	st.Address, st.Prefix, st.Gateway, st.Trouble = w.IP, w.Prefix, w.Gateway, ""
-	if used, err := p.used(); err == nil {
-		st.Trouble = overlap(clash(w.IP, w.Prefix, used))
-	}
+	st.Address, st.Prefix, st.Gateway, st.Trouble, st.Blocked = w.IP, w.Prefix, w.Gateway, "", nil
 	// The gateway is in the firewall's table before anything can come from it.
 	if err := errors.Join(writeJSON(p.Sys, wanFile, w), p.loadGuard(st), p.address(w.IP, w.Prefix)); err != nil {
 		return err

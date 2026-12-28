@@ -46,14 +46,14 @@ func TestReal(t *testing.T) {
 	}
 	lease := func() string {
 		t.Helper()
-		out, _ := exec.Command("ip", "netns", "exec", "host", "udhcpc", "-n", "-q", "-f", "-t", "5", "-T", "1", "-i", "eth0", "-s", "/lease.sh").CombinedOutput()
+		out, _ := exec.Command("ip", "netns", "exec", "host", "udhcpc", "-n", "-q", "-f", "-t", "5", "-T", "1", "-O", "staticroutes", "-i", "eth0", "-s", "/lease.sh").CombinedOutput()
 		return string(out)
 	}
 	r.must(os.WriteFile("/lease.sh", []byte(`#!/bin/sh
 [ "$1" = bound ] || exit 0
 ip addr flush dev eth0; ip addr add "$ip/$mask" dev eth0
 [ -z "$router" ] || ip route replace default via "$router"
-echo "GOT ip=$ip router=$router dns=$dns lease=$lease"
+echo "GOT ip=$ip router=$router dns=$dns lease=$lease ways=$staticroutes"
 `), 0o755))
 
 	// Off: an address and SSH, nothing else.
@@ -103,6 +103,14 @@ echo "GOT ip=$ip router=$router dns=$dns lease=$lease"
 	time.Sleep(31 * time.Second)
 	tcp(false, "198.51.100.1", "80")
 	r.sh("nft delete table inet sgfw")
+
+	// "Internet" off: routes to the networks behind the board, no gateway.
+	st := *r.p.state()
+	st.Config.Lan.Internet, st.Ways = false, []string{"10.1.0.0/16", "198.51.100.0/24"}
+	r.must(r.p.startServer(&st))
+	r.wait("the routes", func() bool {
+		return strings.Contains(lease(), "router= dns= lease=600 ways=10.1.0.0/16 192.168.198.1 198.51.100.0/24 192.168.198.1\n")
+	})
 
 	// Without the table the kernel itself passes nothing on, and the watcher loads it again.
 	r.sh("nft flush ruleset")

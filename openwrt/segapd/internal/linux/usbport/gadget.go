@@ -140,11 +140,12 @@ func (p *Port) plug(udc string, id identity, board, host string) error {
 		func() error { return set(gadgetConf+"/strings/0x409", "configuration", "Console and network") },
 		func() error { return set(acmFunc) },
 		func() error {
-			// Not a modem: ModemManager on a Linux host would type into it. Older kernels don't have the setting.
-			if system.Exists(p.Sys, acmFunc+"/protocol") {
-				return p.write(acmFunc+"/protocol", "0")
+			// Not a modem: ModemManager on a Linux host would type into it. Older kernels don't have the setting, and
+			// none takes it (EBUSY) once the console is part of the device.
+			if _, err := p.Sys.Readlink(gadgetConf + "/acm.usb0"); err == nil || !system.Exists(p.Sys, acmFunc+"/protocol") {
+				return nil
 			}
-			return nil
+			return p.write(acmFunc+"/protocol", "0")
 		},
 		func() error { return p.link(acmFunc, gadgetConf+"/acm.usb0") },
 		func() error {

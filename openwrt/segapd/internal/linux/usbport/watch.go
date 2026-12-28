@@ -2,6 +2,7 @@ package usbport
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -171,6 +172,9 @@ func (w *watcher) pending(pd *Pending) bool {
 		if pd.Why == "" {
 			pd.Why = map[string]string{ByHost: "the connected device didn't use the new link", ByUser: "nobody pressed Keep in time"}[pd.By]
 			pd.Why = "The change to " + roleName(pd.To.Role) + " was undone: " + pd.Why + "."
+			if st := p.state(); st != nil && st.Trouble != "" {
+				pd.Why += " " + st.Trouble
+			}
 		}
 		w.goBack(pd)
 		return false
@@ -296,14 +300,12 @@ func (w *watcher) firewall(st *State, now float64) {
 	p.warn(p.saveState(st))
 }
 
-// networks: another interface has got the port's network, or gives it back; and the board's DNS over the cable.
+// networks: another interface has got the port's network, or gives it back; the networks the host gets a route to have
+// changed; and the board's DNS over the cable.
 func (w *watcher) networks(st *State, now float64) {
 	p := w.p
 	if st.Role == Wan {
-		lease := wan{}
-		if readJSON(p.Sys, wanFile, &lease) {
-			p.setDNS(st, lease.DNS)
-		}
+		w.wanNetwork(st)
 		return
 	}
 	id, err := p.identity()
@@ -315,7 +317,7 @@ func (w *watcher) networks(st *State, now float64) {
 	switch {
 	case err != nil:
 		p.warn(err)
-	case sameLink(st, next):
+	case sameLink(st, next) && slices.Equal(st.Ways, next.Ways):
 		w.differs = 0
 	case w.differs == 0:
 		w.differs = now
@@ -327,6 +329,30 @@ func (w *watcher) networks(st *State, now float64) {
 		err := p.bring(st.Config)
 		w.reset()
 		w.report(err)
+	}
+}
+
+// wanNetwork takes the address in wan away while another interface has its network, and sets it again after that.
+func (w *watcher) wanNetwork(st *State) {
+	p := w.p
+	have := wan{}
+	if st.Blocked != nil {
+		have = *st.Blocked
+	} else if !readJSON(p.Sys, wanFile, &have) {
+		return
+	}
+	used, err := p.used()
+	if err != nil {
+		p.warn(err)
+		return
+	}
+	if n := clash(have.IP, have.Prefix, used); (n != nil) != (st.Blocked != nil) {
+		if n != nil {
+			p.Logf("usb port: %s", overlap(n))
+		}
+		p.warn(p.setWan(st, &have))
+	} else if n == nil {
+		p.setDNS(st, have.DNS)
 	}
 }
 
