@@ -1826,14 +1826,14 @@ usb_pick() {
     usb_drv_unload
   fi
   kp_none=""; kp_why=""; kp_t=$(date +%s)
-  usb_wifi_driverless > $ST/driverless
   # Some adapters start anew when their driver is unloaded (at the last stop, say), and are away for 2 or 3 seconds.
+  # Others that are plugged in say nothing about it.
   kp_n=0
-  while [ -r $DRV/index ] && [ ! -s $ST/driverless ] && [ -z "$up_no" ] && [ $up_other = 0 ] && [ $kp_n -lt 4 ]; do
+  while [ -r $DRV/index ] && ! usb_drv_waits && [ $kp_n -lt 4 ]; do
     sleep 1; kp_n=$((kp_n + 1))
-    usb_free_names; usb_look && { rm -f $ST/driverless; return 0; }
-    usb_wifi_driverless > $ST/driverless
+    usb_free_names; usb_look && return 0
   done
+  usb_wifi_driverless > $ST/driverless
   while read -r kp_id kp_n <&3; do
     kp_l=$(usb_driver_for "$kp_id")
     [ -n "$kp_l" ] || { [ -n "$kp_none" ] || kp_none="${kp_n:+$kp_n, }$kp_id"; continue; }
@@ -1923,11 +1923,13 @@ kernel_release() { kr_r=$(cat $PROCSYS/kernel/osrelease 2>/dev/null); echo "${kr
 # Firmware: some adapters get their program from a file, which the kernel reads when their driver starts them. It looks
 # in /vendor/firmware, then in the folder that $FWP names. That is SegAP's only from right before such a driver is loaded
 # until the adapter has its interface, or the start gives up. $ST/fw_path holds "<boot id> <pid>" and the value from
-# before (a "." behind it) until that is back: whoever finds it after a killed start puts it back.
+# before (a "." behind it) until that is back: whoever finds it after a killed start puts it back. The start itself
+# knows the value (fs_set, fs_old), even if a stop or status has removed the note meanwhile.
 # The drivers keep the firmware in memory for "interface up" and the end of a sleep. Only an adapter that is plugged in
 # again (or had no power during the sleep) needs the file again, and it doesn't get it: it has no interface then, the
 # hotspot ends as for any unplugged adapter, and the next start loads the driver anew.
 FWP=$SYS/module/firmware_class/parameters/path
+fs_set=""
 NL='
 '
 
@@ -1937,12 +1939,14 @@ fw_path_ours() { [ "$fp_v" = "$DRV/fw" ] || [ "$fp_v" = "$ST/fw" ]; }
 # fw_path_write <value>: writing nothing at all would change nothing, so "empty" is one zero byte.
 fw_path_write() { { if [ -n "$1" ]; then printf '%s' "$1" > $FWP; else printf '\0' > $FWP; fi; } 2>/dev/null; }
 
-# fw_path_set <firmware>: the kernel finds these files from now on. If other drivers of the device have a folder there,
-# theirs are still found: ours is then $ST/fw, with links to both.
+# fw_path_set <firmware>: the kernel finds these files from now on. If the device has another folder there, ours is
+# $ST/fw, with links to both. (Only root can follow them: the kernel opens a firmware with the rights of the process that
+# caused the request, and $ST is closed to others. So the value goes back as early as possible: see usb_drv_try.)
 fw_path_set() {
   fw_path_back || return 1
   fw_path_now; fs_old=$fp_v; fs_d=$DRV/fw
   fw_path_ours && fs_old=""   # (left behind without a note)
+  [ -z "$fs_old" ] || log "this device's own firmware folder: $fs_old"
   case "$fs_old" in
     ""|/vendor/firmware|/vendor/firmware/) ;;   # (searched first anyway)
     *)
@@ -1955,8 +1959,11 @@ fw_path_set() {
       done
       for fs_f in $fs_l; do ln -s "$fs_old/$fs_f"/* "$ST/fw/$fs_f/" 2>/dev/null; done ;;   # (not over ours)
   esac
-  printf '%s\n' "$(this_boot) $$" "$fs_old." > $ST/fw_path || { rm -rf $ST/fw_path $ST/fw; return 1; }
+  # (Moved into place: a status may look at any time, and would take an empty note for an old one.)
+  printf '%s\n' "$(this_boot) $$" "$fs_old." > $ST/fw_path.new || { rm -rf $ST/fw_path.new $ST/fw; return 1; }
+  fs_set=1
   trap 'fw_path_back; exit 1' HUP INT TERM
+  mv $ST/fw_path.new $ST/fw_path
   fw_path_write "$fs_d"; fw_path_now
   [ "$fp_v" = "$fs_d" ] && return 0
   fw_path_back
@@ -1965,17 +1972,21 @@ fw_path_set() {
 
 # fw_path_back: the value from before, unless someone else has changed it since.
 fw_path_back() {
-  [ -f $ST/fw_path ] || return 0
-  read -r fo_b fo_p < $ST/fw_path
+  if [ -n "$fs_set" ]; then fo_b=$(this_boot); fo_v=$fs_old
+  else
+    [ -f $ST/fw_path ] || return 0
+    read -r fo_b fo_p < $ST/fw_path
+    fo_v=$(sed 1d $ST/fw_path); fo_v=${fo_v%.}
+  fi
   if [ "$fo_b" = "$(this_boot)" ]; then   # (a restart of the device resets it)
     fw_path_now
     if fw_path_ours; then
-      fo_v=$(sed 1d $ST/fw_path); fo_v=${fo_v%.}
       fw_path_write "$fo_v"; fw_path_now
       [ "$fp_v" = "$fo_v" ] || { log "couldn't put the kernel's firmware folder back (${fo_v:-none})"; return 1; }
     fi
   fi
-  rm -rf $ST/fw_path $ST/fw
+  rm -rf $ST/fw_path $ST/fw_path.new $ST/fw
+  fs_set=""
   trap - HUP INT TERM
 }
 
@@ -1991,6 +2002,15 @@ usb_driver_for() {
   [ -r $DRV/index ] || return 0
   awk -v k="$(kernel_release)" -v u="$1" '{ sub(/\r$/, ""); $1 = $1 }
     $1 == k { n = split($6, a, ","); for (i = 1; i <= n; i++) if (a[i] == u) { print; exit } }' $DRV/index
+}
+
+# usb_drv_waits [<module>]: an adapter without an interface is plugged in, for which SegAP has a driver (this one).
+usb_drv_waits() {
+  for uw_x in $(usb_wifi_driverless | cut -d' ' -f1); do
+    uw_m=$(usb_driver_for "$uw_x" | cut -d' ' -f2)
+    [ -n "$uw_m" ] && [ "$uw_m" = "${1:-$uw_m}" ] && return 0
+  done
+  return 1
 }
 
 # usb_drv_files <module>: "<module> <file> <sha256> [<firmware>]" of what it needs and then itself, in load order ("-" =
@@ -2034,9 +2054,15 @@ usb_drv_try() {
   rm -f $ST/drv_files
   [ $kl_r = 0 ] || { usb_drv_unload; return $kl_r; }
   # Some adapters restart with their firmware first. (Someone else's driver had its chance before.)
-  kl_n=0; kl_g=0; kl_max=20; [ $kl_new = 1 ] || kl_max=3
+  kl_n=0; kl_g=0; kl_p=0; kl_max=20; [ $kl_new = 1 ] || kl_max=3
   while [ $kl_n -lt $kl_max ] || { [ $kl_g -gt 0 ] && [ $kl_n -lt $((kl_max + 5)) ]; }; do
     sleep 1; kl_n=$((kl_n + 1))
+    # An adapter that is there has been given its firmware by now, or never gets it: only one that is away still needs the
+    # folder, when it comes back. If the device has a folder of its own, that one goes back now.
+    if [ -n "$fs_set" ] && [ "$fs_d" = $ST/fw ]; then
+      if usb_drv_waits "$kl_m"; then kl_p=$((kl_p + 1)); else kl_p=0; fi
+      [ $kl_p != 2 ] || fw_path_back
+    fi
     kl_i=$(usb_wifi_ifs | cut -d' ' -f1)
     [ -n "$kl_i" ] && [ "$kl_i" != "$kl_had" ] || { kl_g=0; continue; }
     kl_g=$((kl_g + 1)); [ $kl_g -ge 2 ] || continue

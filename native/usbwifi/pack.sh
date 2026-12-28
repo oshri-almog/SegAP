@@ -7,11 +7,13 @@
 # <packages> has a folder for each package of the tables below: the .ko files, their build.sh, 0001.patch, NOTES.md and
 # SHA256SUMS. <repository> is where to write (default: the one this script is in; any other folder for a trial).
 #
-#   app/src/main/assets/drivers/   index, *.ko, fw/ (firmware files and their licences), COPYING; all of it is replaced
-#   native/usbwifi/                <package>/ (patch, build script, notes), SOURCES.md, and what the build scripts use
+#   app/src/main/assets/drivers/   index, *.ko, fw/ (firmware files and their licences), COPYING, SOURCES.md; all of it
+#                                  is replaced
+#   native/usbwifi/                <package>/ (patch, build script, notes), SOURCES.md, car.config, car.symvers
 #
-# Nothing is written unless everything is in order: every checksum, the kernel's own symbol checksums (KSYMS, a
-# Module.symvers of the target; default <packages>/../car.symvers), one driver per USB id, no private data.
+# Nothing is written unless everything is in order: every checksum, also of the patch and the build script; the kernel's
+# own symbol checksums (KSYMS, a Module.symvers of the target; default <packages>/../car.symvers) and vermagic; one
+# driver per USB id; no private data.
 # PACKAGES="8812au mac80211" takes only these; PRIVATE is a regular expression of more words that must not get out.
 set -euo pipefail
 export LC_ALL=C
@@ -33,6 +35,20 @@ SOURCES='
 8192eu    https://github.com/clnhub/rtl8192eu-linux            c1f8f7c7095985c007c2da627d8339a1b99aa46d  GPL-2.0
 8192cu    https://github.com/pvaret/rtl8192cu-fixes            e5c01a328d2a17f6e6553e30c9cf546076d61021  GPL-2.0
 mac80211  https://github.com/Iscle/android_kernel_unisoc_ums512 9d88b309b1eaf38f7bdf910f094af530d3178fe7  GPL-2.0(ath,ath9k:ISC)
+'
+# Where this folder is published: the APK names it, for whoever gets only that.
+REPO=https://github.com/oshri-almog/SegAP/tree/master/native/usbwifi
+
+# Checksums of sources that a package's own SHA256SUMS does not list: <package> <file> <sha256>. They are the sources the
+# modules were built from; after a change of the package, correct them here or list the files there.
+SUMS='
+mac80211 0001.patch 134bb89095d743365353fed24fb274f14dc6c39d38b9e324c71c3f9d6e52f8b4
+mac80211 build.sh 4e1da3ed45047ef5437cdf8acbcd577640f81dd2d290593b798551ad1ea69c0a
+'
+
+# The whole vermagic of each kernel: <release> <the rest>. The kernel refuses a module with another one.
+VERMAGIC='
+4.14.133 SMP preempt mod_unload modversions aarch64
 '
 PACKAGES=${PACKAGES:-$(awk 'NF { print $1 }' <<< "$SOURCES")}
 
@@ -91,11 +107,12 @@ for p in $PACKAGES; do
   for f in "$T/in/$p"/*; do
     f=${f##*/}; [ -f "$T/in/$p/$f" ] && [ "$f" != SHA256SUMS ] || continue
     want=$(awk -v f="$f" '{ n = $2; sub(/^\*/, "", n); if (n == f) { print $1; exit } }' "$T/in/$p/SHA256SUMS")
+    [ -n "$want" ] || want=$(awk -v p="$p" -v f="$f" '$1 == p && $2 == f { print $3; exit }' <<< "$SUMS")
     if [ -z "$want" ]; then
-      case "$f" in *.ko) die "$p: $f is not in SHA256SUMS" ;; esac
+      [ "$f" = NOTES.md ] || die "$p: $f is not in SHA256SUMS"
       echo "note: $p/$f is not in SHA256SUMS"
     else
-      [ "$(sha256sum < "$T/in/$p/$f" | cut -d' ' -f1)" = "$want" ] || die "$p: $f changed while it was copied"
+      [ "$(sha256sum < "$T/in/$p/$f" | cut -d' ' -f1)" = "$want" ] || die "$p: $f is not the one of the checksum (or changed just now)"
     fi
   done
   read -r url commit licence <<< "$(row "$SOURCES" "$p")"
@@ -112,10 +129,15 @@ for k in "$T"/in/*/*.ko; do
   m=$(modinfo -F name "$k"); vm=$(modinfo -F vermagic "$k"); rel=${vm%% *}
   [ -n "$m" ] && [ -n "$rel" ] || die "$k: no name or vermagic"
   grep -q "^$m \| $rel $m " "$T/lines" && die "$m is there twice"
-  bad=$(modprobe --dump-modversions "$k" | awk -v own="$T/own.syms" -v ker="$T/kernel.syms" '
+  want=$(row "$VERMAGIC" "$rel"); [ -n "$want" ] || die "$m is for the kernel $rel, which is not in the table VERMAGIC"
+  [ "$(echo $vm)" = "$rel $want" ] || die "$m has another vermagic than its kernel: $vm"
+  modprobe --dump-modversions "$k" > "$T/vers"
+  bad=$(nm -u "$k" | awk -v v="$T/vers" 'BEGIN { while ((getline l < v) > 0) { split(l, a, " "); c[a[2]] } } !($NF in c) { print $NF }')
+  [ -z "$bad" ] || die "$m uses symbols without a checksum: $(echo $bad | cut -c 1-200)"
+  bad=$(awk -v own="$T/own.syms" -v ker="$T/kernel.syms" '
     BEGIN { while ((getline l < own) > 0) { split(l, a, " "); c[a[2]] = a[1] }
             while ((getline l < ker) > 0) { split(l, a, " "); c[a[2]] = a[1] } }
-    c[$2] != $1 { print $2 }')
+    c[$2] != $1 { print $2 }' "$T/vers")
   [ -z "$bad" ] || die "$m: the kernel has no or other symbols: $(echo $bad | cut -c 1-200)"
   needs=$(modinfo -F depends "$k" | tr -- '-' '_'); more=$(row "$NEEDS" "$m")
   needs=$(printf '%s' "${more:+$more,}$needs" | sed 's/,$//')
@@ -170,6 +192,9 @@ cp "$HERE/COPYING" "$A/COPYING"
   echo "Written by \`pack.sh\`. Each package is the source at that commit plus its \`0001.patch\`, built by its \`build.sh\`;"
   echo "its \`NOTES.md\` says what was changed and why. The licence text is in [\`COPYING\`](COPYING)."
   echo
+  echo "The changes and build scripts are in <@REPO@>. Releases of SegAP that contain the drivers"
+  echo "have the complete sources too, as \`segap-usbwifi-*.tar.xz\`."
+  echo
   echo "| Modules | Chip | Source | Commit | Licence | Changes | Kernel |"
   echo "|---|---|---|---|---|---|---|"
   for p in $PACKAGES; do
@@ -194,11 +219,10 @@ for p in $PACKAGES; do
   mkdir "$N/$p"; cp "$T/in/$p"/{0001.patch,build.sh,NOTES.md} "$N/$p/"
   [ ! -f "$T/in/$p/firmware/WHENCE.excerpt" ] || cp "$T/in/$p/firmware/WHENCE.excerpt" "$N/$p/"
 done
-# What the build scripts expect beside the packages: the target's kernel configuration and the comparison with its kernel.
-for f in chk.py car.config; do
-  [ -f "$PKGS/../$f" ] || die "$f is missing beside $PKGS"
-  cp "$PKGS/../$f" "$N/$f"
-done
+# What the build scripts expect beside the packages: the target's kernel configuration and its symbol checksums.
+[ -f "$PKGS/../car.config" ] || die "car.config is missing beside $PKGS"
+cp "$PKGS/../car.config" "$N/car.config"
+cp "$KSYMS" "$N/car.symvers"
 
 # Everything here becomes public.
 private="/home/[a-z]|/Users/|/mnt/[a-z]/|([0-9a-f]{2}:){5}[0-9a-f]{2}${PRIVATE:+|$PRIVATE}"
@@ -206,6 +230,8 @@ if grep -rnaiEo ".{0,40}($private).{0,20}" "$N" "$A/index" | sed "s|^$T/||" | he
 for k in "$A"/*.ko; do
   if strings "$k" | grep -iE "/home/[a-z]|/Users/|/mnt/[a-z]/${PRIVATE:+|$PRIVATE}"; then die "private data in ${k##*/}"; fi
 done
+sed -i "s|@REPO@|$REPO|" "$N/SOURCES.md"   # (public already)
+cp "$N/SOURCES.md" "$A/SOURCES.md"
 
 # ---- write
 
@@ -221,4 +247,5 @@ while read -r f; do
   s=$(stat -c %s "$f"); g=$(gzip -9 -c "$f" | wc -c); all=$((all + s)); small=$((small + g))
   printf '%9d %9d  %s\n' "$s" "$g" "${f#"$A"/}"
 done < <(find "$A" -type f | sort)
+echo "Next: native/usbwifi/sources.sh packs the complete sources, for the release that gets these drivers."
 echo "$(wc -l < "$T/lines") modules, $(wc -l < "$T/ids") USB ids, $all bytes; about $small bytes more in the APK (packed)"
