@@ -255,7 +255,8 @@ func TestStations(t *testing.T) {
 		t.Fatal(l, err)
 	}
 	h.join(devA, 1, pwA)
-	h.join(devB, 2, pwB).auth = false
+	b := h.join(devB, 2, pwB)
+	h.with(func() { b.auth = false })
 	l, err := w.m.Stations("segap-5g")
 	if err != nil || len(l) != 1 {
 		t.Fatal(l, err)
@@ -274,7 +275,7 @@ func TestPasswords(t *testing.T) {
 	for _, keeps := range []bool{false, true} { // with and without hostapd's own disconnecting
 		w := newWorld(t)
 		h := up(t, w)
-		h.keeps = keeps
+		h.with(func() { h.keeps = keeps })
 		h.join(devA, 1, pwA)
 		h.join(devB, 2, pwB)
 		w.pass(time.Minute)
