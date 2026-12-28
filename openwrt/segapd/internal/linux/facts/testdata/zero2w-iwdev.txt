@@ -1,0 +1,40 @@
+phy#4
+	Interface sgv-ga
+		ifindex 17
+		wdev 0x400000003
+		addr 00:00:5e:00:53:04
+		type AP/VLAN
+		channel 11 (2462 MHz), width: 20 MHz, center1: 2462 MHz
+		txpower 20.00 dBm
+	Interface sgv-gb
+		ifindex 16
+		wdev 0x400000002
+		addr 00:00:5e:00:53:04
+		type AP/VLAN
+		channel 11 (2462 MHz), width: 20 MHz, center1: 2462 MHz
+		txpower 20.00 dBm
+	Interface wlan1
+		ifindex 15
+		wdev 0x400000001
+		addr 00:00:5e:00:53:04
+		ssid TestNet
+		type AP
+		channel 11 (2462 MHz), width: 20 MHz, center1: 2462 MHz
+		txpower 20.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0
+phy#1
+	Unnamed/non-netdev interface
+		wdev 0x100000002
+		addr 02:00:5e:00:53:02
+		type P2P-device
+		txpower 31.00 dBm
+	Interface wlan0
+		ifindex 3
+		wdev 0x100000001
+		addr 00:00:5e:00:53:02
+		ssid HomeNet
+		type managed
+		channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+		txpower 31.00 dBm
