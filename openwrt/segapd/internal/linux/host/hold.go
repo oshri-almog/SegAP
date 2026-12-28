@@ -1,0 +1,370 @@
+package host
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
+)
+
+const (
+	// RadioFile keeps NetworkManager off the radios given to SegAP, also at the next boot before segapd starts.
+	RadioFile = "/etc/NetworkManager/conf.d/90-segap-radio.conf"
+	// BoardFile does it for the HaLow boards in an enabled link (a rule by serial: a board's MAC and name can change).
+	BoardFile = "/etc/udev/rules.d/90-segap-boards.rules"
+
+	// forcedNote marks in both files what NetworkManager had to be told a second time, over D-Bus: giving that back
+	// takes the opposite command.
+	forcedNote = "# also nmcli device set: "
+	heldNote   = "# held: "
+)
+
+// held is what one of the two files holds: MACs or serials, and those that needed the command.
+type held struct{ ids, forced []string }
+
+func readHeld(s system.System, path string) (held, error) {
+	var h held
+	data, err := s.ReadFile(path)
+	if err != nil && !system.IsNotExist(err) {
+		return h, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, heldNote); ok {
+			h.ids = strings.Fields(v)
+		}
+		if v, ok := strings.CutPrefix(line, forcedNote); ok {
+			h.forced = strings.Fields(v)
+		}
+	}
+	return h, nil
+}
+
+func (h held) header(what string) string {
+	out := "# Written by SegAP: " + what + " SegAP runs them, NetworkManager leaves them alone.\n# SegAP removes this file when it stops. Don't edit it.\n" +
+		heldNote + strings.Join(h.ids, " ") + "\n"
+	if len(h.forced) > 0 {
+		out += forcedNote + strings.Join(h.forced, " ") + "\n"
+	}
+	return out
+}
+
+// with is list with or without v.
+func with(list []string, v string, in bool) []string {
+	var out []string
+	for _, x := range list {
+		if x != v {
+			out = append(out, x)
+		}
+	}
+	if in {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---------------------------------------------------------------- radios
+
+func (h held) radioText() string {
+	if len(h.ids) == 0 {
+		return ""
+	}
+	return h.header("the Wi-Fi radios given to SegAP.") + "\n[device-segap-radio]\nmatch-device=mac:" + strings.Join(h.ids, ",mac:") + "\nmanaged=0\n"
+}
+
+// HoldRadio takes the radio with permMAC from NetworkManager, or gives it back. Only NetworkManager's configuration is
+// read again: its connections go on. Nothing happens when it is so already.
+func HoldRadio(s system.System, permMAC string, hold bool) error {
+	mac := strings.ToLower(permMAC)
+	if !macRe.MatchString(mac) {
+		return fmt.Errorf("%q is not a MAC address", permMAC)
+	}
+	old, err := readHeld(s, RadioFile)
+	if err != nil {
+		return err
+	}
+	next := held{ids: with(old.ids, mac, hold), forced: old.forced}
+	if !hold {
+		next.forced = with(old.forced, mac, false)
+	}
+	return switchHeld(s, radioKind(s), old, next)
+}
+
+func radioKind(s system.System) heldKind {
+	return heldKind{
+		file: RadioFile, text: held.radioText,
+		reload: func(...string) error { return reloadNM(s) },
+		devs:   func(id string) ([]string, error) { return radioDevs(s, id) },
+	}
+}
+
+// radioDevs are the interfaces of the radio with the permanent MAC mac, without SegAP's access points.
+func radioDevs(s system.System, mac string) ([]string, error) {
+	var out []string
+	names, err := s.ListDir(sysNet)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		if ownDev(n) || n == "bonding_masters" {
+			continue
+		}
+		v, err := readTrim(s, sysNet+"/"+n+"/phy80211/macaddress")
+		if err != nil && !system.IsNotExist(err) {
+			return nil, err
+		}
+		if strings.EqualFold(v, mac) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------- HaLow boards
+
+func (h held) boardText() string {
+	if len(h.ids) == 0 {
+		return ""
+	}
+	b := h.header("the HaLow boards SegAP uses.") + "\nACTION==\"remove\", GOTO=\"segap_boards_end\"\n"
+	for _, id := range h.ids {
+		// The serial as the firmware (plain) and the chip's own USB console (with colons) write it.
+		c := ""
+		for i := 0; i < len(id); i += 2 {
+			c += ":" + id[i:i+2]
+		}
+		c = c[1:]
+		serial := `"` + id + "|" + strings.ToLower(id) + "|" + c + "|" + strings.ToLower(c) + `"`
+		b += `SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="` + usb.Vendor + `", ATTR{serial}==` + serial + `, ENV{ID_MM_DEVICE_IGNORE}="1"` + "\n" +
+			`SUBSYSTEM=="net|tty", SUBSYSTEMS=="usb", ATTRS{idVendor}=="` + usb.Vendor + `", ATTRS{serial}==` + serial + `, ENV{NM_UNMANAGED}="1", ENV{ID_MM_PORT_IGNORE}="1"` + "\n"
+	}
+	return b + "LABEL=\"segap_boards_end\"\n"
+}
+
+// HoldBoards makes serials the boards that NetworkManager and ModemManager leave alone: those in an enabled link and no
+// others (none: the rule file goes). Only their own devices are looked at again.
+func HoldBoards(s system.System, serials []string) error {
+	old, err := readHeld(s, BoardFile)
+	if err != nil {
+		return err
+	}
+	var next held
+	for _, serial := range serials {
+		id := config.NormalizeSerial(serial)
+		if id == "" {
+			return fmt.Errorf("%q is not a board's serial number", serial)
+		}
+		next.ids = with(next.ids, id, true)
+	}
+	for _, id := range old.forced {
+		if contains(next.ids, id) {
+			next.forced = append(next.forced, id)
+		}
+	}
+	return switchHeld(s, heldKind{
+		file: BoardFile, text: held.boardText,
+		reload: func(ids ...string) error {
+			if err := s.Exec("udevadm", "control", "--reload"); err != nil {
+				return err
+			}
+			argv := []string{"udevadm", "trigger", "--action=change", "--settle"}
+			n := len(argv)
+			for _, b := range usb.ScanUSB(s).Boards {
+				if !contains(ids, b.Serial) {
+					continue
+				}
+				argv = append(argv, usb.SysUSB+"/"+b.Dev)
+				if b.Iface != "" {
+					argv = append(argv, sysNet+"/"+b.Iface)
+				}
+				if b.Tty != "" {
+					argv = append(argv, "/sys/class/tty/"+b.Tty)
+				}
+			}
+			if len(argv) == n {
+				return nil // not plugged in: the rule counts when they are
+			}
+			return s.Exec(argv...)
+		},
+		devs: func(id string) ([]string, error) {
+			if b := usbBoard(s, id); b != nil && b.Iface != "" {
+				return []string{b.Iface}, nil
+			}
+			return nil, nil
+		},
+	}, old, next)
+}
+
+func usbBoard(s system.System, serial string) *usb.Board {
+	scan := usb.ScanUSB(s)
+	return scan.Board(serial)
+}
+
+// ReleaseHeld gives every radio and board back, from what the two files say, so it also works after a crash. While the
+// system shuts down they stay: at the next boot NetworkManager would else take the radio before SegAP starts.
+func ReleaseHeld(s system.System) error {
+	if out, _ := s.Query("systemctl", "is-system-running"); strings.TrimSpace(out) == "stopping" {
+		return nil
+	}
+	var errs []string
+	h, err := readHeld(s, RadioFile)
+	if err != nil {
+		errs = append(errs, err.Error())
+	}
+	for _, mac := range h.ids {
+		if err := HoldRadio(s, mac, false); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if err == nil && len(h.ids) == 0 {
+		// A file without its list (edited, or cut short by a power loss) goes all the same.
+		if err := switchHeld(s, radioKind(s), held{}, held{}); err != nil {
+			errs = append(errs, err.Error())
+		} else if err := s.Remove(RadioFile); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if err := HoldBoards(s, nil); err != nil {
+		errs = append(errs, err.Error())
+	}
+	return joined(errs)
+}
+
+// ---------------------------------------------------------------- both
+
+type heldKind struct {
+	file   string
+	text   func(held) string
+	reload func(ids ...string) error // make the file count for these
+	// devs are an id's network interfaces now.
+	devs func(id string) ([]string, error)
+}
+
+// switchHeld goes from old to next: the file, its reload, and then a look whether NetworkManager agrees. Where it still
+// runs an interface it is told directly, which lasts until it restarts (then the file counts).
+func switchHeld(s system.System, k heldKind, old, next held) error {
+	var u undo
+	var changed []string
+	for _, id := range append(append([]string{}, old.ids...), next.ids...) {
+		if contains(old.ids, id) != contains(next.ids, id) && !contains(changed, id) {
+			changed = append(changed, id)
+		}
+	}
+	before, err := s.ReadFile(k.file)
+	if err != nil && !system.IsNotExist(err) {
+		return err
+	}
+	if text := k.text(next); text != string(before) {
+		u.add(func() error { return k.reload(changed...) })
+		u.add(func() error { return putFile(s, k.file, string(before)) })
+		if err := putFile(s, k.file, text); err != nil {
+			return u.run(err)
+		}
+		if err := k.reload(changed...); err != nil {
+			return u.run(err)
+		}
+	}
+	for _, id := range old.forced {
+		if contains(next.ids, id) {
+			continue
+		}
+		devs, err := k.devs(id)
+		if err != nil {
+			return u.run(err)
+		}
+		for _, dev := range devs {
+			u.add(func() error { return setManaged(s, dev, "no") })
+			if err := setManaged(s, dev, "yes"); err != nil {
+				return u.run(err)
+			}
+		}
+	}
+	for _, id := range next.ids {
+		devs, err := k.devs(id)
+		if err != nil {
+			return u.run(err)
+		}
+		for _, dev := range devs {
+			is, err := waitUnmanaged(s, dev)
+			if err != nil {
+				return u.run(err)
+			}
+			if is {
+				continue
+			}
+			if !contains(next.forced, id) {
+				next.forced = with(next.forced, id, true)
+				u.add(func() error { return putFile(s, k.file, string(before)) })
+				if err := putFile(s, k.file, k.text(next)); err != nil {
+					return u.run(err)
+				}
+			}
+			u.add(func() error { return setManaged(s, dev, "yes") })
+			if err := setManaged(s, dev, "no"); err != nil {
+				return u.run(err)
+			}
+			if is, err = waitUnmanaged(s, dev); err == nil && !is {
+				err = fmt.Errorf("NetworkManager doesn't let go of %s", dev)
+			}
+			if err != nil {
+				return u.run(err)
+			}
+		}
+	}
+	return nil
+}
+
+func setManaged(s system.System, dev, v string) error {
+	return ignoreNoNM(s.Exec("nmcli", "device", "set", dev, "managed", v))
+}
+
+// waitUnmanaged looks up to 2 seconds whether NetworkManager has let go of dev. It is asked for the state's number: the
+// words are translated.
+func waitUnmanaged(s system.System, dev string) (bool, error) {
+	for i := 0; ; i++ {
+		out, err := s.Query("nmcli", "-g", "GENERAL.STATE", "device", "show", dev)
+		if err != nil {
+			if noNM(err) || strings.Contains(err.Error(), "exit status 10") {
+				return true, nil // it isn't there, or doesn't know the interface
+			}
+			return false, err
+		}
+		if n, _, _ := strings.Cut(strings.TrimSpace(out), " "); n == "10" || n == "" {
+			return true, nil
+		}
+		if i == 10 {
+			return false, nil
+		}
+		sleep(200 * time.Millisecond)
+	}
+}
+
+// reloadNM makes NetworkManager read its configuration again. This command ends with status 1 for every failure, also
+// when NetworkManager doesn't run, so another one is asked about that.
+func reloadNM(s system.System) error {
+	err := s.Exec("nmcli", "general", "reload", "conf")
+	if err == nil || noNM(err) {
+		return nil
+	}
+	if _, e := s.Query("nmcli", "-g", "GENERAL.STATE", "device", "show", "lo"); e != nil && noNM(e) {
+		return nil
+	}
+	return err
+}
+
+// noNM: NetworkManager isn't installed or doesn't run (nmcli(1): exit status 8), or not even D-Bus does. Then nobody
+// holds anything, and the file counts when it starts.
+func noNM(err error) bool {
+	return missing(err) || strings.Contains(err.Error(), "exit status 8") || strings.Contains(err.Error(), "NMClient object: Could not connect")
+}
+
+func ignoreNoNM(err error) error {
+	if err != nil && noNM(err) {
+		return nil
+	}
+	return err
+}
