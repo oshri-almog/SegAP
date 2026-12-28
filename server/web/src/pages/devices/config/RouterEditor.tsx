@@ -6,7 +6,7 @@
 import { Button, Group, NumberInput, Stack, Text, TextInput } from "@mantine/core";
 import { IconMapPin, IconTrash } from "@tabler/icons-react";
 import { lazy, Suspense, useState } from "react";
-import { Hint, Loading } from "../../../components/common";
+import { Hint, Loading } from "../../../components/basics";
 import { formatLatLon } from "../../../lib/format";
 import { storageProblem } from "../../../lib/phoneConfig";
 import { type EditorProps, SectionLabel } from "./shared";

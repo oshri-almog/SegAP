@@ -3,12 +3,12 @@ import { ActionIcon, Button, Group, Modal, Select, Stack, Text, TextInput, Toolt
 import { IconBan, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { DataTable } from "../../../components/DataTable";
-import { Empty, Hint, Mono } from "../../../components/common";
+import { Empty, Hint, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { inSubnet, networkCidr, normalizeMac, parseIpv4 } from "../../../lib/ipv4";
 import type { PhoneConfig, StaticLease } from "../../../lib/phoneConfig";
 import type { HotspotClient } from "../../../lib/telemetry";
-import { type EditorProps, hasMac } from "./shared";
+import { type EditorProps, hasMac, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
 /** The add/edit dialog's checks (FixedIpsTab / GroupEditScreen). */
@@ -159,7 +159,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }:
   );
 }
 
-export function BlockedEditor({ config, onChange, readOnly, clients, router = false, managed }: EditorProps & { clients: HotspotClient[] }) {
+export function BlockedEditor({ config, onChange, readOnly, clients, managed, ...p }: EditorProps & { clients: HotspotClient[] }) {
   const [mac, setMac] = useState("");
   const normalized = normalizeMac(mac);
   const already = normalized !== null && config.blockedMacs.some((m) => normalizeMac(m) === normalized);
@@ -215,7 +215,7 @@ export function BlockedEditor({ config, onChange, readOnly, clients, router = fa
         data={config.blockedMacs}
         rowKey={(m) => m}
         minWidth={360}
-        empty={<Empty title="No blocked devices">Block a device to keep it off every network of this {router ? "router" : "phone"}.</Empty>}
+        empty={<Empty title="No blocked devices">Block a device to keep it off every network of this {nounOf(p)}.</Empty>}
         columns={[
           { key: "mac", header: "MAC", render: (m) => <Mono>{m}</Mono>, sort: (m) => m },
           {

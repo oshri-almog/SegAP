@@ -7,7 +7,7 @@ import { modals } from "@mantine/modals";
 import { IconInfoCircle, IconPencil, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useState } from "react";
 import { DataTable } from "../../../components/DataTable";
-import { Empty, Hint, Mono } from "../../../components/common";
+import { Empty, Hint, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { netmaskText, networkCidr, normalizeSerial } from "../../../lib/ipv4";
 import {
@@ -22,7 +22,7 @@ import {
   withoutLink,
 } from "../../../lib/phoneConfig";
 import { ROUTER_USB_MODE_LABELS, USB_MODE_LABELS } from "../../../lib/telemetry";
-import { type EditorProps, Problems, SectionLabel, SwitchRow } from "./shared";
+import { type EditorProps, Problems, SectionLabel, SwitchRow, nounOf } from "./shared";
 
 /** Problems of `link` in `c` (UsbOps.linkErrors): its own, and pair problems that name it. */
 function linkProblems(c: PhoneConfig, link: UsbLink): string[] {
@@ -38,6 +38,7 @@ function LinkForm({
   onSave,
   onCancel,
   router,
+  noun,
 }: {
   config: PhoneConfig;
   initial: UsbLink;
@@ -46,8 +47,8 @@ function LinkForm({
   onSave: (c: PhoneConfig) => void;
   onCancel: () => void;
   router: boolean;
+  noun: string;
 }) {
-  const noun = router ? "router" : "phone";
   const modeLabels = router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS;
   const [l, setL] = useState<UsbLink>(initial);
   // Which Wi-Fi networks may reach this link's side: their canReach lists hold the link's id.
@@ -157,7 +158,7 @@ function LinkForm({
           <SwitchRow
             label="Use as internet source for the hotspot"
             description={router
-              ? "When the RC32 has internet, networks can pick it as their uplink (usb:…), and the router may use it (only the internet, not the RC32's own networks)."
+              ? `When the RC32 has internet, networks can pick it as their uplink (usb:…), and the ${noun} may use it (only the internet, not the RC32's own networks).`
               : "When the RC32 has internet, the hotspot's devices use it (only the internet, not the RC32's own networks). Otherwise the phone's own connection."}
             checked={l.internetSource}
             onChange={(v) => set({ internetSource: v })}
@@ -303,8 +304,8 @@ function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClos
   );
 }
 
-export function UsbLinksEditor({ config, onChange, readOnly, router = false }: EditorProps) {
-  const noun = router ? "router" : "phone";
+export function UsbLinksEditor({ config, onChange, readOnly, router = false, ...p }: EditorProps) {
+  const noun = nounOf({ router, ...p });
   const [editing, setEditing] = useState<{ link: UsbLink; isNew: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
 
@@ -399,6 +400,7 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false }: E
             isNew={editing.isNew}
             readOnly={readOnly}
             router={router}
+            noun={noun}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);

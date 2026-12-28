@@ -6,8 +6,8 @@
  * Unknown keys are kept (the format grows): objects are copied with spread and only known fields are touched.
  *
  * A SegAP router (segapd on OpenWrt, P5) uses the same config.json plus router fields: `bands`, `width5`, per
- * network `uplink` and `uplinkStrict`, `location` and `tailscaleStorage`; it ignores the Android-only ones (iface,
- * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
+ * network `uplink`, `uplinkStrict` and `uplinkLan`, `location` and `tailscaleStorage`; it ignores the Android-only ones
+ * (iface, wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
  */
 import { SECRET_MASK } from "@segap/shared";
 import { addressingBlock, nextFreeSubnet } from "./addressPlan";
@@ -57,6 +57,11 @@ export interface PhoneGroup {
   uplink?: string;
   /** Router: with a pinned uplink down, no internet (true) instead of the router's main route (false). */
   uplinkStrict?: boolean;
+  /**
+   * Router: whether devices here may reach the private networks behind the uplink (at home: the home network). Absent:
+   * yes on OpenWrt, no on Linux (a Raspberry Pi), whose uplink usually is the home network.
+   */
+  uplinkLan?: boolean;
   [key: string]: unknown;
 }
 
@@ -221,6 +226,7 @@ export function readGroup(g: Record<string, unknown>): PhoneGroup {
   const router: Partial<PhoneGroup> = {};
   if (typeof g["uplink"] === "string") router.uplink = g["uplink"];
   if (typeof g["uplinkStrict"] === "boolean") router.uplinkStrict = g["uplinkStrict"];
+  if (typeof g["uplinkLan"] === "boolean") router.uplinkLan = g["uplinkLan"];
   return {
     ...g,
     id: s(g, "id", ""),
@@ -840,6 +846,7 @@ export function validateRouterConfig(c: PhoneConfig): string[] {
   c.groups.forEach((g) => {
     if (g["uplink"] !== undefined && typeof g["uplink"] !== "string") errors.push('Uplink must be "auto" or an interface name');
     if (g["uplinkStrict"] !== undefined && typeof g["uplinkStrict"] !== "boolean") errors.push("uplinkStrict must be true or false");
+    if (g["uplinkLan"] !== undefined && typeof g["uplinkLan"] !== "boolean") errors.push("uplinkLan must be true or false");
   });
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(c.ssid)) errors.push("Network name can't contain control characters");
