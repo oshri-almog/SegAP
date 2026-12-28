@@ -3,6 +3,7 @@ package wifi
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -48,11 +49,18 @@ func (m *Manager) listen(a *ap) {
 		seen = parseSeen(text)
 	}
 	s := sample{at: m.now(), stations: list, rx: m.received(a.ifname), seen: seen}
+	there := map[string]time.Time{}
+	for _, b := range m.list() {
+		if b != a {
+			b.set(func() { maps.Copy(there, b.ears.crowd) })
+		}
+	}
 	var why string
 	var poll bool
 	var kind int
 	a.set(func() {
 		a.ears.observe(s)
+		a.ears.moved(there)
 		why, kind = a.ears.deaf(s.at), a.ears.several()
 		poll = a.ears.wantsPoll(s.at)
 	})

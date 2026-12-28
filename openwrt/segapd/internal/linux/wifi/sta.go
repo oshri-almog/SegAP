@@ -201,6 +201,9 @@ func parsePSK(text string) ([]pass, error) {
 		if len(psk) < 8 || len(psk) > 64 {
 			return nil, bad("the password must have 8 to 63 characters")
 		}
+		if _, err := hex.DecodeString(psk); len(psk) == 64 && err != nil {
+			return nil, bad("64 characters must be a key in hexadecimal digits")
+		}
 		sum := sha256.Sum256([]byte(psk))
 		p.Hash = hex.EncodeToString(sum[:])
 		out = append(out, p)

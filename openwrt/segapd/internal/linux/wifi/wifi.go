@@ -102,6 +102,7 @@ func (m *Manager) Start(r render.OsRadio) error {
 	a := m.get(r.Ifname, true)
 	a.take()
 	defer a.op.Unlock()
+	m.suspected(a)
 	a.set(func() { a.r, a.gap, a.keep, a.rec, a.useless, a.note = r, 0, false, recovery{}, false, "" })
 	a.enter(phOff, "it is starting", m.now())
 	m.loadState(a)
@@ -181,6 +182,7 @@ func (m *Manager) Stop(ifname string) error {
 	a.take()
 	defer a.op.Unlock()
 	m.loadState(a)
+	m.suspected(a)
 	err := errors.Join(m.takeDown(a), m.bindBack(a))
 	a.enter(phOff, "", m.now())
 	a.set(func() { a.keep = false })
@@ -237,7 +239,11 @@ func (m *Manager) Tick() {
 // firewall's tables are back, the country is set).
 func (m *Manager) Retry(ifname string) {
 	if a := m.get(ifname, false); a != nil {
-		a.retryNow.Store(true)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.phase == phWaiting {
+			a.retryNow.Store(true)
+		}
 	}
 }
 

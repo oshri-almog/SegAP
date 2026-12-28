@@ -34,7 +34,12 @@ type ctrl struct {
 	waiting atomic.Bool
 	dead    chan struct{}
 	closing sync.Once
+	slow    func()        // called after every slowAfter spent waiting for answers (nil: nothing)
+	waited  time.Duration // since the last call of slow
 }
+
+// slowAfter is far below the watchdog's 30 s, and never reached by a hostapd that is well: it answers in milliseconds.
+const slowAfter = 2 * time.Second
 
 var ctrlSeq atomic.Int64
 
@@ -141,7 +146,16 @@ func (c *ctrl) ask(cmd string, limit time.Duration) (string, error) {
 	}
 	c.waiting.Store(true)
 	defer c.waiting.Store(false)
-	end := time.Now().Add(limit)
+	begun := time.Now()
+	defer func() {
+		if c.waited += time.Since(begun); c.waited >= slowAfter {
+			c.waited = 0
+			if c.slow != nil {
+				c.slow()
+			}
+		}
+	}()
+	end := begun.Add(limit)
 	_ = c.conn.SetWriteDeadline(end) // hostapd's queue is full when it hangs
 	if _, err := c.conn.Write([]byte(cmd)); err != nil {
 		c.close()

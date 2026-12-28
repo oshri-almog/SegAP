@@ -30,6 +30,7 @@ type Limits struct {
 	SilentMany   time.Duration // after two or more devices were lost at once
 	SilentOne    time.Duration // after the only device was lost: it may just have been carried away
 	SilentListed time.Duration // while hostapd still lists devices and it isn't known whether the driver reports answers to a poll
+	Suspect      time.Duration // silence that counts when the access point is started again before one of the others is over
 	SilentNobody time.Duration // with nobody connected, where strangers' devices used to be heard
 	Strangers    int           // so many samples with a stranger heard make them "used to be heard"
 	Goodbye      time.Duration // a device that is gone so soon after it was heard has said goodbye
@@ -52,7 +53,7 @@ func DefaultLimits() Limits {
 		RetryFirst: 2 * time.Second, RetryMin: 45 * time.Second, RetryMax: 30 * time.Minute, RetryReset: 10 * time.Minute,
 		Sample: 5 * time.Second, Hang: 30 * time.Second,
 		SilentMany: 2 * time.Minute, SilentOne: 6 * time.Minute, SilentListed: 10 * time.Minute,
-		SilentNobody: 3 * time.Hour, Strangers: 20, Goodbye: 8 * time.Second,
+		Suspect: time.Minute, SilentNobody: 3 * time.Hour, Strangers: 20, Goodbye: 8 * time.Second,
 		PollAfter: 15 * time.Second, Polls: 3,
 		HelpsHostapd: 90 * time.Second, HelpsDriver: 3 * time.Minute, Patience: 16, PerHour: 3,
 	}

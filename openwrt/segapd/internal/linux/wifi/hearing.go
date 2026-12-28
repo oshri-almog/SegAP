@@ -122,9 +122,29 @@ func (h *hearing) left(mac string, at time.Time) {
 // sentOff: segapd itself disconnected mac.
 func (h *hearing) sentOff(mac string) { delete(h.crowd, mac) }
 
-// restarted: the access point is up again, with new counters. Nothing counts until something is heard.
+// moved: these devices are on another of SegAP's access points, where they were heard at the given times. One that was
+// heard there later than here has changed the band, which phones do without a goodbye.
+func (h *hearing) moved(there map[string]time.Time) {
+	for mac, t := range there {
+		if here, ok := h.crowd[mac]; ok && t.After(here) {
+			delete(h.crowd, mac)
+		}
+	}
+}
+
+// restarted: the access point is up again, with new counters. Nothing counts until something is heard, and who was here
+// before may not have the password any more.
 func (h *hearing) restarted() {
-	h.armed, h.rx, h.listed, h.polls = false, nil, 0, 0
+	h.armed, h.rx, h.listed, h.polls, h.crowd = false, nil, 0, 0, nil
+}
+
+// suspect is why a radio that isn't called deaf yet may be ("": nothing speaks for it).
+func (h *hearing) suspect(now time.Time) string {
+	silence := now.Sub(h.last)
+	if !h.armed || len(h.crowd) == 0 || silence < h.l.Suspect || h.pollWorks && h.listed > 0 && h.polls < h.l.Polls {
+		return ""
+	}
+	return fmt.Sprintf("it had heard nothing of its %d devices for %d seconds, and nothing since", len(h.crowd), int(silence.Seconds()))
 }
 
 // several is the index in patience: losing several devices at once is a much better sign than losing one, so a false

@@ -48,15 +48,19 @@ type ap struct {
 
 	conf   conf
 	phy    string
+	on     string // the radio (phy) its interface was last made on
 	mac    string // the radio's permanent MAC
 	ports  []render.Port
 	psk    []pass // the passwords hostapd has
 	asked  bool   // NetworkManager was asked to let go
-	reload bool   // the password file changed while hostapd was starting
+	reload bool   // the password file has to be read again: it changed while hostapd was starting, or the last time failed
+	run    string // the unit's run (unitState.invocation) that is up
+	lost   bool   // the socket was away: it may be another run by now
 
 	sampled   time.Time
 	lookNow   atomic.Bool // don't wait for the next sample
 	retryNow  atomic.Bool // don't wait for next
+	suspect   string      // why the radio may have been deaf when the access point was last taken down
 	unwell    time.Time   // hostapd doesn't answer, or isn't ENABLED, since
 	portsBad  string      // the last complaint about its ports, so that it is logged once
 	portsDue  atomic.Bool
@@ -109,17 +113,17 @@ func (a *ap) unit() string { return Unit(a.ifname) }
 var errNoRadio = errors.New("the Wi-Fi adapter isn't there")
 
 // find sets the radio: at a Start the one its facts name, later the one with the same permanent MAC, whatever it is
-// called now.
-func (m *Manager) find(a *ap, byMAC bool) error {
-	phy, netdev := "", a.r.Netdev
-	if !byMAC || a.mac == "" {
-		phy = m.phyOf(netdev)
-	}
-	if phy == "" {
+// called now. (The name is still tried first: two cheap adapters can have the same MAC.) sought: it isn't where the name
+// says.
+func (m *Manager) find(a *ap, byMAC bool) (sought bool, err error) {
+	netdev := a.r.Netdev
+	phy := m.phyOf(netdev)
+	if phy == "" || byMAC && a.mac != "" && m.permMAC(phy) != a.mac {
+		sought = true
 		phy, netdev = m.radioByMAC(a.mac)
 	}
 	if phy == "" {
-		return fmt.Errorf("%w (%s)", errNoRadio, a.r.Netdev)
+		return sought, fmt.Errorf("%w (%s)", errNoRadio, a.r.Netdev)
 	}
 	mac := m.permMAC(phy)
 	a.set(func() {
@@ -129,7 +133,7 @@ func (m *Manager) find(a *ap, byMAC bool) error {
 			a.r.Netdev = netdev
 		}
 	})
-	return nil
+	return sought, nil
 }
 
 // begin takes down what is left of the access point, makes its interface new and leaves the rest to advance.
@@ -144,13 +148,21 @@ func (m *Manager) begin(a *ap, byMAC bool) error {
 	if m.noCountry(c) {
 		return errors.New(needCountry)
 	}
-	if err := m.find(a, byMAC); err != nil {
+	sought, err := m.find(a, byMAC)
+	if err != nil {
 		return err
+	}
+	// A radio that was plugged in again, or found by its MAC only, may be the device's own connection by now.
+	if n := m.otherUse(a.phy, a.ifname); n != "" && a.phy != a.on && (byMAC || sought) {
+		return fmt.Errorf("its Wi-Fi radio is in use: %s has a connection on it", n)
 	}
 	if err := m.takeDown(a); err != nil {
 		return err
 	}
 	ports := m.wantedPorts(a.ifname)
+	if len(ports) == 0 {
+		return fmt.Errorf("it isn't known which networks belong to %s (%s)", a.ifname, m.PortsFile)
+	}
 	// hostapd would make a missing bridge itself, without address, rules or a fixed MAC.
 	have := m.devs()
 	for _, p := range ports {
@@ -167,6 +179,7 @@ func (m *Manager) begin(a *ap, byMAC bool) error {
 	if err := m.addInterface(a.phy, a.ifname, a.mac); err != nil {
 		return err
 	}
+	a.on = a.phy
 	a.set(func() { a.conf, a.ports, a.psk, a.asked, a.reload, a.unwell = c, ports, psk, false, false, time.Time{} })
 	a.enter(phUnmanaged, "it is starting", m.now())
 	return nil
@@ -243,8 +256,15 @@ func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 	if _, err := fmt.Sscan(kv["channel"], &ch); err != nil || ch == 0 {
 		ch = a.r.Channel
 	}
+	run := m.unit(a.unit()).invocation
 	a.set(func() {
 		a.phase, a.reason, a.begun, a.channel, a.unwell = phUp, "", now, ch, time.Time{}
+		a.run, a.lost = run, false
+		if a.rec.step == 0 && a.suspect != "" {
+			// hostapd was started again, for whatever reason: that was the first step of a cure.
+			a.rec = recovery{step: stepHostapd, why: a.suspect, kind: a.ears.several()}
+		}
+		a.suspect = ""
 		a.ears.restarted()
 		a.sampled = time.Time{}
 		if a.rec.step != 0 {
@@ -266,13 +286,26 @@ func (m *Manager) why(a *ap, err error) error {
 	return err
 }
 
-// takeDown stops hostapd and removes its interfaces.
+// takeDown stops hostapd and removes its interfaces, also those of a hostapd that can't be stopped: without them its
+// network is off the air.
 func (m *Manager) takeDown(a *ap) error {
 	a.disconnect()
-	if err := m.stopUnit(a.unit()); err != nil {
-		return err
+	return errors.Join(m.stopUnit(a.unit()), m.removeInterfaces(a.ifname))
+}
+
+// suspected notes, before a running access point is taken down, that its radio seems to be going deaf: starting hostapd
+// again (which a user does who sees the Wi-Fi fail) doesn't cure that, and the evidence is gone afterwards.
+func (m *Manager) suspected(a *ap) {
+	if a.phase != phUp {
+		return
 	}
-	return m.removeInterfaces(a.ifname)
+	now := m.now()
+	a.set(func() {
+		a.suspect = a.ears.suspect(now)
+		if a.rec.step != 0 {
+			a.suspect = a.rec.why
+		}
+	})
 }
 
 // ---------------------------------------------------------------- hostapd's socket
@@ -292,6 +325,8 @@ func (m *Manager) connect(a *ap) (*ctrl, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Answers aren't commands: when they are slow, a command in between is the sign of life for the watchdog.
+	c.slow = func() { _, _ = m.Sys.Query("systemctl", "is-active", a.unit()) }
 	if err := c.do("ATTACH", m.Limits.Command); err != nil {
 		c.close()
 		return nil, err
@@ -389,6 +424,7 @@ func (m *Manager) again(a *ap) {
 // failed cleans up after an access point that ended or didn't start, and plans the next try.
 func (m *Manager) failed(a *ap, err error) {
 	now := m.now()
+	m.suspected(a)
 	if down := m.takeDown(a); down != nil {
 		m.Logf("%s: cleaning up: %v", a.ifname, down)
 	}
@@ -434,7 +470,6 @@ func (m *Manager) watch(a *ap) {
 
 	kv, err := m.status(a)
 	if errors.Is(err, errGone) {
-		// Somebody may have restarted the unit (it follows nftables.service): then there is a new socket.
 		if st := m.unit(a.unit()); st.down() {
 			why := m.explain(a, st)
 			if why == "" {
@@ -443,8 +478,22 @@ func (m *Manager) watch(a *ap) {
 			m.failed(a, errors.New(why))
 			return
 		}
-		a.set(func() { a.psk = nil }) // the new one read the file as it is
-		if m.join(a) {
+		a.lost = true
+		kv, err = m.status(a)
+	}
+	if err == nil && a.lost {
+		// Somebody may have restarted the unit (it follows nftables.service): then this is another hostapd, which read
+		// the password file as it is. Else it still has the passwords it was given.
+		switch st := m.unit(a.unit()); {
+		case st.active == "": // systemd doesn't say: asked again with the next sample
+		case st.invocation == a.run:
+			a.lost = false
+		case kv["state"] == "ENABLED":
+			a.set(func() { a.psk = nil })
+			if !m.join(a) {
+				m.failed(a, errors.New("hostapd was started again by something else, for other networks"))
+				return
+			}
 			m.save(a)
 			m.Logf("%s: hostapd was started again by something else", a.ifname)
 			return
@@ -464,17 +513,33 @@ func (m *Manager) watch(a *ap) {
 		return
 	}
 	a.set(func() { a.unwell = time.Time{} })
+	if a.reload {
+		a.reload = false
+		if err := m.reloadPasswords(a); err != nil {
+			m.Logf("%s: %v", a.ifname, err)
+		}
+		m.save(a)
+	}
 	m.listen(a)
 }
 
 // join connects to a hostapd that is already running and reports whether its access point is up.
 func (m *Manager) join(a *ap) bool {
 	c, err := m.readConf(a.ifname)
-	if err != nil || !m.devs()[a.ifname] || m.find(a, false) != nil {
+	if err != nil || !m.devs()[a.ifname] {
 		return false
 	}
-	if phy := m.phyOf(a.ifname); phy != a.phy {
-		return false // it runs on another radio than the plan's
+	// The plan's name of the radio may be another one's by now: the MAC on file counts.
+	if _, err := m.find(a, true); err != nil || m.phyOf(a.ifname) != a.phy {
+		return false
+	}
+	// segapd may have ended between writing the files of the next plan and starting hostapd for them. In that plan the
+	// same number can be another network: no running port goes into another bridge.
+	ports := m.wantedPorts(a.ifname)
+	for _, p := range ports {
+		if in := m.bridgeOf(p.Name); in != "" && in != p.Bridge {
+			return false
+		}
 	}
 	a.disconnect()
 	a.set(func() { a.conf = c })
@@ -483,7 +548,8 @@ func (m *Manager) join(a *ap) bool {
 		a.disconnect()
 		return false
 	}
-	a.set(func() { a.ports = m.wantedPorts(a.ifname) })
+	a.on = a.phy
+	a.set(func() { a.ports = ports })
 	if a.psk == nil && c.pskFile != "" {
 		psk, _ := m.readPSK(c.pskFile)
 		a.set(func() { a.psk = psk })
@@ -571,7 +637,7 @@ func (m *Manager) ReloadPasswords(ifname string) error {
 	if a == nil {
 		return ErrNotRunning
 	}
-	a.take()
+	a.op.Lock() // not take: a Start that is waiting for hostapd goes on
 	defer a.op.Unlock()
 	switch a.phase {
 	case phOff:
@@ -580,8 +646,8 @@ func (m *Manager) ReloadPasswords(ifname string) error {
 		err := m.reloadPasswords(a)
 		m.save(a)
 		return err
-	case phEnabling:
-		a.reload = true // hostapd may have read the old file just now
+	case phUnmanaged, phEnabling:
+		a.reload = true // hostapd may have read the old file just now, and a.psk is from the old one
 	}
 	return nil
 }
@@ -609,15 +675,22 @@ func (m *Manager) reloadPasswords(a *ap) error {
 			before[s.MAC] = s
 		}
 	}
+	// Until everybody with an old password is gone, both lists count: whichever is on file at the next try, also after a
+	// restart of segapd, the devices of the other one are sent off then.
+	a.set(func() { a.psk = append(slices.Clone(psk), gone...) })
+	m.save(a)
+	a.reload = true
 	if err := c.do("RELOAD_WPA_PSK", m.Limits.Command); err != nil {
 		return fmt.Errorf("hostapd can't read the new passwords: %w", err)
 	}
-	reloaded := m.now()
-	a.set(func() { a.psk = psk })
-	if len(gone) == 0 {
-		return nil
+	if len(gone) > 0 {
+		if err := m.sendOff(a, c, gone, before, m.now()); err != nil {
+			return err
+		}
 	}
-	return m.sendOff(a, c, gone, before, reloaded)
+	a.reload = false
+	a.set(func() { a.psk = psk })
+	return nil
 }
 
 // sendOff disconnects the devices that came in with one of the passwords in gone. hostapd disconnects those whose
@@ -640,8 +713,9 @@ func (m *Manager) sendOff(a *ap, c *ctrl, gone []pass, before map[string]station
 			case sent[s.MAC]:
 				continue // what is there now is a new visit
 			case !s.Authorized:
-				// Its network isn't known yet. If it was joining before, perhaps with the old password, it has to try again.
-				if !was || b.Authorized {
+				// Its network isn't known yet. Unless it was here and has to join anew, it may have proved the old
+				// password already: it has to try again.
+				if was && b.Authorized {
 					continue
 				}
 			case !affected(s, gone):
