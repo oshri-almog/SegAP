@@ -3,7 +3,7 @@
 # container (never on a computer in use: it takes over the network of the place it runs in):
 #
 #   docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-#     --sysctl net.ipv4.ip_forward=1 -v "$PWD:/golden:ro" debian:trixie bash /golden/check.sh
+#     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 -v "$PWD:/golden:ro" debian:trixie bash /golden/check.sh
 #
 #   1. nft: "nft -c -f" and a real load of every table, twice (the second replaces the first);
 #   2. dnsmasq: "dnsmasq --test" of every config;
@@ -174,10 +174,35 @@ for i in 1 2 3; do
 done
 [ "$(asks home 192.168.1.50)" = 192.0.2.99 ] && ok || fail "the Pi's own DNS for the home network changed"
 
+echo "--- IPv6 that the Pi routes for others"
+if [ "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" = 1 ]; then
+  ip addr add fd00:1::1/64 dev wlan0 nodad; ip addr add fd00:2::1/64 dev wg0 nodad
+  ip -n home addr add fd00:1::2/64 dev eth0 nodad; ip -n vpn addr add fd00:2::2/64 dev eth0 nodad
+  ip -n home route add fd00:2::/64 via fd00:1::1; ip -n vpn route add fd00:1::/64 via fd00:2::1
+  yes_ pings home fd00:2::2; no_ pings home 10.99.0.2
+else
+  echo "not checked: IPv6 routing is off here"
+fi
+
 echo "--- a false address"
 ip -n c2 addr add 192.168.20.77/24 dev eth0
 no_ in_ns c2 ping -c1 -W1 -q -I 192.168.20.77 9.9.9.9 >/dev/null
 ip -n c2 addr del 192.168.20.77/24 dev eth0
+
+echo "--- a packet the NAT can't handle"
+# A wrong checksum makes it "invalid" to the kernel, and that is never masqueraded: it must not leave at all.
+in_ns home nft -f - <<'END'
+table ip seen {
+	chain in { type filter hook prerouting priority 0; ip saddr 192.168.20.0/24 counter; }
+}
+END
+leaks() {
+  in_ns home nft reset counters table ip seen >/dev/null 2>&1; in_ns home nft reset rules table ip seen >/dev/null 2>&1
+  printf '\x30\x39\x00\x50\x00\x00\x00\x01\x00\x00\x00\x01\x50\x10\x20\x00\x12\x34\x00\x00' | in_ns c2 socat -u - IP4-SENDTO:9.9.9.9:6
+  sleep 0.3
+  ! in_ns home nft list table ip seen | grep -q "counter packets 0 "
+}
+no_ leaks
 
 echo "--- behind a firewall that drops everything but SegAP's mark"
 want=mark
@@ -199,6 +224,10 @@ nft add element inet sgfw segap_acl_c1 '{ 192.168.10.20 }'
 yes_ reach c2 192.168.10.20 631; no_ reach c2 192.168.10.20 80
 yes_ reach c1 192.168.10.1 9999           # allowed to the Pi itself ...
 no_ reach c1 192.168.10.1 8443; no_ reach c1 192.168.1.50 22 # ... but never its web page and SSH
+# ... not even where the user's own rules lead another port to it.
+nft 'table ip other { chain p { type nat hook prerouting priority dstnat; tcp dport 8444 redirect to :8443; }; }'
+yes_ reach home 192.168.1.50 8444; no_ reach c1 192.168.10.1 8444
+nft delete table ip other
 [ -z "$(asks c2 192.168.20.1)" ] && ok || fail "the policy's DNS rule is not in force"
 yes_ pings home "$c3"; no_ reach home "$c3" 80
 yes_ reach c2 9.9.9.9 80; no_ reach c2 192.168.1.1 80
@@ -216,7 +245,7 @@ want=control
 load vlan
 nft delete table inet sgfw
 while read -r c; do yes_ reach $c </dev/null; done <<<"$closed"
-yes_ pings c2 192.168.1.50; yes_ reach_dns c2 192.168.20.1 10053
+yes_ pings c2 192.168.1.50; yes_ reach_dns c2 192.168.20.1 10053; yes_ leaks
 [ "$(asks c2 192.168.20.1)" = 192.0.2.99 ] && ok || fail "control: port 53 did not go to the other DNS"
 
 echo "all: $n checks, $bad failed"
