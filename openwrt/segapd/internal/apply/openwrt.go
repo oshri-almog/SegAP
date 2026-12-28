@@ -46,7 +46,7 @@ func (*OpenWrt) AdaptSysInfo(*config.Config, *render.SysInfo) {}
 // Compile: the rendered sections are what a router runs. uplinkLan can't be switched off there.
 func (*OpenWrt) Compile(c *config.Config, _ *render.SysInfo, p *render.Plan) {
 	for _, g := range c.Groups {
-		if g.Enabled && g.Internet && !g.MayReachUplinkLan(true) {
+		if g.Enabled && g.Internet && !g.MayReachUplinkLan() {
 			p.Warnings = append(p.Warnings, g.Name+": \"May reach the home network\" is off, but a router can't keep a network away from "+
 				"the networks behind its uplink: it reaches them")
 		}

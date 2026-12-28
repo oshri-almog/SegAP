@@ -166,7 +166,7 @@ func (c *Controller) remoteSaveLocked(cur []byte, cand *config.Config, rollbackS
 		}
 		res.Token = ar.Token
 	} else {
-		cfg, _, probs, err := c.prepare(data, false)
+		cfg, _, probs, err := c.prepareChange(data, false)
 		if err != nil {
 			return nil, &RemoteError{Code: "failed", Message: err.Error()}
 		}

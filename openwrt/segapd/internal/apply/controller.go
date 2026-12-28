@@ -221,12 +221,41 @@ func (c *Controller) prepare(data []byte, persist bool) (*config.Config, *render
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return c.prepareParsed(cfg, persist)
+}
+
+func (c *Controller) prepareParsed(cfg *config.Config, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
 	cfg.Normalize()
 	if _, err := c.collect(); err != nil {
 		return nil, nil, nil, err
 	}
 	plan := c.render(cfg, persist)
 	probs := append(config.Validate(cfg), plan.Problems...)
+	return cfg, plan, probs, nil
+}
+
+// prepareChange is prepare for a config that replaces config.json: where uplinkLan has an effect (not on a router), a
+// network that was closed stays closed when the new config doesn't say, with a warning.
+func (c *Controller) prepareChange(data []byte, persist bool) (*config.Config, *render.Plan, []config.Problem, error) {
+	cfg, err := config.Parse(data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var kept []*config.Group
+	if c.Engine.backend().Name() != "openwrt" {
+		if cur, err := c.Sys.ReadFile(c.Paths.ConfigFile); err == nil {
+			if old, err := config.Parse(cur); err == nil {
+				kept = config.KeepClosed(old, cfg)
+			}
+		}
+	}
+	cfg, plan, probs, err := c.prepareParsed(cfg, persist)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, g := range kept {
+		plan.Warnings = append(plan.Warnings, g.Name+": the new settings don't say whether it may reach the home network: it stays closed")
+	}
 	return cfg, plan, probs, nil
 }
 
@@ -536,7 +565,7 @@ func (c *Controller) applyLocked(params ApplyParams) (*ApplyResult, error) {
 			return nil, err
 		}
 	}
-	cfg, plan, probs, err := c.prepare(params.Config, true)
+	cfg, plan, probs, err := c.prepareChange(params.Config, true)
 	if err != nil {
 		undo()
 		return nil, err
@@ -833,7 +862,7 @@ func (c *Controller) Validate(data json.RawMessage) (*ValidateResult, error) {
 	if len(data) == 0 {
 		return nil, errors.New("validate needs {config}")
 	}
-	_, plan, probs, err := c.prepare(data, false)
+	_, plan, probs, err := c.prepareChange(data, false)
 	if err != nil {
 		return nil, err
 	}

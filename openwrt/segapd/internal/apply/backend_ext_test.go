@@ -396,6 +396,77 @@ func TestASuspendedNetworkKeepsItsNumberAndComesBack(t *testing.T) {
 	}
 }
 
+// closedIn is cfg with g2's uplinkLan as given ("": no such key).
+func closedIn(ssid, uplinkLan string) json.RawMessage {
+	s := string(cfg(ssid))
+	if uplinkLan != "" {
+		s = strings.Replace(s, `"id":"g2"`, `"id":"g2","uplinkLan":`+uplinkLan, 1)
+	}
+	return json.RawMessage(s)
+}
+
+func TestAClosedNetworkNeverOpensByAccident(t *testing.T) {
+	r := confirmed(t)
+	closed := func() bool {
+		c, err := config.Parse(r.f.Files["/etc/segap/config.json"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Groups[0].MayReachUplinkLan() || !c.Groups[2].MayReachUplinkLan() {
+			t.Fatal("another network was closed")
+		}
+		return !c.Groups[1].MayReachUplinkLan()
+	}
+	step := func(ssid, uplinkLan string, want, warned bool) {
+		t.Helper()
+		data := closedIn(ssid, uplinkLan)
+		v, err := r.c.Validate(data)
+		if err != nil || strings.Contains(strings.Join(v.Warnings, " "), "stays closed") != warned {
+			t.Fatalf("%s: validate: %v %+v", ssid, err, v)
+		}
+		res, err := r.c.Apply(apply.ApplyParams{Config: data})
+		if err != nil || !res.OK || strings.Contains(strings.Join(res.Warnings, " "), "Net g2: the new settings") != warned {
+			t.Fatalf("%s: %v %+v", ssid, err, res)
+		}
+		if err := r.c.Confirm(res.Token); err != nil || closed() != want {
+			t.Fatalf("%s: closed %v, %v", ssid, closed(), err)
+		}
+	}
+	step("B", "", false, false)
+	step("C", "false", true, false)
+	step("D", "", true, true)
+	step("E", "true", false, false)
+	step("F", "false", true, false)
+	// The same from the management server, running and stopped.
+	for i, ssid := range []string{"G", "H"} {
+		if i == 1 {
+			if err := r.c.Stop(true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := r.c.ConfigGet()
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := r.c.RemotePut(closedIn(ssid, ""), got.Rev, 0)
+		if err != nil || !closed() || r.ssid() != ssid || !res.Applied {
+			t.Fatalf("%s: %v %+v", ssid, err, res)
+		}
+	}
+	// A rollback brings back what was, also an open network.
+	if err := r.c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	step("I", "true", false, false)
+	if _, err := r.c.Apply(apply.ApplyParams{Config: closedIn("J", "false")}); err != nil || !closed() {
+		t.Fatal(err)
+	}
+	r.tick(61)
+	if r.ssid() != "I" || closed() {
+		t.Fatal("not rolled back to the open network")
+	}
+}
+
 func TestTheStartAtBootWaitsForTheUplink(t *testing.T) {
 	r := confirmed(t)
 	r.ready = false

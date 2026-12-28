@@ -10,13 +10,12 @@ func TestUplinkLanIsKeptAsItIs(t *testing.T) {
 		return `{"ssid":"S","groups":[{"id":"g1","name":"A","password":"password1","gateway":"192.168.10.1","prefix":24,` +
 			`"dhcpStart":"192.168.10.100","dhcpEnd":"192.168.10.200"` + extra + `}]}`
 	}
-	for extra, want := range map[string][2]bool{"": {true, false}, `,"uplinkLan":true`: {true, true}, `,"uplinkLan":false`: {false, false}} {
+	for extra, want := range map[string]bool{"": true, `,"uplinkLan":true`: true, `,"uplinkLan":false`: false} {
 		c, err := Parse([]byte(group(extra)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		g := c.Groups[0]
-		if got := [2]bool{g.MayReachUplinkLan(true), g.MayReachUplinkLan(false)}; got != want {
+		if got := c.Groups[0].MayReachUplinkLan(); got != want {
 			t.Errorf("%q: %v", extra, got)
 		}
 		if has := strings.Contains(string(c.Marshal()), "uplinkLan"); has != (extra != "") {

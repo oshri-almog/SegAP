@@ -66,12 +66,27 @@ func (g *Group) UplinkName() string {
 // Strict reports uplinkStrict.
 func (g *Group) Strict() bool { return g.UplinkStrict != nil && *g.UplinkStrict }
 
-// MayReachUplinkLan reports uplinkLan, with def for a config that doesn't say.
-func (g *Group) MayReachUplinkLan(def bool) bool {
-	if g.UplinkLan == nil {
-		return def
+// MayReachUplinkLan reports uplinkLan: yes unless the config says no.
+func (g *Group) MayReachUplinkLan() bool { return g.UplinkLan == nil || *g.UplinkLan }
+
+// KeepClosed closes the networks of next that don't say uplinkLan and were closed in old (same id), and returns them:
+// a config from an editor that doesn't know the key must not open a network. Only an explicit true does.
+func KeepClosed(old, next *Config) []*Group {
+	var kept []*Group
+	for _, g := range next.Groups {
+		if g.UplinkLan != nil {
+			continue
+		}
+		for _, o := range old.Groups {
+			if o.ID == g.ID && !o.MayReachUplinkLan() {
+				no := false
+				g.UplinkLan = &no
+				kept = append(kept, g)
+				break
+			}
+		}
 	}
-	return *g.UplinkLan
+	return kept
 }
 
 // CIDR is the group's subnet ("" if the gateway is not valid).
