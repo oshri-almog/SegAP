@@ -40,7 +40,7 @@ Nothing in this document has run on a Pi. No size, speed or memory figure for a 
 | One SSID, a password per network, up to 8 networks | Same, on a USB adapter with AP/VLAN. Built-in chip: one network |
 | Subnet, gateway, DHCP range, lease, DNS, fixed IPs, blocked devices | Same |
 | Internet on/off, one-way reach, see each other, strict isolation, anti-spoof, MSS clamp, access policy from the server | Same on an adapter. On the built-in chip, "see each other: off" rests on the chip's firmware (U1); the GUI says so |
-| Reach the home network behind the Pi | Off by default, a switch per network (§7.4) |
+| Reach the home network behind the Pi | On by default, as on routers; a switch per network closes it (§7.4) |
 | Bands | One per radio; both bands need two radios (§6.4) |
 | Channel | 1, 6 or 11 picked when "auto"; fixed channels allowed by the country, no radar channels |
 | Width, transmit power | Only what the driver reports |
@@ -318,8 +318,9 @@ Because `Os` is part of the plan, the state file, "what changed" and rollback wo
 - `internal/cli.App{Version, Paths, NewController, StartService, Extra, Web}`. `cmd/segapd-pi` adds `webui setup-code`,
   `webui passwd` and `unit-stop`.
 - **Config:** `Group.uplinkLan *bool`, "may reach the private networks behind the uplink". Absent means *yes* on
-  OpenWrt (today's behaviour, no golden changes) and *no* on Linux. If an older server drops the key when it edits
-  the config, the Pi falls back to *no*, the safe side.
+  every platform (the owner's decision; today's behaviour on OpenWrt, no golden changes). The editors write `false` to close
+  a network. **A closed network never opens by accident:** when a new config lacks the key for a network (same id) that was
+  closed, for example because an older server dropped it, the Pi keeps it closed and says so. Only an explicit `true` opens it.
 - **Status:** `platform`, `pending {id, secondsLeft, confirmed}`, `suspended`, and per radio `mode`, `segmented`, `clientLimit`.
 - **Wording:** `config.DeviceWord` ("router" by default) replaces the literal word in messages the user sees.
 
@@ -543,7 +544,7 @@ table inet sgfw {
 		# access policy rules, then:
 		iifname "br-sg-g1" oifname "br-sg-g1" goto ok     # only when its devices see each other
 		oifname "br-sg-g2" goto ok                        # can reach
-		oifname @uplinks ip daddr @home4 reject           # unless uplinkLan
+		oifname @uplinks ip daddr @home4 reject           # only when uplinkLan is false
 		oifname @uplinks goto ok
 		reject
 	}
@@ -583,8 +584,10 @@ table inet sgfw {
 ### 7.4 The home network
 
 A Pi's uplink usually *is* the home network. "Internet" would then also open every device at home. So on a Pi a network
-with internet does **not** reach private addresses or the uplink's own subnets, unless its switch "May reach the home network"
-is on. A DNS server that the network's own settings name stays reachable on port 53. The home router's *public* address also
+with internet reaches the home network by default (the owner's decision, 2026-12-28), and the switch "May reach the home
+network" closes it per network: then it does **not** reach private addresses or the uplink's own subnets. The GUI recommends
+closing it for guests, in the editor and when a network is created. Open or closed, no SegAP network reaches the Pi's own GUI
+or SSH on any of its addresses. A DNS server that the network's own settings name stays reachable on port 53. The home router's *public* address also
 stays reachable; the documentation says so.
 
 ### 7.5 HaLow boards
@@ -1019,7 +1022,7 @@ The work does not wait for these; the default is used until the owner says other
 | 1 | Which Pi matters most? | Zero 2 W with a USB Wi-Fi adapter for SegAP and its own Wi-Fi as uplink; then Pi 4 and 5 | B, L |
 | 2 | Is one network on the built-in Wi-Fi enough for the first release? | Yes; several networks there later, if the chip test passes | N |
 | 3 | May the test Pi be used early for the chip proof, although its built-in Wi-Fi is then the access point and it needs another way in? | Yes, with the 15-minute reboot as safety; else it waits for L | P |
-| 4 | May a SegAP network with internet reach the devices at home? | No, with a switch per network | 0, A |
+| 4 | May a SegAP network with internet reach the devices at home? | **Answered 2026-12-28: yes,** open by default, with a switch per network to close it | 0, A |
 | 5 | Trixie 64-bit only at first? | Yes | H |
 
 Chosen without asking, and easy to change: accept rules in front of ufw and Docker, only for packets SegAP's firewall has
