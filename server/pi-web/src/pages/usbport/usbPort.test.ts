@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { usbPortConfig } from "../../../mock/usbPort";
-import { type Network, type UsbPortConfig, type UsbPortState, type Watch, clock, fieldProblems, outcomeOf, overCable, pageAfter, pageUrl, toSend } from "./usbPort";
+import { type Network, type UsbPortConfig, type UsbPortState, type Watch, clock, fieldProblems, internetRisk, needsKeep, openNow, outcomeOf, overCable, pageAfter, pageUrl, toSend } from "./usbPort";
 
 const NETWORKS: Network[] = [
   { id: "g1", name: "Family", gateway: "10.77.1.1", prefix: 24 },
@@ -22,6 +22,12 @@ describe("toSend", () => {
     expect(toSend(wan({ ip: "10.4", prefer: "first" }), stored, NETWORKS).wan).toEqual({ ...stored.wan, prefer: "first" });
   });
 
+  it("leaves no DNS server of a fixed address in force with DHCP", () => {
+    const stored = fixed({ dns1: "10.48.1.1" });
+    expect(toSend({ ...stored, wan: { ...stored.wan, dhcp: true } }, stored, NETWORKS).wan).toEqual({ ...stored.wan, dhcp: true, dns1: "" });
+    expect(toSend(stored, stored, NETWORKS)).toEqual(stored);
+  });
+
   it("trims addresses, and drops networks that no longer exist only with another choice", () => {
     expect(toSend(lan({ ip: " 192.168.50.1 " }), usbPortConfig(), NETWORKS).lan.ip).toBe("192.168.50.1");
     const stored = lan({ canReach: ["gone", "g2"] });
@@ -29,6 +35,35 @@ describe("toSend", () => {
     expect(toSend(lan({ canReach: ["gone", "g2", "g1"] }), stored, NETWORKS).lan.canReach).toEqual(["g1", "g2"]);
     expect(toSend(lan({ canReach: ["gone"] }), stored, null).lan.canReach).toEqual(["gone"]);
   });
+});
+
+describe("needsKeep", () => {
+  it.each([
+    ["another role", lan(), wan(), true],
+    ["the switches in LAN", lan(), { ...lan({ internet: false, homeNetwork: false, canReach: ["g1"] }), hostMaySwitch: false }, false],
+    ["the address in LAN", lan(), lan({ ip: "192.168.50.1" }), true],
+    ["the gateway in LAN", lan(), lan({ offerGateway: false }), true],
+    ["management in LAN", lan(), { ...lan(), manage: false }, true],
+    ["management in Off", usbPortConfig(), { ...usbPortConfig(), manage: false }, false],
+    ["the priority in WAN", wan(), wan({ prefer: "first" }), true],
+    ["DHCP in WAN", fixed(), wan(), true],
+    ["the address in WAN", fixed(), fixed({ ip: "10.48.1.3" }), true],
+    ["an address that DHCP leaves unused", wan(), wan({ ip: "10.48.1.3", prefix: 28, gateway: "10.48.1.4" }), false],
+    ["the settings of LAN in WAN", wan(), { ...wan(), lan: { ...lan().lan, ip: "192.168.50.1" } }, false],
+  ])("%s", (_, now, next, keep) => {
+    expect(needsKeep(now, next)).toBe(keep);
+  });
+});
+
+it("knows when a change costs the board the internet over the cable", () => {
+  const now = { config: fixed(), state: state({ role: "wan", address: "10.48.1.2" }) };
+  expect(internetRisk(lan(), now)).toBe("ends");
+  expect(internetRisk(usbPortConfig(), now)).toBe("ends");
+  expect(internetRisk(fixed({ gateway: "10.48.1.9" }), now)).toBe("address");
+  expect(internetRisk(wan(), now)).toBe("address");
+  expect(internetRisk(fixed({ prefer: "first" }), now)).toBeNull();
+  expect(internetRisk(lan(), { ...now, state: state({ role: "wan", internet: "none" }) })).toBeNull();
+  expect(internetRisk(usbPortConfig(), { config: lan(), state: state() })).toBeNull();
 });
 
 describe("fieldProblems", () => {
@@ -49,6 +84,11 @@ describe("fieldProblems", () => {
     [{ dhcp: true, ip: "x" }, {}],
     [{ ip: "" }, { "wan.ip": "Not a valid IPv4 address" }],
     [{ ip: "10.48.1.255" }, { "wan.ip": "That is the network or broadcast address" }],
+    [{ ip: "127.0.0.5", gateway: "127.0.0.1" }, { "wan.ip": "A device can't use this address", "wan.gateway": "A device can't use this address" }],
+    [{ ip: "0.0.0.5", gateway: "0.0.0.1" }, { "wan.ip": "A device can't use this address", "wan.gateway": "A device can't use this address" }],
+    [{ ip: "224.0.0.5", gateway: "224.0.0.1" }, { "wan.ip": "A device can't use this address", "wan.gateway": "A device can't use this address" }],
+    [{ ip: "250.1.1.5", gateway: "250.1.1.1" }, { "wan.ip": "A device can't use this address", "wan.gateway": "A device can't use this address" }],
+    [{ ip: "223.1.1.5", gateway: "223.1.1.1" }, {}],
     [{ prefix: 31 }, { "wan.prefix": "8 to 30" }],
     [{ gateway: "10.48.1.2" }, { "wan.gateway": "That is the board's own address" }],
     [{ gateway: "10.48.2.1" }, { "wan.gateway": "Must be inside 10.48.1.0/24" }],
@@ -64,15 +104,25 @@ describe("fieldProblems", () => {
 
 describe("the page's own way", () => {
   it("knows whether it came over the cable only by an address", () => {
-    expect(overCable("192.168.201.1", state())).toBe("yes");
-    expect(overCable("192.168.1.50", state())).toBe("no");
-    expect(overCable("raspberrypi.local", state())).toBe("unknown");
-    expect(overCable("127.0.0.1", state())).toBe("unknown");
+    const now = { config: lan(), state: state() };
+    expect(overCable("192.168.201.1", now)).toBe("yes");
+    expect(overCable("192.168.1.50", now)).toBe("no");
+    expect(overCable("raspberrypi.local", now)).toBe("unknown");
+    expect(overCable("127.0.0.1", now)).toBe("unknown");
+    expect(overCable("raspberrypi.local", { ...now, config: { ...lan(), manage: false } })).toBe("no");
     // in Off the page can't be opened over the cable, except through an SSH tunnel
-    const off = state({ role: "off", address: "10.55.0.1", sshOnly: true });
+    const off = { config: usbPortConfig(), state: state({ role: "off", address: "10.55.0.1", sshOnly: true }) };
     expect(overCable("raspberrypi.local", off)).toBe("no");
     expect(overCable("localhost", off)).toBe("unknown");
-    expect(overCable("", state({ role: "wan", address: "" }))).toBe("unknown");
+    expect(overCable("", { config: wan(), state: state({ role: "wan", address: "" }) })).toBe("unknown");
+  });
+
+  it("knows what of the board is open over the cable", () => {
+    const off = state({ role: "off", sshOnly: true });
+    expect(openNow({ config: lan(), state: state() })).toBe("page");
+    expect(openNow({ config: { ...lan(), manage: false }, state: state() })).toBe("console");
+    // SSH always is open in Off, also when the port works as Off instead of a LAN that can't
+    expect(openNow({ config: { ...lan(), manage: false }, state: off })).toBe("ssh");
   });
 
   it("says where it can be opened after the change", () => {
@@ -101,6 +151,14 @@ describe("outcomeOf", () => {
     expect(outcomeOf(w({}), lan())).toBe("kept");
     expect(outcomeOf(w({}), usbPortConfig())).toBe("back");
     expect(outcomeOf(w({ taken: false }), usbPortConfig())).toBe("not-taken");
+  });
+
+  it("calls a change saved that did not have to be kept", () => {
+    expect(outcomeOf(w({ taken: false }), { ...usbPortConfig(), hostMaySwitch: false })).toBe("saved");
+  });
+
+  it("does not take an undone change for a kept one when the board never made it", () => {
+    expect(outcomeOf(w({ ...seen("lan", "lan", lan()), goBack: true }), lan())).toBe("back");
   });
 
   it("goes by the role, or the settings, when the page was opened during the change", () => {

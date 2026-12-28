@@ -1,14 +1,16 @@
 /*
  * A pretend USB port for the mock and the tests: usb_port_get, _set, _keep and _revert as openwrt/PI-USB-PORT-DESIGN.md
- * describes them, with made-up devices. A change is on the cable 2 seconds after its answer, and goes back by itself
- * after 3 minutes. The page's own checks stand for segapd's.
+ * describes them, with made-up devices. The port is unplugged 2 seconds after the answer to a change, is back 2 seconds
+ * later, and has the old role again after 3 minutes; what leaves the cable alone is stored at once. The page's own
+ * checks stand for segapd's.
  */
-import { type UsbPending, type UsbPort, type UsbPortConfig, type UsbPortState, type UsbRole, RESCUE_ADDRESS, fieldProblems } from "../src/pages/usbport/usbPort";
+import { type UsbPending, type UsbPort, type UsbPortConfig, type UsbPortState, type UsbRole, RESCUE_ADDRESS, fieldProblems, needsKeep } from "../src/pages/usbport/usbPort";
 import type { Answer } from "./pi";
 
 const KEEP_S = 180;
-/** From the answer to the unplug, and until the connected device is seen again. */
+/** From the answer to the unplug, until the port runs again, and until the connected device is seen again. */
 const UNPLUG_MS = 2000;
+const MADE_MS = 4000;
 const SEEN_MS = 6000;
 /** The address the board picks for LAN by itself, and the one a connected device gives it in WAN. */
 const LAN_ADDRESS = "192.168.201.1";
@@ -55,16 +57,21 @@ function addressOf(c: UsbPortConfig, known: boolean): string {
 
 export function createUsbPort({ board = "mangopi", config: first = usbPortConfig(), now = Date.now }: { board?: Board; config?: UsbPortConfig; now?: () => number } = {}): UsbPortMock {
   let config = first;
-  /** What is on the cable, until the time of the next unplug. */
-  let cable = { was: first, unplug: 0 };
+  /** The last change of the cable: what was on it, and when the answer to it went out. */
+  let cable = { was: first, at: -SEEN_MS };
   let pending: { prev: UsbPortConfig; end: number } | null = null;
 
   const put = (next: UsbPortConfig) => {
-    cable = { was: config, unplug: now() + UNPLUG_MS };
+    cable = { was: config, at: now() };
     config = next;
   };
   const back = () => {
-    if (pending) put(pending.prev);
+    if (!pending) return;
+    if (now() >= cable.at + UNPLUG_MS) put(pending.prev);
+    else {
+      config = pending.prev; // nothing happened to the cable yet
+      cable.at = -SEEN_MS;
+    }
     pending = null;
   };
   const ok = (body: unknown): Answer => ({ status: 200, body });
@@ -73,9 +80,15 @@ export function createUsbPort({ board = "mangopi", config: first = usbPortConfig
   const pendingNow = (): UsbPending | null =>
     pending && { from: pending.prev.role, to: config.role, secondsLeft: Math.ceil((pending.end - now()) / 1000), newAddress: addressOf(config, false) };
 
+  const made = () => now() >= cable.at + MADE_MS;
+  /** segapd says the new settings only once the change is made. */
+  const inForce = () => (pending && !made() ? pending.prev : config);
+
   const state = (): UsbPortState => {
-    const c = now() < cable.unplug ? cable.was : config;
-    const seen = board !== "alone" && now() >= cable.unplug - UNPLUG_MS + SEEN_MS;
+    const plugged = now() < cable.at + UNPLUG_MS;
+    if (!plugged && !made()) return { role: "off", address: "", prefix: 0, hostName: "", hostAddress: "", link: "never", sshOnly: false, internet: "none", notice: "The USB port is not running." };
+    const c = plugged ? cable.was : config;
+    const seen = board !== "alone" && now() >= cable.at + SEEN_MS;
     const never = board === "alone";
     const address = addressOf(c, seen);
     return {
@@ -85,9 +98,9 @@ export function createUsbPort({ board = "mangopi", config: first = usbPortConfig
       hostName: never || c.role === "wan" ? "" : "example-laptop",
       hostAddress: never ? "" : c.role === "wan" ? (c.wan.dhcp ? "192.168.137.1" : c.wan.gateway) : address.replace(/\d+$/, c.role === "off" ? "2" : "100"),
       link: never ? "never" : seen ? "seen" : "now-unknown",
-      sshOnly: c.role === "off" || !c.manage,
-      internet: c.role === "off" ? "none" : board === "stopped" ? "stopped" : c.role === "lan" && !c.lan.internet ? "off" : c.role === "wan" && !seen ? "none" : "on",
-      notice: "",
+      sshOnly: c.role === "off",
+      internet: c.role === "off" ? "none" : c.role === "wan" ? (seen ? "on" : "none") : !c.lan.internet ? "off" : board === "stopped" ? "stopped" : "on",
+      notice: c.role === "lan" && c.lan.internet && board === "stopped" ? "No internet over USB while SegAP is stopped." : "",
     };
   };
 
@@ -97,7 +110,7 @@ export function createUsbPort({ board = "mangopi", config: first = usbPortConfig
       switch (method) {
         case "usb_port_get": {
           const no = UNSUPPORTED[board];
-          const answer: UsbPort = { supported: !no, reason: no?.reason ?? "", hint: no?.hint ?? "", config, state: state(), pending: pendingNow() };
+          const answer: UsbPort = { supported: !no, reason: no?.reason ?? "", hint: no?.hint ?? "", config: inForce(), state: state(), pending: pendingNow() };
           return ok(answer);
         }
         case "usb_port_set": {
@@ -106,12 +119,17 @@ export function createUsbPort({ board = "mangopi", config: first = usbPortConfig
           const next = params["config"] as UsbPortConfig;
           const problem = Object.values(fieldProblems(next, null))[0];
           if (problem) return error(problem);
+          if (!needsKeep(config, next)) {
+            config = next;
+            return ok({ pending: null });
+          }
           pending = { prev: config, end: now() + KEEP_S * 1000 };
           put(next);
           return ok({ pending: pendingNow() });
         }
         case "usb_port_keep":
           if (!pending) return error("no change waits to be kept");
+          if (!made()) return error("the change isn't made yet: wait a moment");
           pending = null;
           return ok({});
         case "usb_port_revert":

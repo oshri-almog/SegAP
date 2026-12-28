@@ -35,7 +35,7 @@ export interface UsbPortState {
   hostAddress: string;
   /** The board can't sense an unplug: "now-unknown" is a device that was there. */
   link: "never" | "seen" | "now-unknown";
-  /** Of the board's services only SSH (and the console) can be reached over the cable, not this page. */
+  /** The role is Off: of the board's services only SSH (and the console) can be reached over the cable, not this page. */
   sshOnly: boolean;
   internet: "on" | "off" | "stopped" | "none";
   notice: string;
@@ -55,6 +55,7 @@ export interface UsbPort {
   supported: boolean;
   reason: string;
   hint: string;
+  /** The settings in force: the stored ones, and while a change waits the new ones as soon as it is made. */
   config: UsbPortConfig;
   state: UsbPortState;
   pending: UsbPending | null;
@@ -86,14 +87,37 @@ export function toSend(edit: UsbPortConfig, stored: UsbPortConfig, networks: Net
   const known = (ids: string[]) => (networks ? networks.map((n) => n.id).filter((id) => ids.includes(id)) : ids);
   // the order of the ids, and one of a deleted network, are no edit
   const canReach = jsonEqual(known(lan.canReach), known(stored.lan.canReach)) ? stored.lan.canReach : known(lan.canReach);
+  // DNS servers typed for a fixed address must not stay in force, unseen, instead of the connected device's own
+  const dhcp = stored.wan.dhcp ? {} : { dns1: "", dns2: "" };
   const fixed = { ip: wan.ip.trim(), prefix: wan.prefix, gateway: wan.gateway.trim(), dns1: wan.dns1.trim(), dns2: wan.dns2.trim() };
   return {
     role,
     lan: role === "lan" ? { ...lan, ip: lan.ip.trim(), canReach } : stored.lan,
-    wan: role === "wan" ? { ...stored.wan, dhcp: wan.dhcp, prefer: wan.prefer, ...(wan.dhcp ? {} : fixed) } : stored.wan,
+    wan: role === "wan" ? { ...stored.wan, dhcp: wan.dhcp, prefer: wan.prefer, ...(wan.dhcp ? dhcp : fixed) } : stored.wan,
     manage: role === "off" ? stored.manage : edit.manage,
     hostMaySwitch: edit.hostMaySwitch,
   };
+}
+
+/**
+ * Whether the board makes the change from [now] to [next] only until it is kept: when it touches how the board is
+ * reached. The rest is stored at once and leaves the cable alone. (segapd: usbport.Config.needsConfirm)
+ */
+export function needsKeep(now: UsbPortConfig, next: UsbPortConfig): boolean {
+  const reach = ({ role, lan, wan, manage }: UsbPortConfig) => {
+    if (role === "off") return { role };
+    if (role === "lan") return { role, manage, ip: lan.ip, offerGateway: lan.offerGateway };
+    return { role, manage, ...(wan.dhcp ? { ...wan, ip: "", prefix: 0, gateway: "" } : wan) };
+  };
+  return !jsonEqual(reach(now), reach(next));
+}
+
+/** How the change to [next] can cost the board the internet it gets over the cable now; null: it does not. */
+export function internetRisk(next: UsbPortConfig, { config, state }: Pick<UsbPort, "config" | "state">): "ends" | "address" | null {
+  if (state.role !== "wan" || state.internet !== "on") return null;
+  if (next.role !== "wan") return "ends";
+  const address = ({ wan }: UsbPortConfig) => (wan.dhcp ? null : [wan.ip, wan.prefix, wan.gateway]);
+  return jsonEqual(address(config), address(next)) ? null : "address";
 }
 
 export type Field = "lan.ip" | "wan.ip" | "wan.prefix" | "wan.gateway" | "wan.dns1" | "wan.dns2";
@@ -126,10 +150,13 @@ export function fieldProblems(c: UsbPortConfig, networks: Network[] | null): Par
   if (!goodPrefix) p["wan.prefix"] = "8 to 30";
   const ip = parseIpv4(address);
   const gw = parseIpv4(gateway);
+  const reserved = (x: number) => x >>> 24 === 0 || x >>> 24 === 127 || x >>> 28 >= 14;
   const edge = (x: number) => x === networkOf(x, prefix) || x === broadcastOf(x, prefix);
   if (ip === null) p["wan.ip"] = "Not a valid IPv4 address";
+  else if (reserved(ip)) p["wan.ip"] = "A device can't use this address";
   else if (goodPrefix && edge(ip)) p["wan.ip"] = "That is the network or broadcast address";
   if (gw === null) p["wan.gateway"] = "Not a valid IPv4 address";
+  else if (reserved(gw)) p["wan.gateway"] = "A device can't use this address";
   else if (gw === ip) p["wan.gateway"] = "That is the board's own address";
   else if (ip !== null && goodPrefix && !inSubnet(gw, ip, prefix)) p["wan.gateway"] = `Must be inside ${networkCidr(address, prefix)}`;
   else if (goodPrefix && edge(gw)) p["wan.gateway"] = "That is the network or broadcast address";
@@ -137,11 +164,18 @@ export function fieldProblems(c: UsbPortConfig, networks: Network[] | null): Par
   return p;
 }
 
+/** What of the board can be opened over the cable now: this page and SSH, only SSH, or none of them. The console always. */
+export function openNow({ config, state }: Pick<UsbPort, "config" | "state">): "page" | "ssh" | "console" {
+  if (state.role !== "off" && !config.manage) return "console";
+  return state.sshOnly ? "ssh" : "page";
+}
+
 /** Whether this page, opened at [host], came over the cable. A name or a tunnel does not tell. */
-export function overCable(host: string, state: UsbPortState): "yes" | "no" | "unknown" {
+export function overCable(host: string, now: Pick<UsbPort, "config" | "state">): "yes" | "no" | "unknown" {
+  const { state } = now;
   if (state.address !== "" && host === state.address) return "yes";
   if (isValidIpv4(host) && !host.startsWith("127.")) return "no";
-  return state.sshOnly && !["localhost", "127.0.0.1"].includes(host) ? "no" : "unknown";
+  return openNow(now) !== "page" && !["localhost", "127.0.0.1"].includes(host) ? "no" : "unknown";
 }
 
 /**
@@ -167,20 +201,26 @@ export interface Watch {
   before: UsbPortConfig | null;
   /** The board has it: it answered, or was seen waiting for Keep. */
   taken: boolean;
-  /** The change as last seen waiting, with the settings then. */
+  /** The change as last seen waiting, with the settings then: the old ones until the board has made it. */
   seen: { pending: UsbPending; config: UsbPortConfig } | null;
   /** The user asked to go back. */
   goBack: boolean;
 }
 
-export type Outcome = "kept" | "back" | "not-taken";
+/** "saved": stored at once, there was nothing to keep. */
+export type Outcome = "saved" | "kept" | "back" | "not-taken";
 
 /** What came of the change once the board no longer waits, by the settings it has [now]. */
 export function outcomeOf(w: Watch, now: UsbPortConfig): Outcome {
-  if (w.before) return !jsonEqual(now, w.before) ? "kept" : w.taken ? "back" : "not-taken";
+  if (w.before) {
+    if (jsonEqual(now, w.before)) return w.taken ? "back" : "not-taken";
+    return needsKeep(w.before, now) ? "kept" : "saved";
+  }
   if (!w.seen) return "kept";
   const { from, to } = w.seen.pending;
-  return (from === to ? jsonEqual(now, w.seen.config) : now.role === to) ? "kept" : "back";
+  if (from !== to) return now.role === to ? "kept" : "back";
+  // the settings never changed while it waited and the user went back: it was not made yet
+  return jsonEqual(now, w.seen.config) && !w.goBack ? "kept" : "back";
 }
 
 /** 161 → "2:41". */

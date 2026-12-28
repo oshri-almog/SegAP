@@ -6,7 +6,7 @@ import { type UsbPending, clock, pageUrl, roleName } from "./usbPort";
 import type { useUsbPort } from "./useUsbPort";
 
 interface Props {
-  port: Pick<ReturnType<typeof useUsbPort>, "deadline" | "silent" | "ending" | "keep" | "goBack">;
+  port: Pick<ReturnType<typeof useUsbPort>, "deadline" | "silent" | "failed" | "ending" | "keep" | "goBack">;
   /** Null: sent, and no answer yet. */
   pending: UsbPending | null;
   /** The address to expect while the board has not said it. */
@@ -23,15 +23,25 @@ export function PendingBar({ port, pending, expected, open, viaCable }: Props) {
   const over = pending !== null && left === 0;
   const address = pending?.newAddress || expected;
   const title = !pending ? "Changing the USB port…" : pending.from === pending.to ? `USB port: new ${roleName(pending.to)} settings` : `USB port: ${roleName(pending.from)} → ${roleName(pending.to)}`;
-  const text = !port.silent
-    ? "Check that the connected device works as you want, then press Keep. Otherwise the old setting returns by itself."
-    : over
-      ? "The board does not answer here. If you pressed Keep at its new address, go on there."
-      : "The board does not answer here at the moment. Unless the change is kept, it returns to the old setting by itself.";
+  const text = port.failed
+    ? "The board can't be asked how the change stands. Unless it is kept, the old setting returns by itself."
+    : !port.silent
+      ? "Check that the connected device works as you want, then press Keep. Otherwise the old setting returns by itself."
+      : over
+        ? "The board does not answer here. If you pressed Keep at its new address, go on there."
+        : "The board does not answer here at the moment. Unless the change is kept, it returns to the old setting by itself.";
+  // the board can lose its internet with the role WAN, and Tailscale with it
+  const other = pending?.from === "wan" && pending.to !== "wan" ? "the home network" : "the home network or Tailscale";
   return (
-    <Alert color="orange" variant="light" icon={<IconClock size={18} />} title={title}>
+    // not one live region: the time left would be read out every second
+    <Alert color="orange" variant="light" icon={<IconClock size={18} />} role="group" aria-label="Change of the USB port">
       <Stack gap="xs">
-        <Text size="sm">{text}</Text>
+        <Stack gap={4} role="status">
+          <Text size="sm" fw={700} style={{ color: "var(--alert-color)" }}>
+            {title}
+          </Text>
+          <Text size="sm">{text}</Text>
+        </Stack>
         {address !== "" && (
           <Text size="sm">
             Address of the board on the cable:{" "}
@@ -50,12 +60,12 @@ export function PendingBar({ port, pending, expected, open, viaCable }: Props) {
           <Text size="sm">
             {open && address !== ""
               ? "If this page stops working, open that address on the connected device, log in and press Keep there."
-              : "If this page stops working, open it another way, such as the home network or Tailscale, and press Keep there."}
+              : `If this page stops working, open it another way, such as ${other}, and press Keep there.`}
           </Text>
         )}
         {pending && (
           <Group justify="space-between" gap="sm">
-            <Text size="sm" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>
+            <Text size="sm" fw={600} role="timer" aria-live="off" style={{ fontVariantNumeric: "tabular-nums" }}>
               {over ? "The time is up: the old setting returns." : `The old setting returns in ${clock(left)}`}
             </Text>
             <Group gap="xs">
