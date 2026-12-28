@@ -66,7 +66,8 @@ abstract class WifiEngineHarness {
           elif [ "${'$'}1" = disabled ]; then driver_out; elif ! mod_loaded sprdwl_ng; then driver_in; fi; }
         getprop() { [ "${'$'}1" = init.svc.hostapd ] && cat ${'$'}R/hostapd_service 2>/dev/null; return 0; }
         hostapd_pid() { cat ${'$'}R/hostapd.pid 2>/dev/null; }
-        setsid() { case "${'$'}1" in *hostapd) note "hostapd ${'$'}(grep '^interface=' "${'$'}2")"; echo 99 > ${'$'}R/hostapd.pid ;; esac; }
+        # (In the background, and start looks for it soon: nothing slow before the pid is there.)
+        setsid() { case "${'$'}1" in *hostapd) while read -r si; do case "${'$'}si" in interface=*) note "hostapd ${'$'}si" ;; esac; done < "${'$'}2"; echo 99 > ${'$'}R/hostapd.pid ;; esac; }
         pkill() { case "${'$'}*" in *hostapd\ *) [ -f ${'$'}R/hostapd.pid ] && note "hostapd ends"; rm -f ${'$'}R/hostapd.pid ;; esac; return 0; }
         pgrep() { :; }; chown() { :; }; restorecon() { :; }; cmd() { :; }; logcat() { :; }; dumpsys() { :; }; dnsmasq_pid() { :; }
         fw_setup() { note "firewall ${'$'}1"; }; fw_teardown() { :; }; fwd_need() { :; }; fwd_release() { :; }; start_dnsmasq() { :; }

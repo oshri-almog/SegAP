@@ -124,13 +124,13 @@ lock_free() {
 # lock_force <file>: takes it, whoever has it.
 lock_force() { rm -rf $1 $1.old; lock_take $1; }
 # lock_dead <uptime> [<pid>]: taken before a reboot, or by a process that is gone (its pid may be another's after a
-# while), or no lock of this kind.
+# while), or no lock of this kind. (The USB links' processes, "mh_engine.sh usb ...", take none.)
 lock_dead() {
   case "$1" in ''|*[!0-9]*) return 0 ;; esac
   ld_a=$(($(ts_uptime) - $1)); [ $ld_a -ge 0 ] || return 0
   if [ -z "$2" ]; then [ $ld_a -ge 120 ]; return; fi
   [ -d /proc/$2 ] || return 0
-  [ $ld_a -ge 120 ] && ! pid_ok "$2" "mh_engine[.]sh"
+  [ $ld_a -ge 120 ] && ! pid_ok "$2" "mh_engine[.]sh [^u]"
 }
 
 hostapd_pid() { pgrep -f "hostapd $HD/hostapd[.]conf" | head -1; }
@@ -2366,7 +2366,8 @@ kill_engine_procs() {
   # (A restart after a sleep isn't one of the app's calls: they may be at work. A lock that the watchdog killed above
   # held is broken by whoever needs it next: lock_free.)
   [ "$WAKE_RUN" = 1 ] && return 0
-  rm -rf $TSD/*/.lock $TSD/*/.lock.old $ST/acl.lock $ST/acl.lock.old 2>/dev/null
+  rm -rf $TSD/*/.lock $TSD/*/.lock.old 2>/dev/null
+  rm -rf $ST/acl.lock $ST/acl.lock.old 2>/dev/null
 }
 
 # ---------------------------------------------------------------- the radio

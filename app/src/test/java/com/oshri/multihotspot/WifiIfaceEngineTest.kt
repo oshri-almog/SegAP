@@ -706,7 +706,7 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
     private val live = """
         sleep() { command sleep 0.02; }
         setsid() { case "@1" in
-            *hostapd) note "hostapd @(grep '^interface=' "@2")"; echo 99 > @R/hostapd.pid ;;
+            *hostapd) while read -r si; do case "@si" in interface=*) note "hostapd @si" ;; esac; done < "@2"; echo 99 > @R/hostapd.pid ;;
             *) ( set -m; @* & ) ;; esac; }
         procs() { for pr_d in /proc/[0-9]*; do
             pr_c=@({ tr '\0' ' ' < @pr_d/cmdline; } 2>/dev/null)
