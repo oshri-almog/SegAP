@@ -21,6 +21,15 @@ import java.util.concurrent.TimeUnit
  */
 class TsNodeEngineTest {
 
+    /** What outlives the process that starts it needs its own process group: Android's sh, ended by a TERM, ends the whole group. */
+    @Test fun instancesOutliveTheWatchdog() {
+        val s = File("src/main/assets/mh_engine.sh").readText().replace("\\\n", " ").lines().filter { it.trimEnd().endsWith(" &") }
+        for (what in listOf("sleep \$((TS_HOLD", "\$TSD/bin/tailscaled ")) {
+            val l = s.filter { it.contains(what) }
+            assertTrue(what, l.isNotEmpty() && l.all { it.contains("setsid ") })
+        }
+    }
+
     private val script = File("src/main/assets/mh_engine.sh").readText()
     private lateinit var tmp: File
     private lateinit var copy: File

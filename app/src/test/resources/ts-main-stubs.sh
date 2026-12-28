@@ -14,6 +14,7 @@ iptables() {
 
 # setsid <tailscaled> --tun=sg<N> --statedir=<dir> ...: the daemon comes up, unless the test says otherwise.
 setsid() {
+  case "$1" in unshare|nsenter) "$@"; return ;; esac   # (namespace mode)
   local g t e="PATH=$PATH IPCMD=$TS_DEBUG_USE_IP_COMMAND PORTLIST=$TS_PORTLIST"
   PATH=$P0
   t=${2#--tun=}; g=${3##*/}

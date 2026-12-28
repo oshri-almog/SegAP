@@ -739,7 +739,9 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
 
     // ...and the engine's own processes for real (daemon, watchdog, wake-start), each with the stand-ins.
 
+    // (Android's sh, ended by a TERM, sends it to its whole process group; bash doesn't by itself.)
     private val live = """
+        case "@1" in daemon|wake-start) trap 'trap - TERM; kill -TERM 0' TERM ;; esac
         sleep() { command sleep 0.02; }
         setsid() { case "@1" in
             *hostapd) while read -r si; do case "@si" in interface=*) note "hostapd @si" ;; esac; done < "@2"; echo 99 > @R/hostapd.pid ;;
@@ -762,6 +764,49 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
         while (!done()) {
             assertTrue("$what: never happened. ${state()} ${reason()} ${calls()}\n${File(tmp, "st/engine.log").readText()}", System.nanoTime() < end)
             Thread.sleep(50)
+        }
+    }
+
+    /** Lost while the device is still awake: the watchdog has to outlive the daemon it ends, or nobody sees the sleep. */
+    @Test fun lostJustBeforeTheSleepWithTheRealProcesses() {
+        car("swlan0")
+        File(tmp, "android.sh").appendText("$clocks\n$live\n")
+        File(tmp, "mh_engine.sh").let { it.writeText(it.readText().replace("\n[ \"\$1\" = __test ]", "\n. \$R/android.sh\n[ \"\$1\" = __test ]")) }
+        try {
+            engine("__test 'clock 1000 1000'")
+            // (Its two minutes last as long as the test needs.)
+            File(tmp, "android.sh").appendText("sleep() { command sleep 0.02; [ \"\$1\" != 5 ] || [ \"\$(cat \$ST/state)\" != failed ] || command sleep 1; }\n")
+            assertEquals("OK", engine("start $root/app").lines().last())
+            File(tmp, "looked").writeText("")
+            until("a pass") { File(tmp, "looked").length() >= 4 }
+            File(tmp, "hostapd.pid").delete()
+            until("the cleanup") { state() == "failed" && !File(tmp, "st/watchdog.pid").exists() }
+            Thread.sleep(1500)
+            engine("__test 'clock 5000 1010'")
+            until("back") { state() == "running" }
+        } finally {
+            engine("stop")
+        }
+    }
+
+    /** A watchdog that was killed in its cleanup leaves its pid file: the restart doesn't wait for it. */
+    @Test fun aDeadWatchdogIsNotWaitedFor() {
+        File(tmp, "st").mkdirs(); File(tmp, "st/watchdog.pid").writeText("99999999\n")
+        wakeStart("sleep() { echo \$1 >> \$R/slept; }")
+        assertEquals("running", state())
+        assertEquals("2", File(tmp, "slept").readLines().first())   // (wake_settle's: no second of waiting before it)
+    }
+
+    /** A stop from outside beside a start that goes on: the system's value of send_redirects isn't lost. */
+    @Test fun aStopBesideAStartKeepsTheValueFromBefore() {
+        val app = car("swlan0"); val f = File(tmp, "redirects").apply { writeText("1\n") }
+        File(tmp, "mh_engine.sh").let { it.writeText(it.readText().replace("/proc/sys/net/ipv4/conf/all/send_redirects", "$root/redirects")) }
+        fun value() = f.readText().trim()
+        val stop = "( eval \"\$(cat \$R/android.sh)\"; net_teardown )"
+        for (at in listOf("fw_setup() { $stop; }", "gen_dnsmasq() { $stop; }", ":")) {
+            run("$at; start $root/app"); assertEquals(at, "running", state())
+            run("stop"); assertEquals(at, "1", value())
+            run("start $root/app; stop"); assertEquals(at, "1", value())
         }
     }
 

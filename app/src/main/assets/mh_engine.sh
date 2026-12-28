@@ -112,17 +112,30 @@ lock_take() {
   read -r lo_me lo_x < /proc/self/stat   # (not $$, which in a subshell is the parent's pid)
   ( set -C; echo "$(ts_uptime) $lo_me" > $1 ) 2>/dev/null
 }
-# lock_free <file>: removes it if its holder is gone. An empty one is being written just now. <file>.old: one process at a
-# time does this, and only to the lock it has looked at - another may have been faster, and what is there now is a new one.
+# lock_drop <file>: gives it back - not when it was broken meanwhile and is another's now.
+lock_drop() {
+  read -r lo_me lo_x < /proc/self/stat; lo_p=""
+  { read -r lo_u lo_p < $1; } 2>/dev/null
+  [ "$lo_p" != "$lo_me" ] || rm -f $1
+}
+# lock_free <file>: removes it if its holder is gone. An empty one is being written just now.
 lock_free() {
   lo_o=$(cat $1 2>/dev/null)
   [ -n "$lo_o" ] || [ -d $1 ] || return 1
-  lock_dead $lo_o && ( set -C; : > $1.old ) 2>/dev/null || return 1
-  [ "$(cat $1 2>/dev/null)" != "$lo_o" ] || rm -rf $1
+  lock_dead $lo_o && lock_rm $1 "$lo_o"
+}
+# lock_force <file> <what is in it>: removes the lock the caller has waited for long enough, whoever has it.
+lock_force() { [ -s $1.old ] || rm -f $1.old; lock_rm $1 "$2"; }
+# lock_rm <file> <what was in it>: one process at a time does this (<file>.old, a lock too), and only to the lock it has
+# looked at - another may have been faster, and what is there now is a new one.
+lock_rm() {
+  if ! lock_take $1.old; then
+    lr_o=$(cat $1.old 2>/dev/null); [ -n "$lr_o" ] && lock_dead $lr_o && rm -f $1.old   # (killed right here)
+    return 1
+  fi
+  [ "$(cat $1 2>/dev/null)" != "$2" ] || rm -rf $1
   rm -f $1.old
 }
-# lock_force <file>: takes it, whoever has it.
-lock_force() { rm -rf $1 $1.old; lock_take $1; }
 # lock_dead <uptime> [<pid>]: taken before a reboot, or by a process that is gone (its pid may be another's after a
 # while), or no lock of this kind. (The USB links' processes, "mh_engine.sh usb ...", take none.)
 lock_dead() {
@@ -775,19 +788,21 @@ ts_stray_kill() {
 # longer than that, after 90 s.) The group directory itself may vanish meanwhile (ts_logout): re-create it.
 # ts_lock <group> <uptime>: gives up at that uptime instead (1).
 ts_lock() {
-  lk_w=0; lk_m=60; [ "$1" != ipw ] && ts_main && lk_m=180
+  lk_w=0; lk_t=0; lk_o=-; lk_m=60; [ "$1" != ipw ] && ts_main && lk_m=180
   while ! { mkdir -p $TSD/$1 2>/dev/null; lock_take $TSD/$1/.lock; }; do
-    lk_w=$((lk_w + 1))
+    lk_n=$(cat $TSD/$1/.lock 2>/dev/null); [ "$lk_n" = "$lk_o" ] || { lk_w=0; lk_o=$lk_n; }   # (another holder: anew)
+    lk_w=$((lk_w + 1)); lk_t=$((lk_t + 1))
     lock_free $TSD/$1/.lock && continue
     if [ -n "$2" ]; then
       [ $(ts_uptime) -ge $2 ] && return 1
       sleep 0.5; continue
     fi
-    [ $lk_w -ge $lk_m ] && { lock_force $TSD/$1/.lock; break; }
+    [ $lk_t -ge $((lk_m * 5)) ] && break   # (it can't be written at all: no space)
+    [ $lk_w -ge $lk_m ] && lock_force $TSD/$1/.lock "$lk_o" && continue
     sleep 0.5
   done
 }
-ts_unlock() { rm -f "${TSD:?}/$1/.lock"; }
+ts_unlock() { lock_drop "${TSD:?}/$1/.lock"; }
 
 # Main-namespace firewall for the instances. Their own traffic (control, DERP, WireGuard) may go out to the
 # upstream. Anything between an instance and the AP interface is left to the hotspot's chain (exit-node traffic,
@@ -890,7 +905,8 @@ ts_net_up() {
     ts_net_down $tu_g $tu_n
     rm -f $TSD/$tu_g/holder.pid $TSD/$tu_g/subnet
     [ -e /dev/net/tun ] || { mkdir -p /dev/net; ln -s ../tun /dev/net/tun; }
-    unshare -n sleep $((TS_HOLD + tu_n)) </dev/null >/dev/null 2>&1 &
+    # setsid, here and below: a TERM that ends the watchdog (Apply) goes to its whole process group.
+    setsid unshare -n sleep $((TS_HOLD + tu_n)) </dev/null >/dev/null 2>&1 &
     echo $! > $TSD/$tu_g/holder.pid
     sleep 1
     tu_h=$(ts_holder $tu_g $tu_n)
@@ -956,7 +972,7 @@ ts_net_up() {
   [ "$(stat -c %s $TSD/$tu_g/tailscaled.log 2>/dev/null || echo 0)" -gt 2000000 ] && : > $TSD/$tu_g/tailscaled.log
   if ! ts_daemon_ok $tu_g; then
     rm -f $TSD/$tu_g/tailscaled.sock
-    HOME=$TSD/$tu_g nsenter -t $(ts_holder $tu_g $tu_n) -n -- $TSD/bin/tailscaled --tun=tailscale0 --statedir=$TSD/$tu_g \
+    HOME=$TSD/$tu_g setsid nsenter -t $(ts_holder $tu_g $tu_n) -n -- $TSD/bin/tailscaled --tun=tailscale0 --statedir=$TSD/$tu_g \
       --socket=$TSD/$tu_g/tailscaled.sock --port=0 --no-logs-no-support </dev/null >>$TSD/$tu_g/tailscaled.log 2>&1 &
     echo $! > $TSD/$tu_g/tailscaled.pid
     ts_started $tu_g
@@ -1578,15 +1594,17 @@ ACL_PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/1
 
 # The watchdog, a client leaving and the app's "acl" may build at the same time: one after the other (see lock_take).
 acl_lock() {
-  al_w=0
+  al_w=0; al_t=0; al_o=-
   while ! lock_take $ST/acl.lock; do
-    al_w=$((al_w + 1))
+    al_n=$(cat $ST/acl.lock 2>/dev/null); [ "$al_n" = "$al_o" ] || { al_w=0; al_o=$al_n; }
+    al_w=$((al_w + 1)); al_t=$((al_t + 1))
     lock_free $ST/acl.lock && continue
-    [ $al_w -ge 150 ] && { lock_force $ST/acl.lock; break; }
+    [ $al_t -ge 750 ] && break   # (as in ts_lock)
+    [ $al_w -ge 150 ] && lock_force $ST/acl.lock "$al_o" && continue
     sleep 0.2
   done
 }
-acl_unlock() { rm -f $ST/acl.lock; }
+acl_unlock() { lock_drop $ST/acl.lock; }
 
 # acl_drop <suffix>: delete the hotspot's policy chains mh_ACL*<suffix> (their jumps must be gone).
 acl_drop() {
@@ -2132,7 +2150,8 @@ watchdog() {
       echo failed > $ST/state
       echo "$w_reason" > $ST/reason
       ts_down_all
-      w_p=$(cat $ST/daemon.pid 2>/dev/null); pid_ok "$w_p" "mh_engine[.]sh daemon" && kill "$w_p" 2>/dev/null
+      # (-9: Android's sh, ended by a TERM, passes it on to its whole process group - and this is in the daemon's.)
+      w_p=$(cat $ST/daemon.pid 2>/dev/null); pid_ok "$w_p" "mh_engine[.]sh daemon" && kill -9 "$w_p" 2>/dev/null
       pkill -f "logcat -T 1 -b main -s hostap[d]" 2>/dev/null
       rm -f $ST/daemon.pid $ST/watchdog.pid
       [ $w_wait = 0 ] || wake_wait
@@ -2339,7 +2358,7 @@ wake_start() {
   echo $$ > $ST/wake.pid
   WAKE_RUN=1; W_SLEPT=""; wr_off=0
   wake_app
-  wr_n=0; while [ -f $ST/watchdog.pid ] && [ $wr_n -lt 90 ]; do sleep 1; wr_n=$((wr_n + 1)); done
+  wr_n=0; while pid_ok "$(cat $ST/watchdog.pid 2>/dev/null)" "mh_engine[.]sh daemon" && [ $wr_n -lt 90 ]; do sleep 1; wr_n=$((wr_n + 1)); done
   # (start() keeps the log this time.)
   tail -n 400 $ST/engine.log > $ST/engine.log.tmp 2>/dev/null && cat $ST/engine.log.tmp > $ST/engine.log; rm -f $ST/engine.log.tmp
   while true; do
@@ -3420,8 +3439,6 @@ start() {
     done
   fi
 
-  cat /proc/sys/net/ipv4/conf/all/send_redirects > $ST/send_redirects.orig
-
   # Firewall and event loop must be in place before the AP accepts its first client.
   fw_setup $IF
   setsid sh $ST/mh_engine.sh daemon </dev/null >/dev/null 2>&1 &
@@ -3469,6 +3486,8 @@ start() {
     echo 1 > /proc/sys/net/ipv4/conf/$IF/proxy_arp_pvlan
   fi
   echo 0 > /proc/sys/net/ipv4/conf/$IF/send_redirects
+  # (Saved only now: a stop from outside may have run beside this start, and has forgotten what was saved before it.)
+  [ -s $ST/send_redirects.orig ] || cat /proc/sys/net/ipv4/conf/all/send_redirects > $ST/send_redirects.orig
   echo 0 > /proc/sys/net/ipv4/conf/all/send_redirects
   fwd_need   # (saves the value from before SegAP once: see fwd_release)
 

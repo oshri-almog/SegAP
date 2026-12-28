@@ -200,6 +200,13 @@ class AclEngineTest {
         assertEquals("0\n", engine("( acl_lock ); $count").second)
         assertEquals("0\n", engine("mkdir \$ST/acl.lock; $count").second)
         assertEquals(emptyList<String>(), st.list()!!.filter { it.startsWith("acl.lock") })
+        // ...by one that was killed while it removed a dead one.
+        assertEquals("1\n", engine("( acl_lock; lock_take \$ST/acl.lock.old ); $count").second)
+        // One that is too slow: of those who have waited for it only one gets the lock, and the slow one doesn't take it away.
+        val slow = "( acl_lock; command sleep 12; acl_unlock ) & command sleep 1; sleep() { command sleep 0.02; }; " +
+            "for i in 1 2 3; do ( acl_lock; [ ! -e \$ST/in ] || echo two; : > \$ST/in; command sleep 3; rm \$ST/in; acl_unlock; echo one ) & done; wait"
+        assertEquals("one\none\none\n", engine(slow).second)
+        assertEquals(emptyList<String>(), st.list()!!.filter { it.startsWith("acl.lock") })
     }
 
     @Test fun usbLinksGetTheirPartInTheirOwnChains() {
