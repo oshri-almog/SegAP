@@ -93,17 +93,24 @@ var onboardUsbLan = []string{"0424:ec00", "0424:7800"}
 
 // DeviceMAC is the MAC that names the device ("" if none is known yet). Its last digits are in the names of the device's
 // Tailscale machines, so it is taken from what doesn't change: the Ethernet port on the board, else the built-in Wi-Fi.
-// Only a device with neither is named by what is plugged into its USB. Never a HaLow board, and nothing goes by a name
-// like eth0: a USB cable adapter and a board swap theirs between boots.
+// Only a device with neither is named by what is plugged into its USB, and not right after its start: the driver of the
+// built-in Wi-Fi may still be loading, and the agent keeps the first answer that isn't empty. Never a HaLow board, and
+// nothing goes by a name like eth0: a USB cable adapter and a board swap theirs between boots.
 func DeviceMAC(s system.System) string {
 	links, err := Links(s)
 	if err != nil {
 		return ""
 	}
-	var onboard, wifi, usbLan, usbWifi []string
+	var onboard, given, wifi, usbLan, usbWifi []string
 	for _, l := range links {
-		if l.MAC == "" || l.Board || l.Bus == "" || localMAC(l.MAC) {
-			continue // also a random MAC, such as a phone's on USB
+		if l.MAC == "" || l.Board || l.Bus == "" {
+			continue
+		}
+		if localMAC(l.MAC) { // a phone's on USB is random; a board's or a virtual machine's stays, unless the kernel made it up
+			if l.Kind == KindEthernet && l.Bus != "usb" && readTrim(s, "/sys/class/net/"+l.Name+"/addr_assign_type") == "0" {
+				given = append(given, l.MAC)
+			}
+			continue
 		}
 		switch {
 		case l.Kind == KindEthernet && (l.Bus != "usb" || slices.Contains(onboardUsbLan, l.UsbID)):
@@ -124,12 +131,23 @@ func DeviceMAC(s system.System) string {
 			wifi = append(wifi, m)
 		}
 	}
-	for _, list := range [][]string{onboard, wifi, usbLan, usbWifi} {
+	lists := [][]string{onboard, given, wifi}
+	if !justStarted(s) {
+		lists = append(lists, usbLan, usbWifi)
+	}
+	for _, list := range lists {
 		if len(list) > 0 {
 			return slices.Min(list)
 		}
 	}
 	return ""
+}
+
+// justStarted: the device runs for less than two minutes.
+func justStarted(s system.System) bool {
+	up, _, _ := strings.Cut(readTrim(s, "/proc/uptime"), " ")
+	sec, err := strconv.ParseFloat(up, 64)
+	return err == nil && sec < 120
 }
 
 // localMAC: a locally administered address, made up by software.

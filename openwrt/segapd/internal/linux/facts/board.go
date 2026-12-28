@@ -20,8 +20,9 @@ import (
 // It runs programs: see ForeignBoards for the USB loop.
 func ForeignBoard(s system.System, netdev string) bool {
 	links, err := Links(s)
-	if err != nil {
-		return strings.Contains(defaultRows(s), "|"+netdev+" ") // the best there is without ip
+	if err != nil { // the best there is without ip
+		uuid, _ := activeProfile(s, netdev)
+		return uuid != "" || strings.Contains(defaultRows(s), "|"+netdev+" ")
 	}
 	foreign, _ := foreignBoard(s, links, netdev)
 	return foreign
@@ -38,7 +39,10 @@ func foreignBoard(s system.System, links []Link, netdev string) (foreign bool, s
 	if board == nil {
 		return false, ""
 	}
-	uuid := activeProfile(s, netdev)
+	uuid, ok := activeProfile(s, netdev)
+	if !ok { // NetworkManager doesn't answer: addresses that aren't SegAP's are most likely its work
+		return board.Default || len(board.Addrs) > 0, ""
+	}
 	if uuid == "" {
 		return board.Default, ""
 	}
@@ -62,15 +66,15 @@ func foreignBoard(s system.System, links []Link, netdev string) (foreign bool, s
 }
 
 // activeProfile is the profile NetworkManager has put on netdev ("": none, or an interface that others set up and that
-// it only watches).
-func activeProfile(s system.System, netdev string) string {
-	out, _, _ := nmcli(s, "DEVICE,STATE,CON-UUID", "device", "status")
+// it only watches). ok is false when NetworkManager doesn't answer.
+func activeProfile(s system.System, netdev string) (uuid string, ok bool) {
+	out, _, ok := nmcli(s, "DEVICE,STATE,CON-UUID", "device", "status")
 	for _, line := range strings.Split(out, "\n") {
 		if f := splitTerse(strings.TrimSpace(line)); len(f) == 3 && f[0] == netdev && !strings.Contains(f[1], "externally") {
-			return f[2]
+			return f[2], ok
 		}
 	}
-	return ""
+	return "", ok
 }
 
 // foreignFor is how long an answer of ForeignBoards holds at most.
@@ -94,7 +98,8 @@ func ForeignBoards(s system.System, now func() time.Time) func(netdev string) bo
 		if a, ok := last[netdev]; ok && a.key == key && now().Sub(a.at) < foreignFor {
 			return a.foreign
 		}
-		a := answer{key: key, at: now(), foreign: ForeignBoard(s, netdev)}
+		a := answer{key: key, foreign: ForeignBoard(s, netdev)}
+		a.at = now() // after the question: one that takes long must not be asked again at once
 		last[netdev] = a
 		return a.foreign
 	}

@@ -32,8 +32,9 @@ const profileFields = "connection.uuid,connection.id,connection.type,connection.
 // nmcli runs a reading nmcli command. ok is false when it can't say anything; none: there is no NetworkManager (not
 // installed, or not running), which is an answer.
 func nmcli(s system.System, args ...string) (out string, none, ok bool) {
-	// Its states are translated otherwise; C alone would turn a network name's letters into question marks.
-	out, err := s.Query(append([]string{"env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f"}, args...)...)
+	// Its states are translated otherwise; C alone would turn a network name's letters into question marks. It answers in
+	// a moment, or NetworkManager hangs: the USB loop asks too, and must not stand still for a command's usual minute.
+	out, err := s.Query(append([]string{"timeout", "10", "env", "LC_ALL=C.UTF-8", "nmcli", "-t", "-f"}, args...)...)
 	if err == nil {
 		return out, false, true
 	}
@@ -160,10 +161,11 @@ func matches(list []string, v string) bool {
 	return hit || !any
 }
 
-// fits: the profile is bound to this radio.
+// fits: the profile is bound to this radio. What match.path says is udev's name for a place on the board (ID_PATH), which
+// is not read here: such a profile counts for the built-in radio, so that the user is asked rather than cut off.
 func (p *profile) fits(r *platform.Radio) bool {
 	return p.bound() && (p.Ifname == "" || p.Ifname == r.Netdev) && (p.MAC == "" || p.MAC == r.PermMAC) &&
-		matches(p.Match, r.Netdev) && matches(p.Driver, r.Driver) && len(p.Path) == 0
+		matches(p.Match, r.Netdev) && matches(p.Driver, r.Driver) && (len(p.Path) == 0 || r.BuiltIn())
 }
 
 func (p *profile) label() string {
@@ -180,8 +182,9 @@ func (p *profile) label() string {
 const unknownUse = "unknown: NetworkManager doesn't answer"
 
 // markInUse fills Radio.InUse by the rule of design 6.4: a radio is the device's own when it is connected now (ssids: by
-// interface), or when a saved profile that connects by itself is bound to it. A profile bound to nothing counts for the
-// radio it is active on, else for the built-in one. The default route plays no part.
+// phy), or when a saved profile that connects by itself is bound to it. A profile bound to nothing counts for the radio
+// it is active on, else for the built-in one, or the only one there is: SegAP may be up at boot before NetworkManager has
+// connected it. The default route plays no part.
 func markInUse(radios []platform.Radio, ssids map[string]string, profiles []profile, known bool) {
 	builtIn := -1
 	for i := range radios {
@@ -189,7 +192,7 @@ func markInUse(radios []platform.Radio, ssids map[string]string, profiles []prof
 		if builtIn < 0 && r.BuiltIn() {
 			builtIn = i
 		}
-		r.InUse = ssids[r.Netdev]
+		r.InUse = ssids[r.Phy]
 		for k := range profiles {
 			if p := &profiles[k]; r.InUse == "" && r.Netdev != "" && has(p.Devices, r.Netdev) {
 				r.InUse = p.label()
@@ -200,6 +203,9 @@ func markInUse(radios []platform.Radio, ssids map[string]string, profiles []prof
 				r.InUse = p.label()
 			}
 		}
+	}
+	if builtIn < 0 && len(radios) == 1 {
+		builtIn = 0
 	}
 	if builtIn < 0 {
 		return

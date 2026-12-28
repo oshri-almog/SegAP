@@ -52,13 +52,49 @@ func TestWhoUsesARadio(t *testing.T) {
 	}
 }
 
+func TestAConnectionOnAnotherInterfaceOfTheRadio(t *testing.T) {
+	f := saved(t)
+	f.Queries["iw dev"] += "phy#4\n\tInterface sta0\n\t\tifindex 40\n\t\tssid Upstairs\n\t\ttype managed\n"
+	if r := radios(t, f); r[0].InUse != "" || r[1].Netdev != "wlan1" || r[1].InUse != "Upstairs" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestAProfileBoundByItsPath(t *testing.T) {
+	const p = "connection.autoconnect:yes\n802-11-wireless.ssid:Home\nmatch.path:platform-*.mmcnr"
+	if r := radios(t, saved(t, p)); r[0].InUse != "Home" || r[1].InUse != "" {
+		t.Fatalf("%+v", r)
+	}
+	if r := radios(t, saved(t, p+"\nconnection.interface-name:wlan7")); r[0].InUse != "" || r[1].InUse != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Without a built-in radio the only adapter is the one a saved connection comes up on: at boot SegAP must not take it
+// before NetworkManager has connected it.
+func TestASavedConnectionWithoutABuiltInRadio(t *testing.T) {
+	const p = "connection.autoconnect:yes\n802-11-wireless.ssid:Home"
+	f := saved(t, p)
+	phys := f.Queries["iw phy"]
+	f.Queries["iw phy"] = phys[:strings.Index(phys, "Wiphy phy1")]
+	if r := radios(t, f); len(r) != 1 || r[0].Netdev != "wlan1" || r[0].InUse != "Home" {
+		t.Fatalf("%+v", r)
+	}
+	// Of two adapters nobody knows which one: a lost connection must not take SegAP's away from it.
+	f = saved(t, p)
+	f.Links["/sys/class/ieee80211/phy1/device/subsystem"] = "../bus/usb"
+	if r := radios(t, f); len(r) != 2 || r[0].InUse != "" || r[1].InUse != "" {
+		t.Fatalf("%+v", r)
+	}
+}
+
 func TestWithoutNetworkManager(t *testing.T) {
 	for _, c := range []struct{ why, connected, idle string }{
 		{notInstalled, "HomeNet", ""},
 		{notRunning, "HomeNet", ""},
 		{hangs, "HomeNet", unknownUse}, // it may well be the Pi's own: the user is asked rather than cut off
 	} {
-		s := &failing{Fake: zero2w(t), errs: map[string]string{"env LC_ALL=C.UTF-8 nmcli": c.why}}
+		s := &failing{Fake: zero2w(t), errs: map[string]string{nmcliRun: c.why}}
 		if r := radios(t, s); r[0].InUse != c.connected || r[1].InUse != "" {
 			t.Errorf("%s: %+v", c.why, r)
 		}

@@ -14,12 +14,13 @@ import (
 // docker-* in a Debian 13 container with bridges as Docker and libvirt make them, behind a Pi 4's Ethernet port.
 
 const (
-	qAddr   = "ip -j -d addr show"
-	qRoute  = "ip -j -4 route show table main"
-	qNM     = "env LC_ALL=C.UTF-8 nmcli -t -f "
-	qList   = qNM + "UUID,TYPE connection show"
-	qStatus = qNM + "DEVICE,STATE,CON-UUID device status"
-	qShow   = qNM + profileFields + " connection show "
+	qAddr    = "ip -j -d addr show"
+	qRoute   = "ip -j -4 route show table main"
+	nmcliRun = "timeout 10 env LC_ALL=C.UTF-8 nmcli"
+	qNM      = nmcliRun + " -t -f "
+	qList    = qNM + "UUID,TYPE connection show"
+	qStatus  = qNM + "DEVICE,STATE,CON-UUID device status"
+	qShow    = qNM + profileFields + " connection show "
 
 	cableMAC   = "00:00:5e:00:53:01"
 	builtInMAC = "00:00:5e:00:53:02"
@@ -105,6 +106,7 @@ func zero2w(t testing.TB) *system.Fake {
 		"bConfigurationValue": "1\n", "bmAttributes": "80\n", "bDeviceClass": "ef\n"})
 	f.Dirs["/sys/bus/usb/devices"] = []string{"1-0:1.0", "1-1:1.0", "1-1.4:1.2"}
 	f.Files["/proc/device-tree/model"] = []byte("Raspberry Pi Zero 2 W Rev 1.0\x00")
+	f.Files["/proc/uptime"] = []byte("3600.00 10000.00\n")
 	f.Files["/proc/sys/kernel/hostname"] = []byte("mypi\n")
 	f.Files["/etc/os-release"] = []byte("PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nID=debian\n")
 	f.Queries["dpkg --print-architecture"] = "arm64\n"
@@ -167,7 +169,7 @@ func (f *failing) Query(argv ...string) (string, error) {
 const (
 	notInstalled = "exit status 127: env: 'nmcli': No such file or directory"
 	notRunning   = "exit status 8: Error: NetworkManager is not running."
-	hangs        = "signal: killed: "
+	hangs        = "exit status 124: "
 )
 
 // broken are damaged forms of an output: cut anywhere, doubled, other bytes in between.

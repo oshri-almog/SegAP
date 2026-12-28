@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -73,9 +74,66 @@ func TestForeignBoardWithoutTools(t *testing.T) {
 		f.Files["/proc/net/route"] = []byte(bad)
 		_ = ForeignBoard(f, "eth1")
 	}
-	s := &failing{Fake: zero2w(t), errs: map[string]string{"env LC_ALL=C.UTF-8 nmcli": notInstalled}}
+	s := &failing{Fake: zero2w(t), errs: map[string]string{nmcliRun: notInstalled}}
 	if !ForeignBoard(s, "eth1") { // without NetworkManager someone set that default route
 		t.Fatal("no NetworkManager")
+	}
+}
+
+// A NetworkManager that doesn't answer: a board with addresses of its own may well hold a connection, also one that is
+// not a way to the internet.
+func TestForeignBoardWhileNetworkManagerHangs(t *testing.T) {
+	s := &failing{Fake: zero2w(t), errs: map[string]string{nmcliRun: hangs}}
+	drop(s.Fake, qRoute, `"gateway":"192.168.60.1"`)
+	if !ForeignBoard(s, "eth1") {
+		t.Fatal("cut off")
+	}
+	s.Files[platform.UsbState] = []byte(`{"applied":{"addrs":[{"dev":"eth1","addr":"192.168.60.100/24"}]}}`)
+	if ForeignBoard(s, "eth1") {
+		t.Fatal("the address is SegAP's own")
+	}
+	s = &failing{Fake: zero2w(t), errs: map[string]string{"ip ": hangs}}
+	if !ForeignBoard(s, "eth1") || ForeignBoard(s, "eth7") {
+		t.Fatal("without ip")
+	}
+}
+
+// slow is a system on which every question takes 40 s.
+type slow struct {
+	*failing
+	now time.Time
+}
+
+func (s *slow) Query(argv ...string) (string, error) {
+	s.now = s.now.Add(40 * time.Second)
+	return s.failing.Query(argv...)
+}
+
+func TestForeignBoardsKeepsAnAnswerThatTookLong(t *testing.T) {
+	s := &slow{failing: &failing{Fake: zero2w(t), errs: map[string]string{nmcliRun: hangs}}, now: time.Unix(1000, 0)}
+	foreign := ForeignBoards(s, func() time.Time { return s.now })
+	foreign("eth1")
+	s.runs = nil
+	if foreign("eth1"); len(s.runs) != 0 {
+		t.Fatalf("the USB loop would do nothing but wait: %v", s.runs)
+	}
+}
+
+func TestNmcliIsNotWaitedForLong(t *testing.T) {
+	s := &failing{Fake: zero2w(t)}
+	_, _ = Radios(s)
+	_ = ForeignBoard(s, "eth1")
+	n := 0
+	for _, r := range s.runs {
+		if strings.Contains(r, "nmcli") {
+			n++
+			if !strings.HasPrefix(r, "timeout 10 ") {
+				t.Errorf("no end: %s", r)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("nmcli was not asked")
 	}
 }
 

@@ -230,10 +230,12 @@ func Radios(s system.System) ([]platform.Radio, error) {
 		}
 		return radios[i].PermMAC < radios[j].PermMAC
 	})
-	ssids := map[string]string{}
-	for _, d := range devs {
-		if d.Type == "managed" && d.SSID != "" {
-			ssids[d.Name] = unescapeSSID(d.SSID)
+	ssids := map[string]string{} // by phy: a connection can be on another interface than the radio's own
+	for _, p := range phys {
+		for _, d := range devs {
+			if d.Phy == p.Index && d.Type == "managed" && d.SSID != "" {
+				ssids[p.Name] = unescapeSSID(d.SSID)
+			}
 		}
 	}
 	profiles, known := wifiProfiles(s)

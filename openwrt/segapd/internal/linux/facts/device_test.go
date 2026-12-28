@@ -62,6 +62,18 @@ func TestDeviceMAC(t *testing.T) {
 		{"neither: the cable adapter, never the HaLow board", noWifi, cableMAC},
 		{"only the board and an adapter", func(f *system.Fake) { noWifi(f); drop(f, qAddr, `"ifname":"eth0"`) }, adapterMAC},
 		{"a phone's random MAC", func(f *system.Fake) { noWifi(f); edit(t, f, qAddr, cableMAC, "02:00:00:00:00:01") }, adapterMAC},
+		{"a port on the board whose MAC software gave it (a virtual machine's)", func(f *system.Fake) {
+			noWifi(f)
+			f.Files["/sys/class/net/eth0/addr_assign_type"] = []byte("0\n")
+			edit(t, f, qAddr, cableMAC, "52:54:00:00:00:01", `"parentbus":"usb","parentdev":"1-1.1.2:2.0"`, `"parentbus":"virtio","parentdev":"virtio0"`)
+		}, "52:54:00:00:00:01"},
+		{"the same, but new at every boot", func(f *system.Fake) {
+			noWifi(f)
+			f.Files["/sys/class/net/eth0/addr_assign_type"] = []byte("1\n")
+			edit(t, f, qAddr, cableMAC, "52:54:00:00:00:01", `"parentbus":"usb","parentdev":"1-1.1.2:2.0"`, `"parentbus":"virtio","parentdev":"virtio0"`)
+		}, adapterMAC},
+		{"just started, the built-in Wi-Fi isn't there yet", func(f *system.Fake) { noWifi(f); f.Files["/proc/uptime"] = []byte("14.20 40.00\n") }, ""},
+		{"just started, the built-in Wi-Fi is there", func(f *system.Fake) { f.Files["/proc/uptime"] = []byte("14.20 40.00\n") }, builtInMAC},
 		{"no ip", func(f *system.Fake) { delete(f.Queries, qAddr) }, ""},
 	} {
 		f := zero2w(t)
