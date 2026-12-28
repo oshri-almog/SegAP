@@ -16,6 +16,14 @@ docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt systempat
 The second part uses the real `nft`, `ip`, `dnsmasq`, `udhcpc` and `ping`, with a network namespace as the computer on the
 cable.
 
+The units with a real systemd (start, restart, a start that fails, removal), with the same program:
+
+```sh
+docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --cgroupns private --security-opt systempaths=unconfined \
+  --security-opt apparmor=unconfined --tmpfs /run --stop-signal SIGRTMIN+3 -v "$PWD/..:/src" debian:trixie \
+  sh /src/test/linux/usbport/systemd.sh
+```
+
 ## On a board without SegAP
 
 Build and pack (`arm` for a 32-bit system):
@@ -41,6 +49,8 @@ sh install.sh keep
 | Off | – | The computer gets 10.55.0.x without a gateway; SSH to 10.55.0.1; console: `status`, `login`; its own internet is unchanged |
 | LAN | `segapd usbport set lan`, then `segapd usbport keep` | 192.168.N.x without a gateway; SSH to 192.168.N.1 |
 | Internet in LAN | `sh internet.sh on 10` | Within a minute the computer has a gateway and DNS and gets out through the board; it ends after 10 minutes by itself |
+| Internet off in LAN | `segapd usbport set '{"lan":{"internet":false}}'`, then `segapd usbport keep`, while `internet.sh` is on | The computer has no gateway from the board, keeps its own internet, and has a route to the board's home network |
+| Take it away on the console itself | in the console: `login`, then `segapd usbport down`; over the other connection `segapd usbport up` | The port goes, no `segapd` or `rmdir` hangs, and it comes back |
 | Nobody keeps it | `segapd usbport set wan`, then wait | The old role is back after 3 minutes |
 | Host asks for WAN and has no DHCP | on the computer, console: `config set {"usb":{"mode":"wan"}}` | The old role is back after 90 seconds |
 | Restart in between | `segapd usbport set lan`, then restart the board | The old role |
