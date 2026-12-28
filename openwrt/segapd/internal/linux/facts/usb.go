@@ -37,7 +37,8 @@ var driverCDs = map[string]bool{"0bda:1a2b": true}
 // UsbTroubles reads them from sysfs. A device the kernel didn't configure has an empty bConfigurationValue. The reason is
 // only in the kernel's log, so it is worked out by the kernel's own rule: a port of a hub that runs on bus power gives
 // 100 mA, and a device is refused when all its configurations ask for more. A hub on its own supply gives 500 mA, which
-// no USB 2 device exceeds. A device that failed with a USB error at that same moment looks the same.
+// no USB 2 device exceeds; one that gives a neighbour more than 100 mA has such a supply. Without a neighbour, a device
+// that failed with a USB error at that same moment looks the same.
 func UsbTroubles(s system.System) []UsbTrouble {
 	out := []UsbTrouble{}
 	names, _ := s.ListDir(usb.SysUSB)
@@ -62,7 +63,7 @@ func UsbTroubles(s system.System) []UsbTrouble {
 			if readTrim(s, usb.SysUSB+"/"+dev+"/authorized") == "0" {
 				continue // someone switched it off
 			}
-			if t = notStarted(s, t); t.Kind == UsbNoPower {
+			if t = notStarted(s, t, names); t.Kind == UsbNoPower {
 				refused[usbParent(dev)] = true
 			}
 			out = append(out, t)
@@ -106,8 +107,23 @@ func (t UsbTrouble) label() string {
 	return fmt.Sprintf("%q (%s)", t.Name, t.ID)
 }
 
-// notStarted says why the kernel left a device without a configuration.
-func notStarted(s system.System, t UsbTrouble) UsbTrouble {
+// neighbourGets: another device on the same hub was started although it asks for more than port mA.
+func neighbourGets(s system.System, dev string, names []string, port int) bool {
+	for _, n := range names {
+		if n == dev || strings.Contains(n, ":") || usbParent(n) != usbParent(dev) {
+			continue
+		}
+		base := usb.SysUSB + "/" + n
+		ma, err := strconv.Atoi(strings.TrimSuffix(readTrim(s, base+"/bMaxPower"), "mA"))
+		if v := readTrim(s, base+"/bConfigurationValue"); err == nil && ma > port && v != "" && v != "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// notStarted says why the kernel left a device without a configuration. names are all USB devices.
+func notStarted(s system.System, t UsbTrouble, names []string) UsbTrouble {
 	data, _ := s.ReadFile(usb.SysUSB + "/" + t.Dev + "/descriptors")
 	speed, _ := strconv.ParseFloat(readTrim(s, usb.SysUSB+"/"+t.Dev+"/speed"), 64)
 	t.NeedMA = leastPower(data, speed >= 5000)
@@ -115,7 +131,7 @@ func notStarted(s system.System, t UsbTrouble) UsbTrouble {
 	if speed >= 5000 {
 		port = 150
 	}
-	if t.NeedMA > port && usbParent(t.Dev) != "" {
+	if t.NeedMA > port && usbParent(t.Dev) != "" && !neighbourGets(s, t.Dev, names, port) {
 		t.Kind = UsbNoPower
 		t.Text = fmt.Sprintf("The USB device %s got too little power and was not started: it asks for %d mA, which its hub can't give without a power supply of its own. %s",
 			t.label(), t.NeedMA, powerAdvice)

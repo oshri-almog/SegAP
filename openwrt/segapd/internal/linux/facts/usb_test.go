@@ -60,6 +60,15 @@ func TestUsbTroubles(t *testing.T) {
 			usbDev(f, "1-1.1", map[string]string{"bmAttributes": "a0\n"})
 			usbDev(f, "1-1.1.1", map[string]string{"removable": "fixed\n", "bDeviceClass": "00\n"})
 		}, ""},
+		{"a neighbour gets 500 mA from the same hub: it isn't the power", func(f *system.Fake) {
+			refuse(f, "1-1.1.1")
+			usbDev(f, "1-1.1.2", map[string]string{"bMaxPower": "496mA\n"})
+		}, "1-1.1.1 not-ready"},
+		{"a neighbour that was refused, and one on another hub, prove nothing", func(f *system.Fake) {
+			refuse(f, "1-1.1.1")
+			usbDev(f, "1-1.1.2", map[string]string{"bMaxPower": "496mA\n", "bConfigurationValue": ""})
+			usbDev(f, "1-1.4", map[string]string{"bMaxPower": "500mA\n"})
+		}, "1-1.1.1 no-power, 1-1.1.2 not-ready"},
 		{"gone in between", func(f *system.Fake) { delete(f.Files, "/sys/bus/usb/devices/1-1.4/bConfigurationValue") }, ""},
 	} {
 		f := zero2w(t)
