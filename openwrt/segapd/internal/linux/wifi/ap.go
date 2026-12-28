@@ -23,7 +23,7 @@ const (
 	phUp
 	phWaiting // it failed or ended: started again at next
 	phGone    // its adapter isn't there
-	phDriver  // the adapter's driver is being loaded again (driver.go)
+	phDriver  // the adapter's driver is being loaded again (cure.go)
 )
 
 // ap is one access point. op is held for an operation (Start, Stop, a tick), which alone changes the fields; mu guards
