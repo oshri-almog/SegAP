@@ -2,13 +2,14 @@
 // a router (cmd/segapd) with the Linux backend and the web GUI. It is a program of its own so that nothing of these is
 // in the router's.
 //
+//	segapd passwd [user]              set the password of the web GUI and the USB console, or the one of the management
+//	                                  server's account (linux/roothelper; needs sudo)
+//	segapd root-helper                the service segap-root: what needs root when segapd itself doesn't have it
 //	segapd webui setup-code           a new one-time code for the web GUI's first password
-//	segapd webui passwd               set the web GUI's password (read from stdin)
 //	segapd unit-stop                  the systemd unit's ExecStop
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/debup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/web"
@@ -38,6 +40,14 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {
+		case "passwd":
+			os.Exit(roothelper.Passwd(args[1:]))
+		case "root-helper":
+			if len(args) != 1 {
+				fmt.Fprintln(os.Stderr, "usage: segapd root-helper")
+				os.Exit(2)
+			}
+			os.Exit(roothelper.Main())
 		case "webui":
 			os.Exit(webui(args[1:]))
 		case "unit-stop":
@@ -86,23 +96,15 @@ func newApp() *cli.App {
 }
 
 func webui(args []string) int {
-	var err error
-	switch {
-	case len(args) == 1 && args[0] == "setup-code":
-		var code string
-		if code, err = web.SetupCode(platform.EtcDir); err == nil {
-			fmt.Println(code)
-		}
-	case len(args) == 1 && args[0] == "passwd":
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		err = web.SetPassword(platform.EtcDir, strings.TrimRight(line, "\r\n"))
-	default:
-		fmt.Fprintln(os.Stderr, "usage: segapd webui setup-code | passwd")
+	if len(args) != 1 || args[0] != "setup-code" {
+		fmt.Fprintln(os.Stderr, "usage: segapd webui setup-code")
 		return 2
 	}
+	code, err := web.SetupCode(platform.EtcDir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "segapd webui:", err)
 		return 1
 	}
+	fmt.Println(code)
 	return 0
 }

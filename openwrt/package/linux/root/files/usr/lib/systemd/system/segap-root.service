@@ -1,0 +1,29 @@
+# The part of SegAP that stays root: it does a fixed list of things for segapd and the USB console, and asks the kernel
+# who is calling (segapd/internal/linux/roothelper). segap.service gets Requires= and After= this one.
+[Unit]
+Description=SegAP root helper
+Documentation=https://github.com/oshri-almog/SegAP/wiki
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/segapd root-helper
+Restart=always
+RestartSec=2
+UMask=0077
+# What the passwords need: /etc/shadow, and no way to the network. More actions may need more.
+NoNewPrivileges=yes
+ProtectSystem=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
