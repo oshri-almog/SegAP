@@ -447,10 +447,11 @@ func TestRealRegdb(t *testing.T) {
 func TestRealUdevRules(t *testing.T) {
 	real(t)
 	h := held{ids: []string{"02000000000A", "02000000000B"}, forced: []string{"02000000000B"}}
-	if err := os.WriteFile("/etc/udev/rules.d/90-segap-boards.rules", []byte(h.boardText()), 0o644); err != nil {
+	if err := os.WriteFile(BoardFile, []byte(h.boardText()), 0o644); err != nil {
 		t.Skip(err)
 	}
-	t.Log(sh(t, "udevadm verify /etc/udev/rules.d/90-segap-boards.rules; udevadm trigger --help | grep -i settle; udevadm trigger --dry-run --verbose --action=change --settle /sys/class/net/lo"))
+	defer os.Remove(BoardFile) // no udevd runs here that could read it
+	t.Log(sh(t, "udevadm verify "+BoardFile+"; udevadm trigger --help | grep -i settle; udevadm trigger --dry-run --verbose --action=change --settle /sys/class/net/lo"))
 }
 
 // wifiVeth makes the veth va look like a Wi-Fi radio with va's MAC: there is no radio in a container.
