@@ -1,0 +1,154 @@
+=== /etc/systemd/network/04-usb-rescue.network
+[Match]
+Name=rescue*
+[Link]
+RequiredForOnline=no
+[Network]
+Address=10.55.0.1/28
+DHCPServer=yes
+ConfigureWithoutCarrier=yes
+LinkLocalAddressing=ipv6
+IPv6AcceptRA=no
+LLMNR=no
+[DHCPServer]
+PoolOffset=2
+PoolSize=8
+DefaultLeaseTimeSec=10min
+EmitRouter=no
+EmitDNS=no
+EmitNTP=no
+EmitTimezone=no
+=== /etc/systemd/network/05-segap-test-halow.network
+[Match]
+Property=ID_VENDOR_ID=303a
+Name=e*
+[Network]
+DHCP=ipv4
+[DHCPv4]
+RouteMetric=1000
+UseDNS=false
+=== /run/systemd/network/10-netplan-all-eth-interfaces.network
+[Match]
+Name=e*
+[Network]
+DHCP=yes
+LinkLocalAddressing=ipv6
+IPv6PrivacyExtensions=yes
+[DHCP]
+RouteMetric=100
+UseMTU=true
+=== /run/systemd/network/10-netplan-all-lan-interfaces.network
+[Match]
+Name=lan*
+[Network]
+DHCP=yes
+LinkLocalAddressing=ipv6
+IPv6PrivacyExtensions=yes
+[DHCP]
+RouteMetric=100
+UseMTU=true
+=== /run/systemd/network/10-netplan-all-wan-interfaces.network
+[Match]
+Name=wan*
+[Network]
+DHCP=yes
+LinkLocalAddressing=ipv6
+IPv6PrivacyExtensions=yes
+[DHCP]
+RouteMetric=100
+UseMTU=true
+=== /etc/systemd/networkd.conf.d/mac-duid.conf
+[DHCPv4]
+DUIDType=link-layer
+[DHCPv6]
+DUIDType=link-layer
+=== /etc/systemd/networkd.conf
+[Network]
+[IPv6AcceptRA]
+[DHCPv4]
+[DHCPv6]
+[DHCPServer]
+=== /usr/lib/systemd/network/80-6rd-tunnel.network
+[Match]
+Kind=sit
+Name=6rd-*
+[Network]
+DHCPPrefixDelegation=yes
+=== /usr/lib/systemd/network/80-container-host0.network
+[Match]
+Kind=veth
+Name=host0
+Virtualization=container
+[Network]
+DHCP=yes
+LinkLocalAddressing=yes
+LLDP=yes
+EmitLLDP=customer-bridge
+[DHCP]
+UseTimezone=yes
+=== /usr/lib/systemd/network/80-container-host0-tun.network
+[Match]
+Kind=tun
+Name=host0
+Virtualization=container
+[Network]
+DHCP=yes
+LinkLocalAddressing=yes
+[DHCP]
+UseTimezone=yes
+=== /usr/lib/systemd/network/80-container-vb.network
+[Match]
+Kind=veth
+Name=vb-*
+[Network]
+KeepMaster=yes
+LinkLocalAddressing=no
+LLDP=yes
+EmitLLDP=nearest-bridge
+=== /usr/lib/systemd/network/80-container-ve.network
+[Match]
+Kind=veth
+Name=ve-*
+[Network]
+Address=0.0.0.0/28
+LinkLocalAddressing=yes
+DHCPServer=yes
+IPMasquerade=both
+LLDP=yes
+EmitLLDP=customer-bridge
+IPv6AcceptRA=no
+IPv6SendRA=yes
+=== /usr/lib/systemd/network/80-container-vz.network
+[Match]
+Kind=bridge
+Name=vz-*
+[Network]
+Address=0.0.0.0/24
+LinkLocalAddressing=yes
+DHCPServer=yes
+IPMasquerade=both
+LLDP=yes
+EmitLLDP=customer-bridge
+IPv6AcceptRA=no
+IPv6SendRA=yes
+=== /usr/lib/systemd/network/80-vm-vt.network
+[Match]
+Kind=tun
+Name=vt-*
+[Network]
+Address=0.0.0.0/28
+LinkLocalAddressing=yes
+DHCPServer=yes
+IPMasquerade=both
+LLDP=yes
+EmitLLDP=customer-bridge
+IPv6AcceptRA=no
+IPv6SendRA=yes
+=== /usr/lib/systemd/network/80-wifi-adhoc.network
+[Match]
+Type=wlan
+WLANInterfaceType=ad-hoc
+[Network]
+LinkLocalAddressing=yes
+IPv6AcceptRA=no
+MulticastDNS=yes

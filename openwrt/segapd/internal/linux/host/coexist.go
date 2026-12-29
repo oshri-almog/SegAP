@@ -490,8 +490,9 @@ func conflicts(s system.System) (warnings []string, err error) {
 	}
 	units := []struct{ unit, name, fix string }{
 		{"firewalld.service", "firewalld", "it drops the packets of SegAP's networks. Switch it off (sudo systemctl disable --now firewalld) or use ufw"},
-		{"systemd-networkd.service", "systemd-networkd", "SegAP needs NetworkManager for the device's own connections. Switch it off (sudo systemctl disable --now systemd-networkd) once NetworkManager runs them"},
+		{"systemd-networkd.service", "", ""}, // instead of NetworkManager: networkdConflict
 		{"hostapd.service", "another access point (hostapd.service)", "switch it off (sudo systemctl disable --now hostapd)"},
+		{"NetworkManager.service", "", ""},
 	}
 	argv := []string{"systemctl", "is-active"}
 	for _, u := range units {
@@ -499,9 +500,24 @@ func conflicts(s system.System) (warnings []string, err error) {
 	}
 	// A line per unit. (The exit code says only that one of them isn't active.)
 	out, _ := s.Query(argv...)
+	on := map[string]bool{}
 	for i, state := range strings.Fields(out) {
-		if i < len(units) && state == "active" {
+		if i >= len(units) {
+			break
+		}
+		on[units[i].unit] = running(state)
+		if units[i].name != "" && state == "active" {
 			return nil, &ConflictError{Program: units[i].name, Fix: units[i].fix}
+		}
+	}
+	if on[networkdUnit] {
+		if on["NetworkManager.service"] {
+			return nil, &ConflictError{Program: "NetworkManager and systemd-networkd at the same time",
+				Fix: "only one of them may run the network. Keep the one that runs this " + config.DeviceWord + "'s own connections and switch the other off: " +
+					"sudo systemctl disable --now systemd-networkd.socket systemd-networkd.service, or: sudo systemctl disable --now NetworkManager"}
+		}
+		if warnings, err = networkdConflict(s); err != nil {
+			return nil, err
 		}
 	}
 	devs, err := wifiDevs(s)
@@ -514,7 +530,7 @@ func conflicts(s system.System) (warnings []string, err error) {
 				Fix: "switch it off (NetworkManager: sudo nmcli device disconnect " + d.Name + ", and no autoconnect in its profile)"}
 		}
 	}
-	return dhcpServers(s), nil
+	return append(warnings, dhcpServers(s)...), nil
 }
 
 // dhcpServers warns of a program that answers DHCP on every interface, SegAP's networks included.
