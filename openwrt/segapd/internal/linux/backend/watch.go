@@ -19,7 +19,8 @@ import (
 //
 //	every second   no program: files in /run, /sys and /proc
 //	every 5 s      nft -j list table netdev sgap, once for each access point (package wifi)
-//	every 10 s     ip addr, ip route (RefreshUplinks); nft list tables (the engine); ip rule (here)
+//	every 10 s     ip addr, ip route (RefreshUplinks); nft list tables (the engine); ip rule (here), and ip route again
+//	               when a network is pinned to an uplink
 //	every 30 s     ip neigh; iw phy, iw dev, iw reg and 2 nmcli (RefreshRadios)
 //	every 60 s     iw reg; systemctl, iw dev, ss, nft -j list ruleset and iptables (Coexist: other firewalls)
 //
@@ -44,6 +45,7 @@ type watch struct {
 
 	replan  string // a plan has to be made at once, and why
 	broken  pauses // an update that failed half way
+	rebuilt pauses // networks that somebody took away were made again
 	alone   time.Time
 	rfkills time.Time
 	phys    bool   // radios is known
@@ -63,6 +65,7 @@ const (
 // Ensure repairs what others changed, and says what the guard thinks.
 func (l *Linux) Ensure(e *apply.Engine, tick int) apply.Verdict {
 	l.eng = e
+	l.settle(e)
 	v := apply.Verdict{}
 	if tick > 0 {
 		v = l.look(e, tick)
@@ -86,6 +89,12 @@ func (l *Linux) look(e *apply.Engine, tick int) apply.Verdict {
 	if p.Os == nil {
 		return apply.Verdict{}
 	}
+	if tick%5 == 0 && l.takenAway(p, now) {
+		// The update looks at the device itself, takes the radios and boards again, and makes what is missing.
+		e.SetApplied(nil)
+		l.held, l.boarded = map[string]bool{}, false
+		return apply.Verdict{Do: "rerender", Reason: "SegAP's networks were removed by something else"}
+	}
 	l.watchNft(e, p, tick, now)
 	if l.watch.blocked == "" {
 		l.APs.Tick()
@@ -96,6 +105,7 @@ func (l *Linux) look(e *apply.Engine, tick int) apply.Verdict {
 	}
 	if tick%10 == 0 {
 		e.EnsureRules()
+		l.keepRoutes(p)
 		l.keepForwarding(p)
 	}
 	if every := l.coexistEvery(); now.Sub(l.watch.coexist) >= every || l.watch.changed && now.Sub(l.watch.coexist) >= 10*time.Second {
@@ -129,7 +139,7 @@ func (l *Linux) look(e *apply.Engine, tick int) apply.Verdict {
 // halfDone: an update failed in the middle, so it isn't known what is set up. It is done again, soon and then with pauses.
 // Until then no access point runs without the firewall.
 func (l *Linux) halfDone(now time.Time) apply.Verdict {
-	if len(l.onAir()) > 0 && !l.tablesThere() {
+	if len(l.onAir()) > 0 && !l.tablesThere(nil) {
 		l.Logf("SegAP's firewall isn't there: stopping the access points")
 		l.allDown()
 	}
@@ -138,6 +148,23 @@ func (l *Linux) halfDone(now time.Time) apply.Verdict {
 		return apply.Verdict{}
 	}
 	return apply.Verdict{Do: "rerender", Reason: "the last update failed: trying again"}
+}
+
+// takenAway: a network's bridge is gone, by somebody's "ip link del" or a "segapd stop" that didn't find this segapd. When
+// it happens again and again the pauses grow.
+func (l *Linux) takenAway(p *render.Plan, now time.Time) bool {
+	devs, err := l.Sys.ListDir("/sys/class/net")
+	if err != nil {
+		return false
+	}
+	w := &l.watch.rebuilt
+	if !slices.ContainsFunc(p.Bridges, func(b render.Bridge) bool { return !slices.Contains(devs, b.Name) }) {
+		if w.wait != 0 && w.settled(now) {
+			*w = pauses{}
+		}
+		return false
+	}
+	return w.due(now)
 }
 
 // ---------------------------------------------------------------- the firewall's tables
@@ -160,7 +187,7 @@ func (l *Linux) watchNft(e *apply.Engine, p *render.Plan, tick int, now time.Tim
 	if !look {
 		return
 	}
-	there := l.tablesThere()
+	there := l.tablesThere(p)
 	if there && l.watch.blocked == "" {
 		// The rules that keep a network's devices apart are in a table of their own.
 		if err := l.APs.SyncRules(); err != nil {
@@ -255,6 +282,31 @@ func (l *Linux) coexistEvery() time.Duration {
 	return 10 * time.Second
 }
 
+// keepRoutes puts back the pinned networks' routes. The kernel deletes them with the uplink's address, also when
+// NetworkManager sets the same one again a moment later: then nothing else tells that they are gone.
+func (l *Linux) keepRoutes(p *render.Plan) {
+	if len(p.Routes) == 0 {
+		return
+	}
+	out, err := l.Sys.Query("ip", "-4", "route", "show", "table", "all")
+	if err != nil {
+		return
+	}
+	for _, r := range p.Routes {
+		there := slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+			f := strings.Fields(line)
+			return !slices.ContainsFunc(r.Args(), func(a string) bool { return !slices.Contains(f, a) })
+		})
+		if there {
+			continue
+		}
+		l.Logf("the route of table %d is gone: adding it again", r.Table)
+		if err := l.Sys.Exec(append([]string{"ip", "route", "replace"}, r.Args()...)...); err != nil {
+			l.Logf("%v", err) // its uplink is down: a new plan comes
+		}
+	}
+}
+
 // keepForwarding: a program that applies the system's sysctl files again switches routing off.
 func (l *Linux) keepForwarding(p *render.Plan) {
 	const file = "/proc/sys/net/ipv4/ip_forward"
@@ -331,7 +383,7 @@ func (l *Linux) wayBack(p *render.Plan, now time.Time) apply.Verdict {
 	if l.run != nil {
 		for _, r := range p.Os.Radios {
 			for _, x := range l.run.o.Radios {
-				if x.PermMAC == r.MAC && x.InUse != "" {
+				if x.PermMAC == r.MAC && x.InUse != "" && !strings.HasPrefix(x.InUse, "unknown:") {
 					own = x.InUse
 				}
 			}
@@ -371,7 +423,7 @@ func (l *Linux) noteCountry() {
 		l.mixed = w
 		return
 	}
-	if l.mixed != "" && strings.HasPrefix(l.mixed, "Your router") {
+	if strings.HasPrefix(l.mixed, "Your router") && strings.Contains(l.mixed, " is set to "+set+":") {
 		return // known
 	}
 	router := "another Wi-Fi country"

@@ -75,6 +75,5 @@ ip rule add pref 981 iif br-sg-g1 lookup main
 ip rule add pref 982 iif br-sg-g2 lookup main
 ip rule add pref 983 iif br-sg-g3 lookup main
 # note: /run/segap/routes.json
-# note removed: /run/segap/dirty
 # note: /run/segap/state.json
 # note: /etc/segap/pending.json

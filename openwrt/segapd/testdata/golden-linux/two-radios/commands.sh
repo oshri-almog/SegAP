@@ -95,6 +95,5 @@ ip rule add pref 892 to 192.168.20.0/24 lookup main
 ip rule add pref 981 iif br-sg-g1 lookup main
 ip rule add pref 982 iif br-sg-g2 lookup main
 # note: /run/segap/routes.json
-# note removed: /run/segap/dirty
 # note: /run/segap/state.json
 # note: /etc/segap/pending.json

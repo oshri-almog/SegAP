@@ -36,6 +36,7 @@ type draft struct {
 // Collect reads the device.
 func (l *Linux) Collect(e *apply.Engine) (*render.SysInfo, error) {
 	l.eng = e
+	l.settle(e)
 	// Something was cut off in the middle (a crash of segapd, a stop that failed): what the state file says isn't true.
 	if _, err := e.Sys.ReadFile(e.Paths.DirtyFile); err == nil {
 		e.SetApplied(nil)
@@ -47,8 +48,19 @@ func (l *Linux) Collect(e *apply.Engine) (*render.SysInfo, error) {
 	return si, err
 }
 
+// settle takes the mark of an unfinished apply away. After can't: the engine writes down what runs only after it, and a
+// segapd that ends between the two would leave the old plan's state.json as the truth.
+func (l *Linux) settle(e *apply.Engine) {
+	if l.done && e.Sys.Remove(e.Paths.DirtyFile) == nil {
+		l.done = false
+	}
+}
+
 // AdaptSysInfo and Compile see one plan's options, made once.
 func (l *Linux) AdaptSysInfo(c *config.Config, si *render.SysInfo) {
+	if l.eng != nil {
+		l.settle(l.eng)
+	}
 	l.draft = l.newDraft(c, si)
 	compile.Adapt(c, si, l.draft.o)
 }

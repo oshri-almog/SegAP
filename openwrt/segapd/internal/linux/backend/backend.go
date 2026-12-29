@@ -41,6 +41,7 @@ type Linux struct {
 	draft *draft // the last plan made
 	run   *draft // the plan that runs
 	step  step   // the apply that is going on
+	done  bool   // the last one is finished, and its mark (Paths.DirtyFile) can go: settle
 
 	read   radiosRead
 	gone   map[string]time.Time // radios of the running plan that aren't there, by MAC
@@ -78,7 +79,7 @@ func New(s system.System, logf func(string, ...any)) *Linux {
 
 // forget is the state of a segapd that has set nothing up.
 func (l *Linux) forget() {
-	l.run, l.step, l.later, l.putBack, l.country, l.mixed, l.coexist = nil, step{}, false, false, "", "", nil
+	l.run, l.step, l.done, l.later, l.putBack, l.country, l.mixed, l.coexist = nil, step{}, false, false, false, "", "", nil
 	l.gone, l.told, l.tended, l.held = map[string]time.Time{}, map[string]toldOf{}, map[string]render.OsRadio{}, map[string]bool{}
 	l.boards, l.boarded = nil, false
 	l.watch = watch{}

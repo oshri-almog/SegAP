@@ -20,7 +20,7 @@ import (
 
 // StopWifi takes the access points down.
 func (l *Linux) StopWifi(e *apply.Engine) error {
-	l.eng = e
+	l.eng, l.done = e, false
 	// The engine removes it when everything worked. Else the next start looks at the device itself (Collect).
 	errs := []error{e.Sys.WriteFile(e.Paths.DirtyFile, []byte("1\n"))}
 	errs = append(errs, l.endWatch(), l.APs.StopAll())
@@ -58,11 +58,29 @@ func (l *Linux) StopFirewall(*apply.Engine) error {
 	if left := l.onAir(); len(left) > 0 {
 		return errors.Join(err, fmt.Errorf("%s is still there, so its firewall stays", strings.Join(left, " and ")))
 	}
+	// Routing goes off first: the table keeps it closed between the device's other networks.
+	if serr := l.restoreSettings(); serr != nil {
+		if v, _ := l.Sys.ReadFile("/proc/sys/net/ipv4/ip_forward"); strings.TrimSpace(string(v)) != "0" {
+			return errors.Join(err, serr)
+		}
+	}
 	derr := l.Sys.ExecInput(compile.FwDelete, "nft", "-f", "-")
 	if derr == nil {
 		derr = l.Sys.Remove(sgfwFile)
 	}
 	return errors.Join(err, derr)
+}
+
+// restoreSettings puts the device's own network settings back; done once, it does nothing.
+func (l *Linux) restoreSettings() error {
+	saved, err := host.Load(l.Sys)
+	if err == nil {
+		err = saved.Restore(l.Sys)
+	}
+	if err != nil {
+		return fmt.Errorf("the %s's own network settings: %w", config.DeviceWord, err)
+	}
+	return nil
 }
 
 // policyRouting removes SegAP's ip rules and tables that are still there. The engine has done it, but takes an "ip" that
@@ -99,15 +117,10 @@ func (l *Linux) StopLast(e *apply.Engine) error {
 	} else if err := host.ReleaseHeld(l.Sys); err != nil {
 		errs = append(errs, err)
 	}
-	saved, err := host.Load(l.Sys)
-	if err == nil {
-		err = saved.Restore(l.Sys)
-	}
-	if err != nil {
-		errs = append(errs, fmt.Errorf("the %s's own network settings: %w", config.DeviceWord, err))
-	}
+	errs = append(errs, l.restoreSettings()) // again: what failed before, or wasn't tried
 	putBack := l.putBack
-	if err = nil; putBack {
+	var err error
+	if putBack {
 		err = l.oldCountry()
 	}
 	if err == nil {

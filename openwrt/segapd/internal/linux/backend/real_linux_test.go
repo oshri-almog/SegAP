@@ -211,7 +211,13 @@ func TestReal(t *testing.T) {
 	b := &box{t: t, units: map[string]*exec.Cmd{}, reg: "00"}
 	sh(t, "mount -o remount,rw /sys; ip link add wlan1 address "+macDual+" type dummy; mkdir -p /run/segap/hostapd /etc/segap; nft list tables; sysctl -w net.ipv4.ip_forward=0")
 	before := all(t)
-	logf := func(f string, a ...any) { t.Logf(f, a...) }
+	again := 0 // routes that were set again
+	logf := func(f string, a ...any) {
+		if strings.Contains(f, "the route of table") {
+			again++
+		}
+		t.Logf(f, a...)
+	}
 	var l *Linux
 	var c *apply.Controller
 	daemon := func() {
@@ -281,7 +287,9 @@ func TestReal(t *testing.T) {
 	// Another change, which nobody confirms, and dnsmasq is killed.
 	open := g1
 	open.more = `,"canReach":["g2"]`
-	in(cfg(fixed+only5, open, g2, g3))
+	strict := g3
+	strict.more = `,"uplink":"eth9","uplinkStrict":true`
+	in(cfg(fixed+only5, open, g2, strict))
 	has("the ruleset", sh(t, "nft list table inet sgfw"), `"br-sg-g3"`)
 	if p, err := strconv.Atoi(strings.TrimSpace(sh(t, "cat /run/segap/dnsmasq-dns.pid"))); err == nil {
 		_ = syscall.Kill(p, syscall.SIGKILL)
@@ -289,6 +297,18 @@ func TestReal(t *testing.T) {
 	}
 	run(6)
 	has("ss", sh(t, "ss -H -uln"), "192.168.30.1:10053")
+	// The route of a network that may only use its own uplink: found as it is, and set again when it is gone.
+	table := strings.TrimSpace(sh(t, "ip rule | sed -n 's/.*iif br-sg-g3 lookup \\([0-9]*\\).*/\\1/p'"))
+	run(12)
+	if again != 0 {
+		t.Error("a route that is there is set again")
+	}
+	sh(t, "ip route flush table "+table)
+	run(11)
+	has("the table", sh(t, "ip route show table "+table), "unreachable default")
+	if again != 1 {
+		t.Errorf("set again %d times", again)
+	}
 	if err := c.Rollback(); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +330,7 @@ func TestReal(t *testing.T) {
 			t.Errorf("%s is new: %s", k, after[k])
 		}
 	}
-	if out := sh(t, "ps ax -o pid,args | grep -v grep | grep -E 'nft monitor|dnsmasq|hostapd' || true"); out != "" {
+	if out := sh(t, "ps ax -o comm,args | grep -v grep | grep -E '^(nft|dnsmasq|hostapd) |nft-changed' || true"); out != "" {
 		t.Errorf("still running:\n%s", out)
 	}
 	if out := sh(t, "ls "+platform.RunDir); strings.Contains(out, "dirty") || strings.Contains(out, "host.json") {

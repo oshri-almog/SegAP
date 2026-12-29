@@ -63,6 +63,7 @@ type pi struct {
 	badNft  string            // every load fails so
 	foreign string            // rules of others in `nft -j -t list ruleset`
 	outside bool              // the ruleset was flushed by somebody else
+	apart   bool              // ... and the rules that keep devices apart aren't all back yet
 
 	units   map[string]*unit
 	pids    int
@@ -82,6 +83,11 @@ type pi struct {
 	crash   bool // it is segapd's end instead
 	hit     bool // this call is the one
 	broke   string
+	then    func()                 // happens at that call instead of a failure (p.mu held)
+	deny    func(what string) bool // these calls fail, all of them
+	reads   int                    // the same for looking at files
+	readBad int
+	misread string
 }
 
 type netdev struct {
@@ -526,7 +532,15 @@ func (p *pi) arm(n int, after bool) {
 func (p *pi) step(what string) (skip bool, err error) {
 	p.mu.Lock()
 	p.calls++
+	if p.deny != nil && p.deny(what) {
+		return true, errInjected
+	}
 	if p.failAt == 0 || p.calls != p.failAt {
+		return false, nil
+	}
+	if p.then != nil {
+		p.broke = what
+		p.then()
 		return false, nil
 	}
 	p.broke, p.hit = what, true
@@ -546,16 +560,45 @@ func (p *pi) done(err error) error {
 }
 
 // check is what must hold after every single call: no access point without the firewall, and none whose devices should
-// be kept apart without the rules for it.
+// be kept apart without the rules for it. Nor does the device route between its other networks.
 func (p *pi) check() {
+	if p.outside {
+		return
+	}
+	var open []string
 	for n, u := range p.units {
-		if u.hapd == nil || p.outside || p.devs[u.hapd.ifname] == nil {
+		if u.hapd == nil || p.devs[u.hapd.ifname] == nil {
 			continue
 		}
 		if p.nft["inet sgfw"] == "" {
 			p.t.Errorf("%s runs without the firewall (after %q)", n, p.broke)
 		}
+		for dev := range p.devs {
+			if strings.HasPrefix(dev, u.hapd.ifname+"-v") && string(p.f.Files[netDir+dev+"/brport/isolated"]) == "1" && p.chains[dev] == "" && p.wantsApart(dev) {
+				open = append(open, dev)
+			}
+		}
 	}
+	if p.apart = p.apart && len(open) > 0; len(open) > 0 && !p.apart {
+		p.t.Errorf("%v don't keep their devices apart (after %q)", open, p.broke)
+	}
+	if p.f.Files["/etc/sysctl.d/99-routing.conf"] == nil && string(p.f.Files["/proc/sys/net/ipv4/ip_forward"]) == "1" && p.nft["inet sgfw"] == "" {
+		p.t.Errorf("the device routes between its own networks (after %q)", p.broke)
+	}
+}
+
+func (p *pi) wantsApart(port string) bool {
+	var list []struct {
+		Name     string
+		Isolated bool
+	}
+	_ = json.Unmarshal(p.f.Files["/run/segap/ports.json"], &list)
+	for _, x := range list {
+		if x.Name == port {
+			return x.Isolated
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- system.System
@@ -563,6 +606,9 @@ func (p *pi) check() {
 func (p *pi) ReadFile(path string) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.badRead(path) {
+		return nil, errInjected
+	}
 	switch path {
 	case "/proc/uptime":
 		return []byte(fmt.Sprintf("%.2f 1.00\n", (p.offset - p.booted).Seconds())), nil
@@ -582,9 +628,25 @@ func (p *pi) ReadFile(path string) ([]byte, error) {
 	return p.f.ReadFile(path)
 }
 
+// badRead counts the looks at files, and fails one.
+func (p *pi) badRead(path string) bool {
+	if path == "/proc/uptime" || strings.HasSuffix(path, "/boot_id") {
+		return false // these don't fail
+	}
+	p.reads++
+	if p.readBad == 0 || p.reads != p.readBad {
+		return false
+	}
+	p.misread = path
+	return true
+}
+
 func (p *pi) ListDir(path string) ([]string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.badRead(path) {
+		return nil, errInjected
+	}
 	return p.f.ListDir(path)
 }
 
@@ -897,7 +959,12 @@ func (p *pi) load(text string) error {
 func (p *pi) flush() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.nft, p.sets, p.chains, p.outside = nil, nil, nil, true
+	p.empty()
+}
+
+// empty is flush with p.mu held.
+func (p *pi) empty() {
+	p.nft, p.sets, p.chains, p.outside, p.apart = nil, nil, nil, true, true
 	p.event()
 }
 
@@ -1063,6 +1130,8 @@ func (p *pi) ask(argv []string, line string) (string, error) {
 	switch {
 	case line == "ip netns list":
 		return "", nil
+	case strings.HasPrefix(line, "ethtool -P "):
+		return "", errors.New("exit status 127: not found")
 	case argv[0] == "uci", argv[0] == "df":
 		return "", errors.New("exit status 127: not found")
 	case line == "ip -4 rule show":

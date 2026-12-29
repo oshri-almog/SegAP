@@ -27,6 +27,10 @@ type step struct {
 	// SegAP follows the device, or takes over what a segapd before it left running.
 	watched bool
 	taking  bool
+	// lenient: a change is undone while access points are on the air. What came up beside them since they started (a
+	// program SegAP can't run beside, a NetworkManager that doesn't answer) refused the change; it is no reason to take
+	// away the networks that ran with it until then.
+	lenient bool
 	before  host.Routes
 	window  time.Duration
 	// unfit are access points whose channel turned out not to be allowed once the country was set.
@@ -55,16 +59,18 @@ func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error {
 	l.step = step{d: l.draft, unfit: map[string]bool{}, window: host.GuardWindow,
 		taking: e.Cause == apply.CauseStart && l.run == nil && applied != nil && len(applied.Bridges) > 0}
 	l.step.watched = e.Cause != apply.CauseUpdate && !l.step.taking
+	l.step.lenient = e.Cause == apply.CauseRestore && len(l.onAir()) > 0
+	l.done = false
 	// Until After: if segapd ends in between, nothing of what the state file says can be relied on (Collect).
 	if err := e.Sys.WriteFile(e.Paths.DirtyFile, []byte("1\n")); err != nil {
 		return err
 	}
 	cc := l.step.d.o.Platform.Country
 	if l.step.watched {
-		if err := host.Conflicts(l.Sys); err != nil {
+		if err := l.unlessLenient(host.Conflicts(l.Sys)); err != nil {
 			return err
 		}
-		if err := l.noteRoutes(e.Cause == apply.CauseRestore); err != nil {
+		if err := l.unlessLenient(l.noteRoutes(e.Cause == apply.CauseRestore)); err != nil {
 			return fmt.Errorf("the %s's own connections can't be read: %w", config.DeviceWord, err)
 		}
 		if l.step.before.Country != cc {
@@ -72,6 +78,9 @@ func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error {
 		}
 	}
 	if _, err := host.Snapshot(l.Sys); err != nil {
+		return err
+	}
+	if err := l.closeForward(applied, n); err != nil {
 		return err
 	}
 	if err := l.takeRadios(n); err != nil {
@@ -89,6 +98,27 @@ func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error {
 		}
 	}
 	return l.Sys.MkdirAll(platform.HostapdDir)
+}
+
+// unlessLenient passes err on, or only tells it.
+func (l *Linux) unlessLenient(err error) error {
+	if err != nil && l.step.lenient {
+		l.stepWarning(nil, "%v", err)
+		return nil
+	}
+	return err
+}
+
+// closeForward loads the firewall before a first start switches routing on, which the engine does next: between the
+// device's other networks it stays off all the time.
+func (l *Linux) closeForward(applied, n *render.Plan) error {
+	if applied != nil && applied.Os != nil || !l.step.d.o.CloseForward || len(n.Bridges) == 0 {
+		return nil // Firewall has loaded it, or there is nothing to close
+	}
+	if v, err := l.Sys.ReadFile("/proc/sys/net/ipv4/ip_forward"); err != nil || strings.TrimSpace(string(v)) != "0" {
+		return nil
+	}
+	return l.loadFw(n, nil)
 }
 
 // noteRoutes reads how the device is connected before the change. When one is undone, that is how it was before that one.
@@ -110,6 +140,10 @@ func (l *Linux) noteRoutes(undone bool) error {
 // takeRadios takes the plan's radios from NetworkManager. Where only something else changed, those it has given already
 // are left alone: each question to it takes a fifth of a second on a Zero 2 W.
 func (l *Linux) takeRadios(n *render.Plan) error {
+	var had []string
+	if l.step.lenient {
+		had, _ = host.HeldRadios(l.Sys)
+	}
 	for _, r := range n.Os.Radios {
 		if r.MAC == "" {
 			l.stepWarning(nil, "The Wi-Fi radio %s doesn't tell its permanent MAC address: NetworkManager can't be kept away from it", r.Netdev)
@@ -119,7 +153,12 @@ func (l *Linux) takeRadios(n *render.Plan) error {
 			continue
 		}
 		if err := host.HoldRadio(l.Sys, r.MAC, true); err != nil {
-			return fmt.Errorf("the Wi-Fi radio %s can't be taken over: %w", r.Netdev, err)
+			err = fmt.Errorf("the Wi-Fi radio %s can't be taken over: %w", r.Netdev, err)
+			if !slices.Contains(had, r.MAC) {
+				return err
+			}
+			l.stepWarning(nil, "%v", err) // it was SegAP's before, and still is
+			continue
 		}
 		l.held[r.MAC] = true
 	}
@@ -350,8 +389,8 @@ func (l *Linux) SetAcl(e *apply.Engine, sets []render.AclSet, addrs map[string][
 	return nil
 }
 
-// tablesThere: both tables are loaded. An nft that doesn't answer counts as "no".
-func (l *Linux) tablesThere() bool {
+// tablesThere: p's tables are loaded (nil: not known which, so both). An nft that doesn't answer counts as "no".
+func (l *Linux) tablesThere(p *render.Plan) bool {
 	out, err := l.Sys.Query("nft", "list", "tables")
 	if err != nil {
 		return false
@@ -360,24 +399,28 @@ func (l *Linux) tablesThere() bool {
 	for _, line := range strings.Split(out, "\n") {
 		have[strings.TrimSpace(line)] = true
 	}
-	return have["table inet "+compile.FwTable] && have["table inet segap"]
+	// Without a network there is only the first, which keeps routing closed.
+	return have["table inet "+compile.FwTable] && (have["table inet segap"] || p != nil && p.Nft == "")
 }
 
 // needTables loads what is missing of p's tables, with their sets. An error: they aren't there, and no access point may be.
 func (l *Linux) needTables(e *apply.Engine, p *render.Plan, addrs map[string][]string) error {
-	if p.Os.Fw == "" || l.tablesThere() {
+	if p.Os.Fw == "" || l.tablesThere(p) {
 		return nil
 	}
 	l.Logf("SegAP's firewall tables are gone: loading them again")
 	if err := l.loadFw(p, addrs); err != nil {
 		return err
 	}
-	if e.Applied() != nil && e.Applied().Nft != "" {
-		if err := e.ReloadNft(); err != nil {
-			return err
-		}
+	// The engine reloads the table of the plan in effect, and in the middle of an apply that is still the old one.
+	was := e.Applied()
+	e.SetApplied(p)
+	err := e.ReloadNft()
+	e.SetApplied(was)
+	if err != nil {
+		return err
 	}
-	if !l.tablesThere() {
+	if !l.tablesThere(p) {
 		return errors.New("SegAP's firewall tables aren't there after they were loaded")
 	}
 	return nil
@@ -504,6 +547,11 @@ func (l *Linux) Wifi(e *apply.Engine, prev, n *render.Plan, _ bool, rep *apply.R
 			starts = append(starts, r)
 		}
 	}
+	if len(starts) > 0 {
+		if err := l.pinFirst(e, n); err != nil {
+			return nil, err
+		}
+	}
 	if len(starts) > 1 {
 		// Two access points may change places, and a radio carries one.
 		for _, r := range starts {
@@ -534,6 +582,26 @@ func (l *Linux) Wifi(e *apply.Engine, prev, n *render.Plan, _ bool, rep *apply.R
 		}
 	}
 	return reloaded, l.APs.SyncRules()
+}
+
+// pinFirst sets the routing of networks that are pinned to an uplink before an access point starts. The engine does it
+// after the last one is up, which can take 20 seconds for each: until then the devices of one that may only use its own
+// uplink would go out by any other.
+func (l *Linux) pinFirst(e *apply.Engine, n *render.Plan) error {
+	if len(n.Routes) == 0 {
+		return nil
+	}
+	for _, r := range n.Routes {
+		if err := l.Sys.Exec(append([]string{"ip", "route", "replace"}, r.Args()...)...); err != nil {
+			return err
+		}
+	}
+	for _, r := range n.Rules {
+		if err := e.Run([]string{"File exists"}, append([]string{"ip", "rule", "add"}, r.Args()...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var bandName = map[string]string{"2g": "2.4 GHz", "5g": "5 GHz"}
@@ -612,6 +680,9 @@ func (l *Linux) keepAP(n *render.Plan, r render.OsRadio, rep *apply.Report) (res
 		}
 		return false, nil
 	}
+	if st := l.APs.State(r.Ifname); l.step.watched && !st.Up && !st.Loading {
+		return true, nil // it waits for its next try, which can be half an hour away: somebody asked for it now
+	}
 	if changed {
 		rep.Changed = true
 		if err := l.APs.ReloadPasswords(r.Ifname); err != nil {
@@ -675,7 +746,7 @@ func (l *Linux) startAP(n *render.Plan, r render.OsRadio) (why, err error) {
 // window.
 func (l *Linux) After(e *apply.Engine, n *render.Plan, rep *apply.Report) error {
 	if err := l.pass(n); err != nil {
-		if l.step.watched {
+		if l.step.watched && !l.step.lenient {
 			return err
 		}
 		l.Logf("other firewalls: %v", err)
@@ -702,7 +773,11 @@ func (l *Linux) After(e *apply.Engine, n *render.Plan, rep *apply.Report) error 
 	rep.Warnings = append(rep.Warnings, l.step.warn...)
 	l.openGuard(e.Cause == apply.CauseRestore, n)
 	l.noteCountry()
-	return e.Sys.Remove(e.Paths.DirtyFile)
+	if n.Nft == "" {
+		l.watch.neigh = nil // no network: the engine doesn't call Leases
+	}
+	l.done = true
+	return nil
 }
 
 // pass lets the packets SegAP's firewall accepted through ufw, Docker and the like.

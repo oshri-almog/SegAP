@@ -137,7 +137,9 @@ func (p *pi) ends(n int, after bool, f func()) (ended bool) {
 	p.arm(n, after)
 	p.crash = true
 	defer func() {
+		broke := p.broke
 		p.arm(0, false)
+		p.broke = broke
 		if r := recover(); r != nil {
 			if err, ok := r.(error); !ok || !errors.Is(err, errCrash) {
 				panic(r)
@@ -156,25 +158,28 @@ func TestSegapdEndsAnywhereInAnApply(t *testing.T) {
 		power bool // it is the whole device
 	}{{"killed", false}, {"power cut", true}} {
 		t.Run(x.name, func(t *testing.T) {
-			for n := 1; ; n++ {
+			for i := 2; ; i++ {
+				n, after := i/2, i%2 == 1
 				p := fresh(t)
 				before := p.state()
 				p.keep(cfg(only5, g1, g2), us)
-				broke := ""
-				ended := p.ends(n, n%2 == 0, func() { _, _ = p.apply(cfg(only24, g2, g3), `{"country":"DE"}`); broke = p.broke })
+				ended := p.ends(n, after, func() { _, _ = p.apply(cfg(only24, g2, g3), `{"country":"DE"}`) })
 				if !ended {
 					if n < 40 {
 						t.Fatalf("only %d calls", n)
 					}
 					return
 				}
-				what := fmt.Sprintf("segapd ended in call %d %s", n, broke)
+				what := fmt.Sprintf("segapd ended in call %d (its effect: %v) %s", n, after, p.broke)
 				if x.power {
 					p.powerCut()
 				} else {
 					p.daemon()
 				}
 				p.c.Init()
+				if _, left, _ := p.c.Pending(); left > 0 {
+					p.run(left) // it ended only after everything was done
+				}
 				p.run(3)
 				if !p.c.Running() {
 					t.Fatalf("%s: SegAP doesn't run: %s", what, p.c.Status().Error)

@@ -9,6 +9,8 @@ rm -f /etc/segap/stopped
 # note: /run/segap/dirty
 # note: /run/segap/routes.json
 # note: /run/segap/host.json
+cat sgfw.nft > /run/segap/sgfw.nft
+nft -f /run/segap/sgfw.nft
 cat > /etc/NetworkManager/conf.d/90-segap-radio.conf <<'EOF'
 # Written by SegAP: the Wi-Fi radios given to SegAP. SegAP runs them, NetworkManager leaves them alone.
 # SegAP removes this file when it stops. Don't edit it.
@@ -77,6 +79,5 @@ ip rule add pref 981 iif br-sg-g1 lookup main
 ip rule add pref 982 iif br-sg-g2 lookup main
 ip rule add pref 983 iif br-sg-g3 lookup main
 # note: /run/segap/routes.json
-# note removed: /run/segap/dirty
 # note: /run/segap/state.json
 # note: /etc/segap/pending.json
