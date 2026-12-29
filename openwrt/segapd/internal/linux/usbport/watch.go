@@ -85,13 +85,7 @@ func (w *watcher) step() {
 	w.report(nil)
 	w.listen(st, now)
 	p.forwarding(st)
-	if now >= w.reload && !p.guardCurrent(st) {
-		p.Logf("usb port: the port of SSH or of the web page changed: loading the firewall table for it")
-		if err := p.loadGuard(st); err != nil {
-			p.warn(err)
-			w.reload = now + checkEvery
-		}
-	}
+	w.ports(st, now)
 	due := now >= w.check || w.stopped > 0 && now >= w.stopped+stopHolds
 	if w.nft || due {
 		w.nft = false
@@ -120,6 +114,26 @@ func (w *watcher) step() {
 }
 
 func (w *watcher) reset() { *w = watcher{p: w.p, retry: w.retry, reported: w.reported} }
+
+// ports opens the port that SSH or the web page is set to now, and closes none (openPorts).
+func (w *watcher) ports(st *State, now float64) {
+	p := w.p
+	if now < w.reload {
+		return
+	}
+	if !p.guardCurrent(st) {
+		p.Logf("usb port: the port of SSH or of the web page changed: loading the firewall table for it")
+		if err := p.loadGuard(st); err != nil {
+			p.warn(err)
+			w.reload = now + checkEvery
+			return
+		}
+	}
+	if ssh, web := p.openPorts(st); !slices.Equal(ssh, st.SSH) || !slices.Equal(web, st.Web) {
+		st.SSH, st.Web = ssh, web
+		p.warn(p.saveState(st))
+	}
+}
 
 // report logs a trouble once, not at every try.
 func (w *watcher) report(err error) {

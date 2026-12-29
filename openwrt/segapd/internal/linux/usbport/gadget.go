@@ -95,6 +95,10 @@ func (p *Port) prepare() (udc string, err error) {
 			return "", fmt.Errorf("another program uses the USB port (gadget %q): switch that off first", n)
 		}
 	}
+	// A driver that needs no configfs, for example g_ether.
+	if fn := readTrim(p.Sys, udcDir+"/"+udc+"/function"); fn != "" && readTrim(p.Sys, gadget+"/UDC") == "" {
+		return "", fmt.Errorf("another driver uses the USB port (%s): switch that off first (sudo modprobe -r %s)", fn, fn)
+	}
 	return udc, nil
 }
 

@@ -294,6 +294,9 @@ func (b *board) ReadFile(p string) ([]byte, error) {
 	if p == stateFile {
 		b.looks++
 	}
+	if p == udcDir+"/musb-hdrc.4.auto/function" && readTrim(b.Fake, gadget+"/UDC") != "" {
+		return []byte("segap\n"), nil
+	}
 	return b.Fake.ReadFile(p)
 }
 

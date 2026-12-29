@@ -30,11 +30,13 @@ func TestLanZone(t *testing.T) {
 		t.Errorf("waits for Keep, but works: %s", z)
 	}
 	b.Files[platform.WebFile] = []byte(`{"port":9443}`)
-	if z := LanZone(b); z.String() != strings.Replace(want, "8443", "9443", 1) {
+	const both = "8443,9443" // segapd serves the old one until it starts again
+	if z := LanZone(b); z.String() != strings.Replace(want, "8443", both, 1) {
 		t.Errorf("the web page's port: %s", z)
 	}
+	b.run(6)
 	b.Files[platform.WebFile] = []byte(`{"port":"9443"}`)
-	if z := LanZone(b); z.String() != want {
+	if z := LanZone(b); z.String() != strings.Replace(want, "8443", both, 1) {
 		t.Errorf("a broken webui.json: %s", z)
 	}
 	if net, ok := LanNet(b); net != "192.168.198.0/24" || !ok {

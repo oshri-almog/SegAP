@@ -50,6 +50,9 @@ type State struct {
 	Host    string `json:"host"`
 	Trouble string `json:"trouble"` // why it doesn't work as the settings say
 
+	SSH []int `json:"ssh,omitempty"` // openPorts
+	Web []int `json:"web,omitempty"`
+
 	Ways    []string `json:"ways,omitempty"`    // lan without internet: the networks the host gets a route to
 	Blocked *wan     `json:"blocked,omitempty"` // wan: the address that waits until its network is free
 }
@@ -162,6 +165,10 @@ func (p *Port) bring(c Config) error {
 		return err
 	}
 	now := p.state()
+	before := State{}
+	if now != nil {
+		before = *now
+	}
 	if now != nil && !p.present() {
 		now = nil
 	}
@@ -169,6 +176,7 @@ func (p *Port) bring(c Config) error {
 	if err != nil {
 		return err
 	}
+	st.SSH, st.Web = p.openPorts(&before)
 	if sameLink(now, st) {
 		if st.Role == Wan {
 			st.Address, st.Prefix, st.Gateway, st.Up, st.Trouble = now.Address, now.Prefix, now.Gateway, now.Up, now.Trouble

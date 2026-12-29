@@ -593,6 +593,15 @@ func TestAnotherGadgetHasThePort(t *testing.T) {
 	if err := b.p.Up(); err == nil || !strings.Contains(err.Error(), "rescue") {
 		t.Error(err)
 	}
+	// A driver of its own shows only at the controller.
+	b = newBoard(t)
+	b.Files[udcDir+"/musb-hdrc.4.auto/function"] = []byte("g_ether\n")
+	if err := b.p.Up(); err == nil || !strings.Contains(err.Error(), "modprobe -r g_ether") || b.plugs != 0 {
+		t.Error(err)
+	}
+	b.Files[udcDir+"/musb-hdrc.4.auto/function"] = []byte("\n")
+	b.must(b.p.Up())
+	b.must(b.p.bringStored())
 }
 
 func TestSupport(t *testing.T) {

@@ -41,7 +41,7 @@ func TestGuard(t *testing.T) {
 		"wan-no-lease":  {role: Wan, manage: true, ssh: ssh},
 		"wan-closed":    {role: Wan, addr: "10.48.1.2", host: "10.48.1.1", ssh: ssh},
 	} {
-		g.web = 8443
+		g.web = []int{8443}
 		text := g.text()
 		golden(t, "guard-"+name+".nft", text)
 		if strings.Contains(text, "inet segap") {
@@ -66,7 +66,8 @@ func TestSshPorts(t *testing.T) {
 	}
 }
 
-// The ports of the web page and of SSH are those of their settings, also when these change while the port works.
+// The ports of the web page and of SSH are those of their settings, also when these change while the port works. The old
+// ones stay open: the programs listen there until they are started again.
 func TestTheGuardFollowsThePorts(t *testing.T) {
 	b := newBoard(t)
 	b.Files[platform.WebFile] = []byte(`{"port":9443}`)
@@ -92,15 +93,16 @@ func TestTheGuardFollowsThePorts(t *testing.T) {
 		return n
 	}
 	for _, c := range []struct{ when, file, text, ports string }{
-		{"another port", platform.WebFile, `{"port":10443}`, "{ 22, 10443 }"},
-		{"a broken file", platform.WebFile, `{"port":`, "{ 22, 8443 }"},
-		{"no port", platform.WebFile, `{"port":70000}`, "{ 22, 8443 }"}, // the same again: nothing to load
-		{"SSH's", "/etc/ssh/sshd_config", "Port 2222\n", "{ 2222, 8443 }"},
+		{"another port", platform.WebFile, `{"port":10443}`, "{ 22, 9443, 10443 }"},
+		{"a broken file", platform.WebFile, `{"port":`, "{ 22, 9443, 10443, 8443 }"},
+		{"no port", platform.WebFile, `{"port":70000}`, "{ 22, 9443, 10443, 8443 }"}, // the same again: nothing to load
+		{"an old one", platform.WebFile, `{"port":9443}`, "{ 22, 9443, 10443, 8443 }"},
+		{"SSH's", "/etc/ssh/sshd_config", "Port 2222\n", "{ 22, 2222, 9443, 10443, 8443 }"},
 	} {
 		b.Files[c.file] = []byte(c.text)
 		b.run(6)
 		open(c.when, c.ports)
-		if c.when != "no port" {
+		if c.when != "no port" && c.when != "an old one" {
 			loads++
 		}
 		if n := count(); n != loads {
@@ -113,13 +115,43 @@ func TestTheGuardFollowsThePorts(t *testing.T) {
 
 	// nft refuses the table: it is tried again, once a minute.
 	b.nftFails = true
-	b.Files[platform.WebFile] = []byte(`{"port":9443}`)
+	b.Files[platform.WebFile] = []byte(`{"port":7443}`)
 	b.run(130)
 	if n := count() - loads; n < 2 || n > 4 {
 		t.Errorf("%d tries in 130 seconds", n)
 	}
-	open("the old table stays", "{ 2222, 8443 }")
+	open("the old table stays", "{ 22, 2222, 9443, 10443, 8443 }")
 	b.nftFails = false
 	b.run(70)
-	open("it works again", "{ 2222, 9443 }")
+	const all = "{ 22, 2222, 9443, 10443, 8443, 7443 }"
+	open("it works again", all)
+
+	// Another role, a new watcher and a table that got lost change nothing about that; a restart of the port does.
+	b.w = &watcher{p: b.p}
+	b.guard = ""
+	b.run(6)
+	open("loaded again", all)
+	c := with(Lan)
+	c.Lan.IP = "192.168.77.1"
+	b.must(b.p.bring(c))
+	open("a re-plug", all)
+	b.must(b.p.Down())
+	b.must(b.p.Up())
+	open("taken down and up", "{ 2222, 7443 }")
+}
+
+// Off has no rule for open connections: without the old port the login over the cable that changed it would be cut off.
+func TestSSHStaysOpenInOff(t *testing.T) {
+	b := newBoard(t)
+	b.must(b.p.Up())
+	b.run(10)
+	b.Files["/etc/ssh/sshd_config"] = []byte("Port 2222\n")
+	b.run(6)
+	if strings.Count(b.guard, "tcp dport { 22, 2222 } accept") != 2 {
+		t.Error(b.guard)
+	}
+	b.reboot()
+	if strings.Count(b.guard, "tcp dport { 2222 } accept") != 2 {
+		t.Error(b.guard)
+	}
 }
