@@ -98,6 +98,11 @@ opkg install ./segap_*_mipsel_24kc.ipk ./luci-app-segap_*_all.ipk
 - `kmod-veth` (0.3.0, P3): each network's Tailscale node is joined to the router by a veth pair. GL's feed has it;
   the router needs `opkg update` and internet access when it isn't installed yet.
 
+`kmod-sched-core` (lite: `tc-tiny`, which brings it) is recommended on OpenWrt 22.03 and 23.05, and not a dependency:
+without it a network with "Devices can see each other" off can't separate the devices on the same Wi-Fi band. SegAP then says so in
+its status, with what to install; `install.sh` installs it when it is missing and fits. OpenWrt 24.10 needs neither, and GL's
+firmware has both. Why it is no dependency: an upgrade must never fail because opkg can't fetch it or the flash is full.
+
 Tailscale itself is not a dependency: segapd installs the official static build (pinned 1.106.6, SHA-256 checked)
 on an SD card or USB drive, or uses the router's own (GL's 1.32.3, which also needs `iptables-nft`; GL firmware has it).
 
@@ -190,6 +195,13 @@ GL-AR300M, with 160 KB shown free, even `opkg install --force-space` ran out of 
   they are installed already on a router with little flash.
 - The init script, hotplug scripts, `fastcall.sh`, `udhcpc.sh` and the keep.d file are `segap`'s own. Removing it runs
   `segapd stop` (the storage's segapd) like `segap`.
+
+### Note for 0.9.3: "Devices can see each other: off"
+
+Until 0.9.2-1 this switch did not separate devices on the same radio (Wi-Fi band) of one network. Separate networks
+always were separated. From 0.9.3 on it does. On OpenWrt 22.03 and 23.05 this needs one more package, which an upgrade doesn't
+install by itself: look at SegAP's status page after upgrading, it names the package when it is missing. With the
+switch on, broadcasts no longer arrive twice.
 
 ### Upgrading on routers with little flash
 
@@ -303,7 +315,7 @@ that folder to forget them.
 | File in this folder | Installed as | Use |
 |---|---|---|
 | `segap/files/etc/init.d/segap` | `/etc/init.d/segap` (0755) | The procd service. START=99, STOP=10, with respawn (3600 s window, 5 s delay, 5 retries). `start_service` runs `segapd run`; `stop_service` runs `segapd stop`. |
-| `segap/files/etc/hotplug.d/net/30-segap` | `/etc/hotplug.d/net/30-segap` (0644, sourced by hotplug-call) | When hostapd adds a per-password VLAN port (`*-v<n>`), it runs `segapd hotplug` (environment: ACTION, DEVICENAME, INTERFACE). It does so only while segapd's socket `/var/run/segapd.sock` exists. |
+| `segap/files/etc/hotplug.d/net/30-segap` | `/etc/hotplug.d/net/30-segap` (0644, sourced by hotplug-call) | When hostapd adds a per-password VLAN port (`*-v<n>`), it first sets the filter of a network whose devices must not see each other (with `tc`, else `nft`; also at boot, before segapd runs), then has segapd attach the port (`fastcall.sh`, else `segapd hotplug`; environment: ACTION, DEVICENAME, INTERFACE), the latter only while segapd's socket `/var/run/segapd.sock` exists. |
 | `segap/files/etc/hotplug.d/usb/32-segap` | `/etc/hotplug.d/usb/32-segap` (0644) | A USB device came or went (add, remove, bind, unbind): `segapd usb-hotplug` in the background, so segapd takes GL's tethering back from a HaLow board at once (after GL's `31-tethering`). Only while segapd runs. |
 | `segap/files/usr/libexec/segap/udhcpc.sh` | `/usr/libexec/segap/udhcpc.sh` (0755) | udhcpc's script on a USB link to a board that is the router: it hands the event and udhcpc's environment to segapd (`fastcall.sh usb_dhcp_event`, else `segapd usb-dhcp-event`), which checks them and applies the lease. |
 | `segap/files/usr/libexec/segap/fastcall.sh` | `/usr/libexec/segap/fastcall.sh` (0755) | `fastcall.sh <method> [params]`: segapd's local API over HTTP on 127.0.0.1 with the daemon's token, without running segapd: through BusyBox nc, else uclient-fetch. Exit 0 with the result, 1 when the daemon doesn't serve the call (the caller runs segapd instead), 2 on segapd's error or when the call may have run without an answer. The hotplug and udhcpc scripts use it. |

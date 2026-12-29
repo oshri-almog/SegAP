@@ -139,10 +139,16 @@ return view.extend({
 		dom.content(this.root, nodes);
 	},
 
+	/* the switch is off, but the router can't keep the devices apart (the status page's warning says why) */
+	notSeparated: function(g) {
+		return L.toArray(this.data.status && this.data.status.groups).some(function(x) { return x && x.id === g.id && x.notSeparated; });
+	},
+
 	accessBadges: function(g) {
 		var c = this.config, out = [];
 		out.push(g.internet ? segap.badge(_('internet'), '#4a4') : segap.badge(_('no internet'), '#a44'));
-		out.push(g.devicesSeeEachOther ? segap.badge(_('devices see each other'), '#48a') : segap.badge(_('isolated'), '#a84'));
+		out.push(g.devicesSeeEachOther ? segap.badge(_('devices see each other'), '#48a')
+			: this.notSeparated(g) ? segap.badge(_('devices NOT separated'), '#c00') : segap.badge(_('isolated'), '#a84'));
 		g.canReach.forEach(function(id) {
 			out.push(segap.badge('→ ' + (segap.groupName(c, id) || id), '#777'));
 		});
@@ -401,7 +407,9 @@ return view.extend({
 			segap.row(_('Internet access'), w.internet.render(), _('Off = devices only reach the router (a LAN-only network, e.g. for IoT).')),
 			segap.row(_('Devices can see each other'), w.see.render(),
 				c.strictIsolation
-					? _('Off = every device is isolated from the others in this network (recommended for guests).')
+					? (self.notSeparated(g)
+						? E('span', { 'style': 'color:#c00' }, _('Off, but this router does not separate the devices on the same Wi-Fi band yet: the Status page says what to install.'))
+						: _('Off = every device is isolated from the others in this network (recommended for guests).'))
 					: E('span', { 'style': 'color:#c00' }, _('Strict isolation is OFF on the Wi-Fi page: all devices on all passwords can reach each other directly, and this switch has no effect.'))),
 			segap.row(_('Access to other networks'),
 				w.canReach ? w.canReach.render() : E('em', {}, _('Add another network to allow access between them.')),

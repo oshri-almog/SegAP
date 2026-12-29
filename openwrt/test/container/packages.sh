@@ -171,6 +171,26 @@ if [ -n "$SEGAP_IPK" ]; then
 	else
 		fail "hotplug calls" "$(cat "$STUB_LOG" 2>/dev/null)"
 	fi
+	# The filter of a network whose devices must not see each other, set by the script itself (a stand-in for tc).
+	if [ -e /sbin/tc ] || [ -e /usr/sbin/tc ]; then
+		say "  SKIP  the filter in the hotplug script: a real tc is installed"
+	else
+		printf '#!/bin/sh\necho "$*" >> /tmp/tc.log\n[ ! -e /tmp/tc-fails ]\n' > /usr/sbin/tc
+		printf '#!/bin/sh\ncat >> /tmp/nft.log\n' > /tmp/nft; chmod 755 /usr/sbin/tc /tmp/nft
+		mkdir -p /tmp/segap; rm -f /tmp/segap/ports.json /tmp/tc.log
+		hp add segap-2g-v1; hp add wlan0-v1
+		check "no port map yet (boot): a SegAP port gets the filter, another one doesn't" sh -c \
+			"grep -qx 'filter add dev segap-2g-v1 egress protocol 802_3 pref 1 handle 0x5e6a matchall action drop' /tmp/tc.log && ! grep -q wlan0 /tmp/tc.log"
+		printf '%s' '[{"name":"segap-2g-v1","bridge":"br-sg-g1","hairpin":false,"isolated":false,"dropLocal":false},{"name":"segap-2g-v2","bridge":"br-sg-g2","hairpin":false,"isolated":true,"dropLocal":true}]' > /tmp/segap/ports.json
+		rm -f /tmp/tc.log
+		hp add segap-2g-v1; hp add segap-2g-v2
+		check "with a port map: only where devices must not see each other, clsact first" sh -c \
+			"! grep -q segap-2g-v1 /tmp/tc.log && [ \"\$(grep -v show /tmp/tc.log | head -n 1)\" = 'qdisc replace dev segap-2g-v2 clsact' ] && grep -q 'filter add dev segap-2g-v2 ' /tmp/tc.log"
+		touch /tmp/tc-fails
+		env -i PATH=/tmp:/usr/sbin:/usr/bin:/sbin:/bin ACTION=add DEVICENAME=segap-2g-v2 sh -c '. /etc/hotplug.d/net/30-segap'
+		check "tc without its kernel modules: nftables" grep -qx 'add rule netdev segap segap-2g-v2 meta protocol 0x0001 drop' /tmp/nft.log
+		rm -rf /usr/sbin/tc /tmp/nft /tmp/tc-fails /tmp/tc.log /tmp/nft.log /tmp/segap
+	fi
 
 	say "== USB hotplug script and udhcpc's script"
 	rm -f "$STUB_LOG"

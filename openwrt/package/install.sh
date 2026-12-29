@@ -30,7 +30,7 @@ LUCI_MIN_KB=320     # luci-app-segap installs about 200 KB; jffs2 keeps erase bl
 GL_MIN_KB=32        # segap-gl-ui: about 16 KB
 FULL_KB=2300        # segap: about 2.1 MB
 LAUNCHER_KB=48      # segap-launcher: about 11 KB of files
-LITE_KB=160         # segap-lite: about 96 KB
+LITE_KB=160         # segap-lite: about 100 KB
 MARGIN_KB=256
 STORAGE_MIN_MB=64
 
@@ -163,6 +163,27 @@ case "$EDITION" in
 		PKG=segap-lite; FILE=segap-lite_${V}_all.ipk ;;
 esac
 [ "$EDITION" = full ] && want kmod-veth 12 && want kmod-tun 16
+
+# Devices of one network that must not see each other: the kernel's part for the filter that keeps them apart. Not a
+# dependency: without it SegAP runs and says so. From kernel 5.16 on (OpenWrt 24.10) nftables does it with nothing
+# more; before that tc's kernel modules (and for lite tc itself) are needed. GL's firmware has them.
+APART=""; APART_KB=0
+nft_egress() { printf 'table netdev segap_try { chain c { type filter hook egress device "lo" priority 0; }; }\n' | nft -c -f - 2>/dev/null; }
+if ! nft_egress; then
+	if [ "$EDITION" = lite ]; then
+		command -v tc >/dev/null 2>&1 && installed kmod-sched-core >/dev/null || { APART=tc-tiny; APART_KB=210; }
+	else
+		installed kmod-sched-core >/dev/null || { APART=kmod-sched-core; APART_KB=70; }
+	fi
+fi
+if [ -n "$APART" ]; then
+	left=$((FLASH - need_kb - APART_KB))
+	[ -n "$CURRENT" ] || case "$EDITION" in full) left=$((left - FULL_KB)) ;; launcher) left=$((left - LAUNCHER_KB)) ;; lite) left=$((left - LITE_KB)) ;; esac
+	if [ "$left" -lt 40 ]; then
+		say "  No room for $APART (about $APART_KB KB): \"Devices can see each other: off\" will not separate devices on the same Wi-Fi band"
+		APART=""; APART_KB=0
+	fi
+fi
 [ "$EDITION" = full ] && [ "$GLFW" = 1 ] && installed tailscale >/dev/null && say "  Tailscale: the router's own is used (or one on storage for each network)"
 
 say "  Edition: $EDITION ($PKG $V)"
@@ -178,9 +199,9 @@ if [ "$LUCI" = 1 ] && [ "$HAVE_LUCI" = 1 ]; then
 	if installed luci-app-segap >/dev/null; then LUCI_HOW=flash
 	elif [ "$EDITION" = launcher ] && [ "$(cat "$STORAGE/segap/luci/version" 2>/dev/null)" = "$V" ]; then LUCI_HOW=storage-done
 	else
-		left=$((FLASH - need_kb))
+		left=$((FLASH - need_kb - APART_KB))
 		case "$EDITION" in full) left=$((left - FULL_KB)) ;; launcher) left=$((left - LAUNCHER_KB)) ;; lite) left=$((left - LITE_KB)) ;; esac
-		[ -n "$CURRENT" ] && left=$((FLASH - need_kb))
+		[ -n "$CURRENT" ] && left=$((FLASH - need_kb - APART_KB))
 		if [ "$EDITION" = launcher ] && [ "$LUCI_STORAGE" = 1 ]; then LUCI_HOW=storage
 		elif [ "$left" -ge "$LUCI_MIN_KB" ]; then LUCI_HOW=flash
 		elif [ "$EDITION" = launcher ]; then LUCI_HOW=storage
@@ -197,6 +218,7 @@ GL_DO=0
 [ "$GL" = 1 ] && [ "$GLFW" = 1 ] && { installed segap-gl-ui >/dev/null || [ "$FLASH" -ge $((GL_MIN_KB + need_kb)) ]; } && GL_DO=1
 [ "$GL_DO" = 1 ] && say "  GL.iNet page: Applications -> SegAP"
 [ -n "$need" ] && say "  Also needed from the OpenWrt feeds:$need (opkg update; internet)"
+[ -n "$APART" ] && say "  Also from the feeds: $APART (keeps the devices of one network apart where they must not see each other)"
 [ -n "$CURRENT" ] && [ "$CURRENT" != "$PKG" ] && say "  $CURRENT is removed first (the editions conflict); the settings in /etc/segap stay"
 
 if [ "$DRY" = 1 ]; then
@@ -242,6 +264,10 @@ if [ -n "$need" ]; then
 	run opkg update || die "opkg update failed (internet?)"
 	# shellcheck disable=SC2086
 	run opkg install $need || die "could not install$need"
+fi
+if [ -n "$APART" ]; then
+	{ [ -n "$need" ] || run opkg update; } && run opkg install "$APART" ||
+		say "  ($APART could not be installed. SegAP works without it, but \"Devices can see each other: off\" does not separate devices on the same Wi-Fi band; SegAP's status page says what to do)"
 fi
 
 if [ -n "$CURRENT" ] && [ "$CURRENT" != "$PKG" ]; then

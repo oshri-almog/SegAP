@@ -150,6 +150,22 @@ check "the dnsmasq drop-in (0644) and a dnsmasq restart" sh -c "grep -q 'dhcp-ra
 check "wifi reload radio0 only (radio1 carries the Wi-Fi uplink: left alone)" sh -c "grep -q '^wifi reload radio0' /tmp/stub-calls.log && ! grep -q 'wifi reload radio1' /tmp/stub-calls.log"
 check "no netifd reload, no ifup, no network restart" sh -c "! grep -q 'network reload\|ifup\|/etc/init.d/network' /tmp/stub-calls.log /tmp/segapd.log"
 check "pending.json until confirm; confirm keeps it" sh -c "[ -f /etc/segap/pending.json ] && /usr/sbin/segapd ctl confirm '{\"token\":\"$tok1\"}' | grep -q '\"ok\":true' && [ ! -f /etc/segap/pending.json ]"
+
+say "== devices of one network kept apart (a stand-in for hostapd's port, this kernel's filter)"
+port_up() { ip link add segap-2g-v$1 type dummy && ACTION=add DEVICENAME=segap-2g-v$1 INTERFACE=segap-2g-v$1 sh -c '. /etc/hotplug.d/net/30-segap'; }
+filtered() { { tc filter show dev segap-2g-v$1 egress 2>/dev/null; nft list chain netdev segap segap-2g-v$1 2>/dev/null; } | grep -q drop; }
+port_is() { [ "$(cat /sys/class/net/segap-2g-v$1/brport/hairpin_mode)$(cat /sys/class/net/segap-2g-v$1/brport/isolated)" = "$2" ]; }
+if port_up 1 && port_up 2; then
+	if filtered 2 && port_is 2 01 && [ -e /sys/class/net/br-sg-g2/brif/segap-2g-v2 ]; then pass "Guest (off): filter, isolated, no hairpin, in its bridge"
+	else fail "Guest's port" "$(nft list table netdev segap; tail -n 20 /tmp/segapd.log)"; fi
+	if ! filtered 1 && port_is 1 00; then pass "Home (on): no filter, not isolated, no hairpin"; else fail "Home's port" "$(tail -n 20 /tmp/segapd.log)"; fi
+	check "no warning about it" sh -c "! /usr/sbin/segapd ctl status | grep -q 'not kept apart'"
+	ip link del segap-2g-v2 && port_up 2
+	if filtered 2 && port_is 2 01; then pass "a new port after a restart of hostapd: the filter again"; else fail "the new port" "$(tail -n 20 /tmp/segapd.log)"; fi
+	ip link del segap-2g-v1; ip link del segap-2g-v2
+else
+	fail "dummy ports"
+fi
 RSS1=$(grep VmRSS /proc/$DPID/status | awk '{print $2}')
 # A second apply (SSID and network 2 pinned to wan) with a 4 s rollback, not confirmed.
 printf '%s' "$cfg1" | sed 's/"ssid": *"SegAP", *"staticLeases"/"ssid":"Changed","staticLeases"/' > /tmp/cfg2.json
