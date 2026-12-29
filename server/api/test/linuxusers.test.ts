@@ -333,6 +333,22 @@ describe("answers that get lost, and refusals", () => {
     b.sim.opHook = null;
   });
 
+  it("takes the next request at the moment one is settled, but none while one is being sent", async () => {
+    for (let i = 0; i < 5; i++) {
+      expect((await set(b.id)).ok).toBe(true);
+      await waitFor(async () => (await row(b.id)).req_state === null, "settled");
+    }
+    b.sim.deaf = true;
+    expect((await set(b.id)).ok).toBe(true);
+    await waitFor(async () => (await row(b.id)).req_sent_at, "being sent");
+    expect(await set(b.id)).toMatchObject({ ok: false, code: "busy" });
+    expect((await call("DELETE", `/api/v1/devices/${b.id}/linux-passwords/segapduser`)).status).toBe(409);
+    b.sim.deaf = false;
+    await gone(b);
+    await b.sim.connect();
+    expect(await settled(b.id)).toMatchObject({ byThisServer: true, request: null });
+  });
+
   it("takes the board's word when its password changed in the same moment", async () => {
     b.sim.opHook = (op) => {
       if (op === "linux.passwd.set") b.sim.accounts!.change("segapduser", "console");

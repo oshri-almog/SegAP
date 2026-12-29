@@ -307,6 +307,9 @@ const REFUSED_TEXT: Record<string, string> = {
 
 const refusal = (refused: string) => ({ code: `refused_${refused}`, message: REFUSED_TEXT[refused] ?? "The board doesn't take passwords from this server." });
 
+/** [r]'s request is being sent and not settled yet (a settled one leaves `sending` a moment later). */
+const onItsWay = (ctx: Ctx, r: Row) => r.req_state === "waiting" && stateOf(ctx).sending.has(`${r.device_id} ${r.user_name}`);
+
 /** Why [r] can't take a new password now, or null. */
 function problemOf(r: Row | null, caps: string[]): { code: string; message: string } | null {
   // it reports its accounts, but its helper has been down since it first connected
@@ -351,7 +354,7 @@ export async function requestPasswords(ctx: Ctx, me: { id: string }, deviceIds: 
         const r = await rowOf(c, deviceId, user, true);
         const p = problemOf(r, d.caps);
         if (p) return p;
-        if (st.sending.has(`${deviceId} ${user}`)) return { code: "busy", message: "A password is being sent to this board right now. Try again in a moment." };
+        if (onItsWay(ctx, r!)) return { code: "busy", message: "A password is being sent to this board right now. Try again in a moment." };
         const open = r!.req_state === "preparing" || r!.req_state === "waiting";
         const by = open && r!.req_by ? (await one<{ username: string }>(c, "SELECT username FROM users WHERE id = $1", [r!.req_by]))?.username ?? null : null;
         const at = now(ctx);
@@ -409,7 +412,7 @@ export async function cancelPassword(ctx: Ctx, me: { id: string }, deviceId: str
     const d = await one<{ name: string }>(c, "SELECT name FROM devices WHERE id = $1 AND deleted_at IS NULL", [deviceId]);
     const r = d ? await rowOf(c, deviceId, user, true) : null;
     if (!d || !r?.req_state) throw notFound("nothing is waiting for this account");
-    if (stateOf(ctx).sending.has(`${deviceId} ${user}`)) throw conflict("it is being sent to the board right now");
+    if (onItsWay(ctx, r)) throw conflict("it is being sent to the board right now");
     if (!r.reported_at && !r.req_sent_at) {
       // nothing else is known of the account (a code's password, before the first connection or on a device that is no board)
       await exec(c, "DELETE FROM device_linux_users WHERE device_id = $1 AND user_name = $2", [deviceId, user]);
