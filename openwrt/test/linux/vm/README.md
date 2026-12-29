@@ -1,0 +1,81 @@
+# SegAP in a virtual Raspberry Pi
+
+A Debian 13 machine (amd64) in QEMU, in a Docker container, with simulated Wi-Fi radios (`mac80211_hwsim`), cables, a home
+network, an internet and four devices. Its kernel, systemd, NetworkManager, hostapd and SegAP's package are real, and so are
+restarts and power cuts. PI-DESIGN.md 12.2 lists what is to be tested here.
+
+```sh
+cd openwrt/segapd
+sh build-pi.sh --arch amd64                       # or with --no-gui: quicker, without the web pages
+docker volume create segap-pi-vm                  # once: the image, the prepared disk, QEMU's packages (about 2 GB)
+cd ../..
+docker run --rm --device /dev/kvm --cpus 2 --memory 2g -v segap-pi-vm:/vm -v "$PWD:/src" debian:trixie \
+  sh /src/openwrt/test/linux/vm/run.sh /src/openwrt/segapd/dist/pi-test/segap_0.9.3-1_amd64.deb
+```
+
+(On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.) Names of tests after the package run only those: `... 10-first-network`.
+`run.sh prepare` only makes the disk. The container needs no privileges but `/dev/kvm`.
+
+The first run downloads Debian's cloud image (437 MB; its version and SHA-512 are fixed in `vm.py`) and makes the disk, which
+needs the internet. Later runs need no network. The disk is made again when `guest/prepare.sh`, the image or the package's
+`Depends:` change.
+
+A test prints `PASS` and `FAIL` lines, and the last line of each says how it went. A test that fails leaves its logs in
+`segapd/dist/vm/<test>/`: its output, the machine's console, the journal, the state of the network, SegAP's files. The exit code is
+0 only if all tests passed. A test ends after 300 seconds (its line `# limit:` sets another time), the whole run after 19 minutes
+(`-e VM_LIMIT=<seconds>`).
+
+## The lab
+
+```
+ inet 198.51.100.10 (internet.test, web server)
+   |                       |
+ home 10.77.0.1           lan2 10.78.0.1         namespaces, each with a router, DHCP and DNS
+   |     |      \           |
+   |   nas       Wi-Fi      |                    nas: 10.77.0.10, web server.  Wi-Fi: "HomeNet", password home-password
+   |  10.77.0.10    .       |
+ --+----------------.-------+-------
+  eth0            wlan0    eth1                  the "Pi": the machine itself, wlan1 and wlan2 are for SegAP
+                  wlan1  wlan2
+                    .      .
+                 c1  c2  c3  c4                  devices: a namespace each, with a radio wlan0
+```
+
+- The cable of `eth1` is out at the start. A test's line `# cables: eth0,eth1` (or `none`) sets which are in.
+- The Pi's own Wi-Fi has no profile until a test calls `own_wifi`. Then it is bound to no radio, as Raspberry Pi OS makes it.
+- `wlan1` and `wlan2` look as if they were on USB (see below). MACs: `guest/radios.sh`.
+- Commands reach the machine over a virtio serial port, never over a network. So a test can cut everything.
+- Every test starts from a fresh copy of the disk with the package installed; with the line `# disk: bare`, without it (it is at
+  `/lab/segap.deb`).
+- `ufw`, `docker.io`, `dnsmasq` and `modemmanager` are in apt's cache but not installed: `apt-get install -y --no-download
+  --no-install-recommends ufw` works without the internet.
+
+## Writing a test
+
+`tests/NN-name.sh` runs as root in the machine. It starts with `. /lab/guest/lib.sh` and ends with `end`. In `guest/lib.sh`:
+
+| | |
+|---|---|
+| `yes_ "text" command...`, `no_`, `is "text" got wanted` | A check: the command works, doesn't, the texts are the same |
+| `until_ <seconds> command...` | Tries again until it works |
+| `setup "$(config '{}' "$(network 1 password-1)")" "$PLATFORM"` | A config, applied and confirmed; `apply` and `confirm` by themselves |
+| `join c1 <password>`, `leave c1`, `addr c1`, `get c1 internet.test`, `ping_ c1 <address>`, `in_ c1 command...` | A device. The web servers answer with their name and the address they were asked from |
+| `ctl <method> [JSON]` | segapd's local API |
+| `snapshot <file>`, `same "text" <file> <file>` | The Pi's whole network state, before and after |
+| `host cable eth0 off` | Pulls the cable out (`on`: puts it in) |
+| `unplug $AP1_MAC`, `plug $AP1_MAC` | One of SegAP's adapters |
+| `power_cut`, `reboot_` | The test starts again with `$PHASE` one higher (see `20-power-cut.sh`). `/var/tmp/lab` stays |
+
+A check that something does *not* get through needs its counterpart: the same with the protection off gets through.
+
+## What is not as on a Pi
+
+- **USB.** SegAP takes a radio by itself only when it is on USB, and reads that from sysfs, where a simulated radio is on a bus of its
+  own. `usb_view` (`guest/radios.sh`) lays a folder over `/sys/class/ieee80211` in which the bus of SegAP's two radios is `usb`. Nothing in
+  the product knows of it, and what a radio can do (AP/VLAN, channels) still comes from the kernel. `usb_view off` shows the radios
+  as they are: SegAP then uses them only when `platform.json` names them. The remedy for a deaf adapter (loading the driver
+  of a USB device again) can't be tested here.
+- **One country for everybody.** All radios share one kernel. The home's access point therefore announces no country.
+- Every simulated radio has AP/VLAN; the Pi's built-in chip has not. Signals are always good and nothing disturbs anybody.
+- Debian's kernel is 6.12, Raspberry Pi OS has 6.18. No HaLow board, no arm64.
+- A power cut loses what the machine's kernel had not written yet, but not what the disk had taken.
