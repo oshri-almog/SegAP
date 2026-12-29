@@ -212,3 +212,26 @@ enroll_result_t enroll_answer(int status, const char *body, size_t n, enroll_ans
     } else snprintf(text, 160, "The server refused the request (HTTP %d)%s%s", status, msg[0] ? ": " : "", msg);
     return r;
 }
+
+bool enroll_ip_public(const uint8_t p[4]) {
+    return p[0] != 0 && p[0] != 10 && p[0] != 127 && p[0] < 224 && !(p[0] == 100 && (p[1] & 0xC0) == 64) && !(p[0] == 169 && p[1] == 254) &&
+           !(p[0] == 172 && (p[1] & 0xF0) == 16) && !(p[0] == 192 && p[1] == 168) && !(p[0] == 198 && (p[1] & 0xFE) == 18);
+}
+
+int enroll_resolver_answer(const char *body, size_t n, uint8_t out[][4], int max) {
+    cJSON *o = n ? ag_json_parse(body, n) : NULL;
+    const cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "Answer"), *e;
+    int found = 0;
+    if (cJSON_IsArray(a)) cJSON_ArrayForEach(e, a) {
+        const cJSON *type = cJSON_GetObjectItemCaseSensitive(e, "type");
+        const char *data = ag_json_str(e, "data");
+        unsigned v[4];
+        int end = 0;
+        if (found == max || !cJSON_IsNumber(type) || type->valueint != 1 || !data) continue;
+        if (sscanf(data, "%3u.%3u.%3u.%3u%n", v, v + 1, v + 2, v + 3, &end) != 4 || data[end] || (v[0] | v[1] | v[2] | v[3]) > 255) continue;
+        uint8_t ip[4] = { (uint8_t)v[0], (uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3] };
+        if (enroll_ip_public(ip)) memcpy(out[found++], ip, 4);
+    }
+    cJSON_Delete(o);
+    return found;
+}

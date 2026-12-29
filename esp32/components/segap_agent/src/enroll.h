@@ -31,5 +31,10 @@ typedef struct {
 } enroll_answer_t;                      // holds secrets: wipe it
 
 typedef enum { ENROLL_OK, ENROLL_AGAIN, ENROLL_REFUSED } enroll_result_t;   // AGAIN: worth another try later
+// Not a private address, nor one of a tailnet (100.64.0.0/10), nor one that is no host's.
+bool enroll_ip_public(const uint8_t ip[4]);
+// The answer of a public resolver (JSON over HTTPS): its public IPv4 addresses, at most max. Returns how many.
+int enroll_resolver_answer(const char *body, size_t n, uint8_t out[][4], int max);
+
 // An HTTP answer. text: what to tell the user unless ENROLL_OK.
 enroll_result_t enroll_answer(int status, const char *body, size_t n, enroll_answer_t *out, char text[160]);

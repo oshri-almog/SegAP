@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include "enroll.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -406,6 +408,47 @@ static enroll_result_t post(const enroll_target_t *t, bool tailnet, esp_ip4_addr
     return r;
 }
 
+// The public enrollment address. A router that is on the tailnet itself answers the server's name with its 100.x address,
+// which leads nowhere for a board that isn't: then a public resolver is asked, over HTTPS. 0 = connect by the name.
+static esp_ip4_addr_t public_address(const char *host, unsigned attempt) {
+    static const struct { const char *name, *path; uint8_t ip[4]; } resolver[] = {
+        { "cloudflare-dns.com", "/dns-query", { 1, 1, 1, 1 } }, { "dns.google", "/resolve", { 8, 8, 8, 8 } },
+    };
+    esp_ip4_addr_t ip = { 0 };
+    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *res = NULL;
+    if (getaddrinfo(host, NULL, &hints, &res) == 0 && res) {
+        uint8_t b[4];
+        memcpy(b, &((struct sockaddr_in *)res->ai_addr)->sin_addr, 4);
+        freeaddrinfo(res);
+        if (enroll_ip_public(b)) return ip;
+    }
+    char *req = ag_big_alloc(BUF), why[160];
+    uint8_t *in = ag_big_alloc(BUF), found[8][4];
+    http_t *h = calloc(1, sizeof *h);
+    for (unsigned i = 0; req && in && h && i < 2 && !ip.addr; i++) {
+        unsigned k = (attempt + i) % 2;
+        link_t l;
+        esp_ip4_addr_t at;
+        memcpy(&at.addr, resolver[k].ip, 4);
+        if (!ag_link_open(&l, resolver[k].name, at, 443, 10000, why)) continue;
+        int n = snprintf(req, BUF, "GET %s?name=%s&type=A HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept: application/dns-json\r\n\r\n",
+            resolver[k].path, host, resolver[k].name);
+        h->max_body = 8192;
+        if (ag_link_write(&l, req, n) && !ag_link_answer(&l, h, in, BUF, 10000, NULL, NULL) && h->status == 200) {
+            int c = enroll_resolver_answer(h->body, h->body_n, found, 8);
+            if (c) memcpy(&ip.addr, found[attempt % c], 4);
+        }
+        ag_http_free(h);
+        memset(h, 0, sizeof *h);
+        ag_link_close(&l);
+    }
+    free(req);
+    free(in);
+    free(h);
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "Enrollment: the network gives the server's name a private address or none; public address %s", ip.addr ? "found" : "not found");
+    return ip;
+}
+
 static enroll_result_t enroll(const enroll_target_t *t, enroll_answer_t *a, char *text) {
     segap_ts_status_t ts;
     esp_ip4_addr_t ip, none = { 0 };
@@ -431,10 +474,11 @@ static enroll_result_t enroll(const enroll_target_t *t, enroll_answer_t *a, char
         }
     }
     segap_net_host_set(t->pub_host, none);      // the name of a server we had may still lead to its tailnet address
+    unsigned attempt = 0;
     for (int wait = 15; ; wait = 30) {
         progress(text[0] ? text : "Enrolling");
         pause = 0;
-        enroll_result_t r = post(t, false, none, a, text, &pause);
+        enroll_result_t r = post(t, false, public_address(t->pub_host, attempt++), a, text, &pause);
         if (r != ENROLL_AGAIN) return r;
         if (pause > wait) wait = pause;
         segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "Enrollment: %s; next attempt in %d s", text, wait);

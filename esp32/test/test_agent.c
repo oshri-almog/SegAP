@@ -384,6 +384,18 @@ static void test_enroll(void) {
     for (size_t i = 0; i < sizeof junk / sizeof *junk; i++) assert(enroll_answer(200, junk[i], strlen(junk[i]), &a, text) == ENROLL_REFUSED && text[0]);
     static const char odd[] = "{\"deviceId\":\"d\",\"token\":\"t\",\"tailscale\":{\"authKey\":7,\"hostname\":[],\"server\":{\"name\":\"x\\ny\",\"ips\":[1,\"::1\",\"300.1.1.1\"]}}}";
     assert(enroll_answer(200, odd, strlen(odd), &a, text) == ENROLL_OK && !a.key[0] && !a.host[0] && !a.ip[0]);
+    // a public resolver's answer: only public IPv4 addresses count
+    uint8_t ip[8][4];
+    const char *r1 = "{\"Status\":0,\"Answer\":[{\"name\":\"x.\",\"type\":5,\"data\":\"y.\"},{\"type\":1,\"data\":\"100.106.0.1\"},{\"type\":1,\"data\":\"192.168.1.1\"},"
+        "{\"type\":1,\"data\":\"203.0.113.7\"},{\"type\":1,\"data\":\"203.0.113.8x\"},{\"type\":1,\"data\":\"300.1.1.1\"},{\"type\":1},{\"type\":1,\"data\":\"198.51.100.9\"}]}";
+    assert(enroll_resolver_answer(r1, strlen(r1), ip, 8) == 2 && !memcmp(ip[0], "\xcb\x00\x71\x07", 4) && !memcmp(ip[1], "\xc6\x33\x64\x09", 4));
+    assert(enroll_resolver_answer(r1, strlen(r1), ip, 1) == 1);
+    const char *none_of[] = { "", "{", "[]", "{\"Status\":3}", "{\"Answer\":{}}", "{\"Answer\":[1,null,\"x\",{\"type\":\"1\",\"data\":\"9.9.9.9\"}]}" };
+    for (size_t i = 0; i < sizeof none_of / sizeof *none_of; i++) assert(enroll_resolver_answer(none_of[i], strlen(none_of[i]), ip, 8) == 0);
+    const uint8_t priv[][4] = { {10,1,1,1}, {100,64,0,1}, {100,127,9,9}, {172,16,0,1}, {172,31,0,1}, {192,168,0,1}, {127,0,0,1}, {0,0,0,0}, {169,254,1,1}, {224,0,0,1} };
+    for (size_t i = 0; i < sizeof priv / sizeof *priv; i++) assert(!enroll_ip_public(priv[i]));
+    const uint8_t pub[][4] = { {100,63,0,1}, {100,128,0,1}, {172,32,0,1}, {8,8,8,8}, {185,40,234,55} };
+    for (size_t i = 0; i < sizeof pub / sizeof *pub; i++) assert(enroll_ip_public(pub[i]));
     static const char err[] = "{\"error\":{\"code\":\"forbidden\",\"message\":\"unknown, used or expired enrollment code\"}}";
     assert(enroll_answer(403, err, strlen(err), &a, text) == ENROLL_REFUSED && has(text, "expired"));
     assert(enroll_answer(404, "", 0, &a, text) == ENROLL_AGAIN && enroll_answer(429, "x", 1, &a, text) == ENROLL_AGAIN);

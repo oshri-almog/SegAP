@@ -3,6 +3,7 @@
 #define main unit_tests
 #include "test_agent.c"
 #undef main
+#include <netdb.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -152,6 +153,19 @@ static void event(segap_event_t id) { segap_event_info_t e = { .id = id }; liste
 static int server_port, listen_fd;
 static atomic_bool refuse_all;
 static char dialled[160];       // the last "name ip port"
+// What the network's own DNS says.
+static const char *lookup = "203.0.113.5";
+int getaddrinfo(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
+    (void)name, (void)service, (void)hints;
+    static struct sockaddr_in a;
+    static struct addrinfo r;
+    a = (struct sockaddr_in){ .sin_family = AF_INET, .sin_addr.s_addr = inet_addr(lookup) };
+    r = (struct addrinfo){ .ai_family = AF_INET, .ai_addr = (struct sockaddr *)&a, .ai_addrlen = sizeof a };
+    *res = &r;
+    return 0;
+}
+void freeaddrinfo(struct addrinfo *res) { (void)res; }
+
 bool ag_link_open(link_t *l, const char *name, esp_ip4_addr_t ip, uint16_t port, uint32_t ms, char *why) {
     (void)ms;
     static esp_tls_t dummy;
@@ -310,8 +324,15 @@ static void scenario_enroll(void) {
     refuse_all = false;
     take_connection();
     assert(has(head, "POST /api/v1/agent/enroll HTTP/1.1\r\nHost: mgmt.tail1234.ts.net:8443\r\n") && has(head, "\"needsTailnet\":true") && has(head, "K7Q2-M9XD-4H"));
+    lookup = "100.64.0.1";      // a router on the tailnet answers with an address that leads nowhere from here
     reply("404 Not Found", "{}");
     take_connection();
+    assert(has(dialled, "dns.google 8.8.8.8 443") || has(dialled, "cloudflare-dns.com 1.1.1.1 443"));
+    assert(has(head, "name=mgmt.tail1234.ts.net&type=A HTTP/1.1") && !has(head, "K7Q2"));
+    reply("200 OK", "{\"Status\":0,\"Answer\":[{\"type\":1,\"data\":\"203.0.113.7\"}]}");
+    take_connection();
+    assert(!strcmp(dialled, "mgmt.tail1234.ts.net 203.0.113.7 8443"));
+    lookup = "203.0.113.5";
     reply("200 OK", ANSWER);
     wait_state(SEGAP_AGENT_TAILNET);
     for (int i = 0; i < 100 && !joins; i++) usleep(10000);
