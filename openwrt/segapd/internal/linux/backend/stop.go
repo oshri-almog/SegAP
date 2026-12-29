@@ -114,8 +114,8 @@ func (l *Linux) StopLast(e *apply.Engine) error {
 	errs := []error{l.policyRouting(e)}
 	if left := l.onAir(); len(left) > 0 {
 		errs = append(errs, fmt.Errorf("the Wi-Fi radio of %s isn't given back: it is still in use", strings.Join(left, " and ")))
-	} else if err := host.ReleaseHeld(l.Sys); err != nil {
-		errs = append(errs, err)
+	} else {
+		errs = append(errs, host.ReleaseHeld(l.Sys), host.SystemdOff(l.Sys))
 	}
 	errs = append(errs, l.restoreSettings()) // again: what failed before, or wasn't tried
 	putBack := l.putBack

@@ -165,8 +165,13 @@ func TestConflicts(t *testing.T) {
 		"firewalld": {func(b *box) { b.active = "active\ninactive\ninactive\n" }, "firewalld"},
 		"networkd":  {func(b *box) { b.active = "inactive\nactive\ninactive\nactive\n" }, "NetworkManager and systemd-networkd at the same time"},
 		"hostapd":   {func(b *box) { b.active = "inactive\ninactive\nactive\n" }, "hostapd.service"},
-		"raspap":    {func(b *box) { b.Files["/etc/raspap/raspap.php"] = nil }, "RaspAP"},
-		"hotspot":   {func(b *box) { b.iwDev = "phy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\ttype AP\n" }, "wlan0"},
+		"hostapd@": {func(b *box) {
+			b.active = "inactive\ninactive\ninactive\nactive\ninactive\nactive\n"
+			b.hostapds = "hostapd@wlan7.service loaded active running Access point for wlan7\n"
+		}, "another access point (hostapd@wlan7.service): switch it off (sudo systemctl disable --now hostapd@wlan7.service)"},
+		"hostapd@, but it doesn't run": {func(b *box) { b.active = "inactive\ninactive\ninactive\nactive\nfailed\n" }, ""},
+		"raspap":                       {func(b *box) { b.Files["/etc/raspap/raspap.php"] = nil }, "RaspAP"},
+		"hotspot":                      {func(b *box) { b.iwDev = "phy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\ttype AP\n" }, "wlan0"},
 		"its own access point": {func(b *box) {
 			b.iwDev = "phy#0\n\tInterface segap-5g\n\t\ttype AP\n\tInterface wlan0\n\t\ttype managed\n"
 		}, ""},
@@ -211,5 +216,36 @@ UNCONN 0 0 0.0.0.0:67 0.0.0.0:* users:(("dnsmasq",pid=502,fd=3))
 	w, err := Coexist(b, bridges)
 	if err != nil || len(w) != 2 || !strings.Contains(w[0], "pihole-FTL") || !strings.Contains(w[1], "DHCP answers") {
 		t.Errorf("%q %v", w, err)
+	}
+}
+
+// ss names another user's program only to those who may look at it. SegAP's own DHCP server is known by its pid file then.
+func TestAnUnnamedDHCPServer(t *testing.T) {
+	const unnamed = "UNCONN 0 0 0.0.0.0:67 0.0.0.0:*\n"
+	const named = `UNCONN 0 0 0.0.0.0:67 0.0.0.0:* users:(("dnsmasq",pid=502,fd=3))` + "\n"
+	const cgroup = "0::/system.slice/system-segap\\x2ddnsmasq.slice/segap-dnsmasq@dhcp.service\n"
+	for _, c := range []struct{ name, ss, pid, comm, want string }{
+		{"SegAP's own", unnamed, "502\n", "dnsmasq\n", ""},
+		{"SegAP's own and another one", unnamed + unnamed, "502\n", "dnsmasq\n", "a program is a DHCP server"},
+		{"SegAP's own is named, the other one isn't", unnamed + named, "502\n", "dnsmasq\n", "a program is a DHCP server"},
+		{"SegAP has none", unnamed, "", "", "a program is a DHCP server"},
+		{"SegAP's ended", unnamed, "502\n", "", "a program is a DHCP server"},
+		{"its number is another program's now", unnamed, "502\n", "bash\n", "a program is a DHCP server"},
+		{"a broken file", unnamed, "../502\n", "dnsmasq\n", "a program is a DHCP server"},
+		{"a named one of somebody else", strings.Replace(named, "502", "77", 1), "502\n", "dnsmasq\n", "dnsmasq is a DHCP server"},
+	} {
+		b := newBox(t)
+		b.ssu = c.ss
+		b.Files["/proc/502/cgroup"] = []byte(cgroup)
+		if c.pid != "" {
+			b.Files[dhcpPid] = []byte(c.pid)
+		}
+		if c.comm != "" {
+			b.Files["/proc/502/comm"] = []byte(c.comm)
+		}
+		w := strings.Join(dhcpServers(b), "\n")
+		if c.want == "" && w != "" || !strings.HasPrefix(w, c.want) || strings.Contains(w, "\n") {
+			t.Errorf("%s: %q", c.name, w)
+		}
 	}
 }

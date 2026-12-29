@@ -15,6 +15,7 @@ const (
 	// RadioFile keeps NetworkManager off the radios given to SegAP, also at the next boot before segapd starts.
 	RadioFile = "/etc/NetworkManager/conf.d/90-segap-radio.conf"
 	// BoardFile does it for the HaLow boards in an enabled link (a rule by serial: a board's MAC and name can change).
+	// Both are also SegAP's own list of what it holds where systemd-networkd runs the network, whose files are in networkd.go.
 	BoardFile = "/etc/udev/rules.d/90-segap-boards.rules"
 
 	// forcedNote marks in both files what NetworkManager had to be told a second time, over D-Bus: giving that back
@@ -89,10 +90,11 @@ func (h held) radioText() string {
 	return h.header("the Wi-Fi radios given to SegAP.") + "\n[device-segap-radio]\nmatch-device=mac:" + strings.Join(h.ids, ",mac:") + "\nmanaged=0\n"
 }
 
-// HoldRadio takes the radio with permMAC from NetworkManager, or gives it back. Only NetworkManager's configuration is
-// read again: its connections go on. A radio that is switched off (rfkill), as all are on a fresh Raspberry Pi OS, is
+// HoldRadio takes the radio with permMAC from NetworkManager or systemd-networkd, or gives it back. Only their configuration
+// is read again: the connections go on. A radio that is switched off (rfkill), as all are on a fresh Raspberry Pi OS, is
 // switched on, this one only, and off again when it is given back. Nothing happens when it is so already. Call it before
-// every start of the access point: NetworkManager can switch all radios off again.
+// every start of the access point: NetworkManager can switch all radios off again. Without NetworkManager a radio that the
+// device's own Wi-Fi connection uses isn't taken; that error is meant for the user.
 func HoldRadio(s system.System, permMAC string, hold bool) error {
 	mac := strings.ToLower(permMAC)
 	if !macRe.MatchString(mac) {
@@ -112,7 +114,7 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 		if len(switches["1"]) > 0 {
 			next.blocked = with(old.blocked, mac, true)
 		}
-		// Last: NetworkManager must not find a radio that just went on.
+		// Last: neither program may find a radio that just went on.
 		k.after = func(u *undo) error { return flip(s, u, switches["1"], "1", "0") }
 	} else {
 		next.forced, next.blocked = with(old.forced, mac, false), with(old.blocked, mac, false)
@@ -120,7 +122,7 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 			k.before = func(u *undo) error { return flip(s, u, switches["0"], "0", "1") }
 		}
 	}
-	return switchHeld(s, k, old, next)
+	return networkdRadio(s, next.ids, func() error { return switchHeld(s, k, old, next) })
 }
 
 // HeldRadios are the permanent MACs of the radios that are given to SegAP.
@@ -220,8 +222,8 @@ func (h held) boardText() string {
 	return b + "LABEL=\"segap_boards_end\"\n"
 }
 
-// HoldBoards makes serials the boards that NetworkManager and ModemManager leave alone: those in an enabled link and no
-// others (none: the rule file goes). Only their own devices are looked at again.
+// HoldBoards makes serials the boards that NetworkManager, systemd-networkd and ModemManager leave alone: those in an enabled
+// link and no others (none: the rule file goes). Only their own devices are looked at again.
 func HoldBoards(s system.System, serials []string) error {
 	old, err := readHeld(s, BoardFile)
 	if err != nil {
@@ -240,7 +242,7 @@ func HoldBoards(s system.System, serials []string) error {
 			next.forced = append(next.forced, id)
 		}
 	}
-	return switchHeld(s, heldKind{
+	k := heldKind{
 		file: BoardFile, text: held.boardText,
 		reload: func(ids ...string) error {
 			if err := s.Exec("udevadm", "control", "--reload"); err != nil {
@@ -271,7 +273,8 @@ func HoldBoards(s system.System, serials []string) error {
 			}
 			return nil, nil
 		},
-	}, old, next)
+	}
+	return networkdBoards(s, next.ids, func() error { return switchHeld(s, k, old, next) })
 }
 
 func usbBoard(s system.System, serial string) *usb.Board {

@@ -512,8 +512,8 @@ func holdNetworks(s system.System, want map[string]string, devs func() (map[stri
 	return nil
 }
 
-// networkdRadio is HoldRadio's part for systemd-networkd, around its part for NetworkManager (rest). macs are all radios
-// held after it. A radio that a supplicant of the device connects isn't taken: that would go on beside the access point,
+// networkdRadio is HoldRadio's part for systemd-networkd, around its part for NetworkManager and the switch (rest). macs are
+// all radios held after it. A radio that a supplicant of the device connects isn't taken: that would go on beside the access point,
 // and come back at each boot.
 func networkdRadio(s system.System, macs []string, rest func() error) error {
 	old, err := s.ReadFile(heldRadios)

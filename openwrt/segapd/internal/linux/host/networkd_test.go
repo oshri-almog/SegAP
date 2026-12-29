@@ -879,3 +879,81 @@ func TestOwnNames(t *testing.T) {
 		}
 	}
 }
+
+// alone is a netbox without NetworkManager whose adapter is switched off (rfkill).
+func alone(t *testing.T) *netbox {
+	b := newNetbox(t)
+	b.noNM = true
+	b.Files[networkDir+"/50-wifi.network"] = []byte("[Match]\nType=wlan\n[Network]\nDHCP=yes\n")
+	b.Files[sysPhys+"/phy1/macaddress"] = []byte(adapter + "\n")
+	b.Files[sysRfkill+"/rfkill1/type"], b.Files[sysRfkill+"/rfkill1/name"] = []byte("wlan\n"), []byte("phy1\n")
+	b.Files[sysRfkill+"/rfkill1/soft"] = []byte("1") // as SegAP writes it
+	b.load()
+	return b
+}
+
+// HoldRadio, HoldBoards and ReleaseHeld as the backend calls them.
+func TestHoldWithNetworkd(t *testing.T) {
+	hold := func(b *netbox) error {
+		if err := HoldRadio(b, adapter, true); err != nil {
+			return err
+		}
+		if err := HoldBoards(b, []string{boardSerial}); err != nil {
+			return errors.Join(err, HoldRadio(b, adapter, false)) // for everyNetFailure
+		}
+		return nil
+	}
+	held := func(b *netbox) string {
+		switch {
+		case b.file("wlan1") != "" || b.file(boardDev) != "":
+			return "networkd still runs one of them"
+		case b.file(cableDev) != netplan:
+			return "networkd lost the cable"
+		case b.val(sysRfkill+"/rfkill1/soft") != "0":
+			return "the radio stays off"
+		}
+		if macs, err := HeldRadios(b); err != nil || strings.Join(macs, " ") != adapter {
+			return fmt.Sprint(macs, err)
+		}
+		return ""
+	}
+	give := func(b *netbox) error { return errors.Join(HoldRadio(b, adapter, false), HoldBoards(b, nil)) }
+	everyNetFailure(t, func() *netbox { return alone(t) }, hold, held, give)
+	everyNetFailure(t, func() *netbox { return alone(t) }, hold, held, func(b *netbox) error { return ReleaseHeld(b) })
+
+	b := alone(t)
+	if err := hold(b); err != nil {
+		t.Fatal(err)
+	}
+	// The radio goes on when networkd has let go of it, and off before networkd has it back.
+	at := func(call string) int {
+		for i, c := range b.Calls {
+			if strings.HasPrefix(c, call) {
+				return i
+			}
+		}
+		t.Fatalf("%s: %q", call, b.Calls)
+		return -1
+	}
+	if at("cat > "+heldRadios) > at("echo 0 > "+sysRfkill) {
+		t.Errorf("%q", b.Calls)
+	}
+	calls, reloads := len(b.Calls), b.reloads
+	if err := hold(b); err != nil || len(b.Calls) != calls || b.reloads != reloads {
+		t.Error("a second time", err)
+	}
+	// The system shuts down: the next boot begins with the radio and the board in SegAP's hands.
+	b.state = "stopping"
+	if err := ReleaseHeld(b); err != nil || held(b) != "" || b.Files[heldRadios] == nil || b.Files[boardFile] == nil {
+		t.Error("at a shutdown", err)
+	}
+
+	// The device's own Wi-Fi connection uses it: nothing changes, and the message says what to do.
+	b = alone(t)
+	b.units = "wpa_supplicant@wlan1.service loaded active running WPA supplicant\n"
+	before := b.world()
+	if err := HoldRadio(b, adapter, true); err == nil || !strings.Contains(err.Error(), "sudo systemctl disable --now wpa_supplicant@wlan1.service") {
+		t.Error(err)
+	}
+	same(t, "in use", b.world(), before)
+}

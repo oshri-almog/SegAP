@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -16,6 +17,9 @@ const (
 
 	chainIn  = "SEGAP-IN"
 	chainFwd = "SEGAP-FWD"
+
+	// dhcpPid is written by SegAP's dnsmasq for DHCP (package backend).
+	dhcpPid = platform.RunDir + "/dnsmasq-dhcp.pid"
 )
 
 // ConflictError names a program that SegAP can't run beside.
@@ -498,12 +502,15 @@ func conflicts(s system.System) (warnings []string, err error) {
 	for _, u := range units {
 		argv = append(argv, u.unit)
 	}
-	// A line per unit. (The exit code says only that one of them isn't active.)
-	out, _ := s.Query(argv...)
+	// A line per unit, then one for each that fits the pattern. (The exit code says only that one of them isn't active.)
+	out, _ := s.Query(append(argv, hostapdUnits)...)
 	on := map[string]bool{}
 	for i, state := range strings.Fields(out) {
 		if i >= len(units) {
-			break
+			if state == "active" {
+				return nil, hostapdRuns(s)
+			}
+			continue
 		}
 		on[units[i].unit] = running(state)
 		if units[i].name != "" && state == "active" {
@@ -533,15 +540,41 @@ func conflicts(s system.System) (warnings []string, err error) {
 	return append(warnings, dhcpServers(s)...), nil
 }
 
+// hostapdUnits are Debian's hostapd@<interface>.service. (SegAP's own are segap-hostapd@, which this doesn't fit.)
+const hostapdUnits = "hostapd@*.service"
+
+// hostapdRuns is the error for one of them that runs, by its name.
+func hostapdRuns(s system.System) error {
+	out, err := s.Query("systemctl", "list-units", "--state=active", "--no-legend", "--plain", "--full", "--no-pager", hostapdUnits)
+	if err != nil {
+		return err
+	}
+	unit := "hostapd@<interface>.service"
+	if f := strings.Fields(out); len(f) > 0 {
+		unit = f[0]
+	}
+	return &ConflictError{Program: "another access point (" + unit + ")", Fix: "switch it off (sudo systemctl disable --now " + unit + ")"}
+}
+
 // dhcpServers warns of a program that answers DHCP on every interface, SegAP's networks included.
 func dhcpServers(s system.System) []string {
 	out, _ := s.Query("ss", "-H", "-ulnp", "sport = :67")
-	var warnings []string
+	var everywhere []socket
+	unseen := dhcpRuns(s) // SegAP's own has one of the sockets, and it isn't known yet which
 	for _, k := range parseSS(out) {
-		if k.host != "0.0.0.0" && k.host != "*" && k.host != "::" {
+		if k.host != "0.0.0.0" && k.host != "*" && k.host != "::" || k.zone != "" {
 			continue // on one address or interface
 		}
-		if k.zone != "" || strings.Contains(cgroup(s, k.pid), "segap") {
+		if strings.Contains(cgroup(s, k.pid), "segap") {
+			unseen = false
+			continue
+		}
+		everywhere = append(everywhere, k)
+	}
+	var warnings []string
+	for _, k := range everywhere {
+		if k.pid == "" && unseen { // ss can't name another user's program without the right to look at it
+			unseen = false
 			continue
 		}
 		name := k.program
@@ -555,7 +588,20 @@ func dhcpServers(s system.System) []string {
 	return warnings
 }
 
+// dhcpRuns: the process that SegAP's own DHCP server noted is still a dnsmasq.
+func dhcpRuns(s system.System) bool {
+	pid, _ := readTrim(s, dhcpPid)
+	if pid == "" || strings.Trim(pid, "0123456789") != "" {
+		return false
+	}
+	name, _ := readTrim(s, "/proc/"+pid+"/comm")
+	return name == "dnsmasq"
+}
+
 func cgroup(s system.System, pid string) string {
+	if pid == "" {
+		return ""
+	}
 	v, _ := readTrim(s, "/proc/"+pid+"/cgroup")
 	return v
 }

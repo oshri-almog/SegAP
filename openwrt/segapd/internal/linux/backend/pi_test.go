@@ -74,7 +74,8 @@ type pi struct {
 	silent  map[string]bool
 	told    map[string]bool // nmcli device set: managed
 	noNM    bool
-	watched int // the monitor's pid
+	netd    netd // systemd-networkd (networkd_test.go)
+	watched int  // the monitor's pid
 
 	calls   int
 	queries map[string]int
@@ -317,6 +318,9 @@ func (p *pi) powerCut() {
 		if ownDev(n) {
 			p.delDev(n)
 		}
+	}
+	if p.netd.running {
+		p.netd.boot(p)
 	}
 	p.setForward("0")
 	p.offset += time.Minute
@@ -562,6 +566,7 @@ func (p *pi) done(err error) error {
 // check is what must hold after every single call: no access point without the firewall, and none whose devices should
 // be kept apart without the rules for it. Nor does the device route between its other networks.
 func (p *pi) check() {
+	p.netd.check(p)
 	if p.outside {
 		return
 	}
@@ -761,8 +766,10 @@ func (p *pi) effect(in string, argv []string, line string) error {
 		}
 	case "conntrack":
 		return errors.New("conntrack v1.4.8 (conntrack-tools): 0 flow entries have been deleted.")
+	case "networkctl", "chmod":
+		return p.netd.command(p, line)
 	case "udevadm":
-		if d := p.devs["eth2"]; d != nil && !p.managed("eth2") { // the board
+		if d := p.devs["eth2"]; d != nil && !p.managed("eth2") && !p.netd.running { // the board
 			d.addrs = nil
 			p.routes = slices.DeleteFunc(p.routes, func(r route) bool { return r.dev == "eth2" })
 		}
@@ -1054,6 +1061,9 @@ func (p *pi) end(u *unit, state string) {
 
 func (p *pi) systemctl(argv []string, line string) error {
 	n := argv[len(argv)-1]
+	if n == "systemd-networkd.service" {
+		return p.netd.command(p, line)
+	}
 	u := p.unit(n)
 	switch argv[1] {
 	case "reset-failed":
@@ -1127,7 +1137,12 @@ func (p *pi) ask(argv []string, line string) (string, error) {
 		return string(data), err
 	}
 	type m = map[string]any
+	if out, ok := p.netd.ask(p, argv, line); ok {
+		return out, nil
+	}
 	switch {
+	case p.noNM && strings.Contains(line, " nmcli "):
+		return "", errors.New("exit status 8: Error: NetworkManager is not running.")
 	case line == "ip netns list":
 		return "", nil
 	case strings.HasPrefix(line, "ethtool -P "):
@@ -1268,7 +1283,13 @@ func (p *pi) ask(argv []string, line string) (string, error) {
 	case argv[0] == "systemctl" && argv[1] == "is-active":
 		out := ""
 		for _, n := range argv[2:] {
-			out += p.unit(n).active + "\n"
+			switch {
+			case strings.Contains(n, "*"): // nothing fits it
+			case n == "NetworkManager.service" && !p.noNM, n == "systemd-networkd.service" && p.netd.running:
+				out += "active\n"
+			default:
+				out += p.unit(n).active + "\n"
+			}
 		}
 		return out, errors.New("exit status 3: ")
 	case line == "systemctl is-system-running":
@@ -1587,6 +1608,7 @@ func (p *pi) state() map[string]string {
 			out["unit "+n] = "runs"
 		}
 	}
+	p.netd.state(p, out)
 	return out
 }
 

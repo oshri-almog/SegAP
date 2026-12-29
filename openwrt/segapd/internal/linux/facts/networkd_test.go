@@ -254,13 +254,22 @@ func TestStrayBoardOfNetworkd(t *testing.T) {
 		if got := networkdStray(f, links, mqBoard); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
+		// So it isn't the device's own connection.
+		if got := ForeignBoard(noNM(f), mqBoard); got == c.want {
+			t.Errorf("%s: foreign: %v", c.name, got)
+		}
+	}
+	// A board without a default route isn't anybody's.
+	f := mangopi(t)
+	drop(f, qRoute, `"dev":"`+mqBoard+`"`)
+	if ForeignBoard(noNM(f), mqBoard) {
+		t.Error("foreign without a route")
 	}
 }
 
 func TestRadiosWithNetworkd(t *testing.T) {
 	use := func(f *system.Fake) string {
 		r := radios(t, noNM(f))
-		markUnits(f, r)
 		return r[0].Netdev + "=" + r[0].InUse + " " + r[1].Netdev + "=" + r[1].InUse
 	}
 	const running = " loaded active running WPA supplicant daemon (interface-specific version)\n"
