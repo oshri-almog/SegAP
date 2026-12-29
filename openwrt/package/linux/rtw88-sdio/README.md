@@ -37,7 +37,8 @@ sudo segap-rtw88-sdio remove
 | Place | What |
 |---|---|
 | `/lib/modules/VERSION/updates/segap/rtw88_sdio.ko` | Our module. `modprobe` prefers `updates`; the kernel's own file stays as it is |
-| `/var/lib/segap-rtw88-sdio` | `source-6.18.71` (12 files, 200 KB), `wanted`, `built` (which kernel files it belongs to), `build.log`, `failed` (a sentence for the user) |
+| `/var/lib/segap-rtw88-sdio` | `source-6.18.71` (12 files, 200 KB), `last.source` and `built-from` (what the module was built from), `wanted`, `built` (which kernel files it belongs to), `build.log`, `failed` (what to tell the user) |
+| `/run/segap-rtw88-sdio.removed` | Removed while the radio was in use: our module runs until the restart. `status` says `restart-needed`, `install` waits for it |
 
 ## What it does
 
@@ -51,14 +52,22 @@ file: it treats the chips apart but still confirms the bit for this family.
 as it has its 12 files and compares each with the SHA-256 in `6.18.source`. Nothing is patched in `sdio.c`: kernel.org's code is the repair. One
 line is added to `main.h` if this kernel has it: Armbian's "Implement CFO tracking" (Fiona Klute) puts `atc_enable` into a structure.
 
-**The check before it is installed.** The module shares structures with the kernel's `rtw88_core`, and these kernels have no version checks for modules: with a
-wrong structure it would write to wrong places in memory. So the type information of the module and of the running `rtw88_core` are compared, every
-structure and enumeration that both know, to the last offset (105 on the test board). It must also need exactly the functions the original needs, and pass `module.pl`.
-Otherwise it isn't installed, and the original stays.
+**The headers must be from the kernel's own build.** Armbian builds one version again and again, with the same name and the same folders, and its
+package source offers only the last builds. On a fresh image a plain `apt install linux-headers-...` can bring headers from a later build than the
+kernel. `install` compares the versions of the two packages. It names the exact headers if they are on offer, otherwise the line that updates kernel and headers together.
+
+**The check before it is installed.** The module shares structures with the kernel and its modules, and these kernels have no version checks for modules: with a
+wrong structure it would write to wrong places in memory. `types.pl` compares its type information (BTF) with the running kernel's. `pahole` leaves out
+what is exactly as in the kernel, so everything that is left must be in the kernel's own `rtw88_core` or `rtw88_sdio`, the same to the last
+offset (216 types on the test board). With two words more in the headers' `sk_buff`, hundreds of structures fail and the module is refused. It must also need exactly the
+functions the original needs, and pass `module.pl`. Otherwise it isn't installed, and what was there stays.
 
 **After a kernel update** the unit builds it again at the next start, before SegAP (43 seconds during the start of the H616, 20 later). If the new kernel is good, it leaves it at that. If
 it can't be built, the kernel's own driver stays and `status` says why. The two files in `etc/kernel` remove the module as soon as its kernel is
 replaced: Armbian replaces kernels under the same version number.
+
+**After an update of SegAP** the module stays as it is, also when the new SegAP has a newer source for it. `status` says so, and `install` builds it; the old
+module stays until the new one has passed the checks. If the kernel is updated too, the start builds from the source that is on the board: it never downloads.
 
 **Why not DKMS?** It builds while the old kernel still runs. Then the new kernel's type information isn't there, and the one check that matters can't be made.
 
@@ -93,6 +102,6 @@ back, and deaf in 2 of 2. The type information of our module was byte for
 byte the original's.
 
 ```sh
-docker run --rm -v "$PWD:/p:ro" debian:trixie sh /p/test.sh     # in this folder; judging machine code, checksums, a machine without the chip
+docker run --rm -v "$PWD:/p:ro" debian:trixie sh /p/test.sh     # in this folder; machine code, types, checksums, updates and removal with stand-ins
 sudo sh deaf-test.sh wlan0 wlan1 60 3                            # on a board: wlan0 the built-in radio, wlan1 a USB adapter as client
 ```

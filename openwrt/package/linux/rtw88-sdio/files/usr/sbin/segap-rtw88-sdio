@@ -17,6 +17,7 @@ STORE=/var/lib/segap-rtw88-sdio # sources, what was built from what, the last bu
 KV=$(uname -r)
 MODULES=/lib/modules/$KV
 OURS=$MODULES/updates/segap/rtw88_sdio.ko
+REMOVED=/run/$ME.removed # "remove" was called, but the module runs until the restart
 BTF=/sys/kernel/btf
 TAB=$(printf '\t')
 
@@ -74,8 +75,13 @@ examine() {
 			if [ ! -e "$OURS" ]; then
 				STATE=faulty WHY="This kernel's driver makes the built-in Wi-Fi ($CHIP) go deaf as an access point, within a minute."
 				if [ ! -e $STORE/wanted ]; then
-					! loaded_is_foreign ||
+					if ! loaded_is_foreign; then
+						:
+					elif [ -e "$REMOVED" ]; then
+						STATE=restart-needed WHY="SegAP's repaired driver for the built-in Wi-Fi ($CHIP) is removed, but it still runs until the restart."
+					else
 						STATE=unknown WHY="The driver in use for the built-in Wi-Fi ($CHIP) isn't this kernel's and isn't SegAP's."
+					fi
 				elif [ ! -s $STORE/failed ] && loaded_is_foreign; then
 					STATE=restart-needed WHY="The kernel was updated. The repaired driver for the built-in Wi-Fi ($CHIP) is built again at the next start."
 				fi
@@ -99,6 +105,21 @@ source_file() {
 }
 field() { sed -n "s/^$1 //p" "$SOURCE"; }
 files() { sed -n 's/^file [0-9a-f]*  //p' "$SOURCE"; }
+
+# What the driver is built from. A comment in the list is no other source.
+source_id() { sed -n '/^file /p' "$SOURCE" | sha256sum | cut -d' ' -f1; }
+newest() { [ "$(cat "$STORE/built-from" 2>/dev/null)" = "$(source_id)" ]; }
+
+# For the start, which never downloads: the source for this SegAP, or else the one that the last module was built from.
+kept_source() {
+	SOURCE=$(source_file) || SOURCE=/dev/null
+	SRC=$STORE/source-$(field version)
+	source_good "$SRC" && return
+	last=$STORE/last.source
+	case $KV in "$(sed -n 's/^version \([0-9]*\.[0-9]*\).*/\1/p' "$last" 2>/dev/null)".*) ;; *) return ;; esac
+	SOURCE=$last
+	SRC=$STORE/source-$(field version)
+}
 
 # source_good FOLDER: every file is there and is exactly kernel.org's
 source_good() { [ -d "$1" ] && sed -n 's/^file //p' "$SOURCE" | (cd "$1" && sha256sum --status --strict -c - 2>/dev/null); }
@@ -124,59 +145,60 @@ fetch() {
 
 # ---- Building
 
-missing_tools() {
-	need=
+package_of() { { dpkg-query -S "$1" || dpkg-query -S "/usr$1"; } 2>/dev/null | head -n 1 | cut -d: -f1; }
+version_of() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }
+
+on_offer() { apt-cache madison "$1" 2>/dev/null | cut -d'|' -f2 | tr -d ' ' | grep -Fxq "$2"; }
+
+# What has to be installed before anything can be built: the packages in $need. The headers must be from the same build as the
+# kernel. Armbian builds the same version again and again, and the headers on offer may be from a later build than the
+# kernel: then $mixed is set, and $need has both.
+missing() {
+	need= mixed=
 	command -v gcc >/dev/null || need="$need gcc"
 	command -v make >/dev/null || need="$need make"
 	command -v strip >/dev/null || need="$need binutils"
 	command -v pahole >/dev/null || need="$need pahole"
 	command -v xz >/dev/null || need="$need xz-utils"
 	command -v curl >/dev/null || need="$need curl"
-	if [ ! -e "$MODULES/build/Makefile" ] || [ ! -e "$MODULES/build/Module.symvers" ]; then
-		image=$(dpkg-query -S "$MODULES/kernel" 2>/dev/null | head -n 1 | cut -d: -f1)
-		case $image in
-		linux-image-*) need="$need linux-headers-${image#linux-image-}" ;;
-		*) need="$need linux-headers-$KV" ;;
-		esac
+	image=$(package_of "$MODULES/kernel")
+	version=$(version_of "$image")
+	if [ -e "$MODULES/build/Makefile" ] && [ -e "$MODULES/build/Module.symvers" ]; then
+		headers=$(package_of "$MODULES/build")
+		# Not from packages, or not both: the comparison of the types has to find it.
+		[ -n "$image" ] && [ -n "$headers" ] && [ "$version" != "$(version_of "$headers")" ] || return 0
 	fi
-	echo "${need# }"
+	case $image in
+	linux-image-*) family=${image#linux-image-} ;;
+	*) need="$need linux-headers-$KV"; return 0 ;;
+	esac
+	if on_offer "linux-headers-$family" "$version"; then
+		need="$need linux-headers-$family=$version"
+		return 0
+	fi
+	mixed=1
+	need="$need $image linux-headers-$family"
+	[ -z "$(version_of "linux-dtb-$family")" ] || need="$need linux-dtb-$family"
+}
+# The sentence for the user, when $need isn't empty. The restart is only for a new kernel.
+how_to_get() {
+	if [ -n "$mixed" ]; then
+		echo "The kernel is build $version, and the headers for it aren't on offer. Update the kernel together with its headers and restart:
+  sudo apt update && sudo apt install --no-install-recommends$need && sudo reboot
+Then run: sudo $ME install"
+	else
+		echo "These packages are needed. Install them, then run: sudo $ME install
+  sudo apt install --no-install-recommends$need"
+	fi
 }
 
-# types FILE: the structures and enumerations in $names as a module's type information has them, with every offset
-types() {
-	pahole --btf_base $BTF/vmlinux -C "$names" "$1"
-}
-# strings_of FILE NAMES: which of the names the type information knows
-strings_of() { tr '\0' '\n' <"$1" | grep -aFx "$2" | sort -u; }
-
-# The module shares its structures with this kernel's rtw88_core, and without version checks in the kernel nothing would
-# notice a difference: it would write to wrong places. So every structure and enumeration that both know must be the same,
-# to the last offset. This needs the type information of the kernel that runs, so it can't be done during a kernel update.
+# The module shares its structures with the kernel and its other modules, and without version checks in the kernel nothing
+# would notice a difference: it would write to wrong places. So every type it uses must be the kernel's, to the last offset
+# (types.pl). This needs the type information of the kernel that runs, so it can't be done during a kernel update.
 same_types() { # BUILT MODULE
 	pahole -J --btf_base $BTF/vmlinux --btf_encode_detached="$1.btf" "$1" || return 1
-	names=$(sed -n 's/^\(struct\|enum\) \(rtw_[a-z0-9_]*\) {.*/\2/p' "$SRC"/*.h | sort -u)
-	names=$(strings_of $BTF/rtw88_core "$names")
-	names=$(strings_of "$1.btf" "$names" | paste -sd,) # pahole stops at the first one that is missing
-	types $BTF/rtw88_core >"$1.kernel"
-	types "$1.btf" >"$1.ours"
-	awk '
-		/^(struct|enum) rtw_/ { name = $2; text = "" }
-		name != "" { text = text $0 "\n" }
-		/^}/ && name != "" {
-			if (NR == FNR) kernel[name] = text
-			else if (name in kernel) {
-				same[name] = 1
-				if (kernel[name] != text) { print name " is different in this kernel"; bad = 1 }
-			}
-			name = ""
-		}
-		END {
-			split("rtw_dev rtw_hci_ops rtw_chip_info rtw_tx_pkt_info rtw_rx_pkt_stat rtw_chip_type rtw_tx_queue_type", must, " ")
-			for (i in must) if (!(must[i] in same)) { print "can not compare " must[i]; bad = 1 }
-			for (n in same) count++
-			print count + 0 " types compared"
-			exit bad
-		}' "$1.kernel" "$1.ours"
+	perl $LIB/module.pl btf "$ORIGINAL" >"$1.original" || return 1
+	perl $LIB/types.pl $BTF/vmlinux "$1.btf" $BTF/rtw88_core "$1.original"
 }
 
 # Is the kernel on the disk the one that runs? After an update under the same version it isn't until the restart.
@@ -214,6 +236,8 @@ build() {
 		[ "$(modinfo -F vermagic "$built")" = "$(modinfo -F vermagic "$ORIGINAL")" ] || { echo "It is for another kernel."; return 1; }
 		mkdir -p "${OURS%/*}" && cp "$built" "$OURS.new" && chmod 644 "$OURS.new" && sync "$OURS.new" && mv "$OURS.new" "$OURS" || return 1
 		fingerprint >"$STORE/built"
+		source_id >"$STORE/built-from"
+		[ "$SOURCE" = "$STORE/last.source" ] || cp "$SOURCE" "$STORE/last.source"
 		depmod -a "$KV"
 		found=$(modinfo -F filename rtw88_sdio)
 		if [ "$(readlink -f "$found")" != "$(readlink -f "$OURS")" ]; then
@@ -221,6 +245,7 @@ build() {
 			drop "$KV"
 			return 1
 		fi
+		for old in "$STORE"/source-*; do [ "$old" = "$SRC" ] || rm -rf "$old"; done
 		echo "installed: $OURS"
 	} >>"$log" 2>&1
 }
@@ -232,9 +257,9 @@ try_build() {
 	return $rc
 }
 
-# What our module belongs to: the kernel's own modules next to it, and the source. A kernel update can change them and keep
-# the version.
-fingerprint() { echo "$KV $(sha "$ORIGINAL") $(sha "$(core)") $(sha "$SOURCE") $(sha "$OURS")"; }
+# What our module belongs to: the kernel's own modules next to it. A kernel update can change them and keep the version. Not the
+# source: an update of SegAP must not take a module away that works.
+fingerprint() { echo "$KV $(sha "$ORIGINAL") $(sha "$(core)") $(sha "$OURS")"; }
 fits() { [ -e "$OURS" ] && [ "$(cat "$STORE/built" 2>/dev/null)" = "$(fingerprint)" ]; }
 
 # drop VERSION: takes our module away from a kernel; the kernel's own is the only one again
@@ -310,6 +335,9 @@ status() {
 				say "There is no repaired driver for kernel $KV yet. Use a USB Wi-Fi adapter for SegAP."
 			fi
 			;;
+		repaired)
+			! SOURCE=$(source_file) || newest || say "This version of SegAP has a newer source for it. To use that: sudo $ME install"
+			;;
 		restart-needed) say "Restart the board: sudo reboot" ;;
 		unknown) say "If connected devices lose the Wi-Fi after a few seconds and only a restart helps for a moment, use a USB Wi-Fi adapter." ;;
 		esac
@@ -334,15 +362,16 @@ install() {
 	case $STATE in
 	not-affected | good) say "$WHY Nothing to do."; return 0 ;;
 	unknown) die "$WHY Nothing was changed." ;;
+	restart-needed) [ -e "$OURS" ] || [ ! -e "$REMOVED" ] || die "$WHY Restart the board first: sudo reboot. Then run this command again." ;;
 	esac
-	[ $STATE = repaired ] && [ -e $STORE/wanted ] && { say "$WHY Nothing to do."; return 0; }
-	SOURCE=$(source_file) || die "There is no repaired driver for kernel $KV yet. Nothing was changed. Use a USB Wi-Fi adapter for SegAP."
+	SOURCE=$(source_file) || SOURCE=
+	[ $STATE = repaired ] && [ -e $STORE/wanted ] && { [ -z "$SOURCE" ] || newest; } && { say "$WHY Nothing to do."; return 0; }
+	[ -n "$SOURCE" ] || die "There is no repaired driver for kernel $KV yet. Nothing was changed. Use a USB Wi-Fi adapter for SegAP."
 	SRC=$STORE/source-$(field version)
-	if ! fits; then
+	if ! fits || ! newest; then
 		same_kernel || die "The kernel was updated. Restart the board first: sudo reboot. Then run this command again."
-		tools=$(missing_tools)
-		[ -z "$tools" ] || die "These packages are missing. Install them, then run this command again:
-  sudo apt install --no-install-recommends $tools"
+		missing
+		[ -z "$need" ] || die "$(how_to_get)"
 		if ! source_good "$SRC"; then
 			say "$WHY"
 			say "A repaired one can be built on this board from the kernel's original source. It takes a few minutes."
@@ -364,7 +393,7 @@ install() {
 			fetch "$from" || { rmdir $STORE 2>/dev/null; die "The source couldn't be fetched, or it isn't the expected one. Nothing was changed. Try again later."; }
 		fi
 		say "Building ..."
-		try_build || die "It couldn't be built for this kernel. The kernel's own driver stays. What went wrong: $STORE/build.log"
+		try_build || die "It couldn't be built for this kernel. The driver that was there stays. What went wrong: $STORE/build.log"
 	fi
 	rm -f $STORE/failed
 	: >$STORE/wanted
@@ -395,13 +424,14 @@ remove() {
 		return 0
 	fi
 	foreign=
-	[ -e "$OURS" ] && loaded_is_foreign && foreign=1
+	[ -e "$OURS" ] && loaded_is_foreign && foreign=1 && : >"$REMOVED"
 	forget_all
 	say "SegAP's repaired driver is removed."
 	[ -n "$foreign" ] && find_chip || return 0
 	if busy; then
 		restart_hint
 	elif reload; then
+		rm -f "$REMOVED"
 		say "The built-in Wi-Fi ($CHIP) runs with the kernel's own driver again."
 	else
 		say "Restart the board to load the kernel's own driver: sudo reboot"
@@ -415,10 +445,9 @@ boot() {
 	need_root boot
 	rm -f $STORE/failed
 	examine
-	SOURCE=$(source_file) || SOURCE=/dev/null
-	SRC=$STORE/source-$(field version)
+	kept_source
 	if [ -e "$OURS" ] && ! fits; then
-		say "The kernel's own modules have changed: the repaired driver doesn't belong to them any more."
+		say "The repaired driver isn't the one that was built for this kernel's modules: away with it."
 		drop "$KV"
 		! loaded_is_foreign || busy || reload
 		examine
@@ -432,8 +461,8 @@ boot() {
 		if [ $SOURCE = /dev/null ]; then
 			failed "There is no repaired driver for the new kernel $KV yet. Use a USB Wi-Fi adapter for SegAP, or the older kernel."
 		fi
-		tools=$(missing_tools)
-		[ -z "$tools" ] || failed "After a kernel update packages are missing: sudo apt install --no-install-recommends $tools, then sudo $ME install"
+		missing
+		[ -z "$need" ] || failed "After the kernel update the repaired driver has to be built again. $(how_to_get)"
 		source_good "$SRC" || failed "The source of the driver is missing or damaged. Run: sudo $ME install"
 		say "A new kernel ($KV) with the faulty driver. Building the repaired one ..."
 		try_build || failed "The repaired driver couldn't be built for the new kernel $KV. What went wrong: $STORE/build.log"
