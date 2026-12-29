@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: SegAP <oshri-almog@users.noreply.github.com>
 Installed-Size: @SIZE@
 Depends: hostapd, dnsmasq-base, nftables, iproute2, iw, wireless-regdb, udhcpc, conntrack, iputils-ping, kmod, usb-modeswitch, ca-certificates, passwd, libpam-modules-bin, systemd, udev
-Recommends: network-manager
+Suggests: network-manager
 Section: net
 Priority: optional
 Homepage: https://github.com/oshri-almog/SegAP

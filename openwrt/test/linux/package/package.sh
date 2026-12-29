@@ -37,6 +37,9 @@ same_network() { for x in nft rule link sysctl; do yes_ "$1: $x" cmp /tmp/${x}0 
 same_files() { snapshot /tmp/after; if diff /tmp/before /tmp/after > /tmp/diff; then ok "$1"; else bad "$1"; head -20 /tmp/diff; fi; }
 shadow() { getent shadow segapduser | cut -d: -f"$1"; }
 
+apt-get -s install -o APT::Install-Recommends=true "$D" 2>&1 | grep '^Inst' | grep -v '^Inst segap ' > /tmp/more
+is "with its recommendations it brings no other network service" "$(cat /tmp/more)" ""
+
 echo "== a first installation (with a stand-in for systemctl)"
 fake_systemd
 mkdir -p /etc/NetworkManager/conf.d /etc/udev/rules.d # as on a Pi
@@ -98,14 +101,14 @@ echo "== remove"
 echo "[device-x]" > /etc/NetworkManager/conf.d/90-segap-radio.conf
 echo "# x" > /etc/udev/rules.d/90-segap-boards.rules
 mkdir -p /var/lib/segap/ts/g1; echo login > /var/lib/segap/ts/g1/state
-echo from=x > $W/plan
+echo from=x > $W/plan; echo 1 > $W/pid
 cp /var/lib/dpkg/info/segap.postrm /tmp/postrm
 yes_ "remove" dpkg -r segap
 sed 's/^/     /' /tmp/out
 is "nothing of it runs" "$(pgrep -a segapd)" ""
 is "the settings stay" "$(cat /etc/segap/config.json)" '{"test":1}'
 is "no unit, rule, link or file in /run is left" "$(find /etc/systemd /usr/lib/systemd /etc/NetworkManager /usr/lib/NetworkManager /usr/lib/udev /etc/udev /usr/lib/tmpfiles.d /usr/lib/segap /run /var/lib/systemd -path /run/fake -prune -o -name '*segap*' -print 2>/dev/null)" ""
-no_ "an upgrade that waited doesn't come back" test -e $W/plan
+is "an upgrade that waited doesn't come back, or block the next one" "$(cd $W && ls plan pid 2>/dev/null)" ""
 yes_ "postrm remove twice" sh /tmp/postrm remove
 yes_ "installed again after a removal" dpkg -i "$D"
 is "it runs again with its settings" "$(segap_state) $(cat /etc/segap/config.json)" 'active {"test":1}'

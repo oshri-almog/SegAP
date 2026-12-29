@@ -105,7 +105,7 @@ mkdir -p "$OUT"
 [ "$OUT" != dist/pi ] || rm -f dist/pi/segap_*.deb # a release has one version
 S=$TMP/$ARCH
 mkdir -p "$S/usr/sbin"
-CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -tags "$TAGS" -ldflags "-s -w -X main.version=$VERSION" \
+CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -buildvcs=false -trimpath -tags "$TAGS" -ldflags "-s -w -X main.version=$VERSION" \
 	-o "$S/usr/sbin/segapd" ./cmd/segapd-pi
 chmod 755 "$S/usr/sbin/segapd"
 

@@ -77,6 +77,8 @@ if [ -z "$was" ]; then
 	! systemctl is-enabled --quiet segap.service || was=yes
 fi
 if [ "$was" = yes ]; then
+	# It may have failed too often in the last two minutes: systemd would refuse the new version as well.
+	systemctl reset-failed segap.service >/dev/null 2>&1 || :
 	if run restart segap.service; then
 		if [ -n "$2" ]; then
 			echo "SegAP was running and runs again. Its settings are unchanged."
