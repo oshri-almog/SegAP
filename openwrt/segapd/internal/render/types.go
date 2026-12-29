@@ -140,11 +140,19 @@ type Plan struct {
 	Suspended map[string]string `json:"suspended,omitempty"`
 }
 
+// Forwards: the device passes traffic on for this plan, from its networks or from its USB port in the role LAN.
+func (p *Plan) Forwards() bool {
+	return len(p.Bridges) > 0 || p.Os != nil && p.Os.UsbLan != ""
+}
+
 // OsPlan are the access points, files and firewall of a plain Linux.
 type OsPlan struct {
 	Radios []OsRadio `json:"radios"`
 	Files  []OsFile  `json:"files"` // hostapd and dnsmasq files; written 0600
 	Fw     string    `json:"fw"`    // nft text: table inet sgfw (and bridge sgbr in flat mode)
+	// UsbLan is the device's own USB port in the role LAN as Fw was made for it ("": it isn't in that role). Routing is
+	// on for it also without any network.
+	UsbLan string `json:"usbLan,omitempty"`
 }
 
 // OsRadio is one access point of SegAP's.

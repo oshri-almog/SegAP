@@ -236,8 +236,10 @@ describe("the USB port card", { timeout: 60_000 }, () => {
   });
 
   it("stores at once what leaves the cable alone, without Keep", async () => {
-    show({ config: usbPortConfig("lan") });
+    const lan = usbPortConfig("lan");
+    show({ config: { ...lan, lan: { ...lan.lan, internet: false } } });
     await screen.findByText("192.168.201.1/24");
+    expect(screen.getByText("Switched off")).toBeTruthy();
     flip("May reach the home network");
     expect(await screen.findByText("Takes effect at once; the cable stays connected.")).toBeTruthy();
     expect(screen.queryByText(/press Keep/)).toBeNull();
@@ -247,15 +249,34 @@ describe("the USB port card", { timeout: 60_000 }, () => {
     expect(port.stored().lan.homeNetwork).toBe(false);
     // the same when the answer is lost
     broken = { usb_port_set: "answer" };
-    flip("Internet access");
+    flip("May reach the home network");
     await press("Apply");
     expect(await screen.findByText("Saved.")).toBeTruthy();
-    expect(port.stored().lan.internet).toBe(false);
-    expect(screen.getByText("Switched off")).toBeTruthy();
+    expect(port.stored().lan.homeNetwork).toBe(true);
     // the edit is over: a change made elsewhere shows, and is not taken for one made here
     port.rpc("usb_port_set", { config: { ...port.stored(), hostMaySwitch: false } });
     await waitFor(() => expect(screen.getByRole("switch", { name: "The connected device may switch the role" })).toHaveProperty("checked", false));
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+
+  it("offers the way to the home network only to a device without a gateway from the board", async () => {
+    const way = "Tell it the way to the home network";
+    const lan = usbPortConfig("lan");
+    show({ config: lan });
+    await screen.findByText("192.168.201.1/24");
+    expect(screen.queryByRole("switch", { name: way })).toBeNull();
+    flip("Internet access");
+    expect(screen.getByRole("switch", { name: way })).toHaveProperty("checked", false);
+    flip("May reach the home network");
+    expect(screen.queryByRole("switch", { name: way })).toBeNull();
+    cleanup();
+    show({ config: { ...lan, lan: { ...lan.lan, internet: false } } });
+    await screen.findByText("192.168.201.1/24");
+    flip(way);
+    await press("Apply");
+    await keep();
+    expect(await screen.findByText("The change is kept.")).toBeTruthy();
+    expect(port.stored().lan.homeRoute).toBe(true);
   });
 
   it("waits with Keep until the port is plugged in again", async () => {

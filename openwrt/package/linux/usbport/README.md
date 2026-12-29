@@ -1,0 +1,21 @@
+# The USB port's part of the Linux package
+
+`files/` is the tree as it is installed; `usr/lib/segap/usbport-dhcp.sh` has mode 0755, everything else 0644. The program
+is `/usr/sbin/segapd` (`segapd usbport ...`, `segapd/internal/linux/usbport`).
+
+For the package:
+
+- Depends on `dnsmasq-base`, `udhcpc`, `nftables`, `iproute2`, `iputils-ping`, `kmod`.
+- `postinst`: `udevadm control --reload`, `systemctl daemon-reload`, `systemctl enable segap-usbport.service`, and start
+  it. No `networkctl reload`: it can restart DHCP on the other cards, and without a file that matches the port
+  systemd-networkd leaves it alone anyway. The file counts from the next boot.
+- `prerm` (removal only, not an upgrade): `systemctl disable --now segap-usbport.service`, which takes the port away, and
+  after it `/usr/sbin/segapd usbport down || true`: for a unit whose start failed, systemd runs no stop command, and the
+  watcher would go on without its program.
+- `postinst` of an upgrade: `systemctl try-restart segap-usbport-watch.service`. The port itself and the console keep
+  running, so an upgrade over the cable doesn't cut itself off.
+- `purge` also deletes `/etc/segap/usbport*.json`, and `/run/segap/usbport` with what `down` leaves there.
+
+The units: `segap-usbport` brings the port up at boot. `segap-usbport-watch` makes changes and undoes those nobody keeps.
+`segap-usbport-dhcp` (off, LAN) and `segap-usbport-client` (WAN) are started by them. `segap-usbport-console` answers on
+the console, and `segap-usbport-login` stands in when that can't run.

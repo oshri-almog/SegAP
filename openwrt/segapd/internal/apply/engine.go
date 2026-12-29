@@ -238,7 +238,7 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 	}
 
 	// 0. Routing between interfaces (on by default in OpenWrt and on GL).
-	if len(n.Bridges) > 0 {
+	if n.Forwards() {
 		if v, err := e.Sys.ReadFile("/proc/sys/net/ipv4/ip_forward"); err == nil && strings.TrimSpace(string(v)) == "0" {
 			e.Logf("net.ipv4.ip_forward was off: turning it on")
 			if err := e.Sys.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1")); err != nil {

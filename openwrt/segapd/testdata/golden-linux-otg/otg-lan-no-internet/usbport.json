@@ -1,0 +1,9 @@
+{
+  "role": "lan",
+  "lan": {
+    "internet": false,
+    "canReach": [
+      "g1"
+    ]
+  }
+}

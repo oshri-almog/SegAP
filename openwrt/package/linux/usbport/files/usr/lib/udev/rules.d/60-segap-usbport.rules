@@ -1,0 +1,5 @@
+# SegAP alone runs the interface of the board's USB port: NetworkManager leaves it as it is. (Its own rule does the same
+# for every USB device port, 85-nm-unmanaged.rules; this one also holds where that is changed.)
+SUBSYSTEM=="net", KERNEL=="usbotg*", ENV{NM_UNMANAGED}="1"
+# The console's terminal: systemd knows it as dev-ttyGS0.device, and it is no modem.
+SUBSYSTEM=="tty", KERNEL=="ttyGS0", TAG+="systemd", ENV{ID_MM_PORT_IGNORE}="1"

@@ -1,0 +1,19 @@
+[Unit]
+Description=SegAP USB port: console and network on the board's OTG port
+Documentation=https://github.com/oshri-almog/SegAP/wiki
+# nftables.service empties the whole firewall when it starts: the port's own table is loaded after that.
+After=sys-kernel-config.mount systemd-modules-load.service nftables.service
+Wants=sys-kernel-config.mount segap-usbport-watch.service
+ConditionPathIsDirectory=/sys/class/udc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/segapd usbport up
+ExecStop=/usr/sbin/segapd usbport down
+TimeoutStartSec=120
+UMask=0077
+
+[Install]
+# Reached when the USB device controller appears, so the start of the board never waits for it.
+WantedBy=usb-gadget.target
