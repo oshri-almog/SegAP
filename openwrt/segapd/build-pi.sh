@@ -116,7 +116,11 @@ for tree in "$PKG/files" "$PKG"/*/files; do
 	(cd "$tree" && find . -type f | sed 's#^\./##') > "$TMP/list"
 	while read -r f; do
 		[ ! -e "$S/$f" ] || die "two parts of the package have a file $f"
-		case "$f" in usr/lib/segap/*) mode=755 ;; *) mode=644 ;; esac
+		case "$f" in
+		usr/lib/segap/*/*) mode=644 ;; # a program's own folder: data
+		usr/lib/segap/* | usr/sbin/*) mode=755 ;;
+		*) mode=644 ;;
+		esac
 		put $mode "$tree/$f" "$S/$f"
 	done < "$TMP/list"
 done
