@@ -35,6 +35,7 @@ type Manager struct {
 	Limits    Limits
 	PortsFile string // the engine's port map (apply.Paths.PortsFile): ports, bridges, hairpin, isolation
 	RunDir    string // segapd's own ends of the control sockets, and what a restarted segapd has to know
+	CtrlDir   string // where hostapd's sockets are, if not where its config says (tests)
 	// Now and Sleep are the clock (tests).
 	Now   func() time.Time
 	Sleep func(time.Duration)
@@ -283,6 +284,8 @@ type State struct {
 	Reason               string    // why it isn't up; "" while it is, or was stopped
 	Note                 string    // the last cure of a deaf radio, and anything else worth knowing while it is up
 	NextTry              time.Time // when it is started again (zero: not planned)
+	Off                  bool      // it isn't wanted: never started, stopped, or its Start failed
+	Loading              bool      // its adapter's driver is being loaded again: the radio is gone for some seconds
 }
 
 // State is the state of ifname (zero: not known).
@@ -293,7 +296,7 @@ func (m *Manager) State(ifname string) State {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := State{Ifname: a.ifname, Band: a.r.Band, Netdev: a.r.Netdev, Up: a.phase == phUp, Channel: a.channel, Reason: a.reason, Note: a.note}
+	st := State{Ifname: a.ifname, Band: a.r.Band, Netdev: a.r.Netdev, Up: a.phase == phUp, Channel: a.channel, Reason: a.reason, Note: a.note, Off: a.phase == phOff, Loading: a.phase == phDriver}
 	if a.phase == phWaiting {
 		st.NextTry = a.next
 	}

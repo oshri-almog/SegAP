@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
 // phase is where an access point is.
@@ -57,12 +58,14 @@ type ap struct {
 	given   []pass // the list of a reload whose devices aren't all sent off yet
 	givenAt time.Time
 	run     string // the unit's run (unitState.invocation) that is up
+	pid     string // and its process
 	lost    bool   // the socket was away: it may be another run by now
 
 	sampled    time.Time
 	lookNow    atomic.Bool          // don't wait for the next sample
 	retryNow   atomic.Bool          // don't wait for next
 	suspect    string               // why the radio may have been deaf when the access point was last taken down
+	ran        bool                 // it was up when it failed
 	unwell     time.Time            // hostapd doesn't answer, or isn't ENABLED, since
 	fresh      map[string]time.Time // devices that joined and weren't asked about yet (roam.go)
 	asking     atomic.Bool
@@ -74,8 +77,8 @@ type ap struct {
 	portsBusy  atomic.Bool
 
 	rec      recovery
-	restarts []time.Time // for deafness, in the last hour
-	limited  bool        // the note says that the hour's limit is reached
+	restarts []time.Time // for deafness, since the last calm phase
+	limited  bool        // the note says that the next one has to wait
 	attached int         // samples since the last look whether hostapd still sends its events
 	useless  bool        // starting hostapd again didn't cure this radio's deafness last time, the driver did
 	un       *usbInterface
@@ -301,10 +304,13 @@ func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 	if _, err := fmt.Sscan(kv["channel"], &ch); err != nil || ch == 0 {
 		ch = a.r.Channel
 	}
-	run := m.unit(a.unit()).invocation
+	if err := m.checkPower(a, ch); err != nil {
+		return err
+	}
+	st := m.unit(a.unit())
 	a.set(func() {
 		a.phase, a.reason, a.begun, a.channel, a.unwell = phUp, "", now, ch, time.Time{}
-		a.run, a.lost = run, false
+		a.run, a.pid, a.lost = st.invocation, st.pid, false
 		if a.rec.step == 0 && a.suspect != "" {
 			// hostapd was started again, for whatever reason: that was the first step of a cure.
 			a.rec = recovery{step: stepHostapd, why: a.suspect, kind: a.ears.several()}
@@ -444,7 +450,9 @@ func (m *Manager) tick(a *ap) {
 		}
 	case phWaiting:
 		if a.retryNow.Swap(false) || !now.Before(a.next) {
-			m.again(a)
+			if m.again(a); a.phase == phUnmanaged {
+				m.tick(a) // NetworkManager usually leaves it alone from the first moment
+			}
 		}
 	case phGone:
 		phy, netdev := m.radioByMAC(a.radioMAC())
@@ -477,6 +485,7 @@ func (m *Manager) again(a *ap) {
 // failed cleans up after an access point that ended or didn't start, and plans the next try.
 func (m *Manager) failed(a *ap, err error) {
 	now := m.now()
+	a.ran = a.phase == phUp
 	m.suspected(a)
 	if down := m.takeDown(a); down != nil {
 		m.Logf("%s: cleaning up: %v", a.ifname, down)
@@ -487,9 +496,11 @@ func (m *Manager) failed(a *ap, err error) {
 		return
 	}
 	wait := a.gap
-	if wait == 0 {
+	if wait == 0 && !a.ran {
 		wait = m.Limits.RetryFirst
 	}
+	// After hostapd was killed the devices still believe that they are connected: every second counts.
+	a.ran = false
 	gap := min(max(2*a.gap, m.Limits.RetryMin), m.Limits.RetryMax)
 	a.set(func() { a.gap = gap })
 	a.retry(now.Add(wait), err.Error())
@@ -510,6 +521,11 @@ func (m *Manager) watch(a *ap) {
 	}
 	if a.gap != 0 && now.Sub(a.begun) >= m.Limits.RetryReset {
 		a.set(func() { a.gap = 0 })
+	}
+	if a.pid != "" && a.pid != "0" {
+		if _, err := m.Sys.ReadFile("/proc/" + a.pid + "/comm"); system.IsNotExist(err) {
+			a.lookNow.Store(true) // its socket doesn't tell when it was killed
+		}
 	}
 	if !a.lookNow.Swap(false) && !a.sampled.IsZero() && now.Sub(a.sampled) < m.Limits.Sample {
 		if a.portsDue.Swap(false) {
@@ -629,7 +645,7 @@ type saved struct {
 	// Unbound is an adapter whose driver segapd is loading again: without it here, a segapd that ends at the wrong
 	// moment would leave the adapter without a driver.
 	Unbound  *usbInterface `json:"unbound,omitempty"`
-	Restarts []int64       `json:"restarts,omitempty"` // for deafness: the limit per hour holds across restarts of segapd
+	Restarts []int64       `json:"restarts,omitempty"` // for deafness: the pauses hold across restarts of segapd
 }
 
 func (m *Manager) stateFile(a *ap) string { return m.RunDir + "/ap-" + a.ifname + ".json" }
@@ -812,13 +828,26 @@ func (m *Manager) sendOff(a *ap, c *ctrl, gone []pass, before map[string]station
 	}
 }
 
-// ---------------------------------------------------------------- the hour's restarts
+// ---------------------------------------------------------------- restarts for deafness
 
-// mayRestart reports whether another restart for deafness is allowed now, else when.
+// mayRestart reports whether another restart for deafness is allowed now, else when. A disturbed USB connection has calm
+// phases: after some restarts in a row the next ones wait, but it is never given up.
 func (m *Manager) mayRestart(a *ap, now time.Time) (bool, time.Time) {
-	a.restarts = slices.DeleteFunc(a.restarts, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
-	if len(a.restarts) < m.Limits.PerHour {
+	for i := len(a.restarts) - 1; i >= 0; i-- { // what was before a calm phase doesn't count
+		if next := append(slices.Clone(a.restarts), now)[i+1]; next.Sub(a.restarts[i]) >= m.Limits.Calm {
+			a.restarts = slices.Clone(a.restarts[i+1:])
+			break
+		}
+	}
+	n := len(a.restarts)
+	if n < m.Limits.InARow {
 		return true, time.Time{}
 	}
-	return false, a.restarts[len(a.restarts)-m.Limits.PerHour].Add(time.Hour)
+	wait := m.Limits.FirstWait
+	if n > m.Limits.InARow {
+		wait = m.Limits.LaterWait
+	}
+	a.restarts = a.restarts[max(n-m.Limits.InARow-1, 0):] // more doesn't change the answer
+	next := a.restarts[len(a.restarts)-1].Add(wait)
+	return !now.Before(next), next
 }

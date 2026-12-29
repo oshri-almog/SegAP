@@ -111,11 +111,11 @@ func (m *Manager) addInterface(phy, ifname, perm string) error {
 		}
 	}
 	// It has no address and answers for none: the networks' traffic is on its ports.
-	for file, v := range map[string]string{
-		"/proc/sys/net/ipv6/conf/" + ifname + "/disable_ipv6": "1",
-		"/proc/sys/net/ipv4/conf/" + ifname + "/arp_ignore":   "8",
+	for _, x := range [][2]string{
+		{"/proc/sys/net/ipv6/conf/" + ifname + "/disable_ipv6", "1"},
+		{"/proc/sys/net/ipv4/conf/" + ifname + "/arp_ignore", "8"},
 	} {
-		if err := m.Sys.WriteFile(file, []byte(v)); err != nil && !system.IsNotExist(err) {
+		if err := m.Sys.WriteFile(x[0], []byte(x[1])); err != nil && !system.IsNotExist(err) {
 			return err
 		}
 	}

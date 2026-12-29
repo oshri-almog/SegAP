@@ -54,6 +54,8 @@ type world struct {
 	reg       string
 	hapd      *fakeHostapd
 	active    string // the unit's ActiveState
+	pid       string // and its MainPID
+	power     string // iw dev segap-5g info's line of the transmit power
 	runs      int    // starts of the unit
 	startFail string // hostapd ends at once and leaves this in the journal
 	tuning    func(*fakeHostapd)
@@ -67,6 +69,7 @@ type world struct {
 	bareAt    []string          // the ports that had no chain when hostapd started, or when it said ENABLED
 	oldKernel bool              // it refuses a chain for a port that isn't there, and loses it with the port
 	badNft    string            // what every nft command ends with
+	loud      bool              // the driver ignores a limit of the transmit power
 	present   bool
 }
 
@@ -279,6 +282,9 @@ func (w *world) exec(argv []string) error {
 		w.addDev(argv[5], argv[2], argv[9])
 	case strings.HasPrefix(line, "iw dev ") && argv[3] == "del":
 		w.delDev(argv[2])
+	case strings.HasPrefix(line, "iw dev segap-5g set txpower limit ") && !w.loud:
+		n, _ := strconv.Atoi(argv[6])
+		w.power = fmt.Sprintf("txpower %.2f dBm", float64(n)/100)
 	case line == "systemctl start --no-block "+unit5:
 		w.runs++
 		w.active = "active"
@@ -315,7 +321,7 @@ func (w *world) query(argv []string) (string, bool) {
 		if argv[len(argv)-1] != unit5 {
 			return "ActiveState=inactive\nInvocationID=\n", true
 		}
-		return fmt.Sprintf("ActiveState=%s\nInvocationID=run%d\n", w.active, w.runs), true
+		return fmt.Sprintf("ActiveState=%s\nInvocationID=run%d\nMainPID=%s\n", w.active, w.runs, w.pid), true
 	case "systemctl is-active":
 		return w.active + "\n", true
 	case "nft -j":
@@ -331,6 +337,8 @@ func (w *world) query(argv []string) (string, bool) {
 		return "wlan0:connected\n", true
 	case "iw reg":
 		return w.reg, true
+	case "iw dev":
+		return "Interface segap-5g\n\tifindex 9\n\ttype AP\n\t" + w.power + "\n", w.power != ""
 	case "journalctl -o":
 		if argv[len(argv)-1] != fmt.Sprintf("_SYSTEMD_INVOCATION_ID=run%d", w.runs) {
 			w.t.Errorf("the journal of another run was asked for: %v", argv)
