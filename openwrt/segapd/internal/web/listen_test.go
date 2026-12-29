@@ -75,13 +75,14 @@ func TestWanted(t *testing.T) {
 		{facts.Link{Name: "br0", Kind: facts.KindBridge}, true},
 		{facts.Link{Name: "br1", Kind: facts.KindBridge}, false}, // only virtual machines in it
 		{facts.Link{Name: "br-sg-g1", Kind: facts.KindSegap}, false},
+		{facts.Link{Name: "br-sgh123456789", Kind: facts.KindBridge}, false}, // of a network with a long id
 		{facts.Link{Name: "docker0", Kind: facts.KindContainer}, false},
 		{facts.Link{Name: "wg0", Kind: facts.KindVPN, Default: true}, false},
 		{facts.Link{Name: "lo", Kind: facts.KindLoopback}, false},
 		{facts.Link{Name: "usbotg0", Kind: facts.KindOther}, true},
 		{facts.Link{Name: "tailscale0", Kind: facts.KindTailscale}, true},
 	} {
-		if got := d.wanted(x.l, []facts.Link{port, x.l}); got != x.want {
+		if got := d.wanted(x.l, []facts.Link{port, x.l, {Name: "wlan1", Kind: facts.KindWifi, Master: "br-sgh123456789"}}); got != x.want {
 			t.Errorf("%s: %v", x.l.Name, got)
 		}
 	}
@@ -215,8 +216,15 @@ func TestDoors(t *testing.T) {
 	}
 	d.mu.Unlock()
 	// The address goes away: the listener and its connections, too.
+	was := d.open[p]
 	if _, ok := d.follow(map[int][]netip.Addr{}); !ok || len(d.open) != 0 {
 		t.Errorf("%v %v", ok, d.open)
+	}
+	// One that was taken at that moment, but not counted yet, ends as well.
+	late, other := net.Pipe()
+	defer other.Close()
+	if d.admit(was, late) != nil {
+		t.Error("a connection to a place that is gone")
 	}
 	time.Sleep(100 * time.Millisecond)
 	if _, err := net.DialTimeout("tcp", addr, time.Second); err == nil {

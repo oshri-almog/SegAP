@@ -60,6 +60,7 @@ type doors struct {
 type door struct {
 	net.Listener
 	conns map[*conn]bool
+	gone  bool // its address or interface is: a connection that was just taken must not stay
 }
 
 func newDoors(s system.System, port int, logf func(string, ...any)) *doors {
@@ -71,6 +72,9 @@ func newDoors(s system.System, port int, logf func(string, ...any)) *doors {
 // SegAP's networks, containers, virtual machines and VPNs, nor on a HaLow board, unless the board is the device's own
 // way to the internet.
 func (d *doors) wanted(l facts.Link, all []facts.Link) bool {
+	if strings.HasPrefix(l.Name, "br-sg") { // also br-sgh<hash>, a network with a long id (render.BridgeName)
+		return false
+	}
 	switch l.Kind {
 	case facts.KindTailscale, facts.KindWifi:
 		return true
@@ -200,7 +204,7 @@ func (d *doors) follow(addrs map[int][]netip.Addr) (tailnet, ok bool) {
 	var gone []*door
 	for p, o := range d.open {
 		if !want[p] {
-			gone = append(gone, o)
+			gone, o.gone = append(gone, o), true
 			delete(d.open, p)
 			d.tell("web: no longer on", p)
 		}
@@ -298,7 +302,7 @@ func (c *conn) Close() error {
 	return c.Conn.Close()
 }
 
-// admit counts a connection; nil: there are too many.
+// admit counts a connection; nil: there are too many, or its place is gone.
 func (d *doors) admit(o *door, c net.Conn) *conn {
 	var from netip.Addr
 	if t, ok := c.RemoteAddr().(*net.TCPAddr); ok {
@@ -306,7 +310,7 @@ func (d *doors) admit(o *door, c net.Conn) *conn {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.total >= maxConns || d.from[from] >= maxFrom {
+	if o.gone || d.total >= maxConns || d.from[from] >= maxFrom {
 		return nil
 	}
 	d.total++
