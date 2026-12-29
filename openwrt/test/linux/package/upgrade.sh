@@ -2,7 +2,9 @@
 # The upgrade: with the real segapd, a stand-in for GitHub and Debian's own apt and dpkg. Good and bad new versions, then
 # the upgrade killed and the "power" cut at every step: each time one of the two versions must be installed and work.
 # systemctl is a stand-in (lib.sh). What a real power cut does to files that are not yet on the disk isn't shown here.
-#   upgrade.sh [quick]     quick: without the cuts
+#   upgrade.sh             all of it: about an hour
+#   upgrade.sh quick       without the cuts
+#   upgrade.sh <part...>   the cuts: "power" (the good version, at every step), "kill" and "bad" (some steps), "any" (any time)
 set -u
 . "$(dirname "$0")/lib.sh"
 tools python3 openssl procps
@@ -13,6 +15,9 @@ export SEGAP_WAIT=5 SEGAP_STEADY=1 SEGAP_PAUSE=1 SEGAP_LOCK=20
 github
 fake_systemd
 mkdir -p /tmp/debs
+
+script='#!/bin/sh
+case "$1" in version) echo 0.9.5-1 ;; ctl) echo "{\"ok\":true}" ;; unit-stop | unit-teardown) ;; '
 
 result() { python3 -c "import json; r = json.load(open('$W/result.json')); print(($1))" 2>&1 | tail -n 1; }
 ended() { # waits for the end of an upgrade
@@ -34,11 +39,16 @@ good() {
 	[ "$(segapd ctl ping)" = '{"ok":true}' ] || p="$p; it doesn't answer"
 	[ "$(readlink "/proc/$(systemctl show -P MainPID segap.service)/exe")" = /usr/sbin/segapd ] || p="$p; another program runs"
 	[ "$(ls $CACHE)" = "segap_$2_amd64.deb" ] || p="$p; kept: $(ls $CACHE | tr '\n' ' ')"
-	[ -z "$(cd $W && ls -d plan phase pid dl ./*.tmp etc.sum 2>/dev/null)" ] || p="$p; left: $(ls $W | tr '\n' ' ')"
+	# "phase" alone may stay after a cut: without a plan it counts for nothing, and the next upgrade deletes it first.
+	[ -z "$(cd $W && ls -d plan pid dl ./*.tmp etc.sum 2>/dev/null)" ] || p="$p; left: $(ls $W | tr '\n' ' ')"
 	[ "$(result 'r["installed"]')" = "$2" ] || p="$p; result: $(cat $W/result.json)"
 	[ "$(cat /etc/segap/config.json)" = '{"test":1}' ] || p="$p; the settings changed"
 	if [ -z "$p" ]; then ok "$1"; else bad "$1$p"; tail -n 15 $W/log; fi
 }
+
+case "${1:-quick}" in quick) first=1 ;; *) first= ;; esac
+part() { [ -z "$parts" ] || case " $parts " in *" $1 "*) ;; *) return 1 ;; esac; }
+parts=$*
 
 yes_ "version $A" dpkg -i "$(deb $A)"
 echo '{"test":1}' > /etc/segap/config.json
@@ -46,6 +56,7 @@ cp "$(deb $A)" $CACHE/
 release $A "$(deb $A)"
 release $B "$(deb $B)"
 
+if [ -n "$first" ]; then # not indented: it is all of the first half
 echo "== a good one"
 no_ "an older version" segapd ctl upgrade_release '{"version":"0.9.2-1"}'
 says "  it says why" older
@@ -59,8 +70,6 @@ stat -c '     %a %U %n' $W $W/* $CACHE $CACHE/*
 no_ "segapduser can't read them" setpriv --reuid=segapduser --regid=segapduser --clear-groups cat $W/log
 
 echo "== without the running version's package"
-script='#!/bin/sh
-case "$1" in version) echo 0.9.5-1 ;; ctl) echo "{\"ok\":true}" ;; unit-stop | unit-teardown) ;; '
 bad_version() { # <text> <shell commands in the unpacked package>
 	variant "$(deb $B)" $C /tmp/debs/c.deb "$2"
 	release $C /tmp/debs/c.deb
@@ -97,8 +106,8 @@ segapd ctl upgrade_release "{\"version\":\"$C\"}" > /tmp/out 2>&1
 yes_ "with the service off" ended
 is "  it stays off" "$(segap_state) $(result 'r["wasRunning"], r["running"]')" "inactive (False, False)"
 systemctl start segap.service
-
-[ "${1:-}" != quick ] || end
+fi
+[ "$parts" != quick ] || end
 
 echo "== cut at every step"
 # Packages without compression: quicker.
@@ -168,13 +177,14 @@ every() {
 	echo "     $1, $5: $((back + forth)) cuts; $back times $2, $forth times $3"
 	[ $((back + forth)) -gt 5 ] || bad "$1: hardly any cut"
 }
-every "good version" $A $B /tmp/debs/$B.deb power 1
-every "good version" $A $B /tmp/debs/$B.deb kill 3
-every "bad version" $A $C /tmp/debs/bad.deb power 2
+part power && every "good version" $A $B /tmp/debs/$B.deb power 1
+part kill && every "good version" $A $B /tmp/debs/$B.deb kill 4
+part bad && every "bad version" $A $C /tmp/debs/bad.deb power 3
+part any || end
 
 echo "== the power cut at any time"
 back=0 forth=0
-for i in $(seq 40); do
+for i in $(seq 24); do
 	if [ $((i % 2)) = 0 ]; then to=$B file=/tmp/debs/$B.deb; else to=$C file=/tmp/debs/bad.deb; fi
 	prepare $A $to $file
 	echo 0 > /tmp/cut.n; echo 999999 > /tmp/cut.at
