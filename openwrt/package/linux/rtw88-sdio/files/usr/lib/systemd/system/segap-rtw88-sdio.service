@@ -4,7 +4,7 @@ Description=SegAP repaired driver for the built-in Wi-Fi
 Documentation=https://github.com/oshri-almog/SegAP/wiki
 ConditionPathExists=/var/lib/segap-rtw88-sdio/wanted
 After=local-fs.target systemd-udev-trigger.service
-# SegAP starts with the right driver, also when it has to be built first (half a minute on an Allwinner H616).
+# SegAP starts with the right driver, also when it has to be built first (under a minute on an Allwinner H616).
 Before=segap.service hostapd.service
 
 [Service]

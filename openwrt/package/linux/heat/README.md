@@ -41,7 +41,7 @@ No number belongs to one chip.
 - A lower limit that the user set stays. What he sets while the processor is slowed is what he gets back.
 - It puts the limit back when it stops. If it is killed, systemd starts it again, and `/run/segap-heat/limits` tells it which limit was the user's.
 - Three failed readings in a row (6 seconds): step 2 until the sensor answers. With a sensor missing it never gets faster.
-- It looks every 5 seconds, and every 2 when the board is warm.
+- It looks every 5 seconds, and every 2 when the board is warm: 0.16% of one core and 1.2 MB on the H616.
 
 ## The state, for SegAP's page
 
@@ -78,3 +78,6 @@ connected to. SegAP doesn't offer an overlay all the same:
 ## Tests
 
 `sh test.sh` runs it against a made-up `/sys` with a stand-in for `sleep`; any Linux with a POSIX shell, no root.
+
+On the MangoPi MQ-Quad, all four cores busy for 180 seconds: 76 C at most, 1008 MHz most of the time, free 4 seconds after the load. Killed with -9
+while it slowed down, it came back and still knew the user's limit. Steps 2 and 3 were not reached there.

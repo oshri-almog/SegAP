@@ -73,10 +73,11 @@ examine() {
 		faulty*)
 			if [ ! -e "$OURS" ]; then
 				STATE=faulty WHY="This kernel's driver makes the built-in Wi-Fi ($CHIP) go deaf as an access point, within a minute."
-				if loaded_is_foreign && [ -e $STORE/wanted ]; then
+				if [ ! -e $STORE/wanted ]; then
+					! loaded_is_foreign ||
+						STATE=unknown WHY="The driver in use for the built-in Wi-Fi ($CHIP) isn't this kernel's and isn't SegAP's."
+				elif [ ! -s $STORE/failed ] && loaded_is_foreign; then
 					STATE=restart-needed WHY="The kernel was updated. The repaired driver for the built-in Wi-Fi ($CHIP) is built again at the next start."
-				elif loaded_is_foreign; then
-					STATE=unknown WHY="The driver in use for the built-in Wi-Fi ($CHIP) isn't this kernel's and isn't SegAP's."
 				fi
 			elif loaded_is_foreign; then
 				STATE=repaired WHY="The built-in Wi-Fi ($CHIP) runs with SegAP's repaired driver."
@@ -178,6 +179,9 @@ same_types() { # BUILT MODULE
 		}' "$1.kernel" "$1.ours"
 }
 
+# Is the kernel on the disk the one that runs? After an update under the same version it isn't until the restart.
+same_kernel() { [ ! -r $BTF/rtw88_core ] || perl $LIB/module.pl btf "$(core)" 2>/dev/null | cmp -s - $BTF/rtw88_core; }
+
 # Builds the module for the running kernel, checks it, and puts it next to the kernel's own. The log says what was wrong.
 build() {
 	dir=$STORE/build
@@ -193,10 +197,7 @@ build() {
 			echo "This kernel has no type information (CONFIG_DEBUG_INFO_BTF_MODULES): the module can't be checked against it."
 			return 1
 		fi
-		if ! perl $LIB/module.pl btf "$(core)" | cmp -s - $BTF/rtw88_core; then
-			echo "The kernel on the disk isn't the one that runs: it was updated. Restart the board first."
-			return 1
-		fi
+		same_kernel || { echo "The kernel on the disk isn't the one that runs."; return 1; }
 		# Armbian's patch "Implement CFO tracking" (Fiona Klute) puts one member into a structure of main.h.
 		if pahole --btf_base $BTF/vmlinux -C rtw_cfo_track $BTF/rtw88_core | grep -q atc_enable; then
 			echo "main.h: with the member atc_enable, as in this kernel"
@@ -337,8 +338,8 @@ install() {
 	[ $STATE = repaired ] && [ -e $STORE/wanted ] && { say "$WHY Nothing to do."; return 0; }
 	SOURCE=$(source_file) || die "There is no repaired driver for kernel $KV yet. Nothing was changed. Use a USB Wi-Fi adapter for SegAP."
 	SRC=$STORE/source-$(field version)
-	[ $STATE != restart-needed ] || [ -e "$OURS" ] || die "$WHY Restart the board: sudo reboot"
 	if ! fits; then
+		same_kernel || die "The kernel was updated. Restart the board first: sudo reboot. Then run this command again."
 		tools=$(missing_tools)
 		[ -z "$tools" ] || die "These packages are missing. Install them, then run this command again:
   sudo apt install --no-install-recommends $tools"
@@ -426,21 +427,17 @@ boot() {
 		m=${m%/updates/segap}
 		[ ! -e "$m/updates/segap" ] || [ -d "$m/kernel" ] || drop "${m##*/}"
 	done
-	case $STATE in
-	repaired | good | not-affected | unknown) say "$WHY"; return 0 ;;
-	faulty)
+	case $STATE in repaired | good | not-affected | unknown) say "$WHY"; return 0 ;; esac
+	if [ ! -e "$OURS" ]; then
 		if [ $SOURCE = /dev/null ]; then
 			failed "There is no repaired driver for the new kernel $KV yet. Use a USB Wi-Fi adapter for SegAP, or the older kernel."
-		elif tools=$(missing_tools); [ -n "$tools" ]; then
-			failed "After a kernel update packages are missing: sudo apt install --no-install-recommends $tools, then sudo $ME install"
-		elif ! source_good "$SRC"; then
-			failed "The source of the driver is missing. Run: sudo $ME install"
-		else
-			say "A new kernel ($KV) with the faulty driver. Building the repaired one ..."
-			try_build || failed "The repaired driver couldn't be built for the new kernel $KV. What went wrong: $STORE/build.log"
 		fi
-		;;
-	esac
+		tools=$(missing_tools)
+		[ -z "$tools" ] || failed "After a kernel update packages are missing: sudo apt install --no-install-recommends $tools, then sudo $ME install"
+		source_good "$SRC" || failed "The source of the driver is missing or damaged. Run: sudo $ME install"
+		say "A new kernel ($KV) with the faulty driver. Building the repaired one ..."
+		try_build || failed "The repaired driver couldn't be built for the new kernel $KV. What went wrong: $STORE/build.log"
+	fi
 	load
 	case $? in
 	0) say "The built-in Wi-Fi ($CHIP) runs with the repaired driver." ;;

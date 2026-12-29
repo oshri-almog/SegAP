@@ -56,7 +56,7 @@ wrong structure it would write to wrong places in memory. So the type informatio
 structure and enumeration that both know, to the last offset (105 on the test board). It must also need exactly the functions the original needs, and pass `module.pl`.
 Otherwise it isn't installed, and the original stays.
 
-**After a kernel update** the unit builds it again at the next start, before SegAP (about half a minute on the H616). If the new kernel is good, it leaves it at that. If
+**After a kernel update** the unit builds it again at the next start, before SegAP (43 seconds during the start of the H616, 20 later). If the new kernel is good, it leaves it at that. If
 it can't be built, the kernel's own driver stays and `status` says why. The two files in `etc/kernel` remove the module as soon as its kernel is
 replaced: Armbian replaces kernels under the same version number.
 
@@ -86,6 +86,11 @@ Kernel.org has 28eaf7971a20 against that, for the RTL8723BS only. A port to this
 A complete port would be some 200 lines of driver of our own, not tested by anybody else on this chip, instead of kernel.org's file.
 
 ## Tests
+
+On the MangoPi MQ-Quad (kernel 6.18.71, a USB adapter as client, 3 Mbit/s up and down at once and five pings a second): Armbian's driver went deaf in 3 of 3
+starts, after 6 seconds or before the client was in; ours ran 600 seconds without losing one of 2547 pings, and two more starts of 60; after `remove` the original was
+back, and deaf in 2 of 2. The type information of our module was byte for
+byte the original's.
 
 ```sh
 docker run --rm -v "$PWD:/p:ro" debian:trixie sh /p/test.sh     # in this folder; judging machine code, checksums, a machine without the chip
