@@ -71,6 +71,19 @@ func TestDnsmasqDies(t *testing.T) {
 	if w := strings.Join(p.c.Status().Warnings, "\n"); !strings.Contains(w, "pihole-FTL already hands out addresses") {
 		t.Errorf("warnings: %q", w)
 	}
+	// It got ready without a try of SegAP's: the warning goes at once.
+	p.port67 = ""
+	if err := p.Exec("systemctl", "start", dhcp); err != nil {
+		t.Fatal(err)
+	}
+	p.run(5)
+	if w := strings.Join(p.c.Status().Warnings, "\n"); strings.Contains(w, "already hands out addresses") {
+		t.Errorf("it runs, but: %q", w)
+	}
+	p.run(60) // the other firewalls and servers are looked at once a minute
+	if w := p.c.Status().Warnings; len(w) > 0 {
+		t.Errorf("a minute later: %q", w)
+	}
 	// And at an apply.
 	p = fresh(t)
 	before := p.state()

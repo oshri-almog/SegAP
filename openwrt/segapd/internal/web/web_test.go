@@ -132,7 +132,6 @@ func TestSetup(t *testing.T) {
 	}
 }
 
-// TestSetupLog: until the first password is set, nothing slows a stranger down. The log must not fill up.
 // Somebody sets a password on the device in the same moment.
 func TestARaceForThePassword(t *testing.T) {
 	x := newSite(t)
@@ -193,6 +192,7 @@ func TestTheHelperIsBusy(t *testing.T) {
 	}
 }
 
+// TestSetupLog: until the first password is set, nothing slows a stranger down. The log must not fill up.
 func TestSetupLog(t *testing.T) {
 	x := newSite(t)
 	x.k.state, x.k.password, x.k.n = roothelper.StateNone, "", 0
