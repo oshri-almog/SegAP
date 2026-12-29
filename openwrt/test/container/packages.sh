@@ -178,9 +178,18 @@ if [ -n "$SEGAP_IPK" ]; then
 		printf '#!/bin/sh\necho "$*" >> /tmp/tc.log\n[ ! -e /tmp/tc-fails ]\n' > /usr/sbin/tc
 		printf '#!/bin/sh\ncat >> /tmp/nft.log\n' > /tmp/nft; chmod 755 /usr/sbin/tc /tmp/nft
 		mkdir -p /tmp/segap; rm -f /tmp/segap/ports.json /tmp/tc.log
+		[ ! -f /etc/segap/config.json ] || mv /etc/segap/config.json /tmp/config.kept
 		hp add segap-2g-v1; hp add wlan0-v1
-		check "no port map yet (boot): a SegAP port gets the filter, another one doesn't" sh -c \
+		check "no port map and no settings: a SegAP port gets the filter, another one doesn't" sh -c \
 			"grep -qx 'filter add dev segap-2g-v1 egress protocol 802_3 pref 1 handle 0x5e6a matchall action drop' /tmp/tc.log && ! grep -q wlan0 /tmp/tc.log"
+		mkdir -p /etc/segap
+		printf '{"groups":[{"id":"g1","enabled":false,"devicesSeeEachOther":false},{"id":"g2","enabled":true,"devicesSeeEachOther":true},{"id":"g3","enabled":true,"devicesSeeEachOther":false}]}' > /etc/segap/config.json
+		rm -f /tmp/tc.log
+		hp add segap-2g-v2; hp add segap-5g-v3
+		check "no port map yet (boot): by the settings, only where devices must not see each other" sh -c \
+			"! grep -q segap-2g-v2 /tmp/tc.log && grep -q 'filter add dev segap-5g-v3 ' /tmp/tc.log"
+		rm -f /etc/segap/config.json
+		[ ! -f /tmp/config.kept ] || mv /tmp/config.kept /etc/segap/config.json
 		printf '%s' '[{"name":"segap-2g-v1","bridge":"br-sg-g1","hairpin":false,"isolated":false,"dropLocal":false},{"name":"segap-2g-v2","bridge":"br-sg-g2","hairpin":false,"isolated":true,"dropLocal":true}]' > /tmp/segap/ports.json
 		rm -f /tmp/tc.log
 		hp add segap-2g-v1; hp add segap-2g-v2

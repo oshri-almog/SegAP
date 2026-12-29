@@ -4,7 +4,8 @@
 # (fastcall.sh), else by running segapd.
 # Before that, here, without waiting for segapd: the filter of a network whose devices must not see each other. The
 # Wi-Fi driver forwards between a port's devices from the first moment, in a bridge or not. At boot the Wi-Fi is up
-# before segapd: until there is a port map every port gets the filter, and segapd takes it off where it isn't wanted.
+# before segapd: until there is a port map the settings say it (port v<n> is their network n). Not simply every port:
+# a segapd older than this script (the launcher's, on the storage) would never take the filter off again.
 
 [ "$ACTION" = add ] || exit 0
 dev=${DEVICENAME:-$INTERFACE}
@@ -28,13 +29,19 @@ port_filter() {
 		add rule netdev segap $1 meta protocol 0x0001 drop
 	END
 }
-map=/tmp/segap/ports.json
+# apart: the devices on port $1 must not see each other.
+apart() {
+	if [ -f /tmp/segap/ports.json ]; then
+		grep -q "\"name\":\"$1\"[^}]*\"dropLocal\":true" /tmp/segap/ports.json
+	else
+		n=${1##*-v}
+		case "$n" in '' | 0* | *[!0-9]*) return 0 ;; esac
+		[ "$(jsonfilter -q -i /etc/segap/config.json -e "@.groups[$((n - 1))].devicesSeeEachOther" 2>/dev/null)" != true ]
+	fi
+}
 filtered=1
 case "$dev" in
-segap-*)
-	if [ ! -f "$map" ] || grep -q "\"name\":\"$dev\"[^}]*\"dropLocal\":true" "$map"; then
-		port_filter "$dev" || filtered=0
-	fi ;;
+segap-*) ! apart "$dev" || port_filter "$dev" || filtered=0 ;;
 esac
 
 if [ ! -x /usr/sbin/segapd ]; then
