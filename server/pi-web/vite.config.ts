@@ -45,21 +45,21 @@ function onlyShared(): Plugin {
   };
 }
 
+const alias = [
+  // the management server's web app: its editors and helpers are used from where they are
+  { find: /^@web\//, replacement: here("../web/src/") },
+  // the real package builds its zod schemas when loaded; the editors need one constant of it (src/shared.ts)
+  { find: /^@segap\/shared$/, replacement: here("./src/shared.ts") },
+];
+
 export default defineConfig(async ({ mode }) => {
   // `--mode mock`: a pretend Pi inside Vite's own server (mock/). It is never part of the built page.
-  const mock = mode === "mock" ? [(await runnerImport<typeof import("./mock/plugin")>(here("./mock/plugin.ts"))).module.mockPi()] : [];
+  const mock = mode === "mock" ? [(await runnerImport<typeof import("./mock/plugin")>(here("./mock/plugin.ts"), { resolve: { alias } })).module.mockPi()] : [];
   return {
     plugins: [react(), onlyShared(), ...mock],
     // segapd serves only "/" and "/assets/*"
     publicDir: false as const,
-    resolve: {
-      alias: [
-        // the management server's web app: its editors and helpers are used from where they are
-        { find: /^@web\//, replacement: here("../web/src/") },
-        // the real package builds its zod schemas when loaded; the editors need one constant of it (src/shared.ts)
-        { find: /^@segap\/shared$/, replacement: here("./src/shared.ts") },
-      ],
-    },
+    resolve: { alias },
     server: {
       port: 5610,
       proxy: mode === "mock" ? undefined : { "/api": TO_PI },

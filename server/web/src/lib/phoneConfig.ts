@@ -427,9 +427,17 @@ function newGroupBase(c: PhoneConfig): string {
   return `192.168.${tens.find(free) ?? any.find(free) ?? 1}`;
 }
 
-/** A new network in a free /24 (newGroupBase): gateway .1, DHCP .100-.200. */
-export function suggestNewGroup(c: PhoneConfig, name: string): PhoneGroup {
-  const base = newGroupBase(c);
+/** The config with [subnets], which a new network must stay out of, as if they were behind a USB link. */
+function withTaken(c: PhoneConfig, subnets: readonly string[]): PhoneConfig {
+  return subnets.length === 0 ? c : { ...c, usbLinks: [...c.usbLinks, { ...readUsbLink({}), remoteSubnets: [...subnets] }] };
+}
+
+/**
+ * A new network in a free /24 (newGroupBase): gateway .1, DHCP .100-.200. [taken]: subnets the device itself is in (its
+ * home network), as "a.b.c.d/p".
+ */
+export function suggestNewGroup(c: PhoneConfig, name: string, taken: readonly string[] = []): PhoneGroup {
+  const base = newGroupBase(withTaken(c, taken));
   return {
     id: nextGroupId(c),
     name,
