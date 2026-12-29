@@ -166,7 +166,7 @@ func (u *LinuxUsers) taken() bool {
 
 // withLinuxUsers is hello with the accounts and, while the board takes passwords, the capability. A host without the
 // accounts: hello as it is.
-func (a *Agent) withLinuxUsers(s *Settings, hello []byte) []byte {
+func (a *Agent) withLinuxUsers(s *Settings, ses *session, hello []byte) []byte {
 	u := a.linuxUsers(s.ServerURL)
 	if u == nil {
 		return hello
@@ -179,26 +179,21 @@ func (a *Agent) withLinuxUsers(s *Settings, hello []byte) []byte {
 	if u.taken() {
 		m["caps"] = marshal(append(caps, CapLinuxPasswd))
 	}
-	report := marshal(u)
-	m["linuxUsers"] = report
-	a.setLinuxSent(report)
+	ses.linuxSent = marshal(u)
+	m["linuxUsers"] = ses.linuxSent
 	return marshal(m)
 }
 
-func (a *Agent) setLinuxSent(report []byte) {
-	a.wmu.Lock()
-	a.linuxSent = report
-	a.wmu.Unlock()
-}
-
-// watchLinuxUsers sends linux.users.changed when the accounts are no longer as the server was last told: a password
-// changed on the board, the owner's switch, the helper gone or back.
+// watchLinuxUsers sends linux.users.changed when the accounts are no longer as this connection's hello or last event
+// said: a password changed on the board, the owner's switch, the helper gone or back. What an answer said doesn't count:
+// it may have gone to a connection that was lost meanwhile, or not at all ("timeout"). So the server's own change comes
+// in an event too.
 func (a *Agent) watchLinuxUsers(ses *session) {
 	s := a.current()
 	if s == nil {
 		return
 	}
-	// A request being carried out reports its change itself.
+	// Not in the middle of a change: the next round tells it.
 	if !a.linuxMu.TryLock() {
 		return
 	}
@@ -208,11 +203,8 @@ func (a *Agent) watchLinuxUsers(ses *session) {
 		return
 	}
 	report := marshal(u)
-	a.wmu.Lock()
-	same := bytes.Equal(report, a.linuxSent)
-	a.wmu.Unlock()
-	if !same && ses.send(Evt(a.Now().UnixMilli(), linuxUsersEvt, map[string]any{"linuxUsers": json.RawMessage(report)})) == nil {
-		a.setLinuxSent(report)
+	if !bytes.Equal(report, ses.linuxSent) && ses.send(Evt(a.Now().UnixMilli(), linuxUsersEvt, map[string]any{"linuxUsers": json.RawMessage(report)})) == nil {
+		ses.linuxSent = report
 	}
 }
 
@@ -247,9 +239,7 @@ func (a *Agent) linuxPasswdSet(args map[string]json.RawMessage, deadline time.Ti
 	a.linuxMu.Lock()
 	defer a.linuxMu.Unlock()
 	report := func() map[string]any {
-		u := marshal(a.linuxUsers(s.ServerURL))
-		a.setLinuxSent(u)
-		return map[string]any{"linuxUsers": json.RawMessage(u)}
+		return map[string]any{"linuxUsers": a.linuxUsers(s.ServerURL)}
 	}
 	changed := func() outcome {
 		return outcome{err: &OpError{Code: CodeConflict, Message: ErrLinuxUserChanged.Error(), Details: report()}}

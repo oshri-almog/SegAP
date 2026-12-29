@@ -112,7 +112,8 @@ type record struct {
 	Users    map[string]*entry `json:"users"`
 	Known    map[string]int64  `json:"known,omitempty"` // web addresses that logged in -> when, in seconds
 
-	stored string // its text in the file, "" for a new one
+	stored  string // its text in the file, "" for a new one
+	damaged bool   // it replaces one that couldn't be read
 }
 
 type entry struct {
@@ -214,6 +215,9 @@ func (p *Passwords) locked(f func(r *record) error) error {
 	ferr := f(r)
 	// Also after an error: what the look above found stays found.
 	err = p.save(r)
+	if err == nil && r.damaged {
+		p.logf("The record of the passwords can't be read. A new one is made, and the management server can't set passwords until \"sudo segapd passwd --server on\".")
+	}
 	if ferr != nil {
 		return ferr
 	}
@@ -244,8 +248,9 @@ func (p *Passwords) load() (*record, error) {
 	r := &record{stored: string(data)}
 	if json.Unmarshal(data, r) != nil || r.ID == "" {
 		// The owner may have switched the server off, which nobody can tell any more: off is the safe side.
-		p.logf("The record of the passwords can't be read. A new one is made, and the management server can't set passwords until \"sudo segapd passwd --server on\".")
-		return newRecord(false), nil
+		r = newRecord(false)
+		r.damaged = true
+		return r, nil
 	}
 	if r.Users == nil {
 		r.Users = map[string]*entry{}
@@ -346,6 +351,12 @@ func (p *Passwords) SetHash(user, hash, op, recordID string, n int) (Report, err
 
 var errConflict = refuse(CodeConflict, "The password was changed on the board meanwhile.")
 
+// errBusy: another program (vipw, an installation) holds the lock of the password files. chpasswd waits 15 s for a ready
+// hash and then says so; for a plain password PAM waits on, until runProgram ends it.
+var errBusy = refuse(CodeBusy, "Another program is changing the board's accounts. Try again in a moment.")
+
+var errNoEnd = errors.New("doesn't end")
+
 // set runs argv with the secret (a password or a hash) on its input, if may agrees (done: it is set already).
 func (p *Passwords) set(user, by, op, secret string, may func(*record) (done bool, err error), argv ...string) (rep Report, err error) {
 	err = p.locked(func(r *record) error {
@@ -374,6 +385,9 @@ func (p *Passwords) set(user, by, op, secret string, may func(*record) (done boo
 				took = field == secret // what is stored counts, whatever the program says
 			}
 			if !took {
+				if errors.Is(err, errNoEnd) || strings.Contains(out, "try again later") {
+					return errBusy
+				}
 				if err != nil {
 					return err
 				}

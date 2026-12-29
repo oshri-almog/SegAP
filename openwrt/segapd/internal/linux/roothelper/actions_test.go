@@ -3,6 +3,7 @@ package roothelper
 import (
 	"encoding/json"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,50 @@ func TestWhatDoesNotLookLikeARequest(t *testing.T) {
 	}
 	if a := w.h.handle(segapd, []byte(`{"action":"password_state"}`)); a.Error != nil {
 		t.Errorf("%+v", a)
+	}
+}
+
+// segapd asks for the state every 2 s: a card that can't be written fills no journal.
+func TestAFailingStateIsLoggedOnce(t *testing.T) {
+	w := newWorld(t)
+	block := w.dir + "/state/passwd.json.tmp"
+	ask := func() answer { return w.h.handle(segapd, []byte(`{"action":"password_state"}`)) }
+	fail := func(times int) {
+		t.Helper()
+		if err := os.MkdirAll(block+"/x", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < times; i++ {
+			w.otherProgram(pw1) // something to write down
+			if a := ask(); a.Error == nil || a.Error.Code != CodeFailed {
+				t.Fatalf("%+v", a)
+			}
+		}
+		if err := os.RemoveAll(block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.state()
+	fail(10)
+	if len(w.logs) != 1 || !strings.Contains(w.logs[0], "can't store the record") {
+		t.Fatalf("%q", w.logs)
+	}
+	if a := ask(); a.Error != nil {
+		t.Fatalf("%+v", a)
+	}
+	fail(10)
+	if len(w.logs) != 2 {
+		t.Errorf("failing again: %q", w.logs)
+	}
+	// The same with a damaged record: that it was replaced is said when it was.
+	w.write("state/passwd.json", "{")
+	fail(10)
+	if len(w.logs) != 2 {
+		t.Errorf("a damaged record: %q", w.logs)
+	}
+	w.state()
+	if len(w.logs) != 3 || !strings.Contains(w.logs[2], "A new one is made") {
+		t.Errorf("%q", w.logs)
 	}
 }
 

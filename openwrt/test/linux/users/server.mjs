@@ -20,7 +20,8 @@ const NAME = "segap-pwtest";
 const [DB, SERVER, BOARD] = ["db", "server", "board"].map((x) => `${NAME}-${x}`);
 const HOST = "segap-mgmt.test";
 const env = { ...process.env, MSYS_NO_PATHCONV: "1" };
-const typed = { user: "test-only typed: $\"\\ ~ 1", manager: "test-only-Manager-2", passwd: "test-only-Passwd-3", late: "test-only-Late-4" };
+const typed = { user: "test-only typed: $\"\\ ~ 1", manager: "test-only-Manager-2", passwd: "test-only-Passwd-3", late: "test-only-Late-4",
+  web: "test-only-Web-5", console: "test-only-Console-6" };
 /** What must be in no log: every password and hash that was used. */
 const secrets = new Set(Object.values(typed));
 
@@ -179,7 +180,7 @@ async function start() {
   put("cert.pem", sh("cat /root/srv.crt").out);
   put("key.pem", sh("cat /root/srv.key").out);
   put("end.mjs", TLS_END);
-  docker(["exec", "-d", SERVER, "node", "/tmp/tls/end.mjs"]);
+  startTlsEnd();
   port = Number(docker(["port", SERVER, "8443"]).out.split("\n")[0].split(":").at(-1));
   const token = await waitFor("the server", 120, () => /setup token: ([\w-]+)/.exec(logsOf(SERVER))?.[1]);
   await waitFor("the TLS end", 30, () => api("GET", "/setup/status").then((r) => r.status === 200, () => false));
@@ -205,6 +206,24 @@ async function enroll(url, linuxUsers) {
 function holdPasswd(seconds) {
   return spawn("docker", ["exec", BOARD, "perl", "-MFcntl", "-e", `$l = pack("s s x4 q q i x4", F_WRLCK, 0, 0, 0, 0); open(F, "+>>", "/etc/.pwd.lock") or die;
     fcntl(F, F_SETLK, $l) or die; open(G, ">", "/tmp/held"); sleep ${seconds}; unlink "/tmp/held"`], { env, stdio: "ignore" });
+}
+
+async function locked(seconds) {
+  const holder = holdPasswd(seconds);
+  const free = new Promise((r) => holder.on("exit", r));
+  await waitFor("the lock", 20, () => sh("test -e /tmp/held", { may: true }).code === 0);
+  return { free };
+}
+const chpasswdRuns = () => waitFor("chpasswd", 5, () => sh("grep -qs chpasswd /proc/[0-9]*/comm", { may: true }).code === 0);
+
+/** One request to the root helper, as segapd's web page and the USB console make it. */
+const helper = (action, params) => JSON.parse(sh(`perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => "/run/segap-root/helper.sock") or die $!;
+  print $s scalar <STDIN>; $s->flush; print scalar <$s>'`, { input: `${JSON.stringify({ action, params })}\n` }).out);
+
+const startTlsEnd = () => docker(["exec", "-d", SERVER, "node", "/tmp/tls/end.mjs"]);
+function restartTlsEnd() {
+  docker(["exec", SERVER, "sh", "-c", "for p in /proc/[0-9]*; do grep -qs 'end[.]mjs' $p/cmdline && kill -9 ${p#/proc/}; done; true"]);
+  startTlsEnd();
 }
 
 async function test() {
@@ -261,6 +280,15 @@ async function test() {
   sh("systemctl start segap-root");
   await until("back", (x) => x.users.segapduser.refused === null, 15);
 
+  console.log("== changed on the web page and over the USB console");
+  let done = helper("password_set", { user: "segapduser", by: "web", password: typed.web, old: gen, from: "198.51.100.7" });
+  check("the helper takes the web page's", !done.error, done.error);
+  await until("the server hears who", (x) => x.users.segapduser.by === "web" && !x.users.segapduser.byThisServer, 15);
+  done = helper("password_set", { user: "segapmanaguser", by: "console", password: typed.console, old: typed.manager, from: "cable" });
+  check("and the console's", !done.error, done.error);
+  await until("the server hears who", (x) => x.users.segapmanaguser.by === "console" && !x.users.segapmanaguser.byThisServer, 15);
+  for (const user of ["segapduser", "segapmanaguser"]) stored(user);
+
   console.log("== changed with plain passwd");
   sh("passwd -s segapduser", { input: `${typed.passwd}\n` });
   stored("segapduser");
@@ -277,24 +305,46 @@ async function test() {
 
   console.log("== segapd killed between setting and answering");
   let n = setsBy("server", "segapmanaguser");
-  const holder = holdPasswd(6);
-  await waitFor("the lock", 20, () => sh("test -e /tmp/held", { may: true }).code === 0);
+  let files = await locked(6);
   const killed = (await ask({ segapmanaguser: { mode: "generate" } })).segapmanaguser.password;
-  await waitFor("chpasswd", 5, () => sh("grep -qs chpasswd /proc/[0-9]*/comm", { may: true }).code === 0);
+  await chpasswdRuns();
   sh("systemctl kill -s KILL segap");
-  await new Promise((r) => holder.on("exit", r));
+  await files.free;
   await until("known as this server's after the restart", (x) => ours(x, "segapmanaguser"));
   check("Debian accepts it", right("segapmanaguser", killed));
   check("segapd was started again", Number(sh("systemctl show -P NRestarts segap").out) >= 1);
   check("set once", setsBy("server", "segapmanaguser") === n + 1, setsBy("server", "segapmanaguser") - n);
   stored("segapmanaguser");
 
+  console.log("== the connection replaced during a change");
+  files = await locked(14);
+  const replaced = (await ask({ segapduser: { mode: "generate" } })).segapduser.password;
+  await chpasswdRuns();
+  restartTlsEnd();
+  await until("the new connection is there before the change is done", (x) => x.online && x.users.segapduser.refused === "helper", 20);
+  await files.free;
+  await until("the server hears how it ended", (x) => ours(x, "segapduser") && !x.users.segapduser.refused, 20);
+  check("Debian accepts it", right("segapduser", replaced));
+  stored("segapduser");
+
+  console.log("== the password files locked by another program");
+  n = setsBy("server", "segapduser");
+  files = await locked(25);
+  const patient = (await ask({ segapduser: { mode: "generate" } })).segapduser.password;
+  await files.free;
+  v = await view();
+  check("the password still waits", v.users.segapduser.request?.state === "waiting", v.users.segapduser);
+  await until("it arrives when the server asks again", (x) => ours(x, "segapduser"), 120);
+  check("Debian accepts it", right("segapduser", patient));
+  check("set once", setsBy("server", "segapduser") === n + 1);
+  stored("segapduser");
+
   console.log("== the board offline, then back");
   n = setsBy("server", "segapduser");
   docker(["network", "disconnect", NAME, BOARD]);
   const later = (await ask({ segapduser: { mode: "generate" } })).segapduser.password;
   v = await until("the server sees it offline and keeps the password", (x) => !x.online && x.users.segapduser.request?.state === "waiting", 180);
-  check("the board has the old one", right("segapduser", typed.late));
+  check("the board has the old one", right("segapduser", patient));
   docker(["network", "connect", NAME, BOARD]);
   await until("it arrives when the board is back", (x) => ours(x, "segapduser"), 240);
   check("Debian accepts it", right("segapduser", later));

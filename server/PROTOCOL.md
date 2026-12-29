@@ -147,7 +147,7 @@ parent (API.md, Nodes).
 | `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
 | `node.confirm.delivered` | `armId`, `reason` (`"silent"`), `results`: the agent delivered an arm of pre-signed confirms because it had lost the server (see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)). Kept while offline and sent after the next `welcome` |
 | `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
-| `linux.users.changed` | `linuxUsers`: a Linux board's accounts, after a change on the board, or when it starts or stops taking passwords (see [Passwords on a Linux board](#passwords-on-a-linux-board-cap-linuxpasswd)). Not buffered: `hello` carries the same |
+| `linux.users.changed` | `linuxUsers`: a Linux board's accounts, after a change, or when it starts or stops taking passwords (see [Passwords on a Linux board](#passwords-on-a-linux-board-cap-linuxpasswd)). Not buffered: `hello` carries the same |
 
 ### server → agent: `req`, agent → server: `res`
 
@@ -643,7 +643,8 @@ shell. The server can set their passwords; phones and OpenWrt routers never anno
   reaches the server without HTTPS, and the server doesn't run on the board itself (a loopback address or one of its own).
   `helper`: its root helper doesn't run (it can't without the account `segapduser`); `state` is then left out, and what the board said before still stands.
 - The board announces `linux.passwd` while at least one account has no `refused`. Without it the server sends nothing. The event
-  moves the capability of the connection the same way.
+  moves the capability of the connection the same way. It is sent whenever the report differs from the one in this connection's
+  `hello` or last event, so also after the server's own change: the answer that says the same may have been lost with an older connection.
 - A report the server can't read is ignored; it never costs the board its connection.
 
 **Request** `linux.passwd.set` `{ "user", "hash", "op", "record", "ifN" }` (the server waits 30 s) → `{ "linuxUsers": … }`, the new report.
@@ -658,7 +659,8 @@ shell. The server can set their passwords; phones and OpenWrt routers never anno
 - Within one connection `n` only rises while `record` stays the same: the server drops an event whose `n` is lower than what it
   has (sent before an answer it read first). At `hello` a lower one counts (a card written back from an image).
 - A request whose `op` the account already reports was carried out: it is answered with the report, not done again.
-- `forbidden`: the board takes no passwords from this server. `unavailable`: the helper doesn't run or didn't answer in time. `conflict`, `forbidden` and
+- `forbidden`: the board takes no passwords from this server. `unavailable`: the helper doesn't run, didn't answer in time, or another program holds the
+  password files. `conflict`, `forbidden` and
   `unavailable` carry the report in `details` as `{ "linuxUsers": … }`.
 
 What the server does: it makes the hash when it gets the password and forgets the password; the hash is stored encrypted and

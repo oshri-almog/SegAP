@@ -7,7 +7,7 @@ The program is `segapd/internal/linux/roothelper`; the account script and the un
 |---|---|
 | `accounts.sh` | With Debian's own programs only: an expired account's password can be set (`chpasswd`, also with a ready hash) and checked (`unix_chkpwd`), while sshd (password, key and a tunnel by either; `UsePAM` yes and no), `login` and `su` refuse it. Each refusal has a counterpart that gets in: the same account, set up the same way, without the expiry |
 | `helper.sh` | `segapd root-helper` and `segapd passwd` with the same programs: who may ask, modes, planted links, a stop in the middle of a change, and that no password or hash is in the log, the record or the process list |
-| `server.mjs` | The whole way from the management server: the real server (with a database of its own), segapd and the root helper. Chosen with the enrollment code and set later, for both accounts; the owner's switch; the helper stopped; changed with plain `passwd` meanwhile; segapd killed between setting and answering; the board offline; a board without the accounts; no HTTPS; no password or hash in any log |
+| `server.mjs` | The whole way from the management server: the real server (with a database of its own), segapd and the root helper. Chosen with the enrollment code and set later, for both accounts; the owner's switch; the helper stopped; changed on the web page, over the console and with plain `passwd`; segapd killed between setting and answering; the connection replaced during a change; the password files locked by another program; the board offline; a board without the accounts; no HTTPS; no password or hash in any log |
 
 ```sh
 cd openwrt/segapd
@@ -40,5 +40,5 @@ On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.
 end (`--keep`: not). In the board's container segapd runs as root, as long as its unit doesn't switch to `segapduser`:
 
 ```sh
-node test/linux/users/server.mjs       # in openwrt/, after segapd-pi-amd64 is built as above; about 5 minutes
+node test/linux/users/server.mjs       # in openwrt/, after segapd-pi-amd64 is built as above; about 8 minutes
 ```

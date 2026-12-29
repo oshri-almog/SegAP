@@ -79,6 +79,8 @@ func (a Accounts) SetLinuxPasswd(p mgmt.LinuxPasswd, until time.Time) error {
 	switch e.Code {
 	case roothelper.CodeConflict, roothelper.CodeMissing:
 		return mgmt.ErrLinuxUserChanged
+	case roothelper.CodeBusy: // the server keeps the request and asks again
+		return &mgmt.OpError{Code: mgmt.CodeUnavailable, Message: e.Message}
 	case roothelper.CodeServerOff:
 		return &mgmt.OpError{Code: mgmt.CodeForbidden, Message: e.Message}
 	case roothelper.CodeHash, roothelper.CodeRequest:

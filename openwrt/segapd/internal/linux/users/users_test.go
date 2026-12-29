@@ -120,7 +120,7 @@ func TestSetAsksForTheStateTheRequestNames(t *testing.T) {
 	}
 	for code, want := range map[string]string{
 		roothelper.CodeConflict: "", roothelper.CodeMissing: "", roothelper.CodeServerOff: mgmt.CodeForbidden,
-		roothelper.CodeHash: mgmt.CodeInvalid, roothelper.CodeFailed: "not an OpError", roothelper.CodeOpen: "not an OpError",
+		roothelper.CodeHash: mgmt.CodeInvalid, roothelper.CodeBusy: mgmt.CodeUnavailable, roothelper.CodeFailed: "not an OpError", roothelper.CodeOpen: "not an OpError",
 	} {
 		h.refuses(code)
 		err := a.SetLinuxPasswd(p, soon())

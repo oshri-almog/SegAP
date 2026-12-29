@@ -1,6 +1,7 @@
 package roothelper
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -278,6 +279,30 @@ func TestAFailedChangeSaysNothingSecret(t *testing.T) {
 	}
 	if a := w.state().Users[Segapd]; a.N != 0 || a.State != StateNone {
 		t.Errorf("%+v", a)
+	}
+}
+
+func TestAnotherProgramHoldsThePasswordFiles(t *testing.T) {
+	w := newWorld(t)
+	rep := w.state()
+	h1 := sha(pw1, "serversalt000001")
+	w.fail = "chpasswd: cannot lock /etc/passwd; try again later.\n"
+	if _, err := w.pw.SetHash(Segapd, h1, "op-000001", rep.Record, 0); code(err) != CodeBusy {
+		t.Errorf("a hash: %v", err)
+	}
+	// A plain password: PAM waits longer than a program may take.
+	w.fail = ""
+	w.pw.run = func(string, ...string) (string, int, error) { return "", 0, fmt.Errorf("%s %w", chpasswd, errNoEnd) }
+	if _, err := w.pw.SetPlain(Segapd, pw1, ByBoard, nil); code(err) != CodeBusy {
+		t.Errorf("a plain one: %v", err)
+	}
+	if a := w.state().Users[Segapd]; a != (Account{State: StateNone}) {
+		t.Errorf("%+v", a)
+	}
+	// The same request later.
+	w.pw.run = w.run
+	if _, err := w.pw.SetHash(Segapd, h1, "op-000001", rep.Record, 0); err != nil {
+		t.Error(err)
 	}
 }
 

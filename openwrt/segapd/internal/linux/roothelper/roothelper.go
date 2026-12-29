@@ -54,6 +54,7 @@ const (
 	CodeConflict  = "conflict"   // the password was changed meanwhile
 	CodeServerOff = "server_off" // the owner's switch
 	CodeOpen      = "open_account"
+	CodeBusy      = "busy" // another program holds the lock of the password files: later
 	CodeForbidden = "forbidden"
 	CodeRequest   = "bad_request"
 	CodeAction    = "unknown_action"
@@ -91,6 +92,9 @@ type Helper struct {
 
 	mu sync.Mutex // one password check or change at a time
 
+	stateMu  sync.Mutex
+	stateErr string // why the last password_state failed, "" if it didn't
+
 	// actions is the whole list. The unit, radio, Tailscale and upgrade actions of PI-USERS-DESIGN.md 2.3 get their
 	// lines here; what isn't here is refused.
 	actions map[string]func(p peer, params json.RawMessage) (any, error)
@@ -117,15 +121,32 @@ func (h *Helper) handle(p peer, line []byte) answer {
 		return answer{Error: refuse(CodeAction, "The helper doesn't know this action.")}
 	}
 	res, err := run(p, req.Params)
+	fresh := req.Action != "password_state" || h.newStateErr(err)
 	if err != nil {
 		e, ok := err.(*Error)
 		if !ok {
-			h.logf("%s: %v", req.Action, err)
+			if fresh {
+				h.logf("%s: %v", req.Action, err)
+			}
 			e = refuse(CodeFailed, "%v", err)
 		}
 		return answer{Error: e}
 	}
 	return answer{Result: res}
+}
+
+// newStateErr: err isn't what the last password_state ended with. segapd asks for it every 2 s, and a card that can't be
+// written must not fill the journal.
+func (h *Helper) newStateErr(err error) bool {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	h.stateMu.Lock()
+	defer h.stateMu.Unlock()
+	is := text != h.stateErr
+	h.stateErr = text
+	return is
 }
 
 // decode takes exactly one JSON value without unknown fields. Its errors can quote the input, which may be a password:

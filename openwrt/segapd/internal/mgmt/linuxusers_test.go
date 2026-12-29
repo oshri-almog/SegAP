@@ -50,11 +50,18 @@ func (h *linuxHost) SetLinuxPasswd(p LinuxPasswd, until time.Time) error {
 	return nil
 }
 
+const welcomeText = `{"t":"welcome","deviceId":"dev-1","name":"Pi","time":1,"telemetry":{"intervalS":3600,"watchIntervalS":5,"location":false}}`
+
 // connect enrolls h with a fake server and returns the connection after hello and welcome.
 func connect(t *testing.T, h Host) (*Conn, msg, *logCapture) {
 	t.Helper()
-	fs := newFakeServer(t, false)
 	logs := &logCapture{}
+	c, hello := connectTo(t, newFakeServer(t, false), h, logs)
+	return c, hello, logs
+}
+
+func connectTo(t *testing.T, fs *fakeServer, h Host, logs *logCapture) (*Conn, msg) {
+	t.Helper()
 	a, _ := newAgent(h, logs, &Dialer{Timeout: 5 * time.Second})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -64,10 +71,20 @@ func connect(t *testing.T, h Host) (*Conn, msg, *logCapture) {
 	}
 	c := fs.next(t)
 	hello := read(t, c, "hello", nil)
-	if err := c.WriteText([]byte(`{"t":"welcome","deviceId":"dev-1","name":"Pi","time":1,"telemetry":{"intervalS":3600,"watchIntervalS":5,"location":false}}`)); err != nil {
+	if err := c.WriteText([]byte(welcomeText)); err != nil {
 		t.Fatal(err)
 	}
-	return c, hello, logs
+	return c, hello
+}
+
+// usersEvent is segapduser in the next linux.users.changed.
+func usersEvent(t *testing.T, c *Conn) map[string]any {
+	t.Helper()
+	for {
+		if m := read(t, c, "evt", nil); m["kind"] == "linux.users.changed" {
+			return userOf(t, m["data"], UserSegapd)
+		}
+	}
 }
 
 func hasCap(hello msg, name string) bool {
@@ -103,7 +120,7 @@ func userOf(t *testing.T, m any, name string) map[string]any {
 func TestRoutersKnowNothingOfLinuxUsers(t *testing.T) {
 	a, _ := newAgent(newFakeHost(), &logCapture{}, nil)
 	hello := Hello(1, a.Host.Device(), a.Version, "ab")
-	if got := a.withLinuxUsers(&Settings{ServerURL: "https://segap-mgmt.example.ts.net"}, hello); !bytes.Equal(got, hello) {
+	if got := a.withLinuxUsers(&Settings{ServerURL: "https://segap-mgmt.example.ts.net"}, &session{}, hello); !bytes.Equal(got, hello) {
 		t.Fatalf("%s", got)
 	}
 	c, h, _ := connect(t, newFakeHost())
@@ -225,13 +242,7 @@ func TestLinuxUsersRefusedAndChangedWhileConnected(t *testing.T) {
 	if m := call(t, c, "linux.passwd.set", passwdArgs(nil), 5000, nil); errCode(m) != CodeForbidden {
 		t.Fatalf("%v", m)
 	}
-	event := func() map[string]any {
-		for {
-			if m := read(t, c, "evt", nil); m["kind"] == "linux.users.changed" {
-				return userOf(t, m["data"], UserSegapd)
-			}
-		}
-	}
+	event := func() map[string]any { return usersEvent(t, c) }
 	// The owner switches it on; then somebody changes the password on the board.
 	h.locked(func() { h.users.Segapd.Refused, h.users.Mgmt.Refused = "", "" })
 	if u := event(); u["refused"] != nil || u["n"] != 3.0 {
@@ -241,10 +252,12 @@ func TestLinuxUsersRefusedAndChangedWhileConnected(t *testing.T) {
 	if u := event(); u["by"] != "web" || u["n"] != 4.0 {
 		t.Fatalf("%v", u)
 	}
-	// The server's own change is in its answer, not in an event.
-	var seen []msg
-	if m := call(t, c, "linux.passwd.set", passwdArgs(map[string]any{"ifN": 4}), 5000, &seen); m["ok"] != true {
+	// The server's own change is in its answer, and once more in an event: the answer may be lost.
+	if m := call(t, c, "linux.passwd.set", passwdArgs(map[string]any{"ifN": 4}), 5000, nil); m["ok"] != true {
 		t.Fatalf("%v", m)
+	}
+	if u := event(); u["op"] != "op-1" || u["n"] != 5.0 {
+		t.Fatalf("%v", u)
 	}
 	h.locked(func() {
 		h.users.Segapd, h.users.Mgmt = LinuxUser{Refused: RefusedHelper}, LinuxUser{Refused: RefusedHelper}
@@ -252,13 +265,50 @@ func TestLinuxUsersRefusedAndChangedWhileConnected(t *testing.T) {
 	if u := event(); u["refused"] != RefusedHelper || u["state"] != nil {
 		t.Fatalf("%v", u)
 	}
-	for _, m := range seen {
-		if m["kind"] == "linux.users.changed" {
-			t.Fatalf("%v", m)
-		}
-	}
 	if m := call(t, c, "linux.passwd.set", passwdArgs(map[string]any{"ifN": 5, "op": "op-2"}), 5000, nil); errCode(m) != CodeUnavailable {
 		t.Fatalf("%v", m)
+	}
+}
+
+// slowHost takes its time to set a password, and says meanwhile that the helper doesn't answer (its lock is held).
+type slowHost struct {
+	*linuxHost
+	started, end chan struct{}
+}
+
+func (h *slowHost) SetLinuxPasswd(p LinuxPasswd, until time.Time) error {
+	var was LinuxUsers
+	h.locked(func() {
+		was = h.users
+		h.users = LinuxUsers{Segapd: LinuxUser{Refused: RefusedHelper}, Mgmt: LinuxUser{Refused: RefusedHelper}}
+	})
+	close(h.started)
+	<-h.end
+	h.locked(func() { h.users = was })
+	return h.linuxHost.SetLinuxPasswd(p, until)
+}
+
+// The connection is replaced while a password is being set, so the answer is lost: the new one must hear how it ended.
+func TestLinuxPasswordSetWhileTheConnectionIsReplaced(t *testing.T) {
+	h := &slowHost{newLinuxHost(), make(chan struct{}), make(chan struct{})}
+	fs := newFakeServer(t, false)
+	c, _ := connectTo(t, fs, h, &logCapture{})
+	if err := c.WriteText(marshal(map[string]any{"t": "req", "id": "r1", "op": "linux.passwd.set", "args": passwdArgs(nil), "timeoutMs": 30000})); err != nil {
+		t.Fatal(err)
+	}
+	<-h.started
+	c.CloseNow()
+	c = fs.next(t)
+	hello := read(t, c, "hello", nil)
+	if u, _ := hello["linuxUsers"].(map[string]any)[UserSegapd].(map[string]any); hasCap(hello, CapLinuxPasswd) || u["refused"] != RefusedHelper {
+		t.Fatalf("%v", hello)
+	}
+	if err := c.WriteText([]byte(welcomeText)); err != nil {
+		t.Fatal(err)
+	}
+	close(h.end)
+	if u := usersEvent(t, c); u["refused"] != nil || u["n"] != 4.0 || u["op"] != "op-1" {
+		t.Fatalf("%v", u)
 	}
 }
 
@@ -283,7 +333,7 @@ func TestServerIsSafe(t *testing.T) {
 		Caps  []string   `json:"caps"`
 		Users LinuxUsers `json:"linuxUsers"`
 	}
-	if err := json.Unmarshal(a.withLinuxUsers(&Settings{ServerURL: "http://segap-mgmt.example.ts.net"}, Hello(1, Device{}, "1", "")), &m); err != nil {
+	if err := json.Unmarshal(a.withLinuxUsers(&Settings{ServerURL: "http://segap-mgmt.example.ts.net"}, &session{}, Hello(1, Device{}, "1", "")), &m); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(strings.Join(m.Caps, " "), CapLinuxPasswd) || m.Users.Segapd.Refused != RefusedHTTP || m.Users.Mgmt.Refused != RefusedOff {
