@@ -23,7 +23,7 @@ END
 	chmod 755 /usr/sbin/segapd
 	cp package/linux/usbport/files/usr/lib/systemd/system/* /etc/systemd/system/
 	mkdir -p /etc/systemd/system/segap-usbport.service.d /etc/segap
-	printf '[Unit]\nConditionPathIsDirectory=\n' > /etc/systemd/system/segap-usbport.service.d/test.conf
+	printf '[Unit]\nConditionPathIsDirectory=\n[Service]\nExecCondition=\n' > /etc/systemd/system/segap-usbport.service.d/test.conf
 	echo '{"serial":"020000000001"}' > /etc/segap/usbport-id.json
 	cp "$0" /checks.sh
 	cat > /etc/systemd/system/checks.service <<'END'

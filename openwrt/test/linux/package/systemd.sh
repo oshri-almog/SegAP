@@ -42,14 +42,19 @@ systemctl --version | head -1
 echo "== installed"
 yes_ "it installs" dpkg -i "$(deb $A)"
 sed 's/^/     /' /tmp/out
-for u in segap.service segap-root.service segap-teardown.service segap-upgrade.service segap-hostapd@5g.service segap-dnsmasq@dns.service; do
+for u in segap.service segap-root.service segap-teardown.service segap-upgrade.service segap-hostapd@5g.service segap-dnsmasq@dns.service \
+	segap-heat.service segap-rtw88-sdio.service segap-usbport.service segap-usbport-watch.service segap-usbport-client.service \
+	segap-usbport-dhcp.service segap-usbport-console.service segap-usbport-login.service; do
 	yes_ "verify $u" systemd-analyze verify $u
 	sed 's/^/     it says: /' /tmp/out
 done
-yes_ "the udev rules are right" udevadm verify /usr/lib/udev/rules.d/60-segap.rules
+yes_ "the udev rules are right" udevadm verify /usr/lib/udev/rules.d/60-segap.rules /usr/lib/udev/rules.d/60-segap-usbport.rules
 is "services" "$(prop ActiveState segap.service) $(prop ActiveState segap-root.service)" "active active"
 yes_ "it answers" until_ 10 answers
-is "enabled" "$(systemctl is-enabled segap.service segap-root.service segap-upgrade.service | tr '\n' ' ')" "enabled enabled enabled "
+is "enabled" "$(systemctl is-enabled segap.service segap-root.service segap-upgrade.service segap-heat.service segap-usbport.service | tr '\n' ' ')" "enabled enabled enabled enabled enabled "
+is "no USB port here, so nothing of it runs" "$(prop ActiveState segap-usbport.service) $(prop ActiveState segap-usbport-watch.service)" "inactive inactive"
+heat() { sed 's/.*"state":"\([^"]*\)","reason":"\([^"]*\)".*/\1 \2/' /run/segap-heat/state.json; }
+is "the heat protection has ended without an error: not needed on a PC" "$(prop ActiveState segap-heat.service) $(prop NRestarts segap-heat.service) $(heat)" "inactive 0 not-needed firmware"
 echo '{"test":1}' > /etc/segap/config.json
 cp "$(deb $A)" /var/cache/segap-root/
 # What systemd tells ExecStop=: segapd's unit-stop goes by it.
@@ -83,13 +88,13 @@ is "and knows a stop on purpose" "$(tail -n 1 /run/stop-says)" success
 systemctl reset-failed segap.service # the number of starts, too
 
 echo "== DHCP, DNS, access point"
-cat > /run/segap/dnsmasq-dns.conf <<'END'
-port=10053
-bind-dynamic
-pid-file=/run/segap/dnsmasq-dns.pid
-interface=lo
-no-hosts
-END
+# files: what segapd would write; its stop deletes it.
+files() {
+	mkdir -p /run/segap/wifi
+	printf 'port=10053\nbind-dynamic\npid-file=/run/segap/dnsmasq-dns.pid\ninterface=lo\nno-hosts\n' > /run/segap/dnsmasq-dns.conf
+	printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
+}
+files
 systemctl start segap-dnsmasq@dns.service; sleep 1
 is "dnsmasq runs" "$(prop ActiveState segap-dnsmasq@dns.service)" active
 # DHCP as internal/linux/compile sets it up. dnsmasq gives up root, and /run/segap is closed to everybody else. The port has
@@ -116,20 +121,25 @@ is "after a restart of dnsmasq the lease is still there" "$(cut -d' ' -f3 /run/s
 is "and the device keeps its address" "$(lease)" "$got"
 ip netns del device; ip link del br-sg-g9
 ip link add wire0 type dummy; ip link set wire0 up
-mkdir -p /run/segap/wifi
-printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
 systemctl start segap-hostapd@5g.service 2>/dev/null; sleep 1
 is "no access point without the firewall" "$(prop ActiveState segap-hostapd@5g.service)" failed
 journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
 says "the journal has the reason" "^refused: .*table inet segap"
-up() { nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
+up() { files; nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
 up
 is "with it hostapd runs" "$(prop ActiveState segap-hostapd@5g.service)" active
 yes_ "its control socket is where segapd looks" test -S /run/segap/hostapd/wire0
 journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
 says "its own messages are in the journal" "AP-ENABLED"
+OLD=$(prop MainPID segap.service)
+kill -9 "$OLD"
+yes_ "segapd crashes and starts again" until_ 15 new_pid
+yes_ "it answers" until_ 10 answers
+is "that leaves them and their files" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service) $(ls /run/segap/hostapd)" "active active wire0"
 systemctl restart segap.service
-is "a restart of segapd leaves them and their files" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service) $(ls /run/segap/hostapd)" "active active wire0"
+is "a stop or restart on purpose ends them" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service)" "inactive inactive"
+up
+systemctl start segap-dnsmasq@dns.service
 systemctl start nftables.service; up
 systemctl restart nftables.service; sleep 1
 is "a restart of nftables empties the firewall and ends the access point" "$(nft list tables | grep -c inet.s) $(prop ActiveState segap-hostapd@5g.service)" "0 failed"
@@ -200,8 +210,108 @@ yes_ "and systemd starts it again: it ends" until_ 200 ended
 is "one of the two works" "$(state)" "$B ii {\"ok\":true} (False, True, True)"
 echo "     $(result 'r["message"]')"
 
-echo "== removed"
+echo "== heat protection"
+printf '[Service]\nExecStart=/bin/sleep infinity\n' > /etc/systemd/system/heat-guard.service
+systemctl daemon-reload
+systemctl start heat-guard.service
+systemctl restart segap-heat.service; sleep 1
+is "a service heat-guard that runs keeps the job" "$(prop ActiveState heat-guard.service) $(prop ActiveState segap-heat.service) $(heat)" "active inactive not-needed service"
+journal segap-heat.service | tail -n 3 | sed 's/^/     /'
+systemctl stop heat-guard.service
+# A made-up board that gets hot.
+H=/srv/heat
+Z=$H/sys/class/thermal/thermal_zone0 P=$H/sys/devices/system/cpu/cpufreq/policy0
+mkdir -p $Z $P $H/proc/device-tree
+printf 'vendor,board\0' > $H/proc/device-tree/compatible
+echo cpu-thermal > $Z/type; echo critical > $Z/trip_point_0_type; echo 110000 > $Z/trip_point_0_temp; echo 80000 > $Z/temp
+echo "480000 1008000 1416000" > $P/scaling_available_frequencies
+echo 480000 > $P/cpuinfo_min_freq; echo 1416000 | tee $P/cpuinfo_max_freq > $P/scaling_max_freq
+mkdir -p /run/systemd/system/segap-heat.service.d
+printf '[Service]\nEnvironment=SEGAP_HEAT_ROOT=%s\nReadWritePaths=%s\n' $H $H > /run/systemd/system/segap-heat.service.d/test.conf
+systemctl daemon-reload
+systemctl restart segap-heat.service
+slow() { [ "$(cat $P/scaling_max_freq)" = 1008000 ]; }
+yes_ "a hot board is slowed down" until_ 10 slow
+
+echo "== the board's own USB port"
+# The real program, except that "up" says it worked: there is no USB device here.
+E=0.9.6-1
+cat > /tmp/segapd <<'END'
+#!/bin/sh
+if [ "$*" = "usbport up" ]; then
+	/usr/lib/segap/real usbport up
+	[ ! -e /run/up-fails ]
+	exit
+fi
+exec /usr/lib/segap/real "$@"
+END
+variant "$(deb $B)" $E /tmp/e.deb 'mv usr/sbin/segapd usr/lib/segap/real; install -m 755 /tmp/segapd usr/sbin/segapd'
+port free
+mkdir -p /run/systemd/system/segap-usbport.service.d
+printf '[Unit]\nConditionPathIsDirectory=\n[Service]\nEnvironment=SEGAP_SYS=%s\n' "$SEGAP_SYS" > /run/systemd/system/segap-usbport.service.d/test.conf
+systemctl daemon-reload
+now_is() { sleep 1; is "$1" "$(prop ActiveState segap-usbport.service) $(prop ActiveState segap-usbport-watch.service)" "$2"; }
+yes_ "an upgrade" dpkg -i /tmp/e.deb
+now_is "it doesn't start a port that wasn't running" "inactive inactive"
+yes_ "a hot board stays slow" until_ 10 slow
+systemctl start usb-gadget.target
+now_is "the target of a USB device controller starts it, and that its watcher" "active active"
+since=$(prop ActiveEnterTimestampMonotonic segap-usbport.service) OLD=$(prop MainPID segap-usbport-watch.service)
+yes_ "an upgrade" dpkg -i /tmp/e.deb
+now_is "both run after it" "active active"
+is "the port ran all the time" "$(prop ActiveEnterTimestampMonotonic segap-usbport.service)" "$since"
+no_ "the watcher is the new program's" test "$(prop MainPID segap-usbport-watch.service)" = "$OLD"
+yes_ "removed" dpkg -r segap
+is "nothing of it runs" "$(pgrep -a segapd; pgrep -af 'segap/(real|heat)')" ""
+is "the hot board has its full speed back" "$(cat $P/scaling_max_freq)" 1416000
+yes_ "installed again" dpkg -i /tmp/e.deb
+now_is "it runs at once" "active active"
+yes_ "purge" dpkg -P segap
+port gadget
+yes_ "installed where another program has the port" dpkg -i /tmp/e.deb
+says "it says so" "another program uses this board's USB port (rescue)"
+now_is "that one keeps it" "inactive inactive"
+is "also at the next start of the board" "$(systemctl is-enabled segap-usbport.service)" disabled
+yes_ "started by hand all the same: no error" systemctl start segap-usbport.service
+now_is "and that one still keeps it" "inactive inactive"
+port free
+systemctl enable -q --now segap-usbport.service
+now_is "freed, and started as the text says" "active active"
+yes_ "an upgrade" dpkg -i /tmp/e.deb
+now_is "it still runs" "active active"
+yes_ "purge" dpkg -P segap
+touch /run/up-fails
+yes_ "a port that doesn't start: it installs" dpkg -i /tmp/e.deb
+now_is "the watcher goes on trying" "failed active"
+
+echo "== a removal typed on the port's console"
+mknod /dev/ttyGS0 c 1 3 # /dev/null by that name
+no_ "it is refused" sh -c 'dpkg -r segap < /dev/ttyGS0'
+says "it says what to do" "sudo systemd-run apt-get remove -y segap"
+wanted() { [ "$(dpkg-query -W -f '${db:Status-Abbrev}' segap)" = "ii " ]; }
+yes_ "dpkg soon counts it as installed again, which SegAP's upgrade goes by" until_ 20 wanted
+rm /dev/ttyGS0
+
+echo "== removed, on a board that systemd-networkd runs"
+systemctl stop NetworkManager.service
+systemctl unmask -q systemd-networkd.service
+printf '[Match]\nName=net-*\n[Network]\nLinkLocalAddressing=no\nAddress=192.0.2.9/24\n' > /etc/systemd/network/10-mine.network
+printf '[Match]\nName=net-given\n[Link]\nUnmanaged=yes\n' > /etc/systemd/network/03-segap-radio.network
+printf '[Match]\nName=net-spare\n[Link]\nUnmanaged=yes\n' > /etc/systemd/network/05-segap-halow.network
+mkdir -p /etc/systemd/networkd.conf.d
+printf '[Network]\nManageForeignRoutingPolicyRules=no\n' > /etc/systemd/networkd.conf.d/90-segap.conf
+systemctl start systemd-networkd.service
+for i in net-given net-spare net-mine; do ip link add $i type dummy; done
+has() { ip -4 addr show dev "$1" | grep -q 192.0.2.9; }
+yes_ "the user's interface has its address" until_ 10 has net-mine
+is "the held ones have none" "$(ip -4 addr show dev net-given)$(ip -4 addr show dev net-spare)" ""
+since=$(prop ActiveEnterTimestampMonotonic systemd-networkd.service)
 yes_ "remove" dpkg -r segap
+is "SegAP's files are gone" "$(find /etc/systemd/network /etc/systemd/networkd.conf.d -name '*segap*')" ""
+yes_ "a radio that SegAP had is systemd-networkd's again" until_ 10 has net-given
+no_ "an unused HaLow board isn't taken at once" has net-spare
+is "systemd-networkd wasn't started again" "$(prop ActiveEnterTimestampMonotonic systemd-networkd.service)" "$since"
+rm -r /run/systemd/system/segap-heat.service.d /run/systemd/system/segap-usbport.service.d; systemctl daemon-reload
 is "no unit runs or has failed" "$(systemctl list-units --all --plain --no-legend 'segap*' | grep -v segap-test)" ""
 yes_ "purge" dpkg -P segap
 is "nothing is left" "$(find /etc /usr/lib /usr/sbin /run /var/lib /var/cache -path /var/lib/dpkg -prune -o -name '*segap*' ! -name '*segap-test*' -print)" ""

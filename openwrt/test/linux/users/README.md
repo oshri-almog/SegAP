@@ -37,7 +37,8 @@ docker stop segap-pw-systemd
 On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.
 
 `server.mjs` runs on the computer itself (Docker, Node 22 or newer), builds its two images and removes its containers at the
-end (`--keep`: not). In the board's container segapd runs as root, as long as its unit doesn't switch to `segapduser`:
+end (`--keep`: not). In the board's container segapd runs with the package's own
+`segap.service`: as root, as long as that doesn't switch to `segapduser`:
 
 ```sh
 node test/linux/users/server.mjs       # in openwrt/, after segapd-pi-amd64 is built as above; about 8 minutes

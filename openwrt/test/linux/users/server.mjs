@@ -135,16 +135,6 @@ const on = (c) => {
 tls.createServer({ cert: readFileSync("/tmp/tls/cert.pem"), key: readFileSync("/tmp/tls/key.pem") }, on).listen(8443, "0.0.0.0");
 net.createServer(on).listen(8088, "0.0.0.0");
 `;
-const UNIT = `[Unit]
-Description=segapd of the test
-After=segap-root.service network.target
-[Service]
-ExecStart=/usr/sbin/segapd run
-Restart=always
-RestartSec=1
-[Install]
-WantedBy=multi-user.target
-`;
 const CERTS = `set -e
 cd /root
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.crt -days 2 -subj "/CN=SegAP test CA" 2>/dev/null
@@ -227,14 +217,14 @@ function restartTlsEnd() {
 }
 
 async function test() {
-  const F = "/src/package/linux/root/files";
+  const F = "/src/package/linux/root/files", UNITS = "usr/lib/systemd/system";
   console.log("== a board without the accounts");
   sh(`install -m 755 /src/segapd/dist/segapd-pi-amd64 /usr/sbin/segapd
     install -D -m 755 ${F}/usr/lib/segap/account.sh /usr/lib/segap/account.sh
     install -D -m 644 ${F}/usr/lib/tmpfiles.d/segap-root.conf /usr/lib/tmpfiles.d/segap-root.conf
-    install -m 644 ${F}/usr/lib/systemd/system/segap-root.service /usr/lib/systemd/system/
-    cat > /etc/systemd/system/segap.service
-    systemd-tmpfiles --create segap-root.conf; systemctl daemon-reload; systemctl start segap`, { input: UNIT });
+    install -m 755 /src/package/linux/files/usr/lib/segap/ap-off /usr/lib/segap/ap-off
+    install -m 644 ${F}/${UNITS}/segap-root.service /src/package/linux/files/${UNITS}/segap.service /src/package/linux/files/${UNITS}/segap-teardown.service /${UNITS}/
+    systemd-tmpfiles --create segap-root.conf; systemctl daemon-reload; systemctl start segap`);
   await waitFor("segapd", 30, () => sh("segapd ctl mgmt_status", { may: true }).code === 0);
   const chosen = await enroll(`https://${HOST}:8443`, { segapduser: { mode: "generate" }, segapmanaguser: { mode: "generate" } });
   const none = await until("the board says that its helper doesn't run, and the passwords wait", (v) => v.support === "yes" && v.users.segapduser.refused === "helper" &&

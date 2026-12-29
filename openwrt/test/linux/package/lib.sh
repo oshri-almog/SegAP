@@ -5,7 +5,7 @@
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd) # openwrt/
 DIST=$ROOT/segapd/dist/pi-test
 PKG=$ROOT/package/linux
-A=0.9.3-1 B=0.9.4-1
+O=0.9.2-1 A=0.9.3-1 B=0.9.4-1 # O: before heat protection, the driver tool and the USB port (packages.sh)
 export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 
 fail=0
@@ -25,7 +25,7 @@ tools() {
 		dpkg --configure -a > /dev/null 2>&1 # it may have been stopped in the middle
 		dpkg -P segap > /dev/null 2>&1
 	fi
-	rm -f /usr/local/sbin/systemctl /usr/local/sbin/udevadm /etc/apt/apt.conf.d/99segap-test
+	rm -f /usr/local/sbin/systemctl /usr/local/sbin/udevadm /usr/local/sbin/networkctl /etc/apt/apt.conf.d/99segap-test
 	rm -rf /run/fake /run/systemd/system
 	mkdir -p "$DIST/apt/partial"
 	echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/quick
@@ -39,8 +39,31 @@ tools() {
 
 deb() { echo "$DIST/segap_$1_amd64.deb"; }
 
+# port <kind>: a made-up /sys for the board's own USB port ($SEGAP_SYS): "none", "free", used by another program ("gadget")
+# or driver ("driver"), a host with a hub on it ("hub").
+port() {
+	export SEGAP_SYS=/tmp/sys
+	rm -rf $SEGAP_SYS
+	[ "$1" != none ] || return 0
+	dev=$SEGAP_SYS/devices/soc/5100000.usb
+	mkdir -p "$dev/udc/udc.1" $SEGAP_SYS/class/udc $SEGAP_SYS/kernel/config/usb_gadget
+	ln -s ../.. "$dev/udc/udc.1/device"
+	ln -s ../../devices/soc/5100000.usb/udc/udc.1 $SEGAP_SYS/class/udc/udc.1
+	echo > "$dev/udc/udc.1/function"
+	case "$1" in
+	gadget)
+		mkdir $SEGAP_SYS/kernel/config/usb_gadget/rescue
+		echo udc.1 > $SEGAP_SYS/kernel/config/usb_gadget/rescue/UDC
+		echo configfs-gadget > "$dev/udc/udc.1/function"
+		;;
+	driver) echo g_ether > "$dev/udc/udc.1/function" ;;
+	hub) mkdir -p "$dev/usb1/1-0:1.0" "$dev/usb1/1-1" ;;
+	esac
+}
+
 # fake_systemd: a systemctl that runs segapd, the root helper and the upgrade as real processes, and does nothing else of
-# systemd. It knows what the package and the upgrade ask of it.
+# systemd. It knows what the package and the upgrade ask of it. A unit named in /run/fake/others runs, too; the USB port and
+# the heat protection are only noted there. The USB port doesn't start with a file /run/fake/port-fails.
 fake_systemd() {
 	mkdir -p /run/systemd/system /run/fake
 	cat > /usr/local/sbin/systemctl <<'END'
@@ -48,12 +71,14 @@ fake_systemd() {
 F=/run/fake
 echo "$*" >> $F/calls
 case " $* " in
+*" disable --now "*) shift 2; for u; do "$0" stop "$u"; done; exec /usr/bin/systemctl --root=/ disable "$@" ;;
 *" preset "* | *" enable "* | *" disable "* | *" is-enabled "*) exec /usr/bin/systemctl --root=/ "$@" ;; # only links in /etc
 esac
-verb='' prop='' units='' quiet=''
+verb='' prop='' named='' units='' quiet=''
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-P) prop=$2; shift ;;
+	-p) named="$named $2"; shift ;;
 	-q | --quiet) quiet=1 ;;
 	-*) ;;
 	*) if [ -z "$verb" ]; then verb=$1; else units="$units $1"; fi ;;
@@ -62,7 +87,8 @@ while [ $# -gt 0 ]; do
 done
 pid() { cat "$F/$1.pid" 2>/dev/null || echo 0; }
 alive() { p=$(pid "$1"); [ "$p" != 0 ] && [ -e "/proc/$p/exe" ]; }
-state() { if alive "$1"; then echo active; elif [ -e "$F/$1.pid" ]; then echo failed; else echo inactive; fi; }
+noted() { grep -qxF -- "$1" $F/others 2>/dev/null; }
+state() { if noted "$1" || alive "$1"; then echo active; elif [ -e "$F/$1.pid" ]; then echo failed; else echo inactive; fi; }
 forget() { rm -f "/run/fake/${1:?}.pid"; }
 start() {
 	[ -e "/usr/lib/systemd/system/$1" ] || { echo "Failed to start $1: Unit $1 not found." >&2; return 5; }
@@ -70,6 +96,12 @@ start() {
 	case "$1" in
 	segap.service) set -- "$1" /usr/sbin/segapd run ;;
 	segap-root.service) set -- "$1" /usr/sbin/segapd root-helper ;;
+	segap-usbport.service)
+		/usr/lib/segap/usbport-free > /dev/null || return 0
+		[ ! -e $F/port-fails ] || { echo "Job for $1 failed." >&2; return 1; }
+		noted "$1" || printf '%s\n' "$1" segap-usbport-watch.service >> $F/others
+		return 0 ;;
+	segap-heat.service) noted "$1" || echo "$1" >> $F/others; return 0 ;;
 	segap-upgrade.service)
 		[ -e /var/lib/segap-root/upgrade/plan ] || return 0
 		# Restart=on-failure
@@ -91,6 +123,7 @@ stop() {
 		! alive "$1" || kill -9 "$p"
 	fi
 	forget "$1"
+	! noted "$1" || { grep -vxF -- "$1" $F/others > $F/others.new; mv $F/others.new $F/others; }
 }
 rc=0
 case "$verb" in
@@ -99,16 +132,20 @@ stop) for u in $units; do stop "$u"; done ;;
 restart) for u in $units; do stop "$u"; start "$u" || rc=$?; done ;;
 reset-failed) for u in $units; do alive "$u" || forget "$u"; done ;;
 is-active) rc=3; for u in $units; do s=$(state "$u"); [ -n "$quiet" ] || echo "$s"; [ "$s" != active ] || rc=0; done ;;
-show) for u in $units; do case "$prop" in ActiveState) state "$u" ;; MainPID) pid "$u" ;; esac; done ;;
+show) for u in $units; do
+	case "$prop" in ActiveState) state "$u" ;; MainPID) pid "$u" ;; esac
+	for p in $named; do case "$p" in ActiveState) v=$(state "$u") ;; MainPID) v=$(pid "$u") ;; *) v='' ;; esac; echo "$p=$v"; done
+done ;;
 esac
 exit $rc
 END
 	chmod 755 /usr/local/sbin/systemctl
 	# apt gives dpkg a PATH of its own.
 	echo 'DPkg::Path "/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";' > /etc/apt/apt.conf.d/99segap-test
-	# It would ask a running udev.
-	printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/udevadm
-	chmod 755 /usr/local/sbin/udevadm
+	# They would ask a running udev and systemd-networkd.
+	printf '#!/bin/sh\necho "udevadm $*" >> /run/fake/calls\n' > /usr/local/sbin/udevadm
+	printf '#!/bin/sh\necho "networkctl $*:" $(ls /etc/systemd/network) >> /run/fake/calls\n' > /usr/local/sbin/networkctl
+	chmod 755 /usr/local/sbin/udevadm /usr/local/sbin/networkctl
 }
 
 segap_state() { /usr/local/sbin/systemctl show -P ActiveState segap.service; }

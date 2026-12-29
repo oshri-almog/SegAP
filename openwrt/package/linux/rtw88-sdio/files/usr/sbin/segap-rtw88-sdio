@@ -13,6 +13,7 @@ umask 022
 export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ME=segap-rtw88-sdio
 LIB=/usr/lib/segap/rtw88-sdio
+HOOK=/usr/lib/segap/rtw88-kernel-hook
 STORE=/var/lib/segap-rtw88-sdio # sources, what was built from what, the last build's log
 KV=$(uname -r)
 MODULES=/lib/modules/$KV
@@ -61,7 +62,7 @@ examine() {
 	ORIGINAL=$(original)
 	if ! find_chip; then
 		STATE=not-affected WHY="This board has no built-in RTL8723DS or RTL8723CS Wi-Fi chip."
-	elif [ -n "$bound" ] && [ "$bound" != $DRIVER ]; then
+	elif [ -n "$bound" ] && [ "$bound" != "$DRIVER" ]; then
 		STATE=not-affected WHY="The built-in Wi-Fi ($CHIP) runs with another driver ($bound)."
 	elif [ -z "$ORIGINAL" ]; then
 		STATE=unknown WHY="This kernel ($KV) has no rtw88_sdio module to look at."
@@ -129,6 +130,7 @@ fetch() {
 	rm -rf "$STORE/fetch"
 	mkdir -p "$STORE/fetch"
 	folder=$(field folder)
+	# shellcheck disable=SC2046
 	if [ -n "${1:-}" ]; then cat "$1"; else curl -sSfL --proto =https --proto-redir =https "$(field url)"; fi 2>"$STORE/fetch.err" | xz -dc 2>/dev/null |
 		tar -xf - --occurrence=1 --no-same-owner --no-same-permissions -C "$STORE/fetch" $(files | sed "s|^|$folder/|") 2>/dev/null
 	if source_good "$STORE/fetch/$folder"; then
@@ -154,7 +156,7 @@ on_offer() { apt-cache madison "$1" 2>/dev/null | cut -d'|' -f2 | tr -d ' ' | gr
 # kernel. Armbian builds the same version again and again, and the headers on offer may be from a later build than the
 # kernel: then $mixed is set, and $need has both.
 missing() {
-	need= mixed=
+	need='' mixed=''
 	command -v gcc >/dev/null || need="$need gcc"
 	command -v make >/dev/null || need="$need make"
 	command -v strip >/dev/null || need="$need binutils"
@@ -301,9 +303,9 @@ radio_up() {
 }
 # Unloads the driver of this chip and loads what modprobe finds now. The parts it shares with USB adapters stay.
 reload() {
-	modprobe -r $DRIVER || return 1
+	modprobe -r "$DRIVER" || return 1
 	[ ! -d /sys/module/rtw88_sdio ] || modprobe -r rtw88_sdio || return 1
-	modprobe $DRIVER && radio_up
+	modprobe "$DRIVER" && radio_up
 }
 
 # Loads our module if nothing uses the radio. 0: it runs, 1: it doesn't work and is gone again, 2: at the next restart.
@@ -348,7 +350,7 @@ status() {
 }
 
 install() {
-	yes= from=
+	yes='' from=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--yes) yes=1 ;;
@@ -397,6 +399,7 @@ install() {
 	fi
 	rm -f $STORE/failed
 	: >$STORE/wanted
+	hooks
 	systemctl enable -q $ME.service 2>/dev/null
 	load
 	case $? in
@@ -406,6 +409,13 @@ install() {
 	esac
 }
 
+# Debian runs what is in these folders after a kernel was installed or removed. Only where our module is, so not in the package.
+hooks() {
+	for d in /etc/kernel/postinst.d /etc/kernel/postrm.d; do
+		mkdir -p $d && ln -sfn $HOOK $d/$ME
+	done
+}
+
 forget_all() {
 	for m in /lib/modules/*/updates/segap; do
 		[ -e "$m" ] || continue
@@ -413,6 +423,7 @@ forget_all() {
 		drop "${m##*/}"
 	done
 	systemctl disable -q $ME.service 2>/dev/null
+	rm -f /etc/kernel/postinst.d/$ME /etc/kernel/postrm.d/$ME
 	rm -rf $STORE
 }
 
@@ -444,6 +455,7 @@ boot() {
 	[ -e $STORE/wanted ] || return 0
 	need_root boot
 	rm -f $STORE/failed
+	hooks
 	examine
 	kept_source
 	if [ -e "$OURS" ] && ! fits; then
@@ -458,7 +470,7 @@ boot() {
 	done
 	case $STATE in repaired | good | not-affected | unknown) say "$WHY"; return 0 ;; esac
 	if [ ! -e "$OURS" ]; then
-		if [ $SOURCE = /dev/null ]; then
+		if [ "$SOURCE" = /dev/null ]; then
 			failed "There is no repaired driver for the new kernel $KV yet. Use a USB Wi-Fi adapter for SegAP, or the older kernel."
 		fi
 		missing

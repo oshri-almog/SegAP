@@ -104,6 +104,20 @@ run 76000
 has "two kinds of cores, both limited; the graphics sensor doesn't count" "$out" "76 C: processor limited to 1008 and 1608 MHz."
 is "both free at the end" "$(cat "$T/limit" "$T/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq" | tr '\n' ' ')" "1416000 2400000 "
 
+echo "== a service heat-guard"
+GUARD=$T/sys/fs/cgroup/system.slice/heat-guard.service
+board 110000 "$H616"; mkdir -p "$GUARD"
+run 76000
+is "it runs: ours ends" "$rc $limits" "3 "
+has "says so" "$out" "Not needed: the service heat-guard does it."
+has "in the state, too" "$(cat "$T/run/segap-heat/state.json")" '"state":"not-needed","reason":"service"'
+board 110000 "$H616"
+cp "$T/bin/sleep" "$T/sleep"
+sed "2i [ \"\$1\" != 2 ] || mkdir -p '$GUARD'" "$T/sleep" >"$T/bin/sleep"
+run 65000 76000
+is "it starts later: ours ends before it slows down" "$rc $(cat "$T/limit")" "3 1416000"
+cp "$T/sleep" "$T/bin/sleep"
+
 echo "== a limit of the user's"
 board 110000 "$H616"; echo 720000 >"$T/limit"
 run 76000 84000 92000 60000

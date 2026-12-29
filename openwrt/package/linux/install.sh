@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs or upgrades SegAP on a Raspberry Pi with Raspberry Pi OS (Debian 13 "trixie", 64 bit):
+# Installs or upgrades SegAP on a Raspberry Pi with Raspberry Pi OS, or on another board with Debian 13 or Armbian ("trixie",
+# 64 bit):
 #
 #   curl -fsSL https://raw.githubusercontent.com/oshri-almog/SegAP/master/openwrt/package/linux/install.sh | sudo sh
 #
@@ -95,7 +96,9 @@ check_radio() {
 check_neighbours() {
 	[ ! -e /etc/raspap ] || die "RaspAP is installed. Both make access points and change the same settings: remove RaspAP first"
 	! active firewalld.service || die "firewalld runs and drops the packets of SegAP's networks. Switch it off (sudo systemctl disable --now firewalld) or use ufw"
-	! active systemd-networkd.service || die "systemd-networkd runs this device's network; SegAP needs NetworkManager for that"
+	if active NetworkManager.service && active systemd-networkd.service; then
+		die "NetworkManager and systemd-networkd both run. Only one of them may run the network: switch the other off first. \"networkctl\" lists what systemd-networkd runs. Is this device's connection not among it: sudo systemctl disable --now systemd-networkd. Else: sudo systemctl disable --now NetworkManager"
+	fi
 	! active hostapd.service || die "another access point runs (hostapd.service). Switch it off: sudo systemctl disable --now hostapd"
 	! active 'hostapd@*.service' || die "another access point runs. Its name is in: systemctl list-units 'hostapd@*'. Switch it off: sudo systemctl disable --now hostapd@<name>"
 	if have nmcli; then
@@ -114,8 +117,8 @@ check_neighbours() {
 			/hook (input|forward) / && /policy drop/ && t !~ /^(ip|ip6) filter$/ && t !~ /^inet (segap|sgfw)$/ { print t; exit }')
 		[ -z "$drops" ] || die "the nftables table \"$drops\" drops everything it doesn't know, also SegAP's networks. Give its chains the policy accept first"
 	fi
-	if have nmcli && active NetworkManager.service; then :; elif [ -d /run/systemd/system ]; then
-		note "NetworkManager doesn't run here. SegAP works without it, but nothing then looks after this device's own connections for it"
+	if ! active NetworkManager.service && ! active systemd-networkd.service && [ -d /run/systemd/system ]; then
+		note "Neither NetworkManager nor systemd-networkd runs here. SegAP works without them, but nothing then looks after this device's own connections for it"
 	fi
 }
 
