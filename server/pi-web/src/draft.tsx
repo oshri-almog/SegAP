@@ -29,8 +29,8 @@ interface Edit {
   rev: string;
   base: PhoneConfig;
   config: PhoneConfig;
-  basePlatform: PlatformSettings;
-  platform: PlatformSettings;
+  /** Country and radios, once they are edited: without them the networks can be changed all the same. */
+  own?: { base: PlatformSettings; now: PlatformSettings };
   /** The Pi has not looked at them yet. */
   unchecked?: boolean;
 }
@@ -90,6 +90,9 @@ const ANSWER_MS = 5000;
 const APPLY_MS = 30_000;
 /** Longer than the Pi waits for the confirm. */
 const GIVE_UP_MS = 120_000;
+/** Refusals of an answer that say nothing about the change: no login (the page asks for it), or the Pi is too busy. */
+const NOT_NOW = [401, 423, 503];
+const notNow = (e: unknown) => isLost(e) || (e instanceof PiError && NOT_NOW.includes(e.status));
 /** So often the Pi may say that something is wrong with the new settings before the user is asked. */
 const DOUBTS = 2;
 
@@ -127,8 +130,8 @@ async function settle(baseRev: string, answered: boolean, onSilent: (silent: boo
       }
       if (++doubts >= DOUBTS) return false;
     } catch (e) {
-      if (!isLost(e)) throw e;
-      onSilent(true);
+      if (!notNow(e)) throw e;
+      onSilent(isLost(e));
     }
   }
   throw new Error(kept ? "The Pi does not answer. Load this page again to see which settings it uses." : "The Pi does not answer. It returns to the old settings by itself.");
@@ -137,8 +140,10 @@ async function settle(baseRev: string, answered: boolean, onSilent: (silent: boo
 const refuse = (r: Checked) => {
   if (!r.ok) throw new Refused((r.problems ?? []).map((p) => p.message));
 };
+const ownChanged = (e: Edit) => e.own !== undefined && !jsonEqual(e.own.now, e.own.base);
 /** What validate and apply get. The country and radios only when they changed. */
-const sent = (e: Edit) => ({ config: e.config, ...(jsonEqual(e.platform, e.basePlatform) ? {} : { platform: e.platform }) });
+const sent = (e: Edit) => ({ config: e.config, ...(ownChanged(e) ? { platform: e.own!.now } : {}) });
+const NO_PLATFORM: PlatformSettings = { country: "", radios: {} };
 
 export function DraftProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
@@ -151,13 +156,15 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   const [edit, setEdit] = useState<Edit | null>(null);
   const [silent, setSilent] = useState(false);
   const [saved, setSaved] = useState(false);
-  const dirty = edit !== null && (!jsonEqual(edit.config, edit.base) || !jsonEqual(edit.platform, edit.basePlatform));
+  const dirty = edit !== null && (!jsonEqual(edit.config, edit.base) || ownChanged(edit));
 
   const check = useMutation({
     mutationFn: async (e: Edit): Promise<Review> => {
       const r = await rpc<Checked>("validate", sent(e), APPLY_MS);
       refuse(r);
-      return { changes: describeChanges(e.base, e.config, e.basePlatform, e.platform), warnings: (r.warnings ?? []).map(plain) };
+      const { base, now } = e.own ?? { base: NO_PLATFORM, now: NO_PLATFORM };
+      const single = status?.radios.some((x) => x.segmented === false) ?? false;
+      return { changes: describeChanges(e.base, e.config, base, now, single), warnings: (r.warnings ?? []).map(plain) };
     },
   });
   const save = useMutation({
@@ -209,7 +216,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   }, [kept]);
 
   const start = (): Edit | null =>
-    edit && dirty ? edit : loaded.data && stored && platform ? { rev: loaded.data.rev, base: stored, config: stored, basePlatform: platform, platform } : null;
+    edit && dirty ? edit : loaded.data && stored ? { rev: loaded.data.rev, base: stored, config: stored } : null;
   const set = (patch: Partial<Edit>) => {
     forget();
     const e = start();
@@ -219,11 +226,11 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   const value: Draft = {
     config: (dirty ? edit.config : stored) ?? null,
     stored,
-    platform: (dirty ? edit.platform : platform) ?? null,
+    platform: (dirty ? edit.own?.now : undefined) ?? platform,
     loadError: loaded.error ?? info.error,
     dirty,
     change: (config) => set({ config }),
-    changePlatform: (p) => set({ platform: p }),
+    changePlatform: (now) => platform && set({ own: { base: (dirty ? edit.own?.base : undefined) ?? platform, now } }),
     discard: () => {
       forget();
       setEdit(null);
@@ -245,7 +252,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
     submit: (config, p) => {
       if (!loaded.data || !stored || !platform) return;
       forget();
-      save.mutate({ rev: loaded.data.rev, base: stored, config, basePlatform: platform, platform: p, unchecked: true });
+      save.mutate({ rev: loaded.data.rev, base: stored, config, own: { base: platform, now: p }, unchecked: true });
     },
     saving: save.isPending,
     onTrial: save.data === false && pending !== null,

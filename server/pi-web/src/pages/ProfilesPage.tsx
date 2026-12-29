@@ -7,7 +7,7 @@ import { type HotspotProfile, addProfile, deleteProfile, effectiveBands, savePro
 import { NameModal, ProfileForm } from "@web/pages/devices/config/ProfilesEditor";
 import { Actions, PageTitle, ask } from "../components/parts";
 import { useDraft } from "../draft";
-import { bothBands } from "../lib/radios";
+import { bothBands, radiosIn } from "../lib/radios";
 import { bandName } from "../lib/words";
 import { SAVE_LABEL } from "../SaveBar";
 import { usePlatform } from "../status";
@@ -16,7 +16,8 @@ const channelText = (p: HotspotProfile) => effectiveBands(p).map((b) => (b === "
 
 export default function ProfilesPage() {
   const d = useDraft();
-  const radios = usePlatform().data?.radios ?? [];
+  const info = usePlatform().data;
+  const radios = info ? radiosIn(info, d.platform?.country ?? "") : [];
   const [naming, setNaming] = useState<{ profile: HotspotProfile | null } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   if (!d.config) {

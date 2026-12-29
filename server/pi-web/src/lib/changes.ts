@@ -12,7 +12,10 @@ export interface Change {
   /** The network, "Wi-Fi", … */
   what: string;
   text: string;
-  /** Devices lose the Wi-Fi for a moment: of one network, or all. */
+  /**
+   * Devices lose the Wi-Fi for a moment: of one network, or all. A new password reaches a running access point; its list
+   * of networks and that of blocked devices are read only when it starts (linux/compile).
+   */
   cuts?: Cut;
 }
 /** "name": all, and they don't come back by themselves. */
@@ -62,13 +65,17 @@ function rows(list: Row[], a: Record<string, unknown>, b: Record<string, unknown
 
 const range = (g: PhoneGroup) => `${g.gateway}/${g.prefix}, devices ${g.dhcpStart} to ${g.dhcpEnd}`;
 
-function networkChanges(a: PhoneConfig, b: PhoneConfig, x: PhoneGroup, y: PhoneGroup): Change[] {
+function networkChanges(a: PhoneConfig, b: PhoneConfig, x: PhoneGroup, y: PhoneGroup, single: boolean): Change[] {
   const what = y.name;
   const out: Change[] = [];
-  if (x.enabled !== y.enabled) out.push({ what, text: y.enabled ? "switched on" : "switched off: its devices lose the Wi-Fi", ...(y.enabled ? {} : { cuts: "network" as const }) });
-  if (x.password !== y.password) out.push({ what, text: "new password: its devices have to join again with it", cuts: "network" });
-  if (range(x) !== range(y)) out.push({ what, text: from("Addresses", range(x), range(y)), cuts: "network" });
-  for (const text of rows(NETWORK, x, y)) out.push({ what, text });
+  // what is off, before and after, cuts nobody
+  const cuts = (cut: Cut) => (x.enabled || y.enabled ? { cuts: cut } : {});
+  if (x.enabled !== y.enabled) out.push({ what, text: y.enabled ? "switched on" : "switched off: its devices can't join any more", cuts: "all" });
+  if (x.password !== y.password) out.push({ what, text: "new password: its devices have to join again with it", ...cuts("network") });
+  if (range(x) !== range(y)) out.push({ what, text: from("Addresses", range(x), range(y)), ...cuts("network") });
+  // an access point for one network separates its devices itself
+  const apart = single && x.devicesSeeEachOther !== y.devicesSeeEachOther ? cuts("all") : {};
+  for (const text of rows(NETWORK, x, y)) out.push({ what, text, ...(text.startsWith("Devices can see") ? apart : {}) });
   const names = (c: PhoneConfig, g: PhoneGroup) => g.canReach.map((id) => networkName(c, id) ?? id).join(", ");
   if (!jsonEqual([...x.canReach].sort(), [...y.canReach].sort())) out.push({ what, text: from("May reach", names(a, x), names(b, y)) });
   return out;
@@ -87,7 +94,8 @@ function listChanges<T>(a: readonly T[], b: readonly T[], key: (x: T) => string)
   };
 }
 
-export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSettings, pb: PlatformSettings): Change[] {
+/** [single]: the access point runs one network only (the built-in Wi-Fi). */
+export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSettings, pb: PlatformSettings, single = false): Change[] {
   const out: Change[] = [];
   if (pa.country !== pb.country) out.push({ what: "Wi-Fi", text: from("Country", pa.country, pb.country, (v) => (v ? countryName(String(v)) : "none")), cuts: "all" });
   for (const band of ["2g", "5g"] as const) {
@@ -98,9 +106,10 @@ export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSett
   for (const text of rows(WIFI, a, b)) out.push({ what: "Wi-Fi", text, cuts: text.startsWith("Name:") ? "name" : "all" });
 
   const nets = listChanges(a.groups, b.groups, (g) => g.id);
-  for (const g of nets.added) out.push({ what: g.name, text: "new network" });
-  for (const g of nets.removed) out.push({ what: g.name, text: "deleted: its devices lose the Wi-Fi", cuts: "network" });
-  for (const [x, y] of nets.changed) out.push(...networkChanges(a, b, x, y));
+  const cut = (g: PhoneGroup) => (g.enabled ? { cuts: "all" as const } : {});
+  for (const g of nets.added) out.push({ what: g.name, text: "new network", ...cut(g) });
+  for (const g of nets.removed) out.push({ what: g.name, text: "deleted: its devices can't join any more", ...cut(g) });
+  for (const [x, y] of nets.changed) out.push(...networkChanges(a, b, x, y, single));
 
   const leases = listChanges(a.staticLeases, b.staticLeases, (l) => l.mac.toLowerCase());
   const lease = (l: { label: string; mac: string }) => l.label || l.mac;
@@ -108,8 +117,8 @@ export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSett
   for (const l of leases.removed) out.push({ what: "Fixed IPs", text: `${lease(l)} no longer has ${l.ip}` });
   for (const [x, y] of leases.changed) out.push({ what: "Fixed IPs", text: x.ip === y.ip ? `${lease(y)}: changed` : `${lease(y)}: ${x.ip} → ${y.ip}` });
   const blocked = listChanges(a.blockedMacs, b.blockedMacs, (m) => m.toLowerCase());
-  for (const m of blocked.added) out.push({ what: "Blocked devices", text: `${m} can't join any more` });
-  for (const m of blocked.removed) out.push({ what: "Blocked devices", text: `${m} may join again` });
+  for (const m of blocked.added) out.push({ what: "Blocked devices", text: `${m} can't join any more`, cuts: "all" });
+  for (const m of blocked.removed) out.push({ what: "Blocked devices", text: `${m} may join again`, cuts: "all" });
 
   const [sa, sb] = [syncedProfiles(a), syncedProfiles(b)];
   const profiles = listChanges(sa.profiles, sb.profiles, (p) => p.id);

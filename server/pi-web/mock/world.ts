@@ -10,6 +10,7 @@ export const SCENARIOS = {
   new: "First visit: set the password (code 1234-5678)",
   login: "Logged out (password: mock-password)",
   first: "First steps: no country yet",
+  nocountry: "First steps, on a Pi where no country was ever set",
   firstradio: "First steps, without a suitable radio",
   noradio: "No radio that can be an access point",
   builtin: "Only the built-in Wi-Fi, for several networks",
@@ -29,6 +30,9 @@ export const SCENARIOS = {
 } as const;
 export type Scenario = keyof typeof SCENARIOS;
 export const isScenario = (x: unknown): x is Scenario => typeof x === "string" && x in SCENARIOS;
+
+/** Nobody was here yet: no country, the default networks. */
+export const isFresh = (s: Scenario): boolean => s === "new" || s === "first" || s === "nocountry" || s === "firstradio";
 
 export const LONG = "Grandmother's living room television with the very long name";
 /** A device can call itself anything: it must show as text. */
@@ -50,7 +54,7 @@ export function config(s: Scenario): Json {
     network("g3", "Cameras", "10.77.3", { internet: false, devicesSeeEachOther: false, shareSubnet: true }),
     network("g4", "Field", "10.77.4", { uplink: "usb:u1", uplinkStrict: true, enabled: false }),
   ];
-  if (s === "first" || s === "firstradio") {
+  if (isFresh(s)) {
     // config.Default: what a Pi has before anybody was here
     const fresh = { ...RADIO, ssid: "SegAP", channel5: 0, bands: undefined, profiles: [], activeProfile: "", staticLeases: [], blockedMacs: [], usbLinks: [] };
     return JSON.parse(JSON.stringify({ ...fresh, groups: [network("g1", "Home", "192.168.10"), network("g2", "Guest", "192.168.20", { devicesSeeEachOther: false, leaseHours: 2 })] })) as Json;
@@ -90,23 +94,25 @@ function radios(s: Scenario): Radio[] {
   return s === "builtin" ? [builtIn] : [builtIn, adapter];
 }
 
+/** What a radio may use before any country is set: the kernel's rules for the whole world allow no access point on 5 GHz. */
+export const worldwide = (list: Radio[]): Radio[] => list.map((r) => ({ ...r, bands: r.bands["2g"] ? { "2g": r.bands["2g"].filter((c) => c <= 11) } : {} }));
+
 const NO_POWER =
   'The USB device "802.11ac NIC" (02aa:0001) got too little power and was not started: it asks for 500 mA, which its hub can\'t give without a power supply of its own. ' +
   "Use a USB hub with its own plain 5 V supply (3 A), or feed the hub from a USB-A charger with an A-to-C cable. A USB-C laptop charger may give such a hub nothing";
 export const NO_RADIO = "No Wi-Fi radio that can be an access point was found: plug in a USB Wi-Fi adapter";
 
 export function platformInfo(s: Scenario): PlatformInfo {
-  const first = s === "new" || s === "first" || s === "firstradio";
   const none = s === "noradio" || s === "firstradio";
   return {
-    platform: { country: first ? "" : "DE", radios: s === "builtin" ? { "2g": BUILT_IN } : {} },
+    platform: { country: isFresh(s) ? "" : "DE", radios: s === "builtin" ? { "2g": BUILT_IN } : {} },
     radios: radios(s),
     countries: ["AT", "BE", "CH", "CZ", "DE", "DK", "ES", "FR", "GB", "IL", "IT", "JP", "NL", "PL", "SE", "US"],
     warnings: [
       ...(s === "trouble" ? [NO_POWER] : []),
       ...(none ? ["The Wi-Fi radio wlan1 (mt7601u) can't be an access point: SegAP can't use it", NO_RADIO] : []),
     ],
-    systemCountry: "DE",
+    systemCountry: s === "nocountry" ? "" : "DE",
     usb: s === "trouble" ? [{ dev: "1-1.3", id: "02aa:0001", name: "802.11ac NIC", kind: "no-power", needMa: 500, text: NO_POWER }] : [],
   };
 }

@@ -13,7 +13,7 @@ async function openHomeForGuests() {
   fireEvent.click(await screen.findByText("Guests"));
   const form = within(await screen.findByRole("dialog"));
   fireEvent.click(form.getByRole("switch", { name: "May reach the home network" }));
-  fireEvent.click(form.getByRole("button", { name: "Apply" }));
+  fireEvent.click(form.getByRole("button", { name: "Done" }));
 }
 /** Without the page's own refreshes. */
 const steps = () => h.calls.filter((c) => ["rpc/validate", "rpc/apply", "keep", "rpc/rollback"].includes(c));
@@ -55,6 +55,46 @@ describe("changing the settings", { timeout: 120_000 }, () => {
     await kept();
     expect(steps().filter((c) => c === "rpc/apply")).toHaveLength(1);
     expect(group(h, "g2")["uplinkLan"]).toBe(true);
+  });
+
+  it("waits when the Pi can't answer for a moment after a change", async () => {
+    await h.open("normal", "networks");
+    await openHomeForGuests();
+    const handle = h.pi.handle;
+    let refused = 0;
+    h.pi = {
+      ...h.pi,
+      handle: (method, path, body, by) => {
+        if (h.calls.includes("rpc/apply") && !path.endsWith("/apply") && refused < 2) {
+          refused++;
+          return { status: 503, body: { error: "SegAP can't check the password: its root helper doesn't answer (service segap-root).", code: "helper" } };
+        }
+        return handle(method, path, body, by);
+      },
+    };
+    await saveAndApply();
+    await kept();
+    expect(refused).toBe(2);
+    expect(steps()).toEqual(["rpc/validate", "rpc/apply", "keep"]);
+  });
+
+  it("changes networks also while the Pi can't say which radios it has", async () => {
+    await h.open("normal", "status");
+    const handle = h.pi.handle;
+    h.pi = { ...h.pi, handle: (m, path, body, by) => (path.endsWith("/platform_get") ? { status: 400, body: { error: "iw: timeout" } } : handle(m, path, body, by)) };
+    fireEvent.click(await screen.findByText("Networks", { selector: ".mantine-NavLink-label" }));
+    await openHomeForGuests();
+    await saveAndApply();
+    await kept();
+    expect(h.bodies[h.calls.indexOf("rpc/apply")]).not.toHaveProperty("platform");
+    expect(group(h, "g2")["uplinkLan"]).toBe(true);
+  });
+
+  it("says that everybody loses the Wi-Fi when a network is switched off", async () => {
+    await h.open("normal", "networks");
+    fireEvent.click(await screen.findByRole("switch", { name: "Switch Guests" }));
+    await press("Save & Apply");
+    expect(await screen.findByText(/^All devices lose the Wi-Fi for a few seconds/)).toBeTruthy();
   });
 
   it("says so when the change did not reach the Pi, and saves at the next try", async () => {

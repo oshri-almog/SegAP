@@ -3,7 +3,8 @@ import { ActionIcon, Alert, Button, Stack, Text, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconQrcode } from "@tabler/icons-react";
 import { useState } from "react";
 import type { Column } from "@web/components/DataTable";
-import { InfoAlert, Loading, SectionCard } from "@web/components/basics";
+import { Hint, InfoAlert, Loading, SectionCard } from "@web/components/basics";
+import { addressingBlock } from "@web/lib/addressPlan";
 import { type PhoneConfig, type PhoneGroup, effectiveBands } from "@web/lib/phoneConfig";
 import { NetworksEditor } from "@web/pages/devices/config/NetworksEditor";
 import { ExitNodePicker } from "../components/ExitNodePicker";
@@ -11,7 +12,7 @@ import { JoinDialog } from "../components/JoinDialog";
 import { PageTitle } from "../components/parts";
 import { useDraft } from "../draft";
 import { cidrOf, moveNetwork } from "../lib/networks";
-import { NO_RADIO, ONE_NETWORK, canRun, radioFor } from "../lib/radios";
+import { NO_RADIO, ONE_NETWORK, canRun, radioFor, radiosIn } from "../lib/radios";
 import { suspendedText } from "../lib/words";
 import { SAVE_LABEL } from "../SaveBar";
 import { useNetInfo, usePlatform, useStatus } from "../status";
@@ -52,14 +53,17 @@ export default function NetworksPage() {
   const paused = config.groups.filter((g) => g.enabled && status?.suspended?.[g.id]);
 
   const enabled = config.groups.filter((g) => g.enabled).length;
-  const radios = d.platform && platform ? effectiveBands(config).map((b) => radioFor(b as Band, platform.radios, d.platform!)) : [];
+  const there = d.platform && platform ? radiosIn(platform, d.platform.country) : null;
+  const radios = there ? effectiveBands(config).map((b) => radioFor(b as Band, there, d.platform!)) : [];
+  // the server gives this Pi's networks their addresses
+  const block = addressingBlock(config);
   const single = enabled > 1 && radios.some((r) => r && !r.apVlan);
 
   const columns: Column<PhoneGroup>[] = [{ key: "state", header: "Now", render: (g) => <NetworkState g={g} stored={d.stored} status={status} />, width: 130 }];
   return (
     <>
       <PageTitle>Networks</PageTitle>
-      {platform && !platform.radios.some((r) => canRun(r)) && (
+      {there && !there.some((r) => canRun(r)) && (
         <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title="No suitable Wi-Fi">
           <Text size="sm">{NO_RADIO}</Text>
         </Alert>
@@ -116,6 +120,7 @@ export default function NetworksPage() {
             exitNode: (g, pick) => <ExitNodePicker id={g.id} onPick={pick} />,
           }}
         />
+        {block && <Hint>The management server numbers this Pi's networks: a new one gets free addresses of {block}.</Hint>}
       </SectionCard>
       <JoinDialog network={joining} onClose={() => setJoining(null)} />
     </>

@@ -5,7 +5,7 @@
  */
 import { Center, Loader, MantineProvider, Stack, Text } from "@mantine/core";
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
-import { type Session, getSession, loggedIn, onLoggedOut } from "./api";
+import { type Session, errorText, getSession, isLost, loggedIn, onLoggedOut } from "./api";
 import { LoginForm } from "./login/LoginForm";
 import { Frame } from "./login/parts";
 import { SetupPage } from "./login/SetupPage";
@@ -24,7 +24,8 @@ const RETRY_MS = 5000;
 
 function Gate() {
   const [session, setSession] = useState<Session | null>(null);
-  const [lost, setLost] = useState(false);
+  /** Why the page can't start: null, no answer (""), or what the Pi says. */
+  const [lost, setLost] = useState<string | null>(null);
   // somebody was logged in since the page was loaded: the pages stay
   const [entered, setEntered] = useState(false);
 
@@ -36,9 +37,9 @@ function Gate() {
         setEntered(true);
       }
       setSession(s);
-      setLost(false);
-    } catch {
-      setLost(true);
+      setLost(null);
+    } catch (e) {
+      setLost(isLost(e) ? "" : errorText(e));
     }
   }, []);
   useEffect(() => {
@@ -46,17 +47,17 @@ function Gate() {
   }, [look]);
   useEffect(() => onLoggedOut(() => void look()), [look]);
   useEffect(() => {
-    if (!lost) return;
+    if (lost === null) return;
     const t = setInterval(() => void look(), RETRY_MS);
     return () => clearInterval(t);
   }, [lost, look]);
 
   if (!session) {
-    if (!lost) return <Wait />;
+    if (lost === null) return <Wait />;
     return (
-      <Frame title="No connection">
+      <Frame title={lost ? "Not ready" : "No connection"}>
         <Stack gap="sm" role="status">
-          <Text size="sm">The Pi does not answer. Check that it is switched on and that you are in the same network.</Text>
+          <Text size="sm">{lost || "The Pi does not answer. Check that it is switched on and that you are in the same network."}</Text>
           <Text size="sm" c="dimmed">
             This page tries again by itself.
           </Text>

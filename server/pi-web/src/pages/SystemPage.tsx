@@ -27,13 +27,15 @@ function Upgrade() {
     retry: false,
   });
   const look = useMutation({ mutationFn: () => rpc<Releases>("upgrade_releases", {}, 40_000) });
-  const start = useAction((version: string) => rpc("upgrade_release", { version }, 30_000));
+  // the state from before the Pi took the request may tell of an earlier try
+  const [asked, setAsked] = useState(0);
+  const start = useAction((version: string) => rpc("upgrade_release", { version }, 30_000), () => setAsked(Date.now()));
   const s = status.data;
   const running = s?.running === true;
   useEffect(() => {
     if (running) setGoing((g) => g ?? s?.fetch?.version ?? "");
   }, [running]);
-  const done = going !== null && s !== undefined && !running && !start.isPending && !status.error && (s.result?.to === going || (s.fetch?.phase === "failed" && s.fetch.version === going));
+  const done = going !== null && s !== undefined && !running && !start.isPending && status.dataUpdatedAt > asked && !status.error && (s.result?.to === going || (s.fetch?.phase === "failed" && s.fetch.version === going));
   const ok = done && s.result?.ok === true;
   const current = s?.current ?? session.version;
 
@@ -129,7 +131,9 @@ function Password() {
     },
   });
   const problem = passwordProblem(next, again);
-  const info = change.error instanceof PiError ? change.error.info : {};
+  const { code, waitS } = change.error instanceof PiError ? change.error.info : {};
+  // "wait" says it itself
+  const later = waitS && code !== "wait" ? ` Try again in ${waitS} s.` : "";
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setTried(true);
@@ -144,7 +148,7 @@ function Password() {
           <PasswordInput label="Present password" value={current} onChange={(e) => setCurrent(e.currentTarget.value)} autoComplete="current-password" error={tried && current === "" ? "Enter the present password." : null} />
           <PasswordInput label="New password" description={`At least ${MIN} characters`} value={next} onChange={(e) => setNext(e.currentTarget.value)} autoComplete="new-password" />
           <PasswordInput label="New password again" value={again} onChange={(e) => setAgain(e.currentTarget.value)} autoComplete="new-password" error={tried ? problem : null} />
-          {change.error && <Failed title="Not changed" error={info.waitS ? `${plain(change.error.message)} Try again in ${info.waitS} seconds.` : change.error} />}
+          {change.error && <Failed title="Not changed" error={plain(change.error.message) + later} />}
           {change.isSuccess && <InfoAlert color="teal">The password is changed. Everyone else who was logged in has to log in again.</InfoAlert>}
           <Button type="submit" w="fit-content" loading={change.isPending}>
             Change the password

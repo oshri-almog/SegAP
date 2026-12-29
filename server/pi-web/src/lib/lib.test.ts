@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { SECRET_MASK } from "@segap/shared";
 import { type PhoneConfig, readPhoneConfig } from "@web/lib/phoneConfig";
-import { clients, config, platformInfo, usbStatus } from "../../mock/world";
-import { firstBand } from "../pages/StartPage";
+import { clients, config, platformInfo, usbStatus, worldwide } from "../../mock/world";
+import { firstBand, outOfTheWay } from "../pages/StartPage";
 import type { LinkStatus, Radio, Status } from "../types";
 import { boardChanges, boardProblems, readBoard } from "./boardForm";
 import { linkLine } from "./boards";
@@ -13,7 +13,7 @@ import { deviceRows, findDevices, networksOf } from "./devices";
 import { findEntries, parseLog } from "./logs";
 import { joinCode, moveNetwork } from "./networks";
 import { passwordProblem } from "./password";
-import { bothBands, onlyConnection, radioFacts, radioFor } from "./radios";
+import { bothBands, onlyConnection, radioFacts, radioFor, radiosIn } from "./radios";
 import { newer } from "./versions";
 import { plain, suspendedText } from "./words";
 
@@ -45,6 +45,20 @@ describe("what Save & Apply shows", () => {
     expect(cut({ ...base, ssid: "New" })).toBe("name");
     expect(cut({ ...base, channel5: 40 })).toBe("all");
     expect(cut(withGroup("g1", { internet: false }))).toBeNull();
+    // the access point starts again when its networks or the blocked devices change, and everybody is on it
+    expect(cut(withGroup("g4", { enabled: true }))).toBe("all");
+    expect(cut(withGroup("g2", { enabled: false }))).toBe("all");
+    expect(cut({ ...base, groups: [...base.groups, { ...base.groups[0]!, id: "g5", name: "New" }] })).toBe("all");
+    expect(cut({ ...base, groups: base.groups.filter((g) => g.id !== "g2") })).toBe("all");
+    expect(cut({ ...base, blockedMacs: [] })).toBe("all");
+    expect(cut({ ...base, staticLeases: [] })).toBeNull();
+    // Field is switched off, before and after
+    expect(cut({ ...base, groups: base.groups.filter((g) => g.id !== "g4") })).toBeNull();
+    expect(cut(withGroup("g4", { password: "another-one-1" }))).toBeNull();
+    // the built-in Wi-Fi separates the devices of its one network itself
+    const alone = withGroup("g2", { devicesSeeEachOther: true });
+    expect(cut(alone)).toBeNull();
+    expect(cutBy(describeChanges(base, alone, none, none, true))).toBe("all");
   });
 });
 
@@ -91,6 +105,21 @@ describe("radios", () => {
     expect(firstBand(platformInfo("firstradio"))).toBe("2g");
   });
 
+  it("knows that another country can allow what the present one doesn't", () => {
+    const fresh = platformInfo("nocountry");
+    const info = { ...fresh, radios: worldwide(fresh.radios) };
+    expect(firstBand(info)).toBe("2g"); // what the Pi may use without a country
+    expect(firstBand({ radios: radiosIn(info, "DE") })).toBe("5g");
+    expect(radioFor("5g", radiosIn(info, "DE"), none)?.permMac).toBe(adapter.permMac);
+    expect(radioFacts(radiosIn(info, "DE")[1]!)).toEqual(["2.4 GHz and 5 GHz", "several networks"]);
+    expect(radioFor("5g", [radiosIn(info, "DE")[0]!], none)).toBeNull(); // it has none in any country
+    // the country in force: exactly what the Pi says
+    expect(radiosIn(info, "")).toBe(info.radios);
+    expect(radiosIn(platformInfo("normal"), "DE")[1]!.bands["5g"]).toEqual([36, 40, 44, 48]);
+    expect(radiosIn(platformInfo("normal"), "US")[1]!.bands["5g"]).toContain(149);
+    expect(radiosIn(platformInfo("firstradio"), "US").some((r) => Object.keys(r.bands).length > 0)).toBe(false);
+  });
+
   it("says what a radio can do and who uses it", () => {
     expect(radioFacts(own)).toEqual(["2.4 GHz", "one network only", "about 7 devices at a time", "used by the Pi itself: HomeNet"]);
     expect(radioFacts({ ...adapter, bands: { "2g": [1] }, inUse: "unknown: NetworkManager doesn't answer" })).toEqual([
@@ -108,6 +137,13 @@ describe("networks", () => {
     expect(next.groups.find((g) => g.id === "g3")).toMatchObject({ gateway: "192.168.20.1", dhcpStart: "192.168.20.100", dns1: "192.168.20.1" });
     expect(next.staticLeases[0]!.ip).toBe("192.168.20.20");
     expect(moveNetwork(base, "nobody", [])).toBe(base);
+  });
+
+  it("begins with networks that are not the home network's", () => {
+    const first = readPhoneConfig(config("first"));
+    expect(outOfTheWay(first, ["192.168.1.0/24"])).toEqual(first);
+    const moved = outOfTheWay(first, ["192.168.10.0/24", "10.0.0.0/8"]);
+    expect(moved.groups.map((g) => g.gateway)).toEqual(["192.168.30.1", "192.168.20.1"]);
   });
 
   it("escapes the QR code", () => {

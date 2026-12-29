@@ -1,9 +1,20 @@
 /* The Pi's Wi-Fi radios in plain words, and which of them SegAP uses (linux/compile radio.go chooses). */
-import type { Band, NetInfo, PlatformSettings, Radio } from "../types";
+import { CHANNELS_24GHZ, CHANNELS_5GHZ } from "@web/lib/phoneConfig";
+import type { Band, NetInfo, PlatformInfo, PlatformSettings, Radio } from "../types";
 import { bandName } from "./words";
 
 export const builtIn = (r: Radio): boolean => r.bus !== "usb";
 export const radioName = (r: Radio): string => (builtIn(r) ? "Built-in Wi-Fi" : `USB Wi-Fi adapter${r.netdev ? ` (${r.netdev})` : ""}`);
+
+/**
+ * The radios as they will be in [country]. The Pi lists the channels of the country in force, and without one no 5 GHz at
+ * all. What another country allows only the Pi knows (validate): until then every band that a radio has is possible.
+ */
+export function radiosIn(info: Pick<PlatformInfo, "radios" | "platform" | "systemCountry">, country: string): Radio[] {
+  if (country === "" || country === (info.platform.country || info.systemCountry)) return info.radios;
+  const all = { "2g": CHANNELS_24GHZ, "5g": CHANNELS_5GHZ };
+  return info.radios.map((r) => (r.ap ? { ...r, bands: Object.fromEntries((r.hwBands ?? []).map((b) => [b, all[b]])) } : r));
+}
 
 const channels = (r: Radio, band: Band): number[] => r.bands[band] ?? [];
 /** The bands an access point may use on it now. */

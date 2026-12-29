@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /* The other flows: setup, login, first steps, passwords, devices, boards, Tailscale, management, updates. */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { PASSWORD, SETUP_CODE } from "../mock/pi";
 import { NASTY } from "../mock/world";
@@ -42,6 +42,50 @@ describe("the first visit and the login", { timeout: 120_000 }, () => {
     expect(h.pi.platform()).toEqual({ country: "DE", radios: {} });
     expect(group(h, "g2")["uplinkLan"]).toBe(false);
     expect(group(h, "g1")["uplinkLan"]).toBeUndefined();
+  });
+
+  it("offers 5 GHz also on a Pi that never had a country", async () => {
+    await h.open("nocountry");
+    const next = (await screen.findByRole("button", { name: "Next" })) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("combobox", { name: "Country" }));
+    fireEvent.click(await screen.findByText("Austria (AT)"));
+    await press("Next");
+    expect(await screen.findByText("Now: USB Wi-Fi adapter (wlan1)")).toBeTruthy();
+    expect(screen.queryByText(/not allowed for an access point/)).toBeNull();
+    await press("Next");
+    await press("Start the Wi-Fi");
+    expect(await screen.findByText("Your Wi-Fi is on", {}, { timeout: 30_000 })).toBeTruthy();
+    expect(h.pi.stored()).toMatchObject({ bands: ["5g"] });
+    expect(h.pi.platform().country).toBe("AT");
+  });
+
+  it("doesn't say that the Wi-Fi is on when it is not, and says why", async () => {
+    await h.open("first");
+    const handle = h.pi.handle;
+    h.pi = {
+      ...h.pi,
+      handle: (m, path, body, by) => {
+        const a = handle(m, path, body, by);
+        return path.endsWith("/status") && a.status === 200 ? { ...a, body: { ...(a.body as object), radios: [], warnings: ["SegAP's 5 GHz access point is down: hostapd ended at once"] } } : a;
+      },
+    };
+    await press("Next");
+    await screen.findByText("Now: USB Wi-Fi adapter (wlan1)");
+    await press("Next");
+    await press("Start the Wi-Fi");
+    expect(await screen.findByText("The Wi-Fi is not on yet", {}, { timeout: 30_000 })).toBeTruthy();
+    expect(screen.getByText("SegAP's 5 GHz access point is down: hostapd ended at once.")).toBeTruthy();
+    expect(screen.queryByText("Your Wi-Fi is on")).toBeNull();
+  });
+
+  it("shows what the Pi says when it can't let anybody in", async () => {
+    await h.open("login");
+    cleanup();
+    h.pi = { ...h.pi, handle: () => ({ status: 503, body: { error: "This device has no account segapduser: install SegAP's package again.", code: "missing" } }) };
+    const { App } = await import("./App");
+    render(<App />);
+    expect(await screen.findByText("This device has no account segapduser: install SegAP's package again.")).toBeTruthy();
   });
 
   it("says what to do without a suitable radio", async () => {
@@ -96,6 +140,12 @@ describe("the pages", { timeout: 120_000 }, () => {
     expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.location.href])).not.toContain("mock-1234");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(document.body.textContent).not.toContain("guests-mock-1234"));
+  });
+
+  it("says when nobody can join with the code", async () => {
+    await h.open("normal", "networks");
+    await press("Password and QR code of Field");
+    expect(await screen.findByText(/^This network is switched off/)).toBeTruthy();
   });
 
   it("gives a paused network other addresses", async () => {
@@ -173,10 +223,37 @@ describe("the pages", { timeout: 120_000 }, () => {
     await press("Change the password");
     expect(await screen.findByText(/^The password is changed/)).toBeTruthy();
     expect(h.bodies.at(-1)).toEqual({ current: PASSWORD, new: "another-password" });
+    fill("New password", "a-third-password");
+    fill("New password again", "a-third-password");
+    for (let i = 1; i <= 6; i++) {
+      fill("Present password", "wrong");
+      await press("Change the password");
+      await waitFor(() => expect(h.calls.filter((c) => c === "password")).toHaveLength(2 + i));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Change the password" }).hasAttribute("data-loading")).toBe(false));
+    }
+    // the wait once, not twice
+    expect(screen.getByText(/^Too many tries\. Try again in \d+ s\.$/)).toBeTruthy();
   });
 
   it("installs an update after saying that the Wi-Fi goes off, and waits while the Pi is gone", async () => {
     await h.open("normal", "system");
+    // an earlier try with the same version failed
+    const { handle } = h.pi;
+    let before = true;
+    h.pi = { ...h.pi, handle: (m, path, body, by) => {
+      if (path.endsWith("/upgrade_release")) before = false;
+      const a = handle(m, path, body, by);
+      return before && path.endsWith("/upgrade_status") ? { status: 200, body: { ...(a.body as object), result: { ok: false, to: "1.1.0-1", message: "no space left" } } } : a;
+    } };
+    // the answers take a while, as over a real network
+    const { fetch } = globalThis;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/upgrade_status")) await new Promise((r) => setTimeout(r, 200));
+      return fetch(path, init);
+    });
+    const failed = vi.fn();
+    const seen = new MutationObserver(() => screen.queryByText("The update failed") && failed());
+    seen.observe(document.body, { childList: true, subtree: true });
     await press("Look for updates");
     await press("Install");
     const dialog = within(await screen.findByRole("dialog"));
@@ -188,6 +265,9 @@ describe("the pages", { timeout: 120_000 }, () => {
     expect(await screen.findByText(/SegAP is being replaced/)).toBeTruthy();
     h.ahead += 6;
     expect(await screen.findByText("SegAP 1.1.0-1 is installed")).toBeTruthy();
+    seen.disconnect();
+    vi.stubGlobal("fetch", fetch);
+    expect(failed).not.toHaveBeenCalled();
   });
 
   it("leaves the management server and connects again with a link", async () => {

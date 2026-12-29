@@ -385,7 +385,7 @@ function GroupForm({
           <Button variant="default" onClick={onCancel}>
             Cancel
           </Button>
-          <Button onClick={save}>{isNew ? "Add network" : "Apply"}</Button>
+          <Button onClick={save}>{isNew ? "Add network" : ownPage ? "Done" : "Apply"}</Button>
         </Group>
       )}
       <Hint>{ownPage ? `The ${noun} uses the changes after "${saveLabel}".` : `Changes go into the draft; send them to the ${noun} with "${saveLabel}".`}</Hint>
@@ -526,7 +526,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             sort: (g) => g.name,
           },
           ...(own.columns ?? []),
-          { key: "subnet", header: "Subnet", render: (g) => <Mono>{networkCidr(g.gateway, g.prefix) || DASH}</Mono> },
+          { key: "subnet", header: "Subnet", render: (g) => <span style={ownPage ? { whiteSpace: "nowrap" } : undefined}><Mono>{networkCidr(g.gateway, g.prefix) || DASH}</Mono></span> },
           !ownPage && { key: "dhcp", header: "DHCP", render: (g) => <Text size="sm">{g.dhcpStart} – {g.dhcpEnd}</Text>, wide: true },
           {
             key: "access",

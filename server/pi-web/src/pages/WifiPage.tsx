@@ -7,7 +7,7 @@ import { ProfileForm } from "@web/pages/devices/config/ProfilesEditor";
 import { CountryChoice, RadioChoice } from "../components/RadioChoice";
 import { PageTitle } from "../components/parts";
 import { useDraft } from "../draft";
-import { bothBands, radioFor } from "../lib/radios";
+import { bothBands, radioFor, radiosIn } from "../lib/radios";
 import { bandName } from "../lib/words";
 import { useNetInfo, usePlatform, useStatus } from "../status";
 import type { Band } from "../types";
@@ -30,8 +30,9 @@ export default function WifiPage() {
   const profile = synced.profiles.find((p) => p.id === synced.activeProfile)!;
   const bands = effectiveBands(d.config) as Band[];
   const platform = d.platform;
-  const channels = Object.fromEntries(bands.map((b) => [b, radioFor(b, info.radios, platform)?.bands[b] ?? []]));
-  const limit = Math.min(...bands.flatMap((b) => radioFor(b, info.radios, platform)?.clientLimit || []));
+  const radios = radiosIn(info, platform.country);
+  const channels = Object.fromEntries(bands.map((b) => [b, radioFor(b, radios, platform)?.bands[b] ?? []]));
+  const limit = Math.min(...bands.flatMap((b) => radioFor(b, radios, platform)?.clientLimit || []));
   const down = (status?.radios ?? []).filter((r) => !r.up);
   return (
     <>
@@ -55,7 +56,7 @@ export default function WifiPage() {
             router
             noun="Pi"
             auto24
-            bothBands={bothBands(info.radios)}
+            bothBands={bothBands(radios)}
             ownPage
             channels={channels}
           />
@@ -67,7 +68,7 @@ export default function WifiPage() {
         </Stack>
       </SectionCard>
       <SectionCard title="Which Wi-Fi of the Pi">
-        <RadioChoice bands={bands} info={info} net={net} settings={platform} onChange={d.changePlatform} disabled={d.saving} />
+        <RadioChoice bands={bands} info={{ ...info, radios }} net={net} settings={platform} onChange={d.changePlatform} disabled={d.saving} />
       </SectionCard>
       <SectionCard title="Country">
         <CountryChoice info={info} value={platform.country} onChange={(country) => d.changePlatform({ ...platform, country })} disabled={d.saving} />

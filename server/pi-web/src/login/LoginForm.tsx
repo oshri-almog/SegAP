@@ -8,7 +8,7 @@ const clock = (s: number) => (s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` 
 
 /** What to say about a refused password. While there is a wait, the button counts it down. */
 function refused(message: string, { code, triesLeft, waitS }: ErrorInfo): string {
-  if (code === "wait") return "Too many wrong passwords.";
+  if (code === "wait") return "Too many tries.";
   if (code !== "wrong_password") return message;
   if (waitS) return "Wrong password.";
   return triesLeft === 1 ? "Wrong password. After one more there is a short wait." : "Wrong password.";

@@ -33,7 +33,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type ComponentType, type LazyExoticComponent, type ReactNode, Suspense, lazy, useEffect } from "react";
 import { HashRouter, Link, Navigate, Route, Routes, useLocation } from "react-router";
 import { Loading } from "@web/components/basics";
-import { type Session, errorText, post } from "./api";
+import { PiError, type Session, errorText, post } from "./api";
 import { DraftProvider, useDraft } from "./draft";
 import { plain } from "./lib/words";
 import { LoginForm } from "./login/LoginForm";
@@ -92,7 +92,7 @@ function BarItem({ label, icon: Icon, active }: { label: string; icon: Page["ico
 function Notices() {
   const { pathname } = useLocation();
   const silent = useSilent();
-  const status = useStatus().data;
+  const { data: status, error: refusal } = useStatus();
   const platform = usePlatform().data;
   const first = platform?.platform.country === "" && pathname !== "/start";
   // while a change waits, its own bar names the error
@@ -102,6 +102,11 @@ function Notices() {
       {silent && (
         <Alert color="orange" variant="light" icon={<IconPlugConnectedX size={18} />} role="status">
           The Pi does not answer at the moment. What you see is what it said last.
+        </Alert>
+      )}
+      {status && refusal && !silent && !(refusal instanceof PiError && refusal.status === 401) && (
+        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} role="status">
+          What you see may be old. The Pi says: {plain(refusal.message)}
         </Alert>
       )}
       {first && (

@@ -69,8 +69,8 @@ interface Waiting {
 
 export function createPi({ scenario = "normal", now = Date.now }: { scenario?: Scenario; now?: () => number } = {}): Pi {
   const start = now();
-  const fresh = scenario === "new" || scenario === "first" || scenario === "firstradio";
-  let config = world.config(scenario === "new" ? "first" : scenario);
+  const fresh = world.isFresh(scenario);
+  let config = world.config(scenario);
   const info = world.platformInfo(scenario);
   let platform = info.platform;
   let rev = 1;
@@ -311,7 +311,8 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
       case "net_info":
         return ok(world.netInfo(scenario));
       case "platform_get":
-        return ok({ ...info, platform });
+        // the radios as the country in force lets them
+        return ok({ ...info, platform, ...(platform.country || info.systemCountry ? {} : { radios: world.worldwide(info.radios) }) });
       case "secret_get": {
         const g = p["kind"] === "network" ? groupsOf(config).find((x) => x["id"] === id) : undefined;
         return ok({ secret: need(g, "there is no such network")["password"] });

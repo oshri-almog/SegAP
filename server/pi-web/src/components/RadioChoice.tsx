@@ -112,9 +112,14 @@ export function RadioChoice({ bands, ...p }: { bands: readonly Band[]; info: Pla
           SegAP has no Wi-Fi for {bandName(b)} now, so its {bandName(b)} network stays off. Choose one above, or another band.
         </Text>
       ))}
+      {bands.length > 1 && chosen[0] && chosen[0] === chosen[1] && (
+        <Text size="sm" c="orange">
+          {radioName(chosen[0])} runs one band at a time. For both bands choose two, or plug in one more.
+        </Text>
+      )}
       {chosen.some((r) => r && builtIn(r)) && (
         <Text size="sm" c="dimmed">
-          The built-in Wi-Fi runs one network. For several networks use a USB Wi-Fi adapter.
+          The built-in Wi-Fi runs one network, and keeping its devices apart is up to the Pi's own chip. For guests and for several networks a USB Wi-Fi adapter is better.
         </Text>
       )}
     </Stack>

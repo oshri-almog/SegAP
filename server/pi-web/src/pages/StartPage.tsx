@@ -8,29 +8,44 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { Hint, Loading, SectionCard } from "@web/components/basics";
 import { type PhoneConfig, effectiveBands, ssidBytes, validateSsid } from "@web/lib/phoneConfig";
+import { overlapping } from "@web/pages/devices/config/NetworksEditor";
 import { JoinDialog } from "../components/JoinDialog";
 import { Failed, PageTitle, Warnings } from "../components/parts";
 import { CountryChoice, NoRadio, RadioChoice } from "../components/RadioChoice";
 import { Refused, useDraft } from "../draft";
-import { ONE_NETWORK, bandsOf, builtIn, canRun, radioFor, usedBy } from "../lib/radios";
+import { moveNetwork } from "../lib/networks";
+import { ONE_NETWORK, bandsOf, builtIn, canRun, radioFor, radiosIn, usedBy } from "../lib/radios";
 import { plain } from "../lib/words";
-import { useNetInfo, usePlatform } from "../status";
-import type { Band, PlatformInfo, PlatformSettings } from "../types";
+import { useNetInfo, usePlatform, useStatus } from "../status";
+import type { Band, PlatformInfo, PlatformSettings, Status } from "../types";
+import { attention } from "./StatusPage";
 
 /**
  * The band to begin with. On an adapter that knows 5 GHz it is that one while the Pi's own Wi-Fi is on: an access point
  * on 2.4 GHz beside it makes the Pi lose its connection (PI-DESIGN.md, 17.2).
  */
-export function firstBand(info: PlatformInfo): Band {
+export function firstBand(info: Pick<PlatformInfo, "radios">): Band {
   const five = radioFor("5g", info.radios, { country: "", radios: {} });
   const own = info.radios.some((r) => usedBy(r) && r !== five && !bandsOf(r).includes("5g"));
   return five && (own || !canRun(five, "2g")) ? "5g" : "2g";
+}
+
+/** The settings to begin with: a default network that has the addresses of the home network gets others (nobody uses it yet). */
+export function outOfTheWay(config: PhoneConfig, home: readonly string[]): PhoneConfig {
+  return config.groups.reduce((c, g) => (overlapping(g, home) ? moveNetwork(c, g.id, home) : c), config);
+}
+
+/** After the start: the Pi took the settings, but its Wi-Fi may not be on the air. */
+function NotOn({ status, info }: { status: Status; info: PlatformInfo }) {
+  const why = attention(status, info);
+  return <Warnings title="The Wi-Fi is not on yet" texts={why.length > 0 ? why : ["This can take a moment. If it stays like this, the Logs page can tell more."]} />;
 }
 
 export default function StartPage() {
   const d = useDraft();
   const query = usePlatform();
   const net = useNetInfo().data;
+  const status = useStatus().data;
   const info = query.data;
   const [step, setStep] = useState(0);
   const [country, setCountry] = useState<string | null>(null);
@@ -42,13 +57,15 @@ export default function StartPage() {
   const [joining, setJoining] = useState<{ id: string; name: string } | null>(null);
   if (!info || !d.config || !d.platform) return d.loadError ? <Failed title="The settings can't be loaded" error={d.loadError} /> : <Loading />;
 
-  const config = d.config;
+  const config = d.platform.country === "" ? outOfTheWay(d.config, net?.subnets ?? []) : d.config;
   if (d.saved && d.stored) {
+    const on = status?.radios.some((r) => r.up) ?? true;
     return (
       <>
-        <PageTitle>Your Wi-Fi is on</PageTitle>
+        <PageTitle>{on ? "Your Wi-Fi is on" : "Your Wi-Fi is set up"}</PageTitle>
         <SectionCard>
           <Stack gap="md">
+            {status && !on && <NotOn status={status} info={info} />}
             <Alert color="teal" variant="light" icon={<IconCheck size={18} />}>
               <Text size="sm">
                 The Wi-Fi is called <b>{d.stored.ssid}</b>. Each network has its own password.
@@ -78,9 +95,10 @@ export default function StartPage() {
   }
 
   const settings: PlatformSettings = { country: country ?? (d.platform.country || info.systemCountry), radios: radios ?? d.platform.radios };
-  const usable = info.radios.some((r) => canRun(r));
-  const useBand = band ?? (d.platform.country ? ((effectiveBands(config)[0] as Band) ?? "2g") : firstBand(info));
-  const radio = radioFor(useBand, info.radios, settings);
+  const here: PlatformInfo = { ...info, radios: radiosIn(info, settings.country) };
+  const usable = here.radios.some((r) => canRun(r));
+  const useBand = band ?? (d.platform.country ? ((effectiveBands(config)[0] as Band) ?? "2g") : firstBand(here));
+  const radio = radioFor(useBand, here.radios, settings);
   const name = ssid ?? config.ssid;
   const single = radio !== null && !radio.apVlan;
   const isOff = (id: string, i: number) => off[id] ?? (single && i > 0);
@@ -119,13 +137,13 @@ export default function StartPage() {
                     </Text>
                     <SegmentedControl value={useBand} onChange={(v) => setBand(v as Band)} data={[{ value: "2g", label: "2.4 GHz" }, { value: "5g", label: "5 GHz" }]} w="fit-content" aria-label="Band" />
                     <Hint>2.4 GHz reaches further, and every device knows it. 5 GHz is faster, but old and simple devices don't find it.</Hint>
-                    {useBand === "2g" && firstBand(info) === "5g" && (
+                    {useBand === "2g" && firstBand(here) === "5g" && (
                       <Text size="sm" c="orange">
                         The Pi's own Wi-Fi is on 2.4 GHz too. The two disturb each other, and the Pi can lose its connection: 5 GHz is better here.
                       </Text>
                     )}
                   </Stack>
-                  <RadioChoice bands={[useBand]} info={info} net={net} settings={settings} onChange={(s) => setRadios(s.radios)} />
+                  <RadioChoice bands={[useBand]} info={here} net={net} settings={settings} onChange={(s) => setRadios(s.radios)} />
                 </>
               ) : (
                 <NoRadio />

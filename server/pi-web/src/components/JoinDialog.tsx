@@ -8,10 +8,12 @@ import { useEffect, useState } from "react";
 import { errorText, rpc } from "../api";
 import { useDraft } from "../draft";
 import { joinCode } from "../lib/networks";
+import { useStatus } from "../status";
 import { Failed } from "./parts";
 
 function Secret({ id }: { id: string }) {
   const stored = useDraft().stored;
+  const status = useStatus().data;
   const [password, setPassword] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -26,8 +28,15 @@ function Secret({ id }: { id: string }) {
   }, [id]);
   if (error) return <Failed title="The password can't be shown" error={error} />;
   if (password === null || !stored) return <Loader size="sm" aria-label="Loading" />;
+  const off = stored.groups.find((g) => g.id === id)?.enabled === false;
+  const why = off ? "This network is switched off." : status?.suspended?.[id] ? "This network is paused." : status && status.state !== "running" ? "SegAP is stopped." : null;
   return (
     <Stack gap="md" align="center">
+      {why && (
+        <Text size="sm" c="orange" fw={600}>
+          {why} Until that changes nobody can join it.
+        </Text>
+      )}
       <Text size="sm">Point the phone's camera at the code. It then offers to join.</Text>
       <Paper bg="white" p="xs" withBorder>
         <QRCode value={joinCode(stored.ssid, password, stored.hidden)} size={220} color="#000" role="img" aria-label="Code for joining the Wi-Fi" />
