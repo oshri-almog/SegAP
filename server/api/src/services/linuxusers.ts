@@ -262,6 +262,8 @@ async function send(ctx: Ctx, r: Row): Promise<void> {
     // settled by the report: carried out, or overtaken by a change on the board
     const after = await rowOf(ctx.db, r.device_id, r.user_name);
     if (after?.req_op !== r.req_op || after.req_state !== "waiting") return;
+    // the refusal told that the request this one replaced had arrived after all (noteUser): asked again with the new number
+    if (res.code === "conflict" && (after.req_record !== r.req_record || after.req_n !== r.req_n)) return;
     switch (res.code) {
       // the board didn't say: it may have it. Asked again later (the op and the change number keep that safe)
       case "offline": case "timeout": case "busy": case "unavailable":

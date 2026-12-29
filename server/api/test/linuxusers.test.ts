@@ -316,6 +316,29 @@ describe("answers that get lost, and refusals", () => {
     expectPassword(b.sim, "segapduser", (r as { password: string }).password);
   });
 
+  it("replaces a request that timed out by a newer one, though the board carried out the first later", async () => {
+    let first = true;
+    b.sim.opHook = (op, args) => {
+      if (op !== "linux.passwd.set" || !first) return null;
+      first = false;
+      b.sim.accounts!.set(args as never);
+      return { err: { code: "timeout", message: "No result within 30000 ms" } };
+    };
+    await set(b.id);
+    await waitFor(() => !first, "the first carried out");
+    // its answer is dealt with: only then is a new request taken
+    const r = await waitFor(async () => {
+      const x = await set(b.id);
+      return x.ok ? x : null;
+    }, "the second taken");
+    await waitFor(async () => (await row(b.id)).req_n === b.sim.accounts!.report().segapduser.n, "the second moved to the new number");
+    expect((await view(b.id))!.users.segapduser.request).toMatchObject({ state: "waiting" });
+    b.sim.opHook = null;
+    await sweepLinuxUsers(t.ctx);
+    expect(await settled(b.id)).toMatchObject({ byThisServer: true, request: null });
+    expectPassword(b.sim, "segapduser", (r as { password: string }).password);
+  });
+
   it("sends again after an answer that said nothing for good, and ends one the board refuses", async () => {
     b.sim.opHook = (op) => (op === "linux.passwd.set" ? { err: { code: "unavailable", message: "busy" } } : null);
     await set(b.id);
