@@ -21,7 +21,10 @@ end() { [ $fail = 0 ] && echo "ALL GOOD"; exit $fail; }
 # stay in $DIST/apt for the next test.
 tools() {
 	# From a test before this one: with its systemctl, so that nothing goes on running.
-	! dpkg-query -W segap > /dev/null 2>&1 || dpkg -P segap > /dev/null 2>&1
+	if dpkg-query -W segap > /dev/null 2>&1; then
+		dpkg --configure -a > /dev/null 2>&1 # it may have been stopped in the middle
+		dpkg -P segap > /dev/null 2>&1
+	fi
 	rm -f /usr/local/sbin/systemctl /usr/local/sbin/udevadm /etc/apt/apt.conf.d/99segap-test
 	rm -rf /run/fake /run/systemd/system
 	mkdir -p "$DIST/apt/partial"

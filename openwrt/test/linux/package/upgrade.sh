@@ -189,10 +189,11 @@ for i in $(seq 24); do
 	prepare $A $to $file
 	echo 0 > /tmp/cut.n; echo 999999 > /tmp/cut.at
 	run &
+	job=$! # not a plain "wait": the stand-in for GitHub never ends
 	ms=$((RANDOM % 4000))
 	sleep "$(printf '%d.%03d' $((ms / 1000)) $((ms % 1000)))"
 	/tmp/die
-	wait
+	wait $job
 	power
 	after "after $ms ms" $A $to
 done
