@@ -71,6 +71,8 @@ describe("routers", { timeout: 60_000 }, () => {
     expect(screen.getByText("mipsel_24kc")).toBeTruthy();
     expect(screen.getByText("/mnt/sda1")).toBeTruthy();
     expect(screen.getByText("Radios (2)")).toBeTruthy();
+    // its status page's warnings
+    expect(screen.getByText(/^Guest: its devices are not kept apart/)).toBeTruthy();
     expect(screen.getByText("Uplinks (2)")).toBeTruthy();
     expect(screen.getByText("apcli0")).toBeTruthy();
     expect(screen.queryByText("Android")).toBeNull();

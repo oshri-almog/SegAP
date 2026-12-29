@@ -193,7 +193,7 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
 - `/var/run/segapd/`: `token` and `port` of the local HTTP API (while the daemon runs).
 - `/tmp/segap/`:
   - `state.json` (the applied plan);
-  - `ports.json` (for hotplug);
+  - `ports.json` (for hotplug: each VLAN port's bridge, isolation and filter);
   - `segap.nft`;
   - `.uci/` (SegAP's own `uci -t` save directory);
   - `dirty`;
@@ -416,6 +416,72 @@ the config's networks (switched-off ones too), the USB links' subnets and the ne
 router's own subnets: gateway .1, DHCP .100-.200. Without the key, or with the block full, the next free
 192.168.N.0/24 as before; a fresh config (no key) keeps Home 192.168.10.0/24 and Guest 192.168.20.0/24.
 
+### Devices of one network kept apart
+
+The switch "Devices can see each other" (`devicesSeeEachOther`). hostapd makes an AP/VLAN interface per network and
+band (`segap-2g-v2`), and mac80211 forwards a frame from one device on it to another **by itself**: it leaves through
+the interface again and never enters the bridge. hostapd's `isolate` doesn't stop that (it is set on the access point's
+own interface only, and mac80211 looks at the VLAN interface's), nor do the port's isolation or a bridge filter.
+Measured on a GL-AR300M (OpenWrt 22.03, kernel 5.10) and on kernel 6.18. **Until 0.9.2-1 the switch therefore did not
+separate devices on the same band of one network. Separate networks always were separated.**
+
+| Switch | hairpin | isolated | filter (`dropLocal`) |
+|---|---|---|---|
+| off | 0 | 1 | yes |
+| on | 0 | 0 | no |
+
+- **The filter** drops, at the port's egress, the frames with protocol number 0x0001 (802_3): only what mac80211
+  forwards by itself has it. DHCP, ARP, IP and the router's broadcasts are not touched. Hairpin together with the
+  filter would stop unicast on networks whose devices may see each other.
+- **How it is set** (`apply/portfilter.go`, `system/tcdrop.go`; lite: `sg/portfilter.lua`): first with traffic control
+  (`tc qdisc replace dev PORT clsact`, `tc filter add dev PORT egress protocol 802_3 pref 1 handle 0x5e6a matchall
+  action drop`), else with nftables (`table netdev segap`, a chain per port). segapd talks to the kernel itself, so
+  the full edition needs only kernel modules; lite runs `tc`. Every set is read back.
+
+  | OpenWrt | Kernel | In the default image | To install: full, launcher | To install: lite |
+  |---|---|---|---|---|
+  | 22.03 | 5.10 | neither | `kmod-sched-core` (59-62 KB) | `tc-tiny` (136-138 KB) and `kmod-sched-core` |
+  | 23.05 | 5.15 | neither | `kmod-sched-core` (65-66 KB) | `tc-tiny` (139-140 KB) and `kmod-sched-core` |
+  | 24.10 | 6.6 | nftables' egress (built into the kernel) | nothing | nothing |
+
+  (`sch_ingress`, `cls_matchall` and `act_gact` are all in `kmod-sched-core`; sizes of the .ipk for mips_24kc and
+  mipsel_24kc. Lists of 22.03.4, 22.03.7, 23.05.5 and 24.10.4; the 24.10 kernel's configuration is from its SDK for
+  ath79/nand.) GL's firmware for the GL-AR300M has `tc` and the modules, for its QoS.
+- **Not a dependency of the packages:** an upgrade must not fail because opkg can't fetch a package or a small flash
+  has no room for it. `install.sh` installs what is missing when it fits, as its last package: before an
+  upgrade it could take the flash the upgrade needs. Without it the network runs as before, and
+  SegAP never calls it separated: a warning in the status (LuCI, GL's page, the management server) names the network and the
+  package, the network has `notSeparated: true`, and LuCI's badge says so. Once the package is installed, the filter
+  is set within a minute, without a restart.
+- **Other programs' filters:** SegAP's has a handle of its own (0x5e6a). A preference another program uses is left to
+  it, and SegAP takes the next one; one that comes first and could let these frames through is reported. The clsact qdisc is never removed.
+- **When hostapd starts again** its ports are new and have no filter. Three things set it, whoever is first: segapd,
+  which the kernel tells of a new interface (`system.WatchLinks`; full edition), the hotplug script `30-segap`, by
+  itself, on every port that is there, before it calls segapd (in the background: procd runs one event after the other,
+  and a busy segapd would hold up the next port's), and `EnsurePorts` every 5 s, which also puts back a lost isolation or hairpin
+  setting, and a filter another program removed (at once where segapd set it with traffic control; within 30 s in lite and
+  with nftables, where looking takes a process). The first two don't wait for an apply that is still running. At boot,
+  when the Wi-Fi is up before segapd and there is no port map (`/tmp/segap/ports.json`), the hotplug script reads the
+  switch from the settings (port `v<n>` is their network n). It doesn't simply close every port: with the launcher an older
+  segapd may run from the storage, and it would never take the filter off.
+- **When it can't be set** it is tried again every 30 s, the filter alone and without log lines (one or two commands
+  per port; the network stays as it is).
+- **The open moment** between hostapd making a port and its filter, measured on the GL-AR300M (650 MHz MIPS, OpenWrt
+  22.03, kernel 5.10): 10-40 ms with the full edition's segapd running; 0.3-0.6 s in lite with 2 networks; up to 1.4 s with 8 ports
+  made at once while only the hotplug script is there (at boot, before segapd). A device was associated 0.15 s after its port was
+  made at the earliest, so in the last two cases a short moment stays open. In the tests two devices sent to each other all the
+  time through 15 restarts of the Wi-Fi with segapd running, 5 with lite and 8 with the script alone, and no frame came through. If the
+  events are missed: up to 5 s (15 s after a change of the Wi-Fi settings).
+- **Ways to have no such moment, not taken:** keeping the port down (hostapd brings its VLAN interfaces up itself, and
+  needs them up for the group key); starting with a decoy password and loading the real ones later (every start of
+  hostapd, netifd's own too, would leave the Wi-Fi unusable whenever segapd is late or down); nftables rules that wait
+  for an interface by name (only newer kernels keep a chain for an interface that isn't there: 6.18 does; those of
+  OpenWrt 22.03 to 24.10 don't).
+- **Not covered:** Wi-Fi chips whose firmware or hardware forwards between devices by itself (possible with ath10k,
+  ath11k and MediaTek's offload) would bypass any filter in the kernel. Tested on routers: the GL-AR300M (ath9k) with both
+  editions, and the GL-MT1300's 2.4 GHz radio (MT7615) with hostapd and the same tc filter by hand: the devices reach each other
+  without the filter and don't with it.
+
 ## Choices the spec left open (or that differ from it)
 
 | What | Why |
@@ -429,7 +495,7 @@ router's own subnets: gateway .1, DHCP .100-.200. Without the key, or with the b
 | No `interface=br-sg-<id>` in the dnsmasq drop-in unless dnsmasq already has an `interface=` list. | GL's dnsmasq has none: with `bind-dynamic` it serves every interface, and one `interface=` line would restrict it to that bridge and take DHCP and DNS away from the LAN. |
 | No `dhcp-authoritative` in the drop-in. | It is a global switch, already on in GL's config, and it can't be scoped to a range. Adding it would change the LAN's DHCP on routers that don't set it. |
 | `dhcp-host=<mac>,<ip>` without `set:sg-<id>`. | With the tag, a device with a fixed IP that joins another network would also get the first network's router option. |
-| VLAN ports get `isolated` when `devicesSeeEachOther` is off. | With both bands, a network has two ports (2.4 and 5 GHz) in its bridge. Hairpin off only stops traffic on one port, and `isolated` stops it between the two. |
+| VLAN ports get `isolated` and a filter when `devicesSeeEachOther` is off; hairpin is always off. | With both bands, a network has two ports (2.4 and 5 GHz) in its bridge: `isolated` stops traffic between the two, the filter what mac80211 forwards on one (see "Devices of one network kept apart"). Hairpin only sent every broadcast a second time. |
 | An extra rule per pinned group: pref 940+n `iif br-sg-<id> lookup main suppress_prefixlength 0`, before 960+n `lookup 61100+n`. | Otherwise the pinned table's default route would also catch traffic to the other SegAP networks and to the uplinks' own subnets. P2 uses 950+slot, so this stays clear of it. |
 | A rule per group: pref 890+n `to <its subnet> lookup main`. | Traffic to a group (replies to its clients, from the router and from the internet) stays on its bridge. Without it, a router whose own Tailscale accepts a tailnet route that covers the subnet (another SegAP sharing the same default 192.168.10.0/24) sends those replies into the tunnel: table 52 is looked up before main (rule 5270, 1370 on GL). On a GL-AXT1800 clients got a lease and nothing else. GL keeps its own LANs local the same way (pref 0). |
 | Uplink down and not strict: the pinned table is emptied and the lookup falls through to GL's rules. Strict: `unreachable default`. | |
@@ -545,7 +611,8 @@ P1:
 3. dnsmasq hands out leases on `br-sg-*` with the drop-in and no `interface=` line, and the LAN keeps its DHCP and DNS. Also check `dhcp-host` fixed IPs.
 4. `fw4 reload` keeps `table inet segap`. A device gets DHCP, DNS (if `dns1` is the gateway) and ping, but no LuCI or SSH. Check internet on/off, A→B reach with replies, and B→A blocked.
 5. Anti-spoof: a device with a static IP that isn't its lease (or a fixed IP) is dropped. The set follows the leases within 2 s (`nft list set inet segap ok_g1`).
-6. `devicesSeeEachOther` on/off, with two devices on the same band and with one on each band.
+6. `devicesSeeEachOther` on/off, with two devices on the same band and with one on each band (off: neither reaches the
+   other, also right after `wifi reload`; on: every broadcast arrives once).
 7. A group pinned to `wan` while GL's multi-WAN prefers `wwan`: traffic leaves by `wan`. Unplug `wan`: within 5 s the table empties (non-strict) or goes `unreachable` (strict).
 8. A rollback without confirm after 60 s, also across a reboot (`pending.json`). `segapd stop` leaves `uci show wireless`/`firewall`, `ip rule`, `nft list tables` and `/tmp/dnsmasq.d` as before.
 9. The radio options on radio0 when SegAP is its only user (channel, HT20/HT40, txpower), and their restore on stop.

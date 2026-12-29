@@ -438,8 +438,12 @@ function R:bridges()
 	end
 	for _, b in ipairs(self.p.bands) do
 		for _, a in ipairs(self.act) do
+			-- mac80211 forwards between the devices on one port by itself, whatever isolate says, and the bridge
+			-- between the bands: dropLocal stops the first, isolated the second. Hairpin is never on: it would only send
+			-- every broadcast a second time.
+			local apart = not a.g.devicesSeeEachOther
 			self.p.ports[#self.p.ports + 1] = { name = M.portName(b.band, a.n), bridge = M.bridgeName(a.g.id),
-				hairpin = a.g.devicesSeeEachOther, isolated = not a.g.devicesSeeEachOther }
+				hairpin = false, isolated = apart, dropLocal = apart }
 		end
 	end
 end

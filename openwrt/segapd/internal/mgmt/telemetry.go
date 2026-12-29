@@ -110,6 +110,8 @@ type RouterTel struct {
 	FlashFreeKB *int64      `json:"flashFreeKB"`
 	Storage     *StorageTel `json:"storage"`
 	Radios      []RadioTel  `json:"radios"`
+	// Warnings are the status page's (a network whose devices aren't kept apart, an access point that is down...).
+	Warnings []string `json:"warnings"`
 }
 
 // StorageTel is SegAP's storage.
@@ -176,6 +178,8 @@ const (
 	maxUplinks = 16
 	maxTs      = 16
 	maxSkipped = 64
+	// Of the status page's warnings, each of at most 600 characters.
+	maxWarnings = 16
 )
 
 // str is a clipped string, nil when empty.
@@ -312,7 +316,12 @@ func phonePart(in TelInputs) PhoneTel {
 }
 
 func routerPart(in TelInputs) *RouterTel {
-	r := &RouterTel{Radios: []RadioTel{}}
+	r := &RouterTel{Radios: []RadioTel{}, Warnings: []string{}}
+	for _, w := range in.Status.Warnings {
+		if len(r.Warnings) < maxWarnings {
+			r.Warnings = append(r.Warnings, clip(w, 600))
+		}
+	}
 	if in.UptimeS >= 0 {
 		r.UptimeS = i64(in.UptimeS)
 	}
