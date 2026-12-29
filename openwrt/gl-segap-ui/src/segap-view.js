@@ -310,7 +310,10 @@ module.exports = (function () {
       cards.push(h('gl-card', { props: { capitalize: false, title: 'Networks' } }, [
         table(['Network', 'Subnet', 'Devices', 'Internet', 'Tailscale node'], groups.map(function (g) {
           var ts = g.ts && g.ts.state ? pill(g.ts.state + (g.ts.ip ? ' · ' + g.ts.ip : ''), g.ts.state === 'Running' ? 'ok' : 'warn') : '-';
-          return [h('strong', g.name || g.id), g.subnet || '-', String(+g.clients || 0),
+          var name = h('strong', g.name || g.id);
+          /* its devices must not see each other, but the router can't keep them apart (the warning above says why) */
+          if (g.notSeparated) name = h('span', [name, ' ', pill('devices not separated', 'bad')]);
+          return [name, g.subnet || '-', String(+g.clients || 0),
             h('span', [(g.uplink || 'auto') + ' ', g.uplinkUp === false ? pill('down', 'bad') : (g.uplinkUp ? pill('up', 'ok') : '')]), ts];
         }), running ? 'No networks' : 'SegAP is stopped'),
         h('div', { 'class': 'row' }, [luci('networks', 'Edit networks and passwords')])

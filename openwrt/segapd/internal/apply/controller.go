@@ -114,6 +114,7 @@ func NewControllerWith(s system.System, p Paths, o Options, logf func(string, ..
 	c := &Controller{Sys: s, Paths: p, Logf: logf, firstSeen: map[string]float64{}, opt: o}
 	c.Engine = NewEngine(s, p, logf)
 	c.Engine.OS = o.Backend
+	c.Engine.backend() // set for good: PortAppeared asks for it beside everything else
 	c.Uptime = func() float64 {
 		data, err := s.ReadFile("/proc/uptime")
 		if err != nil {
@@ -932,7 +933,7 @@ func (c *Controller) Status() status.Status {
 	p := c.Engine.Applied()
 	in := status.Inputs{
 		Running: true, Error: c.lastErr, Pending: c.pending != nil, SysInfo: c.si,
-		FDB: map[string]string{}, BridgeUp: map[string]bool{},
+		FDB: map[string]string{}, BridgeUp: map[string]bool{}, Open: c.Engine.OpenBridges(),
 	}
 	if os := c.Engine.backend().Name(); os != "openwrt" {
 		in.Platform = os

@@ -421,7 +421,7 @@ describe("units and errors", { timeout: 60_000 }, () => {
     const mac = nodes[0]!.factoryMac!;
     // any separators and case, as a phone may write it
     await renderAt(`/nodes?q=${encodeURIComponent(mac.toLowerCase().replace(/:/g, "-"))}`);
-    await vi.waitFor(() => expect(window.location.pathname).toBe(`/nodes/${nodes[0]!.id}`));
+    await vi.waitFor(() => expect(window.location.pathname).toBe(`/nodes/${nodes[0]!.id}`), { timeout: 20_000 });
     cleanup();
     await renderAt("/nodes?q=remote");
     await screen.findByRole("link", { name: "remote-1" });

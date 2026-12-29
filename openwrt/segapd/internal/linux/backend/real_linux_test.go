@@ -1,16 +1,20 @@
 package backend
 
 import (
+	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -200,6 +204,28 @@ func all(t *testing.T) map[string]string {
 	return out
 }
 
+// frame sends one out of a port, with the protocol number of what mac80211 forwards by itself (1) or another, and says
+// whether it got through.
+func frame(t *testing.T, port string, proto uint16) bool {
+	t.Helper()
+	i, err := net.InterfaceByName(port)
+	if err != nil {
+		t.Error(err)
+		return false
+	}
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	to := &syscall.SockaddrLinklayer{Protocol: binary.NativeEndian.Uint16(binary.BigEndian.AppendUint16(nil, proto)), Ifindex: i.Index}
+	err = syscall.Sendto(fd, append([]byte{2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0}, make([]byte, 60)...), 0, to)
+	if err != nil && !errors.Is(err, syscall.ENOBUFS) { // a drop comes back as this
+		t.Error(err)
+	}
+	return err == nil
+}
+
 // TestReal needs root in a container of its own:
 //
 //	docker run --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt systempaths=unconfined debian:trixie, with hostapd,
@@ -220,10 +246,21 @@ func TestReal(t *testing.T) {
 	}
 	var l *Linux
 	var c *apply.Controller
+	var now atomic.Pointer[apply.Controller]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { // as daemon.Run does
+		_ = system.WatchLinks(ctx, func(dev string) {
+			if c := now.Load(); c != nil {
+				c.PortAppeared(dev)
+			}
+		})
+	}()
 	daemon := func() {
 		o := Options(b, 0, logf)
 		l = o.Backend.(*Linux)
 		c = apply.NewControllerWith(b, Paths(), o, logf)
+		now.Store(c)
 		c.Init()
 	}
 	daemon()
@@ -248,6 +285,17 @@ func TestReal(t *testing.T) {
 			}
 		}
 	}
+	// g1's devices see each other, g2's don't: by one rule, package wifi's.
+	apart := func(when string) {
+		t.Helper()
+		if !frame(t, "segap-5g-v1", 1) || frame(t, "segap-5g-v2", 1) || !frame(t, "segap-5g-v2", 0x0800) {
+			t.Errorf("%s: the wrong frames pass:\n%s", when, sh(t, "nft list ruleset"))
+		}
+		if out := sh(t, "tc qdisc show; tc filter show dev segap-5g-v2 egress; nft list tables"); strings.Contains(out, "clsact") || strings.Contains(out, "matchall") ||
+			strings.Contains(out, "netdev segap") {
+			t.Errorf("%s: the engine set a filter as well:\n%s", when, out)
+		}
+	}
 	fixed := `"staticLeases":[{"mac":"02:00:00:00:0a:01","groupId":"g1","ip":"192.168.10.20","label":""}],`
 	res := in(cfg(fixed+only5, g1, g2))
 	has("the ruleset", sh(t, "nft list ruleset"), "table inet sgfw", "table inet segap", "table netdev sgap", "192.168.10.20")
@@ -264,6 +312,8 @@ func TestReal(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	apart("after the start")
+
 	// Somebody empties the ruleset: nft monitor tells it, and everything is back in the next tick or two.
 	run(6)
 	if l.watch.nftPid == 0 {
@@ -272,6 +322,7 @@ func TestReal(t *testing.T) {
 	sh(t, "nft flush ruleset")
 	run(2)
 	has("the ruleset after a flush", sh(t, "nft list ruleset"), "table inet sgfw", "table inet segap", "table netdev sgap", "192.168.10.20")
+	apart("after a flush")
 
 	// segapd is killed; the next one takes over.
 	pid := b.units["segap-hostapd@5g.service"].Process.Pid
@@ -280,6 +331,15 @@ func TestReal(t *testing.T) {
 	if u := b.units["segap-hostapd@5g.service"]; u == nil || u.Process.Pid != pid || !l.APs.State("segap-5g").Up || !c.Running() {
 		t.Error("not taken over")
 	}
+	apart("after a new segapd")
+	// hostapd is killed, and makes its ports anew.
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = b.units["segap-hostapd@5g.service"].Wait()
+	run(12)
+	if u := b.units["segap-hostapd@5g.service"]; u == nil || u.Process.Pid == pid || !l.APs.State("segap-5g").Up {
+		t.Error("hostapd wasn't started again")
+	}
+	apart("after a new hostapd")
 	run(60)
 	if id, _, _ := c.Pending(); id != "" {
 		run(100)

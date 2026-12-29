@@ -23,8 +23,8 @@ func (p *pi) complete(what string) {
 		}
 	}
 	for _, x := range pl.Ports {
-		if x.Isolated != (p.chains[x.Name] != "") {
-			p.t.Errorf("%s: %s: isolated %v, its rule: %q", what, x.Name, x.Isolated, p.chains[x.Name])
+		if x.DropLocal != (p.chains[x.Name] != "") {
+			p.t.Errorf("%s: %s: apart %v, its rule: %q", what, x.Name, x.DropLocal, p.chains[x.Name])
 		}
 	}
 }

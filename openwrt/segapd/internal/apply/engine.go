@@ -95,6 +95,7 @@ type Engine struct {
 	// ones, still up for a moment, must not be attached to the new bridges).
 	quietUntil time.Time
 	savedState string
+	ports      map[string]portState // the ports' filters (portfilter.go)
 	// The access policy's client sets (acl.go): their addresses as last put in place.
 	aclSig   string
 	aclAddrs map[string][]string
@@ -381,8 +382,16 @@ func (e *Engine) bridgeUp(b render.Bridge, oldAddr string, had bool) error {
 	return e.Sys.Exec("ip", "link", "set", "dev", b.Name, "up")
 }
 
-// AttachPort puts a VLAN port in its group's bridge with the group's port settings.
-func AttachPort(s system.System, p render.Port) error {
+// AttachPort puts a VLAN port in its group's bridge with the group's port settings, its filter first: its devices
+// reach each other as soon as they are connected, bridge or not. filter: why the filter isn't as it should be; the
+// port is attached all the same (the network works, and the status says that its devices aren't kept apart).
+func AttachPort(s system.System, p render.Port) (filter, err error) {
+	filter = setPortFilter(s, p.Name, p.DropLocal)
+	return filter, PlugPort(s, p)
+}
+
+// PlugPort is AttachPort without the filter, for a backend that keeps it itself (PortKeeper).
+func PlugPort(s system.System, p render.Port) error {
 	if err := s.Exec("ip", "link", "set", "dev", p.Name, "master", p.Bridge); err != nil {
 		return err
 	}
@@ -472,7 +481,10 @@ func (e *Engine) syncPorts(prev, n *render.Plan, newBridge, reloaded map[string]
 	have := e.presentDevs()
 	for _, p := range todo {
 		if have[p.Name] {
-			if err := AttachPort(e.Sys, p); err != nil {
+			// Gone or made anew in the middle (hostapd restarted by itself): no fault of this apply. The hotplug script
+			// and EnsurePorts see to the next one.
+			idx := e.ifindex(p.Name)
+			if err := e.attach(p); err != nil && e.ifindex(p.Name) == idx {
 				return err
 			}
 		}
@@ -498,7 +510,8 @@ func LoadPorts(s system.System, file string) []render.Port {
 	return ports
 }
 
-// EnsurePorts attaches VLAN ports that exist but aren't in their bridge (a missed hotplug event).
+// EnsurePorts puts right the VLAN ports that exist but aren't in their bridge (a missed hotplug event), or lost their
+// filter, isolation or hairpin setting.
 func (e *Engine) EnsurePorts() {
 	if e.applied == nil || len(e.applied.Ports) == 0 || time.Now().Before(e.quietUntil) {
 		return
@@ -517,12 +530,17 @@ func (e *Engine) EnsurePorts() {
 			}
 			members[p.Bridge] = m
 		}
-		if !members[p.Bridge][p.Name] {
-			if err := AttachPort(e.Sys, p); err != nil {
-				e.Logf("attach %s to %s: %v", p.Name, p.Bridge, err)
-			} else {
-				e.Logf("attached %s to %s", p.Name, p.Bridge)
+		member := members[p.Bridge][p.Name]
+		if member && e.brportRight(p) {
+			if e.keeper() == nil {
+				e.keepFilter(p)
 			}
+			continue
+		}
+		if err := e.attach(p); err != nil {
+			e.Logf("attach %s to %s: %v", p.Name, p.Bridge, err)
+		} else if !member {
+			e.Logf("attached %s to %s", p.Name, p.Bridge)
 		}
 	}
 }
@@ -880,8 +898,13 @@ func (e *Engine) Stop() error {
 	fail(os.StopFirewall(e))
 
 	// Own nft table.
-	if out, err := e.Sys.Query("nft", "list", "tables"); err != nil || strings.Contains(out, "inet segap") {
+	out, err := e.Sys.Query("nft", "list", "tables")
+	if err != nil || strings.Contains(out, "inet segap") {
 		fail(e.Run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap"))
+	}
+	// The ports' filters go with the ports; nftables' table for them stays.
+	if strings.Contains(out, "netdev "+nftPortTable) {
+		fail(e.Run([]string{"No such file"}, "nft", "delete", "table", "netdev", nftPortTable))
 	}
 	_ = e.Sys.Remove(e.Paths.NftFile)
 	_ = e.Sys.Remove(e.Paths.PortsFile)
@@ -892,6 +915,7 @@ func (e *Engine) Stop() error {
 	}
 	e.savedState = ""
 	e.applied = &render.Plan{}
+	e.ports = nil
 	e.leasesSig = ""
 	e.aclSig, e.aclAddrs = "", nil
 	if len(errs) > 0 {

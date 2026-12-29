@@ -52,7 +52,7 @@ type App struct {
 	HTTPPort int           // the local HTTP API's default port; 0: daemon.DefaultHTTPPort, below 0: off
 	// Release are the options of an upgrade from a release (nil: remoteup.Defaults).
 	Release func(s system.System, version string) remoteup.Options
-	// Platform and Caps are what the management agent says of the device.
+	// Platform and Caps are what the management agent says of the device (no Platform: this is a router).
 	Platform func(s system.System, c *apply.Controller) *mgmt.Platform
 	Caps     []string
 	// Host adds to what the management server's requests act on (nil: h as it is).
@@ -471,7 +471,11 @@ func (a *App) cmdHotplug() int {
 	if os.Getenv("ACTION") != "add" || !strings.HasPrefix(dev, "segap-") || !strings.Contains(dev, "-v") {
 		return 0
 	}
+	if a.Platform != nil {
+		return 0 // only a router's hotplug script calls this: elsewhere package linux/wifi has the ports
+	}
 	s := system.Real{Timeout: 10 * time.Second}
+	_ = apply.FilterNewPort(s, a.Paths.PortsFile, dev) // also at boot, before there is a port map
 	for _, p := range apply.LoadPorts(s, a.Paths.PortsFile) {
 		if p.Name != dev {
 			continue
@@ -479,7 +483,11 @@ func (a *App) cmdHotplug() int {
 		if !system.Exists(s, "/sys/class/net/"+p.Bridge) {
 			return 0 // SegAP isn't running; the daemon attaches it when it starts
 		}
-		if err := apply.AttachPort(s, p); err != nil {
+		filter, err := apply.AttachPort(s, p)
+		if err == nil {
+			err = filter
+		}
+		if err != nil {
 			_ = exec.Command("logger", "-t", "segapd", "hotplug: "+err.Error()).Run()
 			return 1
 		}

@@ -43,6 +43,10 @@ type System interface {
 	SpawnLow(argv ...string) (int, error)
 	// Readlink is a symlink's target (/sys/class/net/<dev> -> its device path).
 	Readlink(path string) (string, error)
+	// TcDrop reports whether SegAP's filter against forwarding between devices is on the interface dev (tcdrop.go).
+	TcDrop(dev string) (bool, error)
+	// SetTcDrop puts that filter on dev, or takes it off. ErrNoTc: the kernel can't.
+	SetTcDrop(dev string, on bool) error
 }
 
 // Real runs on the router.
@@ -329,6 +333,11 @@ func (l Logged) SpawnLow(argv ...string) (int, error) {
 func (l Logged) Spawn(argv ...string) (int, error) {
 	l.Logf("run: %s &", ShellLine(argv))
 	return l.System.Spawn(argv...)
+}
+
+func (l Logged) SetTcDrop(dev string, on bool) error {
+	l.Logf("filter against forwarding between devices on %s: %v", dev, on)
+	return l.System.SetTcDrop(dev, on)
 }
 
 func (l Logged) WriteFile(path string, data []byte) error {

@@ -247,6 +247,8 @@ func (m *Manager) advance(a *ap) (up bool, err error) {
 				return false, err
 			}
 			a.lateChains = true
+		} else if len(m.wantsEgress(a.ifname, a.ports)) > 0 {
+			m.early.Store(true)
 		}
 		if err := m.startUnit(a.unit()); err != nil {
 			return false, err
@@ -257,7 +259,7 @@ func (m *Manager) advance(a *ap) (up bool, err error) {
 
 	// hostapd makes its ports before it is up: they get their settings before a device can join.
 	m.fixPorts(a, true)
-	if have := m.devs(); a.lateChains && !slices.ContainsFunc(m.wantsEgress(a), func(n string) bool { return !have[n] }) {
+	if have := m.devs(); a.lateChains && !slices.ContainsFunc(m.wantsEgress(a.ifname, a.ports), func(n string) bool { return !have[n] }) {
 		if err := m.keepEgress(a); err != nil {
 			return false, err
 		}

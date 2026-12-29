@@ -69,6 +69,8 @@ export interface RouterInfo {
   flashFreeKB: number | null;
   storage: { path: string; freeMB: number | null } | null;
   radios: RouterRadio[];
+  /** Its status page's warnings (none from older versions). */
+  warnings: string[];
 }
 
 export interface RouterUplink {
@@ -252,6 +254,7 @@ function parseRouter(r: Record<string, unknown> | null): RouterInfo | null {
     radios: arr(r, "radios")
       .filter(isObj)
       .map((x) => ({ name: str(x, "name") ?? "?", band: strOf(x, "band"), channel: num(x, "channel"), sharedWithUplink: bool(x, "sharedWithUplink"), up: bool(x, "up") })),
+    warnings: arr(r, "warnings").filter((x): x is string => typeof x === "string" && x !== ""),
   };
 }
 

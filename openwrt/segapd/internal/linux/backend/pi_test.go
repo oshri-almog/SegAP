@@ -595,13 +595,13 @@ func (p *pi) check() {
 
 func (p *pi) wantsApart(port string) bool {
 	var list []struct {
-		Name     string
-		Isolated bool
+		Name      string
+		DropLocal bool
 	}
 	_ = json.Unmarshal(p.f.Files["/run/segap/ports.json"], &list)
 	for _, x := range list {
 		if x.Name == port {
-			return x.Isolated
+			return x.DropLocal
 		}
 	}
 	return false
@@ -660,6 +660,17 @@ func (p *pi) Readlink(path string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.f.Readlink(path)
+}
+
+// The engine's way for a router: package wifi's chains are enough here.
+func (p *pi) TcDrop(dev string) (bool, error) {
+	p.t.Errorf("the engine looks for a filter of its own on %s", dev)
+	return false, nil
+}
+
+func (p *pi) SetTcDrop(dev string, _ bool) error {
+	p.t.Errorf("a second filter on %s", dev)
+	return nil
 }
 
 func (p *pi) MkdirAll(string) error { return nil }

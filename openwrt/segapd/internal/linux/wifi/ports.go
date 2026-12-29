@@ -81,7 +81,7 @@ func (m *Manager) fixPorts(a *ap, attach bool) {
 		if in == p.Bridge && m.read(brport+"hairpin_mode") == bit(p.Hairpin) && m.read(brport+"isolated") == bit(p.Isolated) {
 			continue
 		}
-		if err := apply.AttachPort(m.Sys, p); err != nil {
+		if err := apply.PlugPort(m.Sys, p); err != nil {
 			bad = p.Name + ": " + err.Error()
 			continue
 		}

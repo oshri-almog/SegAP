@@ -65,7 +65,7 @@ func TestStartAndStop(t *testing.T) {
 		t.Errorf("MAC %s", mac)
 	}
 	for f, v := range map[string]string{
-		"/sys/class/net/segap-5g-v1/brport/hairpin_mode": "1", "/sys/class/net/segap-5g-v1/brport/isolated": "0",
+		"/sys/class/net/segap-5g-v1/brport/hairpin_mode": "0", "/sys/class/net/segap-5g-v1/brport/isolated": "0",
 		"/sys/class/net/segap-5g-v2/brport/hairpin_mode": "0", "/sys/class/net/segap-5g-v2/brport/isolated": "1",
 		"/proc/sys/net/ipv6/conf/segap-5g/disable_ipv6": "1",
 	} {
@@ -474,9 +474,9 @@ func TestPorts(t *testing.T) {
 	w := newWorld(t)
 	h := up(t, w)
 	hairpin := "/sys/class/net/segap-5g-v1/brport/hairpin_mode"
-	w.file(hairpin, "0")
+	w.file(hairpin, "1")
 	h.join(devA, 1, pwA)
-	eventually(t, "the port is put right after the event", func() bool { return w.get(hairpin) == "1" })
+	eventually(t, "the port is put right after the event", func() bool { return w.get(hairpin) == "0" })
 
 	set := func(link string) {
 		w.mu.Lock()

@@ -7,24 +7,30 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 )
 
 // ap_isolate=1 doesn't keep the devices of one VLAN apart: mac80211 has the flag on the access point, not on its
 // AP/VLAN interfaces, and there it passes frames from one device to the other itself, below the bridge. Only these frames
-// carry the protocol number 0x0001 when they go out, so a rule on the port's way out stops them. A network whose devices
-// may not see each other gets one chain, named like its port. In single mode the flag works, and there is none.
+// carry the protocol number 0x0001 when they go out, so a rule on the port's way out stops them. Which ports need it the
+// plan says (render.Port.DropLocal); each gets one chain, named like the port. In single mode the flag works, and there is
+// none.
 //
 // Newer kernels (6.18) take a chain for a port that isn't there yet, and it goes on working when hostapd makes the port
 // anew: then it is loaded before hostapd starts. Others refuse it, and lose it together with the port: then it is loaded
-// as soon as the port is there. Without it the access point doesn't stay up.
+// as soon as the kernel announces the port. Without it the access point doesn't stay up.
+//
+// The engine does the same for a router (apply/portfilter.go), with traffic control first and a warning where nothing
+// works, as hostapd isn't its own there. Here it leaves the ports to this package (apply.PortKeeper), so nothing is set
+// twice; the chain itself is written in one place (apply.NftDropChain).
 const egressTable = "sgap"
 
-// isolatedPorts are the names of the ports that need the chain.
-func isolatedPorts(ifname string, ports []render.Port) []string {
+// apartPorts are the names of the ports that need the chain.
+func apartPorts(ifname string, ports []render.Port) []string {
 	var out []string
 	for _, p := range ports {
-		if p.Isolated && strings.HasPrefix(p.Name, ifname+"-v") {
+		if p.DropLocal && strings.HasPrefix(p.Name, ifname+"-v") {
 			out = append(out, p.Name)
 		}
 	}
@@ -34,21 +40,21 @@ func isolatedPorts(ifname string, ports []render.Port) []string {
 
 // wantsEgress are the ports of the plan hostapd runs with, with the settings of now: a network that stays can have
 // changed whether its devices see each other.
-func (m *Manager) wantsEgress(a *ap) []string {
-	ports := slices.Clone(a.ports)
-	for _, p := range m.wantedPorts(a.ifname) {
+func (m *Manager) wantsEgress(ifname string, running []render.Port) []string {
+	ports := slices.Clone(running)
+	for _, p := range m.wantedPorts(ifname) {
 		for i, old := range ports {
 			if p.Name == old.Name && p.Bridge == old.Bridge {
 				ports[i] = p
 			}
 		}
 	}
-	return isolatedPorts(a.ifname, ports)
+	return apartPorts(ifname, ports)
 }
 
 // keepEgress makes the access point's chains as they have to be, and proves it by reading them back.
 func (m *Manager) keepEgress(a *ap) error {
-	want := m.wantsEgress(a)
+	want := m.wantsEgress(a.ifname, a.ports)
 	if len(want) == 0 && a.noChains {
 		return nil // nothing to look at every few seconds
 	}
@@ -63,16 +69,7 @@ func (m *Manager) keepEgress(a *ap) error {
 	if a.phase == phUp {
 		m.Logf("%s: the rules that keep devices apart are gone or changed: setting them again", a.ifname)
 	}
-	var b strings.Builder
-	b.WriteString("add table netdev " + egressTable + "\n")
-	for _, n := range extra {
-		fmt.Fprintf(&b, "destroy chain netdev %s %s\n", egressTable, n)
-	}
-	for _, n := range bad {
-		fmt.Fprintf(&b, "destroy chain netdev %[1]s %[2]s\nadd chain netdev %[1]s %[2]s { type filter hook egress device \"%[2]s\" priority 0; policy accept; }\n"+
-			"add rule netdev %[1]s %[2]s meta protocol 0x0001 drop\n", egressTable, n)
-	}
-	if err := m.Sys.ExecInput(b.String(), "nft", "-f", "-"); err != nil {
+	if err := m.Sys.ExecInput(egressText(bad, extra), "nft", "-f", "-"); err != nil {
 		return fmt.Errorf("the rules that keep the devices of a network apart can't be set: %w", err)
 	}
 	if have, _, err = m.egressChains(); err != nil {
@@ -82,6 +79,56 @@ func (m *Manager) keepEgress(a *ap) error {
 		return fmt.Errorf("the rules that keep the devices of a network apart aren't there after they were set (%s)", strings.Join(bad, ", "))
 	}
 	return nil
+}
+
+// egressText is the transaction that makes the chains bad anew and removes extra.
+func egressText(bad, extra []string) string {
+	var b strings.Builder
+	b.WriteString("add table netdev " + egressTable + "\n")
+	for _, n := range extra {
+		fmt.Fprintf(&b, "destroy chain netdev %s %s\n", egressTable, n)
+	}
+	for _, n := range bad {
+		chain, rule := apply.NftDropChain(egressTable, n)
+		fmt.Fprintf(&b, "destroy chain netdev %s %s\n%s%s", egressTable, n, chain, rule)
+	}
+	return b.String()
+}
+
+// PortAppeared: the kernel has just announced the interface dev. Where it keeps the chains of ports that aren't there, they
+// are in force already. Elsewhere every port that is there gets its chain now, and not at the next look, which can be 200 ms
+// after hostapd let the first device in, or 5 seconds after somebody else started hostapd again. It doesn't wait for a Start
+// that is going on. What fails here is tried again, and judged, by keepEgress.
+func (m *Manager) PortAppeared(dev string) {
+	if m.early.Load() || !apply.IsVlanPort(dev) {
+		return
+	}
+	for _, a := range m.list() {
+		if !strings.HasPrefix(dev, a.ifname+"-v") {
+			continue
+		}
+		a.mu.Lock()
+		running := a.ports
+		a.mu.Unlock()
+		want := m.wantsEgress(a.ifname, running)
+		if !slices.Contains(want, dev) {
+			return
+		}
+		m.nft.Lock()
+		defer m.nft.Unlock()
+		// The ports are looked at under the lock: takeDown removes them before it removes the chains, so none stays behind.
+		there := m.devs()
+		want = slices.DeleteFunc(want, func(n string) bool { return !there[n] })
+		have, _, _ := m.egressChains()
+		bad, _ := egressDiff(a.ifname, want, have)
+		if len(bad) == 0 {
+			return
+		}
+		if err := m.Sys.ExecInput(egressText(bad, nil), "nft", "-f", "-"); err != nil && !noPortYet(err) {
+			m.Logf("%s: the rule that keeps its devices apart: %v", dev, err)
+		}
+		return
+	}
 }
 
 // egressDiff compares the chains of the access point ifname: bad are missing or not as they should be.

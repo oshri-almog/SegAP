@@ -66,6 +66,14 @@ type Backend interface {
 	Stations(e *Engine, p *render.Plan) Stations
 }
 
+// PortKeeper is a Backend that keeps the devices of a port with render.Port.DropLocal apart by itself. The engine then sets
+// no filter on any port, takes none off, and has nothing to say about it (portfilter.go). For every other backend it does.
+type PortKeeper interface {
+	// PortAppeared: the kernel has just announced the interface dev, any one. It runs beside everything else, also in the
+	// middle of an apply.
+	PortAppeared(dev string)
+}
+
 // Verdict is what the backend asks of the controller. It never acts on the config itself.
 type Verdict struct {
 	// "" | "rollback" | "stop" | "rerender". The guard can always say "rollback": the controller knows whether there

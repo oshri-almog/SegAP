@@ -98,13 +98,14 @@ async function main() {
 		};
 		await visit('status', 'SegAP: Status');
 		await expectText('lite status', ['Edition', 'SegAP lite', 'SegAP lite has no Tailscale node per network',
-			"Access to the tailnet through the router's own Tailscale: Home", 'Home', 'br-sg-g1']);
+			"Access to the tailnet through the router's own Tailscale: Home", 'Home', 'br-sg-g1',
+			'Guest: its devices are not kept apart', 'Install the package tc-tiny']);
 		await absent('lite status', ['New login link', 'QR code', 'Network Home', 'Install Tailscale', 'segap-home']);
 		await shot('lite-status');
 		await sleep(6000);
 		noErrors('lite status after a 5 s refresh');
 		await visit('networks', 'SegAP: Networks');
-		await expectText('lite networks', ['exit node: not in SegAP lite', 'sharing: not in SegAP lite', 'tailnet']);
+		await expectText('lite networks', ['exit node: not in SegAP lite', 'sharing: not in SegAP lite', 'tailnet', 'devices NOT separated']);
 		await click('Edit', '#view table tr:nth-child(2)');
 		await page.waitForFunction(() => document.body.classList.contains('modal-overlay-active'));
 		await sleep(1500);

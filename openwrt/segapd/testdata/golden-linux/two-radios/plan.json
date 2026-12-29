@@ -47,25 +47,29 @@
       "name": "segap-2g-v1",
       "bridge": "br-sg-g1",
       "hairpin": false,
-      "isolated": false
+      "isolated": false,
+      "dropLocal": false
     },
     {
       "name": "segap-2g-v2",
       "bridge": "br-sg-g2",
       "hairpin": false,
-      "isolated": true
+      "isolated": true,
+      "dropLocal": true
     },
     {
       "name": "segap-5g-v1",
       "bridge": "br-sg-g1",
       "hairpin": false,
-      "isolated": false
+      "isolated": false,
+      "dropLocal": false
     },
     {
       "name": "segap-5g-v2",
       "bridge": "br-sg-g2",
       "hairpin": false,
-      "isolated": true
+      "isolated": true,
+      "dropLocal": true
     }
   ],
   "rules": [

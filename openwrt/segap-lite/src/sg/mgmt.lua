@@ -634,8 +634,12 @@ function M.buildTel(inp)
 				{ "up", not x.disabled } })
 		end
 	end
+	local warnings = json.arr() -- the status page's
+	for i, w in ipairs(st.warnings or {}) do
+		if i <= 16 then warnings[i] = clip(w, 600) end
+	end
 	local router = json.obj({ { "uptimeS", inp.uptimeS or null }, { "memAvailMB", inp.memMB or null }, { "flashFreeKB", inp.flashKB or null },
-		{ "storage", null }, { "radios", radios } })
+		{ "storage", null }, { "radios", radios }, { "warnings", warnings } })
 	local uplinks = json.arr()
 	for _, i in ipairs(inp.ifaces or {}) do
 		if #uplinks >= 16 then break end

@@ -70,17 +70,17 @@ func TestTheRulesThatKeepDevicesApart(t *testing.T) {
 func TestTheRulesFollowThePortMap(t *testing.T) {
 	w := newWorld(t)
 	up(t, w)
-	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1", Isolated: true}, render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2", Hairpin: true})
+	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1", Isolated: true, DropLocal: true}, render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2"})
 	if err := w.m.SyncRules(); err != nil || w.table() != "segap-5g-v1" {
 		t.Errorf("%s, %v", w.table(), err)
 	}
 	// The next plan's number 1 is another network: until hostapd is started for it, the old network's setting counts.
-	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g2", Hairpin: true})
+	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g2"})
 	if err := w.m.SyncRules(); err != nil || w.table() != "segap-5g-v2" {
 		t.Errorf("%s, %v", w.table(), err)
 	}
 	// Nobody is to be kept apart: no chain, and no look at the table every 5 seconds.
-	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1", Hairpin: true}, render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2", Hairpin: true})
+	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1"}, render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2"})
 	w.run(6)
 	if w.table() != "" {
 		t.Errorf("%q", w.table())
@@ -264,5 +264,70 @@ func TestParseEgress(t *testing.T) {
 	}
 	if _, err := parseEgress("table netdev sgap {"); err == nil {
 		t.Error("not JSON")
+	}
+}
+
+// A kernel that loses the chain with the port: hostapd is started again by somebody else, or a Start is going on (which
+// holds the access point). The port gets its chain when the kernel announces it, not at the next look.
+func TestAnAnnouncedPortGetsItsRuleAtOnce(t *testing.T) {
+	w := newWorld(t)
+	w.oldKernel = true
+	up(t, w)
+	anew := func(names ...string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, n := range names {
+			w.delDev(n)
+			w.addDev(n, "phy1", "06:00:00:00:00:99")
+		}
+	}
+	anew("segap-5g-v1", "segap-5g-v2")
+	if w.table() != "" {
+		t.Fatalf("the chain didn't go with the port: %q", w.table())
+	}
+	a := w.m.get("segap-5g", false)
+	a.op.Lock()
+	for _, n := range []string{"wlan1", "segap-5g", "segap-2g-v2", "segap-5g-v1"} {
+		w.m.PortAppeared(n)
+	}
+	if w.table() != "" {
+		t.Errorf("a rule for a port that needs none: %q", w.table())
+	}
+	w.m.PortAppeared("segap-5g-v2")
+	a.op.Unlock()
+	if w.table() != "segap-5g-v2" || w.chains["segap-5g-v2"] != dropRule {
+		t.Errorf("not at once: %q", w.table())
+	}
+	text := w.nftText()
+	w.m.PortAppeared("segap-5g-v2")
+	w.run(6)
+	if w.nftText() != text {
+		t.Error("set twice")
+	}
+	// The announcement of a port that is gone by now leaves nothing behind.
+	if err := w.m.Stop("segap-5g"); err != nil {
+		t.Fatal(err)
+	}
+	w.m.PortAppeared("segap-5g-v2")
+	if w.table() != "none" {
+		t.Errorf("after Stop: %q", w.table())
+	}
+}
+
+// A kernel that keeps the chains needs nothing at that moment.
+func TestAnAnnouncedPortThatHasItsRuleAlready(t *testing.T) {
+	w := newWorld(t)
+	up(t, w)
+	asked := 0
+	w.mu.Lock()
+	w.f.OnQuery = func(argv []string) (string, bool) {
+		if argv[0] == "nft" {
+			asked++
+		}
+		return w.query(argv)
+	}
+	w.mu.Unlock()
+	if w.m.PortAppeared("segap-5g-v2"); asked != 0 {
+		t.Error("nft was asked, which takes its time on a small board")
 	}
 }

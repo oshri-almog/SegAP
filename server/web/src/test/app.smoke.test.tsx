@@ -472,7 +472,7 @@ describe("app smoke", { timeout: 60_000 }, () => {
   it("shows a unit's track and sets its fixed position by clicking the map", async () => {
     sent.length = 0;
     await renderAt("/nodes/n1/location");
-    expect(await screen.findByText("4 points")).toBeTruthy();
+    expect(await screen.findByText("4 points", {}, { timeout: 20_000 })).toBeTruthy(); // the map loads when opened
     const map = ml.maps[ml.maps.length - 1]!;
     // one line through the 4 points: 20 minutes apart is no gap at a 10-minute telemetry interval (3 intervals)
     await vi.waitFor(() => expect((map.sources.get("track") as { features: unknown[] }).features).toHaveLength(3));

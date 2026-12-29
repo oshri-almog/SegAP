@@ -83,6 +83,15 @@ esac
 exec /bin/ubus "$@"
 EOF
 printf '#!/bin/sh\necho "wifi $*" >> /tmp/stub-calls.log\n' > /tmp/lite-stubs/wifi
+NFT=$(command -v nft)
+cat > /tmp/lite-stubs/nft <<EOF
+#!/bin/sh
+[ -e /tmp/no-egress ] || exec $NFT "\$@"
+[ "\$*" = "-f -" ] || exec $NFT "\$@"
+in=\$(cat)
+case "\$in" in *"hook egress"*) echo "Error: Could not process rule: Not supported" >&2; exit 1 ;; esac
+printf '%s\n' "\$in" | $NFT -f -
+EOF
 chmod 755 /tmp/lite-stubs/*
 cp /etc/init.d/dnsmasq /tmp/dnsmasq.init.orig 2>/dev/null
 printf '#!/bin/sh\necho "dnsmasq $*" >> /tmp/stub-calls.log\n' > /etc/init.d/dnsmasq
@@ -150,6 +159,49 @@ check "the dnsmasq drop-in (0644) and a dnsmasq restart" sh -c "grep -q 'dhcp-ra
 check "wifi reload radio0 only (radio1 carries the Wi-Fi uplink: left alone)" sh -c "grep -q '^wifi reload radio0' /tmp/stub-calls.log && ! grep -q 'wifi reload radio1' /tmp/stub-calls.log"
 check "no netifd reload, no ifup, no network restart" sh -c "! grep -q 'network reload\|ifup\|/etc/init.d/network' /tmp/stub-calls.log /tmp/segapd.log"
 check "pending.json until confirm; confirm keeps it" sh -c "[ -f /etc/segap/pending.json ] && /usr/sbin/segapd ctl confirm '{\"token\":\"$tok1\"}' | grep -q '\"ok\":true' && [ ! -f /etc/segap/pending.json ]"
+
+say "== devices of one network kept apart (a stand-in for hostapd's port, this kernel's filter)"
+event() { ACTION=add DEVICENAME=segap-2g-v$1 INTERFACE=segap-2g-v$1 sh -c '. /etc/hotplug.d/net/30-segap'; }
+port_up() { # segapd is called in the background: until it has attached the port
+	ip link add segap-2g-v$1 type dummy && event $1 || return 1
+	i=0; while [ ! -e /sys/class/net/br-sg-g$1/brif/segap-2g-v$1 ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+	sleep 1
+}
+filtered() { { tc filter show dev segap-2g-v$1 egress 2>/dev/null; nft list chain netdev segap segap-2g-v$1 2>/dev/null; } | grep -q drop; }
+port_is() { [ "$(cat /sys/class/net/segap-2g-v$1/brport/hairpin_mode)$(cat /sys/class/net/segap-2g-v$1/brport/isolated)" = "$2" ]; }
+if port_up 1 && port_up 2; then
+	if filtered 2 && port_is 2 01 && [ -e /sys/class/net/br-sg-g2/brif/segap-2g-v2 ]; then pass "Guest (off): filter, isolated, no hairpin, in its bridge"
+	else fail "Guest's port" "$(nft list table netdev segap; tail -n 20 /tmp/segapd.log)"; fi
+	if ! filtered 1 && port_is 1 00; then pass "Home (on): no filter, not isolated, no hairpin"; else fail "Home's port" "$(tail -n 20 /tmp/segapd.log)"; fi
+	check "no warning about it" sh -c "! /usr/sbin/segapd ctl status | grep -q 'not kept apart'"
+	ip link del segap-2g-v2 && port_up 2
+	if filtered 2 && port_is 2 01; then pass "a new port after a restart of hostapd: the filter again"; else fail "the new port" "$(tail -n 20 /tmp/segapd.log)"; fi
+	ip link del segap-2g-v1; ip link del segap-2g-v2
+	# segapd is busy (an apply), and a port's event comes before the others': the filter waits for neither.
+	kill -STOP "$DPID"
+	ip link add segap-2g-v1 type dummy; ip link add segap-2g-v2 type dummy
+	t0=$(cut -d. -f1 /proc/uptime); event 1; t1=$(cut -d. -f1 /proc/uptime)
+	if [ $((t1 - t0)) -le 3 ] && filtered 2 && ! filtered 1; then pass "a busy segapd: one event filters every port that needs it, and doesn't wait"
+	else fail "one event, a busy segapd" "after $((t1 - t0)) s: $(nft list table netdev segap)"; fi
+	kill -CONT "$DPID"; sleep 1
+	ip link del segap-2g-v1; ip link del segap-2g-v2
+	# A plain OpenWrt 22.03: no tc, and a kernel without nftables' egress (a stand-in for nft that says so).
+	touch /tmp/no-egress
+	ip link add segap-2g-v2 type dummy
+	i=0
+	while ! /usr/sbin/segapd ctl status | grep -q 'not kept apart' && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+	if command -v tc >/dev/null; then say "  SKIP  without tc: it is installed here"
+	else check "without tc the network runs, and the status names the network and the package" sh -c \
+		"[ -e /sys/class/net/br-sg-g2/brif/segap-2g-v2 ] && /usr/sbin/segapd ctl status | grep -q 'Guest: its devices are not kept apart.*opkg install tc-tiny' && /usr/sbin/segapd ctl status | grep -q '\"notSeparated\":true' || { /usr/sbin/segapd ctl status; tail -n 20 /tmp/segapd.log; false; }"
+	fi
+	rm -f /tmp/no-egress
+	i=0
+	while /usr/sbin/segapd ctl status | grep -q 'not kept apart' && [ $i -lt 45 ]; do sleep 1; i=$((i + 1)); done
+	if filtered 2; then pass "once it is possible the filter is set and the warning goes (after $i s)"; else fail "the retry" "$(tail -n 20 /tmp/segapd.log)"; fi
+	ip link del segap-2g-v2
+else
+	fail "dummy ports"
+fi
 RSS1=$(grep VmRSS /proc/$DPID/status | awk '{print $2}')
 # A second apply (SSID and network 2 pinned to wan) with a 4 s rollback, not confirmed.
 printf '%s' "$cfg1" | sed 's/"ssid": *"SegAP", *"staticLeases"/"ssid":"Changed","staticLeases"/' > /tmp/cfg2.json

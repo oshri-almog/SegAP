@@ -68,7 +68,10 @@ type Linux struct {
 	refused string   // why systemd-networkd can't get SegAP's settings
 }
 
-var _ apply.Backend = (*Linux)(nil)
+var (
+	_ apply.Backend    = (*Linux)(nil)
+	_ apply.PortKeeper = (*Linux)(nil)
+)
 
 // New makes the backend.
 func New(s system.System, logf func(string, ...any)) *Linux {
@@ -148,6 +151,10 @@ func Options(s system.System, guiPort int, logf func(string, ...any)) apply.Opti
 }
 
 func (*Linux) Name() string { return "linux" }
+
+// PortAppeared: package wifi keeps the devices of a network apart (its egress.go). This is the one call that doesn't wait
+// for the others.
+func (l *Linux) PortAppeared(dev string) { l.APs.PortAppeared(dev) }
 
 // ---------------------------------------------------------------- the platform's own settings
 
