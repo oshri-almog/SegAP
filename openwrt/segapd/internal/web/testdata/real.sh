@@ -75,7 +75,8 @@ is "the visitor gets the page" "$($V curl -sk -o /tmp/index -w '%{http_code}' $U
 has "it is the GUI" "$(cat /tmp/index)" 'id="root"'
 is "programs on the device, by its address" "$(curl -sk -o /dev/null -w '%{http_code}' https://$OWN:8443/)" 200
 closed() { # what, namespace, address
-	ip netns exec "$2" tcpdump -i p0 -nn -w "/tmp/$2.pcap" "tcp port 8443" >/dev/null 2>&1 &
+	rm -f "/tmp/$2.pcap" # tcpdump's own user made it: a second one could not write to it
+	ip netns exec "$2" tcpdump -U -i p0 -nn -w "/tmp/$2.pcap" "tcp port 8443" >/dev/null 2>&1 &
 	T=$!
 	sleep 1
 	c=$(ip netns exec "$2" curl -sk -m 5 -o /dev/null -w '%{http_code} %{exitcode}' "https://$3:8443/")
@@ -85,6 +86,7 @@ closed() { # what, namespace, address
 	# What came back: only packets that refuse, no handshake and no data.
 	back=$(tcpdump -nn -r "/tmp/$2.pcap" "src host $3" 2>/dev/null)
 	is "$1: refused" "$c" "000 7"
+	[ -n "$(tcpdump -nn -r "/tmp/$2.pcap" "dst host $3" 2>/dev/null)" ] && ok "$1: the question was recorded" || bad "$1: nothing was recorded"
 	if [ -n "$back" ] && ! echo "$back" | grep -qv 'Flags \[R'; then ok "$1: nothing but a reset came back"; else bad "$1: '$back'"; fi
 }
 closed "a SegAP network, its own gateway" guest 10.77.1.1
