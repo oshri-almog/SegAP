@@ -40,6 +40,14 @@ shadow() { getent shadow segapduser | cut -d: -f"$1"; }
 apt-get -s install -o APT::Install-Recommends=true "$D" 2>&1 | grep '^Inst' | grep -v '^Inst segap ' > /tmp/more
 is "with its recommendations it brings no other network service" "$(cat /tmp/more)" ""
 
+echo "== every program segapd calls comes with a package it depends on"
+depends=" $(dpkg-deb -f "$D" Depends | tr -d ,) "
+for p in hostapd dnsmasq nft ip ss iw udhcpc conntrack ping kill modprobe journalctl systemctl udevadm chpasswd; do
+	f=$(type -P $p) || { bad "$p isn't there"; continue; }
+	owner=$(dpkg -S "$f" "$(readlink -f "$f")" 2>/dev/null | head -n 1 | cut -d: -f1)
+	case $depends in *" $owner "*) ok "$p: $owner" ;; *) bad "$p: '$owner' is no dependency" ;; esac
+done
+
 echo "== a first installation (with a stand-in for systemctl)"
 fake_systemd
 mkdir -p /etc/NetworkManager/conf.d /etc/udev/rules.d # as on a Pi
