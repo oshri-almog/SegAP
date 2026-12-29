@@ -55,6 +55,8 @@ type App struct {
 	// Platform and Caps are what the management agent says of the device.
 	Platform func(s system.System, c *apply.Controller) *mgmt.Platform
 	Caps     []string
+	// Host adds to what the management server's requests act on (nil: h as it is).
+	Host func(h *mgmt.RouterHost, logf func(string, ...any)) mgmt.Host
 	// Extra makes the daemon's additional methods (daemon.Daemon.Extra).
 	Extra func(s system.System, c *apply.Controller) func(method string, p json.RawMessage) (any, bool, error)
 	// Web starts the web server, which works through d.Handle, and returns at once; it ends with ctx.
@@ -209,7 +211,11 @@ func (a *App) cmdRun(args []string) int {
 	if a.Platform != nil {
 		host.Platform = a.Platform(sys, ctl)
 	}
-	agent := &mgmt.Agent{Host: host, Sys: sys, Paths: a.mgmtPaths(), Logf: log.Logf, Version: a.Version, Node: ctl.Ts, Caps: a.Caps}
+	var agentHost mgmt.Host = host
+	if a.Host != nil {
+		agentHost = a.Host(host, log.Logf)
+	}
+	agent := &mgmt.Agent{Host: agentHost, Sys: sys, Paths: a.mgmtPaths(), Logf: log.Logf, Version: a.Version, Node: ctl.Ts, Caps: a.Caps}
 	// Giving GL's tethering back restarts GL's Tailscale, which carries the management connection: the server is told.
 	ctl.Usb.OnHandBack = func() {
 		agent.Notify("router.reconnecting", map[string]any{"reason": "tethering", "expectedS": 60,

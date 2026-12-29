@@ -18,7 +18,7 @@ const (
 	fakeSalt = "fakeSaltfakeSalt"
 )
 
-var fakeHash = "$6$rounds=5000$" + fakeSalt + "$" + strings.Repeat("x", 86)
+var fakeHash = "$6$rounds=5000$" + fakeSalt + "$" + strings.Repeat("x", 85) + "/"
 
 // linuxHost is a Linux board: the fake router with SegAP's accounts.
 type linuxHost struct {
@@ -162,7 +162,7 @@ func TestLinuxPasswordFromTheServer(t *testing.T) {
 func TestLinuxPasswordArguments(t *testing.T) {
 	h := newLinuxHost()
 	c, _, _ := connect(t, h)
-	tail := strings.Repeat("x", 86)
+	tail := strings.Repeat("x", 85) + "/"
 	for name, over := range map[string]map[string]any{
 		"another user":  {"user": "root"},
 		"no hash":       {"hash": nil},
@@ -171,6 +171,7 @@ func TestLinuxPasswordArguments(t *testing.T) {
 		"no rounds":     {"hash": "$6$" + fakeSalt + "$" + tail},
 		"few rounds":    {"hash": "$6$rounds=4999$" + fakeSalt + "$" + tail},
 		"many rounds":   {"hash": "$6$rounds=200001$" + fakeSalt + "$" + tail},
+		"a wrong end":   {"hash": strings.TrimSuffix(fakeHash, "/") + "2"},
 		"a line break":  {"hash": fakeHash + "\n"},
 		"another line":  {"hash": fakeHash + "\nroot:x"},
 		"a colon":       {"hash": strings.Replace(fakeHash, "xx", ":x", 1)},

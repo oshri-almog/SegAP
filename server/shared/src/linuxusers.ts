@@ -113,8 +113,8 @@ export interface LinuxPasswdSetArgs {
   record: string;
   ifN: number;
 }
-/** What a board accepts as `hash`. */
-export const LINUX_HASH_RE = /^\$6\$rounds=[1-9][0-9]{3,5}\$[./0-9A-Za-z]{8,16}\$[./0-9A-Za-z]{86}$/;
+/** What a board accepts as `hash`; the last character holds two bits. */
+export const LINUX_HASH_RE = /^\$6\$rounds=[1-9][0-9]{3,5}\$[./0-9A-Za-z]{8,16}\$[./0-9A-Za-z]{85}[./01]$/;
 export const LINUX_HASH_ROUNDS = { min: 5_000, max: 200_000 } as const;
 
 /* ---------------------------------------------------------------- what the UI gets */

@@ -11,6 +11,8 @@ import (
 // Client asks the helper: segapd for its web page and the management server, and the USB console.
 type Client struct {
 	Path string // "": Socket
+	// Timeout is how long an answer may take (0: 2 minutes). After it a change may still be carried out.
+	Timeout time.Duration
 }
 
 // ErrNotRunning: nothing answers on the helper's socket, or it doesn't take this user.
@@ -51,13 +53,18 @@ func (c Client) call(action string, params, result any) error {
 	if err != nil {
 		return err
 	}
-	conn, err := net.DialTimeout("unix", path, 5*time.Second)
+	timeout := c.Timeout
+	if timeout <= 0 {
+		// A change checks the present password and sets the new one, maybe after somebody else's.
+		timeout = 2 * time.Minute
+	}
+	end := time.Now().Add(timeout)
+	conn, err := net.DialTimeout("unix", path, min(timeout, 5*time.Second))
 	if err != nil {
 		return ErrNotRunning
 	}
 	defer conn.Close()
-	// A change checks the present password and sets the new one, maybe after somebody else's.
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	_ = conn.SetDeadline(end)
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		return ErrNotRunning
 	}

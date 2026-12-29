@@ -49,11 +49,13 @@ It is part of the same program (`segapd root-helper`) and listens on `/run/segap
 | Give a radio or HaLow board to SegAP, or back | MAC or serial; the helper writes the NetworkManager and udev files itself |
 | Start, stop, kill, reset a unit | A name from a fixed list |
 | Tailscale node up or down | Network id; creates the namespace and starts the node's unit |
-| Reload a Wi-Fi adapter's driver; reset a hub port | Device, checked in sysfs |
+| Reload a Wi-Fi adapter's driver | Device, checked in sysfs. The helper itself refuses while another adapter uses the same driver, and after 3 times in 30 minutes |
 | Sockets with program names | None; the connection guard needs it |
 | `config.txt` line, reboot | None |
 | Upgrade | A version number; the helper downloads and checks the package itself |
 | Full teardown | None |
+
+Resetting a hub port is not on the list: on a Raspberry Pi it also took down the board's own cable, and it never cured an adapter.
 
 The seam in the code is a second `system.System`, plus direct calls where a function writes a file as root.
 
@@ -86,14 +88,14 @@ Both folders are root-owned and readable by all, since they hold no secrets. For
 ### 3.1 Creating them
 
 - The package creates `segapduser`; the server's package creates `segapmanaguser`. They share no group.
-- Shell `/usr/sbin/nologin`, password locked, and **account expired** (`usermod --expiredate 1`).
+- Shell `/usr/sbin/nologin`, password locked, and **account expired** (`usermod --expiredate 1970-01-02`, always as a step of its own: `useradd --system` leaves an expiry date out without a word).
 
-**Why expired:** it closes SSH (also keys and tunnels), `login` and `su` without touching the user's SSH settings.
+**Why expired:** it closes SSH (also keys and tunnels), `login` and `su` without touching the user's SSH settings. `su` refuses the account also when root calls it: root switches to it with `setpriv` or systemd's `User=`.
 
 - Debian's sshd includes `common-account`, which refuses expired accounts. OpenSSH then ends the connection for every login method **[S]**.
 - `unix_chkpwd` checks only the password and ignores the expiry **[S]**, so SegAP can still check it.
 - systemd's own `u!` account type uses the same idea **[S]**.
-- With `UsePAM no` in sshd this does not hold. The installer looks for that and only warns.
+- With `UsePAM no` sshd checks the expiry itself.
 
 ### 3.2 Who sets the password
 
@@ -219,16 +221,16 @@ Off by default: a tick box "Remember on this phone". It is encrypted with a key 
 ### 7.1 Principle
 
 - **The server makes the hash when it receives the password and forgets the plain text.** Format: SHA-512-crypt (`$6$`), written with Node's own crypto and tested against the published vectors, with a new salt for every board and user.
-- Start with 25,000 rounds. One hash took 190-300 ms on this PC, so it runs in a worker thread. To be measured on the MangoPi.
+- Start with 25,000 rounds. It runs in a worker thread; the times are in 12.23.
 - Debian's stronger format, yescrypt, is not in Node. Generated passwords have 80 random bits, so the weaker format does not matter for them.
-- **The hash is not in the enrollment answer.** An older agent would drop it silently, and whoever holds the code first gets the answer. It is delivered after the board's first connection.
+- **The hash is not in the enrollment answer.** An older agent would drop it silently. It is delivered after the board's first connection. This protects against old agents, not against a stolen code (12.10).
 
 ### 7.2 Protocol
 
 - **Capability `linux.passwd`:** the board announces it only if the helper runs, the owner's switch is on, and the server's address is HTTPS or on the board itself. Without it the server sends nothing.
-- **Report,** in `hello` and after a change: `linuxUsers: {segapduser: {state: "set"|"none"|"missing", n, by, at, op}}`. Never the hash. Today's server drops unknown fields **[S]**.
-- **Request `linux.passwd.set`** `{user, hash, op, ifN}` → the new report.
-- **`ifN` is the change number the server last saw.** If it no longer matches, the board refuses. This stops a replay, a restored old database and a lost race, without relying on the board's clock.
+- **Report,** in `hello` and after a change: `linuxUsers: {record, segapduser: {state: "set"|"none"|"missing", n, by, at, op, refused}, segapmanaguser: {…}}`. Never the hash. Today's server drops unknown fields **[S]**.
+- **Request `linux.passwd.set`** `{user, hash, op, record, ifN}` → the new report. The helper gets the same as `record` and `n`.
+- **`record` and `ifN` are the board's record and the change number the server last saw.** If one no longer matches, the board refuses. This stops a replay, a restored old database and a lost race, without relying on the board's clock.
 - **`op`** tells after a lost answer whether the request arrived.
 
 ### 7.3 Storage
@@ -307,7 +309,7 @@ Migration `021_linux_users.sql`, additions only:
 
 ## 12. Corrections after the attack review: these take precedence over the sections above
 
-Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser`; older versions only with sudo on the board. Open with the owner: whether the two accounts also get a normal shell (recommended and assumed here: no).
+Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser`; older versions only with sudo on the board. Decided by the owner on 28 December: the two accounts get no normal shell and no SSH.
 
 ### 12.1 (critical)
 
@@ -345,7 +347,7 @@ Decided: one password for the web page and the console; the management server ma
 
 **Problem:** Calls to NetworkManager fail for segapduser. A service without a login session needs an administrator's password for them. The helper covers giving a radio to SegAP, but not SegAP's own access point interface, which the Wi-Fi code also asks NetworkManager to leave alone. On boards where NetworkManager takes that interface, the Wi-Fi would not start.
 
-**Change:** Add to 2.3: "Tell NetworkManager to leave an interface alone, or to take it back: interface name, only segap-2g, segap-5g and interfaces of radios given to SegAP; and reload its configuration." List every nmcli, systemctl, modprobe and /sys write of the merged wifi, host, facts and compile packages in piece 6, each with its helper action.
+**Change:** Add to 2.3: "Tell NetworkManager to leave an interface alone, or to take it back: interface name, only segap-2g, segap-5g and interfaces of radios given to SegAP; and reload its configuration." List every nmcli, systemctl, modprobe and /sys write of the merged wifi, host, facts and compile packages in piece 6, each with its helper action. nmcli is always called exactly as `timeout 10 env LC_ALL=C.UTF-8 nmcli …`, so that the helper and the tests know one form.
 
 **Evidence:** mh-pi-wifi/openwrt/segapd/internal/linux/wifi/ap.go:198 runs `nmcli device set <ap> managed no` directly; an error is only logged, then the start ends with "NetworkManager doesn't leave ... alone". mh-pi-host .../host/hold.go:96 and 310 do the same for reload and managed. NetworkManager 1.52 policy file: network-control allow_any=auth_admin, reload allow_any=auth_admin_keep.
 
@@ -435,7 +437,7 @@ Decided: one password for the web page and the console; the management server ma
 
 **Change:** In 7.4: "The answer comes at once with the generated passwords; the hashes are made in the background and each board shows 'Preparing'. Generated passwords use 5,000 rounds, typed ones 25,000." If the server restarts before a hash exists, the board shows "Not sent" with Set again.
 
-**Evidence:** Design 7.1: 190-300 ms per hash on the PC, a new salt per board and user, so 100 hashes take 20-30 s there. That the MangoPi is several times slower is assumed, not measured.
+**Evidence:** Design 7.1: 190-300 ms per hash on the PC, a new salt per board and user, so 100 hashes take 20-30 s there. The MangoPi needs about 0.5 s for a hash with 25,000 rounds and 0.12 s with 5,000 (12.23): 100 typed ones take a minute.
 
 ### 12.17 (minor)
 
@@ -473,6 +475,21 @@ Decided: one password for the web page and the console; the management server ma
 - With `UsePAM no` sshd refuses the expired account itself (12.11, tested with password, key and tunnels).
 - The helper takes `record` and `n` for a change by the server; both are required (12.18, over 3.3 and 7.2). `ifN` of the server's request is its `n`.
 
+### 12.22 (major)
+
+**Problem:** Linux has one tailscaled per machine by default, and every local user can read its state. If the management server used the board's own, the server's identity on the tailnet and the board's would be one, and `segapduser` could look into it.
+
+**Change:** The management server gets a Tailscale instance of its own, run as `segapmanaguser`: its own state folder (0700), its own socket and its own address, which is the server's identity when it moves to the board. It is apart from the board's own Tailscale and from SegAP's one node per network. Part of piece 7. To prove on the board: userspace networking, which needs no rights, together with `serve` and Funnel; the memory it takes; `segapduser` reaches neither its socket nor its state.
+
+### 12.23 (facts from joining pieces 1 and 5)
+
+- The agent asks the helper through `linux/users` (`mgmt.LinuxUserHost`). segapd's host is wrapped in `cmd/segapd-pi` (`cli.App.Host`); the router's program contains none of it.
+- Nothing is kept between two reports. The helper reads the password files and its record each time and writes only after a change. On the MangoPi that is 4.4 ms and 3.3 ms of processor time, at one report every 2 s less than 0.2 % of one core.
+- A report waits at most 5 s for the helper, then it says `helper`. A change waits as long as the server's request does. If the helper finishes it later, the next report names the request.
+- The helper can't run without `segapduser`, so a board without the account also reports `helper`. Without `segapmanaguser` that account is `missing`.
+- An account that is open elsewhere gets no password (`closed` in the helper). The server only shows that the board refused it; the command that closes the account is in segapd's log.
+- Measured on the MangoPi (Debian 13.8, Node 22), median of 5: one hash by the server's code 117 ms with 5,000 rounds and 494 ms with 25,000; one check by `unix_chkpwd` 34 ms and 104 ms; a login through the helper about 0.1 s with both; storing a hash 70 ms.
+
 ## 13. Pieces
 
 ### 1. Accounts, password helper and command line
@@ -503,19 +520,19 @@ Decided: one password for the web page and the console; the management server ma
 
 - Files: server/api/migrations/021_linux_users.sql; new server/api/src/services/linuxusers.ts, routes/linuxusers.ts and shacrypt.ts with its worker; server/shared/src/{protocol,api}.ts; server/api/src/agents/{enroll,routes}.ts and routes/admin.ts; server/web pages EnrollmentPage, DevicesPage, RouterOverview and a new card; server/web/src/demo; server/tools/agent-sim; PROTOCOL.md, API.md, DESIGN.md. Agent: openwrt/segapd/internal/mgmt/{agent,ops,protocol}.go.
 - Collisions: Package G (server side of the Raspberry Pi) will edit the same shared, enrollment and demo files; it has not begun, so give both to one owner or merge this first. No worktree has a migration 021 today; whoever merges second renumbers. mgmt/agent.go is also the routers' code: only additions, and router tests unchanged. Use a branch from master.
-- Done when: Server tests cover: offline then delivered, cancelled, expired, changed locally meanwhile, lost answer, old agent, router and phone unaffected, admins only, and no password or hash in audit, log, error or answer except the generated one shown once. The hash matches the published test vectors and is accepted on Debian. The migration ran on a copy of the live database.
+- Done when: Server tests cover: offline then delivered, cancelled, expired, changed locally meanwhile, lost answer, old agent, router and phone unaffected, admins only, and no password or hash in audit, log, error or answer except the generated one shown once. The hash matches the published test vectors and is accepted on Debian. The migration ran on a copy of the live database. `openwrt/test/linux/users/server.mjs` shows the way from the server to Debian's own check with the real programs.
 
 ### 6. segapd without root
 
 - Files: New: openwrt/segapd/internal/linux/priv/** (second system.System), more actions in linux/roothelper, units for segap, hostapd, dnsmasq, Tailscale nodes and upgrade under openwrt/package/linux/**. Changed: linux/platform (socket path), apply/engine.go (bridge port settings), render/ts.go and ts/manager.go (node start).
 - Collisions: Touches packages being written now: linux/host (mh-pi-host), linux/wifi (mh-pi-wifi), linux/facts (mh-pi-facts), linux/compile (mh-pi-compile). Start after they are merged and linux/backend works as root. apply/engine.go, render and ts are shared with the routers: the routers' golden files must not change; mh-usb-linux-board edits internal/apply and internal/render too.
-- Done when: In the Debian 13 virtual machine and on the MangoPi all networks, the guard, USB port, Tailscale, stop, upgrade and removal work with User=segapduser and only the three network rights. Tests show that segapduser cannot get any other command, file or unit out of the helper.
+- Done when: In the Debian 13 virtual machine and on the MangoPi all networks, the guard, USB port, Tailscale, stop, upgrade and removal work with User=segapduser and only the three network rights. That includes the egress rule in nftables' `table netdev` for each access point and VLAN port. The monitor interface of the check for deaf adapters is among the names NetworkManager leaves alone. Tests show that segapduser cannot get any other command, file or unit out of the helper.
 
 ### 7. Management server as segapmanaguser
 
 - Files: New: server/api/src/tools/mgmtctl.ts (create first admin, reset admin password, status, backup), openwrt/package/linux/mgmt/** or a package folder of the server's own (units, ctl program, installer). Changed: linux/usbport console verbs for this account.
 - Collisions: Depends on 3. No native server package exists yet; the MangoPi test installation in /opt/segap-mgmt is the model. The session that runs the MangoPi must agree before anything is replaced there.
-- Done when: On the MangoPi the server runs as segapmanaguser with no rights; over the console: status, start, stop, restart, start at boot, first admin, admin password reset and a backup that was restored once in a test. The Docker installation still works, and mgmtctl works in it as well.
+- Done when: On the MangoPi the server runs as segapmanaguser with no rights; over the console: status, start, stop, restart, start at boot, first admin, admin password reset and a backup that was restored once in a test. The Docker installation still works, and mgmtctl works in it as well. The server's own Tailscale instance is proven as 12.22 says.
 
 ### 8. Android second version and documentation
 

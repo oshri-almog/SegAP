@@ -96,8 +96,9 @@ type LinuxUserHost interface {
 }
 
 // linuxHashRe is what a hash must look like: SHA-512-crypt with its rounds written out, so that nothing else reaches
-// chpasswd (no colon, no line break, no other format). The rounds' range is checked beside it.
-var linuxHashRe = regexp.MustCompile(`\A\$6\$rounds=([1-9][0-9]{3,5})\$[./0-9A-Za-z]{8,16}\$[./0-9A-Za-z]{86}\z`)
+// chpasswd (no colon, no line break, no other format). The last character holds two bits. The rounds' range is checked
+// beside it, and the root helper checks the same again (linux/roothelper).
+var linuxHashRe = regexp.MustCompile(`\A\$6\$rounds=([1-9][0-9]{3,5})\$[./0-9A-Za-z]{8,16}\$[./0-9A-Za-z]{85}[./01]\z`)
 
 var linuxRecordRe = regexp.MustCompile(`\A[A-Za-z0-9_-]{1,64}\z`)
 

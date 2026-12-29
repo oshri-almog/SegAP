@@ -637,11 +637,11 @@ shell. The server can set their passwords; phones and OpenWrt routers never anno
 - `n`: the change number, one higher at every change, also one made with plain `passwd`. `record`: a random 128-bit number
   (1-64 of `[A-Za-z0-9_-]`) made with the board's record. `n` counts only together with it, so a request can't match a
   board installed anew or restored from an image.
-- `by`: who changed it last: `board` (its command line), `web`, `console` or `server`. `at`: epoch ms by the board's clock (shown,
+- `by`: who changed it last: `board` (its command line, or any other program there), `web`, `console` or `server`. `at`: epoch ms by the board's clock (shown,
   never relied on). `op`: the server's request that did it.
 - `refused`: why the board takes no password from this server; left out when it does. `off`: its owner switched it off. `http`: it
   reaches the server without HTTPS, and the server doesn't run on the board itself (a loopback address or one of its own).
-  `helper`: its root helper doesn't run; `state` is then left out, and what the board said before still stands.
+  `helper`: its root helper doesn't run (it can't without the account `segapduser`); `state` is then left out, and what the board said before still stands.
 - The board announces `linux.passwd` while at least one account has no `refused`. Without it the server sends nothing. The event
   moves the capability of the connection the same way.
 - A report the server can't read is ignored; it never costs the board its connection.
@@ -658,7 +658,7 @@ shell. The server can set their passwords; phones and OpenWrt routers never anno
 - Within one connection `n` only rises while `record` stays the same: the server drops an event whose `n` is lower than what it
   has (sent before an answer it read first). At `hello` a lower one counts (a card written back from an image).
 - A request whose `op` the account already reports was carried out: it is answered with the report, not done again.
-- `forbidden`: the board takes no passwords from this server. `unavailable`: the helper doesn't run. `conflict`, `forbidden` and
+- `forbidden`: the board takes no passwords from this server. `unavailable`: the helper doesn't run or didn't answer in time. `conflict`, `forbidden` and
   `unavailable` carry the report in `details` as `{ "linuxUsers": … }`.
 
 What the server does: it makes the hash when it gets the password and forgets the password; the hash is stored encrypted and

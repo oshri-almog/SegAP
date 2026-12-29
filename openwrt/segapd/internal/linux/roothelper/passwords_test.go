@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 )
 
 func TestTheRuleForANewPassword(t *testing.T) {
@@ -22,31 +24,37 @@ func TestTheRuleForANewPassword(t *testing.T) {
 func TestTheOnlyFormOfAHash(t *testing.T) {
 	x := strings.Repeat("a", 85) + "1"
 	for h, ok := range map[string]bool{
-		"$6$saltsaltsaltsalt$" + x:               true,
-		"$6$rounds=5000$saltsaltsaltsalt$" + x:   true,
-		"$6$rounds=25000$saltsalt$" + x:          true,
-		"$6$rounds=200000$saltsaltsaltsalt$" + x: true,
-		"$6$rounds=4999$saltsaltsaltsalt$" + x:   false,
-		"$6$rounds=200001$saltsaltsaltsalt$" + x: false,
-		"$6$rounds=05000$saltsaltsaltsalt$" + x:  false,
-		"$6$rounds=$saltsaltsaltsalt$" + x:       false,
-		"$6$salt$" + x:                           false,
-		"$6$saltsaltsaltsalts$" + x:              false,
-		"$6$saltsaltsaltsalt$" + x + "1":         false,
-		"$6$saltsaltsaltsalt$" + x[1:]:           false,
-		"$6$saltsaltsaltsalt$" + x[1:] + "z":     false, // no such last character
-		"$6$saltsaltsaltsalt$" + x + "\n":        false,
-		"\n$6$saltsaltsaltsalt$" + x:             false,
-		"$6$saltsaltsaltsalt$" + x + ":0:":       false,
-		"$6$salt:saltsaltsal$" + x:               false,
-		"$5$saltsaltsaltsalt$" + x:               false,
-		"$y$j9T$saltsaltsaltsalt$" + x:           false,
-		"plain text password":                    false,
-		"!":                                      false,
-		"":                                       false,
+		"$6$saltsaltsaltsalt$" + x:                       true,
+		"$6$rounds=5000$saltsaltsaltsalt$" + x:           true,
+		"$6$rounds=25000$saltsalt$" + x:                  true,
+		"$6$rounds=200000$saltsaltsaltsalt$" + x:         true,
+		"$6$rounds=4999$saltsaltsaltsalt$" + x:           false,
+		"$6$rounds=200001$saltsaltsaltsalt$" + x:         false,
+		"$6$rounds=05000$saltsaltsaltsalt$" + x:          false,
+		"$6$rounds=$saltsaltsaltsalt$" + x:               false,
+		"$6$rounds=5000$salt$" + x:                       false,
+		"$6$rounds=5000$saltsaltsaltsalt$" + x[1:] + "z": false,
+		"$6$salt$" + x:                                   false,
+		"$6$saltsaltsaltsalts$" + x:                      false,
+		"$6$saltsaltsaltsalt$" + x + "1":                 false,
+		"$6$saltsaltsaltsalt$" + x[1:]:                   false,
+		"$6$saltsaltsaltsalt$" + x[1:] + "z":             false, // no such last character
+		"$6$saltsaltsaltsalt$" + x + "\n":                false,
+		"\n$6$saltsaltsaltsalt$" + x:                     false,
+		"$6$saltsaltsaltsalt$" + x + ":0:":               false,
+		"$6$salt:saltsaltsal$" + x:                       false,
+		"$5$saltsaltsaltsalt$" + x:                       false,
+		"$y$j9T$saltsaltsaltsalt$" + x:                   false,
+		"plain text password":                            false,
+		"!":                                              false,
+		"":                                               false,
 	} {
 		if hashOK(h) != ok {
 			t.Errorf("%q: %v", h, !ok)
+		}
+		// The management agent wants the rounds written out, and has the same limits.
+		if agent := ok && strings.Contains(h, "rounds="); mgmt.LinuxHashOK(h) != agent {
+			t.Errorf("the agent: %q: %v", h, !agent)
 		}
 	}
 }
