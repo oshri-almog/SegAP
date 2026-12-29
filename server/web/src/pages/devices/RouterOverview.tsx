@@ -5,9 +5,9 @@
  * the server creates, log in with a one-off key, log out, and the device's automatic login switch. The login links
  * come from GET /devices/:id/ts (admins only): the server never stores them, nor puts them in the telemetry.
  */
-import { Anchor, Badge, Button, Checkbox, Grid, Group, Modal, Paper, PasswordInput, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Checkbox, Grid, Group, Modal, Paper, PasswordInput, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconExternalLink, IconLogin, IconLogout, IconWand } from "@tabler/icons-react";
+import { IconAlertTriangle, IconExternalLink, IconLogin, IconLogout, IconWand } from "@tabler/icons-react";
 import type { DeviceSummary, DeviceTailnetRemoval, TsNodeKeys, TsNodeLoginResult } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -83,8 +83,20 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
 
 export function RadiosAndUplinks({ tel }: { tel: DeviceTelemetry }) {
   const radios = tel.router?.radios ?? [];
+  const warnings = tel.router?.warnings ?? [];
   return (
     <Grid gap="md">
+      {warnings.length > 0 && (
+        <Grid.Col span={12}>
+          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="The router warns">
+            <Stack gap={4}>
+              {warnings.map((w) => (
+                <Text key={w} size="sm">{w}</Text>
+              ))}
+            </Stack>
+          </Alert>
+        </Grid.Col>
+      )}
       <Grid.Col span={{ base: 12, md: 5 }}>
         <SectionCard title={`Radios (${radios.length})`} p="xs">
           <DataTable
