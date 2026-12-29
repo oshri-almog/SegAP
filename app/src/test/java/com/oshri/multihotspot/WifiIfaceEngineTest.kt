@@ -252,7 +252,7 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
             car("swlan0")
             File(tmp, "hostapd_service").delete()
             File(tmp, "wifi_on").writeText("1\n")
-            assertTrue(end, run("start $root/app").endsWith("OK"))
+            run("start $root/app").let { assertTrue("$end: $it", it.endsWith("OK")) }
             File(tmp, "hostapd_service").writeText("running\n")
             forgetCalls()
             run(end)
@@ -747,7 +747,7 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
             *hostapd) while read -r si; do case "@si" in interface=*) note "hostapd @si" ;; esac; done < "@2"; echo 99 > @R/hostapd.pid ;;
             *) ( set -m; @* & ) ;; esac; }
         procs() { for pr_d in /proc/[0-9]*; do
-            pr_c=@({ tr '\0' ' ' < @pr_d/cmdline; } 2>/dev/null)
+            pr_c=""; while IFS= read -r -d '' pr_a; do pr_c="@pr_c@pr_a "; done 2>/dev/null < @pr_d/cmdline
             case "@pr_c" in *"@R/st/mh_engine.sh "*) echo "@pr_c" | grep -q -- "@1" && echo @{pr_d#/proc/} ;; esac; done; }
         pgrep() { procs "@2"; }
         pkill() { pk_s=-TERM; [ "@1" = -9 ] && { pk_s=-9; shift; }
@@ -808,6 +808,47 @@ class WifiIfaceEngineTest : WifiEngineHarness() {
             run("stop"); assertEquals(at, "1", value())
             run("start $root/app; stop"); assertEquals(at, "1", value())
         }
+    }
+
+    /** The app was ended while its start went on: a stop ends that one, and nothing of it is left. */
+    @Test fun aStopEndsAStartThatStillRuns() {
+        car("swlan0")
+        File(tmp, "android.sh").appendText("$clocks\n$live\n")
+        File(tmp, "mh_engine.sh").let { it.writeText(it.readText().replace("\n[ \"\$1\" = __test ]", "\n. \$R/android.sh\n[ \"\$1\" = __test ]")) }
+        File(tmp, "mh_engine.sh").copyTo(File(tmp, "st/mh_engine.sh"), overwrite = true)
+        mapOf("state" to "stopped", "engine.log" to "").forEach { (f, v) -> File(tmp, "st/$f").writeText("$v\n") }
+        // Wi-Fi off, the driver loads: the start is in the middle of it.
+        fun halfAStart() {
+            forgetCalls()
+            File(tmp, "wifi_on").writeText("1\n")
+            File(tmp, "slowdriver").writeText("")
+            sh("sh $root/st/mh_engine.sh start $root/app </dev/null >/dev/null 2>&1 &")
+            until("the driver loads") { calls().contains("insmod sprdwl_ng.ko") }
+        }
+        try {
+            engine("__test 'clock 1000 1000'")
+            halfAStart()
+            assertEquals("OK", engine("stop").lines().last())
+            File(tmp, "slowdriver").delete()
+            Thread.sleep(5000)
+            assertEquals("nothing of it goes on", "", engine("__test 'procs mh_engine'"))
+            assertEquals("stopped", state())
+            assertTrue(calls().none { it.startsWith("hostapd interface") })
+            assertEquals("Wi-Fi is back", "1", File(tmp, "wifi_on").readText().trim())
+        } finally {
+            File(tmp, "slowdriver").delete()
+            engine("stop")
+        }
+    }
+
+    /** Events that are still queued when the watchdog has cleaned up: no client comes back into the lists. */
+    @Test fun eventsAfterTheCleanup() {
+        config("swlan0")
+        mapOf("state" to "running", "iface" to "swlan0").forEach { (f, v) -> File(tmp, "st/$f").writeText("$v\n") }
+        val c = "echo \"I hostapd : swlan0: AP-STA-CONNECTED 02:00:00:00:00:0"
+        run("watchdog() { :; }; sleep() { exit; }; logcat() { ${c}1\"; ${c}2\"; ${c}3\"; }; " +
+            "on_connect() { note \"\$1\"; case \"\$1\" in *02) rm \$ST/daemon.pid ;; esac; }; daemon")
+        assertEquals(listOf("1", "2"), calls().map { it.takeLast(1) })
     }
 
     /** Two wakes in a row, and a stop in the middle of the second restart: the driver is loading, Wi-Fi is off. */

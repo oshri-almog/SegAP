@@ -26,7 +26,8 @@ class UsbDriverEngineTest : WifiEngineHarness() {
      * dead_<m>: its adapter is broken, the interface can't be opened.
      */
     private val kernel = """
-        sleep() { command sleep 0.1; }
+        DRV_TIME=900   # (a busy PC needs a minute for one driver)
+        sleep() { command sleep 0.1; [ -z "${'$'}w_max" ] || wait ${'$'}! 2>/dev/null; return 0; }   # (see WifiEngineHarness)
         sync() { echo sync >> ${'$'}R/order; }
         insmod() { case "${'$'}1" in */sprdwl_ng.ko) note "insmod sprdwl_ng"; driver_in; return 0 ;; esac
           read -r x m x < "${'$'}1"; note "insmod ${'$'}m"
@@ -270,6 +271,19 @@ class UsbDriverEngineTest : WifiEngineHarness() {
     }
 
     // ---- what can go wrong
+
+    /** The first driver took so long that the start would run into the app's limit with another one. */
+    @Test fun noTimeForAnotherDriver() {
+        oneAdapter()
+        brings("88x2bu")
+        plug("1-2", "0bda:c811")
+        driver("8821cu", "0bda:c811")
+        brings("8821cu", "1-2 wlan2 00:0f:00:00:00:02 13")
+        val out = go("eval \"real_\$(declare -f usb_drv_load)\"; usb_drv_load() { real_usb_drv_load \"\$@\"; ul_r=\$?; DRV_TIME=0; return \$ul_r; }; start $root/app")
+        failed(out, "SegAP loaded the driver for the USB Wi-Fi adapter (RTL8812BU), but the adapter did not start with it.")
+        assertEquals(inserted + removed, loads())
+        assertTrue(file("engine.log").readText().contains("no time left to try the driver 8821cu"))
+    }
 
     private fun failed(out: String, why: String) {
         assertTrue(out, out.contains("ERROR: $why"))
@@ -582,6 +596,35 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         assertEquals("running", file("state").readText().trim())
     }
 
+    /** A dead adapter that doesn't show up any more once its driver is unloaded: it is still in its socket. */
+    @Test fun wakeWithADeadAdapterThatIsNotSeenAnyMore() {
+        oneAdapter()
+        val vanishes = "eval \"real_\$(declare -f rmmod)\"; rmmod() { real_rmmod \$1; rm -rf \$SYS/bus/usb/devices/1-1*; }"
+        // The watchdog has unloaded the driver.
+        started()
+        watched("$vanishes; ${giveUp()}")
+        assertEquals(again, reason())
+        var log = wakeStart()
+        assertEquals(log, emptyList<String>(), tries(log))
+        assertEquals("failed", file("state").readText().trim())
+        assertEquals(broken, reason())
+        // The restart does it, and doesn't find the adapter any more at its second look.
+        plug("1-1", "0bda:b812")
+        started()
+        File(tmp, "hostapd.pid").delete()
+        go(giveUp())
+        file("reason").writeText("lost\n")
+        log = wakeStart(vanishes)
+        assertEquals(log, listOf("1"), tries(log))
+        assertEquals(broken, reason())
+        // Pulled out.
+        plug("1-1", "0bda:b812")
+        started()
+        watched("rm -r $net \$SYS/bus/usb/devices/1-1*")
+        wakeStart()
+        assertEquals("The USB Wi-Fi adapter was unplugged. Plug it in, then start again.", reason())
+    }
+
     /** SegAP closes the interface itself, and hostapd does when it starts: never a dead adapter. */
     @Test fun closedForAMoment() {
         oneAdapter()
@@ -638,6 +681,15 @@ class UsbDriverEngineTest : WifiEngineHarness() {
         assertEquals("[3.1] 8192cu: USB read does not work any more (-32)", why("[3.1] 8192cu: USB read does not work any more (-32)", "[3.2] 8192cu: interface closed, load the module again"))
     }
 
+    /** The log gets the kernel's words as they are, once: Android's echo changes backslashes (bash's does with xpg_echo). */
+    @Test fun kernelLineWithABackslash() {
+        val line = "[3.0] RTW: a\\\\b\\c: adapter given up"
+        File(tmp, "dmesg").writeText("$line\n")
+        go("shopt -s xpg_echo; usb_log_why; usb_log_why")
+        assertEquals(1, log().trim().lines().size)
+        assertTrue(log(), log().endsWith("kernel: $line\n"))
+    }
+
     /** An adapter that doesn't answer keeps insmod for a long time: slow, not crashed. */
     @Test fun insmodTakesHalfAMinute() {
         oneAdapter()
@@ -682,11 +734,11 @@ class UsbDriverEngineTest : WifiEngineHarness() {
     }
 
     /** The restart after a sleep, from where the watchdog has cleaned up; its log. */
-    private fun wakeStart(): String {
+    private fun wakeStart(before: String = ":"): String {
         File(tmp, "app").copyRecursively(File(tmp, "st/cfg"), overwrite = true)
         mapOf("state" to "failed", "iface" to "-", "radio" to "usb generic -", "wake" to "1 0", "engine.log" to "before")
             .forEach { (f, v) -> file(f).writeText("$v\n") }
-        go("wake_app() { :; }; wake_start; wait")
+        go("wake_app() { :; }; $before; wake_start; wait")
         return file("engine.log").readText()
     }
     private fun tries(log: String) = Regex("""\(try (\d) of 3\)""").findAll(log).map { it.groupValues[1] }.toList()

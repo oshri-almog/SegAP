@@ -44,7 +44,8 @@ abstract class WifiEngineHarness {
     protected val android = """
         WIFI_HAL="${'$'}R/libwifi-hal.so"; MODULES="${'$'}R/modules"; KO_DIRS="${'$'}R/ko"; HD="${'$'}R/hd"; CTRL_DIR="${'$'}R/ctrl"; SDK=29
         note() { echo "${'$'}*" >> ${'$'}R/calls; }
-        sleep() { :; }
+        # (No waiting, but as much as a second is good for: "start" looks for hostapd one second after it started it.)
+        sleep() { [ -z "${'$'}w_max" ] || wait ${'$'}! 2>/dev/null; return 0; }
         ip() { case "${'$'}*" in
             "link set "*" name "*) note "rename ${'$'}3 ${'$'}5"; mv ${'$'}SYS/class/net/${'$'}3 ${'$'}SYS/class/net/${'$'}5
               for d in ${'$'}SYS/bus/usb/devices/*/net/${'$'}3; do mv "${'$'}d" "${'$'}{d%/*}/${'$'}5"; done ;;

@@ -54,6 +54,7 @@ TS_PREF=21400  # ip rule: groups with Tailscale access -> Tailscale VPN table (c
 LOCAL_PREF=10500  # ip rule: the phone's own traffic to hotspot subnets -> local_network (see start())
 IPT="iptables -w"
 DRV=$ST/drivers   # USB Wi-Fi drivers that come with the app, see "drivers for USB adapters" below
+DRV_TIME=60       # so many seconds after a start began to look for a driver, it tries no further one
 DRV_ERR=${MH_DRV_ERR:-}   # why the app couldn't put them there (start only)
 UST=$ST/usb       # state of the USB links (RC32 boards), see "USB links" below
 # sysfs and /proc/sys roots of the USB links and the shared ip_forward helpers: the real ones on the phone; the
@@ -66,7 +67,7 @@ WIFI_HAL="/vendor/lib64/libwifi-hal.so /vendor/lib/libwifi-hal.so /odm/lib64/lib
 KO_DIRS="/vendor/lib/modules /vendor_dlkm/lib/modules /odm/lib/modules /mnt/vendor /system/lib/modules /lib/modules"
 TIMERS=/proc/timer_list UPTIME=/proc/uptime   # the clock that stops while the device sleeps, and the one that doesn't
 
-log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> $ST/engine.log; }
+log() { printf '%s\n' "$(date '+%m-%d %H:%M:%S') $*" >> $ST/engine.log; }   # (Android's echo changes backslashes)
 fail() { log "ERROR: $*"; echo "ERROR: $*"; echo failed > $ST/state; echo "$*" > $ST/reason; }
 
 cfg() { sed -n "s/^$1=//p" $ST/cfg/engine.conf 2>/dev/null | head -1; }
@@ -2186,6 +2187,7 @@ daemon() {
   echo $! > $ST/watchdog.pid
   while true; do
     logcat -T 1 -b main -s hostapd:I 2>/dev/null | while read -r line; do
+      [ -f $ST/daemon.pid ] || break   # (cleaned up meanwhile: what is still in the pipe is about nothing any more)
       case "$line" in
         *"$IF: AP-STA-CONNECTED "*) on_connect "$line" ;;
         *"$IF: AP-STA-DISCONNECTED "*) on_disconnect "$line" ;;
@@ -2365,7 +2367,12 @@ wake_start() {
     wake_settle
     wr_t=""; [ -r $ST/wake ] && read -r wr_t wr_n < $ST/wake
     [ -n "$wr_t" ] || { rm -f $ST/wake.pid $ST/wake_exits; exit 0; }   # stopped
-    if [ "$(radio_type)" = usb ] && ! usb_there; then wr_why=$USB_GONE; break; fi
+    if [ "$(radio_type)" = usb ] && ! usb_there; then
+      wr_why=$USB_GONE
+      # (Given up before that: it doesn't even show up any more without its driver, although it is still in its socket.)
+      case "$(head -n 1 $ST/reason 2>/dev/null)" in "$USB_AGAIN"|"$USB_DEAD") wr_why=$USB_DEAD ;; esac
+      break
+    fi
     # Off after the last try and on now, without a sleep in between (it sets the count to 0): somebody wants it on. (A
     # USB adapter doesn't mind.)
     [ $wr_n -gt 0 ] && [ $wr_off = 1 ] && wifi_is_on && { wr_why=$RL_WIFI; break; }
@@ -2387,6 +2394,10 @@ wake_start() {
 }
 
 kill_engine_procs() {
+  # A start that still runs beside this one (its app was ended meanwhile: the app makes one call at a time) would turn the
+  # hotspot on after all. (-9: Android's sh, ended by a TERM, passes it on to its whole process group. "^": not the
+  # "su -c ..." around this one.)
+  [ "$WAKE_RUN" = 1 ] || for k_p in $(pgrep -f "^[^ ]*sh [^ ]*mh_engine[.]sh start "); do [ "$k_p" = $$ ] || kill -9 "$k_p" 2>/dev/null; done
   for f in watchdog daemon; do
     k_p=$(cat $ST/$f.pid 2>/dev/null); pid_ok "$k_p" "mh_engine[.]sh daemon" && kill "$k_p" 2>/dev/null
     rm -f $ST/$f.pid
@@ -2613,7 +2624,7 @@ usb_pick() {
     [ -n "$kp_l" ] || { [ -n "$kp_none" ] || kp_none="${kp_n:+$kp_n, }$kp_id"; continue; }
     kp_x=$(echo "$kp_l" | cut -d' ' -f2)
     case "$kp_done" in *" $kp_x "*) continue ;; esac
-    [ $(($(date +%s) - kp_t)) -lt 60 ] || { log "no time left to try the driver $kp_x"; break; }
+    [ $(($(date +%s) - kp_t)) -lt $DRV_TIME ] || { log "no time left to try the driver $kp_x"; break; }
     kp_done="$kp_done$kp_x "
     usb_drv_load $kp_l; kp_r=$?
     [ $kp_r = 0 ] && { rm -f $ST/driverless; return 0; }
