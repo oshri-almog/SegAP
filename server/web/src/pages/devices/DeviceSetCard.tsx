@@ -111,7 +111,8 @@ export function DeviceSetCard({ deviceId, noun }: { deviceId: string; noun: "pho
                     onChange={(v) => choose(q.data, v)}
                     allowDeselect={false}
                     disabled={assign.isPending}
-                    w={300}
+                    w="100%"
+                    maw={300}
                   />
                 ) : (
                   <Text key="a" size="sm">
