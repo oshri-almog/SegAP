@@ -83,8 +83,8 @@ case "$ARCH" in
 	aarch64_*) LAUNCH_ARCH=1; BIN_ARCH=aarch64 ;;
 esac
 
-overlay_kb() { df -k /overlay 2>/dev/null | awk 'NR == 2 { print $4 }'; }
-FLASH=$(overlay_kb); [ -n "$FLASH" ] || FLASH=$(df -k / | awk 'NR == 2 { print $4 }')
+flash_kb() { { df -k /overlay 2>/dev/null || df -k /; } | awk 'NR == 2 { print $4 }'; }
+FLASH=$(flash_kb)
 MEM=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
 installed() { opkg list-installed 2>/dev/null | awk -v p="$1" '$1 == p { print $3; f = 1 } END { exit !f }'; }
 GLFW=0; [ -d /usr/share/oui/menu.d ] && [ -d /usr/lib/oui-httpd/rpc ] && GLFW=1
@@ -265,10 +265,6 @@ if [ -n "$need" ]; then
 	# shellcheck disable=SC2086
 	run opkg install $need || die "could not install$need"
 fi
-if [ -n "$APART" ]; then
-	{ [ -n "$need" ] || run opkg update; } && run opkg install "$APART" ||
-		say "  ($APART could not be installed. SegAP works without it, but \"Devices can see each other: off\" does not separate devices on the same Wi-Fi band; SegAP's status page says what to do)"
-fi
 
 if [ -n "$CURRENT" ] && [ "$CURRENT" != "$PKG" ]; then
 	# another edition: its prerm stops SegAP; opkg keeps /etc/segap (the settings, the enrollment)
@@ -313,6 +309,12 @@ esac
 if [ "$GL_DO" = 1 ] && { ! installed segap-gl-ui >/dev/null || [ "$(installed segap-gl-ui)" != "$V" ]; }; then
 	get "segap-gl-ui_${V}_all.ipk"
 	run opkg install "$WORK/segap-gl-ui_${V}_all.ipk" || say "  (the GL page could not be installed; SegAP works without it)"
+fi
+
+# Last: an upgrade of the full edition needs the flash it takes, and SegAP works without it.
+if [ -n "$APART" ]; then
+	{ [ "$(flash_kb)" -ge $((APART_KB + 40)) ] && { [ -n "$need" ] || run opkg update; } && run opkg install "$APART"; } ||
+		say "  ($APART could not be installed. SegAP works without it, but \"Devices can see each other: off\" does not separate devices on the same Wi-Fi band; SegAP's status page says what to do)"
 fi
 
 # ---------------------------------------------------------------- the service, the enrollment

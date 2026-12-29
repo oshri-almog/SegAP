@@ -448,7 +448,8 @@ separate devices on the same band of one network. Separate networks always were 
   mipsel_24kc. Lists of 22.03.4, 22.03.7, 23.05.5 and 24.10.4; the 24.10 kernel's configuration is from its SDK for
   ath79/nand.) GL's firmware for the GL-AR300M has `tc` and the modules, for its QoS.
 - **Not a dependency of the packages:** an upgrade must not fail because opkg can't fetch a package or a small flash
-  has no room for it. `install.sh` installs what is missing when it fits. Without it the network runs as before, and
+  has no room for it. `install.sh` installs what is missing when it fits, as its last package: before an
+  upgrade it could take the flash the upgrade needs. Without it the network runs as before, and
   SegAP never calls it separated: a warning in the status (LuCI, GL's page, the management server) names the network and the
   package, the network has `notSeparated: true`, and LuCI's badge says so. Once the package is installed, the filter
   is set within a minute, without a restart.
@@ -456,9 +457,14 @@ separate devices on the same band of one network. Separate networks always were 
   it, and SegAP takes the next one; one that comes first and could let these frames through is reported. The clsact qdisc is never removed.
 - **When hostapd starts again** its ports are new and have no filter. Three things set it, whoever is first: segapd,
   which the kernel tells of a new interface (`system.WatchLinks`; full edition), the hotplug script `30-segap`, by
-  itself, before it calls segapd, and `EnsurePorts` every 5 s, which also puts back a lost filter, isolation or hairpin
-  setting. None of them waits for an apply that is still running. In the hotplug script a port without a port map
-  (`/tmp/segap/ports.json`: at boot, the Wi-Fi is up before segapd) gets the filter too; segapd takes it off where devices may see each other.
+  itself, before it calls segapd, and `EnsurePorts` every 5 s, which also puts back a lost isolation or hairpin
+  setting, and a filter another program removed (at once where segapd set it with traffic control; within 30 s in lite and
+  with nftables, where looking takes a process). The first two don't wait for an apply that is still running. At boot,
+  when the Wi-Fi is up before segapd and there is no port map (`/tmp/segap/ports.json`), the hotplug script reads the
+  switch from the settings (port `v<n>` is their network n). It doesn't simply close every port: with the launcher an older
+  segapd may run from the storage, and it would never take the filter off.
+- **When it can't be set** it is tried again every 30 s, the filter alone and without log lines (one or two commands
+  per port; the network stays as it is).
 - **The open moment** between hostapd's start and the filter: milliseconds after the port appears with the full
   edition's segapd running, else as long as procd takes to get to the script. Not measured on a router yet. In the
   tests on the GL-AR300M the first device was connected 1.0 s after the start at the earliest. If the events are missed: up to 5 s
