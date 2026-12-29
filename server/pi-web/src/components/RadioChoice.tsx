@@ -107,6 +107,11 @@ export function RadioChoice({ bands, ...p }: { bands: readonly Band[]; info: Pla
       {bands.map((b) => (
         <BandRadio key={b} band={b} {...p} />
       ))}
+      {bands.filter((_, i) => !chosen[i]).map((b) => (
+        <Text key={b} size="sm" c="orange">
+          SegAP has no Wi-Fi for {bandName(b)} now, so its {bandName(b)} network stays off. Choose one above, or another band.
+        </Text>
+      ))}
       {chosen.some((r) => r && builtIn(r)) && (
         <Text size="sm" c="dimmed">
           The built-in Wi-Fi runs one network. For several networks use a USB Wi-Fi adapter.

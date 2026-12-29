@@ -376,6 +376,8 @@ export interface TsInfo {
   /** The Pi's own Tailscale is up. */
   routerUp: boolean;
   memAvailableMB: number;
+  swapFreeMB: number;
+  swapCreditMB: number;
   memEffectiveMB: number;
   nodeMB: number;
   reserveMB: number;

@@ -57,6 +57,7 @@ export function config(s: Scenario): Json {
   }
   return {
     ...RADIO,
+    ...(s === "builtin" ? { bands: ["2g"] } : {}),
     groups,
     staticLeases: [{ mac: "02:00:00:00:00:01", groupId: "g3", ip: "10.77.3.20", label: "Door camera" }],
     blockedMacs: ["02:00:00:00:00:99"],
@@ -203,7 +204,7 @@ export const tsNode = (g: Json, signedIn: boolean): TsNode => {
 
 export const tsInfo = (nodes: number): TsInfo => ({
   pinned: "1.92.3", arch: "arm64", binary: { source: "storage", version: "1.92.3" }, storage: { path: "/var/lib/segap", freeMB: 21_000 }, routerUp: true,
-  memAvailableMB: 190, memEffectiveMB: 190, nodeMB: 45, reserveMB: 60, canStartNode: nodes < 3, nodes,
+  memAvailableMB: 190, swapFreeMB: 0, swapCreditMB: 0, memEffectiveMB: 190, nodeMB: 45, reserveMB: 60, canStartNode: nodes < 3, nodes,
 });
 export const exitNodes = () => ({
   nodes: [
