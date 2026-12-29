@@ -4,10 +4,11 @@
 # systemctl is a stand-in (lib.sh). What a real power cut does to files that are not yet on the disk isn't shown here.
 #   upgrade.sh             all of it: about an hour
 #   upgrade.sh quick       without the cuts
+#   upgrade.sh disturbed   only with other things going on: a locked dpkg, a removal, a restart, ...
 #   upgrade.sh <part...>   the cuts: "power" (the good version, at every step), "kill" and "bad" (some steps), "any" (any time)
 set -u
 . "$(dirname "$0")/lib.sh"
-tools python3 openssl procps
+tools python3 openssl procps hello
 W=/var/lib/segap-root/upgrade
 CACHE=/var/cache/segap-root
 C=0.9.5-1
@@ -107,12 +108,103 @@ yes_ "with the service off" ended
 is "  it stays off" "$(segap_state) $(result 'r["wasRunning"], r["running"]')" "inactive (False, False)"
 systemctl start segap.service
 fi
-[ "$parts" != quick ] || end
-
-echo "== cut at every step"
 # Packages without compression: quicker.
 for v in $A $B; do variant "$(deb $v)" $v "/tmp/debs/$v.deb" :; done
 variant "$(deb $B)" $C /tmp/debs/bad.deb 'printf "%s run) exit 1 ;; esac\n" "$script" > usr/sbin/segapd'
+
+prepare() { # <from> <to> <to's file>
+	if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" != "ii $1" ]; then dpkg -i "/tmp/debs/$1.deb" > /dev/null 2>&1; fi
+	find /var/cache/segap-root /var/lib/segap-root/upgrade -type f -delete
+	cp "/tmp/debs/$1.deb" "$CACHE/segap_$1_amd64.deb"
+	mkdir -p $W/dl
+	cp "$3" "$W/dl/segap_$2_amd64.deb"
+	cp "$ROOT/segapd/internal/linux/debup/run.sh" $W/run.sh
+	systemctl start segap-root.service segap.service
+	new=$W/dl/segap_$2_amd64.deb kept=$CACHE/segap_$1_amd64.deb
+	printf 'from=%s\nto=%s\nnew=%s\nkept=%s\nnewsum=%s\nkeptsum=%s\nactive=1\n' "$1" "$2" "$new" "$kept" \
+		"$(sha256sum < "$new" | cut -d' ' -f1)" "$(sha256sum < "$kept" | cut -d' ' -f1)" > $W/plan
+}
+
+if [ -n "$first" ] || part disturbed; then # what else can happen on the device meanwhile
+echo "== disturbed"
+begin() { # <to> <file>: run.sh in the background, up to the check of the new version
+	prepare $A "$1" "$2"
+	touch $W/log
+	setsid -w sh $W/run.sh > /tmp/run.log 2>&1 < /dev/null &
+	job=$!
+	for _ in $(seq 100); do [ "$(cat $W/phase 2>/dev/null)" != checking ] || return 0; sleep 0.2; done
+	bad "it doesn't get to the check"
+}
+gone() { ! [ -e "/proc/$1" ]; }
+within() { s=$1; shift; for _ in $(seq "$s"); do "$@" && return 0; sleep 1; done; return 1; }
+
+begin $C /tmp/debs/bad.deb
+python3 - <<'END' &
+import fcntl, time
+f = [open("/var/lib/dpkg/" + n, "w") for n in ("lock-frontend", "lock")]
+for x in f: fcntl.lockf(x, fcntl.LOCK_EX)
+time.sleep(25)
+END
+lock=$!
+wait $job $lock
+good "another program holds dpkg's lock on the way back" $A
+
+export SEGAP_STEADY=8
+begin $B /tmp/debs/$B.deb
+yes_ "SegAP is removed while the new version is checked" dpkg -r segap
+wait $job
+is "  it stays removed" "$(dpkg-query -W -f '${db:Status-Status}' segap) $(pgrep -a segapd)" "config-files "
+
+export SEGAP_STEADY=30
+begin $B /tmp/debs/$B.deb
+p=$(cat $W/pid); kill "$p"
+yes_ "a restart of the device needn't wait for the check" within 14 gone "$p"
+is "  which goes on afterwards" "$(cat $W/phase) $(ls $W/plan)" "checking $W/plan"
+kill -9 "$p" 2>/dev/null
+export SEGAP_STEADY=1
+sh $W/run.sh > /dev/null 2>&1
+good "  and keeps the good version" $B
+
+prepare $A $B /tmp/debs/$B.deb
+: > $W/plan # its text was not on the card yet when the power went
+echo 1 > $W/pid
+sh $W/run.sh > /dev/null 2>&1
+rm -rf "${W:?}/dl"
+good "an empty plan changes nothing" $A
+is "  and says so" "$(result '"damaged" in r["message"]')" True
+
+echo '{}' > /etc/segap/platform.json
+variant "$(deb $B)" $B /tmp/debs/pipe.deb 'sed -i "2i rm -f /etc/segap/platform.json; mkfifo /etc/segap/platform.json" DEBIAN/postinst'
+prepare $A $B /tmp/debs/pipe.deb
+yes_ "a pipe in the place of a settings file stops nothing" timeout -k 1 60 sh $W/run.sh
+rm -f /etc/segap/platform.json
+good "  it ends" $B
+
+variant "$(deb $B)" $B /tmp/debs/conflict.deb 'sed -i "s/^Depends: /Conflicts: hello\nDepends: /" DEBIAN/control'
+prepare $A $B /tmp/debs/conflict.deb
+sh $W/run.sh > /dev/null 2>&1
+good "a version that would remove a package of the user's" $A
+is "  which stays" "$(dpkg-query -W -f '${db:Status-Status}' hello)" installed
+
+(cd /tmp && apt-get -qq download bc && mv bc_*.deb /tmp/bc.deb) > /dev/null 2>&1
+prepare $A $B /tmp/debs/$B.deb
+echo installing > $W/phase
+dpkg --unpack /tmp/bc.deb > /dev/null # a new dependency, cut in the middle
+sh $W/run.sh > /dev/null 2>&1
+good "cut while a new dependency was put in" $A
+is "  no package is left half installed: apt works" "$(dpkg --audit)" ""
+dpkg -P bc > /dev/null 2>&1
+
+variant "$(deb $B)" $B /tmp/debs/needs.deb 'sed -i "s/^Depends: /Depends: bc, /" DEBIAN/control'
+prepare $A $B /tmp/debs/needs.deb
+find /var/lib/apt/lists -type f -delete
+sh $W/run.sh > /dev/null 2>&1
+good "a new dependency, and the package lists are out of date" $B
+fi
+[ "$parts" != quick ] || end
+part power || part kill || part bad || part any || end
+
+echo "== cut at every step"
 
 # These programs, when the upgrade or a script of the package calls them, count, and at the given number everything dies.
 mkdir -p /tmp/cut
@@ -132,18 +224,6 @@ END
 chmod 755 /tmp/cut/* /tmp/die
 echo 'DPkg::Path "/tmp/cut:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";' > /etc/apt/apt.conf.d/99segap-test
 
-prepare() { # <from> <to> <to's file>
-	if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" != "ii $1" ]; then dpkg -i "/tmp/debs/$1.deb" > /dev/null 2>&1; fi
-	find /var/cache/segap-root /var/lib/segap-root/upgrade -type f -delete
-	cp "/tmp/debs/$1.deb" "$CACHE/segap_$1_amd64.deb"
-	mkdir -p $W/dl
-	cp "$3" "$W/dl/segap_$2_amd64.deb"
-	cp "$ROOT/segapd/internal/linux/debup/run.sh" $W/run.sh
-	systemctl start segap-root.service segap.service
-	new=$W/dl/segap_$2_amd64.deb kept=$CACHE/segap_$1_amd64.deb
-	printf 'from=%s\nto=%s\nnew=%s\nkept=%s\nnewsum=%s\nkeptsum=%s\nactive=1\n' "$1" "$2" "$new" "$kept" \
-		"$(sha256sum < "$new" | cut -d' ' -f1)" "$(sha256sum < "$kept" | cut -d' ' -f1)" > $W/plan
-}
 run() { PATH=/tmp/cut:$PATH setsid -w sh $W/run.sh > /tmp/run.log 2>&1 < /dev/null; }
 # power: what is left after a power cut and the next start: /run is empty, and the enabled units start.
 power() {

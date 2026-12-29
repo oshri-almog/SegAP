@@ -65,7 +65,7 @@ back). Also the user `segapduser` (expired, without a password and a shell) and 
 
 `segapd upgrade <version>`, the web page and the management server do the same: segapd downloads the package and checks it
 against the release's `SHA256SUMS`, only from SegAP's own releases and only a newer version. Then `run.sh` installs it in
-`segap-upgrade.service`. The new version stays if it is installed, says its version, and its service answers within 60
+`segap-upgrade.service`, with the packages that it newly needs; it never removes another package. The new version stays if it is installed, says its version, and its service answers within 60
 seconds and for 10 seconds without a restart. Else the kept package is installed again. The result is in
 `/var/lib/segap-root/upgrade/result.json` (and `segapd ctl upgrade_status`), the steps in `log` next to it.
 

@@ -1,9 +1,11 @@
 # Installs a new version of SegAP, and the old one again if the new one doesn't work (segapd/internal/linux/debup). A unit
 # of its own, because the upgrade stops segapd. It is enabled for one case only: a power cut in the middle of an upgrade,
 # which it then ends at the next start of the device.
-# Not ordered before or after segap.service: the package's scripts start that one from in here.
+# Not ordered before or after segap.service: the package's scripts start that one from in here. But after what that one waits
+# for: at the start of the device the check of a new version must not count that time.
 [Unit]
 Description=SegAP upgrade
+After=network-pre.target NetworkManager.service nftables.service ufw.service docker.service
 ConditionPathExists=/var/lib/segap-root/upgrade/plan
 StartLimitIntervalSec=0
 

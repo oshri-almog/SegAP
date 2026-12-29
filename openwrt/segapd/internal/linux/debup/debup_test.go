@@ -139,8 +139,10 @@ func TestUpgrade(t *testing.T) {
 	if b.plan() != want {
 		t.Errorf("plan:\n%swant:\n%s", b.plan(), want)
 	}
-	// The script is there before the plan, and the plan before the start: a power cut finds nothing or all of it.
-	order := []string{"sync ", "/run.sh", "/pid", "/plan", "systemctl start --no-block segap-upgrade.service"}
+	// The packages and the script are on the card before the plan, and the plan before the start: a power cut finds nothing
+	// or all of it. The mark "it runs" (pid) comes after the plan: without one nothing would ever take it away.
+	order := []string{"cat > " + work + "/run.sh", "\nsync " + work + "/dl/", work + "/run.sh " + work + "\n", "> " + work + "/plan",
+		"\nsync " + work + "/plan " + work + "\n", "> " + work + "/pid", "systemctl start --no-block segap-upgrade.service"}
 	calls := strings.Join(b.sys.Calls, "\n")
 	at := 0
 	for _, c := range order {
@@ -260,6 +262,21 @@ func TestRefused(t *testing.T) {
 		if _, err := os.Stat(b.o.Paths.Work + "/dl/" + Package(c.version, "arm64")); err == nil {
 			t.Errorf("%s: the download is still there", c.name)
 		}
+	}
+}
+
+// The plan can't be written (a full card): nothing may look like a running upgrade.
+func TestPlanCannotBeWritten(t *testing.T) {
+	b := newBox(t)
+	b.publish("0.9.4-1", "segap 0.9.4-1 arm64")
+	b.keepPackage("segap 0.9.3-1 arm64")
+	b.sys.Fail["sync "+b.o.Paths.Work+"/plan"] = errors.New("no space left on device")
+	f := b.upgrade("0.9.4-1", "")
+	if f.Phase != "failed" || b.plan() != "" {
+		t.Errorf("%+v, plan %q", f, b.plan())
+	}
+	if st := remoteup.Status(running{b.sys}, b.o); st["running"] != false {
+		t.Errorf("%v", st)
 	}
 }
 

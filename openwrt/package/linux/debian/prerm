@@ -22,8 +22,8 @@ fi
 
 [ "$1" = remove ] || exit 0
 
-# An upgrade that waits for the next boot would bring SegAP back.
-rm -f /var/lib/segap-root/upgrade/plan "$WAS"
+# An upgrade that waits for the next boot, or that is just checking the new version, would bring SegAP back.
+rm -f /var/lib/segap-root/upgrade/plan /var/lib/segap-root/upgrade/pid "$WAS"
 # Once more without the service: it may have failed before, and then its networks may still be there. Not where nothing of
 # SegAP ever ran, for example in an image that is being made on another computer.
 if [ -d /run/systemd/system ] || [ -e /run/segap/state.json ]; then

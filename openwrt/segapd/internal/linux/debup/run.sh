@@ -36,6 +36,17 @@ put() {
 }
 get() { sed -n "s/^$1=//p" "$W/plan" | head -n 1; }
 sum() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# mark, since: the log's size now, and what was added after it.
+mark() { MARK=$(wc -c < "$W/log"); }
+since() { tail -c "+$((MARK + 1))" "$W/log"; }
+# apt_install <options>: it brings what the new version needs besides, but never removes a package of the user's.
+apt_install() {
+	mark
+	apt-get install -y --no-install-recommends --no-remove -o "DPkg::Lock::Timeout=$LOCK" -o APT::Sandbox::User=root \
+		-o Dpkg::Options::=--force-confold "$@" "$NEW" < /dev/null >> "$W/log" 2>&1
+}
+# unwanted: the package's removal took the plan away. Then nothing may come back.
+unwanted() { [ ! -f "$W/plan" ]; }
 # up: seconds since boot. The clock can jump: a Raspberry Pi has none of its own.
 up() { cut -d. -f1 /proc/uptime; }
 
@@ -61,7 +72,7 @@ works() {
 	[ "$says" = "$1" ] || { why="its program says it is version ${says:-(nothing)}"; return 1; }
 	[ "$ACTIVE" = 1 ] || return 0
 	begin=$(up) last='' since=0
-	while :; do
+	while ! unwanted; do
 		now=$(up)
 		pid=$(systemctl show -P MainPID segap.service 2>/dev/null)
 		if answers "$pid"; then
@@ -105,7 +116,8 @@ finish() {
 	running=false same=true was=false
 	[ "$(state)" = active ] && running=true
 	[ "$ACTIVE" = 1 ] && was=true
-	[ ! -s "$W/etc.sum" ] || sha256sum --status -c "$W/etc.sum" 2>/dev/null || same=false
+	# With a time limit: whoever may write in $ETC could put a pipe there.
+	[ ! -s "$W/etc.sum" ] || timeout 10 sha256sum --status -c "$W/etc.sum" 2>/dev/null || same=false
 	log "$3"
 	msg=$(printf '%s' "$3" | tr -d '\000-\037' | sed 's/["\\]/\\&/g')
 	put result.json "$(printf '{"ok":%s,"from":"%s","to":"%s","installed":"%s","rolledBack":%s,"wasRunning":%s,"running":%s,"restartedTailscale":null,"etcKept":%s,"kept":"%s","log":"%s","message":"%s"}' \
@@ -116,19 +128,30 @@ finish() {
 
 # back <why>: the old version again.
 back() {
+	trap : TERM
+	! unwanted || exit 0
 	put phase returning
 	log "SegAP $TO: $1. Going back to SegAP $FROM"
-	try=0
+	rm -rf "${W:?}/dl" # not needed any more, and the card may be full
+	try=0 begin=$(up)
 	until [ "$(installed)" = "$FROM" ] && whole; do
-		# More than one try: the card may have been full, or another program uses dpkg.
+		! unwanted || exit 0
+		# More than one try: the card may have been full.
 		[ $try -lt 5 ] || finish false false "SegAP $TO doesn't work ($1), and SegAP $FROM could not be put back. Do it by hand: sudo apt install --reinstall --allow-downgrades $KEPT"
 		if [ $try -gt 0 ]; then
 			sleep "$PAUSE"
 			dpkg --configure -a --force-confold < /dev/null >> "$W/log" 2>&1
 		fi
 		try=$((try + 1))
+		mark
 		dpkg --install --force-confold "$KEPT" < /dev/null >> "$W/log" 2>&1
+		# Another program installs something, which can take long on a small device: that doesn't count as a try.
+		if since | grep -q 'lock was locked by ' && [ $(($(up) - begin)) -lt $((LOCK * 6)) ]; then
+			try=1
+		fi
 	done
+	# A package that the new version brought along may be half installed: every later "apt install" would stop at that.
+	dpkg --configure -a --force-confold < /dev/null >> "$W/log" 2>&1
 	if [ "$ACTIVE" = 1 ]; then
 		# The package's script leaves a service off that it found off, and the new version's may have given up.
 		systemctl reset-failed segap.service >/dev/null 2>&1
@@ -141,7 +164,10 @@ back() {
 }
 
 check() {
+	# Nothing is changed while it waits: a restart of the device needn't, and the check begins again after it.
+	trap 'exit 0' TERM
 	works "$TO" || back "$why"
+	trap : TERM
 	finish true false "SegAP $FROM -> $TO: done"
 }
 
@@ -151,6 +177,9 @@ if [ ! -f "$W/plan" ]; then
 	exit 0
 fi
 FROM=$(get from) TO=$(get to) NEW=$(get new) KEPT=$(get kept) ACTIVE=$(get active)
+if [ -z "$FROM" ] || [ -z "$TO" ] || [ -z "$NEW" ] || [ -z "$KEPT" ] || [ -z "$ACTIVE" ]; then
+	finish false false "The upgrade's plan is damaged: nothing was changed. Try again"
+fi
 
 case "$(cat "$W/phase" 2>/dev/null)" in
 installing | returning) back "the upgrade was interrupted" ;;
@@ -163,12 +192,16 @@ log "SegAP $FROM -> $TO"
 [ "$(sum "$NEW")" = "$(get newsum)" ] || finish false false "The package of SegAP $TO is damaged: nothing was changed. Try again"
 [ "$(sum "$KEPT")" = "$(get keptsum)" ] || finish false false "The package of SegAP $FROM is damaged: nothing was changed. Try again"
 for f in config.json mgmt.json platform.json; do
-	[ ! -f "$ETC/$f" ] || sha256sum "$ETC/$f"
+	[ ! -f "$ETC/$f" ] || timeout 10 sha256sum "$ETC/$f"
 done > "$W/etc.sum"
+# SegAP still runs here, and maybe the way to Debian's servers goes through it. Old package lists name files that are gone.
+if ! apt_install --download-only; then
+	log "Once more, with new package lists"
+	apt-get update < /dev/null >> "$W/log" 2>&1
+fi
 put phase installing || finish false false "Can't write in $W (is the card full?): nothing was changed"
-if ! apt-get install -y --no-install-recommends -o "DPkg::Lock::Timeout=$LOCK" -o APT::Sandbox::User=root \
-	-o Dpkg::Options::=--force-confold "$NEW" < /dev/null >> "$W/log" 2>&1; then
-	back "it could not be installed ($(grep -E '^(E|dpkg): ' "$W/log" | head -n 1))"
+if ! apt_install; then
+	back "it could not be installed ($(since | grep -E '^(E|dpkg): ' | head -n 1))"
 fi
 put phase checking
 check

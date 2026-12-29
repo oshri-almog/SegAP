@@ -209,19 +209,24 @@ func start(s system.System, work string, p plan) error {
 	if err != nil {
 		return err
 	}
-	// The packages must be on the card, not only in memory, before the plan is.
-	if err := s.Exec("sync", p.New, p.Kept); err != nil {
-		return err
-	}
 	_ = s.Remove(work + "/phase")
-	if err := s.WriteFile(work+"/run.sh", []byte(runner)); err != nil {
+	script, file := work+"/run.sh", work+"/plan"
+	if err := s.WriteFile(script, []byte(runner)); err != nil {
 		return err
 	}
-	// Until run.sh writes its own number: process 1 always runs, so upgrade.Running says yes from here on.
-	if err := s.WriteFile(work+"/pid", []byte("1\n")); err != nil {
+	// All of it must be on the card, not only in memory, before the plan is.
+	if err := s.Exec("sync", p.New, p.Kept, script, work); err != nil {
 		return err
 	}
-	err = s.WriteFile(work+"/plan", []byte(text))
+	err = s.WriteFile(file, []byte(text))
+	if err == nil {
+		err = s.Exec("sync", file, work)
+	}
+	if err == nil {
+		// Until run.sh writes its own number: process 1 always runs, so upgrade.Running says yes from here on. After the
+		// plan: a power cut before it would leave a mark that nobody takes away, and no upgrade would ever begin again.
+		err = s.WriteFile(work+"/pid", []byte("1\n"))
+	}
 	if err == nil {
 		err = s.Exec("systemctl", "start", "--no-block", Unit)
 	}
