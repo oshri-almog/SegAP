@@ -47,6 +47,7 @@ An interface gets the first `.network` file that fits, by file name. So SegAP's 
 | Which rules does networkd delete without the settings? | All foreign ones, **Tailscale's too**: they were gone for 0.26 s until tailscaled put them back |
 | A managed interface becomes `Unmanaged=yes` | networkd takes its own address and routes away at once. What others set later stays, also over a restart |
 | It becomes managed again | networkd removes the addresses and routes SegAP set, and has a lease within 0.1 s |
+| Does `ManageForeignRoutes=no` have a price? | Yes, a small one: after a restart networkd takes its own routes from before for somebody else's. If a card's metric changes later, the route with the old metric stays beside the new one, over the same card and gateway, until the card loses its address. `Unmanaged=yes` takes all of them away |
 | Two default routes with the same metric | The kernel keeps both and uses the older one. Netplan gives every card 100, so `facts` orders equal ones as the kernel lists them |
 | Can netplan's `e*`, `lan*`, `wan*` catch SegAP's interfaces? | Not by the names SegAP gives, which begin with `br-sg`, `segap-` and `sg` |
 | Does an access point keep its name? | **Not on a USB radio.** Debian's `73-usb-net-by-mac.link` renamed `segap-2g` to `wlx<mac>` within a second, also while it was up. `03-segap.link` prevents it once udev has read it (`udevadm control --reload`; by itself within 3 s). On the built-in chip the name stayed |
@@ -72,7 +73,8 @@ MAC and name can change. networkd wants all properties in a file to hold, so the
 
 **HaLow boards that nobody uses** look like any network card. With netplan's file one gets the cable's metric, and the way to
 the internet it offers usually leads nowhere. So they keep DHCP, with metric 3000 (behind the cable's 100, Wi-Fi's 600,
-networkd's 1024 and the USB port's 2000) and without DNS. Three exceptions:
+networkd's 1024 and the USB port's 2000), without DNS and without IPv6: SegAP switches that off on every board, and networkd
+would switch it on again at each of its starts. Three exceptions:
 
 - The board is the only way out: then it is asked for names. The metric stays.
 - The owner has a file that names this board (MAC, udev property, path, or its full name): it is left alone, and noted in the
@@ -130,6 +132,23 @@ Arm a way back first, with the interpreter named, because `/run` is mounted with
 
 After the test start networkd once more: `SystemdOff` leaves it running with the settings on purpose.
 
-Not tested on the board: a cable pulled so that a HaLow board is the only way out (unit tests only), segapd
-before networkd at a boot (unit tests only), netplan's own Wi-Fi connected to a real network, and SegAP's service itself: the
-calls of section 4 have run in unit tests only.
+**The installed package on the MangoPi**, 29 December 2026: two networks on the built-in radio (repaired driver), a USB adapter as
+their client, an unused HaLow board plugged in, Tailscale over the cable. A ping five times a second from the board, and one
+from the client through it:
+
+| What was done | The board's connections, rules and Tailscale | The client |
+|---|---|---|
+| The first start (networkd is started again once) | As before; the unused HaLow board goes from metric 100 to 3000 | – |
+| `kill -9` of segapd | No packet lost; segapd is back after 5 s | No packet lost |
+| `networkctl reload` | The same | One packet lost of 76 |
+| `systemctl restart systemd-networkd` | The same. The HaLow board had its IPv6 address back: corrected since | One packet lost of 93 |
+| `netplan apply` (takes the cable's address away and sets it again within 0.1 s) | No packet lost | No packet lost |
+| A new network card that netplan's `e*` fits | SegAP's rules stay | No packet lost |
+| The cable's card switched off, later than a minute after the start | The HaLow board is the uplink and is asked for names within a second; back to the cable after it returns | Has internet over the board |
+| The same within the first minute | The connection guard takes it for SegAP's doing: it stops, and tries again after 10 minutes | Off |
+| A restart of the device | SegAP is on the air 24 s after the kernel's start; networkd had its settings from the beginning and wasn't started again. USB port and Tailscale are back | Joins both networks |
+| A stop, and a start | No packet lost. All of SegAP's files, rules, tables and interfaces are gone after the stop | Joins again by itself |
+| An upgrade | No packet lost | Off for 16 s |
+| `apt remove` | No packet lost. The board is as before; the kernel's own Wi-Fi driver is back | – |
+
+Not tested on the board: segapd before networkd at a boot (unit tests only), and netplan's own Wi-Fi connected to a real network.

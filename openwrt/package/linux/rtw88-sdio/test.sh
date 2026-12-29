@@ -203,7 +203,7 @@ loaded_is_foreign() { [ "$(cat "$T/loaded")" = ours ]; }
 busy() { [ -e "$T/use" ]; }
 reload() { [ -e "$OURS" ] && echo ours >"$T/loaded" || echo original >"$T/loaded"; }
 depmod() { :; }
-systemctl() { :; }
+systemctl() { echo "$*" >>"$T/systemctl"; }
 missing() { need= mixed=; [ -z "$absent" ] || need=" $absent"; }
 same_kernel() { :; }
 # The build itself needs the board; what goes with it is noted as build does.
@@ -275,6 +275,7 @@ is "after the restart" "$(as status --short)" faulty
 list 6.18.90 there
 as install --yes >"$T/out"
 has "removed while not in use" "$(as remove)" "runs with the kernel's own driver again."
+is "the unit is switched off and stopped" "$(tail -n 2 "$T/systemctl" | tr '\n' ' ')" "disable -q segap-rtw88-sdio.service stop segap-rtw88-sdio.service "
 is "nothing left" "$(as status --short) $(ls -d "$REMOVED" "$STORE" "$MODULES/updates" /etc/kernel/*.d/segap* 2>/dev/null)" "faulty "
 echo ours >"$T/loaded"
 is "a driver from somebody else" "$(as status --short)" unknown

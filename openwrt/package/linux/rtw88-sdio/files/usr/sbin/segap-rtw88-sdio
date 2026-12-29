@@ -437,6 +437,7 @@ remove() {
 	foreign=
 	[ -e "$OURS" ] && loaded_is_foreign && foreign=1 && : >"$REMOVED"
 	forget_all
+	systemctl stop $ME.service 2>/dev/null # else it stays "active" until the restart, also without its file
 	say "SegAP's repaired driver is removed."
 	[ -n "$foreign" ] && find_chip || return 0
 	if busy; then
