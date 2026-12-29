@@ -279,10 +279,9 @@ local function filterRouter()
 			for _, x in ipairs(r.filters[d] or {}) do
 				if x.pref == pref then return line .. ": exit status 2: RTNETLINK answers: File exists" end
 			end
-			if r.race then r.race() end
 			r.filters[d] = r.filters[d] or {}
 			table.insert(r.filters[d], { proto = "802_3", pref = pref, kind = "matchall", handle = line:match(" handle (%S+)"), action = "drop" })
-			if r.race then return line .. ": exit status 2: RTNETLINK answers: File exists" end
+			if r.race then return line .. ": exit status 2: " .. r.race end
 		elseif argv[3] == "del" then
 			local pref = tonumber(line:match(" pref (%d+)"))
 			for i, x in ipairs(r.filters[d] or {}) do if x.pref == pref then table.remove(r.filters[d], i) break end end
@@ -342,9 +341,11 @@ test("port filter: set before the port is bridged and up; set again and File exi
 	r.f:reset()
 	ok(not PF.set(r.f, n, true) and #r.f.calls == 0, "there already")
 	-- the hotplug script sets it at the same moment
-	r = filterRouter()
-	r.race = function() end
-	ok(not PF.set(r.f, n, true) and r.on(), "File exists, then read back")
+	for _, answer in ipairs({ "RTNETLINK answers: File exists", "Error: Filter already exists." }) do
+		r = filterRouter()
+		r.race = answer
+		ok(not PF.set(r.f, n, true) and r.on() and not next(r.chains), answer .. " then read back")
+	end
 end)
 
 test("port filter: another program's filter is neither taken for SegAP's nor removed", function()

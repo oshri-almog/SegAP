@@ -81,9 +81,9 @@ local function setTc(sys, dev)
 	if err then return err end
 	err = sys:exec({ "tc", "filter", "add", "dev", dev, "egress", "protocol", "802_3", "pref", tostring(pref),
 		"handle", M.handle, "matchall", "action", "drop" })
-	if err and not err:find("File exists", 1, true) then return err end -- set at the same moment by the hotplug script
+	-- "File exists" or "Filter already exists": the hotplug script set it at the same moment; what counts is what is there
 	local ok, why = tcState(sys, dev)
-	if not ok then return why or "tc: the filter isn't there after setting it" end
+	if not ok then return why or err or "tc: the filter isn't there after setting it" end
 end
 
 local function nftHas(sys, dev)
