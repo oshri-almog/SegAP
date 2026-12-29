@@ -125,6 +125,7 @@ export class ShaCryptWorker {
     // a hash being made never keeps the server from stopping
     w.unref();
     w.on("message", (d: Done) => {
+      if (this.worker !== w) return;
       const j = this.jobs.get(d.id);
       this.jobs.delete(d.id);
       if (d.hash) j?.resolve(d.hash);
@@ -135,19 +136,26 @@ export class ShaCryptWorker {
       }
     });
     const gone = () => {
-      if (this.worker !== w) return;
-      this.worker = null;
-      for (const j of this.jobs.values()) j.reject(new Error("the password hash worker stopped"));
-      this.jobs.clear();
+      if (this.worker === w) this.drop();
     };
     w.on("error", gone);
     w.on("exit", gone);
     return w;
   }
 
+  /** Ends the worker. The next hash() starts another one, also while this one is still ending. */
   stop(): void {
+    void this.drop()?.terminate();
+  }
+
+  /** Lets go of the worker at once and answers what it still owed. */
+  private drop(): Worker | null {
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
-    void this.worker?.terminate();
+    const w = this.worker;
+    this.worker = null;
+    for (const j of this.jobs.values()) j.reject(new Error("the password hash worker stopped"));
+    this.jobs.clear();
+    return w;
   }
 }

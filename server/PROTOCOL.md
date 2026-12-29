@@ -649,6 +649,11 @@ shell. The server can set their passwords; phones and OpenWrt routers never anno
   goes into a log, an error or a report.
 - `record` and `ifN`: the state the request replaces. If the board is past it, or doesn't have the account, it answers `conflict` and
   changes nothing. This stops a replay, a database restored from a backup and a lost race, without relying on the board's clock.
+  The exception is a password chosen with an enrollment code: it has no such state until the board's first report, and then
+  replaces whatever the board has, also when the database was restored to a time before that report (DESIGN.md "Passwords
+  on Linux boards").
+- Within one connection `n` only rises while `record` stays the same: the server drops an event whose `n` is lower than what it
+  has (sent before an answer it read first). At `hello` a lower one counts (a card written back from an image).
 - A request whose `op` the account already reports was carried out: it is answered with the report, not done again.
 - `forbidden`: the board takes no passwords from this server. `unavailable`: the helper doesn't run. `conflict`, `forbidden` and
   `unavailable` carry the report in `details` as `{ "linuxUsers": … }`.

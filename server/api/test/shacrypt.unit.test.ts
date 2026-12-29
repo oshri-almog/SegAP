@@ -53,6 +53,23 @@ describe("SHA-512-crypt", () => {
     w.stop();
   });
 
+  it("makes a hash asked for while its idle worker is ending", async () => {
+    const w = new ShaCryptWorker(20);
+    for (let i = 0; i < 15; i++) {
+      expect(await w.hash("fake-password-for-tests", 1000)).toMatch(/^\$6\$rounds=1000\$/);
+      // around the moment the worker is ended
+      await new Promise((r) => setTimeout(r, 14 + i));
+    }
+    // and at that very moment
+    w.stop();
+    const next = w.hash("fake-password-for-tests", 1000);
+    w.stop();
+    await expect(next).rejects.toThrow(/worker stopped/);
+    const again = w.hash("fake-password-for-tests", 1000);
+    expect(await again).toMatch(/^\$6\$rounds=1000\$/);
+    w.stop();
+  });
+
   it("does not hold up the server while it works", async () => {
     let ticks = 0;
     const t = setInterval(() => ticks++, 5);

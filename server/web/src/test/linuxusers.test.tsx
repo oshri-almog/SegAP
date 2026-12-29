@@ -7,14 +7,14 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { LinuxBoardView, LinuxUserView } from "@segap/shared";
-import { installHarness, ok, pathOf, renderAt } from "./harness";
+import { apiError, installHarness, ok, pathOf, renderAt } from "./harness";
 
 const h = installHarness();
 beforeAll(async () => {
   await Promise.all([import("../App"), import("../pages/admin/EnrollmentPage")]);
 }, 120_000);
 
-const user = (over: Partial<LinuxUserView> = {}): LinuxUserView => ({ state: "set", by: "server", at: "2027-01-03T14:02:00.000Z", byThisServer: true, refused: null, request: null, ...over });
+const user = (over: Partial<LinuxUserView> = {}): LinuxUserView => ({ state: "set", by: "server", at: "2027-01-03T14:02:00.000Z", byThisServer: true, byUser: null, refused: null, request: null, ...over });
 const board = (over: Partial<LinuxBoardView> = {}): LinuxBoardView => ({ deviceId: "r1", deviceName: "Pi A", siteId: null, online: true, support: "yes", reportedAt: null,
   users: { segapduser: user(), segapmanaguser: user({ by: "board", byThisServer: false }) }, ...over });
 const writes = (method: string, path: string) => h.requests.filter((r) => r.method === method && pathOf(r.url) === path);
@@ -50,6 +50,31 @@ describe("SegAP passwords on Linux boards", { timeout: 60_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByText("fake-pass-word-0001")).toBeNull());
     expect(h.errors).toEqual([]);
+  });
+
+  it.each([
+    ["the board's accounts", (p: string) => p.endsWith("/linux-passwords")],
+    ["the device", (p: string) => p === "/api/v1/devices/r1"],
+    ["everything (the server restarts)", () => true],
+  ])("keeps the new password on the screen while reading %s fails", async (_what, fails) => {
+    serve(board());
+    h.write = () => ok({ results: [{ deviceId: "r1", deviceName: "Pi A", users: { segapduser: { ok: true, password: "fake-pass-word-0003" } } }] });
+    await renderAt("/devices/r1");
+    fireEvent.click(within(await screen.findByTestId("linux-segapduser")).getByRole("button", { name: "Set password" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Set password" }));
+    await screen.findByText("fake-pass-word-0003");
+    const read = h.read;
+    h.read = (url) => (fails(pathOf(url)) ? apiError(400, "failed", "made-up failure") : read(url));
+    const { queryClient } = await import("../App");
+    await queryClient.invalidateQueries();
+    const failed = queryClient.getQueryCache().getAll().filter((q) => q.state.status === "error").map((q) => JSON.stringify(q.queryKey));
+    expect(failed.length).toBeGreaterThan(0);
+    // time for the page to show what failed
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.queryByText("fake-pass-word-0003")).toBeTruthy();
+    h.read = read;
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByText("fake-pass-word-0003")).toBeNull());
   });
 
   it("offers Set again and Dismiss for one that was not sent, Cancel for one that waits", async () => {
@@ -124,5 +149,22 @@ describe("SegAP passwords on Linux boards", { timeout: 60_000 }, () => {
     expect(screen.getByTestId("router-enroll-command").textContent).not.toContain("fake-pass-word");
     expect(writes("POST", "/api/v1/enrollments")[0]!.body).toEqual({ kind: "router", hours: 1,
       linuxUsers: { segapduser: { mode: "generate" }, segapmanaguser: { mode: "typed", password: "fourteen-chars" } } });
+    expect(screen.getByText(/^The code and the passwords are shown only now/)).toBeTruthy();
+  });
+
+  it("promises no password beside the code when all were typed", async () => {
+    h.write = () => ok({ enrollment: { id: "e9", kind: "router", name: null, siteId: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usedAt: null, deviceId: null, createdBy: "root" },
+      code: "K7Q2-M9XD-4H", link: "segap://mgmt/enroll?u=x&c=K7Q2-M9XD-4H", serverUrl: "https://segap-mgmt.example.ts.net", publicEnrollUrl: null, linuxPasswords: {} });
+    await renderAt("/admin/enrollment");
+    fireEvent.click((await screen.findAllByRole("button", { name: "New code" }))[0]!);
+    const form = await screen.findByRole("dialog");
+    fireEvent.click(within(form).getByLabelText("Router or Linux board"));
+    const part = await within(form).findByTestId("enroll-linux");
+    fireEvent.click(within(within(part).getByRole("radiogroup", { name: "segapduser" })).getByLabelText("Type"));
+    fireEvent.change(within(part).getByLabelText("New password for segapduser"), { target: { value: "fourteen-chars" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Create code" }));
+    expect((await screen.findByTestId("enroll-linux-passwords")).textContent).toMatch(/The board gets what you typed when it first connects/);
+    expect(screen.getByText(/^The code is shown only now/)).toBeTruthy();
+    expect(screen.queryByText(/passwords are shown only now/)).toBeNull();
   });
 });

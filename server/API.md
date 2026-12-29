@@ -186,11 +186,12 @@ SegAP's two accounts on a Linux board, `segapduser` and `segapmanaguser` (PROTOC
   letters and digits, 80 bits).
 - The answer comes at once. Per board and account: `{ ok: true, password }`, the generated password **in this answer only** (null for a
   typed one), or `{ ok: false, code, message }` when that board can't take one (`not_linux`, `old`, `new`, `missing`, `refused_off`,
-  `refused_http`, `refused_helper`, `busy`). The hashes are made in the background: SHA-512-crypt with 5,000 rounds for generated
-  passwords, 25,000 for typed ones.
+  `refused_http`, `refused_helper`, `busy`, `server`: the server failed for this board, the others are not
+  affected). The hashes are made in the background: SHA-512-crypt with 5,000 rounds for generated passwords, 25,000 for typed
+  ones. A request still on its way to the same account is replaced.
 - `LinuxBoardView`: `support` (`yes`; `old`: its SegAP doesn't report the accounts; `new`: not connected since its enrollment) and per
-  account `state` (`set`, `none`, `missing`, null), `by`, `at`, `byThisServer`, `refused` and `request`: null or `{ state, kind, by, at,
-  expiresAt, error }`. `state` of a request: `preparing`, `waiting` (it goes out when the board can take it, for 7 days) or `failed`, with
+  account `state` (`set`, `none`, `missing`; null: not known, `refused` may say why), `by`, `at`, `byThisServer`, `byUser` (then: the admin
+  who asked for it), `refused` and `request`: null or `{ state, kind, by, at, expiresAt, error }`. `state` of a request: `preparing`, `waiting` (it goes out when the board can take it, for 7 days) or `failed`, with
   `error` one of `changed` (changed on the board meanwhile), `missing`, `not_linux`, `expired`, `restart`, `key`, `board`, `server`.
 - **The newest change wins**, wherever it was made. The server never sets a password again by itself.
 - **At enrollment**: `POST /enrollments` with `kind: "router"` takes the same `users` as `linuxUsers`; a typed password needs 14
@@ -198,7 +199,8 @@ SegAP's two accounts on a Linux board, `segapduser` and `segapmanaguser` (PROTOC
   hashes wait with the code, then for the board's first connection, and are erased when the code expires. They replace a password the
   board's installer set.
 - **Audit**: `device.linux.password.request`, `.set`, `.failed`, `.cancel` and `.local` (changed on the board): who, which board, which account,
-  generated or typed, the result. Never the password or its hash.
+  generated or typed, the result. A `.request` that replaces one still on its way names who had asked for that (`replaces`). Never
+  the password or its hash.
 
 ## Nodes (HaLowRouter units)
 `nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,

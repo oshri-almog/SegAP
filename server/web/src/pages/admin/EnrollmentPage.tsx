@@ -123,6 +123,9 @@ function CodeLine({ label, value, mono = true, small = false }: { label: string;
   );
 }
 
+/** Whether the answer has a generated password (`linuxPasswords` is empty with typed ones only). */
+const showsPasswords = (r: EnrollmentCreated) => Object.keys(r.linuxPasswords ?? {}).length > 0;
+
 /** The passwords generated for SegAP's accounts on a Linux board: beside the code, never in the command or link. */
 function LinuxPasswordLines({ r }: { r: EnrollmentCreated }) {
   if (!r.linuxPasswords) return null;
@@ -131,7 +134,7 @@ function LinuxPasswordLines({ r }: { r: EnrollmentCreated }) {
       <Divider label="SegAP passwords on the Linux board" labelPosition="left" />
       {LINUX_USERS.map((u) => r.linuxPasswords![u] && <CodeLine key={u} label={u} value={r.linuxPasswords![u]} />)}
       <Text size="xs" c="dimmed">
-        Shown only now. The board gets {Object.keys(r.linuxPasswords).length ? "them" : "the typed password"} when it first connects; its page here shows when it has.
+        {showsPasswords(r) ? "Shown only now. The board gets them" : "The board gets what you typed"} when it first connects; its page here shows when it has.
       </Text>
     </Stack>
   );
@@ -269,7 +272,7 @@ function CreatedModal({ r, onClose }: { r: EnrollmentCreated; onClose: () => voi
     <Modal opened onClose={onClose} title={router ? "Router enrollment code" : "Enrollment code"} size="lg" closeOnClickOutside={false}>
       <Stack gap="md">
         <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />}>
-          {r.linuxPasswords ? "The code and the passwords are shown only now. Note them before closing this window." : "The code is shown only now. Note it or scan it before closing this window."}
+          {showsPasswords(r) ? "The code and the passwords are shown only now. Note them before closing this window." : "The code is shown only now. Note it or scan it before closing this window."}
         </Alert>
         {router ? <RouterEnrollment r={r} /> : <PhoneEnrollment r={r} />}
         <Text size="sm">

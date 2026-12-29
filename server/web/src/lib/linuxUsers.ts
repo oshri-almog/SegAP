@@ -39,13 +39,15 @@ const FAILED: Record<LinuxPasswordError, string> = {
 export function passwordText(user: LinuxUser, v: LinuxUserView, support: LinuxBoardView["support"]): StateText {
   if (v.state === null) {
     if (support === "new") return { text: "The board hasn't connected yet", color: "dimmed" };
+    // it can't say (requestText has the reason)
+    if (support === "yes") return { text: "Not known yet", color: "dimmed" };
     return { text: v.request?.error === "not_linux" ? "Not a Linux board" : "Needs a newer SegAP on the board", color: "dimmed" };
   }
   if (v.state === "missing") return { text: user === "segapmanaguser" ? "This board doesn't run the management server" : "Not on this board", color: "dimmed" };
   if (v.state === "none") return { text: "Not set. This login is locked", color: "orange" };
   const on = v.at ? ` on ${formatDateTime(v.at)}` : "";
   switch (v.by) {
-    case "server": return { text: v.byThisServer ? `Set by this server${on}` : `Set by a management server${on}` };
+    case "server": return { text: v.byThisServer ? `Set by this server${v.byUser ? ` (asked for by ${v.byUser})` : ""}${on}` : `Set by a management server${on}` };
     case "web": return { text: `Changed on the board's web page${on}` };
     case "console": return { text: `Changed over the board's USB console${on}` };
     default: return { text: `Changed on the board${on}` };

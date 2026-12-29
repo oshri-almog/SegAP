@@ -10,6 +10,8 @@
  *   number, as the admin saw them); when the board is past it, the request is dropped ("changed") and an admin decides.
  *   The server never sets a password again by itself.
  * - Every request has an id (op) the board reports back, so a lost answer is told from a request that never arrived.
+ * - A report is stored only if it is not older than the one before (noteUser): an event can wait here for the answer the
+ *   board gave after it.
  * - Everything about one device runs one after the other (locked()); the state of a request changes only in SQL that
  *   names its op, so a cancelled or replaced request can't come back.
  */
@@ -64,6 +66,7 @@ interface Row {
   req_error: LinuxPasswordError | null;
   set_op: string | null;
   set_at: Date | null;
+  set_by: string | null;
 }
 
 interface State {
@@ -132,11 +135,11 @@ async function failRequest(ctx: Ctx, db: Queryable, r: Row, error: LinuxPassword
 /* ---------------------------------------------------------------- what a board reports */
 
 /** Stores a board's report and settles what it says about the requests: carried out, or overtaken by a change on the board. */
-async function noteReport(ctx: Ctx, deviceId: string, report: LinuxUsersReport): Promise<void> {
-  for (const user of LINUX_USERS) await tx(ctx.db, (c) => noteUser(ctx, c, deviceId, user, report.record ?? null, report[user]));
+async function noteReport(ctx: Ctx, deviceId: string, report: LinuxUsersReport, atHello = false): Promise<void> {
+  for (const user of LINUX_USERS) await tx(ctx.db, (c) => noteUser(ctx, c, deviceId, user, report.record ?? null, report[user], atHello));
 }
 
-async function noteUser(ctx: Ctx, c: Queryable, deviceId: string, user: LinuxUser, record: string | null, u: LinuxUserReport): Promise<void> {
+async function noteUser(ctx: Ctx, c: Queryable, deviceId: string, user: LinuxUser, record: string | null, u: LinuxUserReport, atHello: boolean): Promise<void> {
   await exec(c, "INSERT INTO device_linux_users (device_id, user_name) VALUES ($1, $2) ON CONFLICT DO NOTHING", [deviceId, user]);
   const r = (await rowOf(c, deviceId, user, true))!;
   if (!u.state || !record) {
@@ -144,6 +147,9 @@ async function noteUser(ctx: Ctx, c: Queryable, deviceId: string, user: LinuxUse
     await exec(c, "UPDATE device_linux_users SET refused = $3, reported_at = now() WHERE device_id = $1 AND user_name = $2", [deviceId, user, u.refused ?? "helper"]);
     return;
   }
+  // within one connection the change number only rises: this event was sent before the answer that is stored already. At
+  // hello a lower one is true (a card written back from an image)
+  if (!atHello && r.record === record && r.n !== null && u.n < r.n) return;
   const at = u.at == null ? null : new Date(u.at);
   await exec(c,
     `UPDATE device_linux_users SET state = $3, record = $4, n = $5, changed_by = $6, changed_at = $7, op = $8, refused = $9, reported_at = now()
@@ -153,7 +159,7 @@ async function noteUser(ctx: Ctx, c: Queryable, deviceId: string, user: LinuxUse
   if (r.req_op && u.op === r.req_op) {
     // carried out, whatever happened to the request here since (the answer lost, expired, cancelled)
     await exec(c,
-      `UPDATE device_linux_users SET set_op = req_op, set_at = now(), req_state = NULL, req_op = NULL, req_prev_op = NULL, req_hash = NULL, req_error = NULL
+      `UPDATE device_linux_users SET set_op = req_op, set_at = now(), set_by = req_by, req_state = NULL, req_op = NULL, req_prev_op = NULL, req_hash = NULL, req_error = NULL
         WHERE device_id = $1 AND user_name = $2`, [deviceId, user]);
     await audit(c, { userId: r.req_by, action: "device.linux.password.set", targetType: "device", targetId: deviceId,
       summary: `${await nameOf(c, deviceId)}: the board has the new password of ${user}`, details: { user, kind: r.req_kind, ok: true } });
@@ -185,10 +191,10 @@ async function noteUser(ctx: Ctx, c: Queryable, deviceId: string, user: LinuxUse
 export async function linuxAtHello(ctx: Ctx, conn: AgentConnection, linuxUsers: LinuxUsersReport | null | undefined): Promise<void> {
   const deviceId = conn.deviceId;
   await locked(ctx, deviceId, async () => {
-    if (linuxUsers) return noteReport(ctx, deviceId, linuxUsers);
+    if (linuxUsers) return noteReport(ctx, deviceId, linuxUsers, true);
     if (conn.caps.includes(CAP_LINUX)) {
       // a SegAP that doesn't report its accounts (any more): what waits stays, the board may be updated in time
-      await exec(ctx.db, "UPDATE device_linux_users SET state = NULL, record = NULL, n = NULL, reported_at = NULL WHERE device_id = $1", [deviceId]);
+      await exec(ctx.db, "UPDATE device_linux_users SET state = NULL, record = NULL, n = NULL, refused = NULL, reported_at = NULL WHERE device_id = $1", [deviceId]);
       return;
     }
     // a phone or router: nothing is ever sent to it (a code meant for a Linux board enrolled it)
@@ -299,28 +305,36 @@ const REFUSED_TEXT: Record<string, string> = {
   helper: "SegAP's helper isn't running on the board.",
 };
 
+const refusal = (refused: string) => ({ code: `refused_${refused}`, message: REFUSED_TEXT[refused] ?? "The board doesn't take passwords from this server." });
+
 /** Why [r] can't take a new password now, or null. */
 function problemOf(r: Row | null, caps: string[]): { code: string; message: string } | null {
+  // it reports its accounts, but its helper has been down since it first connected
+  if (r?.refused && !r.state) return refusal(r.refused);
   if (!r?.state || !r.record) {
     return caps.length ? { code: "old", message: "Needs a newer SegAP on the board." } : { code: "new", message: "The board hasn't connected yet." };
   }
   if (r.state === "missing") {
     return { code: "missing", message: r.user_name === "segapmanaguser" ? "This board doesn't run the management server." : "The board doesn't have this account." };
   }
-  if (r.refused) return { code: `refused_${r.refused}`, message: REFUSED_TEXT[r.refused] ?? "The board doesn't take passwords from this server." };
+  if (r.refused) return refusal(r.refused);
   return null;
 }
 
 /**
  * New passwords for accounts of several boards: each accepted one is answered at once (a generated password only here), its
- * hash is made in the background and sent when the board can take it. A request still waiting is replaced.
+ * hash is made in the background and sent when the board can take it. A request still waiting is replaced, and the audit
+ * log names whose it was. A failure for one board leaves the others' passwords in the answer.
  */
 export async function requestPasswords(ctx: Ctx, me: { id: string }, deviceIds: string[], users: LinuxPasswordChoices, ip: string | null): Promise<LinuxPasswordsResult> {
   const st = stateOf(ctx);
   const results: LinuxPasswordsResult["results"] = [];
   const jobs: (() => Promise<void>)[] = [];
-  for (const deviceId of [...new Set(deviceIds)]) {
-    const d = await one<{ name: string; caps: string[] }>(ctx.db, `SELECT d.name, d.caps FROM devices d WHERE d.id = $1 AND ${IS_BOARD}`, [deviceId]);
+  const ids = [...new Set(deviceIds)];
+  const found = await many<{ id: string; name: string; caps: string[] }>(ctx.db, `SELECT d.id, d.name, d.caps FROM devices d WHERE d.id = ANY($1) AND ${IS_BOARD}`, [ids]);
+  const boards = new Map(found.map((d) => [d.id, d]));
+  for (const deviceId of ids) {
+    const d = boards.get(deviceId);
     const items: Partial<Record<LinuxUser, LinuxPasswordItem>> = {};
     for (const user of LINUX_USERS) {
       const choice = users[user];
@@ -338,6 +352,8 @@ export async function requestPasswords(ctx: Ctx, me: { id: string }, deviceIds: 
         const p = problemOf(r, d.caps);
         if (p) return p;
         if (st.sending.has(`${deviceId} ${user}`)) return { code: "busy", message: "A password is being sent to this board right now. Try again in a moment." };
+        const open = r!.req_state === "preparing" || r!.req_state === "waiting";
+        const by = open && r!.req_by ? (await one<{ username: string }>(c, "SELECT username FROM users WHERE id = $1", [r!.req_by]))?.username ?? null : null;
         const at = now(ctx);
         await exec(c,
           `UPDATE device_linux_users SET req_state = 'preparing', req_prev_op = CASE WHEN req_sent_at IS NOT NULL THEN req_op ELSE req_prev_op END, req_op = $3, req_kind = $4,
@@ -345,11 +361,12 @@ export async function requestPasswords(ctx: Ctx, me: { id: string }, deviceIds: 
             WHERE device_id = $1 AND user_name = $2`,
           [deviceId, user, op, kind, me.id, at, new Date(at.getTime() + WAIT_DAYS * 86_400_000)]);
         await audit(c, { userId: me.id, action: "device.linux.password.request", targetType: "device", targetId: deviceId,
-          summary: `${d.name}: a new password for ${user} (${kind})`, details: { user, kind }, ip });
+          summary: `${d.name}: a new password for ${user} (${kind})${open ? `, instead of the one ${by ?? "a removed user"} asked for before` : ""}`,
+          details: { user, kind, ...(open ? { replaces: by } : {}) }, ip });
         return null;
       }).catch((e: unknown) => {
-        st.preparing.delete(op);
-        throw e;
+        ctx.log.error({ err: e, deviceId, user }, "a linux password could not be requested");
+        return { code: "server", message: "The server could not prepare it. Try again." };
       });
       if (problem) {
         st.preparing.delete(op);
@@ -457,22 +474,23 @@ export async function linuxBoards(db: Queryable, deviceId?: string): Promise<Lin
   const devices = await many<{ id: string; name: string; site_id: string | null; online: boolean; caps: string[] }>(db,
     `SELECT d.id, d.name, d.site_id, d.online, d.caps FROM devices d WHERE ${IS_BOARD}${deviceId ? " AND d.id = $1" : ""} ORDER BY lower(d.name)`, deviceId ? [deviceId] : []);
   if (!devices.length) return [];
-  const rows = await many<Row & { req_by_name: string | null }>(db,
-    `SELECT l.*, u.username AS req_by_name FROM device_linux_users l LEFT JOIN users u ON u.id = l.req_by WHERE l.device_id = ANY($1)`, [devices.map((d) => d.id)]);
+  const rows = await many<Row & { req_by_name: string | null; set_by_name: string | null }>(db,
+    `SELECT l.*, u.username AS req_by_name, s.username AS set_by_name FROM device_linux_users l
+       LEFT JOIN users u ON u.id = l.req_by LEFT JOIN users s ON s.id = l.set_by WHERE l.device_id = ANY($1)`, [devices.map((d) => d.id)]);
   return devices.map((d) => {
     const mine = rows.filter((r) => r.device_id === d.id);
     const view = (user: LinuxUser): LinuxUserView => {
       const r = mine.find((x) => x.user_name === user);
-      if (!r) return { state: null, by: null, at: null, byThisServer: false, refused: null, request: null };
+      if (!r) return { state: null, by: null, at: null, byThisServer: false, byUser: null, refused: null, request: null };
       const ours = r.changed_by === "server" && !!r.op && r.op === r.set_op;
       return {
-        state: r.state, by: r.changed_by, at: iso(ours ? r.set_at : r.changed_at), byThisServer: ours, refused: r.refused,
+        state: r.state, by: r.changed_by, at: iso(ours ? r.set_at : r.changed_at), byThisServer: ours, byUser: ours ? r.set_by_name : null, refused: r.refused,
         request: r.req_state ? { state: r.req_state, kind: r.req_kind!, by: r.req_by_name, at: iso(r.req_at)!, expiresAt: iso(r.req_expires_at)!, error: r.req_error } : null,
       };
     };
     const reported = mine.map((r) => r.reported_at).find((x) => x !== null) ?? null;
     return { deviceId: d.id, deviceName: d.name, siteId: d.site_id, online: d.online,
-      support: mine.some((r) => r.state) ? "yes" : d.caps.length ? "old" : "new", reportedAt: iso(reported),
+      support: mine.some((r) => r.state || r.refused) ? "yes" : d.caps.length ? "old" : "new", reportedAt: iso(reported),
       users: { segapduser: view("segapduser"), segapmanaguser: view("segapmanaguser") } };
   });
 }

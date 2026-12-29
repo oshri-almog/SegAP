@@ -28,8 +28,8 @@ export class DemoLinuxUsers {
   constructor(private w: World, private audit: (action: string, targetType: string | null, targetId: string | null, summary: string, details?: unknown) => void, now: number) {
     const iso = (ago: number) => new Date(now - ago).toISOString();
     this.boards.set(BOARD_PI, { users: {
-      segapduser: { state: "set", by: "server", at: iso(5 * DAY), byThisServer: true, refused: null, request: null },
-      segapmanaguser: { state: "set", by: "board", at: iso(3 * DAY), byThisServer: false, refused: null, request: null },
+      segapduser: { state: "set", by: "server", at: iso(5 * DAY), byThisServer: true, byUser: w.me.username, refused: null, request: null },
+      segapmanaguser: { state: "set", by: "board", at: iso(3 * DAY), byThisServer: false, byUser: null, refused: null, request: null },
     } });
   }
 
@@ -74,7 +74,7 @@ export class DemoLinuxUsers {
     for (const u of LINUX_USERS) {
       const v = b.users[u];
       if (p.online && v.request && Date.now() - Date.parse(v.request.at) > DELIVERY_MS) {
-        Object.assign(v, { state: "set", by: "server", at: new Date().toISOString(), byThisServer: true, request: null });
+        Object.assign(v, { state: "set", by: "server", at: new Date().toISOString(), byThisServer: true, byUser: v.request.by, request: null });
         this.audit("device.linux.password.set", "device", id, `${p.name}: the board has the new password of ${u}`);
       }
     }

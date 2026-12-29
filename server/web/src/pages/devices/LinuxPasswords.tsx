@@ -1,10 +1,11 @@
 /*
  * The passwords of SegAP's two accounts on Linux boards: the card on a board's page (everybody sees the state, admins
- * set and cancel), and the dialog that sets them on one or several boards. Generated passwords are shown there once.
+ * set and cancel), and the dialog that sets them on one or several boards. Generated passwords are shown there once, so
+ * the dialog belongs to the page and not to anything that goes away when a read fails.
  */
 import { Alert, Box, Button, Checkbox, Code, CopyButton, Group, Modal, ScrollArea, Stack, Table, Text } from "@mantine/core";
 import { IconAlertTriangle, IconCheck, IconCopy, IconKey } from "@tabler/icons-react";
-import { LINUX_PASSWORD_BOARDS_MAX, LINUX_PASSWORD_MIN, LINUX_USERS, type DeviceSummary, type LinuxBoardView, type LinuxPasswordsResult, type LinuxUser } from "@segap/shared";
+import { LINUX_PASSWORD_BOARDS_MAX, LINUX_PASSWORD_MIN, LINUX_USERS, type DeviceSummary, type LinuxBoardView, type LinuxPasswordItem, type LinuxPasswordsResult, type LinuxUser } from "@segap/shared";
 import { useState } from "react";
 import { useCancelLinuxPassword, useLinuxBoard, useSetLinuxPasswords } from "../../api/linuxPasswords";
 import { useRole } from "../../auth/roles";
@@ -12,15 +13,16 @@ import { CopyIcon, ErrorAlert, Hint, SectionCard } from "../../components/common
 import { LinuxPasswordFields } from "../../components/LinuxPasswordFields";
 import { LINUX_USER_USE, canSet, choicesBody, emptyChoices, passwordText, passwordsText, requestText, type StateText } from "../../lib/linuxUsers";
 
+export type SetLinuxPassword = (board: LinuxBoardView, user: LinuxUser) => void;
+
 const Line = ({ s }: { s: StateText }) => <Text size="sm" c={s.color}>{s.text}</Text>;
 
-/** Nothing on phones and OpenWrt routers. */
-export function LinuxPasswordsCard({ device }: { device: DeviceSummary }) {
+/** Nothing on phones and OpenWrt routers. [onSet]: opens the page's LinuxPasswordsDialog. */
+export function LinuxPasswordsCard({ device, onSet }: { device: DeviceSummary; onSet: SetLinuxPassword }) {
   const q = useLinuxBoard(device.id);
   const { isAdmin } = useRole();
   const cancel = useCancelLinuxPassword(device.id);
-  const [setting, setSetting] = useState<LinuxUser | null>(null);
-  if (q.isError) return <SectionCard title="SegAP passwords on this board"><ErrorAlert error={q.error} onRetry={() => void q.refetch()} /></SectionCard>;
+  if (q.isError && q.data === undefined) return <SectionCard title="SegAP passwords on this board"><ErrorAlert error={q.error} onRetry={() => void q.refetch()} /></SectionCard>;
   const b = q.data;
   if (!b) return null;
   return (
@@ -46,7 +48,7 @@ export function LinuxPasswordsCard({ device }: { device: DeviceSummary }) {
                     </Button>
                   )}
                   {canSet(v) && (
-                    <Button size="xs" variant={failed ? "filled" : "light"} leftSection={<IconKey size={14} />} onClick={() => setSetting(u)}>
+                    <Button size="xs" variant={failed ? "filled" : "light"} leftSection={<IconKey size={14} />} onClick={() => onSet(b, u)}>
                       {failed ? "Set again" : "Set password"}
                     </Button>
                   )}
@@ -57,7 +59,6 @@ export function LinuxPasswordsCard({ device }: { device: DeviceSummary }) {
         })}
         <Hint>These accounts open only SegAP on the board, no shell. The newest change wins, here or on the board; the server never sets a password again by itself.</Hint>
       </Stack>
-      {setting && <LinuxPasswordsDialog boards={[b]} user={setting} onClose={() => setSetting(null)} />}
     </SectionCard>
   );
 }
@@ -132,6 +133,17 @@ export function LinuxPasswordsDialog({ boards, user, onClose }: { boards: LinuxB
   );
 }
 
+function NewPassword({ x }: { x: LinuxPasswordItem }) {
+  if (!x.ok) return <Text size="sm" c="red">Not set: {x.message}</Text>;
+  if (!x.password) return <Text size="sm">the one you typed</Text>;
+  return (
+    <Group gap={6} wrap="nowrap">
+      <Code style={{ whiteSpace: "nowrap" }}>{x.password}</Code>
+      <CopyIcon value={x.password} />
+    </Group>
+  );
+}
+
 function Result({ r, onClose }: { r: LinuxPasswordsResult; onClose: () => void }) {
   const rows = r.results.flatMap((d) => LINUX_USERS.flatMap((u) => (d.users[u] ? [{ d, u, x: d.users[u]! }] : [])));
   const generated = rows.filter(({ x }) => x.ok && x.password).length;
@@ -142,37 +154,34 @@ function Result({ r, onClose }: { r: LinuxPasswordsResult; onClose: () => void }
           {generated === 1 ? "This password is shown only now. Copy it before closing this window." : "These passwords are shown only now. Copy them before closing this window."}
         </Alert>
       )}
-      <Table.ScrollContainer minWidth={420}>
-        <Table verticalSpacing={6} horizontalSpacing="xs">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Board</Table.Th>
-              <Table.Th>Account</Table.Th>
-              <Table.Th>New password</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {rows.map(({ d, u, x }) => (
-              <Table.Tr key={`${d.deviceId} ${u}`}>
-                <Table.Td>{d.deviceName}</Table.Td>
-                <Table.Td><Text size="sm" ff="monospace">{u}</Text></Table.Td>
-                <Table.Td>
-                  {!x.ok ? (
-                    <Text size="sm" c="red">Not set: {x.message}</Text>
-                  ) : x.password ? (
-                    <Group gap={6} wrap="nowrap">
-                      <Code style={{ whiteSpace: "nowrap" }}>{x.password}</Code>
-                      <CopyIcon value={x.password} />
-                    </Group>
-                  ) : (
-                    <Text size="sm">the one you typed</Text>
-                  )}
-                </Table.Td>
+      {rows.length === 1 ? (
+        // no table: on a phone it would have to be scrolled sideways to the password
+        <Stack gap={4}>
+          <Text size="sm" c="dimmed">{rows[0]!.d.deviceName}, <Text span ff="monospace" inherit>{rows[0]!.u}</Text></Text>
+          <NewPassword x={rows[0]!.x} />
+        </Stack>
+      ) : (
+        <Table.ScrollContainer minWidth={420}>
+          <Table verticalSpacing={6} horizontalSpacing="xs">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Board</Table.Th>
+                <Table.Th>Account</Table.Th>
+                <Table.Th>New password</Table.Th>
               </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </Table.ScrollContainer>
+            </Table.Thead>
+            <Table.Tbody>
+              {rows.map(({ d, u, x }) => (
+                <Table.Tr key={`${d.deviceId} ${u}`}>
+                  <Table.Td>{d.deviceName}</Table.Td>
+                  <Table.Td><Text size="sm" ff="monospace">{u}</Text></Table.Td>
+                  <Table.Td><NewPassword x={x} /></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      )}
       <Hint>Each board's page shows when it has its new password. A board that is offline gets it when it connects, within 7 days.</Hint>
       <Group justify="flex-end">
         {generated > 1 && (

@@ -109,7 +109,8 @@ function RequireAuth({ children }: { children: ReactNode }) {
   const setup = useSetupStatus();
   const location = useLocation();
   if (me.isPending || (me.data === null && setup.isPending)) return <Loading label="Loading…" />;
-  if (me.isError) return <ErrorAlert error={me.error} onRetry={() => void me.refetch()} />;
+  // the server away for a moment takes no open page with it (nor a dialog with a password shown once)
+  if (me.isError && !me.data) return <ErrorAlert error={me.error} onRetry={() => void me.refetch()} />;
   if (!me.data) {
     if (setup.data?.needsSetup) return <Navigate to="/setup" replace />;
     const next = location.pathname + location.search;

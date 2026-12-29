@@ -59,9 +59,9 @@ export const enrollLinuxUsersSchema = choicesSchema(LINUX_PASSWORD_ENROLL_MIN);
 
 /** The most boards one POST /linux-passwords takes. */
 export const LINUX_PASSWORD_BOARDS_MAX = 50;
-/** POST /linux-passwords. "generate": every board and account gets a password of its own. */
+/** POST /linux-passwords. "generate": every board and account gets a password of its own. Ids in the database's spelling. */
 export const linuxPasswordsSchema = z.object({
-  deviceIds: z.array(z.string().uuid()).min(1).max(LINUX_PASSWORD_BOARDS_MAX),
+  deviceIds: z.array(z.string().uuid().toLowerCase()).min(1).max(LINUX_PASSWORD_BOARDS_MAX),
   users: choicesSchema(LINUX_PASSWORD_MIN).refine((u) => !!(u.segapduser || u.segapmanaguser), { message: "choose at least one account" }),
 });
 
@@ -147,6 +147,8 @@ export interface LinuxUserView {
   at: string | null;
   /** The present password is one this server sent (`at` is then this server's time). */
   byThisServer: boolean;
+  /** With `byThisServer`: the admin who asked for it (null: removed since). */
+  byUser: string | null;
   /** Why the board takes none from this server now (linuxUserReportSchema). */
   refused: string | null;
   request: LinuxPasswordRequest | null;
@@ -158,7 +160,7 @@ export interface LinuxBoardView {
   deviceName: string;
   siteId: string | null;
   online: boolean;
-  /** `yes`: it reports its accounts; `old`: its SegAP doesn't; `new`: it hasn't connected since its enrollment. */
+  /** `yes`: it reports its accounts, or why it can't; `old`: its SegAP doesn't; `new`: it hasn't connected since its enrollment. */
   support: "yes" | "old" | "new";
   reportedAt: string | null;
   users: Record<LinuxUser, LinuxUserView>;

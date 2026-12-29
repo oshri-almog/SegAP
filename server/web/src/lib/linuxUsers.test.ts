@@ -4,7 +4,7 @@ import { formatDate, formatDateTime } from "./format";
 import { canSet, choicesBody, emptyChoices, passwordText, passwordsText, requestText } from "./linuxUsers";
 
 const at = "2027-01-03T14:02:00.000Z";
-const v = (over: Partial<LinuxUserView> = {}): LinuxUserView => ({ state: "set", by: "server", at, byThisServer: true, refused: null, request: null, ...over });
+const v = (over: Partial<LinuxUserView> = {}): LinuxUserView => ({ state: "set", by: "server", at, byThisServer: true, byUser: null, refused: null, request: null, ...over });
 const req = (over: Partial<LinuxPasswordRequest> = {}): LinuxPasswordRequest => ({ state: "waiting", kind: "generated", by: "root", at, expiresAt: "2027-01-10T14:02:00.000Z", error: null, ...over });
 
 describe("a Linux board's accounts in words", () => {
@@ -17,6 +17,14 @@ describe("a Linux board's accounts in words", () => {
     expect(passwordText("segapduser", v({ state: "none", by: null, at: null }), "yes").text).toBe("Not set. This login is locked");
     expect(passwordText("segapmanaguser", v({ state: "missing" }), "yes").text).toBe("This board doesn't run the management server");
     expect(passwordText("segapduser", v({ state: null }), "old").text).toBe("Needs a newer SegAP on the board");
+    expect(passwordText("segapduser", v({ byUser: "anna" }), "yes").text).toBe(`Set by this server (asked for by anna) on ${on}`);
+  });
+
+  it("gives the reason of a board whose helper has been down since it first connected", () => {
+    const down = v({ state: null, by: null, at: null, byThisServer: false, refused: "helper" });
+    expect(passwordText("segapduser", down, "yes").text).toBe("Not known yet");
+    expect(requestText(down, true, "yes")!.text).toBe("SegAP's helper isn't running on the board.");
+    expect(canSet(down)).toBe(false);
   });
 
   it("says what a new password waits for, and why one was not sent", () => {

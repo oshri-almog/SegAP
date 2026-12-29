@@ -500,7 +500,17 @@ An empty value counts as not set. The tools in the server image:
   could quote the hash.
 - Debian's stronger format, yescrypt, isn't in Node. Generated passwords have 80 random bits, so the format does not matter for
   them; typed ones get 25,000 rounds.
-- A request names the state it replaces (the board's record and change number), so an old database or a replayed request changes nothing.
+- A request names the state it replaces (the board's record and change number), so an old database or a replayed request changes
+  nothing. The exception is a password chosen with an enrollment code: until the board's first report it replaces whatever the
+  board has. A database restored to a time between the enrollment and that report would therefore set it once more, over a newer
+  password. **After restoring a backup, before the server starts**, drop these (the boards keep the passwords they have):
+
+  ```sql
+  DELETE FROM device_linux_users WHERE req_state = 'waiting' AND req_record IS NULL;
+  UPDATE enrollments SET linux_users = NULL WHERE linux_users IS NOT NULL;
+  ```
+- When two admins set the same account, the newer request replaces the older one. The audit log names whose it replaced, and the
+  board's page who asked for the password it has.
 - A server that was taken over could set these passwords. It gains little: it can already change every setting of an enrolled
   board, and the accounts give no shell. The board's owner can switch it off there.
 

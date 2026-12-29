@@ -33,7 +33,7 @@ export function linuxUserRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.delete("/api/v1/devices/:id/linux-passwords/:user", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req) => {
     const me = requireRole(req, "admin");
-    const id = idParam(req);
+    const id = idParam(req).toLowerCase(); // as the database writes it: the queues and connections go by it
     const user = linuxUserSchema.safeParse((req.params as { user: string }).user);
     if (!user.success) throw notFound("no such account");
     await cancelPassword(ctx, me, id, user.data, req.ip);

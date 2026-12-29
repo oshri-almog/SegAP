@@ -6,7 +6,7 @@
  * audit log, the server's log, the database or any answer but the one that made it.
  * Made-up passwords only.
  */
-import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -344,6 +344,80 @@ describe("answers that get lost, and refusals", () => {
   });
 });
 
+describe("reports out of order", () => {
+  it("an event sent before the answer to a request doesn't undo what the answer said", async () => {
+    const b = await connected("Pi order");
+    const a = b.sim.accounts!;
+    // while the server waits for the answer, the board reports a change of the other account, as it stood before the request
+    b.sim.opHook = (op) => {
+      if (op !== "linux.passwd.set") return null;
+      a.change("segapmanaguser", "board");
+      b.sim.sendLinuxUsers();
+      return null;
+    };
+    await set(b.id);
+    await until(b.id, (v) => v.users.segapmanaguser.by === "board", "the other account's change");
+    b.sim.opHook = null;
+    await sleep(300);
+    expect((await view(b.id))!.users.segapduser).toMatchObject({ state: "set", by: "server", byThisServer: true, byUser: "root", request: null });
+    expect((await auditOf(b.id)).filter((x) => x.action === "device.linux.password.local").map((x) => x.details.user)).toEqual(["segapmanaguser"]);
+    // the server knows the board's state: the next one is taken
+    expect((await set(b.id)).ok).toBe(true);
+    expect(await settled(b.id)).toMatchObject({ byThisServer: true, request: null });
+  });
+
+  it("a lower change number at hello is the truth: the board was written back from an image", async () => {
+    const b = await connected("Pi image");
+    const image = { ...b.sim.accounts!.accounts.segapduser };
+    await set(b.id);
+    await settled(b.id);
+    await gone(b);
+    b.sim.accounts!.accounts.segapduser = image;
+    await b.sim.connect();
+    await until(b.id, (v) => v.users.segapduser.state === "none", "the image's state");
+    expect((await set(b.id)).ok).toBe(true);
+    expect(await settled(b.id)).toMatchObject({ byThisServer: true, request: null });
+  });
+});
+
+describe("a board whose helper is down when it first connects", () => {
+  it("says so, not that it needs a newer SegAP; one that stops reporting keeps no old reason", async () => {
+    const b = await board("Pi helper");
+    b.sim.accounts!.refused = "helper";
+    await b.sim.connect();
+    const v = await until(b.id, (x) => x.users.segapduser.refused === "helper", "the reason");
+    expect(v).toMatchObject({ support: "yes", users: { segapduser: { state: null } } });
+    expect(await set(b.id)).toEqual({ ok: false, code: "refused_helper", message: "SegAP's helper isn't running on the board." });
+    // an older SegAP installed
+    await gone(b);
+    b.sim.accounts = null;
+    await b.sim.connect();
+    expect(await until(b.id, (x) => x.support === "old", "old")).toMatchObject({ users: { segapduser: { state: null, refused: null } } });
+    expect(await set(b.id)).toMatchObject({ ok: false, code: "old" });
+  });
+});
+
+describe("two admins", () => {
+  it("one request replaces the other's: the audit log and the board's page say whose password it is", async () => {
+    expect((await call("POST", "/api/v1/users", { username: "anna", displayName: "Anna", role: "admin", password: "long-password-anna" })).status).toBe(200);
+    t.cookies["anna"] = (await call("POST", "/api/v1/auth/login", { username: "anna", password: "long-password-anna" }, null)).sid!;
+    const b = await connected("Pi two admins");
+    await gone(b);
+    await set(b.id);
+    await until(b.id, (v) => v.users.segapduser.request?.state === "waiting", "waiting");
+    const r = await call("POST", API, { deviceIds: [b.id], users: { segapduser: { mode: "generate" } } }, "anna");
+    const pw = r.json.results[0].users.segapduser.password as string;
+    secrets.add(pw);
+    expect((await auditOf(b.id)).at(-1)).toMatchObject({ details: { user: "segapduser", kind: "generated", replaces: "root" },
+      summary: "Pi two admins: a new password for segapduser (generated), instead of the one root asked for before" });
+    await b.sim.connect();
+    expect(await settled(b.id)).toMatchObject({ byThisServer: true, byUser: "anna" });
+    expectPassword(b.sim, "segapduser", pw);
+    b.sim.changeLinuxPassword("segapduser", "web");
+    expect((await until(b.id, (v) => v.users.segapduser.by === "web", "the change")).users.segapduser.byUser).toBeNull();
+  });
+});
+
 describe("several boards", () => {
   it("answers at once with a password per board and account, and refuses only the boards that can't", async () => {
     const boards = [await connected("Pi D"), await connected("Pi E", { linux: true })];
@@ -359,6 +433,46 @@ describe("several boards", () => {
       await settled(b.id);
       expectPassword(b.sim, "segapduser", (res[i]!.users.segapduser as { password: string }).password);
     }
+  });
+});
+
+describe("a request for several boards", () => {
+  it("keeps the other boards' passwords in its answer when the database fails for one, and sends them", async () => {
+    const [good, bad] = [await connected("Pi good"), await connected("Pi bad")];
+    await t.ctx.db.query(`CREATE FUNCTION made_up_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'made-up failure'; END $$`);
+    await t.ctx.db.query(`CREATE TRIGGER made_up BEFORE UPDATE ON device_linux_users FOR EACH ROW WHEN (NEW.req_state = 'preparing' AND NEW.device_id = '${bad.id}') EXECUTE FUNCTION made_up_failure()`);
+    try {
+      const r = await call("POST", API, { deviceIds: [good.id, bad.id], users: { segapduser: { mode: "generate" } } });
+      expect(r.status).toBe(200);
+      const [a, b] = (r.json as LinuxPasswordsResult).results;
+      const pw = (a!.users.segapduser as { password: string }).password;
+      secrets.add(pw);
+      expect(b!.users.segapduser).toEqual({ ok: false, code: "server", message: "The server could not prepare it. Try again." });
+      expect(await settled(good.id)).toMatchObject({ byThisServer: true, request: null });
+      expectPassword(good.sim, "segapduser", pw);
+      expect((await view(bad.id))!.users.segapduser.request).toBeNull();
+    } finally {
+      await t.ctx.db.query("DROP TRIGGER made_up ON device_linux_users");
+      await t.ctx.db.query("DROP FUNCTION made_up_failure");
+    }
+    expect((await set(bad.id)).ok).toBe(true);
+    expect(await settled(bad.id)).toMatchObject({ byThisServer: true });
+  });
+
+  it("takes an id in capitals as the same board, sends at once, and cancels by it", async () => {
+    const b = await connected("Pi capitals");
+    const r = await call("POST", API, { deviceIds: [b.id, b.id.toUpperCase()], users: { segapduser: { mode: "generate" } } });
+    const res = (r.json as LinuxPasswordsResult).results;
+    expect(res.map((x) => x.deviceId)).toEqual([b.id]);
+    const pw = (res[0]!.users.segapduser as { password: string }).password;
+    secrets.add(pw);
+    expect(await settled(b.id)).toMatchObject({ byThisServer: true });
+    expectPassword(b.sim, "segapduser", pw);
+    await gone(b);
+    await set(b.id.toUpperCase());
+    await until(b.id, (v) => v.users.segapduser.request?.state === "waiting", "waiting");
+    expect((await call("DELETE", `/api/v1/devices/${b.id.toUpperCase()}/linux-passwords/segapduser`)).status).toBe(200);
+    expect((await view(b.id))!.users.segapduser.request).toBeNull();
   });
 });
 
@@ -387,6 +501,29 @@ describe("passwords chosen with an enrollment code", () => {
     await settled(b.id, "segapmanaguser");
     expectPassword(b.sim, "segapduser", pw);
     expectPassword(b.sim, "segapmanaguser", TYPED);
+  });
+
+  it("after a restored backup from before the first connection, DESIGN.md's statements keep the board's newer password", async () => {
+    const r = await code({ segapduser: { mode: "generate" } });
+    secrets.add(r.json.linuxPasswords.segapduser);
+    const b = await board("", {}, r.json.code);
+    const backup = await row(b.id);
+    await b.sim.connect();
+    await settled(b.id);
+    b.sim.changeLinuxPassword("segapduser", "board");
+    await until(b.id, (v) => v.users.segapduser.by === "board", "the owner's change");
+    await gone(b);
+    const before = sets(b.sim).length;
+    // the server's row as the backup had it
+    await t.ctx.db.query("DELETE FROM device_linux_users WHERE device_id = $1", [b.id]);
+    await t.ctx.db.query("INSERT INTO device_linux_users SELECT * FROM jsonb_populate_record(NULL::device_linux_users, $1)", [JSON.stringify(backup)]);
+    const design = await readFile(new URL("../../DESIGN.md", import.meta.url), "utf8");
+    const sql = /\*\*After restoring a backup[^]*?```sql\n([^]*?)```/.exec(design)![1]!;
+    await t.ctx.db.query(sql);
+    await b.sim.connect();
+    expect((await until(b.id, (v) => v.support === "yes" && v.online, "its report")).users.segapduser).toMatchObject({ by: "board", request: null });
+    await sleep(200);
+    expect(sets(b.sim)).toHaveLength(before);
   });
 
   it("are not sent for an account the board doesn't have, nor to a router; a phone's are dropped", async () => {

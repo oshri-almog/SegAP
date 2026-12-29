@@ -38,9 +38,10 @@ CREATE TABLE IF NOT EXISTS device_linux_users (
   req_sent_at    timestamptz,
   req_error      text,
 
-  -- the last request the board carried out
+  -- the last request the board carried out, and the admin who asked for it
   set_op         uuid,
   set_at         timestamptz,
+  set_by         uuid REFERENCES users(id) ON DELETE SET NULL,
 
   PRIMARY KEY (device_id, user_name),
   -- a hash exists only while it waits for its board
