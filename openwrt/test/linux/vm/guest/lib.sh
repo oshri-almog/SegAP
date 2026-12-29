@@ -86,14 +86,14 @@ SSID=LabNet
 # network <number> <password> [more JSON]: one network of a config. Its addresses are 10.99.<number>.0/24.
 network() {
 	jq -nc --arg id "g$1" --arg p "$2" --arg n "10.99.$1" --argjson more "${3:-{\}}" '{id: $id, name: ("Net " + $id), password: $p, gateway: ($n + ".1"), prefix: 24,
-		dhcpStart: ($n + ".100"), dhcpEnd: ($n + ".199"), leaseHours: 12, internet: true, devicesSeeEachOther: false, dns1: "", dns2: "",
+		dhcpStart: ($n + ".100"), dhcpEnd: ($n + ".199"), leaseHours: 12, internet: true, devicesSeeEachOther: false, dns1: ($n + ".1"), dns2: "",
 		tailscale: false, canReach: [], exitNodeIp: "", exitNodeName: "", shareSubnet: false, enabled: true} + $more'
 }
 # config <more JSON> <network...>: a whole config, on 2.4 GHz.
 config() {
 	local more=$1
 	shift
-	printf '%s\n' "$@" | jq -sc --arg ssid "$SSID" --argjson more "$more" '{ssid: $ssid, channel: 0, hidden: false, maxClients: 0, strictIsolation: true, groups: .,
+	printf '%s\n' "$@" | jq -sc --arg ssid "$SSID" --argjson more "$more" '{ssid: $ssid, channel: 0, hidden: false, maxClients: 10, strictIsolation: true, groups: .,
 		staticLeases: [], blockedMacs: [], band5: false, channel5: 0, txPower: 0, bandwidth40: false, usbLinks: [], bands: ["2g"]} + $more'
 }
 # apply <config> [platform.json] [seconds until the rollback]: asks for a change. Its answer is in $T/apply.json; it isn't confirmed.
@@ -110,10 +110,11 @@ PLATFORM='{"country": "DE", "radios": {}}'
 # ---------------------------------------------------------------- before and after
 
 # snapshot <file>: the machine's network as it is: links, addresses, rules, routes, firewalls, settings, NetworkManager's view.
+# (With the permanent MAC of a radio: NetworkManager gives an idle one another MAC for every scan.)
 snapshot() {
 	{
 		echo "== links"
-		ip -j -d link | jq -r '.[] | [.ifname, .address, .mtu, .master // "-", (.flags - ["DYNAMIC"] | sort | join(",")), .linkinfo.info_kind // "-", .inet6_addr_gen_mode // "-"] | @tsv' | sort
+		ip -j -d link | jq -r '.[] | [.ifname, .permaddr // .address, .mtu, .master // "-", (.flags - ["DYNAMIC"] | sort | join(",")), .linkinfo.info_kind // "-", .inet6_addr_gen_mode // "-"] | @tsv' | sort
 		echo "== addresses"
 		ip -j addr | jq -r '.[] | .ifname as $i | .addr_info[] | [$i, .local, .prefixlen, .scope] | @tsv' | sort
 		echo "== rules"; ip rule; ip -6 rule
@@ -125,7 +126,7 @@ snapshot() {
 		sysctl -a 2>/dev/null | grep -E '^net\.(ipv[46]\.(conf|ip_forward|neigh)|bridge|core)' | grep -vE 'stable_secret|flow_limit_cpu|rss_key'
 		echo "== NetworkManager"; nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device | sort
 		find /etc/NetworkManager /etc/udev/rules.d /etc/systemd/network -type f 2>/dev/null | sort
-		echo "== radios"; iw dev | grep -E '^phy|Interface|type|addr' | paste -sd ' ' | sed 's/phy#/\nphy#/g' | sort
+		echo "== radios"; iw dev | grep -E '^phy|Interface|type' | paste -sd ' ' | sed 's/phy#/\nphy#/g' | sort
 		echo "== services"; systemctl list-units --plain --no-legend --state=active,failed 'segap*' hostapd.service dnsmasq.service 'wpa_supplicant*' NetworkManager.service | awk '{print $1, $3}' | sort
 		echo "== programs"; ps -eo comm= | grep -E '^(hostapd|dnsmasq|udhcpc|conntrack|nft|wpa_supplicant)$' | sort | uniq -c
 	} > "$1" 2>&1

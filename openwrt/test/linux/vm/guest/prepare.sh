@@ -40,11 +40,12 @@ rm /etc/apt/apt.conf.d/99lab
 
 # Off for good: what Raspberry Pi OS doesn't have, and what would only disturb a test.
 systemctl mask cloud-init-main.service cloud-init-local.service cloud-init-network.service cloud-init.service cloud-config.service \
-	cloud-final.service systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-resolved.service \
+	cloud-final.service systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service \
 	unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer e2scrub_all.timer \
 	e2scrub_reap.service grub-common.service NetworkManager-wait-online.service serial-getty@hvc0.service
 systemctl disable ssh.service # a test can start it
 touch /etc/cloud/cloud-init.disabled
+apt-get -qq purge -y systemd-resolved # its resolvconf and its link /etc/resolv.conf would get in NetworkManager's way
 rm -rf /etc/netplan /etc/resolv.conf
 
 mkdir -p /etc/NetworkManager/conf.d
@@ -79,7 +80,7 @@ Wants=network-pre.target
 Type=oneshot
 RemainAfterExit=yes
 KillMode=none
-ExecStartPre=/bin/sh -c 'mountpoint -q /lab || mount -t 9p -o trans=virtio,ro lab /lab'
+ExecStartPre=/bin/sh -c 'modprobe 9pnet_virtio; mountpoint -q /lab || mount -t 9p -o trans=virtio,ro lab /lab'
 ExecStart=/bin/bash /lab/guest/boot.sh
 TimeoutStartSec=240
 [Install]

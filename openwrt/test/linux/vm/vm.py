@@ -17,7 +17,8 @@ IMAGE_SHA512 = "9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4
 
 CPU = ["-machine", "q35,accel=kvm", "-cpu", "host"]
 MEMORY = "1200"  # MB; with QEMU's own part the machine stays under 1300
-KERNEL = "root=/dev/vda1 ro net.ifnames=0 console=hvc0 loglevel=4 mitigations=off apparmor=0"
+# (modules-load: /lab can only be mounted once this driver has found it.)
+KERNEL = "root=/dev/vda1 ro net.ifnames=0 console=hvc0 loglevel=4 mitigations=off apparmor=0 modules-load=9pnet_virtio"
 # Two cables: the Pi's eth0 to the home network, eth1 to a second one. The other ends are cards of the same machine, which
 # guest/boot.sh moves into network namespaces.
 CARDS = [("eth0", 0, "02:00:00:00:01:00"), ("eth1", 1, "02:00:00:00:01:01"), ("home", 0, "02:00:00:00:02:00"), ("lan2", 1, "02:00:00:00:02:01")]
@@ -141,13 +142,17 @@ class Machine:
             self.boot = m["hello"]
         return m
 
-    def wait_boot(self, seconds=300):
+    def wait_boot(self, seconds=200):
         """Waits until the agent says that a machine that has just been switched on is ready."""
         deadline = time.time() + seconds
         while (m := self._message(deadline)) is not None:
             if "hello" in m:
                 return True
         return False
+
+    def no_start(self):
+        lines = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", open(self.console, errors="replace").read()).splitlines()
+        return f"the machine doesn't start; see {self.console}\n" + "\n".join([x for x in lines if "FAILED" in x] or lines[-5:])
 
     def sh(self, command, seconds=60, show=None):
         """Runs a shell command as root. Gives (code, output); the code is None when the time was up, "boot" when the
@@ -326,7 +331,7 @@ def installed(cache, base, package, share):
     m = Machine(disk, base, folder, share, cards())
     if not m.wait_boot():
         m.kill()
-        die(f"the machine doesn't start; see {m.console}")
+        die(m.no_start())
     code, out = m.sh("dpkg -i /lab/segap.deb 2>&1 && systemctl is-active segap && sync", 200)
     if code != 0:
         print(out)
@@ -369,7 +374,7 @@ def test(name, disk, boot, share):
         while True:
             left = int(start + limit - time.time())
             if not ready or left <= 0:
-                why = "the machine doesn't start" if not ready else f"it took more than {limit} seconds"
+                why = m.no_start() if not ready else f"it took more than {limit} seconds"
                 break
             code, out = m.sh(f"PHASE={phase} bash /lab/tests/{name}.sh", left, show)
             if code == "boot" and f"PHASE {phase + 1} FOLLOWS" in out:
@@ -406,7 +411,7 @@ def serve(disk, boot, share):
     shutil.rmtree(folder, ignore_errors=True)
     m = Machine(overlay(disk, "run"), boot, folder, share, cards())
     if not m.wait_boot():
-        die(f"the machine doesn't start; see {m.console}")
+        die(m.no_start())
     door = socket.socket(socket.AF_UNIX)
     door.bind(f"{WORK}/serve")
     door.listen()

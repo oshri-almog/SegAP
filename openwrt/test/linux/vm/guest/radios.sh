@@ -45,7 +45,7 @@ usb_view() {
 			n=$((n + 1))
 			mkdir -p "$v/$phy" "/run/lab/usb-dev/1-$n:1.0"
 			for f in "$real"/*; do [ "$(basename "$f")" = device ] || ln -s "$f" "$v/$phy/"; done
-			for f in "$(readlink -f "$real/device")"/*; do [ "$(basename "$f")" = subsystem ] || ln -sfn "$f" "/run/lab/usb-dev/1-$n:1.0/"; done
+			for f in "$(readlink -f "$real/device")"/*; do [ "$(basename "$f")" = subsystem ] || ln -sfn "$(readlink -f "$f")" "/run/lab/usb-dev/1-$n:1.0/$(basename "$f")"; done
 			ln -sfn /sys/bus/usb "/run/lab/usb-dev/1-$n:1.0/subsystem"
 			ln -s "/run/lab/usb-dev/1-$n:1.0" "$v/$phy/device"
 			;;

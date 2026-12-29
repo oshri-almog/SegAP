@@ -23,6 +23,7 @@ is "it is one of the network's" "$(addr c1 | cut -d. -f1-3)" 10.99.1
 is "it reaches the internet" "$(get c1 198.51.100.10)" "inet 203.0.113.2"
 is "by name as well" "$(get c1 internet.test)" "inet 203.0.113.2"
 no_ "another password gets nobody in" join c2 other-password
+leave c2
 is "the status shows the device" "$(ctl status | jq -c '[.. | objects | .mac? // empty] | map(select(. == "02:00:00:00:0c:01")) | length > 0')" true
 is "the Pi's own Wi-Fi is still connected" "$(iw dev wlan0 link | awk '/SSID/ {print $2}')" HomeNet
 
