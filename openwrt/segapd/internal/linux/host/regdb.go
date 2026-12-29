@@ -19,8 +19,9 @@ const regdbFile = "/lib/firmware/regulatory.db"
 // band is a frequency range a country allows, in kHz.
 type band struct {
 	from, to, width uint32
-	auto            bool // AUTO-BW: a channel may reach into the neighbouring ranges
-	noAP            bool // no access point may start there by itself: radar has priority, or others have to go first
+	auto            bool   // AUTO-BW: a channel may reach into the neighbouring ranges
+	noAP            bool   // no access point may start there by itself: radar has priority, or others have to go first
+	power           uint32 // the most an antenna may send, in 1/100 dBm (0: not known)
 }
 
 // Rules are what a country allows (frequencies and widths in MHz).
@@ -77,6 +78,17 @@ func (r Rules) AP(freq uint32) bool {
 // isn't allowed at all). The other parts have to be allowed too.
 func (r Rules) Width(freq uint32) uint32 { return maxWidth(r.bands, freq) / 1000 }
 
+// Power is the most an access point may send on the 20 MHz channel around freq, in 1/100 dBm (0: not known, or it isn't
+// allowed there). Only CountryRules know it.
+func (r Rules) Power(freq uint32) uint32 {
+	for _, b := range r.bands {
+		if b.holds(freq) {
+			return b.power
+		}
+	}
+	return 0
+}
+
 // holds: the 20 MHz channel around freq (MHz) lies in the range.
 func (b band) holds(freq uint32) bool {
 	return freq >= 10 && (freq-10)*1000 >= b.from && (freq+10)*1000 <= b.to
@@ -131,7 +143,7 @@ func parseRegdb(d []byte, cc string) ([]band, error) {
 			if r == nil {
 				return nil, errRegdb
 			}
-			out = append(out, band{from: be.Uint32(r[4:]), to: be.Uint32(r[8:]), width: be.Uint32(r[12:]),
+			out = append(out, band{from: be.Uint32(r[4:]), to: be.Uint32(r[8:]), width: be.Uint32(r[12:]), power: uint32(be.Uint16(r[2:])),
 				auto: r[1]&16 != 0, noAP: r[1]&(4|8) != 0}) // DFS, no IR
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].from < out[j].from })

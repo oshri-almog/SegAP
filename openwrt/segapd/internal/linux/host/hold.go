@@ -123,6 +123,12 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 	return switchHeld(s, k, old, next)
 }
 
+// HeldRadios are the permanent MACs of the radios that are given to SegAP.
+func HeldRadios(s system.System) ([]string, error) {
+	h, err := readHeld(s, RadioFile)
+	return h.ids, err
+}
+
 // rfkills are the switches of the radio with the permanent MAC mac: their files by what is in them ("1": off).
 func rfkills(s system.System, mac string) (map[string][]string, error) {
 	out := map[string][]string{}
