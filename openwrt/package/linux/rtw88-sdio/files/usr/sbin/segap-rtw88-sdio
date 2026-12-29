@@ -1,0 +1,482 @@
+#!/bin/sh
+# A repaired driver for the built-in Wi-Fi chip RTL8723DS (and its sister RTL8723CS), for kernels whose own driver makes it
+# go deaf as an access point after 6 to 45 seconds. The faulty change is known: "wifi: rtw88: sdio: Fix RCU stalls /
+# interrupt storm by clearing RX_REQUEST interrupt", in Armbian's kernels. README.md has the details.
+#
+#   segap-rtw88-sdio status [--short]     is this board's driver good?
+#   segap-rtw88-sdio install [--yes] [--from FILE]
+#   segap-rtw88-sdio remove
+#
+# For the system: boot (at every start), kernel-changed VERSION (after a kernel update or removal).
+set -u
+umask 022
+export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ME=segap-rtw88-sdio
+LIB=/usr/lib/segap/rtw88-sdio
+STORE=/var/lib/segap-rtw88-sdio # sources, what was built from what, the last build's log
+KV=$(uname -r)
+MODULES=/lib/modules/$KV
+OURS=$MODULES/updates/segap/rtw88_sdio.ko
+BTF=/sys/kernel/btf
+TAB=$(printf '\t')
+
+say() { echo "$*"; }
+die() { echo "$*" >&2; exit 1; }
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# ---- What is on this board
+
+# The chip, when it is one that the fault hits: DEVICE, DRIVER, CHIP. The newer chips of this driver need the faulty
+# change, or a better form of it, and never get our module.
+find_chip() {
+	for d in /sys/bus/sdio/devices/*; do
+		read -r alias 2>/dev/null <"$d/modalias" || continue
+		case $alias in
+		sdio:*v024CdD723 | sdio:*v024CdD724) DRIVER=rtw88_8723ds CHIP=RTL8723DS ;;
+		sdio:*v024CdB703) DRIVER=rtw88_8723cs CHIP=RTL8723CS ;;
+		*) continue ;;
+		esac
+		DEVICE=$d
+		bound=$(readlink "$d/driver" 2>/dev/null)
+		bound=${bound##*/}
+		return 0
+	done
+	return 1
+}
+
+core() { find "$MODULES/kernel" -name 'rtw88_core.ko*' 2>/dev/null | head -n 1; }
+original() { find "$MODULES/kernel" -name 'rtw88_sdio.ko*' 2>/dev/null | head -n 1; }
+
+# Was the loaded module built outside of the kernel? Ours is.
+loaded_is_foreign() {
+	taint=
+	read -r taint 2>/dev/null </sys/module/rtw88_sdio/taint
+	case $taint in *O*) return 0 ;; esac
+	return 1
+}
+
+# STATE and WHY. The states are the words of "status --short".
+examine() {
+	ORIGINAL=$(original)
+	if ! find_chip; then
+		STATE=not-affected WHY="This board has no built-in RTL8723DS or RTL8723CS Wi-Fi chip."
+	elif [ -n "$bound" ] && [ "$bound" != $DRIVER ]; then
+		STATE=not-affected WHY="The built-in Wi-Fi ($CHIP) runs with another driver ($bound)."
+	elif [ -z "$ORIGINAL" ]; then
+		STATE=unknown WHY="This kernel ($KV) has no rtw88_sdio module to look at."
+	else
+		verdict=$(perl $LIB/module.pl verdict "$ORIGINAL" 2>/dev/null)
+		case $verdict in
+		good*)
+			STATE=good WHY="This kernel's driver for the built-in Wi-Fi ($CHIP) doesn't have the fault."
+			;;
+		faulty*)
+			if [ ! -e "$OURS" ]; then
+				STATE=faulty WHY="This kernel's driver makes the built-in Wi-Fi ($CHIP) go deaf as an access point, within a minute."
+				if loaded_is_foreign && [ -e $STORE/wanted ]; then
+					STATE=restart-needed WHY="The kernel was updated. The repaired driver for the built-in Wi-Fi ($CHIP) is built again at the next start."
+				elif loaded_is_foreign; then
+					STATE=unknown WHY="The driver in use for the built-in Wi-Fi ($CHIP) isn't this kernel's and isn't SegAP's."
+				fi
+			elif loaded_is_foreign; then
+				STATE=repaired WHY="The built-in Wi-Fi ($CHIP) runs with SegAP's repaired driver."
+			else
+				STATE=restart-needed WHY="The repaired driver is installed, but the built-in Wi-Fi ($CHIP) still runs with this kernel's own, faulty one."
+			fi
+			;;
+		*) STATE=unknown WHY="Can't tell whether this kernel's driver for the built-in Wi-Fi ($CHIP) has the fault: ${verdict#unknown }." ;;
+		esac
+	fi
+}
+
+# ---- The source
+
+# The file with version, address and checksums for this kernel's series, or nothing.
+source_file() {
+	series=$(echo "$KV" | sed 's/^\([0-9]*\.[0-9]*\).*/\1/')
+	[ -r "$LIB/$series.source" ] && echo "$LIB/$series.source"
+}
+field() { sed -n "s/^$1 //p" "$SOURCE"; }
+files() { sed -n 's/^file [0-9a-f]*  //p' "$SOURCE"; }
+
+# source_good FOLDER: every file is there and is exactly kernel.org's
+source_good() { [ -d "$1" ] && sed -n 's/^file //p' "$SOURCE" | (cd "$1" && sha256sum --status --strict -c - 2>/dev/null); }
+
+# fetch [FILE]: takes the files out of the archive, from the network or from FILE. It stops as soon as it has them all.
+fetch() {
+	rm -rf "$STORE/fetch"
+	mkdir -p "$STORE/fetch"
+	folder=$(field folder)
+	if [ -n "${1:-}" ]; then cat "$1"; else curl -sSfL --proto =https --proto-redir =https "$(field url)"; fi 2>"$STORE/fetch.err" | xz -dc 2>/dev/null |
+		tar -xf - --occurrence=1 --no-same-owner --no-same-permissions -C "$STORE/fetch" $(files | sed "s|^|$folder/|") 2>/dev/null
+	if source_good "$STORE/fetch/$folder"; then
+		rm -rf "$SRC" "$STORE/fetch.err"
+		mv "$STORE/fetch/$folder" "$SRC"
+		rm -rf "$STORE/fetch"
+		return 0
+	fi
+	rm -rf "$STORE/fetch"
+	[ ! -s "$STORE/fetch.err" ] || head -n 2 "$STORE/fetch.err" >&2
+	rm -f "$STORE/fetch.err"
+	return 1
+}
+
+# ---- Building
+
+missing_tools() {
+	need=
+	command -v gcc >/dev/null || need="$need gcc"
+	command -v make >/dev/null || need="$need make"
+	command -v strip >/dev/null || need="$need binutils"
+	command -v pahole >/dev/null || need="$need pahole"
+	command -v xz >/dev/null || need="$need xz-utils"
+	command -v curl >/dev/null || need="$need curl"
+	if [ ! -e "$MODULES/build/Makefile" ] || [ ! -e "$MODULES/build/Module.symvers" ]; then
+		image=$(dpkg-query -S "$MODULES/kernel" 2>/dev/null | head -n 1 | cut -d: -f1)
+		case $image in
+		linux-image-*) need="$need linux-headers-${image#linux-image-}" ;;
+		*) need="$need linux-headers-$KV" ;;
+		esac
+	fi
+	echo "${need# }"
+}
+
+# types FILE: the structures and enumerations in $names as a module's type information has them, with every offset
+types() {
+	pahole --btf_base $BTF/vmlinux -C "$names" "$1"
+}
+# strings_of FILE NAMES: which of the names the type information knows
+strings_of() { tr '\0' '\n' <"$1" | grep -aFx "$2" | sort -u; }
+
+# The module shares its structures with this kernel's rtw88_core, and without version checks in the kernel nothing would
+# notice a difference: it would write to wrong places. So every structure and enumeration that both know must be the same,
+# to the last offset. This needs the type information of the kernel that runs, so it can't be done during a kernel update.
+same_types() { # BUILT MODULE
+	pahole -J --btf_base $BTF/vmlinux --btf_encode_detached="$1.btf" "$1" || return 1
+	names=$(sed -n 's/^\(struct\|enum\) \(rtw_[a-z0-9_]*\) {.*/\2/p' "$SRC"/*.h | sort -u)
+	names=$(strings_of $BTF/rtw88_core "$names")
+	names=$(strings_of "$1.btf" "$names" | paste -sd,) # pahole stops at the first one that is missing
+	types $BTF/rtw88_core >"$1.kernel"
+	types "$1.btf" >"$1.ours"
+	awk '
+		/^(struct|enum) rtw_/ { name = $2; text = "" }
+		name != "" { text = text $0 "\n" }
+		/^}/ && name != "" {
+			if (NR == FNR) kernel[name] = text
+			else if (name in kernel) {
+				same[name] = 1
+				if (kernel[name] != text) { print name " is different in this kernel"; bad = 1 }
+			}
+			name = ""
+		}
+		END {
+			split("rtw_dev rtw_hci_ops rtw_chip_info rtw_tx_pkt_info rtw_rx_pkt_stat rtw_chip_type rtw_tx_queue_type", must, " ")
+			for (i in must) if (!(must[i] in same)) { print "can not compare " must[i]; bad = 1 }
+			for (n in same) count++
+			print count + 0 " types compared"
+			exit bad
+		}' "$1.kernel" "$1.ours"
+}
+
+# Builds the module for the running kernel, checks it, and puts it next to the kernel's own. The log says what was wrong.
+build() {
+	dir=$STORE/build
+	log=$STORE/build.log
+	rm -rf "$dir"
+	mkdir -p "$dir"
+	cp "$SRC"/* "$dir/"
+	built=$dir/rtw88_sdio.ko
+	{
+		echo "== $(date) kernel $KV, source $(field version)"
+		[ -r $BTF/rtw88_core ] || modprobe rtw88_core
+		if [ ! -r $BTF/rtw88_core ] || [ ! -r $BTF/vmlinux ]; then
+			echo "This kernel has no type information (CONFIG_DEBUG_INFO_BTF_MODULES): the module can't be checked against it."
+			return 1
+		fi
+		if ! perl $LIB/module.pl btf "$(core)" | cmp -s - $BTF/rtw88_core; then
+			echo "The kernel on the disk isn't the one that runs: it was updated. Restart the board first."
+			return 1
+		fi
+		# Armbian's patch "Implement CFO tracking" (Fiona Klute) puts one member into a structure of main.h.
+		if pahole --btf_base $BTF/vmlinux -C rtw_cfo_track $BTF/rtw88_core | grep -q atc_enable; then
+			echo "main.h: with the member atc_enable, as in this kernel"
+			sed -i "/^struct rtw_cfo_track {/,/^};/s/^${TAB}bool is_adjust;/&\n${TAB}bool atc_enable;/" "$dir/main.h"
+		fi
+		printf 'obj-m := rtw88_sdio.o\nrtw88_sdio-y := sdio.o\n' >"$dir/Makefile"
+		nice -n 19 make -C "$MODULES/build" M="$dir" modules || return 1
+		same_types "$built" || return 1
+		strip --strip-debug "$built" || return 1
+		perl $LIB/module.pl verdict "$built"
+		[ "$(perl $LIB/module.pl verdict "$built" | cut -d' ' -f1)" = good ] || return 1
+		perl $LIB/module.pl imports "$ORIGINAL" >"$dir/imports.kernel"
+		perl $LIB/module.pl imports "$built" | diff "$dir/imports.kernel" - || { echo "It needs other functions than the kernel's own module."; return 1; }
+		[ "$(modinfo -F vermagic "$built")" = "$(modinfo -F vermagic "$ORIGINAL")" ] || { echo "It is for another kernel."; return 1; }
+		mkdir -p "${OURS%/*}" && cp "$built" "$OURS.new" && chmod 644 "$OURS.new" && sync "$OURS.new" && mv "$OURS.new" "$OURS" || return 1
+		fingerprint >"$STORE/built"
+		depmod -a "$KV"
+		found=$(modinfo -F filename rtw88_sdio)
+		if [ "$(readlink -f "$found")" != "$(readlink -f "$OURS")" ]; then
+			echo "modprobe would load $found instead"
+			drop "$KV"
+			return 1
+		fi
+		echo "installed: $OURS"
+	} >>"$log" 2>&1
+}
+try_build() {
+	: >"$STORE/build.log"
+	build
+	rc=$?
+	rm -rf "$STORE/build"
+	return $rc
+}
+
+# What our module belongs to: the kernel's own modules next to it, and the source. A kernel update can change them and keep
+# the version.
+fingerprint() { echo "$KV $(sha "$ORIGINAL") $(sha "$(core)") $(sha "$SOURCE") $(sha "$OURS")"; }
+fits() { [ -e "$OURS" ] && [ "$(cat "$STORE/built" 2>/dev/null)" = "$(fingerprint)" ]; }
+
+# drop VERSION: takes our module away from a kernel; the kernel's own is the only one again
+drop() {
+	m=/lib/modules/$1
+	[ -e "$m/updates/segap" ] || return 0
+	rm -f "$m/updates/segap/rtw88_sdio.ko" "$m/updates/segap/rtw88_sdio.ko.new"
+	rmdir "$m/updates/segap" "$m/updates" 2>/dev/null
+	if [ -d "$m/kernel" ]; then
+		depmod -a "$1"
+	else
+		rmdir "$m" 2>/dev/null # the kernel is gone, this folder was all that was left
+	fi
+	return 0
+}
+
+# ---- Loading
+
+# Is anything using the radio?
+busy() {
+	for n in "$DEVICE"/net/*; do
+		[ -e "$n/phy80211" ] || continue
+		phy=$(readlink -f "$n/phy80211")
+		for i in /sys/class/net/*; do
+			[ "$(readlink -f "$i/phy80211" 2>/dev/null)" = "$phy" ] || continue
+			read -r flags 2>/dev/null <"$i/flags" && [ $((flags & 1)) = 1 ] && return 0
+		done
+	done
+	return 1
+}
+radio_up() {
+	n=0
+	while [ $n -lt 15 ]; do
+		for i in "$DEVICE"/net/*; do [ ! -e "$i" ] || return 0; done
+		sleep 1
+		n=$((n + 1))
+	done
+	return 1
+}
+# Unloads the driver of this chip and loads what modprobe finds now. The parts it shares with USB adapters stay.
+reload() {
+	modprobe -r $DRIVER || return 1
+	[ ! -d /sys/module/rtw88_sdio ] || modprobe -r rtw88_sdio || return 1
+	modprobe $DRIVER && radio_up
+}
+
+# Loads our module if nothing uses the radio. 0: it runs, 1: it doesn't work and is gone again, 2: at the next restart.
+load() {
+	busy && return 2
+	reload && loaded_is_foreign && return 0
+	drop "$KV"
+	reload
+	return 1
+}
+
+restart_hint() {
+	say "The built-in Wi-Fi is in use. The change takes effect at the next restart: sudo reboot"
+}
+
+# ---- The commands
+
+status() {
+	examine
+	if [ "${1:-}" = --short ]; then
+		say $STATE
+	else
+		say "$WHY"
+		case $STATE in
+		faulty)
+			if SOURCE=$(source_file); then
+				say "Repair it with: sudo $ME install"
+			else
+				say "There is no repaired driver for kernel $KV yet. Use a USB Wi-Fi adapter for SegAP."
+			fi
+			;;
+		restart-needed) say "Restart the board: sudo reboot" ;;
+		unknown) say "If connected devices lose the Wi-Fi after a few seconds and only a restart helps for a moment, use a USB Wi-Fi adapter." ;;
+		esac
+		[ ! -s $STORE/failed ] || cat $STORE/failed
+	fi
+	case $STATE in good | repaired | not-affected) return 0 ;; esac
+	return 1
+}
+
+install() {
+	yes= from=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--yes) yes=1 ;;
+		--from) from=${2:-}; [ -r "$from" ] || die "Can't read the file ${from:-after --from}."; shift ;;
+		*) usage ;;
+		esac
+		shift
+	done
+	need_root install
+	examine
+	case $STATE in
+	not-affected | good) say "$WHY Nothing to do."; return 0 ;;
+	unknown) die "$WHY Nothing was changed." ;;
+	esac
+	[ $STATE = repaired ] && [ -e $STORE/wanted ] && { say "$WHY Nothing to do."; return 0; }
+	SOURCE=$(source_file) || die "There is no repaired driver for kernel $KV yet. Nothing was changed. Use a USB Wi-Fi adapter for SegAP."
+	SRC=$STORE/source-$(field version)
+	[ $STATE != restart-needed ] || [ -e "$OURS" ] || die "$WHY Restart the board: sudo reboot"
+	if ! fits; then
+		tools=$(missing_tools)
+		[ -z "$tools" ] || die "These packages are missing. Install them, then run this command again:
+  sudo apt install --no-install-recommends $tools"
+		if ! source_good "$SRC"; then
+			say "$WHY"
+			say "A repaired one can be built on this board from the kernel's original source. It takes a few minutes."
+			if [ -n "$from" ]; then
+				say "The source is taken from $from."
+			else
+				say "This downloads the source of Linux $(field version), at most $(field megabytes) MB, from"
+				say "  $(field url)"
+				say "and keeps $(files | wc -l) files of it. Their checksums are compared with those in this program."
+				if [ -z "$yes" ]; then
+					[ -t 0 ] || die "Nothing was changed. To agree to the download: sudo $ME install --yes"
+					printf 'Download it? [y/N] '
+					read -r a || a=
+					case $a in [yY] | [yY][eE][sS]) ;; *) say "Nothing was changed."; return 1 ;; esac
+				fi
+				say "Downloading ..."
+			fi
+			mkdir -p $STORE && chmod 755 $STORE
+			fetch "$from" || { rmdir $STORE 2>/dev/null; die "The source couldn't be fetched, or it isn't the expected one. Nothing was changed. Try again later."; }
+		fi
+		say "Building ..."
+		try_build || die "It couldn't be built for this kernel. The kernel's own driver stays. What went wrong: $STORE/build.log"
+	fi
+	rm -f $STORE/failed
+	: >$STORE/wanted
+	systemctl enable -q $ME.service 2>/dev/null
+	load
+	case $? in
+	0) say "Done. The built-in Wi-Fi ($CHIP) runs with the repaired driver. After a kernel update it is built again at the next start." ;;
+	2) restart_hint ;;
+	*) forget_all; die "The repaired driver doesn't start on this board. The kernel's own is back. The last messages: sudo dmesg | tail" ;;
+	esac
+}
+
+forget_all() {
+	for m in /lib/modules/*/updates/segap; do
+		[ -e "$m" ] || continue
+		m=${m%/updates/segap}
+		drop "${m##*/}"
+	done
+	systemctl disable -q $ME.service 2>/dev/null
+	rm -rf $STORE
+}
+
+remove() {
+	[ $# = 0 ] || usage
+	need_root remove
+	if [ ! -e $STORE ] && [ ! -e "$OURS" ]; then
+		say "SegAP's repaired driver isn't installed. Nothing to do."
+		return 0
+	fi
+	foreign=
+	[ -e "$OURS" ] && loaded_is_foreign && foreign=1
+	forget_all
+	say "SegAP's repaired driver is removed."
+	[ -n "$foreign" ] && find_chip || return 0
+	if busy; then
+		restart_hint
+	elif reload; then
+		say "The built-in Wi-Fi ($CHIP) runs with the kernel's own driver again."
+	else
+		say "Restart the board to load the kernel's own driver: sudo reboot"
+	fi
+}
+
+# At every start, before SegAP: builds the module again after a kernel update, and checks that the one there still belongs
+# to this kernel. Whatever goes wrong, the kernel's own driver stays.
+boot() {
+	[ -e $STORE/wanted ] || return 0
+	need_root boot
+	rm -f $STORE/failed
+	examine
+	SOURCE=$(source_file) || SOURCE=/dev/null
+	SRC=$STORE/source-$(field version)
+	if [ -e "$OURS" ] && ! fits; then
+		say "The kernel's own modules have changed: the repaired driver doesn't belong to them any more."
+		drop "$KV"
+		! loaded_is_foreign || busy || reload
+		examine
+	fi
+	for m in /lib/modules/*/updates/segap; do # left over from kernels that are gone
+		m=${m%/updates/segap}
+		[ ! -e "$m/updates/segap" ] || [ -d "$m/kernel" ] || drop "${m##*/}"
+	done
+	case $STATE in
+	repaired | good | not-affected | unknown) say "$WHY"; return 0 ;;
+	faulty)
+		if [ $SOURCE = /dev/null ]; then
+			failed "There is no repaired driver for the new kernel $KV yet. Use a USB Wi-Fi adapter for SegAP, or the older kernel."
+		elif tools=$(missing_tools); [ -n "$tools" ]; then
+			failed "After a kernel update packages are missing: sudo apt install --no-install-recommends $tools, then sudo $ME install"
+		elif ! source_good "$SRC"; then
+			failed "The source of the driver is missing. Run: sudo $ME install"
+		else
+			say "A new kernel ($KV) with the faulty driver. Building the repaired one ..."
+			try_build || failed "The repaired driver couldn't be built for the new kernel $KV. What went wrong: $STORE/build.log"
+		fi
+		;;
+	esac
+	load
+	case $? in
+	0) say "The built-in Wi-Fi ($CHIP) runs with the repaired driver." ;;
+	2) restart_hint ;;
+	*) failed "The repaired driver doesn't start with the kernel $KV. The kernel's own is in use." ;;
+	esac
+}
+failed() {
+	say "$1" | tee $STORE/failed >&2
+	exit 1
+}
+
+kernel_changed() {
+	case ${1:-} in '' | *[!A-Za-z0-9._+~-]*) usage ;; esac
+	need_root kernel-changed
+	drop "$1" # built again at the next start, when it can be checked against the new kernel
+}
+
+need_root() { [ "$(id -u)" = 0 ] || die "Run it as root: sudo $ME $1"; }
+usage() {
+	echo "usage: $ME status [--short] | install [--yes] [--from linux-....tar.xz] | remove" >&2
+	exit 2
+}
+
+cmd=${1:-}
+[ $# = 0 ] || shift
+case $cmd in
+status) case "$*" in '' | --short) status "$@" ;; *) usage ;; esac ;;
+install | remove | boot)
+	# One at a time.
+	if [ "$(id -u)" = 0 ]; then
+		exec 9>/run/$ME.lock
+		flock -n 9 || die "$ME is already running. Try again in a few minutes."
+	fi
+	"$cmd" "$@"
+	;;
+kernel-changed) kernel_changed "$@" ;;
+*) usage ;;
+esac
