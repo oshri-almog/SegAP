@@ -26,7 +26,8 @@ printf 'Dir::Cache::archives "/cache";\nAPT::Keep-Downloaded-Packages "true";\nA
 apt-get -qq update
 # shellcheck disable=SC2046 # a list
 apt-get -qq install -y --no-install-recommends $(cat /lab/depends) network-manager wpasupplicant rfkill tcpdump iptables \
-	ethtool curl openssl jq psmisc procps python3 socat bind9-dnsutils iputils-arping avahi-daemon openssh-server
+	ethtool curl openssl jq psmisc procps python3 socat bind9-dnsutils iputils-arping avahi-daemon openssh-server \
+	chromium fonts-liberation2 fonts-dejavu-mono # the browser of guest/page.py
 # For tests of neighbours: kept as packages, so that a test can install them without the internet.
 later="ufw docker.io dnsmasq modemmanager"
 # shellcheck disable=SC2086 # a list

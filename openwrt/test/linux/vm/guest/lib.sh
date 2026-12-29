@@ -51,13 +51,18 @@ reboot_() {
 # ---------------------------------------------------------------- the devices c1 to c4
 
 in_() { ip netns exec "$@"; } # <ns> <command...>
+exec_() { exec setsid ip netns exec "$@"; } # the same for the background: $! is then the program itself
 
-# join <device> <password> [name of the Wi-Fi]: connects and gets an address by DHCP. 0: it has both.
+# join <device> <password> [name of the Wi-Fi] [2g|5g]: connects and gets an address by DHCP. 0: it has both.
 join() {
-	local c=$1 dir=/run/lab/$1
+	local c=$1 dir=/run/lab/$1 only=
+	case "${4:-}" in
+	2g) only=$'\n freq_list=2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462' ;;
+	5g) only=$'\n freq_list=5180 5200 5220 5240 5745 5765 5785 5805 5825' ;;
+	esac
 	leave "$c"
 	mkdir -p "$dir"
-	printf 'ctrl_interface=%s/wpa\nnetwork={\n ssid="%s"\n psk="%s"\n key_mgmt=WPA-PSK\n scan_ssid=1\n}\n' "$dir" "${3:-$SSID}" "$2" > "$dir/wpa.conf"
+	printf 'ctrl_interface=%s/wpa\nnetwork={\n ssid="%s"\n psk="%s"\n key_mgmt=WPA-PSK\n scan_ssid=1%s\n}\n' "$dir" "${3:-$SSID}" "$2" "$only" > "$dir/wpa.conf"
 	in_ "$c" wpa_supplicant -B -i wlan0 -c "$dir/wpa.conf" -P "$dir/wpa.pid" -f "/run/lab/$c-wpa.log" > /dev/null || return 1
 	joined "$c" 20 || { echo "$c did not connect: $(tail -n 2 "/run/lab/$c-wpa.log" | tr '\n' '|')"; return 1; }
 	dhcp "$c"
@@ -66,7 +71,7 @@ wpa() { local c=$1; shift; wpa_cli -p "/run/lab/$c/wpa" -i wlan0 "$@"; }
 connected() { wpa "$1" status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; }
 joined() { until_ "$2" connected "$1"; } # <device> <seconds>
 dhcp() { # <device>
-	in_ "$1" udhcpc -i wlan0 -n -q -t 8 -T 1 -s /lab/guest/udhcpc.sh > "/run/lab/$1-dhcp.log" 2>&1 || { echo "$1 got no address"; return 1; }
+	in_ "$1" udhcpc -i wlan0 -n -q -t 8 -T 1 -x hostname:"$1-phone" -s /lab/guest/udhcpc.sh > "/run/lab/$1-dhcp.log" 2>&1 || { echo "$1 got no address"; return 1; }
 }
 leave() { # <device>
 	local dir=/run/lab/$1
@@ -78,6 +83,39 @@ leave() { # <device>
 addr() { ip -n "$1" -j -4 addr show dev wlan0 | jq -r '[.[].addr_info[]?.local] | join(" ")'; } # <device>
 get() { in_ "$1" curl -s --noproxy '*' -m "${3:-4}" "http://$2/"; } # <device> <host> [seconds]: what the web server says
 ping_() { in_ "$1" ping -c 2 -i 0.2 -W 1 "$2"; }                    # <device> <address>
+# nc_ <address> <port>: a TCP connection opens. A program, so that it also works in a namespace.
+printf '#!/bin/sh\nexec timeout 4 socat -u OPEN:/dev/null "TCP:$(case "$1" in *:*) echo "[$1]" ;; *) echo "$1" ;; esac):$2,connect-timeout=3"\n' > /usr/local/bin/nc_
+chmod 755 /usr/local/bin/nc_
+mac() { echo "02:00:00:00:0c:0${1#c}"; } # <device>
+# serve <device>: a web server on it, which answers with its name and the asker's address. For the time of the test.
+serve() { in_ "$1" setsid python3 /lab/guest/web.py "$1" 0.0.0.0 > "/run/lab/$1-web.log" 2>&1 < /dev/null & }
+
+# watch <device> <sender's address> <file>: records what of the sender's arrives on the device's own radio, with the MACs.
+# watched <file>: ends it and prints how many frames there were.
+watch() {
+	exec_ "$1" tcpdump -l -nne -tt -i wlan0 "src host $2 and (arp or icmp[icmptype] = icmp-echo)" > "$3" 2> "$3.err" < /dev/null &
+	echo $! > "$3.pid"
+	until_ 5 grep -q 'listening on' "$3.err"
+}
+watched() { sleep 0.3; kill "$(cat "$1.pid")"; sleep 0.2; grep -c . "$1"; }
+# direct <from> <to>: the sender believes that the other one is a neighbour of its own, with its real MAC: what it sends is
+# unicast to that device, whatever the network says. (A device decides that alone, so the network has to stop it.)
+direct() {
+	local ip; ip=$(addr "$2")
+	ip -n "$1" route replace "$ip/32" dev wlan0
+	ip -n "$1" neigh replace "$ip" lladdr "$(mac "$2")" dev wlan0 nud permanent
+}
+# arrived <from> <to>: sends 5 such pings and 2 broadcasts, and prints how many of them the other device's radio received.
+arrived() {
+	direct "$1" "$2"
+	watch "$2" "$(addr "$1")" $T/watch
+	in_ "$1" ping -c 5 -i 0.1 -W 1 "$(addr "$2")" > /dev/null 2>&1
+	in_ "$1" arping -b -c 2 -w 2 -i 0.2 -I wlan0 "$(addr "$2")" > /dev/null 2>&1
+	watched $T/watch
+}
+# none_ <text> <from> <to>, some_ <text> <from> <to>: nothing arrives, or all pings do.
+none_() { local n; n=$(arrived "$2" "$3"); if [ -z "$(addr "$2")" ] || [ -z "$(addr "$3")" ]; then fail "$1: a device has no address"; else is "$1" "$n" 0; [ "$n" = 0 ] || sed 's/^/     /' $T/watch; fi; }
+some_() { local n; n=$(arrived "$2" "$3"); if [ "$n" -ge 5 ]; then pass "$1 ($n frames)"; else fail "$1: only $n frames arrived"; fi; }
 
 # ---------------------------------------------------------------- SegAP
 
@@ -106,6 +144,27 @@ confirm() { ctl confirm "$(jq -c '{token}' $T/apply.json)"; }
 # setup <config> [platform.json]: apply and confirm.
 setup() { apply "$@" && confirm; }
 PLATFORM='{"country": "DE", "radios": {}}'
+BOTH=$(jq -nc --arg a $AP1_MAC --arg b $AP2_MAC '{country: "DE", radios: {"2g": $a, "5g": $b}}') # wlan1 for 2.4 GHz, wlan2 for 5
+state() { ctl status | jq -r "$1"; } # <jq filter>
+# settled [seconds]: the guard has ended its watch after a confirmed change, so that another one can come.
+settled() { until_ "${1:-90}" sh -c 'segapd ctl status | jq -e ".pending == null"'; }
+# change <config> [platform.json]: setup, once the change before is settled.
+change() { settled && setup "$@"; }
+main_pid() { systemctl show -P MainPID segap.service; }
+ap_up() { iw dev "segap-$1" info 2>/dev/null | grep -q "ssid $SSID"; } # <2g|5g>
+# services: the Pi's own SSH server and web server, for tests of who may reach them.
+services() {
+	ssh-keygen -A > /dev/null && systemctl start ssh
+	pgrep -f 'web.py pi ' > /dev/null || setsid python3 /lab/guest/web.py pi 0.0.0.0 > /run/lab/pi-web.log 2>&1 < /dev/null &
+	until_ 10 sh -c 'nc_ 127.0.0.1 22 && nc_ 127.0.0.1 80'
+}
+own_ip() { ip -j -4 addr show "$1" | jq -r '.[0].addr_info[0].local // empty'; } # <the Pi's interface>
+
+# ---------------------------------------------------------------- the web page
+
+# page <command>...: the browser of somebody at home (page.py). OUT: what the driver keeps of the test.
+page() { in_ nas python3 /lab/guest/page.py "$@"; }
+OUT=$T/out
 
 # ---------------------------------------------------------------- before and after
 

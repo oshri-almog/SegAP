@@ -298,6 +298,8 @@ def first_kernel(image, to):
 def copy_scripts(share):
     for part in ("guest", "tests"):
         shutil.copytree(f"{HERE}/{part}", f"{share}/{part}", dirs_exist_ok=True)
+    os.makedirs(f"{share}/package", exist_ok=True)
+    shutil.copy(f"{HERE}/../package/lib.sh", f"{share}/package/")  # its stand-in for GitHub
 
 
 def make_share(package):
@@ -308,6 +310,12 @@ def make_share(package):
     open(f"{share}/depends", "w").write(" ".join(depends()))
     if package:
         shutil.copy(package, f"{share}/segap.deb")
+        # A release: this package, a newer one if it lies beside it, and the installer.
+        os.makedirs(f"{share}/release", exist_ok=True)
+        folder = os.path.dirname(os.path.abspath(package))
+        for f in os.listdir(folder):
+            if re.fullmatch(r"segap_.*_amd64\.deb|install\.sh", f):
+                shutil.copy(f"{folder}/{f}", f"{share}/release/")
     return share
 
 
@@ -390,6 +398,11 @@ def test(name, disk, boot, share):
             elif "\nPASS " not in "\n" + out:
                 why = "it checked nothing"
             break
+        code, out = m.sh("cd /var/tmp/lab/out 2>/dev/null && tar -cz . | base64", 60)  # what a test wants to keep: pictures, numbers
+        if code == 0 and out:
+            shutil.rmtree(f"{LOGS}/out/{name}", ignore_errors=True)
+            os.makedirs(f"{LOGS}/out/{name}")
+            run("tar", "-xzf", "-", "-C", f"{LOGS}/out/{name}", "--no-same-owner", input=base64.b64decode(out))
     except EOFError as e:
         why = str(e)
     if why:
