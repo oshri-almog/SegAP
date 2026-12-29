@@ -34,7 +34,7 @@
     {
       "name": "segap-5g-v1",
       "bridge": "br-sg-g1",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     },
     {

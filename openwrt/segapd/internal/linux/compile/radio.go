@@ -69,6 +69,9 @@ func choose(c *config.Config, o Options) choice {
 	}
 	first := prefer(o, taken)
 	if a, b := named["2g"], named["5g"]; a.PermMAC != "" && a.PermMAC == b.PermMAC {
+		if o.runs(a, other(first)) {
+			first = other(first)
+		}
 		ch.radio[first] = a
 		ch.why[other(first)] = oneRadio(o, first, taken)
 		return ch
@@ -79,7 +82,9 @@ func choose(c *config.Config, o Options) choice {
 	var free []platform.Radio
 	for _, r := range o.Radios {
 		// (One without a network interface of its own was taken apart by somebody.)
-		if r.Bus == "usb" && r.ApVlan && r.InUse == "" && r.Netdev != "" && !taken[macOf(r)] {
+		// One that runs SegAP's access point can't have a connection of the device's own, whatever profiles are saved.
+		unused := r.InUse == "" || r.Channel == 0 && (o.runs(r, "2g") || o.runs(r, "5g"))
+		if r.Bus == "usb" && r.ApVlan && unused && r.Netdev != "" && !taken[macOf(r)] {
 			free = append(free, r)
 		}
 	}
@@ -92,41 +97,71 @@ func choose(c *config.Config, o Options) choice {
 		return macOf(free[i]) < macOf(free[j])
 	})
 	if len(open) == 2 {
+		best := -1 // how many of the pair stay as they run
 		for _, a := range free {
 			for _, b := range free {
-				if macOf(a) != macOf(b) && len(a.Bands["2g"]) > 0 && len(b.Bands["5g"]) > 0 {
-					ch.radio["2g"], ch.radio["5g"] = a, b
-					return ch
+				if macOf(a) == macOf(b) || len(a.Bands["2g"]) == 0 || len(b.Bands["5g"]) == 0 {
+					continue
+				}
+				stay := 0
+				if o.runs(a, "2g") {
+					stay++
+				}
+				if o.runs(b, "5g") {
+					stay++
+				}
+				if stay > best {
+					ch.radio["2g"], ch.radio["5g"], best = a, b, stay
 				}
 			}
 		}
+		if best >= 0 {
+			return ch
+		}
+		if r, ok := o.pick(free, other(first)); ok && o.runs(r, other(first)) {
+			first = other(first)
+		}
 		for _, band := range []string{first, other(first)} {
-			for _, r := range free {
-				if len(r.Bands[band]) == 0 {
-					continue
-				}
-				ch.radio[band] = r
-				if len(r.Bands[other(band)]) > 0 {
-					ch.why[other(band)] = oneRadio(o, band, map[string]bool{macOf(r): true})
-				} else {
-					ch.why[other(band)] = noRadio(other(band), free)
-				}
-				return ch
+			r, ok := o.pick(free, band)
+			if !ok {
+				continue
 			}
+			ch.radio[band] = r
+			if len(r.Bands[other(band)]) > 0 {
+				ch.why[other(band)] = oneRadio(o, band, map[string]bool{macOf(r): true})
+			} else {
+				ch.why[other(band)] = noRadio(other(band), free)
+			}
+			return ch
 		}
 	}
 	for _, b := range open {
-		for _, r := range free {
-			if len(r.Bands[b]) > 0 {
-				ch.radio[b] = r
-				break
-			}
-		}
-		if ch.radio[b].Netdev == "" {
+		if r, ok := o.pick(free, b); ok {
+			ch.radio[b] = r
+		} else {
 			ch.why[b] = noRadio(b, free)
 		}
 	}
 	return ch
+}
+
+// runs: r carries SegAP's access point on band now.
+func (o Options) runs(r platform.Radio, band string) bool {
+	return o.Running[band] != "" && o.Running[band] == macOf(r)
+}
+
+// pick is the radio of free for band: the one that runs it, else the first that can.
+func (o Options) pick(free []platform.Radio, band string) (platform.Radio, bool) {
+	best := -1
+	for i, r := range free {
+		if len(r.Bands[band]) > 0 && (best < 0 || o.runs(r, band)) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return platform.Radio{}, false
+	}
+	return free[best], true
 }
 
 func noRadio(band string, free []platform.Radio) string {

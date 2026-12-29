@@ -136,6 +136,7 @@ func (k *compiler) accessPoint(b render.BandAP, r platform.Radio, own string) {
 			fmt.Fprintf(&psk, "vlanid=%d 00:00:00:00:00:00 %s\n", s.vid, s.password)
 			fmt.Fprintf(&vlan, "%d %s %s\n", s.vid, s.port, s.bridge)
 		}
+		k.noHairpin(b.Ifname)
 	case ModeSingle:
 		s := stations[0]
 		g := k.c.Groups[s.vid-1]
@@ -264,6 +265,16 @@ func (k *compiler) maxClients(ap options, r platform.Radio) int {
 		k.warn("This Wi-Fi radio (%s) takes about %d devices, fewer than the %d allowed", r.Netdev, r.ClientLimit, n)
 	}
 	return n
+}
+
+// noHairpin: mac80211 passes frames from one device of a VLAN to another by itself (package wifi stops it where they
+// must not see each other). A bridge that sent them back as well would double every broadcast.
+func (k *compiler) noHairpin(ifname string) {
+	for i := range k.p.Ports {
+		if strings.HasPrefix(k.p.Ports[i].Name, ifname+"-v") {
+			k.p.Ports[i].Hairpin = false
+		}
+	}
 }
 
 // singlePort puts the access point itself in the place of the band's VLAN ports.

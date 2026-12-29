@@ -364,6 +364,42 @@ func TestChoiceOfRadio(t *testing.T) {
 	}
 }
 
+// While SegAP runs, a choice of its own stays: another one would throw every device out.
+func TestARunningChoiceStays(t *testing.T) {
+	own := radio("wlan0", func(r *platform.Radio) { r.Bus, r.ApVlan, r.InUse, r.Channel = "sdio", false, "home", 6 })
+	one, two := radio("wlan1", nil), radio("wlan2", nil)
+	for _, x := range []struct {
+		name    string
+		bands   []string
+		radios  []platform.Radio
+		named   map[string]string
+		running map[string]string
+		want    string
+	}{
+		{"one radio, the own Wi-Fi moved to 2.4", []string{"2g", "5g"}, []platform.Radio{own, one}, nil, map[string]string{"2g": one.PermMAC}, "2g=wlan1"},
+		{"named for both", []string{"2g", "5g"}, []platform.Radio{own, one}, map[string]string{"2g": one.PermMAC, "5g": one.PermMAC},
+			map[string]string{"2g": one.PermMAC}, "2g=wlan1"},
+		{"a second adapter", []string{"2g", "5g"}, []platform.Radio{one, two}, nil, map[string]string{"5g": one.PermMAC}, "2g=wlan2 5g=wlan1"},
+		{"another one before it", []string{"5g"}, []platform.Radio{one, two}, nil, map[string]string{"5g": two.PermMAC}, "5g=wlan2"},
+		{"the band isn't wanted any more", []string{"5g"}, []platform.Radio{one}, nil, map[string]string{"2g": one.PermMAC}, "5g=wlan1"},
+		{"a profile was saved meanwhile", []string{"2g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.InUse = "home" })}, nil,
+			map[string]string{"2g": one.PermMAC}, "2g=wlan1"},
+		{"a connection was made on it", []string{"2g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.InUse, r.Channel = "home", 1 })}, nil,
+			map[string]string{"2g": one.PermMAC}, ""},
+	} {
+		ch := choose(&config.Config{Bands: x.bands}, Options{Radios: x.radios, Platform: platform.Settings{Radios: x.named}, Running: x.running})
+		var got []string
+		for _, b := range []string{"2g", "5g"} {
+			if r, ok := ch.radio[b]; ok {
+				got = append(got, b+"="+r.Netdev)
+			}
+		}
+		if s := strings.Join(got, " "); s != x.want {
+			t.Errorf("%s: %q, want %q", x.name, s, x.want)
+		}
+	}
+}
+
 func TestChannelAndWidth(t *testing.T) {
 	all5 := config.Channels5
 	for _, x := range []struct {
