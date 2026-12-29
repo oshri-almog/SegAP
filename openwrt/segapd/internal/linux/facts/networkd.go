@@ -16,7 +16,7 @@ import (
 // as the author of the files). It has no command that tells which file an interface that isn't there yet would get, so
 // the files are read here by its own rules: systemd.network(5), systemd.syntax(7).
 
-// BoardsLastFile is the file SegAP keeps for HaLow boards it doesn't use (host.NetworkdOn).
+// BoardsLastFile is the file SegAP keeps for HaLow boards it doesn't use (host.SystemdOn).
 const BoardsLastFile = "/etc/systemd/network/05-segap-halow.network"
 
 // networkdDirs are networkd's folders: a file in an earlier one hides those of the same name in the later ones.

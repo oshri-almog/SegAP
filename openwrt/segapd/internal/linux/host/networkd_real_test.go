@@ -6,8 +6,11 @@ package host
 // checked. Run it with a way back armed: PI-NETWORKD.md.
 
 import (
+	"errors"
 	"os"
+	"path"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,7 +25,8 @@ func networkdSystem(t *testing.T) system.System {
 		t.Skip("only on a test board")
 	}
 	sleep = time.Sleep
-	t.Cleanup(func() { sleep = func(time.Duration) {} })
+	umask := syscall.Umask(0o077) // as segap.service
+	t.Cleanup(func() { sleep = func(time.Duration) {}; syscall.Umask(umask) })
 	return system.Real{Private: []string{platform.RunDir + "/"}}
 }
 
@@ -48,7 +52,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 func TestRealNetworkd(t *testing.T) {
 	s := networkdSystem(t)
 	t.Cleanup(func() {
-		sh(t, `for i in etest0 br-sg-t1 sg250; do ip link del $i 2>/dev/null; done; while ip rule del pref 895 2>/dev/null; do :; done
+		sh(t, `for i in etest0 br-sg-t1 sg250 tstun0; do ip link del $i 2>/dev/null; done; while ip rule del pref 895 2>/dev/null; do :; done
 			rm -f `+networkDir+`/50-segap-test.network; true`)
 		must(t, networkdRadio(s, nil, nothing))
 		must(t, networkdBoards(s, nil, nothing))
@@ -80,11 +84,40 @@ func TestRealNetworkd(t *testing.T) {
 	if err := programs(); err == nil || !strings.Contains(err.Error(), "deletes SegAP's routing rules") {
 		t.Fatal("before the settings: ", err)
 	}
+	// Another program's tunnel, and a file of the user's that fits it: the restart would take its address.
+	started, err := invocation(s)
+	must(t, err)
+	must(t, s.WriteFile(networkDir+"/50-segap-test.network", []byte("[Match]\nName=tstun*\n\n[Network]\nDHCP=yes\n")))
+	sh(t, "networkctl reload; ip link add tstun0 type dummy; ip link set tstun0 up")
+	eventually(t, "networkd runs tstun0", func() bool { return runsNow(state("tstun0")) })
+	sh(t, "ip addr add 10.231.5.1/32 dev tstun0; sleep 1")
+	tunnel := func(when string) {
+		t.Helper()
+		if a := sh(t, "ip -br addr show tstun0"); !strings.Contains(a, "10.231.5.1/32") {
+			t.Error(when, a)
+		}
+	}
+	var conflict *ConflictError
+	if err := SystemdOn(s); !errors.As(err, &conflict) || !strings.Contains(err.Error(), "tstun0 (10.231.5.1)") {
+		t.Fatal("a tunnel that would lose its address: ", err)
+	} else {
+		t.Log(err)
+	}
+	if now, _ := invocation(s); now != started {
+		t.Fatal("networkd was started again")
+	}
+	sh(t, "rm "+networkDir+"/50-segap-test.network; networkctl reload; sleep 1")
+	tunnel("the file is gone")
+
 	at := time.Now()
 	must(t, SystemdOn(s))
 	t.Log("SystemdOn took", time.Since(at))
 	must(t, programs())
-	started, err := invocation(s)
+	tunnel("networkd was started again")
+	if shut, err := closed(s, path.Dir(NetworkdConf)); err != nil || shut {
+		t.Error("networkd can't read its settings", err)
+	}
+	started, err = invocation(s)
 	must(t, err)
 	must(t, SystemdOn(s))
 	if again, _ := invocation(s); again != started {
@@ -206,6 +239,54 @@ func TestRealNetworkd(t *testing.T) {
 	}
 	if now := ways(); now != before {
 		t.Errorf("the board's own ways at the end:\n%s\nwere:\n%s", now, before)
+	}
+}
+
+// TestRealNetworkdBoot looks at a start of the device with SegAP's files in place: SEGAP_NETWORKD_BOOT=before, a reboot,
+// SEGAP_NETWORKD_BOOT=after, which removes them. The HaLow boards that are plugged in are held.
+func TestRealNetworkdBoot(t *testing.T) {
+	s := networkdSystem(t)
+	var serials []string
+	scan := usb.ScanUSB(s)
+	for _, b := range scan.Boards {
+		serials = append(serials, b.Serial)
+	}
+	switch os.Getenv("SEGAP_NETWORKD_BOOT") {
+	case "before":
+		must(t, SystemdOn(s))
+		must(t, networkdBoards(s, serials, nothing))
+		return
+	case "after":
+	default:
+		t.Skip("only around a reboot")
+	}
+	t.Cleanup(func() {
+		must(t, networkdBoards(s, nil, nothing))
+		must(t, SystemdOff(s))
+	})
+	if system.Exists(s, confState) {
+		t.Fatal("the device wasn't started again")
+	}
+	_, err := conflicts(s)
+	must(t, err)
+	started, err := invocation(s)
+	must(t, err)
+	links, err := networkdLinks(s)
+	must(t, err)
+	for _, b := range scan.Boards {
+		if st := links[b.Iface]; b.Iface != "" && st != "unmanaged" {
+			t.Errorf("%s: %q", b.Iface, st)
+		}
+	}
+	// It has read the settings by itself.
+	r := sh(t, "ip rule add pref 895 to 10.231.0.0/24 lookup main; ip link add etest0 type veth peer name xtest1; ip link set xtest1 up; sleep 3; ip rule; ip link del etest0; ip rule del pref 895")
+	if !strings.Contains(r, "895:") {
+		t.Error(r)
+	}
+	must(t, SystemdOn(s))
+	must(t, networkdBoards(s, serials, nothing))
+	if now, _ := invocation(s); now != started {
+		t.Error("networkd was started again without need")
 	}
 }
 

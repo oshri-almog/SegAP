@@ -2,7 +2,10 @@ package host
 
 import (
 	"fmt"
+	"net/netip"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,22 +88,34 @@ func running(state string) bool {
 // SystemdOn writes SegAP's settings for udev and systemd-networkd and brings them into force. To be called before SegAP
 // makes its first interface, and again when the uplinks change (HaLow boards that aren't used are put last, and which
 // board may be asked for names depends on that). Nothing happens when all is as wanted; with NetworkManager only the file
-// for udev is written.
+// for udev is written. When neither program runs now, all files are: networkd may be about to start.
 //
 // networkd reads its .network files with "networkctl reload", which touches only interfaces whose file changed. It reads
-// networkd.conf only at its start, so that takes one restart: addresses, leases and connections stay.
+// networkd.conf only at its start, so that takes one restart: addresses, leases and connections stay. Where they would
+// not (restartTakes), nothing is changed and the error is a *ConflictError.
 func SystemdOn(s system.System) error {
 	nm, networkd, err := networkPrograms(s)
 	if err != nil {
 		return err
 	}
 	var u undo
+	var c conf
+	if !nm {
+		if c, err = readConf(s, networkd); err != nil {
+			return err
+		}
+		if c.restart {
+			if err := restartTakes(s); err != nil {
+				return err
+			}
+		}
+	}
 	back, err := putLink(s, linkText)
 	if err != nil {
 		return err
 	}
 	u.add(back)
-	if !networkd || nm {
+	if nm {
 		return nil
 	}
 	last, err := boardsLastText(s)
@@ -111,7 +126,7 @@ func SystemdOn(s system.System) error {
 		return u.run(err)
 	}
 	u.add(back)
-	if err := confOn(s); err != nil {
+	if err := confOn(s, c); err != nil {
 		return u.run(err)
 	}
 	return nil
@@ -160,6 +175,45 @@ func SystemdOff(s system.System) error {
 
 // ---------------------------------------------------------------- files
 
+// closed: networkd, which runs as a user of its own, can't read what is in dir. It passes over such a folder without a
+// word in its log.
+func closed(s system.System, dir string) (bool, error) {
+	names, err := s.ListDir(dir)
+	if err != nil || len(names) == 0 {
+		return err == nil, err // it may not be there
+	}
+	out, err := s.Query("stat", "-c", "%a", dir)
+	if err != nil {
+		return false, err
+	}
+	mode, err := strconv.ParseUint(strings.TrimSpace(out), 8, 32)
+	if err != nil {
+		return false, fmt.Errorf("the mode of %s: %w", dir, err)
+	}
+	return mode&5 != 5, nil
+}
+
+// putOpen is putFile for a folder that networkd reads. Debian has no networkd.conf.d of its own, and segapd's umask (077)
+// would close the one that is made here.
+func putOpen(s system.System, file, text string) error {
+	if text != "" {
+		dir := path.Dir(file)
+		shut, err := closed(s, dir)
+		if err != nil {
+			return err
+		}
+		if shut {
+			if err := s.MkdirAll(dir); err != nil {
+				return err
+			}
+			if err := s.Exec("chmod", "a+rx", dir); err != nil {
+				return err
+			}
+		}
+	}
+	return putFile(s, file, text)
+}
+
 // putLink writes or removes LinkFile. back puts the old one back.
 func putLink(s system.System, text string) (back func() error, err error) {
 	old, err := s.ReadFile(LinkFile)
@@ -170,7 +224,7 @@ func putLink(s system.System, text string) (back func() error, err error) {
 		return func() error { return nil }, nil
 	}
 	put := func(text string) error {
-		if err := putFile(s, LinkFile, text); err != nil {
+		if err := putOpen(s, LinkFile, text); err != nil {
 			return err
 		}
 		_ = s.Exec("udevadm", "control", "--reload") // else udev sees it by itself within 3 seconds
@@ -214,7 +268,7 @@ func putNetworks(s system.System, want map[string]string) (back func() error, er
 			if !change[p] {
 				continue
 			}
-			if err := putFile(s, p, texts[p]); err != nil {
+			if err := putOpen(s, p, texts[p]); err != nil {
 				return err
 			}
 		}
@@ -247,39 +301,119 @@ func invocation(s system.System) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-func confOn(s system.System) error {
+// conf is how NetworkdConf stands.
+type conf struct {
+	old     string // its text
+	now     string // networkd's present start
+	state   string // what confState is to say
+	noted   bool   // and says already
+	write   bool   // the file, or its folder, isn't as wanted
+	restart bool   // networkd runs without the settings
+}
+
+func readConf(s system.System, networkd bool) (c conf, err error) {
 	data, err := s.ReadFile(NetworkdConf)
 	if err != nil && !system.IsNotExist(err) {
-		return err
+		return c, err
 	}
-	now, err := invocation(s)
+	c.old = string(data)
+	shut, err := closed(s, path.Dir(NetworkdConf))
 	if err != nil {
-		return err
+		return c, err
 	}
-	state, err := readTrim(s, confState)
-	if err != nil && !system.IsNotExist(err) {
-		return err
+	if c.now, err = invocation(s); err != nil {
+		return c, err
 	}
-	old := string(data)
+	if c.state, err = readTrim(s, confState); err != nil && !system.IsNotExist(err) {
+		return c, err
+	}
+	c.noted = true
+	c.write = shut || c.old != confText
+	if c.write && c.state != "with "+c.now && c.state != "without "+c.now {
+		c.state, c.noted = "without "+c.now, false
+	}
+	c.restart = networkd && c.state == "without "+c.now
+	return c, nil
+}
+
+func confOn(s system.System, c conf) error {
 	u := undo{}
-	if old != confText {
-		if state != "with "+now {
-			state = "without " + now
-			if err := s.WriteFile(confState, []byte(state+"\n")); err != nil {
-				return err
-			}
+	if !c.noted {
+		if err := s.WriteFile(confState, []byte(c.state+"\n")); err != nil {
+			return err
 		}
-		u.add(func() error { return putFile(s, NetworkdConf, old) })
-		if err := putFile(s, NetworkdConf, confText); err != nil {
+	}
+	if c.write {
+		u.add(func() error { return putFile(s, NetworkdConf, c.old) })
+		if err := putOpen(s, NetworkdConf, confText); err != nil {
 			return u.run(err)
 		}
 	}
-	if state == "without "+now {
+	if c.restart {
 		if err := s.Exec("systemctl", "restart", networkdUnit); err != nil {
 			return u.run(err)
 		}
 	}
 	return nil
+}
+
+// restartTakes looks for interfaces of other programs that networkd runs because a file of the user's fits them
+// ("Name=*"): at a restart it takes away the addresses that such a program has set, and with Tailscale's the way in.
+// Then the error is a *ConflictError.
+func restartTakes(s system.System) error {
+	var list struct {
+		Interfaces []struct {
+			Name                string
+			AdministrativeState string
+			NetworkFile         string
+			Addresses           []struct {
+				Address      []int
+				ConfigSource string
+				Scope        int
+			}
+		}
+	}
+	if err := queryJSON(s, &list, "networkctl", "--no-pager", "--json=short", "list"); err != nil {
+		return err
+	}
+	for _, l := range list.Interfaces {
+		if !runsNow(l.AdministrativeState) || ownDev(l.Name) || system.Exists(s, sysNet+"/"+l.Name+"/device") {
+			continue // SegAP's own are let go before; what somebody adds to a network card by hand doesn't last anyway
+		}
+		addr := ""
+		for _, a := range l.Addresses {
+			if a.ConfigSource != "foreign" || a.Scope != 0 { // 0: valid everywhere
+				continue
+			}
+			var raw []byte
+			for _, n := range a.Address {
+				raw = append(raw, byte(n))
+			}
+			if ip, ok := netip.AddrFromSlice(raw); ok && addr == "" {
+				addr = " (" + ip.String() + ")"
+			}
+		}
+		if addr == "" && l.Name != render.TsMainIface { // an older networkctl doesn't list addresses
+			continue
+		}
+		file := l.NetworkFile
+		if file == "" {
+			file = "a file in " + networkDir
+		} else {
+			file = "the file " + file
+		}
+		return &ConflictError{Program: "systemd-networkd as it is set up now, because it has to be started again for SegAP and would then take the address of " +
+			l.Name + addr + " away", Fix: file + " fits this interface of another program. " + ownCards(l.Name) + ", and start SegAP again: sudo systemctl restart segap"}
+	}
+	return nil
+}
+
+// ownCards is what to do about a file that fits dev, another program's interface.
+func ownCards(dev string) string {
+	if dev == render.TsMainIface {
+		return "Name only your own network cards under [Match] there, then run: sudo networkctl reload && sudo systemctl restart tailscaled"
+	}
+	return "Name only your own network cards under [Match] there, then run: sudo networkctl reload. Start the program again that " + dev + " belongs to"
 }
 
 func confOff(s system.System) error {
@@ -319,6 +453,11 @@ func networkdRuns(state string) bool {
 	return state != "" && state != "unmanaged" && state != "linger"
 }
 
+// runsNow is networkdRuns without the first moment, when networkd hasn't looked at a new interface yet.
+func runsNow(state string) bool {
+	return networkdRuns(state) && state != "pending" && state != "initialized"
+}
+
 // letGo waits up to 2 seconds for networkd to leave dev alone.
 func letGo(s system.System, dev, file string) error {
 	for i := 0; ; i++ {
@@ -339,13 +478,14 @@ func letGo(s system.System, dev, file string) error {
 }
 
 // holdNetworks brings the files (as putNetworks) to want and checks that networkd leaves devs alone (interface to file).
-// rest is what else belongs to the change; if it fails, the files go back.
+// rest is what else belongs to the change; if it fails, the files go back. Only NetworkManager makes the files needless:
+// a networkd that doesn't run now (it is started again, or the device starts) finds them when it does.
 func holdNetworks(s system.System, want map[string]string, devs func() (map[string]string, error), rest func() error) error {
 	nm, networkd, err := networkPrograms(s)
 	if err != nil {
 		return err
 	}
-	if !networkd || nm {
+	if nm {
 		for p := range want {
 			want[p] = "" // from when networkd ran the network
 		}
@@ -393,12 +533,12 @@ func networkdRadio(s system.System, macs []string, rest func() error) error {
 		}
 		return out, nil
 	}
-	nm, networkd, err := networkPrograms(s)
+	nm, _, err := networkPrograms(s)
 	if err != nil {
 		return err
 	}
 	text := ""
-	if networkd && !nm && len(macs) > 0 {
+	if !nm && len(macs) > 0 {
 		units, err := facts.RadioUnits(s)
 		if err != nil {
 			return err
@@ -630,8 +770,7 @@ func networkdConflict(s system.System) (warnings []string, err error) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		// One that was made a moment ago is pending until networkd has looked at it.
-		if st := links[n]; !networkdRuns(st) || st == "pending" || st == "initialized" {
+		if !runsNow(links[n]) {
 			continue
 		}
 		switch {
@@ -639,7 +778,7 @@ func networkdConflict(s system.System) (warnings []string, err error) {
 			return nil, networkdHas(s, n, "")
 		case n == render.TsMainIface:
 			warnings = append(warnings, "systemd-networkd runs "+n+", the interface of Tailscale, and can take its address away: a file in /etc/systemd/network "+
-				"fits every interface. Name only your own network cards under [Match] there, then run: sudo networkctl reload && sudo systemctl restart tailscaled")
+				"fits every interface. "+ownCards(n))
 		}
 	}
 	return warnings, nil
