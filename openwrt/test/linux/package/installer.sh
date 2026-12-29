@@ -163,7 +163,7 @@ cat > /tmp/type.exp <<'END'
 # type.exp <install.sh> <answer> <answer> ...
 set timeout 60
 log_user 0
-log_file -noappend /tmp/typed
+log_file -a -noappend /tmp/typed
 spawn sh [lindex $argv 0]
 set answers [lrange $argv 1 end]
 expect {
@@ -190,7 +190,9 @@ is "no password" "$(pw)" '!'
 P='test only: "Password" $1 \x'
 yes_ "too short, then right" expect /tmp/type.exp "$I" short short "$P" "$P"
 if printf '%s\0' "$P" | /usr/sbin/unix_chkpwd segapduser nonull; then ok "it is set, signs and all"; else bad "it is not the one typed"; fi
+is "the terminal's text is recorded" "$(grep -c 'The same again: ' /tmp/typed)" 2
 not_shown "the password was never shown" 'test only'
+not_shown "nor a refused one" short
 yes_ "with a password set it doesn't ask" expect /tmp/type.exp "$I"
 cp /tmp/typed /tmp/out
 says "it says how to sign in" "Sign in with the password"
