@@ -144,6 +144,7 @@ own_wifi() {
 		id=preconfigured
 		uuid=00000000-0000-4000-8000-000000000002
 		type=wifi
+		autoconnect=false
 		[wifi]
 		mode=infrastructure
 		ssid=HomeNet
@@ -157,9 +158,7 @@ own_wifi() {
 	END
 	chmod 600 /etc/NetworkManager/system-connections/preconfigured.nmconnection
 	nmcli connection reload
-	nmcli device set wlan1 managed no # so that it is the Pi's own radio that connects, in the time before SegAP
-	nmcli device set wlan2 managed no
-	nmcli -w 30 connection up preconfigured ifname wlan0
-	nmcli device set wlan1 managed yes
-	nmcli device set wlan2 managed yes
+	nmcli -w 30 connection up preconfigured ifname wlan0 || return 1
+	# Only now, so that NetworkManager doesn't take one of SegAP's radios for it first. After a restart it may.
+	nmcli connection modify preconfigured connection.autoconnect yes
 }

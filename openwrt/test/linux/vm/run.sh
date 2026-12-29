@@ -22,6 +22,7 @@ if ! command -v qemu-system-x86_64 >/dev/null || ! command -v genisoimage >/dev/
 			-o APT::Sandbox::User=root qemu-system-x86 qemu-utils genisoimage python3 ca-certificates >/dev/null
 		touch "$CACHE/apt/complete"
 	fi
-	dpkg -i "$CACHE"/apt/*.deb >/tmp/dpkg.log 2>&1 || { tail -n 20 /tmp/dpkg.log >&2; exit 1; }
+	# By apt, not dpkg: it knows the order.
+	apt-get -qq install -y --no-install-recommends "$CACHE"/apt/*.deb >/tmp/apt.log 2>&1 || { tail -n 20 /tmp/apt.log >&2; exit 1; }
 fi
 exec timeout -k 10 "$LIMIT" python3 -u "$HERE/vm.py" "$CACHE" "$@"

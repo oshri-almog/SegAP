@@ -1,6 +1,7 @@
 """The driver of the virtual machine: makes its disk, starts it for every test and says how the tests went. See README.md.
 
-usage (by run.sh): vm.py <cache folder> prepare | <segap package> [test ...]
+usage (by run.sh): vm.py <cache folder> prepare | <segap package> [test ...] | <segap package> serve [bare]
+                   vm.py sh <command>    in a second shell of the container, while "serve" runs
 """
 import base64, hashlib, json, os, re, shutil, signal, socket, subprocess, sys, threading, time
 
@@ -38,11 +39,12 @@ class Machine:
         for name in ("ctl", "host", "qmp"):
             if os.path.exists(f"{folder}/{name}"):
                 os.unlink(f"{folder}/{name}")
-        args = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-display", "none", "-smp", "2", "-m", MEMORY]
+        args = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-display", "none", "-vga", "std", "-smp", "2", "-m", MEMORY]
+        # With no graphics card at all, GRUB starts over and over. And no serial port: under nested virtualization (Docker
+        # Desktop) each letter on it costs milliseconds. The console is virtio's.
         args += ["-machine", "q35,accel=kvm", "-cpu", "host"] if os.path.exists("/dev/kvm") else ["-machine", "q35,accel=tcg", "-cpu", "max"]
         args += ["-drive", f"file={disk},if=virtio,cache=unsafe,discard=unmap", "-device", "virtio-rng-pci",
-                 "-chardev", f"file,id=console,path={self.console},append=on", "-serial", "chardev:console",
-                 "-device", "virtio-serial-pci", "-qmp", f"unix:{folder}/qmp,server=on,wait=off",
+                 "-chardev", f"file,id=console,path={self.console},append=on", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console", "-qmp", f"unix:{folder}/qmp,server=on,wait=off",
                  "-virtfs", f"local,path={share},mount_tag=lab,security_model=none,readonly=on"]
         for name in ("ctl", "host"):
             args += ["-chardev", f"socket,id={name},path={folder}/{name},server=on,wait=off",
@@ -134,7 +136,7 @@ class Machine:
             self.boot = m["hello"]
         return m
 
-    def wait_boot(self, seconds=120):
+    def wait_boot(self, seconds=300):
         """Waits until the agent says that a machine that has just been switched on is ready."""
         deadline = time.time() + seconds
         while (m := self._message(deadline)) is not None:
@@ -239,19 +241,20 @@ def prepared(cache, share):
     os.makedirs(seed, exist_ok=True)
     open(f"{seed}/meta-data", "w").write("instance-id: segap-lab\nlocal-hostname: pi-lab\n")
     open(f"{seed}/user-data", "w").write("#cloud-config\nruncmd:\n- [sh, -c, 'mkdir -p /lab && mount -t 9p -o trans=virtio,ro lab /lab"
-                                         " && bash /lab/guest/prepare.sh > /dev/ttyS0 2>&1; sync; systemctl --no-block poweroff']\n")
+                                         " && bash /lab/guest/prepare.sh > /dev/virtio-ports/segap.log 2>&1; sync; systemctl --no-block poweroff']\n")
     run("genisoimage", "-quiet", "-V", "cidata", "-J", "-r", "-o", f"{WORK}/seed.iso", seed)
     folder = f"{LOGS}/prepare"
     shutil.rmtree(folder, ignore_errors=True)
-    m = Machine(part, folder, share, ["-drive", f"file={WORK}/seed.iso,if=virtio,format=raw,readonly=on",
+    log = f"{folder}/output.txt"  # not the console: a login prompt takes that away from a script
+    m = Machine(part, folder, share, ["-chardev", f"file,id=log,path={log}", "-device", "virtserialport,chardev=log,name=segap.log", "-drive", f"file={WORK}/seed.iso,if=virtio,format=raw,readonly=on",
                                      "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net"])
     try:
         m.qemu.wait(900)
     except subprocess.TimeoutExpired:
         m.kill()
-    log = open(m.console, errors="replace").read()
-    if "THE DISK IS READY" not in log:
-        die(f"the disk could not be made; see {m.console}\n" + log[-3000:])
+    text = open(log, errors="replace").read()
+    if "THE DISK IS READY" not in text:
+        die(f"the disk could not be made; see {folder}\n" + text[-3000:])
     # One file without the base image under it, and without the holes that apt left.
     run("qemu-img", "convert", "-O", "qcow2", part, path + ".part")
     os.unlink(part)
@@ -263,13 +266,16 @@ def prepared(cache, share):
     return path
 
 
+def copy_scripts(share):
+    for part in ("guest", "tests"):
+        shutil.copytree(f"{HERE}/{part}", f"{share}/{part}", dirs_exist_ok=True)
+
+
 def make_share(package):
     """What the machine sees read only at /lab."""
     share = f"{WORK}/share"
-    shutil.rmtree(share, ignore_errors=True)
-    os.makedirs(share)
-    for part in ("guest", "tests"):
-        shutil.copytree(f"{HERE}/{part}", f"{share}/{part}")
+    os.makedirs(share, exist_ok=True)
+    copy_scripts(share)
     open(f"{share}/depends", "w").write(" ".join(depends()))
     if package:
         shutil.copy(package, f"{share}/segap.deb")
@@ -356,7 +362,42 @@ def test(name, disk, share):
     return not why
 
 
+def serve(disk, share):
+    """Keeps one machine running and does what `vm.py sh` asks, for writing a test or looking for a fault. The scripts are
+    copied again before every command, so that a change counts at once."""
+    folder = f"{LOGS}/serve"
+    shutil.rmtree(folder, ignore_errors=True)
+    m = Machine(overlay(disk, "run"), folder, share, cards())
+    if not m.wait_boot():
+        die(f"the machine doesn't start; see {m.console}")
+    door = socket.socket(socket.AF_UNIX)
+    door.bind(f"{WORK}/serve")
+    door.listen()
+    print("the machine is ready", flush=True)
+    while True:
+        s, _ = door.accept()
+        with s:
+            command = s.makefile("rb").read().decode()
+            copy_scripts(share)
+            code, _ = m.sh(command, 600, s.sendall)
+            if code == "boot":
+                s.sendall(b"(the machine started anew)\n")
+            s.sendall(f"[{code}]\n".encode())
+
+
+def ask(command):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(f"{WORK}/serve")
+    s.sendall(command.encode())
+    s.shutdown(socket.SHUT_WR)
+    while data := s.recv(65536):
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "sh":
+        return ask(sys.argv[2])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("vm.py: the time for the whole run is over (VM_LIMIT)"))
     cache, what = sys.argv[1], sys.argv[2:]
     if not what:
@@ -367,6 +408,10 @@ def main():
     package = None if what[0] == "prepare" else what[0]
     if package and not os.path.isfile(package):
         die(f"there is no package {package}")
+    if what[1:2] == ["serve"]:
+        share = make_share(package)
+        base = prepared(cache, share)
+        return serve(base if what[2:] == ["bare"] else installed(base, share, f"{LOGS}/install"), share)
     names = what[1:] or every
     for n in names:
         if package and n not in every:
@@ -389,4 +434,5 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

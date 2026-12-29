@@ -66,6 +66,14 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `unplug $AP1_MAC`, `plug $AP1_MAC` | One of SegAP's adapters |
 | `power_cut`, `reboot_` | The test starts again with `$PHASE` one higher (see `20-power-cut.sh`). `/var/tmp/lab` stays |
 
+To try things by hand, start the container with `--name lab` and `... run.sh <package> serve` (or `serve bare`, without SegAP). It keeps
+one machine running until the time is up. From another shell:
+
+```sh
+docker exec lab python3 /src/openwrt/test/linux/vm/vm.py sh '. /lab/guest/lib.sh; setup "$(config "{}" "$(network 1 password-1)")" "$PLATFORM"; ctl status'
+docker exec lab python3 /src/openwrt/test/linux/vm/vm.py sh 'bash /lab/tests/10-first-network.sh'
+```
+
 A check that something does *not* get through needs its counterpart: the same with the protection off gets through.
 
 ## What is not as on a Pi

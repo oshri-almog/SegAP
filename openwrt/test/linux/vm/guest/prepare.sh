@@ -48,7 +48,7 @@ echo pi-lab > /etc/hostname
 echo '127.0.1.1 pi-lab' >> /etc/hosts
 passwd -d root
 echo 'kernel.panic=5' > /etc/sysctl.d/90-lab.conf
-sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="net.ifnames=0 console=ttyS0,115200"/' /etc/default/grub
+sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="net.ifnames=0 console=hvc0 loglevel=4"/' /etc/default/grub
 rm -f /etc/default/grub.d/*cloud* 
 echo 'GRUB_CMDLINE_LINUX_DEFAULT=""' >> /etc/default/grub
 update-grub
@@ -85,6 +85,7 @@ OOMScoreAdjust=-1000
 WantedBy=multi-user.target
 END
 systemctl enable lab.service lab-agent.service
+systemctl mask serial-getty@hvc0.service # nobody logs in there
 ls /lib/modules/*/kernel/drivers/net/wireless/virtual/mac80211_hwsim.ko*
 rm -f /etc/dpkg/dpkg.cfg.d/lab /var/lib/systemd/random-seed
 : > /etc/machine-id
