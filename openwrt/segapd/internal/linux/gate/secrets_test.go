@@ -182,6 +182,9 @@ func TestTexts(t *testing.T) {
 		"see https://github.com/x/releases":  "see https://github.com/x/releases",
 		long + " passwor":                    long + " " + Mask,
 		"ends with passwor":                  "ends with passwor",
+		long + " passwor...":                 long + " " + Mask + "...",
+		long + ` "passwor…": exit status 1`:  long + ` "` + Mask + `…": exit status 1`,
+		"wait... " + long + "... done":       "wait... " + long + "... done",
 	} {
 		if in == "open https://login.tailscale.com/a" {
 			in += "/x"
@@ -194,6 +197,7 @@ func TestTexts(t *testing.T) {
 		t.Errorf("the request's own: %q", got)
 	}
 	for k, want := range map[string]bool{"password": true, "admin_pass": true, "sta_pass": true, "psk": true, "key": true, "authKey": true, "routerKey": true, "token": true,
+		"link.key": true, "wifi.sta_pass": true, "psk2": true, "wifi_pwd": true, "pass.count": false, "dns1": false, "2": false, "": false,
 		"name": false, "publicKey": false, "pub_key": false, "pub_pass": true, "server_pub": false, "monkey": false, "kid": false, "passive": false, "authUrl": false, "keys": false} {
 		if secretKey(k) != want {
 			t.Errorf("%s: %v", k, !want)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -337,15 +338,14 @@ func TestMethodList(t *testing.T) {
 			t.Errorf("%q: %v", m, err)
 		}
 	}
-	// What another session builds: until it is there, the page hears so by a code.
-	r := newReal(t)
-	for _, m := range []string{"usb_port_get", "usb_port_keep", "usb_port_revert"} {
-		if _, err := r.call(m, ""); err == nil || err.Code != CodeUnknown {
+	// A segapd without the USB port's methods: the page hears so by a code. The settings are all that the page sends.
+	const port = `{"config":{"role":"lan","lan":{"ip":"","offerGateway":true,"internet":false,"homeNetwork":true,"homeRoute":true,"canReach":["g1"]},` +
+		`"wan":{"dhcp":true,"ip":"","prefix":24,"gateway":"","dns1":"","dns2":"","prefer":"last"},"manage":true,"hostMaySwitch":true}}`
+	g = New(Options{Handle: func(m string, _ json.RawMessage) (any, error) { return nil, fmt.Errorf("unknown method %q", m) }})
+	for m, p := range map[string]string{"usb_port_get": "", "usb_port_keep": "", "usb_port_revert": "", "usb_port_set": port} {
+		if _, err := g.Call(context.Background(), m, json.RawMessage(p)); err == nil || err.Code != CodeUnknown {
 			t.Errorf("%s: %+v", m, err)
 		}
-	}
-	if _, err := r.call("usb_port_set", `{"config":{"role":"lan","lan":{"internet":true}}}`); err == nil || err.Code != CodeUnknown {
-		t.Errorf("usb_port_set: %+v", err)
 	}
 }
 
@@ -421,6 +421,52 @@ func TestArguments(t *testing.T) {
 	}
 	if string(r.f.Files["/etc/segap/config.json"]) != before {
 		t.Error("the settings changed")
+	}
+}
+
+// TestEveryRecordedConfig: the settings of all recorded cases go to the page and come back as they were, so no key that
+// segapd reads is missing in the list.
+func TestEveryRecordedConfig(t *testing.T) {
+	n := 0
+	for _, dir := range []string{"golden", "golden-linux"} {
+		files, err := filepath.Glob(filepath.Join("..", "..", "..", "testdata", dir, "*", "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			data, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want any
+			if json.Unmarshal(data, &want) != nil || strings.Contains(f, "invalid-router-fields") { // that one has wrong types
+				continue
+			}
+			n++
+			var sent struct{ Config any }
+			g := New(Options{Handle: func(m string, p json.RawMessage) (any, error) {
+				if m == "config_get" {
+					return map[string]any{"config": json.RawMessage(data), "rev": "1"}, nil
+				}
+				return nil, json.Unmarshal(p, &sent)
+			}})
+			res, gerr := g.Call(context.Background(), "config_get", nil)
+			if gerr != nil {
+				t.Errorf("%s: %v", f, gerr)
+				continue
+			}
+			var got struct{ Config json.RawMessage }
+			if err := json.Unmarshal(res, &got); err != nil {
+				t.Fatal(err)
+			}
+			_, gerr = g.Call(context.Background(), "validate", json.RawMessage(`{"config":`+string(got.Config)+`}`))
+			if gerr != nil || !reflect.DeepEqual(sent.Config, want) {
+				t.Errorf("%s: %v", f, gerr)
+			}
+		}
+	}
+	if n < 40 {
+		t.Errorf("only %d cases", n)
 	}
 }
 

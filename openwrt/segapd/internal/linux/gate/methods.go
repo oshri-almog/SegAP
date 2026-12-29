@@ -114,7 +114,8 @@ var (
 	// usbPort are the settings of the board's own USB port (usbport.Config), or a part of them.
 	usbPort = fields{
 		"role": {is: text, only: []string{"off", "lan", "wan"}}, "manage": {is: yesNo}, "hostMaySwitch": {is: yesNo},
-		"lan": {is: object, of: fields{"ip": {is: text}, "offerGateway": {is: yesNo}, "internet": {is: yesNo}, "homeNetwork": {is: yesNo}, "canReach": {is: texts}}},
+		"lan": {is: object, of: fields{"ip": {is: text}, "offerGateway": {is: yesNo}, "internet": {is: yesNo}, "homeNetwork": {is: yesNo},
+			"homeRoute": {is: yesNo}, "canReach": {is: texts}}},
 		"wan": {is: object, of: fields{"dhcp": {is: yesNo}, "ip": {is: text}, "prefix": {is: whole}, "gateway": {is: text}, "dns1": {is: text}, "dns2": {is: text},
 			"prefer": {is: text, only: []string{"last", "first"}}}},
 	}

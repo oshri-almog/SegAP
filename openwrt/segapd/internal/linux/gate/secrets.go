@@ -21,13 +21,15 @@ const bullet = "•"
 // blank stands for a key or a login link in a text.
 const blank = "[hidden]"
 
-// secretKey: a value with this name is a secret, wherever it is: password, admin_pass, sta_pass, psk, key, authKey...
+// secretKey: a value with this name is a secret, wherever it is: password, admin_pass, sta_pass, psk, key, authKey... Also
+// as a path (link.key) and with a number (psk2).
 func secretKey(name string) bool {
+	name = strings.TrimRight(name[strings.LastIndexByte(name, '.')+1:], "0123456789")
 	k := strings.ToLower(name)
 	if strings.HasPrefix(k, "pub") && strings.HasSuffix(k, "key") || strings.HasSuffix(k, "bypass") {
 		return false // a public key is none
 	}
-	for _, end := range []string{"password", "passwd", "passphrase", "pass", "psk", "secret", "token", "authkey", "privatekey"} {
+	for _, end := range []string{"password", "passwd", "pwd", "passphrase", "pass", "psk", "secret", "token", "authkey", "privatekey"} {
 		if strings.HasSuffix(k, end) {
 			return true
 		}
@@ -147,9 +149,7 @@ func (k *vault) text(s string, own []string, link bool) string {
 		s = replacer(own, minOwn).Replace(s)
 	}
 	s = known.Replace(s)
-	if len(s) >= cutText {
-		s = hideCut(hideCut(s, own), list)
-	}
+	s = hideCuts(s, own, list)
 	for _, p := range patterns {
 		if !link || !p.link {
 			s = p.re.ReplaceAllString(s, p.with)
@@ -184,6 +184,27 @@ func replacer(secrets []string, min int) *strings.Replacer {
 		pairs = append(pairs, s, Mask)
 	}
 	return strings.NewReplacer(pairs...)
+}
+
+// dots stand where a program cut a text; more may follow.
+var dots = regexp.MustCompile(`\.\.\.|…`)
+
+// hideCuts masks the beginnings of secrets where a text was cut: at its end, and before dots.
+func hideCuts(s string, own, list []string) string {
+	if len(s) < cutText {
+		return s
+	}
+	var out strings.Builder
+	from := 0
+	for _, at := range append(dots.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
+		part := s[from:at[0]]
+		if at[0] >= cutText {
+			part = hideCut(hideCut(part, own), list)
+		}
+		out.WriteString(part + s[at[0]:at[1]])
+		from = at[1]
+	}
+	return out.String()
 }
 
 // hideCut masks the beginning of a secret at the very end of a text.
