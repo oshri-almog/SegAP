@@ -240,6 +240,34 @@ class LinuxBoardEngineTest {
         assertFalse(pass("eth7", "phone")[0].contains("eth7 down"))
     }
 
+    /** The routes stay as they are while nothing changes, and come back when something took them away. */
+    @Test fun routesAreSetUpAgainOnlyWhenTheyAreGone() {
+        fun routes(remote: String, nets: String) = sh(
+            """
+            printf '$nets' > ${'$'}UST/nets; U_NETSF=${'$'}UST/nets; ln_mode=rc32; rm -f ${'$'}UST/rkey.u1 ${'$'}UST/routes.u1
+            ip() { case "${'$'}*" in
+                "route show table "*) [ "${'$'}lost" = routes ] || echo "192.168.198.0/24 scope link" ;;
+                rule) [ "${'$'}lost" = rules ] || echo "10520:	from all to 192.168.198.0/24 lookup local_network" ;;
+                *) echo "ip ${'$'}*"; case "${'$'}*" in *" del "*) return 1 ;; esac ;;
+              esac; }
+            for lost in no no routes no rules; do usb_routes u1 usb0 192.168.198.100 192.168.198.0/24 192.168.198.1 $remote 61000; echo NEXT; done
+            """,
+        ).split("NEXT\n")
+        for (remote in listOf("-", "10.193.0.0/24")) {
+            val r = routes(remote, "")
+            assertTrue(r[0], r[0].contains("ip route flush table 61000"))
+            assertEquals("nothing changed", "", r[1])
+            assertTrue(r[2], r[2].contains("ip route replace 192.168.198.0/24 dev usb0 table local_network"))
+            assertEquals("", r[3])
+            assertTrue(r[4], r[4].contains("ip rule add pref 10520 to 192.168.198.0/24 lookup local_network"))
+        }
+        // Its subnet is the phone's Wi-Fi, too: only its own table has it.
+        val clash = routes("-", "192.168.198.0/24 if:wlan0\\n")
+        assertFalse(clash[0], clash[0].contains("local_network"))
+        assertEquals("", clash[1])
+        assertTrue(clash[2], clash[2].contains("ip route replace 192.168.198.0/24 dev usb0 src 192.168.198.100 table 61000"))
+    }
+
     /** A board that leaves right before its console is opened: nothing makes a plain file in the place of its device. */
     @Test fun theConsoleIsNeverCreated() {
         val body = File("src/main/assets/mh_engine.sh").readText().replace("\r", "").substringAfter("\nusb_console() {").substringBefore("\n}\n")

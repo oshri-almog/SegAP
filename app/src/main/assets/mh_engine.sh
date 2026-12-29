@@ -3998,9 +3998,9 @@ usb_routes() {
     case "$r_s" in -|*[!0-9./]*) continue ;; esac
     if cidr_overlap $r_s $r_net || usb_conflict $r_s $r_id $ln_mode >/dev/null; then r_bad="$r_bad $r_s"; else r_ok="$r_ok $r_s"; fi
   done
-  r_key="$r_x $r_a $r_net $r_via $r_t ${r_conf:+conflict}$r_ok"
+  r_key="$r_x $r_a $r_net $r_via $r_t${r_conf:+ conflict}$r_ok"   # (no space at its end: "read" would drop it)
   r_old=""; [ -r $UST/rkey.$r_id ] && read -r r_old < $UST/rkey.$r_id
-  [ "$r_key" = "$r_old" ] && return 0
+  [ "$r_key" = "$r_old" ] && usb_routed && return 0
   # What was routed before and isn't wanted now (another subnet, a remote network removed or now clashing).
   r_want=" $r_ok "; [ -z "$r_conf" ] && r_want=" $r_net$r_want"
   for r_o in $(cat $UST/routes.$r_id 2>/dev/null); do
@@ -4040,6 +4040,17 @@ usb_routes() {
   [ -n "$r_bad" ] && usb_log "$r_id: not routed (overlap the link or a network the phone uses):$r_bad"
   mv $UST/routes.$r_id.tmp $UST/routes.$r_id
   echo "$r_key" > $UST/rkey.$r_id
+}
+
+# usb_routed: what usb_routes set up before is still there (r_* are its). An interface that goes down takes all its
+# routes with it, a restart of netd all rules: the first one of each says it for all.
+usb_routed() {
+  if [ -z "$r_conf" ]; then
+    ip rule 2>/dev/null | grep -q "^$USB_LOCAL_PREF:.* to $r_net " &&
+      [ -n "$(ip route show table local_network $r_net dev $r_x 2>/dev/null)" ]
+  else
+    [ "$r_t" = - ] || [ -n "$(ip route show table $r_t $r_net dev $r_x 2>/dev/null)" ]
+  fi
 }
 
 # usb_unroute <id> <iface> [table]: remove what usb_routes set up.
