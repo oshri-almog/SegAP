@@ -59,8 +59,19 @@ func TestRealNetworkd(t *testing.T) {
 		must(t, err)
 		return links[dev]
 	}
-	ways := func() string {
-		return sh(t, `ip -4 route show table main default | grep -v 'metric [1-3]000'; ip -4 addr show tailscale0 2>/dev/null | grep inet; ip rule`)
+	scan := usb.ScanUSB(s)
+	ways := func() string { // without the boards': those change on purpose
+		out := ""
+		for _, line := range strings.SplitAfter(sh(t, `ip -4 route show table main default; ip -4 addr show tailscale0 2>/dev/null | grep inet; ip rule`), "\n") {
+			board := false
+			for _, b := range scan.Boards {
+				board = board || b.Iface != "" && strings.Contains(line, " dev "+b.Iface+" ")
+			}
+			if !board {
+				out += line
+			}
+		}
+		return out
 	}
 	before := ways()
 
@@ -116,7 +127,6 @@ func TestRealNetworkd(t *testing.T) {
 		sh(t, "ip link del br-sg-t1; ip link del sg250; rm "+networkDir+"/50-segap-test.network; networkctl reload")
 	})
 
-	scan := usb.ScanUSB(s)
 	for _, b := range scan.Boards {
 		if b.Iface == "" {
 			continue

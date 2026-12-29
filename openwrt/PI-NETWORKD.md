@@ -35,7 +35,7 @@ An interface gets the first `.network` file that fits, by file name. So SegAP's 
 | Question | Answer |
 |---|---|
 | What takes `networkd.conf` into force? | **Only a restart** of systemd-networkd. After `networkctl reload` and after `systemctl reload` it still deleted a foreign rule as soon as a new `e*` interface appeared |
-| Does the restart disturb? | No. It took 0.6 s. No address, default route or rule went away, the leases were renewed, and a ping every 0.2 s lost nothing |
+| Does the restart disturb? | No. It took 0.6 s (all of `SystemdOn`: 0.8 to 1.0 s). No address, default route or rule went away, the leases were renewed, and a ping every 0.2 s lost nothing |
 | Does `networkctl reload` disturb? | No. It took 0.07 s, with no event at all on the uplink or `tailscale0`. Only interfaces whose file changed are set up again |
 | Which rules does networkd delete without the settings? | All foreign ones, **Tailscale's too**: they were gone for 0.26 s until tailscaled put them back |
 | A managed interface becomes `Unmanaged=yes` | networkd takes its own address and routes away at once. What others set later stays, also over a restart |
@@ -101,6 +101,11 @@ Every step fails once, before and after its effect, and segapd is killed after e
 
 `TestRealNetworkd` runs on a test board: build with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c ./internal/linux/host`, copy
 it, and run it as root with `SEGAP_NETWORKD_REAL=1` and, if there is an unused Wi-Fi adapter, `SEGAP_REAL_RADIO=<interface>`.
-Arm a way back first, with the interpreter named, because `/run` is mounted without execution:
+Arm a way back first, with the interpreter named, because `/run` is mounted without execution there:
 
     systemd-run --on-active=300 bash /root/back.sh    # rm SegAP's files, systemctl restart systemd-networkd
+
+After the test start networkd once more: `SystemdOff` leaves it running with the settings on purpose.
+
+Not tested on the board: a cable pulled so that a HaLow board is the only way out (unit tests only), a boot with SegAP's files
+in place, netplan's own Wi-Fi connected to a real network, and SegAP's service itself, which doesn't run on Linux yet.
