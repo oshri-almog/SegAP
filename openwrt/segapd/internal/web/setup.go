@@ -84,7 +84,8 @@ var (
 )
 
 // useCode runs set if code is the right one, which then is used up. Nobody else gets in between: of two at once the
-// second finds no code. A failed set leaves the code as it is.
+// second finds no code. A failed set leaves the code as it is, and the time it took doesn't count: the helper can wait
+// half a minute for another program and then say "busy".
 func useCode(s system.System, etcDir, code string, set func() error) error {
 	unlock, err := lockDir(etcDir)
 	if err != nil {
@@ -123,8 +124,10 @@ func useCode(s system.System, etcDir, code string, set func() error) error {
 		e.TriesLeft = codeTries - c.Tries
 		return &e
 	}
+	begun := uptime(s)
 	if err := set(); err != nil {
 		c.Tries = before
+		c.Made += uptime(s) - begun
 		_ = save(path, c)
 		return err
 	}
