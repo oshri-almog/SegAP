@@ -371,8 +371,9 @@ def test(name, disk, boot, share):
     why, phase = "", 1
     try:
         ready = m.wait_boot()
+        end = time.time() + limit  # the first start doesn't count: how long it takes depends on the PC
         while True:
-            left = int(start + limit - time.time())
+            left = int(end - time.time())
             if not ready or left <= 0:
                 why = m.no_start() if not ready else f"it took more than {limit} seconds"
                 break

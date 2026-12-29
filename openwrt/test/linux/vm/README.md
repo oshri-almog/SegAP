@@ -22,7 +22,7 @@ or the package's `Depends:` change. The disk with SegAP's package installed is k
 
 A test prints `PASS` and `FAIL` lines, and the last line of each says how it went. A test that fails leaves its logs in
 `segapd/dist/vm/<test>/`: its output, the machine's console, the journal, the state of the network, SegAP's files. The exit code is
-0 only if all tests passed. A test ends after 300 seconds (its line `# limit:` sets another time), the whole run after 19 minutes
+0 only if all tests passed. A test ends 300 seconds after its machine is up (its line `# limit:` sets another time), the whole run after 19 minutes
 (`-e VM_LIMIT=<seconds>`).
 
 ## The lab
@@ -49,6 +49,15 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
   `/lab/segap.deb`).
 - `ufw`, `docker.io`, `dnsmasq` and `modemmanager` are in apt's cache but not installed: `apt-get install -y --no-download
   --no-install-recommends ufw` works without the internet.
+
+## The tests
+
+| Test | What it shows |
+|---|---|
+| `01-lab` | The lab itself, without SegAP |
+| `10-first-network` | A fresh installation: SegAP takes a USB radio by itself; a device gets an address, the internet and names; the Pi's own Wi-Fi stays; `stop` leaves everything as it was before |
+| `11-two-radios` | Two networks on 2.4 and 5 GHz, with radios that the settings name; ports in the right bridges |
+| `20-power-cut` | The power goes while a network runs, and while a change waits for its confirmation |
 
 ## Writing a test
 
