@@ -38,12 +38,14 @@ object UsbOps {
 
     /**
      * The hotspot's internet source as the user knows it: the engine names a routing table, and the tables of RC32s
-     * that are an internet source (610xx) mean nothing to the user. Anything else is shown as it is.
+     * that are an internet source (610xx) mean nothing to the user. Anything else is shown as it is. [linux]: the board
+     * with this serial runs SegAP itself.
      */
-    fun upstreamName(upstream: String, usb: UsbStatus?, config: HotspotConfig): String {
+    fun upstreamName(upstream: String, usb: UsbStatus?, config: HotspotConfig, linux: (String) -> Boolean = { false }): String {
         if (!upstream.matches(Regex("^610\\d\\d$"))) return upstream
         val id = usb?.links?.firstOrNull { it.table == upstream }?.id
         val name = id?.let { config.networkName(it) }
+        if (name != null && config.usbLink(id)?.let { linux(it.serial) } == true) return "SegAP board $name"
         return if (name != null) "RC32 $name" else "RC32"
     }
 
@@ -169,11 +171,11 @@ object UsbOps {
     }
 
     /** Moves the RC32's USB LAN to 192.168.[k].0/24 (router .1, DHCP .100-.199, as the board's own default). */
-    fun moveSubnetCommand(k: Int): String {
-        val lan = JSONObject().put("ip", "192.168.$k.1").put("mask", "255.255.255.0")
-            .put("dhcp_start", "192.168.$k.100").put("dhcp_end", "192.168.$k.199")
-        return "config set ${JSONObject().put("usb", JSONObject().put("lan", lan))}"
-    }
+    fun moveSubnetCommand(k: Int): String = "config set ${JSONObject().put("usb", lanSubnet(k))}"
+
+    /** The board's "usb" settings for the USB LAN 192.168.[k].0/24. */
+    internal fun lanSubnet(k: Int): JSONObject = JSONObject().put("lan", JSONObject().put("ip", "192.168.$k.1").put("mask", "255.255.255.0")
+        .put("dhcp_start", "192.168.$k.100").put("dhcp_end", "192.168.$k.199"))
 
     /** Sets the RC32's admin password (JSON-escaped: any printable character is allowed). */
     fun passwordCommand(pass: String): String =

@@ -69,6 +69,7 @@ import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.StaticLease
 import com.oshri.multihotspot.model.tookOnlyWifi
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.RemoteDevice
 import kotlinx.coroutines.launch
@@ -86,6 +87,7 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
     val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
     val usb by HotspotController.usb.collectAsStateWithLifecycle()
     val remote by Rc32Manager.remoteDevices.collectAsStateWithLifecycle()
+    val linuxBoards by LinuxBoards.known.collectAsStateWithLifecycle()
     val caps = capabilities()
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
@@ -177,12 +179,13 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
             )
         }
 
-        // The HaLow networks behind the phone's RC32s (only once there is a USB link).
-        if (usbAvailable && config.usbLinks.isNotEmpty()) {
+        // The HaLow networks behind the phone's RC32s (only once there is a USB link; not one to a board that runs SegAP).
+        val halowLinks = config.usbLinks.filter { it.serial !in linuxBoards }
+        if (usbAvailable && halowLinks.isNotEmpty()) {
             item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onAction = onOpenMap) }
             if (remote.isEmpty()) item(key = "halow:empty") {
                 Text(
-                    if (config.usbLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
+                    if (halowLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
                     else "Plug in an RC32 to see the devices on its HaLow network.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

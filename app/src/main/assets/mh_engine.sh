@@ -3754,6 +3754,9 @@ status() {
 #         hotspot's unicast renewals.
 #   rc32  (RC32_ROUTER): the RC32 is the router; the phone is a DHCP client on its USB LAN (busybox udhcpc). The
 #         RC32 can be the hotspot's internet source (internet only, never its private networks).
+# A small board that runs SegAP itself (Raspberry Pi, MangoPi; usb_linux below) is a link like an RC32: rc32 when its
+# USB port is LAN, phone when it is WAN. It goes back to its old role by itself when the new one isn't used for 90 s; the
+# loop follows both, a change of role is a new interface.
 # A background loop ("usb loop", every 2 s) owns every RC32 interface. It finds them by sysfs - never by name: the
 # names (usbN, ethN) move between boards on replug - sets each link up or tears it down, and keeps the mu_*
 # firewall chains in front of the hotspot's.
@@ -3774,6 +3777,7 @@ USB_UP_PREF=21520     # ip rule: iif <phone link> -> the phone's default network
 USB_TABLE=61000       # + slot (0..3): an rc32 link's table, "default via the RC32"
 # Never forwarded into an RC32 used as internet source: its LANs, its admin page, its own upstream's LAN.
 USB_PRIVATE="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 224.0.0.0/3"
+USB_RESCUE=10.55.0.0/28   # a SegAP board whose USB port is Off: only for managing it, never a link
 
 # The loop runs for days, so its log lives apart from engine.log (which every hotspot start empties) and stays
 # small. Transitions only - never a line per pass.
@@ -3841,8 +3845,21 @@ usb_busybox() {
   return 1
 }
 
-# usb_scan: one line per RC32 on USB:
-#   <serial> <iface|-> <ifindex|-> <host mac|-> <firmware|-> <4071|1001> <tty|->
+# usb_linux <sysfs device>: a 1d6b:0104 device is a board that runs SegAP. That id is the generic one of Linux gadgets,
+# so the manufacturer has to be exactly "SegAP": anything else is never opened. Nor is the rescue link of the first test
+# boards, which has the same maker, but a login prompt on its console.
+usb_linux() {
+  lx_m=""; [ -r "$1/manufacturer" ] && IFS= read -r lx_m < "$1/manufacturer"
+  lx_n=""; [ -r "$1/product" ] && IFS= read -r lx_n < "$1/product"
+  [ "$lx_m" = SegAP ] && [ "$lx_n" != "Board rescue link" ]
+}
+
+# usb_is_linux <serial>: the board plugged in with this serial is one of those (as of the last scan; sets d_*).
+usb_is_linux() { usb_dev "$1" $UST/devs && [ "$d_pid" = 0104 ]; }
+
+# usb_scan: one line per RC32 on USB, and per board that runs SegAP (0104, with one field more: <plug> is a new one each
+# time it is plugged in):
+#   <serial> <iface|-> <ifindex|-> <host mac|-> <firmware|-> <4071|1001|0104> <tty|-> [<plug>]
 # 303a:4071 is HaLowRouter with USB networking; 303a:1001 is the ESP32-S3's own USB-Serial/JTAG (USB networking off,
 # or a maintenance/safe-mode boot) - no network, but the same console. The serial (the board's factory MAC; the
 # JTAG device writes it with colons) is the key: it stays the same in every USB mode, unlike the host-side MAC.
@@ -3851,30 +3868,35 @@ usb_busybox() {
 usb_scan() {
   for sc_d in $SYS/bus/usb/devices/*; do
     [ -r "$sc_d/idVendor" ] && [ -r "$sc_d/idProduct" ] || continue
-    read -r sc_v < "$sc_d/idVendor"; [ "$sc_v" = 303a ] || continue
+    read -r sc_v < "$sc_d/idVendor"; case "$sc_v" in 303a|1d6b) ;; *) continue ;; esac
     read -r sc_p < "$sc_d/idProduct"
-    case "$sc_p" in 4071|1001) ;; *) continue ;; esac
+    case "$sc_v:$sc_p" in 303a:4071|303a:1001) ;; 1d6b:0104) usb_linux "$sc_d" || continue ;; *) continue ;; esac
     sc_s=""; [ -r "$sc_d/serial" ] && read -r sc_s < "$sc_d/serial"
     sc_s=$(echo "$sc_s" | tr -d ':' | tr 'a-f' 'A-F')
     case "$sc_s" in [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) ;; *) continue ;; esac
     sc_n=${sc_d##*/}
     sc_tty=-
     for sc_t in "$sc_d/$sc_n:1.0/tty/"*; do [ -e "$sc_t" ] && sc_tty=${sc_t##*/}; break; done
-    sc_if=-; sc_ix=-; sc_mac=-; sc_fw=-
-    if [ "$sc_p" = 4071 ]; then
+    sc_if=-; sc_ix=-; sc_mac=-; sc_fw=-; sc_pl=""
+    if [ "$sc_p" != 1001 ]; then
       for sc_i in "$sc_d/$sc_n":1.*/net/*; do
         [ -r "$sc_i/ifindex" ] || continue
         sc_if=${sc_i##*/}; read -r sc_ix < "$sc_i/ifindex"
         [ -r "$sc_i/address" ] && read -r sc_mac < "$sc_i/address"
         break
       done
+    fi
+    if [ "$sc_p" = 0104 ]; then
+      sc_b=0; [ -r "$sc_d/devnum" ] && read -r sc_b < "$sc_d/devnum"
+      sc_pl=" $sc_n.$sc_b"
+    elif [ "$sc_p" = 4071 ]; then
       # bcdDevice is the firmware version in BCD: 0150 = 1.5.0.
       sc_b=""; [ -r "$sc_d/bcdDevice" ] && read -r sc_b < "$sc_d/bcdDevice"
       case "$sc_b" in
         [0-9][0-9][0-9][0-9]) sc_ma=${sc_b%??}; sc_ma=${sc_ma#0}; sc_mi=${sc_b#??}; sc_fw="${sc_ma:-0}.${sc_mi%?}.${sc_mi#?}" ;;
       esac
     fi
-    echo "$sc_s $sc_if $sc_ix ${sc_mac:--} $sc_fw $sc_p $sc_tty"
+    echo "$sc_s $sc_if $sc_ix ${sc_mac:--} $sc_fw $sc_p $sc_tty$sc_pl"
   done
 }
 
@@ -4157,6 +4179,7 @@ usb_link_pass() {
     usb_if_prepare $lp_id $lp_x $lp_ix
     lp_since=$U_NOW
     echo "$ln_mode $lp_x $lp_ix $lp_since - -" > $UST/applied.$lp_id
+    [ "$d_pid" = 0104 ] && [ "$ln_mode" = rc32 ] && case "$lp_x" in eth*) U_AGAIN="$U_AGAIN $lp_x:$lp_id" ;; esac
   fi
   if [ "$ln_mode" = phone ]; then usb_phone_pass; else usb_rc32_pass; fi
 }
@@ -4294,7 +4317,8 @@ usb_health() {
     hl_was=$hl_ok
     if [ "$hl_r" = ok ]; then hl_ok=1; hl_f=0; else hl_f=$((hl_f + 1)); [ $hl_f -ge 2 ] && hl_ok=0; fi
     echo "$hl_ok $hl_f $hl_e" > $UST/health.$1
-    [ "$hl_ok" != "$hl_was" ] && { if [ $hl_ok = 1 ]; then usb_log "$1: the RC32 has internet"; else usb_log "$1: the RC32 has no internet"; fi; }
+    hl_w=RC32; [ "$d_pid" = 0104 ] && hl_w=board   # (usb_link_pass has just looked at it)
+    [ "$hl_ok" != "$hl_was" ] && { if [ $hl_ok = 1 ]; then usb_log "$1: the $hl_w has internet"; else usb_log "$1: the $hl_w has no internet"; fi; }
   fi
   hl_pt=0; [ -r $UST/probet.$1 ] && read -r hl_pt < $UST/probet.$1
   if [ $((U_NOW - hl_pt)) -ge 10 ]; then
@@ -4308,7 +4332,7 @@ usb_health() {
 # ---- udhcpc events
 
 # usb dhcp-event <id> <deconfig|bound|renew|leasefail|nak>, from udhcpc's per-link script. Its environment:
-# interface, ip, mask (prefix length), subnet, router, dns. Nothing in it is trusted: every value is checked, and
+# interface, ip, mask (prefix length), subnet, router, dns, serverid. Nothing in it is trusted: every value is checked, and
 # the lease file is read as data (never sourced).
 usb_dhcp_event() {
   de_id=$1
@@ -4325,6 +4349,14 @@ usb_dhcp_event() {
   case "$2" in
     bound|renew)
       de_ip=$ip; de_r=${router%% *}
+      if usb_is_linux "$ln_ser"; then
+        # In LAN it may offer no gateway: it is still the router of its link.
+        [ -n "$de_r" ] || de_r=$serverid
+        if is_ipv4 "$de_ip" && in_cidr "$de_ip" $USB_RESCUE; then
+          [ "$2" = bound ] && usb_log "$de_id: the board's USB port is Off: its address is only for managing it, and not used"
+          return 0
+        fi
+      fi
       is_ipv4 "$de_ip" && is_ipv4 "$de_r" || { usb_log "$de_id: lease with a bad address ignored"; return 0; }
       de_p=$mask
       case "$de_p" in ''|*[!0-9]*) de_p=""; is_ipv4 "$subnet" && de_p=$(mask_len "$subnet") ;; esac
@@ -4550,6 +4582,12 @@ usb_fw_build() {
     fl_lnet=$(usb_reach "$fl_lnet")
     fl_rems=$(usb_reach "$fl_rem"); fl_outs=$(usb_reach_home "$fl_out"); fl_ins=$(usb_reach_home "$fl_in")
     fl_isrc=0; [ "$fl_mode" = rc32 ] && [ "$fl_src" = 1 ] && [ "$fl_inet2" = 1 ] && fl_isrc=1
+    # Other apps may reach a board that runs SegAP and what is behind it, never the internet through it: Android would
+    # find that this network works and could move the phone's own connection from Wi-Fi or mobile data to it.
+    if [ "$fl_oth" = 1 ] && usb_is_linux "$fl_ser"; then
+      for fl_s in $fl_lnet $fl_rems; do $IPT -A mu_OUT_n -o $fl_x -d $fl_s -j RETURN; done
+      usb_fw_out $fl_x
+    fi
     usb_fw_link
   done 3< $UST/cfg/usb.conf
   $IPT -A mu_FWD_n -j RETURN
@@ -4706,39 +4744,41 @@ usb_devs_changed() {
     { n[$2] = $7 " " $3 " " $4
       if (!($2 in o)) print "plug", $2, $7, $3; else if (o[$2] != n[$2]) print "change", $2, $7, $3
       if ($3 != "-") print "v6", $2, $7, $3 }
-    END { for (s in o) if (!(s in n)) print "unplug", s, "-", "-" }' |
+    END { for (s in o) if (!(s in n)) print "unplug", s, substr(o[s], 1, 4), "-" }' |
   while read -r dc_e dc_s dc_p dc_if; do
+    dc_w=RC32; [ "$dc_p" = 0104 ] && dc_w="SegAP board"
     case "$dc_e $dc_p" in
       "v6 "*) echo 1 > $PROCSYS/net/ipv6/conf/$dc_if/disable_ipv6 2>/dev/null ;;
-      "plug 4071") usb_plug_event $dc_s "plugged in ($dc_if)" ;;
+      "plug 4071"|"plug 0104") usb_plug_event $dc_s "plugged in ($dc_if)" "$dc_w" ;;
       "plug 1001") usb_plug_event $dc_s "plugged in with USB networking off (or in flashing/safe mode)" ;;
-      "change 4071") usb_plug_event $dc_s "re-enumerated ($dc_if)" ;;
+      "change 4071"|"change 0104") usb_plug_event $dc_s "re-enumerated ($dc_if)" "$dc_w" ;;
       "change 1001") usb_plug_event $dc_s "restarted with USB networking off (or in flashing/safe mode)" ;;
-      unplug*) usb_plug_event $dc_s "unplugged" ;;
+      unplug*) usb_plug_event $dc_s "unplugged" "$dc_w" ;;
     esac
   done
   cp $UST/devs $UST/devs.prev
 }
 
-# usb_plug_event <serial> <text>: at most one line per board per minute, plus a count of what was left out.
+# usb_plug_event <serial> <text> [<what it is>]: at most one line per board per minute, plus a count of what was left out.
 usb_plug_event() {
-  pe_n=0; pe_t=0; [ -r $UST/plug.$1 ] && read -r pe_n pe_t < $UST/plug.$1
+  pe_n=0; pe_t=0; [ -r $UST/plug.$1 ] && read -r pe_n pe_t pe_x < $UST/plug.$1
+  pe_w=${3:-RC32}
   if [ $((U_NOW - pe_t)) -ge 60 ]; then
-    [ "$pe_n" -gt 0 ] && usb_log "RC32 $1: $pe_n re-enumerations in the last minute"
-    usb_log "RC32 $1 $2"
-    echo "0 $U_NOW" > $UST/plug.$1
+    [ "$pe_n" -gt 0 ] && usb_log "$pe_w $1: $pe_n re-enumerations in the last minute"
+    usb_log "$pe_w $1 $2"
+    echo "0 $U_NOW $pe_w" > $UST/plug.$1
   else
-    echo "$((pe_n + 1)) $pe_t" > $UST/plug.$1
+    echo "$((pe_n + 1)) $pe_t $pe_w" > $UST/plug.$1
   fi
 }
 
 usb_plug_flush() {
   for pf_f in $UST/plug.*; do
     [ -r "$pf_f" ] || continue
-    read -r pf_n pf_t < "$pf_f"
+    read -r pf_n pf_t pf_w < "$pf_f"
     [ "$pf_n" -gt 0 ] && [ $((U_NOW - pf_t)) -ge 60 ] || continue
-    usb_log "RC32 ${pf_f##*/plug.}: $pf_n re-enumerations in the last minute"
-    echo "0 $U_NOW" > "$pf_f"
+    usb_log "${pf_w:-RC32} ${pf_f##*/plug.}: $pf_n re-enumerations in the last minute"
+    echo "0 $U_NOW $pf_w" > "$pf_f"
   done
 }
 
@@ -4749,7 +4789,7 @@ usb_pass() {
   [ "$U_DEVS" != "$U_DEVS_OLD" ] && { usb_devs_changed; U_DEVS_OLD=$U_DEVS; }
   usb_plug_flush
   U_NETSF=$UST/nets.now; usb_nets_now $U_NETSF
-  U_UPT=""; U_TS=""; U_INET=""; U_ANY=0; U_IDS=" "; U_KEY=""
+  U_UPT=""; U_TS=""; U_INET=""; U_ANY=0; U_IDS=" "; U_KEY=""; U_AGAIN=""
   while read -r ln_t ln_id ln_mode ln_ser ln_gw ln_pfx ln_net ln_peer ln_inet ln_ts ln_src ln_oth ln_rem ln_out ln_in ln_rest <&3; do
     [ "$ln_t" = LINK ] || continue
     case "$ln_id" in ''|*[!a-z0-9]*) continue ;; esac
@@ -4784,6 +4824,13 @@ usb_pass() {
     usb_fw_build
     U_FWKEY=$U_KEY
   fi
+  # A SegAP board in LAN is an Ethernet network with internet to Android too, which may have made it the phone's own
+  # connection, in the place of Wi-Fi or mobile data, before the firewall knew the interface. It looks at it anew now, and
+  # finds no internet there (usb_fw_out).
+  for ps_a in $U_AGAIN; do
+    ip link set ${ps_a%%:*} down; ip link set ${ps_a%%:*} up
+    rm -f $UST/rkey.${ps_a##*:}   # (its routes went with it)
+  done
   for ps_id in $U_GONE; do usb_relink $ps_id; done
   ps_old=$(cat $UST/inet 2>/dev/null)
   if [ "$U_INET" != "$ps_old
@@ -4799,7 +4846,7 @@ usb_boot() {
   [ "$(cat $UST/boot_id 2>/dev/null)" = "$ub_now" ] && return 0
   rm -f $UST/*.pid $UST/link.* $UST/lease.* $UST/probe.* $UST/probet.* $UST/applied.* $UST/routes.* $UST/rkey.* $UST/rfrom.* \
     $UST/health.* $UST/peer.* $UST/pping.* $UST/nopeer.* $UST/nolease.* $UST/up.* $UST/ts.* $UST/sysctl.* \
-    $UST/inet $UST/forwarding $UST/devs.prev $UST/plug.*
+    $UST/inet $UST/forwarding $UST/devs.prev $UST/plug.* $UST/asked.*
   echo "$ub_now" > $UST/boot_id
 }
 
@@ -4883,7 +4930,7 @@ usb_stop() {
 
 # usb status:
 #   USB=1|0                                   the loop runs
-#   USBDEV <serial> <iface|-> <host mac|-> <firmware|-> <4071|1001> <tty|->
+#   USBDEV <serial> <iface|-> <host mac|-> <firmware|-> <4071|1001|0104> <tty|-> [<plug>]   (0104, <plug>: usb_scan)
 #   USBLINK <id> <state> <iface|-> <ip|-> <peer|-> <prefix|-> <inet 1|0|-> <table|-> <reason|-> <routed|->
 #   USBLOG <line>                             the last 10 lines of usb.log
 # Devices come from sysfs directly: they are listed whether or not the loop runs. <routed>: the subnets usb_routes
@@ -4893,7 +4940,7 @@ usb_status() {
   us_on=0; usb_loop_alive && us_on=1
   echo "USB=$us_on"
   usb_scan | while read -r us_s us_if us_ix us_mac us_fw us_pid us_tty us_rest; do
-    echo "USBDEV $us_s $us_if $us_mac $us_fw $us_pid $us_tty"
+    echo "USBDEV $us_s $us_if $us_mac $us_fw $us_pid $us_tty${us_rest:+ $us_rest}"
   done
   if [ -r $UST/cfg/usb.conf ]; then
     while read -r ls_t ls_id ls_mode ls_ser ls_gw ls_pfx ls_net ls_peer ls_inet ls_ts ls_src ls_oth ls_rem ls_out ls_in ls_rest; do
@@ -4919,8 +4966,15 @@ usb_status() {
 # never RTS alone.
 usb_console() {
   co_s=$(echo "$1" | tr -d ':' | tr 'a-f' 'A-F')
-  co_t=$(usb_scan | awk -v s="$co_s" '$1 == s && $7 != "-" {print $7; exit}')
+  co_t=$(usb_scan | awk -v s="$co_s" '$1 == s && $7 != "-" {print $7, $8; exit}')
+  co_p=${co_t#* }; co_t=${co_t%% *}   # (<plug>: only a board that runs SegAP has one)
   if [ -z "$co_t" ] || [ ! -c /dev/$co_t ]; then echo "ERROR: no console for $1"; exit 1; fi
+  if [ -n "$co_p" ]; then
+    # Before it is opened to stay open: until then the port echoes, and a login prompt would get its own words typed.
+    stty -F /dev/$co_t 115200 raw -echo 2>/dev/null
+    usb_linux_console "$co_s" "$co_t" "$co_p" "$2" 3<>/dev/$co_t 4>&3 || exit 1
+    return 0
+  fi
   co_tty=/dev/$co_t
   mkdir -p $UST
   # A reader left over from an interrupted call would swallow this reply.
@@ -4937,6 +4991,66 @@ usb_console() {
   cat $co_out 2>/dev/null
   echo "CONSOLE_END"
   rm -f $co_out
+}
+
+# ---- the console of a board that runs SegAP
+# It says nothing until it is asked, and answers a line with a line: OK..., ERR... or a JSON object. So a call ends with
+# the answer. If SegAP's console service on the board doesn't run, a login prompt is there instead, and every question is
+# a failed login: after 3 of those nothing is typed any more until the board is plugged in again, whoever asks.
+# asked.<serial>: "<boot id> <plug> <how often something else answered>".
+USB_LINUX_TRIES=3
+
+# usb_linux_tries <serial> <plug>: that number, since the board was plugged in.
+usb_linux_tries() {
+  tr_b=""; tr_p=""; tr_n=0
+  [ -r $UST/asked.$1 ] && read -r tr_b tr_p tr_n < $UST/asked.$1
+  [ "$tr_b $tr_p" = "$(this_boot) $2" ] || tr_n=0
+  echo "${tr_n:-0}"
+}
+
+# usb_linux_answer <file> <line>: the file has a whole answer to that line.
+usb_linux_answer() {
+  while IFS= read -r an_l; do
+    case "$2" in
+      "config set "*) case "$an_l" in OK|OK[!A-Za-z0-9]*|ERR|ERR[!A-Za-z0-9]*) return 0 ;; esac ;;
+      *) case "$an_l" in "{"*"}"|"{"*"}"?|"ERR "*) return 0 ;; esac ;;
+    esac
+  done < $1
+  return 1
+}
+
+# usb_linux_console <serial> <tty> <plug> <line>, with the console open as 3 (to read) and 4 (to write).
+usb_linux_console() {
+  mkdir -p $UST
+  lc_n=$(usb_linux_tries $1 $3)
+  if [ "$lc_n" -ge $USB_LINUX_TRIES ]; then
+    echo "ERROR: The board's USB console shows a login prompt, SegAP doesn't answer there. Unplug the board and plug it in again"
+    return 1
+  fi
+  # Is it still that board's? Names move between devices, but what is open now stays the same device.
+  usb_scan | grep -q "^$1 .* 0104 $2 $3\$" || { echo "ERROR: no console for $1"; return 1; }
+  # A reader left over from an interrupted call would swallow this answer.
+  lc_o=$(cat $UST/console.pid 2>/dev/null)
+  [ -n "$lc_o" ] && case "$(readlink /proc/$lc_o/fd/0 2>/dev/null)" in /dev/ttyACM*) kill $lc_o 2>/dev/null ;; esac
+  stty 115200 raw -echo <&3 2>/dev/null
+  lc_f=$UST/console.$$
+  : > $lc_f
+  cat <&3 >> $lc_f 2>/dev/null &
+  lc_r=$!
+  echo $lc_r > $UST/console.pid
+  sleep 0.1; : > $lc_f   # (what was there before the question)
+  timeout 2 sh -c 'printf "\n%s\n" "$1"' _ "$4" >&4
+  lc_w=0; while [ $lc_w -lt 20 ] && ! usb_linux_answer $lc_f "$4"; do sleep 0.2; lc_w=$((lc_w + 1)); done
+  kill $lc_r 2>/dev/null; wait $lc_r 2>/dev/null
+  if usb_linux_answer $lc_f "$4"; then
+    rm -f $UST/asked.$1
+  elif [ "$lc_n" -gt 0 ] || grep -q '[^[:space:]]' $lc_f; then
+    echo "$(this_boot) $3 $((lc_n + 1))" > $UST/asked.$1
+  fi
+  echo "CONSOLE_BEGIN"
+  cat $lc_f
+  echo "CONSOLE_END"
+  rm -f $lc_f $UST/console.pid
 }
 
 usb_cmd() {

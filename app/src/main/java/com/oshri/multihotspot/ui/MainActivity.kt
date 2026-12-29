@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.mgmt.MgmtAgent
+import com.oshri.multihotspot.rc32.LinuxBoards
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -300,8 +301,11 @@ fun AppRoot(onListening: () -> Unit = {}) {
 private fun OverlayScreen(o: Overlay, close: () -> Unit, open: (Overlay) -> Unit, openOrBack: (Overlay) -> Unit) {
     when (o) {
         is Overlay.Network -> GroupEditScreen(groupId = o.groupId, onDone = close)
-        is Overlay.UsbLinkEditor -> UsbLinkEditScreen(id = o.linkId, onDone = close, onManage = { openOrBack(Overlay.Rc32(o.linkId)) })
-        is Overlay.Rc32 -> Rc32Screen(
+        is Overlay.UsbLinkEditor ->
+            if (runsSegap(o.linkId)) LinuxLinkEditScreen(id = o.linkId, onDone = close, onOpenPage = { openOrBack(Overlay.Rc32(o.linkId)) })
+            else UsbLinkEditScreen(id = o.linkId, onDone = close, onManage = { openOrBack(Overlay.Rc32(o.linkId)) })
+        // A board that runs SegAP itself is managed on its own page, all of it.
+        is Overlay.Rc32 -> if (runsSegap(o.linkId)) LinuxPageScreen(linkId = o.linkId, onDone = close) else Rc32Screen(
             linkId = o.linkId,
             onDone = close,
             onOpenWeb = { open(Overlay.Rc32Web(o.linkId)) },
@@ -312,6 +316,11 @@ private fun OverlayScreen(o: Overlay, close: () -> Unit, open: (Overlay) -> Unit
         Overlay.Management -> MgmtScreen(onDone = close)
     }
 }
+
+/** The board of link [linkId] runs SegAP itself, as of when the screen opened: a screen never turns into the other kind. */
+@Composable
+private fun runsSegap(linkId: String): Boolean =
+    remember { HotspotController.config.value.usbLink(linkId)?.let { LinuxBoards.isLinux(it.serial) } == true }
 
 @Composable
 private fun TabContent(tab: Tab, padding: PaddingValues, onOpen: (Overlay) -> Unit) {

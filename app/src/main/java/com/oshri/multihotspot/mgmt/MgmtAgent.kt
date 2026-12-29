@@ -17,6 +17,7 @@ import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.rc32.Rc32Events
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.Rc32Prepare
 import kotlinx.coroutines.CancellationException
@@ -845,7 +846,8 @@ object MgmtAgent {
     private fun rc32Links(c: HotspotConfig): List<Telemetry.Rc32Link> {
         val usb = HotspotController.usb.value
         val states = Rc32Manager.states.value
-        return c.usbLinks.map { l ->
+        // A board that runs SegAP itself is no HaLow unit: it reports for itself, its link is in the config.
+        return c.usbLinks.filter { !LinuxBoards.isLinux(it.serial) }.map { l ->
             val ls = usb?.link(l.id)
             val st = states[l.id]
             val up = ls?.up == true
@@ -905,7 +907,7 @@ object MgmtAgent {
             var last: Set<String>? = null
             HotspotController.usb.collect { u ->
                 if (u == null) return@collect // unknown, not "everything unplugged"
-                val now = u.devices.map { it.serial }.toSet()
+                val now = u.devices.filter { !it.linux }.map { it.serial }.toSet()
                 last?.let { prev ->
                     val links = HotspotController.config.value.usbLinks
                     fun data(serial: String) = JSONObject().put("serial", serial)
@@ -1041,7 +1043,8 @@ object MgmtAgent {
 
         override fun boards(): List<NodeHttp.Board> {
             val usb = HotspotController.usb.value
-            return config.usbLinks.filter { it.enabled }.map { l ->
+            // (Not a board that runs SegAP itself: it has none of a HaLow unit's API.)
+            return config.usbLinks.filter { it.enabled && !LinuxBoards.isLinux(it.serial) }.map { l ->
                 val ls = usb?.link(l.id)
                 val ownIp = ls?.ip?.let { Ipv4.parse(it) }
                 val prefix = ls?.prefix ?: l.prefix

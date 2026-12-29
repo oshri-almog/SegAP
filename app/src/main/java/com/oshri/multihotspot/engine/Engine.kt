@@ -229,9 +229,12 @@ class Engine(private val context: Context) {
         return ConsoleReply.parse(r.output)
     }
 
-    /** The phone's IPv4 networks now (address, prefix), on any interface: subnets an RC32 must not move into. */
-    suspend fun liveSubnets(): List<Pair<Long, Int>> {
-        val r = RootShell.run("ip -4 -o addr show", 10_000)
+    /**
+     * The phone's IPv4 networks now (address, prefix), on any interface ([except]: but this one): subnets an RC32 must
+     * not move into.
+     */
+    suspend fun liveSubnets(except: String? = null): List<Pair<Long, Int>> {
+        val r = RootShell.run("ip -4 -o addr show" + (except?.let { " | grep -v ${quote("^[0-9]*: $it ")}" } ?: ""), 10_000)
         if (!r.ok) return emptyList()
         return Regex("\\binet (\\d+\\.\\d+\\.\\d+\\.\\d+)/(\\d+)").findAll(r.output).mapNotNull { m ->
             val ip = Ipv4.parse(m.groupValues[1]) ?: return@mapNotNull null
