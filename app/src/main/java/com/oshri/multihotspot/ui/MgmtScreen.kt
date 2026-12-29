@@ -65,11 +65,13 @@ fun MgmtSection(onOpen: () -> Unit) {
     val now = tickingNow(state)
     val s = settings
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SectionLabel("Management server")
-        Text(
-            if (s == null) "Lets your own SegAP management server (reached over Tailscale) see this phone's status and " +
-                "manage its settings, its hotspot and the RC32 boards on its USB port."
-            else "Managed by ${s.displayName}: ${mgmtStateLine(state, now)}",
+        SectionLabel(
+            "Management server",
+            "Lets your own SegAP management server (reached over Tailscale) see this phone's status and " +
+                "manage its settings, its hotspot and the RC32 boards on its USB port.",
+        )
+        if (s != null) Text(
+            "Managed by ${s.displayName}: ${mgmtStateLine(state, now)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -197,13 +199,13 @@ fun MgmtScreen(onDone: () -> Unit) {
                         "Share this phone's location",
                         "Sent with the phone's reports, so the server can map signal strength by place. Only while the " +
                             "server asks for it; uses GPS meanwhile. Allow location while using the app: SegAP keeps " +
-                            "getting it while its \"Managed by\" notification shows." +
-                            when {
-                                s.shareLocation && !permitted -> " The location permission is off: allow it in Android's settings."
-                                s.shareLocation && !s.serverWantsLocation -> " The server doesn't ask for it at the moment."
-                                else -> ""
-                            },
+                            "getting it while its \"Managed by\" notification shows.",
                         s.shareLocation,
+                        note = when {
+                            s.shareLocation && !permitted -> "The location permission is off: allow it in Android's settings."
+                            s.shareLocation && !s.serverWantsLocation -> "The server doesn't ask for it at the moment."
+                            else -> null
+                        },
                     ) { on ->
                         when {
                             !on -> MgmtAgent.setShareLocation(false)

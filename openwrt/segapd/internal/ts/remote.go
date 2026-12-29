@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 )
 
 // The management server's Tailscale requests (P5): ts.authkey logs a network's node in with a one-off key and
@@ -49,7 +51,7 @@ func (m *Manager) AuthKeyLogin(id, key, hostname string, until time.Time) (strin
 	case !m.active:
 		problem = "SegAP is stopped: the network's Tailscale node isn't running"
 	case m.bin == nil:
-		problem = "Tailscale isn't installed on the router (install it to SegAP storage, or the router's tailscale package)"
+		problem = "Tailscale isn't installed on the " + config.DeviceWord + " (install it to SegAP storage, or the " + config.DeviceWord + "'s tailscale package)"
 	case n == nil:
 		problem = "this network's Tailscale node isn't running yet"
 	case n.logout:

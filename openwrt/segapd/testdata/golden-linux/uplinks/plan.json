@@ -1,0 +1,108 @@
+{
+  "radios": [
+    {
+      "band": "5g",
+      "netdev": "wlan1",
+      "ifname": "segap-5g",
+      "mode": "vlan",
+      "channel": 36
+    }
+  ],
+  "files": [
+    "/run/segap/wifi/hostapd-5g.conf for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.psk for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.vlan for segap-hostapd@5g.service",
+    "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
+    "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
+  ],
+  "bridges": [
+    {
+      "name": "br-sg-g1",
+      "group": "g1",
+      "addr": "192.168.10.1/24",
+      "mac": "02:5e:5c:65:80:37"
+    },
+    {
+      "name": "br-sg-g2",
+      "group": "g2",
+      "addr": "192.168.20.1/24",
+      "mac": "02:5e:a8:57:01:9a"
+    },
+    {
+      "name": "br-sg-g3",
+      "group": "g3",
+      "addr": "192.168.30.1/24",
+      "mac": "02:5e:6b:e8:5b:e5"
+    },
+    {
+      "name": "br-sg-g4",
+      "group": "g4",
+      "addr": "192.168.40.1/24",
+      "mac": "02:5e:33:15:ca:62"
+    },
+    {
+      "name": "br-sg-g5",
+      "group": "g5",
+      "addr": "192.168.50.1/24",
+      "mac": "02:5e:17:e6:55:97"
+    }
+  ],
+  "ports": [
+    {
+      "name": "segap-5g-v1",
+      "bridge": "br-sg-g1",
+      "hairpin": true,
+      "isolated": false
+    },
+    {
+      "name": "segap-5g-v2",
+      "bridge": "br-sg-g2",
+      "hairpin": false,
+      "isolated": true
+    },
+    {
+      "name": "segap-5g-v3",
+      "bridge": "br-sg-g3",
+      "hairpin": true,
+      "isolated": false
+    },
+    {
+      "name": "segap-5g-v4",
+      "bridge": "br-sg-g4",
+      "hairpin": true,
+      "isolated": false
+    },
+    {
+      "name": "segap-5g-v5",
+      "bridge": "br-sg-g5",
+      "hairpin": true,
+      "isolated": false
+    }
+  ],
+  "rules": [
+    "pref 891 to 192.168.10.0/24 lookup main",
+    "pref 892 to 192.168.20.0/24 lookup main",
+    "pref 893 to 192.168.30.0/24 lookup main",
+    "pref 894 to 192.168.40.0/24 lookup main",
+    "pref 895 to 192.168.50.0/24 lookup main",
+    "pref 941 iif br-sg-g1 lookup main suppress_prefixlength 0",
+    "pref 961 iif br-sg-g1 lookup 61101",
+    "pref 942 iif br-sg-g2 lookup main suppress_prefixlength 0",
+    "pref 962 iif br-sg-g2 lookup 61102",
+    "pref 943 iif br-sg-g3 lookup main suppress_prefixlength 0",
+    "pref 963 iif br-sg-g3 lookup 61103",
+    "pref 944 iif br-sg-g4 lookup main suppress_prefixlength 0",
+    "pref 964 iif br-sg-g4 lookup 61104",
+    "pref 981 iif br-sg-g1 lookup main",
+    "pref 982 iif br-sg-g2 lookup main",
+    "pref 983 iif br-sg-g3 lookup main",
+    "pref 984 iif br-sg-g4 lookup main",
+    "pref 985 iif br-sg-g5 lookup main"
+  ],
+  "routes": [
+    "default via 10.20.0.1 dev eth0 table 61101",
+    "default via 192.168.1.1 dev wlan0 table 61102",
+    "default dev wg0 table 61103",
+    "unreachable default table 61104"
+  ]
+}

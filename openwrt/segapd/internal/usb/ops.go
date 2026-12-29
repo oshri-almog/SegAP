@@ -427,7 +427,7 @@ func (m *Manager) probeBoards() {
 	present := map[string]bool{}
 	for _, b := range m.scan.Boards {
 		present[b.Serial] = true
-		if (m.cfg.UsbLinkBySerial(b.Serial) != nil && b.Networking()) || b.Tty == "" {
+		if (m.cfg.UsbLinkBySerial(b.Serial) != nil && b.Networking()) || b.Tty == "" || b.Foreign {
 			continue
 		}
 		p := m.probes[b.Serial]
@@ -494,7 +494,7 @@ func (m *Manager) ConsoleLine(serial, line string) (*ConsoleResult, error) {
 	}
 	m.mu.Lock()
 	if len(m.scan.Boards) == 0 {
-		m.scan = ScanUSB(m.Sys)
+		m.scan = m.scanUSB()
 	}
 	m.mu.Unlock()
 	var res *ConsoleResult

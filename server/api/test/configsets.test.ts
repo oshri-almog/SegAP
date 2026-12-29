@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SECRET_MASK } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
-import { ONE_NETWORK_NOTE, setRound } from "../src/services/configsets.js";
+import { ONE_NETWORK_NOTE, setRound, syncWait } from "../src/services/configsets.js";
 import { startServer, waitFor, type TestServer } from "./harness.js";
 
 type J = Record<string, any>;
@@ -98,6 +98,16 @@ describe("config sets", () => {
     for (const s of [van1, depot, van2]) expect(puts(s)).toBe(0);
     const st = await state(ids.van1);
     expect(st).toMatchObject({ mode: "inherit", via: "default", set: { id: ids.def, name: "Default", rev: 1 }, status: "in-sync" });
+  });
+
+  it("shows in the device list the profiles, whose they are, and whether the set chooses the one in use", async () => {
+    const van = async () => (await t.api("GET", "/api/v1/devices", undefined, "view")).json.devices.find((d: J) => d["id"] === ids.van1);
+    const before = await van();
+    expect(before.configSet).toEqual({ id: ids.def, name: "Default", choosesProfile: false });
+    expect(before.profiles.length).toBeGreaterThan(0);
+    expect(before.profiles.every((p: J) => p["fromSet"] === false)).toBe(true);
+    expect(before.profiles.map((p: J) => p["id"])).toContain(before.activeProfileId);
+    expect(before.auto24).toBe(false);
   });
 
   it("only lets admins change sets", async () => {
@@ -401,5 +411,32 @@ describe("config sets", () => {
     expect((c.json.devices as J[]).find((d) => d.deviceId === ids.van2)!.summary).toContain(ONE_NETWORK_NOTE);
     expect((await t.api("GET", `/api/v1/devices/${ids.van2}/config-set`)).json.state.message).toBe(ONE_NETWORK_NOTE);
     await t.ctx.db.query("UPDATE devices SET root = true WHERE id = $1", [ids.van2]);
+  });
+
+  it("saves at once when a device never answers: the others get it, the silent one goes on by itself", async () => {
+    const was = syncWait.ms;
+    syncWait.ms = 700;
+    const onReq = (depot as unknown as { onReq: (m: J) => Promise<unknown> }).onReq;
+    let held: J | null = null;
+    // the router takes the change and is silent (its answer could not be built)
+    (depot as unknown as { onReq: unknown }).onReq = async (m: J) => (m["op"] === "config.put" && !held ? void (held = m) : onReq.call(depot, m));
+    try {
+      const doc = await docOf(ids.kit);
+      (doc["networks"] as J[])[0]!["dns2"] = "9.9.9.9";
+      const t0 = Date.now();
+      const r = await save(ids.kit, doc);
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(Date.now() - t0).toBeLessThan(8000);
+      const res = (id: string) => (r.json.sync.devices as J[]).find((d) => d.deviceId === id)!;
+      expect(res(ids.van2)["result"]).toBe("pushed");
+      expect(res(ids.depot)).toMatchObject({ name: "Depot", result: "running" });
+      expect((await state(ids.depot)).status).toBe("syncing");
+      // it answers after all: the push finishes without anyone waiting for it
+      await onReq.call(depot, held!);
+      await waitState(ids.depot, "in-sync");
+    } finally {
+      syncWait.ms = was;
+      (depot as unknown as { onReq: unknown }).onReq = onReq;
+    }
   });
 });

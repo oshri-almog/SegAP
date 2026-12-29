@@ -26,8 +26,8 @@ import {
   validateProfileName,
   validateSsid,
 } from "../../../lib/phoneConfig";
-import { Hint } from "../../../components/common";
-import { type EditorProps, SectionLabel, SwitchRow } from "./shared";
+import { Hint } from "../../../components/basics";
+import { type EditorProps, SectionLabel, SwitchRow, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
 function channelFrequency(ch: number): number {
@@ -90,7 +90,11 @@ const WIDTH_CHOICES = [
   { value: "80", label: "80 MHz" },
 ];
 
-export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, managed }: EditorProps) {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, bothBands = true, managed, ownPage = false, ...p }: EditorProps & {
+  auto24?: boolean;
+  /** Router: it has a radio for each band. Without, "Both" is offered only where a profile has it already. */
+  bothBands?: boolean;
+}) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
@@ -106,7 +110,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   const on24 = !router ? !profile.band5 : bands.includes("2g");
   const on5 = !router ? profile.band5 : bands.includes("5g");
   const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
-  const noun = router ? "router" : "phone";
+  const offerBoth = bothBands || bandValue === "both";
+  const noun = nounOf({ router, ...p });
 
   const remove = () =>
     modals.openConfirmModal({
@@ -163,8 +168,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Group>
         <Hint>
           A profile holds the hotspot settings below: Wi-Fi name, {router ? "bands, channels" : "channel"}, max devices, radio settings
-          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles. The profile in use is chosen on the
-          Overview tab.
+          {router ? "" : " and engine"}. The networks and their passwords are shared by all profiles.
+          {ownPage ? "" : " The profile in use is chosen on the Overview tab."}
         </Hint>
       </Paper>
 
@@ -175,8 +180,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       </Group>
       {locked && !readOnlyAll && (
         <Text size="xs" c="dimmed">
-          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set (Global config); the profile in use is still chosen on the
-          Overview tab.
+          This profile comes from the config set {managed?.setName}: it is locked here. Change it in the set{ownPage ? " on the management server." : " (Global config); the profile in use is still chosen on the Overview tab."}
         </Text>
       )}
 
@@ -196,12 +200,12 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           <SegmentedControl
             value={bandValue}
             onChange={(v) => edit({ bands: v === "both" ? ["2g", "5g"] : [v] })}
-            data={BAND_CHOICES}
+            data={BAND_CHOICES.filter((b) => b.value !== "both" || offerBoth)}
             disabled={readOnly}
             w="fit-content"
             aria-label="Bands"
           />
-          <Hint>The router runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).</Hint>
+          <Hint>{offerBoth ? `The ${noun} runs the Wi-Fi name on the bands chosen (Both: one radio each, the same networks and passwords).` : `Both bands at once need a second radio on the ${noun}.`}</Hint>
         </>
       ) : (
         <>
@@ -247,41 +251,43 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Group>
       ) : null}
       {on24 && (
-      <Stack gap={4}>
-        <Text size="sm" fw={500}>
-          Channel (2.4 GHz){!router && profile.band5 ? " — used when 5 GHz isn't available" : ""}
-        </Text>
-        <Chip.Group value={String(profile.channel)} onChange={(v) => !readOnly && edit({ channel: Number(v) })}>
-          <Group gap={4}>
-            {CHANNELS_24GHZ.map((c) => (
-              <Chip key={c} value={String(c)} size="xs" disabled={readOnly}>
-                {c}
-              </Chip>
-            ))}
+        <Stack gap={4}>
+          <Group gap="md" align="flex-end">
+            <Select
+              label="Channel (2.4 GHz)"
+              data={[{ value: "0", label: "Auto", disabled: !auto24 }, ...CHANNELS_24GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+              value={String(profile.channel)}
+              onChange={(v) => edit({ channel: Number(v ?? 0) })}
+              allowDeselect={false}
+              w={200}
+              readOnly={readOnly}
+            />
+            <Select
+              label={router ? "Channel width (2.4 GHz)" : "Channel width (2.4 GHz, root engine)"}
+              data={[{ value: "radio", label: "As the radio is set", disabled: !auto24 }, { value: "20", label: "20 MHz" }, { value: "40", label: "40 MHz" }]}
+              value={profile.keepWidth24 ? "radio" : profile.bandwidth40 ? "40" : "20"}
+              onChange={(v) => edit({ bandwidth40: v === "40", keepWidth24: v === "radio" ? true : undefined })}
+              allowDeselect={false}
+              w={260}
+              readOnly={readOnly}
+            />
           </Group>
-        </Chip.Group>
-        <Hint>
-          Channel {profile.channel} · {channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.
-        </Hint>
-      </Stack>
+          <Hint>
+            {profile.channel === 0
+              ? `Auto: the ${noun} picks a quiet channel when the hotspot starts.`
+              : `Channel ${profile.channel} · ${channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.`}{" "}
+            {profile.keepWidth24
+              ? router ? `The radio keeps the width the ${noun} is set to.` : "The phone uses its usual 20 MHz."
+              : profile.bandwidth40
+                ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
+                : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}
+            {auto24 ? "" : ` Auto and "As the radio is set" need a newer SegAP on this ${noun}.`}
+          </Hint>
+        </Stack>
       )}
 
       <SectionLabel>{router ? "Radio" : "Radio (root engine)"}</SectionLabel>
       <Group gap="md" align="flex-start" wrap="wrap">
-        <Stack gap={4}>
-          <Text size="sm" fw={500}>
-            {router ? "Channel width (2.4 GHz)" : "Channel width"}
-          </Text>
-          <SegmentedControl
-            value={profile.bandwidth40 ? "40" : "20"}
-            onChange={(v) => edit({ bandwidth40: v === "40" })}
-            data={[
-              { value: "20", label: "20 MHz" },
-              { value: "40", label: "40 MHz" },
-            ]}
-            disabled={readOnly}
-          />
-        </Stack>
         <Select
           label="Transmit power"
           data={[{ value: "0", label: "Maximum" }, ...TX_POWERS.map((p) => ({ value: String(p), label: `${p} dBm` }))]}
@@ -304,9 +310,6 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         />
       </Group>
       <Hint>
-        {profile.bandwidth40
-          ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
-          : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}{" "}
         Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the hotspot runs.
       </Hint>
 
@@ -376,7 +379,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       )}
       <Hint>
         {inUse
-          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the ${router ? "router" : "app"} (a running hotspot restarts when needed).`
+          ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the ${router ? noun : "app"} (a running hotspot restarts when needed).`
           : `"${profile.name}" isn't in use: saving changes nothing now.`}
       </Hint>
 
@@ -386,7 +389,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           title={naming === "new" ? "New profile" : "Rename profile"}
           initial={naming === "new" ? `Profile ${synced.profiles.length + 1}` : profile.name}
           others={synced.profiles.filter((p) => naming === "new" || p.id !== profile.id).map((p) => p.name)}
-          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use: choose that on the Overview tab.` : undefined}
+          note={naming === "new" ? `Starts as a copy of "${profile.name}". It isn't put in use${ownPage ? "" : ": choose that on the Overview tab"}.` : undefined}
           onClose={() => setNaming(null)}
           onSubmit={(name) => {
             if (naming === "new") {

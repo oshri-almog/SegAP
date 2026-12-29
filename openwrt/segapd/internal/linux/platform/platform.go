@@ -1,0 +1,81 @@
+// Package platform holds what the Linux packages share: the platform's own settings (platform.json), a Wi-Fi radio as
+// facts finds it, and SegAP's places on a Raspberry Pi. It knows nothing of the other packages.
+package platform
+
+import (
+	"encoding/json"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
+)
+
+// SegAP's places on a plain Linux (all of them made by segapd or its package; nothing is in /tmp).
+const (
+	EtcDir   = "/etc/segap"
+	RunDir   = "/run/segap"       // state, sockets, hostapd's and dnsmasq's files, leases: gone after a reboot
+	StateDir = "/var/lib/segap"   // Tailscale logins and program, upgrades, firmware images
+	CacheDir = "/var/cache/segap" // the running version's package
+	Socket   = "/run/segapd.sock"
+
+	File     = EtcDir + "/platform.json"
+	PrevFile = EtcDir + "/platform.prev.json" // the one a rollback brings back
+
+	WifiDir     = RunDir + "/wifi"    // hostapd's config, password, VLAN and block lists
+	HostapdDir  = RunDir + "/hostapd" // its control sockets
+	HostFile    = RunDir + "/host.json"
+	LeaseFile   = RunDir + "/dhcp.leases"
+	DnsmasqDir  = RunDir + "/dnsmasq"  // its two dnsmasq's files
+	UsbState    = RunDir + "/usb.json" // the USB loop's: the addresses and routes it set on the boards
+	GuiPort     = 8443
+	DefaultWord = "Raspberry Pi" // config.DeviceWord
+)
+
+// Settings is platform.json: what belongs to this device and not to the config, so that neither a config set nor the
+// server can change it.
+type Settings struct {
+	Country string            `json:"country"`
+	Radios  map[string]string `json:"radios"` // band -> the radio's permanent MAC; missing: the default
+}
+
+// Load reads platform.json; without one the settings are empty.
+func Load(s system.System) (Settings, error) {
+	var st Settings
+	data, err := s.ReadFile(File)
+	if err != nil {
+		if system.IsNotExist(err) {
+			return st, nil
+		}
+		return st, err
+	}
+	return st, json.Unmarshal(data, &st)
+}
+
+// Planned are the settings a plan is made with: next (render.SysInfo.Platform, those of a change that isn't stored yet),
+// else the stored ones.
+func Planned(s system.System, next json.RawMessage) (Settings, error) {
+	if len(next) == 0 {
+		return Load(s)
+	}
+	var st Settings
+	return st, json.Unmarshal(next, &st)
+}
+
+// Radio is a Wi-Fi radio of the device.
+type Radio struct {
+	Netdev  string `json:"netdev"` // wlan1
+	Phy     string `json:"phy"`
+	Driver  string `json:"driver"`
+	PermMAC string `json:"permMac"` // lower case, with colons
+	Bus     string `json:"bus"`     // usb | sdio | pci
+
+	Bands       map[string][]int `json:"bands"`       // band -> channels an access point may use now
+	ApVlan      bool             `json:"apVlan"`      // it takes a VLAN per network
+	ClientLimit int              `json:"clientLimit"` // 0: not known
+	TwoChannels bool             `json:"twoChannels"` // iw phy: a combination with 2 channels
+	InUse       string           `json:"inUse"`       // "" | the device's own connection or saved profile that uses it
+
+	Ap      bool     `json:"ap"`      // it can be an access point at all
+	HwBands []string `json:"hwBands"` // the bands it has, also those without a channel in Bands (the country forbids them)
+}
+
+// BuiltIn: the device's own chip, not something on USB.
+func (r Radio) BuiltIn() bool { return r.Bus != "usb" }

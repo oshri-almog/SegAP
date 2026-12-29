@@ -239,8 +239,17 @@ export interface MeshStatus {
   selectedIp: string | null;
   pinned: number | null;
   heard: MeshHeard[];
-  /** The conflicts the unit reports, most severe first (their text). */
+  /** The conflicts the unit reports, most severe first (their text), without outdated ones ([outdated]). */
   conflicts: string[];
+}
+
+/**
+ * "A DHCP server at X ... does not announce itself" stays for 10 min after the unit saw X answer, also when X is a gateway
+ * that announces itself by now (gateways that start together: one's DHCP answers before its first announcement).
+ */
+function outdated(conflict: string, heard: MeshHeard[]): boolean {
+  const ip = /(?:\bDHCP server at|\bleased from) (\d+\.\d+\.\d+\.\d+)\b.*does not announce itself/.exec(conflict)?.[1];
+  return !!ip && heard.some((g) => g.ip === ip && g.gw > 0 && g.state !== "stale" && g.state !== "conflict");
 }
 
 /** `halow.mesh` of a raw status (null when the unit reports none: not in a mesh mode, or older firmware). */
@@ -251,6 +260,10 @@ export function parseMeshStatus(raw: unknown): MeshStatus | null {
   const conflicts = arr(m["conflicts"]).map((c) => (typeof c === "string" ? c : str(obj(c)?.["text"]))).filter((c): c is string => !!c);
   const top = str(m["conflict"]);
   if (top && !conflicts.includes(top)) conflicts.unshift(top);
+  const heard = arr(m["gws"]).map(obj).filter((g): g is J => !!g && num(g["id"]) !== null).map((g) => ({
+    gw: num(g["id"])!, name: str(g["name"]), ip: addr(g["ip"]), mac: normMac(str(g["mac"])), internet: bool(g["inet"]), prio: num(g["prio"]),
+    state: str(g["state"]), ageS: num(g["age_s"]),
+  }));
   return {
     role: role === "gw" || role === "point" ? role : null,
     multi: bool(m["multi"]),
@@ -260,11 +273,8 @@ export function parseMeshStatus(raw: unknown): MeshStatus | null {
     selectedId: num(m["selected_id"]) || null,
     selectedIp: addr(m["selected"]),
     pinned: num(m["pinned"]),
-    heard: arr(m["gws"]).map(obj).filter((g): g is J => !!g && num(g["id"]) !== null).map((g) => ({
-      gw: num(g["id"])!, name: str(g["name"]), ip: addr(g["ip"]), mac: normMac(str(g["mac"])), internet: bool(g["inet"]), prio: num(g["prio"]),
-      state: str(g["state"]), ageS: num(g["age_s"]),
-    })),
-    conflicts,
+    heard,
+    conflicts: conflicts.filter((c) => !outdated(c, heard)),
   };
 }
 

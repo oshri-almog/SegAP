@@ -166,7 +166,11 @@ func (m *Manager) Status(cfg *config.Config) Status {
 
 // OfflineStatus is the status without the daemon: the boards on USB, every link stopped.
 func OfflineStatus(s system.System, cfg *config.Config) Status {
-	m := New(s, DefaultPaths(), nil)
-	m.scan = ScanUSB(s)
+	return New(s, DefaultPaths(), nil).Offline(cfg)
+}
+
+// Offline is OfflineStatus for a manager made without a daemon.
+func (m *Manager) Offline(cfg *config.Config) Status {
+	m.scan = m.scanUSB()
 	return m.Status(cfg)
 }

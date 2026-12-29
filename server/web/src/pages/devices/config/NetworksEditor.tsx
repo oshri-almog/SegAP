@@ -1,14 +1,14 @@
 /*
  * Networks (groups): one password each on the shared Wi-Fi name, with its own subnet, DHCP and access rules
  * (the app's Networks tab and GroupEditScreen). On a router each network also picks its uplink (automatic, one of
- * the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to the main route.
+ * the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to the main route; on a
+ * Raspberry Pi also whether its devices may reach the home network behind it (homeNetwork).
  */
 import { ActionIcon, Button, Chip, Drawer, Group, NumberInput, Select, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconPencil, IconPlus, IconTrash, IconUsb } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
-import { DataTable } from "../../../components/DataTable";
-import { Empty, Hint, Mono } from "../../../components/common";
+import { Empty, Hint, InfoAlert, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { netmaskText, networkCidr } from "../../../lib/ipv4";
 import {
@@ -29,7 +29,8 @@ import {
   withoutGroup,
 } from "../../../lib/phoneConfig";
 import type { RouterUplink } from "../../../lib/telemetry";
-import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow } from "./shared";
+import { EditorTable } from "./EditorTable";
+import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
 /** Problems this edit brings (the app's GroupEditScreen.save checks; on a router also its uplink). */
@@ -52,6 +53,9 @@ function GroupForm({
   onSave,
   onCancel,
   router,
+  noun,
+  homeNetwork,
+  saveLabel,
   uplinks,
   lockedBy = null,
 }: {
@@ -64,9 +68,11 @@ function GroupForm({
   onSave: (c: PhoneConfig) => void;
   onCancel: () => void;
   router: boolean;
+  noun: string;
+  homeNetwork: boolean;
+  saveLabel: string;
   uplinks: RouterUplink[];
 }) {
-  const noun = router ? "router" : "phone";
   const [g, setG] = useState<PhoneGroup>(initial);
   const [useExit, setUseExit] = useState(initial.exitNodeIp.trim() !== "");
   const [problems, setProblems] = useState<string[]>([]);
@@ -89,6 +95,8 @@ function GroupForm({
     exitNodeIp: useExit ? g.exitNodeIp.trim() : "",
     exitNodeName: useExit ? g.exitNodeName.trim() : "",
     ...(router && g.uplink !== undefined ? { uplink: g.uplink.trim() } : {}),
+    // said outright: the id may have been a closed network's, which the device would keep closed
+    ...(homeNetwork && isNew ? { uplinkLan: g.uplinkLan !== false } : {}),
   });
 
   const warnings = useMemo(() => {
@@ -124,6 +132,11 @@ function GroupForm({
         </Text>
       )}
       <Problems problems={problems} />
+      {homeNetwork && isNew && g.internet && g.uplinkLan !== false && (
+        <InfoAlert>
+          Its devices reach the home network behind the {noun} too. If this network is for guests, switch "May reach the home network" off below.
+        </InfoAlert>
+      )}
       {warnings.length > 0 && (
         <Text size="sm" c="orange">
           {warnings.join(" ")}
@@ -182,7 +195,16 @@ function GroupForm({
 
       <SectionLabel>Access</SectionLabel>
       <SwitchRow label="Internet access" description={`Off = devices only reach the ${noun} (LAN-only network, e.g. for IoT).`} checked={g.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
-      {router && g.internet && <UplinkChoice config={config} g={g} uplinks={uplinks} readOnly={readOnly} onChange={set} />}
+      {router && g.internet && <UplinkChoice config={config} g={g} noun={noun} uplinks={uplinks} readOnly={readOnly} onChange={set} />}
+      {homeNetwork && g.internet && (
+        <SwitchRow
+          label="May reach the home network"
+          description={`On: devices here also reach the devices on the network the ${noun} itself is connected to, such as a printer or the home router's page. Off: only the internet (recommended for guests). While any network has this on, all networks that use the ${noun}'s DNS can look up the names of those devices, but not reach them.`}
+          checked={g.uplinkLan !== false}
+          onChange={(v) => set({ uplinkLan: v })}
+          disabled={readOnly}
+        />
+      )}
       <SwitchRow
         label="Devices can see each other"
         description="Off = every device is isolated from the others in this network (recommended for guests)."
@@ -199,7 +221,7 @@ function GroupForm({
         label="Access to Tailscale network"
         description={
           router
-            ? "Devices can reach your tailnet (100.x addresses and its subnet routes) through the router's own Tailscale, which must be connected."
+            ? `Devices can reach your tailnet (100.x addresses and its subnet routes) through the ${noun}'s own Tailscale, which must be connected.`
             : "Devices can reach your tailnet (100.x addresses and its subnet routes) through this phone. Requires the Tailscale app on the phone to be connected."
         }
         checked={g.tailscale}
@@ -267,17 +289,17 @@ function GroupForm({
           <Button onClick={save}>{isNew ? "Add network" : "Apply"}</Button>
         </Group>
       )}
-      <Hint>Changes go into the draft; send them to the {noun} with "Save to {noun}".</Hint>
+      <Hint>Changes go into the draft; send them to the {noun} with "{saveLabel}".</Hint>
     </Stack>
   );
 }
 
 /** Router: which uplink the network's internet uses, and whether it may fall back to the router's main route. */
-function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: PhoneConfig; g: PhoneGroup; uplinks: RouterUplink[]; readOnly: boolean;
+function UplinkChoice({ config, g, noun, uplinks, readOnly, onChange }: { config: PhoneConfig; g: PhoneGroup; noun: string; uplinks: RouterUplink[]; readOnly: boolean;
   onChange: (patch: Partial<PhoneGroup>) => void }) {
   const value = g.uplink && g.uplink !== "" ? g.uplink : "auto";
   const data = [
-    { value: "auto", label: "Automatic (the router's main route)" },
+    { value: "auto", label: `Automatic (the ${noun}'s main route)` },
     ...uplinks.map((u) => ({ value: u.name, label: `${u.name}${u.device ? ` (${u.device})` : ""}${u.up ? "" : " · down"}` })),
     ...usbUplinks(config),
   ];
@@ -298,7 +320,7 @@ function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: Phon
       {value !== "auto" && (
         <SwitchRow
           label="Only this uplink"
-          description="On: no internet while it is down. Off: the router's main route meanwhile."
+          description={`On: no internet while it is down. Off: the ${noun}'s main route meanwhile.`}
           checked={g.uplinkStrict === true}
           onChange={(v) => onChange({ uplinkStrict: v })}
           disabled={readOnly}
@@ -308,7 +330,8 @@ function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: Phon
   );
 }
 
-export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed }: EditorProps) {
+export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed, homeNetwork = false, ownPage, ...p }: EditorProps) {
+  const noun = nounOf({ router, ...p });
   const [editing, setEditing] = useState<{ group: PhoneGroup; isNew: boolean } | null>(null);
   // a network of a config set: locked here, changed in the set
   const locked = (g: PhoneGroup) => !!managed?.networks.has(g.id);
@@ -341,7 +364,8 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
           </Button>
         )}
       </Group>
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.groups}
         rowKey={(g) => g.id}
         minWidth={820}
@@ -385,7 +409,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
           {
             key: "access",
             header: "Access",
-            render: (g) => <AccessBadges g={g} full router={router} />,
+            render: (g) => <AccessBadges g={g} full router={router} noun={noun} homeNetwork={homeNetwork} />,
             width: 220,
           },
           { key: "leases", header: "Fixed IPs", render: (g) => leases.get(g.id) ?? 0, align: "right", wide: true },
@@ -428,6 +452,9 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             readOnly={readOnly || (!editing.isNew && locked(editing.group))}
             lockedBy={!editing.isNew && locked(editing.group) ? managed?.setName ?? null : null}
             router={router}
+            noun={noun}
+            homeNetwork={homeNetwork}
+            saveLabel={p.saveLabel ?? `Save to ${noun}`}
             uplinks={uplinks}
             onCancel={() => setEditing(null)}
             onSave={(c) => {

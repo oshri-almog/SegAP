@@ -503,3 +503,32 @@ describe("everyday use without sites", () => {
     expect((await w.t.api("POST", `/api/v1/nodes/${staId}/action`, { action: "reboot" }, "op")).status).toBe(200);
   });
 });
+
+describe("a unit plugged into another phone, which doesn't have its login", () => {
+  const w = new World();
+  beforeAll(() => w.start("movedunit"));
+  afterAll(() => w.stop());
+
+  it("gives the login only to a phone an admin approved for the unit, once", async () => {
+    const first = await w.phone("First phone");
+    const apId = (await waitFor(async () => (await w.nodes()).find((n) => n.name === AP && n.via?.approved), "AP"))!.id;
+    await w.t.ctx.db.query("UPDATE nodes SET factory_mac = '0E:5E:A1:00:DD:60' WHERE id = $1", [apId]);
+    expect((await w.t.api("PATCH", `/api/v1/nodes/${apId}`, { credentials: { user: "admin", pass: "random-login" } })).status).toBe(200);
+    await w.disconnect(first);
+    const second = await w.phone("Second phone", (s) => {
+      s.telHook = (snap) => {
+        const r = (snap["rc32"] as J[])[0]!;
+        Object.assign(r, { serial: USB, up: true, status: null, clients: null, error: "Wrong RC32 password" });
+        return snap;
+      };
+    });
+    await sleep(2500);
+    expect(loginsSent(second)).toEqual([]);
+    await w.t.ctx.db.query("INSERT INTO node_trust (node_id, device_id, source, approved_by) SELECT $1, $2, 'admin', id FROM users WHERE username = 'root'",
+      [apId, second.opts.deviceId]);
+    await waitFor(async () => loginsSent(second).length > 0, "the login");
+    await sleep(2500);
+    expect(loginsSent(second).map((m) => m["args"])).toEqual([{ serial: USB, user: "admin", pass: "random-login" }]);
+    expect(loginsSent(first)).toEqual([]);
+  });
+});

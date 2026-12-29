@@ -524,3 +524,26 @@ func TestIPv4Helpers(t *testing.T) {
 		t.Error("public")
 	}
 }
+
+// keepWidth24 is written only when on, and goes with the profile it belongs to.
+func TestKeepWidth24(t *testing.T) {
+	c, err := Parse([]byte(`{"ssid":"S","channel":0,"keepWidth24":true,"activeProfile":"p1","profiles":[
+		{"id":"p1","name":"A","ssid":"S","channel":0,"keepWidth24":true},{"id":"p2","name":"B","ssid":"T","channel":6}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.KeepWidth24 || !strings.Contains(string(c.Marshal()), `"keepWidth24": true`) {
+		t.Fatalf("lost: %s", c.Marshal())
+	}
+	b, err := c.SelectProfile("p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.KeepWidth24 || b.Channel != 6 {
+		t.Fatalf("profile p2 took p1's radio: %+v", b)
+	}
+	a, err := b.SelectProfile("p1")
+	if err != nil || !a.KeepWidth24 || a.Channel != 0 {
+		t.Fatalf("back to p1: %v %+v", err, a)
+	}
+}

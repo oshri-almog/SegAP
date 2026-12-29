@@ -10,6 +10,7 @@ import {
   configChangeResultSchema, lastEdge, nextEdge, readSetDoc, windowOpenAt,
   type ConfigSetDoc, type Schedule, type ScheduleState,
 } from "@segap/shared";
+import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { audit } from "../audit.js";
 import { background } from "../background.js";
 import type { Ctx } from "../context.js";
@@ -65,13 +66,13 @@ async function applyEdge(ctx: Ctx, d: Pick<MemberRow, "id" | "name" | "last_tel"
     const st = (await liveEngineState(ctx.agents, d.id)) ?? engineState(d);
     if (open && (st === "RUNNING" || st === "STARTING")) return { result: "skipped: the hotspot runs already" };
     if (!open && st === "STOPPED") return { result: "skipped: the hotspot is off already" };
-    await ctx.agents.request(d.id, open ? "hotspot.start" : "hotspot.stop", {}, 45_000);
+    await ctx.agents.request(d.id, open ? "hotspot.start" : "hotspot.stop", {}, HOTSPOT_TIMEOUT_MS);
     return { result: "done" };
   }
   const items = await deviceItems(ctx, d.id);
   if (t.kind === "network") {
     if (!items.networks.includes(t.network)) return { result: "skipped: the network is not on this device" };
-    const data = await ctx.agents.request(d.id, "network.enable", { groupId: t.network, on: open }, 30_000);
+    const data = await ctx.agents.request(d.id, "network.enable", { groupId: t.network, on: open }, HOTSPOT_TIMEOUT_MS);
     await storeSystemChange(ctx, d.id, data, `schedule ${s.name}: network ${open ? "on" : "off"}`);
     return { result: "done" };
   }
@@ -82,7 +83,7 @@ async function applyEdge(ctx: Ctx, d: Pick<MemberRow, "id" | "name" | "last_tel"
   if (!target) return { result: "skipped: no profile to go back to", prev };
   if (!items.profiles.includes(target)) return { result: "skipped: the profile is not on this device", prev };
   if (items.active === target) return { result: "done", prev };
-  const data = await ctx.agents.request(d.id, "profile.select", { id: target }, 30_000);
+  const data = await ctx.agents.request(d.id, "profile.select", { id: target }, HOTSPOT_TIMEOUT_MS);
   await storeSystemChange(ctx, d.id, data, `schedule ${s.name}: profile ${target}`);
   return { result: "done", prev };
 }

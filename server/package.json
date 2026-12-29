@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "SegAP management server: manages SegAP phones and HaLowRouter networks",
-  "workspaces": ["shared", "api", "web", "tools/agent-sim"],
+  "workspaces": ["shared", "api", "web", "pi-web", "tools/agent-sim"],
   "scripts": {
     "build": "npm run build -w shared && npm run build -w api && npm run build -w web",
     "typecheck": "npm run typecheck --workspaces --if-present",

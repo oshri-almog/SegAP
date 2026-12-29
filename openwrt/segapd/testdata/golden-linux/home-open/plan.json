@@ -1,0 +1,52 @@
+{
+  "radios": [
+    {
+      "band": "5g",
+      "netdev": "wlan1",
+      "ifname": "segap-5g",
+      "mode": "vlan",
+      "channel": 36
+    }
+  ],
+  "files": [
+    "/run/segap/wifi/hostapd-5g.conf for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.psk for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.vlan for segap-hostapd@5g.service",
+    "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
+    "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
+  ],
+  "bridges": [
+    {
+      "name": "br-sg-g1",
+      "group": "g1",
+      "addr": "192.168.10.1/24",
+      "mac": "02:5e:5c:65:80:37"
+    },
+    {
+      "name": "br-sg-g2",
+      "group": "g2",
+      "addr": "192.168.20.1/24",
+      "mac": "02:5e:a8:57:01:9a"
+    }
+  ],
+  "ports": [
+    {
+      "name": "segap-5g-v1",
+      "bridge": "br-sg-g1",
+      "hairpin": true,
+      "isolated": false
+    },
+    {
+      "name": "segap-5g-v2",
+      "bridge": "br-sg-g2",
+      "hairpin": false,
+      "isolated": true
+    }
+  ],
+  "rules": [
+    "pref 891 to 192.168.10.0/24 lookup main",
+    "pref 892 to 192.168.20.0/24 lookup main",
+    "pref 981 iif br-sg-g1 lookup main",
+    "pref 982 iif br-sg-g2 lookup main"
+  ]
+}

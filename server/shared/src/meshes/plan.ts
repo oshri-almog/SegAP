@@ -47,6 +47,26 @@ export function privateSubnet24(subnet: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
+const ipNum = (ip: string) => ip.split(".").reduce((n, p) => n * 256 + Number(p), 0);
+/** Whether the /24 [net] overlaps the network of [ip] with [mask] (the shorter prefix wins, as in the firmware). */
+function sameNet(net: string, ip: string, mask: string): boolean {
+  const m = (ipNum(mask) & ipNum("255.255.255.0")) >>> 0;
+  return ((ipNum(net) & m) >>> 0) === ((ipNum(ip) & m) >>> 0);
+}
+
+/** The networks a unit serves itself beside HaLow (those switched on): the firmware refuses a HaLow network that overlaps one. */
+function ownLans(cfg: J | null): { label: string; ip: string; mask: string }[] {
+  const out: { label: string; ip: string; mask: string }[] = [];
+  for (const [key, label, modes] of [["wifi", "Wi-Fi access point's network", ["ap", "apsta"]], ["eth", "Ethernet network", ["lan"]], ["usb", "USB network", ["lan"]]] as const) {
+    const s = cfg?.[key] as J | undefined;
+    const lan = s?.["lan"] as J | undefined;
+    if (!(modes as readonly string[]).includes(String(s?.["mode"]))) continue;
+    const ip = String(lan?.["ip"] ?? ""), mask = String(lan?.["mask"] ?? "255.255.255.0");
+    if (/^\d+(\.\d+){3}$/.test(ip) && /^\d+(\.\d+){3}$/.test(mask)) out.push({ label, ip, mask });
+  }
+  return out;
+}
+
 /** "a.b.c" of the mesh's subnet "a.b.c.0/24". */
 const prefixOf = (subnet: string) => subnet.split("/")[0]!.split(".").slice(0, 3).join(".");
 
@@ -248,6 +268,9 @@ export function planMesh(doc: MeshDoc, nodes: readonly MeshPlanNode[], configs: 
     const cfg = configs[m.nodeId] ?? null;
     if (!cfg) ws.push("its configuration is not known yet: every key counts as a change");
     const changes = meshChanges(cfg, target);
+    for (const own of ownLans(cfg)) {
+      if (sameNet(`${prefixOf(doc.subnet)}.0`, own.ip, own.mask)) ps.push(`its ${own.label} (${own.ip}) is in the mesh's subnet ${doc.subnet}: give one of them another`);
+    }
     const net = prefixOf(doc.subnet);
     const pool = gw !== null ? meshGatewayPool(gw) : null;
     const shown = { ...target };

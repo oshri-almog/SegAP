@@ -77,6 +77,7 @@ const DEVICE_RESULT: Record<ConfigSetSyncResult["devices"][number]["result"], { 
   pushed: { text: "sent", color: "teal" },
   unchanged: { text: "no change", color: "gray" },
   pending: { text: "gets it when it connects", color: "blue" },
+  running: { text: "still applying", color: "blue" },
   failed: { text: "failed", color: "red" },
 };
 const UNIT_RESULT: Record<ConfigSetSyncResult["units"][number]["result"], { text: string; color: string }> = {

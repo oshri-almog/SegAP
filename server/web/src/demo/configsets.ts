@@ -68,6 +68,7 @@ import {
   type SetManaged,
   type SetSyncStatus,
   type SetUnitState,
+  scheduleEffect,
 } from "@segap/shared";
 import { generatePassword } from "../lib/ipv4";
 import type { DemoJobs } from "./jobs";
@@ -287,7 +288,7 @@ export function scheduleWindow(s: { days: number[]; start: string; end: string; 
 
 /* ---------------------------------------------------------------- the merge (a likeness of applySet) */
 
-const SETTING_KEYS = ["ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5", "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5"];
+const SETTING_KEYS = ["ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5", "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5", "keepWidth24"];
 
 function base24(gateway: string): string {
   return gateway.split(".").slice(0, 3).join(".");
@@ -411,6 +412,8 @@ export function mergeSet(p: PhoneModel, doc: ConfigSetDoc, prev: SetManaged, ctx
       name: sp.name, ssid, channel: sp.channel, hidden: sp.hidden, maxClients: sp.maxClients, strictIsolation: sp.strictIsolation, band5: sp.band5,
       channel5: sp.channel5, txPower: sp.txPower, bandwidth40: sp.bandwidth40,
     });
+    if (sp.keepWidth24) pr["keepWidth24"] = true;
+    else delete pr["keepWidth24"];
     if (platform === "android") {
       for (const k of ["macMode", "wifiMode", "engineMode"] as const) if (sp[k] !== undefined) pr[k] = sp[k];
     } else {
@@ -430,6 +433,7 @@ export function mergeSet(p: PhoneModel, doc: ConfigSetDoc, prev: SetManaged, ctx
       if ((k === "bands" || k === "width5") && platform !== "openwrt") continue;
       target[k] = v;
     }
+    if (d.bandwidth40 !== undefined && !d.keepWidth24) delete target["keepWidth24"];
   }
 
   // 5. the profile in use
@@ -440,6 +444,7 @@ export function mergeSet(p: PhoneModel, doc: ConfigSetDoc, prev: SetManaged, ctx
   c["activeProfile"] = active;
   const inUse = profiles.find((x) => x["id"] === active);
   if (inUse) for (const k of SETTING_KEYS) if (inUse[k] !== undefined) c[k] = inUse[k];
+  if (inUse && !inUse["keepWidth24"]) delete c["keepWidth24"];
 
   // 6. clients
   const prevBlocked = new Set(prev.blocked.map(normMac));
@@ -655,6 +660,12 @@ export class DemoConfigSets {
       { id: SET_RIVER, name: "River ops", description: "The van's own crew network and profile.", isDefault: false,
         revs: [{ rev: 1, name: "River ops", doc: riverDoc(), createdAt: now - 4 * DAY, user: byOlga, comment: null }] },
     ];
+    w.configSetOf = (p) => {
+      const set = this.resolve("d", p.id, p.siteId).set;
+      if (!set) return null;
+      const doc = last(set.revs).doc;
+      return { id: set.id, name: set.name, choosesProfile: doc.activeProfile !== null || scheduleEffect(doc, new Date()).profile !== null };
+    };
     this.siteSet.set(SITE_NORTH, SET_PARK);
     this.siteSet.set(SITE_RIVER, null);
     this.assign.set(`d:${PHONE_VAN}`, { mode: "set", setId: SET_RIVER });

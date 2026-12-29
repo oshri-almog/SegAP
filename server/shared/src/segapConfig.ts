@@ -6,8 +6,8 @@
  * Unknown keys are kept (the format grows): objects are copied with spread and only known fields are touched.
  *
  * A SegAP router (segapd on OpenWrt, P5) uses the same config.json plus router fields: `bands`, `width5`, per
- * network `uplink` and `uplinkStrict`, `location` and `tailscaleStorage`; it ignores the Android-only ones (iface,
- * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
+ * network `uplink`, `uplinkStrict` and `uplinkLan`, `location` and `tailscaleStorage`; it ignores the Android-only ones
+ * (iface, wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
  *
  * Shared by the web UI (its editors) and the server (config sets: configsets/merge.ts checks a merged configuration
  * with the same rules). Moved here from web/src/lib/phoneConfig.ts.
@@ -66,6 +66,11 @@ export interface PhoneGroup {
   uplink?: string;
   /** Router: with a pinned uplink down, no internet (true) instead of the router's main route (false). */
   uplinkStrict?: boolean;
+  /**
+   * Router: whether devices here may reach the private networks behind the uplink (at home: the home network). Absent:
+   * yes. Only segapd on Linux (a Raspberry Pi) can close it; there a closed network stays closed until this says true.
+   */
+  uplinkLan?: boolean;
   [key: string]: unknown;
 }
 
@@ -98,6 +103,8 @@ export interface HotspotSettings {
   bands?: string[];
   /** Router: the 5 GHz channel width, 20, 40 or 80 MHz (absent: the radio's current width). */
   width5?: number;
+  /** The 2.4 GHz width as the radio is set (`bandwidth40` is then not used); absent: 20 or 40 MHz by bandwidth40. */
+  keepWidth24?: boolean;
 }
 
 export interface HotspotProfile extends HotspotSettings {
@@ -220,6 +227,7 @@ function readSettings(o: Record<string, unknown>): HotspotSettings {
   // router fields, only when present with their type (otherwise the raw value stays, for the checks to name)
   if (Array.isArray(o["bands"])) settings.bands = strings(o, "bands");
   if (typeof o["width5"] === "number") settings.width5 = n(o, "width5", 0);
+  if (o["keepWidth24"] === true) settings.keepWidth24 = true;
   return settings;
 }
 
@@ -227,6 +235,7 @@ export function readGroup(g: Record<string, unknown>): PhoneGroup {
   const router: Partial<PhoneGroup> = {};
   if (typeof g["uplink"] === "string") router.uplink = g["uplink"];
   if (typeof g["uplinkStrict"] === "boolean") router.uplinkStrict = g["uplinkStrict"];
+  if (typeof g["uplinkLan"] === "boolean") router.uplinkLan = g["uplinkLan"];
   return {
     ...g,
     id: s(g, "id", ""),
@@ -310,10 +319,10 @@ export function isMasked(v: unknown): boolean {
 
 const SETTING_KEYS: (keyof HotspotSettings)[] = [
   "ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5",
-  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5",
+  "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5", "keepWidth24",
 ];
 /** Settings a profile holds only when they are set (left out otherwise, as the app and segapd write them). */
-const OPTIONAL_KEYS = ["engineMode", "bands", "width5"] as const;
+const OPTIONAL_KEYS = ["engineMode", "bands", "width5", "keepWidth24"] as const;
 
 function settingsOf(src: HotspotSettings): HotspotSettings {
   const out = {} as Record<string, unknown>;
@@ -622,7 +631,8 @@ export function validateConfig(c: PhoneConfig, router = false): string[] {
   const errors: string[] = [];
   const ss = validateSsid(c.ssid);
   if (ss) errors.push(ss);
-  if (!CHANNELS_24GHZ.includes(c.channel)) errors.push("Channel must be 1-13");
+  // 0: automatic
+  if (c.channel !== 0 && !CHANNELS_24GHZ.includes(c.channel)) errors.push("Channel must be 1-13");
   if (c.channel5 !== 0 && !CHANNELS_5GHZ.includes(c.channel5)) errors.push(`5 GHz channel ${c.channel5} isn't supported`);
   if (c.txPower !== 0 && !TX_POWERS.includes(c.txPower)) errors.push(`Transmit power ${c.txPower} dBm isn't one of the choices`);
   if (!(c.maxClients >= 1 && c.maxClients <= MAX_CLIENTS)) errors.push(`Max devices must be 1-${MAX_CLIENTS}`);
@@ -845,6 +855,7 @@ export function validateRouterConfig(c: PhoneConfig): string[] {
   c.groups.forEach((g) => {
     if (g["uplink"] !== undefined && typeof g["uplink"] !== "string") errors.push('Uplink must be "auto" or an interface name');
     if (g["uplinkStrict"] !== undefined && typeof g["uplinkStrict"] !== "boolean") errors.push("uplinkStrict must be true or false");
+    if (g["uplinkLan"] !== undefined && typeof g["uplinkLan"] !== "boolean") errors.push("uplinkLan must be true or false");
   });
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(c.ssid)) errors.push("Network name can't contain control characters");

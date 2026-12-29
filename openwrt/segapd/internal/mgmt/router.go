@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/ts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
@@ -31,10 +33,22 @@ type RouterHost struct {
 	// RollbackS is how long a change from the server waits for its confirmation (apply.DefaultRollbackS).
 	RollbackS int
 	Now       func() time.Time
+	// Platform is what differs on a device that isn't an OpenWrt router (nil: it is one).
+	Platform *Platform
 
 	rates  RateTracker
 	devMu  sync.Mutex
 	device *Device
+}
+
+// Platform are the answers of a device without ubus, logread and /etc/openwrt_release. What is left out stays as on a
+// router; the interfaces come from the controller's facts.
+type Platform struct {
+	Device    func() Device
+	SystemLog func(lines int) ([]string, error) // the last lines of the system's log
+	IsUplink  func(render.Iface) bool
+	DiskPath  string // the filesystem whose free space is reported ("": /overlay)
+	BlobDir   string // where firmware images go ("": RAM or SegAP storage)
 }
 
 func (h *RouterHost) now() time.Time {
@@ -66,6 +80,13 @@ var releaseRe = regexp.MustCompile(`(?m)^(DISTRIB_[A-Z]+)=['"]?([^'"\n]*)['"]?$`
 func (h *RouterHost) Device() Device {
 	h.devMu.Lock()
 	defer h.devMu.Unlock()
+	if h.Platform != nil && h.Platform.Device != nil {
+		if h.device == nil || h.device.MAC == "" {
+			d := h.Platform.Device()
+			h.device = &d
+		}
+		return *h.device
+	}
 	if h.device != nil {
 		if h.device.MAC == "" {
 			h.device.MAC = system.LanMAC(h.Sys)
@@ -171,7 +192,12 @@ func (h *RouterHost) SystemLog(kind string, lines int) (string, error) {
 		re = usbLogRe
 	}
 	var src []string
-	if out, err := h.Sys.Query("logread"); err == nil {
+	if h.Platform != nil && h.Platform.SystemLog != nil {
+		var err error
+		if src, err = h.Platform.SystemLog(5000); err != nil {
+			return "", err
+		}
+	} else if out, err := h.Sys.Query("logread"); err == nil {
 		src = strings.Split(out, "\n")
 	} else if kind == "usb" {
 		src = h.AppLog(1000)
@@ -220,7 +246,7 @@ func (h *RouterHost) tsGroup(group string) error {
 	}
 	switch {
 	case g == nil:
-		return &OpError{Code: CodeInvalid, Message: "This router has no network " + clip(group, 64)}
+		return &OpError{Code: CodeInvalid, Message: "This " + config.DeviceWord + " has no network " + clip(group, 64)}
 	case !g.HasTsNode():
 		return &OpError{Code: CodeInvalid, Message: g.Name + " has no Tailscale node of its own (it needs an exit node or a shared subnet)"}
 	case !g.Enabled:
@@ -259,7 +285,13 @@ func (h *RouterHost) Snapshot(watch bool) TelBody {
 		Links: h.Ctl.Usb.LinkTelemetry(cfg), Nodes: h.Ctl.Ts.Nodes(cfg), RouterNode: h.Ctl.Ts.RouterStatus(), Radios: h.Ctl.Radios(),
 		UptimeS: -1, MemMB: -1, FlashKB: -1, Rates: &h.rates,
 	}
-	if out, err := h.Sys.Query("ubus", "call", "network.interface", "dump"); err == nil {
+	disk := "/overlay"
+	if h.Platform != nil {
+		in.Ifaces, in.IsUplink = h.Ctl.Interfaces(), h.Platform.IsUplink
+		if h.Platform.DiskPath != "" {
+			disk = h.Platform.DiskPath
+		}
+	} else if out, err := h.Sys.Query("ubus", "call", "network.interface", "dump"); err == nil {
 		if ifs, err := system.ParseInterfaceDump([]byte(out)); err == nil {
 			in.Ifaces = ifs
 		}
@@ -272,7 +304,7 @@ func (h *RouterHost) Snapshot(watch bool) TelBody {
 	if mem, ok := ts.ReadMemory(h.Sys); ok {
 		in.MemMB, in.SwapMB = int64(mem.AvailableMB), int64(mem.SwapFreeMB)
 	}
-	if mb := freeKB(h.Sys, "/overlay"); mb >= 0 {
+	if mb := freeKB(h.Sys, disk); mb >= 0 {
 		in.FlashKB = mb
 	}
 	return BuildTel(in)
@@ -345,6 +377,7 @@ const (
 	blobRAMTightMB  = 16 // ... without SegAP storage: still /tmp
 	blobStorageSub  = "/segap/blobs"
 	blobStorageRoot = "/mnt"
+	blobDiskSpareMB = 64 // left free on Platform.BlobDir's disk
 )
 
 func (h *RouterHost) storage() *ts.Storage {
@@ -374,6 +407,15 @@ func (h *RouterHost) memAvailMB() int64 {
 func (h *RouterHost) BlobDir(size int64, pending map[string]int64) (string, error) {
 	mb := func(b int64) int64 { return (b + (1 << 20) - 1) >> 20 }
 	needMB := mb(size)
+	if h.Platform != nil && h.Platform.BlobDir != "" {
+		dir := h.Platform.BlobDir
+		free := ts.FreeMB(h.Sys, path.Dir(dir))
+		if free < 0 || free >= mb(size+pending[dir])+blobDiskSpareMB {
+			return dir, nil
+		}
+		return "", &OpError{Code: CodeUnavailable, Message: "Not enough free space on this " + config.DeviceWord + " for a firmware image of " +
+			strconv.FormatInt(needMB, 10) + " MB"}
+	}
 	tmpNeed := mb(size + pending[blobTmpDir])
 	mem := h.memAvailMB()
 	tmpFree := ts.FreeMB(h.Sys, "/tmp")
@@ -390,12 +432,15 @@ func (h *RouterHost) BlobDir(size int64, pending map[string]int64) (string, erro
 	if tmpFits && mem >= 0 && mem-tmpNeed >= blobRAMTightMB {
 		return blobTmpDir, nil
 	}
-	return "", &OpError{Code: CodeUnavailable, Message: "Not enough memory or SegAP storage on this router for a firmware image of " +
+	return "", &OpError{Code: CodeUnavailable, Message: "Not enough memory or SegAP storage on this " + config.DeviceWord + " for a firmware image of " +
 		strconv.FormatInt(needMB, 10) + " MB"}
 }
 
 // BlobDirs are the folders BlobDir may choose.
 func (h *RouterHost) BlobDirs() []string {
+	if h.Platform != nil && h.Platform.BlobDir != "" {
+		return []string{h.Platform.BlobDir}
+	}
 	dirs := []string{blobTmpDir}
 	if st := h.storage(); st != nil {
 		dirs = append(dirs, st.Path+blobStorageSub)

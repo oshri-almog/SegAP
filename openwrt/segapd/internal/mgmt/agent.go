@@ -77,6 +77,8 @@ const (
 // RemovedMessage is what the status says once the server refused the router.
 const RemovedMessage = "This router was removed from the management server: enroll it again"
 
+func removedMessage() string { return strings.Replace(RemovedMessage, "router", config.DeviceWord, 1) }
+
 // Timings.
 const (
 	welcomeTimeout = 30 * time.Second
@@ -122,6 +124,8 @@ type Agent struct {
 	BoardDial func(network, addr string, timeout time.Duration) (net.Conn, error)
 	// BlobDir is where firmware images go when Host isn't a BlobPlacer ("": DefaultBlobDir).
 	BlobDir string
+	// Caps are what this agent says it does (nil: the package's Caps, a router's).
+	Caps []string
 
 	store *Store
 	buf   *TelBuffer
@@ -297,7 +301,7 @@ func (a *Agent) Run(ctx context.Context) {
 			a.mu.Lock()
 			a.phase, a.message, a.retryAt = a.idlePhaseLocked(), "", time.Time{}
 			if a.phase == PhaseRemoved {
-				a.message = RemovedMessage
+				a.message = removedMessage()
 			}
 			a.mu.Unlock()
 			select {
@@ -316,7 +320,7 @@ func (a *Agent) Run(ctx context.Context) {
 		if s.RouterNode && a.Node != nil {
 			// The server is reached over the router node: not before it is signed in.
 			if ok, why := a.Node.RouterReady(); !ok {
-				a.setPhase(PhaseConnecting, "Waiting for the router's Tailscale: "+why, time.Time{})
+				a.setPhase(PhaseConnecting, "Waiting for the "+config.DeviceWord+"'s Tailscale: "+why, time.Time{})
 				t := time.NewTimer(nodeWait)
 				select {
 				case <-t.C:
@@ -336,7 +340,7 @@ func (a *Agent) Run(ctx context.Context) {
 			return
 		}
 		if end.removed {
-			a.Logf("mgmt: the server refused this router's login: it was removed from the management server")
+			a.Logf("mgmt: the server refused this " + config.DeviceWord + "'s login: it was removed from the management server")
 			if n := a.arms.dropAll(); n > 0 {
 				a.Logf("mgmt: dropped %d arm(s) of pre-signed confirms without sending them", n)
 			}
@@ -446,7 +450,7 @@ func (a *Agent) runSession(ctx context.Context, s *Settings) end {
 		var he *HandshakeError
 		if errors.As(err, &he) {
 			if he.Code == 401 {
-				return end{message: RemovedMessage, removed: true}
+				return end{message: removedMessage(), removed: true}
 			}
 			return end{message: fmt.Sprintf("The server refused the connection (HTTP %d)", he.Code)}
 		}
@@ -513,7 +517,11 @@ func (a *Agent) runSession(ctx context.Context, s *Settings) end {
 	rev := a.Host.ConfigRev()
 	a.lastRev = rev
 	a.cfgMu.Unlock()
-	if err := ses.send(a.withLinuxUsers(s, Hello(a.Now().UnixMilli(), a.Host.Device(), a.Version, rev))); err != nil {
+	caps := a.Caps
+	if caps == nil {
+		caps = Caps
+	}
+	if err := ses.send(a.withLinuxUsers(s, hello(a.Now().UnixMilli(), a.Host.Device(), a.Version, rev, caps))); err != nil {
 		return end{message: "The connection was lost"}
 	}
 	timer := time.AfterFunc(welcomeTimeout, func() {
@@ -540,9 +548,9 @@ func (a *Agent) endOf(err error, up time.Duration, problem, serverURL string) en
 	if errors.As(err, &ce) {
 		switch ce.Code {
 		case 4001:
-			return end{up: up, message: RemovedMessage, removed: true}
+			return end{up: up, message: removedMessage(), removed: true}
 		case 4000:
-			return end{up: up, message: "Another connection with this router's login replaced this one"}
+			return end{up: up, message: "Another connection with this " + config.DeviceWord + "'s login replaced this one"}
 		}
 		if problem != "" {
 			return end{up: up, message: problem}
@@ -584,17 +592,17 @@ func ConnectProblem(err error, serverURL string, connected bool, now time.Time) 
 		errors.As(err, &recHdr) || strings.HasPrefix(err.Error(), "tls: ")
 	switch {
 	case errors.As(err, &dnsErr):
-		return "Can't find " + host + ". The server is reachable only over Tailscale: check the router's own Tailscale and its DNS"
+		return "Can't find " + host + ". The server is reachable only over Tailscale: check the " + config.DeviceWord + "'s own Tailscale and its DNS"
 	case connected && timeout:
 		return "The connection went silent"
 	case tlsErr:
 		msg := "The secure connection to " + host + " failed: " + err.Error()
 		if errors.As(err, &certInvalid) && certInvalid.Reason == x509.Expired {
-			msg += " (is the router's clock right? it says " + now.UTC().Format("2006-01-02 15:04") + " UTC)"
+			msg += " (is the " + config.DeviceWord + "'s clock right? it says " + now.UTC().Format("2006-01-02 15:04") + " UTC)"
 		}
 		return clip(msg, 400)
 	case timeout || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH):
-		return "Can't reach " + host + ". The server is reachable only over Tailscale: check the router's own Tailscale"
+		return "Can't reach " + host + ". The server is reachable only over Tailscale: check the " + config.DeviceWord + "'s own Tailscale"
 	case connected:
 		return "The connection was lost"
 	}
@@ -862,7 +870,7 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 		}
 		out, err := h.Ping(target, count, secs)
 		if err != nil && out == "" {
-			return outcome{err: &OpError{Code: CodeUnavailable, Message: "ping can't run on this router: " + err.Error()}}
+			return outcome{err: &OpError{Code: CodeUnavailable, Message: "ping can't run on this " + config.DeviceWord + ": " + err.Error()}}
 		}
 		return outcome{data: PingResult(out, count)}
 	case "node.http":
@@ -997,7 +1005,7 @@ func (a *Agent) logs(args map[string]json.RawMessage) outcome {
 		text, err := a.Host.SystemLog(kind, lines)
 		if err != nil {
 			first, _, _ := strings.Cut(err.Error(), "\n")
-			return outcome{err: &OpError{Code: CodeUnavailable, Message: "The router's log can't be read: " + first}}
+			return outcome{err: &OpError{Code: CodeUnavailable, Message: "The " + config.DeviceWord + "'s log can't be read: " + first}}
 		}
 		return outcome{data: map[string]any{"text": text}}
 	}
@@ -1492,7 +1500,7 @@ func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
 			why, own = a.Node.RouterPossible()
 		}
 		if why != "" && !own {
-			return nil, errors.New("The server is reachable only over Tailscale, and this router can't run it: " + why)
+			return nil, errors.New("The server is reachable only over Tailscale, and this " + config.DeviceWord + " can't run it: " + why)
 		}
 		routerNode = why == ""
 		status, resp, err := a.dialer().PostJSONPublic(ctx, pubURL, EnrollBody(code, dev, a.Version, routerNode), a.Logf)
@@ -1519,7 +1527,7 @@ func (a *Agent) Enroll(p EnrollParams) (*EnrollResult, error) {
 			if r := clip(e.Reason, 200); r != "" {
 				message += " (" + r + ")"
 			}
-			message += ": sign the router's Tailscale in with its login link (Management page, or segapd ctl mgmt_status)"
+			message += ": sign the " + config.DeviceWord + "'s Tailscale in with its login link (Management page, or segapd ctl mgmt_status)"
 		}
 	}
 	// Reports kept for another server (or an old enrollment) aren't the new one's business, nor its confirms.
@@ -1578,7 +1586,7 @@ func (a *Agent) SetEnabled(on bool) error {
 	a.init()
 	s := a.current()
 	if s == nil {
-		return errors.New("this router is not enrolled with a management server")
+		return errors.New("this " + config.DeviceWord + " is not enrolled with a management server")
 	}
 	s.Enabled = on
 	if err := a.save(s); err != nil {

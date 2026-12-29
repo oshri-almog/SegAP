@@ -62,7 +62,7 @@ object Telemetry {
             f in 2412..2472 -> (f - 2407) / 5
             f in 5000..5900 -> (f - 5000) / 5
             backend == BackendKind.SHIZUKU && c.band5 -> c.channel5.takeIf { it > 0 }
-            else -> c.channel
+            else -> c.channel.takeIf { it > 0 }
         }
         val engine = JSONObject()
             .put("state", status.state.name)

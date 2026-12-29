@@ -13,7 +13,7 @@ networks on an OpenWrt 22.03+ router:
   network's units and devices.
 - Tailscale per network (P3): a network that uses an exit node or shares its subnet gets its own Tailscale node (a
   `tailscaled` in a network namespace of its own, with a private `/etc`), with the exit node's fallback, subnet
-  sharing, login link, QR code or auth key; and a network can reach the tailnet through the router's own Tailscale.
+  sharing, login link, QR code or auth key; and a network, or a USB link whose board has the router as its router, can reach the tailnet through the router's own Tailscale.
 - The management server (P5): the router enrolls with a SegAP management server and keeps a WebSocket to it over its
   own Tailscale, like the Android app's agent: telemetry, events, and the server's requests (config, start/stop,
   logs, ping, the HaLow boards' API, and a network's Tailscale login with a one-off key).
@@ -39,7 +39,7 @@ It implements `../P1-SPEC.md`, `../P2-SPEC.md`, `../P3-SPEC.md` and the agent pa
 | `internal/apply` | `Engine` diffs the applied plan against the new one, applies only what changed, in a safe order, and stops (removing everything). `Controller` handles apply, confirm and rollback, start and stop, status, and the once-a-second tick. `RenderFiles` produces the `render` command's output. |
 | `internal/status` | Parsers for `ubus call hostapd.<if> get_clients`, `iwinfo assoclist`/`info` and `brforward`, and `Build`, which makes the status JSON. |
 | `internal/daemon` | The unix socket server (`/var/run/segapd.sock`, newline-delimited JSON `{method, params}` → `{result}` or `{error}`), the local API over HTTP on 127.0.0.1 (`httpd.go`, see "The local API over HTTP"), the log ring buffer, and the client `Call`. |
-| `internal/usb` | The USB loop (P2). `scan.go`: boards in sysfs. `tethering.go`: GL's tethering correction (a pure decision plus its commands). `manager.go`: the link state machine, DHCP events, the links' routing applied item by item, `Cleanup` from the router's state. `console.go` + `tty_*.go`: the serial console (termios in code, per-arch constants). `httpc.go`: a small HTTP/1.1 client (`net/http` would add about 2 MB). `api.go`: the board API with logins (`rc32.json`). `board.go`: status and clients parsers, device merge. `poll.go`, `ops.go`, `boardops.go`: polling, console operations, Manage board. `status.go`: the `usb` part of the status. |
+| `internal/usb` | The USB loop (P2). `scan.go`: boards in sysfs. `tethering.go`: GL's tethering correction (a pure decision plus its commands). `hubport.go`: a board behind a USB hub that stays away after a restart gets its hub port reset. `manager.go`: the link state machine, DHCP events, the links' routing applied item by item, `Cleanup` from the router's state. `console.go` + `tty_*.go`: the serial console (termios in code, per-arch constants). `httpc.go`: a small HTTP/1.1 client (`net/http` would add about 2 MB). `api.go`: the board API with logins (`rc32.json`). `board.go`: status and clients parsers, device merge. `poll.go`, `ops.go`, `boardops.go`: polling, console operations, Manage board. `status.go`: the `usb` part of the status. |
 | `internal/mgmt` | The management agent (P5). `ws.go`: a minimal RFC 6455 WebSocket client over `net` + `crypto/tls` (the HTTP/1.1 upgrade by hand, masking, ping/pong, close, fragmented messages; no `net/http`), and the enrollment's POST. `agent.go`: the connection loop (backoff), the session (hello, welcome, requests, the confirmation of the server's changes), telemetry and the offline buffer, the events, the local methods. `ops.go`: the requests' arguments, `node.http`'s allowlist, the ping parser. `telemetry.go`: the report within the server schema's limits. `router.go`: `RouterHost`, what the requests act on (the controller, the USB and Tailscale parts). `protocol.go`, `settings.go`, `telbuf.go`, `backoff.go`. |
 | `internal/ts` | The Tailscale nodes (P3). `bin.go`: SegAP storage (a disk mounted under `/mnt` holding `segap/`, or `tailscaleStorage`), the binary (storage, else the router's `/usr/sbin/tailscale(d)`) and what its CLI can do (found by running it: `set`, `up --json/--timeout/--auth-key file:`, `--no-logs-no-support`), and `ts_install` (pinned 1.106.6, SHA-256 per arch built in). `manager.go`: slots, the node's namespace and link (`render.TsNode`'s steps), its private `/etc`, `tailscaled` with restart backoff and the RAM guard, the probe every 5 s over the LocalAPI (unix socket; no CLI run), the login (`tailscale up`), the settings (`tailscale set`, or `up --reset` on 1.32), the exit node's active/fallback test, the facts for the renderer, stop and `Cleanup`. `ops.go`: sign-out, gc, the methods, the status. `localapi.go`: the LocalAPI client (SegAP's own HTTP client over the socket) and status parsing. `router.go` (P5b): the router node, a router-level tailscaled in the host namespace for the management connection (see "The router node"). |
 | `testdata/golden/<case>/` | `config.json` and `sysinfo.json` in. `uci.batch`, `dnsmasq.conf`, `segap.nft`, `commands.sh` and `warnings.txt` out, or `problems.txt` for invalid configs. A sysinfo with a `usb` part (the USB loop's view of the links) also gives `usb.sh`, the links' own addresses, routes and rules (`usb-*` cases). One with a `ts` part (the Tailscale part's slots and exit nodes in use) also gives `ts.sh`, every node's setup as segapd runs it (`ts-*` cases: 1.106.6 on the storage, an exit node in use and one in fallback, shared subnets, tailnet access; and the router's own binary with the state on flash, a node without a slot yet, a node signing out). |
@@ -257,9 +257,15 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
 
 ### The USB part (P2)
 
+- **A full flash:** `uci commit` says nothing when it can't write (exit 0), and an older one leaves the config empty.
+  `system.UCIBatch` tries the room first when under 512 KB are left, looks for its sections afterwards, and puts the
+  config's file back when they are missing. While a board restarts (up to 2 minutes) its link's firewall stays, so a
+  restart writes nothing.
 - **Rule 1, with the one exception P2-SPEC.md makes:** GL's `network.tethering` is changed only by the tethering
-  correction (`usb/tethering.go`): `disabled=1` + `ifdown tethering` when it points at a HaLow board; `ifup
-  tethering` only to give it back (stop, no board left for 15 s, GL pointed it at a phone or modem) or to move it to
+  correction (`usb/tethering.go`): `disabled=1` + `ifdown tethering` when it points at a HaLow board, and its interface
+  name taken out (`fw4` counts a switched-off interface's device as GL's `wan` and would refuse the board's traffic), kept
+  in the marker, then a netifd and `fw4` reload; `ifup
+  tethering` only to give it back (stop, no board left for 2 minutes, or for 15 s with a phone or modem to use it, GL pointed it at a phone or modem) or to move it to
   another USB uplink. GL's `31-tethering` deletes `tethering.ifname` when its interface goes away (a board
   re-enumerating) and sets it again only while tethering is enabled: so the restore first sets a missing or dead
   ifname as GL's `switch_devices` would (the interface recorded in the marker if it exists, else the last
@@ -267,6 +273,11 @@ per page. So the daemon also serves its methods over HTTP, **on 127.0.0.1 only**
   interface it only removes `disabled` (nothing brought up). Its batches run with SegAP's own `uci -t` save dir.
   `TestTetheringTakenOffTheBoardAndGivenBack` checks there is no `ifup`, netifd reload or `/etc/init.d/network` call
   while a board is plugged in or re-enumerating.
+- **A board behind a hub that doesn't come back** (`usb/hubport.go`): on the GL-AR300M (its port is a USB 2 hub) a
+  board that restarts is sometimes never enumerated again ("device not accepting address", until the router restarts):
+  the hub's translator for full-speed devices hangs. After 25 s without the board, while the port's status says something
+  is plugged in, segapd sends the hub a RESET_TT and switches that port off and on (usbfs control requests; the hub's
+  other ports, the storage, go on), at most 3 times, 40 s apart. Not in SegAP Lite (Lua has no ioctl).
 - **The hand-back brings tethering up exactly once** (0.5.0): `ubus call network reload` (netifd sees it enabled
   again) and `ubus call network.interface up '{"interface":"tethering"}'`, not `/sbin/ifup` (which reloads, then takes
   the interface down and up again: a second "ifup" for the iface hotplug). Bringing an interface up always fires
@@ -411,6 +422,10 @@ router's own subnets: gateway .1, DHCP .100-.200. Without the key, or with the b
 |---|---|
 | The AP `ifname` is `segap-<band>`, so VLAN ports are `segap-2g-v<n>` (not `wlan<x>-v<n>`). | Explicit names can't clash with GL's fixed ifnames (`wlan0`, `wlan0-1`, …), which come into use when GL's own Wi-Fi is turned on. The hostapd ubus object is then `hostapd.segap-2g`. The hotplug match `*-v*` still applies. |
 | `wifi-vlan`/`wifi-station` carry `option iface 'segap_ap_<band>'`. | This is how netifd ties them to the AP (the spec omitted it). |
+| SegAP writes hostapd's password and VLAN lists itself (`/etc/segap-wifi/<ifname>.psk`, `.vlan`; `wpa_psk_file`, `vlan_file`). | netifd's own lists come out empty when another interface of the radio goes away (GL's repeater deletes the uplink's section), and every login is refused. The `wifi-station`/`wifi-vlan` sections stay: a changed password still reloads the radio. |
+| On a radio switched off in the router's settings, SegAP's access point has `disabled '1'`; the switch is looked at every 30 s. | GL's repeater waits for every enabled access point and otherwise runs `wifi` about every 20 s: the uplink never settles. |
+| A radio whose setup netifd gave up (`retry_setup_failed`), or that came up without its uplink, is brought up again (`wifi up` after 45 s, then ever longer pauses), and Tailscale runs at nice 10. | On a GL-AR300M, Tailscale's sign-in made hostapd miss netifd's 30 s limit; the radio, with the router's uplink, stayed down for good. |
+| A start waits up to 120 s for the radios, and one that fails is undone. | A GL-AR300M's one radio, with the Wi-Fi uplink on it, took 65 s. Half a start is an access point without addresses. |
 | No `interface=br-sg-<id>` in the dnsmasq drop-in unless dnsmasq already has an `interface=` list. | GL's dnsmasq has none: with `bind-dynamic` it serves every interface, and one `interface=` line would restrict it to that bridge and take DHCP and DNS away from the LAN. |
 | No `dhcp-authoritative` in the drop-in. | It is a global switch, already on in GL's config, and it can't be scoped to a range. Adding it would change the LAN's DHCP on routers that don't set it. |
 | `dhcp-host=<mac>,<ip>` without `set:sg-<id>`. | With the tag, a device with a fixed IP that joins another network would also get the first network's router option. |

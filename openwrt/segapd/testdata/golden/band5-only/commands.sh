@@ -93,6 +93,12 @@ table inet segap {
 }
 EOF
 nft -f /tmp/segap/segap.nft
+cat > /etc/segap-wifi/segap-5g.psk <<'EOF'
+vlanid=1 00:00:00:00:00:00 password-g1-10
+EOF
+cat > /etc/segap-wifi/segap-5g.vlan <<'EOF'
+1 segap-5g-v1
+EOF
 uci -t /tmp/segap/.uci batch <<'EOF'
 set wireless.segap_ap_5g=wifi-iface
 set wireless.segap_ap_5g.device='radio1'
@@ -105,6 +111,8 @@ set wireless.segap_ap_5g.isolate='1'
 set wireless.segap_ap_5g.encryption='psk2'
 set wireless.segap_ap_5g.key='password-g1-10'
 set wireless.segap_ap_5g.dynamic_vlan='2'
+set wireless.segap_ap_5g.wpa_psk_file='/etc/segap-wifi/segap-5g.psk'
+set wireless.segap_ap_5g.vlan_file='/etc/segap-wifi/segap-5g.vlan'
 set wireless.segap_v_5g_1=wifi-vlan
 set wireless.segap_v_5g_1.iface='segap_ap_5g'
 set wireless.segap_v_5g_1.name='v1'

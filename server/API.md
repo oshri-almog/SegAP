@@ -84,7 +84,13 @@ Passwords: at least 10 characters.
 `deviceSummary`: `{ id, name, siteId, online, connectedAt, lastSeenAt, appVersion, model, android, root,
 platform, os, arch, tsAutoLogin, tsLoginPaused, engine: { state, backend, profileId, profileName, ssid, channel } | null,
 clientCount, rc32Count, battery: { pct, charging, tempC } | null, location: { lat, lon, accM, at } | null, configRev,
-enrolledAt, notes }`
+enrolledAt, notes, profiles: [{ id, name, fromSet }], activeProfileId, configSet: { id, name, choosesProfile } | null,
+auto24 }`
+
+`profiles` and `activeProfileId` come from the device's latest stored configuration; `fromSet`: the profile is its
+configuration set's (global), not the device's own (local). `configSet` is the set the device follows;
+`choosesProfile`: the set, or an open schedule of it, decides the profile in use, so one picked on the device would be
+put back. `auto24`: the device takes an automatic 2.4 GHz channel (cap `radio.auto24`).
 
 `platform`: `"android"` (a phone, the SegAP app) or `"openwrt"` (a router, segapd), set at enrollment only (a
 `hello` never changes it: it decides who may get Tailscale keys); `os` and `arch` (routers: e.g. "OpenWrt 22.03.4
@@ -385,7 +391,8 @@ How the server reaches a unit for a signed call (`services/routing.ts`):
 3. otherwise through the tunnel of a **via unit**: the nearest unit above it in the clients tree that is the board on a
    connected agent's USB, paired, reporting `caps.mgmt.tunnel`, through an agent with the capabilities `node.sign` and
    `node.tunnel` (the destination is the unit's address as listed); or, to manage up the tree, a station of the unit
-   that is such a board (the destination is that station's uplink gateway, its clients entry's `gw`);
+   that is such a board (the destination is that station's uplink gateway, its clients entry's `gw`); or a station
+   beside it on the same access point; or, for a mesh point, any gateway of its mesh (one /24), whichever it uses;
 4. otherwise directly anyway (the phone answers why not).
 
 A direct call the agent refused or could not open (`forbidden`, `unavailable`: nothing reached the unit) is sent once
@@ -734,6 +741,9 @@ section 5.
   set, the device's configuration or its set changes, or **Sync now**. A device that follows no set any more keeps the
   set's profiles and networks as its own (new `g<n>`/`p<n>` ids). `defaults.tsAutoLogin` sets the device's
   automatic Tailscale login.
+- **Slow devices**: a save, rollback, *Sync now* or change of who follows a set waits up to 10 s for each device.
+  One that has not answered by then is in the answer as `result: "running"`: its push goes on by itself, and its
+  state shows the result.
 - **Device configurations:** `PUT /devices/:id/config` and its rollback go through the same merge: the set's items
   stay as the set has them (400 when the result has a problem).
 - **Schedules:** checked every minute in their time zone; at an edge the set's devices get `hotspot.start` /

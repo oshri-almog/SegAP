@@ -6,9 +6,7 @@ package apply
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,11 +67,26 @@ type Report struct {
 	Warnings         []string `json:"warnings,omitempty"`
 }
 
+// Cause is why a plan is applied: only the user's changes are guarded by a checkpoint, and a backend may treat its
+// own follow-ups (an uplink that moved) differently from them.
+type Cause string
+
+const (
+	CauseStart   Cause = "start"   // the saved config, from a stopped state
+	CauseApply   Cause = "apply"   // a changed config (Checkpoint ran before it, with its settings)
+	CauseRestore Cause = "restore" // the config before a change that failed or was undone (Restore ran before it)
+	CauseUpdate  Cause = "update"  // the running config again: an uplink, a radio, a board or a node changed
+)
+
 // Engine applies plans.
 type Engine struct {
 	Sys   system.System
 	Paths Paths
 	Logf  func(format string, a ...any)
+	// OS is what the steps do on this kind of device (backend.go); nil: OpenWrt.
+	OS Backend
+	// Cause is why the plan at hand is applied (the controller sets it before Apply).
+	Cause Cause
 
 	applied   *render.Plan // nil: unknown (after a reboot or a failure): the next apply looks at the router
 	leaseFile string
@@ -82,10 +95,9 @@ type Engine struct {
 	// ones, still up for a moment, must not be attached to the new bridges).
 	quietUntil time.Time
 	savedState string
-	// The access policy's client sets (acl.go): their addresses as last put in place, and the files written.
+	// The access policy's client sets (acl.go): their addresses as last put in place.
 	aclSig   string
 	aclAddrs map[string][]string
-	aclFiles map[string]string
 
 	// WifiWait is how long an apply waits for hostapd to run every access point of the radios it reloaded
 	// (checkWifi); Now and Sleep are its clock (tests).
@@ -96,7 +108,7 @@ type Engine struct {
 
 // NewEngine makes an engine and loads the applied plan of a previous run (if the router wasn't rebooted since).
 func NewEngine(s system.System, p Paths, logf func(string, ...any)) *Engine {
-	e := &Engine{Sys: s, Paths: p, Logf: logf, leaseFile: p.LeaseFile, WifiWait: 30 * time.Second, Now: time.Now, Sleep: time.Sleep}
+	e := &Engine{Sys: s, Paths: p, Logf: logf, leaseFile: p.LeaseFile, WifiWait: DefaultWifiWait, Now: time.Now, Sleep: time.Sleep}
 	if e.Logf == nil {
 		e.Logf = func(string, ...any) {}
 	}
@@ -144,8 +156,22 @@ func (e *Engine) saveState() {
 	e.savedState = string(data)
 }
 
-// run executes argv; an error whose text contains one of ok is not an error (the thing is already as wanted).
-func (e *Engine) run(ok []string, argv ...string) error {
+// backend is the engine's OS.
+func (e *Engine) backend() Backend {
+	if e.OS == nil {
+		e.OS = &OpenWrt{Sys: e.Sys}
+	}
+	return e.OS
+}
+
+// LeaseFile is the dnsmasq leases file the anti-spoof sets follow.
+func (e *Engine) LeaseFile() string { return e.leaseFile }
+
+// Hold makes EnsurePorts wait for d: the backend restarted an access point, whose old ports are still there.
+func (e *Engine) Hold(d time.Duration) { e.quietUntil = time.Now().Add(d) }
+
+// Run executes argv; an error whose text contains one of ok is not an error (the thing is already as wanted).
+func (e *Engine) Run(ok []string, argv ...string) error {
 	err := e.Sys.Exec(argv...)
 	if err == nil {
 		return nil
@@ -158,7 +184,8 @@ func (e *Engine) run(ok []string, argv ...string) error {
 	return err
 }
 
-func (e *Engine) write(p, value string) error {
+// Write writes a setting under /proc or /sys; a kernel without IPv6 is fine.
+func (e *Engine) Write(p, value string) error {
 	err := e.Sys.WriteFile(p, []byte(value))
 	if err != nil && strings.HasPrefix(p, "/proc/sys/net/ipv6/") && system.IsNotExist(err) {
 		return nil // no IPv6 in this kernel
@@ -205,6 +232,10 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 	if observed {
 		prev = e.observe(n)
 	}
+	os := e.backend()
+	if err := os.Before(e, prev, n); err != nil {
+		return rep, err
+	}
 
 	// 0. Routing between interfaces (on by default in OpenWrt and on GL).
 	if len(n.Bridges) > 0 {
@@ -224,7 +255,7 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 	newBridge := map[string]bool{}
 	for _, b := range n.Bridges {
 		pb, had := prevBr[b.Name]
-		if had && pb.Addr == b.Addr {
+		if had && pb.Addr == b.Addr && pb.ProxyArp == b.ProxyArp {
 			continue
 		}
 		rep.Changed = true
@@ -234,6 +265,11 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 		if err := e.bridgeUp(b, pb.Addr, had); err != nil {
 			return rep, err
 		}
+		if b.ProxyArp || pb.ProxyArp {
+			if err := e.Write("/proc/sys/net/ipv4/conf/"+b.Name+"/proxy_arp_pvlan", b01(b.ProxyArp)); err != nil {
+				return rep, err
+			}
+		}
 	}
 
 	// 2. VLAN ports whose group is gone or changed (a network was deleted, so VLAN ids moved) leave their bridge
@@ -242,62 +278,17 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 		return rep, err
 	}
 
-	// 3. DHCP: the dnsmasq drop-in, then a restart (dnsmasq reads its conf-dir only at start).
-	if prev.DnsmasqPath != n.DnsmasqPath || prev.Dnsmasq != n.Dnsmasq {
-		rep.Changed = true
-		if prev.DnsmasqPath != "" && prev.DnsmasqPath != n.DnsmasqPath {
-			if err := e.Sys.Remove(prev.DnsmasqPath); err != nil {
-				return rep, err
-			}
-		}
-		var err error
-		if n.Dnsmasq == "" {
-			err = e.Sys.Remove(n.DnsmasqPath)
-		} else {
-			err = e.Sys.WriteFile(n.DnsmasqPath, []byte(n.Dnsmasq))
-		}
-		if err != nil {
-			return rep, err
-		}
-		if err := e.Sys.Exec("/etc/init.d/dnsmasq", "restart"); err != nil {
-			return rep, err
-		}
-		rep.DnsmasqRestarted = true
-	}
-
-	// 4. Firewall zones, rules and forwardings: only SegAP's sections, then fw4 reload (no ifup, unlike netifd). The
-	// access policy's client sets get their files first: fw4 reads them at its reload.
-	aclAddrs := e.aclAddresses(n)
-	if err := e.writeAclFiles(n, aclAddrs); err != nil {
+	// 3. DHCP.
+	if err := os.DHCP(e, prev, n, rep); err != nil {
 		return rep, err
 	}
-	if prev.FirewallCanon() != n.FirewallCanon() || (dirty && len(n.Firewall) > 0) {
-		rep.Changed = true
-		var b strings.Builder
-		for _, name := range ownSections(e.uciNow("firewall")) {
-			b.WriteString("delete firewall." + name + "\n")
-		}
-		for _, s := range n.Firewall {
-			for _, l := range s.Lines() {
-				b.WriteString(l + "\n")
-			}
-		}
-		b.WriteString("commit firewall\n")
-		if err := e.uciBatch(b.String()); err != nil {
-			return rep, err
-		}
-		if err := e.Sys.Exec("fw4", "reload"); err != nil {
-			return rep, err
-		}
-		rep.FirewallReloaded = true
-	} else if aclSig(aclAddrs) != e.aclSig {
-		// No reload (which reads the files): the client sets change in place.
-		if err := e.aclLive(n, aclAddrs); err != nil {
-			return rep, err
-		}
+
+	// 4. Firewall zones, rules and forwardings, with the access policy's client sets.
+	aclAddrs := e.aclAddresses(n)
+	if err := os.Firewall(e, prev, n, aclAddrs, dirty, rep); err != nil {
+		return rep, err
 	}
 	e.aclSig, e.aclAddrs = aclSig(aclAddrs), aclAddrs
-	e.removeStaleAclFiles(n)
 
 	// 5. SegAP's own nft table (anti-spoof, MSS, no way to the LAN). fw4 reload leaves other tables alone.
 	if observed || prev.Nft != n.Nft {
@@ -307,45 +298,14 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 		}
 	}
 
-	// 6. Wi-Fi: the segap_* sections (and radio options), then `wifi reload` of the radios whose part changed.
-	var changed []string
-	radios := union(prev.Radios(), n.Radios())
-	for _, r := range radios {
-		if prev.RadioCanon(r) != n.RadioCanon(r) || dirty {
-			changed = append(changed, r)
-		}
-	}
+	// 6. Wi-Fi.
 	// `segapd hotplug` attaches the ports hostapd creates from now on: it must know the new groups first.
 	if err := e.writePorts(n); err != nil {
 		return rep, err
 	}
-	reloaded := map[string]bool{}
-	if len(changed) > 0 {
-		rep.Changed = true
-		if err := e.wireless(n); err != nil {
-			return rep, err
-		}
-		e.quietUntil = time.Now().Add(10 * time.Second)
-		shared := map[string]bool{}
-		for _, b := range append(append([]render.BandAP{}, prev.Bands...), n.Bands...) {
-			if b.Shared {
-				shared[b.Radio] = true
-			}
-		}
-		failedBefore := e.hostapdFailures()
-		for _, r := range changed {
-			if err := e.Sys.Exec("wifi", "reload", r); err != nil {
-				return rep, err
-			}
-			rep.ReloadedRadios = append(rep.ReloadedRadios, r)
-			reloaded[r] = true
-			if shared[r] {
-				rep.Warnings = append(rep.Warnings, "Reloading "+r+" briefly drops the router's Wi-Fi uplink on it")
-			}
-		}
-		if err := e.checkWifi(rep.ReloadedRadios, failedBefore); err != nil {
-			return rep, err
-		}
+	reloaded, err := os.Wifi(e, prev, n, dirty, rep)
+	if err != nil {
+		return rep, err
 	}
 
 	// 6b. Ports of radios that were not reloaded, with new settings (or a new bridge). A reloaded radio's ports
@@ -370,37 +330,12 @@ func (e *Engine) apply(n *render.Plan, dirty bool) (*Report, error) {
 	for _, b := range prev.Bridges {
 		if !want[b.Name] {
 			rep.Changed = true
-			if err := e.run([]string{"Cannot find device"}, "ip", "link", "del", b.Name); err != nil {
+			if err := e.Run([]string{"Cannot find device"}, "ip", "link", "del", b.Name); err != nil {
 				return rep, err
 			}
 		}
 	}
-	return rep, nil
-}
-
-func union(a, b []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, x := range append(append([]string{}, a...), b...) {
-		if !seen[x] {
-			seen[x] = true
-			out = append(out, x)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// uciBatch runs uci batch with SegAP's own save dir (uci -t): LuCI's uncommitted changes in /tmp/.uci are never
-// committed by SegAP, and a failed batch leaves nothing behind for the next one.
-func (e *Engine) uciBatch(text string) error {
-	if err := e.Sys.MkdirAll(e.Paths.UCISaveDir); err != nil {
-		return err
-	}
-	for _, cfg := range []string{"wireless", "firewall"} {
-		_ = e.Sys.Remove(path.Join(e.Paths.UCISaveDir, cfg))
-	}
-	return e.Sys.ExecInput(text, "uci", "-t", e.Paths.UCISaveDir, "batch")
+	return rep, os.After(e, n, rep)
 }
 
 // bridgeUp creates the bridge (or moves its address): IPv6 off as on Android, gateway address, link up.
@@ -411,7 +346,7 @@ func (e *Engine) bridgeUp(b render.Bridge, oldAddr string, had bool) error {
 		if b.MAC != "" {
 			argv = append(argv, "address", b.MAC)
 		}
-		if err := e.run([]string{"File exists"}, append(argv, "type", "bridge")...); err != nil {
+		if err := e.Run([]string{"File exists"}, append(argv, "type", "bridge")...); err != nil {
 			return err
 		}
 		created = true
@@ -420,17 +355,17 @@ func (e *Engine) bridgeUp(b render.Bridge, oldAddr string, had bool) error {
 			return err
 		}
 	}
-	if err := e.write("/proc/sys/net/ipv6/conf/"+b.Name+"/disable_ipv6", "1"); err != nil {
+	if err := e.Write("/proc/sys/net/ipv6/conf/"+b.Name+"/disable_ipv6", "1"); err != nil {
 		return err
 	}
 	// No ICMP redirects: they are sent before the firewall drops a forward between two devices of one network,
 	// and would tell a device to talk to the other directly (Android's send_redirects=0).
-	if err := e.write("/proc/sys/net/ipv4/conf/"+b.Name+"/send_redirects", "0"); err != nil {
+	if err := e.Write("/proc/sys/net/ipv4/conf/"+b.Name+"/send_redirects", "0"); err != nil {
 		return err
 	}
 	switch {
 	case had && oldAddr != "" && oldAddr != "?":
-		if err := e.run([]string{"Cannot assign"}, "ip", "addr", "del", oldAddr, "dev", b.Name); err != nil {
+		if err := e.Run([]string{"Cannot assign"}, "ip", "addr", "del", oldAddr, "dev", b.Name); err != nil {
 			return err
 		}
 	case !created:
@@ -511,7 +446,7 @@ func (e *Engine) detachPorts(prev, n *render.Plan) error {
 	have := e.presentDevs()
 	for _, name := range todo {
 		if have[name] {
-			if err := e.run([]string{"Cannot find device"}, "ip", "link", "set", "dev", name, "nomaster"); err != nil {
+			if err := e.Run([]string{"Cannot find device"}, "ip", "link", "set", "dev", name, "nomaster"); err != nil {
 				return err
 			}
 		}
@@ -591,265 +526,6 @@ func (e *Engine) EnsurePorts() {
 	}
 }
 
-// uciNow is a UCI config as it is now.
-func (e *Engine) uciNow(cfg string) []*system.UCISection {
-	out, err := e.Sys.Query("uci", "-q", "show", cfg)
-	if err != nil {
-		return nil
-	}
-	return system.ParseUCIShow(out)
-}
-
-// ownSections are the names of SegAP's sections among secs.
-func ownSections(secs []*system.UCISection) []string {
-	var names []string
-	for _, s := range secs {
-		if strings.HasPrefix(s.Name, "segap_") {
-			names = append(names, s.Name)
-		}
-	}
-	return names
-}
-
-// radioValues are the wifi-devices' option values now (radio -> option -> value).
-func radioValues(secs []*system.UCISection) map[string]map[string]string {
-	out := map[string]map[string]string{}
-	for _, s := range secs {
-		if s.Type != "wifi-device" {
-			continue
-		}
-		m := map[string]string{}
-		for _, name := range render.RadioOptionNames {
-			m[name] = s.Get(name)
-		}
-		out[s.Name] = m
-	}
-	return out
-}
-
-// radioLine is the batch line for a radio option, "" when there is nothing to do (uci fails on deleting an
-// option that isn't there).
-func radioLine(o render.RadioOpt, now map[string]map[string]string) string {
-	if o.Value == "" && now[o.Radio][o.Option] == "" {
-		return ""
-	}
-	return o.Line()
-}
-
-// wireless rewrites every segap_* wireless section and the radio options in one batch. Radios SegAP no longer
-// manages get their own settings back.
-func (e *Engine) wireless(n *render.Plan) error {
-	orig := e.loadRadioOrig()
-	managed := map[string]bool{}
-	for r, s := range n.RadioOrig {
-		managed[r] = true
-		if _, ok := orig[r]; !ok {
-			orig[r] = s
-		}
-	}
-	secs := e.uciNow("wireless")
-	now := radioValues(secs)
-	var b strings.Builder
-	for _, name := range ownSections(secs) {
-		b.WriteString("delete wireless." + name + "\n")
-	}
-	for _, s := range n.Wireless {
-		for _, l := range s.Lines() {
-			b.WriteString(l + "\n")
-		}
-	}
-	for _, o := range n.RadioOpts {
-		if l := radioLine(o, now); l != "" {
-			b.WriteString(l + "\n")
-		}
-	}
-	var restored []string
-	for _, r := range sortedKeys(orig) {
-		if managed[r] {
-			continue
-		}
-		for _, l := range restoreLines(r, orig[r], now) {
-			b.WriteString(l + "\n")
-		}
-		restored = append(restored, r)
-	}
-	b.WriteString("commit wireless\n")
-	// The originals go to flash before the radio is changed, so a crash can't lose them.
-	gone := map[string]bool{}
-	for _, r := range restored {
-		delete(orig, r)
-		gone[r] = true
-	}
-	if err := e.saveRadioOrig(orig); err != nil {
-		return err
-	}
-	if err := e.uciBatch(b.String()); err != nil {
-		return err
-	}
-	if len(gone) > 0 {
-		return e.restoreRadioOrder(gone)
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------- the radios' option order
-
-// UCI's `set` of a changed value moves the option to the end of its section. NoteRadioOrder keeps the option order
-// of each radio SegAP is about to manage (before its first change: not in radio-orig.json yet), so that giving the
-// radio back puts its options back in that order and `uci show wireless` is as before, byte for byte. The controller
-// calls it before an apply (the golden commands.sh, an apply on a router where SegAP isn't set up, stays as it is).
-func (e *Engine) NoteRadioOrder(n *render.Plan) {
-	if len(n.RadioOrig) == 0 || e.Paths.RadioOrderFile == "" {
-		return
-	}
-	known := e.loadRadioOrig()
-	order := e.loadRadioOrder()
-	var secs []*system.UCISection
-	changed := false
-	for _, r := range sortedKeys(n.RadioOrig) {
-		if _, ok := known[r]; ok {
-			continue
-		}
-		if _, ok := order[r]; ok {
-			continue
-		}
-		if secs == nil {
-			secs = e.uciNow("wireless")
-		}
-		for _, s := range secs {
-			if s.Name == r && s.Type == "wifi-device" {
-				order[r] = append([]string{}, s.Order...)
-				changed = true
-			}
-		}
-	}
-	if changed {
-		data, _ := json.Marshal(order)
-		if err := e.Sys.WriteFile(e.Paths.RadioOrderFile, append(data, '\n')); err != nil {
-			e.Logf("can't save the radios' option order: %v", err)
-		}
-	}
-}
-
-func (e *Engine) loadRadioOrder() map[string][]string {
-	m := map[string][]string{}
-	if data, err := e.Sys.ReadFile(e.Paths.RadioOrderFile); err == nil {
-		_ = json.Unmarshal(data, &m)
-	}
-	return m
-}
-
-// restoreRadioOrder puts the saved radios' options (those in only; nil: every saved radio) back in their order:
-// from the first option out of place on, each is deleted and set again (so it goes to the end), with the value UCI
-// holds now. Their saved order is then forgotten.
-func (e *Engine) restoreRadioOrder(only map[string]bool) error {
-	order := e.loadRadioOrder()
-	if len(order) == 0 {
-		return nil
-	}
-	var b strings.Builder
-	for _, s := range e.uciNow("wireless") {
-		want, ok := order[s.Name]
-		if !ok || s.Type != "wifi-device" || (only != nil && !only[s.Name]) {
-			continue
-		}
-		var target []string
-		seen := map[string]bool{}
-		for _, o := range want {
-			if _, has := s.Opts[o]; has && !seen[o] {
-				target, seen[o] = append(target, o), true
-			}
-		}
-		for _, o := range s.Order {
-			if !seen[o] {
-				target = append(target, o)
-			}
-		}
-		from := len(target)
-		for i, o := range target {
-			if i >= len(s.Order) || s.Order[i] != o {
-				from = i
-				break
-			}
-		}
-		for _, o := range target[from:] {
-			path := "wireless." + s.Name + "." + o
-			b.WriteString("delete " + path + "\n")
-			if vals := s.Opts[o]; len(vals) > 1 {
-				for _, v := range vals {
-					b.WriteString("add_list " + path + "=" + render.Quote(v) + "\n")
-				}
-			} else {
-				b.WriteString("set " + path + "=" + render.Quote(s.Get(o)) + "\n")
-			}
-		}
-	}
-	if b.Len() > 0 {
-		b.WriteString("commit wireless\n")
-		if err := e.uciBatch(b.String()); err != nil {
-			return err
-		}
-	}
-	for r := range order {
-		if only == nil || only[r] {
-			delete(order, r)
-		}
-	}
-	if len(order) == 0 {
-		return e.Sys.Remove(e.Paths.RadioOrderFile)
-	}
-	data, _ := json.Marshal(order)
-	return e.Sys.WriteFile(e.Paths.RadioOrderFile, append(data, '\n'))
-}
-
-func restoreLines(radio string, s render.RadioSettings, now map[string]map[string]string) []string {
-	var out []string
-	for _, name := range render.RadioOptionNames {
-		if l := radioLine(render.RadioOpt{Radio: radio, Option: name, Value: s.Get(name)}, now); l != "" {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
-func sortedKeys(m map[string]render.RadioSettings) []string {
-	var out []string
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// LoadRadioOrig reads the saved radio settings.
-func LoadRadioOrig(s system.System, file string) map[string]render.RadioSettings {
-	m := map[string]render.RadioSettings{}
-	if data, err := s.ReadFile(file); err == nil {
-		_ = json.Unmarshal(data, &m)
-	}
-	return m
-}
-
-func (e *Engine) loadRadioOrig() map[string]render.RadioSettings {
-	return LoadRadioOrig(e.Sys, e.Paths.RadioOrigFile)
-}
-
-func (e *Engine) saveRadioOrig(m map[string]render.RadioSettings) error {
-	old, _ := e.Sys.ReadFile(e.Paths.RadioOrigFile)
-	if len(m) == 0 {
-		if old != nil {
-			return e.Sys.Remove(e.Paths.RadioOrigFile)
-		}
-		return nil
-	}
-	data, _ := json.MarshalIndent(m, "", "  ")
-	data = append(data, '\n')
-	if string(old) == string(data) {
-		return nil
-	}
-	return e.Sys.WriteFile(e.Paths.RadioOrigFile, data)
-}
-
 func ruleKey(r render.Rule) string { return strings.Join(r.Args(), " ") }
 
 func (e *Engine) syncRules(prev, n *render.Plan, rep *Report) error {
@@ -863,7 +539,7 @@ func (e *Engine) syncRules(prev, n *render.Plan, rep *Report) error {
 		if !want[ruleKey(r)] {
 			rep.Changed = true
 			argv := append([]string{"ip", "rule", "del"}, r.Args()...)
-			if err := e.run([]string{"No such file"}, argv...); err != nil {
+			if err := e.Run([]string{"No such file"}, argv...); err != nil {
 				return err
 			}
 		}
@@ -872,12 +548,46 @@ func (e *Engine) syncRules(prev, n *render.Plan, rep *Report) error {
 		if !had[ruleKey(r)] {
 			rep.Changed = true
 			argv := append([]string{"ip", "rule", "add"}, r.Args()...)
-			if err := e.run([]string{"File exists"}, argv...); err != nil {
+			if err := e.Run([]string{"File exists"}, argv...); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// EnsureRules puts back the plan's ip rules something deleted. (A Linux backend calls it: NetworkManager and VPNs
+// change rules there. Nothing on a router does, and the command costs on a small one.)
+func (e *Engine) EnsureRules() {
+	if e.applied == nil || len(e.applied.Rules) == 0 {
+		return
+	}
+	out, err := e.Sys.Query("ip", "-4", "rule", "show")
+	if err != nil {
+		return
+	}
+	have := map[string]bool{}
+	for _, r := range system.ParseIPRules(out) {
+		have[ruleKey(render.Rule{Pref: r.Pref, To: r.To, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress})] = true
+	}
+	for _, r := range e.applied.Rules {
+		if have[ruleKey(r)] {
+			continue
+		}
+		e.Logf("ip rule %d is gone: adding it again", r.Pref)
+		if err := e.Run([]string{"File exists"}, append([]string{"ip", "rule", "add"}, r.Args()...)...); err != nil {
+			e.Logf("ip rule: %v", err)
+		}
+	}
+}
+
+// FlushConnections drops the tracked connections from ip. OpenWrt's kernel flushes an address's connections when it
+// is written to /proc/net/nf_conntrack; elsewhere conntrack(8) does it.
+func (e *Engine) FlushConnections(ip string) error {
+	if e.backend().Name() == "openwrt" && e.Sys.WriteFile("/proc/net/nf_conntrack", []byte(ip)) == nil {
+		return nil
+	}
+	return e.Run([]string{"0 flow entries"}, "conntrack", "-D", "-s", ip)
 }
 
 func routeOf(p *render.Plan, table int) *render.Route {
@@ -989,7 +699,7 @@ func (e *Engine) loadNft(n *render.Plan, mayExist bool) error {
 		if !mayExist {
 			return nil
 		}
-		return e.run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap")
+		return e.Run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap")
 	}
 	elems := e.leaseElems(n)
 	text := n.Nft
@@ -1005,7 +715,7 @@ func (e *Engine) loadNft(n *render.Plan, mayExist bool) error {
 		return err
 	}
 	e.leasesSig = leaseSig(elems)
-	return nil
+	return e.backend().Leases(e, n, elems)
 }
 
 // SyncLeases puts the current DHCP leases in the anti-spoof sets, and the access policy's client sets, when they
@@ -1040,7 +750,15 @@ func (e *Engine) syncAntiSpoof(p *render.Plan, force bool) error {
 		return err
 	}
 	e.leasesSig = sig
-	return nil
+	return e.backend().Leases(e, p, elems)
+}
+
+// ReloadNft loads SegAP's table again, with the leases of now in its sets.
+func (e *Engine) ReloadNft() error {
+	if e.applied == nil || e.applied.Nft == "" {
+		return nil
+	}
+	return e.loadNft(e.applied, false)
 }
 
 // EnsureNft reloads SegAP's table if something removed it (a `fw4 restart`, a `nft flush ruleset`).
@@ -1065,49 +783,7 @@ func (e *Engine) EnsureNft() {
 // only what differs and leftovers are removed.
 func (e *Engine) observe(n *render.Plan) *render.Plan {
 	p := &render.Plan{Nft: "\x00unknown"}
-	if out, err := e.Sys.Query("uci", "-q", "show", "wireless"); err == nil {
-		secs := system.ParseUCIShow(out)
-		device := map[string]string{}
-		for _, s := range secs {
-			if s.Type == "wifi-iface" {
-				device[s.Name] = s.Get("device")
-			}
-		}
-		orig := e.loadRadioOrig()
-		managed := map[string]bool{}
-		for r := range orig {
-			managed[r] = true
-		}
-		for r := range n.RadioOrig {
-			managed[r] = true
-		}
-		for _, s := range secs {
-			switch {
-			case strings.HasPrefix(s.Name, "segap_"):
-				sec := s.Section()
-				if s.Type == "wifi-iface" {
-					sec.Radio = s.Get("device")
-				} else {
-					sec.Radio = device[s.Get("iface")]
-				}
-				p.Wireless = append(p.Wireless, sec)
-			case s.Type == "wifi-device" && managed[s.Name]:
-				for _, name := range render.RadioOptionNames {
-					p.RadioOpts = append(p.RadioOpts, render.RadioOpt{Radio: s.Name, Option: name, Value: s.Get(name)})
-				}
-			}
-		}
-	}
-	if out, err := e.Sys.Query("uci", "-q", "show", "firewall"); err == nil {
-		for _, s := range system.ParseUCIShow(out) {
-			if strings.HasPrefix(s.Name, "segap_") {
-				p.Firewall = append(p.Firewall, s.Section())
-			}
-		}
-	}
-	if data, err := e.Sys.ReadFile(n.DnsmasqPath); err == nil {
-		p.DnsmasqPath, p.Dnsmasq = n.DnsmasqPath, string(data)
-	}
+	e.backend().Observe(e, n, p)
 	devs, _ := e.Sys.ListDir("/sys/class/net")
 	for _, d := range devs {
 		if strings.HasPrefix(d, "br-sg") {
@@ -1128,7 +804,8 @@ func (e *Engine) observe(n *render.Plan) *render.Plan {
 func ownRule(r system.IPRule) bool {
 	inRange := (r.Pref >= render.MainPrefFirst && r.Pref <= render.MainPrefLast) || (r.Pref >= render.PrefFirst && r.Pref <= render.PrefLast)
 	local := r.Pref >= render.LocalPrefFirst && r.Pref <= render.LocalPrefLast && r.Iif == "" && r.To != "" && r.Table == "main"
-	return local || (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
+	link := r.Pref == render.TsUsbPref && r.Iif != "" && r.To == render.TsTailnet && r.Table == render.TsMainTable
+	return local || link || render.OwnMainRule(r.Pref, r.Iif) || (inRange && strings.HasPrefix(r.Iif, "br-sg")) || render.OwnTsRule(r.Pref, r.Iif)
 }
 
 // ownTable: a pinned group's table (the Tailscale nodes' exit tables belong to the package ts, which sets their
@@ -1163,6 +840,7 @@ func (e *Engine) usedTables() []int {
 // Stop removes everything SegAP created, from what the router holds (so it works after a crash or reboot, and
 // without the daemon), and gives the radios their own settings back.
 func (e *Engine) Stop() error {
+	os := e.backend()
 	var errs []string
 	fail := func(err error) {
 		if err != nil {
@@ -1171,66 +849,13 @@ func (e *Engine) Stop() error {
 	}
 
 	// Wi-Fi first: no new devices.
-	radios := map[string]bool{}
-	if out, err := e.Sys.Query("uci", "-q", "show", "wireless"); err == nil {
-		secs := system.ParseUCIShow(out)
-		device := map[string]string{}
-		for _, s := range secs {
-			if s.Type == "wifi-iface" {
-				device[s.Name] = s.Get("device")
-			}
-		}
-		var b strings.Builder
-		for _, s := range secs {
-			if !strings.HasPrefix(s.Name, "segap_") {
-				continue
-			}
-			b.WriteString("delete wireless." + s.Name + "\n")
-			r := s.Get("device")
-			if s.Type != "wifi-iface" {
-				r = device[s.Get("iface")]
-			}
-			if r != "" {
-				radios[r] = true
-			}
-		}
-		orig := e.loadRadioOrig()
-		now := radioValues(secs)
-		for _, r := range sortedKeys(orig) {
-			if _, ok := now[r]; !ok {
-				continue // the radio is gone
-			}
-			for _, l := range restoreLines(r, orig[r], now) {
-				b.WriteString(l + "\n")
-			}
-			radios[r] = true
-		}
-		if b.Len() > 0 {
-			b.WriteString("commit wireless\n")
-			if err := e.uciBatch(b.String()); err != nil {
-				fail(err)
-			} else {
-				fail(e.saveRadioOrig(nil))
-				fail(e.restoreRadioOrder(nil))
-				var names []string
-				for r := range radios {
-					names = append(names, r)
-				}
-				sort.Strings(names)
-				for _, r := range names {
-					fail(e.Sys.Exec("wifi", "reload", r))
-				}
-			}
-		}
-	} else {
-		e.Logf("no wireless config (%v)", err) // a router without Wi-Fi: nothing of SegAP's there
-	}
+	fail(os.StopWifi(e))
 
 	// Bridges (their ports are gone with the Wi-Fi).
 	devs, _ := e.Sys.ListDir("/sys/class/net")
 	for _, d := range devs {
 		if strings.HasPrefix(d, "br-sg") {
-			fail(e.run([]string{"Cannot find device"}, "ip", "link", "del", d))
+			fail(e.Run([]string{"Cannot find device"}, "ip", "link", "del", d))
 		}
 	}
 
@@ -1239,7 +864,7 @@ func (e *Engine) Stop() error {
 		for _, r := range system.ParseIPRules(out) {
 			if ownRule(r) {
 				argv := append([]string{"ip", "rule", "del"}, render.Rule{Pref: r.Pref, To: r.To, Iif: r.Iif, Table: r.Table, Suppress: r.Suppress}.Args()...)
-				fail(e.run([]string{"No such file"}, argv...))
+				fail(e.Run([]string{"No such file"}, argv...))
 			}
 		}
 	}
@@ -1248,207 +873,28 @@ func (e *Engine) Stop() error {
 	}
 
 	// DHCP.
-	removed := false
-	for _, f := range e.dnsmasqFiles() {
-		if _, err := e.Sys.ReadFile(f); err == nil {
-			fail(e.Sys.Remove(f))
-			removed = true
-		}
-	}
-	if removed {
-		fail(e.Sys.Exec("/etc/init.d/dnsmasq", "restart"))
-	}
+	fail(os.StopDHCP(e))
 
 	// Firewall.
-	if names := ownSections(e.uciNow("firewall")); len(names) > 0 {
-		var b strings.Builder
-		for _, n := range names {
-			b.WriteString("delete firewall." + n + "\n")
-		}
-		b.WriteString("commit firewall\n")
-		if err := e.uciBatch(b.String()); err != nil {
-			fail(err)
-		} else {
-			fail(e.Sys.Exec("fw4", "reload"))
-		}
-	}
+	fail(os.StopFirewall(e))
 
 	// Own nft table.
 	if out, err := e.Sys.Query("nft", "list", "tables"); err != nil || strings.Contains(out, "inet segap") {
-		fail(e.run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap"))
+		fail(e.Run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap"))
 	}
 	_ = e.Sys.Remove(e.Paths.NftFile)
 	_ = e.Sys.Remove(e.Paths.PortsFile)
 	_ = e.Sys.Remove(e.Paths.StateFile)
-	// The access policy's client sets' files (their fw4 sections went with the others).
-	if names, err := e.Sys.ListDir(render.AclDir); err == nil {
-		for _, name := range names {
-			_ = e.Sys.Remove(render.AclDir + "/" + name)
-		}
-	}
-	_ = e.Sys.Remove(render.AclDir)
+	fail(os.StopLast(e))
 	if len(errs) == 0 {
 		_ = e.Sys.Remove(e.Paths.DirtyFile)
 	}
 	e.savedState = ""
 	e.applied = &render.Plan{}
 	e.leasesSig = ""
-	e.aclSig, e.aclAddrs, e.aclFiles = "", nil, nil
+	e.aclSig, e.aclAddrs = "", nil
 	if len(errs) > 0 {
 		return fmt.Errorf("stop: %s", strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-// dnsmasqFiles are the places SegAP's drop-in may be.
-func (e *Engine) dnsmasqFiles() []string {
-	files := []string{"/tmp/dnsmasq.d/segap.conf"}
-	add := func(f string) {
-		for _, x := range files {
-			if x == f {
-				return
-			}
-		}
-		files = append(files, f)
-	}
-	if e.applied != nil && e.applied.DnsmasqPath != "" {
-		add(e.applied.DnsmasqPath)
-	}
-	add(path.Join(system.DnsmasqInfo(e.Sys).ConfDir, "segap.conf"))
-	return files
-}
-
-// checkWifi waits until hostapd runs every access point of the radios just reloaded, the router's own and SegAP's.
-// On a driver that can't add SegAP's network (ath11k on a GL-AXT1800, GL's kernel 5.4: "Could not set interface
-// segap-2g flags (UP): Resource busy") hostapd gives up on the whole radio, the router's own Wi-Fi on it too: the
-// apply then fails, and the controller brings the previous config back at once instead of after the rollback
-// timer. Fails at once when hostapd logs "Interface initialization failed" again (failedBefore: how often before
-// the reload), else after WifiWait. When the router can't say (no ubus), it doesn't hold the apply up.
-func (e *Engine) checkWifi(radios []string, failedBefore int) error {
-	if len(radios) == 0 {
-		return nil
-	}
-	now, sleep := e.Now, e.Sleep
-	if now == nil {
-		now = time.Now
-	}
-	if sleep == nil {
-		sleep = time.Sleep
-	}
-	wait := e.WifiWait
-	if wait <= 0 {
-		wait = 30 * time.Second
-	}
-	deadline := now().Add(wait)
-	for {
-		missing, err := e.wifiMissing(radios)
-		if err != nil {
-			e.Logf("wifi check: %v (not checked)", err)
-			return nil
-		}
-		if len(missing) == 0 {
-			return nil
-		}
-		failed := e.hostapdFailures() > failedBefore
-		if failed || !now().Before(deadline) {
-			why := e.hostapdErrors()
-			if why != "" {
-				why = " (hostapd: " + why + ")"
-			}
-			if strings.Contains(why, "Resource busy") {
-				for _, r := range radios {
-					if bi, err := strconv.Atoi(strings.TrimSpace(e.uciGet("wireless." + r + ".beacon_int"))); err == nil && bi < 100 {
-						why += fmt.Sprintf(". %s's beacon interval is %d: the driver may need 100 for a second network", r, bi)
-					}
-				}
-			}
-			return fmt.Errorf("the Wi-Fi of %s didn't come back: hostapd doesn't run %s%s", strings.Join(radios, ", "),
-				strings.Join(missing, ", "), why)
-		}
-		sleep(time.Second)
-	}
-}
-
-// wifiMissing are the enabled access points of radios that hostapd doesn't run (by ifname, or section when netifd
-// gave it none), from `ubus call network.wireless status` and `ubus list hostapd.*`.
-func (e *Engine) wifiMissing(radios []string) ([]string, error) {
-	out, err := e.Sys.Query("ubus", "call", "network.wireless", "status")
-	if err != nil {
-		return nil, err
-	}
-	var st map[string]struct {
-		Interfaces []struct {
-			Section string `json:"section"`
-			Ifname  string `json:"ifname"`
-			Config  struct {
-				Mode     string `json:"mode"`
-				Disabled bool   `json:"disabled"`
-			} `json:"config"`
-		} `json:"interfaces"`
-	}
-	if err := json.Unmarshal([]byte(out), &st); err != nil || len(st) == 0 {
-		return nil, errors.New("no wireless status")
-	}
-	list, err := e.Sys.Query("ubus", "list", "hostapd.*")
-	if err != nil {
-		list = ""
-	}
-	running := map[string]bool{}
-	for _, l := range strings.Fields(list) {
-		running[strings.TrimPrefix(l, "hostapd.")] = true
-	}
-	var missing []string
-	for _, r := range radios {
-		for _, i := range st[r].Interfaces {
-			if i.Config.Mode != "ap" || i.Config.Disabled {
-				continue
-			}
-			switch {
-			case i.Ifname == "":
-				missing = append(missing, i.Section)
-			case !running[i.Ifname]:
-				missing = append(missing, i.Ifname)
-			}
-		}
-	}
-	return missing, nil
-}
-
-// hostapdFailures is how often the system log says hostapd's "Interface initialization failed".
-func (e *Engine) hostapdFailures() int {
-	out, err := e.Sys.Query("logread")
-	if err != nil {
-		return 0
-	}
-	return strings.Count(out, "Interface initialization failed")
-}
-
-// hostapdErrors are hostapd's last error lines in the system log (for the failure message).
-func (e *Engine) hostapdErrors() string {
-	out, err := e.Sys.Query("logread")
-	if err != nil {
-		return ""
-	}
-	var errs []string
-	for _, l := range strings.Split(out, "\n") {
-		if !strings.Contains(l, "hostapd") || !strings.Contains(l, ".err ") {
-			continue
-		}
-		if _, msg, ok := strings.Cut(l, "hostapd: "); ok {
-			errs = append(errs, strings.TrimSpace(msg))
-		}
-	}
-	if len(errs) > 3 {
-		errs = errs[len(errs)-3:]
-	}
-	return strings.Join(errs, "; ")
-}
-
-// uciGet is one UCI value ("" when unset).
-func (e *Engine) uciGet(key string) string {
-	out, err := e.Sys.Query("uci", "-q", "get", key)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out)
 }

@@ -1,0 +1,525 @@
+# segapduser and segapmanaguser: design (28 Dec 2026)
+
+Read from source. No repository file was changed and no device was contacted.
+
+- `seg/` = `mh-pi-usbport/openwrt/segapd/internal/`
+- `srv/` = `mh-pi/server/`
+- `app/` = `MultiHotspot/app/src/main/java/com/oshri/multihotspot/`
+
+**[S]** means read in source or a manual page. **[U]** means unproven until it runs. The other statements are design choices.
+
+## 1. Result in short
+
+- **segapd runs as `segapduser`** with three network rights (NET_ADMIN, NET_RAW, NET_BIND_SERVICE). A small root helper does a fixed list of other things.
+- **The management server runs as `segapmanaguser`** with no special right. The MangoPi test already ran it that way under the name `segap-mgmt`.
+- **Both are real Linux accounts with their own passwords, but they open only SegAP.** They have no shell, no SSH and no sudo.
+- **There is no default password.** Each account is locked until a password is set on the board, on its web page, or by the management server.
+- **`segapduser` has one password for the web page and the USB console.**
+- **The app logs in with one new console command, `segap {…}`.** LAN/WAN/Off without a password, the HaLowRouter commands and the normal `login` prompt stay as they are.
+- **The management server stores only a hash, and only until the board has it.** The newest change wins, wherever it was made. The server never sets a password again by itself.
+
+**Smallest useful version:** the two accounts, `sudo segapd passwd`, the console login, and an app screen with status, start/stop, networks on/off, Wi-Fi password, Keep/Undo and logs. Server-set passwords come next.
+
+## 2. How the services run
+
+### 2.1 What each user gets
+
+| Unit | User | Rights |
+|---|---|---|
+| `segap.service` | `segapduser` | NET_ADMIN, NET_RAW, NET_BIND_SERVICE; groups `dialout` and `systemd-journal`; `NoNewPrivileges=yes`, `LimitNICE=+0` |
+| hostapd, dnsmasq, one Tailscale unit per network | `segapduser` | The same or fewer, with `/etc/segap`, `/var/lib/segap` and the helper's socket hidden (a Tailscale node keeps its own login folder) **[U]** |
+| `segap-root.service` (helper) | root | Fixed list, section 2.3 |
+| USB port units (boot, watch, console) | root | As being built now: configfs always belongs to root |
+| `segap-mgmt.service` and its Tailscale helper | `segapmanaguser` | None |
+
+### 2.2 What this protects, honestly
+
+- **Protected if segapd is broken into:** files of other users, root, kernel modules, systemd units, and the server's database and secret key.
+- **Not protected:** the network itself. The intruder can still redirect and read traffic, open the firewall, and read all Wi-Fi, board and Tailscale logins that SegAP holds. He could also set new passwords for the two accounts.
+- **Running as `segapduser` with today's code plus broad rights** would need SYS_ADMIN and DAC_OVERRIDE. That is root in practice, so the helper is needed.
+
+### 2.3 The root helper
+
+It is part of the same program (`segapd root-helper`) and listens on `/run/segap-root/helper.sock`. It accepts only root and `segapduser`, checked by the kernel's peer uid. It never takes a command line, file text, a path or a package file.
+
+| Action | Input |
+|---|---|
+| Password: state, check, set | One of the two names; section 3 |
+| USB port: set, keep, revert | The settings, checked by the existing code |
+| Give a radio or HaLow board to SegAP, or back | MAC or serial; the helper writes the NetworkManager and udev files itself |
+| Start, stop, kill, reset a unit | A name from a fixed list |
+| Tailscale node up or down | Network id; creates the namespace and starts the node's unit |
+| Reload a Wi-Fi adapter's driver; reset a hub port | Device, checked in sysfs |
+| Sockets with program names | None; the connection guard needs it |
+| `config.txt` line, reboot | None |
+| Upgrade | A version number; the helper downloads and checks the package itself |
+| Full teardown | None |
+
+The seam in the code is a second `system.System`, plus direct calls where a function writes a file as root.
+
+### 2.4 One rule the USB port package must follow now
+
+**Root must never read or write in a folder that `segapduser` owns.**
+
+- `WriteFile` opens `<path>.tmp` with create and truncate and follows links (`seg/system/system.go`, `writeSync`). A link placed there would let root overwrite any file **[S]**.
+- `segap-usbport-dhcp.service` runs dnsmasq as root on `/run/segap/usbport/dnsmasq.conf`. A dnsmasq config can name programs to run.
+
+So the USB port's files move:
+
+- `/etc/segap/usbport*.json` to `/etc/segap-root/`
+- `/run/segap/usbport/` to `/run/segap-root/usbport/`
+
+Both folders are root-owned and readable by all, since they hold no secrets. For the same reason `sudo segapd stop` and similar commands first switch to `segapduser`.
+
+### 2.5 Other changes for a non-root segapd
+
+- Socket: `/run/segapd.sock` becomes `/run/segap/segapd.sock`.
+- `/etc/segap`, `/var/lib/segap` and `/run/segap` belong to `segapduser`, mode 0700.
+- Bridge port settings go through `ip`/`bridge` instead of `/sys`.
+- Tailscale nodes copy only `/etc/ssl/certs`.
+- The upgrade unit is a fixed file, not `systemd-run`.
+
+**Order of proof:** each part is first made to work as root on the test board, then the unit's user is switched. The first public package ships with `User=segapduser`. If hostapd cannot run without root, only that unit stays root, and the documentation says so.
+
+## 3. The accounts and passwords
+
+### 3.1 Creating them
+
+- The package creates `segapduser`; the server's package creates `segapmanaguser`. They share no group.
+- Shell `/usr/sbin/nologin`, password locked, and **account expired** (`usermod --expiredate 1`).
+
+**Why expired:** it closes SSH (also keys and tunnels), `login` and `su` without touching the user's SSH settings.
+
+- Debian's sshd includes `common-account`, which refuses expired accounts. OpenSSH then ends the connection for every login method **[S]**.
+- `unix_chkpwd` checks only the password and ignores the expiry **[S]**, so SegAP can still check it.
+- systemd's own `u!` account type uses the same idea **[S]**.
+- With `UsePAM no` in sshd this does not hold. The installer looks for that and only warns.
+
+### 3.2 Who sets the password
+
+| Way | How |
+|---|---|
+| On the board | The installer asks (Enter skips). Later `sudo segapd passwd` or `sudo segapd passwd segapmanaguser`, typed twice without echo |
+| Board's web page, `segapduser` only | First time with the one-time setup code already designed; later with the current password |
+| Management server | At enrollment or later; section 7 |
+| In the app, after login | Old and new password; second version |
+
+**Rules:** 10 to 128 characters, no control characters. Nothing is printed or logged. `segapd webui passwd` and `webui-auth.json` disappear.
+
+**Forgotten:** use `sudo segapd passwd` over SSH or the console's `login` with the board's own user, or let the server set a new one. The cable alone never resets a password.
+
+### 3.3 How the helper handles them
+
+- **Check:** runs `unix_chkpwd <user> nonull` as root, password through a pipe. As a normal user it could check only its own password **[S]**, and `NoNewPrivileges` would block it as well.
+- **Set, typed on the board:** `chpasswd` through standard input. Debian makes the hash.
+- **Set, from the server:** `chpasswd -e` with a ready hash. The pattern is strict: `$6$`, 5,000 to 200,000 rounds, no colon or line break.
+- **Record**, root only: per user a change number `n`, who changed it (`board`, `web`, `console`, `server`), the time, the server's request id, and a fingerprint of the stored hash. If somebody uses plain `passwd`, the fingerprint differs; the helper raises `n` and marks it "board".
+- **Wrong passwords:** 5 free tries, then a delay that doubles up to 5 minutes, never a permanent lock. It is counted per source (the cable, each web address), so the cable cannot lock out the web page. Over all sources there are at most 20 checks a minute.
+- **A changed password ends all sessions** of that user, on the web and the console.
+- **The owner's switch:** `sudo segapd passwd --server off` stops the server from setting passwords. Default: on.
+
+## 4. What a login gives
+
+| | `segapduser` | `segapmanaguser` |
+|---|---|---|
+| Where | Board's web page, USB console | USB console only |
+| What | The web page's list of allowed methods, with the same masking of passwords | The management server on this board |
+| Functions | Status, networks, apply with rollback, start/stop, HaLow boards, Tailscale, logs, management, upgrade | Status, start, stop, restart, start at boot, page address, create the first admin, reset an admin's password, backup now, list backups |
+| Never | Shell, teardown, package files, raw console, the server | Shell, the secret key, restore, deleting data, any segapd method |
+
+- The allow-list, unknown-argument check and masking live once, in segapd, as the new package `linux/gate`. The web page and the console both use it, so they cannot drift apart.
+- For `segapmanaguser`, the console runs one fixed root-owned program from the server's package, `/usr/lib/segap-mgmt/ctl <verb>`, with JSON on standard input. If it is missing, the answer is "The management server isn't installed on this board".
+
+## 5. The console conversation
+
+### 5.1 Beside the existing commands
+
+| Typed | Login | Changed? |
+|---|---|---|
+| `status`, `config`, `config set {…}`, `help` | None | No. `status` gains `sys.caps.segap: 1` |
+| `login` | The board's own users, normal prompt | No. It ends a SegAP session |
+| `segap {…}` | `segapduser` / `segapmanaguser` | **New** |
+
+An older board answers `ERR unknown command`, and the app then says that SegAP on the board needs an update. HaLowRouter boards never get the new command, and their firmware and password handling do not change.
+
+### 5.2 Framing
+
+Request, one line: `segap {"id":"a1","s":"…","m":"status","p":{…}}`
+
+Answer, one line: `segap a1 ok 5120 5c1f09ab {…}` or `segap a1 err 61 77aa01c3 {"code":"…","message":"…"}`
+
+- The answer holds the id, the byte length and the CRC32 of the JSON. Lines are not split into pieces, because both ends use raw mode. If length or CRC is wrong, the app asks again, for reading methods only.
+- The app ignores everything that does not start with `segap <its id> `. The board's 8 KB send buffer can hold old text that cannot be cleared **[S]**.
+- Request limits: 6,000 bytes before login, 512 KB after. A longer line gets `err too_long`. Today it is cut silently.
+- Control characters inside JSON are written as `\u00xx`, because the console treats bytes 8 and 127 as backspace.
+- Up to 4 requests run at once, answered in any order. A slow apply (up to 180 s) does not block the line. `status` can still wait for it, because segapd uses one lock.
+- If the other end stops reading, a write gives up after 10 s and the session ends.
+
+### 5.3 Login and end
+
+```
+app    (empty line)
+app    segap {"id":"a1","m":"hello"}
+board  segap a1 ok … {"proto":1,"fw":"1.7.0","serial":"…","users":{"segapduser":"set","segapmanaguser":"missing"}}
+app    segap {"id":"a2","m":"login","s":"<128-bit random, made by the app>","p":{"user":"segapduser","password":"…"}}
+board  segap a2 ok … {"idleS":300}
+app    segap {"id":"a3","s":"…","m":"status"}
+app    segap {"id":"a9","s":"…","m":"bye"}
+```
+
+- **The app sends a password only after a correct `hello` answer.** If a shell is open on the console, the app gets no valid answer. After two tries it says: "Someone is logged in on this console. Unplug the cable and plug it in again."
+- **Wrong password:** `{"code":"wrong_password","triesLeft":3}`. Then `{"code":"wait","waitS":16}` at once, and the app counts down.
+- **No password yet:** `{"code":"no_password"}`, with the three ways to set one.
+- **The session key comes from the app, and the board never repeats it.** Old text in the buffer therefore cannot give a session away.
+- **One user at a time:** a login with another key ends the earlier session. A second login with the same key adds the other account, so the app can show both screens.
+- **A session ends** at `bye`, after 5 idle minutes, after 8 hours, at a password change, at `login`, or when the port is set up again. A role change or another host ends it too, because the kernel then hangs up the terminal **[S]**.
+- **Accepted limit:** the board cannot sense an unplug. Until the cable reaches a host again, only the idle time ends the session, and nobody can use it without the key.
+- The password crosses the cable in clear text, as with any serial login. A false board could collect it.
+
+### 5.4 Changing settings
+
+The existing apply, confirm and rollback stay, also for a change made over the cable:
+
+1. `config_get` returns the settings and their revision, with passwords masked.
+2. `apply` carries that revision. If someone else changed the settings, the answer is `conflict`.
+3. The board shows "Goes back in N s". **Keep** calls a new method `keep {id}`; the secret token never leaves the board.
+4. **The app does not keep a change by itself.** An answer over the cable does not prove that the Wi-Fi works. The user presses Keep, and the board's connection guard still has its say.
+5. After a lost answer the app never sends a change again. It reads the status and the revision instead.
+
+## 6. The Android app
+
+### 6.1 Reaching the console
+
+Use Android's USB interface (`UsbManager`), not the root shell:
+
+- It works without root, needs no `stty` or shell reader, and no password appears in a process argument.
+- It takes only the console part of the device, and the network part should stay **[U]**. This is tested first, on the rooted S10 and on a phone without root.
+- If the network drops, rooted phones use a root process of their own that reads from a pipe. The engine's shell is unsuitable: it allows one command at a time and waits 4 s.
+- While a session is open, the LAN/WAN commands use the same link, so two readers never compete.
+- Android asks for permission after each plug-in and each role change, unless the user chose SegAP as the default for the device.
+
+### 6.2 Screens
+
+New screen "SegAP on this board", opened from the board's USB card:
+
+| Version | Content |
+|---|---|
+| **First** | Login; state, uplink, networks, connected devices; start/stop; network on/off; Wi-Fi password with Show and QR; Keep/Undo bar; logs; link to the board's web page |
+| **Second** | The existing network, fixed-IP and profile editors, used for a board; change password; HaLow boards; Tailscale sign-in; the `segapmanaguser` screen |
+
+- **Reused:** `HotspotConfig`, `Validation`, the QR dialog, the map layout. The editors save straight into the phone's own config today (`app/ui/GroupEditScreen.kt:158`), so they first need a "where to save" parameter.
+- **Not reused for writing:** `ConfigStore.fromJson` drops fields it does not know. The app changes the original JSON and keeps the rest.
+
+### 6.3 Remembering the password
+
+Off by default: a tick box "Remember on this phone". It is encrypted with a key in the Android Keystore, in a file of its own, one entry per board serial and user. It is deleted on "Forget" and after a wrong password. App backup is already off in the manifest.
+
+## 7. Management server
+
+### 7.1 Principle
+
+- **The server makes the hash when it receives the password and forgets the plain text.** Format: SHA-512-crypt (`$6$`), written with Node's own crypto and tested against the published vectors, with a new salt for every board and user.
+- Start with 25,000 rounds. One hash took 190-300 ms on this PC, so it runs in a worker thread. To be measured on the MangoPi.
+- Debian's stronger format, yescrypt, is not in Node. Generated passwords have 80 random bits, so the weaker format does not matter for them.
+- **The hash is not in the enrollment answer.** An older agent would drop it silently, and whoever holds the code first gets the answer. It is delivered after the board's first connection.
+
+### 7.2 Protocol
+
+- **Capability `linux.passwd`:** the board announces it only if the helper runs, the owner's switch is on, and the server's address is HTTPS or on the board itself. Without it the server sends nothing.
+- **Report,** in `hello` and after a change: `linuxUsers: {segapduser: {state: "set"|"none"|"missing", n, by, at, op}}`. Never the hash. Today's server drops unknown fields **[S]**.
+- **Request `linux.passwd.set`** `{user, hash, op, ifN}` → the new report.
+- **`ifN` is the change number the server last saw.** If it no longer matches, the board refuses. This stops a replay, a restored old database and a lost race, without relying on the board's clock.
+- **`op`** tells after a lost answer whether the request arrived.
+
+### 7.3 Storage
+
+Migration `021_linux_users.sql`, additions only:
+
+- `enrollments.linux_users jsonb`: encrypted hashes, emptied when the code is used, deleted or expired.
+- `device_linux_users`, one row per device and user: the last report; and the waiting request (encrypted hash, op, base number, who, when, expiry, error).
+- The hash is erased on delivery, on Cancel, and after 7 days. A sweep removes expired ones.
+
+### 7.4 What the admin sees
+
+**At enrollment** (kind "Router or Linux board"): a section "SegAP passwords on a Linux board" with both accounts. For each: Leave as it is / Generate / Type. The generated password is shown once, next to the code. It is never part of the command line or the link.
+
+**On the device page,** a card "SegAP passwords on this board", and in the device list the action "Set SegAP passwords…" for up to 50 boards. The default is a different generated password per board, shown once in a table to copy. The same typed password for several boards is allowed, with a warning.
+
+| Case | Text |
+|---|---|
+| Delivered | "Set by this server on 3 Jan 14:02" |
+| Changed locally later | "Changed on the board on 5 Jan" |
+| Offline | "Waiting for the board. Goes out when it connects, until 10 Jan" + Cancel |
+| Changed locally while waiting | "Not sent: it was changed on the board meanwhile" + Set again |
+| No password | "Not set. This login is locked" |
+| No server on the board | "This board doesn't run the management server" |
+| Old SegAP / switched off | "Needs SegAP x.y on the board" / "Switched off on the board" |
+
+- **Who wins:** the newest change. The server only informs, and an admin decides to set it again.
+- **At enrollment** the admin's choice also replaces a password that the installer set. The form says so.
+- **Roles:** only admins set or cancel. Everybody who sees the device sees state and date.
+- **API:** `POST /linux-passwords` for one or many boards, `DELETE /devices/:id/linux-passwords/:user` to cancel. Rate-limited, `no-store`.
+- **Audit:** who, which board, which account, generated or typed, result. Never the password or hash.
+- **Not part of config sets,** because sets are applied again and keep a history.
+
+### 7.5 Special cases
+
+- **A board that hosts the server itself:** same path. Recovery never depends on the server: `sudo segapd passwd segapmanaguser`, then the console resets the admin's password.
+- **A taken-over server** could set these passwords. It gains little, because it can already change every setting of an enrolled board, and the accounts give no shell.
+- **Lost admin password:** there is no tool today. The new `mgmtctl` tool also works in the Docker installation.
+
+### 7.6 The live server, demo and simulator
+
+- **Phones and routers never get the new request,** because they do not announce the capability. The migration touches no existing row, and the older server ignores the new table and column.
+- **Updating the live server** needs its normal container restart; phones and routers reconnect by themselves. Before that: a database dump, and the migration tried on a copy. It stays in Docker with its present users.
+- This work belongs on its own branch from `master`, so the live server does not have to take the whole Raspberry Pi branch.
+- **Demo:** one Linux board with "set by server" and "changed on the board", with fake values.
+- **Agent simulator:** `--platform linux` announces the capability, accepts or refuses by `ifN`, and never prints a hash.
+
+## 8. Upgrading present installs
+
+| Today | What happens |
+|---|---|
+| OpenWrt routers, phones, HaLowRouter boards | Nothing |
+| segapd on Linux | No public package exists. The first one creates the account and folders. The helper sets ownership without following links |
+| MangoPi's USB rescue link | Removed first, as in the USB port design; the USB port files start in the new folders |
+| Test server on the MangoPi (`segap-mgmt`, stopped, disabled) | It held simulated devices only, so a fresh install as `segapmanaguser` is simplest. To keep the data: stop it, `usermod -l`, `groupmod -n`, `ALTER ROLE … RENAME`, change `DATABASE_URL` and the units **[U]** |
+| Live server on the PC | Section 7.6 |
+
+## 9. To prove first
+
+1. An expired account with a correct password: `unix_chkpwd` accepts; SSH by password, key and tunnel, `login` and `su` refuse.
+2. `chpasswd`, with and without `-e`, on an expired account; login time with 25,000 rounds.
+3. The console claimed on a phone while the USB network stays up.
+4. hostapd, dnsmasq and tailscaled as `segapduser` on Debian 13; iptables-legacy's lock file.
+5. The kernel hang-up when the cable moves to another host, and the 10 s write limit when nobody reads.
+6. A PostgreSQL dump with TimescaleDB as `segapmanaguser`.
+
+## 10. Order
+
+1 and 2 first. Then 3 with 4, and 5 in parallel. 6 before the first public package, 7 when the native server gets its package, 8 last. **Tell the USB port session about section 2.4 now,** while its files are uncommitted.
+
+## 11. Sources
+
+- **Local code:** `seg/system/system.go` (`writeSync`, `WriteFile`), `seg/daemon/daemon.go` (`Handle`, `Run`, `serve`), `seg/apply/controller.go` (`applyLocked`, `ConfirmID`, `Status`), `seg/linux/usbport/{console,run_linux,usbport,dhcp}.go`, `mh-pi-usbport/openwrt/package/linux/usbport/`, `srv/shared/src/protocol.ts:261-277`, `srv/api/src/agents/enroll.ts:73-125`, `srv/api/src/agents/routes.ts` (`hello`), `srv/api/src/migrate.ts`, `app/../assets/mh_engine.sh:2525-2549`.
+- **Public sources:** linux-pam 1.7.0 `unix_chkpwd.c` (`main`) and `passverify.c:69-125, 302-312, 1105-1128`; OpenSSH 10.0 `auth2.c:409-429`; Debian openssh `sshd.pam` (`@include common-account`); shadow 4.17.4 `passwd(1)` and `chpasswd.c:415, 478-480`; systemd 257 `sysusers.d(5)`; libxcrypt 4.4.38 `crypt(5)`; Linux 6.18 `u_serial.c:911-922, 1458-1462`.
+- **From the collected facts, not checked again:** the rights segapd needs, the polkit and transient-unit traps, Android's USB claim, and the server's test on the MangoPi.
+
+## 12. Corrections after the attack review: these take precedence over the sections above
+
+Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser`; older versions only with sudo on the board. Open with the owner: whether the two accounts also get a normal shell (recommended and assumed here: no).
+
+### 12.1 (critical)
+
+**Problem:** Upgrade gives segapduser root. The helper downloads and checks the package as root, but the present upgrade folder is /var/lib/segap/upgrade, and section 2.5 gives all of /var/lib/segap to segapduser. segapduser can swap the file between the check and the installation. The helper also accepts any version number, so an intruder can install an older SegAP with a known hole. The owner of the fallback package folder is not stated either.
+
+**Change:** In 2.4 add: "Upgrade files (download, log, result) go to /var/lib/segap-root/upgrade and the fallback package to /var/cache/segap-root. Both are root-owned and not writable by segapduser. segapduser reads progress through the helper." In the 2.3 row Upgrade: "Only a version newer than the installed one, from the built-in release address. An older version only with sudo on the board. The automatic return uses only the package root kept itself." Add both cases to the finish line of piece 1 or 6.
+
+**Evidence:** mh-pi-usbport/openwrt/segapd/internal/linux/debup/debup.go: Paths() has Work and Tmp = StateDir + "/upgrade", with StateDir "/var/lib/segap" (linux/platform/platform.go). Design 2.5: "/etc/segap, /var/lib/segap and /run/segap belong to segapduser". Section 2.4 moves only the USB port's files. remoteup/remoteup.go:293-321 refuses only the version already installed, not older ones. PI-DESIGN.md:861 installs with --allow-downgrades. PI-DESIGN.md 5.6 keeps the fallback package in /var/cache/segap/*.deb.
+
+### 12.2 (major)
+
+**Problem:** The group dialout for segapduser opens a way to root through the USB console. ttyGS0 itself belongs to dialout. A broken-into segapd can open it, show a false login prompt after somebody types `login`, and collect the password of the board's own sudo user. It can also read segapmanaguser's password and answer in the console's place. The same applies to a serial console on the board's pins.
+
+**Change:** In the 2.1 table remove dialout. New text: "The package creates the group segap-tty. The udev rule the helper writes for a HaLow board given to SegAP sets GROUP=segap-tty on that board's tty only. 60-segap-usbport.rules sets OWNER=root, GROUP=root, MODE=0600 for ttyGS0, and the console takes the terminal exclusively (TIOCEXCL)." Test: segapduser cannot open ttyGS0, ttyS0 or ttyAMA0.
+
+**Evidence:** systemd v257 rules.d/50-udev-default.rules.in:42: KERNEL=="tty[A-Z]*[0-9]|...", GROUP="dialout", which matches ttyGS0, ttyS0 and ttyAMA0. The package's 60-segap-usbport.rules sets no group or mode for ttyGS0. login(1) takes the terminal and calls vhangup only when it starts (util-linux 2.41 login.c, init_tty), so before that a dialout member can hold the terminal open.
+
+### 12.3 (major)
+
+**Problem:** Hiding folders from hostapd, dnsmasq and Tailscale does not separate them from segapd, because all run as segapduser. Section 2.5 moves the API socket to /run/segap/segapd.sock, a folder that hostapd and dnsmasq need and that is not in the hidden list. A hole in dnsmasq, which reads packets from guests, would then reach every segapd method, including config_get with all Wi-Fi passwords. A second way is /proc/<segapd>/root, which leads into segapd's own view with the hidden folders and the helper's socket.
+
+**Change:** Replace the second row's text in 2.1: "Each child unit sees only its own folder: TemporaryFileSystem=/run/segap plus BindPaths for /run/segap/wifi, /run/segap/dnsmasq or its node folder. segapd.sock is never in it. segapd sets PR_SET_DUMPABLE to 0 at start. Children get PrivatePIDs=yes where systemd is 257 or newer, and NoNewPrivileges=yes always." Add to 2.2: "A child can still send signals to segapd where PrivatePIDs is missing." Test from a shell with dnsmasq's unit settings: segapd.sock, helper.sock and /proc/<segapd>/root are all unreachable.
+
+**Evidence:** Design 2.1 hides only /etc/segap, /var/lib/segap and the helper's socket. daemon.go serve() checks no caller, and apply/controller.go:867-886 returns the raw config. proc_pid_root(5): access needs PTRACE_MODE_READ_FSCREDS. commoncap.c cap_ptrace_access_check allows it when the target's rights are a subset of the caller's, which is true for "the same" rights. Yama limits only attach (yama_lsm.c:361-362).
+
+### 12.4 (major)
+
+**Problem:** The Tailscale nodes would not start as written. The node unit has /var/lib/segap hidden except its login folder, but the downloaded Tailscale program is in /var/lib/segap/tailscale. While a node runs, segapd also has to change the firewall rules inside the node's namespace. That needs CAP_SYS_ADMIN, which segapduser lacks, and the helper has only "up or down". The present start also mounts a private /etc that would come from folders segapduser owns.
+
+**Change:** Add a helper action "Tailscale node rules: network id, exit node on/off, shared subnet"; the helper builds the rules itself from checked values and never takes nft text. The program's folder is bound read-only into the node unit. The unit has User=segapduser and NoNewPrivileges=yes, and only a root-written resolv.conf is bound over /etc/resolv.conf, never a whole /etc from a folder segapduser owns. Piece 6 must test changing the exit node while the node runs.
+
+**Evidence:** PI-DESIGN.md:344 lists /var/lib/segap/tailscale/ as the downloaded program. ts/manager.go:656-659 runs `ip netns exec ... nft -f` when the rules change on a running node. setns(2): joining a network namespace needs CAP_SYS_ADMIN in both user namespaces. render/ts.go DaemonArgv binds the node's folders and a private /etc by `mount -o bind`.
+
+### 12.5 (major)
+
+**Problem:** Calls to NetworkManager fail for segapduser. A service without a login session needs an administrator's password for them. The helper covers giving a radio to SegAP, but not SegAP's own access point interface, which the Wi-Fi code also asks NetworkManager to leave alone. On boards where NetworkManager takes that interface, the Wi-Fi would not start.
+
+**Change:** Add to 2.3: "Tell NetworkManager to leave an interface alone, or to take it back: interface name, only segap-2g, segap-5g and interfaces of radios given to SegAP; and reload its configuration." List every nmcli, systemctl, modprobe and /sys write of the merged wifi, host, facts and compile packages in piece 6, each with its helper action.
+
+**Evidence:** mh-pi-wifi/openwrt/segapd/internal/linux/wifi/ap.go:198 runs `nmcli device set <ap> managed no` directly; an error is only logged, then the start ends with "NetworkManager doesn't leave ... alone". mh-pi-host .../host/hold.go:96 and 310 do the same for reload and managed. NetworkManager 1.52 policy file: network-control allow_any=auth_admin, reload allow_any=auth_admin_keep.
+
+### 12.6 (major)
+
+**Problem:** If segapd does not start after the change of user, the phone cannot repair it. Every SegAP function after login goes through the gate, which is part of segapd. A failed segapd then leaves a login that can do nothing. The unit that takes SegAP down after repeated failures is missing from the design, and nobody is named who creates /run/segap at boot, where segapduser may not create it.
+
+**Change:** In section 4 add for segapduser: "service_status, service_restart and service_logs are answered by the console and the helper themselves and work when segapd is dead." The app then shows "SegAP isn't running on this board" with Restart and Show log. In 2.1 add segap-teardown.service as User=segapduser through the helper, and segap.service with Requires= and After=segap-root.service. In 2.5: "/run/segap and /run/segap-root come from a tmpfiles.d file, not RuntimeDirectory=, so a restart of segapd does not remove hostapd's files."
+
+**Evidence:** Piece 2 puts the gate in segapd (linux/gate, linux/api/api.go). daemon.go Call() returns ErrNotRunning when the socket is absent. PI-DESIGN.md:678 and 704: OnFailure=segap-teardown.service after 5 failures in 2 minutes, not mentioned in design 2.1. /run is a temporary filesystem owned by root.
+
+### 12.7 (major)
+
+**Problem:** The limit of 20 checks a minute over all sources lets anyone on the network lock the owner out, also at the cable. Four addresses with 5 free tries each use it up, and more addresses keep it used up. This contradicts the design's own aim that one way in cannot lock out another.
+
+**Change:** Replace the sentence with: "The cable and the web page have separate limits: 6 checks a minute for the cable, 14 for the web. A web address that logged in successfully in the last 30 days keeps a reserved share of 4. IPv6 addresses count per /64 (not in the board's own networks: 12.19). A success clears that source's delay." Test: with the web limit used up, a login over the cable still works at once.
+
+**Evidence:** Design 3.3: 5 free tries per source, "Over all sources there are at most 20 checks a minute". PI-DESIGN.md 9.3: the login page listens on all of the board's own networks, also a foreign Wi-Fi.
+
+### 12.8 (major)
+
+**Problem:** The management server's command could run as root on files of segapmanaguser. The console is a root service and runs /usr/lib/segap-mgmt/ctl; the design does not say as whom. Writing a backup or starting Node as root in folders of segapmanaguser gives that account a way to root. As root it would also fail to reach the database, whose login goes by the Linux user.
+
+**Change:** Extend the rule in 2.4: "nor in a folder that segapmanaguser owns". In section 4: "ctl does only start, stop, restart, start at boot and status as root, by fixed unit names. For everything else it first switches to segapmanaguser (user, groups, no rights, NoNewPrivileges, clean environment) and then runs mgmtctl. Program files and /etc/segap-mgmt are root-owned; the secret key is readable by root and the group segapmanaguser only."
+
+**Evidence:** segap-usbport-console.service has no User=. Design 2.4 states the root rule only for segapduser's folders. The MangoPi result (journal.jsonl): PostgreSQL over a Unix socket with peer login, system user = database role.
+
+### 12.9 (major)
+
+**Problem:** The list of files to move forgets one read. The USB port code, running as root, reads /etc/segap/config.json, which segapduser will own. A named pipe placed there makes the read wait forever, while the port's lock is held. Then neither a role change nor its automatic return works.
+
+**Change:** Add to 2.4: "The USB port no longer reads config.json. segapd hands its subnets to the helper, which checks each as an IPv4 network and writes /etc/segap-root/networks.json." Send this with the path move to the USB port session. Test: a pipe and a link at /etc/segap/config.json do not stop the port.
+
+**Evidence:** linux/usbport/address.go:90 ReadFile(platform.EtcDir + "/config.json") to avoid SegAP's subnets; system.go ReadFile is os.ReadFile, which waits on a pipe. usbport takes one lock for all changes (run_linux.go fileLock). Design 2.4 names only usbport*.json and /run/segap/usbport.
+
+### 12.10 (major)
+
+**Problem:** The enrollment protection does not do what is claimed. Whoever uses the code first also makes the first connection, so sending the hash after that connection gives it to the same person. A typed password that is reused on several boards can then be tried offline.
+
+**Change:** Replace the reason in 7.1 with: "This protects against old agents, not against a stolen code." In 7.4, at enrollment offer Leave as it is and Generate; Type only with at least 14 characters and the note "Whoever uses this code first gets a scrambled copy of this password. Don't use it for other boards." The same typed password for several boards is possible only on the device list, after enrollment.
+
+**Evidence:** Design 7.1: not in the enrollment answer, because "whoever holds the code first gets the answer. It is delivered after the board's first connection." server/api/src/agents/enroll.ts:73-95: the first valid code creates the device and its token; a code works once.
+
+### 12.11 (minor)
+
+**Problem:** A wrong claim about SSH: with UsePAM no, sshd itself refuses an expired account. The installer check and warning are unnecessary and would worry users.
+
+**Change:** In 3.1 replace the UsePAM sentence with: "With UsePAM no, sshd checks the expiry itself." Drop the installer check and keep one test with UsePAM no in section 9, item 1.
+
+**Evidence:** OpenSSH 10.0p1 auth.c:110 calls platform_locked_account when PAM is off; platform.c:159-172 returns "locked" when auth_shadow_acctexpired says so (built where HAS_SHADOW_EXPIRE is defined, assumed for Debian).
+
+### 12.12 (minor)
+
+**Problem:** An old answer can pass as a new one. The examples use the ids a1, a2, and every start of the app begins with a1 again. If the app was closed between a question and its answer, an old hello or "login ok" can still be in the buffer and match. The hello check is the only safeguard before the password is sent.
+
+**Change:** In 5.2: "id: 16 random characters A-Z a-z 0-9 for every request, never reused. The board refuses any other form with id '-'. hello also carries a random value that the board must return." Change the examples accordingly.
+
+**Evidence:** Design 5.2 filters only by id and states that the board's 8 KB send buffer can hold old text. u_serial.c:84 WRITE_BUF_SIZE 8192; it is reset only when the board's console closes the terminal, not when the app at the other end restarts.
+
+### 12.13 (minor)
+
+**Problem:** A remembered password goes to any device that copies the board's USB id and serial number. With the password, the finder can also open the board's web page. The design accepts a false board in general, but the remembered password makes it happen without the user typing anything.
+
+**Change:** In 6.3 store no password: "With Remember, the board gives the app a random 256-bit key after a login and keeps it root-only. Later logins prove the key both ways with HMAC over two random values, the board first. A changed password or Forget deletes it." Until that is built, leave the tick box out of the first version.
+
+**Evidence:** Design 6.3 stores the password per board serial. The serial is in the USB description and in the hello answer (5.3). Design 5.3: "A false board could collect it."
+
+### 12.14 (minor)
+
+**Problem:** Unplugging is bad advice on the MangoPi: its console port is also its power input, so the board can lose power. A command line left open at the console also stays open for the next person as long as the cable stays in, and it blocks the app.
+
+**Change:** The package sets an idle limit for shells on ttyGS0: /etc/profile.d/segap-console.sh with TMOUT=600. App text: "Someone is logged in on this board's console. Close that login, or wait 10 minutes and try again." Only then: "You can also unplug the cable, but a board powered through it restarts."
+
+**Evidence:** PI-USB-PORT-DESIGN.md:174: the OTG port "is also the power input". Design 5.3 text: "Unplug the cable and plug it in again." The console's --timeout 60 (run_linux.go runConsole) covers only the prompt, not a logged-in shell.
+
+### 12.15 (minor)
+
+**Problem:** A server that is reached over plain http inside the Tailscale network never gets the password function, and the page would show a wrong reason ("Needs SegAP x.y" or "Switched off on the board"). The MangoPi test server was reached exactly this way.
+
+**Change:** The board always reports linuxUsers and, when it refuses, a reason: "off", "http" or "helper". Add to the 7.4 table: "This board reaches the server without HTTPS. Set up HTTPS on the server first." Piece 7 sets up HTTPS as part of the installation.
+
+**Evidence:** Design 7.2 announces linux.passwd only for HTTPS or a server on the board itself. mgmt/settings.go NormalizeURL accepts http addresses. MangoPi result: tested with tailscale serve over plain http on port 8088; HTTPS was not tested.
+
+### 12.16 (minor)
+
+**Problem:** Setting passwords on 50 boards at once can take minutes when the server runs on the MangoPi, and the page would wait or give up. The generated passwords, shown only once, could then be lost.
+
+**Change:** In 7.4: "The answer comes at once with the generated passwords; the hashes are made in the background and each board shows 'Preparing'. Generated passwords use 5,000 rounds, typed ones 25,000." If the server restarts before a hash exists, the board shows "Not sent" with Set again.
+
+**Evidence:** Design 7.1: 190-300 ms per hash on the PC, a new salt per board and user, so 100 hashes take 20-30 s there. That the MangoPi is several times slower is assumed, not measured.
+
+### 12.17 (minor)
+
+**Problem:** A password with letters outside plain ASCII can fail on one way in and work on another. The hash is made over bytes, and phone, browser, server and a serial terminal may encode the same letter differently. The user then seems locked out.
+
+**Change:** In 3.2: "Printable ASCII characters only (space to ~). Everything else is refused when the password is set, with the text: Use English letters, digits and signs." Server, web page, app and command line use the same check.
+
+**Evidence:** Design 3.2 allows 10 to 128 characters without control characters and names no encoding. Passwords are entered in four places: the board's command line, the web page, the server and the app.
+
+### 12.18 (minor)
+
+**Problem:** The change number can match again after a fresh installation or a restored card image, because it starts from the beginning. An old waiting request from a restored server database could then be accepted.
+
+**Change:** In 3.3 add a random 128-bit record number, made whenever the record is created. The report carries it, and linux.passwd.set must name both it and n. Before comparing, the helper checks the hash's fingerprint under its lock, so a change by plain passwd counts.
+
+**Evidence:** Design 7.2 relies on ifN alone against replay and a restored database; 3.3 keeps n in a file on the board, which a purge or an older image resets.
+
+### 12.19 (minor, found while building piece 1)
+
+**Problem:** All devices of a network share its IPv6 /64, and every interface has the same link-local one. Counted per /64 (12.7), one device that guesses on the board's upstream network makes the owner wait as well, and counts as known once the owner has logged in.
+
+**Change:** A link-local address counts by itself, together with its interface; so does an address in the /64 of one of the board's own addresses. All others count per /64. A device that changes its address then gets its free tries again, as with IPv4; the limit of 10 checks a minute for unknown addresses holds it back.
+
+### 12.20 (minor, found while building piece 1)
+
+**Problem:** The helper can end between chpasswd and its record. The report would then say "changed on the board", and the server would show its own password as not sent.
+
+**Change:** Before chpasswd the helper notes the request and the fingerprint of its hash. If that hash is stored at the next look, the report names the server and the request. A hash that is stored already counts as done with any n. The helper's unit has KillMode=mixed, so that stopping it lets a running change finish.
+
+### 12.21 (facts from piece 1)
+
+- `useradd --system` leaves out an expiry date without a word: `usermod --expiredate` always follows (`account.sh`).
+- `su` refuses an expired account also when root calls it. Programs that switch to one of the accounts (2.4, 12.8) use `setpriv` or systemd's `User=`.
+- Waits count per source and account: a login with one account's password must not clear the guesses at the other. The limits of a minute are common.
+- With `UsePAM no` sshd refuses the expired account itself (12.11, tested with password, key and tunnels).
+- The helper takes `record` and `n` for a change by the server; both are required (12.18, over 3.3 and 7.2). `ifN` of the server's request is its `n`.
+
+## 13. Pieces
+
+### 1. Accounts, password helper and command line
+
+- Files: New: openwrt/segapd/internal/linux/roothelper/** (socket, peer check, password state/check/set, wrong-password delays, the record), openwrt/package/linux/root/** (segap-root.service, creation of the locked and expired accounts). Changed: openwrt/segapd/cmd/segapd-pi/main.go (passwd, root-helper; webui passwd removed). USB port paths moved to /etc/segap-root and /run/segap-root.
+- Collisions: The path move belongs to the session working in mh-pi-usbport (linux/usbport/usbport.go constants, package/linux/usbport units); it is uncommitted there now, so ask that session to do it. cmd/segapd-pi and package/linux belong to package H (.deb), not started.
+- Done when: On a Debian 13 virtual machine: right and wrong passwords are told apart; SSH by password, key and tunnel, login and su are refused; the delays grow and never lock for good; a change with plain passwd is noticed; no password or hash is in any log or process list; a link planted by segapduser cannot make root write elsewhere.
+
+### 2. Gate: one allow-list with masking
+
+- Files: New: openwrt/segapd/internal/linux/gate/** (allowed methods, unknown-argument check, masking and restoring of passwords, keep by id). Changed: openwrt/segapd/internal/linux/api/api.go (one entry that leads to the gate, and keep).
+- Collisions: linux/api/api.go is changed in both mh-pi-usbport (uncommitted) and mh-pi-facts (committed): start after both are merged. Package E (web server) must use this gate instead of a list of its own; E is not started, so tell its owner first.
+- Done when: Tests show: a method that is not listed and an extra argument are refused, no Wi-Fi or board password leaves except by secret_get, a masked password is put back by network id, and an apply can be kept by its id without the token.
+
+### 3. Login over the USB console
+
+- Files: openwrt/segapd/internal/linux/usbport/console.go and run_linux.go; new session.go, segap.go and recorded example conversations in openwrt/segapd/internal/linux/usbport/testdata/segap/
+- Collisions: The whole usbport package is new and uncommitted in mh-pi-usbport: start after it is committed, or let that session do this piece. The host-side readers in mh-usb-linux-board (linuxboard.go, linuxboard.lua) are not changed, but their tests must still pass.
+- Done when: The old commands give the same bytes as before. On the MangoPi from the PC: login, wrong password with countdown, 5 minutes idle, takeover by a second login, a 100 KB answer, a stopped reader and a cable moved to another host all end as designed. The normal login prompt still works.
+
+### 4. Android, first version
+
+- Files: New: app/src/main/java/com/oshri/multihotspot/board/{ConsoleLink,BoardSession,BoardSecrets}.kt and ui/{BoardScreen,BoardLoginDialog}.kt with tests. Small changes: ui/UsbSection.kt, HotspotController.kt, res/xml (device filter).
+- Collisions: MultiHotspot has uncommitted edits by others in mh_engine.sh, Engine.kt, EngineUi.kt, HotspotCore.kt, ShizukuSupport.kt and build.gradle.kts: use a worktree of its own and do not touch these. It builds on the Android piece of the USB port design (recognising 1d6b:0104 with maker SegAP); no app code for that exists yet. App changes wait for the car test, so choose the base branch together with that work.
+- Done when: First a short trial: the USB network stays up while the app holds the console, on the S10 and on a phone without root. Then on a phone: login, status, start/stop, a network on and off, a new Wi-Fi password with Keep and with automatic return. HaLowRouter boards behave as before. The password is in no log and is remembered only when ticked.
+
+### 5. Passwords from the management server
+
+- Files: server/api/migrations/021_linux_users.sql; new server/api/src/services/linuxusers.ts, routes/linuxusers.ts and shacrypt.ts with its worker; server/shared/src/{protocol,api}.ts; server/api/src/agents/{enroll,routes}.ts and routes/admin.ts; server/web pages EnrollmentPage, DevicesPage, RouterOverview and a new card; server/web/src/demo; server/tools/agent-sim; PROTOCOL.md, API.md, DESIGN.md. Agent: openwrt/segapd/internal/mgmt/{agent,ops,protocol}.go.
+- Collisions: Package G (server side of the Raspberry Pi) will edit the same shared, enrollment and demo files; it has not begun, so give both to one owner or merge this first. No worktree has a migration 021 today; whoever merges second renumbers. mgmt/agent.go is also the routers' code: only additions, and router tests unchanged. Use a branch from master.
+- Done when: Server tests cover: offline then delivered, cancelled, expired, changed locally meanwhile, lost answer, old agent, router and phone unaffected, admins only, and no password or hash in audit, log, error or answer except the generated one shown once. The hash matches the published test vectors and is accepted on Debian. The migration ran on a copy of the live database.
+
+### 6. segapd without root
+
+- Files: New: openwrt/segapd/internal/linux/priv/** (second system.System), more actions in linux/roothelper, units for segap, hostapd, dnsmasq, Tailscale nodes and upgrade under openwrt/package/linux/**. Changed: linux/platform (socket path), apply/engine.go (bridge port settings), render/ts.go and ts/manager.go (node start).
+- Collisions: Touches packages being written now: linux/host (mh-pi-host), linux/wifi (mh-pi-wifi), linux/facts (mh-pi-facts), linux/compile (mh-pi-compile). Start after they are merged and linux/backend works as root. apply/engine.go, render and ts are shared with the routers: the routers' golden files must not change; mh-usb-linux-board edits internal/apply and internal/render too.
+- Done when: In the Debian 13 virtual machine and on the MangoPi all networks, the guard, USB port, Tailscale, stop, upgrade and removal work with User=segapduser and only the three network rights. Tests show that segapduser cannot get any other command, file or unit out of the helper.
+
+### 7. Management server as segapmanaguser
+
+- Files: New: server/api/src/tools/mgmtctl.ts (create first admin, reset admin password, status, backup), openwrt/package/linux/mgmt/** or a package folder of the server's own (units, ctl program, installer). Changed: linux/usbport console verbs for this account.
+- Collisions: Depends on 3. No native server package exists yet; the MangoPi test installation in /opt/segap-mgmt is the model. The session that runs the MangoPi must agree before anything is replaced there.
+- Done when: On the MangoPi the server runs as segapmanaguser with no rights; over the console: status, start, stop, restart, start at boot, first admin, admin password reset and a backup that was restored once in a test. The Docker installation still works, and mgmtctl works in it as well.
+
+### 8. Android second version and documentation
+
+- Files: App: GroupEditScreen, FixedIpsTab and ProfileSection with a target to save to, password change, server screen. Wiki pages for the accounts, the console and recovery; sections 5.6, 8.7 and 9.2-9.3 of PI-DESIGN.md; sections 5 and 10 of PI-USB-PORT-DESIGN.md.
+- Collisions: The editors are the phone's own screens: coordinate with the car-hotspot branches. PI-DESIGN.md belongs to the Raspberry Pi session and PI-USB-PORT-DESIGN.md to the USB port session.
+- Done when: A network of a board can be edited in the app with the same screen as on the phone, and unknown fields survive. The phone's own editing is unchanged. The documentation names the exact commands, pages and buttons for a lost password.
+

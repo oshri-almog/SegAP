@@ -52,6 +52,7 @@ type Group struct {
 	// Router fields: nil when absent.
 	Uplink       *string // "auto" or a netifd interface name (wan, wwan, tethering, modem_*), or "usb:<linkId>" (P2)
 	UplinkStrict *bool   // when the pinned uplink is down: no internet (true) or the router's main route (false)
+	UplinkLan    *bool   // may reach the private networks behind the uplink; nil: the platform's default (yes on a router)
 }
 
 // UplinkName is the group's uplink choice, "auto" when not set.
@@ -64,6 +65,29 @@ func (g *Group) UplinkName() string {
 
 // Strict reports uplinkStrict.
 func (g *Group) Strict() bool { return g.UplinkStrict != nil && *g.UplinkStrict }
+
+// MayReachUplinkLan reports uplinkLan: yes unless the config says no.
+func (g *Group) MayReachUplinkLan() bool { return g.UplinkLan == nil || *g.UplinkLan }
+
+// KeepClosed closes the networks of next that don't say uplinkLan and were closed in old (same id), and returns them:
+// a config from an editor that doesn't know the key must not open a network. Only an explicit true does.
+func KeepClosed(old, next *Config) []*Group {
+	var kept []*Group
+	for _, g := range next.Groups {
+		if g.UplinkLan != nil {
+			continue
+		}
+		for _, o := range old.Groups {
+			if o.ID == g.ID && !o.MayReachUplinkLan() {
+				no := false
+				g.UplinkLan = &no
+				kept = append(kept, g)
+				break
+			}
+		}
+	}
+	return kept
+}
 
 // CIDR is the group's subnet ("" if the gateway is not valid).
 func (g *Group) CIDR() string { return CIDR(g.Gateway, g.Prefix) }
@@ -147,6 +171,8 @@ type Config struct {
 	// Router fields: nil when absent (then the defaults reproduce the app's behaviour).
 	Bands  []string // "2g" and/or "5g"; default ["5g"] if band5 else ["2g"]
 	Width5 *int     // 20 | 40 | 80; default: the 5 GHz radio's current width
+	// KeepWidth24 leaves the 2.4 GHz radio's width as the router has it (Bandwidth40 is then not used).
+	KeepWidth24 bool
 
 	typeProblems []Problem
 	// acl is the access policy's share (acl.go); aclProblems its syntax problems.
@@ -223,6 +249,7 @@ func fromObj(o obj) *Config {
 		Channel5:        o.num("channel5", 0),
 		TxPower:         o.num("txPower", 0),
 		Bandwidth40:     o.boolean("bandwidth40", false),
+		KeepWidth24:     o.boolean("keepWidth24", false),
 		MacMode:         oneOf(o.str("macMode", "RANDOM"), "RANDOM", "RANDOM", "HARDWARE"),
 		EngineMode:      oneOf(o.str("engineMode", ""), "", "AUTO", "ROOT", "SHIZUKU"),
 		ActiveProfile:   o.str("activeProfile", ""),
@@ -310,6 +337,14 @@ func groupFromObj(g obj, problems *[]Problem, i int) *Group {
 			gr.UplinkStrict = &b
 		}
 	}
+	if g.has("uplinkLan") {
+		if kind(g["uplinkLan"]) != 'b' {
+			*problems = append(*problems, Problem{fmt.Sprintf("groups[%d].uplinkLan", i), "uplinkLan must be true or false"})
+		} else {
+			b := g.boolean("uplinkLan", false)
+			gr.UplinkLan = &b
+		}
+	}
 	return gr
 }
 
@@ -384,6 +419,11 @@ func (c *Config) Marshal() []byte {
 	o.set("channel5", c.Channel5)
 	o.set("txPower", c.TxPower)
 	o.set("bandwidth40", c.Bandwidth40)
+	if c.KeepWidth24 {
+		o.set("keepWidth24", true)
+	} else {
+		delete(o, "keepWidth24")
+	}
 	o.set("macMode", c.MacMode)
 	if c.EngineMode != "" {
 		o.set("engineMode", c.EngineMode)
@@ -457,6 +497,11 @@ func (g *Group) toObj() obj {
 	} else {
 		delete(o, "uplinkStrict")
 	}
+	if g.UplinkLan != nil {
+		o.set("uplinkLan", *g.UplinkLan)
+	} else {
+		delete(o, "uplinkLan")
+	}
 	return o
 }
 
@@ -507,7 +552,7 @@ func (c *Config) Raw(key string) json.RawMessage { return c.raw[key] }
 // fields so a profile carries the bands and 5 GHz width too.
 var settingKeys = []string{
 	"ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5", "channel5",
-	"txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5",
+	"txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5", "keepWidth24",
 }
 
 // Normalize does what the app does on every save: a valid BSSID (the server's editor requires one), and the
@@ -601,7 +646,7 @@ func trimSpace(s string) string {
 
 // SelectProfile is the app's selectProfile (syncedProfiles().withSettingsOf(p)): the profile in use first takes the
 // current settings, then profile id's settings become the current ones and it becomes the profile in use. Router
-// fields (bands, width5) a profile doesn't have are dropped, so the app's band5 decides.
+// fields (bands, width5, keepWidth24) a profile doesn't have are dropped, so the app's band5 decides.
 func (c *Config) SelectProfile(id string) (*Config, error) {
 	c.Normalize()
 	var p *Profile
@@ -621,7 +666,7 @@ func (c *Config) SelectProfile(id string) (*Config, error) {
 	for _, k := range settingKeys {
 		if v, ok := p.raw[k]; ok && kind(v) != 'z' {
 			o[k] = v
-		} else if k == "bands" || k == "width5" || k == "engineMode" {
+		} else if k == "bands" || k == "width5" || k == "keepWidth24" || k == "engineMode" {
 			delete(o, k)
 		}
 	}

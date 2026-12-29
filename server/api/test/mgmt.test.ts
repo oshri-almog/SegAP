@@ -267,6 +267,7 @@ describe("signed configuration changes", () => {
   });
 
   it("a guarded change saved for the next restart waits for that restart, then for its confirm", async () => {
+    await sleep(1500); // the unit tells its uptime in whole seconds: a change within one of its last start looks restarted
     const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`, undefined, "op")).json;
     const edited = structuredClone(c.config);
     edited.halow.max_stas = 6;

@@ -8,6 +8,7 @@ import {
   BULK_ACTION_LABELS, hotspotResultSchema, readSetDoc, scheduleEffect,
   type BulkAction, type BulkRequest, type BulkResult,
 } from "@segap/shared";
+import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
 import { many, one } from "../db.js";
@@ -99,17 +100,17 @@ async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Pr
     case "hotspot.start": {
       const st = (await liveEngineState(ctx.agents, d.id)) ?? engineState(d);
       if (st === "RUNNING" || st === "STARTING") return skip("the hotspot runs already");
-      const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.start", {}, 45_000));
+      const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.start", {}, HOTSPOT_TIMEOUT_MS));
       return ok(r.success ? r.data.state : null);
     }
     case "hotspot.stop": {
       if (((await liveEngineState(ctx.agents, d.id)) ?? engineState(d)) === "STOPPED") return skip("the hotspot is off already");
-      const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.stop", {}, 45_000));
+      const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.stop", {}, HOTSPOT_TIMEOUT_MS));
       return ok(r.success ? r.data.state : null);
     }
     case "hotspot.restart": {
-      await ctx.agents.request(d.id, "hotspot.stop", {}, 45_000);
-      const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.start", {}, 45_000));
+      await ctx.agents.request(d.id, "hotspot.stop", {}, HOTSPOT_TIMEOUT_MS);
+      const r = hotspotResultSchema.safeParse(await ctx.agents.request(d.id, "hotspot.start", {}, HOTSPOT_TIMEOUT_MS));
       return ok(r.success ? r.data.state : null);
     }
     case "profile.select": {
@@ -117,7 +118,7 @@ async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Pr
       // the set it follows chooses the profile in use: it would be put back at the next sync
       const hold = await setHold(ctx, d.id);
       if (hold?.profileChosen) return skip(`config set ${hold.name} chooses the profile in use: change it in the set`);
-      const data = await ctx.agents.request(d.id, "profile.select", { id: b.profile }, 30_000);
+      const data = await ctx.agents.request(d.id, "profile.select", { id: b.profile }, HOTSPOT_TIMEOUT_MS);
       await storeChangeResult(ctx.db, ctx.ring, d.id, data, userId, `profile ${b.profile} (bulk action)`);
       void noteDeviceConfig(ctx, d.id).catch(() => {});
       return ok();
@@ -129,7 +130,7 @@ async function onDevice(ctx: Ctx, userId: string, b: BulkRequest, d: DevRow): Pr
       const hold = await setHold(ctx, d.id);
       if (hold?.networks.includes(b.network!)) return skip(`a network of config set ${hold.name}: turn it on or off in the set, or with a schedule`);
       const on = b.action === "network.on";
-      const data = await ctx.agents.request(d.id, "network.enable", { groupId: b.network, on }, 30_000);
+      const data = await ctx.agents.request(d.id, "network.enable", { groupId: b.network, on }, HOTSPOT_TIMEOUT_MS);
       await storeChangeResult(ctx.db, ctx.ring, d.id, data, userId, `network ${b.network} ${on ? "on" : "off"} (bulk action)`);
       void noteDeviceConfig(ctx, d.id).catch(() => {});
       return ok();

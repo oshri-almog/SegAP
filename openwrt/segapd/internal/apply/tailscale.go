@@ -19,7 +19,7 @@ func (c *Controller) tsPass() {
 	if c.running {
 		cfg = c.cfg
 	}
-	res := c.Ts.Pass(cfg, c.running && cfg != nil, c.pending != nil)
+	res := c.Ts.Pass(c.active(cfg), c.running && cfg != nil, c.pending != nil)
 	if res.Changed && c.running {
 		c.reapplyLocked("Tailscale nodes changed")
 	}
@@ -30,8 +30,6 @@ func (c *Controller) tsPass() {
 
 // flushConntrack drops the connections of the groups' devices (their leases and fixed IPs): flows that went
 // through the exit node are not NATed by the router, and would leave the normal uplink with a private source.
-// OpenWrt's kernel flushes an address's connections when it is written to /proc/net/nf_conntrack; elsewhere
-// conntrack(8) does it.
 func (c *Controller) flushConntrack(ids []string) {
 	p := c.Engine.Applied()
 	if p == nil {
@@ -54,10 +52,8 @@ func (c *Controller) flushConntrack(ids []string) {
 			if i > 0 && ips[i-1] == ip {
 				continue
 			}
-			if err := c.Sys.WriteFile("/proc/net/nf_conntrack", []byte(ip)); err != nil {
-				if err := c.Sys.Exec("conntrack", "-D", "-s", ip); err != nil {
-					continue
-				}
+			if err := c.Engine.FlushConnections(ip); err != nil {
+				continue
 			}
 			n++
 		}

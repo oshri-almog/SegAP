@@ -28,6 +28,11 @@ type SysInfo struct {
 	// Ts is what the Tailscale part knows right now: the nodes' slots, which exit nodes are in use, the router's
 	// own Tailscale (nil: nothing known).
 	Ts *TsInfo `json:"ts,omitempty"`
+	// Suspended are groups that can't run at the moment (id -> why): treated as switched off, keeping their number.
+	Suspended map[string]string `json:"suspended,omitempty"`
+	// Platform are the platform's own settings to plan with when they aren't the stored ones: a change that is only
+	// checked, or not yet written (empty: the stored ones). For the backend; the renderer doesn't look at them.
+	Platform json.RawMessage `json:"-"`
 }
 
 // Radio is a wifi-device. Channel, Htmode and Txpower are the router's own settings: when SegAP has changed them,
@@ -110,6 +115,8 @@ type Plan struct {
 	Bands     []BandAP   `json:"bands"`
 	Wireless  []Section  `json:"wireless"`
 	RadioOpts []RadioOpt `json:"radioOpts,omitempty"`
+	// WifiFiles are the password and VLAN lists hostapd reads (WifiDir).
+	WifiFiles []WifiFile `json:"wifiFiles,omitempty"`
 	// RadioOrig are the router's own settings of the radios SegAP manages (restored on stop).
 	RadioOrig   map[string]RadioSettings `json:"radioOrig,omitempty"`
 	Firewall    []Section                `json:"firewall"`
@@ -127,6 +134,51 @@ type Plan struct {
 	Problems    []config.Problem         `json:"problems,omitempty"`
 	// Acl is the access policy's share as rendered (nil: the config has none).
 	Acl *AclPlan `json:"acl,omitempty"`
+	// Os is what a plain Linux runs in place of the UCI sections (internal/linux/compile; nil on a router).
+	Os *OsPlan `json:"os,omitempty"`
+	// Suspended are the facts' suspended groups.
+	Suspended map[string]string `json:"suspended,omitempty"`
+}
+
+// OsPlan are the access points, files and firewall of a plain Linux.
+type OsPlan struct {
+	Radios []OsRadio `json:"radios"`
+	Files  []OsFile  `json:"files"` // hostapd and dnsmasq files; written 0600
+	Fw     string    `json:"fw"`    // nft text: table inet sgfw (and bridge sgbr in flat mode)
+}
+
+// OsRadio is one access point of SegAP's.
+type OsRadio struct {
+	Band    string `json:"band"`
+	Netdev  string `json:"netdev"` // wlan1: the radio's own interface
+	Ifname  string `json:"ifname"` // segap-5g: SegAP's access point
+	Mode    string `json:"mode"`   // "vlan" | "single" | "flat" (later)
+	Channel int    `json:"channel"`
+	// ClientLimit is how many devices the radio takes (0: not known), for the status.
+	ClientLimit int `json:"clientLimit,omitempty"`
+}
+
+// Segmented: the radio keeps several networks apart.
+func (r OsRadio) Segmented() bool { return r.Mode != "single" }
+
+// OsFile is a file a program reads.
+type OsFile struct {
+	Path string `json:"path"`
+	Text string `json:"text"`
+	Unit string `json:"unit"` // the systemd unit that reads it
+}
+
+// WifiDir holds each access point's password list (<ifname>.psk) and VLAN list (<ifname>.vlan). SegAP writes them
+// itself: netifd makes its own from the wifi-station and wifi-vlan sections, but loses those when another interface
+// of the radio disappears (GL's repeater deletes the uplink's section while it reconnects), and the network then
+// refuses every device. The sections stay: a password that changes there makes `wifi reload` restart the radio.
+const WifiDir = "/etc/segap-wifi"
+
+// WifiFile is one of them.
+type WifiFile struct {
+	Path  string `json:"path"`
+	Radio string `json:"radio"`
+	Text  string `json:"text"`
 }
 
 // BandAP is SegAP's access point on one band.
@@ -219,6 +271,9 @@ type Bridge struct {
 	// MAC is fixed: a Linux bridge otherwise takes its lowest port's MAC, so the gateway's MAC would change when a
 	// device joins on the other band and the devices already there would keep a stale ARP entry.
 	MAC string `json:"mac"`
+	// ProxyArp (proxy_arp_pvlan): segapd's device answers ARP between the network's devices and routes between them, as
+	// their ports are isolated.
+	ProxyArp bool `json:"proxyArp,omitempty"`
 }
 
 // Port is a VLAN interface hostapd creates (on the first client) and segapd attaches to its group's bridge.
@@ -428,6 +483,28 @@ func MainRulePref(n int) int { return 940 + n }
 // it first, such as the router's own Tailscale accepting a tailnet route that covers the subnet (table 52, rule
 // 5270 upstream, 1370 on GL). GL keeps its own LANs local the same way (pref 0 "to 192.168.8.0/24 lookup main").
 func LocalRulePref(n int) int { return 890 + n }
+
+// On a plain Linux every network goes to the main table before the device's own policy rules (its Tailscale's exit
+// node at 5270, a VPN), and so does a node's link: compile adds
+//
+//	980+n  iif br-sg-<id> lookup main
+//	990+n  iif sg<N> lookup main
+const (
+	NetMainPrefFirst, NetMainPrefLast   = 981, 988
+	NodeMainPrefFirst, NodeMainPrefLast = 991, 998
+)
+
+// NetMainRulePref and NodeMainRulePref are those prefs of the group at index n (1-based).
+func NetMainRulePref(n int) int { return NetMainPrefFirst - 1 + n }
+
+// NodeMainRulePref: see NetMainRulePref.
+func NodeMainRulePref(n int) int { return NodeMainPrefFirst - 1 + n }
+
+// OwnMainRule reports whether a rule at pref with iif is one of these.
+func OwnMainRule(pref int, iif string) bool {
+	return pref >= NetMainPrefFirst && pref <= NetMainPrefLast && strings.HasPrefix(iif, "br-sg") ||
+		pref >= NodeMainPrefFirst && pref <= NodeMainPrefLast && isVeth(iif)
+}
 
 // Owned rule prefs and tables (for cleanup of leftovers).
 const (

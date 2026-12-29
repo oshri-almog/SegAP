@@ -71,6 +71,29 @@ describe("a mesh of two gateways and two points", () => {
     expect(taken.json.error.message).toMatch(/halow-sta-3 is in mesh field mesh/);
   });
 
+  it("warns of a point that a gateway's device is not approved for", async () => {
+    const { t } = net;
+    const w = async () => (await mesh()).plan.units.find((u) => u.nodeId === net.ids["remote"])!.warnings.filter((x) => x.includes("is not approved for it: while"));
+    expect(await w()).toEqual([]);
+    const kept = (await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1 RETURNING *", [net.ids["remote"]])).rows;
+    const site = (await t.ctx.db.query("SELECT site_id FROM nodes WHERE id = $1", [net.ids["remote"]])).rows[0].site_id;
+    await t.ctx.db.query("UPDATE nodes SET site_id = NULL WHERE id = $1", [net.ids["remote"]]);
+    // the phone's next report approves it again (the first phone that reaches a unit nobody is approved for)
+    let got = await w();
+    for (let i = 0; i < 20 && !got.length; i++) {
+      await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1", [net.ids["remote"]]);
+      got = await w();
+    }
+    expect(got).toHaveLength(1);
+    await t.ctx.db.query("UPDATE nodes SET site_id = $2 WHERE id = $1", [net.ids["remote"], site]);
+    await t.ctx.db.query("DELETE FROM node_trust WHERE node_id = $1", [net.ids["remote"]]);
+    for (const r of kept) {
+      const k = Object.keys(r);
+      await t.ctx.db.query(`INSERT INTO node_trust (${k.join(",")}) VALUES (${k.map((_, i) => `$${i + 1}`).join(",")}) ON CONFLICT (node_id, device_id) DO UPDATE SET source = excluded.source`, k.map((x) => r[x]));
+    }
+    expect(await w()).toEqual([]);
+  });
+
   it("previews a document (nothing saved) and refuses an apply until its guard rules are acknowledged", async () => {
     const { t } = net;
     const bad = (await t.api("POST", `/api/v1/meshes/${meshId}/plan`, { doc: doc({ channel: 3, pass: "••••••" }) })).json as MeshPlan;
@@ -193,6 +216,17 @@ describe("a mesh of two gateways and two points", () => {
     expect((await mesh()).status).toBe("applied");
   });
 
+  it("warns of a unit that is no member (any more) but runs the mesh", async () => {
+    const { t, ids } = net;
+    const warned = async (over: Record<string, unknown>) =>
+      ((await t.api("POST", `/api/v1/meshes/${meshId}/plan`, { doc: doc({ pass: "••••••", ...over }) })).json as MeshPlan).warnings.filter((w) => w.includes("is not a member but runs"));
+    const without = doc().members.filter((m) => m.nodeId !== ids["sta2"]);
+    expect(await warned({})).toEqual([]);
+    expect(await warned({ members: without })).toEqual([expect.stringMatching(/^halow-sta-2 is not a member.*points can still use it/)]);
+    // another password: it can't join any more
+    expect(await warned({ members: without, pass: "another-pass-123" })).toEqual([]);
+  });
+
   it("refuses an edit from an old revision", async () => {
     const r = await net.t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ pass: "••••••" }), baseRev: 7 });
     expect(r.status).toBe(409);
@@ -203,10 +237,10 @@ describe("a mesh of two gateways and two points", () => {
 describe("a member that does not come back", () => {
   it("nothing is confirmed, the job fails, every member goes back by itself; the mesh shows the failure", async () => {
     const { t, sim, boards, ids, runUntil, job, settled } = net;
-    const put = await t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ ssid: "mesh-field-2", pass: "••••••" }), baseRev: 1 });
+    const put = await t.api("PUT", `/api/v1/meshes/${meshId}`, { name: "field mesh", description: "", doc: doc({ ssid: "mesh-field-2", pass: "another-pass-99" }), baseRev: 1 });
     expect(put.status, JSON.stringify(put.json)).toBe(200);
     expect(put.json.mesh).toMatchObject({ rev: 2, appliedRev: 1, status: "changed" });
-    expect(put.json.mesh.plan.units.every((u: { changes: string[] }) => u.changes.join() === "halow.ssid")).toBe(true);
+    expect(put.json.mesh.plan.units.every((u: { changes: string[] }) => [...u.changes].sort().join() === "halow.pass,halow.ssid")).toBe(true);
     const r = await t.api("POST", `/api/v1/meshes/${meshId}/apply`, { acknowledge: ["halow-radio"] });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     const jobId = r.json.jobId as string;
@@ -233,6 +267,13 @@ describe("a member that does not come back", () => {
     expect(await mesh()).toMatchObject({ rev: 2, appliedRev: 1, status: "failed" });
     expect(pass).not.toBe("");
     expect(boards()["remote"].halow.pass).toBe(pass);
+    // back on the password before: the server knows it again, so the next apply sends the new one
+    for (const k of [USB, "remote"]) {
+      const c = (await t.api("GET", `/api/v1/nodes/${ids[k]}/config?secrets=1`)).json;
+      expect(c.fetchError).toBeUndefined();
+      expect(c.config.halow, k).toMatchObject({ ssid: "mesh-field", pass });
+    }
+    expect((await mesh()).plan!.units.every((u) => u.changes.includes("halow.pass"))).toBe(true);
   });
 
   it("deletes the mesh: its members keep their configuration", async () => {

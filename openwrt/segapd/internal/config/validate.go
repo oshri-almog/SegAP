@@ -210,7 +210,7 @@ func validateConfig(c *Config, p *problems) {
 	if m := ValidateSSID(c.SSID); m != "" {
 		p.add("ssid", m)
 	}
-	if !contains(Channels24, c.Channel) {
+	if c.Channel != 0 && !contains(Channels24, c.Channel) { // 0: automatic
 		p.add("channel", "Channel must be 1-13")
 	}
 	if c.Channel5 != 0 && !contains(Channels5, c.Channel5) {

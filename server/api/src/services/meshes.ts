@@ -24,7 +24,7 @@ import { parseMeshStatus, parseStatus } from "../halow.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { callPath, fetchNodeConfig, latestRow, nodeJson, readUnitStatus } from "./configs.js";
 import { createMeshJob, unitProblems, type MeshJobUnit } from "./jobs.js";
-import { getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
+import { approvedSql, getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
 
 type J = Record<string, unknown>;
 
@@ -184,6 +184,31 @@ async function planFor(ctx: Ctx, doc: MeshDoc, meshId: string | null, o: { stric
           "the members reached only over the mesh are then reached through a tunnel at best; add the mesh's subnet there");
       }
     }
+  }
+  // a point is reached through the device of whichever gateway it uses: one that is not approved for it can't change it
+  const hubs = plan.units.map((u) => rows.get(u.nodeId)).filter((n): n is NodeRow => !!n?.via_serial && !!n.via_device_id);
+  for (const u of plan.units) {
+    const n = rows.get(u.nodeId);
+    if (!n || n.via_serial || !hubs.length) continue;
+    const not = await many<{ name: string }>(ctx.db,
+      `SELECT d.name FROM devices d, nodes n WHERE n.id = $1 AND d.id = ANY($2::uuid[]) AND NOT ${approvedSql("n", "d.id")} ORDER BY d.name`,
+      [n.id, [...new Set(hubs.map((h) => h.via_device_id))]]);
+    for (const d of not) {
+      const gws = hubs.filter((h) => h.via_device_name === d.name).map((h) => h.name ?? h.hostname);
+      u.warnings.push(`${d.name} is not approved for it: while the mesh takes it through ${gws.join(", ")}, the server can't change it, and a change of the mesh can fail; ` +
+        `an admin approves ${d.name} on the unit's page once it is reached through it`);
+    }
+  }
+  // a unit that is no member but runs this mesh (a removed member keeps its configuration): it stays in it
+  const others = await many<{ id: string; name: string }>(ctx.db,
+    "SELECT id, coalesce(name, hostname) AS name FROM nodes WHERE halow_mode IN ('gate', 'mesh') AND NOT (id = ANY($1::uuid[])) ORDER BY 2", [[...memberIds]]);
+  for (const n of others) {
+    const h = (await storedConfig(ctx, n.id))?.["halow"] as J | undefined;
+    if (!h || !String(h["mode"]).startsWith("mesh") || h["ssid"] !== doc.ssid || h["channel"] !== doc.channel || !!h["open"] !== doc.open) continue;
+    if (!doc.open && h["pass"] !== doc.pass) continue;
+    plan.warnings.push(`${n.name} is not a member but runs this mesh (a member that was removed keeps its settings): ` +
+      (h["mode"] === "mesh_gw" ? "points can still use it as their gateway, and a change of the mesh can fail" : "it stays in the mesh") +
+      ". Change its HaLow mode on its page, or give the mesh a new password");
   }
   plan.ok = !plan.problems.length && plan.units.every((u) => !u.problems.length);
   plan.timers = meshTimers(plan.units.filter((u) => u.role === "point").length);

@@ -1,0 +1,35 @@
+[
+  {
+    "netdev": "wlan0",
+    "phy": "phy0",
+    "driver": "brcmfmac",
+    "permMac": "02:00:00:00:00:01",
+    "bus": "sdio",
+    "bands": {
+      "2g": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    },
+    "apVlan": false,
+    "clientLimit": 0,
+    "twoChannels": false,
+    "inUse": ""
+  },
+  {
+    "netdev": "wlan1",
+    "phy": "phy1",
+    "driver": "rtw88_8822cu",
+    "permMac": "02:00:00:00:00:11",
+    "bus": "usb",
+    "bands": {
+      "2g": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      "5g": [36, 40, 44, 48, 149, 153, 157, 161, 165]
+    },
+    "apVlan": true,
+    "clientLimit": 0,
+    "twoChannels": false,
+    "inUse": "",
+    "widths": {
+      "2g": [20, 40],
+      "5g": [20, 40, 80]
+    }
+  }
+]

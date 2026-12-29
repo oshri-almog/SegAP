@@ -14,14 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -153,7 +152,7 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
 
             OutlinedTextField(
                 value = draft.ssid, onValueChange = { v -> edit { copy(ssid = v) } }, label = { Text("Wi-Fi name (SSID)") }, singleLine = true,
-                supportingText = { Text("${draft.ssid.toByteArray().size}/32 bytes · shared by all networks") }, modifier = Modifier.fillMaxWidth(),
+                supportingText = { Text("${draft.ssid.toByteArray().size}/32 bytes") }, modifier = Modifier.fillMaxWidth(),
             )
             SwitchRow("Hidden network", "Don't broadcast the name; devices must type it in.", draft.hidden) { v -> edit { copy(hidden = v) } }
 
@@ -167,65 +166,63 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                 }
             }
             if (shizuku && draft.band5) {
-                SectionLabel("Channel (5 GHz)")
-                Text(
-                    if (!caps.band5GHz) "This phone's hotspot doesn't offer 5 GHz right now; it will use 2.4 GHz."
-                    else "5 GHz is faster but reaches less far, and some older devices can't see it. While the phone itself is " +
+                SectionLabel(
+                    "Channel (5 GHz)",
+                    "5 GHz is faster but reaches less far, and some older devices can't see it. While the phone itself is " +
                         "on Wi-Fi, it may have to use that Wi-Fi's channel or fall back to 2.4 GHz.",
+                )
+                ChoiceDropdown(
+                    label = "Channel",
+                    choices = listOf(0 to "Auto") + caps.channels5.filter { it in HotspotConfig.CHANNELS_5GHZ }.map { it to "$it" },
+                    selected = draft.channel5,
+                ) { ch -> edit { copy(channel5 = ch) } }
+                if (!caps.band5GHz) Text(
+                    "This phone's hotspot doesn't offer 5 GHz right now; it will use 2.4 GHz.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = draft.channel5 == 0, onClick = { edit { copy(channel5 = 0) } }, label = { Text("Auto") })
-                    caps.channels5.filter { it in HotspotConfig.CHANNELS_5GHZ }.forEach { ch ->
-                        FilterChip(selected = ch == draft.channel5, onClick = { edit { copy(channel5 = ch) } }, label = { Text("$ch") })
-                    }
-                }
             } else {
-                SectionLabel("Channel (2.4 GHz)")
-                Text(
-                    "Channel ${draft.channel} · ${channelFrequency(draft.channel)} MHz. 1, 6 and 11 don't overlap each other. " +
+                SectionLabel(
+                    "Channel (2.4 GHz)",
+                    "Auto picks a quiet channel each time the hotspot starts. Channels 1, 6 and 11 don't overlap each other." +
                         when {
-                            !shizuku -> "SegAP's own access point uses 2.4 GHz (5 GHz was refused when tested); the Shizuku engine can run the phone's own hotspot on 5 GHz where the phone allows it."
-                            caps.band5GHz -> ""
-                            status.phoneHotspot == null -> ""
-                            else -> "This phone's hotspot doesn't offer 5 GHz here."
+                            !shizuku -> "\n\nSegAP's own access point uses 2.4 GHz (5 GHz was refused when tested); the Shizuku engine can run " +
+                                "the phone's own hotspot on 5 GHz where the phone allows it."
+                            caps.band5GHz || status.phoneHotspot == null -> ""
+                            else -> "\n\nThis phone's hotspot doesn't offer 5 GHz here."
                         },
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HotspotConfig.CHANNELS_24GHZ.forEach { ch ->
-                        FilterChip(selected = ch == draft.channel, onClick = { edit { copy(channel = ch) } }, label = { Text("$ch") })
-                    }
-                }
+                ChoiceDropdown(
+                    label = "Channel",
+                    choices = listOf(0 to "Auto") + HotspotConfig.CHANNELS_24GHZ.map { it to "$it · ${channelFrequency(it)} MHz" },
+                    selected = draft.channel,
+                ) { ch -> edit { copy(channel = ch) } }
             }
 
             Gated(caps.radioDetails) {
-                SectionLabel("Channel width")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = !draft.bandwidth40, onClick = { edit { copy(bandwidth40 = false) } }, label = { Text("20 MHz") })
-                    FilterChip(selected = draft.bandwidth40, onClick = { edit { copy(bandwidth40 = true) } }, label = { Text("40 MHz") })
-                }
-                Text(
-                    if (draft.bandwidth40) "Up to twice as fast, but the 2.4 GHz band has room for only one such channel. Wi-Fi's " +
-                        "rules allow 40 MHz only when no neighbouring network overlaps it - otherwise the hotspot uses 20 MHz. " +
-                        "The Status tab shows the width actually in use."
-                    else "20 MHz: the most reliable choice on the crowded 2.4 GHz band.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SectionLabel(
+                    "Channel width",
+                    "20 MHz: the most reliable choice on the crowded 2.4 GHz band.\n\n" +
+                        "40 MHz: up to twice as fast, but the band has room for only one such channel. Wi-Fi's rules allow it only " +
+                        "when no neighbouring network overlaps it - otherwise the hotspot uses 20 MHz. The Status tab shows the " +
+                        "width actually in use.\n\nAs the radio is set: the phone's usual width, 20 MHz.",
                 )
+                ChoiceDropdown(
+                    label = "Channel width (2.4 GHz)",
+                    choices = listOf(null to "As the radio is set", false to "20 MHz", true to "40 MHz"),
+                    selected = if (draft.keepWidth24) null else draft.bandwidth40,
+                ) { w -> edit { copy(bandwidth40 = w == true, keepWidth24 = w == null) } }
 
-                SectionLabel("Transmit power")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    FilterChip(selected = draft.txPower == 0, onClick = { edit { copy(txPower = 0) } }, label = { Text("Maximum") })
-                    HotspotConfig.TX_POWERS.forEach { p ->
-                        FilterChip(selected = draft.txPower == p, onClick = { edit { copy(txPower = p) } }, label = { Text("$p dBm") })
-                    }
-                }
-                Text(
+                SectionLabel(
+                    "Transmit power",
                     "Lower power: shorter range (devices further away drop off), less interference with neighbours, a little " +
                         "less battery. It is a limit for the whole Wi-Fi radio - the phone's own Wi-Fi connection too - while " +
                         "the hotspot runs, and never goes above the legal maximum.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                ChoiceDropdown(
+                    label = "Power",
+                    choices = listOf(0 to "Maximum") + HotspotConfig.TX_POWERS.map { it to "$it dBm" },
+                    selected = draft.txPower,
+                ) { p -> edit { copy(txPower = p) } }
             }
 
             Gated(caps.maxClients, phoneReason(rootHas = true)) {
@@ -237,11 +234,13 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
             }
 
             Gated(caps.radioDetails) {
-                SectionLabel("Phone's own Wi-Fi while the hotspot runs")
-                RadioRow("Keep as is", "If the phone is on Wi-Fi, the hotspot shares that connection (repeater). Otherwise mobile data.",
-                    draft.wifiMode == WifiMode.KEEP) { edit { copy(wifiMode = WifiMode.KEEP) } }
-                RadioRow("Turn Wi-Fi off", "Always share mobile data. Wi-Fi is turned back on when the hotspot stops.",
-                    draft.wifiMode == WifiMode.OFF) { edit { copy(wifiMode = WifiMode.OFF) } }
+                SectionLabel(
+                    "Phone's own Wi-Fi while the hotspot runs",
+                    "Keep as is: if the phone is on Wi-Fi, the hotspot shares that connection (repeater). Otherwise mobile data.\n\n" +
+                        "Turn Wi-Fi off: always share mobile data. Wi-Fi is turned back on when the hotspot stops.",
+                )
+                OptionRow("Keep as is", draft.wifiMode == WifiMode.KEEP) { edit { copy(wifiMode = WifiMode.KEEP) } }
+                OptionRow("Turn Wi-Fi off", draft.wifiMode == WifiMode.OFF) { edit { copy(wifiMode = WifiMode.OFF) } }
             }
 
             Gated(caps.firewall) {
@@ -252,17 +251,21 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                         "Off: ALL devices on ALL passwords, guests included, can reach each other directly over Wi-Fi " +
                         "(needed for casting / device discovery). Per-network isolation is then not enforced.",
                     draft.strictIsolation,
+                    note = if (draft.strictIsolation) null else "Off: all devices on all passwords, guests included, can reach each other.",
                 ) { v -> edit { copy(strictIsolation = v) } }
             }
 
             Gated(caps.radioDetails) {
                 SectionLabel("Advanced")
-                Text("Access point MAC address (BSSID)", style = MaterialTheme.typography.bodyLarge)
-                RadioRow(
-                    "Random",
-                    "A made-up address SegAP keeps, so the phone's real one isn't broadcast.",
-                    draft.macMode == MacMode.RANDOM,
-                ) { edit { copy(macMode = MacMode.RANDOM) } }
+                SettingLabel(
+                    "Access point MAC address (BSSID)",
+                    "Random: a made-up address SegAP keeps, so the phone's real one isn't broadcast.\n\n" +
+                        "Hardware: the address the Wi-Fi chip itself gives the hotspot (not the phone's own Wi-Fi MAC, which would " +
+                        "confuse the driver). SegAP learns it at the first start after the phone restarts.\n\n" +
+                        "Devices remember a network by name, so they rejoin after a change; fixed IPs and blocks are per device " +
+                        "and not affected.",
+                )
+                OptionRow("Random", draft.macMode == MacMode.RANDOM) { edit { copy(macMode = MacMode.RANDOM) } }
                 if (draft.macMode == MacMode.RANDOM) {
                     Text(draft.bssid, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(start = 48.dp))
@@ -270,36 +273,21 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                         Text("New random address")
                     }
                 }
-                RadioRow(
-                    "Hardware",
-                    "The address the Wi-Fi chip itself gives the hotspot (not the phone's own Wi-Fi MAC, which would confuse the driver). SegAP learns it at the first start after the phone restarts.",
-                    draft.macMode == MacMode.HARDWARE,
-                ) { edit { copy(macMode = MacMode.HARDWARE) } }
-                Text(
-                    "Devices remember a network by name, so they rejoin after a change; fixed IPs and blocks are per device " +
-                        "and not affected.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                OptionRow("Hardware", draft.macMode == MacMode.HARDWARE) { edit { copy(macMode = MacMode.HARDWARE) } }
+                SettingLabel(
+                    "Radio interface",
+                    "swlan0 works alongside the phone's own Wi-Fi connection.\n\n" +
+                        "wlan0 is the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile. When the hotspot stops, " +
+                        "SegAP switches the interface back to normal Wi-Fi.",
                 )
-                Text("Radio interface", style = MaterialTheme.typography.bodyLarge)
-                RadioRow("swlan0 (recommended)", "Works alongside the phone's own Wi-Fi connection.", draft.iface == "swlan0") {
+                OptionRow("swlan0 (recommended)", draft.iface == "swlan0") {
                     // wlan0 forced "Turn Wi-Fi off"; coming back, the phone may keep its Wi-Fi again.
                     edit { copy(wifiMode = if (iface == "wlan0") WifiMode.KEEP else wifiMode, iface = "swlan0") }
                 }
-                RadioRow(
-                    "wlan0 (not recommended)",
-                    "Uses the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile. When the hotspot stops, " +
-                        "SegAP switches the interface back to normal Wi-Fi.",
-                    draft.iface == "wlan0",
-                ) { edit { copy(iface = "wlan0", wifiMode = WifiMode.OFF) } }
+                OptionRow("wlan0 (not recommended)", draft.iface == "wlan0") { edit { copy(iface = "wlan0", wifiMode = WifiMode.OFF) } }
             }
 
             EngineSection(engineMode, profileName, inUse = editingInUse) { m -> edit { copy(engineMode = m) } }
-
-            Text(
-                if (editingInUse) "\"$profileName\" is the profile in use: saved settings take effect when you tap Apply changes (or at the next start)."
-                else "\"$profileName\" isn't in use: saving changes nothing now. Choose the profile in use in the Status tab or the widget.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             WidgetSection()
             MgmtSection(onOpenManagement)
@@ -316,20 +304,6 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                 TextButton(onClick = { stored = stored.copy(draft = stored.base); errors = emptyList() }) { Text("Discard") }
                 Button(onClick = { save() }) { Text("Save") }
             }
-        }
-    }
-}
-
-@Composable
-private fun RadioRow(title: String, subtitle: String, selected: Boolean, onSelect: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().selectable(selected = selected, onClick = onSelect).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = onSelect)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

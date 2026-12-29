@@ -264,7 +264,7 @@ export class TsNodeLogins {
     if (how.key && parseTsKey(how.key)?.kind !== "auth") throw badRequest("key: not an auth key (tskey-auth-…)");
     const { d, groupName } = await this.ready(deviceId, group);
     const k = `${deviceId}|${group}`;
-    if (this.inflight.has(k)) throw conflict(`a login or logout of the Tailscale node of ${groupName} is running already`);
+    await this.idle(k, groupName);
     let minted = false;
     if (how.auto) {
       if (!ctx.tailscale) throw new HttpError(409, "tailscale_no_credentials", NO_TAILSCALE.reason!);
@@ -328,7 +328,7 @@ export class TsNodeLogins {
     const { ctx } = this;
     const { d, groupName } = await this.ready(deviceId, group);
     const k = `${deviceId}|${group}`;
-    if (this.inflight.has(k)) throw conflict(`a login or logout of the Tailscale node of ${groupName} is running already`);
+    await this.idle(k, groupName);
     this.inflight.add(k);
     const paused = d.ts_login_paused.includes(group);
     try {
@@ -370,6 +370,17 @@ export class TsNodeLogins {
   }
 
   /* ---------------------------------------------------------------- helpers */
+
+  /**
+   * Waits for what runs on node [k], up to 2 s, then a conflict: each report of a device starts a look whether its node
+   * needs an automatic login, which usually ends within milliseconds without doing anything.
+   */
+  private async idle(k: string, groupName: string): Promise<void> {
+    for (let i = 0; this.inflight.has(k); i++) {
+      if (i >= 40) throw conflict(`a login or logout of the Tailscale node of ${groupName} is running already`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
 
   /**
    * A router (platform openwrt), connected, running per-network nodes, with network [group] in its latest stored

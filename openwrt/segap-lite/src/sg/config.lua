@@ -264,7 +264,7 @@ local function fromObj(o)
 		wifiMode = oneOf(str(o, "wifiMode", "KEEP"), "KEEP", "KEEP", "OFF"),
 		strictIsolation = bool(o, "strictIsolation", true), blockedMacs = strings_(o, "blockedMacs"),
 		band5 = bool(o, "band5", false), channel5 = num(o, "channel5", 0), txPower = num(o, "txPower", 0),
-		bandwidth40 = bool(o, "bandwidth40", false), macMode = oneOf(str(o, "macMode", "RANDOM"), "RANDOM", "RANDOM", "HARDWARE"),
+		bandwidth40 = bool(o, "bandwidth40", false), keepWidth24 = bool(o, "keepWidth24", false), macMode = oneOf(str(o, "macMode", "RANDOM"), "RANDOM", "RANDOM", "HARDWARE"),
 		engineMode = oneOf(str(o, "engineMode", ""), "", "AUTO", "ROOT", "SHIZUKU"),
 		activeProfile = str(o, "activeProfile", ""),
 		groups = {}, staticLeases = {}, profiles = {}, usbLinks = {},
@@ -396,6 +396,7 @@ function Config:toObj()
 	o.staticLeases = leases
 	o.blockedMacs = strs(self.blockedMacs)
 	o.band5, o.channel5, o.txPower, o.bandwidth40 = self.band5, self.channel5, self.txPower, self.bandwidth40
+	o.keepWidth24 = self.keepWidth24 or nil
 	o.macMode = self.macMode
 	o.engineMode = self.engineMode ~= "" and self.engineMode or nil
 	local profiles = json.arr()
@@ -434,7 +435,7 @@ end
 -- ---------------------------------------------------------------- profiles (the app's syncedProfiles)
 
 local settingKeys = { "ssid", "channel", "hidden", "maxClients", "bssid", "iface", "wifiMode", "strictIsolation", "band5",
-	"channel5", "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5" }
+	"channel5", "txPower", "bandwidth40", "macMode", "engineMode", "bands", "width5", "keepWidth24" }
 
 function Config:asProfile(id, name, base)
 	local settings = json.decode(self:marshal())
@@ -479,7 +480,7 @@ function Config:selectProfile(id)
 		local v = p.raw[k]
 		if v ~= nil and v ~= null then
 			json.set(o, k, clone(v))
-		elseif k == "bands" or k == "width5" or k == "engineMode" then
+		elseif k == "bands" or k == "width5" or k == "keepWidth24" or k == "engineMode" then
 			o[k] = nil
 		end
 	end
@@ -629,7 +630,9 @@ local function inGroup(ip, g) return M.inSubnet(ip, M.parseIPv4(g.gateway), g.pr
 local function validateConfig(c, p)
 	local m = M.validateSSID(c.ssid)
 	if m ~= "" then p.add("ssid", m) end
-	if not U.contains(M.Channels24, c.channel) then p.add("channel", "Channel must be 1-13") end
+	if c.channel ~= 0 and not U.contains(M.Channels24, c.channel) then -- 0: automatic
+		p.add("channel", "Channel must be 1-13")
+	end
 	if c.channel5 ~= 0 and not U.contains(M.Channels5, c.channel5) then
 		p.add("channel5", ("5 GHz channel %d isn't supported"):format(c.channel5))
 	end

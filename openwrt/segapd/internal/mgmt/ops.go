@@ -568,7 +568,7 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 			}
 			return b.Peer, 80, b.Serial, nil
 		}
-		return "", 0, "", &OpError{Code: CodeUnavailable, Message: "No USB link on this router has the board " + r.serial}
+		return "", 0, "", &OpError{Code: CodeUnavailable, Message: "No USB link on this " + config.DeviceWord + " has the board " + r.serial}
 	}
 	ip := net.ParseIP(r.ip)
 	if !isPrivate(ip) {
@@ -582,7 +582,7 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 	}
 	for _, b := range up {
 		if b.OwnIP == r.ip {
-			return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " is this router"}
+			return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " is this " + config.DeviceWord}
 		}
 	}
 	for _, b := range up {
@@ -602,7 +602,7 @@ func resolveRelay(r *relayReq, boards []usb.RelayBoard) (host string, port int, 
 			return r.ip, r.port, "", nil
 		}
 	}
-	return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " isn't on one of this router's board links or the networks routed behind them"}
+	return "", 0, "", &OpError{Code: CodeForbidden, Message: r.ip + " isn't on one of this " + config.DeviceWord + "'s board links or the networks routed behind them"}
 }
 
 // relayDest is where a call goes: host:port directly (loginSerial: whose saved login it may use), or through the
@@ -635,7 +635,7 @@ func resolveTarget(r *relayReq, boards []usb.RelayBoard) (*relayDest, error) {
 		}
 		return &relayDest{host: r.ip, port: r.port, via: r.via, peer: b.Peer}, nil
 	}
-	return nil, invalid("target.via.serial: no USB link on this router has the board %s", r.via.serial)
+	return nil, invalid("target.via.serial: no USB link on this "+config.DeviceWord+" has the board %s", r.via.serial)
 }
 
 // ---------------------------------------------------------------- usb.pair (the app's AgentOps.usbPair)

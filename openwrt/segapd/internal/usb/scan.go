@@ -36,6 +36,9 @@ type Board struct {
 	MAC     string `json:"mac,omitempty"` // the router's end of the USB link (lower case)
 	Tty     string `json:"tty,omitempty"` // its serial console (ttyACM0)
 	Dev     string `json:"dev"`           // the sysfs device (1-1)
+	// Foreign: the device's own internet connection runs over it (Manager.Foreign). SegAP leaves it alone: it is an
+	// uplink like any other, not one of SegAP's boards.
+	Foreign bool `json:"foreign,omitempty"`
 }
 
 // Networking reports whether the board has its USB network interface now.
@@ -64,11 +67,11 @@ func (s *Scan) Board(serial string) *Board {
 	return found
 }
 
-// Netdevs are the network interfaces of every board.
+// Netdevs are the network interfaces of every board (but the foreign ones').
 func (s *Scan) Netdevs() []string {
 	var out []string
 	for _, b := range s.Boards {
-		if b.Iface != "" {
+		if b.Iface != "" && !b.Foreign {
 			out = append(out, b.Iface)
 		}
 	}
@@ -79,7 +82,7 @@ func (s *Scan) Netdevs() []string {
 // IsBoardNetdev reports whether name is a board's network interface.
 func (s *Scan) IsBoardNetdev(name string) bool {
 	for _, b := range s.Boards {
-		if b.Iface == name {
+		if b.Iface == name && !b.Foreign {
 			return true
 		}
 	}

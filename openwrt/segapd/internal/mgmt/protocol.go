@@ -23,10 +23,11 @@ const Proto = 1
 // through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered when the server goes silent),
 // "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob). "acl": the access policy's share (the
 // config key acl) is enforced, and tel carries what was applied (server/ACCESS-POLICY.md). "addressing": the config
-// key addressing is kept and new networks take their subnet from its block (server/ADDRESS-PLAN.md).
+// key addressing is kept and new networks take their subnet from its block (server/ADDRESS-PLAN.md). "radio.auto24":
+// the 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (keepWidth24).
 var Caps = []string{"config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
 	"node.tunnel", "node.confirm", "node.blob", "openwrt", "tailscale-nodes", "usb-boards", "uplinks", "segapd.upgrade", "acl",
-	"addressing"}
+	"addressing", "radio.auto24"}
 
 // Error codes of a failed res.
 const (
@@ -218,6 +219,10 @@ func EnrollError(code int, body []byte) string {
 
 // Hello is the first message of a connection.
 func Hello(time int64, d Device, version, configRev string) []byte {
+	return hello(time, d, version, configRev, Caps)
+}
+
+func hello(time int64, d Device, version, configRev string, caps []string) []byte {
 	var rev any
 	if configRev != "" {
 		rev = configRev
@@ -226,7 +231,7 @@ func Hello(time int64, d Device, version, configRev string) []byte {
 		"t": "hello", "proto": Proto, "time": time,
 		"app":    map[string]any{"version": clip(version, 20), "code": 0},
 		"device": deviceJSON(d, version, false),
-		"caps":   Caps, "configRev": rev,
+		"caps":   caps, "configRev": rev,
 	})
 }
 
@@ -322,6 +327,10 @@ func ResError(id, code, message string, details any) []byte {
 	e := map[string]any{"code": code, "message": clip(message, 4000)}
 	if details != nil {
 		e["details"] = details
+	}
+	if _, err := json.Marshal(details); err != nil {
+		// the refusal itself must arrive: without it the server waits for the answer until its limit
+		delete(e, "details")
 	}
 	return marshal(map[string]any{"t": "res", "id": id, "ok": false, "error": e})
 }

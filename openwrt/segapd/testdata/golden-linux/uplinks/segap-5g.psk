@@ -1,0 +1,5 @@
+vlanid=1 00:00:00:00:00:00 password-g1-10
+vlanid=2 00:00:00:00:00:00 password-g2-20
+vlanid=3 00:00:00:00:00:00 password-g3-30
+vlanid=4 00:00:00:00:00:00 password-g4-40
+vlanid=5 00:00:00:00:00:00 password-g5-50

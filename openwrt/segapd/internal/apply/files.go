@@ -2,6 +2,7 @@ package apply
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
@@ -20,9 +21,23 @@ import (
 //     (only with nodes in the sysinfo's "ts");
 //   - warnings.txt.
 //
+// For another backend uci.batch and dnsmasq.conf give way to the plan's own files (Plan.Os: by their base names) and
+// its firewall, sgfw.nft.
+//
 // A config with problems gives only problems.txt ("path: message" per line).
 func RenderFiles(c *config.Config, si *render.SysInfo) map[string]string {
+	return RenderFilesWith(nil, c, si)
+}
+
+// RenderFilesWith is RenderFiles for a device run by os (nil: OpenWrt). commands.sh comes from a fake system, which
+// si seeds; os's steps must get by with that.
+func RenderFilesWith(os Backend, c *config.Config, si *render.SysInfo) map[string]string {
+	if os == nil {
+		os = &OpenWrt{}
+	}
+	os.AdaptSysInfo(c, si)
 	plan := render.Render(c, si)
+	os.Compile(c, si, plan)
 	probs := append(config.Validate(c), plan.Problems...)
 	if len(probs) > 0 {
 		var b strings.Builder
@@ -37,10 +52,19 @@ func RenderFiles(c *config.Config, si *render.SysInfo) map[string]string {
 		"segap.nft":    plan.Nft,
 		"warnings.txt": lines(plan.Warnings),
 	}
+	if plan.Os != nil {
+		delete(files, "uci.batch")
+		delete(files, "dnsmasq.conf")
+		files["sgfw.nft"] = plan.Os.Fw
+		for _, o := range plan.Os.Files {
+			files[path.Base(o.Path)] = o.Text
+		}
+	}
 	f := system.NewFake()
 	f.SeedFromSysInfo(si)
 	paths := DefaultPaths()
 	e := NewEngine(f, paths, nil)
+	e.OS, e.Cause = os, CauseApply
 	e.SetApplied(&render.Plan{})
 	e.SetLeaseFile(si.Dnsmasq.LeaseFile)
 	rep, err := e.Apply(plan)

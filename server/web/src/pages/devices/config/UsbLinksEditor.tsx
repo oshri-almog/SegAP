@@ -6,8 +6,7 @@ import { ActionIcon, Alert, Badge, Button, Chip, Drawer, Group, Modal, NumberInp
 import { modals } from "@mantine/modals";
 import { IconInfoCircle, IconPencil, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { useState } from "react";
-import { DataTable } from "../../../components/DataTable";
-import { Empty, Hint, Mono } from "../../../components/common";
+import { Empty, Hint, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { netmaskText, networkCidr, normalizeSerial } from "../../../lib/ipv4";
 import {
@@ -22,7 +21,8 @@ import {
   withoutLink,
 } from "../../../lib/phoneConfig";
 import { ROUTER_USB_MODE_LABELS, USB_MODE_LABELS } from "../../../lib/telemetry";
-import { type EditorProps, Problems, SectionLabel, SwitchRow } from "./shared";
+import { EditorTable } from "./EditorTable";
+import { type EditorProps, Problems, SectionLabel, SwitchRow, nounOf } from "./shared";
 
 /** Problems of `link` in `c` (UsbOps.linkErrors): its own, and pair problems that name it. */
 function linkProblems(c: PhoneConfig, link: UsbLink): string[] {
@@ -38,6 +38,8 @@ function LinkForm({
   onSave,
   onCancel,
   router,
+  noun,
+  ownPage,
 }: {
   config: PhoneConfig;
   initial: UsbLink;
@@ -46,8 +48,9 @@ function LinkForm({
   onSave: (c: PhoneConfig) => void;
   onCancel: () => void;
   router: boolean;
+  noun: string;
+  ownPage: boolean;
 }) {
-  const noun = router ? "router" : "phone";
   const modeLabels = router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS;
   const [l, setL] = useState<UsbLink>(initial);
   // Which Wi-Fi networks may reach this link's side: their canReach lists hold the link's id.
@@ -89,7 +92,7 @@ function LinkForm({
   return (
     <Stack gap="sm">
       <Problems problems={problems} />
-      <TextInput label="Name (only shown in the app)" value={l.name} onChange={(e) => set({ name: e.currentTarget.value })} readOnly={readOnly} />
+      <TextInput label={ownPage ? "Name" : "Name (only shown in the app)"} value={l.name} onChange={(e) => set({ name: e.currentTarget.value })} readOnly={readOnly} />
       <TextInput
         label="RC32 serial"
         description="The board's factory MAC as 12 hex digits (its USB serial number)."
@@ -108,14 +111,14 @@ function LinkForm({
       </Group>
       <Alert variant="light" color="gray" icon={<IconInfoCircle size={16} />} p="xs">
         <Text size="xs">
-          Change the direction in the app with the RC32 plugged in: SegAP changes the RC32 and the link together. The
+          Change the direction {ownPage ? "on the HaLow boards page" : "in the app"} with the RC32 plugged in: SegAP changes the RC32 and the link together. The
           addressing below is kept for both directions.
         </Text>
       </Alert>
 
       <SectionLabel>Addressing{phoneRouter ? "" : ` (used when the ${noun} is the router)`}</SectionLabel>
       <Group grow align="flex-start">
-        <TextInput label={router ? "Router's address" : "Phone's address"} value={l.gateway} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={`${noun.charAt(0).toUpperCase()}${noun.slice(1)}'s address`} value={l.gateway} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
         <NumberInput
           label="Prefix /"
           value={l.prefix}
@@ -144,7 +147,7 @@ function LinkForm({
           <SectionLabel>Access</SectionLabel>
           <SwitchRow label="Internet access" description={`The RC32 side uses the ${noun}'s internet connection.`} checked={l.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
           <SwitchRow
-            label="Reach your tailnet (Tailscale app)"
+            label={ownPage ? "Reach your tailnet" : "Reach your tailnet (Tailscale app)"}
             description={`Devices on the RC32 side reach your tailnet (100.x) through the ${noun}.`}
             checked={l.tailscale}
             onChange={(v) => set({ tailscale: v })}
@@ -157,7 +160,7 @@ function LinkForm({
           <SwitchRow
             label="Use as internet source for the hotspot"
             description={router
-              ? "When the RC32 has internet, networks can pick it as their uplink (usb:…), and the router may use it (only the internet, not the RC32's own networks)."
+              ? `When the RC32 has internet, networks can pick it as their uplink (usb:…), and the ${noun} may use it (only the internet, not the RC32's own networks).`
               : "When the RC32 has internet, the hotspot's devices use it (only the internet, not the RC32's own networks). Otherwise the phone's own connection."}
             checked={l.internetSource}
             onChange={(v) => set({ internetSource: v })}
@@ -255,7 +258,7 @@ function LinkForm({
         onChange={(v) => set({ otherAppsMayReach: v })}
         disabled={readOnly}
       />
-      <Hint>The RC32 login SegAP uses is kept on the {noun}, apart from these settings; set it on the unit's page (admins).</Hint>
+      <Hint>The RC32 login SegAP uses is kept on the {noun}, apart from these settings; set it on {ownPage ? "the HaLow boards page" : "the unit's page (admins)"}.</Hint>
 
       {!readOnly && (
         <Group justify="flex-end" mt="md">
@@ -269,7 +272,7 @@ function LinkForm({
   );
 }
 
-function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClose: () => void; onNext: (l: UsbLink) => void }) {
+function AddLinkModal({ config, ownPage, noun, onClose, onNext }: { config: PhoneConfig; ownPage: boolean; noun: string; onClose: () => void; onNext: (l: UsbLink) => void }) {
   const [serial, setSerial] = useState("");
   const [name, setName] = useState("");
   const n = normalizeSerial(serial);
@@ -285,7 +288,9 @@ function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClos
       >
         <Stack gap="sm">
           <Text size="sm" c="dimmed">
-            Usually the app adds the link when an RC32 is plugged in. Add one here to prepare a phone before the board arrives.
+            {ownPage
+              ? `Add a link here to prepare the ${noun} before the board arrives.`
+              : "Usually the app adds the link when an RC32 is plugged in. Add one here to prepare a phone before the board arrives."}
           </Text>
           <TextInput label="RC32 serial" placeholder="0E5EA100DD60" value={serial} onChange={(e) => setSerial(e.currentTarget.value)} error={error} data-autofocus ff="monospace" />
           <TextInput label="Name" placeholder={n ? `RC32 ${n.slice(-4)}` : "RC32"} value={name} onChange={(e) => setName(e.currentTarget.value)} />
@@ -303,8 +308,8 @@ function AddLinkModal({ config, onClose, onNext }: { config: PhoneConfig; onClos
   );
 }
 
-export function UsbLinksEditor({ config, onChange, readOnly, router = false }: EditorProps) {
-  const noun = router ? "router" : "phone";
+export function UsbLinksEditor({ config, onChange, readOnly, router = false, ownPage = false, ...p }: EditorProps) {
+  const noun = nounOf({ router, ...p });
   const [editing, setEditing] = useState<{ link: UsbLink; isNew: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
 
@@ -329,12 +334,13 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false }: E
           </Button>
         )}
       </Group>
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.usbLinks}
         rowKey={(l) => l.id}
         minWidth={720}
         onRowClick={(l) => setEditing({ link: l, isNew: false })}
-        empty={<Empty title="No USB links">Plug an RC32 into the {noun}'s USB port and add it in {router ? "LuCI" : "the app"}, or add one here.</Empty>}
+        empty={<Empty title="No USB links">Plug an RC32 into the {noun}'s USB port{ownPage ? "" : ` and add it in ${router ? "LuCI" : "the app"}`}, or add one here.</Empty>}
         columns={[
           {
             key: "on",
@@ -383,6 +389,8 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false }: E
       {adding && (
         <AddLinkModal
           config={config}
+          ownPage={ownPage}
+          noun={noun}
           onClose={() => setAdding(false)}
           onNext={(l) => {
             setAdding(false);
@@ -399,6 +407,8 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false }: E
             isNew={editing.isNew}
             readOnly={readOnly}
             router={router}
+            noun={noun}
+            ownPage={ownPage}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);

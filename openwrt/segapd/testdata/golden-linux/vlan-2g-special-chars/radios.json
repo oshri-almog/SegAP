@@ -1,0 +1,33 @@
+[
+  {
+    "netdev": "wlan0",
+    "phy": "phy0",
+    "driver": "brcmfmac",
+    "permMac": "02:00:00:00:00:01",
+    "bus": "sdio",
+    "bands": {
+      "2g": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    },
+    "apVlan": false,
+    "clientLimit": 0,
+    "twoChannels": false,
+    "inUse": ""
+  },
+  {
+    "netdev": "wlan1",
+    "phy": "phy1",
+    "driver": "rt2800usb",
+    "permMac": "02:00:00:00:00:11",
+    "bus": "usb",
+    "bands": {
+      "2g": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    },
+    "apVlan": true,
+    "clientLimit": 30,
+    "twoChannels": false,
+    "inUse": "",
+    "widths": {
+      "2g": [20, 40]
+    }
+  }
+]

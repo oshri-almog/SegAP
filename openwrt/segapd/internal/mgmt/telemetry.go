@@ -28,6 +28,14 @@ type TelBody struct {
 	Ts      []TsTel     `json:"ts"`
 	// Acl is what the router applied of the access policy's share (left out without a share).
 	Acl *AclTel `json:"acl,omitempty"`
+	// Suspended are the networks that can't run at the moment (left out when there are none).
+	Suspended []SuspendedTel `json:"suspended,omitempty"`
+}
+
+// SuspendedTel is a network that can't run at the moment, and why.
+type SuspendedTel struct {
+	Group  string `json:"group"`
+	Reason string `json:"reason"`
 }
 
 // AclTel is the access policy's report (server/ACCESS-POLICY.md, "What devices report").
@@ -125,6 +133,8 @@ type RadioTel struct {
 	Channel          *int    `json:"channel"`
 	SharedWithUplink *bool   `json:"sharedWithUplink"`
 	Up               *bool   `json:"up"`
+	// Segmented: the radio keeps several networks apart (only a plain Linux says it).
+	Segmented *bool `json:"segmented,omitempty"`
 }
 
 // UplinkTel is one of the router's uplinks; Name is what a network's uplink field names.
@@ -201,11 +211,13 @@ type TelInputs struct {
 	RouterNode *ts.RouterNodeStatus
 	Radios     []render.Radio // the router's radios
 	Ifaces     []render.Iface // netifd interfaces (uplinks), nil when unknown
-	UptimeS    int64          // -1: unknown
-	MemMB      int64          // -1: unknown
-	SwapMB     int64          // free swap; 0: none
-	FlashKB    int64          // -1: unknown
-	Rates      *RateTracker
+	// IsUplink says which of them may carry the internet (nil: IsUplink, by netifd's names).
+	IsUplink func(render.Iface) bool
+	UptimeS  int64 // -1: unknown
+	MemMB    int64 // -1: unknown
+	SwapMB   int64 // free swap; 0: none
+	FlashKB  int64 // -1: unknown
+	Rates    *RateTracker
 }
 
 // BuildTel makes the report (without time and watch, which the caller sets).
@@ -227,9 +239,13 @@ func BuildTel(in TelInputs) TelBody {
 		b.Rc32 = append(b.Rc32, r)
 	}
 	b.Router = routerPart(in)
-	b.Uplinks = uplinks(in.Ifaces)
+	b.Uplinks = uplinks(in.Ifaces, in.IsUplink)
 	b.Ts = tsPart(in.Config, in.Nodes)
 	b.Acl = aclPart(in.Status.Acl)
+	for id, why := range in.Status.Suspended {
+		b.Suspended = append(b.Suspended, SuspendedTel{Group: clip(id, 64), Reason: clip(why, 400)})
+	}
+	sort.Slice(b.Suspended, func(i, j int) bool { return b.Suspended[i].Group < b.Suspended[j].Group })
 	if n := in.RouterNode; n != nil {
 		// First, so the limit never drops it.
 		t := TsTel{Group: ts.RouterID, State: clip(n.State, 40), Hostname: str(n.Hostname, 80), IP: str(n.IP, 64), Version: str(n.Version, 40),
@@ -344,7 +360,7 @@ func routerPart(in TelInputs) *RouterTel {
 			rt.Channel = &ch
 		}
 		shared, up := x.SharedWithUplink, x.Up
-		rt.SharedWithUplink, rt.Up = &shared, &up
+		rt.SharedWithUplink, rt.Up, rt.Segmented = &shared, &up, x.Segmented
 		r.Radios = append(r.Radios, rt)
 	}
 	for i := range in.Radios {
@@ -377,13 +393,16 @@ func IsUplink(i render.Iface) bool {
 	return n == "wan" || n == "wwan" || n == "tethering" || strings.HasPrefix(n, "modem") || strings.HasPrefix(n, "wan")
 }
 
-func uplinks(ifaces []render.Iface) []UplinkTel {
+func uplinks(ifaces []render.Iface, isUplink func(render.Iface) bool) []UplinkTel {
+	if isUplink == nil {
+		isUplink = IsUplink
+	}
 	out := []UplinkTel{}
 	for _, i := range ifaces {
 		if len(out) >= maxUplinks {
 			break
 		}
-		if !IsUplink(i) || len(i.Name) > 32 {
+		if !isUplink(i) || len(i.Name) > 32 {
 			continue
 		}
 		u := UplinkTel{Name: i.Name, Device: str(i.Device, 32), Up: i.Up, Gateway: str(i.Gateway, 64)}

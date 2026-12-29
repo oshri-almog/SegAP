@@ -101,6 +101,21 @@ func TestRemotePutWhileStoppedOnlySaves(t *testing.T) {
 	}
 }
 
+func TestRemotePutReplacesADamagedConfig(t *testing.T) {
+	for _, damaged := range []string{"", "{\"groups\":"} {
+		f, c, _ := newController(t)
+		f.Files["/etc/segap/config.json"] = []byte(damaged)
+		c.Init()
+		res, err := c.RemotePut(json.RawMessage(two("")), "the server's revision", 60)
+		if err != nil {
+			t.Fatalf("%q: %v", damaged, err)
+		}
+		if saved, err := config.Parse(f.Files["/etc/segap/config.json"]); err != nil || len(saved.Groups) != 2 || res.Rev != c.ConfigRev() || c.Running() {
+			t.Fatalf("%q: %v %+v", damaged, err, res)
+		}
+	}
+}
+
 func TestRemoteStartRefusesAConfigWithProblems(t *testing.T) {
 	f, c, _ := newController(t)
 	c.Init()

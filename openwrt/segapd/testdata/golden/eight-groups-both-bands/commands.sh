@@ -485,6 +485,46 @@ table inet segap {
 }
 EOF
 nft -f /tmp/segap/segap.nft
+cat > /etc/segap-wifi/segap-2g.psk <<'EOF'
+vlanid=1 00:00:00:00:00:00 password-g1-10
+vlanid=2 00:00:00:00:00:00 password-g2-20
+vlanid=3 00:00:00:00:00:00 password-g3-30
+vlanid=4 00:00:00:00:00:00 password-g4-40
+vlanid=5 00:00:00:00:00:00 password-g5-50
+vlanid=6 00:00:00:00:00:00 password-g6-60
+vlanid=7 00:00:00:00:00:00 password-g7-70
+vlanid=8 00:00:00:00:00:00 password-g8-80
+EOF
+cat > /etc/segap-wifi/segap-2g.vlan <<'EOF'
+1 segap-2g-v1
+2 segap-2g-v2
+3 segap-2g-v3
+4 segap-2g-v4
+5 segap-2g-v5
+6 segap-2g-v6
+7 segap-2g-v7
+8 segap-2g-v8
+EOF
+cat > /etc/segap-wifi/segap-5g.psk <<'EOF'
+vlanid=1 00:00:00:00:00:00 password-g1-10
+vlanid=2 00:00:00:00:00:00 password-g2-20
+vlanid=3 00:00:00:00:00:00 password-g3-30
+vlanid=4 00:00:00:00:00:00 password-g4-40
+vlanid=5 00:00:00:00:00:00 password-g5-50
+vlanid=6 00:00:00:00:00:00 password-g6-60
+vlanid=7 00:00:00:00:00:00 password-g7-70
+vlanid=8 00:00:00:00:00:00 password-g8-80
+EOF
+cat > /etc/segap-wifi/segap-5g.vlan <<'EOF'
+1 segap-5g-v1
+2 segap-5g-v2
+3 segap-5g-v3
+4 segap-5g-v4
+5 segap-5g-v5
+6 segap-5g-v6
+7 segap-5g-v7
+8 segap-5g-v8
+EOF
 cat > /etc/segap/radio-orig.json <<'EOF'
 {
   "radio0": {
@@ -506,6 +546,8 @@ set wireless.segap_ap_2g.isolate='1'
 set wireless.segap_ap_2g.encryption='psk2'
 set wireless.segap_ap_2g.key='password-g1-10'
 set wireless.segap_ap_2g.dynamic_vlan='2'
+set wireless.segap_ap_2g.wpa_psk_file='/etc/segap-wifi/segap-2g.psk'
+set wireless.segap_ap_2g.vlan_file='/etc/segap-wifi/segap-2g.vlan'
 set wireless.segap_v_2g_1=wifi-vlan
 set wireless.segap_v_2g_1.iface='segap_ap_2g'
 set wireless.segap_v_2g_1.name='v1'
@@ -581,6 +623,8 @@ set wireless.segap_ap_5g.isolate='1'
 set wireless.segap_ap_5g.encryption='psk2'
 set wireless.segap_ap_5g.key='password-g1-10'
 set wireless.segap_ap_5g.dynamic_vlan='2'
+set wireless.segap_ap_5g.wpa_psk_file='/etc/segap-wifi/segap-5g.psk'
+set wireless.segap_ap_5g.vlan_file='/etc/segap-wifi/segap-5g.vlan'
 set wireless.segap_v_5g_1=wifi-vlan
 set wireless.segap_v_5g_1.iface='segap_ap_5g'
 set wireless.segap_v_5g_1.name='v1'

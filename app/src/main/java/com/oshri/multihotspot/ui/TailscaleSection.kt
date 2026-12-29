@@ -76,13 +76,16 @@ fun TailscaleSection(
     SwitchRow(
         "Use a Tailscale exit node",
         "This network's internet goes out through a device in your tailnet (for example a router or server at home) " +
-            "instead of this phone's connection. Other networks aren't affected.",
+            "instead of this phone's connection. Other networks aren't affected.\n\nWhile the exit node can't be reached, " +
+            "devices use this phone's normal internet connection.",
         exitEnabled,
     ) { onExitEnabledChange(it) }
     SwitchRow(
         "Share this network with your tailnet",
         "Devices in your tailnet can reach the devices on this network${if (subnet.isNotBlank()) " ($subnet)" else ""} " +
-            "through \"$hostname\", as a Tailscale subnet route. Works without internet access too.",
+            "through \"$hostname\", as a Tailscale subnet route. Works without internet access too.\n\n" +
+            "They (as far as your tailnet's access rules allow) reach every device on this network, whatever its " +
+            "isolation setting; their connections appear to come from the phone.",
         shareSubnet,
     ) { onShareSubnetChange(it) }
     if (!exitEnabled && !shareSubnet) return
@@ -124,11 +127,6 @@ fun TailscaleSection(
             onSignOut = { confirmSignOut = true },
         )
     }
-    if (exitEnabled) Hint("While the exit node can't be reached, devices use this phone's normal internet connection.")
-    if (shareSubnet) Hint(
-        "Tailnet devices (as far as your tailnet's access rules allow) reach every device on this network, whatever its " +
-            "isolation setting; their connections appear to come from the phone.",
-    )
 
     // The sign-in QR only while a sign-in is pending; close it (and forget the request) once the login moved on.
     LaunchedEffect(inst?.needsLogin) { if (inst?.needsLogin != true) showQr = false }
