@@ -5,14 +5,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/regdb"
 )
 
 // checkPower proves that the access point doesn't send stronger than its country allows. The kernel sees to that by the
 // country in force, which isn't always the one that was set: an access point of the neighbourhood that announces another
 // one changes it. What a driver says is taken as it is; the country's list missing, nothing can be compared.
 func (m *Manager) checkPower(a *ap, channel int) error {
-	law, err := host.CountryRules(m.Sys, a.conf.country)
+	law, err := regdb.Country(m.Sys, a.conf.country)
 	if err != nil {
 		return nil
 	}

@@ -4,7 +4,7 @@
 `/usr/sbin/segapd` (`segapd root-helper`, `segapd passwd`; `segapd/internal/linux/roothelper`). Design:
 `PI-USERS-DESIGN.md`.
 
-For SegAP's package:
+What SegAP's package does with it (`../debian`):
 
 - Depends on `passwd` and `libpam-modules-bin` (`chpasswd`, `unix_chkpwd`; both are on every Debian).
 - `postinst`, in this order: `/usr/lib/segap/account.sh segapduser`, `systemd-tmpfiles --create segap-root.conf`,
@@ -12,8 +12,8 @@ For SegAP's package:
   upgrade: the script puts an account right that somebody opened, and keeps its password.
 - Then the installer may ask for the password (Enter skips): `segapd passwd`. Without a terminal it reads one line.
 - `prerm` (removal only): `systemctl disable --now segap-root.service`.
-- `purge` also deletes `/var/lib/segap-root`, and locks the account again: `usermod --lock --expiredate 1970-01-02 segapduser`.
-  The account itself stays, as Debian recommends: its number could go to somebody else otherwise.
+- `purge` also deletes `/var/lib/segap-root` and the account: nothing of SegAP may remain, and no file outside its deleted
+  folders belongs to it.
 
 For the management server's package: it brings the same `account.sh` under a path of its own and runs it with
 `segapmanaguser`. The two accounts share no group.
@@ -23,7 +23,8 @@ For the management server's package: it brings the same `account.sh` under a pat
 | `/run/segap-root/helper.sock` | The helper's socket | root, and the group `segapduser`; the helper then asks the kernel for the user |
 | `/var/lib/segap-root/passwd.json` | Who changed which password when, the switch `--server`, addresses that logged in. No password and no hash | root |
 
-`/run/segap` stays as it is until segapd runs as `segapduser`; its line for `tmpfiles.d` comes with that change.
+`/run/segap` has its own line for `tmpfiles.d` (`../files/usr/lib/tmpfiles.d/segap.conf`); its owner changes when segapd runs
+as `segapduser`.
 
 Programs that run something as `segapduser` must change the user themselves (`setpriv`, `User=`): `su` refuses expired
 accounts also for root.

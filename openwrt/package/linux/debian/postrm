@@ -1,0 +1,67 @@
+#!/bin/sh
+# remove: what segapd wrote outside its own folders goes; the settings stay. purge: everything goes.
+# It can run twice, and when the package was never completely installed.
+set -e
+
+UNITS="segap-root.service segap-upgrade.service segap.service"
+
+# units_off: no link and no note of ours is left in /etc/systemd and /var/lib/systemd.
+units_off() {
+	if command -v deb-systemd-helper >/dev/null 2>&1; then
+		for unit in $UNITS; do
+			deb-systemd-helper purge "$unit" >/dev/null 2>&1 || :
+		done
+	fi
+	for unit in $UNITS; do
+		rm -f "/etc/systemd/system/multi-user.target.wants/$unit"
+	done
+	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
+}
+
+# give_back: the Wi-Fi radio and the HaLow boards that SegAP kept away from NetworkManager. segapd does it when it stops;
+# this is for the case that it couldn't.
+give_back() {
+	radio=/etc/NetworkManager/conf.d/90-segap-radio.conf
+	boards=/etc/udev/rules.d/90-segap-boards.rules
+	had_boards=
+	[ ! -e "$boards" ] || had_boards=1
+	rm -f "$radio" "$boards"
+	[ -d /run/systemd/system ] || return 0
+	udevadm control --reload >/dev/null 2>&1 || :
+	# Only the boards: no other network card is disturbed.
+	[ -z "$had_boards" ] || udevadm trigger --action=change --subsystem-match=net --property-match=ID_VENDOR_ID=303a >/dev/null 2>&1 || :
+	if command -v nmcli >/dev/null 2>&1; then
+		nmcli general reload conf >/dev/null 2>&1 || :
+	fi
+}
+
+case "$1" in
+remove)
+	units_off
+	give_back
+	rm -rf /run/segap /run/segap-root
+	rm -f /run/segapd.sock
+	echo "SegAP is removed. Its settings are still in /etc/segap: sudo apt purge segap deletes them."
+	;;
+purge)
+	units_off
+	give_back
+	rm -rf /run/segap /run/segap-root /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root /var/cache/segap /var/cache/segap-root
+	rm -f /run/segapd.sock
+	# The account can't log in and owns no other file. (segapmanaguser belongs to the management server's package.)
+	if getent passwd segapduser >/dev/null; then
+		userdel segapduser >/dev/null 2>&1 || echo "SegAP: the user segapduser could not be deleted" >&2
+	fi
+	for group in segapduser segap-tty; do
+		! getent group "$group" >/dev/null || groupdel "$group" >/dev/null 2>&1 || :
+	done
+	echo "SegAP and its settings are deleted. Machines of SegAP's networks may remain in your Tailscale network:"
+	echo "delete them on https://login.tailscale.com/admin/machines (their names begin with segap-)."
+	;;
+upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) ;;
+*)
+	echo "postrm called with unknown argument '$1'" >&2
+	exit 1
+	;;
+esac
+exit 0

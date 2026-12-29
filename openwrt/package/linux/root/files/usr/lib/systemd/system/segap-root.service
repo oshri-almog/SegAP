@@ -1,5 +1,5 @@
 # The part of SegAP that stays root: it does a fixed list of things for segapd and the USB console, and asks the kernel
-# who is calling (segapd/internal/linux/roothelper). segap.service gets Requires= and After= this one.
+# who is calling (segapd/internal/linux/roothelper). segap.service has Wants= and After= this one.
 [Unit]
 Description=SegAP root helper
 Documentation=https://github.com/oshri-almog/SegAP/wiki

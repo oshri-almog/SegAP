@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/regdb"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -46,12 +47,9 @@ func SetCountry(s system.System, cc string) error {
 	if cur == cc {
 		return nil
 	}
-	bands, err := countryBands(s, cc)
+	law, err := regdb.Country(s, cc)
 	if err != nil {
 		return err
-	}
-	if len(bands) == 0 {
-		return fmt.Errorf("Wi-Fi country %s is not known", cc)
 	}
 	devs, err := wifiDevs(s)
 	if err != nil {
@@ -61,7 +59,7 @@ func SetCountry(s system.System, cc string) error {
 		if d.Center == 0 || ownDev(d.Name) {
 			continue // no connection, or SegAP's: that starts again
 		}
-		if !allowed(bands, d.Center, d.Width) || (d.Center2 != 0 && !allowed(bands, d.Center2, d.Width)) {
+		if !law.Connection(d.Center, d.Width) || (d.Center2 != 0 && !law.Connection(d.Center2, d.Width)) {
 			return fmt.Errorf("the %s's own Wi-Fi (%s) is on channel %d, %d MHz wide, which is not allowed in %s: the connection would be lost. "+
 				"Change your Wi-Fi router's channel first, or choose the country you are in", config.DeviceWord, d.Name, d.Channel, d.Width, cc)
 		}

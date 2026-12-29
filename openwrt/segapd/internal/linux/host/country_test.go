@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/regdb"
 )
 
 type dbRule struct {
@@ -11,8 +13,8 @@ type dbRule struct {
 	flags           byte
 }
 
-// regdb makes a list as wireless-regdb does (format 20).
-func regdb(countries map[string][]dbRule, order ...string) []byte {
+// makeList makes a list as wireless-regdb does (format 20).
+func makeList(countries map[string][]dbRule, order ...string) []byte {
 	be := binary.BigEndian
 	d := append([]byte("RGDB"), 0, 0, 0, 20)
 	d = append(d, make([]byte, 4*(len(order)+1))...)
@@ -41,7 +43,7 @@ const autoBW = 16
 func regBox(t *testing.T) *box {
 	b := newBox(t)
 	b.country = "DE"
-	b.Files[regdbFile] = regdb(map[string][]dbRule{
+	b.Files[regdb.File] = makeList(map[string][]dbRule{
 		"DE": {{2400, 2483, 40, 0}, {5150, 5250, 80, autoBW}, {5250, 5350, 80, autoBW}, {5470, 5725, 160, 0}},
 		"US": {{2400, 2472, 40, 0}, {5150, 5250, 80, autoBW}, {5250, 5350, 80, autoBW}, {5730, 5850, 80, 0}},
 		"JP": {{2402, 2482, 40, 0}, {5170, 5250, 40, 0}},
@@ -105,8 +107,8 @@ func TestCountryFailures(t *testing.T) {
 	}
 	b = regBox(t)
 	b.iwDev = wlan0On("channel 1 (2412 MHz), width: 20 MHz, center1: 2412 MHz")
-	for _, d := range [][]byte{nil, []byte("RGDB"), b.Files[regdbFile][:40]} {
-		b.Files[regdbFile] = d
+	for _, d := range [][]byte{nil, []byte("RGDB"), b.Files[regdb.File][:40]} {
+		b.Files[regdb.File] = d
 		if err := SetCountry(b, "US"); err == nil || b.country != "DE" {
 			t.Error("not checked, but set", err)
 		}
@@ -121,7 +123,7 @@ func TestCountryFailures(t *testing.T) {
 
 // The kernel's answer and its file say the same about a country.
 func TestRules(t *testing.T) {
-	cc, now := RulesInForce("global\ncountry US: DFS-FCC\n\t(902 - 904 @ 2), (N/A, 30), (N/A)\n\t(2400 - 2472 @ 40), (N/A, 30), (N/A)\n" +
+	cc, now := regdb.InForce("global\ncountry US: DFS-FCC\n\t(902 - 904 @ 2), (N/A, 30), (N/A)\n\t(2400 - 2472 @ 40), (N/A, 30), (N/A)\n" +
 		"\t(5150 - 5250 @ 80), (N/A, 23), (N/A), AUTO-BW\n\t(5250 - 5350 @ 80), (N/A, 24), (0 ms), DFS, AUTO-BW\n" +
 		"\t(5730 - 5850 @ 80), (N/A, 30), (N/A)\n\t(5850 - 5895 @ 40), (N/A, 27), (N/A), NO-OUTDOOR, PASSIVE-SCAN\n\n" +
 		"phy#0\ncountry 99: DFS-UNSET\n\t(5140 - 5860 @ 160), (N/A, 30), (N/A)\n")
@@ -129,9 +131,9 @@ func TestRules(t *testing.T) {
 		t.Error(cc)
 	}
 	b := newBox(t)
-	b.Files[regdbFile] = regdb(map[string][]dbRule{"US": {{902, 904, 2, 0}, {2400, 2472, 40, 0}, {5150, 5250, 80, autoBW}, {5250, 5350, 80, autoBW | 4},
+	b.Files[regdb.File] = makeList(map[string][]dbRule{"US": {{902, 904, 2, 0}, {2400, 2472, 40, 0}, {5150, 5250, 80, autoBW}, {5250, 5350, 80, autoBW | 4},
 		{5730, 5850, 80, 0}, {5850, 5895, 40, 2 | 8}}}, "US")
-	file, err := CountryRules(b, "US")
+	file, err := regdb.Country(b, "US")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,17 +144,17 @@ func TestRules(t *testing.T) {
 		{2412, 40, true}, {2462, 40, true}, {2472, 0, false}, {5180, 200, true}, {5260, 200, false}, {5500, 0, false},
 		{5745, 80, true}, {5845, 0, false}, {5865, 40, false}, {903, 0, false}, {0, 0, false},
 	} {
-		for name, r := range map[string]Rules{"iw": now, "file": file} {
+		for name, r := range map[string]regdb.Rules{"iw": now, "file": file} {
 			if w := r.Width(x.freq); w != x.width || r.AP(x.freq) != x.ap {
 				t.Errorf("%s: %d MHz: %d MHz wide, access point %v", name, x.freq, w, r.AP(x.freq))
 			}
 		}
 	}
-	if _, err := CountryRules(b, "DE"); err == nil {
+	if _, err := regdb.Country(b, "DE"); err == nil {
 		t.Error("a country that isn't in the list")
 	}
 	for _, bad := range []string{"", "country", "(5150 - 5250 @ 80), (N/A, 23), (N/A)", "country US\n(99999999999 - 99999999999999 @ 9999999999999), x"} {
-		if _, r := RulesInForce(bad); r.AP(5180) || r.Width(5180) != 0 {
+		if _, r := regdb.InForce(bad); r.AP(5180) || r.Width(5180) != 0 {
 			t.Errorf("%q allows something", bad)
 		}
 	}

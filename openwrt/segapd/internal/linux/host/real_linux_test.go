@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/regdb"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -447,11 +448,11 @@ func TestRealRegdb(t *testing.T) {
 		want          bool
 	}{{"DE", 2472, 20, true}, {"US", 2472, 20, false}, {"DE", 2484, 20, false}, {"JP", 5210, 80, true}, {"DE", 5530, 80, true}, {"DE", 5250, 160, true},
 		{"US", 5775, 80, true}, {"XX", 2412, 20, false}} {
-		b, err := countryBands(s, tc.cc)
-		if err != nil {
-			t.Fatal(err)
+		b, err := regdb.Country(s, tc.cc)
+		if (err != nil) != (tc.cc == "XX") {
+			t.Fatal(tc.cc, err)
 		}
-		if got := allowed(b, tc.center, tc.width); got != tc.want {
+		if got := b.Connection(tc.center, tc.width); got != tc.want {
 			t.Errorf("%s %d MHz (%d wide): %v; %+v", tc.cc, tc.center, tc.width, got, b)
 		}
 	}

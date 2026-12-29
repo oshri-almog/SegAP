@@ -12,8 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/regdb"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -285,13 +285,13 @@ func RadiosIn(s system.System, cc string) ([]platform.Radio, error) {
 // rulesFor are the rules for the widths. For another country than the one in force they also decide which channels an
 // access point may use. (98 is the kernel's mix of the country set with an access point's: it takes no other until that
 // connection ends, so what is in force counts.)
-func rulesFor(s system.System, phys []phyInfo, cc string) (host.Rules, error) {
+func rulesFor(s system.System, phys []phyInfo, cc string) (regdb.Rules, error) {
 	out, _ := s.Query("iw", "reg", "get") // without an answer no wide channel is offered
-	now, law := host.RulesInForce(out)
+	now, law := regdb.InForce(out)
 	if cc == "" || cc == now || now == "98" {
 		return law, nil
 	}
-	law, err := host.CountryRules(s, cc)
+	law, err := regdb.Country(s, cc)
 	if err != nil {
 		return law, err
 	}
@@ -307,7 +307,7 @@ func rulesFor(s system.System, phys []phyInfo, cc string) (host.Rules, error) {
 
 // widths are the ones every channel of the band allows that can be used and has a place in a wide one: which channel it
 // will be isn't known here, and hostapd doesn't start with a width that is refused.
-func (p *phyInfo) widths(band string, law host.Rules) []int {
+func (p *phyInfo) widths(band string, law regdb.Rules) []int {
 	out := []int{20}
 	for _, w := range []int{40, 80} {
 		if w == 40 && !p.HT40[band] || w == 80 && (band != "5g" || !p.VHT80) {
@@ -338,7 +338,7 @@ func linkBase(s system.System, p string) string {
 	return path.Base(t)
 }
 
-func newRadio(s system.System, p *phyInfo, devs []wifiDev, law host.Rules) platform.Radio {
+func newRadio(s system.System, p *phyInfo, devs []wifiDev, law regdb.Rules) platform.Radio {
 	dir := sysPhys + "/" + p.Name
 	r := platform.Radio{
 		Phy: p.Name, Driver: linkBase(s, dir+"/device/driver"), Bus: bus(s, dir),

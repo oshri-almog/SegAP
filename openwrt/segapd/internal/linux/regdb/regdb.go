@@ -1,4 +1,6 @@
-package host
+// Package regdb knows which Wi-Fi channels a country allows, from the kernel's own list and from the rules in force. It is
+// a package of its own because facts, host and wifi need it, and host needs facts.
+package regdb
 
 import (
 	"encoding/binary"
@@ -11,10 +13,10 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
-// The kernel's own list of what each country allows (package wireless-regdb, format 20: net/wireless/reg.c, struct
+// File is the kernel's own list of what each country allows (package wireless-regdb, format 20: net/wireless/reg.c, struct
 // fwdb_*). It is read to know, before the country changes, whether the device's Wi-Fi connection may stay on its
 // channel: `iw reg set` has no "what if", and the kernel drops the connection a minute later.
-const regdbFile = "/lib/firmware/regulatory.db"
+const File = "/lib/firmware/regulatory.db"
 
 // band is a frequency range a country allows, in kHz.
 type band struct {
@@ -27,8 +29,8 @@ type band struct {
 // Rules are what a country allows (frequencies and widths in MHz).
 type Rules struct{ bands []band }
 
-// CountryRules are cc's, whatever country is in force now.
-func CountryRules(s system.System, cc string) (Rules, error) {
+// Country is what cc allows, whatever country is in force now.
+func Country(s system.System, cc string) (Rules, error) {
 	bands, err := countryBands(s, cc)
 	if err == nil && len(bands) == 0 {
 		err = errors.New("Wi-Fi country " + cc + " is not known")
@@ -38,8 +40,8 @@ func CountryRules(s system.System, cc string) (Rules, error) {
 
 var ruleRe = regexp.MustCompile(`^\((\d+) - (\d+) @ (\d+)\),(.*)$`)
 
-// RulesInForce reads the whole device's rules in `iw reg get` (what follows them are the radios' own), and their country.
-func RulesInForce(out string) (cc string, r Rules) {
+// InForce reads the whole device's rules in `iw reg get` (what follows them are the radios' own), and their country.
+func InForce(out string) (cc string, r Rules) {
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(line, "country "); ok {
@@ -79,7 +81,7 @@ func (r Rules) AP(freq uint32) bool {
 func (r Rules) Width(freq uint32) uint32 { return maxWidth(r.bands, freq) / 1000 }
 
 // Power is the most an access point may send on the 20 MHz channel around freq, in 1/100 dBm (0: not known, or it isn't
-// allowed there). Only CountryRules know it.
+// allowed there). Only the rules from Country know it.
 func (r Rules) Power(freq uint32) uint32 {
 	for _, b := range r.bands {
 		if b.holds(freq) {
@@ -94,11 +96,11 @@ func (b band) holds(freq uint32) bool {
 	return freq >= 10 && (freq-10)*1000 >= b.from && (freq+10)*1000 <= b.to
 }
 
-var errRegdb = errors.New("the list of the countries' Wi-Fi channels (" + regdbFile + ", package wireless-regdb) can't be read")
+var errRegdb = errors.New("the list of the countries' Wi-Fi channels (" + File + ", package wireless-regdb) can't be read")
 
 // countryBands reads cc's ranges; none: the list doesn't know cc.
 func countryBands(s system.System, cc string) ([]band, error) {
-	data, err := s.ReadFile(regdbFile)
+	data, err := s.ReadFile(File)
 	if err != nil {
 		return nil, errRegdb
 	}
@@ -151,14 +153,14 @@ func parseRegdb(d []byte, cc string) ([]band, error) {
 	}
 }
 
-// allowed: a connection of width MHz around center MHz may go on, by the kernel's rules: each of its 20 MHz channels
+// Connection reports whether a connection of width MHz around center MHz may go on, by the kernel's rules: each of its 20 MHz channels
 // lies in one range, and that range takes the width (AUTO-BW: together with those that touch it).
-func allowed(bands []band, center, width uint32) bool {
+func (r Rules) Connection(center, width uint32) bool {
 	if width < 20 {
 		width = 20
 	}
 	for f := center - width/2 + 10; f < center+width/2; f += 20 {
-		if maxWidth(bands, f) < width*1000 {
+		if maxWidth(r.bands, f) < width*1000 {
 			return false
 		}
 	}
