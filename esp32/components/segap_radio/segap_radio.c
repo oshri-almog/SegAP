@@ -1,7 +1,9 @@
 #include "segap_radio.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_hosted.h"
 #include "esp_log.h"
@@ -21,6 +23,22 @@ typedef struct __attribute__((packed)) {
 } radio_hdr_t;
 #define IMAGE_AT 4096
 #define CHUNK 1400
+
+uint8_t is_transport_tx_ready(void);     // ESP-Hosted's own, in none of its public headers
+
+static atomic_bool updating;
+bool segap_radio_updating(void) { return updating; }
+
+void segap_radio_hold(void) {
+#if CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE && CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE >= 0
+    // ESP-Hosted made the pin an output, and starts every board start with a reset pulse
+#if CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW
+    gpio_set_level(CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE, 1);
+#else
+    gpio_set_level(CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE, 0);
+#endif
+#endif
+}
 
 static bool image_ok(const esp_partition_t *p, const radio_hdr_t *h, uint8_t *buf, char *err, size_t en) {
     mbedtls_sha256_context c;
@@ -61,9 +79,10 @@ static esp_err_t send_image(const esp_partition_t *p, const radio_hdr_t *h, uint
 
 segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
     memset(info, 0, sizeof *info);
+    // It says ESP_OK for a dead radio too. Taken for one with old firmware, that would use up the three tries of an update.
     int r = esp_hosted_connect_to_slave();
-    if (r != ESP_OK) {
-        snprintf(info->error, sizeof info->error, "the radio does not answer (%s)", esp_err_to_name(r));
+    if (r != ESP_OK || !is_transport_tx_ready()) {
+        strcpy(info->error, "the radio does not answer");
         return SEGAP_RADIO_DEAD;
     }
     esp_hosted_coprocessor_fwver_t v = { 0 };
@@ -93,12 +112,14 @@ segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
         snprintf(info->error, sizeof info->error, "update to %s given up after 3 tries", h.version);
     } else if (image_ok(p, &h, buf, info->error, sizeof info->error)) {
         tried.n++;
-        nvs_set_blob(nv, "tried", &tried, sizeof tried);
-        nvs_commit(nv);
-        esp_err_t e = send_image(p, &h, buf);
+        esp_err_t e = nvs_set_blob(nv, "tried", &tried, sizeof tried);
+        if (e == ESP_OK) e = nvs_commit(nv);        // full storage: without the count, restarts after an update could go on for ever
+        updating = e == ESP_OK;
+        if (e == ESP_OK) e = send_image(p, &h, buf);
         if (e == ESP_OK && known && (v.major1 > 2 || (v.major1 == 2 && v.minor1 >= 6))) e = esp_hosted_slave_ota_activate();   // older ones switch at the end
         if (e == ESP_OK) res = SEGAP_RADIO_UPDATED;
-        else snprintf(info->error, sizeof info->error, "update to %s: %s", h.version, esp_err_to_name(e));
+        else updating = false;
+        if (e != ESP_OK) snprintf(info->error, sizeof info->error, "update to %s: %s", h.version, esp_err_to_name(e));
     }
     nvs_close(nv);
     free(buf);

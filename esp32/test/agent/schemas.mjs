@@ -1,0 +1,109 @@
+// Feeds what the board's C code prints (test_agent print, run in WSL) to the server's own zod schemas, then lets one session run
+// against the `ws` library the server uses. On Windows, after build.sh:  node test/agent/schemas.mjs [folder with node_modules]
+// It reads server/shared/src/protocol.ts of this tree; zod, ws and esbuild come from an existing node_modules, nothing is installed.
+import { spawn, execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import http from "node:http";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const modules = path.resolve(process.argv[2] ?? path.join(here, "../../../../mh-pi/server/node_modules"));
+const require = createRequire(path.join(modules, "x.js"));
+const built = await require("esbuild").build({ entryPoints: [path.join(here, "../../../server/shared/src/protocol.ts")], bundle: true, write: false,
+  format: "esm", platform: "node", nodePaths: [modules], logLevel: "error" });
+const P = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64"));
+
+let failed = 0;
+const check = (name, ok, more) => { if (!ok) { failed++; console.log("FAILED", name, more ?? ""); } };
+const parse = (name, schema, value) => {
+  const r = schema.safeParse(value);
+  check(name, r.success, r.success ? "" : JSON.stringify(r.error.issues.slice(0, 5)) + " " + JSON.stringify(value).slice(0, 400));
+  return r.success ? r.data : undefined;
+};
+const ok = (schema) => (m, kind) => { check(kind, m.ok === true && !m.error, JSON.stringify(m)); parse(kind + " data", schema, m.data); };
+const z = P.evtSchema.shape.data;       // any object
+const results = {
+  "res.config.get": ok(P.configGetResultSchema), "res.config.put": ok(P.configPutResultSchema), "res.change": ok(P.configChangeResultSchema),
+  "res.hotspot": ok(P.hotspotResultSchema), "res.status": ok(P.statusSnapshotSchema), "res.watch": ok(P.watchResultSchema), "res.logs": ok(P.logsResultSchema),
+  "res.ping": ok(P.pingResultSchema), "res.http": (m, k) => { ok(P.nodeHttpResultSchema)(m, k); check(k, typeof (m.data.body ?? m.data.bodyB64) === "string"); }, "res": ok(z),
+  "res.error": (m, k) => { check(k, m.ok === false); parse(k + " code", P.errorCodeSchema, m.error?.code); check(k, m.error?.message); },
+  "res.invalid": (m, k) => check(k, m.error?.code === "invalid" && Array.isArray(m.error.details) && m.error.details.every((d) => typeof d === "string")),
+  "evt": (m, k) => check(k, m.kind !== "config.changed" || (typeof m.data.rev === "string" && m.data.config && typeof m.data.config === "object")),
+};
+// What a schema silently drops or replaces must not be there.
+function kept(name, sent, got) {
+  if (sent === null || typeof sent !== "object") return check(name, Object.is(sent, got), `${JSON.stringify(sent)} became ${JSON.stringify(got)}`);
+  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project"].includes(k)) kept(`${name}.${k}`, v, got?.[k]);
+}
+
+const wsl = (...args) => ["wsl.exe", ["-e", "/tmp/test_agent", ...args]];
+const out = execFileSync(...wsl("print"), { encoding: "utf8", maxBuffer: 1 << 26, env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
+const counts = {};
+for (const line of out.split("\n").filter(Boolean)) {
+  const tab = line.indexOf("\t"), kind = line.slice(0, tab), m = JSON.parse(line.slice(tab + 1));
+  counts[kind] = (counts[kind] ?? 0) + 1;
+  if (kind === "enroll") { kept(kind, m, parse(kind, P.enrollRequestSchema, m)); continue; }
+  const got = parse(kind, P.agentMessageSchema, m);
+  if (kind.startsWith("hello") || kind.startsWith("tel") || kind === "evt") kept(kind, m, got);
+  if (kind === "tel.rich") {
+    check(kind, m.phone.clients.length === 2 && m.rc32.length === 2 && m.uplinks.length === 3 && m.ts[0].nodeId && m.router.warnings.length === 16 && m.project.temperature === 21.5 &&
+      m.rc32[0].status.sys.hostname === "rc32" && m.phone.location.source === "fixed" && m.phone.engine.ssid === "Caf?" && m.seq === 3000000000, line);
+  }
+  results[kind]?.(m, kind);
+}
+console.log("messages checked:", JSON.stringify(counts));
+for (const kind of [...Object.keys(results), "enroll", "hello", "tel", "tel.bare", "tel.rich"]) check("no message of kind " + kind, counts[kind]);
+
+// ---- one session with the real library, permessage-deflate offered as the server does
+const { WebSocketServer } = require("ws");
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1024 } });
+const web = http.createServer();
+const seen = [];
+const session = new Promise((resolve, reject) => {
+  const late = setTimeout(() => reject(new Error("the session took too long")), 60000);
+  web.on("upgrade", (req, socket, head) => {
+    check("upgrade headers", req.headers.host === "mgmt.tail1234.ts.net" && req.headers.authorization === "Bearer test-token" && !req.headers.origin && req.url === "/agent/v1/ws");
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const ask = (id, op, args) => ws.send(JSON.stringify({ t: "req", id, op, args, timeoutMs: 15000 }));
+      let pong = false;
+      ws.on("pong", (d) => { pong = d.toString() === "are you there"; });
+      ws.on("error", reject);
+      ws.on("close", (code) => { clearTimeout(late); check("close echoed", code === 4001, code); check("pong", pong); resolve(); });
+      ws.on("message", (raw, binary) => {
+        const m = JSON.parse(raw.toString());
+        check("text frame", !binary);
+        parse("live " + m.t, P.agentMessageSchema, m);
+        seen.push(m.t === "res" ? `res ${m.id} ${m.ok}` : m.t);
+        if (m.t === "hello") ws.send(JSON.stringify({ t: "welcome", deviceId: "d", name: "P4", time: Date.now(), telemetry: { intervalS: 60, watchIntervalS: 5, location: true } }));
+        if (m.t === "tel" && !seen.includes("res r1 true")) {
+          ws.ping("are you there");
+          ask("r1", "config.get", {});
+          ask("r2", "logs.get", { kind: "app", lines: 2000 });
+          ask("r3", "config.put", { baseRev: "rev0", config: { ssid: "x".repeat(200000) } });     // a large message in
+          ask("r4", "made.up", {});
+        }
+        if (m.id === "r4") setTimeout(() => ws.close(4001, "revoked"), 300);
+      });
+    });
+  });
+});
+const port = 39127;
+const child = spawn(...wsl("connect", String(port)), { stdio: ["ignore", "inherit", "pipe"] });
+const ended = new Promise((resolve) => child.on("exit", resolve));
+let err = "";
+await new Promise((resolve, reject) => { child.stderr.on("data", (d) => { err += d; if (err.includes("listening")) resolve(); }); child.on("exit", () => reject(new Error(err))); });
+// the board's end is in WSL and waits there: this side opens the TCP connection and plays the server on it
+const address = execFileSync("wsl.exe", ["-e", "hostname", "-I"], { encoding: "utf8" }).split(" ")[0].trim();
+const connect = (host) => new Promise((resolve) => { const c = net.connect(port, host); c.on("connect", () => resolve(c)); c.on("error", () => resolve(null)); });
+let socket = null;      // WSL needs a moment to forward a new port
+for (let i = 0; i < 20 && !socket; i++) socket = (await connect("127.0.0.1")) ?? (await connect(address)) ?? (await new Promise((r) => setTimeout(r, 500, null)));
+check("connection to WSL", socket);
+web.emit("connection", socket);
+await session;
+check("the board's end", (await ended) === 0, err);
+check("the order", seen.join() === "hello,tel,res r1 true,res r2 true,res r3 true,res r4 false", seen.join());
+console.log("session with ws:", seen.join(", "));
+console.log(failed ? `${failed} FAILED` : "schemas ok");
+process.exit(failed ? 1 : 0);

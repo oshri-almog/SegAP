@@ -6,3 +6,10 @@ CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y
 CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000
 CONFIG_ESP_HOSTED_SDIO_OPTIMIZATION_RX_STREAMING_MODE=y
 CONFIG_ESP_HOSTED_SDIO_RX_DOUBLE_BUFFERING=n
+# A dead radio must not restart a board that is reached over USB or Ethernet: segap_net decides
+CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE=n
+# Its commands for a console that SegAP doesn't have
+CONFIG_ESP_HOSTED_CLI_ENABLED=n
+# The radio's own buffers stay as without PSRAM (it has none); those for sending are set in segap_net/src/wifi.c
+CONFIG_WIFI_RMT_STATIC_RX_BUFFER_NUM=10
+CONFIG_WIFI_RMT_RX_BA_WIN=6

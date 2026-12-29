@@ -1,0 +1,169 @@
+// IDF's own lwIP with our hooks and its address translation, on a PC: packets go in at one interface, and we look at what
+// comes out. Run: components/segap_net/test_lwip/run.sh in WSL.
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "lwip/icmp.h"
+#include "lwip/inet_chksum.h"
+#include "lwip/init.h"
+#include "lwip/ip.h"
+#include "lwip/ip4_napt.h"
+#include "lwip/lwip_napt.h"
+#include "lwip/netif.h"
+#include "lwip/prot/tcp.h"
+#include "lwip/prot/udp.h"
+#include "lwip/timeouts.h"
+#include "net_int.h"
+#include "segap_lwip_hooks.h"
+
+static u32_t clock_ms = 1000;
+u32_t sys_now(void) { return clock_ms; }
+unsigned int lwip_port_rand(void) { return (unsigned)rand(); }
+
+static struct netif ap, wifi, usb, tail;
+static struct { struct netif *out; u32_t src, dst; u16_t sport, dport; int n; } got;
+
+static err_t output(struct netif *n, struct pbuf *p, const ip4_addr_t *to) {
+    (void)to;
+    const struct ip_hdr *h = p->payload;
+    const u8_t *l4 = (const u8_t *)p->payload + 20;
+    assert(inet_chksum(p->payload, 20) == 0);
+    got.out = n;
+    got.src = lwip_ntohl(h->src.addr);
+    got.dst = lwip_ntohl(h->dest.addr);
+    got.sport = (u16_t)(l4[0] << 8 | l4[1]);
+    got.dport = (u16_t)(l4[2] << 8 | l4[3]);
+    got.n++;
+    return ERR_OK;
+}
+
+static err_t init(struct netif *n) {
+    n->name[0] = 't'; n->name[1] = 'n';
+    n->output = output;
+    n->mtu = 1500;
+    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_LINK_UP;
+    return ERR_OK;
+}
+
+static void add(struct netif *n, u32_t ip, u32_t mask, u32_t gw) {
+    ip4_addr_t i = { lwip_htonl(ip) }, m = { lwip_htonl(mask) }, g = { lwip_htonl(gw) };
+    assert(netif_add(n, &i, &m, &g, NULL, init, ip_input));
+    netif_set_up(n);
+}
+
+#define IP(a, b, c, d) ((u32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
+
+// Returns whether something came out.
+static bool send(struct netif *in, u8_t proto, u32_t src, u16_t sport, u32_t dst, u16_t dport, u8_t flags) {
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, 60, PBUF_RAM);
+    memset(p->payload, 0, 60);
+    struct ip_hdr *h = p->payload;
+    IPH_VHL_SET(h, 4, 5);
+    IPH_LEN_SET(h, lwip_htons(60));
+    IPH_TTL_SET(h, 64);
+    IPH_PROTO_SET(h, proto);
+    h->src.addr = lwip_htonl(src);
+    h->dest.addr = lwip_htonl(dst);
+    IPH_CHKSUM_SET(h, inet_chksum(h, 20));
+    u8_t *l = (u8_t *)p->payload + 20;
+    if (proto == IP_PROTO_ICMP) { l[0] = flags; l[4] = (u8_t)(sport >> 8); l[5] = (u8_t)sport; }
+    else { l[0] = (u8_t)(sport >> 8); l[1] = (u8_t)sport; l[2] = (u8_t)(dport >> 8); l[3] = (u8_t)dport; }
+    if (proto == IP_PROTO_TCP) { l[12] = 5 << 4; l[13] = flags; }
+    if (proto == IP_PROTO_UDP) l[5] = 40;
+    memset(&got, 0, sizeof got);
+    assert(in->input(p, in) == ERR_OK);
+    return got.n > 0;
+}
+
+#define PHONE IP(192, 168, 4, 100)
+#define WEB IP(93, 184, 216, 34)
+enum { UDP = IP_PROTO_UDP, TCP = IP_PROTO_TCP, ICMP = IP_PROTO_ICMP };
+
+static net_filter_t f;
+static void rules(bool on, bool internet, bool tailscale, bool board) {
+    f = (net_filter_t){ .on = on, .hotspot_if = netif_get_index(&ap), .ip = IP(192, 168, 4, 1), .mask = 0xFFFFFF00u, .internet = internet, .tailscale = tailscale,
+        .n = 1, .board = { { IP(192, 168, 7, 2), 0xFFFFFF00u, board } } };
+    net_filter_set(&f, NULL, 0);
+}
+
+int main(void) {
+    lwip_init();
+    add(&ap, IP(192, 168, 4, 1), 0xFFFFFF00u, IP(192, 168, 4, 1));
+    add(&wifi, IP(10, 0, 0, 5), 0xFFFFFF00u, IP(10, 0, 0, 1));
+    add(&usb, IP(192, 168, 7, 2), 0xFFFFFF00u, IP(192, 168, 7, 1));
+    add(&tail, IP(100, 64, 0, 9), 0xFFC00000u, 0);
+    netif_set_default(&wifi);
+    assert(ip_napt_enable_netif(&ap, 1));
+
+    // the hotspot is off or not set up: nothing is forwarded, in either direction
+    assert(!send(&ap, UDP, PHONE, 5000, WEB, 443, 0) && !send(&wifi, UDP, WEB, 443, PHONE, 5000, 0));
+
+    // internet: out with the uplink's address, the answer comes back to the device
+    rules(true, true, false, false);
+    assert(send(&ap, UDP, PHONE, 5000, WEB, 443, 0) && got.out == &wifi && got.src == IP(10, 0, 0, 5) && got.dst == WEB);
+    u16_t m = got.sport;
+    assert(send(&wifi, UDP, WEB, 443, IP(10, 0, 0, 5), m, 0) && got.out == &ap && got.dst == PHONE && got.dport == 5000);
+    // 119 s of silence later still, after 121 s no more
+    clock_ms += 119000; sys_check_timeouts();
+    assert(send(&wifi, UDP, WEB, 443, IP(10, 0, 0, 5), m, 0) && got.dst == PHONE);
+    clock_ms += 121000; sys_check_timeouts(); clock_ms += 5000; sys_check_timeouts();
+    send(&wifi, UDP, WEB, 443, IP(10, 0, 0, 5), m, 0);
+    assert(got.out == &wifi && got.dst == WEB);     // the board's own "port unreachable", nothing to the device
+    // TCP and ping
+    assert(send(&ap, TCP, PHONE, 6000, WEB, 80, 0x02) && got.src == IP(10, 0, 0, 5));
+    m = got.sport;
+    assert(send(&wifi, TCP, WEB, 80, IP(10, 0, 0, 5), m, 0x12) && got.out == &ap && got.dst == PHONE && got.dport == 6000);
+    assert(send(&ap, ICMP, PHONE, 77, WEB, 0, 8) && got.src == IP(10, 0, 0, 5));
+    assert(send(&wifi, ICMP, WEB, 77, IP(10, 0, 0, 5), 0, 0) && got.dst == PHONE);
+
+    // from outside straight at a device: dropped, whoever asks; so is one uplink's traffic to another
+    assert(!send(&wifi, TCP, IP(10, 0, 0, 77), 1234, PHONE, 80, 0x02) && !send(&usb, UDP, IP(192, 168, 7, 1), 1234, PHONE, 80, 0) && !send(&tail, UDP, IP(100, 64, 0, 1), 1, PHONE, 1, 0));
+    assert(!send(&wifi, UDP, IP(10, 0, 0, 77), 1234, IP(192, 168, 7, 1), 80, 0) && !send(&tail, UDP, IP(100, 64, 0, 1), 1234, WEB, 80, 0));
+    assert(!send(&wifi, UDP, IP(10, 0, 0, 77), 1234, IP(100, 64, 0, 1), 80, 0));
+
+    // the tailnet and a HaLow board only when allowed; internet off doesn't close them
+    assert(!send(&ap, UDP, PHONE, 5000, IP(100, 64, 0, 1), 80, 0) && !send(&ap, UDP, PHONE, 5000, IP(192, 168, 7, 1), 80, 0));
+    rules(true, false, true, true);
+    assert(send(&ap, UDP, PHONE, 5000, IP(100, 64, 0, 1), 80, 0) && got.out == &tail && got.src == IP(100, 64, 0, 9));
+    m = got.sport;
+    assert(send(&tail, UDP, IP(100, 64, 0, 1), 80, IP(100, 64, 0, 9), m, 0) && got.dst == PHONE);
+    assert(send(&ap, UDP, PHONE, 5001, IP(192, 168, 7, 1), 80, 0) && got.out == &usb && got.src == IP(192, 168, 7, 2));
+    assert(!send(&ap, UDP, PHONE, 5000, WEB, 443, 0) && !send(&ap, TCP, PHONE, 5000, IP(10, 0, 0, 1), 80, 0x02));
+
+    // another uplink takes over: new packets leave there with its address
+    rules(true, true, false, false);
+    netif_set_default(&usb);
+    assert(send(&ap, UDP, PHONE, 5002, WEB, 443, 0) && got.out == &usb && got.src == IP(192, 168, 7, 2));
+
+    // names with a fixed address
+    ip_addr_t a;
+    err_t e = 99;
+    esp_ip4_addr_t x = { lwip_htonl(IP(100, 64, 0, 1)) }, none = { 0 };
+    assert(!lwip_hook_netconn_external_resolve("mgmt.example.ts.net", &a, NETCONN_DNS_IPV4, &e));
+    assert(segap_net_host_set("mgmt.example.ts.net", x) == ESP_OK);
+    assert(lwip_hook_netconn_external_resolve("MGMT.example.ts.net", &a, NETCONN_DNS_IPV4, &e) && e == ERR_OK && ip_2_ip4(&a)->addr == x.addr);
+    assert(lwip_hook_netconn_external_resolve("mgmt.example.ts.net", &a, NETCONN_DNS_IPV6, &e) && e != ERR_OK);
+    assert(!lwip_hook_netconn_external_resolve("mgmt.example.ts.net.", &a, NETCONN_DNS_IPV4, &e));
+    assert(segap_net_host_set("b", x) == 0 && segap_net_host_set("c", x) == 0 && segap_net_host_set("d", x) == 0 && segap_net_host_set("e", x) == ESP_ERR_NO_MEM);
+    assert(segap_net_host_set("B", none) == 0 && segap_net_host_set("nobody", none) == 0 && segap_net_host_set("e", x) == 0);
+    char big[200];
+    memset(big, 'x', 199); big[199] = 0;
+    assert(segap_net_host_set(big, x) == ESP_ERR_INVALID_ARG && segap_net_host_set("", x) == ESP_ERR_INVALID_ARG && segap_net_host_set(NULL, x) == ESP_ERR_INVALID_ARG);
+
+    // DHCP: names are remembered, blocked devices get no answer
+    u8_t d[250] = { 1, 1, 6 };
+    memcpy(d + 28, "\x0e\x5e\xa1\0\0\x07", 6);
+    memcpy(d + 236, "\x63\x82\x53\x63\x0c\x05phone\xff", 12);
+    assert(segap_lwip_dhcps(d, sizeof d, 1) == 1 && segap_lwip_dhcps(d, 20, 3) == 3);
+    char name[33];
+    net_client_name(d + 28, name);
+    assert(!strcmp(name, "phone"));
+    d[33] = 8;
+    net_client_name(d + 28, name);
+    assert(!name[0]);
+    for (int i = 20; i < 60; i++) { d[33] = (u8_t)i; segap_lwip_dhcps(d, sizeof d, 1); }
+    d[33] = 9;
+    net_filter_set(&f, (const uint8_t (*)[6])(d + 28), 1);
+    assert(segap_lwip_dhcps(d, sizeof d, 1) == 0);
+    puts("lwIP with segap_net's hooks: all tests passed");
+}

@@ -15,3 +15,10 @@ typedef struct { char running[20], stored[20], error[80]; } segap_radio_info_t;
 // Call once before esp_wifi_init(), from a task with its stack in internal memory. The link must come up within 10 s. An
 // update takes about a minute; it is tried at most three times for the same image.
 segap_radio_result_t segap_radio_check(segap_radio_info_t *info);
+
+// Holds a radio that is given up in reset until the board restarts. One that hangs may keep a hotspot on the air that leads
+// nowhere, or its interrupt line low: ESP-Hosted's reading task (priority 23) then never sleeps. From any task.
+void segap_radio_hold(void);
+
+// New firmware is being written to it: the board must keep its power. From any task.
+bool segap_radio_updating(void);
