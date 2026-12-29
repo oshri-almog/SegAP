@@ -63,9 +63,10 @@ trap 'rm -rf "${TMP:?}"' EXIT
 
 if [ "$STEP" = gui ]; then
 	command -v npm >/dev/null || die "the step gui runs in node:22-alpine"
-	# In a copy, so that no node_modules of this system get into the source tree, or those of another system in here.
+	# In a copy, so that no node_modules of this system get into the source tree, or those of another system in here. With
+	# the tsbuildinfo of a build before, tsc would take its files for written and leave them out.
 	mkdir "$TMP/server"
-	(cd ../../server && tar -cf - --exclude=node_modules --exclude=dist .) | tar -xf - -C "$TMP/server"
+	(cd ../../server && tar -cf - --exclude=node_modules --exclude=dist --exclude='*.tsbuildinfo' .) | tar -xf - -C "$TMP/server"
 	cd "$TMP/server"
 	npm ci --no-audit --no-fund
 	npm run build -w shared # its types; the page itself takes only a few constants of it
