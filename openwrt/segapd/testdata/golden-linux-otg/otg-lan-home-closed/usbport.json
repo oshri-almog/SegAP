@@ -1,0 +1,7 @@
+{
+  "role": "lan",
+  "lan": {
+    "homeNetwork": false
+  },
+  "manage": false
+}

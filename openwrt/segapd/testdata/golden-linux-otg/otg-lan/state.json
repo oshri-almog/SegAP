@@ -1,0 +1,6 @@
+{
+  "role": "lan",
+  "address": "192.168.198.1",
+  "prefix": 24,
+  "onward": true
+}

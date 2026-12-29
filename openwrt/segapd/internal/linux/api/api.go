@@ -1,5 +1,5 @@
-// Package api answers the local API's methods that only a plain Linux has, all read only: net_info, platform_get and
-// secret_get (daemon.Daemon.Extra).
+// Package api answers the local API's methods that only a plain Linux has, net_info, platform_get and secret_get
+// (read only) and the USB port's usb_port_* (daemon.Daemon.Extra).
 package api
 
 import (
@@ -58,7 +58,7 @@ func New(s system.System, c *apply.Controller) func(method string, p json.RawMes
 		case "secret_get":
 			res, err = secretGet(c, p)
 		default:
-			return nil, false, nil
+			return usbPort(s, method, p)
 		}
 		if err != nil {
 			return nil, true, err
