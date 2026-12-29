@@ -263,6 +263,15 @@ for runs in systemd-networkd.service ''; do
 	: > $F/calls
 	yes_ "  removed" dpkg -r segap
 	is "  only the user's file is left" "$(find /etc/systemd/network /etc/systemd/networkd.conf.d -type f)" /etc/systemd/network/10-mine.network
+	# segapd does it itself. Each reload is noted with the files that are there: the last one without SegAP's .network
+	# files, and none of them without the one for unused HaLow boards.
+	calls networkctl | tr , '\n' > /tmp/heard
+	[ -z "$runs" ] || is "  it has heard of that" "$(tail -n 1 /tmp/heard | grep -c '03-segap[^ ]*[.]network')" 0
+	is "  but not that the unused HaLow boards' file is gone" "$(grep '^networkctl' /tmp/heard | grep -vc ' 05-segap-halow.network ')" 0
+	networkd_files # and where segapd can't
+	: > $F/calls
+	yes_ "  postrm alone" sh /tmp/postrm remove
+	is "  only the user's file is left" "$(find /etc/systemd/network /etc/systemd/networkd.conf.d -type f)" /etc/systemd/network/10-mine.network
 	want=
 	[ -z "$runs" ] || want="networkctl reload: 05-segap-halow.network 10-mine.network,"
 	is "  it hears of all but the unused HaLow boards" "$(calls networkctl)" "$want"
