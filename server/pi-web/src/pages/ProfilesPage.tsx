@@ -7,7 +7,7 @@ import { type HotspotProfile, addProfile, deleteProfile, effectiveBands, savePro
 import { NameModal, ProfileForm } from "@web/pages/devices/config/ProfilesEditor";
 import { Actions, PageTitle, ask } from "../components/parts";
 import { useDraft } from "../draft";
-import { bothBands, radiosIn } from "../lib/radios";
+import { bothBands, radiosIn, widthsFor } from "../lib/radios";
 import { bandName } from "../lib/words";
 import { SAVE_LABEL } from "../SaveBar";
 import { usePlatform } from "../status";
@@ -80,7 +80,7 @@ export default function ProfilesPage() {
         {edited && (
           <Stack gap="md">
             {edited.id !== activeProfile && <Hint>This profile is not in use: changing it does nothing to the Wi-Fi now.</Hint>}
-            <ProfileForm profile={edited} edit={(patch) => d.change(saveProfile(config, { ...edited, ...patch }))} readOnly={d.saving} router noun="Pi" auto24 bothBands={bothBands(radios)} ownPage />
+            <ProfileForm profile={edited} edit={(patch) => d.change(saveProfile(config, { ...edited, ...patch }))} readOnly={d.saving} router noun="Pi" auto24 bothBands={bothBands(radios)} ownPage widths={d.platform ? widthsFor(radios, d.platform) : {}} />
             <Group justify="flex-end">
               <Button onClick={() => setEditing(null)}>Done</Button>
             </Group>

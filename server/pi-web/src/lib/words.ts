@@ -13,7 +13,6 @@ export function sentence(text: string): string {
 
 const RULES: [RegExp, string][] = [
   [/RC32/g, "HaLow board"],
-  [/\bthe page HaLow boards\b/g, "the page USB"],
   [/\bthe Raspberry Pi's web page\b/g, "the page Wi-Fi"],
   [/\bRaspberry Pi\b/g, "Pi"],
   [/\bsegap-2g\b/g, "Wi-Fi on 2.4 GHz"],

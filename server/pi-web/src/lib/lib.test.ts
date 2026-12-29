@@ -13,7 +13,7 @@ import { deviceRows, findDevices, networksOf } from "./devices";
 import { findEntries, parseLog } from "./logs";
 import { joinCode, moveNetwork } from "./networks";
 import { passwordProblem } from "./password";
-import { bothBands, onlyConnection, radioFacts, radioFor, radiosIn } from "./radios";
+import { bothBands, onlyConnection, radioFacts, radioFor, radiosIn, widthsFor } from "./radios";
 import { newer } from "./versions";
 import { plain, suspendedText } from "./words";
 
@@ -103,6 +103,17 @@ describe("radios", () => {
     expect(firstBand(platformInfo("first"))).toBe("5g");
     expect(firstBand({ ...platformInfo("first"), radios: [{ ...own, inUse: "" }, adapter] })).toBe("2g");
     expect(firstBand(platformInfo("firstradio"))).toBe("2g");
+    // a chip with both bands: what counts is where it is connected
+    const both = { ...own, bands: { "2g": [1, 6, 11], "5g": [36] }, hwBands: ["2g", "5g"] } as Radio;
+    expect(firstBand({ ...platformInfo("first"), radios: [{ ...both, channel: 6 }, adapter] })).toBe("5g");
+    expect(firstBand({ ...platformInfo("first"), radios: [{ ...both, channel: 44 }, adapter] })).toBe("2g");
+  });
+
+  it("knows the widths of the radio that runs a band, but not those of another country", () => {
+    expect(widthsFor(radios, none)).toEqual({ "2g": [20, 40], "5g": [20, 40, 80] });
+    expect(widthsFor(radios, { country: "DE", radios: { "2g": own.permMac } })).toEqual({ "2g": [20], "5g": [20, 40, 80] });
+    expect(widthsFor([own, { ...adapter, widths: undefined }], none)).toEqual({});
+    expect(widthsFor(radiosIn(platformInfo("normal"), "US"), none)).toEqual({});
   });
 
   it("knows that another country can allow what the present one doesn't", () => {

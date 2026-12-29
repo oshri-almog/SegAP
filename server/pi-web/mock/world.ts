@@ -84,18 +84,20 @@ function radios(s: Scenario): Radio[] {
   const builtIn: Radio = {
     netdev: "wlan0", phy: "phy0", driver: "brcmfmac", permMac: BUILT_IN, bus: "sdio", bands: { "2g": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
     apVlan: false, clientLimit: 7, twoChannels: true, inUse: s === "builtin" ? "" : HOME, ap: true, hwBands: ["2g"],
+    widths: { "2g": [20] }, ...(s === "builtin" ? {} : { channel: 11 }),
   };
   const adapter: Radio = {
     netdev: "wlan1", phy: "phy1", driver: "rtw88_8822cu", permMac: ADAPTER, bus: "usb",
     bands: { "2g": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "5g": [36, 40, 44, 48] }, apVlan: true, clientLimit: 0, twoChannels: false, inUse: "", ap: true, hwBands: ["2g", "5g"],
+    widths: { "2g": [20, 40], "5g": [20, 40, 80] },
   };
-  const noAp: Radio = { ...builtIn, ap: false, bands: {}, hwBands: ["2g"], driver: "mt7601u", bus: "usb", permMac: "02:00:00:00:01:02", netdev: "wlan1", phy: "phy1", inUse: "" };
-  if (s === "noradio" || s === "firstradio") return [{ ...builtIn, ap: false, bands: {} }, noAp];
+  const noAp: Radio = { ...builtIn, ap: false, bands: {}, widths: undefined, channel: undefined, hwBands: ["2g"], driver: "mt7601u", bus: "usb", permMac: "02:00:00:00:01:02", netdev: "wlan1", phy: "phy1", inUse: "" };
+  if (s === "noradio" || s === "firstradio") return [{ ...builtIn, ap: false, bands: {}, widths: undefined }, noAp];
   return s === "builtin" ? [builtIn] : [builtIn, adapter];
 }
 
 /** What a radio may use before any country is set: the kernel's rules for the whole world allow no access point on 5 GHz. */
-export const worldwide = (list: Radio[]): Radio[] => list.map((r) => ({ ...r, bands: r.bands["2g"] ? { "2g": r.bands["2g"].filter((c) => c <= 11) } : {} }));
+export const worldwide = (list: Radio[]): Radio[] => list.map((r) => ({ ...r, bands: r.bands["2g"] ? { "2g": r.bands["2g"].filter((c) => c <= 11) } : {}, widths: r.widths?.["2g"] ? { "2g": r.widths["2g"] } : undefined }));
 
 const NO_POWER =
   'The USB device "802.11ac NIC" (02aa:0001) got too little power and was not started: it asks for 500 mA, which its hub can\'t give without a power supply of its own. ' +
