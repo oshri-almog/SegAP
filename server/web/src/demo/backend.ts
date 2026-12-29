@@ -410,9 +410,9 @@ export class DemoBackend {
       if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
       if (!p.online) return fail(423, "offline", "the device is not connected");
       const releases = [
+        { version: "0.9.4-1", name: "SegAP for OpenWrt 0.9.4-1", prerelease: true, published: "2026-12-29T13:00:00Z" },
         { version: "0.9.2-1", name: "SegAP for OpenWrt 0.9.2-1", prerelease: true, published: "2026-12-25T13:45:41Z" },
         { version: "0.9.1-1", name: "SegAP for OpenWrt 0.9.1-1", prerelease: true, published: "2026-12-24T20:46:28Z" },
-        { version: "0.9.0-1", name: "SegAP for OpenWrt 0.9.0-1", prerelease: true, published: "2026-12-24T18:29:52Z" },
       ];
       const newer = releases.find((r) => newerVersion(r.version, p.appVersion));
       const status = { running: false, current: p.appVersion, edition: "full", ...(p.lastUpgrade ? { result: p.lastUpgrade } : {}) };

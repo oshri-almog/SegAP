@@ -687,7 +687,7 @@ export function createWorld(now: number = Date.now()): World {
     model: "GL.iNet GL-MT1300",
     android: "",
     root: false,
-    appVersion: "0.9.2-1",
+    appVersion: "0.9.4-1",
     platform: "openwrt",
     os: "OpenWrt 22.03.4 r20123 / GL 4.3.31",
     arch: "mipsel_24kc",

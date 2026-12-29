@@ -85,14 +85,14 @@ describe("demo backend: reads", () => {
 
   it("runs the router on the current SegAP for OpenWrt release and lists the latest releases; nothing newer to upgrade to", () => {
     const sw = get(b, `/devices/${ROUTER_DEPOT}/software`);
-    expect(sw["version"]).toBe("0.9.2-1");
+    expect(sw["version"]).toBe("0.9.4-1");
     const rel = sw["releases"] as { current: string; releases: { version: string }[]; newer?: string };
-    expect(rel.releases.map((r) => r.version)).toEqual(["0.9.2-1", "0.9.1-1", "0.9.0-1"]);
+    expect(rel.releases.map((r) => r.version)).toEqual(["0.9.4-1", "0.9.2-1", "0.9.1-1"]);
     expect(rel.newer).toBeUndefined();
     const down = b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.9.1-1" });
     expect(down.status).toBe(400);
     expect(b.handle("POST", `/api/v1/devices/${ROUTER_DEPOT}/software/upgrade`, { version: "0.6.0-1" }).status).toBe(400);
-    expect(b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/software/upgrade`, { version: "0.9.2-1" }).status).toBe(400);
+    expect(b.handle("POST", `/api/v1/devices/${PHONE_FIELD}/software/upgrade`, { version: "0.9.4-1" }).status).toBe(400);
   });
 
   it("gives the router its own parts: no battery, a fixed position, radios, uplinks and a Tailscale node", () => {
