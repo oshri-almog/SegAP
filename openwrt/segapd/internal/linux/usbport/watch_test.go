@@ -8,7 +8,7 @@ import (
 func TestTheFirewallComesBack(t *testing.T) {
 	b := newBoard(t)
 	b.must(b.p.Up())
-	b.run(40)
+	b.run(70)
 	want := b.guard
 	b.guard = ""
 	b.w.nft = true // as the kernel tells it
@@ -17,7 +17,7 @@ func TestTheFirewallComesBack(t *testing.T) {
 		t.Error("the table stays away")
 	}
 	b.guard = ""
-	b.run(40) // also when it doesn't
+	b.run(70) // also when it doesn't
 	if b.guard != want {
 		t.Error("the table stays away without a message")
 	}
@@ -133,9 +133,9 @@ func TestAComputerWithItsOwnInternet(t *testing.T) {
 	}
 	// It ends with SegAP, but not with a restart of it.
 	b.onward, b.w.nft = false, true
-	b.run(40)
+	b.run(50)
 	b.onward, b.w.nft = true, true
-	b.run(40)
+	b.run(70)
 	if b.pc.ways == nil || b.plugs != plugs {
 		t.Errorf("%+v, %d plugs", b.pc, b.plugs-plugs)
 	}

@@ -186,7 +186,7 @@ func notify(text string) {
 }
 
 // listen says when the kernel reports a change of groups; what changed is looked up anew anyway. Without it (nil) the
-// watcher still looks every half minute.
+// watcher still looks every minute.
 func listen(proto int, groups uint32) <-chan struct{} {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {

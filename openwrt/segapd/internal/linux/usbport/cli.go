@@ -167,8 +167,11 @@ func (s *Status) text() string {
 	line("Internet", l.Internet)
 	line("Note", l.Notice)
 	if s.Pending != nil {
-		line("Waiting", fmt.Sprintf("%s to %s goes back in %d seconds unless you run: segapd usbport keep",
-			roleName(s.Pending.From), roleName(s.Pending.To), s.Pending.SecondsLeft))
+		what := fmt.Sprintf("%s to %s goes", roleName(s.Pending.From), roleName(s.Pending.To))
+		if s.Pending.From == s.Pending.To {
+			what = "The new settings go"
+		}
+		line("Waiting", fmt.Sprintf("%s back in %d seconds unless you run: segapd usbport keep", what, s.Pending.SecondsLeft))
 	}
 	return b.String()
 }

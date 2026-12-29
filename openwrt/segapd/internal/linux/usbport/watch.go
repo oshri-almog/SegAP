@@ -34,7 +34,7 @@ type watcher struct {
 
 const (
 	lookEvery    = 5.0
-	checkEvery   = 30.0
+	checkEvery   = 60.0 // the kernel reports what changes; this is for what was missed
 	settleAfter  = 3.0
 	retryEvery   = 10.0
 	gatewayEvery = 10.0
@@ -84,7 +84,7 @@ func (w *watcher) step() {
 	w.report(nil)
 	w.listen(st, now)
 	p.forwarding(st)
-	due := now >= w.check
+	due := now >= w.check || w.stopped > 0 && now >= w.stopped+stopHolds
 	if w.nft || due {
 		w.nft = false
 		w.firewall(st, now)

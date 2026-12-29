@@ -375,7 +375,7 @@ func TestStoredButNotInForceYet(t *testing.T) {
 		t.Error(err)
 	}
 	b.OnExec = works
-	b.run(40)
+	b.run(70)
 	if l := b.p.Get().State; l.Notice != "" || l.Role != Lan || b.p.state().Config.Lan.HomeNetwork || b.plugs != 1 {
 		t.Errorf("%+v %d plugs", l, b.plugs)
 	}
@@ -449,6 +449,17 @@ func TestWhatTheCommandSays(t *testing.T) {
 	} {
 		if s := x.in.text(x.now); !strings.HasPrefix(s, x.first+"\n") || strings.Contains(s, "Its new address: "+x.in.NewAddress+"\n") != x.address {
 			t.Errorf("%+v: %s", x.in, s)
+		}
+	}
+}
+
+func TestWhatWaitsInTheStatus(t *testing.T) {
+	for in, want := range map[PendingInfo]string{
+		{From: Off, To: Lan, SecondsLeft: 9}: "Off to LAN goes back in 9 seconds unless you run: segapd usbport keep\n",
+		{From: Lan, To: Lan, SecondsLeft: 9}: "The new settings go back in 9 seconds unless you run: segapd usbport keep\n",
+	} {
+		if s := (&Status{Supported: true, Pending: &in}).text(); !strings.Contains(s, "Waiting:  "+want) {
+			t.Error(s)
 		}
 	}
 }

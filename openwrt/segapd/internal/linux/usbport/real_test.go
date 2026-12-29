@@ -93,7 +93,7 @@ echo "GOT ip=$ip router=$router dns=$dns lease=$lease ways=$staticroutes vendor=
 	r.sh("SECONDS_FOR_TEST=30 /test/internet.sh table 192.168.198.0/24 | nft -f -")
 	r.wait("the way on", func() bool { r.w.nft = true; r.w.step(); return r.p.state().Onward })
 	r.wait("the gateway", func() bool { return strings.Contains(lease(), "router=192.168.198.1 dns=192.168.198.1 ") })
-	if out := lease(); !strings.Contains(out, "lease=300 ways= vendor=030400001388\n") {
+	if out := lease(); !strings.Contains(out, "lease=300 ways= vendor=030400001388ff\n") {
 		t.Errorf("Windows isn't told of the gateway's metric: %s", out)
 	}
 	tcp(true, "198.51.100.1", "80")

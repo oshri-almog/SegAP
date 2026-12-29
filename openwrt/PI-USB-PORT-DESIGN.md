@@ -80,7 +80,7 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
    (`homeRoute`, `canReach`): Windows drops a gateway or a route only at a re-plug, not when its lease is renewed without
    it. The page decides the same (`usbPort.ts`, `needsKeep`).
    When such settings are stored but the port can't take them now, the answer is a success with a `warning`; the port's
-   notice says so, too, and the watcher tries again every 30 seconds.
+   notice says so, too, and the watcher tries again every minute.
 3. Wait for a confirm:
 
 | Started from | Kept when | Otherwise |
