@@ -18,7 +18,7 @@ for f in segapd/internal/linux/usbport/testdata/guard-*.nft; do
 	nft -j list ruleset | grep -q '"policy": "drop"' && { echo "FAIL $f has a drop policy"; fail=1; }
 	nft delete table inet sgusb
 done
-for u in package/linux/usbport/files/usr/lib/systemd/system/*; do
+for u in package/linux/usbport/files/usr/lib/systemd/system/*.service; do
 	install -m 644 "$u" /etc/systemd/system/
 done
 mkdir -p /test
