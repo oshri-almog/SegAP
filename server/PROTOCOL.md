@@ -578,7 +578,7 @@ New optional top-level fields (all may be left out or `null`):
 
 - `router.storage`: SegAP's storage (an SD card or USB drive), `null` without one; `radios[].band` `"2g"` | `"5g"`;
   `sharedWithUplink`: the radio also carries a Wi-Fi uplink. At most 8 radios.
-- `router.warnings` (optional, from 0.9.3): the warnings of the router's status page in plain words (≤ 16, 600
+- `router.warnings` (optional, from 0.9.4): the warnings of the router's status page in plain words (≤ 16, 600
   characters each), e.g. a network whose devices the router can't keep apart, with the package to install. The device
   page shows them; older servers ignore the key.
 - `uplinks[]` (≤ 16): netifd uplinks (wan, wwan, tethering, modem_*). `name` (≤ 32) and `up` are required; `name`

@@ -410,7 +410,7 @@ return view.extend({
 					? (self.notSeparated(g)
 						? E('span', { 'style': 'color:#c00' }, _('Off, but this router does not separate the devices on the same Wi-Fi band yet: the Status page says what to install.'))
 						: _('Off = every device is isolated from the others in this network (recommended for guests).'))
-					: E('span', { 'style': 'color:#c00' }, _('Strict isolation is OFF on the Wi-Fi page: all devices on all passwords can reach each other directly, and this switch has no effect.'))),
+					: E('span', { 'style': 'color:#c00' }, _('Strict isolation is OFF on the Wi-Fi page: do not rely on this switch, devices may reach each other although it is off.'))),
 			segap.row(_('Access to other networks'),
 				w.canReach ? w.canReach.render() : E('em', {}, _('Add another network to allow access between them.')),
 				E('span', {}, [

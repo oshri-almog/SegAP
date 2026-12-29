@@ -196,10 +196,10 @@ GL-AR300M, with 160 KB shown free, even `opkg install --force-space` ran out of 
 - The init script, hotplug scripts, `fastcall.sh`, `udhcpc.sh` and the keep.d file are `segap`'s own. Removing it runs
   `segapd stop` (the storage's segapd) like `segap`.
 
-### Note for 0.9.3: "Devices can see each other: off"
+### Note for 0.9.4: "Devices can see each other: off"
 
 Until 0.9.2-1 this switch did not separate devices on the same radio (Wi-Fi band) of one network. Separate networks
-always were separated. From 0.9.3 on it does. On OpenWrt 22.03 and 23.05 this needs one more package, which an upgrade doesn't
+always were separated. From 0.9.4 on it does. On OpenWrt 22.03 and 23.05 this needs one more package, which an upgrade doesn't
 install by itself: look at SegAP's status page after upgrading, it names the package when it is missing. With the
 switch on, broadcasts no longer arrive twice.
 
