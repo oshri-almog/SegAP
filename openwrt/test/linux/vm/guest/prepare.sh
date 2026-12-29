@@ -17,7 +17,7 @@ apt-get -qq install -y --no-install-recommends $(cat /lab/depends) network-manag
 apt-get -qq install -y --no-install-recommends --download-only ufw docker.io dnsmasq modemmanager
 
 systemctl disable ssh.service ssh.socket || true # the lab's hosts don't need one; a test can start it
-systemctl disable apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer e2scrub_all.timer || true
+systemctl disable apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer e2scrub_all.timer e2scrub_reap.service grub-common.service || true
 systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-resolved.service || true
 systemctl mask systemd-networkd.service systemd-networkd-wait-online.service
 systemctl disable NetworkManager-wait-online.service || true
@@ -48,7 +48,10 @@ echo pi-lab > /etc/hostname
 echo '127.0.1.1 pi-lab' >> /etc/hosts
 passwd -d root
 echo 'kernel.panic=5' > /etc/sysctl.d/90-lab.conf
-sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="net.ifnames=0 console=hvc0 loglevel=4"/' /etc/default/grub
+# The drivers of the disk and the console first: on a busy PC they took longer than the 30 seconds that Debian waits for a disk.
+printf 'virtio_pci\nvirtio_console\nvirtio_blk\n' >> /etc/initramfs-tools/modules
+update-initramfs -u
+sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="net.ifnames=0 console=hvc0 loglevel=4 mitigations=off apparmor=0"/' /etc/default/grub
 rm -f /etc/default/grub.d/*cloud* 
 echo 'GRUB_CMDLINE_LINUX_DEFAULT=""' >> /etc/default/grub
 update-grub
@@ -67,7 +70,7 @@ RemainAfterExit=yes
 KillMode=none
 ExecStartPre=/bin/sh -c 'mountpoint -q /lab || mount -t 9p -o trans=virtio,ro lab /lab'
 ExecStart=/bin/bash /lab/guest/boot.sh
-TimeoutStartSec=60
+TimeoutStartSec=240
 [Install]
 WantedBy=multi-user.target
 END

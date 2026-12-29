@@ -15,6 +15,7 @@ IMAGE = "debian-13-generic-amd64-20261217-2695.qcow2"
 IMAGE_URL = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/"
 IMAGE_SHA512 = "9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4d24eb88beeafcd8979231f7b0571b03cea264aa4a1c4eb8e18fcbcf8fb953c96"
 
+CPU = ["-machine", "q35,accel=kvm", "-cpu", "host"]
 MEMORY = "1200"  # MB; with QEMU's own part the machine stays under 1300
 # Two cables: the Pi's eth0 to the home network, eth1 to a second one. The other ends are cards of the same machine, which
 # guest/boot.sh moves into network namespaces.
@@ -42,7 +43,9 @@ class Machine:
         args = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-display", "none", "-vga", "std", "-smp", "2", "-m", MEMORY]
         # With no graphics card at all, GRUB starts over and over. And no serial port: under nested virtualization (Docker
         # Desktop) each letter on it costs milliseconds. The console is virtio's.
-        args += ["-machine", "q35,accel=kvm", "-cpu", "host"] if os.path.exists("/dev/kvm") else ["-machine", "q35,accel=tcg", "-cpu", "max"]
+        args += CPU if os.path.exists("/dev/kvm") else ["-machine", "q35,accel=tcg", "-cpu", "max"]
+        # All of the memory at once, in big pages where the host has them: each first touch from inside is slow.
+        args += ["-object", f"memory-backend-ram,id=ram,size={MEMORY}M,prealloc=on", "-machine", "memory-backend=ram"]
         args += ["-drive", f"file={disk},if=virtio,cache=unsafe,discard=unmap", "-device", "virtio-rng-pci",
                  "-chardev", f"file,id=console,path={self.console},append=on", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console", "-qmp", f"unix:{folder}/qmp,server=on,wait=off",
                  "-virtfs", f"local,path={share},mount_tag=lab,security_model=none,readonly=on"]
@@ -292,6 +295,7 @@ def save_logs(m):
 def installed(base, share, folder):
     """The prepared disk with SegAP's package in it, in place of a restart after an installation in every test."""
     disk = overlay(base, "installed")
+    shutil.rmtree(folder, ignore_errors=True)
     m = Machine(disk, folder, share, cards())
     if not m.wait_boot():
         m.kill()
