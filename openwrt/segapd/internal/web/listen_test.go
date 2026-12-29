@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -129,6 +131,32 @@ func TestPlaces(t *testing.T) {
 	}
 	if len(said) != 2 { // once for each address that isn't private
 		t.Errorf("%v", said)
+	}
+}
+
+// TestCertAddrs: strangers read the certificate. It doesn't tell them of SegAP's networks and of containers.
+func TestCertAddrs(t *testing.T) {
+	f := system.NewFake()
+	f.Queries["ip -j -d addr show"] = `[{"ifindex":1,"ifname":"lo","link_type":"loopback"},
+{"ifindex":2,"ifname":"eth0","link_type":"ether","parentbus":"pci"},{"ifindex":3,"ifname":"br-sg-g1","link_type":"ether","linkinfo":{"info_kind":"bridge"}},
+{"ifindex":4,"ifname":"docker0","link_type":"ether","linkinfo":{"info_kind":"bridge"}}]`
+	f.Queries["ip -j -4 route show table main"] = ""
+	d := newDoors(f, 8443, t.Logf)
+	d.addrs = func() (map[int][]netip.Addr, error) {
+		a := netip.MustParseAddr
+		return map[int][]netip.Addr{1: {a("127.0.0.1")}, 2: {a("192.168.1.5"), a("fe80::5"), a("fd00::5")}, 3: {a("192.168.10.1")}, 4: {a("172.17.0.1")}}, nil
+	}
+	if got := fmt.Sprint(d.pageAddrs()); got != "[192.168.1.5 fd00::5]" {
+		t.Fatal(got)
+	}
+	dir := t.TempDir()
+	c, _, err := certificate(dir, "mypi", d.pageAddrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := x509.ParseCertificate(c.Certificate[0])
+	if err != nil || fmt.Sprint(x.IPAddresses) != "[192.168.1.5 fd00::5]" {
+		t.Errorf("%v %v", x.IPAddresses, err)
 	}
 }
 

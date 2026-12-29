@@ -21,6 +21,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,7 +148,9 @@ func newServer(o Options) (*Server, *http.Server, error) {
 	if o.Hostname == nil {
 		o.Hostname = func() string { return facts.Hostname(o.Sys) }
 	}
-	cert, print, err := certificate(o.EtcDir, o.Hostname())
+	cert, print, err := certificate(o.EtcDir, o.Hostname(), func() []netip.Addr {
+		return newDoors(o.Sys, o.Port, o.Logf).pageAddrs()
+	})
 	if err != nil {
 		return nil, nil, err
 	}

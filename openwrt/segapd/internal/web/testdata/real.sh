@@ -107,6 +107,9 @@ echo | $V openssl s_client -connect 10.7.7.1:8443 2>/dev/null >/tmp/tls
 $V sh -c "echo | openssl s_client -connect 10.7.7.1:8443 2>/dev/null" | openssl x509 -noout -fingerprint -sha256 -text >/tmp/cert
 grep -E "Not (Before|After)|Public-Key|DNS:" /tmp/cert
 PRINT=$(sed -n 's/.*Fingerprint=//p' /tmp/cert)
+has "the certificate names the page's address" "$(cat /tmp/cert)" "Address:10.7.7.1,"
+hasnt "but no SegAP network" "$(cat /tmp/cert)" "10.77.1.1"
+hasnt "and not Docker's" "$(cat /tmp/cert)" "10.99.1.1"
 is "the key's file" "$(stat -c '%a %U' /etc/segap/tls /etc/segap/tls/webui.pem | tr '\n' ' ')" "700 root 600 root "
 $V sh -c "echo | openssl s_client -connect 10.7.7.1:8443 -tls1_1 -cipher 'ALL:@SECLEVEL=0'" >/tmp/old 2>&1 && bad "TLS 1.1 is taken" || ok "TLS 1.1 is refused"
 $V sh -c "echo | openssl s_client -connect 10.7.7.1:8443 -tls1_2" 2>/dev/null | grep -q "Protocol *: TLSv1.2" && ok "TLS 1.2 is taken" || bad "TLS 1.2"
@@ -225,6 +228,25 @@ if command -v chromium >/dev/null; then
 else
 	echo "note no chromium here: not tried"
 fi
+
+echo "== as segapduser, with the network rights only"
+kill $DAEMON; wait $DAEMON 2>/dev/null
+rm -f /run/segapd.sock
+chown -R segapduser: /etc/segap /run/segap
+chmod 1777 /run # the local API's socket still is there
+NET=+net_admin,+net_raw
+setpriv --reuid=segapduser --regid="$(id -g segapduser)" --init-groups --bounding-set=-all,$NET --inh-caps=-all,$NET --ambient-caps=-all,$NET --no-new-privs \
+	segapd run >>/tmp/segapd.log 2>&1 &
+DAEMON=$!
+sleep 5
+is "whose process it is" "$(stat -c %U /proc/$DAEMON)" segapduser
+is "the visitor gets the page" "$($V curl -sk -o /dev/null -w '%{http_code}' $U/)" 200
+is "the same certificate" "$($V sh -c "echo | openssl s_client -connect 10.7.7.1:8443 2>/dev/null" | openssl x509 -noout -fingerprint -sha256 | sed 's/.*=//')" "$PRINT"
+rm -f /tmp/jar
+is "a login" "$(printf '{"password":"%s"}' "$P1" | api login | get state)" ok
+closed "a SegAP network, its own gateway" guest 10.77.1.1
+closed "a SegAP network, the device's home address" guest "$OWN"
+closed "Docker, the device's home address" docked "$OWN"
 
 echo "== secrets"
 kill $DAEMON; wait $DAEMON 2>/dev/null

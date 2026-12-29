@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,6 +147,28 @@ func (d *doors) places(links []facts.Link, addrs map[int][]netip.Addr) (want map
 		}
 	}
 	return want, tailnet
+}
+
+// pageAddrs are the addresses for the certificate. Everybody can read it before the login: it names only those where the
+// page is, not SegAP's networks or containers. None if they can't be read; browsers warn about the certificate anyway.
+func (d *doors) pageAddrs() []netip.Addr {
+	addrs, err := d.addrs()
+	if err != nil {
+		return nil
+	}
+	links, err := facts.Links(d.sys)
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	want, _ := d.places(links, addrs)
+	for p := range want {
+		if p.addr.IsPrivate() && !slices.Contains(out, p.addr) {
+			out = append(out, p.addr)
+		}
+	}
+	slices.SortFunc(out, netip.Addr.Compare)
+	return out
 }
 
 // say logs a line once.

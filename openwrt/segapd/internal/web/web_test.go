@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -682,7 +683,7 @@ func TestTLS(t *testing.T) {
 	if err := os.Symlink("/etc/hostname", path); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := certificate(x.etc, "mypi"); err == nil {
+	if _, _, err := certificate(x.etc, "mypi", func() []netip.Addr { return nil }); err == nil {
 		t.Error("it followed a link")
 	}
 	if _, err := Fingerprint(t.TempDir()); err == nil || !strings.Contains(err.Error(), "first runs") {

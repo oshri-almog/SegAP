@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,11 +62,11 @@ func loadCert(etcDir string) (*tls.Certificate, error) {
 var errDamaged = errors.New("the web page's certificate can't be read")
 
 // certificate loads the certificate, or makes it: once, as people compare its fingerprint and browsers remember it. It
-// stays when the device's name or addresses change.
-func certificate(etcDir, host string) (*tls.Certificate, string, error) {
+// stays when the device's name or addresses change. addrs are asked for only then.
+func certificate(etcDir, host string, addrs func() []netip.Addr) (*tls.Certificate, string, error) {
 	c, err := loadCert(etcDir)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errDamaged) {
-		if err = makeCert(etcDir, host); err == nil {
+		if err = makeCert(etcDir, host, addrs()); err == nil {
 			c, err = loadCert(etcDir)
 		}
 	}
@@ -76,7 +76,7 @@ func certificate(etcDir, host string) (*tls.Certificate, string, error) {
 	return c, fingerprint(c), nil
 }
 
-func makeCert(etcDir, host string) error {
+func makeCert(etcDir, host string, addrs []netip.Addr) error {
 	dir := filepath.Dir(certFile(etcDir))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -105,11 +105,8 @@ func makeCert(etcDir, host string) error {
 	if h := strings.ToLower(host); validHost(h) {
 		t.DNSNames = []string{h, h + ".local"}
 	}
-	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.IsPrivate() {
-			t.IPAddresses = append(t.IPAddresses, n.IP)
-		}
+		t.IPAddresses = append(t.IPAddresses, a.AsSlice())
 	}
 	der, err := x509.CreateCertificate(rand.Reader, t, t, &key.PublicKey, key)
 	if err != nil {
