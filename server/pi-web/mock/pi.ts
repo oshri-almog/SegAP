@@ -220,7 +220,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
   const notWaiting = () => {
     if (!pending) return;
     const left = Math.ceil((pending.guard - now()) / 1000);
-    throw new Refusal(409, pending.confirmed ? `Still checking the connection (${left} s) after the last change: try again then` : "new settings are waiting for confirmation: keep them or roll them back first", { code: "busy" });
+    throw new Refusal(423, pending.confirmed ? `Still checking the connection (${left} s) after the last change: try again then` : "new settings are waiting for confirmation: keep them or roll them back first", { code: "busy" });
   };
   const busy = (key: string, what: string, then?: () => void) => {
     if (ops.has(key)) throw new Refusal(400, `wait until the board has finished: ${ops.get(key)!.text.replace(/\.\.\..*/, "").toLowerCase()}`);
@@ -439,11 +439,12 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
   const page = (path: string, body: Json): Answer => {
     switch (path) {
       case "/api/setup": {
-        if (session !== "setup") throw new Refusal(403, "The password is set already.");
+        if (session !== "setup") throw new Refusal(403, "There is a password already: log in.", { code: "already_set" });
         const next = rule(body["password"]);
         if (codeTries <= 0 || body["code"] !== SETUP_CODE) {
           codeTries--;
-          throw new Refusal(403, codeTries > 0 ? "This is not the right code." : "This code can't be used any more. Get a new one.", { code: codeTries > 0 ? "wrong_code" : "code_expired" });
+          if (codeTries > 0) throw new Refusal(403, "Wrong setup code.", { code: "wrong_code", triesLeft: codeTries });
+          throw new Refusal(403, "This setup code is no longer valid. Get a new one on the device: sudo segapd webui setup-code", { code: "no_code" });
         }
         password = next;
         session = "ok";
@@ -457,7 +458,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
         session = "login";
         return ok();
     }
-    if (session !== "ok") throw new Refusal(401, "Log in again.");
+    if (session !== "ok") throw new Refusal(401, "Log in first.", { code: "login" });
     switch (path) {
       case "/api/password":
         tryPassword(body["current"]);

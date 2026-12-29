@@ -13,6 +13,10 @@
   --mantine-color-dimmed: #5c636a;
 }
 
+:root:root[data-mantine-color-scheme="dark"] {
+  --mantine-color-dimmed: #9b9ca0;
+}
+
 /* A field for an address is in fixed-width letters, not its name. */
 body .mantine-InputWrapper-label,
 body .mantine-InputWrapper-description {

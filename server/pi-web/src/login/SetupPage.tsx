@@ -1,7 +1,7 @@
 /* The first visit: the one-time code of the installer, and the password for this page. */
 import { Alert, Button, PasswordInput, Stack, Text, TextInput } from "@mantine/core";
 import { type FormEvent, useState } from "react";
-import { errorText, post } from "../api";
+import { PiError, errorText, post } from "../api";
 import { MIN, passwordProblem } from "../lib/password";
 import { Command, Frame, Help, UserName } from "./parts";
 
@@ -24,7 +24,9 @@ export function SetupPage({ version, onDone }: { version: string; onDone: () => 
       await post("/api/setup", { code: code.trim(), password }, 60_000);
       onDone();
     } catch (err) {
-      setError(errorText(err));
+      const left = err instanceof PiError ? err.info.triesLeft : undefined;
+      setError(`${errorText(err)}${left ? ` ${left === 1 ? "1 try" : `${left} tries`} left with this code.` : ""}`);
+      if (err instanceof PiError && err.info.code === "already_set") onDone(); // somebody set one meanwhile: log in
     }
     setBusy(false);
   };

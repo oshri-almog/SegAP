@@ -25,7 +25,7 @@ describe("the first visit and the login", { timeout: 120_000 }, () => {
     fill("New password", "a-new-password");
     fill("The password again", "a-new-password");
     await press("Set the password");
-    expect(await screen.findByText("This is not the right code.")).toBeTruthy();
+    expect(await screen.findByText("Wrong setup code. 4 tries left with this code.")).toBeTruthy();
     type("Setup code", SETUP_CODE);
     await press("Set the password");
 

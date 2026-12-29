@@ -9,7 +9,7 @@ export type { Checked, ConfigGet, NetInfo, Problem, Session, Status } from "./ty
 
 /** What a refusal says besides its text. */
 export interface ErrorInfo {
-  /** conflict, busy, invalid, failed (apply); wrong_password, wait, no_password, old_password, bad_password… (login). */
+  /** login (the session ended), conflict, busy, invalid, failed; wrong_password, wait, no_password, already_set… */
   code?: string;
   /** Tries left before the first wait. */
   triesLeft?: number;
@@ -39,8 +39,8 @@ export const errorText = (e: unknown): string => (e instanceof Error ? e.message
 
 /** The session ended: until the next login no method is called. */
 let ended = false;
-let loggedOut: () => void = () => {};
-/** [f] is called when an answer says that the session has ended. */
+let loggedOut: (() => void) | null = null;
+/** [f] is called when an answer says that the session has ended; it says when there is a new one (loggedIn). */
 export function onLoggedOut(f: () => void): void {
   loggedOut = f;
 }
@@ -81,11 +81,13 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs?: number):
     // no JSON: the status tells
   }
   if (!res.ok) {
-    if (res.status === 401 && path.startsWith("/api/rpc/")) {
+    const e = refusal(res.status, body, res.headers);
+    // a wrong password is another thing
+    if (loggedOut && res.status === 401 && (e.info.code === "login" || path.startsWith("/api/rpc/"))) {
       ended = true;
       loggedOut();
     }
-    throw refusal(res.status, body, res.headers);
+    throw e;
   }
   return body as T;
 }

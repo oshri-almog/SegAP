@@ -160,7 +160,7 @@ function GroupForm({
 
   const addressing = (
     <>
-      <Group grow align="flex-start">
+      <Group grow align={ownPage ? "flex-end" : "flex-start"}>
         <TextInput
           label={ownPage ? `The ${noun}'s address here (gateway)` : `Gateway (${noun}) IP`}
           value={g.gateway}
@@ -179,9 +179,9 @@ function GroupForm({
         />
       </Group>
       {cidr && <Hint>Subnet {cidr} · mask {netmaskText(g.prefix)}</Hint>}
-      <Group grow>
-        <TextInput label={ownPage ? "Devices get addresses from (DHCP)" : "DHCP from"} value={g.dhcpStart} onChange={(e) => set({ dhcpStart: e.currentTarget.value })} readOnly={readOnly} />
-        <TextInput label={ownPage ? "to" : "DHCP to"} value={g.dhcpEnd} onChange={(e) => set({ dhcpEnd: e.currentTarget.value })} readOnly={readOnly} />
+      <Group grow align={ownPage ? "flex-end" : undefined}>
+        <TextInput label={ownPage ? "First address for devices (DHCP)" : "DHCP from"} value={g.dhcpStart} onChange={(e) => set({ dhcpStart: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={ownPage ? "Last address for devices" : "DHCP to"} value={g.dhcpEnd} onChange={(e) => set({ dhcpEnd: e.currentTarget.value })} readOnly={readOnly} />
       </Group>
       <NumberInput
         label={ownPage ? "A device keeps its address for (hours)" : "Lease time (hours)"}
@@ -193,7 +193,7 @@ function GroupForm({
         readOnly={readOnly}
         maw={ownPage ? 300 : 200}
       />
-      <Group grow>
+      <Group grow align={ownPage ? "flex-end" : undefined}>
         <TextInput label={ownPage ? "DNS server 1" : "DNS 1"} value={g.dns1} onChange={(e) => set({ dns1: e.currentTarget.value })} readOnly={readOnly} />
         <TextInput label={ownPage ? "DNS server 2 (optional)" : "DNS 2 (optional)"} value={g.dns2} onChange={(e) => set({ dns2: e.currentTarget.value })} readOnly={readOnly} />
       </Group>
