@@ -98,7 +98,7 @@ export default function StartPage() {
     <>
       <PageTitle text="Three steps, then your Wi-Fi is on. You can change everything later.">First steps</PageTitle>
       <SectionCard>
-        <Stepper active={step} onStepClick={(s) => s < step && setStep(s)} size="sm" allowNextStepsSelect={false}>
+        <Stepper active={step} onStepClick={(s) => s < step && setStep(s)} size="xs" wrap={false} allowNextStepsSelect={false} styles={{ separator: { minWidth: 8, marginInline: 8 }, stepBody: { marginInlineStart: 8 } }}>
           <Stepper.Step label="Country">
             <Stack gap="lg" pt="md">
               <CountryChoice info={info} value={settings.country} onChange={setCountry} />
@@ -109,7 +109,7 @@ export default function StartPage() {
               </Group>
             </Stack>
           </Stepper.Step>
-          <Stepper.Step label="Which Wi-Fi">
+          <Stepper.Step label="Radio">
             <Stack gap="lg" pt="md">
               {usable ? (
                 <>

@@ -62,6 +62,8 @@ export interface Draft {
   /** Checks and applies these settings at once, without the question (the first steps are one). */
   submit: (config: PhoneConfig, platform: PlatformSettings) => void;
   saving: boolean;
+  /** The edits are on the Pi, which says that something is wrong with them: the user decides (PendingBar). */
+  onTrial: boolean;
   /** While saving: the Pi does not answer at the moment. */
   silent: boolean;
   saveError: Error | null;
@@ -246,6 +248,7 @@ export function DraftProvider({ children }: { children: ReactNode }) {
       save.mutate({ rev: loaded.data.rev, base: stored, config, basePlatform: platform, platform: p, unchecked: true });
     },
     saving: save.isPending,
+    onTrial: save.data === false && pending !== null,
     silent,
     saveError: check.error ?? save.error,
     overtaken: dirty && !save.isPending && !pending && save.data !== false && loaded.data !== undefined && loaded.data.rev !== edit.rev,
@@ -258,7 +261,8 @@ export function DraftProvider({ children }: { children: ReactNode }) {
         check.mutate(next);
       }, () => {});
     },
-    saved,
+    // not if the connection check undid it since
+    saved: saved && !status?.error,
   };
   return <DraftContext.Provider value={value}>{children}</DraftContext.Provider>;
 }

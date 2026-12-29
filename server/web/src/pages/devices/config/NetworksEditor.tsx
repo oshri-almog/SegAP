@@ -531,7 +531,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
           {
             key: "access",
             header: ownPage ? "Its devices" : "Access",
-            render: (g) => <AccessBadges g={g} full router={router} noun={noun} homeNetwork={homeNetwork} ownPage={ownPage} />,
+            render: (g) => <AccessBadges g={g} full router={router} noun={noun} homeNetwork={homeNetwork} ownPage={ownPage} via={ownPage ? usbUplinks(config).find((u) => u.value === g.uplink)?.label : undefined} />,
             width: 220,
           },
           { key: "leases", header: "Fixed IPs", render: (g) => leases.get(g.id) ?? 0, align: "right", wide: true },

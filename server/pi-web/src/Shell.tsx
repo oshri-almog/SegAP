@@ -123,6 +123,13 @@ function Notices() {
   );
 }
 
+/** Where the page begins: with the first steps as long as there is no country, else with the status. */
+function Home() {
+  const platform = usePlatform();
+  if (platform.isPending) return <Loading />;
+  return <Navigate to={platform.data?.platform.country === "" ? "/start" : "/status"} replace />;
+}
+
 function Frame() {
   const [menu, { toggle, close }] = useDisclosure(false);
   const { pathname } = useLocation();
@@ -154,7 +161,9 @@ function Frame() {
         <Group h="100%" justify="space-between" wrap="nowrap">
           <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
             <IconAccessPoint size={22} color="var(--mantine-color-blue-6)" style={{ flexShrink: 0 }} />
-            <Text fw={700}>SegAP</Text>
+            <Text fw={700} style={{ flexShrink: 0, whiteSpace: "nowrap" }}>
+              SegAP
+            </Text>
             {session.hostname && (
               <Text size="sm" c="dimmed" truncate title={session.hostname}>
                 {session.hostname}
@@ -184,7 +193,7 @@ function Frame() {
                 {PAGES.map((p) => (
                   <Route key={p.path} path={p.path} element={<p.component />} />
                 ))}
-                <Route path="*" element={<Navigate to="/status" replace />} />
+                <Route path="*" element={<Home />} />
               </Routes>
             </Suspense>
           </Reloadable>

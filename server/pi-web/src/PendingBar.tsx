@@ -43,10 +43,10 @@ export function PendingBar() {
     return (
       <Alert color="blue" variant="light" icon={<IconShieldCheck size={18} />} role="group" aria-label="Connection check">
         <Group justify="space-between" gap="sm">
-          <Text size="sm" style={{ flex: "1 1 220px" }}>
-            <b>Checking the Pi's connection: {pending.secondsLeft} s.</b> The new settings are in use. If the Pi loses its own connection now, the old ones come back.
+          <Text size="sm" style={{ flex: "1 1 180px" }}>
+            <b>Checking the Pi's connection: {pending.secondsLeft} s.</b> The new settings are in use. If the Pi loses its connection, the old ones come back.
           </Text>
-          <Button variant="subtle" onClick={ask} loading={back.isPending}>
+          <Button variant="default" onClick={ask} loading={back.isPending}>
             Go back
           </Button>
         </Group>

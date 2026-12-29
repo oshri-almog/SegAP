@@ -15,15 +15,20 @@ import { useDraft } from "../draft";
 import { type DeviceRow, SORTS, type SortKey, deviceRows, findDevices, networksOf, signalWord } from "../lib/devices";
 import { useStatus } from "../status";
 
-const pair = (down: string, up: string) => `↓ ${down}  ↑ ${up}`;
+/** To and from the device, one below the other. */
+const Pair = ({ down, up }: { down: string; up: string }) => (
+  <Text size="sm" style={{ whiteSpace: "nowrap" }} component="div">
+    <div aria-label={`to the device ${down}`}>↓ {down}</div>
+    <div aria-label={`from the device ${up}`}>↑ {up}</div>
+  </Text>
+);
 
 function Signal({ rssi }: { rssi: number | null }) {
   if (rssi === null) return <Text size="sm" c="dimmed">{DASH}</Text>;
   return (
-    <Text size="sm" title={`${rssi} dBm`}>
-      {signalWord(rssi)}
-      <Text span size="xs" c="dimmed">
-        {" "}
+    <Text size="sm" style={{ whiteSpace: "nowrap" }}>
+      {signalWord(rssi)}{" "}
+      <Text span size="xs" c="dimmed" display={{ base: "inline", sm: "block" }}>
         {rssi} dBm
       </Text>
     </Text>
@@ -75,7 +80,7 @@ export default function DevicesPage() {
         </Stack>
       ),
     },
-    { key: "ip", header: SORTS.ip.label, sort: SORTS.ip.value, render: (r) => (r.ip ? <Mono>{r.ip}</Mono> : <Text size="sm" c="dimmed">getting one…</Text>) },
+    { key: "ip", header: SORTS.ip.label, sort: SORTS.ip.value, render: (r) => (r.ip ? <span style={{ whiteSpace: "nowrap" }}><Mono>{r.ip}</Mono></span> : <Text size="sm" c="dimmed">getting one…</Text>) },
     {
       key: "network",
       header: SORTS.network.label,
@@ -88,8 +93,8 @@ export default function DevicesPage() {
       ),
     },
     { key: "rssi", header: SORTS.rssi.label, sort: SORTS.rssi.value, render: (r) => <Signal rssi={r.rssi} /> },
-    { key: "rate", header: SORTS.rate.label, sort: SORTS.rate.value, render: (r) => (r.down === null && r.up === null ? DASH : pair(formatKbps(r.down), formatKbps(r.up))) },
-    { key: "bytes", header: SORTS.bytes.label, sort: SORTS.bytes.value, render: (r) => (r.downBytes === null && r.upBytes === null ? DASH : pair(formatBytes(r.downBytes), formatBytes(r.upBytes))) },
+    { key: "rate", header: SORTS.rate.label, sort: SORTS.rate.value, render: (r) => (r.down === null && r.up === null ? DASH : <Pair down={formatKbps(r.down)} up={formatKbps(r.up)} />) },
+    { key: "bytes", header: SORTS.bytes.label, sort: SORTS.bytes.value, render: (r) => (r.downBytes === null && r.upBytes === null ? DASH : <Pair down={formatBytes(r.downBytes)} up={formatBytes(r.upBytes)} />) },
     {
       key: "since",
       header: SORTS.since.label,

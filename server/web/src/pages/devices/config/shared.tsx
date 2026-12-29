@@ -186,7 +186,7 @@ function AccessBadge({ label, tip, color }: { label: string; tip: string; color:
 }
 
 /** A network's access rules as short badges, each with a tooltip. */
-export function AccessBadges({ g, full = false, router = false, homeNetwork = false, ownPage = false, ...p }: { g: PhoneGroup; full?: boolean } & Pick<EditorProps, "router" | "noun" | "homeNetwork" | "ownPage">) {
+export function AccessBadges({ g, full = false, router = false, homeNetwork = false, ownPage = false, via, ...p }: { g: PhoneGroup; full?: boolean; /** The uplink's name for people. */ via?: string } & Pick<EditorProps, "router" | "noun" | "homeNetwork" | "ownPage">) {
   const noun = nounOf({ router, ...p });
   const uplink = router && g.internet && g.uplink && g.uplink !== "auto" ? g.uplink : null;
   return (
@@ -199,7 +199,7 @@ export function AccessBadges({ g, full = false, router = false, homeNetwork = fa
       {full && !g.devicesSeeEachOther && <AccessBadge label={ownPage ? "devices kept apart" : "isolated"} tip="Devices in this network can't reach each other." color="gray" />}
       {uplink && (
         <AccessBadge
-          label={`via ${uplink}`}
+          label={`via ${via ?? uplink}`}
           tip={`Internet only through the uplink ${uplink}${g.uplinkStrict ? "; none while it is down" : `; the ${noun}'s main route while it is down`}.`}
           color="indigo"
         />

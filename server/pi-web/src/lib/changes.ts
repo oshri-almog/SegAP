@@ -13,8 +13,10 @@ export interface Change {
   what: string;
   text: string;
   /** Devices lose the Wi-Fi for a moment: of one network, or all. */
-  cuts?: "network" | "all";
+  cuts?: Cut;
 }
+/** "name": all, and they don't come back by themselves. */
+type Cut = "network" | "all" | "name";
 
 const yes = (v: unknown) => (v ? "on" : "off");
 const shown = (v: unknown): string => (typeof v === "boolean" ? yes(v) : v === "" || v === null || v === undefined ? "none" : String(v));
@@ -93,7 +95,7 @@ export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSett
   }
   const bands = (c: PhoneConfig) => effectiveBands(c).map(bandName).join(" and ");
   if (bands(a) !== bands(b)) out.push({ what: "Wi-Fi", text: from("Band", bands(a), bands(b)), cuts: "all" });
-  for (const text of rows(WIFI, a, b)) out.push({ what: "Wi-Fi", text, cuts: "all" });
+  for (const text of rows(WIFI, a, b)) out.push({ what: "Wi-Fi", text, cuts: text.startsWith("Name:") ? "name" : "all" });
 
   const nets = listChanges(a.groups, b.groups, (g) => g.id);
   for (const g of nets.added) out.push({ what: g.name, text: "new network" });
@@ -129,7 +131,4 @@ export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSett
 }
 
 /** The worst that the changes do to the Wi-Fi. */
-export function cutBy(changes: readonly Change[]): "all" | "network" | null {
-  if (changes.some((c) => c.cuts === "all")) return "all";
-  return changes.some((c) => c.cuts === "network") ? "network" : null;
-}
+export const cutBy = (changes: readonly Change[]): Cut | null => (["name", "all", "network"] as const).find((cut) => changes.some((c) => c.cuts === cut)) ?? null;

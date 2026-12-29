@@ -17,7 +17,8 @@ import { usePending, useStatus } from "./status";
 export const SAVE_LABEL = "Save & Apply";
 
 const CUTS = {
-  all: "Every device loses the Wi-Fi for a few seconds and joins again by itself, unless its name or password changes.",
+  name: "All devices lose the Wi-Fi and have to join again under the new name.",
+  all: "All devices lose the Wi-Fi for a few seconds and join again by themselves.",
   network: "Devices in the networks concerned lose the Wi-Fi, for a moment or until they join again.",
 } as const;
 
@@ -135,7 +136,8 @@ export function SaveBar() {
   const { pathname } = useLocation();
   const pending = usePending();
   const e = d.saveError;
-  if (!d.dirty) return d.saved && pathname !== "/start" ? <Saved /> : null;
+  if (!d.dirty) return d.saved && pathname !== "/start" && !pending ? <Saved /> : null;
+  if (d.onTrial) return null;
   const conflict = isConflict(e) || d.overtaken;
   return (
     <Paper withBorder shadow="md" p="sm">
