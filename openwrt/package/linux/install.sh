@@ -65,6 +65,9 @@ check_system() {
 	done
 	INSTALLED=$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap 2>/dev/null | sed -n 's/^ii *//p')
 	[ -z "$INSTALLED" ] || note "SegAP $INSTALLED is installed"
+	# Looked at now: at its first start segapd writes settings of its own, with no network on.
+	SETTINGS=''
+	[ ! -e /etc/segap/config.json ] || SETTINGS=1
 }
 
 # check_radio: SegAP can wait for an adapter that is plugged in later, so nothing here stops the installation.
@@ -250,7 +253,8 @@ finish() {
 	[ ! -d /run/systemd/system ] || active segap.service || note "Its service doesn't run. See: sudo journalctl -u segap"
 	[ -n "$ip" ] || ip="(this device's address)"
 	say "Web page:     https://$ip:8443"
-	say "              https://$(hostname).local:8443"
+	# This name is known in the home network only where that service tells it.
+	! active avahi-daemon.service || say "              https://$(hostname).local:8443"
 	if print=$(wait_for segapd webui fingerprint); then
 		say "Certificate:  SHA-256 $print"
 		say "              The browser warns about it once, as it is this device's own. Compare the fingerprint, then go on."
@@ -266,7 +270,7 @@ finish() {
 		say "Setup code:   sudo segapd webui setup-code"
 	fi
 	say ""
-	if [ -e /etc/segap/config.json ]; then
+	if [ -n "$SETTINGS" ]; then
 		say "SegAP's settings are as they were."
 	else
 		say "No Wi-Fi has started and no network setting was changed. Set SegAP up on its web page."

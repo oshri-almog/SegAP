@@ -78,7 +78,9 @@ func (m *Manager) fixPorts(a *ap, attach bool) {
 			continue
 		}
 		brport := sysNet + "/" + p.Name + "/brport/"
-		if in == p.Bridge && m.read(brport+"hairpin_mode") == bit(p.Hairpin) && m.read(brport+"isolated") == bit(p.Isolated) {
+		// hostapd puts a new port in its bridge itself: then only its IPv6 address tells that it isn't set up yet.
+		if in == p.Bridge && m.read(brport+"hairpin_mode") == bit(p.Hairpin) && m.read(brport+"isolated") == bit(p.Isolated) &&
+			m.read("/proc/sys/net/ipv6/conf/"+p.Name+"/disable_ipv6") != "0" {
 			continue
 		}
 		if err := apply.AttachPort(m.Sys, p); err != nil {

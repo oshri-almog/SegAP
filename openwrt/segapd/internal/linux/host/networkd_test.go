@@ -611,7 +611,7 @@ func TestBoardsLast(t *testing.T) {
 		}
 		return string(b.Files[facts.BoardsLastFile])
 	}
-	if s := text(); !strings.Contains(s, "RouteMetric=3000\nUseDNS=no\n") || strings.Contains(s, "!") {
+	if s := text(); !strings.Contains(s, "RouteMetric=3000\nUseDNS=no\n") || !strings.Contains(s, "LinkLocalAddressing=no\n") || strings.Contains(s, "!") {
 		t.Fatal(s)
 	}
 	board := `{"dst":"default","gateway":"192.168.60.1","dev":"` + boardDev + `","protocol":"dhcp","metric":3000}`

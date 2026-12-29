@@ -477,6 +477,13 @@ func TestPorts(t *testing.T) {
 	w.file(hairpin, "0")
 	h.join(devA, 1, pwA)
 	eventually(t, "the port is put right after the event", func() bool { return w.get(hairpin) == "1" })
+	// A port as the kernel makes it, in its bridge and with the settings its network wants already.
+	ipv6 := "/proc/sys/net/ipv6/conf/segap-5g-v1/disable_ipv6"
+	w.file(ipv6, "0")
+	w.run(6)
+	if w.get(ipv6) != "1" {
+		t.Error("the port keeps its IPv6 address")
+	}
 
 	set := func(link string) {
 		w.mu.Lock()

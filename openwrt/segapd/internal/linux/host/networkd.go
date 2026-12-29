@@ -702,7 +702,8 @@ func boardsLastText(s system.System) (string, error) {
 	for _, id := range left {
 		text += "Property=!ID_SERIAL_SHORT=" + anyCase(id) + "\n"
 	}
-	return text + "\n[Link]\nRequiredForOnline=no\n\n[Network]\nDHCP=ipv4\nLinkLocalAddressing=ipv6\nIPv6AcceptRA=no\n" +
+	// No IPv6, which SegAP switches off on every board: else networkd switches it on again at each of its starts.
+	return text + "\n[Link]\nRequiredForOnline=no\n\n[Network]\nDHCP=ipv4\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n" +
 		fmt.Sprintf("\n[DHCPv4]\nRouteMetric=%d\nUseDNS=%s\nUseDomains=no\nUseNTP=no\nUseHostname=no\n", lastMetric, names), nil
 }
 

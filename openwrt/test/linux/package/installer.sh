@@ -170,11 +170,16 @@ echo "== installed"
 mkdir /tmp/su; ln -s /usr/local/sbin/systemctl /tmp/su/
 yes_ "from the pipe, the newest version" sh -c "cat '$I' | setsid -w sh"
 sed 's/^/     /' /tmp/out
+says "it says that nothing is set up yet" "Set SegAP up on its web page"
+if grep -q "\.local:8443" /tmp/out; then bad "it names an address that nobody answers to"; else ok "no .local address without avahi-daemon"; fi
 is "it is the newest one for Linux" "$(installed)" "ii $B"
 is "its package is kept for the way back" "$(stat -c '%a %n' /var/cache/segap-root/*)" "600 /var/cache/segap-root/$f"
 is "nothing is left in /var/tmp" "$(ls /var/tmp)" ""
 is "no password was set without a terminal" "$(getent shadow segapduser | cut -d: -f2)" '!'
+echo avahi-daemon.service >> /run/fake/others
 yes_ "once more" notty sh "$I"
+says "with avahi-daemon there is a .local address, too" "https://$(hostname).local:8443"
+sed -i /^avahi-daemon/d /run/fake/others
 says "nothing to install" "nothing to install"
 yes_ "an older version on request" notty sh "$I" --version $A
 is "it is there" "$(installed) $(ls /var/cache/segap-root)" "ii $A segap_${A}_amd64.deb"
