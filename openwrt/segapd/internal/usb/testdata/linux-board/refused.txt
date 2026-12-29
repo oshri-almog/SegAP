@@ -1,0 +1,25 @@
+# What the console never takes, from anybody without the board's login. Nothing changes and nothing re-plugs.
+> config set {"sys":{"admin_pass":"example-1"}}
+< ERR not over USB: sys.admin_pass
+> config set {"sys":{"hostname":"other"}}
+< ERR not over USB: sys.hostname
+> config set {"usb":{"mode":"lan","host_may_switch":true}}
+< ERR not over USB: usb.host_may_switch
+> config set {"usb":{"home_network":true}}
+< ERR not over USB: usb.home_network
+> config set {"usb":{"can_reach":["g1"]}}
+< ERR not over USB: usb.can_reach
+> config set {"wifi":{"ap_pass":"example-1"}}
+< ERR not over USB: wifi.ap_pass
+> config set {"usb":{"mode":"bridge"}}
+< ERR usb.mode: must be off, lan or wan
+> config set {"wan":{"ifs":{"usb":{"dhcp":false,"ip":"10.48.1.2","mask":"255.255.255.0","gw":"10.99.1.1"}}}}
+< ERR wan.ifs.usb.gw: not in the network of the address
+> config set {"usb":
+< ERR not valid JSON
+> mgmt pair 0000000000000000000000000000000000000000000000000000000000000000
+< ERR unknown command (try: help)
+> reboot
+< ERR unknown command (try: help)
+> status
+< {"sys":{"fw":"1.7.0","kind":"linux","hostname":"barn-board","board":"MangoPi MQ-Quad","mac":"02:00:00:00:10:01","uptime":5321,"caps":{"usb_modes":["lan","wan"]}},"usb":{"mode":"off","link":true,"lan_default":"192.168.198.1","mac":"02:00:00:00:20:01","host_mac":"02:00:00:00:30:01","ip":"10.55.0.1","mask":"255.255.255.240","internet":"none","wan_admin":true,"host_may_switch":true}}

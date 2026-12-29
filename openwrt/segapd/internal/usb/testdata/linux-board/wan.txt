@@ -1,0 +1,5 @@
+# Role WAN with the static address a SegAP host wrote.
+> status
+< {"sys":{"fw":"1.7.0","kind":"linux","hostname":"barn-board","board":"MangoPi MQ-Quad","mac":"02:00:00:00:10:01","uptime":5321,"caps":{"usb_modes":["lan","wan"]}},"usb":{"mode":"wan","link":true,"lan_default":"192.168.198.1","mac":"02:00:00:00:20:01","host_mac":"02:00:00:00:30:01","ip":"10.48.1.2","mask":"255.255.255.0","gw":"10.48.1.1","dhcp":false,"internet":"none","wan_admin":true,"host_may_switch":true}}
+> config
+< {"usb":{"mode":"wan","offer_gateway":true,"lan":{"ip":"192.168.198.1","mask":"255.255.255.0","dhcp_start":"192.168.198.100","dhcp_end":"192.168.198.199"},"wan_admin":true},"wan":{"ifs":{"usb":{"dhcp":false,"ip":"10.48.1.2","mask":"255.255.255.0","gw":"10.48.1.1","dns1":"1.1.1.1","dns2":"8.8.8.8"}}}}
