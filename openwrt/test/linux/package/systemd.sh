@@ -83,13 +83,13 @@ is "and knows a stop on purpose" "$(tail -n 1 /run/stop-says)" success
 systemctl reset-failed segap.service # the number of starts, too
 
 echo "== DHCP, DNS, access point"
-cat > /run/segap/dnsmasq-dns.conf <<'END'
-port=10053
-bind-dynamic
-pid-file=/run/segap/dnsmasq-dns.pid
-interface=lo
-no-hosts
-END
+# files: what segapd would write; its stop deletes it.
+files() {
+	mkdir -p /run/segap/wifi
+	printf 'port=10053\nbind-dynamic\npid-file=/run/segap/dnsmasq-dns.pid\ninterface=lo\nno-hosts\n' > /run/segap/dnsmasq-dns.conf
+	printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
+}
+files
 systemctl start segap-dnsmasq@dns.service; sleep 1
 is "dnsmasq runs" "$(prop ActiveState segap-dnsmasq@dns.service)" active
 # DHCP as internal/linux/compile sets it up. dnsmasq gives up root, and /run/segap is closed to everybody else. The port has
@@ -116,20 +116,25 @@ is "after a restart of dnsmasq the lease is still there" "$(cut -d' ' -f3 /run/s
 is "and the device keeps its address" "$(lease)" "$got"
 ip netns del device; ip link del br-sg-g9
 ip link add wire0 type dummy; ip link set wire0 up
-mkdir -p /run/segap/wifi
-printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
 systemctl start segap-hostapd@5g.service 2>/dev/null; sleep 1
 is "no access point without the firewall" "$(prop ActiveState segap-hostapd@5g.service)" failed
 journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
 says "the journal has the reason" "^refused: .*table inet segap"
-up() { nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
+up() { files; nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
 up
 is "with it hostapd runs" "$(prop ActiveState segap-hostapd@5g.service)" active
 yes_ "its control socket is where segapd looks" test -S /run/segap/hostapd/wire0
 journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
 says "its own messages are in the journal" "AP-ENABLED"
+OLD=$(prop MainPID segap.service)
+kill -9 "$OLD"
+yes_ "segapd crashes and starts again" until_ 15 new_pid
+yes_ "it answers" until_ 10 answers
+is "that leaves them and their files" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service) $(ls /run/segap/hostapd)" "active active wire0"
 systemctl restart segap.service
-is "a restart of segapd leaves them and their files" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service) $(ls /run/segap/hostapd)" "active active wire0"
+is "a stop or restart on purpose ends them" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service)" "inactive inactive"
+up
+systemctl start segap-dnsmasq@dns.service
 systemctl start nftables.service; up
 systemctl restart nftables.service; sleep 1
 is "a restart of nftables empties the firewall and ends the access point" "$(nft list tables | grep -c inet.s) $(prop ActiveState segap-hostapd@5g.service)" "0 failed"

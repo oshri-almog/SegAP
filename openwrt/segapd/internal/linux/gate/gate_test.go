@@ -152,9 +152,6 @@ func TestConfigRoundTrip(t *testing.T) {
 	if token == "" || strings.Contains(js(a)+js(st)+js(r.must("logs", "")), token) {
 		t.Error("the confirm token got out")
 	}
-	if ChangeID(token) != a["id"] {
-		t.Error("the id isn't the controller's")
-	}
 	if err := r.g.Keep(context.Background(), "abc123"); err == nil || err.Code != CodeInvalid {
 		t.Errorf("another id: %v", err)
 	}

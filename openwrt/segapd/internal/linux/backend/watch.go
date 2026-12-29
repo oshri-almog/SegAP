@@ -50,9 +50,6 @@ type watch struct {
 	rfkills time.Time
 	phys    bool   // radios is known
 	radios  string // the radios in /sys
-
-	shown *render.Plan // the plan in the status, and its own warnings
-	own   []string
 }
 
 const (

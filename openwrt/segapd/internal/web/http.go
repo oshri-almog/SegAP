@@ -56,7 +56,7 @@ var (
 	errNotFound = &refusal{404, "not_found", "There is nothing at this address.", 0, 0}
 	errLarge    = &refusal{413, gate.CodeTooLarge, "The request is too long.", 0, 0}
 	errBody     = &refusal{400, gate.CodeInvalid, "The request can't be read.", 0, 0}
-	errBusy     = &refusal{503, gate.CodeBusy, "Too many logins at the same time: try again.", 0, 0}
+	errBusy     = &refusal{423, gate.CodeBusy, "Too many logins at the same time: try again.", 0, 0}
 	errSet      = &refusal{403, "already_set", "There is a password already: log in.", 0, 0}
 	errChanged  = &refusal{403, "changed", "The password was changed at this moment: log in again.", 0, 0}
 )
@@ -365,22 +365,21 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	from := fromOf(r)
 	err = useCode(s.Options.Sys, s.Options.EtcDir, in.Code, func() error {
-		rep, err = s.account.helper.Set(roothelper.Set{User: roothelper.Segapd, By: roothelper.ByWeb, Password: in.Password, From: from})
-		return helperError(err)
+		rep, err = s.account.set(roothelper.Set{User: roothelper.Segapd, By: roothelper.ByWeb, Password: in.Password, From: from})
+		return err
 	})
 	if err != nil {
 		var e *refusal
 		switch {
 		case !errors.As(err, &e):
 			s.Options.Logf("web: the setup code: %v", err)
-		case e.Code == roothelper.CodeOldNeeded: // somebody set one on the device meanwhile
+		case e.Code == roothelper.CodeOldNeeded || e == errChanged: // somebody set one on the device meanwhile
 			err = errSet
 		case e.Code == errCode.Code || e.Code == errNoCode.Code:
 			s.logCode(from)
 		}
 		return nil, err
 	}
-	s.account.put(rep)
 	s.Options.Logf("web: the first password was set from %s", from)
 	return s.enter(w, r, rep)
 }
@@ -413,11 +412,10 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	defer leave()
 	from := fromOf(r)
-	rep, err := s.account.helper.Set(roothelper.Set{User: roothelper.Segapd, By: roothelper.ByWeb, Password: in.New, Old: in.Current, From: from})
+	rep, err := s.account.set(roothelper.Set{User: roothelper.Segapd, By: roothelper.ByWeb, Password: in.New, Old: in.Current, From: from})
 	if err != nil {
-		return nil, helperError(err)
+		return nil, err
 	}
-	s.account.put(rep)
 	s.Options.Logf("web: the password was changed from %s", from)
 	return s.enter(w, r, rep)
 }

@@ -32,6 +32,8 @@ type Linux struct {
 	APs   *wifi.Manager
 	Guard *host.Guard
 	Logf  func(format string, a ...any)
+	// GuiPort is the web page's port, closed to SegAP's networks (0: platform.GuiPort).
+	GuiPort int
 	// Now and Sleep are the clock (tests).
 	Now   func() time.Time
 	Sleep func(time.Duration)
@@ -125,10 +127,12 @@ func TsPaths() ts.Paths {
 	}
 }
 
-// Options are the controller's.
-func Options(s system.System, logf func(string, ...any)) apply.Options {
+// Options are the controller's. guiPort is the port the web page is served on (web.Port).
+func Options(s system.System, guiPort int, logf func(string, ...any)) apply.Options {
+	l := New(s, logf)
+	l.GuiPort = guiPort
 	return apply.Options{
-		Backend: New(s, logf), TsPaths: TsPaths(), NoTethering: true, Retry: true,
+		Backend: l, TsPaths: TsPaths(), NoTethering: true, Retry: true,
 		ForeignUsb: facts.ForeignBoards(s, time.Now),
 		Ready: func() bool {
 			// Access points that run already (segapd was started again) are looked after at once.

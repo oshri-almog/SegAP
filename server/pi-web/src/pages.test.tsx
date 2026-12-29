@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { describe, expect, it, vi } from "vitest";
 import { PASSWORD, SETUP_CODE } from "../mock/pi";
 import { NASTY } from "../mock/world";
+import type { PlatformInfo } from "./types";
 import { group, installHarness, press, type } from "./test/harness";
 
 const h = installHarness();
@@ -27,6 +28,14 @@ describe("the first visit and the login", { timeout: 120_000 }, () => {
     await press("Set the password");
     expect(await screen.findByText("Wrong setup code. 4 tries left with this code.")).toBeTruthy();
     type("Setup code", SETUP_CODE);
+    // another program holds the password files: nothing is lost, and the same button does it later
+    const handle = h.pi.handle;
+    const busy = { error: "Another program is changing the board's accounts. Try again in a moment.", code: "busy" };
+    h.pi = { ...h.pi, handle: (m, path, body, by) => (path.endsWith("/setup") ? { status: 423, body: busy } : handle(m, path, body, by)) };
+    await press("Set the password");
+    expect(await screen.findByText(busy.error)).toBeTruthy();
+    expect((screen.getByLabelText("Setup code") as HTMLInputElement).value).toBe(SETUP_CODE);
+    h.pi = { ...h.pi, handle };
     await press("Set the password");
 
     // the pages are loaded only now
@@ -130,6 +139,30 @@ describe("the first visit and the login", { timeout: 120_000 }, () => {
 });
 
 describe("the pages", { timeout: 120_000 }, () => {
+  it.each(["wifi", "profiles"])("offers only the channel widths the adapter has: %s", async (page) => {
+    await h.open("normal", page);
+    const handle = h.pi.handle;
+    h.pi = {
+      ...h.pi,
+      handle: (m, path, body, by) => {
+        const a = handle(m, path, body, by);
+        if (!path.endsWith("/platform_get")) return a;
+        const info = a.body as PlatformInfo;
+        return { ...a, body: { ...info, radios: info.radios.map((r) => ({ ...r, widths: { "2g": [20], "5g": [20, 40] } })) } };
+      },
+    };
+    if (page === "profiles") fireEvent.click((await screen.findAllByRole("button", { name: "Edit" }))[0]!);
+    const options = async (label: string) => {
+      const list = (await screen.findByRole("combobox", { name: label })) as HTMLInputElement;
+      fireEvent.click(list);
+      const box = await waitFor(() => document.getElementById(list.getAttribute("aria-controls")!)!);
+      return within(box).getAllByRole("option", { hidden: true }).map((o) => o.textContent);
+    };
+    expect(await options("Channel width (5 GHz)")).toEqual(["As wide as possible", "20 MHz", "40 MHz"]);
+    fireEvent.click(screen.getByRole("radio", { name: "2.4 GHz" }));
+    expect(await options("Channel width (2.4 GHz)")).toEqual(["20 MHz"]);
+  });
+
   it("asks for one password only when it is shown, and stores nothing", async () => {
     await h.open("normal", "networks");
     const button = await screen.findByRole("button", { name: "Password and QR code of Guests" });

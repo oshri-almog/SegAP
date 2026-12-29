@@ -199,6 +199,10 @@ export interface Radio {
   inUse: string;
   ap: boolean;
   hwBands: Band[] | null;
+  /** Band to the channel widths in MHz the driver has and the country allows; absent: not known. */
+  widths?: Partial<Record<Band, number[]>>;
+  /** The channel it is connected on now, as a client. */
+  channel?: number;
 }
 
 export interface UsbTrouble {

@@ -38,6 +38,9 @@ type keeper struct {
 	down     bool
 	sets     int
 	from     []string
+	busy     func()        // Set: runs, and then another program still has the password files
+	raced    bool          // Set: the password was changed in the same moment
+	hold     chan struct{} // the helper answers nothing until it is closed
 }
 
 func (k *keeper) report() roothelper.Report {
@@ -45,7 +48,18 @@ func (k *keeper) report() roothelper.Report {
 		roothelper.Segapd: {State: k.state, N: k.n}, roothelper.Manager: {State: roothelper.StateMissing}}}
 }
 
+// held waits for hold, as the real one does while a change waits for another program.
+func (k *keeper) held() {
+	k.mu.Lock()
+	hold := k.hold
+	k.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+}
+
 func (k *keeper) State() (roothelper.Report, error) {
+	k.held()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.down {
@@ -84,6 +98,7 @@ func (k *keeper) Check(user, password, from string) (roothelper.Account, error) 
 }
 
 func (k *keeper) Set(s roothelper.Set) (roothelper.Report, error) {
+	k.held()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.down {
@@ -102,6 +117,13 @@ func (k *keeper) Set(s roothelper.Set) (roothelper.Report, error) {
 		if err := k.check(s.Old); err != nil {
 			return roothelper.Report{}, err
 		}
+	}
+	if k.raced {
+		return roothelper.Report{}, &roothelper.Error{Code: roothelper.CodeConflict, Message: "The password was changed on the board meanwhile."}
+	}
+	if k.busy != nil {
+		k.busy()
+		return roothelper.Report{}, &roothelper.Error{Code: roothelper.CodeBusy, Message: "Another program is changing the board's accounts. Try again in a moment."}
 	}
 	k.password, k.state = s.Password, roothelper.StateSet
 	k.n++

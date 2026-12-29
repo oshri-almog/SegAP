@@ -181,6 +181,7 @@ type Stations struct {
 	Assoc   map[string]status.Assoc           // by MAC
 	Up      map[string]bool                   // by band
 	Channel map[string]int                    // by band
+	Warnings []string                         // what the user should know now; in the status after the plan's own
 }
 ```
 
@@ -191,6 +192,8 @@ type Stations struct {
 - As built in stage 1: an apply calls `Checkpoint(e, nil)` (keep the stored settings) and then, if there are new settings,
   `Checkpoint(e, next)`. `validate` takes `platform` too, which reaches the backend as `SysInfo.Platform`; settings that can't be
   used are a Problem from `Compile`. Signs of life go through `cli.App.Alive`.
+- An apply writes `state.json` first and takes the mark of an unfinished one (`dirty`) away last. On Linux the mark stays until the first tick
+  after the apply: a segapd that ends in between looks at the device itself.
 - `Engine` stays a concrete struct (tests set its fields) and gains `OS Backend`; nil means OpenWrt.
 - **One `Controller.render(cfg)`** does adapt, render, compile. It replaces the five direct calls of `render.Render`
   (`controller.go:180`, `files.go:25`, `usb.go:42, 92, 105`). No other place may call the renderer.
@@ -319,7 +322,8 @@ Because `Os` is part of the plan, the state file, "what changed" and rollback wo
 - `remoteup.Options` gains `TagPrefix`, `Edition`, `Files(version) []File` and the existing `Launch` hook.
 - `system.Real.Private []string`: path prefixes written 0600 (adds `/run/segap/`).
 - `internal/cli.App{Version, Paths, NewController, StartService, Extra, Web}`. `cmd/segapd-pi` adds `webui setup-code`,
-  `passwd`, `root-helper` and `unit-stop`.
+  `webui fingerprint`, `passwd`, `root-helper`, `upgrade`, `unit-stop` and `unit-teardown`. It reads the web page's port once and gives the same
+  number to the page and to the firewall; the guard takes the port segapd really listens on.
 - **Config:** `Group.uplinkLan *bool`, "may reach the private networks behind the uplink". Absent means *yes* on
   every platform (the owner's decision; today's behaviour on OpenWrt, no golden changes). The editors write `false` to close
   a network. **A closed network never opens by accident:** when a new config lacks the key for a network (same id) that was
@@ -336,15 +340,21 @@ countries, warnings), `secret_get` (`kind: "network"`, `id`: one Wi-Fi password,
 |---|---|---|
 | `/etc/segap/config.json`, `config.prev.json`, `pending.json`, `stopped` | 0600 | As on the router |
 | `/etc/segap/platform.json`, `platform.prev.json` | 0600 | Country, radios by permanent MAC. Not in the config, so a config set or the server cannot change it |
-| `/etc/segap/webui.json` | 0600 | Port. No password: that is the Linux account's (§11) |
-| `/etc/segap/tls/` | 0700 | The GUI's certificate and key |
+| `/etc/segap/webui.json` | 0600 | Port, if it isn't 8443. No password: that is the Linux account's (§11) |
+| `/etc/segap/webui-setup.json` | 0600 | The setup code: only its hash, with its tries and its time since boot |
+| `/etc/segap/tls/webui.pem` | 0600 | The GUI's certificate and key, in one file, so that a power cut can't part them |
 | `/etc/segap/rc32.json` | 0600 | Board logins, as today |
 | `/etc/NetworkManager/conf.d/90-segap-radio.conf` | 0644 | Written by segapd: the radios given to SegAP, by permanent MAC (§6.4). Removed on stop |
 | `/etc/udev/rules.d/90-segap-boards.rules` | 0644 | Written by segapd: the boards given to SegAP. Removed on stop |
 | `/var/lib/segap/ts/<id>/`, `/var/lib/segap/tailscale/` | 0700 | Tailscale logins; the downloaded program |
-| `/var/lib/segap/upgrade/`, `/var/lib/segap/blobs/` | 0700 | Upgrade state and log; firmware pieces from the server |
-| `/var/cache/segap/*.deb` | 0644 | The running version's package, for going back |
-| `/run/segap/` | 0700 | Everything else: state, `wifi/` (hostapd's config, password, VLAN and block lists), `hostapd/` sockets, dnsmasq files, `dhcp.leases`, nft files, `host.json` |
+| `/var/lib/segap/blobs/` | 0700 | Firmware pieces from the server |
+| `/var/lib/segap-root/upgrade/` | 0700, root | Upgrade: plan, script, download, log and result |
+| `/var/cache/segap-root/*.deb` | root | The running version's package, for going back |
+| `/run/segap/` | 0700 | Everything else: state, `wifi/` (hostapd's config, password, VLAN and block lists), `hostapd/` sockets, dnsmasq files, `dhcp.leases`, nft files (`segap.nft`, `sgfw.nft`), `host.json`, `routes.json` (the guard's), `webui-sessions.json` |
+| `/run/segap/dirty` | 0600 | An apply or stop is going on, or was cut off. Goes with the first tick after an apply |
+| `/run/segap/started-<ifname>` | 0600 | What hostapd was started with: shows a crash between writing its files and its start |
+| `/run/segap/country` | 0600 | The country from before the last change, while that can be undone |
+| `/run/segap/nft-changed`, `nft-watch.pid` | 0600 | The mark and the process of the nft monitor (§8.3) |
 | `/run/segapd.sock` | 0600 | Local API. The loopback HTTP port 7380 is off on a Pi |
 
 Nothing in `/tmp`: it is writable by every user, and on Trixie it is RAM [S].
@@ -361,6 +371,7 @@ Nothing in `/tmp`: it is writable by every user, and on Trixie it is RAM [S].
 | ip rules | 891-978 (unchanged). New on Linux: **981-988** `iif br-sg-<id> lookup main`, **991-998** `iif sg<N> lookup main` (§7.6) |
 | nft `table inet segap` | Unchanged: input and forward at -5, MSS at mangle |
 | nft `table inet sgfw` | New: prerouting `dstnat - 5`, input and forward `filter - 4`, postrouting `srcnat - 5` |
+| nft `table netdev sgap` | New: egress, one chain per port whose devices are kept apart (§6.1). Package `wifi` alone sets it |
 | Packet mark | `0x01000000`: "sgfw has accepted this". Outside Tailscale's `0xff0000` |
 | iptables chains | `SEGAP-IN`, `SEGAP-FWD` in table filter, only when needed (§7.3) |
 | systemd units | `segap.service`, `segap-hostapd@<band>.service`, `segap-dnsmasq@dhcp.service`, `segap-dnsmasq@dns.service` |
@@ -407,7 +418,7 @@ the start, before the network counts as up. In both cases it is read back, also 
 
 **A copied MAC.** A device that takes another one's MAC and joins with the password of *another* network got none of its traffic, but the
 real device was offline as long as the copy stayed. With the password of the *same* network it took over address and traffic. Firewall rules
-cannot stop this. SegAP reports a MAC that joins a second network while it is connected in the first; the documentation names the limit.
+cannot stop this. SegAP warns about a MAC that changes its network 4 times within 10 minutes; the documentation names the limit. The counts are in memory only.
 
 **A removed password** needs no restart: write the file, then `RELOAD_WPA_PSK`. hostapd 2.10 disconnects exactly the devices whose
 password is gone; the others stay (measured on both kinds of chip).
@@ -483,7 +494,8 @@ There is no second method in reserve. If macvlan fails on the real driver, the b
 
 ### 6.4 Which radio, and who owns it
 
-`platform.json` maps a band to a radio by its **permanent MAC**, because `wlan1` and `wlan2` can swap at boot.
+`platform.json` maps a band to a radio by its **permanent MAC**, because `wlan1` and `wlan2` can swap at boot. The start of the access point goes
+by it as well: if the planned name is another radio by then, SegAP looks for the right one, and refuses when that one isn't there or is in use.
 
 - **Default:** a radio with AP/VLAN on USB. The built-in chip is used only when the user picks it.
 - **One rule for "in use":** a radio is the Pi's own if it is associated now, or if a saved Wi-Fi profile with autoconnect is
@@ -510,6 +522,10 @@ and the kernel drops links on forbidden channels **60 seconds later** [S: net/wi
 - The GUI preselects the country already set on the Pi. If it is the same, nothing is written.
 - If it differs and the Pi's own Wi-Fi is connected: check that its channel is allowed in the new country; if not, refuse.
 - The old value is part of the checkpoint, so rollback restores it. The guard's window is 150 seconds after a change.
+- **A blocked radio (rfkill):** SegAP switches on only the radio it was given, after NetworkManager has let go of it, and off again on release if
+  it was off before.
+- Which channels and widths another country allows comes from `regulatory.db`, before that country is set. The driver may allow less, so the
+  radios are read again afterwards.
 - Without a country SegAP does not start; status and server show "Set the Wi-Fi country in the Pi's web page".
 
 ## 7. DHCP, DNS, firewall and the neighbours
@@ -591,6 +607,9 @@ table inet sgfw {
 - **Also dropped: everything that comes in directly on `segap-*`**, not through a bridge. Without SegAP's rules a Wi-Fi client reached the board's
   SSH on *all* its addresses, Tailscale's included (measured, §17.5).
 - **`sgfw` is loaded before the first access point starts.** If loading fails, none starts.
+- **Routing goes on only after `sgfw` is loaded, and off before it is deleted.** If it can't be switched off, the table stays and the stop says so.
+- **A pinned network's routes and rules are set before the first access point starts,** and looked at every 10 seconds: the kernel drops the route
+  together with the uplink's address.
 - It judges only traffic that enters or leaves a SegAP interface. SSH and the Pi's own services are not affected. A device
   in a network reaches nothing on the Pi except DHCP, DNS and ping, whichever of the Pi's addresses it tries.
 - The rule "bridge to itself" is needed on every Pi with Docker: Docker can switch on bridge filtering, and bridged frames
@@ -668,14 +687,17 @@ Confirming in the browser proves that *the browser's* path works. A second check
 - After a start there is nothing to roll back to: the verdict is "stop". SegAP shows the reason and tries again after
   10 minutes, at most three times. At boot the window opens when the first default route appears.
 - An unplugged cable (no carrier) does not count against SegAP.
+- After a rollback the connection has 45 seconds to come back; only then does SegAP stop.
+- A segapd that is started again and only takes over what runs opens no new window. One that was open goes on.
+- Undoing a change never fails because of a conflicting program or a silent NetworkManager while access points run: then it is only a warning.
 
 ### 8.3 If the nft tables vanish
 
 `nft flush ruleset` removes them; Debian's `nftables.service` runs exactly that when it stops [S]. On a Pi without another
 firewall everything would then be open.
 
-- segapd listens for ruleset changes and loads both tables again at once, with their set elements, not after 10 seconds.
-  A failing `nft list tables` counts as "gone", not as "fine" as today (on Linux only).
+- segapd listens for ruleset changes and loads both tables again at once, with their set elements, not after 10 seconds. `nft monitor` runs beside
+  it and leaves a mark that is looked for every second; without the monitor the tables are checked every 2 seconds. A failing `nft list tables` counts as "gone", not as "fine" as today (on Linux only).
 - `segap-hostapd@` has `PartOf=nftables.service`, so stopping or restarting that service also stops or restarts the access
   points, **also when segapd is down**. Its `ExecStartPre` refuses to start without both tables.
 - If the tables cannot be loaded, segapd stops the access points.
@@ -700,7 +722,8 @@ The message names the alternatives: a USB adapter, Ethernet, a HaLow board. What
 |---|---|
 | segapd crashes or hangs | hostapd and dnsmasq run in units of their own, so the Wi-Fi stays. systemd restarts segapd after 5 seconds (hang: 30-second watchdog); it takes over the running state |
 | segapd fails 5 times in 2 minutes | `OnFailure=segap-teardown.service` takes SegAP down as Stop does: no access point without anyone in charge |
-| hostapd or dnsmasq dies | segapd starts it again; the pause doubles from 45 seconds to 30 minutes. Only segapd restarts them, not systemd |
+| hostapd or dnsmasq dies | segapd starts it again. A hostapd that ran is started at once, since its devices believe they are still connected; if it dies again, the pause doubles from 45 seconds to 30 minutes. Start, or a change, doesn't wait for the pause. Only segapd restarts them, not systemd |
+| Somebody deletes a bridge | Everything is set up again within about 5 seconds, with pauses if it keeps happening |
 | Out of memory | `OOMPolicy=continue`: one killed Tailscale node does not take the service down |
 | Power loss while running | Kernel state and `/run` are gone. At boot SegAP starts from `/etc/segap` |
 | Power loss before a confirm | `pending.json` has another boot id: the previous config and platform settings come back |
@@ -716,8 +739,8 @@ tables, nft tables, iptables chains, namespaces, nodes, the udev rule file and t
 `ip_forward` returns to 0 only if SegAP switched it on and no Docker, libvirt or Tailscale needs it. The country stays: it is
 the Pi's own setting.
 
-`apt remove` does the same and keeps `/etc/segap`. `apt purge` also deletes `/etc/segap`, `/var/lib/segap` and
-`/var/cache/segap`, and says that Tailscale machines may remain in the tailnet.
+`apt remove` does the same and keeps `/etc/segap`. `apt purge` also deletes `/etc/segap`, `/var/lib/segap`, root's own folders
+(`segap-root` in the same places and in `/var/cache`) and the two accounts, and says that Tailscale machines may remain in the tailnet.
 
 ### 8.7 The units
 
@@ -770,7 +793,7 @@ imitate) and over a new app without a framework (a third copy of every form and 
 | Request | Session | What |
 |---|---|---|
 | `GET /`, `GET /assets/*` | no | The app; no data in it |
-| `GET /api/session` | no | `{state: "setup"\|"login"\|"ok", version}`; the host name only when logged in |
+| `GET /api/session` | no | `{state: "setup"\|"login"\|"ok", version}`; when logged in also the host name and the certificate's fingerprint |
 | `POST /api/setup` | code | `{code, password}`: the first password |
 | `POST /api/login`, `/api/logout` | – | `{password}` |
 | `POST /api/password` | yes | `{current, new}`; ends all other sessions |
@@ -780,48 +803,54 @@ imitate) and over a new app without a framework (a third copy of every form and 
 **Allow-list**
 
 - Read: `status`, `config_get`, `logs`, `usb_status`, `board_get`, `watch`, `ts_info`, `ts_exit_nodes`, `mgmt_status`,
-  `upgrade_status`, `upgrade_releases`, `net_info`, `platform_get`, `secret_get`.
+  `upgrade_status`, `upgrade_releases`, `net_info`, `platform_get`, `secret_get`, `usb_port_get`.
 - Write: `validate`, `apply`, `rollback`, `start`, `stop`, `usb_link_save`, `usb_link_delete`, `usb_direction`,
   `usb_enable_networking`, `usb_move_subnet`, `board_set`, `board_reboot`, `board_fw`, `board_login`,
   `board_password_reset`, `ts_install`, `ts_login`, `ts_logout`, `ts_auth_key`, `ts_restart`, `ts_gc`, `mgmt_enroll`,
-  `mgmt_connect`, `mgmt_disconnect`, `mgmt_remove`, `upgrade_release` (version only).
+  `mgmt_connect`, `mgmt_disconnect`, `mgmt_remove`, `upgrade_release` (version only), `usb_port_set`, `usb_port_keep`, `usb_port_revert`.
 - Never: `confirm` (use `/api/keep`), `usb_console`, `teardown`, `port_hotplug`, `usb_hotplug`, `usb_dhcp_event`,
   `upgrade`, and `upgrade_release`'s `base`, which would fetch from any address.
 
 `apply` carries `baseRev`, the revision the page started from. If the management server changed the config meanwhile, the
-answer is a conflict, and the page offers "Load the new settings" or "Keep mine".
+answer is a conflict, and the page offers "Load the new settings" or "Keep mine". It is required here, and `rollbackS` must be 20 to 600. The answer
+has the change's `id` for `/api/keep`, never the token.
+
+**Errors** are `{error, code, details, triesLeft, waitS}`; the page goes by the code. 401 login; 403 wrong password or code, or not allowed; 404
+unknown method; 409 only a conflict; 410 too late to keep; 423 busy (another change waits, or another program holds the password files): the same
+request again, later; 429 wait; 503 the root helper doesn't answer; 400 everything else.
 
 ### 9.3 Security
 
 | Subject | Decision |
 |---|---|
-| First visit | Needs a **one-time setup code** printed by the installer. `sudo segapd webui setup-code` prints a new one. Valid 30 minutes, 5 wrong tries, once. No default password |
+| First visit | Needs a **one-time setup code** printed by the installer. `sudo segapd webui setup-code` prints a new one. Valid 30 minutes and until a reboot, 5 wrong tries, once; a change that failed leaves it as it was. No default password |
 | Reset | `sudo segapd passwd` on the Pi, or a new password from the management server |
 | Password | The Linux password of `segapduser`, checked and set through the root helper (`PI-USERS-DESIGN.md` 3). The helper takes a *first* password without proof, so the web server checks the setup code before it calls `Set` |
 | Session | 32 random bytes, stored hashed in `/run/segap`. 12 hours idle, 7 days in all. Cookie `__Host-segap`: Secure, HttpOnly, SameSite=Strict |
 | Every POST | JSON content type, header `x-requested-with: segap-ui`, matching Origin and Sec-Fetch-Site when present. No CORS |
 | Host header | Must be the address the connection arrived on, the host name, `<name>.local`, or the Pi's Tailscale name. This stops DNS rebinding |
 | Wrong passwords | 5 free tries per address, then a delay that doubles to 5 minutes. No permanent lock. Counted by the root helper |
-| HTTPS | Always, port 8443, self-signed. The installer and the System page show the fingerprint |
-| Where it listens | Physical interfaces that are not SegAP's (with a private address) and the Pi's Tailscale. Not on Docker, libvirt or VPN interfaces, SegAP's networks or board links. A Pi carried to a foreign Wi-Fi shows its login page there; the documentation says so |
+| HTTPS | Always, port 8443, self-signed. The installer and the System page show the fingerprint. It names the host and the addresses the page had when it was made, so these can be read before the login |
+| Where it listens | Physical interfaces that are not SegAP's (with a private address) and the Pi's Tailscale. Not on Docker, libvirt or VPN interfaces, SegAP's networks or board links, nor on public addresses. One listener per address, tied to its interface: elsewhere the kernel refuses the connection before any handshake. A browser on the Pi itself uses the Pi's address, not localhost. A Pi carried to a foreign Wi-Fi shows its login page there; the documentation says so |
 | Second layer | `sgfw` rejects the port from SegAP's networks. A guest cannot open the GUI through any address of the Pi |
 | Passwords in answers | Wi-Fi and board passwords are replaced by the mask the editors already know. On save the stored value is put back by network id. A mask without a stored value is an error |
 | Logs | Auth keys and login links are blanked |
 
 ### 9.4 Pages
 
-Menu: Status, Devices, Networks, HaLow boards, Wi-Fi, Profiles, Fixed IPs, Tailscale, Management, System, Logs. On a
+Menu: Status, Devices, Networks, USB, Wi-Fi, Profiles, Fixed IPs, Tailscale, Management, System, Logs. On a
 phone: a bottom bar with the first four and "More"; tables become cards. Light and dark.
 
 | Page | Content |
 |---|---|
-| Setup, Login | Code and new password; password. Then country (preselected) and radio, once |
+| Setup, Login | Code and new password; password |
+| First steps | Once: country (preselected); radio and band, 5 GHz first when the Pi's own Wi-Fi is on 2.4 GHz (§17.2); Wi-Fi name and which networks to begin with |
 | Status | State, version, Start, Stop, Restart; networks, also suspended ones and why; radios with mode and limit; uplinks; board links; warnings |
 | Devices | Table (name, MAC, IP, network, signal, rates, data, since) with search, filter and sort; tree map; Fixed IP, Block |
 | Networks | List with switch, live devices, Join QR; editor: password, addresses, access, home network, internet path, Tailscale |
-| HaLow boards | Links, boards on USB, units, board settings, firmware, logins |
-| Wi-Fi | SSID, hidden, band, channel, width, power, clients; which radio; country |
-| Profiles, Fixed IPs | As in LuCI |
+| USB | The Pi's own USB port, where it can be a device; HaLow boards: links, boards on USB, units, board settings, firmware, logins |
+| Wi-Fi | SSID, hidden, band, channel, width (only those the adapter has), power, clients; which radio; country |
+| Profiles, Fixed IPs | As in LuCI; the blocked devices are on Fixed IPs |
 | Tailscale | Program, a card per node with sign-in link and QR; the Pi's own Tailscale, read only |
 | Management | Phase, server, enroll, disconnect, remove |
 | System | Upgrade; password; certificate fingerprint |
@@ -869,8 +898,9 @@ methods with the masking of passwords is one package, `linux/gate`, for the web 
 **One package:** `segap_<version>_arm64.deb`, with segapd and the GUI inside. An `amd64` package is built for the test machine
 only and not released. The version is `package/VERSION`, shared with the router.
 
-- Depends: hostapd, dnsmasq-base, nftables, iproute2, iw, wireless-regdb, udhcpc, conntrack, iputils-ping, kmod,
-  ca-certificates. Recommends: rfkill. Tailscale is not a dependency.
+- Depends: hostapd, dnsmasq-base, nftables, iproute2, iw, wireless-regdb, udhcpc, conntrack, iputils-ping, procps, kmod, usb-modeswitch,
+  ca-certificates, passwd, libpam-modules-bin, systemd, udev. Suggests: network-manager (recommended, it would be installed and started on a device
+  without it). Tailscale is not a dependency.
 - Debian masks `hostapd.service` when it has no config [S]. That is the wanted state; SegAP leaves it alone.
 - `config.json` is not a conffile: segapd writes it.
 - `postinst` reloads NetworkManager's configuration, then enables and starts the service. segapd serves the GUI and brings up
@@ -889,11 +919,13 @@ limit on an answer and then fail to parse.
 **Upgrade,** the same from the GUI and from the server:
 
 1. Fetch and check the sum (the existing code).
-2. Make sure the *running* version's package is in `/var/cache/segap`. Without it there is no upgrade.
-3. Run the installer step in a unit of its own (`systemd-run --unit=segap-upgrade --collect`), so it survives segapd's stop.
-4. `apt-get install -y --no-install-recommends --allow-downgrades` with a lock timeout.
+2. Make sure the *running* version's package is in `/var/cache/segap-root`; if not, it is fetched from its release. Without it there is no upgrade.
+3. Run the installer step in a unit of its own (`segap-upgrade.service`, enabled at boot, so a power cut doesn't leave it half done).
+4. Download everything first, while SegAP still runs; if that fails, `apt-get update` and once more. Then `apt-get install -y --no-remove` with a lock
+   timeout: another package is never removed. No `--allow-downgrades`: only newer versions, from SegAP's own releases.
 5. Good means: installed, the version matches, the service is active, and the local API answers within 60 seconds.
-   Else the kept package is installed again. The result goes to `result.json`, in today's format.
+   Else `dpkg` installs the kept package again; while another program holds dpkg's lock it goes on trying for up to 30 minutes. The result goes to
+   `result.json`, in today's format.
 
 The sum comes from the same release: it protects against a broken download, not against a stolen GitHub account.
 

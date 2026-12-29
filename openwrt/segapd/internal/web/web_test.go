@@ -132,6 +132,66 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+// Somebody sets a password on the device in the same moment.
+func TestARaceForThePassword(t *testing.T) {
+	x := newSite(t)
+	c := x.login(pw1)
+	x.k.raced = true
+	if a := x.post("/api/password", `{"current":"`+pw1+`","new":"`+pw2+`"}`, c); a.status != 403 || a.code() != "changed" {
+		t.Errorf("a change: %d %s", a.status, a.text)
+	}
+	x = newSite(t)
+	x.k.state, x.k.password, x.k.n, x.k.raced = roothelper.StateNone, "", 0, true
+	if a := x.post("/api/setup", setupBody(x.newCode(), pw1), ""); a.status != 403 || a.code() != "already_set" {
+		t.Errorf("the first one: %d %s", a.status, a.text)
+	}
+}
+
+// Another program holds the lock of the password files. The helper finds out after half a minute that it has to give up.
+func TestTheHelperIsBusy(t *testing.T) {
+	x := newSite(t)
+	x.k.state, x.k.password, x.k.n = roothelper.StateNone, "", 0
+	code := x.newCode()
+	x.c.later(codeTime - 40)
+	x.k.busy = func() { x.c.later(30) }
+	for i := range codeTries + 1 { // neither a try nor the time is used up
+		if a := x.post("/api/setup", setupBody(code, pw1), ""); a.status != 423 || a.code() != "busy" || !strings.Contains(a.text, "Try again") || a.cookie != nil {
+			t.Fatalf("setup %d: %d %s", i, a.status, a.text)
+		}
+	}
+	x.k.busy = nil
+	a := x.post("/api/setup", setupBody(code, pw1), "")
+	if a.status != 200 || a.cookie == nil {
+		t.Fatalf("the code after that: %d %s", a.status, a.text)
+	}
+	c := a.cookie.Value
+	x.k.busy = func() {}
+	if a := x.post("/api/password", `{"current":"`+pw1+`","new":"`+pw2+`"}`, c); a.status != 423 || a.code() != "busy" {
+		t.Errorf("a change: %d %s", a.status, a.text)
+	}
+	if x.state(c) != "ok" || x.k.password != pw1 {
+		t.Error("the session, or the password, after a change that didn't happen")
+	}
+	// While the helper waits, it answers nobody else.
+	hold := make(chan struct{})
+	x.k.mu.Lock()
+	x.k.busy, x.k.hold = nil, hold
+	x.k.mu.Unlock()
+	done := make(chan answer)
+	go func() { done <- x.post("/api/password", `{"current":"`+pw1+`","new":"`+pw2+`"}`, c) }()
+	time.Sleep(stateAge) // the last report is too old then
+	if a := x.do(x.req("GET", "/api/session", "", c)); a.status != 423 || a.code() != "busy" {
+		t.Errorf("another request meanwhile: %d %s", a.status, a.text)
+	}
+	x.k.mu.Lock()
+	x.k.hold = nil
+	x.k.mu.Unlock()
+	close(hold)
+	if a := <-done; a.status != 200 || x.k.password != pw2 {
+		t.Errorf("the change: %d %s", a.status, a.text)
+	}
+}
+
 // TestSetupLog: until the first password is set, nothing slows a stranger down. The log must not fill up.
 func TestSetupLog(t *testing.T) {
 	x := newSite(t)
@@ -243,7 +303,7 @@ func TestNoHelper(t *testing.T) {
 	}
 	x.k.down = false
 	x.k.state = roothelper.StateMissing
-	x.s.account.put(x.k.report())
+	x.s.account.begun = time.Time{}
 	if a := x.do(x.req("GET", "/api/session", "", c)); a.status != 503 || a.code() != "missing" {
 		t.Errorf("no account: %d %s", a.status, a.text)
 	}

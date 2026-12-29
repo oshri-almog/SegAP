@@ -339,3 +339,14 @@ func TestLeasesAndThePolicysSets(t *testing.T) {
 		t.Error("an apply emptied the set")
 	}
 }
+
+// The web page is on another port: SegAP's networks don't get to that one, whatever the access policy allows.
+func TestTheWebPagesPort(t *testing.T) {
+	p := newPi(t, dual(), only2g())
+	p.gui = 9443
+	p.daemon().c.Init()
+	p.keep(cfg(only5, g1), us)
+	if fw := p.nft["inet sgfw"]; !strings.Contains(fw, "tcp dport { 22, 9443 }") || strings.Contains(fw, "8443") {
+		t.Error(fw)
+	}
+}

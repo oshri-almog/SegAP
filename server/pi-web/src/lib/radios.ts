@@ -8,12 +8,13 @@ export const radioName = (r: Radio): string => (builtIn(r) ? "Built-in Wi-Fi" : 
 
 /**
  * The radios as they will be in [country]. The Pi lists the channels of the country in force, and without one no 5 GHz at
- * all. What another country allows only the Pi knows (validate): until then every band that a radio has is possible.
+ * all. What another country allows only the Pi knows (validate): until then every band that a radio has is possible, and
+ * every width.
  */
 export function radiosIn(info: Pick<PlatformInfo, "radios" | "platform" | "systemCountry">, country: string): Radio[] {
   if (country === "" || country === (info.platform.country || info.systemCountry)) return info.radios;
   const all = { "2g": CHANNELS_24GHZ, "5g": CHANNELS_5GHZ };
-  return info.radios.map((r) => (r.ap ? { ...r, bands: Object.fromEntries((r.hwBands ?? []).map((b) => [b, all[b]])) } : r));
+  return info.radios.map((r) => (r.ap ? { ...r, widths: undefined, bands: Object.fromEntries((r.hwBands ?? []).map((b) => [b, all[b]])) } : r));
 }
 
 const channels = (r: Radio, band: Band): number[] => r.bands[band] ?? [];
@@ -29,6 +30,13 @@ export function radioFor(band: Band, radios: readonly Radio[], settings: Platfor
   const free = radios.filter((r) => !builtIn(r) && r.apVlan && r.inUse === "" && canRun(r, band) && !taken.includes(r.permMac));
   return free.sort((a, b) => bandsOf(a).length - bandsOf(b).length || a.permMac.localeCompare(b.permMac))[0] ?? null;
 }
+
+/** The channel widths the radio of each band takes; a band is absent where that is not known. */
+export const widthsFor = (radios: readonly Radio[], settings: PlatformSettings): Partial<Record<Band, number[]>> =>
+  Object.fromEntries((["2g", "5g"] as const).flatMap((b) => {
+    const w = radioFor(b, radios, settings)?.widths?.[b];
+    return w ? [[b, w]] : [];
+  }));
 
 /** Whether both bands can run at once: each needs a radio of its own. */
 export function bothBands(radios: readonly Radio[]): boolean {

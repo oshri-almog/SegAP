@@ -466,6 +466,36 @@ func TestFailedApplyForcesReloadsNextTime(t *testing.T) {
 	}
 }
 
+// ends is a router on which segapd ends right after it took away the mark of an unfinished apply.
+type ends struct {
+	*system.Fake
+	next *Engine // the segapd after that, as it finds things
+}
+
+func (f *ends) Remove(path string) error {
+	err := f.Fake.Remove(path)
+	if path == DefaultPaths().DirtyFile && f.next == nil {
+		f.next = NewEngine(f.Fake, DefaultPaths(), func(string, ...any) {})
+	}
+	return err
+}
+
+func TestTheMarkGoesAfterTheState(t *testing.T) {
+	si := mt1300(t)
+	f, first := router(t, si)
+	mustApply(t, first, planFor(t, cfgJSON("", groupSpec{"g1", "Home", "10", ""}), si))
+	f.Files["/tmp/segap/dirty"] = []byte("1\n")
+	r := &ends{Fake: f}
+	e := NewEngine(r, DefaultPaths(), t.Logf)
+	mustApply(t, e, planFor(t, two(""), si))
+	if r.next == nil {
+		t.Fatal("the mark stayed")
+	}
+	if p := r.next.Applied(); p == nil || len(p.Bridges) != 2 {
+		t.Fatalf("the next segapd takes an older plan for what runs: %+v", p)
+	}
+}
+
 func TestLeasesFeedTheAntiSpoofSets(t *testing.T) {
 	si := mt1300(t)
 	f, e := router(t, si)

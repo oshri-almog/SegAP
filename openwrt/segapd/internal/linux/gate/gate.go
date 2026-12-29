@@ -10,8 +10,6 @@ package gate
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -181,7 +179,7 @@ func (g *Gate) applied(tree any) any {
 		return tree
 	}
 	g.known.add(token)
-	id := ChangeID(token)
+	id := apply.PendingID(token)
 	o["id"] = id
 	c := g.config()
 	// Only if the change still is the last one: with another's revision the next save would undo that one unseen.
@@ -193,13 +191,6 @@ func (g *Gate) applied(tree any) any {
 		}
 	}
 	return tree
-}
-
-// ChangeID is the id the status gives a change that waits for its confirm (apply.Controller.Pending), made from its
-// token.
-func ChangeID(token string) string {
-	h := sha256.Sum256([]byte("segap pending " + token))
-	return hex.EncodeToString(h[:8])
 }
 
 var idRe = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
@@ -227,7 +218,6 @@ var plainErrors = []struct{ start, code string }{
 	{"unknown method ", CodeUnknown},
 	{"too late: ", CodeTooLate},
 	{"unknown change", CodeInvalid},
-	{"new settings are waiting for confirmation", CodeBusy},
 	{"wait until the board has finished", CodeBusy},
 	{"bad params", CodeInvalid},
 }

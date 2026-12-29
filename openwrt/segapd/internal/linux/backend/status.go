@@ -1,8 +1,6 @@
 package backend
 
 import (
-	"slices"
-
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/status"
@@ -22,8 +20,7 @@ func (l *Linux) Clients(_ *apply.Engine, p *render.Plan) map[string][]status.Hos
 	return out
 }
 
-// Stations also puts what the user should know now into p's warnings, which the status shows. (p is the running plan: the
-// status is made from it right after this.)
+// Stations is what the access points report, with what the user should know now.
 func (l *Linux) Stations(e *apply.Engine, p *render.Plan) apply.Stations {
 	st := apply.Stations{Clients: l.Clients(e, p), Assoc: map[string]status.Assoc{}, Up: map[string]bool{}, Channel: map[string]int{}}
 	if p.Os == nil {
@@ -34,10 +31,7 @@ func (l *Linux) Stations(e *apply.Engine, p *render.Plan) apply.Stations {
 			st.Up[r.Band], st.Channel[r.Band] = true, s.Channel
 		}
 	}
-	if l.watch.shown != p {
-		l.watch.shown, l.watch.own = p, slices.Clone(p.Warnings)
-	}
-	p.Warnings = append(slices.Clone(l.watch.own), l.warnings(p)...)
+	st.Warnings = l.warnings(p)
 	return st
 }
 

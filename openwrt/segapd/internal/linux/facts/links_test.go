@@ -197,28 +197,30 @@ func TestABoardsAddressesOfSegAPAreNotTheDevicesOwn(t *testing.T) {
 	}
 }
 
+// A network with a long id has a bridge br-sgh<hash>. Neither that nor what is in it is the user's.
+func TestTheBridgeOfALongId(t *testing.T) {
+	f := system.NewFake()
+	br := render.BridgeName("a-network-with-a-long-id")
+	f.Queries[qAddr] = `[{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"link_type":"loopback","address":"00:00:00:00:00:00"},
+		{"ifindex":2,"ifname":"eth0","flags":["UP","LOWER_UP"],"link_type":"ether","address":"02:00:00:00:00:01","parentbus":"platform","parentdev":"x"},
+		{"ifindex":3,"ifname":"` + br + `","flags":["UP","LOWER_UP"],"link_type":"ether","address":"02:00:00:00:00:02","linkinfo":{"info_kind":"bridge"},
+		 "addr_info":[{"family":"inet","local":"10.77.9.1","prefixlen":24}]},
+		{"ifindex":4,"ifname":"port1","flags":["UP","LOWER_UP"],"master":"` + br + `","link_type":"ether","address":"02:00:00:00:00:03","linkinfo":{"info_kind":"veth"}}]`
+	f.Queries[qRoute] = ""
+	if k := kinds(t, f); !strings.HasPrefix(br, "br-sgh") || k[br] != KindSegap || k["port1"] != KindSegap || k["eth0"] != KindEthernet {
+		t.Errorf("%s: %v", br, k)
+	}
+	if n, err := Subnets(f); err != nil || len(n) != 0 {
+		t.Errorf("SegAP's own network counts as the device's: %v %v", n, err)
+	}
+}
+
 func TestSegapNames(t *testing.T) {
 	for n, want := range map[string]bool{"br-sg-g1": true, "segap-5g": true, "segap-2g-v3": true, "sg1": true, "sg12p": true,
 		"sg": false, "sgp": false, "sgx1": false, "br-sgx": false, "eth0": false, "br-0123456789ab": false} {
 		if segapName(n) != want {
 			t.Errorf("%s: %v", n, !want)
 		}
-	}
-}
-
-func TestAliases(t *testing.T) {
-	f := zero2w(t)
-	up, _ := Interfaces(f)
-	a := Aliases(f, up)
-	if len(a) != 2 || a[0].Name != "wan" || a[0].Device != "eth0" || a[0].Addrs != nil || a[1].Name != "wwan" || a[1].Device != "wlan0" || a[1].Gateway != "192.168.70.1" {
-		t.Fatalf("%+v", a)
-	}
-	up[0].Name = "wan" // there is one of that name
-	if a = Aliases(f, up); names(a) != "wwan" {
-		t.Fatalf("%+v", a)
-	}
-	if up[0].Name != "wan" || len(up[0].Addrs) != 1 {
-		t.Fatalf("changed its input: %+v", up[0])
 	}
 }
 

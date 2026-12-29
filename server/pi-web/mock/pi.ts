@@ -223,7 +223,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
     throw new Refusal(423, pending.confirmed ? `Still checking the connection (${left} s) after the last change: try again then` : "new settings are waiting for confirmation: keep them or roll them back first", { code: "busy" });
   };
   const busy = (key: string, what: string, then?: () => void) => {
-    if (ops.has(key)) throw new Refusal(400, `wait until the board has finished: ${ops.get(key)!.text.replace(/\.\.\..*/, "").toLowerCase()}`);
+    if (ops.has(key)) throw new Refusal(423, `wait until the board has finished: ${ops.get(key)!.text.replace(/\.\.\..*/, "").toLowerCase()}`, { code: "busy" });
     ops.set(key, { text: what, end: now() + 6000, then });
     return ok();
   };
@@ -240,7 +240,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
     const plat = (p["platform"] as PlatformSettings | undefined) ?? platform;
     const checked = check(next, plat);
     if (!checked.ok) return ok(checked);
-    if (scenario === "refused") throw new Refusal(500, "apply failed (the previous config is back): segap-5g: hostapd ended at once", { code: "failed" });
+    if (scenario === "refused") throw new Refusal(400, "apply failed (the previous config is back): segap-5g: hostapd ended at once", { code: "failed" });
     const t = now();
     const other = plat.country !== platform.country;
     pending = { id: `a${revs}`, prev: { config, rev, platform, running }, end: t + ROLLBACK_S * 1000, guard: t + (other ? GUARD_COUNTRY_S : GUARD_S) * 1000, confirmed: false };
@@ -466,7 +466,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
         password = rule(body["new"]);
         return ok();
       case "/api/keep":
-        if (body["id"] === rolledBack) throw new Refusal(400, "too late: that change was rolled back");
+        if (body["id"] === rolledBack) throw new Refusal(410, "too late: that change was rolled back", { code: "too_late" });
         if (pending && pending.id !== body["id"]) throw new Refusal(400, "unknown change");
         if (pending) pending.confirmed = true;
         return ok();

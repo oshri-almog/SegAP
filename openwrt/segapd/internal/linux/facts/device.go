@@ -274,7 +274,7 @@ func boardWarnings(s system.System) []string {
 	var out []string
 	for _, b := range stray {
 		out = append(out, "The HaLow board on "+b.Netdev+" got this device's general network connection ("+b.Profile+
-			"), which is meant for its network cable. Add the board on the page HaLow boards: SegAP then keeps it out of NetworkManager")
+			"), which is meant for its network cable. Add the board on the page USB: SegAP then keeps it out of NetworkManager")
 	}
 	return out
 }
