@@ -116,12 +116,14 @@ Two layers that fail closed:
 1. **Guard, table `inet sgusb`**, loaded by the boot unit. (Not `segap_usb`: `seg/apply/engine.go` looks for the text
    "inet segap" in `nft list tables` to see whether its main table is there, so such a name would hide a missing one.) It decides what the cable reaches on the board itself. Its forward chain runs after `sgfw`.
    - Off and LAN: drop everything onward that lacks `sgfw`'s mark (`compile/firewall.go:26, 427`).
-   - WAN: drop new connections coming from the host into anything behind the board.
+   - LAN: to the cable go only answers, also with the mark. After a change from WAN `sgfw` is the old one until segapd has
+     a new plan (without end when segapd is dead), and still takes the port for a way to the internet.
+   - WAN: from the host come only answers. What it had opened itself into a SegAP network in LAN ends with the change.
 2. **`sgfw`** gets a zone `otg` in LAN that grants the onward traffic.
 
 | From the cable | Off | LAN | WAN |
 |---|---|---|---|
-| Ping | yes | yes | yes |
+| Ping | the board's address on the cable (and the link-local one) | the same | the same |
 | DHCP to the board | yes | yes | no |
 | DNS to the board | no | yes | no |
 | SSH | yes | if management is on | only from the host itself (its gateway address) or link-local |
@@ -142,8 +144,11 @@ Two layers that fail closed:
     - `in_otg`: marks what the guard lets in, so that ufw lets it in too. It refuses the rest only to the LAN subnet:
       with segapd dead after a change of role this table is an old one, and must not close SSH in Off or WAN.
     - Off needs nothing in `sgfw`, the guard drops everything. WAN needs nothing of its own: the port is an uplink there.
-  - `seg/apply/engine.go` (done): routing is on also when the plan has the port in LAN (`OsPlan.UsbLan`) but no network runs.
-  - The backend asks for a new plan when `compile.UsbLanChanged` says that the port isn't as the applied plan has it.
+  - `seg/apply/engine.go` (done): routing is on also when the plan has the port in LAN (`OsPlan.UsbLan`) but no network runs
+    (`Plan.Forwards`). The backend has to ask the same where it now asks for bridges alone: before it closes the way
+    between the board's other networks at a first start, and when it finds routing switched off.
+  - The backend asks for a new plan when `compile.UsbLanChanged` says that the port isn't as the applied plan has it. With
+    the new plan the connections of `compile.UsbLanEnds` end, as for a network whose rules became tighter.
   - `facts/links.go`: a kind of its own for the port, so it is not taken for a network cable.
 - The port's DHCP and DNS run in their own dnsmasq, so the networks' dnsmasq code does not change.
 

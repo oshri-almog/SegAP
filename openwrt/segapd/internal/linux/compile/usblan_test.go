@@ -164,4 +164,21 @@ func TestUsbLanChanged(t *testing.T) {
 	case !UsbLanChanged(p, nil), !UsbLanChanged(p, &other), !UsbLanChanged(none, &z):
 		t.Error("the change is missed")
 	}
+
+	// Open connections of the port's subnet end with every change of what they stand on.
+	c, si, o = withPort(t, `{"role":"lan"}`, lanState, true)
+	o.UsbLan = &other
+	tighter := plan(c, si, o)
+	for _, x := range []struct {
+		prev, n *render.Plan
+		want    string
+	}{{p, tighter, z.Net}, {p, none, z.Net}, {p, &render.Plan{}, z.Net}, {p, p, ""}, {none, p, ""}, {nil, p, ""}, {&render.Plan{}, p, ""}} {
+		if got := UsbLanEnds(x.prev, x.n); got != x.want {
+			t.Errorf("connections of %q end, want %q", got, x.want)
+		}
+	}
+	if !p.Forwards() || !none.Forwards() || (&render.Plan{}).Forwards() || (&render.Plan{Os: &render.OsPlan{}}).Forwards() ||
+		!(&render.Plan{Os: p.Os}).Forwards() {
+		t.Error("Forwards")
+	}
 }

@@ -7,6 +7,7 @@
 package compile
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -131,6 +132,22 @@ func Compile(c *config.Config, si *render.SysInfo, p *render.Plan, o Options) {
 // UsbLanChanged: the USB port isn't any more as plan p was made for it, now is usbport.LanZone: it takes a new plan.
 func UsbLanChanged(p *render.Plan, now *usbport.Zone) bool {
 	return p != nil && p.Os != nil && p.Os.UsbLan != now.String()
+}
+
+// UsbLanEnds is the subnet whose open connections have to end when plan n takes the place of prev, "" for none: the USB
+// port's, when it is another one now or may reach something else. "established" comes first in its chains.
+func UsbLanEnds(prev, n *render.Plan) string {
+	of := func(p *render.Plan) string {
+		if p == nil || p.Os == nil {
+			return ""
+		}
+		return p.Os.UsbLan
+	}
+	z := usbport.Zone{}
+	if was := of(prev); was == "" || was == of(n) || json.Unmarshal([]byte(was), &z) != nil {
+		return ""
+	}
+	return z.Net
 }
 
 type compiler struct {

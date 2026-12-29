@@ -11,7 +11,8 @@ table inet sgusb {
 
 	chain cable {
 		ct state established,related accept
-		meta l4proto { 1, 58 } accept
+		ip daddr 192.168.198.1 meta l4proto 1 accept
+		ip6 daddr { fe80::/10, ff02::/16 } meta l4proto 58 accept
 		meta nfproto ipv4 udp dport 67 accept
 		ip daddr 192.168.198.1 meta l4proto { tcp, udp } th dport 10054 ct original proto-dst 53 accept
 		drop
@@ -21,7 +22,8 @@ table inet sgusb {
 	chain forward {
 		type filter hook forward priority filter - 3; policy accept;
 		iifname "usbotg0" jump onward
-		oifname "usbotg0" jump onward
+		oifname "usbotg0" ct direction reply jump onward
+		oifname "usbotg0" drop
 	}
 
 	chain onward {

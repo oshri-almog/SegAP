@@ -335,6 +335,9 @@ func (p *Port) setWan(st *State, w *wan) error {
 	if err := p.setDefault(st, w.Gateway != "" && st.Config.Wan.DHCP); err != nil {
 		return err
 	}
+	if len(w.DNS) == 0 && len(old.DNS) > 0 {
+		p.dropDNS() // the renewed lease names none any more
+	}
 	p.setDNS(st, w.DNS)
 	return p.saveState(st)
 }
@@ -379,7 +382,7 @@ func (p *Port) resolved() bool {
 
 // setDNS tells the board of the name servers behind the cable. systemd-resolved keeps them per interface. Without it
 // they go into resolv.conf only while that names no server at all, which is how NetworkManager leaves the file when
-// none of its connections is up; it writes the file anew when one comes.
+// none of its connections is up; it writes the file anew when one comes. A renewed lease can name others than before.
 func (p *Port) setDNS(st *State, dns []string) {
 	if len(dns) == 0 {
 		return
@@ -392,14 +395,15 @@ func (p *Port) setDNS(st *State, dns []string) {
 	}
 	file := p.resolvFile()
 	data, _ := p.Sys.ReadFile(file)
-	text := string(data)
-	if strings.Contains(text, resolvMark) || namesServer(text) {
-		return
+	text := withoutOurs(string(data))
+	if !namesServer(text) {
+		for _, d := range dns {
+			text += "nameserver " + d + " " + resolvMark + "\n"
+		}
 	}
-	for _, d := range dns {
-		text += "nameserver " + d + " " + resolvMark + "\n"
+	if text != string(data) {
+		p.warn(p.Sys.WriteFile(file, []byte(text)))
 	}
-	p.warn(p.Sys.WriteFile(file, []byte(text)))
 }
 
 // dropDNS forgets them. (systemd-resolved does so itself when the interface goes.)
@@ -412,16 +416,20 @@ func (p *Port) dropDNS() {
 	}
 	file := p.resolvFile()
 	data, _ := p.Sys.ReadFile(file)
-	if !strings.Contains(string(data), resolvMark) {
-		return
+	if text := withoutOurs(string(data)); text != string(data) {
+		p.warn(p.Sys.WriteFile(file, []byte(text)))
 	}
+}
+
+// withoutOurs is resolv.conf's text without the lines of setDNS.
+func withoutOurs(text string) string {
 	var keep strings.Builder
-	for _, l := range strings.SplitAfter(string(data), "\n") {
+	for _, l := range strings.SplitAfter(text, "\n") {
 		if !strings.Contains(l, resolvMark) {
 			keep.WriteString(l)
 		}
 	}
-	p.warn(p.Sys.WriteFile(file, []byte(keep.String())))
+	return keep.String()
 }
 
 // resolvFile is the file itself: a link to it stays one.

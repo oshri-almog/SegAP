@@ -29,7 +29,8 @@ table inet sgfw {
 
 	chain in_otg {
 		ct state established,related goto ok
-		meta l4proto { 1, 58 } goto ok
+		ip daddr 192.168.198.1 meta l4proto 1 goto ok
+		ip6 daddr { fe80::/10, ff02::/16 } meta l4proto 58 goto ok
 		meta nfproto ipv4 udp dport 67 goto ok
 		ct original ip daddr 192.168.198.1 meta l4proto { tcp, udp } ct original proto-dst 53 goto ok
 		ip daddr 192.168.198.1 tcp dport { 22, 8443 } goto ok

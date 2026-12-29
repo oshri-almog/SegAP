@@ -576,7 +576,8 @@ func (f *fw) usbLan(open, line func(string, ...any), end func()) {
 	z := f.o.UsbLan
 	open("chain in_otg")
 	line("ct state established,related goto ok")
-	line("meta l4proto { 1, 58 } goto ok") // ICMP, by number as in the guard
+	line("ip daddr %s meta l4proto 1 goto ok", z.Address) // ICMP, as in the guard
+	line("ip6 daddr { fe80::/10, ff02::/16 } meta l4proto 58 goto ok")
 	line("meta nfproto ipv4 udp dport 67 goto ok")
 	line("ct original ip daddr %s meta l4proto { tcp, udp } ct original proto-dst 53 goto ok", z.Address)
 	if len(z.Ports) > 0 {

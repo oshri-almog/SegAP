@@ -10,7 +10,7 @@ table inet sgusb {
 	}
 
 	chain cable {
-		meta l4proto { 1, 58 } accept
+		ip6 daddr { fe80::/10, ff02::/16 } meta l4proto 58 accept
 		meta nfproto ipv4 udp dport 67 accept
 		ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport { 22 } accept
 		drop

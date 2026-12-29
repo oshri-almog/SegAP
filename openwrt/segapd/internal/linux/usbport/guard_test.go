@@ -44,6 +44,10 @@ func TestGuard(t *testing.T) {
 		if strings.Contains(text, "inet segap") {
 			t.Errorf("%s: the engine would take this table for its main one", name)
 		}
+		// Without an answer's direction nothing goes to the cable in lan, nor comes from it in wan, whatever sgfw marks.
+		if fwd := text[strings.Index(text, "chain forward"):]; g.role != Off && strings.Count(fwd, "ct direction reply") != 1 {
+			t.Errorf("%s: more than answers:\n%s", name, fwd)
+		}
 	}
 }
 

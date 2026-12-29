@@ -11,7 +11,7 @@ table inet sgusb {
 
 	chain cable {
 		ct state established,related accept
-		meta l4proto { 1, 58 } accept
+		ip6 daddr { fe80::/10, ff02::/16 } meta l4proto 58 accept
 		meta nfproto ipv4 udp sport 67 udp dport 68 accept
 		ip6 saddr fe80::/10 ip6 daddr fe80::/10 tcp dport { 22, 8443 } accept
 		drop
@@ -24,7 +24,7 @@ table inet sgusb {
 	}
 
 	chain onward {
-		ct state established,related accept
+		ct state established,related ct direction reply accept
 		drop
 	}
 }

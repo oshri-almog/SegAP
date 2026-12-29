@@ -55,7 +55,12 @@ func (g guard) text() string {
 		// (Not in off: that role is the default, and connection tracking then stays out of the board's other links.)
 		line("\t\tct state established,related accept")
 	}
-	line("\t\tmeta l4proto { 1, 58 } accept") // ICMP: nft knows the names only from /etc/protocols
+	// ICMP (by number: nft knows the names only from /etc/protocols), as in SegAP's networks for the port's own address
+	// alone. The board's others are nobody's business on the cable.
+	if g.addr != "" {
+		line("\t\tip daddr %s meta l4proto 1 accept", g.addr)
+	}
+	line("\t\tip6 daddr { fe80::/10, ff02::/16 } meta l4proto 58 accept")
 	if g.role == Wan {
 		line("\t\tmeta nfproto ipv4 udp sport 67 udp dport 68 accept")
 	} else {
@@ -81,8 +86,14 @@ func (g guard) text() string {
 	line("\tchain forward {")
 	line("\t\ttype filter hook forward priority filter - 3; policy accept;")
 	line("\t\tiifname %q jump onward", Dev)
-	if g.role != Wan {
+	switch g.role {
+	case Off:
 		line("\t\toifname %q jump onward", Dev)
+	case Lan:
+		// Only answers go to the cable, whatever sgfw marks: after a change from wan it can be an old one for some time,
+		// which still takes the port for a way to the internet.
+		line("\t\toifname %q ct direction reply jump onward", Dev)
+		line("\t\toifname %q drop", Dev)
 	}
 	line("\t}\n")
 	line("\tchain onward {")
@@ -90,7 +101,8 @@ func (g guard) text() string {
 	case Lan:
 		line("\t\tmeta mark & %s == %s accept", passMark, passMark)
 	case Wan:
-		line("\t\tct state established,related accept")
+		// Not what the computer on the cable has opened itself, in lan before the change.
+		line("\t\tct state established,related ct direction reply accept")
 	}
 	line("\t\tdrop")
 	line("\t}")

@@ -54,6 +54,8 @@ ip -n home route add fd00:198::/64 via fd00:1::1; ip -n pc route add fd00:1::/64
 
 serve() { local ns=$1; shift; for p in "$@"; do in_ns "$ns" socat "TCP-LISTEN:$p,fork,reuseaddr" 'SYSTEM:echo from $SOCAT_PEERADDR' 2>/dev/null & done; }
 for ns in home vpn pc c1 c2 c3; do serve $ns 80; done
+for ns in pc c3; do in_ns $ns socat TCP-LISTEN:81,fork,reuseaddr EXEC:cat 2>/dev/null & done # says everything again
+in_ns pc socat -u UDP-RECV:5000 OPEN:/tmp/udp,creat,append &
 for p in 22 8443 9999 10054 53; do socat "TCP-LISTEN:$p,fork,reuseaddr" "SYSTEM:echo port $p" & done
 sleep 1
 reach() { [ -n "$(in_ns "$1" timeout 3 socat -T2 - "TCP:$2:$3,connect-timeout=2" 2>/dev/null </dev/null)" ]; }
@@ -62,6 +64,17 @@ yes_() { if "$@"; then ok; else fail "$want: closed, should be open: $*"; fi; }
 no_() { if "$@"; then fail "$want: open, should be closed: $*"; else ok; fi; }
 says() { [ "$(in_ns pc timeout 3 socat -T2 - "TCP:$1:$2,connect-timeout=2" 2>/dev/null </dev/null)" = "$3" ]; }
 load() { want="$1 $2"; clean; nft -f "$1/sgfw.nft" && nft -f "$guard/guard-$2.nft" || fail "load $want"; }
+role() { nft -f "$guard/guard-$1.nft" || fail "load guard $1"; } # as the port does it: the rest stays
+arrives() { : >/tmp/udp; echo x | in_ns "$1" socat -u - "UDP:$2:5000"; sleep 0.5; [ -s /tmp/udp ]; }
+refused() { # a datagram to a closed port: the other side's ICMP error comes back
+  (sleep 0.5; echo x; sleep 0.5; echo x; sleep 0.5) | in_ns "$1" socat - "UDP:$2:5001" 2>&1 >/dev/null | grep -q refused
+}
+held() { # <namespace> <address> <command>: a connection that is open goes on after the command
+  (echo one; sleep 2; echo two; sleep 1) | in_ns "$1" socat -t1 - "TCP:$2:81" >/tmp/held 2>/dev/null &
+  local job=$!; sleep 1; "${@:3}"; wait $job
+  grep -q one /tmp/held || fail "$want: no connection to begin with: $*"
+  grep -q two /tmp/held
+}
 
 # Nobody but the board itself starts a connection to the computer on the cable, and it never gets behind the board's VPN
 # or to another of the board's own addresses.
@@ -76,7 +89,10 @@ pc 192.168.1.50 8443
 pc 192.168.10.1 22
 pc 192.168.198.1 9999
 pc 192.168.198.1 10054"
-closed() { while read -r c; do no_ reach $c </dev/null; done <<<"$never"; }
+# It gets an answer to a ping from the board's address on the cable, and from no other that the board has.
+others="192.168.1.50 10.99.0.1 192.168.10.1 192.168.30.1"
+quiet() { for a in $others; do no_ pings pc $a; done; }
+closed() { while read -r c; do no_ reach $c </dev/null; done <<<"$never"; quiet; }
 
 load otg-lan lan
 closed
@@ -91,6 +107,22 @@ yes_ reach c1 9.9.9.9 80; yes_ reach c1 192.168.30.20 80; no_ reach c3 192.168.1
 ip -n pc addr add 192.168.77.7/24 dev eth0
 no_ in_ns pc ping -c1 -W1 -q -I 192.168.77.7 9.9.9.9 >/dev/null # an address the masquerade doesn't know
 ip -n pc addr del 192.168.77.7/24 dev eth0
+ll=$(ip -6 -o addr show dev usbotg0 scope link | awk '{ sub("/.*", "", $4); print $4 }')
+yes_ pings pc "$ll%eth0"; yes_ pings pc "ff02::1%eth0"; no_ pings pc fd00:198::1
+yes_ held pc 192.168.30.20 role lan
+no_ held pc 192.168.30.20 role wan             # what it had open into a network ends with the change to WAN
+load otg-lan lan
+new_wan() { role wan; nft -f otg-wan/sgfw.nft; }
+no_ held pc 192.168.30.20 new_wan
+
+echo "--- from WAN to LAN, and segapd has no new plan yet: to the old table the port is still a way to the internet"
+load otg-wan wan; want="lan, old table of wan"
+yes_ held c1 192.168.198.120 role wan
+no_ held c1 192.168.198.120 role lan-no-daemon
+closed
+for c in c1 c2 c3; do no_ arrives $c 192.168.198.120; done
+no_ reach pc 9.9.9.9 80; no_ reach pc 192.168.30.20 80
+yes_ reach pc 192.168.198.1 22; yes_ pings pc 192.168.198.1; yes_ reach c1 9.9.9.9 80
 
 load otg-lan-home-closed lan-closed
 closed
@@ -117,12 +149,12 @@ yes_ reach pc 9.9.9.9 80; yes_ reach pc 192.168.30.20 80; yes_ reach pc 192.168.
 
 echo "--- the port changes its role and segapd is dead: the old table must not lock anybody out"
 load otg-lan off; want="off, old table"
-ip addr flush dev usbotg0; ip addr add 10.55.0.1/28 dev usbotg0
-ip -n pc addr flush dev eth0; ip -n pc addr add 10.55.0.2/28 dev eth0; ip -n pc route add default via 10.55.0.1
+ip -4 addr flush dev usbotg0; ip addr add 10.55.0.1/28 dev usbotg0
+ip -n pc -4 addr flush dev eth0; ip -n pc addr add 10.55.0.2/28 dev eth0; ip -n pc route add default via 10.55.0.1
 yes_ reach pc 10.55.0.1 22; no_ reach pc 10.55.0.1 8443; no_ reach pc 9.9.9.9 80; no_ reach pc 192.168.30.20 80
 load otg-lan wan; want="wan, old table"
-ip addr flush dev usbotg0; ip addr add 10.48.1.2/24 dev usbotg0
-ip -n pc addr flush dev eth0; ip -n pc addr add 10.48.1.1/24 dev eth0; ip -n pc route add default via 10.48.1.2
+ip -4 addr flush dev usbotg0; ip addr add 10.48.1.2/24 dev usbotg0
+ip -n pc -4 addr flush dev eth0; ip -n pc addr add 10.48.1.1/24 dev eth0; ip -n pc route add default via 10.48.1.2
 yes_ reach pc 10.48.1.2 22; no_ reach pc 192.168.30.20 80
 
 load otg-off off
@@ -134,18 +166,19 @@ ip -n pc addr add 9.9.9.8/32 dev lo; ip route add 9.9.9.8 via 10.48.1.1
 yes_ reach c1 9.9.9.8 80; yes_ reach c1 10.48.1.1 80
 no_ reach c2 10.48.1.1 80; no_ reach c3 9.9.9.8 80   # g2 may not reach a home network, g3 has no internet
 no_ reach pc 192.168.10.20 80; no_ reach pc 192.168.30.20 80; no_ reach pc 192.168.1.1 80
-yes_ reach pc 10.48.1.2 22
+yes_ reach pc 10.48.1.2 22; yes_ pings pc 10.48.1.2; quiet
+yes_ arrives c1 10.48.1.1; yes_ pings c1 9.9.9.8; yes_ refused c1 10.48.1.1; yes_ held c1 10.48.1.1 role wan
 [ "$(in_ns c1 socat -T2 - TCP:9.9.9.8:80 </dev/null)" = "from 10.48.1.2" ] && ok || fail "wan: no masquerade"
 
 echo "--- control: without the firewalls every path is open"
 clean; want=control
-ip addr flush dev usbotg0; ip addr add 192.168.198.1/24 dev usbotg0
-ip -n pc addr flush dev eth0; ip -n pc addr add 192.168.198.120/24 dev eth0; ip -n pc route add default via 192.168.198.1
-ip addr add fd00:198::1/64 dev usbotg0 nodad; ip -n pc addr add fd00:198::2/64 dev eth0 nodad; ip -n pc route replace fd00:1::/64 via fd00:198::1
-ip -n home route replace fd00:198::/64 via fd00:1::1
+ip -4 addr flush dev usbotg0; ip addr add 192.168.198.1/24 dev usbotg0
+ip -n pc -4 addr flush dev eth0; ip -n pc addr add 192.168.198.120/24 dev eth0; ip -n pc route add default via 192.168.198.1
 while read -r c; do yes_ reach $c </dev/null; done <<<"$never"
 yes_ reach pc 192.168.10.20 80; yes_ reach pc 192.168.20.20 80; yes_ pings pc fd00:1::2
 yes_ says 192.168.198.1 53 "port 53"
+for a in $others fd00:198::1; do yes_ pings pc $a; done
+yes_ arrives c1 192.168.198.120; yes_ held pc 192.168.30.20 true
 
 echo "all: $n checks, $bad failed"
 [ $bad = 0 ]
