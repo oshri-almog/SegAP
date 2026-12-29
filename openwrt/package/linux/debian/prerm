@@ -4,8 +4,29 @@
 set -e
 
 WAS=/run/segap-root/was-active # postinst reads it
+REFUSED=/run/segap-root/refused # as above
 
 [ "$1" != failed-upgrade ] || exit 0
+
+# on_console: this was started, through however many programs, in a login on the USB port's console.
+on_console() {
+	[ -e /dev/ttyGS0 ] || return 1
+	pid=$$
+	while [ "${pid:-0}" -gt 1 ]; do
+		for fd in 0 1 2; do
+			[ "$(readlink "/proc/$pid/fd/$fd" 2>/dev/null)" != /dev/ttyGS0 ] || return 0
+		done
+		pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
+	done
+	return 1
+}
+# The port's end closes its console and every program in it: dpkg, too, in the middle of the removal.
+if [ "$1" = remove ] && on_console; then
+	mkdir -p /run/segap-root && : > "$REFUSED"
+	echo "SegAP is not removed: you are logged in on its USB console, which goes away with it. Remove it over SSH, or here so" >&2
+	echo "that it goes on without this login: sudo systemd-run apt-get remove -y segap" >&2
+	exit 1
+fi
 
 if [ -d /run/systemd/system ]; then
 	case "$(systemctl show -P ActiveState segap.service 2>/dev/null)" in
@@ -33,5 +54,19 @@ fi
 if [ -d /run/systemd/system ]; then
 	/usr/lib/segap/ap-off || :
 	systemctl stop segap-teardown.service segap-root.service || :
+	systemctl disable --now segap-heat.service >/dev/null 2>&1 || : # the processor gets its full speed back
+fi
+# After the access points: the driver can only be changed while nothing uses the radio.
+if [ -e /var/lib/segap-rtw88-sdio ]; then
+	/usr/sbin/segap-rtw88-sdio remove || echo "SegAP: its Wi-Fi driver couldn't be removed" >&2
+fi
+if [ -d /run/systemd/system ]; then
+	# Last: it may be the way in. Once more without the service: after a start that failed, systemd runs no stop.
+	[ ! -e /sys/class/net/usbotg0 ] || echo "SegAP's USB port goes now: a connection over that cable ends, the removal goes on."
+	systemctl disable --now segap-usbport.service >/dev/null 2>&1 || :
+	if /usr/sbin/segapd usbport 2>&1 | grep -q '^usage: segapd usbport'; then
+		timeout 120 /usr/sbin/segapd usbport down || :
+	fi
+	systemctl reset-failed segap-usbport.service >/dev/null 2>&1 || :
 fi
 exit 0

@@ -8,6 +8,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=/usr/lib/segap/rtw88-sdio CMD=/usr/sbin/segap-rtw88-sdio
 mkdir -p $LIB
 cp "$HERE/files$LIB"/* $LIB/
+install -m 755 "$HERE/files/usr/lib/segap/rtw88-kernel-hook" /usr/lib/segap/
 cp "$HERE/files$CMD" $CMD && chmod 755 $CMD
 command -v xz >/dev/null || { apt-get -qq update && apt-get -qq install -y --no-install-recommends xz-utils >/dev/null 2>&1; }
 T=$(mktemp -d)
@@ -232,6 +233,8 @@ list 6.18.71 there
 is "faulty at first" "$(as status --short)" faulty
 has "installed" "$(as install --yes)" "runs with the repaired driver"
 has "again: nothing to do" "$(as install --yes)" "Nothing to do."
+is "Debian runs the hook at a change of kernels" "$(run-parts --test /etc/kernel/postinst.d | grep segap) $(run-parts --test /etc/kernel/postrm.d | grep segap)" \
+	"/etc/kernel/postinst.d/segap-rtw88-sdio /etc/kernel/postrm.d/segap-rtw88-sdio"
 as boot >"$T/out"
 is "a start: not touched" "$(cat "$T/out")$(builds)" "The built-in Wi-Fi (RTL8723DS) runs with SegAP's repaired driver."
 sum=$(sha "$OURS")
@@ -272,7 +275,7 @@ is "after the restart" "$(as status --short)" faulty
 list 6.18.90 there
 as install --yes >"$T/out"
 has "removed while not in use" "$(as remove)" "runs with the kernel's own driver again."
-is "nothing left" "$(as status --short) $(ls -d "$REMOVED" "$STORE" "$MODULES/updates" 2>/dev/null)" "faulty "
+is "nothing left" "$(as status --short) $(ls -d "$REMOVED" "$STORE" "$MODULES/updates" /etc/kernel/*.d/segap* 2>/dev/null)" "faulty "
 echo ours >"$T/loaded"
 is "a driver from somebody else" "$(as status --short)" unknown
 cp "$T/real.source" "$LIB/6.18.source"

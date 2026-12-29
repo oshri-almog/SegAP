@@ -5,7 +5,7 @@
 # for: at the start of the device the check of a new version must not count that time.
 [Unit]
 Description=SegAP upgrade
-After=network-pre.target NetworkManager.service nftables.service ufw.service docker.service
+After=network-pre.target NetworkManager.service systemd-networkd.service nftables.service ufw.service docker.service
 ConditionPathExists=/var/lib/segap-root/upgrade/plan
 StartLimitIntervalSec=0
 

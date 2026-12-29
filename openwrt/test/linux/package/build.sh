@@ -20,19 +20,17 @@ find /tmp/another-place -type f -exec chmod 600 {} +
 cd /tmp/one/openwrt/segapd
 W=internal/web
 
-if ! go list -tags webui -f '{{join .EmbedFiles "\n"}}' ./$W | grep -q '^dist/'; then
+if ! grep -q '^//go:embed all:dist' $W/*.go; then
 	echo "note internal/web embeds nothing yet: the test adds a line that does"
 	for d in /tmp/one /tmp/another-place; do
 		mkdir -p $d/openwrt/segapd/$W/dist
 		printf '//go:build webui\n\npackage web\n\nimport "embed"\n\n//go:embed all:dist\nvar Pages embed.FS\n' > $d/openwrt/segapd/$W/zz_test_pages.go
 	done
-	added=1
 fi
-if [ -n "${added:-}" ]; then
-	mv $W/dist /tmp/pages
-	if sh build-pi.sh deb > /tmp/out 2>&1; then bad "a release without pages"; else ok "no release without pages: $(tail -n 1 /tmp/out)"; fi
-	mv /tmp/pages $W/dist
-fi
+mkdir -p $W/dist /tmp/another-place/openwrt/segapd/$W/dist
+mv $W/dist /tmp/pages
+if sh build-pi.sh deb > /tmp/out 2>&1; then bad "a release without pages"; else ok "no release without pages: $(tail -n 1 /tmp/out)"; fi
+mv /tmp/pages $W/dist
 for d in /tmp/one /tmp/another-place; do
 	[ -s $d/openwrt/segapd/$W/dist/index.html.gz ] && continue
 	echo "note made-up web pages"

@@ -2,6 +2,8 @@
 [Unit]
 Description=SegAP heat protection
 Documentation=https://github.com/oshri-almog/SegAP/wiki
+# A board may have a program of that name for the same job: then heat.sh leaves it to that one.
+After=heat-guard.service
 # Never give up starting it.
 StartLimitIntervalSec=0
 

@@ -49,7 +49,7 @@ copy() {
 	fi
 	install -m 755 "$LIB/segapd" "$PROG"
 	list | while read -r f; do
-		case "$f" in *.sh) m=755 ;; *) m=644 ;; esac
+		case "$f" in /usr/lib/segap/*) m=755 ;; *) m=644 ;; esac
 		install -D -m "$m" "$LIB/files$f" "$f"
 	done
 }
