@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
@@ -261,7 +262,7 @@ func radioWarnings(st platform.Settings, radios []platform.Radio) []string {
 		out = append(out, "No Wi-Fi radio that can be an access point was found: plug in a USB Wi-Fi adapter")
 	}
 	for _, b := range []string{"2g", "5g"} {
-		if m := strings.ToLower(st.Radios[b]); m != "" && !macs[m] {
+		if m, _ := config.NormalizeMAC(st.Radios[b]); m != "" && !macs[m] {
 			out = append(out, "The Wi-Fi radio chosen for "+bandName[b]+" ("+m+") is not there: plug it in, or choose another one")
 		}
 	}
