@@ -1,0 +1,36 @@
+# Slows the processor down on boards whose kernel doesn't (usr/lib/segap/heat.sh). Exit code 3 means "not needed here".
+[Unit]
+Description=SegAP heat protection
+Documentation=https://github.com/oshri-almog/SegAP/wiki
+# Never give up starting it.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/segap/heat.sh
+KillMode=mixed
+Restart=always
+RestartSec=2
+SuccessExitStatus=3
+RestartPreventExitStatus=3
+RuntimeDirectory=segap-heat
+# The state stays: the page reads it also when nothing runs, and a start after a crash finds the limits there.
+RuntimeDirectoryPreserve=yes
+# Under full load and with no memory left is when it is needed.
+OOMScoreAdjust=-900
+Nice=-5
+# It writes to /sys/devices/system/cpu and /run/segap-heat, nowhere else.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
