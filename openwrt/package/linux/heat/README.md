@@ -39,8 +39,13 @@ No number belongs to one chip.
 
 - A board that doesn't say when it switches off counts as 100 C.
 - A lower limit that the user set stays. What he sets while the processor is slowed is what he gets back.
-- It puts the limit back when it stops. If it is killed, systemd starts it again, and `/run/segap-heat/limits` tells it which limit was the user's.
-- Three failed readings in a row (6 seconds): step 2 until the sensor answers. With a sensor missing it never gets faster.
+- If something else in the kernel lowers the limit for a while, its own stays in force under it. It tells the two apart by writing its own once
+  more: the user's is gone then, the kernel's isn't. The user gets his back at once.
+- It puts the limit back when it stops. If it is killed, systemd runs `heat.sh restore` (`ExecStopPost`), which puts it back from
+  `/run/segap-heat/limits`, and starts it again after two seconds.
+- Three failed readings in a row (6 seconds): step 2 until the sensor answers. With a sensor missing it never gets faster. That goes for each processor
+  sensor of a board with several, also for one that hasn't answered since the start: the journal names it. One that is broken for good costs speed,
+  not the board.
 - It looks every 5 seconds, and every 2 when the board is warm: 0.16% of one core and 1.2 MB on the H616.
 
 ## The state, for SegAP's page
@@ -61,7 +66,7 @@ No number belongs to one chip.
 | `since` | When the state changed, seconds since 1970 |
 | `policies` | For each group of cores the highest speed as it was found, and now |
 
-No file: it isn't running. After a crash the file stays for the two seconds until the next start.
+No file: it isn't running, or it has crashed and starts again within two seconds.
 
 ## Why no change to the device tree
 
@@ -80,4 +85,6 @@ connected to. SegAP doesn't offer an overlay all the same:
 `sh test.sh` runs it against a made-up `/sys` with a stand-in for `sleep`; any Linux with a POSIX shell, no root.
 
 On the MangoPi MQ-Quad, all four cores busy for 180 seconds: 76 C at most, 1008 MHz most of the time, free 4 seconds after the load. Killed with -9
-while it slowed down, it came back and still knew the user's limit. Steps 2 and 3 were not reached there.
+while it slowed down, it came back and still knew the user's limit. Steps 2 and 3 were not reached there; they were tested with the board's own speed limit
+and a made-up temperature, and so were a kill followed by a stop, a limit of the user's and one of the kernel's (`cooling_device0`) while it slowed down.
+This kernel takes a new limit over up to 10 ms after it was written, so what is read at once is still the old one. The stand-in in `test.sh` does the same.

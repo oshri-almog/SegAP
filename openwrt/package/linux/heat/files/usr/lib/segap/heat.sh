@@ -7,6 +7,9 @@
 # on an Allwinner H616 that switches off at 110 C: from 76 C 1008 MHz, from 84 C 720, from 92 C the lowest; free at 66 C.
 #
 # State for SegAP's page: /run/segap-heat/state.json (README.md).
+#
+#   heat.sh            watches until it is stopped
+#   heat.sh restore    gives the speed back after a crash; systemd calls it whenever the service has ended
 set -u
 R=${SEGAP_HEAT_ROOT:-} # for the tests: a made-up /sys, /proc and /run
 THERMAL=$R/sys/class/thermal
@@ -45,18 +48,18 @@ kernel_cools() {
 	return 1
 }
 
-# The sensors at the processor's cores, or else the one for the whole chip.
+# The sensors at the processor's cores, or else the one for the whole chip. $answer is set when one of them can be read.
 find_zones() {
 	zones=
-	found=
+	answer=
 	for kind in "cpu core" "soc package"; do
 		for z in "$THERMAL"/thermal_zone*; do
 			value "$z/type" || continue
 			case $v in *"${kind% *}"* | *"${kind#* }"*) ;; *) continue ;; esac
-			found="$found $z"
-			hot "$z" && zones="$zones $z"
+			zones="$zones $z"
+			hot "$z" && answer=1
 		done
-		[ -z "$found" ] || return 0
+		[ -z "$zones" ] || return 0
 	done
 }
 
@@ -102,6 +105,36 @@ remember() {
 	done >"$RUN/limits"
 }
 
+# After a crash: the limits that were ours, not the user's. apply sees whether they still are.
+recall() {
+	[ -r "$RUN/limits" ] || return 0
+	while read -r p n s; do
+		case " $policies " in *" $p "*) ;; *) continue ;; esac
+		[ -z "$s" ] || eval "normal_$p=\$n set_$p=\$s"
+	done <"$RUN/limits"
+}
+
+# settled FILE = VALUE, or FILE != VALUE: the kernel takes a new limit over a moment after it was written. Waits for it, half a
+# second at most; what it is then is in v.
+settled() {
+	tries=0
+	until number "$1" && [ "$v" "$2" "$3" ]; do
+		[ $tries -lt 10 ] || return 1
+		tries=$((tries + 1))
+		sleep 0.05
+	done
+}
+
+# held FILE OURS NOW: the limit is lower than the one written last. Does something else in the kernel hold it down for now, on
+# top of ours? Then ours changes nothing when it is written again. Otherwise it was the user, and he gets his back.
+held() {
+	[ "$3" -lt "$2" ] && echo "$2" 2>/dev/null >"$1" || return 1
+	settled "$1" != "$3" || return 0
+	echo "$3" 2>/dev/null >"$1"
+	settled "$1" = "$3"
+	return 1
+}
+
 # Brings every policy to the current level. A limit that isn't ours is the user's: a lower one stays as it is, and what is
 # set meanwhile is what comes back at the end.
 apply() {
@@ -109,11 +142,11 @@ apply() {
 		file=$CPUFREQ/$p/scaling_max_freq
 		number "$file" || continue
 		eval "normal=\$normal_$p set=\$set_$p seen=\$seen_$p want=\${speed${level}_$p:-0}"
-		if [ -n "$set" ] && { [ "$v" = "$set" ] || [ "$v" = "$seen" ]; }; then
-			have=$set
-		else
-			normal=$v have=$v set=
+		have=${set:-$normal} now=$v
+		if [ "$now" != "$have" ] && [ "$now" != "$seen" ] && ! held "$file" "$have" "$now"; then
+			normal=$now have=$now set=
 		fi
+		eval "seen_$p=\$now"
 		if [ "$level" = 0 ] || [ "$want" -ge "$normal" ]; then
 			want=$normal
 		fi
@@ -129,7 +162,8 @@ apply() {
 			echo "The kernel refuses a new speed limit for $p. The board may get too hot." >&2
 		fi
 		# What the kernel made of it: it may round, or have a lower limit of its own.
-		number "$file" && eval "seen_$p=\$v"
+		settled "$file" = "$want"
+		eval "seen_$p=\$v"
 	done
 }
 
@@ -151,6 +185,21 @@ mhz() { # the speeds now, for the log
 
 level=0 temp=0 crit=0 t0=0 t1=0 policies= refused=
 
+if [ "${1:-}" = restore ]; then
+	find_policies
+	policies="$policies$cooled"
+	for p in $policies; do
+		number "$CPUFREQ/$p/scaling_max_freq"
+		eval "normal_$p=\$v set_$p= seen_$p="
+	done
+	recall
+	apply
+	rm -f "$RUN/limits"
+	# What it said last isn't true any more, unless it ended by itself because it isn't needed.
+	[ "${EXIT_STATUS:-}" = $NOT_NEEDED ] || rm -f "$RUN/state.json"
+	exit 0
+fi
+
 [ -d "$R/proc/device-tree" ] || leave not-needed firmware "Not needed: this isn't a board with a device tree. Its firmware watches the temperature."
 # On a Raspberry Pi the firmware slows the processor down, and the kernel's list of cooling devices doesn't show it.
 case $(tr '\0' ' ' 2>/dev/null <"$R/proc/device-tree/compatible") in
@@ -163,14 +212,13 @@ while :; do
 	find_zones
 	find_policies
 	[ -n "$cooled" ] && [ -z "$policies" ] && leave not-needed kernel "Not needed: the kernel slows the processor down when it gets hot."
-	[ -n "$zones" ] && [ -n "$policies" ] && break
+	[ -n "$answer" ] && [ -n "$policies" ] && break
 	try=$((try + 1))
 	[ $try -lt 7 ] || break
 	sleep 5
 done
-[ -n "$found" ] || leave not-possible no-sensor "This board has no temperature sensor for the processor. Nothing to do."
+[ -n "$zones" ] || leave not-possible no-sensor "This board has no temperature sensor for the processor. Nothing to do."
 [ -n "$policies" ] || leave not-possible no-speed-limit "This board's kernel can't limit the processor's speed. Nothing to do."
-[ -n "$zones" ] || zones=$found # none can be read: see the loop
 
 # The lowest temperature at which the kernel switches off. 100 C where the board doesn't say.
 for z in $zones; do
@@ -199,12 +247,7 @@ for p in $policies; do
 		leave not-possible no-speed-limit "This board's kernel can't limit the processor's speed. Nothing to do."
 done
 mkdir -p "$RUN"
-if [ -r "$RUN/limits" ]; then # killed while it slowed down: that limit is ours, not the user's
-	while read -r p n s; do
-		case " $policies " in *" $p "*) ;; *) continue ;; esac
-		[ -n "$s" ] && number "$CPUFREQ/$p/scaling_max_freq" && [ "$v" = "$s" ] && eval "normal_$p=\$n set_$p=\$s seen_$p=\$s"
-	done <"$RUN/limits"
-fi
+recall
 trap finish TERM INT HUP
 
 bad=0 top=0 blind=
@@ -221,7 +264,8 @@ while :; do
 		if hot "$z"; then
 			[ -n "$max" ] && [ "$max" -ge "$v" ] || max=$v
 		else
-			failed=1
+			value "$z/type"
+			failed="$failed${failed:+ and }$v"
 		fi
 	done
 	[ -z "$max" ] || temp=$max
@@ -259,11 +303,11 @@ while :; do
 	apply
 	if [ $bad -ge 3 ] && [ -z "$blind" ]; then
 		blind=1
-		echo "The temperature sensor gives no answer. The processor stays at $(mhz) until it does." >&2
+		echo "No answer from the temperature sensor $failed. The processor stays at $(mhz) until there is one." >&2
 		state blind
 	elif [ $bad = 0 ] && [ -n "$blind" ]; then
 		blind=
-		echo "The temperature sensor answers again: $((temp / 1000)) C, processor at $(mhz)."
+		echo "Every temperature sensor answers again: $((temp / 1000)) C, processor at $(mhz)."
 		[ "$level" = 0 ] && state normal || state slowed
 	elif [ "$old" != "$new" ]; then
 		if [ "$new" = 0 ]; then
