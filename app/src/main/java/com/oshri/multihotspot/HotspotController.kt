@@ -312,8 +312,8 @@ object HotspotController {
      * the profile in use while an engine owns the hotspot, and any USB link change without root ([rootForRequest]).
      * A new engine otherwise is followed as in [saveProfile] (an owner out of reach is dropped, a stale "no root"
      * forgotten); a phone-is-the-router link whose addressing changed has it written into its plugged-in RC32, as in
-     * [saveUsbLink] (the USB part's status is read first if root was only just found). The hotspot's own settings
-     * wait for Apply.
+     * [saveUsbLink], and a new link's board that runs SegAP itself is told its role, as in [addUsbLink] (the USB part's
+     * status is read first if root was only just found). The hotspot's own settings wait for Apply.
      */
     suspend fun saveFromServer(newConfig: HotspotConfig) {
         val old = _config.value
@@ -326,11 +326,11 @@ object HotspotController {
             appScope.launch { refresh(probeRoot = appVisible) }
         }
         val saved = _config.value
-        if (UsbOps.linksToSetUp(old, saved) { true }.isEmpty()) return
+        if (UsbOps.linksToSetUp(old, saved, needsRole = { true }) { true }.isEmpty()) return
         // Which boards are plugged in: the USB part's status, read now if root was only just found (off screen).
         if (_usb.value == null && _root.value == true) refreshUsb()
         val usb = _usb.value
-        UsbOps.linksToSetUp(old, saved) { serial -> usb?.device(serial) != null }
+        UsbOps.linksToSetUp(old, saved, needsRole = ::linuxNeedsRole) { serial -> usb?.device(serial) != null }
             .forEach { id -> appScope.launch { setUpRc32(id, was = old.usbLink(id)) } }
     }
 
@@ -1067,9 +1067,8 @@ object HotspotController {
         val candidate = c.copy(usbLinks = c.usbLinks + link)
         UsbOps.linkErrors(candidate, link).takeIf { it.isNotEmpty() }?.let { return Result.failure(IllegalArgumentException(it.joinToString("\n"))) }
         // It has a network interface in every role (Off: only for managing it), so the link alone says nothing.
-        val st = LinuxBoards.states.value[s]?.now(_usb.value?.device(s))
-        val tell = LinuxBoards.isLinux(s) && (st == null || !LinuxBoard.matches(st, link))
-        if (tell && st != null) LinuxBoard.refusal(st)?.let { return Result.failure(IllegalArgumentException(it)) }
+        val tell = linuxNeedsRole(link)
+        if (tell) linuxStatus(s)?.let { LinuxBoard.refusal(it) }?.let { return Result.failure(IllegalArgumentException(it)) }
         updateConfig(candidate)
         if (tell) appScope.launch { setUpRc32(link.id) }
         return Result.success(link.id)
@@ -1356,6 +1355,12 @@ object HotspotController {
     private const val LINUX_CHANGE_MS = LinuxBoard.BACK_AFTER_MS + 30_000
     private const val LINUX_WAITING = "Waiting for the board... (it goes back by itself after 90 seconds)"
 
+    /** What the board [serial] said last, if it did since it was plugged in. */
+    private fun linuxStatus(serial: String): Rc32Status? = LinuxBoards.states.value[serial]?.now(_usb.value?.device(serial))
+
+    /** The new link [link] is to a board that must be told its role. */
+    private fun linuxNeedsRole(link: UsbLink): Boolean = LinuxBoards.isLinux(link.serial) && LinuxBoard.needsRole(linuxStatus(link.serial), link)
+
     /** Asks the boards that are due one for their status, one at a time, in the app's scope. */
     private fun askLinuxBoards(u: UsbStatus) {
         val c = _config.value
@@ -1363,7 +1368,7 @@ object HotspotController {
         // One that is unplugged or was given up on is forgotten after a while.
         linuxChanges.entries.removeAll { (id, ch) -> c.usbLink(id) == null || now - ch.at > LINUX_CHANGE_MS + 30_000 }
         val changing = linuxChanges.keys.mapNotNull { c.usbLink(it)?.serial }.toSet()
-        LinuxBoards.due(u, now, changing).forEach { d ->
+        LinuxBoards.due(u, now, changing, visible = appVisible).forEach { d ->
             appScope.launch {
                 val st = consoleLock.withLock { LinuxBoard.status(engine.usbConsole(d.serial, "status")) }
                 LinuxBoards.heard(d, st, System.currentTimeMillis())
@@ -1384,7 +1389,7 @@ object HotspotController {
                 linuxChanges.remove(link.id)
                 usbOps.remove(link.id)
                 _usbSwitching.update { it - link.id }
-                _usbErrors.update { it + (link.id to LinuxBoard.returnText(st)) }
+                _usbErrors.update { it + (link.id to LinuxBoard.returnText(st, change)) }
                 val back = LinuxBoard.afterReturn(link, change, st)
                 val candidate = c.copy(usbLinks = c.usbLinks.map { if (it.id == link.id) back else it })
                 // (A network made meanwhile may be in the way: then the card says what doesn't fit.)
@@ -1416,7 +1421,7 @@ object HotspotController {
         return rc32Op(link.id, "Switching the board to ${LinuxBoard.roleWord(LinuxBoard.roleFor(link))}... (it reconnects, a few seconds)") {
             val live = if (link.isPhoneRouter) emptyList() else engine.liveSubnets(except = _usb.value?.device(link.serial)?.iface)
             val taken = LinuxBoard.takenNets(_config.value, _usb.value, live, link.id)
-            val ch = LinuxBoard.setRole(link, { engine.usbConsole(link.serial, it) }, taken) { UsbOps.freeRc32Octet(_config.value, _usb.value, live) }
+            val ch = LinuxBoard.setRole(link, { engine.usbConsole(link.serial, it) }, taken) { own -> UsbOps.freeRc32Octet(_config.value, _usb.value, live, own) }
             linuxChanged(was, link, ch) ?: run {
                 val now = _config.value
                 if (now.usbLink(link.id)?.mode != link.mode) {

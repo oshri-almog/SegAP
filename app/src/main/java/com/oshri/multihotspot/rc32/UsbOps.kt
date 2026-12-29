@@ -80,12 +80,14 @@ object UsbOps {
      * After [old] was replaced by [new] in one save (the management server's config.put): the links whose RC32 must
      * be told their new addressing, as HotspotController.saveUsbLink does for one link. Phone-is-the-router links,
      * switched on, that were phone-is-the-router before, whose addressing changed and whose board is plugged in
-     * ([plugged], by serial).
+     * ([plugged], by serial). And new links whose board must be told its role ([needsRole]: LinuxBoard.needsRole; an RC32
+     * keeps the one it has).
      */
-    fun linksToSetUp(old: HotspotConfig, new: HotspotConfig, plugged: (String) -> Boolean): List<String> =
+    fun linksToSetUp(old: HotspotConfig, new: HotspotConfig, needsRole: (UsbLink) -> Boolean = { false }, plugged: (String) -> Boolean): List<String> =
         new.usbLinks.filter { l ->
             val o = old.usbLink(l.id)
-            l.enabled && l.isPhoneRouter && o?.isPhoneRouter == true && addressingChanged(o, l) && plugged(l.serial)
+            l.enabled && plugged(l.serial) &&
+                (if (o == null) needsRole(l) else l.isPhoneRouter && o.isPhoneRouter && addressingChanged(o, l))
         }.map { it.id }
 
     /**

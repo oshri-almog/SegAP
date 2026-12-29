@@ -94,24 +94,41 @@ object LinuxBoard {
     /**
      * Puts the board into the role [link] needs, over its [console] (one line, its answer): WAN with the link's static
      * address, or LAN. A board whose LAN would overlap one of [taken] (the phone's networks) gets the free one of
-     * [freeOctet] in the same step: that link couldn't come up, and the board would go back before anybody could move
-     * it. usb.wan_admin is never sent: the board always has a setting of its own.
+     * [freeOctet] (that isn't its present one, which it is given) in the same step: that link couldn't come up, and the
+     * board would go back before anybody could move it. usb.wan_admin is never sent: the board always has a setting of
+     * its own.
      */
-    suspend fun setRole(link: UsbLink, console: suspend (String) -> ConsoleReply, taken: List<Pair<Long, Int>>, freeOctet: () -> Int?): Change {
+    suspend fun setRole(
+        link: UsbLink, console: suspend (String) -> ConsoleReply, taken: List<Pair<Long, Int>>, freeOctet: (Pair<Long, Int>?) -> Int?,
+    ): Change {
         val st = status(console("status")).getOrElse { return Change(error = it.message) }
         refusal(st)?.let { return Change(error = it) }
-        if (link.isPhoneRouter) return change(console(UsbOps.modeCommand(link, UsbLinkMode.PHONE_ROUTER, sendWanAdmin = false)))
-        val lan = console("config").json?.optJSONObject("usb")?.optJSONObject("lan")
-            ?: return Change(error = "The board didn't send its settings over USB")
-        val ip = Ipv4.parse(lan.optString("ip", ""))
-        val prefix = maskPrefix(lan.optString("mask", "")) ?: 24
-        if (ip == null || taken.none { (a, p) -> Ipv4.overlaps(ip, prefix, a, p) }) {
+        val c = if (link.isPhoneRouter) change(console(UsbOps.modeCommand(link, UsbLinkMode.PHONE_ROUTER, sendWanAdmin = false)))
+            else setLan(link, st, console, taken, freeOctet)
+        if (c.error != null || c.reconnects || c.warning != null || inForce(st, link)) return c
+        // The board has these settings already, and its port doesn't work with them: nothing changed.
+        val now = if (st.usbMode != roleFor(link)) "stays ${roleWord(st.usbMode)}" else "doesn't have this link's addresses"
+        return Change(error = "The board saved it, but its USB port $now." + boardSays(st))
+    }
+
+    private suspend fun setLan(
+        link: UsbLink, st: Rc32Status, console: suspend (String) -> ConsoleReply, taken: List<Pair<Long, Int>>, freeOctet: (Pair<Long, Int>?) -> Int?,
+    ): Change {
+        val usb = console("config").json?.optJSONObject("usb")
+        val lan = usb?.optJSONObject("lan") ?: return Change(error = "The board didn't send its settings over USB")
+        val net = Ipv4.parse(lan.optString("ip", ""))?.let { it to (maskPrefix(lan.optString("mask", "")) ?: 24) }
+        // Set to LAN, but working as Off: something on the board has that network. Only another one helps.
+        val dead = usb.optString("mode", "") == "lan" && st.usbMode != "lan"
+        if (!dead && (net == null || taken.none { (a, p) -> Ipv4.overlaps(net.first, net.second, a, p) })) {
             return change(console(UsbOps.modeCommand(link, UsbLinkMode.RC32_ROUTER, sendWanAdmin = false)))
         }
-        val k = freeOctet() ?: return Change(error = NO_FREE_SUBNET)
+        val k = freeOctet(net) ?: return Change(error = NO_FREE_SUBNET)
         val o = JSONObject().put("usb", UsbOps.lanSubnet(k).put("mode", "lan"))
         return change(console("config set $o"), lanIp = "192.168.$k.1")
     }
+
+    /** What the board wants its owner to know, after another sentence; "" without. */
+    private fun boardSays(st: Rc32Status): String = st.usb.notice.takeIf { it.isNotBlank() }?.let { " The board says: $it" } ?: ""
 
     /** Moves the board's LAN to 192.168.[k].0/24. */
     suspend fun moveSubnet(k: Int, console: suspend (String) -> ConsoleReply): Change {
@@ -139,9 +156,21 @@ object LinuxBoard {
 
     // ------------------------------------------------------------------ its role and the link
 
-    /** The board's port is as [link] needs it: LAN, or WAN with the link's address. */
+    /** The board's port is as [link] needs it: LAN, or WAN with the link's addresses. */
+    fun inForce(st: Rc32Status, link: UsbLink): Boolean = st.usbMode == roleFor(link) && (!link.isPhoneRouter ||
+        (st.usb.ip == link.peerIp && (st.usb.gw.isBlank() || st.usb.gw == link.gateway) && (maskPrefix(st.usb.mask) ?: link.prefix) == link.prefix))
+
+    /** As [inForce], or WAN without an address: so it is for a moment after every change. */
     fun matches(st: Rc32Status, link: UsbLink): Boolean =
-        st.usbMode == roleFor(link) && (!link.isPhoneRouter || st.usb.ip.isBlank() || st.usb.ip == link.peerIp)
+        inForce(st, link) || (link.isPhoneRouter && st.usbMode == "wan" && st.usb.ip.isBlank())
+
+    /**
+     * The board of the new [link] has to be told its role; [st]: what it said last, if anything. In WAN always, unless its
+     * owner doesn't let the phone: it doesn't say which DNS servers it has, and one that waits for an address by DHCP would
+     * get none here.
+     */
+    fun needsRole(st: Rc32Status?, link: UsbLink): Boolean =
+        st == null || !inForce(st, link) || (link.isPhoneRouter && refusal(st) == null)
 
     /**
      * What it says of its role counts: while it makes its port anew it says Off, without the address it has in Off. (WAN
@@ -183,10 +212,16 @@ object LinuxBoard {
         return link.copy(mode = w.mode, gateway = w.gateway, prefix = w.prefix, peerIp = w.peerIp, dns1 = w.dns1, dns2 = w.dns2)
     }
 
-    /** Why the user sees the old role again. */
-    fun returnText(st: Rc32Status): String =
-        "The board went back to ${roleWord(st.usbMode)} by itself: the new link didn't come up in 90 seconds." +
-            (st.usb.notice.takeIf { it.isNotBlank() }?.let { " The board says: $it" } ?: "")
+    /** Why the user sees the old role or address again after [c]. The board says it best: it also goes back when the change fails. */
+    fun returnText(st: Rc32Status, c: RoleChange): String {
+        val to = when {
+            st.usbMode != roleFor(c.now) -> roleWord(st.usbMode)
+            c.now.isPhoneRouter -> "its old addresses"
+            else -> "its old subnet"
+        }
+        return "The board went back to $to by itself" +
+            (boardSays(st).takeIf { it.isNotEmpty() }?.let { ".$it" } ?: ": the new link didn't come up in 90 seconds.")
+    }
 
     // ------------------------------------------------------------------ its page's certificate
 

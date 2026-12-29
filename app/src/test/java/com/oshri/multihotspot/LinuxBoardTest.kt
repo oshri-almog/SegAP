@@ -23,6 +23,7 @@ import com.oshri.multihotspot.rc32.UsbOps
 import com.oshri.multihotspot.ui.UsbAction
 import com.oshri.multihotspot.ui.boardLine
 import com.oshri.multihotspot.ui.boardPageProblem
+import com.oshri.multihotspot.ui.boardStale
 import com.oshri.multihotspot.ui.boardWebAllowed
 import com.oshri.multihotspot.ui.deviceText
 import com.oshri.multihotspot.ui.linuxActionLabel
@@ -62,6 +63,8 @@ class LinuxBoardTest {
     /** What the board says in recorded conversation [name], the [n]th time it is asked for its status. */
     private fun said(name: String, n: Int = 0): Rc32Status =
         LinuxBoardTalk.read(name).filter { it.first == "status" }[n].let { LinuxBoard.status(reply(*it.second.toTypedArray())).getOrThrow() }
+
+    private fun noticed(st: Rc32Status, notice: String) = st.copy(usb = st.usb.copy(notice = notice))
 
     private fun net(cidr: String) = Ipv4.parseCidr(cidr)!!
 
@@ -136,6 +139,35 @@ class LinuxBoardTest {
         val (none, left) = change("off-to-lan-moved", lanLink, taken = listOf(net("192.168.0.0/16")), free = null)
         assertEquals(LinuxBoard.NO_FREE_SUBNET, none.error)
         assertTrue(left.typed.none { it.startsWith("config set") })
+    }
+
+    /** Set to LAN already, but its network is in use on the board, so the port works as Off: only another network helps. */
+    @Test fun lanThatDoesNotWorkGetsAnotherSubnet() {
+        val trouble = "LAN is off because its network is in use already: 192.168.180.0/24 on wlan0. Choose another address."
+        val off = LinuxBoardTalk.read("off").first().second.map { it.replace(""""internet":"none"""", """"internet":"none","notice":"$trouble"""") }
+        val config = listOf("""{"usb":{"mode":"lan","lan":{"ip":"192.168.180.1","mask":"255.255.255.0"}}}""")
+        val moved = """config set {"usb":{"mode":"lan","lan":{"ip":"192.168.170.1","mask":"255.255.255.0","dhcp_start":"192.168.170.100","dhcp_end":"192.168.170.199"}}}"""
+        val talk = LinuxBoardTalk("", listOf("status" to off, "config" to config, moved to listOf("OK saved, rebooting")))
+        var avoid: Pair<Long, Int>? = null
+        val r = runBlocking { LinuxBoard.setRole(lanLink, talk::console, emptyList()) { avoid = it; 170 } }
+        assertEquals(LinuxBoard.Change(reconnects = true, lanIp = "192.168.170.1"), r)
+        assertEquals("not the one that doesn't work", net("192.168.180.1/24"), avoid)
+        talk.assertDone()
+    }
+
+    /** "OK saved, applied" to what the board had stored already, while its port works otherwise: that is no success. */
+    @Test fun appliedButNotInForce() {
+        val wan = LinuxBoardTalk.read("lan-to-wan").first { it.first.startsWith("config set ") }.first
+        fun set(status: List<String>) = runBlocking {
+            LinuxBoard.setRole(wanLink, LinuxBoardTalk("", listOf("status" to status, wan to listOf("OK saved, applied")))::console, emptyList()) { 170 }
+        }
+        val off = LinuxBoardTalk.read("off").first().second
+        assertEquals("The board saved it, but its USB port stays Off.", set(off).error)
+        val noted = off.map { it.replace(""""internet":"none"""", """"internet":"none","notice":"The port works as Off: x."""") }
+        assertEquals("The board saved it, but its USB port stays Off. The board says: The port works as Off: x.", set(noted).error)
+        val blocked = LinuxBoardTalk.read("wan").first().second.map { it.replace(""""ip":"10.48.1.2"""", """"ip":""""") }
+        assertEquals("The board saved it, but its USB port doesn't have this link's addresses.", set(blocked).error)
+        assertEquals(LinuxBoard.Change(), set(LinuxBoardTalk.read("wan").first().second))
     }
 
     @Test fun lanToWan() {
@@ -226,8 +258,10 @@ class LinuxBoardTest {
         // Its link is again what it was; settings of the link that have nothing to do with the role stay.
         val edited = wanLink.copy(name = "Barn 2", internetSource = true)
         assertEquals(lanLink.copy(name = "Barn 2", internetSource = true), LinuxBoard.afterReturn(edited, c, back))
-        assertEquals("The board went back to LAN by itself: the new link didn't come up in 90 seconds.", LinuxBoard.returnText(back))
-        assertTrue(LinuxBoard.returnText(said("lan-stopped")).endsWith("The board says: No internet over USB while SegAP is stopped"))
+        assertEquals("The board went back to LAN by itself: the new link didn't come up in 90 seconds.", LinuxBoard.returnText(back, c))
+        // The board knows better why: the change itself can fail, and then it goes back at once.
+        val failed = noticed(back, "The change to WAN didn't work: the program x is missing.")
+        assertEquals("The board went back to LAN by itself. The board says: The change to WAN didn't work: the program x is missing.", LinuxBoard.returnText(failed, c))
         // Back to Off: there is no link for that; the card says it and offers to try again.
         val off = LinuxBoard.RoleChange(was = lanLink, now = lanLink, at = 0)
         assertEquals(Outcome.WENT_BACK, LinuxBoard.outcome(off, said("off"), 95_000, ready = false))
@@ -244,6 +278,47 @@ class LinuxBoardTest {
         val move = LinuxBoard.RoleChange(was = lanLink, now = lanLink, at = 0, lanIp = "192.168.170.1")
         assertEquals(Outcome.KEPT, LinuxBoard.outcome(move, said("move-subnet", 1), 30_000, ready = true))
         assertEquals(Outcome.WENT_BACK, LinuxBoard.outcome(move, said("move-subnet", 0), 95_000, ready = true))
+        // Its role was the same all the time.
+        assertEquals("The board went back to its old addresses by itself: the new link didn't come up in 90 seconds.", LinuxBoard.returnText(wan, c))
+        assertEquals("The board went back to its old subnet by itself: the new link didn't come up in 90 seconds.", LinuxBoard.returnText(said("move-subnet", 0), move))
+    }
+
+    /** Only the phone's address of a WAN link changed: the board's gateway, which it says, too. */
+    @Test fun theBoardsGatewayCounts() {
+        val new = wanLink.copy(gateway = "10.48.1.9")
+        val c = LinuxBoard.RoleChange(was = wanLink, now = new, at = 0)
+        val old = said("wan")
+        assertEquals(Outcome.WAITING, LinuxBoard.outcome(c, old, 1_000, ready = true))
+        assertEquals(Outcome.WENT_BACK, LinuxBoard.outcome(c, old, 95_000, ready = true))
+        assertEquals(wanLink, LinuxBoard.afterReturn(new, c, old))
+        assertEquals(Outcome.KEPT, LinuxBoard.outcome(c, old.copy(usb = old.usb.copy(gw = "10.48.1.9")), 8_000, ready = true))
+        assertFalse(LinuxBoard.matches(old, wanLink.copy(prefix = 28)))
+        // Edited while the board was unplugged: the link is up, but the board has no internet. The card says so.
+        val up = UsbLinkStatus("u1", "up", "usb0", "10.48.1.9", "10.48.1.2", 24, null, null, null)
+        line(new, old, up).let {
+            assertEquals("The board has other addresses than this link", it.text)
+            assertTrue(it.problem)
+            assertEquals(UsbAction.SET_UP, it.action)
+        }
+        assertFalse(line(wanLink, old, up.copy(ip = "10.48.1.1")).problem)
+    }
+
+    /** Which boards adding a link tells their role: in WAN also one that has it, but waits for an address by DHCP. */
+    @Test fun aNewLinksBoardIsToldItsRole() {
+        val wan = said("wan")
+        val dhcp = wan.copy(usb = wan.usb.copy(ip = "", mask = "", gw = ""))
+        assertTrue(LinuxBoard.matches(dhcp, wanLink)) // (so it is for a moment after a change, too)
+        assertTrue(LinuxBoard.needsRole(dhcp, wanLink))
+        assertTrue("its DNS servers aren't known", LinuxBoard.needsRole(wan, wanLink))
+        assertTrue(LinuxBoard.needsRole(said("lan"), wanLink))
+        assertTrue(LinuxBoard.needsRole(null, wanLink))
+        assertTrue(LinuxBoard.needsRole(null, lanLink))
+        assertTrue(LinuxBoard.needsRole(said("off"), lanLink))
+        assertFalse(LinuxBoard.needsRole(said("lan"), lanLink))
+        // A locked one that is as the link needs it can be added.
+        assertFalse(LinuxBoard.needsRole(said("locked"), lanLink))
+        assertFalse(LinuxBoard.needsRole(wan.copy(usb = wan.usb.copy(hostMaySwitch = false)), wanLink))
+        assertTrue(LinuxBoard.needsRole(said("locked"), wanLink))
     }
 
     // ------------------------------------------------------------------ which boards, and when they are asked
@@ -293,6 +368,8 @@ class LinuxBoardTest {
         assertEquals(1, due(600_000)); answer()
         assertEquals(0, due(602_000))
         assertEquals(1, due(604_000)); answer()
+        // Not while the app isn't on the screen.
+        assertEquals(0, LinuxBoards.due(u, 650_000, emptySet(), visible = false).size)
         LinuxBoards.release(serial)
         assertEquals(0, due(700_000))
         assertEquals(1, due(700_000, changing = setOf(serial))); answer()
@@ -319,6 +396,45 @@ class LinuxBoardTest {
         }
         assertEquals(3, asked)
         assertEquals("no", LinuxBoards.states.value[serial]!!.error)
+        // Another screen opened: no more questions by itself. The user asks: again.
+        LinuxBoards.hold(serial)
+        assertEquals(0, LinuxBoards.due(u, 700_000, emptySet()).size)
+        LinuxBoards.refresh(serial)
+        assertEquals(1, LinuxBoards.due(u, 700_000, emptySet()).size)
+    }
+
+    /** The Networks tab holds the plugged-in boards: what changes on one without a new plug-in shows there. */
+    @Test fun whatChangesOnTheBoardShowsWhileTheTabIsOpen() {
+        val u = status(device())
+        LinuxBoards.onUsbStatus(u, config)
+        LinuxBoards.hold(serial)
+        fun shown() = LinuxBoards.states.value[serial]?.now(device())
+        for (t in 0L..70_000L step 2_000) {
+            // SegAP on the board starts 20 s after its port; its owner locks it after 60 s.
+            val says = if (t < 20_000) said("lan-stopped") else if (t < 60_000) said("lan") else said("locked")
+            if (LinuxBoards.due(u, t, emptySet()).isNotEmpty()) LinuxBoards.heard(device(), Result.success(says), t)
+            if (t == 26_000L) assertEquals("on", shown()!!.usb.internet)
+            if (t == 66_000L) assertEquals(false, shown()!!.usb.hostMaySwitch)
+        }
+    }
+
+    @Test fun aBoardThatStoppedAnsweringIsShownAsSuch() {
+        val u = status(device())
+        LinuxBoards.onUsbStatus(u, config)
+        fun board() = LinuxBoards.states.value[serial]
+        assertNull(boardStale(device(), board()))
+        LinuxBoards.due(u, 0, emptySet())
+        LinuxBoards.heard(device(), Result.success(said("lan")), 0)
+        assertNull(boardStale(device(), board()))
+        LinuxBoards.due(u, 8_000, emptySet())
+        LinuxBoards.heard(device(), LinuxBoard.status(reply(*LinuxBoardTalk.read("login-prompt").first().second.toTypedArray())), 8_000)
+        assertNotNull(board()!!.now(device()))
+        assertEquals(
+            "The board's USB console shows a login prompt: SegAP on the board doesn't answer there. What is shown of the board is its last answer.",
+            boardStale(device(), board()),
+        )
+        // Plugged in anew, nothing is shown of it.
+        assertNull(boardStale(device("1-1.8"), board()))
     }
 
     // ------------------------------------------------------------------ not a HaLow unit
@@ -391,6 +507,19 @@ class LinuxBoardTest {
         }
         assertTrue(line(lanLink, null, state("absent", null), device(iface = null)).text.contains("no driver"))
         assertEquals("Not plugged in", line(lanLink, null, state("absent", null), null).text)
+        // In the right role by its own word: telling it again would change nothing.
+        line(lanLink, said("lan"), state("noaddr", "no_lease_wrong_mode")).let {
+            assertEquals("The board is in LAN but gives this phone no address. Unplug it and plug it in again.", it.text)
+            assertNull(it.action)
+        }
+        line(wanLink, said("wan"), state("up", "no_peer_wrong_mode")).let {
+            assertEquals("The board is in WAN but doesn't answer. Unplug it and plug it in again.", it.text)
+            assertNull(it.action)
+        }
+        line(wanLink, said("wan").let { it.copy(usb = it.usb.copy(ip = "")) }, state("up", "no_peer_wrong_mode")).let {
+            assertEquals("The board is in WAN, but without this link's address", it.text)
+            assertEquals(UsbAction.SET_UP, it.action)
+        }
         // Nothing to press on a board whose owner keeps the role to himself.
         assertNull(line(wanLink, said("locked"), state("up", "no_peer_wrong_mode")).action)
         // No RC32 words in any state.

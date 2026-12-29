@@ -74,7 +74,7 @@ object LinuxBoards {
     private const val RETRY_MS = 10_000L
     /** A board that has just reconnected may still say its old role. */
     private const val AGAIN_MS = 8_000L
-    /** While its screen is open, or a change of its role is under way. */
+    /** While a screen shows it, or a change of its role is under way. */
     private const val FAST_MS = 5_000L
     /** Status refreshes come every 2 s: a question due within this is asked now. */
     private const val SLACK_MS = 1_000L
@@ -133,8 +133,11 @@ object LinuxBoards {
     private val asks = mutableMapOf<String, Ask>()
     private val watched = mutableMapOf<String, Int>()
 
-    /** Board [serial]'s screen is open, until [release]. */
-    fun hold(serial: String) { watched[serial] = (watched[serial] ?: 0) + 1; refresh(serial) }
+    /** A screen shows board [serial], until [release]. One that gave no answer isn't asked more often for that. */
+    fun hold(serial: String) {
+        watched[serial] = (watched[serial] ?: 0) + 1
+        asks[serial]?.let { if (it.fails == 0) asks[serial] = it.copy(at = null) }
+    }
 
     fun release(serial: String) {
         val n = (watched[serial] ?: 0) - 1
@@ -160,12 +163,12 @@ object LinuxBoards {
 
     /**
      * The boards whose console is to be asked for its status now; each must be answered with [heard]. [changing]: serials
-     * whose role is being changed.
+     * whose role is being changed. [visible]: the app is on the screen (else nobody sees what [hold] is for).
      */
-    fun due(u: UsbStatus, now: Long, changing: Set<String>): List<UsbDevice> = u.devices.filter { d ->
+    fun due(u: UsbStatus, now: Long, changing: Set<String>, visible: Boolean = true): List<UsbDevice> = u.devices.filter { d ->
         if (!d.linux || d.tty == null) return@filter false
         val a = asks[d.serial]?.takeIf { it.plug == d.plug } ?: Ask(d.plug)
-        val yes = isDue(a, now, d.serial in watched || d.serial in changing)
+        val yes = isDue(a, now, (visible && d.serial in watched) || d.serial in changing)
         asks[d.serial] = if (yes) a.copy(at = now, busy = true) else a
         yes
     }

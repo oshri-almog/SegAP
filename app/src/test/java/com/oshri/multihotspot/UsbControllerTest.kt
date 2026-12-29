@@ -31,7 +31,7 @@ class UsbControllerTest {
         id = "u1", name = "Roof", serial = "2A5EA10DDDC4", mode = UsbLinkMode.PHONE_ROUTER,
         gateway = "10.48.1.1", prefix = 24, peerIp = "10.48.1.2", dns1 = "9.9.9.9", dns2 = "",
     )
-    private val rc32 = UsbLink(id = "u2", name = "Shed", serial = "2A84856A5E10", gateway = "10.48.2.1", peerIp = "10.48.2.2")
+    private val rc32 = UsbLink(id = "u2", name = "Shed", serial = "0E5EA1000009", gateway = "10.48.2.1", peerIp = "10.48.2.2")
 
     private val config = HotspotConfig(
         ssid = "Test", channel = 6, bssid = "02:00:00:00:00:01",
@@ -80,7 +80,7 @@ class UsbControllerTest {
 
     @Test fun linksComeFromTheSavedConfigAndNoLinkMeansNoFile() {
         val applied = config.copy(usbLinks = emptyList())
-        assertTrue(text(config, applied, running = true).contains("LINK u2 rc32 2A84856A5E10"))
+        assertTrue(text(config, applied, running = true).contains("LINK u2 rc32 0E5EA1000009"))
         val off = config.copy(usbLinks = config.usbLinks.map { it.copy(enabled = false) })
         assertNull(UsbOps.usbConfFor(off, config, true, 1))
         assertNull(UsbOps.usbConfFor(config.copy(usbLinks = emptyList()), null, false, 1))
@@ -269,8 +269,14 @@ class UsbControllerTest {
         assertEquals(emptyList<String>(), setUp(with(phone.copy(name = "Mast", internet = false))))
         // An RC32-is-the-router link's (pre-filled) addressing isn't written into its board; nor is a new link's.
         assertEquals(emptyList<String>(), setUp(with(rc32.copy(gateway = "10.48.7.1"))))
-        val added = phone.copy(id = "u3", serial = "2A84856A5E99", gateway = "10.48.5.1", peerIp = "10.48.5.2")
+        val added = phone.copy(id = "u3", serial = "0E5EA1000099", gateway = "10.48.5.1", peerIp = "10.48.5.2")
         assertEquals(emptyList<String>(), setUp(config.copy(usbLinks = config.usbLinks + added), plugged + added.serial))
+        // Except a new link's board that must be told its role (one that runs SegAP itself), if it is plugged in.
+        fun role(l: UsbLink, on: Set<String>) = UsbOps.linksToSetUp(config, config.copy(usbLinks = config.usbLinks + l), needsRole = { true }) { it in on }
+        assertEquals(listOf("u3"), role(added, plugged + added.serial))
+        assertEquals(listOf("u3"), role(added.copy(mode = UsbLinkMode.RC32_ROUTER), plugged + added.serial))
+        assertEquals(emptyList<String>(), role(added, plugged))
+        assertEquals(emptyList<String>(), role(added.copy(enabled = false), plugged + added.serial))
     }
 
     @Test fun aWholeConfigNeedsRootOnlyForWhatTheUsbPartOrABoardCarriesOut() {
@@ -280,7 +286,7 @@ class UsbControllerTest {
         assertTrue(needs(with(rc32.copy(enabled = false))))
         assertTrue(needs(with(phone.copy(peerIp = "10.48.1.9"))))
         assertTrue(needs(with(phone.copy(canReach = listOf("g1")))))
-        assertTrue(needs(config.copy(usbLinks = config.usbLinks + phone.copy(id = "u3", serial = "2A84856A5E99", gateway = "10.48.5.1", peerIp = "10.48.5.2"))))
+        assertTrue(needs(config.copy(usbLinks = config.usbLinks + phone.copy(id = "u3", serial = "0E5EA1000099", gateway = "10.48.5.1", peerIp = "10.48.5.2"))))
         assertTrue(needs(UsbOps.withoutLink(config, "u2")))
         assertTrue(needs(config.copy(groups = config.groups.map { if (it.id == "g2") it.copy(canReach = listOf("u1")) else it })))
         // Nothing of the links: the same config, a network's own settings, a link's name, the links' order.

@@ -143,8 +143,8 @@ fun LinuxLinkEditScreen(id: String, onDone: () -> Unit, onOpenPage: () -> Unit) 
         onDone()
     }
 
-    /** Runs a change of the board; its error shows below ([usbErrors]). */
-    fun run(change: suspend () -> String?) { scope.launch { change()?.let { e -> if (HotspotController.usbErrors.value[id] == null) showMessage(LinuxBoard.words(e)) } } }
+    /** Runs a change of the board; most errors show below ([usbErrors]). */
+    fun run(change: suspend () -> String?) { scope.launch { unshownError(id, change())?.let(showMessage) } }
 
     Scaffold(
         topBar = {
@@ -170,10 +170,11 @@ fun LinuxLinkEditScreen(id: String, onDone: () -> Unit, onOpenPage: () -> Unit) 
                 SectionLabel("Board")
                 if (st != null) BoardLines(st)
                 else (device?.let { boardSilence(it, board) } ?: ("Not plugged in." to false)).let { (text, problem) -> BoardHint(text, error = problem) }
+                if (switching == null) StaleBoard(device, board)
                 OutlinedButton(onClick = onOpenPage, enabled = pageProblem == null) { Text(OPEN_BOARD_PAGE) }
                 BoardHint(pageProblem ?: "Everything else of this board is set there. Sign in with the board's own password.")
 
-                SectionLabel("LAN or WAN", "$BOARD_LAN, and an address, like any device behind the board.\n\n$BOARD_WAN.\n\n$BOARD_RECONNECTS")
+                SectionLabel("LAN or WAN", "$BOARD_LAN.\n\n$BOARD_WAN.\n\n$BOARD_RECONNECTS")
                 if (locked) BoardHint(LinuxBoard.LOCKED)
                 else Column {
                     OptionRow(BOARD_LAN, !saved.isPhoneRouter, enabled = canChange) { if (saved.isPhoneRouter) askRole = UsbLinkMode.RC32_ROUTER }
@@ -187,7 +188,7 @@ fun LinuxLinkEditScreen(id: String, onDone: () -> Unit, onOpenPage: () -> Unit) 
                 else line.action?.let { a -> OutlinedButton(onClick = { run { runLinuxAction(saved, a) } }) { Text(linuxActionLabel(a)) } }
                 usbErrors[id]?.let { e ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                        Text(LinuxBoard.words(e), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                         TextButton(onClick = { HotspotController.clearUsbError(id) }) { Text("Dismiss") }
                     }
                 }
@@ -307,7 +308,7 @@ fun LinuxLinkEditScreen(id: String, onDone: () -> Unit, onOpenPage: () -> Unit) 
         val wan = mode == UsbLinkMode.PHONE_ROUTER
         BoardDialog(
             title = if (wan) "Switch the board to WAN?" else "Switch the board to LAN?",
-            text = (if (wan) "$BOARD_WAN, at the address ${saved.peerIp}." else "$BOARD_LAN and an address.") +
+            text = (if (wan) "$BOARD_WAN, at the address ${saved.peerIp}." else "$BOARD_LAN (\"Use as internet source for the hotspot\").") +
                 " $BOARD_RECONNECTS Other changes on this screen aren't saved by this: save them afterwards.",
             confirm = "Switch",
             onConfirm = { run { HotspotController.setUsbLinkDirection(id, mode) } },

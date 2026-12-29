@@ -47,6 +47,7 @@ import com.oshri.multihotspot.engine.UsbDevice
 import com.oshri.multihotspot.model.UsbLink
 import com.oshri.multihotspot.model.UsbLinkMode
 import com.oshri.multihotspot.rc32.LinuxBoard
+import com.oshri.multihotspot.rc32.LinuxBoardState
 import com.oshri.multihotspot.rc32.LinuxBoards
 import kotlinx.coroutines.launch
 
@@ -55,10 +56,32 @@ import kotlinx.coroutines.launch
  * one per board plugged in without a link. An RC32's cards are in UsbSection.kt.
  */
 
-/** Runs the fix a card or the link's editor offers for [link]'s board; its error lands in HotspotController.usbErrors. */
+/** Runs the fix a card or the link's editor offers for [link]'s board. */
 suspend fun runLinuxAction(link: UsbLink, action: UsbAction): String? = when (action) {
     UsbAction.MOVE_SUBNET -> HotspotController.moveRc32Subnet(link.id)
     else -> HotspotController.setUpRc32(link.id)
+}
+
+/**
+ * [error] of an operation on link [id]'s board, if the screen doesn't show it by itself: most land in
+ * HotspotController.usbErrors, but not one from before the board was asked (an older message may still be there).
+ */
+internal fun unshownError(id: String, error: String?): String? =
+    error?.takeIf { HotspotController.usbErrors.value[id] != it }?.let { LinuxBoard.words(it) }
+
+/** The board [d] stopped answering: what is shown of it is old. */
+@Composable
+internal fun StaleBoard(d: UsbDevice?, board: LinuxBoardState?) {
+    val text = boardStale(d, board) ?: return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+        AskAgain(d)
+    }
+}
+
+@Composable
+internal fun AskAgain(d: UsbDevice?) {
+    if (d != null) TextButton(onClick = { LinuxBoards.refresh(d.serial) }) { Text("Ask again") }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -67,7 +90,8 @@ internal fun LinuxLinkCard(v: UsbView, link: UsbLink, color: Color, onEdit: () -
     val scope = rememberCoroutineScope()
     val switching = v.switching[link.id]
     val board = v.boards[link.serial]
-    val st = board?.now(v.usb?.device(link.serial))
+    val device = v.usb?.device(link.serial)
+    val st = board?.now(device)
     val line = linuxLinkLine(link, v.usb, switching, board)
     val error = v.errors[link.id]
     val pageOpens = v.available && boardPageProblem(link, v.usb, st) == null
@@ -114,14 +138,19 @@ internal fun LinuxLinkCard(v: UsbView, link: UsbLink, color: Color, onEdit: () -
                     boardLine(st), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = dim,
                 )
                 if (line.action != null && switching == null && v.available) {
-                    OutlinedButton(onClick = { scope.launch { runLinuxAction(link, line.action) } }, modifier = Modifier.padding(top = 2.dp)) { Text(linuxActionLabel(line.action)) }
+                    OutlinedButton(
+                        onClick = { scope.launch { unshownError(link.id, runLinuxAction(link, line.action))?.let(onMessage) } },
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) { Text(linuxActionLabel(line.action)) }
                 }
-                val silence = v.usb?.device(link.serial)?.takeIf { st == null && switching == null }?.let { boardSilence(it, board) }
-                if (silence?.second == true) {
-                    Text(silence.first, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = dim)
+                val silence = device?.takeIf { st == null && switching == null }?.let { boardSilence(it, board) }
+                if (silence?.second == true) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(silence.first, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = dim.weight(1f))
+                    AskAgain(device)
                 }
+                if (switching == null) StaleBoard(device, board)
                 if (error != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    Text(LinuxBoard.words(error), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                     TextButton(onClick = { HotspotController.clearUsbError(link.id) }) { Text("Dismiss") }
                 }
                 FlowRow(dim.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -152,7 +181,7 @@ internal fun NewLinuxCard(v: UsbView, d: UsbDevice, onMessage: (String) -> Unit)
     fun add(mode: UsbLinkMode) = HotspotController.addUsbLink(d.serial, mode = mode).fold(
         onSuccess = { id ->
             val name = HotspotController.config.value.usbLink(id)?.name ?: "The board"
-            onMessage("$name added" + if (mode == UsbLinkMode.PHONE_ROUTER) " - it gets internet from this phone" else " - the phone gets an address from it")
+            onMessage("$name added" + if (mode == UsbLinkMode.PHONE_ROUTER) " - it gets internet from this phone" else " - it is the router of its link")
         },
         onFailure = { onMessage(LinuxBoard.words(it.message ?: "Couldn't add the board")) },
     )
@@ -173,12 +202,13 @@ internal fun NewLinuxCard(v: UsbView, d: UsbDevice, onMessage: (String) -> Unit)
                 else -> {
                     val (text, problem) = boardSilence(d, board)
                     Text(text, style = MaterialTheme.typography.bodySmall, color = if (problem) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (problem) TextButton(onClick = { LinuxBoards.refresh(d.serial) }) { Text("Ask again") }
+                    if (problem) AskAgain(d)
                 }
             }
+            StaleBoard(d, board)
             if (d.iface != null && st != null) {
                 if (locked) Text(LinuxBoard.LOCKED, style = MaterialTheme.typography.bodySmall)
-                else Text("$BOARD_LAN.\n$BOARD_WAN.\n$BOARD_RECONNECTS", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else Text("$BOARD_LAN.\n$BOARD_WAN.\n$BOARD_LAN_INTERNET\n$BOARD_RECONNECTS", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!locked || st.usbMode == "lan") FilledTonalButton(onClick = { add(UsbLinkMode.RC32_ROUTER) }) { Text("Add as LAN") }
                     if (!locked) FilledTonalButton(onClick = { add(UsbLinkMode.PHONE_ROUTER) }) { Text("Add as WAN") }

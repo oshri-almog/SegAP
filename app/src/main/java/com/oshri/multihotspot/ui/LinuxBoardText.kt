@@ -17,8 +17,12 @@ import java.net.URI
 const val OPEN_BOARD_PAGE = "Open the board's page"
 
 /** The two choices, from the phone's side. */
-const val BOARD_LAN = "LAN: the board gives this phone internet"
+const val BOARD_LAN = "LAN: the board is the router, and the hotspot can use its internet"
 const val BOARD_WAN = "WAN: this phone gives the board internet"
+
+/** Which internet the board gives in LAN, for somebody who expects it on the phone. */
+const val BOARD_LAN_INTERNET = "For LAN: the hotspot uses the board's internet when \"Use as internet source for the hotspot\" is on (Edit). " +
+    "The phone's own apps keep the phone's connection."
 
 /** What happens when the role changes. */
 const val BOARD_RECONNECTS = "The board reconnects (a few seconds). If the link doesn't come up in 90 seconds, the board goes back by itself."
@@ -52,9 +56,21 @@ fun linuxLinkLine(link: UsbLink, usb: UsbStatus?, switching: String?, board: Lin
             "The board's USB port is set to ${LinuxBoard.roleWord(st.usbMode)}, this link needs ${LinuxBoard.roleWord(want)}", problem = true, action = fix,
         ))
     }
+    // (Also when the link is up: it is, with only the phone's address changed, and the board has no internet.)
+    if (st != null && st.usbMode == want && !LinuxBoard.matches(st, link) && s?.state != "error") {
+        return said(UsbLinkLine("The board has other addresses than this link", problem = true, action = fix))
+    }
+    // In the right role by its own word, with an address: telling it again would change nothing.
+    val fits = st != null && LinuxBoard.inForce(st, link) && LinuxBoard.settled(st)
     return said(when (s?.reason) {
-        "no_peer_wrong_mode" -> UsbLinkLine("The board doesn't answer - its USB port isn't set to WAN, or it has another address", problem = true, action = fix)
-        "no_lease_wrong_mode" -> UsbLinkLine("No address from the board - its USB port isn't set to LAN", problem = true, action = fix)
+        "no_peer_wrong_mode" -> when {
+            fits -> UsbLinkLine("The board is in WAN but doesn't answer. Unplug it and plug it in again.", problem = true)
+            st?.usbMode == want -> UsbLinkLine("The board is in WAN, but without this link's address", problem = true, action = fix)
+            else -> UsbLinkLine("The board doesn't answer - its USB port isn't set to WAN, or it has another address", problem = true, action = fix)
+        }
+        "no_lease_wrong_mode" ->
+            if (fits) UsbLinkLine("The board is in LAN but gives this phone no address. Unplug it and plug it in again.", problem = true)
+            else UsbLinkLine("No address from the board - its USB port isn't set to LAN", problem = true, action = fix)
         else -> usbLinkLine(link, usb, null)
     })
 }
@@ -79,6 +95,10 @@ fun boardSilence(d: UsbDevice, board: LinuxBoardState?): Pair<String, Boolean> =
     d.tty == null -> "SegAP can't find the board's USB console: this phone's Android may have no driver for it (cdc_acm)" to true
     else -> "Asking the board..." to false
 }
+
+/** The board said something since it was plugged in, but doesn't answer any more: why, and that the rest is old. Else null. */
+fun boardStale(d: UsbDevice?, board: LinuxBoardState?): String? =
+    board?.takeIf { it.now(d) != null }?.error?.let { "${it.trimEnd('.')}. What is shown of the board is its last answer." }
 
 /** The board's address on the cable, if it has one. */
 fun boardAddress(st: Rc32Status): String? = st.usb.ip.takeIf { it.isNotBlank() && it != "0.0.0.0" }

@@ -221,17 +221,31 @@ class LinuxBoardEngineTest {
             printf 'APP 10234\nNETS -\nLINK u1 $mode $serial 10.48.1.1 24 10.48.1.0/24 10.48.1.2 0 0 0 0 - - -\n' > ${'$'}UST/cfg/usb.conf
             ip() { echo "ip ${'$'}*"; case "${'$'}*" in *" del"*) return 1 ;; esac; }
             ipt() { echo "iptables ${'$'}*"; case "${'$'}*" in *"-D "*) return 1 ;; esac; }; IPT=ipt
-            usb_busybox() { return 1; }
-            usb_pass; echo SECOND; usb_pass
+            usb_busybox() { echo dhcp; }
+            dhcp() { echo "CLIENT ${'$'}*" >> ${'$'}UST/dhcp.log; }
+            look() { wait; sed 's/^/STATE /' ${'$'}UST/link.u1; cat ${'$'}UST/dhcp.log; }
+            usb_pass; look; echo SECOND; usb_pass; look
             """,
-        ).split("SECOND").also { sh("rm -rf ${'$'}SYS ${'$'}UST/applied.* ${'$'}UST/link.* ${'$'}UST/devs*") }
+        ).split("SECOND").also { sh("rm -rf ${'$'}SYS ${'$'}UST/applied.* ${'$'}UST/link.* ${'$'}UST/devs* ${'$'}UST/dhcp.log") }
         val (first, second) = pass("eth7", "rc32")
         val down = first.indexOf("ip link set eth7 down")
         assertTrue(first, down > first.indexOf("iptables -I OUTPUT 1 -j mu_OUT_n") && first.contains("iptables -I OUTPUT 1 -j mu_OUT_n"))
         assertTrue(first.indexOf("ip link set eth7 up", down) > down)
         assertFalse(second, second.contains("eth7 down"))
+        // The routes of a lease that came before it went down would be gone: the DHCP client starts after that.
+        assertTrue(first, first.contains("STATE starting eth7 31 ") && !first.contains("CLIENT"))
+        assertTrue(second, second.contains("CLIENT udhcpc -i eth7 "))
+        assertTrue(pass("usb0", "rc32")[0].contains("CLIENT udhcpc -i usb0 "))
         assertFalse(pass("usb0", "rc32")[0].contains("usb0 down"))
         assertFalse(pass("eth7", "phone")[0].contains("eth7 down"))
+    }
+
+    /** A board that leaves right before its console is opened: nothing makes a plain file in the place of its device. */
+    @Test fun theConsoleIsNeverCreated() {
+        val body = File("src/main/assets/mh_engine.sh").readText().replace("\r", "").substringAfter("\nusb_console() {").substringBefore("\n}\n")
+        assertTrue(body.contains("3</dev/\$co_t 4>/proc/self/fd/3"))
+        assertFalse(body.contains("<>/dev/"))
+        assertTrue(body.contains("[ -c \"\$2\" ] && printf"))
     }
 
     @Test fun otherAppsReachTheBoardButNotTheInternetThroughIt() {

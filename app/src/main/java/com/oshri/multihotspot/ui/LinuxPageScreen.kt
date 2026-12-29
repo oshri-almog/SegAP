@@ -78,6 +78,13 @@ fun LinuxPageScreen(linkId: String, onDone: () -> Unit) {
         return
     }
     val linkUp = address() == peer
+    // The board may have closed its page over USB: asked again while this is open, in case its owner opens it.
+    val boards by LinuxBoards.states.collectAsStateWithLifecycle()
+    val closed = if (linkUp) boardPageProblem(link, usb, boards[link.serial]?.now(usb?.device(link.serial))) else null
+    DisposableEffect(link.serial) {
+        LinuxBoards.hold(link.serial)
+        onDispose { LinuxBoards.release(link.serial) }
+    }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var title by remember { mutableStateOf(link.name) }
@@ -153,7 +160,7 @@ fun LinuxPageScreen(linkId: String, onDone: () -> Unit) {
             TopAppBar(
                 title = { Text(title, maxLines = 1) },
                 navigationIcon = { IconButton(onClick = onDone) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close") } },
-                actions = { IconButton(onClick = { problem = null; webView?.reload() }, enabled = linkUp) { Icon(Icons.Default.Refresh, contentDescription = "Reload") } },
+                actions = { IconButton(onClick = { problem = null; webView?.reload() }, enabled = linkUp && closed == null) { Icon(Icons.Default.Refresh, contentDescription = "Reload") } },
             )
         },
     ) { padding ->
@@ -165,6 +172,10 @@ fun LinuxPageScreen(linkId: String, onDone: () -> Unit) {
                     "The page closed when the USB link went down (unplugged, or the board is reconnecting). It opens again when the link is back.",
                     error = false,
                 )
+                return@Column
+            }
+            if (closed != null) {
+                MessageCard("The board's page is closed here", closed, error = false)
                 return@Column
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())

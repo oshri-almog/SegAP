@@ -4179,7 +4179,11 @@ usb_link_pass() {
     usb_if_prepare $lp_id $lp_x $lp_ix
     lp_since=$U_NOW
     echo "$ln_mode $lp_x $lp_ix $lp_since - -" > $UST/applied.$lp_id
-    [ "$d_pid" = 0104 ] && [ "$ln_mode" = rc32 ] && case "$lp_x" in eth*) U_AGAIN="$U_AGAIN $lp_x:$lp_id" ;; esac
+    if [ "$d_pid" = 0104 ] && [ "$ln_mode" = rc32 ]; then
+      # Such an interface goes down once more in this pass (usb_pass, U_AGAIN), which would take the routes of a lease
+      # with it: the DHCP client starts in the next one.
+      case "$lp_x" in eth*) U_AGAIN="$U_AGAIN $lp_x"; usb_state $lp_id starting $lp_x $lp_ix - - - - - -; return 0 ;; esac
+    fi
   fi
   if [ "$ln_mode" = phone ]; then usb_phone_pass; else usb_rc32_pass; fi
 }
@@ -4827,10 +4831,7 @@ usb_pass() {
   # A SegAP board in LAN is an Ethernet network with internet to Android too, which may have made it the phone's own
   # connection, in the place of Wi-Fi or mobile data, before the firewall knew the interface. It looks at it anew now, and
   # finds no internet there (usb_fw_out).
-  for ps_a in $U_AGAIN; do
-    ip link set ${ps_a%%:*} down; ip link set ${ps_a%%:*} up
-    rm -f $UST/rkey.${ps_a##*:}   # (its routes went with it)
-  done
+  for ps_a in $U_AGAIN; do ip link set $ps_a down; ip link set $ps_a up; done
   for ps_id in $U_GONE; do usb_relink $ps_id; done
   ps_old=$(cat $UST/inet 2>/dev/null)
   if [ "$U_INET" != "$ps_old
@@ -4972,7 +4973,9 @@ usb_console() {
   if [ -n "$co_p" ]; then
     # Before it is opened to stay open: until then the port echoes, and a login prompt would get its own words typed.
     stty -F /dev/$co_t 115200 raw -echo 2>/dev/null
-    usb_linux_console "$co_s" "$co_t" "$co_p" "$2" 3<>/dev/$co_t 4>&3 || exit 1
+    # Only ever opened to read by its name: if the board has just left, writing (or "<>") would make a plain file of that
+    # name, and the board's console could not come back.
+    usb_linux_console "$co_s" "$co_t" "$co_p" "$2" 3</dev/$co_t 4>/proc/self/fd/3 || exit 1
     return 0
   fi
   co_tty=/dev/$co_t
@@ -4985,7 +4988,8 @@ usb_console() {
   co_r=$!
   # The leading newline ends any partial line an interrupted write left in the firmware's buffer (it ignores
   # empty lines). printf, not echo: JSON may hold backslashes.
-  timeout 2 sh -c 'printf "\n%s\n" "$1" > "$2"' _ "$2" "$co_tty"
+  # (-c: a board that has just left must not leave a plain file of that name.)
+  timeout 2 sh -c '[ -c "$2" ] && printf "\n%s\n" "$1" > "$2"' _ "$2" "$co_tty"
   wait $co_r
   echo "CONSOLE_BEGIN"
   cat $co_out 2>/dev/null

@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +86,12 @@ fun NetworksTab(
     val rc32 by Rc32Manager.states.collectAsStateWithLifecycle()
     val linux by LinuxBoards.known.collectAsStateWithLifecycle()
     val boards by LinuxBoards.states.collectAsStateWithLifecycle()
+    // What a board says of itself changes without a new plug-in (its internet, whether the phone may switch it).
+    val boardsHere = usb?.devices.orEmpty().filter { it.linux }.map { it.serial }.toSet()
+    DisposableEffect(boardsHere) {
+        boardsHere.forEach(LinuxBoards::hold)
+        onDispose { boardsHere.forEach(LinuxBoards::release) }
+    }
     val showMessage = LocalShowMessage.current
     var qrFor by remember { mutableStateOf<Group?>(null) }
     val caps = capabilities()
