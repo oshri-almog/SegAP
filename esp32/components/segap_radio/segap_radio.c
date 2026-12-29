@@ -1,0 +1,106 @@
+#include "segap_radio.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_heap_caps.h"
+#include "esp_hosted.h"
+#include "esp_log.h"
+#include "esp_partition.h"
+#include "esp_timer.h"
+#include "mbedtls/sha256.h"
+#include "nvs.h"
+
+static const char *TAG = "radio";
+
+// The partition: this header, then at 4096 the image. Written by tools/mkradio.py.
+typedef struct __attribute__((packed)) {
+    char magic[8];              // "SGRADIO1"
+    uint32_t size, chip;        // chip: esp_chip_id_t of the image, 13 = ESP32-C6
+    uint8_t sha256[32];
+    char version[20];
+} radio_hdr_t;
+#define IMAGE_AT 4096
+#define CHUNK 1400
+
+static bool image_ok(const esp_partition_t *p, const radio_hdr_t *h, uint8_t *buf, char *err, size_t en) {
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    esp_err_t e = ESP_OK;
+    for (uint32_t at = 0; at < h->size && e == ESP_OK; at += CHUNK) {
+        uint32_t n = h->size - at < CHUNK ? h->size - at : CHUNK;
+        e = esp_partition_read(p, IMAGE_AT + at, buf, n);
+        if (e == ESP_OK && at == 0 && (buf[0] != 0xE9 || (uint32_t)(buf[12] | buf[13] << 8) != h->chip)) e = ESP_ERR_INVALID_ARG;
+        if (e == ESP_OK) mbedtls_sha256_update(&c, buf, n);
+    }
+    uint8_t d[32];
+    mbedtls_sha256_finish(&c, d);
+    mbedtls_sha256_free(&c);
+    if (e != ESP_OK) snprintf(err, en, "stored image: %s", esp_err_to_name(e));
+    else if (memcmp(d, h->sha256, 32)) snprintf(err, en, "stored image is damaged");
+    else return true;
+    return false;
+}
+
+static esp_err_t send_image(const esp_partition_t *p, const radio_hdr_t *h, uint8_t *buf) {
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t e = esp_hosted_slave_ota_begin();
+    ESP_LOGI(TAG, "update to %s: begin %s after %lld ms", h->version, esp_err_to_name(e), (esp_timer_get_time() - t0) / 1000);
+    for (uint32_t at = 0, tenth = 1; at < h->size && e == ESP_OK; at += CHUNK) {
+        uint32_t n = h->size - at < CHUNK ? h->size - at : CHUNK;
+        e = esp_partition_read(p, IMAGE_AT + at, buf, n);
+        if (e == ESP_OK) e = esp_hosted_slave_ota_write(buf, n);
+        if (e != ESP_OK) ESP_LOGE(TAG, "update stopped at %lu of %lu bytes: %s", (unsigned long)at, (unsigned long)h->size, esp_err_to_name(e));
+        else if (at + n >= h->size / 10 * tenth) { ESP_LOGI(TAG, "%lu0 %%", (unsigned long)tenth); tenth++; }
+    }
+    if (e != ESP_OK) return e;
+    e = esp_hosted_slave_ota_end();
+    ESP_LOGI(TAG, "update: end %s after %lld ms", esp_err_to_name(e), (esp_timer_get_time() - t0) / 1000);
+    return e;
+}
+
+segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
+    memset(info, 0, sizeof *info);
+    int r = esp_hosted_connect_to_slave();
+    if (r != ESP_OK) {
+        snprintf(info->error, sizeof info->error, "the radio does not answer (%s)", esp_err_to_name(r));
+        return SEGAP_RADIO_DEAD;
+    }
+    esp_hosted_coprocessor_fwver_t v = { 0 };
+    bool known = esp_hosted_get_coprocessor_fwversion(&v) == ESP_OK;    // firmware before about 1.0 doesn't tell
+    if (known) snprintf(info->running, sizeof info->running, "%lu.%lu.%lu", (unsigned long)v.major1, (unsigned long)v.minor1, (unsigned long)v.patch1);
+    else strcpy(info->running, "unknown");
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "radiofw");
+    radio_hdr_t h;
+    if (!p || esp_partition_read(p, 0, &h, sizeof h) != ESP_OK || memcmp(h.magic, "SGRADIO1", 8) || h.size < 65536 || h.size > p->size - IMAGE_AT) return SEGAP_RADIO_OK;
+    h.version[sizeof h.version - 1] = 0;
+    strlcpy(info->stored, h.version, sizeof info->stored);
+    if (!strcmp(info->running, info->stored)) return SEGAP_RADIO_OK;
+
+    // a count per image, written before the attempt: a radio that takes the image but never comes back must not loop
+    struct { uint8_t sha[8]; uint32_t n; } tried = { 0 };
+    size_t len = sizeof tried;
+    nvs_handle_t nv;
+    segap_radio_result_t res = SEGAP_RADIO_UPDATE_FAILED;
+    uint8_t *buf = heap_caps_malloc(CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf || nvs_open("segap_radio", NVS_READWRITE, &nv) != ESP_OK) {
+        strcpy(info->error, "no memory or storage for the update");
+        free(buf);
+        return res;
+    }
+    if (nvs_get_blob(nv, "tried", &tried, &len) != ESP_OK || memcmp(tried.sha, h.sha256, 8)) { memcpy(tried.sha, h.sha256, 8); tried.n = 0; }
+    if (tried.n >= 3) {
+        snprintf(info->error, sizeof info->error, "update to %s given up after 3 tries", h.version);
+    } else if (image_ok(p, &h, buf, info->error, sizeof info->error)) {
+        tried.n++;
+        nvs_set_blob(nv, "tried", &tried, sizeof tried);
+        nvs_commit(nv);
+        esp_err_t e = send_image(p, &h, buf);
+        if (e == ESP_OK && known && (v.major1 > 2 || (v.major1 == 2 && v.minor1 >= 6))) e = esp_hosted_slave_ota_activate();   // older ones switch at the end
+        if (e == ESP_OK) res = SEGAP_RADIO_UPDATED;
+        else snprintf(info->error, sizeof info->error, "update to %s: %s", h.version, esp_err_to_name(e));
+    }
+    nvs_close(nv);
+    free(buf);
+    return res;
+}
