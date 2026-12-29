@@ -20,8 +20,8 @@ import (
 // Options are the facts of the device a plan is made for.
 type Options struct {
 	Platform platform.Settings
-	Radios   []platform.Radio
-	GuiPort  int // the web GUI's port, closed to SegAP's networks (0: platform.GuiPort)
+	Radios   []platform.Radio // facts.RadiosIn with Platform.Country: a new country changes the channels
+	GuiPort  int              // the web GUI's port, closed to SegAP's networks (0: platform.GuiPort)
 
 	// SshPorts are sshd's ports, closed to SegAP's networks as well (none: 22).
 	SshPorts []int
