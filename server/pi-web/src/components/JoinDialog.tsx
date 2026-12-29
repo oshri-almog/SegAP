@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { errorText, rpc } from "../api";
 import { useDraft } from "../draft";
 import { joinCode } from "../lib/networks";
+import { useSession } from "../session";
 import { useStatus } from "../status";
 import { Failed } from "./parts";
 
@@ -72,9 +73,11 @@ function Secret({ id }: { id: string }) {
 }
 
 export function JoinDialog({ network, onClose }: { network: { id: string; name: string } | null; onClose: () => void }) {
+  // not under the login either, when the session ends while it is open
+  const loggedIn = useSession().session.state === "ok";
   return (
     <Modal opened={network !== null} onClose={onClose} title={network ? `Join ${network.name}` : ""} centered keepMounted={false} zIndex={300}>
-      {network && <Secret id={network.id} />}
+      {network && loggedIn && <Secret id={network.id} />}
     </Modal>
   );
 }

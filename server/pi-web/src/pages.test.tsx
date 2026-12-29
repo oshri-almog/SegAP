@@ -146,6 +146,11 @@ describe("the pages", { timeout: 120_000 }, () => {
     await h.open("normal", "networks");
     await press("Password and QR code of Field");
     expect(await screen.findByText(/^This network is switched off/)).toBeTruthy();
+    // and the password is gone when the login ends
+    expect(screen.getByTestId("password").textContent).toBe("field-mock-1234");
+    h.pi.endSession();
+    await screen.findByText("Log in again");
+    await waitFor(() => expect(document.body.textContent).not.toContain("field-mock-1234"));
   });
 
   it("gives a paused network other addresses", async () => {
