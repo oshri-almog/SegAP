@@ -1,0 +1,174 @@
+#!/bin/sh
+# Installs a new version of SegAP's Debian package, and the old version's package again if the new one doesn't work.
+# segapd puts this file and the plan in place and starts it as segap-upgrade.service: stopping segapd doesn't end it.
+#
+# It can be killed at any point, also by a power cut. The unit then starts it again (after a power cut: at the next boot)
+# and it goes on by what <work>/phase says:
+#
+#   (none)      nothing was changed yet: it begins
+#   installing  dpkg may have been in the middle: the old version comes back
+#   checking    the new version is installed: it is checked again
+#   returning   the old version was being put back: once more
+#   done        only the tidying up is left
+#
+# The plan (written by debup.go, which checked every value): from, to, new and kept (the two packages), newsum and keptsum
+# (their SHA-256), active (1: the service ran). Progress: <work>/log. The outcome: <work>/result.json, in the format of the
+# routers' upgrade. <work>/pid names this process while it runs; segapd puts its own mark there before.
+set -u
+W=${SEGAP_WORK:-/var/lib/segap-root/upgrade}
+ETC=${SEGAP_ETC:-/etc/segap}
+BIN=${SEGAP_BIN:-/usr/sbin/segapd}
+PROC=${SEGAP_PROC:-/proc}
+WAIT=${SEGAP_WAIT:-60}     # seconds the new version has to work
+STEADY=${SEGAP_STEADY:-10} # seconds the same segapd must answer
+PAUSE=${SEGAP_PAUSE:-10}   # seconds between two tries to put the old one back
+LOCK=${SEGAP_LOCK:-300}    # seconds to wait for another apt or dpkg
+# A reboot waits for what runs (TimeoutStopSec=). Not '': the children would inherit that.
+trap : TERM HUP INT
+
+log() {
+	echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$W/log"
+	echo "$*"
+}
+# put <name> <text>: replaces a file of <work> so that a power cut leaves the old or the new one.
+put() {
+	printf '%s\n' "$2" > "$W/$1.tmp" && sync "$W/$1.tmp" && mv "$W/$1.tmp" "$W/$1" && sync "$W"
+}
+get() { sed -n "s/^$1=//p" "$W/plan" | head -n 1; }
+sum() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# up: seconds since boot. The clock can jump: a Raspberry Pi has none of its own.
+up() { cut -d. -f1 /proc/uptime; }
+
+# installed: the version that is installed completely, "" if none is.
+installed() { dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap 2>/dev/null | sed -n 's/^ii *//p'; }
+# whole: the installed package's files are all there and unchanged.
+whole() { [ -z "$(dpkg --verify segap 2>&1)" ]; }
+state() { systemctl show -P ActiveState segap.service 2>/dev/null; }
+
+# answers <pid>: segapd runs from the installed program and its local API answers.
+answers() {
+	[ "$(state)" = active ] || return 1
+	[ "$(readlink "$PROC/$1/exe" 2>/dev/null)" = "$BIN" ] || return 1 # "... (deleted)": still the old program
+	timeout -k 2 10 "$BIN" ctl ping >/dev/null 2>&1
+}
+
+# works <version>: it is installed, and its segapd begins to answer within $WAIT seconds and does so for $STEADY seconds
+# without a restart. Else $why says what is wrong.
+works() {
+	why=
+	[ "$(installed)" = "$1" ] || { why="it isn't installed completely"; return 1; }
+	says=$(timeout -k 2 10 "$BIN" version 2>/dev/null)
+	[ "$says" = "$1" ] || { why="its program says it is version ${says:-(nothing)}"; return 1; }
+	[ "$ACTIVE" = 1 ] || return 0
+	begin=$(up) last='' since=0
+	while :; do
+		now=$(up)
+		pid=$(systemctl show -P MainPID segap.service 2>/dev/null)
+		if answers "$pid"; then
+			[ "$pid" = "$last" ] || { last=$pid since=$now; }
+			[ $((now - since)) -lt "$STEADY" ] || return 0
+		else
+			last=
+		fi
+		# One that began just before the end may go on.
+		[ $((now - begin)) -lt "$WAIT" ] || [ -n "$last" ] || break
+		[ $((now - begin)) -lt $((WAIT + STEADY)) ] || break
+		sleep 1
+	done
+	why="its service didn't work within $WAIT seconds (it is $(state))"
+	return 1
+}
+
+# tidy: what an ended upgrade leaves behind. The package of the version that is installed now stays, for the next time.
+# The plan goes last: without it nothing goes on.
+tidy() {
+	if [ -f "$NEW" ] && [ "$(installed)" = "$TO" ] && grep -q '"ok":true' "$W/result.json"; then
+		cache=${KEPT%/*}
+		if cp "$NEW" "$cache/new.tmp" && sync "$cache/new.tmp" && mv "$cache/new.tmp" "$cache/${NEW##*/}" && sync "$cache"; then
+			for f in "$cache"/segap_*.deb; do
+				[ "$f" = "$cache/${NEW##*/}" ] || rm -f "$f"
+			done
+		else
+			log "can't keep the package of SegAP $TO: it will be downloaded for the next upgrade"
+			rm -f "$cache/new.tmp"
+		fi
+	fi
+	rm -rf "${W:?}/dl"
+	rm -f "${W:?}/etc.sum" "${W:?}/pid" "${W:?}/plan"
+	sync "$W"
+	rm -f "${W:?}/phase"
+	exit 0
+}
+
+# finish <ok> <rolledBack> <message>
+finish() {
+	running=false same=true was=false
+	[ "$(state)" = active ] && running=true
+	[ "$ACTIVE" = 1 ] && was=true
+	[ ! -s "$W/etc.sum" ] || sha256sum --status -c "$W/etc.sum" 2>/dev/null || same=false
+	log "$3"
+	msg=$(printf '%s' "$3" | tr -d '\000-\037' | sed 's/["\\]/\\&/g')
+	put result.json "$(printf '{"ok":%s,"from":"%s","to":"%s","installed":"%s","rolledBack":%s,"wasRunning":%s,"running":%s,"restartedTailscale":null,"etcKept":%s,"kept":"%s","log":"%s","message":"%s"}' \
+		"$1" "$FROM" "$TO" "$(installed)" "$2" "$was" "$running" "$same" "$KEPT" "$W/log" "$msg")"
+	put phase "done"
+	tidy
+}
+
+# back <why>: the old version again.
+back() {
+	put phase returning
+	log "SegAP $TO: $1. Going back to SegAP $FROM"
+	try=0
+	until [ "$(installed)" = "$FROM" ] && whole; do
+		# More than one try: the card may have been full, or another program uses dpkg.
+		[ $try -lt 5 ] || finish false false "SegAP $TO doesn't work ($1), and SegAP $FROM could not be put back. Do it by hand: sudo apt install --reinstall --allow-downgrades $KEPT"
+		if [ $try -gt 0 ]; then
+			sleep "$PAUSE"
+			dpkg --configure -a --force-confold < /dev/null >> "$W/log" 2>&1
+		fi
+		try=$((try + 1))
+		dpkg --install --force-confold "$KEPT" < /dev/null >> "$W/log" 2>&1
+	done
+	if [ "$ACTIVE" = 1 ]; then
+		# The package's script leaves a service off that it found off, and the new version's may have given up.
+		systemctl reset-failed segap.service >/dev/null 2>&1
+		systemctl start segap.service >> "$W/log" 2>&1
+	fi
+	if works "$FROM"; then
+		finish false true "SegAP $TO was not kept ($1): SegAP $FROM is back"
+	fi
+	finish false true "SegAP $TO was not kept ($1): SegAP $FROM is installed again, but $why"
+}
+
+check() {
+	works "$TO" || back "$why"
+	finish true false "SegAP $FROM -> $TO: done"
+}
+
+echo $$ > "$W/pid"
+if [ ! -f "$W/plan" ]; then
+	rm -f "${W:?}/pid"
+	exit 0
+fi
+FROM=$(get from) TO=$(get to) NEW=$(get new) KEPT=$(get kept) ACTIVE=$(get active)
+
+case "$(cat "$W/phase" 2>/dev/null)" in
+installing | returning) back "the upgrade was interrupted" ;;
+checking) check ;;
+"done") tidy ;;
+esac
+
+log "SegAP $FROM -> $TO"
+# Both packages once more: a power cut may have damaged them since they were checked.
+[ "$(sum "$NEW")" = "$(get newsum)" ] || finish false false "The package of SegAP $TO is damaged: nothing was changed. Try again"
+[ "$(sum "$KEPT")" = "$(get keptsum)" ] || finish false false "The package of SegAP $FROM is damaged: nothing was changed. Try again"
+for f in config.json mgmt.json platform.json; do
+	[ ! -f "$ETC/$f" ] || sha256sum "$ETC/$f"
+done > "$W/etc.sum"
+put phase installing || finish false false "Can't write in $W (is the card full?): nothing was changed"
+if ! apt-get install -y --no-install-recommends -o "DPkg::Lock::Timeout=$LOCK" -o APT::Sandbox::User=root \
+	-o Dpkg::Options::=--force-confold "$NEW" < /dev/null >> "$W/log" 2>&1; then
+	back "it could not be installed ($(grep -E '^(E|dpkg): ' "$W/log" | tail -n 1))"
+fi
+put phase checking
+check
