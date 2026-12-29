@@ -163,7 +163,7 @@ func TestConflicts(t *testing.T) {
 	}{
 		"nothing":   {func(b *box) {}, ""},
 		"firewalld": {func(b *box) { b.active = "active\ninactive\ninactive\n" }, "firewalld"},
-		"networkd":  {func(b *box) { b.active = "inactive\nactive\ninactive\n" }, "systemd-networkd"},
+		"networkd":  {func(b *box) { b.active = "inactive\nactive\ninactive\nactive\n" }, "NetworkManager and systemd-networkd at the same time"},
 		"hostapd":   {func(b *box) { b.active = "inactive\ninactive\nactive\n" }, "hostapd.service"},
 		"raspap":    {func(b *box) { b.Files["/etc/raspap/raspap.php"] = nil }, "RaspAP"},
 		"hotspot":   {func(b *box) { b.iwDev = "phy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\ttype AP\n" }, "wlan0"},

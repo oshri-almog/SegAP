@@ -27,6 +27,7 @@ const (
 	KindSegap     Kind = "segap"     // SegAP's bridges, access points and Tailscale links
 	KindContainer Kind = "container" // Docker's and other containers', virtual machines'
 	KindTailscale Kind = "tailscale" // the device's own Tailscale
+	KindUsbPort   Kind = "usbport"   // the device's own USB port, on which it is a network card for a computer or a phone
 	KindLoopback  Kind = "loopback"
 	KindOther     Kind = "other"
 )
@@ -50,6 +51,7 @@ type Link struct {
 	Gateway  string
 	Metric   int
 	half     bool // the default route is a VPN's pair of halves, which goes before any other
+	order    int  // its place among the routes: of two with the same metric the kernel takes the first
 }
 
 // ipLink is an entry of `ip -j -d addr show`.
@@ -138,6 +140,9 @@ func segapName(n string) bool {
 	return ok && num != "" && strings.Trim(num, "0123456789") == ""
 }
 
+// usbPort begins the name of the USB port's interface (usbotg0).
+const usbPort = "usbotg"
+
 // containerRe are the bridges and ports of Docker, Podman, Kubernetes, LXC, LXD/Incus and libvirt.
 var containerRe = regexp.MustCompile(`^(docker[0-9]+|docker_gwbridge|br-[0-9a-f]{12}|podman[0-9]+|cni[0-9]+|cni-.+|flannel.+|cali.+|` +
 	`lxcbr[0-9]+|lxdbr[0-9]+|incusbr[0-9]+|virbr[0-9]+(-nic)?|vnet[0-9]+|veth.*)$`)
@@ -155,6 +160,8 @@ func (l *ipLink) kind(s system.System) Kind {
 		return KindTailscale
 	case info == "wireguard" || info == "tun" || l.LinkType == "ppp":
 		return KindVPN
+	case strings.HasPrefix(l.Ifname, usbPort):
+		return KindUsbPort
 	case info == "bridge":
 		return KindBridge
 	case l.LinkType != "ether":
@@ -268,15 +275,18 @@ func addRoutes(links []Link, routes []ipRoute) {
 	for i := range links {
 		byName[links[i].Name] = &links[i]
 	}
-	for _, r := range routes {
+	for n, r := range routes {
 		if (r.Type != "" && r.Type != "unicast") || fmt.Sprint(r.Protocol) == render.UsbRouteProto {
 			continue // unreachable and the like; the USB loop's own
 		}
 		half := r.Dst == "0.0.0.0/1" // OpenVPN covers the default route with two halves
 		if r.Dst == "default" || r.Dst == "0.0.0.0/0" || half {
-			byName[r.Dev].addDefault(r.Gateway, r.Metric, half)
+			if l := byName[r.Dev]; l != nil && l.Kind == KindUsbPort && fmt.Sprint(r.Protocol) != "static" {
+				continue // only SegAP makes it an uplink (role WAN); a DHCP client that took the port for a network cable doesn't
+			}
+			byName[r.Dev].addDefault(r.Gateway, r.Metric, half, n)
 			for _, h := range r.Nexthops {
-				byName[h.Dev].addDefault(h.Gateway, r.Metric, half)
+				byName[h.Dev].addDefault(h.Gateway, r.Metric, half, n)
 			}
 			continue
 		}
@@ -286,7 +296,7 @@ func addRoutes(links []Link, routes []ipRoute) {
 	}
 }
 
-func (l *Link) addDefault(gateway string, metric int, half bool) {
+func (l *Link) addDefault(gateway string, metric int, half bool, order int) {
 	if l == nil || (l.Default && (l.half && !half || l.half == half && l.Metric <= metric)) {
 		return // it has a better one
 	}
@@ -297,7 +307,7 @@ func (l *Link) addDefault(gateway string, metric int, half bool) {
 	if _, ok := config.ParseIPv4(gateway); !ok {
 		gateway = "" // a point-to-point link has none
 	}
-	l.Default, l.Gateway, l.Metric, l.half = true, gateway, metric, half
+	l.Default, l.Gateway, l.Metric, l.half, l.order = true, gateway, metric, half, order
 }
 
 // addNetwork notes a network of a route without a gateway, unless an address stands for it.
@@ -343,6 +353,8 @@ func uplinks(links []Link) []Link {
 			return a.half
 		case a.Metric != b.Metric:
 			return a.Metric < b.Metric
+		case a.order != b.order: // netplan gives every network card the same metric
+			return a.order < b.order
 		}
 		return a.Name < b.Name
 	})
