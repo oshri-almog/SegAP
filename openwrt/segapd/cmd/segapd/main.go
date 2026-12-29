@@ -380,6 +380,7 @@ func cmdHotplug() int {
 		return 0
 	}
 	s := system.Real{Timeout: 10 * time.Second}
+	_ = apply.FilterNewPort(s, apply.DefaultPaths().PortsFile, dev) // also at boot, before there is a port map
 	for _, p := range apply.LoadPorts(s, apply.DefaultPaths().PortsFile) {
 		if p.Name != dev {
 			continue
@@ -387,7 +388,11 @@ func cmdHotplug() int {
 		if !system.Exists(s, "/sys/class/net/"+p.Bridge) {
 			return 0 // SegAP isn't running; the daemon attaches it when it starts
 		}
-		if err := apply.AttachPort(s, p); err != nil {
+		filter, err := apply.AttachPort(s, p)
+		if err == nil {
+			err = filter
+		}
+		if err != nil {
 			_ = exec.Command("logger", "-t", "segapd", "hotplug: "+err.Error()).Run()
 			return 1
 		}

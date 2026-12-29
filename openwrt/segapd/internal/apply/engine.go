@@ -85,6 +85,7 @@ type Engine struct {
 	// ones, still up for a moment, must not be attached to the new bridges).
 	quietUntil time.Time
 	savedState string
+	ports      map[string]portState // the ports' filters (portfilter.go)
 	// The access policy's client sets (acl.go): their addresses as last put in place, and the files written.
 	aclSig   string
 	aclAddrs map[string][]string
@@ -504,22 +505,25 @@ func (e *Engine) bridgeUp(b render.Bridge, oldAddr string, had bool) error {
 	return e.Sys.Exec("ip", "link", "set", "dev", b.Name, "up")
 }
 
-// AttachPort puts a VLAN port in its group's bridge with the group's port settings.
-func AttachPort(s system.System, p render.Port) error {
+// AttachPort puts a VLAN port in its group's bridge with the group's port settings, its filter first: its devices
+// reach each other as soon as they are connected, bridge or not. filter: why the filter isn't as it should be; the
+// port is attached all the same (the network works, and the status says that its devices aren't kept apart).
+func AttachPort(s system.System, p render.Port) (filter, err error) {
+	filter = setPortFilter(s, p.Name, p.DropLocal)
 	if err := s.Exec("ip", "link", "set", "dev", p.Name, "master", p.Bridge); err != nil {
-		return err
+		return filter, err
 	}
 	brport := "/sys/class/net/" + p.Name + "/brport/"
 	if err := s.WriteFile(brport+"hairpin_mode", []byte(b01(p.Hairpin))); err != nil {
-		return err
+		return filter, err
 	}
 	if err := s.WriteFile(brport+"isolated", []byte(b01(p.Isolated))); err != nil {
-		return err
+		return filter, err
 	}
 	if err := s.WriteFile("/proc/sys/net/ipv6/conf/"+p.Name+"/disable_ipv6", []byte("1")); err != nil && !system.IsNotExist(err) {
-		return err
+		return filter, err
 	}
-	return s.Exec("ip", "link", "set", "dev", p.Name, "up")
+	return filter, s.Exec("ip", "link", "set", "dev", p.Name, "up")
 }
 
 func b01(v bool) string {
@@ -595,7 +599,7 @@ func (e *Engine) syncPorts(prev, n *render.Plan, newBridge, reloaded map[string]
 	have := e.presentDevs()
 	for _, p := range todo {
 		if have[p.Name] {
-			if err := AttachPort(e.Sys, p); err != nil {
+			if err := e.attach(p); err != nil {
 				return err
 			}
 		}
@@ -621,7 +625,8 @@ func LoadPorts(s system.System, file string) []render.Port {
 	return ports
 }
 
-// EnsurePorts attaches VLAN ports that exist but aren't in their bridge (a missed hotplug event).
+// EnsurePorts puts right the VLAN ports that exist but aren't in their bridge (a missed hotplug event), or lost their
+// filter, isolation or hairpin setting.
 func (e *Engine) EnsurePorts() {
 	if e.applied == nil || len(e.applied.Ports) == 0 || time.Now().Before(e.quietUntil) {
 		return
@@ -640,12 +645,14 @@ func (e *Engine) EnsurePorts() {
 			}
 			members[p.Bridge] = m
 		}
-		if !members[p.Bridge][p.Name] {
-			if err := AttachPort(e.Sys, p); err != nil {
-				e.Logf("attach %s to %s: %v", p.Name, p.Bridge, err)
-			} else {
-				e.Logf("attached %s to %s", p.Name, p.Bridge)
-			}
+		member := members[p.Bridge][p.Name]
+		if member && e.portRight(p) {
+			continue
+		}
+		if err := e.attach(p); err != nil {
+			e.Logf("attach %s to %s: %v", p.Name, p.Bridge, err)
+		} else if !member {
+			e.Logf("attached %s to %s", p.Name, p.Bridge)
 		}
 	}
 }
@@ -1377,8 +1384,13 @@ func (e *Engine) Stop() error {
 	}
 
 	// Own nft table.
-	if out, err := e.Sys.Query("nft", "list", "tables"); err != nil || strings.Contains(out, "inet segap") {
+	out, err := e.Sys.Query("nft", "list", "tables")
+	if err != nil || strings.Contains(out, "inet segap") {
 		fail(e.run([]string{"No such file"}, "nft", "delete", "table", "inet", "segap"))
+	}
+	// The ports' filters go with the ports; nftables' table for them stays.
+	if strings.Contains(out, "netdev "+nftPortTable) {
+		fail(e.run([]string{"No such file"}, "nft", "delete", "table", "netdev", nftPortTable))
 	}
 	e.removeWifiFiles(nil)
 	_ = e.Sys.Remove(render.WifiDir)
@@ -1397,6 +1409,7 @@ func (e *Engine) Stop() error {
 	}
 	e.savedState = ""
 	e.applied = &render.Plan{}
+	e.ports = nil
 	e.leasesSig = ""
 	e.aclSig, e.aclAddrs, e.aclFiles = "", nil, nil
 	if len(errs) > 0 {

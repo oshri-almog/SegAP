@@ -263,14 +263,15 @@ func TestSeeEachOtherTogglesPortSettings(t *testing.T) {
 	mustApply(t, e, planFor(t, two(""), si))
 	// A device joined Guest: hostapd made the VLAN port and hotplug attached it.
 	addDev(f, "segap-2g-v2")
-	if err := AttachPort(f, render.Port{Name: "segap-2g-v2", Bridge: "br-sg-g2", Isolated: true}); err != nil {
-		t.Fatal(err)
+	if filter, err := AttachPort(f, render.Port{Name: "segap-2g-v2", Bridge: "br-sg-g2", Isolated: true, DropLocal: true}); err != nil || filter != nil {
+		t.Fatal(filter, err)
 	}
 	f.Reset()
 	rep := mustApply(t, e, planFor(t, strings.Replace(two(""), `"devicesSeeEachOther":false`, `"devicesSeeEachOther":true`, 1), si))
 	want := []string{
+		"tc filter del dev segap-2g-v2 egress",
 		"ip link set dev segap-2g-v2 master br-sg-g2",
-		"echo 1 > /sys/class/net/segap-2g-v2/brport/hairpin_mode",
+		"echo 0 > /sys/class/net/segap-2g-v2/brport/hairpin_mode",
 		"echo 0 > /sys/class/net/segap-2g-v2/brport/isolated",
 		"echo 1 > /proc/sys/net/ipv6/conf/segap-2g-v2/disable_ipv6",
 		"ip link set dev segap-2g-v2 up",
@@ -506,7 +507,7 @@ func TestMaintenance(t *testing.T) {
 	}
 	e.quietUntil = time.Time{}
 	e.EnsurePorts()
-	if !f.HasCall("ip link set dev segap-2g-v1 master br-sg-g1") || !f.HasCall("echo 1 > /sys/class/net/segap-2g-v1/brport/hairpin_mode") {
+	if !f.HasCall("ip link set dev segap-2g-v1 master br-sg-g1") || !f.HasCall("echo 0 > /sys/class/net/segap-2g-v1/brport/hairpin_mode") {
 		t.Fatalf("calls:\n%s", calls(f))
 	}
 	f.Reset()

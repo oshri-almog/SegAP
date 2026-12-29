@@ -45,7 +45,7 @@ The exact same JSON object as the app's ConfigStore and the server's `PhoneConfi
   - Blocked MACs go in `macfilter deny` + `maclist`. Radio channel, htmode and txpower are only written when SegAP is the radio's sole AP user. Otherwise the radio's settings are left and a warning is shown.
 - **VLAN ports:**
   - hostapd creates `wlan<x>-v<n>`. segapd attaches it to `br-sg-<groupId>`, on start and from `/etc/hotplug.d/net/30-segap` (ACTION add, DEVICENAME matching `*-v*`) calling `segapd hotplug`.
-  - Bridge port settings: `hairpin on` when `devicesSeeEachOther` (with isolation on, devices then talk only through the router, like Android), else off; `isolated` only for other port types.
+  - Bridge port settings (0.9.3): `hairpin` always off (mac80211 forwards between devices on one port by itself; hairpin only doubled every broadcast). `devicesSeeEachOther` off: `isolated` on, and a filter on the port that drops what mac80211 forwards by itself, set before the port is bridged. On: neither.
 - **Addresses:** the gateway on the bridge. IPv6 is disabled on SegAP bridges (`disable_ipv6`), as on Android.
 - **DHCP:** `/tmp/dnsmasq.d/segap.conf`. GL's dnsmasq runs with `bind-dynamic` and `conf-dir=/tmp/dnsmasq.d` (seen on the GL-MT1300; it runs in a ujail). Fall back to a `segap_conf` list entry if `confdir` differs. The file holds:
   - `interface=br-sg-<id>`;

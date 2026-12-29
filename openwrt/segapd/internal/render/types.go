@@ -236,12 +236,14 @@ type Bridge struct {
 	MAC string `json:"mac"`
 }
 
-// Port is a VLAN interface hostapd creates (on the first client) and segapd attaches to its group's bridge.
+// Port is a VLAN interface hostapd creates (when it starts) and segapd attaches to its group's bridge.
 type Port struct {
 	Name     string `json:"name"`
 	Bridge   string `json:"bridge"`
 	Hairpin  bool   `json:"hairpin"`
 	Isolated bool   `json:"isolated"`
+	// DropLocal: the port gets the filter that stops mac80211 from forwarding between its devices by itself.
+	DropLocal bool `json:"dropLocal"`
 }
 
 // Rule is an ip rule SegAP owns.

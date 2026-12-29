@@ -139,6 +139,15 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+// A network that should keep its devices apart and can't is named, with the reason; the others aren't.
+func TestOpenNetworkIsWarnedAbout(t *testing.T) {
+	st := Build(Inputs{State: "running", Plan: plan(), APUp: map[string]bool{"2g": true, "5g": true}, Open: map[string]string{"br-sg-g2": "no modules"}})
+	if st.Groups[0].NotSeparated || !st.Groups[1].NotSeparated || len(st.Warnings) != 2 ||
+		!strings.HasPrefix(st.Warnings[0], "Guest: its devices are not kept apart") || !strings.HasSuffix(st.Warnings[0], "Reason: no modules") {
+		t.Fatalf("%+v %v", st.Groups, st.Warnings)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func TestANodeOnSwapIsWarnedAbout(t *testing.T) {
