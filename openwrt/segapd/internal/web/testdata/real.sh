@@ -123,10 +123,29 @@ is "no such asset" "$($V curl -sk -o /dev/null -w '%{http_code}' $U/assets/x.js)
 JS=$(sed -n 's/.*src="\([^"]*\.js\)".*/\1/p' /tmp/index)
 $V curl -sk -D - -o /tmp/gui.js -H 'Accept-Encoding: gzip' "$U$JS" | grep -iE "^(HTTP|cache|content-(type|enc|len))"
 
+# held: another program has the lock of the system's password files (lckpwdf) until free.
+held() {
+	rm -f /tmp/held
+	perl -MFcntl -e '$l = pack("s s x4 q q i x4", F_WRLCK, 0, 0, 0, 0); open(F, "+>>", "/etc/.pwd.lock") or die; fcntl(F, F_SETLKW, $l) or die; open(G, ">", "/tmp/held"); sleep 100' &
+	HOLDER=$!
+	for i in 1 2 3 4 5; do [ -e /tmp/held ] && return; sleep 1; done
+	bad "can't hold the lock"
+}
+free() { kill $HOLDER; wait $HOLDER 2>/dev/null; }
+
 echo "== the first password, with the real helper"
 is "state" "$($V curl -sk $U/api/session | get state)" setup
 CODE=$(segapd webui setup-code)
 is "a wrong code" "$(printf '{"code":"AAAA-AAAA-AA","password":"%s"}' "$P1" | api setup | get code)" wrong_code
+held
+printf '{"code":"%s","password":"%s"}' "$CODE" "$P1" | api setup -o /tmp/busy -w '%{http_code}' >/tmp/code &
+SET=$!
+sleep 8
+is "a request while the helper waits" "$($V curl -sk -o /tmp/other -w '%{http_code}' $U/api/session) $(get code </tmp/other)" "423 busy"
+wait $SET
+is "the right one, but another program has the password files" "$(cat /tmp/code) $(get code </tmp/busy)" "423 busy"
+has "it says what to do" "$(get error </tmp/busy)" "Try again"
+free
 is "the right one" "$(printf '{"code":"%s","password":"%s"}' "$CODE" "$P1" | api setup | get state)" ok
 is "used up" "$(printf '{"code":"%s","password":"%s"}' "$CODE" "$P1" | api setup | get code)" already_set
 printf '%s\0' "$P1" | /usr/sbin/unix_chkpwd segapduser nonull && ok "Debian has it" || bad "Debian doesn't have it"
@@ -157,6 +176,10 @@ echo "== passwords"
 cp /tmp/jar /tmp/jar.before
 printf '%s' "$P1" >/tmp/p1; printf '%s' "$P2" >/tmp/p2
 change() { perl -MJSON::PP -e 'local $/; my @p = map { open my $f, "<", $_; <$f> } @ARGV; print encode_json({current => $p[0], new => $p[1]})' "$1" "$2"; }
+held
+is "a change while another program has the password files" "$(change /tmp/p1 /tmp/p2 | api password | get code)" busy
+is "the session stays" "$($V curl -sk -b /tmp/jar $U/api/session | get state)" ok
+free
 is "changed on the page" "$(change /tmp/p1 /tmp/p2 | api password | get state)" ok
 printf '%s\0' "$P2" | /usr/sbin/unix_chkpwd segapduser nonull && ok "Debian has it, signs included" || bad "Debian doesn't have it"
 is "the session of before has ended" "$($V curl -sk -b /tmp/jar.before $U/api/session | get state)" login
