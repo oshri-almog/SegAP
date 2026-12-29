@@ -221,7 +221,7 @@ func TestReal(t *testing.T) {
 	var l *Linux
 	var c *apply.Controller
 	daemon := func() {
-		o := Options(b, logf)
+		o := Options(b, 0, logf)
 		l = o.Backend.(*Linux)
 		c = apply.NewControllerWith(b, Paths(), o, logf)
 		c.Init()

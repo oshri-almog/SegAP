@@ -45,6 +45,7 @@ type pi struct {
 	boots  int
 	logs   []string
 	quiet  bool // the test is done with it: its log doesn't matter
+	gui    int  // the web page's port
 
 	devs   map[string]*netdev
 	index  int
@@ -282,7 +283,7 @@ func (p *pi) daemon() *pi {
 		defer p.mu.Unlock()
 		p.logs = append(p.logs, fmt.Sprintf(f, a...))
 	}
-	o := Options(p, logf)
+	o := Options(p, p.gui, logf)
 	p.l = o.Backend.(*Linux)
 	p.l.Now, p.l.Sleep = p.now, p.sleep
 	p.l.APs.Now, p.l.APs.Sleep, p.l.APs.CtrlDir, p.l.APs.RunDir = p.now, p.sleep, p.dir, p.dir

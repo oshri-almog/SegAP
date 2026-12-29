@@ -84,12 +84,13 @@ func crashed(result string) bool { return result != "" && result != "success" }
 
 func newApp() *cli.App {
 	paths := backend.Paths()
+	gui := web.Port(platform.EtcDir) // once: the page listens on the port that the firewall closes to SegAP's networks
 	return &cli.App{
 		Version: version,
 		Paths:   paths,
 		Sys:     system.Real{Private: []string{platform.RunDir + "/", platform.StateDir + "/", roothelper.StateDir + "/"}, SyncDir: true},
 		NewController: func(s system.System, logf func(string, ...any)) *apply.Controller {
-			return apply.NewControllerWith(s, paths, backend.Options(s, logf), logf)
+			return apply.NewControllerWith(s, paths, backend.Options(s, gui, logf), logf)
 		},
 		StartService: func() error {
 			if out, err := exec.Command("systemctl", "start", "segap.service").CombinedOutput(); err != nil {
@@ -118,7 +119,7 @@ func newApp() *cli.App {
 		},
 		Alive: watchdog(os.Getenv("NOTIFY_SOCKET")),
 		Web: func(ctx context.Context, d *daemon.Daemon) error {
-			_, err := web.Start(ctx, web.Options{Version: version, Logf: d.Log.Logf, Keep: d.Ctl.ConfirmID,
+			_, err := web.Start(ctx, web.Options{Version: version, Port: gui, Logf: d.Log.Logf, Keep: d.Ctl.ConfirmID,
 				Hostname: func() string { return facts.Hostname(d.Ctl.Sys) },
 				Handle: func(method string, p json.RawMessage) (any, error) {
 					return d.Handle(daemon.Request{Method: method, Params: p})

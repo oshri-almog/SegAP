@@ -229,6 +229,43 @@ func TestSegapdEndsTwice(t *testing.T) {
 	}
 }
 
+// The same, and the second one ends right after it took the mark of the unfinished change away: what it wrote down before
+// is what the third one goes by.
+func TestSegapdEndsWhenTheMarkGoes(t *testing.T) {
+	p := fresh(t)
+	// endsAt runs f until segapd ends with a call that begins so.
+	endsAt := func(call string, f func()) bool {
+		p.deny = func(what string) bool {
+			if strings.HasPrefix(what, call) {
+				p.failAt, p.after = p.calls, true
+			}
+			return false
+		}
+		defer func() { p.deny = nil }()
+		return p.ends(0, true, f)
+	}
+	before := p.state()
+	p.keep(cfg(only5, g1, g2), us)
+	p.uplink("eth0", "192.168.20.7/24", "192.168.20.1", 100) // g2 has to wait
+	if !endsAt("exec ip link del br-sg-g2", func() { p.run(6) }) || p.file("/run/segap/dirty") == "" {
+		t.Fatalf("not in the middle of the update: %q", p.broke)
+	}
+	p.daemon()
+	if !endsAt("remove /run/segap/dirty", func() { p.c.Init(); p.run(1) }) {
+		t.Fatal("the mark stayed")
+	}
+	p.uplink("eth0", "10.20.0.50/24", "10.20.0.1", 100) // and now it needn't
+	p.daemon()
+	p.c.Init()
+	p.run(3)
+	if !p.c.Running() || p.c.Status().Error != "" {
+		t.Errorf("SegAP doesn't run: %s", p.c.Status().Error)
+	}
+	p.up("5g", g1.pw, g2.pw)
+	p.complete("after the second end")
+	p.stop("after the second end", before)
+}
+
 // Whatever file can't be read in a change: the new settings run, or the old ones.
 func TestEveryFailedRead(t *testing.T) {
 	for n := 1; ; n++ {

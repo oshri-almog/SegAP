@@ -95,14 +95,22 @@ func TestTheTablesVanish(t *testing.T) {
 	p.badNft = "Error: Could not process rule: Operation not permitted"
 	p.run(2)
 	p.down("5g")
-	if w := strings.Join(p.c.Status().Warnings, "\n"); !strings.Contains(w, "firewall can't be loaded") {
-		t.Errorf("warnings: %q", w)
+	for range 2 {
+		if w := strings.Join(p.c.Status().Warnings, "\n"); strings.Count(w, "firewall can't be loaded") != 1 {
+			t.Errorf("warnings: %q", w)
+		}
+	}
+	if w := p.l.current().Warnings; len(w) > 0 {
+		t.Errorf("in the plan: %q", w)
 	}
 	p.run(30)
 	p.down("5g")
 	p.badNft = ""
 	p.run(12)
 	p.up("5g", g1.pw, g2.pw)
+	if w := p.c.Status().Warnings; len(w) > 0 {
+		t.Errorf("warnings: %q", w)
+	}
 
 	// Without "nft monitor" it takes a little longer.
 	p.mu.Lock()

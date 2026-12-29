@@ -119,7 +119,7 @@ func (c *Controller) saveConfigLocked(cfg *config.Config, what string) ([]config
 	return nil, warnings, nil
 }
 
-var errPending = errors.New("new settings are waiting for confirmation: keep them or roll them back first")
+var errPending error = &RemoteError{Code: "busy", Message: "new settings are waiting for confirmation: keep them or roll them back first"}
 
 // LinkSaveParams are usb_link_save's input: the link (a usbLinks[] entry) and, if given, exactly the networks
 // that may reach it.

@@ -679,9 +679,9 @@ func (c *Controller) ConfirmID(id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case c.pending != nil && id == pendingID(c.pending.Token):
+	case c.pending != nil && id == PendingID(c.pending.Token):
 		return c.confirmLocked()
-	case id != "" && c.rolledBack != "" && id == pendingID(c.rolledBack):
+	case id != "" && c.rolledBack != "" && id == PendingID(c.rolledBack):
 		return errors.New("too late: that change was rolled back")
 	case c.pending == nil:
 		return nil
@@ -733,10 +733,12 @@ func (c *Controller) pendingLocked() (string, int, bool) {
 	if !p.Confirmed {
 		left = int(math.Ceil(p.Deadline - c.Uptime()))
 	}
-	return pendingID(p.Token), max(left, 0), p.Confirmed
+	return PendingID(p.Token), max(left, 0), p.Confirmed
 }
 
-func pendingID(token string) string {
+// PendingID is the name of the change with this confirm token, for whoever must not see the token itself (Pending,
+// ConfirmID).
+func PendingID(token string) string {
 	h := sha256.Sum256([]byte("segap pending " + token))
 	return hex.EncodeToString(h[:8])
 }
@@ -959,6 +961,7 @@ func (c *Controller) Status() status.Status {
 	in.Plan, in.Applied, in.Suspended = p, p.ConfigSHA, c.suspended
 	sta := c.Engine.backend().Stations(c.Engine, p)
 	in.APClients, in.Assoc, in.APUp, in.Channels = sta.Clients, sta.Assoc, sta.Up, sta.Channel
+	in.Warnings = sta.Warnings
 	seen := map[string]bool{}
 	for _, cl := range sta.Clients {
 		for _, x := range cl {
