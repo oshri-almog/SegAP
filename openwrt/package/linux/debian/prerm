@@ -8,9 +8,10 @@ REFUSED=/run/segap-root/refused # as above
 
 [ "$1" != failed-upgrade ] || exit 0
 
-# on_console: this was started, through however many programs, in a login on the USB port's console.
+# on_console: this was started, through however many programs, in a login on the console of SegAP's USB port. (Another
+# program's USB device has its console by the same name. That one stays.)
 on_console() {
-	[ -e /dev/ttyGS0 ] || return 1
+	[ -e /dev/ttyGS0 ] && [ -n "$(cat "${SEGAP_SYS:-/sys}/kernel/config/usb_gadget/segap/UDC" 2>/dev/null)" ] || return 1
 	pid=$$
 	while [ "${pid:-0}" -gt 1 ]; do
 		for fd in 0 1 2; do

@@ -51,6 +51,7 @@ A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade
 | `/usr/lib/segap/ap-off`, `udhcpc.sh`, `account.sh` | The units' stop without segapd; DHCP on a link to a HaLow board; the account |
 | `/usr/lib/segap/usbport-free` | May SegAP have the USB port? |
 | `/usr/lib/NetworkManager/conf.d/50-segap.conf`, `/usr/lib/udev/rules.d/60-segap.rules` | NetworkManager keeps off SegAP's interfaces, ModemManager off HaLow boards |
+| `getty@ttyGS0.service.d/segap.conf`, `serial-getty@ttyGS0.service.d/segap.conf` | No second login prompt on the USB port's console while SegAP has the port |
 | `/usr/lib/systemd/network/04-segap-usbport.network`, `/usr/lib/udev/rules.d/60-segap-usbport.rules` | The same for the USB port, also with systemd-networkd |
 | `/usr/lib/tmpfiles.d/segap.conf`, `segap-root.conf` | The folders in `/run` |
 
@@ -75,14 +76,16 @@ back). Also the user `segapduser` (expired, without a password and a shell) and 
 It may be the only way to the board, or belong to somebody else:
 
 - The first installation starts `segap-usbport.service` and enables it. An upgrade doesn't touch it: only the program that
-  watches the port begins anew. A port that somebody switched off stays off.
+  watches the port begins anew. A port that somebody switched off stays off, and so does one that the installation left to
+  another program, also when it is free at an upgrade.
 - A port that another program uses (a gadget in configfs, or a driver such as `g_ether`), and one that works as a host with
   something plugged in, stay as they are. The service isn't enabled then, as at the next boot it could be there first, and
   `postinst` says how to change that. The service itself looks again before each start and ends without an error.
 - Without a USB device controller nothing starts. The service is enabled, for a board that gets one later.
 - A segapd without the command `usbport` never gets the service enabled.
 - A removal takes the port away last. Typed on the port's own console it is refused before anything changes, because the end
-  of the console would end `dpkg`, too. The text has the command that works there.
+  of the console would end `dpkg`, too. The text has the command that works there. The console of another program's USB
+  device doesn't count: it stays.
 
 ## Heat, and the Wi-Fi driver
 

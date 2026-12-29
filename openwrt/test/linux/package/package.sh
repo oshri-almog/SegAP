@@ -178,7 +178,16 @@ for kind in gadget driver hub; do
 	says "  and how to change that" "systemctl enable --now segap-usbport"
 	port_is "nothing is started or enabled" "$off"
 	yes_ "  an upgrade" dpkg -i "$(deb $B)"
-	is "  leaves it alone, too" "$(calls "$others|$again")" ""
+	is "  leaves it alone, too" "$(calls "$others")" ""
+	port free
+	yes_ "  an upgrade when it is free" dpkg -i "$D"
+	port_is "nor does that one take it" "$off"
+	systemctl enable segap-usbport.service > /dev/null 2>&1; systemctl start segap-usbport.service
+	yes_ "  one after the user has switched it on" dpkg -i "$(deb $B)"
+	port_is "it is on" "$on"
+	systemctl disable --now segap-usbport.service > /dev/null 2>&1
+	yes_ "  and one after that was taken back" dpkg -i "$D"
+	port_is "it is off" "$off"
 	yes_ "  removed" dpkg -r segap
 done
 port free
@@ -198,6 +207,7 @@ yes_ "and again" dpkg -i /tmp/unknown.deb
 yes_ "the next version knows it" dpkg -i "$(deb $B)"
 port_is "it is started and enabled" "$on"
 
+port segap
 mknod /dev/ttyGS0 c 1 3
 pid=$(systemctl show -P MainPID segap.service)
 # As under apt: dpkg itself doesn't have that terminal.
@@ -207,7 +217,11 @@ says "  it says what to do" "sudo systemd-run apt-get remove -y segap"
 is "  nothing has changed" "$(systemctl show -P MainPID segap.service) $(dpkg-query -W -f '${db:Status-Status}' segap)" "$pid installed"
 is "  and dpkg has nothing to repair" "$(dpkg --audit)" ""
 yes_ "  an upgrade there works" sh -c "dpkg -i '$D' < /dev/ttyGS0"
+port gadget
+yes_ "but one on the console of another program's USB device isn't" sh -c 'dpkg -r segap < /dev/ttyGS0'
 rm /dev/ttyGS0
+port free
+yes_ "installed again" dpkg -i "$D"
 : > $F/calls
 yes_ "removed" dpkg -r segap
 is "  the service first, then the program itself" "$(calls "$others|^stop segap-usbport-watch.service segap" | sed 's/ segap-usbport-dhcp.*//')" \

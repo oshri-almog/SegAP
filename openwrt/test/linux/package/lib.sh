@@ -40,7 +40,7 @@ tools() {
 deb() { echo "$DIST/segap_$1_amd64.deb"; }
 
 # port <kind>: a made-up /sys for the board's own USB port ($SEGAP_SYS): "none", "free", used by another program ("gadget")
-# or driver ("driver"), a host with a hub on it ("hub").
+# or driver ("driver"), a host with a hub on it ("hub"), SegAP's own ("segap").
 port() {
 	export SEGAP_SYS=/tmp/sys
 	rm -rf $SEGAP_SYS
@@ -51,9 +51,11 @@ port() {
 	ln -s ../../devices/soc/5100000.usb/udc/udc.1 $SEGAP_SYS/class/udc/udc.1
 	echo > "$dev/udc/udc.1/function"
 	case "$1" in
-	gadget)
-		mkdir $SEGAP_SYS/kernel/config/usb_gadget/rescue
-		echo udc.1 > $SEGAP_SYS/kernel/config/usb_gadget/rescue/UDC
+	gadget | segap)
+		name=rescue
+		[ "$1" != segap ] || name=segap
+		mkdir $SEGAP_SYS/kernel/config/usb_gadget/$name
+		echo udc.1 > $SEGAP_SYS/kernel/config/usb_gadget/$name/UDC
 		echo configfs-gadget > "$dev/udc/udc.1/function"
 		;;
 	driver) echo g_ether > "$dev/udc/udc.1/function" ;;

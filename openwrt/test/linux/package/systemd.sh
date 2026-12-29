@@ -52,6 +52,9 @@ yes_ "the udev rules are right" udevadm verify /usr/lib/udev/rules.d/60-segap.ru
 is "services" "$(prop ActiveState segap.service) $(prop ActiveState segap-root.service)" "active active"
 yes_ "it answers" until_ 10 answers
 is "enabled" "$(systemctl is-enabled segap.service segap-root.service segap-upgrade.service segap-heat.service segap-usbport.service | tr '\n' ' ')" "enabled enabled enabled enabled enabled "
+for u in serial-getty@ttyGS0.service getty@ttyGS0.service; do
+	is "$u isn't started on the terminal of SegAP's USB port" "$(systemctl cat $u 2>/dev/null | grep '^ConditionPathExists=.*segap')" 'ConditionPathExists=!/sys/kernel/config/usb_gadget/segap'
+done
 is "no USB port here, so nothing of it runs" "$(prop ActiveState segap-usbport.service) $(prop ActiveState segap-usbport-watch.service)" "inactive inactive"
 heat() { sed 's/.*"state":"\([^"]*\)","reason":"\([^"]*\)".*/\1 \2/' /run/segap-heat/state.json; }
 is "the heat protection has ended without an error: not needed on a PC" "$(prop ActiveState segap-heat.service) $(prop NRestarts segap-heat.service) $(heat)" "inactive 0 not-needed firmware"
@@ -285,11 +288,15 @@ yes_ "a port that doesn't start: it installs" dpkg -i /tmp/e.deb
 now_is "the watcher goes on trying" "failed active"
 
 echo "== a removal typed on the port's console"
+port segap
 mknod /dev/ttyGS0 c 1 3 # /dev/null by that name
-no_ "it is refused" sh -c 'dpkg -r segap < /dev/ttyGS0'
-says "it says what to do" "sudo systemd-run apt-get remove -y segap"
 wanted() { [ "$(dpkg-query -W -f '${db:Status-Abbrev}' segap)" = "ii " ]; }
-yes_ "dpkg soon counts it as installed again, which SegAP's upgrade goes by" until_ 20 wanted
+for how in -r -P; do
+	no_ "dpkg $how is refused" sh -c "dpkg $how segap < /dev/ttyGS0"
+	says "  it says what to do" "sudo systemd-run apt-get remove -y segap"
+	no_ "  dpkg goes on noting it" wanted
+	yes_ "  and soon counts it as installed again, which SegAP's upgrade goes by" until_ 20 wanted
+done
 rm /dev/ttyGS0
 
 echo "== removed, on a board that systemd-networkd runs"

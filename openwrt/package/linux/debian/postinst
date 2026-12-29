@@ -104,6 +104,8 @@ port() {
 		# Not enabled: at the next boot SegAP could be there first.
 		echo "SegAP leaves the USB port as it is: $why."
 		echo "To use it for SegAP later, free it, then: sudo systemctl enable --now segap-usbport"
+		# Noted as switched off. Else an upgrade would look again, and take the port if it is free at that moment.
+		deb-systemd-helper update-state $PORT >/dev/null || :
 		return 0
 		;;
 	esac

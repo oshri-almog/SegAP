@@ -100,7 +100,7 @@ check_neighbours() {
 	[ ! -e /etc/raspap ] || die "RaspAP is installed. Both make access points and change the same settings: remove RaspAP first"
 	! active firewalld.service || die "firewalld runs and drops the packets of SegAP's networks. Switch it off (sudo systemctl disable --now firewalld) or use ufw"
 	if active NetworkManager.service && active systemd-networkd.service; then
-		die "NetworkManager and systemd-networkd both run. Only one of them may run the network: switch the other off first. \"networkctl\" lists what systemd-networkd runs. Is this device's connection not among it: sudo systemctl disable --now systemd-networkd. Else: sudo systemctl disable --now NetworkManager"
+		die "NetworkManager and systemd-networkd both run. Only one of them may run the network: switch the other off first. Run: networkctl. It lists every connection, also those that systemd-networkd leaves alone. If the line of this device's own connection says \"unmanaged\", NetworkManager runs it: sudo systemctl disable --now systemd-networkd.socket systemd-networkd.service. If it says \"configured\", systemd-networkd runs it: sudo systemctl disable --now NetworkManager.service"
 	fi
 	! active hostapd.service || die "another access point runs (hostapd.service). Switch it off: sudo systemctl disable --now hostapd"
 	! active 'hostapd@*.service' || die "another access point runs. Its name is in: systemctl list-units 'hostapd@*'. Switch it off: sudo systemctl disable --now hostapd@<name>"

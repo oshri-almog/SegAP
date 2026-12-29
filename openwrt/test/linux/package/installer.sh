@@ -58,6 +58,9 @@ for u in firewalld hostapd "hostapd@*"; do
 done
 printf '%s\n' NetworkManager.service systemd-networkd.service > /run/fake/others
 no_ "NetworkManager and systemd-networkd both run" notty sh "$I"; says "  it says why" "Only one of them"
+says "  what tells them apart" '"unmanaged", NetworkManager runs it'
+# Without its socket's end systemd-networkd starts again at the next change of a network card.
+says "  and how to switch systemd-networkd off for good" "disable --now systemd-networkd.socket systemd-networkd.service"
 echo systemd-networkd.service > /run/fake/others
 yes_ "systemd-networkd alone is no reason" notty sh "$I" --dry-run
 if grep -q "looks after" /tmp/out; then bad "  and nothing is missing"; else ok "  and nothing is missing"; fi

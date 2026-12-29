@@ -1,9 +1,12 @@
 #!/bin/sh
-# After a removal that the package refused (debian/prerm), dpkg goes on noting that SegAP is to be removed ("ri"), and SegAP's
-# upgrade goes by "ii". postinst starts this on its own: it can be changed only when dpkg has ended.
+# After a removal that the package refused (debian/prerm), dpkg goes on noting that SegAP is to be removed ("ri") or purged
+# ("pi"), and SegAP's upgrade goes by "ii". postinst starts this on its own: it can be changed only when dpkg has ended.
 for _ in 1 2 3 4 5 6 7 8 9 10; do
 	sleep 2
-	[ "$(dpkg-query -W -f '${db:Status-Abbrev}' segap 2>/dev/null)" = "ri " ] || continue
+	case "$(dpkg-query -W -f '${db:Status-Abbrev}' segap 2>/dev/null)" in
+	"ri " | "pi ") ;;
+	*) continue ;;
+	esac
 	echo "segap install" | dpkg --set-selections && exit 0
 done
 exit 0
