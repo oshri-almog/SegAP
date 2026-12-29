@@ -12,6 +12,7 @@ BEFORE=2639028
 T=segapd/dist/pi-src
 rm -rf "$T"
 mkdir -p "$T/openwrt" "$T/old" "$T/asis" segapd/dist/pi-test
+echo "module pi-src" > "$T/go.mod" # so that "go vet ./..." and "go test ./..." of segapd pass over the copies
 (cd .. && git archive $BEFORE openwrt/segapd openwrt/package) | tar -xf - -C "$T/old"
 tar -cf - --exclude=./segapd/dist --exclude=./package/dist ./segapd ./package | tar -xf - -C "$T/openwrt"
 cp "$T/openwrt/segapd/cmd/segapd-pi/main.go" "$T/asis/main.go"
