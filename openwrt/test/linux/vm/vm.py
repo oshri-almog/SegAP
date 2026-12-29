@@ -17,6 +17,7 @@ IMAGE_SHA512 = "9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4
 
 CPU = ["-machine", "q35,accel=kvm", "-cpu", "host"]
 MEMORY = "1200"  # MB; with QEMU's own part the machine stays under 1300
+KERNEL = "root=/dev/vda1 ro net.ifnames=0 console=hvc0 loglevel=4 mitigations=off apparmor=0"
 # Two cables: the Pi's eth0 to the home network, eth1 to a second one. The other ends are cards of the same machine, which
 # guest/boot.sh moves into network namespaces.
 CARDS = [("eth0", 0, "02:00:00:00:01:00"), ("eth1", 1, "02:00:00:00:01:01"), ("home", 0, "02:00:00:00:02:00"), ("lan2", 1, "02:00:00:00:02:01")]
@@ -33,16 +34,17 @@ def run(*args, **kw):
 class Machine:
     """A running QEMU. Commands go over a virtio serial port, so they work also while the network is cut."""
 
-    def __init__(self, disk, folder, share, extra=(), cables=("eth0",)):
+    def __init__(self, disk, boot, folder, share, extra=(), cables=("eth0",), kernel=KERNEL):
         self.folder, self.lock, self.buf, self.boot = folder, threading.Lock(), b"", None
         os.makedirs(folder, exist_ok=True)
         self.console = os.path.join(folder, "console.log")
         for name in ("ctl", "host", "qmp"):
             if os.path.exists(f"{folder}/{name}"):
                 os.unlink(f"{folder}/{name}")
-        args = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-display", "none", "-vga", "std", "-smp", "2", "-m", MEMORY]
-        # With no graphics card at all, GRUB starts over and over. And no serial port: under nested virtualization (Docker
-        # Desktop) each letter on it costs milliseconds. The console is virtio's.
+        args = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-display", "none", "-smp", "2", "-m", MEMORY]
+        # The kernel is started directly: GRUB reads it slowly. And there is no serial port: under nested virtualization
+        # (Docker Desktop) each letter on it costs milliseconds. The console is virtio's.
+        args += ["-kernel", boot + ".vmlinuz", "-initrd", boot + ".initrd", "-append", kernel]
         args += CPU if os.path.exists("/dev/kvm") else ["-machine", "q35,accel=tcg", "-cpu", "max"]
         # All of the memory at once, in big pages where the host has them: each first touch from inside is slow.
         args += ["-object", f"memory-backend-ram,id=ram,size={MEMORY}M,prealloc=on", "-machine", "memory-backend=ram"]
@@ -58,7 +60,7 @@ class Machine:
         self.qmp = self._connect("qmp").makefile("rwb", buffering=0)
         self.qmp.readline()
         self._qmp("qmp_capabilities")
-        if not extra:
+        if "-netdev" in extra and "hubport,id=n-eth0,hubid=0" in extra:
             for name, _, _ in CARDS:
                 self.cable(name, name not in ("eth0", "eth1") or name in cables)
         threading.Thread(target=self._serve, daemon=True).start()
@@ -228,45 +230,64 @@ def depends():
 
 
 def prepared(cache, share):
-    """The disk every run starts from: Debian with NetworkManager and the tools, without SegAP. It is made again when what
-    it is made of changes."""
+    """The disk every run starts from, and its kernel: Debian with NetworkManager and the tools, without SegAP. It is made
+    again when what it is made of changes."""
     recipe = open(f"{HERE}/guest/prepare.sh", "rb").read() + " ".join([IMAGE_SHA512] + depends()).encode()
-    path = f"{cache}/prepared-{hashlib.sha256(recipe).hexdigest()[:12]}.qcow2"
-    if os.path.exists(path):
+    path = f"{cache}/prepared-{hashlib.sha256(recipe).hexdigest()[:12]}"
+    if os.path.exists(path + ".qcow2"):
         return path
     base = base_image(cache)
     if sha512(base) != IMAGE_SHA512:
         os.unlink(base)
         die(f"{IMAGE} in the volume was damaged; it is deleted now: start again")
-    print("making the machine's disk (some minutes)", flush=True)
-    part, seed = f"{cache}/prepared.part", f"{WORK}/seed"
+    print("making the machine's disk (5 to 15 minutes)", flush=True)
+    boot, part, packages = f"{WORK}/first", f"{cache}/prepared.part", f"{cache}/guest-apt"
+    first_kernel(base, boot)
     run("qemu-img", "create", "-q", "-f", "qcow2", "-b", base, "-F", "qcow2", part, "8G")
-    os.makedirs(seed, exist_ok=True)
-    open(f"{seed}/meta-data", "w").write("instance-id: segap-lab\nlocal-hostname: pi-lab\n")
-    open(f"{seed}/user-data", "w").write("#cloud-config\nruncmd:\n- [sh, -c, 'mkdir -p /lab && mount -t 9p -o trans=virtio,ro lab /lab"
-                                         " && bash /lab/guest/prepare.sh > /dev/virtio-ports/segap.log 2>&1; sync; systemctl --no-block poweroff']\n")
-    run("genisoimage", "-quiet", "-V", "cidata", "-J", "-r", "-o", f"{WORK}/seed.iso", seed)
+    os.makedirs(packages, exist_ok=True)
     folder = f"{LOGS}/prepare"
     shutil.rmtree(folder, ignore_errors=True)
-    log = f"{folder}/output.txt"  # not the console: a login prompt takes that away from a script
-    m = Machine(part, folder, share, ["-chardev", f"file,id=log,path={log}", "-device", "virtserialport,chardev=log,name=segap.log", "-drive", f"file={WORK}/seed.iso,if=virtio,format=raw,readonly=on",
-                                     "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net"])
+    log = f"{folder}/output.txt"
+    # In place of its services systemd runs one command. The image's own first steps (cloud-init) stay out.
+    command = ("mkdir -p /lab && mount -t 9p -o trans=virtio,ro lab /lab && bash /lab/guest/prepare.sh > /dev/virtio-ports/segap.log 2>&1;"
+               " sync; systemctl --no-block poweroff")
+    m = Machine(part, boot, folder, share, [
+        "-chardev", f"file,id=log,path={log}", "-device", "virtserialport,chardev=log,name=segap.log",
+        "-virtfs", f"local,path={packages},mount_tag=cache,security_model=none",
+        "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net"],
+        kernel=f"{KERNEL} cloud-init=disabled systemd.run=\"/bin/sh -c '{command}'\" systemd.run_success_action=none systemd.run_failure_action=none")
     try:
-        m.qemu.wait(900)
+        m.qemu.wait(1080)
     except subprocess.TimeoutExpired:
         m.kill()
     text = open(log, errors="replace").read()
     if "THE DISK IS READY" not in text:
         die(f"the disk could not be made; see {folder}\n" + text[-3000:])
-    # One file without the base image under it, and without the holes that apt left.
+    for f in os.listdir(cache):
+        if f.startswith(("prepared-", "installed-")):
+            os.unlink(f"{cache}/{f}")
+    for kind in ("vmlinuz", "initrd"):
+        os.rename(f"{packages}/{kind}", f"{path}.{kind}")
+    # One file, without the image under it. Its name counts, so it comes last.
     run("qemu-img", "convert", "-O", "qcow2", part, path + ".part")
     os.unlink(part)
-    os.rename(path + ".part", path)
-    for f in os.listdir(cache):
-        if f.startswith("prepared-") and f != os.path.basename(path):
-            os.unlink(f"{cache}/{f}")
-    print(f"the disk is ready: {os.path.getsize(path) >> 20} MB", flush=True)
+    os.rename(path + ".part", path + ".qcow2")
+    print(f"the disk is ready: {os.path.getsize(path + '.qcow2') >> 20} MB", flush=True)
     return path
+
+
+def first_kernel(image, to):
+    """Takes the image's own kernel and initramfs out of it, to <to>.vmlinuz and <to>.initrd."""
+    raw = f"{WORK}/image.raw"
+    run("qemu-img", "convert", "-O", "raw", image, raw)
+    root = f"{raw}?offset={262144 * 512}"  # the first partition; the image's version is fixed
+    names = subprocess.run(["debugfs", "-R", "ls -p /boot", root], check=True, capture_output=True, text=True).stdout
+    for kind, name in (("vmlinuz", "vmlinuz"), ("initrd", "initrd.img")):
+        found = re.search(rf"/({name}-[^/]+)/", names)
+        if not found:
+            die(f"there is no {name} in the image")
+        run("debugfs", "-R", f"dump /boot/{found.group(1)} {to}.{kind}", root, stderr=subprocess.DEVNULL)
+    os.unlink(raw)
 
 
 def copy_scripts(share):
@@ -292,15 +313,21 @@ def save_logs(m):
         run("tar", "-xzf", "-", "-C", m.folder, "--no-same-owner", input=base64.b64decode(out))
 
 
-def installed(base, share, folder):
-    """The prepared disk with SegAP's package in it, in place of a restart after an installation in every test."""
-    disk = overlay(base, "installed")
+def installed(cache, base, package, share):
+    """The prepared disk with SegAP's package in it, in place of an installation in every test. It is kept, for the next run
+    with the same package."""
+    with open(package, "rb") as f:
+        path = f"{base.replace('prepared-', 'installed-')}-{hashlib.sha256(f.read()).hexdigest()[:12]}.qcow2"
+    if os.path.exists(path):
+        return path
+    folder = f"{LOGS}/install"
     shutil.rmtree(folder, ignore_errors=True)
-    m = Machine(disk, folder, share, cards())
+    disk = overlay(base + ".qcow2", "installed")
+    m = Machine(disk, base, folder, share, cards())
     if not m.wait_boot():
         m.kill()
         die(f"the machine doesn't start; see {m.console}")
-    code, out = m.sh("dpkg -i /lab/segap.deb 2>&1 && systemctl is-active segap && sync", 120)
+    code, out = m.sh("dpkg -i /lab/segap.deb 2>&1 && systemctl is-active segap && sync", 200)
     if code != 0:
         print(out)
         save_logs(m)
@@ -308,7 +335,13 @@ def installed(base, share, folder):
         die(f"the package could not be installed (logs: {folder})")
     if not m.off():
         die("the machine didn't shut down after the installation")
-    return disk
+    for f in os.listdir(cache):
+        if f.startswith("installed-"):
+            os.unlink(f"{cache}/{f}")
+    shutil.copy(disk, path + ".part")
+    os.rename(path + ".part", path)
+    print("the package is installed", flush=True)
+    return path
 
 
 def header(name, key, default):
@@ -316,12 +349,12 @@ def header(name, key, default):
     return m.group(1) if m else default
 
 
-def test(name, disk, share):
+def test(name, disk, boot, share):
     """Runs one test on a fresh copy of the disk. A test that asks for a reset goes on with the next phase after it."""
     folder = f"{LOGS}/{name}"
     shutil.rmtree(folder, ignore_errors=True)
     limit, start = int(header(name, "limit", "300")), time.time()
-    m = Machine(overlay(disk, "run"), folder, share, cards(), header(name, "cables", "eth0").split(","))
+    m = Machine(overlay(disk, "run"), boot, folder, share, cards(), header(name, "cables", "eth0").split(","))
     log = open(f"{folder}/output.txt", "ab")
 
     def show(data):
@@ -366,12 +399,12 @@ def test(name, disk, share):
     return not why
 
 
-def serve(disk, share):
+def serve(disk, boot, share):
     """Keeps one machine running and does what `vm.py sh` asks, for writing a test or looking for a fault. The scripts are
     copied again before every command, so that a change counts at once."""
     folder = f"{LOGS}/serve"
     shutil.rmtree(folder, ignore_errors=True)
-    m = Machine(overlay(disk, "run"), folder, share, cards())
+    m = Machine(overlay(disk, "run"), boot, folder, share, cards())
     if not m.wait_boot():
         die(f"the machine doesn't start; see {m.console}")
     door = socket.socket(socket.AF_UNIX)
@@ -415,7 +448,7 @@ def main():
     if what[1:2] == ["serve"]:
         share = make_share(package)
         base = prepared(cache, share)
-        return serve(base if what[2:] == ["bare"] else installed(base, share, f"{LOGS}/install"), share)
+        return serve(base + ".qcow2" if what[2:] == ["bare"] else installed(cache, base, package, share), base, share)
     names = what[1:] or every
     for n in names:
         if package and n not in every:
@@ -428,11 +461,11 @@ def main():
     good = []
     for n in names:
         if header(n, "disk", "installed") == "bare":
-            disk = base
+            disk = base + ".qcow2"
         else:
-            disk = ready = ready or installed(base, share, f"{LOGS}/install")
+            disk = ready = ready or installed(cache, base, package, share)
         print(f"---- {n}", flush=True)
-        good.append(test(n, disk, share))
+        good.append(test(n, disk, base, share))
     bad = [n for n, ok in zip(names, good) if not ok]
     print(f"{len(names) - len(bad)} of {len(names)} tests passed" + (": FAILED " + " ".join(bad) if bad else ""), flush=True)
     sys.exit(1 if bad else 0)

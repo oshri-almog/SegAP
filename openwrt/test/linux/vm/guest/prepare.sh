@@ -1,31 +1,51 @@
 #!/bin/bash
-# Turns Debian's cloud image into the test machine, once: the disk is kept (../vm.py). It runs in the machine, started by
-# cloud-init, with the internet. Later runs have none.
+# Turns Debian's cloud image into the test machine, once: the disk is kept (../vm.py). It runs in the machine as systemd's boot
+# command, with the internet and without the image's own services. Later runs have no internet.
 #
 # Like Raspberry Pi OS: NetworkManager for every connection, eth0 and wlan0 as names, no systemd-networkd and no resolved.
 set -eux
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0 # the network inside QEMU
+ip route add default via 10.0.2.2
 rm -f /etc/resolv.conf
-echo nameserver 10.0.2.3 > /etc/resolv.conf # QEMU's
-systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer || true
-echo 'force-unsafe-io' > /etc/dpkg/dpkg.cfg.d/lab
+echo nameserver 10.0.2.3 > /etc/resolv.conf
+
+# What only costs time in a disk that is thrown away: syncing, manual pages, an initramfs made after every package.
+echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/lab
+echo 'path-exclude=/usr/share/man/*' >> /etc/dpkg/dpkg.cfg.d/lab
+rm -f /var/lib/man-db/auto-update
+sed -i 's/^update_initramfs=.*/update_initramfs=no/' /etc/initramfs-tools/update-initramfs.conf
+
+# The packages are kept outside (/cache is in the volume), for the next time a disk is made.
+mkdir -p /cache
+mount -t 9p -o trans=virtio cache /cache
+mkdir -p /cache/partial
+printf 'Dir::Cache::archives "/cache";\nAPT::Keep-Downloaded-Packages "true";\nAPT::Sandbox::User "root";\n' > /etc/apt/apt.conf.d/99lab
 apt-get -qq update
 # shellcheck disable=SC2046 # a list
 apt-get -qq install -y --no-install-recommends $(cat /lab/depends) network-manager wpasupplicant rfkill tcpdump iptables \
-	ethtool curl openssl jq psmisc procps python3 socat bind9-dnsutils iputils-arping isc-dhcp-client avahi-daemon openssh-server
+	ethtool curl openssl jq psmisc procps python3 socat bind9-dnsutils iputils-arping avahi-daemon openssh-server
 # For tests of neighbours: kept as packages, so that a test can install them without the internet.
-apt-get -qq install -y --no-install-recommends --download-only ufw docker.io dnsmasq modemmanager
+later="ufw docker.io dnsmasq modemmanager"
+# shellcheck disable=SC2086 # a list
+apt-get -qq install -y --no-install-recommends --download-only $later
+mkdir -p /tmp/none/partial /var/cache/apt/archives/partial
+# shellcheck disable=SC2086
+apt-get install -y --no-install-recommends --print-uris -o Dir::Cache::archives=/tmp/none $later |
+	sed -n "s/^'[^']*' \([^ ]*\.deb\) .*/\1/p" | while read -r f; do cp "/cache/$f" /var/cache/apt/archives/; done
+ls /var/cache/apt/archives/docker.io_*.deb
+rm /etc/apt/apt.conf.d/99lab
 
-systemctl disable ssh.service ssh.socket || true # the lab's hosts don't need one; a test can start it
-systemctl disable apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer e2scrub_all.timer e2scrub_reap.service grub-common.service || true
-systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-resolved.service || true
-systemctl mask systemd-networkd.service systemd-networkd-wait-online.service
-systemctl disable NetworkManager-wait-online.service || true
-# hostapd's package starts its service by itself when it has settings; it has none. SegAP's own units use the program.
-systemctl disable hostapd.service wpa_supplicant@.service || true
-apt-get -qq purge -y cloud-init netplan.io unattended-upgrades systemd-resolved || true
-rm -rf /etc/netplan /etc/cloud /var/lib/cloud /etc/resolv.conf
-apt-get -qq install -y --no-install-recommends network-manager # in case the removal took it
+# Off for good: what Raspberry Pi OS doesn't have, and what would only disturb a test.
+systemctl mask cloud-init-main.service cloud-init-local.service cloud-init-network.service cloud-init.service cloud-config.service \
+	cloud-final.service systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-resolved.service \
+	unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer e2scrub_all.timer \
+	e2scrub_reap.service grub-common.service NetworkManager-wait-online.service serial-getty@hvc0.service
+systemctl disable ssh.service # a test can start it
+touch /etc/cloud/cloud-init.disabled
+rm -rf /etc/netplan /etc/resolv.conf
 
 mkdir -p /etc/NetworkManager/conf.d
 printf '[main]\ndns=default\n[connectivity]\nenabled=false\n' > /etc/NetworkManager/conf.d/10-lab.conf
@@ -47,15 +67,6 @@ echo 'options mac80211_hwsim radios=0' > /etc/modprobe.d/lab.conf # boot.sh make
 echo pi-lab > /etc/hostname
 echo '127.0.1.1 pi-lab' >> /etc/hosts
 passwd -d root
-echo 'kernel.panic=5' > /etc/sysctl.d/90-lab.conf
-# The drivers of the disk and the console first: on a busy PC they took longer than the 30 seconds that Debian waits for a disk.
-printf 'virtio_pci\nvirtio_console\nvirtio_blk\n' >> /etc/initramfs-tools/modules
-update-initramfs -u
-sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_CMDLINE_LINUX=.*/GRUB_CMDLINE_LINUX="net.ifnames=0 console=hvc0 loglevel=4 mitigations=off apparmor=0"/' /etc/default/grub
-rm -f /etc/default/grub.d/*cloud* 
-echo 'GRUB_CMDLINE_LINUX_DEFAULT=""' >> /etc/default/grub
-update-grub
-
 mkdir -p /lab
 cat > /etc/systemd/system/lab.service <<'END'
 [Unit]
@@ -88,10 +99,20 @@ OOMScoreAdjust=-1000
 WantedBy=multi-user.target
 END
 systemctl enable lab.service lab-agent.service
-systemctl mask serial-getty@hvc0.service # nobody logs in there
-ls /lib/modules/*/kernel/drivers/net/wireless/virtual/mac80211_hwsim.ko*
+
+# The machine is started from a copy of its kernel and a small initramfs outside the disk. The drivers of the disk and the
+# console are loaded first: on a busy PC they took longer than the 30 seconds that Debian waits for a disk.
+kernel=$(basename /boot/vmlinuz-*)
+ls "/lib/modules/${kernel#vmlinuz-}"/kernel/drivers/net/wireless/virtual/mac80211_hwsim.ko*
+printf 'virtio_pci\nvirtio_console\nvirtio_blk\ncrc32c_intel\ncrc32c_generic\next4\n' >> /etc/initramfs-tools/modules
+echo 'MODULES=list' > /etc/initramfs-tools/conf.d/lab
+mkinitramfs -d /etc/initramfs-tools -o /cache/initrd "${kernel#vmlinuz-}"
+cp "/boot/$kernel" /cache/vmlinuz
+umount /cache
+
 rm -f /etc/dpkg/dpkg.cfg.d/lab /var/lib/systemd/random-seed
 : > /etc/machine-id
-journalctl --rotate --vacuum-size=1K || true
+rm -rf /var/log/journal/*
+sync
 fstrim / || true
 echo THE DISK IS READY

@@ -17,8 +17,8 @@ docker run --rm --device /dev/kvm --cpus 2 --memory 2g -v segap-pi-vm:/vm -v "$P
 `run.sh prepare` only makes the disk. The container needs no privileges but `/dev/kvm`.
 
 The first run downloads Debian's cloud image (437 MB; its version and SHA-512 are fixed in `vm.py`) and makes the disk, which
-needs the internet. Later runs need no network. The disk is made again when `guest/prepare.sh`, the image or the package's
-`Depends:` change.
+needs the internet and takes 5 to 15 minutes. Later runs need no network. The disk is made again when `guest/prepare.sh`, the image
+or the package's `Depends:` change. The disk with SegAP's package installed is kept as well, until another package comes.
 
 A test prints `PASS` and `FAIL` lines, and the last line of each says how it went. A test that fails leaves its logs in
 `segapd/dist/vm/<test>/`: its output, the machine's console, the journal, the state of the network, SegAP's files. The exit code is
