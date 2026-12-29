@@ -48,6 +48,7 @@ func (m *Manager) listen(a *ap) {
 	if text, err := c.ask("TRACK_STA_LIST", m.Limits.Command); err == nil {
 		seen = parseSeen(text)
 	}
+	m.sawAll(a, list, m.now())
 	s := sample{at: m.now(), stations: list, rx: m.received(a.ifname), seen: seen}
 	there := map[string]time.Time{}
 	for _, b := range m.list() {

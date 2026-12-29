@@ -363,3 +363,106 @@ func TestARawKeyMustBeOne(t *testing.T) {
 		t.Error(l, err)
 	}
 }
+
+// The names swapped after the facts were read: wlan1 is the device's own connection now, SegAP's adapter is wlan2.
+func TestTheRadioIsKnownByItsMAC(t *testing.T) {
+	r := radio5
+	r.MAC = permMAC
+	const other = "02:00:00:00:00:02"
+	swap := func(w *world) {
+		w.mu.Lock()
+		w.delDev("wlan1")
+		w.addDev("wlan2", "phy1", permMAC)
+		w.mu.Unlock()
+		w.otherRadio("phy9", "wlan1", other, "up")
+	}
+	t.Run("found under its new name", func(t *testing.T) {
+		w := newWorld(t)
+		swap(w)
+		if err := w.m.Start(r); err != nil {
+			t.Fatal(err)
+		}
+		if st := w.m.State("segap-5g"); st.Netdev != "wlan2" || w.called("iw phy phy9") != 0 || w.called("iw phy phy1 interface add") != 1 {
+			t.Errorf("%+v", st)
+		}
+	})
+	t.Run("not there", func(t *testing.T) {
+		w := newWorld(t)
+		w.unplug()
+		w.otherRadio("phy9", "wlan1", other, "down")
+		err := w.m.Start(r)
+		if err == nil || !strings.Contains(err.Error(), "wlan1 is another radio now") || w.called("iw phy") != 0 || w.starts() != 0 {
+			t.Fatal("started on another radio: ", err)
+		}
+		// Later it is plugged in: it was never seen, but the plan knows it.
+		w.m.Adopt(r)
+		w.run(10)
+		w.mu.Lock()
+		w.f.Dirs["/sys/bus/usb/devices"] = []string{"usb1", usbIf}
+		w.radioOn("phy3", "wlan4")
+		w.mu.Unlock()
+		w.run(10)
+		if st := w.m.State("segap-5g"); !st.Up || st.Netdev != "wlan4" || w.called("iw phy phy9") != 0 {
+			t.Errorf("%+v", st)
+		}
+	})
+	t.Run("in use by now", func(t *testing.T) {
+		w := newWorld(t)
+		swap(w)
+		w.file("/sys/class/net/wlan2/operstate", "up\n")
+		if err := w.m.Start(r); err == nil || !strings.Contains(err.Error(), "wlan2 has a connection") {
+			t.Error(err)
+		}
+	})
+	t.Run("the user chose another radio", func(t *testing.T) {
+		w := newWorld(t)
+		up(t, w)
+		w.otherRadio("phy9", "wlan7", other, "down")
+		n := r
+		n.Netdev, n.MAC = "wlan7", other
+		if err := w.m.Start(n); err != nil || w.called("iw phy phy9 interface add") != 1 {
+			t.Error(err)
+		}
+	})
+	t.Run("the kernel doesn't tell it", func(t *testing.T) {
+		w := newWorld(t)
+		w.file("/sys/class/ieee80211/phy1/macaddress", "00:00:00:00:00:00\n")
+		if err := w.m.Start(r); err != nil {
+			t.Error("the name is all there is: ", err)
+		}
+	})
+}
+
+func TestTxPower(t *testing.T) {
+	const limit = "iw dev segap-5g set txpower limit "
+	w := newWorld(t)
+	r := radio5
+	r.TxPower = 14
+	if err := w.m.Start(r); err != nil || w.called(limit+"1400") != 1 {
+		t.Fatal(err)
+	}
+	w.die() // the new interface doesn't have it any more
+	w.run(8)
+	if !w.m.State("segap-5g").Up || w.called(limit+"1400") != 2 {
+		t.Error("not set after hostapd was started again")
+	}
+	if err := w.m.SetTxPower("segap-5g", 8); err != nil || w.called(limit+"800") != 1 {
+		t.Error(err)
+	}
+	if err := w.m.SetTxPower("segap-5g", 0); err != nil || w.called("iw dev segap-5g set txpower auto") != 1 {
+		t.Error(err)
+	}
+	if err := w.m.SetTxPower("segap-2g", 8); err == nil {
+		t.Error("there is no such access point")
+	}
+	// A driver that can't do it: the access point works all the same.
+	w.f.Fail["iw dev segap-5g set txpower"] = os.ErrInvalid
+	if err := w.m.Start(r); err != nil || !strings.Contains(strings.Join(w.logs, "\n"), "transmit power") {
+		t.Error(err)
+	}
+	w = newWorld(t)
+	up(t, w)
+	if w.called("iw dev segap-5g set txpower") != 0 {
+		t.Error("no limit was asked for")
+	}
+}

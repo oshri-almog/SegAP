@@ -45,6 +45,9 @@ func (m *Manager) phyOf(netdev string) string {
 
 func (m *Manager) permMAC(phy string) string {
 	mac, _ := config.NormalizeMAC(m.read(sysPhy + "/" + phy + "/macaddress"))
+	if mac == "00:00:00:00:00:00" {
+		return "" // not known
+	}
 	return mac
 }
 
@@ -154,9 +157,9 @@ func (m *Manager) removeInterfaces(ifname string) error {
 }
 
 // managed asks NetworkManager about ifname: "unmanaged", another state, "" when it doesn't know the interface. ok is
-// false when there is no NetworkManager.
+// false when there is no NetworkManager, or it hangs.
 func (m *Manager) managed(ifname string) (state string, ok bool) {
-	out, err := m.Sys.Query("nmcli", "-t", "-f", "DEVICE,STATE", "device")
+	out, err := m.Sys.Query("timeout", "10", "nmcli", "-t", "-f", "DEVICE,STATE", "device")
 	if err != nil {
 		return "", false
 	}

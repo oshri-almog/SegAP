@@ -9,6 +9,7 @@ package wifi
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,9 @@ type Manager struct {
 
 	mu     sync.Mutex
 	aps    map[string]*ap
+	visits map[string]*visit // by MAC (roam.go)
+	swept  time.Time
+	nft    sync.Mutex // the table in egress.go: one reads and changes it at a time
 	closed chan struct{}
 	once   sync.Once
 }
@@ -50,7 +54,7 @@ func New(s system.System, logf func(string, ...any)) *Manager {
 		logf = func(string, ...any) {}
 	}
 	return &Manager{Sys: s, Logf: logf, Limits: DefaultLimits(), PortsFile: platform.RunDir + "/ports.json", RunDir: platform.RunDir,
-		Now: time.Now, aps: map[string]*ap{}, closed: make(chan struct{})}
+		Now: time.Now, aps: map[string]*ap{}, visits: map[string]*visit{}, closed: make(chan struct{})}
 }
 
 func (m *Manager) now() time.Time { return m.Now() }
@@ -97,7 +101,8 @@ func (a *ap) take() {
 // Start starts r's access point, or starts it again; it returns once hostapd says that it is up. A failure leaves
 // nothing of it behind and says why; the access point is then not started again by itself (Adopt asks for that).
 //
-// The bridges, r's files (Plan.Os.Files) and the port map have to be in place.
+// The bridges, r's files (Plan.Os.Files) and the port map have to be in place. The radio is the one with r.MAC, whatever
+// it is called now.
 func (m *Manager) Start(r render.OsRadio) error {
 	a := m.get(r.Ifname, true)
 	a.take()
@@ -173,6 +178,29 @@ func (m *Manager) Adopt(r render.OsRadio) bool {
 	a.retry(m.now(), "it isn't running")
 	m.save(a)
 	return false
+}
+
+// SetTxPower changes the limit of the transmit power (dBm; 0: none) of a running access point. One that isn't up gets it
+// when it starts.
+func (m *Manager) SetTxPower(ifname string, dBm int) error {
+	a := m.get(ifname, false)
+	if a == nil {
+		return ErrNotRunning
+	}
+	a.op.Lock()
+	defer a.op.Unlock()
+	a.set(func() { a.r.TxPower = dBm })
+	if a.phase != phUp {
+		return nil
+	}
+	return m.applyTxPower(a)
+}
+
+func (m *Manager) applyTxPower(a *ap) error {
+	if a.r.TxPower <= 0 {
+		return m.Sys.Exec("iw", "dev", a.ifname, "set", "txpower", "auto")
+	}
+	return m.Sys.Exec("iw", "dev", a.ifname, "set", "txpower", "limit", strconv.Itoa(100*a.r.TxPower)) // in mBm
 }
 
 // Stop takes the access point ifname down; one that isn't there is no error. It works from what the device holds, also

@@ -107,8 +107,9 @@ const needCountry = "the Wi-Fi country isn't set: choose it in SegAP's web page"
 
 // hints turn hostapd's messages into something a user can act on. The first that fits wins.
 var hints = []struct{ part, say string }{
-	{"rfkill: WLAN", "Wi-Fi is switched off on this device (rfkill). Setting the Wi-Fi country switches it on"},
-	{"RF-kill", "Wi-Fi is switched off on this device (rfkill). Setting the Wi-Fi country switches it on"},
+	{"rfkill: WLAN hard", "the Wi-Fi radio is switched off by a switch of its own"},
+	{"rfkill: WLAN", "the Wi-Fi radio is switched off (rfkill). Starting SegAP again switches it on"}, // host.HoldRadio
+	{"RF-kill", "the Wi-Fi radio is switched off (rfkill). Starting SegAP again switches it on"},
 	{"not allowed for AP mode", ""}, // the channel: channelHint
 	{"Could not select hw_mode and channel", ""},
 	{"not found from the channel list", ""},

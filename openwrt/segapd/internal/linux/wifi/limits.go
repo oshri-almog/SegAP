@@ -40,6 +40,10 @@ type Limits struct {
 	HelpsDriver  time.Duration // and after the driver was loaded again
 	Patience     int           // each round that brought nobody back doubles the silences, up to this factor
 	PerHour      int           // restarts for deafness (hostapd's and the driver's together) in any hour
+
+	// A MAC that changes its network at least Jumps times in JumpsIn is reported (roam.go).
+	Jumps   int
+	JumpsIn time.Duration
 }
 
 // DefaultLimits are the limits of a real device.
@@ -56,5 +60,6 @@ func DefaultLimits() Limits {
 		Suspect: time.Minute, SilentNobody: 3 * time.Hour, Strangers: 20, Goodbye: 8 * time.Second,
 		PollAfter: 15 * time.Second, Polls: 3,
 		HelpsHostapd: 90 * time.Second, HelpsDriver: 3 * time.Minute, Patience: 16, PerHour: 3,
+		Jumps: 4, JumpsIn: 10 * time.Minute,
 	}
 }

@@ -59,15 +59,19 @@ type ap struct {
 	run     string // the unit's run (unitState.invocation) that is up
 	lost    bool   // the socket was away: it may be another run by now
 
-	sampled   time.Time
-	lookNow   atomic.Bool // don't wait for the next sample
-	retryNow  atomic.Bool // don't wait for next
-	suspect   string      // why the radio may have been deaf when the access point was last taken down
-	unwell    time.Time   // hostapd doesn't answer, or isn't ENABLED, since
-	portsBad  string      // the last complaint about its ports, so that it is logged once
-	pskBad    string      // the same about its passwords
-	portsDue  atomic.Bool
-	portsBusy atomic.Bool
+	sampled    time.Time
+	lookNow    atomic.Bool          // don't wait for the next sample
+	retryNow   atomic.Bool          // don't wait for next
+	suspect    string               // why the radio may have been deaf when the access point was last taken down
+	unwell     time.Time            // hostapd doesn't answer, or isn't ENABLED, since
+	fresh      map[string]time.Time // devices that joined and weren't asked about yet (roam.go)
+	asking     atomic.Bool
+	lateChains bool   // the kernel takes the chains of egress.go only when there are ports
+	noChains   bool   // it needs none, and there is none
+	portsBad   string // the last complaint about its ports, so that it is logged once
+	pskBad     string // the same about its passwords
+	portsDue   atomic.Bool
+	portsBusy  atomic.Bool
 
 	rec      recovery
 	restarts []time.Time // for deafness, in the last hour
@@ -115,22 +119,39 @@ func (a *ap) unit() string { return Unit(a.ifname) }
 
 var errNoRadio = errors.New("the Wi-Fi adapter isn't there")
 
-// find sets the radio: at a Start the one its facts name, later the one with the same permanent MAC, whatever it is
-// called now. (The name is still tried first: two cheap adapters can have the same MAC.) sought: it isn't where the name
-// says.
+// radioMAC is the permanent MAC of the radio it belongs on ("": only a name is known): the plan's, else the one it was
+// on.
+func (a *ap) radioMAC() string {
+	if a.r.MAC != "" {
+		return a.r.MAC
+	}
+	return a.mac
+}
+
+// find sets the radio: the one with the plan's permanent MAC, whatever it is called now. Names swap when an adapter is
+// plugged in again, and the plan's may be the device's own connection by now. A plan without a MAC has only the name at a
+// Start; later (byMAC) the MAC of that radio counts. (The name is still tried first: two cheap adapters can have the same
+// MAC.) sought: it isn't where the name says.
 func (m *Manager) find(a *ap, byMAC bool) (sought bool, err error) {
-	netdev := a.r.Netdev
+	netdev, want := a.r.Netdev, a.radioMAC()
 	phy := m.phyOf(netdev)
-	if phy == "" || byMAC && a.mac != "" && m.permMAC(phy) != a.mac {
+	another := ""
+	if have := m.permMAC(phy); phy != "" && want != "" && have != want && (a.r.MAC != "" && have != "" || a.r.MAC == "" && byMAC) {
+		another = ": " + netdev + " is another radio now"
+	}
+	if phy == "" || another != "" {
 		sought = true
-		phy, netdev = m.radioByMAC(a.mac)
+		phy, netdev = m.radioByMAC(want)
 	}
 	if phy == "" {
-		return sought, fmt.Errorf("%w (%s)", errNoRadio, a.r.Netdev)
+		return sought, fmt.Errorf("%w (%s)%s", errNoRadio, a.r.Netdev, another)
 	}
 	mac := m.permMAC(phy)
 	a.set(func() {
 		a.phy, a.mac = phy, mac
+		if mac == "" {
+			a.r.MAC = "" // the kernel doesn't tell it: only the name is left
+		}
 		if netdev != "" && netdev != a.r.Netdev {
 			m.Logf("the Wi-Fi adapter of %s is called %s now (it was %s)", a.ifname, netdev, a.r.Netdev)
 			a.r.Netdev = netdev
@@ -182,7 +203,7 @@ func (m *Manager) begin(a *ap, byMAC bool) error {
 	if err := m.addInterface(a.phy, a.ifname, a.mac); err != nil {
 		return err
 	}
-	a.on, a.given, a.givenAt = a.phy, nil, time.Time{}
+	a.on, a.given, a.givenAt, a.lateChains, a.noChains = a.phy, nil, time.Time{}, false, false
 	a.set(func() { a.conf, a.ports, a.psk, a.asked, a.reload, a.unwell = c, ports, psk, false, false, time.Time{} })
 	a.enter(phUnmanaged, "it is starting", m.now())
 	return nil
@@ -217,6 +238,13 @@ func (m *Manager) advance(a *ap) (up bool, err error) {
 			}
 			return false, nil
 		}
+		// The rules that keep devices apart come first, where the kernel takes them before there is a port.
+		if err := m.keepEgress(a); err != nil {
+			if !noPortYet(err) {
+				return false, err
+			}
+			a.lateChains = true
+		}
 		if err := m.startUnit(a.unit()); err != nil {
 			return false, err
 		}
@@ -226,6 +254,12 @@ func (m *Manager) advance(a *ap) (up bool, err error) {
 
 	// hostapd makes its ports before it is up: they get their settings before a device can join.
 	m.fixPorts(a, true)
+	if have := m.devs(); a.lateChains && !slices.ContainsFunc(m.wantsEgress(a), func(n string) bool { return !have[n] }) {
+		if err := m.keepEgress(a); err != nil {
+			return false, err
+		}
+		a.lateChains = false
+	}
 	state := ""
 	if kv, err := m.status(a); err == nil {
 		if state = kv["state"]; state == "ENABLED" {
@@ -249,6 +283,14 @@ func (m *Manager) advance(a *ap) (up bool, err error) {
 func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 	now := m.now()
 	m.fixPorts(a, true)
+	if err := m.keepEgress(a); err != nil {
+		return err
+	}
+	if a.r.TxPower > 0 {
+		if err := m.applyTxPower(a); err != nil {
+			m.Logf("%s: its transmit power can't be limited: %v", a.ifname, err)
+		}
+	}
 	if a.reload {
 		a.reload = false
 		if err := m.reloadPasswords(a); err != nil {
@@ -290,10 +332,14 @@ func (m *Manager) why(a *ap, err error) error {
 }
 
 // takeDown stops hostapd and removes its interfaces, also those of a hostapd that can't be stopped: without them its
-// network is off the air.
+// network is off the air. The rules for its ports go last, and stay with a port that stays.
 func (m *Manager) takeDown(a *ap) error {
 	a.disconnect()
-	return errors.Join(m.stopUnit(a.unit()), m.removeInterfaces(a.ifname))
+	err := m.stopUnit(a.unit())
+	if left := m.removeInterfaces(a.ifname); left != nil {
+		return errors.Join(err, left)
+	}
+	return errors.Join(err, m.dropEgress(a.ifname))
 }
 
 // suspected notes, before a running access point is taken down, that its radio seems to be going deaf: starting hostapd
@@ -367,7 +413,11 @@ func (m *Manager) event(a *ap, text string) {
 	case "AP-STA-CONNECTED":
 		a.set(func() { a.ears.joined(now) })
 		m.portsSoon(a)
-	case "EAPOL-4WAY-HS-COMPLETED", "AP-STA-POSSIBLE-PSK-MISMATCH":
+		m.joinedSoon(a, mac, now)
+	case "EAPOL-4WAY-HS-COMPLETED": // alone when a device changes its password without leaving
+		a.set(func() { a.ears.joined(now) })
+		m.joinedSoon(a, mac, now)
+	case "AP-STA-POSSIBLE-PSK-MISMATCH":
 		a.set(func() { a.ears.joined(now) })
 	case "AP-STA-POLL-OK":
 		a.set(func() { a.ears.pollWorks = true; a.ears.joined(now) })
@@ -397,8 +447,8 @@ func (m *Manager) tick(a *ap) {
 			m.again(a)
 		}
 	case phGone:
-		phy, netdev := m.radioByMAC(a.mac)
-		if a.mac == "" { // it was never seen: only its name is known
+		phy, netdev := m.radioByMAC(a.radioMAC())
+		if a.radioMAC() == "" { // it was never seen: only its name is known
 			phy, netdev = m.phyOf(a.r.Netdev), a.r.Netdev
 		}
 		if phy != "" && netdev != "" {
@@ -431,7 +481,7 @@ func (m *Manager) failed(a *ap, err error) {
 	if down := m.takeDown(a); down != nil {
 		m.Logf("%s: cleaning up: %v", a.ifname, down)
 	}
-	if errors.Is(err, errNoRadio) || a.mac != "" && m.missing(a) {
+	if errors.Is(err, errNoRadio) || a.radioMAC() != "" && m.missing(a) {
 		m.Logf("%s: the Wi-Fi adapter (%s) is gone", a.ifname, a.r.Netdev)
 		a.enter(phGone, "the Wi-Fi adapter ("+a.r.Netdev+") isn't plugged in", now)
 		return
@@ -447,7 +497,7 @@ func (m *Manager) failed(a *ap, err error) {
 }
 
 func (m *Manager) missing(a *ap) bool {
-	phy, _ := m.radioByMAC(a.mac)
+	phy, _ := m.radioByMAC(a.radioMAC())
 	return phy == ""
 }
 
@@ -470,6 +520,10 @@ func (m *Manager) watch(a *ap) {
 	a.set(func() { a.sampled = now })
 	a.portsDue.Store(false)
 	m.fixPorts(a, true)
+	if err := m.keepEgress(a); err != nil {
+		m.failed(a, err)
+		return
+	}
 
 	kv, err := m.status(a)
 	if errors.Is(err, errGone) {

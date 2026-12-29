@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -60,8 +61,12 @@ type world struct {
 	deaf      bool // the adapter hears nothing until its driver is loaded again
 	binds     int
 	bindFails int
-	slowDrv   chan struct{} // unbind and bind wait for it
-	nextName  string        // the netdev's name after the next bind or plug
+	slowDrv   chan struct{}     // unbind and bind wait for it
+	nextName  string            // the netdev's name after the next bind or plug
+	chains    map[string]string // of nft's table netdev sgap: what is in them (nil: there is no table)
+	bareAt    []string          // the ports that had no chain when hostapd started, or when it said ENABLED
+	oldKernel bool              // it refuses a chain for a port that isn't there, and loses it with the port
+	badNft    string            // what every nft command ends with
 	present   bool
 }
 
@@ -213,6 +218,9 @@ func (w *world) delDev(name string) {
 			delete(w.f.Files, f)
 		}
 	}
+	if w.oldKernel && w.chains[name] != "" {
+		delete(w.chains, name)
+	}
 	delete(w.f.Links, "/sys/class/net/"+name+"/master")
 	delete(w.f.Dirs, "/sys/class/net/"+name+"/brif")
 }
@@ -310,7 +318,9 @@ func (w *world) query(argv []string) (string, bool) {
 		return fmt.Sprintf("ActiveState=%s\nInvocationID=run%d\n", w.active, w.runs), true
 	case "systemctl is-active":
 		return w.active + "\n", true
-	case "nmcli -t":
+	case "nft -j":
+		return w.nftList(), w.chains != nil && w.badNft == ""
+	case "timeout 10":
 		if w.nm == nil {
 			return "", false
 		}
@@ -335,7 +345,89 @@ func (w *world) query(argv []string) (string, bool) {
 func (w *world) Query(argv ...string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if argv[0] == "nft" && w.badNft != "" {
+		return "", errors.New(w.badNft)
+	}
+	if argv[0] == "nft" && w.chains == nil {
+		return "", errors.New("nft -j list table netdev sgap: exit status 1: Error: No such file or directory\nlist table netdev sgap\n")
+	}
 	return w.f.Query(argv...)
+}
+
+const dropRule = "meta protocol 0x0001 drop"
+
+// nftList is nft 1.1.3's answer.
+func (w *world) nftList() string {
+	out := `{"nftables": [{"metainfo": {"version": "1.1.3", "release_name": "Commodore Bullmoose #4", "json_schema_version": 1}}, {"table": {"family": "netdev", "name": "sgap", "handle": 2}}`
+	for n, rule := range w.chains {
+		out += `, {"chain": {"family": "netdev", "table": "sgap", "name": "` + n + `", "handle": 1, "dev": "` + n + `", "type": "filter", "hook": "egress", "prio": 0, "policy": "accept"}}`
+		if rule == dropRule {
+			out += `, {"rule": {"family": "netdev", "table": "sgap", "chain": "` + n + `", "handle": 2, "expr": [{"match": {"op": "==", "left": {"meta": {"key": "protocol"}}, "right": 1}}, {"drop": null}]}}`
+		}
+	}
+	return out + "]}\n"
+}
+
+// nftLoad is one transaction (w.mu held).
+func (w *world) nftLoad(text string) error {
+	if w.badNft != "" {
+		return errors.New(w.badNft)
+	}
+	missing := errors.New("nft -f -: exit status 1: /dev/stdin:3:1-9: Error: Could not process rule: No such file or directory")
+	next, table := maps.Clone(w.chains), w.chains != nil
+	if next == nil {
+		next = map[string]string{}
+	}
+	for _, l := range lines(text) {
+		f := strings.Fields(l)
+		switch {
+		case l == "add table netdev sgap":
+			table = true
+		case !table:
+			return missing
+		case l == "delete table netdev sgap":
+			next, table = nil, false
+		case strings.HasPrefix(l, "destroy chain netdev sgap "):
+			delete(next, f[4])
+		case strings.HasPrefix(l, "add chain netdev sgap "):
+			if l != "add chain netdev sgap "+f[4]+` { type filter hook egress device "`+f[4]+`" priority 0; policy accept; }` {
+				w.t.Errorf("nft: %s", l)
+			}
+			if w.oldKernel && !slices.Contains(w.f.Dirs["/sys/class/net"], f[4]) {
+				return missing
+			}
+			next[f[4]] = "empty"
+		case strings.HasPrefix(l, "add rule netdev sgap ") && next[f[4]] == "empty":
+			next[f[4]] = strings.Join(f[5:], " ")
+		default:
+			w.t.Errorf("nft: %s", l)
+		}
+	}
+	w.chains = nil
+	if table {
+		w.chains = next
+	}
+	return nil
+}
+
+// bare notes the ports that need a chain and have none (w.mu held).
+func (w *world) bare(when string) {
+	var ports []render.Port
+	_ = json.Unmarshal(w.f.Files[platform.RunDir+"/ports.json"], &ports)
+	for _, p := range ports {
+		if p.Isolated && strings.Contains(p.Name, "-v") && w.chains[p.Name] != dropRule {
+			w.bareAt = append(w.bareAt, p.Name+" "+when)
+		}
+	}
+}
+
+func (w *world) table() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.chains == nil {
+		return "none"
+	}
+	return strings.Join(slices.Sorted(maps.Keys(w.chains)), " ")
 }
 
 func (w *world) Exec(argv ...string) error {
@@ -347,7 +439,13 @@ func (w *world) Exec(argv ...string) error {
 func (w *world) ExecInput(in string, argv ...string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.f.ExecInput(in, argv...)
+	if err := w.f.ExecInput(in, argv...); err != nil {
+		return err
+	}
+	if strings.Join(argv, " ") != "nft -f -" {
+		w.t.Errorf("unexpected: %v", argv)
+	}
+	return w.nftLoad(in)
 }
 
 func (w *world) ReadFile(p string) ([]byte, error) {
@@ -454,6 +552,7 @@ func startHostapd(w *world, ifname string) *fakeHostapd {
 		w.t.Error(err)
 		return nil
 	}
+	w.bare("at the start")
 	h := &fakeHostapd{w: w, conn: conn, state: "HT_SCAN", enabled: w.nowLocked().Add(2 * time.Second), seen: -1}
 	h.pws = lines(string(w.f.Files[pskFile]))
 	for _, l := range lines(string(w.f.Files[platform.WifiDir+"/segap-5g.vlan"])) {
@@ -580,6 +679,11 @@ func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) stri
 		return fmt.Sprintf("02:00:00:00:77:01 %d -70\n02:00:00:00:77:02 %d -80\n", int(h.seen.Seconds()), int(h.seen.Seconds())+60)
 	case "STA-FIRST":
 		return h.describe(0, now)
+	case "STA":
+		if i := h.index(arg); i >= 0 {
+			return h.describe(i, now)
+		}
+		return "FAIL\n"
 	case "STA-NEXT":
 		i := h.index(arg)
 		if i < 0 {
