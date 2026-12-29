@@ -3,14 +3,14 @@
 # terminal, and that a failure changes nothing. systemctl is a stand-in (lib.sh).
 set -u
 . "$(dirname "$0")/lib.sh"
-tools python3 openssl procps curl expect network-manager
+tools python3 openssl procps curl expect network-manager hello
 export SEGAP_TEST=1 SEGAP_WAIT=2
 I=$PKG/install.sh
 C=0.9.5-1
 github
 fake_systemd
 # The stand-in says "active" also for the units named in /run/fake/others.
-sed -i 's#^state() {#state() { if grep -qx "$1" /run/fake/others 2>/dev/null; then echo active; return; fi;#' /usr/local/sbin/systemctl
+sed -i 's#^state() {#state() { if grep -qxF "$1" /run/fake/others 2>/dev/null; then echo active; return; fi;#' /usr/local/sbin/systemctl
 : > /run/fake/others
 release $A "$(deb $A)"
 release $B "$(deb $B)"
@@ -54,9 +54,9 @@ printf '#!/bin/sh\necho F; echo "/dev/x 9 9 150 1%% /"\n' > /usr/local/sbin/df; 
 no_ "a full card" notty sh "$I" --dry-run; says "  it says why" "150 MB"; rm /usr/local/sbin/df
 mv /usr/bin/curl /tmp/curl; no_ "no curl" notty sh "$I" --dry-run; says "  it says why" "apt install curl"; mv /tmp/curl /usr/bin/curl
 mkdir /etc/raspap; no_ "RaspAP" notty sh "$I"; says "  it says why" "RaspAP"; rmdir /etc/raspap
-for u in firewalld systemd-networkd hostapd; do
+for u in firewalld systemd-networkd hostapd "hostapd@*"; do
 	echo $u.service > /run/fake/others
-	no_ "$u runs" notty sh "$I"; says "  it says why" "$u"
+	no_ "$u runs" notty sh "$I"; says "  it says why" "${u%@*}"
 done
 : > /run/fake/others
 nft add table inet mine; nft 'add chain inet mine f { type filter hook forward priority 0; policy drop; }'
@@ -114,11 +114,19 @@ D=$HUBDIR/linux-v$B
 f=segap_${B}_amd64.deb
 cut_on() { touch "$D/$1.cut"; }
 cut_off() { find /tmp/hub -name '*.cut' -delete; }
+endless() { # <file> <pattern>: an answer without an end must not fill the card
+	touch "$D/$1.endless"
+	yes_ "$1 without an end is given up" timeout 60 sh -c "! SEGAP_TEST=1 setsid -w sh '$I' --version $B < /dev/null"
+	says "  it says why" "$2"
+	rm "$D/$1.endless"
+}
 refuses "a version that doesn't exist" "SHA256SUMS" --version 0.9.9-9
 refuses "not a version" "needs a version" --version 'x; reboot'
 cut_on $f; refuses "a cut download" "broke off" --version $B
 cut_off
 cut_on SHA256SUMS; refuses "a cut SHA256SUMS" "SHA256SUMS" --version $B; cut_off
+endless SHA256SUMS "SHA256SUMS"
+endless $f "broke off"
 cp "$D/$f" /tmp/whole.deb
 printf x >> "$D/$f"; refuses "a changed package" "wrong SHA-256" --version $B
 head -c 100000 /tmp/whole.deb > "$D/$f"; refuses "half a package, sent completely" "wrong SHA-256" --version $B
@@ -144,7 +152,14 @@ says "  it says that nothing is left" "nothing of it is left"
 is "  and that is so" "$(installed)" ""
 same_files "nothing changed"
 
+variant "$(deb $B)" $C /tmp/c.deb 'sed -i "s/^Depends: /Conflicts: hello\nDepends: /" DEBIAN/control'
+release $C /tmp/c.deb
+no_ "a version that would remove a package of the user's" notty sh "$I" --version $C
+is "  it stays" "$(dpkg-query -W -f '${db:Status-Status}' hello)" installed
+same_files "nothing changed"
+
 echo "== installed"
+mkdir /tmp/su; ln -s /usr/local/sbin/systemctl /tmp/su/
 yes_ "from the pipe, the newest version" sh -c "cat '$I' | setsid -w sh"
 sed 's/^/     /' /tmp/out
 is "it is the newest one for Linux" "$(installed)" "ii $B"
@@ -155,7 +170,10 @@ yes_ "once more" notty sh "$I"
 says "nothing to install" "nothing to install"
 yes_ "an older version on request" notty sh "$I" --version $A
 is "it is there" "$(installed) $(ls /var/cache/segap-root)" "ii $A segap_${A}_amd64.deb"
-yes_ "an upgrade" notty sh "$I"
+echo '{"test":1}' > /etc/segap/config.json
+yes_ "an upgrade, with a PATH as from su" env PATH=/tmp/su:/usr/bin:/bin setsid -w sh "$I"
+if grep -q "No Wi-Fi has started" /tmp/out; then bad "it says that no Wi-Fi has started, also with settings"; else ok "it says nothing wrong about the Wi-Fi"; fi
+rm /etc/segap/config.json
 is "it is there" "$(installed) $(ls /var/cache/segap-root)" "ii $B segap_${B}_amd64.deb"
 
 echo "== the password, on a terminal"
@@ -169,7 +187,6 @@ set answers [lrange $argv 1 end]
 expect {
 	-re {(Password|The same again): $} {
 		if {[llength $answers] == 0} { exit 5 }
-		sleep 0.2
 		send -- "[lindex $answers 0]\r"
 		set answers [lrange $answers 1 end]
 		exp_continue
@@ -181,6 +198,8 @@ catch wait r
 if {[llength $answers] != 0} { exit 6 }
 exit [lindex $r 3]
 END
+# A slow stty: what is typed as soon as the question is there must not be shown either.
+printf '#!/bin/sh\nsleep 0.3\nexec /usr/bin/stty "$@"\n' > /usr/local/sbin/stty; chmod 755 /usr/local/sbin/stty
 pw() { getent shadow segapduser | cut -d: -f2 | cut -c1; }
 not_shown() { if grep -qF "$2" /tmp/typed; then bad "$1"; else ok "$1"; fi; }
 yes_ "Enter skips it" expect /tmp/type.exp "$I" ""
@@ -194,6 +213,7 @@ is "the terminal's text is recorded" "$(grep -c 'The same again: ' /tmp/typed)" 
 not_shown "the password was never shown" 'test only'
 not_shown "nor a refused one" short
 yes_ "with a password set it doesn't ask" expect /tmp/type.exp "$I"
+rm /usr/local/sbin/stty
 cp /tmp/typed /tmp/out
 says "it says how to sign in" "Sign in with the password"
 

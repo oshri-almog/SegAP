@@ -127,7 +127,7 @@ snapshot() {
 }
 
 # github: github.com and api.github.com on this container, with a certificate the container trusts. Its files: /tmp/hub.
-# A file with a second one named "<name>.cut" beside it is sent only by half.
+# A file with a second one named "<name>.cut" beside it is sent only by half, with "<name>.endless" it never ends.
 github() {
 	pkill -f /tmp/ca/hub.py # of a test before this one
 	find /tmp/hub /tmp/ca -delete 2>/dev/null
@@ -158,6 +158,9 @@ class H(http.server.BaseHTTPRequestHandler):
             to = open("/tmp/hub/redirect").read().strip() if os.path.exists("/tmp/hub/redirect") else "https://github.com"
             self.send_response(302); self.send_header("Location", to + path + "?signed")
             self.send_header("Content-Length", "0"); self.end_headers(); return
+        if os.path.exists(name + ".endless"):
+            self.send_response(200); self.send_header("Connection", "close"); self.end_headers()
+            while True: self.wfile.write(b"x" * 65536)
         self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers()
         if os.path.exists(name + ".cut"):
             self.wfile.write(data[:len(data) // 2]); self.wfile.flush(); self.close_connection = True; return

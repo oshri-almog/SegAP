@@ -29,7 +29,7 @@ die() {
 	exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
-active() { [ "$(systemctl is-active "$1" 2>/dev/null)" = active ]; }
+active() { systemctl is-active "$1" 2>/dev/null | grep -qx active; } # also a pattern: a line for each unit
 
 # ------------------------------------------------------------------ this device
 
@@ -97,6 +97,7 @@ check_neighbours() {
 	! active firewalld.service || die "firewalld runs and drops the packets of SegAP's networks. Switch it off (sudo systemctl disable --now firewalld) or use ufw"
 	! active systemd-networkd.service || die "systemd-networkd runs this device's network; SegAP needs NetworkManager for that"
 	! active hostapd.service || die "another access point runs (hostapd.service). Switch it off: sudo systemctl disable --now hostapd"
+	! active 'hostapd@*.service' || die "another access point runs. Its name is in: systemctl list-units 'hostapd@*'. Switch it off: sudo systemctl disable --now hostapd@<name>"
 	if have nmcli; then
 		for uuid in $(nmcli -t -f UUID,TYPE connection show --active 2>/dev/null | sed -n 's/:802-11-wireless$//p'); do
 			if [ "$(nmcli -g 802-11-wireless.mode connection show "$uuid" 2>/dev/null)" = ap ]; then
@@ -120,11 +121,11 @@ check_neighbours() {
 
 # ------------------------------------------------------------------ the release
 
-# fetch <url> <file>: over HTTPS only, also after a redirect.
+# fetch <url> <file> <limit>: over HTTPS only, also after a redirect. An answer without an end must not fill the card.
 fetch() {
 	case "$1" in https://*) ;; *) return 1 ;; esac
 	# Not with wget: it follows a redirect to http, also with --https-only.
-	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --retry 2 -m 900 -o "$2" "$1"
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --retry 2 -m 900 --max-filesize "$3" -o "$2" "$1"
 }
 
 good_version() { printf '%s\n' "$1" | grep -qxE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9]{1,3}'; }
@@ -133,7 +134,7 @@ good_version() { printf '%s\n' "$1" | grep -qxE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1
 newest() {
 	: > "$TMP/versions"
 	for page in 1 2 3 4 5; do
-		fetch "$API?per_page=30&page=$page" "$TMP/list" || break
+		fetch "$API?per_page=30&page=$page" "$TMP/list" 4M || break
 		tr ',' '\n' < "$TMP/list" | sed -n 's/.*"tag_name"[^"]*"\([^"]*\)".*/\1/p' > "$TMP/tags"
 		sed -n 's/^linux-v//p' "$TMP/tags" >> "$TMP/versions"
 		[ "$(wc -l < "$TMP/tags")" -ge 30 ] || break
@@ -147,10 +148,10 @@ get_package() {
 	base=${SEGAP_RELEASE_URL:-https://github.com/$REPO/releases/download/linux-v$VERSION}
 	case "$base" in https://*) ;; *) die "the release's address must begin with https://" ;; esac
 	DEB=segap_${VERSION}_$ARCH.deb
-	fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" || die "can't get $base/SHA256SUMS. Is this device online, and does this version exist?"
+	fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" 64K || die "can't get $base/SHA256SUMS. Is this device online, and does this version exist?"
 	sum=$(awk -v f="$DEB" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS")
 	printf '%s\n' "$sum" | grep -qxE '[0-9a-f]{64}' || die "$DEB is not in the release's SHA256SUMS"
-	fetch "$base/$DEB" "$TMP/$DEB" || die "the download of $base/$DEB broke off. Run this again"
+	fetch "$base/$DEB" "$TMP/$DEB" 64M || die "the download of $base/$DEB broke off. Run this again"
 	[ "$(sha256sum "$TMP/$DEB" | cut -d' ' -f1)" = "$sum" ] || die "$DEB has the wrong SHA-256: the download is damaged, or it isn't the release's file. Nothing was changed"
 	[ "$(dpkg-deb --field "$TMP/$DEB" Package 2>/dev/null) $(dpkg-deb --field "$TMP/$DEB" Version 2>/dev/null) $(dpkg-deb --field "$TMP/$DEB" Architecture 2>/dev/null)" = "segap $VERSION $ARCH" ] ||
 		die "$DEB isn't the package its name says. Nothing was changed"
@@ -158,9 +159,9 @@ get_package() {
 }
 
 # apt_install: the packages SegAP needs are all downloaded before the first one is installed, so a lost connection changes
-# nothing. </dev/null: this script itself may be on the standard input.
+# nothing. No package of the user's is removed for it. </dev/null: this script itself may be on the standard input.
 apt_install() {
-	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --allow-downgrades \
+	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove --allow-downgrades \
 		-o DPkg::Lock::Timeout=300 -o APT::Sandbox::User=root -o Dpkg::Options::=--force-confold "$TMP/$DEB" < /dev/null
 }
 
@@ -193,12 +194,13 @@ install_package() {
 # has_password: segapduser has one.
 has_password() { segapd passwd --status 2>/dev/null | grep -q '^segapduser  *set'; }
 
-# read_hidden <question>: one line from the terminal into $answer, not shown.
+# read_hidden <question>: one line from the terminal into $answer, not shown. The question comes last: a password that is
+# typed or pasted at once must not be shown either.
 read_hidden() {
-	printf '%s' "$1" > /dev/tty
 	old=$(stty -g < /dev/tty) || return 1
 	trap 'stty "$old" < /dev/tty; exit 130' INT TERM HUP
-	stty -echo < /dev/tty
+	stty -echo < /dev/tty || return 1
+	printf '%s' "$1" > /dev/tty
 	IFS= read -r answer < /dev/tty || answer=
 	stty "$old" < /dev/tty
 	trap 'exit 130' INT TERM HUP
@@ -261,7 +263,11 @@ finish() {
 		say "Setup code:   sudo segapd webui setup-code"
 	fi
 	say ""
-	say "No Wi-Fi has started and no network setting was changed. Set SegAP up on its web page."
+	if [ -e /etc/segap/config.json ]; then
+		say "SegAP's settings are as they were."
+	else
+		say "No Wi-Fi has started and no network setting was changed. Set SegAP up on its web page."
+	fi
 	say "To remove it: sudo apt remove segap (with its settings: sudo apt purge segap)"
 }
 
@@ -284,6 +290,7 @@ main() {
 	done
 	[ "$(id -u)" = 0 ] || die "run it with sudo"
 	export LC_ALL=C.UTF-8
+	PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin # "su" without "-" leaves them out
 
 	check_system
 	check_radio
