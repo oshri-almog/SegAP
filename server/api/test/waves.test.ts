@@ -109,17 +109,22 @@ describe("templates", () => {
 
 describe("rotation", () => {
   it("a unit out of reach while the unit it is reached through restarts waits for it, and is changed once back", async () => {
-    const { t, sim, ids, settled } = net;
+    const { t, sim, ids, job, settled } = net;
     const r = await t.api("POST", "/api/v1/jobs/rotate", { nodeIds: [ids["remote"], ids["sta2"]], secrets: ["sys.admin_pass"], waveSize: 1 });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     // the second wave's unit can't be reached for a moment (as when its way runs through a unit that restarts)
     sim.unreachable.add("sta2");
-    const back = setTimeout(() => sim.unreachable.delete("sta2"), 1_500);
+    // back once the job has noticed (not after a fixed time: a busy PC gets to the second wave later)
+    const back = setInterval(() => {
+      void job(r.json.job.id).then((x) => {
+        if (x.log.some((l) => /not reached yet/.test(l.message))) sim.unreachable.delete("sta2");
+      }, () => {});
+    }, 100);
     let j: JobDetail;
     try {
       j = await settled(r.json.job.id);
     } finally {
-      clearTimeout(back);
+      clearInterval(back);
       sim.unreachable.delete("sta2");
     }
     expect(j.state, JSON.stringify(j.log)).toBe("done");
