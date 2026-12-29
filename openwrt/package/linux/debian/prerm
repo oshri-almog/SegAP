@@ -1,0 +1,37 @@
+#!/bin/sh
+# Stops SegAP: for an upgrade the Wi-Fi is off until the new version runs. Before a removal everything SegAP set up in the
+# network goes, so that the device is as before.
+set -e
+
+WAS=/run/segap-root/was-active # postinst reads it
+
+[ "$1" != failed-upgrade ] || exit 0
+
+if [ -d /run/systemd/system ]; then
+	case "$(systemctl show -P ActiveState segap.service 2>/dev/null)" in
+	# "failed": it was meant to run
+	active | activating | reloading | failed) was=yes ;;
+	*) was=no ;;
+	esac
+	if [ ! -f "$WAS" ]; then # a second run must not write down that it is stopped now
+		mkdir -p /run/segap-root || :
+		echo "$was" > "$WAS" || :
+	fi
+	systemctl stop segap.service || echo "SegAP: segap.service didn't stop as it should" >&2
+fi
+
+[ "$1" = remove ] || exit 0
+
+# An upgrade that waits for the next boot would bring SegAP back.
+rm -f /var/lib/segap-root/upgrade/plan "$WAS"
+# Once more without the service: it may have failed before, and then its networks may still be there. Not where nothing of
+# SegAP ever ran, for example in an image that is being made on another computer.
+if [ -d /run/systemd/system ] || [ -e /run/segap/state.json ]; then
+	timeout 200 /usr/sbin/segapd unit-teardown ||
+		echo "SegAP: some of its network settings may be left until the next restart of this device" >&2
+fi
+if [ -d /run/systemd/system ]; then
+	/usr/lib/segap/ap-off || :
+	systemctl stop segap-teardown.service segap-root.service || :
+fi
+exit 0

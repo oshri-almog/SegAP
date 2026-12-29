@@ -1,0 +1,23 @@
+# Installs a new version of SegAP, and the old one again if the new one doesn't work (segapd/internal/linux/debup). A unit
+# of its own, because the upgrade stops segapd. It is enabled for one case only: a power cut in the middle of an upgrade,
+# which it then ends at the next start of the device.
+# Not ordered before or after segap.service: the package's scripts start that one from in here.
+[Unit]
+Description=SegAP upgrade
+ConditionPathExists=/var/lib/segap-root/upgrade/plan
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /var/lib/segap-root/upgrade/run.sh
+# Only when it was killed: it ends well also when the old version had to come back.
+Restart=on-failure
+RestartSec=5
+# A reboot waits for dpkg; what isn't finished then goes on at the next start.
+KillMode=mixed
+TimeoutStopSec=90
+Environment=LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

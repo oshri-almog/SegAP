@@ -1,0 +1,14 @@
+# SegAP's DHCP (dhcp) and DNS (dns), for its networks only. segapd writes the settings, starts and stops it.
+[Unit]
+Description=SegAP dnsmasq (%i)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# -C: the user's own /etc/dnsmasq.conf and /etc/dnsmasq.d don't count here.
+ExecStart=/usr/sbin/dnsmasq -k -C /run/segap/dnsmasq-%i.conf
+Restart=no
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes

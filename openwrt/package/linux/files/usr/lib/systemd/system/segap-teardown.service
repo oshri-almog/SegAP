@@ -1,0 +1,14 @@
+# Started when segap.service gave up: takes SegAP's networks down as Stop does.
+[Unit]
+Description=Switch SegAP's networks off after segapd failed
+After=segap.service
+
+[Service]
+Type=oneshot
+# It does nothing if segapd runs again meanwhile. "-": a segapd that can't even start must not keep the access points on.
+ExecStart=-/usr/sbin/segapd unit-teardown
+ExecStart=/usr/lib/segap/ap-off
+TimeoutStartSec=240
+Environment=LC_ALL=C.UTF-8
+UMask=0077
+NoNewPrivileges=yes

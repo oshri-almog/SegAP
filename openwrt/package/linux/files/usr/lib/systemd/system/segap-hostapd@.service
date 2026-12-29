@@ -1,0 +1,19 @@
+# The access point of one band (2g or 5g). segapd writes its settings, starts and stops it, and reads its messages in the
+# journal to tell the user why it doesn't run.
+[Unit]
+Description=SegAP access point (%i)
+After=nftables.service
+# That service empties the whole firewall when it stops or restarts: then the access point goes too, also without segapd.
+PartOf=nftables.service
+# segapd decides how often it is tried.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=/usr/lib/segap/ap-check
+ExecStart=/usr/sbin/hostapd /run/segap/wifi/hostapd-%i.conf
+Restart=no
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes

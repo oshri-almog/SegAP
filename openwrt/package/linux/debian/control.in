@@ -1,0 +1,17 @@
+Package: segap
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: SegAP <oshri-almog@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: hostapd, dnsmasq-base, nftables, iproute2, iw, wireless-regdb, udhcpc, conntrack, iputils-ping, kmod, usb-modeswitch, ca-certificates, passwd, libpam-modules-bin, systemd, udev
+Recommends: network-manager
+Section: net
+Priority: optional
+Homepage: https://github.com/oshri-almog/SegAP
+Description: one Wi-Fi name, a separate network per password
+ Each password puts a device in a network of its own, with its own addresses,
+ DHCP, DNS, firewall rules, way to the internet and, if wanted, Tailscale node.
+ SegAP also runs HaLowRouter boards on USB. It is set up on its own web page
+ (https, port 8443) or by a SegAP management server.
+ .
+ Installing it changes no network setting: no Wi-Fi starts before it is set up.
