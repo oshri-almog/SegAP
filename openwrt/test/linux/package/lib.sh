@@ -20,6 +20,10 @@ end() { [ $fail = 0 ] && echo "ALL GOOD"; exit $fail; }
 # tools <package...>: what the test needs and SegAP's own dependencies, so that comparisons see only SegAP. The downloads
 # stay in $DIST/apt for the next test.
 tools() {
+	# From a test before this one: with its systemctl, so that nothing goes on running.
+	! dpkg-query -W segap > /dev/null 2>&1 || dpkg -P segap > /dev/null 2>&1
+	rm -f /usr/local/sbin/systemctl /usr/local/sbin/udevadm /etc/apt/apt.conf.d/99segap-test
+	rm -rf /run/fake /run/systemd/system
 	mkdir -p "$DIST/apt/partial"
 	echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/quick
 	apt-get -qq update
@@ -40,8 +44,8 @@ fake_systemd() {
 #!/bin/sh
 F=/run/fake
 echo "$*" >> $F/calls
-case "$1" in
-preset | enable | disable | mask | unmask | is-enabled) exec /usr/bin/systemctl --root=/ "$@" ;; # only links in /etc
+case " $* " in
+*" preset "* | *" enable "* | *" disable "* | *" is-enabled "*) exec /usr/bin/systemctl --root=/ "$@" ;; # only links in /etc
 esac
 verb='' prop='' units='' quiet=''
 while [ $# -gt 0 ]; do
@@ -97,6 +101,8 @@ esac
 exit $rc
 END
 	chmod 755 /usr/local/sbin/systemctl
+	# apt gives dpkg a PATH of its own.
+	echo 'DPkg::Path "/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";' > /etc/apt/apt.conf.d/99segap-test
 	# It would ask a running udev.
 	printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/udevadm
 	chmod 755 /usr/local/sbin/udevadm
@@ -120,6 +126,8 @@ snapshot() {
 # github: github.com and api.github.com on this container, with a certificate the container trusts. Its files: /tmp/hub.
 # A file with a second one named "<name>.cut" beside it is sent only by half.
 github() {
+	pkill -f /tmp/ca/hub.py # of a test before this one
+	find /tmp/hub /tmp/ca -delete 2>/dev/null
 	mkdir -p /tmp/hub /tmp/ca
 	(
 		cd /tmp/ca || exit

@@ -3,7 +3,7 @@
 # terminal, and that a failure changes nothing. systemctl is a stand-in (lib.sh).
 set -u
 . "$(dirname "$0")/lib.sh"
-tools python3 openssl procps curl wget expect network-manager
+tools python3 openssl procps curl expect network-manager
 export SEGAP_TEST=1 SEGAP_WAIT=2
 I=$PKG/install.sh
 C=0.9.5-1
@@ -52,6 +52,7 @@ other_os ubuntu 24.04; no_ "Ubuntu" notty sh "$I" --dry-run; says "  it says why
 cat /tmp/os-release > $os
 printf '#!/bin/sh\necho F; echo "/dev/x 9 9 150 1%% /"\n' > /usr/local/sbin/df; chmod 755 /usr/local/sbin/df
 no_ "a full card" notty sh "$I" --dry-run; says "  it says why" "150 MB"; rm /usr/local/sbin/df
+mv /usr/bin/curl /tmp/curl; no_ "no curl" notty sh "$I" --dry-run; says "  it says why" "apt install curl"; mv /tmp/curl /usr/bin/curl
 mkdir /etc/raspap; no_ "RaspAP" notty sh "$I"; says "  it says why" "RaspAP"; rmdir /etc/raspap
 for u in firewalld systemd-networkd hostapd; do
 	echo $u.service > /run/fake/others
@@ -116,7 +117,6 @@ cut_off() { find /tmp/hub -name '*.cut' -delete; }
 refuses "a version that doesn't exist" "SHA256SUMS" --version 0.9.9-9
 refuses "not a version" "needs a version" --version 'x; reboot'
 cut_on $f; refuses "a cut download" "broke off" --version $B
-mv /usr/bin/curl /tmp/curl; refuses "a cut download with wget" "broke off" --version $B; mv /tmp/curl /usr/bin/curl
 cut_off
 cut_on SHA256SUMS; refuses "a cut SHA256SUMS" "SHA256SUMS" --version $B; cut_off
 cp "$D/$f" /tmp/whole.deb
@@ -127,7 +127,6 @@ cp /tmp/whole.deb "$D/$f"; echo "" > "$D/SHA256SUMS"; refuses "a package without
 release $B /tmp/whole.deb
 echo http://github.com > /tmp/hub/redirect
 refuses "a redirect to http" "SHA256SUMS" --version $B
-mv /usr/bin/curl /tmp/curl; refuses "a redirect to http with wget" "SHA256SUMS" --version $B; mv /tmp/curl /usr/bin/curl
 rm /tmp/hub/redirect
 export SEGAP_RELEASE_URL=http://github.com/x
 refuses "an http address" "https://" --version $B
@@ -156,7 +155,7 @@ yes_ "once more" notty sh "$I"
 says "nothing to install" "nothing to install"
 yes_ "an older version on request" notty sh "$I" --version $A
 is "it is there" "$(installed) $(ls /var/cache/segap-root)" "ii $A segap_${A}_amd64.deb"
-mv /usr/bin/curl /tmp/curl; yes_ "an upgrade, with wget" notty sh "$I"; mv /tmp/curl /usr/bin/curl
+yes_ "an upgrade" notty sh "$I"
 is "it is there" "$(installed) $(ls /var/cache/segap-root)" "ii $B segap_${B}_amd64.deb"
 
 echo "== the password, on a terminal"

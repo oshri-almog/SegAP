@@ -168,7 +168,7 @@ done > "$W/etc.sum"
 put phase installing || finish false false "Can't write in $W (is the card full?): nothing was changed"
 if ! apt-get install -y --no-install-recommends -o "DPkg::Lock::Timeout=$LOCK" -o APT::Sandbox::User=root \
 	-o Dpkg::Options::=--force-confold "$NEW" < /dev/null >> "$W/log" 2>&1; then
-	back "it could not be installed ($(grep -E '^(E|dpkg): ' "$W/log" | tail -n 1))"
+	back "it could not be installed ($(grep -E '^(E|dpkg): ' "$W/log" | head -n 1))"
 fi
 put phase checking
 check

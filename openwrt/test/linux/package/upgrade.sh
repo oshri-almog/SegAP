@@ -14,7 +14,7 @@ github
 fake_systemd
 mkdir -p /tmp/debs
 
-result() { python3 -c "import json; r = json.load(open('$W/result.json')); print($1)" 2>&1 | tail -n 1; }
+result() { python3 -c "import json; r = json.load(open('$W/result.json')); print(($1))" 2>&1 | tail -n 1; }
 ended() { # waits for the end of an upgrade
 	for _ in $(seq 120); do
 		sleep 0.5
@@ -121,6 +121,7 @@ echo dead > /tmp/cut.done
 pkill -9 -f 'upgrade/[r]un.sh|^apt-get |^/usr/bin/dpkg |^dpkg |info/segap\.(prerm|postinst|postrm)|/dpkg/tmp.ci/|/tmp/cut/'
 END
 chmod 755 /tmp/cut/* /tmp/die
+echo 'DPkg::Path "/tmp/cut:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";' > /etc/apt/apt.conf.d/99segap-test
 
 prepare() { # <from> <to> <to's file>
 	if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" != "ii $1" ]; then dpkg -i "/tmp/debs/$1.deb" > /dev/null 2>&1; fi

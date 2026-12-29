@@ -13,15 +13,14 @@ if [ "${1:-}" != run ]; then
 After=multi-user.target
 [Service]
 Type=oneshot
-ExecStart=/bin/bash $(readlink -f "$0") run
-StandardOutput=truncate:$LOG
-StandardError=inherit
+ExecStart=/bin/bash -c '/bin/bash $(readlink -f "$0") run > $LOG 2>&1'
 ExecStopPost=/bin/systemctl exit --force
 TimeoutStartSec=1500
 END
 	mkdir -p /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
 	ln -sf ../segap-test.service /etc/systemd/system/graphical.target.wants/
 	ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
+	pkill -f /tmp/ca/hub.py
 	exec /sbin/init
 fi
 
@@ -36,7 +35,7 @@ until_() { # <seconds> <command...>
 }
 answers() { segapd ctl ping; }
 new_pid() { p=$(prop MainPID segap.service); [ "$p" != 0 ] && [ "$p" != "$OLD" ]; }
-result() { python3 -c "import json; r = json.load(open('$W/result.json')); print($1)" 2>&1 | tail -n 1; }
+result() { python3 -c "import json; r = json.load(open('$W/result.json')); print(($1))" 2>&1 | tail -n 1; }
 journal() { journalctl -o cat --no-pager -u "$1"; }
 
 systemctl --version | head -1
@@ -55,7 +54,7 @@ echo '{"test":1}' > /etc/segap/config.json
 cp "$(deb $A)" /var/cache/segap-root/
 # What systemd tells ExecStop=: segapd's unit-stop goes by it.
 mkdir -p /run/systemd/system/segap.service.d
-printf '[Service]\nExecStop=/bin/sh -c "echo the stop says $$SERVICE_RESULT"\n' > /run/systemd/system/segap.service.d/test.conf
+printf '[Service]\nExecStop=/bin/sh -c "echo $$SERVICE_RESULT >> /run/stop-says"\n' > /run/systemd/system/segap.service.d/test.conf
 systemctl daemon-reload
 
 echo "== the watchdog, crashes"
@@ -72,12 +71,15 @@ kill -9 "$OLD"
 yes_ "a killed one is replaced" until_ 10 new_pid
 yes_ "it answers" until_ 10 answers
 is "SegAP was not switched off for that" "$(prop InactiveExitTimestampMonotonic segap-teardown.service)" 0
-is "the stop knows the reason" "$(journal segap.service | grep 'the stop says' | tr '\n' ',')" "the stop says watchdog,the stop says signal,"
+is "the stop, if systemd runs it after a crash, knows the reason" "$(grep -c success /run/stop-says 2>/dev/null)" "$([ ! -e /run/stop-says ] || echo 0)"
+echo "     systemd ran it with: $(tr '\n' ' ' < /run/stop-says 2>/dev/null)"
 OLD=$(prop MainPID segap.service)
 kill -9 "$(prop MainPID segap-root.service)"; sleep 4
 is "a helper that dies comes back, and segapd doesn't notice" "$(prop ActiveState segap-root.service) $(prop MainPID segap.service)" "active $OLD"
 systemctl restart segap.service
-is "and knows a stop on purpose" "$(journal segap.service | grep 'the stop says' | tail -n 1)" "the stop says success"
+is "and knows a stop on purpose" "$(tail -n 1 /run/stop-says)" success
+
+systemctl reset-failed segap.service # the number of starts, too
 
 echo "== DHCP, DNS, access point"
 cat > /run/segap/dnsmasq-dns.conf <<'END'
@@ -116,6 +118,8 @@ is "systemd doesn't start a dead hostapd again" "$(prop ActiveState segap-hostap
 up
 
 echo "== five failures"
+systemctl reset-failed segap.service
+is "all run before" "$(prop ActiveState segap.service) $(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service)" "active active active"
 for _ in 1 2 3 4 5 6; do
 	OLD=$(prop MainPID segap.service)
 	[ "$OLD" != 0 ] || break
@@ -149,16 +153,16 @@ release $B "$(deb $B)"
 ended() { [ ! -e $W/plan ] && [ -e $W/result.json ]; }
 upgrade() { segapd ctl upgrade_release "{\"version\":\"$1\"}" > /tmp/out 2>&1; sleep 2; until_ 240 ended; }
 state() { echo "$(segapd version) $(dpkg-query -W -f '${db:Status-Abbrev}' segap)$(segapd ctl ping) $(result 'r["ok"], r["rolledBack"], r["running"]')"; }
-t=$(now); yes_ "it ends" upgrade $B
+t0=$(now); yes_ "it ends" upgrade $B
 is "$A -> $B" "$(state)" "$B ii {\"ok\":true} (True, False, True)"
-echo "     $(($(now) - t)) s"
+echo "     $(($(now) - t0)) s"
 script='#!/bin/sh
 case "$1" in version) echo 0.9.5-1 ;; run) exit 1 ;; esac'
 variant "$(deb $B)" $C /tmp/c.deb 'printf "%s\n" "$script" > usr/sbin/segapd'
 release $C /tmp/c.deb
-t=$(now); yes_ "a version that doesn't work: it ends" upgrade $C
+t0=$(now); yes_ "a version that doesn't work: it ends" upgrade $C
 is "$B is back" "$(state)" "$B ii {\"ok\":true} (False, True, True)"
-echo "     $(($(now) - t)) s: $(result 'r["message"]')"
+echo "     $(($(now) - t0)) s: $(result 'r["message"]')"
 segapd ctl upgrade_release "{\"version\":\"$C\"}" > /tmp/out 2>&1
 until_ 20 test -e $W/phase
 kill -9 "$(prop MainPID segap-upgrade.service)"

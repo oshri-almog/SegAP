@@ -149,6 +149,7 @@ mv /run/systemd/off /run/systemd/system; mv /tmp/systemctl /usr/local/sbin/syste
 same_files "every file is as before"
 
 echo "== arm64"
+rm -rf /tmp/arm
 arm=$(find "$DIST" -name 'segap_*_arm64.deb' | head -1)
 dpkg-deb -R "$arm" /tmp/arm
 file /tmp/arm/usr/sbin/segapd | tee /tmp/kind

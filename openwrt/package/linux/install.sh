@@ -39,7 +39,8 @@ check_system() {
 	id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
 	version=$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
 	name=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
-	model=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null)
+	model=''
+	[ ! -r /proc/device-tree/model ] || model=$(tr -d '\000' < /proc/device-tree/model)
 	note "${model:-An unknown model}, ${name:-an unknown system}"
 	case "$id:$version" in
 	debian:13) ;;
@@ -47,6 +48,7 @@ check_system() {
 	*) die "it needs Raspberry Pi OS or Debian 13 (trixie), 64 bit. This is ${name:-another system}" ;;
 	esac
 	have apt-get || die "there is no apt on this system"
+	have curl || die "it downloads with curl, which isn't there: sudo apt install curl"
 	ARCH=$(dpkg --print-architecture)
 	case "$ARCH:${SEGAP_TEST:-}" in
 	arm64:*) ;;
@@ -121,13 +123,8 @@ check_neighbours() {
 # fetch <url> <file>: over HTTPS only, also after a redirect.
 fetch() {
 	case "$1" in https://*) ;; *) return 1 ;; esac
-	if have curl; then
-		curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --retry 2 -m 900 -o "$2" "$1"
-	elif have wget; then
-		wget -q --https-only --secure-protocol=TLSv1_2 --timeout=30 --tries=3 -O "$2" "$1"
-	else
-		die "there is neither curl nor wget. sudo apt install curl"
-	fi
+	# Not with wget: it follows a redirect to http, also with --https-only.
+	curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 20 --retry 2 -m 900 -o "$2" "$1"
 }
 
 good_version() { printf '%s\n' "$1" | grep -qxE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-[0-9]{1,3}'; }
@@ -210,8 +207,8 @@ read_hidden() {
 
 ask_password() {
 	has_password && return
-	# A terminal, and not only its name.
-	{ : < /dev/tty; } 2>/dev/null || return 0
+	# A terminal, and not only its name. In a shell of its own: a failed ":" would end this one.
+	(: < /dev/tty) 2>/dev/null || return 0
 	step "Password"
 	say "The user segapduser signs in on SegAP's web page and on its USB console."
 	say "10 to 128 characters: English letters, digits and signs. Press Enter to set it later on the web page."

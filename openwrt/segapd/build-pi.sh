@@ -68,6 +68,7 @@ if [ "$STEP" = gui ]; then
 	(cd ../../server && tar -cf - --exclude=node_modules --exclude=dist .) | tar -xf - -C "$TMP/server"
 	cd "$TMP/server"
 	npm ci --no-audit --no-fund
+	npm run build -w shared # its types; the page itself takes only a few constants of it
 	npm run build -w pi-web
 	[ -s pi-web/dist/index.html ] || die "pi-web's build made no index.html"
 	rm -rf "${WEB:?}"

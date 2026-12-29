@@ -2,9 +2,10 @@
 [Unit]
 Description=SegAP
 Documentation=https://github.com/oshri-almog/SegAP/wiki
-After=network-pre.target dbus.service NetworkManager.service nftables.service ufw.service docker.service segap-root.service
-# The web page's and the console's passwords are checked there.
-Requires=segap-root.service
+After=network-pre.target dbus.service NetworkManager.service nftables.service ufw.service docker.service segap-root.service segap-teardown.service
+# The web page's and the console's passwords are checked there. Not Requires=: systemd would restart segapd, and with it the
+# Wi-Fi, each time the helper has to start again.
+Wants=segap-root.service
 # After 5 failures in 2 minutes nobody looks after the access points any more: they are switched off.
 OnFailure=segap-teardown.service
 StartLimitIntervalSec=120
