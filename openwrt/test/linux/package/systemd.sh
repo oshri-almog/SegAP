@@ -92,6 +92,29 @@ no-hosts
 END
 systemctl start segap-dnsmasq@dns.service; sleep 1
 is "dnsmasq runs" "$(prop ActiveState segap-dnsmasq@dns.service)" active
+# DHCP as internal/linux/compile sets it up. dnsmasq gives up root, and /run/segap is closed to everybody else. The port has
+# a name of SegAP's: NetworkManager takes any other one away.
+ip link add br-sg-g9 type bridge; ip addr add 192.0.2.1/24 dev br-sg-g9; ip link set br-sg-g9 up
+ip netns add device; ip link add segap-9 type veth peer name eth9 netns device; ip link set segap-9 master br-sg-g9 up
+ip -n device link set eth9 up
+cat > /run/segap/dnsmasq-dhcp.conf <<'END'
+port=0
+bind-dynamic
+pid-file=/run/segap/dnsmasq-dhcp.pid
+interface=br-sg-g9
+dhcp-authoritative
+dhcp-leasefile=/run/segap/dhcp.leases
+dhcp-range=set:sg-g9,192.0.2.100,192.0.2.150,255.255.255.0,1h
+END
+systemctl start segap-dnsmasq@dhcp.service; sleep 1
+lease() { nsenter --net=/run/netns/device udhcpc -i eth9 -n -q -t 5 -s /bin/true 2>&1 | tee /tmp/udhcpc | sed -n 's/.*lease of \([0-9.]*\).*/\1/p' | tail -n 1; }
+got=$(lease)
+is "a device gets an address, and the lease is on file" "$(cut -d' ' -f3 /run/segap/dhcp.leases) $(prop ActiveState segap-dnsmasq@dhcp.service)" "${got:-none} active"
+[ -n "$got" ] || { cat /tmp/udhcpc; bridge link; journal segap-dnsmasq@dhcp.service | tail -n 5; } | sed 's/^/     /'
+systemctl restart segap-dnsmasq@dhcp.service; sleep 1
+is "after a restart of dnsmasq the lease is still there" "$(cut -d' ' -f3 /run/segap/dhcp.leases)" "$got"
+is "and the device keeps its address" "$(lease)" "$got"
+ip netns del device; ip link del br-sg-g9
 ip link add wire0 type dummy; ip link set wire0 up
 mkdir -p /run/segap/wifi
 printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
@@ -131,7 +154,8 @@ sleep 3
 is "systemd gives up" "$(prop ActiveState segap.service)" failed
 is "and switches SegAP off" "$(prop Result segap-teardown.service) $(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service)" "success inactive inactive"
 journal segap-teardown.service | tail -n 8 | sed 's/^/     /'
-systemctl reset-failed segap.service; systemctl start segap.service
+yes_ "a version put in by hand then" dpkg -i "$(deb $A)"
+is "it runs at once" "$(prop ActiveState segap.service)" active
 yes_ "started again" until_ 10 answers
 yes_ "unit-teardown leaves a segapd that runs alone" segapd unit-teardown
 yes_ "it still answers" answers
@@ -144,6 +168,9 @@ ip link add br-other type bridge; ip link set br-other up; ip addr add 198.51.10
 sleep 3
 nm() { nmcli -g GENERAL.STATE device show "$1" | cut -d' ' -f1; }
 is "it leaves SegAP's bridge alone (10), and only that" "$(nm br-sg-g1) $(nm br-other)" "10 100"
+ip link add sg1 type veth peer name sgpeer; ip link set sgpeer up; ip link set sg1 up; sleep 5
+is "and the link to a Tailscale node" "$(nm sg1) $(nmcli -g GENERAL.CONNECTION device show sg1)" "10 "
+ip link del sg1
 ip link del br-sg-g1; ip link del br-other
 
 echo "== upgrades, with the real times"
