@@ -3,7 +3,8 @@ const out = [];
 const say = (name, value) => out.push(`${name}=${value}`);
 const post = (path, body) =>
   fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Requested-With": "segap-ui" }, body: JSON.stringify(body) });
-const password = new URLSearchParams(location.search).get("p");
+const query = new URLSearchParams(location.search);
+const password = query.get("p");
 try {
   say("inline-script", document.documentElement.dataset.inline ?? "blocked");
   const el = document.createElement("div");
@@ -30,8 +31,10 @@ try {
   say("password", config.config.groups[0].password);
   const plain = await fetch("/api/rpc/status", { method: "POST", body: "{}" });
   say("no-header", plain.status);
-  say("logout", (await post("/api/logout", {})).status);
-  say("end", (await (await fetch("/api/session")).json()).state);
+  if (!query.has("stay")) {
+    say("logout", (await post("/api/logout", {})).status);
+    say("end", (await (await fetch("/api/session")).json()).state);
+  }
 } catch (e) {
   say("failed", e);
 }

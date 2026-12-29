@@ -372,6 +372,7 @@ func TestArguments(t *testing.T) {
 		{"logs", `{"Lines":5}`, "Lines is unknown"},
 		{"logs", `{"lines":5,"lines":6}`, "twice"},
 		{"watch", `{"on":1}`, "true or false"},
+		{"watch", `{"on":false,"seconds":-1}`, "0 to 600"},
 		{"board_get", `{"id":"u1"}`, "what is missing"},
 		{"board_get", `{"id":"u1","what":"flash"}`, "one of"},
 		{"board_get", `{"id":["u1"],"what":"config"}`, "text"},

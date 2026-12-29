@@ -24,8 +24,8 @@ const blank = "[hidden]"
 // secretKey: a value with this name is a secret, wherever it is: password, admin_pass, sta_pass, psk, key, authKey...
 func secretKey(name string) bool {
 	k := strings.ToLower(name)
-	if strings.Contains(k, "pub") || strings.HasSuffix(k, "bypass") {
-		return false
+	if strings.HasPrefix(k, "pub") && strings.HasSuffix(k, "key") || strings.HasSuffix(k, "bypass") {
+		return false // a public key is none
 	}
 	for _, end := range []string{"password", "passwd", "passphrase", "pass", "psk", "secret", "token", "authkey", "privatekey"} {
 		if strings.HasSuffix(k, end) {

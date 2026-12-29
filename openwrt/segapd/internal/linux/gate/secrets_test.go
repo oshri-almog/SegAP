@@ -194,7 +194,7 @@ func TestTexts(t *testing.T) {
 		t.Errorf("the request's own: %q", got)
 	}
 	for k, want := range map[string]bool{"password": true, "admin_pass": true, "sta_pass": true, "psk": true, "key": true, "authKey": true, "routerKey": true, "token": true,
-		"name": false, "publicKey": false, "server_pub": false, "monkey": false, "kid": false, "passive": false, "authUrl": false, "keys": false} {
+		"name": false, "publicKey": false, "pub_key": false, "pub_pass": true, "server_pub": false, "monkey": false, "kid": false, "passive": false, "authUrl": false, "keys": false} {
 		if secretKey(k) != want {
 			t.Errorf("%s: %v", k, !want)
 		}

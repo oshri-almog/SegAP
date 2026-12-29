@@ -190,25 +190,36 @@ is "of 60 connections that say nothing stay, and after 14 s" "$(tr '\n' ' ' </tm
 
 echo "== a real browser"
 browse() { # url: the page after its scripts ran, and what the browser complained about
-	rm -rf /tmp/chrome
 	timeout 120 chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --ignore-certificate-errors --user-data-dir=/tmp/chrome \
 		--enable-logging=stderr --v=0 --virtual-time-budget=20000 --dump-dom "$1" 2>/tmp/chrome.log
+}
+swap() { # to another build of segapd; the logins stay
+	kill $DAEMON; wait $DAEMON 2>/dev/null
+	install -m 755 "$1" /usr/sbin/segapd
+	segapd run >>/tmp/segapd.log 2>&1 &
+	DAEMON=$!
+	sleep 4
 }
 if command -v chromium >/dev/null; then
 	browse "https://$OWN:8443/" >/tmp/dom
 	grep -E "CONSOLE" /tmp/chrome.log | cut -c1-300
 	grep -q "Content Security Policy" /tmp/chrome.log && bad "the GUI breaks the page's policy" || ok "the GUI runs within the page's policy"
 	grep -q 'data-mantine' /tmp/dom && ok "the GUI drew itself" || bad "the GUI didn't draw: $(head -c 400 /tmp/dom)"
-	kill $DAEMON; wait $DAEMON 2>/dev/null
-	install -m 755 dist/segapd-pi-page /usr/sbin/segapd
-	segapd run >>/tmp/segapd.log 2>&1 &
-	DAEMON=$!
-	sleep 4
+	swap dist/segapd-pi-page
 	browse "https://$OWN:8443/?p=$P1" >/tmp/dom
 	OUT=$(sed -n '/<pre id="out">/,/<\/pre>/p' /tmp/dom | sed 's/<[^>]*>//g')
 	echo "$OUT"
 	for w in inline-script=blocked "inline-style=123px 77px" eval=blocked other-host=blocked before=login "login=200 ok" after=ok cookie-in-script=hidden status=200 \
 		password=•••••• no-header=403 logout=200 end=login; do has "browser: $w" "$OUT" "$w"; done
+	# Logged in with that page, the GUI has the session: its pages.
+	browse "https://$OWN:8443/?stay=1&p=$P1" >/tmp/dom
+	swap dist/segapd-pi-gui
+	for p in "" status devices networks usb wifi profiles fixed tailscale management system logs; do
+		browse "https://$OWN:8443/#/$p" >/tmp/dom
+		echo "page '$p': $(perl -0777 -ne 's/<(style|script).*?<\/\1>//gs; s/<[^>]*>/ /g; s/\s+/ /g; print substr($_, 0, 260)' /tmp/dom)"
+		grep "CONSOLE" /tmp/chrome.log | cut -c1-300
+		grep -q "Content Security Policy" /tmp/chrome.log && bad "page '$p' breaks the policy" || ok "page '$p' is within the policy"
+	done
 else
 	echo "note no chromium here: not tried"
 fi
