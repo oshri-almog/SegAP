@@ -55,6 +55,7 @@ off() {
 		cat "$RUN/forward" > "$FORWARD"
 		rm -f "$RUN/forward"
 	fi
+	rmdir "$RUN" 2>/dev/null || true
 }
 
 case "${1:-}" in
