@@ -115,6 +115,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     const d = await mustExist(id);
     await exec(ctx.db, "UPDATE devices SET deleted_at = now(), token_hash = NULL, online = false WHERE id = $1", [id]);
     await exec(ctx.db, "UPDATE nodes SET via_device_id = NULL, via_serial = NULL WHERE via_device_id = $1", [id]);
+    await exec(ctx.db, "DELETE FROM device_linux_users WHERE device_id = $1", [id]);
     ctx.agents.kick(id);
     await audit(ctx.db, { userId: me.id, action: "device.delete", targetType: "device", targetId: id, summary: `removed ${d.name}`,
       details: { removeTailnet }, ip: req.ip });

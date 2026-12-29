@@ -27,6 +27,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/users"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/web"
@@ -84,6 +85,7 @@ func newApp() *cli.App {
 		Platform: func(s system.System, c *apply.Controller) *mgmt.Platform {
 			return &mgmt.Platform{Device: func() mgmt.Device { return facts.Device(s) }, DiskPath: "/", BlobDir: platform.StateDir + "/blobs"}
 		},
+		Host:  users.NewHost,
 		Extra: api.New,
 		Web: func(ctx context.Context, d *daemon.Daemon) error {
 			_, err := web.Start(ctx, web.Options{Version: version, Logf: d.Log.Logf, Keep: d.Ctl.ConfirmID,

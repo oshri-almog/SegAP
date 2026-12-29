@@ -1,5 +1,5 @@
 /*
- * The demo's fictional world: sites, users, four phones, one SegAP router and nine HaLowRouter units in two parks, the devices
+ * The demo's fictional world: sites, users, four phones, a SegAP router, a Linux board and nine HaLowRouter units in two parks, the devices
  * behind them, configurations with history, enrollment codes and the audit log. Everything is made up (names,
  * addresses, positions) and built from `now`, so times read "a minute ago" whenever the page is opened.
  *
@@ -232,12 +232,14 @@ export const PHONE_CAR = "d0000000-0000-4000-8000-000000000003";
 export const PHONE_SPARE = "d0000000-0000-4000-8000-000000000004";
 /** The SegAP router (segapd on a GL-MT1300) at the river depot. */
 export const ROUTER_DEPOT = "d0000000-0000-4000-8000-000000000005";
+/** The Linux board (segapd on a Raspberry Pi) in the workshop: on the wire a router, with SegAP's two accounts. */
+export const BOARD_PI = "d0000000-0000-4000-8000-000000000006";
 
 /**
  * The devices on a SegAP new enough to enforce the access policy and to number new networks from their address
  * plan block (capabilities acl and addressing): all but the spare phone (app 1.4).
  */
-export const NEWER_SEGAP: ReadonlySet<string> = new Set([PHONE_FIELD, PHONE_VAN, PHONE_CAR, ROUTER_DEPOT]);
+export const NEWER_SEGAP: ReadonlySet<string> = new Set([PHONE_FIELD, PHONE_VAN, PHONE_CAR, ROUTER_DEPOT, BOARD_PI]);
 
 export const UNIT_BASE = "a0000000-0000-4000-8000-000000000001";
 export const UNIT_OLD = "a0000000-0000-4000-8000-000000000002";
@@ -731,7 +733,49 @@ export function createWorld(now: number = Date.now()): World {
   };
   depot.history = [rev(w, depotCfg, now - 9 * DAY, "device", null, null, "first revision")];
 
-  w.phones = [field, van, car, spare, depot];
+  /* ------------------------------------------------ the Linux board */
+
+  const piProfile = { ...profile("p1", "Default", "WORKSHOP-NET", 11, "AUTO"), bands: ["2g"], width5: 80, channel5: 36 };
+  delete (piProfile as Record<string, unknown>)["engineMode"];
+  const piCfg = phoneConfig({
+    profiles: [piProfile],
+    groups: [{ ...group({ id: "g1", name: "Workshop", password: "tools-demo-8642", net: "10.192.40" }), uplink: "auto" }],
+    usbLinks: [],
+  });
+  const pi: PhoneModel = {
+    id: BOARD_PI,
+    name: "Workshop Pi",
+    siteId: null,
+    online: true,
+    model: "Raspberry Pi 5 Model B",
+    android: "",
+    root: false,
+    appVersion: "0.9.2-1",
+    platform: "openwrt",
+    os: "Debian GNU/Linux 13 (trixie)",
+    arch: "arm64",
+    enrolledAt: now - 5 * DAY,
+    connectedAt: now - 3 * DAY - 2 * HOUR,
+    lastSeenAt: now - 5000,
+    engine: { state: "RUNNING", backend: "segapd", iface: "br-sg-g1", upstream: "eth0" },
+    battery: null,
+    location: null,
+    tailnetIp: null,
+    notes: "In the workshop; it also runs a small management server of its own.",
+    clients: [client("bench-laptop", "g1", "10.192.40.110", "bench-laptop", -47, now - 4 * HOUR, 72_200)],
+    config: piCfg,
+    history: [],
+    usb: [],
+    router: { bootAt: now - 3 * DAY - 2 * HOUR, memAvailMB: 6_120, flashFreeKB: 21_400_000, storage: null,
+      radios: [{ name: "wlan0", band: "2g", channel: 11, sharedWithUplink: false, up: true }] },
+    uplinks: [{ name: "eth0", device: "eth0", up: true, gateway: "192.168.1.1", metric: 100, internet: true, ip: "192.168.1.40" }],
+    ts: [],
+    tsAutoLogin: true,
+    tsLoginPaused: [],
+  };
+  pi.history = [rev(w, piCfg, now - 5 * DAY, "device", null, null, "first revision")];
+
+  w.phones = [field, van, car, spare, depot, pi];
 
   /* ------------------------------------------------ units */
 
@@ -1080,8 +1124,11 @@ export function createWorld(now: number = Date.now()): World {
   ev(9 * DAY + HOUR, null, "device.enroll", "device", ROUTER_DEPOT, "Depot router enrolled");
   ev(9 * DAY, me, "enrollment.create", "enrollment", "e0000000-0000-4000-8000-000000000003", "created an enrollment code");
   ev(6 * DAY, olga, "device.config.put", "device", PHONE_FIELD, "changed the configuration of Field S10: Static lease for the printer", { comment: "Static lease for the printer" });
+  ev(5 * DAY + 2 * MIN, null, "device.enroll", "device", BOARD_PI, "Workshop Pi enrolled");
+  ev(5 * DAY + MIN, me, "device.linux.password.set", "device", BOARD_PI, "Workshop Pi: the board has the new password of segapduser", { user: "segapduser", kind: "generated", ok: true });
   ev(5 * DAY, olga, "node.config.put", "node", UNIT_BASE, "changed the configuration of BASE: HaLow channel 44: less noise");
   ev(4 * DAY, olga, "device.config.put", "device", PHONE_VAN, "changed the configuration of Van Tab S8: Second DNS server");
+  ev(3 * DAY + MIN, null, "device.linux.password.local", "device", BOARD_PI, "Workshop Pi: the password of segapmanaguser was changed on the board", { user: "segapmanaguser", by: "board", state: "set" });
   ev(3 * DAY, olga, "node.config.put", "node", UNIT_PATROL, "changed the configuration of Patrol: Clearer Wi-Fi name");
   ev(2 * DAY, me, "node.config.put", "node", UNIT_BASE, "changed the configuration of BASE: Wi-Fi channel 6");
   ev(2 * DAY - HOUR, me, "node.patch", "node", UNIT_BASE2, "set the fixed position of BASE 2");

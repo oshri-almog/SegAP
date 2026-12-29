@@ -157,6 +157,8 @@ type Agent struct {
 	// The event watcher's last view (SegAP's state, the boards on USB), set at each welcome.
 	wmu sync.Mutex
 	wst *watchState
+	// linuxMu is held while the password of one of a Linux board's accounts is set.
+	linuxMu sync.Mutex
 
 	// arms are the pre-signed confirms held (node.confirm); blobs the firmware images (node.blob).
 	arms  arms
@@ -378,6 +380,9 @@ func (a *Agent) Run(ctx context.Context) {
 // session is one connection.
 type session struct {
 	conn *Conn
+	// linuxSent is a Linux board's accounts as hello or the last event of this connection told them: written before the
+	// welcome, then by watchLoop only.
+	linuxSent []byte
 
 	mu       sync.Mutex
 	welcomed bool
@@ -518,7 +523,7 @@ func (a *Agent) runSession(ctx context.Context, s *Settings) end {
 	if caps == nil {
 		caps = Caps
 	}
-	if err := ses.send(hello(a.Now().UnixMilli(), a.Host.Device(), a.Version, rev, caps)); err != nil {
+	if err := ses.send(a.withLinuxUsers(s, ses, hello(a.Now().UnixMilli(), a.Host.Device(), a.Version, rev, caps))); err != nil {
 		return end{message: "The connection was lost"}
 	}
 	timer := time.AfterFunc(welcomeTimeout, func() {
@@ -922,6 +927,8 @@ func (a *Agent) runOp(r Req, st *reqState, timeout time.Duration, deadline time.
 			}
 			return outcome{data: res}
 		}
+	case linuxUsersOp:
+		return a.linuxPasswdSet(args, deadline)
 	case "rc32.login.set":
 		s, _ := argString(args, "serial")
 		serial := config.NormalizeSerial(s)
@@ -1343,6 +1350,7 @@ func (a *Agent) watchLoop(ctx context.Context) {
 			continue
 		}
 		a.watchOnce(ses)
+		a.watchLinuxUsers(ses)
 	}
 }
 

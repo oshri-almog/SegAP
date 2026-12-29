@@ -843,6 +843,8 @@ export function respond(method: string, path: string): { status: number; body: u
   if (p === "/api/v1/policy/revisions") return ok({ revisions: policyRevisions });
   if (p === "/api/v1/policy/revisions/4") return ok({ rev: 4, policy, savedAt: iso(3_600_000), savedBy: "admin", comment: "Printing for the kids" });
   if (p === "/api/v1/policy/revisions/3") return ok({ rev: 3, policy: { ...policy, rules: policy.rules.slice(1) }, savedAt: iso(86_400_000), savedBy: "admin", comment: null });
+  if (p === "/api/v1/linux-passwords") return ok({ boards: [] });
+  if (p.endsWith("/linux-passwords")) return ok({ board: null });
   if (p === "/api/v1/devices/d1/acl") {
     return ok({ share: fieldShare, pushedRev: fieldShare.rev, pushedAt: iso(3_000_000), pushError: null, capable: true, statusAt: iso(120_000),
       status: { rev: fieldShare.rev, rules: 1, applied: true, skipped: ["r1#2: no fixed IP or lease for 0e:5e:a1:00:00:20 yet"], error: "" } });

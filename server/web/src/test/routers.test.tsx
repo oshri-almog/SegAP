@@ -256,7 +256,7 @@ describe("routers", { timeout: 60_000 }, () => {
     await renderAt("/admin/enrollment");
     fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
     const form = await screen.findByRole("dialog");
-    fireEvent.click(within(form).getByLabelText("Router (OpenWrt)"));
+    fireEvent.click(within(form).getByLabelText("Router or Linux board"));
     expect(within(form).getByTestId("enroll-kind-help").textContent).toMatch(/A router code also works through public enrollment/);
     expect((within(form).getByLabelText("Valid for (hours)") as HTMLInputElement).value).toBe("1");
     fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
@@ -303,7 +303,7 @@ describe("routers", { timeout: 60_000 }, () => {
     await renderAt("/admin/enrollment");
     fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
     const form = await screen.findByRole("dialog");
-    fireEvent.click(within(form).getByLabelText("Router (OpenWrt)"));
+    fireEvent.click(within(form).getByLabelText("Router or Linux board"));
     fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
     expect((await screen.findByTestId("router-enroll-command")).textContent).toContain(`"publicUrl":"${pub}"`);
     expect(screen.getByText(pub)).toBeTruthy();
@@ -322,7 +322,7 @@ describe("routers", { timeout: 60_000 }, () => {
     await renderAt("/admin/enrollment");
     fireEvent.click(await screen.findByRole("button", { name: /New code|Create/ }));
     const form = await screen.findByRole("dialog");
-    fireEvent.click(within(form).getByLabelText("Router (OpenWrt)"));
+    fireEvent.click(within(form).getByLabelText("Router or Linux board"));
     fireEvent.click(within(form).getByRole("button", { name: /Create code/ }));
     await screen.findByTestId("router-enroll-command");
     return expiresAt;

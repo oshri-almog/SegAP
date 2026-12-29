@@ -26,6 +26,7 @@ import { policyRoutes } from "./routes/policy.js";
 import { addressingRoutes } from "./routes/addressing.js";
 import { configSetRoutes } from "./routes/configsets.js";
 import { bulkRoutes } from "./routes/bulk.js";
+import { linuxUserRoutes } from "./routes/linuxusers.js";
 
 /** Tailscale's CGNAT range and its IPv6 ULA prefix. */
 export function isTailnetAddress(ip: string): boolean {
@@ -122,6 +123,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean | object } = {
   addressingRoutes(app, ctx);
   configSetRoutes(app, ctx);
   bulkRoutes(app, ctx);
+  linuxUserRoutes(app, ctx);
 
   await registerWebUi(app, ctx.cfg.webDir);
   return app;

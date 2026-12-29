@@ -129,7 +129,7 @@ func runProgram(stdin string, argv ...string) (output string, exit int, err erro
 	var ee *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return "", 0, fmt.Errorf("%s doesn't end", argv[0])
+		return "", 0, fmt.Errorf("%s %w", argv[0], errNoEnd)
 	case errors.As(err, &ee) && ee.Exited():
 		return out.String(), ee.ExitCode(), nil
 	case err != nil:

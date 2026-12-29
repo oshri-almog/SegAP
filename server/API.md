@@ -76,7 +76,7 @@ Passwords: at least 10 characters.
 | PATCH `/sites/:id` | A | `{ name?, notes? }` → `{ site }` |
 | DELETE `/sites/:id` | A | → `{}` (devices and nodes keep no site) |
 | GET `/enrollments` | A | → `{ enrollments: [{ id, kind, name, siteId, createdAt, expiresAt, usedAt, deviceId, createdBy }] }` |
-| POST `/enrollments` | A | `{ kind?: "device"\|"router" (default "device"), name?, siteId?, hours? }` → `{ enrollment, code, link, serverUrl, publicEnrollUrl, publicEnroll }` (`code` shown once). `hours`: device codes 1-168 (default 24), router codes 1-24 (default 1; more is a 400). A **router code** is the only kind the public enrollment endpoint (Tailscale Funnel) takes and the only kind that gives a router without Tailscale a key to join the tailnet; both kinds work on the tailnet. `link`: `segap://mgmt/enroll?u=<serverUrl>&c=<code>`, plus `&p=<publicEnrollUrl>` for a router code while public enrollment is published; `publicEnrollUrl` is null otherwise. A router code opens public enrollment in mode `auto` (the answer comes once it is published, at most 8 s later); `publicEnroll`: `{ mode, state, error }` as it stands then (router codes with Tailscale control; else null) |
+| POST `/enrollments` | A | `{ kind?: "device"\|"router" (default "device"), name?, siteId?, hours?, linuxUsers? }` → `{ enrollment, code, link, serverUrl, publicEnrollUrl, publicEnroll, linuxPasswords? }` (`code` shown once; `linuxUsers`, `linuxPasswords`: [SegAP passwords on Linux boards](#segap-passwords-on-linux-boards)). `hours`: device codes 1-168 (default 24), router codes 1-24 (default 1; more is a 400). A **router code** is the only kind the public enrollment endpoint (Tailscale Funnel) takes and the only kind that gives a router without Tailscale a key to join the tailnet; both kinds work on the tailnet. `link`: `segap://mgmt/enroll?u=<serverUrl>&c=<code>`, plus `&p=<publicEnrollUrl>` for a router code while public enrollment is published; `publicEnrollUrl` is null otherwise. A router code opens public enrollment in mode `auto` (the answer comes once it is published, at most 8 s later); `publicEnroll`: `{ mode, state, error }` as it stands then (router codes with Tailscale control; else null) |
 | DELETE `/enrollments/:id` | A | → `{}` |
 | GET `/audit` | A | query `limit (≤500)`, `before` (id), `userId`, `targetType`, `targetId` → `{ entries: [{ id, at, user: { id, username } \| null, action, targetType, targetId, summary, details }] }` |
 
@@ -175,6 +175,38 @@ reports another state or is not reported, and a new one starts when it waits aga
 flaps between NeedsLogin and Starting gets no fresh key at each flap). Not for a network in `tsLoginPaused` (an admin
 logged it out; logging it in again clears that), nor while the server's API access cannot create keys. Audit: `device.ts.login` (`details: { group, method: "key"|"auto", ok, keyId, tags, state }`,
 `automatic: true` and no user for automatic logins; failed attempts too, without the key) and `device.ts.logout`.
+
+### SegAP passwords on Linux boards
+
+SegAP's two accounts on a Linux board, `segapduser` and `segapmanaguser` (PROTOCOL.md "Passwords on a Linux board"; types in
+`server/shared/src/linuxusers.ts`). Everybody sees the state and date, only admins set or cancel. No answer holds a hash.
+
+| Method, path | Role | Body → response |
+|---|---|---|
+| GET `/linux-passwords` | V | `{ boards: [LinuxBoardView] }`: every Linux board |
+| GET `/devices/:id/linux-passwords` | V | `{ board }`: null for a phone or an OpenWrt router |
+| POST `/linux-passwords` | A | `{ deviceIds: [1-50], users: { segapduser?, segapmanaguser? } }`, each `{ "mode": "generate" }` or `{ "mode": "typed", "password" }` → `{ results: [{ deviceId, deviceName, users }] }`. At most 10 a minute, `Cache-Control: no-store` |
+| DELETE `/devices/:id/linux-passwords/:user` | A | cancels a password that waits (its hash is erased), or dismisses one that was not sent; `409` while it is being sent |
+
+- A password: 10 to 128 printable ASCII characters (space to `~`). `generate`: another one for every board and account (16 random
+  letters and digits, 80 bits).
+- The answer comes at once. Per board and account: `{ ok: true, password }`, the generated password **in this answer only** (null for a
+  typed one), or `{ ok: false, code, message }` when that board can't take one (`not_linux`, `old`, `new`, `missing`, `refused_off`,
+  `refused_http`, `refused_helper`, `busy`, `server`: the server failed for this board, the others are not
+  affected). The hashes are made in the background: SHA-512-crypt with 5,000 rounds for generated passwords, 25,000 for typed
+  ones. A request still on its way to the same account is replaced.
+- `LinuxBoardView`: `support` (`yes`; `old`: its SegAP doesn't report the accounts; `new`: not connected since its enrollment) and per
+  account `state` (`set`, `none`, `missing`; null: not known, `refused` may say why), `by`, `at`, `byThisServer`, `byUser` (then: the admin
+  who asked for it), `refused` and `request`: null or `{ state, kind, by, at, expiresAt, error }`. `state` of a request: `preparing`, `waiting` (it goes out when the board can take it, for 7 days) or `failed`, with
+  `error` one of `changed` (changed on the board meanwhile), `missing`, `not_linux`, `expired`, `restart`, `key`, `board`, `server`.
+- **The newest change wins**, wherever it was made. The server never sets a password again by itself.
+- **At enrollment**: `POST /enrollments` with `kind: "router"` takes the same `users` as `linuxUsers`; a typed password needs 14
+  characters there. The answer's `linuxPasswords` holds the generated ones, once; they are never in the code, the link or the command. The
+  hashes wait with the code, then for the board's first connection, and are erased when the code expires. They replace a password the
+  board's installer set.
+- **Audit**: `device.linux.password.request`, `.set`, `.failed`, `.cancel` and `.local` (changed on the board): who, which board, which account,
+  generated or typed, the result. A `.request` that replaces one still on its way names who had asked for that (`replaces`). Never
+  the password or its hash.
 
 ## Nodes (HaLowRouter units)
 `nodeSummary`: `{ id, name, factoryMac, halowMac, board, backend, fw, halowMode, siteId, online, lastSeenAt,

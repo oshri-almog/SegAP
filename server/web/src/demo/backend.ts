@@ -43,6 +43,7 @@ import { DemoJobs } from "./jobs";
 import { DemoAddressing } from "./addressing";
 import { DemoConfigSets } from "./configsets";
 import { DemoMachines } from "./machines";
+import { DemoLinuxUsers } from "./linuxusers";
 import { DemoPolicy } from "./policy";
 import { hash32, unit } from "./random";
 import { phoneSeries, unitSeries } from "./series";
@@ -118,12 +119,15 @@ export class DemoBackend {
   machines: DemoMachines;
   /** The global configuration: config sets, HaLow meshes, schedules, bulk actions. */
   configSets: DemoConfigSets;
+  /** SegAP's accounts on the Linux board and their passwords. */
+  linuxUsers: DemoLinuxUsers;
 
   constructor(now: number = Date.now()) {
     this.world = createWorld(now);
     this.tailnet = createTailnet(this.world, now);
     this.jobs = new DemoJobs(this.world, now);
     const audit = (a: string, tt: string | null, ti: string | null, summary: string, details?: unknown) => void this.audit(a, tt, ti, summary, details ?? null);
+    this.linuxUsers = new DemoLinuxUsers(this.world, audit, now);
     this.addressing = new DemoAddressing(this.world, audit, (p) => void this.pushPhone(p), () => this.policy.reapply());
     // before the access policy: the devices already carry their set's items when the policy's shares are worked out
     this.configSets = new DemoConfigSets(
@@ -206,6 +210,8 @@ export class DemoBackend {
           return this.configSets.handleMeshes(m, seg.slice(1), b);
         case "halow-networks":
           return m === "GET" ? this.configSets.halowNetworks() : notFound();
+        case "linux-passwords":
+          return seg.length === 1 ? this.linuxUsers.handle(m, b) : notFound();
         case "bulk":
           return m === "POST"
             ? this.configSets.bulk(b, (p, change, what) => {
@@ -346,6 +352,7 @@ export class DemoBackend {
       return ok({ rev: r.rev, applied: p.engine?.state !== "RUNNING" });
     }
     if (sub === "config/history" && m === "GET") return ok({ revisions: p.history.map(revisionSummary) });
+    if (seg[2] === "linux-passwords" && seg.length <= 4) return this.linuxUsers.device(m, p.id, seg[3]);
     if (sub === "acl" && m === "GET") return this.policy.deviceShare(p);
     if (sub === "config-set" && (m === "GET" || m === "PUT")) return this.configSets.deviceSet(m, p, b);
     if (seg[2] === "config" && seg[3] === "history" && seg[4] && m === "GET") {
@@ -872,6 +879,9 @@ export class DemoBackend {
       const lim = ENROLLMENT_HOURS[kind];
       if (b["hours"] !== undefined && Number(b["hours"]) > lim.max) return invalid(`hours: a router code is valid at most ${lim.max} h`);
       const hours = Math.max(1, Math.min(lim.max, Number(b["hours"]) || lim.default));
+      if (b["linuxUsers"] !== undefined && kind !== "router") return invalid("linuxUsers: only a code for a router or Linux board sets SegAP passwords");
+      const linux = this.linuxUsers.enrollment(b["linuxUsers"]);
+      if (linux.problem) return invalid(linux.problem);
       const now = Date.now();
       const e: Enrollment = {
         id: uuid(`enrollment:${now}:${w.enrollments.length}`),
@@ -893,7 +903,8 @@ export class DemoBackend {
       const publicEnroll = kind === "router"
         ? { mode: "auto" as const, state: "unavailable" as const, error: "the demo tailnet is made up: nothing is published to the internet" }
         : null;
-      return ok({ enrollment: e, code, link: `segap://mgmt/enroll?u=${encodeURIComponent(serverUrl)}&c=${code}`, serverUrl, publicEnrollUrl: null, publicEnroll });
+      return ok({ enrollment: e, code, link: `segap://mgmt/enroll?u=${encodeURIComponent(serverUrl)}&c=${code}`, serverUrl, publicEnrollUrl: null, publicEnroll,
+        ...(linux.generated ? { linuxPasswords: linux.generated } : {}) });
     }
     const e = w.enrollments.find((x) => x.id === seg[1]);
     if (!e) return notFound("no such enrollment code");
