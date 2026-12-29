@@ -376,13 +376,23 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) (any, error) {
 		case e.Code == roothelper.CodeOldNeeded: // somebody set one on the device meanwhile
 			err = errSet
 		case e.Code == errCode.Code || e.Code == errNoCode.Code:
-			s.Options.Logf("web: a wrong or old setup code from %s", from)
+			s.logCode(from)
 		}
 		return nil, err
 	}
 	s.account.put(rep)
 	s.Options.Logf("web: the first password was set from %s", from)
 	return s.enter(w, r, rep)
+}
+
+// logCode logs a wrong setup code, at most one in 10 seconds: here nothing slows a stranger down who fills the log.
+func (s *Server) logCode(from string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saidCode.IsZero() || time.Since(s.saidCode) > 10*time.Second {
+		s.saidCode = time.Now()
+		s.Options.Logf("web: a wrong or old setup code from %s", from)
+	}
 }
 
 // password changes the password. All other sessions end with its number.

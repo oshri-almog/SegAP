@@ -131,6 +131,20 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+// TestSetupLog: until the first password is set, nothing slows a stranger down. The log must not fill up.
+func TestSetupLog(t *testing.T) {
+	x := newSite(t)
+	x.k.state, x.k.password, x.k.n = roothelper.StateNone, "", 0
+	for i := 0; i < 30; i++ {
+		if a := x.post("/api/setup", setupBody("0000-0000-00", pw1), ""); a.code() != "no_code" {
+			t.Fatal(a.text)
+		}
+	}
+	if n := strings.Count(x.logs(), "setup code from 127.0.0.1"); n < 1 || n > 3 {
+		t.Errorf("%d lines", n)
+	}
+}
+
 func TestSetupTwoAtOnce(t *testing.T) {
 	x := newSite(t)
 	x.k.state, x.k.password, x.k.n = roothelper.StateNone, "", 0
@@ -269,6 +283,23 @@ func TestPasswordChange(t *testing.T) {
 	}
 	if l := x.logs(); strings.Contains(l, pw1) || strings.Contains(l, pw2) {
 		t.Error("a password is in the log")
+	}
+}
+
+// TestOldReport: a request that asked the helper just before a change comes to the sessions after it. It isn't let in, and
+// it doesn't log out whoever changed the password.
+func TestOldReport(t *testing.T) {
+	x := newSite(t)
+	before, err := x.s.sessions.add("r1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := x.s.sessions.add("r1", 2)
+	if x.s.sessions.use(after, "r1", 1) || !x.s.sessions.use(after, "r1", 2) {
+		t.Error("the new session")
+	}
+	if x.s.sessions.use(before, "r1", 2) || x.s.sessions.use(before, "r1", 1) {
+		t.Error("the one of before the change is good again")
 	}
 }
 

@@ -82,7 +82,8 @@ func (s *sessions) add(record string, n int) (string, error) {
 	return token, nil
 }
 
-// use finds the session of a cookie. The password's number must be the present one.
+// use finds the session of a cookie. The password's number must be the present one. A request can come here with a report
+// of just before a change: a session of a newer number isn't its own, but it must not end it.
 func (s *sessions) use(token, record string, n int) bool {
 	if token == "" {
 		return false
@@ -92,10 +93,10 @@ func (s *sessions) use(token, record string, n int) bool {
 	defer s.mu.Unlock()
 	now := uptime(s.sys)
 	found, gone := false, s.keep(func(x *session) bool {
-		return x.Record == record && x.N == n && now >= x.Born && now-x.Born < ageLimit && now-x.Used < idleLimit
+		return x.Record == record && x.N >= n && now >= x.Born && now-x.Born < ageLimit && now-x.Used < idleLimit
 	})
 	for _, x := range s.list {
-		if x.Hash == hash { // hashes: the time of the comparison says nothing about the cookie
+		if x.Hash == hash && x.N == n { // hashes: the time of the comparison says nothing about the cookie
 			x.Used, found = now, true
 		}
 	}

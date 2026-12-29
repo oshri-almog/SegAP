@@ -73,6 +73,9 @@ type Server struct {
 	print    string // the certificate's fingerprint
 	logins   chan struct{}
 	done     chan struct{}
+
+	mu       sync.Mutex
+	saidCode time.Time // when a wrong setup code was last logged
 }
 
 // The times of a request. A call of a method may take minutes (an apply): only then nothing is read or written.
