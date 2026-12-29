@@ -223,11 +223,16 @@ UNCONN 0 0 0.0.0.0:67 0.0.0.0:* users:(("dnsmasq",pid=502,fd=3))
 func TestAnUnnamedDHCPServer(t *testing.T) {
 	const unnamed = "UNCONN 0 0 0.0.0.0:67 0.0.0.0:*\n"
 	const named = `UNCONN 0 0 0.0.0.0:67 0.0.0.0:* users:(("dnsmasq",pid=502,fd=3))` + "\n"
+	const onBridge = "UNCONN 0 0 0.0.0.0%br-sg-g1:67 0.0.0.0:*\n"
 	const cgroup = "0::/system.slice/system-segap\\x2ddnsmasq.slice/segap-dnsmasq@dhcp.service\n"
 	for _, c := range []struct{ name, ss, pid, comm, want string }{
 		{"SegAP's own", unnamed, "502\n", "dnsmasq\n", ""},
 		{"SegAP's own and another one", unnamed + unnamed, "502\n", "dnsmasq\n", "a program is a DHCP server"},
 		{"SegAP's own is named, the other one isn't", unnamed + named, "502\n", "dnsmasq\n", "a program is a DHCP server"},
+		{"SegAP's own on its only bridge, and another one", onBridge + unnamed, "502\n", "dnsmasq\n", "a program is a DHCP server"},
+		{"the other way round", unnamed + onBridge, "502\n", "dnsmasq\n", "a program is a DHCP server"},
+		{"SegAP's own on its only bridge", onBridge, "502\n", "dnsmasq\n", ""},
+		{"SegAP's own and a DHCP server on a bridge of somebody else", unnamed + strings.Replace(onBridge, "br-sg-g1", "br-x", 1), "502\n", "dnsmasq\n", ""},
 		{"SegAP has none", unnamed, "", "", "a program is a DHCP server"},
 		{"SegAP's ended", unnamed, "502\n", "", "a program is a DHCP server"},
 		{"its number is another program's now", unnamed, "502\n", "bash\n", "a program is a DHCP server"},

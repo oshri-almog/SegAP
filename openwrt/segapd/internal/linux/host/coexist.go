@@ -520,7 +520,7 @@ func conflicts(s system.System) (warnings []string, err error) {
 	if on[networkdUnit] {
 		if on["NetworkManager.service"] {
 			return nil, &ConflictError{Program: "NetworkManager and systemd-networkd at the same time",
-				Fix: "only one of them may run the network. Keep the one that runs this " + config.DeviceWord + "'s own connections and switch the other off: " +
+				Fix: "only one of them may run the network. Keep the one that runs this " + config.DeviceWord + "'s own connections (NetworkManager, if the command networkctl calls them unmanaged) and switch the other off: " +
 					"sudo systemctl disable --now systemd-networkd.socket systemd-networkd.service, or: sudo systemctl disable --now NetworkManager"}
 		}
 		if warnings, err = networkdConflict(s); err != nil {
@@ -560,14 +560,15 @@ func hostapdRuns(s system.System) error {
 func dhcpServers(s system.System) []string {
 	out, _ := s.Query("ss", "-H", "-ulnp", "sport = :67")
 	var everywhere []socket
-	unseen := dhcpRuns(s) // SegAP's own has one of the sockets, and it isn't known yet which
+	own := dhcpRuns(s)
+	unseen := own != "" // SegAP's own has one of the sockets, and it isn't known yet which
 	for _, k := range parseSS(out) {
-		if k.host != "0.0.0.0" && k.host != "*" && k.host != "::" || k.zone != "" {
-			continue // on one address or interface
-		}
-		if strings.Contains(cgroup(s, k.pid), "segap") {
+		if ownDev(k.zone) || own != "" && k.pid == own { // with one network it is on that network's bridge alone
 			unseen = false
 			continue
+		}
+		if k.host != "0.0.0.0" && k.host != "*" && k.host != "::" || k.zone != "" || strings.Contains(cgroup(s, k.pid), "segap") {
+			continue // on one address or interface, or the USB port's
 		}
 		everywhere = append(everywhere, k)
 	}
@@ -588,14 +589,16 @@ func dhcpServers(s system.System) []string {
 	return warnings
 }
 
-// dhcpRuns: the process that SegAP's own DHCP server noted is still a dnsmasq.
-func dhcpRuns(s system.System) bool {
-	pid, _ := readTrim(s, dhcpPid)
+// dhcpRuns is the process that SegAP's own DHCP server noted, "" when that isn't a dnsmasq any more.
+func dhcpRuns(s system.System) (pid string) {
+	pid, _ = readTrim(s, dhcpPid)
 	if pid == "" || strings.Trim(pid, "0123456789") != "" {
-		return false
+		return ""
 	}
-	name, _ := readTrim(s, "/proc/"+pid+"/comm")
-	return name == "dnsmasq"
+	if name, _ := readTrim(s, "/proc/"+pid+"/comm"); name != "dnsmasq" {
+		return ""
+	}
+	return pid
 }
 
 func cgroup(s system.System, pid string) string {
