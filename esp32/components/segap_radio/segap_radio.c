@@ -9,6 +9,8 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
 
@@ -77,8 +79,20 @@ static esp_err_t send_image(const esp_partition_t *p, const radio_hdr_t *h, uint
     return e;
 }
 
+// ESP-Hosted starts itself from a constructor, before the scheduler runs. Then only the first part of the internal memory
+// exists (87 KB of 360 in our firmware): it takes what app_main's stack needs, or asserts. So not there, but in
+// segap_radio_check(). Its own switch for this comes only with a later release.
+int __real_esp_hosted_init(void);
+int __wrap_esp_hosted_init(void) {
+    return xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? ESP_OK : __real_esp_hosted_init();
+}
+
 segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
     memset(info, 0, sizeof *info);
+    if (esp_hosted_init() != ESP_OK) {
+        strcpy(info->error, "the radio's software does not start");
+        return SEGAP_RADIO_DEAD;
+    }
     // It says ESP_OK for a dead radio too. Taken for one with old firmware, that would use up the three tries of an update.
     int r = esp_hosted_connect_to_slave();
     if (r != ESP_OK || !is_transport_tx_ready()) {
