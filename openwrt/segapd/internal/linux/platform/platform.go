@@ -18,6 +18,7 @@ const (
 
 	File     = EtcDir + "/platform.json"
 	PrevFile = EtcDir + "/platform.prev.json" // the one a rollback brings back
+	WebFile  = EtcDir + "/webui.json"         // the web page's port
 
 	WifiDir     = RunDir + "/wifi"    // hostapd's config, password, VLAN and block lists
 	HostapdDir  = RunDir + "/hostapd" // its control sockets
@@ -28,6 +29,17 @@ const (
 	GuiPort     = 8443
 	DefaultWord = "Raspberry Pi" // config.DeviceWord
 )
+
+// WebPort is the port the web page is set to: {"port": 8443} in WebFile. Without the file, or with a broken one, GuiPort.
+func WebPort(s system.System) int {
+	var c struct {
+		Port int `json:"port"`
+	}
+	if data, err := s.ReadFile(WebFile); err == nil && json.Unmarshal(data, &c) == nil && c.Port > 0 && c.Port < 1<<16 {
+		return c.Port
+	}
+	return GuiPort
+}
 
 // Settings is platform.json: what belongs to this device and not to the config, so that neither a config set nor the
 // server can change it.

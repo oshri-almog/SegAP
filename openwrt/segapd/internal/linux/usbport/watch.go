@@ -22,6 +22,7 @@ type watcher struct {
 	retry    float64 // when to try again to bring the port up
 	proof    float64
 	gateway  float64
+	reload   float64 // when to load the firewall for other settings again, after that failed
 	silent   int     // checks in a row without an answer of the gateway
 	differs  float64 // since when the plan is another one (0: it isn't)
 	stopped  float64 // since when SegAP doesn't pass the traffic on (0: it does)
@@ -84,6 +85,13 @@ func (w *watcher) step() {
 	w.report(nil)
 	w.listen(st, now)
 	p.forwarding(st)
+	if now >= w.reload && !p.guardCurrent(st) {
+		p.Logf("usb port: the port of SSH or of the web page changed: loading the firewall table for it")
+		if err := p.loadGuard(st); err != nil {
+			p.warn(err)
+			w.reload = now + checkEvery
+		}
+	}
 	due := now >= w.check || w.stopped > 0 && now >= w.stopped+stopHolds
 	if w.nft || due {
 		w.nft = false

@@ -32,7 +32,7 @@ func LanZone(s system.System) *Zone {
 	z := &Zone{Net: net, Address: st.Address, Ports: []int{}, Internet: c.Lan.Internet, HomeNetwork: c.Lan.HomeNetwork,
 		CanReach: c.Lan.CanReach}
 	if c.Manage {
-		z.Ports = append(p.sshPorts(), platform.GuiPort)
+		z.Ports = append(p.sshPorts(), platform.WebPort(s))
 	}
 	return z
 }

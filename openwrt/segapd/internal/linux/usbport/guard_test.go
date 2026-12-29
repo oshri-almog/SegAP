@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 )
 
 var update = flag.Bool("update", false, "write the golden files")
@@ -39,6 +41,7 @@ func TestGuard(t *testing.T) {
 		"wan-no-lease":  {role: Wan, manage: true, ssh: ssh},
 		"wan-closed":    {role: Wan, addr: "10.48.1.2", host: "10.48.1.1", ssh: ssh},
 	} {
+		g.web = 8443
 		text := g.text()
 		golden(t, "guard-"+name+".nft", text)
 		if strings.Contains(text, "inet segap") {
@@ -61,4 +64,62 @@ func TestSshPorts(t *testing.T) {
 	if got := portSet(b.p.sshPorts()); got != "{ 2222, 2022 }" {
 		t.Error(got)
 	}
+}
+
+// The ports of the web page and of SSH are those of their settings, also when these change while the port works.
+func TestTheGuardFollowsThePorts(t *testing.T) {
+	b := newBoard(t)
+	b.Files[platform.WebFile] = []byte(`{"port":9443}`)
+	b.must(b.p.store(with(Lan)))
+	b.must(b.p.Up())
+	open := func(when, ports string) {
+		t.Helper()
+		if !strings.Contains(b.guard, "tcp dport "+ports+" accept") || strings.Count(b.guard, ports) != 2 {
+			t.Errorf("%s: %s", when, b.guard)
+		}
+	}
+	open("at the start", "{ 22, 9443 }")
+	b.run(20)
+	plugs, loads := b.plugs, 0
+	b.Calls = nil
+	count := func() int {
+		n := 0
+		for _, c := range b.Calls {
+			if strings.HasPrefix(c, "nft -f ") {
+				n++
+			}
+		}
+		return n
+	}
+	for _, c := range []struct{ when, file, text, ports string }{
+		{"another port", platform.WebFile, `{"port":10443}`, "{ 22, 10443 }"},
+		{"a broken file", platform.WebFile, `{"port":`, "{ 22, 8443 }"},
+		{"no port", platform.WebFile, `{"port":70000}`, "{ 22, 8443 }"}, // the same again: nothing to load
+		{"SSH's", "/etc/ssh/sshd_config", "Port 2222\n", "{ 2222, 8443 }"},
+	} {
+		b.Files[c.file] = []byte(c.text)
+		b.run(6)
+		open(c.when, c.ports)
+		if c.when != "no port" {
+			loads++
+		}
+		if n := count(); n != loads {
+			t.Errorf("%s: the table was loaded %d times, not %d", c.when, n, loads)
+		}
+	}
+	if b.plugs != plugs {
+		t.Error("the connected device noticed it")
+	}
+
+	// nft refuses the table: it is tried again, once a minute.
+	b.nftFails = true
+	b.Files[platform.WebFile] = []byte(`{"port":9443}`)
+	b.run(130)
+	if n := count() - loads; n < 2 || n > 4 {
+		t.Errorf("%d tries in 130 seconds", n)
+	}
+	open("the old table stays", "{ 2222, 8443 }")
+	b.nftFails = false
+	b.run(70)
+	open("it works again", "{ 2222, 9443 }")
 }
