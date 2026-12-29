@@ -1,0 +1,176 @@
+#!/bin/bash
+# The units under a real systemd, which this script starts as the container's first process (README.md has the options that
+# needs). The output goes to segapd/dist/pi-test/systemd.log, as systemd has the console.
+set -u
+. "$(dirname "$0")/lib.sh"
+LOG=$DIST/systemd.log
+if [ "${1:-}" != run ]; then
+	echo "not finished" > "$LOG"
+	tools systemd-sysv dbus python3 openssl network-manager procps
+	systemctl mask --quiet systemd-networkd.service NetworkManager-wait-online.service 2>/dev/null
+	cat > /etc/systemd/system/segap-test.service <<END
+[Unit]
+After=multi-user.target
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $(readlink -f "$0") run
+StandardOutput=truncate:$LOG
+StandardError=inherit
+ExecStopPost=/bin/systemctl exit --force
+TimeoutStartSec=1500
+END
+	mkdir -p /etc/systemd/system/graphical.target.wants /etc/systemd/system/multi-user.target.wants
+	ln -sf ../segap-test.service /etc/systemd/system/graphical.target.wants/
+	ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
+	exec /sbin/init
+fi
+
+W=/var/lib/segap-root/upgrade
+C=0.9.5-1
+prop() { systemctl show -P "$1" "$2"; }
+now() { cut -d. -f1 /proc/uptime; }
+until_() { # <seconds> <command...>
+	s=$1; shift
+	for _ in $(seq "$s"); do "$@" > /dev/null 2>&1 && return 0; sleep 1; done
+	return 1
+}
+answers() { segapd ctl ping; }
+new_pid() { p=$(prop MainPID segap.service); [ "$p" != 0 ] && [ "$p" != "$OLD" ]; }
+result() { python3 -c "import json; r = json.load(open('$W/result.json')); print($1)" 2>&1 | tail -n 1; }
+journal() { journalctl -o cat --no-pager -u "$1"; }
+
+systemctl --version | head -1
+echo "== installed"
+yes_ "it installs" dpkg -i "$(deb $A)"
+sed 's/^/     /' /tmp/out
+for u in segap.service segap-root.service segap-teardown.service segap-upgrade.service segap-hostapd@5g.service segap-dnsmasq@dns.service; do
+	yes_ "verify $u" systemd-analyze verify $u
+	sed 's/^/     it says: /' /tmp/out
+done
+yes_ "the udev rules are right" udevadm verify /usr/lib/udev/rules.d/60-segap.rules
+is "services" "$(prop ActiveState segap.service) $(prop ActiveState segap-root.service)" "active active"
+yes_ "it answers" until_ 10 answers
+is "enabled" "$(systemctl is-enabled segap.service segap-root.service segap-upgrade.service | tr '\n' ' ')" "enabled enabled enabled "
+echo '{"test":1}' > /etc/segap/config.json
+cp "$(deb $A)" /var/cache/segap-root/
+# What systemd tells ExecStop=: segapd's unit-stop goes by it.
+mkdir -p /run/systemd/system/segap.service.d
+printf '[Service]\nExecStop=/bin/sh -c "echo the stop says $$SERVICE_RESULT"\n' > /run/systemd/system/segap.service.d/test.conf
+systemctl daemon-reload
+
+echo "== the watchdog, crashes"
+is "it waits for signs of life" "$(prop WatchdogUSec segap.service)" 30s
+sleep 40
+is "segapd gives them" "$(prop ActiveState segap.service) $(prop NRestarts segap.service)" "active 0"
+OLD=$(prop MainPID segap.service)
+kill -STOP "$OLD"
+yes_ "a segapd that hangs is replaced" until_ 50 new_pid
+is "by the watchdog" "$(journal segap.service | grep -c 'Watchdog timeout')" 1
+yes_ "it answers" until_ 10 answers
+OLD=$(prop MainPID segap.service)
+kill -9 "$OLD"
+yes_ "a killed one is replaced" until_ 10 new_pid
+yes_ "it answers" until_ 10 answers
+is "SegAP was not switched off for that" "$(prop InactiveExitTimestampMonotonic segap-teardown.service)" 0
+is "the stop knows the reason" "$(journal segap.service | grep 'the stop says' | tr '\n' ',')" "the stop says watchdog,the stop says signal,"
+OLD=$(prop MainPID segap.service)
+kill -9 "$(prop MainPID segap-root.service)"; sleep 4
+is "a helper that dies comes back, and segapd doesn't notice" "$(prop ActiveState segap-root.service) $(prop MainPID segap.service)" "active $OLD"
+systemctl restart segap.service
+is "and knows a stop on purpose" "$(journal segap.service | grep 'the stop says' | tail -n 1)" "the stop says success"
+
+echo "== DHCP, DNS, access point"
+cat > /run/segap/dnsmasq-dns.conf <<'END'
+port=10053
+bind-dynamic
+pid-file=/run/segap/dnsmasq-dns.pid
+interface=lo
+no-hosts
+END
+systemctl start segap-dnsmasq@dns.service; sleep 1
+is "dnsmasq runs" "$(prop ActiveState segap-dnsmasq@dns.service)" active
+ip link add wire0 type dummy; ip link set wire0 up
+mkdir -p /run/segap/wifi
+printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
+systemctl start segap-hostapd@5g.service 2>/dev/null; sleep 1
+is "no access point without the firewall" "$(prop ActiveState segap-hostapd@5g.service)" failed
+journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
+says "the journal has the reason" "^refused: .*table inet segap"
+up() { nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
+up
+is "with it hostapd runs" "$(prop ActiveState segap-hostapd@5g.service)" active
+yes_ "its control socket is where segapd looks" test -S /run/segap/hostapd/wire0
+journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
+says "its own messages are in the journal" "AP-ENABLED"
+systemctl restart segap.service
+is "a restart of segapd leaves them and their files" "$(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service) $(ls /run/segap/hostapd)" "active active wire0"
+systemctl start nftables.service; up
+systemctl restart nftables.service; sleep 1
+is "a restart of nftables empties the firewall and ends the access point" "$(nft list tables | grep -c inet.s) $(prop ActiveState segap-hostapd@5g.service)" "0 failed"
+up
+systemctl stop nftables.service; sleep 1
+is "so does its stop" "$(prop ActiveState segap-hostapd@5g.service)" inactive
+up
+kill -9 "$(prop MainPID segap-hostapd@5g.service)"; sleep 3
+is "systemd doesn't start a dead hostapd again" "$(prop ActiveState segap-hostapd@5g.service)" failed
+up
+
+echo "== five failures"
+for _ in 1 2 3 4 5 6; do
+	OLD=$(prop MainPID segap.service)
+	[ "$OLD" != 0 ] || break
+	kill -9 "$OLD"
+	until_ 9 new_pid
+done
+sleep 3
+is "systemd gives up" "$(prop ActiveState segap.service)" failed
+is "and switches SegAP off" "$(prop Result segap-teardown.service) $(prop ActiveState segap-hostapd@5g.service) $(prop ActiveState segap-dnsmasq@dns.service)" "success inactive inactive"
+journal segap-teardown.service | tail -n 8 | sed 's/^/     /'
+systemctl reset-failed segap.service; systemctl start segap.service
+yes_ "started again" until_ 10 answers
+yes_ "unit-teardown leaves a segapd that runs alone" segapd unit-teardown
+yes_ "it still answers" answers
+
+echo "== NetworkManager"
+systemctl start NetworkManager.service
+until_ 20 nmcli general status
+ip link add br-sg-g1 type bridge; ip link set br-sg-g1 up; ip addr add 192.0.2.1/24 dev br-sg-g1
+ip link add br-other type bridge; ip link set br-other up; ip addr add 198.51.100.1/24 dev br-other
+sleep 3
+nm() { nmcli -g GENERAL.STATE device show "$1" | cut -d' ' -f1; }
+is "it leaves SegAP's bridge alone (10), and only that" "$(nm br-sg-g1) $(nm br-other)" "10 100"
+ip link del br-sg-g1; ip link del br-other
+
+echo "== upgrades, with the real times"
+rm -r /run/systemd/system/segap.service.d; systemctl daemon-reload
+github
+release $A "$(deb $A)"
+release $B "$(deb $B)"
+ended() { [ ! -e $W/plan ] && [ -e $W/result.json ]; }
+upgrade() { segapd ctl upgrade_release "{\"version\":\"$1\"}" > /tmp/out 2>&1; sleep 2; until_ 240 ended; }
+state() { echo "$(segapd version) $(dpkg-query -W -f '${db:Status-Abbrev}' segap)$(segapd ctl ping) $(result 'r["ok"], r["rolledBack"], r["running"]')"; }
+t=$(now); yes_ "it ends" upgrade $B
+is "$A -> $B" "$(state)" "$B ii {\"ok\":true} (True, False, True)"
+echo "     $(($(now) - t)) s"
+script='#!/bin/sh
+case "$1" in version) echo 0.9.5-1 ;; run) exit 1 ;; esac'
+variant "$(deb $B)" $C /tmp/c.deb 'printf "%s\n" "$script" > usr/sbin/segapd'
+release $C /tmp/c.deb
+t=$(now); yes_ "a version that doesn't work: it ends" upgrade $C
+is "$B is back" "$(state)" "$B ii {\"ok\":true} (False, True, True)"
+echo "     $(($(now) - t)) s: $(result 'r["message"]')"
+segapd ctl upgrade_release "{\"version\":\"$C\"}" > /tmp/out 2>&1
+until_ 20 test -e $W/phase
+kill -9 "$(prop MainPID segap-upgrade.service)"
+sleep 1
+is "a killed upgrade takes apt and dpkg with it" "$(pgrep -a 'apt-get|dpkg')" ""
+yes_ "and systemd starts it again: it ends" until_ 200 ended
+is "one of the two works" "$(state)" "$B ii {\"ok\":true} (False, True, True)"
+echo "     $(result 'r["message"]')"
+
+echo "== removed"
+yes_ "remove" dpkg -r segap
+is "no unit runs or has failed" "$(systemctl list-units --all --plain --no-legend 'segap*' | grep -v segap-test)" ""
+yes_ "purge" dpkg -P segap
+is "nothing is left" "$(find /etc /usr/lib /usr/sbin /run /var/lib /var/cache -path /var/lib/dpkg -prune -o -name '*segap*' ! -name 'segap-test*' -print)" ""
+end

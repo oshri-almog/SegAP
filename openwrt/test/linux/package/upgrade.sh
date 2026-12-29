@@ -1,0 +1,189 @@
+#!/bin/bash
+# The upgrade: with the real segapd, a stand-in for GitHub and Debian's own apt and dpkg. Good and bad new versions, then
+# the upgrade killed and the "power" cut at every step: each time one of the two versions must be installed and work.
+# systemctl is a stand-in (lib.sh). What a real power cut does to files that are not yet on the disk isn't shown here.
+#   upgrade.sh [quick]     quick: without the cuts
+set -u
+. "$(dirname "$0")/lib.sh"
+tools python3 openssl procps
+W=/var/lib/segap-root/upgrade
+CACHE=/var/cache/segap-root
+C=0.9.5-1
+export SEGAP_WAIT=5 SEGAP_STEADY=1 SEGAP_PAUSE=1 SEGAP_LOCK=20
+github
+fake_systemd
+mkdir -p /tmp/debs
+
+result() { python3 -c "import json; r = json.load(open('$W/result.json')); print($1)" 2>&1 | tail -n 1; }
+ended() { # waits for the end of an upgrade
+	for _ in $(seq 120); do
+		sleep 0.5
+		segapd ctl upgrade_status > /tmp/status 2>/dev/null || continue
+		grep -q '"running":false' /tmp/status && return 0
+	done
+	return 1
+}
+# upgrade <version>: as the web page does it.
+upgrade() { segapd ctl upgrade_release "{\"version\":\"$1\"}" > /tmp/out 2>&1 && ended; }
+# good <text> <version>: that version is installed completely and works, and nothing is left of the upgrade.
+good() {
+	p=
+	[ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" = "ii $2" ] || p="$p; dpkg: $(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)"
+	[ -z "$(dpkg --verify segap)" ] || p="$p; files differ"
+	[ "$(segapd version)" = "$2" ] || p="$p; the program is $(segapd version)"
+	[ "$(segapd ctl ping)" = '{"ok":true}' ] || p="$p; it doesn't answer"
+	[ "$(readlink "/proc/$(systemctl show -P MainPID segap.service)/exe")" = /usr/sbin/segapd ] || p="$p; another program runs"
+	[ "$(ls $CACHE)" = "segap_$2_amd64.deb" ] || p="$p; kept: $(ls $CACHE | tr '\n' ' ')"
+	[ -z "$(cd $W && ls -d plan phase pid dl ./*.tmp etc.sum 2>/dev/null)" ] || p="$p; left: $(ls $W | tr '\n' ' ')"
+	[ "$(result 'r["installed"]')" = "$2" ] || p="$p; result: $(cat $W/result.json)"
+	[ "$(cat /etc/segap/config.json)" = '{"test":1}' ] || p="$p; the settings changed"
+	if [ -z "$p" ]; then ok "$1"; else bad "$1$p"; tail -n 15 $W/log; fi
+}
+
+yes_ "version $A" dpkg -i "$(deb $A)"
+echo '{"test":1}' > /etc/segap/config.json
+cp "$(deb $A)" $CACHE/
+release $A "$(deb $A)"
+release $B "$(deb $B)"
+
+echo "== a good one"
+no_ "an older version" segapd ctl upgrade_release '{"version":"0.9.2-1"}'
+says "  it says why" older
+no_ "another address" segapd ctl upgrade_release "{\"version\":\"$B\",\"base\":\"https://github.com/other/release\"}"
+no_ "an .ipk" segapd ctl upgrade '{"ipk":"/tmp/x.ipk"}'
+yes_ "the upgrade ends" upgrade $B
+good "$A -> $B" $B
+is "the result" "$(result 'r["ok"], r["from"], r["to"], r["rolledBack"], r["wasRunning"], r["running"], r["etcKept"]')" "(True, '$A', '$B', False, True, True, True)"
+if grep -q '"result":{"ok":true' /tmp/status; then ok "the page can read it"; else bad "status: $(cat /tmp/status)"; fi
+stat -c '     %a %U %n' $W $W/* $CACHE $CACHE/*
+no_ "segapduser can't read them" setpriv --reuid=segapduser --regid=segapduser --clear-groups cat $W/log
+
+echo "== without the running version's package"
+script='#!/bin/sh
+case "$1" in version) echo 0.9.5-1 ;; ctl) echo "{\"ok\":true}" ;; unit-stop | unit-teardown) ;; '
+bad_version() { # <text> <shell commands in the unpacked package>
+	variant "$(deb $B)" $C /tmp/debs/c.deb "$2"
+	release $C /tmp/debs/c.deb
+	upgrade $C || bad "$1: it doesn't end: $(cat /tmp/out)"
+	good "$1" $B
+	is "  its result" "$(result 'r["ok"], r["rolledBack"]')" "(False, True)"
+	echo "     $(result 'r["message"]')"
+}
+rm "${CACHE:?}"/*
+mv $HUBDIR/linux-v$B /tmp/gone
+variant "$(deb $B)" $C /tmp/debs/c.deb :
+release $C /tmp/debs/c.deb
+segapd ctl upgrade_release "{\"version\":\"$C\"}" > /dev/null; sleep 2
+segapd ctl upgrade_status > /tmp/out
+says "none in the releases either: no upgrade, and it says why" "needed for the way back"
+is "nothing has begun" "$(segapd version) $(ls $W/plan 2>/dev/null)" "$B "
+mv /tmp/gone $HUBDIR/linux-v$B
+
+echo "== bad ones"
+bad_version "its program ends at once" 'printf "%s run) exit 1 ;; esac\n" "$script" > usr/sbin/segapd'
+is "the missing package was fetched for the way back" "$(ls $CACHE)" "segap_${B}_amd64.deb"
+bad_version "its program ends after a second" 'printf "%s run) sleep 1; exit 1 ;; esac\n" "$script" > usr/sbin/segapd'
+bad_version "another program answers" 'printf "%s run) exec sleep 1000 ;; esac\n" "$script" > usr/sbin/segapd'
+bad_version "its program can't run at all" 'echo x > usr/sbin/segapd'
+bad_version "its program has another version" ':'
+bad_version "its preinst fails" 'printf "#!/bin/sh\nexit 1\n" > DEBIAN/preinst; chmod 755 DEBIAN/preinst'
+bad_version "its postinst fails" 'printf "#!/bin/sh\nexit 1\n" > DEBIAN/postinst'
+bad_version "all its scripts fail" 'for f in postinst prerm postrm; do printf "#!/bin/sh\nexit 1\n" > DEBIAN/$f; done'
+bad_version "it needs a package that doesn't exist" 'sed -i "s/^Depends: /Depends: no-such-package, /" DEBIAN/control'
+bad_version "a file of it belongs to another package" 'mkdir -p usr/bin; echo x > usr/bin/dpkg'
+bad_version "it has no unit any more" 'rm usr/lib/systemd/system/segap.service'
+systemctl stop segap.service
+segapd ctl upgrade_release "{\"version\":\"$C\"}" > /tmp/out 2>&1
+yes_ "with the service off" ended
+is "  it stays off" "$(segap_state) $(result 'r["wasRunning"], r["running"]')" "inactive (False, False)"
+systemctl start segap.service
+
+[ "${1:-}" != quick ] || end
+
+echo "== cut at every step"
+# Packages without compression: quicker.
+for v in $A $B; do variant "$(deb $v)" $v "/tmp/debs/$v.deb" :; done
+variant "$(deb $B)" $C /tmp/debs/bad.deb 'printf "%s run) exit 1 ;; esac\n" "$script" > usr/sbin/segapd'
+
+# These programs, when the upgrade or a script of the package calls them, count, and at the given number everything dies.
+mkdir -p /tmp/cut
+for c in apt-get dpkg dpkg-query sync mv cp rm systemctl sha256sum timeout date install getent usermod deb-systemd-helper; do
+	cat > /tmp/cut/$c <<END
+#!/bin/sh
+n=\$((\$(cat /tmp/cut.n) + 1)); echo \$n > /tmp/cut.n
+if [ "\$n" = "\$(cat /tmp/cut.at)" ]; then echo "$c \$*" > /tmp/cut.what; /tmp/die; exit 1; fi
+exec $(command -v $c) "\$@"
+END
+done
+cat > /tmp/die <<'END'
+#!/bin/sh
+echo dead > /tmp/cut.done
+pkill -9 -f 'upgrade/[r]un.sh|^apt-get |^/usr/bin/dpkg |^dpkg |info/segap\.(prerm|postinst|postrm)|/dpkg/tmp.ci/|/tmp/cut/'
+END
+chmod 755 /tmp/cut/* /tmp/die
+
+prepare() { # <from> <to> <to's file>
+	if [ "$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap)" != "ii $1" ]; then dpkg -i "/tmp/debs/$1.deb" > /dev/null 2>&1; fi
+	find /var/cache/segap-root /var/lib/segap-root/upgrade -type f -delete
+	cp "/tmp/debs/$1.deb" "$CACHE/segap_$1_amd64.deb"
+	mkdir -p $W/dl
+	cp "$3" "$W/dl/segap_$2_amd64.deb"
+	cp "$ROOT/segapd/internal/linux/debup/run.sh" $W/run.sh
+	systemctl start segap-root.service segap.service
+	new=$W/dl/segap_$2_amd64.deb kept=$CACHE/segap_$1_amd64.deb
+	printf 'from=%s\nto=%s\nnew=%s\nkept=%s\nnewsum=%s\nkeptsum=%s\nactive=1\n' "$1" "$2" "$new" "$kept" \
+		"$(sha256sum < "$new" | cut -d' ' -f1)" "$(sha256sum < "$kept" | cut -d' ' -f1)" > $W/plan
+}
+run() { PATH=/tmp/cut:$PATH setsid -w sh $W/run.sh > /tmp/run.log 2>&1 < /dev/null; }
+# power: what is left after a power cut and the next start: /run is empty, and the enabled units start.
+power() {
+	pkill -9 segapd
+	rm -rf /run/segap /run/segap-root /run/segapd.sock
+	find /run/fake -name '*.pid' -delete
+	mkdir -p /run/segap/hostapd /run/segap-root
+	(cd /etc/systemd/system/multi-user.target.wants && ls) | grep segap | grep -v upgrade | xargs systemctl start 2>/dev/null
+}
+# after <text> <from> <to>: the unit goes on until it ends; then one of the two works.
+after() {
+	echo 999999 > /tmp/cut.at
+	for _ in 1 2 3; do [ ! -e $W/plan ] || run; done
+	now=$(dpkg-query -W -f '${Version}' segap)
+	case "$now" in "$2") back=$((back + 1)) ;; "$3") forth=$((forth + 1)) ;; *) bad "$1: $now" ;; esac
+	good "$1: $now" "$now"
+}
+# every <text> <from> <to> <to's file> <kill|power> <step>
+every() {
+	back=0 forth=0 at=1
+	while :; do
+		prepare "$2" "$3" "$4"
+		echo 0 > /tmp/cut.n; echo $at > /tmp/cut.at; rm -f /tmp/cut.done
+		run
+		[ -e /tmp/cut.done ] || break
+		sleep 0.1
+		[ "$5" = kill ] || power
+		after "$1, $5 at $at ($(cut -c1-70 /tmp/cut.what))" "$2" "$3"
+		at=$((at + $6))
+	done
+	echo "     $1, $5: $((back + forth)) cuts; $back times $2, $forth times $3"
+	[ $((back + forth)) -gt 5 ] || bad "$1: hardly any cut"
+}
+every "good version" $A $B /tmp/debs/$B.deb power 1
+every "good version" $A $B /tmp/debs/$B.deb kill 3
+every "bad version" $A $C /tmp/debs/bad.deb power 2
+
+echo "== the power cut at any time"
+back=0 forth=0
+for i in $(seq 40); do
+	if [ $((i % 2)) = 0 ]; then to=$B file=/tmp/debs/$B.deb; else to=$C file=/tmp/debs/bad.deb; fi
+	prepare $A $to $file
+	echo 0 > /tmp/cut.n; echo 999999 > /tmp/cut.at
+	run &
+	ms=$((RANDOM % 4000))
+	sleep "$(printf '%d.%03d' $((ms / 1000)) $((ms % 1000)))"
+	/tmp/die
+	wait
+	power
+	after "after $ms ms" $A $to
+done
+echo "     $back times $A, $forth times the new one"
+end
