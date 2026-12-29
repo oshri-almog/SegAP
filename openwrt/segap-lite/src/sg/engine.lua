@@ -9,6 +9,7 @@ local C = require "sg.config"
 local R = require "sg.render"
 local uci = require "sg.uci"
 local collect = require "sg.collect"
+local portfilter = require "sg.portfilter"
 
 local M = {}
 
@@ -52,7 +53,7 @@ end
 
 function M.new(sys, paths, logf)
 	local e = setmetatable({ sys = sys, paths = paths, logf = logf or function() end, leaseFile = paths.leaseFile,
-		leasesSig = "", quietUntil = 0, savedState = "", aclSig = "" }, E)
+		leasesSig = "", quietUntil = 0, ports = {}, now = U.uptime, savedState = "", aclSig = "" }, E)
 	local data = sys:readFile(paths.stateFile)
 	if data then
 		local st = json.decode(data)
@@ -312,18 +313,75 @@ function E:bridgeUp(b, oldAddr, had)
 	return sys:exec({ "ip", "link", "set", "dev", b.name, "up" })
 end
 
--- attachPort puts a VLAN port in its group's bridge with the group's port settings.
+-- attachPort puts a VLAN port in its group's bridge with the group's port settings, its filter first: its devices
+-- reach each other as soon as they are connected, bridge or not. Returns an error or nil, and why the filter isn't as
+-- it should be: the port is attached all the same (the network works, and the status says so).
 function M.attachPort(sys, p)
+	local filter = portfilter.set(sys, p.name, p.dropLocal == true)
 	local err = sys:exec({ "ip", "link", "set", "dev", p.name, "master", p.bridge })
-	if err then return err end
+	if err then return err, filter end
 	local brport = "/sys/class/net/" .. p.name .. "/brport/"
 	local ok, werr = sys:writeFile(brport .. "hairpin_mode", R.b01(p.hairpin))
-	if not ok then return werr end
+	if not ok then return werr, filter end
 	ok, werr = sys:writeFile(brport .. "isolated", R.b01(p.isolated))
-	if not ok then return werr end
+	if not ok then return werr, filter end
 	local nok, nerr, notExist = sys:writeFile("/proc/sys/net/ipv6/conf/" .. p.name .. "/disable_ipv6", "1")
-	if not nok and not notExist then return nerr end
-	return sys:exec({ "ip", "link", "set", "dev", p.name, "up" })
+	if not nok and not notExist then return nerr, filter end
+	return sys:exec({ "ip", "link", "set", "dev", p.name, "up" }), filter
+end
+
+-- filterNewPort puts the filter on a port hostapd has just made, before anything else happens to it. Without a port
+-- map (at boot the Wi-Fi is up before segapd) the port gets it too; segapd takes it off where devices may see each
+-- other.
+function M.filterNewPort(sys, portsFile, dev)
+	if not sys:readFile(portsFile) then return portfilter.set(sys, dev, true) end
+	for _, p in ipairs(M.loadPorts(sys, portsFile)) do
+		if p.name == dev and p.dropLocal then return portfilter.set(sys, dev, true) end
+	end
+end
+
+-- What is known of a port's filter (self.ports): for which interface (hostapd's next one has another number), when it
+-- was looked at, and why it isn't as it should be. Looking takes a process or two on a slow router: every 30 s.
+local portRecheck = 30
+
+function E:ifindex(dev) return U.trim(self.sys:readFile("/sys/class/net/" .. dev .. "/ifindex") or "") end
+
+function E:attach(p)
+	local old = self.ports[p.name] or {}
+	local err, filter = M.attachPort(self.sys, p)
+	self.ports[p.name] = { ifindex = self:ifindex(p.name), at = self.now(), err = filter }
+	if filter and filter ~= old.err then
+		self.logf("%s: the filter that keeps its devices apart is not as it should be: %s", p.name, filter)
+	elseif old.err and not filter then
+		self.logf("%s: the filter that keeps its devices apart is right now", p.name)
+	end
+	return err
+end
+
+-- portRight: a port in its bridge has its settings, and its filter (none where devices may see each other).
+function E:portRight(p)
+	local brport = "/sys/class/net/" .. p.name .. "/brport/"
+	for f, want in pairs({ hairpin_mode = R.b01(p.hairpin), isolated = R.b01(p.isolated) }) do
+		local v = self.sys:readFile(brport .. f)
+		if v and U.trim(v) ~= want then return false end
+	end
+	local st, idx = self.ports[p.name], self:ifindex(p.name)
+	if st and st.ifindex == idx and self.now() - st.at < portRecheck then return true end
+	if portfilter.has(self.sys, p.name) ~= (p.dropLocal == true) then return false end
+	self.ports[p.name] = { ifindex = idx, at = self.now() }
+	return true
+end
+
+-- openBridges are the networks (by bridge) whose devices should be kept apart and aren't, and why.
+function E:openBridges()
+	local out = {}
+	if not self.applied then return out end
+	local have = self:presentDevs()
+	for _, p in ipairs(self.applied.ports or {}) do
+		local st = self.ports[p.name]
+		if have[p.name] and p.dropLocal and st and st.err and not out[p.bridge] then out[p.bridge] = portfilter.reason(st.err) end
+	end
+	return out
 end
 
 function E:presentDevs()
@@ -363,7 +421,7 @@ end
 
 local function samePort(a, b)
 	return a.name == b.name and a.bridge == b.bridge and (a.hairpin == true) == (b.hairpin == true) and
-		(a.isolated == true) == (b.isolated == true)
+		(a.isolated == true) == (b.isolated == true) and (a.dropLocal == true) == (b.dropLocal == true)
 end
 
 function E:syncPorts(prev, n, newBridge, reloaded)
@@ -378,7 +436,7 @@ function E:syncPorts(prev, n, newBridge, reloaded)
 	local have = self:presentDevs()
 	for _, p in ipairs(todo) do
 		if have[p.name] then
-			local err = M.attachPort(self.sys, p)
+			local err = self:attach(p)
 			if err then return err end
 		end
 	end
@@ -387,7 +445,8 @@ end
 local function portsJSON(ports)
 	local out = json.arr()
 	for i, p in ipairs(ports) do
-		out[i] = json.obj({ { "name", p.name }, { "bridge", p.bridge }, { "hairpin", p.hairpin == true }, { "isolated", p.isolated == true } })
+		out[i] = json.obj({ { "name", p.name }, { "bridge", p.bridge }, { "hairpin", p.hairpin == true }, { "isolated", p.isolated == true },
+			{ "dropLocal", p.dropLocal == true } })
 	end
 	return json.encode(out)
 end
@@ -405,7 +464,8 @@ function M.loadPorts(sys, file)
 	return type(p) == "table" and p or {}
 end
 
--- ensurePorts attaches VLAN ports that exist but aren't in their bridge (a missed hotplug event).
+-- ensurePorts puts right the VLAN ports that exist but aren't in their bridge (a missed hotplug event), or lost their
+-- filter, isolation or hairpin setting.
 function E:ensurePorts()
 	local p = self.applied
 	if not p or #(p.ports or {}) == 0 or U.uptime() < self.quietUntil then return end
@@ -418,11 +478,12 @@ function E:ensurePorts()
 				for _, x in ipairs(self.sys:listDir("/sys/class/net/" .. port.bridge .. "/brif")) do m[x] = true end
 				members[port.bridge] = m
 			end
-			if not members[port.bridge][port.name] then
-				local err = M.attachPort(self.sys, port)
+			local member = members[port.bridge][port.name]
+			if not member or not self:portRight(port) then
+				local err = self:attach(port)
 				if err then
 					self.logf("attach %s to %s: %s", port.name, port.bridge, err)
-				else
+				elseif not member then
 					self.logf("attached %s to %s", port.name, port.bridge)
 				end
 			end
@@ -1091,6 +1152,11 @@ function E:stop()
 	if not out or out:find("inet segap", 1, true) then
 		fail(self:run({ "No such file" }, { "nft", "delete", "table", "inet", "segap" }))
 	end
+	-- the ports' filters go with the ports; nftables' table for them stays
+	if out and out:find("netdev " .. portfilter.table, 1, true) then
+		fail(self:run({ "No such file" }, { "nft", "delete", "table", "netdev", portfilter.table }))
+	end
+	self.ports = {}
 	self:removeWifiFiles({})
 	sys:remove(R.WifiDir)
 	sys:remove(self.paths.nftFile)

@@ -175,9 +175,15 @@ function M.build(inp)
 			{ "txBytes", orNull(cl.txBytes) }, { "rxBytes", orNull(cl.rxBytes) }, { "connectedSec", cl.connectedSec } })
 	end
 	for _, g in ipairs(p.groups or {}) do
+		local why = (inp.open or {})[g.bridge]
 		st.groups[#st.groups + 1] = json.obj({ { "id", g.id }, { "name", g.name }, { "bridge", g.bridge },
 			{ "up", (inp.bridgeUp or {})[g.bridge] == true }, { "clients", count[g.id] or 0 }, { "subnet", g.subnet },
-			{ "uplink", g.uplink }, { "uplinkUp", uplinkUp(inp.sysinfo, g.uplink) }, { "tailnet", g.tailnet or nil } })
+			{ "uplink", g.uplink }, { "uplinkUp", uplinkUp(inp.sysinfo, g.uplink) },
+			{ "notSeparated", why and true or nil }, { "tailnet", g.tailnet or nil } })
+		if why then
+			st.warnings[#st.warnings + 1] = ("%s: its devices are not kept apart: those on the same Wi-Fi band can reach " ..
+				"each other although \"Devices can see each other\" is off. Reason: %s"):format(g.name, why)
+		end
 	end
 	for _, b in ipairs(p.bands or {}) do
 		local up = (inp.apUp or {})[b.band] == true
