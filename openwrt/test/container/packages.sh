@@ -165,6 +165,7 @@ if [ -n "$SEGAP_IPK" ]; then
 	SOCK_PID=$!
 	sleep 1
 	hp add wlan0-v1; hp add wlan1-v8; hp add wlan0; hp remove wlan0-v1; hp add br-sg-g1
+	sleep 1 # segapd is called in the background
 	calls=$(grep -c '^hotplug' "$STUB_LOG" 2>/dev/null)
 	if [ "$calls" = 2 ] && grep -q 'hotplug ACTION=add DEVICENAME=wlan0-v1' "$STUB_LOG" && grep -q 'DEVICENAME=wlan1-v8' "$STUB_LOG"; then
 		pass "segapd hotplug runs for add of wlan*-v<n> only (2 of 5 events)"
@@ -175,7 +176,7 @@ if [ -n "$SEGAP_IPK" ]; then
 	if [ -e /sbin/tc ] || [ -e /usr/sbin/tc ]; then
 		say "  SKIP  the filter in the hotplug script: a real tc is installed"
 	else
-		printf '#!/bin/sh\necho "$*" >> /tmp/tc.log\n[ ! -e /tmp/tc-fails ]\n' > /usr/sbin/tc
+		printf '#!/bin/sh\n[ "$1" = -batch ] && cat >> /tmp/tc.log || echo "$*" >> /tmp/tc.log\n[ ! -e /tmp/tc-fails ]\n' > /usr/sbin/tc
 		printf '#!/bin/sh\ncat >> /tmp/nft.log\n' > /tmp/nft; chmod 755 /usr/sbin/tc /tmp/nft
 		mkdir -p /tmp/segap; rm -f /tmp/segap/ports.json /tmp/tc.log
 		[ ! -f /etc/segap/config.json ] || mv /etc/segap/config.json /tmp/config.kept

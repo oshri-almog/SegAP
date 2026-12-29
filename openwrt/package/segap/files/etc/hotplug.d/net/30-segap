@@ -18,9 +18,10 @@ dev=$(printf '%s' "$dev" | tr -cd 'A-Za-z0-9._-')
 # The filter as segapd sets it (portfilter.go, portfilter.lua): tc where it is installed, else nftables.
 port_filter() {
 	if command -v tc >/dev/null 2>&1; then
-		tc filter show dev "$1" egress 2>/dev/null | grep -q 'handle 0x5e6a' && return 0
-		tc qdisc replace dev "$1" clsact 2>/dev/null &&
-			tc filter add dev "$1" egress protocol 802_3 pref 1 handle 0x5e6a matchall action drop 2>/dev/null && return 0
+		# both in one run: starting tc takes 0.1-0.2 s on a small router
+		printf 'qdisc replace dev %s clsact\nfilter add dev %s egress protocol 802_3 pref 1 handle 0x5e6a matchall action drop\n' "$1" "$1" |
+			tc -batch - >/dev/null 2>&1 && return 0
+		tc filter show dev "$1" egress 2>/dev/null | grep -q 'handle 0x5e6a' && return 0 # segapd was first
 	fi
 	nft -f - 2>/dev/null <<-END
 		add table netdev segap
@@ -39,10 +40,20 @@ apart() {
 		[ "$(jsonfilter -q -i /etc/segap/config.json -e "@.groups[$((n - 1))].devicesSeeEachOther" 2>/dev/null)" != true ]
 	fi
 }
+# Every port that is there, not only this one, and each once: procd runs the events one after the other, and a device
+# can be connected before its port's turn comes.
+SEEN=/var/run/segap-ports.seen
 filtered=1
-case "$dev" in
-segap-*) ! apart "$dev" || port_filter "$dev" || filtered=0 ;;
-esac
+for p in "$dev" $(cd /sys/class/net && ls -d segap-*-v[0-9]* 2>/dev/null); do
+	case "$p" in segap-*) ;; *) continue ;; esac
+	id=$(cat "/sys/class/net/$p/ifindex" 2>/dev/null)
+	[ -n "$id" ] && grep -qx "$id" "$SEEN" 2>/dev/null && continue
+	if ! apart "$p" || port_filter "$p"; then
+		[ -z "$id" ] || echo "$id" >> "$SEEN"
+	elif [ "$p" = "$dev" ]; then
+		filtered=0
+	fi
+done
 
 if [ ! -x /usr/sbin/segapd ]; then
 	exit 0
@@ -51,6 +62,8 @@ elif [ ! -S /var/run/segapd.sock ]; then
 	[ $filtered = 0 ] && [ -e "/lib/modules/$(uname -r)/cls_matchall.ko" ] && [ ! -d /usr/lib/segap-lite ] && /usr/sbin/segapd hotplug
 	exit 0
 fi
-/usr/libexec/segap/fastcall.sh port_hotplug "{\"action\":\"add\",\"device\":\"$dev\"}" >/dev/null 2>&1
-[ $? -eq 1 ] || exit 0
-/usr/sbin/segapd hotplug
+# In the background: segapd may answer only after an apply, and the next port's event must not wait for that.
+(
+	/usr/libexec/segap/fastcall.sh port_hotplug "{\"action\":\"add\",\"device\":\"$dev\"}" >/dev/null 2>&1
+	[ $? -eq 1 ] && exec /usr/sbin/segapd hotplug >/dev/null 2>&1
+) &

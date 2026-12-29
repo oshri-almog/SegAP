@@ -161,7 +161,12 @@ check "no netifd reload, no ifup, no network restart" sh -c "! grep -q 'network 
 check "pending.json until confirm; confirm keeps it" sh -c "[ -f /etc/segap/pending.json ] && /usr/sbin/segapd ctl confirm '{\"token\":\"$tok1\"}' | grep -q '\"ok\":true' && [ ! -f /etc/segap/pending.json ]"
 
 say "== devices of one network kept apart (a stand-in for hostapd's port, this kernel's filter)"
-port_up() { ip link add segap-2g-v$1 type dummy && ACTION=add DEVICENAME=segap-2g-v$1 INTERFACE=segap-2g-v$1 sh -c '. /etc/hotplug.d/net/30-segap'; }
+event() { ACTION=add DEVICENAME=segap-2g-v$1 INTERFACE=segap-2g-v$1 sh -c '. /etc/hotplug.d/net/30-segap'; }
+port_up() { # segapd is called in the background: until it has attached the port
+	ip link add segap-2g-v$1 type dummy && event $1 || return 1
+	i=0; while [ ! -e /sys/class/net/br-sg-g$1/brif/segap-2g-v$1 ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+	sleep 1
+}
 filtered() { { tc filter show dev segap-2g-v$1 egress 2>/dev/null; nft list chain netdev segap segap-2g-v$1 2>/dev/null; } | grep -q drop; }
 port_is() { [ "$(cat /sys/class/net/segap-2g-v$1/brport/hairpin_mode)$(cat /sys/class/net/segap-2g-v$1/brport/isolated)" = "$2" ]; }
 if port_up 1 && port_up 2; then
@@ -171,6 +176,14 @@ if port_up 1 && port_up 2; then
 	check "no warning about it" sh -c "! /usr/sbin/segapd ctl status | grep -q 'not kept apart'"
 	ip link del segap-2g-v2 && port_up 2
 	if filtered 2 && port_is 2 01; then pass "a new port after a restart of hostapd: the filter again"; else fail "the new port" "$(tail -n 20 /tmp/segapd.log)"; fi
+	ip link del segap-2g-v1; ip link del segap-2g-v2
+	# segapd is busy (an apply), and a port's event comes before the others': the filter waits for neither.
+	kill -STOP "$DPID"
+	ip link add segap-2g-v1 type dummy; ip link add segap-2g-v2 type dummy
+	t0=$(cut -d. -f1 /proc/uptime); event 1; t1=$(cut -d. -f1 /proc/uptime)
+	if [ $((t1 - t0)) -le 3 ] && filtered 2 && ! filtered 1; then pass "a busy segapd: one event filters every port that needs it, and doesn't wait"
+	else fail "one event, a busy segapd" "after $((t1 - t0)) s: $(nft list table netdev segap)"; fi
+	kill -CONT "$DPID"; sleep 1
 	ip link del segap-2g-v1; ip link del segap-2g-v2
 	# A plain OpenWrt 22.03: no tc, and a kernel without nftables' egress (a stand-in for nft that says so).
 	touch /tmp/no-egress

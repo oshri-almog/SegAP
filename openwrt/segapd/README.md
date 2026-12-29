@@ -457,7 +457,8 @@ separate devices on the same band of one network. Separate networks always were 
   it, and SegAP takes the next one; one that comes first and could let these frames through is reported. The clsact qdisc is never removed.
 - **When hostapd starts again** its ports are new and have no filter. Three things set it, whoever is first: segapd,
   which the kernel tells of a new interface (`system.WatchLinks`; full edition), the hotplug script `30-segap`, by
-  itself, before it calls segapd, and `EnsurePorts` every 5 s, which also puts back a lost isolation or hairpin
+  itself, on every port that is there, before it calls segapd (in the background: procd runs one event after the other,
+  and a busy segapd would hold up the next port's), and `EnsurePorts` every 5 s, which also puts back a lost isolation or hairpin
   setting, and a filter another program removed (at once where segapd set it with traffic control; within 30 s in lite and
   with nftables, where looking takes a process). The first two don't wait for an apply that is still running. At boot,
   when the Wi-Fi is up before segapd and there is no port map (`/tmp/segap/ports.json`), the hotplug script reads the
@@ -465,10 +466,12 @@ separate devices on the same band of one network. Separate networks always were 
   segapd may run from the storage, and it would never take the filter off.
 - **When it can't be set** it is tried again every 30 s, the filter alone and without log lines (one or two commands
   per port; the network stays as it is).
-- **The open moment** between hostapd's start and the filter: milliseconds after the port appears with the full
-  edition's segapd running, else as long as procd takes to get to the script. Not measured on a router yet. In the
-  tests on the GL-AR300M the first device was connected 1.0 s after the start at the earliest. If the events are missed: up to 5 s
-  (15 s after a change of the Wi-Fi settings).
+- **The open moment** between hostapd making a port and its filter, measured on the GL-AR300M (650 MHz MIPS, OpenWrt
+  22.03, kernel 5.10): 10-40 ms with the full edition's segapd running, and the first device came 0.5 s after its port
+  or later. When only the hotplug script is there (at boot, before segapd) up to 1.4 s with 8 ports made at once, and a
+  device can be associated 0.15 s after its port was made: a short moment stays open then. In the tests two devices
+  sent to each other all the time, through 8 restarts of hostapd with segapd running and 8 with the script alone, and
+  no frame came through. If the events are missed: up to 5 s (15 s after a change of the Wi-Fi settings).
 - **Ways to have no such moment, not taken:** keeping the port down (hostapd brings its VLAN interfaces up itself, and
   needs them up for the group key); starting with a decoy password and loading the real ones later (every start of
   hostapd, netifd's own too, would leave the Wi-Fi unusable whenever segapd is late or down); nftables rules that wait
