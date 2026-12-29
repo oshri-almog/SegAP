@@ -18,17 +18,17 @@ for f in segapd/internal/linux/usbport/testdata/guard-*.nft; do
 	nft -j list ruleset | grep -q '"policy": "drop"' && { echo "FAIL $f has a drop policy"; fail=1; }
 	nft delete table inet sgusb
 done
-for u in package/linux/usbport/files/usr/lib/systemd/system/*; do
+for u in package/linux/usbport/files/usr/lib/systemd/system/*.service; do
 	install -m 644 "$u" /etc/systemd/system/
 done
 mkdir -p /test
 cp test/linux/usbport/*.sh /test/
 chmod 755 /test/*.sh
 install -m 755 segapd/dist/segapd-usbport-amd64 /usr/sbin/segapd
-install -D -m 755 package/linux/usbport/files/usr/lib/segap/usbport-dhcp.sh /usr/lib/segap/usbport-dhcp.sh
+for s in package/linux/usbport/files/usr/lib/segap/*; do install -D -m 755 "$s" "/usr/lib/segap/${s##*/}"; done
 systemd-analyze verify /etc/systemd/system/segap-usbport*.service 2>&1 | grep segap-usbport && fail=1
 rm -f /etc/systemd/system/segap-usbport*
-for s in /test/*.sh /usr/lib/segap/usbport-dhcp.sh; do sh -n "$s" || fail=1; done
+for s in /test/*.sh /usr/lib/segap/*; do sh -n "$s" || fail=1; done
 /usr/sbin/segapd usbport status || fail=1
 # The console on a terminal: it answers once, shows nothing of what comes in, and "login" is the login prompt.
 out=$( (sleep 1; printf '\nstatus\n'; sleep 1; printf 'login\r'; sleep 2) |

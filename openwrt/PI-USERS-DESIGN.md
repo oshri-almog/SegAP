@@ -357,6 +357,8 @@ Decided: one password for the web page and the console; the management server ma
 
 **Change:** In section 4 add for segapduser: "service_status, service_restart and service_logs are answered by the console and the helper themselves and work when segapd is dead." The app then shows "SegAP isn't running on this board" with Restart and Show log. In 2.1 add segap-teardown.service as User=segapduser through the helper, and segap.service with Wants= and After=segap-root.service (not Requires=: measured on systemd 257, each restart of a crashed helper would restart segapd as well). In 2.5: "/run/segap and /run/segap-root come from a tmpfiles.d file, not RuntimeDirectory=, so a restart of segapd does not remove hostapd's files."
 
+**Since then (29 Dec 2026):** segap.service has Wants=segap-root.service, not Requires=: with Requires= a restart of the crashed helper also restarted segapd (PI-DESIGN.md 8.7).
+
 **Evidence:** Piece 2 puts the gate in segapd (linux/gate, linux/api/api.go). daemon.go Call() returns ErrNotRunning when the socket is absent. PI-DESIGN.md:678 and 704: OnFailure=segap-teardown.service after 5 failures in 2 minutes, not mentioned in design 2.1. /run is a temporary filesystem owned by root.
 
 ### 12.7 (major)

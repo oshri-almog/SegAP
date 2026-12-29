@@ -279,6 +279,7 @@ func RadiosIn(s system.System, cc string) ([]platform.Radio, error) {
 	}
 	profiles, known := wifiProfiles(s)
 	markInUse(radios, ssids, profiles, known)
+	markUnits(s, radios)
 	return radios, nil
 }
 

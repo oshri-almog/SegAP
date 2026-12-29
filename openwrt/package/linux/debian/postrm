@@ -3,7 +3,7 @@
 # It can run twice, and when the package was never completely installed.
 set -e
 
-UNITS="segap-root.service segap-upgrade.service segap.service"
+UNITS="segap-root.service segap-upgrade.service segap.service segap-heat.service segap-usbport.service"
 
 # units_off: no link and no note of ours is left in /etc/systemd and /var/lib/systemd.
 units_off() {
@@ -12,20 +12,31 @@ units_off() {
 			deb-systemd-helper purge "$unit" >/dev/null 2>&1 || :
 		done
 	fi
-	for unit in $UNITS; do
-		rm -f "/etc/systemd/system/multi-user.target.wants/$unit"
+	# The driver's unit is enabled by its program, not by the package.
+	for unit in $UNITS segap-rtw88-sdio.service; do
+		rm -f "/etc/systemd/system/multi-user.target.wants/$unit" "/etc/systemd/system/usb-gadget.target.wants/$unit"
 	done
+	rmdir /etc/systemd/system/usb-gadget.target.wants 2>/dev/null || :
 	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
 }
 
-# give_back: the Wi-Fi radio and the HaLow boards that SegAP kept away from NetworkManager. segapd does it when it stops;
-# this is for the case that it couldn't.
+# give_back: the Wi-Fi radio and the HaLow boards that SegAP kept away from NetworkManager or systemd-networkd. segapd does
+# it when it stops; this is for the case that it couldn't.
 give_back() {
 	radio=/etc/NetworkManager/conf.d/90-segap-radio.conf
 	boards=/etc/udev/rules.d/90-segap-boards.rules
 	had_boards=
 	[ ! -e "$boards" ] || had_boards=1
 	rm -f "$radio" "$boards"
+	had_networkd=
+	for f in /etc/systemd/network/03-segap*; do
+		[ ! -e "$f" ] || had_networkd=1
+	done
+	rm -f /etc/systemd/network/03-segap*
+	[ -z "$had_networkd" ] || [ ! -d /run/systemd/system ] || ! systemctl is-active --quiet systemd-networkd.service ||
+		networkctl reload >/dev/null 2>&1 || :
+	# Not told to systemd-networkd: a HaLow board that nobody uses would take the network cable's place at once.
+	rm -f /etc/systemd/network/05-segap-halow.network* /etc/systemd/networkd.conf.d/90-segap.conf*
 	[ -d /run/systemd/system ] || return 0
 	udevadm control --reload >/dev/null 2>&1 || :
 	# Only the boards: no other network card is disturbed.
@@ -39,15 +50,17 @@ case "$1" in
 remove)
 	units_off
 	give_back
-	rm -rf /run/segap /run/segap-root
-	rm -f /run/segapd.sock
+	rm -rf /run/segap /run/segap-root /run/segap-heat
+	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock
+	rm -f /etc/kernel/postinst.d/segap-rtw88-sdio /etc/kernel/postrm.d/segap-rtw88-sdio
 	echo "SegAP is removed. Its settings are still in /etc/segap: sudo apt purge segap deletes them."
 	;;
 purge)
 	units_off
 	give_back
-	rm -rf /run/segap /run/segap-root /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root /var/cache/segap /var/cache/segap-root
-	rm -f /run/segapd.sock
+	rm -rf /run/segap /run/segap-root /run/segap-heat /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root /var/cache/segap /var/cache/segap-root /var/lib/segap-rtw88-sdio
+	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock
+	rmdir /etc/systemd/networkd.conf.d 2>/dev/null || : # SegAP may have made it
 	# The account can't log in and owns no other file. (segapmanaguser belongs to the management server's package.)
 	if getent passwd segapduser >/dev/null; then
 		userdel segapduser >/dev/null 2>&1 || echo "SegAP: the user segapduser could not be deleted" >&2

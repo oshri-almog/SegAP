@@ -3,12 +3,15 @@ Description=SegAP USB port: console and network on the board's OTG port
 Documentation=https://github.com/oshri-almog/SegAP/wiki
 # nftables.service empties the whole firewall when it starts: the port's own table is loaded after that.
 After=sys-kernel-config.mount systemd-modules-load.service nftables.service
-Wants=sys-kernel-config.mount segap-usbport-watch.service
+# Not segap-usbport-watch.service, which "up" starts: it would also run, and try to take the port, where ExecCondition= says no.
+Wants=sys-kernel-config.mount
 ConditionPathIsDirectory=/sys/class/udc
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# A port that another program uses, or that has a hub on it, stays as it is. Then this ends without an error.
+ExecCondition=/usr/lib/segap/usbport-free
 ExecStart=/usr/sbin/segapd usbport up
 ExecStop=/usr/sbin/segapd usbport down
 TimeoutStartSec=120

@@ -1,6 +1,7 @@
 package usbport
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -32,6 +33,7 @@ type board struct {
 	looks int    // how often the port's state was read
 
 	guard    string // the port's table as it is loaded
+	nftFails bool   // it takes no table
 	onward   bool   // sgfw has the port's zone
 	addrs    string // ip -j addr show
 	routes   string
@@ -292,6 +294,9 @@ func (b *board) ReadFile(p string) ([]byte, error) {
 	if p == stateFile {
 		b.looks++
 	}
+	if p == udcDir+"/musb-hdrc.4.auto/function" && readTrim(b.Fake, gadget+"/UDC") != "" {
+		return []byte("segap\n"), nil
+	}
 	return b.Fake.ReadFile(p)
 }
 
@@ -349,6 +354,8 @@ func (b *board) exec(argv []string) error {
 		}
 	case line == "systemctl restart "+unitDHCP:
 		b.dhcp = string(b.Files[dnsmasqConf])
+	case strings.HasPrefix(line, "nft -f ") && b.nftFails:
+		return errors.New("nft: exit status 1: Error: Could not process rule: Cannot allocate memory")
 	case strings.HasPrefix(line, "nft -f "):
 		b.guard = string(b.Files[argv[2]])
 	case line == "systemctl start "+unitWatch, line == "systemctl start --no-block "+unitWatch:

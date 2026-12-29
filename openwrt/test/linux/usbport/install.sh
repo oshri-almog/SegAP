@@ -49,7 +49,7 @@ copy() {
 	fi
 	install -m 755 "$LIB/segapd" "$PROG"
 	list | while read -r f; do
-		case "$f" in *.sh) m=755 ;; *) m=644 ;; esac
+		case "$f" in /usr/lib/segap/*) m=755 ;; *) m=644 ;; esac
 		install -D -m "$m" "$LIB/files$f" "$f"
 	done
 }
@@ -113,7 +113,8 @@ remove)
 	list | while read -r f; do rm -f "$f"; done
 	rm -f /etc/segap/usbport.json /etc/segap/usbport.prev.json /etc/segap/usbport-id.json
 	rm -rf /run/segap/usbport
-	rmdir /usr/lib/segap /etc/segap /run/segap 2>/dev/null || true
+	rmdir /usr/lib/segap /etc/segap /run/segap /usr/lib/systemd/system/getty@ttyGS0.service.d \
+		/usr/lib/systemd/system/serial-getty@ttyGS0.service.d 2>/dev/null || true
 	[ ! -e "$RULES.off" ] || mv "$RULES.off" "$RULES"
 	udevadm control --reload
 	systemctl daemon-reload

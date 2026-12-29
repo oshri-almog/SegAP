@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs or upgrades SegAP on a Raspberry Pi with Raspberry Pi OS (Debian 13 "trixie", 64 bit):
+# Installs or upgrades SegAP on a Raspberry Pi with Raspberry Pi OS, or on another board with Debian 13 or Armbian ("trixie",
+# 64 bit):
 #
 #   curl -fsSL https://raw.githubusercontent.com/oshri-almog/SegAP/master/openwrt/package/linux/install.sh | sudo sh
 #
@@ -64,6 +65,9 @@ check_system() {
 	done
 	INSTALLED=$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' segap 2>/dev/null | sed -n 's/^ii *//p')
 	[ -z "$INSTALLED" ] || note "SegAP $INSTALLED is installed"
+	# Looked at now: at its first start segapd writes settings of its own, with no network on.
+	SETTINGS=''
+	[ ! -e /etc/segap/config.json ] || SETTINGS=1
 }
 
 # check_radio: SegAP can wait for an adapter that is plugged in later, so nothing here stops the installation.
@@ -95,7 +99,9 @@ check_radio() {
 check_neighbours() {
 	[ ! -e /etc/raspap ] || die "RaspAP is installed. Both make access points and change the same settings: remove RaspAP first"
 	! active firewalld.service || die "firewalld runs and drops the packets of SegAP's networks. Switch it off (sudo systemctl disable --now firewalld) or use ufw"
-	! active systemd-networkd.service || die "systemd-networkd runs this device's network; SegAP needs NetworkManager for that"
+	if active NetworkManager.service && active systemd-networkd.service; then
+		die "NetworkManager and systemd-networkd both run. Only one of them may run the network: switch the other off first. Run: networkctl. It lists every connection, also those that systemd-networkd leaves alone. If the line of this device's own connection says \"unmanaged\", NetworkManager runs it: sudo systemctl disable --now systemd-networkd.socket systemd-networkd.service. If it says \"configured\", systemd-networkd runs it: sudo systemctl disable --now NetworkManager.service"
+	fi
 	! active hostapd.service || die "another access point runs (hostapd.service). Switch it off: sudo systemctl disable --now hostapd"
 	! active 'hostapd@*.service' || die "another access point runs. Its name is in: systemctl list-units 'hostapd@*'. Switch it off: sudo systemctl disable --now hostapd@<name>"
 	if have nmcli; then
@@ -114,8 +120,8 @@ check_neighbours() {
 			/hook (input|forward) / && /policy drop/ && t !~ /^(ip|ip6) filter$/ && t !~ /^inet (segap|sgfw)$/ { print t; exit }')
 		[ -z "$drops" ] || die "the nftables table \"$drops\" drops everything it doesn't know, also SegAP's networks. Give its chains the policy accept first"
 	fi
-	if have nmcli && active NetworkManager.service; then :; elif [ -d /run/systemd/system ]; then
-		note "NetworkManager doesn't run here. SegAP works without it, but nothing then looks after this device's own connections for it"
+	if ! active NetworkManager.service && ! active systemd-networkd.service && [ -d /run/systemd/system ]; then
+		note "Neither NetworkManager nor systemd-networkd runs here. SegAP works without them, but nothing then looks after this device's own connections for it"
 	fi
 }
 
@@ -247,7 +253,8 @@ finish() {
 	[ ! -d /run/systemd/system ] || active segap.service || note "Its service doesn't run. See: sudo journalctl -u segap"
 	[ -n "$ip" ] || ip="(this device's address)"
 	say "Web page:     https://$ip:8443"
-	say "              https://$(hostname).local:8443"
+	# This name is known in the home network only where that service tells it.
+	! active avahi-daemon.service || say "              https://$(hostname).local:8443"
 	if print=$(wait_for segapd webui fingerprint); then
 		say "Certificate:  SHA-256 $print"
 		say "              The browser warns about it once, as it is this device's own. Compare the fingerprint, then go on."
@@ -263,7 +270,7 @@ finish() {
 		say "Setup code:   sudo segapd webui setup-code"
 	fi
 	say ""
-	if [ -e /etc/segap/config.json ]; then
+	if [ -n "$SETTINGS" ]; then
 		say "SegAP's settings are as they were."
 	else
 		say "No Wi-Fi has started and no network setting was changed. Set SegAP up on its web page."

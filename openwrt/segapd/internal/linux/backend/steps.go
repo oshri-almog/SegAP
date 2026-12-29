@@ -67,14 +67,20 @@ func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error {
 	}
 	cc := l.step.d.o.Platform.Country
 	if l.step.watched {
-		if err := l.unlessLenient(host.Conflicts(l.Sys)); err != nil {
-			return err
-		}
+		// Before systemd-networkd may have to be started again, too.
 		if err := l.unlessLenient(l.noteRoutes(e.Cause == apply.CauseRestore)); err != nil {
 			return fmt.Errorf("the %s's own connections can't be read: %w", config.DeviceWord, err)
 		}
 		if l.step.before.Country != cc {
 			l.step.window = host.GuardWindowCountry
+		}
+	}
+	if err := l.systemdOn(); err != nil {
+		return err
+	}
+	if l.step.watched {
+		if err := l.unlessLenient(host.Conflicts(l.Sys)); err != nil {
+			return err
 		}
 	}
 	if _, err := host.Snapshot(l.Sys); err != nil {
@@ -107,6 +113,30 @@ func (l *Linux) unlessLenient(err error) error {
 		return nil
 	}
 	return err
+}
+
+// systemdOn has udev and systemd-networkd leave SegAP's interfaces and ip rules alone: at each start, before the first of
+// them is made, and when the device's interfaces changed. Where that can't be, SegAP doesn't start; what runs already goes
+// on, and the status says why.
+func (l *Linux) systemdOn() error {
+	if !l.step.watched && l.setFor == l.step.d.ifs {
+		return nil
+	}
+	l.setFor, l.refused = "", ""
+	err := host.SystemdOn(l.Sys)
+	if err == nil {
+		l.setFor = l.step.d.ifs
+		return nil
+	}
+	var c *host.ConflictError
+	if errors.As(err, &c) {
+		l.refused = c.Error()
+	}
+	if l.step.watched {
+		return l.unlessLenient(err)
+	}
+	l.Logf("SegAP's settings for systemd: %v", err)
+	return nil
 }
 
 // closeForward loads the firewall before a first start switches routing on, which the engine does next: between the

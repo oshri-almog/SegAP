@@ -59,6 +59,9 @@ func (l *Linux) warnings(p *render.Plan) []string {
 			out = append(out, b.why)
 		}
 	}
+	if l.refused != "" {
+		out = append(out, l.refused)
+	}
 	out = append(out, l.coexist...)
 	if l.mixed != "" {
 		out = append(out, l.mixed)

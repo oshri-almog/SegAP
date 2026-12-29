@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -32,7 +31,8 @@ func LanZone(s system.System) *Zone {
 	z := &Zone{Net: net, Address: st.Address, Ports: []int{}, Internet: c.Lan.Internet, HomeNetwork: c.Lan.HomeNetwork,
 		CanReach: c.Lan.CanReach}
 	if c.Manage {
-		z.Ports = append(p.sshPorts(), platform.GuiPort)
+		ssh, web := p.openPorts(st) // as in the guard: sgfw refuses what isn't in here
+		z.Ports = union(ssh, web)
 	}
 	return z
 }

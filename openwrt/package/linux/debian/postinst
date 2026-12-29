@@ -3,8 +3,10 @@
 # setting: segapd starts, but brings no network up before it is set up on its web page.
 set -e
 
-UNITS="segap-root.service segap-upgrade.service segap.service"
+UNITS="segap-root.service segap-upgrade.service segap.service segap-heat.service"
+PORT=segap-usbport.service
 WAS=/run/segap-root/was-active # prerm's note
+REFUSED=/run/segap-root/refused # as above
 
 case "$1" in
 configure | abort-upgrade | abort-deconfigure | abort-remove) ;;
@@ -13,6 +15,13 @@ configure | abort-upgrade | abort-deconfigure | abort-remove) ;;
 	exit 1
 	;;
 esac
+
+# prerm refused the removal before it changed anything: all runs as it did.
+if [ "$1" = abort-remove ] && [ -f "$REFUSED" ]; then
+	rm -f "$REFUSED"
+	[ ! -d /run/systemd/system ] || systemd-run --quiet --collect /usr/lib/segap/removal-refused >/dev/null 2>&1 || :
+	exit 0
+fi
 
 # folder <mode> <path>: root's own folder. An existing one gets its mode back; what is in it stays.
 folder() { install -d -o root -g root -m "$1" "$2"; }
@@ -36,14 +45,18 @@ if ! systemd-tmpfiles --create segap.conf segap-root.conf 2>/dev/null; then
 	folder 0755 /run/segap-root
 fi
 
-for unit in $UNITS; do
-	# Also in a system that isn't running (an image that is being made). Somebody's own "disable" stays.
-	if deb-systemd-helper --quiet was-enabled "$unit"; then
-		deb-systemd-helper enable "$unit" >/dev/null || :
+# switch_on <unit>: also in a system that isn't running (an image that is being made). Somebody's own "disable" stays.
+switch_on() {
+	if deb-systemd-helper --quiet was-enabled "$1"; then
+		deb-systemd-helper enable "$1" >/dev/null || :
 	else
-		deb-systemd-helper update-state "$unit" >/dev/null || :
+		deb-systemd-helper update-state "$1" >/dev/null || :
 	fi
-done
+}
+for unit in $UNITS; do switch_on "$unit"; done
+
+# has_port: this segapd can run the board's own USB port. Without that the port's units would fail again and again.
+has_port() { /usr/sbin/segapd usbport 2>&1 | grep -q '^usage: segapd usbport'; }
 
 # NetworkManager and udev read their files again. No interface and no connection is touched.
 if [ -d /run/systemd/system ]; then
@@ -54,6 +67,8 @@ if [ -d /run/systemd/system ]; then
 fi
 
 if [ ! -d /run/systemd/system ]; then
+	# Who has the USB port shows when the board runs: segap-usbport.service looks before it starts.
+	! has_port || switch_on $PORT
 	echo "SegAP is installed. systemd doesn't run here: it starts at the next boot."
 	exit 0
 fi
@@ -67,6 +82,42 @@ run() {
 	}
 }
 run restart segap-root.service || :
+# On every board: where it isn't needed it says why in its journal and ends.
+! systemctl is-enabled --quiet segap-heat.service || run restart segap-heat.service || :
+
+# port: SegAP's console and network on the board's own USB port. It may be the connection this is done over, so an upgrade
+# leaves it alone, and only the program that watches it begins anew. No "networkctl reload" either: systemd-networkd reads
+# the port's file at the next boot, and until then has no file of its own for it.
+port() {
+	has_port || return 0
+	if [ -e /var/lib/systemd/deb-systemd-helper-enabled/$PORT.dsh-also ] || systemctl is-active --quiet $PORT; then
+		switch_on $PORT
+		systemctl try-restart segap-usbport-watch.service || :
+		return 0
+	fi
+	free=0
+	why=$(/usr/lib/segap/usbport-free) || free=$?
+	case $free in
+	0) run start $PORT || : ;;
+	2) ;; # no such port, or not yet: usb-gadget.target starts it when there is one
+	*)
+		# Not enabled: at the next boot SegAP could be there first.
+		echo "SegAP leaves the USB port as it is: $why."
+		echo "To use it for SegAP later, free it, then: sudo systemctl enable --now segap-usbport"
+		# Noted as switched off. Else an upgrade would look again, and take the port if it is free at that moment.
+		deb-systemd-helper update-state $PORT >/dev/null || :
+		return 0
+		;;
+	esac
+	switch_on $PORT # last: broken off before this, all of it is done again
+	systemctl daemon-reload || :
+}
+port
+
+# A Wi-Fi driver with a known fault is only named. The repair downloads and builds something: that is the user's decision.
+if [ "$(/usr/sbin/segap-rtw88-sdio status --short 2>/dev/null)" = faulty ]; then
+	/usr/sbin/segap-rtw88-sdio status || :
+fi
 
 was=
 [ ! -f "$WAS" ] || was=$(cat "$WAS")

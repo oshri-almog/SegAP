@@ -93,7 +93,7 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
 - If the page itself was opened over the cable, it shows the new address before the change and asks to press Keep there. In WAN with DHCP the new address is not known in advance, so the page then recommends another way in.
 
 **Ways in that stay**
-1. Console in every role: `status`, `config`, `config set`, `help`, and `login` for the normal password prompt. It is its own small unit. If it fails, systemd starts the plain login prompt instead.
+1. Console in every role: `status`, `config`, `config set`, `help`, and `login` for the normal password prompt. It is its own small unit. If it fails, systemd starts the plain login prompt instead. Another login prompt on the same terminal (`serial-getty@ttyGS0`, `getty@ttyGS0`) isn't started while SegAP has the port.
 2. SSH: in Off always; in LAN and WAN unless "Allow management over USB" is switched off. SSH over the IPv6 link-local address does not depend on the IPv4 role.
 3. SegAP's *Stop* leaves the port in its role but ends onward traffic. It never removes the way in.
 
@@ -133,6 +133,10 @@ Two layers that fail closed:
 | SegAP networks | no | only those ticked, none by default | never |
 
 - In WAN, a SegAP network with "May reach the home network" off cannot reach the host's subnet either. That follows from existing code, which adds the uplinks' subnets (`compile/firewall.go:94-110`).
+- **The ports of SSH and of the web page** are those of `sshd_config` and `webui.json`. The watcher opens a new one within
+  about 5 seconds, in the guard and through `LanZone` in `sgfw`. It closes none: a service listens on its old port until it
+  is started again, and in Off, which has no rule for open connections, the login that changed the port would be cut off. An
+  old port closes at the next start of the board, or after `segapd usbport down` and `up`.
 - **Required code changes**
   - `host/coexist.go:370`: no change for `inet sgusb`: its chains at the hooks neither have a drop policy nor drop without a
     condition. Until the move, `inet usb_rescue` must be exempt.

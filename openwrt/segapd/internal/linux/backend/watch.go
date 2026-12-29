@@ -89,7 +89,7 @@ func (l *Linux) look(e *apply.Engine, tick int) apply.Verdict {
 	if tick%5 == 0 && l.takenAway(p, now) {
 		// The update looks at the device itself, takes the radios and boards again, and makes what is missing.
 		e.SetApplied(nil)
-		l.held, l.boarded = map[string]bool{}, false
+		l.held, l.boarded, l.setFor = map[string]bool{}, false, ""
 		return apply.Verdict{Do: "rerender", Reason: "SegAP's networks were removed by something else"}
 	}
 	l.watchNft(e, p, tick, now)

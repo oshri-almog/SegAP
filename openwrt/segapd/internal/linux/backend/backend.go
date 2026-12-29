@@ -56,6 +56,7 @@ type Linux struct {
 	held        map[string]bool           // radios taken from NetworkManager since segapd started, by MAC
 	boards      []string                  // boards held
 	boarded     bool                      // boards is known
+	setFor      string                    // the interfaces that systemd's settings were made for; "": not known (systemdOn)
 	country     string                    // set by SegAP, and since when nobody else is known to have changed it
 	putBack     bool                      // a change is being undone: a stop puts the country back as well
 	nothingKept bool                      // Checkpoint failed: Restore has nothing to put back
@@ -64,6 +65,7 @@ type Linux struct {
 	watch   watch
 	coexist []string // warnings about other firewalls
 	mixed   string   // a warning about the country
+	refused string   // why systemd-networkd can't get SegAP's settings
 }
 
 var _ apply.Backend = (*Linux)(nil)
@@ -83,7 +85,7 @@ func New(s system.System, logf func(string, ...any)) *Linux {
 func (l *Linux) forget() {
 	l.run, l.step, l.done, l.later, l.putBack, l.country, l.mixed, l.coexist = nil, step{}, false, false, false, "", "", nil
 	l.gone, l.told, l.tended, l.held = map[string]time.Time{}, map[string]toldOf{}, map[string]render.OsRadio{}, map[string]bool{}
-	l.boards, l.boarded = nil, false
+	l.boards, l.boarded, l.setFor, l.refused = nil, false, "", ""
 	l.watch = watch{}
 }
 

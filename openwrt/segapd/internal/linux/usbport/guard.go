@@ -2,6 +2,7 @@ package usbport
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,7 @@ type guard struct {
 	manage bool
 	onward bool // lan: sgfw takes care of what goes on
 	ssh    []int
+	web    []int // the web page's ports
 }
 
 func (g guard) text() string {
@@ -39,7 +41,7 @@ func (g guard) text() string {
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	ports := g.ssh
 	if g.role != Off {
-		ports = append(append([]int{}, g.ssh...), platform.GuiPort)
+		ports = append(append([]int{}, g.ssh...), g.web...)
 	}
 	open := g.role == Off || g.manage
 
@@ -128,17 +130,45 @@ func portSet(ports []int) string {
 	return "{ " + strings.Join(s, ", ") + " }"
 }
 
-// loadGuard loads the table for the port as st describes it. nft takes the file as one step: there is no moment without
-// a table.
+// openPorts are the ports of SSH and of the web page: those that are set now, and those of st. A program listens on its
+// old port until it is started again, and somebody may be logged in there: a port once open stays so until the USB port
+// is taken down or the board restarts.
+func (p *Port) openPorts(st *State) (ssh, web []int) {
+	return union(st.SSH, p.sshPorts()), union(st.Web, []int{platform.WebPort(p.Sys)})
+}
+
+func union(a, b []int) []int {
+	var out []int
+	for _, n := range append(slices.Clone(a), b...) {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// guardText is the table for the port as st describes it, with its openPorts.
+func (p *Port) guardText(st *State) string {
+	ssh, web := p.openPorts(st)
+	return guard{role: st.Role, addr: st.Address, host: st.Gateway, manage: st.Config.Manage, onward: st.Onward, ssh: ssh, web: web}.text()
+}
+
+// loadGuard loads it. nft takes the file as one step: there is no moment without a table.
 func (p *Port) loadGuard(st *State) error {
-	g := guard{role: st.Role, addr: st.Address, host: st.Gateway, manage: st.Config.Manage, onward: st.Onward, ssh: p.sshPorts()}
-	if err := p.Sys.WriteFile(guardFile, []byte(g.text())); err != nil {
+	if err := p.Sys.WriteFile(guardFile, []byte(p.guardText(st))); err != nil {
 		return err
 	}
 	if err := p.Sys.Exec("nft", "-f", guardFile); err != nil {
+		_ = p.Sys.Remove(guardFile) // it says what is loaded
 		return fmt.Errorf("the USB port's firewall can't be loaded: %w", err)
 	}
 	return nil
+}
+
+// guardCurrent: the table was loaded with all of st's openPorts.
+func (p *Port) guardCurrent(st *State) bool {
+	data, err := p.Sys.ReadFile(guardFile)
+	return err == nil && string(data) == p.guardText(st)
 }
 
 func (p *Port) guardThere() bool {

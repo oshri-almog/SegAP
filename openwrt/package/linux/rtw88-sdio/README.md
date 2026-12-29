@@ -24,19 +24,21 @@ sudo segap-rtw88-sdio remove
 
 ## For SegAP's package
 
-`files/` is the tree as it is installed. `usr/sbin/segap-rtw88-sdio` and the two files under `etc/kernel` have mode 0755, everything else 0644.
+`files/` is the tree as it is installed. `usr/sbin/segap-rtw88-sdio` and `usr/lib/segap/rtw88-kernel-hook` have mode 0755, everything else 0644.
 
 - Depends: `kmod`; `perl-base`, `util-linux` and `coreutils` are on every Debian. Not a dependency: `gcc make binutils pahole xz-utils curl` and the
   kernel's headers (about 316 MB together). `install` names those that are missing, with the `apt install` line.
-- `postinst`: `systemctl daemon-reload`. Nothing else: the module is only built when the user asks for it, and `install` enables the unit.
+- `postinst`: `systemctl daemon-reload`, and where `status --short` says `faulty`, the text of `status`, which has the command. Nothing else: the module
+  is only built when the user asks for it, and `install` enables the unit.
 - `prerm` (removal only): `segap-rtw88-sdio remove`. Not at an upgrade.
-- `etc/kernel/postinst.d/segap-rtw88-sdio` and `etc/kernel/postrm.d/segap-rtw88-sdio` are conffiles; they do nothing once the program is gone.
+- `postrm`: deletes the two links below, `/run/segap-rtw88-sdio.lock`, and at a purge `/var/lib/segap-rtw88-sdio`, in case `remove` couldn't.
 - SegAP must stop its access point on the built-in radio before `install` and `remove`. If the radio is in use they change the files, and the
   driver changes at the next restart.
 
 | Place | What |
 |---|---|
 | `/lib/modules/VERSION/updates/segap/rtw88_sdio.ko` | Our module. `modprobe` prefers `updates`; the kernel's own file stays as it is |
+| `/etc/kernel/postinst.d/segap-rtw88-sdio`, `/etc/kernel/postrm.d/segap-rtw88-sdio` | Links to `/usr/lib/segap/rtw88-kernel-hook`, from `install` until `remove`. Not files of the package: those would be conffiles, and one that somebody changed would make SegAP's upgrade take the package for damaged |
 | `/var/lib/segap-rtw88-sdio` | `source-6.18.71` (12 files, 200 KB), `last.source` and `built-from` (what the module was built from), `wanted`, `built` (which kernel files it belongs to), `build.log`, `failed` (what to tell the user) |
 | `/run/segap-rtw88-sdio.removed` | Removed while the radio was in use: our module runs until the restart. `status` says `restart-needed`, `install` waits for it |
 
@@ -63,7 +65,7 @@ offset (216 types on the test board). With two words more in the headers' `sk_bu
 functions the original needs, and pass `module.pl`. Otherwise it isn't installed, and what was there stays.
 
 **After a kernel update** the unit builds it again at the next start, before SegAP (43 seconds during the start of the H616, 20 later). If the new kernel is good, it leaves it at that. If
-it can't be built, the kernel's own driver stays and `status` says why. The two files in `etc/kernel` remove the module as soon as its kernel is
+it can't be built, the kernel's own driver stays and `status` says why. The two links in `/etc/kernel` remove the module as soon as its kernel is
 replaced: Armbian replaces kernels under the same version number.
 
 **After an update of SegAP** the module stays as it is, also when the new SegAP has a newer source for it. `status` says so, and `install` builds it; the old
