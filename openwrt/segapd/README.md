@@ -467,18 +467,20 @@ separate devices on the same band of one network. Separate networks always were 
 - **When it can't be set** it is tried again every 30 s, the filter alone and without log lines (one or two commands
   per port; the network stays as it is).
 - **The open moment** between hostapd making a port and its filter, measured on the GL-AR300M (650 MHz MIPS, OpenWrt
-  22.03, kernel 5.10): 10-40 ms with the full edition's segapd running, and the first device came 0.5 s after its port
-  or later. When only the hotplug script is there (at boot, before segapd) up to 1.4 s with 8 ports made at once, and a
-  device can be associated 0.15 s after its port was made: a short moment stays open then. In the tests two devices
-  sent to each other all the time, through 8 restarts of hostapd with segapd running and 8 with the script alone, and
-  no frame came through. If the events are missed: up to 5 s (15 s after a change of the Wi-Fi settings).
+  22.03, kernel 5.10): 10-40 ms with the full edition's segapd running; 0.3-0.6 s in lite with 2 networks; up to 1.4 s with 8 ports
+  made at once while only the hotplug script is there (at boot, before segapd). A device was associated 0.15 s after its port was
+  made at the earliest, so in the last two cases a short moment stays open. In the tests two devices sent to each other all the
+  time through 15 restarts of the Wi-Fi with segapd running, 5 with lite and 8 with the script alone, and no frame came through. If the
+  events are missed: up to 5 s (15 s after a change of the Wi-Fi settings).
 - **Ways to have no such moment, not taken:** keeping the port down (hostapd brings its VLAN interfaces up itself, and
   needs them up for the group key); starting with a decoy password and loading the real ones later (every start of
   hostapd, netifd's own too, would leave the Wi-Fi unusable whenever segapd is late or down); nftables rules that wait
   for an interface by name (only newer kernels keep a chain for an interface that isn't there: 6.18 does; those of
   OpenWrt 22.03 to 24.10 don't).
 - **Not covered:** Wi-Fi chips whose firmware or hardware forwards between devices by itself (possible with ath10k,
-  ath11k and MediaTek's offload) would bypass any filter in the kernel. Only the GL-AR300M (ath9k) is tested.
+  ath11k and MediaTek's offload) would bypass any filter in the kernel. Tested on routers: the GL-AR300M (ath9k) with both
+  editions, and the GL-MT1300's 2.4 GHz radio (MT7615) with hostapd and the same tc filter by hand: the devices reach each other
+  without the filter and don't with it.
 
 ## Choices the spec left open (or that differ from it)
 
