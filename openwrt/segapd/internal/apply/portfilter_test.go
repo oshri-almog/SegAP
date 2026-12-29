@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,7 +19,8 @@ func nftEgress(f *system.Fake) map[string]bool {
 	chains := map[string]bool{}
 	f.OnQuery = func(argv []string) (string, bool) {
 		if l := strings.Join(argv, " "); strings.HasPrefix(l, "nft list chain netdev segap ") && chains[argv[len(argv)-1]] {
-			return "table netdev segap {\n\tchain x {\n\t\ttype filter hook egress device \"x\" priority filter; policy accept;\n\t\tmeta protocol 0x0001 drop\n\t}\n}\n", true
+			dev := argv[len(argv)-1]
+			return "table netdev segap {\n\tchain " + dev + " {\n\t\ttype filter hook egress device \"" + dev + "\" priority filter; policy accept;\n\t\tmeta protocol 0x0001 drop\n\t}\n}\n", true
 		}
 		return "", false
 	}
@@ -145,6 +147,98 @@ func TestForeignFilterIsReported(t *testing.T) {
 	}
 }
 
+// foreignSys is a fake where another program's filter comes before SegAP's while theirs is true.
+type foreignSys struct {
+	egressSys
+	theirs *bool
+}
+
+func (s foreignSys) TcDrop(dev string) (bool, error) {
+	if *s.theirs && s.TcDrops[dev] {
+		return false, system.ErrForeignFilter
+	}
+	return s.egressSys.TcDrop(dev)
+}
+
+func (s foreignSys) SetTcDrop(dev string, on bool) error {
+	if on && *s.theirs {
+		return system.ErrForeignFilter
+	}
+	return s.egressSys.SetTcDrop(dev, on)
+}
+
+func TestForeignFilterThatComesAndGoes(t *testing.T) {
+	for _, egress := range []bool{false, true} {
+		f, e, clock := running(t)
+		theirs := false
+		s := foreignSys{egressSys{f, nftEgress(f)}, &theirs}
+		if !egress {
+			f.Fail["nft -f -"] = system.ErrNoTc // "Not supported"
+		}
+		e.Sys = s
+		e.EnsurePorts()
+		theirs = true
+		e.EnsurePorts()
+		if open := len(e.OpenBridges()) != 0; open == egress || s.chains["segap-2g-v2"] != egress {
+			t.Fatalf("nft egress %v: %v, chains %v", egress, e.OpenBridges(), s.chains)
+		}
+		// No work at every pass while it stays so.
+		f.Reset()
+		for i := 0; i < 20; i++ {
+			*clock = clock.Add(5 * time.Second)
+			e.EnsurePorts()
+		}
+		if f.HasCall("ip link set dev segap-2g-v2 master br-sg-g2") || (egress && len(f.Calls) != 0) {
+			t.Fatalf("nft egress %v:\n%s", egress, calls(f))
+		}
+		// The other program takes its filter away: SegAP's own counts again, and the warning goes.
+		theirs = false
+		*clock = clock.Add(portRecheck)
+		e.EnsurePorts()
+		if len(e.OpenBridges()) != 0 {
+			t.Fatalf("the warning stays: %v", e.OpenBridges())
+		}
+	}
+}
+
+// On a router that lacks the modules for good, the retries leave the log and the port alone.
+func TestRetriesAreQuiet(t *testing.T) {
+	f, e, clock := running(t)
+	f.TcErr = system.ErrNoTc
+	f.Fail["nft -f -"] = system.ErrNoTc
+	lines := 0
+	e.Logf = func(string, ...any) { lines++ }
+	e.Sys = system.Logged{System: f, Logf: e.Logf}
+	e.EnsurePorts()
+	if len(e.OpenBridges()) != 1 || lines == 0 {
+		t.Fatal(e.OpenBridges(), lines)
+	}
+	lines = 0
+	f.Reset()
+	for i := 0; i < 12; i++ { // a minute
+		*clock = clock.Add(5 * time.Second)
+		e.EnsurePorts()
+	}
+	if lines != 0 || len(f.Calls) > 2 || f.HasCall("ip link set dev segap-2g-v2 up") {
+		t.Fatalf("%d log lines, calls:\n%s", lines, calls(f))
+	}
+	f.TcErr = nil
+	*clock = clock.Add(portRecheck)
+	e.EnsurePorts()
+	if len(e.OpenBridges()) != 0 || lines != 1 {
+		t.Fatalf("%v, %d log lines", e.OpenBridges(), lines)
+	}
+}
+
+// Some kernels keep an egress chain whose interface is gone, bound to nothing.
+func TestAChainWithoutItsInterfaceDoesNotCount(t *testing.T) {
+	f := system.NewFake()
+	f.Queries["nft list chain netdev segap segap-2g-v2"] = "table netdev segap {\n\tchain segap-2g-v2 {\n\t\ttype filter hook egress priority filter; policy accept;\n\t\tmeta protocol 0x0001 drop\n\t}\n}\n"
+	if hasPortFilter(f, "segap-2g-v2") {
+		t.Fatal("it filters nothing")
+	}
+}
+
 func TestEnsurePortsPutsBackWhatIsLost(t *testing.T) {
 	f, e, _ := running(t)
 	e.EnsurePorts()
@@ -218,6 +312,29 @@ func TestSwitchChangedWhileRunning(t *testing.T) {
 	rep := mustApply(t, e, planFor(t, two(""), si))
 	if !f.TcDrops["segap-2g-v2"] || len(rep.ReloadedRadios) != 0 {
 		t.Fatalf("no filter after switching off: %+v", rep)
+	}
+}
+
+func TestPortThatGoesDuringAnApply(t *testing.T) {
+	si := mt1300(t)
+	f, e, _ := running(t)
+	e.EnsurePorts()
+	on := planFor(t, strings.Replace(two(""), `"devicesSeeEachOther":false`, `"devicesSeeEachOther":true`, 1), si)
+	const cmd = "ip link set dev segap-2g-v2 master br-sg-g2"
+	f.OnExec = func(argv []string) error {
+		if strings.Join(argv, " ") == cmd {
+			f.Files["/sys/class/net/segap-2g-v2/ifindex"] = []byte("55\n") // hostapd's next one
+			return errors.New("Cannot find device")
+		}
+		return nil
+	}
+	if _, err := e.Apply(on); err != nil {
+		t.Fatalf("a port that is gone fails the apply: %v", err)
+	}
+	f.OnExec = nil
+	f.Fail[cmd] = errors.New("no")
+	if _, err := e.Apply(planFor(t, two(""), si)); err == nil {
+		t.Fatal("a port that is there and can't be attached is an error")
 	}
 }
 

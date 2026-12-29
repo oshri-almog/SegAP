@@ -263,7 +263,8 @@ local function filterRouter()
 			return table.concat(out)
 		end
 		if U.has(line, "nft list chain netdev segap ") and r.chains[argv[#argv]] then
-			return "table netdev segap {\n\tchain x {\n\t\ttype filter hook egress device \"x\" priority filter; policy accept;\n\t\tmeta protocol 0x0001 drop\n\t}\n}\n"
+			return ("table netdev segap {\n\tchain x {\n\t\ttype filter hook egress%s priority filter; policy accept;\n\t\tmeta protocol 0x0001 drop\n\t}\n}\n")
+				:format(r.unbound and "" or ' device "' .. argv[#argv] .. '"')
 		end
 	end
 	f.onExec = function(argv)
@@ -383,10 +384,33 @@ test("port filter: without tc or its modules nftables where the kernel can, else
 		r.f:reset()
 		r.e:ensurePorts()
 		eq(#r.f.calls, 0, "not tried at every pass")
+		-- a retry touches the filter alone, and leaves the log alone
+		local lines, S = 0, require "sg.sys"
+		r.e.logf = function() lines = lines + 1 end
+		r.e.sys, r.now = S.logged(r.f, r.e.logf), r.now + 30
+		r.e:ensurePorts()
+		ok(#r.f.calls > 0 and not anyHas(r.f.calls, "ip link") and lines == 0, tc .. ": a quiet retry, " .. lines .. " lines")
 		r.tc, r.now = "ok", r.now + 30
 		r.e:ensurePorts()
 		ok(r.on() and next(r.e:openBridges()) == nil, tc .. ": installed later")
 	end
+end)
+
+test("port filter: a chain whose interface is gone filters nothing; another program's filter that goes again", function()
+	local r = filterRouter()
+	local n = r.port.name
+	r.tc, r.egress = "missing", true
+	r.e:ensurePorts()
+	ok(r.on(), "nft")
+	r.unbound = true
+	ok(not r.on(), "bound to nothing")
+	r = filterRouter()
+	r.filters[n] = { { proto = "all", pref = 1, kind = "matchall", handle = "0x1", action = "pass" } }
+	r.e:ensurePorts()
+	ok(r.e:openBridges()[r.port.bridge], "a warning")
+	r.filters[n], r.now = nil, r.now + 30
+	r.e:ensurePorts()
+	ok(r.on() and next(r.e:openBridges()) == nil, "the warning goes")
 end)
 
 test("port filter: lost, a new port after a restart of hostapd, and the switch changed at run time", function()
@@ -415,6 +439,20 @@ test("port filter: lost, a new port after a restart of hostapd, and the switch c
 	r.apply(false)
 	ok(r.on(), "and back")
 	ok(r.f.files["/tmp/segap/ports.json"]:find('"name":"' .. n:gsub("%-", "%%-") .. '"[^}]*"dropLocal":true'), "the port map, as the hotplug script reads it")
+end)
+
+test("port filter: a port that goes in the middle of an apply doesn't fail it", function()
+	local r = filterRouter()
+	r.e:ensurePorts()
+	local old, cmd = r.f.onExec, "ip link set dev " .. r.port.name .. " master " .. r.port.bridge
+	r.f.onExec = function(argv)
+		if table.concat(argv, " ") == cmd then
+			r.f.files["/sys/class/net/" .. r.port.name .. "/ifindex"] = "55\n"
+			return cmd .. ": exit status 1: Cannot find device"
+		end
+		return old(argv)
+	end
+	r.apply(true) -- asserts that it worked
 end)
 
 test("port filter: the hotplug path takes the port map, and closes every port while there is none", function()

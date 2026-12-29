@@ -347,29 +347,41 @@ local portRecheck = 30
 function E:ifindex(dev) return U.trim(self.sys:readFile("/sys/class/net/" .. dev .. "/ifindex") or "") end
 
 function E:attach(p)
-	local old = self.ports[p.name] or {}
 	local err, filter = M.attachPort(self.sys, p)
+	self:noteFilter(p, filter)
+	return err
+end
+
+-- noteFilter keeps the state of a port's filter, and logs when it changes.
+function E:noteFilter(p, filter)
+	local old = self.ports[p.name] or {}
 	self.ports[p.name] = { ifindex = self:ifindex(p.name), at = self.now(), err = filter }
 	if filter and filter ~= old.err then
 		self.logf("%s: the filter that keeps its devices apart is not as it should be: %s", p.name, filter)
 	elseif old.err and not filter then
 		self.logf("%s: the filter that keeps its devices apart is right now", p.name)
 	end
-	return err
 end
 
--- portRight: a port in its bridge has its settings, and its filter (none where devices may see each other).
-function E:portRight(p)
+-- brportRight: a port in its bridge has its settings there.
+function E:brportRight(p)
 	local brport = "/sys/class/net/" .. p.name .. "/brport/"
 	for f, want in pairs({ hairpin_mode = R.b01(p.hairpin), isolated = R.b01(p.isolated) }) do
 		local v = self.sys:readFile(brport .. f)
 		if v and U.trim(v) ~= want then return false end
 	end
-	local st, idx = self.ports[p.name], self:ifindex(p.name)
-	if st and st.ifindex == idx and self.now() - st.at < portRecheck then return true end
-	if portfilter.has(self.sys, p.name) ~= (p.dropLocal == true) then return false end
-	self.ports[p.name] = { ifindex = idx, at = self.now() }
 	return true
+end
+
+-- keepFilter sees to the filter of a port that is in its bridge (none where devices may see each other). What failed
+-- is tried again every 30 s, the filter alone and without a log line each time: on a router without tc that goes on
+-- for good.
+function E:keepFilter(p)
+	local st, want = self.ports[p.name], p.dropLocal == true
+	if st and st.ifindex == self:ifindex(p.name) and self.now() - st.at < portRecheck then return end
+	local failed = st and st.err
+	if not failed and portfilter.has(self.sys, p.name) == want then return self:noteFilter(p) end
+	self:noteFilter(p, portfilter.set(failed and self.sys.raw or self.sys, p.name, want))
 end
 
 -- openBridges are the networks (by bridge) whose devices should be kept apart and aren't, and why.
@@ -436,8 +448,11 @@ function E:syncPorts(prev, n, newBridge, reloaded)
 	local have = self:presentDevs()
 	for _, p in ipairs(todo) do
 		if have[p.name] then
+			-- gone or made anew in the middle (hostapd restarted by itself): no fault of this apply; the hotplug script
+			-- and ensurePorts see to the next one
+			local idx = self:ifindex(p.name)
 			local err = self:attach(p)
-			if err then return err end
+			if err and self:ifindex(p.name) == idx then return err end
 		end
 	end
 end
@@ -479,7 +494,9 @@ function E:ensurePorts()
 				members[port.bridge] = m
 			end
 			local member = members[port.bridge][port.name]
-			if not member or not self:portRight(port) then
+			if member and self:brportRight(port) then
+				self:keepFilter(port)
+			else
 				local err = self:attach(port)
 				if err then
 					self.logf("attach %s to %s: %s", port.name, port.bridge, err)

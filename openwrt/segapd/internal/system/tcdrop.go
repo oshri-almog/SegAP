@@ -336,7 +336,8 @@ func WatchLinks(ctx context.Context, added func(name string)) error {
 			continue
 		}
 		for _, m := range msgs {
-			if len(m.Data) < syscall.SizeofIfInfomsg {
+			// The bridge's messages about its ports have the family AF_BRIDGE: leaving a bridge is no end of an interface.
+			if len(m.Data) < syscall.SizeofIfInfomsg || m.Data[0] == syscall.AF_BRIDGE {
 				continue
 			}
 			idx := ne.Uint32(m.Data[4:])

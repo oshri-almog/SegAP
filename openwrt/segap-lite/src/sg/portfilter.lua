@@ -88,7 +88,9 @@ end
 
 local function nftHas(sys, dev)
 	local out = sys:query({ "nft", "list", "chain", "netdev", M.table, dev })
-	return out ~= nil and out:find("hook egress", 1, true) ~= nil and out:find("drop", 1, true) ~= nil
+	-- the device's name too: some kernels keep the chain when its interface goes, bound to nothing
+	return out ~= nil and out:find("hook egress", 1, true) ~= nil and out:find('"' .. dev .. '"', 1, true) ~= nil and
+		out:find("drop", 1, true) ~= nil
 end
 
 -- one transaction, and the same however often it runs
@@ -133,7 +135,8 @@ end
 function M.reason(err)
 	if missing(err) then
 		return "the router lacks tc and its kernel modules. Install the package tc-tiny (with kmod-sched-core about 200 KB of flash): " ..
-			"LuCI, System, Software, or: opkg update && opkg install tc-tiny. SegAP then separates them within a minute"
+			"LuCI, System, Software, or: opkg update && opkg install tc-tiny. SegAP then separates them within a minute " ..
+			"(if it is installed already, restart the router)"
 	end
 	return ("the filter for it can't be set (%s). SegAP keeps trying"):format(U.trim(err))
 end

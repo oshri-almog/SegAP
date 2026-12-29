@@ -599,7 +599,10 @@ func (e *Engine) syncPorts(prev, n *render.Plan, newBridge, reloaded map[string]
 	have := e.presentDevs()
 	for _, p := range todo {
 		if have[p.Name] {
-			if err := e.attach(p); err != nil {
+			// Gone or made anew in the middle (hostapd restarted by itself): no fault of this apply. The hotplug script
+			// and EnsurePorts see to the next one.
+			idx := e.ifindex(p.Name)
+			if err := e.attach(p); err != nil && e.ifindex(p.Name) == idx {
 				return err
 			}
 		}
@@ -646,7 +649,8 @@ func (e *Engine) EnsurePorts() {
 			members[p.Bridge] = m
 		}
 		member := members[p.Bridge][p.Name]
-		if member && e.portRight(p) {
+		if member && e.brportRight(p) {
+			e.keepFilter(p)
 			continue
 		}
 		if err := e.attach(p); err != nil {

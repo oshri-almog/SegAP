@@ -23,7 +23,8 @@ const nftPortTable = "segap" // family netdev; the table inet segap is another o
 
 func nftHasDrop(s system.System, dev string) bool {
 	out, err := s.Query("nft", "list", "chain", "netdev", nftPortTable, dev)
-	return err == nil && strings.Contains(out, "hook egress") && strings.Contains(out, "drop")
+	// The device's name too: some kernels keep the chain when its interface goes, bound to nothing.
+	return err == nil && strings.Contains(out, "hook egress") && strings.Contains(out, `"`+dev+`"`) && strings.Contains(out, "drop")
 }
 
 // nftSetDrop: one transaction, and the same however often it runs.
@@ -125,45 +126,66 @@ func (e *Engine) setPortState(dev string, nft bool, err error) {
 
 // attach is AttachPort, and keeps what came of the filter for the status.
 func (e *Engine) attach(p render.Port) error {
-	old, known := e.ports[p.Name]
 	ferr, err := AttachPort(e.Sys, p)
 	tc, _ := e.Sys.TcDrop(p.Name)
-	e.setPortState(p.Name, p.DropLocal && !tc, ferr)
+	e.noteFilter(p, p.DropLocal && !tc, ferr)
+	return err
+}
+
+// noteFilter keeps the state of a port's filter, and logs when it changes.
+func (e *Engine) noteFilter(p render.Port, nft bool, ferr error) {
+	old, known := e.ports[p.Name]
+	e.setPortState(p.Name, nft, ferr)
 	switch {
 	case ferr != nil && (!known || old.err == nil || old.err.Error() != ferr.Error()):
 		e.Logf("%s: the filter that keeps its devices apart is not as it should be: %v", p.Name, ferr)
 	case ferr == nil && old.err != nil:
 		e.Logf("%s: the filter that keeps its devices apart is right now", p.Name)
 	}
-	return err
 }
 
-// portRight: a port in its bridge has its settings, and its filter (none where devices may see each other).
-func (e *Engine) portRight(p render.Port) bool {
+// brportRight: a port in its bridge has its settings there.
+func (e *Engine) brportRight(p render.Port) bool {
 	brport := "/sys/class/net/" + p.Name + "/brport/"
 	for f, want := range map[string]bool{"hairpin_mode": p.Hairpin, "isolated": p.Isolated} {
 		if data, err := e.Sys.ReadFile(brport + f); err == nil && strings.TrimSpace(string(data)) != b01(want) {
 			return false
 		}
 	}
+	return true
+}
+
+// keepFilter sees to the filter of a port that is in its bridge (none where devices may see each other). What failed
+// is tried again every 30 s, the filter alone and without a log line each time: on a router without the kernel
+// modules that goes on for good.
+func (e *Engine) keepFilter(p render.Port) {
 	st, known := e.ports[p.Name]
 	recent := known && st.ifindex == e.ifindex(p.Name) && e.now().Sub(st.at) < portRecheck
 	if recent && st.err != nil {
-		return true // tried a moment ago
+		return
 	}
 	tc, err := e.Sys.TcDrop(p.Name)
+	theirs := errors.Is(err, system.ErrForeignFilter) // SegAP's is there, but not the first
 	switch {
-	case tc:
-		return p.DropLocal
-	case errors.Is(err, system.ErrForeignFilter):
-		return false // SegAP's is there, but not the first
+	case tc && p.DropLocal:
+		if !known || st.err != nil || st.nft {
+			e.noteFilter(p, false, nil)
+		}
+		return
+	case tc, theirs && !p.DropLocal: // to be taken off
 	case recent && p.DropLocal == st.nft:
-		return true
-	case nftHasDrop(e.Sys, p.Name) != p.DropLocal:
-		return false
+		return
+	case st.err == nil && nftHasDrop(e.Sys, p.Name) == p.DropLocal:
+		e.noteFilter(p, p.DropLocal, nil)
+		return
 	}
-	e.setPortState(p.Name, p.DropLocal, nil)
-	return true
+	s := e.Sys
+	if l, ok := s.(system.Logged); ok && st.err != nil {
+		s = l.System
+	}
+	err = setPortFilter(s, p.Name, p.DropLocal)
+	tc, _ = s.TcDrop(p.Name)
+	e.noteFilter(p, p.DropLocal && !tc, err)
 }
 
 // OpenBridges are the networks (by bridge) whose devices should be kept apart and aren't, on at least one port: why,
@@ -185,7 +207,8 @@ func (e *Engine) OpenBridges() map[string]string {
 func openReason(err error) string {
 	if errors.Is(err, system.ErrNoTc) {
 		return "the router lacks the kernel modules for it. Install the package kmod-sched-core (about 70 KB of flash): " +
-			"LuCI, System, Software, or: opkg update && opkg install kmod-sched-core. SegAP then separates them within a minute"
+			"LuCI, System, Software, or: opkg update && opkg install kmod-sched-core. SegAP then separates them within a minute " +
+			"(if it is installed already, restart the router)"
 	}
 	return fmt.Sprintf("the filter for it can't be set (%v). SegAP keeps trying", err)
 }

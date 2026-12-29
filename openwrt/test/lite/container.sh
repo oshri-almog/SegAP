@@ -83,6 +83,15 @@ esac
 exec /bin/ubus "$@"
 EOF
 printf '#!/bin/sh\necho "wifi $*" >> /tmp/stub-calls.log\n' > /tmp/lite-stubs/wifi
+NFT=$(command -v nft)
+cat > /tmp/lite-stubs/nft <<EOF
+#!/bin/sh
+[ -e /tmp/no-egress ] || exec $NFT "\$@"
+[ "\$*" = "-f -" ] || exec $NFT "\$@"
+in=\$(cat)
+case "\$in" in *"hook egress"*) echo "Error: Could not process rule: Not supported" >&2; exit 1 ;; esac
+printf '%s\n' "\$in" | $NFT -f -
+EOF
 chmod 755 /tmp/lite-stubs/*
 cp /etc/init.d/dnsmasq /tmp/dnsmasq.init.orig 2>/dev/null
 printf '#!/bin/sh\necho "dnsmasq $*" >> /tmp/stub-calls.log\n' > /etc/init.d/dnsmasq
@@ -163,6 +172,20 @@ if port_up 1 && port_up 2; then
 	ip link del segap-2g-v2 && port_up 2
 	if filtered 2 && port_is 2 01; then pass "a new port after a restart of hostapd: the filter again"; else fail "the new port" "$(tail -n 20 /tmp/segapd.log)"; fi
 	ip link del segap-2g-v1; ip link del segap-2g-v2
+	# A plain OpenWrt 22.03: no tc, and a kernel without nftables' egress (a stand-in for nft that says so).
+	touch /tmp/no-egress
+	ip link add segap-2g-v2 type dummy
+	i=0
+	while ! /usr/sbin/segapd ctl status | grep -q 'not kept apart' && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
+	if command -v tc >/dev/null; then say "  SKIP  without tc: it is installed here"
+	else check "without tc the network runs, and the status names the network and the package" sh -c \
+		"[ -e /sys/class/net/br-sg-g2/brif/segap-2g-v2 ] && /usr/sbin/segapd ctl status | grep -q 'Guest: its devices are not kept apart.*opkg install tc-tiny' && /usr/sbin/segapd ctl status | grep -q '\"notSeparated\":true' || { /usr/sbin/segapd ctl status; tail -n 20 /tmp/segapd.log; false; }"
+	fi
+	rm -f /tmp/no-egress
+	i=0
+	while /usr/sbin/segapd ctl status | grep -q 'not kept apart' && [ $i -lt 45 ]; do sleep 1; i=$((i + 1)); done
+	if filtered 2; then pass "once it is possible the filter is set and the warning goes (after $i s)"; else fail "the retry" "$(tail -n 20 /tmp/segapd.log)"; fi
+	ip link del segap-2g-v2
 else
 	fail "dummy ports"
 fi
