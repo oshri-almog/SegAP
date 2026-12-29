@@ -207,11 +207,12 @@ func (e *Engine) Apply(n *render.Plan) (*Report, error) {
 		}
 		return rep, err
 	}
-	if dirty {
-		_ = e.Sys.Remove(e.Paths.DirtyFile)
-	}
 	e.applied = n
 	e.saveState()
+	if dirty {
+		// Last: a segapd that ends in between must not leave an older state file as the truth.
+		_ = e.Sys.Remove(e.Paths.DirtyFile)
+	}
 	return rep, nil
 }
 

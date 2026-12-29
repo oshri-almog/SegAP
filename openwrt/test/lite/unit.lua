@@ -68,6 +68,30 @@ test("sha256, sha1, base64 test vectors", function()
 	eq(U.b64("any carnal pleasu"), "YW55IGNhcm5hbCBwbGVhc3U=", "b64 1")
 end)
 
+-- ---------------------------------------------------------------- render
+
+test("render: a very long network name adds no line to dnsmasq's file", function()
+	local si = collect.fromJSON(read(golden .. "/one-group-2g/sysinfo.json"))
+	local function comment(name)
+		local c = assert(C.parse(read(golden .. "/one-group-2g/config.json")))
+		c.groups[1].name = name
+		local found
+		for l in R.render(c, si).dnsmasq:gmatch("[^\n]*") do
+			ok(#l < 1000, "a line of " .. #l .. " bytes")
+			ok(not l:find("evil", 1, true), "the end of the name")
+			found = l:match("^# (.*) %([%d./]+%)$") or found
+		end
+		return assert(found, "no comment")
+	end
+	local smile = "\240\159\152\128"
+	eq(comment("Home"), "Home")
+	eq(comment(smile:rep(100)), smile:rep(100), "100 letters of 4 bytes")
+	for _, name in ipairs({ ("x"):rep(1021) .. "\ndhcp-script=/evil", ("x"):rep(1022) .. "dhcp-script=/evil", "a" .. smile:rep(400) .. "evil", ("\215\144"):rep(5000) }) do
+		local got = comment(name)
+		ok(#got >= 500 and #got <= 512 and utf8.len(got), #got .. " bytes are left of " .. #name)
+	end
+end)
+
 -- ---------------------------------------------------------------- config
 
 local function cfgFrom(path) return assert(C.parse(read(path))) end

@@ -95,6 +95,10 @@ const WIDTH_CHOICES = [
 const channelChoices = (all: readonly number[], usable: readonly number[] | undefined, set: number) =>
   all.filter((c) => !usable || usable.length === 0 || usable.includes(c) || c === set).map((c) => ({ value: String(c), label: String(c) }));
 
+/** Widths to offer: those the radio has, and the one that is set. */
+const widthChoices = (usable: readonly number[] | undefined, set: number | undefined) =>
+  WIDTH_CHOICES.slice(1).filter((c) => !usable || usable.includes(Number(c.value)) || Number(c.value) === set);
+
 /** The settings of a profile, without its name. */
 export function ProfileForm({
   profile,
@@ -106,6 +110,7 @@ export function ProfileForm({
   bothBands,
   ownPage = false,
   channels = {},
+  widths = {},
 }: {
   profile: HotspotSettings;
   edit: (patch: Partial<HotspotProfile>) => void;
@@ -117,6 +122,8 @@ export function ProfileForm({
   ownPage?: boolean;
   /** The channels the radio of a band may use now ("2g", "5g"); absent: all. */
   channels?: Partial<Record<string, number[]>>;
+  /** The channel widths in MHz the radio of a band has; absent: not known, so all. */
+  widths?: Partial<Record<string, number[]>>;
 }) {
   const engine: EngineMode = profile.engineMode ?? "AUTO";
   const ssidError = validateSsid(profile.ssid);
@@ -127,6 +134,8 @@ export function ProfileForm({
   const offerBoth = bothBands || bandValue === "both";
   // "as the radio is set" means nothing on a device whose radios only SegAP sets
   const keep24 = !ownPage || profile.keepWidth24 === true;
+  const set24 = profile.keepWidth24 ? undefined : profile.bandwidth40 ? 40 : 20;
+  const tooWide = [on5 ? [widths["5g"], profile.width5] as const : null, on24 ? [widths["2g"], set24] as const : null].find((x) => x?.[0] && x[1] !== undefined && !x[0].includes(x[1]));
   return (
     <>
       <TextInput
@@ -192,7 +201,7 @@ export function ProfileForm({
           {router && (
             <Select
               label="Channel width (5 GHz)"
-              data={ownPage ? [{ value: "", label: "As wide as possible" }, ...WIDTH_CHOICES.slice(1)] : WIDTH_CHOICES}
+              data={ownPage ? [{ value: "", label: "As wide as possible" }, ...widthChoices(widths["5g"], profile.width5)] : WIDTH_CHOICES}
               value={profile.width5 !== undefined ? String(profile.width5) : ""}
               onChange={(v) => edit({ width5: v ? Number(v) : undefined })}
               allowDeselect={false}
@@ -216,7 +225,7 @@ export function ProfileForm({
             />
             <Select
               label={router ? "Channel width (2.4 GHz)" : "Channel width (2.4 GHz, root engine)"}
-              data={[...(keep24 ? [{ value: "radio", label: "As the radio is set", disabled: !auto24 }] : []), { value: "20", label: "20 MHz" }, { value: "40", label: "40 MHz" }]}
+              data={[...(keep24 ? [{ value: "radio", label: "As the radio is set", disabled: !auto24 }] : []), ...widthChoices(widths["2g"] ?? [20, 40], set24)]}
               value={profile.keepWidth24 ? "radio" : profile.bandwidth40 ? "40" : "20"}
               onChange={(v) => edit({ bandwidth40: v === "40", keepWidth24: v === "radio" ? true : undefined })}
               allowDeselect={false}
@@ -237,6 +246,8 @@ export function ProfileForm({
           </Hint>
         </Stack>
       )}
+
+      {tooWide && <Hint>This Wi-Fi can't run {tooWide[1]} MHz wide here: it takes a narrower channel.</Hint>}
 
       <SectionLabel>{ownPage ? "Power and number of devices" : router ? "Radio" : "Radio (root engine)"}</SectionLabel>
       <Group gap="md" align="flex-start" wrap="wrap">

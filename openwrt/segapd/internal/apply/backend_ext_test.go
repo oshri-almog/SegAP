@@ -33,6 +33,7 @@ type fakeOS struct {
 	wifiErr   error
 	country   bool // a plan needs a country in the platform's settings
 	usbLan    string
+	warnings  []string
 }
 
 var _ apply.Backend = (*fakeOS)(nil)
@@ -164,7 +165,7 @@ func (b *fakeOS) StopFirewall(*apply.Engine) error                       { retur
 func (b *fakeOS) StopLast(*apply.Engine) error                           { b.step("stop last"); return nil }
 func (b *fakeOS) Ensure(*apply.Engine, int) apply.Verdict                { return b.verdict }
 func (b *fakeOS) Stations(*apply.Engine, *render.Plan) apply.Stations {
-	return apply.Stations{Up: map[string]bool{"2g": true}, Channel: map[string]int{"2g": 6}, Clients: map[string][]status.HostapdClient{}}
+	return apply.Stations{Up: map[string]bool{"2g": true}, Channel: map[string]int{"2g": 6}, Clients: map[string][]status.HostapdClient{}, Warnings: b.warnings}
 }
 
 type rig struct {
@@ -883,4 +884,21 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// What a backend has to say at this moment is in the status only as long as it says it, and never in the plan.
+func TestWarningsOfTheMoment(t *testing.T) {
+	r := newRig(t)
+	r.apply("A", "")
+	own := len(r.c.Status().Warnings)
+	r.os.warnings = []string{"the adapter is deaf"}
+	for range 2 {
+		if w := r.c.Status().Warnings; len(w) != own+1 || w[own] != "the adapter is deaf" {
+			t.Fatalf("%q", w)
+		}
+	}
+	r.os.warnings = nil
+	if w := r.c.Status().Warnings; len(w) != own {
+		t.Errorf("still there: %q", w)
+	}
 }

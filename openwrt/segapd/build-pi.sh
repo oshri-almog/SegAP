@@ -63,9 +63,10 @@ trap 'rm -rf "${TMP:?}"' EXIT
 
 if [ "$STEP" = gui ]; then
 	command -v npm >/dev/null || die "the step gui runs in node:22-alpine"
-	# In a copy, so that no node_modules of this system get into the source tree, or those of another system in here.
+	# In a copy, so that no node_modules of this system get into the source tree, or those of another system in here. With
+	# the tsbuildinfo of a build before, tsc would take its files for written and leave them out.
 	mkdir "$TMP/server"
-	(cd ../../server && tar -cf - --exclude=node_modules --exclude=dist .) | tar -xf - -C "$TMP/server"
+	(cd ../../server && tar -cf - --exclude=node_modules --exclude=dist --exclude='*.tsbuildinfo' .) | tar -xf - -C "$TMP/server"
 	cd "$TMP/server"
 	npm ci --no-audit --no-fund
 	npm run build -w shared # its types; the page itself takes only a few constants of it
@@ -115,7 +116,11 @@ for tree in "$PKG/files" "$PKG"/*/files; do
 	(cd "$tree" && find . -type f | sed 's#^\./##') > "$TMP/list"
 	while read -r f; do
 		[ ! -e "$S/$f" ] || die "two parts of the package have a file $f"
-		case "$f" in usr/lib/segap/*) mode=755 ;; *) mode=644 ;; esac
+		case "$f" in
+		usr/lib/segap/*/*) mode=644 ;; # a program's own folder: data
+		usr/lib/segap/* | usr/sbin/*) mode=755 ;;
+		*) mode=644 ;;
+		esac
 		put $mode "$tree/$f" "$S/$f"
 	done < "$TMP/list"
 done

@@ -21,7 +21,7 @@ dpkg-deb -c "$D" | awk '{ print $1, $2, $6 }' > /tmp/list
 cat /tmp/list
 is "every file is root's" "$(awk '$2 != "root/root"' /tmp/list)" ""
 is "folders are 755" "$(awk '/^d/ && $1 != "drwxr-xr-x"' /tmp/list)" ""
-is "programs are 755, the rest 644" "$(awk '!/^d/ { want = ($3 ~ /^\.\/usr\/(sbin|lib\/segap)\//) ? "-rwxr-xr-x" : "-rw-r--r--"; if ($1 != want) print }' /tmp/list)" ""
+is "programs are 755, the rest 644" "$(awk '!/^d/ { want = ($3 ~ /^\.\/usr\/(sbin|lib\/segap)\/[^\/]*$/) ? "-rwxr-xr-x" : "-rw-r--r--"; if ($1 != want) print }' /tmp/list)" ""
 is "nothing outside /usr" "$(awk '$3 !~ /^\.\/(usr\/|$)/' /tmp/list)" ""
 is "no conffiles, so dpkg asks nothing" "$(dpkg-deb --ctrl-tarfile "$D" | tar -t | grep conffiles)" ""
 lintian --no-tag-display-limit "$D" > /tmp/lintian 2>&1
@@ -39,6 +39,14 @@ shadow() { getent shadow segapduser | cut -d: -f"$1"; }
 
 apt-get -s install -o APT::Install-Recommends=true "$D" 2>&1 | grep '^Inst' | grep -v '^Inst segap ' > /tmp/more
 is "with its recommendations it brings no other network service" "$(cat /tmp/more)" ""
+
+echo "== every program segapd calls comes with a package it depends on"
+depends=" $(dpkg-deb -f "$D" Depends | tr -d ,) "
+for p in hostapd dnsmasq nft ip ss iw udhcpc conntrack ping kill modprobe journalctl systemctl udevadm chpasswd; do
+	f=$(type -P $p) || { bad "$p isn't there"; continue; }
+	owner=$(dpkg -S "$f" "$(readlink -f "$f")" 2>/dev/null | head -n 1 | cut -d: -f1)
+	case $depends in *" $owner "*) ok "$p: $owner" ;; *) bad "$p: '$owner' is no dependency" ;; esac
+done
 
 echo "== a first installation (with a stand-in for systemctl)"
 fake_systemd
@@ -153,7 +161,7 @@ same_files "every file is as before"
 
 echo "== arm64"
 rm -rf /tmp/arm
-arm=$(find "$DIST" -name 'segap_*_arm64.deb' | head -1)
+arm=$(find "$DIST" "$DIST/../pi" -name 'segap_*_arm64.deb' 2>/dev/null | head -1)
 dpkg-deb -R "$arm" /tmp/arm
 file /tmp/arm/usr/sbin/segapd | tee /tmp/kind
 yes_ "a static arm64 program" sh -c "grep 'ELF 64-bit LSB executable, ARM aarch64' /tmp/kind | grep -q 'statically linked'"

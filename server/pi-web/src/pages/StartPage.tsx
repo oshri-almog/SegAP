@@ -26,7 +26,7 @@ import { attention } from "./StatusPage";
  */
 export function firstBand(info: Pick<PlatformInfo, "radios">): Band {
   const five = radioFor("5g", info.radios, { country: "", radios: {} });
-  const own = info.radios.some((r) => usedBy(r) && r !== five && !bandsOf(r).includes("5g"));
+  const own = info.radios.some((r) => usedBy(r) && r !== five && (r.channel ? r.channel <= 14 : !bandsOf(r).includes("5g")));
   return five && (own || !canRun(five, "2g")) ? "5g" : "2g";
 }
 

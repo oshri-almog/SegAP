@@ -19,16 +19,13 @@ const sources = (readdirSync(here("."), { recursive: true }) as string[])
   .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$|^test\//.test(f))
   .map((f) => ({ name: f, text: readFileSync(here(f), "utf8") }));
 
-/** Methods of the board's USB port, from its own design (PI-USB-PORT-DESIGN.md). */
-const USB_PORT = ["usb_port_get", "usb_port_set", "usb_port_keep", "usb_port_revert"];
-
 // the openwrt folder is not there where only the server is built
 describe.skipIf(!existsSync(`${OPENWRT}PI-DESIGN.md`))("the design's allow-list", () => {
   const section = readFileSync(`${OPENWRT}PI-DESIGN.md`, "utf8").replace(/\r/g, "").split("**Allow-list**")[1]!.split("\n### ")[0]!;
   const names = (part: string) => [...section.split(`- ${part}: `)[1]!.split("\n- ")[0]!.split("\n\n")[0]!.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]!);
 
   it("is the page's", () => {
-    expect(Object.keys(METHODS).sort()).toEqual([...names("Read"), ...names("Write"), ...USB_PORT].sort());
+    expect(Object.keys(METHODS).sort()).toEqual([...names("Read"), ...names("Write")].sort());
   });
 
   it("has every method the page calls", () => {

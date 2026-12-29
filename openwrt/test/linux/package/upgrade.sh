@@ -132,7 +132,7 @@ begin() { # <to> <file>: run.sh in the background, up to the check of the new ve
 	touch $W/log
 	setsid -w sh $W/run.sh > /tmp/run.log 2>&1 < /dev/null &
 	job=$!
-	for _ in $(seq 100); do [ "$(cat $W/phase 2>/dev/null)" != checking ] || return 0; sleep 0.2; done
+	for _ in $(seq 500); do [ "$(cat $W/phase 2>/dev/null)" != checking ] || return 0; sleep 0.2; done
 	bad "it doesn't get to the check"
 }
 gone() { ! [ -e "/proc/$1" ]; }

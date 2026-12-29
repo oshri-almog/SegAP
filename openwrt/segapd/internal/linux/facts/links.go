@@ -129,10 +129,15 @@ func readTrim(s system.System, path string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// segapBridge: a network's bridge, br-sg-<id> or, for a long id, br-sgh<hash>.
+func segapBridge(n string) bool {
+	return strings.HasPrefix(n, "br-sg-") || strings.HasPrefix(n, "br-sgh")
+}
+
 // segapName: an interface SegAP made (the names of design 5.7: bridges, access points and their ports, the Tailscale
 // nodes' links sg<N>).
 func segapName(n string) bool {
-	if strings.HasPrefix(n, "br-sg-") || strings.HasPrefix(n, "segap") {
+	if segapBridge(n) || strings.HasPrefix(n, "segap") {
 		return true
 	}
 	num, ok := strings.CutPrefix(n, "sg")
@@ -152,7 +157,7 @@ func (l *ipLink) kind(s system.System) Kind {
 	switch {
 	case l.LinkType == "loopback":
 		return KindLoopback
-	case segapName(l.Ifname) || strings.HasPrefix(l.Master, "br-sg-"):
+	case segapName(l.Ifname) || segapBridge(l.Master):
 		return KindSegap
 	case containerRe.MatchString(l.Ifname) || containerRe.MatchString(l.Master):
 		return KindContainer
@@ -422,32 +427,6 @@ func subnets(links []Link) []string {
 	out := []string{}
 	for _, n := range list {
 		out = append(out, config.FormatIPv4(n.ip)+"/"+strconv.Itoa(n.prefix))
-	}
-	return out
-}
-
-// Aliases are the entries for "wan" and "wwan", by which a config made for a router pins a network: the best wired and
-// the best Wi-Fi uplink of ifs, unless an interface really has that name. They have no addresses, so that nothing
-// overlaps twice. They are for the renderer's copy of the facts only: the server would see an uplink twice.
-func Aliases(s system.System, ifs []render.Iface) []render.Iface {
-	var out []render.Iface
-	taken := map[string]bool{}
-	for _, i := range ifs {
-		taken[i.Name] = true
-	}
-	for _, i := range ifs {
-		if !i.Default {
-			continue
-		}
-		name := "wan"
-		if strings.Contains(readTrim(s, "/sys/class/net/"+i.Device+"/uevent"), "DEVTYPE=wlan") {
-			name = "wwan"
-		}
-		if !taken[name] {
-			taken[name] = true
-			i.Name, i.Addrs = name, nil
-			out = append(out, i)
-		}
 	}
 	return out
 }

@@ -174,8 +174,11 @@ func (l *Linux) lookAfterServers(p *render.Plan) {
 		}
 		b := l.watch.servers[d.unit]
 		if l.serverRuns(d) {
-			if b != nil && b.settled(l.Now()) {
-				delete(l.watch.servers, d.unit)
+			if b != nil {
+				b.why = "" // it got ready later than the last try waited, or somebody else started it
+				if b.settled(l.Now()) {
+					delete(l.watch.servers, d.unit)
+				}
 			}
 			continue
 		}

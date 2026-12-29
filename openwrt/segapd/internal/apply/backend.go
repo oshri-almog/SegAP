@@ -83,4 +83,6 @@ type Stations struct {
 	Assoc   map[string]status.Assoc           // by MAC: signal and rates Clients lacks
 	Up      map[string]bool                   // by band: the access point answers
 	Channel map[string]int                    // by band
+	// Warnings are what the user should know at this moment, for the status, after the plan's own.
+	Warnings []string
 }

@@ -7,7 +7,7 @@ import { ProfileForm } from "@web/pages/devices/config/ProfilesEditor";
 import { CountryChoice, RadioChoice } from "../components/RadioChoice";
 import { PageTitle } from "../components/parts";
 import { useDraft } from "../draft";
-import { bothBands, radioFor, radiosIn } from "../lib/radios";
+import { bothBands, radioFor, radiosIn, widthsFor } from "../lib/radios";
 import { bandName } from "../lib/words";
 import { useNetInfo, usePlatform, useStatus } from "../status";
 import type { Band } from "../types";
@@ -59,6 +59,7 @@ export default function WifiPage() {
             bothBands={bothBands(radios)}
             ownPage
             channels={channels}
+            widths={widthsFor(radios, platform)}
           />
           {Number.isFinite(limit) && limit < profile.maxClients && (
             <Text size="sm" c="orange">

@@ -11,9 +11,8 @@ import (
 // SegAP's places on a plain Linux (all of them made by segapd or its package; nothing is in /tmp).
 const (
 	EtcDir   = "/etc/segap"
-	RunDir   = "/run/segap"       // state, sockets, hostapd's and dnsmasq's files, leases: gone after a reboot
-	StateDir = "/var/lib/segap"   // Tailscale logins and program, upgrades, firmware images
-	CacheDir = "/var/cache/segap" // the running version's package
+	RunDir   = "/run/segap"     // state, sockets, hostapd's and dnsmasq's files, leases: gone after a reboot
+	StateDir = "/var/lib/segap" // Tailscale logins and program, firmware images (upgrades: linux/debup, in root's folders)
 	Socket   = "/run/segapd.sock"
 
 	File     = EtcDir + "/platform.json"

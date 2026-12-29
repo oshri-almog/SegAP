@@ -99,7 +99,7 @@ func (l *Linux) newDraft(c *config.Config, si *render.SysInfo) *draft {
 	if err != nil {
 		problem("", "The %s's network settings can't be read: %v", config.DeviceWord, err)
 	}
-	d.o = compile.Options{Platform: st, Radios: radios, GuiPort: l.guiPort(), SshPorts: l.sshPorts(), CloseForward: own}
+	d.o = compile.Options{Platform: st, Radios: radios, GuiPort: l.GuiPort, SshPorts: l.sshPorts(), CloseForward: own}
 	if r := l.run; r != nil && r.sha == d.sha && reflect.DeepEqual(r.o.Platform, st) {
 		d.o.Radios = asTheyRun(radios, r.o.Radios)
 	}
@@ -164,17 +164,6 @@ func (l *Linux) linkedBoards(c *config.Config, si *render.SysInfo, d *draft, pro
 }
 
 var countryRe = regexp.MustCompile(`^[A-Z]{2}$`)
-
-// guiPort is the web page's port (internal/web reads the same file).
-func (l *Linux) guiPort() int {
-	var c struct {
-		Port int `json:"port"`
-	}
-	if data, err := l.Sys.ReadFile(platform.EtcDir + "/webui.json"); err == nil && json.Unmarshal(data, &c) == nil && c.Port > 0 && c.Port < 65536 {
-		return c.Port
-	}
-	return platform.GuiPort
-}
 
 // sshPorts are the ports of sshd's settings, and always 22. (Not the ones it listens on now: it may be starting.)
 func (l *Linux) sshPorts() []int {
