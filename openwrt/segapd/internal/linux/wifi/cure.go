@@ -48,6 +48,7 @@ func (m *Manager) listen(a *ap) {
 	if text, err := c.ask("TRACK_STA_LIST", m.Limits.Command); err == nil {
 		seen = parseSeen(text)
 	}
+	m.sawAll(a, list, m.now())
 	s := sample{at: m.now(), stations: list, rx: m.received(a.ifname), seen: seen}
 	there := map[string]time.Time{}
 	for _, b := range m.list() {
@@ -119,7 +120,7 @@ func (m *Manager) cure(a *ap, now time.Time, why string, kind int) {
 	}
 	a.rec = recovery{why: why, kind: kind}
 	if a.useless {
-		// Last time only the driver helped. It is the same fault: don't spend one of the hour's restarts on hostapd.
+		// Last time only the driver helped. It is the same fault: don't spend a restart on hostapd.
 		if _, usb := m.usbOf(a.phy); usb {
 			m.step(a, stepDriver, now)
 			return
@@ -128,7 +129,7 @@ func (m *Manager) cure(a *ap, now time.Time, why string, kind int) {
 	m.step(a, stepHostapd, now)
 }
 
-// step does one step of the cure, if the hour's limit allows it.
+// step does one step of the cure, if it doesn't have to wait.
 func (m *Manager) step(a *ap, step int, now time.Time) {
 	var u usbInterface
 	if step == stepDriver {
@@ -148,8 +149,8 @@ func (m *Manager) step(a *ap, step int, now time.Time) {
 	ok, next := m.mayRestart(a, now)
 	if !ok {
 		if !a.limited { // said once, not with every sample
-			note := fmt.Sprintf("The Wi-Fi adapter seems deaf: %s. It was started again %d times in an hour; the next try is at %s. Another "+
-				"USB port, power supply or adapter may help", a.rec.why, m.Limits.PerHour, next.Format("15:04"))
+			note := fmt.Sprintf("USB connection disturbed: the Wi-Fi adapter hears nothing (%s), and starting it again helped only for a while. The next "+
+				"try is at %s. Another USB port, a hub with its own power supply, or more distance to a HaLow board may help", a.rec.why, next.Format("15:04"))
 			a.limited = true
 			a.set(func() { a.note = note })
 			m.Logf("%s: %s", a.ifname, note)

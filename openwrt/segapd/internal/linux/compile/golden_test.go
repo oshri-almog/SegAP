@@ -34,12 +34,6 @@ func TestMain(m *testing.M) {
 var inputs = map[string]bool{"config.json": true, "sysinfo.json": true, "platform.json": true, "radios.json": true,
 	"options.json": true, "commands.sh": true}
 
-// testRadio is a radio of radios.json, with the widths its driver reports.
-type testRadio struct {
-	platform.Radio
-	Widths map[string][]int `json:"widths"`
-}
-
 // The inputs are read once: some tests make a plan hundreds of times.
 var inputFiles = map[string][]byte{}
 
@@ -67,24 +61,18 @@ func readJSON(t *testing.T, file string, v any) {
 
 func loadOptions(t *testing.T, dir string) Options {
 	t.Helper()
-	o := Options{Widths: map[string]map[string][]int{}}
+	var o Options
 	readJSON(t, filepath.Join(dir, "platform.json"), &o.Platform)
-	var radios []testRadio
-	readJSON(t, filepath.Join(dir, "radios.json"), &radios)
-	for _, r := range radios {
-		o.Radios = append(o.Radios, r.Radio)
-		o.Widths[r.PermMAC] = r.Widths
-	}
+	readJSON(t, filepath.Join(dir, "radios.json"), &o.Radios)
 	// Only a few cases have more: what the backend knows beyond the four files.
 	if data, err := os.ReadFile(filepath.Join(dir, "options.json")); err == nil {
 		var x struct {
-			OwnChannel   int  `json:"ownChannel"`
 			CloseForward bool `json:"closeForward"`
 		}
 		if err := json.Unmarshal(data, &x); err != nil {
 			t.Fatal(err)
 		}
-		o.OwnChannel, o.CloseForward = x.OwnChannel, x.CloseForward
+		o.CloseForward = x.CloseForward
 	}
 	return o
 }
@@ -134,7 +122,6 @@ func outputs(c *config.Config, si *render.SysInfo, p *render.Plan) map[string]st
 	rest := struct {
 		Radios    []render.OsRadio  `json:"radios"`
 		Files     []string          `json:"files"`
-		TxPower   int               `json:"txPower,omitempty"`
 		Bridges   []render.Bridge   `json:"bridges"`
 		Ports     []render.Port     `json:"ports"`
 		Rules     []string          `json:"rules"`
@@ -144,9 +131,6 @@ func outputs(c *config.Config, si *render.SysInfo, p *render.Plan) map[string]st
 	}{Radios: p.Os.Radios, Bridges: p.Bridges, Ports: p.Ports, Acl: p.Acl, Suspended: p.Suspended}
 	for _, f := range p.Os.Files {
 		rest.Files = append(rest.Files, f.Path+" for "+f.Unit)
-	}
-	for _, r := range p.Os.Radios {
-		rest.TxPower = TxPower(p, r)
 	}
 	for _, r := range p.Rules {
 		rest.Rules = append(rest.Rules, strings.Join(r.Args(), " "))

@@ -18,18 +18,19 @@ func Unit(ifname string) string {
 type unitState struct {
 	active     string // active | activating | deactivating | inactive | failed
 	invocation string // names this run of it in the journal
+	pid        string // its main process ("" or "0": not known)
 }
 
 func (u unitState) down() bool { return u.active == "inactive" || u.active == "failed" }
 
 // unit asks systemd; a zero answer means that it didn't say.
 func (m *Manager) unit(name string) unitState {
-	out, err := m.Sys.Query("systemctl", "show", "-p", "ActiveState", "-p", "InvocationID", name)
+	out, err := m.Sys.Query("systemctl", "show", "-p", "ActiveState", "-p", "InvocationID", "-p", "MainPID", name)
 	if err != nil {
 		return unitState{}
 	}
 	kv, _, _ := kvLines(out)
-	return unitState{active: kv["ActiveState"], invocation: kv["InvocationID"]}
+	return unitState{active: kv["ActiveState"], invocation: kv["InvocationID"], pid: kv["MainPID"]}
 }
 
 // conf is what segapd itself needs of a hostapd config.
@@ -53,6 +54,9 @@ func (m *Manager) readConf(ifname string) (conf, error) {
 			c.file = platform.WifiDir + "/" + n
 			if c.dir == "" {
 				c.dir = platform.HostapdDir
+			}
+			if m.CtrlDir != "" {
+				c.dir = m.CtrlDir
 			}
 			return c, nil
 		}
@@ -107,8 +111,9 @@ const needCountry = "the Wi-Fi country isn't set: choose it in SegAP's web page"
 
 // hints turn hostapd's messages into something a user can act on. The first that fits wins.
 var hints = []struct{ part, say string }{
-	{"rfkill: WLAN", "Wi-Fi is switched off on this device (rfkill). Setting the Wi-Fi country switches it on"},
-	{"RF-kill", "Wi-Fi is switched off on this device (rfkill). Setting the Wi-Fi country switches it on"},
+	{"rfkill: WLAN hard", "the Wi-Fi radio is switched off by a switch of its own"},
+	{"rfkill: WLAN", "the Wi-Fi radio is switched off (rfkill). Starting SegAP again switches it on"}, // host.HoldRadio
+	{"RF-kill", "the Wi-Fi radio is switched off (rfkill). Starting SegAP again switches it on"},
 	{"not allowed for AP mode", ""}, // the channel: channelHint
 	{"Could not select hw_mode and channel", ""},
 	{"not found from the channel list", ""},

@@ -1,12 +1,21 @@
 // Package backend is apply.Backend on a plain Linux: it joins the packages facts, compile, wifi and host.
+//
+//	plan.go    the facts, and the plan made from them
+//	steps.go   an apply: before.., DHCP, firewall, Wi-Fi, ..after
+//	stop.go    what a stop takes away and puts back
+//	watch.go   the periodic repair and the verdict (what it costs is listed there)
+//	status.go  the devices, and what the user should know
+//
+// Its calls come one at a time, under the controller's lock.
 package backend
 
 import (
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
@@ -17,20 +26,63 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
-var errNotYet = errors.New("SegAP can't run on this system yet")
-
 // Linux is the backend.
 type Linux struct {
 	Sys   system.System
 	APs   *wifi.Manager
 	Guard *host.Guard
+	Logf  func(format string, a ...any)
+	// Now and Sleep are the clock (tests).
+	Now   func() time.Time
+	Sleep func(time.Duration)
+
+	eng *apply.Engine // the one that uses it
+
+	draft *draft // the last plan made
+	run   *draft // the plan that runs
+	step  step   // the apply that is going on
+	done  bool   // the last one is finished, and its mark (Paths.DirtyFile) can go: settle
+
+	read   radiosRead
+	gone   map[string]time.Time // radios of the running plan that aren't there, by MAC
+	ifs    string               // the uplinks' state in /proc at the last look
+	ifsAt  time.Time
+	told   map[string]toldOf // what a refresh reported and no plan has taken over yet
+	ifaces []render.Iface    // as of the last look
+
+	tended      map[string]render.OsRadio // access points package wifi looks after
+	held        map[string]bool           // radios taken from NetworkManager since segapd started, by MAC
+	boards      []string                  // boards held
+	boarded     bool                      // boards is known
+	country     string                    // set by SegAP, and since when nobody else is known to have changed it
+	putBack     bool                      // a change is being undone: a stop puts the country back as well
+	nothingKept bool                      // Checkpoint failed: Restore has nothing to put back
+	later       bool                      // there was no connection to guard: the window opens with the first one
+
+	watch   watch
+	coexist []string // warnings about other firewalls
+	mixed   string   // a warning about the country
 }
 
 var _ apply.Backend = (*Linux)(nil)
 
 // New makes the backend.
 func New(s system.System, logf func(string, ...any)) *Linux {
-	return &Linux{Sys: s, APs: wifi.New(s, logf), Guard: &host.Guard{Sys: s}}
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	l := &Linux{Sys: s, APs: wifi.New(s, logf), Logf: logf, Now: time.Now, Sleep: time.Sleep}
+	l.Guard = &host.Guard{Sys: s, Now: func() time.Time { return l.Now() }}
+	l.forget()
+	return l
+}
+
+// forget is the state of a segapd that has set nothing up.
+func (l *Linux) forget() {
+	l.run, l.step, l.done, l.later, l.putBack, l.country, l.mixed, l.coexist = nil, step{}, false, false, false, "", "", nil
+	l.gone, l.told, l.tended, l.held = map[string]time.Time{}, map[string]toldOf{}, map[string]render.OsRadio{}, map[string]bool{}
+	l.boards, l.boarded = nil, false
+	l.watch = watch{}
 }
 
 // Paths are the engine's and the USB loop's files.
@@ -44,7 +96,7 @@ func Paths() apply.Paths {
 		RadioOrigFile:  run + "/radio-orig.json",
 		RadioOrderFile: run + "/radio-order.json",
 		RunDir:         run,
-		StateFile:      run + "/state.json",
+		StateFile:      stateFile,
 		PortsFile:      run + "/ports.json",
 		DirtyFile:      run + "/dirty",
 		NftFile:        run + "/segap.nft",
@@ -62,6 +114,8 @@ func Paths() apply.Paths {
 	}
 }
 
+const stateFile = platform.RunDir + "/state.json"
+
 // TsPaths are the Tailscale nodes' files: their logins and the downloaded program in platform.StateDir.
 func TsPaths() ts.Paths {
 	return ts.Paths{
@@ -75,8 +129,12 @@ func TsPaths() ts.Paths {
 func Options(s system.System, logf func(string, ...any)) apply.Options {
 	return apply.Options{
 		Backend: New(s, logf), TsPaths: TsPaths(), NoTethering: true, Retry: true,
-		ForeignUsb: func(netdev string) bool { return facts.ForeignBoard(s, netdev) },
+		ForeignUsb: facts.ForeignBoards(s, time.Now),
 		Ready: func() bool {
+			// Access points that run already (segapd was started again) are looked after at once.
+			if _, err := s.ReadFile(stateFile); err == nil {
+				return true
+			}
 			up, err := facts.Uplinks(s)
 			return err == nil && len(up) > 0
 		},
@@ -85,57 +143,57 @@ func Options(s system.System, logf func(string, ...any)) apply.Options {
 
 func (*Linux) Name() string { return "linux" }
 
-func (l *Linux) Collect(e *apply.Engine) (*render.SysInfo, error) { return facts.Collect(e.Sys) }
+// ---------------------------------------------------------------- the platform's own settings
 
-// AdaptSysInfo and Compile plan with platform.Planned(l.Sys, si.Platform).
-func (l *Linux) AdaptSysInfo(c *config.Config, si *render.SysInfo) {}
+// noSettings in platform.prev.json: there was no platform.json.
+const noSettings = "null\n"
 
-func (l *Linux) Compile(c *config.Config, si *render.SysInfo, p *render.Plan) {
-	p.Problems = append(p.Problems, config.Problem{Message: errNotYet.Error()})
-}
+// countryFile is the Wi-Fi country from before the last change that set another one, while that change can be undone.
+const countryFile = platform.RunDir + "/country"
 
-func (l *Linux) RefreshUplinks(si *render.SysInfo, pinned []string) bool { return false }
-
-func (l *Linux) RefreshRadios(si *render.SysInfo) bool { return false }
-
-func (l *Linux) Checkpoint(e *apply.Engine, next json.RawMessage) error { return nil }
-
-func (l *Linux) Restore(e *apply.Engine) error { return nil }
-
-func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error { return errNotYet }
-
-func (l *Linux) Observe(e *apply.Engine, n, into *render.Plan) {}
-
-func (l *Linux) DHCP(e *apply.Engine, prev, n *render.Plan, rep *apply.Report) error {
-	return errNotYet
-}
-
-func (l *Linux) Firewall(e *apply.Engine, prev, n *render.Plan, addrs map[string][]string, force bool, rep *apply.Report) error {
-	return errNotYet
-}
-
-func (l *Linux) SetAcl(e *apply.Engine, sets []render.AclSet, addrs map[string][]string) error {
-	return errNotYet
-}
-
-func (l *Linux) Leases(e *apply.Engine, n *render.Plan, elems map[string][]render.Elem) error {
+// Checkpoint keeps platform.json for Restore, or writes the new one.
+func (l *Linux) Checkpoint(e *apply.Engine, next json.RawMessage) error {
+	if len(next) > 0 {
+		return e.Sys.WriteFile(platform.File, next)
+	}
+	old, err := e.Sys.ReadFile(platform.File)
+	if system.IsNotExist(err) {
+		old, err = []byte(noSettings), nil
+	}
+	if err != nil {
+		return err
+	}
+	// What an older change kept must not come back with this one, also if this fails here.
+	l.nothingKept = true
+	if err := errors.Join(e.Sys.Remove(countryFile), e.Sys.Remove(platform.PrevFile)); err != nil {
+		return err
+	}
+	if err := e.Sys.WriteFile(platform.PrevFile, old); err != nil {
+		return err
+	}
+	l.nothingKept = false
 	return nil
 }
 
-func (l *Linux) Wifi(e *apply.Engine, prev, n *render.Plan, force bool, rep *apply.Report) (map[string]bool, error) {
-	return nil, errNotYet
+// Restore puts the kept platform.json back. The country in force follows with the start of the old plan, or when SegAP
+// stops because it didn't run before (StopLast).
+func (l *Linux) Restore(e *apply.Engine) error {
+	if l.nothingKept {
+		return nil
+	}
+	l.putBack = true
+	old, err := e.Sys.ReadFile(platform.PrevFile)
+	if system.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(old)) == strings.TrimSpace(noSettings) {
+		return e.Sys.Remove(platform.File)
+	}
+	if now, err := e.Sys.ReadFile(platform.File); err == nil && string(now) == string(old) {
+		return nil
+	}
+	return e.Sys.WriteFile(platform.File, old)
 }
-
-func (l *Linux) After(e *apply.Engine, n *render.Plan, rep *apply.Report) error { return nil }
-
-func (l *Linux) StopWifi(e *apply.Engine) error { return nil }
-
-func (l *Linux) StopDHCP(e *apply.Engine) error { return nil }
-
-func (l *Linux) StopFirewall(e *apply.Engine) error { return nil }
-
-func (l *Linux) StopLast(e *apply.Engine) error { return nil }
-
-func (l *Linux) Ensure(e *apply.Engine, tick int) apply.Verdict { return apply.Verdict{} }
-
-func (l *Linux) Stations(e *apply.Engine, p *render.Plan) apply.Stations { return apply.Stations{} }

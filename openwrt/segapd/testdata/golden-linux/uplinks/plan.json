@@ -5,7 +5,8 @@
       "netdev": "wlan1",
       "ifname": "segap-5g",
       "mode": "vlan",
-      "channel": 36
+      "channel": 36,
+      "mac": "02:00:00:00:00:11"
     }
   ],
   "files": [
@@ -51,7 +52,7 @@
     {
       "name": "segap-5g-v1",
       "bridge": "br-sg-g1",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     },
     {
@@ -63,19 +64,19 @@
     {
       "name": "segap-5g-v3",
       "bridge": "br-sg-g3",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     },
     {
       "name": "segap-5g-v4",
       "bridge": "br-sg-g4",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     },
     {
       "name": "segap-5g-v5",
       "bridge": "br-sg-g5",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     }
   ],

@@ -154,11 +154,9 @@ func TestForeignBoardsRunsNoProgramWhileNothingChanges(t *testing.T) {
 	if !asked() || asked() {
 		t.Fatal("the first answer is not kept")
 	}
-	for what, file := range map[string]string{"/proc/net/route": "", "/sys/class/net/eth1/ifindex": "19\n", "/run/NetworkManager/devices/19": "connection-uuid=x\n"} {
-		s.Files[what] = []byte(file)
-		if what == "/run/NetworkManager/devices/19" {
-			s.Files["/sys/class/net/eth1/ifindex"] = []byte("19\n")
-		}
+	for _, x := range [][2]string{{"/proc/net/route", ""}, {"/sys/class/net/eth1/ifindex", "19\n"}, {"/run/NetworkManager/devices/19", "connection-uuid=x\n"}} {
+		what := x[0]
+		s.Files[what] = []byte(x[1])
 		if !asked() || asked() {
 			t.Fatalf("%s changed", what)
 		}

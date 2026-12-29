@@ -20,7 +20,7 @@ type Limits struct {
 	Command time.Duration // one command
 	Walk    time.Duration // the whole list of devices
 
-	// An access point that ended is started after RetryFirst, then after pauses from RetryMin doubling to RetryMax. The
+	// An access point that ran and ended is started at once, one that didn't start after RetryFirst, then after pauses from RetryMin doubling to RetryMax. The
 	// pauses begin anew after it ran for RetryReset.
 	RetryFirst, RetryMin, RetryMax, RetryReset time.Duration
 	Sample                                     time.Duration // between two looks at a running access point
@@ -39,7 +39,14 @@ type Limits struct {
 	HelpsHostapd time.Duration // how long to listen after hostapd was started again
 	HelpsDriver  time.Duration // and after the driver was loaded again
 	Patience     int           // each round that brought nobody back doubles the silences, up to this factor
-	PerHour      int           // restarts for deafness (hostapd's and the driver's together) in any hour
+	// Restarts for deafness, hostapd's and the driver's together: InARow of them without a calm phase between them, then one
+	// after FirstWait, and further ones after LaterWait.
+	InARow                     int
+	Calm, FirstWait, LaterWait time.Duration
+
+	// A MAC that changes its network at least Jumps times in JumpsIn is reported (roam.go).
+	Jumps   int
+	JumpsIn time.Duration
 }
 
 // DefaultLimits are the limits of a real device.
@@ -55,6 +62,8 @@ func DefaultLimits() Limits {
 		SilentMany: 2 * time.Minute, SilentOne: 6 * time.Minute, SilentListed: 10 * time.Minute,
 		Suspect: time.Minute, SilentNobody: 3 * time.Hour, Strangers: 20, Goodbye: 8 * time.Second,
 		PollAfter: 15 * time.Second, Polls: 3,
-		HelpsHostapd: 90 * time.Second, HelpsDriver: 3 * time.Minute, Patience: 16, PerHour: 3,
+		HelpsHostapd: 90 * time.Second, HelpsDriver: 3 * time.Minute, Patience: 16,
+		InARow: 3, Calm: 30 * time.Minute, FirstWait: 5 * time.Minute, LaterWait: 15 * time.Minute,
+		Jumps: 4, JumpsIn: 10 * time.Minute,
 	}
 }

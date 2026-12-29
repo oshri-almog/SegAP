@@ -36,7 +36,7 @@ func (k *compiler) accessPoints() {
 	for _, r := range ch.radio {
 		ours[macOf(r)] = true
 	}
-	k.own = ownChannel(k.o, ours)
+	k.own = ownChannels(k.o, ours)
 	k.radioWarnings(ch)
 	k.knownWireless()
 	for _, b := range k.p.Bands {
@@ -99,7 +99,8 @@ func (k *compiler) accessPoint(b render.BandAP, r platform.Radio, own string) {
 		return // a section was refused
 	}
 	t := k.settingsOf(b, r)
-	k.os.Radios = append(k.os.Radios, render.OsRadio{Band: b.Band, Netdev: r.Netdev, Ifname: b.Ifname, Mode: mode, Channel: t.channel, ClientLimit: r.ClientLimit})
+	k.os.Radios = append(k.os.Radios, render.OsRadio{Band: b.Band, Netdev: r.Netdev, MAC: macOf(r), Ifname: b.Ifname, Mode: mode,
+		Channel: t.channel, TxPower: t.power, ClientLimit: r.ClientLimit})
 
 	var conf strings.Builder
 	line := func(key string, value any) { fmt.Fprintf(&conf, "%s=%v\n", key, value) }
@@ -135,6 +136,7 @@ func (k *compiler) accessPoint(b render.BandAP, r platform.Radio, own string) {
 			fmt.Fprintf(&psk, "vlanid=%d 00:00:00:00:00:00 %s\n", s.vid, s.password)
 			fmt.Fprintf(&vlan, "%d %s %s\n", s.vid, s.port, s.bridge)
 		}
+		k.noHairpin(b.Ifname)
 	case ModeSingle:
 		s := stations[0]
 		g := k.c.Groups[s.vid-1]
@@ -251,7 +253,8 @@ func (k *compiler) radioLines(line func(string, any), band string, t tuning, r p
 	}
 }
 
-// maxClients is the config's limit, at most what the radio takes.
+// maxClients is the config's limit. What the radio is said to take is only a warning: for most drivers that number is
+// what users report.
 func (k *compiler) maxClients(ap options, r platform.Radio) int {
 	n, err := strconv.Atoi(ap.one("maxassoc"))
 	if err != nil || n < 1 {
@@ -259,10 +262,19 @@ func (k *compiler) maxClients(ap options, r platform.Radio) int {
 		return 0
 	}
 	if r.ClientLimit > 0 && r.ClientLimit < n {
-		k.warn("This Wi-Fi radio (%s) takes at most %d devices, fewer than the %d allowed", r.Netdev, r.ClientLimit, n)
-		return r.ClientLimit
+		k.warn("This Wi-Fi radio (%s) takes about %d devices, fewer than the %d allowed", r.Netdev, r.ClientLimit, n)
 	}
 	return n
+}
+
+// noHairpin: mac80211 passes frames from one device of a VLAN to another by itself (package wifi stops it where they
+// must not see each other). A bridge that sent them back as well would double every broadcast.
+func (k *compiler) noHairpin(ifname string) {
+	for i := range k.p.Ports {
+		if strings.HasPrefix(k.p.Ports[i].Name, ifname+"-v") {
+			k.p.Ports[i].Hairpin = false
+		}
+	}
 }
 
 // singlePort puts the access point itself in the place of the band's VLAN ports.

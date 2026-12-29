@@ -154,6 +154,10 @@ type OsRadio struct {
 	Ifname  string `json:"ifname"` // segap-5g: SegAP's access point
 	Mode    string `json:"mode"`   // "vlan" | "single" | "flat" (later)
 	Channel int    `json:"channel"`
+	// MAC is the radio's permanent one ("": not known): wlan1 can be another radio by the time the access point starts.
+	MAC string `json:"mac,omitempty"`
+	// TxPower is the limit of its transmit power in dBm (0: the driver's own). hostapd has no setting for it.
+	TxPower int `json:"txPower,omitempty"`
 	// ClientLimit is how many devices the radio takes (0: not known), for the status.
 	ClientLimit int `json:"clientLimit,omitempty"`
 }

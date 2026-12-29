@@ -204,3 +204,28 @@ func TestNmcliWithoutDBus(t *testing.T) {
 		t.Error("the radio stays NetworkManager's no more", err)
 	}
 }
+
+// A change broke the home Wi-Fi and was undone: the connection may take a while to come back, but not forever.
+func TestGuardAfterAnUndoneChange(t *testing.T) {
+	for _, x := range []struct {
+		back int // seconds until it is back
+		lost bool
+	}{{30, false}, {1000, true}} {
+		b := homeBox(t)
+		c := watch(t, b, GuardWindow)
+		before, err := ReadRoutes(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.route(&b.routes4, viaWl, false)
+		c.g.OpenAfterUndo(before, GuardWindow)
+		reason, _ := c.run(min(x.back, 44))
+		if reason != "" {
+			t.Errorf("too early: %s", reason)
+		}
+		b.route(&b.routes4, viaWl, !x.lost)
+		if reason, _ = c.run(30); (reason != "") != x.lost {
+			t.Errorf("back after %d seconds: %q", x.back, reason)
+		}
+	}
+}

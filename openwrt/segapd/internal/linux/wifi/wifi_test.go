@@ -368,6 +368,24 @@ func TestHostapdDies(t *testing.T) {
 	}
 }
 
+// The devices of a hostapd that was killed don't notice: it is started again as soon as its process is gone.
+func TestAKilledHostapdIsStartedAtOnce(t *testing.T) {
+	w := newWorld(t)
+	w.pid = "4711"
+	w.file("/proc/4711/comm", "hostapd\n")
+	h := up(t, w)
+	w.run(6)
+	w.mu.Lock()
+	w.active, w.hapd = "failed", nil
+	delete(w.f.Files, "/proc/4711/comm")
+	w.mu.Unlock()
+	h.kill()
+	w.run(2)
+	if w.starts() != 2 {
+		t.Errorf("%d starts after 2 seconds", w.starts())
+	}
+}
+
 func TestSomebodyElseRestartsTheUnit(t *testing.T) {
 	w := newWorld(t)
 	h := up(t, w)

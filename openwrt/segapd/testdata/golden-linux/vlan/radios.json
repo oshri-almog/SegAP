@@ -11,7 +11,8 @@
     "apVlan": false,
     "clientLimit": 0,
     "twoChannels": false,
-    "inUse": "home"
+    "inUse": "home",
+    "channel": 6
   },
   {
     "netdev": "wlan1",

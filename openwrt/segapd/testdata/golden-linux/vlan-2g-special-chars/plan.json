@@ -6,6 +6,7 @@
       "ifname": "segap-2g",
       "mode": "vlan",
       "channel": 1,
+      "mac": "02:00:00:00:00:11",
       "clientLimit": 30
     }
   ],
@@ -40,19 +41,19 @@
     {
       "name": "segap-2g-v1",
       "bridge": "br-sg-g1",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     },
     {
       "name": "segap-2g-v2",
       "bridge": "br-sghf39dac6cb",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     },
     {
       "name": "segap-2g-v4",
       "bridge": "br-sg-g4",
-      "hairpin": true,
+      "hairpin": false,
       "isolated": false
     }
   ],

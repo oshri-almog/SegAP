@@ -20,20 +20,17 @@ import (
 // Options are the facts of the device a plan is made for.
 type Options struct {
 	Platform platform.Settings
-	Radios   []platform.Radio
-	GuiPort  int // the web GUI's port, closed to SegAP's networks (0: platform.GuiPort)
+	Radios   []platform.Radio // facts.RadiosIn with Platform.Country: a new country changes the channels
+	GuiPort  int              // the web GUI's port, closed to SegAP's networks (0: platform.GuiPort)
 
 	// SshPorts are sshd's ports, closed to SegAP's networks as well (none: 22).
 	SshPorts []int
-	// OwnChannel is the channel the device's own Wi-Fi is connected on (0: it isn't connected, or not known). A radio of
-	// its own that only knows one band says the band by itself.
-	OwnChannel int
 	// Auto is the channel to take for "auto" on a band: the one in use while SegAP runs (a new choice restarts the
 	// access point), else the quietest by a scan. Missing or not allowed: compile picks one without a scan.
 	Auto map[string]int
-	// Widths are the channel widths (20, 40, 80 MHz) the driver reports, by the radio's permanent MAC and band. Not
-	// known: 20 MHz, as hostapd refuses to start with a width the driver doesn't have.
-	Widths map[string]map[string][]int
+	// Running are the radios SegAP's access points run on now (band -> permanent MAC). A choice that is SegAP's own stays
+	// with them: another one would only throw everybody out.
+	Running map[string]string
 	// CloseForward: SegAP switched ip_forward on, and nobody else asks for it: the device must not start to route
 	// between its other interfaces.
 	CloseForward bool
@@ -77,7 +74,7 @@ func Adapt(c *config.Config, si *render.SysInfo, o Options) {
 // problems, and also (without adding any) for a config that config.Validate refuses: everything below relies on that
 // check, for example on names and passwords that can't hold a line break.
 //
-// Of the renderer's plan it also changes what a router does differently: the ports of an access point without VLANs, the
+// Of the renderer's plan it also changes what a router does differently: the ports of the access points, the
 // rules that keep SegAP's networks off the device's own policy routing, and the paths that only a router has.
 func Compile(c *config.Config, si *render.SysInfo, p *render.Plan, o Options) {
 	p.Os, p.WifiFiles = nil, nil
@@ -117,7 +114,7 @@ type compiler struct {
 	o     Options
 	os    *render.OsPlan
 	probs []config.Problem
-	own   int // the channel of the device's own Wi-Fi beside SegAP (0: none, or not known)
+	own   []int // the channels of the device's own Wi-Fi beside SegAP
 }
 
 // problem keeps the first of identical ones.

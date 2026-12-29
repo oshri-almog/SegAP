@@ -21,10 +21,17 @@ const (
 	// takes the opposite command.
 	forcedNote = "# also nmcli device set: "
 	heldNote   = "# held: "
+	// blockedNote names the radios that were switched off (rfkill) when SegAP got them. The file is in /etc, so this is
+	// still known after a reboot.
+	blockedNote = "# was switched off: "
+
+	sysPhys   = "/sys/class/ieee80211"
+	sysRfkill = "/sys/class/rfkill"
 )
 
-// held is what one of the two files holds: MACs or serials, and those that needed the command.
-type held struct{ ids, forced []string }
+// held is what one of the two files holds: MACs or serials, those that needed the command, and those that were
+// switched off.
+type held struct{ ids, forced, blocked []string }
 
 func readHeld(s system.System, path string) (held, error) {
 	var h held
@@ -39,6 +46,9 @@ func readHeld(s system.System, path string) (held, error) {
 		if v, ok := strings.CutPrefix(line, forcedNote); ok {
 			h.forced = strings.Fields(v)
 		}
+		if v, ok := strings.CutPrefix(line, blockedNote); ok {
+			h.blocked = strings.Fields(v)
+		}
 	}
 	return h, nil
 }
@@ -48,6 +58,9 @@ func (h held) header(what string) string {
 		heldNote + strings.Join(h.ids, " ") + "\n"
 	if len(h.forced) > 0 {
 		out += forcedNote + strings.Join(h.forced, " ") + "\n"
+	}
+	if len(h.blocked) > 0 {
+		out += blockedNote + strings.Join(h.blocked, " ") + "\n"
 	}
 	return out
 }
@@ -77,7 +90,9 @@ func (h held) radioText() string {
 }
 
 // HoldRadio takes the radio with permMAC from NetworkManager, or gives it back. Only NetworkManager's configuration is
-// read again: its connections go on. Nothing happens when it is so already.
+// read again: its connections go on. A radio that is switched off (rfkill), as all are on a fresh Raspberry Pi OS, is
+// switched on, this one only, and off again when it is given back. Nothing happens when it is so already. Call it before
+// every start of the access point: NetworkManager can switch all radios off again.
 func HoldRadio(s system.System, permMAC string, hold bool) error {
 	mac := strings.ToLower(permMAC)
 	if !macRe.MatchString(mac) {
@@ -87,11 +102,71 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 	if err != nil {
 		return err
 	}
-	next := held{ids: with(old.ids, mac, hold), forced: old.forced}
-	if !hold {
-		next.forced = with(old.forced, mac, false)
+	switches, err := rfkills(s, mac)
+	if err != nil {
+		return err
 	}
-	return switchHeld(s, radioKind(s), old, next)
+	next := held{ids: with(old.ids, mac, hold), forced: old.forced, blocked: old.blocked}
+	k := radioKind(s)
+	if hold {
+		if len(switches["1"]) > 0 {
+			next.blocked = with(old.blocked, mac, true)
+		}
+		// Last: NetworkManager must not find a radio that just went on.
+		k.after = func(u *undo) error { return flip(s, u, switches["1"], "1", "0") }
+	} else {
+		next.forced, next.blocked = with(old.forced, mac, false), with(old.blocked, mac, false)
+		if contains(old.blocked, mac) {
+			k.before = func(u *undo) error { return flip(s, u, switches["0"], "0", "1") }
+		}
+	}
+	return switchHeld(s, k, old, next)
+}
+
+// HeldRadios are the permanent MACs of the radios that are given to SegAP.
+func HeldRadios(s system.System) ([]string, error) {
+	h, err := readHeld(s, RadioFile)
+	return h.ids, err
+}
+
+// rfkills are the switches of the radio with the permanent MAC mac: their files by what is in them ("1": off).
+func rfkills(s system.System, mac string) (map[string][]string, error) {
+	out := map[string][]string{}
+	names, err := s.ListDir(sysRfkill)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		dir := sysRfkill + "/" + n + "/"
+		var v [3]string
+		for i, f := range []string{"type", "name", "soft"} {
+			if v[i], err = readTrim(s, dir+f); err != nil && !system.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		if v[0] != "wlan" || v[1] == "" || strings.Contains(v[1], "/") {
+			continue
+		}
+		perm, err := readTrim(s, sysPhys+"/"+v[1]+"/macaddress")
+		if err != nil && !system.IsNotExist(err) {
+			return nil, err
+		}
+		if strings.EqualFold(perm, mac) {
+			out[v[2]] = append(out[v[2]], dir+"soft")
+		}
+	}
+	return out, nil
+}
+
+// flip writes to into the switches, which have from.
+func flip(s system.System, u *undo, files []string, from, to string) error {
+	for _, f := range files {
+		u.add(func() error { return s.WriteFile(f, []byte(from)) })
+		if err := s.WriteFile(f, []byte(to)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func radioKind(s system.System) heldKind {
@@ -242,6 +317,8 @@ type heldKind struct {
 	reload func(ids ...string) error // make the file count for these
 	// devs are an id's network interfaces now.
 	devs func(id string) ([]string, error)
+	// before and after are more to do at the beginning and the end (nil: nothing).
+	before, after func(u *undo) error
 }
 
 // switchHeld goes from old to next: the file, its reload, and then a look whether NetworkManager agrees. Where it still
@@ -257,6 +334,11 @@ func switchHeld(s system.System, k heldKind, old, next held) error {
 	before, err := s.ReadFile(k.file)
 	if err != nil && !system.IsNotExist(err) {
 		return err
+	}
+	if k.before != nil {
+		if err := k.before(&u); err != nil {
+			return u.run(err)
+		}
 	}
 	if text := k.text(next); text != string(before) {
 		u.add(func() error { return k.reload(changed...) })
@@ -315,8 +397,16 @@ func switchHeld(s system.System, k heldKind, old, next held) error {
 			}
 		}
 	}
+	if k.after != nil {
+		if err := k.after(&u); err != nil {
+			return u.run(err)
+		}
+	}
 	return nil
 }
+
+// Unmanaged waits up to 2 seconds until NetworkManager leaves dev alone.
+func Unmanaged(s system.System, dev string) (bool, error) { return waitUnmanaged(s, dev) }
 
 func setManaged(s system.System, dev, v string) error {
 	return ignoreNoNM(s.Exec("nmcli", "device", "set", dev, "managed", v))

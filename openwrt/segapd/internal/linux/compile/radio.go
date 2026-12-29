@@ -59,7 +59,7 @@ func choose(c *config.Config, o Options) choice {
 		}
 		r, found := radioByMAC(o.Radios, mac)
 		switch {
-		case !found:
+		case !found, r.Netdev == "":
 			ch.why[b] = fmt.Sprintf("The Wi-Fi radio chosen for %s (%s) isn't there: SegAP's %s network is not set up until it is", bandName[b], mac, bandName[b])
 		case len(r.Bands[b]) == 0:
 			ch.why[b] = fmt.Sprintf("The Wi-Fi radio chosen for %s (%s) can't run an access point on %s here: SegAP's %s network is not set up", bandName[b], mac, bandName[b], bandName[b])
@@ -69,6 +69,9 @@ func choose(c *config.Config, o Options) choice {
 	}
 	first := prefer(o, taken)
 	if a, b := named["2g"], named["5g"]; a.PermMAC != "" && a.PermMAC == b.PermMAC {
+		if o.runs(a, other(first)) {
+			first = other(first)
+		}
 		ch.radio[first] = a
 		ch.why[other(first)] = oneRadio(o, first, taken)
 		return ch
@@ -78,7 +81,10 @@ func choose(c *config.Config, o Options) choice {
 	}
 	var free []platform.Radio
 	for _, r := range o.Radios {
-		if r.Bus == "usb" && r.ApVlan && r.InUse == "" && !taken[macOf(r)] {
+		// (One without a network interface of its own was taken apart by somebody.)
+		// One that runs SegAP's access point can't have a connection of the device's own, whatever profiles are saved.
+		unused := r.InUse == "" || r.Channel == 0 && (o.runs(r, "2g") || o.runs(r, "5g"))
+		if r.Bus == "usb" && r.ApVlan && unused && r.Netdev != "" && !taken[macOf(r)] {
 			free = append(free, r)
 		}
 	}
@@ -91,41 +97,71 @@ func choose(c *config.Config, o Options) choice {
 		return macOf(free[i]) < macOf(free[j])
 	})
 	if len(open) == 2 {
+		best := -1 // how many of the pair stay as they run
 		for _, a := range free {
 			for _, b := range free {
-				if macOf(a) != macOf(b) && len(a.Bands["2g"]) > 0 && len(b.Bands["5g"]) > 0 {
-					ch.radio["2g"], ch.radio["5g"] = a, b
-					return ch
+				if macOf(a) == macOf(b) || len(a.Bands["2g"]) == 0 || len(b.Bands["5g"]) == 0 {
+					continue
+				}
+				stay := 0
+				if o.runs(a, "2g") {
+					stay++
+				}
+				if o.runs(b, "5g") {
+					stay++
+				}
+				if stay > best {
+					ch.radio["2g"], ch.radio["5g"], best = a, b, stay
 				}
 			}
 		}
+		if best >= 0 {
+			return ch
+		}
+		if r, ok := o.pick(free, other(first)); ok && o.runs(r, other(first)) {
+			first = other(first)
+		}
 		for _, band := range []string{first, other(first)} {
-			for _, r := range free {
-				if len(r.Bands[band]) == 0 {
-					continue
-				}
-				ch.radio[band] = r
-				if len(r.Bands[other(band)]) > 0 {
-					ch.why[other(band)] = oneRadio(o, band, map[string]bool{macOf(r): true})
-				} else {
-					ch.why[other(band)] = noRadio(other(band), free)
-				}
-				return ch
+			r, ok := o.pick(free, band)
+			if !ok {
+				continue
 			}
+			ch.radio[band] = r
+			if len(r.Bands[other(band)]) > 0 {
+				ch.why[other(band)] = oneRadio(o, band, map[string]bool{macOf(r): true})
+			} else {
+				ch.why[other(band)] = noRadio(other(band), free)
+			}
+			return ch
 		}
 	}
 	for _, b := range open {
-		for _, r := range free {
-			if len(r.Bands[b]) > 0 {
-				ch.radio[b] = r
-				break
-			}
-		}
-		if ch.radio[b].Netdev == "" {
+		if r, ok := o.pick(free, b); ok {
+			ch.radio[b] = r
+		} else {
 			ch.why[b] = noRadio(b, free)
 		}
 	}
 	return ch
+}
+
+// runs: r carries SegAP's access point on band now.
+func (o Options) runs(r platform.Radio, band string) bool {
+	return o.Running[band] != "" && o.Running[band] == macOf(r)
+}
+
+// pick is the radio of free for band: the one that runs it, else the first that can.
+func (o Options) pick(free []platform.Radio, band string) (platform.Radio, bool) {
+	best := -1
+	for i, r := range free {
+		if len(r.Bands[band]) > 0 && (best < 0 || o.runs(r, band)) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return platform.Radio{}, false
+	}
+	return free[best], true
 }
 
 func noRadio(band string, free []platform.Radio) string {
@@ -145,38 +181,32 @@ func prefer(o Options, ours map[string]bool) string {
 	return "2g"
 }
 
-// ownChannel is the channel of the device's own Wi-Fi beside SegAP (0: none, or not known). ours are the radios SegAP
-// takes: a connection on one of them ends.
-func ownChannel(o Options, ours map[string]bool) int {
-	used := false
+// ownChannels are the channels of the device's own Wi-Fi connections beside SegAP. ours are the radios SegAP takes: a
+// connection on one of them ends.
+func ownChannels(o Options, ours map[string]bool) []int {
+	var out []int
 	for _, r := range o.Radios {
-		if r.InUse != "" {
-			if !ours[macOf(r)] {
-				return o.OwnChannel
-			}
-			used = true
+		if r.Channel > 0 && !ours[macOf(r)] {
+			out = append(out, r.Channel)
 		}
 	}
-	if used {
-		return 0
-	}
-	return o.OwnChannel
+	return out
 }
 
-// ownBand is its band; a radio that only knows 2.4 GHz says it also while it isn't connected.
+// ownBand is their band, 2.4 GHz if there is one on it: that is the one that can be disturbed. A radio that only knows
+// 2.4 GHz says it also while it isn't connected. "": there is no connection, or its band isn't known.
 func ownBand(o Options, ours map[string]bool) string {
-	switch ch := ownChannel(o, ours); {
-	case ch > 14:
-		return "5g"
-	case ch > 0:
-		return "2g"
-	}
+	band := ""
 	for _, r := range o.Radios {
-		if r.InUse != "" && !ours[macOf(r)] && len(r.Bands["5g"]) == 0 {
+		switch {
+		case ours[macOf(r)] || r.InUse == "" && r.Channel == 0:
+		case r.Channel > 14:
+			band = "5g"
+		case r.Channel > 0, len(r.Bands["5g"]) == 0:
 			return "2g"
 		}
 	}
-	return ""
+	return band
 }
 
 func oneRadio(o Options, band string, ours map[string]bool) string {
@@ -236,27 +266,17 @@ func adaptRadios(c *config.Config, si *render.SysInfo, o Options) {
 		}
 		mode := "HT20"
 		if b == "5g" {
-			mode = fmt.Sprintf("VHT%d", widest(o, r, b))
+			mode = fmt.Sprintf("VHT%d", widest(r, b))
 		}
 		si.Radios = append(si.Radios, render.Radio{Name: r.Netdev, Band: b, Phy: r.Phy, Channel: "auto", Htmode: mode})
 	}
 }
 
-func hasWidth(o Options, r platform.Radio, band string, w int) bool {
-	if w == 20 {
-		return true
-	}
-	for _, x := range o.Widths[macOf(r)][band] {
-		if x == w {
-			return true
-		}
-	}
-	return false
-}
+func hasWidth(r platform.Radio, band string, w int) bool { return w == 20 || hasInt(r.Widths[band], w) }
 
-func widest(o Options, r platform.Radio, band string) int {
+func widest(r platform.Radio, band string) int {
 	for _, w := range []int{80, 40} {
-		if hasWidth(o, r, band, w) {
+		if hasWidth(r, band, w) {
 			return w
 		}
 	}
@@ -314,12 +334,13 @@ func (k *compiler) checkInUse(r platform.Radio) {
 // tuning is what a radio is set to.
 type tuning struct {
 	channel, width int
-	wide           bool // 802.11ac: the driver reports 80 MHz
+	wide           bool // 802.11ac: 80 MHz is possible
+	power          int  // the limit in dBm (0: none)
 }
 
-// settingsOf reads the renderer's radio options (channel, htmode; txpower is the backend's, see TxPower).
+// settingsOf reads the renderer's radio options.
 func (k *compiler) settingsOf(b render.BandAP, r platform.Radio) tuning {
-	t := tuning{width: 20, wide: b.Band == "5g" && hasWidth(k.o, r, b.Band, 80)}
+	t := tuning{width: 20, wide: b.Band == "5g" && hasWidth(r, b.Band, 80)}
 	channel := "auto"
 	for _, o := range k.p.RadioOpts {
 		if o.Radio != b.Radio {
@@ -337,7 +358,8 @@ func (k *compiler) settingsOf(b render.BandAP, r platform.Radio) tuning {
 			t.width = w
 		case "txpower":
 			if o.Value != "" {
-				if _, err := strconv.Atoi(o.Value); err != nil {
+				var err error
+				if t.power, err = strconv.Atoi(o.Value); err != nil {
 					k.problem("", "SegAP on this %s doesn't know the transmit power %q", config.DeviceWord, o.Value)
 				}
 			}
@@ -347,7 +369,7 @@ func (k *compiler) settingsOf(b render.BandAP, r platform.Radio) tuning {
 	}
 	allowed := r.Bands[b.Band]
 	wanted := t.width
-	for !hasWidth(k.o, r, b.Band, t.width) {
+	for !hasWidth(r, b.Band, t.width) {
 		t.width /= 2
 	}
 	byRadio := t.width
@@ -367,13 +389,24 @@ func (k *compiler) settingsOf(b render.BandAP, r platform.Radio) tuning {
 		t.width /= 2
 	}
 	if t.width < wanted && (b.Band == "2g" || k.c.Width5 != nil) { // asked for, not only the default
-		why := "the driver doesn't report more"
+		why := "the radio, its driver or the Wi-Fi country doesn't allow more"
 		if byRadio > t.width {
 			why = fmt.Sprintf("the channels beside %d may not be used", t.channel)
 		}
 		k.warn("%s runs %d MHz wide, not %d: %s", bandName[b.Band], t.width, wanted, why)
 	}
 	return t
+}
+
+// apartFromOwn is apart for the nearest of the device's own connections on the band.
+func (k *compiler) apartFromOwn(band string, c int) int {
+	best := -1
+	for _, own := range k.own {
+		if d := apart(band, c, own); (own <= 14) == (band == "2g") && (best < 0 || d < best) {
+			best = d
+		}
+	}
+	return max(best, 0)
 }
 
 // apart is how far channel c is from the device's own Wi-Fi: 5 channels don't overlap (2.4 GHz), nor does another
@@ -420,9 +453,7 @@ func (k *compiler) autoChannel(band string, allowed []int, width int) int {
 		if fits(band, c, width, allowed) {
 			score = 1
 		}
-		if own := k.own; own > 0 && (own <= 14) == (band == "2g") {
-			score += 2 * apart(band, c, own)
-		}
+		score += 2 * k.apartFromOwn(band, c)
 		if score > bestScore {
 			best, bestScore = c, score
 		}
@@ -502,16 +533,4 @@ func hasInt(list []int, v int) bool {
 		}
 	}
 	return false
-}
-
-// TxPower is the transmit power limit of the plan's access point r in dBm (0: none). hostapd has no setting for it:
-// the backend sets it with iw once the access point is up.
-func TxPower(p *render.Plan, r render.OsRadio) int {
-	for _, o := range p.RadioOpts {
-		if o.Radio == r.Netdev && o.Option == "txpower" {
-			n, _ := strconv.Atoi(o.Value)
-			return n
-		}
-	}
-	return 0
 }

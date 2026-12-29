@@ -45,6 +45,9 @@ func (m *Manager) phyOf(netdev string) string {
 
 func (m *Manager) permMAC(phy string) string {
 	mac, _ := config.NormalizeMAC(m.read(sysPhy + "/" + phy + "/macaddress"))
+	if mac == "00:00:00:00:00:00" {
+		return "" // not known
+	}
 	return mac
 }
 
@@ -108,11 +111,11 @@ func (m *Manager) addInterface(phy, ifname, perm string) error {
 		}
 	}
 	// It has no address and answers for none: the networks' traffic is on its ports.
-	for file, v := range map[string]string{
-		"/proc/sys/net/ipv6/conf/" + ifname + "/disable_ipv6": "1",
-		"/proc/sys/net/ipv4/conf/" + ifname + "/arp_ignore":   "8",
+	for _, x := range [][2]string{
+		{"/proc/sys/net/ipv6/conf/" + ifname + "/disable_ipv6", "1"},
+		{"/proc/sys/net/ipv4/conf/" + ifname + "/arp_ignore", "8"},
 	} {
-		if err := m.Sys.WriteFile(file, []byte(v)); err != nil && !system.IsNotExist(err) {
+		if err := m.Sys.WriteFile(x[0], []byte(x[1])); err != nil && !system.IsNotExist(err) {
 			return err
 		}
 	}
@@ -154,9 +157,9 @@ func (m *Manager) removeInterfaces(ifname string) error {
 }
 
 // managed asks NetworkManager about ifname: "unmanaged", another state, "" when it doesn't know the interface. ok is
-// false when there is no NetworkManager.
+// false when there is no NetworkManager, or it hangs.
 func (m *Manager) managed(ifname string) (state string, ok bool) {
-	out, err := m.Sys.Query("nmcli", "-t", "-f", "DEVICE,STATE", "device")
+	out, err := m.Sys.Query("timeout", "10", "nmcli", "-t", "-f", "DEVICE,STATE", "device")
 	if err != nil {
 		return "", false
 	}

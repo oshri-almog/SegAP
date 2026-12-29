@@ -21,6 +21,8 @@ const (
 	// settle: a route or address must be missing for so long. NetworkManager takes a route away and sets it again when
 	// its metric changes.
 	settle = 3 * time.Second
+	// comeBack is how long a connection that a change broke may take after the change was undone.
+	comeBack = 45 * time.Second
 	// overtime ends a window in any case: a change must not stay open because the device can't be read.
 	overtime = 60 * time.Second
 
@@ -51,6 +53,7 @@ type watched struct {
 	index   int       // the interface's, last; another one: it was plugged in again
 	out     bool      // its cable is out
 	back    time.Time // when the cable or the adapter came back
+	broken  time.Time // it may be missing until then: an undone change broke it
 	missing time.Time // since when it isn't there (zero: it is)
 	asked   time.Time // the gateway, last
 	silent  time.Time // since when it hasn't answered
@@ -72,6 +75,17 @@ func (g *Guard) Open(before Routes, d time.Duration) {
 	if up, err := uptime(g.Sys); err == nil {
 		// Without the file only a restart of segapd within the window goes unguarded.
 		_ = saveKept(g.Sys, keptRoutes{Uptime: up, Until: up + d.Seconds(), Routes: before})
+	}
+}
+
+// OpenAfterUndo is Open after a change was undone; before are still the routes from before that change. What it broke needs
+// a while to come back (a Wi-Fi connection is made anew), and counts as lost only after that.
+func (g *Guard) OpenAfterUndo(before Routes, d time.Duration) {
+	g.Open(before, d)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, x := range g.watch {
+		x.broken = g.now().Add(comeBack)
 	}
 }
 
@@ -169,7 +183,7 @@ func (x *watched) look(s system.System, w *world, now time.Time) (reason string,
 	link := x.link()
 	cur, there := w.find(link)
 	if (there && unplugged(s, cur)) || (!there && x.out) {
-		*x = watched{route: x.route, local: x.local, index: x.index, out: true}
+		*x = watched{route: x.route, local: x.local, index: x.index, out: true, broken: x.broken}
 		return "", false
 	}
 	if there && (x.out || cur.Index != x.index) {
@@ -179,7 +193,7 @@ func (x *watched) look(s system.System, w *world, now time.Time) (reason string,
 	if !there && link.Kind == "cable" {
 		patience = silence // the hub may find it again
 	}
-	fresh := !x.back.IsZero() && now.Sub(x.back) < silence
+	fresh := !x.back.IsZero() && now.Sub(x.back) < silence || now.Before(x.broken)
 	if !there || !x.present(w, cur) {
 		if x.missing.IsZero() {
 			x.missing = now

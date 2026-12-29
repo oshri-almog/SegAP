@@ -58,7 +58,7 @@ func TestADeafAdapter(t *testing.T) {
 	if w.starts() != 3 {
 		t.Error("the cured adapter was started again")
 	}
-	// The same again: hostapd didn't help before, so the driver comes first. That was the third restart in this hour.
+	// The same again: hostapd didn't help before, so the driver comes first. That was the third restart in a row.
 	goDeaf(w)
 	w.run(140)
 	if w.unbinds() != 2 || w.starts() != 4 {
@@ -69,19 +69,43 @@ func TestADeafAdapter(t *testing.T) {
 	h.join(devB, 2, pwB)
 	w.run(60)
 	goDeaf(w)
-	w.run(600)
+	w.run(150)
 	if w.unbinds() != 2 || w.starts() != 4 {
-		t.Fatalf("more than three in an hour: %d starts, %d unbinds", w.starts(), w.unbinds())
+		t.Fatalf("the fourth in a row came without a pause: %d starts, %d unbinds", w.starts(), w.unbinds())
 	}
-	if st := w.m.State("segap-5g"); !strings.Contains(st.Note, "3 times in an hour") {
+	if st := w.m.State("segap-5g"); !strings.Contains(st.Note, "USB connection disturbed") {
 		t.Error(st.Note)
 	}
-	if n := strings.Count(strings.Join(w.logs, "\n"), "3 times in an hour"); n != 1 {
+	if n := strings.Count(strings.Join(w.logs, "\n"), "USB connection disturbed"); n != 1 {
 		t.Errorf("logged %d times", n)
 	}
-	w.run(3600)
+	w.run(200)
 	if w.unbinds() != 3 {
-		t.Error("it was not tried again in the next hour")
+		t.Fatal("it was not tried again after 5 minutes")
+	}
+	// And again: now the pause is 15 minutes, but it is never given up.
+	h = w.hostapd()
+	h.join(devA, 1, pwA)
+	h.join(devB, 2, pwB)
+	w.run(60)
+	goDeaf(w)
+	w.run(600)
+	if w.unbinds() != 3 {
+		t.Fatal("the fifth came too early")
+	}
+	w.run(400)
+	if w.unbinds() != 4 {
+		t.Fatal("it was given up")
+	}
+	// A calm half hour, and it starts from the beginning.
+	h = w.hostapd()
+	h.join(devA, 1, pwA)
+	h.join(devB, 2, pwB)
+	w.run(1900)
+	goDeaf(w)
+	w.run(300)
+	if w.unbinds() != 5 {
+		t.Error("the pause goes on after a calm phase")
 	}
 	// Only this one USB interface was ever written to (world.WriteFile checks the rest).
 	for _, c := range []string{"modprobe", "usbreset", "uhubctl", "ip link set dev wlan"} {
