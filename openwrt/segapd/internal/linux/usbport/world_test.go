@@ -27,6 +27,10 @@ type board struct {
 	order []string          // the functions as they were linked
 	plugs int               // how often the device came on the cable
 
+	dhcp  string // the settings that dnsmasq runs with
+	pc    *pc    // the computer on the cable, nil for none
+	looks int    // how often the port's state was read
+
 	guard    string // the port's table as it is loaded
 	onward   bool   // sgfw has the port's zone
 	addrs    string // ip -j addr show
@@ -68,7 +72,51 @@ func newBoard(t *testing.T) *board {
 // run lets the watcher work for some seconds.
 func (b *board) run(seconds int) {
 	for end := b.clock + float64(seconds); b.clock < end; b.clock++ {
-		b.w.step()
+		b.w.tick()
+		if b.pc != nil {
+			b.pc.look(b)
+		}
+	}
+}
+
+// pc is a Windows PC with internet and a home network of its own, as the test on a real board showed it: it asks the
+// port's DHCP server when the device comes and then at half of the lease, not when the server changes its mind. What it
+// doesn't hear of any more then: a DNS server goes, a gateway and a route stay until the next re-plug.
+type pc struct {
+	plugs   int
+	renew   float64
+	gateway string
+	metric  int // what it adds to the gateway's metric
+	dns     string
+	ways    []string
+}
+
+func (c *pc) look(b *board) {
+	if b.plugs == c.plugs && b.clock < c.renew || b.dhcp == "" {
+		return
+	}
+	if b.plugs != c.plugs {
+		*c = pc{plugs: b.plugs}
+	}
+	c.dns = ""
+	for _, l := range strings.Split(b.dhcp, "\n") {
+		if v, ok := strings.CutPrefix(l, "dhcp-option=3,"); ok {
+			c.gateway = v
+		} else if v, ok := strings.CutPrefix(l, "dhcp-option=6,"); ok {
+			c.dns = v
+		} else if v, ok := strings.CutPrefix(l, "dhcp-option=vendor:MSFT,3,"); ok {
+			fmt.Sscanf(v, "%di", &c.metric)
+		} else if v, ok := strings.CutPrefix(l, "dhcp-option=121,"); ok {
+			for i, f := range strings.Split(v, ",") {
+				if i%2 == 0 && !has(c.ways, f) {
+					c.ways = append(c.ways, f)
+				}
+			}
+		} else if strings.HasPrefix(l, "dhcp-range=") {
+			minutes := 0
+			fmt.Sscanf(l[strings.LastIndexByte(l, ',')+1:], "%dm", &minutes)
+			c.renew = b.clock + float64(minutes)*30
+		}
 	}
 }
 
@@ -174,7 +222,7 @@ func (b *board) WriteFile(p string, data []byte) error {
 					b.t.Error("on the cable without a firewall")
 				}
 				b.plugs++
-				b.Files[sysNet+"/"+Dev+"/carrier"] = []byte("0\n")
+				b.Files[sysNet+"/"+Dev+"/carrier_up_count"] = []byte("0\n")
 				b.Files[sysNet+"/"+Dev+"/statistics/rx_packets"] = []byte("0\n")
 				b.Files["/proc/sys/net/ipv4/conf/"+Dev+"/forwarding"] = b.Files["/proc/sys/net/ipv4/ip_forward"]
 			}
@@ -241,6 +289,9 @@ func (b *board) ReadFile(p string) ([]byte, error) {
 	if p == "/proc/uptime" {
 		return []byte(fmt.Sprintf("%.2f 1.00\n", b.clock)), nil
 	}
+	if p == stateFile {
+		b.looks++
+	}
 	return b.Fake.ReadFile(p)
 }
 
@@ -287,12 +338,17 @@ func (b *board) query(argv []string) (string, bool) {
 
 func (b *board) exec(argv []string) error {
 	line := strings.Join(argv, " ")
+	if strings.HasPrefix(line, "systemctl stop ") && strings.Contains(line, unitDHCP) {
+		b.dhcp = ""
+	}
 	switch {
 	case strings.HasPrefix(line, "ln -s "):
 		b.links[argv[3]] = argv[2]
 		if path.Dir(argv[3]) == gadgetConf {
 			b.order = append(b.order, path.Base(argv[3]))
 		}
+	case line == "systemctl restart "+unitDHCP:
+		b.dhcp = string(b.Files[dnsmasqConf])
 	case strings.HasPrefix(line, "nft -f "):
 		b.guard = string(b.Files[argv[2]])
 	case line == "systemctl start "+unitWatch, line == "systemctl start --no-block "+unitWatch:

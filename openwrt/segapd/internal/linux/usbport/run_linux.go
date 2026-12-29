@@ -152,11 +152,15 @@ func (p *Port) watch() error {
 	// The sign of life also comes while a command runs: a change takes some seconds.
 	p.Sys = system.Beating{System: p.Sys, Beat: func() { notify("WATCHDOG=1") }}
 	w := &watcher{p: p}
+	var alive time.Time
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
-		notify("WATCHDOG=1")
-		w.step()
+		if now := time.Now(); now.Sub(alive) >= 5*time.Second {
+			notify("WATCHDOG=1")
+			alive = now
+		}
+		w.tick()
 		select {
 		case <-stop:
 			return nil
@@ -223,13 +227,13 @@ func (p *Port) runConsole() error {
 	if err := termios(syscall.TCGETS, &old); err != nil {
 		return fmt.Errorf("the console needs a terminal: %w", err)
 	}
+	// The unit leaves the terminal as the last program had it, which may have been killed.
+	old.Cflag = old.Cflag&^(syscall.CSIZE|syscall.PARENB) | syscall.CS8 | syscall.CREAD | syscall.CLOCAL
 	raw := old
-	raw.Iflag &^= syscall.IGNBRK | syscall.BRKINT | syscall.PARMRK | syscall.ISTRIP | syscall.INLCR | syscall.IGNCR | syscall.ICRNL |
-		syscall.IXON | syscall.IXOFF
-	raw.Oflag &^= syscall.OPOST
-	raw.Lflag &^= syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.ISIG | syscall.IEXTEN
-	raw.Cflag &^= syscall.CSIZE | syscall.PARENB
-	raw.Cflag |= syscall.CS8 | syscall.CREAD | syscall.CLOCAL
+	raw.Iflag, raw.Oflag, raw.Lflag = 0, 0, 0
+	old.Iflag = syscall.ICRNL | syscall.IXON
+	old.Oflag = syscall.OPOST | syscall.ONLCR
+	old.Lflag = syscall.ISIG | syscall.ICANON | syscall.IEXTEN | syscall.ECHO | syscall.ECHOE | syscall.ECHOK
 	raw.Cc[syscall.VMIN], raw.Cc[syscall.VTIME] = 1, 0
 	if err := termios(syscall.TCSETS, &raw); err != nil {
 		return err

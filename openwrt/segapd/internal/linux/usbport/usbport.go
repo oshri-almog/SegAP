@@ -71,11 +71,15 @@ type LanConfig struct {
 	OfferGateway bool     `json:"offerGateway"`
 	Internet     bool     `json:"internet"`
 	HomeNetwork  bool     `json:"homeNetwork"`
-	CanReach     []string `json:"canReach"` // ids of SegAP networks
+	HomeRoute    bool     `json:"homeRoute"` // without internet: tell the connected device the way to the home network
+	CanReach     []string `json:"canReach"`  // ids of SegAP networks
 }
 
 // gateway: the board offers itself as the way to the internet.
 func (l LanConfig) gateway() bool { return l.OfferGateway && l.Internet }
+
+// routes: it gives routes to single networks instead.
+func (l LanConfig) routes() bool { return l.OfferGateway && !l.Internet }
 
 // WanConfig is the role wan.
 type WanConfig struct {
@@ -254,6 +258,9 @@ func (c Config) needsConfirm(n Config) bool {
 			r.Manage = false // SSH always is open there
 		case Lan:
 			r.Lan = LanConfig{IP: x.Lan.IP, OfferGateway: x.Lan.gateway()}
+			if x.Lan.routes() { // a route that is taken back needs a re-plug
+				r.Lan.HomeRoute, r.Lan.CanReach = x.Lan.HomeNetwork && x.Lan.HomeRoute, x.Lan.CanReach
+			}
 		case Wan:
 			r.Wan = x.Wan.inForce()
 		}

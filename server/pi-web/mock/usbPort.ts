@@ -36,7 +36,7 @@ const UNSUPPORTED: Partial<Record<Board, { reason: string; hint: string }>> = {
 
 export const usbPortConfig = (role: UsbRole = "off"): UsbPortConfig => ({
   role,
-  lan: { ip: "", offerGateway: true, internet: true, homeNetwork: true, canReach: [] },
+  lan: { ip: "", offerGateway: true, internet: true, homeNetwork: true, homeRoute: false, canReach: [] },
   wan: { dhcp: true, ip: "", prefix: 24, gateway: "", dns1: "", dns2: "", prefer: "last" },
   manage: true,
   hostMaySwitch: true,

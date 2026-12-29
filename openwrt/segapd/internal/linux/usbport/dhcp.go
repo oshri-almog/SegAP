@@ -24,10 +24,20 @@ const (
 
 var dnsmasqPaths = []string{"/usr/sbin/dnsmasq", "/sbin/dnsmasq"}
 
+const (
+	// leaseMinutes is the lease in lan while the board passes traffic on. A connected device asks again after half of it,
+	// and only then learns that there is no gateway and no DNS server any more.
+	leaseMinutes = 5
+	// windowsMetric is what Windows adds to the gateway's metric. It gives this port the same metric as a gigabit cable, and
+	// then divides its connections between the two. It also keeps a gateway that isn't offered any more until the next
+	// re-plug: behind its own one that does no harm.
+	windowsMetric = 5000
+)
+
 // dnsmasqText is the port's own dnsmasq. In lan it gives the gateway and answers DNS only while the board really passes
-// the traffic on: a computer that took a dead gateway could lose the internet it has. Until then the lease is short, so
-// that the connected device asks again soon and learns of the way. With "Internet" switched off it gets routes to the
-// networks it may reach instead, and keeps its own gateway and DNS.
+// the traffic on: a computer that took a dead gateway could lose the internet it has. Until then the lease is even
+// shorter, so that the connected device learns of the way soon. With "Internet" switched off it gets routes to networks it
+// may reach instead, and keeps its own gateway and DNS.
 func dnsmasqText(st *State) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
@@ -38,9 +48,7 @@ func dnsmasqText(st *State) string {
 		first, last, lease = net+strconv.Itoa(dhcpFirst), net+strconv.Itoa(dhcpLast), "2m"
 	}
 	if st.Onward {
-		if lease = "120m"; !st.Config.Lan.Internet {
-			lease = "10m" // the routes can change without a re-plug
-		}
+		lease = strconv.Itoa(leaseMinutes) + "m"
 		line("port=%d", dnsPort)
 		line("resolv-file=/etc/resolv.conf")
 		line("no-hosts")
@@ -61,6 +69,7 @@ func dnsmasqText(st *State) string {
 	line("dhcp-range=%s,%s,%s,%s", first, last, mask, lease)
 	if st.Onward && st.Config.Lan.gateway() {
 		line("dhcp-option=3,%s", st.Address)
+		line("dhcp-option=vendor:MSFT,3,%di", windowsMetric)
 	} else {
 		line("dhcp-option=3") // none: the host keeps its own way to the internet
 	}

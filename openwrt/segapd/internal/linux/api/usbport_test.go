@@ -40,7 +40,7 @@ func TestUsbPort(t *testing.T) {
 	}
 	out, err := call("usb_port_get", "{}")
 	const want = `{"supported":true,"reason":"","hint":"","config":{"role":"off","lan":{"ip":"","offerGateway":true,"internet":true,` +
-		`"homeNetwork":true,"canReach":[]},"wan":{"dhcp":true,"ip":"","prefix":24,"gateway":"","dns1":"","dns2":"","prefer":"last"},` +
+		`"homeNetwork":true,"homeRoute":false,"canReach":[]},"wan":{"dhcp":true,"ip":"","prefix":24,"gateway":"","dns1":"","dns2":"","prefer":"last"},` +
 		`"manage":true,"hostMaySwitch":true},"state":{"role":"off","address":"","prefix":0,"hostName":"","hostAddress":"","link":"never",` +
 		`"sshOnly":false,"internet":"none","notice":"The USB port is not running."},"pending":null}`
 	if err != nil || out != want {

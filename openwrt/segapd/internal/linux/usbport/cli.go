@@ -118,6 +118,7 @@ func (p *Port) cliSet(arg string) error {
 		c = base
 		c.Role = arg
 	}
+	now := p.Get().State.Address
 	pd, err := p.Set(c, ByUser)
 	if err != nil {
 		return err
@@ -129,13 +130,20 @@ func (p *Port) cliSet(arg string) error {
 		}
 		return nil
 	}
-	in := p.Info(pd)
-	fmt.Printf("The USB port changes from %s to %s in 2 seconds.\n", roleName(in.From), roleName(in.To))
-	if in.NewAddress != "" {
-		fmt.Printf("Its new address: %s\n", in.NewAddress)
-	}
-	fmt.Printf("Keep it within %d seconds: segapd usbport keep. Else it goes back by itself.\n", in.SecondsLeft)
+	fmt.Print(p.Info(pd).text(now))
 	return nil
+}
+
+// text says what is going to happen; now is the port's address before it.
+func (in *PendingInfo) text(now string) string {
+	s := fmt.Sprintf("The USB port changes from %s to %s in 2 seconds.\n", roleName(in.From), roleName(in.To))
+	if in.From == in.To {
+		s = fmt.Sprintf("The USB port stays %s and gets the new settings in 2 seconds.\n", roleName(in.To))
+	}
+	if in.NewAddress != "" && in.NewAddress != now {
+		s += fmt.Sprintf("Its new address: %s\n", in.NewAddress)
+	}
+	return s + fmt.Sprintf("Keep it within %d seconds: segapd usbport keep. Else it goes back by itself.\n", in.SecondsLeft)
 }
 
 func (s *Status) text() string {

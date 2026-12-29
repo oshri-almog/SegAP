@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -158,5 +159,19 @@ func TestTheConsoleIsSilentUntilAsked(t *testing.T) {
 	}
 	if out := b.talk(strings.Repeat("x", 20000) + "\nstatus\n"); !strings.HasPrefix(out, "ERR ") || !strings.Contains(out, `"usb"`) {
 		t.Errorf("after a long line: %.80q", out)
+	}
+}
+
+// systemd's reset of a terminal writes control codes: the test on a real board found them in front of the next answer.
+func TestSystemdIsSilentToo(t *testing.T) {
+	const dir = "../../../../package/linux/usbport/files/usr/lib/systemd/system/"
+	for _, u := range []string{unitConsole, unitLogin} {
+		data, err := os.ReadFile(dir + u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := string(data); !strings.Contains(s, "\nTTYReset=no\n") {
+			t.Errorf("%s:\n%s", u, s)
+		}
 	}
 }

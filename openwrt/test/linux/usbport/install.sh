@@ -112,7 +112,8 @@ remove)
 	fi
 	list | while read -r f; do rm -f "$f"; done
 	rm -f /etc/segap/usbport.json /etc/segap/usbport.prev.json /etc/segap/usbport-id.json
-	rmdir /usr/lib/segap /etc/segap 2>/dev/null || true
+	rm -rf /run/segap/usbport
+	rmdir /usr/lib/segap /etc/segap /run/segap 2>/dev/null || true
 	[ ! -e "$RULES.off" ] || mv "$RULES.off" "$RULES"
 	udevadm control --reload
 	systemctl daemon-reload

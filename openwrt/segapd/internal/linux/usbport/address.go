@@ -119,7 +119,9 @@ func (p *Port) segap() *config.Config {
 }
 
 // ways are the networks the device on the cable may reach while it gets no internet from the board: it needs a route to
-// each, because it is offered no gateway. The home network is what the board has on its ways to the internet.
+// each, because it is offered no gateway. The home network is what the board has on its ways to the internet; its route is
+// a setting of its own, because a computer can be in that network itself. It would then reach its own router and DNS server
+// through the board, and the board can't see that.
 func (p *Port) ways(c LanConfig, used []network) ([]string, error) {
 	var out []string
 	add := func(ip uint32, prefix int) {
@@ -130,7 +132,7 @@ func (p *Port) ways(c LanConfig, used []network) ([]string, error) {
 	if !c.OfferGateway {
 		return nil, nil // the host is to keep its ways as they are
 	}
-	if c.HomeNetwork {
+	if c.HomeNetwork && c.HomeRoute {
 		routes, err := p.routes()
 		if err != nil {
 			return nil, err

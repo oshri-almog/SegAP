@@ -317,18 +317,22 @@ func TestWhatWaitsForKeep(t *testing.T) {
 		now, next Config
 		keep      bool
 	}{
-		"another role":             {with(Lan), with(Wan), true},
-		"the switches in LAN":      {with(Lan), with(Lan, func(c *Config) { c.Lan.HomeNetwork, c.Lan.CanReach, c.HostMaySwitch = false, []string{"g1"}, false }), false},
-		"internet in LAN":          {with(Lan), with(Lan, func(c *Config) { c.Lan.Internet = false }), true},
-		"no gateway in either way": {with(Lan, func(c *Config) { c.Lan.OfferGateway = false }), with(Lan, func(c *Config) { c.Lan.Internet, c.Lan.OfferGateway = false, false }), false},
-		"the address in LAN":       {with(Lan), with(Lan, func(c *Config) { c.Lan.IP = "192.168.50.1" }), true},
-		"the gateway in LAN":       {with(Lan), with(Lan, func(c *Config) { c.Lan.OfferGateway = false }), true},
-		"management in LAN":        {with(Lan), with(Lan, func(c *Config) { c.Manage = false }), true},
-		"management in Off":        {with(Off), with(Off, func(c *Config) { c.Manage = false }), false},
-		"the priority in WAN":      {with(Wan), with(Wan, func(c *Config) { c.Wan.Prefer = "first" }), true},
-		"DHCP in WAN":              {fixed, with(Wan), true},
-		"the address in WAN":       {fixed, but(fixed, func(c *Config) { c.Wan.IP = "10.48.1.3" }), true},
-		"DNS in WAN":               {fixed, but(fixed, func(c *Config) { c.Wan.DNS1 = "1.1.1.1" }), true},
+		"another role":                {with(Lan), with(Wan), true},
+		"the switches in LAN":         {with(Lan), with(Lan, func(c *Config) { c.Lan.HomeNetwork, c.Lan.CanReach, c.HostMaySwitch = false, []string{"g1"}, false }), false},
+		"the way to the home network": {with(Lan, func(c *Config) { c.Lan.Internet = false }), with(Lan, func(c *Config) { c.Lan.Internet, c.Lan.HomeRoute = false, true }), true},
+		"that way with internet":      {with(Lan), with(Lan, func(c *Config) { c.Lan.HomeRoute = true }), false},
+		"a network without internet":  {with(Lan, func(c *Config) { c.Lan.Internet = false }), with(Lan, func(c *Config) { c.Lan.Internet, c.Lan.CanReach = false, []string{"g1"} }), true},
+		"an address without a route":  {with(Lan, func(c *Config) { c.Lan.Internet = false }), with(Lan, func(c *Config) { c.Lan.Internet, c.Lan.HomeNetwork = false, false }), false},
+		"internet in LAN":             {with(Lan), with(Lan, func(c *Config) { c.Lan.Internet = false }), true},
+		"no gateway in either way":    {with(Lan, func(c *Config) { c.Lan.OfferGateway = false }), with(Lan, func(c *Config) { c.Lan.Internet, c.Lan.OfferGateway = false, false }), false},
+		"the address in LAN":          {with(Lan), with(Lan, func(c *Config) { c.Lan.IP = "192.168.50.1" }), true},
+		"the gateway in LAN":          {with(Lan), with(Lan, func(c *Config) { c.Lan.OfferGateway = false }), true},
+		"management in LAN":           {with(Lan), with(Lan, func(c *Config) { c.Manage = false }), true},
+		"management in Off":           {with(Off), with(Off, func(c *Config) { c.Manage = false }), false},
+		"the priority in WAN":         {with(Wan), with(Wan, func(c *Config) { c.Wan.Prefer = "first" }), true},
+		"DHCP in WAN":                 {fixed, with(Wan), true},
+		"the address in WAN":          {fixed, but(fixed, func(c *Config) { c.Wan.IP = "10.48.1.3" }), true},
+		"DNS in WAN":                  {fixed, but(fixed, func(c *Config) { c.Wan.DNS1 = "1.1.1.1" }), true},
 		"what DHCP leaves unused": {with(Wan), with(Wan, func(c *Config) {
 			c.Wan.IP, c.Wan.Prefix, c.Wan.Gateway, c.Wan.DNS1, c.Wan.DNS2 = "10.48.1.3", 28, "10.48.1.4", "1.1.1.1", "8.8.8.8"
 		}), false},
@@ -402,23 +406,50 @@ func TestInternetOffTakesTheGatewayBack(t *testing.T) {
 	b.run(5)
 	b.must(b.p.Keep())
 	if b.plugs != 2 || !strings.Contains(conf(), "dhcp-option=3\n") || !strings.Contains(conf(), "dhcp-option=6\n") ||
-		!strings.Contains(conf(), "dhcp-option=121,192.0.2.0/24,192.168.198.1\n") || !strings.Contains(conf(), ",10m\n") {
-		t.Errorf("%d plugs, the host would lose its own internet or not find the home network:\n%s", b.plugs, conf())
+		strings.Contains(conf(), "=121") || strings.Contains(conf(), "MSFT") || !strings.Contains(conf(), ",5m\n") {
+		t.Errorf("%d plugs, the host would lose its own internet or its own home network:\n%s", b.plugs, conf())
 	}
-	// The home network is another one now.
+	closed.Lan.HomeRoute = true
+	if pd, err := b.p.Set(closed, ByUser); err != nil || pd == nil {
+		t.Error(pd, err)
+	}
+	b.run(5)
+	b.must(b.p.Keep())
+	if b.plugs != 2 || !strings.Contains(conf(), "dhcp-option=121,192.0.2.0/24,192.168.198.1\n") {
+		t.Errorf("%d plugs, no way to the home network:\n%s", b.plugs, conf())
+	}
+	// The home network is another one now. Windows would keep the route to the old one.
 	b.addrs = `[{"ifname":"eth0","addr_info":[{"local":"198.51.100.10","prefixlen":24}]}]`
 	b.routes = `[{"dst":"default","gateway":"198.51.100.1","dev":"eth0"},{"dst":"198.51.100.0/24","dev":"eth0"}]`
 	b.w.net = true
 	b.run(20)
-	if b.plugs != 2 || !strings.Contains(conf(), "dhcp-option=121,198.51.100.0/24,192.168.198.1\n") {
+	if b.plugs != 3 || !strings.Contains(conf(), "dhcp-option=121,198.51.100.0/24,192.168.198.1\n") {
 		t.Errorf("%d plugs\n%s", b.plugs, conf())
 	}
 	closed.Lan.HomeNetwork = false
-	if pd, err := b.p.Set(closed, ByUser); err != nil || pd != nil {
+	if pd, err := b.p.Set(closed, ByUser); err != nil || pd == nil {
 		t.Error(pd, err)
 	}
-	if strings.Contains(conf(), "=121") {
+	b.run(5)
+	if b.plugs != 4 || strings.Contains(conf(), "=121") {
 		t.Errorf("a route to a closed network:\n%s", conf())
+	}
+}
+
+func TestWhatTheCommandSays(t *testing.T) {
+	for _, x := range []struct {
+		in         PendingInfo
+		now, first string
+		address    bool
+	}{
+		{PendingInfo{From: Off, To: Lan, NewAddress: "192.168.198.1"}, "10.55.0.1", "The USB port changes from Off to LAN in 2 seconds.", true},
+		{PendingInfo{From: Lan, To: Lan, NewAddress: "192.168.198.1"}, "192.168.198.1", "The USB port stays LAN and gets the new settings in 2 seconds.", false},
+		{PendingInfo{From: Lan, To: Lan, NewAddress: "192.168.50.1"}, "192.168.198.1", "The USB port stays LAN and gets the new settings in 2 seconds.", true},
+		{PendingInfo{From: Lan, To: Wan}, "192.168.198.1", "The USB port changes from LAN to WAN in 2 seconds.", false},
+	} {
+		if s := x.in.text(x.now); !strings.HasPrefix(s, x.first+"\n") || strings.Contains(s, "Its new address: "+x.in.NewAddress+"\n") != x.address {
+			t.Errorf("%+v: %s", x.in, s)
+		}
 	}
 }
 

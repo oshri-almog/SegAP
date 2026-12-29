@@ -13,7 +13,8 @@ RestartSec=2
 StandardInput=tty
 StandardOutput=tty
 TTYPath=/dev/ttyGS0
-TTYReset=yes
+# As in segap-usbport-console.service.
+TTYReset=no
 TTYVHangup=yes
 UtmpIdentifier=ttyGS0
 KillMode=process

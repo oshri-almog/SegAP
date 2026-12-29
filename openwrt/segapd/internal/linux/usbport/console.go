@@ -186,7 +186,7 @@ func (p *Port) consoleConfig() obj {
 	return obj{
 		"usb": obj{"mode": c.Role, "offer_gateway": c.Lan.OfferGateway, "wan_admin": c.Manage,
 			"lan": obj{"ip": ip, "mask": "255.255.255.0", "dhcp": true, "dhcp_start": net + fmt.Sprint(dhcpFirst),
-				"dhcp_end": net + fmt.Sprint(dhcpLast), "lease_min": 120, "nat": true}},
+				"dhcp_end": net + fmt.Sprint(dhcpLast), "lease_min": leaseMinutes, "nat": true}},
 		"wan": obj{"ifs": obj{"usb": obj{"dhcp": w.DHCP, "ip": w.IP, "mask": config.FormatIPv4(config.Mask(w.Prefix)), "gw": w.Gateway,
 			"dns1": w.DNS1, "dns2": w.DNS2}}},
 	}
@@ -252,7 +252,7 @@ func (p *Port) consoleSet(data []byte) (string, error) {
 			// The rest is fixed here. A program that sends the whole block back must not be refused for it.
 			net := c.Lan.IP[:strings.LastIndexByte(c.Lan.IP, '.')+1]
 			if l.Mask != nil && *l.Mask != "255.255.255.0" || l.DHCP != nil && !*l.DHCP || l.NAT != nil && !*l.NAT ||
-				l.Lease != nil && *l.Lease != 120 || l.Start != nil && *l.Start != net+fmt.Sprint(dhcpFirst) ||
+				l.Lease != nil && *l.Lease != leaseMinutes || l.Start != nil && *l.Start != net+fmt.Sprint(dhcpFirst) ||
 				l.End != nil && *l.End != net+fmt.Sprint(dhcpLast) {
 				return "", fmt.Errorf("usb.lan is always a /24 with addresses .%d to .%d by DHCP on this board", dhcpFirst, dhcpLast)
 			}

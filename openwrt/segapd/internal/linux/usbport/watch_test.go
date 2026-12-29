@@ -32,14 +32,14 @@ func TestNothingGoesOnWithoutTheTable(t *testing.T) {
 		t.Error("the kernel would pass on what comes from the cable")
 	}
 	b.Files[file] = []byte("1\n") // somebody switches it on for all
-	b.run(2)
+	b.run(6)
 	if readTrim(b, file) != "0" {
 		t.Error("it stays on")
 	}
 	// The way out in the role wan needs it for the answers.
 	b.Files[File] = []byte(`{"role":"wan"}`)
 	b.must(b.p.bringStored())
-	b.run(2)
+	b.run(6)
 	if readTrim(b, file) != "1" {
 		t.Error("SegAP's networks get no answers")
 	}
@@ -59,7 +59,7 @@ func TestSegapStartsAndStops(t *testing.T) {
 	b.onward, b.w.nft = true, true
 	b.run(1)
 	if !strings.Contains(conf(), "port=10054\n") || !strings.Contains(conf(), "dhcp-option=3,192.168.198.1\n") ||
-		!strings.Contains(conf(), "dhcp-option=6,192.168.198.1\n") || !strings.Contains(conf(), ",120m\n") {
+		!strings.Contains(conf(), "dhcp-option=6,192.168.198.1\n") || !strings.Contains(conf(), ",5m\n") {
 		t.Errorf("no gateway:\n%s", conf())
 	}
 	if !strings.Contains(b.guard, "redirect to :10054") || b.p.Get().State.Internet != "on" {
@@ -82,6 +82,93 @@ func TestSegapStartsAndStops(t *testing.T) {
 	if !strings.Contains(conf(), "port=0\n") {
 		t.Error("still a gateway")
 	}
+}
+
+// The computer on the cable has internet and a home network of its own, the board's.
+func TestAComputerWithItsOwnInternet(t *testing.T) {
+	b := newBoard(t)
+	b.pc = &pc{}
+	b.Files[File] = []byte(`{"role":"lan"}`)
+	b.must(b.p.Up())
+	b.run(10)
+	if b.pc.gateway != "" || b.pc.dns != "" {
+		t.Errorf("%+v", b.pc)
+	}
+	b.onward, b.w.nft = true, true
+	b.run(65)
+	if b.pc.gateway != "192.168.198.1" || b.pc.dns != "192.168.198.1" {
+		t.Errorf("no internet for a computer without its own: %+v", b.pc)
+	}
+	if b.pc.metric < 1000 {
+		t.Errorf("Windows would send half of its connections through the board: %+v", b.pc)
+	}
+	// SegAP stops. Nothing re-plugs the port, which would end somebody's SSH, so the computer has to ask by itself, and soon.
+	b.onward, b.w.nft = false, true
+	b.run(215)
+	if b.pc.gateway != "" && b.pc.metric < 1000 || b.pc.dns != "" || b.plugs != 1 {
+		t.Errorf("a dead gateway or DNS server: %+v, %d plugs", b.pc, b.plugs)
+	}
+
+	// "Internet" off: its own router and DNS server must not be behind the board.
+	b.onward, b.w.nft = true, true
+	b.run(65)
+	closed := with(Lan, func(c *Config) { c.Lan.Internet = false })
+	_, err := b.p.Set(closed, ByUser)
+	b.must(err)
+	b.run(10)
+	b.must(b.p.Keep())
+	if b.pc.gateway != "" || b.pc.ways != nil {
+		t.Errorf("%+v", b.pc)
+	}
+	// Somebody whose computer is elsewhere switches the route on. A new one needs no re-plug.
+	closed.Lan.HomeRoute = true
+	_, err = b.p.Set(closed, ByUser)
+	b.must(err)
+	plugs := b.plugs
+	b.run(10)
+	b.must(b.p.Keep())
+	b.run(145)
+	if len(b.pc.ways) != 1 || b.pc.ways[0] != "192.0.2.0/24" || b.plugs != plugs {
+		t.Errorf("%+v, %d plugs", b.pc, b.plugs-plugs)
+	}
+	// It ends with SegAP, but not with a restart of it.
+	b.onward, b.w.nft = false, true
+	b.run(40)
+	b.onward, b.w.nft = true, true
+	b.run(40)
+	if b.pc.ways == nil || b.plugs != plugs {
+		t.Errorf("%+v, %d plugs", b.pc, b.plugs-plugs)
+	}
+	b.onward, b.w.nft = false, true
+	b.run(80)
+	if b.pc.ways != nil || b.plugs != plugs+1 {
+		t.Errorf("a route to nowhere: %+v, %d plugs", b.pc, b.plugs-plugs)
+	}
+	b.run(300)
+	if b.plugs != plugs+1 {
+		t.Errorf("%d plugs", b.plugs-plugs)
+	}
+	b.onward, b.w.nft = true, true
+	b.run(65)
+	if b.pc.ways == nil {
+		t.Error("the route doesn't come back")
+	}
+}
+
+func TestTheWatcherRests(t *testing.T) {
+	b := newBoard(t)
+	b.must(b.p.Up())
+	b.run(10)
+	b.looks = 0
+	b.run(300)
+	if b.looks > 100 {
+		t.Errorf("%d looks in 5 minutes without anything to do", b.looks)
+	}
+	// But a change is made when it was announced for.
+	_, err := b.p.Set(with(Lan), ByUser)
+	b.must(err)
+	b.run(4)
+	b.role(Lan, "192.168.198.1")
 }
 
 func TestTheUplinkGetsTheSameNetwork(t *testing.T) {
@@ -150,11 +237,9 @@ func TestADeadGatewayLosesTheRoute(t *testing.T) {
 		t.Error("the route stays away")
 	}
 	// Another host.
-	b.Files[sysNet+"/"+Dev+"/carrier"] = []byte("0\n")
-	b.run(2)
 	b.Reset()
-	b.Files[sysNet+"/"+Dev+"/carrier"] = []byte("1\n")
-	b.run(2)
+	b.Files[sysNet+"/"+Dev+"/carrier_up_count"] = []byte("1\n") // the link was away for less than the watcher's look
+	b.run(6)
 	if !b.HasCall("systemctl restart " + unitClient) {
 		t.Error("it keeps the old host's address")
 	}

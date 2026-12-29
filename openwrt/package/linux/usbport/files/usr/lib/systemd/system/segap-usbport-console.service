@@ -1,5 +1,5 @@
-# The console on the USB port, in every role and without the SegAP service. Settings as in serial-getty@.service: "login"
-# turns this program into agetty.
+# The console on the USB port, in every role and without the SegAP service. Settings as in serial-getty@.service except
+# for the reset: "login" turns this program into agetty.
 [Unit]
 Description=SegAP console on the USB port
 BindsTo=dev-ttyGS0.device
@@ -19,7 +19,9 @@ StandardInput=tty
 StandardOutput=tty
 StandardError=journal
 TTYPath=/dev/ttyGS0
-TTYReset=yes
+# A reset by systemd (257) writes control codes, which the other end would find in front of an answer, and asks the terminal
+# for its size. The program and agetty set the terminal up themselves.
+TTYReset=no
 TTYVHangup=yes
 UtmpIdentifier=ttyGS0
 KillMode=process

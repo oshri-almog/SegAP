@@ -16,6 +16,8 @@ export interface UsbPortConfig {
     offerGateway: boolean;
     internet: boolean;
     homeNetwork: boolean;
+    /** Tell the device the way to the home network while it gets no internet, and so no gateway, from the board. */
+    homeRoute: boolean;
     /** Ids of the SegAP networks. */
     canReach: string[];
   };
@@ -107,7 +109,12 @@ export function needsKeep(now: UsbPortConfig, next: UsbPortConfig): boolean {
   const reach = ({ role, lan, wan, manage }: UsbPortConfig) => {
     if (role === "off") return { role };
     // the connected device learns of a gateway, or that there is none, only when the port is plugged in again
-    if (role === "lan") return { role, manage, ip: lan.ip, gateway: lan.offerGateway && lan.internet };
+    if (role === "lan") {
+      const gateway = lan.offerGateway && lan.internet;
+      // the same goes for the routes it gets instead of a gateway
+      const routes = lan.offerGateway && !lan.internet ? { home: lan.homeNetwork && lan.homeRoute, networks: lan.canReach } : null;
+      return { role, manage, ip: lan.ip, gateway, routes };
+    }
     // the DNS servers count only with a fixed address
     return { role, manage, ...(wan.dhcp ? { dhcp: true, prefer: wan.prefer } : wan) };
   };
@@ -148,14 +155,17 @@ export function fieldProblems(c: UsbPortConfig, networks: Network[] | null): Par
   }
   if (c.role !== "wan" || c.wan.dhcp) return p;
   const { ip: address, prefix, gateway } = c.wan;
-  const goodPrefix = Number.isInteger(prefix) && prefix >= 8 && prefix <= 30;
-  if (!goodPrefix) p["wan.prefix"] = "8 to 30";
+  const goodPrefix = Number.isInteger(prefix) && prefix >= 16 && prefix <= 30;
+  if (!goodPrefix) p["wan.prefix"] = "16 to 30";
   const ip = parseIpv4(address);
   const gw = parseIpv4(gateway);
   const reserved = (x: number) => x >>> 24 === 0 || x >>> 24 === 127 || x >>> 28 >= 14;
+  // a public network on the cable would take over the board's own way to it (segapd: checkWan)
+  const local = (x: number) => isPrivate(x) || x >>> 22 === 0x191 || x >>> 16 === 0xa9fe;
   const edge = (x: number) => x === networkOf(x, prefix) || x === broadcastOf(x, prefix);
   if (ip === null) p["wan.ip"] = "Not a valid IPv4 address";
   else if (reserved(ip)) p["wan.ip"] = "A device can't use this address";
+  else if (!local(ip)) p["wan.ip"] = "Use a private address (10.x, 172.16-31.x, 192.168.x)";
   else if (goodPrefix && edge(ip)) p["wan.ip"] = "That is the network or broadcast address";
   if (gw === null) p["wan.gateway"] = "Not a valid IPv4 address";
   else if (reserved(gw)) p["wan.gateway"] = "A device can't use this address";

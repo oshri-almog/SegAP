@@ -16,6 +16,7 @@ type watcher struct {
 	nft bool // the firewall changed
 	net bool // an address or a route changed
 
+	next     float64 // when to look again without a reason
 	check    float64 // when to look at the firewall without being told
 	settle   float64 // when to look at the networks after a change (0: not planned)
 	retry    float64 // when to try again to bring the port up
@@ -27,11 +28,12 @@ type watcher struct {
 	rx       string
 	heard    float64
 	poked    float64
-	carrier  string
+	carrier  string // how often the link has come up
 	reported string
 }
 
 const (
+	lookEvery    = 5.0
 	checkEvery   = 30.0
 	settleAfter  = 3.0
 	retryEvery   = 10.0
@@ -41,7 +43,20 @@ const (
 	pokeEvery    = 30.0
 )
 
-// step looks once; the loop calls it every second and after each event.
+// tick is every second and after each event. While no change waits and nothing was reported it looks only now and then: a
+// small board has better things to do.
+func (w *watcher) tick() {
+	now := w.p.uptime()
+	if !w.nft && !w.net && now < w.next && (w.settle == 0 || now < w.settle) {
+		if _, err := w.p.Sys.ReadFile(pendingFile); err != nil {
+			return
+		}
+	}
+	w.next = now + lookEvery
+	w.step()
+}
+
+// step looks once.
 func (w *watcher) step() {
 	p := w.p
 	unlock, err := p.Lock(0)
@@ -291,6 +306,12 @@ func (w *watcher) firewall(st *State, now float64) {
 	w.stopped = 0
 	next := *st
 	next.Onward = on
+	if takesBack(st, &next) {
+		err := p.bring(st.Config)
+		w.reset()
+		w.report(err)
+		return
+	}
 	if err := errors.Join(p.loadGuard(&next), p.startServer(&next)); err != nil {
 		p.warn(err)
 		return
@@ -320,6 +341,9 @@ func (w *watcher) networks(st *State, now float64) {
 		return
 	}
 	next, err := p.plan(st.Config, id, st)
+	if err == nil && next.Role == Lan {
+		next.Onward = st.Onward // that is for firewall to say, which waits longer
+	}
 	switch {
 	case err != nil:
 		p.warn(err)
@@ -366,8 +390,8 @@ func (w *watcher) wanNetwork(st *State) {
 // out, and with "USB first" a dead route would cut off the board's other connection.
 func (w *watcher) uplink(st *State, now float64) {
 	p := w.p
-	carrier := readTrim(p.Sys, sysNet+"/"+Dev+"/carrier")
-	if carrier == "1" && w.carrier == "0" && st.Config.Wan.DHCP {
+	carrier := readTrim(p.Sys, sysNet+"/"+Dev+"/carrier_up_count") // the link itself can be down for a moment only
+	if carrier != w.carrier && w.carrier != "" && st.Config.Wan.DHCP {
 		// Perhaps another host.
 		p.warn(p.Sys.Exec("systemctl", "restart", unitClient))
 	}

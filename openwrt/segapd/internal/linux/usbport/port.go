@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -142,7 +143,12 @@ func sameLink(a, b *State) bool {
 		return a.Config.Wan.inForce() == b.Config.Wan.inForce()
 	}
 	return a.Address == b.Address && a.Prefix == b.Prefix &&
-		(a.Role != Lan || a.Config.Lan.gateway() == b.Config.Lan.gateway()) // the host asks anew after a re-plug
+		(a.Role != Lan || a.Config.Lan.gateway() == b.Config.Lan.gateway() && !takesBack(a, b)) // the host asks anew after a re-plug
+}
+
+// takesBack: a route that the host got is not there any more in b. Windows never drops one that it isn't told of again.
+func takesBack(a, b *State) bool {
+	return a.Onward && slices.ContainsFunc(a.Ways, func(w string) bool { return !b.Onward || !has(b.Ways, w) })
 }
 
 // bring puts the port into the role of c. The guard is loaded before the new device is on the cable.

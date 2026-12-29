@@ -259,6 +259,26 @@ describe("the USB port card", { timeout: 60_000 }, () => {
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
   });
 
+  it("offers the way to the home network only to a device without a gateway from the board", async () => {
+    const way = "Tell it the way to the home network";
+    const lan = usbPortConfig("lan");
+    show({ config: lan });
+    await screen.findByText("192.168.201.1/24");
+    expect(screen.queryByRole("switch", { name: way })).toBeNull();
+    flip("Internet access");
+    expect(screen.getByRole("switch", { name: way })).toHaveProperty("checked", false);
+    flip("May reach the home network");
+    expect(screen.queryByRole("switch", { name: way })).toBeNull();
+    cleanup();
+    show({ config: { ...lan, lan: { ...lan.lan, internet: false } } });
+    await screen.findByText("192.168.201.1/24");
+    flip(way);
+    await press("Apply");
+    await keep();
+    expect(await screen.findByText("The change is kept.")).toBeTruthy();
+    expect(port.stored().lan.homeRoute).toBe(true);
+  });
+
   it("waits with Keep until the port is plugged in again", async () => {
     show();
     await choose(LAN);

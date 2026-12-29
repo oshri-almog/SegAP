@@ -56,13 +56,15 @@ sh install.sh keep
 |---|---|---|
 | Off | – | The computer gets 10.55.0.x without a gateway; SSH to 10.55.0.1; console: `status`, `login`; its own internet is unchanged |
 | LAN | `segapd usbport set lan`, then `segapd usbport keep` | 192.168.N.x without a gateway; SSH to 192.168.N.1 |
-| Internet in LAN | `sh internet.sh on 10` | Within a minute the computer has a gateway and DNS and gets out through the board; it ends after 10 minutes by itself |
-| Internet off in LAN | `segapd usbport set '{"lan":{"internet":false}}'`, then `segapd usbport keep`, while `internet.sh` is on | The computer has no gateway from the board, keeps its own internet, and has a route to the board's home network |
+| Internet in LAN | `sh internet.sh on 10` | Within a minute the computer has a gateway and DNS and gets out through the board; Windows with its own internet goes on using that (`route print`: the board's gateway has the metric 5025). It ends after 10 minutes by itself |
+| It ends | `sh internet.sh off` | Within 4 minutes, and without a re-plug, the computer has no DNS server from the board any more. Windows keeps the gateway until the next re-plug, with a metric of 5025: behind its own |
+| Internet off in LAN | `segapd usbport set '{"lan":{"internet":false}}'`, then `segapd usbport keep`, while `internet.sh` is on | The computer has no gateway from the board and no route to the board's home network, and keeps its own internet |
+| Way to the home network | as above, then `segapd usbport set '{"lan":{"homeRoute":true}}'` and `keep`; **not with a computer that is in the board's home network itself** | Within 3 minutes the computer has a route to it. A minute after `sh internet.sh off` the port is plugged in anew, and the route is gone |
 | Take it away on the console itself | in the console: `login`, then `segapd usbport down`; over the other connection `segapd usbport up` | The port goes, no `segapd` or `rmdir` hangs, and it comes back |
 | Nobody keeps it | `segapd usbport set wan`, then wait | The old role is back after 3 minutes |
 | Host asks for WAN and has no DHCP | on the computer, console: `config set {"usb":{"mode":"wan"}}` | The old role is back after 90 seconds |
 | Restart in between | `segapd usbport set lan`, then restart the board | The old role |
-| Lost firewall | `nft flush ruleset` | `nft list table inet sgusb` is back within a second or two |
+| Lost firewall | `nft delete table inet sgusb` (not `nft flush ruleset`: that also deletes Tailscale's rules, perhaps your second way in) | `nft list table inet sgusb` is back within a second or two |
 | Many changes | `for i in $(seq 25); do segapd usbport set lan; sleep 8; segapd usbport keep; segapd usbport set off; sleep 8; segapd usbport keep; done` | No hang |
 
 `internet.sh` is for this test only. The kernel ends it by itself when its time is over, and nothing of it is stored.

@@ -25,7 +25,7 @@ Read from source on 28 Dec 2026. No device was contacted and nothing was changed
 | In words | Rescue link only | The board serves the computer, phone or router on the cable | The board gets its internet from the computer, phone or router |
 | HaLowRouter / SegAP host | `off` / – | `lan` / RC32_ROUTER, "The board is the router" | `wan` / PHONE_ROUTER, "The router is the board's router" |
 | Board's address | 10.55.0.1/28 | 192.168.N.1/24 | DHCP client, or the static address a SegAP host writes |
-| DHCP server on the board | yes, without gateway or DNS | yes, .100-.199, 120 min, gateway optional, board is DNS | none |
+| DHCP server on the board | yes, without gateway or DNS | yes, .100-.199, gateway optional, board is DNS; 5 minutes, so that the host soon learns when they go. Windows gets the metric 5000 for the gateway (option 43), else it divides its connections between the board and its own internet | none |
 | Internet over the cable | none | host to the board's uplink | board to the host |
 | Console with login | yes | yes | yes |
 
@@ -62,7 +62,7 @@ New package `seg/linux/usbport`, used by both the boot unit and segapd.
 
 ```json
 {"role":"lan",
- "lan":{"ip":"","offerGateway":true,"internet":true,"homeNetwork":true,"canReach":[]},
+ "lan":{"ip":"","offerGateway":true,"internet":true,"homeNetwork":true,"homeRoute":false,"canReach":[]},
  "wan":{"dhcp":true,"ip":"","prefix":24,"gateway":"","dns1":"","dns2":"","prefer":"last"},
  "manage":true,
  "hostMaySwitch":true}
@@ -76,7 +76,9 @@ An empty `lan.ip` means automatic. A missing file means Off. Neither a config se
    waits 2 s so the answer gets out, then re-plugs in the new role. Without a running watcher nothing changes.
    What doesn't touch how the board is reached (home network, networks to reach, `hostMaySwitch`, the settings of a role that
    isn't in use) is stored at once, without a confirm. Switching `internet` in LAN does need one while the gateway is
-   offered: the host learns of the gateway only by a re-plug. The page decides the same (`usbPort.ts`, `needsKeep`).
+   offered: the host learns of the gateway only by a re-plug. With "Internet" off the same goes for the routes it gets instead
+   (`homeRoute`, `canReach`): Windows drops a gateway or a route only at a re-plug, not when its lease is renewed without
+   it. The page decides the same (`usbPort.ts`, `needsKeep`).
    When such settings are stored but the port can't take them now, the answer is a success with a `warning`; the port's
    notice says so, too, and the watcher tries again every 30 seconds.
 3. Wait for a confirm:
@@ -125,7 +127,7 @@ Two layers that fail closed:
 | SSH | yes | if management is on | only from the host itself (its gateway address) or link-local |
 | Web page, 8443 | no | if management is on | only from the host itself |
 | Internet | no | if on (default) | – |
-| Home network behind the board | no | switch, open by default like the SegAP networks. With "Internet" off the host gets routes to it (DHCP option 121) instead of a gateway | – |
+| Home network behind the board | no | switch, open by default like the SegAP networks. With "Internet" off the host gets no gateway; it gets a route to it (DHCP option 121) only when `homeRoute` is on | – |
 | SegAP networks | no | only those ticked, none by default | never |
 
 - In WAN, a SegAP network with "May reach the home network" off cannot reach the host's subnet either. That follows from existing code, which adds the uplinks' subnets (`compile/firewall.go:94-110`).
