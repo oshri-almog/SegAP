@@ -97,6 +97,27 @@ describe("the first visit and the login", { timeout: 120_000 }, () => {
     expect(await screen.findByText("This device has no account segapduser: install SegAP's package again.")).toBeTruthy();
   });
 
+  it("warns of a weak adapter where the radio is chosen", async () => {
+    await h.open("first");
+    const handle = h.pi.handle;
+    const weak = "often starts badly as an access point. Another USB Wi-Fi adapter is better";
+    h.pi = {
+      ...h.pi,
+      handle: (m, path, body, by) => {
+        const a = handle(m, path, body, by);
+        const info = a.body as PlatformInfo;
+        return Array.isArray(info?.countries) ? { ...a, body: { ...info, radios: info.radios.map((r) => (r.bus === "usb" ? { ...r, weak } : r)) } } : a;
+      },
+    };
+    cleanup();
+    vi.resetModules(); // what was loaded before is forgotten
+    const { App } = await import("./App");
+    render(<App />);
+    await press("Next");
+    expect(await screen.findByText("Now: USB Wi-Fi adapter (wlan1)")).toBeTruthy();
+    expect(screen.getAllByText(`This Wi-Fi ${weak}.`)).toHaveLength(1);
+  });
+
   it("says what to do without a suitable radio", async () => {
     await h.open("firstradio");
     await press("Next");

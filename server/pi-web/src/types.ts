@@ -203,6 +203,8 @@ export interface Radio {
   widths?: Partial<Record<Band, number[]>>;
   /** The channel it is connected on now, as a client. */
   channel?: number;
+  /** What is wrong with it as an access point: the end of a sentence about it. Absent: nothing known. */
+  weak?: string;
 }
 
 export interface UsbTrouble {

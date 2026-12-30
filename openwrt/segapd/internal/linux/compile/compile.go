@@ -42,7 +42,7 @@ type Options struct {
 	Idle bool
 }
 
-// The files and the systemd units that read them. A password list can be read again without a restart.
+// The files and the systemd units that read them. The password and block lists can be read again without a restart.
 const (
 	DhcpConf = platform.RunDir + "/dnsmasq-dhcp.conf"
 	DnsConf  = platform.RunDir + "/dnsmasq-dns.conf"

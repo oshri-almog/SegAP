@@ -173,6 +173,18 @@ func (m *Manager) managed(ifname string) (state string, ok bool) {
 
 // ---------------------------------------------------------------- the adapter's driver
 
+// claimsAcks: the radio's driver says of every frame with data that it was acknowledged, whether it was or not (rtw88: "always
+// ACK for others"). Only for hostapd's polls it waits for the chip's report.
+func (m *Manager) claimsAcks(phy string) bool {
+	drv := ""
+	if u, usb := m.usbOf(phy); usb {
+		drv = u.Driver
+	} else if l, err := m.Sys.Readlink(sysPhy + "/" + phy + "/device/driver"); err == nil {
+		drv = path.Base(l)
+	}
+	return strings.HasPrefix(drv, "rtw88_")
+}
+
 // usbInterface is one function of a USB device ("1-1.3:1.0"), and the driver that runs it. A device ("1-1.3") or a hub
 // never has this form of name together with a radio, so nothing else can be hit.
 type usbInterface struct {

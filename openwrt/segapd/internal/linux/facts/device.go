@@ -251,8 +251,8 @@ func radioWarnings(st platform.Settings, radios []platform.Radio) []string {
 				out = append(out, "The Wi-Fi radio "+name+" has "+bandName[b]+", but the Wi-Fi country set now allows no access point there")
 			}
 		}
-		if r.Driver == "mt7921u" {
-			out = append(out, "The Wi-Fi adapter "+name+" ("+r.Driver+") is reported to crash as an access point")
+		if r.Weak != "" {
+			out = append(out, "The Wi-Fi adapter "+name+" ("+r.Driver+") "+r.Weak)
 		}
 		if r.Bus == "usb" && r.ClientLimit > 0 && r.ClientLimit < 10 {
 			out = append(out, "The Wi-Fi adapter "+name+" ("+r.Driver+") takes about "+strconv.Itoa(r.ClientLimit)+" devices at a time")

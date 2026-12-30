@@ -17,6 +17,18 @@ for p in c1:c2 c2:c1 c3:c4 c4:c3; do
 	watch $to "$(addr $from)" $T/$to
 	in_ $from setsid ping -q -i 0.02 "$(addr $to)" > /dev/null 2>&1 < /dev/null &
 done
+# By IPv6 too, with the other one's MAC known. (In the first tests on a Pi a counting mistake looked like answers here.)
+ll() { ip -n "$1" -j -6 addr show dev wlan0 scope link | jq -r '[.[].addr_info[]?.local][0] // empty'; }
+six() { # <from> <to>
+	local ip; ip=$(ll "$2")
+	[ -n "$ip" ] || { echo "$2 has no IPv6 address"; return 1; }
+	ip -n "$1" -6 neigh replace "$ip" lladdr "$(mac "$2")" dev wlan0 nud permanent
+	in_ "$1" ping -6 -c 4 -i 0.2 -W 1 "$ip%wlan0"
+}
+for d in c1 c2 c3 c4; do yes_ "$d has an IPv6 address of its own" until_ 10 eval "[ -n \"\$(ll $d)\" ]"; done
+no_ "devices that are kept apart get no answer by IPv6" six c1 c2
+no_ "nor the other way" six c2 c1
+yes_ "those that may see each other do" six c3 c4
 n() { cat "$@" | grep -c .; }
 back() { for d in c1 c2; do until_ "$1" in_ $d ping -c 1 -W 1 10.99.1.1 || return 1; done; for d in c3 c4; do until_ "$1" in_ $d ping -c 1 -W 1 10.99.2.1 || return 1; done; }
 # round <text> <command...>: from now until all four are back and 3 seconds more nothing arrives at c1 and c2, and much at c3 and c4.

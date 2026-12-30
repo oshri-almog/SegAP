@@ -44,6 +44,23 @@ type Limits struct {
 	InARow                     int
 	Calm, FirstWait, LaterWait time.Duration
 
+	// An access point that has just started (trial.go). Starts that went badly: InARow of them are done again at once, then
+	// there is a pause of FirstWait, doubling up to TryMax.
+	TryMax     time.Duration
+	TryAsk     time.Duration // between two questions to a device
+	TryMost    int           // after so many without an answer they come ten times more rarely
+	TryWell    time.Duration // a device that answers so long after it joined proves that the access point works
+	TryFresh   time.Duration // one that answered since is a reason to wait
+	TrySignal  int           // dBm: a device that is heard more quietly doesn't count
+	TryGiven   int           // so many answers of the DHCP server that don't reach the device,
+	TryGiving  time.Duration // over so long
+	TryHalf    int           // so many questions without an answer to a device that is heard,
+	TryHalfFor time.Duration // for so long
+	TryNone    int           // the same for one that isn't heard at all,
+	TryNoneFor time.Duration
+	TryGone    int // and for one that isn't heard any more
+	TryGoneFor time.Duration
+
 	// A MAC that changes its network at least Jumps times in JumpsIn is reported (roam.go).
 	Jumps   int
 	JumpsIn time.Duration
@@ -64,6 +81,9 @@ func DefaultLimits() Limits {
 		PollAfter: 15 * time.Second, Polls: 3,
 		HelpsHostapd: 90 * time.Second, HelpsDriver: 3 * time.Minute, Patience: 16,
 		InARow: 3, Calm: 30 * time.Minute, FirstWait: 5 * time.Minute, LaterWait: 15 * time.Minute,
+		TryMax: 2 * time.Hour, TryAsk: 3 * time.Second, TryMost: 60, TryWell: 20 * time.Second, TryFresh: 10 * time.Second, TrySignal: -70,
+		TryGiven: 3, TryGiving: 10 * time.Second, TryHalf: 6, TryHalfFor: 18 * time.Second,
+		TryNone: 12, TryNoneFor: 45 * time.Second, TryGone: 25, TryGoneFor: 90 * time.Second,
 		Jumps: 4, JumpsIn: 10 * time.Minute,
 	}
 }

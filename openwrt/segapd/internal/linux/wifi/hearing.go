@@ -11,7 +11,8 @@ import (
 // whether that is the case.
 //
 // Proof that a radio hears, any of it is enough:
-//   - a device's inactive time (mac80211 sets it back at every frame and every acknowledgement),
+//   - a device's inactive time (mac80211 sets it back at every frame and every acknowledgement); with a driver that
+//     claims acknowledgements it never saw, a change of what was received from the device instead,
 //   - the received packets of the access point's interfaces,
 //   - hostapd's list of devices it saw probe or authenticate, also strangers' (TRACK_STA_LIST),
 //   - hostapd's events of a device that joined or answered a poll.
@@ -34,6 +35,8 @@ type hearing struct {
 	rx        map[string]uint64    // the interfaces' received packets
 	polls     int                  // since the last proof
 	pollWorks bool                 // this driver reports answers to a poll
+	claims    bool                 // it reports acknowledgements of other frames that it doesn't know of (Manager.claimsAcks)
+	bytes     map[string]int64     // the devices' received bytes
 	learned   time.Time            // the last poll that was only to find that out
 	patience  [2]int               // the factor on the silences: for one device or nobody, for several
 	strangers int                  // samples that heard somebody while nobody was connected
@@ -73,12 +76,24 @@ func (h *hearing) observe(s sample) {
 			heard = t
 		}
 	}
-	now := map[string]time.Time{}
+	now, bytes := map[string]time.Time{}, map[string]int64{}
 	for _, d := range s.stations {
 		if !d.Authorized {
 			continue
 		}
 		t := h.crowd[d.MAC]
+		// (Without answers to polls a sleeping device's inactive time is the only sign of it, for what it is worth.)
+		if h.claims && h.pollWorks && d.RxBytes != nil {
+			if t.IsZero() && d.ConnectedSec >= 0 {
+				t = s.at.Add(-time.Duration(d.ConnectedSec) * time.Second)
+			}
+			if old, had := h.bytes[d.MAC]; !had || old == *d.RxBytes {
+				d.inactive = -1 // (Else it is what it can be at least.)
+			}
+		}
+		if d.RxBytes != nil {
+			bytes[d.MAC] = *d.RxBytes
+		}
 		if d.inactive >= 0 {
 			if a := s.at.Add(-d.inactive); a.After(t) {
 				t = a
@@ -92,7 +107,7 @@ func (h *hearing) observe(s sample) {
 			later(s.at)
 		}
 	}
-	h.rx = s.rx
+	h.rx, h.bytes = s.rx, bytes
 	stranger := false
 	if s.seen >= 0 {
 		stranger = true
@@ -135,7 +150,7 @@ func (h *hearing) moved(there map[string]time.Time) {
 // restarted: the access point is up again, with new counters. Nothing counts until something is heard, and who was here
 // before may not have the password any more.
 func (h *hearing) restarted() {
-	h.armed, h.rx, h.listed, h.polls, h.crowd = false, nil, 0, 0, nil
+	h.armed, h.rx, h.bytes, h.listed, h.polls, h.crowd = false, nil, nil, 0, 0, nil
 }
 
 // suspect is why a radio that isn't called deaf yet may be ("": nothing speaks for it).

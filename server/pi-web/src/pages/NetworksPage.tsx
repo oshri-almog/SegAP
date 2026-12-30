@@ -54,7 +54,7 @@ export default function NetworksPage() {
 
   const enabled = config.groups.filter((g) => g.enabled).length;
   const there = d.platform && platform ? radiosIn(platform, d.platform.country) : null;
-  const radios = there ? effectiveBands(config).map((b) => radioFor(b as Band, there, d.platform!)) : [];
+  const radios = there ? effectiveBands(config).map((b, _, all) => radioFor(b as Band, there, d.platform!, all as Band[])) : [];
   // the server gives this Pi's networks their addresses
   const block = addressingBlock(config);
   const single = enabled > 1 && radios.some((r) => r && !r.apVlan);

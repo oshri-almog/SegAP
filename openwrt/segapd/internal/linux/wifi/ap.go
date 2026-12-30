@@ -55,6 +55,7 @@ type ap struct {
 	psk     []pass // the passwords hostapd has
 	asked   bool   // NetworkManager was asked to let go
 	reload  bool   // the password file has to be read again: it changed while hostapd was starting, or the last time failed
+	reblock bool   // the same for the list of blocked devices
 	given   []pass // the list of a reload whose devices aren't all sent off yet
 	givenAt time.Time
 	run     string // the unit's run (unitState.invocation) that is up
@@ -82,6 +83,10 @@ type ap struct {
 	limited  bool        // the note says that the next one has to wait
 	attached int         // samples since the last look whether hostapd still sends its events
 	useless  bool        // starting hostapd again didn't cure this radio's deafness last time, the driver did
+	try      trial
+	trying   atomic.Bool // it is on trial
+	duds     int         // starts in a row that went badly
+	dudAt    time.Time   // the last of them
 	un       *usbInterface
 	drv      driverWork
 }
@@ -208,7 +213,9 @@ func (m *Manager) begin(a *ap, byMAC bool) error {
 		return err
 	}
 	a.on, a.given, a.givenAt, a.lateChains, a.noChains = a.phy, nil, time.Time{}, false, false
-	a.set(func() { a.conf, a.ports, a.psk, a.asked, a.reload, a.unwell = c, ports, psk, false, false, time.Time{} })
+	a.set(func() {
+		a.conf, a.ports, a.psk, a.asked, a.reload, a.reblock, a.unwell = c, ports, psk, false, false, false, time.Time{}
+	})
 	a.enter(phUnmanaged, "it is starting", m.now())
 	return nil
 }
@@ -307,6 +314,11 @@ func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 			return err
 		}
 	}
+	if a.reblock {
+		if err := m.reloadBlocked(a); err != nil {
+			return err
+		}
+	}
 	ch := a.conf.channel
 	if _, err := fmt.Sscan(kv["channel"], &ch); err != nil || ch == 0 {
 		ch = a.r.Channel
@@ -314,7 +326,7 @@ func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 	if err := m.checkPower(a, ch); err != nil {
 		return err
 	}
-	st := m.unit(a.unit())
+	st, claims := m.unit(a.unit()), m.claimsAcks(a.phy)
 	a.set(func() {
 		a.phase, a.reason, a.begun, a.channel, a.unwell = phUp, "", now, ch, time.Time{}
 		a.run, a.pid, a.lost = st.invocation, st.pid, false
@@ -324,11 +336,13 @@ func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 		}
 		a.suspect = ""
 		a.ears.restarted()
+		a.ears.claims = claims
 		a.sampled = time.Time{}
 		if a.rec.step != 0 {
 			a.rec.up = now
 		}
 	})
+	m.tryNew(a)
 	m.Logf("%s is up on channel %d", a.ifname, ch)
 	return nil
 }
@@ -347,6 +361,7 @@ func (m *Manager) why(a *ap, err error) error {
 // takeDown stops hostapd and removes its interfaces, also those of a hostapd that can't be stopped: without them its
 // network is off the air. The rules for its ports go last, and stay with a port that stays.
 func (m *Manager) takeDown(a *ap) error {
+	m.tryEnd(a)
 	a.disconnect()
 	err := m.stopUnit(a.unit())
 	if left := m.removeInterfaces(a.ifname); left != nil {
@@ -426,6 +441,9 @@ func (m *Manager) event(a *ap, text string) {
 	switch name {
 	case "AP-STA-CONNECTED":
 		a.set(func() { a.ears.joined(now) })
+		if a.trying.Load() {
+			a.lookNow.Store(true)
+		}
 		m.portsSoon(a)
 		m.joinedSoon(a, mac, now)
 	case "EAPOL-4WAY-HS-COMPLETED": // alone when a device changes its password without leaving
@@ -535,6 +553,9 @@ func (m *Manager) watch(a *ap) {
 			a.lookNow.Store(true) // its socket doesn't tell when it was killed
 		}
 	}
+	if m.tryStep(a, now) {
+		return
+	}
 	if !a.lookNow.Swap(false) && !a.sampled.IsZero() && now.Sub(a.sampled) < m.Limits.Sample {
 		if a.portsDue.Swap(false) {
 			m.fixPorts(a, true)
@@ -605,6 +626,9 @@ func (m *Manager) watch(a *ap) {
 		a.pskBad = bad
 		m.save(a)
 	}
+	if a.reblock {
+		_ = m.reloadBlocked(a) // with the next sample, else
+	}
 	if err := m.checkPower(a, a.channel); err != nil {
 		m.failed(a, err)
 		return
@@ -658,6 +682,8 @@ type saved struct {
 	// moment would leave the adapter without a driver.
 	Unbound  *usbInterface `json:"unbound,omitempty"`
 	Restarts []int64       `json:"restarts,omitempty"` // for deafness: the pauses hold across restarts of segapd
+	Duds     int           `json:"duds,omitempty"`     // starts in a row that went badly, and the last of them
+	DudAt    int64         `json:"dudAt,omitempty"`
 	// RadioPower: the whole radio has a limit of its transmit power, which has to be taken off again.
 	RadioPower bool `json:"radioPower,omitempty"`
 }
@@ -665,7 +691,10 @@ type saved struct {
 func (m *Manager) stateFile(a *ap) string { return m.RunDir + "/ap-" + a.ifname + ".json" }
 
 func (m *Manager) save(a *ap) {
-	s := saved{MAC: a.mac, Psk: a.psk, Unbound: a.un, RadioPower: a.radioPower}
+	s := saved{MAC: a.mac, Psk: a.psk, Unbound: a.un, RadioPower: a.radioPower, Duds: a.duds}
+	if a.duds > 0 {
+		s.DudAt = a.dudAt.Unix()
+	}
 	for _, t := range a.restarts {
 		s.Restarts = append(s.Restarts, t.Unix())
 	}
@@ -686,6 +715,11 @@ func (m *Manager) loadState(a *ap) {
 	}
 	now := m.now()
 	a.radioPower = a.radioPower || s.RadioPower
+	if a.duds == 0 && s.Duds > 0 {
+		if a.duds, a.dudAt = s.Duds, time.Unix(s.DudAt, 0); a.dudAt.After(now) {
+			a.dudAt = now // the clock was set back
+		}
+	}
 	a.set(func() {
 		if a.mac == "" {
 			a.mac = s.MAC
@@ -787,6 +821,55 @@ func (m *Manager) reloadPasswords(a *ap) error {
 	}
 	a.reload, a.given, a.givenAt = false, nil, time.Time{}
 	a.set(func() { a.psk = psk })
+	return nil
+}
+
+// ReloadBlocked makes ifname's hostapd read its list of blocked devices again; the ones on it are disconnected, nobody else
+// notices. An access point that isn't up reads the list when it starts.
+func (m *Manager) ReloadBlocked(ifname string) error {
+	a := m.get(ifname, false)
+	if a == nil {
+		return ErrNotRunning
+	}
+	a.op.Lock()
+	defer a.op.Unlock()
+	switch a.phase {
+	case phOff:
+		return ErrNotRunning
+	case phUp:
+		return m.reloadBlocked(a) // after an error watch tries again, unless the caller starts it anew
+	case phUnmanaged, phEnabling:
+		a.reblock = true // hostapd may have read the old file just now
+	}
+	return nil
+}
+
+// reloadBlocked: hostapd 2.10 adds a file to the list it has, so the list is emptied first. A blocked device that joins
+// in that moment is disconnected right after.
+func (m *Manager) reloadBlocked(a *ap) error {
+	if a.conf.denyFile == "" {
+		return errors.New("this access point has no list of blocked devices: it has to be started again")
+	}
+	a.reblock = true // until it worked
+	data, err := m.Sys.ReadFile(a.conf.denyFile)
+	if err != nil {
+		return fmt.Errorf("the list of blocked devices can't be read: %w", err)
+	}
+	c, err := m.connect(a)
+	if err != nil {
+		return err
+	}
+	a.set(func() {
+		for _, mac := range strings.Fields(string(data)) {
+			a.ears.sentOff(strings.ToLower(mac))
+		}
+	})
+	for _, cmd := range []string{"DENY_ACL CLEAR", "SET deny_mac_file " + a.conf.denyFile} {
+		if err := c.do(cmd, m.Limits.Command); err != nil {
+			return fmt.Errorf("hostapd can't read the list of blocked devices: %w", err)
+		}
+	}
+	a.reblock = false
 	return nil
 }
 

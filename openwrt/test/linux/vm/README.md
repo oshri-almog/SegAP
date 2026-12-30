@@ -59,9 +59,10 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `11-two-radios` | Two networks on 2.4 and 5 GHz, with radios that the settings name; ports in the right bridges |
 | `12-networkd` | The first network on a machine that systemd-networkd runs, without NetworkManager; networkd starts anew; a second connection; `stop`; a restart |
 | `13-power` | The limit of the transmit power: from an access point's first moment, changed while it runs, gone when it stops |
+| `14-bad-start` | An access point that is up but moves no data: SegAP notices by its devices and starts it again; one faulty device beside a good one is no reason; growing pauses and a warning when it doesn't help |
 | `20-power-cut` | The power goes while a network runs, and while a change waits for its confirmation |
 | `30-isolation` | Devices are kept apart: unicast to the other one's MAC, in one network and across two, on one radio and two; while segapd is dead, around a restart of hostapd, after `nft flush ruleset`. With each protection off the frames arrive |
-| `31-access` | What a network may reach: internet, home, other networks, the Pi; names; false addresses; a download that ends with its permission; blocked devices, fixed addresses, the access policy, passwords |
+| `31-access` | What a network may reach: internet, home, other networks, the Pi; names; false addresses; a download that ends with its permission; blocked devices (without a new start of the access point), fixed addresses, the access policy, passwords |
 | `32-same-radio` | Two devices kept apart and two that may see each other, on one access point, all sending without a pause while SegAP starts, hostapd and segapd are killed and the switch is turned |
 | `40-uplinks` | No connection at the start, a second one, one with the addresses of a network of SegAP's |
 | `41-adapters` | A saved Wi-Fi profile that fits every radio, over two restarts; NetworkManager starts anew; adapters pulled out, put in, and late |

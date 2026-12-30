@@ -372,6 +372,9 @@ func newRadio(s system.System, p *phyInfo, devs []wifiDev, law regdb.Rules) plat
 	if r.ClientLimit == 0 {
 		r.ClientLimit = reportedLimit[r.Driver]
 	}
+	if r.Ap {
+		r.Weak = weakDrivers[r.Driver]
+	}
 	r.PermMAC = permMAC(s, dir, r.Netdev)
 	return r
 }
@@ -379,6 +382,13 @@ func newRadio(s system.System, p *phyInfo, devs []wifiDev, law regdb.Rules) plat
 // reportedLimit is how many devices an access point takes with drivers that don't tell iw. Only for the warning: the
 // first one is in the driver's source, the others are what people report.
 var reportedLimit = map[string]int{"ath9k_htc": 8, "brcmfmac": 7, "rt2800usb": 30}
+
+// weakDrivers make bad access points. rtl8192cu: measured on a Pi, also with hostapd alone (PI-DESIGN.md 17.8); mt7921u: what
+// people report. (What SegAP does about a bad start: platform.StartsBadly.)
+var weakDrivers = map[string]string{
+	"rtl8192cu": "often starts badly as an access point: devices connect, but get no data. Another USB Wi-Fi adapter is better",
+	"mt7921u":   "is reported to crash as an access point",
+}
 
 // bus is what the radio's chip is on.
 func bus(s system.System, dir string) string {
