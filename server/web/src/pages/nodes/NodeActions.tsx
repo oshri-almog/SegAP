@@ -16,6 +16,7 @@ import { Link, useNavigate } from "react-router";
 import { api, seg } from "../../api/client";
 import { notifyError, notifySuccess } from "../../api/errors";
 import { useFirmwareImages } from "../../api/firmware";
+import { useNodes } from "../../api/hooks";
 import { boardLabel, imageInstallProblem } from "../../lib/firmware";
 import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
@@ -560,6 +561,50 @@ function ForgetDialog({ node, onClose }: { node: NodeSummary; onClose: () => voi
   );
 }
 
+/** POST /nodes/:id/join: the unit becomes a client of another unit's HaLow network; the server passes the password on. */
+function JoinCard({ node, disabled }: { node: NodeSummary; disabled: boolean }) {
+  const qc = useQueryClient();
+  const nodes = useNodes();
+  const [apId, setApId] = useState<string | null>(null);
+  const aps = (nodes.data ?? []).filter((n) => n.id !== node.id && n.halowMode === "ap" && n.manageable);
+  const ap = aps.find((n) => n.id === apId);
+  const join = useMutation({
+    mutationFn: (id: string) => api.post<{ message: string }>(`/nodes/${seg(node.id)}/join`, { apId: id }),
+    meta: { silent: true },
+    onSuccess: (r) => {
+      notifySuccess(`${node.name}: ${r.message}.`);
+      void qc.invalidateQueries({ queryKey: ["nodes"] });
+    },
+  });
+  const confirm = () =>
+    modals.openConfirmModal({
+      title: `Make ${node.name} a client of ${ap!.name}?`,
+      children: (
+        <Text size="sm">
+          {node.name} leaves its HaLow network and joins the one of {ap!.name}; the server passes the network's password on.
+          {node.halowMode === "ap" ? " It is an access point now: every unit that uses it as its base loses its HaLow link." : ""} The unit restarts.
+        </Text>
+      ),
+      labels: { confirm: "Join", cancel: "Cancel" },
+      onConfirm: () => join.mutate(ap!.id),
+    });
+  return (
+    <SectionCard title="Join a HaLow network">
+      <Stack gap={6}>
+        <Group align="flex-end" gap="sm">
+          <Select label="The network of" placeholder={aps.length ? "Choose an access point" : "No other access point"} value={apId} onChange={setApId} w={260} searchable
+            data={aps.map((n) => ({ value: n.id, label: n.online ? n.name : `${n.name} (offline)`, disabled: !n.online }))} />
+          <Button variant="default" leftSection={<IconWifi size={16} />} onClick={confirm} loading={join.isPending} disabled={disabled || !ap}>
+            Join
+          </Button>
+        </Group>
+        <Text size="xs" c="dimmed">Admins only. The unit becomes a client of that access point; nobody has to know the password.</Text>
+        {join.error && <ErrorAlert error={join.error} />}
+      </Stack>
+    </SectionCard>
+  );
+}
+
 /** Forgetting a unit that is gone (admins; offline only, and unpaired: DELETE /nodes/:id). */
 function ForgetCard({ node }: { node: NodeSummary }) {
   const [open, setOpen] = useState(false);
@@ -639,6 +684,7 @@ export function NodeActions({ node }: { node: NodeSummary }) {
         <UplinksCard node={node} disabled={disabled} />
         <WifiScanCard node={node} disabled={disabled} />
       </SimpleGrid>
+      {isAdmin && <JoinCard node={node} disabled={disabled} />}
       <PeripheralsCard node={node} disabled={disabled} />
       <LogCard node={node} disabled={disabled} />
       {isAdmin && (
