@@ -71,10 +71,10 @@ is "its own still works" "$(get c1 198.51.100.10)" "inet 203.0.113.2"
 echo "== a permission that ends, with a download running"
 exec_ c1 curl -s -o /dev/null http://10.77.0.10/big > /dev/null 2>&1 < /dev/null &
 big=$!
-exec_ c1 curl -s -o /dev/null http://198.51.100.10/big > /dev/null 2>&1 < /dev/null &
+exec_ c2 curl -s -o /dev/null http://198.51.100.10/big > /dev/null 2>&1 < /dev/null &
 net=$!
 sleep 2
-counter() { ip -n c1 -s -j link show wlan0 | jq '.[0].stats64.rx.bytes'; }
+received() { ip -n "$1" -s -j link show wlan0 | jq '.[0].stats64.rx.bytes'; }
 flows() { ss -N nas -tn state established "sport = :80" | grep -c :80; }
 is "it runs" "$(flows)" 1
 M1=$(network 1 first-password '{"canReach": ["g2"], "uplinkLan": false}')
@@ -82,8 +82,9 @@ yes_ "the home is closed for the first network" change "$(config '{}' "$M1" "$N2
 sleep 2
 a=$(in_ nas nstat -az TcpOutSegs | awk '/Tcp/ {print $2}'); sleep 3; b=$(in_ nas nstat -az TcpOutSegs | awk '/Tcp/ {print $2}')
 is "the download from the home has stopped" "$((b - a < 50))" 1
-a=$(in_ inet nstat -az TcpOutSegs | awk '/Tcp/ {print $2}'); sleep 1; b=$(in_ inet nstat -az TcpOutSegs | awk '/Tcp/ {print $2}')
-is "the one from the internet goes on" "$((b - a > 50))" 1
+# (Its network loses all its connections, also those to the internet: PI-DESIGN 7.2.)
+a=$(received c2); sleep 1; b=$(received c2)
+is "one in a network whose rules didn't change goes on" "$((b - a > 100000))" 1
 no_ "and no new one begins" get c1 10.77.0.10
 is "the internet is still there" "$(get c1 198.51.100.10)" "inet 203.0.113.2"
 kill $big $net 2> /dev/null
