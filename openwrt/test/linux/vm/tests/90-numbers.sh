@@ -6,6 +6,7 @@
 mkdir -p $OUT
 until_ 20 online || fail "the Pi has no connection"
 until_ 20 ctl ping
+systemctl stop apt-listchanges.timer dpkg-db-backup.timer systemd-tmpfiles-clean.timer 2> /dev/null # Debian's own, at the full hour
 say() { note "$*"; echo "$*" >> $OUT/numbers.txt; }
 
 echo "== from an apply to a device's address"
