@@ -1397,6 +1397,9 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
 - With the RTL8192CU on 2.4 GHz the Pi's own Wi-Fi lost the home several times. The guard then takes the last change back, or stops SegAP for 10
   minutes: as designed, but hard to understand for a user.
 - The first device that is blocked, and the last one that isn't any more, make the access point start again: all devices are off for 8 seconds.
+- **The bus itself is still not to be trusted.** An hour after the tests, with SegAP stopped, the powered hub dropped off twice within 5 seconds, with
+  both adapters and the cable adapter; the cable's connection was back after 12 seconds. No error came before it; the cause isn't known. The Pi's
+  own Wi-Fi went on. How a running SegAP gets through that, with devices, wasn't seen.
 - Raspberry Pi OS keeps the journal in memory only: after a restart SegAP's log from before is gone, also when that restart was the user's remedy.
 - **Not tried:** a phone, a device on 5 GHz (the access point ran there for 8 minutes without one), the remedy for a deaf radio, the devices'
   internet when the cable fails, and what else §12.4 names.
