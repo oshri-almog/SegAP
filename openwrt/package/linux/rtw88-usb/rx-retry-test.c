@@ -39,13 +39,17 @@ static int test_submit(struct urb *urb, gfp_t gfp)
 	return ret;
 }
 
-static void test_query(struct rtw_rx_pkt_stat *stat, const __le32 *desc)
+/* What rtw88_core makes of a descriptor. Since 6.18.68 it refuses an impossible one itself. */
+static int test_query(struct rtw_rx_pkt_stat *stat, const __le32 *desc)
 {
+	if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 68) && (le32_to_cpu(desc[3]) & 0x7f) >= DESC_RATE_MAX)
+		return -EINVAL;
 	memset(stat, 0, sizeof(*stat));
 	stat->pkt_len = le32_to_cpu(desc[0]) & 0x3fff;
 	stat->drv_info_sz = (le32_to_cpu(desc[0]) >> 16 & 0xf) * 8;
 	stat->shift = le32_to_cpu(desc[0]) >> 24 & 3;
 	stat->is_c2h = le32_to_cpu(desc[2]) >> 28 & 1;
+	return 0;
 }
 
 static void test_up(struct sk_buff *skb)
@@ -60,7 +64,7 @@ static void test_up(struct sk_buff *skb)
 #define rtw_rx_stats(rtwdev, vif, skb) do { } while (0)
 #define rtw_update_rx_freq_for_invalid(rtwdev, skb, status, stat) do { } while (0)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
-#define rtw_rx_query_rx_desc(rtwdev, desc, stat, status) ({ test_query(stat, (const __le32 *)(desc)); 0; })
+#define rtw_rx_query_rx_desc(rtwdev, desc, stat, status) test_query(stat, (const __le32 *)(desc))
 static struct rtw_chip_info chip = { .rx_pkt_desc_sz = 24, .tx_pkt_desc_sz = 48 };
 #else
 static void test_query_op(struct rtw_dev *rtwdev, u8 *desc, struct rtw_rx_pkt_stat *stat, struct ieee80211_rx_status *status)

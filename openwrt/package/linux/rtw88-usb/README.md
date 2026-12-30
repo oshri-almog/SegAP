@@ -28,9 +28,9 @@ Nothing happens by itself: SegAP's package only names the fault. Without the rep
 
 | Kernel | Source here | Repair | Seen |
 |---|---|---|---|
-| 6.18.68 to 71 | `6.18.71` | `resubmit-rx`, `reject-oversized-rx` | in a virtual machine only |
-| 6.18.64 to 67 (Raspberry Pi OS: 6.18.65) | `6.18.71` with three files of `6.18.65` | the same, and `check-rx-descriptor-6.18` | see below |
-| 6.12.118 to 124 (Debian 13) | `6.12.124` | `6.12`: all of it, for the older code | in a virtual machine only: `install` says so and asks |
+| 6.18.68 to 71 | `6.18.71` | `resubmit-rx`, `reject-oversized-rx` | not with such a kernel: neither Raspberry Pi OS nor Debian had one. The code was built and tested in 6.18.65 |
+| 6.18.64 to 67 (Raspberry Pi OS: 6.18.65) | `6.18.71` with three files of `6.18.65` | the same, and `check-rx-descriptor-6.18` | in Raspberry Pi OS's own kernels for the Zero 2 W to the 4 and for the 5, in a virtual machine. On hardware: see below |
+| 6.12.118 to 124 (Debian 13) | `6.12.124` | `6.12`: all of it, for the older code | in Debian's own kernels for both processors, in a virtual machine: `install` says that and asks |
 
 - **Older ones of the two series:** the command says how to update. Raspberry Pi OS and Debian have newer ones.
 - **Newer ones of the two series:** built only if the kernel's own module still has exactly the machine code of the source here. Otherwise the
@@ -101,7 +101,8 @@ docker run --rm --platform linux/arm64 -v "$PWD:/p:ro" arm64v8/debian:trixie sh 
 
 `test.sh` goes the whole way with the real headers and modules of the current kernels: install, starts, updates of the kernel and of SegAP, crash, remove. Only the
 adapter and the loading are played. `kernel-test.sh` then loads the module into the real kernels in a virtual machine, Raspberry Pi OS's on QEMU's
-Raspberry Pi 3, and runs the repaired code there against a played USB bus (`rx-retry-test.c`): errors, damaged frames, unplugging.
+Raspberry Pi 3, and runs the repaired code there against a played USB bus (`rx-retry-test.c`): errors, damaged frames, unplugging. The kernel's own code
+fails there: after four errors no request is left. Its head says how to start it.
 
 ## On a real device
 
