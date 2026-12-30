@@ -34,7 +34,8 @@ page fill "Name of the new Wi-Fi" "$SSID"
 shots 04-start-name
 at=$(date +%s)
 page click "Start the Wi-Fi"
-yes_ "the Wi-Fi is on" page see "Your Wi-Fi is on" 90
+yes_ "the Wi-Fi is on" page gone "First steps" 90
+page see "Your Wi-Fi is on"
 note "$(($(date +%s) - at)) s from the click"
 yes_ "really" sh -c "iw dev | grep -q 'ssid $SSID'"
 page click "Show the password and QR code" 0
@@ -42,7 +43,7 @@ yes_ "the page shows a password" page see "Everyone who sees this"
 first=$(password_on_page)
 shots 05-start-password
 yes_ "a device joins with it" join c1 "$first" "$SSID"
-is "and has the internet" "$(get c1 internet.test)" "inet 203.0.113.2"
+is "and has the internet" "$(get c1 internet.test 12)" "inet 203.0.113.2"
 page click "Close"; page click "Done"
 yes_ "the status page" page see "Checking the Pi's connection" 20
 yes_ "names the running Wi-Fi" page see "$SSID"

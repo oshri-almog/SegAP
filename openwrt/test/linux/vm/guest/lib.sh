@@ -186,6 +186,7 @@ page_start() {
 	iw reg set 00; sleep 1
 	until_ 20 ctl ping
 	URL=https://$(own_ip eth0):8443
+	yes_ "the page is reachable" until_ 30 in_ nas curl -sk -m 3 -o /dev/null "$URL/" # it follows the Pi's address within 5 seconds
 	yes_ "the browser starts" page start
 	page open "$URL/"
 }
