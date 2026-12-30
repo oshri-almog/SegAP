@@ -1,8 +1,10 @@
 #!/bin/bash
-# SegAP on the Pi's own radio, which it may have while a cable is in: when the cable goes, the Pi gets its Wi-Fi back.
+# SegAP on the Pi's own radio, which it may have while a cable is in: when the cable goes, the Pi gets its Wi-Fi back. A Pi
+# without a USB adapter: else NetworkManager uses that one for the home Wi-Fi once SegAP has the own radio.
 # limit: 500
 . /lab/guest/lib.sh
 until_ 20 online || fail "the Pi has no connection"
+unplug $AP1_MAC; unplug $AP2_MAC
 yes_ "the Pi's own Wi-Fi connects" own_wifi
 P=$(jq -nc --arg a $OWN_MAC '{country: "DE", radios: {"2g": $a}}')
 C=$(config '{}' "$(network 1 first-password)")
