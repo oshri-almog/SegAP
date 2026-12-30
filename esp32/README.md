@@ -52,8 +52,8 @@ Elsewhere: `idf.py -C apps/segap build`. After a change in `sdkconfig.p4` or ano
 The version is `PROJECT_VER` in `apps/segap/CMakeLists.txt`, in the form `1.2.3-4`.
 
 **A release** that the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
-`segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-4_firebeetle2-p4-rev1.bin`, one for each
-board, and `SHA256SUMS` with their sums. After such an update the board must be connected to the server for a minute within 15
+`segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-5_firebeetle2-p4-rev1.bin`, one for each
+board, and `SHA256SUMS` with their sums. `tools/release.sh` makes both and refuses an image that names the folder it was built in. After such an update the board must be connected to the server for a minute within 15
 minutes, else it goes back to the old firmware.
 
 ## Flash

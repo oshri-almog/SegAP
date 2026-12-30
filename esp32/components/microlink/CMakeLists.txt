@@ -105,3 +105,10 @@ endif()
 if(NOT CONFIG_COMPILER_OPTIMIZATION_NONE)
     set_source_files_properties(src/nacl_box.c ${WG_CRYPTO} PROPERTIES COMPILE_OPTIONS "-O2")
 endif()
+
+# SegAP: the sources above lie outside this component's folder, so IDF doesn't shorten their __FILE__, and the image would name
+# the folder it was built in
+get_filename_component(WG_ROOT "${CMAKE_CURRENT_LIST_DIR}/../wireguard_lwip" ABSOLUTE)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_options(${COMPONENT_LIB} PRIVATE "-fmacro-prefix-map=${WG_ROOT}=/wireguard_lwip")
+endif()
