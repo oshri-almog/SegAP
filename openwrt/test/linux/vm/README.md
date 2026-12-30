@@ -47,7 +47,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 - Commands reach the machine over a virtio serial port, never over a network. So a test can cut everything.
 - Every test starts from a fresh copy of the disk with the package installed; with the line `# disk: bare`, without it (it is at
   `/lab/segap.deb`).
-- `ufw`, `docker.io`, `dnsmasq` and `modemmanager` are in apt's cache but not installed: `apt-get install -y --no-download
+- `ufw`, `docker.io`, `docker-cli`, `dnsmasq` and `modemmanager` are in apt's cache but not installed: `apt-get install -y --no-download
   --no-install-recommends ufw` works without the internet.
 
 ## The tests

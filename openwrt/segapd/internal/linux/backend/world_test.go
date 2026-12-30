@@ -26,6 +26,10 @@ func TestHostapdDies(t *testing.T) {
 	if w := strings.Join(p.c.Status().Warnings, "\n"); !strings.Contains(w, "5 GHz access point is down") || !strings.Contains(w, "Could not configure driver mode") {
 		t.Errorf("the status doesn't say why: %q", w)
 	}
+	// Once: the plain "is not up" would say the same without the reason.
+	if w := strings.Join(p.c.Status().Warnings, "\n"); strings.Contains(w, "is not up") {
+		t.Errorf("said twice: %q", w)
+	}
 }
 
 func TestOneOfTwoRadiosFails(t *testing.T) {

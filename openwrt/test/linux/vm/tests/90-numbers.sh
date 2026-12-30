@@ -25,11 +25,11 @@ wait
 say "a first start with two networks on two radios (the country is new): apply answered after $applied ms"
 say "$(cat $T/up); $(cat $T/joined); $(cat $T/address)"
 yes_ "the device has an address" test -n "$(addr c1)"
-settled 200
+settled
 at=$(date +%s%N)
 change "$(config '{"bands": ["2g", "5g"]}' "$(network 1 first-password)" "$(network 2 other-password)")" > /dev/null
 say "a new password for one network: applied and confirmed after $(since) ms; the other's device stayed connected: $(connected c1 && echo yes || echo no)"
-settled 200
+settled
 sleep 20
 
 echo "== at rest"

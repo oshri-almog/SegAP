@@ -31,13 +31,13 @@ func (l *Linux) Stations(e *apply.Engine, p *render.Plan) apply.Stations {
 			st.Up[r.Band], st.Channel[r.Band] = true, s.Channel
 		}
 	}
-	st.Warnings = l.warnings(p)
+	st.Warnings, st.Told = l.warnings(p)
 	return st
 }
 
-// warnings are those of this moment.
-func (l *Linux) warnings(p *render.Plan) []string {
-	var out []string
+// warnings are those of this moment; told are the bands whose access point one of them says is down.
+func (l *Linux) warnings(p *render.Plan) (out []string, told map[string]bool) {
+	told = map[string]bool{}
 	if l.watch.blocked != "" {
 		out = append(out, "SegAP's firewall can't be loaded, so its Wi-Fi is off: "+l.watch.blocked)
 	}
@@ -51,7 +51,7 @@ func (l *Linux) warnings(p *render.Plan) []string {
 			if !s.NextTry.IsZero() {
 				w += ". It is started again at " + s.NextTry.Format("15:04")
 			}
-			out = append(out, w)
+			out, told[r.Band] = append(out, w), true
 		}
 	}
 	for _, d := range servers {
@@ -70,5 +70,5 @@ func (l *Linux) warnings(p *render.Plan) []string {
 	for _, j := range l.APs.Jumpers() {
 		out = append(out, j.Warning(func(br string) string { return names[br] }))
 	}
-	return out
+	return out, told
 }

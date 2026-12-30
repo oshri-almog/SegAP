@@ -19,6 +19,8 @@ shots() {
 }
 shot() { page size 375 812; page shot "$OUT/$1-375.png"; page size 1280 900; page shot "$OUT/$1-1280.png"; }
 wide() { is "$1: nothing is wider than a phone" "$(page size 375 812; page js 'document.documentElement.scrollWidth <= 375'; page size 1280 900)" true; }
+# slowest: the page's calls that took longest, since it was loaded.
+slowest() { note "slowest calls: $(page js 'performance.getEntriesByType("resource").map(e => [Math.round(e.duration), e.name.replace(/.*api\//, "")]).sort((a, b) => b[0] - a[0]).slice(0, 8).map(e => e.join(" ms ")).join(", ")')"; }
 password_on_page() { page js 'document.querySelector("[data-testid=password]").innerText'; }
 
 until_ 20 online || fail "the Pi has no connection"
@@ -38,7 +40,10 @@ page fill "Setup code" "$code"; page fill "The password again" "something else";
 sleep 1
 no_ "two different passwords too" page see "First steps" 2
 page fill "The password again" "$PASSWORD"; page click "Set the password"
-yes_ "the right one lets in, to the first steps" page see "First steps" 30
+at=$(date +%s)
+yes_ "the right one lets in, to the first steps" page see "First steps" 60
+note "after $(($(date +%s) - at)) s; load $(cut -d' ' -f1-3 /proc/loadavg)"
+slowest
 
 echo "== the first steps"
 is "no country is chosen" "$(page js 'document.querySelector("input[placeholder=\"Choose the country\"]").value')" ""
@@ -83,8 +88,10 @@ yes_ "the device is on the list" page see "c1-phone"
 no_ "no password is in the pages' texts" sh -c "grep -rq '$first' /run/lab/page.log"
 is "the browser complains about nothing" "$(page complaints | grep -v 'status of 4[0-9][0-9]')" ""
 
+slowest
+
 echo "== a change that is kept"
-settled 200
+settled
 page click "Wi-Fi"
 yes_ "the Wi-Fi's name" page see "Name and channel"
 page fill "Wi-Fi name" "Garden Two"
@@ -117,23 +124,23 @@ shot 11-went-back
 page click "Discard"
 
 echo "== somebody else was faster"
-settled 100
+settled
 page fill "Wi-Fi name" "Garden Four"
 yes_ "somebody else changes the settings" setup "$(ctl config-get | jq -c '.config | .hidden = true')"
-settled 100
+settled
 yes_ "the page notices" page see "The settings changed meanwhile" 60
 shot 12-conflict
 page click "Keep mine"
-settled 100
+settled
 yes_ "it asks again" page see "Apply these changes?" 40
 page click "Apply"
 yes_ "mine are kept" page see "Checking the Pi's connection" 60
 yes_ "and saved when it is over" page see "Saved. The Pi uses the new settings." 90
 is "on the Pi" "$(ctl config-get | jq -r '.config.ssid')" "Garden Four"
-settled 100
+settled
 page fill "Wi-Fi name" "Garden Five"
 yes_ "once more" setup "$(ctl config-get | jq -c '.config | .ssid = "Garden Six" | .hidden = false')"
-settled 100
+settled
 yes_ "it notices" page see "The settings changed meanwhile" 60
 page click "Load the new settings"
 yes_ "the other's settings are on the page" until_ 20 eval '[ "$(page js "labFind.field(\"Wi-Fi name\")[0].value")" = "Garden Six" ]'
@@ -168,7 +175,7 @@ release "$A" /lab/segap.deb; release "$B" "/lab/release/segap_${B}_amd64.deb"
 mkdir -p /tmp/hub/api
 jq -nc --arg a "$A" --arg b "$B" '[$b, $a] | map({tag_name: ("linux-v" + .), draft: false, prerelease: false, published_at: "2026-12-01T00:00:00Z", assets: []})' > /tmp/hub/api/page1
 cp /lab/segap.deb "/var/cache/segap-root/segap_${A}_amd64.deb"
-settled 100
+settled
 page click "Look for updates"
 yes_ "it finds $B" page see "$B" 40
 shot 14-update

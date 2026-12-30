@@ -18,9 +18,10 @@ yes_ "the gateway is silent: SegAP stops" until_ 60 eval '! ap_up 2g'
 note "after $(($(date +%s) - at)) s: $(state '.state + ": " + (.error // "")')"
 yes_ "it says why" sh -c "segapd ctl status | jq -r .error | grep -q gateway"
 answers; until_ 20 ping -c 1 -W 1 10.77.0.1
-yes_ "start by hand" ctl start
-yes_ "and it runs" until_ 30 ap_up 2g
-settled 100
+is "everything is as before that start: no country is set" "$(ctl platform_get | jq -r .platform.country)" ""
+yes_ "once more, with the gateway" setup "$ONE" "$PLATFORM"
+yes_ "it runs" until_ 30 ap_up 2g
+settled
 
 echo "== nobody confirms"
 yes_ "a second network, for 20 seconds" apply "$TWO" "" 20
@@ -65,7 +66,7 @@ sleep 40
 is "without the cable it stays" "$(groups)" 2
 host cable eth0 on
 until_ 30 online
-settled 150
+settled
 is "and with it again" "$(groups)" 2
 yes_ "SegAP runs" ap_up 2g
 

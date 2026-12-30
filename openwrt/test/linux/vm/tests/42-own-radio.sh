@@ -16,7 +16,7 @@ until_ 30 online
 yes_ "with a cable SegAP may have it" setup "$C" "$P"
 is "it is on wlan0's radio" "$(iw dev segap-2g info | awk '/wiphy/ {print $2}')" "$(iw dev wlan0 info | awk '/wiphy/ {print $2}')"
 yes_ "a device joins" join c1 first-password
-settled 200
+settled
 yes_ "after the guard's time it still runs" ap_up 2g
 host cable eth0 off
 at=$(date +%s)

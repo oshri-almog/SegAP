@@ -30,7 +30,7 @@ case $PHASE in
 	yes_ "a network runs" setup "$C" "$PLATFORM"
 	yes_ "a device joins" join c1 first-password
 	settled
-	apt-get install -y --no-download --no-install-recommends docker.io > /run/lab/apt.log 2>&1 || fail "docker can't be installed: $(tail -n 2 /run/lab/apt.log)"
+	apt-get install -y --no-download --no-install-recommends docker.io docker-cli > /run/lab/apt.log 2>&1 || fail "docker can't be installed: $(tail -n 2 /run/lab/apt.log)"
 	yes_ "Docker runs" until_ 60 docker info
 	yes_ "and a container" box
 	all_well "Docker came later"
@@ -41,7 +41,7 @@ case $PHASE in
 	yes_ "after a restart of the Pi both run" until_ 90 eval 'ap_up 2g && inside true'
 	yes_ "a device joins" join c1 first-password
 	all_well "both started with the Pi"
-	settled 200
+	settled
 	yes_ "SegAP stops" ctl stop
 	leave c1; sleep 3
 	is "routing stays on for Docker" "$(cat /proc/sys/net/ipv4/ip_forward)" 1

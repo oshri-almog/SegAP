@@ -299,6 +299,7 @@ type Inputs struct {
 	FDB       map[string]string // mac -> bridge
 	BridgeUp  map[string]bool
 	APUp      map[string]bool // band -> SegAP's AP answers
+	Told      map[string]bool // band -> Warnings says why it doesn't
 	Channels  map[string]int  // band -> channel
 	FirstSeen func(mac string) int64
 	Warnings  []string
@@ -410,7 +411,7 @@ func Build(in Inputs) Status {
 			}
 		}
 		st.Radios = append(st.Radios, r)
-		if in.Running && !in.APUp[b.Band] {
+		if in.Running && !in.APUp[b.Band] && !in.Told[b.Band] {
 			st.Warnings = append(st.Warnings, fmt.Sprintf("SegAP's %s access point (%s on %s) is not up", b.Band, b.Ifname, b.Radio))
 		}
 	}

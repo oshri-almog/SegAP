@@ -146,8 +146,8 @@ setup() { apply "$@" && confirm; }
 PLATFORM='{"country": "DE", "radios": {}}'
 BOTH=$(jq -nc --arg a $AP1_MAC --arg b $AP2_MAC '{country: "DE", radios: {"2g": $a, "5g": $b}}') # wlan1 for 2.4 GHz, wlan2 for 5
 state() { ctl status | jq -r "$1"; } # <jq filter>
-# settled [seconds]: the guard has ended its watch after a confirmed change, so that another one can come.
-settled() { until_ "${1:-90}" sh -c 'segapd ctl status | jq -e ".pending == null"'; }
+# settled [seconds]: the guard has ended its watch after a confirmed change (150 s when the country changed), so that another one can come.
+settled() { until_ "${1:-170}" sh -c 'segapd ctl status | jq -e ".pending == null"'; }
 # change <config> [platform.json]: setup, once the change before is settled.
 change() { settled && setup "$@"; }
 main_pid() { systemctl show -P MainPID segap.service; }

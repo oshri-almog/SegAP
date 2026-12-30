@@ -29,7 +29,7 @@ apt-get -qq install -y --no-install-recommends $(cat /lab/depends) network-manag
 	ethtool curl openssl jq psmisc procps python3 socat bind9-dnsutils iputils-arping avahi-daemon openssh-server \
 	chromium fonts-liberation2 fonts-dejavu-mono # the browser of guest/page.py
 # For tests of neighbours: kept as packages, so that a test can install them without the internet.
-later="ufw docker.io dnsmasq modemmanager"
+later="ufw docker.io docker-cli dnsmasq modemmanager"
 # shellcheck disable=SC2086 # a list
 apt-get -qq install -y --no-install-recommends --download-only $later
 mkdir -p /tmp/none/partial /var/cache/apt/archives/partial

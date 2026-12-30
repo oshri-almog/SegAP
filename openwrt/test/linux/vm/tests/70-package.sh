@@ -7,7 +7,7 @@
 eval "$(sed -n '/^# github:/,$p' /lab/package/lib.sh)" # its stand-in for GitHub, with releases and changed packages
 A=$(dpkg-deb -f /lab/segap.deb Version)
 B=$(for f in /lab/release/segap_*.deb; do dpkg-deb -f "$f" Version; done | sort -V | tail -n 1)
-BAD=9.9.8-1 GOOD=9.9.9-1
+BAD=9.9.8-1
 C=$(config '{}' "$(network 1 first-password)")
 hub() { github; sleep 0.5; } # /tmp is empty after a restart
 releases() {
@@ -23,11 +23,35 @@ result() { jq -r "$1" /var/lib/segap-root/upgrade/result.json; }
 works() { [ "$(get c1 198.51.100.10 2)" = "inet 203.0.113.2" ]; }
 files() { find /etc /usr /var/lib /var/cache /run -xdev \( -path /run/lab -o -path /run/udev -o -path /run/log -o -path /run/systemd -o -path '/run/NetworkManager*' -o -path '/var/lib/dpkg/*' -o -path '/var/lib/NetworkManager/*' -o -path '/var/cache/apt/*' -o -path '/var/lib/apt/*' \) -prune -o -iname '*segap*' -print | sort; }
 
+# cut_at <phase>: the version from before, an upgrade, and the power goes in that phase of it (internal/linux/debup/run.sh).
+cut_at() {
+	dpkg -i /lab/segap.deb > /dev/null 2>&1 && until_ 60 ap_up 2g || fail "$A doesn't run"
+	yes_ "an upgrade from $A begins" upgrade "$B"
+	until_ 100 grep -q "$1" /var/lib/segap-root/upgrade/phase || fail "it never came to '$1'"
+	note "the power goes while it is $(cat /var/lib/segap-root/upgrade/phase)"
+	power_cut
+}
+after_cut() {
+	yes_ "after it the upgrade ends by itself" until_ 240 sh -c '! ls /var/lib/segap-root/upgrade/plan'
+	note "$(result .message)"
+	case "$(version)" in
+	"ii $A" | "ii $B") pass "one version is installed completely ($(version))" ;;
+	*) fail "installed: $(version)" ;;
+	esac
+	is "its files are whole" "$(dpkg --verify segap 2>&1)" ""
+	yes_ "the network is back" until_ 90 ap_up 2g
+	yes_ "a device joins" join c1 first-password
+	yes_ "and has the internet" until_ 20 works
+	yes_ "the settings are the same" cmp /etc/segap/config.json $T/config
+}
+# plain <file> <file>: without two settings that NetworkManager gives an idle radio only at the start of the Pi.
+plain() { grep -vE '^net.ipv6.conf.wlan[12].(accept_ra|addr_gen_mode) ' "$1" | sed -E '/^wlan[12]\t/s/(none|eui64)$//' > "$2"; }
+
 case $PHASE in
 1)
 	until_ 20 online || fail "the Pi has no connection"
 	hub; releases
-	ip link add dummy9 type dummy # so that NetworkManager has something of its own to keep
+	ip link add dummy9 address 02:00:00:00:00:99 type dummy # so that NetworkManager has something of its own to keep
 	snapshot $T/before
 	files > $T/files-before; getent passwd | sort > $T/users-before; getent group | sort >> $T/users-before
 
@@ -71,27 +95,15 @@ case $PHASE in
 	yes_ "and the device" until_ 90 works
 	yes_ "the settings are the same" cmp /etc/segap/config.json $T/config
 
-	echo "== the power goes during an upgrade"
-	variant "/lab/release/segap_${B}_amd64.deb" $GOOD $T/good.deb true
-	# Its program says its version: a script in front of the real one.
-	variant "/lab/release/segap_${B}_amd64.deb" $GOOD $T/good.deb 'mv usr/sbin/segapd usr/lib/segap/segapd-real
-		printf "#!/bin/sh\ncase \$1 in version) echo 9.9.9-1 ;; *) exec /usr/lib/segap/segapd-real \"\$@\" ;; esac\n" > usr/sbin/segapd; chmod 755 usr/sbin/segapd'
-	release $GOOD $T/good.deb
-	yes_ "it begins" upgrade $GOOD
-	until_ 60 test "$(cat /var/lib/segap-root/upgrade/phase 2>/dev/null)" = installing || :
-	until_ 60 sh -c 'grep -qE "installing|checking" /var/lib/segap-root/upgrade/phase'
-	note "phase: $(cat /var/lib/segap-root/upgrade/phase)"
-	power_cut ;;
+	echo "== the power goes in the middle of an upgrade"
+	cut_at installing ;;
 2)
-	yes_ "after it the upgrade ends by itself" until_ 240 sh -c '! ls /var/lib/segap-root/upgrade/plan'
-	note "$(result .message)"
-	v=$(version)
-	[ "$v" = "ii $B" ] || [ "$v" = "ii $GOOD" ] && pass "one version is installed completely ($v)" || fail "installed: $v"
-	is "its files are whole" "$(dpkg --verify segap 2>&1)" ""
-	yes_ "the network is back" until_ 90 ap_up 2g
-	yes_ "a device joins" join c1 first-password
-	yes_ "and has the internet" until_ 20 works
-	yes_ "the settings are the same" cmp /etc/segap/config.json $T/config
+	after_cut
+	hub; releases
+	cut_at checking ;;
+3)
+	after_cut
+	is "when the new version was installed already, it stays" "$(version)" "ii $B"
 
 	echo "== removed"
 	yes_ "apt remove" apt-get remove -y segap
@@ -100,9 +112,10 @@ case $PHASE in
 	yes_ "the settings stay" cmp /etc/segap/config.json $T/config
 	is "no process of it is left" "$(ps -eo args= | grep -E '[s]egapd|[h]ostapd .*segap|[d]nsmasq .*segap|[n]ft monitor')" ""
 	sleep 5
-	ip link add dummy9 type dummy
+	ip link add dummy9 address 02:00:00:00:00:99 type dummy
 	snapshot $T/removed
-	same "the Pi's network is as before the installation" $T/before $T/removed
+	plain $T/before $T/b; plain $T/removed $T/r
+	same "the Pi's network is as before the installation" $T/b $T/r
 
 	echo "== installed again, over its old settings"
 	yes_ "dpkg -i" dpkg -i "/lab/release/segap_${B}_amd64.deb"
@@ -118,6 +131,7 @@ case $PHASE in
 	same "nor an account" $T/users-before $T/users-after
 	sleep 5
 	snapshot $T/purged
-	same "the Pi's network is as before the installation" $T/before $T/purged ;;
+	plain $T/purged $T/r
+	same "the Pi's network is as before the installation" $T/b $T/r ;;
 esac
 end

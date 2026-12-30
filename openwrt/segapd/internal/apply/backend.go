@@ -85,4 +85,6 @@ type Stations struct {
 	Channel map[string]int                    // by band
 	// Warnings are what the user should know at this moment, for the status, after the plan's own.
 	Warnings []string
+	// Told: Warnings says why this band's access point is down.
+	Told map[string]bool
 }

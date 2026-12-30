@@ -961,7 +961,7 @@ func (c *Controller) Status() status.Status {
 	in.Plan, in.Applied, in.Suspended = p, p.ConfigSHA, c.suspended
 	sta := c.Engine.backend().Stations(c.Engine, p)
 	in.APClients, in.Assoc, in.APUp, in.Channels = sta.Clients, sta.Assoc, sta.Up, sta.Channel
-	in.Warnings = sta.Warnings
+	in.Warnings, in.Told = sta.Warnings, sta.Told
 	seen := map[string]bool{}
 	for _, cl := range sta.Clients {
 		for _, x := range cl {
