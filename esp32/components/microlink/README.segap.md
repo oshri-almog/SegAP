@@ -21,6 +21,7 @@ Each one is marked with `SegAP:` in the source.
 | 4 | `src/ml_coord.c` `set_self_name`, `microlink_get_stable_id` in `microlink.h`/`.c` | keeps our node's `StableID` | the management server finds the machine by it (`segap_ts_status_t.node_id`) |
 | 5 | `src/ml_coord.c` `do_register` | the buffers that held the login key are wiped before they are freed | the key must not stay in memory |
 | 6 | `src/ml_filter.c` `flow_match_locked` | the age of a flow is compared signed | `now` is read before the lock: a flow refreshed a moment later looked 49 days old, and a UDP answer was dropped |
+| 7 | `CMakeLists.txt` | `-fmacro-prefix-map` for the WireGuard sources | the image named the folder it was built in |
 
 ## Known, not patched
 
