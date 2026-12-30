@@ -194,7 +194,7 @@ setup_code() { segapd webui setup-code | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}(-[A-Z
 page_login() {
 	page see "Setup code" 40
 	page fill "Setup code" "$(setup_code)"; page fill "New password" "$PASSWORD"; page fill "The password again" "$PASSWORD"; page click "Set the password"
-	yes_ "somebody logs in, with a new password" page see "Log out" 60
+	yes_ "somebody logs in, with a new password" page see "The Pi's own connection" 60
 }
 
 # ---------------------------------------------------------------- before and after

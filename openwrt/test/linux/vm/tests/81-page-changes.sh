@@ -38,7 +38,8 @@ ip -n home link set nas0 nomaster
 yes_ "it is tried" until_ 30 sh -c "iw dev | grep -q 'ssid Garden Three'"
 yes_ "nobody keeps it: the old one returns" until_ 150 sh -c "iw dev | grep -q 'ssid $SSID'"
 ip -n home link set nas0 master br0
-yes_ "the page says so" page see "went back to the old settings" 60
+# (The second when it was cut off before the Pi's answer: then it never knew of the trial.)
+yes_ "the page says so" until_ 60 eval 'page see "went back to the old settings" 1 || page see "the Pi still has the old settings" 1'
 shots 11-went-back
 page click "Discard"
 
