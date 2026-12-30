@@ -23,8 +23,9 @@ is "hostapd made no bridge of its own" "$(ls /sys/class/net | grep -c brvlan)" 0
 yes_ "a device joins with the first password" join c1 first-password
 yes_ "another with the second" join c2 second-password
 is "they are in different networks" "$(addr c1 | cut -d. -f1-3) $(addr c2 | cut -d. -f1-3)" "10.99.1 10.99.2"
-is "the first reaches the internet" "$(get c1 internet.test)" "inet 203.0.113.2"
-is "the second too" "$(get c2 internet.test)" "inet 203.0.113.2"
+# (12 seconds: SegAP lets a new address through within 2, and a question that was lost before that is asked again after 5.)
+is "the first reaches the internet" "$(get c1 internet.test 12)" "inet 203.0.113.2"
+is "the second too" "$(get c2 internet.test 12)" "inet 203.0.113.2"
 yes_ "stop" ctl stop
 is "nothing of SegAP is left" "$(ls /sys/class/net | grep -cE '^(segap|br-sg)')" 0
 end
