@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -844,5 +845,106 @@ func TestSetupCodeAndPort(t *testing.T) {
 		if p := Port(dir); p != want {
 			t.Errorf("%s: %d", text, p)
 		}
+	}
+}
+
+// An answer that is clear before the body is read reaches a client that sends the body later and wants the connection
+// closed. (Without readRest the server is gone when the body comes.)
+func TestAnEarlyAnswerArrives(t *testing.T) {
+	x := newSite(t)
+	const asJSON = "Content-Type: application/json\r\nX-Requested-With: segap-ui\r\n"
+	type early struct {
+		what, line, head string
+		status           int
+	}
+	list := []early{
+		{"no login", "POST /api/rpc/status", asJSON, 401},
+		{"no login for a password", "POST /api/password", asJSON, 401},
+		{"no login for keep", "POST /api/keep", asJSON, 401},
+		{"another site", "POST /api/login", asJSON + "Origin: https://192.0.2.1\r\n", 403},
+		{"not from the page", "POST /api/login", "Content-Type: application/json\r\n", 403},
+		{"not JSON", "POST /api/login", "Content-Type: text/plain\r\nX-Requested-With: segap-ui\r\n", 415},
+		{"no such address", "POST /api/x", asJSON, 404},
+		{"another method", "PUT /api/login", asJSON, 405},
+		{"another method for the session", "POST /api/session", asJSON, 405},
+		{"the page", "POST /", "", 405},
+		{"another host", "POST /api/login", asJSON, 421},
+	}
+	send := func(e early, length int) (net.Conn, *bufio.Reader) {
+		t.Helper()
+		conn, err := tls.Dial("tcp", x.addr, &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		host := x.addr
+		if e.status == 421 {
+			host = "example.org"
+		}
+		fmt.Fprintf(conn, "%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%sContent-Length: %d\r\n\r\n", e.line, host, e.head, length)
+		return conn, bufio.NewReader(conn)
+	}
+	var wait sync.WaitGroup
+	for _, e := range list {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			conn, r := send(e, 40)
+			defer conn.Close()
+			for range 2 {
+				time.Sleep(200 * time.Millisecond)
+				if _, err := io.WriteString(conn, strings.Repeat(" ", 20)); err != nil {
+					t.Errorf("%s: the body: %v", e.what, err)
+					return
+				}
+			}
+			res, err := http.ReadResponse(r, nil)
+			if err != nil {
+				t.Errorf("%s: %v", e.what, err)
+				return
+			}
+			defer res.Body.Close()
+			if data, err := io.ReadAll(res.Body); err != nil || res.StatusCode != e.status || len(data) == 0 {
+				t.Errorf("%s: %d %q %v", e.what, res.StatusCode, data, err)
+			}
+		}()
+	}
+	// Strangers who send nothing, or far more than anybody needs: they get their answer soon, and are gone.
+	for _, length := range []int{100, 10 << 20} {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			begun := time.Now()
+			conn, r := send(list[0], length)
+			defer conn.Close()
+			if length > maxRest {
+				go func() { _, _ = io.WriteString(conn, strings.Repeat(" ", length)) }()
+			}
+			res, err := http.ReadResponse(r, nil)
+			if err != nil || res.StatusCode != 401 {
+				t.Errorf("%d bytes promised: %v %v", length, res, err)
+				return
+			}
+			_, _ = io.Copy(io.Discard, r)
+			if d := time.Since(begun); d > restTime+3*time.Second {
+				t.Errorf("%d bytes promised: held for %s", length, d)
+			}
+		}()
+	}
+	wait.Wait()
+	if len(x.calls()) != 0 {
+		t.Error("something was called")
+	}
+	// A connection that stays open is good for the next request, also after an early answer.
+	var reused bool
+	for range 3 {
+		r := x.req("POST", "/api/rpc/status", `{"a":1}`, "")
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}))
+		if a := x.do(r); a.status != 401 {
+			t.Error(a.status)
+		}
+	}
+	if !reused {
+		t.Error("each request takes a connection of its own")
 	}
 }
