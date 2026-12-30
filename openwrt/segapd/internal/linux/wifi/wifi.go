@@ -9,7 +9,6 @@ package wifi
 import (
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -197,13 +196,6 @@ func (m *Manager) SetTxPower(ifname string, dBm int) error {
 		return nil
 	}
 	return m.applyTxPower(a)
-}
-
-func (m *Manager) applyTxPower(a *ap) error {
-	if a.r.TxPower <= 0 {
-		return m.Sys.Exec("iw", "dev", a.ifname, "set", "txpower", "auto")
-	}
-	return m.Sys.Exec("iw", "dev", a.ifname, "set", "txpower", "limit", strconv.Itoa(100*a.r.TxPower)) // in mBm
 }
 
 // Stop takes the access point ifname down; one that isn't there is no error. It works from what the device holds, also

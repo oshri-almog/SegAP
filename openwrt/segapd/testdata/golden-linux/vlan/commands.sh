@@ -17,7 +17,7 @@ cat > /etc/NetworkManager/conf.d/90-segap-radio.conf <<'EOF'
 # held: 02:00:00:00:00:11
 
 [device-segap-radio]
-match-device=mac:02:00:00:00:00:11
+match-device=interface-name:br-sg*,interface-name:segap-*,interface-name:sg*,mac:02:00:00:00:00:11
 managed=0
 EOF
 nmcli general reload conf
@@ -62,6 +62,7 @@ destroy chain netdev sgap segap-5g-v2
 add chain netdev sgap segap-5g-v2 { type filter hook egress device "segap-5g-v2" priority 0; policy accept; }
 add rule netdev sgap segap-5g-v2 meta protocol 0x0001 drop
 EOF
+iw dev segap-5g set txpower limit 1400
 systemctl reset-failed segap-hostapd@5g.service
 systemctl start --no-block segap-hostapd@5g.service
 ip link set dev segap-5g-v1 master br-sg-g1

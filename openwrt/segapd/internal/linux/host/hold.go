@@ -83,11 +83,15 @@ func with(list []string, v string, in bool) []string {
 
 // ---------------------------------------------------------------- radios
 
+// ownNames are SegAP's own interfaces, as in the package's 50-segap.conf. That file isn't enough: netplan, which Raspberry Pi
+// OS uses, has NetworkManager manage every Wi-Fi and cable by a file in /run, which wins over one in /usr/lib.
+const ownNames = "interface-name:br-sg*,interface-name:segap-*,interface-name:sg*,"
+
 func (h held) radioText() string {
 	if len(h.ids) == 0 {
 		return ""
 	}
-	return h.header("the Wi-Fi radios given to SegAP.") + "\n[device-segap-radio]\nmatch-device=mac:" + strings.Join(h.ids, ",mac:") + "\nmanaged=0\n"
+	return h.header("the Wi-Fi radios given to SegAP.") + "\n[device-segap-radio]\nmatch-device=" + ownNames + "mac:" + strings.Join(h.ids, ",mac:") + "\nmanaged=0\n"
 }
 
 // HoldRadio takes the radio with permMAC from NetworkManager or systemd-networkd, or gives it back. Only their configuration

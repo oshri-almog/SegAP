@@ -182,7 +182,7 @@ func TestRestoreCountryFromAMix(t *testing.T) {
 }
 
 func TestReleaseDamagedRadioFile(t *testing.T) {
-	for _, text := range []string{"[device-segap-radio]\nmatch-device=mac:" + adapter + "\nmanaged=0\n", ""} {
+	for _, text := range []string{"[device-segap-radio]\nmatch-device=" + ownNames + "mac:" + adapter + "\nmanaged=0\n", ""} {
 		b := adapterBox(t)
 		b.Files[RadioFile] = []byte(text)
 		if err := ReleaseHeld(b); err != nil {
