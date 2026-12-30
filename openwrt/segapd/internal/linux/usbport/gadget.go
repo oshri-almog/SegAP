@@ -56,12 +56,48 @@ func (p *Port) support() (ok bool, reason, hint string) {
 	}
 	const file = "/boot/firmware/config.txt"
 	data, _ := p.Sys.ReadFile(file)
+	there, host := false, ""
 	for _, l := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(l) == line {
-			return false, "The USB port is not a device port yet.", "The line " + line + " is in " + file + " already. Restart the board."
+		l = strings.TrimSpace(l)
+		there = there || l == line
+		if strings.HasPrefix(l, "dtoverlay=dwc2,") && strings.Contains(l, "dr_mode=host") {
+			host = l
 		}
 	}
-	return false, "The USB port is not switched to device mode.", "Add this line at the end of " + file + " and restart the board: " + line
+	// A Zero has only this one port for data.
+	only := strings.Contains(model, "Zero")
+	if host == "" && !(only && p.plugged()) {
+		if there {
+			return false, "The USB port is not a device port yet.", "The line " + line + " is in " + file + " already. Restart the board."
+		}
+		if only {
+			hint = "After this change nothing can be plugged into this port any more: no USB Wi-Fi, no HaLow board, no network cable. "
+		}
+		return false, "The USB port is not switched to device mode.", hint + "Add this line at the end of " + file + " and restart the board: " + line
+	}
+	// The way to it may be a way out: somebody who follows this over a USB network cable can't come back.
+	hint = "Leave it so if you need what is plugged into this port. As a device port it no longer serves USB Wi-Fi, HaLow boards or a network " +
+		"cable, and a board that is connected that way can't be reached any more. To change it all the same, "
+	if host != "" {
+		return false, "The USB port works as a host now.", hint + "replace the line " + host + " in " + file + " by this one and restart the board: " + line
+	}
+	if there {
+		return false, "The USB port works as a host until the board restarts.", "Then it no longer serves what is plugged into it (USB Wi-Fi, HaLow " +
+			"boards, a network cable), and a board that is connected that way can't be reached any more. To keep it as a host, take this line out of " +
+			file + " before a restart: " + line
+	}
+	return false, "The USB port works as a host now.", hint + "add this line at the end of " + file + " and restart the board: " + line
+}
+
+// plugged: something is plugged into one of the board's USB ports ("usb1" is a port itself, "1-0:1.0" its hub).
+func (p *Port) plugged() bool {
+	names, _ := p.Sys.ListDir("/sys/bus/usb/devices")
+	for _, n := range names {
+		if !strings.HasPrefix(n, "usb") && !strings.Contains(n, ":") {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Port) write(path, value string) error { return p.Sys.WriteFile(path, []byte(value+"\n")) }

@@ -175,7 +175,8 @@ a board's port gets another role, SegAP goes on with nothing to serve and the wa
 - A **USB port** card on the page now called "HaLow boards", renamed "USB". It holds the three choices, the address, the host's name and address, the state ("last seen"), the switches of section 5, and Keep / Go back with the time left.
 - Status gets one line; the uplink list in Networks shows the port by itself.
 - New methods next to `platform_get`: `usb_port_get`, `usb_port_set`, `usb_port_keep`, `usb_port_revert`. They go on the allow-list, behind the normal login.
-- On a Pi without an active device port, the card names the missing `config.txt` line. It asks before writing it and restarting, and warns on a Zero 2 W that everything on that USB port stops working.
+- On a Pi without an active device port, the card names the missing `config.txt` line. Where the port works as a host (`dr_mode=host`, or
+  something is plugged into a Zero's only port), it says so first, and that the change cuts off what is plugged in, the board's own cable too. It asks before writing it and restarting, and warns on a Zero 2 W that everything on that USB port stops working.
 
 ## 10. Phone and OpenWrt app
 
