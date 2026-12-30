@@ -1,6 +1,6 @@
 #!/bin/bash
 # A change never costs the Pi its own connection: one that nobody confirms, a gateway that falls silent before and after the
-# confirmation, a cable that is pulled out (not SegAP's doing), a country in which the Pi's own Wi-Fi could not stay.
+# confirmation, a cable that is pulled out (not SegAP's doing).
 # limit: 900
 . /lab/guest/lib.sh
 N1=$(network 1 first-password) N2=$(network 2 second-password)
@@ -69,25 +69,4 @@ until_ 30 online
 settled
 is "and with it again" "$(groups)" 2
 yes_ "SegAP runs" ap_up 2g
-
-echo "== a country without the channel of the Pi's own Wi-Fi"
-leave c1; leave c2 # their radios share the kernel, and SegAP's beacons tell them a country: two that differ would count as "98"
-kill "$(cat /run/lab/home-ap.pid)"; sleep 1
-sed -i 's/^channel=.*/channel=13/' /run/lab/home-ap.conf
-in_ home hostapd -B -f /run/lab/home-ap.log -P /run/lab/home-ap.pid /run/lab/home-ap.conf > /dev/null
-yes_ "the Pi's own Wi-Fi is on channel 13" own_wifi
-is "really" "$(iw dev wlan0 info | awk '/channel/ {print $2}')" 13
-US='{"country": "US", "radios": {}}'
-no_ "the United States are refused" apply "$TWO" "$US"
-note "$(jq -r '.error // (.problems | map(.message) | join(" "))' $T/apply.json | head -c 300)"
-is "the country is still the old one" "$(iw reg get | awk '/^country/ {print $2; exit}')" DE:
-is "the Wi-Fi is still connected" "$(iw dev wlan0 link | awk '/SSID/ {print $2}')" HomeNet
-yes_ "SegAP still runs" ap_up 2g
-FR='{"country": "FR", "radios": {}}'
-yes_ "France is taken" setup "$TWO" "$FR"
-is "it is set" "$(iw reg get | awk '/^country/ {print $2; exit}')" FR:
-is "the guard watches longer" "$([ "$(state .pending.secondsLeft)" -gt 100 ] && echo yes)" yes
-yes_ "and it can be taken back" ctl rollback
-is "with the country" "$(iw reg get | awk '/^country/ {print $2; exit}')" DE:
-yes_ "the Pi's own Wi-Fi went through all of that" curl -s -m 4 --interface wlan0 http://198.51.100.10/
 end

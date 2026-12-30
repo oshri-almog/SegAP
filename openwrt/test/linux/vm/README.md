@@ -68,8 +68,9 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `50-firewalls` | Another DNS server, a VPN of the Pi, `nft flush ruleset`, `nftables.service` with segapd running and dead, ufw |
 | `51-docker` | Docker installed later, started before, and after SegAP's stop |
 | `60-kills` | dnsmasq, a bridge, hostapd and segapd killed, segapd in a loop and hanging |
-| `61-guard` | Changes that nobody confirms or that cost the Pi its connection; a cable that is pulled out; a country without the channel of the Pi's Wi-Fi |
+| `61-guard` | Changes that nobody confirms or that cost the Pi its connection; a cable that is pulled out |
 | `62-cut-applies` | The power goes at five moments of an apply |
+| `63-country` | A country without the channel of the Pi's own Wi-Fi is refused; another one is taken, and taken back |
 | `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed, installed again, purged |
 | `80-page` | The web page in Chromium, from the setup code to the first network; every page, with pictures |
 | `81-page-changes` | Changes in the page: kept, taken back, cut off, made by two at once; passwords; logging out and in |
