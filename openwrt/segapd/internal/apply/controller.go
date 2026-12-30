@@ -406,7 +406,14 @@ func (c *Controller) Start() error {
 // startLocked starts SegAP with config.json; a failure is tried again later where Options.Retry says so.
 func (c *Controller) startLocked(cause Cause) error {
 	c.waitUntil, c.retry.at = 0, 0
-	err := c.startOnce(cause)
+	tried, err := c.startOnce(cause)
+	if err != nil && !tried && cause == CauseRestore {
+		// The change that is being undone is still on the air, and nobody would look after it.
+		c.Logf("the previous config can't be started: %v; stopping", err)
+		if serr := c.Engine.Stop(); serr != nil {
+			c.Logf("stop: %v", serr)
+		}
+	}
 	if err == nil {
 		c.retry.wait, c.retry.since = 0, c.Uptime()
 		return nil
@@ -419,20 +426,21 @@ func (c *Controller) startLocked(cause Cause) error {
 	return err
 }
 
-func (c *Controller) startOnce(cause Cause) error {
+// startOnce is one try. tried: it got as far as changing the device; a failure is undone then, and nothing of SegAP is left.
+func (c *Controller) startOnce(cause Cause) (tried bool, err error) {
 	data, err := c.loadConfigFile()
 	if err != nil {
-		return err
+		return false, err
 	}
 	cfg, plan, probs, err := c.prepare(data, true)
 	if err != nil {
 		c.lastErr = err.Error()
-		return err
+		return false, err
 	}
 	if len(probs) > 0 {
-		err := problemsError(probs)
+		err = problemsError(probs)
 		c.lastErr = err.Error()
-		return err
+		return false, err
 	}
 	_ = c.Sys.Remove(c.Paths.StoppedMarker)
 	rep, err := c.applyPlan(plan, cause)
@@ -444,11 +452,11 @@ func (c *Controller) startOnce(cause Cause) error {
 		}
 		c.lastErr = err.Error()
 		c.running = false
-		return fmt.Errorf("start failed: %w", err)
+		return true, fmt.Errorf("start failed: %w", err)
 	}
 	c.cfg, c.running, c.lastErr = cfg, true, ""
 	c.logReport("started", rep)
-	return nil
+	return true, nil
 }
 
 func (c *Controller) logReport(what string, rep *Report) {
@@ -849,7 +857,7 @@ func (c *Controller) restoreLocked(p *Pending) error {
 	}
 	c.clearPending()
 	if err := c.startLocked(CauseRestore); err != nil {
-		// The previous config can't run any more; startLocked left the router clean.
+		// The previous config can't run any more; startLocked left the device clean.
 		c.running = false
 		return fmt.Errorf("the previous config doesn't start: %w", err)
 	}
