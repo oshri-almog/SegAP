@@ -24,7 +24,8 @@
       "clients": 1,
       "subnet": "10.211.2.0/24",
       "uplink": "wan",
-      "uplinkUp": false
+      "uplinkUp": false,
+      "notSeparated": true
     }
   ],
   "clients": [
@@ -85,6 +86,7 @@
     }
   ],
   "warnings": [
+    "Guest: its devices are not kept apart: those on the same Wi-Fi band can reach each other although \"Devices can see each other\" is off. Reason: the router lacks tc and its kernel modules. Install the package tc-tiny",
     "radio1 (5 GHz) also carries the router's Wi-Fi uplink (wwan): its channel follows the uplink"
   ],
   "usb": {

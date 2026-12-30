@@ -27,6 +27,7 @@ func TestBuildTelFollowsTheSchema(t *testing.T) {
 			TxRate: p64(72200), RxRate: p64(65000), TxBytes: p64(54000), RxBytes: p64(1200), ConnectedSec: 60}},
 		Radios:    []status.Radio{{Radio: "radio0", Band: "2g", Channel: 6, Up: true}},
 		Tailscale: &ts.Info{Storage: &ts.Storage{Path: "/mnt/sda1", FreeMB: 28904}},
+		Warnings:  []string{"Guests: its devices are not kept apart"},
 	}
 	var many []render.Iface
 	for i := 0; i < 20; i++ {
@@ -78,6 +79,9 @@ func TestBuildTelFollowsTheSchema(t *testing.T) {
 	if router["uptimeS"] != 302400.0 || router["memAvailMB"] != 142.0 || router["flashFreeKB"] != 3112.0 || len(radios) != 2 ||
 		router["storage"].(map[string]any)["path"] != "/mnt/sda1" {
 		t.Fatalf("router %v", router)
+	}
+	if w := router["warnings"].([]any); len(w) != 1 || w[0] != "Guests: its devices are not kept apart" {
+		t.Fatalf("warnings %v", w)
 	}
 	if r1 := radios[1].(map[string]any); r1["name"] != "radio1" || r1["sharedWithUplink"] != true || r1["channel"] != nil || r1["band"] != "5g" {
 		t.Fatalf("radio1 %v", r1)

@@ -187,6 +187,8 @@ export const routerTelemetrySchema = z.object({
   /** SegAP's storage (an SD card or USB drive) when there is one. */
   storage: z.object({ path: z.string().max(200), freeMB: z.number().nonnegative().nullish() }).nullish(),
   radios: z.array(routerRadioSchema).max(8).default([]),
+  /** The warnings of the router's own status page, e.g. a network whose devices it can't keep apart. */
+  warnings: z.array(z.string().max(1000)).max(32).nullish(),
 });
 export type RouterTelemetry = z.infer<typeof routerTelemetrySchema>;
 

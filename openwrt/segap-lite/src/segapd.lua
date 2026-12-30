@@ -261,10 +261,12 @@ local function cmdHotplug()
 	if dev == "" then dev = os.getenv("INTERFACE") or "" end
 	if os.getenv("ACTION") ~= "add" or not U.has(dev, "segap-") or not dev:find("-v", 1, true) then return 0 end
 	local sys = S.real({ timeout = 10 })
+	E().filterNewPort(sys, E().defaultPaths().portsFile, dev)
 	for _, p in ipairs(E().loadPorts(sys, E().defaultPaths().portsFile)) do
 		if p.name == dev then
 			if not sys:exists("/sys/class/net/" .. p.bridge) then return 0 end
-			local err = E().attachPort(sys, p)
+			local err, filter = E().attachPort(sys, p)
+			err = err or filter
 			if err then
 				sys:exec({ "logger", "-t", "segapd", "hotplug: " .. err })
 				return 1

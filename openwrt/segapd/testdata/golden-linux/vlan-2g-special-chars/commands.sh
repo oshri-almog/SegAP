@@ -51,6 +51,21 @@ echo 1 > /proc/sys/net/ipv6/conf/segap-2g/disable_ipv6
 echo 8 > /proc/sys/net/ipv4/conf/segap-2g/arp_ignore
 systemctl reset-failed segap-hostapd@2g.service
 systemctl start --no-block segap-hostapd@2g.service
+ip link set dev segap-2g-v1 master br-sg-g1
+echo 0 > /sys/class/net/segap-2g-v1/brport/hairpin_mode
+echo 0 > /sys/class/net/segap-2g-v1/brport/isolated
+echo 1 > /proc/sys/net/ipv6/conf/segap-2g-v1/disable_ipv6
+ip link set dev segap-2g-v1 up
+ip link set dev segap-2g-v2 master br-sghf39dac6cb
+echo 0 > /sys/class/net/segap-2g-v2/brport/hairpin_mode
+echo 0 > /sys/class/net/segap-2g-v2/brport/isolated
+echo 1 > /proc/sys/net/ipv6/conf/segap-2g-v2/disable_ipv6
+ip link set dev segap-2g-v2 up
+ip link set dev segap-2g-v4 master br-sg-g4
+echo 0 > /sys/class/net/segap-2g-v4/brport/hairpin_mode
+echo 0 > /sys/class/net/segap-2g-v4/brport/isolated
+echo 1 > /proc/sys/net/ipv6/conf/segap-2g-v4/disable_ipv6
+ip link set dev segap-2g-v4 up
 # note: /run/segap/ap-segap-2g.json
 # note: /run/segap/started-segap-2g
 ip rule add pref 891 to 192.168.10.0/24 lookup main

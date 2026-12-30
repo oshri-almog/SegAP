@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -93,7 +94,7 @@ func useCode(s system.System, etcDir, code string, set func() error) error {
 	}
 	defer unlock()
 	path := setupFile(etcDir)
-	data, err := readPrivate(path)
+	data, err := platform.ReadPlain(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return errNoCode
 	}

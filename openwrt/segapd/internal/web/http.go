@@ -23,6 +23,9 @@ import (
 const (
 	maxCall = 512 << 10 // bytes of a method's arguments
 	maxForm = 4 << 10   // of the other requests
+	// What a visitor still sends when the answer is clear already is read and thrown away, up to maxRest and for restTime.
+	maxRest  = 64 << 10
+	restTime = 2 * time.Second
 	// maxLogins at the same time wait for the helper, which takes only a few connections: the sessions need it, too.
 	maxLogins = 3
 	loginWait = 10 * time.Second
@@ -77,6 +80,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	if !s.names.right(r.Host, hostOf(local), s.Options.Hostname()) {
 		// Another site's name that points here (DNS rebinding), or a name nobody told SegAP.
+		readRest(w, r)
 		h.Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusMisdirectedRequest)
 		_, _ = io.WriteString(w, "SegAP's page has another address: https://"+net.JoinHostPort(withoutZone(hostOf(local)), strconv.Itoa(s.Options.Port))+"\n")
@@ -98,6 +102,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		res, err = s.answer(w, r)
 	}
+	readRest(w, r)
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTime))
 	if err != nil {
 		writeError(w, err)
@@ -161,12 +166,28 @@ func fromPage(r *http.Request) error {
 	return nil
 }
 
+// readRest reads what is left of a body nobody asked for, before its answer goes out. A client that wants the connection
+// closed after it ("Connection: close") gets it closed at once, and one that is still writing then loses the answer: 26 of
+// 100 did. A stranger who sends more, or slowly, gets the answer all the same, and the connection ends.
+func readRest(w http.ResponseWriter, r *http.Request) {
+	if r.Body == http.NoBody || r.Header.Get("Expect") != "" { // such a client waits with the body
+		return
+	}
+	c := http.NewResponseController(w)
+	_ = c.SetReadDeadline(time.Now().Add(restTime))
+	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxRest)); err == nil {
+		_ = c.SetReadDeadline(time.Time{})
+	}
+	r.Body = http.NoBody
+}
+
 // read reads the whole body. After it the call may take longer than the reading may.
 func read(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error) {
 	if r.ContentLength > max {
 		return nil, errLarge
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
+	r.Body = http.NoBody // nothing is left for readRest
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
 		return nil, errLarge

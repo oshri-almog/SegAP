@@ -4,31 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 )
-
-const maxFile = 1 << 20
-
-// readPrivate reads a small file. It follows no link and waits on no pipe: root may run this in a folder of segapduser's.
-func readPrivate(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s isn't a plain file", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-	if err == nil && len(data) > maxFile {
-		err = fmt.Errorf("%s is too large", path)
-	}
-	return data, err
-}
 
 // writePrivate replaces a file that only the owner of its folder may read, also through a power cut: with "sudo segapd
 // webui setup-code" root writes it, and segapd, which may run as segapduser, reads it.

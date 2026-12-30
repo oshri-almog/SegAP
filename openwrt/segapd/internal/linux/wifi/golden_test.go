@@ -68,9 +68,9 @@ func TestThePlansOfCompile(t *testing.T) {
 					t.Errorf("%s: number %d has no network", what, p.Vlan)
 				}
 			}
-			apart := isolatedPorts(a.ifname, a.ports)
+			apart := apartPorts(a.ifname, a.ports)
 			for _, p := range a.ports {
-				if want := p.Isolated && r.Mode == compile.ModeVlan; slices.Contains(apart, p.Name) != want {
+				if want := p.Isolated && r.Mode == compile.ModeVlan; p.DropLocal != want || slices.Contains(apart, p.Name) != want {
 					t.Errorf("%s: %+v: a rule of its own: %v", what, p, !want)
 				}
 			}

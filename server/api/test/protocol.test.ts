@@ -31,6 +31,7 @@ const routerTel = {
   router: {
     uptimeS: 86400, memAvailMB: 142, flashFreeKB: 3112, storage: { path: "/mnt/sda1", freeMB: 28904 },
     radios: [{ name: "radio0", band: "2g", channel: 6, sharedWithUplink: false, up: true }, { name: "radio1", band: "5g", channel: 36, sharedWithUplink: true }],
+    warnings: ["Guest: its devices are not kept apart"],
   },
   uplinks: [{ name: "wan", device: "eth0.2", up: true, gateway: "192.168.1.1", metric: 10, internet: true }, { name: "wwan", up: false }],
   ts: [{ group: "g2", state: "NeedsLogin", hostname: "segap-guests", ip: null, authUrl: "https://login.tailscale.com/a/abc",
@@ -73,6 +74,7 @@ describe("protocol P5: routers", () => {
     expect(t.phone.location).toMatchObject({ lat: 32.0861, lon: 34.7795, source: "fixed" });
     expect(t.router?.radios).toHaveLength(2);
     expect(t.router?.storage).toEqual({ path: "/mnt/sda1", freeMB: 28904 });
+    expect(t.router?.warnings).toEqual(["Guest: its devices are not kept apart"]);
     expect(t.uplinks?.map((u) => u.name)).toEqual(["wan", "wwan"]);
     expect(t.ts?.[0]).toMatchObject({ group: "g2", state: "NeedsLogin", subnet: { cidr: "192.168.45.0/24", approved: false } });
     // as status.get's answer and buffered in tel.batch too

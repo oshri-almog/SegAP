@@ -28,7 +28,8 @@
       "name": "segap-2g",
       "bridge": "br-sg-g1",
       "hairpin": false,
-      "isolated": true
+      "isolated": true,
+      "dropLocal": false
     }
   ],
   "rules": [

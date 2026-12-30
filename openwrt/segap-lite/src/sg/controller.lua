@@ -357,6 +357,7 @@ Ctl.status = locked(function(self)
 	inp.acl = self:aclStatus(self:statusConfig(), p)
 	if not self.running or not p then return status.build(inp) end
 	inp.plan, inp.applied = p, p.configSha
+	inp.open = self.engine:openBridges()
 	local needAssoc, seen = false, {}
 	for _, b in ipairs(p.bands or {}) do
 		local out = self.sys:query({ "ubus", "call", "hostapd." .. b.ifname, "get_clients" })
@@ -761,7 +762,7 @@ Ctl.portHotplug = locked(function(self, action, dev)
 	for _, port in ipairs(p.ports or {}) do
 		if port.name == dev then
 			if not self:exists("/sys/class/net/" .. port.bridge) then return { ok = true } end
-			local err = E.attachPort(self.sys, port)
+			local err = self.engine:attach(port)
 			if err then return nil, err end
 			return { ok = true }
 		end

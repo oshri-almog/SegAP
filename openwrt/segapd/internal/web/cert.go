@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 )
 
 // The certificate and its key are one file, so that a power cut can't part them.
@@ -48,7 +50,7 @@ func fingerprint(c *tls.Certificate) string {
 }
 
 func loadCert(etcDir string) (*tls.Certificate, error) {
-	data, err := readPrivate(certFile(etcDir))
+	data, err := platform.ReadPlain(certFile(etcDir))
 	if err != nil {
 		return nil, err
 	}

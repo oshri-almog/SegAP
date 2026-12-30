@@ -272,7 +272,9 @@ func (l *Linux) Observe(e *apply.Engine, _, into *render.Plan) {
 				v, _ := e.Sys.ReadFile("/sys/class/net/" + p + "/brport/" + f)
 				return strings.TrimSpace(string(v)) == "1"
 			}
-			into.Ports = append(into.Ports, render.Port{Name: p, Bridge: br, Hairpin: on("hairpin_mode"), Isolated: on("isolated")})
+			// Package wifi looks for the filter itself. (On an access point that is its own port hostapd does that work.)
+			apart := on("isolated")
+			into.Ports = append(into.Ports, render.Port{Name: p, Bridge: br, Hairpin: on("hairpin_mode"), Isolated: apart, DropLocal: apart && apply.IsVlanPort(p)})
 		}
 	}
 }

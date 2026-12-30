@@ -902,3 +902,56 @@ func TestWarningsOfTheMoment(t *testing.T) {
 		t.Errorf("still there: %q", w)
 	}
 }
+
+// keeperOS is a backend that keeps the devices of a port apart by itself.
+type keeperOS struct {
+	*fakeOS
+	appeared []string
+}
+
+func (k *keeperOS) PortAppeared(dev string) { k.appeared = append(k.appeared, dev) }
+
+// The filter of a port is the work of one: the engine does it for a router, and leaves it to a backend that says so.
+func TestThePortFilterIsSetByOne(t *testing.T) {
+	for _, keeper := range []bool{false, true} {
+		r := newRig(t)
+		k := &keeperOS{fakeOS: r.os}
+		var os apply.Backend = r.os
+		if keeper {
+			os = k
+		}
+		r.c = apply.NewControllerWith(r.flash, apply.DefaultPaths(), apply.Options{Backend: os, NoTethering: true}, t.Logf)
+		r.c.Init()
+		const port = "segap-2g-v1"
+		r.f.Dirs["/sys/class/net"] = append(r.f.Dirs["/sys/class/net"], port)
+		change := func(see string) {
+			t.Helper()
+			c := strings.Replace(string(cfg("A")), `"name":"Net g1"`, `"name":"Net g1","devicesSeeEachOther":`+see, 1)
+			if res, err := r.c.Apply(apply.ApplyParams{Config: json.RawMessage(c)}); err != nil || !res.OK {
+				t.Fatal(err, res)
+			}
+		}
+		change("false")
+		if p := r.c.Engine.Applied().Ports[0]; p.Name != port || !p.DropLocal {
+			t.Fatalf("%+v", p)
+		}
+		r.c.PortAppeared(port)
+		if err := r.c.PortHotplug("add", port); err != nil {
+			t.Fatal(err)
+		}
+		r.c.Engine.EnsurePorts()
+		if r.f.TcDrops[port] == keeper || !r.f.HasCall("ip link set dev "+port+" master br-sg-g1") {
+			t.Errorf("keeper %v: the engine's filter %v, calls %v", keeper, r.f.TcDrops[port], r.f.Calls)
+		}
+		if keeper && !reflect.DeepEqual(k.appeared, []string{port, port}) {
+			t.Errorf("announced: %v", k.appeared)
+		}
+		// The backend's filter isn't on the engine's list: it must not take it off either.
+		r.f.TcDrops[port] = true
+		change("true")
+		r.c.Engine.EnsurePorts()
+		if r.f.TcDrops[port] != keeper || len(r.c.Engine.OpenBridges()) != 0 {
+			t.Errorf("keeper %v: after the change the filter is %v, open %v", keeper, r.f.TcDrops[port], r.c.Engine.OpenBridges())
+		}
+	}
+}
