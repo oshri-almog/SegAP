@@ -690,7 +690,7 @@ Confirming in the browser proves that *the browser's* path works. A second check
 - Afterwards, for 60 seconds (150 after a country change): if a route that worked is gone, its gateway has not answered for
   20 seconds, or one of those addresses is gone, the verdict is "rollback".
 - The kernel calls a gateway reachable for up to 45 seconds after its last sign of life. So of one that has answered pings, only a sign from the last
-  5 seconds counts beside them: a silent gateway is noticed after 23 to 28 seconds (measured), not after up to 65.
+  5 seconds counts beside them: a silent gateway is noticed after 23 to 30 seconds (measured), not after up to 65.
 - After a start there is nothing to roll back to: the verdict is "stop". SegAP shows the reason and tries again after
   10 minutes, at most three times. At boot the window opens when the first default route appears.
 - An unplugged cable (no carrier) does not count against SegAP.
@@ -1260,15 +1260,16 @@ A MangoPi MQ-Quad. Measured by one tester and repeated by a second one with a se
 | Question | Answer |
 |---|---|
 | Devices of one network on one access point, all sending without a pause, unicast to the other's MAC | 0 frames at the receiver's radio: while running, over three starts, with hostapd, segapd and both killed, and when the switch is turned. In the same moments 250 to 700 frames went between two devices that may see each other |
-| After `nft flush ruleset` | 7 frames (20 a second sent) within a network until the rules were back after 0.4 s; none into another network |
+| After `nft flush ruleset` | 7 to 12 frames (20 a second sent) within a network until the rules were back after 0.4 to 0.7 s; none into another network |
 | Beside systemd-networkd | Its restart and reload cost a device no packet, SegAP's rules stay; without SegAP's settings networkd deletes a foreign rule. After a stop everything is as before |
 | `stop`, `apt remove` and `apt purge` | Links, addresses, rules, routes, firewalls, sysctls, NetworkManager's list, files and accounts are as before |
 | The power goes during an apply (five moments) or an upgrade (two phases) | The confirmed settings, or one whole version, each time |
-| A silent gateway | The change goes back after 23 to 28 s |
-| Hostapd killed three times in a row | The device is back after 8, 54 and 102 s: each new start waits longer |
-| An upgrade in the web page | The device has the internet again 15 to 17 s after the click |
-| Memory (its own part, amd64) | segapd 19 MB, root helper 7, each hostapd 1.2, each dnsmasq 0.6, `nft monitor` 5 |
-| At rest | 1.3 programs a second, 0.6 s of processor time in two minutes |
+| A silent gateway | The change goes back after 23 to 30 s; before a correction it took up to 65 s |
+| A cable that was out for a moment | It is used again within 5 s; before a correction it took up to 15 s |
+| Hostapd killed three times in a row | The device is back after about 6, 55 and 102 s: each new start waits longer |
+| An upgrade in the web page | The device has the internet again 14 to 17 s after the click |
+| Memory (its own part, amd64) | segapd 18 to 21 MB, root helper 7, each hostapd 1.2, each dnsmasq 0.6, `nft monitor` 5 |
+| At rest | 1.3 programs a second, 0.6 to 1 s of processor time in two minutes |
 
 Seen there, and left as it is:
 
