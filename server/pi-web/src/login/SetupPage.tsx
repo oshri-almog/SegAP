@@ -35,7 +35,7 @@ export function SetupPage({ version, onDone }: { version: string; onDone: () => 
     <Frame title="Welcome" version={version}>
       <form onSubmit={(e) => void submit(e)}>
         <Stack gap="md">
-          <Text size="sm">This is the page for setting up SegAP on your Raspberry Pi. First choose a password for it.</Text>
+          <Text size="sm">This is the page for setting up SegAP on this device. First choose a password for it.</Text>
           <TextInput
             label="Setup code"
             description="The installer showed it when it was done."

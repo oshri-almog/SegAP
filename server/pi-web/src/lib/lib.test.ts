@@ -66,6 +66,7 @@ describe("words", () => {
   it("puts segapd's messages into the page's", () => {
     expect(plain("start failed: segap-5g: its network interface disappeared")).toBe("Start failed: Wi-Fi on 5 GHz: its network interface disappeared.");
     expect(plain("Set the Wi-Fi country in the Raspberry Pi's web page")).toBe("Set the Wi-Fi country in the page Wi-Fi.");
+    expect(plain("Set the Wi-Fi country in the device's web page")).toBe("Set the Wi-Fi country in the page Wi-Fi.");
     expect(plain("wlan0 is down")).toBe("wlan0 is down.");
     expect(suspendedText("its subnet 10.77.3.0/24 overlaps the network on eth0 (10.77.3.7/24)")).toContain("(10.77.3.0/24) are also used in the network the Pi is connected to (eth0)");
     expect(suspendedText("something new")).toBe("Something new.");
