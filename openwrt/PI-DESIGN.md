@@ -1309,6 +1309,7 @@ Measured in a Debian 13 container (kernel 6.18.58, nft 1.1.3) on a busy PC, with
 | The power goes during an apply (five moments) or an upgrade (two phases) | The confirmed settings, or one whole version, each time |
 | A silent gateway | The change goes back after 23 to 30 s; before a correction it took up to 65 s |
 | A cable that was out for a moment | It is used again within 5 s; before a correction it took up to 15 s |
+| Cable and own Wi-Fi to the same router, whose packets for the Wi-Fi come in by the cable for a while | Nothing is undone. Before a correction the first start was undone for "a silent gateway" |
 | Hostapd killed three times in a row | The device is back after about 6, 55 and 102 s: each new start waits longer |
 | An upgrade in the web page | The device has the internet again 14 to 17 s after the click |
 | Memory (its own part, amd64) | segapd 18 to 21 MB, root helper 7, each hostapd 1.2, each dnsmasq 0.6, `nft monitor` 5 |
