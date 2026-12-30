@@ -580,6 +580,11 @@ func (l *Linux) Wifi(e *apply.Engine, prev, n *render.Plan, _ bool, rep *apply.R
 		}
 	}
 	if len(starts) > 0 {
+		// The access points that go on don't wait for the others, each of which can take 20 seconds: a network whose devices
+		// are to be kept apart from now on gets its rules there first.
+		if err := l.APs.SyncRules(); err != nil {
+			return nil, err
+		}
 		if err := l.pinFirst(e, n); err != nil {
 			return nil, err
 		}
