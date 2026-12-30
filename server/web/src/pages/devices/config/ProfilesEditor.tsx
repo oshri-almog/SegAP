@@ -274,7 +274,7 @@ export function ProfileForm({
         />
       </Group>
       <Hint>
-        Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the {ap} runs.
+        Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while {ownPage ? "SegAP" : "the hotspot"} runs.
       </Hint>
 
       {!router && (

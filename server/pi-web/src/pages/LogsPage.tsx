@@ -35,7 +35,7 @@ export default function LogsPage() {
             <Select aria-label="Number of lines" data={["100", "200", "500", "1000"].map((v) => ({ value: v, label: `Last ${v} lines` }))} value={count} onChange={(v) => v && setCount(v)} allowDeselect={false} w={160} />
             <SegmentedControl aria-label="Order" value={first} onChange={(v) => setFirst(v as "new" | "old")} data={[{ value: "new", label: "Newest first" }, { value: "old", label: "Oldest first" }]} />
           </Group>
-          <Group gap="lg">
+          <Group gap="lg" align="flex-start">
             <Switch label="Only problems" checked={problems} onChange={(e) => setProblems(e.currentTarget.checked)} />
             <Switch label="Follow" description="Reads it again every 5 seconds" checked={follow} onChange={(e) => setFollow(e.currentTarget.checked)} />
           </Group>
