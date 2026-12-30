@@ -58,6 +58,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `10-first-network` | A fresh installation: SegAP takes a USB radio by itself; a device gets an address, the internet and names; the Pi's own Wi-Fi stays; `stop` leaves everything as it was before |
 | `11-two-radios` | Two networks on 2.4 and 5 GHz, with radios that the settings name; ports in the right bridges |
 | `12-networkd` | The first network on a machine that systemd-networkd runs, without NetworkManager; networkd starts anew; a second connection; `stop`; a restart |
+| `13-power` | The limit of the transmit power: from an access point's first moment, changed while it runs, gone when it stops |
 | `20-power-cut` | The power goes while a network runs, and while a change waits for its confirmation |
 | `30-isolation` | Devices are kept apart: unicast to the other one's MAC, in one network and across two, on one radio and two; while segapd is dead, around a restart of hostapd, after `nft flush ruleset`. With each protection off the frames arrive |
 | `31-access` | What a network may reach: internet, home, other networks, the Pi; names; false addresses; a download that ends with its permission; blocked devices, fixed addresses, the access policy, passwords |
