@@ -17,6 +17,7 @@ units_off() {
 		rm -f "/etc/systemd/system/multi-user.target.wants/$unit" "/etc/systemd/system/usb-gadget.target.wants/$unit"
 	done
 	rmdir /etc/systemd/system/usb-gadget.target.wants 2>/dev/null || :
+	rm -f /etc/kernel/postinst.d/segap-rtw88-* /etc/kernel/postrm.d/segap-rtw88-* # the drivers' links, if their "remove" failed
 	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
 }
 
@@ -52,7 +53,6 @@ remove)
 	give_back
 	rm -rf /run/segap /run/segap-root /run/segap-heat
 	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock /run/segap-rtw88-usb.lock
-	rm -f /etc/kernel/postinst.d/segap-rtw88-* /etc/kernel/postrm.d/segap-rtw88-*
 	echo "SegAP is removed. Its settings are still in /etc/segap: sudo apt purge segap deletes them."
 	;;
 purge)

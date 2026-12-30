@@ -276,12 +276,14 @@ END
 	yes_ "removed" dpkg -r segap
 	is "  with the repaired one, once SegAP has stopped" "$(calls '^driver remove|^stop segap.service' | tail -c 33)" "stop segap.service,driver remove,"
 	# As if its program had failed: a purge takes what is left.
-	mkdir -p /var/lib/$driver /etc/kernel/postinst.d /etc/kernel/postrm.d
+	mkdir /var/lib/$driver
+	made=
+	for d in /etc/kernel /etc/kernel/postinst.d /etc/kernel/postrm.d; do [ -d $d ] || { mkdir $d; made="$d $made"; }; done
 	ln -s /usr/lib/segap/rtw88-kernel-hook /etc/kernel/postinst.d/$driver
 	ln -s /usr/lib/segap/rtw88-kernel-hook /etc/kernel/postrm.d/$driver
 	yes_ "purge" dpkg -P segap
 	is "  takes what is left of it" "$(find /etc/kernel /var/lib -name 'segap-rtw88*')" ""
-	rmdir --ignore-fail-on-non-empty /etc/kernel/postinst.d /etc/kernel/postrm.d /etc/kernel 2> /dev/null
+	[ -z "$made" ] || rmdir $made
 	same_files "every file is as before"
 done
 
