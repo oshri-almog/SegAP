@@ -134,7 +134,8 @@ if [ "$was" = yes ]; then
 		if [ -n "$2" ]; then
 			echo "SegAP was running and runs again. Its settings are unchanged."
 		else
-			echo "SegAP runs. Its web page: https://<this device's address>:8443"
+			web=$(/usr/sbin/segapd webui port 2>/dev/null) || web=8443
+			echo "SegAP runs. Its web page: https://<this device's address>:$web"
 		fi
 	fi
 else

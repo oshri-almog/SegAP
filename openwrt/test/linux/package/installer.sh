@@ -182,6 +182,10 @@ is "no password was set without a terminal" "$(getent shadow segapduser | cut -d
 echo avahi-daemon.service >> /run/fake/others
 yes_ "once more" notty sh "$I"
 says "with avahi-daemon there is a .local address, too" "https://$(hostname).local:8443"
+echo '{"port":9443}' > /etc/segap/webui.json; chmod 600 /etc/segap/webui.json
+yes_ "with another port for the web page" notty sh "$I"
+says "it names that one" "https://$(hostname).local:9443"
+rm /etc/segap/webui.json
 sed -i /^avahi-daemon/d /run/fake/others
 says "nothing to install" "nothing to install"
 yes_ "an older version on request" notty sh "$I" --version $A

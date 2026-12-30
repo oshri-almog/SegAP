@@ -7,6 +7,8 @@
 //	segapd root-helper                the service segap-root: what needs root when segapd itself doesn't have it
 //	segapd webui setup-code           a new one-time code for the web GUI's first password
 //	segapd webui fingerprint          the SHA-256 of the web GUI's certificate, to compare with the browser's
+//	segapd webui port                 the port it is set to
+//	segapd usbport <command>          the board's own USB port (linux/usbport), for its units
 //	segapd unit-stop                  the systemd unit's ExecStop
 //	segapd unit-teardown              segap-teardown.service: segapd failed for good
 package main
@@ -17,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +33,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/users"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/mgmt"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
@@ -39,7 +43,7 @@ import (
 var version = "dev"
 
 func main() {
-	config.DeviceWord, config.DeviceUI = platform.DefaultWord, "SegAP's web page"
+	config.DeviceWord, config.DeviceUI = platform.Word(system.Real{}), "SegAP's web page"
 	app := newApp()
 	args := os.Args[1:]
 	if len(args) > 0 {
@@ -52,6 +56,8 @@ func main() {
 				os.Exit(2)
 			}
 			os.Exit(roothelper.Main())
+		case "usbport":
+			os.Exit(usbport.Main(args[1:], version))
 		case "webui":
 			os.Exit(webui(args[1:]))
 		case "unit-stop":
@@ -130,9 +136,10 @@ func newApp() *cli.App {
 }
 
 func webui(args []string) int {
-	what := map[string]func(etcDir string) (string, error){"setup-code": web.SetupCode, "fingerprint": web.Fingerprint}
+	what := map[string]func(etcDir string) (string, error){"setup-code": web.SetupCode, "fingerprint": web.Fingerprint,
+		"port": func(etcDir string) (string, error) { return strconv.Itoa(web.Port(etcDir)), nil }}
 	if len(args) != 1 || what[args[0]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: segapd webui setup-code | fingerprint")
+		fmt.Fprintln(os.Stderr, "usage: segapd webui setup-code | fingerprint | port")
 		return 2
 	}
 	text, err := what[args[0]](platform.EtcDir)
