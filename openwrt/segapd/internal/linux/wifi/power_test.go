@@ -79,6 +79,19 @@ func TestPowerOfTheWholeRadio(t *testing.T) {
 		t.Error("there was no limit to take off: ", err)
 	}
 
+	// The driver took the limit for the interface before the start, and nothing after it: a higher one and none count too.
+	for _, limit := range []int{17, 0} {
+		w, r = ready(14)
+		w.early = true
+		if err := w.m.Start(r); err != nil || now(w) != "txpower 14.00 dBm" || w.called(radio) != 0 {
+			t.Fatal(err, now(w))
+		}
+		want := map[int]string{17: "txpower 17.00 dBm", 0: "txpower 23.00 dBm"}[limit]
+		if err := w.m.SetTxPower("segap-5g", limit); err != nil || now(w) != want {
+			t.Errorf("from 14 to %d: %v %s", limit, err, now(w))
+		}
+	}
+
 	// It never sends with more, not even at the start.
 	w, r = ready(14)
 	at := ""

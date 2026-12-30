@@ -70,6 +70,7 @@ type world struct {
 	oldKernel bool              // it refuses a chain for a port that isn't there, and loses it with the port
 	badNft    string            // what every nft command ends with
 	loud      bool              // the driver ignores a limit of the transmit power for one interface
+	early     bool              // but takes it as long as the access point doesn't run
 	full      string            // the line of the power without a limit for the whole radio
 	present   bool
 }
@@ -290,7 +291,7 @@ func (w *world) exec(argv []string) error {
 		w.addDev(argv[5], argv[2], argv[9])
 	case strings.HasPrefix(line, "iw dev ") && argv[3] == "del":
 		w.delDev(argv[2])
-	case strings.HasPrefix(line, "iw dev segap-5g set txpower limit ") && !w.loud:
+	case strings.HasPrefix(line, "iw dev segap-5g set txpower limit ") && (!w.loud || w.early && w.active != "active"):
 		n, _ := strconv.Atoi(argv[6])
 		w.power = fmt.Sprintf("txpower %.2f dBm", float64(n)/100)
 	case line == "systemctl start --no-block "+unit5:

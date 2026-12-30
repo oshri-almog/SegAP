@@ -996,6 +996,14 @@ func (p *pi) iw(argv []string, line string) error {
 		if !slices.ContainsFunc(p.radios, func(r *radio) bool { return r.Phy == argv[2] && r.plugged }) {
 			return errors.New("command failed: No such device (-19)")
 		}
+		if argv[3] == "set" { // the power of the whole radio
+			for _, d := range p.devs {
+				if d.phy == argv[2] {
+					d.power = argv[len(argv)-1]
+				}
+			}
+			return nil
+		}
 		if p.devs[argv[5]] != nil {
 			return errors.New("command failed: Too many open files in system (-23)")
 		}

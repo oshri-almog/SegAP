@@ -43,22 +43,31 @@ func (m *Manager) applyTxPower(a *ap) error {
 	if err := m.Sys.Exec("iw", "dev", a.ifname, "set", "txpower", "auto"); err != nil {
 		return err
 	}
+	if !a.radioPower && m.otherUse(a.phy, a.ifname) == "" {
+		// The limit of a start can be one that "iw dev" set, and that it can't take back while the access point runs.
+		a.radioPower = true
+	}
 	m.freePower(a)
 	return m.checkPower(a, a.channel)
 }
 
 // limitPower sets the most the access point may send with, in dBm. With an adapter that has one channel for the whole
-// radio, Linux 6.18 accepts a limit for one interface and does nothing with it. Then the whole radio gets it, if it is
-// SegAP's alone.
+// radio, Linux 6.18 accepts a limit for one interface and does nothing with it while the access point runs, neither down
+// nor up. Then the whole radio gets it, if it is SegAP's alone.
 func (m *Manager) limitPower(a *ap, dBm float64) error {
 	limit := strconv.Itoa(int(100 * dBm)) // in mBm
 	if err := m.Sys.Exec("iw", "dev", a.ifname, "set", "txpower", "limit", limit); err != nil {
 		return err
 	}
-	if m.powerOf(a.ifname) <= dBm+0.5 && !a.radioPower {
+	have := m.powerOf(a.ifname)
+	enough := have <= dBm+0.5
+	if enough && !a.radioPower && (have == 0 || have >= dBm-0.5) {
 		return nil
 	}
 	if n := m.otherUse(a.phy, a.ifname); n != "" {
+		if enough {
+			return nil
+		}
 		return fmt.Errorf("the driver sets it for the whole radio only, and %s has a connection on it", n)
 	}
 	if err := m.Sys.Exec("iw", "phy", a.phy, "set", "txpower", "limit", limit); err != nil {
