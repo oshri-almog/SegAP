@@ -407,6 +407,26 @@ func TestStartsThatNeverHelp(t *testing.T) {
 	}
 }
 
+// It gets well while the next start has to wait.
+func TestItGetsWellByItself(t *testing.T) {
+	x := newAir(t)
+	x.down = never
+	x.start(&airDev{mac: devA, vlan: 1, renews: true})
+	for i := 0; i < 200 && !strings.Contains(x.note(), "didn't help"); i++ {
+		x.run(1)
+	}
+	x.run(200)
+	n := x.w.starts()
+	if !strings.Contains(x.note(), "didn't help") || n != 4 {
+		t.Fatalf("%d starts, note %q", n, x.note())
+	}
+	x.down = always
+	x.run(40)
+	if x.w.starts() != n || x.note() != "" || x.open != 0 {
+		t.Errorf("%d starts, note %q", x.w.starts(), x.note())
+	}
+}
+
 // The devices leave while the next start has to wait: nothing is said about them any more.
 func TestNobodyIsLeft(t *testing.T) {
 	x := newAir(t)

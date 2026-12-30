@@ -20,6 +20,8 @@ deaf() {
 	in_ "$d" nft -f - <<< "table netdev bad { $rules }"
 }
 well() { in_ "$1" nft delete table netdev bad; }
+# anew: SegAP stops and starts. (After a second crash of hostapd in a row the next start would wait.)
+anew() { ctl stop > /dev/null && ctl start > /dev/null && until_ 20 ap_up 2g; }
 # asking <device>: it asks for an address until it has one.
 asking() { until_ 120 dhcp "$1" & }
 
@@ -52,7 +54,9 @@ yes_ "nothing is said about it any more" until_ 45 sh -c '! segapd ctl status | 
 note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
 
 echo "== nothing gets through, either way"
-was=$(ap)
+leave c1
+yes_ "a good start" anew; was=$(ap)
+yes_ "c1 joins" join c1 first-password
 deaf c1 both
 kill -9 "$was"
 yes_ "the access point is back" until_ 20 again
@@ -65,22 +69,17 @@ well c1
 yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
 
 echo "== one device with a fault of its own beside a good one"
-was=$(ap)
+leave c1
 deaf c2 in
-kill -9 "$was"
-yes_ "the access point is back" until_ 20 again
-was=$(ap)
-until_ 20 ap_up 2g
-yes_ "c1 goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+yes_ "a good start" anew; was=$(ap)
+yes_ "c1 joins" join c1 first-password
 join c2 second-password > /dev/null
 in_ c2 udhcpc -i wlan0 -n -q -t 25 -T 2 -s /lab/guest/udhcpc.sh > /dev/null 2>&1
 is "the access point is left alone" "$(ap)" "$was"
 leave c1; leave c2
 
 echo "== starting it again doesn't help"
-kill -9 "$was"
-yes_ "the access point is back" until_ 20 again
-until_ 20 ap_up 2g
+yes_ "a start" anew; was=$(ap)
 join c2 second-password > /dev/null
 until_ 280 dhcp c2 &
 yes_ "after some tries the status says so" until_ 240 sh -c 'segapd ctl status | jq -e ".warnings[] | select(contains(\"get no data\"))"'
@@ -88,7 +87,7 @@ note "$(state '.warnings | join(" | ")')"
 was=$(ap)
 sleep 45
 is "then it waits" "$(ap)" "$was"
-is "it was started three times for that" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 5
+is "it was started three times for that, and twice before" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 5
 well c2
 yes_ "it works by itself: the device gets an address" until_ 60 sh -c 'ip netns exec c2 ping -c 1 -W 1 10.99.2.1'
 yes_ "and the warning goes" until_ 60 sh -c '! segapd ctl status | grep -q "no data"'

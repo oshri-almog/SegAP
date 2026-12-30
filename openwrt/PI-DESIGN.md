@@ -467,6 +467,8 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   without a known address of this network (fixed and silent, or no DHCP), and everybody while any device answers.
 - Three starts come at once, the third with the driver loaded anew; then pauses of 5, 10, 20 minutes up to 2 hours, which hold across a restart of segapd. The
   status says that devices get no data, that starting again didn't help, and when it is tried next.
+- In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
+  after 53 seconds when nothing got through either way.
 - **What it can't see:** a radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
   above), and (d) with one device on another driver.
 

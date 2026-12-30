@@ -322,7 +322,11 @@ func (t *trial) frame(f tapFrame, now time.Time) {
 func (t *trial) ask(l *Limits, now time.Time) {
 	for mac, w := range t.who {
 		s, ok := t.sides[w.port]
-		if !ok || !w.there || !t.inside(w.port, w.ip) || now.Sub(w.since) < time.Second || now.Sub(w.lastAsk) < l.TryAsk || w.asked >= l.TryMost {
+		pause := l.TryAsk
+		if w.asked >= l.TryMost {
+			pause *= 10 // while the next start has to wait: it may get well by itself
+		}
+		if !ok || !w.there || !t.inside(w.port, w.ip) || now.Sub(w.since) < time.Second || now.Sub(w.lastAsk) < pause {
 			continue
 		}
 		to, err := net.ParseMAC(mac)

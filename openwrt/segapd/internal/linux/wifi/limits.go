@@ -48,7 +48,7 @@ type Limits struct {
 	// there is a pause of FirstWait, doubling up to TryMax.
 	TryMax     time.Duration
 	TryAsk     time.Duration // between two questions to a device
-	TryMost    int           // without an answer it isn't asked more often than this in one visit
+	TryMost    int           // after so many without an answer they come ten times more rarely
 	TryWell    time.Duration // a device that answers so long after it joined proves that the access point works
 	TryFresh   time.Duration // one that answered since is a reason to wait
 	TrySignal  int           // dBm: a device that is heard more quietly doesn't count
