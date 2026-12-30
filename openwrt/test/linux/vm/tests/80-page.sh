@@ -68,7 +68,7 @@ yes_ "names the running Wi-Fi" page see "$SSID"
 shots 06-status
 wide "the status"
 page click "Networks"
-yes_ "the networks page" page see "Password" 2
+yes_ "the networks page" page see "Add network"
 shots 07-networks
 wide "the networks"
 for p in Devices USB Wi-Fi Profiles "Fixed IPs" Tailscale Management System Logs; do
@@ -93,8 +93,8 @@ page click "Save & Apply"
 yes_ "it asks, and says what it costs" page see "All devices lose the Wi-Fi and have to join again" 30
 shot 09-review
 page click "Apply"
-yes_ "it is saved" page see "Saved. The Pi uses the new settings." 60
-yes_ "the check runs" page see "Checking the Pi's connection"
+yes_ "it is kept by itself, and the check runs" page see "Checking the Pi's connection" 60
+is "really kept" "$(state .pending.confirmed)" true
 shot 10-checking
 yes_ "the device joins under the new name" join c1 "$first" "Garden Two"
 is "with the internet" "$(get c1 198.51.100.10)" "inet 203.0.113.2"
@@ -120,17 +120,20 @@ echo "== somebody else was faster"
 settled 100
 page fill "Wi-Fi name" "Garden Four"
 yes_ "somebody else changes the settings" setup "$(ctl config-get | jq -c '.config | .hidden = true')"
+settled 100
 yes_ "the page notices" page see "The settings changed meanwhile" 60
 shot 12-conflict
 page click "Keep mine"
 settled 100
 yes_ "it asks again" page see "Apply these changes?" 40
 page click "Apply"
-yes_ "mine are kept" page see "Saved. The Pi uses the new settings." 60
+yes_ "mine are kept" page see "Checking the Pi's connection" 60
+yes_ "and saved when it is over" page see "Saved. The Pi uses the new settings." 90
 is "on the Pi" "$(ctl config-get | jq -r '.config.ssid')" "Garden Four"
 settled 100
 page fill "Wi-Fi name" "Garden Five"
-yes_ "once more" setup "$(ctl config-get | jq -c '.config | .ssid = "Garden Six"')"
+yes_ "once more" setup "$(ctl config-get | jq -c '.config | .ssid = "Garden Six" | .hidden = false')"
+settled 100
 yes_ "it notices" page see "The settings changed meanwhile" 60
 page click "Load the new settings"
 yes_ "the other's settings are on the page" until_ 20 eval '[ "$(page js "labFind.field(\"Wi-Fi name\")[0].value")" = "Garden Six" ]'

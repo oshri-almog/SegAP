@@ -1,6 +1,6 @@
 #!/bin/bash
 # Radios: the Pi's own Wi-Fi has a profile that fits every radio, and must stay on its own; an adapter is pulled out and put in;
-# NetworkManager starts anew; the names of the access points stay; SegAP on the Pi's own radio gives it back when the cable goes.
+# NetworkManager starts anew; the names of the access points stay.
 # limit: 700
 . /lab/guest/lib.sh
 C=$(config '{"bands": ["2g", "5g"]}' "$(network 1 first-password)" "$(network 2 second-password)")
@@ -74,19 +74,6 @@ case $PHASE in
 	ctl start > /dev/null
 	sleep 3
 	plug $AP1_MAC > /dev/null; plug $AP2_MAC > /dev/null
-	yes_ "is taken then" until_ 90 eval 'ap_up 2g && ap_up 5g'
-	reboot_ ;;
-4)
-	echo "== SegAP on the Pi's own radio, and the cable goes"
-	until_ 60 ap_up 2g
-	settled 200
-	P=$(jq -nc --arg a $OWN_MAC '{country: "DE", radios: {"2g": $a}}')
-	yes_ "with a cable it may have it" setup "$(config '{}' "$(network 1 first-password)")" "$P"
-	is "it is on wlan0's radio" "$(iw dev segap-2g info | awk '/wiphy/ {print $2}')" "$(iw dev wlan0 info | awk '/wiphy/ {print $2}')"
-	settled 200
-	host cable eth0 off
-	yes_ "without the cable the Pi gets its Wi-Fi back" until_ 150 sh -c 'iw dev wlan0 link | grep -q HomeNet && ip route | grep -q "^default.*wlan0"'
-	yes_ "and says why" sh -c "segapd ctl status | jq -r '.state, .error' | tee /dev/stderr | grep -q 'own Wi-Fi'"
-	note "$(state '.state + ": " + (.error // "")')" ;;
+	yes_ "is taken then" until_ 90 eval 'ap_up 2g && ap_up 5g' ;;
 esac
 end

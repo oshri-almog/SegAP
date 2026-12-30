@@ -30,6 +30,8 @@ case $PHASE in
 	is "SegAP reports no error" "$(state '.state + (.error // "")')" running
 
 	echo "== a second connection"
+	# As on Raspberry Pi OS the one wired profile is eth0's: a second adapter needs one of its own.
+	nmcli connection add type ethernet ifname eth1 con-name second ipv6.method disabled ipv4.route-metric 200 > /dev/null
 	yes_ "eth1's cable goes in" host cable eth1 on
 	yes_ "the Pi has two" until_ 20 sh -c '[ "$(ip route show default | wc -l)" = 2 ]'
 	sleep 12
@@ -41,7 +43,7 @@ case $PHASE in
 	yes_ "the first one's doesn't" until_ 30 eval "[ \"\$(get c1 198.51.100.10 2)\" = '$HOME_SAYS' ]"
 	host cable eth1 off
 	yes_ "without eth1 it has nothing" until_ 20 sh -c '! ip netns exec c2 curl -s -m 2 http://198.51.100.10/'
-	no_ "also not the home by the other connection" get c2 10.77.0.10
+	is "but still the home: that is a switch of its own" "$(get c2 10.77.0.10 | cut -d' ' -f1)" nas
 	is "the first network isn't concerned" "$(get c1 198.51.100.10)" "$HOME_SAYS"
 	host cable eth1 on
 	yes_ "with eth1 it goes on" goes_by c2 "$LAN2_SAYS" 40

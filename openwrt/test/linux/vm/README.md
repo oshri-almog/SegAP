@@ -83,6 +83,10 @@ docker exec lab python3 /src/openwrt/test/linux/vm/vm.py sh '. /lab/guest/lib.sh
 docker exec lab python3 /src/openwrt/test/linux/vm/vm.py sh 'bash /lab/tests/10-first-network.sh'
 ```
 
+Two things that look like faults and are none: a network that was closed to the home (`"uplinkLan": false`) stays closed when a later
+config doesn't say `true` (PI-DESIGN 5.5), and while no network may reach the home, dnsmasq refuses answers with private addresses, among
+which it counts the lab's 198.51.100.0/24.
+
 A check that something does *not* get through needs its counterpart: the same with the protection off gets through.
 
 ## What is not as on a Pi

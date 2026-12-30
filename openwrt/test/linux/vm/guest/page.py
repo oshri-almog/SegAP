@@ -123,14 +123,18 @@ class Browser:
             except RuntimeError:
                 pass  # the page is being replaced
             if time.monotonic() > end:
-                raise AssertionError(f"{what} (after {seconds} s). The page shows: " + " / ".join(self.text().split("\n"))[:1500])
+                raise AssertionError(f"{what} (after {seconds} s). The page shows: " + self.summary())
             time.sleep(0.15)
 
     def text(self, selector="body"):
         return self.js(f"(document.querySelector({json.dumps(selector)}) || document.body).innerText") or ""
 
-    def shows(self, text):
-        return self.js(f"document.body.innerText.replace(/\\s+/g, ' ').includes({json.dumps(' '.join(text.split()))})")
+    def summary(self):
+        t = " ".join(self.text().split())
+        return t if len(t) < 1500 else t[:500] + " ... " + t[-1000:]
+
+    def shows(self, text):  # (whatever its case: a title may be shown in capitals)
+        return " ".join(text.split()).lower() in " ".join(self.text().split()).lower()
 
     def spot(self, kind, name, nth):
         """The middle of the element; None until it is there, enabled, still, and not under another one."""
@@ -153,8 +157,11 @@ class Browser:
 
     def size(self, width, height, scheme="light"):
         self.width, self.height = int(width), int(height)
-        self.call("Emulation.setDeviceMetricsOverride", width=self.width, height=self.height, deviceScaleFactor=1, mobile=self.width < 768)
+        self.metrics(self.height)
         self.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+
+    def metrics(self, height):
+        self.call("Emulation.setDeviceMetricsOverride", width=self.width, height=height, deviceScaleFactor=1, mobile=self.width < 768)
 
     def do(self, a):
         what, a = a[0], a[1:]
@@ -185,10 +192,14 @@ class Browser:
         elif what == "size":
             self.size(*a)
         elif what == "shot":
+            # In a window as tall as the page, so that what sticks to its lower edge covers nothing.
             time.sleep(0.4)
             tall = max(self.height, min(6000, self.js("document.documentElement.scrollHeight")))
-            r = self.call("Page.captureScreenshot", format="png", captureBeyondViewport=True, clip={"x": 0, "y": 0, "width": self.width, "height": tall, "scale": 1})
+            self.metrics(tall)
+            time.sleep(0.4)
+            r = self.call("Page.captureScreenshot", format="png")
             open(a[0], "wb").write(base64.b64decode(r["data"]))
+            self.metrics(self.height)
         elif what == "complaints":
             self.js("1")
             out, self.bad = self.bad, []

@@ -1,5 +1,7 @@
 """The driver of the virtual machine: makes its disk, starts it for every test and says how the tests went. See README.md.
 
+VM_STOP=1 ends a test at its first FAIL, so that the logs show the state then.
+
 usage (by run.sh): vm.py <cache folder> prepare | <segap package> [test ...] | <segap package> serve [bare]
                    vm.py sh <command>    in a second shell of the container, while "serve" runs
 """
@@ -385,7 +387,7 @@ def test(name, disk, boot, share):
             if not ready or left <= 0:
                 why = m.no_start() if not ready else f"it took more than {limit} seconds"
                 break
-            code, out = m.sh(f"PHASE={phase} bash /lab/tests/{name}.sh", left, show)
+            code, out = m.sh(f"STOP={os.environ.get('VM_STOP', '')} PHASE={phase} bash /lab/tests/{name}.sh", left, show)
             if code == "boot" and f"PHASE {phase + 1} FOLLOWS" in out:
                 phase += 1
                 continue
@@ -435,10 +437,17 @@ def serve(disk, boot, share):
         with s:
             command = s.makefile("rb").read().decode()
             copy_scripts(share)
-            code, _ = m.sh(command, 600, s.sendall)
+
+            def show(data):
+                try:
+                    s.sendall(data)
+                except OSError:
+                    pass  # nobody waits for it any more
+
+            code, _ = m.sh(command, 600, show)
             if code == "boot":
-                s.sendall(b"(the machine started anew)\n")
-            s.sendall(f"[{code}]\n".encode())
+                show(b"(the machine started anew)\n")
+            show(f"[{code}]\n".encode())
 
 
 def ask(command):

@@ -10,7 +10,7 @@ mkdir -p $T
 failed=$(cat $T/failed 2>/dev/null || echo 0) # of the phases before
 
 pass() { echo "PASS $*"; }
-fail() { echo "FAIL $*"; failed=1; }
+fail() { echo "FAIL $*"; failed=1; [ -z "${STOP:-}" ] || exit 1; }
 note() { echo "     $*"; }
 end() { exit "$failed"; }
 is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: '$2' instead of '$3'"; fi; } # text got wanted
@@ -155,7 +155,7 @@ ap_up() { iw dev "segap-$1" info 2>/dev/null | grep -q "ssid $SSID"; } # <2g|5g>
 # services: the Pi's own SSH server and web server, for tests of who may reach them.
 services() {
 	ssh-keygen -A > /dev/null && systemctl start ssh
-	pgrep -f 'web.py pi ' > /dev/null || setsid python3 /lab/guest/web.py pi 0.0.0.0 > /run/lab/pi-web.log 2>&1 < /dev/null &
+	setsid python3 /lab/guest/web.py pi 0.0.0.0 > /run/lab/pi-web.log 2>&1 < /dev/null & # (a second one ends at once)
 	until_ 10 sh -c 'nc_ 127.0.0.1 22 && nc_ 127.0.0.1 80'
 }
 own_ip() { ip -j -4 addr show "$1" | jq -r '.[0].addr_info[0].local // empty'; } # <the Pi's interface>
