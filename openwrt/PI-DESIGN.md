@@ -534,7 +534,7 @@ by it as well: if the planned name is another radio by then, SegAP looks for the
 - With exactly one radio, and that one on USB, an unbound profile counts for it. The user then picks the radio by hand once. When
   NetworkManager doesn't answer, a radio is "in use: unknown", never free.
 - **A radio given to SegAP is taken from NetworkManager for good,** not only at run time: segapd writes `90-segap-radio.conf`
-  (`match-device=mac:<permanent MAC>`, `managed=0` [S: NetworkManager.conf(5)]) and reloads NetworkManager's configuration.
+  (`match-device=<SegAP's interface names>,mac:<permanent MAC>`, `managed=0` [S: NetworkManager.conf(5)]) and reloads NetworkManager's configuration.
   Without the file, NetworkManager could join the home Wi-Fi through the *adapter* at the next boot, before SegAP starts. The
   radio's own `wlanN` is not changed otherwise. Stop removes the file.
 - **Way back:** if SegAP holds a radio that has a saved profile and no other uplink works for 60 seconds, the access point
@@ -656,7 +656,7 @@ table inet sgfw {
 
 | Program | What SegAP does |
 |---|---|
-| **NetworkManager** | Ships `/usr/lib/NetworkManager/conf.d/50-segap.conf`: a `[device-segap]` section with `match-device=interface-name:br-sg*,interface-name:segap-*,interface-name:sg*` and `managed=0`. (`sg1`, `sg2`...: the links to the Tailscale nodes. Without them NetworkManager took such a link for a cable, asked for an address there and set routes.) `postinst` runs `nmcli general reload conf`; segapd checks that the interface is unmanaged before hostapd starts. Never touches a connection profile |
+| **NetworkManager** | Ships `/usr/lib/NetworkManager/conf.d/50-segap.conf`: a `[device-segap]` section with `match-device=interface-name:br-sg*,interface-name:segap-*,interface-name:sg*` and `managed=0`. (`sg1`, `sg2`...: the links to the Tailscale nodes. Without them NetworkManager took such a link for a cable, asked for an address there and set routes.) netplan, which Raspberry Pi OS uses, has a file in `/run` that manages every Wi-Fi and cable and wins over this one [seen on the test Pi]. So the file for the held radio in `/etc` names SegAP's interfaces too. `postinst` runs `nmcli general reload conf`; segapd checks that the interface is unmanaged before hostapd starts. Never touches a connection profile |
 | **systemd-networkd** (Armbian, netplan) | Supported in place of NetworkManager; `PI-NETWORKD.md` has all of it. Before its first interface segapd writes files of its own, in front of netplan's: networkd keeps off SegAP's interfaces, radios and boards, and doesn't delete its `ip rule` entries. The first time that takes one restart of networkd, which costs no connection; where it would, SegAP doesn't start and says why. A HaLow board that nobody uses becomes the last way to the internet. With NetworkManager only a file for udev is written (`03-segap.link`: an access point keeps its name) |
 | **ufw, Docker** | An accept in our table cannot undo a later drop [S]. When iptables' INPUT or FORWARD policy is DROP, or ufw is active, segapd inserts jumps to `SEGAP-IN` and `SEGAP-FWD` at the top. They accept **only packets with sgfw's mark**, so without `sgfw` they accept nothing. Checked every 10 seconds. No file or policy of theirs is changed |
 | **Something on port 53** (Pi-hole, AdGuard, Docker) | Works side by side (§7.1). Its DHCP server must be off, or limited to its own interface |

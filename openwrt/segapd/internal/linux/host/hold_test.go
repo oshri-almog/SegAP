@@ -66,7 +66,7 @@ func TestHoldRadio(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(b.Files[RadioFile])
-	if !strings.HasSuffix(text, "\n[device-segap-radio]\nmatch-device=mac:"+adapter+"\nmanaged=0\n") {
+	if !strings.HasSuffix(text, "\n[device-segap-radio]\nmatch-device="+ownNames+"mac:"+adapter+"\nmanaged=0\n") {
 		t.Errorf("%s", text)
 	}
 	calls := len(b.Calls)

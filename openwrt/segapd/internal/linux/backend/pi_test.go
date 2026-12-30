@@ -93,6 +93,7 @@ type pi struct {
 }
 
 type netdev struct {
+	power                       string // the limit of its transmit power, as iw got it
 	index                       int
 	kind, mac, phy, bus, master string
 	addrs                       []string
@@ -995,6 +996,14 @@ func (p *pi) iw(argv []string, line string) error {
 		if !slices.ContainsFunc(p.radios, func(r *radio) bool { return r.Phy == argv[2] && r.plugged }) {
 			return errors.New("command failed: No such device (-19)")
 		}
+		if argv[3] == "set" { // the power of the whole radio
+			for _, d := range p.devs {
+				if d.phy == argv[2] {
+					d.power = argv[len(argv)-1]
+				}
+			}
+			return nil
+		}
 		if p.devs[argv[5]] != nil {
 			return errors.New("command failed: Too many open files in system (-23)")
 		}
@@ -1006,6 +1015,10 @@ func (p *pi) iw(argv []string, line string) error {
 			return errors.New("command failed: No such device (-19)")
 		}
 		p.delDev(argv[2])
+	case strings.HasPrefix(line, "iw dev ") && strings.Contains(line, " set txpower "):
+		if d := p.devs[argv[2]]; d != nil {
+			d.power = argv[len(argv)-1] // mBm, or auto
+		}
 	case strings.HasPrefix(line, "iw dev ") && argv[3] == "set":
 	default:
 		p.t.Errorf("unknown command: %s", line)
@@ -1253,7 +1266,13 @@ func (p *pi) ask(argv []string, line string) (string, error) {
 		case argv[3] == "get":
 			return "", errors.New("exit status 161: command failed: Operation not supported (-95)")
 		case argv[3] == "info":
-			return "Interface " + argv[2] + "\n\ttxpower 20.00 dBm\n", nil
+			power := 2000
+			if d := p.devs[argv[2]]; d != nil {
+				if n, err := strconv.Atoi(d.power); err == nil {
+					power = n
+				}
+			}
+			return fmt.Sprintf("Interface %s\n\ttxpower %d.00 dBm\n", argv[2], power/100), nil
 		case argv[3] == "scan" && p.regMix != "":
 			return "BSS 02:00:00:00:00:77(on wlan0)\n\tCountry: XX\tEnvironment: Indoor/Outdoor\nBSS 02:00:00:00:00:78(on wlan0) -- associated\n\tCountry: " + p.regMix +
 				"\tEnvironment: Indoor/Outdoor\n", nil

@@ -15,7 +15,7 @@ cat > /etc/NetworkManager/conf.d/90-segap-radio.conf <<'EOF'
 # held: 02:00:00:00:00:12
 
 [device-segap-radio]
-match-device=mac:02:00:00:00:00:12
+match-device=interface-name:br-sg*,interface-name:segap-*,interface-name:sg*,mac:02:00:00:00:00:12
 managed=0
 EOF
 nmcli general reload conf
@@ -25,7 +25,7 @@ cat > /etc/NetworkManager/conf.d/90-segap-radio.conf <<'EOF'
 # held: 02:00:00:00:00:11 02:00:00:00:00:12
 
 [device-segap-radio]
-match-device=mac:02:00:00:00:00:11,mac:02:00:00:00:00:12
+match-device=interface-name:br-sg*,interface-name:segap-*,interface-name:sg*,mac:02:00:00:00:00:11,mac:02:00:00:00:00:12
 managed=0
 EOF
 nmcli general reload conf

@@ -438,12 +438,12 @@ func TestTxPower(t *testing.T) {
 	w := newWorld(t)
 	r := radio5
 	r.TxPower = 14
-	if err := w.m.Start(r); err != nil || w.called(limit+"1400") != 1 {
+	if err := w.m.Start(r); err != nil || w.called(limit+"1400") != 2 { // before the start, and when it is up
 		t.Fatal(err)
 	}
 	w.die() // the new interface doesn't have it any more
 	w.run(8)
-	if !w.m.State("segap-5g").Up || w.called(limit+"1400") != 2 {
+	if !w.m.State("segap-5g").Up || w.called(limit+"1400") != 4 {
 		t.Error("not set after hostapd was started again")
 	}
 	if err := w.m.SetTxPower("segap-5g", 8); err != nil || w.called(limit+"800") != 1 {

@@ -75,6 +75,7 @@ type ap struct {
 	pskBad     string // the same about its passwords
 	portsDue   atomic.Bool
 	portsBusy  atomic.Bool
+	radioPower bool // the limit of the transmit power is set on the whole radio (power.go)
 
 	rec      recovery
 	restarts []time.Time // for deafness, since the last calm phase
@@ -250,6 +251,10 @@ func (m *Manager) advance(a *ap) (up bool, err error) {
 		} else if len(m.wantsEgress(a.ifname, a.ports)) > 0 {
 			m.early.Store(true)
 		}
+		if a.r.TxPower > 0 {
+			// Not only when it is up: it would send with all its power for some seconds. What fails here is said then.
+			_ = m.limitPower(a, float64(a.r.TxPower))
+		}
 		if err := m.startUnit(a.unit()); err != nil {
 			return false, err
 		}
@@ -347,6 +352,7 @@ func (m *Manager) takeDown(a *ap) error {
 	if left := m.removeInterfaces(a.ifname); left != nil {
 		return errors.Join(err, left)
 	}
+	m.freePower(a)
 	return errors.Join(err, m.dropEgress(a.ifname))
 }
 
@@ -599,6 +605,10 @@ func (m *Manager) watch(a *ap) {
 		a.pskBad = bad
 		m.save(a)
 	}
+	if err := m.checkPower(a, a.channel); err != nil {
+		m.failed(a, err)
+		return
+	}
 	m.listen(a)
 }
 
@@ -648,12 +658,14 @@ type saved struct {
 	// moment would leave the adapter without a driver.
 	Unbound  *usbInterface `json:"unbound,omitempty"`
 	Restarts []int64       `json:"restarts,omitempty"` // for deafness: the pauses hold across restarts of segapd
+	// RadioPower: the whole radio has a limit of its transmit power, which has to be taken off again.
+	RadioPower bool `json:"radioPower,omitempty"`
 }
 
 func (m *Manager) stateFile(a *ap) string { return m.RunDir + "/ap-" + a.ifname + ".json" }
 
 func (m *Manager) save(a *ap) {
-	s := saved{MAC: a.mac, Psk: a.psk, Unbound: a.un}
+	s := saved{MAC: a.mac, Psk: a.psk, Unbound: a.un, RadioPower: a.radioPower}
 	for _, t := range a.restarts {
 		s.Restarts = append(s.Restarts, t.Unix())
 	}
@@ -673,6 +685,7 @@ func (m *Manager) loadState(a *ap) {
 		return
 	}
 	now := m.now()
+	a.radioPower = a.radioPower || s.RadioPower
 	a.set(func() {
 		if a.mac == "" {
 			a.mac = s.MAC
