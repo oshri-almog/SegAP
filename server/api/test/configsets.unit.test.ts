@@ -71,6 +71,29 @@ describe("the fixtures", () => {
   });
 });
 
+describe("applySet: a board with one Wi-Fi network (cap esp32)", () => {
+  const board: SetDevice = { ...rdev, oneNetwork: true };
+  const own = (name: string): J => ({ ...router(), groups: [group("g1", name, 44)] });
+  it("keeps its own network and gets no second one", () => {
+    const r = applySet({ config: own("Home"), doc: doc({ networks: [net({ shareSubnet: true, tailscale: true })] }), device: board, managed: EMPTY_MANAGED });
+    expect(r.problems).toEqual([]);
+    expect(groupsOf(r.config).map((x) => [x["id"], x["name"], x["enabled"]])).toEqual([["g1", "Home", true]]);
+    expect(r.managed.networks).toEqual([]);
+  });
+  it("follows the set's network with the name of its own, without what it can't do, and stays on it", () => {
+    const d = doc({ networks: [net({ id: "fnet000002", name: "Other" }), net({ shareSubnet: true, tailscale: true, exitNodeIp: "100.64.0.9", exitNodeName: "gate" })] });
+    const r = applySet({ config: own("crew"), doc: d, device: board, managed: EMPTY_MANAGED });
+    expect(groupsOf(r.config)).toHaveLength(1);
+    expect(groupsOf(r.config)[0]).toMatchObject({ id: "fnet000001", password: "crew-pass-1", gateway: "192.168.44.1", tailscale: true, shareSubnet: false, exitNodeIp: "", exitNodeName: "" });
+    const again = applySet({ config: r.config, doc: d, device: board, managed: r.managed });
+    expect(again.changed).toBe(false);
+  });
+  it("other routers get all of the set's networks as before", () => {
+    const r = applySet({ config: own("Home"), doc: doc({ networks: [net()] }), device: rdev, managed: EMPTY_MANAGED });
+    expect(groupsOf(r.config)).toHaveLength(2);
+  });
+});
+
 describe("applySet: a set that sets nothing", () => {
   it("changes nothing on any device", () => {
     for (const [c, d] of [[phone(), dev], [router(), rdev], [{}, dev], [{ ssid: "x", groups: "junk" }, dev]] as [J, SetDevice][]) {

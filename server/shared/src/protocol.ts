@@ -362,6 +362,8 @@ export const CAP_NODE_BLOB = "node.blob";
 
 /** The 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (`keepWidth24`). */
 export const CAP_AUTO24 = "radio.auto24";
+/** A SegAP board with an ESP32 (platform openwrt): one Wi-Fi network, no exit node, no subnet shared on Tailscale. */
+export const CAP_ESP32 = "esp32";
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;

@@ -23,6 +23,11 @@ export interface SetDevice {
   site: string | null;
   /** It takes an automatic 2.4 GHz channel and keepWidth24 (the cap radio.auto24); absent: yes. */
   auto24?: boolean;
+  /**
+   * It carries one Wi-Fi network (the cap esp32). It keeps its own: of the set's networks it takes only the one it has
+   * already, or one with the name of its own, without what it can't do (exit node, shared subnet).
+   */
+  oneNetwork?: boolean;
 }
 
 /** What the set's schedules decide now: networks on or off by their windows, the profile of an open profile window. */
@@ -156,7 +161,12 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   const prevProfiles = new Map(objs(before["profiles"]).map((p) => [str(p["id"]), p]));
   const nameOfProfile = (id: string) => str((prevProfiles.get(id) ?? profiles.find((p) => p["id"] === id))?.["name"], id || "none");
 
-  const setNets = doc.networks.filter((n) => n.platforms.includes(device.platform));
+  let setNets = doc.networks.filter((n) => n.platforms.includes(device.platform));
+  if (device.oneNetwork) {
+    const own = setNets.find((n) => groups.some((g) => g["id"] === n.id))
+      ?? setNets.find((n) => groups.some((g) => !isFleetId(g["id"]) && sameName(g["name"], n.name)));
+    setNets = own ? [{ ...own, exitNodeIp: "", exitNodeName: "", shareSubnet: false }] : [];
+  }
   const setNetIds = new Set(setNets.map((n) => n.id));
   const setProfIds = new Set(doc.profiles.map((p) => p.id));
 
