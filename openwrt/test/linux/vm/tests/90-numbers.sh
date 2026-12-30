@@ -48,5 +48,9 @@ grep -o 'filename=[^ ]*' $tr/trace | sed 's/.*[=/]//' | sort | uniq -c | sort -r
 say "programs started in 120 s at rest, by all of the machine: $(awk '{n += $1} END {printf "%d (%.2f a second)", n, n / 120}' $T/execs)"
 say "  $(awk '{printf "%s %s, ", $2, $1}' $T/execs)"
 say "processor time of segapd and the programs it ran in those 120 s: $(((b - a) * 10)) ms"
+# Which modules the kernel asks for all the time: it doesn't have them, and SegAP's questions make it look again.
+printf '#!/bin/sh\necho "$*" >> /run/lab/modprobe.txt\nexec /sbin/modprobe "$@"\n' > /usr/local/bin/modprobe_; chmod 755 /usr/local/bin/modprobe_
+echo /usr/local/bin/modprobe_ > /proc/sys/kernel/modprobe; sleep 30; echo /sbin/modprobe > /proc/sys/kernel/modprobe
+say "modules the kernel asked for in 30 s: $(sort /run/lab/modprobe.txt 2>/dev/null | uniq -c | sort -rn | awk '{printf "%s, ", $0}' | tr -s ' ')"
 yes_ "it isn't more than two programs a second" awk '{n += $1} END {exit n > 240}' $T/execs
 end
