@@ -35,7 +35,7 @@ shots 04-start-name
 at=$(date +%s)
 page click "Start the Wi-Fi"
 yes_ "the Wi-Fi is on" page gone "First steps" 90
-page see "Your Wi-Fi is on"
+yes_ "the page says so" page see "Your Wi-Fi is on"
 note "$(($(date +%s) - at)) s from the click"
 yes_ "really" sh -c "iw dev | grep -q 'ssid $SSID'"
 page click "Show the password and QR code" 0
