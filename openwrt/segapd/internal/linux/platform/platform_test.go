@@ -72,3 +72,15 @@ func TestWebPortFollowsNothing(t *testing.T) {
 		t.Errorf("a pipe: %d", p)
 	}
 }
+
+func TestWord(t *testing.T) {
+	for model, want := range map[string]string{"": "device", "Raspberry Pi Zero 2 W Rev 1.0\x00": "Raspberry Pi", "MangoPi MQ-Quad\x00": "device"} {
+		f := system.NewFake()
+		if model != "" {
+			f.Files["/proc/device-tree/model"] = []byte(model)
+		}
+		if w := Word(f); w != want {
+			t.Errorf("%q: %s", model, w)
+		}
+	}
+}

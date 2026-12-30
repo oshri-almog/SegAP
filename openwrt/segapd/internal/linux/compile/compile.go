@@ -38,6 +38,8 @@ type Options struct {
 	CloseForward bool
 	// UsbLan is the board's own USB port in the role LAN (usbport.LanZone; nil: it isn't in that role, or there is none).
 	UsbLan *usbport.Zone
+	// Idle: SegAP runs without a Wi-Fi country, for the USB port, which isn't in the role LAN now. The plan serves nothing.
+	Idle bool
 }
 
 // The files and the systemd units that read them. A password list can be read again without a restart.
@@ -68,7 +70,7 @@ func DenyFile(ifname string) string { return platform.WifiDir + "/" + ifname + "
 // Adapt changes the facts before the renderer gets them: the radios SegAP uses, the wan zone made of the uplinks, the
 // networks that can't run (si.Suspended).
 func Adapt(c *config.Config, si *render.SysInfo, o Options) {
-	if o.UsbLan != nil && o.Platform.Country == "" {
+	if o.Platform.Country == "" && (o.UsbLan != nil || o.Idle) {
 		waitForCountry(c, si)
 	}
 	adaptInterfaces(c, si, o)
@@ -126,13 +128,9 @@ func Compile(c *config.Config, si *render.SysInfo, p *render.Plan, o Options) {
 	p.Os = k.os
 }
 
-// UsbLanChanged: the USB port isn't any more as plan p was made for it, now is usbport.LanZone: it takes a new plan.
-func UsbLanChanged(p *render.Plan, now *usbport.Zone) bool {
-	return p != nil && p.Os != nil && p.Os.UsbLan != now.String()
-}
-
 // UsbLanEnds is the subnet whose open connections have to end when plan n takes the place of prev, "" for none: the USB
-// port's, when it is another one now or may reach something else. "established" comes first in its chains.
+// port's, when it is another one now or may reach something else ("established" comes first in its chains), or when it isn't
+// known what it could reach until now.
 func UsbLanEnds(prev, n *render.Plan) string {
 	of := func(p *render.Plan) string {
 		if p == nil || p.Os == nil {
@@ -141,7 +139,13 @@ func UsbLanEnds(prev, n *render.Plan) string {
 		return p.Os.UsbLan
 	}
 	z := usbport.Zone{}
-	if was := of(prev); was == "" || was == of(n) || json.Unmarshal([]byte(was), &z) != nil {
+	was := of(prev)
+	if prev == nil || prev.Os == nil {
+		was = of(n)
+	} else if was == of(n) {
+		return ""
+	}
+	if was == "" || json.Unmarshal([]byte(was), &z) != nil {
 		return ""
 	}
 	return z.Net
@@ -185,8 +189,8 @@ var (
 // settings checks platform.json.
 func (k *compiler) settings() {
 	switch cc := k.o.Platform.Country; {
-	case cc == "" && k.o.UsbLan != nil:
-		// Only the USB port is served, which needs no Wi-Fi: Adapt has suspended the networks.
+	case cc == "" && (k.o.UsbLan != nil || k.o.Idle):
+		// At most the USB port is served, which needs no Wi-Fi: Adapt has suspended the networks.
 	case cc == "":
 		k.problem("platform.country", "Set the Wi-Fi country in the %s's web page", config.DeviceWord)
 	case !countryRe.MatchString(cc):

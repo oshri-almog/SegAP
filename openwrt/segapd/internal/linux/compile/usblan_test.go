@@ -130,6 +130,10 @@ func TestUsbLanWithoutACountry(t *testing.T) {
 		if role == "lan" && (len(p.Suspended) != 2 || len(p.Os.Files) > 0) {
 			t.Errorf("a network runs without a country: %+v", p)
 		}
+		o.Idle = true // SegAP runs already
+		if p = plan(config.Default(), si, o); len(p.Problems) > 0 || len(p.Suspended) != 2 || p.Forwards() != (role == "lan") || len(p.Os.Files) > 0 {
+			t.Errorf("%s, idle: %s %+v", role, messages(p), p)
+		}
 	}
 }
 
@@ -152,18 +156,12 @@ func TestPinnedToTheUsbPort(t *testing.T) {
 	}
 }
 
-func TestUsbLanChanged(t *testing.T) {
+func TestUsbLanEnds(t *testing.T) {
 	c, si, o := withPort(t, `{"role":"lan"}`, lanState, true)
 	p, z := plan(c, si, o), *o.UsbLan
 	other := z
 	other.Internet = false
 	none := plan(golden(t, "vlan"))
-	switch {
-	case UsbLanChanged(p, &z), UsbLanChanged(none, nil), UsbLanChanged(nil, &z), UsbLanChanged(&render.Plan{}, &z):
-		t.Error("a new plan for nothing")
-	case !UsbLanChanged(p, nil), !UsbLanChanged(p, &other), !UsbLanChanged(none, &z):
-		t.Error("the change is missed")
-	}
 
 	// Open connections of the port's subnet end with every change of what they stand on.
 	c, si, o = withPort(t, `{"role":"lan"}`, lanState, true)
@@ -172,7 +170,7 @@ func TestUsbLanChanged(t *testing.T) {
 	for _, x := range []struct {
 		prev, n *render.Plan
 		want    string
-	}{{p, tighter, z.Net}, {p, none, z.Net}, {p, &render.Plan{}, z.Net}, {p, p, ""}, {none, p, ""}, {nil, p, ""}, {&render.Plan{}, p, ""}} {
+	}{{p, tighter, z.Net}, {p, none, z.Net}, {p, &render.Plan{}, z.Net}, {p, p, ""}, {none, p, ""}, {nil, p, z.Net}, {&render.Plan{}, p, z.Net}, {nil, none, ""}} {
 		if got := UsbLanEnds(x.prev, x.n); got != x.want {
 			t.Errorf("connections of %q end, want %q", got, x.want)
 		}

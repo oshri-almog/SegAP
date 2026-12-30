@@ -5,6 +5,7 @@ package platform
 import (
 	"encoding/json"
 	"path"
+	"strings"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -27,8 +28,16 @@ const (
 	DnsmasqDir  = RunDir + "/dnsmasq"  // the renderer's place for a router's dnsmasq file, which is never written here
 	UsbState    = RunDir + "/usb.json" // the USB loop's: the addresses and routes it set on the boards
 	GuiPort     = 8443
-	DefaultWord = "Raspberry Pi" // config.DeviceWord
+	DefaultWord = "Raspberry Pi" // config.DeviceWord on one (Word)
 )
+
+// Word is what the messages call this device (config.DeviceWord).
+func Word(s system.System) string {
+	if model, err := s.ReadFile("/proc/device-tree/model"); err == nil && strings.HasPrefix(string(model), DefaultWord) {
+		return DefaultWord
+	}
+	return "device"
+}
 
 // WebPort is the port the web page is set to: {"port": 8443} in WebFile. Without the file, or with a broken one, GuiPort.
 // The page, the firewall that closes the port to SegAP's networks and the USB port's guard all read it here.

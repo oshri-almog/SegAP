@@ -252,9 +252,10 @@ finish() {
 	ip=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
 	[ ! -d /run/systemd/system ] || active segap.service || note "Its service doesn't run. See: sudo journalctl -u segap"
 	[ -n "$ip" ] || ip="(this device's address)"
-	say "Web page:     https://$ip:8443"
+	port=$(segapd webui port 2>/dev/null) || port=8443
+	say "Web page:     https://$ip:$port"
 	# This name is known in the home network only where that service tells it.
-	! active avahi-daemon.service || say "              https://$(hostname).local:8443"
+	! active avahi-daemon.service || say "              https://$(hostname).local:$port"
 	if print=$(wait_for segapd webui fingerprint); then
 		say "Certificate:  SHA-256 $print"
 		say "              The browser warns about it once, as it is this device's own. Compare the fingerprint, then go on."
