@@ -948,3 +948,75 @@ func TestAnEarlyAnswerArrives(t *testing.T) {
 		t.Error("each request takes a connection of its own")
 	}
 }
+
+// What a stranger does with a body that nobody wants must not hold a connection, and the next request must stay whole.
+func TestTheRestOfABody(t *testing.T) {
+	x := newSite(t)
+	dial := func() (net.Conn, *bufio.Reader) {
+		t.Helper()
+		conn, err := tls.Dial("tcp", x.addr, &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		return conn, bufio.NewReader(conn)
+	}
+	head := func(more string) string {
+		return "POST /api/rpc/status HTTP/1.1\r\nHost: " + x.addr + "\r\nContent-Type: application/json\r\nX-Requested-With: segap-ui\r\n" + more + "\r\n"
+	}
+	refused := func(what string, r *bufio.Reader) {
+		t.Helper()
+		res, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if data, err := io.ReadAll(res.Body); err != nil || res.StatusCode != 401 || len(data) == 0 {
+			t.Fatalf("%s: %d %q %v", what, res.StatusCode, data, err)
+		}
+	}
+
+	// Several requests in one piece on one connection: with a length, in chunks, and without a body.
+	conn, r := dial()
+	const chunks = "3\r\n{}\n\r\n0\r\n\r\n"
+	fmt.Fprint(conn, head("Content-Length: 2\r\n")+"{}"+head("Transfer-Encoding: chunked\r\n")+chunks+head("Content-Length: 0\r\n")+head("Content-Length: 2\r\n")+"{}")
+	for i := range 4 {
+		refused(fmt.Sprintf("request %d", i+1), r)
+	}
+
+	// A client that asks before it sends gets the answer at once, and isn't told to go on.
+	conn, r = dial()
+	begun := time.Now()
+	fmt.Fprint(conn, head("Content-Length: 100\r\nExpect: 100-continue\r\n"))
+	refused("asks first", r)
+	if d := time.Since(begun); d > restTime/2 {
+		t.Errorf("asks first: answered after %s", d)
+	}
+
+	// Slowly and without an end: answered after restTime, and then the connection is gone.
+	for what, x := range map[string][2]string{
+		"slow":           {"Content-Length: 100000\r\n", " "},
+		"slow in chunks": {"Transfer-Encoding: chunked\r\n", "1\r\n \r\n"},
+	} {
+		conn, r = dial()
+		begun = time.Now()
+		fmt.Fprint(conn, head(x[0]))
+		go func() {
+			for {
+				if _, err := io.WriteString(conn, x[1]); err != nil {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}()
+		refused(what, r)
+		_, _ = io.Copy(io.Discard, r)
+		if d := time.Since(begun); d > restTime+3*time.Second {
+			t.Errorf("%s: held for %s", what, d)
+		}
+		conn.Close()
+	}
+	if len(x.calls()) != 0 {
+		t.Error("something was called")
+	}
+}
