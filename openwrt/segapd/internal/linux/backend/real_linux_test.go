@@ -93,6 +93,8 @@ func (b *box) Query(argv ...string) (string, error) {
 			return fmt.Sprintf("ActiveState=active\nInvocationID=run%[1]d\nMainPID=%[1]d\n", c.Process.Pid), nil
 		}
 		return "ActiveState=inactive\nInvocationID=\nMainPID=0\n", nil
+	case argv[0] == "systemctl" && argv[1] == "list-units":
+		return "", nil
 	case argv[0] == "systemctl":
 		return strings.Repeat("inactive\n", len(argv)-2), errors.New("exit status 3")
 	}
