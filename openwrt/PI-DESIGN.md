@@ -15,7 +15,8 @@ serves itself.
 | **[A]** | Assumed; nobody has checked it |
 | **(U1)**... | Unproven until it runs; the list is §14 |
 
-Nothing in this document has run on a Pi. No size, speed or memory figure for a Pi is measured.
+The program itself ran on a real Pi (Zero 2 W) for the first time on 30 December 2026: §17.8 says what that proved, with the numbers, and what is
+still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi.
 
 ## 1. The decisions that shape the rest
 
@@ -1067,6 +1068,21 @@ second way in for step 6.
 9. **Stop, then purge.** Compare with step 1.
 10. Steps 1 to 4 on a second model, if there is one.
 
+**State (30 December 2026, a Zero 2 W with two USB adapters, results in §17.8):**
+
+| Step | Done | Not done |
+|---|---|---|
+| 1 Baseline | Yes | |
+| 2 Install | From the package's file with apt, over the network; SSH stayed | `install.sh` with a download (there is no release yet); the first steps in the web page: they were set up with `segapd ctl` |
+| 3 Two networks | Yes, with two devices and the control | The frames from one network into the other: only pings and connections were tried |
+| 4 Reboots | Four, three of them with SegAP running: it was on the right adapter, although the names had swapped | An adapter pulled out and put in. Only its driver was loaded again |
+| 5 HaLow board, Tailscale | The Pi's own Tailscale goes on | A board; a node of SegAP's |
+| 6 Faults | segapd, hostapd and dnsmasq killed; the firewall emptied; an unconfirmed change; a silent router | The plug pulled during an apply; another country chosen by the user |
+| 7 Load | Up to 43 Mbit/s with one or two devices; 30 minutes with light traffic | The limit of devices, `iperf3`, nodes, the login |
+| 8 Built-in chip | | All of it (only the script of §12.3 ran) |
+| 9 Stop, purge | Yes | |
+| 10 A second model | | All of it |
+
 Before the first router release that contains package 0: apply, rollback, stop and an upgrade on one real router.
 
 ## 13. Work packages
@@ -1138,10 +1154,10 @@ Then the first release, marked as a pre-release.
 | **U4** | Does a macvlan in source mode work as a bridge port: in general, and on this driver? | 1, then P | No package N |
 | **U6** | Client limits, and which signal and rate values the drivers give | L | Adjust warnings; leave columns empty |
 | **U7** | Can SegAP's access point run beside an idle `wlan0` on the built-in chip? | P | Use `wlan0` itself while SegAP holds the radio |
-| **U8** | Do the NetworkManager files keep it away from the first moment, also at boot? | J, L | Also run `nmcli device set` right after creation |
+| **U8** | Do the NetworkManager files keep it away from the first moment, also at boot? **Yes, since the file in `/etc` names SegAP's interfaces too (§7.3)** | J, L | Also run `nmcli device set` right after creation |
 | **U9** | `$SERVICE_RESULT` inside `ExecStop`; netns and nodes surviving a restart | J | A marker file written on a clean stop |
 | **U10** | `iw`, hostapd and the rfkill state on a fresh Trixie image | L | Installer text |
-| **U11** | Which USB adapter is stable as an access point on kernel 6.18, and on the Zero 2 W's USB power | L | Change the recommendation |
+| **U11** | Which USB adapter is stable as an access point on kernel 6.18, and on the Zero 2 W's USB power. **Not the RTL8192CU. The RTL8812CU was for 30 minutes without USB errors; with them it goes deaf (§17.2)** | L | Change the recommendation |
 | **U12** | The GUI on the slowest supported Pi: login time, memory, bundle size; `.local` names and the certificate on phones | L | Fewer rounds are not an option; hash at low priority and show progress |
 | **U14** | Is `disable_dgaf=1` usable: DHCP answers, ARP, sleeping phones? | 1, P | Flat mode is not for untrusted guests |
 
@@ -1313,7 +1329,7 @@ Measured in a Debian 13 container (kernel 6.18.58, nft 1.1.3) on a busy PC, with
 | Hostapd killed three times in a row | The device is back after about 6, 55 and 102 s: each new start waits longer |
 | An upgrade in the web page | The device has the internet again 14 to 17 s after the click |
 | Memory (its own part, amd64) | segapd 18 to 21 MB, root helper 7, each hostapd 1.2, each dnsmasq 0.6, `nft monitor` 5 |
-| At rest | 1.3 programs a second, 0.6 to 1 s of processor time in two minutes |
+| At rest | 1.3 programs a second (1.7 since the transmit power is read again every 5 seconds, two radios), 0.6 to 1 s of processor time in two minutes |
 
 Seen there, and left as it is:
 
@@ -1325,6 +1341,62 @@ Seen there, and left as it is:
   says both.
 - `iw dev`, `iw reg` and `iw phy` make the kernel look for modules named after these words, two short programs per call. Harmless.
 
-**Only a real Pi can show:** the built-in chip and USB adapters with their firmware and drivers, USB errors, a hub that lacks power, a radio that goes deaf,
+**Only a real Pi can show** (§17.8 has the first results): the built-in chip and USB adapters with their firmware and drivers, USB errors, a hub that lacks power, a radio that goes deaf,
 real signals and interference, a home router that announces a country, arm64 with kernel 6.18, memory and times there, the SD card in a power
 cut, HaLow boards, Tailscale over the internet, the USB port, heat.
+
+### 17.8 The program on a real Pi
+
+30 December 2026: a Zero 2 W (415 MB, Raspberry Pi OS Trixie, kernel 6.18, NetworkManager with netplan) that is reached only over its network: a USB
+cable adapter and its own Wi-Fi. An RTL8192CU and an RTL8812CU on a powered hub. The devices: a PC with a USB Wi-Fi adapter, and a router's
+radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not the web page.
+
+**Seen to work**
+
+| Question | Answer |
+|---|---|
+| Installation, first network, stop, purge | The Pi could be reached all the time: the way in over the cable never failed. (Its own Wi-Fi did, several times, with the RTL8192CU: below.) After the purge addresses, routes, rules, firewall and forwarding are as before; the country stays until the next restart |
+| A password per network | Right subnet, address and DNS with both; internet, over the cable only |
+| A guest network, IPv4 | No way to the home, the other network, or the Pi's SSH and web page at any of its addresses. With the rules opened for 22 seconds the home, SSH and pings answered. The page didn't: it doesn't listen on SegAP's networks |
+| The same by IPv6 | The Pi's own addresses don't answer; with the rules opened its link-local one did. The home by IPv6 wasn't tried |
+| Two devices of one network, not to see each other | 0 frames each way: running, after segapd or hostapd was killed, after stop and start (RTL8192CU), and on the RTL8812CU. With the switch on, 583 and 594 frames arrived at one of them, and 291 and 294 of 300 datagrams at the other. That control ran on a quiet access point; the one with a killed hostapd failed, because the device didn't come back (RTL8192CU) |
+| segapd killed | Back after 7.4 s; hostapd ran on |
+| Our tables deleted, or everything (`nft flush ruleset`) | Back after 0.5 and 0.9 s |
+| A silent home router | Noticed after 27 s, the change taken back after 37 s |
+| Upgrade, way back by hand, way back by itself from a broken version | The settings stay. (The upgrade's plan was written by hand: there is no release to fetch) |
+| Restart | Both ways in and SegAP come back; an adapter whose name had changed was found by its MAC |
+| 30 minutes, two devices, light traffic, RTL8812CU | 1800 of 1800 pings each, no new USB error, memory flat |
+
+**Numbers**
+
+| What | Value |
+|---|---|
+| Package; installed | 3.8 MB; 12.2 MB |
+| apt until the service runs | 46 s |
+| An apply until the access point is up | 10.8 s |
+| Restart: SSH; the page; a device has the internet again | 44 to 56 s; 46 s; 60 s |
+| Hostapd killed: the access point; a device is back | 8 s; 8 to 12 s |
+| Upgrade: the Wi-Fi is away | about 33 s |
+| segapd; root helper; hostapd (resident) | 22 to 24 MB; 9 to 12 MB; 8 to 9 MB |
+| Memory available: before the installation, with two networks, under load | 229, 214, 200 MB |
+| Processor at rest: segapd; the whole Pi | 3 % of one core; 1.3 % of four |
+| One device down / up, 2.4 GHz, 20 MHz (RTL8192CU) | 32 / 28 and 37 / 41 Mbit/s, two at once 23 + 20 down; the Pi's processor at 4 to 7 % |
+
+**Found there and corrected**
+
+- "iw dev ... set txpower" succeeds and changes nothing while an access point of these adapters runs. SegAP looks at the result and sets the
+  whole radio, if that is its own alone, already before hostapd starts. The power is read again with every look, because the country can change
+  when the Pi's own Wi-Fi connects again.
+- netplan's file for NetworkManager wins over the package's: §7.3.
+
+**Not good enough, and open**
+
+- **The RTL8192CU is no good as an access point.** With one device 2 of 7 starts, with two about half of them went wrong: devices connect and get
+  no data, and at times the Pi's own Wi-Fi loses the home at the same moment. hostapd alone, without SegAP, did it too (1 of 6). The RTL8812CU
+  on the same channel: 6 good starts of 6. The cause isn't known. SegAP shows such an access point as up, and did nothing about it within 2 minutes.
+- With the RTL8192CU on 2.4 GHz the Pi's own Wi-Fi lost the home several times. The guard then takes the last change back, or stops SegAP for 10
+  minutes: as designed, but hard to understand for a user.
+- The first device that is blocked, and the last one that isn't any more, make the access point start again: all devices are off for 8 seconds.
+- Raspberry Pi OS keeps the journal in memory only: after a restart SegAP's log from before is gone, also when that restart was the user's remedy.
+- **Not tried:** a phone, a device on 5 GHz (the access point ran there for 8 minutes without one), the remedy for a deaf radio, the devices'
+  internet when the cable fails, and what else §12.4 names.
