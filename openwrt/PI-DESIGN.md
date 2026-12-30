@@ -683,7 +683,8 @@ a router. On a Pi it would cut the internet of someone who already uses a board 
 - Raspberry Pi OS has one wired profile that is bound to no adapter. Seen on the test Pi: after a USB re-plug the board took
   it and became the default route, and the real network cable got none (§17). So a board that holds only such an unbound
   profile, while another wired adapter exists, is not foreign, and the GUI offers to keep it out of NetworkManager.
-- The first plan of a start is made up to 2 seconds before the USB loop has looked. It counts every board that is plugged in as one without
+- The first plan of a start is made before the USB loop has looked, which it does up to 2 seconds after the start is done (and a start
+  waits for the access points). No link works before that in any case. The plan counts every board that is plugged in as one without
   a link, so all of them are closed until the loop knows better. (Before, a segapd that took over from a crashed one took the rules away for about
   3 seconds, and a board with a default route counted as a way out.)
 - A board becomes unmanaged by NetworkManager only when its serial is in an enabled SegAP link; segapd writes that into its
