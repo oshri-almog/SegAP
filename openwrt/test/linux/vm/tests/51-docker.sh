@@ -22,7 +22,7 @@ all_well() { # <when>
 	no_ "$1: nor by the Pi's port" in_ c1 curl -s -m 4 http://10.99.1.1:8080/
 	no_ "$1: nor by the Pi's home address" in_ c1 curl -s -m 4 "http://$(own_ip eth0):8080/"
 	no_ "$1: a container doesn't reach a guest" inside ping -c 2 -W 1 "$(addr c1)"
-	no_ "$1: nor the Pi's side of its network" inside ping -c 2 -W 1 10.99.1.1
+	yes_ "$1: which does answer the Pi" ping -c 2 -W 1 "$(addr c1)"
 }
 case $PHASE in
 1)

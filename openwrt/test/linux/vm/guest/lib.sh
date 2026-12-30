@@ -209,7 +209,7 @@ snapshot() {
 		echo "== rules"; ip rule; ip -6 rule
 		echo "== routes"; { ip route show table all; ip -6 route show table all; } | sed 's/ expires [0-9]*sec//; s/  *$//' | sort
 		echo "== namespaces"; ip netns list | sed 's/ (id.*//' | sort
-		echo "== nft"; nft list ruleset
+		echo "== nft"; nft list ruleset | sed 's/counter packets [0-9]* bytes [0-9]*/counter/'
 		echo "== iptables"; iptables-save 2>/dev/null | grep -v '^#' | sed 's/\[[0-9:]*\]//'
 		echo "== sysctls"
 		sysctl -a 2>/dev/null | grep -E '^net\.(ipv[46]\.(conf|ip_forward|neigh)|bridge|core)' | grep -vE 'stable_secret|flow_limit_cpu|rss_key'
