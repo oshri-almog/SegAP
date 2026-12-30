@@ -52,7 +52,7 @@ Elsewhere: `idf.py -C apps/segap build`. After a change in `sdkconfig.p4` or ano
 The version is `PROJECT_VER` in `apps/segap/CMakeLists.txt`, in the form `1.2.3-4`.
 
 **A release** that the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
-`segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-1_firebeetle2-p4-rev1.bin`, one for each
+`segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-3_firebeetle2-p4-rev1.bin`, one for each
 board, and `SHA256SUMS` with their sums. After such an update the board must be connected to the server for a minute within 15
 minutes, else it goes back to the old firmware.
 
@@ -145,7 +145,8 @@ at most what was really left. After heavy load the log has a line with all the v
 | more code and variables (from the image) | -5 |
 | control blocks of three more tasks, longer mailboxes | about -4 |
 | not counted by `status` any more: what DMA can't use | about -40 |
-| **what `status` should show when idle, estimated, not measured** | **about 155** |
+| **what `status` shows when idle, measured** | **155** |
+| the lowest under full load in both directions, measured | 139 |
 
 0.1.0-1 fell to 4 KB under load; the received frames that caused it are now in PSRAM.
 
@@ -162,17 +163,19 @@ bash test/run.sh net web    # some
 
 ## What is untested
 
-- **Proven on a FireBeetle 2 (chip v1.3):** start, hotspot, setup page, Wi-Fi uplink, enrollment over the server's public address,
-  Tailscale, connection to a real server, a configuration from it with trial and confirmation, restart (back on the server in 17 s), an
-  RC32 as the source of internet over USB, devices on the hotspot in the internet at about 8 Mbit/s. 88 KB of internal memory stay free
-  when idle.
-- **Not yet on a board**, that is everything new in 0.2.0-1; built, and its logic tested on a PC:
+- **Proven on a FireBeetle 2 (chip v1.3) with an RC32 on USB:**
+  - start, hotspot, setup page, Wi-Fi uplink, enrollment over the server's public address, Tailscale, restart (back on the server in 17 s)
+  - an RC32 as the source of internet over HaLow, 4 Mbit/s at full load for a device on the hotspot, and Wi-Fi as the second way: when
+    the RC32 restarts, devices on the hotspot lose nothing; when only the internet behind it is gone, they wait 12 s; the way back costs
+    nothing
+  - full load in both directions: 139 KB of internal memory free at the lowest, no `Failed to send data`
+  - configurations from the server with trial and confirmation; one that cuts the board off is undone after 120 s
+  - firmware for the RC32 from the server through this board (2.8 MB in 45 s), and a report kept from a time without the server
+  - three hours without a pause, the setup page answering over Tailscale every minute
+- **Not yet on a board**; built, and the logic tested on a PC:
   - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
   - the setup page's HaLow roles and diagnostics (against a pretended board)
-  - ESP-Hosted's buffers in PSRAM and the dropping of frames under load. If the log says `Failed to send data: 258`, set
-    `CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=n` in `sdkconfig.radio-c6`
-  - from the server: pairing a board on USB, tunnels, confirms, firmware images for units, reports from the time without the
-    server, and SegAP's own update from a release (there is none yet)
+  - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
@@ -180,6 +183,8 @@ bash test/run.sh net web    # some
 
 Known limits:
 
+- Old Wi-Fi sticks with heavy power saving (a 2007 Ralink driver on Windows) lose packets on the hotspot while there is little traffic;
+  an Intel AX211 on the same PC loses none.
 - The internet check is a ping to 1.1.1.1 and 8.8.8.8. On a network that blocks ping the board counts as offline, and Tailscale and
   the management server are not tried.
 - One hotspot network, 2.4 GHz, at most 10 devices, no fixed addresses. With a Wi-Fi uplink the hotspot is on its channel.
