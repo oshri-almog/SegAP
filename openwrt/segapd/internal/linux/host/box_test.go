@@ -41,6 +41,7 @@ type box struct {
 	nft      string              // JSON of other nft tables ("{...}, " each)
 	silent   map[string]bool     // gateways that answer neither pings nor ARP
 	quiet    map[string][]string // gateways that ignore pings: the neighbour's states
+	asked    map[string][]string // and what they are after the kernel was told to ask
 	noPing   bool                // the program isn't installed
 	wayTo    map[string]string   // address -> the interface its packets leave by, if not eth0
 	ss, ssu  string
@@ -194,6 +195,8 @@ func (b *box) effect(argv []string) error {
 		b.told[argv[3]] = argv[5]
 	case line == "networkctl reload":
 		return errors.New("networkctl: exit status 1: systemd-networkd is not running, not reloading") // that is netbox
+	case argv[0] == "ip" && argv[2] == "neigh" && argv[3] == "change" && strings.HasSuffix(line, " nud probe"):
+		b.quiet[argv[4]] = append([]string{"PROBE"}, b.asked[argv[4]]...)
 	case line == "udevadm control --reload", strings.HasPrefix(line, "chmod a+rx "):
 	case strings.HasPrefix(line, "udevadm trigger --action=change --settle "):
 		for _, p := range argv[4:] {

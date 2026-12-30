@@ -364,8 +364,11 @@ const lately = 5
 // knows whether that was answered. "yes", "no", "maybe" (the kernel is still asking) or "" (it can't be asked).
 //
 // The kernel says REACHABLE for up to 45 seconds after the last sign of life, and asks for the MAC only then. So of a
-// gateway that has answered pings before (d.Pings), only a fresh sign counts, as from a connection over it. pings: this
-// one was answered.
+// gateway that has answered pings before (d.Pings), only a fresh sign counts, as from a connection over it. Without one the
+// kernel is told to ask now, and the next look has the answer. A lost ping alone says little: on a device that has a cable
+// and Wi-Fi to the same router, the answers for one of them may come in by the other. The question also corrects that.
+//
+// pings: this one was answered.
 func askGateway(s system.System, d Default) (answer string, pings bool) {
 	fam := "-4"
 	if a, err := netip.ParseAddr(d.Gateway); err == nil && a.Is6() {
@@ -390,6 +393,8 @@ func askGateway(s system.System, d Default) (answer string, pings bool) {
 			switch st {
 			case "REACHABLE":
 				if d.Pings && n.Confirmed > lately {
+					// If that fails, the kernel asks in its own time.
+					_ = s.Exec("ip", fam, "neigh", "change", d.Gateway, "dev", d.Dev, "nud", "probe")
 					return "maybe", false
 				}
 				return "yes", false

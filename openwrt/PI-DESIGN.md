@@ -719,7 +719,9 @@ Confirming in the browser proves that *the browser's* path works. A second check
 - Afterwards, for 60 seconds (150 after a country change): if a route that worked is gone, its gateway has not answered for
   20 seconds, or one of those addresses is gone, the verdict is "rollback".
 - The kernel calls a gateway reachable for up to 45 seconds after its last sign of life. So of one that has answered pings, only a sign from the last
-  5 seconds counts beside them: a silent gateway is noticed after 23 to 30 seconds (measured), not after up to 65.
+  5 seconds counts beside them: a silent gateway is noticed after 23 to 30 seconds (measured), not after up to 65. Without such a sign
+  SegAP tells the kernel to ask the gateway at once (`ip neigh change ... nud probe`). A lost ping alone proves nothing: with a cable and
+  Wi-Fi to the same router, the answers for one may come in by the other for 15 to 30 seconds, and a good change was undone for it.
 - After a start there is nothing to roll back to: the verdict is "stop". SegAP shows the reason and tries again after
   10 minutes, at most three times. At boot the window opens when the first default route appears.
 - An unplugged cable (no carrier) does not count against SegAP.

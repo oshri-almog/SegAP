@@ -207,8 +207,15 @@ func TestGuard(t *testing.T) {
 		"it ignores pings, but ARP not":    {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"STALE", "DELAY", "DELAY", "PROBE", "REACHABLE"} }},
 		"it ignores pings and then is off": {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"REACHABLE", "STALE", "INCOMPLETE"} }, want: "has not answered", lo: 20, hi: 35},
 		// The kernel takes the last sign of life for good for up to 45 seconds.
-		"silent, and the kernel doesn't know yet": {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"REACHABLE 3", "REACHABLE 8"} },
-			want: "has not answered", lo: 20, hi: 32},
+		"silent, and the kernel doesn't know yet": {first: func(b *box) {
+			b.quiet["192.0.2.1"] = []string{"REACHABLE 3", "REACHABLE 8"}
+			b.asked = map[string][]string{"192.0.2.1": {"FAILED"}}
+		}, want: "has not answered", lo: 20, hi: 32},
+		// A cable and Wi-Fi to the same router: the answers to the pings come in by the other one.
+		"pings get lost, but it is there": {first: func(b *box) {
+			b.quiet["192.0.2.1"] = []string{"REACHABLE 8"}
+			b.asked = map[string][]string{"192.0.2.1": {"REACHABLE 1", "REACHABLE 8"}}
+		}},
 		"it stops answering pings, but is in use": {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"REACHABLE 2"} }},
 		"the address of an SSH session": {first: func(b *box) {
 			b.addrs[2] = addrJSON(3, "wlan0", "02:00:00:00:00:03", "198.51.100.77")
