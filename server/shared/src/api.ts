@@ -570,6 +570,15 @@ export const nodeConfigPutSchema = z.object({
   autoConfirm: z.boolean().optional(),
 });
 
+/** POST /nodes/:id/join: the unit becomes a client of the HaLow network of the access point [apId]; its password stays inside the server. */
+export const nodeJoinSchema = z.object({
+  apId: z.string().uuid(),
+  comment: z.string().max(500).optional(),
+  /** Rules beyond the ones joining stands for (halow-radio, halow-bases, uplinks). */
+  acknowledge: z.array(z.enum(GUARD_RULES)).max(GUARD_RULES.length).optional(),
+  confirmS: confirmS.optional(),
+});
+
 /** POST /nodes/:id/config/check: what a save would send and the unit's own validator's answer, without saving. */
 export const nodeConfigCheckSchema = z.object({
   config: z.record(z.string(), z.unknown()),

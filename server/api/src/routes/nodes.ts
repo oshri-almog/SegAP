@@ -1,7 +1,7 @@
 /* Nodes (HaLowRouter units): list, detail, config with history, signed management, actions, series. */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
-  NODE_ACTION_INFO, nodeActionSchema, nodeConfigCheckSchema, nodeConfigPutSchema, nodeLoginRotateSchema, nodePairSchema, nodePatchSchema, nodePrepareSchema,
+  NODE_ACTION_INFO, nodeActionSchema, nodeConfigCheckSchema, nodeConfigPutSchema, nodeJoinSchema, nodeLoginRotateSchema, nodePairSchema, nodePatchSchema, nodePrepareSchema,
   nodeRevertSchema, nodeUnpairSchema, regionChannels, rollbackSchema, seriesQuerySchema, validateUnitConfig, CONFIRM_S_MAX,
   CONFIRM_S_MIN, type HalowChannels, type NodeAction, type NodeConfigCheck, type NodePairResult,
 } from "@segap/shared";
@@ -21,6 +21,7 @@ import { bootNow } from "../services/boot.js";
 import { confirmChange, openFirmwarePending, revertChange } from "../services/confirmer.js";
 import { mgmtCapable, mgmtState, toPending } from "../services/manage.js";
 import { encryptSecretFields, forgetKey, mgmtKey, pairUnit, readMgmt, routeOf, routeSigns, signedCall } from "../services/mgmt.js";
+import { joinNetwork } from "../services/join.js";
 import { getNodeRow, listNodes, nodeSummary, REPORT_WINDOW_SQL, toNodeSummary, type NodeRow } from "../services/nodes.js";
 import { storeScan } from "../services/geo.js";
 import { prepareUsbBoard } from "../services/usbprep.js";
@@ -322,6 +323,25 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
         confirmS: b.confirmS, autoConfirm: b.autoConfirm,
       }),
       (r) => ({ rev: r.rev, paths: r.paths }));
+  });
+
+  /**
+   * Makes the unit a client of another unit's HaLow network. Admins only: the network's password reaches the unit through
+   * the phone or router it is on.
+   */
+  app.post("/api/v1/nodes/:id/join", async (req) => {
+    const me = requireRole(req, "admin");
+    const id = idParam(req);
+    const n = await mustExist(id);
+    const b = parse(nodeJoinSchema, req.body);
+    const ap = await getNodeRow(ctx.db, b.apId);
+    if (!ap) throw badRequest("no such access point");
+    return audited(req, me, n, "node.join", `made ${unitName(n)} a client of the HaLow network of ${unitName(ap)}`,
+      { apId: ap.id, acknowledge: b.acknowledge ?? [], confirmS: b.confirmS ?? null },
+      () => joinNetwork(ctx.db, ctx.ring, ctx.agents, id, ap.id, {
+        userId: me.id, comment: b.comment ?? `client of the HaLow network of ${unitName(ap)}`, log: ctx.log, acknowledge: b.acknowledge, confirmS: b.confirmS,
+      }),
+      (r) => ({ rev: r.rev, paths: r.paths, pending: r.pending ? { id: r.pending.id, confirmS: r.pending.confirmS, state: r.pending.state } : null }));
   });
 
   /** Confirms the change waiting on the unit (or keeps its new firmware): signed POST /api/config/confirm. */
