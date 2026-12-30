@@ -1228,7 +1228,7 @@ func (p *pi) ask(argv []string, line string) (string, error) {
 			list = append(list, m{"dst": ip, "dev": dev, "lladdr": mac, "state": []string{"PERMANENT"}})
 		}
 		return js(list)
-	case strings.HasPrefix(line, "ip -j -4 neigh show to "):
+	case strings.HasPrefix(line, "ip -j -s -4 neigh show to "):
 		return `[{"state":["FAILED"]}]`, nil
 	case argv[0] == "ping":
 		if gw := argv[len(argv)-1]; !p.silent[gw] && slices.ContainsFunc(p.routes, func(r route) bool { return r.via == gw }) {

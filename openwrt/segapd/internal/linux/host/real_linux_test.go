@@ -342,7 +342,7 @@ func TestRealRoutesAndGuard(t *testing.T) {
 	// A gateway that never answers, in a network of its own.
 	dead := Default{Link: Link{Dev: "va"}, Gateway: "10.99.1.77"}
 	wires(t)
-	if waitGateway(s, dead) {
+	if works, _ := waitGateway(s, dead); works {
 		t.Error("nobody is there")
 	}
 

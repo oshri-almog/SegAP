@@ -401,15 +401,19 @@ func (b *box) Query(argv ...string) (string, error) {
 			return "", errors.New("ping: exit status 1: ")
 		}
 		return "1 received", nil
-	case strings.HasPrefix(line, "ip -j -4 neigh show to ") || strings.HasPrefix(line, "ip -j -6 neigh show to "):
-		st := b.quiet[argv[6]]
+	case strings.HasPrefix(line, "ip -j -s -4 neigh show to ") || strings.HasPrefix(line, "ip -j -s -6 neigh show to "):
+		st := b.quiet[argv[7]]
 		if len(st) == 0 {
-			return `[{"dst":"` + argv[6] + `","state":["FAILED"]}]`, nil
+			return `[{"dst":"` + argv[7] + `","used":7,"confirmed":60,"updated":1,"probes":6,"state":["FAILED"]}]`, nil
 		}
 		if len(st) > 1 {
-			b.quiet[argv[6]] = st[1:]
+			b.quiet[argv[7]] = st[1:]
 		}
-		return `[{"dst":"` + argv[6] + `","state":["` + st[0] + `"]}]`, nil
+		state, ago, _ := strings.Cut(st[0], " ") // "REACHABLE 30": the last sign of life was 30 seconds ago
+		if ago == "" {
+			ago = "0"
+		}
+		return `[{"dst":"` + argv[7] + `","used":0,"confirmed":` + ago + `,"updated":1,"probes":1,"state":["` + state + `"]}]`, nil
 	}
 	b.t.Errorf("unknown question: %s", line)
 	return "", errors.New("unknown")

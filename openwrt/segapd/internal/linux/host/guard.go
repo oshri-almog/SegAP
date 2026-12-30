@@ -219,8 +219,9 @@ func (x *watched) look(s system.System, w *world, now time.Time) (reason string,
 	if taken(s, d) {
 		return fmt.Sprintf("a network of SegAP has the same addresses as the %s's own at %s", config.DeviceWord, x.route), false
 	}
-	switch askGateway(s, d) {
+	switch answer, pings := askGateway(s, d); answer {
 	case "yes", "":
+		x.route.Pings = x.route.Pings || pings
 		x.silent, x.misses = time.Time{}, 0
 		return "", false
 	}

@@ -42,6 +42,8 @@ type Default struct {
 	Gateway string `json:"gateway,omitempty"`
 	// Works: its cable was in and its gateway, if it has one, answered. Only these are guarded.
 	Works bool `json:"works"`
+	// Pings: it answered a ping. Then a ping without an answer means something.
+	Pings bool `json:"pings,omitempty"`
 }
 
 // Local is the device's end of established SSH or GUI connections.
@@ -86,7 +88,12 @@ func ReadRoutes(s system.System) (Routes, error) {
 	}
 	var r Routes
 	for _, d := range w.defaults {
-		d.Works = !unplugged(s, d.Link) && (d.Gateway == "" || waitGateway(s, d))
+		if !unplugged(s, d.Link) {
+			d.Works = d.Gateway == ""
+			if !d.Works {
+				d.Works, d.Pings = waitGateway(s, d)
+			}
+		}
 		r.Defaults = append(r.Defaults, d)
 	}
 	out, err := s.Query("ss", "-H", "-tanp")
@@ -320,21 +327,21 @@ func unplugged(s system.System, l Link) bool {
 }
 
 // waitGateway asks d's gateway until it answers or is known to be silent. One that can't be asked (no ping program)
-// counts as working: then at least its route is guarded.
-func waitGateway(s system.System, d Default) bool {
+// counts as working: then at least its route is guarded. pings: it answered a ping.
+func waitGateway(s system.System, d Default) (works, pings bool) {
 	answer := ""
 	for i := 0; i < 8; i++ {
-		switch answer = askGateway(s, d); answer {
+		switch answer, pings = askGateway(s, d); answer {
 		case "yes":
-			return true
+			return true, pings
 		case "no":
 			if i >= 2 {
-				return false
+				return false, false
 			}
 		}
 		sleep(200 * time.Millisecond)
 	}
-	return answer == ""
+	return answer == "", false
 }
 
 // taken: the device's packets to the gateway d now go to one of SegAP's own networks (or to the device itself), because
@@ -350,35 +357,48 @@ func taken(s system.System, d Default) bool {
 	return len(routes) > 0 && (ownDev(routes[0].Dev) || routes[0].Dev == "lo")
 }
 
+// lately: the kernel's word that a gateway answers is news for so many seconds.
+const lately = 5
+
 // askGateway sends one ping and nothing else. A gateway may ignore pings; the kernel had to ask for its MAC then, and
 // knows whether that was answered. "yes", "no", "maybe" (the kernel is still asking) or "" (it can't be asked).
-func askGateway(s system.System, d Default) string {
+//
+// The kernel says REACHABLE for up to 45 seconds after the last sign of life, and asks for the MAC only then. So of a
+// gateway that has answered pings before (d.Pings), only a fresh sign counts, as from a connection over it. pings: this
+// one was answered.
+func askGateway(s system.System, d Default) (answer string, pings bool) {
 	fam := "-4"
 	if a, err := netip.ParseAddr(d.Gateway); err == nil && a.Is6() {
 		fam = "-6" // also of an IPv4 route
 	}
 	_, err := s.Query("ping", fam, "-n", "-q", "-c", "1", "-W", "1", "-I", d.Dev, d.Gateway)
 	if err == nil {
-		return "yes"
+		return "yes", true
 	}
 	if !strings.Contains(err.Error(), "exit status") {
-		return ""
+		return "", false
 	}
-	var neigh []struct{ State []string }
-	if err := queryJSON(s, &neigh, "ip", "-j", fam, "neigh", "show", "to", d.Gateway, "dev", d.Dev); err != nil {
-		return ""
+	var neigh []struct {
+		State     []string
+		Confirmed int // seconds ago
+	}
+	if err := queryJSON(s, &neigh, "ip", "-j", "-s", fam, "neigh", "show", "to", d.Gateway, "dev", d.Dev); err != nil {
+		return "", false
 	}
 	for _, n := range neigh {
 		for _, st := range n.State {
 			switch st {
 			case "REACHABLE":
-				return "yes"
+				if d.Pings && n.Confirmed > lately {
+					return "maybe", false
+				}
+				return "yes", false
 			case "STALE", "DELAY", "PROBE", "INCOMPLETE":
-				return "maybe"
+				return "maybe", false
 			}
 		}
 	}
-	return "no"
+	return "no", false
 }
 
 // ---------------------------------------------------------------- ss
