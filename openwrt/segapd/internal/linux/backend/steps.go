@@ -16,6 +16,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -57,7 +58,7 @@ func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error {
 	}
 	applied := e.Applied()
 	l.step = step{d: l.draft, unfit: map[string]bool{}, window: host.GuardWindow,
-		taking: e.Cause == apply.CauseStart && l.run == nil && applied != nil && len(applied.Bridges) > 0}
+		taking: e.Cause == apply.CauseStart && l.run == nil && applied != nil && applied.Forwards()}
 	l.step.watched = e.Cause != apply.CauseUpdate && !l.step.taking
 	l.step.lenient = e.Cause == apply.CauseRestore && len(l.onAir()) > 0
 	l.done = false
@@ -71,7 +72,7 @@ func (l *Linux) Before(e *apply.Engine, prev, n *render.Plan) error {
 		if err := l.unlessLenient(l.noteRoutes(e.Cause == apply.CauseRestore)); err != nil {
 			return fmt.Errorf("the %s's own connections can't be read: %w", config.DeviceWord, err)
 		}
-		if l.step.before.Country != cc {
+		if cc != "" && l.step.before.Country != cc || cc == "" && system.Exists(l.Sys, countryFile) {
 			l.step.window = host.GuardWindowCountry
 		}
 	}
@@ -142,7 +143,7 @@ func (l *Linux) systemdOn() error {
 // closeForward loads the firewall before a first start switches routing on, which the engine does next: between the
 // device's other networks it stays off all the time.
 func (l *Linux) closeForward(applied, n *render.Plan) error {
-	if applied != nil && applied.Os != nil || !l.step.d.o.CloseForward || len(n.Bridges) == 0 {
+	if applied != nil && applied.Os != nil || !l.step.d.o.CloseForward || !n.Forwards() {
 		return nil // Firewall has loaded it, or there is nothing to close
 	}
 	if v, err := l.Sys.ReadFile("/proc/sys/net/ipv4/ip_forward"); err != nil || strings.TrimSpace(string(v)) != "0" {
@@ -176,7 +177,7 @@ func (l *Linux) takeRadios(n *render.Plan) error {
 	}
 	for _, r := range n.Os.Radios {
 		if r.MAC == "" {
-			l.stepWarning(nil, "The Wi-Fi radio %s doesn't tell its permanent MAC address: NetworkManager can't be kept away from it", r.Netdev)
+			l.stepWarning(nil, "The Wi-Fi radio %s doesn't tell its permanent MAC address: the %s's own network program can't be kept away from it", r.Netdev, config.DeviceWord)
 			continue
 		}
 		if l.held[r.MAC] && !l.step.watched {
@@ -203,13 +204,24 @@ func (l *Linux) takeBoards() {
 	}
 	if err := host.HoldBoards(l.Sys, l.step.d.boards); err != nil {
 		l.boarded = false // tried again with the next change
-		l.stepWarning(nil, "The HaLow boards can't be taken from NetworkManager: %v", err)
+		l.stepWarning(nil, "The HaLow boards can't be taken from the %s's own network program: %v", config.DeviceWord, err)
 		return
 	}
 	l.boards, l.boarded = l.step.d.boards, true
 }
 
 func (l *Linux) setCountry(cause apply.Cause, n *render.Plan, cc string) error {
+	if cc == "" {
+		// No Wi-Fi runs, and the device's country stays as it is, except after a first setup that is undone.
+		if cause != apply.CauseRestore {
+			return nil
+		}
+		if err := l.oldCountry(); err != nil {
+			return err
+		}
+		l.country, l.putBack = "", false
+		return l.Sys.Remove(countryFile)
+	}
 	if !l.step.watched && !l.step.taking && l.country == cc {
 		return nil
 	}
@@ -320,8 +332,13 @@ func (l *Linux) Firewall(e *apply.Engine, prev, n *render.Plan, addrs map[string
 		}
 		rep.Changed = true
 	}
+	if net := compile.UsbLanEnds(prev, n); net != "" {
+		if err := e.Run([]string{"0 flow entries"}, "conntrack", "-D", "-s", net); err != nil {
+			l.stepWarning(rep, "USB port: connections that are open now may go on although the rules changed: %v", err)
+		}
+	}
 	if len(prev.Bridges) == 0 {
-		return nil // nobody can have a connection
+		return nil // nobody else can have a connection
 	}
 	for _, g := range tightened(old, n, e.AclAddrs(), addrs) {
 		if err := e.Run([]string{"0 flow entries"}, "conntrack", "-D", "-s", g.Subnet); err != nil {
@@ -829,9 +846,12 @@ func (l *Linux) pass(p *render.Plan) error {
 	return nil
 }
 
-// judged are all interfaces table sgfw judges: the devices of its zones.
+// judged are all interfaces table sgfw judges: the devices of its zones, and the USB port in the role LAN.
 func judged(p *render.Plan) []string {
 	var out []string
+	if p.Os.UsbLan != "" {
+		out = append(out, usbport.Dev)
+	}
 	for _, s := range p.Firewall {
 		if s.Type != "zone" {
 			continue
@@ -860,7 +880,7 @@ func (l *Linux) giveBack(n *render.Plan) {
 			continue
 		}
 		if err := host.HoldRadio(l.Sys, mac, false); err != nil {
-			l.Logf("the Wi-Fi radio %s can't be given back to NetworkManager: %v", mac, err)
+			l.Logf("the Wi-Fi radio %s can't be given back to the %s: %v", mac, config.DeviceWord, err)
 			continue
 		}
 		delete(l.held, mac)

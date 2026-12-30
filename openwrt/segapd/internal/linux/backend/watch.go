@@ -11,6 +11,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 )
 
@@ -125,6 +126,9 @@ func (l *Linux) look(e *apply.Engine, tick int) apply.Verdict {
 	}
 	if v := l.wayBack(p, now); v.Do != "" {
 		return v
+	}
+	if tick%5 == 0 && l.changed("usb port", usbport.LanZone(l.Sys).String(), p.Os.UsbLan) {
+		l.watch.replan = "the USB port changed" // its role, address or settings; looking reads files only
 	}
 	if why := l.watch.replan; why != "" {
 		l.watch.replan = ""
@@ -307,7 +311,7 @@ func (l *Linux) keepRoutes(p *render.Plan) {
 // keepForwarding: a program that applies the system's sysctl files again switches routing off.
 func (l *Linux) keepForwarding(p *render.Plan) {
 	const file = "/proc/sys/net/ipv4/ip_forward"
-	if v, err := l.Sys.ReadFile(file); err != nil || strings.TrimSpace(string(v)) != "0" || len(p.Bridges) == 0 {
+	if v, err := l.Sys.ReadFile(file); err != nil || strings.TrimSpace(string(v)) != "0" || !p.Forwards() {
 		return
 	}
 	l.Logf("net.ipv4.ip_forward was switched off: turning it on")
@@ -407,6 +411,10 @@ func (l *Linux) noteCountry() {
 		return
 	}
 	set := l.run.o.Platform.Country
+	if set == "" { // only the USB port runs
+		l.mixed = ""
+		return
+	}
 	now, err := host.Country(l.Sys)
 	if err != nil || now == set {
 		l.mixed = ""

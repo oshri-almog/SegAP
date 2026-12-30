@@ -16,6 +16,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
@@ -99,7 +100,9 @@ func (l *Linux) newDraft(c *config.Config, si *render.SysInfo) *draft {
 	if err != nil {
 		problem("", "The %s's network settings can't be read: %v", config.DeviceWord, err)
 	}
-	d.o = compile.Options{Platform: st, Radios: radios, GuiPort: l.GuiPort, SshPorts: l.sshPorts(), CloseForward: own}
+	d.o = compile.Options{Platform: st, Radios: radios, GuiPort: l.GuiPort, SshPorts: l.sshPorts(), CloseForward: own,
+		UsbLan: usbport.LanZone(l.Sys)}
+	d.o.Idle = cc == "" && l.mayIdle()
 	if r := l.run; r != nil && r.sha == d.sha && reflect.DeepEqual(r.o.Platform, st) {
 		d.o.Radios = asTheyRun(radios, r.o.Radios)
 	}
@@ -111,6 +114,13 @@ func (l *Linux) newDraft(c *config.Config, si *render.SysInfo) *draft {
 	}
 	l.linkedBoards(c, si, d, problem)
 	return d
+}
+
+// mayIdle: a device without a Wi-Fi country has run for its USB port alone, and nobody has stopped SegAP since. Then it
+// goes on without anything to serve, so that the port has internet at once when it is in the role LAN again, and so that a
+// first setup of the Wi-Fi can be undone. Where Wi-Fi runs, a missing country is a mistake.
+func (l *Linux) mayIdle() bool {
+	return (l.run == nil || l.run.o.Platform.Country == "" || l.putBack) && !system.Exists(l.Sys, Paths().StoppedMarker)
 }
 
 // current is the plan the access points run with (nil: none is known).

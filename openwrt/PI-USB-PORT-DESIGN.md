@@ -149,16 +149,19 @@ Two layers that fail closed:
       with segapd dead after a change of role this table is an old one, and must not close SSH in Off or WAN.
     - Off needs nothing in `sgfw`, the guard drops everything. WAN needs nothing of its own: the port is an uplink there.
   - `seg/apply/engine.go` (done): routing is on also when the plan has the port in LAN (`OsPlan.UsbLan`) but no network runs
-    (`Plan.Forwards`). The backend has to ask the same where it now asks for bridges alone: before it closes the way
-    between the board's other networks at a first start, and when it finds routing switched off.
-  - The backend asks for a new plan when `compile.UsbLanChanged` says that the port isn't as the applied plan has it. With
-    the new plan the connections of `compile.UsbLanEnds` end, as for a network whose rules became tighter.
+    (`Plan.Forwards`). The backend asks the same before it closes the way between the board's other networks at a first
+    start, and when it finds routing switched off.
+  - `linux/backend` (done): it looks at the port's files every 5 seconds and asks for a new plan when the port
+    isn't as the applied plan has it (`OsPlan.UsbLan`), with growing pauses while such a plan is refused. With the new plan
+    the connections of `compile.UsbLanEnds` end, as for a network whose rules became tighter. ufw and Docker let the port's
+    traffic through like a network's.
   - `facts/links.go`: a kind of its own for the port, so it is not taken for a network cable.
 - The port's DHCP and DNS run in their own dnsmasq, so the networks' dnsmasq code does not change.
 
 **LAN and SegAP's state:** internet over the cable needs SegAP running. On a board that was never set up SegAP can start
-with the port in LAN alone: without a Wi-Fi country every network is suspended, with that reason. Choosing LAN doesn't start
-SegAP by itself yet. If the user stopped SegAP, the page and the console say "No internet over USB while SegAP is stopped".
+with the port in LAN alone: without a Wi-Fi country every network is suspended, with that reason. When such
+a board's port gets another role, SegAP goes on with nothing to serve and the way between the board's other networks closed
+(`compile.Options.Idle`), so LAN has internet again within seconds. Choosing LAN doesn't start a stopped SegAP yet. If the user stopped SegAP, the page and the console say "No internet over USB while SegAP is stopped".
 
 ## 8. WAN priority
 
