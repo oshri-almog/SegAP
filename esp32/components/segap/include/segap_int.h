@@ -1,0 +1,70 @@
+// The contract between SegAP's components. A project uses only segap.h.
+//
+// WHO IMPLEMENTS WHAT
+//   segap/core.h board.h log.h config.h update.h   component segap
+//   segap/net.h      segap_net     uplinks, hotspot, routing, DNS, time; the only caller of esp_wifi_* and segap_radio
+//   segap/usb.h      segap_usb     the USB host, HaLow boards: network, console, API polling, logins
+//   segap/ts.h       segap_ts      Tailscale; the only caller of microlink_*
+//   segap/agent.h    segap_agent   the management server
+//   segap/web.h      segap_web     the web server and the setup page
+// A component calls another one only through these headers. Something missing? Add it here first.
+//
+// THREADS. Every function says one of:
+//   [any]    from any task, also from event callbacks; returns at once (takes at most a short lock). Never from an interrupt.
+//   [waits]  blocks the calling task, up to the time it names. Not from segap_listen callbacks, not from lwIP's or
+//            esp_event's task, and not from the task of the component that implements it.
+//   [start]  called once by the task "segap" at start; creates the component's tasks and returns within 1 s.
+// No lock is ever held while calling into another component.
+//
+// FLASH. A task whose stack is in PSRAM (or in the SPM, as app_main's) must not touch flash or NVS, reading included. All
+// flash work therefore goes through segap_flash_run() or a function that says so; [any]/[waits] functions here are safe
+// for callers with any stack.
+//
+// MEMORY. "Caller owns" = the caller frees: cJSON with cJSON_Delete(), text with free(). Structs are copied out, never
+// pointed to. cJSON allocates in PSRAM (hooks set before anything else runs). Buffers over 2 KB go to PSRAM.
+//
+// ERRORS. esp_err_t, with the reason for the user in segap_why_t. The codes mean the same everywhere, and segap_err_code()
+// (core.h) turns them into the server's words:
+//   ESP_ERR_INVALID_ARG      invalid       the caller's data is wrong
+//   ESP_ERR_INVALID_VERSION  conflict      the configuration changed meanwhile
+//   ESP_ERR_INVALID_STATE    busy          something else is under way, try again
+//   ESP_ERR_NOT_FOUND, ESP_ERR_NOT_SUPPORTED, ESP_ERR_NO_MEM   unavailable
+//   ESP_ERR_TIMEOUT          timeout
+//   ESP_ERR_NOT_ALLOWED      forbidden
+//   anything else            failed
+// segap_why_t never holds a password, token, key or enrollment code.
+//
+// ADDRESSES are esp_ip4_addr_t (network byte order); 0 = none. MicroLink's are in host order: segap_ts converts.
+//
+// EVENTS go through segap_emit() (core.h). Emitted by: segap_net ONLINE OFFLINE UPLINK_CHANGED HOTSPOT; segap_ts TAILNET_*;
+// segap_agent SERVER_*; the config store CONFIG; segap_usb BOARD_*; update.h UPDATE.
+//
+// START. segap_start() copies the config and creates the task "segap" (internal stack), which in this order: sets cJSON's
+// hooks, the log, sg_flash and NVS, LittleFS at /sg, a wanted reset, the config store, the event task, esp_netif and the default event
+// loop, then segap_net_start, segap_usb_start, segap_ts_start, segap_agent_start, segap_web_start, the console. A component
+// that fails to start is logged and the others go on. Afterwards the task looks after the trial times, LED and button.
+//
+// TASKS (stack KB, memory, priority). Internal memory is short: about 236 KB are free with Wi-Fi started.
+//   segap 8 int 5 | sg_flash 6 int 6 | sg_event 4 PSRAM 6 | sg_project 6 int 4 (the project's event callbacks)
+//   sg_net 8 int 8 | sg_check 6 PSRAM 5 (pings) | sg_dns 4 PSRAM 4 (only when the board started without a page password)
+//   sg_usb 6 int 10 (USB data) | sg_usbhost 4 PSRAM 11 (the USB library) | sg_board 10 PSRAM 5 (console, API)
+//   sg_console 6 PSRAM 3 | sg_fetch 10 PSRAM 4 (only while a firmware is loaded)
+//   sg_ts 8 int 5 | sg_agent 12 PSRAM 5 | sg_ops 8 int 4 (changes) | sg_relay, sg_relay2 12 PSRAM 4 (calls to boards, pings, releases)
+//   sg_upload 8 PSRAM 4 (images to units) | sg_arms 8 PSRAM 5 (delivers confirms when the server is silent)
+//   sg_enroll 12 PSRAM 4 (only while enrolling) | httpd 10 PSRAM 5 | sg_web 8 PSRAM 4 (scan, upload)
+//   None is bound to a core. Internal stacks are asked for with MALLOC_CAP_DMA: plain xTaskCreate may take the slow LP memory.
+//   MicroLink's, while Tailscale runs: net_io 8 PSRAM 7, derp_tx 14 PSRAM 5 (core 0); coord 12 PSRAM 5, wg_mgr 8 int 7 (core 1).
+//
+// STORAGE. LittleFS /sg: config.a, config.b, config.new (config store only). NVS namespaces: segap (secrets), segap_radio,
+// segap_usb, segap_ts, segap_agent, segap_web; the library's: microlink, ml_peers, ml_wg.
+#pragma once
+#include "segap/agent.h"
+#include "segap/board.h"
+#include "segap/config.h"
+#include "segap/core.h"
+#include "segap/log.h"
+#include "segap/net.h"
+#include "segap/ts.h"
+#include "segap/update.h"
+#include "segap/usb.h"
+#include "segap/web.h"

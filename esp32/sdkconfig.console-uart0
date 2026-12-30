@@ -1,0 +1,2 @@
+# Boards whose USB socket is a serial chip on UART0 (Waveshare): the log and the console go there
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

@@ -1,0 +1,46 @@
+// Firmware updates of the board itself (component segap): from an upload (page) or from an address (server). Rules:
+// segap_int.h. One update at a time; everything that touches flash runs in sg_flash.
+#pragma once
+#include "segap/core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    SEGAP_UPDATE_NONE,
+    SEGAP_UPDATE_LOADING,
+    SEGAP_UPDATE_READY,         // written and checked: starts with the next restart
+    SEGAP_UPDATE_FAILED,        // message says why; the running firmware is untouched
+} segap_update_state_t;
+
+typedef struct {
+    segap_update_state_t state;
+    char version[21];           // the new firmware's, "" until its header was read or when its PROJECT_VER isn't like 1.2.3-4
+    uint32_t done, size;        // bytes; size 0 = unknown
+    char message[160];
+    bool trial;                 // the running firmware is new and not confirmed yet
+    char rolled_back[21];       // the version that was given up at the last start, "" = none
+} segap_update_status_t;
+void segap_update_status(segap_update_status_t *out);   // [any]
+
+// TRIAL. A new firmware counts after 60 s online (or segap_confirm_update()); a restart before that brings the old one back.
+// Unless SEGAP_FLAG_MANUAL_CONFIRM is set, it also goes back by itself after 15 minutes without being online, and one that was
+// installed while the board was offline counts after 5 minutes of running. One that the server had installed (segap_update_fetch)
+// must have been connected to the server for these 60 s: the internet alone doesn't prove that it can still be managed.
+
+// Upload: begin, write in order (any piece size), end. size 0 = unknown. The first piece shows whether it is an image for this
+// chip, its revision and this product (the same CMake project name): ESP_ERR_INVALID_ARG if not. sha256: 64 hex digits of the whole file, NULL = only the
+// image's own checksum. After an error or abort the update is over. end doesn't restart: call segap_restart().
+// ESP_ERR_INVALID_STATE: another update is under way, or the running firmware isn't confirmed yet. [waits: flash]
+esp_err_t segap_update_begin(uint32_t size, segap_why_t *why);
+esp_err_t segap_update_write(const void *data, size_t len, segap_why_t *why);
+esp_err_t segap_update_end(const char *sha256, segap_why_t *why);
+void segap_update_abort(void);
+
+// Loads an image over HTTPS in the background, checks it (sha256 is required), and restarts into it. Returns at once. [any]
+esp_err_t segap_update_fetch(const char *url, const char *version, const char *sha256, segap_why_t *why);
+
+#ifdef __cplusplus
+}
+#endif
