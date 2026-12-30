@@ -44,7 +44,10 @@ after_cut() {
 	yes_ "and has the internet" until_ 20 works
 	yes_ "the settings are the same" cmp /etc/segap/config.json $T/config
 }
-# plain <file> <file>: without two settings that NetworkManager gives an idle radio only at the start of the Pi.
+# NetworkManager gives a radio two other settings when it takes it back than at the start of the Pi. taken_back is what it
+# gives by itself, measured before SegAP was there; plain leaves these two out of a snapshot, and ours says them.
+ours() { sysctl -n "net.ipv6.conf.$1.accept_ra" "net.ipv6.conf.$1.addr_gen_mode" | tr '\n' ' '; }
+taken_back() { is "SegAP's radio has the settings NetworkManager gives one that it takes back" "$(ours wlan1)" "$(cat $T/taken-back)"; }
 plain() { grep -vE '^net.ipv6.conf.wlan[12].(accept_ra|addr_gen_mode) ' "$1" | sed -E '/^wlan[12]\t/s/(none|eui64)$//' > "$2"; }
 
 case $PHASE in
@@ -52,6 +55,8 @@ case $PHASE in
 	until_ 20 online || fail "the Pi has no connection"
 	hub; releases
 	ip link add dummy9 address 02:00:00:00:00:99 type dummy # so that NetworkManager has something of its own to keep
+	nmcli device set wlan2 managed no; sleep 2; nmcli device set wlan2 managed yes; sleep 5 # (SegAP will use wlan1)
+	ours wlan2 > $T/taken-back; note "at the start of the Pi: $(ours wlan1); after NetworkManager took one back: $(cat $T/taken-back)"
 	snapshot $T/before
 	files > $T/files-before; getent passwd | sort > $T/users-before; getent group | sort >> $T/users-before
 
@@ -116,6 +121,7 @@ case $PHASE in
 	snapshot $T/removed
 	plain $T/before $T/b; plain $T/removed $T/r
 	same "the Pi's network is as before the installation" $T/b $T/r
+	taken_back
 
 	echo "== installed again, over its old settings"
 	yes_ "dpkg -i" dpkg -i "/lab/release/segap_${B}_amd64.deb"
@@ -132,6 +138,7 @@ case $PHASE in
 	sleep 5
 	snapshot $T/purged
 	plain $T/purged $T/r
-	same "the Pi's network is as before the installation" $T/b $T/r ;;
+	same "the Pi's network is as before the installation" $T/b $T/r
+	taken_back ;;
 esac
 end

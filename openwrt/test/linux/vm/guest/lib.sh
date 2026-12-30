@@ -165,6 +165,36 @@ own_ip() { ip -j -4 addr show "$1" | jq -r '.[0].addr_info[0].local // empty'; }
 # page <command>...: the browser of somebody at home (page.py). OUT: what the driver keeps of the test.
 page() { in_ nas python3 /lab/guest/page.py "$@"; }
 OUT=$T/out
+# shots <name>: the page as it is, wide and on a phone, light and dark.
+shots() {
+	local s
+	for s in light dark; do
+		page size 1280 900 $s; page shot "$OUT/$1-1280-$s.png"
+		page size 375 812 $s; page shot "$OUT/$1-375-$s.png"
+	done
+	page size 1280 900
+}
+wide() { is "$1: nothing is wider than a phone" "$(page size 375 812; page js 'document.documentElement.scrollWidth <= 375'; page size 1280 900)" true; }
+# slowest: the page's calls that took longest, since it was loaded.
+slowest() { note "slowest calls: $(page js 'performance.getEntriesByType("resource").map(e => [Math.round(e.duration), e.name.replace(/.*api\//, "")]).sort((a, b) => b[0] - a[0]).slice(0, 8).map(e => e.join(" ms ")).join(", ")')"; }
+password_on_page() { page js 'document.querySelector("[data-testid=password]").innerText'; }
+# page_start: a browser on the page, of a Pi without a country. URL, and PASSWORD for the login (page_login sets it).
+page_start() {
+	mkdir -p $OUT
+	PASSWORD=$(head -c 12 /dev/urandom | base64 | tr -d '/+=')
+	until_ 20 online || fail "the Pi has no connection"
+	iw reg set 00; sleep 1
+	until_ 20 ctl ping
+	URL=https://$(own_ip eth0):8443
+	yes_ "the browser starts" page start
+	page open "$URL/"
+}
+setup_code() { segapd webui setup-code | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}(-[A-Z0-9]+)?' | head -n 1; }
+page_login() {
+	page see "Setup code" 40
+	page fill "Setup code" "$(setup_code)"; page fill "New password" "$PASSWORD"; page fill "The password again" "$PASSWORD"; page click "Set the password"
+	yes_ "somebody logs in, with a new password" page see "Log out" 60
+}
 
 # ---------------------------------------------------------------- before and after
 
