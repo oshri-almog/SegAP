@@ -43,7 +43,7 @@ yes_ "the page shows a password" page see "Everyone who sees this"
 first=$(password_on_page)
 shots 05-start-password
 yes_ "a device joins with it" join c1 "$first" "$SSID"
-is "and has the internet" "$(get c1 internet.test 12)" "inet 203.0.113.2"
+is "and has the internet" "$(get c1 198.51.100.10 12)" "inet 203.0.113.2" # (no names: the networks of the first steps ask 1.1.1.1, which the lab has not)
 page click "Close"; page click "Done"
 yes_ "the status page" page see "Checking the Pi's connection" 20
 yes_ "names the running Wi-Fi" page see "$SSID"
