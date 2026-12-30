@@ -51,6 +51,7 @@ nft -f /run/segap/segap.nft
 cat hostapd-2g.conf > /run/segap/wifi/hostapd-2g.conf
 cat segap-2g.psk > /run/segap/wifi/segap-2g.psk
 cat segap-2g.vlan > /run/segap/wifi/segap-2g.vlan
+# note: /run/segap/wifi/segap-2g.deny
 iw phy phy2 interface add segap-2g type __ap addr 06:5e:7b:6a:15:ce
 echo 1 > /proc/sys/net/ipv6/conf/segap-2g/disable_ipv6
 echo 8 > /proc/sys/net/ipv4/conf/segap-2g/arp_ignore
@@ -77,6 +78,7 @@ ip link set dev segap-2g-v2 up
 cat hostapd-5g.conf > /run/segap/wifi/hostapd-5g.conf
 cat segap-5g.psk > /run/segap/wifi/segap-5g.psk
 cat segap-5g.vlan > /run/segap/wifi/segap-5g.vlan
+# note: /run/segap/wifi/segap-5g.deny
 iw phy phy1 interface add segap-5g type __ap addr 06:5e:5f:a9:76:20
 echo 1 > /proc/sys/net/ipv6/conf/segap-5g/disable_ipv6
 echo 8 > /proc/sys/net/ipv4/conf/segap-5g/arp_ignore

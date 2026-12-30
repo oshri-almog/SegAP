@@ -453,6 +453,10 @@ cannot stop this. SegAP warns about a MAC that changes its network 4 times withi
 **A removed password** needs no restart: write the file, then `RELOAD_WPA_PSK`. hostapd 2.10 disconnects exactly the devices whose
 password is gone; the others stay (measured on both kinds of chip).
 
+**A blocked device** needs none either. hostapd's settings always name the block list (`deny_mac_file`), also an empty one. After a change segapd says
+`DENY_ACL CLEAR` and `SET deny_mac_file <file>`: hostapd 2.10 adds a file to the list it has, and disconnects the devices on it. If hostapd refuses, the access
+point starts again, as it does once when it was started by a version without that line.
+
 ### 6.2 Built-in chip: single mode
 
 One plain access point with one network's password, attached to that network's bridge. A config with more than one enabled
@@ -1388,6 +1392,8 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   whole radio, if that is its own alone, already before hostapd starts. The power is read again with every look, because the country can change
   when the Pi's own Wi-Fi connects again.
 - netplan's file for NetworkManager wins over the package's: §7.3.
+- The first blocked device, and the last one that was unblocked, made the access point start again: 8 seconds without Wi-Fi for everybody. The
+  block list changes without a restart now (§6.1; seen in the virtual machine, not yet on the Pi).
 
 **Not good enough, and open**
 
@@ -1396,7 +1402,6 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   on the same channel: 6 good starts of 6. The cause isn't known. SegAP shows such an access point as up, and did nothing about it within 2 minutes.
 - With the RTL8192CU on 2.4 GHz the Pi's own Wi-Fi lost the home several times. The guard then takes the last change back, or stops SegAP for 10
   minutes: as designed, but hard to understand for a user.
-- The first device that is blocked, and the last one that isn't any more, make the access point start again: all devices are off for 8 seconds.
 - **The bus itself is still not to be trusted.** An hour after the tests, with SegAP stopped, the powered hub dropped off twice within 5 seconds, with
   both adapters and the cable adapter; the cable's connection was back after 12 seconds. No error came before it; the cause isn't known. The Pi's
   own Wi-Fi went on. How a running SegAP gets through that, with devices, wasn't seen.

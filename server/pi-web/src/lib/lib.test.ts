@@ -45,12 +45,14 @@ describe("what Save & Apply shows", () => {
     expect(cut({ ...base, ssid: "New" })).toBe("name");
     expect(cut({ ...base, channel5: 40 })).toBe("all");
     expect(cut(withGroup("g1", { internet: false }))).toBeNull();
-    // the access point starts again when its networks or the blocked devices change, and everybody is on it
+    // blocking disconnects the blocked device alone, unblocking nobody
+    expect(cut({ ...base, blockedMacs: [] })).toBeNull();
+    expect(cut({ ...base, blockedMacs: ["02:00:00:00:00:98"] })).toBeNull();
+    // the access point starts again when its networks change, and everybody is on it
     expect(cut(withGroup("g4", { enabled: true }))).toBe("all");
     expect(cut(withGroup("g2", { enabled: false }))).toBe("all");
     expect(cut({ ...base, groups: [...base.groups, { ...base.groups[0]!, id: "g5", name: "New" }] })).toBe("all");
     expect(cut({ ...base, groups: base.groups.filter((g) => g.id !== "g2") })).toBe("all");
-    expect(cut({ ...base, blockedMacs: [] })).toBe("all");
     expect(cut({ ...base, staticLeases: [] })).toBeNull();
     // Field is switched off, before and after
     expect(cut({ ...base, groups: base.groups.filter((g) => g.id !== "g4") })).toBeNull();

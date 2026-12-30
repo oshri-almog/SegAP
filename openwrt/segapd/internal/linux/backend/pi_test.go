@@ -1446,18 +1446,21 @@ func (p *pi) iwDev() string {
 // ---------------------------------------------------------------- hostapd
 
 type hostapd struct {
-	p       *pi
-	conn    *net.UnixConn
-	mu      sync.Mutex
-	ifname  string
-	channel string
-	ssid    string
-	pskFile string
-	psk     string
-	enabled time.Time
-	stas    []*sta
-	reloads int
-	dead    bool
+	p        *pi
+	conn     *net.UnixConn
+	mu       sync.Mutex
+	ifname   string
+	channel  string
+	ssid     string
+	pskFile  string
+	psk      string
+	enabled  time.Time
+	stas     []*sta
+	reloads  int
+	deny     string // its file
+	denied   string // the devices it has from there
+	stubborn bool   // it doesn't take another list
+	dead     bool
 }
 
 type sta struct {
@@ -1474,7 +1477,7 @@ func (p *pi) startHostapd(text string) *hostapd {
 			conf[k] = v
 		}
 	}
-	h := &hostapd{p: p, ifname: conf["interface"], channel: conf["channel"], ssid: conf["ssid2"], pskFile: conf["wpa_psk_file"],
+	h := &hostapd{p: p, ifname: conf["interface"], channel: conf["channel"], ssid: conf["ssid2"], pskFile: conf["wpa_psk_file"], deny: conf["deny_mac_file"],
 		enabled: p.base.Add(p.offset + 300*time.Millisecond)}
 	ch, _ := strconv.Atoi(h.channel)
 	if d := p.devs[h.ifname]; d == nil {
@@ -1490,6 +1493,12 @@ func (p *pi) startHostapd(text string) *hostapd {
 	h.psk = string(p.f.Files[h.pskFile])
 	if h.psk == "" {
 		p.t.Errorf("hostapd is started without passwords")
+	}
+	if denied, ok := p.f.Files[h.deny]; ok {
+		h.denied = string(denied)
+	} else if h.deny != "" {
+		p.t.Errorf("hostapd ends: MAC list file %q not found", h.deny)
+		return nil
 	}
 	file := filepath.Join(p.dir, h.ifname)
 	_ = os.Remove(file)
@@ -1537,7 +1546,7 @@ func (h *hostapd) serve() {
 
 func (h *hostapd) answer(cmd string) string {
 	now := h.p.now()
-	psk := h.p.file(h.pskFile)
+	psk, deny := h.p.file(h.pskFile), h.p.file(h.deny)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	word, arg, _ := strings.Cut(cmd, " ")
@@ -1553,7 +1562,16 @@ func (h *hostapd) answer(cmd string) string {
 	}
 	at := slices.IndexFunc(h.stas, func(s *sta) bool { return s.mac == arg })
 	switch word {
-	case "ATTACH", "DETACH", "SET", "POLL_STA":
+	case "SET":
+		if arg == "deny_mac_file "+h.deny {
+			h.denied += deny
+		}
+	case "DENY_ACL":
+		if h.stubborn {
+			return "FAIL\n"
+		}
+		h.denied = ""
+	case "ATTACH", "DETACH", "POLL_STA":
 	case "STATUS":
 		state := "ENABLED"
 		if now.Before(h.enabled) {

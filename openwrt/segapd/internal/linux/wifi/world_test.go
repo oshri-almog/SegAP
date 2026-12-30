@@ -31,6 +31,7 @@ const (
 	usbDrvN = "rtw88_8822cu"
 	unit5   = "segap-hostapd@5g.service"
 	pskFile = platform.WifiDir + "/segap-5g.psk"
+	denyFil = platform.WifiDir + "/segap-5g.deny"
 	confF   = platform.WifiDir + "/hostapd-5g.conf"
 )
 
@@ -87,9 +88,10 @@ func newWorld(t *testing.T) *world {
 	w.f.Dirs["/sys/class/net"] = []string{"lo", "wlan0", "br-sg-g1", "br-sg-g2"}
 	w.plug("phy1", "wlan1")
 	w.f.Files[confF] = []byte("interface=segap-5g\nctrl_interface=" + dir + "\nctrl_interface_group=0\nwpa_psk_file=" + pskFile +
-		"\nvlan_file=" + platform.WifiDir + "/segap-5g.vlan\nchannel=36\ncountry_code=US\n")
+		"\ndeny_mac_file=" + denyFil + "\nvlan_file=" + platform.WifiDir + "/segap-5g.vlan\nchannel=36\ncountry_code=US\n")
 	w.f.Files[platform.WifiDir+"/segap-5g.vlan"] = []byte("1 segap-5g-v1 br-sg-g1\n2 segap-5g-v2 br-sg-g2\n")
 	w.psk(pwA, pwB)
+	w.f.Files[denyFil] = nil
 	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1"},
 		render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2", Isolated: true, DropLocal: true})
 	w.m = New(w, func(f string, a ...any) {
@@ -556,6 +558,8 @@ type fakeHostapd struct {
 	enabled time.Time
 	stas    []*fakeSta
 	pws     []string // the PSK file's lines
+	denied  []string // the blocked devices it knows
+	refuses string   // a command that fails
 	attach  []*net.UnixAddr
 	noise   int           // events before each answer
 	delay   time.Duration // before each answer
@@ -578,7 +582,7 @@ func startHostapd(w *world, ifname string) *fakeHostapd {
 	}
 	w.bare("at the start")
 	h := &fakeHostapd{w: w, conn: conn, state: "HT_SCAN", enabled: w.nowLocked().Add(2 * time.Second), seen: -1}
-	h.pws = lines(string(w.f.Files[pskFile]))
+	h.pws, h.denied = lines(string(w.f.Files[pskFile])), lines(string(w.f.Files[denyFil]))
 	for _, l := range lines(string(w.f.Files[platform.WifiDir+"/segap-5g.vlan"])) {
 		f := strings.Fields(l)
 		br := "brvlan" + f[0]
@@ -671,7 +675,7 @@ func (h *fakeHostapd) describe(i int, now time.Time) string {
 func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) string {
 	h.w.mu.Lock()
 	deaf := h.w.deaf
-	pskNow := lines(string(h.w.f.Files[pskFile]))
+	pskNow, denyNow := lines(string(h.w.f.Files[pskFile])), lines(string(h.w.f.Files[denyFil]))
 	h.w.mu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -680,8 +684,16 @@ func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) stri
 			s.heard = now
 		}
 	}
+	if h.refuses != "" && strings.HasPrefix(cmd, h.refuses) {
+		return "FAIL\n"
+	}
 	word, arg, _ := strings.Cut(cmd, " ")
 	switch word {
+	case "DENY_ACL":
+		if arg != "CLEAR" {
+			return "FAIL\n"
+		}
+		h.denied = nil
 	case "ATTACH":
 		h.attach = append(h.attach, from)
 	case "DETACH":
@@ -696,6 +708,12 @@ func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) stri
 		}
 		return "state=" + h.state + "\nphy=phy1\nfreq=5180\nchannel=36\nnum_sta[0]=" + strconv.Itoa(len(h.stas)) + "\n"
 	case "SET":
+		if arg == "deny_mac_file "+denyFil { // as hostapd 2.10: they come to the ones it has
+			h.denied = append(h.denied, denyNow...)
+			for _, s := range h.stas {
+				s.auth = s.auth && !slices.Contains(h.denied, s.mac)
+			}
+		}
 	case "TRACK_STA_LIST":
 		if h.seen < 0 || deaf {
 			return ""

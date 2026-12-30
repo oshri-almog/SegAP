@@ -300,6 +300,35 @@ func TestSegapdIsStartedAgain(t *testing.T) {
 	}())
 }
 
+// Access points that a SegAP without the line deny_mac_file started, which had such files and another signature of them,
+// start again once. (An upgrade ends with "stop" and "start" anyway: then there is nothing left to take over.)
+func TestAnAccessPointOfAnOlderVersion(t *testing.T) {
+	p := fresh(t)
+	p.keep(cfg(only5, g1, g2), us)
+	old := p.up("5g")
+	conf, deny := "/run/segap/wifi/hostapd-5g.conf", "/run/segap/wifi/segap-5g.deny"
+	p.mu.Lock()
+	p.f.Files[conf] = []byte(strings.ReplaceAll(string(p.f.Files[conf]), "deny_mac_file="+deny+"\n", ""))
+	delete(p.f.Files, deny)
+	p.f.Files["/run/segap/started-segap-5g"] = []byte("another signature\n")
+	p.mu.Unlock()
+	p.daemon()
+	p.c.Init()
+	p.run(5)
+	ap := p.up("5g")
+	if ap == old || !strings.Contains(p.file(conf), "deny_mac_file="+deny+"\n") {
+		t.Fatal("it wasn't started with the new files")
+	}
+	p.run(130)
+	p.keep(cfg(`"blockedMacs":["02:00:00:00:0a:01"],`+only5, g1, g2), "")
+	p.daemon()
+	p.c.Init()
+	p.run(5)
+	if p.up("5g") != ap || strings.TrimSpace(ap.denied) != "02:00:00:00:0a:01" {
+		t.Error("it was started more than once, or doesn't block")
+	}
+}
+
 func TestPowerCutWithAPendingChange(t *testing.T) {
 	p := fresh(t)
 	p.keep(cfg(only5, g1), us)

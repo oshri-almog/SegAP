@@ -35,8 +35,8 @@ func (m *Manager) unit(name string) unitState {
 
 // conf is what segapd itself needs of a hostapd config.
 type conf struct {
-	file, ifname, dir, pskFile, vlanFile, country string
-	channel                                       int
+	file, ifname, dir, pskFile, vlanFile, denyFile, country string
+	channel                                                 int
 }
 
 // readConf finds the config that names ifname.
@@ -81,6 +81,8 @@ func parseConf(text string) conf {
 			c.pskFile = v
 		case "vlan_file":
 			c.vlanFile = v
+		case "deny_mac_file":
+			c.denyFile = v
 		case "country_code":
 			c.country = v
 		case "channel":

@@ -91,12 +91,22 @@ kill $big $net 2> /dev/null
 
 echo "== blocked devices and fixed addresses"
 more='{"blockedMacs": ["02:00:00:00:0c:04"], "staticLeases": [{"mac": "02:00:00:00:0c:02", "groupId": "g2", "ip": "10.99.2.55", "label": "two"}]}'
+ap() { systemctl show -p MainPID --value segap-hostapd@2g; } # another one, when the access point was started again
+yes_ "the device that will be blocked is connected" join c4 first-password
+was=$(ap)
 yes_ "one of each" change "$(config "$more" "$M1" "$N2" "$N3")"
+is "blocking the first device doesn't start the access point again" "$(ap)" "$was"
+yes_ "it is disconnected" until_ 5 sh -c '! iw dev segap-2g-v1 station dump | grep -q 02:00:00:00:0c:04'
 no_ "the blocked device doesn't get in" join c4 first-password
 leave c4
 yes_ "the other joins again" join c2 second-password
 is "and has its fixed address" "$(addr c2)" 10.99.2.55
 is "and the internet" "$(get c2 198.51.100.10)" "inet 203.0.113.2"
+
+yes_ "nobody is blocked any more" change "$(config '{"staticLeases": [{"mac": "02:00:00:00:0c:02", "groupId": "g2", "ip": "10.99.2.55", "label": "two"}]}' "$M1" "$N2" "$N3")"
+is "unblocking the last one doesn't start it again either" "$(ap)" "$was"
+yes_ "it joins again" join c4 first-password
+leave c4
 
 echo "== the access policy"
 acl='{"acl": {"rev": "1.a", "rules": [

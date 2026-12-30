@@ -544,6 +544,8 @@ func pskFile(r render.OsRadio) string { return compile.PskFile(r.Ifname) }
 // between writing them and the start.
 func startedFile(ifname string) string { return platform.RunDir + "/started-" + ifname }
 
+func denyFile(r render.OsRadio) string { return compile.DenyFile(r.Ifname) }
+
 // startedWith is a signature of everything hostapd reads only at its start, and of the radio.
 func startedWith(p *render.Plan, r render.OsRadio) string {
 	h := sha256.New()
@@ -553,14 +555,14 @@ func startedWith(p *render.Plan, r render.OsRadio) string {
 	}
 	fmt.Fprintf(h, "%s %s %s\n", id, r.Ifname, r.Mode)
 	for _, f := range p.Os.Files {
-		if f.Unit == compile.ApUnit(r.Band) && f.Path != pskFile(r) {
+		if f.Unit == compile.ApUnit(r.Band) && f.Path != pskFile(r) && f.Path != denyFile(r) {
 			fmt.Fprintf(h, "%s %d\n%s", f.Path, len(f.Text), f.Text)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Wifi starts the access points whose settings changed, gives the others their new passwords or transmit power, and stops
+// Wifi starts the access points whose settings changed, gives the others their new passwords, block list or transmit power, and stops
 // the ones the plan doesn't have. Two radios are independent: one that doesn't start is tried again beside the other.
 // (After an apply that failed half way nothing is started for safety's sake: startedFile tells what runs.)
 func (l *Linux) Wifi(e *apply.Engine, prev, n *render.Plan, _ bool, rep *apply.Report) (map[string]bool, error) {
@@ -701,7 +703,8 @@ func (l *Linux) dropFiles(band string, p *render.Plan) error {
 		files = append(files, startedFile(ifname))
 	}
 	for _, f := range files {
-		if p == nil || fileOf(p, f) == "" {
+		// (The block list is there, and empty, when nobody is blocked.)
+		if p == nil || !slices.ContainsFunc(p.Os.Files, func(x render.OsFile) bool { return x.Path == f }) {
 			if err := l.Sys.Remove(f); err != nil {
 				return err
 			}
@@ -710,7 +713,7 @@ func (l *Linux) dropFiles(band string, p *render.Plan) error {
 	return nil
 }
 
-// keepAP does what can be done without a restart: passwords, transmit power, or taking over an access point that runs. It
+// keepAP does what can be done without a restart: passwords, blocked devices, transmit power, or taking over an access point that runs. It
 // says whether hostapd has to be started again.
 func (l *Linux) keepAP(n *render.Plan, r render.OsRadio, rep *apply.Report) (restart bool, err error) {
 	sig, err := l.Sys.ReadFile(startedFile(r.Ifname))
@@ -725,8 +728,12 @@ func (l *Linux) keepAP(n *render.Plan, r render.OsRadio, rep *apply.Report) (res
 	if err != nil {
 		return false, err
 	}
+	blocked, err := l.put(denyFile(r), fileOf(n, denyFile(r)))
+	if err != nil {
+		return false, err
+	}
 	if !tended || l.APs.State(r.Ifname).Off {
-		// Another segapd started it. (Its passwords are compared by package wifi.)
+		// Another segapd started it. (Its passwords are compared by package wifi, which also gives it the block list.)
 		l.tended[r.Ifname] = r
 		if !l.APs.Adopt(r) {
 			l.Logf("%s isn't running: it is started", r.Ifname)
@@ -742,6 +749,13 @@ func (l *Linux) keepAP(n *render.Plan, r render.OsRadio, rep *apply.Report) (res
 		if err := l.APs.ReloadPasswords(r.Ifname); err != nil {
 			// A withdrawn password must not go on working.
 			l.Logf("%s: the new passwords weren't taken over (%v): starting it again", r.Ifname, err)
+			return true, nil
+		}
+	}
+	if blocked {
+		rep.Changed = true
+		if err := l.APs.ReloadBlocked(r.Ifname); err != nil {
+			l.Logf("%s: the list of blocked devices wasn't taken over (%v): starting it again", r.Ifname, err)
 			return true, nil
 		}
 	}

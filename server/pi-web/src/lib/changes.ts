@@ -117,8 +117,8 @@ export function describeChanges(a: PhoneConfig, b: PhoneConfig, pa: PlatformSett
   for (const l of leases.removed) out.push({ what: "Fixed IPs", text: `${lease(l)} no longer has ${l.ip}` });
   for (const [x, y] of leases.changed) out.push({ what: "Fixed IPs", text: x.ip === y.ip ? `${lease(y)}: changed` : `${lease(y)}: ${x.ip} → ${y.ip}` });
   const blocked = listChanges(a.blockedMacs, b.blockedMacs, (m) => m.toLowerCase());
-  for (const m of blocked.added) out.push({ what: "Blocked devices", text: `${m} can't join any more`, cuts: "all" });
-  for (const m of blocked.removed) out.push({ what: "Blocked devices", text: `${m} may join again`, cuts: "all" });
+  for (const m of blocked.added) out.push({ what: "Blocked devices", text: `${m} can't join any more` });
+  for (const m of blocked.removed) out.push({ what: "Blocked devices", text: `${m} may join again` });
 
   const [sa, sb] = [syncedProfiles(a), syncedProfiles(b)];
   const profiles = listChanges(sa.profiles, sb.profiles, (p) => p.id);

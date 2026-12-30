@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -444,6 +445,7 @@ func TestAdopt(t *testing.T) {
 	w.pass(time.Minute)
 	w.m.Close()
 	w.psk(pwA, "password-new") // changed just before segapd ended
+	w.file(denyFil, devC+"\n") // and so did this
 
 	next := New(w, w.m.Logf)
 	next.RunDir, next.Now, next.Sleep = w.dir, w.now, w.m.Sleep
@@ -454,6 +456,11 @@ func TestAdopt(t *testing.T) {
 	if !h.isOn(devA) || h.isOn(devB) {
 		t.Error("the changed password didn't take effect")
 	}
+	h.with(func() {
+		if !slices.Equal(h.denied, []string{devC}) {
+			t.Error("nor did the new block list")
+		}
+	})
 	w.mu.Lock()
 	w.end()
 	w.mu.Unlock()

@@ -55,6 +55,7 @@ type ap struct {
 	psk     []pass // the passwords hostapd has
 	asked   bool   // NetworkManager was asked to let go
 	reload  bool   // the password file has to be read again: it changed while hostapd was starting, or the last time failed
+	reblock bool   // the same for the list of blocked devices
 	given   []pass // the list of a reload whose devices aren't all sent off yet
 	givenAt time.Time
 	run     string // the unit's run (unitState.invocation) that is up
@@ -208,7 +209,9 @@ func (m *Manager) begin(a *ap, byMAC bool) error {
 		return err
 	}
 	a.on, a.given, a.givenAt, a.lateChains, a.noChains = a.phy, nil, time.Time{}, false, false
-	a.set(func() { a.conf, a.ports, a.psk, a.asked, a.reload, a.unwell = c, ports, psk, false, false, time.Time{} })
+	a.set(func() {
+		a.conf, a.ports, a.psk, a.asked, a.reload, a.reblock, a.unwell = c, ports, psk, false, false, false, time.Time{}
+	})
 	a.enter(phUnmanaged, "it is starting", m.now())
 	return nil
 }
@@ -304,6 +307,11 @@ func (m *Manager) nowUp(a *ap, kv map[string]string) error {
 	if a.reload {
 		a.reload = false
 		if err := m.reloadPasswords(a); err != nil {
+			return err
+		}
+	}
+	if a.reblock {
+		if err := m.reloadBlocked(a); err != nil {
 			return err
 		}
 	}
@@ -605,6 +613,9 @@ func (m *Manager) watch(a *ap) {
 		a.pskBad = bad
 		m.save(a)
 	}
+	if a.reblock {
+		_ = m.reloadBlocked(a) // with the next sample, else
+	}
 	if err := m.checkPower(a, a.channel); err != nil {
 		m.failed(a, err)
 		return
@@ -787,6 +798,55 @@ func (m *Manager) reloadPasswords(a *ap) error {
 	}
 	a.reload, a.given, a.givenAt = false, nil, time.Time{}
 	a.set(func() { a.psk = psk })
+	return nil
+}
+
+// ReloadBlocked makes ifname's hostapd read its list of blocked devices again; the ones on it are disconnected, nobody else
+// notices. An access point that isn't up reads the list when it starts.
+func (m *Manager) ReloadBlocked(ifname string) error {
+	a := m.get(ifname, false)
+	if a == nil {
+		return ErrNotRunning
+	}
+	a.op.Lock()
+	defer a.op.Unlock()
+	switch a.phase {
+	case phOff:
+		return ErrNotRunning
+	case phUp:
+		return m.reloadBlocked(a) // after an error watch tries again, unless the caller starts it anew
+	case phUnmanaged, phEnabling:
+		a.reblock = true // hostapd may have read the old file just now
+	}
+	return nil
+}
+
+// reloadBlocked: hostapd 2.10 adds a file to the list it has, so the list is emptied first. A blocked device that joins
+// in that moment is disconnected right after.
+func (m *Manager) reloadBlocked(a *ap) error {
+	if a.conf.denyFile == "" {
+		return errors.New("this access point has no list of blocked devices: it has to be started again")
+	}
+	a.reblock = true // until it worked
+	data, err := m.Sys.ReadFile(a.conf.denyFile)
+	if err != nil {
+		return fmt.Errorf("the list of blocked devices can't be read: %w", err)
+	}
+	c, err := m.connect(a)
+	if err != nil {
+		return err
+	}
+	a.set(func() {
+		for _, mac := range strings.Fields(string(data)) {
+			a.ears.sentOff(strings.ToLower(mac))
+		}
+	})
+	for _, cmd := range []string{"DENY_ACL CLEAR", "SET deny_mac_file " + a.conf.denyFile} {
+		if err := c.do(cmd, m.Limits.Command); err != nil {
+			return fmt.Errorf("hostapd can't read the list of blocked devices: %w", err)
+		}
+	}
+	a.reblock = false
 	return nil
 }
 

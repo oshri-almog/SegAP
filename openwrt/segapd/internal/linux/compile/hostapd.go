@@ -146,20 +146,19 @@ func (k *compiler) accessPoint(b render.BandAP, r platform.Radio, own string) {
 		fmt.Fprintf(&psk, "00:00:00:00:00:00 %s\n", s.password)
 		k.singlePort(b.Band, render.Port{Name: b.Ifname, Bridge: s.bridge, Isolated: !g.DevicesSeeEachOther})
 	}
-	blocked := ap["maclist"]
-	if len(blocked) > 0 {
-		line("macaddr_acl", 0)
-		line("deny_mac_file", DenyFile(b.Ifname))
-	}
+	// Named also when it is empty: then the first blocked device needs no restart (wifi.Manager.ReloadBlocked).
+	line("deny_mac_file", DenyFile(b.Ifname))
 	unit := ApUnit(b.Band)
 	k.file(ApConf(b.Band), conf.String(), unit)
 	k.file(PskFile(b.Ifname), psk.String(), unit)
 	if vlan.Len() > 0 {
 		k.file(VlanFile(b.Ifname), vlan.String(), unit)
 	}
-	if len(blocked) > 0 {
-		k.file(DenyFile(b.Ifname), strings.Join(blocked, "\n")+"\n", unit)
+	deny := ""
+	for _, mac := range ap["maclist"] {
+		deny += mac + "\n"
 	}
+	k.file(DenyFile(b.Ifname), deny, unit)
 }
 
 // readAP reads the renderer's sections of one access point; no stations when one isn't understood.

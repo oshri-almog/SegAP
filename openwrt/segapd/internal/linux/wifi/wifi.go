@@ -174,6 +174,12 @@ func (m *Manager) Adopt(r render.OsRadio) bool {
 				m.Logf("%s: %v", a.ifname, err)
 			}
 		}
+		// Nor is it known which block list it has.
+		if a.conf.denyFile != "" {
+			if err := m.reloadBlocked(a); err != nil {
+				m.Logf("%s: %v", a.ifname, err)
+			}
+		}
 		m.save(a)
 		return true
 	}

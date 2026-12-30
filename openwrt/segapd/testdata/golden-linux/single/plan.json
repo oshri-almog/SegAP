@@ -12,6 +12,7 @@
   "files": [
     "/run/segap/wifi/hostapd-2g.conf for segap-hostapd@2g.service",
     "/run/segap/wifi/segap-2g.psk for segap-hostapd@2g.service",
+    "/run/segap/wifi/segap-2g.deny for segap-hostapd@2g.service",
     "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
     "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
   ],
