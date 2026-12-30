@@ -69,7 +69,8 @@ type world struct {
 	bareAt    []string          // the ports that had no chain when hostapd started, or when it said ENABLED
 	oldKernel bool              // it refuses a chain for a port that isn't there, and loses it with the port
 	badNft    string            // what every nft command ends with
-	loud      bool              // the driver ignores a limit of the transmit power
+	loud      bool              // the driver ignores a limit of the transmit power for one interface
+	full      string            // the line of the power without a limit for the whole radio
 	present   bool
 }
 
@@ -275,6 +276,13 @@ func (w *world) unplug() {
 func (w *world) exec(argv []string) error {
 	line := strings.Join(argv, " ")
 	switch {
+	case strings.HasPrefix(line, "iw phy phy1 set txpower "):
+		if argv[5] == "auto" {
+			w.power = w.full
+			break
+		}
+		n, _ := strconv.Atoi(argv[6])
+		w.power = fmt.Sprintf("txpower %.2f dBm", float64(n)/100)
 	case strings.HasPrefix(line, "iw phy "):
 		if w.f.Files["/sys/class/ieee80211/"+argv[2]+"/macaddress"] == nil {
 			return errors.New("command failed: No such file or directory (-2)")
