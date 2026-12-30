@@ -21,8 +21,9 @@ upgrade() { ctl upgrade_release "{\"version\":\"$1\"}"; }
 ended() { until_ "$1" sh -c "segapd ctl upgrade_status | jq -e '.running == false'"; }
 result() { jq -r "$1" /var/lib/segap-root/upgrade/result.json; }
 works() { [ "$(get c1 198.51.100.10 2)" = "inet 203.0.113.2" ]; }
-# etc: the contents of all settings, but SegAP's own and the accounts' (which are compared by themselves).
-etc() { find /etc -xdev -type f ! -iname '*segap*' ! -path '/etc/segap*' ! -name 'passwd*' ! -name 'group*' ! -name 'shadow*' ! -name 'gshadow*' ! -name 'sub[ug]id*' -print0 | sort -z | xargs -0 sha256sum; find /etc -xdev -type l ! -iname '*segap*' -printf '%p -> %l\n' | sort; }
+# etc: the contents of all settings, but SegAP's own, the accounts' (which are compared by themselves), and what this test
+# writes: its GitHub's name and certificate, and the devices' DNS servers.
+etc() { find /etc -xdev -type f ! -iname '*segap*' ! -path '/etc/segap*' ! -path /etc/hosts ! -path /etc/ssl/certs/ca-certificates.crt ! -path '/etc/netns/*' ! -name 'passwd*' ! -name 'group*' ! -name 'shadow*' ! -name 'gshadow*' ! -name 'sub[ug]id*' -print0 | sort -z | xargs -0 sha256sum; find /etc -xdev -type l ! -iname '*segap*' -printf '%p -> %l\n' | sort; }
 files() { find /etc /usr /var/lib /var/cache /run -xdev \( -path /run/lab -o -path /run/udev -o -path /run/log -o -path /run/systemd -o -path '/run/NetworkManager*' -o -path '/var/lib/dpkg/*' -o -path '/var/lib/NetworkManager/*' -o -path '/var/cache/apt/*' -o -path '/var/lib/apt/*' \) -prune -o -iname '*segap*' -print | sort; }
 
 # cut_at <phase>: the version from before, an upgrade, and the power goes in that phase of it (internal/linux/debup/run.sh).
