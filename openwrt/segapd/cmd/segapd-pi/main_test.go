@@ -57,4 +57,7 @@ func TestExtraMethods(t *testing.T) {
 	if _, ok, _ := extra("net_info", nil); !ok {
 		t.Error("net_info isn't answered")
 	}
+	if res, ok, err := extra("logs_before", nil); !ok || err != nil || res == nil {
+		t.Errorf("logs_before: %v %v %v", res, ok, err)
+	}
 }

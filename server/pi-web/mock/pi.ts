@@ -319,6 +319,8 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
       }
       case "logs":
         return ok({ lines: world.logLines(now()).slice(-(Number(p["lines"]) || 200)) });
+      case "logs_before": // 30 lines that end an hour before the others begin
+        return ok({ lines: scenario === "empty" ? [] : world.logLines(now() - 400 * 47_000 - 3_600_000).slice(-Math.min(30, Number(p["lines"]) || 200)) });
       case "watch":
         return ok({ ok: true, watching: p["on"] !== false });
 

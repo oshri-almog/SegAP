@@ -10,6 +10,7 @@ export const METHODS = {
   status: [],
   config_get: [],
   logs: ["lines"],
+  logs_before: ["lines"],
   usb_status: [],
   board_get: ["id", "what"],
   watch: ["on", "seconds"],
