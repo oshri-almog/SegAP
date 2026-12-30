@@ -326,8 +326,7 @@ func (l *Linux) changed(what, now, planned string) bool {
 	return true
 }
 
-// ifacesFresh: without a change in the kernel's own tables the interfaces are read again after so long (a cable without
-// a carrier changes nothing there).
+// ifacesFresh: without a change in the kernel's own tables the interfaces are read again after so long.
 const ifacesFresh = 10 * time.Second
 
 // RefreshUplinks follows every interface, not only those that networks are pinned to.
@@ -340,6 +339,18 @@ func (l *Linux) RefreshUplinks(si *render.SysInfo, _ []string) bool {
 			break
 		}
 		key += string(data)
+	}
+	// Carriers aren't in there: NetworkManager leaves the routes for some seconds after a cable went out. If it was out only
+	// for a moment, the tables are then as at the look that found no cable.
+	if key != "" {
+		seen := map[string]bool{}
+		for _, line := range strings.Split(key, "\n") {
+			if f := strings.Fields(line); len(f) > 7 && f[0] != "Iface" && !ownDev(f[0]) && !seen[f[0]] { // a line of /proc/net/route
+				seen[f[0]] = true
+				v, _ := l.Sys.ReadFile("/sys/class/net/" + f[0] + "/carrier")
+				key += f[0] + " " + strings.TrimSpace(string(v)) + "\n"
+			}
+		}
 	}
 	if key == "" || key != l.ifs || l.Now().Sub(l.ifsAt) >= ifacesFresh {
 		list, err := facts.Interfaces(l.Sys)

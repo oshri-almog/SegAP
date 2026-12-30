@@ -356,6 +356,38 @@ func TestAnUplinkThatComesLate(t *testing.T) {
 	}
 }
 
+// NetworkManager leaves the routes there for some seconds when a cable goes out, so the kernel's tables are the same before,
+// while and after it was out for a moment.
+func TestACableThatIsOutForAMoment(t *testing.T) {
+	p := fresh(t)
+	p.keep(cfg(only5, g1), us)
+	p.uplink("eth1", "10.40.0.5/24", "10.40.0.1", 200)
+	p.run(70)
+	has := func(what string) bool { return strings.Contains(p.nft["inet sgfw"], "elements = { "+what+" }") }
+	carrier := func(in bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.devs["eth0"].carrier = in
+		p.f.Files[netDir+"eth0/carrier"] = []byte(bit(in) + "\n")
+	}
+	if !has(`"eth0", "eth1"`) {
+		t.Fatal(p.nft["inet sgfw"])
+	}
+	for i := range 10 { // at any time between two looks
+		carrier(false)
+		p.run(6)
+		if !has(`"eth1"`) {
+			t.Errorf("%d: the cable is out, and it is still an uplink", i)
+		}
+		carrier(true)
+		p.run(6)
+		if !has(`"eth0", "eth1"`) {
+			t.Errorf("%d: the cable is in again, and the devices still have no internet over it", i)
+		}
+		p.run(21)
+	}
+}
+
 func TestAnOverlapComesAndGoes(t *testing.T) {
 	p := fresh(t)
 	p.keep(cfg(only5, g1, g2), us)
