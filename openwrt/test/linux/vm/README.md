@@ -57,7 +57,26 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `01-lab` | The lab itself, without SegAP |
 | `10-first-network` | A fresh installation: SegAP takes a USB radio by itself; a device gets an address, the internet and names; the Pi's own Wi-Fi stays; `stop` leaves everything as it was before |
 | `11-two-radios` | Two networks on 2.4 and 5 GHz, with radios that the settings name; ports in the right bridges |
+| `12-networkd` | The first network on a machine that systemd-networkd runs, without NetworkManager; networkd starts anew; a second connection; `stop`; a restart |
 | `20-power-cut` | The power goes while a network runs, and while a change waits for its confirmation |
+| `30-isolation` | Devices are kept apart: unicast to the other one's MAC, in one network and across two, on one radio and two; while segapd is dead, around a restart of hostapd, after `nft flush ruleset`. With each protection off the frames arrive |
+| `31-access` | What a network may reach: internet, home, other networks, the Pi; names; false addresses; a download that ends with its permission; blocked devices, fixed addresses, the access policy, passwords |
+| `32-same-radio` | Two devices kept apart and two that may see each other, on one access point, all sending without a pause while SegAP starts, hostapd and segapd are killed and the switch is turned |
+| `40-uplinks` | No connection at the start, a second one, one with the addresses of a network of SegAP's |
+| `41-adapters` | A saved Wi-Fi profile that fits every radio, over two restarts; NetworkManager starts anew; adapters pulled out, put in, and late |
+| `42-own-radio` | SegAP on the Pi's own radio while a cable is in; without the cable the Pi gets it back |
+| `50-firewalls` | Another DNS server, a VPN of the Pi, `nft flush ruleset`, `nftables.service` with segapd running and dead, ufw |
+| `51-docker` | Docker installed later, started before, and after SegAP's stop |
+| `60-kills` | dnsmasq, a bridge, hostapd and segapd killed, segapd in a loop and hanging |
+| `61-guard` | Changes that nobody confirms or that cost the Pi its connection; a cable that is pulled out; a country without the channel of the Pi's Wi-Fi |
+| `62-cut-applies` | The power goes at five moments of an apply |
+| `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed, installed again, purged |
+| `80-page` | The web page in Chromium, from the setup code to the first network; every page, with pictures |
+| `81-page-changes` | Changes in the page: kept, taken back, cut off, made by two at once; passwords; logging out and in |
+| `82-page-update` | An update by the page |
+| `90-numbers` | Memory, programs started at rest, times. Numbers, not a verdict |
+
+Pictures and numbers are in `segapd/dist/vm/out/<test>/`, also when the test passed.
 
 ## Writing a test
 
