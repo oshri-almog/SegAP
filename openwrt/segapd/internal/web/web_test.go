@@ -998,7 +998,7 @@ func TestTheRestOfABody(t *testing.T) {
 		"slow":           {"Content-Length: 100000\r\n", " "},
 		"slow in chunks": {"Transfer-Encoding: chunked\r\n", "1\r\n \r\n"},
 	} {
-		conn, r = dial()
+		conn, r := dial()
 		begun = time.Now()
 		fmt.Fprint(conn, head(x[0]))
 		go func() {
