@@ -13,7 +13,7 @@ import { deviceRows, findDevices, networksOf } from "./devices";
 import { findEntries, parseLog } from "./logs";
 import { joinCode, moveNetwork } from "./networks";
 import { passwordProblem } from "./password";
-import { bothBands, onlyConnection, radioFacts, radioFor, radiosIn, widthsFor } from "./radios";
+import { bothBands, onlyConnection, radioFacts, radioFor, radiosIn, weakness, widthsFor } from "./radios";
 import { newer } from "./versions";
 import { plain, suspendedText } from "./words";
 
@@ -100,6 +100,21 @@ describe("radios", () => {
     expect(radioFor("2g", radios, { country: "DE", radios: { "5g": adapter.permMac } })).toBeNull();
     expect(bothBands(radios)).toBe(true);
     expect(bothBands([adapter])).toBe(false);
+  });
+
+  it("takes a weak adapter by itself only when there is no other", () => {
+    const weak = { ...adapter, permMac: "02:00:00:00:01:00", driver: "rtl8192cu", weak: "often starts badly", bands: { "2g": [1, 6, 11] } } as Radio;
+    const more = { ...adapter, permMac: "02:00:00:00:01:09" };
+    expect(radioFor("2g", [weak, adapter], none)).toBe(adapter);
+    expect(radioFor("2g", [weak], none)).toBe(weak);
+    expect(radioFor("2g", [weak, adapter], { country: "DE", radios: { "2g": weak.permMac } })).toBe(weak);
+    // both bands: one radio each, as segapd chooses them
+    const pair = (list: Radio[]) => (["2g", "5g"] as const).map((b) => radioFor(b, list, none, ["2g", "5g"]));
+    expect(pair([weak, adapter])).toEqual([weak, adapter]);
+    expect(pair([weak, adapter, more])).toEqual([adapter, more]);
+    expect(pair([adapter])).toEqual([adapter, adapter]);
+    expect(weakness(weak)).toBe("This Wi-Fi often starts badly.");
+    expect(weakness(adapter)).toBeNull();
   });
 
   it("begins with 5 GHz beside the Pi's own Wi-Fi on 2.4 GHz", () => {

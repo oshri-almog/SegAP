@@ -22,19 +22,31 @@ const channels = (r: Radio, band: Band): number[] => r.bands[band] ?? [];
 export const bandsOf = (r: Radio): Band[] => (["2g", "5g"] as const).filter((b) => r.ap && channels(r, b).length > 0);
 export const canRun = (r: Radio, band?: Band): boolean => (band ? bandsOf(r).includes(band) : bandsOf(r).length > 0);
 
-/** The radio for [band]: the chosen one, else a free USB adapter that keeps several networks apart. Null: none. */
-export function radioFor(band: Band, radios: readonly Radio[], settings: PlatformSettings): Radio | null {
+/**
+ * The radio for [band], one of the [bands] that are wanted: the chosen one, else a free USB adapter that keeps several networks
+ * apart, a weak one only when there is no other. Null: none.
+ */
+export function radioFor(band: Band, radios: readonly Radio[], settings: PlatformSettings, bands: readonly Band[] = [band]): Radio | null {
   const mac = settings.radios[band]?.toLowerCase();
   if (mac) return radios.find((r) => r.permMac === mac && canRun(r, band)) ?? null;
   const taken = Object.entries(settings.radios).filter(([b]) => b !== band).map(([, m]) => m?.toLowerCase());
-  const free = radios.filter((r) => !builtIn(r) && r.apVlan && r.inUse === "" && canRun(r, band) && !taken.includes(r.permMac));
-  return free.sort((a, b) => bandsOf(a).length - bandsOf(b).length || a.permMac.localeCompare(b.permMac))[0] ?? null;
+  const weak = (r: Radio) => (r.weak ? 1 : 0);
+  const free = radios
+    .filter((r) => !builtIn(r) && r.apVlan && r.inUse === "" && !taken.includes(r.permMac))
+    .sort((a, b) => weak(a) - weak(b) || bandsOf(a).length - bandsOf(b).length || a.permMac.localeCompare(b.permMac));
+  if (bands.length > 1 && taken.length === 0) {
+    // two radios for two bands, if there are two
+    const pairs = free.flatMap((a) => free.filter((b) => a !== b && canRun(a, "2g") && canRun(b, "5g")).map((b) => ({ "2g": a, "5g": b })));
+    const best = pairs.sort((a, b) => weak(a["2g"]) + weak(a["5g"]) - weak(b["2g"]) - weak(b["5g"]))[0];
+    if (best) return best[band];
+  }
+  return free.find((r) => canRun(r, band)) ?? null;
 }
 
 /** The channel widths the radio of each band takes; a band is absent where that is not known. */
-export const widthsFor = (radios: readonly Radio[], settings: PlatformSettings): Partial<Record<Band, number[]>> =>
+export const widthsFor = (radios: readonly Radio[], settings: PlatformSettings, bands?: readonly Band[]): Partial<Record<Band, number[]>> =>
   Object.fromEntries((["2g", "5g"] as const).flatMap((b) => {
-    const w = radioFor(b, radios, settings)?.widths?.[b];
+    const w = radioFor(b, radios, settings, bands)?.widths?.[b];
     return w ? [[b, w]] : [];
   }));
 
@@ -54,6 +66,9 @@ export function usedBy(r: Radio): string | null {
   if (r.inUse === "") return null;
   return r.inUse.startsWith("unknown") ? "maybe a connection of its own" : r.inUse;
 }
+
+/** What is wrong with a radio as an access point, or null. */
+export const weakness = (r: Radio): string | null => (r.weak ? `This Wi-Fi ${r.weak}.` : null);
 
 /** What to know about a radio before choosing it. */
 export function radioFacts(r: Radio): string[] {

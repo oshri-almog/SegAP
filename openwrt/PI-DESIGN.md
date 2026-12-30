@@ -86,8 +86,9 @@ and dnsmasq 2.91 [S].
 
 **USB adapters.** mac80211 adds AP/VLAN to every driver that supports AP and does its own key handling the normal way
 [S: net/mac80211/main.c]. Good candidates: RT5370 (`rt2800usb`, 2.4 GHz, 30 clients reported [R]) and MT7612U (`mt76x2u`,
-both bands, best AP reports [R]). Warned about: `mt7921u` (AP crashes [R]), `ath9k_htc` (8 clients [S]). Refused: `mt7601u`
-(no AP [S]). segapd decides by what `iw phy` reports, never by a name list; the list only feeds hints (U11).
+both bands, best AP reports [R]). Warned about: `rtl8192cu` (starts badly, §17.8), `mt7921u` (AP crashes [R]), `ath9k_htc` (8 clients [S]). Refused: `mt7601u`
+(no AP [S]). segapd decides by what `iw phy` reports, never by a name list; the list only feeds hints (U11) and the order
+of the automatic choice (§6.4).
 
 ## 4. Architecture
 
@@ -532,6 +533,8 @@ There is no second method in reserve. If macvlan fails on the real driver, the b
 by it as well: if the planned name is another radio by then, SegAP looks for the right one, and refuses when that one isn't there or is in use.
 
 - **Default:** a radio with AP/VLAN on USB. The built-in chip is used only when the user picks it.
+- **A weak driver** (`facts.weakDrivers`: `rtl8192cu`, §17.8; `mt7921u`) is a fact of the radio (`Radio.Weak`). The page says it where the radio is
+  chosen, and SegAP takes such a radio by itself only when there is no other for the band; plugging in a better one moves the network there.
 - **One rule for "in use":** a radio is the Pi's own if it is associated now, or if a saved Wi-Fi profile with autoconnect is
   bound to it. A profile bound to no interface counts for the radio it is active on, else for the built-in chip. The default
   route plays no part. Picking such a radio asks once: "The Pi's own Wi-Fi (*name*) will be off while SegAP runs." It is refused

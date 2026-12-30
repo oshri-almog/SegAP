@@ -2,7 +2,7 @@
 import { Alert, Badge, Group, Radio as RadioButton, Select, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { countryChoices } from "../lib/countries";
-import { NO_RADIO, builtIn, canRun, onlyConnection, radioFacts, radioFor, radioName, usedBy } from "../lib/radios";
+import { NO_RADIO, builtIn, canRun, onlyConnection, radioFacts, radioFor, radioName, usedBy, weakness } from "../lib/radios";
 import { bandName } from "../lib/words";
 import type { Band, NetInfo, PlatformInfo, PlatformSettings, Radio } from "../types";
 import { ask } from "./parts";
@@ -45,8 +45,9 @@ export function NoRadio() {
 const AUTO = "auto";
 
 /** The radio for one band. */
-function BandRadio({ band, info, net, settings, onChange, disabled }: {
+function BandRadio({ band, bands, info, net, settings, onChange, disabled }: {
   band: Band;
+  bands: readonly Band[];
   info: PlatformInfo;
   net: NetInfo | undefined;
   settings: PlatformSettings;
@@ -55,7 +56,7 @@ function BandRadio({ band, info, net, settings, onChange, disabled }: {
 }) {
   const mac = settings.radios[band]?.toLowerCase();
   const rest = Object.fromEntries(Object.entries(settings.radios).filter(([b]) => b !== band));
-  const auto = radioFor(band, info.radios, { ...settings, radios: rest });
+  const auto = radioFor(band, info.radios, { ...settings, radios: rest }, bands);
   const gone = mac && !info.radios.some((r) => r.permMac === mac);
   const pick = (r: Radio) => onChange({ ...settings, radios: { ...rest, [band]: r.permMac } });
   const choose = (value: string) => {
@@ -77,7 +78,7 @@ function BandRadio({ band, info, net, settings, onChange, disabled }: {
         <RadioButton value={AUTO} disabled={disabled} label="Automatic" description={auto ? `Now: ${radioName(auto)}` : "Takes a USB Wi-Fi adapter for several networks. There is none that is free now."} />
         {info.radios.map((r) => {
           const only = onlyConnection(r, net);
-          const facts = radioFacts(r);
+          const weak = canRun(r) ? weakness(r) : null;
           return (
             <RadioButton
               key={r.permMac}
@@ -89,7 +90,16 @@ function BandRadio({ band, info, net, settings, onChange, disabled }: {
                   {usedBy(r) && <Badge size="xs" color="orange" variant="light" tt="none">in use</Badge>}
                 </Group>
               }
-              description={only ? "It is the Pi's only connection. Connect the Pi with a cable first, or plug in a USB Wi-Fi adapter for SegAP." : facts.join(" · ")}
+              description={only ? "It is the Pi's only connection. Connect the Pi with a cable first, or plug in a USB Wi-Fi adapter for SegAP." : (
+                  <>
+                    {radioFacts(r).join(" · ")}
+                    {weak && (
+                      <Text span display="block" size="xs" c="orange">
+                        {weak}
+                      </Text>
+                    )}
+                  </>
+                )}
             />
           );
         })}
@@ -101,11 +111,11 @@ function BandRadio({ band, info, net, settings, onChange, disabled }: {
 
 export function RadioChoice({ bands, ...p }: { bands: readonly Band[]; info: PlatformInfo; net: NetInfo | undefined; settings: PlatformSettings; onChange: (s: PlatformSettings) => void; disabled?: boolean }) {
   if (!p.info.radios.some((r) => canRun(r))) return <NoRadio />;
-  const chosen = bands.map((b) => radioFor(b, p.info.radios, p.settings));
+  const chosen = bands.map((b) => radioFor(b, p.info.radios, p.settings, bands));
   return (
     <Stack gap="lg">
       {bands.map((b) => (
-        <BandRadio key={b} band={b} {...p} />
+        <BandRadio key={b} band={b} bands={bands} {...p} />
       ))}
       {bands.filter((_, i) => !chosen[i]).map((b) => (
         <Text key={b} size="sm" c="orange">
