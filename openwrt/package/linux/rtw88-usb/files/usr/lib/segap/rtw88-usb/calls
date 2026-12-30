@@ -1,0 +1,5 @@
+# What rtw_usb_read_port_complete() calls in the drivers with the fault: after a USB error nothing that sends the request again.
+# One line for each code the compiler has made of it so far: Raspberry Pi OS 6.12.75, 6.18.60 to 6.18.65, Debian 6.12.123 for amd64.
+skb_put skb_queue_tail queue_work_on rtw_usb_rx_resubmit dev_kfree_skb_any_reason _dev_err _dev_err dev_kfree_skb_any_reason
+skb_put skb_queue_tail queue_work_on rtw_usb_rx_resubmit skb_queue_tail _dev_err _dev_err skb_queue_tail
+__fentry__ skb_put skb_queue_tail queue_work_on rtw_usb_rx_resubmit dev_kfree_skb_any_reason __x86_return_thunk

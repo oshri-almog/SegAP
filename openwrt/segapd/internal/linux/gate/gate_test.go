@@ -298,7 +298,7 @@ func TestLinkAndBoardMasks(t *testing.T) {
 // daemonMethods are the method names in the daemon's code.
 func daemonMethods(t *testing.T) map[string]bool {
 	out := map[string]bool{}
-	for _, f := range []string{"../../daemon/daemon.go", "../api/api.go"} {
+	for _, f := range []string{"../../daemon/daemon.go", "../api/api.go", "../keptlog/keptlog.go"} {
 		src, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

@@ -31,6 +31,7 @@ import (
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/backend"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/debup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/facts"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/keptlog"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
@@ -41,6 +42,8 @@ import (
 )
 
 var version = "dev"
+
+var kept *keptlog.Log // the log's copy on the card, of "segapd run"
 
 func main() {
 	config.DeviceWord, config.DeviceUI = platform.Word(system.Real{}), "SegAP's web page"
@@ -81,7 +84,9 @@ func main() {
 			os.Exit(app.Main([]string{"ctl", "upgrade_release", string(params)}))
 		}
 	}
-	os.Exit(app.Main(args))
+	code := app.Main(args)
+	kept.Close()
+	os.Exit(code)
 }
 
 // crashed: systemd's word on why the service ends. ExecStop= also runs after a crash: then the access points stay, and
@@ -120,11 +125,18 @@ func newApp() *cli.App {
 				if res, ok, err := debup.Extra(version, method, p); ok {
 					return res, ok, err
 				}
+				if res, ok, err := kept.Extra(method, p); ok {
+					return res, ok, err
+				}
 				return more(method, p)
 			}
 		},
 		Alive: watchdog(os.Getenv("NOTIFY_SOCKET")),
 		Web: func(ctx context.Context, d *daemon.Daemon) error {
+			kept = keptlog.Start(ctx, keptlog.Options{Dir: platform.StateDir, Root: "/", Last: d.Log.Last, Logf: d.Log.Logf,
+				Handle: func(method string, p json.RawMessage) (any, error) {
+					return d.Handle(daemon.Request{Method: method, Params: p})
+				}})
 			_, err := web.Start(ctx, web.Options{Version: version, Port: gui, Logf: d.Log.Logf, Keep: d.Ctl.ConfirmID,
 				Hostname: func() string { return facts.Hostname(d.Ctl.Sys) },
 				Handle: func(method string, p json.RawMessage) (any, error) {

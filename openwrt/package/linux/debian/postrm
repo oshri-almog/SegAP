@@ -12,11 +12,12 @@ units_off() {
 			deb-systemd-helper purge "$unit" >/dev/null 2>&1 || :
 		done
 	fi
-	# The driver's unit is enabled by its program, not by the package.
-	for unit in $UNITS segap-rtw88-sdio.service; do
+	# The drivers' units are enabled by their programs, not by the package.
+	for unit in $UNITS segap-rtw88-sdio.service segap-rtw88-usb.service; do
 		rm -f "/etc/systemd/system/multi-user.target.wants/$unit" "/etc/systemd/system/usb-gadget.target.wants/$unit"
 	done
 	rmdir /etc/systemd/system/usb-gadget.target.wants 2>/dev/null || :
+	rm -f /etc/kernel/postinst.d/segap-rtw88-* /etc/kernel/postrm.d/segap-rtw88-* # the drivers' links, if their "remove" failed
 	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
 }
 
@@ -51,15 +52,14 @@ remove)
 	units_off
 	give_back
 	rm -rf /run/segap /run/segap-root /run/segap-heat
-	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock
-	rm -f /etc/kernel/postinst.d/segap-rtw88-sdio /etc/kernel/postrm.d/segap-rtw88-sdio
+	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock /run/segap-rtw88-usb.lock
 	echo "SegAP is removed. Its settings are still in /etc/segap: sudo apt purge segap deletes them."
 	;;
 purge)
 	units_off
 	give_back
-	rm -rf /run/segap /run/segap-root /run/segap-heat /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root /var/cache/segap /var/cache/segap-root /var/lib/segap-rtw88-sdio
-	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock
+	rm -rf /run/segap /run/segap-root /run/segap-heat /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root /var/cache/segap /var/cache/segap-root /var/lib/segap-rtw88-sdio /var/lib/segap-rtw88-usb
+	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock /run/segap-rtw88-usb.lock
 	rmdir /etc/systemd/networkd.conf.d 2>/dev/null || : # SegAP may have made it
 	# The account can't log in and owns no other file. (segapmanaguser belongs to the management server's package.)
 	if getent passwd segapduser >/dev/null; then

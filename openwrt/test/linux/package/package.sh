@@ -254,20 +254,38 @@ yes_ "purge" dpkg -P segap
 port none
 same_files "every file is as before"
 
-echo "== the Wi-Fi driver"
-# A stand-in for its program, which finds the faulty driver and notes what it is told.
-variant "$D" $A /tmp/faulty.deb 'printf "%s\n" "#!/bin/sh" "echo \"driver \$*\" >> /run/fake/calls" "[ \"\$*\" != \"status --short\" ] || { echo faulty; exit 1; }" "[ \"\$1\" != remove ] || rm -r /var/lib/segap-rtw88-sdio" "echo \"Repair it with: sudo segap-rtw88-sdio install\"; exit 1" > usr/sbin/segap-rtw88-sdio'
-: > $F/calls
-yes_ "a board with the fault: it installs" dpkg -i /tmp/faulty.deb
-says "  it says how to repair it" "sudo segap-rtw88-sdio install"
-is "  and does nothing by itself" "$(calls '^driver')" "driver status --short,driver status,"
-mkdir /var/lib/segap-rtw88-sdio # repaired
-yes_ "an upgrade" dpkg -i /tmp/faulty.deb
-is "  keeps the repaired one" "$(calls '^driver remove') $(ls -d /var/lib/segap-rtw88-sdio)" " /var/lib/segap-rtw88-sdio"
-yes_ "removed" dpkg -r segap
-is "  with the repaired one, once SegAP has stopped" "$(calls '^driver remove|^stop segap.service' | tail -c 33)" "stop segap.service,driver remove,"
-yes_ "purge" dpkg -P segap
-same_files "every file is as before"
+for driver in segap-rtw88-sdio segap-rtw88-usb; do
+	echo "== the Wi-Fi driver: $driver"
+	# A stand-in for its program, which finds the faulty driver and notes what it is told.
+	cat > /tmp/driver <<END
+#!/bin/sh
+echo "driver \$*" >> /run/fake/calls
+[ "\$*" != "status --short" ] || { echo faulty; exit 1; }
+[ "\$1" != remove ] || rm -r /var/lib/$driver
+echo "Repair it with: sudo $driver install"
+exit 1
+END
+	variant "$D" $A /tmp/faulty.deb "cat /tmp/driver > usr/sbin/$driver"
+	: > $F/calls
+	yes_ "a board with the fault: it installs" dpkg -i /tmp/faulty.deb
+	says "  it says how to repair it" "sudo $driver install"
+	is "  and does nothing by itself" "$(calls '^driver')" "driver status --short,driver status,"
+	mkdir /var/lib/$driver # repaired
+	yes_ "an upgrade" dpkg -i /tmp/faulty.deb
+	is "  keeps the repaired one" "$(calls '^driver remove') $(ls -d /var/lib/$driver)" " /var/lib/$driver"
+	yes_ "removed" dpkg -r segap
+	is "  with the repaired one, once SegAP has stopped" "$(calls '^driver remove|^stop segap.service' | tail -c 33)" "stop segap.service,driver remove,"
+	# As if its program had failed: a purge takes what is left.
+	mkdir /var/lib/$driver
+	made=
+	for d in /etc/kernel /etc/kernel/postinst.d /etc/kernel/postrm.d; do [ -d $d ] || { mkdir $d; made="$d $made"; }; done
+	ln -s /usr/lib/segap/rtw88-kernel-hook /etc/kernel/postinst.d/$driver
+	ln -s /usr/lib/segap/rtw88-kernel-hook /etc/kernel/postrm.d/$driver
+	yes_ "purge" dpkg -P segap
+	is "  takes what is left of it" "$(find /etc/kernel /var/lib -name 'segap-rtw88*')" ""
+	[ -z "$made" ] || rmdir $made
+	same_files "every file is as before"
+done
 
 echo "== a board that systemd-networkd runs"
 networkd_files() {
