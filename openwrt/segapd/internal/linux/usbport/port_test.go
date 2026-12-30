@@ -625,6 +625,30 @@ func TestSupport(t *testing.T) {
 	if _, err := b.p.Set(with(Lan), ByUser); err == nil {
 		t.Error("a change without a port")
 	}
+
+	// The port works as a host: the board may be connected through it. Hubs of the board itself don't count.
+	b.Dirs["/sys/bus/usb/devices"] = []string{"usb1", "1-0:1.0"}
+	for _, x := range []struct {
+		model, config string
+		plugged       bool
+		reason, hint  string
+	}{
+		{"Zero 2 W", "dtoverlay=dwc2,dr_mode=host", false, "a host now", "replace the line dtoverlay=dwc2,dr_mode=host in "},
+		{"4 Model B", "[all]\n dtoverlay=dwc2,g-tx-fifo-size=8,dr_mode=host", false, "a host now", "by this one and restart the board: dtoverlay=dwc2,dr_mode=peripheral"},
+		{"Zero 2 W", "", true, "a host now", "can't be reached any more. To change it all the same, add this line"},
+		{"Zero 2 W", "dtoverlay=dwc2", true, "until the board restarts", "take this line out"},
+		{"Zero 2 W", "#dtoverlay=dwc2,dr_mode=host", false, "not switched to device mode", "nothing can be plugged into this port any more"},
+		{"4 Model B", "", true, "not switched to device mode", "Add this line at the end"}, // its USB-A ports are others
+	} {
+		b.Files["/proc/device-tree/model"], b.Files["/boot/firmware/config.txt"] = []byte("Raspberry Pi "+x.model), []byte(x.config+"\n")
+		b.Dirs["/sys/bus/usb/devices"] = []string{"usb1", "1-0:1.0"}
+		if x.plugged {
+			b.Dirs["/sys/bus/usb/devices"] = append(b.Dirs["/sys/bus/usb/devices"], "1-1", "1-1:1.0")
+		}
+		if g := b.p.Get(); g.Supported || !strings.Contains(g.Reason, x.reason) || !strings.Contains(g.Hint, x.hint) {
+			t.Errorf("%+v: %q %q", x, g.Reason, g.Hint)
+		}
+	}
 }
 
 var _ system.System = (*board)(nil)
