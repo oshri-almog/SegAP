@@ -43,7 +43,7 @@ echo "== installed"
 yes_ "it installs" dpkg -i "$(deb $A)"
 sed 's/^/     /' /tmp/out
 for u in segap.service segap-root.service segap-teardown.service segap-upgrade.service segap-hostapd@5g.service segap-dnsmasq@dns.service \
-	segap-heat.service segap-rtw88-sdio.service segap-usbport.service segap-usbport-watch.service segap-usbport-client.service \
+	segap-heat.service segap-rtw88-sdio.service segap-rtw88-usb.service segap-usbport.service segap-usbport-watch.service segap-usbport-client.service \
 	segap-usbport-dhcp.service segap-usbport-console.service segap-usbport-login.service; do
 	yes_ "verify $u" systemd-analyze verify $u
 	sed 's/^/     it says: /' /tmp/out

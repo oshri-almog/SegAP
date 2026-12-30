@@ -3,7 +3,7 @@
 Armbian's kernels carry a change ("wifi: rtw88: sdio: Fix RCU stalls / interrupt storm by clearing RX_REQUEST interrupt") that makes the
 RTL8723DS go deaf as an access point: it still sends beacons, but after 6 to 45 seconds it hears nobody. `segap-rtw88-sdio` tells whether a
 board has that driver, builds a repaired module on the board from kernel.org's own source, and takes it away again. For USB adapters see
-`../rtw88`.
+`../rtw88-usb`, which shares `module.pl` and the kernel hook.
 
 ```
 segap-rtw88-sdio status [--short]                             is this board's driver good?
