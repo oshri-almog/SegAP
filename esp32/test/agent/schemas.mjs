@@ -2,6 +2,7 @@
 // against the `ws` library the server uses. On Windows, after build.sh:  node test/agent/schemas.mjs [folder with node_modules]
 // It reads server/shared/src/protocol.ts of this tree; zod, ws and esbuild come from an existing node_modules, nothing is installed.
 import { spawn, execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import http from "node:http";
 import net from "node:net";
@@ -24,12 +25,23 @@ const parse = (name, schema, value) => {
 };
 const ok = (schema) => (m, kind) => { check(kind, m.ok === true && !m.error, JSON.stringify(m)); parse(kind + " data", schema, m.data); };
 const z = P.evtSchema.shape.data;       // any object
+// Against a schema, and nothing in it that the schema silently drops
+const whole = (schema) => (m, kind) => { check(kind, m.ok === true && !m.error, JSON.stringify(m)); kept(kind, m.data, parse(kind + " data", schema, m.data)); };
+const event = (name, schema) => (m, kind) => { check(kind, m.kind === name, m.kind); kept(kind, m.data, parse(kind + " data", schema, m.data)); };
 const results = {
   "res.config.get": ok(P.configGetResultSchema), "res.config.put": ok(P.configPutResultSchema), "res.change": ok(P.configChangeResultSchema),
   "res.hotspot": ok(P.hotspotResultSchema), "res.status": ok(P.statusSnapshotSchema), "res.watch": ok(P.watchResultSchema), "res.logs": ok(P.logsResultSchema),
   "res.ping": ok(P.pingResultSchema), "res.http": (m, k) => { ok(P.nodeHttpResultSchema)(m, k); check(k, typeof (m.data.body ?? m.data.bodyB64) === "string"); }, "res": ok(z),
   "res.error": (m, k) => { check(k, m.ok === false); parse(k + " code", P.errorCodeSchema, m.error?.code); check(k, m.error?.message); },
   "res.invalid": (m, k) => check(k, m.error?.code === "invalid" && Array.isArray(m.error.details) && m.error.details.every((d) => typeof d === "string")),
+  "res.arm": whole(P.confirmArmResultSchema), "res.cancel": whole(P.confirmCancelResultSchema), "res.blob.put": whole(P.blobPutResultSchema),
+  "res.blob.drop": whole(P.blobDropResultSchema),
+  // the board's own answer to the pairing goes through unchanged, so it may hold more than the server reads
+  "res.pair": (m, k) => { const { pair, ...rest } = m.data; const got = parse(k + " data", P.usbPairResultSchema, m.data); kept(k, rest, got); check(k, m.ok && (pair === null ? got.pair === null : got.pair.kid.length === 16)); },
+  "res.received": (m, k) => check(k, m.ok === false && m.error.code === "invalid" && m.error.details.received === 9),
+  "res.tunnel": (m, k) => check(k, m.ok === false && m.error.code === "unavailable" && P.TUNNEL_ERRORS.includes(m.error.details.tunnel)),
+  "evt.confirm": event("node.confirm.delivered", P.confirmDeliveredSchema), "evt.switched": event("rc32.config.changed", P.rc32ConfigChangedSchema),
+  "tel.batch": (m, k) => check(k, m.items.length === 3 && m.items.every((x, i) => x.t === "tel" && x.seq === 30 + i)),
   "evt": (m, k) => check(k, m.kind !== "config.changed" || (typeof m.data.rev === "string" && m.data.config && typeof m.data.config === "object")),
 };
 // What a schema silently drops or replaces must not be there.
@@ -61,6 +73,7 @@ const { WebSocketServer } = require("ws");
 const wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1024 } });
 const web = http.createServer();
 const seen = [];
+const image = randomBytes(500000);
 const session = new Promise((resolve, reject) => {
   const late = setTimeout(() => reject(new Error("the session took too long")), 60000);
   web.on("upgrade", (req, socket, head) => {
@@ -84,7 +97,12 @@ const session = new Promise((resolve, reject) => {
           ask("r3", "config.put", { baseRev: "rev0", config: { ssid: "x".repeat(200000) } });     // a large message in
           ask("r4", "made.up", {});
         }
-        if (m.id === "r4") setTimeout(() => ws.close(4001, "revoked"), 300);
+        if (m.id === "r4") for (let i = 0; i < 3; i++) {       // an image in pieces of the server's size
+          const piece = image.subarray(i * P.BLOB_PIECE_BYTES, (i + 1) * P.BLOB_PIECE_BYTES);
+          ask("b" + i, "node.blob.put", { blobId: "img", size: image.length, sha256: createHash("sha256").update(image).digest("hex"), offset: i * P.BLOB_PIECE_BYTES, data: piece.toString("base64") });
+        }
+        if (m.id?.startsWith("b")) check("blob piece", P.blobPutResultSchema.parse(m.data).complete === (m.id === "b2"), raw.toString());
+        if (m.id === "b2") setTimeout(() => ws.close(4001, "revoked"), 300);
       });
     });
   });
@@ -103,7 +121,7 @@ check("connection to WSL", socket);
 web.emit("connection", socket);
 await session;
 check("the board's end", (await ended) === 0, err);
-check("the order", seen.join() === "hello,tel,res r1 true,res r2 true,res r3 true,res r4 false", seen.join());
+check("the order", seen.join() === "hello,tel,res r1 true,res r2 true,res r3 true,res r4 false,res b0 true,res b1 true,res b2 true", seen.join());
 console.log("session with ws:", seen.join(", "));
 console.log(failed ? `${failed} FAILED` : "schemas ok");
 process.exit(failed ? 1 : 0);

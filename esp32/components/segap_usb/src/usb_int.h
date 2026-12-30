@@ -52,6 +52,12 @@ usb_frame_t *usb_nif_take(int i);                           // the next frame to
 void usb_nif_deliver(int i, const uint8_t *frame, size_t n);    // sg_usb
 typedef struct { esp_ip4_addr_t ip, mask, gw, server; } usb_lease_t;    // server: who gave the lease
 bool usb_nif_lease(int i, usb_lease_t *out);
+// Our own fixed address instead of DHCP, with the board as our client; NULL = DHCP. True: it is another one than before, and
+// counts from the next start of the link. sg_board
+typedef struct { esp_ip4_addr_t ip, mask, peer; } usb_fixed_t;
+bool usb_nif_fixed(int i, const usb_fixed_t *f);
+uint32_t usb_nif_peer_ms(int i);                            // since the client's last packet, UINT32_MAX = none yet
+void usb_nif_ask_peer(int i);                               // asks for a sign of life (ARP). sg_board
 void usb_dev_wake(void);                                    // frames to send are waiting (usb_dev.c)
 void usb_boards_wake(void);                                 // an address came or went (usb_boards.c)
 

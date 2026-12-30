@@ -202,7 +202,7 @@ enroll_result_t enroll_answer(int status, const char *body, size_t n, enroll_ans
     ag_clip(msg, ag_json_str(cJSON_IsObject(err) ? err : o, "message"), sizeof msg - 1);
     cJSON_Delete(o);
     enroll_result_t r = ENROLL_REFUSED;
-    if (status == 403) strcpy(text, "The server doesn't accept this code: it is unknown, already used or expired. Create a new one on the server");
+    if (status == 403) strcpy(text, "The server doesn't accept this code. Create a new one of the kind Router there: a phone's code, a used or an expired one is refused");
     else if (status == 429) {
         strcpy(text, "Too many attempts: the server wants a pause");
         r = ENROLL_AGAIN;

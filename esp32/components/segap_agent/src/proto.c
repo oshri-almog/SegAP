@@ -5,9 +5,10 @@
 #include <string.h>
 #include "text.h"
 
-// A capability is announced only when its requests work. "openwrt": the server treats the board as a router.
+// A capability is announced only when its requests work. "openwrt": the server treats the board as a router. "addressing": the
+// configuration keeps the server's block, and a put with the content it has changes nothing (the server repeats it at every hello).
 static const char *const caps[] = { "openwrt", "esp32", "config", "hotspot", "watch", "logs", "diag.ping", "uplinks", "usb-boards",
-    "rc32", "node.http", "node.sign", "radio.auto24" };
+    "rc32", "node.http", "node.sign", "radio.auto24", "node.tunnel", "node.confirm", "usb.pair", "addressing" };
 
 static int number_in(const cJSON *o, const char *key, int min, int max, int fallback) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
@@ -56,7 +57,7 @@ char *proto_print(cJSON *o) {
     return s;
 }
 
-char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, int64_t time_ms) {
+char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, int64_t time_ms, unsigned can) {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "t", "hello");
     cJSON_AddNumberToObject(o, "proto", PROTO_VERSION);
@@ -76,6 +77,8 @@ char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, i
     ag_add_text_opt(d, "mac", id->mac_text, 17);
     cJSON *list = cJSON_AddArrayToObject(o, "caps");
     for (size_t i = 0; i < sizeof caps / sizeof *caps; i++) cJSON_AddItemToArray(list, cJSON_CreateString(caps[i]));
+    if (can & PROTO_CAN_HOLD_IMAGES) cJSON_AddItemToArray(list, cJSON_CreateString("node.blob"));
+    if (can & PROTO_CAN_UPGRADE) cJSON_AddItemToArray(list, cJSON_CreateString("segapd.upgrade"));
     ag_add_text(o, "configRev", rev, 128);
     return proto_print(o);
 }

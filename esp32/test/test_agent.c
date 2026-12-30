@@ -6,18 +6,27 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include "arms.h"
+#include "blob.h"
+#include "boards.h"
 #include "enroll.h"
+#include "get.h"
 #include "http.h"
+#include "link.h"
 #include "ops.h"
+#include "pc.h"
 #include "relay.h"
+#include "release.h"
 #include "segap_int.h"
 #include "session.h"
+#include "telbuf.h"
 #include "text.h"
 #include "ts_rules.h"
 #include "ws.h"
@@ -25,6 +34,7 @@
 #define NOW 1798500000000LL
 #define DOTS SEGAP_MASK
 static bool has(const char *text, const char *part) { return text && strstr(text, part); }
+static void one_board(void);
 
 // ---------------------------------------------------------------- the other components, faked
 
@@ -40,6 +50,8 @@ static segap_uplink_t up[SEGAP_UPLINKS];
 static size_t up_n;
 static segap_client_t cl[SEGAP_CLIENTS];
 static size_t cl_n;
+static const segap_board_t the_board = { .id = "firebeetle2-p4", .model = "DFRobot FireBeetle 2 ESP32-P4" };
+const segap_board_t *segap_board(void) { return &the_board; }
 static segap_usb_board_t bd[SEGAP_USB_BOARDS];
 static size_t bd_n;
 static const char *bd_status, *bd_clients;
@@ -49,6 +61,8 @@ static segap_login_t login = { "admin", "s3cret" };
 static esp_err_t next_error;            // what the next faked call that can fail returns
 static char next_why[100];
 static int watch_seconds = -1, board_port;
+extern size_t ag_pc_psram;
+extern const char *ag_pc_project;
 static esp_netif_t netif;
 
 static esp_err_t fail_next(segap_why_t *why) {
@@ -77,6 +91,59 @@ esp_err_t segap_fail(segap_why_t *why, esp_err_t e, const char *format, ...) {
     vsnprintf(why->text, sizeof why->text, format, a);
     va_end(a);
     return e;
+}
+// No secret ever reaches the log.
+static char last_log[200];
+void segap_log(esp_log_level_t level, const char *tag, const char *format, ...) {
+    static const char *const secret[] = { "tskey", "T0KEN", "K7Q2", "sig=", "nonce=", "0123456789abcdef0123456789abcdef", "N3wAdm1n", "N3wApPass" };
+    char t[400];
+    va_list a;
+    va_start(a, format);
+    vsnprintf(t, sizeof t, format, a);
+    va_end(a);
+    (void)level; (void)tag;
+    for (size_t i = 0; i < sizeof secret / sizeof *secret; i++) assert(!has(t, secret[i]));
+    strncpy(last_log, t, sizeof last_log - 1);
+    if (getenv("LOUD")) fprintf(stderr, "        %s\n", t);
+}
+static struct { char name[16], value[513]; } secrets[12];
+static pthread_mutex_t secrets_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool no_flash;
+static char *secret_of(const char *name) { for (int i = 0; i < 12; i++) if (!strcmp(secrets[i].name, name)) return secrets[i].value; return NULL; }
+esp_err_t segap_secret_set(const char *name, const char *value) {
+    if (no_flash) return ESP_FAIL;
+    assert(strlen(name) >= 1 && strlen(name) <= 15 && (!value || strlen(value) <= 512));
+    pthread_mutex_lock(&secrets_lock);
+    char *v = secret_of(name);
+    if (!v && (v = secret_of(""))) strcpy(v - sizeof secrets[0].name, name);
+    assert(v);
+    if (value && *value) strcpy(v, value);
+    else memset(v - sizeof secrets[0].name, 0, sizeof secrets[0]);
+    pthread_mutex_unlock(&secrets_lock);
+    return ESP_OK;
+}
+esp_err_t segap_secret_get(const char *name, char *buf, size_t size) {
+    pthread_mutex_lock(&secrets_lock);
+    char *v = secret_of(name);
+    if (v) { assert(strlen(v) < size); strcpy(buf, v); }
+    pthread_mutex_unlock(&secrets_lock);
+    return v ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+void esp_fill_random(void *p, size_t n) { for (size_t i = 0; i < n; i++) ((uint8_t *)p)[i] = rand(); }
+static segap_update_status_t upd;
+static char upd_url[300], upd_sum[65];
+static int upd_fetches;
+void segap_update_status(segap_update_status_t *out) { *out = upd; }
+static esp_err_t fail_next(segap_why_t *why);
+esp_err_t segap_update_fetch(const char *url, const char *version, const char *sum, segap_why_t *why) {
+    esp_err_t e = fail_next(why);
+    if (e != ESP_OK) return e;
+    upd = (segap_update_status_t){ .state = SEGAP_UPDATE_LOADING, .size = 3000000 };
+    strcpy(upd.version, version);
+    strcpy(upd_url, url);
+    strcpy(upd_sum, sum);
+    upd_fetches++;
+    return ESP_OK;
 }
 cJSON *segap_warnings(void) { return warnings ? cJSON_Duplicate(warnings, true) : cJSON_CreateArray(); }
 cJSON *segap_project_telemetry(void) { return project ? cJSON_Duplicate(project, true) : NULL; }
@@ -154,13 +221,46 @@ esp_err_t segap_net_ping(const char *t, const char *u, int count, int ms, segap_
     return fail_next(why);
 }
 size_t segap_usb_boards(segap_usb_board_t *out, size_t max) { assert(bd_n <= max); memcpy(out, bd, bd_n * sizeof *bd); return bd_n; }
-esp_netif_t *segap_usb_netif(const char *serial) { (void)serial; return &netif; }
-esp_err_t esp_netif_get_ip_info(esp_netif_t *n, esp_netif_ip_info_t *out) {
-    (void)n;
-    out->ip.addr = inet_addr("127.0.0.2");
-    out->netmask.addr = inet_addr("255.255.255.0");
+esp_err_t segap_usb_board(const char *serial, segap_usb_board_t *out) {
+    for (size_t i = 0; i < bd_n; i++) if (!strcmp(bd[i].serial, serial)) { *out = bd[i]; return ESP_OK; }
+    return ESP_ERR_NOT_FOUND;
+}
+bool segap_usb_way(esp_ip4_addr_t ip, segap_usb_board_t *out, esp_netif_t **n) {
+    for (size_t i = 0; i < bd_n; i++) if (bd[i].state == SEGAP_BOARD_READY && !((ip.addr ^ bd[i].ip.addr) & inet_addr("255.255.255.0"))) { *out = bd[i]; *n = &netif; return true; }
+    return false;
+}
+// The board's console: what it answers, line by line; what it was asked.
+static atomic_bool held;
+static struct { const char *begins; esp_err_t e; const char *answer; } con[8];
+static char asked[8][400];
+static int asked_n;
+static void (*while_talking)(void);
+esp_err_t segap_usb_console(const char *serial, const char *line, segap_answer_t kind, uint32_t ms, char **answer, segap_why_t *why) {
+    (void)kind;
+    assert(held && !strcmp(serial, "0E5EA100DD60") && ms >= 1000 && ms <= 5000 && asked_n < 8 && strlen(line) < 400);
+    *answer = NULL;
+    int i = asked_n++;
+    strcpy(asked[i], line);
+    if (while_talking) while_talking();
+    if (!con[i].begins || strncmp(line, con[i].begins, strlen(con[i].begins))) { printf("the console was asked %s\n", line); abort(); }
+    if (con[i].e != ESP_OK) return segap_fail(why, con[i].e, "%s", con[i].answer);
+    *answer = strdup(con[i].answer);
     return ESP_OK;
 }
+static int holds, restarts_told;
+esp_err_t segap_usb_hold(const char *serial, segap_why_t *why) {
+    segap_usb_board_t b;
+    if (segap_usb_board(serial, &b) != ESP_OK) return segap_fail(why, ESP_ERR_NOT_FOUND, "This board isn't plugged in");
+    if (b.state == SEGAP_BOARD_BUSY || atomic_exchange(&held, true)) return segap_fail(why, ESP_ERR_INVALID_STATE, "Wait until the board has finished its last change");
+    holds++;
+    return ESP_OK;
+}
+void segap_usb_release(const char *serial, bool restarts) {
+    (void)serial;
+    assert(atomic_exchange(&held, false));      // only one that was held
+    restarts_told += restarts;
+}
+esp_netif_t *segap_usb_netif(const char *serial) { (void)serial; return &netif; }
 cJSON *segap_usb_board_json(const char *serial, segap_board_json_t what, uint32_t *age) {
     (void)serial;
     *age = 2000;
@@ -397,7 +497,7 @@ static void test_enroll(void) {
     const uint8_t pub[][4] = { {100,63,0,1}, {100,128,0,1}, {172,32,0,1}, {8,8,8,8}, {185,40,234,55} };
     for (size_t i = 0; i < sizeof pub / sizeof *pub; i++) assert(enroll_ip_public(pub[i]));
     static const char err[] = "{\"error\":{\"code\":\"forbidden\",\"message\":\"unknown, used or expired enrollment code\"}}";
-    assert(enroll_answer(403, err, strlen(err), &a, text) == ENROLL_REFUSED && has(text, "expired"));
+    assert(enroll_answer(403, err, strlen(err), &a, text) == ENROLL_REFUSED && has(text, "expired") && has(text, "kind Router"));
     assert(enroll_answer(404, "", 0, &a, text) == ENROLL_AGAIN && enroll_answer(429, "x", 1, &a, text) == ENROLL_AGAIN);
     assert(enroll_answer(400, "{\"message\":\"bad\"}", 17, &a, text) == ENROLL_REFUSED && has(text, "bad"));
 }
@@ -522,7 +622,8 @@ static cJSON *call_board(const char *more, esp_err_t *e, segap_why_t *why) {
     cJSON *a = cJSON_Parse(t);
     assert(a);
     why->text[0] = 0;
-    cJSON *o = relay_run(a, 60000, e, why);
+    cJSON *details = NULL, *o = relay_run(a, 60000, e, why, &details);
+    assert(!details);
     cJSON_Delete(a);
     return o;
 }
@@ -559,16 +660,17 @@ static void test_relay_run(void) {
     close(board_listen);
     assert(!call_board("", &e, &why) && e == ESP_ERR_NOT_FOUND && has(why.text, "refused"));
     // who may be called
+    cJSON *no = NULL;
     cJSON *x = cJSON_Parse("{\"target\":{\"ip\":\"192.168.1.1\"},\"path\":\"/api/status\"}");
-    assert(!relay_run(x, 1000, &e, &why) && e == ESP_ERR_NOT_ALLOWED);
+    assert(!relay_run(x, 1000, &e, &why, &no) && e == ESP_ERR_NOT_ALLOWED);
     cJSON_ReplaceItemInObject(cJSON_GetObjectItem(x, "target"), "ip", cJSON_CreateString("127.0.0.2"));
-    assert(!relay_run(x, 1000, &e, &why) && e == ESP_ERR_NOT_ALLOWED);      // this board itself
+    assert(!relay_run(x, 1000, &e, &why, &no) && e == ESP_ERR_NOT_ALLOWED);      // this board itself
     cJSON_Delete(x);
     x = cJSON_Parse("{\"target\":{\"serial\":\"0E5EA1000001\"},\"path\":\"/api/status\"}");
-    assert(!relay_run(x, 1000, &e, &why) && e == ESP_ERR_NOT_FOUND);
+    assert(!relay_run(x, 1000, &e, &why, &no) && e == ESP_ERR_NOT_FOUND);
     cJSON_ReplaceItemInObject(cJSON_GetObjectItem(x, "target"), "serial", cJSON_CreateString("0E5EA100DD60"));
     bd[0].state = SEGAP_BOARD_BUSY;
-    assert(!relay_run(x, 1000, &e, &why) && e == ESP_ERR_NOT_FOUND && has(why.text, "isn't up"));
+    assert(!relay_run(x, 1000, &e, &why, &no) && e == ESP_ERR_NOT_FOUND && has(why.text, "isn't up"));
     cJSON_Delete(x);
     bd_n = 0;
 }
@@ -576,7 +678,7 @@ static void test_relay_run(void) {
 // ---------------------------------------------------------------- requests and sessions
 
 static char *run_op(const char *op, const char *args, op_result_t *out) {
-    char t[2000];
+    static char t[400000];
     snprintf(t, sizeof t, "{\"t\":\"req\",\"id\":\"r-1\",\"op\":\"%s\",\"args\":%s,\"timeoutMs\":200000}", op, args);
     cJSON *m = cJSON_Parse(t);
     assert(m);
@@ -657,7 +759,15 @@ static void test_ops(void) {
     expect("app.none", "{}", "\"code\":\"unknown_op\"");
     expect("ts.authkey", "{}", "\"code\":\"unknown_op\"");
     expect("", "{}", "\"code\":\"unknown_op\"");
-    assert(ops_lane("config.put") == OP_CHANGE && ops_lane("node.http") == OP_RELAY && ops_lane("config.get") == OP_NOW && ops_lane("nope") == OP_NOW && ops_lane("app.x") == OP_CHANGE);
+    static const struct { const char *op, *args; op_lane_t lane; } lanes[] = { { "config.put", "{}", OP_CHANGE }, { "node.http", "{}", OP_RELAY },
+        { "node.http", "{\"bodyBlob\":null}", OP_RELAY }, { "node.http", "{\"bodyBlob\":{}}", OP_UPLOAD }, { "config.get", "{}", OP_NOW }, { "nope", "{}", OP_NOW },
+        { "app.x", "{}", OP_CHANGE }, { "usb.pair", "{}", OP_RELAY }, { "node.blob.put", "{}", OP_NOW }, { "segapd.upgrade", "{}", OP_RELAY }, { "segapd.upgrade.status", "{}", OP_NOW } };
+    for (size_t i = 0; i < sizeof lanes / sizeof *lanes; i++) {
+        request_t r = { .args = cJSON_Parse(lanes[i].args) };
+        strcpy(r.op, lanes[i].op);
+        assert(ops_lane(&r) == lanes[i].lane);
+        cJSON_Delete((cJSON *)r.args);
+    }
     // waited longer than the server does: not run any more
     request_t *r = proto_request(cJSON_Parse("{\"id\":\"r9\",\"op\":\"config.put\",\"args\":{\"config\":{},\"baseRev\":\"rev0\"},\"timeoutMs\":1000}"), 0);
     ops_run(r, 1000, false, &o);
@@ -718,7 +828,7 @@ static void begin(session_t *s) {
     sent_n = welcomes = confirmed = requests = 0;
     line_dead = false;
     the_session = s;
-    char *hello = proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", cfg_rev, clock_ms);
+    char *hello = proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", cfg_rev, clock_ms, 3);
     assert(session_begin(s, &io, hello, cfg_rev, 1000));
     free(hello);
 }
@@ -802,13 +912,20 @@ static void test_noise(void) {
     static const char *const seeds[] = { welcome, "{\"t\":\"req\",\"id\":\"r1\",\"op\":\"config.put\",\"args\":{\"config\":{\"groups\":[]},\"baseRev\":\"rev0\"},\"timeoutMs\":200000}",
         "{\"t\":\"req\",\"id\":\"r2\",\"op\":\"diag.ping\",\"args\":{\"target\":\"1.1.1.1\",\"count\":4,\"timeoutS\":2},\"timeoutMs\":15000}",
         "{\"t\":\"req\",\"id\":\"r3\",\"op\":\"node.http\",\"args\":{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"GET\",\"path\":\"/api/status\",\"query\":{\"watch\":\"1\"}},\"timeoutMs\":15000}",
-        "{\"t\":\"req\",\"id\":\"r4\",\"op\":\"logs.get\",\"args\":{\"kind\":\"usb\",\"lines\":100},\"timeoutMs\":15000}" };
+        "{\"t\":\"req\",\"id\":\"r4\",\"op\":\"logs.get\",\"args\":{\"kind\":\"usb\",\"lines\":100},\"timeoutMs\":15000}",
+        "{\"t\":\"req\",\"id\":\"r5\",\"op\":\"node.confirm.arm\",\"args\":{\"armId\":\"a1\",\"downMs\":15000,\"validMs\":92000,\"confirms\":[{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/config/confirm\",\"headers\":{\"X-HLR-Auth\":\"v1\"}}]},\"timeoutMs\":10000}",
+        "{\"t\":\"req\",\"id\":\"r6\",\"op\":\"node.confirm.cancel\",\"args\":{\"armId\":\"a1\"},\"timeoutMs\":10000}",
+        "{\"t\":\"req\",\"id\":\"r7\",\"op\":\"node.blob.put\",\"args\":{\"blobId\":\"b1\",\"size\":6,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"offset\":0,\"data\":\"QUJD\"},\"timeoutMs\":30000}",
+        "{\"t\":\"req\",\"id\":\"r8\",\"op\":\"usb.pair\",\"args\":{\"serial\":\"0E5EA1000002\",\"adminPass\":\"abcd\",\"setApPass\":false,\"autoUpdate\":null},\"timeoutMs\":60000}",
+        "{\"t\":\"req\",\"id\":\"r9\",\"op\":\"node.http\",\"args\":{\"target\":{\"via\":{\"serial\":\"0E5EA1000002\",\"port\":8080,\"token\":\"0123456789abcdef0123456789abcdef\"},\"ip\":\"10.0.0.1\"},\"path\":\"/api/status\",\"headers\":{\"X-HLR-Auth\":\"v1\"}}}" };
+    enum { SEEDS = sizeof seeds / sizeof *seeds };
     session_t s;
+    one_board();                // arms are taken; the board on the console is another one
     begin(&s);
     in(&s, 0x81, welcome, 1200);
     for (int i = 0; i < 60000; i++) {
         char t[400];
-        strcpy(t, seeds[rand() % 5]);
+        strcpy(t, seeds[rand() % SEEDS]);
         for (int k = rand() % 4; k >= 0; k--) t[rand() % strlen(t)] = rand() % 2 ? "{}[]\",:0-9ex\\"[rand() % 13] : 1 + rand() % 255;
         sent_n = 0;
         int before = requests;
@@ -818,8 +935,889 @@ static void test_noise(void) {
         for (int k = before; k < requests; k++) assert(next_sent(&at, &a) == WS_OP_TEXT && has(a, "\"t\":\"res\"") && ag_utf8_ok(a, strlen(a)));
         assert(at == sent_n);
         if (i % 1000 == 0) default_config();
+        if (i % 100 == 0) { arms_forget(); blob_forget(); }
     }
+    arms_forget();
+    blob_forget();
+    bd_n = 0;
     session_free(&s);
+}
+
+// ---------------------------------------------------------------- tunnels, images, confirms, pairing, releases, kept reports
+
+#define TOKEN "0123456789abcdef0123456789abcdef"
+#define SIGNED "\"headers\":{\"X-HLR-Auth\":\"v1 kid=a nonce=b sig=c\"}"
+
+static void one_board(void) {
+    bd_n = 1;
+    bd[0] = (segap_usb_board_t){ .serial = "0E5EA100DD60", .link_id = "u1", .mode = "lan", .state = SEGAP_BOARD_READY, .up = true,
+        .ip.addr = inet_addr("127.0.0.1"), .own_ip.addr = inet_addr("127.0.0.2") };
+}
+
+static int listen_here(int *port) {
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof a;
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    assert(!bind(l, (struct sockaddr *)&a, sizeof a) && !listen(l, 4));
+    getsockname(l, (struct sockaddr *)&a, &len);
+    *port = ntohs(a.sin_port);
+    return l;
+}
+
+// A unit that takes one connection: a tunnel's line first (when hello is set), then a request whose body it hashes.
+static struct {
+    int listen, port;
+    const char *hello, *answer;     // hello "silence": no answer line
+    bool early;                     // answers after the head and closes: it doesn't want the body
+    char line[200], head[2048], sum[65];
+    size_t body_n;
+} unit;
+
+static void read_until(int fd, char *to, size_t size, const char *end) {
+    size_t n = 0;
+    memset(to, 0, size);
+    while (n < size - 1 && !has(to, end) && recv(fd, to + n, 1, 0) == 1) n++;
+}
+
+static void *unit_thread(void *arg) {
+    (void)arg;
+    int fd = accept(unit.listen, NULL, NULL);
+    static uint8_t buf[65536];
+    if (unit.hello) {
+        read_until(fd, unit.line, sizeof unit.line, "\n");
+        if (!strcmp(unit.hello, "silence")) recv(fd, buf, 1, 0);
+        else send(fd, unit.hello, strlen(unit.hello), MSG_NOSIGNAL);
+        if (strcmp(unit.hello, "HLRT1 OK\r\n")) { close(fd); return NULL; }
+    }
+    read_until(fd, unit.head, sizeof unit.head, "\r\n\r\n");
+    char *len = strstr(unit.head, "Content-Length: ");
+    size_t want = len && !unit.early ? strtoul(len + 16, NULL, 10) : 0;
+    ag_sha256_t s;
+    ag_sha256_begin(&s);
+    unit.body_n = 0;
+    while (unit.body_n < want) {
+        ssize_t k = recv(fd, buf, sizeof buf, 0);
+        if (k <= 0) break;
+        ag_sha256_add(&s, buf, k);
+        unit.body_n += k;
+    }
+    ag_sha256_end(&s, unit.sum);
+    if (!strcmp(unit.answer, "silence")) recv(fd, buf, 1, 0);
+    else send(fd, unit.answer, strlen(unit.answer), MSG_NOSIGNAL);
+    if (unit.early) { shutdown(fd, SHUT_WR); usleep(200000); }
+    close(fd);
+    return NULL;
+}
+
+static cJSON *call_unit(const char *args, esp_err_t *e, segap_why_t *why, cJSON **details) {
+    pthread_t th;
+    cJSON *a = cJSON_Parse(args);
+    assert(a);
+    *details = NULL;
+    why->text[0] = 0;
+    pthread_create(&th, NULL, unit_thread, NULL);
+    cJSON *o = relay_run(a, 60000, e, why, details);
+    pthread_join(th, NULL);
+    cJSON_Delete(a);
+    return o;
+}
+
+static const char ota_ok[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-HLR-RSig: s\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+
+static void test_small(void) {
+    char hex[65], t[13];
+    ag_sha256_t s;
+    ag_sha256_begin(&s);
+    ag_sha256_end(&s, hex);
+    assert(!strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    ag_sha256_begin(&s);
+    ag_sha256_add(&s, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56);
+    ag_sha256_end(&s, hex);
+    assert(!strcmp(hex, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    ag_sha256_begin(&s);
+    for (int i = 0, n; i < 1000000; i += n) {           // a million "a" in odd pieces
+        static char a[131];
+        memset(a, 'a', sizeof a);
+        n = i + 131 > 1000000 ? 1000000 - i : 131;
+        ag_sha256_add(&s, a, n);
+    }
+    ag_sha256_end(&s, hex);
+    assert(!strcmp(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    for (int n = 0; n < 200; n++) {
+        uint8_t in[200], back[200];
+        char b[300];
+        esp_fill_random(in, sizeof in);
+        ag_b64_encode(in, n, b);
+        assert(ag_b64_size(b) == n);
+        ag_b64_decode(b, back);
+        assert(!memcmp(in, back, n));
+    }
+    static const char *const bad[] = { "A", "AB", "ABC", "AB=C", "====", "A===", "AB==AB==", "AB*D", "ABC\n", "AB==\n", "Af==", "ABf=", "AB-_" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(ag_b64_size(bad[i]) < 0);
+    assert(ag_serial_ok("0e:5e-a1 00dd60", t) && !strcmp(t, "0E5EA100DD60") && !ag_serial_ok("0E5EA100DD6", t) && !ag_serial_ok("0E5EA100DD600", t) && !ag_serial_ok("0G5EA100DD60", t));
+    assert(ag_id_ok("a.b_c:d-1", 9, "._:-") && !ag_id_ok("a.b_c:d-1", 8, "._:-") && !ag_id_ok("", 8, "") && !ag_id_ok("a b", 8, "._") && !ag_id_ok("a\"b", 8, "._"));
+}
+
+static void test_tunnel(void) {
+    esp_err_t e;
+    segap_why_t why;
+    cJSON *d;
+    char args[600], code[17];
+    unit.listen = listen_here(&unit.port);
+    one_board();
+    snprintf(args, sizeof args, "{\"target\":{\"via\":{\"serial\":\"0E5EA100DD60\",\"port\":%d,\"token\":\"" TOKEN "\"},\"ip\":\"192.168.150.7\",\"port\":80},"
+        "\"method\":\"POST\",\"path\":\"/api/config\",\"query\":{\"b\":\"2\",\"a\":\"1\"},\"body\":\"{}\"," SIGNED ",\"timeoutMs\":1500}", unit.port);
+    unit.hello = "HLRT1 OK\r\n";
+    unit.answer = ota_ok;
+    cJSON *o = call_unit(args, &e, &why, &d);
+    assert(o && !d && cJSON_GetObjectItem(o, "status")->valueint == 200 && !strcmp(ag_json_str(cJSON_GetObjectItem(o, "headers"), "X-HLR-RSig"), "s"));
+    assert(!strcmp(unit.line, "HLRT1 " TOKEN " 192.168.150.7 80\r\n") && unit.body_n == 2);
+    assert(has(unit.head, "POST /api/config?a=1&b=2 HTTP/1.1\r\nHost: 192.168.150.7\r\n") && has(unit.head, "X-HLR-Auth: v1 kid=a") && !has(unit.head, "Authorization") && !has(unit.head, TOKEN));
+    cJSON_Delete(o);
+    static const struct { const char *hello, *code, *text; } no[] = { { "HLRT1 ERR token no tunnel lease for this address (expired?)\r\n", "token", "no tunnel lease" },
+        { "HLRT1 ERR busy this lease has 4 connections open\n", "busy", "4 connections" }, { "HLRT1 ERR connect\r\n", "connect", "refused (connect)" },
+        { "HLRT1 ERR dest " TOKEN " \x01no\r\n", "dest", "******** no" }, { "HLRT1 ERR B@D x\r\n", "via", "isn't a tunnel's" }, { "HTTP/1.1 400 Bad\r\n", "via", "isn't a tunnel's" },
+        { "", "via", "doesn't answer" }, { "HLRT1 OK", "via", "doesn't answer" }, { "silence", "via", "doesn't answer" } };
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) {
+        unit.hello = no[i].hello;
+        assert(!call_unit(args, &e, &why, &d) && e == ESP_ERR_NOT_FOUND && !strcmp(ag_json_str(d, "tunnel"), no[i].code));
+        if (!has(why.text, no[i].text) || has(why.text, TOKEN)) { printf("%s\n", why.text); abort(); }
+        cJSON_Delete(d);
+    }
+    unit.hello = "HLRT1 OK\r\n";            // through, but the destination says nothing: a plain timeout
+    unit.answer = "silence";
+    assert(!call_unit(args, &e, &why, &d) && e == ESP_ERR_TIMEOUT && !d);
+    close(unit.listen);
+    cJSON *a = cJSON_Parse(args);
+    assert(!relay_run(a, 5000, &e, &why, &d) && e == ESP_ERR_NOT_FOUND && !strcmp(ag_json_str(d, "tunnel"), "via"));     // nobody listens
+    cJSON_Delete(d);
+    bd[0].state = SEGAP_BOARD_BUSY;
+    d = NULL;
+    assert(!relay_run(a, 5000, &e, &why, &d) && e == ESP_ERR_NOT_FOUND && !strcmp(ag_json_str(d, "tunnel"), "via"));
+    cJSON_Delete(d);
+    cJSON_Delete(a);
+    assert(relay_tunnel_answer("HLRT1 OK", TOKEN, code, &why) && !relay_tunnel_answer("HLRT1 ERR ", TOKEN, code, &why) && !relay_tunnel_answer("HLRT1 ERR waytoolongacodeforthis x", TOKEN, code, &why));
+#define VIA(serial, port, token) "\"via\":{\"serial\":\"" serial "\",\"port\":" port ",\"token\":\"" token "\"}"
+#define GOOD_VIA VIA("0E5EA100DD60", "8080", TOKEN)
+    static const char *const bad[] = { "{\"target\":{" VIA("12", "8080", TOKEN) ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED "}", "{\"target\":{" VIA("0E5EA100DD60", "0", TOKEN) ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED "}",
+        "{\"target\":{" VIA("0E5EA100DD60", "\"1\"", TOKEN) ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED "}", "{\"target\":{" VIA("0E5EA100DD60", "80", "0123") ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED "}",
+        "{\"target\":{" VIA("0E5EA100DD60", "80", "0123456789ABCDEF0123456789ABCDEF") ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED "}", "{\"target\":{" GOOD_VIA ",\"ip\":\"8.8.8.8\"},\"path\":\"/api/x\"," SIGNED "}",
+        "{\"target\":{" GOOD_VIA ",\"ip\":\"172.32.0.1\"},\"path\":\"/api/x\"," SIGNED "}", "{\"target\":{" GOOD_VIA "},\"path\":\"/api/x\"," SIGNED "}", "{\"target\":{" GOOD_VIA ",\"ip\":\"10.0.0.1\",\"port\":8080},\"path\":\"/api/x\"," SIGNED "}",
+        "{\"target\":{" GOOD_VIA ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"}", "{\"target\":{" GOOD_VIA ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\",\"auth\":{\"user\":\"a\",\"pass\":\"b\"}}",
+        "{\"target\":{" GOOD_VIA ",\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED ",\"auth\":{\"user\":\"a\",\"pass\":\"b\"}}", "{\"target\":{\"via\":7,\"ip\":\"10.0.0.1\"},\"path\":\"/api/x\"," SIGNED "}" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        relay_request_t r;
+        a = cJSON_Parse(bad[i]);
+        why.text[0] = 0;
+        if (!a || relay_build(a, &r, &why) != ESP_ERR_INVALID_ARG || !why.text[0] || has(why.text, "0123")) { printf("%s: %s\n", bad[i], why.text); abort(); }
+        cJSON_Delete(a);
+    }
+    bd_n = 0;
+}
+
+// node.blob.put with n bytes of `image` from `offset`.
+static cJSON *put_piece(const char *id, const uint8_t *image, size_t size, const char *sum, size_t offset, size_t n, int64_t now, esp_err_t *e, cJSON **details) {
+    segap_why_t why = { "" };
+    char *b = malloc(n * 2 + 8);
+    ag_b64_encode(image + offset, n, b);
+    cJSON *a = cJSON_CreateObject();
+    cJSON_AddStringToObject(a, "blobId", id);
+    cJSON_AddNumberToObject(a, "size", size);
+    cJSON_AddStringToObject(a, "sha256", sum);
+    cJSON_AddNumberToObject(a, "offset", offset);
+    cJSON_AddStringToObject(a, "data", b);
+    *e = ESP_OK;
+    *details = NULL;
+    cJSON *o = blob_put(a, now, e, &why, details);
+    assert(!o == (*e != ESP_OK) && !o == !!why.text[0]);
+    cJSON_Delete(a);
+    free(b);
+    return o;
+}
+static int number(const cJSON *o, const char *key) { const cJSON *v = cJSON_GetObjectItem(o, key); return cJSON_IsNumber(v) ? v->valueint : -1; }
+static bool expect_put(const uint8_t *image, const char *id, size_t size, const char *sum, size_t offset, size_t n, esp_err_t want, int received) {
+    esp_err_t e;
+    cJSON *d, *o = put_piece(id, image, size, sum, offset, n, 1000, &e, &d);
+    bool ok = e == want && number(o ? o : d, "received") == received;
+    if (!ok) printf("put %s at %zu: %d, received %d\n", id, offset, e, number(o ? o : d, "received"));
+    cJSON_Delete(o);
+    cJSON_Delete(d);
+    return ok;
+}
+static bool dropped(const char *id) {
+    esp_err_t e = ESP_OK;
+    segap_why_t why;
+    cJSON *a = cJSON_CreateObject();
+    cJSON_AddStringToObject(a, "blobId", id);
+    cJSON *o = blob_drop(a, &e, &why);
+    bool yes = cJSON_IsTrue(cJSON_GetObjectItem(o, "dropped"));
+    cJSON_Delete(a);
+    cJSON_Delete(o);
+    return yes;
+}
+static uint8_t *make_image(size_t size, char sum[65]) {
+    uint8_t *image = calloc(1, size + 16);
+    esp_fill_random(image, size);
+    ag_sha256_t s;
+    ag_sha256_begin(&s);
+    ag_sha256_add(&s, image, size);
+    ag_sha256_end(&s, sum);
+    return image;
+}
+
+static void test_blob(void) {
+    enum { SIZE = 700001, P = BLOB_PIECE_MAX };
+    char sum[65], other[65], args[900];
+    uint8_t *im = make_image(SIZE, sum);
+    esp_err_t e;
+    segap_why_t why;
+    cJSON *d;
+    memset(other, 'a', 64);
+    other[64] = 0;
+    assert(expect_put(im, "b1", SIZE, sum, 5, 100, ESP_ERR_INVALID_ARG, 0) && !dropped("b1"));       // has to start at 0
+    assert(expect_put(im, "b1", SIZE, sum, 0, P, ESP_OK, P));
+    assert(expect_put(im, "b1", SIZE, sum, 0, P, ESP_ERR_INVALID_ARG, P));          // the same piece again
+    assert(expect_put(im, "b1", SIZE, sum, P + 1, 9, ESP_ERR_INVALID_ARG, P));
+    assert(expect_put(im, "b1", SIZE, other, P, 9, ESP_ERR_INVALID_ARG, P) && expect_put(im, "b1", SIZE - 1, sum, P, 9, ESP_ERR_INVALID_ARG, P));
+    assert(expect_put(im, "b1", SIZE, sum, P, 0, ESP_ERR_INVALID_ARG, P));          // no data
+    snprintf(args, sizeof args, "{\"target\":{\"ip\":\"127.0.0.1\",\"port\":80},\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"firmware\",\"filename\":\"rc32.bin\"}}");
+    cJSON *a = cJSON_Parse(args);
+    relay_request_t r;
+    assert(relay_build(a, &r, &why) == ESP_ERR_INVALID_ARG && has(why.text, "complete"));
+    for (size_t at = P; at < SIZE; at += P) assert(expect_put(im, "b1", SIZE, sum, at, SIZE - at < P ? SIZE - at : P, ESP_OK, at + P < SIZE ? at + P : SIZE));
+    assert(expect_put(im, "b1", SIZE, sum, SIZE, 4, ESP_ERR_INVALID_ARG, SIZE));    // complete
+    // the third one, no room, a wrong sum
+    assert(expect_put(im, "b2", 100, sum, 0, 50, ESP_OK, 50) && expect_put(im, "b3", 100, sum, 0, 50, ESP_ERR_INVALID_STATE, -1) && dropped("b2") && !dropped("b2"));
+    ag_pc_psram = 3u << 20;
+    assert(expect_put(im, "b3", 100, sum, 0, 50, ESP_ERR_NO_MEM, -1));
+    ag_pc_psram = 32u << 20;
+    assert(expect_put(im, "b3", 100, sum, 0, 101, ESP_ERR_INVALID_ARG, 0) && !dropped("b3"));
+    assert(expect_put(im, "b3", 100, sum, 0, 100, ESP_ERR_INVALID_ARG, -1) && !dropped("b3"));
+    // the upload
+    assert(relay_build(a, &r, &why) == ESP_OK && r.timeout_ms == 10000 && r.is_signed && !r.may_login && has(r.text, "X-HLR-Auth: v1") && !has(r.text, "application/json"));
+    assert(has(r.text, "Content-Disposition: form-data; name=\"firmware\"; filename=\"rc32.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"));
+    size_t form = strlen(strstr(r.text, "\r\n\r\n") + 4), whole = form + SIZE + strlen(r.tail);
+    snprintf(args, sizeof args, "Content-Length: %zu\r\n", whole);
+    assert(has(r.text, args));
+    ag_sha256_t s;
+    char want[65];
+    ag_sha256_begin(&s);
+    ag_sha256_add(&s, strstr(r.text, "\r\n\r\n") + 4, form);
+    ag_sha256_add(&s, im, SIZE);
+    ag_sha256_add(&s, r.tail, strlen(r.tail));
+    ag_sha256_end(&s, want);
+    assert(dropped("b1"));                          // while it is in use: it stays for the call
+    size_t size;
+    const char *x;
+    assert(!memcmp(blob_data(r.blob, &size, &x), im, SIZE) && size == SIZE);
+    relay_free(&r);
+    assert(relay_build(a, &r, &why) == ESP_ERR_INVALID_ARG && has(why.text, "doesn't hold"));
+    cJSON_Delete(a);
+    for (size_t at = 0; at < SIZE; at += P) assert(expect_put(im, "b1", SIZE, sum, at, SIZE - at < P ? SIZE - at : P, ESP_OK, at + P < SIZE ? at + P : SIZE));
+    one_board();
+    unit.listen = listen_here(&unit.port);
+    for (int round = 0; round < 3; round++) {       // directly, through a tunnel, refused after the head
+        unit.hello = round == 1 ? "HLRT1 OK\r\n" : NULL;
+        unit.early = round == 2;
+        unit.answer = round == 2 ? "HTTP/1.1 413 Too Large\r\nContent-Length: 2\r\n\r\n{}" : ota_ok;
+        char target[300];
+        if (round == 1) snprintf(target, sizeof target, "\"via\":{\"serial\":\"0E5EA100DD60\",\"port\":%d,\"token\":\"" TOKEN "\"},\"ip\":\"192.168.150.7\"", unit.port);
+        else snprintf(target, sizeof target, "\"ip\":\"127.0.0.1\",\"port\":%d", unit.port);
+        snprintf(args, sizeof args, "{\"target\":{%s},\"method\":\"POST\",\"path\":\"/api/ota\",\"query\":{\"size\":\"700001\",\"sha256\":\"%s\"}," SIGNED ","
+            "\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"firmware\",\"filename\":\"rc32.bin\"},\"timeoutMs\":300000}", target, sum);
+        cJSON *o = call_unit(args, &e, &why, &d);
+        assert(o && number(o, "status") == (round == 2 ? 413 : 200));
+        if (round < 2) assert(unit.body_n == whole && !strcmp(unit.sum, want) && has(unit.head, "POST /api/ota?sha256="));
+        cJSON_Delete(o);
+    }
+    unit.early = false;
+    close(unit.listen);
+    static const char *const bad[] = { "\"method\":\"POST\",\"path\":\"/api/ota\",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\",\"filename\":\"a.bin\"}", "\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\",\"filename\":\"a.bin\"}",
+        "\"method\":\"POST\",\"path\":\"/api/config\"," SIGNED ",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\",\"filename\":\"a.bin\"}", "\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\\\"\",\"filename\":\"a.bin\"}",
+        "\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\",\"filename\":\"a\\r\\nb\"}", "\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\"}",
+        "\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":{\"field\":\"f\",\"filename\":\"a\"}", "\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"body\":\"\",\"bodyBlob\":{\"blobId\":\"b1\",\"field\":\"f\",\"filename\":\"a.bin\"}",
+        "\"method\":\"POST\",\"path\":\"/api/ota\"," SIGNED ",\"bodyBlob\":\"b1\"" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        snprintf(args, sizeof args, "{\"target\":{\"serial\":\"0E5EA100DD60\"},%s}", bad[i]);
+        a = cJSON_Parse(args);
+        assert(a && relay_build(a, &r, &why) == ESP_ERR_INVALID_ARG && !r.blob);
+        cJSON_Delete(a);
+    }
+    // forgotten after 15 minutes without use
+    blob_sweep(1000);
+    blob_sweep(1000 + BLOB_IDLE_MS - 1);
+    assert(expect_put(im, "b1", SIZE, sum, SIZE, 4, ESP_ERR_INVALID_ARG, SIZE));    // still there (and used now, at 1000)
+    blob_sweep(1000 + BLOB_IDLE_MS);
+    assert(!dropped("b1"));
+    assert(expect_put(im, "b4", 100, sum, 0, 50, ESP_OK, 50));
+    blob_forget();
+    assert(!dropped("b4"));
+    static const char *const junk[] = { "{}", "{\"blobId\":\"a b\"}", "{\"blobId\":7,\"size\":1}", "{\"blobId\":\"b\",\"size\":0}", "{\"blobId\":\"b\",\"size\":8388609}", "{\"blobId\":\"b\",\"size\":1.5}",
+        "{\"blobId\":\"b\",\"size\":3,\"sha256\":\"AA\",\"offset\":0,\"data\":\"QUJD\"}", "{\"blobId\":\"b\",\"size\":3,\"sha256\":\"%s\",\"offset\":-1,\"data\":\"QUJD\"}", "{\"blobId\":\"b\",\"size\":3,\"sha256\":\"%s\",\"data\":\"QUJD\"}",
+        "{\"blobId\":\"b\",\"size\":3,\"sha256\":\"%s\",\"offset\":0,\"data\":\"QUJ\"}", "{\"blobId\":\"b\",\"size\":3,\"sha256\":\"%s\",\"offset\":0,\"data\":5}", "{\"blobId\":\"b\",\"size\":3,\"sha256\":\"%s\",\"offset\":0}" };
+    for (size_t i = 0; i < sizeof junk / sizeof *junk; i++) {
+        snprintf(args, sizeof args, junk[i], sum);
+        a = cJSON_Parse(args);
+        e = ESP_OK;
+        d = NULL;
+        assert(a && !blob_put(a, 1, &e, &why, &d) && e == ESP_ERR_INVALID_ARG && !d);
+        cJSON_Delete(a);
+    }
+    uint8_t *big = calloc(1, P + 1);
+    assert(expect_put(big, "b5", SIZE, sum, 0, P + 1, ESP_ERR_INVALID_ARG, -1) && !dropped("b5"));
+    free(big);
+    free(im);
+    bd_n = 0;
+}
+
+static int64_t arm_clock;
+static int64_t arm_now(void) { return arm_clock; }
+static cJSON *arm(const char *id, int port, int n, int valid, esp_err_t *e, segap_why_t *why) {
+    char t[400];
+    cJSON *a = cJSON_CreateObject(), *list;
+    cJSON_AddStringToObject(a, "armId", id);
+    cJSON_AddNumberToObject(a, "downMs", 15000);
+    cJSON_AddNumberToObject(a, "validMs", valid);
+    list = cJSON_AddArrayToObject(a, "confirms");
+    for (int i = 0; i < n; i++) {
+        snprintf(t, sizeof t, "{\"target\":{\"ip\":\"127.0.0.1\",\"port\":%d},\"method\":\"POST\",\"path\":\"/api/config/confirm\",\"query\":{\"rev\":\"%d\"},\"contentType\":\"application/json\","
+            "\"body\":\"\"," SIGNED ",\"timeoutMs\":1000}", port, i);
+        cJSON_AddItemToArray(list, cJSON_Parse(t));
+    }
+    *e = ESP_OK;
+    why->text[0] = 0;
+    cJSON *o = arms_arm(a, arm_clock, e, why);
+    cJSON_Delete(a);
+    return o;
+}
+static void arm_ok(const char *id, int port, int n, int valid) {
+    esp_err_t e;
+    segap_why_t why;
+    cJSON *o = arm(id, port, n, valid, &e, &why);
+    if (!o) { puts(why.text); abort(); }
+    assert(number(o, "armed") == n && !strcmp(ag_json_str(o, "armId"), id));
+    cJSON_Delete(o);
+}
+// 1 cancelled, else -1 (unknown) or 100 + how many were sent
+static int cancel(const char *id) {
+    esp_err_t e = ESP_OK;
+    segap_why_t why;
+    cJSON *a = cJSON_CreateObject();
+    cJSON_AddStringToObject(a, "armId", id);
+    cJSON *o = arms_cancel(a, arm_clock, &e, &why);
+    int r = cJSON_IsTrue(cJSON_GetObjectItem(o, "cancelled")) ? 1 : cJSON_IsNull(cJSON_GetObjectItem(o, "delivered")) ? -1 : 100 + number(o, "delivered");
+    cJSON_Delete(a);
+    cJSON_Delete(o);
+    return r;
+}
+static cJSON *arm_event(void) {     // the data of the next event
+    char *t = arms_event();
+    cJSON *o = t ? cJSON_Parse(t) : NULL, *d = cJSON_DetachItemFromObject(o, "data");
+    assert(!t || (!strcmp(ag_json_str(o, "kind"), "node.confirm.delivered") && !has(t, "sig=")));
+    cJSON_Delete(o);
+    free(t);
+    return d;
+}
+
+static void test_arms(void) {
+    esp_err_t e;
+    segap_why_t why;
+    pthread_t th;
+    one_board();
+    arm_clock = 1000000;
+    board_listen = listen_here(&board_port);
+    static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-HLR-RSig: s\r\nX-HLR-Next: n\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+    const char *list[] = { ok, ok, "HTTP/1.1 409 No\r\nContent-Length: 0\r\n\r\n", "silence", NULL };
+    memset(board_seen, 0, sizeof board_seen);
+    memcpy(board_answers, list, sizeof list);
+    pthread_create(&th, NULL, board_thread, NULL);
+    assert(!arms_ping_ms() && !arms_silent(arm_clock));
+    arm_ok("one", board_port, 2, 92000);
+    assert(arms_ping_ms() == 5000);
+    arm_clock += 14999;
+    assert(!arms_silent(arm_clock));
+    arms_heard(arm_clock);                          // a sign of life: all of it again
+    arm_clock += 14999;
+    assert(!arms_silent(arm_clock));
+    arm_clock += 1;
+    assert(arms_silent(arm_clock));
+    arms_heard(arm_clock);                          // too late to stop it
+    arms_deliver(arm_now);
+    assert(has(board_seen[0], "POST /api/config/confirm?rev=0 HTTP/1.1\r\n") && has(board_seen[0], "X-HLR-Auth: v1 kid=a nonce=b sig=c\r\n") && has(board_seen[0], "Content-Type: application/json\r\nContent-Length: 0\r\n") &&
+        !has(board_seen[0], "Authorization") && has(board_seen[1], "rev=1"));
+    assert(cancel("one") == 102 && cancel("two") == -1 && !arms_ping_ms() && !arms_silent(arm_clock));
+    cJSON *d = arm_event(), *r = cJSON_GetObjectItem(d, "results");
+    assert(!strcmp(ag_json_str(d, "armId"), "one") && !strcmp(ag_json_str(d, "reason"), "silent") && cJSON_GetArraySize(r) == 2 && number(r->child->next, "index") == 1 && number(r->child, "status") == 200 &&
+        !strcmp(ag_json_str(r->child, "body"), "{\"ok\":true}") && !strcmp(ag_json_str(cJSON_GetObjectItem(r->child, "headers"), "X-HLR-Next"), "n"));
+    cJSON_Delete(d);
+    assert(!arm_event());
+    arm_ok("two", board_port, 3, 92000);            // the first is refused: the others are not sent
+    arm_clock += 5;
+    arm_ok("three", board_port, 2, 92000);          // no answer
+    arm_clock += 15000;
+    assert(arms_silent(arm_clock));
+    arms_deliver(arm_now);
+    pthread_join(th, NULL);
+    d = arm_event();
+    assert(!strcmp(ag_json_str(d, "armId"), "two") && cJSON_GetArraySize(cJSON_GetObjectItem(d, "results")) == 1 && cancel("two") == 101);
+    cJSON_Delete(d);
+    char *t = arms_event();
+    assert(has(t, "\"armId\":\"three\"") && has(t, "{\"index\":0,\"status\":null,\"error\":{\"code\":\"timeout\",\"message\":\"") && !has(t, "\"index\":1"));
+    arms_event_back(t);                             // it could not be sent
+    t = arms_event();
+    assert(has(t, "\"armId\":\"three\"") && !arms_event());
+    free(t);
+    close(board_listen);
+    // over before the silence is long enough; replaced; cancelled; too many
+    arm_ok("four", board_port, 1, 10000);
+    arm_clock += 10000;
+    assert(cancel("four") == -1);
+    arm_ok("four", board_port, 1, 10000);
+    arm_clock += 15000;
+    assert(!arms_silent(arm_clock) && !arms_ping_ms() && !arms_event());
+    for (int i = 0; i < ARMS; i++) { char id[3] = { 'x', '0' + i, 0 }; arm_ok(id, board_port, 1, 92000); }
+    assert(!arm("ninth", board_port, 1, 92000, &e, &why) && e == ESP_ERR_INVALID_STATE);
+    arm_ok("x3", board_port, ARM_CONFIRMS, 92000);
+    assert(cancel("x3") == 1 && cancel("x3") == -1);
+    arms_forget();
+    arm_clock += 15000;
+    assert(!arms_silent(arm_clock) && cancel("x0") == -1);
+    // ten deliveries while the server is away: the newest eight are told
+    for (int i = 0; i < 10; i++) {
+        char id[3] = { 'y', '0' + i, 0 };
+        arm_ok(id, board_port, 1, 92000);           // nobody listens there any more
+        arm_clock += 15000;
+        assert(arms_silent(arm_clock));
+        arms_deliver(arm_now);
+    }
+    for (int i = 2; i < 10; i++) { d = arm_event(); assert(ag_json_str(d, "armId")[1] == '0' + i && has(ag_json_str(cJSON_GetObjectItem(cJSON_GetObjectItem(d, "results")->child, "error"), "code"), "unavailable")); cJSON_Delete(d); }
+    assert(!arms_event());
+    // one bad entry, and nothing is armed
+    static const char *const bad[] = { "7", "{}", "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"GET\",\"path\":\"/api/config/confirm\"," SIGNED "}", "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/config\"," SIGNED "}",
+        "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/config/confirm\"}", "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/config/confirm\"," SIGNED ",\"body\":\"x\"}",
+        "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/config/confirm\"," SIGNED ",\"dangerous\":false}", "{\"target\":{\"serial\":\"0E5EA1000001\"},\"method\":\"POST\",\"path\":\"/api/fwup/confirm\"," SIGNED "}",
+        "{\"target\":{\"ip\":\"192.168.9.9\"},\"method\":\"POST\",\"path\":\"/api/fwup/confirm\"," SIGNED "}", "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/config/confirm\"," SIGNED ",\"auth\":{\"user\":\"a\",\"pass\":\"b\"}}" };
+    static const char good[] = "{\"target\":{\"serial\":\"0E5EA100DD60\"},\"method\":\"POST\",\"path\":\"/api/fwup/confirm\"," SIGNED ",\"auth\":null}";
+    char args[900];
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        snprintf(args, sizeof args, "{\"armId\":\"z\",\"downMs\":15000,\"validMs\":92000,\"confirms\":[%s,%s]}", good, bad[i]);
+        cJSON *a = cJSON_Parse(args);
+        e = ESP_OK;
+        assert(a && !arms_arm(a, arm_clock, &e, &why) && e == ESP_ERR_INVALID_ARG && has(why.text, "confirms[1]: ") && !has(why.text, "sig=") && cancel("z") == -1);
+        cJSON_Delete(a);
+    }
+    static const char *const junk[] = { "{}", "{\"armId\":\"z\",\"downMs\":999,\"validMs\":92000,\"confirms\":[]}", "{\"armId\":\"z\",\"downMs\":15000,\"validMs\":120001,\"confirms\":[]}", "{\"armId\":\"z\",\"downMs\":15000,\"validMs\":92000,\"confirms\":[]}",
+        "{\"armId\":\"z\",\"downMs\":15000,\"validMs\":92000,\"confirms\":{\"a\":1}}", "{\"armId\":\"z z\",\"downMs\":15000,\"validMs\":92000,\"confirms\":[1]}" };
+    for (size_t i = 0; i < sizeof junk / sizeof *junk; i++) {
+        cJSON *a = cJSON_Parse(junk[i]);
+        e = ESP_OK;
+        assert(a && !arms_arm(a, arm_clock, &e, &why) && e == ESP_ERR_INVALID_ARG);
+        cJSON_Delete(a);
+    }
+    bd_n = 0;
+}
+
+#define KEY "1cef34fc577dad9f1cef34fc577dad9f1cef34fc577dad9f1cef34fc577dad9f"
+#define PAIR_OK "{\"ok\":true,\"pub\":\"" KEY "\",\"kid\":\"1cef34fc577dad9f\",\"fm\":\"0E5EA100DD60\",\"proof\":\"" KEY "\",\"more\":1}"
+#define STATUS(caps) "{\"sys\":{\"fw\":\"1.9.0\",\"board\":\"rc32\",\"caps\":" caps "},\"usb\":{\"mode\":\"lan\"}}"
+#define CONFIG "{\"sys\":{\"admin_user\":\"boss\"}}"
+
+static void say_on_console(const char *status, const char *config, const char *pair, const char *set) {
+    int n = 0;
+    asked_n = 0;
+    memset(con, 0, sizeof con);
+#define ADD(b, a) do { con[n].begins = b; con[n].answer = (a) + (*(a) == '!' || *(a) == '?'); con[n++].e = *(a) == '!' ? ESP_FAIL : *(a) == '?' ? ESP_ERR_TIMEOUT : ESP_OK; } while (0)
+    ADD("status", status);              // "!..." = refused, "?..." = no answer
+    if (config) ADD("config", config);
+    if (pair) ADD("mgmt pair " KEY, pair);
+    if (set) ADD("config set {", set);
+}
+
+static void test_pair(void) {
+    one_board();
+    say_on_console(STATUS("{\"mgmt\":{},\"wifi\":true}"), CONFIG, PAIR_OK, "saved, rebooting");
+    expect("usb.pair", "{\"serial\":\"0e:5e:a1:00:dd:60\",\"serverPub\":\"" KEY "\",\"adminPass\":\"N3wAdm1n\",\"apPass\":\"N3wApPass\"}",
+        "\"data\":{\"serial\":\"0E5EA100DD60\",\"fw\":\"1.9.0\",\"board\":\"rc32\",\"mgmt\":true,\"pair\":" PAIR_OK ",\"pairSkipped\":null,\"config\":{\"keys\":[\"sys.auto_update\",\"sys.admin_pass\",\"wifi.ap_pass\"],"
+        "\"applied\":true,\"reboot\":true,\"error\":null},\"login\":{\"user\":\"boss\",\"pass\":\"N3wAdm1n\"},\"apPass\":\"N3wApPass\",\"apSkipped\":null}");
+    assert(!strcmp(asked[3], "config set {\"sys\":{\"auto_update\":true,\"admin_pass\":\"N3wAdm1n\"},\"wifi\":{\"ap_pass\":\"N3wApPass\"}}"));
+    assert(!strcmp(login.user, "boss") && !strcmp(login.pass, "N3wAdm1n") && !secret_of("p.0E5EA100DD60"));
+    assert(holds == 1 && restarts_told == 1 && !held);     // held for all of it; it restarts now
+    // random passwords, no Wi-Fi, no key, applied without a restart, the user from the stored login
+    say_on_console(STATUS("{\"wifi\":false}"), "{}", NULL, "saved, applied");
+    op_result_t o;
+    char *t = run_op("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":null,\"autoUpdate\":false}", &o);
+    assert(has(t, "\"mgmt\":false,\"pair\":null,\"pairSkipped\":\"no_server_pub\"") && has(t, "\"keys\":[\"sys.auto_update\",\"sys.admin_pass\"],\"applied\":true,\"reboot\":false") && has(t, "\"apPass\":null,\"apSkipped\":\"no_wifi\""));
+    assert(has(asked[2], "\"auto_update\":false") && !strcmp(login.user, "boss") && strlen(login.pass) == 16 && strspn(login.pass, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789") == 16 && has(t, login.pass));
+    free(t);
+    assert(holds == 2 && restarts_told == 1 && !held);
+    // nothing to set
+    say_on_console(STATUS("{}"), CONFIG, NULL, NULL);
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\",\"setAdminPass\":false,\"setApPass\":false,\"autoUpdate\":null}",
+        "\"pairSkipped\":\"unsupported\",\"config\":{\"keys\":[],\"applied\":false,\"reboot\":false,\"error\":null},\"login\":null,\"apPass\":null,\"apSkipped\":null");
+    // the settings are refused after the pairing: the pairing is told all the same, the old login stays
+    strcpy(login.pass, "0ld");
+    say_on_console(STATUS("{\"mgmt\":{}}"), CONFIG, PAIR_OK, "!The board refused: a change awaits its confirmation");
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\"}", "\"pair\":" PAIR_OK ",\"pairSkipped\":null,\"config\":{\"keys\":[\"sys.auto_update\",\"sys.admin_pass\",\"wifi.ap_pass\"],\"applied\":false,\"reboot\":false,"
+        "\"error\":\"The board refused: a change awaits its confirmation\"},\"login\":null,\"apPass\":null");
+    assert(!strcmp(login.pass, "0ld") && !secret_of("p.0E5EA100DD60"));
+    say_on_console(STATUS("{}"), CONFIG, NULL, "!The board refused: no");
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\"}", "\"code\":\"failed\",\"message\":\"The board refused: no\"");
+    assert(!secret_of("p.0E5EA100DD60"));
+    // no answer to the settings: the new password is kept aside, and tried when the board refuses the old one
+    say_on_console(STATUS("{}"), CONFIG, NULL, "?The board didn't answer on its USB console");
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"adminPass\":\"N3wAdm1n\"}", "\"code\":\"failed\"");
+    assert(!strcmp(login.pass, "0ld") && !strcmp(secret_of("p.0E5EA100DD60"), "boss\nN3wAdm1n"));
+    boards_try_pending();
+    assert(!strcmp(login.pass, "0ld"));
+    strcpy(bd[0].error, "wrong RC32 password: enter the new one");
+    boards_try_pending();
+    assert(!strcmp(login.pass, "N3wAdm1n") && !secret_of("p.0E5EA100DD60"));
+    boards_try_pending();
+    bd[0].error[0] = 0;
+    // it can't be kept: nothing is sent
+    no_flash = true;
+    say_on_console(STATUS("{}"), CONFIG, NULL, NULL);
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\"}", "nothing was changed");
+    no_flash = false;
+    // refused before anything changes
+    static const struct { const char *status, *config, *pair, *want; } no[] = {
+        { "?The board didn't answer on its USB console", NULL, NULL, "\"code\":\"unavailable\"" }, { "!The board's firmware doesn't know this command", NULL, NULL, "\"code\":\"unavailable\"" },
+        { "{\"a\":1}", NULL, NULL, "doesn't answer like a HaLow board" }, { "{\"sys\":{\"fw\":\"1\"},\"usb\":{\"paused\":\"maintenance\"}}", NULL, NULL, "flashing or safe mode" }, { "nonsense", NULL, NULL, "can't be read" },
+        { STATUS("{\"mgmt\":{}}"), "?no answer", NULL, "\"code\":\"unavailable\"" }, { STATUS("{\"mgmt\":{}}"), CONFIG, "!The board refused: no", "\"code\":\"failed\"" }, { STATUS("{\"mgmt\":{}}"), CONFIG, "?none", "\"code\":\"unavailable\"" },
+        { STATUS("{\"mgmt\":{}}"), CONFIG, "{\"ok\":false,\"error\":\"busy\"}", "refused to pair: busy" }, { STATUS("{\"mgmt\":{}}"), CONFIG, "{\"ok\":true}", "lacks its key" },
+        { STATUS("{\"mgmt\":{}}"), CONFIG, "{\"pub\":\"" KEY "\",\"kid\":\"1cef34fc577dad9f\",\"fm\":\"0E5EA1000002\",\"proof\":\"" KEY "\"}", "another unit (0E5EA1000002)" } };
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) {
+        say_on_console(no[i].status, no[i].config, no[i].pair, NULL);
+        expect("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\"}", no[i].want);
+        assert(asked_n == 1 + !!no[i].config + !!no[i].pair);
+    }
+    asked_n = 0;
+    static const char *const bad[] = { "{}", "{\"serial\":\"12\"}", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"1CEF34FC577DAD9F1CEF34FC577DAD9F1CEF34FC577DAD9F1CEF34FC577DAD9F\"}", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":5}",
+        "{\"serial\":\"0E5EA100DD60\",\"adminPass\":\"abc\"}", "{\"serial\":\"0E5EA100DD60\",\"adminPass\":\"caf\\u00e9s\"}", "{\"serial\":\"0E5EA100DD60\",\"adminPass\":\"abcd\\n\"}", "{\"serial\":\"0E5EA100DD60\",\"apPass\":\"1234567\"}", "{\"serial\":\"0E5EA100DD60\",\"apPass\":7}",
+        "{\"serial\":\"0E5EA100DD60\",\"adminPass\":\"abcd\",\"setAdminPass\":false}", "{\"serial\":\"0E5EA100DD60\",\"setApPass\":\"no\"}", "{\"serial\":\"0E5EA100DD60\",\"autoUpdate\":1}" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) expect("usb.pair", bad[i], "\"code\":\"invalid\"");
+    expect("usb.pair", "{\"serial\":\"0E5EA1000002\"}", "\"code\":\"unavailable\"");
+    bd[0].state = SEGAP_BOARD_BUSY;
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\"}", "\"code\":\"busy\"");
+    assert(restarts_told == 1 && !held);         // a refusal, an answer that was lost, nothing to set: never a restart
+    esp_err_t e = ESP_OK;
+    segap_why_t why;
+    cJSON *a = cJSON_Parse("{\"serial\":\"0E5EA100DD60\"}");
+    assert(!boards_pair(a, 29999, 29999, &e, &why) && e == ESP_ERR_INVALID_ARG && !boards_pair(a, 60000, 5000, &e, &why) && e == ESP_ERR_INVALID_STATE && !asked_n);
+    cJSON_Delete(a);
+
+    // SegAP switches the board's USB mode: told once it is back
+    one_board();
+    int64_t now = 1000;
+    bd[0].state = SEGAP_BOARD_CONSOLE;
+    strcpy(bd[0].mode, "off");
+    assert(!boards_switched(now));
+    bd[0].state = SEGAP_BOARD_BUSY;
+    assert(!boards_switched(now += 1000));
+    bd_n = 0;
+    assert(!boards_switched(now += 1000));
+    bd_n = 1;
+    bd[0].state = SEGAP_BOARD_STARTING;
+    assert(!boards_switched(now += 9000));
+    bd[0].state = SEGAP_BOARD_READY;            // it still says "off" from before
+    cJSON *d = boards_switched(now += 9000);
+    t = cJSON_PrintUnformatted(d);
+    assert(!strcmp(t, "{\"serial\":\"0E5EA100DD60\",\"linkId\":\"u1\",\"via\":\"console\",\"keys\":[\"usb.mode\"],\"reboot\":true}"));
+    free(t);
+    cJSON_Delete(d);
+    strcpy(bd[0].mode, "lan");
+    assert(!boards_switched(now += 1000));
+    bd[0].state = SEGAP_BOARD_BUSY;             // the other direction
+    bd[0].link_id[0] = 0;
+    assert(!boards_switched(now += 1000));
+    bd[0].state = SEGAP_BOARD_READY;
+    assert(!boards_switched(now += 1000));
+    strcpy(bd[0].mode, "wan");
+    d = boards_switched(now += 1000);
+    assert(cJSON_IsNull(cJSON_GetObjectItem(d, "linkId")) && cJSON_GetArraySize(cJSON_GetObjectItem(d, "keys")) == 2);
+    cJSON_Delete(d);
+    bd[0].state = SEGAP_BOARD_BUSY;             // something else was changed, or it was refused; much later somebody else switches it
+    assert(!boards_switched(now += 1000));
+    bd[0].state = SEGAP_BOARD_READY;
+    assert(!boards_switched(now += 1000));
+    strcpy(bd[0].mode, "lan");
+    assert(!boards_switched(now += 200000));
+
+    // a new password that was set at this board: told once, when the board is back
+    strcpy(bd[0].link_id, "u1");
+    bd[0].passwords = 2;
+    bd[0].state = SEGAP_BOARD_BUSY;
+    assert(!boards_switched(now += 1000));
+    bd[0].state = SEGAP_BOARD_STARTING;
+    assert(!boards_switched(now += 1000));
+    bd[0].state = SEGAP_BOARD_READY;
+    d = boards_switched(now += 1000);
+    t = cJSON_PrintUnformatted(d);
+    assert(!strcmp(t, "{\"serial\":\"0E5EA100DD60\",\"linkId\":\"u1\",\"via\":\"console\",\"keys\":[\"sys.admin_pass\"],\"reboot\":true}"));
+    free(t);
+    cJSON_Delete(d);
+    assert(!boards_switched(now += 1000));
+    bd[0].passwords = 0;                        // its place was used by another board meanwhile
+    assert(!boards_switched(now += 1000));
+    bd[0].passwords = 1;
+    cJSON_Delete(d = boards_switched(now += 1000));
+    assert(d);
+    const segap_usb_board_t keep = bd[0];       // more boards than places, one after the other
+    for (int i = 0; i < 9; i++) {
+        snprintf(bd[0].serial, sizeof bd[0].serial, "0E5EA1000%03d", i);
+        cJSON_Delete(d = boards_switched(now += 1000));
+        assert(d && !boards_switched(now += 1000));
+    }
+    bd[0] = keep;
+    bd[0].passwords = 0;
+    assert(!boards_switched(now += 1000));
+    bd_n = 0;
+}
+
+static void test_telbuf(void) {
+    int n;
+    assert(!telbuf_batch(NOW, &n) && !n);
+    for (int i = 0; i < 10; i++) { char t[60]; snprintf(t, sizeof t, "{\"seq\":%d}", i); telbuf_add(strdup(t), NOW + i * 60000); }
+    char *t = telbuf_batch(NOW + 600000, &n);       // the newest of each 5 minutes
+    assert(n == telbuf_count() && n <= 3 && has(t, "{\"t\":\"tel.batch\",\"items\":[{\"seq\":") && has(t, "{\"seq\":9}]}") && !has(t, "\"seq\":8"));
+    free(t);
+    telbuf_sent(1);
+    assert(telbuf_count() == n - 1);
+    telbuf_clear();
+    telbuf_add(strdup("{}"), 0);                    // no clock
+    telbuf_add(NULL, NOW);
+    assert(!telbuf_count());
+    for (int i = 0; i < 1000; i++) telbuf_add(strdup("{\"a\":1}"), NOW + i * (int64_t)TELBUF_WINDOW_MS);
+    assert(telbuf_count() == TELBUF_ITEMS);
+    t = telbuf_batch(NOW + 999 * (int64_t)TELBUF_WINDOW_MS + 12 * 3600000LL, &n);
+    assert(n == TELBUF_ITEMS / 2);                  // half of them got older than a day meanwhile
+    free(t);
+    telbuf_clear();
+    for (int i = 0; i < 200; i++) {                 // large ones: 2 MB in all, 128 KB per message, none lost or cut
+        char *big = malloc(30001);
+        memset(big, 'x', 30000);
+        big[30000] = 0;
+        telbuf_add(big, NOW + i * (int64_t)TELBUF_WINDOW_MS);
+    }
+    int left = telbuf_count(), batches = 0;
+    assert(left == TELBUF_BYTES / 30000);
+    for (; (t = telbuf_batch(0, &n)); left -= n, batches++) { assert(strlen(t) <= TELBUF_BATCH && strlen(t) == 26 + 30000u * n + n - 1 + 2); telbuf_sent(n); free(t); }
+    assert(!left && batches > 10 && !telbuf_count());
+    char *huge = malloc(200001);
+    memset(huge, 'x', 200000);
+    huge[200000] = 0;
+    telbuf_add(huge, NOW);
+    assert(!telbuf_count());
+}
+
+#define SUM_A "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+#define SUM_B "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+#define SUMS SUM_B "  segap_0.2.0-1_firebeetle2-p4-rev3.bin\n" SUM_A "  segap_0.2.0-1_firebeetle2-p4-rev1.bin\n"
+
+static void test_release_rules(void) {
+    static const char *const good[] = { "0.0.0-0", "1.2.3-4", "999.999.999-999" }, *const bad[] = { "", "1.2.3", "1.2.3-", "1.2.3-4 ", "1.2.3-4-5", "1.2.3.4", "v1.2.3-4", "1000.0.0-1", "1..3-4", "1.2.3-4/../x", "a.b.c-d" };
+    for (size_t i = 0; i < 3; i++) assert(release_version_ok(good[i]));
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(!release_version_ok(bad[i]));
+    assert(release_compare("0.6.0-1", "0.5.0-12") > 0 && release_compare("0.5.0-12", "0.5.0-2") > 0 && release_compare("0.10.0-1", "0.9.9-9") > 0 && !release_compare("1.2.3-4", "1.2.3-4") && release_compare("0.1.0-1", "0.1.1-1") < 0);
+    char f[64], hex[65];
+    release_file(f, "0.2.0-1", "firebeetle2-p4", 103);
+    assert(!strcmp(f, "segap_0.2.0-1_firebeetle2-p4-rev1.bin"));
+    release_file(f, "0.2.0-1", "firebeetle2-p4", 301);
+    assert(!strcmp(f, "segap_0.2.0-1_firebeetle2-p4-rev3.bin"));
+    char s1[] = SUMS, s2[] = "junk\n\n" SUM_A "\nAAAA  x\n" SUM_A " *x\r\n", s3[] = "zz" SUM_A "  x\n", s4[] = "";
+    assert(release_sum(s1, "segap_0.2.0-1_firebeetle2-p4-rev1.bin", hex) && !strcmp(hex, SUM_A) && release_sum(s2, "x", hex) && !release_sum(s3, "x", hex) && !release_sum(s4, "x", hex));
+    cJSON *list = cJSON_CreateArray();
+    static const char page[] = "[{\"tag_name\":\"openwrt-v0.9.9-1\"},{\"tag_name\":\"esp32-v0.2.0-1\",\"name\":\"SegAP 0.2.0\",\"draft\":false,\"prerelease\":true,\"published_at\":\"2027-01-01T00:00:00Z\",\"html_url\":\"https://x\"},"
+        "{\"tag_name\":\"esp32-v0.10.0-1\"},{\"tag_name\":\"esp32-v0.3.0-1\",\"draft\":true},{\"tag_name\":\"esp32-vnext\"},{\"tag_name\":\"esp32-v0.2.0-1\"},{\"tag_name\":7},5,null,{\"tag_name\":\"esp32-v0.1.0-2\"}]";
+    assert(release_read(page, strlen(page), list) == 10 && cJSON_GetArraySize(list) == 3);
+    char *t = cJSON_PrintUnformatted(list);
+    assert(has(t, "[{\"version\":\"0.10.0-1\",\"name\":null,\"prerelease\":false,") && has(t, "{\"version\":\"0.2.0-1\",\"name\":\"SegAP 0.2.0\",\"prerelease\":true,\"published\":\"2027-01-01T00:00:00Z\",\"url\":\"https://x\"},{\"version\":\"0.1.0-2\""));
+    free(t);
+    cJSON_Delete(list);
+    list = cJSON_CreateArray();
+    assert(release_read("{}", 2, list) == -1 && release_read("[", 1, list) == -1 && release_read("[]", 2, list) == 0 && release_read("", 0, list) == -1);
+    cJSON_Delete(list);
+}
+
+#ifndef main        // run.c has the real thing over sockets
+// The internet, page by page.
+static struct { const char *url, *answer; } pages[6];
+static char asked_url[6][400];
+static int asked_urls;
+static const char *page_now;
+bool ag_link_open(link_t *l, const char *name, esp_ip4_addr_t ip, uint16_t port, uint32_t ms, char *why) {
+    static esp_tls_t dummy;
+    assert(!ip.addr && port == 443 && ms <= 20000 && asked_urls < 6);
+    if (!strcmp(name, "down.example.com")) { snprintf(why, 160, "Can't reach %s: no connection", name); return false; }
+    snprintf(asked_url[asked_urls], sizeof asked_url[0], "%s", name);
+    l->tls = &dummy;
+    return true;
+}
+bool ag_link_write(link_t *l, const void *data, size_t n) {
+    (void)l;
+    const char *p = data;
+    assert(p[n] == 0 && !strncmp(p, "GET /", 5) && has(p, "\r\nUser-Agent: segap-esp32/0.1.0-1\r\n") && has(p, "\r\n\r\n"));
+    char *to = asked_url[asked_urls++];
+    size_t k = strcspn(p + 4, " ");
+    snprintf(to + strlen(to), sizeof asked_url[0] - strlen(to), "%.*s", (int)k, p + 4);
+    page_now = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found";
+    for (int i = 0; i < 6; i++) if (pages[i].url && !strcmp(pages[i].url, to)) page_now = pages[i].answer;
+    return true;
+}
+const char *ag_link_answer(link_t *l, http_t *h, uint8_t *buf, size_t size, uint32_t ms, const uint8_t **left, size_t *left_n) {
+    (void)l; (void)buf; (void)size; (void)ms; (void)left; (void)left_n;
+    const uint8_t *in = (const uint8_t *)page_now;
+    size_t n = strlen(page_now);
+    http_result_t r = ag_http_feed(h, &in, &n);
+    if (r == HTTP_MORE) r = ag_http_end(h);
+    return r == HTTP_DONE ? NULL : "The server's answer can't be read";
+}
+void ag_link_close(link_t *l) { l->tls = NULL; }
+
+static char *many_releases(const char *tag, int n) {
+    char *t = malloc(n * 60 + 100), *p = t + sprintf(t, "HTTP/1.1 200 OK\r\n\r\n[");
+    for (int i = 0; i < n; i++) p += sprintf(p, "%s{\"tag_name\":\"%s0.1.%d-1\"}", i ? "," : "", tag, i);
+    strcpy(p, "]");
+    return t;
+}
+
+#define API "api.github.com/repos/oshri-almog/SegAP/releases?per_page=30&page="
+#define FILES "github.com/oshri-almog/SegAP/releases/download/esp32-v"
+
+static void test_releases(void) {
+    // redirects
+    int status;
+    size_t n;
+    segap_why_t why = { "" };
+    char *t;
+    memset(pages, 0, sizeof pages);
+    asked_urls = 0;
+    pages[0].url = "a.example.com/x?y=1";
+    pages[0].answer = "HTTP/1.1 302 Found\r\nLocation: https://b.example.com/z?sig=%20a&b=c\r\nContent-Length: 3\r\n\r\nabc";
+    pages[1].url = "b.example.com/z?sig=%20a&b=c";
+    pages[1].answer = "HTTP/1.1 307 X\r\nLocation: /end\r\n\r\n";
+    pages[2].url = "b.example.com/end";
+    pages[2].answer = "HTTP/1.1 200 OK\r\n\r\nhello";
+    t = ag_get("https://a.example.com/x?y=1", "*/*", 100, 5000, &status, &n, &why);
+    assert(t && status == 200 && n == 5 && !strcmp(t, "hello") && asked_urls == 3);
+    free(t);
+    pages[2].answer = "HTTP/1.1 302 Found\r\nLocation: http://b.example.com/end\r\n\r\n";       // never without TLS
+    asked_urls = 0;
+    assert(!ag_get("https://a.example.com/x?y=1", "*/*", 100, 5000, &status, &n, &why) && !status && has(why.text, "nowhere"));
+    pages[2].answer = "HTTP/1.1 302 Found\r\nLocation: /end\r\n\r\n";                           // in circles
+    asked_urls = 0;
+    assert(!ag_get("https://a.example.com/x?y=1", "*/*", 100, 5000, &status, &n, &why) && !status && asked_urls == 6);
+    asked_urls = 0;
+    pages[2].answer = "HTTP/1.1 200 OK\r\n\r\nhello";
+    assert(!ag_get("https://b.example.com/end", "*/*", 4, 5000, &status, &n, &why) && !status);     // more than wanted
+    static const char *const bad[] = { "http://a.example.com/", "https://a.example.com", "https://user@a.example.com/", "https://a.example.com:8443/", "https:///x", "https://1.2.3.4/x", "" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(!ag_get(bad[i], "*/*", 100, 5000, &status, &n, &why) && !status);
+    assert(!ag_get("https://down.example.com/", "*/*", 100, 5000, &status, &n, &why) && has(why.text, "Can't reach down"));
+
+    // the list: the repository is full of other releases
+    char *others = many_releases("openwrt-v", 30), *ours = many_releases("esp32-v", 3);
+    memset(pages, 0, sizeof pages);
+    pages[0].url = API "1";
+    pages[0].answer = others;
+    pages[1].url = API "2";
+    pages[1].answer = ours;
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "\"data\":{\"current\":\"0.1.0-1\",\"edition\":\"esp32\",\"newer\":\"0.1.2-1\",\"releases\":[{\"version\":\"0.1.2-1\",");
+    assert(asked_urls == 2);
+    pages[0].answer = "HTTP/1.1 200 OK\r\n\r\n[]";              // as it is today: none yet
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "\"data\":{\"current\":\"0.1.0-1\",\"edition\":\"esp32\",\"releases\":[]}");
+    pages[0].answer = "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\n{}";
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "\"code\":\"unavailable\",\"message\":\"The releases' server answered HTTP 403\"");
+    pages[0].answer = "HTTP/1.1 200 OK\r\n\r\n<html>";
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "sent no list");
+    pages[0].answer = others;                               // the second page fails: what there is
+    pages[1].answer = "HTTP/1.1 500 X\r\n\r\n";
+    asked_urls = 0;
+    expect("segapd.releases", "{}", "\"releases\":[]");
+    free(others);
+    free(ours);
+
+    // an upgrade; the release doesn't exist
+    asked_urls = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"code\":\"unavailable\",\"message\":\"There is no release esp32-v0.2.0-1\"");
+    assert(asked_urls == 1 && !strcmp(asked_url[0], FILES "0.2.0-1/SHA256SUMS") && !upd_fetches);
+    expect("segapd.upgrade.status", "{}", "\"data\":{\"running\":false,\"current\":\"0.1.0-1\",\"edition\":\"esp32\"}");
+    pages[0].url = FILES "0.2.0-1/SHA256SUMS";
+    pages[0].answer = "HTTP/1.1 200 OK\r\n\r\n" SUM_A "  other.bin\n";
+    asked_urls = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "The release has no segap_0.2.0-1_firebeetle2-p4-rev1.bin in its SHA256SUMS");
+    pages[0].answer = "HTTP/1.1 200 OK\r\n\r\n" SUMS;
+    next_error = ESP_ERR_INVALID_STATE;
+    strcpy(next_why, "Another update is under way");
+    asked_urls = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"code\":\"busy\",\"message\":\"Another update is under way\"");
+    assert(!secret_of("agent.upgrade"));
+    asked_urls = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"data\":{\"phase\":\"fetching\",\"version\":\"0.2.0-1\",\"from\":\"0.1.0-1\",\"edition\":\"esp32\",\"files\":[{\"name\":\"segap_0.2.0-1_firebeetle2-p4-rev1.bin\",\"role\":\"main\"}],\"done\":0}");
+    assert(upd_fetches == 1 && !strcmp(upd_url, "https://" FILES "0.2.0-1/segap_0.2.0-1_firebeetle2-p4-rev1.bin") && !strcmp(upd_sum, SUM_A) && !strcmp(secret_of("agent.upgrade"), "0.1.0-1 0.2.0-1"));
+    upd.done = 1500000;
+    expect("segapd.upgrade.status", "{}", "\"running\":true,\"current\":\"0.1.0-1\",\"edition\":\"esp32\",\"fetch\":{\"phase\":\"fetching\",\"version\":\"0.2.0-1\"");
+    expect("segapd.upgrade.status", "{}", "\"log\":[\"1464 of 2929 KB loaded\"]");
+    asked_urls = 0;
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"code\":\"busy\"");
+    upd.state = SEGAP_UPDATE_READY;
+    expect("segapd.upgrade.status", "{}", "\"phase\":\"started\"");
+    upd.state = SEGAP_UPDATE_FAILED;
+    strcpy(upd.message, "The download broke off");
+    expect("segapd.upgrade.status", "{}", "\"running\":false,\"current\":\"0.1.0-1\",\"edition\":\"esp32\",\"fetch\":{\"phase\":\"failed\",");
+    expect("segapd.upgrade.status", "{}", "\"message\":\"The download broke off\"");
+    expect("segapd.upgrade", "{\"version\":\"0.1.0-1\"}", "installed already");
+    static const char *const no[] = { "{}", "{\"version\":5}", "{\"version\":\"latest\"}", "{\"version\":\"0.2.0-1/../../x\"}" };
+    for (size_t i = 0; i < 4; i++) expect("segapd.upgrade", no[i], "\"code\":\"invalid\"");
+    // after the restart: on trial, proven, given up (told at the first start only), never happened, something else runs
+    upd = (segap_update_status_t){ .trial = true };
+    strcpy(ident.version, "0.2.0-1");
+    release_begin();
+    expect("segapd.upgrade.status", "{}", "\"running\":true,\"current\":\"0.2.0-1\"");
+    expect("segapd.upgrade", "{\"version\":\"0.3.0-1\"}", "\"code\":\"busy\"");
+    upd.trial = false;
+    expect("segapd.upgrade.status", "{}", "\"running\":false,\"current\":\"0.2.0-1\",\"edition\":\"esp32\",\"result\":{\"ok\":true,\"from\":\"0.1.0-1\",\"to\":\"0.2.0-1\",\"rolledBack\":false,\"message\":\"SegAP 0.2.0-1 runs\"}");
+    strcpy(ident.version, "0.1.0-1");
+    expect("segapd.upgrade.status", "{}", "\"ok\":false,\"from\":\"0.1.0-1\",\"to\":\"0.2.0-1\",\"rolledBack\":false,\"message\":\"The upgrade to 0.2.0-1 did not happen: 0.1.0-1 still runs\"");
+    strcpy(upd.rolled_back, "0.2.0-1");
+    release_begin();
+    upd.rolled_back[0] = 0;
+    release_begin();
+    expect("segapd.upgrade.status", "{}", "\"rolledBack\":true,\"message\":\"SegAP 0.2.0-1 did not prove itself: 0.1.0-1 runs again\"");
+    strcpy(ident.version, "0.3.0-1");
+    expect("segapd.upgrade.status", "{}", "\"data\":{\"running\":false,\"current\":\"0.3.0-1\",\"edition\":\"esp32\"}");
+    strcpy(ident.version, "0.1.0-1");
+    segap_secret_set("agent.upgrade", NULL);
+    // a project's own firmware
+    ag_pc_project = "my-sensor";
+    expect("segapd.releases", "{}", "a firmware of its own");
+    expect("segapd.upgrade", "{\"version\":\"0.2.0-1\"}", "\"code\":\"unavailable\"");
+    assert(!release_possible());
+    ag_pc_project = "segap";
+}
+#endif
+
+static void test_caps(void) {
+    char *all = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_UPGRADE), *few = proto_hello(&ident, "m", "r", NOW, 0);
+    static const char *const always[] = { "\"node.sign\"", "\"node.tunnel\"", "\"node.confirm\"", "\"usb.pair\"", "\"addressing\"" }, *const sometimes[] = { "\"node.blob\"", "\"segapd.upgrade\"" };
+    for (int i = 0; i < 5; i++) assert(has(all, always[i]) && has(few, always[i]));
+    for (int i = 0; i < 2; i++) assert(has(all, sometimes[i]) && !has(few, sometimes[i]));
+    free(all);
+    free(few);
+    // the address plan: the server repeats its put at every hello, with the keys in another order. Nothing changes.
+    op_result_t o;
+    default_config();
+    free(run_op("config.put", "{\"config\":{\"ssid\":\"a\",\"addressing\":{\"managed\":true,\"block\":\"10.192.8.0/21\",\"prefix\":24}},\"baseRev\":\"rev0\"}", &o));
+    trial = 0;
+    for (int i = 0; i < 3; i++) {
+        char *t = run_op("config.put", "{\"config\":{\"addressing\":{\"block\":\"10.192.8.0/21\",\"prefix\":24,\"managed\":true},\"ssid\":\"a\"},\"baseRev\":\"rev1\"}", &o);
+        assert(has(t, "\"ok\":true,\"data\":{\"rev\":\"rev1\",\"config\":{") && has(t, "\"block\":\"10.192.8.0/21\"") && cfg_writes == 1 && !trial);
+        free(t);
+    }
+    default_config();
 }
 
 // ---------------------------------------------------------------- for the server's schemas
@@ -862,11 +1860,11 @@ static void print_messages(void) {
     default_config();
     clock_ms = 0;                               // no clock, nothing known, no board
     hotspot_now = (segap_hotspot_t){ 0 };
-    print("hello", proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", "", 0));
+    print("hello", proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", "", 0, 0));
     print("tel.bare", tel_message(1, false));
     clock_ms = NOW;
     hotspot_now = (segap_hotspot_t){ .state = SEGAP_AP_FAILED, .reason = "The subnet is used by the uplink", .ssid = "SegAP-P4", .group_id = "g1", .profile_id = "p1" };
-    print("hello", proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", "9f2c", NOW));
+    print("hello", proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", "9f2c", NOW, 3));
     print("tel", tel_message(2, true));
     rich_state();
     hotspot_now = (segap_hotspot_t){ .state = SEGAP_AP_RUNNING, .ssid = "Caf\xe9", .group_id = "g1", .profile_id = "p1", .channel = 6, .shared = true };
@@ -890,7 +1888,7 @@ static void print_messages(void) {
     char model[300];
     memset(model, 'm', sizeof model - 1);
     model[sizeof model - 1] = 0;
-    print("hello", proto_hello(&odd, model, "9f2c", NOW));
+    print("hello", proto_hello(&odd, model, "9f2c", NOW, 3));
     print_op("res.config.get", "config.get", "{}");
     print_op("res.config.put", "config.put", "{\"config\":{\"groups\":[]},\"baseRev\":\"rev0\"}");
     print_op("res.error", "config.put", "{\"config\":{\"groups\":[]},\"baseRev\":\"old\"}");
@@ -918,6 +1916,67 @@ static void print_messages(void) {
     cJSON_AddStringToObject(d, "state", "RUNNING");
     cJSON_AddNullToObject(d, "reason");
     print("evt", proto_event("hotspot.state", 0, d));
+    // the second stage
+    int port;
+    pthread_t th;
+    one_board();
+    close(listen_here(&port));          // nobody listens there now
+    char big[900];
+    snprintf(big, sizeof big, "{\"armId\":\"job17-a\",\"downMs\":15000,\"validMs\":92000,\"confirms\":[{\"target\":{\"ip\":\"127.0.0.1\",\"port\":%d},\"method\":\"POST\",\"path\":\"/api/config/confirm\",\"query\":{\"rev\":\"1a\"}," SIGNED "}]}", port);
+    print_op("res.arm", "node.confirm.arm", big);
+    print_op("res.cancel", "node.confirm.cancel", "{\"armId\":\"job17-a\"}");
+    print_op("res.cancel", "node.confirm.cancel", "{\"armId\":\"job17-a\"}");
+    print_op("res.arm", "node.confirm.arm", big);
+    arm_clock = 20000;
+    assert(arms_silent(arm_clock));
+    arms_deliver(arm_now);
+    print("evt.confirm", arms_event());
+    unit.listen = listen_here(&unit.port);
+    char *long_answer = malloc(100200);
+    int k = sprintf(long_answer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-HLR-RSig: s\r\nContent-Length: 100000\r\n\r\n");
+    memset(long_answer + k, 'a', 100000);
+    long_answer[k + 100000] = 0;
+    unit.answer = long_answer;
+    snprintf(big, sizeof big, "{\"armId\":\"job17-b\",\"downMs\":15000,\"validMs\":92000,\"confirms\":[{\"target\":{\"ip\":\"127.0.0.1\",\"port\":%d},\"method\":\"POST\",\"path\":\"/api/fwup/confirm\"," SIGNED "}]}", unit.port);
+    print_op("res.arm", "node.confirm.arm", big);
+    arm_clock = 40000;
+    assert(arms_silent(arm_clock));
+    pthread_create(&th, NULL, unit_thread, NULL);
+    arms_deliver(arm_now);
+    pthread_join(th, NULL);
+    free(long_answer);
+    print("evt.confirm", arms_event());
+    char sum[65], b64[16];
+    uint8_t *im = make_image(9, sum);
+    for (int at = 0; at < 9; at += 3) {
+        ag_b64_encode(im + at, 3, b64);
+        snprintf(big, sizeof big, "{\"blobId\":\"img:1\",\"size\":9,\"sha256\":\"%s\",\"offset\":%d,\"data\":\"%s\"}", sum, at, b64);
+        print_op("res.blob.put", "node.blob.put", big);
+    }
+    print_op("res.received", "node.blob.put", big);
+    free(im);
+    print_op("res.blob.drop", "node.blob.drop", "{\"blobId\":\"img:1\"}");
+    print_op("res.blob.drop", "node.blob.drop", "{\"blobId\":\"img:1\"}");
+    print_op("res.tunnel", "node.http", "{\"target\":{\"via\":{\"serial\":\"0E5EA1000002\",\"port\":8080,\"token\":\"" TOKEN "\"},\"ip\":\"10.0.0.1\"},\"path\":\"/api/status\"," SIGNED "}");
+    say_on_console(STATUS("{\"mgmt\":{}}"), CONFIG, PAIR_OK, "saved, rebooting");
+    print_op("res.pair", "usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\"}");
+    say_on_console(STATUS("{\"wifi\":false}"), CONFIG, NULL, "saved, applied");
+    print_op("res.pair", "usb.pair", "{\"serial\":\"0E5EA100DD60\"}");
+    say_on_console(STATUS("{\"mgmt\":{}}"), CONFIG, PAIR_OK, "!The board refused: no");
+    print_op("res.pair", "usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\"}");
+    strcpy(bd[0].mode, "lan");
+    bd[0].state = SEGAP_BOARD_BUSY;
+    assert(!boards_switched(1000));
+    strcpy(bd[0].mode, "wan");
+    bd[0].state = SEGAP_BOARD_READY;
+    print("evt.switched", proto_event("rc32.config.changed", NOW, boards_switched(2000)));
+    bd[0].passwords++;
+    print("evt.switched", proto_event("rc32.config.changed", NOW, boards_switched(3000)));
+    for (int i = 0; i < 3; i++) telbuf_add(tel_message(30 + i, false), NOW - (3 - i) * 600000);
+    int n;
+    print("tel.batch", telbuf_batch(NOW, &n));
+    upd = (segap_update_status_t){ .state = SEGAP_UPDATE_LOADING, .version = "0.2.0-1", .done = 5000 };
+    print_op("res", "segapd.upgrade.status", "{}");
     // node.http through a real socket
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     socklen_t len = sizeof a;
@@ -926,7 +1985,6 @@ static void print_messages(void) {
     getsockname(board_listen, (struct sockaddr *)&a, &len);
     const char *list[] = { "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-HLR-RSig: sig1\r\nX-HLR-Next: n2\r\n\r\n{\"host\":\"r\"}", "HTTP/1.1 500 X\r\n\r\n\xff\xfe", NULL };
     memcpy(board_answers, list, sizeof list);
-    pthread_t th;
     pthread_create(&th, NULL, board_thread, NULL);
     bd[0].state = SEGAP_BOARD_READY;
     bd[0].ip.addr = inet_addr("127.0.0.1");
@@ -977,7 +2035,7 @@ static int connect_mode(int port) {
     tcp.send = tcp_send;
     tcp.on_confirmed = tcp_confirmed;
     the_session = &s;
-    char *hello = proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", cfg_rev, clock_ms);
+    char *hello = proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", cfg_rev, clock_ms, 3);
     assert(session_begin(&s, &tcp, hello, cfg_rev, mono()));
     free(hello);
     session_input(&s, p, n, mono());
@@ -1011,7 +2069,18 @@ int main(int argc, char **argv) {
         test_ts();
         test_relay_build();
         test_relay_run();
+        test_small();
+        test_tunnel();
+        test_blob();
+        test_arms();
+        test_pair();
+        test_telbuf();
+        test_release_rules();
+#ifndef main
+        test_releases();
+#endif
         test_ops();
+        test_caps();
         test_session();
         test_noise();
         puts("test_agent ok");

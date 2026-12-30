@@ -23,7 +23,9 @@ and its history work on it unchanged. `config_rules.c` checks it; the texts belo
      `esp32.wifi[].password` by its `ssid` (there an absent password means the same). None stored: **ESP** `{name}: type the password`.
   3. `esp32.wifi[].password` moves into the store's private part; the document keeps the mask (`""` for an open network).
   4. `usbLinks[].serial`: `:` and `-` removed, upper case.
-  5. Profiles: none = one is made (`p1`, "Default"); `activeProfile` names none = the first; the active one gets a copy of the
+  5. A `PHONE_ROUTER` link with neither `gateway` nor `peerIp` gets the first free `10.48.k.0/24`: `gateway` .1, `peerIp` .2,
+     `prefix` 24. Free: no network, other link or network behind an RC32 of this document overlaps it.
+  6. Profiles: none = one is made (`p1`, "Default"); `activeProfile` names none = the first; the active one gets a copy of the
      top-level settings (section 2).
 - Stored text: compact JSON, keys sorted in every object, UTF-8, no line end. Its SHA-256 (hex, lower case) is the revision.
   Order of keys is therefore no change, and a put with the same content writes nothing and answers the same revision.
@@ -92,12 +94,33 @@ At most 4 (`At most 4 USB links`). `{l}` = the link's name, or its id.
 | `id` | | as for groups | `{l}: bad internal id`, `{l}: internal id {id} is used twice` |
 | `name` | = id | not empty | `{l}: Name is empty` |
 | `serial` | | 12 upper-case hex digits, one link per board | `{l}: '{x}' is not an RC32 serial number (12 hex digits)`, `{l}: is the same RC32 as {other} - each RC32 has one USB link` |
-| `mode` | `RC32_ROUTER` | `RC32_ROUTER` | **ESP** `{l}: this board can't be the RC32's router yet - choose "RC32 is the router"` |
+| `mode` | `RC32_ROUTER` | `RC32_ROUTER`: the RC32 is the router. `PHONE_ROUTER`: this board is, see below | **ESP** `{l}: mode must be RC32_ROUTER or PHONE_ROUTER` |
 | `enabled` | true | false: the board stays reachable on its console only | |
-| `internetSource` | false | true: the link is the uplink `usb` | more than one: **ESP** `{l}: only one RC32 can be the internet source` |
-| `remoteSubnets` | `[]` | empty | **ESP** `{l}: networks behind the RC32 can't be routed by this board yet` |
-| `canReach` | `[]` | empty | **ESP** `{l}: devices behind the RC32 can't be let into this board's network` |
+| `internetSource` | false | true: the link is the uplink `usb`. Without effect with `PHONE_ROUTER` | more than one: **ESP** `{l}: only one RC32 can be the internet source` |
 | `tailscale` | false | false | **ESP** `{l}: devices behind the RC32 can't use this board's Tailscale` |
+| `remoteSubnets` | `[]` | `PHONE_ROUTER` only | **ESP** `{l}: networks behind the RC32 can only be routed while this board is its router` |
+| `canReach` | `[]` | `PHONE_ROUTER` only | **ESP** `{l}: devices behind the RC32 can only be let into this board's network while this board is its router` |
+
+### `PHONE_ROUTER`: the RC32 gets its internet from this board
+
+| Key | Default | Here | Refused with |
+|---|---|---|---|
+| `gateway`, `prefix` | 24 | this board's own address on the link, private, /16-/30 | as for networks: `{l}: Gateway ...`, `{l}: Prefix ...`; `{l}: subnet {cidr} overlaps {other}`, `{l}: {cidr} is in a range RC32 boards use for their own networks (192.168.4, 110, 150 and 170-249) - pick another subnet` |
+| `peerIp` | | the RC32's address, in the same subnet | `{l}: RC32 address is not a valid IPv4 address`, `... must be inside {cidr}`, `... can't be the phone's address (the gateway)`, `... can't be the network or broadcast address` |
+| `dns1`, `dns2` | `1.1.1.1`, `8.8.8.8` | the RC32 is told to use them; `""` = none | `{l}: DNS 1 is not a valid IPv4 address`, `{l}: DNS 2 ...` |
+| `internet` | true | the RC32 and what is behind it get the internet (and the networks behind the uplink), with this board's address there | |
+| `canReach` | `[]` | ids of networks: devices behind the RC32 may open connections to the hotspot's. The other way: `groups[].canReach` with the link's id | `{l}: allowed to reach a network that no longer exists`; another link: **ESP** `{l}: devices behind one RC32 can't reach another RC32 through this board` |
+| `remoteSubnets` | `[]` | networks behind the RC32 that are reached through it, by the hotspot's devices and by `node.http`; at most 8 | `{l}: network behind the RC32 '{x}' is not a subnet (like 192.168.150.0/24)`, `... {x}: prefix must be between /16 and /30`, `... {x} must be private (...)`, `... {x}: use its network address ({cidr})`, `... {x} is listed twice`, `... {x} overlaps {other}`, `... overlaps the link's own subnet`; **ESP** `{l}: at most 8 networks behind an RC32` |
+
+- Nothing gets to the RC32 from an uplink or the tailnet but answers. A network behind it also needs the RC32's help: with
+  address translation on for that LAN (its default) it only lets answers out, not in.
+- `segap_usb` changes the RC32 itself, over its console: `usb.mode` `wan` with fixed addresses, and back. It looks once after each
+  start of the RC32 whether the settings are right, and sends them at most twice. The RC32 restarts, about 15 s.
+- **When it doesn't work** (its firmware has no such mode, it refuses, it isn't back as a client 45 s after its network came up),
+  the RC32 is made the router again and `mode` becomes `RC32_ROUTER` (a change by `SEGAP_BY_BOARD`, after a trial that is
+  running); `internetSource` becomes true when it was before the change and no other link has it now. The reason stays in the board's error text. After a restart of this board in the middle of that, a board that has the settings but
+  doesn't answer only shows an error. In flashing or safe mode nothing is changed; it is tried again every 30 s.
+- The link's subnet is in use elsewhere (an uplink got the same one): the link stays down and says so, until that ends.
 
 **A board without a link**: `segap_usb` adds one by itself (`{id: "u<n>", name: "RC32 <last 4>", serial, mode: "RC32_ROUTER",
 enabled: true, internetSource: <no other link has it>, canReach: [], remoteSubnets: []}`, a change by `SEGAP_BY_BOARD`), once
@@ -125,11 +148,12 @@ All texts of this section are **ESP**.
 ## 6. Kept, without effect
 
 - For phones and other routers: `iface`, `wifiMode`, `engineMode`, `bssid`, `macMode`, `strictIsolation`, `channel5`, `width5`,
-  `groups[].exitNodeName`, `groups[].uplinkStrict`, `usbLinks[].gateway`, `prefix`, `peerIp`, `dns1`, `dns2`, `internet`,
-  `otherAppsMayReach`.
+  `groups[].exitNodeName`, `groups[].uplinkStrict`, `usbLinks[].otherAppsMayReach`, and with `RC32_ROUTER` `usbLinks[].gateway`, `prefix`, `peerIp`, `dns1`,
+  `dns2`, `internet` (their types are checked).
 - `location`: `{lat, lon}` or null, sent in the telemetry: `Location must be {lat, lon} in degrees, or null`.
 - `tailscaleStorage`: empty, else **ESP** `Tailscale storage: this board uses its own flash - leave it empty`.
-- `addressing` (the server's): kept; the board doesn't announce the capability.
+- `addressing` (the server's address plan): kept. The server gives the networks their addresses itself; the board has no way to
+  create a network, so it never has to choose one from the block.
 - `acl` (the server's access policy): kept and **not enforced**; the board doesn't announce the capability, and while `acl` has
   rules `segap_warnings()` holds `This board doesn't enforce the access policy`.
 

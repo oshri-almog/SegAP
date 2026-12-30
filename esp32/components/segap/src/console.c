@@ -122,6 +122,21 @@ static void cmd_log(int n, char **w) {
     free(t);
 }
 
+// One line for the console of the HaLow board on USB, everything it prints for 3 s. For finding faults: its "config export" and
+// the like show its secrets, but whoever types here has the board in hand.
+static void cmd_rc32(int n, char **w) {
+    segap_usb_board_t b;
+    char line[200] = "";
+    if (n < 2) { usage("rc32"); return; }
+    for (int i = 1; i < n; i++) { if (i > 1) strlcat(line, " ", sizeof line); strlcat(line, w[i], sizeof line); }
+    if (!segap_usb_boards(&b, 1)) { puts("No HaLow board is plugged in"); return; }
+    segap_why_t why = { "" };
+    char *a = NULL;
+    if (segap_usb_console(b.serial, line, SEGAP_ANSWER_TEXT, 3000, &a, &why) != ESP_OK) puts(why.text);
+    else puts(a);
+    free(a);
+}
+
 static void cmd_reset(int n, char **w) {
     if (n != 2 || strcmp(w[1], "yes")) {
         printf("This removes all settings, passwords, the enrollment and the Tailscale login. The firmware stays.\nTo do it, type: reset yes\n");
@@ -146,6 +161,7 @@ static const command_t commands[] = {
     { "forget", "forget <name>                     doesn't join that network any more", cmd_forget },
     { "enroll", "enroll <link>, or enroll <server> <code>", cmd_enroll },
     { "log", "log [lines] [app|radio|usb]", cmd_log },
+    { "rc32", "rc32 <command>                    one command for the HaLow board on USB, e.g. rc32 status", cmd_rc32 },
     { "restart", "restart", cmd_restart },
     { "reset", "reset yes                         back to a new board", cmd_reset },
     { 0 } };

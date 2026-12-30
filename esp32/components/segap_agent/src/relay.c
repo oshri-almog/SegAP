@@ -24,6 +24,10 @@ static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
 #endif
 
+#define TUNNEL_MS       5000        // for the connection to the board that opens the tunnel, and again for its answer
+#define UPLOAD_MS       300000
+#define UPLOAD_PIECE    16384
+
 #define REFUSE(...) return segap_fail(why, ESP_ERR_INVALID_ARG, __VA_ARGS__)
 
 // ---------------------------------------------------------------- arguments
@@ -60,31 +64,40 @@ static bool path_dangerous(const char *p) {
     return false;
 }
 
-static bool serial_parse(const char *s, char out[13]) {
-    size_t n = 0;
-    for (; *s; s++) {
-        if (*s == ':' || *s == '-' || *s == ' ') continue;
-        bool hex = (*s >= '0' && *s <= '9') || ((*s | 32) >= 'a' && (*s | 32) <= 'f');
-        if (!hex || n == 12) return false;
-        out[n++] = *s >= 'a' ? *s - 32 : *s;
-    }
-    out[n] = 0;
-    return n == 12;
+static bool port_ok(const cJSON *v) { return cJSON_IsNumber(v) && v->valuedouble == floor(v->valuedouble) && v->valuedouble >= 1 && v->valuedouble <= 65535; }
+
+static bool is_private(esp_ip4_addr_t ip) {
+    const uint8_t *p = (const uint8_t *)&ip.addr;
+    return p[0] == 10 || (p[0] == 172 && (p[1] & 0xF0) == 16) || (p[0] == 192 && p[1] == 168);
+}
+
+// The board that opens the tunnel, and its lease. What the tunnel may reach is that board's decision.
+static esp_err_t tunnel(const cJSON *t, const cJSON *via, relay_request_t *r, segap_why_t *why) {
+    const cJSON *port = cJSON_GetObjectItemCaseSensitive(via, "port"), *v;
+    if (!cJSON_IsObject(via)) REFUSE("target.via must be an object");
+    if (!ag_serial_ok(ag_json_str(via, "serial"), r->via)) REFUSE("target.via.serial is not an RC32 serial number");
+    if (!port_ok(port)) REFUSE("target.via.port must be 1-65535");
+    if (!ag_hex_ok(ag_json_str(via, "token"), 32)) REFUSE("target.via.token must be 32 lowercase hex digits");
+    r->via_port = (uint16_t)port->valuedouble;
+    strcpy(r->token, ag_json_str(via, "token"));
+    if (!ag_ipv4_parse(ag_json_str(t, "ip"), (uint8_t *)&r->ip.addr) || !is_private(r->ip)) REFUSE("target.ip must be a private IPv4 address");
+    if (has(t, "port", &v) && !(cJSON_IsNumber(v) && v->valuedouble == 80)) REFUSE("target.port must be 80 through a tunnel");
+    return ESP_OK;
 }
 
 static esp_err_t target(const cJSON *a, relay_request_t *r, segap_why_t *why) {
     const cJSON *t, *v;
     r->port = 80;
     if (!has(a, "target", &t) || !cJSON_IsObject(t)) REFUSE("target is missing");
-    if (has(t, "via", &v)) REFUSE("target.via: this board can't open tunnels");
+    if (has(t, "via", &v)) return tunnel(t, v, r, why);
     if (has(t, "serial", &v)) {
-        if (!serial_parse(ag_json_str(t, "serial"), r->serial)) REFUSE("target.serial is not an RC32 serial number");
+        if (!ag_serial_ok(ag_json_str(t, "serial"), r->serial)) REFUSE("target.serial is not an RC32 serial number");
         return ESP_OK;
     }
     if (!has(t, "ip", &v)) REFUSE("target needs serial or ip");
     if (!ag_ipv4_parse(ag_json_str(t, "ip"), (uint8_t *)&r->ip.addr)) REFUSE("target.ip must be an IPv4 address");
     if (has(t, "port", &v)) {
-        if (!cJSON_IsNumber(v) || v->valuedouble != floor(v->valuedouble) || v->valuedouble < 1 || v->valuedouble > 65535) REFUSE("target.port must be 1-65535");
+        if (!port_ok(v)) REFUSE("target.port must be 1-65535");
         r->port = (uint16_t)v->valuedouble;
     }
     return ESP_OK;
@@ -185,8 +198,30 @@ static esp_err_t auth(const cJSON *a, buf_t *b, bool *given, segap_why_t *why) {
     return ESP_OK;
 }
 
-static esp_err_t build(const cJSON *a, relay_request_t *r, buf_t *b, segap_why_t *why) {
+// The image goes out as the file of a form. Its own hash makes a boundary that can't be in it.
+static esp_err_t upload(const cJSON *a, const cJSON *ref, bool post, relay_request_t *r, buf_t *b, segap_why_t *why) {
     const cJSON *v;
+    const char *field = ag_json_str(ref, "field"), *file = ag_json_str(ref, "filename"), *sum;
+    char form[400], line[160];
+    size_t size;
+    if (!cJSON_IsObject(ref)) REFUSE("bodyBlob must be an object");
+    if (!ag_id_ok(field, 64, "._-") || !ag_id_ok(file, 128, "._-")) REFUSE("bodyBlob.field or bodyBlob.filename is not valid");
+    if (!post || strcmp(ag_json_str(a, "path"), "/api/ota")) REFUSE("bodyBlob goes only with POST /api/ota");
+    if (has(a, "body", &v)) REFUSE("bodyBlob goes instead of body");
+    if (!r->is_signed) REFUSE("an upload with bodyBlob must carry X-HLR-Auth");
+    if (!(r->blob = blob_take(ag_json_str(ref, "blobId"), why))) return ESP_ERR_INVALID_ARG;
+    blob_data(r->blob, &size, &sum);
+    int n = snprintf(form, sizeof form, "--segap-%.32s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n", sum, field, file);
+    int end = snprintf(r->tail, sizeof r->tail, "\r\n--segap-%.32s--\r\n", sum);
+    snprintf(line, sizeof line, "Content-Type: multipart/form-data; boundary=segap-%.32s\r\nContent-Length: %zu\r\n\r\n", sum, n + size + end);
+    puts_(b, line);
+    puts_(b, form);
+    return ESP_OK;
+}
+
+static esp_err_t build(const cJSON *a, relay_request_t *r, buf_t *b, segap_why_t *why) {
+    const cJSON *v, *image;
     const char *method = "GET", *sign = NULL, *path = ag_json_str(a, "path"), *body = "", *type = "application/json";
     esp_err_t e = target(a, r, why);
     if (e != ESP_OK) return e;
@@ -194,7 +229,7 @@ static esp_err_t build(const cJSON *a, relay_request_t *r, buf_t *b, segap_why_t
     bool post = !strcmp(method, "POST");
     if (!post && strcmp(method, "GET")) REFUSE("method must be GET or POST");
     if (!path_ok(path)) REFUSE("path must be an /api/ path");
-    if (has(a, "bodyBlob", &v)) REFUSE("bodyBlob: this board can't hold firmware images");
+    bool with_image = has(a, "bodyBlob", &image);
     if (has(a, "dangerous", &v) && !cJSON_IsBool(v)) REFUSE("dangerous must be true or false");
     if (path_dangerous(path) && !cJSON_IsTrue(v)) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "%.60s is refused unless the server marks the call dangerous", path);
     if (has(a, "body", &v)) {
@@ -210,10 +245,13 @@ static esp_err_t build(const cJSON *a, relay_request_t *r, buf_t *b, segap_why_t
     r->timeout_ms = 10000;
     if (has(a, "timeoutMs", &v)) {
         if (!cJSON_IsNumber(v) || !(v->valuedouble > 0)) REFUSE("timeoutMs must be positive");
-        r->timeout_ms = v->valuedouble < 1000 ? 1000 : v->valuedouble > 60000 ? 60000 : (uint32_t)v->valuedouble;
+        uint32_t most = with_image ? UPLOAD_MS : 60000;
+        r->timeout_ms = v->valuedouble < 1000 ? 1000 : v->valuedouble > most ? most : (uint32_t)v->valuedouble;
     }
     if ((e = signature(a, &sign, why)) != ESP_OK) return e;
     if (sign && has(a, "auth", &v)) REFUSE("auth (Basic) can't go with a signed request (X-HLR-Auth)");
+    if (r->via[0] && !sign) REFUSE("a request through a tunnel must carry X-HLR-Auth");
+    r->is_signed = sign != NULL;
     puts_(b, method);
     puts_(b, " ");
     puts_(b, path);
@@ -228,6 +266,10 @@ static esp_err_t build(const cJSON *a, relay_request_t *r, buf_t *b, segap_why_t
         puts_(b, "\r\n");
     } else if ((e = auth(a, b, &given, why)) != ESP_OK) return e;
     r->may_login = !sign && !given;
+    if (with_image) {
+        if ((e = upload(a, image, post, r, b, why)) != ESP_OK) return e;
+        return !b->failed ? ESP_OK : segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
+    }
     if (post) {
         char len[40];
         puts_(b, "Content-Type: ");
@@ -243,7 +285,8 @@ static esp_err_t build(const cJSON *a, relay_request_t *r, buf_t *b, segap_why_t
 void relay_free(relay_request_t *r) {
     if (r->text) ag_wipe(r->text, r->len);
     free(r->text);
-    memset(r, 0, sizeof *r);
+    blob_release(r->blob);
+    ag_wipe(r, sizeof *r);
 }
 
 esp_err_t relay_build(const cJSON *args, relay_request_t *r, segap_why_t *why) {
@@ -260,35 +303,32 @@ esp_err_t relay_build(const cJSON *args, relay_request_t *r, segap_why_t *why) {
 
 typedef struct { esp_ip4_addr_t ip; uint16_t port; esp_netif_t *netif; char login[13]; } place_t;
 
+// Why a call through a tunnel didn't reach its destination: the board's own code, or "via" for the way to that board.
+static void tunnel_details(cJSON **details, const char *code) {
+    *details = cJSON_CreateObject();
+    cJSON_AddStringToObject(*details, "tunnel", code);
+}
+
 static esp_err_t find(const relay_request_t *r, place_t *p, segap_why_t *why) {
-    segap_usb_board_t *b = ag_big_alloc(SEGAP_USB_BOARDS * sizeof *b);
-    if (!b) return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
-    size_t n = segap_usb_boards(b, SEGAP_USB_BOARDS);
-    esp_err_t e = r->serial[0] ? ESP_ERR_NOT_FOUND : ESP_ERR_NOT_ALLOWED;
-    bool down = false;
-    for (size_t i = 0; i < n && e != ESP_OK; i++) {
-        esp_netif_t *netif = segap_usb_netif(b[i].serial);
-        esp_netif_ip_info_t info = { 0 };
-        bool usable = netif && b[i].ip.addr && b[i].state == SEGAP_BOARD_READY;
-        if (r->serial[0]) {
-            if (strcmp(r->serial, b[i].serial)) continue;
-            down = !usable;
-            if (down) break;
-        } else {
-            if (!usable || r->ip.addr == b[i].own_ip.addr) continue;
-            if (r->ip.addr != b[i].ip.addr && (esp_netif_get_ip_info(netif, &info) != ESP_OK || !info.netmask.addr ||
-                ((r->ip.addr ^ info.ip.addr) & info.netmask.addr))) continue;
-        }
-        p->netif = netif;
-        p->ip = r->serial[0] ? b[i].ip : r->ip;
-        p->port = r->port;
-        if (p->ip.addr == b[i].ip.addr && p->port == 80) strcpy(p->login, b[i].serial);     // its login goes nowhere else
-        e = ESP_OK;
-    }
-    free(b);
-    if (e == ESP_OK) return e;
-    if (e == ESP_ERR_NOT_ALLOWED) return segap_fail(why, e, "The address isn't on one of this board's USB links");
-    return segap_fail(why, e, down ? "The board %s isn't up on its USB link" : "No HaLow board %s on this board's USB", r->serial);
+    const char *serial = r->via[0] ? r->via : r->serial;
+    segap_usb_board_t b;
+    if (serial[0]) {
+        if (segap_usb_board(serial, &b) != ESP_OK) return segap_fail(why, ESP_ERR_NOT_FOUND, "No HaLow board %s on this board's USB", serial);
+        p->netif = segap_usb_netif(serial);
+        if (!p->netif || !b.ip.addr || b.state != SEGAP_BOARD_READY) return segap_fail(why, ESP_ERR_NOT_FOUND, "The board %s isn't up on its USB link", serial);
+    } else if (!segap_usb_way(r->ip, &b, &p->netif) || !p->netif || r->ip.addr == b.own_ip.addr)
+        return segap_fail(why, ESP_ERR_NOT_ALLOWED, "The address isn't on one of this board's USB links, nor behind one");
+    p->ip = serial[0] ? b.ip : r->ip;
+    p->port = r->via[0] ? r->via_port : r->port;
+    if (!r->via[0] && p->ip.addr == b.ip.addr && p->port == 80) strcpy(p->login, b.serial);     // its login goes nowhere else
+    return ESP_OK;
+}
+
+esp_err_t relay_check(const relay_request_t *r, segap_why_t *why, cJSON **details) {
+    place_t p = { 0 };
+    esp_err_t e = find(r, &p, why);
+    if (e != ESP_OK && r->via[0]) tunnel_details(details, "via");
+    return e;
 }
 
 // ---------------------------------------------------------------- the exchange
@@ -330,12 +370,21 @@ static esp_err_t connect_to(const place_t *p, int64_t until, int *out, segap_why
     return segap_fail(why, ESP_ERR_NOT_FOUND, "Can't reach the board: %s", err == ETIMEDOUT ? "no answer" : err == ECONNREFUSED ? "it refused the connection" : "no connection");
 }
 
-static bool send_all(int fd, const char *p, size_t n, int64_t until) {
+// False: the time is over, the connection is, or the other side answers before it has read everything (it refuses an upload).
+static bool send_all(int fd, const void *data, size_t n, int64_t until) {
+    const char *p = data;
     while (n) {
-        ssize_t k = send(fd, p, n, MSG_NOSIGNAL);
+        ssize_t k = send(fd, p, n < UPLOAD_PIECE ? n : UPLOAD_PIECE, MSG_NOSIGNAL);
         if (k > 0) { p += k; n -= k; continue; }
         if (k < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
-        if (!wait_fd(fd, true, until)) return false;
+        int64_t left = until - now_ms();
+        if (left <= 0) return false;
+        fd_set in, out;
+        FD_ZERO(&in);
+        FD_SET(fd, &in);
+        out = in;
+        struct timeval t = { .tv_sec = left / 1000, .tv_usec = left % 1000 * 1000 };
+        if (select(fd + 1, &in, &out, NULL, &t) <= 0 || !FD_ISSET(fd, &out)) return false;
     }
     return true;
 }
@@ -391,12 +440,62 @@ static cJSON *answer(const http_t *h) {
     return o;
 }
 
+bool relay_tunnel_answer(const char *line, const char *token, char code[17], segap_why_t *why) {
+    static const char refused[] = "HLRT1 ERR ";
+    strcpy(code, "via");
+    if (!strcmp(line, "HLRT1 OK")) return true;
+    if (strncmp(line, refused, sizeof refused - 1)) {
+        segap_fail(why, ESP_FAIL, "The board's answer isn't a tunnel's");
+        return false;
+    }
+    line += sizeof refused - 1;
+    size_t n = strcspn(line, " ");
+    if (n < 1 || n > 16 || strspn(line, "abcdefghijklmnopqrstuvwxyz_") != n) {
+        segap_fail(why, ESP_FAIL, "The board's answer isn't a tunnel's");
+        return false;
+    }
+    memcpy(code, line, n);
+    code[n] = 0;
+    char text[150];
+    size_t k = 0;
+    for (const char *s = line + n + strspn(line + n, " "); *s && k < sizeof text - 1; s++) if (*s >= 32 && *s <= 126) text[k++] = *s;
+    text[k] = 0;
+    for (char *s; *token && (s = strstr(text, token)); ) memset(s, '*', strlen(token));     // it never repeats it, but if it did
+    if (k) segap_fail(why, ESP_FAIL, "%s", text);
+    else segap_fail(why, ESP_FAIL, "The tunnel was refused (%s)", code);
+    return false;
+}
+
+// Asks the connected board for the way on; afterwards the stream is the destination's.
+static bool open_tunnel(int fd, const relay_request_t *r, int64_t until, char code[17], segap_why_t *why) {
+    char line[128];
+    size_t n = snprintf(line, sizeof line, "HLRT1 %s " IPSTR " %u\r\n", r->token, IP2STR(&r->ip), r->port);
+    bool sent = send_all(fd, line, n, until);
+    ag_wipe(line, sizeof line);
+    strcpy(code, "via");
+    for (n = 0; sent && n < sizeof line - 1; ) {        // byte by byte: what follows the line is the destination's
+        ssize_t k = recv(fd, line + n, 1, 0);
+        if (k == 1) {
+            if (line[n++] != '\n') continue;
+            n--;
+            if (n && line[n - 1] == '\r') n--;
+            line[n] = 0;
+            return relay_tunnel_answer(line, r->token, code, why);
+        }
+        if (k == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) || !wait_fd(fd, false, until)) break;
+    }
+    segap_fail(why, ESP_FAIL, "The board %s doesn't answer for its tunnel", r->via);
+    return false;
+}
+
 // The first line, then Host and the kept login, then the rest.
 static bool send_request(int fd, const relay_request_t *r, const place_t *p, int64_t until) {
+    const esp_ip4_addr_t *ip = r->via[0] ? &r->ip : &p->ip;
+    uint16_t port = r->via[0] ? r->port : p->port;
     buf_t b = { 0 };
     char host[40];
     put(&b, r->text, r->head);
-    snprintf(host, sizeof host, p->port == 80 ? "Host: " IPSTR "\r\n" : "Host: " IPSTR ":%u\r\n", IP2STR(&p->ip), p->port);
+    snprintf(host, sizeof host, port == 80 ? "Host: " IPSTR "\r\n" : "Host: " IPSTR ":%u\r\n", IP2STR(ip), port);
     puts_(&b, host);
     if (r->may_login && p->login[0]) {
         segap_login_t l;
@@ -404,16 +503,33 @@ static bool send_request(int fd, const relay_request_t *r, const place_t *p, int
         ag_wipe(&l, sizeof l);
     }
     bool ok = !b.failed && send_all(fd, b.p, b.n, until) && send_all(fd, r->text + r->head, r->len - r->head, until);
+    if (ok && r->blob) {
+        size_t size;
+        const char *sum;
+        const uint8_t *image = blob_data(r->blob, &size, &sum);
+        ok = send_all(fd, image, size, until) && send_all(fd, r->tail, strlen(r->tail), until);
+    }
     if (b.p) ag_wipe(b.p, b.n);
     free(b.p);
     return ok;
 }
 
-static cJSON *exchange(const relay_request_t *r, const place_t *p, uint32_t ms, esp_err_t *e, segap_why_t *why) {
+static int64_t earlier(int64_t a, int64_t b) { return a < b ? a : b; }
+
+static cJSON *exchange(const relay_request_t *r, const place_t *p, uint32_t ms, esp_err_t *e, segap_why_t *why, cJSON **details) {
     int fd;
+    char code[17] = "via";
     int64_t until = now_ms() + ms;
     cJSON *out = NULL;
-    if ((*e = connect_to(p, until, &fd, why)) != ESP_OK) return NULL;
+    *e = connect_to(p, r->via[0] ? earlier(until, now_ms() + TUNNEL_MS) : until, &fd, why);
+    if (*e == ESP_OK && r->via[0] && !open_tunnel(fd, r, earlier(until, now_ms() + TUNNEL_MS), code, why)) {
+        close(fd);
+        *e = ESP_ERR_NOT_FOUND;
+    }
+    if (*e != ESP_OK) {
+        if (r->via[0]) tunnel_details(details, code);
+        return NULL;
+    }
     http_t *h = calloc(1, sizeof *h);
     bool late = false;
     if (!h) *e = segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
@@ -433,12 +549,18 @@ static cJSON *exchange(const relay_request_t *r, const place_t *p, uint32_t ms, 
     return out;
 }
 
-cJSON *relay_run(const cJSON *args, uint32_t budget_ms, esp_err_t *e, segap_why_t *why) {
-    relay_request_t r;
+cJSON *relay_send(const relay_request_t *r, uint32_t budget_ms, esp_err_t *e, segap_why_t *why, cJSON **details) {
     place_t p = { 0 };
-    cJSON *out = NULL;
+    *e = find(r, &p, why);
+    if (*e == ESP_OK) return exchange(r, &p, r->timeout_ms < budget_ms ? r->timeout_ms : budget_ms, e, why, details);
+    if (r->via[0]) tunnel_details(details, "via");
+    return NULL;
+}
+
+cJSON *relay_run(const cJSON *args, uint32_t budget_ms, esp_err_t *e, segap_why_t *why, cJSON **details) {
+    relay_request_t r;
     if ((*e = relay_build(args, &r, why)) != ESP_OK) return NULL;
-    if ((*e = find(&r, &p, why)) == ESP_OK) out = exchange(&r, &p, r.timeout_ms < budget_ms ? r.timeout_ms : budget_ms, e, why);
+    cJSON *out = relay_send(&r, budget_ms, e, why, details);
     relay_free(&r);
     return out;
 }

@@ -17,7 +17,7 @@
 #include "mbedtls/sha256.h"
 #include "text.h"
 
-#define TRIED "upd.tried"               // secret store: the slot of an image that was written, and whether the board was online then
+#define TRIED "upd.tried"               // secret store: the slot of an image that was written, whether the board was online then, "s" = by the server
 #define PIECE 16384                     // per turn in sg_flash
 #define ONLINE_S 60
 #define GIVE_UP_S (15 * 60)             // a board that was online before and isn't with the new firmware goes back by itself
@@ -28,11 +28,12 @@ static SemaphoreHandle_t lock;          // short: st
 static SemaphoreHandle_t work;          // one call of begin, write, end, abort at a time
 static segap_update_status_t st;
 static bool was_online;                 // when the running firmware on trial was installed
+static bool by_server;                  // the server had it installed: it must reach the server again, not just the internet
 
 static struct {
     const esp_partition_t *part;
     esp_ota_handle_t handle;
-    bool open;
+    bool open, by_server;
     uint8_t head[FW_HEAD];
     size_t head_len;
     mbedtls_sha256_context sha;
@@ -100,6 +101,7 @@ static esp_err_t begin(uint32_t size, const char *version, segap_why_t *why) {
     if (size > up.part->size) return segap_fail(why, ESP_ERR_INVALID_ARG, "The file is too large for this board");
     if (s.state == SEGAP_UPDATE_LOADING) close_up();
     up.session++;
+    up.by_server = false;
     up.head_len = 0;
     up.last_ms = core_ms();
     mbedtls_sha256_init(&up.sha);
@@ -192,7 +194,7 @@ static esp_err_t end(const char *sha256, segap_why_t *why) {
     if (e != ESP_OK) return failed(why, e == ESP_ERR_OTA_VALIDATE_FAILED ? ESP_ERR_INVALID_ARG : ESP_FAIL, "The firmware image is damaged");
     close_up();
     char tried[24];
-    snprintf(tried, sizeof tried, "%s %d", up.part->label, core_online());
+    snprintf(tried, sizeof tried, "%s %d%s", up.part->label, core_online(), up.by_server ? "s" : "");
     segap_secret_set(TRIED, tried);
     set(SEGAP_UPDATE_READY, NULL);
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "firmware %s is written and starts with the next restart", s.version);
@@ -304,6 +306,7 @@ esp_err_t segap_update_fetch(const char *url, const char *version, const char *s
         f->url = copy;
         strcpy(f->sha256, sha256);
         f->session = up.session;
+        up.by_server = true;
         // PSRAM will do for the stack: segap_update_write hands the flash work to sg_flash
         if (core_task(fetch_task, "sg_fetch", 10240, f, 4, false, NULL) != ESP_OK) e = failed(why, ESP_ERR_NO_MEM, "Out of memory");
     }
@@ -336,7 +339,7 @@ void segap_update_start(void) {
     char tried[24];
     if (segap_secret_get(TRIED, tried, sizeof tried) == ESP_OK) {
         char *online = strchr(tried, ' ');
-        if (online) { *online++ = 0; was_online = *online == '1'; }
+        if (online) { *online++ = 0; by_server = strchr(online, 's') != NULL; was_online = by_server || *online == '1'; }
         if (strcmp(tried, esp_ota_get_running_partition()->label)) {    // it was written, but the other one runs
             if (up.part) segap_flash_run(f_other_version, st.rolled_back);
             if (!st.rolled_back[0]) strcpy(st.rolled_back, "unknown");
@@ -364,17 +367,17 @@ esp_err_t segap_confirm_update(void) {
 }
 
 void segap_update_tick(void) {
-    static int64_t online_since;
+    static int64_t online_since;        // or connected to the server
     segap_update_status_t s;
     segap_update_status(&s);
     if (!s.trial || (segap_ident()->flags & SEGAP_FLAG_MANUAL_CONFIRM)) return;
     int64_t now = core_ms();
-    if (!core_online()) online_since = 0;
+    if (!(by_server ? core_connected() : core_online())) online_since = 0;
     else if (!online_since) online_since = now;
     bool proven = online_since && now - online_since >= ONLINE_S * 1000;
     if (proven || (!was_online && now >= ALONE_S * 1000)) { segap_confirm_update(); return; }
     if (!was_online || online_since || now < GIVE_UP_S * 1000 || !esp_ota_check_rollback_is_possible()) return;
-    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "not online since the firmware update: back to the one before it");
+    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "%s since the firmware update: back to the one before it", by_server ? "the server was not reached for a minute" : "not online");
     vTaskDelay(pdMS_TO_TICKS(500));
     esp_ota_mark_app_invalid_rollback_and_reboot();     // the task segap has its stack in internal memory
 }

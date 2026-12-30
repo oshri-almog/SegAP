@@ -5,6 +5,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "mbedtls/platform_util.h"
 #include "web_int.h"
 
 typedef enum { JOB_IDLE, JOB_RUNNING, JOB_DONE, JOB_FAILED } job_state_t;
@@ -13,11 +14,12 @@ static const char *const job_words[] = { "idle", "running", "done", "failed" };
 #define NETWORKS 32
 static struct { job_state_t state; segap_why_t why; size_t n; int64_t at_ms; } scan;
 static segap_ap_t *networks;                // [NETWORKS], in PSRAM
-static struct { job_state_t state; segap_why_t why; char serial[13]; } uplink;
+static struct { job_state_t state; segap_why_t why; char serial[13]; web_role_t role; char password[64]; } board;   // password: "" = the role
+static struct { job_state_t state; segap_why_t why; char target[101], uplink[8]; segap_ping_t result; } ping;
 static bool uploading;
 static SemaphoreHandle_t lock;              // for all of the above
 
-typedef enum { DO_SCAN, DO_UPLINK, DO_UPLOAD } what_t;
+typedef enum { DO_SCAN, DO_BOARD, DO_PING, DO_UPLOAD } what_t;
 typedef struct { what_t what; httpd_req_t *req; } job_t;
 static QueueHandle_t queue;
 
@@ -74,59 +76,128 @@ cJSON *web_job_scan_json(void) {
     return NULL;
 }
 
-// ---------------------------------------------------------------- the HaLow board as uplink
+// ---------------------------------------------------------------- a HaLow board: its role, its password
 
-esp_err_t web_job_uplink(const char *serial, segap_why_t *why) {
+esp_err_t web_job_board(const char *serial, web_role_t role, const char *password, segap_why_t *why) {
     segap_usb_board_t b;
+    const char *problem = password ? web_board_pass_problem(password) : NULL;
+    if (problem) return segap_fail(why, ESP_ERR_INVALID_ARG, "%s", problem);
     if (segap_usb_board(serial, &b) != ESP_OK) return segap_fail(why, ESP_ERR_NOT_FOUND, "No HaLow board with this serial number is plugged in");
     take();
-    bool busy = uplink.state == JOB_RUNNING || uploading;
+    bool busy = board.state == JOB_RUNNING || uploading;
     if (!busy) {
-        uplink.state = JOB_RUNNING;
-        strlcpy(uplink.serial, b.serial, sizeof uplink.serial);
+        board.state = JOB_RUNNING;
+        board.role = role;
+        strlcpy(board.serial, b.serial, sizeof board.serial);
+        strlcpy(board.password, password ? password : "", sizeof board.password);
     }
     give();
     if (busy) return segap_fail(why, ESP_ERR_INVALID_STATE, "Something else is under way. Try again in a moment.");
-    return xQueueSend(queue, &(job_t){ .what = DO_UPLINK }, 0) ? ESP_OK : ESP_FAIL;
+    return xQueueSend(queue, &(job_t){ .what = DO_BOARD }, 0) ? ESP_OK : ESP_FAIL;
 }
 
-static esp_err_t uplink_on(cJSON *doc, void *serial, segap_why_t *why) {
-    const char *problem = web_doc_uplink(doc, serial, true);
+typedef struct { const char *serial; web_role_t role; } role_edit_t;
+
+static esp_err_t role_edit(cJSON *doc, void *arg, segap_why_t *why) {
+    const role_edit_t *r = arg;
+    const char *problem = web_doc_set_role(doc, r->serial, r->role);
     return problem ? segap_fail(why, ESP_FAIL, "%s", problem) : ESP_OK;
 }
 
-static esp_err_t make_uplink(const char *serial, segap_why_t *why) {
+static esp_err_t set_role(const char *serial, web_role_t role, segap_why_t *why) {
     segap_usb_board_t b;
     esp_err_t e = segap_usb_board(serial, &b);
     if (e != ESP_OK) return segap_fail(why, e, "The HaLow board was unplugged");
-    if (strcmp(b.mode, "lan") && (e = segap_usb_enable_network(serial, why)) != ESP_OK) return e;
+    web_role_t old = WEB_ROLE_IDLE;
+    cJSON *doc = segap_cfg_get(NULL);
+    web_doc_role(doc, serial, &old);
+    web_doc_wipe(doc);
+    cJSON_Delete(doc);
+    // Its USB network is switched on here, so that a refusal is seen on the page. When the configuration still has the other
+    // direction, segap_usb would turn it back at once: then the new configuration alone makes the change.
+    if (role == WEB_ROLE_GIVES && old != WEB_ROLE_GETS && strcmp(b.mode, "lan") && (e = segap_usb_enable_network(serial, why)) != ESP_OK) return e;
     segap_cfg_result_t res = { 0 };
-    e = segap_cfg_edit(uplink_on, (void *)serial, SEGAP_BY_PAGE, &res);
+    e = segap_cfg_edit(role_edit, &(role_edit_t){ serial, role }, SEGAP_BY_PAGE, &res);
     const char *problem = cJSON_GetStringValue(cJSON_GetArrayItem(res.problems, 0));
     if (e != ESP_OK) segap_fail(why, e, "%s", problem ? problem : "The setting could not be saved");
     cJSON_Delete(res.problems);
     return e;
 }
 
-static void do_uplink(void) {
+static void do_board(void) {
     segap_why_t why = { 0 };
-    char serial[sizeof uplink.serial];
+    char serial[sizeof board.serial], password[sizeof board.password];
     take();
-    memcpy(serial, uplink.serial, sizeof serial);
+    memcpy(serial, board.serial, sizeof serial);
+    memcpy(password, board.password, sizeof password);
+    mbedtls_platform_zeroize(board.password, sizeof board.password);
+    web_role_t role = board.role;
     give();
-    esp_err_t e = make_uplink(serial, &why);
-    segap_log(e == ESP_OK ? ESP_LOG_INFO : ESP_LOG_WARN, SEGAP_LOG_WEB, "HaLow board %s as uplink: %s", serial, e == ESP_OK ? "set" : why.text);
+    bool login = password[0];
+    esp_err_t e = login ? segap_usb_set_login(serial, password, &why) : set_role(serial, role, &why);
+    mbedtls_platform_zeroize(password, sizeof password);
+    segap_log(e == ESP_OK ? ESP_LOG_INFO : ESP_LOG_WARN, SEGAP_LOG_WEB, "HaLow board %s, %s: %s", serial,
+              login ? "new password" : web_doc_role_word(role), e == ESP_OK ? "done" : why.text);
     take();
-    uplink.why = why;
-    uplink.state = e == ESP_OK ? JOB_DONE : JOB_FAILED;
+    board.why = why;
+    board.state = e == ESP_OK ? JOB_DONE : JOB_FAILED;
     give();
 }
 
-cJSON *web_job_uplink_json(void) {
+cJSON *web_job_board_json(void) {
     cJSON *j = cJSON_CreateObject();
     take();
-    bool ok = cJSON_AddStringToObject(j, "state", job_words[uplink.state]) && cJSON_AddStringToObject(j, "serial", uplink.serial);
-    if (uplink.state == JOB_FAILED) cJSON_AddStringToObject(j, "error", uplink.why.text[0] ? uplink.why.text : "It failed");
+    bool ok = cJSON_AddStringToObject(j, "state", job_words[board.state]) && cJSON_AddStringToObject(j, "serial", board.serial);
+    if (board.state == JOB_FAILED) cJSON_AddStringToObject(j, "error", board.why.text[0] ? board.why.text : "It failed");
+    give();
+    if (ok) return j;
+    cJSON_Delete(j);
+    return NULL;
+}
+
+// ---------------------------------------------------------------- ping
+
+esp_err_t web_job_ping(const char *target, const char *uplink, segap_why_t *why) {
+    if (!web_target_ok(target)) return segap_fail(why, ESP_ERR_INVALID_ARG, "Type an address like 1.1.1.1, or a name like example.com");
+    if (uplink[0] && strcmp(uplink, "usb") && strcmp(uplink, "wifi") && strcmp(uplink, "eth")) return segap_fail(why, ESP_ERR_INVALID_ARG, "uplink must be usb, wifi or eth");
+    take();
+    bool busy = ping.state == JOB_RUNNING || uploading;
+    if (!busy) {
+        ping.state = JOB_RUNNING;
+        strlcpy(ping.target, target, sizeof ping.target);
+        strlcpy(ping.uplink, uplink, sizeof ping.uplink);
+    }
+    give();
+    if (busy) return segap_fail(why, ESP_ERR_INVALID_STATE, "Something else is under way. Try again in a moment.");
+    return xQueueSend(queue, &(job_t){ .what = DO_PING }, 0) ? ESP_OK : ESP_FAIL;
+}
+
+static void do_ping(void) {
+    segap_why_t why = { 0 };
+    segap_ping_t result = { 0 };
+    char target[sizeof ping.target], uplink[sizeof ping.uplink];
+    take();
+    memcpy(target, ping.target, sizeof target);
+    memcpy(uplink, ping.uplink, sizeof uplink);
+    give();
+    esp_err_t e = segap_net_ping(target, uplink[0] ? uplink : NULL, 4, 1000, &result, &why);
+    take();
+    ping.result = result;
+    ping.why = why;
+    ping.state = e == ESP_OK ? JOB_DONE : JOB_FAILED;
+    give();
+}
+
+cJSON *web_job_ping_json(void) {
+    cJSON *j = cJSON_CreateObject();
+    take();
+    bool ok = cJSON_AddStringToObject(j, "state", job_words[ping.state]) && cJSON_AddStringToObject(j, "target", ping.target);
+    if (ping.state == JOB_FAILED) cJSON_AddStringToObject(j, "error", ping.why.text[0] ? ping.why.text : "The ping failed");
+    if (ping.state == JOB_DONE) {
+        cJSON_AddNumberToObject(j, "sent", ping.result.sent);
+        cJSON_AddNumberToObject(j, "received", ping.result.received);
+        if (ping.result.received) cJSON_AddNumberToObject(j, "avgMs", (int)(ping.result.avg_ms * 10 + 0.5f) / 10.0);
+    }
     give();
     if (ok) return j;
     cJSON_Delete(j);
@@ -235,14 +306,15 @@ static void web_task(void *arg) {
     for (job_t j; ; ) {
         if (!xQueueReceive(queue, &j, portMAX_DELAY)) continue;
         if (j.what == DO_SCAN) do_scan();
-        if (j.what == DO_UPLINK) do_uplink();
+        if (j.what == DO_BOARD) do_board();
+        if (j.what == DO_PING) do_ping();
         if (j.what == DO_UPLOAD) do_upload(j.req);
     }
 }
 
 esp_err_t web_jobs_start(void) {
     lock = xSemaphoreCreateMutex();
-    queue = xQueueCreate(3, sizeof(job_t));
+    queue = xQueueCreate(4, sizeof(job_t));
     networks = heap_caps_calloc(NETWORKS, sizeof *networks, MALLOC_CAP_SPIRAM);
     if (!lock || !queue || !networks) return ESP_ERR_NO_MEM;
     return xTaskCreateWithCaps(web_task, "sg_web", 8192, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;

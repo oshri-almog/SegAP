@@ -1,0 +1,9 @@
+# This project's own settings; they win over SegAP's.
+CONFIG_SEGAP_BOARD="firebeetle2-p4"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions_16MB.csv"
+CONFIG_ARDUINO_VARIANT="dfrobot_firebeetle2_esp32p4"
+# main.cpp starts the sketch itself, after SegAP
+CONFIG_AUTOSTART_ARDUINO=n
+# NetworkClientSecure doesn't compile without these
+CONFIG_MBEDTLS_PSK_MODES=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_PSK=y

@@ -1,7 +1,9 @@
 // The connection to the management server. Tasks:
 //   sg_agent   owns the connection and everything that is known about the server; never waits for a request
 //   sg_ops     runs the server's changes, one at a time (internal stack: a project's request may write flash)
-//   sg_relay   runs calls to HaLow boards and pings
+//   sg_relay   (two) run calls to HaLow boards, pings, and what comes from the internet
+//   sg_upload  runs the uploads of firmware images to units, which take minutes
+//   sg_arms    notices that the server is silent and delivers the confirms it has left here; drops old firmware images
 //   sg_enroll  exists only during an enrollment
 // They talk through queues; their answers all go out in sg_agent.
 #include <stdatomic.h>
@@ -10,6 +12,9 @@
 #include <string.h>
 #include <netdb.h>
 #include <sys/socket.h>
+#include "arms.h"
+#include "blob.h"
+#include "boards.h"
 #include "enroll.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -22,7 +27,9 @@
 #include "link.h"
 #include "nvs.h"
 #include "ops.h"
+#include "release.h"
 #include "session.h"
+#include "telbuf.h"
 #include "text.h"
 
 #define NVS_SPACE       "segap_agent"
@@ -30,10 +37,11 @@
 #define STABLE_MS       60000       // a connection this old starts the backoff again
 #define ENROLL_MS       600000      // public DNS may need minutes to lead to the enrollment address
 #define SEQ_BLOCK       1000        // numbers reserved in flash at once
+#define REPORT_MS       60000       // while the server isn't reached; telbuf.h keeps one per 5 minutes
 #define PSRAM_STACK     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define FLASH_STACK     (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 
-enum { F_ORDER = 1, F_KICK = 2, F_UPLINK = 4, F_HOTSPOT = 8, F_BOARDS = 16 };
+enum { F_ORDER = 1, F_KICK = 2, F_UPLINK = 4, F_HOTSPOT = 8, F_BOARDS = 16, F_SILENT = 32 };
 
 typedef struct {                    // in NVS as it is; the token lies apart (SEGAP_SECRET_SERVER)
     uint8_t version, removed;
@@ -45,10 +53,11 @@ typedef struct {                    // in NVS as it is; the token lies apart (SE
 typedef struct { op_result_t r; uint32_t session; bool change, late; } done_t;
 typedef struct { request_t *r; uint32_t session; } job_t;
 
-static TaskHandle_t task;
-static QueueHandle_t changes, relays, done;     // job_t, job_t, done_t
+static TaskHandle_t task, arms_handle;
+static QueueHandle_t changes, relays, uploads, done;    // job_t, done_t
 static SemaphoreHandle_t lock;                  // for `shown` and `order`
 static atomic_uint flags;
+static atomic_uint welcomed_no, silent_no;      // the connection that stands (0 = none), the one that went silent
 
 static segap_agent_status_t shown;              // without since_s, retry_s
 static int64_t since_ms, retry_at_ms;
@@ -69,6 +78,7 @@ static uint32_t seq, seq_end;
 static char no_key[160];
 static bool server_changed;                     // while connected: another server, or none
 static uint8_t *buf;
+static int64_t next_report = REPORT_MS;         // while there is no connection
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -175,9 +185,22 @@ static void ops_task(void *arg) {
     for (;;) if (xQueueReceive(changes, &j, portMAX_DELAY)) work(&j, true);
 }
 
-static void relay_task(void *arg) {
+static void relay_task(void *arg) {             // arg: the queue it serves
     job_t j;
-    for (;;) if (xQueueReceive(relays, &j, portMAX_DELAY)) work(&j, false);
+    for (;;) if (xQueueReceive((QueueHandle_t)arg, &j, portMAX_DELAY)) work(&j, false);
+}
+
+static void arms_task(void *arg) {
+    int64_t swept = 0;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(arms_ping_ms() ? 250 : 30000));
+        if (now_ms() - swept >= 30000) blob_sweep(swept = now_ms());
+        uint32_t no = atomic_load(&welcomed_no);
+        if (!arms_silent(now_ms())) continue;
+        arms_deliver(now_ms);
+        atomic_store(&silent_no, no);
+        wake_agent(F_SILENT);
+    }
 }
 
 // ---------------------------------------------------------------- the session's callbacks (sg_agent)
@@ -190,17 +213,18 @@ static void answered(const op_result_t *r, bool late) {
 }
 
 static void on_request(void *arg, request_t *r) {
-    op_lane_t lane = ops_lane(r->op);
+    op_lane_t lane = ops_lane(r);
     if (lane == OP_NOW) {
         op_result_t out;
         ops_run(r, now_ms(), now_ms() < ses.watch_until, &out);
         answered(&out, false);
         if (out.watch_s >= 0) session_watch(&ses, out.watch_s, now_ms());
+        if (arms_ping_ms()) xTaskNotifyGive(arms_handle);
         request_free(r);
         return;
     }
     job_t j = { r, session_no };
-    if (xQueueSend(lane == OP_CHANGE ? changes : relays, &j, 0) != pdTRUE) {
+    if (xQueueSend(lane == OP_CHANGE ? changes : lane == OP_UPLOAD ? uploads : relays, &j, 0) != pdTRUE) {
         session_send(&ses, ops_refuse(r, ESP_ERR_INVALID_STATE, "Too many requests at once"));
         request_free(r);
     } else if (lane == OP_CHANGE) changing++;
@@ -216,6 +240,8 @@ static void confirm_config(void *arg) {
 }
 
 static void on_welcome(void *arg, const welcome_t *w) {
+    arms_heard(now_ms());                       // first: a connection that has just been welcomed isn't the silent one
+    atomic_store(&welcomed_no, session_no);
     if (w->time_ms) segap_time_hint(w->time_ms);
     if (w->name[0] && strcmp(w->name, server.device_name)) {
         strlcpy(server.device_name, w->name, sizeof server.device_name);
@@ -265,10 +291,49 @@ static void tell_hotspot(void) {
     session_send(&ses, proto_event("hotspot.state", segap_time_ms(), data));
 }
 
+// What was delivered while the server was silent.
+static void tell_confirms(void) {
+    char *t;
+    while (ses.welcomed && ses.end == END_NONE && (t = arms_event())) {
+        if (session_send(&ses, strdup(t))) free(t);
+        else arms_event_back(t);
+    }
+}
+
+// SegAP itself switched a board's USB mode. One that comes back while the server is away is told of afterwards.
+static void tell_switched(void) {
+    cJSON *data = ses.welcomed ? boards_switched(now_ms()) : NULL;
+    if (data) session_send(&ses, proto_event("rc32.config.changed", segap_time_ms(), data));
+}
+
+static char *report(bool watched) {
+    boards_try_pending();
+    return tel_message(next_seq(), watched);
+}
+
+// One message with reports from the time without a connection. False: none waits.
+static bool send_kept(void) {
+    int n;
+    char *t = telbuf_count() ? telbuf_batch(segap_time_ms(), &n) : NULL;
+    if (!t) return false;
+    if (session_send(&ses, t)) {
+        telbuf_sent(n);
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "Sent %d reports from the time without the server", n);
+    }
+    return true;
+}
+
+// Everything that belongs to the server that was; the server that removed the board gets none of it.
+static void let_go(void) {
+    arms_forget();
+    blob_forget();
+    telbuf_clear();
+}
+
 static bool take_orders(void);
 
 static void run_session(void) {
-    int64_t next_look = 0;
+    int64_t next_look = 0, next_ping = 0;
     while (session_tick(&ses, now_ms())) {
         uint32_t f = atomic_exchange(&flags, 0);
         if (f & F_ORDER && take_orders()) {     // another server, or none
@@ -279,15 +344,25 @@ static void run_session(void) {
         if (f & F_UPLINK) session_probe(&ses, now_ms());
         if (f & F_HOTSPOT && ses.welcomed) tell_hotspot();
         if (f & F_BOARDS) ses.next_tel = 0;
+        if (f & F_SILENT && atomic_load(&silent_no) == session_no) session_lost(&ses);
+        uint32_t every = arms_ping_ms();        // the server itself pings only every 30 s
+        if (every && ses.welcomed && now_ms() >= next_ping) {
+            next_ping = now_ms() + every;
+            session_ping(&ses);
+        }
         take_answers(true);
         if (now_ms() >= next_look) {
             next_look = now_ms() + 1000;
             tell_config();
+            tell_confirms();
+            tell_switched();
             if (!changing && ses.welcomed && !ses.confirm && segap_cfg_trial_left()) session_confirm(&ses);
         }
-        if (session_tel_due(&ses, now_ms())) session_send(&ses, tel_message(next_seq(), ses.watched));
+        // The kept ones first: the server goes by the order
+        if (!(ses.welcomed && send_kept()) && session_tel_due(&ses, now_ms())) session_send(&ses, report(ses.watched));
         if (!ag_link_wait(&line, 50)) continue;
         int n = ag_link_read(&line, buf, BUF);
+        if (n > 0 && ses.welcomed) arms_heard(now_ms());
         if (n < 0) session_lost(&ses);
         else session_input(&ses, buf, n, now_ms());
     }
@@ -349,11 +424,14 @@ static session_end_t connect_once(esp_ip4_addr_t ip, char *text, int64_t *lasted
     }
     session_io_t io = { send_bytes, esp_random, on_welcome, on_request, confirm_config, NULL };
     segap_cfg_rev(rev);
-    char *hello = proto_hello(segap_ident(), segap_board()->model, rev, segap_time_ms());
+    char *hello = proto_hello(segap_ident(), segap_board()->model, rev, segap_time_ms(),
+        (ag_psram_total() >= BLOB_PSRAM ? PROTO_CAN_HOLD_IMAGES : 0) | (release_possible() ? PROTO_CAN_UPGRADE : 0));
     session_no++;
     if (session_begin(&ses, &io, hello, rev, now_ms()) && session_input(&ses, left, left_n, now_ms())) run_session();
     free(hello);
+    atomic_store(&welcomed_no, 0);
     if (ses.welcomed) {
+        next_report = now_ms() + REPORT_MS;
         *lasted = now_ms() - since_ms;
         segap_emit(SEGAP_EVENT_SERVER_DISCONNECTED, server.host, 0, false);
         if (now_ms() < ses.watch_until) segap_usb_watch(0);
@@ -557,6 +635,7 @@ static bool take_orders(void) {
         ag_wipe(&order.target, sizeof order.target);
     }
     xSemaphoreGive(lock);
+    if (forget || enrolled) let_go();
     if (forget && !enrolled) {
         if (server.host[0]) segap_net_host_set(server.host, (esp_ip4_addr_t){ 0 });
         memset(&server, 0, sizeof server);
@@ -601,6 +680,17 @@ static bool ready(esp_ip4_addr_t *ip, char *text) {
     return !text[0];
 }
 
+// Keeps a report now and then. Returns when to look again, in ms.
+static int64_t report_offline(void) {
+    if (!server.host[0] || server.removed) return INT64_MAX;
+    if (now_ms() >= next_report) {
+        next_report = now_ms() + REPORT_MS;
+        int64_t time = segap_time_ms();
+        if (time > 0) telbuf_add(report(false), time);
+    }
+    return next_report - now_ms();
+}
+
 // Waits, handing out the workers' answers; true when something happened that makes a new attempt worth it.
 static bool pause_ms(uint32_t ms) {
     int64_t end = now_ms() + ms;
@@ -611,6 +701,8 @@ static bool pause_ms(uint32_t ms) {
         if (f & (F_KICK | F_UPLINK)) return true;
         int64_t left = end - now_ms();
         if (left <= 0) return false;
+        int64_t next = report_offline();
+        if (next < left) left = next > 0 ? next : 1;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(left));
     }
 }
@@ -619,6 +711,7 @@ static void agent_task(void *arg) {
     char text[160];
     int failures = 0;
     segap_flash_run(flash_load, NULL);
+    release_begin();
     for (;;) {
         esp_ip4_addr_t ip;
         int64_t lasted;
@@ -643,6 +736,7 @@ static void agent_task(void *arg) {
             segap_log(ESP_LOG_WARN, SEGAP_LOG_AGENT, "%s", text);
             server.removed = 1;
             save();
+            let_go();
             continue;
         }
         if (lasted >= STABLE_MS) failures = 0;
@@ -677,12 +771,16 @@ esp_err_t segap_agent_start(void) {
     lock = xSemaphoreCreateMutex();
     changes = xQueueCreate(8, sizeof(job_t));
     relays = xQueueCreate(8, sizeof(job_t));
-    done = xQueueCreate(20, sizeof(done_t));
+    uploads = xQueueCreate(2, sizeof(job_t));
+    done = xQueueCreate(24, sizeof(done_t));
     buf = ag_big_alloc(BUF);
-    if (!lock || !changes || !relays || !done || !buf) return ESP_ERR_NO_MEM;
+    if (!lock || !changes || !relays || !uploads || !done || !buf) return ESP_ERR_NO_MEM;
     if (xTaskCreateWithCaps(agent_task, "sg_agent", 12288, NULL, 5, &task, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(ops_task, "sg_ops", 8192, NULL, 4, NULL, FLASH_STACK) != pdPASS ||
-        xTaskCreateWithCaps(relay_task, "sg_relay", 8192, NULL, 4, NULL, PSRAM_STACK) != pdPASS) return ESP_ERR_NO_MEM;
+        xTaskCreateWithCaps(relay_task, "sg_relay", 12288, relays, 4, NULL, PSRAM_STACK) != pdPASS ||
+        xTaskCreateWithCaps(relay_task, "sg_relay2", 12288, relays, 4, NULL, PSRAM_STACK) != pdPASS ||
+        xTaskCreateWithCaps(relay_task, "sg_upload", 8192, uploads, 4, NULL, PSRAM_STACK) != pdPASS ||
+        xTaskCreateWithCaps(arms_task, "sg_arms", 8192, NULL, 5, &arms_handle, PSRAM_STACK) != pdPASS) return ESP_ERR_NO_MEM;
     return segap_listen(on_event, NULL);
 }
 

@@ -8,6 +8,7 @@
 void ag_http_free(http_t *h) {
     free(h->head);
     free(h->body);
+    free(h->location);
     for (int i = 0; i < h->hlr_n; i++) free(h->hlr[i].value);
     memset(h, 0, sizeof *h);
 }
@@ -66,6 +67,9 @@ static http_result_t header(http_t *h, char *line, bool *chunked, bool *has_leng
     } else if (!strcasecmp(line, "Retry-After")) {
         size_t s;
         if (digits(v, &s) && s <= 86400) h->retry_after = s;
+    } else if (!strcasecmp(line, "Location")) {
+        free(h->location);
+        h->location = *v && printable(v) && !strchr(v, ' ') ? strdup(v) : NULL;
     } else keep_hlr(h, line, v);
     return HTTP_MORE;
 }

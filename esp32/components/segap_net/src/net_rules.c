@@ -347,6 +347,34 @@ void net_join_problem(int reason, const char *ssid, char *out, size_t size) {
 #pragma GCC diagnostic pop
 }
 
+// ---------------------------------------------------------------- load
+
+#define LOAD_FRAMES 250     // a second
+
+bool net_load_step(net_load_t *l, int64_t now, uint32_t frames, uint32_t lowest) {
+    int64_t ms = now - l->at;
+    if (l->at && ms < 1000) return false;
+    uint32_t n = frames - l->frames;
+    bool first = !l->at, much = !first && (int64_t)n * 1000 >= LOAD_FRAMES * ms;
+    l->at = now;
+    l->frames = frames;
+    if (much) { l->idle = 0; if (l->busy < 3) l->busy++; }
+    else { l->busy = 0; if (l->idle < 5) l->idle++; }
+    if (!l->heavy) {
+        if (l->busy == 3) { l->heavy = true; l->since = now; }
+        return false;
+    }
+    bool over = l->idle == 5;
+    if (!over && now - l->since < 60000) return false;
+    l->since = now;
+    if (over) l->heavy = false;
+    if (l->said && now - l->said_at < 600000 && lowest + 4096 > l->said_low) return false;
+    l->said = true;
+    l->said_at = now;
+    l->said_low = lowest;
+    return true;
+}
+
 // ---------------------------------------------------------------- packets
 
 static uint16_t checksum(const uint8_t *p, size_t n) {

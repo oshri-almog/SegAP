@@ -12,6 +12,7 @@ void net_unlock(void) { xSemaphoreGive(lock); }
 
 esp_err_t segap_net_start(void) {
     static StaticSemaphore_t mem;
+    net_memory_start();
     segap_lwip_hooks_start();
     lock = xSemaphoreCreateMutexStatic(&mem);
     net_ap_start();

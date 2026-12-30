@@ -123,6 +123,18 @@ int64_t net_search_delay(unsigned round, bool gentle);          // ms; gentle: d
 // The user's words for a refused or lost connection (reason: wifi_err_reason_t).
 void net_join_problem(int reason, const char *ssid, char *out, size_t size);
 
+// ---------------------------------------------------------------- load
+
+typedef struct {
+    int64_t at, since, said_at;     // ms: the last look, the start of the load, the last report
+    uint32_t frames, said_low;
+    uint8_t busy, idle;             // seconds in a row
+    bool heavy, said;
+} net_load_t;
+// Whether the lowest free memory is to be written down now: after heavy traffic (at least 3 s of about 3 Mbit/s), and every
+// minute while it goes on; but not again within 10 minutes unless the memory fell by another 4 KB. frames: counted since the start.
+bool net_load_step(net_load_t *l, int64_t now, uint32_t frames, uint32_t lowest);
+
 // ---------------------------------------------------------------- packets
 
 #define NET_PING_SIZE 40

@@ -53,12 +53,19 @@ t_usb_dev() {       # usb_dev.c is included by the test itself
     cp $S/*.h $S/{usb_dev,ncm,port_cycle,board_rules,console_parse}.c "$J"/cJSON.[ch] test/test_usb_dev.c "$d/src/" || return 1
     (cd "$d" && gcc $F -O1 -Wno-unused-parameter -I fake_usb -I include -I src src/{test_usb_dev,ncm,port_cycle,board_rules,console_parse,cJSON}.c -lm -o t && timeout 300 ./t)
 }
+t_usb_boards() {    # usb_boards.c is included by the test itself
+    local d=$OUT/usb_boards S=$C/segap_usb/src
+    rm -rf "$d"; mkdir -p "$d/src"
+    cp -r test/fake_boards test/agent/shim $C/segap/include "$d/"
+    cp $S/{usb_int,board_rules,console_parse}.h $S/{usb_boards,board_rules,console_parse}.c "$J"/cJSON.[ch] test/test_usb_boards.c "$d/src/" || return 1
+    (cd "$d" && gcc $F -Wno-unused-parameter -Wno-missing-field-initializers -I fake_boards -I shim -I include -I src src/{test_usb_boards,board_rules,console_parse,cJSON}.c -lm -o t && timeout 300 ./t)
+}
 t_web() { plain web "" $C/segap_web/src/{web_rules,web_doc}.[ch]; }
 t_web_server() { IDF=$IDF/components sh test/test_web_server.sh; }
 t_agent() { bash test/agent/build.sh run "$J"; }
 t_lwip() { IDF=$IDF bash $C/segap_net/test_lwip/run.sh; }
 
-all="config config_power core fw_slots net hosted_fix ncm console usb_dev web web_server agent lwip"
+all="config config_power core fw_slots net hosted_fix ncm console usb_dev usb_boards web web_server agent lwip"
 [ $# -gt 0 ] || set -- $all
 mkdir -p "$OUT"
 bad=

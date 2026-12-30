@@ -123,8 +123,9 @@ static void add_rest(cJSON *o) {
     cJSON_AddStringToObject(x, "message", u.message);
     cJSON_AddBoolToObject(x, "trial", u.trial);
     x = cJSON_AddObjectToObject(o, "memory");
-    cJSON_AddNumberToObject(x, "internalFree", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    cJSON_AddNumberToObject(x, "internalMin", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    // What DMA reaches: the drivers need exactly that, and it is what runs out. About 40 KB of slower memory lie apart.
+    cJSON_AddNumberToObject(x, "internalFree", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    cJSON_AddNumberToObject(x, "internalMin", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     cJSON_AddNumberToObject(x, "psramFree", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 

@@ -1,5 +1,6 @@
 // Runs SegAP and prints what the USB component sees, every 5 s: for tests of components/segap_usb on a board.
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "segap_int.h"
@@ -8,6 +9,8 @@ static void show(const segap_usb_board_t *b) {
     static const char *const states[] = { "starting", "ready", "no lease", "console", "busy", "off", "error" };
     printf("USB %s \"%s\": %s%s, mode %s, fw %s, link %s, board " IPSTR ", own " IPSTR "%s%s\n", b->serial, b->name, states[b->state], b->up ? " (up)" : "",
            b->mode, b->fw, b->link_id, IP2STR(&b->ip), IP2STR(&b->own_ip), b->error[0] ? ": " : "", b->error);
+    segap_usb_board_t way;
+    printf("USB   this board is %s; the board's address leads %s\n", strcmp(b->mode, "wan") ? "its client" : "its router", segap_usb_way(b->ip, &way, NULL) ? "to it" : "nowhere");
     for (int what = 0; what < 2; what++) {
         uint32_t age = 0;
         cJSON *j = segap_usb_board_json(b->serial, what, &age);

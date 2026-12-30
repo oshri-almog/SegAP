@@ -193,13 +193,163 @@ static void test_links(void) {
     assert(!board_login_split("admin", u, p) && !board_login_split("\nx", u, p) && !board_login_split("", u, p));
 
     char e[60];
-    board_http_error(401, "{\"error\":\"x\"}", e, sizeof e); assert(!strcmp(e, "wrong RC32 password"));
+    board_http_error(401, "{\"error\":\"x\"}", e, sizeof e); assert(!strncmp(e, "wrong RC32 password: ", 21));
+    { char all[120]; board_http_error(401, NULL, all, sizeof all); assert(strlen(all) < sizeof all - 1 && strstr(all, "set a new one over USB")); }
     board_http_error(429, "{\"error\":\"too many failed logins from this address, try again in 30 s and longer\"}", e, sizeof e); assert(strlen(e) == 59);
     board_http_error(500, "<html>", e, sizeof e); assert(strstr(e, "HTTP 500"));
     board_http_error(400, "missing X", e, sizeof e); assert(!strcmp(e, "missing X"));
     board_http_error(403, NULL, e, sizeof e); assert(strstr(e, "access denied"));
     board_http_error(0, NULL, e, sizeof e); assert(!strcmp(e, "Can't reach the board"));
     assert(board_mask_ok(0xFFFFFF00) && board_mask_ok(0xFFFF0000) && board_mask_ok(0xFFFFFFFC) && !board_mask_ok(0xFFFFFFFE) && !board_mask_ok(0xFFFE0000) && !board_mask_ok(0xFFFF00FF) && !board_mask_ok(0));
+}
+
+// ---------------------------------------------------------------- the board as our client
+
+#define CLIENT "{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\",\"internetSource\":true,\"gateway\":\"10.48.1.1\",\"peerIp\":\"10.48.1.2\""
+static bool link_of(const char *link, const char *groups, board_link_t *l) {
+    char t[900];
+    snprintf(t, sizeof t, "{\"groups\":%s,\"usbLinks\":[%s]}", groups, link);
+    cJSON *d = cJSON_Parse(t);
+    assert(d);
+    bool ok = board_link_find(d, "0E5EA1000001", l);
+    cJSON_Delete(d);
+    return ok;
+}
+
+static void test_client(void) {
+    board_link_t l, m;
+    const char *no = "[{\"id\":\"g0\",\"enabled\":false,\"canReach\":[\"u1\"]},{\"id\":\"g1\"}]", *yes = "[{\"id\":\"g1\",\"canReach\":[\"x\",7,\"u1\"]}]";
+    assert(link_of(CLIENT "}", no, &l) && !l.router && !l.internet && l.share && !l.to_hotspot && !l.from_hotspot && !l.n_behind);
+    assert(l.ip == 0x0A300101 && l.peer == 0x0A300102 && l.mask == 0xFFFFFF00 && l.dns1 == 0x01010101 && l.dns2 == 0x08080808);
+    assert(link_of(CLIENT ",\"canReach\":[\"g1\"],\"internet\":false,\"dns1\":\"\",\"prefix\":29,\"remoteSubnets\":[\"192.168.9.0/24\",\"x\",5,\"1.2.3.4\",\"172.16.0.0/16\",\"10.0.0.0/99\"]}", yes, &m));
+    assert(m.to_hotspot && m.from_hotspot && !m.share && !m.dns1 && m.mask == 0xFFFFFFF8 && m.n_behind == 2 && m.behind[1].ip == 0xAC100000 && m.behind[1].mask == 0xFFFF0000);
+    assert(!board_link_same(&l, &m) && board_link_same(&l, &l));
+    assert(link_of(CLIENT ",\"internet\":false,\"name\":\"X\"}", yes, &m) && board_link_same(&l, &m));         // nothing for the board itself
+    assert(link_of(CLIENT ",\"prefix\":99}", no, &m) && !m.ip);
+    assert(link_of("{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"10.48.1.1\",\"peerIp\":\"10.48.2.2\"}", no, &m) && !m.ip);
+    assert(link_of("{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\"}", no, &m) && !m.ip && !m.router);
+    assert(link_of("{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"gateway\":\"10.48.1.1\",\"internetSource\":true}", yes, &m) && m.router && m.internet && !m.ip && !m.from_hotspot);
+
+    cJSON *d = cJSON_Parse("{\"usbLinks\":[" CLIENT "},{\"id\":\"b\",\"serial\":\"0E5EA1000002\",\"mode\":\"PHONE_ROUTER\"},3]}");
+    assert(!board_link_to_router(d, "0E5EA1000001", false) && board_link_find(d, "0E5EA1000001", &m) && m.router && m.internet && board_link_find(d, "0E5EA1000002", &m) && !m.router);
+    assert(!board_link_to_router(d, "0E5EA1000009", true) && !board_link_to_router(NULL, "0E5EA1000009", true));
+    // it was the internet source before: again, but not beside another one
+    assert(!board_link_to_router(d, "0E5EA1000002", true) && board_link_find(d, "0E5EA1000002", &m) && m.router && !m.internet);
+    cJSON_Delete(d);
+    d = cJSON_Parse("{\"usbLinks\":[{\"id\":\"a\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\",\"internetSource\":false},{\"id\":\"b\",\"serial\":\"0E5EA1000002\",\"mode\":\"PHONE_ROUTER\",\"internetSource\":true}]}");
+    assert(!board_link_to_router(d, "0E5EA1000001", true) && board_link_find(d, "0E5EA1000001", &m) && m.router && m.internet);
+    assert(cJSON_GetArraySize(cJSON_GetArrayItem(cJSON_GetObjectItem(d, "usbLinks"), 0)) == 4);
+    cJSON_Delete(d);
+
+    // the board's settings, and the line that changes them: the very text segap-lite sends
+    board_config_t c;
+    cJSON *j = cJSON_Parse("{\"sys\":{\"admin_user\":\"boss\",\"admin_pass\":\"\"},\"usb\":{\"mode\":\"lan\"},\"wan\":{\"ifs\":{\"usb\":{\"dhcp\":true,\"ip\":\"0.0.0.0\"}}}}");
+    assert(board_config_read(j, &c) && !strcmp(c.user, "boss") && !strcmp(c.mode, "lan") && c.dhcp && !c.has_wan_admin && !board_wan_done(&c, &l));
+    char *line = board_wan_line(&c, &l);
+    assert(!strcmp(line, "config set {\"usb\":{\"mode\":\"wan\",\"wan_admin\":true},\"wan\":{\"ifs\":{\"usb\":{\"dhcp\":false,\"dns1\":\"1.1.1.1\",\"dns2\":\"8.8.8.8\",\"gw\":\"10.48.1.1\",\"ip\":\"10.48.1.2\",\"mask\":\"255.255.255.0\"}}}}"));
+    cJSON *k = cJSON_Parse(line + 11);
+    assert(k && con_line_ok(line));
+    cJSON_AddObjectToObject(k, "sys");
+    assert(board_config_read(k, &c) && c.has_wan_admin && board_wan_done(&c, &l));
+    free(line);
+    line = board_wan_line(&c, &l);
+    assert(!strstr(line, "wan_admin"));
+    free(line);
+    m = l; m.dns2 = 0; assert(!board_wan_done(&c, &m));
+    m = l; m.peer++; assert(!board_wan_done(&c, &m));
+    cJSON_Delete(k); cJSON_Delete(j);
+    assert(!board_config_read(NULL, &c)); j = cJSON_Parse("{\"sys\":{},\"usb\":7}"); assert(!board_config_read(j, &c)); cJSON_Delete(j);
+    board_status_t s;
+    assert(status("{\"sys\":{\"fw\":\"1\",\"caps\":{\"usb_modes\":[\"off\",1,\"wan\"]}},\"usb\":{}}", &s) && s.can_wan && status("{\"sys\":{\"fw\":\"1\",\"caps\":{\"usb_modes\":[\"off\",\"lan\"]}},\"usb\":{}}", &s) && !s.can_wan && status(STATUS, &s) && !s.can_wan);
+
+    // its packets
+    uint8_t f[60] = { 0 };
+    f[12] = 8; f[26] = 10; f[27] = 48; f[28] = 1; f[29] = 2;
+    assert(board_frame_from(f, 60, 0x0A300102) && !board_frame_from(f, 33, 0x0A300102) && !board_frame_from(f, 60, 0x0A300103));
+    f[13] = 6; assert(!board_frame_from(f, 60, 0x0A300102));
+    memcpy(f + 28, "\x0a\x30\x01\x02", 4); assert(board_frame_from(f, 42, 0x0A300102));
+    f[12] = 0x86; assert(!board_frame_from(f, 60, 0x0A300102) && !board_frame_from(f, 0, 0));
+
+    // what the user reads
+    board_view_t v = { .halow = true, .has_net = true, .has_console = true, .link = true, .link_enabled = true, .client = true, .attached_ms = 40000, .peer_ms = BOARD_NEVER };
+    assert(st(&v, "doesn't start") == BS_ERROR);
+    v.link_error = "The addresses are also those of the Wi-Fi uplink"; assert(st(&v, "also those") == BS_ERROR); v.link_error = NULL;
+    v.net_up = v.lease = true; v.net_up_ms = 5000; assert(st(&v, NULL) == BS_STARTING);
+    v.net_up_ms = 30000; assert(st(&v, "doesn't answer") == BS_NO_LEASE);
+    v.known = true; strcpy(v.st.mode, "lan"); assert(st(&v, "must be WAN") == BS_NO_LEASE);
+    v.op_error = "The board refused: x"; assert(st(&v, "refused") == BS_NO_LEASE);
+    v.st.paused = true; assert(st(&v, "safe mode") == BS_ERROR); v.st.paused = false;
+    v.peer_ms = 19999; assert(st(&v, "refused") == BS_READY); v.op_error = NULL; assert(st(&v, NULL) == BS_READY);
+    v.halow = false; assert(st(&v, "adapter") == BS_ERROR);
+}
+
+// The way to the other direction and back
+static void test_turn(void) {
+    uint32_t t = 0xFFFFF000u;
+    board_turn_t n = { 0 };
+    turn_input_t in = { .talks = false, .peer_ms = BOARD_NEVER };
+    assert(board_turn_step(&n, &in, t) == TURN_NOTHING);
+    in.talks = true; assert(board_turn_step(&n, &in, t) == TURN_SEND);
+    in.busy = true; assert(board_turn_step(&n, &in, t) == TURN_NOTHING); in.busy = false;
+    // it works: sent, the restart, there as our client; then nothing more
+    board_turn_result(&n, TURN_SENT, true, t);
+    in.net_up = true; in.net_up_ms = in.attached_ms = 40000; assert(board_turn_step(&n, &in, t += 40000) == TURN_NOTHING && n.sent);
+    in.peer_ms = 100; assert(board_turn_step(&n, &in, t) == TURN_NOTHING && n.done && !n.sent);
+    in.peer_ms = BOARD_NEVER; assert(board_turn_step(&n, &in, t += 1000000) == TURN_NOTHING);
+    // it comes back, but never as our client: the router again, also when the first try of that fails
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_SENT, true, t);
+    in.net_up_ms = 44999; assert(board_turn_step(&n, &in, t += 60000) == TURN_NOTHING);
+    in.net_up_ms = 45000; assert(board_turn_step(&n, &in, t) == TURN_BACK && n.back && !n.back_sent);
+    board_turn_wait(&n, t); assert(board_turn_step(&n, &in, t += 29999) == TURN_NOTHING && board_turn_step(&n, &in, t += 1) == TURN_BACK);
+    n.back_sent = true; board_turn_wait(&n, t); assert(board_turn_step(&n, &in, t += 4999) == TURN_NOTHING); in.talks = false; assert(board_turn_step(&n, &in, t += 1) == TURN_BACK); in.talks = true;
+    // not back on the network at all; unplugged meanwhile, it gets its time after it was plugged in
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_SENT, true, t); in.net_up = false; in.attached_ms = 5000;
+    assert(board_turn_step(&n, &in, t += 149999) == TURN_NOTHING && board_turn_step(&n, &in, t += 500000) == TURN_NOTHING);
+    in.attached_ms = 45000; assert(board_turn_step(&n, &in, t) == TURN_BACK);
+    // new addresses for one that was our client already: it stays one
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_SENT, false, t); assert(board_turn_step(&n, &in, t += 200000) == TURN_NOTHING && n.done && !n.back);
+    // refused: only the config goes back, at once; a board that is in "wan" already is left alone
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_REFUSED, true, t); assert(n.back_sent && board_turn_step(&n, &in, t) == TURN_BACK);
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_REFUSED, false, t); assert(board_turn_step(&n, &in, t += 9999999) == TURN_NOTHING);
+    // no answer: twice, 30 s apart
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_FAILED, true, t); assert(board_turn_step(&n, &in, t += 29999) == TURN_NOTHING && board_turn_step(&n, &in, t += 1) == TURN_SEND);
+    board_turn_result(&n, TURN_FAILED, true, t); assert(board_turn_step(&n, &in, t) == TURN_BACK && n.back_sent);
+    // flashing mode: asked again every 30 s, never given up, never changed
+    n = (board_turn_t){ 0 };
+    for (int i = 0; i < 9; i++) { board_turn_result(&n, TURN_PAUSED, true, t); assert(board_turn_step(&n, &in, t += 1000) == TURN_NOTHING && board_turn_step(&n, &in, t += 29000) == TURN_SEND); }
+    n = (board_turn_t){ 0 }; board_turn_result(&n, TURN_SAME, false, t); assert(n.done && board_turn_step(&n, &in, t += 99999) == TURN_NOTHING);
+}
+
+// The board as it counts wrong logins (webui.cpp): 5 in a row lock out, 15 quiet minutes forgive
+static void test_logins(void) {
+    for (uint32_t gap = 1000; gap < 2000000; gap = gap * 3 / 2) {   // however often somebody sets wrong logins
+        board_tries_t t = { 0 };
+        uint32_t now = 0xFFF00000u, last = 0;
+        int fails = 0, tries = 0;
+        for (int i = 0; i < 300; i++) {
+            now += gap;
+            if (!board_may_try(&t, now)) continue;
+            if (last && now - last > 900000) fails = 0;
+            last = now | 1; tries++;
+            assert(++fails < 5);
+            board_tried(&t, 401, now);
+        }
+        assert(tries >= 4);
+        board_tried(&t, 429, now); board_tried(&t, 0, now); assert(t.fails);
+        board_tried(&t, 200, now); assert(!t.fails && board_may_try(&t, now));
+    }
+    char p[70];
+    memset(p, 'x', sizeof p); p[64] = 0;
+    assert(board_pass_problem(p) && board_pass_problem("1234567") && board_pass_problem("") && board_pass_problem("12345678\n") && board_pass_problem("p\xC3\xA4ssword1") && !board_pass_problem("12345678"));
+    memset(p, '"', 63); p[63] = 0; assert(!board_pass_problem(p));
+    const char *all[] = { p, "a\\b\"c {}/<>&'", "\\\\\\\\\\\\\\\\", "12345678" };
+    for (int i = 0; i < 4; i++) {
+        char *line = board_pass_line(all[i]);
+        assert(con_line_ok(line) && !strncmp(line, "config set {", 12));
+        cJSON *j = cJSON_Parse(line + 11);
+        assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(j, "sys"), "admin_pass")), all[i]));
+        cJSON_Delete(j); free(line);
+    }
 }
 
 // a small model of the library: how it answers the port's switches
@@ -254,6 +404,9 @@ int main(void) {
     test_status();
     test_state();
     test_links();
+    test_client();
+    test_turn();
+    test_logins();
     test_port();
     puts("console: all tests passed");
 }

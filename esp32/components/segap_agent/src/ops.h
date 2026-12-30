@@ -3,9 +3,10 @@
 #include "proto.h"
 
 // Where a request runs. NOW: in the connection's task, it never waits. CHANGE: one at a time in the worker for changes.
-// RELAY: in the worker for calls to boards and pings, which may take a minute.
-typedef enum { OP_NOW, OP_CHANGE, OP_RELAY } op_lane_t;
-op_lane_t ops_lane(const char *op);
+// RELAY: in one of the workers for calls to boards and to the internet, which may take a minute. UPLOAD: firmware images to
+// units, one at a time, up to 5 minutes.
+typedef enum { OP_NOW, OP_CHANGE, OP_RELAY, OP_UPLOAD } op_lane_t;
+op_lane_t ops_lane(const request_t *r);
 
 typedef struct {
     char *text;                     // the answer to send; free()

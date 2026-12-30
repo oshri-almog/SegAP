@@ -24,8 +24,9 @@ static void report(void *arg) {
         segap_ping_t p;
         segap_why_t why = { "" };
         esp_err_t e = segap_net_ping("one.one.one.one", NULL, 2, 1000, &p, &why);
-        printf("NET dns " IPSTR " " IPSTR ", clock %lld, ping %s %s %d/%d %.1f ms, internal free %u KB (min %u)\n", IP2STR(&d[0]), IP2STR(&d[1]), segap_time_ms(), esp_err_to_name(e),
-            why.text, p.received, p.sent, p.avg_ms, heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024);
+        printf("NET dns " IPSTR " " IPSTR ", clock %lld, ping %s %s %d/%d %.1f ms, memory for DMA %u KB free (lowest %u)\n", IP2STR(&d[0]), IP2STR(&d[1]), segap_time_ms(), esp_err_to_name(e),
+            why.text, p.received, p.sent, p.avg_ms, heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024,
+            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024);
     }
 }
 

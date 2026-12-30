@@ -23,4 +23,5 @@
 #define IP_NAPT_TIMEOUT_MS_UDP 120000
 #define IP_NAPT_TIMEOUT_MS_ICMP 10000
 #include <stdlib.h>
+#define LWIP_HOOK_IP4_ROUTE_SRC ip4_route_src_hook     // as in ESP-IDF's; our hook file takes its place
 #define LWIP_HOOK_FILENAME "segap_lwip_hooks.h"

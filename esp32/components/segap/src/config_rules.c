@@ -51,6 +51,17 @@ static const spec_t link_keys[] = {
     { "remoteSubnets", 'S', CFG_USB, "[]", NULL },
     { "canReach", 'S', CFG_USB, "[]", NULL },
     { "tailscale", 'b', CFG_USB, "false", NULL },
+    { "gateway", 's', 0, NULL, NULL }, { "prefix", 'n', 0, NULL, NULL }, { "peerIp", 's', 0, NULL, NULL },
+    { "dns1", 's', 0, NULL, NULL }, { "dns2", 's', 0, NULL, NULL }, { "internet", 'b', 0, NULL, NULL },
+    { 0 } };
+// In force only when this board is the RC32's router
+static const spec_t phone_keys[] = {
+    { "gateway", 's', CFG_USB, "\"\"", NULL },
+    { "prefix", 'n', CFG_USB, "24", NULL },
+    { "peerIp", 's', CFG_USB, "\"\"", NULL },
+    { "dns1", 's', CFG_USB, "\"1.1.1.1\"", NULL },
+    { "dns2", 's', CFG_USB, "\"8.8.8.8\"", NULL },
+    { "internet", 'b', CFG_USB, "true", NULL },
     { 0 } };
 static const spec_t wifi_keys[] = {
     { "ssid", 's', CFG_UPLINKS, "\"\"", NULL }, { "password", 's', CFG_UPLINKS, "\"\"", NULL }, { 0 } };
@@ -134,6 +145,32 @@ static ip_t ipv4(const char *s) {
 }
 static uint32_t mask_of(int prefix) { return prefix <= 0 ? 0 : prefix >= 32 ? ~0u : ~0u << (32 - prefix); }
 static bool private_ip(uint32_t ip) { return ip >> 24 == 10 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8; }
+
+typedef struct { uint32_t ip; int prefix; bool ok; } net_t;
+static bool overlap(net_t a, net_t b) { return a.ok && b.ok && !((a.ip ^ b.ip) & mask_of(a.prefix < b.prefix ? a.prefix : b.prefix)); }
+static net_t net_of(const cJSON *o) {       // of a network or a link: gateway and prefix
+    ip_t gw = ipv4(str(o, "gateway", ""));
+    int prefix = num(o, "prefix", 24);
+    return (net_t){ gw.ip, prefix, gw.ok && prefix >= 16 && prefix <= 30 };
+}
+static net_t cidr(const char *s) {          // "192.168.150.0/24"; ok: it can be read
+    char a[16];
+    size_t n = strcspn(s, "/"), d = s[n] ? strspn(s + n + 1, "0123456789") : 0;
+    if (n >= sizeof a || d < 1 || d > 2 || s[n + 1 + d]) return (net_t){ 0 };
+    memcpy(a, s, n);
+    a[n] = 0;
+    ip_t ip = ipv4(a);
+    int prefix = atoi(s + n + 1);
+    return (net_t){ ip.ip, prefix, ip.ok && prefix <= 32 };
+}
+typedef struct { char t[20]; } cidr_t;
+static cidr_t cidr_text(net_t n) {
+    cidr_t c;
+    uint32_t a = n.ip & mask_of(n.prefix);
+    snprintf(c.t, sizeof c.t, "%u.%u.%u.%u/%d", (unsigned)(a >> 24), (unsigned)(a >> 16 & 255), (unsigned)(a >> 8 & 255), (unsigned)(a & 255), n.prefix);
+    return c;
+}
+static bool is_phone(const cJSON *link) { return !strcmp(str(link, "mode", ""), "PHONE_ROUTER"); }     // this board is the router
 
 static bool mac_ok(const char *s) {
     for (int i = 0; i < 17; i++) {
@@ -290,16 +327,25 @@ static label_t label(const cJSON *o, const char *list, int i) {
     return l;
 }
 
-static void check_addresses(const cJSON *g, const char *name, cJSON *problems) {
+// The router's own address and its network's size. False: nothing else about its addresses can be checked.
+static bool check_gateway(const cJSON *g, const char *name, cJSON *problems) {
     int prefix = num(g, "prefix", 24);
     bool size_ok = prefix >= 16 && prefix <= 30;
     if (!size_ok) add(problems, "%s: Prefix must be between /16 and /30", name);
     ip_t gw = ipv4(str(g, "gateway", ""));
-    if (!gw.ok) { add(problems, "%s: Gateway is not a valid IPv4 address", name); return; }
+    if (!gw.ok) { add(problems, "%s: Gateway is not a valid IPv4 address", name); return false; }
     if (!private_ip(gw.ip)) add(problems, "%s: Gateway must be a private address (10.x, 172.16-31.x, 192.168.x)", name);
-    if (!size_ok) return;       // the rest has no meaning without it
+    if (!size_ok) return false;
+    uint32_t net = gw.ip & mask_of(prefix);
+    if (gw.ip == net || gw.ip == (net | ~mask_of(prefix))) add(problems, "%s: Gateway can't be the network or broadcast address", name);
+    return true;
+}
+
+static void check_addresses(const cJSON *g, const char *name, cJSON *problems) {
+    if (!check_gateway(g, name, problems)) return;
+    int prefix = num(g, "prefix", 24);
+    ip_t gw = ipv4(str(g, "gateway", ""));
     uint32_t mask = mask_of(prefix), net = gw.ip & mask, last = net | ~mask;
-    if (gw.ip == net || gw.ip == last) add(problems, "%s: Gateway can't be the network or broadcast address", name);
     ip_t a = ipv4(str(g, "dhcpStart", "")), z = ipv4(str(g, "dhcpEnd", ""));
     if (!a.ok || !z.ok) add(problems, "%s: DHCP range is not valid", name);
     else if ((a.ip & mask) != net || (z.ip & mask) != net)
@@ -416,6 +462,102 @@ static void check_profiles(const cJSON *doc, cJSON *problems) {
     }
 }
 
+#define MAX_BEHIND 8        // networks behind one RC32 (BOARD_BEHIND in segap_usb)
+
+static const char *behind_problem(const char *s, char *out, size_t size) {
+    net_t n = cidr(s);
+    if (!n.ok) snprintf(out, size, "network behind the RC32 '" NAME "' is not a subnet (like 192.168.150.0/24)", s);
+    else if (n.prefix < 16 || n.prefix > 30) snprintf(out, size, "network behind the RC32 " NAME ": prefix must be between /16 and /30", s);
+    else if (!private_ip(n.ip)) snprintf(out, size, "network behind the RC32 " NAME " must be private (10.x, 172.16-31.x, 192.168.x)", s);
+    else if (n.ip != (n.ip & mask_of(n.prefix))) snprintf(out, size, "network behind the RC32 " NAME ": use its network address (%s)", s, cidr_text(n).t);
+    else return NULL;
+    return out;
+}
+
+// A network behind link l against everything the board routes. What a later link has is reported once, here.
+static void check_behind(const cJSON *doc, const cJSON *l, const cJSON *entry, const char *name, cJSON *problems) {
+    const cJSON *o, *r;
+    const char *s = elem(entry);
+    net_t n = cidr(s);
+    int i = 0;
+    cJSON_ArrayForEach(o, get(doc, "groups")) {
+        label_t other = label(o, "groups", i++);
+        if (overlap(n, net_of(o))) add(problems, "%s: network behind the RC32 %s overlaps %s", name, s, other.t);
+    }
+    bool later = false;
+    i = 0;
+    cJSON_ArrayForEach(o, get(doc, "usbLinks")) {
+        label_t other = label(o, "usbLinks", i++);
+        if (is_phone(o) && overlap(n, net_of(o))) add(problems, "%s: network behind the RC32 %s overlaps %s", name, s, o == l ? "the link's own subnet" : other.t);
+        if (later && is_phone(o)) cJSON_ArrayForEach(r, get(o, "remoteSubnets")) {
+            if (overlap(n, cidr(elem(r)))) add(problems, "%s: network behind the RC32 %s overlaps " NAME " behind %s", name, s, elem(r), other.t);
+        }
+        later |= o == l;
+    }
+    for (r = entry->next; r; r = r->next) {
+        if (!strcmp(s, elem(r))) add(problems, "%s: network behind the RC32 %s is listed twice", name, s);
+        else if (overlap(n, cidr(elem(r)))) add(problems, "%s: network behind the RC32 %s overlaps " NAME, name, s, elem(r));
+    }
+}
+
+static bool rc32_range(net_t n) {       // the networks HaLowRouter boards give out themselves
+    for (uint32_t o = 4; o < 250; o++) {
+        if ((o == 4 || o == 110 || o == 150 || o >= 170) && overlap(n, (net_t){ 0xC0A80000u | o << 8, 24, true })) return true;
+    }
+    return false;
+}
+
+// This board's own network towards the RC32
+static void check_link_net(const cJSON *doc, const cJSON *l, const char *name, cJSON *problems) {
+    if (!check_gateway(l, name, problems)) return;
+    net_t n = net_of(l);
+    uint32_t mask = mask_of(n.prefix), net = n.ip & mask;
+    ip_t peer = ipv4(str(l, "peerIp", ""));
+    if (peer.ok) {
+        if ((peer.ip & mask) != net) add(problems, "%s: RC32 address must be inside %s", name, cidr_text(n).t);
+        else if (peer.ip == n.ip) add(problems, "%s: RC32 address can't be the phone's address (the gateway)", name);
+        else if (peer.ip == net || peer.ip == (net | ~mask)) add(problems, "%s: RC32 address can't be the network or broadcast address", name);
+    }
+    const cJSON *o;
+    int i = 0;
+    cJSON_ArrayForEach(o, get(doc, "groups")) {
+        label_t other = label(o, "groups", i++);
+        if (overlap(n, net_of(o))) add(problems, "%s: subnet %s overlaps %s", name, cidr_text(n).t, other.t);
+    }
+    bool later = false;
+    i = 0;
+    cJSON_ArrayForEach(o, get(doc, "usbLinks")) {
+        label_t other = label(o, "usbLinks", i++);
+        if (later && is_phone(o) && overlap(n, net_of(o))) add(problems, "%s: subnet %s overlaps %s", name, cidr_text(n).t, other.t);
+        later |= o == l;
+    }
+    if (rc32_range(n))
+        add(problems, "%s: %s is in a range RC32 boards use for their own networks (192.168.4, 110, 150 and 170-249) - pick another subnet", name, cidr_text(n).t);
+}
+
+// This board is the RC32's router.
+static void check_phone_link(const cJSON *doc, const cJSON *l, const char *name, cJSON *problems) {
+    if (!ipv4(str(l, "peerIp", "")).ok) add(problems, "%s: RC32 address is not a valid IPv4 address", name);
+    check_link_net(doc, l, name, problems);
+    const char *dns1 = str(l, "dns1", ""), *dns2 = str(l, "dns2", "");
+    if (*dns1 && !ipv4(dns1).ok) add(problems, "%s: DNS 1 is not a valid IPv4 address", name);
+    if (*dns2 && !ipv4(dns2).ok) add(problems, "%s: DNS 2 is not a valid IPv4 address", name);
+    const cJSON *behind = get(l, "remoteSubnets"), *r;
+    if (cJSON_GetArraySize(behind) > MAX_BEHIND) { add(problems, "%s: at most %d networks behind an RC32", name, MAX_BEHIND); return; }
+    cJSON_ArrayForEach(r, behind) {
+        char t[200];
+        const char *bad = behind_problem(elem(r), t, sizeof t);
+        if (bad) add(problems, "%s: %s", name, bad);
+        else check_behind(doc, l, r, name, problems);
+    }
+    cJSON_ArrayForEach(r, get(l, "canReach")) {
+        const char *id = elem(r);
+        if (find(get(doc, "groups"), "id", id)) continue;
+        if (strcmp(id, str(l, "id", "")) && find(get(doc, "usbLinks"), "id", id)) add(problems, "%s: devices behind one RC32 can't reach another RC32 through this board", name);
+        else add(problems, "%s: allowed to reach a network that no longer exists", name);
+    }
+}
+
 static void check_link(const cJSON *doc, const cJSON *l, const char *name, cJSON *problems) {
     const char *id = str(l, "id", ""), *serial = str(l, "serial", "");
     if (!id_ok(id)) add(problems, "%s: bad internal id", name);
@@ -429,10 +571,11 @@ static void check_link(const cJSON *doc, const cJSON *l, const char *name, cJSON
         id_twice |= *id && !strcmp(id, str(o, "id", ""));
     }
     if (id_twice) add(problems, "%s: internal id " NAME " is used twice", name, id);
-    if (strcmp(str(l, "mode", "RC32_ROUTER"), "RC32_ROUTER")) add(problems, "%s: this board can't be the RC32's router yet - choose \"RC32 is the router\"", name);
-    if (cJSON_GetArraySize(get(l, "remoteSubnets"))) add(problems, "%s: networks behind the RC32 can't be routed by this board yet", name);
-    if (cJSON_GetArraySize(get(l, "canReach"))) add(problems, "%s: devices behind the RC32 can't be let into this board's network", name);
     if (flag(l, "tailscale", false)) add(problems, "%s: devices behind the RC32 can't use this board's Tailscale", name);
+    if (is_phone(l)) { check_phone_link(doc, l, name, problems); return; }
+    if (strcmp(str(l, "mode", "RC32_ROUTER"), "RC32_ROUTER")) add(problems, "%s: mode must be RC32_ROUTER or PHONE_ROUTER", name);
+    if (cJSON_GetArraySize(get(l, "remoteSubnets"))) add(problems, "%s: networks behind the RC32 can only be routed while this board is its router", name);
+    if (cJSON_GetArraySize(get(l, "canReach"))) add(problems, "%s: devices behind the RC32 can only be let into this board's network while this board is its router", name);
 }
 
 static void check_links(const cJSON *doc, cJSON *problems) {
@@ -449,7 +592,7 @@ static void check_links(const cJSON *doc, cJSON *problems) {
             if (*serial && !strcmp(serial, str(o, "serial", "")))
                 add(problems, "%s: is the same RC32 as %s - each RC32 has one USB link", name.t, other.t);
         }
-        if (flag(l, "internetSource", false) && ++sources > 1) add(problems, "%s: only one RC32 can be the internet source", name.t);
+        if (!is_phone(l) && flag(l, "internetSource", false) && ++sources > 1) add(problems, "%s: only one RC32 can be the internet source", name.t);
     }
 }
 
@@ -627,6 +770,34 @@ static void tidy_serials(cJSON *doc) {
     }
 }
 
+// A link that makes this board the RC32's router and names no addresses gets the first free 10.48.k.0/24.
+static bool subnet_free(const cJSON *doc, net_t n) {
+    const cJSON *o, *r;
+    cJSON_ArrayForEach(o, get(doc, "groups")) if (overlap(n, net_of(o))) return false;
+    cJSON_ArrayForEach(o, get(doc, "usbLinks")) {
+        if (!cJSON_IsObject(o) || !is_phone(o)) continue;
+        if (overlap(n, net_of(o))) return false;
+        cJSON_ArrayForEach(r, get(o, "remoteSubnets")) if (overlap(n, cidr(elem(r)))) return false;
+    }
+    return true;
+}
+
+static bool number_links(cJSON *doc) {
+    cJSON *l, *links = get(doc, "usbLinks");
+    if (!cJSON_IsArray(links) || !cJSON_IsArray(get(doc, "groups"))) return true;       // refused later
+    cJSON_ArrayForEach(l, links) {
+        const cJSON *gw = cJSON_IsObject(l) && is_phone(l) ? get(l, "gateway") : NULL, *peer = get(l, "peerIp");
+        if (!cJSON_IsObject(l) || !is_phone(l) || (gw && (!cJSON_IsString(gw) || !sg_blank(elem(gw)))) || (peer && (!cJSON_IsString(peer) || !sg_blank(elem(peer))))) continue;
+        uint32_t k = 1;
+        while (k < 254 && !subnet_free(doc, (net_t){ 0x0A300000u | k << 8, 24, true })) k++;
+        char a[16], b[16];
+        snprintf(a, sizeof a, "10.48.%u.1", (unsigned)k);
+        snprintf(b, sizeof b, "10.48.%u.2", (unsigned)k);
+        if (!put_str(l, "gateway", a) || !put_str(l, "peerIp", b) || !put(l, "prefix", cJSON_CreateNumber(24))) return false;
+    }
+    return true;
+}
+
 cJSON *cfg_rules_prepare(const cJSON *doc, const cJSON *cur, const cJSON *cur_pw, cJSON **pw) {
     cJSON *d = cJSON_Duplicate(doc, true);
     *pw = cJSON_CreateObject();
@@ -638,7 +809,7 @@ cJSON *cfg_rules_prepare(const cJSON *doc, const cJSON *cur, const cJSON *cur_pw
     }
     ok = ok && unmask_groups(d, cur) && take_wifi_passwords(d, cur, cur_pw, *pw);
     if (ok) tidy_serials(d);
-    ok = ok && sync_profiles(d);
+    ok = ok && number_links(d) && sync_profiles(d);
     if (ok) return d;
     cfg_rules_wipe(d);
     cfg_rules_wipe(*pw);
@@ -660,6 +831,7 @@ static void effective(cJSON *out, const cJSON *o, const spec_t *t, uint8_t bit) 
             if (t->sub == group_keys && !flag(e, "enabled", true)) continue;    // switched off: nothing on the air changes
             cJSON *x = cJSON_CreateObject();
             effective(x, e, t->sub, bit);
+            if (t->sub == link_keys && is_phone(e)) effective(x, e, phone_keys, bit);
             cJSON_AddItemToArray(list, x);
         }
     }
@@ -674,6 +846,7 @@ static void strip(cJSON *o, const spec_t *t) {
         if (t->type == 'o') strip(v, t->sub);
         else for (e = v ? v->child : NULL; e; ) {
             cJSON *next = e->next;
+            if (t->sub == link_keys && is_phone(e)) strip(e, phone_keys);
             if (t->sub != group_keys || flag(e, "enabled", true)) strip(e, t->sub);
             if (cJSON_IsObject(e) && !e->child) cJSON_Delete(cJSON_DetachItemViaPointer(v, e));     // nothing else in it
             e = next;

@@ -133,7 +133,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
     <dl id="server"></dl><p id="server-msg" class="dim"></p>
     <details id="enroll-box"><summary>Enroll this board</summary>
     <form id="enroll-form">
-      <p class="hint">On the management server, open Enrollment, create a code of the kind Router, and copy the link or the code here.</p>
+      <p class="hint">On the management server, open Enrollment, press New code and choose the kind <b>Router</b>. A code for a phone is refused here. Then copy the link or the code.</p>
       <label>Enrollment link or code<input name="code" required maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
       <label id="enroll-server">Server address<input name="server" inputmode="url" maxlength="300" placeholder="https://name.example.ts.net:8443" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
       <p class="hint" id="enroll-hint">Use the public enrollment URL that the server shows with the code.</p>
@@ -159,12 +159,19 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 
   <section><h2>HaLow board</h2><div id="boards"></div><p class="msg" id="board-msg" role="status"></p>
     <details id="board-login-box" hidden><summary>HaLow board's login</summary>
+    <label id="board-pick">HaLow board<select></select></label>
     <form id="board-login">
       <p class="hint">The user name and password of the HaLow board's own web page. A new one has admin and admin.</p>
-      <label id="board-pick">Board<select name="serial"></select></label>
       <label>User name<input name="user" value="admin" required maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
       <label>Password<input type="password" name="password" required maxlength="128" autocomplete="off"></label>
       <button class="main">Save login</button><p class="msg" role="status"></p>
+    </form>
+    <form id="board-password"><h3>Password unknown? Set a new one over USB</h3>
+      <p class="hint">This changes the login of the HaLow board itself. The board restarts, and everybody who uses its old password needs the new one.</p>
+      <label>New password for the HaLow board (8 to 63 characters, no spaces)<input type="password" name="password" required minlength="8" maxlength="63" autocomplete="new-password"></label>
+      <label>The same password again<input type="password" name="again" required maxlength="63" autocomplete="new-password"></label>
+      <label class="check"><input type="checkbox" name="sure" required>Replace the HaLow board's password</label>
+      <button class="danger">Set new password</button><p class="msg" role="status"></p>
     </form></details></section>
 
   <section><h2>Tailscale</h2><dl id="tailscale"></dl><p id="tailscale-msg" class="dim"></p></section>
@@ -190,6 +197,17 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
       <form id="reset-form"><h3>Reset to a new board</h3><p class="hint">Deletes the settings, passwords, the enrollment and the Tailscale login. The firmware stays. Afterwards the board opens its first hotspot again, with a new password that is printed on its USB console.</p>
       <label>Type RESET to confirm<input name="word" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
       <button class="danger">Delete everything</button><p class="msg" role="status"></p></form></details></section>
+
+  <section><h2>Diagnostics</h2>
+    <details id="diag-box"><summary>Show memory and test the connection</summary>
+    <p class="hint">Nothing here runs by itself, and no speed is measured, so the connection stays as fast as it is.</p>
+    <dl id="diag"></dl>
+    <details><summary>Memory left in each task's stack</summary><dl id="stacks"></dl></details>
+    <div class="row"><button id="diag-again">Read again</button></div><p class="msg" id="diag-msg" role="status"></p>
+    <form id="ping-form"><h3>Ping</h3>
+      <label>Address or name<input name="target" value="1.1.1.1" required maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Through<select name="uplink"><option value="">the connection in use</option><option value="usb">HaLow board</option><option value="wifi">Wi-Fi</option><option value="eth">Ethernet</option></select></label>
+      <button>Ping</button><p class="msg" role="status"></p></form></details></section>
 
   <section><h2>Log</h2>
     <details id="log-box"><summary>Show the log</summary>
@@ -415,27 +433,36 @@ function drawHotspot(hs, state) {
 }
 const BOARD = { starting: ["warn", "Starting"], ready: ["good", "Ready"], nolease: ["bad", "Gives this board no address"], console: ["warn", "Its USB network is switched off"],
   busy: ["warn", "Changing its settings"], off: ["", "Switched off in the settings"], error: ["bad", "Error"] };
-let boardsDrawn = "";
+const ROLE = { gives: "Gives internet to this board", gets: "Gets internet from this board", off: "Off", idle: "Connected, not used for internet" };
+let boardsDrawn = "", chosen = {};      // chosen: picked in a list and not sent yet, by serial number
+const boardRole = serial => ((settings ? settings.boards : []).find(x => x.serial === serial) || {}).role || "";
 function drawBoards(boards) {
   const key = JSON.stringify([boards, settings && settings.boards, busyBoard]);
   if (key === boardsDrawn) return;
   boardsDrawn = key;
   $("boards").replaceChildren(...boards.map(b => {
-    const set = (settings ? settings.boards : []).find(x => x.serial === b.serial) || {}, [kind, text] = BOARD[word(b.state)] || ["", b.state];
-    const on = set.uplink && set.enabled && word(b.state) !== "console";
-    return el("div", {}, el("ul", {}, item(b.error ? "bad" : kind, b.name || b.serial, /wrong RC32 password/.test(b.error) ? "It refuses the login. Enter its user name and password below." : b.error || text)),
-      el("dl", {}, ...[["Address", b.ip], ["Firmware", b.fw], ["Serial number", b.serial], ["Used for internet", on ? "Yes" : "No"]].filter(p => p[1])
+    const [kind, text] = BOARD[word(b.state)] || ["", b.state], role = boardRole(b.serial), pick = chosen[b.serial] || role;
+    const go = el("button", { type: "button", className: "main", onclick: () => changeRole(b.serial, chosen[b.serial] || role) });
+    const ready = () => { go.disabled = !!busyBoard || (chosen[b.serial] || role) === role; };
+    const select = el("select", { disabled: !!busyBoard, onchange: () => { chosen[b.serial] = select.value; ready(); } },
+      ...Object.keys(ROLE).filter(k => k !== "idle" || role === "idle").map(k => el("option", { value: k, textContent: ROLE[k], selected: k === pick })));
+    if (!pick) select.prepend(el("option", { value: "", textContent: "Choose", selected: true, disabled: true }));
+    go.textContent = busyBoard === b.serial ? "Changing..." : "Change";
+    ready();
+    return el("div", {}, el("ul", {}, item(b.error ? "bad" : kind, b.name || b.serial,
+        /wrong RC32 password/.test(b.error) ? "It refuses the login. Enter its login below, or set a new password over USB." : b.error || text)),
+      el("dl", {}, ...[["Address", b.ip], ["Firmware", b.fw], ["Serial number", b.serial]].filter(p => p[1])
         .flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])),
-      el("div", { className: "row" }, el("button", { type: "button", disabled: !!busyBoard, className: on ? "" : "main", onclick: () => boardUplink(b.serial, !on),
-        textContent: busyBoard === b.serial ? "Changing..." : on ? "Stop using it for internet" : "Use it for internet" })));
+      el("label", { textContent: "Internet" }, select), go);
   }));
   if (!boards.length) $("boards").replaceChildren(el("p", { className: "dim", textContent: "None plugged in. Connect it directly to the board's USB host port, without a hub." }));
   $("board-login-box").hidden = !boards.length;
   $("board-pick").hidden = boards.length < 2;
-  const pick = $("board-login").elements.serial, old = pick.value;
+  const pick = pickedBoard(), old = pick.value;
   pick.replaceChildren(...boards.map(b => el("option", { value: b.serial, textContent: b.name || b.serial })));
   if (boards.some(b => b.serial === old)) pick.value = old;
 }
+const pickedBoard = () => $("board-pick").querySelector("select");
 
 // ---- actions
 const same = f => { if (f.password.value !== f.again.value) throw { message: "The two passwords are not the same" }; };
@@ -521,25 +548,63 @@ form("enroll-form", async f => {
 });
 form("leave-form", async f => { await api("POST", "enroll/forget", { tailscale: f.tailscale.checked }); poll(); return "The board has left the server."; });
 
-async function boardUplink(serial, on) {
-  const msg = $("board-msg");
+// Work on the HaLow board goes on after the answer
+async function boardJob(call, body) {
+  let j = await api("POST", call, body);
+  for (let i = 0; j.state === "running" && i < 60; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    try { j = await api("GET", "board/job"); } catch (e) { if (e.code !== "lost") throw e; }
+  }
+  if (j.state !== "done") throw { message: j.error || "It takes too long. Look at the log." };
+}
+const ROLE_DONE = { gives: "Done. This board uses the HaLow board's internet as soon as it is ready.",
+  gets: "Saved. The HaLow board changes over and restarts, which takes up to a minute. Its state above shows how it goes.",
+  off: "Done. The HaLow board's network is off here." };
+async function changeRole(serial, role) {
+  const msg = $("board-msg"), others = (now.uplinks || []).some(u => u.name !== "usb" && u.up && u.internet);
+  if (role !== "gives" && boardRole(serial) === "gives" && now.uplink === "usb" && !others &&
+      !confirm("This board has its internet from this HaLow board, and no other connection works. It goes offline, and the management server can't reach it. Go on?")) return;
   busyBoard = serial;
   drawBoards(now.boards || []);
-  say(msg, on ? "Switching the HaLow board to internet over USB. If it has to restart, this takes about 20 seconds." : "One moment...");
-  try {
-    let j = await api("POST", "board/uplink", { serial, on });
-    for (let i = 0; j.state === "running" && i < 45; i++) {
-      await new Promise(r => setTimeout(r, 1000));
-      try { j = await api("GET", "board/uplink"); } catch (e) { if (e.code !== "lost") throw e; }
-    }
-    if (on && j.state !== "done") throw { message: j.error || "It takes too long. Look at the log." };
-    say(msg, on ? "Done. The HaLow board is used for internet as soon as it is ready." : "Done. The HaLow board isn't used for internet any more.", "good");
-  } catch (e) { say(msg, reason(e), "bad"); }
+  say(msg, role === "gives" ? "One moment. If the HaLow board has to restart, this takes about 20 seconds." : "One moment...");
+  try { await boardJob("board/role", { serial, role }); say(msg, ROLE_DONE[role], "good"); } catch (e) { say(msg, reason(e), "bad"); }
   busyBoard = "";
+  delete chosen[serial];
   settings = null;
   poll();
 }
-form("board-login", async f => { await api("POST", "board/login", { serial: f.serial.value, user: f.user.value, password: f.password.value }); clear(f); return "Saved. The board tries it now."; });
+form("board-login", async f => { await api("POST", "board/login", { serial: pickedBoard().value, user: f.user.value, password: f.password.value }); clear(f); return "Saved. The board tries it now."; });
+form("board-password", async (f, msg) => {
+  same(f);
+  say(msg, "Setting the password. This takes up to half a minute.");
+  await boardJob("board/password", { serial: pickedBoard().value, password: f.password.value, confirm: f.sure.checked });
+  clear(f);
+  f.sure.checked = false;
+  poll();
+  return "Done. The HaLow board has the new password, and this board uses it. If the HaLow board restarts, it is back in about 15 seconds.";
+});
+
+async function readDiag() {
+  try {
+    const d = await api("GET", "diagnostics"), m = d.memory, line = x => size(x.free) + ", lowest " + size(x.lowest) + ", largest piece " + size(x.largest);
+    pairs("diag", [["Internal memory free", line(m.internal)], ["Of it for USB and radio", line(m.dma)], ["Extra memory free", line(m.extra)],
+      ["Open connections", d.sockets.used + " of " + d.sockets.most], ["Last start", d.lastStart], ["Radio's firmware", d.radioFirmware]]);
+    pairs("stacks", d.stacks.sort((a, b) => a.neverUsed - b.neverUsed).map(t => [t.task, t.neverUsed + " bytes never used"]));
+    say($("diag-msg"), "");
+  } catch (e) { say($("diag-msg"), reason(e), "bad"); }
+}
+$("diag-box").addEventListener("toggle", () => { if ($("diag-box").open) readDiag(); });
+button("diag-again", readDiag);
+form("ping-form", async f => {
+  let j = await api("POST", "ping", { target: f.target.value.trim(), uplink: f.uplink.value });
+  for (let i = 0; j.state === "running" && i < 45; i++) {
+    await new Promise(r => setTimeout(r, 700));
+    j = await api("GET", "ping");
+  }
+  if (j.state !== "done") throw { message: j.error || "It takes too long. Try again." };
+  if (!j.received) throw { message: "No answer from " + j.target + "." };
+  return j.received + " of " + j.sent + " answers from " + j.target + ", " + j.avgMs + " ms on average.";
+});
 
 // Quick check in the browser; the board checks the file itself as well
 async function wrongFile(file) {

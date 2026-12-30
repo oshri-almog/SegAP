@@ -38,6 +38,7 @@ bool session_tick(session_t *s, int64_t now);           // often
 bool session_send(session_t *s, char *text);            // takes text (NULL: nothing is sent, true)
 bool session_confirm(session_t *s);                     // asks for a sign of life from now on
 bool session_probe(session_t *s, int64_t now);          // the uplink changed: is the server still there?
+bool session_ping(session_t *s);                        // any answer will do
 void session_lost(session_t *s);                        // the network said so
 void session_close(session_t *s, uint16_t code);        // a polite goodbye
 // Telemetry: true when a report is due (and counts the next one from now).

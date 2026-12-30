@@ -74,6 +74,23 @@ static void test_password(void) {
     assert(web_pass_problem(p));
 }
 
+static void test_board_password(void) {
+    char p[80];
+    memset(p, 'x', sizeof p); p[63] = 0;
+    assert(!web_board_pass_problem("12345678") && !web_board_pass_problem("a\"b\\c{}:~!") && !web_board_pass_problem(p));
+    p[63] = 'x'; p[64] = 0;
+    const char *bad[] = { "", "1234567", p, "with a space", "tab\there!", "line\nend", "del\x7fhere", "gr\xc3\xbc\xc3\x9f" "edich" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(web_board_pass_problem(bad[i]));
+}
+
+static void test_target(void) {
+    char longest[102];
+    memset(longest, 'a', 101); longest[101] = 0;
+    const char *bad[] = { "", ".", "-n", "a b", "a..b", "a;b", "a/b", "http://x", "a\n", "\xc3\xbc.example", "[::1]", longest };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) if (web_target_ok(bad[i])) { printf("target let in: %s\n", bad[i]); abort(); }
+    assert(web_target_ok("1.1.1.1") && web_target_ok("example.com") && web_target_ok("my_host-1.lan") && web_target_ok(longest + 1));
+}
+
 static void test_hash(void) {
     web_hash_t h = { .rounds = WEB_ROUNDS_MAX }, back;
     char t[WEB_HASH_SIZE], bad[256];
@@ -165,7 +182,7 @@ static void test_doc(void) {
     cJSON *d = board_doc(), *s = web_doc_settings(d);
     char *t = cJSON_PrintUnformatted(s);
     assert(!strcmp(t, "{\"hotspot\":{\"ssid\":\"SegAP-0001\",\"gateway\":\"192.168.4.1\"},\"wifi\":[{\"ssid\":\"Office\",\"open\":false},{\"ssid\":\"Open\",\"open\":true}],"
-        "\"uplinks\":[\"wifi\"],\"boards\":[{\"serial\":\"0E5EA1000002\",\"name\":\"One\",\"enabled\":true,\"uplink\":true}]}"));
+        "\"uplinks\":[\"wifi\"],\"boards\":[{\"serial\":\"0E5EA1000002\",\"name\":\"One\",\"role\":\"gives\"}]}"));
     free(t); cJSON_Delete(s);
 
     assert(!web_doc_hotspot(d, "New", NULL, NULL) && has(d, "\"ssid\":\"New\"") && has(d, "hotspot-pass"));
@@ -176,14 +193,24 @@ static void test_doc(void) {
     assert(!web_doc_hotspot(d, NULL, NULL, "192.168.044.1") && has(d, "\"gateway\":\"192.168.44.1\",\"prefix\":24,\"dhcpStart\":\"192.168.44.100\",\"dhcpEnd\":\"192.168.44.199\""));
 
     // a second board takes over; its id avoids the network's "u1" and the link's "u2"
-    assert(!web_doc_uplink(d, "0E5EA1000003", false) && cJSON_GetArraySize(cJSON_GetObjectItem(d, "usbLinks")) == 1);
-    assert(!web_doc_uplink(d, "0E5EA1000003", true));
+    web_role_t role = WEB_ROLE_IDLE;
+    assert(!web_doc_set_role(d, "0E5EA1000003", WEB_ROLE_OFF) && cJSON_GetArraySize(cJSON_GetObjectItem(d, "usbLinks")) == 1);
+    assert(!web_doc_role(d, "0E5EA1000003", &role) && !web_doc_role(d, "", &role) && web_doc_role(d, "0e5ea1000002", &role) && role == WEB_ROLE_GIVES);
+    assert(!web_doc_set_role(d, "0E5EA1000003", WEB_ROLE_GIVES));
     cJSON *links = cJSON_GetObjectItem(d, "usbLinks");
     assert(cJSON_GetArraySize(links) == 2 && has(cJSON_GetArrayItem(links, 0), "\"internetSource\":false") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":true"));
     assert(has(cJSON_GetArrayItem(links, 1), "\"id\":\"u3\",\"name\":\"RC32 0003\"") && has(d, "\"uplinks\":[\"usb\",\"wifi\"]") && has(d, "\"other\":{\"x\":1}"));
-    assert(!web_doc_uplink(d, "0e5ea1000002", true) && cJSON_GetArraySize(links) == 2 && has(d, "\"uplinks\":[\"usb\",\"wifi\"]"));
-    assert(has(cJSON_GetArrayItem(links, 1), "\"internetSource\":false"));
-    assert(!web_doc_uplink(d, "0E5EA1000002", false) && has(cJSON_GetArrayItem(links, 0), "\"internetSource\":false"));
+    assert(web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_IDLE);
+    // the other direction leaves the uplink alone; switched off it keeps its direction
+    assert(!web_doc_set_role(d, "0e5ea1000002", WEB_ROLE_GETS) && has(cJSON_GetArrayItem(links, 0), "\"mode\":\"PHONE_ROUTER\"") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":true"));
+    assert(web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_GETS);
+    assert(!web_doc_set_role(d, "0E5EA1000002", WEB_ROLE_OFF) && web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_OFF && has(cJSON_GetArrayItem(links, 0), "PHONE_ROUTER"));
+    assert(!web_doc_set_role(d, "0e5ea1000002", WEB_ROLE_GIVES) && cJSON_GetArraySize(links) == 2 && has(d, "\"uplinks\":[\"usb\",\"wifi\"]"));
+    assert(has(cJSON_GetArrayItem(links, 0), "\"mode\":\"RC32_ROUTER\"") && has(cJSON_GetArrayItem(links, 0), "\"enabled\":true") && has(cJSON_GetArrayItem(links, 1), "\"internetSource\":false"));
+    assert(web_doc_set_role(d, "0E5EA1000002", WEB_ROLE_IDLE) && web_doc_set_role(d, "0E5EA1000002", (web_role_t)99) && web_doc_role(d, "0E5EA1000002", &role) && role == WEB_ROLE_GIVES);
+    cJSON *t2 = web_doc_settings(d);
+    assert(has(t2, "\"name\":\"One\",\"role\":\"gives\"") && has(t2, "\"name\":\"RC32 0003\",\"role\":\"idle\""));
+    cJSON_Delete(t2);
     web_doc_wipe(d);
     assert(!has(d, "another") && !has(d, "secret") && !has(d, "192"));
     cJSON_Delete(d);
@@ -195,15 +222,20 @@ static void test_doc(void) {
         d = cJSON_Parse(odd[i]);
         cJSON_Delete(web_doc_settings(d));
         assert(web_doc_hotspot(d, "x", "password", "10.0.0.1"));    // no network that is on
-        if (cJSON_IsObject(d)) assert(!web_doc_uplink(d, "0E5EA1000009", true) && has(d, "0E5EA1000009"));
+        if (cJSON_IsObject(d)) assert(!web_doc_set_role(d, "0E5EA1000009", WEB_ROLE_GIVES) && has(d, "0E5EA1000009") && web_doc_role(d, "0E5EA1000009", &role) && role == WEB_ROLE_GIVES);
         cJSON_Delete(d);
     }
     cJSON_Delete(web_doc_settings(NULL));
+    assert(!web_doc_role(NULL, "0E5EA1000009", &role));
+    const char *words[] = { "gives", "gets", "off" }, *no[] = { "idle", "", "Gives", "givesx", NULL };
+    for (int i = 0; i < 3; i++) assert(web_doc_role_parse(words[i], &role) && (int)role == i && !strcmp(web_doc_role_word(role), words[i]));
+    for (int i = 0; i < 5; i++) assert(!web_doc_role_parse(no[i], &role));
+    assert(!web_doc_role_word((web_role_t)-1)[0] && !web_doc_role_word((web_role_t)4)[0]);
     web_doc_wipe(NULL);
 }
 
 int main(void) {
-    test_json(); test_host(); test_origin(); test_cookie(); test_hotspot(); test_password(); test_hash(); test_sessions(); test_limit(); test_doc();
+    test_json(); test_host(); test_origin(); test_cookie(); test_hotspot(); test_password(); test_board_password(); test_target(); test_hash(); test_sessions(); test_limit(); test_doc();
     puts("web: all good");
     return 0;
 }

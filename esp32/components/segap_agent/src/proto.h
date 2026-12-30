@@ -27,7 +27,9 @@ request_t *proto_request(cJSON *m, int64_t now_ms);
 void request_free(request_t *r);
 
 // Each returns a text to send, checked for UTF-8; free() it. NULL: no memory.
-char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, int64_t time_ms);
+// can: capabilities that depend on the board and its firmware.
+enum { PROTO_CAN_HOLD_IMAGES = 1, PROTO_CAN_UPGRADE = 2 };
+char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, int64_t time_ms, unsigned can);
 char *proto_result(const char *id, cJSON *data);                // takes data; NULL = {}
 char *proto_error(const char *id, const char *code, const char *message, cJSON *details);   // takes details
 char *proto_event(const char *kind, int64_t time_ms, cJSON *data);  // takes data

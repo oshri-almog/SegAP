@@ -138,6 +138,56 @@ static void two(const char *p1, const char *j1, const char *p2, const char *j2, 
 #define P2 "{\"id\":\"p2\",\"name\":\"Road\",\"ssid\":\"Road\",\"channel\":1}"
 
 // ---------------------------------------------------------------- the rules
+#define W1 "{\"id\":\"u1\",\"name\":\"RC32\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"10.48.1.1\",\"peerIp\":\"10.48.1.2\"}"
+#define W2 "{\"id\":\"u2\",\"name\":\"Two\",\"serial\":\"0E5EA1000002\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"10.48.2.1\",\"peerIp\":\"10.48.2.2\"}"
+static void phone(const char *key, const char *json, const char *want) {
+    char path[60];
+    snprintf(path, sizeof path, "usbLinks.0.%s", key);
+    two("usbLinks", "[" W1 "," W2 "]", path, json, want);
+}
+// This board is the RC32's router
+static void test_phone_links(void) {
+    phone("enabled", "true", NULL); phone("internet", "false", NULL); phone("internetSource", "true", NULL);
+    phone("gateway", "\"x\"", "RC32: Gateway is not a valid IPv4 address"); phone("gateway", "\"\"", "RC32: Gateway is not a valid IPv4 address");
+    phone("gateway", "\"8.8.8.1\"", "RC32: Gateway must be a private address (10.x, 172.16-31.x, 192.168.x)"); phone("gateway", "\"10.48.1.0\"", "RC32: Gateway can't be the network or broadcast address");
+    phone("gateway", "7", "usbLinks[0].gateway must be a text"); phone("internet", "\"yes\"", "usbLinks[0].internet must be true or false");
+    phone("prefix", "31", "RC32: Prefix must be between /16 and /30"); phone("prefix", "\"24\"", "usbLinks[0].prefix must be a number"); phone("prefix", "16", "RC32: subnet 10.48.0.0/16 overlaps Two");
+    phone("peerIp", "\"\"", "RC32: RC32 address is not a valid IPv4 address"); phone("peerIp", "\"10.48.3.2\"", "RC32: RC32 address must be inside 10.48.1.0/24");
+    phone("peerIp", "\"10.48.1.1\"", "RC32: RC32 address can't be the phone's address (the gateway)"); phone("peerIp", "\"10.48.1.255\"", "RC32: RC32 address can't be the network or broadcast address");
+    phone("dns1", "\"\"", NULL); phone("dns1", "\"dns\"", "RC32: DNS 1 is not a valid IPv4 address"); phone("dns2", "\"1.1.1\"", "RC32: DNS 2 is not a valid IPv4 address");
+    phone("tailscale", "true", "RC32: devices behind the RC32 can't use this board's Tailscale");
+    phone("canReach", "[\"g1\"]", NULL); phone("canReach", "[\"u1\"]", "RC32: allowed to reach a network that no longer exists"); phone("canReach", "[\"g9\"]", "RC32: allowed to reach a network that no longer exists");
+    phone("canReach", "[\"u2\"]", "RC32: devices behind one RC32 can't reach another RC32 through this board");
+    phone("remoteSubnets", "[\"192.168.150.0/24\",\"172.16.0.0/16\"]", NULL);
+    phone("remoteSubnets", "[\"192.168.150.0\"]", "RC32: network behind the RC32 '192.168.150.0' is not a subnet (like 192.168.150.0/24)");
+    phone("remoteSubnets", "[\"192.168.150.0/\"]", "RC32: network behind the RC32 '192.168.150.0/' is not a subnet (like 192.168.150.0/24)");
+    phone("remoteSubnets", "[\"192.168.150.0/024\"]", "RC32: network behind the RC32 '192.168.150.0/024' is not a subnet (like 192.168.150.0/24)");
+    phone("remoteSubnets", "[\"11111111111111111111111/24\"]", "RC32: network behind the RC32 '11111111111111111111111/24' is not a subnet (like 192.168.150.0/24)");
+    phone("remoteSubnets", "[\"192.168.150.1/24\"]", "RC32: network behind the RC32 192.168.150.1/24: use its network address (192.168.150.0/24)");
+    phone("remoteSubnets", "[\"8.8.8.0/24\"]", "RC32: network behind the RC32 8.8.8.0/24 must be private (10.x, 172.16-31.x, 192.168.x)");
+    phone("remoteSubnets", "[\"10.0.0.0/8\"]", "RC32: network behind the RC32 10.0.0.0/8: prefix must be between /16 and /30");
+    phone("remoteSubnets", "[\"192.168.4.0/25\"]", "RC32: network behind the RC32 192.168.4.0/25 overlaps Home");
+    phone("remoteSubnets", "[\"10.48.1.0/25\"]", "RC32: network behind the RC32 10.48.1.0/25 overlaps the link's own subnet"); phone("remoteSubnets", "[\"10.48.2.0/24\"]", "RC32: network behind the RC32 10.48.2.0/24 overlaps Two");
+    phone("remoteSubnets", "[\"192.168.9.0/24\",\"192.168.9.0/24\"]", "RC32: network behind the RC32 192.168.9.0/24 is listed twice");
+    phone("remoteSubnets", "[\"192.168.9.0/24\",\"192.168.8.0/22\"]", "RC32: network behind the RC32 192.168.9.0/24 overlaps 192.168.8.0/22");
+    phone("remoteSubnets", "[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\"]", "RC32: at most 8 networks behind an RC32");
+    two("usbLinks", "[" W1 "," W2 "]", "usbLinks.1.remoteSubnets", "[\"10.48.1.0/24\"]", "Two: network behind the RC32 10.48.1.0/24 overlaps RC32");
+    two("usbLinks", "[" W1 "]", "groups.0.canReach", "[\"u1\"]", NULL);
+    one("usbLinks", "[{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"192.168.4.33\",\"peerIp\":\"192.168.4.34\"}]", "u1: subnet 192.168.4.0/24 overlaps Home");
+    one("usbLinks", "[{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"mode\":\"PHONE_ROUTER\",\"gateway\":\"192.168.200.1\",\"peerIp\":\"192.168.200.2\"}]",
+        "u1: 192.168.200.0/24 is in a range RC32 boards use for their own networks (192.168.4, 110, 150 and 170-249) - pick another subnet");
+    // the store gives a link without addresses the first free network, and changes nothing else
+    cJSON *d = base(), *pw;
+    set(d, "groups.0.gateway", "\"10.48.1.9\"");
+    set(d, "usbLinks", "[" W2 ",{\"id\":\"u3\",\"mode\":\"PHONE_ROUTER\",\"remoteSubnets\":[\"10.48.3.0/24\"],\"gateway\":\" \",\"prefix\":30},{\"id\":\"u4\",\"mode\":\"PHONE_ROUTER\"},"
+        "{\"id\":\"u5\",\"mode\":\"PHONE_ROUTER\",\"peerIp\":\"10.48.9.2\"},{\"id\":\"u6\",\"mode\":\"RC32_ROUTER\"},7,{\"mode\":\"PHONE_ROUTER\",\"gateway\":5}]");
+    cJSON *n = cfg_rules_prepare(d, NULL, NULL, &pw);
+    assert(!strcmp(txt(at(n, "usbLinks", 0), "gateway"), "10.48.2.1"));
+    assert(!strcmp(txt(at(n, "usbLinks", 1), "gateway"), "10.48.4.1") && !strcmp(txt(at(n, "usbLinks", 1), "peerIp"), "10.48.4.2") && cJSON_GetObjectItem(at(n, "usbLinks", 1), "prefix")->valueint == 24);
+    assert(!strcmp(txt(at(n, "usbLinks", 2), "gateway"), "10.48.5.1") && !strcmp(txt(at(n, "usbLinks", 3), "gateway"), "(none)") && !strcmp(txt(at(n, "usbLinks", 4), "gateway"), "(none)"));
+    cJSON_Delete(d); cJSON_Delete(n); cJSON_Delete(pw);
+}
+
 static void test_rules(void) {
     one("x", "1", NULL);
     one("acl", "{\"rev\":3,\"rules\":[{\"a\":[1,2]}]}", NULL);
@@ -219,11 +269,13 @@ static void test_rules(void) {
     one("usbLinks", "[" L1 "," L1 "," L1 "," L1 "," L1 "]", "At most 4 USB links");
     one("usbLinks", "[{\"id\":\"g1\",\"serial\":\"0E5EA1000001\"}]", "g1: internal id g1 is used twice");
     one("usbLinks", "[{\"id\":\"u1\",\"name\":\"\",\"serial\":\"0E5EA1000001\"}]", "u1: Name is empty");
-    two("usbLinks", "[" L1 "]", "usbLinks.0.mode", "\"PHONE_ROUTER\"", "RC32: this board can't be the RC32's router yet - choose \"RC32 is the router\"");
-    two("usbLinks", "[" L1 "]", "usbLinks.0.remoteSubnets", "[\"192.168.150.0/24\"]", "RC32: networks behind the RC32 can't be routed by this board yet");
-    two("usbLinks", "[" L1 "]", "usbLinks.0.canReach", "[\"g1\"]", "RC32: devices behind the RC32 can't be let into this board's network");
+    two("usbLinks", "[" L1 "]", "usbLinks.0.mode", "\"PHONE_ROUTER\"", NULL);
+    two("usbLinks", "[" L1 "]", "usbLinks.0.mode", "\"BRIDGE\"", "RC32: mode must be RC32_ROUTER or PHONE_ROUTER");
+    two("usbLinks", "[" L1 "]", "usbLinks.0.remoteSubnets", "[\"192.168.150.0/24\"]", "RC32: networks behind the RC32 can only be routed while this board is its router");
+    two("usbLinks", "[" L1 "]", "usbLinks.0.canReach", "[\"g1\"]", "RC32: devices behind the RC32 can only be let into this board's network while this board is its router");
     two("usbLinks", "[" L1 "]", "usbLinks.0.tailscale", "true", "RC32: devices behind the RC32 can't use this board's Tailscale");
     one("usbLinks", "[{\"id\":\"u1\",\"serial\":\"0E5EA1000001\",\"internetSource\":true},{\"id\":\"u2\",\"serial\":\"0E5EA1000002\",\"internetSource\":true}]", "u2: only one RC32 can be the internet source");
+    test_phone_links();
     // section 5
     one("esp32.uplinks", "[]", "Uplinks: name at least one of usb, wifi, eth"); one("esp32.uplinks", "[\"lte\"]", "Uplinks: 'lte' is not one of usb, wifi, eth");
     one("esp32.uplinks", "[\"usb\",\"usb\"]", "Uplinks: usb is named twice"); one("esp32.country", "\"de\"", "Country must be two capital letters, like DE");
@@ -310,6 +362,9 @@ static void test_diff(void) {
     assert(diff("groups.1", G2, "groups.0.enabled", "false") & CFG_HOTSPOT);
     assert(diff(NULL, NULL, "usbLinks", "[" L1 "]") == CFG_USB);
     assert(diff("usbLinks", "[" L1 "]", "usbLinks.0.peerIp", "\"10.48.1.2\"") == CFG_OTHER);
+    assert(diff("usbLinks", "[" W1 "]", "usbLinks.0.peerIp", "\"10.48.1.3\"") == CFG_USB && diff("usbLinks", "[" W1 "]", "usbLinks.0.internet", "false") == CFG_USB);
+    assert(diff("usbLinks", "[" W1 "]", "usbLinks.0.internet", "true") == CFG_OTHER && diff("usbLinks", "[" W1 "]", "usbLinks.0.otherAppsMayReach", "true") == CFG_OTHER);
+    assert(diff("usbLinks", "[" L1 "]", "usbLinks.0.mode", "\"PHONE_ROUTER\"") & CFG_USB);
     assert(diff("usbLinks", "[" L1 "]", "usbLinks.0.serial", "\"0e:5e:a1:00:00:01\"") == 0);
     assert(diff(NULL, NULL, "esp32.uplinks", "[\"wifi\",\"usb\"]") == CFG_UPLINKS);
     assert(diff(NULL, NULL, "esp32.wifi", "[{\"ssid\":\"A\",\"password\":\"\"}]") == CFG_UPLINKS);

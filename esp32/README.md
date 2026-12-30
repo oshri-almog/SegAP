@@ -4,12 +4,13 @@ Gives an ESP32-P4 board its connections: internet over a HaLow board on USB, Wi-
 a setup page, firmware updates, and management by the SegAP management server. Use it as
 
 - a **finished firmware** (`apps/segap`) for a board that does nothing else, or
-- **components** in a project of your own.
+- **components** in a project of your own, with ESP-IDF ([examples/sensor](examples/sensor)) or as an Arduino sketch
+  ([examples/arduino](examples/arduino)).
 
 Why it is built like this: [DESIGN.md](DESIGN.md). The configuration: [components/segap/CONFIG.md](components/segap/CONFIG.md).
 The setup page's API: [components/segap_web/API.md](components/segap_web/API.md).
 
-> **State: December 2026, not yet run as a whole on a board.** See [What is untested](#what-is-untested).
+> **State: December 2026.** The finished firmware runs on a FireBeetle 2 ESP32-P4. See [What is untested](#what-is-untested).
 
 ## Components
 
@@ -50,6 +51,11 @@ Elsewhere: `idf.py -C apps/segap build`. After a change in `sdkconfig.p4` or ano
 
 The version is `PROJECT_VER` in `apps/segap/CMakeLists.txt`, in the form `1.2.3-4`.
 
+**A release** that the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
+`segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-1_firebeetle2-p4-rev1.bin`, one for each
+board, and `SHA256SUMS` with their sums. After such an update the board must be connected to the server for a minute within 15
+minutes, else it goes back to the old firmware.
+
 ## Flash
 
 1. Connect the board's USB socket for flashing to the PC. Close every program that has its serial port open.
@@ -72,9 +78,15 @@ Without esptool's `flash_args`: boot loader 0x2000, partition table 0x8000, OTA 
    until the board is set up, and by the command `hotspot`.
 2. Join it with a phone. The setup page opens by itself, else open `http://192.168.4.1`.
 3. Choose a password for the page. It is not the hotspot's.
-4. Section **Wi-Fi network for internet**: search, choose a network, type its password. With an RC32 on the USB port: section **HaLow board** instead.
-5. Section **Management server**: paste the enrollment link, or type the server's name and a router code. The board joins the
-   tailnet and connects.
+4. Section **Wi-Fi network for internet**: search, choose a network, type its password. With an RC32 on the USB port, section
+   **HaLow board** instead: choose what it is for (**Gives internet to this board**, **Gets internet from this board** or **Off**)
+   and press **Change**. When it refuses the login: **HaLow board's login**, there type its user name and password, or set a new
+   password over USB.
+5. Section **Management server**: paste the enrollment link, or type the server's public enrollment URL and the code. It must be a
+   code of the kind **Router** (on the server: Enrollment, New code). The board joins the tailnet and connects.
+
+Section **Diagnostics** shows the free memory, the reserves of the tasks' stacks and the open connections, and pings an address
+through any uplink. It works only while you look, so it costs no speed.
 
 The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `enroll <server> <code>`, `status`, `log`. `help` lists all.
 
@@ -82,6 +94,9 @@ The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `
 console, or on the setup page.
 
 ## In a project of your own
+
+Copy [examples/sensor](examples/sensor): a value in the server's telemetry, a request from the server, a page of its own, its own
+version, in 57 lines. The shortest form:
 
 ```c
 #include "segap.h"
@@ -94,37 +109,45 @@ void app_main(void) {
 }
 ```
 
-The project's `CMakeLists.txt`, before `project()`:
-
-```cmake
-set(PROJECT_VER "1.0.0-1")
-set(SDKCONFIG_DEFAULTS "<segap>/sdkconfig.p4;<segap>/sdkconfig.radio-c6;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
-set(EXTRA_COMPONENT_DIRS "<segap>/components")
-```
-
-- Add `segap` to `PRIV_REQUIRES` of `main`. The components bring their own dependencies from the registry.
+- Set `SEGAP` in the example's `CMakeLists.txt` to where this folder lies, for example a git submodule. The settings files, the
+  components and `COMPONENTS main` are named there. The components bring their own dependencies from the registry.
 - Copy `partitions_16MB.csv` and set `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` in your `sdkconfig.defaults` (the path is relative to
   your project). The partitions `nvs`, `otadata`, `ota_0`, `ota_1` and `storage` are needed, `radiofw` only for the radio's update.
+- The name in `project()` counts too: an update is accepted only from an image with the same one.
 - Don't call `esp_wifi_*`, `esp_netif_set_default_netif()` or `nvs_flash_erase()`: SegAP does. Don't write flash or NVS from
   `app_main`: its stack may lie in memory where that aborts. Use a task of your own, or `segap_flash_run()` (`segap_int.h`).
 - The chip's ADC feeds the random number generator, on which all keys and passwords rely; SegAP switches that on. A project that uses
   the ADC must call `bootloader_random_disable()` before and `bootloader_random_enable()` after each use.
-- Optional: `segap_on_event()`, `segap_set_telemetry()`, `segap_register_op()` (requests from the server, names `app.*`),
-  `segap_web_register()` (pages, with or without the login), `segap_confirm_update()`. All in `segap.h` and `segap/web.h`.
+
+| Function | For |
+|---|---|
+| `segap_on_event()` | online, offline, uplink changed, server connected, ... |
+| `segap_set_telemetry()` | your values, sent to the server as `project`. **Today's server drops them**: it has to learn to keep and show them |
+| `segap_register_op()` | requests from the server, names `app.*`. **Today's server never sends one** either |
+| `segap_web_register()` (`segap/web.h`) | pages, with or without the setup page's login |
+| `segap_status_json()` | the state of everything |
+| `segap_confirm_update()` | you decide when a new firmware is good (`SEGAP_FLAG_MANUAL_CONFIRM`) |
+
+**Arduino and PlatformIO:** only with the Arduino core as a component of an ESP-IDF build (PlatformIO: `framework = arduino, espidf`).
+[examples/arduino](examples/arduino/README.md) has the project, the reasons, and what a sketch must leave to SegAP.
 
 ## Memory
 
 Tasks and their stacks: the table in `components/segap/include/segap_int.h`. Internal memory is what is short. TLS, lwIP, JSON, the
-log and buffers over 4 KB lie in PSRAM. `status` on the console shows what is free. Its lowest value since the start reads about
-64 KB too low: ESP-IDF counts the pool it reserves for DMA as used once.
+log, received frames, ESP-Hosted's buffers and everything over 1 KB from a plain `malloc()` lie in PSRAM (`sdkconfig.p4`,
+`sdkconfig.radio-c6`). `status` on the console shows what is free for DMA; the lowest value counts from the network's start and is
+at most what was really left. After heavy load the log has a line with all the values and the frames that were dropped (`log 50 app`).
 
 | Internal memory, KB | |
 |---|---|
-| free in `hwtest` with Wi-Fi and the USB host running (measured) | 236 |
-| more code and variables in `apps/segap` (from the image) | -46 |
-| stacks and control blocks of its tasks, larger lwIP and event stacks, mDNS | about -75 |
-| an RC32's USB buffers | -18 |
-| **left, estimated**; about 35 of it can't be used for DMA | **about 95** |
+| free when idle in 0.1.0-1 (measured; about 40 of it can't be used for DMA) | 88 |
+| ESP-Hosted's fixed buffers, now in PSRAM | +115 |
+| more code and variables (from the image) | -5 |
+| control blocks of three more tasks, longer mailboxes | about -4 |
+| not counted by `status` any more: what DMA can't use | about -40 |
+| **what `status` should show when idle, estimated, not measured** | **about 155** |
+
+0.1.0-1 fell to 4 KB under load; the received frames that caused it are now in PSRAM.
 
 ## Tests
 
@@ -139,19 +162,31 @@ bash test/run.sh net web    # some
 
 ## What is untested
 
-- **On a board:** only `apps/hwtest` ran there (chip, radio with its firmware update, Wi-Fi scan, an RC32 showing up on USB). The
-  components themselves are compiled, and their logic is tested on a PC against models: no hotspot, uplink, USB network, Tailscale,
-  enrollment, setup page or update has run on a board or against a real server yet.
+- **Proven on a FireBeetle 2 (chip v1.3):** start, hotspot, setup page, Wi-Fi uplink, enrollment over the server's public address,
+  Tailscale, connection to a real server, a configuration from it with trial and confirmation, restart (back on the server in 17 s), an
+  RC32 as the source of internet over USB, devices on the hotspot in the internet at about 8 Mbit/s. 88 KB of internal memory stay free
+  when idle.
+- **Not yet on a board**, that is everything new in 0.2.0-1; built, and its logic tested on a PC:
+  - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
+  - the setup page's HaLow roles and diagnostics (against a pretended board)
+  - ESP-Hosted's buffers in PSRAM and the dropping of frames under load. If the log says `Failed to send data: 258`, set
+    `CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=n` in `sdkconfig.radio-c6`
+  - from the server: pairing a board on USB, tunnels, confirms, firmware images for units, reports from the time without the
+    server, and SegAP's own update from a release (there is none yet)
+  - both examples
+- **PlatformIO** itself was not run with `examples/arduino`.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
-- **Memory** under load (the table above is an estimate), and the reserves of the tasks' stacks.
 
 Known limits:
 
 - The internet check is a ping to 1.1.1.1 and 8.8.8.8. On a network that blocks ping the board counts as offline, and Tailscale and
   the management server are not tried.
 - One hotspot network, 2.4 GHz, at most 10 devices, no fixed addresses. With a Wi-Fi uplink the hotspot is on its channel.
-- An RC32 works directly on the USB port only, not behind a hub. It is the router (`usb.mode` `lan`); the other direction is missing.
+- An RC32 works directly on the USB port only, not behind a hub.
+- When the RC32 gets its internet from this board: devices on the hotspot can't open this board's page at its address on that link, and
+  connections into a network behind the RC32 need address translation switched off there. Two RC32 don't reach each other.
+- A new password for an RC32 that is set on the setup page isn't told to the server, only that it was changed.
 - No exit nodes, no shared subnets, no IPv6 for the hotspot's devices. The server's access policy is not enforced.
 - The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Use it from the hotspot or
   over Tailscale. Everybody who knows the hotspot's password can listen in there.

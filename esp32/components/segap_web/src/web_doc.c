@@ -4,6 +4,8 @@
 #include <strings.h>
 
 static const char NO_MEMORY[] = "Not enough memory";
+static const char GIVES[] = "RC32_ROUTER", GETS[] = "PHONE_ROUTER";     // usbLinks[].mode: who is the router
+static const char *const role_words[] = { "gives", "gets", "off", "idle" };
 
 static const char *text(const cJSON *o, const char *key) {
     const char *s = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, key));
@@ -38,6 +40,31 @@ cJSON *web_doc_group(const cJSON *doc) {
     return NULL;
 }
 
+const char *web_doc_role_word(web_role_t role) { return (size_t)role < sizeof role_words / sizeof *role_words ? role_words[role] : ""; }
+
+bool web_doc_role_parse(const char *word, web_role_t *role) {
+    for (int i = WEB_ROLE_GIVES; word && i < WEB_ROLE_IDLE; i++) {
+        if (!strcmp(word, role_words[i])) { *role = (web_role_t)i; return true; }
+    }
+    return false;
+}
+
+static web_role_t role_of(const cJSON *link) {
+    if (!flag(link, "enabled", true)) return WEB_ROLE_OFF;
+    if (!strcmp(text(link, "mode"), GETS)) return WEB_ROLE_GETS;
+    return flag(link, "internetSource", false) ? WEB_ROLE_GIVES : WEB_ROLE_IDLE;
+}
+
+bool web_doc_role(const cJSON *doc, const char *serial, web_role_t *role) {
+    const cJSON *u;
+    cJSON_ArrayForEach(u, cJSON_GetObjectItemCaseSensitive(doc, "usbLinks")) {
+        if (!serial[0] || strcasecmp(text(u, "serial"), serial)) continue;
+        *role = role_of(u);
+        return true;
+    }
+    return false;
+}
+
 cJSON *web_doc_settings(const cJSON *doc) {
     cJSON *out = cJSON_CreateObject(), *hotspot = cJSON_AddObjectToObject(out, "hotspot");
     const cJSON *esp32 = cJSON_GetObjectItemCaseSensitive(doc, "esp32"), *x;
@@ -58,8 +85,7 @@ cJSON *web_doc_settings(const cJSON *doc) {
         cJSON *b = cJSON_CreateObject();
         cJSON_AddStringToObject(b, "serial", text(x, "serial"));
         cJSON_AddStringToObject(b, "name", text(x, "name"));
-        cJSON_AddBoolToObject(b, "enabled", flag(x, "enabled", true));
-        cJSON_AddBoolToObject(b, "uplink", flag(x, "internetSource", false));
+        cJSON_AddStringToObject(b, "role", web_doc_role_word(role_of(x)));
         cJSON_AddItemToArray(boards, b);
     }
     if (hotspot && wifi && uplinks && boards) return out;
@@ -108,7 +134,7 @@ static cJSON *new_link(const cJSON *doc, const char *serial) {
     snprintf(name, sizeof name, "RC32 %s", l > 4 ? serial + l - 4 : serial);
     cJSON *u = cJSON_CreateObject();
     bool ok = cJSON_AddStringToObject(u, "id", id) && cJSON_AddStringToObject(u, "name", name)
-           && cJSON_AddStringToObject(u, "serial", serial) && cJSON_AddStringToObject(u, "mode", "RC32_ROUTER")
+           && cJSON_AddStringToObject(u, "serial", serial) && cJSON_AddStringToObject(u, "mode", GIVES)
            && cJSON_AddArrayToObject(u, "canReach") && cJSON_AddArrayToObject(u, "remoteSubnets");
     if (ok) return u;
     cJSON_Delete(u);
@@ -127,23 +153,27 @@ static bool allow_usb(cJSON *doc) {
     return false;
 }
 
-const char *web_doc_uplink(cJSON *doc, const char *serial, bool on) {
+const char *web_doc_set_role(cJSON *doc, const char *serial, web_role_t role) {
+    if (role != WEB_ROLE_GIVES && role != WEB_ROLE_GETS && role != WEB_ROLE_OFF) return "Choose what the HaLow board is for";
     cJSON *links = list(doc, "usbLinks"), *u, *mine = NULL;
     if (!links) return NO_MEMORY;
     cJSON_ArrayForEach(u, links) if (!strcasecmp(text(u, "serial"), serial)) mine = u;
-    if (!mine && !on) return NULL;
+    if (!mine && role == WEB_ROLE_OFF) return NULL;
     if (!mine) {
         mine = new_link(doc, serial);
         if (!mine) return NO_MEMORY;
         cJSON_AddItemToArray(links, mine);
     }
-    if (on) {
+    if (role == WEB_ROLE_GIVES) {
         cJSON_ArrayForEach(u, links) {
             if (u != mine && flag(u, "internetSource", false) && !put(u, "internetSource", cJSON_CreateFalse())) return NO_MEMORY;
         }
-        if (!put(mine, "enabled", cJSON_CreateTrue()) || !allow_usb(doc)) return NO_MEMORY;
+        if (!allow_usb(doc)) return NO_MEMORY;
     }
-    return put(mine, "internetSource", cJSON_CreateBool(on)) ? NULL : NO_MEMORY;
+    // Switched off, it keeps its direction
+    if (role != WEB_ROLE_OFF && !put(mine, "mode", cJSON_CreateString(role == WEB_ROLE_GETS ? GETS : GIVES))) return NO_MEMORY;
+    bool ok = put(mine, "enabled", cJSON_CreateBool(role != WEB_ROLE_OFF)) && put(mine, "internetSource", cJSON_CreateBool(role == WEB_ROLE_GIVES));
+    return ok ? NULL : NO_MEMORY;
 }
 
 void web_doc_wipe(cJSON *j) {

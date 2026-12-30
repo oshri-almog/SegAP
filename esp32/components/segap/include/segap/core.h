@@ -27,6 +27,9 @@ void segap_emit(segap_event_t id, const char *text, uint32_t flags, bool local);
 // never waits, and never calls a [waits] function. At most 12. [any]
 esp_err_t segap_listen(segap_event_fn fn, void *arg);
 
+// Why the board started: "power on", "restart", "crash", "watchdog", ... [any]
+const char *segap_last_start(void);
+
 // ---------------------------------------------------------------- errors, flash, restart
 
 const char *segap_err_code(esp_err_t e);    // the server's word for an error (see segap_int.h); "failed" for unknown ones [any]

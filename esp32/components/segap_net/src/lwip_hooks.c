@@ -9,8 +9,10 @@
 #include "lwip/api.h"
 #include "lwip/pbuf.h"
 #include "lwip/prot/ip4.h"
+#include "lwip_default_hooks.h"
 #include "net_int.h"
 #include "segap_lwip_hooks.h"
+#include "wan_side.h"
 
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;     // copies of a few bytes only
 static net_filter_t filter;
@@ -40,17 +42,25 @@ static net_filter_t filter_get(void) {
 
 int segap_lwip_can_forward(struct pbuf *p, u32_t dest) {
     net_filter_t f = filter_get();
+    int halow = net_wan_forward(p, dest, &f);                   // from or to a HaLow board whose router this board is
+    if (halow >= 0) return halow ? -1 : 0;
     return net_filter_forward(&f, p->if_idx, dest) ? -1 : 0;    // -1: lwIP's own checks still apply
 }
 
 int segap_lwip_input(struct pbuf *p, struct netif *inp) {
-    if (p->len < IP_HLEN || !filter.on) return 0;
+    if (p->len < IP_HLEN) return 0;
     if (p->if_idx == NETIF_NO_INDEX) p->if_idx = netif_get_index(inp);
     net_filter_t f = filter_get();
     uint32_t dst = lwip_ntohl(((const struct ip_hdr *)p->payload)->dest.addr);
-    if (!net_filter_drop_in(&f, netif_get_index(inp), lwip_ntohl(netif_ip4_addr(inp)->addr), dst)) return 0;
+    int halow = net_wan_input(netif_get_index(inp), dst, &f);
+    if (halow < 0 ? !net_filter_drop_in(&f, netif_get_index(inp), lwip_ntohl(netif_ip4_addr(inp)->addr), dst) : !halow) return 0;
     pbuf_free(p);
     return 1;
+}
+
+struct netif *segap_lwip_route(const ip4_addr_t *src, const ip4_addr_t *dest) {
+    if (src) return ip4_route_src_hook(src, dest);              // ESP-IDF's: by the board's own address
+    return net_wan_route(lwip_ntohl(dest->addr));
 }
 
 s16_t segap_lwip_dhcps(const void *msg, u16_t len, s16_t state) {

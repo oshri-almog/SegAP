@@ -1,5 +1,5 @@
 // Between the files of segap_web only. web.c: the server, who may do what, pages. web_api.c: /api/v1/. web_jobs.c: what takes
-// longer than a moment (scan, HaLow board, firmware upload), in the task sg_web.
+// longer than a moment (scan, HaLow board, ping, firmware upload), in the task sg_web. web_diag.c: numbers for looking after it.
 #pragma once
 #include "segap_int.h"
 #include "web_doc.h"
@@ -34,6 +34,12 @@ extern web_session_t web_sessions[WEB_SESSIONS];                // only used in 
 esp_err_t web_jobs_start(void);
 esp_err_t web_job_scan(void);                                   // one under way: joins it
 cJSON *web_job_scan_json(void);
-esp_err_t web_job_uplink(const char *serial, segap_why_t *why);
-cJSON *web_job_uplink_json(void);
+// A new role, or with a password a new login for the board itself (role isn't used then)
+esp_err_t web_job_board(const char *serial, web_role_t role, const char *password, segap_why_t *why);
+cJSON *web_job_board_json(void);
+esp_err_t web_job_ping(const char *target, const char *uplink, segap_why_t *why);   // uplink "" = as the board routes
+cJSON *web_job_ping_json(void);
 esp_err_t web_job_upload(httpd_req_t *r);                       // the handler for POST firmware: the answer comes later
+
+// ---- web_diag.c
+cJSON *web_diag_json(void);     // measures only when asked: costs nothing in between

@@ -142,6 +142,7 @@ esp_err_t httpd_resp_send(httpd_req_t *r, const char *buf, ssize_t len) {
 esp_err_t httpd_req_async_handler_begin(httpd_req_t *r, httpd_req_t **out) { *out = malloc(sizeof *r); memcpy(*out, r, sizeof *r); return ESP_OK; }
 esp_err_t httpd_req_async_handler_complete(httpd_req_t *r) { free(r); __atomic_store_n(&f.completed, 1, __ATOMIC_SEQ_CST); return ESP_OK; }
 esp_err_t httpd_sess_trigger_close(httpd_handle_t h, int fd) { (void)h; assert(fd == 5); f.closed = 1; return ESP_OK; }
+int stub_fcntl(int fd, int what, int arg) { (void)what; (void)arg; return fd == 40 || fd == 50 ? 0 : -1; }
 static int address(uint32_t ip, struct sockaddr *a, socklen_t *l) {
     struct sockaddr_in6 s = { .sin6_family = AF_INET6 };            // as from a socket that takes IPv4 and IPv6
     s.sin6_addr.s6_addr[10] = s.sin6_addr.s6_addr[11] = 0xff;
@@ -152,8 +153,7 @@ static int address(uint32_t ip, struct sockaddr *a, socklen_t *l) {
 }
 int stub_getpeername(int fd, struct sockaddr *a, socklen_t *l) { (void)fd; return address(peer, a, l); }
 int stub_getsockname(int fd, struct sockaddr *a, socklen_t *l) { (void)fd; return address(own, a, l); }
-asm(".pushsection .rodata\n.globl _binary_index_html_gz_start, _binary_index_html_gz_end\n"
-    "_binary_index_html_gz_start: .ascii \"page\"\n_binary_index_html_gz_end: .byte 0\n.popsection");
+// The page itself (page_data.c) is packed by the script, as in the build
 
 // ---------------------------------------------------------------- the board
 
@@ -217,6 +217,20 @@ esp_err_t segap_usb_board(const char *serial, segap_usb_board_t *b) {
     strcpy(b->serial, serial);
     return ESP_OK;
 }
+static int new_logins; static bool login_refused;
+esp_err_t segap_usb_set_login(const char *s, const char *p, segap_why_t *w) {
+    new_logins++;
+    snprintf(last, sizeof last, "%s|%s", s, p);
+    return login_refused ? segap_fail(w, ESP_ERR_TIMEOUT, "The board doesn't answer on its console") : ESP_OK;
+}
+esp_err_t segap_net_ping(const char *target, const char *uplink, int count, int ms, segap_ping_t *out, segap_why_t *w) {
+    assert(count == 4 && ms == 1000);
+    if (!strcmp(target, "nowhere.example")) return segap_fail(w, ESP_ERR_NOT_FOUND, "There is no nowhere.example");
+    *out = (segap_ping_t){ .sent = count, .received = uplink ? 0 : 3, .avg_ms = 12.34f };
+    return ESP_OK;
+}
+const char *segap_last_start(void) { return "restart"; }
+segap_radio_state_t segap_net_radio(char version[20], segap_why_t *w) { (void)w; strcpy(version, "2.13.1"); return SEGAP_RADIO_UP; }
 esp_err_t segap_usb_enable_network(const char *s, segap_why_t *w) { (void)s; (void)w; enabled_usb++; return ESP_OK; }
 esp_err_t segap_usb_login_set(const char *s, const char *u, const char *p, segap_why_t *w) { (void)w; snprintf(last, sizeof last, "%s|%s|%s", s, u, p); return ESP_OK; }
 cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { if (rev) strcpy(rev, "abc"); return cJSON_Duplicate(config, true); }
@@ -328,7 +342,7 @@ static void test_setup(void) {
     assert(ask_raw(HTTP_GET, "/generate_204", "", 0) == 404 && ask_raw(HTTP_GET, "/", "", 0) == 403);
     from("192.168.4.100", "192.168.4.1");
     host = "192.168.4.1";
-    assert(ask_raw(HTTP_GET, "/", "", 0) == 200 && !strcmp(answer_head("Content-Encoding"), "gzip") && answer_head("Content-Security-Policy")[0]);
+    assert(ask_raw(HTTP_GET, "/", "", 0) == 200 && !strcmp(answer_head("Content-Encoding"), "gzip") && strstr(answer_head("Content-Security-Policy"), "script-src 'sha256-") && !memcmp(f.out, "\x1f\x8b", 2));
 
     assert(POST("password", "{\"password\":\"short\"}") == 400 && POST("password", "{\"password\":\"hotspot-pass\"}") == 400 && says("hotspot's"));
     assert(POST("password", "{}") == 400 && POST("password", "{\"password\":12345678}") == 400 && POST("password", "{\"password\":\"long\\u0000 enough\"}") == 400);
@@ -383,11 +397,49 @@ static void test_jobs(void) {
     assert(POST("wifi/scan", "") == 202);
     for (int i = 0; GET("wifi/scan") == 200 && says("running"); i++) { assert(i < 3000); usleep(1000); }
     assert(says("\"failed\"") && says("No radio"));
-    assert(POST("board/uplink", "{\"serial\":\"0E5EA1000009\",\"on\":true}") == 503 && POST("board/uplink", "{\"serial\":\"0E5EA1000002\"}") == 400);
-    assert(POST("board/uplink", "{\"serial\":\"0E5EA1000002\",\"on\":true}") == 202);
-    for (int i = 0; GET("board/uplink") == 200 && says("running"); i++) { assert(i < 3000); usleep(1000); }
-    assert(says("done") && enabled_usb == 1 && GET("settings") == 200 && says("\"serial\":\"0E5EA1000002\",\"name\":\"RC32 0002\",\"enabled\":true,\"uplink\":true") && says("[\"usb\",\"wifi\"]"));
-    assert(POST("board/uplink", "{\"serial\":\"0E5EA1000002\",\"on\":false}") == 200 && GET("settings") == 200 && says("\"uplink\":false"));
+}
+
+static void job_done(const char *call) { for (int i = 0; GET(call) == 200 && says("running"); i++) { assert(i < 3000); usleep(1000); } }
+#define SERIAL "{\"serial\":\"0E5EA1000002\""
+
+static void test_boards(void) {
+    assert(GET("board/job") == 200 && says("idle"));
+    const char *bad[] = { "{}", SERIAL "}", SERIAL ",\"role\":\"idle\"}", SERIAL ",\"role\":\"x\"}", SERIAL ",\"role\":1}", "{\"serial\":\"\",\"role\":\"off\"}", "{\"serial\":7,\"role\":\"off\"}" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(POST("board/role", bad[i]) == 400);
+    assert(POST("board/role", "{\"serial\":\"0E5EA1000009\",\"role\":\"gives\"}") == 503 && !enabled_usb);
+    assert(POST("board/role", SERIAL ",\"role\":\"gives\"}") == 202);
+    job_done("board/job");
+    assert(says("done") && enabled_usb == 1 && GET("settings") == 200 && says("\"serial\":\"0E5EA1000002\",\"name\":\"RC32 0002\",\"role\":\"gives\"") && says("[\"usb\",\"wifi\"]"));
+    assert(POST("board/role", SERIAL ",\"role\":\"gets\"}") == 202); job_done("board/job");
+    assert(says("done") && GET("settings") == 200 && says("\"role\":\"gets\""));
+    // back: only by the configuration, its USB network isn't switched beside it
+    assert(POST("board/role", SERIAL ",\"role\":\"gives\"}") == 202); job_done("board/job");
+    assert(says("done") && enabled_usb == 1 && GET("settings") == 200 && says("\"role\":\"gives\""));
+    assert(POST("board/role", SERIAL ",\"role\":\"off\"}") == 202); job_done("board/job");
+    assert(says("done") && GET("settings") == 200 && says("\"role\":\"off\""));
+
+    const char *no[] = { "{}", SERIAL ",\"confirm\":true}", SERIAL ",\"password\":\"usb-secret\"}", SERIAL ",\"password\":\"usb-secret\",\"confirm\":\"true\"}",
+        SERIAL ",\"password\":\"short\",\"confirm\":true}", SERIAL ",\"password\":\"two words\",\"confirm\":true}", SERIAL ",\"password\":\"line\\nend!\",\"confirm\":true}" };
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) assert(POST("board/password", no[i]) == 400);
+    assert(POST("board/password", "{\"serial\":\"0E5EA1000009\",\"password\":\"usb-secret\",\"confirm\":true}") == 503 && !new_logins);
+    assert(POST("board/password", SERIAL ",\"password\":\"usb-secret\",\"confirm\":true}") == 202 && !says("usb-secret")); job_done("board/job");
+    assert(says("done") && !says("usb-secret") && new_logins == 1 && !strcmp(last, "0E5EA1000002|usb-secret"));
+    login_refused = true;
+    assert(POST("board/password", SERIAL ",\"password\":\"usb-secret\",\"confirm\":true}") == 202); job_done("board/job");
+    assert(says("failed") && says("console") && !says("usb-secret"));
+    assert(POST("board/role", SERIAL ",\"role\":\"off\"}") == 202); job_done("board/job");   // the password isn't used again
+    assert(says("done") && new_logins == 2);
+}
+
+static void test_diagnostics(void) {
+    assert(GET("diagnostics") == 200 && says("\"internal\":{\"free\":") && says("\"task\":\"sg_net\"") && says("\"lastStart\":\"restart\"") && says("2.13.1") && says("\"used\":2,\"most\":32"));
+    assert(GET("ping") == 200 && says("idle") && POST("ping", "{}") == 400 && POST("ping", "{\"target\":\"a b\"}") == 400 && POST("ping", "{\"target\":\"1.1.1.1\",\"uplink\":\"ap\"}") == 400);
+    assert(POST("ping", "{\"target\":\"1.1.1.1\"}") == 202); job_done("ping");
+    assert(says("done") && says("\"sent\":4,\"received\":3,\"avgMs\":12.3"));
+    assert(POST("ping", "{\"target\":\"1.1.1.1\",\"uplink\":\"usb\"}") == 202); job_done("ping");
+    assert(says("\"received\":0}"));
+    assert(POST("ping", "{\"target\":\"nowhere.example\"}") == 202); job_done("ping");
+    assert(says("failed") && says("There is no nowhere.example"));
 }
 
 static void test_upload(void) {
@@ -472,8 +524,8 @@ int main(void) {
     config = cJSON_Parse("{\"ssid\":\"SegAP-0001\",\"groups\":[{\"id\":\"g1\",\"password\":\"hotspot-pass\",\"gateway\":\"192.168.4.1\"}],\"esp32\":{\"uplinks\":[\"wifi\"],\"wifi\":[{\"ssid\":\"Office\",\"password\":\"wifi-secret\"}]}}");
     assert(segap_web_register(&(httpd_uri_t){ .uri = "/mine/*", .method = HTTP_GET, .handler = hello, .user_ctx = "mine" }, true) == ESP_OK);
     assert(!segap_httpd() && segap_web_start() == ESP_OK && segap_httpd() && uri_count == 2);
-    test_setup(); test_bodies(); test_calls(); test_jobs(); test_upload(); test_pages(); test_login();
-    const char *secrets[] = { "long enough", "even better", "hotspot-pass", "wifi-secret", "CODE-SECRET", "board-secret", "taken over", "segap://" };
+    test_setup(); test_bodies(); test_calls(); test_jobs(); test_boards(); test_diagnostics(); test_upload(); test_pages(); test_login();
+    const char *secrets[] = { "long enough", "even better", "hotspot-pass", "wifi-secret", "CODE-SECRET", "board-secret", "usb-secret", "taken over", "segap://" };
     for (size_t i = 0; i < sizeof secrets / sizeof *secrets; i++) assert(!strstr(logged, secrets[i]));
     puts("web server: all good");
     return 0;

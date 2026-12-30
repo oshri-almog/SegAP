@@ -17,6 +17,7 @@ typedef struct {
     int status;
     char content_type[128], accept[64];     // Content-Type, Sec-WebSocket-Accept
     int retry_after;            // seconds, 0 = none
+    char *location;             // of a redirect; NULL = none, or not usable
     http_header_t hlr[HTTP_HLR_HEADERS];    // X-HLR-*: names in lower case, except X-HLR-RSig and X-HLR-Next
     int hlr_n;
     char *body;                 // ends with a 0 that body_n doesn't count; NULL when empty

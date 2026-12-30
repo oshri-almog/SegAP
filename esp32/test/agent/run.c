@@ -81,7 +81,6 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void) { return xQueueCreate(1, 1); }
 void xSemaphoreTake(SemaphoreHandle_t s, uint32_t ms) { (void)ms; assert(!pthread_mutex_lock(&s->m)); }
 void xSemaphoreGive(SemaphoreHandle_t s) { assert(!pthread_mutex_unlock(&s->m)); }
 uint32_t esp_random(void) { return rand() * 2654435761u; }
-void esp_fill_random(void *p, size_t n) { for (size_t i = 0; i < n; i++) ((uint8_t *)p)[i] = rand(); }
 const char *esp_err_to_name(esp_err_t e) { return e == ESP_OK ? "ESP_OK" : "error"; }
 
 static struct { char key[16]; uint8_t v[600]; size_t n; } nvs[8];
@@ -107,27 +106,13 @@ esp_err_t segap_flash_run(esp_err_t (*fn)(void *), void *arg) {
 
 // ---------------------------------------------------------------- the rest of the contract
 
-static char token[256], joined_key[201], joined_name[64], last_log[200];
+static char joined_key[201], joined_name[64];
+static const char *token(void) { const char *t = secret_of(SEGAP_SECRET_SERVER); return t ? t : ""; }
 static uint32_t joined_server, host_to, resolves;
 static atomic_int trial_confirms, connected_events, lost_events, joins;
 static segap_event_fn listener;
-static const segap_board_t the_board = { .model = "DFRobot FireBeetle 2 ESP32-P4" };
-const segap_board_t *segap_board(void) { return &the_board; }
-esp_err_t segap_secret_set(const char *n, const char *v) { (void)n; strcpy(token, v ? v : ""); return ESP_OK; }
-esp_err_t segap_secret_get(const char *n, char *buf, size_t size) { (void)n; if (!token[0]) return ESP_ERR_NOT_FOUND; assert(strlen(token) < size); strcpy(buf, token); return ESP_OK; }
 esp_err_t segap_listen(segap_event_fn fn, void *arg) { (void)arg; listener = fn; return ESP_OK; }
 void segap_emit(segap_event_t id, const char *text, uint32_t flags, bool local) { (void)text; (void)flags; (void)local; if (id == SEGAP_EVENT_SERVER_CONNECTED) connected_events++; if (id == SEGAP_EVENT_SERVER_DISCONNECTED) lost_events++; }
-void segap_log(esp_log_level_t level, const char *tag, const char *format, ...) {
-    char t[400];
-    va_list a;
-    va_start(a, format);
-    vsnprintf(t, sizeof t, format, a);
-    va_end(a);
-    (void)level; (void)tag;
-    assert(!has(t, "tskey") && !has(t, "T0KEN") && !has(t, "K7Q2"));    // no secrets, ever
-    strncpy(last_log, t, sizeof last_log - 1);
-    if (getenv("LOUD")) fprintf(stderr, "%8lld  %s\n", (long long)(esp_timer_get_time() / 1000), t);
-}
 static atomic_bool no_uplink;
 bool segap_net_current(segap_uplink_t *out) { (void)out; return !no_uplink; }
 esp_err_t segap_net_host_set(const char *name, esp_ip4_addr_t ip) { assert(!strcmp(name, "mgmt.tail1234.ts.net")); host_to = ip.addr; return ESP_OK; }
@@ -337,7 +322,7 @@ static void scenario_enroll(void) {
     wait_state(SEGAP_AGENT_TAILNET);
     for (int i = 0; i < 100 && !joins; i++) usleep(10000);
     assert(joins == 1 && !strcmp(joined_key, "tskey-auth-kTEST-0123456789") && !strcmp(joined_name, "segap-p4-0001") && joined_server == inet_addr("100.64.0.1"));
-    assert(!strcmp(token, "T0KEN1") && nvs_find("server") >= 0 && status().enrolled && !strcmp(status().server, "mgmt.tail1234.ts.net"));
+    assert(!strcmp(token(), "T0KEN1") && nvs_find("server") >= 0 && status().enrolled && !strcmp(status().server, "mgmt.tail1234.ts.net"));
     for (int i = 0; i < 8; i++) assert(!memmem(nvs[i].v, sizeof nvs[i].v, "tskey", 5));
     expect_quiet(5000);
     ts = (segap_ts_status_t){ .state = SEGAP_TS_UP, .ip.addr = inet_addr("100.64.0.9") };
@@ -470,21 +455,290 @@ static void scenario_tailnet_enroll(void) {
     assert(!strcmp(status().device_id, "d2") && !status().message[0]);
 }
 
+// ---------------------------------------------------------------- the second stage: each request also with the server lost in the middle
+
+static void ask(const char *id, const char *op, const char *args) {
+    static char t[400000];
+    snprintf(t, sizeof t, "{\"t\":\"req\",\"id\":\"%s\",\"op\":\"%s\",\"args\":%s,\"timeoutMs\":60000}", id, op, args);
+    static uint8_t raw[400100];
+    size_t k = frame(raw, 0x81, t, strlen(t));
+    for (size_t at = 0; at < k; ) { ssize_t n = send(conn, raw + at, k - at, MSG_NOSIGNAL); assert(n > 0); at += n; }
+}
+// The next session; the first message with `part` after the welcome. What the last session asked for is never answered here.
+static char *session_with(const char *part, const char *never) {
+    upgrade();
+    hear_text("\"t\":\"hello\"", NULL);
+    say(welcome);
+    return hear_text(part, never);
+}
+static void lose_server(void) { close(conn); usleep(60000); }
+static void wait_for(bool (*done)(void), const char *what) {
+    for (int i = 0; i < 1000; i++) { if (done()) return; usleep(10000); }
+    printf("waited in vain for %s\n", what);
+    abort();
+}
+static void hear_for(int ms) {      // listens and answers pings for that long (board time)
+    int64_t end = real_us() + ms * 1000LL / SPEED;
+    ask("idle", "config.get", "{}");
+    while (real_us() < end) {
+        fd_set s;
+        FD_ZERO(&s);
+        FD_SET(conn, &s);
+        struct timeval t = { 0, 10000 };
+        int op;
+        if (select(conn + 1, &s, NULL, NULL, &t) > 0) assert(hear(&op));
+        else if (!inbox_n) continue;
+    }
+}
+// Serves one page of the internet next to the open session.
+static void serve(const char *host, const char *path, const char *status, const char *body) {
+    int old = conn;
+    size_t kept = inbox_n;
+    char want[300];
+    take_connection();
+    snprintf(want, sizeof want, "GET %s HTTP/1.1\r\nHost: %s\r\n", path, host);
+    if (!has(head, want) || has(head, "T0KEN")) { printf("%s\n", head); abort(); }
+    reply(status, body);
+    conn = old;
+    inbox_n = kept;
+}
+
+static atomic_int confirms_seen;
+static int confirm_port;
+static int confirm_status = 200;
+static void *confirm_unit(void *arg) {      // answers any number of confirms
+    int l = *(int *)arg;
+    for (;;) {
+        int fd = accept(l, NULL, NULL);
+        char t[2048];
+        read_until(fd, t, sizeof t, "\r\n\r\n");
+        assert(has(t, "POST /api/config/confirm?rev=") && has(t, "X-HLR-Auth: v1 kid=a nonce=b sig=c"));
+        int n = snprintf(t, sizeof t, "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}", confirm_status);
+        send(fd, t, n, MSG_NOSIGNAL);
+        close(fd);
+        confirms_seen++;
+    }
+    return NULL;
+}
+static void ask_arm(const char *id, int down, int n) {
+    char t[2000];
+    int k = snprintf(t, sizeof t, "{\"armId\":\"%s\",\"downMs\":%d,\"validMs\":120000,\"confirms\":[", id, down);
+    for (int i = 0; i < n; i++) k += snprintf(t + k, sizeof t - k, "%s{\"target\":{\"ip\":\"127.0.0.1\",\"port\":%d},\"method\":\"POST\",\"path\":\"/api/config/confirm\",\"query\":{\"rev\":\"%d\"}," SIGNED ",\"timeoutMs\":5000}", i ? "," : "", confirm_port, i);
+    strcpy(t + k, "]}");
+    ask("arm", "node.confirm.arm", t);
+    char want[60];
+    snprintf(want, sizeof want, "\"armId\":\"%s\",\"armed\":%d", id, n);
+    hear_text(want, NULL);
+}
+static bool two_confirms(void) { return confirms_seen >= 2; }
+
+static void scenario_confirms(void) {
+    static int l;
+    pthread_t th;
+    one_board();
+    l = listen_here(&confirm_port);
+    pthread_create(&th, NULL, confirm_unit, &l);
+    // a quiet but healthy connection: the board's own pings keep it from delivering
+    ask_arm("a1", 30000, 2);
+    hear_for(80000);
+    assert(!confirms_seen);
+    ask("c1", "node.confirm.cancel", "{\"armId\":\"a1\"}");
+    hear_text("\"id\":\"c1\",\"ok\":true,\"data\":{\"cancelled\":true}", NULL);
+    // the server falls silent on an open connection
+    ask_arm("a2", 15000, 2);
+    wait_for(two_confirms, "the confirms");
+    char *t = session_with("node.confirm.delivered", NULL);        // the silent connection was given up
+    assert(has(t, "\"armId\":\"a2\",\"reason\":\"silent\",\"results\":[{\"index\":0,\"status\":200,\"body\":\"{}\",\"headers\":{}},{\"index\":1,"));
+    ask("c2", "node.confirm.cancel", "{\"armId\":\"a2\"}");
+    hear_text("\"id\":\"c2\",\"ok\":true,\"data\":{\"cancelled\":false,\"delivered\":2}", "node.confirm.delivered");
+    // the connection is lost and the server can't be reached; the first unit refuses, the second hears nothing
+    confirms_seen = 0;
+    confirm_status = 401;
+    ask_arm("a3", 15000, 2);
+    refuse_all = true;
+    lose_server();
+    for (int i = 0; i < 500 && !confirms_seen; i++) usleep(10000);
+    usleep(300000);
+    assert(confirms_seen == 1);
+    refuse_all = false;
+    event(SEGAP_EVENT_ONLINE);
+    t = session_with("node.confirm.delivered", NULL);
+    assert(has(t, "\"armId\":\"a3\"") && has(t, "\"status\":401") && !has(t, "\"index\":1"));
+    confirm_status = 200;
+    // a short loss: the arm is still held and nothing is sent
+    confirms_seen = 0;
+    ask_arm("a4", 60000, 1);
+    lose_server();
+    session_with("\"t\":\"tel\"", NULL);
+    ask("c4", "node.confirm.cancel", "{\"armId\":\"a4\"}");
+    hear_text("\"id\":\"c4\",\"ok\":true,\"data\":{\"cancelled\":true}", NULL);
+    assert(!confirms_seen);
+}
+
+static void scenario_kept(void) {
+    // away for a while: one report per 5 minutes, sent before the first fresh one
+    refuse_all = true;
+    lose_server();
+    int64_t start = clock_ms;
+    for (int i = 0; i < 3; i++) { usleep((60000 / SPEED + 300) * 1000); clock_ms += 360000; }
+    refuse_all = false;
+    event(SEGAP_EVENT_ONLINE);
+    upgrade();
+    hear_text("\"t\":\"hello\"", NULL);
+    lose_server();                              // lost again before the welcome: they are kept
+    char *t = session_with("\"t\":\"tel", NULL);
+    cJSON *o = cJSON_Parse(t), *items = cJSON_GetObjectItem(o, "items");
+    assert(!strcmp(ag_json_str(o, "t"), "tel.batch") && cJSON_GetArraySize(items) >= 3 && cJSON_GetArraySize(items) <= 4);
+    double seq = 0, time = 0;
+    const cJSON *x;
+    cJSON_ArrayForEach(x, items) {
+        assert(cJSON_GetObjectItem(x, "seq")->valuedouble > seq && cJSON_GetObjectItem(x, "time")->valuedouble > time);
+        seq = cJSON_GetObjectItem(x, "seq")->valuedouble;
+        time = cJSON_GetObjectItem(x, "time")->valuedouble;
+    }
+    assert(cJSON_GetObjectItem(items->child, "time")->valuedouble == start);
+    cJSON_Delete(o);
+    t = hear_text("\"t\":\"tel", NULL);
+    assert(!has(t, "tel.batch"));
+    lose_server();
+    session_with("\"t\":\"tel\"", "tel.batch");         // sent once, and not again
+}
+
+static atomic_bool talk_go, talking;
+static void slow_talk(void) { if (asked_n == 4) { talking = true; while (!talk_go) usleep(1000); } }
+static bool is_talking(void) { return talking; }
+static bool new_login(void) { return !strcmp(login.pass, "N3wAdm1n"); }
+
+static void scenario_pair(void) {
+    one_board();
+    strcpy(login.pass, "0ld");
+    say_on_console(STATUS("{\"mgmt\":{}}"), CONFIG, PAIR_OK, "saved, rebooting");
+    while_talking = slow_talk;
+    ask("p1", "usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\",\"adminPass\":\"N3wAdm1n\"}");
+    wait_for(is_talking, "the console");
+    ask("q1", "status.get", "{}");
+    hear_text("\"id\":\"q1\",\"ok\":true", "\"id\":\"p1\"");       // the connection doesn't wait for the board
+    ask("p2", "usb.pair", "{\"serial\":\"0E5EA100DD60\"}");         // one at a time
+    hear_text("\"id\":\"p2\",\"ok\":false,\"error\":{\"code\":\"busy\"", NULL);
+    lose_server();
+    talk_go = true;
+    wait_for(new_login, "the login");                           // finished without the server
+    session_with("\"t\":\"tel\"", "\"id\":\"p1\"");
+    hear_for(3000);
+    while_talking = NULL;
+    say_on_console(STATUS("{\"mgmt\":{}}"), CONFIG, PAIR_OK, "saved, rebooting");
+    ask("p3", "usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\",\"adminPass\":\"N3wAdm1n\"}");
+    char *t = hear_text("\"id\":\"p3\"", "\"id\":\"p1\"");        // the server simply asks again
+    assert(has(t, "\"ok\":true") && has(t, "\"kid\":\"1cef34fc577dad9f\"") && has(t, "\"login\":{\"user\":\"boss\",\"pass\":\"N3wAdm1n\"}"));
+    // SegAP switches the board's USB mode
+    strcpy(bd[0].mode, "off");
+    bd[0].state = SEGAP_BOARD_BUSY;
+    hear_for(4000);
+    strcpy(bd[0].mode, "lan");
+    bd[0].state = SEGAP_BOARD_READY;
+    t = hear_text("rc32.config.changed", NULL);
+    assert(has(t, "\"serial\":\"0E5EA100DD60\",\"linkId\":\"u1\",\"via\":\"console\",\"keys\":[\"usb.mode\"],\"reboot\":true"));
+}
+
+static char image_sum[65];
+static uint8_t *image;
+static void ask_piece(const char *id, int i) {
+    enum { P = 150000 };
+    static char t[300000];
+    int k = snprintf(t, sizeof t, "{\"blobId\":\"img\",\"size\":%d,\"sha256\":\"%s\",\"offset\":%d,\"data\":\"", 2 * P, image_sum, i * P);
+    k += ag_b64_encode(image + i * P, P, t + k);
+    strcpy(t + k, "\"}");
+    ask(id, "node.blob.put", t);
+}
+static void ask_upload(const char *id) {
+    char t[700];
+    snprintf(t, sizeof t, "{\"target\":{\"via\":{\"serial\":\"0E5EA100DD60\",\"port\":%d,\"token\":\"" TOKEN "\"},\"ip\":\"192.168.150.7\",\"port\":80},\"method\":\"POST\",\"path\":\"/api/ota\",\"query\":{\"size\":\"300000\",\"sha256\":\"%s\"}," SIGNED ","
+        "\"bodyBlob\":{\"blobId\":\"img\",\"field\":\"firmware\",\"filename\":\"rc32.bin\"},\"timeoutMs\":60000}", unit.port, image_sum);
+    ask(id, "node.http", t);
+}
+
+static void scenario_image(void) {
+    pthread_t th;
+    image = make_image(300000, image_sum);
+    unit.listen = listen_here(&unit.port);
+    unit.hello = "HLRT1 OK\r\n";
+    unit.answer = ota_ok;
+    ask_piece("i0", 0);
+    hear_text("\"id\":\"i0\",\"ok\":true,\"data\":{\"blobId\":\"img\",\"received\":150000,\"complete\":false}", NULL);
+    lose_server();                              // in the middle of the image: it goes on where it was
+    session_with("\"t\":\"tel\"", NULL);
+    ask_piece("i1", 0);
+    assert(has(hear_text("\"id\":\"i1\"", NULL), "\"code\":\"invalid\"") );
+    ask_upload("u0");
+    assert(has(hear_text("\"id\":\"u0\"", NULL), "isn't complete"));
+    ask_piece("i2", 1);
+    hear_text("\"id\":\"i2\",\"ok\":true,\"data\":{\"blobId\":\"img\",\"received\":300000,\"complete\":true}", NULL);
+    pthread_create(&th, NULL, unit_thread, NULL);
+    ask_upload("u1");
+    assert(has(hear_text("\"id\":\"u1\"", NULL), "\"ok\":true,\"data\":{\"status\":200"));
+    pthread_join(th, NULL);
+    assert(unit.body_n > 300000);
+    // an upload hangs: other calls, and the confirms after the loss of the server, don't wait for it
+    ask_upload("u2");                           // connected (the socket listens), but nobody answers for the tunnel yet
+    ask("h1", "node.http", "{\"target\":{\"serial\":\"0E5EA1000002\"},\"path\":\"/api/status\"}");
+    hear_text("\"id\":\"h1\",\"ok\":false,\"error\":{\"code\":\"unavailable\"", "\"id\":\"u2\"");
+    confirms_seen = 0;
+    ask_arm("a5", 15000, 2);
+    lose_server();
+    refuse_all = true;
+    wait_for(two_confirms, "the confirms during an upload");
+    refuse_all = false;
+    pthread_create(&th, NULL, unit_thread, NULL);
+    event(SEGAP_EVENT_ONLINE);
+    session_with("node.confirm.delivered", "\"id\":\"u2\"");
+    pthread_join(th, NULL);
+    hear_for(2000);
+    ask("d1", "node.blob.drop", "{\"blobId\":\"img\"}");
+    hear_text("\"id\":\"d1\",\"ok\":true,\"data\":{\"dropped\":true}", "\"id\":\"u2\"");
+    close(unit.listen);
+    free(image);
+}
+
+static bool fetching(void) { return upd_fetches == 1; }
+
+static void scenario_upgrade(void) {
+    ask("r1", "segapd.releases", "{}");
+    serve("api.github.com", "/repos/oshri-almog/SegAP/releases?per_page=30&page=1", "200 OK", "[{\"tag_name\":\"esp32-v0.2.0-1\"},{\"tag_name\":\"openwrt-v0.9.9-1\"}]");
+    assert(has(hear_text("\"id\":\"r1\"", NULL), "\"newer\":\"0.2.0-1\""));
+    ask("r2", "segapd.upgrade", "{\"version\":\"0.3.0-1\"}");         // not published
+    serve("github.com", "/oshri-almog/SegAP/releases/download/esp32-v0.3.0-1/SHA256SUMS", "404 Not Found", "Not Found");
+    assert(has(hear_text("\"id\":\"r2\"", NULL), "There is no release esp32-v0.3.0-1") && !upd_fetches);
+    ask("r3", "segapd.upgrade", "{\"version\":\"0.2.0-1\"}");         // the server is lost while the board looks the release up
+    int old = conn;
+    take_connection();
+    close(old);
+    reply("200 OK", SUMS);
+    wait_for(fetching, "the download");
+    session_with("\"t\":\"tel\"", "\"id\":\"r3\"");
+    ask("r4", "segapd.upgrade.status", "{}");
+    assert(has(hear_text("\"id\":\"r4\"", "\"id\":\"r3\""), "\"running\":true") && upd_fetches == 1 && !strcmp(secret_of("agent.upgrade"), "0.1.0-1 0.2.0-1"));
+    upd = (segap_update_status_t){ 0 };
+}
+
 static void scenario_removed(void) {
-    hang_up(4001);
+    confirms_seen = 0;
+    ask_arm("a6", 15000, 2);
+    hang_up(4001);                              // removed: the confirms are dropped, too
     wait_state(SEGAP_AGENT_REMOVED);
     event(SEGAP_EVENT_ONLINE);
     expect_quiet(20000);
+    assert(!confirms_seen && !telbuf_count());
     assert(((uint8_t *)nvs[nvs_find("server")].v)[1] == 1);         // remembered over a restart
     segap_agent_forget();
     wait_state(SEGAP_AGENT_OFF);
-    assert(!token[0] && nvs_find("server") < 0 && !status().enrolled && !host_to);
+    assert(!token()[0] && nvs_find("server") < 0 && !status().enrolled && !host_to);
     uint32_t seq_kept = 0;
     memcpy(&seq_kept, nvs[nvs_find("seq")].v, 4);
     assert(seq_kept >= 1000);
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     socklen_t len = sizeof a;
     listen_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -504,6 +758,16 @@ int main(void) {
     puts("reconnect ok");
     scenario_tailnet_enroll();
     puts("tailnet enroll ok");
+    scenario_confirms();
+    puts("confirms ok");
+    scenario_kept();
+    puts("kept reports ok");
+    scenario_pair();
+    puts("pair ok");
+    scenario_image();
+    puts("images ok");
+    scenario_upgrade();
+    puts("upgrade ok");
     scenario_removed();
     puts("agent run ok");
     fflush(stdout);

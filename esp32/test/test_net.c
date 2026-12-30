@@ -420,7 +420,33 @@ static void test_dns(void) {
     }
 }
 
+// ---------------------------------------------------------------- load
+
+static void test_load(void) {
+    net_load_t l = { 0 };
+    int64_t t = 5000;
+    uint32_t f = 0xFFFFFF00u;                   // the counter may run over
+    int said = 0;
+#define RUN(seconds, frames, low) do { for (int k = 0; k < (seconds) * 4; k++) { t += 250; f += (frames) / 4; said += net_load_step(&l, t, f, low); } } while (0)
+    RUN(100, 100, 90000);                       // light traffic
+    RUN(1, 1000, 50000); RUN(20, 0, 50000);     // too short
+    assert(said == 0);
+    RUN(10, 1000, 50000); assert(said == 0);    // heavy: written down when it is over
+    RUN(4, 0, 50000); assert(said == 0);
+    RUN(4, 0, 50000); assert(said == 1);
+    RUN(10, 1000, 49000); RUN(10, 0, 49000); assert(said == 1);     // soon after, and nothing new
+    RUN(10, 1000, 40000); RUN(10, 0, 40000); assert(said == 2);     // it fell
+    RUN(700, 0, 40000); assert(said == 2);
+    RUN(200, 1000, 40000); assert(said == 3);   // goes on for minutes
+    RUN(60, 1000, 10000); RUN(3, 1000, 10000); assert(said == 4);
+    RUN(1300, 1000, 10000); assert(said == 6);  // every 10 minutes
+    net_load_t late = { 0 };                    // the first look sees all frames since the start: no load
+    assert(!net_load_step(&late, 100000, 5000000, 1) && !late.busy);
+#undef RUN
+}
+
 int main(void) {
+    test_load();
     test_config();
     test_changes();
     test_parse();

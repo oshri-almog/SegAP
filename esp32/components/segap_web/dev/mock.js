@@ -1,5 +1,6 @@
 // node dev/mock.js [port] [scenario]: the setup page with a pretended board, for working on page/index.html.
-// Scenarios: ready (default, password "password1"), new (first use), away (new, but not on the hotspot), offline, trouble.
+// Scenarios: ready (default, password "password1"), new (first use), away (new, but not on the hotspot), offline, trouble,
+// locked (the HaLow board refuses the login).
 "use strict";
 const http = require("http"), fs = require("fs"), path = require("path"), crypto = require("crypto");
 const port = Number(process.argv[2] || 8099), scenario = process.argv[3] || "ready";
@@ -7,19 +8,20 @@ const file = path.join(__dirname, "..", "page", "index.html");
 const hash = (html, tag) => "'sha256-" + crypto.createHash("sha256").update(html.match(new RegExp(`<${tag}>([^]*?)</${tag}>`))[1]).digest("base64") + "'";
 
 const fresh = scenario === "new" || scenario === "away";
-let password = fresh ? null : "password1", session = null, rev = 1, enrolled = scenario === "ready", scanAt = 0, linkAt = 0, wrong = 0;
-let wifi = fresh ? [] : [{ ssid: "Office", open: false }], hotspot = "SegAP-0001", gateway = "192.168.4.1", console_ = scenario === "trouble", used = scenario !== "trouble";
+let password = fresh ? null : "password1", session = null, rev = 1, enrolled = scenario === "ready", scanAt = 0, jobAt = 0, pingAt = 0, target = "", wrong = 0;
+let wifi = fresh ? [] : [{ ssid: "Office", open: false }], hotspot = "SegAP-0001", gateway = "192.168.4.1", console_ = scenario === "trouble", role = scenario !== "trouble" ? "gives" : "idle", refused = scenario === "locked";
 const board = { serial: "0E5EA1000002", name: "RC32 0002" };
+const used = () => role === "gives";
 const state = () => {
-  const usb = !fresh && scenario !== "offline", w = wifi[0], online = scenario !== "offline" && (usb && used && !console_ || !!w && scenario !== "trouble");
+  const usb = !fresh && scenario !== "offline", w = wifi[0], online = scenario !== "offline" && (usb && used() && !console_ || !!w && scenario !== "trouble");
   return { product: "segap-p4", version: "0.1.0-1", model: "DFRobot FireBeetle 2 ESP32-P4", name: "segap-p4-0001", uptimeS: Math.floor(process.uptime()) + 4000,
-    timeMs: online ? Date.now() : null, online, uplink: online ? (usb && used && !console_ ? "usb" : "wifi") : null,
-    uplinks: [{ name: "usb", up: usb && used && !console_, internet: usb && used && !console_ ? true : null, current: usb && used && !console_, ip: usb && !console_ ? "192.168.7.2" : null, gateway: null, metric: 10, problem: null },
-      { name: "wifi", up: !!w && online, internet: w && online ? true : null, current: !!w && online && !(usb && used && !console_), ip: w && online ? "192.168.20.31" : null, gateway: null, metric: 20, ssid: w ? w.ssid : "",
+    timeMs: online ? Date.now() : null, online, uplink: online ? (usb && used() && !console_ ? "usb" : "wifi") : null,
+    uplinks: [{ name: "usb", up: usb && used() && !console_, internet: usb && used() && !console_ ? true : null, current: usb && used() && !console_, ip: usb && !console_ ? "192.168.7.2" : null, gateway: null, metric: 10, problem: null },
+      { name: "wifi", up: !!w && online, internet: w && online ? true : null, current: !!w && online && !(usb && used() && !console_), ip: w && online ? "192.168.20.31" : null, gateway: null, metric: 20, ssid: w ? w.ssid : "",
         problem: w && !online ? "Wrong password for " + w.ssid : null }],
     hotspot: { state: "RUNNING", reason: null, ssid: hotspot, channel: 6, ip: gateway, clients: [
       { mac: "0e:5e:a1:00:00:11", ip: "192.168.4.100", hostname: "phone", rssi: -48, connectedS: 754 }, { mac: "0e:5e:a1:00:00:12", ip: "192.168.4.101", hostname: "", rssi: -75, connectedS: 12 }] },
-    boards: usb ? [{ ...board, linkId: "u1", state: console_ ? "CONSOLE" : "READY", mode: console_ ? "off" : "lan", fw: "2.4.0", ip: console_ ? null : "192.168.7.1", up: !console_, error: scenario === "trouble" && !console_ ? "wrong RC32 password" : null }] : [],
+    boards: usb ? [{ ...board, linkId: "u1", state: role === "off" ? "OFF" : console_ ? "CONSOLE" : refused ? "ERROR" : "READY", mode: console_ ? "off" : role === "gets" ? "wan" : "lan", fw: "2.4.0", ip: console_ ? null : "192.168.7.1", up: !console_, error: refused ? "wrong RC32 password" : null }] : [],
     tailscale: enrolled ? { state: "Running", ip: "100.64.0.7", name: "segap-p4-0001.example.ts.net", hostname: "segap-p4-0001", error: null } : { state: "NoState", ip: null, name: "", hostname: "", error: null },
     server: enrolled ? { state: "CONNECTED", message: "", name: "Test server", url: "https://server.example.ts.net", enrolled } : { state: "OFF", message: "", name: "", url: "", enrolled },
     config: { rev: String(rev).padStart(64, "0"), trialS: 0 }, update: { state: "NONE", version: "", done: 0, size: 0, message: "", trial: scenario === "trouble" },
@@ -46,7 +48,7 @@ function api(call, b, cookie) {
   switch (call) {
     case "POST logout": session = null; return { body: {} };
     case "GET status": return { body: state() };
-    case "GET settings": return { body: { hotspot: { ssid: hotspot, gateway }, wifi, uplinks: ["usb", "wifi", "eth"], boards: [{ ...board, enabled: true, uplink: used }], rev: state().config.rev } };
+    case "GET settings": return { body: { hotspot: { ssid: hotspot, gateway }, wifi, uplinks: ["usb", "wifi", "eth"], boards: [{ ...board, role }], rev: state().config.rev } };
     case "POST hotspot": if (b.ssid) hotspot = b.ssid; if (b.address) gateway = b.address; return changed();
     case "POST wifi/scan": scanAt = Date.now(); return { status: 202, body: scan() };
     case "GET wifi/scan": return { body: scan() };
@@ -55,8 +57,16 @@ function api(call, b, cookie) {
     case "POST wifi/forget": wifi = wifi.filter(w => w.ssid !== b.ssid); return changed();
     case "POST enroll": enrolled = true; return { body: {} };
     case "POST enroll/forget": enrolled = false; return { body: {} };
-    case "POST board/uplink": if (!b.on) { used = false; return changed(); } linkAt = Date.now(); used = true; console_ = false; return { status: 202, body: { state: "running", serial: b.serial } };
-    case "GET board/uplink": return { body: { state: job(linkAt, 3000), serial: board.serial } };
+    case "POST board/role": if (b.role === "gets" && scenario === "trouble") return fail(400, "invalid", "This HaLow board can't get its internet over USB");
+      jobAt = Date.now(); role = b.role; console_ = false; rev++; return { status: 202, body: { state: "running", serial: b.serial } };
+    case "POST board/password": if (!b.confirm) return fail(400, "invalid", "Confirm that the HaLow board gets a new password");
+      jobAt = Date.now(); refused = false; return { status: 202, body: { state: "running", serial: b.serial } };
+    case "GET board/job": return { body: { state: job(jobAt, 3000), serial: board.serial } };
+    case "POST ping": pingAt = Date.now(); target = b.target; return { status: 202, body: { state: "running", target } };
+    case "GET ping": return { body: { state: job(pingAt, 1500), target, sent: 4, received: target.startsWith("0") ? 0 : 4, avgMs: 23.4 } };
+    case "GET diagnostics": { const m = (free, lowest, largest) => ({ free, lowest, largest });
+      return { body: { memory: { internal: m(90112, 71000, 31744), dma: m(54000, 41000, 31744), extra: m(27500000, 27100000, 26000000) }, sockets: { used: 14, most: 32 }, lastStart: "restart", radioFirmware: "2.13.1",
+        stacks: ["segap", "sg_net", "sg_usb", "sg_web", "httpd"].map((task, i) => ({ task, neverUsed: 5000 - i * 830 })) } }; }
     case "GET log": return { text: Array.from({ length: 40 }, (_, i) => `2026-12-29 18:00:${String(i).padStart(2, "0")} ${i % 9 ? "I" : "W"} net: line ${i} about something that happened on this board, long enough to wrap on a phone`).join("\n") + "\n" };
     case "POST firmware": return { body: { version: "0.2.0-1", restarting: true } };
     case "POST board/login": case "POST firmware/keep": case "POST restart": case "POST reset": return { body: {} };

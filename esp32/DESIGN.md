@@ -25,7 +25,9 @@ RC32 (HaLowRouter) on its high-speed USB port.
 ```
 esp32/
   components/
-    segap/        the public API (segap.h), config store, uplinks, hotspot, log, board profiles
+    segap/        the public API (segap.h), start, config store, log, console, firmware update, board profiles
+    segap_net/    uplinks, hotspot, routing and address translation, DNS, clock; repairs of ESP-Hosted from outside
+    segap_radio/  version and update of the radio's firmware
     segap_usb/    USB host: the HaLow board's network (CDC-NCM) and console (CDC-ACM)
     segap_ts/     Tailscale: start, login, reconnect, status (wraps microlink)
     segap_agent/  the management server: enrollment, connection, telemetry, requests
@@ -33,6 +35,8 @@ esp32/
     microlink/ wireguard_lwip/   third party, pinned
   apps/segap/     the finished firmware
   apps/hwtest/    prints what a new board has: chip, radio, Wi-Fi, USB, memory
+  apps/dev_*/     one component each, for work on it
+  examples/       a project of one's own: ESP-IDF, Arduino
   test/           unit tests that run on a PC (parsers, config rules, protocol)
   sdkconfig.p4, sdkconfig.radio-c6, partitions_16MB.csv
 ```
@@ -63,8 +67,13 @@ firmware is good).
 - **Uplinks**, in the order of the config: `usb` (the HaLow board in `usb.mode` `lan`), `wifi`, `eth` (boards with a PHY).
   Each is checked by a ping bound to it (1.1.1.1, 8.8.8.8) every 10 s; two failures take it out of use, two answers put it
   back. The default route and DNS follow the first good one. Tailscale is told after each change.
-- **Hotspot**: IP forwarding with NAPT on the hotspot's interface only (`ip_napt_enable_netif` on lwIP's thread:
-  `esp_netif_napt_enable` switches it off everywhere else). UDP sessions 120 s instead of 2 s.
+- **Hotspot**: IP forwarding with NAPT on the hotspot's interface, and on that of a HaLow board whose router this board is
+  (`ip_napt_enable_netif` on lwIP's thread: `esp_netif_napt_enable` switches it off everywhere else). UDP sessions 120 s instead
+  of 2 s. Who may reach whom is decided in lwIP's hooks (`lwip_hooks.c`, `wan_side.c`).
+- **lwIP's task never waits for the radio.** ESP-Hosted would block it until its queue has room; then nothing moves over USB,
+  Ethernet or Tailscale either, and received frames pile up in internal memory (from 78 KB free to 4 under load).
+  `hosted_fix.c` drops what finds no place: at most 40 frames wait, small ones (acknowledgements, ping, DNS) have places of
+  their own, both directions get the same share. Received frames and ESP-Hosted's buffers lie in PSRAM.
 - **All `esp_wifi_*` calls go through one task** (ESP-Hosted issue 242: answers can be swapped between callers), scans are
   non-blocking (issue 270).
 - **Clash**: when an uplink's subnet overlaps the hotspot's, the hotspot says so and stays off until its subnet is changed.
@@ -78,8 +87,15 @@ firmware is good).
 - The board starts as 303a:1001 for up to 15 s: no error before 30 s. On that interface no line state is ever sent.
 - Directly on the port only: there is no transaction translator, so a full-speed board behind a high-speed hub doesn't work.
 - **5 V can't be switched off on the FireBeetle**: recovery is by USB reset or the board's own console.
-- First version: the board is the router (`lan`, `RC32_ROUTER`). The other direction (`wan`, the P4 gives the HaLow side
-  internet) comes after it.
+- Two directions. `RC32_ROUTER` (the board's `usb.mode` `lan`): it is the router and may be an uplink. `PHONE_ROUTER` (`wan`):
+  the P4 is the router, with fixed addresses and no DHCP, and gives the HaLow side the internet of whichever uplink is in use.
+  Only answers come in there from an uplink or the tailnet; the hotspot only where `canReach` allows it.
+- The configuration decides the direction and `segap_usb` changes the board. When that doesn't work the board is made the router
+  again, in the configuration too: a board in the wrong mode is out of reach.
+- A login that the board refused is not sent again, and at most 4 wrong ones in a row: at the fifth the board would lock out this
+  board's address, and with it the hotspot's devices.
+- Several console commands that belong together (`usb.pair`) hold the board (`segap_usb_hold`): nothing else changes it meanwhile,
+  and a new password is tried only after the board has restarted with it.
 
 ## 6. Tailscale
 
@@ -96,10 +112,13 @@ firmware is good).
   `/agent/v1/enroll` when the board is on the tailnet already. Typed on the setup page or on the console.
 - WebSocket to the server's name; a resolve hook gives it the stored 100.x address, so the certificate check and the Host
   header are right. SNTP first.
-- Stage 1 capabilities: `openwrt`, `esp32`, `config`, `hotspot`, `watch`, `logs`, `diag.ping`, `uplinks`, `usb-boards`, `rc32`,
-  `node.http`. Stage 2: `node.sign`, `usb.pair`, `node.tunnel`, `node.confirm`, `segapd.upgrade` (its own firmware),
-  `node.blob`, `addressing`. A capability is announced only when its requests work.
-- The connection's task never waits for a request: requests run in a worker, one change at a time.
+- Capabilities: `openwrt`, `esp32`, `config`, `hotspot`, `watch`, `logs`, `diag.ping`, `uplinks`, `usb-boards`, `rc32`,
+  `radio.auto24`, `node.http`, `node.sign`, `node.tunnel`, `node.confirm`, `usb.pair`, `addressing`; `node.blob` with at least 12 MB of
+  PSRAM; `segapd.upgrade` only in `apps/segap` (a project's own firmware has no releases here). A capability is announced only when
+  its requests work.
+- The connection's task never waits for a request: changes run in one worker, one at a time, calls to boards and the internet in two
+  others, uploads of images in a fourth. `sg_arms` delivers the confirms the server has left here when the server goes silent.
+- Reports from the time without the server are kept in memory only (one per 5 minutes, 24 hours) and sent as `tel.batch`.
 - A `config.put` with the content the board already has changes nothing and answers with the same revision.
 
 ## 8. Config and secrets
@@ -117,8 +136,12 @@ firmware is good).
 
 ## 10. Updates
 
-- Two slots of 4 MB; a new image counts only after it has been online for 60 s, else the bootloader goes back.
-- The radio's firmware is carried by the app image or the partition `radiofw`, and is written only when the versions differ and
+- Two slots of 4 MB; a new image counts only after it has been online for 60 s, else the board goes back to the one before it. One
+  that the server had installed must have been connected to the server for these 60 s: the internet alone doesn't prove that it can
+  still be managed. After 15 minutes without that it goes back. So a server that is away for 15 minutes undoes a good update too.
+- Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
+  `<board>` is the profile's id: the profile and the radio's pins are compiled in.
+- The radio's firmware lies in the partition `radiofw`, and is written only when the versions differ and
   the running one answers.
 
 ## 11. Order of work
@@ -129,4 +152,4 @@ firmware is good).
 4. Agent stage 1, enrollment on the real server.
 5. Agent stage 2, updates, the direction `wan`, other boards, use from Arduino/PlatformIO.
 
-Each step is tested on the board before the next one starts.
+1 to 4 ran on the board. 5 is written and tested on a PC, not yet on the board (README, "What is untested").

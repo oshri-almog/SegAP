@@ -51,7 +51,7 @@ static esp_err_t start_network_stack(void) {        // the project may have done
     return e == ESP_ERR_INVALID_STATE ? ESP_OK : e;
 }
 
-static const char *reset_reason(void) {
+const char *segap_last_start(void) {
     switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "power on";
     case ESP_RST_SW: return "restart";
@@ -69,7 +69,7 @@ static void start_storage(void) {
     bootloader_random_enable();
     cJSON_InitHooks(&(cJSON_Hooks){ .malloc_fn = core_psram, .free_fn = free });
     begin("log", segap_log_start());
-    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "%s %s on %s, %s, last start: %s", ident.product, ident.version, board->model, ident.os, reset_reason());
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "%s %s on %s, %s, last start: %s", ident.product, ident.version, board->model, ident.os, segap_last_start());
     if (!board->tested) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this board's profile was written from its schematic and never tested");
     const char *built = esp_app_get_description()->version;
     if (strcmp(built, ident.version)) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "PROJECT_VER in CMakeLists.txt (%s) is not the version given to segap_start(): updates by the server will be refused", built);
@@ -174,6 +174,9 @@ void segap_restart(const char *why, uint32_t delay_ms) {
     }
     taskEXIT_CRITICAL(&lock);
 }
+
+// Asked by the Arduino core, if there is one: without this it calls every new firmware good at its first start, before the trial.
+bool verifyRollbackLater(void) { return true; }
 
 void segap_factory_reset(void) {
     reset_wanted = true;

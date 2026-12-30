@@ -364,37 +364,39 @@ static esp_err_t post_enroll_forget(httpd_req_t *r) {
 
 // ---------------------------------------------------------------- HaLow boards
 
-static esp_err_t uplink_off(cJSON *doc, void *serial, segap_why_t *why) {
-    const char *problem = web_doc_uplink(doc, serial, false);
-    return problem ? segap_fail(why, ESP_FAIL, "%s", problem) : ESP_OK;
-}
+static esp_err_t get_board_job(httpd_req_t *r) { return ok(r, web_job_board_json()); }
 
-static esp_err_t uplink_change(httpd_req_t *r, const char *serial, bool on) {
-    if (!on) {
-        segap_cfg_result_t res = { 0 };
-        esp_err_t e = segap_cfg_edit(uplink_off, (void *)serial, SEGAP_BY_PAGE, &res);
-        return cfg_answer(r, e, &res);
-    }
+static esp_err_t board_job(httpd_req_t *r, const char *serial, web_role_t role, const char *password) {
     segap_why_t why = { 0 };
-    esp_err_t e = web_job_uplink(serial, &why);
+    esp_err_t e = web_job_board(serial, role, password, &why);
     if (e != ESP_OK) return why_error(r, e, &why);
     web_head(r, 202);
-    return web_json(r, web_job_uplink_json());
+    return web_json(r, web_job_board_json());
 }
 
-static esp_err_t post_board_uplink(httpd_req_t *r) {
+static esp_err_t post_board_role(httpd_req_t *r) {
     esp_err_t sent;
     cJSON *j = body(r, &sent);
     if (!j) return sent;
     const char *serial = field(j, "serial");
-    const cJSON *on = cJSON_GetObjectItemCaseSensitive(j, "on");
-    sent = serial && serial[0] && cJSON_IsBool(on) ? uplink_change(r, serial, cJSON_IsTrue(on))
-                                                   : web_error(r, 400, "invalid", "serial and on are required", NULL);
+    web_role_t role;
+    sent = serial && serial[0] && web_doc_role_parse(field(j, "role"), &role) ? board_job(r, serial, role, NULL)
+         : web_error(r, 400, "invalid", "serial and role (gives, gets or off) are required", NULL);
     drop(j);
     return sent;
 }
 
-static esp_err_t get_board_uplink(httpd_req_t *r) { return ok(r, web_job_uplink_json()); }
+static esp_err_t post_board_password(httpd_req_t *r) {
+    esp_err_t sent;
+    cJSON *j = body(r, &sent);
+    if (!j) return sent;
+    const char *serial = field(j, "serial"), *password = field(j, "password");
+    if (!serial || !serial[0] || !password) sent = web_error(r, 400, "invalid", "Type the HaLow board's new password", NULL);
+    else if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "confirm"))) sent = web_error(r, 400, "invalid", "Confirm that the HaLow board gets a new password", NULL);
+    else sent = board_job(r, serial, WEB_ROLE_IDLE, password);
+    drop(j);
+    return sent;
+}
 
 static esp_err_t post_board_login(httpd_req_t *r) {
     esp_err_t sent;
@@ -406,6 +408,24 @@ static esp_err_t post_board_login(httpd_req_t *r) {
                                                         : segap_fail(&why, ESP_ERR_INVALID_ARG, "Type the HaLow board's user name and password");
     drop(j);
     return e == ESP_OK ? done(r) : why_error(r, e, &why);
+}
+
+// ---------------------------------------------------------------- diagnostics
+
+static esp_err_t get_diag(httpd_req_t *r) { return ok(r, web_diag_json()); }
+static esp_err_t get_ping(httpd_req_t *r) { return ok(r, web_job_ping_json()); }
+
+static esp_err_t post_ping(httpd_req_t *r) {
+    esp_err_t sent;
+    cJSON *j = body(r, &sent);
+    if (!j) return sent;
+    segap_why_t why = { 0 };
+    const char *target = field(j, "target"), *uplink = field(j, "uplink");
+    esp_err_t e = web_job_ping(target ? target : "", uplink ? uplink : "", &why);
+    drop(j);
+    if (e != ESP_OK) return why_error(r, e, &why);
+    web_head(r, 202);
+    return web_json(r, web_job_ping_json());
 }
 
 // ---------------------------------------------------------------- log, firmware, restart, reset
@@ -467,9 +487,13 @@ static const struct { httpd_method_t method; const char *path; esp_err_t (*handl
     { HTTP_POST, "wifi/forget", post_wifi_forget, false },
     { HTTP_POST, "enroll", post_enroll, false },
     { HTTP_POST, "enroll/forget", post_enroll_forget, false },
-    { HTTP_GET, "board/uplink", get_board_uplink, false },
-    { HTTP_POST, "board/uplink", post_board_uplink, false },
+    { HTTP_GET, "board/job", get_board_job, false },
+    { HTTP_POST, "board/role", post_board_role, false },
+    { HTTP_POST, "board/password", post_board_password, false },
     { HTTP_POST, "board/login", post_board_login, false },
+    { HTTP_GET, "diagnostics", get_diag, false },
+    { HTTP_GET, "ping", get_ping, false },
+    { HTTP_POST, "ping", post_ping, false },
     { HTTP_GET, "log", get_log, false },
     { HTTP_POST, "firmware", web_job_upload, false },
     { HTTP_POST, "firmware/keep", post_firmware_keep, false },

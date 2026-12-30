@@ -3,13 +3,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "arms.h"
+#include "blob.h"
+#include "boards.h"
 #include "relay.h"
+#include "release.h"
 #include "text.h"
 
 #define MAX_LOG (256 * 1024)
 
 typedef struct {
     const request_t *r;
+    int64_t now_ms;
     uint32_t left_ms;               // until the server stops waiting
     bool watched;
     segap_why_t why;
@@ -198,8 +203,19 @@ static cJSON *diag_ping(call_t *c, esp_err_t *e) {
 }
 
 static cJSON *node_http(call_t *c, esp_err_t *e) {
-    return relay_run(c->r->args, c->left_ms > 1500 ? c->left_ms - 500 : 1000, e, &c->why);
+    return relay_run(c->r->args, c->left_ms > 1500 ? c->left_ms - 500 : 1000, e, &c->why, &c->details);
 }
+
+static cJSON *confirm_arm(call_t *c, esp_err_t *e) { return arms_arm(c->r->args, c->now_ms, e, &c->why); }
+static cJSON *confirm_cancel(call_t *c, esp_err_t *e) { return arms_cancel(c->r->args, c->now_ms, e, &c->why); }
+static cJSON *image_put(call_t *c, esp_err_t *e) { return blob_put(c->r->args, c->now_ms, e, &c->why, &c->details); }
+static cJSON *image_drop(call_t *c, esp_err_t *e) { return blob_drop(c->r->args, e, &c->why); }
+static cJSON *usb_pair(call_t *c, esp_err_t *e) { return boards_pair(c->r->args, c->r->timeout_ms, c->left_ms, e, &c->why); }
+
+static uint32_t net_time(const call_t *c) { return c->left_ms > 4000 ? c->left_ms - 2000 : 2000; }
+static cJSON *releases(call_t *c, esp_err_t *e) { return release_list(net_time(c), e, &c->why); }
+static cJSON *upgrade(call_t *c, esp_err_t *e) { return release_upgrade(ag_json_str(c->r->args, "version"), net_time(c), e, &c->why); }
+static cJSON *upgrade_status(call_t *c, esp_err_t *e) { (void)c; (void)e; return release_status(); }
 
 static bool login_text(const char *s, size_t max) {
     for (const char *p = s; *p; p++) if ((unsigned char)*p < 32 || *p == 127) return false;
@@ -234,6 +250,9 @@ static const struct { const char *op; op_lane_t lane; op_fn fn; } table[] = {
     { "config.put", OP_CHANGE, config_put }, { "profile.select", OP_CHANGE, profile_select }, { "network.enable", OP_CHANGE, network_enable },
     { "hotspot.start", OP_CHANGE, hotspot }, { "hotspot.stop", OP_CHANGE, hotspot }, { "rc32.login.set", OP_CHANGE, login_set },
     { "diag.ping", OP_RELAY, diag_ping }, { "node.http", OP_RELAY, node_http },
+    { "node.confirm.arm", OP_NOW, confirm_arm }, { "node.confirm.cancel", OP_NOW, confirm_cancel },
+    { "node.blob.put", OP_NOW, image_put }, { "node.blob.drop", OP_NOW, image_drop }, { "usb.pair", OP_RELAY, usb_pair },
+    { "segapd.releases", OP_RELAY, releases }, { "segapd.upgrade", OP_RELAY, upgrade }, { "segapd.upgrade.status", OP_NOW, upgrade_status },
 };
 
 static int find(const char *op) {
@@ -243,9 +262,10 @@ static int find(const char *op) {
 
 static bool is_project(const char *op) { return !strncmp(op, "app.", 4); }
 
-op_lane_t ops_lane(const char *op) {
-    int i = find(op);
-    return i >= 0 ? table[i].lane : is_project(op) ? OP_CHANGE : OP_NOW;
+op_lane_t ops_lane(const request_t *r) {
+    int i = find(r->op);
+    if (i >= 0 && table[i].fn == node_http && cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(r->args, "bodyBlob"))) return OP_UPLOAD;
+    return i >= 0 ? table[i].lane : is_project(r->op) ? OP_CHANGE : OP_NOW;
 }
 
 char *ops_refuse(const request_t *r, esp_err_t e, const char *message) { return proto_error(r->id, segap_err_code(e), message, NULL); }
@@ -255,7 +275,7 @@ void ops_run(const request_t *r, int64_t now_ms, bool watched, op_result_t *out)
     int64_t left = r->came_ms + r->timeout_ms - now_ms;
     memset(out, 0, sizeof *out);
     out->watch_s = -1;
-    call_t c = { .r = r, .left_ms = left > 0 ? left : 0, .watched = watched, .out = out };
+    call_t c = { .r = r, .now_ms = now_ms, .left_ms = left > 0 ? left : 0, .watched = watched, .out = out };
     esp_err_t e = ESP_OK;
     if (left <= 0) {                // it waited too long for its turn: the server has given up on it
         out->text = ops_refuse(r, ESP_ERR_TIMEOUT, "The board was busy with other requests");

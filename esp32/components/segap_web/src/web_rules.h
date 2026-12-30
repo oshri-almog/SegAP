@@ -33,6 +33,10 @@ void web_hash_text(const web_hash_t *h, char out[WEB_HASH_SIZE]);
 bool web_hash_parse(const char *text, web_hash_t *h);
 bool web_equal(const void *a, const void *b, size_t n); // in constant time
 
+// A new admin password for a HaLow board: it has to survive its console and HTTP Basic. For the user, NULL = good
+const char *web_board_pass_problem(const char *password);
+bool web_target_ok(const char *text);           // looks like an address or a host name, for a ping
+
 // ---- sessions
 #define WEB_SESSIONS 8
 #define WEB_TOKEN 32

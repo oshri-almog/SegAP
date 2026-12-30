@@ -52,7 +52,7 @@ Without another note the answer is 200 with `{}`. **C** = a change of the config
 | POST `login` | `{ password }` | the cookie |
 | POST `logout` | | |
 | GET `status` | | `segap_status_json()`: see `segap.h` |
-| GET `settings` | | `{ hotspot: { ssid, gateway }, wifi: [{ ssid, open }], uplinks: [name], boards: [{ serial, name, enabled, uplink }], rev }` |
+| GET `settings` | | `{ hotspot: { ssid, gateway }, wifi: [{ ssid, open }], uplinks: [name], boards: [{ serial, name, role }], rev }`. Roles: `gives` (internet to this board), `gets` (internet from this board), `off`, `idle` (connected, not used for internet) |
 | POST `hotspot` | `{ ssid?, password?, address? }` | **C**. `address` is the board's own; the network becomes /24 and devices get .100 to .199 |
 | POST `wifi/scan` | | 202, starts a search or joins the one under way; 409 during an upload |
 | GET `wifi/scan` | | `{ state: idle, running, done or failed, error?, ageS?, networks: [{ ssid, rssi, channel, open }] }` |
@@ -60,9 +60,13 @@ Without another note the answer is 200 with `{}`. **C** = a change of the config
 | POST `wifi/forget` | `{ ssid }` | **C** |
 | POST `enroll` | `{ server, code }`, or `{ server: "segap://mgmt/enroll?..." }` | started; follow `status.server` |
 | POST `enroll/forget` | `{ tailscale? }` | leaves the server, with `true` also the tailnet |
-| POST `board/uplink` | `{ serial, on }` | on: 202, switches the HaLow board's USB network on if needed and makes it the uplink `usb` (up to 20 s). off: **C** |
-| GET `board/uplink` | | `{ state, serial, error? }`, states as for the scan |
+| POST `board/role` | `{ serial, role }`, role `gives`, `gets` or `off` | 202, then `board/job`. `gives` switches the HaLow board's USB network on if needed and makes it the uplink `usb` (up to 20 s); `gets` and `off` change the configuration, which the board then follows |
+| POST `board/password` | `{ serial, password, confirm: true }` | 202, then `board/job`. Gives the HaLow board itself a new admin password over its USB console (8 to 63 printable ASCII characters, no spaces) and stores it as its login. The board restarts |
+| GET `board/job` | | `{ state, serial, error? }` of the last one, states as for the scan |
 | POST `board/login` | `{ serial, user, password }` | the login for the HaLow board's own API |
+| GET `diagnostics` | | `{ memory: { internal, dma, extra: { free, lowest, largest } }, stacks: [{ task, neverUsed }], sockets: { used, most }, lastStart, radioFirmware }`, bytes. Measured at the call, nothing in between |
+| POST `ping` | `{ target, uplink? }`, uplink `usb`, `wifi`, `eth` | 202: four pings, through that uplink or the one in use |
+| GET `ping` | | `{ state, target, sent, received, avgMs?, error? }`. No answer is `done` with `received` 0 |
 | GET `log?kind=&lines=` | kind `app`, `radio`, `usb`; lines 1 to 2000, else 300 | text/plain |
 | POST `firmware` | the .bin itself with Content-Length (at most 16 MB); optional `X-SHA256`: 64 hex digits | `{ version, restarting: true }`, then the restart. The new firmware is on trial. The answer comes after the whole file, also for a refusal |
 | POST `firmware/keep` | | ends the trial |
@@ -93,5 +97,5 @@ which is segap_net's part (`segap_web_in_setup()` says when).
 
 ## Work on the page
 
-`node dev/mock.js [port] [ready|new|away|offline|trouble]` serves the page with a pretended board. `pack.py` compresses it at build
+`node dev/mock.js [port] [ready|new|away|offline|trouble|locked]` serves the page with a pretended board. `pack.py` compresses it at build
 time and writes the Content-Security-Policy with the hashes of its one script and one style: no inline `style=` or `on...=` attributes.

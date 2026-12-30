@@ -245,6 +245,7 @@ static void radio_start(void) {
         radio_set(SEGAP_RADIO_FAILED, why);
         return;
     }
+    net_hosted_mend();
     esp_err_t e = radio_begin();
     if (e == ESP_OK) { rpc_silent = 0; radio_set(SEGAP_RADIO_UP, ""); return; }
     snprintf(why, sizeof why, "Wi-Fi does not start (%s)", esp_err_to_name(e));
@@ -587,6 +588,7 @@ static void look(void) {
         house_step(now);
     } else if (sta && radio != SEGAP_RADIO_STARTING) sta_say(radio_why);
     lost_step(now);
+    net_load_tick(now);
     net_ap_step(now, cfg.up.fallback, radio, radio_why);
     bool other, ap_ok, ap = net_ap_settled(&ap_ok), up = net_uplink_up(&other);
     bool search = radio == SEGAP_RADIO_UP && cfg.up.n_wifi && memchr(cfg.up.order, NET_WIFI, cfg.up.n_order);

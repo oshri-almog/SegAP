@@ -75,6 +75,11 @@ static bool ping(session_t *s, uint32_t *number) {
 
 bool session_confirm(session_t *s) { return s->welcomed ? ping(s, &s->confirm) : s->end == END_NONE; }
 
+bool session_ping(session_t *s) {
+    uint32_t n;
+    return ping(s, &n);
+}
+
 bool session_probe(session_t *s, int64_t now) {
     uint32_t n;
     s->probe_until = now + PROBE_MS;

@@ -75,6 +75,24 @@ typedef struct {
 #define SEGAP_CLIENTS 10
 size_t segap_net_clients(segap_client_t *out, size_t max);  // [any]
 
+// ---------------------------------------------------------------- HaLow boards on USB
+
+// A board on its own interface. client: this board is its router, and gives it and what is behind it the internet of whichever
+// uplink is in use. Else the board is the router; it is named here so that no client reaches its network.
+typedef struct {
+    esp_netif_t *netif;
+    esp_ip4_addr_t ip, mask;            // ours on the link
+    bool client, internet;
+    bool to_hotspot, from_hotspot;      // who may open connections to whom; answers always pass
+    uint8_t n_behind;
+    struct { esp_ip4_addr_t ip, mask; } behind[8];      // networks that are reached through the board
+} segap_halow_side_t;
+// All of them at once: one that isn't named any more gets nothing through. Nothing ever comes in from an uplink or the
+// tailnet but answers. [waits: lwIP]
+void segap_net_halow_sides(const segap_halow_side_t *list, size_t n);
+// Address translation for what comes in there. On after its link came up, off before it goes down. [waits: lwIP]
+esp_err_t segap_net_halow_nat(esp_netif_t *netif, bool on);
+
 // ---------------------------------------------------------------- radio
 
 typedef enum { SEGAP_RADIO_NONE, SEGAP_RADIO_STARTING, SEGAP_RADIO_UPDATING, SEGAP_RADIO_UP, SEGAP_RADIO_FAILED } segap_radio_state_t;

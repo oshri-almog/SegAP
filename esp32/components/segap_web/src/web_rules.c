@@ -110,6 +110,20 @@ const char *web_pass_problem(const char *p) {
     return same ? "Choose a password that isn't one character repeated" : NULL;
 }
 
+const char *web_board_pass_problem(const char *p) {
+    size_t n = strlen(p);
+    if (n < 8 || n > 63) return "The HaLow board's password must have 8 to 63 characters";
+    for (size_t i = 0; i < n; i++) if (p[i] < 33 || p[i] > 126) return "Use only plain letters, digits and signs for the HaLow board's password, no spaces";
+    return NULL;
+}
+
+bool web_target_ok(const char *t) {
+    size_t n = strlen(t);
+    if (n < 1 || n > 100 || !isalnum((unsigned char)t[0]) || strstr(t, "..")) return false;
+    for (size_t i = 0; i < n; i++) if (!isascii((unsigned char)t[i]) || (!isalnum((unsigned char)t[i]) && !strchr(".-_", t[i]))) return false;
+    return true;
+}
+
 static void to_hex(const uint8_t *b, size_t n, char *out) {
     for (size_t i = 0; i < n; i++) sprintf(out + 2 * i, "%02x", b[i]);
 }

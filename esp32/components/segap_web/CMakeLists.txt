@@ -1,15 +1,19 @@
+# The page is packed while CMake runs, not by a build rule: build systems that only read CMake's list of sources (PlatformIO)
+# then find it too. A changed page or pack.py runs CMake again.
+set(page_data "${CMAKE_CURRENT_BINARY_DIR}/page_data.c")
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    idf_build_get_property(python PYTHON)
+    execute_process(COMMAND ${python} "${CMAKE_CURRENT_LIST_DIR}/pack.py" "${CMAKE_CURRENT_LIST_DIR}/page/index.html" "${page_data}"
+                    RESULT_VARIABLE failed)
+    if(failed)
+        message(FATAL_ERROR "pack.py failed")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 "${CMAKE_CURRENT_LIST_DIR}/pack.py" "${CMAKE_CURRENT_LIST_DIR}/page/index.html")
+endif()
+
 idf_component_register(
-    SRCS "src/web.c" "src/web_api.c" "src/web_doc.c" "src/web_jobs.c" "src/web_rules.c"
-    PRIV_INCLUDE_DIRS "src" "${CMAKE_CURRENT_BINARY_DIR}"
+    SRCS "src/web.c" "src/web_api.c" "src/web_doc.c" "src/web_jobs.c" "src/web_rules.c" "src/web_diag.c" "${page_data}"
+    PRIV_INCLUDE_DIRS "src"
     REQUIRES segap
     PRIV_REQUIRES esp_http_server json mbedtls esp_timer lwip esp_netif)
-
-set(page "${CMAKE_CURRENT_BINARY_DIR}/index.html.gz")
-set(csp "${CMAKE_CURRENT_BINARY_DIR}/page_csp.h")
-idf_build_get_property(python PYTHON)
-add_custom_command(OUTPUT "${page}" "${csp}"
-    COMMAND ${python} "${COMPONENT_DIR}/pack.py" "${COMPONENT_DIR}/page/index.html" "${page}" "${csp}"
-    DEPENDS "${COMPONENT_DIR}/pack.py" "${COMPONENT_DIR}/page/index.html" VERBATIM)
-add_custom_target(segap_web_page DEPENDS "${page}" "${csp}")
-add_dependencies(${COMPONENT_LIB} segap_web_page)
-target_add_binary_data(${COMPONENT_LIB} "${page}" BINARY DEPENDS segap_web_page)

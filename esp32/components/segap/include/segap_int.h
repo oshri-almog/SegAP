@@ -49,7 +49,8 @@
 //   sg_net 8 int 8 | sg_check 6 PSRAM 5 (pings) | sg_dns 4 PSRAM 4 (only when the board started without a page password)
 //   sg_usb 6 int 10 (USB data) | sg_usbhost 4 PSRAM 11 (the USB library) | sg_board 10 PSRAM 5 (console, API)
 //   sg_console 6 PSRAM 3 | sg_fetch 10 PSRAM 4 (only while a firmware is loaded)
-//   sg_ts 8 int 5 | sg_agent 12 PSRAM 5 | sg_ops 8 int 4 (changes) | sg_relay 8 PSRAM 4 (calls to boards, pings)
+//   sg_ts 8 int 5 | sg_agent 12 PSRAM 5 | sg_ops 8 int 4 (changes) | sg_relay, sg_relay2 12 PSRAM 4 (calls to boards, pings, releases)
+//   sg_upload 8 PSRAM 4 (images to units) | sg_arms 8 PSRAM 5 (delivers confirms when the server is silent)
 //   sg_enroll 12 PSRAM 4 (only while enrolling) | httpd 10 PSRAM 5 | sg_web 8 PSRAM 4 (scan, upload)
 //   None is bound to a core. Internal stacks are asked for with MALLOC_CAP_DMA: plain xTaskCreate may take the slow LP memory.
 //   MicroLink's, while Tailscale runs: net_io 8 PSRAM 7, derp_tx 14 PSRAM 5 (core 0); coord 12 PSRAM 5, wg_mgr 8 int 7 (core 1).

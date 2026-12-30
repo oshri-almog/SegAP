@@ -4,10 +4,8 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
-#include "page_csp.h"
+#include "page_data.h"
 #include "web_int.h"
-
-extern const uint8_t page_start[] asm("_binary_index_html_gz_start"), page_end[] asm("_binary_index_html_gz_end");
 
 static httpd_handle_t server;
 
@@ -121,8 +119,8 @@ static esp_err_t page(httpd_req_t *r) {
     web_head(r, 200);
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(r, "Content-Security-Policy", PAGE_CSP);
-    return httpd_resp_send(r, (const char *)page_start, page_end - page_start);
+    httpd_resp_set_hdr(r, "Content-Security-Policy", page_csp);
+    return httpd_resp_send(r, (const char *)page_gz, (ssize_t)page_gz_size);
 }
 
 #define PAGES 16

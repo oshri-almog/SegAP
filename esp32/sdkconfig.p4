@@ -15,7 +15,9 @@ CONFIG_CACHE_L2_CACHE_LINE_64B=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+# Anything larger from a plain malloc() lies in PSRAM: above all the frames that Ethernet's driver and ESP-Hosted copy into one
+# malloc() each. What must be internal or reachable by DMA asks for that by name.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # lwIP's buffers and connections in PSRAM: under load they would take the internal memory that USB and the radio need. Both
@@ -34,6 +36,13 @@ CONFIG_LWIP_IPV4_NAPT=y
 CONFIG_LWIP_IPV4_NAPT_PORTMAP=y
 CONFIG_LWIP_IP4_REASSEMBLY=y
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+# The board's own connections (firmware, setup page, server) and Tailscale's UDP socket: 4 segments and 6 datagrams by default,
+# which is about 1.5 Mbit/s at 30 ms. The data lies in PSRAM; internal memory pays 4 bytes per place and socket.
+CONFIG_LWIP_TCP_WND_DEFAULT=23040
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=23040
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=20
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 # Forwarding, address translation, WireGuard's encryption and our log's line buffer all run on this stack (default 3072)
 CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=6144
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3584

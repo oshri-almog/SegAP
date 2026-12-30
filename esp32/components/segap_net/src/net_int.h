@@ -64,6 +64,15 @@ void net_filter_set(const net_filter_t *f, const uint8_t (*blocked)[6], int n_bl
 void net_client_name(const uint8_t mac[6], char name[33]);          // "" = unknown
 bool net_host_get(const char *name, uint32_t *ip);                  // network byte order
 
+// hosted_fix.c
+typedef struct { uint32_t sent, dropped; } net_frames_t;    // frames to the radio since the start
+void net_hosted_mend(void);                         // once the radio answers; before frames move
+void net_hosted_frames(net_frames_t out[2]);        // [0] Wi-Fi uplink, [1] hotspot [any]
+
+// load.c
+void net_memory_start(void);                        // first of all in segap_net_start
+void net_load_tick(int64_t now);
+
 // clock.c, eth.c
 void net_clock_tick(bool uplink);                   // in sg_check
 esp_err_t net_eth_start(void);                      // ESP_ERR_NOT_SUPPORTED: no Ethernet on this board

@@ -1,11 +1,21 @@
 #include "text.h"
 #include <stdlib.h>
 #include <string.h>
+
+#define PSRAM_RESERVE (3u << 20)
+
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 void *ag_big_alloc(size_t n) { return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT); }
 void *ag_big_realloc(void *p, size_t n) { return heap_caps_realloc_prefer(p, n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT); }
+void *ag_psram_alloc(size_t n) {
+    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < n + PSRAM_RESERVE ? NULL : heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+size_t ag_psram_total(void) { return heap_caps_get_total_size(MALLOC_CAP_SPIRAM); }
 #else
+size_t ag_pc_psram = 32u << 20;         // for the tests: how much is left
+void *ag_psram_alloc(size_t n) { return ag_pc_psram < n + PSRAM_RESERVE ? NULL : malloc(n); }
+size_t ag_psram_total(void) { return 32u << 20; }
 void *ag_big_alloc(size_t n) { return malloc(n); }
 void *ag_big_realloc(void *p, size_t n) { return realloc(p, n); }
 #endif
@@ -107,6 +117,118 @@ size_t ag_b64_encode(const uint8_t *in, size_t n, char *out) {
     }
     *o = 0;
     return o - out;
+}
+
+static int b64_digit(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    return c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+long ag_b64_size(const char *s) {
+    size_t n = strlen(s), pad = 0;
+    if (n % 4) return -1;
+    while (pad < 2 && pad < n && s[n - 1 - pad] == '=') pad++;
+    for (size_t i = 0; i < n - pad; i++) if (b64_digit(s[i]) < 0) return -1;
+    if (pad && b64_digit(s[n - 1 - pad]) & (pad == 1 ? 3 : 15)) return -1;      // bits that belong to no byte
+    return n / 4 * 3 - pad;
+}
+
+void ag_b64_decode(const char *s, uint8_t *out) {
+    for (; *s; s += 4) {
+        uint32_t v = b64_digit(s[0]) << 18 | b64_digit(s[1]) << 12;
+        *out++ = v >> 16;
+        if (s[2] == '=') return;
+        v |= b64_digit(s[2]) << 6;
+        *out++ = v >> 8;
+        if (s[3] == '=') return;
+        *out++ = v | b64_digit(s[3]);
+    }
+}
+
+static void sha256_block(uint32_t h[8], const uint8_t *p) {
+    static const uint32_t k[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+#define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
+    uint32_t w[64], v[8];
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | p[4 * i + 1] << 16 | p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t a = w[i - 15], b = w[i - 2];
+        w[i] = w[i - 16] + (ROR(a, 7) ^ ROR(a, 18) ^ a >> 3) + w[i - 7] + (ROR(b, 17) ^ ROR(b, 19) ^ b >> 10);
+    }
+    memcpy(v, h, sizeof v);
+    for (int i = 0; i < 64; i++) {
+        uint32_t a = v[0], e = v[4];
+        uint32_t t1 = v[7] + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & v[5]) ^ (~e & v[6])) + k[i] + w[i];
+        uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]));
+        memmove(v + 1, v, 7 * sizeof *v);
+        v[4] += t1;
+        v[0] = t1 + t2;
+    }
+    for (int i = 0; i < 8; i++) h[i] += v[i];
+}
+
+void ag_sha256_begin(ag_sha256_t *s) {
+    static const uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    memcpy(s->h, h, sizeof h);
+    s->n = 0;
+}
+
+void ag_sha256_add(ag_sha256_t *s, const void *data, size_t n) {
+    const uint8_t *p = data;
+    size_t at = s->n % 64;
+    s->n += n;
+    if (at) {
+        size_t k = 64 - at < n ? 64 - at : n;
+        memcpy(s->rest + at, p, k);
+        p += k;
+        n -= k;
+        if (at + k < 64) return;
+        sha256_block(s->h, s->rest);
+    }
+    for (; n >= 64; p += 64, n -= 64) sha256_block(s->h, p);
+    memcpy(s->rest, p, n);
+}
+
+void ag_sha256_end(ag_sha256_t *s, char hex[65]) {
+    static const uint8_t pad[64] = { 0x80 };
+    uint64_t bits = s->n * 8;
+    uint8_t len[8];
+    ag_sha256_add(s, pad, 1 + (119 - s->n % 64) % 64);
+    for (int i = 0; i < 8; i++) len[i] = bits >> (56 - 8 * i);
+    ag_sha256_add(s, len, 8);
+    for (int i = 0; i < 64; i++) hex[i] = "0123456789abcdef"[s->h[i / 8] >> (28 - 4 * (i % 8)) & 15];
+    hex[64] = 0;
+}
+
+bool ag_hex_ok(const char *s, size_t n) { return strlen(s) == n && strspn(s, "0123456789abcdef") == n; }
+
+bool ag_id_ok(const char *s, size_t max, const char *more) {
+    size_t n = strlen(s);
+    if (n < 1 || n > max) return false;
+    for (; *s; s++) {
+        bool plain = (*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z');
+        if (!plain && !strchr(more, *s)) return false;
+    }
+    return true;
+}
+
+bool ag_serial_ok(const char *s, char out[13]) {
+    size_t n = 0;
+    for (; *s; s++) {
+        if (*s == ':' || *s == '-' || *s == ' ') continue;
+        bool hex = (*s >= '0' && *s <= '9') || ((*s | 32) >= 'a' && (*s | 32) <= 'f');
+        if (!hex || n == 12) return false;
+        out[n++] = *s >= 'a' ? *s - 32 : *s;
+    }
+    out[n] = 0;
+    return n == 12;
 }
 
 static void sha1_block(uint32_t h[5], const uint8_t *p) {
