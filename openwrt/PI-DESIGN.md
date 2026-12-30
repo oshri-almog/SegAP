@@ -29,7 +29,8 @@ Nothing in this document has run on a Pi. No size, speed or memory figure for a 
    served over HTTPS on port 8443.
 5. **On the wire a Pi is `platform: "openwrt"` plus the capability `"linux"`.** "openwrt" means "a SegAP router run by
    segapd". Every server already installed then accepts a Pi.
-6. **The first release supports one system:** Raspberry Pi OS Trixie, 64-bit.
+6. **One release of Debian, 64-bit:** Raspberry Pi OS Trixie, and Debian 13 on other boards, also as Armbian makes it. The
+   network may be run by NetworkManager or by systemd-networkd. (The first plan was Raspberry Pi OS alone.)
 
 ## 2. Scope: parity, feature by feature
 
@@ -68,8 +69,12 @@ phone app only; neither LuCI nor the Pi's GUI links to it.
 
 ## 3. Hardware and system
 
-**System:** Raspberry Pi OS Trixie (Debian 13, kernel 6.18), Lite or Desktop, 64-bit. The installer stops on anything else
-and says why. Debian 13 has hostapd 2.10, nftables 1.1.3 and dnsmasq 2.91 [S].
+**System:** Debian 13, 64-bit. The installer stops on anything else and says why. Debian 13 has hostapd 2.10, nftables 1.1.3
+and dnsmasq 2.91 [S].
+
+- Raspberry Pi OS Trixie (kernel 6.18), Lite or Desktop. NetworkManager runs its network.
+- Debian or Armbian 13 on another board, with systemd-networkd in place of NetworkManager (§7.3, `PI-NETWORKD.md`). Tested on a
+  MangoPi MQ-Quad (§17.5). Its built-in radio does AP/VLAN, so it runs several networks without a USB adapter. Other boards are not tested.
 
 | Pi | Built-in radio | What it means |
 |---|---|---|
@@ -178,6 +183,11 @@ type Verdict struct {
 	Do      string // "" | "rollback" | "stop" | "rerender"
 	Reason  string // for the log, the GUI and the server
 	Guarded bool   // the guard's window is still open: a confirmed change stays reversible
+}
+
+// PortKeeper is a Backend that keeps the devices of one port apart by itself (Linux, §6.1): then the engine sets no filter.
+type PortKeeper interface {
+	PortAppeared(dev string) // the kernel announced an interface; beside everything else, also during an apply
 }
 
 type Stations struct {
@@ -375,7 +385,7 @@ Nothing in `/tmp`: it is writable by every user, and on Trixie it is RAM [S].
 | ip rules | 891-978 (unchanged). New on Linux: **981-988** `iif br-sg-<id> lookup main`, **991-998** `iif sg<N> lookup main` (§7.6) |
 | nft `table inet segap` | Unchanged: input and forward at -5, MSS at mangle |
 | nft `table inet sgfw` | New: prerouting `dstnat - 5`, input and forward `filter - 4`, postrouting `srcnat - 5` |
-| nft `table netdev sgap` | New: egress, one chain per port whose devices are kept apart (§6.1). Package `wifi` alone sets it |
+| nft `table netdev sgap` | New: egress, priority 0, one chain per port whose devices are kept apart (§6.1). Package `wifi` alone sets it. All other rules, also those for HaLow boards and the USB port, are in `inet` tables: they never meet. A router's filter is at `tc` or in `table netdev segap`, and is never set here |
 | Packet mark | `0x01000000`: "sgfw has accepted this". Outside Tailscale's `0xff0000` |
 | iptables chains | `SEGAP-IN`, `SEGAP-FWD` in table filter, only when needed (§7.3) |
 | systemd units | `segap.service`, `segap-hostapd@<band>.service`, `segap-dnsmasq@dhcp.service`, `segap-dnsmasq@dns.service` |
@@ -405,20 +415,35 @@ the third column, which the parser accepts [S: hostapd/config_file.c]:
 ```
 
 hostapd leaves a bridge alone that existed before it [S], and the engine creates the bridges first. segapd still sets
-isolation on the port, on a netlink event and in the 5-second check. **Hairpin stays off in vlan mode, always** (measured, §17.2): mac80211
-forwards between the devices of one network by itself, so hairpin only doubles every broadcast, and together with the egress rule it stops
-unicast. Devices may see each other: no egress rule. They may not: egress rule.
+isolation on the port, on an event of hostapd's and in the 5-second check, and switches its IPv6 off: a port that hostapd put into the
+right bridge can look finished and still have an IPv6 address. **Hairpin stays off, always** (measured, §17.2; the renderer says so for routers
+too): mac80211 forwards between the devices of one network by itself, so hairpin only doubles every broadcast.
 
 **`ap_isolate=1` is not enough here** (measured, §17.2). mac80211 keeps the flag on the access point, not on its AP/VLAN
-interfaces, and forwards frames between two devices of one VLAN itself, past the bridge [S: net/mac80211 rx.c, cfg.c]. So every
-AP/VLAN port of a network whose devices must not see each other also gets, in `table netdev sgap`, a chain
+interfaces, and forwards frames between two devices of one VLAN itself, past the bridge [S: net/mac80211 rx.c, cfg.c]. The plan says which
+ports need a filter against that: `render.Port.DropLocal`, for every network whose devices must not see each other (`Isolated` is only the
+bridge's part). Each gets, in `table netdev sgap`, a chain
 `type filter hook egress device "segap-5g-v1" priority 0` with `meta protocol 0x0001 drop`: only frames forwarded that way carry this
-protocol number. The routers had the same gap (measured on kernel 5.10; `tc` closes it there, where nft has no egress).
+protocol number.
+
+**One rule, two ways to keep it.** The routers have the same filter since 0.9.4 (`apply/portfilter.go`). The rule and its text are shared
+(`DropLocal`, `apply.NftDropChain`); who looks after it is not, because the two can't promise the same:
+
+| | Router (engine) | Linux (package `wifi`, `apply.PortKeeper`) |
+|---|---|---|
+| How | `tc` first, since kernels before 5.16 have no nft egress; else nft | nft alone: every supported kernel has it |
+| When | hostapd belongs to the router: as soon as the port appears | before hostapd starts, where the kernel takes it |
+| If it can't be set | the network runs, the status warns | the access point doesn't run, the status says why |
+
+On Linux the engine sets no filter, takes none off and has nothing to warn about, so nothing is there twice. The chain survives a restart of
+segapd beside running access points (`Adopt` reads it back), and goes after the ports in a stop, in any process.
 
 **Load it before hostapd starts.** On kernel 6.18.71 with nft 1.1.3 the rule was accepted before the port existed and went on working
 when hostapd made the ports anew (§17.5; the same on the Pi's 6.18.65, also after `kill -9` and a reload of the driver), so there is no open
-moment. One chain per port with its exact name: nft accepts a wildcard such as `sgv-*`, but it matches nothing. Where the kernel refuses a rule for a missing device, it is set right after
-the start, before the network counts as up. In both cases it is read back, also in the 5-second check.
+moment. One chain per port with its exact name: nft accepts a wildcard such as `sgv-*`, but it matches nothing. A kernel that refuses a rule for
+a missing device loses it with the port as well. There segapd sets it when the kernel announces the port (`system.WatchLinks`; within 0.1
+seconds, §17.6), also when somebody else starts hostapd again. hostapd makes its ports before it says ENABLED, and a network
+counts as up only once the rule was read back. It is read again in the 5-second check.
 
 **A copied MAC.** A device that takes another one's MAC and joins with the password of *another* network got none of its traffic, but the
 real device was offline as long as the copy stayed. With the password of the *same* network it took over address and traffic. Firewall rules
@@ -658,6 +683,10 @@ a router. On a Pi it would cut the internet of someone who already uses a board 
 - Raspberry Pi OS has one wired profile that is bound to no adapter. Seen on the test Pi: after a USB re-plug the board took
   it and became the default route, and the real network cable got none (§17). So a board that holds only such an unbound
   profile, while another wired adapter exists, is not foreign, and the GUI offers to keep it out of NetworkManager.
+- The first plan of a start is made before the USB loop has looked, which it does up to 2 seconds after the start is done (and a start
+  waits for the access points). No link works before that in any case. The plan counts every board that is plugged in as one without
+  a link, so all of them are closed until the loop knows better. (Before, a segapd that took over from a crashed one took the rules away for about
+  3 seconds, and a board with a default route counted as a way out.)
 - A board becomes unmanaged by NetworkManager only when its serial is in an enabled SegAP link; segapd writes that into its
   udev rule file. Making a link for a foreign board says that the Pi loses that connection, and is refused if it is the only one.
 
@@ -740,7 +769,10 @@ The message names the alternatives: a USB adapter, Ethernet, a HaLow board. What
 ### 8.6 What stop and removal put back
 
 `segapd stop` works without the daemon and after a crash. It removes the access points, ports, bridges, rules, routing
-tables, nft tables, iptables chains, namespaces, nodes, the udev rule file and the NetworkManager radio file. From
+tables, nft tables, iptables chains, namespaces, nodes, the udev rule file and the NetworkManager radio file. Where
+systemd-networkd or udev has files of SegAP's, they go as well: `/etc/systemd/network/03-segap*` (its own interfaces, the radios and boards it
+holds, and their names), `/etc/systemd/network/05-segap-halow.network` (unused boards come last) and
+`/etc/systemd/networkd.conf.d/90-segap.conf`; while the device shuts down they stay, for the next boot. From
 `/run/segap/host.json` it restores `ip_forward`, `rp_filter` of uplinks, and power saving. Writing `ip_forward` also changes
 `conf.all.accept_redirects` and `forwarding` of every interface [S: net/ipv4/devinet.c], so these are saved and restored too.
 `ip_forward` returns to 0 only if SegAP switched it on and no Docker, libvirt or Tailscale needs it. The country stays: it is
@@ -995,7 +1027,7 @@ wpa_supplicant and udhcpc.
 10. The first network, a restart of networkd, a stop and a boot on a machine that systemd-networkd runs, without NetworkManager.
 11. The web page in a real browser: first steps, changes, conflicts, an update.
 
-**State:** all of it is written (`openwrt/test/linux/vm`, one test per point or less; its README lists them) and passed; §17.6 has the results
+**State:** all of it is written (`openwrt/test/linux/vm`, one test per point or less; its README lists them) and passed; §17.7 has the results
 and what this machine can't show.
 
 **For flat mode, on the same radios (package 1, then N):** steps 1 to 3; a rekey every 30 seconds for 10 minutes; associate again
@@ -1253,7 +1285,16 @@ A MangoPi MQ-Quad. Measured by one tester and repeated by a second one with a se
 - **The sign to trust for a deaf radio** is connected devices that stop answering ARP. A monitor interface once showed nothing on a healthy radio,
   so by itself it never triggers the remedy of §17.2.
 
-### 17.6 The virtual machine
+### 17.6 The filter's open moment on Linux
+
+Measured in a Debian 13 container (kernel 6.18.58, nft 1.1.3) on a busy PC, with real frames out of `veth` ports; not on a board, and not over the air.
+
+- The kernel takes the chain before there is a port, and it stops the frames of a port that comes later, also when the port is made anew: no
+  open moment.
+- Without that, as on a kernel that refuses it (tried by emptying the rules while a port is made): at most 0.1 seconds from the port's
+  creation to the chain, 20 tries. Before, only the next look set it: 200 ms apart during a start, 5 seconds apart later.
+
+### 17.7 The virtual machine
 
 30 December 2026: all tests of §12.2 passed on one version of the package (amd64, Debian 13, kernel 6.12, simulated radios).
 

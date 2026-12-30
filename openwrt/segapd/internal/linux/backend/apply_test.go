@@ -271,6 +271,33 @@ func TestWhatAnApplyLeavesAlone(t *testing.T) {
 	}
 }
 
+// A network's devices are to be kept apart from now on, and in the same change one access point has to start anew, which can
+// take 20 seconds: on the other one, which goes on, the rule is there before.
+func TestDevicesAreKeptApartBeforeAnotherAccessPointStarts(t *testing.T) {
+	p := fresh(t)
+	see := g2
+	see.more = `,"devicesSeeEachOther":true`
+	p.keep(cfg(`"channel":1,`+both, g1, see), us)
+	ap5, ap2 := p.up("5g"), p.up("2g")
+	from := len(p.f.Calls)
+	p.keep(cfg(`"channel":11,`+both, g1, g2), "")
+	if p.up("2g") == ap2 || p.up("5g") != ap5 {
+		t.Fatal("this test needs a change that starts the 2.4 GHz access point alone")
+	}
+	rule, start := -1, -1
+	for i, c := range p.f.Calls[from:] {
+		if rule < 0 && strings.Contains(c, "add rule netdev sgap segap-5g-v2 ") {
+			rule = i
+		}
+		if start < 0 && strings.HasPrefix(c, "systemctl start --no-block segap-hostapd@2g") {
+			start = i
+		}
+	}
+	if rule < 0 || start < 0 || rule > start {
+		t.Errorf("the rule of the running access point comes as call %d, the start of the other one is call %d", rule, start)
+	}
+}
+
 func TestNetworksAddedAndRemoved(t *testing.T) {
 	p := fresh(t)
 	p.keep(cfg(only5, g1, g2), us)
