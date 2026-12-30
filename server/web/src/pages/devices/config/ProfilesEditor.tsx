@@ -133,6 +133,7 @@ export function ProfileForm({
   const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
   const offerBoth = bothBands || bandValue === "both";
   // "as the radio is set" means nothing on a device whose radios only SegAP sets
+  const ap = ownPage ? "Wi-Fi" : "hotspot";
   const keep24 = !ownPage || profile.keepWidth24 === true;
   const set24 = profile.keepWidth24 ? undefined : profile.bandwidth40 ? 40 : 20;
   const tooWide = [on5 ? [widths["5g"], profile.width5] as const : null, on24 ? [widths["2g"], set24] as const : null].find((x) => x?.[0] && x[1] !== undefined && !x[0].includes(x[1]));
@@ -235,12 +236,12 @@ export function ProfileForm({
           </Group>
           <Hint>
             {profile.channel === 0
-              ? `Auto: the ${noun} picks a quiet channel when the hotspot starts.`
+              ? `Auto: the ${noun} picks a quiet channel when the ${ap} starts.`
               : `Channel ${profile.channel} · ${channelFrequency(profile.channel)} MHz. 1, 6 and 11 don't overlap each other.`}{" "}
             {profile.keepWidth24
               ? router ? `The radio keeps the width the ${noun} is set to.` : "The phone uses its usual 20 MHz."
               : profile.bandwidth40
-                ? "40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the hotspot uses 20 MHz."
+                ? `40 MHz: up to twice as fast, but only where no neighbouring network overlaps it; otherwise the ${ap} uses 20 MHz.`
                 : "20 MHz: the most reliable choice on the crowded 2.4 GHz band."}
             {auto24 ? "" : ` Auto and "As the radio is set" need a newer SegAP on this ${noun}.`}
           </Hint>
@@ -273,7 +274,7 @@ export function ProfileForm({
         />
       </Group>
       <Hint>
-        Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the hotspot runs.
+        Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the {ap} runs.
       </Hint>
 
       {!router && (
