@@ -184,17 +184,8 @@ func newServer(o Options) (*Server, *http.Server, error) {
 	return s, srv, nil
 }
 
-// Port is the GUI's port: webui.json's {"port": 8443}, else the usual one.
-func Port(etcDir string) int {
-	var c struct {
-		Port int `json:"port"`
-	}
-	if data, err := readPrivate(filepath.Join(etcDir, "webui.json")); err == nil && json.Unmarshal(data, &c) == nil &&
-		c.Port > 0 && c.Port < 1<<16 {
-		return c.Port
-	}
-	return platform.GuiPort
-}
+// Port is the GUI's port: webui.json's, else the usual one (platform.WebPort).
+func Port(etcDir string) int { return platform.WebPortIn(system.Real{}, etcDir) }
 
 // quiet is net/http's log. Every browser that doesn't know the certificate yet ends a handshake: that says nothing, and
 // nobody on the network shall be able to fill SegAP's log.

@@ -348,3 +348,17 @@ func (l Logged) WriteFile(path string, data []byte) error {
 	}
 	return l.System.WriteFile(path, data)
 }
+
+// Base is what is under the wrappers of this package.
+func Base(s System) System {
+	for {
+		switch x := s.(type) {
+		case Logged:
+			s = x.System
+		case Beating:
+			s = x.System
+		default:
+			return s
+		}
+	}
+}
