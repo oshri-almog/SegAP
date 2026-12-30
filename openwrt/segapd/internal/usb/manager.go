@@ -210,9 +210,10 @@ func (m *Manager) reset() {
 	m.factsKey, m.known = "", false
 }
 
-// Facts are the links as the renderer needs them (copied). The first plan of a start is made before the first pass, up to
-// 2 s earlier: then only the boards are known, and none of them as an up link's, so the plan closes them all. Without them
-// a segapd that takes over from a crashed one would take away the rules that keep an unused board apart.
+// Facts are the links as the renderer needs them (copied). The first plan of a start is made before the first pass,
+// which comes up to 2 s after the start is done, and a start waits for the access points: then only the boards are known, and
+// none of them as an up link's, so the plan closes them all. (No link works then in any case: Cleanup has just taken the last
+// segapd's down.) Without them a segapd that takes over from a crashed one would take away the rules that keep an unused board apart.
 func (m *Manager) Facts() *render.UsbInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
