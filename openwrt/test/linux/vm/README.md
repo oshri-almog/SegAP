@@ -65,6 +65,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `40-uplinks` | No connection at the start, a second one, one with the addresses of a network of SegAP's |
 | `41-adapters` | A saved Wi-Fi profile that fits every radio, over two restarts; NetworkManager starts anew; adapters pulled out, put in, and late |
 | `42-own-radio` | SegAP on the Pi's own radio while a cable is in; without the cable the Pi gets it back |
+| `43-same-home` | Cable and own Wi-Fi to the same router, whose packets for one come in by the other: the guard undoes nothing for that |
 | `50-firewalls` | Another DNS server, a VPN of the Pi, `nft flush ruleset`, `nftables.service` with segapd running and dead, ufw |
 | `51-docker` | Docker installed later, started before, and after SegAP's stop |
 | `60-kills` | dnsmasq, a bridge, hostapd and segapd killed, segapd in a loop and hanging |

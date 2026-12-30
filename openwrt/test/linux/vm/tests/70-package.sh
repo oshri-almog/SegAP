@@ -21,6 +21,8 @@ upgrade() { ctl upgrade_release "{\"version\":\"$1\"}"; }
 ended() { until_ "$1" sh -c "segapd ctl upgrade_status | jq -e '.running == false'"; }
 result() { jq -r "$1" /var/lib/segap-root/upgrade/result.json; }
 works() { [ "$(get c1 198.51.100.10 2)" = "inet 203.0.113.2" ]; }
+# etc: the contents of all settings, but SegAP's own and the accounts' (which are compared by themselves).
+etc() { find /etc -xdev -type f ! -iname '*segap*' ! -path '/etc/segap*' ! -name 'passwd*' ! -name 'group*' ! -name 'shadow*' ! -name 'gshadow*' ! -name 'sub[ug]id*' -print0 | sort -z | xargs -0 sha256sum; find /etc -xdev -type l ! -iname '*segap*' -printf '%p -> %l\n' | sort; }
 files() { find /etc /usr /var/lib /var/cache /run -xdev \( -path /run/lab -o -path /run/udev -o -path /run/log -o -path /run/systemd -o -path '/run/NetworkManager*' -o -path '/var/lib/dpkg/*' -o -path '/var/lib/NetworkManager/*' -o -path '/var/cache/apt/*' -o -path '/var/lib/apt/*' \) -prune -o -iname '*segap*' -print | sort; }
 
 # cut_at <phase>: the version from before, an upgrade, and the power goes in that phase of it (internal/linux/debup/run.sh).
@@ -51,6 +53,7 @@ case $PHASE in
 	hub; releases
 	ip link add dummy9 address 02:00:00:00:00:99 type dummy # so that NetworkManager has something of its own to keep
 	snapshot $T/before
+	etc > $T/etc-before
 	files > $T/files-before; getent passwd | sort > $T/users-before; getent group | sort >> $T/users-before
 
 	echo "== install.sh"
@@ -71,6 +74,10 @@ case $PHASE in
 	echo "== a network, and an upgrade"
 	yes_ "a network" setup "$C" "$PLATFORM"
 	yes_ "a device joins" join c1 first-password
+	snapshot $T/running
+	is "the comparison sees a running SegAP, in every part" "$(for p in links addresses rules routes nft sysctls NetworkManager radios services programs; do
+		sed -n "/^== $p\$/,/^== /p" $T/before | grep -v '^==' > $T/p1; sed -n "/^== $p\$/,/^== /p" $T/running | grep -v '^==' > $T/p2
+		[ -s $T/p2 ] && ! cmp -s $T/p1 $T/p2 || echo $p; done)" ""
 	cp /etc/segap/config.json $T/config
 	yes_ "$A finds the newer versions" sh -c "segapd ctl upgrade_releases | jq -e '.releases | map(.version) | index(\"$B\")'"
 	at=$(date +%s)
@@ -126,6 +133,8 @@ case $PHASE in
 	files > $T/files-after; getent passwd | sort > $T/users-after; getent group | sort >> $T/users-after
 	same "no file of it is left" $T/files-before $T/files-after
 	same "nor an account" $T/users-before $T/users-after
+	etc > $T/etc-after
+	same "and no other setting in /etc has changed" $T/etc-before $T/etc-after
 	sleep 5
 	snapshot $T/purged
 	same "the Pi's network is as before the installation" $T/before $T/purged ;;
