@@ -148,6 +148,7 @@ type Manager struct {
 	applied    *render.UsbNet
 	facts      render.UsbInfo
 	factsKey   string
+	known      bool // facts are of a pass
 	boardSeen  time.Time
 	handBackAt time.Time           // a hand-back of GL's tethering waiting (a remote stop: its answer goes out first)
 	orig       map[string]*sysctls // by "iface/ifindex": the boards' interfaces' settings before SegAP changed them
@@ -206,13 +207,22 @@ func (m *Manager) reset() {
 		m.consoles = map[string]*sync.Mutex{}
 	}
 	m.facts = render.UsbInfo{}
-	m.factsKey = ""
+	m.factsKey, m.known = "", false
 }
 
-// Facts are the links as the renderer needs them (copied).
+// Facts are the links as the renderer needs them (copied). The first plan of a start is made before the first pass, up to
+// 2 s earlier: then only the boards are known, and none of them as an up link's, so the plan closes them all. Without them
+// a segapd that takes over from a crashed one would take away the rules that keep an unused board apart.
 func (m *Manager) Facts() *render.UsbInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.known {
+		scan := m.scanUSB()
+		if devs := scan.Netdevs(); len(devs) > 0 {
+			return &render.UsbInfo{Netdevs: devs}
+		}
+		return nil
+	}
 	return m.factsCopy()
 }
 
@@ -993,7 +1003,7 @@ func (m *Manager) buildFacts() {
 			f.Links = append(f.Links, rt.info)
 		}
 	}
-	m.facts = f
+	m.facts, m.known = f, true
 }
 
 // holdFacts keeps a link in the facts, as it was, while its board restarts (PHONE_ROUTER, for at most RestartGrace):

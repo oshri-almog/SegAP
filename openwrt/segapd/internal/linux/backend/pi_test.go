@@ -1330,6 +1330,19 @@ func (p *pi) ask(argv []string, line string) (string, error) {
 			out += n + ":" + map[bool]string{true: "connected", false: "unmanaged"}[p.managed(n)] + "\n"
 		}
 		return out, nil
+	case strings.HasPrefix(line, "timeout 10 env LC_ALL=C.UTF-8 nmcli -t -f DEVICE,STATE,CON-UUID device status"):
+		if p.noNM {
+			return "", errors.New("exit status 8: Error: NetworkManager is not running.")
+		}
+		out := ""
+		for n, d := range p.devs {
+			if d.kind == "eth" && p.managed(n) { // the wired profile, which is bound to no adapter
+				out += n + ":connected:u-eth\n"
+			} else {
+				out += n + ":unmanaged:\n"
+			}
+		}
+		return out, nil
 	case strings.HasPrefix(line, "timeout 10 env LC_ALL=C.UTF-8 nmcli -t -f UUID,TYPE connection show"):
 		if p.noNM {
 			return "", errors.New("exit status 8: Error: NetworkManager is not running.")
