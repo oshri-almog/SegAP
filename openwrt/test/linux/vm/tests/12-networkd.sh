@@ -34,6 +34,7 @@ case $PHASE in
 	ip rule add from 192.0.2.9 lookup 4242 pref 30001
 	systemctl restart systemd-networkd
 	yes_ "without SegAP's settings networkd deletes a rule that isn't its own" until_ 20 sh -c '! ip rule | grep -q 4242'
+	host cable eth1 on; until_ 30 sh -c 'ip route | grep -q "^default via 10.78.0.1"'; host cable eth1 off # its first time leaves an address
 	until_ 30 both
 	sleep 3
 	snapshot $T/before; networkctl list --no-legend --no-pager | awk '{print $2, $4, $5}' > $T/net-before

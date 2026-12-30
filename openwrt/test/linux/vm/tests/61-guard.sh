@@ -6,16 +6,15 @@
 N1=$(network 1 first-password) N2=$(network 2 second-password)
 ONE=$(config '{}' "$N1") TWO=$(config '{}' "$N1" "$N2")
 groups() { ctl config-get | jq '.config.groups | length'; }
-silent() { ip -n home link set lan0 down; } # the home router no longer answers, but the Pi's cable is in
+silent() { ip -n home link set lan0 down; silent_at=$(date +%s); } # the home router no longer answers, but the Pi's cable is in
 answers() { ip -n home link set lan0 up; }
 
 until_ 20 online || fail "the Pi has no connection"
 echo "== a first start that costs the Pi its connection"
 yes_ "applied and confirmed" setup "$ONE" "$PLATFORM"
 silent
-at=$(date +%s)
 yes_ "the gateway is silent: SegAP stops" until_ 60 eval '! ap_up 2g'
-note "after $(($(date +%s) - at)) s: $(state '.state + ": " + (.error // "")')"
+note "after $(($(date +%s) - silent_at)) s: $(state '.state + ": " + (.error // "")')"
 yes_ "it says why" sh -c "segapd ctl status | jq -r .error | grep -q gateway"
 answers; until_ 20 ping -c 1 -W 1 10.77.0.1
 is "everything is as before that start: no country is set" "$(ctl platform_get | jq -r .platform.country)" ""
@@ -41,7 +40,7 @@ echo "== the gateway falls silent before the confirmation"
 yes_ "a change" apply "$TWO" "" 90
 silent
 yes_ "it goes back long before its time" until_ 45 sh -c '! ls /sys/class/net/br-sg-g2'
-note "$(state '.error // "no error in the status"')"
+note "after $(($(date +%s) - silent_at)) s: $(state '.error // "no error in the status"')"
 answers; until_ 30 ping -c 1 -W 1 10.77.0.1
 yes_ "SegAP runs on" until_ 30 ap_up 2g
 is "with the old settings" "$(groups)" 1
@@ -55,6 +54,7 @@ no_ "and no other change is taken meanwhile" apply "$ONE"
 sleep 5
 silent
 yes_ "it goes back" until_ 45 sh -c '! ls /sys/class/net/br-sg-g2'
+note "after $(($(date +%s) - silent_at)) s"
 is "to the old settings" "$(groups)" 1
 answers; until_ 30 ping -c 1 -W 1 10.77.0.1
 yes_ "SegAP runs on" until_ 30 ap_up 2g
@@ -71,6 +71,7 @@ is "and with it again" "$(groups)" 2
 yes_ "SegAP runs" ap_up 2g
 
 echo "== a country without the channel of the Pi's own Wi-Fi"
+leave c1; leave c2 # their radios share the kernel, and SegAP's beacons tell them a country: two that differ would count as "98"
 kill "$(cat /run/lab/home-ap.pid)"; sleep 1
 sed -i 's/^channel=.*/channel=13/' /run/lab/home-ap.conf
 in_ home hostapd -B -f /run/lab/home-ap.log -P /run/lab/home-ap.pid /run/lab/home-ap.conf > /dev/null

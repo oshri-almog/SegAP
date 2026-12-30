@@ -3,8 +3,9 @@
 O=/tmp/logs
 mkdir -p $O/run-segap $O/run-lab
 cd $O || exit 1
-journalctl -b --no-pager -o short-precise > journal.txt 2>&1
-journalctl -b --no-pager -o short-precise -u 'segap*' > segap.txt 2>&1
+# (of every start of the machine, not only the last one)
+journalctl --no-pager -o short-precise > journal.txt 2>&1
+journalctl --no-pager -o short-precise -u 'segap*' > segap.txt 2>&1
 dmesg > dmesg.txt 2>&1
 {
 	for c in "ip -d addr" "ip rule" "ip route show table all" "ip neigh" "bridge -d link" "iw dev" "iw reg get" "nft list ruleset" "nmcli device" \
