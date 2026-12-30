@@ -689,6 +689,8 @@ Confirming in the browser proves that *the browser's* path works. A second check
   local address and interface of every established SSH and GUI connection, read with `ss`.
 - Afterwards, for 60 seconds (150 after a country change): if a route that worked is gone, its gateway has not answered for
   20 seconds, or one of those addresses is gone, the verdict is "rollback".
+- The kernel calls a gateway reachable for up to 45 seconds after its last sign of life. So of one that has answered pings, only a sign from the last
+  5 seconds counts beside them: a silent gateway is noticed after 23 to 28 seconds (measured), not after up to 65.
 - After a start there is nothing to roll back to: the verdict is "stop". SegAP shows the reason and tries again after
   10 minutes, at most three times. At boot the window opens when the first default route appears.
 - An unplugged cable (no carrier) does not count against SegAP.
@@ -990,6 +992,11 @@ wpa_supplicant and udhcpc.
    after `stop` as before the first start.
 8. Package: install, upgrade, failed upgrade that goes back, remove, purge.
 9. A guest cannot open port 8443 on any address of the Pi.
+10. The first network, a restart of networkd, a stop and a boot on a machine that systemd-networkd runs, without NetworkManager.
+11. The web page in a real browser: first steps, changes, conflicts, an update.
+
+**State:** all of it is written (`openwrt/test/linux/vm`, one test per point or less; its README lists them) and passed; §17.6 has the results
+and what this machine can't show.
 
 **For flat mode, on the same radios (package 1, then N):** steps 1 to 3; a rekey every 30 seconds for 10 minutes; associate again
 with another password without leaving; stall message 2 of the handshake; both again with segapd killed; `disable_dgaf=1` with
@@ -1245,3 +1252,34 @@ A MangoPi MQ-Quad. Measured by one tester and repeated by a second one with a se
   highest speed before that, and ends by itself on a board that doesn't need it (`package/linux/heat/README.md`).
 - **The sign to trust for a deaf radio** is connected devices that stop answering ARP. A monitor interface once showed nothing on a healthy radio,
   so by itself it never triggers the remedy of §17.2.
+
+### 17.6 The virtual machine
+
+30 December 2026: all tests of §12.2 passed on one version of the package (amd64, Debian 13, kernel 6.12, simulated radios).
+
+| Question | Answer |
+|---|---|
+| Devices of one network on one access point, all sending without a pause, unicast to the other's MAC | 0 frames at the receiver's radio: while running, over three starts, with hostapd, segapd and both killed, and when the switch is turned. In the same moments 250 to 700 frames went between two devices that may see each other |
+| After `nft flush ruleset` | 7 frames (20 a second sent) within a network until the rules were back after 0.4 s; none into another network |
+| Beside systemd-networkd | Its restart and reload cost a device no packet, SegAP's rules stay; without SegAP's settings networkd deletes a foreign rule. After a stop everything is as before |
+| `stop`, `apt remove` and `apt purge` | Links, addresses, rules, routes, firewalls, sysctls, NetworkManager's list, files and accounts are as before |
+| The power goes during an apply (five moments) or an upgrade (two phases) | The confirmed settings, or one whole version, each time |
+| A silent gateway | The change goes back after 23 to 28 s |
+| Hostapd killed three times in a row | The device is back after 8, 54 and 102 s: each new start waits longer |
+| An upgrade in the web page | The device has the internet again 15 to 17 s after the click |
+| Memory (its own part, amd64) | segapd 19 MB, root helper 7, each hostapd 1.2, each dnsmasq 0.6, `nft monitor` 5 |
+| At rest | 1.3 programs a second, 0.6 s of processor time in two minutes |
+
+Seen there, and left as it is:
+
+- **A new device's first question to the DNS server can be lost.** Its address is let through when segapd next reads the leases, up to 2 seconds
+  after DHCP. Programs ask again, most after 5 seconds.
+- A change of what a network may reach ends *all* its connections (§7.2), downloads from the internet too. Other networks' go on.
+- A new connection of the Pi, or one that comes back, is used by the networks within 5 seconds.
+- After a first start that was undone the Pi has no country again, and SegAP can't be started by hand until the first steps are done anew. The status
+  says both.
+- `iw dev`, `iw reg` and `iw phy` make the kernel look for modules named after these words, two short programs per call. Harmless.
+
+**Only a real Pi can show:** the built-in chip and USB adapters with their firmware and drivers, USB errors, a hub that lacks power, a radio that goes deaf,
+real signals and interference, a home router that announces a country, arm64 with kernel 6.18, memory and times there, the SD card in a power
+cut, HaLow boards, Tailscale over the internet, the USB port, heat.

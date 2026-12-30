@@ -17,7 +17,7 @@ case $PHASE in
 	is "NetworkManager leaves SegAP's radios alone" "$(nmcli -t -f DEVICE,STATE device | grep -E '^(wlan[12]|segap|br-sg)' | grep -vc unmanaged)" 0
 	is "the access points are on the adapters" "$(iw dev segap-2g info | awk '/wiphy/ {print $2}') $(iw dev segap-5g info | awk '/wiphy/ {print $2}')" \
 		"$(iw dev wlan1 info | awk '/wiphy/ {print $2}') $(iw dev wlan2 info | awk '/wiphy/ {print $2}')"
-	yes_ "a device joins" join c1 first-password
+	yes_ "a device joins" join c1 first-password "" 2g # (the 5 GHz adapter is pulled out below)
 	is "and has the internet" "$(get c1 198.51.100.10)" "inet 203.0.113.2"
 	[ $PHASE = 3 ] || reboot_
 
