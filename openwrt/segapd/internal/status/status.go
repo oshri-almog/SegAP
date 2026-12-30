@@ -71,6 +71,8 @@ type Group struct {
 	Subnet   string `json:"subnet"`
 	Uplink   string `json:"uplink"`
 	UplinkUp bool   `json:"uplinkUp"`
+	// NotSeparated: its devices must not see each other, but the router can't keep them apart (a warning says why).
+	NotSeparated bool `json:"notSeparated,omitempty"`
 	// Tailnet: access to the tailnet through the router's own Tailscale.
 	Tailnet bool `json:"tailnet,omitempty"`
 	// Ts is the network's own Tailscale node (exit node, shared subnet).
@@ -299,9 +301,11 @@ type Inputs struct {
 	FDB       map[string]string // mac -> bridge
 	BridgeUp  map[string]bool
 	APUp      map[string]bool // band -> SegAP's AP answers
+	Told      map[string]bool // band -> Warnings says why it doesn't
 	Channels  map[string]int  // band -> channel
 	FirstSeen func(mac string) int64
 	Warnings  []string
+	Open      map[string]string // bridge -> why its devices reach each other although they must not
 	Usb       *usb.Status
 	Ts        map[string]*ts.NodeStatus // group id -> its node
 	Tailscale *ts.Info
@@ -396,8 +400,12 @@ func Build(in Inputs) Status {
 		st.Groups = append(st.Groups, Group{
 			ID: g.ID, Name: g.Name, Bridge: g.Bridge, Up: in.BridgeUp[g.Bridge], Clients: count[g.ID],
 			Subnet: g.Subnet, Uplink: g.Uplink, UplinkUp: uplinkUp(in.SysInfo, g.Uplink),
-			Tailnet: g.Tailnet, Ts: in.Ts[g.ID],
+			Tailnet: g.Tailnet, Ts: in.Ts[g.ID], NotSeparated: in.Open[g.Bridge] != "",
 		})
+		if why := in.Open[g.Bridge]; why != "" {
+			st.Warnings = append(st.Warnings, fmt.Sprintf("%s: its devices are not kept apart: those on the same Wi-Fi band can reach "+
+				"each other although \"Devices can see each other\" is off. Reason: %s", g.Name, why))
+		}
 	}
 	for _, b := range p.Bands {
 		r := Radio{Radio: b.Radio, Band: b.Band, Channel: in.Channels[b.Band], SharedWithUplink: b.Shared, Up: in.APUp[b.Band]}
@@ -410,7 +418,7 @@ func Build(in Inputs) Status {
 			}
 		}
 		st.Radios = append(st.Radios, r)
-		if in.Running && !in.APUp[b.Band] {
+		if in.Running && !in.APUp[b.Band] && !in.Told[b.Band] {
 			st.Warnings = append(st.Warnings, fmt.Sprintf("SegAP's %s access point (%s on %s) is not up", b.Band, b.Ifname, b.Radio))
 		}
 	}

@@ -42,19 +42,22 @@
       "name": "segap-2g-v1",
       "bridge": "br-sg-g1",
       "hairpin": false,
-      "isolated": false
+      "isolated": false,
+      "dropLocal": false
     },
     {
       "name": "segap-2g-v2",
       "bridge": "br-sghf39dac6cb",
       "hairpin": false,
-      "isolated": false
+      "isolated": false,
+      "dropLocal": false
     },
     {
       "name": "segap-2g-v4",
       "bridge": "br-sg-g4",
       "hairpin": false,
-      "isolated": false
+      "isolated": false,
+      "dropLocal": false
     }
   ],
   "rules": [

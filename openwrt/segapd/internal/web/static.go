@@ -76,6 +76,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, p string) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeTime))
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		h.Set("Allow", "GET, HEAD")
+		readRest(w, r)
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
 	}

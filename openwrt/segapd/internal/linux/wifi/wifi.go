@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
@@ -44,7 +45,8 @@ type Manager struct {
 	aps    map[string]*ap
 	visits map[string]*visit // by MAC (roam.go)
 	swept  time.Time
-	nft    sync.Mutex // the table in egress.go: one reads and changes it at a time
+	nft    sync.Mutex  // the table in egress.go: one reads and changes it at a time
+	early  atomic.Bool // this kernel takes the chains of ports that aren't there, and keeps them
 	closed chan struct{}
 	once   sync.Once
 }

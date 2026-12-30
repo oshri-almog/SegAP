@@ -26,6 +26,10 @@ func TestHostapdDies(t *testing.T) {
 	if w := strings.Join(p.c.Status().Warnings, "\n"); !strings.Contains(w, "5 GHz access point is down") || !strings.Contains(w, "Could not configure driver mode") {
 		t.Errorf("the status doesn't say why: %q", w)
 	}
+	// Once: the plain "is not up" would say the same without the reason.
+	if w := strings.Join(p.c.Status().Warnings, "\n"); strings.Contains(w, "is not up") {
+		t.Errorf("said twice: %q", w)
+	}
 }
 
 func TestOneOfTwoRadiosFails(t *testing.T) {
@@ -352,6 +356,38 @@ func TestAnUplinkThatComesLate(t *testing.T) {
 	}
 }
 
+// NetworkManager leaves the routes there for some seconds when a cable goes out, so the kernel's tables are the same before,
+// while and after it was out for a moment.
+func TestACableThatIsOutForAMoment(t *testing.T) {
+	p := fresh(t)
+	p.keep(cfg(only5, g1), us)
+	p.uplink("eth1", "10.40.0.5/24", "10.40.0.1", 200)
+	p.run(70)
+	has := func(what string) bool { return strings.Contains(p.nft["inet sgfw"], "elements = { "+what+" }") }
+	carrier := func(in bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.devs["eth0"].carrier = in
+		p.f.Files[netDir+"eth0/carrier"] = []byte(bit(in) + "\n")
+	}
+	if !has(`"eth0", "eth1"`) {
+		t.Fatal(p.nft["inet sgfw"])
+	}
+	for i := range 10 { // at any time between two looks
+		carrier(false)
+		p.run(6)
+		if !has(`"eth1"`) {
+			t.Errorf("%d: the cable is out, and it is still an uplink", i)
+		}
+		carrier(true)
+		p.run(6)
+		if !has(`"eth0", "eth1"`) {
+			t.Errorf("%d: the cable is in again, and the devices still have no internet over it", i)
+		}
+		p.run(21)
+	}
+}
+
 func TestAnOverlapComesAndGoes(t *testing.T) {
 	p := fresh(t)
 	p.keep(cfg(only5, g1, g2), us)
@@ -599,5 +635,40 @@ func TestTheCostOfDoingNothing(t *testing.T) {
 		if !strings.HasPrefix(c, "rm -f ") {
 			t.Errorf("a change while nothing happens: %s", c)
 		}
+	}
+}
+
+// A segapd that takes over from a crashed one makes its first plan before its USB loop has looked. A board that no network
+// uses stays cut off all the time, and is never part of the way out, although it has a default route.
+func TestAnUnusedBoardStaysCutOffAfterACrash(t *testing.T) {
+	p := newPi(t, dual(), only2g())
+	p.noNM = true
+	p.board()
+	p.f.Files["/sys/bus/usb/devices/1-1.4/1-1.4:1.2/net/eth2/ifindex"] = []byte(fmt.Sprintln(p.devs["eth2"].index))
+	p.netd.leases = map[string]route{"eth0": {"10.20.0.50/24", "10.20.0.1", 100}, "eth2": {"192.168.50.7/24", "192.168.50.1", 100}}
+	p.netd.boot(p)
+	p.daemon().c.Init()
+	closed := func(when string) {
+		t.Helper()
+		for _, l := range []string{`iifname "eth2" counter drop`, `oifname "eth2" counter drop`} {
+			if !strings.Contains(p.nft["inet segap"], l) {
+				t.Errorf("%s: table segap has no %q", when, l)
+			}
+		}
+		if strings.Contains(p.nft["inet sgfw"], `"eth2"`) {
+			t.Errorf("%s: table sgfw counts the board as a way out", when)
+		}
+	}
+	p.mustApply(cfg(only5, g1), us)
+	closed("the first start")
+	p.run(4)
+	closed("later")
+	loads := p.called("nft -f /run/segap/segap.nft")
+	p.daemon().c.Init()
+	closed("after a crash")
+	p.run(4)
+	closed("later")
+	if n := p.called("nft -f /run/segap/segap.nft") - loads; n != 0 {
+		t.Errorf("the table was loaded %d times although nothing changed", n)
 	}
 }

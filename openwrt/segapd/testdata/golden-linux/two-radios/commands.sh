@@ -62,6 +62,11 @@ add rule netdev sgap segap-2g-v2 meta protocol 0x0001 drop
 EOF
 systemctl reset-failed segap-hostapd@2g.service
 systemctl start --no-block segap-hostapd@2g.service
+ip link set dev segap-2g-v1 master br-sg-g1
+echo 0 > /sys/class/net/segap-2g-v1/brport/hairpin_mode
+echo 0 > /sys/class/net/segap-2g-v1/brport/isolated
+echo 1 > /proc/sys/net/ipv6/conf/segap-2g-v1/disable_ipv6
+ip link set dev segap-2g-v1 up
 ip link set dev segap-2g-v2 master br-sg-g2
 echo 0 > /sys/class/net/segap-2g-v2/brport/hairpin_mode
 echo 1 > /sys/class/net/segap-2g-v2/brport/isolated
@@ -83,6 +88,11 @@ add rule netdev sgap segap-5g-v2 meta protocol 0x0001 drop
 EOF
 systemctl reset-failed segap-hostapd@5g.service
 systemctl start --no-block segap-hostapd@5g.service
+ip link set dev segap-5g-v1 master br-sg-g1
+echo 0 > /sys/class/net/segap-5g-v1/brport/hairpin_mode
+echo 0 > /sys/class/net/segap-5g-v1/brport/isolated
+echo 1 > /proc/sys/net/ipv6/conf/segap-5g-v1/disable_ipv6
+ip link set dev segap-5g-v1 up
 ip link set dev segap-5g-v2 master br-sg-g2
 echo 0 > /sys/class/net/segap-5g-v2/brport/hairpin_mode
 echo 1 > /sys/class/net/segap-5g-v2/brport/isolated

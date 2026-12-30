@@ -208,5 +208,7 @@ describe("small rules", () => {
     const log = parseLog(["2026-12-29 10:00:00 apply failed: x", "2026-12-29 10:00:01 network g3 is no longer suspended", "  a second line"]);
     expect(log.map((e) => [e.time, e.problem])).toEqual([["2026-12-29 10:00:00", true], ["2026-12-29 10:00:01", false], ["", false]]);
     expect(findEntries(log, "g3", false)).toHaveLength(1);
+    const run = ["run: systemctl reset-failed segap-hostapd@2g.service", "run: systemctl reset-failed x: exit status 1: failed"];
+    expect(parseLog(run.map((t) => `2026-12-29 10:00:00 ${t}`)).map((e) => e.problem)).toEqual([false, true]);
   });
 });

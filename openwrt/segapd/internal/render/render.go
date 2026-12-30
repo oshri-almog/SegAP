@@ -444,12 +444,13 @@ func (r *renderer) bridges() {
 	}
 	for _, b := range r.p.Bands {
 		for _, a := range r.act {
-			// devicesSeeEachOther: with the AP's isolation on, devices of one network talk through the bridge
-			// (hairpin), like Android's hairpin through the phone. Off: every port isolated, so neither the same
-			// port (hairpin off) nor the other band's port carries traffic between devices.
+			// devicesSeeEachOther: mac80211 forwards between the devices on one port by itself, whatever the AP's
+			// isolate says (it looks at the VLAN interface, isolate is only set on the AP's own), and the bridge
+			// forwards between the bands. Off: DropLocal stops the first, Isolated the second. Hairpin is never on:
+			// it would only send every broadcast a second time.
 			r.p.Ports = append(r.p.Ports, Port{
 				Name: PortName(b.Band, a.n), Bridge: BridgeName(a.g.ID),
-				Hairpin: a.g.DevicesSeeEachOther, Isolated: !a.g.DevicesSeeEachOther,
+				Isolated: !a.g.DevicesSeeEachOther, DropLocal: !a.g.DevicesSeeEachOther,
 			})
 		}
 	}

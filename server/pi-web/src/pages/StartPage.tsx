@@ -168,7 +168,7 @@ export default function StartPage() {
           </Stepper.Step>
           <Stepper.Step label="Name">
             <Stack gap="lg" pt="md">
-              <TextInput label="Name of the new Wi-Fi" description="This is what phones and computers show. All networks use the same name." value={name} onChange={(e) => setSsid(e.currentTarget.value)} error={nameProblem} rightSection={<Text size="xs" c="dimmed">{ssidBytes(name)}/32</Text>} maw={400} />
+              <TextInput label="Name of the new Wi-Fi" description="This is what phones and computers show. All networks use the same name." value={name} onChange={(e) => setSsid(e.currentTarget.value)} error={nameProblem} rightSection={<Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{ssidBytes(name)}/32</Text>} rightSectionWidth={52} maw={400} />
               <Stack gap="sm">
                 <Text size="sm" fw={500}>
                   Networks to begin with

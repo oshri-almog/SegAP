@@ -272,7 +272,9 @@ func (l *Linux) Observe(e *apply.Engine, _, into *render.Plan) {
 				v, _ := e.Sys.ReadFile("/sys/class/net/" + p + "/brport/" + f)
 				return strings.TrimSpace(string(v)) == "1"
 			}
-			into.Ports = append(into.Ports, render.Port{Name: p, Bridge: br, Hairpin: on("hairpin_mode"), Isolated: on("isolated")})
+			// Package wifi looks for the filter itself. (On an access point that is its own port hostapd does that work.)
+			apart := on("isolated")
+			into.Ports = append(into.Ports, render.Port{Name: p, Bridge: br, Hairpin: on("hairpin_mode"), Isolated: apart, DropLocal: apart && apply.IsVlanPort(p)})
 		}
 	}
 }
@@ -578,6 +580,11 @@ func (l *Linux) Wifi(e *apply.Engine, prev, n *render.Plan, _ bool, rep *apply.R
 		}
 	}
 	if len(starts) > 0 {
+		// The access points that go on don't wait for the others, each of which can take 20 seconds: a network whose devices
+		// are to be kept apart from now on gets its rules there first.
+		if err := l.APs.SyncRules(); err != nil {
+			return nil, err
+		}
 		if err := l.pinFirst(e, n); err != nil {
 			return nil, err
 		}

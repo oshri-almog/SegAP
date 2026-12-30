@@ -88,8 +88,8 @@ func newWorld(t *testing.T) *world {
 		"\nvlan_file=" + platform.WifiDir + "/segap-5g.vlan\nchannel=36\ncountry_code=US\n")
 	w.f.Files[platform.WifiDir+"/segap-5g.vlan"] = []byte("1 segap-5g-v1 br-sg-g1\n2 segap-5g-v2 br-sg-g2\n")
 	w.psk(pwA, pwB)
-	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1", Hairpin: true},
-		render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2", Isolated: true})
+	w.ports(render.Port{Name: "segap-5g-v1", Bridge: "br-sg-g1"},
+		render.Port{Name: "segap-5g-v2", Bridge: "br-sg-g2", Isolated: true, DropLocal: true})
 	w.m = New(w, func(f string, a ...any) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -423,7 +423,7 @@ func (w *world) bare(when string) {
 	var ports []render.Port
 	_ = json.Unmarshal(w.f.Files[platform.RunDir+"/ports.json"], &ports)
 	for _, p := range ports {
-		if p.Isolated && strings.Contains(p.Name, "-v") && w.chains[p.Name] != dropRule {
+		if p.DropLocal && w.chains[p.Name] != dropRule {
 			w.bareAt = append(w.bareAt, p.Name+" "+when)
 		}
 	}
@@ -508,6 +508,13 @@ func (w *world) ListDir(p string) ([]string, error) {
 }
 
 func (w *world) MkdirAll(string) error { return nil }
+
+// The engine's way for a router: here the chains are enough.
+func (w *world) TcDrop(string) (bool, error) { return false, errors.New("nobody asks for that here") }
+func (w *world) SetTcDrop(dev string, _ bool) error {
+	w.t.Errorf("a second filter on %s", dev)
+	return nil
+}
 
 func (w *world) Spawn(...string) (int, error)    { return 0, errors.New("nothing is spawned here") }
 func (w *world) SpawnLow(...string) (int, error) { return 0, errors.New("nothing is spawned here") }

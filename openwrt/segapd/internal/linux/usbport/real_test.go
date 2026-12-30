@@ -347,6 +347,9 @@ func (r *real) MkdirAll(p string) error {
 	return r.sys.MkdirAll(p)
 }
 
+func (r *real) TcDrop(dev string) (bool, error)     { return r.sys.TcDrop(dev) }
+func (r *real) SetTcDrop(dev string, on bool) error { return r.sys.SetTcDrop(dev, on) }
+
 func (r *real) Readlink(p string) (string, error) {
 	if r.fake(p) {
 		return r.board.Readlink(p)

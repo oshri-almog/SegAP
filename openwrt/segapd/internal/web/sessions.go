@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -49,7 +50,7 @@ type sessions struct {
 func newSessions(sys system.System, path string, logf func(string, ...any)) *sessions {
 	s := &sessions{sys: sys, path: path, logf: logf}
 	var f sessionFile
-	if data, err := readPrivate(path); err == nil && json.Unmarshal(data, &f) == nil && f.Boot == bootID(sys) {
+	if data, err := platform.ReadPlain(path); err == nil && json.Unmarshal(data, &f) == nil && f.Boot == bootID(sys) {
 		for _, x := range f.Sessions {
 			if x != nil && len(x.Hash) == 2*sha256.Size && len(s.list) < maxSessions {
 				s.list = append(s.list, x)

@@ -4,6 +4,7 @@ package platform
 
 import (
 	"encoding/json"
+	"path"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
@@ -30,11 +31,20 @@ const (
 )
 
 // WebPort is the port the web page is set to: {"port": 8443} in WebFile. Without the file, or with a broken one, GuiPort.
-func WebPort(s system.System) int {
+// The page, the firewall that closes the port to SegAP's networks and the USB port's guard all read it here.
+func WebPort(s system.System) int { return WebPortIn(s, EtcDir) }
+
+// WebPortIn is WebPort with another folder than EtcDir. On the device itself a link, a pipe or a huge file counts as a
+// broken one (ReadPlain).
+func WebPortIn(s system.System, etcDir string) int {
+	read := s.ReadFile
+	if _, ok := system.Base(s).(system.Real); ok {
+		read = ReadPlain
+	}
 	var c struct {
 		Port int `json:"port"`
 	}
-	if data, err := s.ReadFile(WebFile); err == nil && json.Unmarshal(data, &c) == nil && c.Port > 0 && c.Port < 1<<16 {
+	if data, err := read(etcDir + "/" + path.Base(WebFile)); err == nil && json.Unmarshal(data, &c) == nil && c.Port > 0 && c.Port < 1<<16 {
 		return c.Port
 	}
 	return GuiPort

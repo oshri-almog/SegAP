@@ -1,6 +1,7 @@
 package wifi
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
@@ -66,7 +68,7 @@ func TestRealEgress(t *testing.T) {
 
 	m := New(s, t.Logf)
 	m.PortsFile = t.TempDir() + "/ports.json"
-	ports := []render.Port{{Name: "segap-5g-v1", Bridge: "b1", Hairpin: true}, {Name: port, Bridge: "b2", Isolated: true}}
+	ports := []render.Port{{Name: "segap-5g-v1", Bridge: "b1"}, {Name: port, Bridge: "b2", Isolated: true, DropLocal: true}}
 	data, _ := json.Marshal(ports)
 	if err := os.WriteFile(m.PortsFile, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -114,6 +116,34 @@ func TestRealEgress(t *testing.T) {
 	check("with somebody's accept before it (the control)", false)
 	keep("a changed chain")
 	check("a changed chain", true)
+
+	// Somebody else starts hostapd again: the kernel announces the new port, and nobody looks at it for seconds.
+	m.aps[a.ifname] = a
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = system.WatchLinks(ctx, m.PortAppeared) }()
+	time.Sleep(200 * time.Millisecond)
+	var worst time.Duration
+	for range 20 {
+		run("ip link del " + port)
+		run("nft flush ruleset") // also on a kernel that would have kept the chain
+		run("ip link add " + port + " type veth peer name peer0")
+		made := time.Now()
+		run("ip link set " + port + " up")
+		run("ip link set peer0 up")
+		for passes(1) {
+			if time.Since(made) > 5*time.Second {
+				t.Fatal("an announced port stays without its chain")
+			}
+			time.Sleep(200 * time.Microsecond)
+		}
+		worst = max(worst, time.Since(made))
+	}
+	t.Logf("an announced port has its chain after %s at most (20 tries)", worst)
+	if !passes(0x0800) {
+		t.Error("nothing passes")
+	}
+	cancel()
+	time.Sleep(200 * time.Millisecond)
 
 	run("nft add table netdev other")
 	run("nft add chain netdev sgap segap-2g-v1")

@@ -15,8 +15,8 @@ export function parseLog(lines: readonly string[]): LogEntry[] {
   return lines.map((line) => {
     const m = LINE.exec(line);
     const text = m ? m[2]! : line;
-    // what is over again is no problem
-    return { time: m ? m[1]! : "", text, problem: PROBLEM.test(text) && !/no longer suspended/i.test(text) };
+    // what is over again is no problem, and neither is the command that clears an old one
+    return { time: m ? m[1]! : "", text, problem: PROBLEM.test(text.replace("systemctl reset-failed", "")) && !/no longer suspended/i.test(text) };
   });
 }
 

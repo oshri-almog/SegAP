@@ -41,6 +41,7 @@ type box struct {
 	nft      string              // JSON of other nft tables ("{...}, " each)
 	silent   map[string]bool     // gateways that answer neither pings nor ARP
 	quiet    map[string][]string // gateways that ignore pings: the neighbour's states
+	asked    map[string][]string // and what they are after the kernel was told to ask
 	noPing   bool                // the program isn't installed
 	wayTo    map[string]string   // address -> the interface its packets leave by, if not eth0
 	ss, ssu  string
@@ -194,6 +195,8 @@ func (b *box) effect(argv []string) error {
 		b.told[argv[3]] = argv[5]
 	case line == "networkctl reload":
 		return errors.New("networkctl: exit status 1: systemd-networkd is not running, not reloading") // that is netbox
+	case argv[0] == "ip" && argv[2] == "neigh" && argv[3] == "change" && strings.HasSuffix(line, " nud probe"):
+		b.quiet[argv[4]] = append([]string{"PROBE"}, b.asked[argv[4]]...)
 	case line == "udevadm control --reload", strings.HasPrefix(line, "chmod a+rx "):
 	case strings.HasPrefix(line, "udevadm trigger --action=change --settle "):
 		for _, p := range argv[4:] {
@@ -401,15 +404,19 @@ func (b *box) Query(argv ...string) (string, error) {
 			return "", errors.New("ping: exit status 1: ")
 		}
 		return "1 received", nil
-	case strings.HasPrefix(line, "ip -j -4 neigh show to ") || strings.HasPrefix(line, "ip -j -6 neigh show to "):
-		st := b.quiet[argv[6]]
+	case strings.HasPrefix(line, "ip -j -s -4 neigh show to ") || strings.HasPrefix(line, "ip -j -s -6 neigh show to "):
+		st := b.quiet[argv[7]]
 		if len(st) == 0 {
-			return `[{"dst":"` + argv[6] + `","state":["FAILED"]}]`, nil
+			return `[{"dst":"` + argv[7] + `","used":7,"confirmed":60,"updated":1,"probes":6,"state":["FAILED"]}]`, nil
 		}
 		if len(st) > 1 {
-			b.quiet[argv[6]] = st[1:]
+			b.quiet[argv[7]] = st[1:]
 		}
-		return `[{"dst":"` + argv[6] + `","state":["` + st[0] + `"]}]`, nil
+		state, ago, _ := strings.Cut(st[0], " ") // "REACHABLE 30": the last sign of life was 30 seconds ago
+		if ago == "" {
+			ago = "0"
+		}
+		return `[{"dst":"` + argv[7] + `","used":0,"confirmed":` + ago + `,"updated":1,"probes":1,"state":["` + state + `"]}]`, nil
 	}
 	b.t.Errorf("unknown question: %s", line)
 	return "", errors.New("unknown")

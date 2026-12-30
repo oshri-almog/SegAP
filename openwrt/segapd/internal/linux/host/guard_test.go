@@ -73,7 +73,7 @@ func TestReadRoutes(t *testing.T) {
 	eth := Link{Dev: "eth0", Index: 2, MAC: "02:00:00:00:00:02", Kind: "cable"}
 	wl := Link{Dev: "wlan0", Index: 3, MAC: "02:00:00:00:00:03", Kind: "wifi"}
 	want := Routes{
-		Defaults: []Default{{eth, false, "192.0.2.1", true}, {wl, false, "198.51.100.1", true}, {eth, true, "fe80::1", true}},
+		Defaults: []Default{{eth, false, "192.0.2.1", true, true}, {wl, false, "198.51.100.1", true, true}, {eth, true, "fe80::1", true, true}},
 		Locals:   []Local{{eth, "192.0.2.10", "SSH"}, {wl, "198.51.100.10", "the web page"}, {eth, "fe80::10", "SSH"}},
 		Country:  "DE",
 	}
@@ -206,6 +206,17 @@ func TestGuard(t *testing.T) {
 		"silent for 15 seconds":            {first: func(b *box) { b.silent["192.0.2.1"] = true }, sec: 15, then: func(b *box) { b.silent["192.0.2.1"] = false }},
 		"it ignores pings, but ARP not":    {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"STALE", "DELAY", "DELAY", "PROBE", "REACHABLE"} }},
 		"it ignores pings and then is off": {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"REACHABLE", "STALE", "INCOMPLETE"} }, want: "has not answered", lo: 20, hi: 35},
+		// The kernel takes the last sign of life for good for up to 45 seconds.
+		"silent, and the kernel doesn't know yet": {first: func(b *box) {
+			b.quiet["192.0.2.1"] = []string{"REACHABLE 3", "REACHABLE 8"}
+			b.asked = map[string][]string{"192.0.2.1": {"FAILED"}}
+		}, want: "has not answered", lo: 20, hi: 32},
+		// A cable and Wi-Fi to the same router: the answers to the pings come in by the other one.
+		"pings get lost, but it is there": {first: func(b *box) {
+			b.quiet["192.0.2.1"] = []string{"REACHABLE 8"}
+			b.asked = map[string][]string{"192.0.2.1": {"REACHABLE 1", "REACHABLE 8"}}
+		}},
+		"it stops answering pings, but is in use": {first: func(b *box) { b.quiet["192.0.2.1"] = []string{"REACHABLE 2"} }},
 		"the address of an SSH session": {first: func(b *box) {
 			b.addrs[2] = addrJSON(3, "wlan0", "02:00:00:00:00:03", "198.51.100.77")
 		}, want: "the address 198.51.100.10 (wlan0) is gone, over which the web page was in use", lo: 3, hi: 6},
@@ -268,9 +279,16 @@ func TestGuard(t *testing.T) {
 			t.Errorf("%s: the verdict doesn't last", name)
 		}
 	}
-	// Pulled and in again, with its address back after 8 seconds.
+	// It never answered a ping: then the kernel's word is all there is.
 	b := homeBox(t)
+	b.quiet["192.0.2.1"] = []string{"REACHABLE 40"}
 	c := watch(t, b, GuardWindow)
+	if reason, _ := c.run(100); reason != "" {
+		t.Error(reason)
+	}
+	// Pulled and in again, with its address back after 8 seconds.
+	b = homeBox(t)
+	c = watch(t, b, GuardWindow)
 	replug(b, false)
 	dropEth(b)
 	c.run(10)

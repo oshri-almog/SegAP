@@ -164,7 +164,7 @@ usb_devs() {
 
 # a clean namespace for the next case
 ip_cleanup() {
-	ip rule show | sed -n 's/^\(9[0-9][0-9]\):.*/\1/p' | while read -r pref; do ip rule del pref "$pref"; done
+	ip rule show | sed -n 's/^\([89][0-9][0-9]\):.*/\1/p' | while read -r pref; do ip rule del pref "$pref"; done
 	for t in $(seq 61000 61003) $(seq 61100 61115); do ip route flush table "$t" 2>/dev/null; done
 	ip -4 route flush table main proto 83 2>/dev/null
 	for dev in $(ip -o link show | sed -n 's/^[0-9]*: \(br-sg[^:@]*\).*/\1/p'); do ip link del "$dev"; done
