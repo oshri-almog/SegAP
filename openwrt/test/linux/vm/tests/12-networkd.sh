@@ -7,7 +7,7 @@
 . /lab/guest/lib.sh
 C=$(config '{}' "$(network 1 first-password)")
 both() { online && ip route | grep -q '^default via 10.77.0.1 dev wlan0'; }
-rules() { ip rule | grep -vE 'lookup (local|main|default)$'; }
+rules() { ip rule | grep -vE '^(0|32766|32767):'; }
 of_segap() { networkctl list --no-legend --no-pager | awk '$2 ~ /^(br-sg|segap-|wlan1$)/ {print $5}' | sort -u | tr '\n' ' '; } # networkd's word for each
 files() { find /etc/systemd /run/systemd/network -name '*segap*' 2> /dev/null | grep -v '\.service' | sort; }
 
@@ -47,13 +47,14 @@ case $PHASE in
 	is "not on the Pi's own radio" "$(iw dev segap-2g info | awk '/wiphy/ {print $2}')" "$(iw dev wlan1 info | awk '/wiphy/ {print $2}')"
 	is "which is still connected" "$(iw dev wlan0 link | awk '/SSID/ {print $2}')" HomeNet
 	yes_ "a device joins and gets an address" join c1 first-password
-	is "it reaches the internet by name" "$(get c1 internet.test)" "inet 203.0.113.2"
+	# (SegAP lets a new address through within 2 seconds: a first question before that is lost, and asked again after 5.)
+	is "it reaches the internet by name" "$(get c1 internet.test 12)" "inet 203.0.113.2"
 	is "networkd manages nothing of SegAP's" "$(of_segap)" "unmanaged "
 	note "SegAP's files: $(files | tr '\n' ' ')"
 	yes_ "the Pi's connections are as before" both
 
 	echo "== networkd starts anew"
-	rules > $T/rules; note "SegAP has $(grep -c . $T/rules) rules"
+	rules > $T/rules; yes_ "SegAP has rules of its own ($(grep -c . $T/rules))" grep -q . $T/rules
 	in_ c1 setsid ping -i 0.2 198.51.100.10 > $T/ping 2>&1 < /dev/null &
 	sleep 1
 	systemctl restart systemd-networkd; sleep 4
@@ -69,13 +70,15 @@ case $PHASE in
 	echo "== another connection comes and goes"
 	host cable eth1 on
 	yes_ "networkd sets it up" until_ 30 sh -c 'ip route | grep -q "^default via 10.78.0.1"'
-	is "SegAP's rules are still there" "$(rules | grep -vxFf $T/rules -c) more, $(rules | grep -cxFf $T/rules) of before" "0 more, $(grep -c . $T/rules) of before"
+	is "SegAP's rules are still there" "$(rules)" "$(cat $T/rules)"
 	is "the device has the internet" "$(get c1 198.51.100.10 | cut -d' ' -f1)" inet
 	host cable eth0 off
 	yes_ "without the first it goes on over another" until_ 30 eval 'get c1 198.51.100.10 2 | grep -q inet'
 	host cable eth0 on; host cable eth1 off
-	until_ 30 both; sleep 3
-	is "and back" "$(get c1 198.51.100.10)" "inet 203.0.113.2"
+	until_ 30 both
+	at=$(date +%s)
+	yes_ "and back" until_ 12 eval '[ "$(get c1 198.51.100.10 2)" = "inet 203.0.113.2" ]'
+	note "after $(($(date +%s) - at)) s (SegAP looks at the connections every 5 seconds)"
 
 	echo "== stop"
 	yes_ "stop" ctl stop
@@ -90,7 +93,7 @@ case $PHASE in
 	yes_ "after a restart of the machine the access point is there" until_ 90 ap_up 2g
 	yes_ "and the Pi's connections" until_ 30 both
 	yes_ "a device joins" join c1 first-password
-	is "and has the internet" "$(get c1 internet.test)" "inet 203.0.113.2"
+	is "and has the internet" "$(get c1 internet.test 12)" "inet 203.0.113.2"
 	is "networkd manages nothing of SegAP's" "$(of_segap)" "unmanaged "
 	leave c1 ;;
 esac
