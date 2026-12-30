@@ -264,7 +264,7 @@ func TestStations(t *testing.T) {
 		t.Fatal(l, err)
 	}
 	s := l[0]
-	if s.MAC != devA || s.VlanID != 1 || !s.Authorized || *s.Signal != -52 || *s.RxRate != 86600 || s.TxRate != nil || *s.RxBytes != 1000 || s.ConnectedSec != 0 {
+	if s.MAC != devA || s.VlanID != 1 || !s.Authorized || *s.Signal != -52 || *s.RxRate != 86600 || s.TxRate != nil || *s.RxBytes < 1000 || s.ConnectedSec != 0 {
 		t.Errorf("%+v", s)
 	}
 	if _, err := w.m.Stations("segap-2g"); !errors.Is(err, ErrNotRunning) {

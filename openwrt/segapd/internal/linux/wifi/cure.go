@@ -49,6 +49,7 @@ func (m *Manager) listen(a *ap) {
 		seen = parseSeen(text)
 	}
 	m.sawAll(a, list, m.now())
+	a.try.sample(a.ifname, list, m.now(), m.leaseOf())
 	s := sample{at: m.now(), stations: list, rx: m.received(a.ifname), seen: seen}
 	there := map[string]time.Time{}
 	for _, b := range m.list() {

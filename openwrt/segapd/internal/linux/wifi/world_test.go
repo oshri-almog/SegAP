@@ -548,6 +548,8 @@ type fakeSta struct {
 	away      bool // out of reach, or asleep and not answering
 	extra     string
 	listFails int // STA-NEXT after it fails so often
+	rx        int64
+	signal    int // -52, if 0
 }
 
 type fakeHostapd struct {
@@ -567,6 +569,7 @@ type fakeHostapd struct {
 	seen    time.Duration // age of the newest tracked device; <0: none
 	dead    bool
 	cmds    []string
+	claims  bool // its driver calls everything acknowledged that it sent
 	noPolls bool // its driver doesn't report answers to a poll
 	keeps   bool // it doesn't disconnect a device whose password is gone
 }
@@ -661,10 +664,17 @@ func (h *fakeHostapd) describe(i int, now time.Time) string {
 	if !s.auth {
 		flags = "[WMM]"
 	}
+	inactive, signal := now.Sub(s.heard), s.signal
+	if h.claims {
+		inactive = min(inactive, 2*time.Second) // something is always sent to it
+	}
+	if signal == 0 {
+		signal = -52
+	}
 	t := s.mac + "\nflags=" + flags + "\naid=1\nhostapdWPAPTKState=11\n" + s.extra
 	if len(t) < replyMax-300 {
-		t += fmt.Sprintf("rx_packets=5\ntx_packets=6\nrx_bytes=1000\ntx_bytes=2000\ninactive_msec=%d\nsignal=-52\nrx_rate_info=866 vhtmcs 9 vhtnss 2\n"+
-			"tx_rate_info=0\nconnected_time=%d\n", now.Sub(s.heard).Milliseconds(), int(now.Sub(s.joined).Seconds()))
+		t += fmt.Sprintf("rx_packets=5\ntx_packets=6\nrx_bytes=%d\ntx_bytes=2000\ninactive_msec=%d\nsignal=%d\nrx_rate_info=866 vhtmcs 9 vhtnss 2\n"+
+			"tx_rate_info=0\nconnected_time=%d\n", 1000+s.rx, inactive.Milliseconds(), signal, int(now.Sub(s.joined).Seconds()))
 		if s.vlan > 0 {
 			t += "vlan_id=" + strconv.Itoa(s.vlan) + "\n"
 		}
@@ -682,6 +692,7 @@ func (h *fakeHostapd) answer(cmd string, from *net.UnixAddr, now time.Time) stri
 	for _, s := range h.stas { // a device in reach is heard all the time
 		if !s.away && !deaf {
 			s.heard = now
+			s.rx++
 		}
 	}
 	if h.refuses != "" && strings.HasPrefix(cmd, h.refuses) {
