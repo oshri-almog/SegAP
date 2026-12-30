@@ -75,7 +75,7 @@ for k in 7.3.8+deb13-arm64 6.180.70 6.1.99 6.18; do has "$k" "$(source_for $k)" 
 
 # ---- The play: /tmp/sys has one adapter (/tmp/plugged), and modprobe, insmod and rmmod only change files there.
 export SEGAP_SYS=/tmp/sys
-U=$SEGAP_SYS/module/rtw88_usb C=$SEGAP_SYS/bus/usb/drivers/rtw88_8822cu
+U=$SEGAP_SYS/module/rtw88_usb
 B=/usr/local/sbin
 cat >$B/uname <<'END'
 #!/bin/sh
@@ -130,7 +130,6 @@ start() { # like a start of the board: everything is loaded anew, then our unit
 	if [ -e $STORE/wanted ]; then $T boot >/tmp/boot 2>&1; echo "exit $?" >>/tmp/boot; fi
 }
 driver() { case $(cat $U/taint 2>/dev/null) in OE) echo ours ;; '') [ -d $U ] && echo kernel || echo none ;; esac; }
-builds() { grep -c '^built: ' $STORE/build.log 2>/dev/null; }
 places() { find /lib/modules/*/updates /etc/kernel $STORE /run/$T.removed -name '*segap*' 2>/dev/null | sort | tr '\n' ' '; }
 echo 0 >/tmp/carrier
 echo "$KV" >/tmp/kernel

@@ -127,6 +127,7 @@ find_source() {
 }
 
 # What the driver is built from.
+# shellcheck disable=SC2086
 source_id() { (cd $LIB && for f in $(echo "$FOLDERS" | tr + ' '); do cat "$f"/*; done; cd patches && cat $PATCHES) | sha256sum | cut -d' ' -f1; }
 newest() { find_source && [ "$(cat $STORE/built-from 2>/dev/null)" = "$(source_id)" ]; }
 
@@ -232,7 +233,10 @@ rtw88_usb-y := usb.o" >"$dir/repaired/Makefile"
 		awk '$3 ~ /rtw88_usb$/ { print $2, $1 }' "$dir/repaired/Module.symvers" | sort >"$dir/marks.offered"
 		for chip in "${ORIGINAL%/*}"/rtw88_8*u.ko*; do
 			symbols "$chip" | join - "$dir/marks.offered" >"$dir/marks.chip"
-			[ -s "$dir/marks.chip" ] && awk '$2 != $3 { n = 1 } END { exit n }' "$dir/marks.chip" || { echo "${chip##*/} doesn't fit to it."; return 1; }
+			if [ ! -s "$dir/marks.chip" ] || ! awk '$2 != $3 { n = 1 } END { exit n }' "$dir/marks.chip"; then
+				echo "${chip##*/} doesn't fit to it."
+				return 1
+			fi
 		done
 		cp "$built" "$READY.new" && sync "$READY.new" && mv "$READY.new" "$READY" || return 1
 		source_id >$STORE/built-from
@@ -279,7 +283,7 @@ busy() {
 	for i in $(interfaces); do
 		for p in "$i"/ieee80211/phy*; do
 			for n in "$SYS"/class/net/*; do
-				[ -e "$p" ] && [ "$(cat "$n/phy80211/name" 2>/dev/null)" = "${p##*/}" ] || continue
+				[ "$(cat "$n/phy80211/name" 2>/dev/null)" = "${p##*/}" ] || continue
 				carrier=
 				read -r carrier 2>/dev/null <"$n/carrier"
 				[ "$carrier" != 1 ] || return 0
@@ -312,8 +316,10 @@ reload() {
 	load_chips && radios_up "$had"
 }
 unload() {
-	CHIPS=$(printf '%s\n' $CHIPS $(chips) | sort -u)
-	for d in $(ls "$SYS/module/rtw88_usb/holders" 2>/dev/null); do timeout 60 modprobe -r "$d" || return 1; done
+	CHIPS=$({ echo "$CHIPS"; chips; } | sort -u)
+	for d in "$SYS"/module/rtw88_usb/holders/*; do
+		[ ! -e "$d" ] || timeout 60 modprobe -r "${d##*/}" || return 1
+	done
 	! loaded || timeout 60 rmmod rtw88_usb
 }
 load_chips() {
@@ -477,7 +483,7 @@ boot() {
 		! loaded_is_foreign || busy || reload
 		examine
 	fi
-	for f in $STORE/ready-*.ko; do [ "$f" = "$READY" ] || rm -f "$f"; done
+	for f in "$STORE"/ready-*.ko; do [ "$f" = "$READY" ] || rm -f "$f"; done
 	for m in /lib/modules/*/updates/segap/rtw88_usb.ko; do # left over from kernels that are gone
 		m=${m%/updates/segap/rtw88_usb.ko}
 		[ ! -e "$m/updates/segap/rtw88_usb.ko" ] || [ -d "$m/kernel" ] || drop "${m##*/}"
