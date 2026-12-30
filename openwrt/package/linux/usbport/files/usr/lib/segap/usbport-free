@@ -1,0 +1,41 @@
+#!/bin/sh
+# May SegAP have the board's own USB port? The package asks when it is installed, segap-usbport.service before each start.
+#   0  yes
+#   1  no, and why: another program has made a USB device of it, or it works as a host and something is plugged in
+#   2  this board has no USB port that can be a device, or it isn't switched on
+S=${SEGAP_SYS:-/sys} # for the tests
+GADGETS=$S/kernel/config/usb_gadget
+
+for udc in "$S"/class/udc/*; do break; done # segapd takes the first one, too
+[ -e "$udc" ] || exit 2
+
+for g in "$GADGETS"/*; do
+	[ "$(cat "$g/UDC" 2>/dev/null)" = "${udc##*/}" ] || continue
+	[ "$g" != "$GADGETS/segap" ] || exit 0
+	echo "another program uses this board's USB port (${g##*/})"
+	exit 1
+done
+# A driver that needs no configfs, for example g_ether.
+driver=$(cat "$udc/function" 2>/dev/null)
+if [ -n "$driver" ]; then
+	echo "another driver uses this board's USB port ($driver)"
+	exit 1
+fi
+
+# there <path...>: one of them exists.
+there() {
+	for d; do [ ! -e "$d" ] || return 0; done
+	return 1
+}
+n=0
+while :; do
+	# "1-1" is a device behind the same controller; "1-0:1.0" belongs to the controller itself.
+	if there "$udc"/device/usb*/*-[1-9]* "$udc"/device/*/usb*/*-[1-9]*; then
+		echo "this board's USB port works as a host, and something is plugged in"
+		exit 1
+	fi
+	# A port that can be both: at the start of the board a hub shows a moment after the controller.
+	{ [ $n -lt 3 ] && there "$udc"/device/usb* "$udc"/device/*/usb*; } || exit 0
+	n=$((n + 1))
+	sleep 1
+done

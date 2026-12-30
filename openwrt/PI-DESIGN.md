@@ -54,9 +54,13 @@ Nothing in this document has run on a Pi. No size, speed or memory figure for a 
 | Join QR code per network | New (Android has it, LuCI does not) |
 
 **Later, each on its own merit:** several networks on the built-in chip (§6.3); the built-in chip as uplink and access
-point at once (§8.4); Raspberry Pi OS Bookworm, 32-bit and ARMv6, Debian on other computers, Ubuntu, DietPi; firewalld and
-systemd-networkd; WPA3; opening the GUI from a SegAP network; a list of GUI sessions; the Pi's Tailscale certificate; config
-download and restore; an apt repository.
+point at once (§8.4); Raspberry Pi OS Bookworm, 32-bit and ARMv6, Debian on other computers, Ubuntu, DietPi; firewalld;
+WPA3; opening the GUI from a SegAP network; a list of GUI sessions; the Pi's Tailscale certificate; config download and
+restore; an apt repository.
+
+**Added since, for other boards** (tested on a MangoPi MQ-Quad, Allwinner H616, with Armbian on Debian 13): systemd-networkd in
+place of NetworkManager (§7.3, `PI-NETWORKD.md`); heat protection where the kernel has none, and a repaired driver for the
+built-in RTL8723DS radio (§17.5).
 
 **Not on a Pi:** LuCI, the GL.iNet page, segap-lite, segap-launcher, `.ipk` upgrades, GL tethering hand-over,
 `tailscaleStorage`, per-radio beacon settings, WireGuard (dropped everywhere). The HaLow board's own web page opens in the
@@ -627,11 +631,12 @@ table inet sgfw {
 
 | Program | What SegAP does |
 |---|---|
-| **NetworkManager** | Ships `/usr/lib/NetworkManager/conf.d/50-segap.conf`: a `[device-segap]` section with `match-device=interface-name:br-sg*,interface-name:segap-*` and `managed=0`. `postinst` runs `nmcli general reload conf`; segapd checks that the interface is unmanaged before hostapd starts. Never touches a connection profile |
+| **NetworkManager** | Ships `/usr/lib/NetworkManager/conf.d/50-segap.conf`: a `[device-segap]` section with `match-device=interface-name:br-sg*,interface-name:segap-*,interface-name:sg*` and `managed=0`. (`sg1`, `sg2`...: the links to the Tailscale nodes. Without them NetworkManager took such a link for a cable, asked for an address there and set routes.) `postinst` runs `nmcli general reload conf`; segapd checks that the interface is unmanaged before hostapd starts. Never touches a connection profile |
+| **systemd-networkd** (Armbian, netplan) | Supported in place of NetworkManager; `PI-NETWORKD.md` has all of it. Before its first interface segapd writes files of its own, in front of netplan's: networkd keeps off SegAP's interfaces, radios and boards, and doesn't delete its `ip rule` entries. The first time that takes one restart of networkd, which costs no connection; where it would, SegAP doesn't start and says why. A HaLow board that nobody uses becomes the last way to the internet. With NetworkManager only a file for udev is written (`03-segap.link`: an access point keeps its name) |
 | **ufw, Docker** | An accept in our table cannot undo a later drop [S]. When iptables' INPUT or FORWARD policy is DROP, or ufw is active, segapd inserts jumps to `SEGAP-IN` and `SEGAP-FWD` at the top. They accept **only packets with sgfw's mark**, so without `sgfw` they accept nothing. Checked every 10 seconds. No file or policy of theirs is changed |
 | **Something on port 53** (Pi-hole, AdGuard, Docker) | Works side by side (§7.1). Its DHCP server must be off, or limited to its own interface |
 | **ModemManager** | A udev rule tells it to ignore HaLow boards |
-| **firewalld, active systemd-networkd, RaspAP, a NetworkManager hotspot, an active `hostapd.service`, the user's own nftables chain with a drop policy** | Detected. The installer or the apply stops and says which one |
+| **firewalld, NetworkManager and systemd-networkd both active, a radio that a `wpa_supplicant` unit of the device's own uses (without NetworkManager), RaspAP, a NetworkManager hotspot, an active `hostapd.service` or `hostapd@<interface>.service`, the user's own nftables chain with a drop policy** | Detected. The installer or the apply stops and says which one |
 
 ### 7.4 The home network
 
@@ -747,15 +752,19 @@ the Pi's own setting.
 ```ini
 # segap.service
 [Unit]
-After=network-pre.target dbus.service NetworkManager.service nftables.service ufw.service docker.service
+After=network-pre.target dbus.service NetworkManager.service systemd-networkd.service nftables.service ufw.service docker.service segap-root.service segap-teardown.service
+Wants=segap-root.service
 OnFailure=segap-teardown.service
 StartLimitIntervalSec=120
 StartLimitBurst=5
 [Service]
+Type=exec
 ExecStart=/usr/sbin/segapd run
 ExecStop=/usr/sbin/segapd unit-stop
+TimeoutStopSec=200
 Restart=on-failure
 RestartSec=5
+RestartMode=direct
 WatchdogSec=30
 NotifyAccess=main
 KillMode=process
@@ -768,8 +777,14 @@ RestrictRealtime=yes
 WantedBy=multi-user.target
 ```
 
-- `unit-stop` tears down only after a clean stop, because `ExecStop` also runs after a crash [S]. It decides by
-  `$SERVICE_RESULT` (U9).
+- `Wants=segap-root.service`, not `Requires=`: with `Requires=` a restart of the crashed helper also restarted segapd. This
+  replaces what `PI-USERS-DESIGN.md` 12.6 says.
+- `Type=exec`: a program that can't be started at all is a failure of the start.
+- `RestartMode=direct`: a crash that systemd follows with a restart doesn't count as failed yet, so `OnFailure=` waits for the
+  fifth one in two minutes.
+- `TimeoutStopSec=200`: a stop takes everything down one after the other, which can last longer than the usual 90 seconds.
+- `unit-stop` tears down only after a clean stop. It decides by `$SERVICE_RESULT` (U9), in case `ExecStop=` also runs after a
+  crash [S]. systemd 257 did not run it then.
 - An upgrade stops the service cleanly, so the Wi-Fi is off for its duration. The GUI says so before it starts.
 - `KillMode=process`: Tailscale nodes and DHCP clients outlive a segapd restart, as under procd.
 - Left out on purpose, with a comment in the file: ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices,
@@ -1210,19 +1225,23 @@ The `[device-*]` sections of §6.4 and §7.3 stay the way. Where `unmanaged-devi
 drop the user's own entries. The files are written and reloaded **before** an
 interface is created.
 
-### 17.5 Another board: Allwinner H618 with a built-in RTL8723DS (SDIO), Armbian
+### 17.5 Another board: Allwinner H616 with a built-in RTL8723DS (SDIO), Armbian
 
-Measured by one tester and repeated by a second one with a set-up of their own. Kernel 6.18.71, hostapd 2.10, nft 1.1.3.
+A MangoPi MQ-Quad. Measured by one tester and repeated by a second one with a set-up of their own. Kernel 6.18.71, hostapd 2.10, nft 1.1.3.
 
 - AP/VLAN works on this chip as on a USB adapter: two passwords, two subnets, DHCP, internet. The flat mode is not needed.
 - `ap_isolate=1` does not separate the devices of one network here either. The egress rule of §6.1 does: 0 of 300 frames each way, also while a
   client changed networks and over two restarts of hostapd.
 - `wpa_ptk_rekey` works here and failed on the Pi's chip: it stays out everywhere.
 - **systemd-networkd deletes foreign `ip rule` entries** whenever one of its interfaces is set up, also with a protocol number of their own.
-  `ManageForeignRoutingPolicyRules=no` and `ManageForeignRoutes=no` in `networkd.conf.d` keep them. A file `03-segap.network` with
-  `Name=br-sg-* segap-* sgv-* sgn-*` and `Unmanaged=yes` keeps networkd off SegAP's interfaces. A user's file with `Name=*` takes the address off
-  `tailscale0`: warn about it.
+  `ManageForeignRoutingPolicyRules=no` and `ManageForeignRoutes=no` in `networkd.conf.d` keep them, after a restart of networkd. A file
+  `03-segap.network` with SegAP's names and `Unmanaged=yes` keeps it off SegAP's interfaces. A user's file with `Name=*` takes the address off
+  `tailscale0`. SegAP does all of this now and warns about the last (`PI-NETWORKD.md`).
 - **A deaf built-in chip:** a patch in Armbian's kernel ("wifi: rtw88: sdio: Fix RCU stalls / interrupt storm") makes the radio deaf after 6 to 45
   seconds as an access point; the module from the plain 6.18.71 source does not have the fault. Look there first when an SDIO rtw88 radio goes deaf.
+  `segap-rtw88-sdio` finds the fault in the driver's machine code, and builds the repaired module on the board when the user asks for it
+  (`package/linux/rtw88-sdio/README.md`): 600 seconds under load without a lost ping.
+- **Heat:** the kernel had no cooling bound to this processor: 92 C after 20 seconds of full load, off at 110 C. `segap-heat.service` lowers its
+  highest speed before that, and ends by itself on a board that doesn't need it (`package/linux/heat/README.md`).
 - **The sign to trust for a deaf radio** is connected devices that stop answering ARP. A monitor interface once showed nothing on a healthy radio,
   so by itself it never triggers the remedy of §17.2.

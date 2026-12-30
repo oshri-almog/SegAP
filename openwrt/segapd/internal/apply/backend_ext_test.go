@@ -32,6 +32,7 @@ type fakeOS struct {
 	uplinks   bool // RefreshUplinks' answer
 	wifiErr   error
 	country   bool // a plan needs a country in the platform's settings
+	usbLan    string
 	warnings  []string
 }
 
@@ -91,6 +92,7 @@ func (b *fakeOS) Compile(c *config.Config, si *render.SysInfo, p *render.Plan) {
 	}
 	p.Os = &render.OsPlan{Fw: "table inet sgfw {}\n", Files: []render.OsFile{{Path: "/run/segap/wifi/segap-2g.conf", Text: "ssid=" + c.SSID + "\n", Unit: "x"}},
 		Radios: []render.OsRadio{{Band: "2g", Netdev: "wlan1", Ifname: "segap-2g", Mode: "vlan", ClientLimit: 32}}}
+	p.Os.UsbLan = b.usbLan
 	for i, br := range p.Bridges {
 		p.Rules = append(p.Rules, render.Rule{Pref: render.NetMainRulePref(i + 1), Iif: br.Name, Table: "main"})
 	}
@@ -276,6 +278,30 @@ func TestABackendOutsideThePackageRunsEveryStepInOrder(t *testing.T) {
 	}
 	if n := len(r.os.steps); r.os.steps[n-1] != "stop last" {
 		t.Fatalf("steps %v", r.os.steps)
+	}
+}
+
+// The device's own USB port in the role LAN while no network runs: routing goes on, and the firewall stays.
+func TestTheUsbPortAloneSwitchesRoutingOn(t *testing.T) {
+	const forward = "/proc/sys/net/ipv4/ip_forward"
+	for _, usbLan := range []string{"", "a port"} {
+		r := newRig(t)
+		r.os.usbLan = usbLan
+		r.f.Files[forward] = []byte("0\n")
+		r.c.Init()
+		r.os.suspended = map[string]string{"g1": "x", "g2": "x", "g3": "x"}
+		r.apply("A", "")
+		if on := strings.TrimSpace(string(r.f.Files[forward])) == "1"; on != (usbLan != "") {
+			t.Errorf("%q: routing %v", usbLan, on)
+		}
+		// The port gets the role while SegAP runs: the backend's Ensure says so, and it is planned again.
+		r.os.usbLan, r.os.verdict = "another", apply.Verdict{Do: "rerender", Reason: "the USB port changed"}
+		r.f.Reset()
+		r.tick(1)
+		r.os.verdict = apply.Verdict{}
+		if on := strings.TrimSpace(string(r.f.Files[forward])) == "1"; !on || !r.f.HasCall("nft -f -") || r.c.Engine.Applied().Os.UsbLan != "another" {
+			t.Errorf("%q: not planned again: %v", usbLan, r.f.Calls)
+		}
 	}
 }
 

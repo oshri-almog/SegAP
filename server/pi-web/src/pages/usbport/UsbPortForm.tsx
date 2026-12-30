@@ -76,7 +76,7 @@ export function UsbPortForm({ config, onChange, readOnly, networks, problems }: 
           <SectionLabel>Access of the connected device</SectionLabel>
           <SwitchRow
             label="Offer the board as gateway"
-            description="Off: the device gets an address, but keeps its own way to the internet."
+            description="Off: the device gets an address, but keeps its own way to the internet. On: Windows uses the board only while it has no other internet; another system may prefer the cable to its own."
             checked={lan.offerGateway}
             onChange={(v) => setLan({ offerGateway: v })}
             disabled={readOnly}
@@ -89,6 +89,15 @@ export function UsbPortForm({ config, onChange, readOnly, networks, problems }: 
             onChange={(v) => setLan({ homeNetwork: v })}
             disabled={readOnly}
           />
+          {lan.offerGateway && !lan.internet && lan.homeNetwork && (
+            <SwitchRow
+              label="Tell it the way to the home network"
+              description="Without internet access the device gets no gateway, so it needs this to find the home network. Leave it off if the device is in the home network itself: it would then reach its own router through this cable."
+              checked={lan.homeRoute}
+              onChange={(v) => setLan({ homeRoute: v })}
+              disabled={readOnly}
+            />
+          )}
           <Stack gap={6}>
             <Text size="sm" fw={500}>
               SegAP networks it may reach
@@ -138,7 +147,7 @@ export function UsbPortForm({ config, onChange, readOnly, networks, problems }: 
                 <NumberInput
                   label="Prefix /"
                   value={wan.prefix}
-                  min={8}
+                  min={16}
                   max={30}
                   allowDecimal={false}
                   onChange={(v) => setWan({ prefix: typeof v === "number" ? v : Number(v) || 0 })}

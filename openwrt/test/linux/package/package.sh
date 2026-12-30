@@ -6,10 +6,13 @@ set -u
 tools lintian shellcheck file
 W=/var/lib/segap-root/upgrade
 WANTS=/etc/systemd/system/multi-user.target.wants
+GADGET=/etc/systemd/system/usb-gadget.target.wants
+port none
 
 echo "== the scripts"
-for f in "$PKG"/install.sh "$PKG"/debian/{postinst,prerm,postrm} "$PKG"/files/usr/lib/segap/* "$PKG"/root/files/usr/lib/segap/* \
+for f in "$PKG"/install.sh "$PKG"/debian/{postinst,prerm,postrm} "$PKG"/files/usr/lib/segap/* "$PKG"/*/files/usr/lib/segap/* "$PKG"/*/files/usr/sbin/* \
 	"$ROOT"/segapd/build-pi.sh "$ROOT"/segapd/internal/linux/debup/run.sh; do
+	[ -f "$f" ] || continue
 	yes_ "shellcheck ${f#"$ROOT"/}" shellcheck -s dash "$f"
 	yes_ "dash -n ${f##*/}" dash -n "$f"
 done
@@ -60,7 +63,11 @@ is "segapd runs" "$(segap_state)" active
 is "the helper runs" "$(systemctl show -P ActiveState segap-root.service)" active
 sleep 1
 is "it answers" "$(segapd ctl ping)" '{"ok":true}'
-is "enabled at boot" "$(cd $WANTS && echo *segap*)" "segap-root.service segap-upgrade.service segap.service"
+is "enabled at boot" "$(cd $WANTS && echo *segap*)" "segap-heat.service segap-root.service segap-upgrade.service segap.service"
+is "and the USB port, for a board that gets one" "$(ls $GADGET)" segap-usbport.service
+is "but it isn't started here" "$(grep -cE '^(re)?start segap-usbport' /run/fake/calls) $(grep -c 'USB port' /tmp/out)" "0 0"
+is "the heat protection was started" "$(grep -c '^restart segap-heat.service' /run/fake/calls)" 1
+is "nothing was built or fetched for the Wi-Fi driver" "$(find /var/lib /etc/kernel -name 'segap-rtw88*')" ""
 network 1
 same_network "no network setting changed"
 is "no access point was started" "$(grep -c hostapd /run/fake/calls)" 0
@@ -120,7 +127,7 @@ is "an upgrade that waited doesn't come back, or block the next one" "$(cd $W &&
 yes_ "postrm remove twice" sh /tmp/postrm remove
 yes_ "installed again after a removal" dpkg -i "$D"
 is "it runs again with its settings" "$(segap_state) $(cat /etc/segap/config.json)" 'active {"test":1}'
-is "and is enabled again" "$(find $WANTS -name '*segap*' | wc -l)" 3
+is "and is enabled again" "$(find $WANTS $GADGET -name '*segap*' | wc -l)" 5
 
 echo "== purge"
 yes_ "purge" dpkg -P segap
@@ -147,12 +154,164 @@ yes_ "unpacked only" dpkg --unpack "$D"
 yes_ "purge" dpkg -P segap
 same_files "every file is as before"
 
+echo "== the board's own USB port"
+F=/run/fake
+calls() { grep -E -- "$1" $F/calls | tr '\n' ','; }
+fresh() { # <text> <kind of port> <package>: installed for the first time
+	dpkg -P segap > /dev/null 2>&1
+	port "$2"; : > $F/calls
+	yes_ "$1: it installs" dpkg -i "$3"
+}
+port_is() { is "  $1" "$(systemctl show -P ActiveState segap-usbport.service) $(ls $GADGET 2>/dev/null)" "$2"; }
+on="active segap-usbport.service" off="inactive "
+start='^start segap-usbport.service$' again='^try-restart segap-usbport-watch.service$'
+others='^(start|stop|restart|disable --now) segap-usbport.service'
+fresh "a free port" free "$D"
+port_is "it is started and enabled" "$on"
+is "  after udev and systemd have read the new files" "$(calls "^udevadm control|^daemon-reload|$start" | cut -d, -f1-3)" "udevadm control --reload,daemon-reload,start segap-usbport.service"
+: > $F/calls
+yes_ "postinst once more" /var/lib/dpkg/info/segap.postinst configure $A
+yes_ "an upgrade" dpkg -i "$(deb $B)"
+is "  both only start the port's watcher again" "$(calls "$others|$again")" "try-restart segap-usbport-watch.service,try-restart segap-usbport-watch.service,"
+is "  systemd-networkd hears of nothing" "$(calls networkctl)" ""
+port_is "it still runs" "$on"
+: > $F/calls
+systemctl disable --now segap-usbport.service > /dev/null 2>&1
+yes_ "an upgrade after somebody has switched the port off" dpkg -i "$D"
+port_is "it stays off" "$off"
+for kind in gadget driver hub; do
+	fresh "a port in use ($kind)" $kind "$D"
+	says "  it says so" "SegAP leaves the USB port as it is: "
+	sed -n 's/^SegAP leaves/     &/p' /tmp/out
+	says "  and how to change that" "systemctl enable --now segap-usbport"
+	port_is "nothing is started or enabled" "$off"
+	yes_ "  an upgrade" dpkg -i "$(deb $B)"
+	is "  leaves it alone, too" "$(calls "$others")" ""
+	port free
+	yes_ "  an upgrade when it is free" dpkg -i "$D"
+	port_is "nor does that one take it" "$off"
+	systemctl enable segap-usbport.service > /dev/null 2>&1; systemctl start segap-usbport.service
+	yes_ "  one after the user has switched it on" dpkg -i "$(deb $B)"
+	port_is "it is on" "$on"
+	systemctl disable --now segap-usbport.service > /dev/null 2>&1
+	yes_ "  and one after that was taken back" dpkg -i "$D"
+	port_is "it is off" "$off"
+	yes_ "  removed" dpkg -r segap
+done
+port free
+yes_ "installed again when the port is free" dpkg -i "$D"
+port_is "it is started and enabled" "$on"
+touch $F/port-fails
+fresh "a port that doesn't start" free "$D"
+says "  it says so" "segap-usbport.service doesn't start"
+rm $F/port-fails
+is "  SegAP runs" "$(segap_state)" active
+variant "$D" $A /tmp/unknown.deb 'mv usr/sbin/segapd usr/lib/segap/real; printf "%s\n" "#!/bin/sh" "[ \"\$1\" != usbport ] || { echo \"usage: segapd <command>\" >&2; exit 2; }" "exec /usr/lib/segap/real \"\$@\"" > usr/sbin/segapd; chmod 755 usr/sbin/segapd'
+fresh "a segapd that doesn't know the port" free /tmp/unknown.deb
+port_is "nothing is started or enabled" "$off"
+is "  and nothing said" "$(grep -c usbport /tmp/out)" 0
+yes_ "removed" dpkg -r segap
+yes_ "and again" dpkg -i /tmp/unknown.deb
+yes_ "the next version knows it" dpkg -i "$(deb $B)"
+port_is "it is started and enabled" "$on"
+
+port segap
+mknod /dev/ttyGS0 c 1 3
+pid=$(systemctl show -P MainPID segap.service)
+# As under apt: dpkg itself doesn't have that terminal.
+bash -c 'set -o pipefail; dpkg -r segap < /dev/null 2>&1 | cat' < /dev/ttyGS0 > /tmp/out 2>&1
+is "a removal typed on the port's console is refused" "$?" 1
+says "  it says what to do" "sudo systemd-run apt-get remove -y segap"
+is "  nothing has changed" "$(systemctl show -P MainPID segap.service) $(dpkg-query -W -f '${db:Status-Status}' segap)" "$pid installed"
+is "  and dpkg has nothing to repair" "$(dpkg --audit)" ""
+yes_ "  an upgrade there works" sh -c "dpkg -i '$D' < /dev/ttyGS0"
+port gadget
+yes_ "but one on the console of another program's USB device isn't" sh -c 'dpkg -r segap < /dev/ttyGS0'
+rm /dev/ttyGS0
+port free
+yes_ "installed again" dpkg -i "$D"
+: > $F/calls
+yes_ "removed" dpkg -r segap
+is "  the service first, then the program itself" "$(calls "$others|^stop segap-usbport-watch.service segap" | sed 's/ segap-usbport-dhcp.*//')" \
+	"disable --now segap-usbport.service,stop segap-usbport.service,stop segap-usbport-watch.service"
+port_is "nothing of it is left" "$off"
+is "  not in /run either" "$(ls -d /run/segap /run/segap-heat 2>/dev/null)" ""
+
+echo "== an upgrade from a package without heat protection, driver tool and USB port"
+dpkg -P segap > /dev/null 2>&1
+port free
+yes_ "the old one" dpkg -i "$(deb $O)"
+echo '{"test":1}' > /etc/segap/config.json
+: > $F/calls
+yes_ "the upgrade" dpkg -i "$D"
+sed 's/^/     /' /tmp/out
+port_is "the port is started and enabled" "$on"
+is "  the heat protection, too" "$(systemctl show -P ActiveState segap-heat.service) $(cd $WANTS && echo *heat*)" "active segap-heat.service"
+is "  SegAP runs with its settings" "$(segap_state) $(cat /etc/segap/config.json)" 'active {"test":1}'
+yes_ "removed" dpkg -r segap
+is "  the heat protection has ended" "$(systemctl show -P ActiveState segap-heat.service)" inactive
+yes_ "purge" dpkg -P segap
+port none
+same_files "every file is as before"
+
+echo "== the Wi-Fi driver"
+# A stand-in for its program, which finds the faulty driver and notes what it is told.
+variant "$D" $A /tmp/faulty.deb 'printf "%s\n" "#!/bin/sh" "echo \"driver \$*\" >> /run/fake/calls" "[ \"\$*\" != \"status --short\" ] || { echo faulty; exit 1; }" "[ \"\$1\" != remove ] || rm -r /var/lib/segap-rtw88-sdio" "echo \"Repair it with: sudo segap-rtw88-sdio install\"; exit 1" > usr/sbin/segap-rtw88-sdio'
+: > $F/calls
+yes_ "a board with the fault: it installs" dpkg -i /tmp/faulty.deb
+says "  it says how to repair it" "sudo segap-rtw88-sdio install"
+is "  and does nothing by itself" "$(calls '^driver')" "driver status --short,driver status,"
+mkdir /var/lib/segap-rtw88-sdio # repaired
+yes_ "an upgrade" dpkg -i /tmp/faulty.deb
+is "  keeps the repaired one" "$(calls '^driver remove') $(ls -d /var/lib/segap-rtw88-sdio)" " /var/lib/segap-rtw88-sdio"
+yes_ "removed" dpkg -r segap
+is "  with the repaired one, once SegAP has stopped" "$(calls '^driver remove|^stop segap.service' | tail -c 33)" "stop segap.service,driver remove,"
+yes_ "purge" dpkg -P segap
+same_files "every file is as before"
+
+echo "== a board that systemd-networkd runs"
+networkd_files() {
+	mkdir -p /etc/systemd/networkd.conf.d
+	for f in 03-segap.network 03-segap.link 03-segap-board-1.network 03-segap-radio.network 05-segap-halow.network 10-mine.network; do
+		echo "# x" > /etc/systemd/network/$f
+	done
+	echo "# x" > /etc/systemd/networkd.conf.d/90-segap.conf
+}
+for runs in systemd-networkd.service ''; do
+	echo "$runs" > $F/others
+	yes_ "${runs:-without it}: it installs" dpkg -i "$D"
+	is "  systemd-networkd hears of nothing" "$(calls networkctl)" ""
+	networkd_files # as a segapd that crashed leaves them
+	: > $F/calls
+	yes_ "  removed" dpkg -r segap
+	is "  only the user's file is left" "$(find /etc/systemd/network /etc/systemd/networkd.conf.d -type f)" /etc/systemd/network/10-mine.network
+	# segapd does it itself. Each reload is noted with the files that are there: the last one without SegAP's .network
+	# files, and none of them without the one for unused HaLow boards.
+	calls networkctl | tr , '\n' > /tmp/heard
+	[ -z "$runs" ] || is "  it has heard of that" "$(tail -n 1 /tmp/heard | grep -c '03-segap[^ ]*[.]network')" 0
+	is "  but not that the unused HaLow boards' file is gone" "$(grep '^networkctl' /tmp/heard | grep -vc ' 05-segap-halow.network ')" 0
+	networkd_files # and where segapd can't
+	: > $F/calls
+	yes_ "  postrm alone" sh /tmp/postrm remove
+	is "  only the user's file is left" "$(find /etc/systemd/network /etc/systemd/networkd.conf.d -type f)" /etc/systemd/network/10-mine.network
+	want=
+	[ -z "$runs" ] || want="networkctl reload: 05-segap-halow.network 10-mine.network,"
+	is "  it hears of all but the unused HaLow boards" "$(calls networkctl)" "$want"
+	: > $F/calls
+	yes_ "  purge" dpkg -P segap
+	yes_ "  postrm purge twice" sh /tmp/postrm purge
+	is "  and of nothing more" "$(calls networkctl)" ""
+	rm /etc/systemd/network/10-mine.network
+	same_files "  every file is as before"
+done
+rm -f $F/others
+
 echo "== without a running systemd"
 mv /run/systemd/system /run/systemd/off; mv /usr/local/sbin/systemctl /tmp/systemctl
 yes_ "it installs" dpkg -i "$D"
 says "it says when it starts" "at the next boot"
 is "nothing runs" "$(pgrep -a segapd)" ""
-is "enabled for the next boot" "$(find $WANTS -name '*segap*' | wc -l)" 3
+is "enabled for the next boot" "$(find $WANTS $GADGET -name '*segap*' | wc -l)" 5
 yes_ "upgrade" dpkg -i "$(deb $B)"
 yes_ "remove" dpkg -r segap
 yes_ "purge" dpkg -P segap

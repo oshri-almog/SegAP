@@ -7,6 +7,7 @@
 package compile
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/usbport"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 )
 
@@ -34,6 +36,8 @@ type Options struct {
 	// CloseForward: SegAP switched ip_forward on, and nobody else asks for it: the device must not start to route
 	// between its other interfaces.
 	CloseForward bool
+	// UsbLan is the board's own USB port in the role LAN (usbport.LanZone; nil: it isn't in that role, or there is none).
+	UsbLan *usbport.Zone
 }
 
 // The files and the systemd units that read them. A password list can be read again without a restart.
@@ -64,10 +68,25 @@ func DenyFile(ifname string) string { return platform.WifiDir + "/" + ifname + "
 // Adapt changes the facts before the renderer gets them: the radios SegAP uses, the wan zone made of the uplinks, the
 // networks that can't run (si.Suspended).
 func Adapt(c *config.Config, si *render.SysInfo, o Options) {
+	if o.UsbLan != nil && o.Platform.Country == "" {
+		waitForCountry(c, si)
+	}
 	adaptInterfaces(c, si, o)
 	adaptRadios(c, si, o)
 	// dnsmasq is SegAP's own: it listens where its own config says.
 	si.Dnsmasq.Interfaces = nil
+}
+
+// waitForCountry suspends every network: a board that nobody has set up yet can serve its USB port all the same.
+func waitForCountry(c *config.Config, si *render.SysInfo) {
+	if si.Suspended == nil {
+		si.Suspended = map[string]string{}
+	}
+	for _, g := range c.Groups {
+		if g.Enabled {
+			si.Suspended[g.ID] = "the Wi-Fi country isn't set"
+		}
+	}
 }
 
 // Compile fills p.Os from the rendered sections and adds Problems and Warnings. It leaves p.Os nil when there are
@@ -92,7 +111,7 @@ func Compile(c *config.Config, si *render.SysInfo, p *render.Plan, o Options) {
 	if len(o.SshPorts) == 0 {
 		o.SshPorts = []int{22}
 	}
-	k := &compiler{c: c, si: si, p: p, o: o, os: &render.OsPlan{}}
+	k := &compiler{c: c, si: si, p: p, o: o, os: &render.OsPlan{UsbLan: o.UsbLan.String()}}
 	k.settings()
 	k.names()
 	k.suspended()
@@ -105,6 +124,27 @@ func Compile(c *config.Config, si *render.SysInfo, p *render.Plan, o Options) {
 		return
 	}
 	p.Os = k.os
+}
+
+// UsbLanChanged: the USB port isn't any more as plan p was made for it, now is usbport.LanZone: it takes a new plan.
+func UsbLanChanged(p *render.Plan, now *usbport.Zone) bool {
+	return p != nil && p.Os != nil && p.Os.UsbLan != now.String()
+}
+
+// UsbLanEnds is the subnet whose open connections have to end when plan n takes the place of prev, "" for none: the USB
+// port's, when it is another one now or may reach something else. "established" comes first in its chains.
+func UsbLanEnds(prev, n *render.Plan) string {
+	of := func(p *render.Plan) string {
+		if p == nil || p.Os == nil {
+			return ""
+		}
+		return p.Os.UsbLan
+	}
+	z := usbport.Zone{}
+	if was := of(prev); was == "" || was == of(n) || json.Unmarshal([]byte(was), &z) != nil {
+		return ""
+	}
+	return z.Net
 }
 
 type compiler struct {
@@ -145,6 +185,8 @@ var (
 // settings checks platform.json.
 func (k *compiler) settings() {
 	switch cc := k.o.Platform.Country; {
+	case cc == "" && k.o.UsbLan != nil:
+		// Only the USB port is served, which needs no Wi-Fi: Adapt has suspended the networks.
 	case cc == "":
 		k.problem("platform.country", "Set the Wi-Fi country in the %s's web page", config.DeviceWord)
 	case !countryRe.MatchString(cc):

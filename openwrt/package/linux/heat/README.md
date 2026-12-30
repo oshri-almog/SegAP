@@ -13,7 +13,9 @@ For SegAP's package:
   it isn't needed it says why in the journal and ends within a second, without an error (exit code 3; the unit counts it as success).
 - `prerm` (removal only): `systemctl disable --now segap-heat.service`. That gives the processor its speed back.
 - `postrm`: `rm -rf /run/segap-heat`.
-- Only one program may do this job. The test board has a hand-made `heat-guard.service`: `systemctl disable --now heat-guard` first.
+- Only one program may do this job. If a service `heat-guard` runs, as a hand-made one does on the test board, that one keeps it:
+  `heat.sh` ends as "not needed", also when `heat-guard` starts later and before `heat.sh` slows anything down. To change over:
+  `sudo systemctl disable --now heat-guard && sudo systemctl restart segap-heat`. A program with another name isn't noticed.
 
 ## When it runs
 
@@ -22,7 +24,8 @@ that can be written (`cpufreq/policy*/scaling_max_freq`). A fan alone doesn't co
 
 - a board whose kernel does it. It looks again each time before it slows down;
 - a Raspberry Pi. The firmware slows it down there, which the kernel's list doesn't show, so it is known by its device tree;
-- a computer without a device tree: the firmware's job too.
+- a computer without a device tree: the firmware's job too;
+- a board where the service `heat-guard` runs.
 
 ## What it does
 
@@ -59,7 +62,7 @@ No number belongs to one chip.
 | Field | Meaning |
 |---|---|
 | `state` | `normal`; `slowed`; `blind`: the sensor doesn't answer, slowed as a precaution; `not-needed`, `not-possible`: it has ended |
-| `reason` | With `not-needed`: `kernel` or `firmware` does it. With `not-possible`: `no-sensor` or `no-speed-limit` |
+| `reason` | With `not-needed`: `kernel`, `firmware` or `service` (`heat-guard`) does it. With `not-possible`: `no-sensor` or `no-speed-limit` |
 | `level` | 0 to 3, the step above |
 | `temp_c` | The temperature **when the state changed**. The temperature now is in `/sys/class/thermal` |
 | `slow_c`, `free_c`, `critical_c` | Where it slows, frees, and where the board switches off; 0 when it has ended |

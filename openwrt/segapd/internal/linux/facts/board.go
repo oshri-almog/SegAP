@@ -10,7 +10,8 @@ import (
 )
 
 // ForeignBoard reports whether the HaLow board with network interface netdev is the device's own internet connection:
-// it carries an active NetworkManager connection, or a default route that isn't SegAP's.
+// it carries an active NetworkManager connection, or a default route that isn't SegAP's. (Where systemd-networkd runs the
+// network every board has such a route: networkdStray.)
 //
 // Raspberry Pi OS has one wired profile that is bound to no adapter, and a board that is plugged in can get it in place
 // of the network cable (seen on a real Pi, design 17). So a board that holds only such a profile while another wired
@@ -44,7 +45,7 @@ func foreignBoard(s system.System, links []Link, netdev string) (foreign bool, s
 		return board.Default || len(board.Addrs) > 0, ""
 	}
 	if uuid == "" {
-		return board.Default, ""
+		return board.Default && !networkdStray(s, links, netdev), ""
 	}
 	p, ok := profilesByID(s, []string{uuid})
 	if !ok || len(p) != 1 || p[0].bound() {

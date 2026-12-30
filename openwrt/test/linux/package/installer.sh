@@ -9,8 +9,6 @@ I=$PKG/install.sh
 C=0.9.5-1
 github
 fake_systemd
-# The stand-in says "active" also for the units named in /run/fake/others.
-sed -i 's#^state() {#state() { if grep -qxF "$1" /run/fake/others 2>/dev/null; then echo active; return; fi;#' /usr/local/sbin/systemctl
 : > /run/fake/others
 release $A "$(deb $A)"
 release $B "$(deb $B)"
@@ -54,11 +52,24 @@ printf '#!/bin/sh\necho F; echo "/dev/x 9 9 150 1%% /"\n' > /usr/local/sbin/df; 
 no_ "a full card" notty sh "$I" --dry-run; says "  it says why" "150 MB"; rm /usr/local/sbin/df
 mv /usr/bin/curl /tmp/curl; no_ "no curl" notty sh "$I" --dry-run; says "  it says why" "apt install curl"; mv /tmp/curl /usr/bin/curl
 mkdir /etc/raspap; no_ "RaspAP" notty sh "$I"; says "  it says why" "RaspAP"; rmdir /etc/raspap
-for u in firewalld systemd-networkd hostapd "hostapd@*"; do
+for u in firewalld hostapd "hostapd@*"; do
 	echo $u.service > /run/fake/others
 	no_ "$u runs" notty sh "$I"; says "  it says why" "${u%@*}"
 done
+printf '%s\n' NetworkManager.service systemd-networkd.service > /run/fake/others
+no_ "NetworkManager and systemd-networkd both run" notty sh "$I"; says "  it says why" "Only one of them"
+says "  what tells them apart" '"unmanaged", NetworkManager runs it'
+# Without its socket's end systemd-networkd starts again at the next change of a network card.
+says "  and how to switch systemd-networkd off for good" "disable --now systemd-networkd.socket systemd-networkd.service"
+echo systemd-networkd.service > /run/fake/others
+yes_ "systemd-networkd alone is no reason" notty sh "$I" --dry-run
+if grep -q "looks after" /tmp/out; then bad "  and nothing is missing"; else ok "  and nothing is missing"; fi
+echo NetworkManager.service > /run/fake/others
+yes_ "nor is NetworkManager" notty sh "$I" --dry-run
+if grep -q "looks after" /tmp/out; then bad "  and nothing is missing"; else ok "  and nothing is missing"; fi
 : > /run/fake/others
+yes_ "without both" notty sh "$I" --dry-run
+says "  it says what that means" "Neither NetworkManager nor systemd-networkd"
 nft add table inet mine; nft 'add chain inet mine f { type filter hook forward priority 0; policy drop; }'
 no_ "a firewall of the user's that drops the rest" notty sh "$I"; says "  it says which" 'inet mine'
 nft flush ruleset
@@ -162,11 +173,16 @@ echo "== installed"
 mkdir /tmp/su; ln -s /usr/local/sbin/systemctl /tmp/su/
 yes_ "from the pipe, the newest version" sh -c "cat '$I' | setsid -w sh"
 sed 's/^/     /' /tmp/out
+says "it says that nothing is set up yet" "Set SegAP up on its web page"
+if grep -q "\.local:8443" /tmp/out; then bad "it names an address that nobody answers to"; else ok "no .local address without avahi-daemon"; fi
 is "it is the newest one for Linux" "$(installed)" "ii $B"
 is "its package is kept for the way back" "$(stat -c '%a %n' /var/cache/segap-root/*)" "600 /var/cache/segap-root/$f"
 is "nothing is left in /var/tmp" "$(ls /var/tmp)" ""
 is "no password was set without a terminal" "$(getent shadow segapduser | cut -d: -f2)" '!'
+echo avahi-daemon.service >> /run/fake/others
 yes_ "once more" notty sh "$I"
+says "with avahi-daemon there is a .local address, too" "https://$(hostname).local:8443"
+sed -i /^avahi-daemon/d /run/fake/others
 says "nothing to install" "nothing to install"
 yes_ "an older version on request" notty sh "$I" --version $A
 is "it is there" "$(installed) $(ls /var/cache/segap-root)" "ii $A segap_${A}_amd64.deb"

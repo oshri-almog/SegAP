@@ -50,6 +50,7 @@ type box struct {
 	active   string // systemctl is-active
 	prefs    string // tailscale debug prefs
 	state    string // systemctl is-system-running
+	hostapds string // systemctl list-units hostapd@*
 }
 
 type filter struct {
@@ -191,7 +192,9 @@ func (b *box) effect(argv []string) error {
 	case line == "nmcli general reload conf":
 	case strings.HasPrefix(line, "nmcli device set "):
 		b.told[argv[3]] = argv[5]
-	case line == "udevadm control --reload":
+	case line == "networkctl reload":
+		return errors.New("networkctl: exit status 1: systemd-networkd is not running, not reloading") // that is netbox
+	case line == "udevadm control --reload", strings.HasPrefix(line, "chmod a+rx "):
 	case strings.HasPrefix(line, "udevadm trigger --action=change --settle "):
 		for _, p := range argv[4:] {
 			if dev, ok := strings.CutPrefix(p, sysNet+"/"); ok {
@@ -354,6 +357,17 @@ func (b *box) Query(argv ...string) (string, error) {
 		return b.ipt["nft"].String(), nil
 	case line == "iptables-legacy -w 5 -S":
 		return b.ipt["legacy"].String(), nil
+	case line == "systemctl is-active NetworkManager.service systemd-networkd.service":
+		if b.noNM || b.noDBus {
+			return "inactive\ninactive\n", errors.New("exit status 3")
+		}
+		return "active\ninactive\n", errors.New("exit status 3")
+	case strings.HasPrefix(line, "systemctl list-units ") && strings.HasSuffix(line, " hostapd@*.service"):
+		return b.hostapds, nil
+	case strings.HasPrefix(line, "systemctl list-units "):
+		return "", nil
+	case strings.HasPrefix(line, "stat -c %a "):
+		return "755\n", nil
 	case strings.HasPrefix(line, "systemctl is-active "):
 		return b.active, errors.New("exit status 3")
 	case line == "systemctl is-system-running":

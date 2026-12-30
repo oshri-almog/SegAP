@@ -1,5 +1,0 @@
-#!/bin/sh
-# SegAP's repaired Wi-Fi driver belongs to one build of the kernel: away with it when that kernel is replaced or removed.
-# At the next start it is built again (segap-rtw88-sdio.service).
-[ -x /usr/sbin/segap-rtw88-sdio ] && [ -n "${1:-}" ] && /usr/sbin/segap-rtw88-sdio kernel-changed "$1"
-exit 0

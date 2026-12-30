@@ -10,12 +10,15 @@
 #
 #   heat.sh            watches until it is stopped
 #   heat.sh restore    gives the speed back after a crash; systemd calls it whenever the service has ended
+# shellcheck disable=SC1007,SC2015,SC2017,SC2086,SC2154 # variables set by eval, whole MHz
 set -u
 R=${SEGAP_HEAT_ROOT:-} # for the tests: a made-up /sys, /proc and /run
 THERMAL=$R/sys/class/thermal
 CPUFREQ=$R/sys/devices/system/cpu/cpufreq
 RUN=$R/run/segap-heat
 NOT_NEEDED=3
+# There while a service of that name runs. Two programs on one speed limit would take each other's for the user's.
+GUARD=$R/sys/fs/cgroup/system.slice/heat-guard.service
 
 value() { v=; read -r v 2>/dev/null <"$1" && [ -n "$v" ]; }
 number() { value "$1" && case $v in *[!0-9]*) false ;; esac; }
@@ -118,7 +121,7 @@ recall() {
 # second at most; what it is then is in v.
 settled() {
 	tries=0
-	until number "$1" && [ "$v" "$2" "$3" ]; do
+	until number "$1" && test "$v" "$2" "$3"; do
 		[ $tries -lt 10 ] || return 1
 		tries=$((tries + 1))
 		sleep 0.05
@@ -200,6 +203,10 @@ if [ "${1:-}" = restore ]; then
 	exit 0
 fi
 
+by_guard() {
+	leave not-needed service "Not needed: the service heat-guard does it. To use SegAP's instead: sudo systemctl disable --now heat-guard && sudo systemctl restart segap-heat"
+}
+[ ! -d "$GUARD" ] || by_guard
 [ -d "$R/proc/device-tree" ] || leave not-needed firmware "Not needed: this isn't a board with a device tree. Its firmware watches the temperature."
 # On a Raspberry Pi the firmware slows the processor down, and the kernel's list of cooling devices doesn't show it.
 case $(tr '\0' ' ' 2>/dev/null <"$R/proc/device-tree/compatible") in
@@ -296,6 +303,7 @@ while :; do
 	old=$level
 	level=$new
 	if [ "$old" = 0 ] && [ "$new" != 0 ]; then
+		[ ! -d "$GUARD" ] || by_guard
 		for p in $policies; do
 			! kernel_cools "$p" || leave not-needed kernel "Not needed any more: the kernel slows the processor down when it gets hot."
 		done

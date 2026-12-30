@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/host"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
@@ -20,7 +21,7 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 const goldenDir = "../../../testdata/golden-linux"
 
 // The cases of package compile, on a pretended device: the files must arrive as compile made them, and commands.sh is
-// everything segapd changes on a device where SegAP isn't set up yet.
+// everything segapd changes on a device where SegAP isn't set up yet, but for systemd's settings (host.SystemdOn).
 func TestGoldenCommands(t *testing.T) {
 	for _, name := range []string{"vlan", "two-radios", "single", "access-policy", "home-closed", "no-adapter", "no-uplink", "suspended",
 		"one-radio-both-bands-own-2g", "vlan-2g-special-chars"} {
@@ -66,6 +67,9 @@ func TestGoldenCommands(t *testing.T) {
 			}
 			p.f.Files["/etc/segap/platform.json"] = []byte(golden("platform.json"))
 			p.daemon().c.Init()
+			if err := host.SystemdOn(p); err != nil {
+				t.Fatal(err)
+			}
 			p.f.Calls = nil
 			p.mustApply(json.RawMessage(golden("config.json")), "")
 

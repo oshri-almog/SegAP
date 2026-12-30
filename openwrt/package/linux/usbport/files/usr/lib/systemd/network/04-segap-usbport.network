@@ -1,0 +1,8 @@
+# SegAP alone runs the interface of the board's USB port: systemd-networkd leaves it as it is, also when another file
+# matches every network card.
+[Match]
+Name=usbotg*
+
+[Link]
+Unmanaged=yes
+RequiredForOnline=no
