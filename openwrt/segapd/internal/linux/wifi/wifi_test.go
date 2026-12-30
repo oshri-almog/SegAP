@@ -3,6 +3,7 @@ package wifi
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -477,6 +478,28 @@ func TestPorts(t *testing.T) {
 	w.file(hairpin, "1")
 	h.join(devA, 1, pwA)
 	eventually(t, "the port is put right after the event", func() bool { return w.get(hairpin) == "0" })
+
+	// A port as the kernel makes it, in its bridge and with the settings its network wants already.
+	ipv6 := "/proc/sys/net/ipv6/conf/segap-5g-v1/disable_ipv6"
+	w.file(ipv6, "0")
+	before := w.called("ip link set dev segap-5g-v1 master")
+	w.run(12)
+	if w.get(ipv6) != "1" {
+		t.Error("the port keeps its IPv6 address")
+	}
+	if n := w.called("ip link set dev segap-5g-v1 master") - before; n != 1 {
+		t.Errorf("put right %d times", n)
+	}
+	// A kernel without IPv6.
+	w.mu.Lock()
+	delete(w.f.Files, ipv6)
+	w.f.Fail["echo 1 > "+ipv6] = &os.PathError{Op: "open", Path: ipv6, Err: os.ErrNotExist}
+	w.mu.Unlock()
+	before = w.called("ip link set dev segap-5g-v1 master")
+	w.run(12)
+	if n := w.called("ip link set dev segap-5g-v1 master") - before; n != 0 {
+		t.Errorf("without IPv6 put right %d times", n)
+	}
 
 	set := func(link string) {
 		w.mu.Lock()
