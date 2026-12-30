@@ -14,11 +14,12 @@ yes_ "a device joins" join c1 first-password
 
 echo "== dnsmasq"
 for u in dhcp dns; do
-	kill -9 "$(systemctl show -P MainPID segap-dnsmasq@$u)"
-	yes_ "segap-dnsmasq@$u is started again" until_ 30 systemctl is-active segap-dnsmasq@$u
+	old=$(systemctl show -P MainPID segap-dnsmasq@$u)
+	kill -9 "$old"
+	yes_ "segap-dnsmasq@$u is started again" until_ 30 sh -c "p=\$(systemctl show -P MainPID segap-dnsmasq@$u); [ \$p != 0 ] && [ \$p != $old ]"
 done
 yes_ "a device gets an address" dhcp c1
-is "and names" "$(in_ c1 dig +short +time=2 +tries=1 @10.99.1.1 internet.test)" 198.51.100.10
+is "and names" "$(sleep 1; in_ c1 dig +short +time=2 +tries=1 @10.99.1.1 internet.test)" 198.51.100.10
 
 echo "== a bridge is deleted"
 ip link del br-sg-g1
