@@ -1,7 +1,7 @@
 #!/bin/bash
 # An access point that is up but moves no data (PI-DESIGN 6.1): SegAP notices by its devices and starts it again, and only then.
 # The fault is made at the device: its own firewall drops everything but the handshake, so the frames go over the air.
-# limit: 700
+# limit: 900
 . /lab/guest/lib.sh
 
 until_ 20 online || fail "the Pi has no connection"
@@ -22,6 +22,13 @@ deaf() {
 well() { in_ "$1" nft delete table netdev bad; }
 # anew: SegAP stops and starts. (After a second crash of hostapd in a row the next start would wait.)
 anew() { ctl stop > /dev/null && ctl start > /dev/null && until_ 20 ap_up 2g; }
+# faulty on|off: segapd takes the adapters for ones whose driver is known to start badly: only then the silence of one device counts.
+faulty() {
+	local n d=/run/lab/usb-bad
+	if [ "$1" = off ]; then umount /sys/bus/usb/devices; return; fi
+	for n in 1 2; do mkdir -p "$d/1-$n:1.0"; ln -sfn /sys/bus/usb/drivers/rtl8192cu "$d/1-$n:1.0/driver"; done
+	mount --bind $d /sys/bus/usb/devices
+}
 # asking <device>: it asks for an address until it has one.
 asking() { until_ 120 dhcp "$1" & }
 
@@ -55,6 +62,7 @@ note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1
 
 echo "== nothing gets through, either way"
 leave c1
+faulty on
 yes_ "a good start" anew; was=$(ap)
 yes_ "c1 joins" join c1 first-password
 deaf c1 both
@@ -67,6 +75,20 @@ yes_ "SegAP starts it again" until_ 90 again
 note "after $(($(date +%s) - at)) s"
 well c1
 yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+faulty off
+
+echo "== two sensors that join and then sleep, with another adapter"
+leave c1
+yes_ "a good start" anew; was=$(ap)
+yes_ "one joins" join c1 first-password
+deaf c1 both
+yes_ "and another" join c2 second-password
+deaf c2 both
+yes_ "they are watched" watching
+sleep 115
+is "the access point is left alone" "$(ap)" "$was"
+leave c2
+well c1
 
 echo "== one device with a fault of its own beside a good one"
 leave c1

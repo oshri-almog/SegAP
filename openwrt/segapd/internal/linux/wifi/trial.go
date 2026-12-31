@@ -28,10 +28,11 @@ import (
 //
 //   - a device asks for an address again and again, and SegAP's answers don't reach it;
 //   - a device has an address and is heard, but answers no question;
-//   - a device has an address, and nothing at all is heard of it, neither an answer nor any other frame;
-//   - the same with a device that answered at first (a sleeping phone can look like that, if it is a poor one), or with one that is
-//     here for the first time, so that it has no address and nothing can be asked (a device with a fixed address that says
-//     nothing for a while looks like that). So these count only with a driver known to start badly, or with two such devices.
+//   - nothing at all is heard of a device, neither an answer nor any other frame, since it joined or soon after.
+//
+// The last one says little: a sensor that joins, sends its value and switches its radio off without a goodbye looks the same, and hostapd
+// goes on listing it for minutes. So it counts with a driver known to start badly. With any other it takes two devices that never
+// answered at all: an adapter that tells the truth about acknowledgements has the cure of a deaf radio (hearing.go).
 //
 // Who doesn't count: a device with a weak signal, one that was there before the trial, one without the right password (it
 // isn't authorized), one that has joined SegAP's other access point since. While any device answers, nothing is done.
@@ -378,7 +379,7 @@ func (t *trial) proven(l *Limits, now time.Time) bool {
 
 // verdict is why the start is taken for a bad one ("": it isn't, or nobody can tell). weak: the driver is known for it.
 func (t *trial) verdict(l *Limits, now time.Time, weak bool) string {
-	why, gone, mute := "", 0, 0
+	why, silent := "", 0 // silent: devices that nothing was ever heard of
 	for mac, w := range t.who {
 		if !w.answered.IsZero() && now.Sub(w.answered) <= l.TryFresh {
 			return "" // the access point works for this one
@@ -399,7 +400,7 @@ func (t *trial) verdict(l *Limits, now time.Time, weak bool) string {
 				from = w.heard
 			}
 			if quiet := w.silent + now.Sub(from); w.nothingHeard(l) && now.Sub(w.since) > l.Sample+sameVisit && quiet >= l.TryNoneFor {
-				if mute++; weak || mute >= 2 {
+				if silent++; weak || silent >= 2 {
 					why = fmt.Sprintf("%s connected, and then nothing was heard of it for %d seconds", mac, int(quiet.Seconds()))
 				}
 			}
@@ -419,11 +420,11 @@ func (t *trial) verdict(l *Limits, now time.Time, weak bool) string {
 		case first && heard && sure && w.asked >= l.TryHalf && now.Sub(w.firstAsk) >= l.TryHalfFor:
 			why = fmt.Sprintf("%s is heard, but answered none of %d questions", mac, w.asked)
 		case first && w.asked >= l.TryNone && quiet >= l.TryNoneFor:
-			why = fmt.Sprintf("nothing was heard of %s for %d seconds, and it answered none of %d questions", mac, int(quiet.Seconds()), w.asked)
-		case !first && w.asked >= l.TryGone && quiet >= l.TryGoneFor:
-			if gone++; weak || gone >= 2 {
-				why = fmt.Sprintf("nothing more was heard of %s for %d seconds, and it answered none of %d questions", mac, int(quiet.Seconds()), w.asked)
+			if silent++; weak || silent >= 2 {
+				why = fmt.Sprintf("nothing was heard of %s for %d seconds, and it answered none of %d questions", mac, int(quiet.Seconds()), w.asked)
 			}
+		case !first && weak && w.asked >= l.TryGone && quiet >= l.TryGoneFor:
+			why = fmt.Sprintf("nothing more was heard of %s for %d seconds, and it answered none of %d questions", mac, int(quiet.Seconds()), w.asked)
 		}
 	}
 	return why

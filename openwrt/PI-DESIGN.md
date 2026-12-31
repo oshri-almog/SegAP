@@ -471,10 +471,12 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   device that still answers 20 seconds after it joined ends the trial for good.** From then on nothing is asked, watched or concluded: a device
   that sleeps, leaves or breaks is no reason to start anything.
 - Until then the access point is started again when a device (a) was sent an address by DHCP three times over 10 seconds without taking it, (b) got its
-  address, is heard, and answered none of 6 questions in 18 seconds, (c) has a lease and nothing at all was heard of it for 45 seconds and 12 questions, or
+  address, is heard, and answered none of 6 questions in 18 seconds, (c) has a lease and nothing at all was heard of it for 45 seconds and 12 questions,
   (d) the same for 90 seconds and 25 questions after it had answered at first, or (e) connected for the first time, so that no address is known to ask for, and
-  was silent for 45 seconds, also spread over several visits. A sleeping phone without the usual ARP answers of its Wi-Fi chip could look like (d), a
-  very quiet device with a fixed address like (e), so these count only with `rtl8192cu`, or with two such devices.
+  was silent for 45 seconds, also spread over several visits.
+- **Silence says little.** A sensor that joins, sends its value and switches its radio off looks like (c) or (d), and hostapd lists it for five minutes more. So
+  (c), (d) and (e) count with `rtl8192cu`. With other drivers (d) never counts, and (c) and (e) take two such devices. The cure of a deaf radio (§17.2)
+  covers those drivers, because they tell the truth about acknowledgements, or it doesn't rely on them (`rtw88`, below).
 - Doesn't count: a signal below -70 dBm, a device that was there before the trial (segapd was started again), one that isn't authorized (a wrong password), one
   that has joined SegAP's other access point since (phones change the band without a goodbye, and hostapd lists them for minutes), one that asks by DHCP
   and gets no offer, and everybody while any device answers. When a network gets another subnet during the trial, its devices are judged anew.
@@ -483,7 +485,7 @@ What is true: the frames and bytes *received*, and an answer that only the devic
 - In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
   after 53 seconds when nothing got through either way.
 - **What it can't see:** a radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
-  above), and (d) with one device on another driver.
+  above), and a single silent device on another driver, until that cure acts.
 
 `rtw88` reports data frames as acknowledged too, without knowing it [S: rtw88/usb.c, "always ACK for others"], but waits for the chip's report on hostapd's
 polls. The cure of a deaf radio therefore goes by received bytes and poll answers there, not by the inactive time.

@@ -264,7 +264,7 @@ func TestABadStart(t *testing.T) {
 	}{
 		{"offers don't arrive", airDev{client: true}, always, first, false, false, 25},
 		{"the answer to its old address doesn't arrive", airDev{renews: true}, always, first, false, false, 35},
-		{"nothing is heard of a device that was here before", airDev{ip: "10.99.1.50"}, first, first, true, false, 60},
+		{"nothing is heard of a device that was here before", airDev{ip: "10.99.1.50"}, first, first, true, true, 60},
 		{"nothing is heard of a device that is here for the first time", airDev{client: true}, first, first, false, true, 75},
 		{"everything stops after some seconds", airDev{renews: true}, nil, nil, false, true, 115},
 	} {
@@ -346,12 +346,13 @@ func TestNoReasonToStartAgain(t *testing.T) {
 	}
 }
 
-// Two devices that fall silent at once are a sign with any driver, one only with a driver known for it.
+// Devices that answered at first and then fall silent are a sign only with a driver known for it. With any other they are taken for
+// sensors that sleep most of the time.
 func TestDevicesThatFallSilent(t *testing.T) {
 	for _, c := range []struct {
 		devs, starts int
 		weak         bool
-	}{{1, 1, false}, {1, 2, true}, {2, 2, false}} {
+	}{{1, 1, false}, {1, 2, true}, {2, 1, false}} {
 		x := newAir(t)
 		if c.weak {
 			x.weak()
@@ -363,6 +364,32 @@ func TestDevicesThatFallSilent(t *testing.T) {
 		if x.w.starts() != c.starts {
 			t.Errorf("%+v: %d starts", c, x.w.starts())
 		}
+	}
+}
+
+// Sensors join, send something and switch their radio off without a goodbye, some so quickly that no question reaches them. An access point
+// that has nobody else is left alone.
+func TestSensorsThatSleep(t *testing.T) {
+	x := newAir(t)
+	x.w.file(platform.LeaseFile, "1798000000 "+devA+" 10.99.1.50 sensor *\n")
+	x.start(&airDev{mac: devA, vlan: 1, ip: "10.99.1.50", mute: true}, &airDev{mac: devB, vlan: 2, client: true, sleeps: 6},
+		&airDev{mac: devC, vlan: 2, renews: true, sleeps: 6})
+	x.run(280)
+	if x.w.starts() != 1 || x.note() != "" {
+		t.Errorf("%d starts, note %q", x.w.starts(), x.note())
+	}
+}
+
+// The same silence with two devices that never answered: a bad start, whatever the driver is.
+func TestTwoOldDevicesThatAreNotHeard(t *testing.T) {
+	x := newAir(t)
+	fine := func(n int) bool { return n > 1 }
+	x.up, x.down = fine, fine
+	x.w.file(platform.LeaseFile, "1798000000 "+devA+" 10.99.1.50 phone *\n1798000000 "+devB+" 10.99.2.51 phone *\n")
+	x.start(&airDev{mac: devA, vlan: 1, ip: "10.99.1.50"}, &airDev{mac: devB, vlan: 2, ip: "10.99.2.51"})
+	x.run(80)
+	if x.w.starts() != 2 {
+		t.Errorf("%d starts", x.w.starts())
 	}
 }
 

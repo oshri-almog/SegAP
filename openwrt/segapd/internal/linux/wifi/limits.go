@@ -56,7 +56,7 @@ type Limits struct {
 	TryGiving  time.Duration // over so long
 	TryHalf    int           // so many questions without an answer to a device that is heard,
 	TryHalfFor time.Duration // for so long
-	TryNone    int           // the same for one that isn't heard at all,
+	TryNone    int           // the same for one that isn't heard at all (this and the next only as trial.go says),
 	TryNoneFor time.Duration
 	TryGone    int // and for one that isn't heard any more
 	TryGoneFor time.Duration
