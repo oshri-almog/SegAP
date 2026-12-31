@@ -92,4 +92,15 @@ well c2
 yes_ "it works by itself: the device gets an address" until_ 60 sh -c 'ip netns exec c2 ping -c 1 -W 1 10.99.2.1'
 yes_ "and the warning goes" until_ 60 sh -c '! segapd ctl status | grep -q "no data"'
 is "without another start" "$(ap)" "$was"
+leave c2
+
+echo "== a network gets another subnet while its access point is still watched"
+yes_ "a start" anew; was=$(ap)
+yes_ "it is watched" until_ 15 watching
+yes_ "network 1 gets other addresses" change "$(config '{}' "$(network 1 first-password '{"gateway": "10.98.1.1", "dhcpStart": "10.98.1.100", "dhcpEnd": "10.98.1.199", "dns1": "10.98.1.1"}')" "$(network 2 second-password)")"
+is "its access point goes on" "$(ap)" "$was"
+yes_ "a device joins" join c1 first-password
+is "and gets one of them" "$(addr c1 | cut -d. -f1-3)" 10.98.1
+yes_ "its answers count: soon nothing is watched any more" until_ 45 eval '! watching'
+is "the access point was left alone" "$(ap)" "$was"
 end

@@ -12,7 +12,10 @@ import (
 )
 
 // portTap is a tap on real interfaces: a packet socket for each port.
-type portTap struct{ ports []tapPort }
+type portTap struct {
+	ports []tapPort
+	plan  []render.Port
+}
 
 type tapPort struct {
 	name    string
@@ -45,32 +48,43 @@ var tapFilter = func() []syscall.SockFilter {
 }()
 
 func openTap(ports []render.Port) (tap, map[string]side, error) {
-	t, sides := &portTap{}, map[string]side{}
+	t := &portTap{plan: ports}
+	sides, err := t.sides()
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, p := range ports {
-		fd, idx, s, err := openPort(p)
+		fd, idx, err := openPort(p.Name)
 		if err != nil {
 			t.close()
 			return nil, nil, fmt.Errorf("%s: %w", p.Name, err)
 		}
 		t.ports = append(t.ports, tapPort{p.Name, fd, idx})
-		sides[p.Name] = s
 	}
 	return t, sides, nil
 }
 
-func openPort(p render.Port) (fd, idx int, s side, err error) {
-	port, err := net.InterfaceByName(p.Name)
-	if err != nil {
-		return 0, 0, s, err
+func (t *portTap) sides() (map[string]side, error) {
+	out := map[string]side{}
+	for _, p := range t.plan {
+		s, err := sideOf(p.Bridge)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.Name, err)
+		}
+		out[p.Name] = s
 	}
-	bridge, err := net.InterfaceByName(p.Bridge)
+	return out, nil
+}
+
+func sideOf(name string) (s side, err error) {
+	bridge, err := net.InterfaceByName(name)
 	if err != nil {
-		return 0, 0, s, err
+		return s, err
 	}
 	copy(s.mac[:], bridge.HardwareAddr)
 	addrs, err := bridge.Addrs()
 	if err != nil {
-		return 0, 0, s, err
+		return s, err
 	}
 	for _, a := range addrs {
 		if n, err := netip.ParsePrefix(a.String()); err == nil && n.Addr().Is4() {
@@ -79,12 +93,20 @@ func openPort(p render.Port) (fd, idx int, s side, err error) {
 		}
 	}
 	if !s.net.IsValid() {
-		return 0, 0, s, errors.New(p.Bridge + " has no address")
+		return s, errors.New(name + " has no address")
+	}
+	return s, nil
+}
+
+func openPort(name string) (fd, idx int, err error) {
+	port, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, 0, err
 	}
 	// With protocol 0 nothing arrives until the filter is there and the socket is bound to the port.
 	fd, err = syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
 	if err != nil {
-		return 0, 0, s, err
+		return 0, 0, err
 	}
 	if err = syscall.AttachLsf(fd, tapFilter); err == nil {
 		err = syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: network16(etherAll), Ifindex: port.Index})
@@ -92,7 +114,7 @@ func openPort(p render.Port) (fd, idx int, s side, err error) {
 	if err != nil {
 		_ = syscall.Close(fd)
 	}
-	return fd, port.Index, s, err
+	return fd, port.Index, err
 }
 
 func network16(v uint16) uint16 {

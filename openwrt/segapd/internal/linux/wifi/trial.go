@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"strings"
@@ -28,16 +29,17 @@ import (
 //   - a device asks for an address again and again, and SegAP's answers don't reach it;
 //   - a device has an address and is heard, but answers no question;
 //   - a device has an address, and nothing at all is heard of it, neither an answer nor any other frame;
-//   - the same with a device that answered at first. A sleeping phone can look like that, if it is a poor one. So this counts only
-//     with a driver known to start badly, or with two such devices.
+//   - the same with a device that answered at first (a sleeping phone can look like that, if it is a poor one), or with one that is
+//     here for the first time, so that it has no address and nothing can be asked (a device with a fixed address that says
+//     nothing for a while looks like that). So these count only with a driver known to start badly, or with two such devices.
 //
 // Who doesn't count: a device with a weak signal, one that was there before the trial, one without the right password (it
-// isn't authorized), one whose address isn't known (a fixed one that it never used, a network without DHCP). While any
-// device answers, nothing is done.
+// isn't authorized), one that has joined SegAP's other access point since. While any device answers, nothing is done.
 
 // tap sees the ARP and DHCP frames on the access point's ports, and sends some.
 type tap interface {
 	next() (f tapFrame, ok bool) // never waits
+	sides() (map[string]side, error)
 	send(port string, frame []byte) error
 	close()
 }
@@ -66,6 +68,8 @@ type witness struct {
 	signal int       // 0: not known
 	bytes  int64     // received from it
 	heard  time.Time
+	seen   time.Time     // the last sample it was in
+	silent time.Duration // how long nothing was heard of it in earlier visits, one after the other
 
 	asked               int // questions since the last answer
 	firstAsk, lastAsk   time.Time
@@ -80,6 +84,7 @@ type trial struct {
 	begun time.Time
 	tap   tap
 	sides map[string]side
+	sided time.Time // sides were looked at
 	who   map[string]*witness
 	said  bool   // the note says that the next start has to wait
 	bad   string // openTap's last error
@@ -119,6 +124,14 @@ func (m *Manager) tryStep(a *ap, now time.Time) bool {
 			}
 			return false
 		}
+		t.sided = now
+	}
+	if now.Sub(t.sided) >= m.Limits.Sample {
+		// A network can get another subnet while its access point goes on. What was asked and answered in the old one says nothing.
+		if s, err := t.tap.sides(); err == nil && !maps.Equal(s, t.sides) {
+			t.sides, t.who = s, map[string]*witness{}
+		}
+		t.sided = now
 	}
 	for i := 0; i < 1000; i++ {
 		f, ok := t.tap.next()
@@ -194,8 +207,9 @@ func (m *Manager) dudPause(n int) time.Duration {
 	return min(m.Limits.FirstWait<<min(n-m.Limits.InARow, 10), m.Limits.TryMax)
 }
 
-// sample takes hostapd's list of devices.
-func (t *trial) sample(ifname string, list []station, now time.Time, leases func(mac string) netip.Addr) {
+// sample takes hostapd's list of devices. elsewhere: this one has joined another of SegAP's access points since. Phones change the
+// band without a goodbye, and hostapd goes on listing them for minutes.
+func (t *trial) sample(l *Limits, ifname string, list []station, now time.Time, leases func(mac string) []netip.Addr, elsewhere func(mac string) bool) {
 	if !t.on {
 		return
 	}
@@ -203,19 +217,24 @@ func (t *trial) sample(ifname string, list []station, now time.Time, leases func
 		w.there = false
 	}
 	for _, s := range list {
-		if !s.Authorized || s.ConnectedSec < 0 || s.cut {
+		if !s.Authorized || s.ConnectedSec < 0 || s.cut || elsewhere(s.MAC) {
 			continue
 		}
 		w := t.witness(s.MAC)
 		since := now.Add(-time.Duration(s.ConnectedSec) * time.Second)
 		if w.since.IsZero() || since.After(w.since.Add(sameVisit)) { // a new visit
+			if w.nothingHeard(l) { // a phone that gets no address leaves after 20 or 30 seconds, and tries it again
+				w.silent += w.seen.Sub(w.since)
+			} else {
+				w.silent = 0
+			}
 			w.since, w.asked, w.bytes, w.alien = since, 0, 0, false
 			w.old = since.Before(t.begun.Add(-sameVisit))
 			if w.sure.Before(since.Add(-sameVisit)) {
 				w.ip = netip.Addr{}
 			}
 		}
-		w.there, w.signal = true, 0
+		w.there, w.seen, w.signal = true, now, 0
 		if s.Signal != nil {
 			w.signal = *s.Signal
 		}
@@ -229,8 +248,10 @@ func (t *trial) sample(ifname string, list []station, now time.Time, leases func
 			w.port = fmt.Sprintf("%s-v%d", ifname, s.VlanID)
 		}
 		if !w.ip.IsValid() { // not sure: it may use another one now
-			if ip := leases(s.MAC); t.inside(w.port, ip) {
-				w.ip = ip
+			for _, ip := range leases(s.MAC) {
+				if t.inside(w.port, ip) {
+					w.ip = ip
+				}
 			}
 		}
 	}
@@ -254,6 +275,11 @@ func (t *trial) witness(mac string) *witness {
 func (t *trial) inside(port string, ip netip.Addr) bool {
 	s, ok := t.sides[port]
 	return ok && ip.IsValid() && s.net.Contains(ip) && ip != s.net.Addr()
+}
+
+// nothingHeard: neither in this visit, but for its first moments. (What was received is looked at every few seconds.)
+func (w *witness) nothingHeard(l *Limits) bool {
+	return !w.since.IsZero() && !w.heard.After(w.since.Add(l.Sample+sameVisit))
 }
 
 func (w *witness) answer(now time.Time) { w.answered, w.asked, w.given = now, 0, 0 }
@@ -352,7 +378,7 @@ func (t *trial) proven(l *Limits, now time.Time) bool {
 
 // verdict is why the start is taken for a bad one ("": it isn't, or nobody can tell). weak: the driver is known for it.
 func (t *trial) verdict(l *Limits, now time.Time, weak bool) string {
-	why, gone := "", 0
+	why, gone, mute := "", 0, 0
 	for mac, w := range t.who {
 		if !w.answered.IsZero() && now.Sub(w.answered) <= l.TryFresh {
 			return "" // the access point works for this one
@@ -364,7 +390,22 @@ func (t *trial) verdict(l *Limits, now time.Time, weak bool) string {
 			why = fmt.Sprintf("%s was sent an address %d times and didn't get it", mac, w.given)
 			continue
 		}
-		if !w.there || w.asked == 0 || w.alien {
+		if !w.there || w.alien {
+			continue
+		}
+		if !w.ip.IsValid() {
+			from := w.since
+			if w.heard.After(from) {
+				from = w.heard
+			}
+			if quiet := w.silent + now.Sub(from); w.nothingHeard(l) && now.Sub(w.since) > l.Sample+sameVisit && quiet >= l.TryNoneFor {
+				if mute++; weak || mute >= 2 {
+					why = fmt.Sprintf("%s connected, and then nothing was heard of it for %d seconds", mac, int(quiet.Seconds()))
+				}
+			}
+			continue
+		}
+		if w.asked == 0 {
 			continue
 		}
 		// What was received from it is looked at every few seconds, so it may have come before the question.
@@ -388,21 +429,23 @@ func (t *trial) verdict(l *Limits, now time.Time, weak bool) string {
 	return why
 }
 
-// leaseOf finds a device's address in dnsmasq's file: "<until> <MAC> <address> <name> <id>" in each line.
-func (m *Manager) leaseOf() func(mac string) netip.Addr {
+// leasesOf finds a device's addresses in dnsmasq's file: "<until> <MAC> <address> <name> <id>" in each line. It can have
+// some in several networks.
+func (m *Manager) leasesOf() func(mac string) []netip.Addr {
 	text := ""
 	read := false
-	return func(mac string) netip.Addr {
+	return func(mac string) (out []netip.Addr) {
 		if !read {
 			read, text = true, m.read(platform.LeaseFile)
 		}
 		for _, l := range strings.Split(text, "\n") {
 			if f := strings.Fields(l); len(f) >= 3 && strings.EqualFold(f[1], mac) {
-				ip, _ := netip.ParseAddr(f[2])
-				return ip
+				if ip, err := netip.ParseAddr(f[2]); err == nil {
+					out = append(out, ip)
+				}
 			}
 		}
-		return netip.Addr{}
+		return out
 	}
 }
 

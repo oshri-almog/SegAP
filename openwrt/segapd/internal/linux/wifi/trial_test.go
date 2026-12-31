@@ -26,6 +26,7 @@ type air struct {
 
 	noServer bool // no DHCP server answers
 	broken   error
+	moved    int // networks: the third number of their addresses, from the second look on
 	in       []tapFrame
 	open     int
 	asks     int
@@ -58,6 +59,14 @@ func newAir(t *testing.T) *air {
 	x := &air{t: t, w: w, up: always, down: always}
 	w.m.tap = x.tap
 	return x
+}
+
+func (x *air) sides() (map[string]side, error) {
+	out := map[string]side{}
+	for _, v := range []int{1, 2} {
+		out["segap-5g-v"+strconv.Itoa(v)] = gatewayOf(v + x.moved)
+	}
+	return out, nil
 }
 
 func gatewayOf(vlan int) side {
@@ -162,7 +171,7 @@ func (x *air) second() {
 		return
 	}
 	for i, d := range x.devs {
-		gw := gatewayOf(d.vlan)
+		gw := gatewayOf(d.vlan + x.moved)
 		server := gw.net.Addr().String()
 		if d.sta == nil {
 			d.joined, d.renewed = w.now(), false
@@ -172,7 +181,7 @@ func (x *air) second() {
 		if d.loner || x.idle(d) || (int(w.now().Sub(d.joined).Seconds())-1)%3 != 0 {
 			continue
 		}
-		own := "10.99." + strconv.Itoa(d.vlan) + "." + strconv.Itoa(50+i)
+		own := "10.99." + strconv.Itoa(d.vlan+x.moved) + "." + strconv.Itoa(50+i)
 		reply := func(kind byte) bool { // the server's
 			if x.noServer {
 				return false
@@ -256,6 +265,7 @@ func TestABadStart(t *testing.T) {
 		{"offers don't arrive", airDev{client: true}, always, first, false, false, 25},
 		{"the answer to its old address doesn't arrive", airDev{renews: true}, always, first, false, false, 35},
 		{"nothing is heard of a device that was here before", airDev{ip: "10.99.1.50"}, first, first, true, false, 60},
+		{"nothing is heard of a device that is here for the first time", airDev{client: true}, first, first, false, true, 75},
 		{"everything stops after some seconds", airDev{renews: true}, nil, nil, false, true, 115},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -307,6 +317,7 @@ func TestNoReasonToStartAgain(t *testing.T) {
 	}{
 		{"nobody comes", nil, "", nil},
 		{"a phone that sleeps soon after it joined", []*airDev{{mac: devB, vlan: 1, renews: true, sleeps: 10}}, "", nil},
+		{"one that is here for the first time, and says nothing", []*airDev{{mac: devB, vlan: 1, mute: true}}, "", nil},
 		{"a device with a fixed address", []*airDev{{mac: devB, vlan: 1, ip: "10.99.1.7"}}, "", nil},
 		{"a fixed address, and says nothing of it", []*airDev{{mac: devB, vlan: 1, ip: "10.99.1.7", mute: true}}, "", nil},
 		{"a fixed address, and an old lease", []*airDev{{mac: devB, vlan: 1, ip: "10.99.1.7"}}, "10.99.1.99", nil},
@@ -352,6 +363,84 @@ func TestDevicesThatFallSilent(t *testing.T) {
 		if x.w.starts() != c.starts {
 			t.Errorf("%+v: %d starts", c, x.w.starts())
 		}
+	}
+}
+
+// Nobody was here before, so there is no address to ask for: then two devices are needed, or a driver known for it. A phone doesn't
+// wait so long: it leaves, and tries it again.
+func TestNewDevicesThatAreNotHeard(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		devs, starts int
+		weak, leaves bool
+	}{{"one", 1, 1, false, false}, {"two", 2, 2, false, false}, {"one that comes and goes", 1, 2, true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newAir(t)
+			if c.weak {
+				x.weak()
+			}
+			fine := func(n int) bool { return n > 1 }
+			x.up, x.down = fine, fine
+			x.start([]*airDev{{mac: devA, vlan: 1, client: true}, {mac: devB, vlan: 2, client: true}}[:c.devs]...)
+			for i := 0; i < 90; i++ {
+				x.run(1)
+				if d := x.devs[0]; c.leaves && x.w.starts() == 1 && d.sta != nil && x.w.now().Sub(d.joined) >= 25*time.Second {
+					x.h.leave(d.mac)
+					d.sta = nil
+				}
+			}
+			if x.w.starts() != c.starts {
+				t.Errorf("%d starts", x.w.starts())
+			}
+		})
+	}
+}
+
+// A phone joins, and changes to the other access point at once, without a goodbye: hostapd still lists it here.
+func TestAPhoneThatMovesToTheOtherBand(t *testing.T) {
+	x := newAir(t)
+	x.weak()
+	x.w.file(platform.LeaseFile, "1798000000 "+devA+" 10.99.1.50 phone *\n")
+	x.start(&airDev{mac: devA, vlan: 1, ip: "10.99.1.50", mute: true})
+	x.run(12)
+	if x.devs[0].sta == nil {
+		t.Fatal("it didn't join")
+	}
+	eventually(t, "its joining is noted", func() bool { return !x.w.m.joinedElsewhere(devA, "segap-5g") && x.w.m.visitOf(devA) })
+	x.w.m.visited(devA, "segap-2g", "br-sg-g1", x.w.now(), true)
+	x.run(200)
+	if x.w.starts() != 1 || x.note() != "" {
+		t.Errorf("%d starts, note %q", x.w.starts(), x.note())
+	}
+}
+
+func (m *Manager) visitOf(mac string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.visits[mac] != nil
+}
+
+// While nobody is there, a network gets another subnet: its access point goes on, and the trial with it.
+func TestAnotherSubnetDuringTheTrial(t *testing.T) {
+	x := newAir(t).start()
+	x.run(20)
+	x.moved = 4
+	x.run(6)
+	x.devs = []*airDev{{mac: devA, vlan: 1, client: true}}
+	x.run(40)
+	if x.w.starts() != 1 || x.open != 0 || x.asks == 0 {
+		t.Errorf("%d starts, %d open, %d questions", x.w.starts(), x.open, x.asks)
+	}
+}
+
+// Leases of two networks: the one of the network it is in counts.
+func TestSeveralLeases(t *testing.T) {
+	x := newAir(t)
+	x.w.file(platform.LeaseFile, "1798000000 "+devA+" 10.99.2.50 phone *\n1798000000 "+devA+" 10.99.1.50 phone 01:02\n")
+	x.start(&airDev{mac: devA, vlan: 1, ip: "10.99.1.50"})
+	x.run(40)
+	if x.asks == 0 || x.open != 0 {
+		t.Errorf("%d questions, %d open", x.asks, x.open)
 	}
 }
 

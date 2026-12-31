@@ -472,10 +472,12 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   that sleeps, leaves or breaks is no reason to start anything.
 - Until then the access point is started again when a device (a) was sent an address by DHCP three times over 10 seconds without taking it, (b) got its
   address, is heard, and answered none of 6 questions in 18 seconds, (c) has a lease and nothing at all was heard of it for 45 seconds and 12 questions, or
-  (d) the same for 90 seconds and 25 questions after it had answered at first. A sleeping phone without the usual ARP answers of its Wi-Fi chip could
-  look like (d), so that counts only with `rtl8192cu`, or with two such devices.
+  (d) the same for 90 seconds and 25 questions after it had answered at first, or (e) connected for the first time, so that no address is known to ask for, and
+  was silent for 45 seconds, also spread over several visits. A sleeping phone without the usual ARP answers of its Wi-Fi chip could look like (d), a
+  very quiet device with a fixed address like (e), so these count only with `rtl8192cu`, or with two such devices.
 - Doesn't count: a signal below -70 dBm, a device that was there before the trial (segapd was started again), one that isn't authorized (a wrong password), one
-  without a known address of this network (fixed and silent, or no DHCP), and everybody while any device answers.
+  that has joined SegAP's other access point since (phones change the band without a goodbye, and hostapd lists them for minutes), one that asks by DHCP
+  and gets no offer, and everybody while any device answers. When a network gets another subnet during the trial, its devices are judged anew.
 - Three starts come at once, the third with the driver loaded anew; then pauses of 5, 10, 20 minutes up to 2 hours, which hold across a restart of segapd. The
   status says that devices get no data, that starting again didn't help, and when it is tried next.
 - In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
