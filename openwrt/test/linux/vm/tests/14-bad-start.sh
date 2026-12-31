@@ -27,6 +27,7 @@ faulty() {
 	local n d=/run/lab/usb-bad
 	if [ "$1" = off ]; then umount /sys/bus/usb/devices; return; fi
 	for n in 1 2; do mkdir -p "$d/1-$n:1.0"; ln -sfn /sys/bus/usb/drivers/rtl8192cu "$d/1-$n:1.0/driver"; done
+	modprobe usbcore # this machine has no USB, so nothing has loaded it
 	mount --bind $d /sys/bus/usb/devices
 }
 # asking <device>: it asks for an address until it has one.
@@ -62,7 +63,7 @@ note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1
 
 echo "== nothing gets through, either way"
 leave c1
-faulty on
+yes_ "an adapter with a driver that is known for it" faulty on
 yes_ "a good start" anew; was=$(ap)
 yes_ "c1 joins" join c1 first-password
 deaf c1 both

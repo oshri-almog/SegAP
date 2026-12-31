@@ -53,7 +53,7 @@ device would be 156 MB for these few files, and a build after a kernel update mu
 
 1. **Looks at the kernel's own module.** `../rtw88-sdio/.../module.pl` lists the functions that `rtw_usb_read_port_complete()` calls. The file `calls`
    has the lists of the drivers with the fault. A repair has to call something more there.
-2. **Says what is missing:** `make`, `patch` and the kernel's headers, which bring the compiler. The line names `linux-headers-rpi-v8` and not the headers of one
+2. **Says what is missing:** `make`, `patch`, `binutils` and the kernel's headers, which bring the compiler (Raspberry Pi OS's without `binutils`). The line names `linux-headers-rpi-v8` and not the headers of one
    version, so that the next kernel brings its own. The headers themselves are 58 MB on the card.
 3. **Checks memory and disk:** 250 MB of memory with the swap, 60 MB on the disk. One job, with the lowest priority, and the first to be ended if the memory runs out.
 4. **Checks that the source is this kernel's.** `rtw88_usb` shares structures with the kernel's `rtw88_core`. The kernel has a mark (CRC) for each function that

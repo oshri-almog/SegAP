@@ -18,8 +18,8 @@ is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', not '$3'"; fi; 
 has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1: no '$3' in '$2'" ;; esac; }
 
 echo "== the kernels"
-command -v kmod >/dev/null && command -v make >/dev/null && command -v patch >/dev/null && command -v curl >/dev/null || {
-	apt-get -qq update && apt-get -qq install -y --no-install-recommends kmod make patch xz-utils curl ca-certificates >/dev/null 2>&1
+command -v kmod >/dev/null && command -v make >/dev/null && command -v patch >/dev/null && command -v strip >/dev/null && command -v curl >/dev/null || {
+	apt-get -qq update && apt-get -qq install -y --no-install-recommends kmod make patch binutils xz-utils curl ca-certificates >/dev/null 2>&1
 }
 case ${1:-} in
 debian) flavours=$(dpkg --print-architecture) ;;
