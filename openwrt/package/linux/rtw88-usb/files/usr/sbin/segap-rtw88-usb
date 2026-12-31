@@ -98,6 +98,13 @@ examine() {
 	fi
 }
 
+# A kernel that takes only signed modules (as with Secure Boot) refuses one that was built here.
+signed_only() {
+	signed=
+	read -r signed 2>/dev/null <"$SYS/module/module/parameters/sig_enforce"
+	[ "$signed" = Y ] || grep -Eq '\[(integrity|confidentiality)\]' "$SYS/kernel/security/lockdown" 2>/dev/null
+}
+
 # ---- The source
 
 # find_source: the line of the list for this kernel. FROM UNTIL FOLDERS PATCHES TRIED; WHY_NOT if there is none.
@@ -115,6 +122,10 @@ find_source() {
 		oldest=${oldest:-$from}
 	done <$LIB/sources
 	if [ -n "$FOLDERS" ]; then
+		if signed_only; then
+			WHY_NOT="This kernel takes only signed modules (Secure Boot is on), so it would refuse a driver that was built here."
+			return 1
+		fi
 		# Without these marks nothing shows whether a module fits, and a wrong one would write to wrong places in the memory.
 		[ -n "${ORIGINAL:-}" ] && [ -z "$(symbols "$ORIGINAL")" ] || return 0
 		WHY_NOT="There is no repaired driver for this kernel ($KV): it has no version marks for its modules (CONFIG_MODVERSIONS), so it can't be checked whether one fits."
@@ -407,7 +418,7 @@ install() {
 		say "Building ..."
 		try_build || die "$(why_not_built)"
 	fi
-	rm -f $STORE/failed $STORE/given-up
+	rm -f $STORE/failed $STORE/given-up $STORE/building
 	: >$STORE/wanted
 	hooks
 	systemctl enable -q $ME.service 2>/dev/null
@@ -498,8 +509,18 @@ boot() {
 		missing
 		[ -z "$need$behind" ] || failed "After the kernel update the repaired driver has to be built again. $(how_to_get)"
 		why=$(room) || failed "The repaired driver isn't built again: $why"
+		# SegAP waits for this. A build that hangs, or takes the board down with it, isn't begun at every start.
+		if [ "$(grep -cFx "$this" $STORE/building 2>/dev/null)" = 2 ]; then
+			rm -f $STORE/building
+			given_up "The repaired driver couldn't be built again after the kernel update: twice the build didn't come to its end. The kernel's own is in use. To try it again: sudo $ME install"
+		fi
+		echo "$this" >>$STORE/building
+		sync $STORE/building
 		say "A new kernel ($KV) with the faulty driver. Building the repaired one ..."
-		try_build || given_up "$(why_not_built)"
+		try_build
+		rc=$?
+		rm -f $STORE/building
+		[ $rc = 0 ] || given_up "$(why_not_built)"
 	fi
 	rm -f $STORE/failed $STORE/given-up
 	if [ -e "$READY" ]; then take_over; elif busy; then false; else reload; fi

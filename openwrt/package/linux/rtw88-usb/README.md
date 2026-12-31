@@ -67,8 +67,14 @@ device would be 156 MB for these few files, and a build after a kernel update mu
 An adapter that carries a network isn't touched: then step 6 follows at the next start. SegAP's access point counts as that.
 
 **After a kernel update** the unit builds it again at the first start, before SegAP, so the Wi-Fi comes some minutes later that once. If it can't be built, the
-kernel's own driver stays and `status` says why. It isn't tried again at every start. Two links in `/etc/kernel` take the module away as soon as its
+kernel's own driver stays and `status` says why. It isn't tried again at every start; a build that didn't come to its end (the plug was pulled, or systemd
+ended it after 20 minutes) is begun once more, not a third time. Two links in `/etc/kernel` take the module away as soon as its
 kernel is replaced under the same version.
+
+**If the device doesn't start any more with the adapter plugged in** (never seen): pull the adapter out, start it, `sudo segap-rtw88-usb remove`, plug it in again.
+Without the adapter nothing loads the module.
+
+**Not on kernels that take only signed modules** (Secure Boot): the module isn't signed. The command says so and builds nothing.
 
 **Why not DKMS?** It would build it while the old kernel runs, and nothing would be tried before it stays.
 
@@ -88,7 +94,7 @@ downloads, compares type information and works on one built-in chip; and it was 
 |---|---|
 | `/lib/modules/VERSION/updates/segap/rtw88_usb.ko` | Our module. The kernel's own file stays as it is |
 | `/etc/kernel/postinst.d/segap-rtw88-usb`, `/etc/kernel/postrm.d/segap-rtw88-usb` | Links to `/usr/lib/segap/rtw88-kernel-hook`, from `install` until `remove` |
-| `/var/lib/segap-rtw88-usb` | `wanted`, `built` (which kernel files it belongs to), `built-from`, `build.log`, `failed` (what to tell the user), `given-up` (for what it isn't tried again); for a while `ready-VERSION.ko` and `trying` |
+| `/var/lib/segap-rtw88-usb` | `wanted`, `built` (which kernel files it belongs to), `built-from`, `build.log`, `failed` (what to tell the user), `given-up` (for what it isn't tried again); for a while `building`, `ready-VERSION.ko` and `trying` |
 | `/run/segap-rtw88-usb.removed` | Removed while the adapter was in use: our module runs until the restart |
 
 ## Tests

@@ -224,6 +224,19 @@ start
 is "and one more start doesn't try it either" "$(driver) $(grep -c insmod /tmp/loads) $(tail -n 1 /tmp/boot)" "kernel 0 exit 1"
 out=$($T install --yes 2>&1)
 has "only when the user asks for it" "$out" "Done."
+# a build that never ends: systemd ends the program after 20 minutes, or the user pulls the plug
+$T kernel-changed "$KV"
+printf '#!/bin/sh\nkill -9 $(cat /tmp/pid)\n' >$B/make; chmod 755 $B/make
+unfinished() { rm -rf $SEGAP_SYS; mkdir -p $SEGAP_SYS/class/net; modprobe rtw88_8822cu; sh -c 'echo $$ >/tmp/pid; exec segap-rtw88-usb boot' >/tmp/boot 2>&1; }
+unfinished; unfinished
+has "a build that didn't end is tried a second time" "$(cat /tmp/boot)" "Building the repaired one"
+start
+has "but not a third time" "$(cat /tmp/boot)" "twice the build didn't come to its end"
+is "the kernel's own runs" "$($T status --short) $(driver) $(tail -n 1 /tmp/boot)" "faulty kernel exit 1"
+rm $B/make
+start
+is "nor at the start after that" "$(driver) $(grep -c Building /tmp/boot)" "kernel 0"
+has "only when the user asks for it" "$($T install --yes 2>&1)" "Done."
 # nothing to build with after a kernel update
 $T kernel-changed "$KV"
 mv "/lib/modules/$KV/build" /tmp/build
@@ -281,6 +294,17 @@ case $o in *.xz) xz -c /tmp/plain.ko >"$o" ;; *) cp /tmp/plain.ko "$o" ;; esac
 has "a kernel without version marks" "$($T status)" "it has no version marks for its modules"
 has "nothing is built for it" "$($T install --yes 2>&1)" "Nothing was changed."
 cp /tmp/original.ko "$o"
+
+# a kernel that takes only signed modules
+start
+mkdir -p $SEGAP_SYS/kernel/security; echo "none [integrity] confidentiality" >$SEGAP_SYS/kernel/security/lockdown
+has "only signed modules: it says so" "$($T status)" "takes only signed modules"
+has "and builds nothing" "$($T install --yes 2>&1)" "Nothing was changed."
+echo "[none] integrity confidentiality" >$SEGAP_SYS/kernel/security/lockdown
+has "any module" "$($T status)" "Repair it with"
+mkdir -p $SEGAP_SYS/module/module/parameters; echo Y >$SEGAP_SYS/module/module/parameters/sig_enforce
+has "the kernel's own switch for it" "$($T status)" "takes only signed modules"
+start
 
 echo "== the rest"
 $T status >/dev/null; is "exit code of a faulty one" $? 1
