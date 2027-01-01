@@ -62,6 +62,7 @@ echo '{"test":1}' > /etc/segap/config.json
 cp "$(deb $A)" /var/cache/segap-root/
 # What systemd tells ExecStop=: segapd's unit-stop goes by it.
 mkdir -p /run/systemd/system/segap.service.d
+touch /run/stop-says; chmod 666 /run/stop-says # segapduser writes there
 printf '[Service]\nExecStop=/bin/sh -c "echo $$SERVICE_RESULT >> /run/stop-says"\n' > /run/systemd/system/segap.service.d/test.conf
 systemctl daemon-reload
 
@@ -79,7 +80,6 @@ kill -9 "$OLD"
 yes_ "a killed one is replaced" until_ 10 new_pid
 yes_ "it answers" until_ 10 answers
 is "SegAP was not switched off for that" "$(prop InactiveExitTimestampMonotonic segap-teardown.service)" 0
-touch /run/stop-says
 is "if systemd runs the stop after a crash, the stop knows it" "$(grep -c success /run/stop-says)" 0
 echo "     systemd ran it with: $(tr '\n' ' ' < /run/stop-says)(end)"
 OLD=$(prop MainPID segap.service)
