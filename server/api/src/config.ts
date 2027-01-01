@@ -1,10 +1,32 @@
 /* Server settings from the environment (see server/.env.example). */
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
+import type { InstallKind } from "@segap/shared";
 import { z } from "zod";
 
 const bool = z.union([z.boolean(), z.string()]).transform((v) => v === true || v === "1" || v === "true" || v === "yes");
 /** An empty value (`KEY=` in .env, `${KEY:-}` in compose) counts as not set. */
 const blank = (v: unknown) => (v === "" ? undefined : v);
+
+/** MGMT_INSTALL: "deb" for the Debian package, anything else is Docker (shared/src/install.ts has their commands). */
+export const installOf = (env: NodeJS.ProcessEnv): InstallKind => (env["MGMT_INSTALL"]?.trim() === "deb" ? "deb" : "docker");
+
+/** The package's settings (without the secret key), read by its tools themselves: they start with an empty environment. */
+export const SERVER_ENV_FILE = "/etc/segap-mgmt/server.env";
+
+/**
+ * [env], and when it has no DATABASE_URL also the settings in [file] (what [env] has wins). In Docker the container has
+ * them all, so nothing is read there. A file that isn't there or can't be read adds nothing.
+ */
+export function withServerEnv(env: NodeJS.ProcessEnv = process.env, file = SERVER_ENV_FILE): NodeJS.ProcessEnv {
+  if (env["DATABASE_URL"]) return env;
+  try {
+    return { ...parseEnv(readFileSync(file, "utf8")), ...env };
+  } catch {
+    return env;
+  }
+}
 
 /** What the tools (tscheck) read as well: no database and no secret key needed. */
 const toolEnv = {
@@ -23,6 +45,8 @@ const toolEnv = {
   MGMT_LOCAL_HOST: z.preprocess(blank, z.string().default("auto")),
   /** Where the console is opened on the Docker host: the base of the link the log and tscheck print. */
   MGMT_LOCAL_URL: z.preprocess(blank, z.string().url().default("http://127.0.0.1:8081")),
+  /** Where the server leaves the console code for tscheck; empty: as the installation has it (localConsole.ts). */
+  MGMT_CONSOLE_CODE_FILE: z.preprocess(blank, z.string().optional()),
 };
 
 const envSchema = z.object({
@@ -47,9 +71,10 @@ const envSchema = z.object({
   MGMT_SESSION_HOURS: z.coerce.number().int().min(1).max(24 * 90).default(24 * 7),
   /**
    * Exit when the database has not answered for this many seconds (0: never), so the restart policy starts the
-   * server again inside the tailscale container's current network namespace (watchdog.ts).
+   * server again inside the tailscale container's current network namespace (watchdog.ts). Default: 180, with the
+   * package 60: there systemd starts the database again together with the server.
    */
-  MGMT_DB_WATCHDOG_S: z.coerce.number().int().min(0).max(24 * 3600).default(180),
+  MGMT_DB_WATCHDOG_S: z.preprocess(blank, z.coerce.number().int().min(0).max(24 * 3600).optional()),
   /** Where HaLowRouter's release assets are (`<url>/v<version>/<asset>`), for importing firmware images: tests only. */
   MGMT_FW_RELEASES_URL: z.preprocess(blank, z.string().url().optional()),
 });
@@ -69,6 +94,8 @@ export type AppConfig = {
   sessionHours: number;
   /** MGMT_DB_WATCHDOG_S: seconds without the database before the process exits (0: never). */
   dbWatchdogS: number;
+  /** MGMT_INSTALL: how this server was installed (missing: Docker). */
+  install?: InstallKind;
   // Optional, so configs built by hand (the tests) need not name them; loadConfig always sets them.
   /** MGMT_TS_HELPER: tshelper's socket; "" (or missing): no Tailscale control. */
   tsHelper?: string;
@@ -80,17 +107,25 @@ export type AppConfig = {
   localHost?: string;
   /** MGMT_LOCAL_URL: the local console's address on the Docker host (no trailing slash). */
   localUrl?: string;
+  /** MGMT_CONSOLE_CODE_FILE, or the installation's default. */
+  consoleCodeFile?: string;
   /** MGMT_FW_RELEASES_URL: HaLowRouter's release downloads (missing: GitHub's; tests point it elsewhere). */
   fwReleasesUrl?: string;
 };
 
 /** The settings the tools (tscheck) use. */
-export type ToolConfig = Pick<AppConfig, "publicUrl"> & Required<Pick<AppConfig, "tsHelper" | "tsApiUrl" | "localPort" | "localHost" | "localUrl">>;
+export type ToolConfig = Pick<AppConfig, "publicUrl" | "install" | "consoleCodeFile">
+  & Required<Pick<AppConfig, "tsHelper" | "tsApiUrl" | "localPort" | "localHost" | "localUrl">>;
 
 const noSlash = (u: string) => u.replace(/\/+$/, "");
 
-function toolConfig(e: z.infer<z.ZodObject<typeof toolEnv>>): ToolConfig {
+/** In Docker a container's /tmp is its own; the package's service has a private /tmp that tscheck doesn't see. */
+const CODE_FILES: Record<InstallKind, string> = { docker: "/tmp/segap-console-code", deb: "/run/segap-mgmt/console-code" };
+
+function toolConfig(e: z.infer<z.ZodObject<typeof toolEnv>>, install: InstallKind): ToolConfig {
   return {
+    install,
+    consoleCodeFile: e.MGMT_CONSOLE_CODE_FILE ?? CODE_FILES[install],
     publicUrl: noSlash(e.MGMT_PUBLIC_URL),
     tsHelper: e.MGMT_TS_HELPER.trim(),
     tsApiUrl: noSlash(e.MGMT_TS_API_URL),
@@ -102,7 +137,7 @@ function toolConfig(e: z.infer<z.ZodObject<typeof toolEnv>>): ToolConfig {
 
 /** The settings the tools need, without DATABASE_URL or MGMT_SECRET_KEY (tscheck runs without a database). */
 export function loadToolConfig(env: NodeJS.ProcessEnv = process.env): ToolConfig {
-  return toolConfig(z.object(toolEnv).parse(env));
+  return toolConfig(z.object(toolEnv).parse(env), installOf(env));
 }
 
 function parseKey(b64: string, what: string): Buffer {
@@ -123,8 +158,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     const k = parseKey(s.includes(":") ? s.slice(s.indexOf(":") + 1) : s, "MGMT_SECRET_KEYS_OLD");
     return { id: keyId(k), key: k };
   });
+  const install = installOf(env);
   return {
-    ...toolConfig(e),
+    ...toolConfig(e, install),
     databaseUrl: e.DATABASE_URL,
     secretKey: { id: keyId(key), key },
     oldSecretKeys: old,
@@ -136,7 +172,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     webDir: e.MGMT_WEB_DIR,
     logLevel: e.MGMT_LOG_LEVEL,
     sessionHours: e.MGMT_SESSION_HOURS,
-    dbWatchdogS: e.MGMT_DB_WATCHDOG_S,
+    dbWatchdogS: e.MGMT_DB_WATCHDOG_S ?? (install === "deb" ? 60 : 180),
     ...(e.MGMT_FW_RELEASES_URL ? { fwReleasesUrl: noSlash(e.MGMT_FW_RELEASES_URL) } : {}),
   };
 }

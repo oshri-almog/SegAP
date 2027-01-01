@@ -5,7 +5,7 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { CONSOLE_START } from "@segap/shared";
+import { installTexts } from "@segap/shared";
 import { AgentHub } from "./agents/hub.js";
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
@@ -58,8 +58,11 @@ async function main() {
   // without MGMT_TS_HELPER there is no Tailscale control; the Tailscale API features still work
   const tailscale = createTailscaleService({
     db, ring: ctx.ring, log: app.log, publicUrl: cfg.publicUrl,
-    helper: cfg.tsHelper ? new TsHelper({ socketPath: cfg.tsHelper }) : null,
+    helper: cfg.tsHelper ? new TsHelper({ socketPath: cfg.tsHelper, install: cfg.install }) : null,
     api: new TailscaleApi({ baseUrl: cfg.tsApiUrl }),
+    // the package's tailscaled has no network interface; a tailnet address here is the computer's own Tailscale,
+    // another machine than this server
+    ...(cfg.install === "deb" ? { plainTailscaled: true, ifaces: () => ({}) } : {}),
   });
   ctx.tailscale = tailscale;
 
@@ -108,16 +111,18 @@ async function main() {
   const consoleApp = await startLocalConsole(ctx);
   if (ctx.setup.token) {
     const alt = consoleApp ? " (or the local console, see above)" : "";
-    app.log.warn(`No users yet. Open ${cfg.publicUrl}/setup once this server is on the tailnet${alt} and use the setup token: ${ctx.setup.token}`);
+    const cli = cfg.install === "deb" ? "No users yet. Run sudo segap-mgmt first-admin, or open" : "No users yet. Open";
+    app.log.warn(`${cli} ${cfg.publicUrl}/setup once this server is on the tailnet${alt} and use the setup token: ${ctx.setup.token}`);
   }
 
   // a server left in a dead network namespace (the tailscale container restarted by Docker) only notices that
-  // the database is gone: exit, and the restart policy brings it back in the current one (watchdog.ts)
+  // the database is gone: exit, and the restart policy brings it back in the current one (watchdog.ts). With the
+  // package systemd starts the database, if that is what ended, and the server again.
   const watchdog = cfg.dbWatchdogS > 0
     ? new DbWatchdog({
-        check: () => db.query("SELECT 1"), everyMs: 30_000, timeoutMs: 10_000, maxDownMs: cfg.dbWatchdogS * 1000, log: app.log,
+        check: () => db.query("SELECT 1"), everyMs: Math.min(30_000, Math.ceil(cfg.dbWatchdogS * 1000 / 3)), timeoutMs: 10_000, maxDownMs: cfg.dbWatchdogS * 1000, log: app.log,
         onDead: (ms, err) => {
-          app.log.error({ err }, `the database has not answered for ${Math.round(ms / 1000)} s: exiting so that the container restarts`);
+          app.log.error({ err }, `the database has not answered for ${Math.round(ms / 1000)} s: exiting so that ${cfg.install === "deb" ? "systemd restarts the server" : "the container restarts"}`);
           process.exit(1);
         },
       })
@@ -199,7 +204,7 @@ async function startLocalConsole(ctx: Ctx): Promise<FastifyInstance | null> {
     return null;
   }
   const code = newToken();
-  await writeConsoleCode(code).catch((err) => log.warn({ err }, "could not write the console code for tscheck (it is in this log)"));
+  await writeConsoleCode(code, cfg.consoleCodeFile).catch((err) => log.warn({ err }, "could not write the console code for tscheck (it is in this log)"));
   let consoleApp: FastifyInstance | null = null;
   try {
     consoleApp = await buildLocalConsole(ctx, { code });
@@ -209,7 +214,8 @@ async function startLocalConsole(ctx: Ctx): Promise<FastifyInstance | null> {
     await consoleApp?.close().catch(() => {});
     return null;
   }
-  log.warn(`Local console on ${at.host}:${port}. To use it: ${CONSOLE_START}, then open ${cfg.localUrl ?? "http://127.0.0.1:8081"}/#code=${code}`);
+  const how = `To use it${cfg.install === "deb" ? " from another computer" : ""}: ${installTexts(cfg.install).consoleStart}`;
+  log.warn(`Local console on ${at.host}:${port}. ${how}, then open ${cfg.localUrl ?? "http://127.0.0.1:8081"}/#code=${code}`);
   return consoleApp;
 }
 

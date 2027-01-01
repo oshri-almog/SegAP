@@ -2,7 +2,7 @@
  * Providers and routes. The API answers 401 when the session ended: every page except /login and /setup is
  * behind RequireAuth, which also sends a fresh server (no user yet) to /setup.
  *
- * The same UI is served by the local console on the Docker host (GET /setup/status says `console: "local"`). There
+ * The same UI is served by the local console on the server's own computer (GET /setup/status says `console: "local"`). There
  * it has only login, setup and Admin → Tailscale (at /), and no live socket: the console serves nothing else.
  */
 import { MantineProvider } from "@mantine/core";

@@ -9,8 +9,9 @@ import {
 import type { AppConfig } from "../config.js";
 import type { Ctx } from "../context.js";
 import { safeEqual, sha256 } from "../crypto.js";
-import { exec, one, tx } from "../db.js";
+import { exec, one } from "../db.js";
 import { HttpError, parse } from "../http.js";
+import { createFirstAdmin } from "../services/admins.js";
 
 /** How the session routes behave on a listener: its cookie and session scope, and the local console's limits. */
 export interface SessionMode {
@@ -47,7 +48,11 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx, mode: SessionMode 
 
   app.get("/api/v1/setup/status", async () => {
     const r = await one<{ n: number }>(ctx.db, "SELECT count(*)::int AS n FROM users");
-    return { needsSetup: (r?.n ?? 0) === 0, ...(mode.console ? { console: mode.console } : {}) };
+    return {
+      needsSetup: (r?.n ?? 0) === 0, ...(mode.console ? { console: mode.console } : {}),
+      // for the commands the page names (shared/src/install.ts); nothing for Docker
+      ...(ctx.cfg.install === "deb" ? { install: ctx.cfg.install } : {}),
+    };
   });
 
   app.post("/api/v1/setup", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
@@ -56,18 +61,8 @@ export function sessionRoutes(app: FastifyInstance, ctx: Ctx, mode: SessionMode 
     if (!token || !safeEqual(sha256(b.token.trim()), sha256(token))) {
       throw new HttpError(403, "forbidden", "wrong setup token (it is in the server's log), or setup is already done");
     }
-    const hash = await hashPassword(b.password);
-    const user = await tx(ctx.db, async (c) => {
-      await c.query("LOCK TABLE users IN EXCLUSIVE MODE");
-      const n = await one<{ n: number }>(c, "SELECT count(*)::int AS n FROM users");
-      if ((n?.n ?? 0) > 0) throw new HttpError(403, "forbidden", "setup is already done");
-      const u = await one<UserRow>(c,
-        `INSERT INTO users (username, display_name, password_hash, role) VALUES ($1, $2, $3, 'admin') RETURNING *`,
-        [b.username, b.displayName, hash]);
-      await audit(c, { userId: u!.id, action: "setup", targetType: "user", targetId: u!.id, summary: `first admin ${b.username}`, details: where,
-        ip: req.ip });
-      return u!;
-    });
+    const user = await createFirstAdmin(ctx.db, b, { details: where, ip: req.ip });
+    if (!user) throw new HttpError(403, "forbidden", "setup is already done");
     ctx.setup.token = null;
     const sid = await createSession(ctx.db, user.id, mode.hours, req.ip, req.headers["user-agent"], mode.scope);
     setSessionCookie(reply, sid, mode.hours, mode.secure, mode.cookie);

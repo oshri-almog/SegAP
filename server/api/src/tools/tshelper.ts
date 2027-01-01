@@ -8,15 +8,25 @@
  * TSH_TAILSCALED_SOCKET  tailscaled's socket (default /var/run/tailscale/tailscaled.sock, the tailscale-sock volume)
  * TSH_LISTEN             the helper's socket (default /run/segap-tshelper/helper.sock, the tshelper-sock volume;
  *                        the image makes that directory root:node 0750, so only root and the server get in)
+ *
+ * With the package (MGMT_INSTALL=deb) it is an ordinary user's process beside a tailscaled of the same user, which gives
+ * that user the same rights as root. There it also keeps the page published on port 443 (tailscale/page.ts):
+ *
+ * TSH_PAGE_PORT          the server's port on 127.0.0.1 for that (default: MGMT_PORT or 8080 with MGMT_INSTALL=deb, else 0: off,
+ *                        because containerboot does it)
  */
 import { unlinkSync } from "node:fs";
 import { installProcessHandlers } from "../background.js";
-import { createHelperServer } from "../tailscale/helper.js";
+import { createHelperServer, createPagePublisher } from "../tailscale/helper.js";
 import { LocalApi } from "../tailscale/localapi.js";
 import { redactSecrets } from "../tailscale/types.js";
 
 const tailscaled = process.env.TSH_TAILSCALED_SOCKET || "/var/run/tailscale/tailscaled.sock";
 const listen = process.env.TSH_LISTEN || "/run/segap-tshelper/helper.sock";
+
+// not through config.ts: it would load all of the server's schemas into this small process
+const deb = process.env.MGMT_INSTALL === "deb";
+const pagePort = Number(process.env.TSH_PAGE_PORT || (deb ? process.env.MGMT_PORT || 8080 : 0));
 
 const line = (s: string) => console.log(`${new Date().toISOString()} ${redactSecrets(s)}`);
 const errText = (o: unknown) => {
@@ -37,7 +47,8 @@ if (!listen.startsWith("\\\\.\\pipe\\")) {
   }
 }
 
-const server = createHelperServer({ local: new LocalApi({ socketPath: tailscaled }), log: line });
+const local = new LocalApi({ socketPath: tailscaled });
+const server = createHelperServer({ local, log: line, ...(deb ? { tailscaled: "the server's Tailscale" } : {}) });
 server.on("error", (err) => {
   line(`tshelper cannot listen on ${listen}: ${err.message}`);
   process.exit(1);
@@ -46,6 +57,15 @@ server.on("error", (err) => {
 server.listen({ path: listen, readableAll: true, writableAll: true }, () => {
   line(`tshelper uid=${process.getuid?.() ?? "?"} listening on ${listen}; tailscaled at ${tailscaled}`);
 });
+
+if (pagePort > 0) {
+  const publish = createPagePublisher({ local, backendPort: pagePort, log: line });
+  const rounds = async () => {
+    await publish();
+    setTimeout(() => void rounds(), 10_000).unref();
+  };
+  void rounds();
+}
 
 function shutdown(signal: string) {
   line(`tshelper stopping (${signal})`);

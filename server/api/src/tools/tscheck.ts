@@ -3,6 +3,8 @@
  *
  *   docker compose exec server node api/dist/tools/tscheck.js
  *
+ * With the package (MGMT_INSTALL=deb) it runs as segapmanaguser and reads /etc/segap-mgmt/server.env itself.
+ *
  * One line per check. Exit code 1 when tshelper or tailscaled is not answering, or no helper is set up. Needs no
  * database. While logged out it prints the real login link: only someone who can run `docker compose exec`,
  * and so controls the whole stack anyway, sees it.
@@ -11,8 +13,8 @@ import net from "node:net";
 import type os from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONSOLE_START, TS_MACHINES_URL } from "@segap/shared";
-import { loadToolConfig, type ToolConfig } from "../config.js";
+import { installTexts, TS_MACHINES_URL } from "@segap/shared";
+import { loadToolConfig, withServerEnv, type ToolConfig } from "../config.js";
 import { localConsoleAddress, readConsoleCode } from "../localConsole.js";
 import { TsHelper, TsUnavailable } from "../tailscale/helperclient.js";
 import { prefsDrift } from "../tailscale/logic.js";
@@ -22,7 +24,7 @@ export interface TsCheckOptions {
   cfg: ToolConfig;
   /** Default: a client for cfg.tsHelper (none when it is empty). */
   helper?: TsHelper | null;
-  /** Default: localConsole.ts CONSOLE_CODE_FILE. */
+  /** Default: cfg.consoleCodeFile. */
   codeFile?: string;
   /** Default: os.networkInterfaces(). */
   ifaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
@@ -36,6 +38,7 @@ export interface TsCheckOptions {
 /** Runs the checks, printing a line each through [out]; resolves with the exit code. */
 export async function runTsCheck(o: TsCheckOptions): Promise<number> {
   const { cfg, out } = o;
+  const t = installTexts(cfg.install);
   const helper = o.helper !== undefined ? o.helper : cfg.tsHelper ? new TsHelper({ socketPath: cfg.tsHelper }) : null;
   const errText = (err: unknown) => redactSecrets(err instanceof Error ? err.message : String(err));
   let failed = false;
@@ -53,26 +56,29 @@ export async function runTsCheck(o: TsCheckOptions): Promise<number> {
       failed = true;
       if (err instanceof TsUnavailable && err.reason === "tailscaled") {
         out(`helper ${cfg.tsHelper}: ok`);
-        out(`tailscaled: not answering (${err.detail}): it is starting or restarting; see docker compose logs tailscale`);
+        out(`tailscaled: not answering (${err.detail}): it is starting or restarting; see ${t.tailscaleLog}`);
       } else if (err instanceof TsUnavailable) {
-        const fix = err.detail === "EACCES"
+        const fix = err.detail === "EACCES" && cfg.install !== "deb"
           ? "the image's /run/segap-tshelper must be root:node 0750: rebuild the image (docker compose up -d --build)"
-          : "run docker compose up -d, and see docker compose logs tshelper";
+          : `run ${t.restart}, and see ${t.helperLog}`;
         out(`helper ${cfg.tsHelper}: not answering (${err.detail}): ${fix}`);
       } else {
         out(`helper ${cfg.tsHelper}: ok`);
-        out(`tailscaled: refused the status request (${errText(err)}): see docker compose logs tshelper`);
+        out(`tailscaled: refused the status request (${errText(err)}): see ${t.helperLog}`);
       }
     }
   }
 
   if (helper && st) {
-    out(`state: ${stateLine(st)}`);
-    try {
-      const drift = prefsDrift(await helper.prefs(), o.hostname ?? null);
-      out(`settings changed by hand (reset at the next login): ${drift.length ? drift.join(", ") : "none"}`);
-    } catch (err) {
-      out(`settings changed by hand: could not read them (${errText(err)})`);
+    out(`state: ${stateLine(st, t.tailscaleLog)}`);
+    // only containerboot resets settings at a login
+    if (cfg.install !== "deb") {
+      try {
+        const drift = prefsDrift(await helper.prefs(), o.hostname ?? null);
+        out(`settings changed by hand (reset at the next login): ${drift.length ? drift.join(", ") : "none"}`);
+      } catch (err) {
+        out(`settings changed by hand: could not read them (${errText(err)})`);
+      }
     }
     const domain = st.CertDomains?.[0];
     if (domain) {
@@ -96,10 +102,10 @@ export async function runTsCheck(o: TsCheckOptions): Promise<number> {
     } else {
       const where = `${at.host.includes(":") ? `[${at.host}]` : at.host}:${cfg.localPort}`;
       out(await (o.probe ?? tcpProbe)(at.host, cfg.localPort)
-        ? `local console listener: ${where} (publish it with: ${CONSOLE_START})`
-        : `local console listener: ${where}, not answering: see docker compose logs server`);
+        ? `local console listener: ${where} (${cfg.install === "deb" ? "from another computer" : "publish it with"}: ${t.consoleStart})`
+        : `local console listener: ${where}, not answering: see ${t.serverLog}`);
       try {
-        const code = await readConsoleCode(o.codeFile);
+        const code = await readConsoleCode(o.codeFile ?? cfg.consoleCodeFile);
         out(code ? `local console: ${cfg.localUrl}/#code=${code}` : "local console: no console code (the server writes one when it starts the console)");
       } catch (err) {
         out(`local console: could not read the console code (${errText(err)})`);
@@ -109,7 +115,7 @@ export async function runTsCheck(o: TsCheckOptions): Promise<number> {
   return failed ? 1 : 0;
 }
 
-function stateLine(st: IpnStatus): string {
+function stateLine(st: IpnStatus, log: string): string {
   switch (st.BackendState) {
     case "Running": {
       const name = st.CertDomains?.[0] ?? (st.Self?.DNSName ?? "").replace(/\.$/, "");
@@ -117,7 +123,7 @@ function stateLine(st: IpnStatus): string {
       return `Running (${[name, ips].filter(Boolean).join(", ")})`;
     }
     case "NeedsLogin":
-      return st.AuthURL ? `NeedsLogin: log in at ${st.AuthURL}` : "NeedsLogin: no login link yet (see docker compose logs tailscale)";
+      return st.AuthURL ? `NeedsLogin: log in at ${st.AuthURL}` : `NeedsLogin: no login link yet (see ${log})`;
     case "NeedsMachineAuth":
       return `NeedsMachineAuth: waiting for approval in the Tailscale admin console (${TS_MACHINES_URL})`;
     case "Stopped":
@@ -163,7 +169,7 @@ function isEntry(): boolean {
 if (isEntry()) {
   let cfg: ToolConfig | null = null;
   try {
-    cfg = loadToolConfig();
+    cfg = loadToolConfig(withServerEnv());
   } catch (err) {
     console.log(`settings: ${err instanceof Error ? err.message : String(err)}`);
     process.exitCode = 2;

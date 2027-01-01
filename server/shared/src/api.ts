@@ -35,8 +35,12 @@ export interface User {
   lastLoginAt: string | null;
 }
 
-const password = z.string().min(10).max(200);
-const username = z.string().min(2).max(40).regex(/^[a-zA-Z0-9._-]+$/, "letters, digits, . _ - only");
+/** Every user's password and name: the same rules in the API, the web UI and mgmtctl. */
+export const userPasswordSchema = z.string().min(10).max(200);
+export const usernameSchema = z.string().min(2).max(40).regex(/^[a-zA-Z0-9._-]+$/, "letters, digits, . _ - only");
+
+const password = userPasswordSchema;
+const username = usernameSchema;
 
 export const setupBodySchema = z.object({
   token: z.string().min(8).max(200),

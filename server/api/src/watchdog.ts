@@ -4,7 +4,8 @@
  * and the server is left in the old one: no route to the database, nothing reaches it, yet the process runs
  * on. Compose's `depends_on.restart` covers only restarts Compose itself makes. So the server ends itself when
  * the database has been unreachable for minutes: its restart policy starts it again inside the current
- * namespace (and a server that cannot reach its database is of no use anyway).
+ * namespace (and a server that cannot reach its database is of no use anyway). The package (MGMT_INSTALL=deb) has no
+ * such namespace; there the restart by systemd also starts a database that ended and wasn't started again.
  */
 
 export interface DbWatchdogOptions {

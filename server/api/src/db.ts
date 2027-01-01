@@ -15,8 +15,9 @@ export type Queryable = pg.Pool | pg.PoolClient;
  * the pool emit "error"; with no listener that would end the process, so [onError] gets it instead (the pool
  * has already dropped the broken connection).
  */
-export function createPool(url: string, onError: (err: Error) => void = (err) => console.warn("idle database connection lost:", err.message)): Db {
-  const pool = new pg.Pool({ connectionString: url, max: 15, idleTimeoutMillis: 30_000 });
+export function createPool(url: string, onError: (err: Error) => void = (err) => console.warn("idle database connection lost:", err.message),
+  opts: Pick<pg.PoolConfig, "max" | "connectionTimeoutMillis"> = {}): Db {
+  const pool = new pg.Pool({ connectionString: url, max: 15, idleTimeoutMillis: 30_000, ...opts });
   pool.on("error", onError);
   return pool;
 }

@@ -30,6 +30,7 @@ import http from "node:http";
 import { isIP } from "node:net";
 import { FUNNEL_BACKEND_PORT, funnelConfigState, funnelUrl, funnelView, withFunnel, withoutFunnel, type ServeConfig } from "./funnel.js";
 import { LocalApi, LocalApiError, TailscaledDown, unmapAddress } from "./localapi.js";
+import { pagePublished, withPage } from "./page.js";
 import { HELPER_ANSWER_MS, redactSecrets, type FunnelChange, type HelperLimits, type IpnStatus, type KeyLoginResult } from "./types.js";
 
 /** Largest request body the helper reads. */
@@ -45,7 +46,7 @@ const BUS_NEEDS_LOGIN = 2;
 const BUS_NEEDS_MACHINE_AUTH = 3;
 const BUS_RUNNING = 6;
 
-const RESTARTED_MESSAGE = "the Tailscale container restarted during the login (the key was probably refused)";
+const restartedMessage = (tailscaled: string) => `${tailscaled} restarted during the login (the key was probably refused)`;
 
 /**
  * The settings to restart tailscaled with (p′): the current ones, without Config (Persist, which tailscaled
@@ -105,6 +106,8 @@ export function createHelperServer(opts: {
   now?: () => number;
   /** The server's public enrollment listener the Funnel points to (default FUNNEL_BACKEND_PORT, 8082). */
   funnelBackendPort?: number;
+  /** What runs tailscaled, for the messages (shared/src/install.ts; default: the Tailscale container). */
+  tailscaled?: string;
 }): http.Server {
   const keyLoginTimeoutMs = opts.keyLoginTimeoutMs ?? 30_000;
   const backendPort = opts.funnelBackendPort ?? FUNNEL_BACKEND_PORT;
@@ -191,33 +194,13 @@ export function createHelperServer(opts: {
           } catch {
             // not answering: it restarted (or is restarting)
           }
-          return { ok: false, restarted: true, message: RESTARTED_MESSAGE };
+          return { ok: false, restarted: true, message: restartedMessage(opts.tailscaled ?? "the Tailscale container") };
         }
       }
     } finally {
       clearTimeout(timer);
       ac.abort();
       await watching;
-    }
-  }
-
-  /**
-   * Writes the serve configuration [next] makes of the current one (null from [next]: nothing to change), with the
-   * ETag of what it read, so a change made meanwhile (containerboot applying serve.json) is never undone: read again
-   * and retried once. Returns whether it wrote.
-   */
-  async function updateServe(local: LocalApi, next: (cur: ServeConfig | null) => ServeConfig | null): Promise<boolean> {
-    for (let attempt = 1; ; attempt++) {
-      const { config, etag } = await local.serveConfig();
-      const want = next(config);
-      if (!want) return false;
-      try {
-        await local.setServeConfig(want, etag);
-        return true;
-      } catch (err) {
-        if (!(err instanceof LocalApiError) || err.status !== 412) throw err;
-        if (attempt >= 2) throw busy("the serve configuration changed meanwhile; try again");
-      }
     }
   }
 
@@ -380,6 +363,52 @@ export function createHelperServer(opts: {
       else res.destroy();
     });
   });
+}
+
+/**
+ * Writes the serve configuration [next] makes of the current one (null from [next]: nothing to change), with the
+ * ETag of what it read, so a change made meanwhile (containerboot applying serve.json) is never undone: read again
+ * and retried once. Returns whether it wrote.
+ */
+async function updateServe(local: LocalApi, next: (cur: ServeConfig | null) => ServeConfig | null): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    const { config, etag } = await local.serveConfig();
+    const want = next(config);
+    if (!want) return false;
+    try {
+      await local.setServeConfig(want, etag);
+      return true;
+    } catch (err) {
+      if (!(err instanceof LocalApiError) || err.status !== 412) throw err;
+      if (attempt >= 2) throw busy("the serve configuration changed meanwhile; try again");
+    }
+  }
+}
+
+/**
+ * Keeps the page published on port 443 where nothing else does (page.ts). Each call of the result is one round: while
+ * Tailscale is Running and has an HTTPS name, a missing or different entry is written. One log line per change, and one
+ * per new failure; tailscaled not answering is no failure (it is starting).
+ */
+export function createPagePublisher(opts: { local: LocalApi; backendPort: number; log: (line: string) => void }): () => Promise<void> {
+  let failed = "";
+  return async () => {
+    const local = opts.local.within(HELPER_ANSWER_MS.change);
+    try {
+      const st = await local.status(false);
+      const name = st.BackendState === "Running" ? st.CertDomains?.[0] : undefined;
+      if (!name) return;
+      if (await updateServe(local, (cur) => (pagePublished(cur, name, opts.backendPort) ? null : withPage(cur, name, opts.backendPort)))) {
+        opts.log(redactSecrets(`page: https://${name} -> 127.0.0.1:${opts.backendPort}`));
+      }
+      failed = "";
+    } catch (err) {
+      if (err instanceof TailscaledDown) return;
+      const why = redactSecrets(err instanceof Error ? err.message : String(err));
+      if (why !== failed) opts.log(`page: could not be published: ${why}`);
+      failed = why;
+    }
+  };
 }
 
 /** An error as the helper's HTTP answer (no key or login link in it). */

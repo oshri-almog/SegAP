@@ -594,7 +594,7 @@ export function reloginMethod(row: ReloginRow, now: number): { method: "oauth" |
 export interface ReloginInput {
   /** The snapshot's state. */
   state: string;
-  /** The status has an AuthURL (containerboot's own `tailscale up` is waiting). */
+  /** The status has an AuthURL (containerboot's own `tailscale up` is waiting), or nothing else logs in here (the package). */
   authUrl: boolean;
   /** When this NeedsLogin episode was first seen. */
   needsLoginSince: number | null;
@@ -703,6 +703,8 @@ export interface StatusInput {
   lookup: NodeLookup;
   /** The Tailscale API's record of this server, when read: its key-expiry setting overrides LocalAPI's. */
   apiSelf?: Pick<ApiDevice, "keyExpiryDisabled"> | null;
+  /** No containerboot logs in by itself (service.ts TailscaleDeps). */
+  plainTailscaled?: boolean;
 }
 
 const isTsState = (s: string): s is TsState => (TS_STATES as readonly string[]).includes(s);
@@ -741,7 +743,7 @@ export function mapStatus(i: StatusInput): TsStatus {
   const cause = state === "NeedsLogin"
     ? classifyNeedsLogin({ haveNodeKey: live?.HaveNodeKey === true, row, lookup: i.lookup, now })
     : null;
-  const d = decideRelogin({ state, authUrl: !!live?.AuthURL, needsLoginSince: i.needsLoginSince, now, row, cause, holdUntil: i.holdUntil });
+  const d = decideRelogin({ state, authUrl: !!live?.AuthURL || i.plainTailscaled === true, needsLoginSince: i.needsLoginSince, now, row, cause, holdUntil: i.holdUntil });
   const relogin: TsRelogin = {
     enabled: row.auto_relogin,
     paused: row.relogin_paused ? { reason: row.relogin_paused_reason ?? "", at: isoOf(row.relogin_paused_at) ?? isoOf(now)! } : null,
