@@ -96,8 +96,7 @@ esp_err_t segap_log_start(void) {
 }
 
 void segap_log(esp_log_level_t level, const char *tag, const char *format, ...) {
-    enum { WHOLE = LOG_TEXT_MAX + 64 };
-    char *line = core_psram(LOG_TEXT_MAX + 4 + WHOLE);          // the text, and behind it the line as it is shown
+    char *line = core_psram(LOG_TEXT_MAX + 4);
     if (!line) return;
     va_list a;
     va_start(a, format);
@@ -109,11 +108,12 @@ void segap_log(esp_log_level_t level, const char *tag, const char *format, ...) 
     char c = level == ESP_LOG_ERROR ? 'E' : level == ESP_LOG_WARN ? 'W' : level == ESP_LOG_INFO ? 'I' : 'D';
     bool wanted = level <= esp_log_level_get(tag);
     if (level <= ESP_LOG_INFO || wanted) keep(c, tag, line);
-    if (wanted) {
-        char *whole = line + LOG_TEXT_MAX + 4;
-        snprintf(whole, WHOLE, "%c (%lu) %.*s: %s\n", c, (unsigned long)core_ms(), LOG_TAG_MAX, tag, line);
+    char *whole = wanted ? core_psram(LOG_TEXT_MAX + 64) : NULL;        // in one piece: other tasks write too
+    if (whole) {
+        snprintf(whole, LOG_TEXT_MAX + 64, "%c (%lu) %.*s: %s\n", c, (unsigned long)core_ms(), LOG_TAG_MAX, tag, line);
         show(whole);
     }
+    free(whole);
     free(line);
 }
 
