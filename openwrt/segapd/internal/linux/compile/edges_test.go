@@ -148,15 +148,17 @@ func TestNoNodesNoInternet(t *testing.T) {
 		p, cut := plan(c, si, o), 0
 		for _, g := range p.Groups {
 			fw, was := chainOf(t, p, "fw_"+render.ZoneName(g.ID)), chainOf(t, before, "fw_"+render.ZoneName(g.ID))
+			in, inWas := chainOf(t, p, "in_"+render.ZoneName(g.ID)), chainOf(t, before, "in_"+render.ZoneName(g.ID))
 			if c.Group(g.ID).UsesExitNode() {
 				cut++
+				inWas = "\t\tmeta l4proto { tcp, udp } ct original proto-dst 53 goto no\n" + inWas
 				was = "\t\tip daddr != @home4 goto no\n" + was
 				if !strings.Contains(strings.Join(p.Warnings, "\n"), g.Name+" has no internet") {
 					t.Errorf("%s: nothing says why %s has no internet: %q", name, g.Name, p.Warnings)
 				}
 			}
-			if fw != was {
-				t.Errorf("%s: %s has the rules\n%s\ninstead of\n%s", name, g.ID, fw, was)
+			if fw != was || in != inWas {
+				t.Errorf("%s: %s has the rules\n%s%s\ninstead of\n%s%s", name, g.ID, in, fw, inWas, was)
 			}
 		}
 		if len(p.Warnings) != len(before.Warnings)+cut {

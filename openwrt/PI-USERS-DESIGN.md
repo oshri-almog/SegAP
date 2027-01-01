@@ -686,7 +686,7 @@ and no device nodes, but for Tailscale's.
 1. **Tailscale.** Until then a network's node and the board's own node for the management server don't start: making a network
    namespace and working in it needs SYS_ADMIN, and the status shows "can't create the node's network namespace". A network that is set to
    an exit node has **no internet** meanwhile (`compile.Options.NoNodes`): the first rule of its chain refuses every address that isn't
-   private or in an uplink's own network, before open connections, the access policy and a board's link, and a warning says why. As root
+   private or in an uplink's own network, before open connections, the access policy and a board's link; SegAP's DNS, which asks over the plain uplink, is closed to it; and a warning says why. As root
    it goes out by the plain uplink while its exit node can't be used, as on a router; which of the two holds once the nodes work again
    is to be decided then. In the code that is
    `ts/manager.go` (`netUp`, `daemonUp`, `killDaemon`, `downLocked`, `Cleanup`), `ts/router.go` and the steps of `render/ts.go`.

@@ -477,6 +477,9 @@ func (f *fw) text() string {
 	leaving := f.translated()
 	for _, z := range f.zones {
 		open("chain in_%s", z.name)
+		if f.cutOff(z.group) {
+			line("meta l4proto { tcp, udp } ct original proto-dst 53 goto no") // SegAP's DNS asks over the plain uplink
+		}
 		line("ct state established,related goto ok")
 		// Before the access policy: nothing opens these.
 		line("meta l4proto tcp ct original proto-dst %s goto no", set(f.guarded()))
