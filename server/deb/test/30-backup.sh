@@ -23,6 +23,12 @@ no_ "the backup fails" segap-mgmt backup; sed 's/^/     /' /tmp/out
 is "  and leaves nothing" "$(ls -A /var/backups/segap-mgmt)" ""
 has "  status shows it" "$(segap-mgmt status)" "THE LAST ONE FAILED"
 umount /var/backups/segap-mgmt
+# 110 MB with a newest backup of 20 MB: the next one would fit, but the database on the same card needs the rest.
+mount -t tmpfs -o size=130m,mode=700,uid="$(id -u $U)",gid="$(id -g $U)" none /var/backups/segap-mgmt
+as $U sh -c 'for d in 1 2 3 4 5 6 7 8 9; do : >/var/backups/segap-mgmt/segap-2026010$d-033000.dump; done; head -c 20000000 /dev/zero >/var/backups/segap-mgmt/segap-20260109-033000.dump'
+no_ "nearly full: no backup is tried" segap-mgmt backup; says "  it says so" "not enough free space for a backup"
+is "  the surplus is gone, and the newest 7 are there" "$(ls -A /var/backups/segap-mgmt | sed 's/segap-2026010//; s/-.*//' | tr '\n' ' ')" "1 3 4 5 6 7 8 9 "
+umount /var/backups/segap-mgmt
 yes_ "  then it works again" segap-mgmt backup
 hasnt "  and status is calm" "$(segap-mgmt status)" FAILED
 

@@ -37,7 +37,8 @@ JSON in, one JSON line out, and no way to a shell, the key, a restore or a delet
 Every night `pg_dump` of the database, checked with `pg_restore -l`. Kept are the last 7, the newest one of each of the last
 7 days, and the first one of each of the last 6 months. The secret key is in none of them: put it in your safe. A card can
 fail without a warning, so give them a second place: `sudo segap-mgmt backup-target USER@HOST:FOLDER` (SSH, file transfer
-only, with a key of its own). `sudo segap-mgmt status` shows a failure.
+only, with a key of its own). `sudo segap-mgmt status` shows a failure. None is
+made when less than the size of the last one and 100 MB are free: the database on the same card needs the rest.
 
 A restore loads the backup beside the present data, tries every stored password with the key, and changes over. If the
 server doesn't answer then, it goes back. If the power fails in between, `status` says so, and `restore --keep` or
