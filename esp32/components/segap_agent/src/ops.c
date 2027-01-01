@@ -217,6 +217,92 @@ static cJSON *releases(call_t *c, esp_err_t *e) { return release_list(net_time(c
 static cJSON *upgrade(call_t *c, esp_err_t *e) { return release_upgrade(ag_json_str(c->r->args, "version"), net_time(c), e, &c->why); }
 static cJSON *upgrade_status(call_t *c, esp_err_t *e) { (void)c; (void)e; return release_status(); }
 
+static cJSON *install(call_t *c, esp_err_t *e) {
+    if (segap_remote_allowed()) return release_install(c->r->args, e, &c->why);
+    *e = segap_fail(&c->why, ESP_ERR_NOT_ALLOWED, "Remote access for tests is switched off on the device's own setup page");
+    return NULL;
+}
+static cJSON *trial_keep(call_t *c, esp_err_t *e) {
+    *e = segap_confirm_update();
+    if (*e == ESP_OK) return cJSON_CreateObject();
+    segap_fail(&c->why, *e, "The firmware could not be confirmed");
+    return NULL;
+}
+static cJSON *trial_back(call_t *c, esp_err_t *e) {
+    *e = release_back(&c->why);
+    return *e == ESP_OK ? cJSON_CreateObject() : NULL;
+}
+
+// ---------------------------------------------------------------- remote access for tests
+
+#define MAX_OUTPUT (64 * 1024)
+#define MAX_DUMP 196608
+
+static cJSON *console(call_t *c, esp_err_t *e) {
+    const char *line;
+    char *out = NULL;
+    int ms;
+    if (!accepted(c, e, ag_arg_text(c->r->args, "line", 600, &line, &c->why) && ag_arg_int(c->r->args, "timeoutMs", 1000, 30000, 10000, &ms, &c->why))) return NULL;
+    bool dangerous = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(c->r->args, "dangerous"));
+    if (segap_remote_allowed()) *e = segap_console_run(line, dangerous, (uint32_t)ms, &out, &c->why);
+    else *e = segap_fail(&c->why, ESP_ERR_NOT_ALLOWED, "Remote access for tests is switched off on the device's own setup page");
+    if (*e != ESP_OK) return NULL;
+    size_t n = strlen(out);
+    const char *from = out;
+    if (n > MAX_OUTPUT && (from = strchr(out + n - MAX_OUTPUT, '\n'))) from++;     // the end of it: of a log that is the newest part
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "output", from ? from : "");
+    cJSON_AddBoolToObject(o, "truncated", n > MAX_OUTPUT);
+    free(out);
+    return o;
+}
+
+// The short form, without offset and length, says what crashed: it needs no switch. The dump itself holds the tasks' stacks.
+static cJSON *coredump(call_t *c, esp_err_t *e) {
+    const cJSON *a = c->r->args;
+    segap_crash_t k;
+    int at, want;
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "erase"))) {
+        *e = segap_crash_erase();
+        if (*e == ESP_OK) return cJSON_CreateObject();
+        segap_fail(&c->why, *e, "The stored crash can't be removed");
+        return NULL;
+    }
+    bool data = cJSON_GetObjectItemCaseSensitive(a, "offset") || cJSON_GetObjectItemCaseSensitive(a, "length");
+    if (!accepted(c, e, ag_arg_int(a, "offset", 0, 1 << 24, 0, &at, &c->why) && ag_arg_int(a, "length", 1, MAX_DUMP, MAX_DUMP, &want, &c->why))) return NULL;
+    if (data && !segap_remote_allowed()) {
+        *e = segap_fail(&c->why, ESP_ERR_NOT_ALLOWED, "Remote access for tests is switched off on the device's own setup page");
+        return NULL;
+    }
+    bool any = segap_crash(&k);
+    char pc[12] = "";
+    if (any) snprintf(pc, sizeof pc, "0x%08lx", (unsigned long)k.pc);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "size", any ? k.size : 0);
+    ag_add_text(o, "version", any ? k.version : NULL, 40);
+    ag_add_text(o, "elfSha", any ? k.sha : NULL, 64);
+    ag_add_text(o, "task", any ? k.task : NULL, 40);
+    ag_add_text(o, "pc", any ? pc : NULL, 20);
+    ag_add_text(o, "reason", any ? k.reason : NULL, 400);
+    if (!data || !any || !k.size) return o;
+    size_t n = (size_t)want;
+    uint8_t *raw = ag_big_alloc(n);
+    char *text = ag_big_alloc(4 * ((n + 2) / 3) + 1);
+    *e = raw && text ? segap_crash_read((uint32_t)at, raw, &n) : ESP_ERR_NO_MEM;
+    if (*e == ESP_OK) {
+        ag_b64_encode(raw, n, text);
+        cJSON_AddStringToObject(o, "data", text);
+    } else {
+        segap_fail(&c->why, *e, "The crash dump can't be read");
+        cJSON_Delete(o);
+        o = NULL;
+    }
+    if (raw) ag_wipe(raw, (size_t)want);
+    free(raw);
+    free(text);
+    return o;
+}
+
 static bool login_text(const char *s, size_t max) {
     for (const char *p = s; *p; p++) if ((unsigned char)*p < 32 || *p == 127) return false;
     return strlen(s) <= max;
@@ -253,6 +339,8 @@ static const struct { const char *op; op_lane_t lane; op_fn fn; } table[] = {
     { "node.confirm.arm", OP_NOW, confirm_arm }, { "node.confirm.cancel", OP_NOW, confirm_cancel },
     { "node.blob.put", OP_NOW, image_put }, { "node.blob.drop", OP_NOW, image_drop }, { "usb.pair", OP_RELAY, usb_pair },
     { "segapd.releases", OP_RELAY, releases }, { "segapd.upgrade", OP_RELAY, upgrade }, { "segapd.upgrade.status", OP_NOW, upgrade_status },
+    { "segapd.install", OP_UPLOAD, install }, { "segapd.confirm", OP_CHANGE, trial_keep }, { "segapd.back", OP_CHANGE, trial_back },
+    { "diag.console", OP_RELAY, console }, { "diag.coredump", OP_RELAY, coredump },
 };
 
 static int find(const char *op) {
