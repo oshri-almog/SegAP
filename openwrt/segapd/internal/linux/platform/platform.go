@@ -126,5 +126,17 @@ type Radio struct {
 // StartsBadly: an access point on a USB adapter with this driver often comes up without moving any data.
 func StartsBadly(driver string) bool { return driver == "rtl8192cu" }
 
+// WeakText is the sentence about that, for every place that says it ("": nothing known).
+func (r Radio) WeakText() string {
+	name := r.Netdev
+	if name == "" {
+		name = r.Phy
+	}
+	if r.Weak == "" {
+		return ""
+	}
+	return "The Wi-Fi adapter " + name + " (" + r.Driver + ") " + r.Weak
+}
+
 // BuiltIn: the device's own chip, not something on USB.
 func (r Radio) BuiltIn() bool { return r.Bus != "usb" }

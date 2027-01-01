@@ -19,6 +19,7 @@ type visit struct {
 	ap      string // the access point
 	joined  time.Time
 	seen    time.Time
+	roamed  time.Time // it changed the access point
 	changes []change
 }
 
@@ -60,7 +61,18 @@ func (m *Manager) visited(mac, ap, bridge string, joined time.Time, sure bool) {
 	if bridge != v.bridge {
 		v.changes = append(v.recent(now, m.Limits.JumpsIn), change{now, v.bridge, bridge})
 	}
+	if ap != v.ap {
+		v.roamed = now
+	}
 	v.bridge, v.ap, v.joined = bridge, ap, joined
+}
+
+// roamed: mac has changed from one access point to another since then.
+func (m *Manager) roamed(mac string, since time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.visits[mac]
+	return v != nil && v.roamed.After(since)
 }
 
 // joinedElsewhere: the last access point that mac joined isn't ap.

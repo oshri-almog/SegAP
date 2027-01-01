@@ -1,7 +1,7 @@
 #!/bin/bash
 # An access point that is up but moves no data (PI-DESIGN 6.1): SegAP notices by its devices and starts it again, and only then.
 # The fault is made at the device: its own firewall drops everything but the handshake, so the frames go over the air.
-# limit: 900
+# limit: 1080
 . /lab/guest/lib.sh
 
 until_ 20 online || fail "the Pi has no connection"
@@ -30,6 +30,30 @@ faulty() {
 	modprobe usbcore # this machine has no USB, so nothing has loaded it
 	mount --bind $d /sys/bus/usb/devices
 }
+# half_bad <device> <bye|lost>: 2 s after each joining it hears nothing more, leaves and joins again, until half_well.
+#   bye: nothing gets through for 1.5 s, then it says goodbye. lost: its radio hears no beacon any more and isn't heard either, so its
+#   kernel gives up the access point (reason 4), and hostapd doesn't know.
+half_bad() {
+	local d=$1 g
+	g=/sys/kernel/debug/ieee80211/$(in_ "$d" iw dev | sed -n 's/^phy#/phy/p' | head -n 1)/hwsim/group # radios hear each other within a group
+	[ -w "$g" ] || { fail "$g isn't there"; return; }
+	while :; do
+		until connected "$d"; do sleep 0.1; done
+		echo joined
+		sleep 2
+		if [ "$2" = bye ]; then
+			deaf "$d" both; sleep 1.5
+			in_ "$d" iw dev wlan0 disconnect; well "$d"
+		else
+			echo 2 > "$g"
+			while connected "$d"; do sleep 0.1; done
+			echo 1 > "$g"
+		fi
+		sleep 0.3
+	done > $T/half 2>&1 &
+	half=$! group=$g
+}
+half_well() { kill "$half"; wait "$half" 2> /dev/null; echo 1 > "$group"; in_ "$1" nft delete table netdev bad 2> /dev/null; note "$1 had joined $(grep -c joined $T/half) times"; }
 # asking <device>: it asks for an address until it has one.
 asking() { until_ 120 dhcp "$1" & }
 
@@ -76,7 +100,33 @@ yes_ "SegAP starts it again" until_ 90 again
 note "after $(($(date +%s) - at)) s"
 well c1
 yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+
+echo "== half bad: a device gets data, loses the access point 2 s later and joins again, over and over"
+leave c1
+yes_ "a good start" anew; was=$(ap)
+yes_ "c1 joins" join c1 first-password
+half_bad c1 bye
+at=$(date +%s)
+yes_ "SegAP starts it again" until_ 150 again
+note "after $(($(date +%s) - at)) s"
+half_well c1
+yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
+note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
+yes_ "the log says why" sh -c 'journalctl -u segap --no-pager -o cat | grep -q "lost it again within seconds"'
 faulty off
+
+echo "== the same with another adapter, and hostapd doesn't notice that the device is gone"
+leave c1
+yes_ "a good start" anew; was=$(ap)
+yes_ "c1 joins" join c1 first-password
+half_bad c1 lost
+at=$(date +%s)
+yes_ "the status says so" until_ 150 sh -c 'segapd ctl status | jq -e ".warnings[] | select(contains(\"again and again\"))"'
+note "after $(($(date +%s) - at)) s: $(state '.warnings | join(" | ")')"
+is "the access point is left alone" "$(ap)" "$was"
+half_well c1
+yes_ "once the device stays, nothing is said about it any more" until_ 60 sh -c '! segapd ctl status | grep -q "again and again"'
+is "and it is still the same access point" "$(ap)" "$was"
 
 echo "== two sensors that join and then sleep, with another adapter"
 leave c1
@@ -110,7 +160,7 @@ note "$(state '.warnings | join(" | ")')"
 was=$(ap)
 sleep 45
 is "then it waits" "$(ap)" "$was"
-is "it was started three times for that, and twice before" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 5
+is "it was started three times for that, and three times before" "$(journalctl -u segap --no-pager -o cat | grep -c 'had started badly')" 6
 well c2
 yes_ "it works by itself: the device gets an address" until_ 60 sh -c 'ip netns exec c2 ping -c 1 -W 1 10.99.2.1'
 yes_ "and the warning goes" until_ 60 sh -c '! segapd ctl status | grep -q "no data"'

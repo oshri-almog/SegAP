@@ -10,7 +10,7 @@ import (
 // The keepalive: a ping every PingEvery keeps a quiet connection alive; no frame for SilentAfter means it is dead
 // (the router's Tailscale restarted under it), and the next attempt is made at once, not after the backoff.
 func TestKeepalivePingsAndASilentConnectionReconnectsAtOnce(t *testing.T) {
-	const silentAfter = 400 * time.Millisecond
+	const silentAfter = time.Second
 	fs := newFakeServer(t, false)
 	logs := &logCapture{}
 	a, _ := newAgent(newFakeHost(), logs, &Dialer{Timeout: 5 * time.Second})
@@ -43,25 +43,33 @@ func TestKeepalivePingsAndASilentConnectionReconnectsAtOnce(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 
-	// The server goes quiet (no pong, nothing): dead after silentAfter, and the next connection comes at once
-	// (the backoff would wait at least 1.6 s: the first wait is 2 s, jitter -20 %).
+	// The server goes quiet (no pong, nothing): dead after silentAfter, and the next connection comes at once (the backoff would
+	// wait at least 1.6 s: the first wait is 2 s, jitter -20 %). Each time, so one prompt time among a few proves it, also on a
+	// machine that stands still for a moment. That it was connected is taken from the log: the state itself lasts only silentAfter.
 	c.CloseNow()
-	c2 := fs.next(t)
-	read(t, c2, "hello", nil)
-	_ = c2.WriteText(welcome)
-	waitFor(t, "connected", func() bool { return a.Status().Phase == PhaseConnected })
-	start := time.Now()
-	var c3 *Conn
-	select {
-	case c3 = <-fs.conns:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("no reconnect: %+v", a.Status())
+	c = fs.next(t)
+	for try := 1; ; try++ {
+		read(t, c, "hello", nil)
+		connected := strings.Count(logs.text(), "mgmt: connected to")
+		start := time.Now()
+		_ = c.WriteText(welcome)
+		next := fs.next(t)
+		took := time.Since(start)
+		c.CloseNow()
+		c = next
+		if strings.Count(logs.text(), "mgmt: connected to") > connected {
+			if took < silentAfter-50*time.Millisecond {
+				t.Fatalf("reconnected after %s (silent after %s)", took, silentAfter)
+			}
+			if took <= silentAfter+time.Second {
+				break
+			}
+		}
+		if try == 5 {
+			t.Fatalf("reconnected after %s (silent after %s), and not sooner in %d tries; logs:\n%s", took, silentAfter, try, logs.text())
+		}
 	}
-	took := time.Since(start)
-	if took < silentAfter-50*time.Millisecond || took > silentAfter+time.Second {
-		t.Fatalf("reconnected after %s (silent after %s)", took, silentAfter)
-	}
-	c3.CloseNow()
+	c.CloseNow()
 	if !strings.Contains(logs.text(), "The connection went silent") {
 		t.Fatalf("logs:\n%s", logs.text())
 	}

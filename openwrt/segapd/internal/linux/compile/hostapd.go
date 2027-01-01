@@ -3,6 +3,7 @@ package compile
 import (
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -44,6 +45,9 @@ func (k *compiler) accessPoints() {
 		if !ok || r.Netdev != b.Radio {
 			k.problem("", "The plan's %s radio %s is not one SegAP chose", bandName[b.Band], b.Radio)
 			continue
+		}
+		if t := r.WeakText(); t != "" && !slices.Contains(k.p.Warnings, t) {
+			k.warn("%s", t)
 		}
 		k.accessPoint(b, r, ownBand(k.o, ours))
 	}

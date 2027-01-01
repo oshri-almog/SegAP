@@ -490,9 +490,23 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   and gets no offer, and everybody while any device answers. When a network gets another subnet during the trial, its devices are judged anew.
 - Three starts come at once, the third with the driver loaded anew; then pauses of 5, 10, 20 minutes up to 2 hours, which hold across a restart of segapd. The
   status says that devices get no data, that starting again didn't help, and when it is tried next.
+- **A half-bad start** (`wifi/lost.go`, built after version 0.9.4-1. The fault was seen with a real `rtl8192cu`, §17.9; that SegAP notices it, only in tests with
+  simulated radios): a device gets data for two seconds, no longer hears the access point, and joins again at once, without an end. Each visit begins with good answers, so the rules above see nothing. What tells it is how the visits end. A visit counts as lost when it was
+  shorter than 20 seconds and
+  - the device had left the last question unanswered, said goodbye at least 0.6 s after it, and was back within 6 seconds (a device that comes back is asked every second), or
+  - hostapd hadn't noticed that it was gone, and it joins again within 7 seconds after it was last heard.
+
+  After five lost visits of one device within 2 minutes an access point with `rtl8192cu` is started again, within the same limits (three at once, then pauses). With
+  any other driver the status names the device and says what to do, and nothing is started again: there the device itself is the likelier cause.
+- Not counted as lost, each for a reason: a phone at the edge of reach (a signal below -70 dBm empties its count), or one that stays away longer; a sensor that wakes up every few seconds or
+  minutes and says goodbye (it answers until then), or sleeps for more than 7 seconds without one; a wrong password and a blocked device (they never get in); one that changed the band
+  or its network within the 2 minutes. And nothing is said or done while another device stays for 20 seconds, or has just answered: then the access point holds its devices.
+  (The answer of a device whose own last visit was cut short doesn't count for that: in a half-bad start every device answers at first.)
 - In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
   after 53 seconds when nothing got through either way.
-- **What it can't see:** a radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
+- **What it can't tell apart:** a device that is switched off without a goodbye for less than 7 seconds, over and over, and is the only one. With `rtl8192cu` that costs
+  three restarts, then one after each pause.
+- **What it can't see:** a start in which no device gets through the password exchange, which looks like a wrong password; a radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
   above), and a single silent device on another driver, until that cure acts.
 
 `rtw88` reports data frames as acknowledged too, without knowing it [S: rtw88/usb.c, "always ACK for others"], but waits for the chip's report on hostapd's
@@ -581,7 +595,7 @@ by it as well: if the planned name is another radio by then, SegAP looks for the
 
 - **Default:** a radio with AP/VLAN on USB. The built-in chip is used only when the user picks it.
 - **A weak driver** (`facts.weakDrivers`: `rtl8192cu`, §17.8; `mt7921u`) is a fact of the radio (`Radio.Weak`). The page says it where the radio is
-  chosen, and SegAP takes such a radio by itself only when there is no other for the band; plugging in a better one moves the network there.
+  chosen, the answer to a change and the status name it while it is used, and SegAP takes such a radio by itself only when there is no other for the band; plugging in a better one moves the network there.
 - **One rule for "in use":** a radio is the Pi's own if it is associated now, or if a saved Wi-Fi profile with autoconnect is
   bound to it. A profile bound to no interface counts for the radio it is active on, else for the built-in chip. The default
   route plays no part. Picking such a radio asks once: "The Pi's own Wi-Fi (*name*) will be off while SegAP runs." It is refused
@@ -1496,10 +1510,10 @@ The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a 
 
 - The starts without data were noticed each time, 18 to 57 s after the access point was up; 3 of 5 worked after the restart. Once three restarts didn't
   help, the third with the driver loaded again.
-- **Open: half-bad starts aren't noticed.** The device joins, gets data for about 2 s, loses the access point (reason 4) and joins again: 40 times in 300 s, and nothing
-  in the log. In `wifi/trial.go` each visit answers at first, so TryFresh holds the verdict back, and `sample()` begins anew with every visit. Idea, not tried:
-  count visits that ended before TryWell, and with a weak driver take about 5 of them within 2 minutes as a reason.
+- **Half-bad starts weren't noticed.** The device joins, gets data for about 2 s, loses the access point (reason 4) and joins again: 40 times in 300 s, and nothing
+  in the log. In `wifi/trial.go` each visit answers at first, so TryFresh holds the verdict back, and `sample()` begins anew with every visit. The version after
+  0.9.4-1 counts such visits and starts again (§6.1). That is tested with simulated radios; it hasn't been seen with this adapter yet.
 - **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password.
-- **Open:** choosing this adapter gives no warning in the answer to `apply` or in `status`, only in `platform_get`.
+- Choosing this adapter gave no warning in the answer to `apply` or in `status`, only in `platform_get`. The version after 0.9.4-1 gives it in all three, in the same words.
 
 **Not repeated with this version on the Pi:** two devices at once, so their separation; the PC's test adapter was switched off.

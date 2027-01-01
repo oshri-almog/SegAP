@@ -38,7 +38,8 @@ go_here() {
 	cd $SEGAPD
 	export GOFLAGS="${GOFLAGS:-} -buildvcs=false"
 	u=$(gofmt -l cmd internal)
-	[ -z "$u" ] || die "not formatted (gofmt -w): $u"
+	# shellcheck disable=SC2086 # several files
+	[ -z "$u" ] || { gofmt -d $u; die "not formatted (gofmt -w): $u"; }
 	go vet ./...
 	go test ./...
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./cmd/segapd-pi
