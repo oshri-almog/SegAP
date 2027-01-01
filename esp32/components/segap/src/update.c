@@ -132,6 +132,7 @@ static esp_err_t write_flash(const uint8_t *data, size_t len) {
         if (e != ESP_OK) return e;
         data += p.len;
         len -= p.len;
+        vTaskDelay(pdMS_TO_TICKS(5));       // both cores stand still while flash is written: let the rest of the firmware have its turn
     }
     return ESP_OK;
 }
