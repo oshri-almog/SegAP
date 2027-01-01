@@ -83,6 +83,8 @@ type witness struct {
 	sign              time.Time   // the last time something is known to have come from it
 	before            time.Time   // the same, without what came since the last tick
 	lost              []time.Time // visits that it didn't end itself, by the joining after them
+	torn              bool        // the visit before this one was short and ended without a proper goodbye
+	named             bool        // the log has it
 
 	given               int // DHCP answers sent to it that it didn't act on
 	firstGive, lastGive time.Time

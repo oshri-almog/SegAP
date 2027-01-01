@@ -136,81 +136,215 @@ func TestHalfBadStartsThatNeverHelp(t *testing.T) {
 	if n := x.note(); !strings.Contains(n, "but lose it again within seconds. Starting it again (3 times) didn't help") || !strings.Contains(n, "Another USB Wi-Fi adapter may be better") {
 		t.Errorf("note %q", n)
 	}
-	at := x.w.now()
+	at := x.w.m.get("segap-5g", false).dudAt
 	for i := 0; i < 400 && x.w.starts() == 4; i++ {
 		x.run(1)
 	}
-	if d := x.w.now().Sub(at); x.w.starts() != 5 || d < 60*time.Second {
-		t.Errorf("%d starts, the last after %v", x.w.starts(), d)
+	if d := x.w.now().Sub(at); x.w.starts() != 5 || d < 5*time.Minute || d > 6*time.Minute {
+		t.Errorf("%d starts, the last %v after the one before", x.w.starts(), d)
 	}
 }
 
-// Devices that come again and again for reasons of their own, or beside one that stays. Each with both kinds of adapter: none is started
-// again, and nothing is said.
+// Devices that come again and again for reasons of their own, or beside one that stays: nothing is started again, and nothing is said,
+// whatever the adapter is. And the other way round: with the one difference taken away it is a half-bad start, which is noticed.
 func TestVisitsThatSayNothing(t *testing.T) {
-	half := func(change func(*airDev)) *airDev {
+	half := func(change func(*airDev)) []*airDev {
 		d := halfBad(true)
 		change(d)
-		return d
+		return []*airDev{d}
+	}
+	comes := func(awake, leaves, every int) []*airDev {
+		return []*airDev{{mac: devA, vlan: 1, renews: true, awake: awake, leaves: leaves, every: every}}
 	}
 	for _, c := range []struct {
 		name string
-		devs func() []*airDev
-		set  func(*air)
+		devs func(fault bool) []*airDev
+		set  func(x *air, fault bool)
 	}{
-		{"at the edge of reach", func() []*airDev { return []*airDev{half(func(d *airDev) { d.signal = -78 })} }, nil},
-		{"at the edge, sometimes better", func() []*airDev { return []*airDev{half(func(d *airDev) { d.signal = -78 })} }, func(x *air) {
+		{"at the edge of reach", func(fault bool) []*airDev {
+			return half(func(d *airDev) { d.signal = pick(fault, -60, -78) })
+		}, nil},
+		{"at the edge, sometimes better", func(bool) []*airDev { return half(func(*airDev) {}) }, func(x *air, fault bool) {
 			n := 0
 			x.joins = func(d *airDev) {
-				if n++; n%4 == 0 {
-					d.signal = -78
-				} else {
-					d.signal = -66
+				n++
+				d.signal = pick(!fault && n%4 == 0, -78, -66)
+			}
+		}},
+		{"a phone that stays away for a while", func(fault bool) []*airDev { return comes(6, 0, pick(fault, 11, 20)) }, nil},
+		{"the same with a goodbye", func(fault bool) []*airDev { return comes(6, 9, pick(fault, 13, 20)) }, nil},
+		{"a sensor that wakes up every 5 seconds", func(fault bool) []*airDev { return comes(pick(fault, 2, 3), pick(fault, 4, 3), 5) }, nil},
+		{"every 12 seconds, without a goodbye", func(fault bool) []*airDev { return comes(3, 0, pick(fault, 8, 12)) }, nil},
+		{"every minute", func(fault bool) []*airDev { return comes(3, pick(fault, 5, 3), pick(fault, 8, 60)) }, nil},
+		{"every minute, without a goodbye", func(fault bool) []*airDev { return comes(3, 0, pick(fault, 8, 60)) }, nil},
+		{"the wrong password", func(fault bool) []*airDev { return half(func(d *airDev) { d.loner = !fault }) }, func(x *air, fault bool) {
+			x.joins = func(d *airDev) {
+				if !fault {
+					x.h.event("<3>AP-STA-POSSIBLE-PSK-MISMATCH " + d.mac)
 				}
 			}
 		}},
-		{"a phone that comes and goes", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 6, every: 20}} }, nil},
-		{"the same with a goodbye", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 8, leaves: 9, every: 20}} }, nil},
-		{"a sensor that wakes up every 5 seconds", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 3, leaves: 3, every: 5}} }, nil},
-		{"every 12 seconds, without a goodbye", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 3, every: 12}} }, nil},
-		{"every minute", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 3, leaves: 3, every: 60}} }, nil},
-		{"every minute, without a goodbye", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 3, every: 60}} }, nil},
-		{"the wrong password", func() []*airDev { return []*airDev{half(func(d *airDev) { d.loner = true })} }, func(x *air) {
-			x.joins = func(d *airDev) { x.h.event("<3>AP-STA-POSSIBLE-PSK-MISMATCH " + d.mac) }
-		}},
-		{"a phone between both bands", func() []*airDev { return []*airDev{halfBad(true)} }, func(x *air) {
+		{"a phone between both bands", func(bool) []*airDev { return []*airDev{halfBad(true)} }, func(x *air, fault bool) {
 			x.joins = func(d *airDev) {
+				if fault {
+					return
+				}
 				at := x.w.now()
 				eventually(t, "its joining is noted", func() bool { return x.w.m.visitOf(d.mac) && !x.w.m.joinedElsewhere(d.mac, "segap-5g") })
 				x.w.m.visited(d.mac, "segap-2g", "br-sg-g1", at, true)
 				x.w.m.visited(d.mac, "segap-5g", "br-sg-g1", at, true)
 			}
 		}},
-		{"a device that is blocked", func() []*airDev { return []*airDev{{mac: devA, vlan: 1, renews: true, awake: 8, leaves: 8}} }, nil},
-		{"two devices with the same address in two networks", func() []*airDev { return []*airDev{halfBad(true)} }, func(x *air) {
-			x.joins = func(d *airDev) { x.h.with(func() { d.vlan = 3 - d.vlan; d.sta.vlan = d.vlan }) }
+		{"two devices with the same address in two networks", func(bool) []*airDev { return []*airDev{halfBad(true)} }, func(x *air, fault bool) {
+			x.joins = func(d *airDev) {
+				if !fault {
+					x.h.with(func() { d.vlan = 3 - d.vlan; d.sta.vlan = d.vlan })
+				}
+			}
 		}},
-		{"beside one that works", func() []*airDev { return []*airDev{halfBad(true), {mac: devB, vlan: 2, renews: true}} }, nil},
-		{"beside one that stays, but can't be asked", func() []*airDev { return []*airDev{halfBad(true), {mac: devB, vlan: 2, ip: "10.99.2.7"}} }, nil},
+		{"beside one that works", func(fault bool) []*airDev {
+			return []*airDev{halfBad(true), {mac: devB, vlan: 2, renews: true, loner: fault}}
+		}, nil},
+		{"beside one that stays, but can't be asked", func(fault bool) []*airDev {
+			return []*airDev{halfBad(true), {mac: devB, vlan: 2, ip: "10.99.2.7", loner: fault}}
+		}, nil},
+		{"beside a sensor that says goodbye", func(fault bool) []*airDev {
+			return []*airDev{halfBad(true), {mac: devB, vlan: 2, renews: true, awake: 3, leaves: pick(fault, 0, 3), every: 10}}
+		}, nil},
 	} {
 		for _, weak := range []bool{true, false} {
+			for _, fault := range []bool{false, true} {
+				x := newAir(t)
+				if weak {
+					x.weak()
+				}
+				if c.set != nil {
+					c.set(x, fault)
+				}
+				x.start(c.devs(fault)...)
+				at := 0 // the second in which it was noticed
+				for i := 1; i <= pick(fault, 150, 270) && at == 0; i++ {
+					if x.run(1); x.w.starts() != 1 || x.note() != "" {
+						at = i
+					}
+				}
+				where := "the status names it"
+				if fault && weak {
+					where = "it is started again"
+				}
+				switch {
+				case !fault && at != 0:
+					t.Errorf("%s (weak: %v): after %d seconds %d starts, note %q", c.name, weak, at, x.w.starts(), x.note())
+				case fault && (at == 0 || weak && x.w.starts() != 2 || !weak && (x.w.starts() != 1 || !strings.Contains(x.note(), loses))):
+					t.Errorf("not %s (weak: %v): not noticed as a fault: %d starts after %d seconds, note %q", c.name, weak, x.w.starts(), at, x.note())
+				case fault:
+					t.Logf("not %s: after %d seconds %s", c.name, at, where)
+				}
+				if x.asks == 0 && (fault || !strings.Contains(c.name, "password")) {
+					t.Errorf("%s: it wasn't asked anything", c.name)
+				}
+			}
+		}
+	}
+}
+
+func pick[T any](first bool, a, b T) T {
+	if first {
+		return a
+	}
+	return b
+}
+
+// A device in a half-bad start is blocked before it was noticed: hostapd doesn't let it in any more, however often it tries.
+func TestALoserThatIsBlocked(t *testing.T) {
+	for _, weak := range []bool{true, false} {
+		for _, blocked := range []bool{true, false} {
 			x := newAir(t)
 			if weak {
 				x.weak()
 			}
-			if c.set != nil {
-				c.set(x)
+			d := halfBad(true)
+			x.start(d)
+			x.run(30)
+			if x.w.starts() != 1 || x.note() != "" {
+				t.Fatalf("too early: %d starts, note %q", x.w.starts(), x.note())
 			}
-			x.start(c.devs()...)
-			for i := 0; i < 270; i++ {
-				if x.run(1); x.w.starts() != 1 || x.note() != "" {
-					t.Errorf("%s (weak: %v): after %d seconds %d starts, note %q", c.name, weak, i, x.w.starts(), x.note())
-					break
+			if blocked {
+				x.w.file(denyFil, devA+"\n")
+				if err := x.w.m.ReloadBlocked("segap-5g"); err != nil {
+					t.Fatal(err)
 				}
+				x.h.leave(devA)
+				x.devs = nil // (hostapd says nothing of a device that it refuses.)
 			}
-			if x.asks == 0 && !strings.Contains(c.name, "password") {
-				t.Errorf("%s: it wasn't asked anything", c.name)
+			x.run(60)
+			noticed := x.w.starts() != 1 || x.note() != ""
+			if noticed == blocked {
+				t.Errorf("weak %v, blocked %v: %d starts, note %q", weak, blocked, x.w.starts(), x.note())
 			}
+		}
+	}
+}
+
+// Two devices lose it in turn. The status names one of them, always the same, and the log has it once.
+func TestTwoLosers(t *testing.T) {
+	x := newAir(t).start(halfBad(false))
+	x.run(8)
+	b := halfBad(false)
+	b.mac, b.vlan = devB, 2
+	x.devs = append(x.devs, b)
+	x.run(82)
+	first := x.note()
+	if !strings.Contains(first, loses) {
+		t.Fatalf("note %q", first)
+	}
+	for i := 0; i < 200; i++ {
+		if x.run(1); x.note() != first {
+			t.Fatalf("second %d: note %q, before %q", i, x.note(), first)
+		}
+	}
+	if n := strings.Count(strings.Join(x.w.logs, "\n"), loses); n != 1 || x.w.starts() != 1 {
+		t.Errorf("logged %d times, %d starts", n, x.w.starts())
+	}
+}
+
+// An answer takes a while when the device sleeps between the beacons. Saying goodbye meanwhile isn't losing the access point.
+func TestAGoodbyeJustAfterAQuestion(t *testing.T) {
+	l := DefaultLimits()
+	for _, c := range []struct {
+		since time.Duration // the question without an answer
+		lost  int
+	}{{500 * time.Millisecond, 0}, {700 * time.Millisecond, 3}} {
+		tr := &trial{on: true, who: map[string]*witness{}}
+		w := tr.witness(devA)
+		at := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+		for i := 0; i < 4; i++ {
+			tr.visits(&l, []mark{{devA, at, true}})
+			at = at.Add(3 * time.Second)
+			w.asked, w.firstAsk = 1, at.Add(-c.since)
+			tr.visits(&l, []mark{{devA, at, false}})
+			at = at.Add(3 * time.Second)
+		}
+		if len(w.lost) != c.lost || w.torn != (c.lost > 0) {
+			t.Errorf("%v: %d visits lost, torn %v", c.since, len(w.lost), w.torn)
+		}
+	}
+}
+
+// In a half-bad start every device answers just after it joined. That says something of the access point only when the device's last
+// visit ended well.
+func TestAnAnswerAfterALostVisit(t *testing.T) {
+	l := DefaultLimits()
+	now := time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+	for _, torn := range []bool{true, false} {
+		a := &witness{signal: -50, answered: now, torn: true}
+		for i := 0; i < l.TryLosses; i++ {
+			a.lost = append(a.lost, now.Add(-time.Duration(8*i)*time.Second))
+		}
+		tr := &trial{on: true, who: map[string]*witness{devA: a, devB: {signal: -50, answered: now, torn: torn}}}
+		who, n := tr.loser(&l, now, func(string) bool { return false })
+		if torn && (who != devA || n != l.TryLosses) || !torn && who != "" {
+			t.Errorf("torn %v: %q, %d times", torn, who, n)
 		}
 	}
 }
