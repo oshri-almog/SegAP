@@ -47,6 +47,7 @@ export const device: DeviceSummary = {
   configSet: null,
   auto24: true,
   board: null,
+  remote: [],
   boardLogins: false,
   loginRequests: [],
 };

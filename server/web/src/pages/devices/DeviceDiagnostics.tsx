@@ -10,6 +10,7 @@ import { CopyIcon, ErrorAlert, InfoAlert, KeyValue, SectionCard, TextBlock, down
 import { deviceNoun, isRouter } from "../../components/deviceType";
 import { formatMs, formatPct } from "../../lib/format";
 import { parseDeviceTelemetry } from "../../lib/telemetry";
+import { RemoteCards } from "./RemoteCards";
 
 export function PingSummary({ r }: { r: PingResult }) {
   const color = r.received === 0 ? "red" : r.lossPct > 0 ? "yellow" : "teal";
@@ -145,7 +146,7 @@ function LogsCard({ device }: { device: DeviceSummary }) {
 }
 
 export function DeviceDiagnostics({ device }: { device: DeviceSummary }) {
-  const { isOperator } = useRole();
+  const { isOperator, isAdmin } = useRole();
   if (!isOperator) return <InfoAlert>Diagnostics (ping and logs) are for operators and admins.</InfoAlert>;
   return (
     <Stack gap="md">
@@ -158,6 +159,7 @@ export function DeviceDiagnostics({ device }: { device: DeviceSummary }) {
         <PingCard device={device} />
         <LogsCard device={device} />
       </SimpleGrid>
+      {isAdmin && device.remote.length > 0 && <RemoteCards device={device} />}
     </Stack>
   );
 }

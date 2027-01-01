@@ -9,6 +9,8 @@
  */
 import { z } from "zod";
 import { SECRET_MASK } from "./api.js";
+import { validatePassword, validateSsid } from "./segapConfig.js";
+import { broadcastOf, inSubnet, isPublic, networkCidr, networkOf, normalizeMac, overlaps, parseIpv4 } from "./segapIpv4.js";
 import { CAP_CARRIERS, CAP_ESP32, CAP_GPS, CAP_INSTALL, CAP_MULTINET, CAP_RADIO_5G, CAP_STORAGE, CAP_TS_ROUTES } from "./protocol.js";
 
 type Json = Record<string, unknown>;
@@ -315,6 +317,8 @@ export const ESP32_TEXTS = {
   carrierShared: (a: string, b: string, x: string) => `${a} and ${b} are both on ${x}: one radio or port carries one network`,
   carrierDirection: (n: string, x: string, l: string) => `${n}: ${x} needs the USB link ${l} to get its internet from this device`,
   carrierIsUplink: (n: string, x: string) => `${n}: ${x} is an uplink: take it out of the uplinks first`,
+  carrierOff: (n: string, x: string) => `${n}: ${x} is switched off: choose "Access point" or "Mesh gateway" for it, or take it out`,
+  exitNode: (n: string) => `${n}: this device can't use an exit node`,
   clientOnly: (n: string, l: string, board: string) => `${n}: ${l} can't be an access point: ${board} has HaLow client only`,
   sameSsid: (a: string, b: string) => `${a} and ${b} have the same Wi-Fi name on different radios: give one of them its own`,
   reachGone: (n: string) => `${n}: allowed to reach a network that no longer exists`,
@@ -325,7 +329,11 @@ export const ESP32_TEXTS = {
   multiNeedsWpa2: () => "Several networks on the own radio need WPA2",
   boardWpa2: (n: string, x: string) => `${n}: RC32 boards can do WPA2 only: set security to WPA2 + WPA3, or take ${x} out`,
 
-  noBand5: (chip: string) => `The own radio (${chip}) has 2.4 GHz only`,
+  noBand5: (chip: string) => `The own radio${chip ? ` (${chip})` : ""} has 2.4 GHz only`,
+  no5g: (country: string) => `5 GHz is not allowed for a hotspot in ${country}`,
+  not5g: (c: number) => `Channel ${c} is not a 5 GHz channel`,
+  channel24Country: (c: number) => `Channel ${c} needs a country that allows it (esp32.country)`,
+  hotspotIsJoined: (ssid: string) => `The hotspot can't have the name of a Wi-Fi network this device joins (${ssid})`,
   oneBand: () => "The own radio serves one band at a time",
   radarChannel: (c: number) => `Channel ${c} is reserved for radar: this device may not open a hotspot on it`,
   channelCountry: (c: number, country: string) => `Channel ${c} is not allowed in ${country}`,
@@ -335,12 +343,12 @@ export const ESP32_TEXTS = {
   radioChannel: (profile: string, x: string) => `${p(profile)}channel of ${x} must be 1-11, or 0 for automatic`,
   maxClients: () => "Max devices must be 1-10",
 
-  linkTailscale: (l: string) => `${l}: only while this device is its router`,
+  linkTailscale: (l: string) => `${l}: devices behind the RC32 can only use this device's Tailscale while this device is its router`,
   halowMode: (l: string) => `${l}: HaLow mode must be off, ap, sta, mesh_gw or mesh_point`,
   halowGivesInternet: (l: string, mode: "client" | "mesh point") =>
     `${l}: as a HaLow ${mode} the board gives internet to this device: change the direction first`,
   halowGetsInternet: (l: string, mode: "access point" | "mesh gateway") =>
-    `${l}: as a HaLow ${mode} the board gets internet from this device: change the direction first`,
+    `${l}: as a HaLow ${mode} the board gets its internet from this device: change the direction first`,
   sameMesh: (a: string, b: string) => `${a} and ${b} are gateways of the same mesh: give them different mesh names`,
   meshLoop: (a: string, b: string) => `${a} and ${b} are gateway and point of the same mesh: that is a loop, use another mesh name`,
   halowName: (l: string, text: string) => `${l}: HaLow name: ${text}`,
@@ -384,12 +392,415 @@ export const ESP32_TEXTS = {
   logDays: () => "SD card: days must be 1-365",
 } as const;
 
+/** How a radio, port or uplink is called in a text ("Wi-Fi of RC32 A"). */
+export function carrierLabel(config: Json, name: string): string {
+  const own: Record<string, string> = {
+    radio0: "this device's own radio", wifi: "the Wi-Fi uplink", usb: "the HaLow boards", eth: "Ethernet", usbeth: "the USB Ethernet adapter", usbport: "the main USB port",
+  };
+  if (own[name]) return own[name];
+  const c = parseCarrier(name);
+  const id = c?.linkId ?? uplinkName(name)?.slice(4) ?? null;
+  const l = objects(config["usbLinks"]).find((x) => x["id"] === id);
+  const link = l ? nameOf(l) : id ?? name;
+  return c ? `${c.kind === "halow" ? "HaLow" : "Wi-Fi"} of ${link}` : link;
+}
+
+const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
+const int = (v: unknown, d: number): number => (typeof v === "number" ? v : d);
+const nameOf = (o: Json): string => str(o["name"]).trim() || str(o["id"]) || "?";
+const isOn = (o: Json): boolean => o["enabled"] !== false;
+const isRouterOf = (l: Json | undefined): boolean => l?.["mode"] === "PHONE_ROUTER";
+const isSource = (l: Json): boolean => !isRouterOf(l) && l["internetSource"] === true;
+const isRadio = (x: string): boolean => x === "radio0" || x.includes(":");
+
+/** A network's radios and ports that exist (one whose link is gone is left out, as the device does). */
+function carriersHere(config: Json, g: Json): string[] {
+  const ids = new Set(objects(config["usbLinks"]).map((l) => l["id"]));
+  return carriersOf(g).filter((x) => {
+    const c = parseCarrier(x);
+    return !!c && (c.linkId === null || ids.has(c.linkId));
+  });
+}
+
+/** Two networks are on two different radios, not only together on one. */
+function onTwoRadios(a: string[], b: string[]): boolean {
+  const x = new Set(a.filter(isRadio));
+  const y = new Set(b.filter(isRadio));
+  return x.size > 0 && y.size > 0 && !(x.size === 1 && y.size === 1 && [...x][0] === [...y][0]);
+}
+
+/** A text cut to [max] bytes of UTF-8, never inside a character. */
+function cutBytes(text: string, max: number): string {
+  let out = "";
+  let n = 0;
+  for (const ch of text) {
+    n += new TextEncoder().encode(ch).length;
+    if (n > max) break;
+    out += ch;
+  }
+  return out;
+}
+
 /**
- * What the device would refuse in [config], in its own words (ESP32_TEXTS), beside segapConfig.ts's allProblems.
- * NOT WRITTEN YET (package SRV, part B): finds nothing. Until then the device's answer to the save shows its texts.
+ * Each network's Wi-Fi name by id, as the device has them after a save: its own, else the profile's; a network that
+ * names its radios and would share the plain name with an earlier one on another radio gets "<plain> <its name>".
  */
-export function esp32Problems(_config: Json, _facts: Esp32Facts = ESP32_FACTS_UNKNOWN): string[] {
-  return [];
+export function wifiNames(config: Json): Map<string, string> {
+  const plain = str(config["ssid"]);
+  const groups = objects(config["groups"]);
+  const out = new Map<string, string>();
+  const names: string[] = [];
+  groups.forEach((g, i) => {
+    let name = str(g["ssid"]) || plain;
+    if (!str(g["ssid"]) && Array.isArray(g["on"]) && str(g["name"]).trim()
+      && groups.slice(0, i).some((o, k) => names[k] === plain && onTwoRadios(carriersHere(config, o), carriersHere(config, g)))) {
+      name = cutBytes(`${plain} ${str(g["name"])}`, 32);
+    }
+    names.push(name);
+    out.set(str(g["id"]), name);
+  });
+  return out;
+}
+
+/** 5 GHz channels that need no radar watch, by what a country allows (ESP-IDF's table; not listed: all of them). */
+const CHANNELS_5G_LOW = [36, 40, 44, 48];
+const CHANNELS_5G_HIGH = [149, 153, 157, 161, 165];
+const ONLY_LOW = new Set(("AF AI AN AW AZ BL BT BW BY DZ EG ET FO GE GF GI GL GP IM IR JP KE KH KW LS MA MF MQ MR MW NA OM PF PM QA RE RS "
+  + "SA SM SR SX SY TD TN TR TZ UZ VA VC WF WS YT ZA ZW").split(" "));
+const ONLY_HIGH = new Set("BD BO BZ EC NG PK".split(" "));
+const NOT_165 = new Set("ID KN KP LC".split(" "));
+const NO_5G = new Set("AM BH TG YE".split(" "));
+/** The 5 GHz channels a hotspot may use in [country] ("": not set). */
+export function channels5g(country: string): number[] {
+  if (NO_5G.has(country)) return [];
+  if (!country || ONLY_LOW.has(country)) return CHANNELS_5G_LOW;
+  if (ONLY_HIGH.has(country)) return CHANNELS_5G_HIGH;
+  return [...CHANNELS_5G_LOW, ...CHANNELS_5G_HIGH.filter((c) => c !== 165 || !NOT_165.has(country))];
+}
+
+const GPS_BAUDS = [0, 4800, 9600, 19_200, 38_400, 57_600, 115_200, 230_400, 460_800, 921_600];
+const RADIO_POWERS = [0, 17, 14, 11, 8, 5];
+const REGION_RE = /^[A-Z]{2}$/;
+const hidden = (v: unknown) => v === SECRET_MASK;
+
+/**
+ * What the device would refuse in [config], in its own words (ESP32_TEXTS; esp32/components/segap/CONFIG.md), beside what
+ * segapConfig.ts checks for every device (allProblems with these facts has both). What only the device knows it says itself:
+ * its free pins, a password it keeps.
+ */
+export function esp32Problems(config: Json, facts: Esp32Facts = ESP32_FACTS_UNKNOWN): string[] {
+  const T = ESP32_TEXTS;
+  const out: string[] = [];
+  const groups = objects(config["groups"]);
+  const links = objects(config["usbLinks"]);
+  const esp = isObj(config["esp32"]) ? config["esp32"] : {};
+  const sub = (k: string): Json => (isObj(esp[k]) ? esp[k] : {});
+  const link = (id: string | null) => links.find((l) => l["id"] === id);
+  const label = (x: string) => carrierLabel(config, x);
+  const uplinks = Array.isArray(esp["uplinks"]) ? strings(esp["uplinks"]) : ESP32_DEFAULTS.uplinks;
+  const isUplink = (port: string) => uplinks.includes(port);
+  const networkOn = (x: string) => groups.find((g) => isOn(g) && carriersHere(config, g).includes(x));
+  /** null: fine; else the link isn't a source, or the name is none at all. */
+  const uplinkWhy = (name: string): { link: Json } | "unknown" | null => {
+    const n = uplinkName(name);
+    if (!n) return "unknown";
+    if (!n.startsWith("usb:")) return null;
+    const l = link(n.slice(4));
+    return !l ? "unknown" : isSource(l) ? null : { link: l };
+  };
+
+  /* the own radio */
+  const country = str(esp["country"]);
+  const security = str(esp["security"], ESP32_DEFAULTS.security);
+  const channel = int(config["channel"], 6);
+  if (channel > 11 && channel <= 13 && ["", "US", "CA"].includes(country)) out.push(T.channel24Country(channel));
+  const bands = Array.isArray(config["bands"]) ? strings(config["bands"]) : config["band5"] === true ? ["5g"] : ["2g"];
+  if (bands.includes("2g") && bands.includes("5g")) out.push(T.oneBand());
+  else if (bands.includes("5g")) {
+    const ok = channels5g(country);
+    const c5 = int(config["channel5"], 0);
+    if (!facts.bands.includes("5g")) out.push(T.noBand5(facts.chip ?? ""));
+    if (![0, 20, 40].includes(int(config["width5"], 0))) out.push(T.width5());
+    if (!ok.length) out.push(T.no5g(country));
+    else if (c5 && !ok.includes(c5)) {
+      out.push(c5 >= 52 && c5 <= 144 ? T.radarChannel(c5) : country ? T.channelCountry(c5, country)
+        : CHANNELS_5G_HIGH.includes(c5) ? T.channelNeedsCountry() : T.not5g(c5));
+    }
+  }
+  const joins = objects(esp["wifi"]).map((w) => str(w["ssid"]));
+  if (joins.includes(str(config["ssid"])) && str(config["ssid"])) out.push(T.hotspotIsJoined(str(config["ssid"])));
+
+  /* networks */
+  const names = wifiNames(config);
+  for (const g of groups) {
+    const n = nameOf(g);
+    const ssid = str(g["ssid"]);
+    if (ssid) {
+      const why = validateSsid(ssid);
+      if (why) out.push(`${n}: ${why}`);
+      else if (joins.includes(ssid)) out.push(T.hotspotIsJoined(ssid));
+    }
+    if (!isOn(g)) continue;
+    const seen = new Set<string>();
+    const on = carriersOf(g);
+    for (const x of on) {
+      const c = parseCarrier(x);
+      if (!c) {
+        out.push(T.notCarrier(n, x));
+        continue;
+      }
+      const l = link(c.linkId);
+      if (c.linkId !== null && !l) continue; // its link is gone: left out
+      if (seen.has(x)) out.push(T.carrierTwice(n, label(x)));
+      seen.add(x);
+      if (isPort(x) && isUplink(x)) out.push(T.carrierIsUplink(n, label(x)));
+      if (!l) continue;
+      if (!isRouterOf(l)) out.push(T.carrierDirection(n, label(x), nameOf(l)));
+      else if (c.kind === "halow") {
+        const b = facts.boards.find((v) => v.serial === str(l["serial"]));
+        if (b && !b.halowAp) out.push(T.clientOnly(n, nameOf(l), b.wifi ? "this board" : "this XIAO"));
+        if (isObj(l["halow"]) && l["halow"]["mode"] === "off") out.push(T.carrierOff(n, label(x)));
+      }
+      if (c.kind === "wifi" && security === "wpa3") out.push(T.boardWpa2(n, label(x)));
+    }
+    if (g["devicesSeeEachOther"] === false) {
+      for (const x of seen) if (isRadio(x) && !(x === "radio0" && facts.isolate)) out.push(T.seeEachOther(n, label(x)));
+    }
+    if (str(g["exitNodeIp"]).trim()) out.push(T.exitNode(n));
+    const up = str(g["uplink"]);
+    if (up && up !== "auto") {
+      const why = uplinkWhy(up);
+      if (why === "unknown") out.push(T.groupUplink(n, up));
+      else if (why) out.push(T.groupUplinkLink(n, nameOf(why.link)));
+      else if (isPort(up) && networkOn(up)) out.push(`${T.groupUplink(n, up)}: a network is on it`);
+    }
+  }
+  const active = groups.filter(isOn);
+  active.forEach((a, i) => {
+    for (const b of active.slice(i + 1)) {
+      const x = carriersHere(config, a);
+      const y = carriersHere(config, b);
+      for (const c of x) if (c !== "radio0" && y.includes(c)) out.push(T.carrierShared(nameOf(a), nameOf(b), label(c)));
+      if (x.includes("radio0") && y.includes("radio0")) {
+        if (facts.nets < 2) out.push(T.oneOnRadio(nameOf(a), nameOf(b)));
+        else if (security !== "wpa2") out.push(T.multiNeedsWpa2());
+      }
+      if (onTwoRadios(x, y) && names.get(str(a["id"])) === names.get(str(b["id"]))) out.push(T.sameSsid(nameOf(a), nameOf(b)));
+    }
+  });
+  for (const l of objects(config["staticLeases"])) {
+    const g = groups.find((x) => x["id"] === l["groupId"]);
+    if (!g || !isOn(g)) continue;
+    const on = carriersHere(config, g);
+    if (on.length && !on.some((x) => !x.includes(":"))) out.push(T.leaseBoardsOnly(str(l["mac"]), nameOf(g)));
+  }
+  if (objects(config["staticLeases"]).length > MAX_STATIC_LEASES) out.push(`At most ${MAX_STATIC_LEASES} fixed IPs`);
+
+  /* profiles: the boards' radios */
+  for (const pr of objects(config["profiles"])) {
+    for (const [x, v] of Object.entries(isObj(pr["radios"]) ? pr["radios"] : {})) {
+      const c = parseCarrier(x);
+      if (c?.kind !== "wifi") {
+        out.push(T.radioName(nameOf(pr), x));
+        continue;
+      }
+      if (!link(c.linkId) || !isObj(v)) continue;
+      const ch = int(v["channel"], 0);
+      if (ch < 0 || ch > 11) out.push(T.radioChannel(nameOf(pr), label(x)));
+      if (!RADIO_POWERS.includes(int(v["txPower"], 0))) out.push(`${p(nameOf(pr))}Transmit power ${int(v["txPower"], 0)} dBm isn't one of the choices`);
+      const max = int(v["maxClients"], 10);
+      if (max < 1 || max > 10) out.push(p(nameOf(pr)) + T.maxClients());
+    }
+  }
+
+  /* links: direction and HaLow */
+  links.forEach((l, i) => {
+    const n = nameOf(l);
+    if (l["tailscale"] === true && !isRouterOf(l)) out.push(T.linkTailscale(n));
+    const h = l["halow"];
+    if (!isObj(h)) return;
+    const mode = str(h["mode"]);
+    if (!(LINK_HALOW_MODES as readonly string[]).includes(mode)) {
+      out.push(T.halowMode(n));
+      return;
+    }
+    const ours = mode === "ap" || mode === "mesh_gw";
+    if (mode !== "off") {
+      if (isRouterOf(l) && !ours) out.push(T.halowGivesInternet(n, mode === "sta" ? "client" : "mesh point"));
+      if (!isRouterOf(l) && ours) out.push(T.halowGetsInternet(n, mode === "ap" ? "access point" : "mesh gateway"));
+      // an access point that carries a network takes name and password from it
+      const carries = ours && !!networkOn(`halow:${str(l["id"])}`);
+      const ssidWhy = str(h["ssid"]) || !carries ? validateSsid(str(h["ssid"])) : null;
+      if (ssidWhy) out.push(T.halowName(n, ssidWhy));
+      const pw = str(h["password"]);
+      if (h["open"] !== true && !hidden(pw)) {
+        const pwWhy = pw ? validatePassword(pw) : null;
+        if (pwWhy) out.push(T.halowPassword(n, pwWhy));
+        else if (!pw && !carries) out.push(T.halowPasswordMissing(n));
+      }
+    }
+    if (str(h["region"]) && !REGION_RE.test(str(h["region"]))) out.push(T.linkRegion(n));
+    if (![0, ...HALOW_WIDTHS].includes(int(h["bw"], 0))) out.push(T.halowWidth(n));
+    for (const b of strings(h["bases"])) if (!normalizeMac(b)) out.push(T.bssid(n, b));
+    if (strings(h["bases"]).length > MAX_HALOW_BASES) out.push(`${n}: at most ${MAX_HALOW_BASES} HaLow addresses (BSSID)`);
+    if (!mode.startsWith("mesh_") || !isOn(l) || !str(h["ssid"])) return;
+    for (const o of links.slice(i + 1)) {
+      const k = isObj(o["halow"]) ? o["halow"] : {};
+      if (!str(k["mode"]).startsWith("mesh_") || k["ssid"] !== h["ssid"] || !isOn(o)) continue;
+      if (k["mode"] !== mode) out.push(T.meshLoop(n, nameOf(o)));
+      else if (mode === "mesh_gw") out.push(T.sameMesh(n, nameOf(o)));
+    }
+  });
+
+  /* esp32: uplinks */
+  if (!uplinks.length) out.push(T.uplinkNone());
+  const named = new Set<string>();
+  for (const u of uplinks) {
+    const why = uplinkWhy(u);
+    if (why === "unknown") {
+      out.push(T.uplink(u));
+      continue;
+    }
+    if (why) out.push(T.uplinkLink(nameOf(why.link)));
+    if (named.has(uplinkName(u)!)) out.push(T.uplinkTwice(u));
+    named.add(uplinkName(u)!);
+  }
+  const back = int(esp["uplinkFailbackS"], 60);
+  if (back < 0 || back > 3600) out.push(T.failback());
+  for (const [x, v] of Object.entries(sub("uplinkCheck"))) {
+    if (v === null) continue;
+    if (!uplinkName(x)) out.push(T.uplink(x));
+    else if (v !== "internet" && v !== "gateway") out.push(T.uplinkCheck(x));
+  }
+  const probe = sub("uplinkProbe");
+  for (const h of strings(probe["hosts"])) {
+    const ip = parseIpv4(h);
+    if (ip === null || !isPublic(ip)) out.push(T.probeHost(h));
+  }
+  for (const [k, d, a, b] of [["everyS", 5, 2, 10], ["failN", 3, 1, 10], ["okN", 2, 1, 10]] as const) {
+    const v = int(probe[k], d);
+    if (v < a || v > b) out.push(T.probeRange(k, a, b));
+  }
+  if (joins.length > MAX_ESP32_WIFI) out.push(`At most ${MAX_ESP32_WIFI} Wi-Fi networks to join`);
+  objects(esp["wifi"]).forEach((w, i) => {
+    const ssid = str(w["ssid"]);
+    const why = validateSsid(ssid);
+    if (why) {
+      out.push(`Wi-Fi to join: ${why}`);
+      return;
+    }
+    if (joins.indexOf(ssid) < i) out.push(`Wi-Fi to join: ${ssid} is named twice`);
+    const pw = str(w["password"], SECRET_MASK);
+    const pwWhy = !pw || hidden(pw) || /^[0-9a-fA-F]{64}$/.test(pw) ? null : validatePassword(pw);
+    if (pwWhy) out.push(`Wi-Fi ${ssid}: ${pwWhy}`);
+  });
+  if (country && !REGION_RE.test(country)) out.push("Country must be two capital letters, like DE");
+  if (!(ESP32_SECURITIES as readonly string[]).includes(security)) out.push("Hotspot security must be wpa2, wpa2wpa3 or wpa3");
+  if (str(esp["halowRegion"]) && !REGION_RE.test(str(esp["halowRegion"]))) out.push(T.halowRegion());
+
+  /* esp32: ports */
+  const address = (key: string, port: string, title: string) => {
+    const a = sub(key)["address"];
+    if (!isObj(a) || !isUplink(port)) return;
+    const say = (t: string) => out.push(T.portAddress(title, t));
+    const ip = parseIpv4(str(a["ip"]));
+    const gw = parseIpv4(str(a["gateway"]));
+    const prefix = int(a["prefix"], 24);
+    const sizeOk = prefix >= 8 && prefix <= 30;
+    if (!sizeOk) say("Prefix must be between /8 and /30");
+    if (ip === null) say("IP address is not a valid IPv4 address");
+    if (gw === null) say("Gateway is not a valid IPv4 address");
+    for (const k of ["dns1", "dns2"] as const) if (str(a[k]) && parseIpv4(str(a[k])) === null) say(`DNS ${k.slice(3)} is not a valid IPv4 address`);
+    if (!sizeOk || ip === null || gw === null) return;
+    const cidr = networkCidr(str(a["ip"]), prefix);
+    if (ip === networkOf(ip, prefix) || ip === broadcastOf(ip, prefix)) say("IP address can't be the network or broadcast address");
+    if (!inSubnet(gw, ip, prefix)) say(`Gateway must be inside ${cidr}`);
+    else if (gw === ip) say("Gateway can't be this device's own address");
+    for (const g of groups) {
+      const ga = parseIpv4(str(g["gateway"]));
+      if (ga !== null && overlaps(ip, prefix, ga, int(g["prefix"], 24))) say(`subnet ${cidr} overlaps ${nameOf(g)}`);
+    }
+  };
+  address("eth", "eth", "Ethernet");
+  address("usbeth", "usbeth", "USB Ethernet");
+  address("usbPort", "usbport", "USB port");
+  const pins: { gpio: number; by: string }[] = [];
+  const pin = (v: unknown, by: string, text: (g: number, why: string) => string) => {
+    if (typeof v !== "number" || v === -1) return;
+    if (v < 0 || v > 54) out.push(text(v, "there is no such pin"));
+    else if (pins.some((x) => x.gpio === v)) out.push(T.pinTwice(v, pins.find((x) => x.gpio === v)!.by, by));
+    else pins.push({ gpio: v, by });
+  };
+  const module = sub("eth")["module"];
+  if (module !== undefined && module !== null && !(ETH_MODULES as readonly unknown[]).includes(module)) out.push(T.ethModule(String(module)));
+  else if (typeof module === "string" && module !== "none" && module !== "rmii") {
+    const set = isObj(sub("eth")["pins"]) ? (sub("eth")["pins"] as Json) : {};
+    for (const k of ETH_PINS) {
+      if (set[k] === -1 && k !== "int" && k !== "rst") out.push(`Ethernet: the module needs a pin for ${k}`);
+      pin(set[k], "Ethernet", T.ethPin);
+    }
+  }
+  const mac = str(sub("usbeth")["mac"]);
+  if (mac && !normalizeMac(mac)) out.push(T.usbethMac(mac));
+  const use = str(sub("usbPort")["use"], "console");
+  if (!(USB_PORT_USES as readonly string[]).includes(use)) out.push(T.usbPortUse());
+  else {
+    if (use !== "console" && !facts.usbMain) out.push(T.usbPortCant());
+    if (use !== "network") {
+      const g = networkOn("usbport");
+      if (g) out.push(T.usbPortNeeded(nameOf(g)));
+      if (isUplink("usbport")) out.push("USB port: the uplinks need it as a network port");
+    }
+  }
+
+  /* esp32: GPS and card */
+  const gps = sub("gps");
+  const gpsMode = str(gps["mode"], "off");
+  if (!(GPS_MODES as readonly string[]).includes(gpsMode)) out.push(T.gpsMode());
+  if (gpsMode === "uart") {
+    if (int(gps["rx"], -1) === -1) out.push("GPS: choose the pin that the receiver's TX line is on (rx)");
+    pin(gps["rx"], "GPS", T.gpsPin);
+    pin(gps["tx"], "GPS", T.gpsPin);
+  }
+  if (!GPS_BAUDS.includes(int(gps["baud"], 0))) out.push(T.gpsBaud(int(gps["baud"], 0)));
+  if (!(GPS_PRECISIONS as readonly number[]).includes(int(gps["precisionM"], 0))) out.push(T.gpsPrecision());
+  if (!["gps", "fixed"].includes(str(gps["prefer"], "gps"))) out.push(T.gpsPrefer());
+  const days = int(sub("storage")["logDays"], 30);
+  if (days < 1 || days > 365) out.push(T.logDays());
+  return [...new Set(out)];
+}
+
+/** Not errors: networks that are on no radio or port, or named a board's link that is gone. */
+export function esp32Warnings(config: Json): string[] {
+  const out: string[] = [];
+  const ids = new Set(objects(config["usbLinks"]).map((l) => l["id"]));
+  for (const g of objects(config["groups"])) {
+    if (!isOn(g)) continue;
+    for (const x of carriersOf(g)) {
+      const c = parseCarrier(x);
+      if (c?.linkId && !ids.has(c.linkId)) out.push(`${nameOf(g)}: the USB link of '${x}' no longer exists, so the network isn't on that board`);
+    }
+    if (!carriersHere(config, g).length) out.push(`${nameOf(g)} is on no radio or port: choose one under "Radios and ports"`);
+  }
+  return out;
+}
+
+/**
+ * The facts for esp32Problems from what the server and the page know of a device: its abilities (esp32BoardOf) and its last
+ * report's boards (`rc32[].status.sys.caps`). A board that hasn't reported its caps isn't in it.
+ */
+export function esp32FactsOf(board: Pick<Esp32Board, "bands" | "chip" | "multinet"> | null, rc32: readonly { serial?: string | null; status?: unknown }[] = []): Esp32Facts {
+  const boards = rc32.flatMap((r) => {
+    const sys = isObj(r.status) ? r.status["sys"] : undefined;
+    const caps = isObj(sys) ? sys["caps"] : undefined;
+    if (!r.serial || !isObj(caps)) return [];
+    const modes = strings(caps["halow_modes"]);
+    const wifi = caps["wifi"] !== false;
+    // firmware that doesn't list its HaLow modes: the boards without Wi-Fi (XIAO) are clients only
+    const ap = modes.length ? modes.includes("ap") : wifi;
+    return [{ serial: r.serial.toUpperCase(), wifi, halowAp: ap, mesh: modes.length ? modes.some((m) => m.startsWith("mesh")) : ap, client: modes.length ? modes.includes("sta") : true }];
+  });
+  return { ...ESP32_FACTS_UNKNOWN, ...(board ? { bands: board.bands, chip: board.chip, nets: board.multinet ? 8 : 1, isolate: board.multinet } : {}), boards };
 }
 
 /* ---------------------------------------------------------------- secrets */

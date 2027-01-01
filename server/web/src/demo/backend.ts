@@ -321,6 +321,12 @@ export class DemoBackend {
       }
       if (m === "DELETE") return demoRefusal("devices can't be removed from the demo");
     }
+    if (sub === "board-logins" && m === "PUT") {
+      p.boardLogins = b["on"] === true;
+      this.audit("device.boardlogins", "device", p.id, p.boardLogins ? `${p.name} gets the login of every paired unit that is plugged into it`
+        : `${p.name} gets a unit's login only when an admin gives it`);
+      return ok({ device: this.pushPhone(p) });
+    }
     if (sub === "config" && m === "GET") {
       const cur = p.history[0];
       if (!cur) return fail(423, "offline", "no configuration is stored yet");

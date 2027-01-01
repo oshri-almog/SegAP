@@ -30,11 +30,12 @@ import { networkCidr } from "../../lib/ipv4";
 import { type PhoneConfig, readPhoneConfig } from "../../lib/phoneConfig";
 import { type DeviceTelemetry, type HotspotClient, type Rc32Link, USB_MODE_LABELS, parseDeviceTelemetry } from "../../lib/telemetry";
 import { BatteryText } from "./DevicesPage";
-import { AccessBadges } from "./config/shared";
 import { deviceNoun, isRouter } from "../../components/deviceType";
 import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
 import { RouterSoftwareCard } from "./RouterSoftware";
 import { DeviceAclCard } from "./DeviceAclCard";
+import { LoginRequests } from "../../components/LoginRequests";
+import { AccessBadges, SwitchRow } from "./config/shared";
 import { AddressPlanLine } from "../addressing/AddressPlanLine";
 import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 
@@ -289,6 +290,26 @@ function Rc32Card({ link, router }: { link: Rc32Link; router: boolean }) {
   );
 }
 
+/** Admins mark a device once: it then gets the logins of the boards plugged into it (API.md "Logins of HaLow boards"). */
+function BoardLoginsCard({ device }: { device: DeviceSummary }) {
+  const qc = useQueryClient();
+  const set = useMutation({
+    mutationFn: (on: boolean) => api.put<{ device: DeviceSummary }>(`/devices/${seg(device.id)}/board-logins`, { on }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["devices"] }),
+  });
+  return (
+    <Paper withBorder radius="md" p="sm">
+      <SwitchRow
+        label="Gets the logins of HaLow boards"
+        description="On: the login of a paired unit that is plugged in here comes by itself. This device can then get the login of every paired unit it can reach. Off: this page asks you each time."
+        checked={device.boardLogins}
+        onChange={(on) => set.mutate(on)}
+        disabled={set.isPending}
+      />
+    </Paper>
+  );
+}
+
 export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
   const device = detail.device;
   const tel = useMemo(() => parseDeviceTelemetry(detail.telemetry), [detail.telemetry]);
@@ -298,9 +319,11 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
   const loc = tel.location ?? (device.location ? { ...device.location, altM: null, time: Date.parse(device.location.at) } : null);
   const router = isRouter(device);
   const noun = deviceNoun(device);
+  const { isAdmin } = useRole();
 
   return (
     <Stack gap="md">
+      <LoginRequests devices={[device]} />
       {!device.online && (
         <InfoAlert color="gray" title={`This ${noun} is offline`}>
           It was last connected <RelativeTime value={device.lastSeenAt} />. What you see is its last report; actions are
@@ -362,6 +385,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
         <Text fw={600} size="sm" tt="uppercase" c="dimmed">
           RC32 boards on USB ({tel.rc32.length})
         </Text>
+        {isAdmin && <BoardLoginsCard device={device} />}
         {tel.rc32.length === 0 ? (
           <Paper withBorder radius="md">
             <Empty title="No RC32 on USB">

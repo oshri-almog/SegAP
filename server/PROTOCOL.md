@@ -78,8 +78,12 @@ never shows this hash to users (it covers the passwords): the web UI sees an HMA
 
 ```json
 { "t": "welcome", "deviceId": "…", "name": "Field S10", "time": 1765300000123,
-  "telemetry": { "intervalS": 60, "watchIntervalS": 5, "location": true } }
+  "telemetry": { "intervalS": 60, "watchIntervalS": 5, "location": true },
+  "server": { "version": "0.1.0", "features": ["login.ask"] } }
 ```
+
+`server` (absent on older servers): `features` names what an agent may count on. `login.ask`: the server answers
+`rc32.login.wanted` (see [Logins of boards](#logins-of-boards)).
 
 `telemetry.location`: whether the server wants the phone's position (the app sends it only if the user
 also allowed it in the app). `telemetry.intervalS` (10-3600, set in the server's Settings): how often to send
@@ -142,6 +146,7 @@ parent (API.md, Nodes).
 | `config.changed` | `rev`, `config`: the user changed the config in the app (never for changes a `req` made: those return the new config in their result) |
 | `hotspot.state` | `state`, `reason`: the engine changed state |
 | `rc32.attached` / `rc32.detached` | `serial`, `linkId` |
+| `rc32.login.wanted` | `serial` (12 hex digits), `linkId?`, `fm?`, `tried`: `"none"`, `"stored"` or `"default"`. The agent has no login that the board takes: sent per plug-in, per connection, and when the user asks again (cap `rc32.login.ask`). See [Logins of boards](#logins-of-boards) |
 | `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
 | `node.confirm.delivered` | `armId`, `reason` (`"silent"`), `results`: the agent delivered an arm of pre-signed confirms because it had lost the server (see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)). Kept while offline and sent after the next `welcome` |
 | `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
@@ -171,7 +176,9 @@ The app answers every `req` exactly once. Error codes: `unknown_op`, `invalid`, 
 | `node.http` | see below | see below |
 | `usb.pair` | see below (cap `usb.pair`) | see below |
 | `node.confirm.arm` / `node.confirm.cancel` | see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm) (cap `node.confirm`) | see there |
-| `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes). Also when the board refuses the login of a phone or router an admin approved for it (it was plugged in there since), at most every 10 minutes |
+| `rc32.login.set` | `serial`, `user`, `pass` | `{}`: the app stores the board login it uses. Sent after the server applied a config that changed the admin login (`sys.admin_user`, `sys.admin_pass`) of the RC32 with that serial on the phone's USB, or found that the board restarted with a login saved for its next restart; only to a phone approved for the unit (API.md, Nodes). Also to a device that the board is plugged into and that has no login for it: see [Logins of boards](#logins-of-boards) |
+| `rc32.login.none` | `serial`, `code`, `message` (cap `rc32.login.ask`) | `{}`: why the login doesn't come, see [Logins of boards](#logins-of-boards) |
+| `diag.console`, `diag.coredump`, `segapd.install`, `segapd.confirm`, `segapd.back` | see [Remote access](#remote-access-to-a-board) (SegAP boards with an ESP32, from 0.2.1) | see there |
 
 ### `node.http`: relay an HTTP call to a HaLowRouter board
 
@@ -353,6 +360,42 @@ The server hands the image to the agent in pieces first, then has the agent uplo
   the length and hash itself before it switches images. Timeout up to 300 s for this call (`timeoutMs`); the agent
   keeps the blob afterwards (the server drops it).
 - `data` as for any `node.http`: the unit's signed answer.
+
+### Logins of boards
+
+A HaLow board is plugged into a device that has no login the board takes. The device says so in its reports
+(`rc32[].error` with "wrong RC32 password" or "too many failed logins"; or `rc32[].login`: `ok`, `unknown`, `refused`,
+`asked` or `locked`), and with the cap `rc32.login.ask` also at once, with the event `rc32.login.wanted`. Agents without
+the cap need no change: their reports are enough.
+
+The login comes as `rc32.login.set`, in a second or after an admin's click (API.md, "Logins of HaLow boards"). A request stays
+open for 10 minutes and is looked at again with each report: the server gives nothing before a live report has the serial
+with `up: true`. An agent with the cap is told why it has to wait or gets nothing, each reason once:
+
+| `code` | Means |
+|---|---|
+| `click` | an admin has been asked; the login may still come |
+| `unknown` | the server doesn't know this board |
+| `no-login` | the server has no login of it, or the board refused the one it has twice |
+| `off` | giving logins is switched off on the server, or an admin said no |
+| `limit` | the device got the logins of too many boards (6 an hour, 20 a day) |
+
+`message` is for the user. Without an answer in 20 s (an older server): let the user type the login.
+
+### Remote access to a board
+
+For SegAP boards with an ESP32, from 0.2.1. Caps: `diag.console` and `segapd.install` only while "Remote access for tests" is
+on at the board's own setup page; `diag.coredump` and `segapd.trial` always (with the switch off, `diag.coredump` gives no
+`data`). The server sends these only for an admin; the board can't see roles.
+
+| op | args | data |
+|---|---|---|
+| `diag.console` | `line`, `timeoutMs?` (1000-30000), `dangerous?` | `{ "output": "...", "truncated": false }`, at most 64 KB. The board has a list of what it runs for the server; `dangerous` adds what restarts or disturbs it. `forbidden`: not on the list, or only with `dangerous` |
+| `diag.coredump` | `offset?`, `length?` (at most 196608) | `{ size, version, elfSha, task, pc, reason, data? }`. `size` 0: no crash dump is stored. `elfSha`: SHA-256 of the image's .elf file, or its beginning; `pc`: a number or text; `data`: that piece in base64, only with `length` |
+| `diag.coredump` | `erase: true` | `{}` |
+| `segapd.install` | `blobId`, `size`, `sha256`, `version`, `holdMin?` (0-60) | `{ version }`, then the board restarts onto the image, on trial. The image first with `node.blob.put` (cap `node.blob`). `holdMin` above 0: only `segapd.confirm` ends the trial well, within that time; else the board keeps the firmware after a minute with the server. Progress: `segapd.upgrade.status` |
+| `segapd.confirm` | | `{}`: keep the firmware on trial |
+| `segapd.back` | | `{}`: restart with the other slot's firmware, also after the trial |
 
 ### Pre-signed confirms (cap `node.confirm`)
 

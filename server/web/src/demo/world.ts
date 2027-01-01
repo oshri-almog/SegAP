@@ -87,6 +87,8 @@ export interface PhoneModel {
   /** Routers: each network's own Tailscale node. */
   ts?: TsNodeModel[];
   tsAutoLogin?: boolean;
+  /** Gets the logins of HaLow boards (an admin's switch). */
+  boardLogins?: boolean;
   tsLoginPaused?: string[];
   /** An ESP32 device (cap esp32). */
   esp32?: Esp32Model;

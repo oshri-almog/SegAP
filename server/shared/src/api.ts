@@ -197,7 +197,9 @@ export interface DeviceSummary {
   auto24: boolean;
   /** An ESP32 device: what it can do; null on phones and routers. */
   board: Esp32Board | null;
-  /** "Gets the logins of HaLow boards": an admin lets the server give it the login of every paired unit it can reach. */
+  /** What an admin can do on it from a distance (SegAP boards from 0.2.1); empty: nothing. */
+  remote: RemoteFeature[];
+  /** It gets the logins of HaLow boards: of every paired unit that is plugged into it (an admin sets it, PUT /devices/:id/board-logins). */
   boardLogins: boolean;
   /** Boards on its USB whose login it asks for, waiting for an admin's click. Admins only: always empty for the others. */
   loginRequests: LoginRequest[];
@@ -210,6 +212,9 @@ export interface DeviceSummary {
   enrolledAt: string;
   notes: string;
 }
+
+/** console: run a command; crash: read a crash dump; install: an image from the server; trial: keep or leave a firmware on trial. */
+export type RemoteFeature = "console" | "crash" | "install" | "trial";
 
 export interface DeviceDetail {
   device: DeviceSummary;
@@ -937,7 +942,10 @@ export const settingsSchema = z.object({
     watchIntervalS: z.number().int().min(2).max(60),
     location: z.boolean(),
   }),
-  /** giveLogins (default true): devices get the login of a HaLow board on their USB (boardLogins, login requests). */
+  /**
+   * HaLow boards on a device's USB. Optional, as every key added here must be: stored settings that don't parse count as
+   * the defaults. giveLogins (default true): devices can get the logins the server keeps (services/boardLogins.ts).
+   */
   boards: z.object({ giveLogins: z.boolean().default(true) }).optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;

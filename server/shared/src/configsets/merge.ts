@@ -25,7 +25,8 @@ export interface SetDevice {
   auto24?: boolean;
   /**
    * It carries one Wi-Fi network (the cap esp32). It keeps its own: of the set's networks it takes only the one it has
-   * already, or one with the name of its own, without what it can't do (exit node, shared subnet).
+   * already, or one with the name of its own, without what it can't do (exit node, shared subnet). The set's other
+   * networks that it holds (it ran a version that can do several, and went back) stay as they are.
    */
   oneNetwork?: boolean;
   /* ESP32 0.3 (cap net.carriers); what the merge does with them: CONFIG-SETS.md, not written yet. */
@@ -171,10 +172,16 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   const nameOfProfile = (id: string) => str((prevProfiles.get(id) ?? profiles.find((p) => p["id"] === id))?.["name"], id || "none");
 
   let setNets = doc.networks.filter((n) => n.platforms.includes(device.platform));
+  const kept = new Set<string>();
   if (device.oneNetwork) {
-    const own = setNets.find((n) => groups.some((g) => g["id"] === n.id))
+    for (const n of setNets) if (groups.some((g) => g["id"] === n.id)) kept.add(n.id);
+    // of several it runs the first one that is on
+    const runs = groups.find((g) => kept.has(str(g["id"])) && g["enabled"] !== false)?.["id"];
+    const own = setNets.find((n) => n.id === runs)
+      ?? setNets.find((n) => kept.has(n.id))
       ?? setNets.find((n) => groups.some((g) => !isFleetId(g["id"]) && sameName(g["name"], n.name)));
     setNets = own ? [{ ...own, exitNodeIp: "", exitNodeName: "", shareSubnet: false }] : [];
+    if (own) kept.delete(own.id);
   }
   const setNetIds = new Set(setNets.map((n) => n.id));
   const setProfIds = new Set(doc.profiles.map((p) => p.id));
@@ -183,7 +190,7 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   const removedProfiles = new Set<string>();
   for (const g of [...groups]) {
     const id = str(g["id"]);
-    if (!isFleetId(id) || setNetIds.has(id)) continue;
+    if (!isFleetId(id) || setNetIds.has(id) || kept.has(id)) continue;
     groups = groups.filter((x) => x !== g);
     for (const o of groups) if (Array.isArray(o["canReach"])) o["canReach"] = strs(o["canReach"]).filter((x) => x !== id);
     for (const l of links) if (Array.isArray(l["canReach"])) l["canReach"] = strs(l["canReach"]).filter((x) => x !== id);
@@ -234,7 +241,7 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   // what a set's network reaches: the set's choice, among the set's networks on this device
   for (const n of setNets) {
     const g = groups.find((x) => x["id"] === n.id)!;
-    g["canReach"] = n.canReach.filter((id) => id !== n.id && setNetIds.has(id));
+    g["canReach"] = n.canReach.filter((id) => id !== n.id && (setNetIds.has(id) || kept.has(id)));
   }
 
   /* 3. profiles: the device keeps its radio interface and BSSID */
@@ -461,7 +468,7 @@ export function applySet(input: ApplySetInput): ApplySetResult {
 
   const managed: SetManaged = {
     profiles: doc.profiles.map((p) => p.id).filter((id) => profiles.some((p) => p["id"] === id)),
-    networks: setNets.map((n) => n.id).filter((id) => groups.some((g) => g["id"] === id)),
+    networks: [...setNets.map((n) => n.id), ...kept].filter((id) => groups.some((g) => g["id"] === id)),
     blocked: setBlocked,
     fixed: appliedFixed,
     ...(ownProfile ? { ownProfile } : {}),

@@ -9,6 +9,7 @@ import { useRole } from "../auth/roles";
 import { DataTable } from "../components/DataTable";
 import { hotspotColumns } from "../components/hotspotActions";
 import { EngineBadge, Empty, LinkText, OnlineBadge, PageHeader, QueryView, RelativeTime, SectionCard } from "../components/common";
+import { LoginRequests } from "../components/LoginRequests";
 import { linkQuality, qualityColor } from "../lib/linkQuality";
 
 function Kpi({ icon, label, value, total, color, to }: { icon: ReactNode; label: string; value: number; total?: number; color: string; to?: string }) {
@@ -173,6 +174,7 @@ function DevicesCard() {
 
 export function DashboardPage() {
   const overview = useOverview();
+  const devices = useDevices();
   const { isAdmin } = useRole();
   return (
     <>
@@ -198,6 +200,7 @@ export function DashboardPage() {
             </Paper>
           ) : (
             <Stack gap="md">
+              <LoginRequests devices={devices.data ?? []} />
               <SimpleGrid cols={{ base: 1, xs: 3 }} spacing="md">
                 <Kpi icon={<IconDevices size={22} />} label="Devices online" value={o.devices.online} total={o.devices.total} color="blue" to="/devices" />
                 <Kpi icon={<IconRouter size={22} />} label="HaLow units online" value={o.nodes.online} total={o.nodes.total} color="grape" to="/nodes" />

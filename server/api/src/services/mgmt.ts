@@ -169,12 +169,9 @@ export interface MgmtRead {
   proven: boolean;
 }
 
-/**
- * The open GET /api/mgmt through [route]. With [key]: asks with a challenge and requires the answer's signature
- * (proof of which unit answers) whenever the unit says it is paired with that key. Records what it says
- * (nodes.mgmt). Throws node_signature for an answer that claims the key but cannot prove it.
- */
-export async function readMgmt(db: Queryable, hub: AgentHub, n: NodeRow, route: Route, key: Buffer | null, timeoutMs = 8_000): Promise<MgmtRead> {
+/** One open GET /api/mgmt through [route]. signed: null = the unit doesn't claim [key], or the answer came without a signature. */
+async function askMgmt(hub: AgentHub, route: Route, key: Buffer | null, timeoutMs: number):
+  Promise<{ status: number; answer: MgmtAnswer | null; claimed: boolean; signed: boolean | null }> {
   const challenge = key ? newChallenge() : null;
   const res = await relay(hub, route, { method: "GET", path: "/api/mgmt", ...(challenge ? { query: { c: challenge } } : {}), timeoutMs });
   const body = bodyBytes(res);
@@ -186,20 +183,38 @@ export async function readMgmt(db: Queryable, hub: AgentHub, n: NodeRow, route: 
       answer = null;
     }
   }
+  const claimed = !!key && !!answer?.paired && answer.kid === kidOf(key);
+  const sig = claimed ? header(res, HDR_RSIG) : null;
+  return { status: res.status, answer, claimed, signed: sig ? hexEqual(sig, mgmtSig(key!, challenge!, body)) : null };
+}
+
+/**
+ * Whether the unit that holds [key] answers through [route] now: `forged` = an answer in its name, signed wrongly.
+ * Nothing is recorded: the device on the way is not approved for the unit (services/boardLogins.ts).
+ */
+export async function proveUnit(hub: AgentHub, route: Route, key: Buffer): Promise<"proven" | "forged" | "no"> {
+  const r = await askMgmt(hub, route, key, 8_000).catch(() => null);
+  return r?.signed ? "proven" : r?.signed === false ? "forged" : "no";
+}
+
+/**
+ * The open GET /api/mgmt through [route]. With [key]: asks with a challenge and requires the answer's signature
+ * (proof of which unit answers) whenever the unit says it is paired with that key. Records what it says
+ * (nodes.mgmt). Throws node_signature for an answer that claims the key but cannot prove it.
+ */
+export async function readMgmt(db: Queryable, hub: AgentHub, n: NodeRow, route: Route, key: Buffer | null, timeoutMs = 8_000): Promise<MgmtRead> {
+  const { status, answer, claimed, signed } = await askMgmt(hub, route, key, timeoutMs);
   if (!answer) {
     throw new HttpError(409, "node_fw_unsupported",
-      res.status === 404 || res.status === 403 || res.status === 401
+      status === 404 || status === 403 || status === 401
         ? "this unit has no signed management (HaLowRouter 1.9 adds it)"
-        : `the unit's management endpoint answered ${res.status}`);
+        : `the unit's management endpoint answered ${status}`);
   }
-  let proven = false;
-  if (key && challenge && answer.paired && answer.kid === kidOf(key)) {
-    proven = hexEqual(header(res, HDR_RSIG) ?? "", mgmtSig(key, challenge, body));
-    if (!proven) {
-      throw new HttpError(502, "node_signature",
-        "the unit's management answer is not signed with the server's key: the address may belong to another device, or the phone's app " +
-        "does not pass the unit's reply headers on (it needs the capability node.sign)");
-    }
+  const proven = signed === true;
+  if (claimed && !proven) {
+    throw new HttpError(502, "node_signature",
+      "the unit's management answer is not signed with the server's key: the address may belong to another device, or the phone's app " +
+      "does not pass the unit's reply headers on (it needs the capability node.sign)");
   }
   await recordMgmt(db, n.id, answerMgmtPatch(answer, new Date()));
   return { answer, proven };

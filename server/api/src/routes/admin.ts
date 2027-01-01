@@ -227,6 +227,8 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
     const problem = retentionProblem(s.retention);
     if (problem) throw badRequest(problem);
     const before = await getSettings(ctx.db);
+    // a page from before this key was added leaves it out: it stays
+    if (!s.boards && before.boards) s.boards = before.boards;
     await saveSettings(ctx.db, s);
     await audit(ctx.db, { userId: me.id, action: "settings.update", targetType: "settings", targetId: "main", summary: "changed server settings", details: s, ip: req.ip });
     // phones get telemetry settings only in `welcome`: ask the connected ones to reconnect (4004, PROTOCOL.md)

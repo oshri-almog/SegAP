@@ -68,7 +68,9 @@ new `managed`. Applied in this order:
 2. **Networks** of the set for this platform, each by id:
    - already on the device: it keeps its subnet (gateway, prefix, DHCP range) and gets every other field from the set;
    - a board with one Wi-Fi network (the cap `esp32`) keeps its own: it takes only the set's network it already has, or the
-     one with the name of its own, never with an exit node or a shared subnet;
+     one with the name of its own, never with an exit node or a shared subnet. Other networks of the set that it holds
+     stay exactly as they are: it ran a version that can do several and went back, and gets them updated again when it returns
+     to that version. Of several it is the first one switched on that follows the set. What the set no longer has is removed (1);
    - else a network of the device's own with the same name (case ignored) is **taken over**: it keeps its subnet,
      its id becomes the set's (references in `canReach`, `staticLeases`, `usbLinks[].canReach` follow);
    - else it gets a new /24: with the address plan (`addressing` in the configuration) the lowest free /24 of the

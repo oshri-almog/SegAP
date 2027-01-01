@@ -14,10 +14,11 @@ import {
 } from "../crypto.js";
 import { exec, iso, many, one, type Queryable } from "../db.js";
 import { audit } from "../audit.js";
-import { normMac, parseStatus } from "../halow.js";
+import { parseStatus } from "../halow.js";
 import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { bootNow } from "./boot.js";
+import { loginGiven, loginRenewed } from "./loginHolders.js";
 import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
 import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
 import { getNodeRow, nodeRoute, type NodeRow } from "./nodes.js";
@@ -663,6 +664,7 @@ export async function adoptBoardLogin(db: Queryable, ring: KeyRing, hub: AgentHu
       [n.id, encrypt(ring, JSON.stringify(login)), ifPending])
     : await exec(db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1", [n.id, encrypt(ring, JSON.stringify(login))]);
   if (!changed) return;
+  await loginRenewed(db, n.id);
   if (ifPending) {
     log?.info?.({ nodeId: n.id }, "the unit restarted with the admin login saved for it: the server uses that one now");
     await audit(db, { userId: null, action: "node.login.switched", targetType: "node", targetId: n.id,
@@ -671,45 +673,9 @@ export async function adoptBoardLogin(db: Queryable, ring: KeyRing, hub: AgentHu
   if (!n.via_serial || !n.via_device_id || !n.via_approved) return;
   try {
     await hub.request(n.via_device_id, "rc32.login.set", { serial: n.via_serial, user: login.user, pass: login.pass }, 10_000);
+    await loginGiven(db, n.id, n.via_device_id, "prepared");
   } catch (e) {
     log?.warn({ err: e, nodeId: n.id, deviceId: n.via_device_id }, "could not give the phone the board's new admin login");
-  }
-}
-
-/** A board's refusal of its phone's (or router's) login, as the agents report it in `rc32[].error`. */
-const LOGIN_REFUSED = /wrong (rc32|board) password|too many failed logins/i;
-const LOGIN_RESEND_MS = 10 * 60_000;
-const loginSentAt = new Map<string, number>();
-
-/**
- * A unit the server knows was plugged into another phone or router: that one doesn't have the random login the server
- * gave the unit, so the board refuses it. It gets the login, if an admin approved it for the unit; never by the
- * serial alone (any agent can claim one), and not while a new login waits for its confirm.
- */
-export async function giveRefusedLogins(db: Queryable, ring: KeyRing, hub: AgentHub, deviceId: string,
-  boards: { serial?: string | null; up?: boolean | null; error?: string | null }[], log?: Log) {
-  for (const b of boards) {
-    const hex = (b.serial ?? "").replace(/[^0-9A-Fa-f]/g, "").toUpperCase();
-    if (!b.up || !b.serial || hex.length !== 12 || !LOGIN_REFUSED.test(b.error ?? "")) continue;
-    const n = await one<{ id: string; name: string | null; hostname: string; credentials_enc: string | null; device: string }>(db,
-      `SELECT n.id, n.name, n.hostname, n.credentials_enc, d.name AS device
-         FROM nodes n JOIN node_trust t ON t.node_id = n.id AND t.source = 'admin'
-         JOIN devices d ON d.id = t.device_id AND d.deleted_at IS NULL
-        WHERE n.factory_mac = $1 AND t.device_id = $2 AND n.credentials_enc IS NOT NULL AND n.pending_credentials_enc IS NULL`,
-      [normMac(hex), deviceId]);
-    const login = n && storedLogin(ring, n.credentials_enc);
-    if (!n || !login) continue;
-    const key = `${deviceId} ${n.id} ${n.credentials_enc}`;
-    if (Date.now() - (loginSentAt.get(key) ?? 0) < LOGIN_RESEND_MS) continue;
-    loginSentAt.set(key, Date.now());
-    try {
-      await hub.request(deviceId, "rc32.login.set", { serial: b.serial, user: login.user, pass: login.pass }, 10_000);
-      await audit(db, { userId: null, action: "node.login.given", targetType: "node", targetId: n.id,
-        summary: `${n.device} got the login of ${n.name ?? n.hostname}, which is on its USB now` });
-    } catch (e) {
-      loginSentAt.delete(key);
-      log?.warn({ err: e, nodeId: n.id, deviceId }, "could not give the device the login of the unit on its USB");
-    }
   }
 }
 

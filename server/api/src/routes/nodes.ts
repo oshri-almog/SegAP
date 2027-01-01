@@ -22,7 +22,7 @@ import { confirmChange, openFirmwarePending, revertChange } from "../services/co
 import { mgmtCapable, mgmtState, toPending } from "../services/manage.js";
 import { encryptSecretFields, forgetKey, mgmtKey, pairUnit, readMgmt, routeOf, routeSigns, signedCall } from "../services/mgmt.js";
 import { joinNetwork } from "../services/join.js";
-import { getNodeRow, listNodes, nodeSummary, REPORT_WINDOW_SQL, toNodeSummary, type NodeRow } from "../services/nodes.js";
+import { approveDevice, getNodeRow, listNodes, nodeSummary, REPORT_WINDOW_SQL, toNodeSummary, type NodeRow } from "../services/nodes.js";
 import { storeScan } from "../services/geo.js";
 import { prepareUsbBoard } from "../services/usbprep.js";
 import { nodeSeries } from "../services/series.js";
@@ -176,20 +176,8 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
       await exec(ctx.db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1",
         [id, encrypt(ctx.ring, JSON.stringify(b.credentials))]);
     }
-    // only when asked: the phone the admin named is approved for the unit (its login, reads, changes). Once the
-    // unit's row is free, like a phone's report of it (services/nodes.ts withUnit): a report waiting for the row
-    // then sees the approval, and the approval waits for a report that came first.
-    const approved = toApprove
-      ? await tx(ctx.db, async (c) => {
-        await c.query("SELECT 1 FROM nodes WHERE id = $1 FOR NO KEY UPDATE", [id]);
-        return exec(c,
-          // an admin's approval also confirms a first-reach one: pairing goes only through phones an admin approved
-          `INSERT INTO node_trust (node_id, device_id, approved_by, source)
-           SELECT $1, d.id, $3, 'admin' FROM devices d WHERE d.id = $2 AND d.deleted_at IS NULL
-           ON CONFLICT (node_id, device_id) DO UPDATE SET source = 'admin', approved_by = coalesce(node_trust.approved_by, EXCLUDED.approved_by)
-             WHERE node_trust.source <> 'admin'`, [id, b.viaDeviceId, me.id]);
-      })
-      : 0;
+    // only when asked: the phone the admin named is approved for the unit (its login, reads, changes)
+    const approved = toApprove ? await approveDevice(ctx.db, id, b.viaDeviceId!, me.id) : false;
     const what = Object.keys(b).filter((k) => k !== "approveVia" && k !== "viaDeviceId").map((k) => (k === "credentials" ? "login" : k));
     if (approved) what.push(`approved phone ${toApprove!.name}`);
     await audit(ctx.db, { userId: me.id, action: "node.update", targetType: "node", targetId: id, summary: `${n.name ?? n.hostname}: ${what.join(", ")}`,

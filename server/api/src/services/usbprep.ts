@@ -18,6 +18,7 @@ import { exec, one } from "../db.js";
 import { normMac } from "../halow.js";
 import { HttpError } from "../http.js";
 import { fetchNodeConfig, keepKnownSecrets } from "./configs.js";
+import { loginGiven, loginRenewed } from "./loginHolders.js";
 import { storeKey, unitFm } from "./mgmt.js";
 import { approvedSql, getNodeRow, nodeSummary, type NodeRow } from "./nodes.js";
 
@@ -85,6 +86,8 @@ export async function prepareUsbBoard(ctx: Ctx, n: NodeRow, userId: string,
   }
   if (r.login?.pass) {
     await exec(ctx.db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1", [n.id, encrypt(ctx.ring, JSON.stringify(r.login))]);
+    await loginRenewed(ctx.db, n.id);
+    await loginGiven(ctx.db, n.id, deviceId, "prepared");
   }
   const known = knownSecrets(r.login, r.apPass);
   if (known) await keepKnownSecrets(ctx.db, ctx.ring, ctx.agents, n.id, known, ctx.log);
@@ -134,6 +137,8 @@ export async function onBoardEvent(ctx: Ctx, deviceId: string, kind: string, dat
     }
     if (e.data.login?.pass) {
       await exec(ctx.db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1", [b.id, encrypt(ctx.ring, JSON.stringify(e.data.login))]);
+      await loginRenewed(ctx.db, b.id);
+      await loginGiven(ctx.db, b.id, deviceId, "prepared");
     }
     const known = knownSecrets(e.data.login, e.data.apPass);
     if (known) await keepKnownSecrets(ctx.db, ctx.ring, ctx.agents, b.id, known, ctx.log);
