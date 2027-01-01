@@ -485,10 +485,10 @@ What is true: the frames and bytes *received*, and an answer that only the devic
   and gets no offer, and everybody while any device answers. When a network gets another subnet during the trial, its devices are judged anew.
 - Three starts come at once, the third with the driver loaded anew; then pauses of 5, 10, 20 minutes up to 2 hours, which hold across a restart of segapd. The
   status says that devices get no data, that starting again didn't help, and when it is tried next.
-- **A half-bad start** (`wifi/lost.go`; seen with `rtl8192cu`, §17.9): a device gets data for two seconds, no longer hears the access point, and joins again at once, without
-  an end. Each visit begins with good answers, so the rules above see nothing. What tells it is how the visits end. A visit counts as lost when it was
+- **A half-bad start** (`wifi/lost.go`, built after version 0.9.4-1. The fault was seen with a real `rtl8192cu`, §17.9; that SegAP notices it, only in tests with
+  simulated radios): a device gets data for two seconds, no longer hears the access point, and joins again at once, without an end. Each visit begins with good answers, so the rules above see nothing. What tells it is how the visits end. A visit counts as lost when it was
   shorter than 20 seconds and
-  - the device had left the last question unanswered, said goodbye, and was back within 6 seconds (a device that comes back is asked every second), or
+  - the device had left the last question unanswered, said goodbye at least 0.6 s after it, and was back within 6 seconds (a device that comes back is asked every second), or
   - hostapd hadn't noticed that it was gone, and it joins again within 7 seconds after it was last heard.
 
   After five lost visits of one device within 2 minutes an access point with `rtl8192cu` is started again, within the same limits (three at once, then pauses). With
@@ -496,6 +496,7 @@ What is true: the frames and bytes *received*, and an answer that only the devic
 - Not counted as lost, each for a reason: a phone at the edge of reach (a signal below -70 dBm empties its count), or one that stays away longer; a sensor that wakes up every few seconds or
   minutes and says goodbye (it answers until then), or sleeps for more than 7 seconds without one; a wrong password and a blocked device (they never get in); one that changed the band
   or its network within the 2 minutes. And nothing is said or done while another device stays for 20 seconds, or has just answered: then the access point holds its devices.
+  (The answer of a device whose own last visit was cut short doesn't count for that: in a half-bad start every device answers at first.)
 - In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
   after 53 seconds when nothing got through either way.
 - **What it can't tell apart:** a device that is switched off without a goodbye for less than 7 seconds, over and over, and is the only one. With `rtl8192cu` that costs
@@ -1499,7 +1500,7 @@ The Zero 2 W of §17.8, kernel 6.18.65, one device (the Pi's other adapter in a 
   help, the third with the driver loaded again.
 - **Half-bad starts weren't noticed.** The device joins, gets data for about 2 s, loses the access point (reason 4) and joins again: 40 times in 300 s, and nothing
   in the log. In `wifi/trial.go` each visit answers at first, so TryFresh holds the verdict back, and `sample()` begins anew with every visit. The version after
-  0.9.4-1 counts such visits and starts again (§6.1); tested with simulated radios, not yet with this adapter.
+  0.9.4-1 counts such visits and starts again (§6.1). That is tested with simulated radios; it hasn't been seen with this adapter yet.
 - **Open:** a start in which the password exchange never ends isn't noticed either; it looks like a wrong password.
 - Choosing this adapter gave no warning in the answer to `apply` or in `status`, only in `platform_get`. The version after 0.9.4-1 gives it in all three, in the same words.
 

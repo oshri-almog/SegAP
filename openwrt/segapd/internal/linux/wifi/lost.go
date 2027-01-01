@@ -20,7 +20,8 @@ import (
 // the device's own fault, and the status says so.
 //
 // Not counted, besides those of trial.go: a device that has changed its network or SegAP's access point lately, or was heard weakly. And
-// while another device stays connected, or has just answered, the access point holds its devices: then nothing is said or done.
+// while another device stays connected, or has just answered, the access point holds its devices: then nothing is said or done. (An answer
+// says so only of a device whose last visit ended well: in a half-bad start every device answers at first.)
 //
 // What can't be told apart: a device that switches its radio off without a goodbye for less than Limits.TryLost, again and again.
 
@@ -68,7 +69,7 @@ func (w *witness) begins(l *Limits, at time.Time, exact bool) {
 		return
 	}
 	if !w.came.IsZero() {
-		last, end := w.came, at
+		last, end, bye := w.came, at, false
 		if w.sign.After(at) { // it may be of the new visit
 			w.sign = w.before
 		}
@@ -77,8 +78,9 @@ func (w *witness) begins(l *Limits, at time.Time, exact bool) {
 		}
 		lost := at.Sub(last) <= l.TryLost
 		if at.Sub(w.went) >= l.TryAnew && w.went.After(w.came) { // (Else hostapd noticed only now that it was gone.)
-			end, lost = w.went, w.dumb && at.Sub(w.went) <= l.TryBack
+			end, lost, bye = w.went, w.dumb && at.Sub(w.went) <= l.TryBack, !w.dumb
 		}
+		w.torn = !bye && end.Sub(w.came) < l.TryWell
 		if end.Sub(w.came) >= l.TryWell {
 			w.lost = nil
 		} else if lost {
@@ -102,7 +104,7 @@ func (t *trial) loser(l *Limits, now time.Time, roamed func(mac string) bool) (w
 		w.lost = slices.DeleteFunc(w.lost, func(at time.Time) bool { return now.Sub(at) > l.TryLostIn })
 		n := len(w.lost)
 		if n < l.TryLosses && (n == 0 || mac != t.told) { // (What was said stays until nothing is left of it.)
-			if !w.answered.IsZero() && now.Sub(w.answered) <= l.TryFresh {
+			if !w.torn && !w.answered.IsZero() && now.Sub(w.answered) <= l.TryFresh {
 				return "", 0
 			}
 			continue
@@ -110,7 +112,8 @@ func (t *trial) loser(l *Limits, now time.Time, roamed func(mac string) bool) (w
 		if w.signal == 0 || w.signal < l.TrySignal || w.alien || !w.ip.IsValid() && w.answered.IsZero() {
 			continue
 		}
-		if n > times || n == times && mac < who {
+		// (The status goes on naming the same one.)
+		if mac == t.told || who != t.told && (n > times || n == times && mac < who) {
 			who, times = mac, n
 		}
 	}
@@ -139,7 +142,10 @@ func (m *Manager) tell(a *ap, mac string, usb bool) {
 	}
 	t.note = note
 	a.set(func() { a.note = note })
-	m.Logf("%s: %s", a.ifname, note)
+	if w := t.witness(mac); !w.named {
+		w.named = true
+		m.Logf("%s: %s", a.ifname, note)
+	}
 }
 
 func band(a *ap) string { return map[string]string{"2g": "2.4 GHz ", "5g": "5 GHz "}[a.r.Band] }

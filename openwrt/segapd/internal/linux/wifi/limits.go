@@ -66,7 +66,7 @@ type Limits struct {
 	TryLost    time.Duration // and how soon after it was last heard, if hostapd didn't notice its leaving
 	TryAnew    time.Duration // a leaving so short before the joining was only noticed by that
 	TrySoon    time.Duration // between two questions to a device that came back
-	TryReply   time.Duration // an answer takes less
+	TryReply   time.Duration // an answer takes less, also from a device that sleeps between the beacons
 
 	// A MAC that changes its network at least Jumps times in JumpsIn is reported (roam.go).
 	Jumps   int
@@ -92,7 +92,7 @@ func DefaultLimits() Limits {
 		TryGiven: 3, TryGiving: 10 * time.Second, TryHalf: 6, TryHalfFor: 18 * time.Second,
 		TryNone: 12, TryNoneFor: 45 * time.Second, TryGone: 25, TryGoneFor: 90 * time.Second,
 		TryLosses: 5, TryLostIn: 2 * time.Minute, TryBack: 6 * time.Second, TryLost: 7 * time.Second, TryAnew: 500 * time.Millisecond,
-		TrySoon: 900 * time.Millisecond, TryReply: 300 * time.Millisecond,
+		TrySoon: 900 * time.Millisecond, TryReply: 600 * time.Millisecond,
 		Jumps: 4, JumpsIn: 10 * time.Minute,
 	}
 }
