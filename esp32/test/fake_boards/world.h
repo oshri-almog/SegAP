@@ -199,6 +199,7 @@ static void save(rc_t *r, cJSON *config, uint32_t confirm_s) {
     else cJSON_Delete(r->saved);
     r->saved = config;
     static uint32_t revs = 1000;
+    if (revs < r->rev) revs = r->rev;       // never the one before
     r->rev = ++revs;
 }
 static void go_back(rc_t *r) {

@@ -480,7 +480,7 @@ static bool worth_a_look(const board_t *c, uint32_t now) {
     if (http) return true;
     // its page doesn't help: the console does, once that is certain
     if (!c->info.console || (board_there(c) && !c->refused)) return false;
-    return !c->info.net || c->refused || now - c->reached_ms > 20000;
+    return c->refused || now - c->reached_ms > 20000;       // one that restarts has no network for some seconds, and its page is the better way
 }
 
 void board_change_step(board_t *b) {

@@ -4,7 +4,7 @@
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
 const mock = require("../../components/segap_web/dev/mock.js"), { clone } = mock;
 const d = vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../components/segap_web/page/doc.js"), "utf8") +
-  ";({ MASK, onOf, roleOf, carriers, firstOn, setCarrier, setPort, setUplinks, rangeFor, freeGateway, newNetwork, removeNetwork, netOn, jobOf, jobText, setJob, newLink, removeLink, channelWarnings, freeChannels, quickSetup, setQuick, uplinksOf, linkOf, groupOf })",
+  ";({ MASK, onOf, roleOf, canOf, carriers, firstOn, setCarrier, setPort, setUplinks, rangeFor, freeGateway, newNetwork, removeNetwork, netOn, jobOf, jobText, setJob, newLink, removeLink, channelWarnings, freeChannels, quickSetup, setQuick, uplinksOf, linkOf, groupOf })",
   { structuredClone, crypto: globalThis.crypto });
 const out = [], eq = (a, b, text) => assert.deepStrictEqual(clone(a ?? null), b, text);
 const config = s => { const c = clone(mock.make(s).config); for (const g of c.groups) g.password = "secret-" + g.id; return c; };
@@ -104,6 +104,12 @@ eq(d.rangeFor("10.1.2.129", 26), ["10.1.2.130", "10.1.2.190"]);
 eq(d.rangeFor("10.1.2.190", 26), ["10.1.2.129", "10.1.2.189"]);
 eq(d.rangeFor("10.1.3.1", 22), ["10.1.3.100", "10.1.3.200"]);
 eq(d.rangeFor("10.1.3", 22), null);
+
+// A board that hasn't told yet what it can do: nothing is refused because of it
+{
+  const c = config("mesh"), why = can => d.carriers(c, { boards: [{ linkId: c.usbLinks.find(l => l.mode === "PHONE_ROUTER").id, can }] }).filter(x => /has no|client only/.test(x[2]));
+  assert(!why([]).length && why(["client"]).length === 2 && d.canOf({ can: [] }) === undefined && d.canOf(null) === undefined);
+}
 
 // The quick setup: two new RC32 and the own radio on channel 1, then an own radio on 5 GHz
 {
