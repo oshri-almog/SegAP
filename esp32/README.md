@@ -287,6 +287,8 @@ Known limits:
 - Ethernet and USB Ethernet as LAN ask for a router on the cable first (3 s), and again every minute while there is one.
 - HaLowRouter's own hotspot, whose password is public, goes off when the board becomes an access point without a network on Wi-Fi, or *Not used*. On a
   board that gives internet it stays as it was set up: switch it off under **Manage**, or change its password on the board's own page.
+- Each radio of a network has addresses of its own. A device that walks from one access point to the next gets a new one within a second, and its open
+  connections break. Phones and computers ask for it by themselves (not yet tried with a phone); a device that doesn't is offline until it joins anew.
 - On the main USB port a hub with two boards takes all channels: SegAP can't use these boards' consoles then. Three boards need the high-speed port.
 - A HaLow board gets its login only over HTTP. Without it SegAP changes the board over the console, where nothing goes back by itself, and never
   while it carries the uplink in use. Two HaLow boards whose router is this device don't reach each other.
