@@ -62,6 +62,7 @@ echo '{"test":1}' > /etc/segap/config.json
 cp "$(deb $A)" /var/cache/segap-root/
 # What systemd tells ExecStop=: segapd's unit-stop goes by it.
 mkdir -p /run/systemd/system/segap.service.d
+touch /run/stop-says; chmod 666 /run/stop-says # segapduser writes there
 printf '[Service]\nExecStop=/bin/sh -c "echo $$SERVICE_RESULT >> /run/stop-says"\n' > /run/systemd/system/segap.service.d/test.conf
 systemctl daemon-reload
 
@@ -79,7 +80,6 @@ kill -9 "$OLD"
 yes_ "a killed one is replaced" until_ 10 new_pid
 yes_ "it answers" until_ 10 answers
 is "SegAP was not switched off for that" "$(prop InactiveExitTimestampMonotonic segap-teardown.service)" 0
-touch /run/stop-says
 is "if systemd runs the stop after a crash, the stop knows it" "$(grep -c success /run/stop-says)" 0
 echo "     systemd ran it with: $(tr '\n' ' ' < /run/stop-says)(end)"
 OLD=$(prop MainPID segap.service)
@@ -96,6 +96,7 @@ files() {
 	mkdir -p /run/segap/wifi
 	printf 'port=10053\nbind-dynamic\npid-file=/run/segap/dnsmasq-dns.pid\ninterface=lo\nno-hosts\n' > /run/segap/dnsmasq-dns.conf
 	printf 'interface=wire0\ndriver=wired\nctrl_interface=/run/segap/hostapd\nieee8021x=0\n' > /run/segap/wifi/hostapd-5g.conf
+	chown -R segapduser: /run/segap
 }
 files
 systemctl start segap-dnsmasq@dns.service; sleep 1
@@ -128,6 +129,19 @@ systemctl start segap-hostapd@5g.service 2>/dev/null; sleep 1
 is "no access point without the firewall" "$(prop ActiveState segap-hostapd@5g.service)" failed
 journalctl -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$(prop InvocationID segap-hostapd@5g.service)" > /tmp/out
 says "the journal has the reason" "^refused: .*table inet segap"
+# messages <unit>: the last messages of its run, as segapd gets them: it can't read the journal.
+messages() {
+	setpriv --reuid=segapduser --regid=segapduser --init-groups python3 -c 'import json, socket, sys
+s = socket.socket(1); s.connect("/run/segap-root/helper.sock")
+s.sendall((json.dumps({"action": "messages", "params": {"run": sys.argv[1], "lines": 20}}) + "\n").encode())
+print(json.loads(s.makefile().readline()).get("result"))' "$(prop InvocationID "$1")"
+}
+yes_ "segapd is told" messages segap-hostapd@5g.service
+says "the same reason" "^refused: .*table inet segap"
+yes_ "it asks for the helper's own messages" messages segap-root.service
+is "and gets none" "$(grep -vc -e '^-- No entries' -e '^$' /tmp/out)" 0
+no_ "segapduser can't read the journal" sh -c 'setpriv --reuid=segapduser --regid=segapduser --init-groups journalctl --no-pager -n 5 -u segap-root.service | grep -v "No entries" | grep .'
+is "the helper is started again however often it ends" "$(prop StartLimitIntervalUSec segap-root.service)" 0
 up() { files; nft add table inet segap; nft add table inet sgfw; systemctl reset-failed segap-hostapd@5g.service 2>/dev/null; systemctl start segap-hostapd@5g.service; sleep 1; }
 up
 is "with it hostapd runs" "$(prop ActiveState segap-hostapd@5g.service)" active
@@ -172,6 +186,14 @@ is "it runs at once" "$(prop ActiveState segap.service)" active
 yes_ "started again" until_ 10 answers
 yes_ "unit-teardown leaves a segapd that runs alone" segapd unit-teardown
 yes_ "it still answers" answers
+# One of root's, which is ended only as part of the unit's group.
+sleep 7777 &
+echo $! > /sys/fs/cgroup/system.slice/segap.service/cgroup.procs
+systemctl restart segap.service
+yes_ "what a restart leaves in the unit's group" pgrep -f 'sleep 7777'
+yes_ "the same version again" dpkg -i "$(deb $A)"
+is "an upgrade doesn't" "$(pgrep -af 'sleep 7777')" ""
+yes_ "and it runs again" until_ 10 answers
 
 echo "== NetworkManager"
 systemctl start NetworkManager.service

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/roothelper"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/remoteup"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/upgrade"
@@ -36,7 +36,7 @@ const TagPrefix = "linux-v"
 
 const (
 	// WorkDir has the download, the plan, the log and the result.
-	WorkDir = roothelper.StateDir + "/upgrade"
+	WorkDir = platform.RootStateDir + "/upgrade"
 	// KeepDir has the running version's package, for the way back (install.sh and run.sh put it there).
 	KeepDir = "/var/cache/segap-root"
 	// Unit runs the installation: it survives segapd's stop, and goes on after a power cut.
@@ -57,7 +57,45 @@ func Package(version, arch string) string { return "segap_" + version + "_" + ar
 func Options(s system.System, version string) remoteup.Options {
 	// Go and Debian have the same names for the two architectures there are packages for, arm64 and amd64.
 	u := &upgrader{arch: runtime.GOARCH, keepDir: KeepDir}
-	return u.options(remoteup.Options{Paths: Paths(), Current: version, TagPrefix: TagPrefix, BaseURL: releaseURL})
+	o := u.options(remoteup.Options{Paths: Paths(), Current: version, TagPrefix: TagPrefix, BaseURL: releaseURL})
+	if platform.Unprivileged(s) {
+		o.Elsewhere = byRoot{s}
+	}
+	return o
+}
+
+// byRoot has the root helper upgrade, which does it with Options of its own.
+type byRoot struct{ s system.System }
+
+func (b byRoot) Start(version, base string) (*remoteup.Fetch, error) {
+	if base = strings.TrimRight(strings.TrimSpace(base), "/"); base != "" && base != releaseURL(version) {
+		return nil, errForeign
+	}
+	var f remoteup.Fetch
+	if err := platform.AskRootFor(b.s, platform.ActUpgrade, platform.RootUpgrade{Version: version}, &f); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+func (b byRoot) Status() (map[string]any, error) {
+	var raw map[string]json.RawMessage
+	if err := platform.AskRootFor(b.s, platform.ActUpgrading, nil, &raw); err != nil {
+		return nil, err
+	}
+	st := map[string]any{}
+	for k, v := range raw {
+		if k == "fetch" || k == "result" { // as their files have them
+			st[k] = v
+			continue
+		}
+		var x any
+		if err := json.Unmarshal(v, &x); err != nil {
+			return nil, err
+		}
+		st[k] = x
+	}
+	return st, nil
 }
 
 func releaseURL(version string) string {

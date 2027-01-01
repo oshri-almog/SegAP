@@ -10,6 +10,8 @@ import (
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/apply"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
 // group is one network of a test's config: id, the subnet's third number, password, and more JSON (",..." or "").
@@ -386,5 +388,55 @@ func TestTheWebPagesPort(t *testing.T) {
 	p.keep(cfg(only5, g1), us)
 	if fw := p.nft["inet sgfw"]; !strings.Contains(fw, "tcp dport { 22, 9443 }") || strings.Contains(fw, "8443") {
 		t.Error(fw)
+	}
+}
+
+// noRoot is a System whose user has only the three rights.
+type noRoot struct{ system.System }
+
+func (noRoot) AsksRoot() {}
+
+// Without root no Tailscale node runs. A network that is set to an exit node has no internet then, rather than the plain one
+// without a word; what is at home, and every other network, stays as it was.
+func TestNoExitNodeNoInternet(t *testing.T) {
+	exit := g2
+	exit.more = `,"exitNodeIp":"100.101.102.103"`
+	first := func(p *pi, n *render.Plan, id string) string {
+		text := strings.TrimSpace(chain(n.Os.Fw, "fw_sg_"+id))
+		if !strings.Contains(text, "oifname @uplinks goto ok") {
+			p.t.Fatalf("%s: %s", id, text)
+		}
+		line, _, _ := strings.Cut(text, "\n")
+		return line
+	}
+	for _, root := range []bool{true, false} {
+		p := fresh(t)
+		if !root {
+			p.l.Sys = noRoot{p}
+		}
+		c, err := config.Parse(cfg(only5, g1, exit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		si, err := p.l.Collect(p.c.Engine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		si.Platform = json.RawMessage(us)
+		p.l.AdaptSysInfo(c, si)
+		si.Ts = &render.TsInfo{Nodes: []render.TsNodeInfo{{ID: "g2", Slot: 1}}}
+		n := render.Render(c, si)
+		p.l.Compile(c, si, n)
+		if n.Os == nil {
+			t.Fatalf("%+v", n.Problems)
+		}
+		const open, shut = "ct state established,related goto ok", "ip daddr != @home4 goto no"
+		if got := first(p, n, "g1"); got != open {
+			t.Errorf("root %v: the other network: %s", root, got)
+		}
+		told := strings.Contains(strings.Join(n.Warnings, "\n"), "Net g2 has no internet: it is set to an exit node")
+		if got := first(p, n, "g2"); root && (got != open || told) || !root && (got != shut || !told) {
+			t.Errorf("root %v: %s, warnings %q", root, got, n.Warnings)
+		}
 	}
 }

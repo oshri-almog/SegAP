@@ -96,7 +96,16 @@ start() {
 	[ -e "/usr/lib/systemd/system/$1" ] || { echo "Failed to start $1: Unit $1 not found." >&2; return 5; }
 	! alive "$1" || return 0
 	case "$1" in
-	segap.service) set -- "$1" /usr/sbin/segapd run ;;
+	segap.service)
+		u=$1
+		set -- /usr/sbin/segapd run
+		# As the unit says: a version before 0.9.5 runs as root.
+		if grep -q '^User=segapduser' /usr/lib/systemd/system/segap.service; then
+			rights=-all,+net_admin,+net_raw,+net_bind_service
+			! grep -q '^ExecStartPre=.*folders.sh adopt' /usr/lib/systemd/system/segap.service || /usr/lib/segap/folders.sh adopt
+			set -- setpriv --reuid=segapduser --regid=segapduser --init-groups --inh-caps=$rights --ambient-caps=$rights --bounding-set=$rights --no-new-privs "$@"
+		fi
+		set -- "$u" "$@" ;;
 	segap-root.service) set -- "$1" /usr/sbin/segapd root-helper ;;
 	segap-usbport.service)
 		/usr/lib/segap/usbport-free > /dev/null || return 0

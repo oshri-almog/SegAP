@@ -146,7 +146,7 @@ export function NodeCard({ network, node }: { network: NetworkStatus; node: TsNo
             <Text span fw={600} c={exit.active ? "teal" : "orange"}>
               {exit.active ? "in use" : exit.online ? "not usable at the moment" : "offline"}
             </Text>
-            {!exit.active && ". The network uses the Pi's normal internet meanwhile."}
+            {!exit.active && ". The network has no internet until it is in use. To use the Pi's normal internet, take the exit node out of the network's settings."}
           </Text>
         )}
         {subnet && (
@@ -181,7 +181,7 @@ export function NodeCard({ network, node }: { network: NetworkStatus; node: TsNo
                 onClick={() =>
                   ask({
                     title: `Sign ${network.name} out of Tailscale?`,
-                    text: "It leaves your tailnet at once and its login is deleted. The network then uses the Pi's normal internet. To use Tailscale again you have to sign in anew.",
+                    text: "It leaves your tailnet at once and its login is deleted. A network with an exit node then has no internet. To use Tailscale again you have to sign in anew.",
                     yes: "Sign out",
                     danger: true,
                     onYes: () => logout.mutate(),

@@ -14,8 +14,14 @@ import (
 const (
 	EtcDir   = "/etc/segap"
 	RunDir   = "/run/segap"     // state, sockets, hostapd's and dnsmasq's files, leases: gone after a reboot
-	StateDir = "/var/lib/segap" // Tailscale logins and program, firmware images (upgrades: linux/debup, in root's folders)
-	Socket   = "/run/segapd.sock"
+	StateDir = "/var/lib/segap" // Tailscale logins and program, firmware images
+	Socket   = RunDir + "/segapd.sock"
+
+	// Root's own. segapduser may write in the three above, so root must not: a link there would lead it anywhere. Only
+	// ReadPlain is safe. The first two are readable for all and hold no secret.
+	RootEtcDir   = "/etc/segap-root"     // the USB port's settings
+	RootRunDir   = "/run/segap-root"     // the helper's socket, the USB port's state, what systemd-networkd was told
+	RootStateDir = "/var/lib/segap-root" // the accounts' record, upgrades
 
 	File     = EtcDir + "/platform.json"
 	PrevFile = EtcDir + "/platform.prev.json" // the one a rollback brings back
@@ -47,7 +53,7 @@ func WebPort(s system.System) int { return WebPortIn(s, EtcDir) }
 // broken one (ReadPlain).
 func WebPortIn(s system.System, etcDir string) int {
 	read := s.ReadFile
-	if _, ok := system.Base(s).(system.Real); ok {
+	if Live(s) {
 		read = ReadPlain
 	}
 	var c struct {

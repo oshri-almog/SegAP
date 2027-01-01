@@ -38,6 +38,9 @@ type Options struct {
 	CloseForward bool
 	// UsbLan is the board's own USB port in the role LAN (usbport.LanZone; nil: it isn't in that role, or there is none).
 	UsbLan *usbport.Zone
+	// NoNodes: SegAP can't run the networks' Tailscale nodes here (without root, PI-USERS-DESIGN.md 14.5). A network with an
+	// exit node then has no internet: it must not go out by the way its exit node was chosen to avoid.
+	NoNodes bool
 	// Idle: SegAP runs without a Wi-Fi country, for the USB port, which isn't in the role LAN now. The plan serves nothing.
 	Idle bool
 }
@@ -117,6 +120,7 @@ func Compile(c *config.Config, si *render.SysInfo, p *render.Plan, o Options) {
 	k.settings()
 	k.names()
 	k.suspended()
+	k.withoutExit()
 	k.accessPoints()
 	k.dnsmasq()
 	k.os.Fw = k.firewall()
@@ -238,6 +242,19 @@ func (k *compiler) suspended() {
 	for _, g := range k.c.Groups {
 		if why := k.si.Suspended[g.ID]; g.Enabled && why != "" {
 			k.warn("%s is suspended: %s", g.Name, why)
+		}
+	}
+}
+
+// cutOff: network g's internet goes through an exit node, and no node can run.
+func (k *compiler) cutOff(g *config.Group) bool { return k.o.NoNodes && g != nil && g.UsesExitNode() }
+
+// withoutExit says which networks have no internet for that reason.
+func (k *compiler) withoutExit() {
+	for _, x := range k.p.Groups {
+		if g := k.c.Group(x.ID); k.cutOff(g) {
+			k.warn("%s has no internet: it is set to an exit node, and this version of SegAP can't run Tailscale for a network on this %s. "+
+				"Nothing of it goes out another way. For the normal internet, take the exit node out of its settings", g.Name, config.DeviceWord)
 		}
 	}
 }

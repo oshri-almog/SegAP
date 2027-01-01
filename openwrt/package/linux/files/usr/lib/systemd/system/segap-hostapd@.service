@@ -10,6 +10,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# Its settings are segapduser's, so it must be no more than that.
+User=segapduser
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 ExecStartPre=/usr/lib/segap/ap-check
 ExecStart=/usr/sbin/hostapd /run/segap/wifi/hostapd-%i.conf
 Restart=no

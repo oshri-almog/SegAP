@@ -12,7 +12,12 @@ failed=$(cat $T/failed 2>/dev/null || echo 0) # of the phases before
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; failed=1; [ -z "${STOP:-}" ] || exit 1; }
 note() { echo "     $*"; }
-end() { exit "$failed"; }
+# end: also, nothing that segapd tried needs more rights than segapduser has (since the last start of the machine).
+end() {
+	local o; o=$(journalctl -o cat --no-pager -u segap.service 2>/dev/null | grep -iE 'permission denied|not permitted|interactive authentication|access denied' | sort | uniq -c | head -n 5)
+	[ -z "$o" ] || fail "segapd was refused something: $o"
+	exit "$failed"
+}
 is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: '$2' instead of '$3'"; fi; } # text got wanted
 yes_() { local t=$1 o rc; shift; o=$("$@" 2>&1) && pass "$t" || { rc=$?; fail "$t (exit $rc): $(tail -n 3 <<< "$o" | tr '\n' '|')"; }; }
 no_() { local t=$1 o; shift; if o=$("$@" 2>&1); then fail "$t: it worked: $(tail -n 2 <<< "$o" | tr '\n' '|')"; else pass "$t"; fi; }

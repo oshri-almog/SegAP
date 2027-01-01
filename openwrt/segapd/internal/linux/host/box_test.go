@@ -439,7 +439,7 @@ func (b *box) nftJSON() string {
 func (b *box) all() map[string]string {
 	out := map[string]string{"country": b.country, "power": fmt.Sprint(b.power)}
 	for p, d := range b.Files {
-		if !strings.HasPrefix(p, "/run/segap/") {
+		if !strings.HasPrefix(p, "/run/segap/") && !strings.HasPrefix(p, "/run/segap-root/") {
 			out[p] = strings.TrimSpace(string(d))
 		}
 	}

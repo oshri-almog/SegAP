@@ -108,9 +108,18 @@ func (p *Port) used() ([]network, error) {
 	return list, nil
 }
 
+// readSegapd reads a file in a folder of segapduser's, which could put a link or a pipe there. This runs as root, and in
+// segapd itself for what it shows.
+func (p *Port) readSegapd(path string) ([]byte, error) {
+	if platform.Live(p.Sys) {
+		return platform.ReadPlain(path)
+	}
+	return p.Sys.ReadFile(path)
+}
+
 // segap are SegAP's own settings, nil without any.
 func (p *Port) segap() *config.Config {
-	if data, err := p.Sys.ReadFile(platform.EtcDir + "/config.json"); err == nil {
+	if data, err := p.readSegapd(platform.EtcDir + "/config.json"); err == nil {
 		if c, err := config.Parse(data); err == nil {
 			return c
 		}

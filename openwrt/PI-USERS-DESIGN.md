@@ -572,3 +572,203 @@ Proved in containers with Debian 13 (amd64), a real systemd and the real Postgre
 - Collisions: The editors are the phone's own screens: coordinate with the car-hotspot branches. PI-DESIGN.md belongs to the Raspberry Pi session and PI-USB-PORT-DESIGN.md to the USB port session.
 - Done when: A network of a board can be edited in the app with the same screen as on the phone, and unknown fields survive. The phone's own editing is unchanged. The documentation names the exact commands, pages and buttons for a lost password.
 
+
+## 14. segapd without root: what needs what (from the code, 1 January 2027)
+
+It takes precedence over 2.3, 2.5 and the parts of 12 that it names.
+
+- **Rights:** NET_ADMIN, NET_RAW and NET_BIND_SERVICE are enough. **VM** in the last column: tried as `segapduser` with these
+  three in the virtual machine, by `test/linux/vm/tests/15-rights.sh`; each "helper" row was tried there as well, and is refused
+  without it.
+- **File:** a file's or folder's owner makes it work.
+- **Helper:** an action of the root helper (14.2).
+
+### 14.1 Everything segapd does that a normal user can't
+
+| What segapd does | Where | Covered by | Proof |
+|---|---|---|---|
+| Bridges, addresses, routes, ip rules, neighbours, VLAN ports (`ip`) | `apply/engine`, `linux/backend`, `linux/host`, `usb` | Rights | VM |
+| `/proc/sys/net/*`: forwarding, redirects, rp_filter, arp_ignore, IPv6 off | `apply`, `host/sysctl`, `wifi/iface`, `usb` | Rights: the kernel lets NET_ADMIN write there although the files are root's | VM |
+| `/sys/class/net/<port>/brport/hairpin_mode`, `isolated` | `apply.PlugPort` | Rights, but with `ip link set ... type bridge_slave` (`linux/priv`): the files are root's | VM |
+| nftables: `inet segap`, `inet sgfw`, `netdev sgap` (egress of each port), the sets, `nft monitor` | `apply/engine`, `linux/backend`, `wifi/egress` | Rights | VM |
+| Ending connections (`conntrack -D`) | `apply`, `linux/backend` | Rights | VM |
+| `iptables-nft -S`, `-restore` beside ufw and Docker | `host/coexist` | Rights | VM |
+| `iptables-legacy` | `host/coexist` | Rights and a file: `/run/xtables.lock` readable for the group `segapduser` (`tmpfiles.d/segap.conf`) | VM |
+| `/proc/net/ip_tables_names`: is iptables-legacy in use? | `host/coexist` | Helper `closed` | VM |
+| Country, access point interfaces, transmit power, power saving, scans (`iw`) | `host/country`, `wifi/iface`, `wifi/power` | Rights | VM |
+| hostapd's control sockets, its password, VLAN and block lists, leases, state | `wifi/ctrl`, `linux/backend` | File: `/run/segap` is segapduser's; hostapd and dnsmasq run as the same user | 10, 31 |
+| Watching a new access point (packet sockets on its ports) | `wifi/tap` | Rights | VM |
+| Starting, stopping, killing hostapd and dnsmasq (`systemctl`) | `wifi/unit`, `backend/dnsmasq` | Helper `unit` | VM |
+| Why a unit ended (`journalctl`) | `wifi/unit`, `backend/dnsmasq` | Helper `messages`. Not the group `systemd-journal`: 14.6 | VM |
+| A radio is given to SegAP or back: NetworkManager's file, networkd's file, `nmcli reload`, rfkill | `host.HoldRadio`, `ReleaseHeld` | Helper `radio`, `release` | VM |
+| HaLow boards the same: udev rule, networkd's files, `udevadm` | `host.HoldBoards` | Helper `boards` | unit tests; no board in the VM |
+| NetworkManager is told to leave `segap-2g` or `segap-5g` alone | `wifi/ap` | Helper `unmanage` | VM |
+| systemd-networkd: `03-segap*`, `05-segap-halow.network`, `networkd.conf.d`, reload, one restart | `host.SystemdOn`, `SystemdOff` | Helper `networkd_on`, `networkd_off` | 12 |
+| Reading netplan's files for networkd (mode 0640) | `facts.NetFiles` | Helper `closed`: only which interfaces they are for | unit tests |
+| sshd's ports, sysctl files and NetworkManager's pid files where root closed them | `backend.sshPorts`, `host/sysctl` | Helper `closed` | VM (sshd) |
+| Who has a port, who is logged in by SSH (`ss -p`) | `host/routes`, `host/coexist`, `backend/dnsmasq` | Helper `sockets`; without it the sockets come without names | VM |
+| The driver of a deaf USB adapter, off and on (`/sys/bus/usb/drivers/*/unbind`, `bind`) | `wifi/cure` | Helper `adapter` | unit tests; the VM's radios aren't on USB |
+| A HaLow board's serial console (`/dev/ttyACM*`, group `dialout`) | `usb/tty` | Helper `tty`: that console gets segapduser as its owner until it is plugged in again | unit tests |
+| HaLow boards: DHCP client (`udhcpc`), pings, addresses | `usb` | Rights | 15 for the sockets; no board in the VM |
+| Resetting the port of a hub that a HaLow board is on (`/dev/bus/usb`), a shorter USB timeout (`/sys/module/usbcore`) | `usb/hubport` | **Gone on Linux.** 2.3 says why | – |
+| The USB port: set, keep, go back | `linux/usbport` | Helper `usbport_set`, `usbport_keep`, `usbport_revert`. Reading its state needs nothing | unit tests; no port in the VM |
+| The web page on port 443 or 8443, on single interfaces | `web` | Rights | VM |
+| Passwords of the accounts | `web`, `linux/users` | Helper `password_*` | piece 1 |
+| Settings, log, web page's key, sessions, management login, firmware images | `apply`, `keptlog`, `web`, `mgmt` | File: `/etc/segap`, `/var/lib/segap` | 70, 73 |
+| Upgrades: download, check, plan, `segap-upgrade.service` | `linux/debup` | Helper `upgrade`, `upgrade_status` | 70 |
+| Watchdog, lower priority for Tailscale | `cmd/segapd-pi`, `system` | `NotifyAccess=`, `LimitNICE=+0` | VM, 60 |
+| A Tailscale node: network namespace, link, its rules, its private `/etc` | `ts/manager`, `render/ts` | Needs SYS_ADMIN: helper, **part 2** (14.5) | VM: refused |
+| The board's own Tailscale node for the management server | `ts/router` | The same | – |
+| Heat protection, repaired drivers, the USB port's own units | units of their own | Root, not segapd's. They read nothing of segapduser's | – |
+
+Modules are loaded by the kernel itself when `nft`, `ip` or `iptables` need them; segapd calls `modprobe` nowhere. No mounts
+and no device nodes, but for Tailscale's.
+
+### 14.2 The helper's actions
+
+`linux/roothelper/device.go`; the names are in `linux/platform/root.go`.
+
+| Action | Takes | Checked | Most |
+|---|---|---|---|
+| `unit` | `ap-2g`, `ap-5g`, `dhcp`, `dns`, `segapd`; start, stop, restart, kill, reset | A fixed table; `segapd` can only be started | 60 a minute |
+| `unmanage` | `segap-2g` or `segap-5g` | Only these two | 60 a minute |
+| `radio` | A permanent MAC, hold or not | Form; to hold it, this device must have such a Wi-Fi radio | 60 a minute |
+| `boards` | Serial numbers, 16 at most | Form | 30 a minute |
+| `release`, `networkd_on`, `networkd_off` | Nothing | – | 30 a minute, 30 in 10 minutes |
+| `adapter` | A USB interface, its driver, unbind or bind | Form; it must have a Wi-Fi radio that is given to SegAP, and this driver. Bind: only the driver the helper took off it | 6 unbinds in 30 minutes for each |
+| `tty` | `ttyACM<n>` | It must be a HaLow board's (303a) in sysfs | 30 a minute |
+| `sockets` | tcp, dhcp, dns | Three fixed `ss` lines | 120 a minute |
+| `messages` | A run's number (systemd's InvocationID), how many lines | Form; only what hostapd's and dnsmasq's units wrote in that run | 120 a minute |
+| `closed` | Nothing | Gives single lines of a fixed list of files: sshd's ports, networkd's `[Match]`, `ip_forward`, iptables' table names | 120 a minute |
+| `usbport_set`, `_keep`, `_revert` | The port's settings | `usbport.Config.Check`, unknown keys refused | 30 in 10 minutes |
+| `upgrade` | A version | Form, newer than this one, from SegAP's own releases; package, sum and architecture as before | 10 an hour |
+
+- **Who:** root and `segapduser`, by the kernel's peer uid. Eight requests at once for each.
+- **Log:** the service's journal has a line for every change with its outcome. A failure that stays the same is logged once in ten
+  minutes.
+- **How segapd asks:** `linux/priv` is a second `system.System`. It turns the single commands of the table into requests, and
+  what `linux/host` does in many steps is asked for as a whole. Both go through the System as the program `segap-root`, so they
+  are in segapd's log and count as a sign of life for the watchdog. A helper that is just starting again is waited for, 10 s at
+  most. For a unit, and for what is only read, a helper that hangs is given up after 20 s (`priv.soonLimit`), for the rest after 5
+  minutes.
+- The driver action differs from 2.3: segapd doesn't reload a module any more but takes the driver off one USB interface. That touches
+  no other adapter, so it isn't refused when another one has the same driver. Six instead of three times: segapd itself does it five
+  times at most in that time.
+
+### 14.3 Folders
+
+| Place | Owner | Mode |
+|---|---|---|
+| `/etc/segap`, `/var/lib/segap`, `/run/segap` | `segapduser` | 0700 |
+| `/etc/segap-root` (the USB port's settings), `/run/segap-root` (the helper's socket, the USB port's state, what networkd was told) | root | 0755 |
+| `/var/lib/segap-root` (the accounts' record, upgrades), `/var/cache/segap-root` | root | 0700 |
+
+- **Root reads in segapduser's folders in two ways only.** The USB port reads `config.json`, `pending.json` and `webui.json` with
+  `platform.ReadPlain`: no link, no pipe, 1 MB at most (this replaces `networks.json` of 12.9). `run.sh` takes checksums of three
+  settings files as the folder's owner, with a time limit, and nothing but "the same or not" comes out.
+- **A settings file that somebody writes with sudo** would be closed to segapd if only root may read it. Before each start
+  `folders.sh adopt` gives plain files right in `/etc/segap` to `segapduser`. A file with a second name (a hard link) is left alone, and
+  no link is followed, so `segapduser` can't get another file of root's that way.
+- **`sudo segapd ...` changes to `segapduser` by itself** (`priv.Become`, with `setpriv`): `stop`, `ctl`, `webui`, `unit-teardown`. It
+  gets the same three rights and no terminal. Root's own stay `passwd`, `usbport` and `root-helper`.
+- `segap-teardown.service` stays a root unit, for `ap-off`; the segapd in it changes its user as above (12.6 asked for `User=`).
+
+### 14.4 From a version that ran as root, and back
+
+`/usr/lib/segap/folders.sh` does both, run by the package's scripts while segapd is stopped.
+
+- **`postinst`: `to-user`.** Only if a folder isn't segapduser's yet: first every program of segapduser's is ended and the folder is
+  closed (root, 0700), then everything in it changes its owner without following a link, also not in the middle of a path, and the
+  folder itself comes last. Broken off, it begins again. The USB port's files are copied to root's folders while the old ones are
+  still root's, and the running port goes on with them.
+- **`prerm`, upgrade and removal: `to-root`.** Every version hands the folders back, whatever comes next: an older one finds
+  its files where they were. The next version of this kind takes them over again. So nothing depends on comparing versions.
+- **What an older version, which runs as root, would do with segapduser's files:** write through its links, go by its state file
+  (which names files to write and delete), and start its programs. So `to-root` also deletes links, pipes and sockets, everything in
+  `/run/segap` but the leases, and each program that wasn't there when root handed the folders over (`/var/lib/segap-root/programs`).
+  A Tailscale that segapduser downloaded is therefore gone after an upgrade: part 2 puts it into a folder of root's.
+
+### 14.5 Left for part 2
+
+1. **Tailscale.** Until then a network's node and the board's own node for the management server don't start: making a network
+   namespace and working in it needs SYS_ADMIN, and the status shows "can't create the node's network namespace". A network that is set to
+   an exit node has **no internet** meanwhile (`compile.Options.NoNodes`): the first rule of its chain refuses every address that isn't
+   private or in an uplink's own network, before open connections, the access policy and a board's link; SegAP's DNS, which asks over the plain uplink, is closed to it; and a warning says why. As root
+   it goes out by the plain uplink while its exit node can't be used, as on a router; which of the two holds once the nodes work again
+   is to be decided then. In the code that is
+   `ts/manager.go` (`netUp`, `daemonUp`, `killDaemon`, `downLocked`, `Cleanup`), `ts/router.go` and the steps of `render/ts.go`.
+   Planned as in 12.4: the actions "node up" (network id, slot, DNS servers, program: the system's or SegAP's), "node rules" (exit
+   node on or off, shared subnet) and "node down"; the helper builds `NetSteps` and `NetnsNft` itself from these values. A unit
+   `segap-ts@<id>.service` with `NetworkNamespacePath=`, `User=segapduser`, NET_ADMIN and NET_RAW, the program's folder read-only,
+   and only a `resolv.conf` written by root bound over `/etc/resolv.conf`. The link between the two namespaces, its addresses and
+   the exit table need no helper once the namespace is there.
+2. **hostapd, dnsmasq and the nodes apart from segapd** (12.3). They run as `segapduser` now, so a hole in dnsmasq is no way to root
+   any more, but it reaches segapd's socket, its settings and the root helper. Each needs its own view of `/run/segap`
+   (`TemporaryFileSystem=`, `BindPaths=`), `PrivatePIDs=` where systemd has it, and segapd `PR_SET_DUMPABLE` 0.
+3. **A tighter `segap.service`.** As the namespaces will be the helper's, `ProtectSystem=`, `ProtectHome=` and the others that were left out
+   can be tried.
+4. **Real boards:** everything with "unit tests" in 14.1.
+
+### 14.6 The attack review of 1 January 2027
+
+By somebody who didn't write it, from the place of a segapd that was taken over. Each was corrected, with a test that fails without it.
+
+| Found | What it gave | Now | Test |
+|---|---|---|---|
+| `folders.sh` changed owners by path while programs of segapduser's still ran. With a folder of its own open, one could swap a part of the path for a link | Any file of the system, such as `/etc/shadow`: root | Their programs are ended first, and `chown` runs in the folder that `find` is in (`-execdir`) | `test/linux/package/folders.sh` |
+| `segap.service` has `KillMode=process`, so programs of segapduser's outlived an upgrade. They could also end the new segapd, and the old version came back | Staying, and no way out by an upgrade | As above | `package.sh` |
+| `postinst` made `/run/segap/hostapd` as root when systemd-tmpfiles had failed, which a link there brings about | The owner of any folder | It is made as segapduser | `folders.sh` |
+| Links, a state file and programs left for an older version, which runs as root | Root after going back | 14.4 | `folders.sh` |
+| A move that broke off took the USB port's settings from segapduser's folder at the next one, or lost them | The port's settings | A mark in root's folder | `folders.sh` |
+| The group `systemd-journal` reads every program's messages. The management server writes the code for its local console there, `sudo` its command lines | A way to the management server | The helper's action `messages` | `systemd.sh`, 15 |
+| `run.sh` opened the settings as root, also through a link | Root opens any device or file (nothing of it comes out) | As the folder's owner | `folders.sh` |
+| `sudo segapd ...` took root's environment along, which everybody with the same user can read | A secret that is in it | Five variables | unit test |
+| A helper that hangs was waited for 5 minutes, also when an access point had to go because its firewall was gone and couldn't be loaded again | Up to 10 minutes on the air without rules | The interface goes down first, with segapd's own rights; 20 s for units | `TestSilentBeforeTheStop`, `TestAHelperThatHangs` |
+| What ends segapduser's programs ran as segapduser itself. Another of its programs could stop it (`SIGSTOP`), and had its terminal, which is that of whoever upgrades | An upgrade that never ends, and the attacker stays | First the units' groups as a whole (`cgroup.kill`), then each program by its number as root; the rest with a limit of two seconds and without a terminal | `folders.sh`, `systemd.sh` |
+| A file with a second name outside the folders stays writable there, also after it has become root's | The Tailscale that an older version starts as root | Made anew before it becomes root's; over 1 MB it is deleted | `folders.sh` |
+| `segap-teardown.service` waited for segapd's own end longer than systemd waits for it, when the helper hangs | `ap-off` never ran | 150 s, then `ap-off` | `package.sh` |
+| The console's terminal on the USB port could be opened by the group `dialout` until the console ran (12.2) | For other users of the board: what is typed there | Root only | `package.sh` |
+
+The last three but one were found in a second look at the corrections, on the same day.
+
+**What the three rights still permit,** and no change here can prevent: everything in the board's network. Who has taken over segapd reads
+and changes all traffic that passes the board, its own included, can switch off the firewall, redirect names and connections, and join the
+networks. With NET_RAW that includes 127.0.0.1: what Tailscale passes on to a **management server on the same board** is plain http, with
+the administrators' passwords and sessions in it. The server should get that over a Unix socket, or not share a board with segapd. It can
+also have the board upgrade to a newer release of SegAP's, change the role of the USB port, set the two accounts' passwords as the management server
+may (`segapd passwd --server off` forbids it), and it stays segapduser over a restart by what it writes into the settings. The kernel's
+own code for nftables and network interfaces is open to it, where holes that give root were found before; a board that is kept up to date has
+fewer of them.
+
+### 14.7 Before this can be released
+
+**Shown by GitHub's tests** for every push (`ci.sh`): the Go tests, the attacks on the folders (`folders.sh`), the package installed,
+upgraded and removed (`package.sh`, `installer.sh`, `upgrade.sh quick`), and the units under a real systemd (`systemd.sh`). The virtual
+machine runs there for a push whose last commit names its tests.
+
+**Shown in the virtual machine after the corrections of 14.6:** 10, 11, 12, 13, 15, 16, 20, 30, 31, 50, 51, 60, 61, 63, 64, 70 and 73
+(1 January 2027; 10, 13, 15, 20, 50, 51, 63 and 70 on the last state of the program, the others one small change before). 16 and 64 are new: a network with an exit node, and a helper that hangs while the firewall is gone (both access points off the air after one second).
+
+**Not shown since then:**
+
+| Test | For what |
+|---|---|
+| 41, 71, 80, 82 | They had passed with `User=segapduser` before. 80 and 82 need a package with the web page |
+| 14, 32, 40, 42, 43, 62, 81 | No run with `User=segapduser` is noted |
+| `upgrade.sh` in full | The power cut at every step, about an hour |
+
+The run on GitHub found one more fault of the corrections: without the group `systemd-journal`, segapd took a journal that is only in memory for
+one on the card (when an old one was there as well), and no longer kept its log over a restart (`keptlog`, test 70).
+
+**On real boards:** everything with "unit tests" in 14.1; an upgrade from 0.9.4-1 with its settings, and back; the repaired driver of the
+RTL8812CU with an interface that goes down before hostapd ends; a HaLow board on the USB port; the board's own USB port through an upgrade
+that is done over it.
+
+**To decide or to do:**
+
+1. Tailscale (14.5). Either it is ready, or the release says plainly that networks with an exit node have no internet, as the
+   release notes do now. Who uses one should not get this version as an automatic upgrade without having read that.
+2. The management server's page says "not in use: normal internet" for an exit node. For such a board that is wrong: `RouterOverview.tsx`.
+3. An action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). Meanwhile segapd doesn't look
+   after the firewall. An access point that loses its tables in that time stays on the air until the action ends.
+4. hostapd, dnsmasq and segapd are one user (14.5, 2).

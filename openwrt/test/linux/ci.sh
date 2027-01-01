@@ -5,6 +5,7 @@
 #   ci.sh page                    the web page's type check and tests
 #   ci.sh package                 segapd/dist/pi: the package, install.sh and SHA256SUMS, looked at once more; two builds of it are equal
 #   ci.sh scripts                 the package and install.sh in Debian containers: installed, upgraded, removed (test/linux/package)
+#   ci.sh vm <test...>            tests in the virtual machine (test/linux/vm), with the package made here. It needs /dev/kvm
 #   ci.sh tag <tag>               may this commit be released under this tag?
 #   ci.sh draft <tag> <folder>    makes the draft of a release on GitHub from the files of "package". It never publishes
 #
@@ -92,9 +93,28 @@ package() {
 scripts() {
 	named "${GO:-golang:alpine}" golang:alpine
 	sh openwrt/test/linux/package/packages.sh
-	for script in package installer; do
-		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN" "bash openwrt/test/linux/package/$script.sh"
+	in_image "${DEBIAN:-debian:trixie}" "" "bash openwrt/test/linux/package/folders.sh"
+	for script in package.sh installer.sh "upgrade.sh quick"; do
+		# SYS_PTRACE: the tests look at the programs of segapduser
+		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN --cap-add SYS_PTRACE" "bash openwrt/test/linux/package/$script"
 	done
+	# systemd is the container's first process and has the console: the results are in a file.
+	in_image "${DEBIAN:-debian:trixie}" "--cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --security-opt apparmor=unconfined \
+		--security-opt writable-cgroups=true --tmpfs /run" "exec bash openwrt/test/linux/package/systemd.sh" || echo "systemd.sh ended with $?"
+	cat $SEGAPD/dist/pi-test/systemd.log
+	[ "$(tail -n 1 $SEGAPD/dist/pi-test/systemd.log)" = "ALL GOOD" ] || die "systemd.sh: see above"
+}
+
+vm() {
+	named "${GO:-golang:alpine}" golang:alpine
+	sh openwrt/test/linux/package/packages.sh
+	docker volume create segap-pi-vm > /dev/null
+	in_vm() { in_image "${DEBIAN:-debian:trixie}" "--device /dev/kvm -e VM_LIMIT=$1 -v segap-pi-vm:/vm" "sh openwrt/test/linux/vm/run.sh $2"; }
+	in_vm 1500 prepare
+	in_vm 3000 "/src/$SEGAPD/dist/pi-test/segap_0.9.3-1_amd64.deb $*" || {
+		in_image "${DEBIAN:-debian:trixie}" "" "chmod -R a+rX $SEGAPD/dist/vm" # the logs, for who isn't root
+		die "the virtual machine: see above"
+	}
 }
 
 tag() {
@@ -124,6 +144,7 @@ case "$step ${1:-}" in
 "page ") in_image "${NODE:-node:22-alpine}" "" "sh openwrt/test/linux/ci.sh page --here" ;;
 "package ") package ;;
 "scripts ") scripts ;;
+"vm "*) vm "$@" ;;
 "tag "*) tag "$@" ;;
 "draft "*) draft "$@" ;;
 *) die "unknown step \"$step\": see the head of this script" ;;

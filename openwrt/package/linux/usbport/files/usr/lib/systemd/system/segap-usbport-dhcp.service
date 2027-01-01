@@ -2,10 +2,10 @@
 # starts it and would wait for itself.
 [Unit]
 Description=SegAP USB port: addresses and DNS for the connected device
-ConditionPathExists=/run/segap/usbport/dnsmasq.conf
+ConditionPathExists=/run/segap-root/usbport/dnsmasq.conf
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/segap/usbport/dnsmasq.conf
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/segap-root/usbport/dnsmasq.conf
 Restart=on-failure
 RestartSec=2

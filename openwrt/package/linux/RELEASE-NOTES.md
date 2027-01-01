@@ -35,7 +35,10 @@ SegAP up there.
 - **Don't use an adapter with the RTL8192CU.** Only 1 of 10 starts was good. SegAP noticed all 5 starts in which the device got no data, and starting
   again cured 3 of them. It doesn't notice yet when devices lose the connection every few seconds (4 of 10).
 - On the test board the USB hub dropped out several times, with everything that was plugged into it. The cause is not known.
-- SegAP's program runs as root in this version.
+- SegAP's program no longer runs as root, but as a user of its own, `segapduser`, with the rights over the network only. An upgrade from a
+  version that ran as root does that by itself. **Networks with a Tailscale of their own don't work in this version**, nor does the
+  board's own way to a management server over Tailscale. A network that is set to an exit node has **no internet** after the upgrade, and the web
+  page says so: nothing of it goes out by your normal connection. To allow that, take the exit node out of the network's settings.
 - Networks reach your home network unless you switch that off. In the first steps, switch **May reach the home network** off for *Guest*.
 - SegAP has no licence yet, so nobody has been given permission to copy, change or pass on its own code. The parts made by others have their own
   licences, which are in the package: `/usr/share/doc/segap/licences.txt`.

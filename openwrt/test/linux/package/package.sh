@@ -26,6 +26,7 @@ is "every file is root's" "$(awk '$2 != "root/root"' /tmp/list)" ""
 is "folders are 755" "$(awk '/^d/ && $1 != "drwxr-xr-x"' /tmp/list)" ""
 is "programs are 755, the rest 644" "$(awk '!/^d/ { want = ($3 ~ /^\.\/usr\/(sbin|lib\/segap)\/[^\/]*$/) ? "-rwxr-xr-x" : "-rw-r--r--"; if ($1 != want) print }' /tmp/list)" ""
 is "nothing outside /usr" "$(awk '$3 !~ /^\.\/(usr\/|$)/' /tmp/list)" ""
+is "only root opens the terminal of the USB console" "$(dpkg-deb --fsys-tarfile "$D" | tar -xO ./usr/lib/udev/rules.d/60-segap-usbport.rules | grep -c '^SUBSYSTEM=="tty", KERNEL=="ttyGS0", OWNER="root", GROUP="root", MODE="0600"')" 1
 is "no conffiles, so dpkg asks nothing" "$(dpkg-deb --ctrl-tarfile "$D" | tar -t | grep conffiles)" ""
 lintian --no-tag-display-limit "$D" > /tmp/lintian 2>&1
 grep -E '^(E|W)' /tmp/lintian | sed 's/^/     lintian /'
@@ -74,30 +75,50 @@ is "no access point was started" "$(grep -c hostapd /run/fake/calls)" 0
 is "segapduser: no password" "$(shadow 2)" '!'
 is "segapduser: expired" "$(shadow 8)" 1
 is "segapduser: no shell" "$(getent passwd segapduser | cut -d: -f7)" /usr/sbin/nologin
-is "segapduser: groups" "$(id -nG segapduser)" "segapduser segap-tty"
+is "segapduser: groups" "$(id -nG segapduser | tr ' ' '\n' | sort | tr '\n' ' ')" "segap-tty segapduser "
 is "folders" "$(stat -c '%a %U:%G %n' /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root $W /var/cache/segap-root /run/segap /run/segap/hostapd /run/segap-root | tr '\n' ',')" \
-	"700 root:root /etc/segap,755 root:root /etc/segap-root,700 root:root /var/lib/segap,700 root:root /var/lib/segap-root,700 root:root $W,700 root:root /var/cache/segap-root,700 root:root /run/segap,700 root:root /run/segap/hostapd,755 root:root /run/segap-root,"
-for d in /var/lib/segap-root /var/cache/segap-root /etc/segap /etc/segap-root; do
+	"700 segapduser:segapduser /etc/segap,755 root:root /etc/segap-root,700 segapduser:segapduser /var/lib/segap,700 root:root /var/lib/segap-root,700 root:root $W,700 root:root /var/cache/segap-root,700 segapduser:segapduser /run/segap,700 segapduser:segapduser /run/segap/hostapd,755 root:root /run/segap-root,"
+for d in /var/lib/segap-root /var/cache/segap-root /etc/segap-root /run/segap-root; do
 	no_ "segapduser can't write in $d" setpriv --reuid=segapduser --regid=segapduser --clear-groups touch $d/x
 done
+
+echo "== segapd has failed for good, and what takes its networks down hangs"
+mkdir /tmp/td
+printf '#!/bin/sh\n[ "$1" != ctl ] || exit 1\nexec sleep 30\n' > /tmp/td/segapd
+printf '#!/bin/sh\n: > /tmp/td/off\n' > /tmp/td/ap-off
+chmod 755 /tmp/td/segapd /tmp/td/ap-off
+unit=/usr/lib/systemd/system/segap-teardown.service
+line=$(sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p" $unit)
+limit=$(echo "$line" | sed -n 's/.*timeout -k \([0-9]*\) \([0-9]*\) .*/\1 + \2/p')
+is "it has less time than systemd gives all of it" "$([ $((${limit:-999} + 30)) -lt "$(sed -n 's/^TimeoutStartSec=//p' $unit)" ] && echo yes)" yes
+timeout 15 sh -c "$(echo "$line" | sed 's#/usr/sbin/segapd#/tmp/td/segapd#g; s#/usr/lib/segap/ap-off#/tmp/td/ap-off#; s#timeout -k [0-9]* [0-9]*#timeout -k 1 1#')"
+yes_ "the access points are switched off all the same" test -e /tmp/td/off
 
 echo "== the same again, and upgrades"
 echo '{"test":1}' > /etc/segap/config.json
 echo "test-only-Password-1" | segapd passwd > /dev/null
 hash=$(shadow 2)
-usermod --append --groups dialout segapduser
+usermod --append --groups dialout,systemd-journal segapduser
 usermod --shell /bin/bash --expiredate '' segapduser
 yes_ "the same version again" dpkg -i "$D"
 says "it says that it was running" "was running and runs again"
-is "a right that somebody opened is closed" "$(id -nG segapduser) $(shadow 8) $(getent passwd segapduser | cut -d: -f7)" "segapduser segap-tty 1 /usr/sbin/nologin"
+is "a right that somebody opened is closed" "$(id -nG segapduser | grep -cE 'dialout|systemd-journal') $(shadow 8) $(getent passwd segapduser | cut -d: -f7)" "0 1 /usr/sbin/nologin"
 is "the password stays" "$(shadow 2)" "$hash"
+touch /run/segap/hostapd/of-a-running-hostapd; echo a-lease > /run/segap/dhcp.leases
+systemctl restart segap.service
+yes_ "a restart of segapd removes nothing in /run/segap" test -e /run/segap/hostapd/of-a-running-hostapd
+# What a broken-into segapd could leave: a program, a link for root, a program for a SegAP that runs as root.
+as_them() { setpriv --reuid=segapduser --regid=segapduser --clear-groups "$@"; }
+as_them setsid sleep 7777 &
+as_them sh -c 'ln -s /etc/shadow /etc/segap/config.json.tmp; mkdir -p /var/lib/segap/tailscale; cp /bin/true /var/lib/segap/tailscale/tailscaled'
 : > /run/fake/calls
-touch /run/segap/hostapd/of-a-running-hostapd
 yes_ "the next version" dpkg -i "$(deb $B)"
 is "its program" "$(segapd version)" $B
 is "it runs" "$(segap_state)" active
 is "the settings stay" "$(cat /etc/segap/config.json)" '{"test":1}'
-yes_ "a restart of segapd removes nothing in /run/segap" test -e /run/segap/hostapd/of-a-running-hostapd
+is "the leases stay, and nothing else from before" "$(cat /run/segap/dhcp.leases) $(ls /run/segap/hostapd)" "a-lease "
+is "no program of segapduser's outlives the upgrade" "$(pgrep -af 'sleep 7777')" ""
+is "nor what it left for root" "$(ls -d /etc/segap/config.json.tmp /var/lib/segap/tailscale/tailscaled 2>/dev/null)" ""
 is "stopped once by the old version" "$(grep -cE '^stop segap.service' /run/fake/calls)" 1
 systemctl stop segap.service
 yes_ "the older version by hand, SegAP off" dpkg -i "$D"

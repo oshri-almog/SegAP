@@ -19,8 +19,8 @@ import (
 // BoardsLastFile is the file SegAP keeps for HaLow boards it doesn't use (host.SystemdOn).
 const BoardsLastFile = "/etc/systemd/network/05-segap-halow.network"
 
-// networkdDirs are networkd's folders: a file in an earlier one hides those of the same name in the later ones.
-var networkdDirs = []string{"/etc/systemd/", "/run/systemd/", "/usr/local/lib/systemd/", "/usr/lib/systemd/"}
+// NetworkdDirs are networkd's folders: a file in an earlier one hides those of the same name in the later ones.
+var NetworkdDirs = []string{"/etc/systemd/", "/run/systemd/", "/usr/local/lib/systemd/", "/usr/lib/systemd/"}
 
 // IniLine is "Key=Value" in a [Section] of the file at Path.
 type IniLine struct{ Path, Section, Key, Value string }
@@ -55,7 +55,7 @@ func parseIni(file, text string) []IniLine {
 func inOrder(s system.System, sub, suffix string) ([]string, error) {
 	paths := map[string]string{}
 	var names []string
-	for _, dir := range networkdDirs {
+	for _, dir := range NetworkdDirs {
 		list, err := s.ListDir(dir + sub)
 		if err != nil {
 			return nil, err
@@ -73,6 +73,18 @@ func inOrder(s system.System, sub, suffix string) ([]string, error) {
 		out = append(out, paths[n])
 	}
 	return out, nil
+}
+
+// OnlyMatch is what NetFiles reads of a file of networkd's: which interfaces it is for, and whether networkd leaves them alone.
+// The rest can have secrets in it, and some files only root and networkd can read (netplan's).
+func OnlyMatch(file, text string) string {
+	var b strings.Builder
+	for _, l := range parseIni(file, text) {
+		if l.Section == "Match" || l.Section == "Link" && l.Key == "Unmanaged" {
+			b.WriteString("[" + l.Section + "]\n" + l.Key + "=" + l.Value + "\n")
+		}
+	}
+	return b.String()
 }
 
 func readInis(s system.System, paths []string) ([]IniLine, error) {
@@ -94,7 +106,7 @@ func readInis(s system.System, paths []string) ([]IniLine, error) {
 // later one counts. What a running networkd has read may be older.
 func NetworkdConf(s system.System) ([]IniLine, error) {
 	var paths []string
-	for _, dir := range networkdDirs {
+	for _, dir := range NetworkdDirs {
 		if p := dir + "networkd.conf"; system.Exists(s, p) {
 			paths = append(paths, p)
 			break

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -229,15 +230,16 @@ func read(dir string) []string {
 }
 
 // onDisk: the system keeps its journal over a restart. While it is only in memory, journald's file is in /run; an old one
-// can still be in /var.
+// can still be in /var. The folder in /run is closed to segapd's user, and there only as long as that journal is in use: so a
+// look that fails for another reason than a missing file means that it is.
 func (l *Log) onDisk() bool {
 	id, err := os.ReadFile(filepath.Join(l.o.Root, "/etc/machine-id"))
 	if err != nil {
 		return false
 	}
-	is := func(folder string) bool {
+	look := func(folder string) error {
 		_, err := os.Stat(filepath.Join(l.o.Root, folder, strings.TrimSpace(string(id)), "system.journal"))
-		return err == nil
+		return err
 	}
-	return is("/var/log/journal") && !is("/run/log/journal")
+	return look("/var/log/journal") == nil && errors.Is(look("/run/log/journal"), fs.ErrNotExist)
 }

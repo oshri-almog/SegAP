@@ -220,6 +220,7 @@ func (l *Linux) block(p *render.Plan, err error, now time.Time) {
 		l.Logf("SegAP's firewall can't be loaded (%v): stopping the access points", err)
 	}
 	l.watch.blocked, l.watch.blockedAt = err.Error(), now
+	l.APs.Silence()
 	for _, r := range p.Os.Radios {
 		if err := l.APs.Stop(r.Ifname); err != nil {
 			l.Logf("%v", err)

@@ -365,6 +365,9 @@ countries, warnings), `secret_get` (`kind: "network"`, `id`: one Wi-Fi password,
 
 ### 5.6 Files
 
+`/etc/segap`, `/var/lib/segap` and `/run/segap` belong to `segapduser`, which segapd runs as; the files with "root" are the root
+helper's (`PI-USERS-DESIGN.md` 14).
+
 | Path | Mode | What |
 |---|---|---|
 | `/etc/segap/config.json`, `config.prev.json`, `pending.json`, `stopped` | 0600 | As on the router |
@@ -373,19 +376,21 @@ countries, warnings), `secret_get` (`kind: "network"`, `id`: one Wi-Fi password,
 | `/etc/segap/webui-setup.json` | 0600 | The setup code: only its hash, with its tries and its time since boot |
 | `/etc/segap/tls/webui.pem` | 0600 | The GUI's certificate and key, in one file, so that a power cut can't part them |
 | `/etc/segap/rc32.json` | 0600 | Board logins, as today |
-| `/etc/NetworkManager/conf.d/90-segap-radio.conf` | 0644 | Written by segapd: the radios given to SegAP, by permanent MAC (§6.4). Removed on stop |
-| `/etc/udev/rules.d/90-segap-boards.rules` | 0644 | Written by segapd: the boards given to SegAP. Removed on stop |
+| `/etc/NetworkManager/conf.d/90-segap-radio.conf` | 0644, root | The radios given to SegAP, by permanent MAC (§6.4). Removed on stop |
+| `/etc/udev/rules.d/90-segap-boards.rules` | 0644, root | The boards given to SegAP. Removed on stop |
 | `/var/lib/segap/ts/<id>/`, `/var/lib/segap/tailscale/` | 0700 | Tailscale logins; the downloaded program |
 | `/var/lib/segap/blobs/` | 0700 | Firmware pieces from the server |
 | `/var/lib/segap/segapd.log`, `segapd.log.1` | 0600 | A copy of segapd's log (`linux/keptlog`), only where the journal is in memory, as on Raspberry Pi OS: at most 128 KB each. Written when segapd ends, at once after a problem, else at most every 5 minutes. The page shows it as "before the last restart" |
 | `/var/lib/segap-root/upgrade/` | 0700, root | Upgrade: plan, script, download, log and result |
 | `/var/cache/segap-root/*.deb` | root | The running version's package, for going back |
+| `/etc/segap-root/` | 0755, root | The USB port's settings: `usbport.json`, `usbport.prev.json`, `usbport-id.json` |
+| `/run/segap-root/` | 0755, root | The root helper's socket, `usbport/` (the port's state), `networkd.conf`, `networkd.reload`, `adapters.json` (drivers that are off for a moment) |
 | `/run/segap/` | 0700 | Everything else: state, `wifi/` (hostapd's config, password, VLAN and block lists), `hostapd/` sockets, dnsmasq files, `dhcp.leases`, nft files (`segap.nft`, `sgfw.nft`), `host.json`, `routes.json` (the guard's), `webui-sessions.json` |
 | `/run/segap/dirty` | 0600 | An apply or stop is going on, or was cut off. Goes with the first tick after an apply |
 | `/run/segap/started-<ifname>` | 0600 | What hostapd was started with: shows a crash between writing its files and its start |
 | `/run/segap/country` | 0600 | The country from before the last change, while that can be undone |
 | `/run/segap/nft-changed`, `nft-watch.pid` | 0600 | The mark and the process of the nft monitor (§8.3) |
-| `/run/segapd.sock` | 0600 | Local API. The loopback HTTP port 7380 is off on a Pi |
+| `/run/segap/segapd.sock` | 0600 | Local API. The loopback HTTP port 7380 is off on a Pi |
 
 Nothing in `/tmp`: it is writable by every user, and on Trixie it is RAM [S].
 
@@ -847,6 +852,11 @@ StartLimitIntervalSec=120
 StartLimitBurst=5
 [Service]
 Type=exec
+User=segapduser
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+LimitNICE=+0
+ExecStartPre=+/usr/lib/segap/folders.sh adopt
 ExecStart=/usr/sbin/segapd run
 ExecStop=/usr/sbin/segapd unit-stop
 TimeoutStopSec=200
@@ -867,6 +877,8 @@ WantedBy=multi-user.target
 
 - `Wants=segap-root.service`, not `Requires=`: with `Requires=` a restart of the crashed helper also restarted segapd. This
   replaces what `PI-USERS-DESIGN.md` 12.6 says.
+- `User=segapduser` with three rights: `PI-USERS-DESIGN.md` 14. hostapd and dnsmasq run as the same user, as their settings are
+  segapduser's: as root, dnsmasq would run any program its settings name.
 - `Type=exec`: a program that can't be started at all is a failure of the start.
 - `RestartMode=direct`: a crash that systemd follows with a restart doesn't count as failed yet, so `OnFailure=` waits for the
   fifth one in two minutes.
