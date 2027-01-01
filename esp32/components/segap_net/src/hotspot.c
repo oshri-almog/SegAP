@@ -50,9 +50,19 @@ size_t segap_net_clients(segap_client_t *out, size_t max) {
 }
 
 int net_ap_clients(void) { return n_clients; }
-void net_ap_look(void) { look_at = 0; }
+
+// Said one by one: who loses the hotspot again and again, and why, can't be seen otherwise.
+void net_ap_device(const uint8_t m[6], bool came, int reason) {
+    char name[33], text[40] = "";
+    net_client_name(m, name);
+    if (!came) snprintf(text, sizeof text, " (reason %d)", reason);
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot: %02x:%02x:%02x:%02x:%02x:%02x%s%s %s%s", m[0], m[1], m[2], m[3], m[4], m[5], *name ? " " : "", name, came ? "joined" : "left", text);
+    look_at = 0;
+}
 
 void net_ap_channel(uint8_t channel) {
+    if (on && shown.channel && channel && channel != shown.channel)
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_NET, "hotspot: the radio moved from channel %u to %u%s", shown.channel, channel, net_sta_channel() ? ", the Wi-Fi uplink's" : "");
     net_lock();
     shown.channel = on ? channel : 0;
     net_unlock();
@@ -328,10 +338,12 @@ static bool wait_for_scan(void) {       // for the quietest channel: once, befor
 
 void net_ap_step(int64_t now, bool fallback, segap_radio_state_t radio, const char *radio_why) {
     clash_step(now);
-    net_ap_in_t in = { .enabled = c.enabled, .was_on = on, .forced = net_ap_forced, .fallback = fallback, .clash = clash_at != 0, .clients = n_clients };
+    bool safe = !segap_safe_allows("hotspot");
+    net_ap_in_t in = { .enabled = c.enabled && !safe, .was_on = on, .forced = net_ap_forced, .fallback = fallback, .clash = clash_at != 0, .clients = n_clients };
     net_uplink_times(&in.offline_ms, &in.online_ms);
     const char *why;
     bool want = net_hotspot_wanted(&in, &why);
+    if (safe) why = "Off in safe mode 2";
     if (radio != SEGAP_RADIO_UP) {
         if (want && radio == SEGAP_RADIO_STARTING) show(SEGAP_AP_STARTING, "The radio is starting");
         else if (want && radio == SEGAP_RADIO_FAILED) show(SEGAP_AP_FAILED, radio_why);

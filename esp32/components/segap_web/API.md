@@ -69,8 +69,12 @@ Without another note the answer is 200 with `{}`. **C** = a change of the config
 | GET `ping` | | `{ state, target, sent, received, avgMs?, error? }`. No answer is `done` with `received` 0 |
 | GET `log?kind=&lines=` | kind `app`, `radio`, `usb`; lines 1 to 2000, else 300 | text/plain |
 | POST `firmware` | the .bin itself with Content-Length (at most 16 MB); optional `X-SHA256`: 64 hex digits | `{ version, restarting: true }`, then the restart. The new firmware is on trial. The answer comes after the whole file, also for a refusal |
-| POST `firmware/keep` | | ends the trial |
+| POST `firmware/keep` | | ends the trial. Without it an enrolled board keeps the new firmware after a minute with its server, another one after a minute online |
 | POST `restart` | | |
+| POST `console` | `{ line, dangerous? }` | `{ output }`. One command of the device's console, its output as text, up to 10 s later. Only those that don't give out or take passwords, else 403; the ones that interrupt the device need `dangerous: true`. `help` lists all |
+| GET `crash` | | the last crash's dump as a file, 404 `unavailable` when there is none. What crashed stands in `status.crash`. It holds parts of the memory, perhaps with passwords |
+| POST `crash/erase` | | |
+| POST `remote` | `{ on }` | the switch "Remote access for tests" (`status.remote`): whether the management server may install images, use the console and read the dump |
 | POST `reset` | `{ confirm: "reset" }` | a new board; the firmware stays |
 
 After `hotspot` and `wifi` the hotspot restarts or changes its channel, so the answer can get lost although the change was made.

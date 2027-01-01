@@ -24,10 +24,12 @@ typedef struct {
 } segap_update_status_t;
 void segap_update_status(segap_update_status_t *out);   // [any]
 
-// TRIAL. A new firmware counts after 60 s online (or segap_confirm_update()); a restart before that brings the old one back.
-// Unless SEGAP_FLAG_MANUAL_CONFIRM is set, it also goes back by itself after 15 minutes without being online, and one that was
-// installed while the board was offline counts after 5 minutes of running. One that the server had installed (segap_update_fetch)
-// must have been connected to the server for these 60 s: the internet alone doesn't prove that it can still be managed.
+// TRIAL. A restart before a new firmware is confirmed brings the old one back. An enrolled board is confirmed only by the server:
+// 60 s connected, whoever installed the image; the internet alone doesn't prove that it can still be managed. One that isn't enrolled
+// counts after 60 s online, or after 5 minutes of running when it was offline before. Without that it goes back by itself after
+// 15 minutes. segap_confirm_update() ends the trial in any case; with SEGAP_FLAG_MANUAL_CONFIRM nothing else does.
+// A trial that nobody has ended max(20 min, hold_s) + 2 min after the start ends by a restart, and so with the old firmware: that comes
+// from a timer, which goes on when everything else hangs.
 
 // Upload: begin, write in order (any piece size), end. size 0 = unknown. The first piece shows whether it is an image for this
 // chip, its revision and this product (the same CMake project name): ESP_ERR_INVALID_ARG if not. sha256: 64 hex digits of the whole file, NULL = only the

@@ -720,6 +720,22 @@ static void scenario_upgrade(void) {
     upd = (segap_update_status_t){ 0 };
 }
 
+// The switch "Remote access for tests": the server learns of it at once, by a new hello
+static void scenario_switch(void) {
+    for (int on = 0; on < 2; on++) {
+        int old = conn;
+        remote_on = on;
+        upgrade();
+        char *t = hear_text("\"t\":\"hello\"", NULL);
+        assert(has(t, "\"diag.console\"") == on && has(t, "\"segapd.install\"") == on && has(t, "\"diag.coredump\"") && has(t, "\"segapd.trial\""));
+        say(welcome);
+        hear_text("\"t\":\"tel\"", NULL);
+        close(old);
+    }
+    ask("s1", "diag.console", "{\"line\":\"status\"}");
+    hear_text("\"id\":\"s1\",\"ok\":true", NULL);
+}
+
 static void scenario_removed(void) {
     confirms_seen = 0;
     ask_arm("a6", 15000, 2);
@@ -768,6 +784,8 @@ int main(void) {
     puts("images ok");
     scenario_upgrade();
     puts("upgrade ok");
+    scenario_switch();
+    puts("switch ok");
     scenario_removed();
     puts("agent run ok");
     fflush(stdout);

@@ -108,12 +108,32 @@ static esp_err_t new_config(const char *hotspot_name) {
     return r == CFG_OK ? ESP_OK : r == CFG_NO_MEM ? ESP_ERR_NO_MEM : ESP_FAIL;
 }
 
+static void tell_later(void) {
+    const cJSON *p;
+    cJSON_ArrayForEach(p, store.later) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "needs a newer firmware and has no effect: %s", p->valuestring);
+}
+
 static void check_loaded(void) {        // written by another firmware version, perhaps with other limits
-    cJSON *problems = cJSON_CreateArray();
-    cfg_rules_check(store.doc, store.pw, problems);
+    cJSON *problems = cJSON_CreateArray(), *later = cJSON_CreateArray();
+    cfg_rules_check(store.doc, store.pw, problems, later);
     const cJSON *p;
     cJSON_ArrayForEach(p, problems) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "stored configuration: %s", p->valuestring);
     cJSON_Delete(problems);
+    cJSON_Delete(later);
+    tell_later();
+}
+
+// The configuration is lost, but the board belongs to a server: back to the Wi-Fi network over which that was reached.
+static void join_last_wifi(void) {
+    char ssid[33], password[65], token[256];
+    bool enrolled = segap_secret_get(SEGAP_SECRET_SERVER, token, sizeof token) != ESP_ERR_NOT_FOUND;
+    sg_wipe(token, sizeof token);
+    if (!enrolled || !segap_cfg_last_wifi(ssid, password)) return;
+    segap_cfg_result_t r;
+    esp_err_t e = segap_cfg_set_wifi(ssid, password, SEGAP_BY_BOARD, &r);
+    sg_wipe(password, sizeof password);
+    cJSON_Delete(r.problems);
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the configuration is lost: %s the Wi-Fi network over which the server was last reached, \"%s\"", e == ESP_OK ? "joining" : "can't join", ssid);
 }
 
 esp_err_t segap_cfg_start(const char *hotspot_name) {
@@ -129,7 +149,9 @@ esp_err_t segap_cfg_start(const char *hotspot_name) {
     case CFG_LOADED: break;
     case CFG_EMPTY:
         if (had) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "both copies of the configuration are damaged: starting as a new board");
-        return new_config(hotspot_name);
+        esp_err_t e = new_config(hotspot_name);
+        join_last_wifi();
+        return e;
     }
     check_loaded();
     return ESP_OK;
@@ -173,6 +195,46 @@ esp_err_t segap_cfg_wifi_password(const char *ssid, char password[65]) {
 }
 
 void segap_cfg_mask(cJSON *doc) { cfg_rules_mask(doc); }
+
+bool segap_cfg_newer(void) {
+    if (!lock) return false;
+    guard(true);
+    bool yes = cJSON_GetArraySize(store.later) > 0;
+    guard(false);
+    return yes;
+}
+
+esp_err_t segap_cfg_previous(void) { return lock && cfg_store_previous(&store) ? ESP_OK : ESP_ERR_NOT_FOUND; }
+
+// ---------------------------------------------------------------- the last good Wi-Fi network
+
+#define LAST_WIFI "wifi.last"           // secret store: "<name>\n<password>"; a name has no control characters
+
+bool segap_cfg_last_wifi(char ssid[33], char password[65]) {
+    char t[100];
+    ssid[0] = password[0] = 0;
+    char *end = segap_secret_get(LAST_WIFI, t, sizeof t) == ESP_OK ? strchr(t, '\n') : NULL;
+    if (end) {
+        *end = 0;
+        strlcpy(ssid, t, 33);
+        strlcpy(password, end + 1, 65);
+    }
+    sg_wipe(t, sizeof t);
+    return ssid[0] != 0;
+}
+
+void segap_cfg_note_wifi(const char *ssid) {
+    char had[33], had_password[65], password[65], t[100];
+    if (!ssid || !*ssid || segap_cfg_wifi_password(ssid, password) != ESP_OK) return;
+    if (!segap_cfg_last_wifi(had, had_password) || strcmp(had, ssid) || strcmp(had_password, password)) {
+        snprintf(t, sizeof t, "%.32s\n%s", ssid, password);
+        esp_err_t e = segap_secret_set(LAST_WIFI, t);
+        if (e != ESP_OK) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the last good Wi-Fi network can't be noted down: %s", esp_err_to_name(e));
+        sg_wipe(t, sizeof t);
+    }
+    sg_wipe(password, sizeof password);
+    sg_wipe(had_password, sizeof had_password);
+}
 
 // ---------------------------------------------------------------- changing
 
@@ -222,6 +284,7 @@ static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *
     trial_end = core_ms() + SEGAP_CFG_TRIAL_S * 1000;
     guard(false);
     report(bits, by);
+    tell_later();
     return ESP_OK;
 }
 
@@ -274,8 +337,9 @@ esp_err_t segap_cfg_select_profile(const char *id, segap_by_t by, segap_cfg_resu
     return segap_cfg_edit(edit_profile, &(edit_t){ .id = id }, by, res);
 }
 esp_err_t segap_cfg_enable_network(const char *group_id, bool on, segap_by_t by, segap_cfg_result_t *res) {
-    // the server pushes the others' state itself; two sides switching each other's networks would never end
-    return segap_cfg_edit(edit_network, &(edit_t){ .id = group_id, .on = on, .alone = by != SEGAP_BY_SERVER }, by, res);
+    // the server pushes the others' state itself; two sides switching each other's networks would never end. A newer version's
+    // document keeps its networks on: several of them are right there
+    return segap_cfg_edit(edit_network, &(edit_t){ .id = group_id, .on = on, .alone = by != SEGAP_BY_SERVER && !segap_cfg_newer() }, by, res);
 }
 esp_err_t segap_cfg_set_wifi(const char *ssid, const char *password, segap_by_t by, segap_cfg_result_t *res) {
     return segap_cfg_edit(edit_wifi, &(edit_t){ .id = ssid, .password = password }, by, res);
@@ -328,9 +392,3 @@ void segap_cfg_follower(segap_step_t step) { }
 void segap_cfg_step_done(segap_step_t step, uint32_t number) { }
 uint32_t segap_cfg_steps(void) { return 0; }
 void segap_cfg_step_failed(segap_step_t step, const char *why) { }
-esp_err_t segap_cfg_previous(void) { return ESP_ERR_NOT_FOUND; }
-
-// stub: R21
-bool segap_cfg_newer(void) { return false; }
-bool segap_cfg_last_wifi(char ssid[33], char password[65]) { ssid[0] = password[0] = 0; return false; }
-void segap_cfg_note_wifi(const char *ssid) { }

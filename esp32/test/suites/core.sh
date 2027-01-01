@@ -1,5 +1,7 @@
 # Start, safety, log, console
-t_core() { plain core "" $C/segap/src/{text,log_ring,line,fw_image}.[ch]; }
+t_core() { plain core "" $C/segap/src/{text,log_ring,line,fw_image,console_rules}.[ch]; }
+t_bootguard() { plain bootguard "" $C/segap/src/{guard_rules,text}.[ch]; }
+t_update() { plain update "" $C/segap/src/{guard_rules,text}.[ch]; }
 t_fw_slots() {      # with ESP-IDF's own functions, cut out of its sources
     local d=$OUT/fw_slots A=$IDF/components/app_update/esp_ota_ops.c B=$IDF/components/bootloader_support/src f
     rm -rf "$d"; mkdir -p "$d"

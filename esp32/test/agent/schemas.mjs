@@ -36,6 +36,8 @@ const results = {
   "res.invalid": (m, k) => check(k, m.error?.code === "invalid" && Array.isArray(m.error.details) && m.error.details.every((d) => typeof d === "string")),
   "res.arm": whole(P.confirmArmResultSchema), "res.cancel": whole(P.confirmCancelResultSchema), "res.blob.put": whole(P.blobPutResultSchema),
   "res.blob.drop": whole(P.blobDropResultSchema),
+  // a server before 0.2.1 has no schemas for these
+  "res.console": P.consoleResultSchema ? whole(P.consoleResultSchema) : ok(z), "res.coredump": P.coredumpResultSchema ? whole(P.coredumpResultSchema) : ok(z),
   // the board's own answer to the pairing goes through unchanged, so it may hold more than the server reads
   "res.pair": (m, k) => { const { pair, ...rest } = m.data; const got = parse(k + " data", P.usbPairResultSchema, m.data); kept(k, rest, got); check(k, m.ok && (pair === null ? got.pair === null : got.pair.kid.length === 16)); },
   "res.received": (m, k) => check(k, m.ok === false && m.error.code === "invalid" && m.error.details.received === 9),
@@ -47,7 +49,8 @@ const results = {
 // What a schema silently drops or replaces must not be there.
 function kept(name, sent, got) {
   if (sent === null || typeof sent !== "object") return check(name, Object.is(sent, got), `${JSON.stringify(sent)} became ${JSON.stringify(got)}`);
-  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project"].includes(k)) kept(`${name}.${k}`, v, got?.[k]);
+  const later = P.routerTelemetrySchema?.shape?.safeMode ? [] : ["safeMode", "crash"];     // it drops them until it knows them
+  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project", ...later].includes(k)) kept(`${name}.${k}`, v, got?.[k]);
 }
 
 const wsl = (...args) => ["wsl.exe", ["-e", "/tmp/test_agent", ...args]];

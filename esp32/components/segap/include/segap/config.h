@@ -92,6 +92,9 @@ uint32_t segap_cfg_steps(void);                                 // those still o
 // its job, or says why not: then the configuration goes back.
 void segap_cfg_step_failed(segap_step_t step, const char *why); // [any]
 
+// A NEWER VERSION'S DOCUMENT. What is wrong is refused as ever. What only says "this firmware can't" (CONFIG.md 9) refuses a change only
+// while the document in force has nothing of that kind: else a newer version wrote it, and these points become lines in the log. So a
+// board that went back to this firmware can still be changed, and the newer one finds its settings again.
 esp_err_t segap_cfg_previous(void);     // [start] safe mode 2: puts the configuration before the last change in force, in RAM only. ESP_ERR_NOT_FOUND
 bool segap_cfg_newer(void);             // (0.2.1) the document in force uses what only a newer version can do [any]
 // (0.2.1) The Wi-Fi network over which the server was last reached for 10 minutes. Wipe after use. False: none. [waits: flash]

@@ -1,6 +1,8 @@
 // The task that writes flash for everybody, and the secrets in NVS.
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include "core_int.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -13,6 +15,7 @@
 
 #define SPACE "segap"               // NVS namespace
 #define ASKED "reset"               // set: wipe everything at the next start
+#define MORE "reset.more"           // what segap_on_reset() named, one per line: at the next start nobody has registered yet
 
 typedef struct {
     esp_err_t (*fn)(void *);
@@ -42,6 +45,17 @@ static void flash_loop(void *arg) {
         j->result = j->fn(j->arg);
         xSemaphoreGive(j->done);    // j is gone after this
     }
+}
+
+static esp_err_t without_arg(void *arg) { return ((esp_err_t (*)(void))arg)(); }
+
+esp_err_t core_flash_try(esp_err_t (*fn)(void), uint32_t timeout_ms) {
+    static StaticSemaphore_t mem;           // static: the job may outlive this call
+    static job_t j, *p = &j;
+    if (!flash_task || j.fn) return ESP_ERR_INVALID_STATE;
+    j = (job_t){ .fn = without_arg, .arg = (void *)fn, .done = xSemaphoreCreateBinaryStatic(&mem) };
+    if (xQueueSend(jobs, &p, pdMS_TO_TICKS(timeout_ms)) != pdTRUE || xSemaphoreTake(j.done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    return j.result;
 }
 
 esp_err_t segap_flash_run(esp_err_t (*fn)(void *arg), void *arg) {
@@ -99,7 +113,7 @@ static esp_err_t secret_read(void *arg) {
     return e == ESP_ERR_NVS_NOT_FOUND ? ESP_ERR_NOT_FOUND : e == ESP_ERR_NVS_INVALID_LENGTH ? ESP_ERR_INVALID_SIZE : e;
 }
 
-static bool name_ok(const char *name) { return name && *name && strlen(name) < NVS_KEY_NAME_MAX_SIZE && strcmp(name, ASKED); }
+static bool name_ok(const char *name) { return name && *name && strlen(name) < NVS_KEY_NAME_MAX_SIZE && strcmp(name, ASKED) && strcmp(name, MORE); }
 
 esp_err_t segap_secret_set(const char *name, const char *value) {
     if (!name_ok(name) || (value && strlen(value) > 512)) return ESP_ERR_INVALID_ARG;
@@ -117,6 +131,18 @@ esp_err_t segap_secret_get(const char *name, char *buf, size_t size) {
 // ---------------------------------------------------------------- back to a new board: marked now, done at the next start,
 // when nobody else writes yet. A power cut in between only repeats it.
 
+static char more[512];                  // filled in the start functions, one after the other
+
+esp_err_t segap_on_reset(const char *name) {
+    static int n;
+    size_t used = strlen(more), len = name ? strlen(name) : 0;
+    if (!len || len > 31 || strchr(name, '\n') || (name[0] == '/' && strncmp(name, "/sg/", 4))) return ESP_ERR_INVALID_ARG;
+    if (n == 16) return ESP_ERR_NO_MEM;
+    n++;
+    snprintf(more + used, sizeof more - used, "%s\n", name);
+    return ESP_OK;
+}
+
 bool core_reset_asked(void) {
     char v[4];
     secret_t s = { .name = ASKED, .buf = v, .size = sizeof v };
@@ -124,33 +150,42 @@ bool core_reset_asked(void) {
 }
 
 esp_err_t core_reset_ask(void) {
-    secret_t s = { .name = ASKED, .value = "1" };
+    secret_t s = { .name = MORE, .value = more };
+    segap_flash_run(secret_write, &s);
+    s = (secret_t){ .name = ASKED, .value = "1" };
     return segap_flash_run(secret_write, &s);
+}
+
+static esp_err_t wipe_space(const char *name) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(name, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_erase_all(h);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
 }
 
 static esp_err_t wipe_all(void *arg) {
     // the radio's own memory (segap_radio: how often an update was tried) stays
-    static const char *const spaces[] = { "microlink", "ml_peers", "ml_wg", "segap_usb", "segap_ts", "segap_agent", "segap_web", SPACE };
-    esp_err_t result = ESP_OK;
-    for (size_t i = 0; i < sizeof spaces / sizeof *spaces; i++) {
-        if (result != ESP_OK && !strcmp(spaces[i], SPACE)) break;       // the mark stays: tried again
-        nvs_handle_t h;
-        esp_err_t e = nvs_open(spaces[i], NVS_READWRITE, &h);
-        if (e == ESP_OK) {
-            e = nvs_erase_all(h);
-            if (e == ESP_OK) e = nvs_commit(h);
-            nvs_close(h);
-        }
-        if (e != ESP_OK) result = e;
+    static const char *const spaces[] = { "microlink", "ml_peers", "ml_wg", "segap_usb", "segap_ts", "segap_agent", "segap_web", "segap_guard" };
+    esp_err_t result = ESP_OK, e;
+    for (size_t i = 0; i < sizeof spaces / sizeof *spaces; i++) if ((e = wipe_space(spaces[i])) != ESP_OK) result = e;
+    secret_t s = { .name = MORE, .buf = more, .size = sizeof more };
+    if (secret_read(&s) == ESP_OK) for (char *next, *name = strtok_r(more, "\n", &next); name; name = strtok_r(NULL, "\n", &next)) {
+        if (name[0] == '/') unlink(name);
+        else if ((e = wipe_space(name)) != ESP_OK) result = e;
     }
-    return result;
+    memset(more, 0, sizeof more);
+    return result == ESP_OK ? wipe_space(SPACE) : result;       // the mark last: else it is tried again
 }
 
+// SegAP's own list: what the components in wipe_all keep, the guard's record, the log and the crash from before. Firmware and the SD card stay.
 void core_reset_done(void) {
+    core_guard_forget();
+    core_log_forget();
+    segap_crash_erase();
     esp_err_t e = segap_flash_run(wipe_all, NULL);
     if (e == ESP_OK) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "reset to a new board");
     else segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the reset was not complete: tried again at the next start");
 }
-
-// stub: R21
-esp_err_t segap_on_reset(const char *nvs_space_or_file) { return ESP_OK; }

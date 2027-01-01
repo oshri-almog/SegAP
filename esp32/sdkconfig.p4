@@ -53,9 +53,22 @@ CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
 # About 20 KB of internal memory less per HaLow board
 CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-# Tailscale, web server, agent, four HaLow boards and mDNS together need about 36 sockets and 20 connections
+# The worst case counted is about 20 TCP connections and 36 sockets: the web server, Tailscale, the agent with its workers, and the HaLow
+# boards at the same time. The default of 16 connections is a real limit: the 17th is refused.
 CONFIG_LWIP_MAX_SOCKETS=48
 CONFIG_LWIP_MAX_ACTIVE_TCP=40
+# A crash leaves a dump in the partition "coredump": the 16 most important tasks (all 40 with their stacks don't fit, and one that doesn't
+# fit isn't written at all). Without the component's own texts, which would take 5 KB of internal memory.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16
+CONFIG_ESP_COREDUMP_LOGS=n
+# as many digits of the ELF file's hash in the dump: they find the .elf that belongs to it
+CONFIG_APP_RETRIEVE_LEN_ELF_SHA=16
+# The load of each task, for the console's "tasks"
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 # DNS servers follow the uplink in use; the management server's name leads to its Tailscale address (segap_net_host_set)
 CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF=y
 CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_DEFAULT=y

@@ -53,7 +53,7 @@ esp_err_t segap_ts_warm(esp_ip4_addr_t peer, uint32_t timeout_ms);
 // once. [any]
 void segap_ts_reset(void);
 
-// (0.2.1) Stops the library and starts it again; keys, name and login stay. This is the call for the supervisor: segap_ts_reset() leaves
+// Stops the library and starts it again; keys, name and login stay. This is the call for the supervisor: segap_ts_reset() leaves
 // the tailnet for good. [any]
 void segap_ts_restart(void);
 

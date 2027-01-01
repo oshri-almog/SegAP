@@ -19,7 +19,7 @@
 
 #define FOUND_MAX NET_FOUND_MAX
 #define TICK_MS 250
-typedef struct { uint8_t kind; int8_t id; int16_t value; } msg_t;
+typedef struct { uint8_t kind; int8_t id; int16_t value; uint8_t mac[6]; } msg_t;     // mac: of a hotspot device
 
 static QueueHandle_t queue;
 static esp_netif_t *sta;
@@ -62,7 +62,7 @@ uint8_t net_sta_channel(void) { return s.state >= STA_LEASE ? s.channel : 0; }
 // ---------------------------------------------------------------- messages and questions
 
 void net_post(net_msg_kind_t kind, int id, int value) {
-    msg_t m = { (uint8_t)kind, (int8_t)id, (int16_t)value };
+    msg_t m = { .kind = (uint8_t)kind, .id = (int8_t)id, .value = (int16_t)value };
     if (queue) xQueueSend(queue, &m, 0);        // full: the tick looks at everything anyway
 }
 
@@ -117,6 +117,8 @@ bool segap_net_wait_applied(const char *rev, uint32_t timeout_ms) {
     if (!wait_for(segap_usb_followed, usb, end) || !wait_for(net_uplink_asked, net_uplink_ask(), end)) return false;
     return settled_with(rev, end, &ok) && ok;
 }
+
+void segap_net_radio_kill(void) { segap_radio_hold(); }
 
 segap_radio_state_t segap_net_radio(char version[20], segap_why_t *why) {
     net_lock();
@@ -209,6 +211,7 @@ size_t net_found(net_ap_t *out, size_t max) {
 // Runs in the event task: only passes on.
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     int v = 0;
+    const uint8_t *mac = NULL;
     if (base == ESP_HOSTED_EVENT) {
         if (id == ESP_HOSTED_EVENT_TRANSPORT_FAILURE || id == ESP_HOSTED_EVENT_CP_INIT) net_post(NET_MSG_RADIO_LOST, id, 0);
         return;
@@ -217,8 +220,13 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (id == WIFI_EVENT_STA_CONNECTED) v = ((wifi_event_sta_connected_t *)data)->channel;
     else if (id == WIFI_EVENT_STA_DISCONNECTED) v = ((wifi_event_sta_disconnected_t *)data)->reason;
     else if (id == WIFI_EVENT_SCAN_DONE) v = ((wifi_event_sta_scan_done_t *)data)->status ? 1 : 0;
-    else if (id != WIFI_EVENT_AP_STACONNECTED && id != WIFI_EVENT_AP_STADISCONNECTED) return;
-    msg_t m = { NET_MSG_WIFI, (int8_t)id, (int16_t)v };
+    else if (id == WIFI_EVENT_AP_STACONNECTED) mac = ((wifi_event_ap_staconnected_t *)data)->mac;
+    else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
+        mac = ((wifi_event_ap_stadisconnected_t *)data)->mac;
+        v = ((wifi_event_ap_stadisconnected_t *)data)->reason;
+    } else return;
+    msg_t m = { .kind = NET_MSG_WIFI, .id = (int8_t)id, .value = (int16_t)v };
+    if (mac) memcpy(m.mac, mac, 6);
     // The hotspot's devices are asked for regularly anyway: they must not hold up the event task while the radio is slow
     xQueueSend(queue, &m, id == WIFI_EVENT_AP_STACONNECTED || id == WIFI_EVENT_AP_STADISCONNECTED ? 0 : pdMS_TO_TICKS(100));
 }
@@ -616,7 +624,7 @@ static void take(const msg_t *m) {
     case WIFI_EVENT_STA_CONNECTED: sta_connected(m->value); break;
     case WIFI_EVENT_STA_DISCONNECTED: sta_disconnected(m->value); break;
     case WIFI_EVENT_SCAN_DONE: if (scan_running) scan_end(m->value == 0); break;
-    case WIFI_EVENT_AP_STACONNECTED: case WIFI_EVENT_AP_STADISCONNECTED: net_ap_look(); break;
+    case WIFI_EVENT_AP_STACONNECTED: case WIFI_EVENT_AP_STADISCONNECTED: net_ap_device(m->mac, m->id == WIFI_EVENT_AP_STACONNECTED, m->value); break;
     }
 }
 
@@ -653,8 +661,10 @@ static void name_start(void) {
 }
 
 static void net_task(void *arg) {
+    int watch = segap_watch_add("sg_net", SEGAP_WATCH_S);
     name_start();
     config_load();
+    segap_busy(watch, 600);         // the radio's check, and perhaps its update: cut short, that would cost one of its three tries
     radio_start();
     house_at = net_ms() + 5000;
     if (cfg.up.n_wifi == 0 && cfg.ap.channel == 0 && radio == SEGAP_RADIO_UP) net_scan_ask();     // for the quietest channel
@@ -662,6 +672,7 @@ static void net_task(void *arg) {
         msg_t m;
         if (xQueueReceive(queue, &m, pdMS_TO_TICKS(TICK_MS))) do take(&m); while (xQueueReceive(queue, &m, 0));
         look();
+        segap_alive(watch);
     }
 }
 

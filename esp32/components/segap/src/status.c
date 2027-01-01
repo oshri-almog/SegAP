@@ -1,6 +1,7 @@
 // The state of everything as JSON, and what the board can't do right now.
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "core_int.h"
 #include "esp_heap_caps.h"
@@ -132,6 +133,23 @@ static void add_rest(cJSON *o) {
     cJSON_AddNumberToObject(x, "psramFree", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
+static void add_safety(cJSON *o) {
+    segap_crash_t c;
+    cJSON_AddNumberToObject(o, "safeMode", segap_safe_mode());
+    cJSON_AddStringToObject(o, "lastStart", segap_last_start());
+    cJSON_AddBoolToObject(o, "remote", segap_remote_allowed());
+    if (!segap_crash(&c)) { cJSON_AddNullToObject(o, "crash"); return; }
+    char pc[12];
+    snprintf(pc, sizeof pc, "0x%08lx", (unsigned long)c.pc);
+    cJSON *x = cJSON_AddObjectToObject(o, "crash");
+    cJSON_AddStringToObject(x, "task", c.task);
+    cJSON_AddStringToObject(x, "version", c.version);
+    cJSON_AddStringToObject(x, "elfSha", c.sha);
+    cJSON_AddStringToObject(x, "pc", pc);
+    cJSON_AddStringToObject(x, "reason", c.reason);
+    cJSON_AddNumberToObject(x, "size", c.size);
+}
+
 cJSON *segap_status_json(void) {
     const segap_ident_t *id = segap_ident();
     segap_agent_status_t a;
@@ -145,6 +163,7 @@ cJSON *segap_status_json(void) {
     cJSON_AddStringToObject(o, "name", a.device_name[0] ? a.device_name : id->hostname);
     cJSON_AddNumberToObject(o, "uptimeS", core_ms() / 1000);
     if (now > 0) cJSON_AddNumberToObject(o, "timeMs", now); else cJSON_AddNullToObject(o, "timeMs");
+    add_safety(o);
     add_uplinks(o);
     add_hotspot(o);
     add_boards(o);
@@ -182,6 +201,17 @@ static void warn_usb(cJSON *list) {
     warn(list, "USB port: %s", why.text);
 }
 
+static void warn_safety(cJSON *list) {
+    guard_rec_t *r = core_psram(sizeof *r);
+    if (!r) return;
+    core_guard_get(r);
+    if (segap_safe_mode()) warn(list, "Safe mode %d after several crashes: only what is needed to reach the device runs. End it on the setup page or with \"safe off\"", segap_safe_mode());
+    if (r->off[0]) warn(list, "\"%s\" is left out: the device crashed three times with it. \"safe off\" or an update tries it again", r->off);
+    if (r->given_up[0] && strcmp(r->given_up, segap_ident()->version)) warn(list, "Firmware %s crashed again and again and was given up", r->given_up);
+    if (segap_cfg_newer()) warn(list, "A newer firmware wrote the settings: this one leaves out what it can't do");
+    free(r);
+}
+
 static void warn_config(cJSON *list) {
     cJSON *doc = segap_cfg_get(NULL);
     const cJSON *rules = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "acl"), "rules");
@@ -206,6 +236,7 @@ cJSON *segap_warnings(void) {
     free(u);
     warn_usb(list);
     warn_config(list);
+    warn_safety(list);
     segap_update_status_t up;
     segap_update_status(&up);
     if (up.rolled_back[0]) warn(list, "Firmware %s did not prove itself and was given up", up.rolled_back);

@@ -52,7 +52,9 @@ static net_security_t parse_security(const char *s) {
 static void parse_uplinks(const cJSON *e, net_uplink_cfg_t *u) {
     const cJSON *i, *list = item(e, "uplinks");
     cJSON_ArrayForEach(i, list) for (uint8_t k = 0; k < NET_UPLINKS; k++) {
-        if (cJSON_IsString(i) && !strcmp(i->valuestring, net_uplink_name[k]) && !memchr(u->order, k, u->n_order)) u->order[u->n_order++] = k;
+        const char *s = cJSON_IsString(i) ? i->valuestring : "";
+        if (!strncmp(s, "usb", 3) && (s[3] == ':' || s[3] == '.')) s = "usb";        // a newer version names the board: this one has one
+        if (!strcmp(s, net_uplink_name[k]) && !memchr(u->order, k, u->n_order)) u->order[u->n_order++] = k;
     }
     if (!u->n_order) for (; u->n_order < NET_UPLINKS; u->n_order++) u->order[u->n_order] = u->n_order;
     cJSON_ArrayForEach(i, item(e, "wifi")) {

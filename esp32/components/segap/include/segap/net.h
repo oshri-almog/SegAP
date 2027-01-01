@@ -38,7 +38,9 @@ size_t segap_net_uplinks(segap_uplink_t *out, size_t max);      // in the order 
 bool segap_net_current(segap_uplink_t *out);                    // false: offline [any]
 // "Use now": this one as long as it works and until the restart. NULL or "auto" ends it. ESP_ERR_NOT_FOUND, ESP_ERR_INVALID_STATE: it isn't up. [any]
 esp_err_t segap_net_uplink_use(const char *name, segap_why_t *why);
-esp_err_t segap_net_uplink_fault(const char *name, segap_fault_t f, uint32_t seconds, segap_why_t *why);    // for tests, at most 3600 s [any]
+// For tests from a distance: this uplink fails for a while (at most 3600 s). LINK: as if it weren't there; GATEWAY, INTERNET: no answer to
+// the checks. ESP_ERR_NOT_FOUND: no such uplink. [any]
+esp_err_t segap_net_uplink_fault(const char *name, segap_fault_t f, uint32_t seconds, segap_why_t *why);
 
 // An interface made elsewhere (HaLow boards). The owner makes the netif (if_key must start with "USB" for Tailscale to use it), runs its
 // DHCP client, and never destroys it. It must not set the default route or DNS servers. The name may change for the same netif (another
@@ -162,6 +164,8 @@ bool segap_net_rtt(esp_ip4_addr_t ip, uint16_t *rtt_ms, uint8_t *loss_percent); 
 
 typedef enum { SEGAP_RADIO_NONE, SEGAP_RADIO_STARTING, SEGAP_RADIO_UPDATING, SEGAP_RADIO_UP, SEGAP_RADIO_FAILED } segap_radio_state_t;
 segap_radio_state_t segap_net_radio(char version[20], segap_why_t *why);    // version: its firmware's, may be NULL [any]
+
+void segap_net_radio_kill(void);    // for tests: holds the radio in reset until the restart [any]
 
 typedef struct {
     char ssid[33];

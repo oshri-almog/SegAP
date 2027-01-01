@@ -386,6 +386,7 @@ static turn_result_t set_wan(const char *serial, const board_link_t *l, bool *wa
     if (!st.can_wan) { segap_fail(why, ESP_FAIL, "This board's firmware can't take its internet from USB: update it first"); return TURN_REFUSED; }
     if (console_config(serial, &c, why) != ESP_OK) return TURN_FAILED;
     if (board_wan_done(&c, l)) return TURN_SAME;
+    if (!*was_router && segap_cfg_newer()) return TURN_SAME;     // our client already, as the newer version has set it up
     char *line = board_wan_line(&c, l), *a = NULL;
     esp_err_t e = line ? talk(serial, line, CON_OK, TALK_MS, &a, why) : segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
     free(line);
@@ -577,9 +578,28 @@ static void remember_linked(const char *serial) {
     segap_flash_run(linked_flash, NULL);
 }
 
+// The link that gives the internet: the first one whose board is there. A newer version's configuration may name several.
+static void find_source(const cJSON *doc, char serial[13]) {
+    const cJSON *l;
+    char s[13];
+    board_link_t k;
+    serial[0] = 0;
+    cJSON_ArrayForEach(l, cJSON_GetObjectItemCaseSensitive(doc, "usbLinks")) {
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(l, "serial");
+        if (!cJSON_IsString(v) || !board_serial(v->valuestring, s) || !board_link_find(doc, s, &k) || !k.internet || !k.enabled) continue;
+        take();
+        const board_t *b = by_serial(s);
+        bool there = b && b->id;
+        give();
+        if (there) { strcpy(serial, s); return; }
+    }
+}
+
 static bool read_config(void) {
     cJSON *doc = segap_cfg_get(NULL);
     if (!doc) return false;
+    char source[13];
+    find_source(doc, source);
     for (int i = 0; i < BOARDS; i++) {
         board_t *b = &boards[i];
         board_link_t l;
@@ -588,6 +608,7 @@ static bool read_config(void) {
         strcpy(s, b->serial);
         give();
         bool has = s[0] && board_link_find(doc, s, &l);
+        if (has && source[0] && strcmp(s, source)) l.internet = false;
         take();
         if (!strcmp(s, b->serial)) {
             if (has && b->has_link && b->link.router && !l.router) b->gave = b->link.internet;
@@ -611,6 +632,7 @@ static board_t snapshot(const board_t *b) { take(); board_t c = *b; give(); retu
 
 // A board with its network on gets a link, once. One in "wan" doesn't: somebody set that up for another router.
 static void add_missing_link(board_t *b, const board_t *c) {
+    if (segap_cfg_newer()) return;      // what a new board is for is up to the version that wrote the configuration
     if (c->has_link || !c->info.net || was_linked(c->serial)) return;
     if (c->link_ms && usb_ms() - c->link_ms < 300000) return;
     if (c->info.kind == USB_IS_BOARD && c->known && strcmp(c->st.mode, "lan") != 0) return;
@@ -812,6 +834,12 @@ static void make_client(board_t *b, const board_t *c) {
 // It didn't work: the board is the router again, first on the board, then in the configuration.
 static void make_router_again(board_t *b, const board_t *c) {
     segap_why_t why = { "" };
+    if (segap_cfg_newer()) {        // it would contradict the networks that the newer version has put on this board
+        b->turn = (board_turn_t){ .done = true };
+        op_error(c->serial, "The board isn't this board's client. A newer firmware wrote the settings: nothing is changed");
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: not our client, and left as it is: a newer firmware wrote the configuration", c->serial);
+        return;
+    }
     if (!b->turn.back_sent) {
         bool already = false;
         if (!op_begin(c->serial, OP_MS)) return;
@@ -1028,16 +1056,19 @@ uint32_t segap_usb_follow(void) {
 bool segap_usb_followed(uint32_t ticket) { return !task || (int32_t)(atomic_load(&follow_done) - ticket) >= 0; }
 
 static void board_task(void *arg) {
+    int watch = segap_watch_add("sg_board", SEGAP_WATCH_S);
+    const bool safe = segap_safe_mode() != SEGAP_SAFE_NO;       // then no board gets other settings
     segap_flash_run(linked_flash, (void *)1);
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
         follow_config();
         for (int i = 0; i < BOARDS; i++) {
             board_t *b = &boards[i];
+            segap_alive(watch);     // one board may hold us up for a minute
             track_op(b);
             board_t c = snapshot(b);
             if (!c.id) continue;
-            add_missing_link(b, &c);
+            if (!safe) add_missing_link(b, &c);
             steer_net(b, &c);
             c = snapshot(b);
             look_at_lease(b, &c);
@@ -1048,8 +1079,7 @@ static void board_task(void *arg) {
             watch_silence(b, &c);
             probe(b, &c);
             c = snapshot(b);
-            obey_config(b, &c);
-            obey_client(b, &c);
+            if (!safe) { obey_config(b, &c); obey_client(b, &c); }
             poll_api(b, SEGAP_BOARD_STATUS);
             poll_api(b, SEGAP_BOARD_CLIENTS);
         }
@@ -1082,6 +1112,10 @@ esp_err_t segap_usb_start(void) {
     if (!make_places()) return ESP_ERR_NO_MEM;
     if (!segap_board()->usb_host) {
         segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "this board has no USB host port");
+        return ESP_OK;
+    }
+    if (!segap_safe_allows("usb")) {
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "safe mode: the USB port stays off");
         return ESP_OK;
     }
     esp_err_t e = usb_nif_start();

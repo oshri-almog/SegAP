@@ -58,6 +58,41 @@ void segap_factory_reset(void);
 // an array of strings, possibly empty. Caller owns. [any]
 cJSON *segap_warnings(void);
 
+// ---------------------------------------------------------------- staying alive (0.2.1)
+// What counts as a bad start, and what follows: esp32/DESIGN.md, "When something goes wrong".
+typedef enum { SEGAP_SAFE_NO, SEGAP_SAFE_1, SEGAP_SAFE_2 } segap_safe_t;
+segap_safe_t segap_safe_mode(void);                 // constant after the start [any]
+// Whether this part may run. Always true outside safe mode, but for the one driver that is left out after three bad starts. In safe
+// mode: "wifi", and what last carried the connection to the server (kept by the guard). part: an uplink's name ("usb:u1", "eth",
+// ...), or "usb", "usbport", "hotspot", "gps", "card". "usb" is true for any usb:<id>, "usbport" also for a board that hung on the main
+// port. Every start function asks for itself. [any]
+bool segap_safe_allows(const char *part);
+// The guard notes the driver that starts now ("eth", "usbport", "gps", "card"): after three bad starts in or soon after the same one,
+// or with its task as the crashed one, only that driver stays off, with a warning. NULL: done. [start]
+void segap_starting(const char *driver);
+// Restarts at once without any handler, from any context that may not wait: main port to the console, USB controllers reset. [any]
+void segap_restart_now(const char *why) __attribute__((noreturn));
+// What a factory reset has to erase besides its own list: an NVS namespace, or a file under /sg. In the start function, at most 16. [start]
+esp_err_t segap_on_reset(const char *nvs_space_or_file);
+// A task that has to come round at least every limit_s seconds. Silent for that long: the board notes its name and restarts.
+#define SEGAP_WATCH_S 180
+int segap_watch_add(const char *task, uint32_t limit_s);    // number, -1 = no room (16) [any]
+void segap_alive(int n);                            // [any]
+void segap_busy(int n, uint32_t seconds);           // longer work begins; ends with the next segap_alive() [any]
+
+// ---------------------------------------------------------------- for looking after it from a distance (0.2.1)
+bool segap_remote_allowed(void);                    // the switch on the setup page; its value stands in NVS from the first start of 0.2.1 on [any]
+esp_err_t segap_remote_allow(bool on);              // [waits: flash]
+// One command of the console, its output caught. ESP_ERR_NOT_ALLOWED: needs `dangerous`, or works only at the board itself.
+// Caller owns *out. One at a time. [waits: timeout_ms]
+esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t timeout_ms, char **out, segap_why_t *why);
+char *segap_log_previous(void);                     // the log's last lines before the last restart; free(). NULL = none [any]
+// The last crash. size: of the dump in flash, 0 = none there, only what the panic handler could note down.
+typedef struct { uint32_t size; char task[17], sha[17], version[21]; uint32_t pc; char reason[96]; } segap_crash_t;
+bool segap_crash(segap_crash_t *out);               // false: none stored [any]
+esp_err_t segap_crash_read(uint32_t at, void *buf, size_t *n);      // the dump as it lies in flash: holds secrets [waits: flash]
+esp_err_t segap_crash_erase(void);                  // [waits: flash]
+
 // ---------------------------------------------------------------- what the project registered (used by the agent)
 
 // The project's telemetry object, or NULL (none registered, or larger than 8 KB). Caller owns. Runs the project's callback
@@ -77,37 +112,7 @@ esp_err_t segap_gpio_isr(void);                                             // g
 typedef enum { SEGAP_MAC_ETH, SEGAP_MAC_USB, SEGAP_MAC_PORT, SEGAP_MAC_PORT_HOST } segap_mac_t;
 void segap_mac(segap_mac_t kind, int n, uint8_t out[6]);                    // n: the USB slot [any]
 
-// ---------------------------------------------------------------- staying alive (0.2.1)
-typedef enum { SEGAP_SAFE_NO, SEGAP_SAFE_1, SEGAP_SAFE_2 } segap_safe_t;
-segap_safe_t segap_safe_mode(void);                 // constant after the start [any]
-// Whether this part may run. Always true outside safe mode. In it: "wifi", and what last carried the connection to the server (kept by
-// the guard). part: an uplink's name ("usb:u1", "eth", ...), or "usb", "usbport", "hotspot", "gps", "card". "usb" is true for any
-// usb:<id>, "usbport" also for a board that hung on the main port. Every start function asks for itself. [any]
-bool segap_safe_allows(const char *part);
-// The guard notes the driver that starts now ("eth", "usbport", "gps", "card"): after three bad starts in or soon after the same one,
-// or with its task as the crashed one, only that driver stays off, with a warning. NULL: done. [start]
-void segap_starting(const char *driver);
-// Restarts at once without any handler, from any context that may not wait: main port to the console, USB controllers reset. [any]
-void segap_restart_now(const char *why) __attribute__((noreturn));
-// What a factory reset has to erase besides its own list: an NVS namespace, or a file under /sg. In the start function, at most 16. [start]
-esp_err_t segap_on_reset(const char *nvs_space_or_file);
-// A task that has to come round at least every limit_s seconds. Silent for that long: the board notes its name and restarts.
-int segap_watch_add(const char *task, uint32_t limit_s);    // number, -1 = no room (16) [any]
-void segap_alive(int n);                            // [any]
-void segap_busy(int n, uint32_t seconds);           // longer work begins; ends with the next segap_alive() [any]
-
-// ---------------------------------------------------------------- for looking after it from a distance (0.2.1)
-bool segap_remote_allowed(void);                    // the switch on the setup page; its value stands in NVS from the first start of 0.2.1 on [any]
-esp_err_t segap_remote_allow(bool on);              // [waits: flash]
-// One command of the console, its output caught. ESP_ERR_NOT_ALLOWED: needs `dangerous`, or works only at the board itself.
-// Caller owns *out. One at a time. [waits: timeout_ms]
-esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t timeout_ms, char **out, segap_why_t *why);
-char *segap_log_previous(void);                     // the log's last lines before the last restart; free(). NULL = none [any]
-typedef struct { uint32_t size; char task[17], sha[17], version[21]; uint32_t pc; char reason[96]; } segap_crash_t;
-bool segap_crash(segap_crash_t *out);               // false: none stored [waits: flash]
-esp_err_t segap_crash_read(uint32_t at, void *buf, size_t *n);      // the dump as it lies in flash: holds secrets [waits: flash]
-esp_err_t segap_crash_erase(void);                  // [waits: flash]
-
+// ---------------------------------------------------------------- console and main port
 // The console's other ends (the main port as a network device has a serial port of its own). NULL = back to the board's own.
 typedef struct { int (*read)(void *buf, size_t n, uint32_t ms); void (*write)(const void *data, size_t n); } segap_console_io_t;
 void segap_console_io(const segap_console_io_t *io);        // [any]

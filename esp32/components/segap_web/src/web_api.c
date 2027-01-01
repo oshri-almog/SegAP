@@ -446,6 +446,57 @@ static esp_err_t get_log(httpd_req_t *r) {
     return e;
 }
 
+static esp_err_t post_console(httpd_req_t *r) {
+    esp_err_t sent;
+    cJSON *j = body(r, &sent);
+    if (!j) return sent;
+    const char *text = field(j, "line");
+    char *line = text && text[0] ? strdup(text) : NULL;
+    bool dangerous = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "dangerous"));
+    drop(j);
+    return line ? web_job_console(r, line, dangerous) : web_error(r, 400, "invalid", "Type a command", NULL);
+}
+
+// The dump as it lies in the flash, for ESP-IDF's tools. It holds the tasks' stacks, and so perhaps passwords: only after the login.
+static esp_err_t get_crash(httpd_req_t *r) {
+    segap_crash_t c;
+    if (!segap_crash(&c) || !c.size) return web_error(r, 404, "unavailable", "There is no crash dump", NULL);
+    char *piece = malloc(4096), name[80];
+    if (!piece) return web_error(r, 503, "unavailable", "Not enough memory", NULL);
+    snprintf(name, sizeof name, "attachment; filename=\"crash-%s-%.8s.bin\"", c.version[0] ? c.version : "unknown", c.sha);
+    web_head(r, 200);
+    httpd_resp_set_type(r, "application/octet-stream");
+    httpd_resp_set_hdr(r, "Content-Disposition", name);
+    esp_err_t e = ESP_OK;
+    size_t n = 1;
+    for (uint32_t at = 0; e == ESP_OK && at < c.size; at += n) {
+        n = 4096;
+        e = segap_crash_read(at, piece, &n);
+        if (e == ESP_OK && !n) e = ESP_FAIL;        // erased meanwhile
+        if (e == ESP_OK) e = httpd_resp_send_chunk(r, piece, (ssize_t)n);
+    }
+    mbedtls_platform_zeroize(piece, 4096);
+    free(piece);
+    return e == ESP_OK ? httpd_resp_send_chunk(r, NULL, 0) : ESP_FAIL;      // broken off: the browser sees that it isn't complete
+}
+
+static esp_err_t post_crash_erase(httpd_req_t *r) {
+    esp_err_t e = segap_crash_erase();
+    return e == ESP_OK ? done(r) : web_error_from(r, e, "The crash dump could not be removed", NULL);
+}
+
+static esp_err_t post_remote(httpd_req_t *r) {
+    esp_err_t sent;
+    cJSON *j = body(r, &sent);
+    if (!j) return sent;
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, "on");
+    bool right = cJSON_IsBool(v), on = cJSON_IsTrue(v);
+    drop(j);
+    if (!right) return web_error(r, 400, "invalid", "on must be true or false", NULL);
+    esp_err_t e = segap_remote_allow(on);
+    return e == ESP_OK ? done(r) : web_error_from(r, e, "The setting could not be saved", NULL);
+}
+
 static esp_err_t post_firmware_keep(httpd_req_t *r) {
     esp_err_t e = segap_confirm_update();
     return e == ESP_OK ? done(r) : web_error_from(r, e, "The firmware could not be confirmed", NULL);
@@ -498,6 +549,10 @@ static const struct { httpd_method_t method; const char *path; esp_err_t (*handl
     { HTTP_POST, "firmware", web_job_upload, false },
     { HTTP_POST, "firmware/keep", post_firmware_keep, false },
     { HTTP_POST, "restart", post_restart, false },
+    { HTTP_POST, "console", post_console, false },
+    { HTTP_GET, "crash", get_crash, false },
+    { HTTP_POST, "crash/erase", post_crash_erase, false },
+    { HTTP_POST, "remote", post_remote, false },
     { HTTP_POST, "reset", post_reset, false },
 };
 

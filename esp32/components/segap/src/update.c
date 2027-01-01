@@ -17,23 +17,24 @@
 #include "mbedtls/sha256.h"
 #include "text.h"
 
-#define TRIED "upd.tried"               // secret store: the slot of an image that was written, whether the board was online then, "s" = by the server
+// secret store, "ota_1 1s 600": the slot of an image that was written; whether the board was online then, "s" = by the server; hold_s
+#define TRIED "upd.tried"
 #define PIECE 16384                     // per turn in sg_flash
-#define ONLINE_S 60
-#define GIVE_UP_S (15 * 60)             // a board that was online before and isn't with the new firmware goes back by itself
-#define ALONE_S (5 * 60)                // one that was offline before, too: running that long is all it can prove
+#define HOLD_MAX_S 3600
 #define ABANDONED_MS 60000              // an upload without a new piece for that long doesn't block the next one
 
 static SemaphoreHandle_t lock;          // short: st
 static SemaphoreHandle_t work;          // one call of begin, write, end, abort at a time
 static segap_update_status_t st;
-static bool was_online;                 // when the running firmware on trial was installed
-static bool by_server;                  // the server had it installed: it must reach the server again, not just the internet
+static guard_trial_t trial;             // of the running firmware
+static bool way_back;                   // the other slot holds a firmware that could run
+static bool restarting;                 // the trial is over; only the task segap
 
 static struct {
     const esp_partition_t *part;
     esp_ota_handle_t handle;
     bool open, by_server;
+    uint32_t hold_s;
     uint8_t head[FW_HEAD];
     size_t head_len;
     mbedtls_sha256_context sha;
@@ -102,6 +103,7 @@ static esp_err_t begin(uint32_t size, const char *version, segap_why_t *why) {
     if (s.state == SEGAP_UPDATE_LOADING) close_up();
     up.session++;
     up.by_server = false;
+    up.hold_s = 0;
     up.head_len = 0;
     up.last_ms = core_ms();
     mbedtls_sha256_init(&up.sha);
@@ -193,8 +195,8 @@ static esp_err_t end(const char *sha256, segap_why_t *why) {
     esp_err_t e = segap_flash_run(f_end, NULL);
     if (e != ESP_OK) return failed(why, e == ESP_ERR_OTA_VALIDATE_FAILED ? ESP_ERR_INVALID_ARG : ESP_FAIL, "The firmware image is damaged");
     close_up();
-    char tried[24];
-    snprintf(tried, sizeof tried, "%s %d%s", up.part->label, core_online(), up.by_server ? "s" : "");
+    char tried[40];
+    snprintf(tried, sizeof tried, "%s %d%s %lu", up.part->label, core_online(), up.by_server ? "s" : "", (unsigned long)up.hold_s);
     segap_secret_set(TRIED, tried);
     set(SEGAP_UPDATE_READY, NULL);
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "firmware %s is written and starts with the next restart", s.version);
@@ -219,6 +221,30 @@ void segap_update_abort(void) {
         set(SEGAP_UPDATE_FAILED, "The update was stopped");
     }
     xSemaphoreGive(work);
+}
+
+// `work` held.
+static esp_err_t from_memory(const uint8_t *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
+    esp_err_t e = begin(size, NULL, why);
+    if (e != ESP_OK) return e;
+    up.by_server = true;
+    up.hold_s = hold_s;
+    for (size_t at = 0; at < size && e == ESP_OK; at += PIECE) e = write_piece(image + at, size - at < PIECE ? size - at : PIECE, why);
+    return e == ESP_OK ? end(sha256, why) : e;
+}
+
+static bool sha_text_ok(const char *s) { return s && strlen(s) == 64 && strspn(s, "0123456789abcdefABCDEF") == 64; }
+
+static esp_err_t install(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
+    LOCKED(from_memory(image, size, sha256, hold_s, why));
+}
+
+esp_err_t segap_update_image(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
+    if (!image || size < FW_HEAD || !sha_text_ok(sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The image needs its SHA-256");
+    if (hold_s > HOLD_MAX_S) return segap_fail(why, ESP_ERR_INVALID_ARG, "The trial can be held for at most %d minutes", HOLD_MAX_S / 60);
+    esp_err_t e = install(image, size, sha256, hold_s, why);
+    if (e == ESP_OK) segap_restart("firmware update", 1500);
+    return e;
 }
 
 // ---------------------------------------------------------------- loading over HTTPS
@@ -292,8 +318,6 @@ static void fetch_task(void *arg) {
     vTaskDeleteWithCaps(NULL);
 }
 
-static bool sha_text_ok(const char *s) { return s && strlen(s) == 64 && strspn(s, "0123456789abcdefABCDEF") == 64; }
-
 esp_err_t segap_update_fetch(const char *url, const char *version, const char *sha256, segap_why_t *why) {
     if (!url || strncasecmp(url, "https://", 8) || strlen(url) > 1024) return segap_fail(why, ESP_ERR_INVALID_ARG, "The download needs an https address");
     if (!sha_text_ok(sha256)) return segap_fail(why, ESP_ERR_INVALID_ARG, "The download needs its SHA-256");
@@ -329,6 +353,33 @@ static esp_err_t f_other_version(void *arg) {
     return e;
 }
 static esp_err_t f_confirm(void *arg) { return esp_ota_mark_app_valid_cancel_rollback(); }
+static esp_err_t f_way_back(void *arg) { return esp_ota_check_rollback_is_possible() ? ESP_OK : ESP_ERR_NOT_FOUND; }
+static esp_err_t f_back(void *arg) { return esp_ota_mark_app_invalid_rollback(); }
+
+static void read_tried(void) {
+    char tried[40], slot[17] = "", online[4] = "";
+    unsigned long hold = 0;
+    trial.was_online = true;
+    if (segap_secret_get(TRIED, tried, sizeof tried) != ESP_OK) return;
+    sscanf(tried, "%16s %3s %lu", slot, online, &hold);
+    bool by_server = strchr(online, 's') != NULL;
+    trial.was_online = by_server || online[0] == '1';
+    trial.enrolled |= by_server;
+    trial.hold_s = hold > HOLD_MAX_S ? HOLD_MAX_S : hold;
+    if (strcmp(slot, esp_ota_get_running_partition()->label)) {     // it was written, but the other one runs
+        if (up.part) segap_flash_run(f_other_version, st.rolled_back);
+        if (!st.rolled_back[0]) strcpy(st.rolled_back, "unknown");
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "firmware %s did not prove itself: the one before it runs again", st.rolled_back);
+    }
+    if (!st.trial) segap_secret_set(TRIED, NULL);
+}
+
+static bool enrolled_now(void) {
+    char token[256];
+    bool yes = segap_secret_get(SEGAP_SECRET_SERVER, token, sizeof token) != ESP_ERR_NOT_FOUND;     // unreadable: assume it
+    sg_wipe(token, sizeof token);
+    return yes;
+}
 
 void segap_update_start(void) {
     lock = xSemaphoreCreateMutex();
@@ -336,18 +387,16 @@ void segap_update_start(void) {
     if (!lock || !w) return;
     up.part = esp_ota_get_next_update_partition(NULL);
     segap_flash_run(f_state, &st.trial);
-    char tried[24];
-    if (segap_secret_get(TRIED, tried, sizeof tried) == ESP_OK) {
-        char *online = strchr(tried, ' ');
-        if (online) { *online++ = 0; by_server = strchr(online, 's') != NULL; was_online = by_server || *online == '1'; }
-        if (strcmp(tried, esp_ota_get_running_partition()->label)) {    // it was written, but the other one runs
-            if (up.part) segap_flash_run(f_other_version, st.rolled_back);
-            if (!st.rolled_back[0]) strcpy(st.rolled_back, "unknown");
-            segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "firmware %s did not prove itself: the one before it runs again", st.rolled_back);
-        }
-        if (!st.trial) segap_secret_set(TRIED, NULL);
-    } else was_online = true;
-    if (st.trial) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this firmware is new: it counts after %d s online", ONLINE_S);
+    trial.manual = segap_ident()->flags & SEGAP_FLAG_MANUAL_CONFIRM;
+    trial.enrolled = enrolled_now();
+    read_tried();
+    if (st.trial) {
+        if (trial.hold_s) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this firmware is new: it goes back in %lu minutes unless the server keeps it", (unsigned long)(trial.hold_s / 60));
+        else segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this firmware is new: it counts after %d s %s", TRIAL_PROVEN_S, trial.enrolled ? "with the server" : "online");
+        // The last net, should this board's tasks hang: a restart brings the old one back. Without an old one it would only go in circles.
+        way_back = segap_flash_run(f_way_back, NULL) == ESP_OK;
+        if (way_back) core_supervisor_trial(guard_trial_end_s(trial.hold_s));
+    }
     work = w;
 }
 
@@ -357,6 +406,8 @@ esp_err_t segap_confirm_update(void) {
     if (!s.trial) return ESP_OK;
     esp_err_t e = segap_flash_run(f_confirm, NULL);
     if (e != ESP_OK) return e;
+    core_supervisor_trial(0);
+    core_guard_confirmed();
     segap_secret_set(TRIED, NULL);
     xSemaphoreTake(lock, portMAX_DELAY);
     st.trial = false;
@@ -366,26 +417,39 @@ esp_err_t segap_confirm_update(void) {
     return ESP_OK;
 }
 
-void segap_update_tick(void) {
-    static int64_t online_since;        // or connected to the server
+bool core_update_busy(void) {
     segap_update_status_t s;
     segap_update_status(&s);
-    if (!s.trial || (segap_ident()->flags & SEGAP_FLAG_MANUAL_CONFIRM)) return;
-    int64_t now = core_ms();
-    if (!(by_server ? core_connected() : core_online())) online_since = 0;
-    else if (!online_since) online_since = now;
-    bool proven = online_since && now - online_since >= ONLINE_S * 1000;
-    if (proven || (!was_online && now >= ALONE_S * 1000)) { segap_confirm_update(); return; }
-    if (!was_online || online_since || now < GIVE_UP_S * 1000 || !esp_ota_check_rollback_is_possible()) return;
-    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "%s since the firmware update: back to the one before it", by_server ? "the server was not reached for a minute" : "not online");
-    vTaskDelay(pdMS_TO_TICKS(500));
-    esp_ota_mark_app_invalid_rollback_and_reboot();     // the task segap has its stack in internal memory
+    return s.trial || s.state == SEGAP_UPDATE_LOADING || s.state == SEGAP_UPDATE_READY;
 }
 
-// stub: R21
-esp_err_t segap_update_image(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
-    return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Installing an image from the server is not in this version");
+static esp_err_t back(segap_why_t *why) {
+    if (loading()) return segap_fail(why, ESP_ERR_INVALID_STATE, "Another update is under way");
+    if (segap_flash_run(f_way_back, NULL) != ESP_OK) return segap_fail(why, ESP_ERR_NOT_FOUND, "There is no other firmware on this device that could run");
+    esp_err_t e = segap_flash_run(f_back, NULL);
+    if (e != ESP_OK) return segap_fail(why, ESP_FAIL, "The firmware can't be changed: %s", esp_err_to_name(e));
+    segap_secret_set(TRIED, NULL);              // it didn't fail: somebody wanted this
+    segap_restart("back to the firmware before this one", 1500);
+    return ESP_OK;
 }
 
-// stub: R21
-esp_err_t segap_update_back(segap_why_t *why) { return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Going back by hand is not in this version"); }
+esp_err_t segap_update_back(segap_why_t *why) { LOCKED(back(why)); }
+
+void segap_update_tick(void) {
+    static int64_t since;
+    segap_update_status_t s;
+    segap_agent_status_t a;
+    segap_update_status(&s);
+    if (!s.trial || restarting) return;
+    segap_agent_status(&a);
+    trial.enrolled |= a.enrolled;
+    trial.online = core_online();
+    trial.connected = core_connected();
+    guard_verdict_t v = guard_trial(&trial, &since, core_ms());
+    if (v == TRIAL_KEEP) segap_confirm_update();
+    if (v != TRIAL_BACK || !way_back) return;
+    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "%s: back to the firmware before this one",
+              trial.hold_s ? "nobody kept the new firmware" : trial.enrolled ? "the server was not reached for a minute since the firmware update" : "not online since the firmware update");
+    restarting = true;
+    segap_restart("the new firmware did not prove itself", 500);        // not confirmed: the boot loader starts the other one
+}

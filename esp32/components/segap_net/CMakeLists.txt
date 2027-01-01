@@ -8,7 +8,8 @@ idf_component_register(
     PRIV_REQUIRES segap_radio esp_wifi esp_wifi_remote esp_hosted esp_netif esp_event esp_timer lwip mdns json)
 
 # lwIP itself is built with our forward filter (lwip/segap_lwip_hooks.h), and with 120 s instead of 2 s for a UDP session of
-# the hotspot's address translation: WireGuard, calls and games keep quiet longer than that.
+# the hotspot's address translation: WireGuard, calls and games keep quiet longer than that. The table of neighbours (ARP) has 10 places for
+# all networks together by default: ten devices on the hotspot fill it.
 idf_component_get_property(lwip lwip COMPONENT_LIB)
 target_include_directories(${lwip} PUBLIC "${CMAKE_CURRENT_LIST_DIR}/lwip")
 target_compile_definitions(${lwip} PUBLIC ESP_IDF_LWIP_HOOK_FILENAME="segap_lwip_hooks.h")

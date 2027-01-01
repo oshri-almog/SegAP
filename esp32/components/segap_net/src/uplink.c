@@ -8,6 +8,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "lwip/tcpip.h"
 #include "mdns.h"
 #include "net_int.h"
 #include "net_old.h"
@@ -24,6 +25,8 @@ typedef struct {
     int8_t rssi;
     esp_netif_ip_info_t ip;
     net_link_t link;
+    segap_fault_t fault;            // segap_net_uplink_fault()
+    int64_t fault_end;
 } slot_t;
 static slot_t slot[NET_UPLINKS];
 static uint8_t order[NET_UPLINKS] = { NET_USB, NET_WIFI, NET_ETH }, n_order = NET_UPLINKS;
@@ -102,9 +105,18 @@ void segap_net_uplink_remove(esp_netif_t *netif) { }
 // stub: UP
 esp_err_t segap_net_uplink_use(const char *name, segap_why_t *why) { return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Choosing an uplink by hand is not in this version"); }
 
-// stub: UP
 esp_err_t segap_net_uplink_fault(const char *name, segap_fault_t f, uint32_t seconds, segap_why_t *why) {
-    return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Test faults are not in this version");
+    for (int k = 0; k < NET_UPLINKS; k++) if (name && !strcmp(name, net_uplink_name[k])) {
+        if (seconds > 3600) seconds = 3600;
+        net_lock();
+        slot[k].fault = f;
+        slot[k].fault_end = net_ms() + seconds * 1000LL;
+        net_unlock();
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_NET, f ? "test: uplink %s fails for %lu s" : "test: uplink %s works again", name, (unsigned long)seconds);
+        net_uplink_look();
+        return ESP_OK;
+    }
+    return segap_fail(why, ESP_ERR_NOT_FOUND, "There is no uplink of that name: usb, wifi or eth");
 }
 
 static bool on_board(int k) {
@@ -266,7 +278,7 @@ static void probe_result(int k, bool ok, int64_t now) {
 static void probe_step(int k, int64_t now) {
     if (!slot[k].link.up) { probe_close(k); return; }
     if (probe[k].waiting) {
-        if (probe_answered(k)) probe_result(k, true, now);
+        if (probe_answered(k) && slot[k].fault == SEGAP_FAULT_NONE) probe_result(k, true, now);
         else if (now >= probe[k].until) {
             if (probe[k].target + 1 < (int)(sizeof targets / sizeof *targets)) probe_send(k, probe[k].target + 1, now);
             else probe_result(k, false, now);
@@ -284,7 +296,8 @@ static void probe_step(int k, int64_t now) {
 static bool slot_step(int k) {
     net_lock();
     esp_netif_t *netif = slot[k].netif;
-    bool usable = slot[k].usable, wanted = memchr(order, k, n_order) != NULL;
+    if (slot[k].fault && net_ms() >= slot[k].fault_end) slot[k].fault = SEGAP_FAULT_NONE;
+    bool usable = slot[k].usable && slot[k].fault != SEGAP_FAULT_LINK, wanted = memchr(order, k, n_order) != NULL;
     net_unlock();
     esp_netif_ip_info_t ip = { 0 };
     if (netif && esp_netif_get_ip_info(netif, &ip) != ESP_OK) memset(&ip, 0, sizeof ip);
@@ -376,10 +389,17 @@ static esp_netif_t *choose(bool new_address, int64_t now) {
     return netif;
 }
 
+// Posted into lwIP's task once a second: when it hangs, its own name is the one that is noted down.
+static int lwip_watch;
+static void lwip_alive(void *arg) { segap_alive(lwip_watch); }
+
 static void check_task(void *arg) {
     int64_t slow = 0;
+    int watch = segap_watch_add("sg_check", SEGAP_WATCH_S);
+    lwip_watch = segap_watch_add("lwIP", SEGAP_WATCH_S - 5);        // earlier than sg_check, which would wait for it
     for (;;) {
         int64_t now = net_ms(), next = now + 1000;
+        segap_alive(watch);
         unsigned ticket = atomic_load(&look_want);
         bool new_address = false;
         for (int k = 0; k < NET_UPLINKS; k++) {
@@ -395,6 +415,7 @@ static void check_task(void *arg) {
         atomic_store(&look_done, ticket);
         if (now >= slow || new_address) {
             slow = now + 1000;
+            tcpip_try_callback(lwip_alive, NULL);       // doesn't wait for room
             refresh_subnets();
             route_check(n);
             net_clock_tick(n != NULL);

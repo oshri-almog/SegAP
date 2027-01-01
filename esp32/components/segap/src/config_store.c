@@ -7,14 +7,6 @@
 
 // ---------------------------------------------------------------- one file
 
-static uint32_t crc32(uint32_t c, const uint8_t *p, size_t n) {
-    c = ~c;
-    while (n--) {
-        c ^= *p++;
-        for (int i = 0; i < 8; i++) c = c >> 1 ^ (0xEDB88320u & -(c & 1));
-    }
-    return ~c;
-}
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
@@ -29,7 +21,7 @@ uint8_t *cfg_file_encode(const cfg_file_t *f, size_t *len) {
     put32(b + 16, f->pw_len);
     memcpy(b + CFG_FILE_HEAD, f->doc, f->doc_len);
     memcpy(b + CFG_FILE_HEAD + f->doc_len, f->pw, f->pw_len);
-    put32(b + 20, crc32(crc32(0, b, 20), b + CFG_FILE_HEAD, *len - CFG_FILE_HEAD));
+    put32(b + 20, sg_crc32(sg_crc32(0, b, 20), b + CFG_FILE_HEAD, *len - CFG_FILE_HEAD));
     return b;
 }
 
@@ -42,7 +34,7 @@ bool cfg_file_decode(const uint8_t *b, size_t len, cfg_file_t *f) {
     if (f->doc_len > CFG_MAX_TEXT || f->pw_len > MAX_PW_TEXT || len != CFG_FILE_HEAD + f->doc_len + f->pw_len) return false;
     f->doc = (const char *)b + CFG_FILE_HEAD;
     f->pw = f->doc + f->doc_len;
-    return get32(b + 20) == crc32(crc32(0, b, 20), b + CFG_FILE_HEAD, len - CFG_FILE_HEAD);
+    return get32(b + 20) == sg_crc32(sg_crc32(0, b, 20), b + CFG_FILE_HEAD, len - CFG_FILE_HEAD);
 }
 
 // ---------------------------------------------------------------- reading both
@@ -111,13 +103,17 @@ static void drop_back(cfg_store_t *s) {
 
 // Puts doc and pw in force; what was in force is thrown away, or kept as the way back.
 static void swap(cfg_store_t *s, cJSON *doc, cJSON *pw, const char *rev, bool trial, bool keep) {
-    cJSON *old = s->doc, *old_pw = s->pw;
+    cJSON *old = s->doc, *old_pw = s->pw, *old_later = s->later, *wrong = cJSON_CreateArray(), *later = cJSON_CreateArray();
+    cfg_rules_check(doc, pw, wrong, later);
+    cJSON_Delete(wrong);
     s->io->guard(true);
+    s->later = later;
     s->doc = doc;
     s->pw = pw;
     s->trial = trial;
     memcpy(s->rev, rev, sizeof s->rev);
     s->io->guard(false);
+    cJSON_Delete(old_later);
     if (keep) { s->back = old; s->back_pw = old_pw; return; }
     cfg_rules_wipe(old);
     cfg_rules_wipe(old_pw);
@@ -161,17 +157,28 @@ cfg_result_t cfg_store_first(cfg_store_t *s, cJSON *doc) {
     return r;
 }
 
+bool cfg_store_previous(cfg_store_t *s) {
+    copy_t c = read_copy(s, !s->slot);
+    if (!c.ok) return false;
+    char rev[65];
+    hash(s, c.doc, rev);
+    swap(s, c.doc, c.pw, rev, false, false);    // slot stays: the next change goes into the other file, and is then the newest
+    return true;
+}
+
 cfg_result_t cfg_store_put(cfg_store_t *s, const cJSON *doc, bool server, cJSON *problems, uint32_t *bits) {
     *bits = 0;
     if (!cfg_rules_readable(doc, problems)) return CFG_REFUSED;
     cJSON *pw = NULL, *next = cfg_rules_prepare(doc, s->doc, s->pw, &pw);
     if (!next) return CFG_NO_MEM;
     cfg_result_t r = CFG_OK;
-    cfg_rules_check(next, pw, problems);
+    cJSON *later = cJSON_CreateArray(), *t;
+    cfg_rules_check(next, pw, problems, later);
+    if (!cJSON_GetArraySize(s->later)) while ((t = cJSON_DetachItemFromArray(later, 0))) cJSON_AddItemToArray(problems, t);
+    cJSON_Delete(later);
     if (cJSON_GetArraySize(problems)) r = CFG_REFUSED;
     else {
-        *bits = cfg_rules_diff(s->doc, next);
-        if (!cJSON_Compare(s->pw, pw, true)) *bits |= CFG_UPLINKS;
+        *bits = cfg_rules_diff(s->doc, next) | cfg_rules_diff_pw(s->pw, pw);
         if (!*bits) r = CFG_SAME;
     }
     if (r == CFG_OK) {
@@ -210,8 +217,7 @@ cfg_result_t cfg_store_confirm(cfg_store_t *s) {
 cfg_result_t cfg_store_undo(cfg_store_t *s, uint32_t *bits) {
     *bits = 0;
     if (!s->trial) return CFG_SAME;
-    *bits = cfg_rules_diff(s->doc, s->back);
-    if (!cJSON_Compare(s->pw, s->back_pw, true)) *bits |= CFG_UPLINKS;
+    *bits = cfg_rules_diff(s->doc, s->back) | cfg_rules_diff_pw(s->pw, s->back_pw);
     char rev[65];
     cfg_result_t r = write_copy(s, s->slot, s->back, s->back_pw, false, rev, NULL);
     if (r != CFG_OK) {
