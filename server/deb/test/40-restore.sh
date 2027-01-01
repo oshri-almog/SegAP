@@ -47,7 +47,7 @@ no_ "another restore waits for the decision" segap-mgmt restore "$F" --yes; sed 
 yes_ "back" segap-mgmt restore --back --yes
 is "  all is as before" "$(until_ 60 healthy; sites) $(databases)" "4 postgres segap"
 segap-mgmt restore "$F" --yes >/tmp/cut 2>&1 &
-end=$((SECONDS + 120)); until pgrep -f 'pg_restore --no-owner' >/dev/null || [ $SECONDS -ge $end ]; do :; done # it takes only a second or two
+for _ in $(seq 2000); do databases | grep -q segap_new && break; done # no pause: small data is loaded within 2 seconds
 pkill -9 -f 'sbin/segap-mgmt restore'; pkill -9 pg_restore; sleep 1
 is "cut off while it loads: the server doesn't notice" "$(sites)" 4
 yes_ "  and the next one works" segap-mgmt restore "$F" --yes
@@ -80,3 +80,21 @@ DB=postgres db "drop database evil with (force)" >/dev/null
 is "after all that" "$(until_ 60 healthy; sites) $(databases)" "3 postgres segap"
 is "the user's cluster is as it was" "$(users_cluster)" "$CLUSTER_BEFORE"
 rm -f /root/*.dump /root/secret.txt
+
+section "the card fills up while a backup is loaded"
+# A table that is 200 times as big as its dump: more than the look before the loading can know.
+db "create table fat (x text); alter table fat owner to segap; insert into fat select repeat('x', 500) from generate_series(1, 1200000)" >/dev/null
+as $U sh -c 'cd /; PGHOST=/run/postgresql PGPORT=5434 PGUSER=segap /usr/lib/postgresql/17/bin/pg_dump -Fc segap 2>/dev/null' >/root/fat.dump
+db "drop table fat" >/dev/null; db checkpoint
+segap-mgmt stop >/dev/null
+P=/var/lib/postgresql/17/segap; cp -a $P /tmp/card
+mount -t tmpfs -o size=$(($(du -sm $P | cut -f1) + 560))m,mode=700,uid=$(id -u postgres),gid=$(id -g postgres) none $P; cp -a /tmp/card/. $P; rm -rf /tmp/card
+# The space is asked for where the clusters are, and that is another card here.
+mkdir -p /tmp/df; printf '#!/bin/sh\nexec /usr/bin/df -Pm %s\n' $P >/tmp/df/df; chmod 755 /tmp/df/df
+yes_ "the server on a small card" segap-mgmt start
+no_ "the restore" env PATH="/tmp/df:$PATH" segap-mgmt restore /root/fat.dump --yes; grep -v '^ ' /tmp/out | tail -n 5 | sed 's/^/     /'
+says "  it says so" "The card is almost full"; says "  and that nothing is lost" "The server's data is unchanged"
+is "  the server runs on, with all its data" "$(sites) $(databases)" "3 postgres segap"
+is "  the space is free again" "$([ "$(/usr/bin/df -Pm $P | awk 'NR == 2 { print $4 }')" -gt 300 ] && echo yes)" yes
+segap-mgmt stop >/dev/null; cp -a $P /tmp/card; umount $P; rm -rf "${P:?}"/*; cp -a /tmp/card/. $P; rm -rf /tmp/card /tmp/df /root/fat.dump
+yes_ "the server on its card again" segap-mgmt start
