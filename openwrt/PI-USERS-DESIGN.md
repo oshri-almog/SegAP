@@ -739,14 +739,14 @@ fewer of them.
 upgraded and removed (`package.sh`, `installer.sh`, `upgrade.sh quick`), and the units under a real systemd (`systemd.sh`). The virtual
 machine runs there for a push whose last commit names its tests.
 
-**Shown in the virtual machine after the corrections of 14.6:** 10, 11, 12, 16, 30, 31, 60, 61, 64 and 73. 16 and 64 are
-new: a network with an exit node, and a helper that hangs while the firewall is gone (both access points off the air after one second).
+**Shown in the virtual machine after the corrections of 14.6:** 10, 11, 12, 13, 15, 16, 20, 30, 31, 50, 51, 60, 61, 63, 64, 70 and 73
+(1 January 2027; 10, 13, 15, 20, 50, 51, 63 and 70 on the last state of the program, the others one small change before). 16 and 64 are new: a network with an exit node, and a helper that hangs while the firewall is gone (both access points off the air after one second).
 
 **Not shown since then:**
 
 | Test | For what |
 |---|---|
-| 13, 20, 41, 50, 51, 63, 71, 80, 82 | They had passed with `User=segapduser` before. 50 and 51 first: ufw, Docker and iptables-legacy need the lock file |
+| 41, 71, 80, 82 | They had passed with `User=segapduser` before. 80 and 82 need a package with the web page |
 | 14, 32, 40, 42, 43, 62, 81 | No run with `User=segapduser` is noted |
 | `upgrade.sh` in full | The power cut at every step, about an hour |
 
