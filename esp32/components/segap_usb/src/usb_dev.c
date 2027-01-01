@@ -13,6 +13,10 @@
 // setting 0 and back), the device's place (usb_ext_replug: as if it were pulled out and put in again), its whole root port, when nothing
 // else works there (port_cycle.h). A device is closed only after it is gone and all its transfers have come back: the library asserts
 // otherwise, and requests have no timeout of their own.
+#ifdef ESP_PLATFORM
+#include "soc/usb_dwc_struct.h"
+#include "esp_timer.h"
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,9 +67,11 @@ typedef struct {
     uint32_t sent_ms[4];
     bool on;                    // false: transfers that come back are not sent again
     bool failed;
+    int8_t why;                 // usb_transfer_status_t of the transfer that failed, or WHY_...
     uint32_t failed_ms;
 } pipe_t;
 enum { CON_IN, CON_OUT, NET_IN, NET_OUT, NOTIF, PIPES };
+enum { WHY_REFUSED = USB_TRANSFER_STATUS_NO_DEVICE + 1, WHY_BAD, WHY_LATE };
 
 struct udev {
     bool used;
@@ -231,15 +237,16 @@ static int set_interface(udev_t *d, uint8_t itf, uint8_t alt) { return control(d
 
 // ---------------------------------------------------------------- transfers
 
-static void failed(pipe_t *p) {
+static void failed(pipe_t *p, int why) {
     if (p->failed || !p->on) return;
     p->failed = true;
+    p->why = (int8_t)why;
     p->failed_ms = usb_ms();
 }
 
 static void submit(pipe_t *p, usb_transfer_t *t) {
     if (usb_host_transfer_submit(t) == ESP_OK) p->flying++;
-    else failed(p);
+    else failed(p, WHY_REFUSED);
 }
 
 static void console_in(udev_t *d, usb_transfer_t *t);
@@ -255,7 +262,7 @@ static void on_transfer(usb_transfer_t *t) {
     for (int i = 0; i < p->n; i++) if (p->t[i] == t) p->busy[i] = false;
     if (kind == CON_OUT) usb_wipe(t->data_buffer, (size_t)t->num_bytes);    // may have held a password
     if (!p->on || d->gone) return;
-    if (t->status != USB_TRANSFER_STATUS_COMPLETED) { failed(p); return; }
+    if (t->status != USB_TRANSFER_STATUS_COMPLETED) { failed(p, t->status); return; }
     switch (kind) {
     case CON_IN: console_in(d, t); break;
     case NET_IN: net_in(d, t); break;
@@ -586,7 +593,7 @@ static void net_in(udev_t *d, usb_transfer_t *t) {
     }
     if (ncm_parse(t->data_buffer, n, got_frame, d) >= 0) { d->bad = 0; return; }
     usb_count.rx_bad++;             // normal once after a restart of the link: the rest of an old block
-    if (++d->bad >= MAX_BAD) failed(&d->p[NET_IN]);
+    if (++d->bad >= MAX_BAD) failed(&d->p[NET_IN], WHY_BAD);
 }
 
 static void notified(udev_t *d, usb_transfer_t *t) {
@@ -762,7 +769,10 @@ static void net_run(udev_t *d) {
     bool again = atomic_exchange(&ask[s].restart, false);
     if (d->net_on && (bad || again || want != d->nif)) {
         if (bad) {
-            segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: the network's transfers failed, starting the link over", d->info.serial);
+            static const char *const words[] = { "-", "error on the bus", "timed out", "cancelled", "stall", "overflow", "skipped", "no device", "not taken", "damaged data", "not sent in time" };
+            const pipe_t *in = &d->p[NET_IN], *out = &d->p[NET_OUT];
+#define WHY(q) ((q)->failed ? words[(q)->why] : "-")
+            segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: the network's transfers failed (in: %s, out: %s), starting the link over", d->info.serial, WHY(in), WHY(out));
             count_fault(d);
         }
         net_link(d, false, NULL);
@@ -1044,7 +1054,7 @@ static bool dev_run(udev_t *d) {
     if (d->no_place && t0 - d->place_ms > 5000) board_tell(d);
     for (int k = CON_OUT; k <= NET_OUT; k += NET_OUT - CON_OUT) {
         pipe_t *p = &d->p[k];
-        for (int i = 0; i < p->n; i++) if (p->on && p->busy[i] && t0 - p->sent_ms[i] > SEND_MS) failed(p);
+        for (int i = 0; i < p->n; i++) if (p->on && p->busy[i] && t0 - p->sent_ms[i] > SEND_MS) failed(p, WHY_LATE);
     }
     for (int k = CON_IN; k <= CON_OUT; k++) if (d->p[k].failed && t0 - d->p[k].failed_ms >= SETTLE_MS) { console_repair(d); break; }
     if (d->info.net && alive(d)) net_run(d);
@@ -1288,9 +1298,23 @@ void usb_dev_console(uint32_t id, bool open) {
 
 int usb_dev_free_channels(int root) { return root >= 0 && root < root_n ? usb_ext_free_channels((uint8_t)root) : 0; }
 
+// The bus's own clock: 1000 frames a second at full speed. A wrong one shows only when the bus is full: a hub then throws everybody off.
+static void show_frames(int root) {
+#ifdef ESP_PLATFORM
+    volatile usb_dwc_dev_t *hw = root ? &USB_DWC_FS : &USB_DWC_HS;
+    const int64_t t0 = esp_timer_get_time();
+    const uint32_t a = hw->hfnum_reg.frnum;
+    vTaskDelay(pdMS_TO_TICKS(200));
+    const uint32_t n = (hw->hfnum_reg.frnum - a) & 0x3FFF;
+    const int64_t us = esp_timer_get_time() - t0;
+    printf(", %lu frames/s, interval %lu, clock %lu, 16 bit %lu", (unsigned long)(n * 1000000LL / us), (unsigned long)hw->hfir_reg.frint, (unsigned long)hw->hcfg_reg.fslspclksel, (unsigned long)hw->gusbcfg_reg.phyif);
+#endif
+    printf("\n");
+}
+
 void segap_usb_show(void) {
     const usb_counters_t *c = &usb_count;
-    for (int r = 0; r < root_n; r++) printf("%s port: %d channels free\n", r ? "main" : "high-speed", usb_dev_free_channels(r));
+    for (int r = 0; r < root_n; r++) { printf("%s port: %d channels free", r ? "main" : "high-speed", usb_dev_free_channels(r)); show_frames(r); }
     printf("frames in %lu, out %lu; lost in %lu, out %lu; damaged %lu\n", (unsigned long)c->rx, (unsigned long)c->tx, (unsigned long)c->rx_lost, (unsigned long)c->tx_lost, (unsigned long)c->rx_bad);
     printf("repairs %lu, replugs %lu, ports switched off and on %lu, no channel %lu, errors without a halt %lu\n", (unsigned long)c->repairs, (unsigned long)c->replugs,
         (unsigned long)c->port_cycles, (unsigned long)c->no_channel, (unsigned long)c->split_errors);
