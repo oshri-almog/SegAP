@@ -24,7 +24,7 @@ work_begin() {
 	trap : PIPE # the connection that shows the messages is gone: it goes on without them
 }
 db_back() {
-	cluster_on
+	cluster_on || cluster_on # the first may have met it while it was still stopping
 	[ "${WAS:-}" != active ] || systemctl start --no-block segap-mgmt.service
 }
 work_end() {
@@ -43,7 +43,7 @@ room() {
 }
 
 # room_for <bytes of a dump>: for its database, which is several times as big, and a copy of it
-room_for() { room $((${1:-0} / 1048576 * 15 + 400)); }
+room_for() { room $((${1:-0} / 1048576 * 15 + 530)); }
 
 # later_changes: the dump's changes to the database (api/migrations) that this version doesn't have. The dump says them as
 # text: nothing of it is loaded.
@@ -86,6 +86,7 @@ free_now() { df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }'; }
 not_full() {
 	while sleep 0.5 && kill -0 $$ 2>/dev/null; do
 		[ "$(free_now)" -ge 150 ] && continue
+		: >$WORK/full
 		sql postgres postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'segap_new'" >/dev/null
 	done
 }
@@ -116,14 +117,15 @@ load() {
 		"grant usage, select, update on sequence $sequences to segap" \
 		"select public.timescaledb_pre_restore()" >/dev/null || return 1
 	swap segap_setup segap_new || return 1
-	as postgres fallocate -l 128M $SPARE || return 1
+	# shellcheck disable=SC2016
+	as postgres sh -c 'fallocate -l 128M "$1" 2>/dev/null || head -c 128M /dev/zero >"$1"' sh $SPARE || return 1
 	not_full >/dev/null 2>&1 9>&- & # without the lock of only_one: it may live a moment longer
 	watch=$!
 	pg $ACCOUNT pg_restore --no-owner --no-privileges --exit-on-error -d segap_new -L /dev/fd/3 <$WORK/segap.dump 3<$WORK/list
 	loaded=$?
 	kill $watch
 	[ $loaded = 0 ] || {
-		[ "$(free_now)" -ge 150 ] || echo "The card was almost full: the loading ended there." >&2
+		[ ! -e $WORK/full ] && [ "$(free_now)" -ge 150 ] || echo "The card was almost full: the loading ended there." >&2
 		return 1
 	}
 	sql postgres segap_new "revoke create on schema _timescaledb_internal from segap" \
@@ -233,6 +235,8 @@ try_server() {
 }
 back() {
 	server_off
+	spare_off
+	cluster_on
 	swap segap segap_new segap_old segap || die "the earlier database could not be put back by itself. It is complete, under the name segap_old. Try again: sudo segap-mgmt restore --back"
 	drop segap_new
 }
@@ -336,7 +340,7 @@ cmd_restore() {
 	# One without a version is of before TimescaleDB wrote it down: then this board's is the best guess.
 	VERSION=$(dump_version) || VERSION=$(sql $ACCOUNT segap "select extversion from pg_extension where extname = 'timescaledb'")
 	check_dump "$VERSION"
-	room $(($(sql postgres postgres "select pg_database_size('segap') / 1048576") + 300))
+	room $(($(sql postgres postgres "select pg_database_size('segap') / 1048576") + 430))
 	old_keys "$stdin"
 	ask "The server gets the data of $file. What came after it is lost: settings, users, devices and measurements."
 	say "Loading the backup beside the present data. The server runs on meanwhile ..."
