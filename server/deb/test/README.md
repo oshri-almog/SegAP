@@ -29,7 +29,7 @@ needs 80. 60 and 90 need the internet.
 | `60-tailscale.sh` | A real `tailscaled` of the server's user up to the login link; who can't reach it; `setup` without `--name` keeps the name it has; it doesn't start while the old server runs (made up) |
 | `70-import.sh` | The move: ten kinds of bad files, a rehearsal behind the fence, the real one from a file and from standard input; the warning about a DNS server on 127.0.0.1 |
 | `80-remove.sh` | Remove, install again, purge, the backups and their key afterwards; beside SegAP's own account script; purge when PostgreSQL is gone |
-| `90-new-card.sh` | A backup on another installation: its key missing, wrong, one of two, typed in a terminal and on standard input, and never shown; killed right before and after the key is stored, no space for the key or the data; its TimescaleDB older or newer than the board's package, with the commands that `restore` names for that |
+| `90-new-card.sh` | A backup on another installation: its key missing, wrong, one of two, typed in a terminal and on standard input, and never shown; its TimescaleDB older or newer than the board's package, with the commands that `restore` names for that |
 
 `move.sh` shows the whole way on one PC, with the real `docker-compose.yml` under another project name: three simulated devices
 at the server in Docker, `export.sh --rehearsal`, the import behind the fence, `export.sh --final`, the import with the
