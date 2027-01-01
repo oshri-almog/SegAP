@@ -24,6 +24,7 @@ owner() { stat -c %U "$1" 2>/dev/null || :; }
 
 # running: a program of segapduser's runs, whichever name it has.
 running() {
+	# shellcheck disable=SC2013 # names without spaces
 	for f in $(grep -lsE "^Uid:.*[[:space:]]$1([[:space:]]|\$)" /proc/[0-9]*/status); do
 		grep -qsE '^State:[[:space:]]*[ZX]' "$f" || [ ! -e "$f" ] || return 0
 	done
