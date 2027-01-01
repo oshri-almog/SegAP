@@ -1,0 +1,35 @@
+/* The network map (map.js). Colours are HaLowRouter's; the rest are the page's own variables. */
+:root { --m-halow: #0b6bcb; --m-mesh: #8250df; --m-wifi: #1a7f37; --m-eth: #b26b00; --m-usb: #bf3989; --m-none: #667085; --m-warn: #b26b00; --m-bad: #c0362c; --m-me: #e8f1fb; }
+@media (prefers-color-scheme: dark) {
+  :root { --m-halow: #4c9be8; --m-mesh: #a371f7; --m-wifi: #3fb950; --m-eth: #e0a443; --m-usb: #db61a2; --m-none: #8b95a5; --m-warn: #e0a443; --m-bad: #f0766a; --m-me: #1d2a3a; }
+}
+.c-halow { --m: var(--m-halow); } .c-mesh { --m: var(--m-mesh); } .c-wifi, .c-wifi5 { --m: var(--m-wifi); } .c-eth { --m: var(--m-eth); } .c-usb { --m: var(--m-usb); } .c-none { --m: var(--m-none); }
+.m-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.m-bar [aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.m-zooms { display: flex; gap: 8px; margin-left: auto; }
+.m-message { color: var(--dim); } .m-message:empty { display: none; }
+.m-scroll { overflow: auto; max-height: max(260px, 70vh); background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.m-scroll svg { display: block; margin: auto; font-size: 11.5px; }
+.m-scroll text { fill: var(--text); }
+.m-line { fill: none; stroke: var(--m); stroke-width: 2; } .m-line.m-stub { stroke-width: 3; } .m-line.bad { stroke-dasharray: 5 4; }
+.m-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; }
+.m-scroll .m-label { fill: var(--m); font-size: 10.5px; stroke: var(--card); stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; } .m-mid { text-anchor: middle; } .m-end { text-anchor: end; }
+.m-scroll .m-value { fill: var(--m-none); } .m-scroll .m-value.warn { fill: var(--m-warn); } .m-scroll .m-value.bad { fill: var(--m-bad); }
+.m-box rect { fill: var(--card); stroke: var(--line); stroke-width: 1.5; } .m-board rect, .m-unit rect { stroke: var(--accent); } .m-me rect { fill: var(--m-me); stroke: var(--accent); stroke-width: 3; }
+.m-box[role] { cursor: pointer; } .m-box:focus { outline: none; } .m-box[role]:hover rect, .m-box:focus-visible rect, .m-sel rect { stroke: var(--accent); stroke-width: 3; }
+.m-box.m-is-old { opacity: .5; } .m-is-bad rect { stroke: var(--m-bad); }
+.m-name { font-weight: 600; } .m-conn { font-size: 10.5px; } .m-scroll .m-conn:not(.m-value) { fill: var(--m); } .m-scroll .m-conn.warn { fill: var(--m-warn); } .m-scroll .m-conn.bad { fill: var(--m-bad); }
+.m-icon { fill: none; stroke: var(--m); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.m-role { font-size: 9px; font-weight: 600; } .m-scroll .m-role { fill: var(--m); } .m-down { opacity: .4; text-decoration: line-through; }
+.m-small { font-size: 9.5px; } .m-scroll .m-small { fill: var(--m-none); } .m-scroll .m-small.warn { fill: var(--m-warn); } .m-scroll .m-small.bad { fill: var(--m-bad); }
+.m-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0; font-size: 13px; color: var(--dim); }
+.m-swatch { display: inline-block; width: 14px; height: 4px; margin-right: 6px; border-radius: 2px; vertical-align: middle; background: var(--m); }
+.m-list input, .m-list select { flex: 1 1 140px; width: auto; margin: 0; }
+.m-row { display: block; width: 100%; padding: 8px 0; text-align: left; color: var(--text); border: 0; border-radius: 0; } .m-row small { display: block; } .m-row.m-is-old { opacity: .6; }
+.m-row small.warn, .m-panel .warn { color: var(--warn); } .m-row small.bad, .m-panel .bad { color: var(--bad); }
+.m-panel { margin: 10px 0 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.m-panel h3 { flex: 1; margin: 0; } .m-panel dl { align-items: center; gap: 4px 12px; font-size: 14px; } .m-panel dd { display: flex; justify-content: flex-end; align-items: center; } .m-panel dd button { flex: none; min-height: 32px; margin-left: 8px; padding: 2px 10px; font-size: 13px; }
+.m-copy { position: fixed; top: 0; left: 0; opacity: 0; }
+@media (max-width: 899px) {
+  .m-panel { position: fixed; z-index: 2; left: 0; right: 0; bottom: 0; max-height: 65vh; overflow: auto; border-radius: 14px 14px 0 0; box-shadow: 0 -4px 20px #0004; }
+}
