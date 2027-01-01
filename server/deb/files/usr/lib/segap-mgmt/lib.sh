@@ -112,7 +112,10 @@ wait_healthy() {
 
 # only_one [<seconds to wait>]: one change at a time. The lock is held until the program ends.
 only_one() {
+	mask=$(umask)
+	umask 077 # whoever may read the file could hold the lock for good
 	exec 9>$LOCK
+	umask "$mask"
 	flock -w "${1:-0}" 9
 }
 # The rehearsal's drop-ins (data.sh) are also what says that this is one.

@@ -44,6 +44,7 @@ yes_ "an upgrade while it is off" dpkg -i --force-downgrade "$PKG"; says "  it s
 is "  and it is off, with its database" "$(on segap-mgmt.service) $(on postgresql@17-segap.service) $(systemctl is-enabled segap-mgmt.target)" "inactive inactive disabled"
 segap-mgmt enable >/dev/null; segap-mgmt start >/dev/null
 db 'drop table later_version' >/dev/null; db "delete from schema_migrations where name = '900_later.sql'"
+is "the lock is root's alone: nobody else can hold it" "$(stat -c '%a %U' /run/segap-mgmt.lock)" "600 root"
 exec 8>/run/segap-mgmt.lock; flock 8
 no_ "no upgrade during a restore" dpkg -i /tmp/b.deb
 exec 8>&-

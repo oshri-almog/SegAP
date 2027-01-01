@@ -5,7 +5,9 @@ set -e
 NOTE=/run/segap-mgmt.was-active # postinst reads it
 
 # A restore or an import is never cut off in the middle.
+umask 077 # whoever may read the file could hold the lock for good
 exec 9>/run/segap-mgmt.lock
+umask 022
 flock -w 60 9 || {
 	echo "SegAP management server: a restore or an import runs. Try again when it is done." >&2
 	exit 1
