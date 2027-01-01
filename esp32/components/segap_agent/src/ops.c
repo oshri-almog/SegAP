@@ -6,6 +6,7 @@
 #include "arms.h"
 #include "blob.h"
 #include "boards.h"
+#include "ops_esp32.h"
 #include "relay.h"
 #include "release.h"
 #include "text.h"
@@ -69,6 +70,8 @@ static cJSON *changed(call_t *c, esp_err_t *e, segap_cfg_result_t *res, bool tel
         segap_fail(&c->why, *e, "%.190s", cJSON_IsString(first) ? first->valuestring : "The board refused the configuration");
         c->details = res->problems;
         res->problems = NULL;
+    } else if (*e == ESP_ERR_INVALID_STATE) {      // the server sends it again after the trial: agent.c tells it of the end
+        segap_fail(&c->why, *e, "New settings are being tried out on the device's own page: try again in %u s", (unsigned)segap_cfg_trial_left());
     } else segap_fail(&c->why, *e, "The configuration could not be stored");
     cJSON_Delete(res->problems);
     return NULL;
@@ -320,6 +323,10 @@ static cJSON *login_set(call_t *c, esp_err_t *e) {
     return *e == ESP_OK ? cJSON_CreateObject() : NULL;
 }
 
+#define ESP32_OP(name) static cJSON *name(call_t *c, esp_err_t *e) { return esp32_##name(c->r->args, c->left_ms, e, &c->why); }
+ESP32_OP(uplink_use) ESP32_OP(uplink_fault) ESP32_OP(port_look) ESP32_OP(survey) ESP32_OP(gps_look) ESP32_OP(usb_apply) ESP32_OP(login_none)
+ESP32_OP(files) ESP32_OP(file_read) ESP32_OP(file_delete) ESP32_OP(card_eject) ESP32_OP(card_mount) ESP32_OP(card_format)
+
 static cJSON *project_op(call_t *c, esp_err_t *e) {
     cJSON *o = cJSON_CreateObject();
     *e = segap_project_op(c->r->op, c->r->args, o, &c->why);
@@ -341,6 +348,10 @@ static const struct { const char *op; op_lane_t lane; op_fn fn; } table[] = {
     { "segapd.releases", OP_RELAY, releases }, { "segapd.upgrade", OP_RELAY, upgrade }, { "segapd.upgrade.status", OP_NOW, upgrade_status },
     { "segapd.install", OP_UPLOAD, install }, { "segapd.confirm", OP_CHANGE, trial_keep }, { "segapd.back", OP_CHANGE, trial_back },
     { "diag.console", OP_RELAY, console }, { "diag.coredump", OP_RELAY, coredump },
+    { "uplink.use", OP_NOW, uplink_use }, { "uplink.fault", OP_NOW, uplink_fault }, { "port.look", OP_RELAY, port_look },
+    { "radio.survey", OP_RELAY, survey }, { "gps.look", OP_NOW, gps_look }, { "usb.apply", OP_NOW, usb_apply }, { "rc32.login.none", OP_NOW, login_none },
+    { "storage.list", OP_RELAY, files }, { "storage.read", OP_RELAY, file_read }, { "storage.delete", OP_RELAY, file_delete },
+    { "storage.eject", OP_RELAY, card_eject }, { "storage.mount", OP_RELAY, card_mount }, { "storage.format", OP_RELAY, card_format },
 };
 
 static int find(const char *op) {

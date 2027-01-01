@@ -20,4 +20,6 @@ void blob_forget(void);                 // drops all: another server
 typedef struct blob blob_t;
 blob_t *blob_take(const char *id, segap_why_t *why);
 void blob_release(blob_t *b);
+// The next image that an upload has used, each once: for the SD card. NULL = none. blob_release() it.
+blob_t *blob_next_used(void);
 const uint8_t *blob_data(const blob_t *b, size_t *size, const char **sha256);
