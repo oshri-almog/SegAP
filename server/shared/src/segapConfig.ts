@@ -407,8 +407,16 @@ export function nextGroupId(c: PhoneConfig): string {
 }
 
 export function nextUsbLinkId(c: PhoneConfig): string {
+  // not the id of a link that is gone while something is still named after it: a radio, an uplink or access, which the new board would inherit
+  const named = (id: string): boolean => {
+    const esp32 = isObj(c.esp32) ? c.esp32 : {};
+    const mine = (x: unknown) => typeof x === "string" && (x === id || parseCarrier(x)?.linkId === id || uplinkName(x) === `usb:${id}`);
+    return [...c.groups, ...c.usbLinks].some((x) => x.canReach.some(mine)) || c.groups.some((g) => mine(g.uplink) || (g.on ?? []).some(mine))
+      || c.profiles.some((p) => isObj(p.radios) && Object.keys(p.radios).some(mine))
+      || (Array.isArray(esp32.uplinks) && esp32.uplinks.some(mine)) || (isObj(esp32.uplinkCheck) && Object.keys(esp32.uplinkCheck).some(mine));
+  };
   let i = c.usbLinks.length + 1;
-  while (idTaken(c, `u${i}`)) i++;
+  while (idTaken(c, `u${i}`) || named(`u${i}`)) i++;
   return `u${i}`;
 }
 

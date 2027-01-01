@@ -213,8 +213,19 @@ function KeyLoginModal({ device, node, onClose }: { device: DeviceSummary; node:
   );
 }
 
-function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapName }: { device: DeviceSummary; node: TsNode; nodeKeys: TsNodeKeys | null; paused: boolean;
-  autoLogin: boolean; authUrl: string | null; segapName?: string | null }) {
+/** Whether a subnet it shares works. Not every device knows it: [waiting] is what the tailnet says (admins), else it is only offered. */
+function RouteState({ cidr, approved, waiting }: { cidr: string; approved: boolean | null; waiting: string[] }) {
+  if (approved) return <Badge size="xs" variant="light" color="teal">approved</Badge>;
+  if (approved === false || waiting.includes(cidr)) return <Badge size="xs" variant="light" color="yellow">waiting for approval</Badge>;
+  return (
+    <Tooltip label="Offered to the tailnet. It works once it is approved: Tailscale admin console → Machines → this device → Edit route settings." withArrow multiline maw={320}>
+      <Badge size="xs" variant="light" color="gray">offered</Badge>
+    </Tooltip>
+  );
+}
+
+function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapName, waiting: unapproved }: { device: DeviceSummary; node: TsNode; nodeKeys: TsNodeKeys | null; paused: boolean;
+  autoLogin: boolean; authUrl: string | null; segapName?: string | null; waiting: string[] }) {
   const qc = useQueryClient();
   const { isAdmin } = useRole();
   const [keying, setKeying] = useState(false);
@@ -345,7 +356,7 @@ function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapNam
                     {node.routes.map((x) => (
                       <Group key={x.cidr} gap={6}>
                         <Mono>{x.cidr}</Mono>
-                        <Badge size="xs" variant="light" color={x.approved ? "teal" : "yellow"}>{x.approved ? "approved" : "waiting for approval"}</Badge>
+                        <RouteState cidr={x.cidr} approved={x.approved} waiting={unapproved} />
                       </Group>
                     ))}
                   </Stack>,
@@ -433,7 +444,8 @@ export function TailscaleNodesCard({ device, tel }: { device: DeviceSummary; tel
         ) : (
           tel.ts.map((n) => (
             <NodeCard key={n.group} device={device} node={n} nodeKeys={nodeKeys} paused={device.tsLoginPaused.includes(n.group)} autoLogin={device.tsAutoLogin}
-              authUrl={n.state === "NeedsLogin" ? (info.data?.links.find((l) => l.group === n.group)?.authUrl ?? null) : null} segapName={segapName(n)} />
+              authUrl={n.state === "NeedsLogin" ? (info.data?.links.find((l) => l.group === n.group)?.authUrl ?? null) : null} segapName={segapName(n)}
+              waiting={(n.nodeId && machines.data?.rows.find((r) => r.nodeId === n.nodeId)?.unapproved) || []} />
           ))
         )}
       </Stack>

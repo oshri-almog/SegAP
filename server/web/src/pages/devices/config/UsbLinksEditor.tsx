@@ -24,7 +24,7 @@ import {
   validateUsbLinks,
   withoutLink,
 } from "../../../lib/phoneConfig";
-import { type EspContext, JOBS, boardOf, formOf, formProblems, jobOf, jobText, readEsp32, replaceBoard, setEsp32, setJob } from "../../../lib/esp32";
+import { type EspContext, JOBS, boardOf, formOf, formProblems, jobOf, jobText, pluggedIn, readEsp32, replaceBoard, setEsp32, setJob } from "../../../lib/esp32";
 import { jsonEqual } from "../../../lib/json";
 import { type Rc32Link, ROUTER_USB_MODE_LABELS, USB_MODE_LABELS } from "../../../lib/telemetry";
 import { EspAction } from "../EspAction";
@@ -43,7 +43,7 @@ const LOGIN_TEXT: Record<string, string> = {
 
 /** What is wrong with a board on an ESP32 device, and what it waits for. */
 export function BoardState({ b, esp, canTry }: { b: Rc32Link | undefined; esp: EspContext; canTry: boolean }) {
-  if (!b) return <Text size="xs" c="dimmed">Not plugged in</Text>;
+  if (!pluggedIn(b)) return <Text size="xs" c="dimmed">Not plugged in</Text>;
   const login = b.login && b.login !== "ok" ? LOGIN_TEXT[b.login] : null;
   return (
     <Stack gap={2}>
@@ -64,8 +64,8 @@ export function BoardState({ b, esp, canTry }: { b: Rc32Link | undefined; esp: E
 
 /** Boards that nobody has given a job, and the region of all of them. */
 function EspBoards({ config, onChange, readOnly, esp, onOpen }: EditorProps & { esp: EspContext; onOpen: (l: UsbLink, isNew: boolean) => void }) {
-  const gone = config.usbLinks.filter((l) => !boardOf(esp.tel, l));
-  const fresh = esp.tel.rc32.filter((b) => b.serial).map((b) => ({ b, l: config.usbLinks.find((x) => x.id === b.linkId || x.serial === b.serial) })).filter(({ l }) => !l || jobOf(config, l) === "");
+  const gone = config.usbLinks.filter((l) => !pluggedIn(boardOf(esp.tel, l)));
+  const fresh = esp.tel.rc32.filter((b) => b.serial && pluggedIn(b)).map((b) => ({ b, l: config.usbLinks.find((x) => x.serial === b.serial) ?? config.usbLinks.find((x) => x.id === b.linkId) })).filter(({ l }) => !l || jobOf(config, l) === "");
   return (
     <>
       <TextInput label="HaLow region of all boards" description="Two letters, like US. Empty: as each board has it. In the EU there are only five channels of 1 MHz for all radios. Boards whose region changes restart." value={readEsp32(config).halowRegion} maxLength={2}
@@ -80,6 +80,7 @@ function EspBoards({ config, onChange, readOnly, esp, onOpen }: EditorProps & { 
               <Button key={x.id} size="xs" variant="default" onClick={() => onChange(replaceBoard(config, x.id, b.serial!))}>Use in place of {linkLabel(x)}</Button>
             ))}
             {!l && config.usbLinks.length >= MAX_USB_LINKS && <Text size="sm">{MAX_USB_LINKS} boards are stored, more aren't possible: use it in place of another, or delete one that is gone.</Text>}
+            {!l && config.usbLinks.length < MAX_USB_LINKS && b.error && <Text size="sm">{b.error}</Text>}
           </Group>
         </Alert>
       ))}
@@ -206,7 +207,7 @@ function LinkForm({
       <Rest fold={!!v3}>
       <SectionLabel>Addressing{phoneRouter ? "" : ` (used when the ${noun} is the router)`}</SectionLabel>
       <Group grow align="flex-start">
-        <TextInput label={router ? "Router's address" : "Phone's address"} value={l.gateway} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
+        <TextInput label={router ? "Router's address" : "Phone's address"} value={l.gateway} placeholder={v3 ? "chosen by SegAP" : undefined} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
         <NumberInput
           label="Prefix /"
           value={l.prefix}
@@ -223,7 +224,7 @@ function LinkForm({
           Subnet {networkCidr(l.gateway, l.prefix)} · mask {netmaskText(l.prefix)}
         </Hint>
       )}
-      <TextInput label="RC32 address" value={l.peerIp} onChange={(e) => set({ peerIp: e.currentTarget.value })} readOnly={readOnly} />
+      <TextInput label="RC32 address" value={l.peerIp} placeholder={v3 ? "chosen by SegAP" : undefined} onChange={(e) => set({ peerIp: e.currentTarget.value })} readOnly={readOnly} />
       <Group grow>
         <TextInput label="DNS 1 for the RC32" value={l.dns1} onChange={(e) => set({ dns1: e.currentTarget.value })} readOnly={readOnly} />
         <TextInput label="DNS 2 (optional)" value={l.dns2} onChange={(e) => set({ dns2: e.currentTarget.value })} readOnly={readOnly} />

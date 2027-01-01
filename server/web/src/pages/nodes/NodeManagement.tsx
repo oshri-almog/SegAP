@@ -8,7 +8,7 @@
 import { Badge, Button, Checkbox, Group, Modal, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconKey, IconLink, IconLinkOff, IconShieldCheck, IconUsb } from "@tabler/icons-react";
-import type { NodePairResult, NodePrepareResult, NodeSummary } from "@segap/shared";
+import { ownsPath, type NodePairResult, type NodePrepareResult, type NodeSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, seg } from "../../api/client";
@@ -133,14 +133,15 @@ export function NodeManagement({ node }: { node: NodeSummary }) {
     : !adminApproved ? `${node.via!.deviceName} was approved for this unit only because it reached it first: an admin approves it for pairing first (Approve ${node.via!.deviceName} for pairing, below)`
     : node.via?.signs === false ? `${node.via!.deviceName} can't relay signed calls yet (update SegAP there)`
     : null;
+  const wifiOwned = ownsPath(node.owns?.parts ?? [], "wifi.ap_pass");
   const confirmPrepare = () =>
     modals.openConfirmModal({
       title: `Prepare ${node.name} for management?`,
       children: (
         <Text size="sm">
           {node.via?.deviceName} runs the board's console over USB: it pairs the board with this server (HaLowRouter 1.9), sets a new random admin
-          password and a new random rescue Wi-Fi password (the server keeps both, encrypted), and turns on automatic firmware updates. The phone
-          sees the new passwords on the way.
+          password{wifiOwned ? "" : " and a new random rescue Wi-Fi password"} (the server keeps {wifiOwned ? "it" : "both"}, encrypted), and turns on automatic firmware
+          updates. {node.via?.deviceName} sees what is new on the way.{wifiOwned ? ` Its Wi-Fi password stays: ${node.owns!.deviceName} sets it.` : ""}
         </Text>
       ),
       labels: { confirm: "Prepare", cancel: "Cancel" },

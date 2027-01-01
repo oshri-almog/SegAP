@@ -19,7 +19,7 @@ import type { Ctx } from "../context.js";
 import { iso, many, one } from "../db.js";
 import { normMac } from "../halow.js";
 import { badRequest, conflict, forbidden, HttpError, idParam, notFound, parse, parseTime } from "../http.js";
-import { latestRow, nodeJson } from "../services/configs.js";
+import { latestRow, nodeHttp, nodeJson } from "../services/configs.js";
 import { getDeviceRow } from "../services/devices.js";
 import { storeScan } from "../services/geo.js";
 import { getNodeRow } from "../services/nodes.js";
@@ -113,13 +113,27 @@ export function esp32Routes(app: FastifyInstance, ctx: Ctx) {
     return { n, serial };
   };
 
-  /** The HaLow networks the board hears (HaLowRouter's GET /api/scan/halow, up to 45 s). */
+  /**
+   * The HaLow networks the board hears (HaLowRouter's GET /api/scan/halow, up to 45 s). A device that isn't approved for the unit asks
+   * with the login it keeps itself (it may have it by its mark, services/boardLogins.ts); what it says then isn't kept for the map.
+   */
   app.post("/api/v1/devices/:id/boards/:serial/halow-scan", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req) => {
     requireRole(req, "operator");
     const { n } = await boardOf(req, idParam(req));
-    const res = await nodeJson(ctx.agents, ctx.ring, ctx.db, n, { method: "GET", path: "/api/scan/halow", query: {}, timeoutMs: 45_000 }, ctx.log);
-    await storeScan(ctx.db, n.id, res);
-    return res;
+    const call = { method: "GET" as const, path: "/api/scan/halow", query: {}, timeoutMs: 45_000 };
+    if (n.via_approved) {
+      const res = await nodeJson(ctx.agents, ctx.ring, ctx.db, n, call, ctx.log);
+      await storeScan(ctx.db, n.id, res);
+      return res;
+    }
+    const r = await nodeHttp(ctx.agents, ctx.ring, n, call);
+    if (r.status === 401) throw conflict(`${n.via_device_name ?? "the device"} has no login that this board takes: give it one on its page here, or type it on its own page`);
+    if (r.status >= 400) throw new HttpError(502, "device_error", `the board answered ${r.status}: ${(r.body ?? "").slice(0, 300)}`);
+    try {
+      return JSON.parse(r.body ?? "") as unknown;
+    } catch {
+      throw new HttpError(502, "device_error", "the board's answer can't be read");
+    }
   });
 
   app.get("/api/v1/devices/:id/boards/:serial/halow-channels", async (req): Promise<HalowChannels> => {
@@ -133,7 +147,7 @@ export function esp32Routes(app: FastifyInstance, ctx: Ctx) {
       region = [links.find((l) => l.serial === serial)?.halow?.region, readEsp32(c).halowRegion].find((x): x is string => typeof x === "string" && /^[A-Z]{2}$/.test(x));
     }
     if (!region) throw badRequest("choose the HaLow region first");
-    return halowChannels(ctx, n, region);
+    return halowChannels(ctx, n, region, true);
   });
 
   /* ---------------------------------------------------------------- the SD card */

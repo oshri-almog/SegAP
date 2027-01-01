@@ -1425,11 +1425,12 @@ export class SimAgent {
    */
   private usbPair(id: unknown, args: J) {
     this.usbPairs.push(structuredClone(args));
-    if (args["serial"] !== "0E5EA100DD60") return this.err(id, "unavailable", "no such board on this phone's USB");
-    const cfg = this.boardConfigs["0E5EA100DD60"]!;
+    const serial = String(args["serial"]);
+    if (serial !== "0E5EA100DD60" && !this.units[serial]?.opts.usb) return this.err(id, "unavailable", "no such board on this phone's USB");
+    const cfg = this.boardConfigs[serial]!;
     const sys = cfg["sys"] as J;
     const wifi = cfg["wifi"] as J;
-    const u = this.units["0E5EA100DD60"];
+    const u = this.units[serial];
     const serverPub = typeof args["serverPub"] === "string" ? args["serverPub"] : null;
     let pair: J | null = null;
     let pairSkipped: string | null = null;
@@ -1457,9 +1458,9 @@ export class SimAgent {
       sys["auto_update"] = args["autoUpdate"] !== false;
       keys.push("sys.auto_update");
     }
-    this.restartBoard("0E5EA100DD60");
-    if (login) this.boardLogins["0E5EA100DD60"] = login;
-    return this.ok(id, { serial: "0E5EA100DD60", fw: u?.fw ?? this.fw, board: "rc32", mgmt: !!u, pair, pairSkipped,
+    this.restartBoard(serial);
+    if (login) this.boardLogins[serial] = login;
+    return this.ok(id, { serial, fw: u?.fw ?? this.fw, board: "rc32", mgmt: !!u, pair, pairSkipped,
       config: { keys, applied: true, reboot: false, error: null }, login, apPass, apSkipped: null });
   }
 

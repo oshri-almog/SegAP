@@ -9,7 +9,7 @@ import { IconArrowDown, IconArrowUp, IconPlus, IconTrash } from "@tabler/icons-r
 import { ETH_MODULES, MAX_ESP32_UPLINKS, MAX_ESP32_WIFI, type Esp32Port, type Esp32Settings, type PortAddress, type PortLookResult, type PortRole } from "@segap/shared";
 import { type ReactNode, useState } from "react";
 import { Hint } from "../../../components/common";
-import { type EspContext, PORT_LABELS, networkOn, pinnedTo, readEsp32, roleOf, setEsp32, setPort, setUplinks, uplinkChoices, uplinkLabel } from "../../../lib/esp32";
+import { type EspContext, PORT_LABELS, networkOn, noEthernet, pinnedTo, readEsp32, roleOf, setEsp32, setPort, setUplinks, uplinkChoices, uplinkLabel } from "../../../lib/esp32";
 import { isMasked } from "../../../lib/phoneConfig";
 import type { NetPort } from "../../../lib/telemetry";
 import { EspAction } from "../EspAction";
@@ -262,21 +262,22 @@ const PINS = [["sclk", "SCLK", 20], ["mosi", "MOSI", 21], ["miso", "MISO", 22], 
 function Ethernet(p: Part) {
   const { config, onChange, esp, e, set, readOnly } = p;
   const module = e.eth.module;
-  const present = esp.tel.router?.ports.some((x) => x.name === "eth" && x.present);
+  const none = noEthernet(config, esp.tel);
+  const role = roleOf(config, "eth");
   return (
     <Section title="Ethernet" hint="A module on the pin header over SPI (W5500, W6100, CH390, DM9051, KSZ8851SNL), or the device's own connector if it has one.">
       <PortState esp={esp} port="eth" />
-      <RoleFields<"off"> p={p} port="eth" label="Ethernet is" value={roleOf(config, "eth")} choices={ROLES as never}
+      <RoleFields<"off"> p={p} port="eth" label="Ethernet is" value={none && role === "wan" ? "off" : role} choices={ROLES as never}
         pick={(v, net) => {
           const next = setPort(config, "eth", v, net);
           // switched on where no connector is known: look for a module
-          onChange(v !== "off" && !module && !present ? setEsp32(next, "eth.module", "auto") : next);
+          onChange(v !== "off" && none ? setEsp32(next, "eth.module", "auto") : next);
         }}
         wan={<AddressFields p={p} path="eth.address" value={e.eth.address} port="Ethernet" />} />
       <Select label="Module" maw={420} readOnly={readOnly} allowDeselect={false} value={module ?? ""}
         data={[{ value: "", label: "The device's own connector, if it has one" }, ...ETH_MODULES.map((m) => ({ value: m, label: MODULE_LABELS[m] }))]} onChange={(v) => set("eth.module", v || undefined)} />
       <EspAction<PortLookResult> deviceId={esp.deviceId} online={esp.online} path="/port/look" disabled={readOnly} w="fit-content"
-        done={(r) => (r.error ? `SegAP looked again: ${r.error}` : r.model ? `SegAP found ${r.model}.` : "SegAP looks for the module; the result shows above.")}>
+        done={(r) => (r.state === "OFF" ? "Ethernet is off: choose LAN or WAN above, or its module, and save. SegAP then looks for it." : r.error ? `SegAP looked again: ${r.error}` : r.model ? `SegAP found ${r.model}.` : "SegAP looks for the module; the result shows above.")}>
         Look again
       </EspAction>
       <Fold label="Hardware (advanced)">

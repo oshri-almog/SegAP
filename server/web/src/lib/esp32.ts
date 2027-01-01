@@ -9,7 +9,7 @@ import {
   ESP32_PORTS, SECRET_MASK, carriersIn, carriersOf, esp32FactsOf, esp32Problems, firstCarrier, parseCarrier, readEsp32, roleOf, uplinkName,
   type DeviceSummary, type Esp32Board, type Esp32Config, type Esp32Facts, type Esp32Port, type LinkHalow, type PortRole, type ProfileRadio,
 } from "@segap/shared";
-import { type HotspotProfile, type PhoneConfig, type PhoneGroup, type UsbLink, effectiveBands, linkLabel, syncedProfiles, withoutLink } from "./phoneConfig";
+import { type HotspotProfile, type PhoneConfig, type PhoneGroup, type UsbLink, effectiveBands, linkLabel, suggestUsbLink, syncedProfiles, withoutLink } from "./phoneConfig";
 import { arr, isObj } from "./json";
 import type { DeviceTelemetry, Rc32Link, Segment } from "./telemetry";
 
@@ -36,8 +36,12 @@ export function espContext(device: DeviceSummary, tel: DeviceTelemetry, raw: unk
 /** What a board can do; undefined: it isn't plugged in or hasn't said it, so nothing is known. */
 export const boardCan = (ctx: EspContext, l: Pick<UsbLink, "serial">) => ctx.facts.boards.find((b) => b.serial === l.serial.toUpperCase());
 
+/** Its entry in the report. By the serial number first: another board may have taken the link since. */
 export const boardOf = (tel: DeviceTelemetry, l: Pick<UsbLink, "id" | "serial">): Rc32Link | undefined =>
-  tel.rc32.find((b) => b.linkId === l.id) ?? tel.rc32.find((b) => b.serial === l.serial && l.serial !== "");
+  tel.rc32.find((b) => b.serial === l.serial && l.serial !== "") ?? tel.rc32.find((b) => b.linkId === l.id);
+
+/** The report has an entry for each stored link, the boards that aren't plugged in too: those have no place. */
+export const pluggedIn = (b: Rc32Link | undefined): b is Rc32Link => !!b && (b.up === true || b.where !== null);
 
 /** What the device would refuse of its own parts (shared/src/esp32Config.ts); before 0.3 it checks them alone. */
 export const espProblems = (c: PhoneConfig, ctx: EspContext | null | undefined): string[] => (ctx?.board.carriers ? esp32Problems(c, ctx.facts) : []);
@@ -172,6 +176,12 @@ export function setUplinks(c: PhoneConfig, next: string[]): PhoneConfig {
   putUplinks(out, next);
   return out;
 }
+
+/** Ethernet is an uplink as it comes, but without a module, or a connector on the device, nothing is switched on. */
+export const noEthernet = (c: PhoneConfig, tel: DeviceTelemetry): boolean => {
+  const module = readEsp32(c).eth.module;
+  return (!module || module === "none") && !tel.router?.ports.some((x) => x.name === "eth" && x.present);
+};
 
 /** LAN with its network, WAN or off. */
 export function setPort(c: PhoneConfig, port: Esp32Port, role: PortRole, net = ""): PhoneConfig {
@@ -327,7 +337,14 @@ export function setJob(c: PhoneConfig, id: string, f: JobForm): PhoneConfig {
     const ups = readEsp32(next).uplinks;
     if (ups.includes(up)) putUplinks(next, ups.filter((x) => x !== up));
     freeUplink(next, up);
-    if (takes) l.mode = "PHONE_ROUTER";
+    if (takes) {
+      l.mode = "PHONE_ROUTER";
+      // the device stores a new board without addresses; the same ones as it would choose
+      if (!l.gateway.trim() && !l.peerIp.trim()) {
+        const { gateway, prefix, peerIp } = suggestUsbLink(next, l.serial, l.name);
+        Object.assign(l, { gateway, prefix, peerIp });
+      }
+    }
     const keep = f.halowNet === "keep" && old?.mode !== "sta" && old?.mode !== "mesh_point";
     if (takes && f.halowNet && f.halowNet !== "keep") pick(f.job === "gateway" ? "mesh_gw" : "ap", "channel", "bw", "maxStations");
     else if (!(takes && keep)) l.halow = { mode: "off", ...(old?.region ? { region: old.region } : {}) };

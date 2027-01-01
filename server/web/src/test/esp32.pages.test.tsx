@@ -37,6 +37,34 @@ describe("an ESP32 device", () => {
     expect(h.errors).toEqual([]);
   }, 300_000);
 
+  it("says which shared subnets wait for the tailnet's approval, and of the others only that they are offered", async () => {
+    const p4 = demo.world.phones.find((p) => p.id === DEVICE_P4)!;
+    const node = { group: "router", groupName: "router", state: "Running", hostname: "segap-workshop-p4", ip: "100.64.0.15", nodeId: "nP4", authUrl: null, exit: null, subnet: null, version: "1", memMB: null, error: null,
+      routes: [{ cidr: "10.192.40.0/24" }, { cidr: "10.48.11.2/32" }] };
+    h.read = (url) => {
+      const r = demo.handle("GET", url);
+      if (url.endsWith(`/devices/${DEVICE_P4}`)) Object.assign((r.body as { telemetry: object }).telemetry, { ts: [node] });
+      if (url.endsWith("/segap-machines")) (r.body as { rows: unknown[] }).rows.push({ nodeId: "nP4", name: "segap-workshop-p4", expectedName: "segap-workshop-p4", deviceId: p4.id, deviceName: p4.name, network: null, kind: "device", online: true,
+        lastSeen: null, owner: null, tagged: true, status: "ok", unapproved: ["10.48.11.2/32"] });
+      return r;
+    };
+    await renderAt(`/devices/${DEVICE_P4}`);
+    expect(await screen.findByText("waiting for approval", {}, WAIT)).toBeTruthy();
+    expect(screen.getAllByText("offered")).toHaveLength(1);
+  }, 300_000);
+
+  it("lists Ethernet as not switched on while it has no module", async () => {
+    const p4 = demo.world.phones.find((p) => p.id === DEVICE_P4)!;
+    h.read = (url) => {
+      const r = demo.handle("GET", url);
+      if (url.endsWith(`/devices/${DEVICE_P4}/config`)) delete (r.body as { config: { esp32: Record<string, unknown> } }).config.esp32["eth"];
+      return r;
+    };
+    Object.assign(p4.esp32!.ports.find((p) => p.name === "eth")!, { present: false, up: false, role: "wan" });
+    await renderAt(`/devices/${DEVICE_P4}`);
+    expect(await screen.findByLabelText("Switch on: Ethernet", {}, WAIT)).toBeTruthy();
+  }, 300_000);
+
   it("says that it crashed", async () => {
     Object.assign(demo.world.phones.find((p) => p.id === DEVICE_P4)!.esp32!, { safeMode: 2, crash: "LoadProhibited in sg_usb" });
     await renderAt(`/devices/${DEVICE_P4}`);
