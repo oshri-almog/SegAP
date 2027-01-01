@@ -98,11 +98,14 @@ yes_ "a program that root's SegAP had downloaded is still there" test -x $R/var/
 yes_ "to segapduser" sh "$F" to-user
 as sh -c "echo evil > $R/var/lib/segap/tailscale/tailscaled; printf 'evil' > $R/var/lib/segap/tailscale/tailscale; chmod 755 $R/var/lib/segap/tailscale/tailscale
 	ln -s /tmp/victim/shadow $R/etc/segap/config.json.tmp; ln -s /tmp/victim $R/var/lib/segap/blobs; mkfifo $R/etc/segap/mgmt.json
-	echo '{\"files\":[{\"path\":\"/etc/cron.d/x\"}]}' > $R/run/segap/state.json; echo lease > $R/run/segap/dhcp.leases; echo '{}' > $R/etc/segap/config.json"
+	echo '{\"files\":[{\"path\":\"/etc/cron.d/x\"}]}' > $R/run/segap/state.json; echo lease > $R/run/segap/dhcp.leases
+	mkdir $R/run/segap/usbport; echo evil > $R/run/segap/usbport/state.json; echo '{}' > $R/etc/segap/config.json"
 yes_ "back to root" sh "$F" to-root
 is "no program that segapduser wrote" "$(find $R/var/lib/segap -type f -perm /111)" ""
 is "no link and no pipe" "$(find $R/etc/segap $R/var/lib/segap $R/run/segap ! -type f ! -type d)" ""
-is "no state that root would go by" "$(ls $R/run/segap)" dhcp.leases
+# The USB port's folder is root's own copy; "fresh" made a port that has no state yet.
+is "no state that root would go by" "$(ls $R/run/segap | tr '\n' ' ')" "dhcp.leases usbport "
+is "and root wrote what is there of the USB port" "$(ls $R/run/segap/usbport) $(stat -c %U $R/run/segap/usbport)" "copied root"
 is "the settings are still there" "$(ls $R/etc/segap)" config.json
 echo newer > $R/var/lib/segap/tailscale/tailscale; chmod 755 $R/var/lib/segap/tailscale/tailscale
 yes_ "to segapduser once more" env PATH=".:$PATH" sh "$F" to-user

@@ -836,6 +836,8 @@ func (p *pi) ip(in string, argv []string, line string) error {
 		switch argv[5] {
 		case "up":
 			d.up = true
+		case "down":
+			d.up = false
 		case "address":
 			d.mac = argv[6]
 			p.f.Files[netDir+argv[4]+"/address"] = []byte(d.mac)
