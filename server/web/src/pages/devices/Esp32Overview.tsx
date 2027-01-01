@@ -42,7 +42,7 @@ export function Trouble({ device, tel }: { device: DeviceSummary; tel: DeviceTel
   return (
     <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title={r.safeMode > 0 ? "SegAP runs in safe mode" : "SegAP crashed"}>
       <Stack gap={4}>
-        {r.safeMode > 0 && <Text size="sm">It crashed several times in a row, so it started without its optional parts (USB, ports, GPS, card). Undo the last change under Configuration, History, or install another version; then restart it.</Text>}
+        {r.safeMode > 0 && <Text size="sm">It crashed several times in a row, so it started without its optional parts (USB, ports, GPS, card).{r.safeMode > 1 && " It uses the configuration from before the last change."} Undo the last change under Configuration, History, or install another version; then restart it.</Text>}
         {r.crash && <Text size="sm">Last crash: {r.crash}</Text>}
         {r.crash && isAdmin && <Anchor component={Link} to={`/devices/${device.id}/diagnostics`} size="sm">Crash dump under Diagnostics →</Anchor>}
       </Stack>
