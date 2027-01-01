@@ -57,12 +57,13 @@ For a board's position only *Valid*, *Accuracy* and the distance of *Standing* c
 later. SNTP goes before. A board's clock is taken only while the device has no time at all.
 
 **Track** (`storage.track`): `track/<day>.csv` on the card, a line for 10 m, for 10 degrees of course, or after 5 minutes:
-`time,latitude,longitude,altitude,km/h,course,accuracy,satellites` (UTC; empty = unknown; no heading line).
+`time,latitude,longitude,altitude,km/h,course,accuracy,satellites` (UTC; empty = unknown; segap_store writes the line that names the columns).
 
 ## State, and trying it without hardware
 
 `segap_gps_status()`: `state` (`off`, `looking`, `none`, `no-fix`, `fix`), `rx`, `baud`, `sats`, `view`, `hdop`, `type`, `fixAgeS`, `antenna`,
-`clock`, `sentences`, `badSentences`, `filter` (`taken`, `held`, `refused`, `why`), `playing`, `error`. It holds no position.
+`clock`, `sentences`, `badSentences`, `filter` (`taken`, `held`, `refused`, `why`), `playing`, `error`, or `hint` (no position yet: nothing is broken). It
+holds no position.
 
 | Console | |
 |---|---|

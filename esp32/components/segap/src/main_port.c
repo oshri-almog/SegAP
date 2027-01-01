@@ -4,6 +4,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_private/periph_ctrl.h"
 #include "esp_private/startup_internal.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "hal/usb_utmi_ll.h"
@@ -38,7 +39,10 @@ void core_usb_reset(void) {
 
 // Before the heap exists, so before a transfer of the last run can write into it.
 ESP_SYSTEM_INIT_FN(segap_main_port, CORE, BIT(0), 2) {
+    bool switched = LP_SYS.usb_ctrl.sw_usb_phy_sel;
     core_usb_reset();
+    // After a crash the computer must see the network adapter pulled out, else it goes on talking to it. A planned restart does it itself
+    if (switched) esp_rom_delay_us(20000);
     segap_main_port_console();
     return ESP_OK;
 }

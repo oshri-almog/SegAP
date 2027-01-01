@@ -58,6 +58,9 @@ esp_err_t usbnet_start(segap_why_t *w) { return net_result ? segap_fail(w, net_r
 void usbnet_run(void) { longjmp(running, 1); }
 segap_usbport_state_t usbnet_state(segap_why_t *w) { (void)w; return SEGAP_USBPORT_WAITING; }
 void usbnet_replan(void) { replans++; }
+static int flashes, restarts;
+void usbnet_flash(void) { flashes++; }
+void segap_restart(const char *w, uint32_t delay) { assert(w && delay); restarts++; }
 
 // One start of the device; `note` is what survives it.
 static segap_usbport_state_t start(int use) {
@@ -148,6 +151,12 @@ static void newer_plan(void) {
 }
 
 static void flashing(void) {
+    assert(start(SEGAP_PORT_NETWORK) == SEGAP_USBPORT_WAITING);     // the console's command: the adapter says goodbye first
+    segap_usbport_flash();
+    assert(flashes == 1 && !restarts);
+    assert(start(SEGAP_PORT_BOARDS) == SEGAP_USBPORT_BOARDS);
+    segap_usbport_flash();
+    assert(flashes == 1 && restarts == 1 && start(SEGAP_PORT_BOARDS) == SEGAP_USBPORT_CONSOLE && start(SEGAP_PORT_BOARDS) == SEGAP_USBPORT_BOARDS);
     usbport_mark_flash();
     assert(start(SEGAP_PORT_NETWORK) == SEGAP_USBPORT_CONSOLE && !started && done);     // one start only
     assert(start(SEGAP_PORT_NETWORK) == SEGAP_USBPORT_WAITING);

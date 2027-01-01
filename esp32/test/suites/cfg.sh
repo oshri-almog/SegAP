@@ -8,5 +8,5 @@ t_config_api() {
     local d=$OUT/config_api
     rm -rf "$d"; mkdir -p "$d"
     cp -r $C/segap/src/*.h $C/segap/src/{config,config_rules,config_store,channels,text,plan,plan_build}.c $C/segap/include/. test/fake_config/. test/test_config_api.c "$J"/cJSON.[ch] "$d/" || return 1
-    (cd "$d" && mv config.c config.inc && mv plan.c plan.inc && gcc $F -DCFG_DIR='"./"' -I . ./*.c -lm -o t && timeout 300 ./t)
+    (cd "$d" && mv config.c config.inc && mv plan.c plan.inc && : >sdkconfig.h && gcc $F -DCONFIG_ML_SUBNET_ROUTER=1 -DCFG_DIR='"./"' -I . ./*.c -lm -o t && timeout 300 ./t)
 }

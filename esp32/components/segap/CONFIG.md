@@ -94,7 +94,7 @@ Up to 8 entries, any number of them switched on, at least one.
 | `devicesSeeEachOther` | true | false only on `eth`, `usbeth`, `usbport`, and on `radio0` when the radio can (0.3.1) | **ESP** `{name}: devices on {x} can always reach each other - switch "Devices see each other" on`, for `radio0` (D) |
 | `canReach` | `[]` | ids of networks, and of `usbLinks`: the board and its subnet | `{name}: allowed to reach a network that no longer exists` |
 | `exitNodeIp` | `""` | empty | **ESP** `{name}: this device can't use an exit node` |
-| `shareSubnet` | false | true: the tailnet reaches the network | |
+| `shareSubnet` | false | true: the tailnet reaches the network | (D) `{name}: this firmware can't share networks with the tailnet: switch "Share with tailnet" off` (built without `CONFIG_ML_SUBNET_ROUTER`) |
 | `uplink` | `"auto"` | `""`, `auto`, or a name of `esp32.uplinks`; `usb` = the first board that gives internet | **ESP** `{name}: '{x}' is not an uplink of this device`, `... : a network is on it`, `{name}: the USB link {l} is not an internet source` |
 | `uplinkStrict` | false | true: without that uplink no internet | |
 
@@ -150,7 +150,7 @@ At most 4 (`At most 4 USB links`). `{l}` = the link's name, or its id.
 | `enabled` | true | false: the board stays reachable on its console only, and carries no network | |
 | `internetSource` | false | true: the link is the uplink `usb:<id>`, on any number of links. Without effect with `PHONE_ROUTER` | |
 | `tailscale` | false | `PHONE_ROUTER` only: the board itself and `remoteSubnets` may reach the tailnet | **ESP** `{l}: devices behind the RC32 can only use this device's Tailscale while this device is its router` |
-| `shareBoard` | false | with `PHONE_ROUTER`: the tailnet may reach the board's own address (its page and API) | |
+| `shareBoard` | false | with `PHONE_ROUTER`: the tailnet may reach the board's own address (its page and API) | as `shareSubnet` |
 | `halow` | absent | what its HaLow side is for, see below. Absent or null: this device leaves the board's HaLow settings alone | |
 | `remoteSubnets` | `[]` | `PHONE_ROUTER` only | **ESP** `{l}: networks behind the RC32 can only be routed while this device is its router` |
 | `canReach` | `[]` | `PHONE_ROUTER` only | **ESP** `{l}: devices behind the RC32 can only be let into this device's networks while this device is its router` |

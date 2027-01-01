@@ -59,10 +59,10 @@
 //   sg_console 6 PSRAM 3 | sg_fetch 10 PSRAM 4 (only while a firmware is loaded)
 //   sg_ts 8 int 5 | sg_agent 12 PSRAM 5 | sg_ops 8 int 4 (changes) | sg_relay, sg_relay2 12 PSRAM 4 (calls to boards, pings, releases)
 //   sg_upload 8 PSRAM 4 (images to units) | sg_arms 8 PSRAM 5 (delivers confirms when the server is silent)
-//   sg_poll0..3 10 PSRAM 4 (one per HaLow board, from the first one in that place on: polls it, compares, writes and confirms its settings) | sg_eth 4 PSRAM 4 (finds and watches the Ethernet module)
+//   sg_poll0..3 10 PSRAM 4 (one per HaLow board, from the first one in that place on: polls it, compares, writes and confirms its settings) | sg_eth 5 PSRAM 4 (finds and watches the Ethernet module)
 //   the SPI module's own (w5500_tsk ...) 4 int 15 | sg_port 4 int 10 (the main port as a network adapter)
 //   sg_card 8 PSRAM 3 (the agent's reports and images on the SD card: it may wait for seconds)
-//   sg_gps 4 PSRAM 4 (while esp32.gps.mode isn't "off") | sg_store 6 int 2 (while esp32.storage.enabled)
+//   sg_gps 6 PSRAM 4 (always: also reads the boards' positions, tells a change, writes the track) | sg_store 6 int 2 (while esp32.storage.enabled)
 //   the supervisor is a callback of esp_timer: it only looks, notes, and restarts without handlers
 //   sg_enroll 12 PSRAM 4 (only while enrolling) | httpd 10 PSRAM 5 | sg_web 8 PSRAM 4 (scan, upload)
 //   supervisor: a callback of esp_timer, once a second. sg_test 4 PSRAM 3 only for the console's crash tests.

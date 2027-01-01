@@ -287,13 +287,11 @@ static void cmd_reset(int n, char **w) {
     printf("The device restarts as a new one. Files on the SD card stay.\n");
 }
 
-void segap_usbport_maintenance(void) __attribute__((weak));        // segap_usbport: restarts
-
 static void cmd_flash(int n, char **w) {
-    if (segap_usbport_state(NULL) == SEGAP_USBPORT_CONSOLE) { printf("The main USB port is the console already: start the flashing tool.\n"); return; }
-    if (!segap_usbport_maintenance) { printf("Hold BOOT and press RST: then the flashing tool finds the device.\n"); return; }
+    segap_usbport_state_t s = segap_usbport_state(NULL);
+    if (s == SEGAP_USBPORT_CONSOLE || s == SEGAP_USBPORT_HELD || s == SEGAP_USBPORT_ERROR) { printf("The main USB port is the console already: start the flashing tool.\n"); return; }
     printf("The device restarts with the console on its main USB port, once. Then start the flashing tool.\n");
-    segap_usbport_maintenance();
+    segap_usbport_flash();
 }
 
 static void cmd_restart(int n, char **w) { segap_restart("asked for on the console", 300); }
@@ -319,7 +317,7 @@ static const command_t commands[] = {
     { "ports", "ports [look]                      Ethernet and the main USB port; look: for the Ethernet module again", core_cmd_ports },
     { "usb", "usb [again [serial]]              the boards on USB; again: send settings that failed once more", core_cmd_usb },
     { "survey", "survey [5g]                       how full the Wi-Fi channels are; takes 25 s", core_cmd_survey },
-    { "gps", "gps [look|raw|play [file]|stop]   receiver and position", core_cmd_gps },
+    { "gps", "gps [look|raw|play [file]|stop]   receiver and position", segap_gps_command },
     { "card", "card [list [folder]|eject|mount]  the SD card", core_cmd_card },
     { "pins", "pins                              who uses which GPIO", core_cmd_pins },
     { "tasks", "tasks                             load and stacks", cmd_tasks },

@@ -456,10 +456,15 @@ static void check_on(const check_t *c, const cJSON *g, const char *name) {
     }
 }
 
+static void check_routes(const check_t *c, const cJSON *o, const char *key, const char *name) {
+    if (c->a->no_routes && flag(o, key, false)) later(c, "share", "%s: this firmware can't share networks with the tailnet: switch \"Share with tailnet\" off", name);
+}
+
 static void check_group_limits(const check_t *c, const cJSON *g, const char *name) {
     const cJSON *doc = c->doc, *r;
     cJSON *problems = c->problems;
     check_on(c, g, name);
+    check_routes(c, g, "shareSubnet", name);
     uint32_t on = on_bits(doc, g);
     if (!flag(g, "devicesSeeEachOther", true)) for (int i = 0; i < ON_RANKS; i++) {
         if (!(on & ON_RADIOS & 1u << i) || (i == ON_RADIO0 && c->a->isolate)) continue;
@@ -792,6 +797,7 @@ static void check_link(const check_t *c, const cJSON *l, int i, const char *name
     for (const cJSON *o = get(doc, "usbLinks")->child; o; o = o->next) id_twice |= o != l && *id && !strcmp(id, str(o, "id", ""));
     if (id_twice) add(problems, "%s: internal id " NAME " is used twice", name, id);
     check_halow(c, l, i, name);
+    check_routes(c, l, "shareBoard", name);
     if (is_phone(l)) { check_phone_link(doc, l, name, problems); return; }
     if (strcmp(str(l, "mode", "RC32_ROUTER"), "RC32_ROUTER")) add(problems, "%s: mode must be RC32_ROUTER or PHONE_ROUTER", name);
     if (flag(l, "tailscale", false)) add(problems, "%s: devices behind the RC32 can only use this device's Tailscale while this device is its router", name);

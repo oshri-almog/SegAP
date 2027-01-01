@@ -18,6 +18,7 @@ typedef struct {
     bool band5, isolate;
     uint8_t radio_nets;                 // networks at once on the own radio
     bool usb_main;                      // the main USB port can do more than the console
+    bool no_routes;                     // built without a way to share networks with the tailnet
     const char *(*pin)(int gpio, bool output);      // why a pin can't be used, NULL = it can. May be NULL
     struct { int8_t sclk, mosi, miso, cs, irq, rst; } eth;      // the pins meant for an Ethernet module, -1 = none
     int8_t card[8];                     // the card's, -1 = none

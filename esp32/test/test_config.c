@@ -621,6 +621,10 @@ static void test_5ghz(void) {
     set(d, "esp32.country", "\"JP\""); check_doc(d, "Channel 149 is not allowed in JP", "149 in Japan"); set(d, "esp32.country", "\"AM\""); check_doc(d, "5 GHz is not allowed for a hotspot in AM", "Armenia");
     cJSON_Delete(d);
     able = c6;
+    one("groups.0.shareSubnet", "true", NULL);
+    able.no_routes = true;
+    one("groups.0.shareSubnet", "true", "Home: this firmware can't share networks with the tailnet: switch \"Share with tailnet\" off");
+    able = c6;
 }
 
 static void radio(const char *json, const char *want) { rig("profiles.0.radios", json, NULL, NULL, want); }

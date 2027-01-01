@@ -4,6 +4,7 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "plan_build.h"
+#include "sdkconfig.h"
 #include "segap/board.h"
 #include "text.h"
 
@@ -194,6 +195,9 @@ const cfg_ability_t *core_plan_able(void) {
     able.isolate = a.isolate;
     able.radio_nets = a.radio_nets ? a.radio_nets : 1;
     able.usb_main = b->usb_main;
+#ifndef CONFIG_ML_SUBNET_ROUTER
+    able.no_routes = true;
+#endif
     able.pin = pin_problem;
     able.eth.sclk = b->eth_spi.sclk;
     able.eth.mosi = b->eth_spi.mosi;

@@ -268,7 +268,7 @@ static void test_commands(void) {
     SAYS(core_cmd_settings, "settings keep", "Kept"); SAYS(core_cmd_settings, "settings undo", "Nothing is on trial"); assert(undone == 1);
     SAYS(core_cmd_card, "card list", "a.log"); SAYS(core_cmd_card, "card list x", "can't be read"); SAYS(core_cmd_card, "card eject", "ESP_FAIL"); SAYS(core_cmd_card, "card mount", "Looking");
     SAYS(core_cmd_ports, "ports look", "Looking"); assert(looks == 2);
-    SAYS(core_cmd_pins, "pins", "GPIO32 GPS\n"); SAYS(core_cmd_pins, "pins", "GPIO4  free\n"); SAYS(core_cmd_gps, "gps", "off");
+    SAYS(core_cmd_pins, "pins", "GPIO32 GPS\n"); SAYS(core_cmd_pins, "pins", "GPIO4  free\n");
     free(out);
 }
 

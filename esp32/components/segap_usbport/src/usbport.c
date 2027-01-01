@@ -28,6 +28,7 @@ esp_err_t usbnet_start(segap_why_t *w) { return ESP_ERR_NOT_SUPPORTED; }
 void usbnet_run(void) { for (;;) vTaskDelay(portMAX_DELAY); }
 segap_usbport_state_t usbnet_state(segap_why_t *w) { return SEGAP_USBPORT_ERROR; }
 void usbnet_replan(void) { }
+void usbnet_flash(void) { }
 #endif
 
 static port_job_t wanted(const segap_plan_t *p) {
@@ -117,3 +118,9 @@ segap_usbport_state_t segap_usbport_state(segap_why_t *w) {
 }
 
 bool segap_usbport_takes_boards(void) { return boards; }
+
+void segap_usbport_flash(void) {
+    if (atomic_load(&job) == PORT_NETWORK) { usbnet_flash(); return; }      // the computer sees the cable pulled first
+    usbport_mark_flash();
+    segap_restart("the main USB port is wanted for flashing", 500);
+}

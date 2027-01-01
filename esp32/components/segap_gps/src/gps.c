@@ -345,7 +345,11 @@ cJSON *segap_gps_status(void) {
     if (!runs && r->find.state != FIND_OFF) find_error(r, error, sizeof error);
     else if (runs && !live && !strcmp(r->nmea.antenna, "open")) strcpy(error, "The receiver finds no antenna: plug it in");
     else if (runs && !live && !strcmp(r->nmea.antenna, "short")) strcpy(error, "The receiver's antenna has a short circuit: check its plug and cable");
-    else if (runs && !live) snprintf(error, sizeof error, "No position yet: %s. Give the antenna a free view of the sky; the first time can take some minutes", *g.why ? g.why : "nothing measured");
+    else if (runs && !live) {           // nothing is broken: no error, and so no warning
+        char hint[200];
+        snprintf(hint, sizeof hint, "No position yet: %s. Give the antenna a free view of the sky; the first time can take some minutes", *g.why ? g.why : "nothing measured");
+        cJSON_AddStringToObject(o, "hint", hint);
+    }
     if (*error) cJSON_AddStringToObject(o, "error", error);
     free(r);
     return o;
@@ -390,7 +394,7 @@ static double number_of(const cJSON *o, const char *key) {
 static void show(void) {
     segap_location_t l;
     cJSON *o = segap_gps_status();
-    const char *error = text_of(o, "error");
+    const char *error = *text_of(o, "error") ? text_of(o, "error") : text_of(o, "hint");
     printf("Receiver:   %s%s", text_of(o, "state"), cJSON_GetObjectItemCaseSensitive(o, "playing") ? ", playing recorded positions" : "");
     if (cJSON_GetObjectItemCaseSensitive(o, "rx")) printf(", GPIO%.0f, %.0f bit/s", number_of(o, "rx"), number_of(o, "baud"));
     if (cJSON_GetObjectItemCaseSensitive(o, "sats")) printf(", %.0f of %.0f satellites, HDOP %.1f", number_of(o, "sats"), number_of(o, "view"), number_of(o, "hdop"));

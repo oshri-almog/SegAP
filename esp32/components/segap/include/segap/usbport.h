@@ -11,6 +11,7 @@ typedef enum { SEGAP_USBPORT_CONSOLE, SEGAP_USBPORT_HELD, SEGAP_USBPORT_BOARDS, 
                SEGAP_USBPORT_ERROR } segap_usbport_state_t;
 segap_usbport_state_t segap_usbport_state(segap_why_t *why);            // HELD: set to boards, but a computer is plugged in [any]
 bool segap_usbport_takes_boards(void);      // segap_usb installs the library with both controllers then [any]
+void segap_usbport_flash(void);             // restarts; for that one start the port is the console, so that a flashing tool finds the device [any]
 #ifdef __cplusplus
 }
 #endif

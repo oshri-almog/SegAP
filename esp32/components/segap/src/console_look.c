@@ -223,24 +223,13 @@ void core_cmd_settings(int n, char **w) {
     for (size_t i = 0; i < sizeof steps / sizeof *steps; i++) if (open & steps[i].bit) printf("Waiting for %s.\n", steps[i].what);
 }
 
-// ---------------------------------------------------------------- pins, GPS, card
+// ---------------------------------------------------------------- pins, card
 
 void core_cmd_pins(int n, char **w) {
     for (int i = 0; i < PINS; i++) {
         const char *user = segap_pin_user(i);
         if (user || segap_pin_ok(i, false, NULL)) printf("GPIO%-2d %s\n", i, user ? user : "free");
     }
-}
-
-void segap_gps_command(int n, char **w) __attribute__((weak));     // segap_gps
-
-void core_cmd_gps(int n, char **w) {
-    if (segap_gps_command) { segap_gps_command(n, w); return; }
-    cJSON *s = segap_gps_status();
-    char *t = s ? cJSON_Print(s) : NULL;
-    printf("%s\n", t ? t : "No state.");
-    cJSON_free(t);
-    cJSON_Delete(s);
 }
 
 static void list_card(const char *dir) {

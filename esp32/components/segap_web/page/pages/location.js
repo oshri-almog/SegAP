@@ -14,7 +14,7 @@ pages.add({
     draws = s => {
       const p = s.location, g = s.gps || {};
       redraw(place, p, () => p ? item("good", p.lat.toFixed(5) + ", " + p.lon.toFixed(5), list("from " + (SOURCE[p.source] || p.source) + (p.source === "board" ? nameOf(p.serial) : ""), p.accM > 0 && "about " + Math.round(p.accM) + " m", p.source !== "fixed" && p.ageS >= 0 && duration(p.ageS) + " old"), el("a", { className: "button", target: "_blank", rel: "noreferrer", textContent: "Map", href: "https://www.openstreetmap.org/?mlat=" + p.lat + "&mlon=" + p.lon + "#map=16/" + p.lat + "/" + p.lon })) : empty("No position known."));
-      redraw(receiver, g, () => { const [kind, text] = STATE[word(g.state).replace("-", "")] || ["", g.state || "Switched off"]; return item(g.error ? "bad" : kind, text, list(g.error, g.rx >= 0 && "GPIO " + g.rx, g.baud > 0 && g.baud + " baud", (g.sats ?? g.satellites) >= 0 && count(g.sats ?? g.satellites, "satellite"))); });
+      redraw(receiver, g, () => { const [kind, text] = STATE[word(g.state).replace("-", "")] || ["", g.state || "Switched off"]; return item(g.error ? "bad" : kind, g.hint || text, list(g.error, g.rx >= 0 && "GPIO " + g.rx, g.baud > 0 && g.baud + " baud", (g.sats ?? g.satellites) >= 0 && count(g.sats ?? g.satellites, "satellite"))); });
       redraw(boards, (s.boards || []).map(b => [b.name, b.can, b.fw]), () => (s.boards || []).length ? s.boards.map(b => { const ok = b.can?.includes("position"); return item(ok ? "good" : "", b.name, ok ? "Gets the position" : "Needs HaLowRouter 1.11; on the server's map it stands at SegAP's position anyway", !ok && b.linkId && link("Update this board", "usb/" + b.linkId + "/manage")); }) : [empty("No HaLow board is plugged in.")]);
     };
     add(root, card("Position", place, form([
