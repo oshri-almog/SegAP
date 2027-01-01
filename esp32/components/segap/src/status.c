@@ -400,11 +400,12 @@ static void warn_drivers(cJSON *list) {
     segap_eth_state_t e = segap_eth_state(model, &why);
     if (e == SEGAP_ETH_NONE || e == SEGAP_ETH_SILENT) warn(list, "Ethernet module: %s", why.text[0] ? why.text : e == SEGAP_ETH_NONE ? "none was found: check its wires" : "it doesn't answer any more");
     cJSON *g = segap_gps_status();
-    const cJSON *t = cJSON_GetObjectItemCaseSensitive(g, "error");
-    if (cJSON_IsString(t) && *t->valuestring) warn(list, "GPS: %s", t->valuestring);
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(g, "error"), *state = cJSON_GetObjectItemCaseSensitive(g, "state");
+    bool off = cJSON_IsString(state) && !strcmp(state->valuestring, "off");      // for safe mode, or as the one that crashes: warn_safety()
+    if (cJSON_IsString(t) && *t->valuestring && !off) warn(list, "GPS: %s", t->valuestring);
     cJSON_Delete(g);
     segap_store_state(&s);
-    if (s.state != SEGAP_CARD_OFF && s.state != SEGAP_CARD_EJECTED && s.error[0]) warn(list, "SD card: %s", s.error);
+    if (s.state != SEGAP_CARD_EJECTED && s.error[0] && !(s.state == SEGAP_CARD_OFF && segap_safe_mode() != SEGAP_SAFE_NO)) warn(list, "SD card: %s", s.error);
 }
 
 static void warn_usb(cJSON *list) {
