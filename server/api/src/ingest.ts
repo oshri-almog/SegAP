@@ -3,7 +3,7 @@
  * hypertables, and nodes/links derived from the boards' raw /api/status and /api/clients.
  */
 import type { PhoneTelemetry, Rc32Telemetry, Tel } from "@segap/shared";
-import { exec, many, one, POINT_SQL, type Db, type Queryable } from "./db.js";
+import { exec, many, one, onePrepared, POINT_SQL, type Db, type Queryable } from "./db.js";
 import { endDevices, gpsPosition, halowRole, normMac, parseClients, parseStatus, unitDetails, unitLinks, type BoardStatus,
   type ClientsUnit } from "./halow.js";
 import { firstPhoneApproved, keepsRouteSql, mayIdentifySql, RECORD_REACH_SQL, REPORT_WINDOW_SQL, routeRefusedSql, samplePositionSql, sameUnit,
@@ -284,7 +284,7 @@ export class Ingestor {
     // and reach as every report that came first left them (withUnit). The first phone that reaches a unit is
     // approved for it (firstPhoneApproved). The HaLow MAC is filled in only by a phone that may set it
     // (mayIdentifySql).
-    const changed = await one<{ n: number }>(c, firstPhoneApproved(
+    const changed = await onePrepared<{ n: number }>(c, firstPhoneApproved(
       `UPDATE nodes n SET last_seen_at = greatest(n.last_seen_at, $2), fw = coalesce($3, n.fw),
               halow_mac = CASE WHEN ${mayIdentifySql("n", "$6::uuid")} THEN coalesce(n.halow_mac, $5) ELSE n.halow_mac END,
               factory_mac = CASE WHEN n.factory_mac IS NULL AND $14::text IS NOT NULL AND ${mayIdentifySql("n", "$6::uuid")}
@@ -346,7 +346,7 @@ export class Ingestor {
     else if (!(await this.mayAddSamples(c, id, deviceId))) return false;
     if (live && stale) {
       // still on this phone's USB, but not answering: keep the last status, no new readings
-      const took = await one<{ n: number }>(c, firstPhoneApproved(
+      const took = await onePrepared<{ n: number }>(c, firstPhoneApproved(
         `UPDATE nodes n SET via_device_id = $2, via_serial = $3, via_seen_at = now(), manageable = true
           WHERE n.id = $1 AND NOT ${routeRefusedSql("n", "$2::uuid")}`),
         [id, deviceId, r.serial ?? null]);
@@ -354,7 +354,7 @@ export class Ingestor {
     }
     if (stale) return true;
     if (live) {
-      const took = await one<{ n: number }>(c, firstPhoneApproved(
+      const took = await onePrepared<{ n: number }>(c, firstPhoneApproved(
         `UPDATE nodes n SET hostname = $2, board = coalesce($3, board), backend = coalesce($4, backend), fw = coalesce($5, fw),
                 halow_mode = coalesce($6, halow_mode), ${boardIdentitySet(17, 7, 9)}, ip = coalesce($8, ip),
                 via_device_id = $9, via_serial = $10, via_seen_at = now(), manageable = true, last_seen_at = greatest(last_seen_at, $11),
