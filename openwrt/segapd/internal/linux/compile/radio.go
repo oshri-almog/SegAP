@@ -88,16 +88,19 @@ func choose(c *config.Config, o Options) choice {
 			free = append(free, r)
 		}
 	}
-	// The same radio every time, whatever order the kernel found them in; one that knows fewer bands first, so that the
-	// other is left for the band only it has.
+	// The same radio every time, whatever order the kernel found them in; a weak one last; one that knows fewer bands first,
+	// so that the other is left for the band only it has.
 	sort.SliceStable(free, func(i, j int) bool {
+		if a, b := free[i].Weak != "", free[j].Weak != ""; a != b {
+			return b
+		}
 		if a, b := bandsOf(free[i]), bandsOf(free[j]); a != b {
 			return a < b
 		}
 		return macOf(free[i]) < macOf(free[j])
 	})
 	if len(open) == 2 {
-		best := -1 // how many of the pair stay as they run
+		best := -1 // how many of the pair aren't weak, then how many stay as they run
 		for _, a := range free {
 			for _, b := range free {
 				if macOf(a) == macOf(b) || len(a.Bands["2g"]) == 0 || len(b.Bands["5g"]) == 0 {
@@ -109,6 +112,11 @@ func choose(c *config.Config, o Options) choice {
 				}
 				if o.runs(b, "5g") {
 					stay++
+				}
+				for _, r := range []platform.Radio{a, b} {
+					if r.Weak == "" {
+						stay += 3
+					}
 				}
 				if stay > best {
 					ch.radio["2g"], ch.radio["5g"], best = a, b, stay
@@ -150,11 +158,12 @@ func (o Options) runs(r platform.Radio, band string) bool {
 	return o.Running[band] != "" && o.Running[band] == macOf(r)
 }
 
-// pick is the radio of free for band: the one that runs it, else the first that can.
+// pick is the radio of free for band: the one that runs it, else the first that can. A weak one that runs gives way to a
+// better one: that costs one restart, when the better one is plugged in.
 func (o Options) pick(free []platform.Radio, band string) (platform.Radio, bool) {
 	best := -1
 	for i, r := range free {
-		if len(r.Bands[band]) > 0 && (best < 0 || o.runs(r, band)) {
+		if len(r.Bands[band]) > 0 && (best < 0 || o.runs(r, band) && (r.Weak == "" || free[best].Weak != "")) {
 			best = i
 		}
 	}

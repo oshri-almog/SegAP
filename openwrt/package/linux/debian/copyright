@@ -6,3 +6,42 @@ Files: *
 Copyright: the SegAP authors
 License: see the source
  The terms are those of the source, https://github.com/oshri-almog/SegAP.
+
+Files: usr/lib/segap/rtw88-usb/6.* usr/lib/segap/rtw88-usb/patches/*
+Copyright: 2018-2019 Realtek Corporation, and the authors of the Linux kernel
+ 2026 the SegAP authors (the patches)
+License: GPL-2 or BSD-3-clause
+Comment: Files of the Linux kernel, unchanged, from
+ https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git (the folders'
+ names are the versions), and patches for them. segap-rtw88-usb builds a kernel
+ module from them when the user asks for it.
+
+License: GPL-2
+ On Debian systems the text of the GNU General Public License, version 2, is in
+ /usr/share/common-licenses/GPL-2.
+
+License: BSD-3-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ .
+ 1. Redistributions of source code must retain the above copyright notice, this
+ list of conditions and the following disclaimer.
+ .
+ 2. Redistributions in binary form must reproduce the above copyright notice,
+ this list of conditions and the following disclaimer in the documentation
+ and/or other materials provided with the distribution.
+ .
+ 3. Neither the name of the copyright holder nor the names of its contributors
+ may be used to endorse or promote products derived from this software without
+ specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

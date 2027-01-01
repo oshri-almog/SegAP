@@ -26,10 +26,9 @@ A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade
 |---|---|
 | `files/` | The tree as it is installed. Files in `usr/sbin` and directly in `usr/lib/segap` get mode 0755, all others 0644 |
 | `root/files/` | The same for the Linux account and the root helper. Any folder `<part>/files` here is taken along; two parts can't have the same file |
-| `heat/`, `rtw88-sdio/`, `usbport/` | More such parts, each with its README: heat protection, the repaired driver for a built-in Wi-Fi chip, the board's own USB port |
+| `heat/`, `rtw88-sdio/`, `rtw88-usb/`, `usbport/` | More such parts, each with its README: heat protection, the repaired drivers for a built-in Wi-Fi chip and for USB adapters, the board's own USB port |
 | `debian/` | `control.in`, `copyright` and the scripts that dpkg runs |
 | `install.sh` | The installer for `sudo sh` |
-| `rtw88/` | Kernel fixes for a USB Wi-Fi driver. Not in the package |
 | `../../segapd/build-pi.sh` | Builds it |
 | `../../segapd/internal/linux/debup` | The upgrade: `debup.go` in segapd, `run.sh` in a unit of its own |
 | `../../test/linux/package` | The tests |
@@ -46,7 +45,8 @@ A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade
 | `segap-upgrade.service` | Runs an upgrade, and ends one that a power cut interrupted |
 | `segap-heat.service` | Slows a hot processor down where nothing else does. Elsewhere it ends at once |
 | `segap-usbport.service`, `segap-usbport-*.service` | Console and network on the board's own USB port, if it has one that can be a device |
-| `/usr/sbin/segap-rtw88-sdio`, `segap-rtw88-sdio.service` | Repairs a faulty Wi-Fi driver, only when the user runs it. Enabled by itself, not by the package |
+| `/usr/sbin/segap-rtw88-sdio`, `/usr/sbin/segap-rtw88-usb`, and a `.service` of the same name for each | Repair a faulty Wi-Fi driver, only when the user runs them. Enabled by themselves, not by the package |
+| `/usr/lib/segap/rtw88-usb` | The source for the second one: files of the Linux kernel (GPL-2.0 or BSD) and the repair |
 | `/usr/lib/segap/ap-check` | No access point starts without SegAP's firewall tables |
 | `/usr/lib/segap/ap-off`, `udhcpc.sh`, `account.sh` | The units' stop without segapd; DHCP on a link to a HaLow board; the account |
 | `/usr/lib/segap/usbport-free` | May SegAP have the USB port? |
@@ -92,8 +92,13 @@ It may be the only way to the board, or belong to somebody else:
 `segap-heat.service` is enabled on every board and steps aside by itself. If a service called `heat-guard` runs, that one
 keeps the job: two programs that set the same speed limit would each take the other's for the user's.
 
-`postinst` names a faulty driver of the built-in Wi-Fi and the command that repairs it. It never fetches or builds anything.
-A removal takes a repaired driver away; an upgrade keeps it.
+`postinst` names a faulty driver of the built-in Wi-Fi or of a USB adapter, and the command that repairs it. It never fetches or
+builds anything. A removal takes a repaired driver away; an upgrade keeps it.
+
+## The log
+
+SegAP writes to the journal. Where that is only in memory, as on Raspberry Pi OS, segapd also keeps a copy in `/var/lib/segap/segapd.log`
+(root only, at most 256 KB with the older file, without passwords). Its web page shows it as "Before the last restart"; `segapd ctl logs_before` prints it.
 
 ## An upgrade
 

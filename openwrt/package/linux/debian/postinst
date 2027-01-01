@@ -114,10 +114,12 @@ port() {
 }
 port
 
-# A Wi-Fi driver with a known fault is only named. The repair downloads and builds something: that is the user's decision.
-if [ "$(/usr/sbin/segap-rtw88-sdio status --short 2>/dev/null)" = faulty ]; then
-	/usr/sbin/segap-rtw88-sdio status || :
-fi
+# A Wi-Fi driver with a known fault is only named. The repair builds something: that is the user's decision.
+for driver in segap-rtw88-sdio segap-rtw88-usb; do
+	if [ "$(/usr/sbin/$driver status --short 2>/dev/null)" = faulty ]; then
+		/usr/sbin/$driver status || :
+	fi
+done
 
 was=
 [ ! -f "$WAS" ] || was=$(cat "$WAS")

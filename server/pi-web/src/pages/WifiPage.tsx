@@ -31,8 +31,8 @@ export default function WifiPage() {
   const bands = effectiveBands(d.config) as Band[];
   const platform = d.platform;
   const radios = radiosIn(info, platform.country);
-  const channels = Object.fromEntries(bands.map((b) => [b, radioFor(b, radios, platform)?.bands[b] ?? []]));
-  const limit = Math.min(...bands.flatMap((b) => radioFor(b, radios, platform)?.clientLimit || []));
+  const channels = Object.fromEntries(bands.map((b) => [b, radioFor(b, radios, platform, bands)?.bands[b] ?? []]));
+  const limit = Math.min(...bands.flatMap((b) => radioFor(b, radios, platform, bands)?.clientLimit || []));
   const down = (status?.radios ?? []).filter((r) => !r.up);
   return (
     <>
@@ -59,7 +59,7 @@ export default function WifiPage() {
             bothBands={bothBands(radios)}
             ownPage
             channels={channels}
-            widths={widthsFor(radios, platform)}
+            widths={widthsFor(radios, platform, bands)}
           />
           {Number.isFinite(limit) && limit < profile.maxClients && (
             <Text size="sm" c="orange">

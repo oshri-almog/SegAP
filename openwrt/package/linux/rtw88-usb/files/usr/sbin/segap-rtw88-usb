@@ -1,0 +1,569 @@
+#!/bin/sh
+# A repaired driver for USB Wi-Fi adapters of Realtek's rtw88 family (RTL8812CU, RTL8822CU, RTL8812BU, RTL8821CU and others).
+# The kernel's own rtw88_usb never sends a receive request again that ended with a USB error. After four of them the
+# adapter hears nobody until its driver is loaded again. README.md has the details.
+#
+#   segap-rtw88-usb status [--short]     is this kernel's driver good?
+#   segap-rtw88-usb install [--yes]
+#   segap-rtw88-usb remove
+#
+# For the system: boot (at every start), kernel-changed VERSION (after a kernel update or removal).
+set -u
+umask 022
+export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ME=segap-rtw88-usb
+LIB=/usr/lib/segap/rtw88-usb
+LOOK=/usr/lib/segap/rtw88-sdio/module.pl # looks into a module; shared with segap-rtw88-sdio
+HOOK=/usr/lib/segap/rtw88-kernel-hook
+STORE=/var/lib/segap-rtw88-usb # what was built, from what, the last build's log
+SYS=${SEGAP_SYS:-/sys} # another one only in tests
+KV=$(uname -r)
+MODULES=/lib/modules/$KV
+OURS=$MODULES/updates/segap/rtw88_usb.ko
+READY=$STORE/ready-$KV.ko # built and checked, but not yet tried
+NEED_MEMORY=250 NEED_ROOM=60 # MB for a build
+
+say() { echo "$*"; }
+die() { echo "$*" >&2; exit 1; }
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# ---- What is on this board
+
+original() { find "$MODULES/kernel" -name 'rtw88_usb.ko*' 2>/dev/null | head -n 1; }
+core() { find "$MODULES/kernel" -name 'rtw88_core.ko*' 2>/dev/null | head -n 1; }
+
+# The interfaces of the adapters that run with this driver, as folders in /sys, and the drivers of their chips (rtw88_8822cu).
+interfaces() {
+	for i in "$SYS"/bus/usb/drivers/rtw88_*/*:*; do [ ! -e "$i" ] || echo "$i"; done
+}
+chips() { interfaces | sed 's|.*/\(rtw88_[^/]*\)/[^/]*$|\1|' | sort -u; }
+
+# Was the loaded module built outside of the kernel? Ours is.
+loaded() { [ -d "$SYS/module/rtw88_usb" ]; }
+loaded_is_foreign() {
+	taint=
+	read -r taint 2>/dev/null <"$SYS/module/rtw88_usb/taint"
+	case $taint in *O*) return 0 ;; esac
+	return 1
+}
+
+# verdict FILE: does this rtw88_usb have the fault? A repaired one calls something more, to send the request again.
+verdict() {
+	calls=$(perl $LOOK calls "$1" rtw_usb_read_port_complete 2>/dev/null | tr '\n' ' ')
+	[ -n "$calls" ] || { echo unknown; return; }
+	grep -Fxq "${calls% }" $LIB/calls
+	case $? in 0) echo faulty ;; 1) echo different ;; *) echo unknown ;; esac
+}
+
+# STATE and WHY. The states are the words of "status --short".
+examine() {
+	ORIGINAL=$(original)
+	CHIPS=$(chips)
+	names=$(echo "$CHIPS" | sed 's/^rtw88_/RTL/' | tr 'a-z\n' 'A-Z ' | sed 's/ $//; s/ / and /g')
+	what="The USB Wi-Fi adapter ($names)"
+	[ -n "$CHIPS" ] || what="A USB Wi-Fi adapter of the rtw88 family"
+	if [ -z "$CHIPS" ] && [ ! -e $STORE/wanted ]; then
+		STATE=not-affected WHY="No USB Wi-Fi adapter that runs with the driver rtw88_usb is plugged in."
+	elif [ -z "$ORIGINAL" ]; then
+		STATE=unknown WHY="This kernel ($KV) has no rtw88_usb module to look at."
+	else
+		fault="it hears nobody any more after four USB errors, until its driver is loaded again"
+		case $(verdict "$ORIGINAL") in
+		faulty)
+			if [ -e "$OURS" ]; then
+				if ! loaded; then
+					STATE=repaired WHY="SegAP's repaired driver for USB Wi-Fi adapters (rtw88_usb) is installed. No such adapter is plugged in."
+				elif loaded_is_foreign; then
+					STATE=repaired WHY="$what runs with SegAP's repaired driver."
+				else
+					STATE=restart-needed WHY="The repaired driver is installed, but the kernel's own still runs."
+				fi
+			elif [ -e "$READY" ]; then
+				STATE=restart-needed WHY="The repaired driver is built. It is loaded at the next start, because the adapter was in use."
+			elif [ -e $STORE/wanted ]; then
+				STATE=faulty WHY="$what has this kernel's own driver: $fault."
+				[ -s $STORE/failed ] || STATE=restart-needed WHY="The kernel was updated. The repaired driver for USB Wi-Fi adapters is built again at the next start."
+			elif loaded_is_foreign; then
+				STATE=unknown WHY="The driver in use for the USB Wi-Fi adapter isn't this kernel's and isn't SegAP's."
+				[ ! -e /run/$ME.removed ] || STATE=restart-needed WHY="SegAP's repaired driver is removed, but it still runs until the restart."
+			else
+				STATE=faulty WHY="$what works, but with this kernel's driver $fault."
+			fi
+			;;
+		different)
+			STATE=good WHY="This kernel's driver for USB Wi-Fi adapters treats USB errors in another way than the one with the known fault. It probably has a repair of its own."
+			;;
+		*) STATE=unknown WHY="Can't tell whether this kernel's driver for USB Wi-Fi adapters has the fault." ;;
+		esac
+	fi
+}
+
+# A kernel that takes only signed modules (as with Secure Boot) refuses one that was built here.
+signed_only() {
+	signed=
+	read -r signed 2>/dev/null <"$SYS/module/module/parameters/sig_enforce"
+	[ "$signed" = Y ] || grep -Eq '\[(integrity|confidentiality)\]' "$SYS/kernel/security/lockdown" 2>/dev/null
+}
+
+# ---- The source
+
+# find_source: the line of the list for this kernel. FROM UNTIL FOLDERS PATCHES TRIED; WHY_NOT if there is none.
+find_source() {
+	WHY_NOT="There is no repaired driver for kernel $KV yet."
+	series=$(echo "$KV" | sed -n 's/^\([0-9]*\.[0-9]*\)\..*/\1/p')
+	sub=$(echo "$KV" | sed -n 's/^[0-9]*\.[0-9]*\.\([0-9]*\).*/\1/p')
+	FOLDERS='' oldest=''
+	[ -n "$sub" ] || return 1
+	while read -r s from until tried folders patches; do
+		[ "$s" = "$series" ] || continue
+		if [ "$sub" -ge "$from" ]; then
+			UNTIL=$until TRIED=$tried FOLDERS=$folders PATCHES=$patches
+		fi
+		oldest=${oldest:-$from}
+	done <$LIB/sources
+	if [ -n "$FOLDERS" ]; then
+		if signed_only; then
+			WHY_NOT="This kernel takes only signed modules (Secure Boot is on), so it would refuse a driver that was built here."
+			return 1
+		fi
+		# Without these marks nothing shows whether a module fits, and a wrong one would write to wrong places in the memory.
+		[ -n "${ORIGINAL:-}" ] && [ -z "$(symbols "$ORIGINAL")" ] || return 0
+		WHY_NOT="There is no repaired driver for this kernel ($KV): it has no version marks for its modules (CONFIG_MODVERSIONS), so it can't be checked whether one fits."
+		return 1
+	fi
+	[ -z "$oldest" ] || WHY_NOT="This kernel ($KV) is too old for the repaired driver, which needs $series.$oldest or newer. Update it, then restart:
+  sudo apt update && sudo apt full-upgrade
+  sudo reboot"
+	return 1
+}
+
+# What the driver is built from.
+# shellcheck disable=SC2086
+source_id() { (cd $LIB && for f in $(echo "$FOLDERS" | tr + ' '); do cat "$f"/*; done; cd patches && cat $PATCHES) | sha256sum | cut -d' ' -f1; }
+newest() { find_source && [ "$(cat $STORE/built-from 2>/dev/null)" = "$(source_id)" ]; }
+
+# ---- Building
+
+# What has to be installed before anything can be built: the packages in $need. The headers' package brings the compiler.
+# As a "metapackage" it also brings the headers of the next kernel together with that kernel.
+missing() {
+	need='' behind=''
+	command -v make >/dev/null || need="$need make"
+	command -v patch >/dev/null || need="$need patch"
+	command -v strip >/dev/null || need="$need binutils"
+	[ ! -e "$MODULES/build/Makefile" ] || [ ! -e "$MODULES/build/Module.symvers" ] || return 0
+	case $KV in
+	*+rpt-*) meta=linux-headers-${KV##*+rpt-} ;;
+	*+deb*-*) meta=linux-headers-${KV#*+deb*-} ;;
+	*) meta= ;;
+	esac
+	if [ -n "$meta" ]; then
+		offer=$(apt-cache show --no-all-versions "$meta" 2>/dev/null | sed -n 's/^Depends: //p')
+		case "$offer " in
+		*"linux-headers-$KV "*) need="$need $meta"; return 0 ;;
+		*linux-headers-*) behind=1 ;;
+		esac
+	fi
+	need="$need linux-headers-$KV"
+}
+how_to_get() {
+	if [ -n "$behind" ]; then
+		echo "This kernel ($KV) isn't the newest one. Update it first, then restart and run this command again:
+  sudo apt update && sudo apt full-upgrade
+  sudo reboot"
+	else
+		echo "These packages are needed. Install them, then run: sudo $ME install
+  sudo apt update && sudo apt install --no-install-recommends$need"
+	fi
+}
+
+# room: is there enough memory and disk? A build that pushes SegAP out of the memory would be worse than the fault.
+room() {
+	free=$(awk '/^(MemAvailable|SwapFree):/ { n += $2 } END { print int(n / 1024) }' /proc/meminfo)
+	[ "$free" -ge $NEED_MEMORY ] || { echo "The build needs about $NEED_MEMORY MB of memory, and only $free MB are free."; return 1; }
+	mkdir -p $STORE
+	free=$(df -Pm $STORE | awk 'END { print $4 }')
+	[ "$free" -ge $NEED_ROOM ] || { echo "The build needs $NEED_ROOM MB on the disk, and only $free MB are free."; return 1; }
+}
+
+# quietly COMMAND...: one job, after everything else, and the first one to go if the memory runs out
+quietly() { nice -n 19 choom -n 1000 -- "$@"; }
+# Without debug information, which would take more memory than the code itself; so also without type information (BTF).
+kbuild() { quietly make -C "$MODULES/build" M="$1" KCFLAGS=-g0 CONFIG_DEBUG_INFO_BTF_MODULES= -j1 "$2"; }
+
+# symbols FILE: the version marks (CRCs) of what a module takes from the kernel and from other modules, sorted. A mark
+# is made from the declarations, down to the last member of each structure.
+symbols() { modprobe --dump-modversions "$1" 2>/dev/null | awk '{ print $2, $1 }' | sort; }
+
+# Builds the module for the running kernel and checks it. The log says what was wrong.
+build() {
+	dir=$STORE/build
+	rm -rf "$dir"
+	mkdir -p "$dir/kernel" "$dir/repaired"
+	{
+		echo "== $(date) kernel $KV, source $FOLDERS, $PATCHES"
+		(cd $LIB && sha256sum --quiet -c SHA256SUMS) || { echo "SegAP's files of the source are damaged. Install SegAP's package again."; return 1; }
+		for f in $(echo "$FOLDERS" | tr + ' '); do cp $LIB/"$f"/* "$dir/kernel/"; done
+		cp "$dir/kernel"/* "$dir/repaired/"
+		for p in $PATCHES; do
+			patch -d "$dir/repaired" -p6 --batch --forward --fuzz=0 --no-backup-if-mismatch <$LIB/patches/"$p" || return 1
+		done
+
+		# The module shares structures with the kernel's own rtw88_core. So the declarations here must be the ones the kernel
+		# was built with: rx.c, compiled with them, must get the same marks as in the kernel.
+		symbols "$ORIGINAL" >"$dir/marks.kernel"
+		echo "obj-m := rtw88_usb.o rx.o
+rtw88_usb-y := usb.o" >"$dir/kernel/Makefile"
+		kbuild "$dir/kernel" rx.o || return 1
+		sed -n 's/^#SYMVER \([^ ]*\) \(0x[0-9a-f]*\)$/\1 \2/p' "$dir/kernel/.rx.o.cmd" | sort >"$dir/marks.rx"
+		join "$dir/marks.rx" "$dir/marks.kernel" >"$dir/marks.both"
+		cat "$dir/marks.both"
+		if [ ! -s "$dir/marks.both" ] || awk '$2 != $3 { n = 1 } END { exit !n }' "$dir/marks.both"; then
+			echo "This kernel's rtw88 driver has other structures than the source here."
+			return 1
+		fi
+		if [ "$sub" -gt "$UNTIL" ]; then
+			# Newer than what was known when this was made: only if it is still the same code. It may have the repair meanwhile.
+			kbuild "$dir/kernel" rtw88_usb.o || return 1
+			if [ "$(perl $LOOK code "$ORIGINAL" | sha256sum)" != "$(perl $LOOK code "$dir/kernel/rtw88_usb.o" | sha256sum)" ]; then
+				echo "changed: this kernel's rtw88_usb isn't the same any more as the one of $series.$UNTIL"
+				return 1
+			fi
+		fi
+
+		echo "obj-m := rtw88_usb.o
+rtw88_usb-y := usb.o" >"$dir/repaired/Makefile"
+		built=$dir/repaired/rtw88_usb.ko
+		kbuild "$dir/repaired" modules || return 1
+		strip --strip-debug "$built" || return 1
+		[ "$(verdict "$built")" = different ] || { echo "The new module has the fault, too."; return 1; }
+		[ "$(modinfo -F vermagic "$built")" = "$(modinfo -F vermagic "$ORIGINAL")" ] || { echo "It is for another kernel."; return 1; }
+		# What both use must be the same, or the headers are from another build than the kernel.
+		symbols "$built" | join - "$dir/marks.kernel" | awk '$2 != $3 { print $1 " is another one in this kernel"; n = 1 } END { exit n }' || return 1
+		# And the drivers of the chips must find in it what they need.
+		awk '$3 ~ /rtw88_usb$/ { print $2, $1 }' "$dir/repaired/Module.symvers" | sort >"$dir/marks.offered"
+		for chip in "${ORIGINAL%/*}"/rtw88_8*u.ko*; do
+			symbols "$chip" | join - "$dir/marks.offered" >"$dir/marks.chip"
+			if [ ! -s "$dir/marks.chip" ] || ! awk '$2 != $3 { n = 1 } END { exit n }' "$dir/marks.chip"; then
+				echo "${chip##*/} doesn't fit to it."
+				return 1
+			fi
+		done
+		cp "$built" "$READY.new" && sync "$READY.new" && mv "$READY.new" "$READY" || return 1
+		source_id >$STORE/built-from
+		echo "built: $(sha "$READY")"
+	} >>$STORE/build.log 2>&1
+}
+try_build() {
+	: >$STORE/build.log
+	build
+	rc=$?
+	rm -rf "$STORE/build"
+	return $rc
+}
+why_not_built() {
+	if grep -q '^changed: ' $STORE/build.log; then
+		echo "This kernel's driver has changed since this program was made. Perhaps it has the repair already. The kernel's own driver stays."
+	else
+		echo "It couldn't be built for this kernel. The driver that was there stays. What went wrong: $STORE/build.log"
+	fi
+}
+
+# What our module belongs to: the kernel's own modules next to it. A kernel update can change them and keep the version.
+fingerprint() { echo "$KV $(sha "$ORIGINAL") $(sha "$(core)") $(sha "$OURS")"; }
+fits() { [ -e "$OURS" ] && [ "$(cat $STORE/built 2>/dev/null)" = "$(fingerprint)" ]; }
+
+# drop VERSION: takes our module away from a kernel; the kernel's own is the only one again
+drop() {
+	m=/lib/modules/$1
+	[ -e "$m/updates/segap/rtw88_usb.ko" ] || return 0
+	rm -f "$m/updates/segap/rtw88_usb.ko" "$m/updates/segap/rtw88_usb.ko.new"
+	rmdir "$m/updates/segap" "$m/updates" 2>/dev/null
+	if [ -d "$m/kernel" ]; then
+		depmod -a "$1"
+	else
+		rmdir "$m" 2>/dev/null # the kernel is gone, this folder was all that was left
+	fi
+	return 0
+}
+
+# ---- Loading
+
+# Is an adapter in use? One that is only switched on, as NetworkManager does it, has no carrier.
+busy() {
+	for i in $(interfaces); do
+		for p in "$i"/ieee80211/phy*; do
+			for n in "$SYS"/class/net/*; do
+				[ "$(cat "$n/phy80211/name" 2>/dev/null)" = "${p##*/}" ] || continue
+				carrier=
+				read -r carrier 2>/dev/null <"$n/carrier"
+				[ "$carrier" != 1 ] || return 0
+			done
+		done
+	done
+	return 1
+}
+# radios_up NUMBER: so many adapters have their network interface again
+radios_up() {
+	n=0
+	while [ $n -lt 20 ]; do
+		up=0
+		for i in "$SYS"/bus/usb/drivers/rtw88_*/*:*/net/*; do [ ! -e "$i" ] || up=$((up + 1)); done
+		[ $up -lt "$1" ] || return 0
+		sleep 1
+		n=$((n + 1))
+	done
+	return 1
+}
+# reload [FILE]: loads the drivers of the adapters again, with this module or with the one that modprobe finds
+reload() {
+	had=$(interfaces | wc -l)
+	unload || { load_chips; return 1; }
+	if [ -n "${1:-}" ]; then
+		for d in $(modinfo -F depends "$1" | tr , ' '); do modprobe "$d" || { load_chips; return 1; }; done
+		# An adapter that came just now may have brought the kernel's own.
+		insmod "$1" || { loaded && unload && insmod "$1"; } || { load_chips; return 1; }
+	fi
+	load_chips && radios_up "$had"
+}
+unload() {
+	CHIPS=$({ echo "$CHIPS"; chips; } | sort -u)
+	for d in "$SYS"/module/rtw88_usb/holders/*; do
+		[ ! -e "$d" ] || timeout 60 modprobe -r "${d##*/}" || return 1
+	done
+	! loaded || timeout 60 rmmod rtw88_usb
+}
+load_chips() {
+	rc=0
+	for d in $CHIPS; do modprobe "$d" || rc=1; done
+	return $rc
+}
+
+# take_over: loads the new module, and only if the adapters come back with it, it becomes the one that every start
+# loads. A module that crashes the board is so not there at the start after that.
+# 0: it runs, 1: it doesn't work and is gone again, 2: at the next restart.
+take_over() {
+	! busy || return 2
+	echo "$KV" >$STORE/trying
+	sync $STORE/trying $STORE
+	if reload "$READY" && loaded_is_foreign; then
+		mkdir -p "${OURS%/*}" && cp "$READY" "$OURS.new" && sync "$OURS.new" && mv "$OURS.new" "$OURS" && depmod -a "$KV"
+		found=$(modinfo -k "$KV" -F filename rtw88_usb)
+		if [ "$(readlink -f "$found")" = "$(readlink -f "$OURS")" ]; then
+			fingerprint >$STORE/built
+			rm -f "$READY" $STORE/trying
+			return 0
+		fi
+		echo "modprobe would load $found instead" >>$STORE/build.log
+	fi
+	drop "$KV"
+	rm -f "$READY"
+	reload
+	rm -f $STORE/trying
+	return 1
+}
+
+restart_hint() {
+	say "The USB Wi-Fi adapter is in use. The change takes effect at the next restart: sudo reboot"
+}
+
+# ---- The commands
+
+status() {
+	examine
+	if [ "${1:-}" = --short ]; then
+		say $STATE
+	else
+		say "$WHY"
+		case $STATE in
+		faulty) if find_source; then say "Repair it with: sudo $ME install"; else say "$WHY_NOT"; fi ;;
+		repaired) ! find_source || newest || say "This version of SegAP has a newer source for it. To use that: sudo $ME install" ;;
+		restart-needed) say "Restart: sudo reboot" ;;
+		esac
+		[ ! -s $STORE/failed ] || cat $STORE/failed
+	fi
+	case $STATE in good | repaired | not-affected) return 0 ;; esac
+	return 1
+}
+
+install() {
+	yes=
+	case "$*" in '') ;; --yes) yes=1 ;; *) usage ;; esac
+	need_root install
+	examine
+	case $STATE in
+	not-affected) say "$WHY Plug it in first. Nothing was changed."; return 0 ;;
+	good) say "$WHY Nothing to do."; return 0 ;;
+	unknown) die "$WHY Nothing was changed." ;;
+	restart-needed) [ ! -e /run/$ME.removed ] || die "$WHY Restart first: sudo reboot. Then run this command again." ;;
+	esac
+	find_source || die "$WHY_NOT Nothing was changed."
+	[ $STATE = repaired ] && fits && newest && { say "$WHY Nothing to do."; return 0; }
+	if [ ! -e "$READY" ] || ! newest; then
+		missing
+		[ -z "$need$behind" ] || die "$(how_to_get)"
+		why=$(room) || { rmdir $STORE 2>/dev/null; die "$why Nothing was changed."; }
+		[ $STATE = repaired ] || say "$WHY"
+		say "A repaired driver is built on this device now, from the kernel's original source with SegAP's repair. It takes a few minutes. SegAP goes on meanwhile."
+		if [ "$TRIED" = no ]; then
+			say "With this kernel ($series) the repair is built and checked, but nobody has tried it on a real adapter yet. If the adapter"
+			say "doesn't come back with it, the kernel's own driver is loaded again."
+			if [ -z "$yes" ]; then
+				[ -t 0 ] || { rmdir $STORE 2>/dev/null; die "Nothing was changed. To agree: sudo $ME install --yes"; }
+				printf 'Go on? [y/N] '
+				read -r a || a=
+				case $a in [yY] | [yY][eE][sS]) ;; *) rmdir $STORE 2>/dev/null; say "Nothing was changed."; return 1 ;; esac
+			fi
+		fi
+		say "Building ..."
+		try_build || die "$(why_not_built)"
+	fi
+	rm -f $STORE/failed $STORE/given-up $STORE/building
+	: >$STORE/wanted
+	hooks
+	systemctl enable -q $ME.service 2>/dev/null
+	take_over
+	case $? in
+	0) say "Done. The USB Wi-Fi adapter runs with the repaired driver. After a kernel update it is built again at the next start." ;;
+	2) restart_hint ;;
+	*) forget_all; die "The adapter didn't come back with the repaired driver. The kernel's own is loaded again. The last messages: sudo dmesg | tail" ;;
+	esac
+}
+
+# Debian runs what is in these folders after a kernel was installed or removed. Only where our module is, so not in the package.
+hooks() {
+	for d in /etc/kernel/postinst.d /etc/kernel/postrm.d; do
+		mkdir -p $d && ln -sfn $HOOK $d/$ME
+	done
+}
+
+forget_all() {
+	for m in /lib/modules/*/updates/segap/rtw88_usb.ko; do
+		[ -e "$m" ] || continue
+		m=${m%/updates/segap/rtw88_usb.ko}
+		drop "${m##*/}"
+	done
+	systemctl disable -q $ME.service 2>/dev/null
+	rm -f /etc/kernel/postinst.d/$ME /etc/kernel/postrm.d/$ME
+	rm -rf $STORE
+}
+
+remove() {
+	[ $# = 0 ] || usage
+	need_root remove
+	if [ ! -e $STORE ] && [ ! -e "$OURS" ]; then
+		say "SegAP's repaired driver for USB Wi-Fi adapters isn't installed. Nothing to do."
+		return 0
+	fi
+	foreign=
+	[ -e "$OURS" ] && loaded_is_foreign && foreign=1 && : >/run/$ME.removed
+	CHIPS=$(chips)
+	forget_all
+	systemctl stop $ME.service 2>/dev/null # else it stays "active" until the restart, also without its file
+	say "SegAP's repaired driver is removed."
+	[ -n "$foreign" ] || return 0
+	if busy; then
+		restart_hint
+	elif reload; then
+		rm -f /run/$ME.removed
+		[ -z "$CHIPS" ] || say "The USB Wi-Fi adapter runs with the kernel's own driver again."
+	else
+		say "Restart to load the kernel's own driver: sudo reboot"
+	fi
+}
+
+# At every start, before SegAP: builds the module again after a kernel update, and checks that the one there still belongs
+# to this kernel. Whatever goes wrong, the kernel's own driver stays. It never downloads anything.
+boot() {
+	[ -e $STORE/wanted ] || return 0
+	need_root boot
+	ORIGINAL=$(original)
+	# For this kernel and this SegAP it didn't work before: not once more at every start.
+	this="$KV $(sha "$ORIGINAL") $(sha $LIB/SHA256SUMS)"
+	if [ -e $STORE/trying ]; then
+		rm -f $STORE/trying "$READY"
+		drop "$KV"
+		given_up "The device stopped or restarted while the repaired driver was loaded for the first time. The kernel's own is in use. To try it again: sudo $ME install"
+	fi
+	hooks
+	udevadm settle --timeout=20 2>/dev/null # the adapters that are plugged in
+	examine
+	if [ -e "$OURS" ] && ! fits; then
+		say "The repaired driver isn't the one that was built for this kernel's modules: away with it."
+		drop "$KV"
+		! loaded_is_foreign || busy || reload
+		examine
+	fi
+	for f in "$STORE"/ready-*.ko; do [ "$f" = "$READY" ] || rm -f "$f"; done
+	for m in /lib/modules/*/updates/segap/rtw88_usb.ko; do # left over from kernels that are gone
+		m=${m%/updates/segap/rtw88_usb.ko}
+		[ ! -e "$m/updates/segap/rtw88_usb.ko" ] || [ -d "$m/kernel" ] || drop "${m##*/}"
+	done
+	case $STATE in
+	repaired | good | not-affected) rm -f $STORE/failed $STORE/given-up; say "$WHY"; return 0 ;;
+	unknown) failed "$WHY The kernel's own is in use." ;;
+	esac
+	if [ ! -e "$READY" ] && [ ! -e "$OURS" ]; then
+		[ ! -s $STORE/failed ] || [ "$(cat $STORE/given-up 2>/dev/null)" != "$this" ] || { cat $STORE/failed >&2; exit 1; }
+		find_source || failed "$WHY_NOT The kernel's own driver is in use."
+		missing
+		[ -z "$need$behind" ] || failed "After the kernel update the repaired driver has to be built again. $(how_to_get)"
+		why=$(room) || failed "The repaired driver isn't built again: $why"
+		# SegAP waits for this. A build that hangs, or takes the board down with it, isn't begun at every start.
+		if [ "$(grep -cFx "$this" $STORE/building 2>/dev/null)" = 2 ]; then
+			rm -f $STORE/building
+			given_up "The repaired driver couldn't be built again after the kernel update: twice the build didn't come to its end. The kernel's own is in use. To try it again: sudo $ME install"
+		fi
+		echo "$this" >>$STORE/building
+		sync $STORE/building
+		say "A new kernel ($KV) with the faulty driver. Building the repaired one ..."
+		try_build
+		rc=$?
+		rm -f $STORE/building
+		[ $rc = 0 ] || given_up "$(why_not_built)"
+	fi
+	rm -f $STORE/failed $STORE/given-up
+	if [ -e "$READY" ]; then take_over; elif busy; then false; else reload; fi
+	case $? in
+	0) say "USB Wi-Fi adapters run with the repaired driver." ;;
+	2) restart_hint ;;
+	*) given_up "The adapter didn't come back with the repaired driver. The kernel's own is in use." ;;
+	esac
+}
+given_up() {
+	echo "$this" >$STORE/given-up
+	failed "$1"
+}
+failed() {
+	say "$1" | tee $STORE/failed >&2
+	exit 1
+}
+
+kernel_changed() {
+	case ${1:-} in '' | *[!A-Za-z0-9._+~-]*) usage ;; esac
+	need_root kernel-changed
+	rm -f "$STORE/ready-$1.ko"
+	drop "$1" # built again at the next start, when it can be tried with the new kernel
+}
+
+need_root() { [ "$(id -u)" = 0 ] || die "Run it as root: sudo $ME $1"; }
+usage() {
+	echo "usage: $ME status [--short] | install [--yes] | remove" >&2
+	exit 2
+}
+
+cmd=${1:-}
+[ $# = 0 ] || shift
+case $cmd in
+status) case "$*" in '' | --short) status "$@" ;; *) usage ;; esac ;;
+install | remove | boot)
+	# One at a time.
+	if [ "$(id -u)" = 0 ]; then
+		exec 9>/run/$ME.lock
+		flock -n 9 || die "$ME is already running. Try again in a few minutes."
+	fi
+	"$cmd" "$@"
+	;;
+kernel-changed) kernel_changed "$@" ;;
+*) usage ;;
+esac

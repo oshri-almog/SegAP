@@ -35,6 +35,10 @@ cut_at() {
 	power_cut
 }
 after_cut() {
+	# The journal is gone, SegAP's own copy of its log is not.
+	yes_ "SegAP still has its log from before the power cut" until_ 60 sh -c "segapd ctl logs_before | jq -e --arg up '$(uptime -s)' '.lines | map(select(.[0:19] < \$up and contains(\"segapd running\"))) | length > 0'"
+	is "for root only" "$(stat -c '%a %U' /var/lib/segap/segapd.log)" "600 root"
+	no_ "without a password" grep -qF first-password /var/lib/segap/segapd.log
 	yes_ "after it the upgrade ends by itself" until_ 240 sh -c '! ls /var/lib/segap-root/upgrade/plan'
 	note "$(result .message)"
 	case "$(version)" in
@@ -52,6 +56,9 @@ case $PHASE in
 1)
 	until_ 20 online || fail "the Pi has no connection"
 	hub; releases
+	# As on Raspberry Pi OS: the journal is only in memory.
+	mkdir -p /etc/systemd/journald.conf.d && printf '[Journal]\nStorage=volatile\n' > /etc/systemd/journald.conf.d/lab.conf
+	systemctl restart systemd-journald
 	ip link add dummy9 address 02:00:00:00:00:99 type dummy # so that NetworkManager has something of its own to keep
 	snapshot $T/before
 	etc > $T/etc-before

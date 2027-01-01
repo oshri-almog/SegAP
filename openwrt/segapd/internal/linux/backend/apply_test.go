@@ -249,14 +249,25 @@ func TestWhatAnApplyLeavesAlone(t *testing.T) {
 		p.run(70)
 	}
 
-	// The list of blocked devices is read only at a start.
-	p.keep(cfg(`"txPower":8,"blockedMacs":["02:00:00:00:0a:01"],`+both, open, g2), "")
-	if p.up("5g") == ap5 || !strings.Contains(p.file("/run/segap/wifi/segap-5g.deny"), "02:00:00:00:0a:01") {
-		t.Error("a blocked device")
+	// Blocked devices: no restart, neither for the first one nor for the last.
+	for _, x := range []struct{ list, want string }{{`"02:00:00:00:0a:01"`, "02:00:00:00:0a:01"}, {`"02:00:00:00:0a:02"`, "02:00:00:00:0a:02"}, {"", ""}} {
+		p.keep(cfg(`"txPower":8,"blockedMacs":[`+x.list+`],`+both, open, g2), "")
+		if p.up("5g") != ap5 || p.up("2g") != ap2 {
+			t.Fatalf("the blocked devices %q started an access point again", x.want)
+		}
+		for _, h := range []*hostapd{ap5, ap2} {
+			if got := strings.TrimSpace(h.denied); got != x.want || strings.TrimSpace(p.file(h.deny)) != x.want {
+				t.Errorf("%s has the blocked devices %q, want %q", h.ifname, got, x.want)
+			}
+		}
 	}
-	p.keep(cfg(`"txPower":8,`+both, open, g2), "")
-	if p.file("/run/segap/wifi/segap-5g.deny") != "" {
-		t.Error("the old block list is left")
+	// A hostapd that doesn't take the list starts again: a blocked device doesn't stay.
+	ap5.mu.Lock()
+	ap5.stubborn = true
+	ap5.mu.Unlock()
+	p.keep(cfg(`"txPower":8,"blockedMacs":["02:00:00:00:0a:03"],`+both, open, g2), "")
+	if h := p.up("5g"); h == ap5 || strings.TrimSpace(h.denied) != "02:00:00:00:0a:03" || p.up("2g") != ap2 {
+		t.Error("a hostapd that doesn't take the list")
 	}
 
 	// One band less.

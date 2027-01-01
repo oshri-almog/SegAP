@@ -97,6 +97,27 @@ describe("the first visit and the login", { timeout: 120_000 }, () => {
     expect(await screen.findByText("This device has no account segapduser: install SegAP's package again.")).toBeTruthy();
   });
 
+  it("warns of a weak adapter where the radio is chosen", async () => {
+    await h.open("first");
+    const handle = h.pi.handle;
+    const weak = "often starts badly as an access point. Another USB Wi-Fi adapter is better";
+    h.pi = {
+      ...h.pi,
+      handle: (m, path, body, by) => {
+        const a = handle(m, path, body, by);
+        const info = a.body as PlatformInfo;
+        return Array.isArray(info?.countries) ? { ...a, body: { ...info, radios: info.radios.map((r) => (r.bus === "usb" ? { ...r, weak } : r)) } } : a;
+      },
+    };
+    cleanup();
+    vi.resetModules(); // what was loaded before is forgotten
+    const { App } = await import("./App");
+    render(<App />);
+    await press("Next");
+    expect(await screen.findByText("Now: USB Wi-Fi adapter (wlan1)")).toBeTruthy();
+    expect(screen.getAllByText(`This Wi-Fi ${weak}.`)).toHaveLength(1);
+  });
+
   it("says what to do without a suitable radio", async () => {
     await h.open("firstradio");
     await press("Next");
@@ -331,10 +352,28 @@ describe("the pages", { timeout: 120_000 }, () => {
 
   it("filters the log", async () => {
     await h.open("normal", "logs");
-    expect(await screen.findByText("200 lines")).toBeTruthy();
+    expect(await screen.findByText("230 lines")).toBeTruthy();
     fireEvent.click(screen.getByRole("switch", { name: "Only problems" }));
-    expect(await screen.findByText(/^\d+ of 200 lines$/)).toBeTruthy();
+    expect(await screen.findByText(/^\d+ of 230 lines$/)).toBeTruthy();
     expect(within(screen.getByRole("log")).queryByText(/apply confirmed/)).toBeNull();
+  });
+
+  it("shows the log from before the last restart, below what came after it", async () => {
+    await h.open("normal", "logs");
+    await screen.findByText("230 lines");
+    const rows = () => [...screen.getByRole("log").children].map((e) => e.textContent ?? "");
+    const times = () => rows().map((r) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d/.exec(r)?.[0] ?? r);
+    expect(times().indexOf("Before the last restart")).toBe(200);
+    expect(times()[199]! > times()[201]!).toBe(true);
+    fireEvent.click(screen.getByText("Oldest first"));
+    expect(times().indexOf("After the last restart")).toBe(30);
+    expect(times()[29]! < times()[31]!).toBe(true);
+  });
+
+  it("has no such part where nothing was kept", async () => {
+    await h.open("empty", "logs");
+    await screen.findByText("200 lines");
+    expect(screen.queryByText(/last restart/)).toBeNull();
   });
 
   it.each(["empty", "many", "trouble", "stopped", "failed", "noradio", "builtin"] as const)("opens every page on a Pi in the state %s", async (scenario) => {

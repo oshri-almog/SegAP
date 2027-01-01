@@ -16,6 +16,7 @@ import (
 // visit is where a MAC was last seen joining. A network is known by its bridge: its number changes with the settings.
 type visit struct {
 	bridge  string
+	ap      string // the access point
 	joined  time.Time
 	seen    time.Time
 	changes []change
@@ -32,7 +33,7 @@ const sameVisit = 2 * time.Second
 // visited notes that mac is in the network of bridge since joined. sure: hostapd just reported it. Else it is from the list
 // of devices, where one that went to the other access point without a goodbye stays for minutes: only a later joining
 // counts.
-func (m *Manager) visited(mac, bridge string, joined time.Time, sure bool) {
+func (m *Manager) visited(mac, ap, bridge string, joined time.Time, sure bool) {
 	if bridge == "" {
 		return
 	}
@@ -49,17 +50,25 @@ func (m *Manager) visited(mac, bridge string, joined time.Time, sure bool) {
 	}
 	v := m.visits[mac]
 	if v == nil {
-		m.visits[mac] = &visit{bridge: bridge, joined: joined, seen: now}
+		m.visits[mac] = &visit{bridge: bridge, ap: ap, joined: joined, seen: now}
 		return
 	}
 	v.seen = now
-	if !sure && !joined.After(v.joined.Add(sameVisit)) {
-		return
+	if !sure && !joined.After(v.joined.Add(sameVisit)) || joined.Before(v.joined) {
+		return // (The two access points' events are taken by two goroutines.)
 	}
 	if bridge != v.bridge {
 		v.changes = append(v.recent(now, m.Limits.JumpsIn), change{now, v.bridge, bridge})
 	}
-	v.bridge, v.joined = bridge, joined
+	v.bridge, v.ap, v.joined = bridge, ap, joined
+}
+
+// joinedElsewhere: the last access point that mac joined isn't ap.
+func (m *Manager) joinedElsewhere(mac, ap string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.visits[mac]
+	return v != nil && v.ap != ap
 }
 
 func (v *visit) recent(now time.Time, in time.Duration) []change {
@@ -134,7 +143,7 @@ func (m *Manager) sawAll(a *ap, list []station, at time.Time) {
 		}
 		bridge := ""
 		a.set(func() { bridge = a.bridgeOfVlan(s.VlanID) })
-		m.visited(s.MAC, bridge, at.Add(-time.Duration(s.ConnectedSec)*time.Second), false)
+		m.visited(s.MAC, a.ifname, bridge, at.Add(-time.Duration(s.ConnectedSec)*time.Second), false)
 	}
 }
 
@@ -172,7 +181,7 @@ func (m *Manager) askJoined(a *ap) {
 				if s, ok := parseStation(text); ok && s.Authorized {
 					bridge := ""
 					a.set(func() { bridge = a.bridgeOfVlan(s.VlanID) })
-					m.visited(s.MAC, bridge, at, true)
+					m.visited(s.MAC, a.ifname, bridge, at, true)
 				}
 			}
 			time.Sleep(10 * time.Millisecond)

@@ -57,10 +57,12 @@ if [ -d /run/systemd/system ]; then
 	systemctl stop segap-teardown.service segap-root.service || :
 	systemctl disable --now segap-heat.service >/dev/null 2>&1 || : # the processor gets its full speed back
 fi
-# After the access points: the driver can only be changed while nothing uses the radio.
-if [ -e /var/lib/segap-rtw88-sdio ]; then
-	/usr/sbin/segap-rtw88-sdio remove || echo "SegAP: its Wi-Fi driver couldn't be removed" >&2
-fi
+# After the access points: a driver can only be changed while nothing uses the radio.
+for driver in segap-rtw88-sdio segap-rtw88-usb; do
+	if [ -e /var/lib/$driver ]; then
+		/usr/sbin/$driver remove || echo "SegAP: its Wi-Fi driver couldn't be removed" >&2
+	fi
+done
 if [ -d /run/systemd/system ]; then
 	# Last: it may be the way in. Once more without the service: after a start that failed, systemd runs no stop.
 	[ ! -e /sys/class/net/usbotg0 ] || echo "SegAP's USB port goes now: a connection over that cable ends, the removal goes on."

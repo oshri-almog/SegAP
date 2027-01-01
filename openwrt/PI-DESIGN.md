@@ -85,9 +85,20 @@ and dnsmasq 2.91 [S].
 | 1, 2, Zero, Zero W | – | Not in the first release (32-bit, or untested) |
 
 **USB adapters.** mac80211 adds AP/VLAN to every driver that supports AP and does its own key handling the normal way
-[S: net/mac80211/main.c]. Good candidates: RT5370 (`rt2800usb`, 2.4 GHz, 30 clients reported [R]) and MT7612U (`mt76x2u`,
-both bands, best AP reports [R]). Warned about: `mt7921u` (AP crashes [R]), `ath9k_htc` (8 clients [S]). Refused: `mt7601u`
-(no AP [S]). segapd decides by what `iw phy` reports, never by a name list; the list only feeds hints (U11).
+[S: net/mac80211/main.c]. segapd decides by what `iw phy` reports whether a radio can be an access point, never by a name
+list; names only feed hints and the order of the automatic choice (§6.4). What is known of single ones (U11):
+
+| Adapter | Driver | As an access point |
+|---|---|---|
+| **RTL8812CU** (and the others of `rtw88_usb`: RTL8822CU, RTL8812BU, RTL8821CU) | `rtw88_8822cu` | **The best one tried**, both bands: 6 good starts of 6, up to 96 Mbit/s, 30 minutes with two devices without a lost ping (§17.8). **But with the kernel's own driver it hears nobody after four USB errors** (§17.2). `sudo segap-rtw88-usb install` repairs that; the repair has survived 1040 errors, in an earlier form |
+| **RTL8192CU** | `rtl8192cu` | **Not recommended**, 2.4 GHz only: up to half of its starts go wrong, devices connect and get no data (§17.8) |
+| RT5370 | `rt2800usb` | Not tried. 2.4 GHz only; 30 clients reported [R]; goes on after USB errors [S] |
+| MT7612U | `mt76x2u` | Not tried. Both bands, best reports [R]; by its source it stops at the first USB error [S] |
+| `mt7921u` | | Not tried. Reports of crashes as an access point [R]; stops at the first USB error [S] |
+| `ath9k_htc` | | Not tried. 8 clients at most [S] |
+| `mt7601u` | | Can't be an access point [S] |
+
+SegAP warns of `rtl8192cu` and `mt7921u` by the driver's name, and takes one of them by itself only when there is no other (§6.4).
 
 ## 4. Architecture
 
@@ -363,6 +374,7 @@ countries, warnings), `secret_get` (`kind: "network"`, `id`: one Wi-Fi password,
 | `/etc/udev/rules.d/90-segap-boards.rules` | 0644 | Written by segapd: the boards given to SegAP. Removed on stop |
 | `/var/lib/segap/ts/<id>/`, `/var/lib/segap/tailscale/` | 0700 | Tailscale logins; the downloaded program |
 | `/var/lib/segap/blobs/` | 0700 | Firmware pieces from the server |
+| `/var/lib/segap/segapd.log`, `segapd.log.1` | 0600 | A copy of segapd's log (`linux/keptlog`), only where the journal is in memory, as on Raspberry Pi OS: at most 128 KB each. Written when segapd ends, at once after a problem, else at most every 5 minutes. The page shows it as "before the last restart" |
 | `/var/lib/segap-root/upgrade/` | 0700, root | Upgrade: plan, script, download, log and result |
 | `/var/cache/segap-root/*.deb` | root | The running version's package, for going back |
 | `/run/segap/` | 0700 | Everything else: state, `wifi/` (hostapd's config, password, VLAN and block lists), `hostapd/` sockets, dnsmasq files, `dhcp.leases`, nft files (`segap.nft`, `sgfw.nft`), `host.json`, `routes.json` (the guard's), `webui-sessions.json` |
@@ -450,8 +462,40 @@ counts as up only once the rule was read back. It is read again in the 5-second 
 real device was offline as long as the copy stayed. With the password of the *same* network it took over address and traffic. Firewall rules
 cannot stop this. SegAP warns about a MAC that changes its network 4 times within 10 minutes; the documentation names the limit. The counts are in memory only.
 
+**A start that goes badly** (`wifi/trial.go`). With some adapters devices connect and get no data until the access point is started again (§17.8). hostapd
+shows them as connected, and the counters that would tell are false: `rtlwifi` reports every frame that went out over USB as acknowledged [S: rtlwifi/usb.c
+`_usb_tx_post`], so mac80211's "inactive time" stays small and hostapd's poll is "answered" (seen on the Pi in the bad state). `tx failed` is always 0.
+What is true: the frames and bytes *received*, and an answer that only the device can give. So each start is on trial:
+
+- segapd asks every device for its address by ARP, each 3 seconds, and watches ARP and DHCP on the ports (a packet socket with a filter). **The first
+  device that still answers 20 seconds after it joined ends the trial for good.** From then on nothing is asked, watched or concluded: a device
+  that sleeps, leaves or breaks is no reason to start anything.
+- Until then the access point is started again when a device (a) was sent an address by DHCP three times over 10 seconds without taking it, (b) got its
+  address, is heard, and answered none of 6 questions in 18 seconds, (c) has a lease and nothing at all was heard of it for 45 seconds and 12 questions,
+  (d) the same for 90 seconds and 25 questions after it had answered at first, or (e) connected for the first time, so that no address is known to ask for, and
+  was silent for 45 seconds, also spread over several visits.
+- **Silence says little.** A sensor that joins, sends its value and switches its radio off looks like (c) or (d), and hostapd lists it for five minutes more. So
+  (c), (d) and (e) count with `rtl8192cu`. With other drivers (d) never counts, and (c) and (e) take two such devices. The cure of a deaf radio (§17.2)
+  covers those drivers, because they tell the truth about acknowledgements, or it doesn't rely on them (`rtw88`, below).
+- Doesn't count: a signal below -70 dBm, a device that was there before the trial (segapd was started again), one that isn't authorized (a wrong password), one
+  that has joined SegAP's other access point since (phones change the band without a goodbye, and hostapd lists them for minutes), one that asks by DHCP
+  and gets no offer, and everybody while any device answers. When a network gets another subnet during the trial, its devices are judged anew.
+- Three starts come at once, the third with the driver loaded anew; then pauses of 5, 10, 20 minutes up to 2 hours, which hold across a restart of segapd. The
+  status says that devices get no data, that starting again didn't help, and when it is tried next.
+- In the virtual machine, with the frames stopped at the device: started again 16 to 18 seconds after a device joined whose DHCP answers were lost, and
+  after 53 seconds when nothing got through either way.
+- **What it can't see:** a radio that stops moving data after the trial (that is the cure of a deaf radio, §17.2, which is blind with `rtl8192cu` for the reason
+  above), and a single silent device on another driver, until that cure acts.
+
+`rtw88` reports data frames as acknowledged too, without knowing it [S: rtw88/usb.c, "always ACK for others"], but waits for the chip's report on hostapd's
+polls. The cure of a deaf radio therefore goes by received bytes and poll answers there, not by the inactive time.
+
 **A removed password** needs no restart: write the file, then `RELOAD_WPA_PSK`. hostapd 2.10 disconnects exactly the devices whose
 password is gone; the others stay (measured on both kinds of chip).
+
+**A blocked device** needs none either. hostapd's settings always name the block list (`deny_mac_file`), also an empty one. After a change segapd says
+`DENY_ACL CLEAR` and `SET deny_mac_file <file>`: hostapd 2.10 adds a file to the list it has, and disconnects the devices on it. If hostapd refuses, the access
+point starts again, as it does once when it was started by a version without that line.
 
 ### 6.2 Built-in chip: single mode
 
@@ -528,6 +572,8 @@ There is no second method in reserve. If macvlan fails on the real driver, the b
 by it as well: if the planned name is another radio by then, SegAP looks for the right one, and refuses when that one isn't there or is in use.
 
 - **Default:** a radio with AP/VLAN on USB. The built-in chip is used only when the user picks it.
+- **A weak driver** (`facts.weakDrivers`: `rtl8192cu`, §17.8; `mt7921u`) is a fact of the radio (`Radio.Weak`). The page says it where the radio is
+  chosen, and SegAP takes such a radio by itself only when there is no other for the band; plugging in a better one moves the network there.
 - **One rule for "in use":** a radio is the Pi's own if it is associated now, or if a saved Wi-Fi profile with autoconnect is
   bound to it. A profile bound to no interface counts for the radio it is active on, else for the built-in chip. The default
   route plays no part. Picking such a radio asks once: "The Pi's own Wi-Fi (*name*) will be off while SegAP runs." It is refused
@@ -854,7 +900,7 @@ imitate) and over a new app without a framework (a third copy of every form and 
 
 **Allow-list**
 
-- Read: `status`, `config_get`, `logs`, `usb_status`, `board_get`, `watch`, `ts_info`, `ts_exit_nodes`, `mgmt_status`,
+- Read: `status`, `config_get`, `logs`, `logs_before`, `usb_status`, `board_get`, `watch`, `ts_info`, `ts_exit_nodes`, `mgmt_status`,
   `upgrade_status`, `upgrade_releases`, `net_info`, `platform_get`, `secret_get`, `usb_port_get`.
 - Write: `validate`, `apply`, `rollback`, `start`, `stop`, `usb_link_save`, `usb_link_delete`, `usb_direction`,
   `usb_enable_networking`, `usb_move_subnet`, `board_set`, `board_reboot`, `board_fw`, `board_login`,
@@ -1157,7 +1203,7 @@ Then the first release, marked as a pre-release.
 | **U8** | Do the NetworkManager files keep it away from the first moment, also at boot? **Yes, since the file in `/etc` names SegAP's interfaces too (§7.3)** | J, L | Also run `nmcli device set` right after creation |
 | **U9** | `$SERVICE_RESULT` inside `ExecStop`; netns and nodes surviving a restart | J | A marker file written on a clean stop |
 | **U10** | `iw`, hostapd and the rfkill state on a fresh Trixie image | L | Installer text |
-| **U11** | Which USB adapter is stable as an access point on kernel 6.18, and on the Zero 2 W's USB power. **Not the RTL8192CU. The RTL8812CU was for 30 minutes without USB errors; with them it goes deaf (§17.2)** | L | Change the recommendation |
+| **U11** | Which USB adapter is stable as an access point on kernel 6.18, and on the Zero 2 W's USB power. **Not the RTL8192CU. The RTL8812CU was for 30 minutes without USB errors; with them it goes deaf, which `segap-rtw88-usb` repairs (§17.2)** | L | Change the recommendation |
 | **U12** | The GUI on the slowest supported Pi: login time, memory, bundle size; `.local` names and the certificate on phones | L | Fewer rounds are not an option; hash at low priority and show progress |
 | **U14** | Is `disable_dgaf=1` usable: DHCP answers, ARP, sleeping phones? | 1, P | Flat mode is not for untrusted guests |
 
@@ -1232,7 +1278,9 @@ the client limit, the 43455 chip. What package N must keep to:
   hairpin on, every broadcast arrived twice.
 - **An adapter can go deaf.** `rtw88_usb` never submits a receive request again after it ended with a USB error (-71). After four
   of them it still sends beacons but hears nobody until its driver is loaded again. Seen with injected and with real errors. Not fixed in any
-  kernel as of today. Our fix, with three kernel commits, is in `openwrt/package/linux/rtw88`: 1040 real errors in 28.6 minutes survived.
+  kernel as of 30 December 2026. Our fix, with three kernel commits, survived 1040 real errors in 28.6 minutes. `segap-rtw88-usb` builds it on the
+  device when the user asks for it, as one module instead of four (`package/linux/rtw88-usb/README.md`). That form runs in Raspberry Pi OS's own
+  kernels in QEMU, against a played USB bus, where the kernel's own code goes deaf after four errors; it has yet to run on an adapter.
 - **Second fault, not cured by the fix:** on a badly disturbed bus the adapter stops *sending*, or drops off the bus and comes back.
 - **So SegAP watches for both.** Deaf: no client frame for a minute, then a monitor interface on the radio for 5 to 10 seconds; no frame twice in a
   row, *and* clients were lost. Not sending: clients that were active answer no ARP for 60 seconds. The remedy is one: stop hostapd, load the driver of
@@ -1240,8 +1288,8 @@ the client limit, the 43455 chip. What package N must keep to:
   device. In a disturbed phase the adapter was deaf again 8 to 30 seconds after each reload, about 80 times in one evening. So after three times in
   30 minutes SegAP waits 5 and then 15 minutes and tries again, because calm phases return, and the status says: the USB connection is
   disturbed, use another port or a powered hub.
-- **With the original driver this adapter is not good enough,** with or without a HaLow board: a 30-minute run failed twice. Our driver fix is a
-  condition for supporting it; until then the GUI says "works, but may stop receiving".
+- **With the original driver this adapter is only as good as the USB connection:** with USB errors a 30-minute run failed twice, with or without a
+  HaLow board; without errors one of 30 minutes was faultless (§17.8). The package and `segap-rtw88-usb status` say so and name the repair.
 - After hostapd is killed the devices believe they are still connected: start it again at once.
 - An adapter that dropped off and came back needs hostapd, ports and rules anew, although the old hostapd process still runs.
 - NetworkManager's `driver:rtw88_*` did not hold it off the adapter; the permanent MAC does (§6.4).
@@ -1253,8 +1301,8 @@ the client limit, the 43455 chip. What package N must keep to:
 - **`country_code` always stands in hostapd's config, and the transmit power is read back after the start.** Without the line the kernel took the
   router's country over, and the adapter was set to 30 dBm instead of the 20 dBm allowed. Above the limit: set it down, or stop.
 - `tx retries` and `tx failed` are always 0 with these drivers: not shown.
-- By their source, MT7612U and MT7921AU stop at the *first* such error; RT5370, ath9k and rtlwifi recover. Untested, so there is no
-  recommended adapter yet.
+- By their source, MT7612U and MT7921AU stop at the *first* such error; RT5370, ath9k and rtlwifi recover. Untested. Of the two that were tried,
+  the RTL8812CU with the repaired driver is the one to take, and the RTL8192CU isn't (§17.8).
 - **Measured with a real load on the air:** an adapter that sends without a pause on 2.4 GHz cost the Pi's own Wi-Fi 20 to 40 % of its packets, also
   on another channel; the same on 5 GHz 0 to 0.2 %.
 - **5 GHz is the default on an adapter that has it** while the Pi's own Wi-Fi is on 2.4 GHz: an access point on 2.4 GHz next to it made the
@@ -1359,7 +1407,7 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
 | A password per network | Right subnet, address and DNS with both; internet, over the cable only |
 | A guest network, IPv4 | No way to the home, the other network, or the Pi's SSH and web page at any of its addresses. With the rules opened for 22 seconds the home, SSH and pings answered. The page didn't: it doesn't listen on SegAP's networks |
 | The same by IPv6 | The Pi's own addresses don't answer; with the rules opened its link-local one did. The home by IPv6 wasn't tried |
-| Two devices of one network, not to see each other | 0 frames each way: running, after segapd or hostapd was killed, after stop and start (RTL8192CU), and on the RTL8812CU. With the switch on, 583 and 594 frames arrived at one of them, and 291 and 294 of 300 datagrams at the other. That control ran on a quiet access point; the one with a killed hostapd failed, because the device didn't come back (RTL8192CU) |
+| Two devices of one network, not to see each other | 0 frames each way: running, after segapd or hostapd was killed, after stop and start (RTL8192CU), and on the RTL8812CU. By IPv6 0 of 4 pings (a first count of 4 was the test's: it took Windows' "Request timed out" for answers). With the switch on, 583 and 594 frames arrived at one of them, and 291 and 294 of 300 datagrams at the other. That control ran on a quiet access point; the one with a killed hostapd failed, because the device didn't come back (RTL8192CU) |
 | segapd killed | Back after 7.4 s; hostapd ran on |
 | Our tables deleted, or everything (`nft flush ruleset`) | Back after 0.5 and 0.9 s |
 | A silent home router | Noticed after 27 s, the change taken back after 37 s |
@@ -1388,18 +1436,22 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   whole radio, if that is its own alone, already before hostapd starts. The power is read again with every look, because the country can change
   when the Pi's own Wi-Fi connects again.
 - netplan's file for NetworkManager wins over the package's: §7.3.
+- The first blocked device, and the last one that was unblocked, made the access point start again: 8 seconds without Wi-Fi for everybody. The
+  block list changes without a restart now (§6.1; seen in the virtual machine, not yet on the Pi).
 
 **Not good enough, and open**
 
 - **The RTL8192CU is no good as an access point.** With one device 2 of 7 starts, with two about half of them went wrong: devices connect and get
   no data, and at times the Pi's own Wi-Fi loses the home at the same moment. hostapd alone, without SegAP, did it too (1 of 6). The RTL8812CU
-  on the same channel: 6 good starts of 6. The cause isn't known. SegAP shows such an access point as up, and did nothing about it within 2 minutes.
+  on the same channel: 6 good starts of 6, but it has a fault of its own after USB errors, which didn't come that day (§17.2). The cause isn't known. SegAP showed such an access point as up and did nothing about it. Now it warns of the
+  adapter, takes another one by itself, and starts a bad one again (§6.1). That is tested with a fault made at the device, in the virtual machine; not yet with
+  this adapter.
 - With the RTL8192CU on 2.4 GHz the Pi's own Wi-Fi lost the home several times. The guard then takes the last change back, or stops SegAP for 10
   minutes: as designed, but hard to understand for a user.
-- The first device that is blocked, and the last one that isn't any more, make the access point start again: all devices are off for 8 seconds.
 - **The bus itself is still not to be trusted.** An hour after the tests, with SegAP stopped, the powered hub dropped off twice within 5 seconds, with
   both adapters and the cable adapter; the cable's connection was back after 12 seconds. No error came before it; the cause isn't known. The Pi's
   own Wi-Fi went on. How a running SegAP gets through that, with devices, wasn't seen.
-- Raspberry Pi OS keeps the journal in memory only: after a restart SegAP's log from before is gone, also when that restart was the user's remedy.
+- Raspberry Pi OS keeps the journal in memory only: after a restart SegAP's log from before was gone, also when that restart was the user's remedy.
+  SegAP keeps a small copy on the card since then (§5.6); not yet seen on the Pi.
 - **Not tried:** a phone, a device on 5 GHz (the access point ran there for 8 minutes without one), the remedy for a deaf radio, the devices'
   internet when the cable fails, and what else §12.4 names.

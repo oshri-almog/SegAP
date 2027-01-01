@@ -67,7 +67,7 @@ func plant(v reflect.Value, text string, raw json.RawMessage, depth int) int {
 
 // answers are the types each method answers with (daemon.go).
 var answers = map[string]any{
-	"status": &status.Status{}, "logs": &map[string][]string{}, "usb_status": &usb.Status{}, "board_get": &usb.BoardGetResult{},
+	"status": &status.Status{}, "logs": &map[string][]string{}, "logs_before": &map[string][]string{}, "usb_status": &usb.Status{}, "board_get": &usb.BoardGetResult{},
 	"watch": &map[string]any{}, "ts_info": &ts.Info{}, "ts_exit_nodes": &map[string][]ts.ExitNode{}, "mgmt_status": &mgmt.StatusView{},
 	"upgrade_status": &upgrade.Status{}, "upgrade_releases": &[]remoteup.Release{}, "net_info": &api.NetInfo{}, "platform_get": &api.PlatformInfo{},
 	"validate": &apply.ValidateResult{}, "apply": &apply.ApplyResult{}, "usb_link_save": &apply.LinkSaveResult{}, "usb_link_delete": &apply.LinkSaveResult{},

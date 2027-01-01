@@ -40,6 +40,9 @@ type Manager struct {
 	Now   func() time.Time
 	Sleep func(time.Duration)
 
+	// tap opens a view of the ARP and DHCP frames on ports, and says which networks they are in (trial.go; nil: there is none).
+	tap func(ports []render.Port) (tap, map[string]side, error)
+
 	mu     sync.Mutex
 	aps    map[string]*ap
 	visits map[string]*visit // by MAC (roam.go)
@@ -55,8 +58,12 @@ func New(s system.System, logf func(string, ...any)) *Manager {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &Manager{Sys: s, Logf: logf, Limits: DefaultLimits(), PortsFile: platform.RunDir + "/ports.json", RunDir: platform.RunDir,
+	m := &Manager{Sys: s, Logf: logf, Limits: DefaultLimits(), PortsFile: platform.RunDir + "/ports.json", RunDir: platform.RunDir,
 		Now: time.Now, aps: map[string]*ap{}, visits: map[string]*visit{}, closed: make(chan struct{})}
+	if _, ok := system.Base(s).(system.Real); ok {
+		m.tap = openTap
+	}
+	return m
 }
 
 func (m *Manager) now() time.Time { return m.Now() }
@@ -113,6 +120,7 @@ func (m *Manager) Start(r render.OsRadio) error {
 	a.set(func() { a.r, a.gap, a.keep, a.rec, a.useless, a.note = r, 0, false, recovery{}, false, "" })
 	a.enter(phOff, "it is starting", m.now())
 	m.loadState(a)
+	a.duds, a.dudAt = 0, time.Time{} // somebody asked for this start
 	err := m.bindBack(a)
 	if err == nil {
 		err = m.begin(a, false)
@@ -171,6 +179,12 @@ func (m *Manager) Adopt(r render.OsRadio) bool {
 		// The password file may have changed just before the old segapd ended, or it isn't known what hostapd has.
 		if now, err := m.readPSK(a.conf.pskFile); err == nil && (!known || !slices.Equal(now, a.psk)) {
 			if err := m.reloadPasswords(a); err != nil {
+				m.Logf("%s: %v", a.ifname, err)
+			}
+		}
+		// Nor is it known which block list it has.
+		if a.conf.denyFile != "" {
+			if err := m.reloadBlocked(a); err != nil {
 				m.Logf("%s: %v", a.ifname, err)
 			}
 		}

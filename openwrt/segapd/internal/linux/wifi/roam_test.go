@@ -84,7 +84,7 @@ func TestAChangedPasswordIsNoCopiedMAC(t *testing.T) {
 	}
 	// It is on the other access point now, in its first network. This one lists it for minutes more.
 	w.run(5)
-	w.m.visited(devA, "br-sg-g1", w.now(), true)
+	w.m.visited(devA, "segap-5g", "br-sg-g1", w.now(), true)
 	w.run(120)
 	if changes() != 2 {
 		t.Errorf("%d changes with a leftover on the other band", changes())
@@ -133,7 +133,7 @@ func TestVisitsAreForgotten(t *testing.T) {
 	h.event("<3>AP-STA-CONNECTED " + devC) // not in the list any more
 	h.leave(devA)
 	w.run(700)
-	w.m.visited(devC, "br-sg-g1", w.now(), true)
+	w.m.visited(devC, "segap-5g", "br-sg-g1", w.now(), true)
 	w.m.mu.Lock()
 	defer w.m.mu.Unlock()
 	if len(w.m.visits) != 1 || w.m.visits[devC] == nil {

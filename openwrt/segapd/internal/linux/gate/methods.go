@@ -17,6 +17,7 @@ var methods = map[string]rule{
 	"status":           {args: none},
 	"config_get":       {args: none},
 	"logs":             {args: fields{"lines": {is: whole, min: 1, max: 1000}}},
+	"logs_before":      {args: fields{"lines": {is: whole, min: 1, max: 1000}}},
 	"usb_status":       {args: none},
 	"board_get":        {args: fields{"id": id, "what": {is: text, need: true, only: []string{"status", "config", "fwup", "clients"}}}},
 	"watch":            {args: fields{"on": {is: yesNo}, "seconds": {is: whole, min: 0, max: 600}}},

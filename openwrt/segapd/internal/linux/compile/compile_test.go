@@ -310,6 +310,7 @@ func TestChoiceOfRadio(t *testing.T) {
 		return radio("wlan0", func(r *platform.Radio) { r.Bus, r.ApVlan, r.InUse = "sdio", false, used; only("2g")(r) })
 	}
 	dual, dual2 := radio("wlan1", nil), radio("wlan2", nil)
+	weak := radio("wlan1", func(r *platform.Radio) { r.Weak = "is weak"; only("2g")(r) })
 	for _, x := range []struct {
 		name   string
 		bands  []string
@@ -340,6 +341,11 @@ func TestChoiceOfRadio(t *testing.T) {
 		{"named for both", []string{"2g", "5g"}, []platform.Radio{builtin("home"), dual},
 			map[string]string{"2g": "02:00:00:00:00:01", "5g": "02:00:00:00:00:01"}, 0, "5g=wlan1"},
 		{"the named one is unplugged", []string{"5g"}, []platform.Radio{dual}, map[string]string{"5g": "02:00:00:00:00:09"}, 0, ""},
+		{"a weak one is the last choice", []string{"2g"}, []platform.Radio{weak, dual2}, nil, 0, "2g=wlan2"},
+		{"but better than none", []string{"2g"}, []platform.Radio{weak}, nil, 0, "2g=wlan1"},
+		{"and better than one band less", []string{"2g", "5g"}, []platform.Radio{weak, dual2}, nil, 0, "2g=wlan1 5g=wlan2"},
+		{"two good ones, both bands", []string{"2g", "5g"}, []platform.Radio{weak, dual2, radio("wlan3", nil)}, nil, 0, "2g=wlan2 5g=wlan3"},
+		{"a weak one that was named", []string{"2g"}, []platform.Radio{weak, dual2}, map[string]string{"2g": weak.PermMAC}, 0, "2g=wlan1"},
 		{"no channel allowed", []string{"5g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.Bands["5g"] = nil })}, nil, 0, ""},
 	} {
 		t.Run(x.name, func(t *testing.T) {
@@ -368,6 +374,7 @@ func TestChoiceOfRadio(t *testing.T) {
 func TestARunningChoiceStays(t *testing.T) {
 	own := radio("wlan0", func(r *platform.Radio) { r.Bus, r.ApVlan, r.InUse, r.Channel = "sdio", false, "home", 6 })
 	one, two := radio("wlan1", nil), radio("wlan2", nil)
+	weak := func(r platform.Radio) platform.Radio { r.Weak = "is weak"; return r }
 	for _, x := range []struct {
 		name    string
 		bands   []string
@@ -381,6 +388,9 @@ func TestARunningChoiceStays(t *testing.T) {
 			map[string]string{"2g": one.PermMAC}, "2g=wlan1"},
 		{"a second adapter", []string{"2g", "5g"}, []platform.Radio{one, two}, nil, map[string]string{"5g": one.PermMAC}, "2g=wlan2 5g=wlan1"},
 		{"another one before it", []string{"5g"}, []platform.Radio{one, two}, nil, map[string]string{"5g": two.PermMAC}, "5g=wlan2"},
+		{"a good one is plugged in beside a weak one", []string{"2g"}, []platform.Radio{weak(one), two}, nil, map[string]string{"2g": one.PermMAC}, "2g=wlan2"},
+		{"a weak one beside a good one", []string{"2g"}, []platform.Radio{weak(one), two}, nil, map[string]string{"2g": two.PermMAC}, "2g=wlan2"},
+		{"two weak ones", []string{"2g"}, []platform.Radio{weak(one), weak(two)}, nil, map[string]string{"2g": two.PermMAC}, "2g=wlan2"},
 		{"the band isn't wanted any more", []string{"5g"}, []platform.Radio{one}, nil, map[string]string{"2g": one.PermMAC}, "5g=wlan1"},
 		{"a profile was saved meanwhile", []string{"2g"}, []platform.Radio{radio("wlan1", func(r *platform.Radio) { r.InUse = "home" })}, nil,
 			map[string]string{"2g": one.PermMAC}, "2g=wlan1"},

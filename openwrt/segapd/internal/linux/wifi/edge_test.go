@@ -191,6 +191,69 @@ func TestADeviceThatIsJoiningDuringTheReload(t *testing.T) {
 	}
 }
 
+// The block list changes while devices are connected: nobody but the blocked one notices.
+func TestReloadBlocked(t *testing.T) {
+	w := newWorld(t)
+	h := up(t, w)
+	h.join(devA, 1, pwA)
+	h.join(devB, 2, pwB)
+	w.run(10)
+	for _, x := range []struct {
+		file string
+		want []string
+	}{{devA + "\n", []string{devA}}, {devC + "\n", []string{devC}}, {"", nil}} {
+		w.file(denyFil, x.file)
+		if err := w.m.ReloadBlocked("segap-5g"); err != nil {
+			t.Fatal(err)
+		}
+		h.with(func() {
+			if !slices.Equal(h.denied, x.want) {
+				t.Errorf("hostapd blocks %v, want %v", h.denied, x.want)
+			}
+		})
+	}
+	if h.isOn(devA) || !h.isOn(devB) || w.starts() != 1 {
+		t.Error("the blocked device stays, or another one went")
+	}
+	// It didn't work: an error at once, and tried again later.
+	h.with(func() { h.refuses = "DENY_ACL" })
+	w.file(denyFil, devB+"\n")
+	if err := w.m.ReloadBlocked("segap-5g"); err == nil {
+		t.Fatal("no error")
+	}
+	w.run(10)
+	if !h.isOn(devB) {
+		t.Fatal("this test needs a hostapd that refuses")
+	}
+	h.with(func() { h.refuses = "" })
+	w.run(10)
+	if h.isOn(devB) || w.starts() != 1 {
+		t.Error("it wasn't tried again")
+	}
+	if err := w.m.ReloadBlocked("segap-2g"); err == nil {
+		t.Error("an access point that doesn't exist")
+	}
+}
+
+// hostapd may have read the old list just before it changed.
+func TestReloadBlockedDuringAStart(t *testing.T) {
+	w := newWorld(t)
+	w.tuning = func(h *fakeHostapd) { h.enabled = h.enabled.Add(10 * time.Second) }
+	up(t, w)
+	w.die()
+	eventually(t, "hostapd starts again", func() bool { w.run(1); return w.starts() == 2 })
+	w.file(denyFil, devA+"\n")
+	if err := w.m.ReloadBlocked("segap-5g"); err != nil {
+		t.Fatal(err)
+	}
+	w.run(20)
+	w.hostapd().with(func() {
+		if !slices.Equal(w.hapd.denied, []string{devA}) {
+			t.Errorf("hostapd blocks %v", w.hapd.denied)
+		}
+	})
+}
+
 // The control socket is away for a moment. It is still the same hostapd, with the passwords it was given.
 func TestALostSocketIsNotANewHostapd(t *testing.T) {
 	w := newWorld(t)

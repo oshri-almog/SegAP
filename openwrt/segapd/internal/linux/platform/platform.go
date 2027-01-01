@@ -109,9 +109,16 @@ type Radio struct {
 	// Channel is the one the radio is connected on now, as a client on 2.4 or 5 GHz (0: it isn't).
 	Channel int `json:"channel,omitempty"`
 
+	// Weak is what is wrong with it as an access point, as the end of a sentence about it ("": nothing known). SegAP takes
+	// it by itself only when there is no other.
+	Weak string `json:"weak,omitempty"`
+
 	Ap      bool     `json:"ap"`      // it can be an access point at all
 	HwBands []string `json:"hwBands"` // the bands it has, also those without a channel in Bands (the country forbids them)
 }
+
+// StartsBadly: an access point on a USB adapter with this driver often comes up without moving any data.
+func StartsBadly(driver string) bool { return driver == "rtl8192cu" }
 
 // BuiltIn: the device's own chip, not something on USB.
 func (r Radio) BuiltIn() bool { return r.Bus != "usb" }

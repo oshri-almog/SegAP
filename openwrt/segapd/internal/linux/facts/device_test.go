@@ -131,6 +131,22 @@ func TestCountries(t *testing.T) {
 	}
 }
 
+// The RTL8192CU of the tests on a Pi: a fact of the radio, and a warning.
+func TestAWeakDriver(t *testing.T) {
+	f := zero2w(t)
+	if r := radios(t, f); r[0].Weak != "" || r[1].Weak != "" {
+		t.Fatalf("%+v", r)
+	}
+	f.Links["/sys/class/ieee80211/phy4/device/driver"] = "../../../../../../../../bus/usb/drivers/rtl8192cu"
+	r := radios(t, f)
+	if r[1].Driver != "rtl8192cu" || !strings.HasPrefix(r[1].Weak, "often starts badly") {
+		t.Fatalf("%+v", r[1])
+	}
+	if w := strings.Join(radioWarnings(platform.Settings{}, r), "\n"); !strings.Contains(w, "The Wi-Fi adapter wlan1 (rtl8192cu) often starts badly") {
+		t.Errorf("%q", w)
+	}
+}
+
 func TestWarnings(t *testing.T) {
 	f := zero2w(t)
 	r := radios(t, f)

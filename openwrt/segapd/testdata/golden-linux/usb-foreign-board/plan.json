@@ -13,6 +13,7 @@
     "/run/segap/wifi/hostapd-5g.conf for segap-hostapd@5g.service",
     "/run/segap/wifi/segap-5g.psk for segap-hostapd@5g.service",
     "/run/segap/wifi/segap-5g.vlan for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.deny for segap-hostapd@5g.service",
     "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
     "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
   ],
