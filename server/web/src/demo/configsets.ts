@@ -78,6 +78,7 @@ import {
   type UnitModel,
   type World,
   PHONE_CAR,
+  DEVICE_P4,
   PHONE_FIELD,
   PHONE_SPARE,
   PHONE_VAN,
@@ -669,6 +670,8 @@ export class DemoConfigSets {
     this.siteSet.set(SITE_NORTH, SET_PARK);
     this.siteSet.set(SITE_RIVER, null);
     this.assign.set(`d:${PHONE_VAN}`, { mode: "set", setId: SET_RIVER });
+    // the ESP32 device and the boards it sets itself follow no set
+    for (const key of [`d:${DEVICE_P4}`, ...w.units.filter((u) => u.phoneId === DEVICE_P4).map((u) => `u:${u.id}`)]) this.assign.set(key, { mode: "none", setId: null });
 
     // the members' states: most in sync, a few showing what else can happen
     const rec = (status: SetSyncStatus, setId: string, appliedRev: number | null, message: string | null = null, problems: string[] = [], syncedAt = now - 50 * MIN) =>

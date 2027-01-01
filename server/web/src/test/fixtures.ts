@@ -46,6 +46,7 @@ export const device: DeviceSummary = {
   activeProfileId: "p1",
   configSet: null,
   auto24: true,
+  board: null,
   remote: [],
   boardLogins: false,
   loginRequests: [],

@@ -53,6 +53,9 @@ typedef enum {
     SEGAP_EVENT_BOARD_ATTACHED,     // a HaLow board on USB; text: its serial number
     SEGAP_EVENT_BOARD_DETACHED,
     SEGAP_EVENT_UPDATE,             // a firmware update moved on or ended; text: the version
+    SEGAP_EVENT_LOCATION,           // a live position came or went
+    SEGAP_EVENT_STORAGE,            // the state of the SD card changed
+    SEGAP_EVENT_PORT,               // a port (Ethernet, USB Ethernet, the main USB port) came, went or changed; text: its name
 } segap_event_t;
 
 typedef struct {
@@ -98,13 +101,20 @@ esp_err_t segap_confirm_update(void);
 // The whole state as JSON, without any password or key. The caller frees it with cJSON_Delete(). NULL: no memory.
 //   { product, version, model, name, uptimeS, timeMs|null, safeMode: 0|1|2, lastStart, remote: bool,
 //     crash: { task, version, elfSha, pc: "0x...", reason, size }|null, online, uplink|null,
-//     uplinks: [{ name, up, internet|null, current, ip, gateway, metric, problem|null }],
-//     hotspot: { state, reason|null, ssid, channel, ip, clients: [{ mac, ip, hostname, rssi, connectedS }] },
-//     boards: [{ serial, name, linkId|null, state, mode, fw, ip, up, error|null }],
+//     uplinks: [{ name, label, state, up, internet|null, current, pinned, ip, gateway, metric, rttMs|null, sinceS, backInS, rx, tx, problem|null }],
+//     radio: { state, chip|null, version|null, bands: ["2g", "5g"], nets },
+//     hotspot: { state, reason|null, ssid, channel, ip, clients: [{ mac, ip, hostname, rssi, connectedS, on, net, rx, tx }] },
+//     segments: [{ on, net, ssid, up, channel, band?, ip, prefix, clients, problem|null }]: each network on each radio and port,
+//     ports: [{ name, model|null, present, up, role: OFF|WAN|LAN, mbit, ip, net|null, clients, rx, tx, problem|null }],
+//     usbPort: { state, why|null }: the main USB port's job, ethernet: { state, model|null, why|null }: the module or PHY behind the port "eth",
+//     boards: [{ serial, name, linkId|null, state, mode, fw, ip, up, error|null, where|null, board|null, can: ["wifi", "client", "ap", "mesh",
+//       "isolate", "position"], halow: { mode, up, khz, rssi }|null, login, loginWhy|null, factoryLogin, pending, failed|null, owns: [text] }],
+//     notOn: ["usbPort", "eth", "gps", "storage"]: what this device has and the configuration leaves off,
+//     location: { lat, lon, accM, ageS, source, serial|null }|null (exact), gps: segap_gps_status(), card: { state, name, totalMB, freeMB, error|null },
 //     tailscale: { state, ip, name, hostname, error|null }, server: { state, message, name, url, enrolled },
-//     config: { rev, trialS }, update: { state, version, done, size, message, trial },
+//     config: { rev, trialS, trialBy: SERVER|PAGE|PORT|null (PORT: the main USB port decides whether its new job stays), steps: ["NET", "BOARDS", "TAILNET", "RESTART"] (still open) }, update: { state, version, done, size, message, trial },
 //     memory: { internalFree, internalMin, psramFree }, warnings: [text] }
-// uplinks may also have ssid and rssi. States are the names of the enums in segap/net.h, usb.h, agent.h, update.h without their
+// uplinks may also have ssid, rssi and fault (a test makes it fail). "clients" has the devices of this device's own radio and ports. States are the names of the enums in segap/net.h, usb.h, usbport.h, eth.h, store.h, agent.h, update.h without their
 // prefix ("RUNNING", "NO_LEASE", "CONNECTED"); tailscale.state has the server's words (segap/ts.h).
 cJSON *segap_status_json(void);
 

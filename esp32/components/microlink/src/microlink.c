@@ -890,6 +890,9 @@ rebind_wg_update:
     /* Step 6: Update WG output mode for new transport */
     ml_wg_mgr_update_transport(ml);
 
+    /* SegAP: direct paths belong to the uplink before. Without this their peers were gone until the trust ran out (15 s). */
+    ml_wg_mgr_post_request(ml, ML_PEER_REQ_DROP_PATHS, 0);
+
     ESP_LOGI(TAG, "=== Rebind complete — waiting for coord+DERP reconnect ===");
     return ESP_OK;
 }

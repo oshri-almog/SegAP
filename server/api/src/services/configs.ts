@@ -4,7 +4,7 @@ import type {
 } from "@segap/shared";
 import {
   CONFIRM_S_DEFAULT, configChangeResultSchema, configGetResultSchema, configPutResultSchema, diffConfig, getPath, guardHits, partialDocument,
-  sendablePath, unacknowledged,
+  SECRET_MASK, sendablePath, unacknowledged,
 } from "@segap/shared";
 import { MGMT_SECRET_PATHS } from "@segap/shared/mgmt";
 import type { AgentHub } from "../agents/hub.js";
@@ -15,15 +15,18 @@ import {
 import { exec, iso, many, one, type Queryable } from "../db.js";
 import { audit } from "../audit.js";
 import { parseStatus } from "../halow.js";
-import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
+import { ConnectionLost, HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { bootNow } from "./boot.js";
 import { loginGiven, loginRenewed, loginUsed } from "./loginHolders.js";
 import { keyMismatch, mgmtCapable, mgmtCapsOf, mgmtState, statusMgmtParams, statusMgmtSet, toPending, type PendingRow } from "./manage.js";
 import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, signedCall } from "./mgmt.js";
-import { getNodeRow, nodeRoute, type NodeRow } from "./nodes.js";
+import { getNodeRow, nodeRoute, ownedProblem, ownerOf, type NodeRow } from "./nodes.js";
 
 type Json = Record<string, unknown>;
+
+/** How long a device may take to come back when a change cut its connection: Tailscale over another uplink, 10 to 20 s. */
+const BACK_MS = 60_000;
 
 type Log = { warn(o: unknown, msg?: string): void; info?(o: unknown, msg?: string): void };
 
@@ -273,6 +276,8 @@ function sameContent(ring: KeyRing, row: RevRow | null, config: Json): boolean {
  * change, or tries one. Not a refusal: the change waits, and is sent again later.
  */
 export const deviceBusy = (e: unknown): boolean => e instanceof HttpError && (e.details as { agentCode?: unknown } | undefined)?.agentCode === "busy";
+/** What to say about it. Its "try again in 120 s" is left out: the server does that by itself. */
+export const waitsText = (e: unknown): string => `waits: ${(e instanceof Error ? e.message : String(e)).replace(/:? try again in \d+ s$/, "")}`.slice(0, 2000);
 
 /**
  * Pushes [config] (masked secrets = unchanged) to the phone on top of [baseRev] (a revision id as the API shows
@@ -299,13 +304,24 @@ export async function pushDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentH
     throw badRequest((e as Error).message);
   }
   const put = (b: string) => hub.request(deviceId, "config.put", { config: clear, baseRev: b }, HOTSPOT_TIMEOUT_MS);
+  // A change of the uplinks or of what is shared on the tailnet can cut the connection before the answer is there. It isn't
+  // lost by that: a device that runs it comes back with it.
+  const afterLoss = async (e: unknown): Promise<unknown> => {
+    if (!(e instanceof ConnectionLost) || !(await hub.back(deviceId, BACK_MS))) throw e;
+    const now = configGetResultSchema.safeParse(await hub.request(deviceId, "config.get", {}).catch(() => null));
+    if (!now.success) throw e;
+    if (now.data.rev === base) return put(base);
+    const masked = (c: unknown) => canonicalJson(maskSecrets(c as Json, SEGAP_SECRET_PATHS));
+    if (masked(now.data.config) !== masked(clear)) throw e;
+    return { rev: now.data.rev, applied: true };
+  };
   /** The phone's answer to a conflict: its current config and rev (when it sent them). */
   const conflictOf = (e: unknown) => (e instanceof HttpError && e.code === "conflict"
     ? (e.details as { details?: { config?: Json; rev?: string } } | undefined)?.details ?? {} : null);
   let answer: unknown;
   try {
     try {
-      answer = await put(base);
+      answer = await put(base).catch(afterLoss);
     } catch (e) {
       const d = conflictOf(e);
       if (!d || !d.config || typeof d.rev !== "string" || phoneConfigProblem(d.config)) throw e;
@@ -539,6 +555,44 @@ export function mergeKnown(base: Json, known: Json): Json {
 }
 
 /**
+ * The passwords the ESP32 device of a board gives it, out of that device's configuration: [parts] is what it says it sets
+ * there (`owns`). Without this the server would go on with the password from before, show it, and hand it to units that
+ * join. null: it sets one that the server doesn't know (the device keeps it to itself); absent: nothing is set.
+ */
+export function ownerPasswords(device: Json, serial: string, parts: readonly string[]): { halow?: string | null; wifi?: string | null } {
+  const list = (v: unknown): Json[] => (Array.isArray(v) ? v.filter((x): x is Json => !!x && typeof x === "object") : []);
+  const pass = (v: unknown): string | null => (typeof v === "string" && v !== "" && v !== SECRET_MASK ? v : null);
+  const link = list(device["usbLinks"]).find((l) => l["serial"] === serial);
+  if (!link) return {};
+  const network = (radio: string) => list(device["groups"]).find((g) => g["enabled"] !== false && Array.isArray(g["on"]) && g["on"].includes(`${radio}:${String(link["id"])}`));
+  const out: { halow?: string | null; wifi?: string | null } = {};
+  const halow = link["halow"] && typeof link["halow"] === "object" ? (link["halow"] as Json) : null;
+  const owned = (section: string) => parts.some((p) => p === section || p.startsWith(`${section}.`));
+  if (halow && halow["open"] !== true && halow["mode"] !== "off" && owned("halow")) {
+    out.halow = halow["password"] ? pass(halow["password"]) : pass(network("halow")?.["password"]);
+  }
+  const wifi = network("wifi");
+  if (wifi && owned("wifi")) out.wifi = pass(wifi["password"]);
+  return out;
+}
+
+/** [stored] (a unit's configuration with its secrets) with the passwords its ESP32 device gives it in place of older ones. */
+async function withOwnerPasswords(db: Queryable, ring: KeyRing, n: NodeRow, stored: Json | null): Promise<Json | null> {
+  const o = ownerOf(n);
+  const row = o && n.via_serial ? await latestRow(db, "device", o.deviceId) : null;
+  if (!o || !row) return stored;
+  const p = ownerPasswords(decryptSecrets(ring, row.config, SEGAP_SECRET_PATHS) as Json, n.via_serial!, o.parts);
+  const out = structuredClone(stored ?? {});
+  for (const [section, key, v] of [["halow", "pass", p.halow], ["wifi", "ap_pass", p.wifi]] as const) {
+    if (v === undefined) continue;
+    const at = { ...((out[section] as Json | undefined) ?? {}) };
+    if (v === null) delete at[key]; else at[key] = v;
+    out[section] = at;
+  }
+  return out;
+}
+
+/**
  * Keeps secrets the server learned without reading them from the unit ([known]: a new admin or AP password set over
  * USB) in the node's stored revision: read back from the unit with them carried in, else (the unit restarting, not
  * reachable) a revision of the stored configuration with them set (its unit rev unknown). Best effort.
@@ -606,7 +660,7 @@ export async function fetchNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHu
       latest = (await one<RevRow>(db, `SELECT c.*, NULL AS username FROM node_configs c WHERE c.node_id = $1 AND c.unit_rev = $2 ORDER BY c.id DESC LIMIT 1`,
         [nodeId, cfg["rev"]])) ?? latest;
     }
-    const stored = latest ? (decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json) : null;
+    const stored = await withOwnerPasswords(db, ring, n, latest ? (decryptSecrets(ring, latest.config, NODE_SECRET_PATHS) as Json) : null);
     // secrets the server learned another way (a phone's "Prepare for management") win over the stored ones
     const prev = known ? mergeKnown(stored ?? {}, known) : stored;
     await storeUnitConfig(db, ring, nodeId, cfg, prev, "node", null, null);
@@ -860,6 +914,8 @@ export async function pushNodeConfig(db: Queryable, ring: KeyRing, hub: AgentHub
   const blocked = pendingBlock(n, opts.job?.id);
   if (blocked) throw blocked;
   const plan = await planPush(db, ring, hub, n, config, opts.confirmS, log);
+  const owned = ownedProblem(n, plan.sent);
+  if (owned) throw new HttpError(409, "node_owned", owned, { deviceId: ownerOf(n)!.deviceId, parts: ownerOf(n)!.parts });
   requireAcknowledged(plan, opts.acknowledge, opts.implied);
   const { previous, clear } = plan;
   let rev: string;

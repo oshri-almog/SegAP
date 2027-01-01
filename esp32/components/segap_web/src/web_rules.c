@@ -1,15 +1,18 @@
 #include "web_rules.h"
 #include <ctype.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 size_t web_path_len(const char *uri) { return strcspn(uri, "?#"); }
 
 bool web_json_ok(const char *s, size_t len, int max_depth) {
     int depth = 0;
-    bool text = false;
+    bool text = false, whole = false;       // whole: the outermost { } or [ ] is closed
     for (size_t i = 0; i < len; i++) {
         char c = s[i];
         if (c == 0) return false;
@@ -19,9 +22,10 @@ bool web_json_ok(const char *s, size_t len, int max_depth) {
                 if (len - i > 5 && !strncmp(s + i + 1, "u0000", 5)) return false;
                 i++;
             }
-        } else if (c == '"') text = true;
+        } else if (whole && !strchr(" \t\r\n", c)) return false;
+        else if (c == '"') text = true;
         else if (c == '{' || c == '[') { if (++depth > max_depth) return false; }
-        else if (c == '}' || c == ']') depth--;
+        else if (c == '}' || c == ']') { if (--depth < 0) return false; whole = !depth; }
     }
     return !text && depth == 0;
 }
@@ -92,10 +96,29 @@ bool web_cookie(const char *header, const char *name, char *out, size_t size) {
     return false;
 }
 
+bool web_url_decode(char *t) {
+    char *to = t;
+    for (; *t; t++) {
+        unsigned v = (unsigned char)*t;
+        if (v == '+') v = ' ';
+        if (v == '%') {
+            if (!isxdigit((unsigned char)t[1]) || !isxdigit((unsigned char)t[2]) || sscanf(t + 1, "%2x", &v) != 1 || !v) return false;
+            t += 2;
+        }
+        *to++ = (char)v;
+    }
+    *to = 0;
+    return true;
+}
+
 bool web_hex(const char *t, size_t digits) { return strlen(t) == digits && strspn(t, "0123456789abcdefABCDEF") == digits; }
 
-bool web_on_hotspot(uint32_t peer, uint32_t local, uint32_t ip, uint32_t mask) {
-    return ip && mask && local == ip && peer != ip && ((peer ^ ip) & mask) == 0;
+bool web_in_subnet(uint32_t peer, uint32_t ip, uint32_t mask) { return peer && ip && mask && peer != ip && ((peer ^ ip) & mask) == 0; }
+bool web_on_hotspot(uint32_t peer, uint32_t local, uint32_t ip, uint32_t mask) { return local == ip && web_in_subnet(peer, ip, mask); }
+
+bool web_on_tailnet(uint32_t peer, uint32_t local, uint32_t own) {
+    const uint8_t *p = (const uint8_t *)&peer;
+    return own && local == own && peer != own && p[0] == 100 && (p[1] & 0xc0) == 64;    // 100.64.0.0/10
 }
 
 const char *web_pass_problem(const char *p) {
@@ -121,6 +144,70 @@ bool web_target_ok(const char *t) {
     size_t n = strlen(t);
     if (n < 1 || n > 100 || !isalnum((unsigned char)t[0]) || strstr(t, "..")) return false;
     for (size_t i = 0; i < n; i++) if (!isascii((unsigned char)t[i]) || (!isalnum((unsigned char)t[i]) && !strchr(".-_", t[i]))) return false;
+    return true;
+}
+
+bool web_uplink_ok(const char *n) {
+    static const char *const names[] = { "wifi", "eth", "usbeth", "usbport", "usb" };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(n, names[i])) return true;
+    if (strncmp(n, "usb:", 4) || !n[4] || strlen(n) > 20) return false;
+    for (n += 4; *n; n++) if (!isascii((unsigned char)*n) || (!isalnum((unsigned char)*n) && !strchr("-_", *n))) return false;
+    return true;
+}
+
+// How long the part of a path is, 0 = not one of ours
+static size_t path_part(const char *p) {
+    size_t n = strspn(p, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-");
+    return p[0] == '.' ? 0 : n;
+}
+
+bool web_folder_ok(const char *n) { return strlen(n) < 64 && (!n[0] || (path_part(n) && !n[path_part(n)])); }
+
+bool web_file_ok(const char *p) {
+    size_t n = path_part(p);
+    return strlen(p) < 128 && n && p[n] == '/' && path_part(p + n + 1) && !p[n + 1 + path_part(p + n + 1)];
+}
+
+static bool gpx_time(const char *t, size_t n, char out[32]) {
+    out[0] = 0;
+    if (!n) return true;
+    if (strspn(t, "0123456789") == n && n >= 9 && n <= 13) {
+        long long v = atoll(t);
+        time_t s = (time_t)(n > 10 ? v / 1000 : v);
+        struct tm tm;
+        return gmtime_r(&s, &tm) && strftime(out, 32, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    }
+    if (n < 19 || n > 30 || strspn(t, "0123456789-:.TZ ") != n || (t[10] != 'T' && t[10] != ' ')) return false;
+    bool zone = t[n - 1] == 'Z';
+    snprintf(out, 32, "%.*s%s", (int)n, t, zone ? "" : "Z");
+    out[10] = 'T';
+    return true;
+}
+
+bool web_gpx_point(const char *line, char out[WEB_GPX_POINT]) {
+    const char *f[8];
+    size_t l[8];
+    int n = 0;
+    for (const char *p = line; n < 8; p++) {
+        p += strspn(p, " ");
+        f[n] = p;
+        p += l[n] = strcspn(p, ",\r\n");
+        n++;
+        if (*p != ',') break;
+    }
+    char time[32], *end;
+    if (n < 3 || !gpx_time(f[0], l[0], time)) return false;
+    double lat = strtod(f[1], &end);
+    if (!l[1] || *end != ',') return false;
+    double lon = strtod(f[2], &end);
+    if (!l[2] || (size_t)(end - f[2]) != l[2] || !(fabs(lat) <= 90) || !(fabs(lon) <= 180)) return false;
+    int at = snprintf(out, WEB_GPX_POINT, "<trkpt lat=\"%.7f\" lon=\"%.7f\">", lat, lon);
+    double alt = n > 3 && l[3] ? strtod(f[3], NULL) : NAN;
+    if (fabs(alt) < 100000) at += snprintf(out + at, WEB_GPX_POINT - (size_t)at, "<ele>%.1f</ele>", alt);
+    if (time[0]) at += snprintf(out + at, WEB_GPX_POINT - (size_t)at, "<time>%s</time>", time);
+    int sats = n > 7 ? atoi(f[7]) : 0;
+    if (sats > 0 && sats < 100) at += snprintf(out + at, WEB_GPX_POINT - (size_t)at, "<sat>%d</sat>", sats);
+    snprintf(out + at, WEB_GPX_POINT - (size_t)at, "</trkpt>\n");
     return true;
 }
 

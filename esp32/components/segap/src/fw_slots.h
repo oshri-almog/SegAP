@@ -5,3 +5,5 @@
 // Makes the running firmware the one that starts and the one to go back to, then opens `to` for writing. Its task needs a
 // stack in internal memory.
 esp_err_t fw_slots_begin(const esp_partition_t *to, esp_ota_handle_t *handle);
+// The other firmware starts next; the caller has asked esp_ota_check_rollback_is_possible() and restarts.
+esp_err_t fw_slots_back(void);

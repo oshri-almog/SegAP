@@ -17,6 +17,9 @@ extern "C" {
 #define SEGAP_LOG_TS    "ts"
 #define SEGAP_LOG_AGENT "agent"
 #define SEGAP_LOG_WEB   "web"
+#define SEGAP_LOG_ETH   "eth"
+#define SEGAP_LOG_GPS   "gps"
+#define SEGAP_LOG_STORE "card"
 
 // One line without a line end; cut at 400 characters. Never a password, token, key or enrollment code. The ring also takes
 // warnings and errors that libraries print with ESP_LOGx. [any]

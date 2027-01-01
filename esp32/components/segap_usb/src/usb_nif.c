@@ -4,7 +4,6 @@
 #include <string.h>
 #include "esp_event.h"
 #include "esp_heap_caps.h"
-#include "esp_mac.h"
 #include "esp_netif_net_stack.h"
 #include "freertos/queue.h"
 #include "lwip/dhcp.h"
@@ -73,10 +72,9 @@ static esp_netif_t *make(int i) {
     esp_netif_t *netif = esp_netif_new(&c);
     if (!netif) return NULL;
     n->base.post_attach = post_attach;
+    if (esp_netif_attach(netif, n) != ESP_OK) { esp_netif_destroy(netif); n->base.netif = NULL; return NULL; }
     uint8_t mac[6];
-    if (esp_netif_attach(netif, n) != ESP_OK || esp_read_mac(mac, ESP_MAC_ETH) != ESP_OK) { esp_netif_destroy(netif); n->base.netif = NULL; return NULL; }
-    mac[0] |= 2;
-    mac[5] ^= (uint8_t)(i << 4);
+    segap_mac(SEGAP_MAC_USB, i, mac);
     esp_netif_set_mac(netif, mac);
     esp_netif_action_start(netif, NULL, 0, NULL);
     esp_netif_set_hostname(netif, segap_ident()->hostname);
@@ -133,15 +131,12 @@ void usb_nif_up(int i, const uint8_t mac[6]) {
     address_mode(n);
     atomic_store(&n->up, true);
     esp_netif_action_connected(n->base.netif, NULL, 0, NULL);       // starts DHCP
-    if (n->now.ip.addr && segap_net_halow_nat(n->base.netif, true) != ESP_OK)
-        segap_log(ESP_LOG_ERROR, SEGAP_LOG_USB, "no address translation for the HaLow board: it gets no internet");
 }
 
 void usb_nif_down(int i) {
     nif_t *n = &nifs[i];
     if (!n->base.netif || !atomic_exchange(&n->up, false)) return;
     atomic_fetch_add(&n->gen, 1);
-    if (n->now.ip.addr) segap_net_halow_nat(n->base.netif, false);  // lwIP refuses it once the interface is down
     esp_netif_action_disconnected(n->base.netif, NULL, 0, NULL);
     drain(n);
     usb_boards_wake();

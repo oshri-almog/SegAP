@@ -8,7 +8,7 @@
 static void report(void *arg) {
     static const char *const ap[] = { "stopped", "starting", "running", "failed" };
     for (;; vTaskDelay(pdMS_TO_TICKS(10000))) {
-        segap_uplink_t u[SEGAP_UPLINKS];
+        static segap_uplink_t u[SEGAP_UPLINKS];
         size_t n = segap_net_uplinks(u, SEGAP_UPLINKS);
         for (size_t i = 0; i < n; i++) printf("NET %s (%s): up %d, internet %d, current %d, " IPSTR " gw " IPSTR ", %s %d dBm, %s\n", u[i].name, u[i].device, u[i].up,
             u[i].internet, u[i].current, IP2STR(&u[i].ip), IP2STR(&u[i].gateway), u[i].ssid, u[i].rssi, u[i].problem);
@@ -16,7 +16,7 @@ static void report(void *arg) {
         segap_net_hotspot(&h);
         char version[20];
         printf("NET hotspot \"%s\" %s %s, channel %d, %d devices; radio %d (%s)\n", h.ssid, ap[h.state], h.reason, h.channel, h.clients, segap_net_radio(version, NULL), version);
-        segap_client_t c[SEGAP_CLIENTS];
+        static segap_client_t c[SEGAP_CLIENTS];
         n = segap_net_clients(c, SEGAP_CLIENTS);
         for (size_t i = 0; i < n; i++) printf("NET device " IPSTR " \"%s\" %d dBm, %lu s\n", IP2STR(&c[i].ip), c[i].hostname, c[i].rssi, (unsigned long)c[i].connected_s);
         esp_ip4_addr_t d[2];

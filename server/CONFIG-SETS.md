@@ -29,9 +29,9 @@ bulk actions use the agent operations devices already have (`hotspot.start`, `ho
 
 | Part | Goes to | What |
 |---|---|---|
-| `profiles` | phones, routers | Hotspot profiles: SSID (may contain `{device}`, `{mac4}`, `{site}`), channel (0 = automatic; a device without the cap `radio.auto24` keeps its own), 2.4 GHz width (20, 40 or as the radio is set), 5 GHz, power, hidden, max clients, isolation, MAC mode, Wi-Fi mode, engine mode, router bands and width. A device keeps its own radio interface and BSSID. |
+| `profiles` | phones, routers | Hotspot profiles: SSID (may contain `{device}`, `{mac4}`, `{site}`), channel (0 = automatic; a device without the cap `radio.auto24` keeps its own), 2.4 GHz width (20, 40 or as the radio is set), 5 GHz, power, hidden, max clients, isolation, MAC mode, Wi-Fi mode, engine mode, router bands and width; `boardChannels`: the 2.4 GHz channels of the HaLow boards on an ESP32 device. A device keeps its own radio interface and BSSID. |
 | `activeProfile` | phones, routers | A profile of the set every device uses, or null (each device keeps its choice). |
-| `networks` | phones, routers (`platforms`) | Networks: name, password, internet, clients see each other, DNS, lease time, Tailscale, which other networks of the set it reaches, exit node, share subnet, on/off, router uplink. Each device numbers them itself (1.3). |
+| `networks` | phones, routers (`platforms`) | Networks: name, password, internet, clients see each other, DNS, lease time, Tailscale, which other networks of the set it reaches, exit node, share subnet, on/off, router uplink; `everyRadio` for ESP32 devices. Each device numbers them itself (1.3). |
 | `clients.blocked` | phones, routers | Client MACs blocked on every device. |
 | `clients.fixed` | phones, routers | Fixed addresses for known clients: MAC, a network of the set, the host number (2-99 or 201-254; the same number on every device). |
 | `defaults` | phones, routers | Radio and app settings forced on every device and in every profile (its own ones too) or left to the device: engine mode, Wi-Fi mode, MAC mode, TX power, 2.4 GHz width, bands, 5 GHz width, max clients, isolation, hidden SSID; and the server's Tailscale auto-login for the device. |
@@ -67,7 +67,7 @@ new `managed`. Applied in this order:
    removed, with their fixed clients and every `canReach` to them.
 2. **Networks** of the set for this platform, each by id:
    - already on the device: it keeps its subnet (gateway, prefix, DHCP range) and gets every other field from the set;
-   - a board with one Wi-Fi network (the cap `esp32`) keeps its own: it takes only the set's network it already has, or the
+   - an ESP32 device of 0.2 (the cap `esp32` without `net.carriers`) has one Wi-Fi network and keeps its own: it takes only the set's network it already has, or the
      one with the name of its own, never with an exit node or a shared subnet. Other networks of the set that it holds
      stay exactly as they are: it ran a version that can do several and went back, and gets them updated again when it returns
      to that version. Of several it is the first one switched on that follows the set. What the set no longer has is removed (1);
@@ -76,11 +76,19 @@ new `managed`. Applied in this order:
    - else it gets a new /24: with the address plan (`addressing` in the configuration) the lowest free /24 of the
      device's block, else the next free `192.168.N.0/24` (N = 10, 20, … 250, then any) that clashes with no network,
      USB link, board subnet or RC32 default subnet; gateway `.1`, DHCP `.100`-`.200`.
+     An ESP32 device with `net.carriers` takes every network. A new one goes on the device's own radio when no other network
+     is on it (with `radio.multinet` always), and with the set's `everyRadio` also on the free Wi-Fi radios of boards that are access
+     points already. Otherwise it is on no radio, and the summary says so: **a set never takes a board's radio by itself**; `on` is
+     the device's own choice, like the subnet, and is no drift.
+   - What an ESP32 device can't do is left out and named in the summary: an exit node, a shared subnet without `ts.routes`, an
+     uplink it doesn't have (automatic then).
    - `canReach` = the set's `canReach` that are on this device. A device's own network may reach a set's network
      (that is the device's own choice and is kept).
    - Router-only fields (`uplink`, `uplinkStrict`) only on `openwrt`.
 3. **Profiles** of the set, by id or taking over a same-name profile of the device's own; each keeps the device's
-   radio interface and BSSID; `{device}` / `{mac4}` / `{site}` in the SSID are filled in.
+   radio interface and BSSID; `{device}` / `{mac4}` / `{site}` in the SSID are filled in. An ESP32 device gets the band its radio
+   has (`["2g"]`; with `radio.5g` one band, 5 GHz when the set wants it), 5 GHz at most 40 MHz wide, and `boardChannels` as the
+   channels of its boards' Wi-Fi, in the order of its USB links (`profiles[].radios`).
 4. **Defaults** on the hotspot settings in effect and on every profile (the device's own too). The own values they
    replace are kept with the device's state (`managed.overridden`) and come back when the set drops the default or
    another set follows, unless the setting was changed on the device since.
@@ -88,11 +96,11 @@ new `managed`. Applied in this order:
    device's own choice (when its choice was removed: its own profile that was in use before the set's, else the first one); the settings in effect become that profile's.
 6. **Clients**: `blockedMacs` = the device's own (without the set's earlier ones it no longer has) plus the set's;
    fixed clients of the set on its networks present here (address = the network's subnet + host number) replace any
-   fixed address of the same MAC.
+   fixed address of the same MAC. Not on a network that an ESP32 device has on HaLow boards only: they give no fixed addresses.
 7. **Problems** (the device keeps its configuration, the state shows why): more than 8 networks; two networks with
    one password (a set's network and the device's own); an SSID over 32 bytes after filling in; a fixed host number
    in the DHCP range or used twice (or on the gateway, or outside the subnet); every check of the shared validator
-   (`segapConfig.ts`, the app's `Validation.kt` and segapd's router checks) that the merge brings: a problem the
+   (`segapConfig.ts`, the app's `Validation.kt` and segapd's router checks; `esp32Config.ts` for an ESP32 device) that the merge brings: a problem the
    device's own configuration already had (the device took it) is not the set's and blocks nothing.
 
 `managed` = the set's profile and network ids now on the device, the set's blocked MACs and fixed-client MACs.
@@ -106,7 +114,8 @@ policy skips devices that don't enforce shares), so the Default set never pushes
 
 A device's state (`device_set_state`): `in-sync`, `pending` (offline, or an ESP32 board in safe mode: it gets the change when it comes back or takes changes again),
 `syncing`, `drift` (its configuration differs from the set: put back at the next round), `failed` (the device
-refused the configuration, or a problem in 1.3; the message says why) or `none` (it follows no set).
+refused the configuration, or a problem in 1.3; the message says why) or `none` (it follows no set). An ESP32 device whose
+setup page is trying settings answers `busy`: `pending`, and tried again at its next `config.changed`.
 
 When it syncs:
 - a set is saved or rolled back: every device following it (online now; the others when they come back);
@@ -131,7 +140,8 @@ Tailscale auto-login (`defaults.tsAutoLogin`) sets `devices.ts_auto_login` at ea
 ### 1.5 HaLow units in a set
 
 A unit's state (`node_set_state`): the same states. The server compares the unit's stored configuration with
-`halow.config` at its key paths (minus the paths the unit's mesh owns, section 2, and those of a section the unit does
+`halow.config` at its key paths (minus the paths the unit's mesh owns, section 2, those an ESP32 device it is plugged into sets
+(`rc32[].owns`), and those of a section the unit does
 not have, such as `wifi` on a XIAO); units that differ are changed by one template-style job per round (kind
 `template` without a template, `params.setId` / `setRev`, waves of 2, each change with a revert timer; the guard rules
 the changes hit count as acknowledged and are kept with the job), started by the system (no user; the user of a **Sync

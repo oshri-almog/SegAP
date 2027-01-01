@@ -19,6 +19,7 @@ static void remove_at(int i, int n) {
 
 void telbuf_sent(int n) { if (n > 0 && n <= items_n) remove_at(0, n); }
 void telbuf_clear(void) { telbuf_sent(items_n); }
+void telbuf_windows(int64_t *out, int n) { for (int i = 0; i < n && i < items_n; i++) out[i] = items[i].window; }
 int telbuf_count(void) { return items_n; }
 
 static void drop_old(int64_t time_ms) {

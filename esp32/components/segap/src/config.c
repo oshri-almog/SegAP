@@ -8,25 +8,33 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "config_store.h"
-#include "core_int.h"
+#include "plan_store.h"
 #include "esp_random.h"
 #include "freertos/semphr.h"
 #include "mbedtls/sha256.h"
+#include "nvs.h"
 #include "text.h"
 
-_Static_assert(CFG_HOTSPOT == SEGAP_CFG_HOTSPOT && CFG_UPLINKS == SEGAP_CFG_UPLINKS && CFG_USB == SEGAP_CFG_USB && CFG_OTHER == SEGAP_CFG_OTHER, "same bits");
+_Static_assert(CFG_HOTSPOT == SEGAP_CFG_HOTSPOT && CFG_UPLINKS == SEGAP_CFG_UPLINKS && CFG_USB == SEGAP_CFG_USB && CFG_OTHER == SEGAP_CFG_OTHER &&
+               CFG_PORTS == SEGAP_CFG_PORTS && CFG_GPS == SEGAP_CFG_GPS && CFG_STORAGE == SEGAP_CFG_STORAGE && CFG_TRIAL == SEGAP_CFG_TRIAL, "same bits");
+_Static_assert((int)CFG_BY_SERVER == SEGAP_BY_SERVER && (int)CFG_BY_PAGE == SEGAP_BY_PAGE && (int)CFG_BY_CONSOLE == SEGAP_BY_CONSOLE && (int)CFG_BY_BOARD == SEGAP_BY_BOARD &&
+               (int)CFG_BY_ROLLBACK == SEGAP_BY_ROLLBACK && (int)CFG_BY_PAGE_TRIAL == SEGAP_BY_PAGE_TRIAL, "same names");
+_Static_assert((int)CFG_STEP_NET == SEGAP_STEP_NET && (int)CFG_STEP_BOARDS == SEGAP_STEP_BOARDS && (int)CFG_STEP_TAILNET == SEGAP_STEP_TAILNET && (int)CFG_STEP_RESTART == SEGAP_STEP_RESTART, "same steps");
+_Static_assert(CFG_SERVER_TRIAL_MS == SEGAP_CFG_TRIAL_S * 1000 && CFG_PAGE_TRIAL_MS == SEGAP_CFG_PAGE_TRIAL_S * 1000 && CFG_TRIAL_MAX_MS == SEGAP_CFG_TRIAL_MAX_S * 1000, "same times");
 
 static cfg_store_t store;
-static SemaphoreHandle_t lock;          // short: store.doc, pw, rev, trial, and the two below
+static SemaphoreHandle_t lock;          // short: store.doc, pw, rev, trial, and the course of a change
 static SemaphoreHandle_t editing;       // one change at a time, held over the flash write
-static int64_t trial_end;               // ms, while store.trial
-static bool confirmed;                  // not written yet
 static bool write_ok = true;
+static bool resumed;                    // on trial over the planned restart: everybody has to follow once more
 
 // ---------------------------------------------------------------- files
 
-static const char *const paths[2] = { "/sg/config.a", "/sg/config.b" };
-#define TEMPORARY "/sg/config.new"
+#ifndef CFG_DIR
+#define CFG_DIR "/sg/"                  // another one in the tests
+#endif
+static const char *const paths[2] = { CFG_DIR "config.a", CFG_DIR "config.b" };
+#define TEMPORARY CFG_DIR "config.new"
 typedef struct { int slot; const uint8_t *data; size_t len; } write_t;
 
 static bool load_file(int slot, uint8_t **data, size_t *len) {
@@ -108,20 +116,29 @@ static esp_err_t new_config(const char *hotspot_name) {
     return r == CFG_OK ? ESP_OK : r == CFG_NO_MEM ? ESP_ERR_NO_MEM : ESP_FAIL;
 }
 
-static void tell_later(void) {
-    const cJSON *p, *later = store.next.doc ? store.next.later : store.later;
-    cJSON_ArrayForEach(p, later) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "needs a newer firmware and has no effect: %s", p->valuestring);
+static void tell(cJSON *list, const char *what) {
+    const cJSON *p;
+    cJSON_ArrayForEach(p, list) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "%s: %s", what, p->valuestring);
+}
+static void tell_all(void) {            // what the stored configuration asks for in vain
+    cJSON *list = cJSON_CreateArray();
+    cfg_rules_warn(store.next.doc ? store.next.doc : store.doc, list);
+    tell(list, "configuration");
+    cJSON_Delete(list);
+    tell(store.next.doc ? store.next.later : store.later, "has no effect here");
 }
 
 static void check_loaded(void) {        // written by another firmware version, perhaps with other limits
-    cJSON *problems = cJSON_CreateArray(), *later = cJSON_CreateArray();
-    cfg_rules_check(store.doc, store.pw, problems, later);
-    const cJSON *p;
-    cJSON_ArrayForEach(p, problems) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "stored configuration: %s", p->valuestring);
+    cJSON *problems = cJSON_CreateArray(), *later = cJSON_CreateObject();
+    cfg_rules_check(store.doc, store.pw, store.able, problems, later);
+    tell(problems, "stored configuration");
     cJSON_Delete(problems);
     cJSON_Delete(later);
-    tell_later();
+    tell_all();
 }
+
+// The plan for the document in force. With `editing` held, or at the start.
+static uint32_t make_plan(void) { return core_plan_make(store.doc, store.pw, store.rev, NULL); }
 
 // The configuration is lost, but the board belongs to a server: back to the Wi-Fi network over which that was reached.
 static void join_last_wifi(void) {
@@ -136,22 +153,46 @@ static void join_last_wifi(void) {
     segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the configuration is lost: %s the Wi-Fi network over which the server was last reached, \"%s\"", e == ESP_OK ? "joining" : "can't join", ssid);
 }
 
+// segap_usb gives each HaLow board its link only once, and notes that down: whoever deletes a link means it. Without the configuration the
+// links are gone too, and a board may be the only way to the server.
+static esp_err_t forget_linked(void *arg) {
+    (void)arg;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("segap_usb", NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_erase_key(h, "linked");
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
 esp_err_t segap_cfg_start(const char *hotspot_name) {
     lock = xSemaphoreCreateMutex();
     editing = xSemaphoreCreateMutex();
     if (!lock || !editing) return ESP_ERR_NO_MEM;
     struct stat st;
     bool had = stat(paths[0], &st) == 0 || stat(paths[1], &st) == 0;
-    switch (cfg_store_load(&store, &io)) {
-    case CFG_WENT_BACK:
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "restarted before the server confirmed its last change: the configuration before it is back");
-        break;
-    case CFG_LOADED: break;
-    case CFG_EMPTY:
-        if (had) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "both copies of the configuration are damaged: starting as a new board");
-        esp_err_t e = new_config(hotspot_name);
-        join_last_wifi();
-        return e;
+    core_plan_start();
+    esp_err_t e = ESP_OK;
+    cfg_loaded_t how = cfg_store_load(&store, &io, core_plan_able());
+    store.no_restart = segap_safe_mode() != SEGAP_SAFE_NO;
+    if (how == CFG_EMPTY) {
+        if (had) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "both copies of the configuration are damaged: starting as a new device");
+        segap_flash_run(forget_linked, NULL);
+        e = new_config(hotspot_name);
+    }
+    if (how == CFG_WENT_BACK) {
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "restarted before the last change was confirmed: the configuration before it is back");
+        snprintf(store.why, sizeof store.why, "the device restarted before the change was confirmed");
+    }
+    uint32_t number = make_plan();
+    if (how == CFG_EMPTY) { join_last_wifi(); return e; }
+    if (how == CFG_STILL_TRIAL) {       // the port has to say how it went; everybody else is asked at the first tick
+        resumed = true;
+        cfg_steps_begin(&store, number, 0, true);
+        store.open |= CFG_STEP_RESTART;
+        store.number[3] = number;
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "restarted for the main USB port: the change is still on trial");
     }
     check_loaded();
     return ESP_OK;
@@ -210,7 +251,27 @@ bool segap_cfg_newer(void) {
     return yes;
 }
 
-esp_err_t segap_cfg_previous(void) { return lock && cfg_store_previous(&store) ? ESP_OK : ESP_ERR_NOT_FOUND; }
+esp_err_t segap_cfg_previous(void) {
+    if (!lock || !cfg_store_previous(&store)) return ESP_ERR_NOT_FOUND;
+    resumed = false;
+    store.open = 0;
+    make_plan();
+    return ESP_OK;
+}
+
+void core_warn_config(cJSON *list) {
+    if (!lock) return;
+    cJSON *doc = segap_cfg_get(NULL);
+    cfg_rules_warn(doc, list);
+    cJSON_Delete(doc);
+    guard(true);
+    const cJSON *p;
+    cJSON_ArrayForEach(p, store.later) cJSON_AddItemToArray(list, cJSON_CreateString(p->valuestring));
+    char t[240];
+    snprintf(t, sizeof t, "The last change of the settings was taken back: %s", store.why);
+    if (store.why[0] && !store.undo) cJSON_AddItemToArray(list, cJSON_CreateString(t));
+    guard(false);
+}
 
 // ---------------------------------------------------------------- the last good Wi-Fi network
 
@@ -245,25 +306,32 @@ void segap_cfg_note_wifi(const char *ssid) {
 // ---------------------------------------------------------------- changing
 
 static const char *who(segap_by_t by) {
-    static const char *const names[] = { "the server", "the setup page", "the console", "the board", "the end of the trial" };
+    static const char *const names[] = { "the server", "the setup page", "the console", "the device itself", "the end of the trial", "the setup page" };
     return names[by];
 }
 
-static void report(uint32_t bits, segap_by_t by) {      // with `editing` held: the revision doesn't change here
-    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration changed by %s:%s%s%s%s, revision %.8s%s", who(by), bits & CFG_HOTSPOT ? " hotspot" : "",
-              bits & CFG_UPLINKS ? " uplinks" : "", bits & CFG_USB ? " USB" : "", bits & CFG_OTHER ? " other" : "", stored_rev(),
-              store.next.doc ? ", counts after safe mode" : store.trial ? ", on trial" : "");
+// A document has come into force: the plan, the steps, the event. In safe mode 2 it is only stored, and the plan stays. With `editing` held:
+// the revision doesn't change here.
+static void report(uint32_t bits, segap_by_t by) {
+    const bool waits = store.next.doc;
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration changed by %s:%s%s%s%s%s%s%s, revision %.8s%s", who(by), bits & CFG_HOTSPOT ? " networks" : "",
+              bits & CFG_UPLINKS ? " uplinks" : "", bits & CFG_USB ? " boards" : "", bits & CFG_PORTS ? " ports" : "", bits & CFG_GPS ? " GPS" : "",
+              bits & CFG_STORAGE ? " card" : "", bits & CFG_OTHER ? " other" : "", stored_rev(), waits ? ", counts after safe mode" : store.trial ? ", on trial" : "");
+    if (!waits) {
+        uint32_t number = make_plan();
+        guard(true);
+        cfg_steps_begin(&store, number, bits, true);
+        guard(false);
+    }
     segap_emit(SEGAP_EVENT_CONFIG, stored_rev(), bits, by != SEGAP_BY_SERVER);
 }
 
-// Writes a confirmation that segap_cfg_confirm() left behind. With `editing` held.
+// Writes a confirmation that somebody left behind. With `editing` held.
 static bool write_confirmation(void) {
-    if (!confirmed) return true;
+    if (!store.confirmed) return true;
+    cfg_by_t by = store.by;
     if (cfg_store_confirm(&store) == CFG_NOT_WRITTEN) return false;
-    guard(true);
-    confirmed = false;
-    guard(false);
-    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration confirmed by the server");
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration confirmed by %s", who((segap_by_t)by));
     return true;
 }
 
@@ -275,24 +343,30 @@ static cJSON *one_problem(const char *text) {
 
 // With `editing` held.
 static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *res) {
-    bool server = by == SEGAP_BY_SERVER;
     if (!write_confirmation()) return ESP_FAIL;
-    // Nobody decided this one: it must not end the trial and so keep a change that cut the board off
-    if (by == SEGAP_BY_BOARD && (store.trial || store.next.doc)) return ESP_ERR_INVALID_STATE;
+    if (store.undo || store.restarting) return ESP_ERR_INVALID_STATE;       // for a second
+    if (by == SEGAP_BY_BOARD && store.next.doc) return ESP_ERR_INVALID_STATE;       // nobody decided this one
+    segap_update_status_t u;
+    segap_update_status(&u);
+    if (u.trial && cfg_store_new_job(&store, doc)) {        // the port needs a restart, and during its trial that throws the firmware away
+        res->problems = one_problem("The new firmware is still on trial: give the main USB port another job when it is kept");
+        return ESP_ERR_INVALID_STATE;
+    }
     cJSON *problems = cJSON_CreateArray();
     uint32_t bits;
-    cfg_result_t r = problems ? cfg_store_put(&store, doc, server, problems, &bits) : CFG_NO_MEM;
+    store.able = core_plan_able();
+    cfg_result_t r = problems ? cfg_store_put(&store, doc, (cfg_by_t)by, problems, &bits) : CFG_NO_MEM;
     if (r == CFG_REFUSED) { res->problems = problems; return ESP_ERR_INVALID_ARG; }
     cJSON_Delete(problems);
     if (r == CFG_SAME) return ESP_OK;
-    if (r != CFG_OK) return r == CFG_NO_MEM ? ESP_ERR_NO_MEM : ESP_FAIL;
+    if (r != CFG_OK) return r == CFG_BUSY ? ESP_ERR_INVALID_STATE : r == CFG_NO_MEM ? ESP_ERR_NO_MEM : ESP_FAIL;
     res->changed = true;
     res->later = store.next.doc != NULL;
     guard(true);
-    trial_end = core_ms() + SEGAP_CFG_TRIAL_S * 1000;
+    store.why[0] = 0;
     guard(false);
     report(bits, by);
-    tell_later();
+    tell_all();
     return ESP_OK;
 }
 
@@ -334,7 +408,7 @@ static esp_err_t done(const char *problem, segap_why_t *why) { return problem ? 
 static esp_err_t edit_profile(cJSON *doc, void *arg, segap_why_t *why) { return done(cfg_rules_select_profile(doc, ((edit_t *)arg)->id), why); }
 static esp_err_t edit_network(cJSON *doc, void *arg, segap_why_t *why) {
     const edit_t *e = arg;
-    return done(cfg_rules_enable_network(doc, e->id, e->on, e->alone), why);
+    return done(cfg_rules_enable_network(doc, e->id, e->on, e->alone, store.able), why);
 }
 static esp_err_t edit_wifi(cJSON *doc, void *arg, segap_why_t *why) {
     const edit_t *e = arg;
@@ -345,51 +419,130 @@ esp_err_t segap_cfg_select_profile(const char *id, segap_by_t by, segap_cfg_resu
     return segap_cfg_edit(edit_profile, &(edit_t){ .id = id }, by, res);
 }
 esp_err_t segap_cfg_enable_network(const char *group_id, bool on, segap_by_t by, segap_cfg_result_t *res) {
-    // the server pushes the others' state itself; two sides switching each other's networks would never end. A newer version's
-    // document keeps its networks on: several of them are right there
-    if (!lock) { memset(res, 0, sizeof *res); return ESP_ERR_INVALID_STATE; }
-    guard(true);
-    bool newer = cJSON_GetArraySize(store.next.doc ? store.next.later : store.later) > 0;
-    guard(false);
-    return segap_cfg_edit(edit_network, &(edit_t){ .id = group_id, .on = on, .alone = by != SEGAP_BY_SERVER && !newer }, by, res);
+    // the server pushes the others' state itself; two sides switching each other's networks would never end
+    return segap_cfg_edit(edit_network, &(edit_t){ .id = group_id, .on = on, .alone = by != SEGAP_BY_SERVER }, by, res);
 }
 esp_err_t segap_cfg_set_wifi(const char *ssid, const char *password, segap_by_t by, segap_cfg_result_t *res) {
     return segap_cfg_edit(edit_wifi, &(edit_t){ .id = ssid, .password = password }, by, res);
 }
 
-// ---------------------------------------------------------------- trial
+// ---------------------------------------------------------------- trials and steps. What they ask for is written by segap_cfg_tick()
 
 void segap_cfg_confirm(void) {
     if (!lock) return;
     guard(true);
-    if (store.trial) confirmed = true;      // written by segap_cfg_tick: the caller may be anybody
+    cfg_trial_keep(&store, CFG_BY_SERVER);
+    guard(false);
+}
+
+esp_err_t segap_cfg_keep(void) {
+    if (!lock) return ESP_ERR_INVALID_STATE;
+    guard(true);
+    bool ok = cfg_trial_keep(&store, CFG_BY_PAGE_TRIAL);
+    guard(false);
+    return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+void segap_cfg_undo(const char *why) {
+    if (!lock) return;
+    guard(true);
+    cfg_trial_undo(&store, why);
     guard(false);
 }
 
 uint32_t segap_cfg_trial_left(void) {
     if (!lock) return 0;
     guard(true);
-    int64_t left = store.trial && !confirmed ? trial_end - core_ms() : 0;
+    int64_t left = store.trial && !store.confirmed ? store.left : 0;
     guard(false);
-    return left > 0 ? (left + 999) / 1000 : 0;
+    return left > 0 ? (uint32_t)((left + 999) / 1000) : 0;
+}
+
+segap_by_t segap_cfg_trial_by(void) {
+    if (!lock) return SEGAP_BY_SERVER;
+    guard(true);
+    segap_by_t by = (segap_by_t)store.by;
+    guard(false);
+    return by;
+}
+
+void segap_cfg_follower(segap_step_t step) {
+    if (!lock) return;
+    guard(true);
+    store.followers |= step & ~SEGAP_STEP_RESTART;
+    guard(false);
+}
+
+uint32_t segap_cfg_steps(void) {
+    if (!lock) return 0;
+    guard(true);
+    uint32_t open = store.open;
+    guard(false);
+    return open;
+}
+
+void segap_cfg_step_done(segap_step_t step, uint32_t number) {
+    if (!lock) return;
+    guard(true);
+    cfg_step_done(&store, step, number);
+    guard(false);
+}
+
+void segap_cfg_step_failed(segap_step_t step, const char *why) {
+    if (!lock) return;
+    guard(true);
+    bool back = cfg_step_failed(&store, step, why);
+    guard(false);
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "a part can't follow the configuration: %s%s", why ? why : "no reason given", back ? ". The configuration before it comes back" : "");
+}
+
+// The radio has told what it can, or a segment has to move: the same document, perhaps another plan. With `editing` held.
+static void renew_plan(void) {
+    store.able = core_plan_able();
+    cfg_store_recheck(&store);
+    bool same = true;
+    uint32_t number = core_plan_make(store.doc, store.pw, store.rev, &same);
+    if (same || !number) return;
+    guard(true);
+    cfg_steps_begin(&store, number, CFG_HOTSPOT | CFG_USB, false);
+    guard(false);
+    segap_emit(SEGAP_EVENT_CONFIG, store.rev, CFG_HOTSPOT | CFG_USB, true);
+}
+
+static void take_back(void) {
+    uint32_t bits = 0;
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the configuration before the last change comes back: %s", store.why[0] ? store.why : "asked for");
+    cfg_store_undo(&store, &bits);
+    report(bits, SEGAP_BY_ROLLBACK);
+}
+
+static void restart_for_port(void) {
+    if (cfg_trial_restart(&store) != CFG_OK) return;        // not written: the next tick tries again, until the time is over
+    segap_restart("the main USB port gets another job", 0);
 }
 
 void segap_cfg_tick(void) {
     if (!lock) return;
+    bool due = core_plan_due();
     guard(true);
-    bool write = confirmed, over = store.trial && !confirmed && core_ms() >= trial_end;
+    cfg_do_t what = cfg_trial_tick(&store, core_ms());
     guard(false);
-    if (!write && !over) return;
+    if (what == CFG_NOTHING && !due && !resumed) return;
     xSemaphoreTake(editing, portMAX_DELAY);
-    guard(true);        // it may have been confirmed or changed while we waited
-    over = store.trial && !confirmed && core_ms() >= trial_end;
+    if (resumed && !store.undo) {       // as after a change: every step opens, then the event
+        resumed = false;
+        uint32_t bits = store.trial ? cfg_rules_diff(store.back, store.doc) | cfg_rules_diff_pw(store.back_pw, store.pw) : 0;
+        uint32_t number = make_plan();
+        guard(true);
+        cfg_steps_begin(&store, number, bits, true);
+        guard(false);
+        segap_emit(SEGAP_EVENT_CONFIG, store.rev, bits, store.by != CFG_BY_SERVER);
+    } else if (due) renew_plan();
+    guard(true);
+    what = cfg_trial_tick(&store, core_ms());       // it may have been confirmed or changed while we waited
     guard(false);
-    uint32_t bits = 0;
-    if (!over) write_confirmation();
-    else {
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "no contact with the server for %d s after its change: the configuration before it comes back", SEGAP_CFG_TRIAL_S);
-        cfg_store_undo(&store, &bits);
-        report(bits, SEGAP_BY_ROLLBACK);
-    }
+    if (what == CFG_CONFIRM) { store.confirmed = true; write_confirmation(); }
+    if (what == CFG_UNDO) take_back();
+    if (what == CFG_RESTART) restart_for_port();
     xSemaphoreGive(editing);
 }

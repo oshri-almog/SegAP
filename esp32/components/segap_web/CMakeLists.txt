@@ -8,12 +8,13 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(failed)
         message(FATAL_ERROR "pack.py failed")
     endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                 "${CMAKE_CURRENT_LIST_DIR}/pack.py" "${CMAKE_CURRENT_LIST_DIR}/page/index.html")
+    file(GLOB_RECURSE page_parts CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/page/*")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/pack.py" ${page_parts})
 endif()
 
 idf_component_register(
-    SRCS "src/web.c" "src/web_api.c" "src/web_doc.c" "src/web_jobs.c" "src/web_rules.c" "src/web_diag.c" "${page_data}"
+    SRCS "src/web.c" "src/web_api.c" "src/web_doc.c" "src/web_jobs.c" "src/web_rules.c" "src/web_diag.c"
+         "src/web_cfg.c" "src/web_board.c" "src/web_map.c" "src/web_card.c" "${page_data}"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES segap
     PRIV_REQUIRES esp_http_server json mbedtls esp_timer lwip esp_netif)

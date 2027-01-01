@@ -1,26 +1,31 @@
 # SegAP for ESP32-P4
 
-Gives an ESP32-P4 board its connections: internet over a HaLow board on USB, Wi-Fi or Ethernet with failover, a hotspot, Tailscale,
-a setup page, firmware updates, and management by the SegAP management server. Use it as
+Gives an ESP32-P4 board its connections: internet over HaLow boards on USB, Wi-Fi, Ethernet or a USB adapter with failover, a hotspot, networks
+on the HaLow boards and on its ports, Tailscale, a setup page, its position, firmware updates, and management by the SegAP management server. Use it as
 
 - a **finished firmware** (`apps/segap`) for a board that does nothing else, or
 - **components** in a project of your own, with ESP-IDF ([examples/sensor](examples/sensor)) or as an Arduino sketch
   ([examples/arduino](examples/arduino)).
 
 Why it is built like this: [DESIGN.md](DESIGN.md). The configuration: [components/segap/CONFIG.md](components/segap/CONFIG.md).
-The setup page's API: [components/segap_web/API.md](components/segap_web/API.md).
+The setup page's API: [components/segap_web/API.md](components/segap_web/API.md), and
+[where each setting is](components/segap_web/SETTINGS.md), on the page and on the server.
 
-> **State: December 2026.** The finished firmware runs on a FireBeetle 2 ESP32-P4. See [What is untested](#what-is-untested).
+> **State: January 2027.** 0.3 runs on a FireBeetle 2 ESP32-P4 with three HaLow boards. See [What is untested](#what-is-untested).
 
 ## Components
 
 | Folder | What it does |
 |---|---|
 | `segap` | what a project includes (`segap.h`); start, configuration, secrets, log, console, firmware update, board profiles |
-| `segap_net` | uplinks with failover, hotspot, address translation, DNS, clock |
-| `segap_radio` | version and update of the firmware on the ESP32-C6 radio |
-| `segap_usb` | USB host: network and console of a Heltec RC32 (HaLowRouter) |
-| `segap_ts` | Tailscale, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
+| `segap_net` | up to ten uplinks, checked through themselves (away from a dead one after about 15 s, back after a minute), hotspot, ports as WAN or LAN, forwarding and address translation, DNS, clock |
+| `segap_radio` | the radio (ESP32-C6, C5 or C61): which chip it is, version and update of its firmware |
+| `segap_usb` | USB host: HaLow boards on a hub and on both ports (network, console), USB Ethernet adapters (RTL8152/8153/8156, AX88179A, AX88772D, other CDC-ECM and CDC-NCM ones) |
+| `segap_eth` | Ethernet: the board's own PHY, or a module on the header over SPI (W5500, W6100, CH390, DM9051, KSZ8851SNL). [Wiring, texts](components/segap_eth/README.md) |
+| `segap_usbport` | the main USB-C port: console, one more HaLow board, or a network adapter for a computer, phone or router. [Jobs, rescue, flashing](components/segap_usbport/README.md) |
+| `segap_gps` | a GPS receiver on the header, and which position counts: its own, a HaLow board's or the typed one. [Wiring, filter](components/segap_gps/GPS.md) |
+| `segap_store` | the SD card: logs, traffic, track, copies of the settings. [Folders, states](components/segap_store/CARD.md) |
+| `segap_ts` | Tailscale with shared networks as routes, on top of `microlink` and `wireguard_lwip` (third party, patches in `microlink/README.segap.md`) |
 | `segap_agent` | enrollment, connection to the management server, its requests |
 | `segap_web` | web server and setup page |
 
@@ -70,6 +75,8 @@ bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
 ## Flash
 
 1. Connect the board's USB socket for flashing to the PC. Close every program that has its serial port open.
+   When that socket has another job (`esp32.usbPort.use`): with `boards` plug the PC in and press RST; with `network` `flash.sh` asks for the console by
+   itself, and the board comes back on another port. Or the console's command `flash` first, or hold BOOT and press RST.
 2. From Git Bash: `./flash.sh segap <port> <MAC>`, for example `./flash.sh segap COM7 0e:5e:a1:00:00:01`. It writes the boot
    loader, the partition table, the OTA data and the firmware, and only to the board with that MAC.
    `./flash.sh segap <port> <MAC> erase` clears the whole flash first: settings, login and the stored radio firmware are gone.
@@ -78,7 +85,8 @@ bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
    python tools/mkradio.py network_adapter.bin 2.13.1 radiofw.bin
    python -m esptool --chip esp32p4 --port <port> write_flash 0x820000 radiofw.bin
    ```
-   `network_adapter.bin` is ESP-Hosted's `slave` project, built for the ESP32-C6. The update takes about a minute, then the board
+   `network_adapter.bin` is ESP-Hosted's `slave` project, built for the chip of your board's radio (FireBeetle: ESP32-C6). An image for
+   another chip is never sent: the log says `stored image is for ESP32-C6, not ESP32-C5: write the right one`. The update takes about a minute, then the board
    restarts. Don't switch it off meanwhile.
 
 Without esptool's `flash_args`: boot loader 0x2000, partition table 0x8000, OTA data 0x19000, firmware 0x20000.
@@ -89,15 +97,31 @@ Without esptool's `flash_args`: boot loader 0x2000, partition table 0x8000, OTA 
    until the board is set up, and by the command `hotspot`.
 2. Join it with a phone. The setup page opens by itself, else open `http://192.168.4.1`.
 3. Choose a password for the page. It is not the hotspot's.
-4. Section **Wi-Fi network for internet**: search, choose a network, type its password. With an RC32 on the USB port, section
-   **HaLow board** instead: choose what it is for (**Gives internet to this board**, **Gets internet from this board** or **Off**)
-   and press **Change**. When it refuses the login: **HaLow board's login**, there type its user name and password, or set a new
-   password over USB.
-5. Section **Management server**: paste the enrollment link, or type the server's public enrollment URL and the code. It must be a
+4. Page **WAN / Uplinks**, **Wi-Fi networks to join**: search, choose a network, type its password.
+   With HaLow boards on USB, page **USB**: at each board **What is this board for?** - **Internet**, **Access point**, **Mesh gateway**, **Mesh
+   point** or **Not used** - and its networks and channel; then **Save**. The board restarts, about 15 seconds. When SegAP can't log in: **Manage**,
+   **Login**, where you type the board's user name and password, ask the management server, or read the login over USB.
+5. After each change a bar asks **Keep these settings?** Press **Keep**. Without it they go back after 5 minutes, in case they cut you off. While the
+   bar says what is still to do, the time doesn't run.
+6. Page **Management server**: paste the enrollment link, or type the server's public enrollment URL and the code. It must be a
    code of the kind **Router** (on the server: Enrollment, New code). The board joins the tailnet and connects.
 
-Section **Diagnostics** shows the free memory, the reserves of the tasks' stacks and the open connections, and pings an address
-through any uplink. It works only while you look, so it costs no speed.
+On a phone the pages **Status**, **Map**, **Networks** and **USB** stand at the bottom, the others under **More**.
+
+Page **Logs**, **Memory** shows the free memory, the reserves of the tasks' stacks and the open connections; **Ping** there tries an address
+through any uplink. Both work only while you look, so they cost no speed.
+
+What the board could do and doesn't is in the card **Not switched on** of the page **Status**. All of it is off until you switch it on, and is tried out
+like every other change:
+
+| | Page | You need |
+|---|---|---|
+| Ethernet, as WAN or LAN | **Ethernet** | a module on header P2: SCLK 20, MOSI 21, MISO 22, CS 23, INT 51, 3V3, GND, RST to 3V3. Wires under 10 cm |
+| A USB Ethernet adapter | **Ethernet** | an adapter with CDC-NCM or CDC-ECM on the hub or the high-speed port |
+| The main USB port for a HaLow board, or as a network adapter for a computer | **USB** | for a HaLow board an OTG adapter that supplies 5 V. The device restarts once |
+| A GPS receiver | **Location (GPS)** | NMEA: its TX to GPIO32, its RX to GPIO33, 3V3, GND. HaLow boards' positions are used without it |
+| The SD card | **SD card** | FAT32, or any card and the button **Format** |
+| A network or HaLow board for the whole tailnet | **Networks**, **USB**: *Share with tailnet* | somebody approves it once in Tailscale's admin console: Machines, this device, Edit route settings |
 
 The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `enroll <server> <code>`, `status`, `log`. `help` lists all.
 
@@ -112,7 +136,7 @@ console, or on the setup page.
   way over which the server was last reached (that one too, in every second start, when the crashes go on). After three more the other firmware
   runs, or the configuration before the last change is used; what you change then counts after safe mode. Install another firmware, or leave it:
   button on the setup page, `safe off` on the console. It tries a normal start once by itself after 6 hours. The rules: [DESIGN.md](DESIGN.md), section 11.
-- **After a crash** the dump of its memory lies in the flash. Setup page: **Diagnostics**, **Download the dump**. Or `GET /api/v1/crash`. With
+- **After a crash** the dump of its memory lies in the flash. Setup page: **Logs**, **Load the dump**. Or `GET /api/v1/crash`. With
   ESP-IDF's tools and the .elf of the same image (the first 16 digits of its SHA-256 stand in `crash show`):
   ```
   espcoredump.py --chip esp32p4 info_corefile --core-format raw --core crash-0.2.1-1-01234567.bin segap_0.2.1-1_firebeetle2-p4-rev1.elf
@@ -120,8 +144,9 @@ console, or on the setup page.
   The dump holds parts of the memory, perhaps with passwords.
 - **From a distance:** the console's commands `status`, `log`, `tasks`, `mem`, `net`, `usb`, `crash show` and some for the HaLow boards also run on the
   setup page and for the server's administrators; those that interrupt the device (`restart`, `safe`, `fw back`, `crash panic`, `uplink fault`) after
-  a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **This board**; console `remote off`)
-  takes the console, the dump and the installing of images away from the server. In 0.2.1 it is on from the first start, and off after a reset.
+  a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **System**; console `remote off`)
+  takes the console, the dump and the installing of images away from the server. 0.2.1 switched it on at its first
+  start; on a device that never ran 0.2.1, and after a factory reset, it is off.
 
 ## In a project of your own
 
@@ -187,6 +212,10 @@ From the images: 0.2.1 takes 9 KB more internal memory than 0.2.0-5 (fixed: 167 
 ARP entries, the supervisor), 9 KB of the slow RTC memory for the log's end and the guard's record, and 47 KB of flash (1.83 of 4 MB). On the board
 `status` shows 147 KB free when idle, 140 KB at the lowest after an hour of tests.
 
+0.3 takes 20 KB more than 0.2.1 (fixed: 187 KB; about 55 KB of tables lie in PSRAM) and 507 KB more flash (2.34 of 4 MB). Each HaLow board costs about
+20 KB less than before, because the USB library's buffers moved to PSRAM. **Measured with three boards,** two on a hub: 130 KB free, 121 KB at the lowest. Four boards were not tried.
+It should never fall below 60. What each driver takes when it is switched on: [DESIGN.md](DESIGN.md), section 17.
+
 ## Tests
 
 On a PC, in Linux or WSL, with gcc and ESP-IDF's sources (`IDF=<path>`), after `apps/segap` was configured once:
@@ -195,6 +224,11 @@ On a PC, in Linux or WSL, with gcc and ESP-IDF's sources (`IDF=<path>`), after `
 bash test/run.sh            # all of them, a few minutes
 bash test/run.sh net web    # some
 ```
+
+`page`, `map` and `page_browser` need node (in WSL the one of Windows will do). `page_browser` takes about 2 minutes, needs node 22 and Edge, Chrome or
+Chromium, and is content without them.
+
+Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it compares our view of its private structure and walks its own code.
 
 `apps/hwtest` prints what a new board has. `apps/dev_*` start everything and print one component's state; `dev_core` checks itself.
 
@@ -213,15 +247,33 @@ bash test/run.sh net web    # some
     in its start, one never reaches the server) were undone without anybody's help, after 10 s, 2 minutes and 15 minutes; three crashes lead to
     safe mode 1 with the server connected, or back to the other firmware when that one is good; `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
     while the radio is dead; a crash dump read with the .elf names the line; installing an image twelve times in a row
+- **0.3, on the same board** with three RC32 (HaLowRouter 1.11), two of them and an RTL8153 adapter on a hub at the high-speed port, one on the main port:
+  - one board gives internet over HaLow, two are access points: one Wi-Fi name on three 2.4 GHz channels (the board's own radio, both RC32), two HaLow
+    access points on channels that SegAP chose; a mesh gateway with a mesh point; changing what a board is for takes 10 to 20 s
+  - uplinks HaLow, cable and Wi-Fi at once. An RC32 on USB that restarts costs a device on the hotspot no answer; internet that is gone only behind it costs
+    14 s; a wrong HaLow password nothing, and after 5 minutes the board has its old settings again
+  - two networks on one RC32 are kept apart; a blocked device is out within seconds; a network password reaches the boards with one restart
+  - logins of two new boards came from the server by themselves; HaLowRouter 1.11 installed on them through this board
+  - a shared network reached from another machine of the tailnet; positions sent to the boards and the server (played ones: `gps play`)
+  - the SD card: logs, download over the server, eject, and reports from a time without the server that were sent later
+  - Ethernet and GPS switched on without the hardware: a text that says what is missing, nothing else
+  - going back to 0.2.1 with a 0.3 configuration and forward again; 129 KB of internal memory free with all of this running
+  - a device behind an RC32 with about 6 Mbit/s in both directions together over HaLow
 - **Not yet on a board**; built, and the logic tested on a PC:
-  - of 0.2.1: the chip's own watchdog behind the supervisor, going back from 0.3
-  - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
-  - the setup page's HaLow roles and diagnostics (against a pretended board)
-  - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
+  - Ethernet modules on the header and the boards' own PHYs; a GPS receiver, here or on a HaLow board (only played sentences); four HaLow boards at once
+  - the main USB port as a network adapter; a USB Ethernet adapter as a LAN
+  - several networks on the board's own radio (they come with 0.3.1)
+  - the chip's own watchdog behind the supervisor
+  - from the server: confirms while the server is away
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
+- The setup page was tried in Edge against a pretended device, not in Firefox, Safari or on a phone.
+- A radio with an ESP32-C5 (5 GHz) or C61: no such board was there.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
+
+When boards on a hub drop out again and again, look at the cables first: one bad plug disturbs every device on the hub. `usb` on the console counts the
+repairs, and the log says why (`error on the bus`). Switch the links off one after the other to find it.
 
 Known limits:
 
@@ -229,12 +281,27 @@ Known limits:
   an Intel AX211 on the same PC loses none.
 - The internet check is a ping to 1.1.1.1 and 8.8.8.8. On a network that blocks ping the board counts as offline, and Tailscale and
   the management server are not tried.
-- One hotspot network, 2.4 GHz, at most 10 devices, no fixed addresses. With a Wi-Fi uplink the hotspot is on its channel.
-- An RC32 works directly on the USB port only, not behind a hub.
-- When the RC32 gets its internet from this board: devices on the hotspot can't open this board's page at its address on that link, and
-  connections into a network behind the RC32 need address translation switched off there. Two RC32 don't reach each other.
+- The device's own radio carries one network for at most 10 devices. With a Wi-Fi uplink the hotspot is on its channel. Further networks run on
+  HaLow boards, each on its own radio.
+- A device on a cable keeps its old address after a change of the network's addresses until its lease is renewed or the cable is pulled.
+- Ethernet and USB Ethernet as LAN ask for a router on the cable first (3 s), and again every minute while there is one.
+- HaLowRouter's own hotspot, whose password is public, goes off when the board becomes an access point without a network on Wi-Fi, or *Not used*. On a
+  board that gives internet it stays as it was set up: switch it off under **Manage**, or change its password on the board's own page.
+- Each radio of a network has addresses of its own. A device that walks from one access point to the next gets a new one within a second, and its open
+  connections break. Phones and computers ask for it by themselves (not yet tried with a phone); a device that doesn't is offline until it joins anew.
+- On the main USB port a hub with two boards takes all channels: SegAP can't use these boards' consoles then. Three boards need the high-speed port.
+- A HaLow board gets its login only over HTTP. Without it SegAP changes the board over the console, where nothing goes back by itself, and never
+  while it carries the uplink in use. Two HaLow boards whose router is this device don't reach each other.
+- A change on the setup page that nobody keeps goes back after 5 minutes.
+- Network map: a HaLow board that was pulled stays on it, pale, for ten minutes or until the page is left; readings of boards older than 30 s and
+  pings older than 15 s aren't shown. `node test/map/show.js out.html` writes a page with made-up data for looking at it.
+- With `gps.share` off a HaLow unit's own position can still reach the server when the server asks that unit itself.
 - A new password for an RC32 that is set on the setup page isn't told to the server, only that it was changed.
-- No exit nodes, no shared subnets, no IPv6 for the hotspot's devices. The server's access policy is not enforced.
+- SD card: exFAT cards must be formatted first. Files on it aren't encrypted, and a reset leaves them.
+- The main USB port has one job at a time, and a new one costs a restart. As a network adapter it does about 5 Mbit/s.
+- At most 8 routes for the tailnet; with an address block from the server it is one. Another route restarts Tailscale: some seconds without the server.
+- Without a position from a receiver or board within 50 s the typed one counts. Positions aren't told to other devices on the networks.
+- No exit nodes, no IPv6 for the networks' devices. The server's access policy is not enforced.
 - The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Use it from the hotspot or
   over Tailscale. Everybody who knows the hotspot's password can listen in there.
 - Wi-Fi passwords, the server's token, the Tailscale keys and the HaLow boards' logins lie unencrypted in the flash. A reset removes

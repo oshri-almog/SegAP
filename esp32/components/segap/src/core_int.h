@@ -25,6 +25,7 @@ bool core_connected(void);                              // to the management ser
 // config.c
 esp_err_t segap_cfg_start(const char *hotspot_name);    // loads the newest good copy, undoes an open trial, or makes a new board's config
 void segap_cfg_tick(void);                              // every second: writes a confirmation, ends a trial
+void core_warn_config(cJSON *list);                     // for segap_warnings(): what it asks for in vain, why the last change was taken back
 bool core_cfg_write_ok(void);                           // false: the last change could not be written
 void core_cfg_remove(void);                             // deletes both files; before segap_cfg_start only
 
@@ -73,4 +74,16 @@ esp_err_t core_main_port_start(void);
 void core_crash_start(void);                            // after core_guard_flash(): what is stored
 
 // console.c
-void core_remote_start(bool after_reset);               // reads the switch; a board that was reset has it off
+void core_remote_start(bool after_reset);               // reads the switch; a device that was reset has it off
+void core_usage(const char *command);
+void core_cmd_net(int n, char **w);                     // console_look.c
+void core_cmd_plan(int n, char **w);
+void core_cmd_ts(int n, char **w);
+void core_cmd_uplink(int n, char **w);
+void core_cmd_ports(int n, char **w);
+void core_cmd_survey(int n, char **w);
+void core_cmd_usb(int n, char **w);
+void core_cmd_settings(int n, char **w);
+void core_cmd_pins(int n, char **w);
+void core_cmd_card(int n, char **w);
+bool core_other_end(const char *text, size_t n);        // writes there when the console has moved (segap_console_io). False: it hasn't

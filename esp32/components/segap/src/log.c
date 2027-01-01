@@ -53,6 +53,8 @@ void core_console_print(const char *text) {
     fflush(stdout);
 }
 
+static void show(const char *text) { if (!core_other_end(text, strlen(text))) fputs(text, stdout); }
+
 // A line of ESP_LOGx: "W (1234) tag: text". Warnings and errors go into the ring too.
 static void keep_library_line(char *line) {
     if ((line[0] != 'W' && line[0] != 'E') || line[1] != ' ' || line[2] != '(') return;
@@ -68,8 +70,8 @@ static int hook(const char *format, va_list args) {
     if (!line) return vprintf(format, args);
     int n = vsnprintf(line, LINE_SIZE, format, args);
     sg_scrub(line);
-    fputs(line, stdout);
-    if (n >= LINE_SIZE) fputs("...\n", stdout);
+    show(line);
+    if (n >= LINE_SIZE) show("...\n");
     sg_one_line(line);
     sg_scrub(line);       // again: a colour code may have stood in the middle of a key
     keep_library_line(line);
@@ -106,7 +108,12 @@ void segap_log(esp_log_level_t level, const char *tag, const char *format, ...) 
     char c = level == ESP_LOG_ERROR ? 'E' : level == ESP_LOG_WARN ? 'W' : level == ESP_LOG_INFO ? 'I' : 'D';
     bool wanted = level <= esp_log_level_get(tag);
     if (level <= ESP_LOG_INFO || wanted) keep(c, tag, line);
-    if (wanted) printf("%c (%lu) %s: %s\n", c, (unsigned long)core_ms(), tag, line);
+    char *whole = wanted ? core_psram(LOG_TEXT_MAX + 64) : NULL;        // in one piece: other tasks write too
+    if (whole) {
+        snprintf(whole, LOG_TEXT_MAX + 64, "%c (%lu) %.*s: %s\n", c, (unsigned long)core_ms(), LOG_TAG_MAX, tag, line);
+        show(whole);
+    }
+    free(whole);
     free(line);
 }
 
@@ -138,6 +145,11 @@ char *segap_log_read(const char *kind, int lines) {
 }
 
 char *segap_log_since(uint64_t *cursor, size_t max) {
+    if (!cursor || !lock) return NULL;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool none = *cursor == ring.total;      // asked every few seconds: no copy of 256 KB for nothing
+    xSemaphoreGive(lock);
+    if (none) return NULL;
     log_ring_t copy = snapshot();
     if (!copy.buf) return NULL;
     char *t = sg_log_since(&copy, cursor, max, clock_ms(), core_psram);

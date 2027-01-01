@@ -1,125 +1,96 @@
-// The boards by serial number: what the config wants, addresses, console conversations, their API, logins. segap/usb.h.
-#include <stdatomic.h>
+// The boards by serial number: what the plan wants of them, addresses, uplinks, whose turn it is, console conversations. segap/usb.h.
+// The task sg_board never waits for a board: whatever takes time runs in the board's own task (board_poll.c, board_change.c).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/idf_additions.h"
-#include "freertos/semphr.h"
-#include "freertos/stream_buffer.h"
-#include "freertos/task.h"
 #include "nvs.h"
-#include "board_rules.h"
-#include "console_parse.h"
-#include "usb_int.h"
+#include "boards_int.h"
 
 _Static_assert((int)BS_STARTING == SEGAP_BOARD_STARTING && (int)BS_READY == SEGAP_BOARD_READY && (int)BS_NO_LEASE == SEGAP_BOARD_NO_LEASE &&
                (int)BS_CONSOLE == SEGAP_BOARD_CONSOLE && (int)BS_BUSY == SEGAP_BOARD_BUSY && (int)BS_OFF == SEGAP_BOARD_OFF && (int)BS_ERROR == SEGAP_BOARD_ERROR,
                "board_rules.h and segap/usb.h name the states in the same order");
 _Static_assert((int)CON_JSON == SEGAP_ANSWER_JSON && (int)CON_OK == SEGAP_ANSWER_OK && (int)CON_TEXT == SEGAP_ANSWER_TEXT, "kinds of answers");
 
-#define BOARDS       SEGAP_USB_BOARDS
 #define RING         (16 * 1024)    // console output that waits for its reader
-#define TALK_MS      4000
-#define OP_MS        120000         // a board is back about 15 s after a change; the longest wait
-#define SET_LAN      "config set {\"usb\":{\"mode\":\"lan\"}}"
 #define ANSWERED_MS  60000
 #define OWED_MS      30000          // a command that gave no answer in its time may still give it for that long
 #define TURN_MS      5000           // longest wait for the console itself
 #define HOLD_MS      90000          // segap_usb_hold(): the longest
 #define LEAVE_MS     20000          // a board that said it restarts is gone within a second or two
-#define UNPLUG_FIRST "The board is in flashing or safe mode: unplug it and plug it in again, then try again"
-_Static_assert(BOARD_BEHIND == sizeof ((segap_halow_side_t *)0)->behind / sizeof ((segap_halow_side_t *)0)->behind[0], "networks behind a board");
+#define CLASH_MS     30000          // so long two networks have the same addresses before one of them moves
+#define PLACE_MS     60000      // so long a board that left keeps its place: it may be restarting
+#define SETTLE_MS    45000          // so long a change waits for a board that is plugged in and can't be asked
 
-typedef struct {
-    // set by the task sg_usb and by callers, under the lock
-    char serial[13];                // "" = free
-    uint32_t id;                    // the device, 0 = not attached
-    usb_dev_info_t info;
-    uint32_t first_ms;              // attached since; a restart of the board doesn't start it again
-    uint32_t left_ms;
-    bool net_up;
-    uint32_t net_up_ms;
-    char link_error[100];
-    bool busy, away;                // its settings are being changed: segap_usb_enable_network() or this task
-    uint32_t busy_ms, busy_max;
-    char op_error[120];
-    bool held;                      // segap_usb_hold()
-    uint32_t held_ms, held_max;
-    uint32_t passwords;
-    bool poll_now, login_new;
-    // set by the task sg_board, under the lock
-    board_link_t link;
-    bool has_link;
-    int nif;
-    bool lease;
-    usb_lease_t ip;
-    char clash[100];
-    bool known;
-    board_status_t st;
-    char *json[2];                  // PSRAM
-    uint32_t next_console;          // the status over the console while the API refuses the login
-    size_t json_n[2];
-    uint32_t json_ms[2];
-    bool answered;
-    bool refused;                   // it refused the stored login: not sent again until there is another one
-    board_tries_t logins;
-    uint32_t answered_ms;
-    char api_error[120];
-    // only the task sg_board
-    board_turn_t turn;
-    uint32_t turn_id;               // the device turn has looked at
-    bool gave;                      // it was the internet source until the config made it our client
-    uint32_t ask_ms;
-    int probes, sets, restarts;
-    uint32_t probe_ms, set_ms, restart_ms, lease_ms, link_ms;
-    uint32_t left_alone_ms;         // the last moment at which nobody asked its API on purpose
-    uint32_t next[2];               // 0 = now
-    // console: one conversation at a time
-    SemaphoreHandle_t talk;
-    StreamBufferHandle_t ring;
-    atomic_bool listening;
-    uint32_t owed_ms, owed_id;      // since then this device still owes an answer to a command (0 = none), and is listened to. Under `talk`
-} board_t;
-
-static board_t boards[BOARDS];
+EXT_RAM_BSS_ATTR board_t boards[BOARDS];     // its atomic fields are only loaded and stored
 static SemaphoreHandle_t lock;      // held for copying only
 static TaskHandle_t task;
-static atomic_bool cfg_new = true;
-static atomic_uint follow_want, follow_done;    // segap_usb_follow
+static segap_plan_t *plan;          // only sg_board
+static uint32_t plan_ms;
+static atomic_bool cfg_new = true, cfg_changed;
 static atomic_uint watch_until;     // 0 = nobody looks
+static atomic_bool srv_on, srv_logins, give_position;
 static char linked[16][13];         // serials that got their link once (NVS); task sg_board
 static int linked_n;
+static bool safe;                   // safe mode: only one board is used, and none is changed
 
-static void take(void) { xSemaphoreTake(lock, portMAX_DELAY); }
-static void give(void) { xSemaphoreGive(lock); }
-static uint32_t stamp(void) { uint32_t t = usb_ms(); return t ? t : 1; }
+void boards_take(void) { xSemaphoreTake(lock, portMAX_DELAY); }
+void boards_give(void) { xSemaphoreGive(lock); }
+#define take boards_take
+#define give boards_give
+uint32_t board_stamp(void) { uint32_t t = usb_ms(); return t ? t : 1; }
+#define stamp board_stamp
 void usb_boards_wake(void) { if (task) xTaskNotifyGive(task); }
+static void wake(const board_t *b) { if (b->task) xTaskNotifyGive(b->task); }
+bool boards_watched(void) { uint32_t u = atomic_load(&watch_until); return u && (int32_t)(u - usb_ms()) > 0; }
+bool boards_server(void) { return atomic_load(&srv_on) && atomic_load(&srv_logins); }
+bool boards_give_position(void) { return atomic_load(&give_position); }
+static esp_ip4_addr_t net_ip(uint32_t host_order) { return (esp_ip4_addr_t){ .addr = esp_netif_htonl(host_order) }; }
+static uint32_t host(esp_ip4_addr_t ip) { return esp_netif_htonl(ip.addr); }
 
 static board_t *by_id(uint32_t id) { for (int i = 0; id && i < BOARDS; i++) if (boards[i].id == id) return &boards[i]; return NULL; }
-static board_t *by_serial(const char *text) {
+board_t *board_by_serial(const char *text) {
     char s[13];
     if (!board_serial(text, s)) return NULL;
     for (int i = 0; i < BOARDS; i++) if (!strcmp(boards[i].serial, s)) return &boards[i];
     return NULL;
 }
+#define by_serial board_by_serial
+
+// Copies are large: each task has its own place for them.
+const board_t *board_copy(const board_t *b) {
+    static EXT_RAM_BSS_ATTR board_t own[BOARDS];
+    board_t *c = &own[b - boards];
+    take();
+    *c = *b;
+    give();
+    return c;
+}
+static const board_t *look(int i) {         // only sg_board
+    static EXT_RAM_BSS_ATTR board_t c;
+    take();
+    c = boards[i];
+    give();
+    return &c;
+}
 
 // ---------------------------------------------------------------- from the task sg_usb
 
-static void forget(board_t *b) {        // before another board uses the place; its conversation lock and ring stay
-    for (int i = 0; i < 2; i++) { free(b->json[i]); b->json[i] = NULL; b->json_ms[i] = 0; }
-    b->has_link = b->known = b->answered = b->busy = b->held = b->lease = b->refused = b->login_new = false;
-    b->passwords = 0;
-    memset(&b->logins, 0, sizeof b->logins);
-    memset(&b->turn, 0, sizeof b->turn);
-    b->op_error[0] = b->api_error[0] = b->link_error[0] = b->clash[0] = 0;
-    memset(&b->st, 0, sizeof b->st);
-    memset(&b->link, 0, sizeof b->link);
-    b->serial[0] = 0;
-    b->left_ms = b->set_ms = b->link_ms = b->next_console = 0;
-    b->sets = 0;
-    b->gave = false;
+static void forget(board_t *b) {        // before another board uses the place; its conversation lock, ring and task stay
+    for (int i = 0; i < 2; i++) free(b->json[i]);
+    SemaphoreHandle_t talk = b->talk;
+    StreamBufferHandle_t ring = b->ring;
+    TaskHandle_t t = b->task;
+    bool listening = atomic_load(&b->listening);
+    int8_t slot = b->slot;
+    usb_wipe(b, sizeof *b);
+    b->talk = talk;
+    b->slot = slot;
+    b->ring = ring;
+    b->task = t;
+    atomic_store(&b->listening, listening);
+    b->link = b->seg[0] = b->seg[1] = b->stored = b->ask.link = -1;
 }
 
 static board_t *place_for(const char *serial) {
@@ -127,7 +98,7 @@ static board_t *place_for(const char *serial) {
     if (b) return b;
     for (int i = 0; i < BOARDS; i++) {
         if (!boards[i].serial[0]) { oldest = &boards[i]; break; }
-        if (!boards[i].id && (!oldest || (int32_t)(boards[i].left_ms - oldest->left_ms) < 0)) oldest = &boards[i];
+        if (!boards[i].id && !boards[i].chg.on && usb_ms() - boards[i].left_ms > PLACE_MS && (!oldest || (int32_t)(boards[i].left_ms - oldest->left_ms) < 0)) oldest = &boards[i];
     }
     if (!oldest) return NULL;
     forget(oldest);
@@ -135,27 +106,32 @@ static board_t *place_for(const char *serial) {
     return oldest;
 }
 
-void board_attached(uint32_t id, const usb_dev_info_t *info) {
+bool board_attached(uint32_t id, const usb_dev_info_t *info) {
     take();
     board_t *b = place_for(info->serial);
     if (b) {
         uint32_t now = stamp();
         // A board that restarts leaves twice within seconds: as a plain ESP32 and back. That is one start.
-        if (!b->left_ms || now - b->left_ms > 5000) b->first_ms = now;
+        bool again = b->left_ms && now - b->left_ms <= 5000;
+        if (!again) { b->first_ms = now; b->restarts = 0; b->restart_ms = 0; }
+        if (!again && !b->chg.on) b->asked = b->none = false;       // plugged in anew: the server may be asked again
         b->id = id;
         b->info = *info;
-        b->net_up = b->known = b->lease = false;
+        b->net_up = b->known = b->lease = b->on = b->answered = false;
+        b->reached_ms = now;
         b->link_error[0] = 0;
-        b->nif = -1;
-        b->probes = b->restarts = 0;
-        b->probe_ms = b->restart_ms = 0;
-        b->next[0] = b->next[1] = 0;
+        b->probes = 0;
+        b->probe_ms = 0;
+        b->next[0] = b->next[1] = b->next_look = 0;
+        if (b->look == LOOK_CANT) b->look = LOOK_UNKNOWN;       // plugged in anew is what some of its reasons ask for
+        if (b->worked) b->refused = false;      // a change of its login that wasn't confirmed is gone with this start
     }
     give();
-    if (!b) return;
+    if (!b) return false;
     atomic_store(&cfg_new, true);       // its link has to be looked up
     segap_emit(SEGAP_EVENT_BOARD_ATTACHED, info->serial, 0, true);
     usb_boards_wake();
+    return true;
 }
 
 void board_detached(uint32_t id) {
@@ -164,7 +140,7 @@ void board_detached(uint32_t id) {
     board_t *b = by_id(id);
     if (b) {
         b->id = 0;
-        b->net_up = b->lease = b->known = b->answered = b->held = false;
+        b->net_up = b->lease = b->known = b->answered = b->held = b->on = b->loop = b->go = false;
         b->away = true;
         b->left_ms = stamp();
         strcpy(serial, b->serial);
@@ -191,6 +167,11 @@ void board_printed(uint32_t id, const uint8_t *data, size_t n) {
     board_t *b = by_id(id);         // ids change only in this task
     // Outside a conversation it is only read away: a board that isn't read overwrites its newest output
     if (b && b->ring && atomic_load(&b->listening)) xStreamBufferSend(b->ring, data, n, 0);
+}
+
+void board_console(uint32_t id, bool open) {
+    board_t *b = by_id(id);
+    if (b) atomic_store(&b->con_id, open ? id : 0);
 }
 
 // ---------------------------------------------------------------- console
@@ -238,6 +219,15 @@ static esp_err_t outcome(con_result_t r, con_parser_t *p, bool gone, char **answ
     return segap_fail(why, ESP_ERR_TIMEOUT, "The board didn't answer on its USB console");
 }
 
+// The port's channels are few: the console is claimed for each conversation.
+static bool console_open(board_t *b, uint32_t id) {
+    atomic_store(&b->con_id, 0);
+    usb_dev_console(id, true);
+    for (uint32_t t0 = usb_ms(); atomic_load(&b->con_id) != id; vTaskDelay(pdMS_TO_TICKS(20)))
+        if (usb_ms() - t0 > 3000 || b->id != id) { usb_dev_console(id, false); return false; }
+    return true;
+}
+
 // The board runs one command after the other: what an older one still prints would be taken for this one's answer. False: not over yet.
 static bool owes_nothing(board_t *b, uint32_t id, uint32_t timeout_ms) {
     uint32_t gone = b->owed_ms && b->owed_id == id ? usb_ms() - b->owed_ms : OWED_MS;
@@ -253,9 +243,10 @@ static bool owes_nothing(board_t *b, uint32_t id, uint32_t timeout_ms) {
     return true;
 }
 
-static esp_err_t talk(const char *serial, const char *line, con_kind_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why) {
+esp_err_t board_talk(const char *serial, const char *line, con_kind_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why) {
     *answer = NULL;
     if (!con_line_ok(line)) return segap_fail(why, ESP_ERR_INVALID_ARG, "A console command is one line of 1 to %d characters", CON_SEND_MAX);
+    if (!lock) return segap_fail(why, ESP_ERR_NOT_FOUND, "This board isn't plugged in");
     take();
     board_t *b = by_serial(serial);
     uint32_t id = b ? b->id : 0;
@@ -265,8 +256,15 @@ static esp_err_t talk(const char *serial, const char *line, con_kind_t kind, uin
     if (!console || !b->ring) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device has no console");
     uint32_t t0 = usb_ms(), turn = timeout_ms < TURN_MS ? timeout_ms : TURN_MS;
     if (xSemaphoreTake(b->talk, pdMS_TO_TICKS(turn)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "The board's console is in use, try again");
+    if (!console_open(b, id)) {
+        bool gone = b->id != id;
+        xSemaphoreGive(b->talk);
+        return gone ? segap_fail(why, ESP_ERR_NOT_FOUND, "The board was unplugged or restarted")
+                    : segap_fail(why, ESP_ERR_INVALID_STATE, "Too many devices use this USB port at the moment: try again");
+    }
     t0 = usb_ms() - t0;
     if (!owes_nothing(b, id, t0 < turn ? turn - t0 : 0)) {
+        usb_dev_console(id, false);
         xSemaphoreGive(b->talk);
         return segap_fail(why, ESP_ERR_INVALID_STATE, "The board still works on the command before this one: try again in half a minute");
     }
@@ -279,19 +277,20 @@ static esp_err_t talk(const char *serial, const char *line, con_kind_t kind, uin
     else segap_fail(why, e, e == ESP_ERR_NO_MEM ? "Not enough memory" : "The board was unplugged or restarted");
     if (kind == CON_TEXT && e == ESP_OK && !p.answered && strcmp(line, "log")) { b->owed_ms = stamp(); b->owed_id = id; }     // the log has no such line
     atomic_store(&b->listening, b->owed_ms != 0);
+    usb_dev_console(id, false);
     con_free(&p);
     xSemaphoreGive(b->talk);
     return e;
 }
 
 esp_err_t segap_usb_console(const char *serial, const char *line, segap_answer_t kind, uint32_t timeout_ms, char **answer, segap_why_t *why) {
-    return talk(serial, line, (con_kind_t)kind, timeout_ms, answer, why);
+    return board_talk(serial, line, (con_kind_t)kind, timeout_ms, answer, why);
 }
 
 // The board's status over its console. Notes it down for the state shown.
-static esp_err_t console_status(const char *serial, board_status_t *st, segap_why_t *why) {
+esp_err_t board_console_status(const char *serial, board_status_t *st, segap_why_t *why) {
     char *a;
-    esp_err_t e = talk(serial, "status", CON_JSON, TALK_MS, &a, why);
+    esp_err_t e = board_talk(serial, "status", CON_JSON, TALK_MS, &a, why);
     if (e != ESP_OK) return e;
     cJSON *j = cJSON_Parse(a);
     bool ok = board_status_read(j, st);
@@ -305,9 +304,10 @@ static esp_err_t console_status(const char *serial, board_status_t *st, segap_wh
     if (b && b->id) {
         b->st = *st;
         b->known = true;
+        b->st_ms = stamp();
         // While its API refuses the login this stands in for GET /api/status: without a status the server doesn't take
         // this device as the unit's way, so nobody could approve it there and the login could never come.
-        if (b->refused) {
+        if (b->refused || b->asked) {
             free(b->json[SEGAP_BOARD_STATUS]);
             b->json[SEGAP_BOARD_STATUS] = a;
             b->json_n[SEGAP_BOARD_STATUS] = strlen(a);
@@ -320,20 +320,20 @@ static esp_err_t console_status(const char *serial, board_status_t *st, segap_wh
     return ESP_OK;
 }
 
-static esp_err_t console_config(const char *serial, board_config_t *c, segap_why_t *why) {
+cJSON *board_console_config(const char *serial, segap_why_t *why) {
     char *a;
-    esp_err_t e = talk(serial, "config", CON_JSON, TALK_MS, &a, why);
-    if (e != ESP_OK) return e;
+    if (board_talk(serial, "config", CON_JSON, TALK_MS, &a, why) != ESP_OK) return NULL;
     cJSON *j = cJSON_Parse(a);          // the board leaves its passwords out
     free(a);
-    bool ok = board_config_read(j, c);
+    if (cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(j, "sys")) && cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(j, "usb"))) return j;
     cJSON_Delete(j);
-    return ok ? ESP_OK : segap_fail(why, ESP_ERR_INVALID_RESPONSE, "The board on USB didn't tell its settings");
+    segap_fail(why, ESP_ERR_INVALID_RESPONSE, "The board on USB didn't tell its settings");
+    return NULL;
 }
 
-// ---------------------------------------------------------------- switching a board's USB network on
+// ---------------------------------------------------------------- changes over the console
 
-static bool op_begin(const char *serial, uint32_t max_ms) {
+bool board_op_begin(const char *serial, uint32_t max_ms) {
     take();
     board_t *b = by_serial(serial);
     bool ok = b && b->id && !b->busy && !b->held;
@@ -343,7 +343,7 @@ static bool op_begin(const char *serial, uint32_t max_ms) {
 }
 
 // error NULL: accepted. restarts: the board is busy until it is back.
-static void op_end(const char *serial, const char *error, bool restarts) {
+void board_op_end(const char *serial, const char *error, bool restarts) {
     take();
     board_t *b = by_serial(serial);
     if (b) {
@@ -383,156 +383,52 @@ void segap_usb_release(const char *serial, bool restarts) {
     usb_boards_wake();
 }
 
-static esp_err_t set_lan(const char *serial, bool *already, segap_why_t *why) {
+esp_err_t board_set_lan(const char *serial, bool *already, segap_why_t *why) {
     board_status_t st;
-    esp_err_t e = console_status(serial, &st, why);
+    esp_err_t e = board_console_status(serial, &st, why);
     if (e != ESP_OK) return e;
     if (st.paused) return segap_fail(why, ESP_ERR_INVALID_STATE, UNPLUG_FIRST);
     *already = !strcmp(st.mode, "lan");
     if (*already) return ESP_OK;
     char *a;
-    e = talk(serial, SET_LAN, CON_OK, TALK_MS, &a, why);
+    e = board_talk(serial, SET_LAN, CON_OK, TALK_MS, &a, why);
     if (e != ESP_OK) return e;
     free(a);
     segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: USB mode changed from \"%s\" to \"lan\", the board restarts", serial, st.mode);
     return ESP_OK;
 }
 
-// Makes the board our client: the router's address and its own, fixed.
-static turn_result_t set_wan(const char *serial, const board_link_t *l, bool *was_router, segap_why_t *why) {
-    board_status_t st;
-    board_config_t c;
-    *was_router = false;
-    if (console_status(serial, &st, why) != ESP_OK) return TURN_FAILED;
-    *was_router = strcmp(st.mode, "wan") != 0;
-    if (st.paused) { segap_fail(why, ESP_FAIL, UNPLUG_FIRST); return TURN_PAUSED; }
-    if (!st.can_wan) { segap_fail(why, ESP_FAIL, "This board's firmware can't take its internet from USB: update it first"); return TURN_REFUSED; }
-    if (console_config(serial, &c, why) != ESP_OK) return TURN_FAILED;
-    if (board_wan_done(&c, l)) return TURN_SAME;
-    if (!*was_router && segap_cfg_newer()) return TURN_SAME;     // our client already, as the newer version has set it up
-    char *line = board_wan_line(&c, l), *a = NULL;
-    esp_err_t e = line ? talk(serial, line, CON_OK, TALK_MS, &a, why) : segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
-    free(line);
-    free(a);
-    if (e == ESP_OK) segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: USB mode changed from \"%s\" to \"wan\", the board restarts", serial, st.mode);
-    return e == ESP_OK ? TURN_SENT : e == ESP_FAIL ? TURN_REFUSED : TURN_FAILED;
-}
-
-typedef struct { const char *serial; bool halow, source; } add_t;
-static esp_err_t add_link(cJSON *doc, void *arg, segap_why_t *why) {
-    const add_t *a = arg;
-    const char *p = board_link_add(doc, a->serial, a->halow);
-    if (!p) p = board_link_to_router(doc, a->serial, a->source);
-    return p ? segap_fail(why, ESP_ERR_INVALID_ARG, "%s", p) : ESP_OK;
-}
-
-// source: it becomes the internet source again, unless another one is
-static esp_err_t link_make(const char *serial, bool halow, bool source, segap_why_t *why) {
-    add_t a = { .serial = serial, .halow = halow, .source = source };
-    segap_cfg_result_t res = { 0 };
-    esp_err_t e = segap_cfg_edit(add_link, &a, SEGAP_BY_BOARD, &res);
-    if (e != ESP_OK) {
-        const char *p = cJSON_GetStringValue(cJSON_GetArrayItem(res.problems, 0));
-        segap_fail(why, e, "The board's USB link can't be changed: %s", p ? p : esp_err_to_name(e));
-    }
-    cJSON_Delete(res.problems);
-    atomic_store(&cfg_new, true);
-    usb_boards_wake();
-    return e;
-}
-
 esp_err_t segap_usb_enable_network(const char *serial, segap_why_t *why) {
-    take();
-    board_t *b = by_serial(serial);
-    bool there = b && b->id, console = there && b->info.console, halow = there && b->info.halow;
     char s[13] = "";
+    if (lock) take();
+    board_t *b = lock ? by_serial(serial) : NULL;
+    bool there = b && b->id, console = there && b->info.console;
     if (there) strcpy(s, b->serial);
-    give();
+    if (lock) give();
     if (!there) return segap_fail(why, ESP_ERR_NOT_FOUND, "This board isn't plugged in");
     if (!console) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device has no console");
-    if (!op_begin(s, OP_MS)) return segap_fail(why, ESP_ERR_INVALID_STATE, "Wait until the board has finished its last change");
+    if (!board_op_begin(s, OP_MS)) return segap_fail(why, ESP_ERR_INVALID_STATE, "Wait until the board has finished its last change");
     segap_why_t w = { "" };
     bool already = false;
-    esp_err_t e = set_lan(s, &already, &w);
-    const segap_why_t refused = w;
-    bool done = e == ESP_OK;
-    if (done) e = link_make(s, halow, false, &w);      // while it is busy, else a link with the other direction would turn it back
-    op_end(s, done ? NULL : refused.text, !already);
-    if (e != ESP_OK) return segap_fail(why, e, "%s", w.text);
-    return ESP_OK;
-}
-
-// ---------------------------------------------------------------- logins
-
-static void secret_name(const char *serial, char out[16]) { snprintf(out, 16, SEGAP_SECRET_BOARD "%s", serial); }
-
-static esp_err_t login_read(const char *serial, segap_login_t *o) {
-    char name[16], text[LOGIN_TEXT_MAX];
-    memset(o, 0, sizeof *o);
-    secret_name(serial, name);
-    esp_err_t e = segap_secret_get(name, text, sizeof text);
-    if (e == ESP_ERR_NOT_FOUND || (e == ESP_OK && !board_login_split(text, o->user, o->pass))) {
-        strcpy(o->user, "admin");
-        strcpy(o->pass, "admin");
-        e = ESP_OK;
-    }
-    usb_wipe(text, sizeof text);
-    return e;
-}
-
-esp_err_t segap_usb_login_get(const char *serial, segap_login_t *out) {
-    char s[13];
-    memset(out, 0, sizeof *out);
-    if (!board_serial(serial, s)) return ESP_ERR_NOT_FOUND;
-    if (lock) take();
-    const board_t *b = lock ? by_serial(s) : NULL;
-    bool refused = b && (b->refused || !board_may_try(&b->logins, usb_ms()));
-    if (lock) give();
-    return refused ? ESP_ERR_NOT_ALLOWED : login_read(s, out);
-}
-
-// on_board: the board itself has just been given this login, and forgets the wrong ones with its restart
-static esp_err_t login_store(const char *s, const char *user, const char *pass, bool on_board, segap_why_t *why) {
-    char name[16], text[LOGIN_TEXT_MAX];
-    board_login_join(text, user, pass);
-    secret_name(s, name);
-    esp_err_t e = segap_secret_set(name, text);
-    usb_wipe(text, sizeof text);
-    if (e != ESP_OK) return segap_fail(why, e, "The login can't be stored (%s)", esp_err_to_name(e));
-    if (!lock) return ESP_OK;
-    take();
-    board_t *b = by_serial(s);
-    if (b) {
-        if (on_board) memset(&b->logins, 0, sizeof b->logins);
-        b->poll_now = b->login_new = true;
-        strcpy(b->api_error, board_may_try(&b->logins, usb_ms()) ? "" : "Too many wrong passwords: the new one is tried in a few minutes, before that the board would lock SegAP out");
-    }
-    give();
-    usb_boards_wake();
-    return ESP_OK;
-}
-
-esp_err_t segap_usb_login_set(const char *serial, const char *user, const char *pass, segap_why_t *why) {
-    char s[13];
-    if (!board_serial(serial, s)) return segap_fail(why, ESP_ERR_INVALID_ARG, "This is not a board's serial number (12 hex digits)");
-    const char *p = board_login_problem(user ? user : "", pass ? pass : "");
-    if (p) return segap_fail(why, ESP_ERR_INVALID_ARG, "%s", p);
-    return login_store(s, user ? user : "", pass ? pass : "", false, why);
+    esp_err_t e = board_set_lan(s, &already, &w);
+    board_op_end(s, e == ESP_OK ? NULL : w.text, !already);
+    return e == ESP_OK ? ESP_OK : segap_fail(why, e, "%s", w.text);
 }
 
 // The board's part of segap_usb_set_login. *restarts: the new password counts after its restart, which has begun.
 static esp_err_t set_password(const char *serial, const char *pass, char user[65], bool *restarts, segap_why_t *why) {
     board_status_t st;
-    board_config_t c;
-    esp_err_t e = console_status(serial, &st, why);
+    esp_err_t e = board_console_status(serial, &st, why);
     if (e != ESP_OK) return e;
     if (st.paused) return segap_fail(why, ESP_ERR_INVALID_STATE, UNPLUG_FIRST);
-    e = console_config(serial, &c, why);
-    if (e != ESP_OK) return e;
-    strcpy(user, c.user);
+    cJSON *c = board_console_config(serial, why);
+    if (!c) return ESP_ERR_INVALID_RESPONSE;
+    const char *u = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(c, "sys"), "admin_user"));
+    strlcpy(user, u ? u : "admin", 65);
+    cJSON_Delete(c);
     char *line = board_pass_line(pass), *a = NULL;
     if (!line) return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
-    e = talk(serial, line, CON_OK, TALK_MS, &a, why);
+    e = board_talk(serial, line, CON_OK, TALK_MS, &a, why);
     usb_wipe(line, strlen(line));
     free(line);
     *restarts = a && !strstr(a, "applied");
@@ -547,29 +443,29 @@ esp_err_t segap_usb_set_login(const char *serial, const char *password, segap_wh
     char s[13] = "", user[65] = "";
     if (lock) take();
     board_t *b = lock ? by_serial(serial) : NULL;
-    bool there = b && b->id, console = there && b->info.console && b->info.halow;
+    bool there = b && b->id, console = there && b->info.console && b->info.kind == USB_IS_BOARD;
     if (there) strcpy(s, b->serial);
     if (lock) give();
     if (!there) return segap_fail(why, ESP_ERR_NOT_FOUND, "This board isn't plugged in");
     if (!console) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device has no console");
-    if (!op_begin(s, OP_MS)) return segap_fail(why, ESP_ERR_INVALID_STATE, "Wait until the board has finished its last change");
+    if (!board_op_begin(s, OP_MS)) return segap_fail(why, ESP_ERR_INVALID_STATE, "Wait until the board has finished its last change");
     segap_why_t w = { "" };
     bool restarts = false;
     esp_err_t e = set_password(s, password, user, &restarts, &w);
     if (e == ESP_OK) {
         segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: the board has a new admin password, set over USB", s);
-        e = login_store(s, user, password, true, &w);     // while it is busy: nobody uses the new login before the restart
+        e = board_login_store(s, user, password, true, &w);     // while it is busy: nobody uses the new login before the restart
         take();
         if ((b = by_serial(s))) b->passwords++;
         give();
-        op_end(s, NULL, restarts);
+        board_op_end(s, NULL, restarts);
     } else {
-        op_end(s, w.text, false);
+        board_op_end(s, w.text, false);
     }
     return e == ESP_OK ? ESP_OK : segap_fail(why, e, "%s", w.text);
 }
 
-// ---------------------------------------------------------------- the task: config and links
+// ---------------------------------------------------------------- what is kept in flash
 
 static esp_err_t linked_flash(void *arg) {      // arg: load instead of store
     nvs_handle_t h;
@@ -601,518 +497,833 @@ static void remember_linked(const char *serial) {
     segap_flash_run(linked_flash, NULL);
 }
 
-// The link that gives the internet: the first one whose board is there. A newer version's configuration may name several.
-static void find_source(const cJSON *doc, char serial[13]) {
-    const cJSON *l;
-    char s[13];
-    board_link_t k;
-    serial[0] = 0;
-    cJSON_ArrayForEach(l, cJSON_GetObjectItemCaseSensitive(doc, "usbLinks")) {
-        const cJSON *v = cJSON_GetObjectItemCaseSensitive(l, "serial");
-        if (!cJSON_IsString(v) || !board_serial(v->valuestring, s) || !board_link_find(doc, s, &k) || !k.internet || !k.enabled) continue;
-        take();
-        const board_t *b = by_serial(s);
-        bool there = b && b->id;
-        give();
-        if (there) { strcpy(serial, s); return; }
+typedef struct { const char *serial; board_note_t *note; bool load; } note_io_t;
+static esp_err_t note_flash(void *arg) {
+    note_io_t *io = arg;
+    nvs_handle_t h;
+    size_t n = sizeof *io->note;
+    esp_err_t e = nvs_open("segap_usb", io->load ? NVS_READONLY : NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    if (io->load) {
+        e = nvs_get_blob(h, io->serial, io->note, &n);
+        if (e != ESP_OK || n != sizeof *io->note || io->note->version != NOTE_VERSION) memset(io->note, 0, sizeof *io->note);
+        io->note->why[sizeof io->note->why - 1] = io->note->wait_rev[sizeof io->note->wait_rev - 1] = 0;
+    } else {
+        e = nvs_set_blob(h, io->serial, io->note, n);
+        if (e == ESP_OK) e = nvs_commit(h);
+    }
+    nvs_close(h);
+    return e;
+}
+
+void board_note_save(const char *serial, const board_note_t *note) {
+    board_note_t n = *note;
+    n.version = NOTE_VERSION;
+    take();
+    board_t *b = by_serial(serial);
+    bool same = b && b->note_read && !memcmp(&b->note, &n, sizeof n);
+    if (b) b->note = n;
+    give();
+    if (!same && segap_flash_run(note_flash, &(note_io_t){ .serial = serial, .note = &n }) != ESP_OK)
+        segap_log(ESP_LOG_ERROR, SEGAP_LOG_USB, "%s: what was set on the board can't be stored", serial);
+}
+
+static void note_load(int i) {
+    const board_t *c = look(i);
+    if (!c->serial[0] || c->note_read) return;
+    board_note_t n = { 0 };
+    char serial[13];
+    strcpy(serial, c->serial);
+    segap_flash_run(note_flash, &(note_io_t){ .serial = serial, .note = &n, .load = true });
+    take();
+    if (!strcmp(boards[i].serial, serial)) { boards[i].note = n; boards[i].note_read = true; }
+    give();
+}
+
+// ---------------------------------------------------------------- HaLow channels
+
+typedef struct {
+    char id[17];                    // the link
+    uint8_t ch, bw;
+    bool blind;                     // chosen before it was known which channels the access points above use
+    uint32_t khz;
+    uint64_t asked;                 // hash of what the configuration says
+} choice_t;
+static choice_t choice[SEGAP_LINKS];
+static bool choose_again[SEGAP_LINKS];  // choose_again: by the link's index, under the lock
+static struct { char region[3]; int n; halow_channel_t *list; } regions[4];     // under the lock; lists stay for good
+
+static esp_err_t choice_flash(void *arg) {
+    nvs_handle_t h;
+    size_t n = sizeof choice;
+    esp_err_t e = nvs_open("segap_usb", arg ? NVS_READONLY : NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    if (!arg) { if ((e = nvs_set_blob(h, "halow", choice, n)) == ESP_OK) e = nvs_commit(h); }
+    else if (nvs_get_blob(h, "halow", choice, &n) != ESP_OK || n != sizeof choice) memset(choice, 0, sizeof choice);
+    nvs_close(h);
+    return e;
+}
+
+static int region_of(const char *r) { for (int i = 0; i < 4; i++) if (r[0] && !strcmp(regions[i].region, r)) return i; return -1; }
+
+bool halow_region_known(const char *r) { take(); bool ok = region_of(r) >= 0; give(); return ok; }
+
+void halow_region_add(const char *r, const halow_channel_t *list, int n) {
+    halow_channel_t *l = heap_caps_malloc((size_t)n * sizeof *l, MALLOC_CAP_SPIRAM);
+    if (!l) return;
+    memcpy(l, list, (size_t)n * sizeof *l);
+    take();
+    int i = region_of(r), at = i;
+    for (int k = 0; at < 0 && k < 4; k++) if (!regions[k].region[0]) at = k;
+    if (i < 0 && at >= 0) { strcpy(regions[at].region, r); regions[at].n = n; regions[at].list = l; l = NULL; }
+    give();
+    free(l);
+}
+
+static bool access_point(const segap_plan_link_t *l) { return l->enabled && !l->router && (l->halow.mode == SEGAP_HALOW_AP || l->halow.mode == SEGAP_HALOW_MESH_GW); }
+
+static uint64_t asked_of(const segap_plan_link_t *l) {
+    uint64_t h = board_hash(0, l->halow.region, strlen(l->halow.region));
+    h = board_hash(h, &l->halow.channel, 1);
+    return board_hash(h, &l->halow.bw, 1);
+}
+
+static choice_t *choice_of(const segap_plan_link_t *l) {
+    for (int i = 0; i < SEGAP_LINKS; i++) if (!strcmp(choice[i].id, l->id) && choice[i].asked == asked_of(l)) return &choice[i];
+    return NULL;
+}
+
+static void keep_choice(const segap_plan_link_t *l, uint8_t ch, uint8_t bw, uint32_t khz, bool blind) {
+    int at = -1;
+    for (int i = 0; i < SEGAP_LINKS; i++) if (!strcmp(choice[i].id, l->id)) at = i;
+    for (int i = 0; at < 0 && i < SEGAP_LINKS; i++) {       // the place of a link that is gone
+        bool used = false;
+        for (int k = 0; k < plan->n_link; k++) used |= !strcmp(plan->link[k].id, choice[i].id);
+        if (!used) at = i;
+    }
+    if (at < 0) return;
+    choice[at] = (choice_t){ .ch = ch, .bw = bw, .khz = khz, .blind = blind, .asked = asked_of(l) };
+    strlcpy(choice[at].id, l->id, sizeof choice[at].id);
+}
+
+static bool changing(void) { for (int i = 0; i < BOARDS; i++) if (boards[i].chg.on) return true; return false; }
+
+// The channels of the access points that our HaLow clients are connected to. True: all of them are known.
+static bool above(halow_air_t air[BOARDS], int *n) {
+    bool all = true;
+    *n = 0;
+    take();
+    for (int k = 0; k < plan->n_link; k++) {
+        const segap_plan_link_t *l = &plan->link[k];
+        const board_t *b = NULL;
+        for (int i = 0; i < BOARDS; i++) if (boards[i].id && boards[i].has_link && boards[i].link == k && boards[i].known) b = &boards[i];
+        if (!l->enabled || !l->router || !(l->halow.mode == SEGAP_HALOW_STA || (b && !strcmp(b->st.halow, "sta")))) continue;
+        if (b && b->st.halow_khz) air[(*n)++] = (halow_air_t){ b->st.halow_khz, b->st.halow_bw ? b->st.halow_bw : 1 };
+        else all = false;
+    }
+    give();
+    return all;
+}
+
+// A choice made before that was known, and it was a bad one: once more.
+static void look_again(const halow_air_t *air, int n_air, bool all) {
+    for (int k = 0; k < plan->n_link; k++) {
+        choice_t *c = access_point(&plan->link[k]) && !plan->link[k].halow.channel ? choice_of(&plan->link[k]) : NULL;
+        if (!c || !c->blind || !c->khz) continue;
+        bool hit = false;
+        for (int i = 0; i < n_air; i++) hit |= abs((int)c->khz - (int)air[i].khz) < 500 * (c->bw + air[i].bw);
+        if (hit) memset(c, 0, sizeof *c);
+        else if (all) c->blind = false;
     }
 }
 
-static bool read_config(void) {
-    cJSON *doc = segap_cfg_get(NULL);
-    if (!doc) return false;
-    char source[13];
-    find_source(doc, source);
+// Chooses for all access points that have no channel yet, also for those that aren't plugged in, so that the next one fits in. Those
+// that have one keep it, unless there is no room left beside them. Once chosen it stays until the configuration changes.
+static void plan_channels(void) {
+    if (!plan) return;
+    halow_ap_t ap[SEGAP_LINKS] = { 0 };
+    int link[SEGAP_LINKS], n = 0, open = 0;
+    take();
+    for (int k = 0; k < plan->n_link; k++) if (choose_again[k]) {
+        choose_again[k] = false;
+        choice_t *c = choice_of(&plan->link[k]);
+        if (c) memset(c, 0, sizeof *c);
+    }
+    give();
+    halow_air_t air[BOARDS];
+    int n_air, any = -1, r[SEGAP_LINKS] = { -1, -1, -1, -1 };
+    const bool all = above(air, &n_air);
+    if (!changing()) look_again(air, n_air, all);
+    for (int k = 0; k < plan->n_link; k++) {
+        const segap_plan_link_t *l = &plan->link[k];
+        if (!access_point(l) || (l->halow.region[0] && !halow_region_known(l->halow.region))) continue;   // learn_channels() asks for its list first
+        link[n++] = k;
+        open += !choice_of(l);
+    }
+    if (!open) return;
+    take();
     for (int i = 0; i < BOARDS; i++) {
-        board_t *b = &boards[i];
-        board_link_t l;
-        take();
-        char s[13];
-        strcpy(s, b->serial);
-        give();
-        bool has = s[0] && board_link_find(doc, s, &l);
-        if (has && source[0] && strcmp(s, source)) l.internet = false;
-        take();
-        if (!strcmp(s, b->serial)) {
-            if (has && b->has_link && b->link.router && !l.router) b->gave = b->link.internet;
-            if (has && (!b->has_link || !board_link_same(&l, &b->link))) {
-                b->sets = 0;
-                b->set_ms = 0;
-                memset(&b->turn, 0, sizeof b->turn);
-            }
-            b->has_link = has;
-            if (has) b->link = l;
-            else memset(&b->link, 0, sizeof b->link);
-        }
-        give();
-        if (has) remember_linked(s);        // also one the server or the page made: once deleted it stays deleted
+        const board_t *b = &boards[i];
+        if (!b->id || !b->has_link) continue;
+        for (int k = 0; k < n; k++) if (link[k] == b->link && (r[k] = region_of(b->region)) >= 0) any = r[k];
     }
-    cJSON_Delete(doc);
-    return true;
+    for (int k = 0; k < n; k++) {
+        const int own = region_of(plan->link[link[k]].halow.region);
+        if (own >= 0) r[k] = any = own;
+    }
+    give();
+    if (any < 0) return;            // no board has told its channels yet
+    for (int pass = 0; pass < 2; pass++) {
+        bool moved = false;
+        for (int k = 0; k < n; k++) {
+            const segap_plan_link_t *l = &plan->link[link[k]];
+            const choice_t *c = pass ? NULL : choice_of(l);
+            const int at = r[k] >= 0 ? r[k] : any;
+            ap[k] = (halow_ap_t){ .list = regions[at].list, .n = regions[at].n, .channel = c ? c->ch : l->halow.channel, .bw = c ? c->bw : l->halow.bw };
+            moved |= c != NULL;
+        }
+        int bad, shared = halow_choose(ap, n, air, n_air, &bad);
+        if (shared < 0) {           // its region has no such channel: as it is, the board says so itself
+            const segap_plan_link_t *l = &plan->link[link[bad]];
+            keep_choice(l, l->halow.channel ? l->halow.channel : 1, l->halow.bw ? l->halow.bw : 1, 0, false);
+            break;
+        }
+        if (shared && moved && !pass) { if (changing()) return; continue; }
+        for (int k = 0; k < n; k++) {
+            uint32_t khz = 0;
+            for (int m = 0; m < ap[k].n; m++) if (ap[k].list[m].ch == ap[k].channel && ap[k].list[m].bw == ap[k].bw) khz = ap[k].list[m].khz;
+            keep_choice(&plan->link[link[k]], ap[k].channel, ap[k].bw, khz, !all);
+            segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: HaLow channel %d, %d MHz%s", plan->link[link[k]].name, ap[k].channel, ap[k].bw, shared ? " (too few channels: shared)" : "");
+        }
+        take();
+        for (int i = 0; i < BOARDS; i++) boards[i].shares = shared > 0;
+        give();
+        break;
+    }
+    segap_flash_run(choice_flash, NULL);
+    atomic_store(&cfg_new, true);
 }
 
-static board_t snapshot(const board_t *b) { take(); board_t c = *b; give(); return c; }
+// ---------------------------------------------------------------- the plan
+
+static bool hotspots = true;         // false after "Stop"
+
+static void fill_ask(const board_t *c, int link, board_ask_t *a) {
+    memset(a, 0, sizeof *a);
+    a->link = link;
+    a->hotspots = hotspots;
+    a->ours = c->note.ours;
+    a->usb_third = c->ask.usb_third;
+    take();
+    for (int k = 0; k < plan->n_link; k++) {        // our own HaLow access points, but not this board
+        const segap_plan_link_t *l = &plan->link[k];
+        if (k == link || !access_point(l) || a->n_own == BOARDS) continue;
+        strlcpy(a->halow_own[a->n_own], l->halow.ssid, sizeof a->halow_own[0]);
+        for (int i = 0; i < BOARDS; i++) {
+            const board_t *b = &boards[i];
+            if (!b->has_link || b->link != k) continue;
+            if (b->known) memcpy(a->own[a->n_own], b->st.halow_bssid, 6);
+            a->own_starts |= b->chg.on || (b->id && !b->known);
+        }
+        a->n_own++;
+    }
+    give();
+    if (link < 0) return;
+    const choice_t *h = access_point(&plan->link[link]) ? choice_of(&plan->link[link]) : NULL;
+    if (h) { a->halow_channel = h->ch; a->halow_bw = h->bw; }
+    else if (access_point(&plan->link[link]) && plan->link[link].halow.channel && plan->link[link].halow.bw) {      // typed in: nothing to choose
+        a->halow_channel = plan->link[link].halow.channel;
+        a->halow_bw = plan->link[link].halow.bw;
+    }
+    for (int i = 0; i < plan->n_seg; i++) if (plan->seg[i].link == link && plan->seg[i].on == SEGAP_ON_BOARD_WIFI && !plan->seg[i].channel) a->wifi_channel = segap_net_auto_channel(plan->seg[i].name);
+}
+
+// What the plan says about the board in this place.
+static void set_want(int i) {
+    const board_t *c = look(i);
+    if (!c->serial[0] || !plan) return;
+    char serial[13];
+    strcpy(serial, c->serial);
+    const int link = segap_plan_link_by_serial(plan, serial);
+    board_ask_t a;
+    board_want_t w;
+    fill_ask(c, link, &a);
+    a.plan = plan;
+    board_want(&a, &c->st, NULL, &w);
+    board_wipe_json(w.set);
+    a.plan = NULL;
+    char owns[4][16];
+    board_owns(plan, link, owns);
+    board_t *b = &boards[i];
+    bool other = false;
+    take();
+    if (!strcmp(b->serial, serial)) {
+        other = b->want != w.hash || b->number != plan->number;
+        b->has_link = link >= 0;
+        b->link = (int8_t)link;
+        if (link >= 0) b->l = plan->link[link];
+        else usb_wipe(&b->l, sizeof b->l);
+        for (int k = 0; k < 2; k++) { b->seg[k] = w.seg[k]; if (w.seg[k] >= 0) b->s[k] = plan->seg[w.seg[k]]; }
+        memcpy(b->owns, owns, sizeof owns);
+        b->ask = a;
+        if (!b->want) b->hold_start = !atomic_load(&cfg_changed);
+        else if (b->want != w.hash && b->number != plan->number) b->hold_start = false;
+        b->want = w.hash;
+        b->number = plan->number;
+        if (!b->way_known) {        // most often it has its settings already
+            b->way_known = true;
+            b->way.client = link >= 0 && !b->l.router && b->l.ip.addr;
+            b->way.at = (usb_fixed_t){ b->l.ip, b->l.mask, b->l.peer };
+            if (!b->way.client) memset(&b->way.at, 0, sizeof b->way.at);
+        }
+    }
+    give();
+    if (other) wake(b);
+}
 
 // A board with its network on gets a link, once. One in "wan" doesn't: somebody set that up for another router.
-static void add_missing_link(board_t *b, const board_t *c) {
-    if (segap_cfg_newer()) return;      // what a new board is for is up to the version that wrote the configuration
-    if (c->has_link || !c->info.net || was_linked(c->serial)) return;
+static esp_err_t new_link(cJSON *doc, void *arg, segap_why_t *why) {
+    segap_uplink_t *u = heap_caps_malloc(SEGAP_UPLINKS * sizeof *u, MALLOC_CAP_SPIRAM);
+    bool online = false;
+    for (size_t i = 0, n = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0; i < n; i++) online |= u[i].up;
+    free(u);
+    const char *p = board_link_add(doc, arg, !online);      // without any other way out it becomes one, so that a new device comes online
+    return p ? segap_fail(why, ESP_ERR_INVALID_ARG, "%s", p) : ESP_OK;
+}
+
+static void add_missing_link(int i) {
+    const board_t *c = look(i);
+    if (c->has_link || !c->info.net || c->info.kind != USB_IS_BOARD || !plan || was_linked(c->serial)) return;
     if (c->link_ms && usb_ms() - c->link_ms < 300000) return;
-    if (c->info.halow && c->known && strcmp(c->st.mode, "lan") != 0) return;
-    if (c->info.halow && !c->known && c->info.console && c->probes < 3) return;
-    b->link_ms = stamp();
-    segap_why_t why = { "" };
-    esp_err_t e = link_make(c->serial, c->info.halow, false, &why);
+    if (c->known && strcmp(c->st.mode, "lan") != 0) return;
+    if (!c->known && c->info.console && c->probes < 3) return;
+    boards[i].link_ms = stamp();
+    char serial[13];
+    strcpy(serial, c->serial);
+    segap_cfg_result_t res = { 0 };
+    esp_err_t e = segap_cfg_edit(new_link, serial, SEGAP_BY_BOARD, &res);
     if (e == ESP_OK) {
-        remember_linked(c->serial);
-        segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: a USB link was added", c->serial);
-        return;
+        remember_linked(serial);
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: a USB link was added", serial);
+    } else if (e == ESP_ERR_INVALID_STATE) {
+        boards[i].link_ms = (usb_ms() - 295000) | 1;        // another change is on trial: once that is over, looked at every 5 s
+    } else {
+        const char *p = cJSON_GetStringValue(cJSON_GetArrayItem(res.problems, 0));
+        take();
+        snprintf(boards[i].link_error, sizeof boards[i].link_error, "No USB link was made for this board: %s", p ? p : esp_err_to_name(e));
+        give();
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: %s", serial, boards[i].link_error);
     }
-    segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: %s", c->serial, why.text);
-    take();
-    strlcpy(b->link_error, why.text, sizeof b->link_error);
-    give();
+    cJSON_Delete(res.problems);
 }
 
-// Interface 0 belongs to the internet source, so that the uplink "usb" is always the same one.
-static int choose_nif(const board_t *b, bool internet) {
-    if (internet) {
-        for (int i = 0; i < BOARDS; i++) if (&boards[i] != b && boards[i].id && boards[i].nif == 0) return -1;     // until the other let go
-        return 0;
-    }
-    if (b->nif > 0) return b->nif;
-    for (int n = 1; n < USB_NIFS; n++) {
-        bool used = false;
-        for (int i = 0; i < BOARDS; i++) used |= &boards[i] != b && boards[i].id && boards[i].nif == n;
-        if (!used) return n;
-    }
-    return -1;
-}
+// ---------------------------------------------------------------- addresses
 
-static esp_ip4_addr_t net_ip(uint32_t host_order) { return (esp_ip4_addr_t){ .addr = esp_netif_htonl(host_order) }; }
+uint32_t board_ip_of(const board_t *c) { return c->ip.gw.addr ? c->ip.gw.addr : c->ip.server.addr; }
+bool board_client_there(const board_t *c) { return c->id && c->on && c->way.client && c->net_up && usb_nif_peer_ms(c->slot) < BOARD_PEER_MS; }
+bool board_there(const board_t *c) { return c->way.client ? board_client_there(c) : c->id && c->on && c->net_up && c->lease; }
 
 // Our own network towards a client must not be one that is in use elsewhere: that uplink would be cut off.
-static bool own_net_free(const board_link_t *l, const esp_netif_t *own, segap_why_t *why) {
-    if (!l->ip) { segap_fail(why, ESP_FAIL, "Its USB link has no usable addresses: set them in the configuration"); return false; }
-    return !segap_net_clash(net_ip(l->ip), net_ip(l->mask), own, why);
+static bool own_net_free(const way_t *w, const esp_netif_t *own, segap_why_t *why) {
+    if (!w->at.ip.addr) { segap_fail(why, ESP_FAIL, "Its USB link has no usable addresses: set them in the configuration"); return false; }
+    return !segap_net_clash(w->at.ip, w->at.mask, own, why);
 }
 
-static void steer_net(board_t *b, const board_t *c) {
-    bool client = c->has_link && !c->link.router;
-    bool want = c->has_link && c->link.enabled && c->info.net && (!client || c->info.halow);
-    int nif = want ? choose_nif(b, c->link.internet) : -1;
-    if (nif >= 0 && !usb_nif(nif)) nif = -1;
+// The board is silent the way we look for it: it may be the other way round, because it went back to older settings, or its new ones
+// were never given.
+static way_t other_way(const board_t *c) {
+    if (c->chg.on && c->chg.moves) return c->way.client == c->chg.to.client && c->way.at.ip.addr == c->chg.to.at.ip.addr ? c->chg.was : c->chg.to;
+    if (c->way.client) return (way_t){ .client = false };
+    const usb_fixed_t link = { c->l.ip, c->l.mask, c->l.peer };
+    if (c->has_link && !c->l.router && link.ip.addr) return (way_t){ .client = true, .at = link };
+    return c->alt.ip.addr ? (way_t){ .client = true, .at = c->alt } : c->way;
+}
+
+static bool allowed(const board_t *c) {
+    if (!safe) return true;
+    char name[SEGAP_NAME];
+    snprintf(name, sizeof name, "usb:%s", c->l.id);
+    return c->has_link && segap_safe_allows(name);
+}
+
+static void steer_net(int i) {
+    const board_t *c = look(i);
+    if (!c->id || !c->way_known) return;
+    const bool radios = c->note.ours & (OURS_WIFI | OURS_HALOW_AP);         // its link is off or gone: they have to be switched off
+    bool on = c->info.net && c->info.kind == USB_IS_BOARD && ((c->has_link && c->l.enabled) || radios) && allowed(c) && usb_nif(i);
+    way_t w = c->way;
+    const uint32_t now = usb_ms(), patience = c->chg.on ? 30000 : w.client ? 8000 : 12000;
+    if (on && c->on && c->net_up && !board_there(c) && now - c->net_up_ms > patience && now - c->reached_ms > patience) w = other_way(c);
     segap_why_t why = { "" };
-    if (nif >= 0 && client && !own_net_free(&c->link, usb_nif(nif), &why)) nif = -1;
-    const usb_fixed_t fixed = { .ip = net_ip(c->link.ip), .mask = net_ip(c->link.mask), .peer = net_ip(c->link.peer) };
-    bool other = nif >= 0 && usb_nif_fixed(nif, client ? &fixed : NULL);
+    if (on && w.client && !own_net_free(&w, usb_nif(i), &why)) on = false;
+    const bool other = on && usb_nif_fixed(i, w.client ? &w.at : NULL);
+    const uint32_t id = c->id;
+    board_t *b = &boards[i];
     take();
-    if (b->id == c->id) {
-        if (client && nif < 0) strlcpy(b->clash, why.text, sizeof b->clash);
-        else if (b->nif != nif) b->clash[0] = 0;
-        if (b->nif != nif || other) { b->nif = nif; b->lease = false; }
+    if (b->id == id) {
+        if (w.client && !on) strlcpy(b->clash, why.text, sizeof b->clash);
+        else if (b->on != on) b->clash[0] = 0;
+        if (b->on != on || other) b->lease = false;
+        b->on = on;
+        b->way = w;
     }
     give();
-    if (other) usb_dev_net_restart(c->id);
-    usb_dev_net(c->id, nif);
+    if (other) usb_dev_net_restart(id);
+    usb_dev_net(id, on ? i : -1);
 }
-
-static bool client_there(const board_t *c) { return c->net_up && c->nif >= 0 && usb_nif_peer_ms(c->nif) < BOARD_PEER_MS; }
 
 // A client says nothing while it has nothing to do: ask it.
-static void ask_client(board_t *b, const board_t *c) {
-    if (!c->has_link || c->link.router || !c->net_up || c->nif < 0) return;
-    uint32_t now = usb_ms(), seen = usb_nif_peer_ms(c->nif);
-    if (now - b->ask_ms < (seen == UINT32_MAX ? 1000 : 5000) || seen < 5000) return;
-    b->ask_ms = now;
-    usb_nif_ask_peer(c->nif);
+static void ask_client(int i) {
+    const board_t *c = look(i);
+    if (!c->on || !c->way.client || !c->net_up) return;
+    const uint32_t now = usb_ms(), seen = usb_nif_peer_ms(i);
+    if (now - c->ask_ms < (seen == UINT32_MAX ? 1000 : 5000) || seen < 5000) return;
+    boards[i].ask_ms = now;
+    usb_nif_ask_peer(i);
 }
 
-// ---------------------------------------------------------------- the task: what may pass
+// Two boards came with the same addresses (1 in 80), or something else has them: the later board moves. It restarts for that.
+static void look_at_clash(int i, bool clash) {
+    const board_t *c = look(i);
+    board_t *b = &boards[i];
+    const esp_ip4_addr_t ip = c->ip.ip, mask = c->ip.mask;
+    const uint32_t since = c->clash_ms, now = usb_ms();
+    const bool move = c->lease && !c->way.client && c->has_link && c->l.router && !c->chg.on;
+    bool taken[256] = { 0 }, earlier = false, later = false;
+    take();
+    for (int k = 0; k < BOARDS; k++) {
+        const board_t *o = &boards[k];
+        if (o->ask.usb_third) taken[o->ask.usb_third] = true;
+        if (k == i || !o->id || !o->lease || o->way.client) continue;
+        taken[host(o->ip.ip) >> 8 & 255] = true;
+        if (((o->ip.ip.addr ^ ip.addr) & o->ip.mask.addr & mask.addr) == 0) { if (k < i) earlier = true; else later = true; }
+    }
+    give();
+    if (!move || !(earlier || (clash && !later))) { b->clash_ms = 0; return; }
+    if (!since) { b->clash_ms = now | 1; return; }
+    if (now - since < CLASH_MS) return;
+    b->clash_ms = 0;
+    for (int n = 170; n < 250; n++) {
+        if (taken[n] || n == 178 || segap_net_clash(net_ip(0xC0A80001u | (uint32_t)n << 8), net_ip(0xFFFFFF00u), NULL, NULL)) continue;
+        take();
+        b->ask.usb_third = (uint8_t)n;
+        give();
+        atomic_store(&cfg_new, true);
+        return;
+    }
+}
 
-static bool side_of(const board_t *c, segap_halow_side_t *s) {
-    if (!c->id || c->nif < 0 || !c->net_up || !c->lease) return false;
-    s->netif = usb_nif(c->nif);
+static void look_at_lease(int i) {
+    const board_t *c = look(i);
+    usb_lease_t l;
+    segap_why_t why = { "" };
+    bool has = c->net_up && c->on && usb_nif_lease(i, &l), clash = false;
+    if (has && !board_mask_ok(host(l.mask))) {
+        has = false;
+        strlcpy(why.text, "The board gives an address with an unusable subnet mask", sizeof why.text);
+    } else if (has && !(clash = segap_net_clash(l.ip, l.mask, usb_nif(i), &why))) {
+        why.text[0] = 0;
+    }
+    uint8_t not_behind = 0;
+    for (int k = 0; c->way.client && c->has_link && has && k < c->l.n_behind && k < 8; k++) {
+        segap_why_t w = { "" };
+        if (!segap_net_clash(c->l.behind[k].ip, c->l.behind[k].mask, usb_nif(i), &w)) continue;
+        not_behind |= (uint8_t)(1u << k);
+        if (!why.text[0]) segap_fail(&why, ESP_FAIL, "Not routed: %s", w.text);
+    }
+    const bool fresh = has && (!c->lease || memcmp(&c->ip, &l, sizeof l) != 0), client = c->way.client;
+    const uint32_t id = c->id;
+    board_t *b = &boards[i];
+    take();
+    if (b->id == id) {
+        b->lease = has;
+        b->not_behind = not_behind;
+        if (has) b->ip = l;
+        if (has && !client) b->reached_ms = stamp();
+        if (!client || has) strlcpy(b->clash, why.text, sizeof b->clash);     // without a network steer_net has said why
+        if (fresh) { b->lease_ms = stamp(); b->answered = false; b->next[0] = b->next[1] = 0; }
+    }
+    give();
+    c = look(i);
+    if (board_client_there(c)) { take(); if (b->id == id) b->reached_ms = stamp(); give(); }
+    look_at_clash(i, clash);
+    if (!fresh) return;
+    c = look(i);
+    const esp_ip4_addr_t from = { board_ip_of(c) };
+    segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: address " IPSTR ", the board is " IPSTR, c->serial, IP2STR(&l.ip), IP2STR(&from));
+    wake(b);
+}
+
+// A board that has an address but whose API is silent: its link is started over, at growing intervals; the third time it is plugged
+// out and in again without touching the others, and the fourth time it is restarted over its console.
+static void watch_silence(int i) {
+    const board_t *c = look(i);
+    board_t *b = &boards[i];
+    const uint32_t now = usb_ms();
+    uint32_t since = c->answered ? c->answered_ms : c->lease_ms;
+    if (c->busy || c->held || c->chg.on) b->left_alone_ms = now;
+    if (!c->lease || c->busy || c->held || c->chg.on || c->refused || c->asked || board_client_there(c)) return;
+    if (c->left_alone_ms && now - c->left_alone_ms < now - since) since = c->left_alone_ms;
+    if (c->answered && now - c->answered_ms < 20000) { b->restarts = 0; return; }
+    if (!board_silent_restart(now - since, now - c->restart_ms, c->restarts)) return;
+    const int n = ++b->restarts;
+    b->restart_ms = now;
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: silent for %lu s, starting the link over (%d)", c->serial, (unsigned long)((now - since) / 1000), n);
+    if (n % 4 == 3) usb_dev_replug(c->id);
+    else if (n % 4) usb_dev_net_restart(c->id);
+    else { take(); b->reboot = true; give(); wake(b); }
+}
+
+static void track_op(int i) {
+    board_t *b = &boards[i];
+    take();
+    const uint32_t now = usb_ms();
+    const bool ready = b->id && b->net_up && b->on && (b->way.client ? usb_nif_peer_ms(i) < BOARD_PEER_MS : b->lease);
+    if (b->busy && board_op_over(ready, &b->away, now - b->busy_ms, b->busy_max)) b->busy = false;
+    if (b->held && now - b->held_ms >= b->held_max) b->held = false;
+    give();
+}
+
+// ---------------------------------------------------------------- what may pass
+
+static bool side_of(const board_t *c, segap_side_t *s) {
+    memset(s, 0, sizeof *s);
+    s->link = -1;
+    if (!c->id || !c->on || !c->net_up || !c->lease) return false;
+    s->netif = usb_nif(c->slot);
     s->ip = c->ip.ip;
     s->mask = c->ip.mask;
-    s->client = c->has_link && !c->link.router;
-    if (!s->client) return true;
-    if (s->ip.addr != net_ip(c->link.ip).addr) return false;    // the link hasn't started over yet
-    s->internet = c->link.share;
-    s->to_hotspot = c->link.to_hotspot;
-    s->from_hotspot = c->link.from_hotspot;
-    for (int i = 0; i < c->link.n_behind; i++) {        // one that is also elsewhere isn't routed: look_at_lease says so
-        esp_ip4_addr_t ip = net_ip(c->link.behind[i].ip), mask = net_ip(c->link.behind[i].mask);
-        if (segap_net_clash(ip, mask, s->netif, NULL)) continue;
-        s->behind[s->n_behind].ip = ip;
-        s->behind[s->n_behind++].mask = mask;
-    }
+    s->peer = (esp_ip4_addr_t){ board_ip_of(c) };
+    s->client = c->way.client;
+    s->not_behind = c->not_behind;
+    for (int i = 0; c->known && i < 6; i++) if (c->st.own[i] != host(s->peer)) s->own[i] = net_ip(c->st.own[i]);
+    // While the board is still, or again, the other way round than its link says, nothing passes.
+    if (!c->has_link || !c->l.enabled || c->l.router == c->way.client) return true;
+    if (c->way.client && c->ip.ip.addr != c->l.ip.addr) return true;
+    s->link = c->link;
+    for (int k = 0; k < 2 && s->client; k++)
+        if (c->seg[k] >= 0 && c->nets[k].ip && c->nets[k].ip == host(c->s[k].ip) && c->nets[k].mask == host(c->s[k].mask)) s->segs |= 1u << c->seg[k];
     return true;
 }
 
 static void share_sides(void) {
-    static segap_halow_side_t last[BOARDS];     // both only in this task
-    static size_t last_n;
-    segap_halow_side_t now[BOARDS];
+    static segap_side_t last[BOARDS];       // only in this task
+    static size_t last_n = BOARDS + 1;
+    static uint32_t last_plan;
+    if (!plan) return;
+    segap_side_t now[BOARDS];
     size_t n = 0;
     memset(now, 0, sizeof now);
-    for (int i = 0; i < BOARDS; i++) {
-        board_t c = snapshot(&boards[i]);
-        if (side_of(&c, &now[n])) n++;
-    }
-    if (n == last_n && !memcmp(now, last, sizeof now)) return;
+    for (int i = 0; i < BOARDS; i++) if (side_of(look(i), &now[n])) n++; else memset(&now[n], 0, sizeof now[n]);
+    if (n == last_n && plan->number == last_plan && !memcmp(now, last, sizeof now)) return;
     memcpy(last, now, sizeof now);
     last_n = n;
-    segap_net_halow_sides(now, n);
+    last_plan = plan->number;
+    segap_net_sides(now, n, plan->number);
 }
 
-// ---------------------------------------------------------------- the task: address
+static bool leads_to(const board_t *b, uint32_t ip);
 
-static void look_at_lease(board_t *b, const board_t *c) {
-    usb_lease_t l;
-    segap_why_t why = { "" };
-    bool has = c->net_up && c->nif >= 0 && usb_nif_lease(c->nif, &l);
-    if (has && !board_mask_ok(esp_netif_htonl(l.mask.addr))) {
-        has = false;
-        strlcpy(why.text, "The board gives an address with an unusable subnet mask", sizeof why.text);
-    } else if (has && !segap_net_clash(l.ip, l.mask, usb_nif(c->nif), &why)) {
-        why.text[0] = 0;
-    }
-    bool client = c->has_link && !c->link.router;
-    for (int i = 0; client && has && !why.text[0] && i < c->link.n_behind; i++) {
-        segap_why_t w = { "" };
-        if (segap_net_clash(net_ip(c->link.behind[i].ip), net_ip(c->link.behind[i].mask), usb_nif(c->nif), &w))
-            segap_fail(&why, ESP_FAIL, "Not routed: %s", w.text);
-    }
-    bool fresh = has && (!c->lease || memcmp(&c->ip, &l, sizeof l) != 0);
-    take();
-    if (b->id == c->id) {
-        b->lease = has;
-        if (has) b->ip = l;
-        if (!client || has) strlcpy(b->clash, why.text, sizeof b->clash);     // without a network steer_net has said why
-        if (fresh) { b->lease_ms = stamp(); b->answered = false; }
-    }
-    give();
-    if (!fresh) return;
-    b->next[0] = b->next[1] = 0;
-    const esp_ip4_addr_t from = l.gw.addr ? l.gw : l.server;
-    segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: address " IPSTR ", the board is " IPSTR, c->serial, IP2STR(&l.ip), IP2STR(&from));
-}
-
-static esp_ip4_addr_t board_ip(const board_t *c) { return c->ip.gw.addr ? c->ip.gw : c->ip.server; }
-
-// A board that gave an address but is silent: start the link over, at growing intervals.
-static void watch_silence(board_t *b, const board_t *c) {
-    uint32_t now = usb_ms(), since = c->answered ? c->answered_ms : c->lease_ms;
-    if (c->busy || c->held) b->left_alone_ms = now;
-    if (!c->info.halow || !c->lease || c->busy || c->held || c->refused || client_there(c)) return;
-    if (c->left_alone_ms && now - c->left_alone_ms < now - since) since = c->left_alone_ms;
-    if (c->answered && now - c->answered_ms < 20000) { b->restarts = 0; return; }
-    if (!board_silent_restart(now - since, now - b->restart_ms, b->restarts)) return;
-    b->restarts++;
-    b->restart_ms = now;
-    segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: silent for %lu s, starting the link over (%d)", c->serial, (unsigned long)((now - since) / 1000), b->restarts);
-    usb_dev_net_restart(c->id);
-}
-
-// ---------------------------------------------------------------- the task: console
-
-static void probe(board_t *b, const board_t *c) {
-    if (!c->info.console || c->known || c->busy) return;
-    uint32_t now = usb_ms(), age = now - c->first_ms;
-    // A starting board needs time. Three tries, and more once its network is up without giving an address.
-    static const uint32_t at[] = { 8000, 16000, 27000 };
-    bool due;
-    if (!c->info.net) due = c->probes < 3 ? age >= at[c->probes] : now - c->probe_ms > 300000;
-    else if (!c->has_link) due = c->probes < 3 && (!c->probes || now - c->probe_ms > 5000);
-    else due = c->net_up && !c->lease && now - c->net_up_ms > BOARD_LEASE_MS && (!c->probes || now - c->probe_ms > 60000);
-    if (!due) return;
-    b->probes++;
-    b->probe_ms = now;
-    board_status_t st;
-    segap_why_t why = { "" };
-    if (console_status(c->serial, &st, &why) != ESP_OK) segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: %s", c->serial, why.text);
-}
-
-// ---------------------------------------------------------------- the task: the direction
-
-static void op_error(const char *serial, const char *text) {
-    take();
-    board_t *b = by_serial(serial);
-    if (b) strlcpy(b->op_error, text, sizeof b->op_error);
-    give();
-}
-
-static void make_client(board_t *b, const board_t *c) {
-    if (!op_begin(c->serial, OP_MS)) return;
-    segap_why_t why = { "" };
-    bool was_router = false;
-    turn_result_t r = set_wan(c->serial, &c->link, &was_router, &why);
-    board_turn_result(&b->turn, r, was_router, usb_ms());
-    if (r != TURN_SAME && r != TURN_SENT) segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: USB mode not changed: %s", c->serial, why.text);
-    bool fine = r == TURN_SAME || r == TURN_SENT || (r == TURN_FAILED && client_there(c));      // it is our client: no need to ask it
-    op_end(c->serial, fine ? NULL : why.text, r == TURN_SENT);
-}
-
-// It didn't work: the board is the router again, first on the board, then in the configuration.
-static void make_router_again(board_t *b, const board_t *c) {
-    segap_why_t why = { "" };
-    if (segap_cfg_newer()) {        // it would contradict the networks that the newer version has put on this board
-        b->turn = (board_turn_t){ .done = true };
-        op_error(c->serial, "The board isn't this board's client. A newer firmware wrote the settings: nothing is changed");
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: not our client, and left as it is: a newer firmware wrote the configuration", c->serial);
-        return;
-    }
-    if (!b->turn.back_sent) {
-        bool already = false;
-        if (!op_begin(c->serial, OP_MS)) return;
-        esp_err_t e = set_lan(c->serial, &already, &why);
-        op_end(c->serial, e == ESP_OK ? NULL : why.text, !already);
-        if (e != ESP_OK) { board_turn_wait(&b->turn, usb_ms()); return; }
-        op_error(c->serial, "The board didn't come back as this board's client: it is the router again");
-        b->turn.back_sent = true;
-    }
-    esp_err_t e = link_make(c->serial, true, b->gave, &why);
-    if (e == ESP_ERR_INVALID_STATE) { board_turn_wait(&b->turn, usb_ms()); return; }    // a change on trial: it may be taken back anyway
-    b->turn = (board_turn_t){ .done = true };
-    if (e != ESP_OK) segap_log(ESP_LOG_ERROR, SEGAP_LOG_USB, "%s: %s", c->serial, why.text);
-    else {
-        char reason[sizeof b->op_error];        // there in every case
-        take();
-        strcpy(reason, b->op_error);
-        give();
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: its USB link says again that the board is the router: %s", c->serial, reason);
-    }
-}
-
-static void obey_client(board_t *b, const board_t *c) {
-    if (!c->has_link || c->link.router || !c->link.enabled || !c->link.ip || !c->info.halow || !c->info.console) return;
-    if (b->turn_id != c->id) {          // plugged in, or back after a restart: look once whether it has the settings
-        b->turn_id = c->id;
-        if (!b->turn.sent && !b->turn.back) memset(&b->turn, 0, sizeof b->turn);
-    }
-    uint32_t now = usb_ms();
-    if (c->nif < 0 && c->clash[0] && !b->turn.back) {      // the link is down because of its addresses: that is no fault of the board's
-        if (b->turn.sent) b->turn.at = now;
-        return;
-    }
-    const turn_input_t in = {
-        .talks = c->info.net ? now - c->first_ms >= 3000 : c->known && !strcmp(c->st.mode, "off"),
-        .busy = c->busy, .net_up = c->net_up && c->nif >= 0, .net_up_ms = now - c->net_up_ms, .attached_ms = now - c->first_ms,
-        .peer_ms = c->nif >= 0 ? usb_nif_peer_ms(c->nif) : BOARD_NEVER,
-    };
-    switch (board_turn_step(&b->turn, &in, now)) {
-    case TURN_SEND: make_client(b, c); break;
-    case TURN_BACK: make_router_again(b, c); break;
-    default: break;
-    }
-}
-
-// The config says that the board is the router, and it isn't: change it. At most twice, so as not to fight with somebody; a try
-// that failed doesn't count, for in the wrong mode the board, and what is reached through it, stays out of reach.
-static void obey_config(board_t *b, const board_t *c) {
-    if (!c->has_link || !c->link.enabled || !c->link.router || !c->info.console || !c->known || c->busy || c->st.paused || c->lease) return;
-    if ((strcmp(c->st.mode, "off") != 0 && strcmp(c->st.mode, "wan") != 0) || c->sets >= 2) return;
-    if (c->set_ms && usb_ms() - c->set_ms < 60000) return;
-    if (!op_begin(c->serial, OP_MS)) return;
-    b->set_ms = stamp();
-    segap_why_t why = { "" };
-    bool already = false;
-    esp_err_t e = set_lan(c->serial, &already, &why);
-    if (e == ESP_OK) b->sets++;
-    else if (strncmp(c->op_error, why.text, sizeof c->op_error - 1)) segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: USB mode not changed: %s", c->serial, why.text);
-    op_end(c->serial, e == ESP_OK ? NULL : why.text, !already);
-}
-
-static void track_op(board_t *b) {
-    take();
-    if (b->busy) {
-        uint32_t now = usb_ms();
-        if (board_op_over(b->id && b->net_up && b->lease, &b->away, now - b->busy_ms, b->busy_max)) b->busy = false;
-    }
-    if (b->held && usb_ms() - b->held_ms >= b->held_max) b->held = false;
-    give();
-}
-
-// ---------------------------------------------------------------- the task: API
-
-static bool watched(void) { uint32_t u = atomic_load(&watch_until); return u && (int32_t)(u - usb_ms()) > 0; }
-
-static void keep_answer(board_t *b, const board_t *c, int what, int code, char *body, size_t n) {
-    board_status_t st;
-    char error[sizeof b->api_error] = "";
-    bool is_status = false;
-    if (code >= 200 && code <= 299) {
-        cJSON *j = body && con_json_depth_ok(body, n, JSON_DEPTH_MAX) ? cJSON_Parse(body) : NULL;
-        if (!cJSON_IsObject(j)) strcpy(error, "The board sent an answer SegAP doesn't understand");
-        is_status = what == SEGAP_BOARD_STATUS && board_status_read(j, &st);
-        cJSON_Delete(j);
-    } else {
-        board_http_error(code, body, error, sizeof error);
-    }
-    take();
-    if (b->id == c->id) {
-        if (code > 0) { b->answered = true; b->answered_ms = stamp(); }
-        board_tried(&b->logins, code, stamp());
-        if (!b->login_new) b->refused = code == 401;
-        if (strcmp(error, b->api_error) && error[0]) segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: %s", b->serial, error);
-        if (!b->login_new || code != 401) strcpy(b->api_error, error);
-        if (is_status) { b->st = st; b->known = true; }
-        if (!error[0]) {
-            free(b->json[what]);
-            b->json[what] = body;
-            b->json_n[what] = n;
-            b->json_ms[what] = stamp();
-            body = NULL;
+// Older boards don't know who is blocked, so segap_net drops what comes from the addresses these devices have now.
+static void share_blocked(void) {
+    static esp_ip4_addr_t last[32];         // only in this task
+    static size_t last_n;
+    esp_ip4_addr_t now[32];
+    size_t n = 0;
+    for (int i = 0; i < BOARDS; i++) {
+        const board_t *c = look(i);
+        for (int k = 0; k < c->n_blocked; k++) {
+            const esp_ip4_addr_t ip = net_ip(c->blocked[k]);
+            if (c->way.client && leads_to(c, ip.addr)) now[n++] = ip;       // not one of the same number behind somebody's router
         }
     }
-    give();
-    free(body);
+    if (n == last_n && !memcmp(now, last, n * sizeof *now)) return;
+    memcpy(last, now, n * sizeof *now);
+    last_n = n;
+    segap_net_blocked(now, n);
 }
 
-static void poll_api(board_t *b, int what) {
-    board_t c = snapshot(b);
-    esp_ip4_addr_t ip = board_ip(&c);
-    uint32_t now = usb_ms();
-    if (c.poll_now) { take(); b->poll_now = false; give(); b->next[0] = b->next[1] = 0; }
-    if (what == SEGAP_BOARD_STATUS && c.id && c.info.console && c.refused && !c.busy && !c.held && (!b->next_console || (int32_t)(now - b->next_console) >= 0)) {
-        board_status_t st;
-        segap_why_t why = { "" };
-        b->next_console = (now + 60000) | 1;
-        console_status(c.serial, &st, &why);
-    }
-    if (!c.id || !c.info.halow || !c.lease || c.busy || c.held || !ip.addr || (b->next[what] && (int32_t)(now - b->next[what]) < 0)) return;
-    if ((c.refused && !c.login_new) || !board_may_try(&c.logins, now) || (!c.link.router && !client_there(&c))) return;
-    if (c.login_new) { take(); b->login_new = false; give(); }
-    segap_login_t login;
-    if (login_read(c.serial, &login) != ESP_OK) { b->next[what] = (now + 15000) | 1; return; }
-    char *body;
-    size_t n;
-    const char *path = what == SEGAP_BOARD_STATUS ? "/api/status" : watched() ? "/api/clients?watch=1" : "/api/clients";
-    int code = board_http_get(usb_nif(c.nif), ip, path, &login, &body, &n);
-    usb_wipe(&login, sizeof login);
-    keep_answer(b, &c, what, code, body, n);
-    uint32_t every = what == SEGAP_BOARD_STATUS && !watched() ? 15000 : 5000;
-    if (code == 429) b->next[0] = b->next[1] = (usb_ms() + 60000) | 1;      // locked out, by whomever behind our address
-    else b->next[what] = (now + every) | 1;
+// ---------------------------------------------------------------- state, uplinks, networks
+
+static const char *failed_text(const board_t *c) { return c->look == LOOK_FAILED || c->look == LOOK_CANT ? c->cant : ""; }
+
+static segap_login_state_t login_state(const board_t *c, uint32_t now) {
+    if (c->locked || !board_may_try(&c->logins, now)) return SEGAP_LOGIN_LOCKED;
+    if (c->fine_ms && !c->refused) return SEGAP_LOGIN_OK;
+    if (c->asked && !c->none && boards_server()) return SEGAP_LOGIN_ASKED;
+    return c->refused ? SEGAP_LOGIN_REFUSED : SEGAP_LOGIN_UNKNOWN;
 }
 
-// ---------------------------------------------------------------- the task
-
+// c may be the board itself, under the lock
 static void view(const board_t *c, segap_usb_board_t *o) {
-    uint32_t now = usb_ms();
+    const uint32_t now = usb_ms();
     memset(o, 0, sizeof *o);
     strcpy(o->serial, c->serial);
-    strcpy(o->link_id, c->link.id);
-    const char *name = c->has_link && c->link.name[0] ? c->link.name : c->st.hostname[0] ? c->st.hostname : c->serial;
+    strlcpy(o->link_id, c->l.id, sizeof o->link_id);
+    const char *name = c->has_link && c->l.name[0] ? c->l.name : c->st.hostname[0] ? c->st.hostname : c->serial;
     strlcpy(o->name, name, sizeof o->name);
     strcpy(o->mode, c->st.mode);
     strcpy(o->fw, c->st.fw);
     o->passwords = c->passwords;
     const board_view_t v = {
-        .halow = c->info.halow, .has_net = c->info.net, .has_console = c->info.console, .link = c->has_link, .link_enabled = c->link.enabled,
-        .client = c->has_link && !c->link.router, .peer_ms = c->nif >= 0 ? usb_nif_peer_ms(c->nif) : BOARD_NEVER,
+        .halow = c->info.kind == USB_IS_BOARD, .has_net = c->info.net, .has_console = c->info.console, .link = c->has_link, .link_enabled = c->l.enabled,
+        .client = c->way.client, .peer_ms = c->on ? usb_nif_peer_ms(c->slot) : BOARD_NEVER,
         .net_up = c->net_up, .lease = c->lease, .attached_ms = now - c->first_ms, .net_up_ms = now - c->net_up_ms, .known = c->known, .st = c->st,
-        .busy = c->busy, .op_error = c->op_error, .api_error = c->api_error, .link_error = c->clash[0] ? c->clash : c->link_error,
+        .busy = c->busy, .op_error = c->op_error, .api_error = c->api_error, .link_error = c->clash[0] ? c->clash : c->link_error, .failed = failed_text(c),
     };
     o->state = (segap_board_state_t)board_state(&v, o->error, sizeof o->error);
-    if (c->lease) { o->ip = board_ip(c); o->own_ip = c->ip.ip; }
-    o->up = c->net_up && c->lease && (!v.client || client_there(c)) && (!c->info.halow || c->refused || (c->answered && now - c->answered_ms < ANSWERED_MS));
+    if (c->has_link && !allowed(c)) strcpy(o->error, "Safe mode: this board isn't used");
+    if (c->lease) { o->ip.addr = board_ip_of(c); o->own_ip = c->ip.ip; }
+    o->up = c->net_up && c->lease && (!v.client || v.peer_ms < BOARD_PEER_MS) && (c->refused || c->asked || (c->answered && now - c->answered_ms < ANSWERED_MS));
+    strlcpy(o->where, c->info.where, sizeof o->where);
+    strcpy(o->board, c->st.kind);
+    o->can_wifi = c->st.can_wifi;
+    o->can_client = c->st.can_client;
+    o->can_ap = c->st.can_ap && c->st.can_wan;
+    o->can_mesh = c->st.can_mesh;
+    o->can_isolate = c->st.can_isolate;
+    o->can_position = c->st.can_position;
+    strcpy(o->halow, c->st.halow);
+    o->halow_up = c->st.halow_up;
+    o->halow_khz = c->st.halow_khz;
+    o->halow_rssi = c->st.halow_rssi;
+    o->login = login_state(c, now);
+    strcpy(o->login_why, c->login_why);
+    o->pending = c->look == LOOK_NEEDS || (c->chg.on && !c->chg.user);
+    strlcpy(o->failed, failed_text(c), sizeof o->failed);
+    o->factory_login = c->st.factory_login;
+    memcpy(o->owns, c->owns, sizeof o->owns);
 }
 
-// What the uplink "usb" is worth, and why not. Reported only when it changes.
-static void report_uplink(void) {
-    static segap_uplink_t last;         // only up, ip, gateway and problem are used
-    static bool told;
-    segap_uplink_t u = { 0 };
-    char t[160];
-    bool any = false;
-    for (int i = 0; i < BOARDS; i++) {
-        board_t c = snapshot(&boards[i]);
-        if (!c.id) continue;
-        any = true;
-        if (!c.has_link || !c.link.internet) continue;
+bool board_online(const board_t *c, bool *current) {
+    char name[SEGAP_NAME];
+    snprintf(name, sizeof name, "usb:%s", c->l.id);
+    segap_uplink_t *u = heap_caps_malloc(SEGAP_UPLINKS * sizeof *u, MALLOC_CAP_SPIRAM);
+    bool online = false;
+    *current = false;
+    for (size_t i = 0, n = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0; i < n; i++)
+        if (!strcmp(u[i].name, name)) { online = u[i].up && u[i].internet == 1; *current = u[i].current; }
+    free(u);
+    return online;
+}
+
+static bool uplink_state(const board_t *c, char problem[96]) {
+    segap_usb_board_t o;
+    view(c, &o);
+    problem[0] = 0;
+    const char *p = "";
+    if (!c->id) p = c->chg.on ? "The board is restarting after a change" : "The board isn't plugged in";
+    else if (c->loop) { snprintf(problem, 96, "%.40s gets its internet from this device: a loop", c->loop_name); return false; }
+    else if (o.state == SEGAP_BOARD_READY && c->way.client) p = o.error[0] ? o.error : "The board still gets its internet from this device";
+    else if (o.state == SEGAP_BOARD_READY) p = c->ip.gw.addr ? "" : "The board offers no way to the internet (its setting usb.offer_gateway)";
+    else if (o.state == SEGAP_BOARD_BUSY) p = "The board is restarting after a change";
+    else if (o.state == SEGAP_BOARD_STARTING) p = "The board is starting";
+    else if (o.state == SEGAP_BOARD_CONSOLE && !o.error[0]) p = "USB networking is off on the board";
+    else p = o.error[0] ? o.error : "The board isn't ready";
+    strlcpy(problem, p, 96);
+    return !p[0];
+}
+
+// Each board that gives internet is an uplink "usb:<link>". What it is worth is reported only when it changes.
+static void report_uplinks(void) {
+    static struct { char name[SEGAP_NAME], label[49], problem[96]; bool up, told; uint32_t ip, gw; } last[BOARDS];
+    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < BOARDS; i++) {
+        const board_t *c = look(i);
+        char name[SEGAP_NAME] = "";
+        if (c->has_link && c->l.enabled && c->l.router && c->l.source && allowed(c)) snprintf(name, sizeof name, "usb:%s", c->l.id);
+        if (!pass) {        // first take away, then add: a board may have changed its place
+            if (!last[i].name[0] || !strcmp(last[i].name, name)) continue;
+            segap_net_uplink_remove(usb_nif(i));
+            memset(&last[i], 0, sizeof last[i]);
+            continue;
+        }
+        if (!name[0] || !usb_nif(i)) continue;
+        if (strcmp(last[i].name, name) || strcmp(last[i].label, c->l.name)) {
+            if (segap_net_uplink_add(name, c->l.name, usb_nif(i)) != ESP_OK) continue;
+            strcpy(last[i].name, name);
+            strcpy(last[i].label, c->l.name);
+            last[i].told = false;
+        }
+        char problem[96];
+        const bool up = uplink_state(c, problem);
+        if (last[i].told && up == last[i].up && !strcmp(problem, last[i].problem) && (!up || (c->ip.ip.addr == last[i].ip && c->ip.gw.addr == last[i].gw))) continue;
+        last[i].told = true;
+        last[i].up = up;
+        last[i].ip = c->ip.ip.addr;
+        last[i].gw = c->ip.gw.addr;
+        strcpy(last[i].problem, problem);
+        segap_net_uplink_update(usb_nif(i), up, up ? NULL : problem);
+    }
+}
+
+// What the networks on boards do: for the page, the server and the routes.
+static void tell_segment(const board_t *c, int k, const segap_plan_seg_t *s, const char *link_name) {
+    char t[120] = "";
+    bool up = false;
+    uint8_t ch = 0, clients = 0;
+    if (!c || !c->id) snprintf(t, sizeof t, "%.48s %s", link_name, c && c->chg.on ? "is restarting after a change" : "isn't plugged in");
+    else {
         segap_usb_board_t o;
-        view(&c, &o);
-        u.up = o.state == SEGAP_BOARD_READY && c.nif == 0 && c.ip.gw.addr;
-        u.ip = c.ip.ip;
-        u.gateway = c.ip.gw;
-        if (o.state == SEGAP_BOARD_READY && !c.ip.gw.addr) strcpy(u.problem, "The board offers no way to the internet (its setting usb.offer_gateway)");
-        else if (o.state == SEGAP_BOARD_BUSY) strcpy(u.problem, "The board is restarting after a change");
-        else if (o.state == SEGAP_BOARD_STARTING) strcpy(u.problem, "The board is starting");
-        else if (o.state == SEGAP_BOARD_CONSOLE && !o.error[0]) strcpy(u.problem, "USB networking is off on the board");
-        else if (o.state == SEGAP_BOARD_OFF) strcpy(u.problem, "Its USB link is switched off");
-        else if (!u.up) strlcpy(u.problem, o.error, sizeof u.problem);
-        if (u.up) u.problem[0] = 0;
+        view(c, &o);
+        const bool given = c->way.client && c->nets[k].ip && c->nets[k].ip == host(s->ip);
+        up = given && o.state == SEGAP_BOARD_READY && c->known && (k ? c->st.halow_up : c->st.wifi_up);
+        ch = k ? c->st.halow_channel : c->st.wifi_channel;
+        if (k && !ch) ch = c->ask.halow_channel;        // a mesh gateway doesn't say it
+        clients = k ? c->st.halow_clients : c->st.wifi_clients;
+        if (!up) ch = clients = 0;
+        const char *p = failed_text(c);
+        if (!p[0] && o.state != SEGAP_BOARD_READY) p = o.state == SEGAP_BOARD_BUSY ? "The board is restarting after a change" : o.state == SEGAP_BOARD_STARTING ? "The board is starting" : o.error;
+        else if (!p[0] && c->look == LOOK_NEEDS) p = c->hold_start ? "Its settings are changed once the new firmware has proved itself" : "Its settings are still to be changed";
+        else if (!p[0] && !up && !k && !hotspots && !c->chg.on) p = "Switched off until the next restart";
+        else if (!p[0] && !up) p = o.error[0] ? o.error : c->chg.on || !given ? "The board is taking its new settings" : "Its radio is starting";
+        if (!p[0]) p = c->remark[0] ? c->remark : k && c->shares ? "Too few HaLow channels in this region: it shares one with another board" : "";
+        strlcpy(t, p, sizeof t);
     }
-    if (!u.up && !u.problem[0]) {
-        if (!any && usb_dev_problem(t, sizeof t)) strlcpy(u.problem, t, sizeof u.problem);
-        else strcpy(u.problem, any ? "No USB link is set as the internet source" : "Nothing is plugged into the USB port");
-    }
-    if (told && u.up == last.up && u.ip.addr == last.ip.addr && u.gateway.addr == last.gateway.addr && !strcmp(u.problem, last.problem)) return;
-    told = true;
-    last = u;
-    segap_net_uplink_update(usb_nif(0), u.up, u.up ? NULL : u.problem);
+    static struct { char on[SEGAP_NAME], text[120]; bool up; uint8_t ch, clients; uint32_t plan; } last[2 * SEGAP_LINKS];
+    const int at = s->link * 2 + k;
+    if (last[at].plan == plan->number && !strcmp(last[at].on, s->name) && last[at].up == up && last[at].ch == ch && last[at].clients == clients && !strcmp(last[at].text, t)) return;
+    last[at].plan = plan->number;
+    strcpy(last[at].on, s->name);
+    strcpy(last[at].text, t);
+    last[at].up = up;
+    last[at].ch = ch;
+    last[at].clients = clients;
+    segap_net_segment_note(s->name, up, ch, clients, t[0] ? t : NULL);
 }
 
-// A new configuration takes effect on all links at once, before anything that may take seconds.
-static void follow_config(void) {
-    if (!atomic_exchange(&cfg_new, false)) return;
-    unsigned ticket = atomic_load(&follow_want);    // before reading: what is asked for later is not covered
-    if (!read_config()) { atomic_store(&cfg_new, true); return; }       // no memory: again in the next round
+static void tell_segments(void) {
+    for (int i = 0; plan && i < plan->n_seg; i++) {
+        const segap_plan_seg_t *s = &plan->seg[i];
+        if (s->link < 0 || s->link >= SEGAP_LINKS) continue;
+        const board_t *c = NULL;
+        for (int k = 0; k < BOARDS && !c; k++) if (boards[k].has_link && boards[k].link == s->link) c = look(k);
+        tell_segment(c, s->on == SEGAP_ON_BOARD_HALOW, s, plan->link[s->link].name);
+    }
+}
+
+// ---------------------------------------------------------------- whose turn it is
+
+static int rank(const board_t *c) {     // access points first, then the boards that give internet, the uplink in use last
+    bool current;
+    if (!c->l.router) return 0;
+    board_online(c, &current);
+    return current ? 2 : 1;
+}
+
+// Nothing more will come of it by itself, or it is finished.
+static bool settled(const board_t *c, uint32_t now) {
+    if (c->chg.on) return false;
+    if (!c->id || c->info.kind != USB_IS_BOARD || (!c->has_link && !c->note.ours) || safe) return true;
+    if (c->hold_start) return true;
+    const bool looked = c->look_hash == c->want && c->look != LOOK_UNKNOWN;
+    if (looked && c->look != LOOK_NEEDS) return true;
+    if (c->held_up_ms && now - c->held_up_ms > SETTLE_MS) return true;      // somebody else's change, up to 15 minutes: ours comes after it
+    if (looked || c->busy || c->go) return false;
+    return now - plan_ms > SETTLE_MS && now - c->first_ms > SETTLE_MS;      // it can't be asked: its state says why
+}
+
+// One board at a time. What fails there then touches as little as possible.
+static void give_turn(void) {
+    segap_update_status_t u;
+    segap_update_status(&u);
+    const uint32_t now = usb_ms();
+    int best = -1, best_rank = 9;
+    bool wait = false;
     for (int i = 0; i < BOARDS; i++) {
-        board_t c = snapshot(&boards[i]);
-        if (c.id) steer_net(&boards[i], &c);
+        const board_t *c = look(i);
+        if (c->chg.on || c->go) return;
+        if (!c->id || c->busy || c->held) continue;
+        if (!u.trial && c->hold_start) { take(); boards[i].hold_start = false; give(); }
+        const bool looked = c->look_hash == c->want && c->look != LOOK_UNKNOWN;
+        if (!looked) { wait |= !c->l.router && !settled(c, now); continue; }        // it may be one that goes before
+        if (c->look != LOOK_NEEDS || (u.trial && c->hold_start)) continue;
+        if (c->next_look && (int32_t)(now - c->next_look) < 0) continue;        // it can't just now: the others meanwhile
+        const int r = rank(c);
+        if (r < best_rank) { best = i; best_rank = r; }
+    }
+    if (best < 0 || (wait && best_rank > 0) || safe) return;
+    take();
+    boards[best].go = true;
+    give();
+    wake(&boards[best]);
+}
+
+static void close_step(void) {
+    static uint32_t closed;
+    if (!plan || (closed == plan->number && !(segap_cfg_steps() & SEGAP_STEP_BOARDS))) return;
+    const uint32_t now = usb_ms();
+    for (int i = 0; i < BOARDS; i++) {
+        const board_t *c = look(i);
+        if (c->serial[0] && (c->number != plan->number || !settled(c, now))) return;
+    }
+    closed = plan->number;
+    segap_cfg_step_done(SEGAP_STEP_BOARDS, closed);
+}
+
+// ---------------------------------------------------------------- the task
+
+static void new_wants(void) {
+    for (int i = 0; i < BOARDS; i++) { note_load(i); set_want(i); }
+}
+
+// A new plan takes effect on all links at once, before anything else.
+static void follow_plan(void) {
+    if (!atomic_exchange(&cfg_new, false)) return;
+    segap_plan_t *p = segap_plan_get();
+    if (!p) { atomic_store(&cfg_new, true); return; }       // no memory, or too early: again in the next round
+    if (!plan || p->number != plan->number) plan_ms = stamp();
+    segap_plan_free(plan);
+    plan = p;
+    atomic_store(&give_position, p->gps.give_boards);
+    new_wants();
+    for (int i = 0; i < BOARDS; i++) {
+        steer_net(i);
+        const board_t *c = look(i);
+        if (c->has_link && c->serial[0]) remember_linked(c->serial);        // also one the server or the page made: once deleted it stays deleted
     }
     share_sides();
-    report_uplink();
-    atomic_store(&follow_done, ticket);
+    report_uplinks();
 }
-
-uint32_t segap_usb_follow(void) {
-    uint32_t ticket = atomic_fetch_add(&follow_want, 1) + 1;
-    atomic_store(&cfg_new, true);
-    usb_boards_wake();
-    return ticket;
-}
-
-bool segap_usb_followed(uint32_t ticket) { return !task || (int32_t)(atomic_load(&follow_done) - ticket) >= 0; }
 
 static void board_task(void *arg) {
-    int watch = segap_watch_add("sg_board", SEGAP_WATCH_S);
-    const bool safe = segap_safe_mode() != SEGAP_SAFE_NO;       // then no board gets other settings
     segap_flash_run(linked_flash, (void *)1);
+    segap_flash_run(choice_flash, (void *)1);
+    const int watch = segap_watch_add("sg_board", 180);
+    uint32_t slow = 0;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
-        follow_config();
+        segap_alive(watch);
+        follow_plan();
+        const uint32_t now = usb_ms();
+        const bool wanted = segap_net_hotspot_wanted(), other = wanted != hotspots;
+        hotspots = wanted;
+        if (plan && (other || now - slow >= 5000)) {
+            slow = now;
+            new_wants();
+            plan_channels();
+        }
         for (int i = 0; i < BOARDS; i++) {
-            board_t *b = &boards[i];
-            segap_alive(watch);     // one board may hold us up for a minute
-            track_op(b);
-            board_t c = snapshot(b);
-            if (!c.id) continue;
-            if (!safe) add_missing_link(b, &c);
-            steer_net(b, &c);
-            c = snapshot(b);
-            look_at_lease(b, &c);
-            share_sides();
-            report_uplink();        // before anything that may take seconds
-            c = snapshot(b);
-            ask_client(b, &c);
-            watch_silence(b, &c);
-            probe(b, &c);
-            c = snapshot(b);
-            if (!safe) { obey_config(b, &c); obey_client(b, &c); }
-            poll_api(b, SEGAP_BOARD_STATUS);
-            poll_api(b, SEGAP_BOARD_CLIENTS);
+            track_op(i);
+            if (boards[i].id && !boards[i].task) board_task_start(i);
+            if (!boards[i].id) continue;
+            add_missing_link(i);
+            steer_net(i);
+            look_at_lease(i);
+            ask_client(i);
+            watch_silence(i);
         }
         share_sides();
-        report_uplink();
+        share_blocked();
+        report_uplinks();
+        tell_segments();
+        give_turn();
+        close_step();
     }
 }
 
 static void on_event(const segap_event_info_t *e, void *arg) {
-    if (e->id != SEGAP_EVENT_CONFIG || !(e->flags & (SEGAP_CFG_USB | SEGAP_CFG_HOTSPOT))) return;   // the hotspot's network says who may reach a board
+    if (e->id == SEGAP_EVENT_CONFIG && (e->flags & (SEGAP_CFG_USB | SEGAP_CFG_HOTSPOT))) atomic_store(&cfg_changed, true);
+    else if (e->id != SEGAP_EVENT_HOTSPOT && e->id != SEGAP_EVENT_CONFIG) return;
     atomic_store(&cfg_new, true);
     usb_boards_wake();
 }
@@ -1121,7 +1332,8 @@ static bool make_places(void) {
     lock = xSemaphoreCreateMutex();
     for (int i = 0; lock && i < BOARDS; i++) {
         board_t *b = &boards[i];
-        b->nif = -1;
+        b->slot = (int8_t)i;
+        forget(b);
         b->talk = xSemaphoreCreateMutex();
         uint8_t *mem = heap_caps_malloc(RING + 1, MALLOC_CAP_SPIRAM);
         static StaticStreamBuffer_t heads[BOARDS];
@@ -1133,34 +1345,34 @@ static bool make_places(void) {
 
 esp_err_t segap_usb_start(void) {
     if (!make_places()) return ESP_ERR_NO_MEM;
+    segap_on_reset("segap_usb");
     if (!segap_board()->usb_host) {
-        segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "this board has no USB host port");
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "this device has no USB host port");
         return ESP_OK;
     }
+    safe = segap_safe_mode() != SEGAP_SAFE_NO;
     if (!segap_safe_allows("usb")) {
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "safe mode: the USB port stays off");
-        return ESP_OK;
+        const bool adapter = segap_safe_allows("usbeth");       // the driver alone: no board is announced then
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, adapter ? "safe mode: HaLow boards aren't used" : "safe mode: the USB port isn't used");
+        return adapter ? usb_dev_start() : ESP_OK;
     }
     esp_err_t e = usb_nif_start();
-    if (e == ESP_OK) e = segap_net_uplink_add("usb", usb_nif(0));
     if (e != ESP_OK) return e;
     segap_listen(on_event, NULL);
-    e = usb_dev_start();
-    if (e != ESP_OK) {
-        segap_net_uplink_update(usb_nif(0), false, "The board's USB port doesn't start");
-        return e;
-    }
-    return xTaskCreateWithCaps(board_task, "sg_board", 10240, NULL, 5, &task, MALLOC_CAP_SPIRAM) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    if ((e = usb_dev_start()) != ESP_OK) return e;
+    if (xTaskCreateWithCaps(board_task, "sg_board", 10240, NULL, 5, &task, MALLOC_CAP_SPIRAM) != pdPASS) return ESP_ERR_NO_MEM;
+    segap_cfg_follower(SEGAP_STEP_BOARDS);      // only with the task that closes the step
+    return ESP_OK;
 }
 
 // ---------------------------------------------------------------- segap/usb.h: reading
 
 size_t segap_usb_boards(segap_usb_board_t *out, size_t max) {
     size_t n = 0;
-    for (int i = 0; lock && i < BOARDS && n < max; i++) {
-        board_t c = snapshot(&boards[i]);
-        if (c.id) view(&c, &out[n++]);
-    }
+    if (!lock) return 0;
+    take();
+    for (int i = 0; i < BOARDS && n < max; i++) if (boards[i].id) view(&boards[i], &out[n++]);
+    give();
     return n;
 }
 
@@ -1169,49 +1381,63 @@ esp_err_t segap_usb_board(const char *serial, segap_usb_board_t *out) {
     if (!lock) return ESP_ERR_NOT_FOUND;
     take();
     const board_t *b = by_serial(serial);
-    board_t c = { 0 };
-    if (b) c = *b;
+    const bool there = b && b->id;
+    if (there) view(b, out);
     give();
-    if (!c.id) return ESP_ERR_NOT_FOUND;
-    view(&c, out);
-    return ESP_OK;
+    return there ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 esp_netif_t *segap_usb_netif(const char *serial) {
     if (!lock) return NULL;
     take();
     const board_t *b = by_serial(serial);
-    int nif = b && b->id ? b->nif : -1;
+    const int nif = b && b->id && b->on ? b->slot : -1;
     give();
     return nif < 0 ? NULL : usb_nif(nif);
 }
 
-bool segap_usb_way(esp_ip4_addr_t ip, segap_usb_board_t *board, esp_netif_t **netif) {
-    for (int i = 0; lock && ip.addr && i < BOARDS; i++) {
-        board_t c = snapshot(&boards[i]);
-        segap_halow_side_t s = { 0 };
-        if (!side_of(&c, &s) || ip.addr == s.ip.addr) continue;
-        bool in = ((ip.addr ^ s.ip.addr) & s.mask.addr) == 0;
-        for (int k = 0; k < s.n_behind; k++) in |= ((ip.addr ^ s.behind[k].ip.addr) & s.behind[k].mask.addr) == 0;
-        view(&c, board);
-        if (!in || board->state != SEGAP_BOARD_READY) continue;
-        if (netif) *netif = s.netif;
-        return true;
-    }
-    memset(board, 0, sizeof *board);
-    return false;
+static bool in_net(uint32_t ip, esp_ip4_addr_t net, esp_ip4_addr_t mask) { return mask.addr && ((ip ^ net.addr) & mask.addr) == 0; }
+
+static bool leads_to(const board_t *b, uint32_t ip) {
+    if (!b->id || !b->on || !b->net_up || !b->lease || ip == b->ip.ip.addr) return false;
+    bool in = in_net(ip, b->ip.ip, b->ip.mask);
+    if (!b->way.client || !b->has_link || b->l.router) return in;
+    for (int k = 0; k < 2; k++) in |= b->seg[k] >= 0 && in_net(ip, b->s[k].ip, b->s[k].mask);
+    for (int k = 0; k < b->l.n_behind; k++) in |= in_net(ip, b->l.behind[k].ip, b->l.behind[k].mask);
+    return in;
 }
 
-cJSON *segap_usb_board_json(const char *serial, segap_board_json_t what, uint32_t *age_ms) {
+bool segap_usb_way(esp_ip4_addr_t ip, segap_usb_board_t *board, esp_netif_t **netif) {
+    int nif = -1;
+    if (lock && ip.addr) {
+        take();
+        for (int i = 0; i < BOARDS && nif < 0; i++) if (leads_to(&boards[i], ip.addr)) {
+            view(&boards[i], board);
+            if (board->state == SEGAP_BOARD_READY) nif = i;
+        }
+        give();
+    }
+    if (nif < 0) { memset(board, 0, sizeof *board); return false; }
+    if (netif) *netif = usb_nif(nif);
+    return true;
+}
+
+char *segap_usb_board_text(const char *serial, segap_board_json_t what, size_t *n, uint32_t *age_ms) {
     if (!lock || (what != SEGAP_BOARD_STATUS && what != SEGAP_BOARD_CLIENTS)) return NULL;
     char *t = NULL;
     take();
     const board_t *b = by_serial(serial);
     if (b && b->json[what] && (t = heap_caps_malloc(b->json_n[what] + 1, MALLOC_CAP_SPIRAM))) {
         memcpy(t, b->json[what], b->json_n[what] + 1);
+        if (n) *n = b->json_n[what];
         if (age_ms) *age_ms = usb_ms() - b->json_ms[what];
     }
     give();
+    return t;
+}
+
+cJSON *segap_usb_board_json(const char *serial, segap_board_json_t what, uint32_t *age_ms) {
+    char *t = segap_usb_board_text(serial, what, NULL, age_ms);
     cJSON *j = t ? cJSON_Parse(t) : NULL;
     free(t);
     return j;
@@ -1219,13 +1445,96 @@ cJSON *segap_usb_board_json(const char *serial, segap_board_json_t what, uint32_
 
 void segap_usb_watch(uint32_t seconds) {
     if (seconds > 600) seconds = 600;
-    bool was = watched();
+    const bool was = boards_watched();
     atomic_store(&watch_until, seconds ? (usb_ms() + seconds * 1000) | 1 : 0);
     if (!seconds || was || !lock) return;
     take();
     for (int i = 0; i < BOARDS; i++) boards[i].poll_now = true;
     give();
-    usb_boards_wake();
+    for (int i = 0; i < BOARDS; i++) wake(&boards[i]);
 }
 
 bool segap_usb_problem(segap_why_t *out) { return usb_dev_problem(out->text, sizeof out->text); }
+
+// Also "Choose channels again": a HaLow channel that SegAP chose is looked for anew.
+void segap_usb_try_again(const char *serial) {
+    if (!lock) return;
+    take();
+    for (int i = 0; i < BOARDS; i++) {
+        board_t *b = &boards[i];
+        if (!b->serial[0] || (serial && by_serial(serial) != b)) continue;
+        b->again = true;
+        if (b->has_link) choose_again[b->link] = true;
+    }
+    give();
+    for (int i = 0; i < BOARDS; i++) wake(&boards[i]);
+}
+
+// ---------------------------------------------------------------- the server and logins
+
+void segap_usb_server(bool connected, bool answers_logins) {
+    const bool was = atomic_exchange(&srv_on, connected);
+    atomic_store(&srv_logins, answers_logins);
+    if (!connected || was || !lock) return;
+    take();
+    for (int i = 0; i < BOARDS; i++) if (boards[i].id && boards[i].refused) board_ask_server(&boards[i]);     // a new connection: once more
+    give();
+    for (int i = 0; i < BOARDS; i++) wake(&boards[i]);
+}
+
+bool segap_usb_login_wanted(char serial[13], char tried[8]) {
+    bool found = false;
+    if (!lock) return false;
+    take();
+    for (int i = 0; i < BOARDS && !found; i++) {
+        board_t *b = &boards[i];
+        if (!b->id || !b->asking) continue;
+        b->asking = false;
+        strcpy(serial, b->serial);
+        strcpy(tried, !b->refused ? "none" : b->stored == 1 ? "stored" : "default");
+        found = true;
+    }
+    give();
+    return found;
+}
+
+void segap_usb_login_none(const char *serial, const char *code, const char *message) {
+    if (!lock) return;
+    take();
+    board_t *b = by_serial(serial);
+    if (b) {
+        b->none = true;
+        strlcpy(b->login_why, message && message[0] ? message : code ? code : "", sizeof b->login_why);
+    }
+    give();
+    if (b) wake(b);
+}
+
+esp_err_t segap_usb_login_ask(const char *serial) {
+    if (!lock) return ESP_ERR_NOT_FOUND;
+    char s[13] = "";
+    bool drop = false;
+    take();
+    board_t *b = by_serial(serial);
+    if (b && b->id) {
+        strcpy(s, b->serial);
+        drop = b->refused && b->stored == 1;
+    }
+    give();
+    if (!s[0]) return ESP_ERR_NOT_FOUND;
+    if (!boards_server()) return ESP_ERR_INVALID_STATE;
+    if (drop) {
+        char name[16];
+        snprintf(name, sizeof name, SEGAP_SECRET_BOARD "%s", s);
+        segap_secret_set(name, NULL);
+    }
+    take();
+    if ((b = by_serial(s))) {
+        if (drop) { b->stored = 0; b->refused = b->login_new = false; }
+        b->login_why[0] = b->api_error[0] = 0;
+        board_ask_server(b);
+    }
+    give();
+    if (b) wake(b);
+    return ESP_OK;
+}

@@ -11,6 +11,7 @@ import { deviceNoun, isRouter } from "../../components/deviceType";
 import { formatMs, formatPct } from "../../lib/format";
 import { parseDeviceTelemetry } from "../../lib/telemetry";
 import { RemoteCards } from "./RemoteCards";
+import { UplinkTest } from "./UplinkTest";
 
 export function PingSummary({ r }: { r: PingResult }) {
   const color = r.received === 0 ? "red" : r.lossPct > 0 ? "yellow" : "teal";
@@ -160,6 +161,7 @@ export function DeviceDiagnostics({ device }: { device: DeviceSummary }) {
         <LogsCard device={device} />
       </SimpleGrid>
       {isAdmin && device.remote.length > 0 && <RemoteCards device={device} />}
+      {isAdmin && device.board?.carriers && <UplinkTest device={device} />}
     </Stack>
   );
 }

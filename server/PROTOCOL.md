@@ -79,11 +79,12 @@ never shows this hash to users (it covers the passwords): the web UI sees an HMA
 ```json
 { "t": "welcome", "deviceId": "…", "name": "Field S10", "time": 1765300000123,
   "telemetry": { "intervalS": 60, "watchIntervalS": 5, "location": true },
-  "server": { "version": "0.1.0", "features": ["login.ask"] } }
+  "server": { "version": "0.1.0", "features": ["login.ask", "segments", "esp32.v03"] } }
 ```
 
 `server` (absent on older servers): `features` names what an agent may count on. `login.ask`: the server answers
-`rc32.login.wanted` (see [Logins of boards](#logins-of-boards)).
+`rc32.login.wanted` (see [Logins of boards](#logins-of-boards)). `segments`: it counts the subnets of `router.segments` to
+their network (access policy, address plan). `esp32.v03`: it knows the configuration of [ESP32 devices](#esp32-devices-03).
 
 `telemetry.location`: whether the server wants the phone's position (the app sends it only if the user
 also allowed it in the app). `telemetry.intervalS` (10-3600, set in the server's Settings): how often to send
@@ -147,7 +148,7 @@ parent (API.md, Nodes).
 | `hotspot.state` | `state`, `reason`: the engine changed state |
 | `rc32.attached` / `rc32.detached` | `serial`, `linkId` |
 | `rc32.login.wanted` | `serial` (12 hex digits), `linkId?`, `fm?`, `tried`: `"none"`, `"stored"` or `"default"`. The agent has no login that the board takes: sent per plug-in, per connection, and when the user asks again (cap `rc32.login.ask`). See [Logins of boards](#logins-of-boards) |
-| `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
+| `rc32.config.changed` | `serial`, `linkId` (`null` for a board without a link), `via`, `keys`, `reboot`: SegAP changed a board's settings itself, so its config (and HaLowRouter 1.9's `rev`) moved: re-read it. `via`: `"api"` (Manage RC32 POSTed `/api/config`) or `"console"` (a `config set` over USB: a link's direction or addressing, a new subnet or admin password, Prepare for management, a managed HaLow network). An ESP32 device that gave a board its configuration's settings sends `"api"` with the board's `owns` as `keys`. `keys`: the dotted keys sent (`"halow.ssid"`, `"sys.admin_pass"`), never their values. `reboot`: the board restarts to apply them (`null`: unknown). Never for calls the server relays (`node.http`), nor for `usb.pair` (its answer says what changed). Not buffered while offline. |
 | `node.confirm.delivered` | `armId`, `reason` (`"silent"`), `results`: the agent delivered an arm of pre-signed confirms because it had lost the server (see [Pre-signed confirms](#pre-signed-confirms-cap-nodeconfirm)). Kept while offline and sent after the next `welcome` |
 | `rc32.prepared` | `serial`, `linkId`, `time`, `fw`, `board`, `mgmt`, `keys`, `login` (`{user, pass}` or `null`), `apPass` (or `null`): a board was prepared for management in the app itself (Prepare for management: `sys.auto_update` on, a new admin password and rescue AP password, as `usb.pair` without pairing). Kept while offline (the newest per board, at most 20) and sent after the next `welcome`. The secrets are what the server needs to manage the unit later (Basic auth to pair it over HaLow once it runs 1.9): accept it only from a phone approved for the unit, store them like the other node logins, never log them. |
 
@@ -397,6 +398,80 @@ on at the board's own setup page; `diag.coredump` and `segapd.trial` always (wit
 | `segapd.install` | `blobId`, `size`, `sha256`, `version`, `holdMin?` (0-60) | `{ version }`, then the board restarts onto the image, on trial. The image first with `node.blob.put` (cap `node.blob`). `holdMin` above 0: only `segapd.confirm` ends the trial well, within that time; else the board keeps the firmware after a minute with the server. Progress: `segapd.upgrade.status`. The image says which board it is for, as the text `SEGAP-BOARD:<id>-rev<n>` anywhere in it (`SEGAP-BOARD:firebeetle2-p4-rev1`, named as in a release's file names): the server sends no other board's image, and goes by the file's name when the text is missing |
 | `segapd.confirm` | | `{}`: keep the firmware on trial |
 | `segapd.back` | | `{}`: restart with the other slot's firmware, also after the trial |
+
+### ESP32 devices (0.3)
+
+A SegAP device with an ESP32-P4 is a router (`platform: "openwrt"`) with the cap `esp32`. From 0.3 on it also has:
+
+| Cap | Means |
+|---|---|
+| `net.carriers` | networks on several radios and ports (`groups[].on`, `groups[].ssid`), a profile's settings per board (`profiles[].radios`), HaLow settings of boards (`usbLinks[].halow`), several internet sources, `groups[].uplink` with the names below, `staticLeases`, `esp32.eth` / `usbeth` / `usbPort` (types and rules: `shared/src/esp32Config.ts`, the device's `CONFIG.md`). Also `port.look`, `radio.survey` |
+| `radio.multinet` | several networks and isolation on its own radio (0.3.1) |
+| `radio.5g` | its own radio has 5 GHz; sent with the next hello once the chip is known |
+| `ts.routes` | `shareSubnet` and `usbLinks[].shareBoard` through the device's own Tailscale machine |
+| `uplink.use`, `usb.apply`, `gps`, `storage` | the requests below |
+| `rc32.login.ask` | [Logins of boards](#logins-of-boards) |
+
+Without `net.carriers` (0.2) it has one network; the server never sends it `on`, `radios` or the new uplink names.
+
+**Names.** Radios and ports of a network: `radio0` (its own radio), `wifi:<linkId>` and `halow:<linkId>` (a board's),
+`eth`, `usbeth`, `usbport`. Uplinks: `wifi`, `usb:<linkId>`, `usb` (every board that gives internet), `eth`, `usbeth`, `usbport`.
+In telemetry a board's uplink is `usb.<linkId>` with `link`.
+
+**Passwords it keeps.** `esp32.wifi[].password` and `usbLinks[].halow.password` never leave the device: it sends the mask `••••••` and
+takes it back as "the one I have". The server stores the mask, and sends a typed password once.
+
+**Telemetry.** All optional, beside a router's:
+
+```json
+"phone": { "clients": [ { "mac": "…", "on": "radio0" } ],
+           "location": { "lat": 32.1, "lon": 34.8, "source": "board", "from": "0E5EA1000004", "hdop": 0.9, "sats": 9, "time": 1765300055000 } },
+"rc32": [ { "linkId": "u2", "where": "hub 2", "owns": ["usb", "wan.ifs.usb", "wifi", "halow"], "login": "ok",
+            "pending": false, "failed": null, "factoryLogin": false } ],
+"router": { "radios": [ { "name": "radio0", "id": "radio0", "chip": "ESP32-C6", "fw": "2.13.1", "bands": ["2g"], "nets": 1 } ],
+            "segments": [ { "group": "g1", "on": "wifi:u2", "cidr": "10.192.15.192/26", "gateway": "10.192.15.193", "ssid": "SegAP",
+                            "channel": 3, "up": true, "first": false, "clients": 2, "problem": null } ],
+            "ports": [ { "name": "eth", "model": "W5500", "present": true, "up": true, "role": "wan", "mbit": 100, "error": null } ],
+            "gps": { "state": "fix", "sats": 9, "hdop": 0.9, "fixAgeS": 1 },
+            "storage": { "path": "/sd", "freeMB": 28904, "totalMB": 29810, "state": "READY" }, "safeMode": 0, "crash": null },
+"uplinks": [ { "name": "usb.u1", "link": "u1", "label": "XIAO", "up": true, "state": "ACTIVE", "current": true, "pinned": false, "rttMs": 31 } ],
+"ts": [ { "group": "router", "state": "Running", "routes": [ { "cidr": "10.192.8.0/21" }, { "cidr": "10.48.12.2/32" } ] } ]
+```
+
+- `segments`: one entry per network and radio or port. `first`: it has the network's own subnet; the others have a `/26` the
+  device picked. The server adds them to the network in grants and shares, and keeps them out of a new network's way.
+- `uplinks[].state`: `DOWN`, `CHECKING`, `STANDBY` (works, as a backup), `ACTIVE` (in use), `FAILED` (no internet), `REFUSED`.
+- `router.gps.state`: `off`, `looking`, `none` (no receiver answers), `no-fix`, `fix`; `error` says more. `router.storage.state`: `NONE`,
+  `READY`, `UNREADABLE`, `EXFAT`, `FULL`, `READONLY`, `EJECTED`; `storage` is null while the card is switched off.
+- `tel.batch` can hold reports of up to 14 days (from the SD card), in any order, behind the fresh ones.
+- `location.source`: `gps` its own receiver, `board` a HaLow board's (`from`: its serial), `fixed` the typed place. `time`: of the
+  fix, always with a live one; older than 5 minutes it isn't used. `welcome.telemetry.location` false: no live one.
+- `rc32[]` has an entry for each stored link, also while its board isn't plugged in (`up: false`, `error`, no `where`), and one for each
+  plugged board without a link (`linkId: ""`, `up: false`, `where`): a fifth one, or one whose link was deleted; `error`: why it has none, `null`
+  if nothing is wrong. `where`: only while plugged in.
+- `rc32[].owns`: the key paths of a board's configuration that the device sets. Nobody else changes them (API.md, `node_owned`).
+- Devices on boards stay in `rc32[].clients`. Its units' own positions there (`lat`, `lon`, `fix_s`) count up to 120 s old; one with
+  `ps` is a position the unit was given (HaLowRouter 1.11) and is not used.
+
+**Requests** (`ESP32_OP_INFO` in shared: each one's cap and the least role of who may cause it):
+
+| op | args | data |
+|---|---|---|
+| `uplink.use` | `name` (`"auto"` ends it) | `{}` |
+| `uplink.fault` | `name`, `fault`: `none`, `link`, `gateway` or `internet`, `seconds` | `{}`: a test; the device pretends this about the uplink |
+| `port.look` | – | `{ state, model, error }`: looks for the Ethernet module again |
+| `radio.survey` | `band`: `2g` or `5g` | `{ channels: [{ channel, networks, strongest, best }] }` |
+| `gps.look` | – | `router.gps` |
+| `usb.apply` | `serial?` | `{}`: sends a board (all of them) the settings again that it refused or went back from |
+| `storage.list` | `dir`, `from?`, `max?` | `{ files: [{ name, size, time }], more }`; `dir` is a folder (`logs`), or "" for the list of them: `size` is then the sum, and `files` the number, of its files. Folders have one level |
+| `storage.read` | `path` (`logs/2027-01-01.log`, no "/" before it), `offset`, `length` (at most 196608) | `{ size, data }` (base64) |
+| `storage.delete` | `path` | `{}` |
+| `storage.eject`, `storage.mount` | – | `{}` |
+| `storage.format` | `confirm: "format"` | `{}` |
+
+**Busy.** While its setup page tries settings, the device answers `config.put`, `network.enable` and `profile.select` with the
+error `busy`. It sends `config.changed` when they are kept or undone, also with the revision the server has: the server's config
+set then tries again.
 
 ### Pre-signed confirms (cap `node.confirm`)
 

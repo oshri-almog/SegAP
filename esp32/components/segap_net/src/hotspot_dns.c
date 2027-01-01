@@ -1,6 +1,6 @@
-// Names for the hotspot's devices while the board is new: every name leads to the board, so that a phone opens the setup page by
+// Names for the devices on our own LANs while this device is new: every name leads to it, so that a phone opens the setup page by
 // itself. Devices keep the DNS server they were given, so once the page has a password the questions go on to the uplink's
-// DNS server. Runs only in a start without a password; later starts give out the configured servers directly.
+// DNS server, for networks that may use that uplink. Runs only in a start without a password; later starts give out the configured servers directly.
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -8,7 +8,8 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
-#include "net_int.h"
+#include "dns_rules.h"
+#include "ap_int.h"
 
 #define PACKET 1500
 #define WAITING 32              // questions on their way; a new one takes the oldest one's place
@@ -23,25 +24,18 @@ static int open_socket(uint16_t port) {
     return -1;
 }
 
-static bool from_hotspot(uint32_t ip) {         // nobody on an uplink's network may ask
-    segap_hotspot_t h;
-    segap_net_hotspot(&h);
-    return h.state == SEGAP_AP_RUNNING && ((ip ^ h.ip.addr) & h.mask.addr) == 0;
-}
-
 static void question(int inside, int outside, uint8_t *p, size_t size) {
     static unsigned next;
     struct sockaddr_in from;
     socklen_t fl = sizeof from;
     int n = recvfrom(inside, p, size, 0, (struct sockaddr *)&from, &fl);
-    if (n < 12 || !from_hotspot(from.sin_addr.s_addr)) return;
+    uint32_t own;
+    if (n < 12 || !net_lan_of(from.sin_addr.s_addr, &own, NULL, NULL)) return;      // nobody on an uplink's network may ask
     esp_ip4_addr_t dns[2];
-    segap_hotspot_t h;
     segap_net_dns(dns);
-    segap_net_hotspot(&h);
     bool lead = segap_web_in_setup();
-    if (lead || !dns[0].addr) {
-        size_t k = net_dns_answer(p, (size_t)n, size, lead ? lwip_ntohl(h.ip.addr) : 0);
+    if (lead || !dns[0].addr || !net_fwd_asks_for(from.sin_addr.s_addr)) {
+        size_t k = net_dns_answer(p, (size_t)n, size, lead ? lwip_ntohl(own) : 0);
         if (k) sendto(inside, p, k, 0, (struct sockaddr *)&from, fl);
         return;
     }

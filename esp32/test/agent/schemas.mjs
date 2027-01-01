@@ -1,5 +1,6 @@
 // Feeds what the board's C code prints (test_agent print, run in WSL) to the server's own zod schemas, then lets one session run
 // against the `ws` library the server uses. On Windows, after build.sh:  node test/agent/schemas.mjs [folder with node_modules]
+// A third argument names another protocol.ts, e.g. an older or newer server's: what came with 0.3 is then checked as far as that one knows it.
 // It reads server/shared/src/protocol.ts of this tree; zod, ws and esbuild come from an existing node_modules, nothing is installed.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const modules = path.resolve(process.argv[2] ?? path.join(here, "../../../../mh-pi/server/node_modules"));
 const require = createRequire(path.join(modules, "x.js"));
-const built = await require("esbuild").build({ entryPoints: [path.join(here, "../../../server/shared/src/protocol.ts")], bundle: true, write: false,
+const built = await require("esbuild").build({ entryPoints: [path.resolve(process.argv[3] ?? path.join(here, "../../../server/shared/src/protocol.ts"))], bundle: true, write: false,
   format: "esm", platform: "node", nodePaths: [modules], logLevel: "error" });
 const P = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64"));
 
@@ -28,6 +29,7 @@ const z = P.evtSchema.shape.data;       // any object
 // Against a schema, and nothing in it that the schema silently drops
 const whole = (schema) => (m, kind) => { check(kind, m.ok === true && !m.error, JSON.stringify(m)); kept(kind, m.data, parse(kind + " data", schema, m.data)); };
 const event = (name, schema) => (m, kind) => { check(kind, m.kind === name, m.kind); kept(kind, m.data, parse(kind + " data", schema, m.data)); };
+const since03 = (name) => P[name] ? whole(P[name]) : ok(z);
 const results = {
   "res.config.get": ok(P.configGetResultSchema), "res.config.put": ok(P.configPutResultSchema), "res.change": ok(P.configChangeResultSchema),
   "res.hotspot": ok(P.hotspotResultSchema), "res.status": ok(P.statusSnapshotSchema), "res.watch": ok(P.watchResultSchema), "res.logs": ok(P.logsResultSchema),
@@ -38,6 +40,8 @@ const results = {
   "res.blob.drop": whole(P.blobDropResultSchema),
   // a server before 0.2.1 has no schemas for these
   "res.console": P.consoleResultSchema ? whole(P.consoleResultSchema) : ok(z), "res.coredump": P.coredumpResultSchema ? whole(P.coredumpResultSchema) : ok(z),
+  "res.look": since03("portLookResultSchema"), "res.survey": since03("surveyResultSchema"), "res.gps": since03("gpsStateSchema"),
+  "res.files": since03("storageListResultSchema"), "res.file": since03("storageReadResultSchema"), "evt.login": event("rc32.login.wanted", P.rc32LoginWantedSchema ?? z),
   // the board's own answer to the pairing goes through unchanged, so it may hold more than the server reads
   "res.pair": (m, k) => { const { pair, ...rest } = m.data; const got = parse(k + " data", P.usbPairResultSchema, m.data); kept(k, rest, got); check(k, m.ok && (pair === null ? got.pair === null : got.pair.kid.length === 16)); },
   "res.received": (m, k) => check(k, m.ok === false && m.error.code === "invalid" && m.error.details.received === 9),
@@ -46,14 +50,18 @@ const results = {
   "tel.batch": (m, k) => check(k, m.items.length === 3 && m.items.every((x, i) => x.t === "tel" && x.seq === 30 + i)),
   "evt": (m, k) => check(k, m.kind !== "config.changed" || (typeof m.data.rev === "string" && m.data.config && typeof m.data.config === "object")),
 };
+// What a server before 0.3 doesn't know, and drops
+const LATER = ["safeMode", "crash", "segments", "ports", "gps", "id", "chip", "fw", "bands", "nets", "totalMB", "on", "where", "owns", "login", "pending", "failed",
+  "factoryLogin", "link", "label", "current", "pinned", "rttMs", "sinceS", "routes", "from", "speedKmh", "courseDeg", "hdop", "sats"];
+const LATER_IN = /\.uplinks\.\d+\.state$|\.storage\.(state|error)$/;
 // What a schema silently drops or replaces must not be there.
 function kept(name, sent, got) {
   if (sent === null || typeof sent !== "object") return check(name, Object.is(sent, got), `${JSON.stringify(sent)} became ${JSON.stringify(got)}`);
-  const later = P.routerTelemetrySchema?.shape?.safeMode ? [] : ["safeMode", "crash"];     // it drops them until it knows them
-  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project", ...later].includes(k)) kept(`${name}.${k}`, v, got?.[k]);
+  const later = P.segmentSchema ? [] : LATER;
+  for (const [k, v] of Object.entries(sent)) if (!["enabled", "project", ...later].includes(k) && !(later.length && LATER_IN.test(`${name}.${k}`))) kept(`${name}.${k}`, v, got?.[k]);
 }
 
-const wsl = (...args) => ["wsl.exe", ["-e", "/tmp/test_agent", ...args]];
+const wsl = (...args) => ["wsl.exe", ["-e", process.env.TEST_AGENT ?? "/tmp/test_agent", ...args]];
 const out = execFileSync(...wsl("print"), { encoding: "utf8", maxBuffer: 1 << 26, env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
 const counts = {};
 for (const line of out.split("\n").filter(Boolean)) {
@@ -66,10 +74,12 @@ for (const line of out.split("\n").filter(Boolean)) {
     check(kind, m.phone.clients.length === 2 && m.rc32.length === 2 && m.uplinks.length === 3 && m.ts[0].nodeId && m.router.warnings.length === 16 && m.project.temperature === 21.5 &&
       m.rc32[0].status.sys.hostname === "rc32" && m.phone.location.source === "fixed" && m.phone.engine.ssid === "Caf?" && m.seq === 3000000000, line);
   }
+  if (kind === "tel.v03" && P.segmentSchema) check(kind, got?.router.segments.length === 3 && got.router.ports.length === 3 && got.uplinks[0].name === "usb.u1" && got.phone.location.source === "board" &&
+    got.router.radios.length === 2 && got.rc32[0].login === "asked" && got.ts[0].routes.length === 2, line.slice(0, 600));
   results[kind]?.(m, kind);
 }
 console.log("messages checked:", JSON.stringify(counts));
-for (const kind of [...Object.keys(results), "enroll", "hello", "tel", "tel.bare", "tel.rich"]) check("no message of kind " + kind, counts[kind]);
+for (const kind of [...Object.keys(results), "enroll", "hello", "tel", "tel.bare", "tel.rich", "tel.v03"]) check("no message of kind " + kind, counts[kind]);
 
 // ---- one session with the real library, permessage-deflate offered as the server does
 const { WebSocketServer } = require("ws");

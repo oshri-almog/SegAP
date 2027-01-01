@@ -26,6 +26,7 @@ import {
   ENROLLMENT_HOURS,
   PUBLIC_ENROLL_PATH,
   diffConfig,
+  esp32FactsOf,
   guardHits,
   partialDocument,
   regionChannels,
@@ -39,6 +40,8 @@ import {
   settingsSchema,
 } from "@segap/shared";
 import { bestAp, coverage, recommendations, track } from "./geo";
+import { answerLoginRequest, esp32Api } from "./esp32Api";
+import { allProblems, readPhoneConfig } from "../lib/phoneConfig";
 import { DemoJobs } from "./jobs";
 import { DemoAddressing } from "./addressing";
 import { DemoConfigSets } from "./configsets";
@@ -50,6 +53,7 @@ import { type Tailnet, createTailnet, tailnetDevices, tailnetStatus } from "./ta
 import {
   deviceDetail,
   deviceSummary,
+  deviceTelemetry,
   geoMap,
   masked,
   nodeDetail,
@@ -175,6 +179,8 @@ export class DemoBackend {
           return ok(topology(this.world, { siteId: u.searchParams.get("siteId"), deviceId: u.searchParams.get("deviceId") }));
         case "devices":
           return this.devices(m, seg, u.searchParams, b);
+        case "login-requests":
+          return m === "POST" && seg[1] ? answerLoginRequest(this, seg[1], b["answer"]) : notFound();
         case "nodes":
           return this.nodes(m, seg, u.searchParams, b);
         case "geo":
@@ -255,6 +261,11 @@ export class DemoBackend {
     return e;
   }
 
+  /** For esp32Api.ts: an entry about a device. */
+  note(action: string, deviceId: string, summary: string): void {
+    this.audit(action, "device", deviceId, summary);
+  }
+
   phone(id: string | undefined): PhoneModel | undefined {
     return this.world.phones.find((p) => p.id === id);
   }
@@ -298,6 +309,8 @@ export class DemoBackend {
     const p = this.phone(seg[1]);
     if (!p) return notFound("no such device");
     const sub = seg.slice(2).join("/");
+    const own = esp32Api(this, p, m, seg, q, b);
+    if (own) return own;
     if (sub === "") {
       if (m === "GET") return ok(deviceDetail(w, p));
       if (m === "PATCH") {
@@ -322,8 +335,10 @@ export class DemoBackend {
       if (m === "DELETE") return demoRefusal("devices can't be removed from the demo");
     }
     if (sub === "board-logins" && m === "PUT") {
-      p.boardLogins = b["on"] === true;
-      this.audit("device.boardlogins", "device", p.id, p.boardLogins ? `${p.name} gets the login of every paired unit that is plugged into it`
+      const on = b["on"] === true;
+      if (p.esp32) p.esp32.boardLogins = on;
+      else p.boardLogins = on;
+      this.audit("device.boardlogins", "device", p.id, on ? `${p.name} gets the login of every paired unit that is plugged into it`
         : `${p.name} gets a unit's login only when an admin gives it`);
       return ok({ device: this.pushPhone(p) });
     }
@@ -344,6 +359,7 @@ export class DemoBackend {
         const pw = String(g["password"] ?? "");
         if (pw.length < 8 || pw.length > 63) problems.push(`${String(g["name"] ?? "a network")}: the password needs 8-63 characters`);
       }
+      if (p.esp32) problems.push(...allProblems(readPhoneConfig(next), "openwrt", esp32FactsOf(deviceSummary(w, p).board, (deviceTelemetry(w, p) as { rc32: [] }).rc32)));
       if (problems.length) return invalid(problems.join("; "), problems);
       const comment = str(b, "comment") ?? null;
       const r = storeRevision(w, p, next, "server", comment, "changed from the server");
@@ -415,7 +431,9 @@ export class DemoBackend {
       // GitHub does) and upgrade to a newer one at once
       if (p.platform !== "openwrt") return invalid("only routers upgrade SegAP from a release (phones update the app)");
       if (!p.online) return fail(423, "offline", "the device is not connected");
-      const releases = [
+      const releases = p.esp32 ? [
+        { version: "0.3.0-1", name: "SegAP for ESP32-P4 0.3.0-1", prerelease: true, published: "2027-01-01T12:00:00Z" },
+      ] : [
         { version: "0.9.4-1", name: "SegAP for OpenWrt 0.9.4-1", prerelease: true, published: "2026-12-29T13:00:00Z" },
         { version: "0.9.2-1", name: "SegAP for OpenWrt 0.9.2-1", prerelease: true, published: "2026-12-25T13:45:41Z" },
         { version: "0.9.1-1", name: "SegAP for OpenWrt 0.9.1-1", prerelease: true, published: "2026-12-24T20:46:28Z" },

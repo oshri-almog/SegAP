@@ -118,7 +118,6 @@ bool segap_net_current(segap_uplink_t *out) { (void)out; return !no_uplink; }
 esp_err_t segap_net_host_set(const char *name, esp_ip4_addr_t ip) { assert(!strcmp(name, "mgmt.tail1234.ts.net")); host_to = ip.addr; return ESP_OK; }
 bool segap_time_wait(uint32_t ms) { (void)ms; return true; }
 void segap_time_hint(int64_t ms) { assert(ms > 1600000000000LL); }
-uint32_t segap_cfg_trial_left(void) { return trial; }
 void segap_cfg_confirm(void) { if (trial) trial_confirms++; trial = 0; }
 esp_err_t segap_ts_resolve(const char *name, esp_ip4_addr_t *out) { (void)name; out->addr = resolves; return resolves ? ESP_OK : ESP_ERR_NOT_FOUND; }
 esp_err_t segap_ts_warm(esp_ip4_addr_t ip, uint32_t ms) { (void)ms; return ip.addr == inet_addr("100.64.0.1") ? ESP_OK : ESP_ERR_TIMEOUT; }
@@ -657,8 +656,11 @@ static void ask_upload(const char *id) {
     ask(id, "node.http", t);
 }
 
+static bool one_image(void) { return files_in("images") == 1; }
+
 static void scenario_image(void) {
     pthread_t th;
+    card.state = SEGAP_CARD_READY;
     image = make_image(300000, image_sum);
     unit.listen = listen_here(&unit.port);
     unit.hello = "HLRT1 OK\r\n";
@@ -678,6 +680,8 @@ static void scenario_image(void) {
     assert(has(hear_text("\"id\":\"u1\"", NULL), "\"ok\":true,\"data\":{\"status\":200"));
     pthread_join(th, NULL);
     assert(unit.body_n > 300000);
+    wait_for(one_image, "the image on the card");
+    card.state = SEGAP_CARD_OFF;
     // an upload hangs: other calls, and the confirms after the loss of the server, don't wait for it
     ask_upload("u2");                           // connected (the socket listens), but nobody answers for the tunnel yet
     ask("h1", "node.http", "{\"target\":{\"serial\":\"0E5EA1000002\"},\"path\":\"/api/status\"}");
@@ -736,6 +740,112 @@ static void scenario_switch(void) {
     hear_text("\"id\":\"s1\",\"ok\":true", NULL);
 }
 
+// What came with 0.3. The welcome of a server that knows it:
+static const char welcome_03[] = "{\"t\":\"welcome\",\"deviceId\":\"d2\",\"name\":\"Field P4\",\"time\":1798500000123,\"telemetry\":{\"intervalS\":60,\"watchIntervalS\":5,\"location\":false},"
+    "\"server\":{\"version\":\"1.9\",\"features\":[\"login.ask\",\"segments\",\"esp32.v03\"]}}";
+static uint32_t nvs_u32(const char *key) { uint32_t v = 0; int i = nvs_find(key); if (i >= 0) memcpy(&v, nvs[i].v, 4); return v; }
+static bool no_reports(void) { return !files_in("reports"); }
+static bool three_reports(void) { return files_in("reports") >= 3; }
+
+static void scenario_trials(void) {
+    // the page tries something out: the server hears nothing and its own changes are refused, until the end
+    int confirmed_before = trial_confirms;
+    trial_by = SEGAP_BY_PAGE_TRIAL;
+    trial = 200;
+    usleep(40000);
+    set_cfg("Trying");
+    for (int i = 0; i < 2; i++) { ask("t0", "gps.look", "{}"); hear_text("\"id\":\"t0\"", "config.changed"); hear_for(2000); }
+    assert(trial_confirms == confirmed_before && trial);        // and the agent doesn't confirm it
+    trial = 0;
+    assert(has(hear_text("config.changed", NULL), "Trying"));
+    // undone: the same configuration as before, told all the same, for a change of the server's that was refused meanwhile
+    trial = 200;
+    hear_for(3000);
+    trial = 0;
+    assert(has(hear_text("config.changed", NULL), "Trying"));
+    hear_text("\"t\":\"tel\"", "config.changed");
+    // the server's change counts only when everything has followed it
+    trial_by = SEGAP_BY_SERVER;
+    steps = SEGAP_STEP_BOARDS;
+    ask_put("t1", "WithBoards");
+    hear_text("\"id\":\"t1\"", "config.changed");
+    hear_for(20000);
+    assert(trial_confirms == confirmed_before && trial);
+    steps = 0;
+    wait_confirms(confirmed_before + 1);
+    assert(!trial);
+}
+
+static void scenario_features(void) {
+    assert(server_says == 1 && !nvs_u32("noplaces"));           // connected, a server from before 0.3
+    wanting = 2;
+    hear_for(3000);
+    assert(wanting == 2);                                       // it isn't asked
+    lose_server();
+    for (int i = 0; i < 100 && server_says; i++) usleep(10000);
+    assert(!server_says);
+    upgrade();
+    hear_text("\"t\":\"hello\"", NULL);
+    say(welcome_03);
+    char *t = hear_text("rc32.login.wanted", NULL);
+    assert(server_says == 3 && has(t, "\"data\":{\"serial\":\"0E5EA1000002\",\"linkId\":null,\"tried\":\"default\"}"));
+    assert(has(hear_text("rc32.login.wanted", NULL), "\"serial\":\"0E5EA100DD60\",\"linkId\":\"u1\"") && wanting == 0);
+    assert(nvs_u32("noplaces") == 1);                           // also for the reports before the next welcome
+    // another radio: the server learns it by a new hello
+    int old = conn;
+    ability = (segap_ability_t){ .band5 = true, .radio_nets = 8 };
+    upgrade();
+    t = hear_text("\"t\":\"hello\"", NULL);
+    assert(has(t, "\"radio.5g\"") && has(t, "\"radio.multinet\"") && has(t, "\"storage\"") && !has(t, "\"ts.routes\""));
+    say(welcome);
+    hear_text("\"t\":\"tel\"", NULL);
+    assert(!nvs_u32("noplaces"));
+    close(old);
+    // a port or the card changes: a report at once
+    for (int i = 0; i < 2; i++) {
+        hear_for(1000);
+        int64_t from = real_us();
+        event(i ? SEGAP_EVENT_PORT : SEGAP_EVENT_STORAGE);
+        hear_text("\"t\":\"tel\"", NULL);
+        assert((real_us() - from) * SPEED < 30000000);
+    }
+}
+
+static void scenario_card(void) {
+    plan_now.storage.enabled = plan_now.storage.reports = true;
+    card.state = SEGAP_CARD_READY;
+    // away: each report also goes to the card, and leaves it once the server has it
+    refuse_all = true;
+    lose_server();
+    for (int i = 0; i < 3; i++) { usleep((60000 / SPEED + 300) * 1000); clock_ms += 360000; }
+    wait_for(three_reports, "reports on the card");
+    assert(telbuf_count() >= 3);
+    refuse_all = false;
+    event(SEGAP_EVENT_ONLINE);
+    assert(has(session_with("tel.batch", NULL), "\"t\":\"tel\""));
+    wait_for(no_reports, "the end of the reports that were sent");
+    hear_text("\"t\":\"tel\"", "tel.batch");
+    // after a restart only the card has them; another server's are not sent
+    put_text("reports/5990000-d2.json", "{\"t\":\"tel\",\"seq\":7,\"time\":1797000000000}");
+    put_text("reports/5990001-d2.json", "{\"t\":\"tel\",\"seq\":8,\"time\":1797000300000}");
+    put_text("reports/5990002-5b1c0f60.json", "{\"t\":\"tel\",\"seq\":9,\"time\":1797000600000}");
+    event(SEGAP_EVENT_STORAGE);
+    assert(has(hear_text("tel.batch", NULL), "{\"t\":\"tel.batch\",\"items\":[{\"t\":\"tel\",\"seq\":7,\"time\":1797000000000},{\"t\":\"tel\",\"seq\":8,\"time\":1797000300000}]}"));
+    wait_for(no_reports, "the end of the files");
+    // one that can't be removed isn't sent for ever
+    put_text("reports/5990003-d2.json", "{\"t\":\"tel\",\"seq\":10,\"time\":1797000900000}");
+    card_readonly = true;
+    event(SEGAP_EVENT_STORAGE);
+    hear_text("tel.batch", NULL);
+    hear_for(3000);
+    ask("k1", "gps.look", "{}");
+    hear_text("\"id\":\"k1\"", "tel.batch");
+    hear_for(5000);
+    ask("k2", "gps.look", "{}");
+    hear_text("\"id\":\"k2\"", "tel.batch");
+    card_readonly = false;                      // it stays for scenario_removed()
+}
+
 static void scenario_removed(void) {
     confirms_seen = 0;
     ask_arm("a6", 15000, 2);
@@ -744,6 +854,7 @@ static void scenario_removed(void) {
     event(SEGAP_EVENT_ONLINE);
     expect_quiet(20000);
     assert(!confirms_seen && !telbuf_count());
+    wait_for(no_reports, "the reports on the card to go");
     assert(((uint8_t *)nvs[nvs_find("server")].v)[1] == 1);         // remembered over a restart
     segap_agent_forget();
     wait_state(SEGAP_AGENT_OFF);
@@ -786,6 +897,12 @@ int main(void) {
     puts("upgrade ok");
     scenario_switch();
     puts("switch ok");
+    scenario_trials();
+    puts("trials ok");
+    scenario_features();
+    puts("features ok");
+    scenario_card();
+    puts("card ok");
     scenario_removed();
     puts("agent run ok");
     fflush(stdout);

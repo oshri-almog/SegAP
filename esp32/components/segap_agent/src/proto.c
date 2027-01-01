@@ -8,7 +8,8 @@
 // A capability is announced only when its requests work. "openwrt": the server treats the board as a router. "addressing": the
 // configuration keeps the server's block, and a put with the content it has changes nothing (the server repeats it at every hello).
 static const char *const caps[] = { "openwrt", "esp32", "config", "hotspot", "watch", "logs", "diag.ping", "uplinks", "usb-boards",
-    "rc32", "node.http", "node.sign", "radio.auto24", "node.tunnel", "node.confirm", "usb.pair", "addressing", "diag.coredump", "segapd.trial" };
+    "rc32", "node.http", "node.sign", "radio.auto24", "node.tunnel", "node.confirm", "usb.pair", "addressing", "diag.coredump", "segapd.trial",
+    "net.carriers", "uplink.use", "rc32.login.ask", "usb.apply", "gps" };
 
 static int number_in(const cJSON *o, const char *key, int min, int max, int fallback) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
@@ -23,6 +24,10 @@ bool proto_welcome(const cJSON *m, welcome_t *w) {
     if (cJSON_IsNumber(time) && time->valuedouble > 1.6e12 && time->valuedouble < 4e12) w->time_ms = (int64_t)time->valuedouble;
     w->interval_s = number_in(t, "intervalS", 5, 3600, 60);
     w->watch_interval_s = number_in(t, "watchIntervalS", 1, 60, 5);
+    w->live_places = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(t, "location"));
+    const cJSON *f;             // absent: a server from before 0.3
+    cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(m, "server"), "features"))
+        if (cJSON_IsString(f) && !strcmp(f->valuestring, "login.ask")) w->answers_logins = true;
     return true;
 }
 
@@ -77,10 +82,10 @@ char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, i
     ag_add_text_opt(d, "mac", id->mac_text, 17);
     cJSON *list = cJSON_AddArrayToObject(o, "caps");
     for (size_t i = 0; i < sizeof caps / sizeof *caps; i++) cJSON_AddItemToArray(list, cJSON_CreateString(caps[i]));
-    if (can & PROTO_CAN_HOLD_IMAGES) cJSON_AddItemToArray(list, cJSON_CreateString("node.blob"));
-    if (can & PROTO_CAN_UPGRADE) cJSON_AddItemToArray(list, cJSON_CreateString("segapd.upgrade"));
-    if (can & PROTO_CAN_REMOTE) cJSON_AddItemToArray(list, cJSON_CreateString("diag.console"));
-    if (can & PROTO_CAN_REMOTE && can & PROTO_CAN_HOLD_IMAGES) cJSON_AddItemToArray(list, cJSON_CreateString("segapd.install"));
+    static const struct { unsigned can; const char *cap; } some[] = { { PROTO_CAN_HOLD_IMAGES, "node.blob" }, { PROTO_CAN_UPGRADE, "segapd.upgrade" },
+        { PROTO_CAN_REMOTE, "diag.console" }, { PROTO_CAN_REMOTE | PROTO_CAN_HOLD_IMAGES, "segapd.install" }, { PROTO_CAN_5G, "radio.5g" },
+        { PROTO_CAN_NETS, "radio.multinet" }, { PROTO_CAN_ROUTES, "ts.routes" }, { PROTO_CAN_CARD, "storage" } };
+    for (size_t i = 0; i < sizeof some / sizeof *some; i++) if ((can & some[i].can) == some[i].can) cJSON_AddItemToArray(list, cJSON_CreateString(some[i].cap));
     ag_add_text(o, "configRev", rev, 128);
     return proto_print(o);
 }

@@ -163,7 +163,7 @@ static void work(void *arg) {
     xTaskCreate(usb_task, "usb", 6144, NULL, 5, NULL);
     segap_radio_info_t ri;
     segap_radio_result_t rr = segap_radio_check(&ri);
-    printf("HW radio: runs %s, stored %s, result %d %s\n", ri.running, ri.stored, rr, ri.error);
+    printf("HW radio: %s runs %s, stored %s, result %d %s\n", ri.chip_name[0] ? ri.chip_name : "?", ri.running, ri.stored, rr, ri.error);
     if (rr == SEGAP_RADIO_UPDATED) {
         vTaskDelay(pdMS_TO_TICKS(8000));    // the old firmware restarts by itself a few seconds after the update
         printf("HW restart after the radio's update\n");

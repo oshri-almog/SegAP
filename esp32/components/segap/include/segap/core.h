@@ -24,7 +24,7 @@ const segap_ident_t *segap_ident(void);     // [any] never NULL, constant from t
 // Queues an event; when the queue is full it is dropped (and counted in the log). text may be NULL. [any]
 void segap_emit(segap_event_t id, const char *text, uint32_t flags, bool local);
 // SegAP's own listeners, called in order in the task sg_event. A listener only posts to its own queue or sets a flag: it
-// never waits, and never calls a [waits] function. At most 12. [any]
+// never waits, and never calls a [waits] function. At most 20. [any]
 esp_err_t segap_listen(segap_event_fn fn, void *arg);
 
 // Why the board started: "power on", "restart", "crash", "watchdog", ... [any]
@@ -64,7 +64,8 @@ typedef enum { SEGAP_SAFE_NO, SEGAP_SAFE_1, SEGAP_SAFE_2 } segap_safe_t;
 segap_safe_t segap_safe_mode(void);                 // constant after the start [any]
 // Whether this part may run. Always true outside safe mode, but for the one driver that is left out after three bad starts. In safe
 // mode: "wifi", and what last carried the connection to the server (kept by the guard). part: an uplink's name ("usb:u1", "eth",
-// ...), or "usb", "usbport", "hotspot", "gps", "card". "usb" is true for any usb:<id>. Every start function asks for itself. [any]
+// ...), or "usb", "usbport", "hotspot", "gps", "card". "usb" is true for any usb:<id>, "usbport" also for a board that hung on the main
+// port. Every start function asks for itself. [any]
 bool segap_safe_allows(const char *part);
 // The guard notes the driver that starts now ("eth", "usbport", "gps", "card"): after three bad starts in or soon after the same one,
 // or with its task as the crashed one, only that driver stays off, with a warning. NULL: done. [start]
@@ -79,8 +80,6 @@ esp_err_t segap_on_reset(const char *nvs_space_or_file);
 int segap_watch_add(const char *task, uint32_t limit_s);    // number, -1 = no room (16) [any]
 void segap_alive(int n);                            // [any]
 void segap_busy(int n, uint32_t seconds);           // longer work begins; ends with the next segap_alive() [any]
-// The main port's wires (GPIO24/25) belong to the console again. Safe at any time, also in a shutdown handler.
-void segap_main_port_console(void);
 
 // ---------------------------------------------------------------- for looking after it from a distance (0.2.1)
 bool segap_remote_allowed(void);                    // the switch on the setup page; its value stands in NVS from the first start of 0.2.1 on, off after a factory reset [any]
@@ -102,6 +101,28 @@ esp_err_t segap_crash_erase(void);                  // [waits: flash]
 cJSON *segap_project_telemetry(void);
 // Runs the project's op of that name in the calling task. ESP_ERR_NOT_FOUND: no such op (answer "unknown_op").
 esp_err_t segap_project_op(const char *name, const cJSON *args, cJSON *answer, segap_why_t *why);
+
+// ---------------------------------------------------------------- pins
+// One table of who uses a GPIO. Everything that is set by the configuration asks here first. owner: a fixed text, "GPS".
+esp_err_t segap_pin_claim(int gpio, const char *owner, segap_why_t *why);   // ESP_ERR_INVALID_STATE: used by another one [any]
+void segap_pin_release(int gpio, const char *owner);                        // [any]
+const char *segap_pin_user(int gpio);                                       // NULL = free [any]
+bool segap_pin_ok(int gpio, bool output, segap_why_t *why);                 // on this device's header, not a strapping or system pin [any]
+esp_err_t segap_gpio_isr(void);                                             // gpio_install_isr_service; fine when somebody did it before [any]
+
+typedef enum { SEGAP_MAC_ETH, SEGAP_MAC_USB, SEGAP_MAC_PORT, SEGAP_MAC_PORT_HOST } segap_mac_t;
+void segap_mac(segap_mac_t kind, int n, uint8_t out[6]);                    // n: the USB slot [any]
+
+// ---------------------------------------------------------------- console and main port
+// The console's other ends (the main port as a network device has a serial port of its own). NULL = back to the board's own. *io stays valid
+// for good. read: up to n bytes, waits at most ms; 0 = nothing came, -1 = an error. write: from any task, for each line of the log too: it
+// keeps what fits, and neither waits nor logs.
+typedef struct { int (*read)(void *buf, size_t n, uint32_t ms); void (*write)(const void *data, size_t n); } segap_console_io_t;
+void segap_console_io(const segap_console_io_t *io);        // [any]
+// Who owns the main port's wires (GPIO24/25). Switching to the console is safe at any time, also in a shutdown handler.
+void segap_main_port_console(void);
+void segap_main_port_otg(void);
+bool segap_main_port_computer(void);                        // a computer is plugged in now; only while the port is the console [any]
 
 #ifdef __cplusplus
 }

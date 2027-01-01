@@ -64,7 +64,7 @@ static void start_storage(void) {
     core_guard_step("log");
     begin("log", segap_log_start());
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "%s %s on %s, %s, last start: %s", ident.product, ident.version, board->model, ident.os, segap_last_start());
-    if (!board->tested) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this board's profile was written from its schematic and never tested");
+    if (!board->tested) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this device's profile was written from its schematic and never tested");
     const char *built = esp_app_get_description()->version;
     if (strcmp(built, ident.version)) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "PROJECT_VER in CMakeLists.txt (%s) is not the version given to segap_start(): updates by the server will be refused", built);
     core_guard_step("storage");
@@ -97,11 +97,16 @@ static void start_all(void) {
     start("events", core_events_start);
     start("network stack", start_network_stack);
     start("network", segap_net_start);
+    start("main USB port", segap_usbport_start);
     start("USB", segap_usb_start);
+    start("Ethernet", segap_eth_start);
     start("Tailscale", segap_ts_start);
     start("agent", segap_agent_start);
     start("web server", segap_web_start);
     if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) start("console", segap_console_start);
+    start("GPS", segap_gps_start);
+    start("SD card", segap_store_start);
+    segap_starting(NULL);       // for a driver that forgot to say so: it stays suspected for a minute, not for good
     core_guard_step(NULL);
     core_supervisor_started();
 }
@@ -147,7 +152,7 @@ static void look_after_pins(int64_t now, led_t state) {
 
 static void look_after_restart(int64_t now) {
     if (atomic_exchange(&reset_wanted, false)) {
-        if (begin("the reset", core_reset_ask())) segap_restart("reset to a new board", 1000);
+        if (begin("the reset", core_reset_ask())) segap_restart("reset to a new device", 1000);
     }
     taskENTER_CRITICAL(&lock);
     bool due = restart_at && now >= restart_at;

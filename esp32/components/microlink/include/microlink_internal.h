@@ -330,6 +330,7 @@ typedef struct {
         ML_PEER_SYNC_DONE,      /* end of a full peer list: drop peers not in it */
         ML_PEER_REQ_HANDSHAKE,  /* trigger WG handshake + CallMeMaybe to vpn_ip */
         ML_PEER_REQ_CMM_ALL,    /* paced CallMeMaybe to every active peer */
+        ML_PEER_REQ_DROP_PATHS, /* SegAP: no direct path is trusted any more (another uplink) */
     } action;
     int64_t node_id;            /* tailcfg NodeID (0 = unknown) */
     int64_t user_id;            /* Node.User, looked up in the UserProfiles (0 = unknown) */
@@ -395,6 +396,7 @@ typedef struct {
 
     /* DISCO state (rate limiting) */
     uint64_t last_ping_sent_ms;     /* Last DISCO ping we sent */
+    uint64_t last_back_ping_ms;     /* SegAP: the last one to where a ping of theirs came from */
     uint64_t last_pong_recv_ms;     /* Last DISCO pong we received */
     uint64_t trust_until_ms;        /* Direct path trusted until */
     uint64_t last_send_ms;          /* Last data sent to this peer */

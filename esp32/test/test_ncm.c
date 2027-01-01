@@ -1,5 +1,6 @@
-// gcc -g -fsanitize=address,undefined -Wall -Wextra -I components/segap_usb/src test/test_ncm.c components/segap_usb/src/ncm.c
+// test/run.sh ncm
 #include "ncm.h"
+#include "usb_desc.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -26,7 +26,8 @@ typedef struct {
     uint8_t early;              // made before the copy in NVS could be read: guard_merge() is still to come
     uint8_t driver_bad;         // bad starts in a row with the driver `blamed`
     char driver[12], blamed[12], off[12];       // the optional driver that started last; the one that stays off
-    char way[24];               // the uplink that last carried the connection to the server
+    char way[24];               // the uplink that last carried the connection to the server. Its last byte, behind the name (20 at most), is
+                                // 'm' when it hung on the main USB port: 0.2.1 reads the same record and doesn't look there
     char step[24];              // the part that is starting
     char why[96];               // the supervisor's reason for its last restart
     char given_up[21];          // the firmware that crashed again and again: the one before it runs
@@ -54,12 +55,13 @@ void guard_stay(guard_rec_t *r);
 void guard_given_up(guard_rec_t *r);            // the other firmware will run with the next start
 
 #define GUARD_HEALTHY_S 600                     // connected to the server; 1800 online when it isn't enrolled
-// Write the copy. The other two come every second until somebody restarts: leave safe mode (guard_mode(r, 0)); the way to the server back
+// Write the copy. The other two come every second until somebody restarts: leave safe mode, or try a port again that stays off (guard_mode(r, 0)); the way to the server back
 // in, since nothing else leads there (guard_way_again())
 enum { GUARD_SAVE = 1, GUARD_LEAVE = 2, GUARD_WAY = 4 };
-typedef struct { uint32_t good_s, way_s; bool healthy, good; char way[24]; } guard_run_t;       // of this run, starts as 0
-// Once a second. uplink: the one in use, "" = offline.
-unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool connected, bool online, const char *uplink);
+typedef struct { uint32_t good_s, way_s; bool healthy, good, main; char way[24]; } guard_run_t;     // of this run, starts as 0
+// Once a second. uplink: the one in use, "" = offline; main_port: it hangs on the main USB port.
+unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool connected, bool online, const char *uplink, bool main_port);
+bool guard_way_main(const guard_rec_t *r);
 void guard_mode(guard_rec_t *r, int mode);      // asked for: on, off. Counts from the next start
 void guard_way_again(guard_rec_t *r);
 void guard_confirmed(guard_rec_t *r);           // the running firmware was confirmed
@@ -81,7 +83,7 @@ typedef struct {
     bool our_fault;             // the radio is dead or a driver is silent: a restart can help
     int clients;                // devices on the hotspot
 } guard_look_t;
-typedef struct { uint32_t silent_s, offline_s; bool was_online, tailscale; } guard_look_state_t;
+typedef struct { uint32_t silent_s, offline_s; bool was_online; uint8_t tailscale; } guard_look_state_t;    // tailscale: how often it was started again
 typedef enum { LOOK_FINE, LOOK_TAILSCALE, LOOK_SERVER, LOOK_UPLINK } guard_do_t;        // start Tailscale again; restart for the server, for an uplink
 guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t *in);   // once a second
 

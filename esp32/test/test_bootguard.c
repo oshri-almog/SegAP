@@ -84,9 +84,10 @@ static void boot(board_t *b, guard_reset_t reset, bool power_was_off) {
     }
 }
 
+static bool on_main;                // the uplink hangs on the main USB port
 static void live(board_t *b, uint32_t seconds, bool enrolled, bool connected, const char *uplink) {
     while (seconds--) {
-        unsigned what = guard_second(&b->rtc, &b->run, enrolled, connected, *uplink, uplink);
+        unsigned what = guard_second(&b->rtc, &b->run, enrolled, connected, *uplink, uplink, on_main);
         if (what & GUARD_SAVE) save(b);
         if (what & GUARD_LEAVE) b->left = true;
     }
@@ -183,7 +184,7 @@ static void test_wishes(void) {
     int restarts = 0;
     for (uint32_t t = 0; t < 3 * 86400; t++) {
         bool there = t % 7900 < 660;
-        guard_second(&b.rtc, &b.run, true, there, true, "wifi");
+        guard_second(&b.rtc, &b.run, true, there, true, "wifi", false);
         guard_look_t in = { .enrolled = true, .connected = there, .online = true, .clients = 3 };
         if (guard_look(&b.rtc, &s, &in) != LOOK_SERVER) continue;
         restarts++;
@@ -389,6 +390,104 @@ static void test_driver(void) {
     boot(&b, GUARD_RESET_OTHER, true);
     for (int i = 0; i < 3; i++) { strcpy(b.rtc.driver, "eth"); guard_seal(&b.rtc); crash(&b, "sg_store"); }
     assert(b.mode == 0 && !strcmp(b.rtc.off, "card"));
+    // with one left out the next bad one is safe mode's business: else the two would take turns for ever
+    for (int i = 0; i < 3; i++) { assert(!b.mode); strcpy(b.rtc.driver, "gps"); guard_seal(&b.rtc); crash(&b, "segap"); }
+    assert(b.mode == 1 && !strcmp(b.rtc.off, "card") && !guard_allows(&b.rtc, 1, "gps") && !guard_allows(&b.rtc, 1, "card"));
+    // every optional driver, by its own task or the library's
+    static const char *const tasks[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "w6100_tsk", "eth" }, { "ch390_tsk", "eth" }, { "dm9051_tsk", "eth" }, { "ksz8851snl_tsk", "eth" },
+        { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" } };
+    for (size_t i = 0; i < sizeof tasks / sizeof *tasks; i++) {
+        b = new_board(true);
+        boot(&b, GUARD_RESET_OTHER, true);
+        for (int k = 0; k < 3; k++) { live(&b, 300, true, true, "wifi"); crash(&b, tasks[i][0]); }
+        assert(b.mode == 0 && !strcmp(b.rtc.off, tasks[i][1]) && !guard_allows(&b.rtc, 0, tasks[i][1]));
+        live(&b, 700, true, true, "wifi");
+        boot(&b, GUARD_RESET_RESTART, false);
+        assert(!guard_allows(&b.rtc, 0, tasks[i][1]));          // stays so, until somebody says otherwise
+    }
+}
+
+// The driver that crashes, or started last, is what leads to the server: it never stays off. An innocent task's crash isn't the driver's.
+static void test_driver_is_way(void) {
+    static const struct { const char *way; bool main; const char *task, *driver; } t[] = { { "eth", false, "w5500_tsk", "" }, { "eth", false, "segap", "eth" }, { "usb:u1", true, "sg_ts", "usbport" },
+        { "usb:u1", true, "sg_usb", "usbport" }, { "usb:u1", true, "sg_port", "usbport" }, { "usbport", false, "sg_port", "" } };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        const char *need = t[i].main ? "usbport" : t[i].way;
+        board_t b = new_board(true);
+        b.valid[1] = false;
+        boot(&b, GUARD_RESET_OTHER, true);
+        on_main = t[i].main;
+        live(&b, 3600, true, true, t[i].way);
+        on_main = false;
+        boot(&b, GUARD_RESET_RESTART, false);
+        int with = 0, without = 0;
+        for (int k = 1; k <= 20; k++) {
+            live(&b, 20, true, false, "");
+            strcpy(b.rtc.driver, t[i].driver); guard_seal(&b.rtc);
+            crash(&b, t[i].task);
+            assert(!b.rtc.off[0] && b.mode == (k < 3 ? 0 : k < 6 ? 1 : 2));
+            if (guard_allows(&b.rtc, b.mode, need)) with++; else without++;
+        }
+        assert(with >= 10 && without >= 8);             // every second start, with Wi-Fi alone in the others
+        boot(&b, GUARD_RESET_OTHER, true);              // nobody is reached without it: with it again after half an hour
+        for (int k = 0; k < 2 && !guard_allows(&b.rtc, b.mode, need); k++) { live(&b, 1800, true, false, ""); guard_way_again(&b.rtc); }
+        assert(guard_allows(&b.rtc, b.mode, need));
+    }
+    // the card started a moment ago, and the agent crashes: three make safe mode, and the card isn't left out
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    for (int i = 0; i < 3; i++) { assert(!b.mode); strcpy(b.rtc.driver, "card"); guard_seal(&b.rtc); crash(&b, i ? "sg_agent" : "ml_net_io"); }
+    assert(b.mode == 1 && !b.rtc.off[0]);
+    // left out while Wi-Fi led to the server. At another place there is only the cable: tried again after 6 hours, as often as needed
+    for (int i = 0; i < 2; i++) {
+        b = new_board(true);
+        boot(&b, GUARD_RESET_OTHER, true);
+        live(&b, 700, true, true, "wifi");
+        boot(&b, GUARD_RESET_OTHER, true);
+        for (int k = 0; k < 3; k++) crash(&b, i ? "sg_gps" : "sg_eth");
+        assert(!b.mode && !strcmp(b.rtc.off, i ? "gps" : "eth"));
+        live(&b, 6 * 3600 - 5, true, false, "");
+        assert(!b.left);
+        live(&b, 10, true, false, "");
+        assert(b.left == !i);                           // a GPS receiver leads nowhere
+    }
+    b = new_board(true);                                // and never while somebody is reached
+    boot(&b, GUARD_RESET_OTHER, true);
+    for (int k = 0; k < 3; k++) crash(&b, "sg_eth");
+    live(&b, 10 * 3600, true, true, "wifi");
+    assert(!b.left && !strcmp(b.rtc.off, "eth"));
+}
+
+// The start in safe mode after each way to the server: exactly what it needs runs.
+static void test_last_way(void) {
+    static const char *const parts[] = { "wifi", "usb", "usb:u1", "usb:u2", "usbport", "usbeth", "eth", "gps", "card" };
+    static const struct { const char *way; bool main; const char *runs; } t[] = {
+        { "wifi", false, " wifi " }, { "usb:u1", false, " wifi usb usb:u1 " }, { "usb:u1", true, " wifi usb usb:u1 usbport " }, { "usbeth", false, " wifi usb usbeth " },
+        { "usbeth", true, " wifi usb usbeth usbport " }, { "eth", false, " wifi eth " }, { "usbport", false, " wifi usbport " },
+        { "usb:0123456789abcdef", true, " wifi usb usbport " } };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) for (int lives = 0; lives < 2; lives++) {
+        board_t b = new_board(lives);
+        boot(&b, GUARD_RESET_OTHER, true);
+        on_main = t[i].main;
+        live(&b, 90, true, true, t[i].way);
+        on_main = false;
+        for (int k = 0; k < 3; k++) { crash(&b, "sg_x"); live(&b, 20, true, false, "wifi"); }
+        assert(b.mode == 1 && !strcmp(b.rtc.way, t[i].way) && guard_way_main(&b.rtc) == t[i].main);
+        for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) {
+            char word[32];
+            snprintf(word, sizeof word, " %s ", parts[k]);
+            if (guard_allows(&b.rtc, b.mode, parts[k]) != !!strstr(t[i].runs, word)) { printf("way %s: %s\n", t[i].way, parts[k]); abort(); }
+        }
+    }
+    // the same board moves from the main port to the hub: noted again
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    on_main = true;
+    live(&b, 61, true, true, "usb:u1");
+    assert(guard_way_main(&b.nvs) && guard_allows(&b.rtc, 1, "usbport"));
+    on_main = false;
+    live(&b, 61, true, true, "usb:u1");
+    assert(!guard_way_main(&b.nvs) && !guard_allows(&b.rtc, 1, "usbport"));
 }
 
 static void test_way(void) {
@@ -446,7 +545,7 @@ static void test_bad_way(void) {
     for (int i = 0; i < 3; i++) {
         assert(b.mode == 1 && !USB(b) && !guard_allows(&b.rtc, 1, "usb:u1") && guard_allows(&b.rtc, 1, "wifi") && guard_allows(&b.rtc, 1, "hotspot"));
         live(&b, 1799, true, false, "");
-        assert(guard_second(&b.rtc, &b.run, true, false, false, "") & GUARD_WAY);
+        assert(guard_second(&b.rtc, &b.run, true, false, false, "", false) & GUARD_WAY);
         guard_way_again(&b.rtc);
         restart_by(&b, GUARD_BY_PLAN, GUARD_RESET_RESTART);
         assert(USB(b));
@@ -466,7 +565,7 @@ static void test_bad_way(void) {
     b.rtc.no_way = 1;
     live(&b, 1, true, true, "usb:other");
     live(&b, 3000, true, false, "");
-    assert(!(guard_second(&b.rtc, &b.run, true, false, false, "") & GUARD_WAY));
+    assert(!(guard_second(&b.rtc, &b.run, true, false, false, "", false) & GUARD_WAY));
 #undef USB
 }
 
@@ -560,16 +659,16 @@ static void test_server_away(void) {
     guard_rec_t r = { 0 };
     guard_look_state_t s = { 0 };
     guard_look_t away = { .enrolled = true, .online = true, .clients = 3 }, there = { .enrolled = true, .online = true, .connected = true }, off = { .enrolled = true };
-    counts_t c = look(&r, &s, away, 1799);
+    counts_t c = look(&r, &s, away, 239);
     assert(!c.tailscale);
     c = look(&r, &s, away, 1);
     assert(c.tailscale == 1);
     c = look(&r, &s, away, 7200);
-    assert(c.server == 1 && c.at == 5400 && !c.tailscale);           // two hours after it went, devices or not
+    assert(c.server == 1 && c.at == 6960 && c.tailscale == 1);       // once more after half an hour; two hours after it went, devices or not
     // after the restart: once a day, and only while nobody is there
     memset(&s, 0, sizeof s);
     c = look(&r, &s, away, 3 * 86400);
-    assert(!c.server && c.tailscale == 1);
+    assert(!c.server && c.tailscale == 2);
     away.clients = 0;
     c = look(&r, &s, away, 10);
     assert(c.server == 1);
@@ -579,7 +678,7 @@ static void test_server_away(void) {
     // the server was there: patience from the beginning
     memset(&s, 0, sizeof s);
     look(&r, &s, away, 7000); look(&r, &s, there, 1);
-    assert(!s.silent_s && look(&r, &s, away, 1799).tailscale == 0);
+    assert(!s.silent_s && look(&r, &s, away, 239).tailscale == 0);
     // a weak uplink doesn't start the time again, and time without internet doesn't count
     memset(&s, 0, sizeof s); r.server_at = 0;
     for (int i = 0; i < 71; i++) { c = look(&r, &s, away, 100); assert(!c.server); c = look(&r, &s, off, 500); assert(!c.server && !c.uplink); }
@@ -606,6 +705,15 @@ static void test_no_uplink(void) {
     memset(&s, 0, sizeof s);
     off.our_fault = true;
     assert(!look(&r, &s, off, 86400).uplink);           // it was dead from the start: a restart would go on for ever
+    // ... but this one has reached its server before: the radio may have failed only this once
+    guard_rec_t known = { .way = "wifi" };
+    memset(&s, 0, sizeof s);
+    counts_t k = look(&known, &s, off, 86400);
+    assert(k.uplink == 1 && k.at == 1800);
+    memset(&s, 0, sizeof s);
+    k = look(&known, &s, off, 86400);
+    assert(k.uplink == 1 && k.at == 6 * 3600);
+    memset(&s, 0, sizeof s);
     look(&r, &s, on, 60);
     counts_t c = look(&r, &s, off, 86400);
     assert(c.uplink == 1 && c.at == 1800);
@@ -620,7 +728,7 @@ static void test_no_uplink(void) {
 
 int main(void) {
     setbuf(stdout, NULL);
-    test_steps(true); test_steps(false); test_reset(); test_many(); test_wishes(); test_rare(); test_early(); test_fresh(); test_leaving(); test_safe_time(); test_driver(); test_way(); test_bad_way(); test_record(); test_power();
+    test_steps(true); test_steps(false); test_reset(); test_many(); test_wishes(); test_rare(); test_early(); test_fresh(); test_leaving(); test_safe_time(); test_driver(); test_driver_is_way(); test_way(); test_bad_way(); test_last_way(); test_record(); test_power();
     test_watch(); test_server_away(); test_no_uplink();
     puts("bootguard: all good");
 }

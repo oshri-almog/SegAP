@@ -121,7 +121,7 @@ int main(void) {
     assert(core_reset_ask() == ESP_OK);
     full = true;
     start();
-    assert(resets == 1 && entries() == 1 && !strcmp(said, "reset to a new board"));
+    assert(resets == 1 && entries() == 1 && !strcmp(said, "reset to a new device"));
     start();
     assert(resets == 1);
     // the power goes off after every single write: the next start does all of it

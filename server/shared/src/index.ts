@@ -12,6 +12,7 @@ export * from "./addressing.js";
 export * from "./configsets.js";
 export * from "./meshes.js";
 export * from "./segapConfig.js";
+export * from "./esp32Config.js";
 export * as segapIpv4 from "./segapIpv4.js";
 export * from "./configsets/merge.js";
 export * from "./configsets/doc.js";

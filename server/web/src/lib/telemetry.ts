@@ -13,6 +13,8 @@ export interface HotspotClient {
   groupName: string | null;
   ip: string | null;
   hostname: string | null;
+  /** ESP32 devices: the radio or port it is on (radio0, eth…). */
+  on: string | null;
   rssi: number | null;
   linkDownKbps: number | null;
   linkUpKbps: number | null;
@@ -53,6 +55,17 @@ export interface Rc32Link {
   clientsAt: number | null;
   status: BoardStatus | null;
   clients: BoardClients | null;
+  /* ESP32 devices 0.3: */
+  /** The place it is plugged in: "main", "hub 2"… */
+  where: string | null;
+  /** The parts of its configuration the device sets. */
+  owns: string[];
+  /** ok, unknown, refused, asked, locked. */
+  login: string | null;
+  pending: boolean;
+  /** Why it refused its settings or went back from them. */
+  failed: string | null;
+  factoryLogin: boolean;
 }
 
 export interface RouterRadio {
@@ -61,19 +74,60 @@ export interface RouterRadio {
   channel: number | null;
   sharedWithUplink: boolean | null;
   up: boolean | null;
+  /* ESP32 devices 0.3: */
+  chip: string | null;
+  fw: string | null;
+  /** What it can do. */
+  bands: string[];
+  /** How many networks it can carry. */
+  nets: number | null;
 }
+
+/** ESP32 devices: one network on one radio or port, with its subnet there. */
+export interface Segment {
+  group: string;
+  on: string;
+  cidr: string;
+  gateway: string | null;
+  ssid: string | null;
+  channel: number | null;
+  up: boolean | null;
+  /** It has the network's own addresses. */
+  first: boolean;
+  clients: number | null;
+  problem: string | null;
+}
+
+/** ESP32 devices: a network port (eth, usbeth, usbport). */
+export interface NetPort {
+  name: string;
+  model: string | null;
+  present: boolean;
+  up: boolean | null;
+  role: string | null;
+  use: string | null;
+  mbit: number | null;
+  mac: string | null;
+  error: string | null;
+}
+
+export interface GpsReceiver { state: string; sats: number | null; hdop: number | null; fixAgeS: number | null; error: string | null }
 
 export interface RouterInfo {
   uptimeS: number | null;
   memAvailMB: number | null;
   flashFreeKB: number | null;
-  storage: { path: string; freeMB: number | null } | null;
+  storage: { path: string; freeMB: number | null; totalMB: number | null; state: string | null; error: string | null } | null;
   radios: RouterRadio[];
   /** Its status page's warnings (none from older versions). */
   warnings: string[];
-  /** ESP32 boards: 1 or 2 after repeated crashes, without their optional parts; 0: normally. */
+  /* ESP32 devices 0.3: */
+  segments: Segment[];
+  ports: NetPort[];
+  gps: GpsReceiver | null;
+  /** 1 or 2 after repeated crashes, without its optional parts; 0: normally. */
   safeMode: number;
-  /** ESP32 boards: the last crash in one line. */
+  /** The last crash in one line. */
   crash: string | null;
 }
 
@@ -85,6 +139,15 @@ export interface RouterUplink {
   metric: number | null;
   internet: boolean | null;
   ip: string | null;
+  /* ESP32 devices 0.3: */
+  label: string | null;
+  state: string | null;
+  /** The internet goes through it now. */
+  current: boolean;
+  /** Chosen with "Use now". */
+  pinned: boolean;
+  rttMs: number | null;
+  sinceS: number | null;
 }
 
 /** One network's Tailscale node on a router. `authUrl`: admins only (null for others). */
@@ -100,6 +163,10 @@ export interface TsNode {
   version: string | null;
   memMB: number | null;
   error: string | null;
+  /** Its id in the tailnet. */
+  nodeId: string | null;
+  /** ESP32 devices 0.3: every subnet it offers. */
+  routes: { cidr: string; approved: boolean | null }[];
 }
 
 export interface DeviceTelemetry {
@@ -107,7 +174,9 @@ export interface DeviceTelemetry {
   profileName: string | null;
   clients: HotspotClient[];
   battery: { pct: number | null; charging: boolean | null; tempC: number | null } | null;
-  location: { lat: number; lon: number; accM: number | null; altM: number | null; time: number | null } | null;
+  location: { lat: number; lon: number; accM: number | null; altM: number | null; time: number | null;
+    /** ESP32 devices: gps, board (its receiver; `from`: the board's serial) or fixed (a typed place). */
+    source: string | null; from: string | null } | null;
   configRev: string | null;
   rc32: Rc32Link[];
   /** Routers only. */
@@ -177,6 +246,7 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
           groupName: strOf(c, "groupName") ?? (groupId ? (names.get(groupId) ?? null) : null),
           ip: strOf(c, "ip"),
           hostname: strOf(c, "hostname"),
+          on: strOf(c, "on"),
           rssi: num(c, "rssi"),
           linkDownKbps: num(c, "linkDownKbps"),
           linkUpKbps: num(c, "linkUpKbps"),
@@ -190,7 +260,7 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
     battery: b && { pct: num(b, "pct"), charging: bool(b, "charging"), tempC: num(b, "tempC") },
     location:
       lat !== null && lon !== null
-        ? { lat, lon, accM: num(loc, "accM"), altM: num(loc, "altM"), time: time(loc, "time") ?? time(loc, "at") }
+        ? { lat, lon, accM: num(loc, "accM"), altM: num(loc, "altM"), time: time(loc, "time") ?? time(loc, "at"), source: strOf(loc, "source"), from: strOf(loc, "from") }
         : null,
     configRev: strOf(phone, "configRev"),
     router: parseRouter(obj(raw, "router")),
@@ -204,6 +274,12 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
         metric: num(u, "metric"),
         internet: bool(u, "internet"),
         ip: strOf(u, "ip"),
+        label: strOf(u, "label"),
+        state: strOf(u, "state"),
+        current: bool(u, "current") === true,
+        pinned: bool(u, "pinned") === true,
+        rttMs: num(u, "rttMs"),
+        sinceS: num(u, "sinceS"),
       })),
     ts: arr(raw, "ts")
       .filter(isObj)
@@ -223,6 +299,8 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
           version: strOf(n, "version"),
           memMB: num(n, "memMB"),
           error: strOf(n, "error"),
+          nodeId: strOf(n, "nodeId"),
+          routes: arr(n, "routes").filter(isObj).map((x) => ({ cidr: str(x, "cidr") ?? "?", approved: bool(x, "approved") })),
         };
       }),
     rc32: arr(raw, "rc32")
@@ -242,6 +320,12 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
         clientsAt: time(r, "clientsAt"),
         status: parseBoardStatus(r["status"]),
         clients: parseBoardClients(r["clients"]),
+        where: strOf(r, "where"),
+        owns: arr(r, "owns").filter((x): x is string => typeof x === "string"),
+        login: strOf(r, "login"),
+        pending: bool(r, "pending") === true,
+        failed: strOf(r, "failed"),
+        factoryLogin: bool(r, "factoryLogin") === true,
       })),
   };
 }
@@ -250,15 +334,28 @@ function parseRouter(r: Record<string, unknown> | null): RouterInfo | null {
   if (!r) return null;
   const s = obj(r, "storage");
   const path = str(s, "path");
+  const g = obj(r, "gps");
   return {
     uptimeS: num(r, "uptimeS"),
     memAvailMB: num(r, "memAvailMB"),
     flashFreeKB: num(r, "flashFreeKB"),
-    storage: path ? { path, freeMB: num(s, "freeMB") } : null,
+    storage: path ? { path, freeMB: num(s, "freeMB"), totalMB: num(s, "totalMB"), state: strOf(s, "state"), error: strOf(s, "error") } : null,
     radios: arr(r, "radios")
       .filter(isObj)
-      .map((x) => ({ name: str(x, "name") ?? "?", band: strOf(x, "band"), channel: num(x, "channel"), sharedWithUplink: bool(x, "sharedWithUplink"), up: bool(x, "up") })),
+      .map((x) => ({
+        name: str(x, "name") ?? "?", band: strOf(x, "band"), channel: num(x, "channel"), sharedWithUplink: bool(x, "sharedWithUplink"), up: bool(x, "up"),
+        chip: strOf(x, "chip"), fw: strOf(x, "fw"), bands: arr(x, "bands").filter((b): b is string => typeof b === "string"), nets: num(x, "nets"),
+      })),
     warnings: arr(r, "warnings").filter((x): x is string => typeof x === "string" && x !== ""),
+    segments: arr(r, "segments").filter(isObj).map((x) => ({
+      group: str(x, "group") ?? "?", on: str(x, "on") ?? "?", cidr: str(x, "cidr") ?? "?", gateway: strOf(x, "gateway"), ssid: strOf(x, "ssid"), channel: num(x, "channel"),
+      up: bool(x, "up"), first: bool(x, "first") === true, clients: num(x, "clients"), problem: strOf(x, "problem"),
+    })),
+    ports: arr(r, "ports").filter(isObj).map((x) => ({
+      name: str(x, "name") ?? "?", model: strOf(x, "model"), present: bool(x, "present") === true, up: bool(x, "up"), role: strOf(x, "role"), use: strOf(x, "use"),
+      mbit: num(x, "mbit"), mac: strOf(x, "mac"), error: strOf(x, "error"),
+    })),
+    gps: g && { state: str(g, "state") ?? "none", sats: num(g, "sats"), hdop: num(g, "hdop"), fixAgeS: num(g, "fixAgeS"), error: strOf(g, "error") },
     safeMode: num(r, "safeMode") ?? 0,
     crash: strOf(r, "crash"),
   };

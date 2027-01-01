@@ -106,8 +106,8 @@ static esp_err_t begin(uint32_t size, const char *version, segap_why_t *why) {
     segap_update_status(&s);
     if (s.trial) return segap_fail(why, ESP_ERR_INVALID_STATE, "The running firmware is new and not confirmed yet");
     if (s.state == SEGAP_UPDATE_LOADING && core_ms() - up.last_ms < ABANDONED_MS) return segap_fail(why, ESP_ERR_INVALID_STATE, "Another update is under way");
-    if (!up.part) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This board has no second place for a firmware");
-    if (size > up.part->size) return segap_fail(why, ESP_ERR_INVALID_ARG, "The file is too large for this board");
+    if (!up.part) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This device has no second place for a firmware");
+    if (size > up.part->size) return segap_fail(why, ESP_ERR_INVALID_ARG, "The file is too large for this device");
     if (s.state == SEGAP_UPDATE_LOADING) close_up();
     up.session++;
     up.by_server = false;
@@ -214,7 +214,7 @@ static esp_err_t end(const char *sha256, segap_why_t *why) {
 }
 
 #define LOCKED(call) do { \
-    if (!work) return segap_fail(why, ESP_ERR_INVALID_STATE, "The board is still starting"); \
+    if (!work) return segap_fail(why, ESP_ERR_INVALID_STATE, "The device is still starting"); \
     xSemaphoreTake(work, portMAX_DELAY); \
     esp_err_t e_ = call; \
     xSemaphoreGive(work); \
@@ -296,7 +296,7 @@ static esp_err_t load(const fetch_t *f, segap_why_t *why) {
     char *buf = core_psram(PIECE);
     esp_err_t e = ESP_ERR_NO_MEM;
     int64_t size = c && buf ? open_url(c, why) : -1;
-    if (size > (int64_t)up.part->size) e = segap_fail(why, ESP_ERR_INVALID_ARG, "The file is too large for this board");
+    if (size > (int64_t)up.part->size) e = segap_fail(why, ESP_ERR_INVALID_ARG, "The file is too large for this device");
     else if (size >= 0) {
         xSemaphoreTake(lock, portMAX_DELAY);
         st.size = size;
@@ -364,7 +364,7 @@ static esp_err_t f_other_version(void *arg) {
 }
 static esp_err_t f_confirm(void *arg) { return esp_ota_mark_app_valid_cancel_rollback(); }
 static esp_err_t f_way_back(void *arg) { return esp_ota_check_rollback_is_possible() ? ESP_OK : ESP_ERR_NOT_FOUND; }
-static esp_err_t f_back(void *arg) { return esp_ota_mark_app_invalid_rollback(); }
+static esp_err_t f_back(void *arg) { return fw_slots_back(); }
 
 static void read_tried(void) {
     char tried[40], slot[17] = "", online[4] = "";

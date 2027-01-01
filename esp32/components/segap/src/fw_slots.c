@@ -31,3 +31,12 @@ esp_err_t fw_slots_begin(const esp_partition_t *to, esp_ota_handle_t *handle) {
     esp_err_t e = keep_running();
     return e == ESP_OK ? esp_ota_begin(to, OTA_WITH_SEQUENTIAL_WRITES, handle) : e;
 }
+
+// Somebody wants the other firmware. A proven one that is left this way stays proven: one can come back to it. One on trial counts as failed.
+esp_err_t fw_slots_back(void) {
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    esp_ota_img_states_t s;
+    if (esp_ota_get_state_partition(run, &s) != ESP_OK || s != ESP_OTA_IMG_VALID) return esp_ota_mark_app_invalid_rollback();
+    esp_err_t e = esp_ota_set_boot_partition(esp_ota_get_next_update_partition(NULL));      // with two slots: the other one
+    return e == ESP_OK ? esp_ota_mark_app_valid_cancel_rollback() : e;      // it was proven before. This marks the entry that starts next
+}

@@ -358,6 +358,8 @@ esp_err_t microlink_get_peer_info(const microlink_t *ml, int index, microlink_pe
  *        ("fra") in @p code when @p code is not NULL.
  */
 uint16_t microlink_get_derp_home(const microlink_t *ml, char code[8]);
+/* SegAP: how the peer with that address (host byte order) is reached, in words, for finding faults. */
+void microlink_peer_text(microlink_t *ml, uint32_t vpn_ip, char *out, size_t size);
 
 /** @brief The short code of DERP region @p region ("" when unknown). */
 void microlink_get_derp_code(const microlink_t *ml, uint16_t region, char code[8]);

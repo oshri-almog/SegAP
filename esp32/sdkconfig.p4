@@ -23,6 +23,11 @@ CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # lwIP's buffers and connections in PSRAM: under load they would take the internal memory that USB and the radio need. Both
 # copy each frame, so nothing there has to be reachable by DMA.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# What is marked EXT_RAM_BSS_ATTR lies in PSRAM: about 50 KB of internal memory
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# Code that needn't lie in internal memory: 11 KB. While flash is written, the card and an Ethernet module wait
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 # An expired certificate is refused (off by default). Every TLS connection waits for the clock first.
@@ -48,6 +53,10 @@ CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=6144
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3584
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
+# The configuration of an adapter with several is chosen by us (segap_usb/src/usb_desc.c)
+CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
+# About 20 KB of internal memory less per HaLow board
+CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # The worst case counted is about 20 TCP connections and 36 sockets: the web server, Tailscale, the agent with its workers, and the HaLow
 # boards at the same time. The default of 16 connections is a real limit: the 17th is refused.
@@ -79,14 +88,25 @@ CONFIG_ML_OTA_ROLLBACK=n
 CONFIG_ML_ENABLE_CONFIG_HTTPD=n
 # 184, its default, doesn't get through an ESP32-C6 behind ESP-Hosted
 CONFIG_ML_UDP_TOS=0
-# No routes are offered. On, it would also set address translation on the tailnet's interface, and lwIP then stops translating
-# towards it: devices on the hotspot could not reach the tailnet.
-CONFIG_ML_SUBNET_ROUTER=n
+# For networks and boards that are shared with the tailnet. With a route MicroLink also switches lwIP's address translation on at the
+# tailnet's interface, and lwIP would stop translating towards it: segap_net/src/hooks.c takes that call.
+CONFIG_ML_SUBNET_ROUTER=y
 # lwIP's DHCP server forgets the oldest device beyond this number (8 by default); the hotspot takes 10 at a time
 CONFIG_LWIP_DHCPS_MAX_STATION_NUM=32
-# mDNS: the hotspot, Wi-Fi, Ethernet and the HaLow board
-CONFIG_MDNS_MAX_INTERFACES=5
+# mDNS: the hotspot, Wi-Fi, the ports and the HaLow boards
+CONFIG_MDNS_MAX_INTERFACES=9
 # The idle task of core 1 isn't watched: it gets no time while flash is written without a break, and ESP-IDF then prints core 1's registers by an
 # interrupt with code that lies in flash, which that core can't read at that moment: a crash instead of a warning (seen on 1 January 2027 during an
 # update). Our own supervisor watches the tasks that matter.
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
+# Ethernet modules on the header; W6100 and CH390 are components of their own
+CONFIG_ETH_SPI_ETHERNET_W5500=y
+CONFIG_ETH_SPI_ETHERNET_DM9051=y
+CONFIG_ETH_SPI_ETHERNET_KSZ8851SNL=y
+# The SD card
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_FATFS_FS_LOCK=8
+CONFIG_FATFS_USE_DYN_BUFFERS=y
+# the name the user gave the card
+CONFIG_FATFS_USE_LABEL=y

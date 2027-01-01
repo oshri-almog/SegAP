@@ -193,7 +193,7 @@ static void add_null(cJSON *o, const char *key, const char *text) {
 }
 
 // What is there before the change.
-typedef struct { char fw[41], board[41], user[65]; bool mgmt, no_wifi; } facts_t;
+typedef struct { char fw[41], board[41], user[65]; bool mgmt, no_wifi, our_wifi; } facts_t;
 
 static esp_err_t look(const char *serial, facts_t *f, segap_why_t *why) {
     esp_err_t e;
@@ -204,6 +204,8 @@ static esp_err_t look(const char *serial, facts_t *f, segap_why_t *why) {
     ag_clip(f->board, ag_json_str(sys, "board"), sizeof f->board - 1);
     f->mgmt = cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(caps, "mgmt"));
     f->no_wifi = cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(caps, "wifi"));
+    segap_usb_board_t b;
+    if (segap_usb_board(serial, &b) == ESP_OK) for (size_t i = 0; i < sizeof b.owns / sizeof *b.owns; i++) f->our_wifi |= !strcmp(b.owns[i], "wifi");
     if (!f->fw[0] || !cJSON_IsObject(usb)) e = segap_fail(why, ESP_ERR_NOT_FOUND, "The board on USB doesn't answer like a HaLow board");
     else if (*ag_json_str(usb, "paused"))         // "maintenance" or "safe_mode"
         e = segap_fail(why, ESP_ERR_NOT_FOUND, "The board is in flashing or safe mode: unplug it and plug it in again, then try again");
@@ -226,7 +228,7 @@ static cJSON *prepare(plan_t *p, bool *reboot, esp_err_t *e, segap_why_t *why) {
     cJSON *pair = NULL;
     if (p->server_key[0] && f.mgmt && !(pair = pair_key(p, e, why))) return NULL;
     if (p->set_admin && !p->admin[0]) make_password(p->admin);
-    if (f.no_wifi) p->ap[0] = 0;
+    if (f.no_wifi || f.our_wifi) p->ap[0] = 0;       // our_wifi: it carries a network of this device, whose password it keeps
     else if (p->set_ap && !p->ap[0]) make_password(p->ap);
 
     cJSON *keys = cJSON_CreateArray();
@@ -345,7 +347,7 @@ static cJSON *new_password(const segap_usb_board_t *b, size_t n) {
 }
 
 cJSON *boards_switched(int64_t now_ms) {
-    static struct { char serial[13], mode[8]; int64_t until; } change[SEGAP_USB_BOARDS];     // mode: the one before
+    static struct { char serial[13], mode[8]; bool pending; int64_t until; } change[SEGAP_USB_BOARDS];   // mode: the one before
     segap_usb_board_t *b;
     size_t n = all_boards(&b);
     cJSON *o = new_password(b, n);
@@ -358,12 +360,24 @@ cJSON *boards_switched(int64_t now_ms) {
                 if (at == SEGAP_USB_BOARDS) at = empty;
                 strcpy(change[at].serial, b[i].serial);
                 strcpy(change[at].mode, b[i].mode);
+                change[at].pending = false;
                 known = true;
             }
             if (known) change[at].until = now_ms + SETTLE_MS;
+            if (known && b[i].pending) change[at].pending = true;
             continue;
         }
         if (!known) continue;
+        if (change[at].pending) {       // the configuration went to the board: all it owns may be new, unless the board took it back
+            if (b[i].state != SEGAP_BOARD_READY || b[i].pending) continue;
+            change[at].until = 0;
+            if (b[i].failed[0] || !b[i].owns[0][0]) continue;
+            o = change_of(&b[i], b[i].owns[0]);
+            cJSON_ReplaceItemInObjectCaseSensitive(o, "via", cJSON_CreateString("api"));
+            cJSON *keys = cJSON_GetObjectItemCaseSensitive(o, "keys");
+            for (size_t k = 1; k < sizeof b->owns / sizeof *b->owns && b[i].owns[k][0]; k++) cJSON_AddItemToArray(keys, cJSON_CreateString(b[i].owns[k]));
+            continue;
+        }
         // Back again it says the old mode until it was asked, but one whose network was off has it only after a change
         bool told = b[i].mode[0] && strcmp(b[i].mode, change[at].mode);
         if (!told && !(b[i].state == SEGAP_BOARD_READY && !strcmp(change[at].mode, "off"))) continue;

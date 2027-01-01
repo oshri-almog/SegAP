@@ -1,6 +1,6 @@
 /* Which devices were given which unit's login (node_login_holders): what a removed device still knows. */
 import { exec, iso, many, type Queryable } from "../db.js";
-import type { DeviceRemoval } from "@segap/shared";
+import type { DeviceRemoval, LoginHolder } from "@segap/shared";
 
 /**
  * click: an admin gave it; marked: the device gets logins; approved: for this unit; prepared: a new login set while the
@@ -28,6 +28,14 @@ export async function loginUsed(db: Queryable, nodeId: string, deviceId: string)
 export async function loginRenewed(db: Queryable, nodeId: string): Promise<void> {
   await exec(db, "UPDATE node_login_holders SET renewed_at = now() WHERE node_id = $1 AND renewed_at IS NULL", [nodeId]);
   used.delete(nodeId);
+}
+
+/** Who was given unit [nodeId]'s login, the latest first (GET /nodes/:id, admins). */
+export async function holdersOf(db: Queryable, nodeId: string): Promise<LoginHolder[]> {
+  const rows = await many<{ id: string; name: string; removed: boolean; how: GivenHow; given_at: Date; renewed_at: Date | null }>(db,
+    `SELECT d.id, d.name, d.deleted_at IS NOT NULL AS removed, h.how, h.given_at, h.renewed_at
+       FROM node_login_holders h JOIN devices d ON d.id = h.device_id WHERE h.node_id = $1 ORDER BY h.given_at DESC`, [nodeId]);
+  return rows.map((r) => ({ deviceId: r.id, deviceName: r.name, removed: r.removed, how: r.how, since: iso(r.given_at)!, renewedAt: iso(r.renewed_at) }));
 }
 
 /** The units whose login device [deviceId] knows: given to it, used through it, or on its USB now (it may have had the login before the server kept this list). */

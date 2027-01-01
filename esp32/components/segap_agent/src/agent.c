@@ -4,6 +4,7 @@
 //   sg_relay   (two) run calls to HaLow boards, pings, and what comes from the internet
 //   sg_upload  runs the uploads of firmware images to units, which take minutes
 //   sg_arms    notices that the server is silent and delivers the confirms it has left here; drops old firmware images
+//   sg_card    writes reports and images to the SD card and reads them back: the card may take seconds
 //   sg_enroll  exists only during an enrollment
 // They talk through queues; their answers all go out in sg_agent.
 #include <stdatomic.h>
@@ -15,6 +16,7 @@
 #include "arms.h"
 #include "blob.h"
 #include "boards.h"
+#include "card.h"
 #include "enroll.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -38,10 +40,15 @@
 #define ENROLL_MS       600000      // public DNS may need minutes to lead to the enrollment address
 #define SEQ_BLOCK       1000        // numbers reserved in flash at once
 #define REPORT_MS       60000       // while the server isn't reached; telbuf.h keeps one per 5 minutes
+#ifdef CONFIG_ML_SUBNET_ROUTER
+#define CAN_ROUTES 1
+#else
+#define CAN_ROUTES 0
+#endif
 #define PSRAM_STACK     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define FLASH_STACK     (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 
-enum { F_ORDER = 1, F_KICK = 2, F_UPLINK = 4, F_HOTSPOT = 8, F_BOARDS = 16, F_SILENT = 32 };
+enum { F_ORDER = 1, F_KICK = 2, F_UPLINK = 4, F_HOTSPOT = 8, F_REPORT = 16, F_SILENT = 32, F_CARD = 64 };
 
 typedef struct {                    // in NVS as it is; the token lies apart (SEGAP_SECRET_SERVER)
     uint8_t version, removed;
@@ -53,8 +60,18 @@ typedef struct {                    // in NVS as it is; the token lies apart (SE
 typedef struct { op_result_t r; uint32_t session; bool change, late; } done_t;
 typedef struct { request_t *r; uint32_t session; } job_t;
 
+typedef struct {                    // for sg_card, done in this order; text and windows belong to it
+    enum { CARD_WRITE, CARD_SENT, CARD_READ, CARD_FORGET, CARD_KEEP_IMAGES } what;
+    char tag[CARD_TAG];
+    char *text;
+    int64_t *windows;               // WRITE: one
+    int n;
+} card_order_t;
+typedef struct { char tag[CARD_TAG], *text; int64_t *windows; int n; } kept_t;      // READ's answer: text NULL = nothing there
+
 static TaskHandle_t task, arms_handle;
 static QueueHandle_t changes, relays, uploads, done;    // job_t, done_t
+static QueueHandle_t card_orders, kept;         // card_order_t, kept_t
 static SemaphoreHandle_t lock;                  // for `shown` and `order`
 static atomic_uint flags;
 static atomic_uint welcomed_no, silent_no;      // the connection that stands (0 = none), the one that went silent
@@ -80,7 +97,11 @@ static bool server_changed;                     // while connected: another serv
 static uint8_t *buf;
 static int64_t next_report = REPORT_MS;         // while there is no connection
 static int watch;                               // segap_alive()
-static bool remote_told;                        // the switch for remote access, as the hello said
+static unsigned told;                           // what the hello said that this device can (PROTO_CAN_...)
+static bool page_trial;                         // somebody tries out settings on the page: the server hears of them at the end
+static bool card_look = true, card_asked;       // reports may lie on the SD card; sg_card is looking
+static bool no_places;                          // the server wants no live positions; in NVS, for reports before the next welcome
+static atomic_bool card_stuck;                  // it can't remove what was sent: ask no more
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -126,6 +147,9 @@ static esp_err_t flash_load(void *arg) {
     size_t n = sizeof server;
     if (nvs_open(NVS_SPACE, NVS_READONLY, &h) != ESP_OK) return ESP_OK;
     if (nvs_get_blob(h, "server", &server, &n) != ESP_OK || n != sizeof server || server.version != SERVER_VERSION) memset(&server, 0, sizeof server);
+    uint32_t no = 0;
+    nvs_get_u32(h, "noplaces", &no);
+    no_places = no;
     nvs_close(h);
     server.host[sizeof server.host - 1] = server.server_name[sizeof server.server_name - 1] = 0;
     server.device_name[sizeof server.device_name - 1] = server.device_id[sizeof server.device_id - 1] = 0;
@@ -139,6 +163,16 @@ static esp_err_t flash_save(void *arg) {
     server.version = SERVER_VERSION;
     e = server.host[0] ? nvs_set_blob(h, "server", &server, sizeof server) : nvs_erase_key(h, "server");
     if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
+static esp_err_t flash_places(void *arg) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NVS_SPACE, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_set_u32(h, "noplaces", no_places);
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e;
@@ -187,9 +221,46 @@ static void ops_task(void *arg) {
     for (;;) if (xQueueReceive(changes, &j, portMAX_DELAY)) work(&j, true);
 }
 
+// Takes text and windows. Too many wait: dropped, telbuf.c has the reports too, and one that comes twice the server knows.
+static bool card_order(int what, char *text, const int64_t *windows, int n) {
+    card_order_t o = { .what = what, .text = text, .windows = n ? malloc(n * sizeof *windows) : NULL, .n = n };
+    card_tag(server.device_id, o.tag);
+    if (o.windows) memcpy(o.windows, windows, n * sizeof *windows);
+    if ((!n || o.windows) && xQueueSend(card_orders, &o, 0) == pdTRUE) return true;
+    free(o.text);
+    free(o.windows);
+    return false;
+}
+
+static void card_task(void *arg) {
+    card_order_t o;
+    for (;;) {
+        if (!xQueueReceive(card_orders, &o, portMAX_DELAY)) continue;
+        kept_t k = { 0 };
+        strcpy(k.tag, o.tag);
+        switch (o.what) {
+        case CARD_WRITE: card_write(o.tag, o.windows[0], o.text); break;
+        case CARD_SENT: if (!card_sent(o.tag, o.windows, o.n)) atomic_store(&card_stuck, true); break;
+        case CARD_FORGET: card_forget(); break;
+        case CARD_KEEP_IMAGES: card_images(); break;
+        case CARD_READ:
+            if ((k.windows = malloc(CARD_WINDOWS * sizeof *k.windows)) && !atomic_load(&card_stuck)) k.text = card_batch(o.tag, k.windows, &k.n);
+            xQueueSend(kept, &k, portMAX_DELAY);
+            wake_agent(0);
+            break;
+        }
+        free(o.text);
+        free(o.windows);
+    }
+}
+
 static void relay_task(void *arg) {             // arg: the queue it serves
     job_t j;
-    for (;;) if (xQueueReceive((QueueHandle_t)arg, &j, portMAX_DELAY)) work(&j, false);
+    for (;;) {
+        if (!xQueueReceive((QueueHandle_t)arg, &j, portMAX_DELAY)) continue;
+        work(&j, false);
+        if (arg == uploads) card_order(CARD_KEEP_IMAGES, NULL, NULL, 0);
+    }
 }
 
 static void arms_task(void *arg) {
@@ -235,8 +306,11 @@ static void on_request(void *arg, request_t *r) {
     } else if (lane == OP_CHANGE) changing++;
 }
 
+// A change of the server's that counts as soon as the server is heard: everything has followed it. The page's is confirmed there.
+static bool confirmable(void) { return segap_cfg_trial_left() && segap_cfg_trial_by() == SEGAP_BY_SERVER && !segap_cfg_steps(); }
+
 static void confirm_config(void *arg) {
-    if (changing || !segap_cfg_trial_left()) return;    // a change under way: its own answer asks again
+    if (changing || !confirmable()) return;     // a change under way: its own answer asks again
     // The change may have taken away the uplink that this connection still uses: one that works must be there. Else
     // run_session() asks again.
     if (!segap_net_current(NULL)) return;
@@ -248,6 +322,14 @@ static void on_welcome(void *arg, const welcome_t *w) {
     arms_heard(now_ms());                       // first: a connection that has just been welcomed isn't the silent one
     atomic_store(&welcomed_no, session_no);
     if (w->time_ms) segap_time_hint(w->time_ms);
+    tel_live_places(w->live_places);
+    if (no_places == w->live_places) {
+        no_places = !w->live_places;
+        segap_flash_run(flash_places, NULL);
+    }
+    segap_usb_server(true, w->answers_logins);
+    card_look = true;
+    atomic_store(&card_stuck, false);
     if (w->name[0] && strcmp(w->name, server.device_name)) {
         strlcpy(server.device_name, w->name, sizeof server.device_name);
         save();
@@ -270,21 +352,28 @@ static void take_answers(bool connected) {
         if (d.change) changing--;
         if (connected && d.session == session_no) answered(&d.r, d.late);
         else free(d.r.text);
-        if (d.change && connected && segap_cfg_trial_left()) session_confirm(&ses);
+        if (d.change && connected && confirmable()) session_confirm(&ses);
     }
 }
 
-// A change made on the board: the server gets it. Its own changes it knows from their answers.
+// A change made on the board: the server gets it. Its own changes it knows from their answers. What the page tries out isn't a change yet;
+// at the end of a trial the server hears of it in any case, because a change of its own may have been refused meanwhile.
 static void tell_config(void) {
     char rev[SEGAP_REV_SIZE];
+    if (segap_cfg_trial_left() && segap_cfg_trial_by() == SEGAP_BY_PAGE_TRIAL) {
+        page_trial = true;
+        return;
+    }
     segap_cfg_rev(rev);
-    if (changing || !ses.welcomed || !rev[0] || !strcmp(rev, ses.known_rev)) return;
+    if (changing || !ses.welcomed || !rev[0] || (!page_trial && !strcmp(rev, ses.known_rev))) return;
     cJSON *cfg = segap_cfg_stored(rev);
     if (!cfg) return;
     cJSON *data = cJSON_CreateObject();
     cJSON_AddStringToObject(data, "rev", rev);
     cJSON_AddItemToObject(data, "config", cfg);
-    if (session_send(&ses, proto_event("config.changed", segap_time_ms(), data))) strlcpy(ses.known_rev, rev, sizeof ses.known_rev);
+    if (!session_send(&ses, proto_event("config.changed", segap_time_ms(), data))) return;
+    strlcpy(ses.known_rev, rev, sizeof ses.known_rev);
+    page_trial = false;
 }
 
 static void tell_hotspot(void) {
@@ -311,6 +400,21 @@ static void tell_switched(void) {
     if (data) session_send(&ses, proto_event("rc32.config.changed", segap_time_ms(), data));
 }
 
+// Boards that wait for a login from the server.
+static void tell_logins(void) {
+    char serial[13], tried[8];
+    while (ses.welcomed && ses.end == END_NONE && ses.welcome.answers_logins && segap_usb_login_wanted(serial, tried)) {
+        segap_usb_board_t *b = ag_big_alloc(sizeof *b);
+        cJSON *data = cJSON_CreateObject();
+        cJSON_AddStringToObject(data, "serial", serial);
+        ag_add_text(data, "linkId", b && segap_usb_board(serial, b) == ESP_OK ? b->link_id : NULL, 64);
+        cJSON_AddStringToObject(data, "tried", tried);
+        free(b);
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "Asked the server for the login of the board %s", serial);
+        session_send(&ses, proto_event("rc32.login.wanted", segap_time_ms(), data));
+    }
+}
+
 static char *report(bool watched) {
     boards_try_pending();
     return tel_message(next_seq(), watched);
@@ -321,11 +425,34 @@ static bool send_kept(void) {
     int n;
     char *t = telbuf_count() ? telbuf_batch(segap_time_ms(), &n) : NULL;
     if (!t) return false;
+    int64_t *windows = ag_big_alloc(n * sizeof *windows);
+    if (windows) telbuf_windows(windows, n);
     if (session_send(&ses, t)) {
         telbuf_sent(n);
+        if (windows) card_order(CARD_SENT, NULL, windows, n);
         segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "Sent %d reports from the time without the server", n);
     }
+    free(windows);
     return true;
+}
+
+// Those on the SD card that telbuf.c doesn't have any more, one message after the other behind the fresh ones: the server takes old
+// reports in any order.
+static void send_card(bool connected) {
+    kept_t k;
+    char tag[CARD_TAG];
+    card_tag(server.device_id, tag);
+    if (card_asked && xQueueReceive(kept, &k, 0)) {
+        card_asked = false;
+        if (k.text) card_look = true;           // perhaps more; else whatever came meanwhile (F_CARD)
+        if (!connected || !ses.welcomed || strcmp(k.tag, tag)) free(k.text);
+        else if (k.text && session_send(&ses, k.text)) {
+            segap_log(ESP_LOG_INFO, SEGAP_LOG_AGENT, "Sent %d reports from the SD card", k.n);
+            if (!card_order(CARD_SENT, NULL, k.windows, k.n)) card_look = false;
+        }
+        free(k.windows);
+    }
+    if (connected && ses.welcomed && card_look && !card_asked && !telbuf_count()) card_look = !(card_asked = card_order(CARD_READ, NULL, NULL, 0));
 }
 
 // Everything that belongs to the server that was; the server that removed the board gets none of it.
@@ -333,6 +460,16 @@ static void let_go(void) {
     arms_forget();
     blob_forget();
     telbuf_clear();
+    card_order(CARD_FORGET, NULL, NULL, 0);
+}
+
+// What this device can at the moment. The server learns it from a hello only, so a change makes a new connection.
+static unsigned abilities(void) {
+    segap_ability_t a = { 0 };
+    segap_ability_get(&a);
+    return (ag_psram_total() >= BLOB_PSRAM ? PROTO_CAN_HOLD_IMAGES : 0) | (release_possible() ? PROTO_CAN_UPGRADE : 0) |
+        (segap_remote_allowed() ? PROTO_CAN_REMOTE : 0) | (a.band5 ? PROTO_CAN_5G : 0) | (a.radio_nets > 1 ? PROTO_CAN_NETS : 0) |
+        (segap_board()->sd.clk >= 0 ? PROTO_CAN_CARD : 0) | (CAN_ROUTES ? PROTO_CAN_ROUTES : 0);
 }
 
 static bool take_orders(void);
@@ -349,7 +486,11 @@ static void run_session(void) {
         }
         if (f & F_UPLINK) session_probe(&ses, now_ms());
         if (f & F_HOTSPOT && ses.welcomed) tell_hotspot();
-        if (f & F_BOARDS) ses.next_tel = 0;
+        if (f & F_REPORT) ses.next_tel = 0;
+        if (f & F_CARD) {
+            card_look = true;
+            atomic_store(&card_stuck, false);
+        }
         if (f & F_SILENT && atomic_load(&silent_no) == session_no) session_lost(&ses);
         uint32_t every = arms_ping_ms();        // the server itself pings only every 30 s
         if (every && ses.welcomed && now_ms() >= next_ping) {
@@ -359,16 +500,18 @@ static void run_session(void) {
         take_answers(true);
         if (now_ms() >= next_look) {
             next_look = now_ms() + 1000;
-            if (segap_remote_allowed() != remote_told && !changing) {       // the server learns it from a hello only
+            if (abilities() != told && !changing) {
                 session_close(&ses, 1000);
                 ses.end = END_SOON;
-                strcpy(ses.end_text, "remote access for tests was switched: signing in again");
+                strcpy(ses.end_text, "what this device can has changed: signing in again");
                 return;
             }
             tell_config();
             tell_confirms();
             tell_switched();
-            if (!changing && ses.welcomed && !ses.confirm && segap_cfg_trial_left()) session_confirm(&ses);
+            tell_logins();
+            send_card(true);
+            if (!changing && ses.welcomed && !ses.confirm && confirmable()) session_confirm(&ses);
         }
         // The kept ones first: the server goes by the order
         if (!(ses.welcomed && send_kept()) && session_tel_due(&ses, now_ms())) session_send(&ses, report(ses.watched));
@@ -437,9 +580,8 @@ static session_end_t connect_once(esp_ip4_addr_t ip, char *text, int64_t *lasted
     }
     session_io_t io = { send_bytes, esp_random, on_welcome, on_request, confirm_config, NULL };
     segap_cfg_rev(rev);
-    remote_told = segap_remote_allowed();
-    char *hello = proto_hello(segap_ident(), segap_board()->model, rev, segap_time_ms(),
-        (ag_psram_total() >= BLOB_PSRAM ? PROTO_CAN_HOLD_IMAGES : 0) | (release_possible() ? PROTO_CAN_UPGRADE : 0) | (remote_told ? PROTO_CAN_REMOTE : 0));
+    told = abilities();
+    char *hello = proto_hello(segap_ident(), segap_board()->model, rev, segap_time_ms(), told);
     session_no++;
     if (session_begin(&ses, &io, hello, rev, now_ms()) && session_input(&ses, left, left_n, now_ms())) run_session();
     free(hello);
@@ -448,6 +590,7 @@ static session_end_t connect_once(esp_ip4_addr_t ip, char *text, int64_t *lasted
         next_report = now_ms() + REPORT_MS;
         *lasted = now_ms() - since_ms;
         segap_emit(SEGAP_EVENT_SERVER_DISCONNECTED, server.host, 0, false);
+        segap_usb_server(false, false);
         if (now_ms() < ses.watch_until) segap_usb_watch(0);
     }
     end = ses.end;
@@ -700,7 +843,12 @@ static int64_t report_offline(void) {
     if (now_ms() >= next_report) {
         next_report = now_ms() + REPORT_MS;
         int64_t time = segap_time_ms();
-        if (time > 0) telbuf_add(report(false), time);
+        char *t = time > 0 ? report(false) : NULL;
+        if (t && card_keeps_reports()) {
+            int64_t window = time / TELBUF_WINDOW_MS;
+            card_order(CARD_WRITE, strdup(t), &window, 1);
+        }
+        if (t) telbuf_add(t, time);
     }
     return next_report - now_ms();
 }
@@ -711,6 +859,7 @@ static bool pause_ms(uint32_t ms) {
     for (;;) {
         segap_alive(watch);
         take_answers(false);
+        send_card(false);
         uint32_t f = atomic_exchange(&flags, 0);
         if (f & F_ORDER && take_orders()) return true;
         if (f & (F_KICK | F_UPLINK)) return true;
@@ -728,6 +877,7 @@ static void agent_task(void *arg) {
     int failures = 0;
     watch = segap_watch_add("sg_agent", SEGAP_WATCH_S);
     segap_flash_run(flash_load, NULL);
+    tel_live_places(!no_places);
     release_begin();
     for (;;) {
         esp_ip4_addr_t ip;
@@ -777,7 +927,8 @@ static void on_event(const segap_event_info_t *e, void *arg) {
     case SEGAP_EVENT_ONLINE: case SEGAP_EVENT_TAILNET_UP: wake_agent(F_KICK); break;
     case SEGAP_EVENT_UPLINK_CHANGED: wake_agent(F_UPLINK); break;
     case SEGAP_EVENT_HOTSPOT: wake_agent(F_HOTSPOT); break;
-    case SEGAP_EVENT_BOARD_ATTACHED: case SEGAP_EVENT_BOARD_DETACHED: wake_agent(F_BOARDS); break;
+    case SEGAP_EVENT_BOARD_ATTACHED: case SEGAP_EVENT_BOARD_DETACHED: case SEGAP_EVENT_PORT: case SEGAP_EVENT_LOCATION: wake_agent(F_REPORT); break;
+    case SEGAP_EVENT_STORAGE: wake_agent(F_REPORT | F_CARD); break;
     default: break;
     }
 }
@@ -790,19 +941,22 @@ esp_err_t segap_agent_start(void) {
     relays = xQueueCreate(8, sizeof(job_t));
     uploads = xQueueCreate(2, sizeof(job_t));
     done = xQueueCreate(24, sizeof(done_t));
+    card_orders = xQueueCreate(8, sizeof(card_order_t));
+    kept = xQueueCreate(1, sizeof(kept_t));
     buf = ag_big_alloc(BUF);
-    if (!lock || !changes || !relays || !uploads || !done || !buf) return ESP_ERR_NO_MEM;
+    if (!lock || !changes || !relays || !uploads || !done || !card_orders || !kept || !buf) return ESP_ERR_NO_MEM;
     if (xTaskCreateWithCaps(agent_task, "sg_agent", 12288, NULL, 5, &task, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(ops_task, "sg_ops", 8192, NULL, 4, NULL, FLASH_STACK) != pdPASS ||
         xTaskCreateWithCaps(relay_task, "sg_relay", 12288, relays, 4, NULL, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(relay_task, "sg_relay2", 12288, relays, 4, NULL, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(relay_task, "sg_upload", 8192, uploads, 4, NULL, PSRAM_STACK) != pdPASS ||
+        xTaskCreateWithCaps(card_task, "sg_card", 8192, NULL, 3, NULL, PSRAM_STACK) != pdPASS ||
         xTaskCreateWithCaps(arms_task, "sg_arms", 8192, NULL, 5, &arms_handle, PSRAM_STACK) != pdPASS) return ESP_ERR_NO_MEM;
     return segap_listen(on_event, NULL);
 }
 
 esp_err_t segap_agent_enroll(const char *address, const char *code, segap_why_t *why) {
-    if (!task) return segap_fail(why, ESP_ERR_INVALID_STATE, "The board is still starting");
+    if (!task) return segap_fail(why, ESP_ERR_INVALID_STATE, "The device is still starting");
     enroll_target_t *t = ag_big_alloc(sizeof *t);
     if (!t) return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
     esp_err_t e = enroll_parse(address, code, t, why);

@@ -26,7 +26,7 @@ void app_main(void) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         segap_why_t why;
-        segap_usb_board_t b[SEGAP_USB_BOARDS];
+        static segap_usb_board_t b[SEGAP_USB_BOARDS];
         size_t n = segap_usb_boards(b, SEGAP_USB_BOARDS);
         printf("USB: %u boards%s%s\n", (unsigned)n, segap_usb_problem(&why) ? ", " : "", segap_usb_problem(&why) ? why.text : "");
         for (size_t i = 0; i < n; i++) show(&b[i]);

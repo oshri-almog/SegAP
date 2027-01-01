@@ -1,6 +1,10 @@
-// The board's Tailscale node. The task sg_ts owns the library (MicroLink): it alone starts, stops and frees it; its stack is
+// The device's Tailscale node. The task sg_ts owns the library (MicroLink): it alone starts, stops and frees it; its stack is
 // internal, because the library's start and stop read and write NVS. Other tasks see a copy of the state, and may use
 // the library's handle only under `lib_lock`, for calls that don't wait.
+//
+// Networks and HaLow boards that are shared with the tailnet are its routes. The library takes them when it starts, so other routes are
+// a restart: only when they really differ, at most once a minute, and as the step TAILNET of the change that made them (segap/config.h).
+// What of a block isn't shared is dropped by segap_net.
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_heap_caps.h"
@@ -34,7 +38,7 @@ static int watch;                           // segap_busy() before what the libr
 #define LIB_S 400                           // STOP_TRIES * 30 s, then a start
 static segap_ts_status_t shown;
 static atomic_bool uplink_moved;
-static atomic_llong wanted_ms;              // ts_facts_t.wanted_ms
+static atomic_bool plan_waits = true;       // there is a new plan
 
 // ---- sg_ts only
 static microlink_t *ml;                     // written under lib_lock
@@ -47,6 +51,17 @@ static uint32_t used_ip;
 static int64_t not_before_ms, moved_ms, relay_ms, refused_ms;
 static segap_ts_state_t halted;             // REFUSED or FAILED while the library is off
 static char error_text[120];
+
+#define SHARES (SEGAP_SEGS + SEGAP_LINKS)
+#define BACK_MS 60000                       // a change waits that long for the node after a restart for its routes
+static ts_net_t plan_net[SHARES], plan_block;       // what the plan shares
+static int plan_n;
+static bool plan_fresh;                     // not followed yet: it may also take routes away
+static uint32_t step;                       // the plan whose step TAILNET waits for us
+static bool step_open;
+static ts_routes_t routes, lib_routes;      // as they should be; as the library was started with
+static char routes_error[120];              // some found no room
+static int64_t routes_ms, back_ms;          // the last restart for routes; until then it may take to be back, 0 = it is
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -107,10 +122,13 @@ static void lib_stop(void) {
 
 static bool lib_start(void) {
     const segap_ident_t *id = segap_ident();
+    char offer[TS_ROUTES * 21] = "";
+    if (routes.n) ts_routes_text(&routes, offer, sizeof offer);
     microlink_config_t c = {
         .auth_key = key, .device_name = hostname, .app_name = "SegAP", .app_version = id->version,
         .enable_derp = true, .enable_stun = true, .enable_disco = true, .max_peers = CONFIG_ML_MAX_PEERS,
         .priority_peer_ip = lwip_ntohl(server.addr), .derp_home_region = home_relay,
+        .advertise_routes = offer,
     };
     microlink_t *m = microlink_init(&c);
     esp_err_t e = m ? ESP_OK : ESP_ERR_NO_MEM;
@@ -129,6 +147,7 @@ static bool lib_start(void) {
     xSemaphoreTake(lib_lock, portMAX_DELAY);
     ml = m;
     xSemaphoreGive(lib_lock);
+    lib_routes = routes;
     halted = SEGAP_TS_OFF;
     error_text[0] = 0;
     used_ip = 0;
@@ -140,12 +159,76 @@ static bool lib_start(void) {
 static void refused(void) {
     const char *why = microlink_get_register_error(ml);
     if (why[0] && !strstr(why, "tskey")) snprintf(error_text, sizeof error_text, "Tailscale refused the login: %.80s", why);
-    else strlcpy(error_text, "This board is no longer in the tailnet: enroll it again", sizeof error_text);
+    else strlcpy(error_text, "This device is no longer in the tailnet: enroll it again", sizeof error_text);
     segap_log(ESP_LOG_WARN, SEGAP_LOG_TS, "%s", error_text);
     lib_stop();
     mbedtls_platform_zeroize(key, sizeof key);  // it works once at most
     halted = SEGAP_TS_REFUSED;
     not_before_ms = now_ms() + RETRY_REFUSED;
+}
+
+// ---------------------------------------------------------------- routes
+
+static void plan_look(void) {
+    if (!atomic_exchange(&plan_waits, false) && (step_open || !(segap_cfg_steps() & SEGAP_STEP_TAILNET))) return;    // the event can get lost, the step can't
+    segap_plan_t *p = segap_plan_get();
+    if (!p) {                       // no memory, or no plan yet: again in the next round
+        atomic_store(&plan_waits, true);
+        return;
+    }
+    plan_n = 0;
+    for (int i = 0; i < p->n_seg; i++) {
+        const segap_plan_seg_t *s = &p->seg[i];
+        if (p->net[s->net].share) plan_net[plan_n++] = (ts_net_t){ lwip_ntohl(s->ip.addr), lwip_ntohl(s->mask.addr) };
+    }
+    for (int i = 0; i < p->n_link; i++) {       // the address of a board that is the router itself is known to segap_net only
+        const segap_plan_link_t *l = &p->link[i];
+        if (l->enabled && l->share && !l->router) plan_net[plan_n++] = (ts_net_t){ lwip_ntohl(l->peer.addr), UINT32_MAX };
+    }
+    plan_block = (ts_net_t){ lwip_ntohl(p->block.addr), lwip_ntohl(p->block_mask.addr) };
+    step = p->number;
+    step_open = plan_fresh = true;
+    segap_plan_free(p);
+}
+
+// The plan's networks count even while they don't run: a HaLow board that restarts must not restart Tailscale twice. For the same
+// reason routes go away only with a new plan.
+static void routes_look(void) {
+    plan_look();
+    bool following = segap_cfg_steps() & SEGAP_STEP_NET;    // segap_net still has the plan before
+    if (following && ml) return;
+    ts_net_t all[2 * SHARES], left = { 0 };
+    int n = 0;
+#ifdef CONFIG_ML_SUBNET_ROUTER
+    if (segap_safe_mode() == SEGAP_SAFE_NO) {
+        segap_cidr_t now[SHARES];
+        memcpy(all, plan_net, plan_n * sizeof *all);
+        n = plan_n;
+        size_t running = segap_net_shared(now, SHARES);
+        for (size_t i = 0; i < running; i++) all[n++] = (ts_net_t){ lwip_ntohl(now[i].ip.addr), lwip_ntohl(now[i].mask.addr) };
+    }
+#endif
+    ts_routes_t want;
+    int over = ts_routes_make(all, n, plan_block, &want, &left);
+    bool other = plan_fresh ? !ts_routes_same(&routes, &want) : !ts_routes_cover(&routes, &want);
+    if (!following) plan_fresh = false;
+    if (!other && !over == !routes_error[0]) return;
+    if (other) routes = want;
+    routes_error[0] = 0;
+    if (!over) return;
+    char first[19];
+    ts_net_text(left, first);
+    snprintf(routes_error, sizeof routes_error, "Only %d networks and boards can be shared with the tailnet, %d too many (%s ...): share fewer", TS_ROUTES, over, first);
+    segap_log(ESP_LOG_WARN, SEGAP_LOG_TS, "%s", routes_error);
+}
+
+// Closes the step once the node is back with the new routes, or when it takes too long: the change doesn't wait for a node that can't
+// connect for other reasons.
+static void step_look(const ts_facts_t *f) {
+    if (back_ms && (f->lib == TS_LIB_UP || f->now_ms >= back_ms || !f->login)) back_ms = 0;
+    if (!step_open || plan_fresh || f->routes_new || back_ms) return;
+    step_open = false;
+    segap_cfg_step_done(SEGAP_STEP_TAILNET, step);
 }
 
 // ---------------------------------------------------------------- facts and state
@@ -177,15 +260,14 @@ static ts_facts_t facts(void) {
     int64_t now = now_ms();
     if (atomic_exchange(&uplink_moved, false)) moved_ms = now;      // each further change starts the wait again
     ts_facts_t f = { .login = have_login, .online = segap_net_current(NULL), .clock = segap_time_ms() > 0, .lib = lib_state(),
-        .now_ms = now, .not_before_ms = not_before_ms, .moved_ms = moved_ms, .relay_ms = relay_ms };
+        .now_ms = now, .not_before_ms = not_before_ms, .moved_ms = moved_ms, .relay_ms = relay_ms, .routes_ms = routes_ms };
     if (!ml) return f;
+    f.routes_new = !key[0] && !ts_routes_same(&routes, &lib_routes);     // a first login isn't cut short: its key works once
     f.ip = microlink_get_vpn_ip(ml);
     if (!used_ip) used_ip = f.ip;
     f.used_ip = used_ip;
-    if (server.addr && ml_wg_mgr_peer_is_up(ml, lwip_ntohl(server.addr))) atomic_store(&wanted_ms, 0);
-    f.wanted_ms = atomic_load(&wanted_ms);
     f.relay = microlink_get_derp_home(ml, NULL);
-    if (f.wanted_ms) peer_relay(lwip_ntohl(server.addr), &f.server_relay);
+    if (server.addr && f.lib == TS_LIB_UP) peer_relay(lwip_ntohl(server.addr), &f.server_relay);
     return f;
 }
 
@@ -205,6 +287,11 @@ static void show(const ts_facts_t *f) {
         strlcpy(s.node_id, microlink_get_stable_id(ml), sizeof s.node_id);
         microlink_get_derp_home(ml, s.relay);
         s.peers = microlink_get_peer_count(ml);
+        for (; s.n_routes < ml->route_count && s.n_routes < TS_ROUTES; s.n_routes++) ml_routes_format(&ml->routes[s.n_routes], s.routes[s.n_routes], sizeof s.routes[0]);
+        if (s.state == SEGAP_TS_UP) {
+            strlcpy(s.error, routes_error, sizeof s.error);
+            if (lib_routes.n && !s.n_routes) strlcpy(s.error, "Networks can't be shared with the tailnet: its address translation didn't start. Restart SegAP", sizeof s.error);
+        }
     }
     xSemaphoreTake(lock, portMAX_DELAY);
     shown = s;
@@ -233,7 +320,6 @@ static void leave(void) {
     halted = SEGAP_TS_OFF;
     error_text[0] = 0;
     not_before_ms = moved_ms = relay_ms = 0;
-    atomic_store(&wanted_ms, 0);
 }
 
 static void take_orders(void) {
@@ -267,9 +353,18 @@ static void act(ts_do_t what, const ts_facts_t *f) {
     case TS_DO_STOP: lib_stop(); return;
     case TS_DO_REFUSED: refused(); return;
     case TS_DO_RESTART:
-        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "The board has a new Tailscale address, starting Tailscale again");
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "This device has a new Tailscale address. Starting Tailscale again");
         lib_stop();
         return;                     // the next round starts it
+    case TS_DO_ROUTES: {
+        char text[TS_ROUTES * 21];
+        ts_routes_text(&routes, text, sizeof text);
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "Shared with the tailnet from now on: %s. Starting Tailscale again", text);
+        routes_ms = f->now_ms;
+        lib_stop();
+        back_ms = now_ms() + BACK_MS;
+        return;
+    }
     case TS_DO_REBIND: {
         moved_ms = 0;
         esp_err_t e = microlink_rebind(ml);
@@ -277,42 +372,49 @@ static void act(ts_do_t what, const ts_facts_t *f) {
         return;
     }
     case TS_DO_MOVE_RELAY:
-        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "No connection to the management server through our relay (%u), using its relay (%u)", f->relay, f->server_relay);
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "The management server uses another relay (%u) than we do (%u): using that one. Starting Tailscale again", f->server_relay, f->relay);
         relay_ms = f->now_ms;
         home_relay = f->server_relay;
-        atomic_store(&wanted_ms, 0);
         save();
         lib_stop();
         return;
     }
 }
 
+static ts_do_t ts_round(void) {
+    segap_busy(watch, LIB_S);
+    take_orders();
+    if (atomic_exchange(&restart_waits, false) && ml) {
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "Starting Tailscale again");
+        lib_stop();                         // started again below, or when the uplink and the clock are there
+    }
+    routes_look();
+    ts_facts_t f = facts();
+    show(&f);
+    ts_do_t what = ts_next(&f);
+    act(what, &f);
+    if (what != TS_DO_NOTHING) {
+        f = facts();
+        show(&f);
+    }
+    step_look(&f);
+    segap_alive(watch);
+    return what;
+}
+
 static void ts_task(void *arg) {
     load();
     watch = segap_watch_add("sg_ts", SEGAP_WATCH_S);
     for (;;) {
-        segap_busy(watch, LIB_S);
-        take_orders();
-        if (atomic_exchange(&restart_waits, false) && ml) {
-            segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "Starting Tailscale again");
-            lib_stop();                         // started again below, or when the uplink and the clock are there
-        }
-        ts_facts_t f = facts();
-        show(&f);
-        ts_do_t what = ts_next(&f);
-        act(what, &f);
-        if (what != TS_DO_NOTHING) {
-            f = facts();
-            show(&f);
-        }
-        segap_alive(watch);
+        ts_do_t what = ts_round();
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(what == TS_DO_NOTHING ? 1000 : 50));
     }
 }
 
 static void on_event(const segap_event_info_t *e, void *arg) {
     if (e->id == SEGAP_EVENT_UPLINK_CHANGED) atomic_store(&uplink_moved, true);
-    if (e->id == SEGAP_EVENT_UPLINK_CHANGED || e->id == SEGAP_EVENT_ONLINE) xTaskNotifyGive(task);
+    if (e->id == SEGAP_EVENT_CONFIG) atomic_store(&plan_waits, true);
+    if (e->id == SEGAP_EVENT_UPLINK_CHANGED || e->id == SEGAP_EVENT_ONLINE || e->id == SEGAP_EVENT_CONFIG || e->id == SEGAP_EVENT_BOARD_ATTACHED) xTaskNotifyGive(task);
 }
 
 // ---------------------------------------------------------------- the contract
@@ -321,6 +423,7 @@ esp_err_t segap_ts_start(void) {
     lock = xSemaphoreCreateMutex();
     lib_lock = xSemaphoreCreateMutex();
     if (!lock || !lib_lock || xTaskCreateWithCaps(ts_task, "sg_ts", 8192, NULL, 5, &task, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) != pdPASS) return ESP_ERR_NO_MEM;
+    segap_cfg_follower(SEGAP_STEP_TAILNET);
     return segap_listen(on_event, NULL);
 }
 
@@ -366,6 +469,17 @@ void segap_ts_status(segap_ts_status_t *out) {
     xSemaphoreGive(lock);
 }
 
+void segap_ts_server_text(char *out, size_t size) {
+    strlcpy(out, "Tailscale is off", size);
+    if (!lib_lock) return;
+    xSemaphoreTake(lib_lock, portMAX_DELAY);
+    if (ml) {
+        if (server.addr) microlink_peer_text(ml, lwip_ntohl(server.addr), out, size);
+        else strlcpy(out, "no server", size);
+    }
+    xSemaphoreGive(lib_lock);
+}
+
 esp_err_t segap_ts_resolve(const char *name, esp_ip4_addr_t *out) {
     out->addr = 0;
     if (!lib_lock) return ESP_ERR_INVALID_STATE;
@@ -393,8 +507,6 @@ esp_err_t segap_ts_warm(esp_ip4_addr_t peer, uint32_t timeout_ms) {
         }
         xSemaphoreGive(lib_lock);
         if (up) return ESP_OK;
-        long long never = 0;        // since when it is missing: sg_ts may choose another relay
-        if (s.state == SEGAP_TS_UP) atomic_compare_exchange_strong(&wanted_ms, &never, now_ms());
         if (now_ms() >= end) return ESP_ERR_TIMEOUT;
         vTaskDelay(pdMS_TO_TICKS(100));
     }

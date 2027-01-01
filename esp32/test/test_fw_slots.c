@@ -68,6 +68,7 @@ uint8_t esp_ota_get_app_partition_count(void) { return 2; }
 static esp_err_t image_validate(const esp_partition_t *p, int mode) { (void)mode; return image[p == &app[1]] ? ESP_OK : ESP_FAIL; }
 static const esp_partition_t *find_default_boot_partition(void) { return &app[0]; }
 const esp_partition_t *esp_ota_get_running_partition(void) { return &app[running]; }
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *from) { (void)from; return &app[!running]; }
 static int bootloader_common_read_otadata(const esp_partition_pos_t *at, void *two) {
     (void)at;
     for (int i = 0; i < 2; i++) memcpy((uint8_t *)two + 32 * i, otaflash + FLASH_SECTOR_SIZE * i, 32);
@@ -169,6 +170,31 @@ int main(void) {
             boot();
             assert(version() == 1);
         }
+    }
+    // back and forth between two proven ones as often as somebody likes; one on trial that is left is not run again
+    fresh();
+    update(2); boot(); prove(); boot();
+    for (int i = 0; i < 6; i++) {
+        assert(version() == (i % 2 ? 1 : 2) && !trial && esp_ota_check_rollback_is_possible());
+        assert(fw_slots_back() == ESP_OK);
+        boot();
+        assert(version() == (i % 2 ? 2 : 1) && !trial);
+        boot();
+        assert(version() == (i % 2 ? 2 : 1) && !trial);
+    }
+    update(3); boot();
+    assert(trial && fw_slots_back() == ESP_OK);
+    boot();
+    assert(version() != 3 && !trial && !esp_ota_check_rollback_is_possible());
+    for (int cut = 0; cut < 6; cut++) {         // the power goes meanwhile: one of the two starts
+        fresh();
+        update(2); boot(); prove(); boot();
+        writes_left = cut;
+        fw_slots_back();
+        boot();
+        assert(version() == 1 || version() == 2);
+        boot();
+        assert(version() == 1 || version() == 2);
     }
     puts("fw_slots: ok");
 }

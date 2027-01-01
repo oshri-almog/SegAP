@@ -20,8 +20,8 @@ export function AddressPlanLine({ deviceId, config, editor = false }: { deviceId
   const on = !!view?.settings.enabled;
   if (!on && !fromConfig) return null;
   const block = fromConfig ?? dev?.block ?? null;
-  const issues = (dev?.networks ?? []).flatMap((n) => n.issues);
-  const bad = (dev?.networks ?? []).filter((n) => n.issues.length).length;
+  const issues = [...(dev?.networks ?? []).flatMap((n) => n.issues), ...(dev?.issues ?? [])];
+  const bad = (dev?.networks ?? []).filter((n) => n.issues.length).length + (dev?.issues?.length ?? 0);
   const next = editor && config && fromConfig ? nextFreeSubnet(config, fromConfig) : null;
   return (
     <Stack gap={2}>

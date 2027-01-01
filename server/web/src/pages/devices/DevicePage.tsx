@@ -1,6 +1,6 @@
 import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconChartLine, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
+import { IconChartLine, IconDeviceSdCard, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
 import type { DeviceRemoval, DeviceSummary, JobSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
@@ -16,11 +16,12 @@ import { DeviceTypeBadge, deviceNoun, isRouter } from "../../components/deviceTy
 import { DeviceConfigTab } from "./DeviceConfigTab";
 import { DeviceDiagnostics } from "./DeviceDiagnostics";
 import { DeviceOverview } from "./DeviceOverview";
+import { DeviceStorage } from "./DeviceStorage";
 
 // Charts (recharts) load only when the Statistics tab opens.
 const DeviceStats = lazy(() => import("./DeviceStats").then((m) => ({ default: m.DeviceStats })));
 
-const TABS = ["overview", "config", "stats", "diagnostics"] as const;
+const TABS = ["overview", "config", "card", "stats", "diagnostics"] as const;
 type Tab = (typeof TABS)[number];
 
 function EditDeviceModal({ device, opened, onClose }: { device: DeviceSummary; opened: boolean; onClose: () => void }) {
@@ -105,6 +106,7 @@ function StillKnown({ r }: { r: DeviceRemoval }) {
         <Text size="sm">Also those of {names(others)}, which aren't paired with this server: set a new password on each unit's own page.</Text>
       )}
       {r.networks.length > 0 && <Text size="sm">The passwords of these Wi-Fi networks are in its settings: {r.networks.join(", ")}.</Text>}
+      {!!r.halowLinks?.length && <Text size="sm">Also those of the HaLow networks of {r.halowLinks.join(", ")}.</Text>}
     </Stack>
   );
 }
@@ -133,7 +135,7 @@ export function DevicePage() {
       ].join("");
       notifySuccess(`The device was removed. It must be enrolled again to reconnect.${tail}`);
       navigate("/devices");
-      if (r.logins.length || r.networks.length) {
+      if (r.logins.length || r.networks.length || r.halowLinks?.length) {
         modals.open({ title: `What ${detail.data?.device.name ?? "the device"} still knows`, children: <StillKnown r={r} /> });
       }
     },
@@ -213,6 +215,11 @@ export function DevicePage() {
                 <Tabs.Tab value="config" leftSection={<IconSettings size={16} />}>
                   Configuration
                 </Tabs.Tab>
+                {dev.board?.storage && (
+                  <Tabs.Tab value="card" leftSection={<IconDeviceSdCard size={16} />}>
+                    Card
+                  </Tabs.Tab>
+                )}
                 <Tabs.Tab value="stats" leftSection={<IconChartLine size={16} />}>
                   Statistics
                 </Tabs.Tab>
@@ -225,6 +232,9 @@ export function DevicePage() {
               </Tabs.Panel>
               <Tabs.Panel value="config">
                 <DeviceConfigTab device={dev} />
+              </Tabs.Panel>
+              <Tabs.Panel value="card">
+                <DeviceStorage device={dev} telemetry={d.telemetry} />
               </Tabs.Panel>
               <Tabs.Panel value="stats">
                 <Suspense fallback={<Loading label="Loading charts…" />}>

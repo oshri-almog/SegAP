@@ -12,6 +12,8 @@ typedef struct {
     char name[81];
     int64_t time_ms;            // 0 = not told
     int interval_s, watch_interval_s;
+    bool live_places;           // the server wants live positions (a set one it gets in any case)
+    bool answers_logins;        // it has the feature "login.ask"
 } welcome_t;
 bool proto_welcome(const cJSON *m, welcome_t *out);
 
@@ -28,7 +30,8 @@ void request_free(request_t *r);
 
 // Each returns a text to send, checked for UTF-8; free() it. NULL: no memory.
 // can: capabilities that depend on the board and its firmware.
-enum { PROTO_CAN_HOLD_IMAGES = 1, PROTO_CAN_UPGRADE = 2, PROTO_CAN_REMOTE = 4 };     // REMOTE: the switch "Remote access for tests" is on
+// REMOTE: the switch "Remote access for tests" is on. NETS: several networks on the own radio. ROUTES: subnets for the tailnet.
+enum { PROTO_CAN_HOLD_IMAGES = 1, PROTO_CAN_UPGRADE = 2, PROTO_CAN_REMOTE = 4, PROTO_CAN_5G = 8, PROTO_CAN_NETS = 16, PROTO_CAN_ROUTES = 32, PROTO_CAN_CARD = 64 };
 char *proto_hello(const segap_ident_t *id, const char *model, const char *rev, int64_t time_ms, unsigned can);
 char *proto_result(const char *id, cJSON *data);                // takes data; NULL = {}
 char *proto_error(const char *id, const char *code, const char *message, cJSON *details);   // takes details
@@ -38,6 +41,9 @@ char *proto_print(cJSON *o);                                    // takes o
 // The board's state as `tel` has it (without t and seq): the answer to status.get.
 cJSON *tel_body(bool watched);
 char *tel_message(uint32_t seq, bool watched);
+// welcome.telemetry.location: false = no live position in the reports, this device's or a board's.
+void tel_live_places(bool wanted);
+cJSON *tel_gps(void);           // the receiver's state: also the answer to gps.look
 const char *ag_hotspot_word(segap_ap_state_t s);
 
 // How long to wait after the n-th failure in a row (0 = the first): 2 s, doubling, at most 300 s, 20 % more or less.

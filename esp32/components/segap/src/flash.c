@@ -72,7 +72,7 @@ esp_err_t segap_flash_run(esp_err_t (*fn)(void *arg), void *arg) {
 static esp_err_t nvs_begin(void) {
     esp_err_t e = nvs_flash_init();
     if (e != ESP_ERR_NVS_NO_FREE_PAGES && e != ESP_ERR_NVS_NEW_VERSION_FOUND) return e;
-    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the storage for keys can't be read (%s): it is cleared, the board must be enrolled again", esp_err_to_name(e));
+    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the storage for keys can't be read (%s): it is cleared, the device must be enrolled again", esp_err_to_name(e));
     e = nvs_flash_erase();
     return e == ESP_OK ? nvs_flash_init() : e;
 }
@@ -197,6 +197,6 @@ void core_reset_done(void) {
     core_log_forget();
     segap_crash_erase();
     esp_err_t e = segap_flash_run(wipe_all, NULL);
-    if (e == ESP_OK) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "reset to a new board");
+    if (e == ESP_OK) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "reset to a new device");
     else segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the reset was not complete (%s): %s", esp_err_to_name(e), again ? "what is left stays" : "tried again at the next start");
 }

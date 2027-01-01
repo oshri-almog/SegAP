@@ -40,18 +40,95 @@ bool board_serial(const char *t, char out[13]) {
     return n == 12;
 }
 
+static int num(const cJSON *o, const char *key) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    return cJSON_IsNumber(v) ? v->valueint : 0;
+}
+
+static const cJSON *obj(const cJSON *o, const char *key) { return cJSON_GetObjectItemCaseSensitive(o, key); }
+
+static bool lists(const cJSON *o, const char *key, const char *word) {
+    const cJSON *x;
+    cJSON_ArrayForEach(x, obj(o, key)) if (cJSON_IsString(x) && !strcmp(x->valuestring, word)) return true;
+    return false;
+}
+
+bool board_mac(const char *t, uint8_t out[6]) {
+    char s[13];
+    memset(out, 0, 6);
+    if (!board_serial(t, s)) return false;
+    for (int i = 0; i < 6; i++) { char x[3] = { s[2 * i], s[2 * i + 1], 0 }; out[i] = (uint8_t)strtoul(x, NULL, 16); }
+    return true;
+}
+
+static void read_caps(const cJSON *sys, board_status_t *o) {
+    const cJSON *c = obj(sys, "caps");
+    o->can_wan = lists(c, "usb_modes", "wan");
+    o->can_confirm = flag(obj(c, "mgmt"), "confirm", false);
+    o->can_wifi = flag(c, "wifi", false);
+    o->can_eth = flag(c, "eth", false);
+    o->can_client = lists(c, "halow_modes", "sta");
+    o->can_ap = lists(c, "halow_modes", "ap");
+    o->can_mesh = lists(c, "halow_modes", "mesh_gw");
+    o->can_isolate = flag(c, "lan_isolate", false);
+    o->can_block = flag(c, "wifi_blocked", false);
+    o->can_position = flag(c, "gps_set", false);
+}
+
+static void read_radios(const cJSON *j, board_status_t *o) {
+    const cJSON *w = obj(j, "wifi"), *h = obj(j, "halow");
+    copy(o->wifi, sizeof o->wifi, str(w, "mode"));
+    o->wifi_up = str(w, "ap_mac")[0] != 0;
+    o->wifi_channel = (uint8_t)num(w, "ap_channel");
+    o->wifi_clients = (uint8_t)cJSON_GetArraySize(obj(w, "clients"));
+    copy(o->halow, sizeof o->halow, str(h, "mode"));
+    bool up = !strcmp(o->halow, "sta") || !strcmp(o->halow, "mesh_point");      // an uplink: it has to be connected
+    o->halow_up = flag(h, "started", false) && (!up || flag(h, "connected", false));
+    copy(o->region, sizeof o->region, str(h, "region"));
+    o->halow_channel = (uint8_t)num(h, "channel");
+    o->halow_bw = (uint8_t)num(h, "bw");
+    o->halow_clients = (uint8_t)(cJSON_GetArraySize(obj(h, "clients")) + cJSON_GetArraySize(obj(h, "peers")));
+    o->halow_khz = num(h, "freq_khz") > 0 ? (uint32_t)num(h, "freq_khz") : 0;
+    o->halow_rssi = (int8_t)num(h, "rssi");
+    board_mac(str(h, "bssid"), o->halow_bssid);
+}
+
+static void add_own(board_status_t *o, const char *text) {
+    const uint32_t ip = board_ip4(text);
+    for (int i = 0; ip && i < 6 && o->own[i] != ip; i++) if (!o->own[i]) { o->own[i] = ip; return; }
+}
+
+static void read_own(const cJSON *j, board_status_t *o) {
+    const cJSON *x;
+    add_own(o, str(obj(j, "usb"), "ip"));
+    add_own(o, str(obj(j, "halow"), "ip"));
+    add_own(o, str(obj(j, "wifi"), "ap_ip"));
+    add_own(o, str(obj(j, "wifi"), "sta_ip"));
+    add_own(o, str(obj(j, "eth"), "ip"));
+    cJSON_ArrayForEach(x, obj(j, "lans")) add_own(o, str(x, "ip"));
+    cJSON_ArrayForEach(x, obj(j, "uplinks")) add_own(o, str(x, "ip"));
+}
+
 bool board_status_read(const cJSON *j, board_status_t *o) {
     memset(o, 0, sizeof *o);
-    const cJSON *sys = cJSON_GetObjectItemCaseSensitive(j, "sys"), *usb = cJSON_GetObjectItemCaseSensitive(j, "usb");
+    const cJSON *sys = obj(j, "sys"), *usb = obj(j, "usb"), *wait = obj(sys, "config_pending");
     if (!cJSON_IsObject(sys) || !cJSON_IsObject(usb) || !str(sys, "fw")[0]) return false;
     copy(o->fw, sizeof o->fw, str(sys, "fw"));
     copy(o->hostname, sizeof o->hostname, str(sys, "hostname"));
+    copy(o->kind, sizeof o->kind, str(sys, "board"));
+    copy(o->rev, sizeof o->rev, str(sys, "rev"));
+    copy(o->wait_rev, sizeof o->wait_rev, str(wait, "rev"));
+    copy(o->wait_prev, sizeof o->wait_prev, str(wait, "prev_rev"));
     const char *m = str(usb, "mode");
     if (!m[0] || !strcmp(m, "off") || !strcmp(m, "lan") || !strcmp(m, "wan")) copy(o->mode, sizeof o->mode, m[0] ? m : "off");
     copy(o->usb_error, sizeof o->usb_error, str(usb, "error"));
     o->paused = str(usb, "paused")[0] != 0;
-    const cJSON *m2, *caps = cJSON_GetObjectItemCaseSensitive(sys, "caps");
-    cJSON_ArrayForEach(m2, cJSON_GetObjectItemCaseSensitive(caps, "usb_modes")) o->can_wan |= cJSON_IsString(m2) && !strcmp(m2->valuestring, "wan");
+    o->restart_due = flag(sys, "restart_pending", false);
+    o->factory_login = flag(sys, "default_pass", false);
+    o->eth_link = flag(obj(j, "eth"), "link", false);
+    read_own(j, o);
+    read_caps(sys, o);
+    read_radios(j, o);
     return true;
 }
 
@@ -60,16 +137,17 @@ bool board_status_read(const cJSON *j, board_status_t *o) {
 #define PAUSED "The board is in flashing or safe mode: unplug it and plug it in again"
 
 static const char *first(const char *a, const char *b) { return a && a[0] ? a : b && b[0] ? b : ""; }
+static const char *why_not(const board_view_t *v) { return first(v->link_error, first(v->failed, v->op_error)); }
 
 static board_st_t client_state(const board_view_t *v, char *e, size_t size) {
     if (v->peer_ms < BOARD_PEER_MS) {
-        copy(e, size, first(v->link_error, first(v->api_error, v->op_error)));
+        copy(e, size, first(v->link_error, first(v->api_error, first(v->failed, v->op_error))));
         return BS_READY;
     }
     if (v->known && v->st.paused) { copy(e, size, PAUSED); return BS_ERROR; }
     if (v->net_up_ms < BOARD_LEASE_MS) return BS_STARTING;
-    if (first(v->link_error, v->op_error)[0]) copy(e, size, first(v->link_error, v->op_error));
-    else if (v->known && strcmp(v->st.mode, "wan") != 0) copy(e, size, "The board isn't set up as this board's client yet: its USB mode must be WAN");
+    if (why_not(v)[0]) copy(e, size, why_not(v));
+    else if (v->known && strcmp(v->st.mode, "wan") != 0) copy(e, size, "The board doesn't get its internet from this device yet: its USB mode must be WAN");
     else copy(e, size, "The board doesn't answer on USB: unplug it and plug it in again");
     return BS_NO_LEASE;
 }
@@ -77,7 +155,7 @@ static board_st_t client_state(const board_view_t *v, char *e, size_t size) {
 static board_st_t net_state(const board_view_t *v, char *e, size_t size) {
     if (v->client && v->net_up && v->lease) return client_state(v, e, size);
     if (v->net_up && v->lease) {
-        copy(e, size, first(v->link_error, first(v->api_error, v->op_error)));
+        copy(e, size, first(v->link_error, first(v->api_error, first(v->failed, v->op_error))));
         return BS_READY;
     }
     if (v->known && v->st.paused) { copy(e, size, PAUSED); return BS_ERROR; }
@@ -87,7 +165,7 @@ static board_st_t net_state(const board_view_t *v, char *e, size_t size) {
         return BS_ERROR;
     }
     if (v->net_up_ms < BOARD_LEASE_MS) return BS_STARTING;
-    if (first(v->link_error, v->op_error)[0]) copy(e, size, first(v->link_error, v->op_error));
+    if (why_not(v)[0]) copy(e, size, why_not(v));
     else if (!v->halow) copy(e, size, "The network adapter gives no address (DHCP)");
     else if (v->known && !strcmp(v->st.mode, "wan")) copy(e, size, "The board takes its internet from USB: its USB mode must be LAN");
     else copy(e, size, "The board gives no address: its USB mode must be LAN");
@@ -96,7 +174,7 @@ static board_st_t net_state(const board_view_t *v, char *e, size_t size) {
 
 static board_st_t console_state(const board_view_t *v, char *e, size_t size) {
     if (v->known && v->st.paused) { copy(e, size, PAUSED); return BS_ERROR; }
-    if (v->known && !strcmp(v->st.mode, "off")) { copy(e, size, v->op_error); return BS_CONSOLE; }
+    if (v->known && !strcmp(v->st.mode, "off")) { copy(e, size, first(v->failed, v->op_error)); return BS_CONSOLE; }
     if (v->attached_ms < BOARD_GRACE_MS) return BS_STARTING;
     if (!v->known) copy(e, size, "An ESP32 is plugged in that doesn't answer like a HaLow board: flashing mode, or other firmware");
     else copy(e, size, first(v->st.usb_error, "The board's USB network is switched on but doesn't run: unplug it and plug it in again"));
@@ -107,7 +185,7 @@ board_st_t board_state(const board_view_t *v, char *e, size_t size) {
     e[0] = 0;
     if (v->busy) return BS_BUSY;
     if (v->link && !v->link_enabled) return BS_OFF;
-    if (v->client && !v->halow) { copy(e, size, "This USB network adapter can't get its internet from this board"); return BS_ERROR; }
+    if (v->client && !v->halow) { copy(e, size, "This USB network adapter can't get its internet from this device"); return BS_ERROR; }
     if (!v->has_net) return console_state(v, e, size);
     if (!v->link) {
         if (v->attached_ms < BOARD_GRACE_MS) return BS_STARTING;    // a link is added once its status is known
@@ -128,9 +206,9 @@ bool board_silent_restart(uint32_t silent, uint32_t since, int restarts) {
     return restarts <= 0 || since >= 60000u << (restarts - 1 < 4 ? restarts - 1 : 4);
 }
 
-// ---------------------------------------------------------------- config
+// ---------------------------------------------------------------- the link of a new board
 
-static uint32_t ip4(const char *s) {        // 0 = none, or not one
+uint32_t board_ip4(const char *s) {
     uint32_t v = 0;
     for (int part = 0; part < 4; part++) {
         int n = 0, x = 0;
@@ -140,121 +218,51 @@ static uint32_t ip4(const char *s) {        // 0 = none, or not one
     }
     return *s ? 0 : v;
 }
-static void ip4_text(uint32_t ip, char out[16]) {
+
+void board_ip4_text(uint32_t ip, char out[16]) {
     snprintf(out, 16, "%u.%u.%u.%u", (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255), (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255));
 }
-static uint32_t mask_of(int prefix) { return prefix < 1 || prefix > 32 ? 0 : 0xFFFFFFFFu << (32 - prefix); }
 
-static bool names(const cJSON *o, const char *id) {     // whether its canReach has that id
+// Also by a name that was left when its link went: the new board would get what the old one had.
+static bool named(const cJSON *list, const char *id) {          // "wifi:u1", "halow:u1", "usb:u1"
     const cJSON *x;
-    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(o, "canReach")) if (id[0] && cJSON_IsString(x) && !strcmp(x->valuestring, id)) return true;
-    return false;
-}
-
-static const cJSON *hotspot_group(const cJSON *doc) {
-    const cJSON *g;
-    cJSON_ArrayForEach(g, cJSON_GetObjectItemCaseSensitive(doc, "groups")) if (cJSON_IsObject(g) && flag(g, "enabled", true)) return g;
-    return NULL;
-}
-
-static void read_behind(const cJSON *l, board_link_t *o) {
-    const cJSON *x;
-    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(l, "remoteSubnets")) {
-        char t[16];
-        const char *s = cJSON_IsString(x) ? x->valuestring : "", *slash = strchr(s, '/');
-        size_t n = slash ? (size_t)(slash - s) : 0;
-        if (!n || n >= sizeof t || o->n_behind == BOARD_BEHIND) continue;
-        memcpy(t, s, n);
-        t[n] = 0;
-        board_net_t net = { ip4(t), mask_of(atoi(slash + 1)) };
-        if (net.ip && net.mask) o->behind[o->n_behind++] = net;
-    }
-}
-
-static void read_client(const cJSON *doc, const cJSON *l, board_link_t *o) {
-    const cJSON *p = cJSON_GetObjectItemCaseSensitive(l, "prefix"), *g = hotspot_group(doc);
-    o->mask = mask_of(cJSON_IsNumber(p) ? p->valueint : 24);
-    o->ip = ip4(str(l, "gateway"));
-    o->peer = ip4(str(l, "peerIp"));
-    if (!o->mask || !o->peer || o->ip == o->peer || ((o->ip ^ o->peer) & o->mask)) o->ip = 0;
-    const cJSON *d1 = cJSON_GetObjectItemCaseSensitive(l, "dns1"), *d2 = cJSON_GetObjectItemCaseSensitive(l, "dns2");
-    o->dns1 = cJSON_IsString(d1) ? ip4(d1->valuestring) : 0x01010101;
-    o->dns2 = cJSON_IsString(d2) ? ip4(d2->valuestring) : 0x08080808;
-    o->share = flag(l, "internet", true);
-    o->to_hotspot = names(l, str(g, "id"));
-    o->from_hotspot = names(g, o->id);
-    read_behind(l, o);
-}
-
-bool board_link_find(const cJSON *doc, const char *serial, board_link_t *o) {
-    memset(o, 0, sizeof *o);
-    const cJSON *l;
-    char s[13];
-    cJSON_ArrayForEach(l, cJSON_GetObjectItemCaseSensitive(doc, "usbLinks")) {
-        if (!board_serial(str(l, "serial"), s) || strcmp(s, serial) != 0 || !str(l, "id")[0]) continue;
-        copy(o->id, sizeof o->id, str(l, "id"));
-        copy(o->name, sizeof o->name, first(str(l, "name"), str(l, "id")));
-        o->enabled = flag(l, "enabled", true);
-        o->router = strcmp(str(l, "mode"), "PHONE_ROUTER") != 0;
-        o->internet = o->router && flag(l, "internetSource", false);
-        if (!o->router) read_client(doc, l, o);
-        return true;
+    cJSON_ArrayForEach(x, list) {
+        const char *s = x->string ? x->string : cJSON_GetStringValue(x), *p = s ? strchr(s, ':') : NULL;
+        if (p && !strcmp(p + 1, id)) return true;
     }
     return false;
-}
-
-bool board_link_same(const board_link_t *a, const board_link_t *b) {
-    return a->enabled == b->enabled && a->router == b->router && a->ip == b->ip && a->mask == b->mask && a->peer == b->peer && a->dns1 == b->dns1 && a->dns2 == b->dns2;
-}
-
-static bool has_source(const cJSON *links) {
-    const cJSON *x;
-    cJSON_ArrayForEach(x, links) if (flag(x, "internetSource", false) && strcmp(str(x, "mode"), "PHONE_ROUTER") != 0) return true;
-    return false;
-}
-
-const char *board_link_to_router(cJSON *doc, const char *serial, bool source) {
-    cJSON *l;
-    const cJSON *links = cJSON_GetObjectItemCaseSensitive(doc, "usbLinks");
-    source = source && !has_source(links);
-    char s[13];
-    cJSON_ArrayForEach(l, cJSON_GetObjectItemCaseSensitive(doc, "usbLinks")) {
-        if (!board_serial(str(l, "serial"), s) || strcmp(s, serial) != 0 || strcmp(str(l, "mode"), "PHONE_ROUTER") != 0) continue;
-        cJSON *m = cJSON_CreateString("RC32_ROUTER");
-        if (!m || !cJSON_ReplaceItemInObjectCaseSensitive(l, "mode", m)) { cJSON_Delete(m); return "Not enough memory"; }
-        if (!source) continue;
-        cJSON_DeleteItemFromObjectCaseSensitive(l, "internetSource");
-        if (!cJSON_AddTrueToObject(l, "internetSource")) return "Not enough memory";
-    }
-    return NULL;
 }
 
 static bool id_used(const cJSON *doc, const char *id) {
-    static const char *const lists[] = { "usbLinks", "groups" };
+    static const char *const in[] = { "usbLinks", "groups" };
+    const cJSON *g;
+    cJSON_ArrayForEach(g, obj(doc, "groups")) if (named(obj(g, "on"), id)) return true;
+    cJSON_ArrayForEach(g, obj(doc, "profiles")) if (named(obj(g, "radios"), id)) return true;
+    if (named(obj(obj(doc, "esp32"), "uplinks"), id) || named(obj(obj(doc, "esp32"), "uplinkCheck"), id)) return true;
     for (int i = 0; i < 2; i++) {
         const cJSON *x;
-        cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(doc, lists[i])) if (!strcmp(str(x, "id"), id)) return true;
+        cJSON_ArrayForEach(x, obj(doc, in[i])) if (!strcmp(str(x, "id"), id)) return true;
     }
     return false;
 }
 
-const char *board_link_add(cJSON *doc, const char *serial, bool halow) {
-    board_link_t old;
-    if (board_link_find(doc, serial, &old)) return NULL;
+const char *board_link_add(cJSON *doc, const char *serial, bool internet) {
     cJSON *links = cJSON_GetObjectItemCaseSensitive(doc, "usbLinks");
+    const cJSON *x;
+    char s[13];
+    cJSON_ArrayForEach(x, links) if (board_serial(str(x, "serial"), s) && !strcmp(s, serial)) return NULL;
     if (!cJSON_IsArray(links)) {
         cJSON_DeleteItemFromObjectCaseSensitive(doc, "usbLinks");
         links = cJSON_AddArrayToObject(doc, "usbLinks");
         if (!links) return "Not enough memory";
     }
     if (cJSON_GetArraySize(links) >= 4) return "At most 4 USB links";
-    bool internet = !has_source(links);
     char id[17], name[16];
     for (int n = 1; ; n++) {
         snprintf(id, sizeof id, "u%d", n);
         if (!id_used(doc, id)) break;
     }
-    snprintf(name, sizeof name, "%s %s", halow ? "RC32" : "USB", serial + 8);
+    snprintf(name, sizeof name, "RC32 %s", serial + 8);
     cJSON *l = cJSON_CreateObject();
     if (!l) return "Not enough memory";
     bool ok = cJSON_AddStringToObject(l, "id", id) && cJSON_AddStringToObject(l, "name", name) && cJSON_AddStringToObject(l, "serial", serial) &&
@@ -265,83 +273,40 @@ const char *board_link_add(cJSON *doc, const char *serial, bool halow) {
     return NULL;
 }
 
-// ---------------------------------------------------------------- the board as our client
-
-bool board_config_read(const cJSON *j, board_config_t *o) {
-    memset(o, 0, sizeof *o);
-    const cJSON *sys = cJSON_GetObjectItemCaseSensitive(j, "sys"), *usb = cJSON_GetObjectItemCaseSensitive(j, "usb");
-    if (!cJSON_IsObject(sys) || !cJSON_IsObject(usb)) return false;
-    const cJSON *ifs = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j, "wan"), "ifs"), *w = cJSON_GetObjectItemCaseSensitive(ifs, "usb");
-    copy(o->mode, sizeof o->mode, str(usb, "mode"));
-    copy(o->user, sizeof o->user, str(sys, "admin_user"));
-    o->has_wan_admin = cJSON_GetObjectItemCaseSensitive(usb, "wan_admin") != NULL;
-    o->dhcp = flag(w, "dhcp", true);
-    o->ip = ip4(str(w, "ip"));
-    o->mask = ip4(str(w, "mask"));
-    o->gw = ip4(str(w, "gw"));
-    o->dns1 = ip4(str(w, "dns1"));
-    o->dns2 = ip4(str(w, "dns2"));
-    return true;
-}
-
-bool board_wan_done(const board_config_t *c, const board_link_t *l) {
-    return !strcmp(c->mode, "wan") && !c->dhcp && c->ip == l->peer && c->mask == l->mask && c->gw == l->ip && c->dns1 == l->dns1 && c->dns2 == l->dns2;
-}
-
-char *board_wan_line(const board_config_t *c, const board_link_t *l) {
-    char t[5][16], out[320];
-    const uint32_t ip[5] = { l->dns1, l->dns2, l->ip, l->peer, l->mask };
-    for (int i = 0; i < 5; i++) ip4_text(ip[i], t[i]);
-    int n = snprintf(out, sizeof out, "config set {\"usb\":{\"mode\":\"wan\"%s},\"wan\":{\"ifs\":{\"usb\":{\"dhcp\":false,\"dns1\":\"%s\",\"dns2\":\"%s\",\"gw\":\"%s\",\"ip\":\"%s\",\"mask\":\"%s\"}}}}",
-                     c->has_wan_admin ? "" : ",\"wan_admin\":true", t[0], t[1], t[2], t[3], t[4]);
-    char *line = malloc((size_t)n + 1);
-    if (line) memcpy(line, out, (size_t)n + 1);
-    return line;
-}
-
 bool board_frame_from(const uint8_t *f, size_t n, uint32_t ip) {
     if (n < 34 || f[12] != 0x08 || (f[13] != 0x00 && f[13] != 0x06)) return false;
     const uint8_t *a = f + (f[13] ? 28 : 26);       // ARP: the sender's address; IPv4: the source
     return ((uint32_t)a[0] << 24 | (uint32_t)a[1] << 16 | (uint32_t)a[2] << 8 | a[3]) == ip;
 }
 
-#define TURN_AGAIN_MS 30000
-#define TURN_NET_MS   45000     // back on USB, and still not our client
-#define TURN_LOST_MS  150000    // not even back on the network
+static const cJSON *unit(const cJSON *units, const char *name) {        // NULL name: the board itself
+    const cJSON *u;
+    cJSON_ArrayForEach(u, units) if (name ? name[0] && !strcmp(str(u, "name"), name) : flag(u, "self", false)) return u;
+    return NULL;
+}
 
-turn_act_t board_turn_step(board_turn_t *t, const turn_input_t *in, uint32_t now) {
-    if (in->busy) return TURN_NOTHING;
-    if (t->back) return (t->back_sent || in->talks) && now - t->at >= (t->back_sent ? 5000 : t->tries ? TURN_AGAIN_MS : 0) ? TURN_BACK : TURN_NOTHING;
-    uint32_t since = now - t->at;
-    if (t->sent) {
-        if (in->peer_ms < BOARD_PEER_MS && in->net_up) { t->sent = false; t->done = true; return TURN_NOTHING; }
-        bool lost = in->net_up ? in->net_up_ms >= TURN_NET_MS && since >= TURN_NET_MS : since >= TURN_LOST_MS && in->attached_ms >= TURN_NET_MS;
-        if (!lost) return TURN_NOTHING;
-        t->sent = false;
-        t->tries = 0;
-        t->done = !t->was_router;
-        t->back = t->was_router;
-        return t->back && in->talks ? TURN_BACK : TURN_NOTHING;
+bool board_loop(const cJSON *j, const char (*own)[13], int n, char name[33]) {
+    const cJSON *units = obj(j, "units"), *u = unit(units, NULL);
+    for (int hops = 0; u && hops < 32; hops++) {
+        if (!(u = unit(units, str(u, "parent")))) return false;
+        char s[13];
+        if (!board_serial(str(u, "fm"), s)) continue;
+        for (int i = 0; i < n; i++) if (!strcmp(own[i], s)) { copy(name, 33, str(u, "name")); return true; }
     }
-    return !t->done && in->talks && (!t->tries || since >= TURN_AGAIN_MS) ? TURN_SEND : TURN_NOTHING;
+    return false;
 }
 
-void board_turn_result(board_turn_t *t, turn_result_t r, bool was_router, uint32_t now) {
-    t->at = now;
-    t->tries++;
-    t->was_router = was_router;
-    if (r == TURN_PAUSED) { t->tries = 1; return; }
-    if (r == TURN_FAILED && t->tries < 2) return;
-    t->sent = r == TURN_SENT;
-    t->done = !t->sent;
-    if (r != TURN_REFUSED && r != TURN_FAILED) return;
-    t->back = t->back_sent = was_router;        // it was not changed: only the config has to follow
-    t->at = now - 5000;
-}
-
-void board_turn_wait(board_turn_t *t, uint32_t now) {
-    t->at = now;
-    t->tries++;
+int board_blocked(const cJSON *j, const uint8_t (*mac)[6], int n, uint32_t *out, int max) {
+    const cJSON *d;
+    int k = 0;
+    cJSON_ArrayForEach(d, obj(j, "devices")) {
+        uint8_t m[6];
+        const uint32_t ip = board_ip4(str(d, "ip"));
+        if (k == max) break;
+        if (!ip || !board_mac(str(d, "mac"), m)) continue;
+        for (int i = 0; i < n; i++) if (!memcmp(mac[i], m, 6)) { out[k++] = ip; break; }
+    }
+    return k;
 }
 
 // ---------------------------------------------------------------- login, API

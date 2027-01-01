@@ -3,6 +3,7 @@
  */
 #include "ml_nat66.h"
 #include <string.h>
+#include "esp_attr.h"
 
 #define NH_TCP    6
 #define NH_UDP    17
@@ -24,7 +25,7 @@ typedef struct {
     bool     used;
 } slot_t;
 
-static slot_t   s_slots[ML_NAT66_SLOTS];
+static EXT_RAM_BSS_ATTR slot_t s_slots[ML_NAT66_SLOTS];     // SegAP: in PSRAM
 static uint16_t s_next = ML_NAT66_PORT_LO;
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }

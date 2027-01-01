@@ -22,6 +22,11 @@ typedef struct {
     struct {                        // Ethernet with an IP101 on RMII; address -1 = none
         int8_t address, mdc, mdio, clk, reset;
     } eth;
+    bool usb_main;                  // GPIO24/25 lead to a connector that can also be a HaLow board's or a network port
+    struct { int8_t sclk, mosi, miso, cs, irq, rst; } eth_spi;      // for a module on the header; sclk -1 = no suggestion
+    struct { int8_t rx, tx; const int8_t *search; } gps;            // search: pins to look at, ends with -1; NULL = none
+    struct { int8_t clk, mosi, miso, cs, d1, d2, power, ldo; bool power_low; } sd;      // clk -1 = no socket
+    const int8_t *free_pins;        // the header's pins that settings may use, ends with -1
 } segap_board_t;
 
 const segap_board_t *segap_board(void);                 // [any] never NULL after segap_start()

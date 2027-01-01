@@ -355,106 +355,105 @@ esp_err_t ml_stun_send_probe_to(microlink_t *ml, uint32_t server_ip, uint16_t po
  * answers fastest. This runs once, right after the DERP map is parsed and before
  * the relay is connected, so a device far from the built-in default region
  * (Dallas) relays through a nearby region instead of paying an intercontinental
- * round-trip on every relayed packet. Self-contained: its own short-lived socket,
- * literal IPv4s from the map (no DNS), a per-recv 200 ms timeout and a 1.5 s total
- * budget. Returns the nearest region id, or 0 if nothing answered.
+ * round-trip on every relayed packet. Self-contained: short-lived sockets and
+ * literal IPv4s from the map (no DNS).
+ * SegAP: a socket of its own for every region, a few at a time. Routers with
+ * ESP-IDF's NAT remember only the last destination of each port: with one
+ * socket for all only the last region was ever heard, and that was Dallas.
+ * Takes up to PROBE_WAIT_MS per group; after the first answer only as long as
+ * a nearer one could still come. Returns the nearest region id, or 0 if
+ * nothing answered.
  */
+#define PROBE_AT_ONCE 6
+#define PROBE_WAIT_MS 700
+
 uint16_t ml_stun_pick_nearest_region(microlink_t *ml) {
     if (!ml || ml->derp_region_count == 0) {
         return 0;
     }
 
-    int sock = ml_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (sock < 0) {
-        ESP_LOGW(TAG, "region probe: socket failed: %d", errno);
-        return 0;
-    }
-    struct sockaddr_in bind_addr = {
-        .sin_family = AF_INET, .sin_port = 0, .sin_addr.s_addr = INADDR_ANY,
-    };
-    ml_bind(sock, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
-    struct timeval rcv_to = { .tv_sec = 0, .tv_usec = 200000 };
-    ml_setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_to, sizeof(rcv_to));
-
-    struct {
-        uint8_t txid[12];
-        uint16_t region;
-        int64_t sent_us;
-        bool pending;
-    } probe[ML_MAX_DERP_REGIONS];
-    int count = 0;
-
-    for (int i = 0; i < ml->derp_region_count && count < ML_MAX_DERP_REGIONS; i++) {
-        ml_derp_region_t *r = &ml->derp_regions[i];
-        if (r->avoid || r->node_count == 0) {
-            continue;
-        }
-        ml_derp_node_t *node = NULL;
-        for (int j = 0; j < r->node_count; j++) {
-            if (r->nodes[j].ipv4[0]) {
-                node = &r->nodes[j];
-                break;
-            }
-        }
-        if (!node) {
-            continue;
-        }
-        struct sockaddr_in dst = { .sin_family = AF_INET };
-        dst.sin_port = htons(node->stun_port ? node->stun_port : 3478);
-        if (!inet_aton(node->ipv4, &dst.sin_addr)) {
-            continue;
-        }
-        uint8_t req[STUN_REQUEST_SIZE];
-        size_t req_len = build_stun_request(req, probe[count].txid);
-        probe[count].region = r->region_id;
-        probe[count].sent_us = esp_timer_get_time();
-        probe[count].pending = true;
-        if (ml_sendto(sock, req, req_len, 0, (struct sockaddr *)&dst, sizeof(dst)) < 0) {
-            continue;
-        }
-        count++;
-    }
-
-    if (count == 0) {
-        ml_close_sock(sock);
-        return 0;
-    }
-
     uint16_t best_region = 0;
     int64_t best_rtt = INT64_MAX;
-    int answered = 0;
-    const int64_t deadline = esp_timer_get_time() + 1500 * 1000; /* 1.5 s budget */
+    int asked = 0, answered = 0;
 
-    while (answered < count && esp_timer_get_time() < deadline) {
-        uint8_t buf[128];
-        struct sockaddr_in from;
-        socklen_t from_len = sizeof(from);
-        int n = ml_recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &from_len);
-        if (n < STUN_HEADER_SIZE) {
-            continue; /* recv timeout or a runt packet: keep going until the deadline */
+    for (int i = 0; i < ml->derp_region_count; ) {
+        struct {
+            uint8_t txid[12];
+            uint16_t region;
+            int sock;
+            int64_t sent_us;
+        } probe[PROBE_AT_ONCE];
+        int count = 0, open = 0;
+
+        for (; i < ml->derp_region_count && count < PROBE_AT_ONCE; i++) {
+            ml_derp_region_t *r = &ml->derp_regions[i];
+            ml_derp_node_t *node = NULL;
+            for (int j = 0; !r->avoid && !node && j < r->node_count; j++) {
+                if (r->nodes[j].ipv4[0]) node = &r->nodes[j];
+            }
+            if (!node) {
+                continue;
+            }
+            struct sockaddr_in dst = { .sin_family = AF_INET };
+            dst.sin_port = htons(node->stun_port ? node->stun_port : 3478);
+            if (!inet_aton(node->ipv4, &dst.sin_addr)) {
+                continue;
+            }
+            int sock = ml_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (sock < 0) {
+                ESP_LOGW(TAG, "region probe: socket failed: %d", errno);
+                continue;
+            }
+            int flags = ml_fcntl(sock, F_GETFL, 0);
+            ml_fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+            uint8_t req[STUN_REQUEST_SIZE];
+            size_t req_len = build_stun_request(req, probe[count].txid);
+            probe[count].region = r->region_id;
+            probe[count].sock = sock;
+            probe[count].sent_us = esp_timer_get_time();
+            if (ml_sendto(sock, req, req_len, 0, (struct sockaddr *)&dst, sizeof(dst)) < 0) {
+                ml_close_sock(sock);
+                continue;
+            }
+            count++;
         }
-        /* The response echoes the 12-byte transaction id at offset 8; match it. */
-        for (int k = 0; k < count; k++) {
-            if (probe[k].pending && memcmp(buf + 8, probe[k].txid, 12) == 0) {
+        asked += count;
+        open = count;
+
+        const int64_t start = esp_timer_get_time();
+        while (open > 0) {
+            const int64_t waited = esp_timer_get_time() - start;
+            if (waited > PROBE_WAIT_MS * 1000 || (best_region && waited > best_rtt + 20000)) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(5) ? pdMS_TO_TICKS(5) : 1);
+            for (int k = 0; k < count; k++) {
+                uint8_t buf[128];
+                if (probe[k].sock < 0) continue;
+                int n = ml_recvfrom(probe[k].sock, buf, sizeof(buf), 0, NULL, NULL);
+                /* The response echoes the 12-byte transaction id at offset 8; match it. */
+                if (n < STUN_HEADER_SIZE || memcmp(buf + 8, probe[k].txid, 12) != 0) continue;
                 const int64_t rtt = esp_timer_get_time() - probe[k].sent_us;
-                probe[k].pending = false;
+                ml_close_sock(probe[k].sock);
+                probe[k].sock = -1;
+                open--;
                 answered++;
                 if (rtt < best_rtt) {
                     best_rtt = rtt;
                     best_region = probe[k].region;
                 }
-                break;
             }
+        }
+        for (int k = 0; k < count; k++) {
+            if (probe[k].sock >= 0) ml_close_sock(probe[k].sock);
         }
     }
 
-    ml_close_sock(sock);
-
     if (best_region) {
-        ESP_LOGI(TAG, "DERP region probe: nearest is %u (%lld ms), %d/%d answered",
-                 best_region, best_rtt / 1000, answered, count);
+        ESP_LOGI(TAG, "DERP region probe: nearest is %u (%lld ms), %d of %d answered in time",
+                 best_region, best_rtt / 1000, answered, asked);
     } else {
-        ESP_LOGW(TAG, "DERP region probe: none of %d regions answered", count);
+        ESP_LOGW(TAG, "DERP region probe: none of %d regions answered", asked);
     }
     return best_region;
 }
