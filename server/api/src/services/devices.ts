@@ -36,6 +36,8 @@ export interface DeviceRow {
   lon: number | null;
   location_acc: number | null;
   location_at: Date | null;
+  location_source: string | null;
+  location_from: string | null;
 }
 
 /** What is kept of the latest telemetry (tel without t/seq). */
@@ -59,7 +61,7 @@ export const DEVICE_COLUMNS = `d.id, d.name, d.site_id, d.enrolled_at, d.deleted
   d.android, d.root, d.platform, d.os, d.arch, d.ts_auto_login, d.ts_login_paused, d.board_logins, d.caps, d.online, d.connected_at, d.last_seen_at, d.config_rev,
   (SELECT c.rev_id FROM device_configs c WHERE c.device_id = d.id AND c.rev = d.config_rev ORDER BY c.id DESC LIMIT 1) AS config_rev_id,
   d.last_tel, d.last_tel_at, d.last_seq,
-  ST_Y(d.location::geometry) AS lat, ST_X(d.location::geometry) AS lon, d.location_acc, d.location_at`;
+  ST_Y(d.location::geometry) AS lat, ST_X(d.location::geometry) AS lon, d.location_acc, d.location_at, d.location_source, d.location_from`;
 
 /**
  * SQL for the `{id, name}` of each object in the array [expr] of a stored phone config (a jsonb expression), as a
@@ -144,7 +146,7 @@ export function toDeviceSummary(r: DeviceRow, extras?: DeviceExtras): DeviceSumm
     rc32Count: tel?.rc32?.length ?? 0,
     battery: bat ? { pct: bat.pct ?? null, charging: bat.charging ?? null, tempC: bat.tempC ?? null } : null,
     location: r.lat != null && r.lon != null
-      ? { lat: r.lat, lon: r.lon, accM: r.location_acc, at: iso(r.location_at)! }
+      ? { lat: r.lat, lon: r.lon, accM: r.location_acc, at: iso(r.location_at)!, source: r.location_source, from: r.location_from }
       : null,
     configRev: r.config_rev_id ?? null,
     enrolledAt: iso(r.enrolled_at)!,

@@ -3,7 +3,7 @@
  * hashes, and the secret fields of SegAP and HaLowRouter configs.
  */
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { SECRET_MASK } from "@segap/shared";
+import { ESP32_SECRET_PATHS, SECRET_MASK } from "@segap/shared";
 
 export interface KeyRing {
   current: { id: string; key: Buffer };
@@ -63,8 +63,12 @@ export function normalizeCode(code: string): string {
 /** A path step: an object key, or "*" for every element of an array. */
 export type SecretPath = string[];
 
-/** SegAP config.json: the networks' Wi-Fi passwords. */
-export const SEGAP_SECRET_PATHS: SecretPath[] = [["groups", "*", "password"]];
+/**
+ * SegAP config.json: the networks' Wi-Fi passwords, and an ESP32 device's for the networks it joins and for its boards'
+ * HaLow. Those the device keeps to itself: it sends the mask, and takes it back as "the one I have".
+ */
+export const SEGAP_SECRET_PATHS: SecretPath[] = [["groups", "*", "password"], ...ESP32_SECRET_PATHS];
+const KEPT_BY_DEVICE = new RegExp(`^(${ESP32_SECRET_PATHS.map((p) => p.map((x) => (x === "*" ? "\\d+" : x)).join("\\.")).join("|")})$`);
 
 /**
  * HaLowRouter config: admin, HaLow, Wi-Fi AP / client passwords and the LoRa link key (`lora.link.key`, which
@@ -120,8 +124,9 @@ export function maskSecrets(config: Json, paths: SecretPath[]): Json {
 
 /**
  * A config from the UI where masked secrets mean "unchanged": each [SECRET_MASK] is replaced by the value at
- * the same place in [previous] (clear text). For SegAP networks the place is matched by the network id, not
- * the array index, so reordering or deleting networks keeps each password with its network.
+ * the same place in [previous] (clear text). In lists the place is matched by the entry's id (its `ssid` without one: a
+ * Wi-Fi network to join), not the array index, so reordering or deleting networks keeps each password with its network.
+ * A mask without a stored value stays for what the device itself keeps (it answers when it has none either), else throws.
  */
 export function unmaskSecrets(config: Json, previous: Json, paths: SecretPath[]): Json {
   const prevValue = (path: string): Json => {
@@ -133,8 +138,8 @@ export function unmaskSecrets(config: Json, previous: Json, paths: SecretPath[])
       if (node === null || typeof node !== "object") return undefined;
       if (Array.isArray(node) && Array.isArray(curNode)) {
         const el = curNode[Number(s)] as Record<string, unknown> | undefined;
-        const id = el && typeof el === "object" ? el["id"] : undefined;
-        const match = id !== undefined ? node.find((x) => x && typeof x === "object" && (x as Record<string, unknown>)["id"] === id) : node[Number(s)];
+        const key = el && typeof el === "object" ? ["id", "ssid"].find((k) => el[k] !== undefined) : undefined;
+        const match = key ? node.find((x) => x && typeof x === "object" && (x as Record<string, unknown>)[key] === el![key]) : node[Number(s)];
         node = match;
         curNode = el;
       } else {
@@ -148,6 +153,7 @@ export function unmaskSecrets(config: Json, previous: Json, paths: SecretPath[])
     if (v !== SECRET_MASK) return v;
     const p = prevValue(path);
     if (typeof p === "string") return p;
+    if (KEPT_BY_DEVICE.test(path)) return v;
     throw Object.assign(new Error(`no stored value for the masked secret at ${path}`), { code: "invalid" });
   });
 }

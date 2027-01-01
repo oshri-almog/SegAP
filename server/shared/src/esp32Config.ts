@@ -413,6 +413,9 @@ const isRouterOf = (l: Json | undefined): boolean => l?.["mode"] === "PHONE_ROUT
 const isSource = (l: Json): boolean => !isRouterOf(l) && l["internetSource"] === true;
 const isRadio = (x: string): boolean => x === "radio0" || x.includes(":");
 
+/** Whether an ESP32 device sets key [path] of a board's configuration itself ([parts]: its `owns`, "wifi" or "wan.ifs.usb"). */
+export const ownsPath = (parts: readonly string[], path: string): boolean => parts.some((x) => path === x || path.startsWith(`${x}.`));
+
 /** A network's radios and ports that exist (one whose link is gone is left out, as the device does). */
 function carriersHere(config: Json, g: Json): string[] {
   const ids = new Set(objects(config["usbLinks"]).map((l) => l["id"]));
@@ -628,8 +631,8 @@ export function esp32Problems(config: Json, facts: Esp32Facts = ESP32_FACTS_UNKN
     if (mode !== "off") {
       if (isRouterOf(l) && !ours) out.push(T.halowGivesInternet(n, mode === "sta" ? "client" : "mesh point"));
       if (!isRouterOf(l) && ours) out.push(T.halowGetsInternet(n, mode === "ap" ? "access point" : "mesh gateway"));
-      // an access point that carries a network takes name and password from it
-      const carries = ours && !!networkOn(`halow:${str(l["id"])}`);
+      // an access point that carries a network, switched on or off, takes name and password from it
+      const carries = ours && groups.some((g) => carriersHere(config, g).includes(`halow:${str(l["id"])}`));
       const ssidWhy = str(h["ssid"]) || !carries ? validateSsid(str(h["ssid"])) : null;
       if (ssidWhy) out.push(T.halowName(n, ssidWhy));
       const pw = str(h["password"]);
@@ -823,9 +826,9 @@ export function maskEsp32Secrets(config: Json): void {
   mapEsp32Secrets(config, (v) => (typeof v === "string" && v !== "" ? SECRET_MASK : v));
 }
 
-/** Puts the values of [prev] where [config] has the mask, in place; one that isn't stored becomes "". */
+/** Puts the values of [prev] where [config] has the mask, in place; one that isn't stored keeps it (the device says what it lacks). */
 export function unmaskEsp32Secrets(config: Json, prev: Json): void {
   const old = new Map<string, unknown>();
   mapEsp32Secrets(structuredClone(prev), (v, key) => (old.set(key, v), v));
-  mapEsp32Secrets(config, (v, key) => (v === SECRET_MASK ? old.get(key) ?? "" : v));
+  mapEsp32Secrets(config, (v, key) => (v === SECRET_MASK ? old.get(key) ?? v : v));
 }

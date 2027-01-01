@@ -252,6 +252,27 @@ describe("a marked device", () => {
     await t.ctx.db.query("DELETE FROM nodes WHERE hostname LIKE 'limit-%'");
   });
 
+  it("requests that come together count one after the other", async () => {
+    const hook = b.sim.telHook;
+    const serials = Array.from({ length: 8 }, (_, i) => `0E5EA1AA000${i}`);
+    const login = (await rows("SELECT credentials_enc FROM nodes WHERE id = $1", [unitId]))[0]!["credentials_enc"];
+    for (const s of serials) {
+      await t.ctx.db.query(`WITH n AS (INSERT INTO nodes (hostname, factory_mac, credentials_enc) VALUES ($1, $2, $3) RETURNING id)
+        INSERT INTO node_trust (node_id, device_id, source) SELECT id, $4, 'admin' FROM n`, [`many-${s}`, s.match(/../g)!.join(":"), login, b.id]);
+    }
+    await t.ctx.db.query("DELETE FROM node_login_holders WHERE device_id = $1", [b.id]);
+    // the reports have them all, the events come at once
+    b.sim.telHook = (snap) => ({ ...snap, rc32: serials.map((serial, i) => ({ linkId: `u${i}`, serial, up: true })) });
+    await b.reports();
+    resetBoardLogins();
+    b.sim.received = [];
+    const { onLoginWanted } = await import("../src/services/boardLogins.js");
+    await Promise.all(serials.map((serial) => onLoginWanted(t.ctx, b.id, { serial, tried: "none" })));
+    expect(b.logins).toHaveLength(6);
+    await t.ctx.db.query("DELETE FROM nodes WHERE hostname LIKE 'many-%'");
+    b.sim.telHook = hook;
+  });
+
   it("an answer with a wrong signature ends the automatic way: an admin is asked", async () => {
     b.sim.httpHook = (args) => {
       if (args["path"] !== "/api/mgmt") return null;

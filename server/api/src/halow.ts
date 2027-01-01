@@ -311,6 +311,8 @@ export interface ClientsUnit {
   hasIfs: boolean;
   /** HaLowRouter 1.9: the unit's factory MAC (`fm`, as a MAC with colons), null when not shared. A hint: unauthenticated. */
   fm: string | null;
+  /** HaLowRouter 1.9: its own GPS position and its age in s; null without one, and when it is another device's (`ps`, 1.11). */
+  pos: { lat: number; lon: number; fixS: number } | null;
   /** HaLowRouter 1.9: `mg`, signed management: 0 not capable, 1 capable, 2 paired; null when not shared. */
   mg: number | null;
 }
@@ -355,6 +357,13 @@ export function parseClients(raw: unknown): ClientsView | null {
   return view;
 }
 
+function sharedPosition(u: J): ClientsUnit["pos"] {
+  const lat = num(u["lat"]);
+  const lon = num(u["lon"]);
+  if (lat === null || lon === null || (lat === 0 && lon === 0) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || u["ps"]) return null;
+  return { lat, lon, fixS: Math.max(0, num(u["fix_s"]) ?? 0) };
+}
+
 function parseClientsRaw(c: J): ClientsView {
   return {
     self: str(c["self"]),
@@ -380,6 +389,7 @@ function parseClientsRaw(c: J): ClientsView {
         .map((x) => ({ iface: String(x[0]), role: typeof x[1] === "string" ? x[1] : "", up: x[2] === true })),
       hasIfs: Array.isArray(u["ifs"]),
       fm: typeof u["fm"] === "string" && /^[0-9A-Fa-f]{12}$/.test(u["fm"]) ? normMac(u["fm"]) : null,
+      pos: sharedPosition(u),
       mg: num(u["mg"]) !== null && [0, 1, 2].includes(num(u["mg"])!) ? num(u["mg"]) : null,
     })),
     devices: arr(c["devices"]).map(obj).filter((d): d is J => !!d && !!normMac(str(d["mac"]))).map((d) => ({

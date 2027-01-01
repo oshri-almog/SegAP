@@ -6,6 +6,7 @@
  * keys stay, and a set that sets nothing returns the configuration unchanged (the Default set changes no device).
  */
 import { FLEET_ID_RE, type ConfigSetDoc, type ConfigSetPlatform, type SetManaged } from "../configsets.js";
+import { carrierLabel, carriersOf, ESP32_FACTS_UNKNOWN, parseCarrier, uplinkName } from "../esp32Config.js";
 import { allProblems, nextGroupId, nextProfileId, newGroupBase, readPhoneConfig, ssidBytes } from "../segapConfig.js";
 import { broadcastOf, formatIpv4, networkCidr, networkOf, normalizeMac, parseIpv4 } from "../segapIpv4.js";
 import { windowOpenAt } from "./schedule.js";
@@ -29,10 +30,10 @@ export interface SetDevice {
    * networks that it holds (it ran a version that can do several, and went back) stay as they are.
    */
   oneNetwork?: boolean;
-  /* ESP32 0.3 (cap net.carriers); what the merge does with them: CONFIG-SETS.md, not written yet. */
-  /** Its own radio's bands; absent: as the set says. */
+  /* ESP32 devices (CONFIG-SETS.md 1.3): */
+  /** Its own radio's bands, one at a time; absent: as the set says. */
   bands?: ("2g" | "5g")[];
-  /** Its radios and ports, from its stored configuration (carriersIn). */
+  /** Cap net.carriers: its radios and ports, from its stored configuration (carriersIn). It takes every network of the set. */
   carriers?: string[];
   /** Its own radio carries several networks. */
   multinet?: boolean;
@@ -86,7 +87,7 @@ const ROUTER_DEFAULT_KEYS = ["bands", "width5"] as const;
 const NETWORK_LABELS: Record<string, string> = {
   name: "name", password: "password", internet: "internet", devicesSeeEachOther: "clients see each other", dns1: "DNS", dns2: "DNS",
   leaseHours: "lease time", tailscale: "Tailscale", canReach: "reaches", exitNodeIp: "exit node", exitNodeName: "exit node",
-  shareSubnet: "share subnet", enabled: "on/off", uplink: "uplink", uplinkStrict: "uplink", gateway: "subnet", prefix: "subnet",
+  shareSubnet: "share subnet", enabled: "on/off", on: "radios and ports", ssid: "Wi-Fi name", uplink: "uplink", uplinkStrict: "uplink", gateway: "subnet", prefix: "subnet",
   dhcpStart: "DHCP range", dhcpEnd: "DHCP range",
 };
 
@@ -149,6 +150,32 @@ function changedFields(a: Json, b: Json, labels: Record<string, string>, skip: r
   return out.sort((x, y) => rank(x) - rank(y) || x.localeCompare(y));
 }
 
+/** An ESP32 device's own radio serves one band at a time, and only what its chip can: [o]'s bands and width cut to that. */
+function cutBands(o: Json, can: readonly string[] | undefined): void {
+  if (!can) return;
+  const want = Array.isArray(o["bands"]) ? strs(o["bands"]) : o["band5"] === true ? ["5g"] : ["2g"];
+  const band = want.includes("5g") && can.includes("5g") ? "5g" : "2g";
+  if (o["bands"] !== undefined || want[0] !== band) o["bands"] = [band];
+  if (o["band5"] === true && band === "2g") o["band5"] = false;
+  if (typeof o["width5"] === "number" && (o["width5"] as number) > 40) o["width5"] = 40;
+}
+
+/**
+ * The radios and ports of a network that is new on an ESP32 device: its own radio when no other network is on it (or it
+ * carries several), and with [every] the free Wi-Fi radios of the boards that are access points already. A board's radio
+ * is never taken otherwise: what a board is for, its owner decides.
+ */
+function newCarriers(groups: Json[], links: Json[], device: SetDevice, every: boolean): string[] {
+  const held = new Set(groups.flatMap((g) => carriersOf(g)));
+  const isAp = (id: string) => held.has(`halow:${id}`) || held.has(`wifi:${id}`)
+    || links.some((l) => l["id"] === id && ["ap", "mesh_gw"].includes(str((l["halow"] as Json | null | undefined)?.["mode"])));
+  return (device.carriers ?? []).filter((x) => {
+    if (x === "radio0") return device.multinet || !held.has(x);
+    const c = parseCarrier(x);
+    return every && c?.kind === "wifi" && !held.has(x) && isAp(c.linkId);
+  });
+}
+
 /**
  * The set merged into the device's configuration (CONFIG-SETS.md 1.3): stale items removed, the set's networks
  * (kept by id, taken over by name, or in a new subnet), its profiles, the defaults, the profile in use, its client
@@ -163,6 +190,9 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   const c: Json = clone(input.config) ?? {};
   const summary: string[] = [];
   const problems: string[] = [];
+  /** What the set asks and an ESP32 device can't do: said beside what changes. */
+  const notes: string[] = [];
+  const esp32 = !!device.oneNetwork || !!device.carriers;
   let groups = objs(c["groups"]);
   let profiles = objs(c["profiles"]);
   let leases = objs(c["staticLeases"]);
@@ -180,8 +210,20 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     const own = setNets.find((n) => n.id === runs)
       ?? setNets.find((n) => kept.has(n.id))
       ?? setNets.find((n) => groups.some((g) => !isFleetId(g["id"]) && sameName(g["name"], n.name)));
-    setNets = own ? [{ ...own, exitNodeIp: "", exitNodeName: "", shareSubnet: false }] : [];
+    setNets = own ? [own] : [];
     if (own) kept.delete(own.id);
+  }
+  if (esp32) {
+    setNets = setNets.map((n) => {
+      const up = uplinkName(n.uplink ?? "");
+      const has = !!device.carriers && !!up && (!up.startsWith("usb:") || links.some((l) => `usb:${str(l["id"])}` === up && l["internetSource"] === true));
+      const auto = n.uplink === undefined || n.uplink === "" || n.uplink === "auto";
+      if (n.exitNodeIp) notes.push(`network "${n.name}": this device can't use an exit node`);
+      if (n.shareSubnet && !device.routes) notes.push(`network "${n.name}": this device can't share its network on Tailscale`);
+      if (!auto && !has) notes.push(`network "${n.name}": this device has no uplink "${n.uplink}": automatic`);
+      return { ...n, exitNodeIp: "", exitNodeName: "", shareSubnet: n.shareSubnet && !!device.routes,
+        ...(auto || has ? {} : { uplink: "auto" }) };
+    });
   }
   const setNetIds = new Set(setNets.map((n) => n.id));
   const setProfIds = new Set(doc.profiles.map((p) => p.id));
@@ -219,7 +261,9 @@ export function applySet(input: ApplySetInput): ApplySetResult {
         how.set(n.id, { kind: "taken", from });
       } else {
         const base = newGroupBase(readPhoneConfig({ ...c, groups, usbLinks: links }));
-        groups.push({ id: n.id, gateway: `${base}.1`, prefix: 24, dhcpStart: `${base}.100`, dhcpEnd: `${base}.200` });
+        const on = device.carriers ? newCarriers(groups, links, device, n.everyRadio === true) : null;
+        if (on && !on.length) notes.push(`network "${n.name}" is on no radio yet: choose one on the device`);
+        groups.push({ id: n.id, gateway: `${base}.1`, prefix: 24, dhcpStart: `${base}.100`, dhcpEnd: `${base}.200`, ...(on ? { on } : {}) });
         idx = groups.length - 1;
         how.set(n.id, { kind: "new" });
       }
@@ -282,6 +326,16 @@ export function applySet(input: ApplySetInput): ApplySetResult {
       if (sp.width5 !== undefined) next["width5"] = sp.width5;
       else delete next["width5"];
     }
+    if (sp.boardChannels && device.carriers) {
+      // the boards' Wi-Fi radios in the order of the links
+      const radios: Json = { ...(next["radios"] as Json | undefined) };
+      device.carriers.filter((x) => x.startsWith("wifi:")).forEach((x, i) => {
+        const ch = sp.boardChannels![i];
+        if (ch !== undefined) radios[x] = { ...(radios[x] as Json | undefined), channel: ch };
+      });
+      if (Object.keys(radios).length) next["radios"] = radios;
+    }
+    cutBands(next, device.bands);
     if (idx >= 0) profiles[idx] = next;
     else profiles.push(next);
   }
@@ -293,6 +347,7 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     for (const k of dkeys) o[k] = clone(defaults[k]);
     if (defaults["keepWidth24"] === true && auto24) o["keepWidth24"] = true;
     else if (defaults["bandwidth40"] !== undefined) delete o["keepWidth24"];
+    if (dkeys.includes("bands") || dkeys.includes("width5")) cutBands(o, device.bands);
   };
   // The device's own values under a default are kept in `managed`: they come back when the set drops the default
   // (unless the setting was changed on the device since).
@@ -368,7 +423,16 @@ export function applySet(input: ApplySetInput): ApplySetResult {
   if (blockedAdded || blockedRemoved) summary.push(`blocked clients: ${[blockedAdded && `+${blockedAdded}`, blockedRemoved && `−${blockedRemoved}`].filter(Boolean).join(" ")}`);
 
   const prevFixed = new Set(input.managed.fixed.map((m) => normalizeMac(m)).filter((m): m is string => !!m));
-  const fixedHere = doc.clients.fixed.filter((f) => groups.some((g) => g["id"] === f.network));
+  const fixedHere = doc.clients.fixed.filter((f) => {
+    const g = groups.find((x) => x["id"] === f.network);
+    if (!g || !device.carriers) return !!g;
+    // only the radio or port with the network's own addresses gives fixed ones, and a HaLow board can't
+    const on = carriersOf(g);
+    if (!on.length || on.some((x) => !x.includes(":"))) return true;
+    const note = `network "${str(g["name"])}" is only on ${on.map((x) => carrierLabel(c, x)).join(", ")}, which can't give fixed addresses`;
+    if (!notes.includes(note)) notes.push(note);
+    return false;
+  });
   const fixedHereMacs = new Set(fixedHere.map((f) => normalizeMac(f.mac)));
   const leasesBefore = leases.length;
   leases = leases.filter((l) => {
@@ -461,10 +525,12 @@ export function applySet(input: ApplySetInput): ApplySetResult {
       problems.push(`"${n.name}" (from the set) and the device's own "${str(g["name"])}" have the same password: each network needs its own`);
     }
   }
-  const was = new Set(allProblems(readPhoneConfig(before), device.platform));
+  const facts = device.carriers
+    ? { ...ESP32_FACTS_UNKNOWN, bands: device.bands ?? ESP32_FACTS_UNKNOWN.bands, nets: device.multinet ? 8 : 1, isolate: !!device.multinet } : null;
+  const was = new Set(allProblems(readPhoneConfig(before), device.platform, facts));
   // said above in the set's words
   const dup = (p: string) => p === "At most 8 networks" || (/use the same password - each network needs its own$/.test(p) && setNets.some((n) => p.includes(n.name)));
-  for (const p of allProblems(readPhoneConfig(c), device.platform)) if (!was.has(p) && !dup(p) && !problems.includes(p)) problems.push(p);
+  for (const p of allProblems(readPhoneConfig(c), device.platform, facts)) if (!was.has(p) && !dup(p) && !problems.includes(p)) problems.push(p);
 
   const managed: SetManaged = {
     profiles: doc.profiles.map((p) => p.id).filter((id) => profiles.some((p) => p["id"] === id)),
@@ -475,7 +541,7 @@ export function applySet(input: ApplySetInput): ApplySetResult {
     ...(Object.keys(overridden).length > 0 ? { overridden } : {}),
   };
   const changed = canonicalJson(before) !== canonicalJson(c);
-  return { config: c, problems, managed, summary: changed ? summary : [], changed };
+  return { config: c, problems, managed, summary: changed ? [...summary, ...notes] : [], changed };
 }
 
 /**
