@@ -183,6 +183,7 @@ echo avahi-daemon.service >> /run/fake/others
 yes_ "once more" notty sh "$I"
 says "with avahi-daemon there is a .local address, too" "https://$(hostname).local:8443"
 echo '{"port":9443}' > /etc/segap/webui.json; chmod 600 /etc/segap/webui.json
+systemctl restart segap.service # which makes the file segapduser's
 yes_ "with another port for the web page" notty sh "$I"
 says "it names that one" "https://$(hostname).local:9443"
 rm /etc/segap/webui.json

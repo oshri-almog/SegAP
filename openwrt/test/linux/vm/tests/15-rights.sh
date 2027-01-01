@@ -121,5 +121,10 @@ as_ sh -c 'rm -f /etc/segap/*.json'
 is "what is typed with sudo runs as segapduser" "$(segapd webui setup-code > /dev/null; find /etc/segap /var/lib/segap /run/segap ! -user segapduser)" ""
 yes_ "and segapd starts again" systemctl start segap
 yes_ "it answers" until_ 20 ctl ping
+echo '{"port":9443}' > /etc/segap/webui.json; chmod 600 /etc/segap/webui.json
+echo secret > /etc/segap-root/mine; chmod 600 /etc/segap-root/mine; ln /etc/segap-root/mine /etc/segap/second-name; ln -s /etc/segap-root/mine /etc/segap/link
+systemctl restart segap
+is "settings written with sudo count from the next start" "$(until_ 20 ctl ping; stat -c '%a %U' /etc/segap/webui.json; segapd webui port)" "$(printf '600 segapduser\n9443')"
+is "another file of root's stays root's" "$(stat -c %U /etc/segap-root/mine)" root
 is "as segapduser, with three rights" "$(stat -c %U /proc/"$(main_pid)") $(sed -n 's/^CapEff:[[:space:]]*//p' /proc/"$(main_pid)"/status)" "segapduser 0000000000003400"
 end

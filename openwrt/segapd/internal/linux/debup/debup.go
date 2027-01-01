@@ -79,8 +79,23 @@ func (b byRoot) Start(version, base string) (*remoteup.Fetch, error) {
 }
 
 func (b byRoot) Status() (map[string]any, error) {
-	var st map[string]any
-	return st, platform.AskRootFor(b.s, platform.ActUpgrading, nil, &st)
+	var raw map[string]json.RawMessage
+	if err := platform.AskRootFor(b.s, platform.ActUpgrading, nil, &raw); err != nil {
+		return nil, err
+	}
+	st := map[string]any{}
+	for k, v := range raw {
+		if k == "fetch" || k == "result" { // as their files have them
+			st[k] = v
+			continue
+		}
+		var x any
+		if err := json.Unmarshal(v, &x); err != nil {
+			return nil, err
+		}
+		st[k] = x
+	}
+	return st, nil
 }
 
 func releaseURL(version string) string {

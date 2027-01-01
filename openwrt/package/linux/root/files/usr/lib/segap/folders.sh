@@ -3,6 +3,7 @@
 # ran as root. Root writes in none of the three while they are segapduser's (PI-USERS-DESIGN.md 14).
 #
 #   folders.sh to-user    the package's postinst: after this segapd can work as segapduser
+#   folders.sh adopt      segap.service before each start: a settings file that somebody wrote with sudo is segapduser's, too
 #   folders.sh to-root    its prerm, before another version or a removal: as an older version left them
 #
 # The USB port is root's. Its files were in the same folders; now they are in /etc/segap-root and /run/segap-root/usbport, and a
@@ -85,11 +86,19 @@ to_root() {
 	fi
 }
 
+# adopt: plain files right in /etc/segap. Root's own can't get there otherwise: a file with a second name is left alone (it could
+# be any file of the system), and find changes the owner from within the folder, without following a link.
+adopt() {
+	[ "$(owner "$R/etc/segap")" = "$USER" ] || return 0
+	find "$R/etc/segap" -maxdepth 1 -type f -user root -links 1 -execdir chown -h "$USER:$USER" {} +
+}
+
 case "${1:-}" in
+adopt) adopt ;;
 to-user) to_user ;;
 to-root) to_root ;;
 *)
-	echo "usage: folders.sh to-user | to-root" >&2
+	echo "usage: folders.sh to-user | to-root | adopt" >&2
 	exit 2
 	;;
 esac

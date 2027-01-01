@@ -64,13 +64,13 @@ func TestTheUsbPortIsChangedByRoot(t *testing.T) {
 }
 
 func TestAnUpgradeIsRoots(t *testing.T) {
-	s := newAsks(map[string]string{platform.ActUpgrade: `{"phase":"fetching","version":"0.9.9-1","from":"0.9.5-1"}`, platform.ActUpgrading: `{"running":true}`})
+	s := newAsks(map[string]string{platform.ActUpgrade: `{"phase":"fetching","version":"0.9.9-1","from":"0.9.5-1"}`, platform.ActUpgrading: `{"running":true,"result":{"ok":true,"from":"x"}}`})
 	o := debup.Options(s, "0.9.5-1")
 	f, err := remoteup.Start(s, o, "0.9.9-1", "")
 	if err != nil || f.Version != "0.9.9-1" || f.Phase != "fetching" {
 		t.Errorf("%+v %v", f, err)
 	}
-	if st := remoteup.Status(s, o); st["running"] != true {
+	if st := remoteup.Status(s, o); st["running"] != true || fmt.Sprintf("%s", st["result"]) != `{"ok":true,"from":"x"}` {
 		t.Errorf("%v", st)
 	}
 	remoteup.Wait(s, o, time.Hour)

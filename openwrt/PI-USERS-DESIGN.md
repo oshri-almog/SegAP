@@ -637,6 +637,9 @@ and no device nodes, but for Tailscale's.
 - **Root reads in segapduser's folders in two ways only.** The USB port reads `config.json`, `pending.json` and `webui.json` with
   `platform.ReadPlain`: no link, no pipe, 1 MB at most (this replaces `networks.json` of 12.9). `run.sh` takes checksums of three
   settings files with a time limit, and nothing but "the same or not" comes out.
+- **A settings file that somebody writes with sudo** would be closed to segapd if only root may read it. Before each start
+  `folders.sh adopt` gives plain files right in `/etc/segap` to `segapduser`. A file with a second name (a hard link) is left alone, and
+  no link is followed, so `segapduser` can't get another file of root's that way.
 - **`sudo segapd ...` changes to `segapduser` by itself** (`priv.Become`, with `setpriv`): `stop`, `ctl`, `webui`, `unit-teardown`. It
   gets the same three rights and no terminal. Root's own stay `passwd`, `usbport` and `root-helper`.
 - `segap-teardown.service` stays a root unit, for `ap-off`; the segapd in it changes its user as above (12.6 asked for `User=`).

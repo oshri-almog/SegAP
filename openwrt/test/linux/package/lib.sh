@@ -102,6 +102,7 @@ start() {
 		# As the unit says: a version before 0.9.5 runs as root.
 		if grep -q '^User=segapduser' /usr/lib/systemd/system/segap.service; then
 			rights=-all,+net_admin,+net_raw,+net_bind_service
+			! grep -q '^ExecStartPre=.*folders.sh adopt' /usr/lib/systemd/system/segap.service || /usr/lib/segap/folders.sh adopt
 			set -- setpriv --reuid=segapduser --regid=segapduser --init-groups --inh-caps=$rights --ambient-caps=$rights --bounding-set=$rights --no-new-privs "$@"
 		fi
 		set -- "$u" "$@" ;;

@@ -851,6 +851,7 @@ User=segapduser
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 LimitNICE=+0
+ExecStartPre=+/usr/lib/segap/folders.sh adopt
 ExecStart=/usr/sbin/segapd run
 ExecStop=/usr/sbin/segapd unit-stop
 TimeoutStopSec=200

@@ -19,6 +19,8 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 # Tailscale starts at a lower priority, and segapd goes back to the usual one.
 LimitNICE=+0
+# "+": as root.
+ExecStartPre=+/usr/lib/segap/folders.sh adopt
 ExecStart=/usr/sbin/segapd run
 # Takes SegAP's networks down, but only when the service is stopped on purpose: after a crash the Wi-Fi stays on while
 # segapd starts again.
