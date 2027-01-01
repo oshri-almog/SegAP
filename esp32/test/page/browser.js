@@ -154,9 +154,9 @@ async function main() {
   const fields = only ? 0 : await contents();
   await send("Browser.close").catch(() => {});
   ws.close();
-  await pause(500);
-  try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* a file is still held: it lies in the temp folder */ }
+  if (browser.exitCode === null) await Promise.race([new Promise(r => browser.on("exit", r)), pause(8000)]);
   browser.kill();
+  for (let i = 0; i < 20 && fs.existsSync(home); i++) { await pause(500); try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* its other processes still hold a file */ } }
   const all = [...new Set(bad)];
   for (const b of all) console.log("BAD  " + b);
   console.log(`page in a browser: ${visited} visits at 320 and 1100 px, ${fields} fields tried, ${ROWS.length} rows, ${all.length} bad`);
