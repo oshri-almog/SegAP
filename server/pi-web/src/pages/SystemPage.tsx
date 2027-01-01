@@ -143,7 +143,7 @@ function Password() {
     <SectionCard title="Password">
       <form onSubmit={submit}>
         <Stack gap="md" maw={420}>
-          <Text size="sm">It opens this page, and SegAP over the USB cable (user segapduser). It opens nothing else on the Pi.</Text>
+          <Text size="sm">It opens this page (user segapduser) and nothing else on the Pi.</Text>
           <UserName />
           <PasswordInput label="Present password" value={current} onChange={(e) => setCurrent(e.currentTarget.value)} autoComplete="current-password" error={tried && current === "" ? "Enter the present password." : null} />
           <PasswordInput label="New password" description={`At least ${MIN} characters`} value={next} onChange={(e) => setNext(e.currentTarget.value)} autoComplete="new-password" />

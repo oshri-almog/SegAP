@@ -69,6 +69,8 @@ interface Waiting {
 
 export function createPi({ scenario = "normal", now = Date.now }: { scenario?: Scenario; now?: () => number } = {}): Pi {
   const start = now();
+  /** The manual shows no device that calls itself a piece of HTML. */
+  const tidy = (t: string) => (scenario === "manual" ? t.replaceAll(world.NASTY, "kitchen-radio") : t);
   const fresh = world.isFresh(scenario);
   let config = world.config(scenario);
   const info = world.platformInfo(scenario);
@@ -189,7 +191,7 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
     const live = groupsOf(config).filter((g) => running && g["enabled"] && !paused[String(g["id"])]);
     const band = bands(config)[0] ?? "2g";
     const n = scenario === "many" ? 60 : scenario === "empty" || scenario === "noradio" ? 0 : 9;
-    const list = world.clients(n, live.map((g) => [String(g["id"]), String(g["gateway"]).replace(/\.\d+$/, "")]), scenario === "many", band);
+    const list = world.clients(n, live.map((g) => [String(g["id"]), String(g["gateway"]).replace(/\.\d+$/, "")]), scenario === "many", band).map((c) => ({ ...c, hostname: tidy(c.hostname) }));
     const groups: NetworkStatus[] = live.map((g) => {
       const id = String(g["id"]);
       const node = (g["exitNodeIp"] && g["internet"]) || g["shareSubnet"];
@@ -318,9 +320,9 @@ export function createPi({ scenario = "normal", now = Date.now }: { scenario?: S
         return ok({ secret: need(g, "there is no such network")["password"] });
       }
       case "logs":
-        return ok({ lines: world.logLines(now()).slice(-(Number(p["lines"]) || 200)) });
+        return ok({ lines: world.logLines(now()).slice(-(Number(p["lines"]) || 200)).map(tidy) });
       case "logs_before": // 30 lines that end an hour before the others begin
-        return ok({ lines: scenario === "empty" ? [] : world.logLines(now() - 400 * 47_000 - 3_600_000).slice(-Math.min(30, Number(p["lines"]) || 200)) });
+        return ok({ lines: scenario === "empty" ? [] : world.logLines(now() - 400 * 47_000 - 3_600_000).slice(-Math.min(30, Number(p["lines"]) || 200)).map(tidy) });
       case "watch":
         return ok({ ok: true, watching: p["on"] !== false });
 

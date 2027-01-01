@@ -218,7 +218,7 @@ ask_password() {
 	# A terminal, and not only its name. In a shell of its own: a failed ":" would end this one.
 	(: < /dev/tty) 2>/dev/null || return 0
 	step "Password"
-	say "The user segapduser signs in on SegAP's web page and on its USB console."
+	say "It opens SegAP's web page (user segapduser), and nothing else on this device."
 	say "10 to 128 characters: English letters, digits and signs. Press Enter to set it later on the web page."
 	while :; do
 		read_hidden "Password: " || return 0

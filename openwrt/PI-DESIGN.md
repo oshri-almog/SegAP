@@ -1170,9 +1170,9 @@ owner for its own. P does not block stages 2 and 3.
 |---|---|---|---|---|
 | **I** | **Backend** (M) | A to D | `linux/backend/**`, `testdata/golden-linux/*/commands.sh` | `segapd run` works in the virtual machine |
 | **J** | **Integration** (L) | I, E, F, H, 1 | `openwrt/test/linux/**` | All of 12.2 |
-| **K** | **CI** (S) | H | `.github/workflows/linux.yml` | Go tests and the package on a push; release files on a `linux-v*` tag |
+| **K** | **CI** (S) | H | `.github/workflows/linux.yml`, `openwrt/test/linux/ci.sh` | Go tests and the package on a push; release files on a `linux-v*` tag, as a draft that the owner publishes |
 | **L** | **Real Pi** (M) | J | Fixes go to the file's owner | 12.4, with the results added here as §17 |
-| **M** | **Docs** (S) | L | `README.md`, `openwrt/README.md`, `openwrt/package/README.md`, `openwrt/DESIGN.md` (a link), wiki pages "Install SegAP on a Raspberry Pi" and "Managing a Raspberry Pi" | A new user can follow them; they state the limits L found |
+| **M** | **Docs** (S) | L | `README.md`, `openwrt/README.md`, `openwrt/package/README.md`, `openwrt/DESIGN.md` (a link), wiki pages "Install SegAP on a Raspberry Pi", "Managing a Raspberry Pi" and "Raspberry Pi: troubleshooting" | A new user can follow them; they state the limits L found |
 
 Then the first release, marked as a pre-release.
 

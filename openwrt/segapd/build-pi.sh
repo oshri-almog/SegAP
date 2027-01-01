@@ -9,8 +9,11 @@
 # rules):
 #
 #   sh build-pi.sh gui                in node:22-alpine: builds server/pi-web and puts it in internal/web/dist, each file
-#                                     also gzipped. The Go build tag webui embeds that folder
+#                                     also gzipped. The Go build tag webui embeds that folder. The licences of what is in
+#                                     it: internal/web/page-licences.json
 #   sh build-pi.sh deb [options]      in golang:alpine: tests, segapd, the package
+#
+# The package has the licence texts of everything in it (cmd/pi-licences); a part without a known licence ends the build.
 #
 # The version is ../package/VERSION (SEGAP_VERSION sets another one, for tests of an upgrade). SKIP_TESTS=1 skips Go's
 # tests. The same input gives the same bytes: sorted names, and one fixed date for every file.
@@ -19,6 +22,7 @@ cd "$(dirname "$0")"
 SEGAPD=$(pwd)
 PKG=$SEGAPD/../package/linux
 WEB=$SEGAPD/internal/web/dist
+PAGE_LICENCES=$SEGAPD/internal/web/page-licences.json
 export SOURCE_DATE_EPOCH=1767225600 # 1 January 2026
 
 die() { echo "build-pi.sh: $*" >&2; exit 1; }
@@ -72,9 +76,11 @@ if [ "$STEP" = gui ]; then
 	npm run build -w shared # its types; the page itself takes only a few constants of it
 	npm run build -w pi-web
 	[ -s pi-web/dist/index.html ] || die "pi-web's build made no index.html"
-	rm -rf "${WEB:?}"
+	[ -s pi-web/licences.json ] || die "pi-web's build made no licences.json"
+	rm -rf "${WEB:?}" "${PAGE_LICENCES:?}"
 	mkdir -p "$WEB"
 	cp -R pi-web/dist/. "$WEB"
+	cat pi-web/licences.json > "$PAGE_LICENCES"
 	find "$WEB" -type f | while read -r f; do gzip -9 -n -c "$f" > "$TMP/gz" && cat "$TMP/gz" > "$f.gz"; done
 	echo "the web pages: $(find "$WEB" -type f ! -name '*.gz' | wc -l) files, $(du -sk "$WEB" | cut -f1) KB with the gzipped ones"
 	exit 0
@@ -91,6 +97,9 @@ if [ $GUI = 1 ]; then
 		die "there are no web pages in internal/web/dist: run 'sh build-pi.sh gui' first (--no-gui makes a test package without them)"
 	go list -tags webui -f '{{join .EmbedFiles "\n"}}' ./internal/web | grep -qx 'dist/index.html.gz' ||
 		die "internal/web doesn't embed dist with the build tag webui: a package without the web pages can't be released (--no-gui makes a test package)"
+	# Those of another build's pages would name the wrong packages.
+	grep -q "\"index\": \"$(sha256sum "$WEB/index.html" | cut -d' ' -f1)\"" "$PAGE_LICENCES" 2>/dev/null ||
+		die "internal/web/page-licences.json doesn't belong to these web pages: run 'sh build-pi.sh gui' again"
 fi
 if [ "${SKIP_TESTS:-}" != 1 ]; then
 	go vet ./...
@@ -127,6 +136,10 @@ done
 
 doc=$S/usr/share/doc/segap
 put 644 "$PKG/debian/copyright" "$doc/copyright"
+set -- -tree "$S" -arch "$ARCH"
+[ $GUI = 0 ] || set -- "$@" -tags "$TAGS" -page "$PAGE_LICENCES"
+go run ./cmd/pi-licences "$@" > "$TMP/licences.txt"
+put 644 "$TMP/licences.txt" "$doc/licences.txt"
 printf 'segap (%s) trixie; urgency=medium\n\n  * See https://github.com/oshri-almog/SegAP/releases/tag/linux-v%s\n\n -- %s  %s\n' \
 	"$VERSION" "$VERSION" "$(sed -n 's/^Maintainer: //p' "$PKG/debian/control.in")" "$(date -u -R -d "@$SOURCE_DATE_EPOCH")" |
 	gzip -9 -n > "$doc/changelog.Debian.gz"

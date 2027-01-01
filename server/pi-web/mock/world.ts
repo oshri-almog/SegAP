@@ -27,6 +27,7 @@ export const SCENARIOS = {
   many: "60 devices with long names",
   trouble: "Deaf adapter, too little USB power",
   usbport: "A board with a USB port for a computer",
+  manual: "For the manual's pictures (pictures.sh): no strange device names",
 } as const;
 export type Scenario = keyof typeof SCENARIOS;
 export const isScenario = (x: unknown): x is Scenario => typeof x === "string" && x in SCENARIOS;

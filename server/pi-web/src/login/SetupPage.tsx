@@ -56,7 +56,7 @@ export function SetupPage({ version, onDone }: { version: string; onDone: () => 
           <UserName />
           <PasswordInput
             label="New password"
-            description={`At least ${MIN} characters. The same password also opens SegAP over the USB cable.`}
+            description={`At least ${MIN} characters`}
             value={password}
             onChange={(e) => setPassword(e.currentTarget.value)}
             autoComplete="new-password"
