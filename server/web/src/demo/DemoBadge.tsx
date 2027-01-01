@@ -1,7 +1,7 @@
 /* The demo's mark in the header: what this is, and a link to the project. Rendered only in the demo build. */
 import { ActionIcon, Anchor, Badge, Group, Popover, Stack, Text, Tooltip } from "@mantine/core";
 import { IconBrandGithub, IconFlask } from "@tabler/icons-react";
-import { DEMO_REPO_URL } from "./flag";
+import { DEMO_P4_URL, DEMO_REPO_URL } from "./flag";
 
 export function DemoBadge() {
   return (
@@ -50,6 +50,9 @@ function DemoInfo() {
             Nothing you do here is sent anywhere: changes stay in this browser until you reload the page. Restarts, firmware and a
             few other actions are not available.
           </Text>
+          <Anchor href={DEMO_P4_URL} size="sm">
+            Live demo of the ESP32-P4 setup page
+          </Anchor>
           <Anchor href={DEMO_REPO_URL} target="_blank" rel="noopener noreferrer" size="sm">
             <IconBrandGithub size={14} style={{ verticalAlign: "-2px", marginRight: 4 }} />
             Source and documentation on GitHub
