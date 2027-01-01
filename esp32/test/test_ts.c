@@ -78,6 +78,7 @@ int microlink_get_peer_count(const microlink_t *m) { return 0; }
 esp_err_t microlink_get_peer_info(const microlink_t *m, int i, microlink_peer_info_t *p) { return ESP_ERR_NOT_FOUND; }
 uint16_t microlink_get_derp_home(const microlink_t *m, char code[8]) { if (code) strcpy(code, "fra"); return 4; }
 uint32_t microlink_resolve(const microlink_t *m, const char *n) { return 0; }
+void microlink_peer_text(microlink_t *m, uint32_t ip, char *out, size_t size) { snprintf(out, size, "peer %lx", (unsigned long)ip); }
 bool ml_wg_mgr_peer_is_up(microlink_t *m, uint32_t ip) { return true; }
 esp_err_t ml_wg_mgr_post_request(microlink_t *m, int what, uint32_t ip) { return ESP_OK; }
 
@@ -235,6 +236,9 @@ static void test_node(void) {
     run(10);
     segap_ts_status_t s = now();
     assert(s.state == SEGAP_TS_UP && s.n_routes == 1 && !strcmp(s.routes[0], "10.49.1.0/24") && !s.error[0]);
+    char text[40];
+    segap_ts_server_text(text, sizeof text);
+    assert(!strcmp(text, "no server"));          // this login named none
 
     // other settings: nothing happens, the step closes at once
     clock_ms += 600000;
