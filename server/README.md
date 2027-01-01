@@ -43,7 +43,8 @@ DATABASE_URL=postgres://segap:segap-dev@127.0.0.1:55432/segap \
 MGMT_SECRET_KEY=$(openssl rand -base64 32) MGMT_ALLOW_SOURCES=any MGMT_SECURE_COOKIES=false \
 npm run dev -w api
 npm run dev -w web                                      # UI on http://localhost:5173 (proxies /api)
-# a simulated phone with a simulated HaLow network (--platform openwrt: a simulated SegAP router instead):
+# a simulated phone with a simulated HaLow network (--platform openwrt: a simulated SegAP
+# router instead; --platform esp32: a SegAP device with an ESP32-P4 and four HaLow boards):
 npm start -w tools/agent-sim -- --server http://127.0.0.1:8080 --code <enrollment code> --state sim.json
 ```
 Without `MGMT_TS_HELPER` the server has no Tailscale control: *Admin → Tailscale* shows "Not connected to

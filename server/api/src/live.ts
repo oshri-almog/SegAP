@@ -8,6 +8,7 @@ import type { AgentHub } from "./agents/hub.js";
 import { many, one, type Db } from "./db.js";
 import { hasRole, type UserRow } from "./auth.js";
 import { uuidSchema } from "./http.js";
+import { loginRequests } from "./services/boardLogins.js";
 import { deviceSummary } from "./services/devices.js";
 import { nodeSummary } from "./services/nodes.js";
 
@@ -228,13 +229,16 @@ export class LiveHub {
     this.timer = null;
   }
 
-  broadcast(msg: LiveMessage) {
+  /** [admins]: what admins get in its place. */
+  broadcast(msg: LiveMessage, admins: LiveMessage = msg) {
     const text = JSON.stringify(msg);
+    const adminText = admins === msg ? text : JSON.stringify(admins);
     for (const c of this.clients) {
-      if (msg.type === "audit" && !hasRole(c.user, "admin")) continue;
+      const admin = hasRole(c.user, "admin");
+      if (msg.type === "audit" && !admin) continue;
       if (c.socket.readyState === 1) {
         try {
-          c.socket.send(text);
+          c.socket.send(admin ? adminText : text);
         } catch {
           /* closing */
         }
@@ -251,7 +255,9 @@ export class LiveHub {
     if (!this.clients.size) return;
     try {
       const d = await deviceSummary(this.db, id);
-      if (d) this.broadcast({ type: "device", device: d });
+      if (!d) return;
+      const asked = loginRequests(id);
+      this.broadcast({ type: "device", device: d }, asked.length ? { type: "device", device: { ...d, loginRequests: asked } } : undefined);
     } catch (err) {
       this.log.warn({ err, deviceId: id }, "live device update failed");
     }

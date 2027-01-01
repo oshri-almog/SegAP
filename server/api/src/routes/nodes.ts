@@ -22,8 +22,9 @@ import { confirmChange, openFirmwarePending, revertChange } from "../services/co
 import { mgmtCapable, mgmtState, toPending } from "../services/manage.js";
 import { encryptSecretFields, forgetKey, mgmtKey, pairUnit, readMgmt, routeOf, routeSigns, signedCall } from "../services/mgmt.js";
 import { joinNetwork } from "../services/join.js";
-import { getNodeRow, listNodes, nodeSummary, REPORT_WINDOW_SQL, toNodeSummary, type NodeRow } from "../services/nodes.js";
+import { approveDevice, getNodeRow, listNodes, nodeSummary, ownedProblem, REPORT_WINDOW_SQL, toNodeSummary, type NodeRow } from "../services/nodes.js";
 import { storeScan } from "../services/geo.js";
+import { holdersOf } from "../services/loginHolders.js";
 import { prepareUsbBoard } from "../services/usbprep.js";
 import { nodeSeries } from "../services/series.js";
 import { decryptSecrets, NODE_SECRET_PATHS } from "../crypto.js";
@@ -87,6 +88,23 @@ function routeInfo(ctx: Ctx, n: NodeRow) {
   return { viaDeviceId: n.via_device_id, viaDevice: n.via_device_name, target: n.via_serial ? { serial: n.via_serial } : n.ip ? { ip: n.ip } : null, path };
 }
 
+/** The HaLow channels unit [n] may use in [region]: as the unit says, else from the server's table. */
+export async function halowChannels(ctx: Ctx, n: NodeRow, region: string): Promise<HalowChannels> {
+  const table = (): HalowChannels => ({ region: region, source: "table",
+    channels: (regionChannels(region) ?? []).map((c) => ({ ch: c.ch, bw: c.bw, freqKhz: null, eirpDbm: null })) });
+  if (!n.via_approved || !toNodeSummary(n).manageable) return table();
+  try {
+    const r = await unitCall(ctx.agents, ctx.ring, ctx.db, n, { method: "GET", path: "/api/channels", query: { region: region }, timeoutMs: 8_000 }, ctx.log);
+    const j = JSON.parse(r.body) as { channels?: unknown };
+    if (r.status !== 200 || !Array.isArray(j.channels)) return table();
+    return { region: region, source: "unit", channels: (j.channels as Record<string, unknown>[]).filter((c) => typeof c["ch"] === "number")
+      .map((c) => ({ ch: c["ch"] as number, bw: Number(c["bw"]) || 1, freqKhz: typeof c["freq_khz"] === "number" ? c["freq_khz"] : null,
+        eirpDbm: typeof c["eirp"] === "number" ? c["eirp"] : null })) };
+  } catch {
+    return table();
+  }
+}
+
 export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
   const mustExist = async (id: string) => {
     const n = await getNodeRow(ctx.db, id);
@@ -101,7 +119,7 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.get("/api/v1/nodes/:id", async (req) => {
-    requireRole(req, "viewer");
+    const u = requireRole(req, "viewer");
     const id = idParam(req);
     const n = await mustExist(id);
     // the devices attached to this unit, from the network-wide list of the phone that sees it
@@ -120,7 +138,8 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
         }
       }
     }
-    return { node: toNodeSummary(n), status: n.last_status ?? null, statusAt: iso(n.last_status_at), devices };
+    const loginHolders = hasRole(u, "admin") ? { loginHolders: await holdersOf(ctx.db, id) } : {};
+    return { node: toNodeSummary(n), status: n.last_status ?? null, statusAt: iso(n.last_status_at), devices, ...loginHolders };
   });
 
   app.patch("/api/v1/nodes/:id", async (req) => {
@@ -155,12 +174,13 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
       if (b.fixedPosition) {
         // the unit's own GPS fix stays its position while it is live: taken within the report window (3 minutes,
         // or 3 telemetry intervals when longer), as a unit counts as online; else the fixed position replaces it
-        const liveGps = `(position_source = 'gps' AND position_at > now() - ${REPORT_WINDOW_SQL})`;
+        const liveGps = `(position_source IN ('gps', 'shared') AND position_at > now() - ${REPORT_WINDOW_SQL})`;
         await exec(ctx.db,
           `UPDATE nodes SET fixed_position = ${POINT_SQL(3, 2)},
                   position = CASE WHEN ${liveGps} THEN position ELSE ${POINT_SQL(3, 2)} END,
                   position_source = CASE WHEN ${liveGps} THEN position_source ELSE 'fixed' END,
-                  position_at = CASE WHEN ${liveGps} THEN position_at ELSE now() END
+                  position_at = CASE WHEN ${liveGps} THEN position_at ELSE now() END,
+                  position_from = CASE WHEN ${liveGps} THEN position_from END
             WHERE id = $1`, [id, b.fixedPosition.lat, b.fixedPosition.lon]);
       } else {
         await exec(ctx.db,
@@ -176,20 +196,8 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
       await exec(ctx.db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1",
         [id, encrypt(ctx.ring, JSON.stringify(b.credentials))]);
     }
-    // only when asked: the phone the admin named is approved for the unit (its login, reads, changes). Once the
-    // unit's row is free, like a phone's report of it (services/nodes.ts withUnit): a report waiting for the row
-    // then sees the approval, and the approval waits for a report that came first.
-    const approved = toApprove
-      ? await tx(ctx.db, async (c) => {
-        await c.query("SELECT 1 FROM nodes WHERE id = $1 FOR NO KEY UPDATE", [id]);
-        return exec(c,
-          // an admin's approval also confirms a first-reach one: pairing goes only through phones an admin approved
-          `INSERT INTO node_trust (node_id, device_id, approved_by, source)
-           SELECT $1, d.id, $3, 'admin' FROM devices d WHERE d.id = $2 AND d.deleted_at IS NULL
-           ON CONFLICT (node_id, device_id) DO UPDATE SET source = 'admin', approved_by = coalesce(node_trust.approved_by, EXCLUDED.approved_by)
-             WHERE node_trust.source <> 'admin'`, [id, b.viaDeviceId, me.id]);
-      })
-      : 0;
+    // only when asked: the phone the admin named is approved for the unit (its login, reads, changes)
+    const approved = toApprove ? await approveDevice(ctx.db, id, b.viaDeviceId!, me.id) : false;
     const what = Object.keys(b).filter((k) => k !== "approveVia" && k !== "viaDeviceId").map((k) => (k === "credentials" ? "login" : k));
     if (approved) what.push(`approved phone ${toApprove!.name}`);
     await audit(ctx.db, { userId: me.id, action: "node.update", targetType: "node", targetId: id, summary: `${n.name ?? n.hostname}: ${what.join(", ")}`,
@@ -263,6 +271,8 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
     requireApprovedRoute(n);
     const plan = await planPush(ctx.db, ctx.ring, ctx.agents, n, b.config, undefined, ctx.log);
     const local = validateUnitConfig(plan.clear, { fw: n.fw, board: n.board, masked: !!plan.caps?.mask });
+    const owned = ownedProblem(n, plan.sent);
+    if (owned) local.unshift(owned);
     const out: NodeConfigCheck = {
       ok: null, errors: [], warnings: [], unitSkipped: null, changed: plan.diff.changed, removed: plan.diff.removed, sends: plan.sends, sent: plan.sent,
       guard: plan.guard, confirmS: plan.confirmS, local,
@@ -527,19 +537,7 @@ export function nodeRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = idParam(req);
     const n = await mustExist(id);
     const q = parse(z.object({ region: z.string().regex(/^[A-Z]{2}$/, "a region such as US") }), req.query);
-    const table = (): HalowChannels => ({ region: q.region, source: "table",
-      channels: (regionChannels(q.region) ?? []).map((c) => ({ ch: c.ch, bw: c.bw, freqKhz: null, eirpDbm: null })) });
-    if (!n.via_approved || !toNodeSummary(n).manageable) return table();
-    try {
-      const r = await unitCall(ctx.agents, ctx.ring, ctx.db, n, { method: "GET", path: "/api/channels", query: { region: q.region }, timeoutMs: 8_000 }, ctx.log);
-      const j = JSON.parse(r.body) as { channels?: unknown };
-      if (r.status !== 200 || !Array.isArray(j.channels)) return table();
-      return { region: q.region, source: "unit", channels: (j.channels as Record<string, unknown>[]).filter((c) => typeof c["ch"] === "number")
-        .map((c) => ({ ch: c["ch"] as number, bw: Number(c["bw"]) || 1, freqKhz: typeof c["freq_khz"] === "number" ? c["freq_khz"] : null,
-          eirpDbm: typeof c["eirp"] === "number" ? c["eirp"] : null })) };
-    } catch {
-      return table();
-    }
+    return halowChannels(ctx, n, q.region);
   });
 
   /* ---------------------------------------------------------------- actions */

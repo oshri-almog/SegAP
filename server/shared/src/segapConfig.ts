@@ -8,11 +8,13 @@
  * A SegAP router (segapd on OpenWrt, P5) uses the same config.json plus router fields: `bands`, `width5`, per
  * network `uplink` and `uplinkStrict`, `location` and `tailscaleStorage`; it ignores the Android-only ones (iface,
  * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
+ * What an ESP32 device adds from 0.3 on (`on`, `radios`, `halow`, `esp32`): esp32Config.ts.
  *
  * Shared by the web UI (its editors) and the server (config sets: configsets/merge.ts checks a merged configuration
  * with the same rules). Moved here from web/src/lib/phoneConfig.ts.
  */
 import { SECRET_MASK } from "./api.js";
+import { esp32Problems, parseCarrier, uplinkName, type Esp32Config, type Esp32Facts, type LinkHalow, type ProfileRadio } from "./esp32Config.js";
 import {
   addressingBlock,
   broadcastOf,
@@ -66,6 +68,10 @@ export interface PhoneGroup {
   uplink?: string;
   /** Router: with a pinned uplink down, no internet (true) instead of the router's main route (false). */
   uplinkStrict?: boolean;
+  /** ESP32 0.3: the radios and ports it is on (esp32Config.ts, carriersOf); absent: the device's own radio. */
+  on?: string[];
+  /** ESP32 0.3: a Wi-Fi name of its own; "" or absent: the profile's. */
+  ssid?: string;
   [key: string]: unknown;
 }
 
@@ -105,6 +111,8 @@ export interface HotspotSettings {
 export interface HotspotProfile extends HotspotSettings {
   id: string;
   name: string;
+  /** ESP32 0.3: the boards' Wi-Fi radios ("wifi:<linkId>") while this profile is in use; never at the top level. */
+  radios?: Record<string, ProfileRadio>;
   [key: string]: unknown;
 }
 
@@ -125,6 +133,10 @@ export interface UsbLink {
   remoteSubnets: string[];
   internetSource: boolean;
   otherAppsMayReach: boolean;
+  /** ESP32 0.3: the board's own page and API can be reached from the tailnet. */
+  shareBoard?: boolean;
+  /** ESP32 0.3: the board's HaLow settings; absent or null: the device leaves them alone. */
+  halow?: LinkHalow | null;
   [key: string]: unknown;
 }
 
@@ -139,6 +151,8 @@ export interface PhoneConfig extends HotspotSettings {
   location?: { lat: number; lon: number } | null;
   /** Router: the SD card or USB drive holding SegAP's storage ("" or absent: found under /mnt by itself). */
   tailscaleStorage?: string;
+  /** ESP32 devices (read it with readEsp32). */
+  esp32?: Esp32Config;
   [key: string]: unknown;
 }
 
@@ -230,6 +244,8 @@ export function readGroup(g: Record<string, unknown>): PhoneGroup {
   const router: Partial<PhoneGroup> = {};
   if (typeof g["uplink"] === "string") router.uplink = g["uplink"];
   if (typeof g["uplinkStrict"] === "boolean") router.uplinkStrict = g["uplinkStrict"];
+  if (Array.isArray(g["on"])) router.on = strings(g, "on");
+  if (typeof g["ssid"] === "string") router.ssid = g["ssid"];
   return {
     ...g,
     id: s(g, "id", ""),
@@ -498,13 +514,30 @@ export function withoutGroup(c: PhoneConfig, id: string): PhoneConfig {
   };
 }
 
-/** Without USB link `id`: networks and other links lose their access to it. */
+/**
+ * Without USB link `id`: networks and other links lose their access to it. On an ESP32 device also everything that is named
+ * after it: the networks' radios, a network's uplink, the profiles' radios and the uplinks (none left: "usb", the boards).
+ */
 export function withoutLink(c: PhoneConfig, id: string): PhoneConfig {
-  return {
+  const mine = (x: string) => parseCarrier(x)?.linkId === id;
+  const up = (x: string) => uplinkName(x) === `usb:${id}`;
+  const next: PhoneConfig = {
     ...c,
     usbLinks: c.usbLinks.filter((l) => l.id !== id).map((l) => ({ ...l, canReach: l.canReach.filter((x) => x !== id) })),
-    groups: c.groups.map((g) => ({ ...g, canReach: g.canReach.filter((x) => x !== id) })),
+    groups: c.groups.map((g) => ({
+      ...g, canReach: g.canReach.filter((x) => x !== id), ...(g.on ? { on: g.on.filter((x) => !mine(x)) } : {}),
+      ...(g.uplink !== undefined && up(g.uplink) ? { uplink: "auto" } : {}),
+    })),
+    profiles: c.profiles.map((p) => (isObj(p.radios) ? { ...p, radios: Object.fromEntries(Object.entries(p.radios).filter(([x]) => !mine(x))) } : p)),
   };
+  if (!isObj(c.esp32)) return next;
+  const esp32 = { ...c.esp32 };
+  if (Array.isArray(esp32.uplinks) && esp32.uplinks.some(up)) {
+    const left = esp32.uplinks.filter((x) => !up(x));
+    esp32.uplinks = left.length ? left : ["usb"];
+  }
+  if (isObj(esp32.uplinkCheck)) esp32.uplinkCheck = Object.fromEntries(Object.entries(esp32.uplinkCheck).filter(([x]) => !up(x)));
+  return { ...next, esp32 };
 }
 
 /** Keeps the DHCP range inside the subnet when the gateway or prefix changes (GroupEditScreen.syncRange). */
@@ -809,7 +842,8 @@ const SYSTEM_ROOTS = ["/etc", "/tmp", "/var", "/proc", "/sys", "/dev", "/overlay
 export function uplinkProblem(c: PhoneConfig, g: Pick<PhoneGroup, "name" | "uplink">): string | null {
   const u = g.uplink;
   if (u === undefined || u === "" || u === "auto") return null;
-  if (u.startsWith("usb:")) {
+  // an ESP32 device also writes "usb.<id>"; on OpenWrt that can be an interface
+  if (u.startsWith("usb:") || (u.startsWith("usb.") && c.usbLinks.some((x) => x.id === u.slice(4)))) {
     const id = u.slice(4);
     const l = c.usbLinks.find((x) => x.id === id);
     if (!l) return `${g.name}: the uplink USB link ${id} doesn't exist`;
@@ -839,8 +873,11 @@ export function storageProblem(v: unknown): string | null {
   return null;
 }
 
-/** The router fields and what a router can't express (segapd's validateRouter); the config as read (raw types kept). */
-export function validateRouterConfig(c: PhoneConfig): string[] {
+/**
+ * The router fields and what a router can't express (segapd's validateRouter); the config as read (raw types kept).
+ * [esp32]: an ESP32 device's, whose bands, width and uplinks esp32Problems checks.
+ */
+export function validateRouterConfig(c: PhoneConfig, esp32 = false): string[] {
   const errors: string[] = [];
   const bands = c["bands"] as unknown;
   if (bands !== undefined && !Array.isArray(bands)) errors.push('Bands must be a list such as ["2g","5g"]');
@@ -856,8 +893,8 @@ export function validateRouterConfig(c: PhoneConfig): string[] {
     const ok = bands.length > 0 && bands.every((b, i) => (b === "2g" || b === "5g") && bands.indexOf(b) === i);
     if (!ok) errors.push('Bands must be "2g", "5g" or both');
   }
-  if (typeof width === "number" && ![20, 40, 80].includes(width)) errors.push("5 GHz width must be 20, 40 or 80 MHz");
-  for (const g of c.groups) {
+  if (!esp32 && typeof width === "number" && ![20, 40, 80].includes(width)) errors.push("5 GHz width must be 20, 40 or 80 MHz");
+  for (const g of esp32 ? [] : c.groups) {
     const p = uplinkProblem(c, g);
     if (p) errors.push(p);
   }
@@ -874,10 +911,12 @@ export function validateRouterConfig(c: PhoneConfig): string[] {
 
 /**
  * Every problem the device would report for this config (networks, fixed IPs, blocks, USB links); a router's
- * ("openwrt") are segapd's: without the Android-only checks, with the router fields.
+ * ("openwrt") are segapd's: without the Android-only checks, with the router fields. [esp32]: a device with the cap
+ * net.carriers, with what is known about it (esp32FactsOf): its own rules too.
  */
-export function allProblems(c: PhoneConfig, platform: "android" | "openwrt" = "android"): string[] {
+export function allProblems(c: PhoneConfig, platform: "android" | "openwrt" = "android", esp32: Esp32Facts | null = null): string[] {
   if (platform !== "openwrt") return [...validateConfig(c), ...validateUsbLinks(c)];
   const off = c.groups.length > 0 && !c.groups.some((g) => g.enabled) ? ["All networks are switched off - switch one on (Networks tab)"] : [];
-  return [...new Set([...off, ...validateConfig(c, true), ...validateUsbLinks(c), ...validateRouterConfig(c)])];
+  return [...new Set([...off, ...validateConfig(c, true), ...validateUsbLinks(c), ...validateRouterConfig(c, !!esp32),
+    ...(esp32 ? esp32Problems(c, esp32) : [])])];
 }

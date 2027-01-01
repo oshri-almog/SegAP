@@ -311,14 +311,26 @@ function receivedOf(e: unknown): number | null {
  * connection less than 10 minutes ago (and it was used or put since), else the pieces in order (`node.blob.put`).
  * Throws 423 offline, 409 agent_unsupported (no node.blob), or what the agent refused.
  */
-export async function ensureBlob(db: Queryable, hub: AgentHub, deviceId: string, img: ImageMeta, blobId: string, log?: Log): Promise<void> {
+export function ensureBlob(db: Queryable, hub: AgentHub, deviceId: string, img: ImageMeta, blobId: string, log?: Log): Promise<void> {
+  return ensureBytes(hub, deviceId, { ...img, piece: (offset, len) => imagePiece(db, img.id, offset, len) }, blobId, log);
+}
+
+/** An image to hand over, in pieces. */
+export interface ImageBytes {
+  size: number;
+  sha256: string;
+  piece(offset: number, len: number): Promise<Buffer>;
+}
+
+/** [ensureBlob] for an image from anywhere (a device's own firmware: routes/remote.ts). */
+export async function ensureBytes(hub: AgentHub, deviceId: string, img: ImageBytes, blobId: string, log?: Log): Promise<void> {
   const key = `${deviceId}|${blobId}`;
   for (;;) {
     const busy = transfers.get(key);
     if (!busy) break;
     await busy.catch(() => {});
   }
-  const p = putBlob(db, hub, deviceId, img, blobId, log);
+  const p = putBlob(hub, deviceId, img, blobId, log);
   const tail = p.finally(() => {
     if (transfers.get(key) === tail) transfers.delete(key);
   });
@@ -326,7 +338,7 @@ export async function ensureBlob(db: Queryable, hub: AgentHub, deviceId: string,
   return tail;
 }
 
-async function putBlob(db: Queryable, hub: AgentHub, deviceId: string, img: ImageMeta, blobId: string, log?: Log): Promise<void> {
+async function putBlob(hub: AgentHub, deviceId: string, img: ImageBytes, blobId: string, log?: Log): Promise<void> {
   const conn = hub.get(deviceId);
   if (!conn) throw new HttpError(423, "offline", "the phone (or router) the unit is reached through is not connected");
   if (!conn.caps.includes(CAP_NODE_BLOB)) {
@@ -345,7 +357,7 @@ async function putBlob(db: Queryable, hub: AgentHub, deviceId: string, img: Imag
   let restarted = false;
   while (offset < img.size) {
     const len = Math.min(BLOB_PIECE_BYTES, img.size - offset);
-    const data = await imagePiece(db, img.id, offset, len);
+    const data = await img.piece(offset, len);
     let r: { received: number; complete: boolean };
     try {
       r = blobPutResultSchema.parse(await hub.request(deviceId, "node.blob.put",

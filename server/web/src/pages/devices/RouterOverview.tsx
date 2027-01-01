@@ -21,6 +21,7 @@ import { OneOffKeyButton } from "../../components/OneOffKey";
 import { QrCode } from "../../components/QrCode";
 import { DASH, formatDateTime, formatDuration, formatLatLon, formatNumber, osmLink } from "../../lib/format";
 import type { DeviceTelemetry, TsNode } from "../../lib/telemetry";
+import { placeFrom } from "./Esp32Overview";
 
 const BAND_LABEL: Record<string, string> = { "2g": "2.4 GHz", "5g": "5 GHz" };
 
@@ -39,7 +40,7 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
   const r = tel.router;
   const loc = tel.location ?? (device.location ? { lat: device.location.lat, lon: device.location.lon } : null);
   return (
-    <SectionCard title="Router">
+    <SectionCard title={device.board ? "SegAP" : "Router"}>
       <KeyValue
         items={[
           ["Connection", <OnlineBadge key="o" online={device.online} lastSeenAt={device.lastSeenAt} />],
@@ -51,7 +52,8 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
           ["Uptime", r?.uptimeS != null ? formatDuration(r.uptimeS) : DASH],
           ["Memory free", r?.memAvailMB != null ? `${formatNumber(r.memAvailMB)} MB` : DASH],
           ["Flash free", r?.flashFreeKB != null ? `${formatNumber(r.flashFreeKB)} KB` : DASH],
-          [
+          // an ESP32 device's card and place have their own card below
+          device.board?.storage ? null : [
             "Storage",
             r?.storage ? (
               <Text key="s" size="sm">
@@ -66,10 +68,10 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
             "Location",
             loc ? (
               <Anchor key="l" href={osmLink(loc.lat, loc.lon)} target="_blank" rel="noopener noreferrer" size="sm">
-                {formatLatLon(loc.lat, loc.lon)} (fixed)
+                {formatLatLon(loc.lat, loc.lon)} {tel.location?.source === "gps" || tel.location?.source === "board" ? `(from ${placeFrom(tel)})` : "(fixed)"}
               </Anchor>
             ) : (
-              <Text key="l" size="sm" c="dimmed">not set (Configuration → Router)</Text>
+              <Text key="l" size="sm" c="dimmed">not set (Configuration → {device.board ? "Hardware" : "Router"})</Text>
             ),
           ],
           ["Enrolled", formatDateTime(device.enrolledAt)],
@@ -336,7 +338,19 @@ function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapNam
                   </Group>,
                 ]
               : null,
-            node.subnet
+            node.routes.length > 0
+              ? [
+                  "Shared subnets",
+                  <Stack key="rt" gap={2}>
+                    {node.routes.map((x) => (
+                      <Group key={x.cidr} gap={6}>
+                        <Mono>{x.cidr}</Mono>
+                        <Badge size="xs" variant="light" color={x.approved ? "teal" : "yellow"}>{x.approved ? "approved" : "waiting for approval"}</Badge>
+                      </Group>
+                    ))}
+                  </Stack>,
+                ]
+              : node.subnet
               ? [
                   "Shared subnet",
                   <Group key="s" gap={6}>

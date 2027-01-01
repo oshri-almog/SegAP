@@ -1,11 +1,14 @@
 /*
- * The demo's fictional world: sites, users, four phones, one SegAP router and nine HaLowRouter units in two parks, the devices
- * behind them, configurations with history, enrollment codes and the audit log. Everything is made up (names,
+ * The demo's fictional world: sites, users, four phones, one SegAP router and nine HaLowRouter units in two parks, an ESP32
+ * device with four more on its USB (esp32.ts), the devices behind them, configurations with history, enrollment codes and the audit log. Everything is made up (names,
  * addresses, positions) and built from `now`, so times read "a minute ago" whenever the page is opened.
  *
  * This is the store the mock backend (backend.ts) reads and writes, and the simulation (live.ts) moves.
  */
-import type { AuditEntry, DeviceSummary, Enrollment, FirmwareImage, JobKind, Settings, Site, User } from "@segap/shared";
+import type {
+  AuditEntry, DeviceSummary, Enrollment, FirmwareImage, JobKind, PositionSource, RouterRadioTelemetry, RouterTelemetry, Settings, Site, UplinkTelemetry, User,
+} from "@segap/shared";
+import { type Esp32Model, p4Config, p4Device, p4UnitConfigs, p4Units } from "./esp32";
 import { clientMacOf, hash32, macOf, offset, revOf } from "./random";
 
 /* ---------------------------------------------------------------- the model */
@@ -23,6 +26,8 @@ export interface HotspotClientModel {
   uploadRate: number;
   downloadRate: number;
   connectedSince: number;
+  /** ESP32 devices: the radio or port it is on. */
+  on?: string;
 }
 
 export interface Revision {
@@ -63,7 +68,8 @@ export interface PhoneModel {
   lastSeenAt: number;
   engine: { state: "RUNNING" | "STOPPED" | "STARTING" | "FAILED"; backend: string; iface: string; upstream: string } | null;
   battery: { pct: number; charging: boolean; tempC: number } | null;
-  location: { lat: number; lon: number; accM: number; at: number } | null;
+  /** `source`, `from`: an ESP32 device's (absent: a phone's fix, a router's fixed place). */
+  location: { lat: number; lon: number; accM: number; at: number; source?: string; from?: string } | null;
   tailnetIp: string | null;
   notes: string;
   clients: HotspotClientModel[];
@@ -77,19 +83,23 @@ export interface PhoneModel {
   arch?: string | null;
   /** Routers: what segapd reports about the router itself. */
   router?: RouterModel | null;
-  uplinks?: { name: string; device: string | null; up: boolean; gateway: string | null; metric: number | null; internet: boolean | null; ip: string | null }[];
+  uplinks?: UplinkTelemetry[];
   /** Routers: each network's own Tailscale node. */
   ts?: TsNodeModel[];
   tsAutoLogin?: boolean;
+  /** Gets the logins of HaLow boards (an admin's switch). */
+  boardLogins?: boolean;
   tsLoginPaused?: string[];
+  /** An ESP32 device (cap esp32). */
+  esp32?: Esp32Model;
 }
 
 export interface RouterModel {
   bootAt: number;
   memAvailMB: number;
   flashFreeKB: number;
-  storage: { path: string; freeMB: number } | null;
-  radios: { name: string; band: string; channel: number; sharedWithUplink: boolean; up: boolean }[];
+  storage: NonNullable<RouterTelemetry["storage"]> | null;
+  radios: RouterRadioTelemetry[];
 }
 
 export interface TsNodeModel {
@@ -150,7 +160,7 @@ export interface UnitModel {
   linkBase: { upRssi: number | null; apRssi: number | null; rttMs: number | null; loss: number | null } | null;
   battery: { pct: number; voltage: number } | null;
   temperatureC: number | null;
-  position: { lat: number; lon: number; source: "gps" | "phone" | "fixed"; at: number } | null;
+  position: { lat: number; lon: number; source: PositionSource; at: number; from?: string } | null;
   fixedPosition: { lat: number; lon: number } | null;
   /** HaLowRouter 1.8.1+: its interfaces as [iface, role, up]; null on older firmware (no details). */
   ifs: [string, string, boolean][] | null;
@@ -232,10 +242,12 @@ export const PHONE_CAR = "d0000000-0000-4000-8000-000000000003";
 export const PHONE_SPARE = "d0000000-0000-4000-8000-000000000004";
 /** The SegAP router (segapd on a GL-MT1300) at the river depot. */
 export const ROUTER_DEPOT = "d0000000-0000-4000-8000-000000000005";
+/** The ESP32 device (SegAP for ESP32-P4) in the workshop. */
+export const DEVICE_P4 = "d0000000-0000-4000-8000-000000000006";
 
 /**
  * The devices on a SegAP new enough to enforce the access policy and to number new networks from their address
- * plan block (capabilities acl and addressing): all but the spare phone (app 1.4).
+ * plan block (capabilities acl and addressing): all but the spare phone (app 1.4) and the ESP32 device.
  */
 export const NEWER_SEGAP: ReadonlySet<string> = new Set([PHONE_FIELD, PHONE_VAN, PHONE_CAR, ROUTER_DEPOT]);
 
@@ -248,6 +260,11 @@ export const UNIT_MESH_A = "a0000000-0000-4000-8000-000000000006";
 export const UNIT_MESH_B = "a0000000-0000-4000-8000-000000000007";
 export const UNIT_PIER = "a0000000-0000-4000-8000-000000000008";
 export const UNIT_DEPOT = "a0000000-0000-4000-8000-000000000009";
+/** The boards on the ESP32 device's USB: its internet, two access points, the cameras'. */
+export const UNIT_P4_LINK = "a0000000-0000-4000-8000-00000000000a";
+export const UNIT_P4_A = "a0000000-0000-4000-8000-00000000000b";
+export const UNIT_P4_B = "a0000000-0000-4000-8000-00000000000c";
+export const UNIT_P4_C = "a0000000-0000-4000-8000-00000000000d";
 
 export const USER_DEMO = "c0000000-0000-4000-8000-000000000001";
 const USER_OLGA = "c0000000-0000-4000-8000-000000000002";
@@ -284,7 +301,7 @@ interface GroupSpec {
   canReach?: string[];
 }
 
-function group(g: GroupSpec) {
+export function group(g: GroupSpec) {
   return {
     id: g.id,
     name: g.name,
@@ -307,7 +324,7 @@ function group(g: GroupSpec) {
   };
 }
 
-function profile(id: string, name: string, ssid: string, channel: number, engineMode: string, over: Record<string, unknown> = {}) {
+export function profile(id: string, name: string, ssid: string, channel: number, engineMode: string, over: Record<string, unknown> = {}) {
   return {
     id,
     name,
@@ -329,7 +346,7 @@ function profile(id: string, name: string, ssid: string, channel: number, engine
   };
 }
 
-function phoneConfig(opts: {
+export function phoneConfig(opts: {
   profiles: ReturnType<typeof profile>[];
   /** Routers add their per-network fields (uplink, uplinkStrict). */
   groups: (ReturnType<typeof group> & Record<string, unknown>)[];
@@ -350,7 +367,7 @@ function phoneConfig(opts: {
   };
 }
 
-function usbLink(id: string, name: string, serial: string, net: number, remote: string[]) {
+export function usbLink(id: string, name: string, serial: string, net: number, remote: string[]) {
   return {
     id,
     name,
@@ -374,7 +391,7 @@ function usbLink(id: string, name: string, serial: string, net: number, remote: 
 const clone = <T>(v: T): T => structuredClone(v);
 
 /** A HaLowRouter configuration as the board's /api/config gives it (passwords in clear here). */
-function unitConfig(o: {
+export function unitConfig(o: {
   hostname: string;
   mode: string;
   ssid: string;
@@ -430,7 +447,7 @@ function rev(w: World, config: Record<string, unknown>, at: number, source: "dev
 /** The field crew's printer (a fixed IP on Crew): the access policy's demo rules name it by this MAC. */
 export const PRINTER_MAC = "0E:5E:A1:00:00:10";
 
-function client(key: string, groupId: string, ip: string, hostname: string | null, rssi: number, since: number, down: number): HotspotClientModel {
+export function client(key: string, groupId: string, ip: string, hostname: string | null, rssi: number, since: number, down: number): HotspotClientModel {
   return {
     mac: key === "printer" ? PRINTER_MAC : clientMacOf(`client:${key}`),
     groupId,
@@ -447,7 +464,7 @@ function client(key: string, groupId: string, ip: string, hostname: string | nul
   };
 }
 
-function dev(name: string, iface: UnitDeviceModel["iface"], ip: string, rssi: number | null, rttMs: number | null, over: Partial<UnitDeviceModel> = {}): UnitDeviceModel {
+export function dev(name: string, iface: UnitDeviceModel["iface"], ip: string, rssi: number | null, rttMs: number | null, over: Partial<UnitDeviceModel> = {}): UnitDeviceModel {
   return { mac: macOf(`dev:${name}`), ip, name, iface, rssi, kind: "client", active: true, lastSeenS: 2, rttMs, loss: rttMs === null ? null : 0, ...over };
 }
 
@@ -731,7 +748,16 @@ export function createWorld(now: number = Date.now()): World {
   };
   depot.history = [rev(w, depotCfg, now - 9 * DAY, "device", null, null, "first revision")];
 
-  w.phones = [field, van, car, spare, depot];
+  /* ------------------------------------------------ the ESP32 device */
+
+  const p4 = p4Device(now, p4Config());
+  {
+    const v1 = clone(p4.config);
+    (v1["esp32"] as Record<string, unknown>)["uplinks"] = ["usb:u1", "wifi"];
+    p4.history = [rev(w, v1, now - 2 * DAY, "device", null, null, "first revision"), rev(w, p4.config, now - 8 * HOUR, "server", me, "Ethernet as second uplink", "esp32.uplinks")].reverse();
+  }
+
+  w.phones = [field, van, car, spare, depot, p4];
 
   /* ------------------------------------------------ units */
 
@@ -1010,6 +1036,7 @@ export function createWorld(now: number = Date.now()): World {
       wifiSsid: "DEPOT-WIFI",
       devices: [dev("dock-cam", "wifi", "192.168.4.3", -57, 3)],
     }),
+    ...p4Units(now, unitBase, link),
   ];
 
   /* ------------------------------------------------ unit configurations */
@@ -1024,6 +1051,7 @@ export function createWorld(now: number = Date.now()): World {
     [UNIT_MESH_B]: unitConfig({ hostname: "halow-mesh-b", mode: "mesh_point", ssid: "RIVER-MESH", channel: 36, wifi: { mode: "ap", ssid: "MESH-B", channel: 1 }, eth: "lan", wan: ["halow"], lans: [lan("wifi", "192.168.8.1")], battery: true, gps: true }),
     [UNIT_DEPOT]: unitConfig({ hostname: "halow-depot", mode: "ap", ssid: "DEPOT-HALOW", channel: 40, wifi: { mode: "ap", ssid: "DEPOT-WIFI", channel: 1 }, eth: "off", wan: ["usb"], lans: [lan("halow", "192.168.165.1"), lan("wifi", "192.168.4.1")], battery: false, gps: false }),
     [UNIT_PIER]: unitConfig({ hostname: "halow-pier", mode: "mesh_point", ssid: "RIVER-MESH", channel: 36, wifi: null, eth: "lan", wan: ["halow"], lans: [lan("eth", "192.168.9.1")], battery: true, gps: false }),
+    ...p4UnitConfigs(),
   };
   for (const u of units) {
     const c = cfgs[u.id];
@@ -1084,6 +1112,7 @@ export function createWorld(now: number = Date.now()): World {
   ev(4 * DAY, olga, "device.config.put", "device", PHONE_VAN, "changed the configuration of Van Tab S8: Second DNS server");
   ev(3 * DAY, olga, "node.config.put", "node", UNIT_PATROL, "changed the configuration of Patrol: Clearer Wi-Fi name");
   ev(2 * DAY, me, "node.config.put", "node", UNIT_BASE, "changed the configuration of BASE: Wi-Fi channel 6");
+  ev(2 * DAY, null, "device.enroll", "device", DEVICE_P4, "Workshop P4 enrolled");
   ev(2 * DAY - HOUR, me, "node.patch", "node", UNIT_BASE2, "set the fixed position of BASE 2");
   ev(30 * HOUR, me, "settings.put", null, null, "changed the settings (retention, telemetry)");
   ev(26 * HOUR, olga, "node.scan", "node", UNIT_PATROL, "scan on Patrol");

@@ -5,7 +5,7 @@
  * (policy/compile.ts); so is the block's text (policy/hujson.ts).
  */
 import {
-  CAP_ACL, EMPTY_POLICY, aclStatusSchema, policySchema,
+  CAP_ACL, CAP_TS_ROUTES, EMPTY_POLICY, aclStatusSchema, policySchema,
   type AclShare, type DeviceAclView, type Policy, type PolicyApplyResult, type PolicyCheckResult, type PolicyRevisionSummary,
   type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
@@ -17,6 +17,8 @@ import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { compile, testAccess, type Compiled, type Fleet, type FleetDevice } from "../policy/compile.js";
 import { findBlock, policyGroups, policyTags, removeBlock, renderBlock, restoreBlock, spliceBlock } from "../policy/hujson.js";
 import { TsApiError } from "../tailscale/tsapi.js";
+import { normCidr } from "../policy/ipv4.js";
+import { segmentsOf } from "./addressing.js";
 import { latestRow, pushDeviceConfig } from "./configs.js";
 
 type Json = Record<string, unknown>;
@@ -161,6 +163,7 @@ function fleetDevice(r: FleetRow): FleetDevice {
   const phone = (r.last_tel?.["phone"] ?? null) as Json | null;
   const engine = (phone?.["engine"] ?? null) as Json | null;
   const acl = (c["acl"] ?? null) as Json | null;
+  const segments = segmentsOf(r.last_tel);
   const status = aclStatusSchema.safeParse(r.last_tel?.["acl"]);
   return {
     id: r.id,
@@ -174,11 +177,13 @@ function fleetDevice(r: FleetRow): FleetDevice {
       enabled: bool(g["enabled"], true), internet: bool(g["internet"], true), tailscale: bool(g["tailscale"], false),
       shareSubnet: bool(g["shareSubnet"], false), devicesSeeEachOther: bool(g["devicesSeeEachOther"], true),
       canReach: Array.isArray(g["canReach"]) ? (g["canReach"] as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      more: segments.filter((x) => x.group === g["id"]).map((x) => x.cidr),
     })),
     staticLeases: arr(c["staticLeases"]).map((l) => ({ mac: str(l["mac"]).toLowerCase(), groupId: str(l["groupId"]), ip: str(l["ip"]), label: str(l["label"]) })),
     usbLinks: arr(c["usbLinks"]).map((l) => ({
       id: str(l["id"]), serial: str(l["serial"]), enabled: bool(l["enabled"], true),
       remoteSubnets: Array.isArray(l["remoteSubnets"]) ? (l["remoteSubnets"] as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      sharedIp: r.caps?.includes(CAP_TS_ROUTES) && l["shareBoard"] === true && l["mode"] === "PHONE_ROUTER" && normCidr(`${str(l["peerIp"])}/32`) ? str(l["peerIp"]) : null,
     })),
     clients: arr(phone?.["clients"]).map((x) => ({
       mac: str(x["mac"]).toLowerCase(), groupId: str(x["groupId"]), ip: typeof x["ip"] === "string" ? x["ip"] : null,
