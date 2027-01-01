@@ -172,7 +172,7 @@ static cJSON *status(void) {
     cJSON_Delete(again_);
     // everything of 0.2 and of 0.3 is always there
     static const char *const keys[] = { "product", "version", "model", "name", "uptimeS", "timeMs", "safeMode", "lastStart", "remote", "crash", "online", "uplink", "uplinks", "radio", "hotspot",
-        "segments", "ports", "usbPort", "boards", "notOn", "location", "gps", "card", "tailscale", "server", "config", "update", "memory", "warnings" };
+        "segments", "ports", "usbPort", "ethernet", "boards", "notOn", "location", "gps", "card", "tailscale", "server", "config", "update", "memory", "warnings" };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (!cJSON_HasObjectItem(s, keys[i])) { puts(keys[i]); abort(); }
     free(t);
     return s;
@@ -182,7 +182,7 @@ static void test_json(void) {
     what = EMPTY;
     cJSON *s = status();
     want(s, "location", "null"); want(s, "uplinks", "[]"); want(s, "segments", "[]"); want(s, "ports", "[]"); want(s, "boards", "[]"); want(s, "warnings", "[]");
-    want(s, "notOn", "[\"usbPort\",\"eth\",\"gps\",\"storage\"]"); want(s, "card.state", "\"OFF\""); want(s, "config.trialBy", "null"); want(s, "radio.chip", "null"); want(s, "usbPort.state", "\"CONSOLE\"");
+    want(s, "notOn", "[\"usbPort\",\"eth\",\"gps\",\"storage\"]"); want(s, "card.state", "\"OFF\""); want(s, "config.trialBy", "null"); want(s, "radio.chip", "null"); want(s, "usbPort.state", "\"CONSOLE\""); want(s, "ethernet.state", "\"OFF\""); want(s, "ethernet.model", "null");
     cJSON_Delete(s);
     what = RIG;
     trial = 60; trial_by = SEGAP_BY_PAGE_TRIAL; steps = SEGAP_STEP_NET | SEGAP_STEP_RESTART;

@@ -26,8 +26,9 @@ var portForm = (c, port, key, { rows = () => [], before = () => {}, text, off = 
   });
 };
 var portState = (s, port) => {
-  const p = (s.ports || []).find(x => x.name === port);
-  return p ? item(p.problem ? "bad" : p.up ? "good" : p.present ? "warn" : "", p.model || PORTS[port], list(p.problem || (!p.present ? "not found" : p.up ? "connected" : "no cable"), word(p.role) !== "off" && p.role, p.mbit > 0 && p.mbit + " Mbit/s", p.ip))
+  const p = (s.ports || []).find(x => x.name === port), e = port === "eth" && s.ethernet || {}, looking = word(e.state) === "looking";
+  if (looking) return item("warn", e.model || PORTS[port], "Looking for the module");
+  return p ? item(p.problem ? "bad" : p.up ? "good" : p.present ? "warn" : "", p.model || PORTS[port], list(p.problem || e.why || (!p.present ? "not found" : p.up ? "connected" : "no cable"), word(p.role) !== "off" && p.role, p.mbit > 0 && p.mbit + " Mbit/s", p.ip))
     : item("", PORTS[port], "Not switched on");
 };
 
@@ -37,7 +38,7 @@ pages.add({
   async open(root) {
     c = (await cfg.get()).config;
     const a = el("ul"), b = el("ul"), module = at(c, "esp32.eth.module");
-    states = s => { redraw(a, s.ports, () => portState(s, "eth")); redraw(b, s.ports, () => portState(s, "usbeth")); };
+    states = s => { redraw(a, [s.ports, s.ethernet], () => portState(s, "eth")); redraw(b, s.ports, () => portState(s, "usbeth")); };
     const pins = f => Object.entries(PINS).map(([k, [name, def]]) => f.num("esp32.eth.pins." + k, name, { def, min: -1, max: 54 }));
     add(root, card("Ethernet on the device", a, portForm(c, "eth", "esp32.eth", {
       rows: f => [f.pick("esp32.eth.module", "Module", [[null, "The device's own connector, if it has one"], ...MODULES], { def: null, hint: "A module on the pin header, over SPI: W5500, W6100, CH390, DM9051 or KSZ8851SNL" }),

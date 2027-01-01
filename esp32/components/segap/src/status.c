@@ -16,6 +16,7 @@ static const char *const fault_words[] = { "none", "link", "gateway", "internet"
 static const char *const role_words[] = { "OFF", "WAN", "LAN" };
 static const char *const radio_words[] = { "NONE", "STARTING", "UPDATING", "UP", "FAILED" };
 static const char *const port_words[] = { "CONSOLE", "HELD", "BOARDS", "WAITING", "RUNNING", "ASLEEP", "ERROR" };
+static const char *const eth_words[] = { "OFF", "LOOKING", "NONE", "RUNNING", "SILENT" };
 static const char *const login_words[] = { "OK", "UNKNOWN", "REFUSED", "ASKED", "LOCKED" };
 static const char *const card_words[] = { "OFF", "NONE", "READY", "UNREADABLE", "EXFAT", "FULL", "READONLY", "EJECTED" };
 #define WORD(list, i) ((size_t)(i) < sizeof list / sizeof *list ? list[i] : "")
@@ -149,6 +150,12 @@ static void add_ports(cJSON *o) {
     free(p);
     cJSON *u = cJSON_AddObjectToObject(o, "usbPort");
     cJSON_AddStringToObject(u, "state", WORD(port_words, segap_usbport_state(&why)));
+    text(u, "why", why.text);
+    char model[16] = "";
+    why.text[0] = 0;
+    u = cJSON_AddObjectToObject(o, "ethernet");
+    cJSON_AddStringToObject(u, "state", WORD(eth_words, segap_eth_state(model, &why)));
+    text(u, "model", model);
     text(u, "why", why.text);
 }
 
