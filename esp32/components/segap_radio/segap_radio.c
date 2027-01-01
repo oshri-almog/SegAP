@@ -29,6 +29,28 @@ typedef struct __attribute__((packed)) {
 
 uint8_t is_transport_tx_ready(void);     // ESP-Hosted's own, in none of its public headers
 
+// The head of interface_buffer_handle_t of its transport_drv.h (2.13.1, a private header too). test_radio.c compares both.
+typedef struct {
+    void *priv_buffer_handle;
+    uint8_t if_type, if_num;
+    uint8_t *payload;
+    uint8_t flag;
+    uint16_t payload_len;
+} hosted_msg_t;
+
+// The chip ESP-Hosted was built for (esp_chip_id_t)
+#if CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6
+#define BUILT_FOR 0x0D
+#elif CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5
+#define BUILT_FOR 0x17
+#elif CONFIG_ESP_HOSTED_CP_TARGET_ESP32C61
+#define BUILT_FOR 0x14
+#elif CONFIG_ESP_HOSTED_CP_TARGET_ESP32
+#define BUILT_FOR 0x00
+#else
+#error "SegAP needs an ESP32-C6, C5, C61 or ESP32 as the radio (CONFIG_SLAVE_IDF_TARGET_...)"
+#endif
+
 static atomic_bool updating;
 bool segap_radio_updating(void) { return updating; }
 
@@ -88,10 +110,18 @@ int __wrap_esp_hosted_init(void) {
     return xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? ESP_OK : __real_esp_hosted_init();
 }
 
-// Called for what the radio tells about itself when it starts (package RADIO: the chip, before ESP-Hosted asserts on one it doesn't know).
-// stub: RADIO
-void __real_process_priv_communication(void *buffer);
-void __wrap_process_priv_communication(void *buffer) { __real_process_priv_communication(buffer); }
+// What the radio tells about itself when it starts, in ESP-Hosted's receiving task: see radio_chip_message(). So one firmware serves
+// boards with a C6, a C5 or a C61 on the same pins.
+static atomic_int chip = -1;            // the one it named
+void __real_process_priv_communication(void *b);
+void __wrap_process_priv_communication(void *b) {
+    hosted_msg_t *m = b;
+    int c = -1;
+    bool pass = !m || !m->payload || radio_chip_message(m->payload, m->payload_len, BUILT_FOR, &c);
+    if (c >= 0) chip = c;
+    if (pass) __real_process_priv_communication(b);
+    else ESP_LOGE(TAG, "the radio's first message is not usable, chip %d", c);
+}
 
 segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
     memset(info, 0, sizeof *info);
@@ -102,6 +132,14 @@ segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
     }
     // It says ESP_OK for a dead radio too. Taken for one with old firmware, that would use up the three tries of an update.
     int r = esp_hosted_connect_to_slave();
+    int id = chip;
+    const radio_chip_t *c = id < 0 ? NULL : radio_chip(id);
+    if (id >= 0) { info->chip = id; radio_chip_name(id, info->chip_name); }
+    if (id >= 0 && (!c || !c->usable)) {
+        snprintf(info->error, sizeof info->error, "its chip (%s) can't be used: SegAP needs an ESP32-C6, C5 or C61", info->chip_name);
+        return SEGAP_RADIO_DEAD;
+    }
+    info->band5 = c && c->band5;
     if (r != ESP_OK || !is_transport_tx_ready()) {
         strcpy(info->error, "the radio does not answer");
         return SEGAP_RADIO_DEAD;
@@ -116,6 +154,12 @@ segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
     h.version[sizeof h.version - 1] = 0;
     strlcpy(info->stored, h.version, sizeof info->stored);
     if (!strcmp(info->running, info->stored)) return SEGAP_RADIO_OK;
+    if (h.chip != info->chip) {     // the radio would refuse it, but only at its end and three times
+        char of[16];
+        radio_chip_name(h.chip, of);
+        snprintf(info->error, sizeof info->error, "stored image is for %s, not %s: write the right one", of, info->chip_name);
+        return SEGAP_RADIO_UPDATE_FAILED;
+    }
 
     // a count per image, written before the attempt: a radio that takes the image but never comes back must not loop
     struct { uint8_t sha[8]; uint32_t n; } tried = { 0 };
