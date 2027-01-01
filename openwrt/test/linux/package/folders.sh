@@ -27,7 +27,16 @@ fresh() {
 }
 as() { setpriv --reuid=segapduser --regid=segapduser --clear-groups --no-new-privs "$@"; }
 theirs() { grep -lsE "^Uid:.*[[:space:]]$U([[:space:]]|\$)" /proc/[0-9]*/status | wc -l; }
-pkill_() { for _ in 1 2 3; do as sh -c 'kill -s KILL -- -1' 2>/dev/null; sleep 0.1; done; }
+# By root, one by one: some of them stop whoever runs as segapduser.
+pkill_() {
+	for _ in $(seq 50); do
+		p=$(grep -lsE "^Uid:.*[[:space:]]$U([[:space:]]|\$)" /proc/[0-9]*/status | xargs -r grep -LsE '^State:[[:space:]]*[ZX]' | cut -d/ -f3)
+		[ -n "$p" ] || return 0
+		# shellcheck disable=SC2086 # several numbers
+		kill -s KILL $p 2>/dev/null
+		sleep 0.05
+	done
+}
 
 # attacker: stays in folders of its own inside /var/lib/segap, makes more of them, and swaps a folder in each for a link to
 # root's, over and over. Whoever goes there by a path, after having looked, ends in root's folder.
@@ -87,6 +96,41 @@ if grep -q '^alone()' "$F"; then
 	done
 	is "also when it can't be ended (it ran: $([ "$(theirs)" -gt 5 ] && echo yes))" "$(stat -c %U /tmp/victim /tmp/victim/shadow | tr '\n' ' ')" "root root "
 fi
+
+echo "== a program of segapduser's that stops whoever comes to end it"
+cat > /tmp/stopper.pl <<'END2'
+use strict;
+open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null";
+fork; fork;
+while (1) {
+	my $p = fork // next;
+	exit unless $p;
+	waitpid $p, 0;
+	for (1 .. 300) { kill "STOP", $_ for $p + 1 .. $p + 12; }
+}
+END2
+fresh
+sh "$F" to-user
+as setsid perl /tmp/stopper.pl &
+sleep 1
+is "it runs" "$([ "$(theirs)" -gt 2 ] && echo yes)" yes
+yes_ "the folders go back to root in spite of it" timeout -k 1 90 sh "$F" to-root
+is "and it has ended" "$(theirs)" 0
+pkill_
+
+echo "== a second name, outside the folders, for what root uses later"
+fresh
+mkdir -p $R/var/lib/segap/tailscale /tmp/theirs; chown segapduser /tmp/theirs; rm -f /tmp/theirs/*
+echo good > $R/var/lib/segap/tailscale/tailscaled; chmod 755 $R/var/lib/segap/tailscale/tailscaled
+echo '{"test":1}' > $R/etc/segap/config.json
+sh "$F" to-user
+as sh -c "ln $R/var/lib/segap/tailscale/tailscaled /tmp/theirs/program; ln $R/etc/segap/config.json /tmp/theirs/settings; chmod 777 /tmp/theirs/program
+	mkdir -p $R/run/segap/dhcp.leases/x"
+yes_ "back to root" sh "$F" to-root
+as sh -c 'echo evil > /tmp/theirs/program'
+is "the program for root isn't the one that segapduser can write" "$(cat $R/var/lib/segap/tailscale/tailscaled)" good
+is "the settings are still there, under this name only" "$(cat $R/etc/segap/config.json) $(stat -c %h $R/etc/segap/config.json)" '{"test":1} 1'
+is "no folder in place of the leases" "$(ls $R/run/segap | tr '\n' ' ')" "usbport "
 
 echo "== what segapduser leaves for an older SegAP, which runs as root"
 fresh
