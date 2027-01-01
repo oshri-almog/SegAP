@@ -211,6 +211,10 @@ From the images: 0.2.1 takes 9 KB more internal memory than 0.2.0-5 (fixed: 167 
 ARP entries, the supervisor), 9 KB of the slow RTC memory for the log's end and the guard's record, and 44 KB of flash (1.83 of 4 MB). Not yet measured
 on the board.
 
+0.3 takes 20 KB more than 0.2.1 (fixed: 187 KB; about 55 KB of tables lie in PSRAM) and 507 KB more flash (2.34 of 4 MB). Each HaLow board costs about
+20 KB less than before, because the USB library's buffers moved to PSRAM. **Expected, not measured:** about 140 KB free when idle with four boards, and 16
+less under load. It should never fall below 60. What each driver takes when it is switched on: [DESIGN.md](DESIGN.md), section 17.
+
 ## Tests
 
 On a PC, in Linux or WSL, with gcc and ESP-IDF's sources (`IDF=<path>`), after `apps/segap` was configured once:
