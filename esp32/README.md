@@ -211,10 +211,10 @@ bash test/run.sh net web    # some
   - three hours without a pause, the setup page answering over Tailscale every minute
   - 0.2.1: console, crash dump and installing of images from the server; three firmware images that were bad on purpose (one crashes, one hangs
     in its start, one never reaches the server) were undone without anybody's help, after 10 s, 2 minutes and 15 minutes; three crashes lead to
-    safe mode 1 with the server connected, `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
+    safe mode 1 with the server connected, or back to the other firmware when that one is good; `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
     while the radio is dead; a crash dump read with the .elf names the line; installing an image twelve times in a row
 - **Not yet on a board**; built, and the logic tested on a PC:
-  - of 0.2.1: the chip's own watchdog behind the supervisor, the other firmware as the way out of safe mode, going back from 0.3
+  - of 0.2.1: the chip's own watchdog behind the supervisor, going back from 0.3
   - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
   - the setup page's HaLow roles and diagnostics (against a pretended board)
   - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
