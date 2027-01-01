@@ -289,10 +289,11 @@ func TestALoserThatIsBlocked(t *testing.T) {
 
 // Two devices lose it in turn. The status names one of them, always the same, and the log has it once.
 func TestTwoLosers(t *testing.T) {
-	x := newAir(t).start(halfBad(false))
-	x.run(11) // so that each is ahead for a while
-	b := halfBad(false)
+	a, b := halfBad(false), halfBad(false)
+	a.every, b.every = 7, 7 // 17 or 18 times in two minutes, so each is ahead for a while
 	b.mac, b.vlan = devB, 2
+	x := newAir(t).start(a)
+	x.run(11)
 	x.devs = append(x.devs, b)
 	x.run(79)
 	first := x.note()
