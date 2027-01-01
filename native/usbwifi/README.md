@@ -1,5 +1,11 @@
 # Drivers for USB Wi-Fi adapters
 
+**Unfinished work, kept as a backup: these drivers were only run in an emulator, never tried with a real adapter, and are not
+part of any release. Don't load them on a device you can't do without: a faulty kernel module can crash or restart it.**
+
+**The built modules (`*.ko`) are not in this branch:** the GPL asks for their complete sources beside them, and those are not packed yet
+(`sources.sh`). Each package's `build.sh` builds them from the commit named in `SOURCES.md` and its `0001.patch`.
+
 Some devices have no driver for USB Wi-Fi adapters, for example car head units. SegAP brings drivers for some of them, in
 [`app/src/main/assets/drivers/`](../../app/src/main/assets/drivers/). They are Linux kernel modules (`.ko` files), licensed
 under the **GPL-2.0** (not under this project's own terms), and built separately from the app: the app's build only packs
@@ -10,7 +16,7 @@ the files. The app copies the ones for the device's kernel to `/data/adb/multiho
 
 [`pack.sh`](pack.sh) puts the finished drivers into the app and their sources into this folder: for each package the changes
 (`0001.patch`), the build script and notes, and `SOURCES.md` with the repository, commit and licence of each module, which is
-in the APK too. The licence text is in [`COPYING`](COPYING). *(No drivers are included yet: the ones being made were never tried with a real adapter.)*
+in the APK too. The licence text is in [`COPYING`](COPYING).
 
 **A release that contains the drivers must have their complete sources beside the APK.** The repositories belong to others and
 may disappear. [`sources.sh`](sources.sh) packs them, after `pack.sh` and from the same work folder; attach everything it writes

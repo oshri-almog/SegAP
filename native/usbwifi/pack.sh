@@ -42,7 +42,7 @@ REPO=https://github.com/oshri-almog/SegAP/tree/master/native/usbwifi
 # Checksums of sources that a package's own SHA256SUMS does not list: <package> <file> <sha256>. They are the sources the
 # modules were built from; after a change of the package, correct them here or list the files there.
 SUMS='
-mac80211 0001.patch 134bb89095d743365353fed24fb274f14dc6c39d38b9e324c71c3f9d6e52f8b4
+mac80211 0001.patch 80c8ee3d1cf7ddf4a821b1e43c1008a8ee85f4b8e4fefa8883a7c842e67ce175
 mac80211 build.sh 4e1da3ed45047ef5437cdf8acbcd577640f81dd2d290593b798551ad1ea69c0a
 '
 

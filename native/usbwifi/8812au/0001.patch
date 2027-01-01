@@ -1,0 +1,2977 @@
+diff --git a/Makefile b/Makefile
+index cc0acf5..52c871e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -8,15 +8,15 @@ ccflags-y += -O1
+ #ccflags-y += -pedantic
+ #ccflags-y += -Wshadow -Wpointer-arith -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes
+ 
+-ccflags-y += -Wno-unused-variable
++#ccflags-y += -Wno-unused-variable
+ #ccflags-y += -Wno-unused-value
+ #ccflags-y += -Wno-unused-label
+ #ccflags-y += -Wno-unused-parameter
+ #ccflags-y += -Wno-unused-function
+-ccflags-y += -Wno-unused
++#ccflags-y += -Wno-unused
+ #ccflags-y += -Wno-uninitialized
+-ccflags-y += -Wno-vla
+-ccflags-y += -Wno-misleading-indentation
++#ccflags-y += -Wno-vla
++#ccflags-y += -Wno-misleading-indentation
+ ccflags-y += -Wno-implicit-fallthrough
+ #ccflags-y += -Wno-return-type
+ #ccflags-y += -Wno-discarded-qualifiers
+@@ -30,29 +30,28 @@ ccflags-y += -DCONFIG_REGD_SRC_FROM_OS
+ ccflags-y += -DCONFIG_FORCE_SW_CHANNEL_PLAN
+ 
+ # gcc-12
+-ccflags-y += -Wno-address
++#ccflags-y += -Wno-address
+ ccflags-y += -Wframe-larger-than=1648
+-ccflags-y += -Wno-cast-function-type
++#ccflags-y += -Wno-cast-function-type
+ 
+ # gcc-13
+-ccflags-y += -Wno-enum-int-mismatch
+-ccflags-y += -Wno-stringop-overread
+-ccflags-y += -Wno-enum-conversion
+-ccflags-y += -Wno-int-in-bool-context
++#ccflags-y += -Wno-enum-int-mismatch
++#ccflags-y += -Wno-stringop-overread
++#ccflags-y += -Wno-enum-conversion
++#ccflags-y += -Wno-int-in-bool-context
+ ccflags-y += -Wno-missing-prototypes
+ ccflags-y += -Wno-missing-declarations
+-ccflags-y += -Wno-empty-body
++#ccflags-y += -Wno-empty-body
+ 
+-ccflags-y += -Wno-implicit-function-declaration
+ 
+ GCC_VER_49 := $(shell echo `$(CC) -dumpversion | cut -f1-2 -d.` \>= 4.9 | bc )
+ ifeq ($(GCC_VER_49),1)
+-ccflags-y += -Wno-date-time	# Fix compile error && warning on gcc 4.9 and later
++#ccflags-y += -Wno-date-time	# Fix compile error && warning on gcc 4.9 and later
+ endif
+ 
+ ccflags-y += -I$(src)/include
+ 
+-EXTRA_LDFLAGS += --strip-debug
++#EXTRA_LDFLAGS += --strip-debug
+ 
+ CONFIG_AUTOCFG_CP = n
+ 
+@@ -85,9 +84,9 @@ CONFIG_LED_CONTROL = y
+ CONFIG_LED_ENABLE = y
+ ######################### Features ############################
+ CONFIG_AP_MODE = y
+-CONFIG_P2P = y
++CONFIG_P2P = n
+ CONFIG_MP_INCLUDED = n
+-CONFIG_POWER_SAVING = y
++CONFIG_POWER_SAVING = n
+ CONFIG_IPS_MODE = default
+ CONFIG_LPS_MODE = default
+ CONFIG_USB_AUTOSUSPEND = n
+@@ -97,7 +96,7 @@ CONFIG_WAPI_SUPPORT = n
+ CONFIG_EFUSE_CONFIG_FILE = n
+ CONFIG_EXT_CLK = n
+ CONFIG_TRAFFIC_PROTECT = n
+-CONFIG_LOAD_PHY_PARA_FROM_FILE = y
++CONFIG_LOAD_PHY_PARA_FROM_FILE = n
+ CONFIG_TXPWR_BY_RATE = y
+ CONFIG_TXPWR_BY_RATE_EN = n
+ CONFIG_TXPWR_LIMIT = y
+@@ -108,8 +107,8 @@ CONFIG_RTW_ADAPTIVITY_MODE = normal
+ CONFIG_SIGNAL_SCALE_MAPPING = n
+ CONFIG_80211W = y
+ CONFIG_REDUCE_TX_CPU_LOADING = n
+-CONFIG_BR_EXT = y
+-CONFIG_TDLS = y
++CONFIG_BR_EXT = n
++CONFIG_TDLS = n
+ CONFIG_WIFI_MONITOR = n
+ CONFIG_MCC_MODE = n
+ CONFIG_APPEND_VENDOR_IE_ENABLE = n
+@@ -135,7 +134,7 @@ endif
+ CONFIG_RTW_DEBUG = y
+ # default log level is _DRV_INFO_ = 4,
+ # please refer to "How_to_set_driver_debug_log_level.doc" to set the available level.
+-CONFIG_RTW_LOG_LEVEL = 0
++CONFIG_RTW_LOG_LEVEL = 2
+ 
+ # enable /proc/net/rtlxxxx/ debug interfaces
+ CONFIG_PROC_DEBUG = n
+@@ -164,7 +163,7 @@ CONFIG_RTW_SDIO_PM_KEEP_POWER = y
+ ###################### MP HW TX MODE FOR VHT #######################
+ CONFIG_MP_VHT_HW_TX_MODE = n
+ ###################### ROAMING #####################################
+-CONFIG_LAYER2_ROAMING = y
++CONFIG_LAYER2_ROAMING = n
+ #bit0: ROAM_ON_EXPIRED, #bit1: ROAM_ON_RESUME, #bit2: ROAM_ACTIVE
+ CONFIG_ROAMING_FLAG = 0x3
+ ###################### Platform Related #######################
+diff --git a/core/rtw_ap.c b/core/rtw_ap.c
+index d4119f9..0273a0a 100644
+--- a/core/rtw_ap.c
++++ b/core/rtw_ap.c
+@@ -136,6 +136,8 @@ static void update_BCNTIM(_adapter *padapter)
+ 
+ 			premainder_ie = pie + offset;
+ 
++			if (offset > pnetwork_mlmeext->IELength)
++				return;
+ 			remainder_ielen = pnetwork_mlmeext->IELength - offset - tim_ielen;
+ 
+ 			/*append TIM IE from offset*/
+@@ -143,9 +145,15 @@ static void update_BCNTIM(_adapter *padapter)
+ 
+ 		}
+ 
++		/* largest TIM element this driver makes: 2 + 3 + aid_bmp_len */
++		if ((uint)(dst_ie - pie) + 5 + pstapriv->aid_bmp_len + remainder_ielen > MAX_IE_SZ)
++			return;
++
+ 		if (remainder_ielen > 0) {
+ 			pbackup_remainder_ie = rtw_malloc(remainder_ielen);
+-			if (pbackup_remainder_ie && premainder_ie)
++			if (!pbackup_remainder_ie)
++				return; /* keep the old, complete beacon */
++			if (premainder_ie)
+ 				_rtw_memcpy(pbackup_remainder_ie, premainder_ie, remainder_ielen);
+ 		}
+ 
+@@ -479,9 +487,8 @@ void	expire_timeout_chk(_adapter *padapter)
+ 	_exit_critical_bh(&pstapriv->auth_list_lock, &irqL);
+ 	for (i = 0; i < flush_num; i++) {
+ 		psta = rtw_get_stainfo_by_offset(pstapriv, flush_list[i]);
+-		RTW_INFO(FUNC_ADPT_FMT" auth expire "MAC_FMT"\n"
+-			, FUNC_ADPT_ARG(padapter), MAC_ARG(psta->cmn.mac_addr));
+-		rtw_free_stainfo(padapter, psta);
++		/* it may have associated, or started again, since the lock was dropped */
++		rtw_ap_free_unauth_sta(padapter, psta);
+ 		psta = NULL;
+ 	}
+ 
+@@ -624,7 +631,7 @@ void	expire_timeout_chk(_adapter *padapter)
+ 				int stainfo_offset;
+ 
+ 				stainfo_offset = rtw_stainfo_offset(pstapriv, psta);
+-				if (stainfo_offset_valid(stainfo_offset))
++				if (stainfo_offset_valid(stainfo_offset) && chk_alive_num < NUM_STA)
+ 					chk_alive_list[chk_alive_num++] = stainfo_offset;
+ 				continue;
+ 			}
+@@ -697,7 +704,14 @@ void	expire_timeout_chk(_adapter *padapter)
+ 				continue;
+ 
+ 			#ifdef CONFIG_ACTIVE_KEEP_ALIVE_CHECK
+-			if (pmlmeext->active_keep_alive_check) {
++			/*
++			 * Not for a silent station that never got a key: the check takes up to 1.6 seconds each
++			 * time, and the station table can be full of forged ones. They leave at once.
++			 */
++			if (pmlmeext->active_keep_alive_check
++				&& !(padapter->securitypriv.dot11AuthAlgrthm == dot11AuthAlgrthm_8021X
++					&& padapter->securitypriv.binstallGrpkey == _TRUE
++					&& psta->bpairwise_key_installed != _TRUE)) {
+ 				/* issue active keep alive frame to check */
+ 				ret = issue_aka_chk_frame(padapter, psta);
+ 
+@@ -707,6 +721,8 @@ void	expire_timeout_chk(_adapter *padapter)
+ 						, FUNC_ADPT_ARG(padapter), MAC_ARG(psta->cmn.mac_addr));
+ 					psta->expire_to = pstapriv->expire_to;
+ 					psta->keep_alive_trycnt = 0;
++					/* hostapd goes by this one and removes a phone that only sleeps */
++					psta->sta_stats.last_rx_time = rtw_get_current_time();
+ 					continue;
+ 				} else if (psta->keep_alive_trycnt <= 3) {
+ 					RTW_INFO(FUNC_ADPT_FMT" asoc check, "MAC_FMT" keep_alive_trycnt=%d\n"
+@@ -718,9 +734,10 @@ void	expire_timeout_chk(_adapter *padapter)
+ 			#endif /* CONFIG_ACTIVE_KEEP_ALIVE_CHECK */
+ 
+ 			psta->keep_alive_trycnt = 0;
+-			del_asoc_list[i] = chk_alive_list[i];
+ 			_enter_critical_bh(&pstapriv->asoc_list_lock, &irqL);
+ 			if (rtw_is_list_empty(&psta->asoc_list) == _FALSE) {
++				/* not on the list: it left by itself during the check above */
++				del_asoc_list[i] = chk_alive_list[i];
+ 				rtw_list_delete(&psta->asoc_list);
+ 				pstapriv->asoc_list_cnt--;
+ 				#ifdef CONFIG_RTW_TOKEN_BASED_XMIT
+@@ -1987,7 +2004,8 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 		return _FAIL;
+ 
+ 
+-	if (len > MAX_IE_SZ)
++	/* keep room for the TIM element (and what the driver adds) in IEs[MAX_IE_SZ] */
++	if (len < _BEACON_IE_OFFSET_ || len > MAX_IE_SZ - 64)
+ 		return _FAIL;
+ 
+ 	pbss_network->IELength = len;
+@@ -2024,7 +2042,7 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 
+ 	/* SSID */
+ 	p = rtw_get_ie(ie + _BEACON_IE_OFFSET_, _SSID_IE_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_));
+-	if (p && ie_len > 0) {
++	if (p && ie_len > 0 && ie_len <= sizeof(pbss_network->Ssid.Ssid)) {
+ 		_rtw_memset(&pbss_network->Ssid, 0, sizeof(NDIS_802_11_SSID));
+ 		_rtw_memcpy(pbss_network->Ssid.Ssid, (p + 2), ie_len);
+ 		pbss_network->Ssid.SsidLength = ie_len;
+@@ -2161,8 +2179,8 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 	psecuritypriv->wpa_group_cipher = _NO_PRIVACY_;
+ 	psecuritypriv->wpa_pairwise_cipher = _NO_PRIVACY_;
+ 	for (p = ie + _BEACON_IE_OFFSET_; ; p += (ie_len + 2)) {
+-		p = rtw_get_ie(p, _SSN_IE_1_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_ - (ie_len + 2)));
+-		if ((p) && (_rtw_memcmp(p + 2, OUI1, 4))) {
++		p = rtw_get_ie(p, _SSN_IE_1_, &ie_len, (sint)(pbss_network->IELength - (p - ie)));
++		if ((p) && ie_len >= 4 && (_rtw_memcmp(p + 2, OUI1, 4))) {
+ 			if (rtw_parse_wpa_ie(p, ie_len + 2, &group_cipher, &pairwise_cipher, NULL) == _SUCCESS) {
+ 				psecuritypriv->dot11AuthAlgrthm = dot11AuthAlgrthm_8021X;
+ 				psecuritypriv->ndisauthtype = Ndis802_11AuthModeWPAPSK;
+@@ -2238,8 +2256,8 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ #endif
+ 	if (pregistrypriv->wmm_enable) {
+ 		for (p = ie + _BEACON_IE_OFFSET_; ; p += (ie_len + 2)) {
+-			p = rtw_get_ie(p, _VENDOR_SPECIFIC_IE_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_ - (ie_len + 2)));
+-			if ((p) && _rtw_memcmp(p + 2, WMM_PARA_IE, 6)) {
++			p = rtw_get_ie(p, _VENDOR_SPECIFIC_IE_, &ie_len, (sint)(pbss_network->IELength - (p - ie)));
++			if ((p) && ie_len >= 24 && _rtw_memcmp(p + 2, WMM_PARA_IE, 6)) {
+ 				pmlmepriv->qospriv.qos_option = 1;
+ 
+ 				*(p + 8) |= BIT(7); /* QoS Info, support U-APSD */
+@@ -2264,7 +2282,7 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 		is_supported_ht(padapter->registrypriv.wireless_mode)) {
+ 		/* parsing HT_CAP_IE */
+ 		p = rtw_get_ie(ie + _BEACON_IE_OFFSET_, _HT_CAPABILITY_IE_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_));
+-		if (p && ie_len > 0) {
++		if (p && ie_len >= sizeof(struct rtw_ieee80211_ht_cap)) {
+ 			HT_CAP_AMPDU_FACTOR max_rx_ampdu_factor = MAX_AMPDU_FACTOR_64K;
+ 			struct rtw_ieee80211_ht_cap *pht_cap = (struct rtw_ieee80211_ht_cap *)(p + 2);
+ 
+@@ -2379,7 +2397,7 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 
+ 		/* parsing HT_INFO_IE */
+ 		p = rtw_get_ie(ie + _BEACON_IE_OFFSET_, _HT_ADD_INFO_IE_, &ie_len, (pbss_network->IELength - _BEACON_IE_OFFSET_));
+-		if (p && ie_len > 0) {
++		if (p && ie_len >= sizeof(struct HT_info_element)) {
+ 			pHT_info_ie = p;
+ 			if (channel == 0)
+ 				pbss_network->Configuration.DSConfig = GET_HT_OP_ELE_PRI_CHL(pHT_info_ie + 2);
+@@ -2403,7 +2421,8 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 
+ 	/* ht_cap	 */
+ 	if (padapter->registrypriv.ht_enable &&
+-		is_supported_ht(padapter->registrypriv.wireless_mode) && ht_cap == _TRUE) {
++		is_supported_ht(padapter->registrypriv.wireless_mode) && ht_cap == _TRUE
++		&& pHT_info_ie != NULL) {
+ 
+ 		pmlmepriv->htpriv.ht_option = _TRUE;
+ 		pmlmepriv->qospriv.qos_option = 1;
+@@ -2482,7 +2501,10 @@ int rtw_check_beacon_data(_adapter *padapter, u8 *pbuf,  int len)
+ 		}
+ 	}
+ 
+-	rtw_startbss_cmd(padapter, RTW_CMDF_WAIT_ACK);
++	if (rtw_startbss_cmd(padapter, RTW_CMDF_WAIT_ACK) != _SUCCESS) {
++		RTW_ERR(FUNC_ADPT_FMT" the AP did not start or change\n", FUNC_ADPT_ARG(padapter));
++		return _FAIL;
++	}
+ 	{
+ 		int sk_band = RTW_GET_SCAN_BAND_SKIP(padapter);
+ 
+@@ -3194,7 +3216,8 @@ static void update_bcn_wps_ie(_adapter *padapter)
+ 		return;
+ 
+ 	pwps_ie_src = pmlmepriv->wps_beacon_ie;
+-	if (pwps_ie_src == NULL)
++	if (pwps_ie_src == NULL || pmlmepriv->wps_beacon_ie_len < 2
++		|| (u32)pwps_ie_src[1] + 2 > pmlmepriv->wps_beacon_ie_len)
+ 		return;
+ 
+ 	wps_offset = (uint)(pwps_ie - ie);
+@@ -3205,8 +3228,9 @@ static void update_bcn_wps_ie(_adapter *padapter)
+ 
+ 	if (remainder_ielen > 0) {
+ 		pbackup_remainder_ie = rtw_malloc(remainder_ielen);
+-		if (pbackup_remainder_ie)
+-			_rtw_memcpy(pbackup_remainder_ie, premainder_ie, remainder_ielen);
++		if (!pbackup_remainder_ie)
++			return;
++		_rtw_memcpy(pbackup_remainder_ie, premainder_ie, remainder_ielen);
+ 	}
+ 
+ 	wps_ielen = (uint)pwps_ie_src[1];/* to get ie data len */
+@@ -3435,8 +3459,10 @@ void rtw_process_ht_action_smps(_adapter *padapter, u8 *ta, u8 ctrl_field)
+ 		psta->htpriv.smps_cap = WLAN_HT_CAP_SM_PS_DISABLED;
+ 	}
+ 
++#ifdef CONFIG_SUPPORT_STATIC_SMPS /* without it the command does nothing */
+ 	if (psta->htpriv.smps_cap != WLAN_HT_CAP_SM_PS_DYNAMIC)
+ 		rtw_ssmps_wk_cmd(padapter, psta, e_field, 1);
++#endif
+ }
+ 
+ /*
+@@ -3882,6 +3908,9 @@ u8 ap_free_sta(_adapter *padapter, struct sta_info *psta, bool active, u16 reaso
+ 
+ 
+ 
++	/* if it comes back before it is freed, that is a new association without a key */
++	psta->bpairwise_key_installed = _FALSE;
++
+ 	_enter_critical_bh(&psta->lock, &irqL);
+ 	psta->state &= ~(WIFI_ASOC_STATE | WIFI_UNDER_KEY_HANDSHAKE);
+ 
+@@ -4253,8 +4282,10 @@ void stop_ap_mode(_adapter *padapter)
+ 
+ 	rtw_sta_flush(padapter, _TRUE);
+ 
+-	/* free_assoc_sta_resources	 */
++	/* free_assoc_sta_resources, not while a received frame is handled for one of them */
++	tasklet_disable(&padapter->recvpriv.recv_tasklet);
+ 	rtw_free_all_stainfo(padapter);
++	tasklet_enable(&padapter->recvpriv.recv_tasklet);
+ 
+ 	psta = rtw_get_bcmc_stainfo(padapter);
+ 	if (psta) {
+diff --git a/core/rtw_cmd.c b/core/rtw_cmd.c
+index ca737ac..6a541cf 100644
+--- a/core/rtw_cmd.c
++++ b/core/rtw_cmd.c
+@@ -40,6 +40,7 @@ sint	_rtw_init_cmd_priv(struct	cmd_priv *pcmdpriv)
+ 	/* allocate DMA-able/Non-Page memory for cmd_buf and rsp_buf */
+ 
+ 	pcmdpriv->cmd_seq = 1;
++	ATOMIC_SET(&pcmdpriv->addbarsp_cnt, 0);
+ 
+ 	pcmdpriv->cmd_allocated_buf = rtw_zmalloc(MAX_CMDSZ + CMDBUFF_ALIGN_SZ);
+ 
+@@ -468,6 +469,7 @@ u32 rtw_enqueue_cmd(struct cmd_priv *pcmdpriv, struct cmd_obj *cmd_obj)
+ 		goto exit;
+ 	}
+ 
++	ATOMIC_INC(&pcmdpriv->cmd_cnt);
+ 	res = _rtw_enqueue_cmd(&pcmdpriv->cmd_queue, cmd_obj, 0);
+ 
+ 	if (res == _SUCCESS)
+@@ -485,6 +487,8 @@ struct	cmd_obj	*rtw_dequeue_cmd(struct cmd_priv *pcmdpriv)
+ 
+ 
+ 	cmd_obj = _rtw_dequeue_cmd(&pcmdpriv->cmd_queue);
++	if (cmd_obj)
++		ATOMIC_DEC(&pcmdpriv->cmd_cnt);
+ 
+ 	return cmd_obj;
+ }
+@@ -497,6 +501,11 @@ void rtw_cmd_clr_isr(struct	cmd_priv *pcmdpriv)
+ 
+ void rtw_free_cmd_obj(struct cmd_obj *pcmd)
+ {
++	if (pcmd->cmdcode == CMD_TX_BEACON)
++		ATOMIC_DEC_RETURN(&pcmd->padapter->cmdpriv.bcn_cnt);	/* with a barrier, see set_tx_beacon_cmd() */
++	if (pcmd->cmdcode == CMD_ADD_BARSP)
++		ATOMIC_DEC(&pcmd->padapter->cmdpriv.addbarsp_cnt);
++
+ 	if (pcmd->parmbuf != NULL) {
+ 		/* free parmbuf in cmd_obj */
+ 		rtw_mfree((unsigned char *)pcmd->parmbuf, pcmd->cmdsz);
+@@ -629,6 +638,7 @@ _next:
+ 					RTW_PRINT("%s: wait to leave LPS_LCLK\n", __func__);
+ 
+ 				pcmd->res = H2C_ENQ_HEAD;
++				ATOMIC_INC(&pcmdpriv->cmd_cnt);
+ 				ret = _rtw_enqueue_cmd(&pcmdpriv->cmd_queue, pcmd, 1);
+ 				if (ret == _SUCCESS) {
+ 					if (DBG_CMD_EXECUTE)
+@@ -941,7 +951,7 @@ static u8 rtw_createbss_cmd(_adapter  *adapter, int flags, bool adhoc
+ 
+ 		if (flags & RTW_CMDF_WAIT_ACK) {
+ 			cmdobj->sctx = &sctx;
+-			rtw_sctx_init(&sctx, 2000);
++			rtw_sctx_init(&sctx, 20000); /* slow is not failed; the 2 s watchdog can be running first */
+ 		}
+ 
+ 		res = rtw_enqueue_cmd(pcmdpriv, cmdobj);
+@@ -952,6 +962,9 @@ static u8 rtw_createbss_cmd(_adapter  *adapter, int flags, bool adhoc
+ 			if (sctx.status == RTW_SCTX_SUBMITTED)
+ 				cmdobj->sctx = NULL;
+ 			_exit_critical_mutex(&pcmdpriv->sctx_mutex, NULL);
++			/* timed out, dropped because the adapter is gone, or failed */
++			if (sctx.status != RTW_SCTX_DONE_SUCCESS)
++				res = _FAIL;
+ 		}
+ 	}
+ 
+@@ -1269,6 +1282,7 @@ u8 rtw_stop_ap_cmd(_adapter  *adapter, u8 flags)
+ 		/* need enqueue, prepare cmd_obj and enqueue */
+ 		cmdobj = (struct cmd_obj *)rtw_zmalloc(sizeof(*cmdobj));
+ 		if (cmdobj == NULL) {
++			rtw_mfree((u8 *)parm, sizeof(*parm));
+ 			res = _FAIL;
+ 			goto exit;
+ 		}
+@@ -1277,7 +1291,7 @@ u8 rtw_stop_ap_cmd(_adapter  *adapter, u8 flags)
+ 
+ 		if (flags & RTW_CMDF_WAIT_ACK) {
+ 			cmdobj->sctx = &sctx;
+-			rtw_sctx_init(&sctx, 2000);
++			rtw_sctx_init(&sctx, 20000);
+ 		}
+ 
+ 		res = rtw_enqueue_cmd(pcmdpriv, cmdobj);
+@@ -1288,6 +1302,8 @@ u8 rtw_stop_ap_cmd(_adapter  *adapter, u8 flags)
+ 			if (sctx.status == RTW_SCTX_SUBMITTED)
+ 				cmdobj->sctx = NULL;
+ 			_exit_critical_mutex(&pcmdpriv->sctx_mutex, NULL);
++			if (sctx.status != RTW_SCTX_DONE_SUCCESS)
++				res = _FAIL;
+ 		}
+ 	}
+ exit:
+@@ -1561,9 +1577,19 @@ u8 rtw_addbarsp_cmd(_adapter *padapter, u8 *addr, u16 tid, u8 status, u8 size, u
+ 	struct addBaRsp_parm *paddBaRsp_parm;
+ 	u8 res = _SUCCESS;
+ 
++	/*
++	 * An answer can take 1.6 seconds of the command thread if nobody acknowledges it. Forged requests
++	 * could keep the thread busy for hours: keys, beacons and new stations would wait. Only a few may
++	 * wait, a station repeats its request. The count goes down in rtw_free_cmd_obj().
++	 */
++	if (ATOMIC_INC_RETURN(&pcmdpriv->addbarsp_cnt) > MAX_ADDBARSP_CMD) {
++		ATOMIC_DEC(&pcmdpriv->addbarsp_cnt);
++		return _FAIL;
++	}
+ 
+ 	ph2c = (struct cmd_obj *)rtw_zmalloc(sizeof(struct cmd_obj));
+ 	if (ph2c == NULL) {
++		ATOMIC_DEC(&pcmdpriv->addbarsp_cnt);
+ 		res = _FAIL;
+ 		goto exit;
+ 	}
+@@ -1571,6 +1597,7 @@ u8 rtw_addbarsp_cmd(_adapter *padapter, u8 *addr, u16 tid, u8 status, u8 size, u
+ 	paddBaRsp_parm = (struct addBaRsp_parm *)rtw_zmalloc(sizeof(struct addBaRsp_parm));
+ 
+ 	if (paddBaRsp_parm == NULL) {
++		ATOMIC_DEC(&pcmdpriv->addbarsp_cnt);
+ 		rtw_mfree((unsigned char *)ph2c, sizeof(struct cmd_obj));
+ 		res = _FAIL;
+ 		goto exit;
+@@ -1895,8 +1922,16 @@ static u8 _rtw_set_chplan_cmd(_adapter *adapter, int flags, u8 chplan, const str
+ 		if (res == _SUCCESS && (flags & RTW_CMDF_WAIT_ACK)) {
+ 			rtw_sctx_wait(&sctx, __func__);
+ 			_enter_critical_mutex(&pcmdpriv->sctx_mutex, NULL);
+-			if (sctx.status == RTW_SCTX_SUBMITTED)
++			if (sctx.status == RTW_SCTX_SUBMITTED) {
++				/*
++				 * Slow, not lost: the command thread still runs it, with the same
++				 * country_ent. Doing it here as well would leave that entry freed
++				 * and in use.
++				 */
+ 				cmdobj->sctx = NULL;
++				_exit_critical_mutex(&pcmdpriv->sctx_mutex, NULL);
++				goto exit;
++			}
+ 			_exit_critical_mutex(&pcmdpriv->sctx_mutex, NULL);
+ 			if (sctx.status != RTW_SCTX_DONE_SUCCESS)
+ 				res = _FAIL;
+diff --git a/core/rtw_ieee80211.c b/core/rtw_ieee80211.c
+index d7776a8..75e3cb4 100644
+--- a/core/rtw_ieee80211.c
++++ b/core/rtw_ieee80211.c
+@@ -344,24 +344,21 @@ u8 *rtw_get_ie(const u8 *pbuf, sint index, sint *len, sint limit)
+ {
+ 	sint tmp, i;
+ 	const u8 *p;
+-	if (limit < 1) {
+-		return NULL;
+-	}
+ 
++	*len = 0;
+ 	p = pbuf;
+ 	i = 0;
+-	*len = 0;
+-	while (1) {
++	/* an element is returned only when all of it is within limit */
++	while (i + 2 <= limit) {
++		tmp = *(p + 1);
++		if (i + 2 + tmp > limit)
++			break;
+ 		if (*p == index) {
+-			*len = *(p + 1);
++			*len = tmp;
+ 			return (u8 *)p;
+-		} else {
+-			tmp = *(p + 1);
+-			p += (tmp + 2);
+-			i += (tmp + 2);
+ 		}
+-		if (i >= limit)
+-			break;
++		p += (tmp + 2);
++		i += (tmp + 2);
+ 	}
+ 	return NULL;
+ }
+@@ -392,9 +389,10 @@ u8 *rtw_get_ie_ex(const u8 *in_ie, uint in_len, u8 eid, const u8 *oui, u8 oui_le
+ 
+ 	cnt = 0;
+ 
+-	while (cnt < in_len) {
++	while (cnt + 2 <= in_len && cnt + 2 + in_ie[cnt + 1] <= in_len) {
+ 		if (eid == in_ie[cnt]
+-		    && (!oui || _rtw_memcmp(&in_ie[cnt + 2], oui, oui_len) == _TRUE)) {
++		    && (!oui || (in_ie[cnt + 1] >= oui_len
++				&& _rtw_memcmp(&in_ie[cnt + 2], oui, oui_len) == _TRUE))) {
+ 			target_ie = &in_ie[cnt];
+ 
+ 			if (ie)
+@@ -1197,7 +1195,11 @@ u8 *rtw_get_wps_ie(const u8 *in_ie, uint in_len, u8 *wps_ie, uint *wps_ielen)
+ 			return NULL;
+ 		}
+ 
+-		if (eid == WLAN_EID_VENDOR_SPECIFIC && _rtw_memcmp(&in_ie[cnt + 2], wps_oui, 4) == _TRUE) {
++		if (cnt + 2 + in_ie[cnt + 1] > in_len)
++			break;
++
++		if (eid == WLAN_EID_VENDOR_SPECIFIC && in_ie[cnt + 1] >= 4
++			&& _rtw_memcmp(&in_ie[cnt + 2], wps_oui, 4) == _TRUE) {
+ 			wpsie_ptr = in_ie + cnt;
+ 
+ 			if (wps_ie)
+@@ -1234,18 +1236,21 @@ u8 *rtw_get_wps_attr(u8 *wps_ie, uint wps_ielen, u16 target_attr_id , u8 *buf_at
+ 	if (len_attr)
+ 		*len_attr = 0;
+ 
+-	if ((wps_ie[0] != _VENDOR_SPECIFIC_IE_) ||
++	if (!wps_ie || wps_ielen < 6 || (wps_ie[0] != _VENDOR_SPECIFIC_IE_) ||
+ 	    (_rtw_memcmp(wps_ie + 2, wps_oui , 4) != _TRUE))
+ 		return attr_ptr;
+ 
+ 	/* 6 = 1(Element ID) + 1(Length) + 4(WPS OUI) */
+ 	attr_ptr = wps_ie + 6; /* goto first attr */
+ 
+-	while (attr_ptr - wps_ie < wps_ielen) {
++	while ((uint)(attr_ptr - wps_ie) + 4 <= wps_ielen) {
+ 		/* 4 = 2(Attribute ID) + 2(Length) */
+ 		u16 attr_id = RTW_GET_BE16(attr_ptr);
+ 		u16 attr_data_len = RTW_GET_BE16(attr_ptr + 2);
+-		u16 attr_len = attr_data_len + 4;
++		uint attr_len = (uint)attr_data_len + 4;
++
++		if ((uint)(attr_ptr - wps_ie) + attr_len > wps_ielen)
++			break;
+ 
+ 		/* RTW_INFO("%s attr_ptr:%p, id:%u, length:%u\n", __FUNCTION__, attr_ptr, attr_id, attr_data_len); */
+ 		if (attr_id == target_attr_id) {
+diff --git a/core/rtw_mlme.c b/core/rtw_mlme.c
+index f249b4a..e120943 100644
+--- a/core/rtw_mlme.c
++++ b/core/rtw_mlme.c
+@@ -3349,6 +3349,10 @@ void rtw_stassoc_event_callback(_adapter *adapter, u8 *pbuf)
+ 	}
+ #endif /* defined (CONFIG_AP_MODE) && defined (CONFIG_NATIVEAP_MLME) */
+ 
++	/* a station joined, and the AP was stopped before its event came to the head of the queue */
++	if (!MLME_IS_ADHOC(adapter) && !MLME_IS_ADHOC_MASTER(adapter))
++		goto exit;
++
+ 	/* for AD-HOC mode */
+ 	psta = rtw_get_stainfo(&adapter->stapriv, pstassoc->macaddr);
+ 	if (psta == NULL) {
+@@ -3529,7 +3533,13 @@ void rtw_stadel_event_callback(_adapter *adapter, u8 *pbuf)
+ 		cmap_intfs_nl_sta_event(pstadel->macaddr, adapter_mac_addr(adapter), 0, NULL, 0);
+ 		#endif
+ 
+-		rtw_free_stainfo(adapter, psta);
++		/*
++		 * This event was queued when the station left and names it by MAC address
++		 * only. If the station is linked again it came back before the event ran:
++		 * the event is about its last association, do not free the new one. Its own
++		 * add event comes later in the same queue and connects the mac_id again.
++		 */
++		rtw_ap_free_left_sta(adapter, pstadel->macaddr);
+ 
+ 		goto exit;
+ 	}
+@@ -4122,8 +4132,25 @@ void rtw_dynamic_check_timer_handlder(void *ctx)
+ 	if (!rtw_is_hw_init_completed(adapter))
+ 		goto exit;
+ 
+-	if (RTW_CANNOT_RUN(adapter))
++	if (RTW_CANNOT_RUN(adapter)) {
++		/*
++		 * Given up after USB errors, with the adapter still on the bus: only loading
++		 * the module again helps. Show it, the interface would look healthy.
++		 */
++		if (adapter->bup == _TRUE && pdvobj->processing_dev_remove == _FALSE
++			&& netif_carrier_ok(adapter->pnetdev)
++		) {
++			RTW_ERR(FUNC_ADPT_FMT" adapter lost after USB errors, load the module again\n"
++				, FUNC_ADPT_ARG(adapter));
++			rtw_netif_carrier_off(adapter->pnetdev);
++		}
+ 		goto exit;
++	}
++
++#if defined(CONFIG_USB_HCI) && !defined(CONFIG_USE_USB_BUFFER_ALLOC_RX)
++	if (adapter->bup == _TRUE)
++		usb_recv_watchdog(adapter);
++#endif
+ 
+ 	collect_traffic_statistics(adapter);
+ 	collect_sta_traffic_statistics(adapter);
+diff --git a/core/rtw_mlme_ext.c b/core/rtw_mlme_ext.c
+index 2ac45fb..9aaadca 100644
+--- a/core/rtw_mlme_ext.c
++++ b/core/rtw_mlme_ext.c
+@@ -1665,6 +1665,14 @@ void mgt_dispatcher(_adapter *padapter, union recv_frame *precv_frame)
+ 	if (index >= (sizeof(mlme_sta_tbl) / sizeof(struct mlme_handler))) {
+ 		return;
+ 	}
++	/*
++	 * Requests to join cost commands, forged ones too. While many wait no more are
++	 * taken: a real station asks again, and the queue is worked off in a moment.
++	 */
++	if (MLME_IS_AP(padapter) && ATOMIC_READ(&padapter->cmdpriv.cmd_cnt) >= 64 &&
++	    ((index << 4) == WIFI_AUTH || (index << 4) == WIFI_ASSOCREQ || (index << 4) == WIFI_REASSOCREQ))
++		return;
++
+ 	ptable += index;
+ 
+ #if 1
+@@ -2512,10 +2520,23 @@ unsigned int OnAuth(_adapter *padapter, union recv_frame *precv_frame)
+ 
+ 	auth_mode = psecuritypriv->dot11AuthAlgrthm;
+ 
++	if (len < WLAN_HDR_A3_LEN + _AUTH_IE_OFFSET_)
++		return _FAIL;
++
++	/* our own entry in the station table is no client */
++	if (_rtw_memcmp(sa, adapter_mac_addr(padapter), ETH_ALEN))
++		return _FAIL;
++
+ 	if (GetPrivacy(pframe)) {
+ 		u8	*iv;
+ 		struct rx_pkt_attrib	*prxattrib = &(precv_frame->u.hdr.attrib);
+ 
++		/* protected auth frames exist only with WEP shared key, and carry IV(4) + ICV(4) */
++		if ((psecuritypriv->dot11PrivacyAlgrthm != _WEP40_
++				&& psecuritypriv->dot11PrivacyAlgrthm != _WEP104_)
++			|| len < WLAN_HDR_A3_LEN + 4 + _AUTH_IE_OFFSET_ + 4)
++			return _FAIL;
++
+ 		prxattrib->hdrlen = WLAN_HDR_A3_LEN;
+ 		prxattrib->encrypt = _WEP40_;
+ 
+@@ -2629,6 +2650,11 @@ unsigned int OnAuth(_adapter *padapter, union recv_frame *precv_frame)
+ #endif /* CONFIG_IEEE80211W */
+ 	{
+ 		_enter_critical_bh(&pstapriv->auth_list_lock, &irqL);
++		if (rtw_is_list_empty(&pstat->hash_list)) {
++			/* being freed on another CPU: the station will try again */
++			_exit_critical_bh(&pstapriv->auth_list_lock, &irqL);
++			return _FAIL;
++		}
+ 		if (rtw_is_list_empty(&pstat->auth_list)) {
+ 
+ 			rtw_list_insert_tail(&pstat->auth_list, &pstapriv->auth_list);
+@@ -2746,7 +2772,15 @@ unsigned int OnAuth(_adapter *padapter, union recv_frame *precv_frame)
+ 
+ auth_fail:
+ 
+-	if (pstat)
++	/*
++	 * A station that uses 802.11w and has its key stays associated, whatever
++	 * unprotected auth frames arrive with its address: only answer.
++	 */
++	if (pstat
++#ifdef CONFIG_IEEE80211W
++		&& !((pstat->flags & WLAN_STA_MFP) && pstat->bpairwise_key_installed == _TRUE)
++#endif
++	)
+ 		rtw_free_stainfo(padapter , pstat);
+ 
+ 	pstat = &stat;
+@@ -3128,7 +3162,18 @@ unsigned int OnAssocReq(_adapter *padapter, union recv_frame *precv_frame)
+ 		}
+ 		_exit_critical_bh(&pstapriv->auth_list_lock, &irqL);
+ 
++		rtw_sta_reset_rx_reorder(padapter, pstat);
++
+ 		_enter_critical_bh(&pstapriv->asoc_list_lock, &irqL);
++		if (rtw_is_list_empty(&pstat->hash_list)) {
++			/* being freed on another CPU: the station will try again */
++			if (pstat->cmn.aid > 0 && pstapriv->sta_aid[pstat->cmn.aid - 1] == pstat) {
++				pstapriv->sta_aid[pstat->cmn.aid - 1] = NULL;
++				pstat->cmn.aid = 0;
++			}
++			_exit_critical_bh(&pstapriv->asoc_list_lock, &irqL);
++			return _FAIL;
++		}
+ 		if (rtw_is_list_empty(&pstat->asoc_list)) {
+ 			pstat->expire_to = pstapriv->expire_to;
+ 			rtw_list_insert_tail(&pstat->asoc_list, &pstapriv->asoc_list);
+@@ -7581,6 +7626,7 @@ void rtw_issue_action_token_rel(_adapter *padapter)
+ unsigned int OnAction(_adapter *padapter, union recv_frame *precv_frame)
+ {
+ 	int i;
++	int body_len;
+ 	unsigned char	category;
+ 	struct action_handler *ptable;
+ 	unsigned char	*frame_body;
+@@ -7588,8 +7634,21 @@ unsigned int OnAction(_adapter *padapter, union recv_frame *precv_frame)
+ 
+ 	frame_body = (unsigned char *)(pframe + sizeof(struct rtw_ieee80211_hdr_3addr));
+ 
++	/* the handlers read their fixed fields without a length check */
++	body_len = precv_frame->u.hdr.len - sizeof(struct rtw_ieee80211_hdr_3addr);
++	if (body_len < 2)
++		return _FAIL;
++
+ 	category = frame_body[0];
+ 
++	if (category == RTW_WLAN_CATEGORY_BACK && body_len < 6)
++		return _FAIL;
++	if ((category == RTW_WLAN_CATEGORY_HT || category == RTW_WLAN_CATEGORY_VHT
++			|| category == RTW_WLAN_CATEGORY_PUBLIC) && body_len < 3)
++		return _FAIL;
++	if (category == RTW_WLAN_CATEGORY_SA_QUERY && body_len < 4)
++		return _FAIL;
++
+ 	for (i = 0; i < sizeof(OnAction_tbl) / sizeof(struct action_handler); i++) {
+ 		ptable = &OnAction_tbl[i];
+ 
+@@ -8287,7 +8346,8 @@ _issue_bcn:
+ 	if ((pattrib->pktlen + TXDESC_SIZE) > MAX_BEACON_LEN) {
+ 		RTW_ERR("beacon frame too large ,len(%d,%d)\n",
+ 			(pattrib->pktlen + TXDESC_SIZE), MAX_BEACON_LEN);
+-		rtw_warn_on(1);
++		rtw_free_xmitbuf_ext(pxmitpriv, pmgntframe->pxmitbuf);
++		rtw_free_xmitframe(pxmitpriv, pmgntframe);
+ 		return;
+ 	}
+ 
+@@ -8366,8 +8426,11 @@ void issue_probersp(_adapter *padapter, unsigned char *da, u8 is_valid_p2p_probe
+ 	pframe += pattrib->hdrlen;
+ 
+ 
+-	if (cur_network->IELength > MAX_IE_SZ)
++	if (cur_network->IELength > MAX_IE_SZ) {
++		rtw_free_xmitbuf_ext(pxmitpriv, pmgntframe->pxmitbuf);
++		rtw_free_xmitframe(pxmitpriv, pmgntframe);
+ 		return;
++	}
+ 
+ #if defined(CONFIG_AP_MODE) && defined (CONFIG_NATIVEAP_MLME)
+ 	if ((pmlmeinfo->state & 0x03) == WIFI_FW_AP_STATE) {
+@@ -9099,8 +9162,8 @@ void issue_asocrsp(_adapter *padapter, unsigned short status, struct sta_info *p
+ 		unsigned char WMM_PARA_IE[] = {0x00, 0x50, 0xf2, 0x02, 0x01, 0x01};
+ 
+ 		for (pbuf = ie + _BEACON_IE_OFFSET_; ; pbuf += (ie_len + 2)) {
+-			pbuf = rtw_get_ie(pbuf, _VENDOR_SPECIFIC_IE_, &ie_len, (pnetwork->IELength - _BEACON_IE_OFFSET_ - (ie_len + 2)));
+-			if (pbuf && _rtw_memcmp(pbuf + 2, WMM_PARA_IE, 6)) {
++			pbuf = rtw_get_ie(pbuf, _VENDOR_SPECIFIC_IE_, &ie_len, (sint)(pnetwork->IELength - (pbuf - ie)));
++			if (pbuf && ie_len >= 6 && _rtw_memcmp(pbuf + 2, WMM_PARA_IE, 6)) {
+ 				_rtw_memcpy(pframe, pbuf, ie_len + 2);
+ 				pframe += (ie_len + 2);
+ 				pattrib->pktlen += (ie_len + 2);
+@@ -10394,6 +10457,7 @@ static int issue_action_ba(_adapter *padapter, unsigned char *raddr, unsigned ch
+ 			pframe = rtw_set_fixed_ie(pframe, 2, (unsigned char *)(&(BA_timeout_value)), &(pattrib->pktlen));
+ 
+ 			/* if ((psta = rtw_get_stainfo(pstapriv, pmlmeinfo->network.MacAddress)) != NULL) */
++			BA_starting_seqctrl = 0;
+ 			psta = rtw_get_stainfo(pstapriv, raddr);
+ 			if (psta != NULL) {
+ 				start_seq = (psta->sta_xmitpriv.txseq_tid[tid & 0x07] & 0xfff) + 1;
+@@ -13660,6 +13724,19 @@ u8 createbss_hdl(_adapter *padapter, u8 *pbuf)
+ 	u8 ret = H2C_SUCCESS;
+ 	/* u8	initialgain; */
+ 
++	/*
++	 * A stop came between the request to start and this command (the wait for the
++	 * stop had run out): it freed the stations, our own entry too. Do not report a
++	 * start of what is stopped.
++	 */
++	if (parm->req_ch == 0 && !parm->adhoc && (pmlmeinfo->state != WIFI_FW_AP_STATE
++		|| !rtw_get_stainfo(&padapter->stapriv, padapter->mlmepriv.cur_network.network.MacAddress))
++	) {
++		RTW_ERR(FUNC_ADPT_FMT" the AP was stopped before it started\n", FUNC_ADPT_ARG(padapter));
++		ret = H2C_PARAMETERS_ERROR;
++		goto exit;
++	}
++
+ 	if ((parm->req_ch == 0 && pmlmeinfo->state == WIFI_FW_AP_STATE)
+ 		|| parm->req_ch != 0
+ 	) {
+@@ -15088,7 +15165,9 @@ operation_by_state:
+ 
+ #ifdef CONFIG_SCAN_BACKOP
+ 	case SCAN_BACKING_OP: {
+-		u8 back_ch, back_bw, back_ch_offset;
++		u8 back_ch = pmlmeext->cur_channel;
++		u8 back_bw = pmlmeext->cur_bwmode;
++		u8 back_ch_offset = pmlmeext->cur_ch_offset;
+ 		u8 need_ch_setting_union = _TRUE;
+ 
+ #ifdef CONFIG_MCC_MODE
+@@ -15649,7 +15728,10 @@ u8 add_ba_rsp_hdl(_adapter *padapter, unsigned char *pbuf)
+ 		goto exit;
+ 
+ 	preorder_ctrl = &psta->recvreorder_ctrl[pparm->tid];
+-	ret = issue_addba_rsp_wait_ack(padapter, pparm->addr, pparm->tid, pparm->status, pparm->size, 3, 50);
++	if (psta->state & WIFI_SLEEP_STATE) /* it goes out when the station wakes: no use to wait for the ack */
++		issue_addba_rsp(padapter, pparm->addr, pparm->tid, pparm->status, pparm->size);
++	else
++		ret = issue_addba_rsp_wait_ack(padapter, pparm->addr, pparm->tid, pparm->status, pparm->size, 3, 50);
+ 
+ #ifdef CONFIG_UPDATE_INDICATE_SEQ_WHILE_PROCESS_ADDBA_REQ
+ 	/* status = 0 means accept this addba req, so update indicate seq = start_seq under this compile flag */
+@@ -15721,6 +15803,15 @@ u8 set_tx_beacon_cmd(_adapter *padapter, u8 flags)
+ 	u8	res = _SUCCESS;
+ 	int len_diff = 0;
+ 
++	/*
++	 * Stations that fall asleep and wake change the TIM, and forged frames can do that hundreds of
++	 * times a second. The command sends the beacon as it is when it runs: if one waits that has not
++	 * started, it will send this change too. Of two, at most one runs already.
++	 */
++	smp_mb();
++	if (!(flags & RTW_CMDF_WAIT_ACK) && ATOMIC_READ(&pcmdpriv->bcn_cnt) >= 2)
++		goto exit;
++
+ 	/*prepare cmd parameter*/
+ 	ptxBeacon_parm = (struct Tx_Beacon_param *)rtw_zmalloc(sizeof(struct Tx_Beacon_param));
+ 	if (ptxBeacon_parm == NULL) {
+@@ -15747,6 +15838,7 @@ u8 set_tx_beacon_cmd(_adapter *padapter, u8 flags)
+ 	}
+ 
+ 	init_h2fwcmd_w_parm_no_rsp(ph2c, ptxBeacon_parm, CMD_TX_BEACON);
++	ATOMIC_INC(&pcmdpriv->bcn_cnt);	/* rtw_free_cmd_obj() counts down */
+ 
+ 	if (flags & RTW_CMDF_WAIT_ACK) {
+ 		ph2c->sctx = &sctx;
+@@ -16388,7 +16480,9 @@ u8 rtw_set_chplan_hdl(_adapter *padapter, unsigned char *pbuf)
+ 		return H2C_PARAMETERS_ERROR;
+ 
+ #ifdef CONFIG_REGD_SRC_FROM_OS
+-	if (rfctl->regd_src == REGD_SRC_OS)
++	/* the same entry can come in again when a command that timed out was run directly */
++	if (rfctl->regd_src == REGD_SRC_OS && rfctl->country_ent
++		&& rfctl->country_ent != param->country_ent)
+ 		rtw_mfree((void *)rfctl->country_ent, sizeof(struct country_chplan));
+ #endif
+ 
+diff --git a/core/rtw_recv.c b/core/rtw_recv.c
+index 14a039d..9dec40a 100644
+--- a/core/rtw_recv.c
++++ b/core/rtw_recv.c
+@@ -141,6 +141,10 @@ sint _rtw_init_recv_priv(struct recv_priv *precvpriv, _adapter *padapter)
+ 
+ 	res = rtw_hal_init_recv_priv(padapter);
+ 
++	/* on failure the adapter memory is freed at once: do not leave a running timer in it */
++	if (res == _FAIL)
++		goto exit;
++
+ #ifdef CONFIG_NEW_SIGNAL_STAT_PROCESS
+ 	rtw_init_timer(&precvpriv->signal_stat_timer, padapter, rtw_signal_stat_timer_hdl, padapter);
+ 
+@@ -528,6 +532,11 @@ sint recvframe_chkmic(_adapter *adapter,  union recv_frame *precvframe)
+ 				mickey = &stainfo->dot11tkiprxmickey.skey[0];
+ 			}
+ 
++			if (precvframe->u.hdr.len < (uint)(prxattrib->hdrlen + prxattrib->iv_len + prxattrib->icv_len + 8)) {
++				res = _FAIL;
++				goto exit;
++			}
++
+ 			datalen = precvframe->u.hdr.len - prxattrib->hdrlen - prxattrib->iv_len - prxattrib->icv_len - 8; /* icv_len included the mic code */
+ 			pframe = precvframe->u.hdr.rx_data;
+ 			payload = pframe + prxattrib->hdrlen + prxattrib->iv_len;
+@@ -590,18 +599,23 @@ exit:
+ 
+ /* decrypt and set the ivlen,icvlen of the recv_frame */
+ union recv_frame *decryptor(_adapter *padapter, union recv_frame *precv_frame);
+-union recv_frame *decryptor(_adapter *padapter, union recv_frame *precv_frame)
++/* decrypt in place; the frame is still the caller's, also on _FAIL */
++static sint decrypt_recvframe(_adapter *padapter, union recv_frame *precv_frame)
+ {
+ 
+ 	struct rx_pkt_attrib *prxattrib = &precv_frame->u.hdr.attrib;
+ 	struct security_priv *psecuritypriv = &padapter->securitypriv;
+-	union recv_frame *return_packet = precv_frame;
+ 	u32	 res = _SUCCESS;
+ 
+ 
+ 	DBG_COUNTER(padapter->rx_logs.core_rx_post_decrypt);
+ 
+ 
++	/* the software ciphers compute payload lengths from these without a check of their own */
++	if (prxattrib->encrypt > 0
++		&& precv_frame->u.hdr.len < (uint)(prxattrib->hdrlen + prxattrib->iv_len + prxattrib->icv_len + 1))
++		return _FAIL;
++
+ 	if (prxattrib->encrypt > 0) {
+ 		u8 *iv = precv_frame->u.hdr.rx_data + prxattrib->hdrlen;
+ 		prxattrib->key_index = (((iv[3]) >> 6) & 0x3) ;
+@@ -725,17 +739,24 @@ union recv_frame *decryptor(_adapter *padapter, union recv_frame *precv_frame)
+ 		res = rtw_mesh_rx_validate_mctrl_non_amsdu(padapter, precv_frame);
+ 	#endif
+ 
+-	if (res == _FAIL) {
+-		rtw_free_recvframe(return_packet, &padapter->recvpriv.free_recv_queue);
+-		return_packet = NULL;
+-	} else
++	if (res != _FAIL)
+ 		prxattrib->bdecrypted = _TRUE;
+ 	/* recvframe_chkmic(adapter, precv_frame);   */ /* move to recvframme_defrag function */
+ 
+ 
+-	return return_packet;
++	return res;
+ 
+ }
++
++union recv_frame *decryptor(_adapter *padapter, union recv_frame *precv_frame)
++{
++	if (decrypt_recvframe(padapter, precv_frame) == _FAIL) {
++		rtw_free_recvframe(precv_frame, &padapter->recvpriv.free_recv_queue);
++		return NULL;
++	}
++
++	return precv_frame;
++}
+ /* ###set the security information in the recv_frame */
+ union recv_frame *portctrl(_adapter *adapter, union recv_frame *precv_frame);
+ union recv_frame *portctrl(_adapter *adapter, union recv_frame *precv_frame)
+@@ -774,9 +795,11 @@ union recv_frame *portctrl(_adapter *adapter, union recv_frame *precv_frame)
+ 			prtnframe = precv_frame;
+ 
+ 			/* get ether_type */
+-			ptr = ptr + pfhdr->attrib.hdrlen + pfhdr->attrib.iv_len + LLC_HEADER_SIZE;
+-			_rtw_memcpy(&ether_type, ptr, 2);
+-			ether_type = ntohs((unsigned short)ether_type);
++			if (pfhdr->len >= (uint)(pfhdr->attrib.hdrlen + pfhdr->attrib.iv_len + LLC_HEADER_SIZE + 2)) {
++				ptr = ptr + pfhdr->attrib.hdrlen + pfhdr->attrib.iv_len + LLC_HEADER_SIZE;
++				_rtw_memcpy(&ether_type, ptr, 2);
++				ether_type = ntohs((unsigned short)ether_type);
++			}
+ 
+ 			if (ether_type == eapol_type)
+ 				prtnframe = precv_frame;
+@@ -1774,9 +1797,12 @@ sint validate_recv_ctrl_frame(_adapter *padapter, union recv_frame *precv_frame)
+ #ifdef CONFIG_BEAMFORMING
+ 		rtw_beamforming_get_ndpa_frame(padapter, precv_frame);
+ #endif/*CONFIG_BEAMFORMING*/
+-	} else if (get_frame_sub_type(pframe) == WIFI_BAR) {
+-		rtw_process_bar_frame(padapter, precv_frame);
+ 	}
++	/*
++	 * Block ack requests are ignored. They are never protected: one forged request moved the
++	 * receive window, and up to 2047 good frames of the station were dropped as old. A real one
++	 * says that a frame is lost for good; the reorder timer finds that out within 50 ms.
++	 */
+ 
+ 	return _FAIL;
+ 
+@@ -1972,6 +1998,9 @@ bip_verify:
+ 	_rtw_memcpy(pattrib->ta, get_addr2_ptr(ptr), ETH_ALEN);
+ 
+ 	/* actual management data frame body */
++	if (pattrib->pkt_len <= pattrib->hdrlen + pattrib->iv_len + pattrib->icv_len
++		|| precv_frame->u.hdr.len < pattrib->pkt_len)
++		goto fail;
+ 	data_len = pattrib->pkt_len - pattrib->hdrlen - pattrib->iv_len - pattrib->icv_len;
+ 	mgmt_DATA = rtw_zmalloc(data_len);
+ 	if (mgmt_DATA == NULL) {
+@@ -1991,7 +2020,11 @@ bip_verify:
+ 	}
+ #endif
+ 
+-	precv_frame = decryptor(adapter, precv_frame);
++	/* not decryptor(): on failure the caller frees the frame, a second time after decryptor() */
++	if (decrypt_recvframe(adapter, precv_frame) == _FAIL) {
++		rtw_mfree(mgmt_DATA, data_len);
++		goto fail;
++	}
+ 	/* save actual management data frame body */
+ 	_rtw_memcpy(mgmt_DATA, ptr + pattrib->hdrlen + pattrib->iv_len, data_len);
+ 	/* overwrite the iv field */
+@@ -2012,13 +2045,6 @@ bip_verify:
+ 	}
+ #endif
+ 
+-	if (!precv_frame) {
+-		#if DBG_VALIDATE_MGMT_PROTECT
+-		RTW_INFO(FUNC_ADPT_FMT" mgmt descrypt fail  !!!!!!!!!\n", FUNC_ADPT_ARG(adapter));
+-		#endif
+-		goto fail;
+-	}
+-
+ exit:
+ 	return _SUCCESS;
+ 
+@@ -2028,13 +2054,19 @@ fail:
+ }
+ #endif /* defined(CONFIG_IEEE80211W) || defined(CONFIG_RTW_MESH) */
+ 
+-union recv_frame *recvframe_chk_defrag(PADAPTER padapter, union recv_frame *precv_frame);
+-
+ sint validate_recv_mgnt_frame(PADAPTER padapter, union recv_frame *precv_frame)
+ {
+ 	struct sta_info *psta = precv_frame->u.hdr.psta
+ 		= rtw_get_stainfo(&padapter->stapriv, get_addr2_ptr(precv_frame->u.hdr.rx_data));
+ 
++	/*
++	 * The caller frees every management frame after this function: none may go to
++	 * recvframe_chk_defrag(), which keeps fragments and frees a frame with a wrong
++	 * TKIP MIC. Management frames are not fragmented in practice: drop fragments.
++	 */
++	if (precv_frame->u.hdr.attrib.mfrag || precv_frame->u.hdr.attrib.frag_num)
++		return _FAIL;
++
+ #if defined(CONFIG_IEEE80211W) || defined(CONFIG_RTW_MESH)
+ 	if (validate_mgmt_protect(padapter, precv_frame) == _FAIL) {
+ 		DBG_COUNTER(padapter->rx_logs.core_rx_pre_mgmt_err_80211w);
+@@ -2042,10 +2074,6 @@ sint validate_recv_mgnt_frame(PADAPTER padapter, union recv_frame *precv_frame)
+ 	}
+ #endif
+ 
+-	precv_frame = recvframe_chk_defrag(padapter, precv_frame);
+-	if (precv_frame == NULL)
+-		return _SUCCESS;
+-
+ 	/* for rx pkt statistics */
+ 	if (psta) {
+ 		psta->sta_stats.last_rx_time = rtw_get_current_time();
+@@ -2240,6 +2268,12 @@ pre_validate_status_chk:
+ 		pattrib->iv_len = pattrib->icv_len = 0;
+ 	}
+ 
++	/* everything after this point takes header, IV and ICV as present */
++	if (precv_frame->u.hdr.len < (uint)(pattrib->hdrlen + pattrib->iv_len + pattrib->icv_len + 1)) {
++		ret = _FAIL;
++		goto exit;
++	}
++
+ 	/* drop unprotected frame in protected network. */
+ 	if (psecuritypriv->dot11PrivacyAlgrthm != _NO_PRIVACY_ ) {
+ 		if (IS_MCAST(pattrib->ra)) {
+@@ -2253,12 +2287,16 @@ pre_validate_status_chk:
+ 			}
+ 		} else {
+ 			/* unicast */
+-			u16 ether_type;
++			u16 ether_type = 0;
+ 			u8* ether_ptr = NULL;
+ 			u16  eapol_type = 0x888e;
+-			ether_ptr = ptr + pattrib->hdrlen + pattrib->iv_len + RATTRIB_GET_MCTRL_LEN(pattrib) + LLC_HEADER_SIZE;
+-			_rtw_memcpy(&ether_type, ether_ptr, 2);
+-			ether_type = ntohs((unsigned short)ether_type);
++
++			if (precv_frame->u.hdr.len >= (uint)(pattrib->hdrlen + pattrib->iv_len
++					+ RATTRIB_GET_MCTRL_LEN(pattrib) + LLC_HEADER_SIZE + 2)) {
++				ether_ptr = ptr + pattrib->hdrlen + pattrib->iv_len + RATTRIB_GET_MCTRL_LEN(pattrib) + LLC_HEADER_SIZE;
++				_rtw_memcpy(&ether_type, ether_ptr, 2);
++				ether_type = ntohs((unsigned short)ether_type);
++			}
+ 
+ 			if (psecuritypriv->dot11AuthAlgrthm == dot11AuthAlgrthm_8021X) {
+ 				/* CVE-2020-26140, CVE-2020-26143, CVE-2020-26147,  let eapol packet go through*/
+@@ -2398,6 +2436,43 @@ sint validate_recv_frame(_adapter *adapter, union recv_frame *precv_frame)
+ 	type =  GetFrameType(ptr);
+ 	subtype = get_frame_sub_type(ptr); /* bit(7)~bit(2) */
+ 
++	/* shortest MAC header each type is read with; the body checks are in the handlers */
++	{
++		uint min_len;
++
++		if (type == WIFI_CTRL_TYPE)
++			min_len = (subtype == WIFI_BAR) ? 20 : 16;
++		else {
++			min_len = WLAN_HDR_A3_LEN;
++			if (type == WIFI_DATA_TYPE) {
++				if (get_tofr_ds(ptr) == 3)
++					min_len += ETH_ALEN;
++				if (subtype & BIT(7))
++					min_len += 2; /* QoS control */
++				if (GetOrder(ptr))
++					min_len += 4; /* HT control */
++			} else if (subtype == WIFI_DEAUTH || subtype == WIFI_DISASSOC)
++				min_len += 2; /* reason code */
++			else if (subtype == WIFI_ACTION)
++				min_len += 2; /* category, action */
++		}
++
++		if (precv_frame->u.hdr.len < min_len) {
++			retval = _FAIL;
++			goto exit;
++		}
++
++		/*
++		 * Forged: our own entry and the one for broadcasts are in the station table but are no
++		 * clients. They must not go to sleep or collect frames, nobody ever frees them.
++		 */
++		if (_rtw_memcmp(get_addr2_ptr(ptr), adapter_mac_addr(adapter), ETH_ALEN)
++			|| (type != WIFI_CTRL_TYPE && IS_MCAST(get_addr2_ptr(ptr)))) {
++			retval = _FAIL;
++			goto exit;
++		}
++	}
++
+ 	pattrib->to_fr_ds = get_tofr_ds(ptr);
+ 
+ 	pattrib->frag_num = GetFragNum(ptr);
+@@ -2549,6 +2624,10 @@ sint wlanhdr_to_ethhdr(union recv_frame *precvframe, enum rtw_rx_llc_hdl llc_hdl
+ 		recvframe_pull_tail(precvframe, pattrib->icv_len);
+ 
+ 	rmv_len = pattrib->hdrlen + pattrib->iv_len + RATTRIB_GET_MCTRL_LEN(pattrib) + (llc_hdl ? SNAP_SIZE : 0);
++	if (precvframe->u.hdr.len < (uint)(rmv_len + (llc_hdl ? 2 : 0))) {
++		ret = _FAIL;
++		goto exiting;
++	}
+ 	len = precvframe->u.hdr.len - rmv_len;
+ 
+ 	ptr = recvframe_pull(precvframe, (rmv_len - sizeof(struct ethhdr) + (llc_hdl ? 2 : 0)));
+@@ -2767,6 +2846,7 @@ union recv_frame *recvframe_defrag(_adapter *adapter, _queue *defrag_q)
+ }
+ 
+ /* check if need to defrag, if needed queue the frame to defrag_q */
++union recv_frame *recvframe_chk_defrag(PADAPTER padapter, union recv_frame *precv_frame);
+ union recv_frame *recvframe_chk_defrag(PADAPTER padapter, union recv_frame *precv_frame)
+ {
+ 	u8	ismfrag;
+@@ -2812,9 +2892,40 @@ union recv_frame *recvframe_chk_defrag(PADAPTER padapter, union recv_frame *prec
+ 			rtw_free_recvframe(precv_frame, pfree_recv_queue);
+ 			return NULL;
+ 		}
++		/*
++		 * Plain fragments in a protected network are forged: only EAPOL comes this far in
++		 * plain, and never in fragments (the later ones have no EAPOL type to pass with).
++		 */
++		if (!pfhdr->attrib.encrypt && padapter->securitypriv.dot11PrivacyAlgrthm != _NO_PRIVACY_) {
++			rtw_free_recvframe(precv_frame, pfree_recv_queue);
++			return NULL;
++		}
+ 		/* CVE-2020-24587 */
+ 		if ((psta) && (pdefrag_q))
+ 			precv_frame->u.hdr.keytrack = ATOMIC_READ(&psta->keytrack);
++
++		/*
++		 * Only the next fragment of the waiting frame, protected like the others. Keeping
++		 * any other let them use up all receive frames.
++		 */
++		if (pdefrag_q && fragnum != 0) {
++			struct rx_pkt_attrib *plast = NULL;
++
++			phead = get_list_head(pdefrag_q);
++			if (rtw_is_list_empty(phead) == _FALSE)
++				plast = &LIST_CONTAINOR(phead->prev, union recv_frame, u)->u.hdr.attrib;
++			if (!plast || plast->frag_num + 1 != fragnum || plast->seq_num != pfhdr->attrib.seq_num
++				|| plast->encrypt != pfhdr->attrib.encrypt) {
++				rtw_free_recvframe(precv_frame, pfree_recv_queue);
++				return NULL;
++			}
++		}
++		/* up to 15 fragments wait per station: not when few receive frames are left for all */
++		if (pdefrag_q && ismfrag && padapter->recvpriv.free_recvframe_cnt < RECVFRAME_RESERVE) {
++			rtw_free_recvframe_queue(pdefrag_q, pfree_recv_queue);
++			rtw_free_recvframe(precv_frame, pfree_recv_queue);
++			return NULL;
++		}
+ 	}
+ 
+ 	if (ismfrag == 1) {
+@@ -3640,6 +3751,18 @@ static int recv_indicatepkt_reorder(_adapter *padapter, union recv_frame *prfram
+ 	struct recv_reorder_ctrl *preorder_ctrl = prframe->u.hdr.preorder_ctrl;
+ 	_queue *ppending_recvframe_queue = preorder_ctrl ? &preorder_ctrl->pending_recvframe_queue : NULL;
+ 	struct recv_priv  *precvpriv = &padapter->recvpriv;
++	int wait;
++
++	/*
++	 * A frame without protection in a protected network (EAPOL) can be forged: it must
++	 * neither move the window nor wait for others. Also while the station has no key yet:
++	 * the moved window would stay, and drop its first protected frames as old.
++	 */
++	if (preorder_ctrl && !pattrib->encrypt
++		&& padapter->securitypriv.dot11PrivacyAlgrthm != _NO_PRIVACY_) {
++		prframe->u.hdr.preorder_ctrl = NULL;
++		goto _success_exit;
++	}
+ 
+ 	if (!pattrib->qos || !preorder_ctrl || preorder_ctrl->enable == _FALSE)
+ 		goto _success_exit;
+@@ -3707,7 +3830,11 @@ static int recv_indicatepkt_reorder(_adapter *padapter, union recv_frame *prfram
+ 	/*  */
+ 
+ 	/* recv_indicatepkts_in_order(padapter, preorder_ctrl, _TRUE); */
+-	if (recv_indicatepkts_in_order(padapter, preorder_ctrl, _FALSE) == _TRUE) {
++	wait = recv_indicatepkts_in_order(padapter, preorder_ctrl, _FALSE);
++	/* few receive frames left: do not wait for the missing one */
++	if (wait == _TRUE && precvpriv->free_recvframe_cnt < RECVFRAME_RESERVE)
++		wait = recv_indicatepkts_in_order(padapter, preorder_ctrl, _TRUE);
++	if (wait == _TRUE) {
+ 		if (!preorder_ctrl->bReorderWaiting) {
+ 			preorder_ctrl->bReorderWaiting = _TRUE;
+ 			_set_timer(&preorder_ctrl->reordering_ctrl_timer, REORDER_WAIT_TIME);
+@@ -4235,7 +4362,7 @@ int recv_func_posthandle(_adapter *padapter, union recv_frame *prframe)
+ 	/* including perform A-MPDU Rx Ordering Buffer Control */
+ 	ret = recv_indicatepkt_reorder(padapter, prframe);
+ 	if (ret == _FAIL) {
+-		rtw_free_recvframe(orig_prframe, pfree_recv_queue);
++		rtw_free_recvframe(prframe, pfree_recv_queue);
+ 		goto _recv_data_drop;
+ 	} else if (ret == RTW_RX_HANDLED) /* queued OR indicated in order */
+ 		goto _exit_recv_func;
+diff --git a/core/rtw_security.c b/core/rtw_security.c
+index 639e1e5..1f7c480 100644
+--- a/core/rtw_security.c
++++ b/core/rtw_security.c
+@@ -372,10 +372,16 @@ void rtw_wep_decrypt(_adapter  *padapter, u8 *precvframe)
+ 		/* keyindex=(iv[3]&0x3); */
+ 		keyindex = prxattrib->key_index;
+ 		keylength = psecuritypriv->dot11DefKeylen[keyindex];
++		if (keylength > sizeof(wepkey) - 3)
++			return;
+ 		_rtw_memcpy(&wepkey[0], iv, 3);
+ 		/* _rtw_memcpy(&wepkey[3], &psecuritypriv->dot11DefKey[psecuritypriv->dot11PrivacyKeyIndex].skey[0],keylength); */
+ 		_rtw_memcpy(&wepkey[3], &psecuritypriv->dot11DefKey[keyindex].skey[0], keylength);
+-		length = ((union recv_frame *)precvframe)->u.hdr.len - prxattrib->hdrlen - prxattrib->iv_len;
++		length = (sint)((union recv_frame *)precvframe)->u.hdr.len - prxattrib->hdrlen - prxattrib->iv_len;
++
++		/* a frame without room for the ICV gives a negative length, used below as a huge unsigned one */
++		if (length <= 4)
++			return;
+ 
+ 		payload = pframe + prxattrib->iv_len + prxattrib->hdrlen;
+ 
+diff --git a/core/rtw_sta_mgt.c b/core/rtw_sta_mgt.c
+index c2e27b9..5f35042 100644
+--- a/core/rtw_sta_mgt.c
++++ b/core/rtw_sta_mgt.c
+@@ -443,7 +443,6 @@ void rtw_mfree_sta_priv_lock(struct	sta_priv *pstapriv)
+ 
+ u32	_rtw_free_sta_priv(struct	sta_priv *pstapriv)
+ {
+-	_irqL	irqL;
+ 	_list	*phead, *plist;
+ 	struct sta_info *psta = NULL;
+ 	struct recv_reorder_ctrl *preorder_ctrl;
+@@ -451,8 +450,10 @@ u32	_rtw_free_sta_priv(struct	sta_priv *pstapriv)
+ 
+ 	if (pstapriv) {
+ 
+-		/*	delete all reordering_ctrl_timer		*/
+-		_enter_critical_bh(&pstapriv->sta_hash_lock, &irqL);
++		/*
++		 * delete all reordering_ctrl_timer. Without sta_hash_lock: a running timer may wait for
++		 * that lock, and this waits for the timer. Nobody else uses the list any more.
++		 */
+ 		for (index = 0; index < NUM_STA; index++) {
+ 			phead = &(pstapriv->sta_hash[index]);
+ 			plist = get_next(phead);
+@@ -468,7 +469,6 @@ u32	_rtw_free_sta_priv(struct	sta_priv *pstapriv)
+ 				}
+ 			}
+ 		}
+-		_exit_critical_bh(&pstapriv->sta_hash_lock, &irqL);
+ 		/*===============================*/
+ 
+ 		rtw_mfree_sta_priv_lock(pstapriv);
+@@ -666,6 +666,11 @@ u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta)
+ 
+ 	if (is_pre_link_sta == _FALSE) {
+ 		_enter_critical_bh(&(pstapriv->sta_hash_lock), &irqL0);
++		if (rtw_is_list_empty(&psta->hash_list)) {
++			/* already free, or being freed on another CPU */
++			_exit_critical_bh(&(pstapriv->sta_hash_lock), &irqL0);
++			goto exit;
++		}
+ 		rtw_list_delete(&psta->hash_list);
+ 		pstapriv->asoc_sta_count--;
+ 		_exit_critical_bh(&(pstapriv->sta_hash_lock), &irqL0);
+@@ -744,7 +749,7 @@ u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta)
+ 
+ #ifdef CONFIG_RTW_MGMT_QUEUE
+ 	/* mgmt */
+-	rtw_free_xmitframe_queue(pxmitpriv, &pstaxmitpriv->mgmt_q.sta_pending);
++	rtw_free_mgmt_xmitframe_queue(pxmitpriv, &pstaxmitpriv->mgmt_q.sta_pending); /* with their buffers */
+ 	rtw_list_delete(&(pstaxmitpriv->mgmt_q.tx_pending));
+ 	phwxmit = pxmitpriv->hwxmits + 4;
+ 	phwxmit->accnt -= pstaxmitpriv->mgmt_q.qcnt;
+@@ -814,7 +819,9 @@ u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta)
+ 	exit_critical_bh(&pdefrag_q->lock);
+ 
+ 
+-	if (!((psta->state & WIFI_AP_STATE) || MacAddr_isBcst(psta->cmn.mac_addr)) && is_pre_link_sta == _FALSE)
++	/* the AP's own entry has no macid (NUM_STA, one behind the tables); after a failed start it lacks WIFI_AP_STATE */
++	if (!((psta->state & WIFI_AP_STATE) || MacAddr_isBcst(psta->cmn.mac_addr)) && is_pre_link_sta == _FALSE
++		&& psta->cmn.mac_id < NUM_STA)
+ 		rtw_hal_set_odm_var(padapter, HAL_ODM_STA_INFO, psta, _FALSE);
+ 
+ 
+@@ -825,10 +832,23 @@ u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta)
+ #ifdef CONFIG_AP_MODE
+ 
+ 	/*
+-		_enter_critical_bh(&pstapriv->asoc_list_lock, &irqL0);
++	 * An entry must be on no list when its slot goes back to the free queue: the
++	 * next user of the slot initializes the list heads, and a walk of asoc_list
++	 * would never end. Whoever links a station checks hash_list (emptied above)
++	 * under the same lock, so nothing can link it again after this. No caller
++	 * holds asoc_list_lock or auth_list_lock.
++	 */
++	_enter_critical_bh(&pstapriv->asoc_list_lock, &irqL0);
++	if (!rtw_is_list_empty(&psta->asoc_list)) {
+ 		rtw_list_delete(&psta->asoc_list);
+-		_exit_critical_bh(&pstapriv->asoc_list_lock, &irqL0);
+-	*/
++		pstapriv->asoc_list_cnt--;
++		#ifdef CONFIG_RTW_TOKEN_BASED_XMIT
++		if (psta->tbtx_enable)
++			pstapriv->tbtx_asoc_list_cnt--;
++		#endif
++	}
++	_exit_critical_bh(&pstapriv->asoc_list_lock, &irqL0);
++
+ 	_enter_critical_bh(&pstapriv->auth_list_lock, &irqL0);
+ 	if (!rtw_is_list_empty(&psta->auth_list)) {
+ 		rtw_list_delete(&psta->auth_list);
+@@ -859,10 +879,12 @@ u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta)
+ 
+ 		/* rtw_indicate_sta_disassoc_event(padapter, psta); */
+ 
++		_enter_critical_bh(&pstapriv->asoc_list_lock, &irqL0);	/* see OnAssocReq() */
+ 		if ((psta->cmn.aid > 0) && (pstapriv->sta_aid[psta->cmn.aid - 1] == psta)) {
+ 			pstapriv->sta_aid[psta->cmn.aid - 1] = NULL;
+ 			psta->cmn.aid = 0;
+ 		}
++		_exit_critical_bh(&pstapriv->asoc_list_lock, &irqL0);
+ 	}
+ 
+ #endif /* CONFIG_NATIVEAP_MLME	 */
+@@ -875,6 +897,22 @@ u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta)
+ 
+ 	rtw_st_ctl_deinit(&psta->st_ctl);
+ 
++#if defined(CONFIG_AP_MODE) && defined(CONFIG_IOCTL_CFG80211)
++	/* not every way here goes through ap_free_sta() */
++	_enter_critical_bh(&psta->lock, &irqL0);
++	if (psta->pauth_frame && psta->auth_len) {
++		rtw_mfree(psta->pauth_frame, psta->auth_len);
++		psta->pauth_frame = NULL;
++		psta->auth_len = 0;
++	}
++	if (psta->passoc_req && psta->assoc_req_len) {
++		rtw_mfree(psta->passoc_req, psta->assoc_req_len);
++		psta->passoc_req = NULL;
++		psta->assoc_req_len = 0;
++	}
++	_exit_critical_bh(&psta->lock, &irqL0);
++#endif
++
+ 	if (is_pre_link_sta == _FALSE) {
+ 		_rtw_spinlock_free(&psta->lock);
+ 
+@@ -889,6 +927,92 @@ exit:
+ 	return _SUCCESS;
+ }
+ 
++#ifdef CONFIG_AP_MODE
++static bool rtw_sta_in_list(_lock *lock, _list *entry)
++{
++	_irqL irqL;
++	bool ret;
++
++	_enter_critical_bh(lock, &irqL);
++	ret = !rtw_is_list_empty(entry);
++	_exit_critical_bh(lock, &irqL);
++
++	return ret;
++}
++
++/*
++ * Free the entry of a station that left, unless it is back already. The receive
++ * tasklet links stations and works with their entries without a lock: it must
++ * not run between the check and the end of rtw_free_stainfo(). Process context.
++ */
++void rtw_ap_free_left_sta(_adapter *padapter, const u8 *mac)
++{
++	struct sta_priv *pstapriv = &padapter->stapriv;
++	struct sta_info *psta;
++
++	tasklet_disable(&padapter->recvpriv.recv_tasklet);
++	psta = rtw_get_stainfo(pstapriv, mac);
++	if (psta && !rtw_sta_in_list(&pstapriv->asoc_list_lock, &psta->asoc_list)
++		&& !rtw_sta_in_list(&pstapriv->auth_list_lock, &psta->auth_list))
++		rtw_free_stainfo(padapter, psta);
++	tasklet_enable(&padapter->recvpriv.recv_tasklet);
++}
++
++/* Free a station whose authentication expired, unless it associated or started again */
++void rtw_ap_free_unauth_sta(_adapter *padapter, struct sta_info *psta)
++{
++	struct sta_priv *pstapriv = &padapter->stapriv;
++
++	tasklet_disable(&padapter->recvpriv.recv_tasklet);
++	if (rtw_sta_in_list(&pstapriv->auth_list_lock, &psta->auth_list) && psta->expire_to == 0) {
++		RTW_INFO(FUNC_ADPT_FMT" auth expire "MAC_FMT"\n"
++			, FUNC_ADPT_ARG(padapter), MAC_ARG(psta->cmn.mac_addr));
++		rtw_free_stainfo(padapter, psta);
++	}
++	tasklet_enable(&padapter->recvpriv.recv_tasklet);
++}
++
++/*
++ * A station that associates again without having been freed starts new sequence
++ * numbers: forget the receive reordering of its old association, otherwise its
++ * first frames can be dropped as old. Fragments of the old association go too.
++ */
++void rtw_sta_reset_rx_reorder(_adapter *padapter, struct sta_info *psta)
++{
++	struct recv_reorder_ctrl *preorder_ctrl;
++	union recv_frame *prframe;
++	_queue *pqueue;
++	_list *phead;
++	_irqL irqL;
++	int i;
++
++	for (i = 0; i < 16; i++) {
++		preorder_ctrl = &psta->recvreorder_ctrl[i];
++		pqueue = &preorder_ctrl->pending_recvframe_queue;
++
++		/* it waits for the queue lock: not inside. With an empty queue it would start itself for ever */
++		_cancel_timer_ex(&preorder_ctrl->reordering_ctrl_timer);
++
++		_enter_critical_bh(&pqueue->lock, &irqL);
++		preorder_ctrl->enable = _FALSE;
++		preorder_ctrl->bReorderWaiting = _FALSE;
++		preorder_ctrl->indicate_seq = 0xffff;
++		preorder_ctrl->wend_b = 0xffff;
++		preorder_ctrl->ampdu_size = RX_AMPDU_SIZE_INVALID;
++		phead = get_list_head(pqueue);
++		while (!rtw_is_list_empty(phead)) {
++			prframe = LIST_CONTAINOR(get_next(phead), union recv_frame, u);
++			rtw_list_delete(&(prframe->u.hdr.list));
++			rtw_free_recvframe(prframe, &padapter->recvpriv.free_recv_queue);
++		}
++		_exit_critical_bh(&pqueue->lock, &irqL);
++	}
++
++	/* in the receive tasklet, the only one that uses this queue while the station lives */
++	rtw_free_recvframe_queue(&psta->sta_recvpriv.defrag_q, &padapter->recvpriv.free_recv_queue);
++}
++#endif /* CONFIG_AP_MODE */
++
+ /* free all stainfo which in sta_hash[all] */
+ void rtw_free_all_stainfo(_adapter *padapter)
+ {
+@@ -918,9 +1042,7 @@ void rtw_free_all_stainfo(_adapter *padapter)
+ 			plist = get_next(plist);
+ 
+ 			if (pbcmc_stainfo != psta) {
+-				if (rtw_is_pre_link_sta(pstapriv, psta->cmn.mac_addr) == _FALSE)
+-					rtw_list_delete(&psta->hash_list);
+-
++				/* rtw_free_stainfo() takes it out of the hash, and does nothing if it is out */
+ 				stainfo_offset = rtw_stainfo_offset(pstapriv, psta);
+ 				if (stainfo_offset_valid(stainfo_offset))
+ 					free_sta_list[free_sta_num++] = stainfo_offset;
+diff --git a/core/rtw_vht.c b/core/rtw_vht.c
+index 55b1709..1580edc 100644
+--- a/core/rtw_vht.c
++++ b/core/rtw_vht.c
+@@ -705,6 +705,9 @@ void rtw_process_vht_op_mode_notify(_adapter *padapter, u8 *pframe, void *sta)
+ 	if (pvhtpriv->vht_option == _FALSE)
+ 		return;
+ 
++	if (ATOMIC_READ(&padapter->cmdpriv.cmd_cnt) >= 64) /* each change costs a command, a forged one too */
++		return;
++
+ 	target_bw = GET_VHT_OPERATING_MODE_FIELD_CHNL_WIDTH(pframe);
+ 	tx_nss = GET_HAL_TX_NSS(padapter);
+ 	target_rxss = rtw_min(tx_nss, (GET_VHT_OPERATING_MODE_FIELD_RX_NSS(pframe) + 1));
+diff --git a/core/rtw_wlan_util.c b/core/rtw_wlan_util.c
+index ee7faa7..9965d22 100644
+--- a/core/rtw_wlan_util.c
++++ b/core/rtw_wlan_util.c
+@@ -3678,32 +3678,6 @@ exit:
+ 	return;
+ }
+ 
+-void rtw_process_bar_frame(_adapter *padapter, union recv_frame *precv_frame)
+-{
+-	struct sta_priv *pstapriv = &padapter->stapriv;
+-	u8 *pframe = precv_frame->u.hdr.rx_data;
+-	struct sta_info *psta = NULL;
+-	struct recv_reorder_ctrl *preorder_ctrl = NULL;
+-	u8 tid = 0;
+-	u16 start_seq=0;
+-
+-	psta = rtw_get_stainfo(pstapriv, get_addr2_ptr(pframe));
+-	if (psta == NULL)
+-		goto exit;
+-
+-	tid = ((cpu_to_le16((*(u16 *)(pframe + 16))) & 0xf000) >> 12);
+-	preorder_ctrl = &psta->recvreorder_ctrl[tid];
+-	start_seq = ((cpu_to_le16(*(u16 *)(pframe + 18))) >> 4);
+-	preorder_ctrl->indicate_seq = start_seq;
+-
+-	/* for Debug use */
+-	if (0)
+-		RTW_INFO(FUNC_ADPT_FMT" tid=%d, start_seq=%d\n", FUNC_ADPT_ARG(padapter),  tid, start_seq);
+-
+-exit:
+-	return;
+-}
+-
+ void update_TSF(struct mlme_ext_priv *pmlmeext, u8 *pframe, uint len)
+ {
+ 	u8 *pIE;
+@@ -4052,7 +4026,8 @@ void rtw_release_macid(_adapter *padapter, struct sta_info *psta)
+ 	u8 ifbmp;
+ 	int i;
+ 
+-	if (_rtw_memcmp(psta->cmn.mac_addr, adapter_mac_addr(padapter), ETH_ALEN))
++	/* the AP's own entry has none, also when the adapter has got another address since */
++	if (_rtw_memcmp(psta->cmn.mac_addr, adapter_mac_addr(padapter), ETH_ALEN) || psta->cmn.mac_id == macid_ctl->num)
+ 		goto exit;
+ 
+ 	if (psta->cmn.mac_id >= macid_ctl->num) {
+diff --git a/core/rtw_xmit.c b/core/rtw_xmit.c
+index 111a1e0..bba8cb2 100644
+--- a/core/rtw_xmit.c
++++ b/core/rtw_xmit.c
+@@ -5230,8 +5230,11 @@ s32 rtw_xmit(_adapter *padapter, _pkt **ppkt, u16 os_qid)
+ 			res = rtw_ap_addr_resolve(padapter, os_qid, pxmitframe, *ppkt, &b2u_list);
+ 		if (res == RTW_RA_RESOLVING)
+ 			return 1;
+-		if (res == _FAIL)
++		if (res == _FAIL) {
++			pxmitframe->pkt = NULL; /* freed by the caller */
++			rtw_free_xmitframe(pxmitpriv, pxmitframe);
+ 			return -1;
++		}
+ 
+ 		#if CONFIG_RTW_DATA_BMC_TO_UC
+ 		if (!rtw_is_list_empty(&b2u_list)) {
+diff --git a/hal/hal_intf.c b/hal/hal_intf.c
+index a6eb51e..10dfa08 100644
+--- a/hal/hal_intf.c
++++ b/hal/hal_intf.c
+@@ -897,8 +897,13 @@ s32	rtw_hal_mgnt_xmit(_adapter *padapter, struct xmit_frame *pmgntframe)
+ 
+ #ifdef CONFIG_RTW_MGMT_QUEUE
+ 	if (MLME_IS_AP(padapter) || MLME_IS_MESH(padapter)) {
++		/*
++		 * Frames for sleeping stations keep their buffer until the station wakes. Forged requests
++		 * could tie up all of them that way: at most half may wait, more are sent at once.
++		 */
+ 		_enter_critical_bh(&pxmitpriv->lock, &irqL);
+-		ret = mgmt_xmitframe_enqueue_for_sleeping_sta(padapter, pmgntframe);
++		if (pxmitpriv->free_xmit_extbuf_cnt >= NR_XMIT_EXTBUFF / 2)
++			ret = mgmt_xmitframe_enqueue_for_sleeping_sta(padapter, pmgntframe);
+ 		_exit_critical_bh(&pxmitpriv->lock, &irqL);
+ 
+ 		#ifdef DBG_MGMT_QUEUE
+diff --git a/hal/led/hal_led.c b/hal/led/hal_led.c
+index 95d3daa..2a753f9 100644
+--- a/hal/led/hal_led.c
++++ b/hal/led/hal_led.c
+@@ -63,7 +63,7 @@ void rtw_led_set_strategy(_adapter *adapter, u8 strategy)
+ 	rtw_hal_sw_led_deinit(pri_adapter);
+ #endif
+ 
+-	rtw_led_control(pri_adapter, RTW_LED_OFF);
++	rtw_led_control(pri_adapter, LED_CTL_POWER_OFF);
+ }
+ 
+ #ifdef CONFIG_RTW_SW_LED
+diff --git a/hal/phydm/phydm_api.c b/hal/phydm/phydm_api.c
+index 4daaa5b..3713504 100644
+--- a/hal/phydm/phydm_api.c
++++ b/hal/phydm/phydm_api.c
+@@ -3115,8 +3115,8 @@ u8 config_phydm_read_txagc_n(void *dm_void, enum rf_path path, u8 hw_rate)
+ {
+ 	struct dm_struct *dm = (struct dm_struct *)dm_void;
+ 	u8 read_back_data = INVALID_TXAGC_DATA;
+-	u32 reg_txagc;
+-	u32 reg_mask;
++	u32 reg_txagc = 0;
++	u32 reg_mask = 0;
+ 	/* This function is for 92E/88E etc... */
+ 	/* @Input need to be HW rate index, not driver rate index!!!! */
+ 
+diff --git a/hal/rtl8812a/rtl8812a_hal_init.c b/hal/rtl8812a/rtl8812a_hal_init.c
+index 5abcf5b..2cd09c9 100644
+--- a/hal/rtl8812a/rtl8812a_hal_init.c
++++ b/hal/rtl8812a/rtl8812a_hal_init.c
+@@ -4968,7 +4968,16 @@ u8 GetHalDefVar8812A(PADAPTER padapter, HAL_DEF_VARIABLE variable, void *pval)
+ 		break;
+ 
+ 	case HAL_DEF_MAX_RECVBUF_SZ:
++		/*
++		 * Used to announce the longest frame we take. The adapter adds frames to a
++		 * transfer until it holds 5 * 4k (see rxagg_usb_size), so the last one must
++		 * fit behind that.
++		 */
++#ifdef CONFIG_USB_HCI
++		*((u32 *)pval) = MAX_RECVBUF_SZ - 5 * 4096;
++#else
+ 		*((u32 *)pval) = MAX_RECVBUF_SZ;
++#endif
+ 		break;
+ 
+ 	case HAL_DEF_RX_PACKET_OFFSET:
+diff --git a/hal/rtl8812a/usb/rtl8812au_xmit.c b/hal/rtl8812a/usb/rtl8812au_xmit.c
+index 7ec1a84..c5dba76 100644
+--- a/hal/rtl8812a/usb/rtl8812au_xmit.c
++++ b/hal/rtl8812a/usb/rtl8812au_xmit.c
+@@ -1033,6 +1033,7 @@ s32 rtl8812au_hal_mgmt_xmitframe_enqueue(PADAPTER padapter, struct xmit_frame *p
+ 
+ 	err = rtw_mgmt_xmitframe_enqueue(padapter, pxmitframe);
+ 	if (err != _SUCCESS) {
++		rtw_free_xmitbuf_ext(pxmitpriv, pxmitframe->pxmitbuf);
+ 		rtw_free_xmitframe(pxmitpriv, pxmitframe);
+ 		pxmitpriv->tx_drop++;
+ 	} else {
+diff --git a/hal/rtl8812a/usb/usb_halinit.c b/hal/rtl8812a/usb/usb_halinit.c
+index 0977550..49c2395 100644
+--- a/hal/rtl8812a/usb/usb_halinit.c
++++ b/hal/rtl8812a/usb/usb_halinit.c
+@@ -163,7 +163,7 @@ void rtl8812au_interface_configure(_adapter *padapter)
+ 	pHalData->rxagg_dma_timeout = 0x6; /* 6, absolute time = 34ms/(2^6) */
+ 
+ 	if (IS_SUPER_SPEED_USB(padapter)) {
+-		pHalData->rxagg_usb_size = 0x7;
++		pHalData->rxagg_usb_size = 0x5; /* what fits in MAX_RECVBUF_SZ */
+ 		pHalData->rxagg_usb_timeout = 0x1a;
+ 	} else {
+ 		/* the setting to reduce RX FIFO overflow on USB2.0 and increase rx throughput */
+@@ -1271,6 +1271,8 @@ void _ps_close_RF(_adapter *padapter)
+ static void rtl8812au_hw_reset(_adapter *Adapter)
+ {
+ 	u8 reg_val = 0;
++	u32 cnt = 0;
++
+ 	if (rtw_read8(Adapter, REG_MCUFWDL) & BIT7) {
+ 		_8051Reset8812(Adapter);
+ 		rtw_write8(Adapter, REG_MCUFWDL, 0x00);
+@@ -1294,6 +1296,9 @@ static void rtl8812au_hw_reset(_adapter *Adapter)
+ 
+ 		/* check if   reg0x5[1] auto cleared */
+ 		while (reg_val & BIT(1)) {
++			/* a dead chip may answer 0xff for ever, and link up holds the rtnl lock */
++			if (++cnt > 1000 || RTW_CANNOT_RUN(Adapter))
++				break;
+ 			rtw_udelay_os(1);
+ 			reg_val = rtw_read8(Adapter, REG_APS_FSMCO + 1);
+ 		}
+@@ -1483,10 +1488,11 @@ u32 rtl8812au_hal_init(PADAPTER Adapter)
+ 	if (Adapter->registrypriv.mp_mode == 0) {
+ 		status = FirmwareDownload8812(Adapter, _FALSE);
+ 		if (status != _SUCCESS) {
+-			RTW_INFO("%s: Download Firmware failed!!\n", __FUNCTION__);
++			/* without its firmware the chip sends nothing useful: let ndo_open fail */
++			RTW_ERR("%s: Download Firmware failed!!\n", __FUNCTION__);
+ 			pHalData->bFWReady = _FALSE;
+ 			pHalData->fw_ractrl = _FALSE;
+-			/* return status; */
++			goto exit;
+ 		} else {
+ 			RTW_INFO("%s: Download Firmware Success!!\n", __FUNCTION__);
+ 			pHalData->bFWReady = _TRUE;
+@@ -1878,17 +1884,25 @@ unsigned int rtl8812au_inirp_init(PADAPTER Adapter)
+ 
+ 
+ 	precvpriv->ff_hwaddr = RECV_BULK_IN_ADDR;
++	precvpriv->rx_idle_cnt = 0;
++
++	/* all of them are started below, none may still wait from the last time */
++	while (rtw_dequeue_recvbuf(&precvpriv->recv_buf_pending_queue))
++		;
+ 
+ 	/* issue Rx irp to receive data	 */
+ 	precvbuf = (struct recv_buf *)precvpriv->precv_buf;
++	status = _FAIL;
+ 	for (i = 0; i < regsty->recvbuf_nr; i++) {
+-		if (_read_port(pintfhdl, precvpriv->ff_hwaddr, 0, (unsigned char *)precvbuf) == _FALSE) {
+-			status = _FAIL;
+-			goto exit;
+-		}
++		/* one that cannot start now waits in recv_buf_pending_queue */
++		if (_read_port(pintfhdl, precvpriv->ff_hwaddr, 0, (unsigned char *)precvbuf) == _SUCCESS)
++			status = _SUCCESS;
+ 
+ 		precvbuf++;
+-		precvpriv->free_recv_buf_queue_cnt--;
++	}
++	if (status == _FAIL) {
++		RTW_ERR("%s: no receive transfer could be started\n", __func__);
++		goto exit;
+ 	}
+ 
+ #ifdef CONFIG_USB_INTERRUPT_IN_PIPE
+diff --git a/hal/rtl8812a/usb/usb_ops_linux.c b/hal/rtl8812a/usb/usb_ops_linux.c
+index 22f8c42..8c43380 100644
+--- a/hal/rtl8812a/usb/usb_ops_linux.c
++++ b/hal/rtl8812a/usb/usb_ops_linux.c
+@@ -131,6 +131,10 @@ int recvbuf2recvframe(PADAPTER padapter, void *ptr)
+ #endif
+ 
+ 	do {
++		/* the descriptor itself must be inside what was received */
++		if (transfer_len < (s32)RXDESC_SIZE)
++			goto _exit_recvbuf2recvframe;
++
+ 		precvframe = rtw_alloc_recvframe(pfree_recv_queue);
+ 		if (precvframe == NULL) {
+ 			RTW_INFO("%s()-%d: rtw_alloc_recvframe() failed! RX Drop!\n", __FUNCTION__, __LINE__);
+@@ -162,8 +166,13 @@ int recvbuf2recvframe(PADAPTER padapter, void *ptr)
+ 
+ #ifdef CONFIG_RX_PACKET_APPEND_FCS
+ 		if (check_fwstate(&padapter->mlmepriv, WIFI_MONITOR_STATE) == _FALSE)
+-			if ((pattrib->pkt_rpt_type == NORMAL_RX) && rtw_hal_rcr_check(padapter, RCR_APPFCS))
++			if ((pattrib->pkt_rpt_type == NORMAL_RX) && rtw_hal_rcr_check(padapter, RCR_APPFCS)) {
++				if (pattrib->pkt_len <= IEEE80211_FCS_LEN) {
++					rtw_free_recvframe(precvframe, pfree_recv_queue);
++					goto _exit_recvbuf2recvframe;
++				}
+ 				pattrib->pkt_len -= IEEE80211_FCS_LEN;
++			}
+ #endif
+ 		if (rtw_os_alloc_recvframe(padapter, precvframe,
+ 			(pbuf + pattrib->shift_sz + pattrib->drvinfo_sz + RXDESC_SIZE), pskb) == _FAIL) {
+diff --git a/include/autoconf.h b/include/autoconf.h
+index 564e5eb..927fe7e 100644
+--- a/include/autoconf.h
++++ b/include/autoconf.h
+@@ -66,9 +66,7 @@
+ 	#endif
+ #endif
+ 
+-#ifdef CONFIG_80211AC_VHT
+-	#define CONFIG_BEAMFORMING
+-#endif
++/* #define CONFIG_BEAMFORMING */ /* parses NDPA and report frames of any sender, no use for the hotspot */
+ 
+ #define CONFIG_RECV_REORDERING_CTRL	1
+ 
+@@ -175,7 +173,7 @@
+ 	#endif
+ #endif /* CONFIG_RTW_LED */
+ 
+-#define CONFIG_GLOBAL_UI_PID
++/* #define CONFIG_GLOBAL_UI_PID */ /* sends signals to process ids given as module parameter */
+ 
+ /* #define CONFIG_ADAPTOR_INFO_CACHING_FILE */ /* now just applied on 8192cu only, should make it general... */
+ /* #define CONFIG_RESUME_IN_WORKQUEUE */
+@@ -211,7 +209,7 @@
+ #else
+ 	#define CONFIG_PREALLOC_RECV_SKB
+ 	#ifdef CONFIG_PREALLOC_RECV_SKB
+-		/* #define CONFIG_FIX_NR_BULKIN_BUFFER */ /* only use PREALLOC_RECV_SKB buffer, don't alloc skb at runtime */
++		#define CONFIG_FIX_NR_BULKIN_BUFFER /* only use PREALLOC_RECV_SKB buffer, don't alloc skb at runtime */
+ 	#endif
+ #endif
+ 
+diff --git a/include/drv_types.h b/include/drv_types.h
+index 7484f95..8c5115c 100644
+--- a/include/drv_types.h
++++ b/include/drv_types.h
+@@ -1381,6 +1381,20 @@ struct dvobj_priv {
+ 
+ 	_sema	usb_suspend_sema;
+ 
++	/* failed bulk transfers, see rtw_usb_err_work() and rtw_usb_give_up() */
++	spinlock_t usb_err_lock;		/* the two flags and queueing the work */
++	u8 usb_err_run;			/* bulk transfers are running: retries allowed */
++	u8 usb_err_notify;			/* the netdev is registered: it may be closed */
++	u8 usb_dead;				/* given up: only a new probe (or start of the chip) helps */
++	struct delayed_work usb_err_work;	/* clear a halt, start the receive buffers again */
++	struct work_struct usb_dead_work;	/* close the interface */
++	unsigned long usb_rx_halt;
++	unsigned long usb_tx_halt;		/* bit = endpoint number */
++	struct rtw_usb_err_series {
++		unsigned int cnt;		/* errors since the last good transfer */
++		unsigned long since, last;
++	} usb_rx_err, usb_tx_err;
++
+ #ifdef CONFIG_USB_VENDOR_REQ_MUTEX
+ 	_mutex  usb_vendor_req_mutex;
+ #endif
+diff --git a/include/osdep_service_linux.h b/include/osdep_service_linux.h
+index e2f35e6..413f1c3 100644
+--- a/include/osdep_service_linux.h
++++ b/include/osdep_service_linux.h
+@@ -323,8 +323,8 @@ __inline static int _enter_critical_mutex(_mutex *pmutex, _irqL *pirqL)
+ {
+ 	int ret = 0;
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 37))
+-	/* mutex_lock(pmutex); */
+-	ret = mutex_lock_interruptible(pmutex);
++	/* not interruptible: no caller looks at the result, all would unlock what they do not hold */
++	mutex_lock(pmutex);
+ #else
+ 	ret = down_interruptible(pmutex);
+ #endif
+@@ -513,7 +513,8 @@ static inline int rtw_merge_string(char *dst, int dst_len, const char *src1, con
+ }
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 27))
+-	#define rtw_signal_process(pid, sig) kill_pid(find_vpid((pid)), (sig), 1)
++	/* no user space helper is ever signalled (all pids are 0 in this configuration) */
++	#define rtw_signal_process(pid, sig) do { (void)(pid); } while (0)
+ #else /* (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 27)) */
+ 	#define rtw_signal_process(pid, sig) kill_proc((pid), (sig), 1)
+ #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 27)) */
+diff --git a/include/rtl8812a_recv.h b/include/rtl8812a_recv.h
+index 5fa06e5..1f17af6 100644
+--- a/include/rtl8812a_recv.h
++++ b/include/rtl8812a_recv.h
+@@ -22,7 +22,11 @@
+ 			#ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
+ 				#define MAX_RECVBUF_SZ (rtw_rtkm_get_buff_size()) /*depend rtkm*/
+ 			#else
+-				#define MAX_RECVBUF_SZ (32768)  /*32k*/
++				/*
++				 * 62 * 512. With 32k the buffer, the skb headroom and skb_shared_info
++				 * together need 64k in one piece; this way 32k are enough.
++				 */
++				#define MAX_RECVBUF_SZ (31744)
+ 			#endif
+ 			/* #define MAX_RECVBUF_SZ (24576) */ /* 24k */
+ 			/* #define MAX_RECVBUF_SZ (20480) */ /* 20K */
+diff --git a/include/rtl8812a_sreset.h b/include/rtl8812a_sreset.h
+index d4bbd58..13cbf5f 100644
+--- a/include/rtl8812a_sreset.h
++++ b/include/rtl8812a_sreset.h
+@@ -12,7 +12,7 @@
+  * more details.
+  *
+  *****************************************************************************/
+-#ifndef _RTL88812A_SRESET_H_
++#ifndef _RTL8812A_SRESET_H_
+ #define _RTL8812A_SRESET_H_
+ 
+ #include <rtw_sreset.h>
+diff --git a/include/rtw_cmd.h b/include/rtw_cmd.h
+index 4f49d92..0e9e8bb 100644
+--- a/include/rtw_cmd.h
++++ b/include/rtw_cmd.h
+@@ -62,11 +62,16 @@ struct cmd_priv {
+ 	u32	rsp_cnt;
+ 	ATOMIC_T cmdthd_running;
+ 	/* u8 cmdthd_running; */
++	ATOMIC_T addbarsp_cnt; /* waiting answers to ADDBA requests */
++	ATOMIC_T cmd_cnt;	/* commands that wait in cmd_queue */
++	ATOMIC_T bcn_cnt;	/* CMD_TX_BEACON that wait or run */
+ 
+ 	_adapter *padapter;
+ 	_mutex sctx_mutex;
+ };
+ 
++#define MAX_ADDBARSP_CMD	4
++
+ #ifdef CONFIG_EVENT_THREAD_MODE
+ struct evt_obj {
+ 	u16	evtcode;
+diff --git a/include/rtw_debug.h b/include/rtw_debug.h
+index 1ce9af3..ad2832d 100644
+--- a/include/rtw_debug.h
++++ b/include/rtw_debug.h
+@@ -134,12 +134,19 @@ extern uint rtw_drv_log_level;
+ #define DBG_PREFIX	EX_INFO_FMT DRIVER_PREFIX
+ #define DBG_PREFIX_ARG	EX_INFO_ARG
+ 
++/* some of these messages can be caused by frames from the air, as many as somebody likes */
++#ifdef printk_ratelimited
++#define _dbgdump_limited printk_ratelimited
++#else
++#define _dbgdump_limited _dbgdump
++#endif
++
+ /* with driver-defined prefix */
+ #undef RTW_PRINT
+ #define RTW_PRINT(fmt, arg...)     \
+ 	do {\
+ 		if (_DRV_ALWAYS_ <= rtw_drv_log_level) {\
+-			_dbgdump(DBG_PREFIX fmt, DBG_PREFIX_ARG, ##arg);\
++			_dbgdump_limited(DBG_PREFIX fmt, DBG_PREFIX_ARG, ##arg);\
+ 		} \
+ 	} while (0)
+ 
+@@ -147,7 +154,7 @@ extern uint rtw_drv_log_level;
+ #define RTW_ERR(fmt, arg...)     \
+ 	do {\
+ 		if (_DRV_ERR_ <= rtw_drv_log_level) {\
+-			_dbgdump(DBG_PREFIX "ERROR " fmt, \
++			_dbgdump_limited(DBG_PREFIX "ERROR " fmt, \
+ 				 DBG_PREFIX_ARG, ##arg);\
+ 		} \
+ 	} while (0)
+diff --git a/include/rtw_mlme_ext.h b/include/rtw_mlme_ext.h
+index 5865c23..a794104 100644
+--- a/include/rtw_mlme_ext.h
++++ b/include/rtw_mlme_ext.h
+@@ -1106,7 +1106,6 @@ void rtw_rx_bcn_time_update(_adapter *adapter, uint bcn_len, u8 data_rate);
+ #endif
+ extern u8 traffic_status_watchdog(_adapter *padapter, u8 from_timer);
+ 
+-void rtw_process_bar_frame(_adapter *padapter, union recv_frame *precv_frame);
+ void rtw_join_done_chk_ch(_adapter *padapter, int join_res);
+ 
+ int rtw_chk_start_clnt_join(_adapter *padapter, u8 *ch, u8 *bw, u8 *offset);
+diff --git a/include/rtw_recv.h b/include/rtw_recv.h
+index a0759e9..c021b01 100644
+--- a/include/rtw_recv.h
++++ b/include/rtw_recv.h
+@@ -33,7 +33,8 @@
+ #ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
+ 	#define NR_PREALLOC_RECV_SKB (rtw_rtkm_get_nr_recv_skb()>>1)
+ #else /*!CONFIG_PREALLOC_RX_SKB_BUFFER */
+-	#define NR_PREALLOC_RECV_SKB 8
++	#define NR_PREALLOC_RECV_SKB 12
++	#define MIN_PREALLOC_RECV_SKB 4	/* with fewer the adapter is not used */
+ #endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
+ 
+ #ifdef CONFIG_RTW_NAPI
+@@ -49,6 +50,8 @@
+ #endif
+ 
+ #define NR_RECVFRAME 256
++/* so many stay free for new frames: no frame waits for others (fragments, reordering) when fewer are left */
++#define RECVFRAME_RESERVE (NR_RECVFRAME / 4)
+ 
+ #define RXFRAME_ALIGN	8
+ #define RXFRAME_ALIGN_SZ	(1<<RXFRAME_ALIGN)
+@@ -369,6 +372,7 @@ struct recv_priv {
+ 	_sema allrxreturnevt;
+ 	uint	ff_hwaddr;
+ 	ATOMIC_T	rx_pending_cnt;
++	u8	rx_idle_cnt;	/* watchdog rounds in a row without any RX URB at the host */
+ 
+ #ifdef CONFIG_USB_INTERRUPT_IN_PIPE
+ #ifdef PLATFORM_LINUX
+@@ -809,37 +813,6 @@ __inline static union recv_frame *rxmem_to_recvframe(u8 *rxmem)
+ 
+ }
+ 
+-__inline static union recv_frame *pkt_to_recvframe(_pkt *pkt)
+-{
+-
+-	u8 *buf_star;
+-	union recv_frame *precv_frame;
+-	precv_frame = rxmem_to_recvframe((unsigned char *)buf_star);
+-
+-	return precv_frame;
+-}
+-
+-__inline static u8 *pkt_to_recvmem(_pkt *pkt)
+-{
+-	/* return the rx_head */
+-
+-	union recv_frame *precv_frame = pkt_to_recvframe(pkt);
+-
+-	return	precv_frame->u.hdr.rx_head;
+-
+-}
+-
+-__inline static u8 *pkt_to_recvdata(_pkt *pkt)
+-{
+-	/* return the rx_data */
+-
+-	union recv_frame *precv_frame = pkt_to_recvframe(pkt);
+-
+-	return	precv_frame->u.hdr.rx_data;
+-
+-}
+-
+-
+ __inline static sint get_recvframe_len(union recv_frame *precvframe)
+ {
+ 	return precvframe->u.hdr.len;
+diff --git a/include/sta_info.h b/include/sta_info.h
+index f3c8f36..7f85b13 100644
+--- a/include/sta_info.h
++++ b/include/sta_info.h
+@@ -756,6 +756,11 @@ struct sta_info *rtw_get_stainfo_by_offset(struct sta_priv *stapriv, int offset)
+ extern struct sta_info *rtw_alloc_stainfo(struct	sta_priv *pstapriv, const u8 *hwaddr);
+ extern u32	rtw_free_stainfo(_adapter *padapter , struct sta_info *psta);
+ extern void rtw_free_all_stainfo(_adapter *padapter);
++#ifdef CONFIG_AP_MODE
++void rtw_sta_reset_rx_reorder(_adapter *padapter, struct sta_info *psta);
++void rtw_ap_free_left_sta(_adapter *padapter, const u8 *mac);
++void rtw_ap_free_unauth_sta(_adapter *padapter, struct sta_info *psta);
++#endif
+ extern struct sta_info *rtw_get_stainfo(struct sta_priv *pstapriv, const u8 *hwaddr);
+ extern u32 rtw_init_bcmc_stainfo(_adapter *padapter);
+ extern struct sta_info *rtw_get_bcmc_stainfo(_adapter *padapter);
+diff --git a/include/usb_ops_linux.h b/include/usb_ops_linux.h
+index bf59ca0..241dc7a 100644
+--- a/include/usb_ops_linux.h
++++ b/include/usb_ops_linux.h
+@@ -70,6 +70,12 @@ unsigned int ffaddr2pipehdl(struct dvobj_priv *pdvobj, u32 addr);
+ void usb_read_mem(struct intf_hdl *pintfhdl, u32 addr, u32 cnt, u8 *rmem);
+ void usb_write_mem(struct intf_hdl *pintfhdl, u32 addr, u32 cnt, u8 *wmem);
+ 
++void rtw_usb_err_init(struct dvobj_priv *dvobj);
++void rtw_usb_err_start(struct dvobj_priv *dvobj);
++void rtw_usb_err_stop(struct dvobj_priv *dvobj);
++void rtw_usb_err_notify(struct dvobj_priv *dvobj, bool on);
++void rtw_usb_give_up(_adapter *padapter);
++
+ void usb_read_port_cancel(struct intf_hdl *pintfhdl);
+ 
+ u32 usb_write_port(struct intf_hdl *pintfhdl, u32 addr, u32 cnt, u8 *wmem);
+@@ -90,6 +96,9 @@ int usb_write32(struct intf_hdl *pintfhdl, u32 addr, u32 val);
+ int usb_writeN(struct intf_hdl *pintfhdl, u32 addr, u32 length, u8 *pdata);
+ u32 usb_read_port(struct intf_hdl *pintfhdl, u32 addr, u32 cnt, u8 *rmem);
+ void usb_recv_tasklet(void *priv);
++#ifndef CONFIG_USE_USB_BUFFER_ALLOC_RX
++void usb_recv_watchdog(_adapter *padapter);
++#endif
+ 
+ #ifdef CONFIG_USB_INTERRUPT_IN_PIPE
+ void usb_read_interrupt_complete(struct urb *purb, struct pt_regs *regs);
+diff --git a/os_dep/linux/ioctl_cfg80211.c b/os_dep/linux/ioctl_cfg80211.c
+index b461fc0..45e5efb 100644
+--- a/os_dep/linux/ioctl_cfg80211.c
++++ b/os_dep/linux/ioctl_cfg80211.c
+@@ -2503,6 +2503,66 @@ static void rtw_cfg80211_fill_mesh_only_sta_info(struct mesh_plink_ent *plink, s
+ }
+ #endif /* CONFIG_RTW_MESH */
+ 
++/* fill rate from a Realtek descriptor rate (CCK 0-3, OFDM 4-11, HT MCS 12-43, VHT from 44) */
++static void rtw_cfg80211_fill_rate_info(struct rate_info *rate, u8 desc_rate, enum channel_width bw, u8 sgi)
++{
++	static const u16 legacy[] = {10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540};
++
++	_rtw_memset(rate, 0, sizeof(*rate));
++
++	if (desc_rate < ARRAY_SIZE(legacy)) {
++		rate->legacy = legacy[desc_rate];
++		return;
++	}
++
++	if (desc_rate < DESC_RATEVHTSS1MCS0) {
++		rate->flags = RATE_INFO_FLAGS_MCS;
++		rate->mcs = desc_rate - DESC_RATEMCS0;
++	} else {
++		rate->flags = RATE_INFO_FLAGS_VHT_MCS;
++		rate->mcs = (desc_rate - DESC_RATEVHTSS1MCS0) % 10;
++		rate->nss = (desc_rate - DESC_RATEVHTSS1MCS0) / 10 + 1;
++	}
++	if (sgi)
++		rate->flags |= RATE_INFO_FLAGS_SHORT_GI;
++
++	if (bw == CHANNEL_WIDTH_80)
++		rate->bw = RATE_INFO_BW_80;
++	else if (bw == CHANNEL_WIDTH_40)
++		rate->bw = RATE_INFO_BW_40;
++	else
++		rate->bw = RATE_INFO_BW_20;
++}
++
++/* counters and rates of one station of the AP */
++static void rtw_cfg80211_fill_sta_info(_adapter *padapter, struct sta_info *psta, struct station_info *sinfo)
++{
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_INACTIVE_TIME)
++		| BIT_ULL(NL80211_STA_INFO_RX_PACKETS) | BIT_ULL(NL80211_STA_INFO_TX_PACKETS)
++		| BIT_ULL(NL80211_STA_INFO_TX_FAILED)
++		| BIT_ULL(NL80211_STA_INFO_RX_BYTES64) | BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
++	sinfo->inactive_time = rtw_get_passing_time_ms(psta->sta_stats.last_rx_time);
++	sinfo->rx_packets = sta_rx_data_pkts(psta);
++	sinfo->tx_packets = psta->sta_stats.tx_pkts;
++	sinfo->tx_failed = psta->sta_stats.tx_fail_cnt;
++	sinfo->rx_bytes = psta->sta_stats.rx_bytes;
++	sinfo->tx_bytes = psta->sta_stats.tx_bytes;
++
++	if (!MLME_IS_AP(padapter))
++		return;
++
++	if (psta->sta_stats.tx_pkts) {
++		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
++		rtw_cfg80211_fill_rate_info(&sinfo->txrate, rtw_get_current_tx_rate(padapter, psta)
++			, psta->cmn.bw_mode, rtw_get_current_tx_sgi(padapter, psta));
++	}
++	if (sta_rx_data_pkts(psta)) {
++		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BITRATE);
++		rtw_cfg80211_fill_rate_info(&sinfo->rxrate, psta->curr_rx_rate & 0x7f
++			, psta->cmn.bw_mode, 0);
++	}
++}
++
+ static int cfg80211_rtw_get_station(struct wiphy *wiphy,
+ 	struct net_device *ndev,
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0))
+@@ -2580,14 +2640,7 @@ static int cfg80211_rtw_get_station(struct wiphy *wiphy,
+ 			sinfo->filled |= STATION_INFO_SIGNAL;
+ 			sinfo->signal = translate_percentage_to_dbm(psta->cmn.rssi_stat.rssi);
+ 		}
+-		sinfo->filled |= STATION_INFO_INACTIVE_TIME;
+-		sinfo->inactive_time = rtw_get_passing_time_ms(psta->sta_stats.last_rx_time);
+-		sinfo->filled |= STATION_INFO_RX_PACKETS;
+-		sinfo->rx_packets = sta_rx_data_pkts(psta);
+-		sinfo->filled |= STATION_INFO_TX_PACKETS;
+-		sinfo->tx_packets = psta->sta_stats.tx_pkts;
+-		sinfo->filled |= STATION_INFO_TX_FAILED;
+-		sinfo->tx_failed = psta->sta_stats.tx_fail_cnt;
++		rtw_cfg80211_fill_sta_info(padapter, psta, sinfo);
+ 	}
+ 
+ #ifdef CONFIG_RTW_MESH
+@@ -5235,7 +5288,7 @@ static int rtw_add_beacon(_adapter *adapter, const u8 *head, size_t head_len, co
+ 	if (check_fwstate(pmlmepriv, WIFI_AP_STATE) != _TRUE)
+ 		return -EINVAL;
+ 
+-	if (head_len < 24)
++	if (!head || head_len < 24 + _FIXED_IE_LENGTH_ || (tail_len && !tail))
+ 		return -EINVAL;
+ 
+ 	#ifdef CONFIG_FW_HANDLE_TXBCN
+@@ -5375,11 +5428,26 @@ static int cfg80211_rtw_start_ap(struct wiphy *wiphy, struct net_device *ndev,
+ 	RTW_INFO(FUNC_NDEV_FMT" hidden_ssid:%d, auth_type:%d\n", FUNC_NDEV_ARG(ndev),
+ 		settings->hidden_ssid, settings->auth_type);
+ 
++	if (RTW_CANNOT_RUN(adapter)) {
++		RTW_ERR(FUNC_NDEV_FMT" adapter lost after USB errors, load the module again\n", FUNC_NDEV_ARG(ndev));
++		ret = -EIO;
++		goto exit;
++	}
++
+ 	if (rtw_cfg80211_sync_iftype(adapter) != _SUCCESS) {
+ 		ret = -ENOTSUPP;
+ 		goto exit;
+ 	}
+ 
++	/*
++	 * Closing the interface resets this state. The type is still AP then when the last
++	 * hostapd was killed, so nobody sets the mode again and the start would be refused.
++	 */
++	if (adapter->mlmeextpriv.mlmext_info.state != WIFI_FW_AP_STATE) {
++		rtw_set_802_11_infrastructure_mode(adapter, Ndis802_11APMode, 0);
++		rtw_setopmode_cmd(adapter, Ndis802_11APMode, RTW_CMDF_WAIT_ACK);
++	}
++
+ 	/* Kernel < v5.x, the auth_type set as NL80211_AUTHTYPE_AUTOMATIC. if
+ 	 * the AKM SAE in the RSN IE, we have to update the auth_type for SAE in
+ 	 * rtw_check_beacon_data().
+@@ -5395,7 +5463,8 @@ static int cfg80211_rtw_start_ap(struct wiphy *wiphy, struct net_device *ndev,
+ 	ret = rtw_add_beacon(adapter, settings->beacon.head, settings->beacon.head_len,
+ 		settings->beacon.tail, settings->beacon.tail_len);
+ 
+-	if (settings->ssid && settings->ssid_len) {
++	if (ret == 0 && settings->ssid && settings->ssid_len
++		&& settings->ssid_len <= sizeof(((NDIS_802_11_SSID *)0)->Ssid)) {
+ 		WLAN_BSSID_EX *pbss_network = &adapter->mlmepriv.cur_network.network;
+ 		WLAN_BSSID_EX *pbss_network_ext = &adapter->mlmeextpriv.mlmext_info.network;
+ 
+@@ -5415,6 +5484,9 @@ static int cfg80211_rtw_start_ap(struct wiphy *wiphy, struct net_device *ndev,
+ 				pbss_network_ext->Ssid.Ssid, pbss_network_ext->Ssid.SsidLength);
+ 	}
+ 
++	if (ret == 0 && RTW_CANNOT_RUN(adapter))
++		ret = -EIO;
++
+ exit:
+ 	return ret;
+ }
+@@ -5451,7 +5523,9 @@ static int cfg80211_rtw_stop_ap(struct wiphy *wiphy, struct net_device *ndev)
+ 
+ 	RTW_INFO(FUNC_NDEV_FMT"\n", FUNC_NDEV_ARG(ndev));
+ 
+-	rtw_stop_ap_cmd(adapter, RTW_CMDF_WAIT_ACK);
++	/* cfg80211 must see it stopped in any case; the change of the type or the removal cleans up */
++	if (rtw_stop_ap_cmd(adapter, RTW_CMDF_WAIT_ACK) != _SUCCESS)
++		RTW_ERR(FUNC_NDEV_FMT" stopping the AP was not completed\n", FUNC_NDEV_ARG(ndev));
+ 	return 0;
+ }
+ #endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(3, 4, 0)) */
+@@ -6084,8 +6158,7 @@ static int	cfg80211_rtw_dump_station(struct wiphy *wiphy, struct net_device *nde
+ 	if (psta) {
+ 		sinfo->filled |= STATION_INFO_SIGNAL;
+ 		sinfo->signal = translate_percentage_to_dbm(psta->cmn.rssi_stat.rssi);
+-		sinfo->filled |= STATION_INFO_INACTIVE_TIME;
+-		sinfo->inactive_time = rtw_get_passing_time_ms(psta->sta_stats.last_rx_time);
++		rtw_cfg80211_fill_sta_info(padapter, psta, sinfo);
+ 	}
+ 
+ #ifdef CONFIG_RTW_MESH
+@@ -6796,8 +6869,8 @@ static int cfg80211_rtw_del_virtual_intf(struct wiphy *wiphy,
+ 			pwdev_priv->ifname_mon[0] = '\0';
+ 			RTW_INFO(FUNC_NDEV_FMT" remove monitor ndev\n", FUNC_NDEV_ARG(ndev));
+ 		} else {
+-			RTW_INFO(FUNC_NDEV_FMT" unregister ndev\n", FUNC_NDEV_ARG(ndev));
+-			rtw_os_ndev_unregister(adapter);
++			/* the only interface of the adapter lives as long as the adapter */
++			ret = -EOPNOTSUPP;
+ 		}
+ 	} else
+ #if defined(CONFIG_P2P) && defined(RTW_DEDICATED_P2P_DEVICE)
+@@ -10649,7 +10722,7 @@ int rtw_wiphy_register(struct wiphy *wiphy)
+ 
+ #if ( (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)) \
+      || defined(RTW_VENDOR_EXT_SUPPORT) )
+-	rtw_cfgvendor_attach(wiphy);
++	/* no rtw_cfgvendor_attach(): Android vendor commands, not used by hostapd */
+ #endif
+ 
+ 	rtw_regd_init(wiphy);
+diff --git a/os_dep/linux/ioctl_linux.c b/os_dep/linux/ioctl_linux.c
+index f06dc51..16ae993 100644
+--- a/os_dep/linux/ioctl_linux.c
++++ b/os_dep/linux/ioctl_linux.c
+@@ -13034,6 +13034,13 @@ static int rtw_ioctl_wext_private(struct net_device *dev, struct ifreq *rq)
+ 		return rtw_ioctl_standard_wext_private(dev, rq);
+ }
+ 
++#ifndef CONFIG_RTW_PRIVATE_IOCTL
++/* nl80211 is the only control interface of this build; is_rtw_ndev() needs the function itself */
++int rtw_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
++{
++	return -EOPNOTSUPP;
++}
++#else
+ int rtw_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
+ {
+ 	struct iwreq *wrq = (struct iwreq *)rq;
+@@ -13068,3 +13075,4 @@ int rtw_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
+ 
+ 	return ret;
+ }
++#endif /* CONFIG_RTW_PRIVATE_IOCTL */
+diff --git a/os_dep/linux/os_intfs.c b/os_dep/linux/os_intfs.c
+index 45c9328..a7449f0 100644
+--- a/os_dep/linux/os_intfs.c
++++ b/os_dep/linux/os_intfs.c
+@@ -3990,11 +3990,22 @@ netdev_open_error:
+ 
+ 	RTW_ERR(FUNC_NDEV_FMT" Failed!! (bup=%d)\n", FUNC_NDEV_ARG(pnetdev), padapter->bup);
+ 
+-	return -1;
++	return -EIO;
+ 
+ }
+ 
+ #else
++/* the hardware is up but the rest failed: back to where the next open starts from nothing */
++static void netdev_open_undo(_adapter *padapter)
++{
++	rtw_set_drv_stopped(padapter);
++	rtw_intf_stop(padapter);
++	rtw_stop_drv_threads(padapter);
++	if (!rtw_is_surprise_removed(padapter))
++		rtw_hal_deinit(padapter);
++	rtw_set_hw_init_completed(padapter, _FALSE);
++}
++
+ int _netdev_open(struct net_device *pnetdev)
+ {
+ 	uint status;
+@@ -4007,6 +4018,15 @@ int _netdev_open(struct net_device *pnetdev)
+ 
+ 	RTW_INFO(FUNC_NDEV_FMT" , bup=%d\n", FUNC_NDEV_ARG(pnetdev), padapter->bup);
+ 
++	if (padapter->bup == _TRUE && RTW_CANNOT_RUN(padapter)) {
++		/* nothing below would start it again, do not report success */
++		RTW_ERR(FUNC_NDEV_FMT" adapter lost after USB errors, load the module again\n", FUNC_NDEV_ARG(pnetdev));
++		return -EIO;
++	}
++#ifdef CONFIG_USB_HCI
++	adapter_to_dvobj(padapter)->usb_dead = _FALSE; /* the chip is started from scratch below */
++#endif
++
+ 	padapter->netif_up = _TRUE;
+ 
+ #ifdef CONFIG_PLATFORM_INTEL_BYT
+@@ -4025,6 +4045,9 @@ int _netdev_open(struct net_device *pnetdev)
+ 
+ 		rtw_clr_surprise_removed(padapter);
+ 		rtw_clr_drv_stopped(padapter);
++		/* netdev_open_undo() switched both off: without this no later start works */
++		RTW_ENABLE_FUNC(padapter, DF_RX_BIT);
++		RTW_ENABLE_FUNC(padapter, DF_TX_BIT);
+ 
+ 		status = rtw_hal_init(padapter);
+ 		if (status == _FAIL) {
+@@ -4040,6 +4063,7 @@ int _netdev_open(struct net_device *pnetdev)
+ 		status = rtw_start_drv_threads(padapter);
+ 		if (status == _FAIL) {
+ 			RTW_INFO("Initialize driver software resource Failed!\n");
++			netdev_open_undo(padapter);
+ 			goto netdev_open_error;
+ 		}
+ #endif /* !RTW_HALMAC */
+@@ -4053,6 +4077,12 @@ int _netdev_open(struct net_device *pnetdev)
+ 
+ #ifndef RTW_HALMAC
+ 		rtw_intf_start(padapter);
++#ifdef CONFIG_USB_HCI
++		if (GET_HAL_DATA(padapter)->usb_intf_start != _TRUE) {
++			netdev_open_undo(padapter);
++			goto netdev_open_error;
++		}
++#endif
+ #endif /* !RTW_HALMAC */
+ 
+ #ifdef CONFIG_IOCTL_CFG80211
+@@ -4132,9 +4162,9 @@ netdev_open_error:
+ 	rtw_netif_carrier_off(pnetdev);
+ 	rtw_netif_stop_queue(pnetdev);
+ 
+-	RTW_INFO("-871x_drv - drv_open fail, bup=%d\n", padapter->bup);
++	RTW_ERR("-871x_drv - drv_open fail, bup=%d\n", padapter->bup);
+ 
+-	return -1;
++	return -EIO;
+ 
+ }
+ #endif
+@@ -4340,7 +4370,7 @@ netdev_open_error:
+ 
+ 	RTW_ERR(FUNC_NDEV_FMT" Failed!! (bup=%d)\n", FUNC_NDEV_ARG(pnetdev), padapter->bup);
+ 
+-	return -1;
++	return -EIO;
+ 
+ }
+ int _mi_pm_netdev_open(struct net_device *pnetdev)
+diff --git a/os_dep/linux/recv_linux.c b/os_dep/linux/recv_linux.c
+index 38635ed..9907304 100644
+--- a/os_dep/linux/recv_linux.c
++++ b/os_dep/linux/recv_linux.c
+@@ -115,44 +115,15 @@ int rtw_os_alloc_recvframe(_adapter *padapter, union recv_frame *precvframe, u8
+ 
+ #endif
+ 
+-#ifdef CONFIG_USE_USB_BUFFER_ALLOC_RX
++		/*
++		 * Drop the frame. A clone of the USB buffer is no way out: the buffer goes
++		 * back to the adapter at once, which would write into the frame.
++		 */
+ 		RTW_INFO("%s:can not allocate memory for skb copy\n", __func__);
+-
+ 		precvframe->u.hdr.pkt = NULL;
+-
+-		/* rtw_free_recvframe(precvframe, pfree_recv_queue); */
+-		/*exit_rtw_os_recv_resource_alloc;*/
+-
+ 		res = _FAIL;
+-#else
+-		if ((pattrib->mfrag == 1) && (pattrib->frag_num == 0)) {
+-			RTW_INFO("%s: alloc_skb fail , drop frag frame\n", __FUNCTION__);
+-			/* rtw_free_recvframe(precvframe, pfree_recv_queue); */
+-			res = _FAIL;
+-			goto exit_rtw_os_recv_resource_alloc;
+-		}
+-
+-		if (pskb == NULL) {
+-			res = _FAIL;
+-			goto exit_rtw_os_recv_resource_alloc;
+-		}
+-
+-		precvframe->u.hdr.pkt = rtw_skb_clone(pskb);
+-		if (precvframe->u.hdr.pkt) {
+-			precvframe->u.hdr.pkt->dev = padapter->pnetdev;
+-			precvframe->u.hdr.rx_head = precvframe->u.hdr.rx_data = precvframe->u.hdr.rx_tail = pdata;
+-			precvframe->u.hdr.rx_end =  pdata + alloc_sz;
+-		} else {
+-			RTW_INFO("%s: rtw_skb_clone fail\n", __FUNCTION__);
+-			/* rtw_free_recvframe(precvframe, pfree_recv_queue); */
+-			/*exit_rtw_os_recv_resource_alloc;*/
+-			res = _FAIL;
+-		}
+-#endif
+ 	}
+ 
+-exit_rtw_os_recv_resource_alloc:
+-
+ 	return res;
+ 
+ }
+diff --git a/os_dep/linux/usb_intf.c b/os_dep/linux/usb_intf.c
+index 99288c1..0d8630d 100644
+--- a/os_dep/linux/usb_intf.c
++++ b/os_dep/linux/usb_intf.c
+@@ -340,11 +340,18 @@ struct rtw_usb_drv usb_drv = {
+ 	.usbdrv.probe = rtw_drv_init,
+ 	.usbdrv.disconnect = rtw_dev_remove,
+ 	.usbdrv.id_table = rtw_usb_id_tbl,
++	/*
++	 * No suspend and resume: cfg80211 has stopped the AP before a system suspend
++	 * anyway, and without these the USB core unbinds the driver at suspend and
++	 * probes the adapter again at resume, the same path as unplug and plug.
++	 */
++#ifdef CONFIG_RTW_USB_SUSPEND
+ 	.usbdrv.suspend =  rtw_suspend,
+ 	.usbdrv.resume = rtw_resume,
+ #if (LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 22))
+ 	.usbdrv.reset_resume   = rtw_resume,
+ #endif
++#endif
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 19)) && (LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0))
+ 	.usbdrv.drvwrap.driver.shutdown = rtw_dev_shutdown,
+@@ -579,6 +586,9 @@ static struct dvobj_priv *usb_dvobj_init(struct usb_interface *usb_intf, const s
+ 	piface_desc = &phost_iface->desc;
+ 
+ 	pdvobjpriv->nr_endpoint = piface_desc->bNumEndpoints;
++	/* the pipe arrays below have fixed sizes */
++	if (pdvobjpriv->nr_endpoint > MAX_ENDPOINT_NUM)
++		goto free_dvobj;
+ 
+ 	/* RTW_INFO("\ndump usb_endpoint_descriptor:\n"); */
+ 
+@@ -597,15 +607,15 @@ static struct dvobj_priv *usb_dvobj_init(struct usb_interface *usb_intf, const s
+ 			/* RTW_INFO("bRefresh=%x\n",pendp_desc->bRefresh); */
+ 			/* RTW_INFO("bSynchAddress=%x\n",pendp_desc->bSynchAddress); */
+ 
+-			if (RT_usb_endpoint_is_bulk_in(pendp_desc)) {
++			if (RT_usb_endpoint_is_bulk_in(pendp_desc) && pdvobjpriv->RtNumInPipes < ARRAY_SIZE(pdvobjpriv->RtInPipe)) {
+ 				RTW_INFO("RT_usb_endpoint_is_bulk_in = %x\n", RT_usb_endpoint_num(pendp_desc));
+ 				pdvobjpriv->RtInPipe[pdvobjpriv->RtNumInPipes] = RT_usb_endpoint_num(pendp_desc);
+ 				pdvobjpriv->RtNumInPipes++;
+-			} else if (RT_usb_endpoint_is_int_in(pendp_desc)) {
++			} else if (RT_usb_endpoint_is_int_in(pendp_desc) && pdvobjpriv->RtNumInPipes < ARRAY_SIZE(pdvobjpriv->RtInPipe)) {
+ 				RTW_INFO("RT_usb_endpoint_is_int_in = %x, Interval = %x\n", RT_usb_endpoint_num(pendp_desc), pendp_desc->bInterval);
+ 				pdvobjpriv->RtInPipe[pdvobjpriv->RtNumInPipes] = RT_usb_endpoint_num(pendp_desc);
+ 				pdvobjpriv->RtNumInPipes++;
+-			} else if (RT_usb_endpoint_is_bulk_out(pendp_desc)) {
++			} else if (RT_usb_endpoint_is_bulk_out(pendp_desc) && pdvobjpriv->RtNumOutPipes < ARRAY_SIZE(pdvobjpriv->RtOutPipe)) {
+ 				RTW_INFO("RT_usb_endpoint_is_bulk_out = %x\n", RT_usb_endpoint_num(pendp_desc));
+ 				pdvobjpriv->RtOutPipe[pdvobjpriv->RtNumOutPipes] = RT_usb_endpoint_num(pendp_desc);
+ 				pdvobjpriv->RtNumOutPipes++;
+@@ -657,6 +667,7 @@ static struct dvobj_priv *usb_dvobj_init(struct usb_interface *usb_intf, const s
+ 	/* .3 misc */
+ 	_rtw_init_sema(&(pdvobjpriv->usb_suspend_sema), 0);
+ 	rtw_reset_continual_io_error(pdvobjpriv);
++	rtw_usb_err_init(pdvobjpriv);
+ 
+ 	usb_get_dev(pusbd);
+ 
+@@ -681,6 +692,8 @@ static void usb_dvobj_deinit(struct usb_interface *usb_intf)
+ 
+ 	usb_set_intfdata(usb_intf, NULL);
+ 	if (dvobj) {
++		rtw_usb_err_stop(dvobj);
++		rtw_usb_err_notify(dvobj, false);
+ 		rtw_deinit_intf_priv(dvobj);
+ 		devobj_deinit(dvobj);
+ 	}
+@@ -811,8 +824,8 @@ static void usb_intf_start(_adapter *padapter)
+ {
+ 	PHAL_DATA_TYPE hal = GET_HAL_DATA(padapter);
+ 
+-	rtw_hal_inirp_init(padapter);
+-	hal->usb_intf_start = _TRUE;
++	rtw_usb_err_start(adapter_to_dvobj(padapter));
++	hal->usb_intf_start = (rtw_hal_inirp_init(padapter) == _SUCCESS) ? _TRUE : _FALSE;
+ 
+ 
+ }
+@@ -827,6 +840,12 @@ static void usb_intf_stop(_adapter *padapter)
+ 		/* TODO: */
+ 	}
+ 
++	/* nobody may submit a receive transfer behind the cancelling: end the work, wait for the tasklet */
++	rtw_usb_err_stop(adapter_to_dvobj(padapter));
++	RTW_DISABLE_FUNC(padapter, DF_RX_BIT);
++	tasklet_disable(&padapter->recvpriv.recv_tasklet);
++	tasklet_enable(&padapter->recvpriv.recv_tasklet);
++
+ 	/* cancel in irp */
+ 	rtw_hal_inirp_deinit(padapter);
+ 
+@@ -1149,6 +1168,9 @@ _adapter *rtw_usb_primary_adapter_init(struct dvobj_priv *dvobj,
+ 
+ 	/* step 5. */
+ 	if (rtw_init_drv_sw(padapter) == _FAIL) {
++		RTW_ERR("no memory for the driver data\n");
++		/* started in _rtw_init_recv_priv(), and lives in padapter */
++		_cancel_timer_ex(&padapter->recvpriv.signal_stat_timer);
+ 		goto free_hal_data;
+ 	}
+ 
+@@ -1195,6 +1217,8 @@ free_hal_data:
+ 		rtw_hal_free_data(padapter);
+ free_adapter:
+ 	if (status != _SUCCESS && padapter) {
++		if (dvobj->iface_nums && dvobj->padapters[dvobj->iface_nums - 1] == padapter)
++			dvobj->padapters[--dvobj->iface_nums] = NULL;
+ 		#ifdef RTW_HALMAC
+ 		rtw_halmac_deinit_adapter(dvobj);
+ 		#endif
+@@ -1234,6 +1258,10 @@ static void rtw_usb_primary_adapter_deinit(_adapter *padapter)
+ 
+ 	rtw_dev_unload(padapter);
+ 
++	/* no URB, timer or thread is left that could schedule them: end them before the memory goes */
++	tasklet_kill(&padapter->xmitpriv.xmit_tasklet);
++	tasklet_kill(&padapter->recvpriv.recv_tasklet);
++
+ 	RTW_INFO("+r871xu_dev_remove, hw_init_completed=%d\n", rtw_get_hw_init_completed(padapter));
+ 
+ #ifdef CONFIG_BT_COEXIST
+@@ -1296,6 +1324,14 @@ static int rtw_drv_init(struct usb_interface *pusb_intf, const struct usb_device
+ 	if (usb_reprobe_switch_usb_mode(padapter) == _TRUE)
+ 		goto free_if_prim;
+ 
++#ifndef CONFIG_USE_USB_BUFFER_ALLOC_RX
++	if (skb_queue_len(&padapter->recvpriv.free_recv_skb_queue) < MIN_PREALLOC_RECV_SKB) {
++		RTW_ERR("not enough receive buffers (%u, at least %d of %d kB in one piece each)\n"
++			, skb_queue_len(&padapter->recvpriv.free_recv_skb_queue), MIN_PREALLOC_RECV_SKB, 32);
++		goto free_if_prim;
++	}
++#endif
++
+ #ifdef CONFIG_CONCURRENT_MODE
+ 	if (padapter->registrypriv.virtual_iface_num > (CONFIG_IFACE_NUMBER - 1))
+ 		padapter->registrypriv.virtual_iface_num = (CONFIG_IFACE_NUMBER - 1);
+@@ -1328,6 +1364,7 @@ static int rtw_drv_init(struct usb_interface *pusb_intf, const struct usb_device
+ 	rtd2885_wlan_netlink_sendMsg("linkup", "8712");
+ #endif
+ 
++	rtw_usb_err_notify(dvobj, true);
+ 
+ 	status = _SUCCESS;
+ 
+@@ -1370,6 +1407,7 @@ static void rtw_dev_remove(struct usb_interface *pusb_intf)
+ 	RTW_INFO("+rtw_dev_remove\n");
+ 
+ 	dvobj->processing_dev_remove = _TRUE;
++	rtw_usb_err_notify(dvobj, false);
+ 
+ 	/* TODO: use rtw_os_ndevs_deinit instead at the first stage of driver's dev deinit function */
+ 	rtw_os_ndevs_unregister(dvobj);
+diff --git a/os_dep/linux/usb_ops_linux.c b/os_dep/linux/usb_ops_linux.c
+index a1cea6a..99d8bd4 100644
+--- a/os_dep/linux/usb_ops_linux.c
++++ b/os_dep/linux/usb_ops_linux.c
+@@ -23,6 +23,154 @@ struct rtw_async_write_data {
+ 	struct usb_ctrlrequest dr;
+ };
+ 
++/*
++ * Failed USB transfers
++ *
++ * The host controller of the head unit (musb) reports three failed tries of a bulk OUT packet
++ * as -ETIMEDOUT, of a bulk IN packet as -EPROTO. One disturbance fails every queued transfer at
++ * once, so the number of errors alone says nothing: the driver gives up only when no transfer
++ * worked for RTW_USB_ERR_TIME. Until then receive buffers are started again after a pause (not
++ * from the completion handler: that would be an interrupt storm while an adapter is unplugged)
++ * and a halted endpoint is cleared.
++ */
++#define RTW_USB_ERR_NUM		16
++#define RTW_USB_ERR_TIME	(2 * HZ)
++#define RTW_USB_ERR_GAP		HZ	/* errors further apart are not one series */
++#define RTW_USB_ERR_PAUSE	msecs_to_jiffies(20)
++
++/* true: too many, for too long */
++static bool rtw_usb_err_count(struct rtw_usb_err_series *e, struct urb *purb)
++{
++	if (e->cnt == 0 || time_after(jiffies, e->last + RTW_USB_ERR_GAP)) {
++		RTW_ERR("USB %s error %d, endpoint %d\n", usb_pipein(purb->pipe) ? "receive" : "transmit"
++			, purb->status, usb_pipeendpoint(purb->pipe));
++		e->cnt = 0;
++		e->since = jiffies;
++	}
++	e->last = jiffies;
++	e->cnt++;
++
++	return e->cnt >= RTW_USB_ERR_NUM && time_after(jiffies, e->since + RTW_USB_ERR_TIME);
++}
++
++static void rtw_usb_err_queue(struct dvobj_priv *dvobj)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&dvobj->usb_err_lock, flags);
++	if (dvobj->usb_err_run)
++		schedule_delayed_work(&dvobj->usb_err_work, RTW_USB_ERR_PAUSE);
++	spin_unlock_irqrestore(&dvobj->usb_err_lock, flags);
++}
++
++/* The adapter does not answer any more but nobody unplugged it: do not stay silent */
++void rtw_usb_give_up(_adapter *padapter)
++{
++	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
++	unsigned long flags;
++
++	rtw_set_surprise_removed(padapter);
++
++	spin_lock_irqsave(&dvobj->usb_err_lock, flags);
++	dvobj->usb_dead = _TRUE;
++	if (dvobj->usb_err_notify)
++		schedule_work(&dvobj->usb_dead_work);
++	spin_unlock_irqrestore(&dvobj->usb_err_lock, flags);
++}
++
++static void rtw_usb_tx_failed(_adapter *padapter, struct urb *purb)
++{
++	struct dvobj_priv *dvobj = adapter_to_dvobj(padapter);
++
++	if (rtw_usb_err_count(&dvobj->usb_tx_err, purb))
++		rtw_usb_give_up(padapter);
++	else if (purb->status == -EPIPE) {
++		set_bit(usb_pipeendpoint(purb->pipe), &dvobj->usb_tx_halt);
++		rtw_usb_err_queue(dvobj);
++	}
++}
++
++static void rtw_usb_err_work(struct work_struct *work)
++{
++	struct dvobj_priv *dvobj = container_of(to_delayed_work(work), struct dvobj_priv, usb_err_work);
++	_adapter *padapter = dvobj_get_primary_adapter(dvobj);
++	struct usb_device *udev = dvobj->pusbdev;
++	int i;
++
++	if (RTW_CANNOT_RUN(padapter))
++		return;
++
++	if (test_and_clear_bit(0, &dvobj->usb_rx_halt))
++		usb_clear_halt(udev, usb_rcvbulkpipe(udev, dvobj->RtInPipe[0]));
++	for (i = 1; i <= USB_ENDPOINT_NUMBER_MASK; i++) {
++		if (test_and_clear_bit(i, &dvobj->usb_tx_halt))
++			usb_clear_halt(udev, usb_sndbulkpipe(udev, i));
++	}
++
++	/* submits what waits in recv_buf_pending_queue */
++	tasklet_schedule(&padapter->recvpriv.recv_tasklet);
++}
++
++static void rtw_usb_dead_work(struct work_struct *work)
++{
++	struct dvobj_priv *dvobj = container_of(work, struct dvobj_priv, usb_dead_work);
++	struct net_device *ndev = dvobj_get_primary_adapter(dvobj)->pnetdev;
++
++	RTW_ERR("the USB adapter does not answer, interface closed: load the module again\n");
++
++	/* stops the AP in cfg80211 (hostapd is told) and takes the link down */
++	rtnl_lock();
++	if (dvobj->usb_dead && ndev)
++		dev_close(ndev);
++	rtnl_unlock();
++}
++
++void rtw_usb_err_init(struct dvobj_priv *dvobj)
++{
++	spin_lock_init(&dvobj->usb_err_lock);
++	INIT_DELAYED_WORK(&dvobj->usb_err_work, rtw_usb_err_work);
++	INIT_WORK(&dvobj->usb_dead_work, rtw_usb_dead_work);
++}
++
++/* before the first bulk transfer */
++void rtw_usb_err_start(struct dvobj_priv *dvobj)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&dvobj->usb_err_lock, flags);
++	dvobj->usb_rx_halt = 0;
++	dvobj->usb_tx_halt = 0;
++	dvobj->usb_rx_err.cnt = 0;
++	dvobj->usb_tx_err.cnt = 0;
++	dvobj->usb_err_run = _TRUE;
++	spin_unlock_irqrestore(&dvobj->usb_err_lock, flags);
++}
++
++/* before the transfers are killed: the work must not start one behind that */
++void rtw_usb_err_stop(struct dvobj_priv *dvobj)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&dvobj->usb_err_lock, flags);
++	dvobj->usb_err_run = _FALSE;
++	spin_unlock_irqrestore(&dvobj->usb_err_lock, flags);
++	cancel_delayed_work_sync(&dvobj->usb_err_work);
++}
++
++/* not with rtnl held: the work takes it */
++void rtw_usb_err_notify(struct dvobj_priv *dvobj, bool on)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&dvobj->usb_err_lock, flags);
++	dvobj->usb_err_notify = on;
++	if (on && dvobj->usb_dead)
++		schedule_work(&dvobj->usb_dead_work);
++	spin_unlock_irqrestore(&dvobj->usb_err_lock, flags);
++	if (!on)
++		cancel_work_sync(&dvobj->usb_dead_work);
++}
++
+ int usbctrl_vendorreq(struct intf_hdl *pintfhdl, u8 request, u16 value, u16 index, void *pdata, u16 len, u8 requesttype)
+ {
+ 	_adapter	*padapter = pintfhdl->padapter;
+@@ -155,8 +303,10 @@ int usbctrl_vendorreq(struct intf_hdl *pintfhdl, u8 request, u16 value, u16 inde
+ 				}
+ 			}
+ 
++			if (rtw_is_surprise_removed(padapter))
++				break;
+ 			if (rtw_inc_and_chk_continual_io_error(pdvobjpriv) == _TRUE) {
+-				rtw_set_surprise_removed(padapter);
++				rtw_usb_give_up(padapter);
+ 				break;
+ 			}
+ 
+@@ -166,6 +316,8 @@ int usbctrl_vendorreq(struct intf_hdl *pintfhdl, u8 request, u16 value, u16 inde
+ 		if ((value >= FW_START_ADDRESS) || status == len)
+ 			break;
+ 
++		/* a disturbance must not use up all tries within a millisecond */
++		rtw_msleep_os(10 * vendorreq_times);
+ 	}
+ 
+ #if (defined(CONFIG_RTL8822B) || defined(CONFIG_RTL8821C)) || defined(CONFIG_RTL8822C)
+@@ -511,14 +663,10 @@ static void usb_write_port_complete(struct urb *purb, struct pt_regs *regs)
+ 
+ 
+ 	if (purb->status == 0) {
+-
++		adapter_to_dvobj(padapter)->usb_tx_err.cnt = 0;
+ 	} else {
+ 		RTW_INFO("###=> urb_write_port_complete status(%d)\n", purb->status);
+-		if ((purb->status == -EPIPE) || (purb->status == -EPROTO)) {
+-			/* usb_clear_halt(pusbdev, purb->pipe);	 */
+-			/* msleep(10); */
+-			sreset_set_wifi_error_status(padapter, USB_WRITE_PORT_FAIL);
+-		} else if (purb->status == -EINPROGRESS) {
++		if (purb->status == -EINPROGRESS) {
+ 			goto check_completion;
+ 
+ 		} else if (purb->status == -ENOENT) {
+@@ -533,11 +681,15 @@ static void usb_write_port_complete(struct urb *purb, struct pt_regs *regs)
+ 			rtw_set_drv_stopped(padapter);
+ 
+ 			goto check_completion;
+-		} else {
++		} else if (purb->status == -ENODEV) {
+ 			rtw_set_surprise_removed(padapter);
+ 			RTW_INFO("bSurpriseRemoved=TRUE\n");
+ 
+ 			goto check_completion;
++		} else {
++			/* this transfer is lost, the next ones may work */
++			sreset_set_wifi_error_status(padapter, USB_WRITE_PORT_FAIL);
++			rtw_usb_tx_failed(padapter, purb);
+ 		}
+ 	}
+ 
+@@ -669,6 +821,26 @@ u32 usb_write_port(struct intf_hdl *pintfhdl, u32 addr, u32 cnt, u8 *wmem)
+ 		}
+ 		#endif
+ 	} else {
++		/* no completion will come: take back what was counted above */
++		_enter_critical(&pxmitpriv->lock, &irqL);
++		switch (pxmitbuf->flags) {
++		case VO_QUEUE_INX:
++			pxmitpriv->voq_cnt--;
++			break;
++		case VI_QUEUE_INX:
++			pxmitpriv->viq_cnt--;
++			break;
++		case BE_QUEUE_INX:
++			pxmitpriv->beq_cnt--;
++			break;
++		case BK_QUEUE_INX:
++			pxmitpriv->bkq_cnt--;
++			break;
++		default:
++			break;
++		}
++		_exit_critical(&pxmitpriv->lock, &irqL);
++
+ 		rtw_sctx_done_err(&pxmitbuf->sctx, RTW_SCTX_DONE_WRITE_PORT_ERR);
+ 		RTW_INFO("usb_write_port, status=%d\n", status);
+ 
+@@ -815,6 +987,7 @@ void usb_read_port_complete(struct urb *purb, struct pt_regs *regs)
+ 		case -EPROTO:
+ 		case -EILSEQ:
+ 		case -ETIME:
++		case -ETIMEDOUT:
+ 		case -ECOMM:
+ 		case -EOVERFLOW:
+ 			#ifdef DBG_CONFIG_ERROR_DETECT
+@@ -893,18 +1066,9 @@ void usb_recv_tasklet(void *priv)
+ 
+ 	while (NULL != (pskb = skb_dequeue(&precvpriv->rx_skb_queue))) {
+ 
+-		if (RTW_CANNOT_RUN(padapter)) {
+-			RTW_INFO("recv_tasklet => bDriverStopped(%s) OR bSurpriseRemoved(%s)\n"
+-				, rtw_is_drv_stopped(padapter) ? "True" : "False"
+-				, rtw_is_surprise_removed(padapter) ? "True" : "False");
+-			#ifdef CONFIG_PREALLOC_RX_SKB_BUFFER
+-			if (rtw_free_skb_premem(pskb) != 0)
+-			#endif /* CONFIG_PREALLOC_RX_SKB_BUFFER */
+-				rtw_skb_free(pskb);
+-			break;
+-		}
+-
+-		recvbuf2recvframe(padapter, pskb);
++		/* when stopped only take it back: the number of buffers is fixed, a freed one is never replaced */
++		if (!RTW_CANNOT_RUN(padapter))
++			recvbuf2recvframe(padapter, pskb);
+ 
+ 		skb_reset_tail_pointer(pskb);
+ 		pskb->len = 0;
+@@ -917,6 +1081,34 @@ void usb_recv_tasklet(void *priv)
+ 			rtw_read_port(padapter, precvpriv->ff_hwaddr, 0, (unsigned char *)precvbuf);
+ 		}
+ 	}
++
++	/* recv_bufs that found no free skb, or whose URB was refused */
++	while (!RTW_CANNOT_RX(padapter)
++		&& skb_queue_len(&precvpriv->free_recv_skb_queue)
++		&& (precvbuf = rtw_dequeue_recvbuf(&precvpriv->recv_buf_pending_queue)) != NULL
++	) {
++		precvbuf->pskb = NULL;
++		if (usb_read_port(&padapter->iopriv.intf, precvpriv->ff_hwaddr, 0, (u8 *)precvbuf) != _SUCCESS)
++			break;	/* it is in the queue again, usb_recv_watchdog() comes back to it */
++	}
++}
++
++/* every 2 s, from the dynamic check timer: do not stay deaf */
++void usb_recv_watchdog(_adapter *padapter)
++{
++	struct recv_priv *precvpriv = &padapter->recvpriv;
++
++	/* counts from 1 */
++	if (ATOMIC_READ(&precvpriv->rx_pending_cnt) > 1) {
++		precvpriv->rx_idle_cnt = 0;
++	} else if (++precvpriv->rx_idle_cnt >= 4) {
++		RTW_ERR("no receive transfer can be started any more\n");
++		rtw_usb_give_up(padapter);
++		return;
++	}
++
++	if (!_rtw_queue_empty(&precvpriv->recv_buf_pending_queue))
++		tasklet_schedule(&precvpriv->recv_tasklet);
+ }
+ 
+ void usb_read_port_complete(struct urb *purb, struct pt_regs *regs)
+@@ -942,7 +1134,7 @@ void usb_read_port_complete(struct urb *purb, struct pt_regs *regs)
+ 				, __FUNCTION__, __LINE__, purb->actual_length, MAX_RECVBUF_SZ, RXDESC_SIZE);
+ 			rtw_read_port(padapter, precvpriv->ff_hwaddr, 0, (unsigned char *)precvbuf);
+ 		} else {
+-			rtw_reset_continual_io_error(adapter_to_dvobj(padapter));
++			adapter_to_dvobj(padapter)->usb_rx_err.cnt = 0;
+ 
+ 			precvbuf->transfer_len = purb->actual_length;
+ 			skb_put(precvbuf->pskb, purb->actual_length);
+@@ -960,34 +1152,35 @@ void usb_read_port_complete(struct urb *purb, struct pt_regs *regs)
+ 
+ 		RTW_INFO("###=> usb_read_port_complete => urb.status(%d)\n", purb->status);
+ 
+-		if (rtw_inc_and_chk_continual_io_error(adapter_to_dvobj(padapter)) == _TRUE)
+-			rtw_set_surprise_removed(padapter);
+-
+ 		switch (purb->status) {
+-		case -EINVAL:
+-		case -EPIPE:
+ 		case -ENODEV:
+ 		case -ESHUTDOWN:
+ 		case -ENOENT:
+ 			rtw_set_drv_stopped(padapter);
+ 			break;
+-		case -EPROTO:
+-		case -EILSEQ:
+-		case -ETIME:
+-		case -ECOMM:
+-		case -EOVERFLOW:
++		case -ECONNRESET:
++			break;
++		case -EINPROGRESS:
++			RTW_INFO("ERROR: URB IS IN PROGRESS!/n");
++			break;
++		default:
++			/* this transfer is lost, the next ones may work */
+ 			#ifdef DBG_CONFIG_ERROR_DETECT
+ 			{
+ 				HAL_DATA_TYPE	*pHalData = GET_HAL_DATA(padapter);
+ 				pHalData->srestpriv.Wifi_Error_Status = USB_READ_PORT_FAIL;
+ 			}
+ 			#endif
+-			rtw_read_port(padapter, precvpriv->ff_hwaddr, 0, (unsigned char *)precvbuf);
+-			break;
+-		case -EINPROGRESS:
+-			RTW_INFO("ERROR: URB IS IN PROGRESS!/n");
+-			break;
+-		default:
++			skb_queue_tail(&precvpriv->free_recv_skb_queue, precvbuf->pskb);
++			precvbuf->pskb = NULL;
++			rtw_enqueue_recvbuf(precvbuf, &precvpriv->recv_buf_pending_queue);
++
++			if (purb->status == -EPIPE)
++				set_bit(0, &adapter_to_dvobj(padapter)->usb_rx_halt);
++			if (rtw_usb_err_count(&adapter_to_dvobj(padapter)->usb_rx_err, purb))
++				rtw_usb_give_up(padapter);
++			else
++				rtw_usb_err_queue(adapter_to_dvobj(padapter));
+ 			break;
+ 		}
+ 	}
+@@ -1062,6 +1255,10 @@ recv_buf_hook:
+ 	if (err && err != (-EPERM)) {
+ 		RTW_INFO("cannot submit rx in-token(err = 0x%08x),urb_status = %d\n"
+ 			, err, purb->status);
++		/* keep both for another try */
++		skb_queue_tail(&precvpriv->free_recv_skb_queue, precvbuf->pskb);
++		precvbuf->pskb = NULL;
++		rtw_enqueue_recvbuf(precvbuf, &precvpriv->recv_buf_pending_queue);
+ 		goto exit;
+ 	}
+ 
+diff --git a/os_dep/osdep_service.c b/os_dep/osdep_service.c
+index f9f494d..b7b938b 100644
+--- a/os_dep/osdep_service.c
++++ b/os_dep/osdep_service.c
+@@ -278,7 +278,8 @@ struct sk_buff *skb_clone(const struct sk_buff *skb)
+ inline struct sk_buff *_rtw_skb_alloc(u32 sz)
+ {
+ #ifdef PLATFORM_LINUX
+-	return __dev_alloc_skb(sz, in_interrupt() ? GFP_ATOMIC : GFP_KERNEL);
++	/* a USB host may end transfers with only the interrupts off */
++	return __dev_alloc_skb(sz, (in_interrupt() || irqs_disabled()) ? GFP_ATOMIC : GFP_KERNEL);
+ #endif /* PLATFORM_LINUX */
+ 
+ #ifdef PLATFORM_FREEBSD
+@@ -2381,6 +2382,7 @@ inline bool ATOMIC_INC_UNLESS(ATOMIC_T *v, int u)
+ }
+ 
+ #ifdef PLATFORM_LINUX
++#ifdef CONFIG_RTW_FILE_ACCESS
+ /*
+ * Open a file with the specific @param path, @param flag, @param mode
+ * @param fpp the pointer of struct file pointer to get struct file pointer while file opening is success
+@@ -2630,6 +2632,29 @@ static int storeToFile(const char *path, u8 *buf, u32 sz)
+ 	}
+ 	return ret;
+ }
++#else /* !CONFIG_RTW_FILE_ACCESS */
++
++/* this build never opens a file from the kernel */
++static int isDirReadable(const char *pathname, u32 *sz)
++{
++	return -EPERM;
++}
++
++static int isFileReadable(const char *path, u32 *sz)
++{
++	return -EPERM;
++}
++
++static int retriveFromFile(const char *path, u8 *buf, u32 sz)
++{
++	return -EPERM;
++}
++
++static int storeToFile(const char *path, u8 *buf, u32 sz)
++{
++	return -EPERM;
++}
++#endif /* CONFIG_RTW_FILE_ACCESS */
+ #endif /* PLATFORM_LINUX */
+ 
+ /*
