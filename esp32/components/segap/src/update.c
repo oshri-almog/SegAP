@@ -364,7 +364,7 @@ static esp_err_t f_other_version(void *arg) {
 }
 static esp_err_t f_confirm(void *arg) { return esp_ota_mark_app_valid_cancel_rollback(); }
 static esp_err_t f_way_back(void *arg) { return esp_ota_check_rollback_is_possible() ? ESP_OK : ESP_ERR_NOT_FOUND; }
-static esp_err_t f_back(void *arg) { return esp_ota_mark_app_invalid_rollback(); }
+static esp_err_t f_back(void *arg) { return fw_slots_back(); }
 
 static void read_tried(void) {
     char tried[40], slot[17] = "", online[4] = "";

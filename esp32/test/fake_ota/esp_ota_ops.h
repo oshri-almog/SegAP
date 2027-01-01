@@ -26,6 +26,8 @@ const esp_partition_t *esp_ota_get_running_partition(void);
 const esp_partition_t *esp_ota_get_boot_partition(void);
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p);
 esp_err_t esp_ota_mark_app_valid_cancel_rollback(void);
+esp_err_t esp_ota_mark_app_invalid_rollback(void);
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *from);
 esp_err_t esp_ota_begin(const esp_partition_t *p, size_t n, esp_ota_handle_t *h);
 uint8_t esp_ota_get_app_partition_count(void);
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *s);

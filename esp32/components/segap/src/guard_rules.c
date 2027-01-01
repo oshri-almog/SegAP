@@ -215,6 +215,7 @@ void guard_way_again(guard_rec_t *r) {
 
 void guard_confirmed(guard_rec_t *r) {
     r->fresh = r->total_s + 1;
+    memset(r->given_up, 0, sizeof r->given_up);     // what came before a firmware that works is no news any more
     guard_seal(r);
 }
 

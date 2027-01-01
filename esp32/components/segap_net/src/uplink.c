@@ -413,7 +413,7 @@ static bool slot_address(slot_t *s, int64_t now) {
     if (other) for (int i = 0; i < NET_ECHO_SLOT; i++) net_echo_forget((int)(s - st->slot) * NET_ECHO_SLOT + i);
     if (other && s->link.up) net_fwd_lost(netif);
     char device[8] = "";
-    if (fresh) esp_netif_get_netif_impl_name(netif, device);
+    if (other && ip.ip.addr) esp_netif_get_netif_impl_name(netif, device);    // not before: a Wi-Fi interface has no name yet when it is added
     net_lock();
     if (gone && s->gone) memset(s, 0, sizeof *s);           // not when it was added again meanwhile
     else if (!gone) {
@@ -425,8 +425,8 @@ static bool slot_address(slot_t *s, int64_t now) {
             s->lost = false;
             s->refused = REFUSED_NOT;
         }
+        if (device[0]) strlcpy(s->device, device, sizeof s->device);
         if (fresh) {
-            strlcpy(s->device, device, sizeof s->device);
             s->rx = s->tx = 0;
             s->state = SEGAP_UP_DOWN;
             s->state_at = now;
