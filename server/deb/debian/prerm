@@ -15,6 +15,8 @@ flock -w 60 9 || {
 [ "$1" != failed-upgrade ] || exit 0
 # From here to postinst's backup the server must not start, also after a power cut: lib.sh. What is in the note stays.
 [ "$1" != upgrade ] || : >>/var/lib/segap-mgmt/upgrading
+# systemd's own record of a "disable" goes with the package: postinst reads this one when it is installed again.
+if [ "$1" = remove ] && [ "$(systemctl is-enabled segap-mgmt.target 2>/dev/null)" = disabled ]; then : >/var/lib/segap-mgmt/off; fi
 [ -d /run/systemd/system ] || exit 0
 case "$(systemctl show -P ActiveState segap-mgmt.target 2>/dev/null)" in
 active | activating) was=yes ;;

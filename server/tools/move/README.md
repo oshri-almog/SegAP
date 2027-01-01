@@ -32,7 +32,8 @@ On the board `sudo segap-mgmt stop` and `sudo segap-mgmt disable`, then on the P
 docker compose -p segap-mgmt start tailscale tshelper server
 ```
 
-Never let both run: they would be the same Tailscale machine. What changed on the board meanwhile stays there.
+Never let both run: they would be the same Tailscale machine. What changed on the board meanwhile stays there. When the board
+isn't needed any more, delete its copy of the server and of the Tailscale login: `sudo apt purge segap-mgmt`.
 
 ## The file
 

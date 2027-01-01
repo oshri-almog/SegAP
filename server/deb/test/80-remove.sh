@@ -11,6 +11,14 @@ yes_ "  SegAP's user is there" getent passwd segapduser
 yes_ "installed again" dpkg -i "$PKG"
 is "  it goes on where it was" "$(db 'select count(*) from sites') $(md5sum </etc/segap-mgmt/secret.env)" "$N $K"
 
+segap-mgmt stop >/dev/null; segap-mgmt disable >/dev/null
+yes_ "removed while it is switched off, as after going back to Docker" dpkg -r segap-mgmt
+yes_ "  installed again" dpkg -i "$PKG"; says "  it stays off, and says so" "and at every boot: sudo segap-mgmt enable"
+is "  also at the next boot" "$(on segap-mgmt.service) $(systemctl is-enabled segap-mgmt.target)" "inactive disabled"
+yes_ "  and after one more installation" dpkg -i "$PKG"
+is "    " "$(on segap-mgmt.service) $(systemctl is-enabled segap-mgmt.target)" "inactive disabled"
+segap-mgmt enable >/dev/null; segap-mgmt start >/dev/null
+
 section "purged"
 yes_ "purge, without a question" sh -c 'dpkg --purge segap-mgmt </dev/null'; sed 's/^/     /' /tmp/out
 says "  it says what it deleted" "Deleted: "; says "  and what stays" "Kept: its backups"

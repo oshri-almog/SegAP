@@ -103,11 +103,12 @@ else
 fi
 
 # Also in a system that isn't running (an image that is being made). Somebody's own "disable" stays.
-if deb-systemd-helper --quiet was-enabled $TARGET; then
+if [ ! -e $VAR/off ] && deb-systemd-helper --quiet was-enabled $TARGET; then
 	deb-systemd-helper enable $TARGET >/dev/null || :
 else
 	deb-systemd-helper update-state $TARGET >/dev/null || :
 fi
+rm -f /var/lib/segap-mgmt/off
 if ! booted; then
 	pg_ctlcluster --skip-systemctl-redirect 17 $CLUSTER stop >/dev/null 2>&1 || :
 	echo "The SegAP management server is installed. systemd doesn't run here: it starts at the next boot."
@@ -136,7 +137,7 @@ elif [ "$was" = yes ]; then
 	fi
 else
 	systemctl stop $PGUNIT || :
-	echo "The SegAP management server was not running and stays off. To start it: sudo segap-mgmt start"
+	echo "The SegAP management server was not running and stays off. To start it: sudo segap-mgmt start$(systemctl is-enabled --quiet $TARGET || echo ", and at every boot: sudo segap-mgmt enable")"
 fi
 [ -n "$2" ] || echo "Next: sudo segap-mgmt setup"
 exit 0
