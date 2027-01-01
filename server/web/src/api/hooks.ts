@@ -3,6 +3,7 @@
  * mutations can update or invalidate them by prefix.
  */
 import type {
+  LoginHolder,
   AddressPlanView,
   ApRecommendation,
   AuditEntry,
@@ -48,6 +49,8 @@ export interface NodeDetail {
   statusAt: string | null;
   /** Rows of the network's raw `/api/clients` attached to this unit. */
   devices: unknown[];
+  /** Who was given the unit's login (admins; absent from an older server). */
+  loginHolders?: LoginHolder[];
 }
 
 /**

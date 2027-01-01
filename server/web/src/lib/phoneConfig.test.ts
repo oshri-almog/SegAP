@@ -148,7 +148,9 @@ describe("phone config", () => {
     const c = sample();
     const link = suggestUsbLink(c, "0e:5e:a1:00:dd:60", "RC32 DD60", "PHONE_ROUTER");
     expect(link.serial).toBe("0E5EA100DD60");
-    expect(link.gateway).toBe("10.48.1.1");
+    expect(link.gateway).toBe("10.48.96.1");          // from the serial number, as the ESP32 firmware does it
+    expect(suggestUsbLink({ ...c, usbLinks: [link] }, "0E5EA1000060", "Two", "PHONE_ROUTER").peerIp).toBe("10.48.97.2");
+    expect([suggestUsbLink(c, "0E5EA1000001", "a").gateway, suggestUsbLink(c, "0E5EA10000FE", "b").gateway, suggestUsbLink(c, "", "c").gateway]).toEqual(["10.48.1.1", "10.48.254.1", "10.48.254.1"]);
     c.usbLinks = [link];
     expect(validateUsbLinks(c)).toEqual([]);
     c.usbLinks = [{ ...link, remoteSubnets: ["192.168.10.0/24", "192.168.150.5/24"] }];

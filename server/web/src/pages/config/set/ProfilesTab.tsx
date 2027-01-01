@@ -9,8 +9,9 @@ import {
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
-import { SET_ENGINE_MODES, SET_MAC_MODES, SET_WIFI_MODES, fleetProfileSchema, type FleetDefaults } from "@segap/shared";
+import { BOARD_WIFI_CHANNELS, SET_ENGINE_MODES, SET_MAC_MODES, SET_WIFI_MODES, fleetProfileSchema, type FleetDefaults } from "@segap/shared";
 import { useMemo, useState } from "react";
+import { useDevices } from "../../../api/hooks";
 import { DataTable } from "../../../components/DataTable";
 import { Empty, Hint, Mono } from "../../../components/common";
 import { CHANNELS_24GHZ, CHANNELS_5GHZ, TX_POWERS } from "../../../lib/phoneConfig";
@@ -50,6 +51,7 @@ function ProfileForm({
   others,
   canEdit,
   fillIns,
+  boards,
   onSave,
   onCancel,
 }: {
@@ -58,6 +60,8 @@ function ProfileForm({
   others: string[];
   canEdit: boolean;
   fillIns: FillIns[];
+  /** The set's ESP32 members with HaLow boards: "Workshop P4 (4)". */
+  boards: string[];
   onSave: (p: DraftProfile) => void;
   onCancel: () => void;
 }) {
@@ -210,6 +214,34 @@ function ProfileForm({
         its usual 20 MHz. Devices with an older SegAP keep their current channel, and 20 MHz, until they are updated.
       </Hint>
 
+      <SectionLabel>HaLow boards on SegAP devices (ESP32)</SectionLabel>
+      <Group gap="md" align="flex-end" wrap="wrap">
+        {[0, 1, 2, 3].map((i) => {
+          const list = p.boardChannels ?? [];
+          return (
+            <Select
+              key={i}
+              label={`Channel of board ${i + 1}`}
+              data={[{ value: OWN, label: i < list.length ? "None from here on" : "The device's own" }, ...BOARD_WIFI_CHANNELS.map((c) => ({ value: String(c), label: String(c) }))]}
+              value={list[i] === undefined ? OWN : String(list[i])}
+              onChange={(v) => {
+                // the list has no gaps: the boards are counted in the order of the device's links
+                const next = v ? [...list.slice(0, i), Number(v), ...list.slice(i + 1)] : list.slice(0, i);
+                set({ boardChannels: next.length ? next : undefined });
+              }}
+              allowDeselect={false}
+              disabled={i > list.length}
+              readOnly={readOnly}
+              w={170}
+            />
+          );
+        })}
+      </Group>
+      <Hint>
+        The 2.4 GHz channels of the boards that are access points on a SegAP device's USB, in the order of its USB links.{" "}
+        {boards.length > 0 ? `Members with such boards: ${boards.join(", ")}.` : "No member of this set has such boards now."}
+      </Hint>
+
       <SectionLabel>Radio</SectionLabel>
       <Group gap="md" align="flex-start" wrap="wrap">
         <Select
@@ -276,6 +308,9 @@ function ProfileForm({
 export function ProfilesTab({ draft, onChange, canEdit, view }: SetTabProps) {
   const [editing, setEditing] = useState<{ profile: DraftProfile; isNew: boolean } | null>(null);
   const fillIns = useMemo(() => previewDevices(view), [view]);
+  const devices = useDevices();
+  const members = new Set(view.members.devices.map((m) => m.deviceId));
+  const boards = (devices.data ?? []).filter((d) => members.has(d.id) && d.board?.carriers && d.rc32Count > 0).map((d) => `${d.name} (${d.rc32Count})`);
   const forced = forcedByDefaults(draft.defaults);
   const scheduled = (id: string) => draft.schedules.filter((s) => s.target.kind === "profile" && s.target.profile === id).length;
 
@@ -418,6 +453,7 @@ export function ProfilesTab({ draft, onChange, canEdit, view }: SetTabProps) {
             others={draft.profiles.filter((x) => x.id !== editing.profile.id).map((x) => x.name)}
             canEdit={canEdit}
             fillIns={fillIns}
+            boards={boards}
             onCancel={() => setEditing(null)}
             onSave={(p) => {
               onChange({ ...draft, profiles: editing.isNew ? [...draft.profiles, p] : draft.profiles.map((x) => (x.id === p.id ? p : x)) });

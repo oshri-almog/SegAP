@@ -48,8 +48,11 @@ function onlyShared(): Plugin {
 const alias = [
   // the management server's web app: its editors and helpers are used from where they are
   { find: /^@web\//, replacement: here("../web/src/") },
-  // the real package builds its zod schemas when loaded; the editors need one constant of it (src/shared.ts)
+  // the real package builds its zod schemas when loaded; the editors need the configuration's rules of it (src/shared.ts)
   { find: /^@segap\/shared$/, replacement: here("./src/shared.ts") },
+  { find: /^zod$/, replacement: here("./src/nozod.ts") },
+  // the editors' parts for ESP32 devices
+  { find: /^(\.\.\/EspAction|\.\/(BoardJob|RadioTable|ProfileRadios))$/, replacement: here("./src/noEsp.tsx") },
 ];
 
 export default defineConfig(async ({ mode }) => {

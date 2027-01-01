@@ -234,11 +234,11 @@ describe("topology", () => {
     expect(edge(`phone:${A}`)).toEqual({ from: "internet", to: `phone:${A}`, kind: "uplink", upRssi: null, apRssi: null, rttMs: null, loss: null, at: null });
     // the USB board's own reading of its uplink, the USB: from its interfaces (1.8.1) or its status (older)
     expect(edge(`node:${ids["x-ap"]}`)).toEqual({ from: `phone:${A}`, to: `node:${ids["x-ap"]}`, kind: "usb", upRssi: null, apRssi: null,
-      rttMs: 2, loss: 0, at: listAt });
+      rttMs: 2, loss: 0, at: listAt, role: "lan" });
     expect(edge(`node:${ids["o-old"]}`)).toMatchObject({ from: `phone:${C}`, kind: "usb", rttMs: 4, loss: 1, at: listAt });
     // a board whose uplink is not the USB: no values on the USB edge
     expect(edge(`node:${ids["m-gate"]}`)).toEqual({ from: `phone:${B}`, to: `node:${ids["m-gate"]}`, kind: "usb", upRssi: null, apRssi: null,
-      rttMs: null, loss: null, at: null });
+      rttMs: null, loss: null, at: null, role: "lan" });
     expect(edge(`node:${ids["y-sta"]}`)).toEqual({ from: `node:${ids["x-ap"]}`, to: `node:${ids["y-sta"]}`, kind: "halow", upRssi: -71, apRssi: -69,
       rttMs: 14, loss: 1, at: listAt });
     expect(edge(`node:${ids["z-old"]}`)).toMatchObject({ kind: "halow", upRssi: -80, rttMs: null, loss: null, at: listAt });

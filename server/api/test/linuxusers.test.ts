@@ -633,13 +633,50 @@ describe("everything else", () => {
       await tdb.db.query("INSERT INTO enrollments (code_hash, name, expires_at, kind) VALUES ('\\x01', 'open', now() + interval '1 hour', 'router')");
       const rows = async (table: string) => (await tdb.db.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
       const before = { devices: await rows("devices"), enrollments: await rows("enrollments") };
-      expect(await migrate(tdb.db, MIGRATIONS)).toEqual(["021_linux_users.sql"]);
+      await copyFile(join(MIGRATIONS, "021_linux_users.sql"), join(dir, "021_linux_users.sql"));
+      expect(await migrate(tdb.db, dir)).toEqual(["021_linux_users.sql"]);
       expect(await rows("devices")).toEqual(before.devices);
       expect(await rows("enrollments")).toEqual(before.enrollments.map((e) => ({ ...e, linux_users: null })));
       // a hash can't be stored for a request that doesn't wait for its board
       await expect(tdb.db.query("INSERT INTO device_linux_users (device_id, user_name, req_hash) SELECT id, 'segapduser', 'v1:x' FROM devices LIMIT 1")).rejects.toThrow(/check constraint/);
     } finally {
       await tdb.drop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a database that has the ESP32 devices' migrations (022, 023) already the same schema as a new one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "segap-mig-"));
+    for (const f of (await readdir(MIGRATIONS)).filter((n) => n < "024" && !n.startsWith("021"))) await copyFile(join(MIGRATIONS, f), join(dir, f));
+    const live = await createTestDb("live", dir);
+    const fresh = await createTestDb("fresh");
+    try {
+      await live.db.query("INSERT INTO devices (name, platform, caps, board_logins) VALUES ('A phone', 'android', '{config}', false), ('A P4', 'openwrt', '{config,esp32}', true)");
+      await live.db.query("INSERT INTO enrollments (code_hash, name, expires_at, kind) VALUES ('\\x01', 'open', now() + interval '1 hour', 'router')");
+      const devices = async () => (await live.db.query("SELECT * FROM devices ORDER BY id")).rows;
+      const before = await devices();
+      expect(await migrate(live.db, MIGRATIONS)).toContain("021_linux_users.sql");
+      expect(await devices()).toEqual(before);
+      expect((await live.db.query("SELECT linux_users FROM enrollments")).rows).toEqual([{ linux_users: null }]);
+      expect(await migrate(live.db, MIGRATIONS)).toEqual([]);
+      // everything of ours: columns (whatever their order), constraints, indexes, views, functions, triggers, migrations
+      const schema = async (db: typeof live.db) => (await db.query(`
+        SELECT format('column %s.%s %s %s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid)) AS x
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
+        UNION ALL SELECT format('constraint %s.%s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND conrelid <> 0
+        UNION ALL SELECT format('index %s', indexdef) FROM pg_indexes WHERE schemaname = 'public'
+        UNION ALL SELECT format('view %s %s', viewname, definition) FROM pg_views WHERE schemaname = 'public'
+        UNION ALL SELECT format('trigger %s %s', tgrelid::regclass, tgname) FROM pg_trigger JOIN pg_class c ON c.oid = tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT tgisinternal
+        UNION ALL SELECT format('function %s %s', p.oid::regprocedure, md5(p.prosrc)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+        UNION ALL SELECT format('migration %s', name) FROM schema_migrations
+        ORDER BY 1`)).rows.map((r) => r.x as string);
+      const want = await schema(fresh.db);
+      expect(want).toContain("column device_linux_users.req_hash text f ");
+      expect(await schema(live.db)).toEqual(want);
+    } finally {
+      await live.drop();
+      await fresh.drop();
       await rm(dir, { recursive: true, force: true });
     }
   });

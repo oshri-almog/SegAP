@@ -104,6 +104,7 @@ function NetworkForm({
     exitNodeIp: useExit ? n.exitNodeIp.trim() : "",
     exitNodeName: useExit ? n.exitNodeName.trim() : "",
     uplink: routers ? n.uplink : undefined,
+    everyRadio: routers ? n.everyRadio : undefined,
     uplinkStrict: routers && n.uplink && n.uplink !== "auto" ? n.uplinkStrict : undefined,
   };
   const parsed = fleetNetworkSchema.safeParse(built);
@@ -138,6 +139,16 @@ function NetworkForm({
           </Group>
         </Checkbox.Group>
       </Stack>
+
+      {routers && (
+        <SwitchRow
+          label="On every free radio of HaLow boards (ESP32)"
+          description="On a SegAP device with an ESP32 that gets this network for the first time, it also takes the free Wi-Fi radios of boards that are access points already. Off: it goes on the device's own radio when that is free; else it is on no radio until somebody chooses one there. Radios that carry a network are never taken."
+          checked={n.everyRadio === true}
+          onChange={(v) => set({ everyRadio: v || undefined })}
+          disabled={readOnly}
+        />
+      )}
 
       <SectionLabel>Addressing</SectionLabel>
       <Hint>

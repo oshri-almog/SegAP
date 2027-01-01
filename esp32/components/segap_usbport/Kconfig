@@ -1,0 +1,8 @@
+menu "SegAP: main USB port"
+    config SEGAP_USBPORT_NETWORK
+        bool "The main USB port can be a network adapter"
+        default y
+        help
+            Compiles SegAP's copy of TinyUSB in. Switch it off in a project that brings a TinyUSB of its own (the Arduino core does):
+            esp32.usbPort.use "network" is then refused.
+endmenu

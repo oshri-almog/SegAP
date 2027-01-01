@@ -2,11 +2,13 @@
  * USB links: RC32 (HaLowRouter) boards on the phone's USB port (root only), the app's UsbLinkEditScreen. The
  * direction can only be changed in the app (SegAP changes the RC32 over its USB console at the same time). A device's
  * own page (ownPage) uses the form alone (LinkForm), in plainer words, and lets the direction of a new link be chosen.
+ * On an ESP32 device (0.3) each board has the form "What is this board for?" (BoardJob.tsx) in the place of the
+ * direction; the list shows what it does, its login and what it refused, and new boards ask for their job.
  */
-import { ActionIcon, Alert, Badge, Button, Chip, Drawer, Group, Modal, NumberInput, Radio, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Badge, Button, Chip, Collapse, Drawer, Group, Modal, NumberInput, Radio, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconInfoCircle, IconPencil, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Empty, Hint, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { netmaskText, networkCidr, normalizeSerial } from "../../../lib/ipv4";
@@ -14,6 +16,7 @@ import {
   MAX_USB_LINKS,
   type PhoneConfig,
   type UsbLink,
+  allProblems,
   linkCidr,
   linkLabel,
   suggestUsbLink,
@@ -21,7 +24,11 @@ import {
   validateUsbLinks,
   withoutLink,
 } from "../../../lib/phoneConfig";
-import { ROUTER_USB_MODE_LABELS, USB_MODE_LABELS } from "../../../lib/telemetry";
+import { type EspContext, JOBS, boardOf, formOf, formProblems, jobOf, jobText, pluggedIn, readEsp32, replaceBoard, setEsp32, setJob } from "../../../lib/esp32";
+import { jsonEqual } from "../../../lib/json";
+import { type Rc32Link, ROUTER_USB_MODE_LABELS, USB_MODE_LABELS } from "../../../lib/telemetry";
+import { EspAction } from "../EspAction";
+import { BoardJobFields } from "./BoardJob";
 import { EditorTable } from "./EditorTable";
 import { type EditorProps, Problems, SectionLabel, SwitchRow, nounOf } from "./shared";
 
@@ -29,6 +36,69 @@ import { type EditorProps, Problems, SectionLabel, SwitchRow, nounOf } from "./s
 function linkProblems(c: PhoneConfig, link: UsbLink): string[] {
   const label = linkLabel(link);
   return validateUsbLinks(c).filter((p) => p.startsWith(`${label}: `) || p.includes(label) || !p.includes(": "));
+}
+
+const LOGIN_TEXT: Record<string, string> = {
+  unknown: "Its login isn't known yet", refused: "It refuses the stored login", asked: "This server was asked for its login (see the Overview)", locked: "Too many wrong logins: it accepts none for a while",
+};
+
+/** What is wrong with a board on an ESP32 device, and what it waits for. */
+export function BoardState({ b, esp, canTry }: { b: Rc32Link | undefined; esp: EspContext; canTry: boolean }) {
+  if (!pluggedIn(b)) return <Text size="xs" c="dimmed">Not plugged in</Text>;
+  const login = b.login && b.login !== "ok" ? LOGIN_TEXT[b.login] : null;
+  return (
+    <Stack gap={2}>
+      {b.error && <Text size="xs" c="red">{b.error}</Text>}
+      {login && <Text size="xs" c="orange">{login}</Text>}
+      {b.failed && (
+        <Group gap={6}>
+          <Text size="xs" c="red">Settings not taken: {b.failed}</Text>
+          {canTry && b.serial && <EspAction size="compact-xs" deviceId={esp.deviceId} online={esp.online} path="/usb/apply" body={{ serial: b.serial }} done="The settings are sent to the board again.">Try again</EspAction>}
+        </Group>
+      )}
+      {!b.failed && !login && b.pending && <Text size="xs" c="orange">New settings wait to be sent</Text>}
+      {b.factoryLogin && <Text size="xs" c="orange">Still has HaLowRouter's own password</Text>}
+      {!b.error && !login && !b.failed && !b.pending && !b.factoryLogin && <Text size="xs" c="dimmed">{b.up ? "Ready" : "Link down"}{b.where ? `, ${b.where}` : ""}</Text>}
+    </Stack>
+  );
+}
+
+/** Boards that nobody has given a job, and the region of all of them. */
+function EspBoards({ config, onChange, readOnly, esp, onOpen }: EditorProps & { esp: EspContext; onOpen: (l: UsbLink, isNew: boolean) => void }) {
+  const gone = config.usbLinks.filter((l) => !pluggedIn(boardOf(esp.tel, l)));
+  const fresh = esp.tel.rc32.filter((b) => b.serial && pluggedIn(b)).map((b) => ({ b, l: config.usbLinks.find((x) => x.serial === b.serial) ?? config.usbLinks.find((x) => x.id === b.linkId) })).filter(({ l }) => !l || jobOf(config, l) === "");
+  return (
+    <>
+      <TextInput label="HaLow region of all boards" description="Two letters, like US. Empty: as each board has it. In the EU there are only five channels of 1 MHz for all radios. Boards whose region changes restart." value={readEsp32(config).halowRegion} maxLength={2}
+        placeholder="none" readOnly={readOnly} maw={420} onChange={(e) => onChange(setEsp32(config, "halowRegion", e.currentTarget.value.trim().toUpperCase() || undefined))} />
+      {fresh.map(({ b, l }) => (
+        <Alert key={b.serial} color="blue" variant="light" title={`${b.name ?? b.serial} is new: what is this board for?`}>
+          <Group gap="xs">
+            {!readOnly && (l || config.usbLinks.length < MAX_USB_LINKS) && (
+              <Button size="xs" onClick={() => onOpen(l ?? suggestUsbLink(config, b.serial!, b.name ?? `RC32 ${b.serial!.slice(-4)}`), !l)}>Choose</Button>
+            )}
+            {!readOnly && gone.filter((x) => x.id !== l?.id).map((x) => (
+              <Button key={x.id} size="xs" variant="default" onClick={() => onChange(replaceBoard(config, x.id, b.serial!))}>Use in place of {linkLabel(x)}</Button>
+            ))}
+            {!l && config.usbLinks.length >= MAX_USB_LINKS && <Text size="sm">{MAX_USB_LINKS} boards are stored, more aren't possible: use it in place of another, or delete one that is gone.</Text>}
+            {!l && config.usbLinks.length < MAX_USB_LINKS && b.error && <Text size="sm">{b.error}</Text>}
+          </Group>
+        </Alert>
+      ))}
+    </>
+  );
+}
+
+/** On an ESP32 device the rest of a link is folded away below its job. */
+function Rest({ fold, children }: { fold: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!fold) return <>{children}</>;
+  return (
+    <>
+      <Anchor component="button" type="button" size="sm" w="fit-content" aria-expanded={open} onClick={() => setOpen((x) => !x)}>Access, networks behind it, addresses</Anchor>
+      <Collapse expanded={open}><Stack gap="sm">{children}</Stack></Collapse>
+    </>
+  );
 }
 
 export function LinkForm({
@@ -44,6 +114,7 @@ export function LinkForm({
   problems: refused = [],
   saving = false,
   boardSubnets = [],
+  esp = null,
 }: {
   config: PhoneConfig;
   initial: UsbLink;
@@ -59,6 +130,7 @@ export function LinkForm({
   saving?: boolean;
   /** The own page: the subnets the board says it serves. */
   boardSubnets?: readonly string[];
+  esp?: EspContext | null;
 }) {
   const modeLabels = router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS;
   const board = ownPage ? "board" : "RC32";
@@ -68,7 +140,11 @@ export function LinkForm({
   const [newSubnet, setNewSubnet] = useState("");
   const [problems, setProblems] = useState<string[]>([]);
   const set = (patch: Partial<UsbLink>) => setL((x) => ({ ...x, ...patch }));
-  const phoneRouter = l.mode === "PHONE_ROUTER";
+  // an ESP32 device 0.3: the board's job, which decides the direction; untouched it changes nothing
+  const v3 = esp?.board.carriers ? esp : null;
+  const [was] = useState(() => (v3 ? formOf(config, initial, v3.tel) : null));
+  const [job, setJobForm] = useState(was);
+  const phoneRouter = job?.job ? job.job === "ap" || job.job === "gateway" || (job.job === "none" && l.mode === "PHONE_ROUTER") : l.mode === "PHONE_ROUTER";
   const groups = config.groups;
   const otherLinks = config.usbLinks.filter((x) => x.id !== initial.id);
   const subnetError = newSubnet.trim() === "" ? null : validateRemoteSubnet(newSubnet.trim());
@@ -84,7 +160,10 @@ export function LinkForm({
       dns2: l.dns2.trim(),
       canReach: [...groups.map((g) => g.id), ...otherLinks.map((x) => x.id)].filter((id) => l.canReach.includes(id)),
     };
-    const candidate: PhoneConfig = {
+    const changed = v3 && job && !jsonEqual(job, was) ? job : null;
+    const formErrors = changed ? formProblems(initial, changed) : [];
+    if (formErrors.length > 0) return setProblems(formErrors);
+    let candidate: PhoneConfig = {
       ...config,
       usbLinks: isNew ? [...config.usbLinks, built] : config.usbLinks.map((x) => (x.id === built.id ? built : x)),
       groups: config.groups.map((g) => {
@@ -94,7 +173,9 @@ export function LinkForm({
         return { ...g, canReach: want ? [...g.canReach, built.id] : g.canReach.filter((x) => x !== built.id) };
       }),
     };
-    const p = linkProblems(candidate, built);
+    if (changed) candidate = setJob(candidate, built.id, changed);
+    const old = new Set(v3 ? allProblems(config, "openwrt", v3.facts) : []);
+    const p = v3 ? allProblems(candidate, "openwrt", v3.facts).filter((x) => !old.has(x)) : linkProblems(candidate, built);
     setProblems(p);
     if (p.length === 0) onSave(candidate);
   };
@@ -102,17 +183,25 @@ export function LinkForm({
   return (
     <Stack gap="sm">
       <Problems problems={[...problems, ...refused].map((x) => (ownPage ? x.replaceAll("RC32", "board") : x))} />
-      <TextInput label={ownPage ? "Name" : "Name (only shown in the app)"} value={l.name} onChange={(e) => set({ name: e.currentTarget.value })} readOnly={readOnly} />
+      <TextInput label={ownPage || v3 ? "Name" : "Name (only shown in the app)"} value={l.name} onChange={(e) => set({ name: e.currentTarget.value })} readOnly={readOnly} />
       <TextInput
         label={ownPage ? "Serial number" : "RC32 serial"}
         description="The board's factory MAC as 12 hex digits (its USB serial number)."
         value={l.serial}
         onChange={(e) => set({ serial: e.currentTarget.value })}
         readOnly={readOnly || !isNew}
-        ff="monospace"
+        styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
       />
       <SwitchRow label="Switched on" description={`Off: SegAP leaves this ${board} alone.`} checked={l.enabled} onChange={(v) => set({ enabled: v })} disabled={readOnly} />
 
+      {v3 && job ? (
+        <>
+          <BoardJobFields config={config} link={l} form={job} onChange={setJobForm} esp={v3} readOnly={readOnly} />
+          <SwitchRow label="Reachable from the tailnet" description="The board's own page and API, at its own address. The route has to be approved once (Tailscale admin console → Machines → this device → Edit route settings)."
+            checked={l.shareBoard === true} onChange={(v) => set({ shareBoard: v })} disabled={readOnly} />
+        </>
+      ) : (
+      <>
       <SectionLabel>Direction</SectionLabel>
       {ownPage ? (
         <Radio.Group value={l.mode} onChange={(v) => set({ mode: v === "PHONE_ROUTER" ? "PHONE_ROUTER" : "RC32_ROUTER" })}>
@@ -147,12 +236,15 @@ export function LinkForm({
         </>
       )}
       {ownPage && !isNew && <Hint>To change it, use "Switch direction" in the list: the board is told first.</Hint>}
+      </>
+      )}
 
+      <Rest fold={!!v3}>
       {(!ownPage || phoneRouter) && (
         <>
           <SectionLabel>Addressing{phoneRouter ? "" : ` (used when the ${noun} is the router)`}</SectionLabel>
           <Group grow align="flex-start">
-            <TextInput label={`${noun.charAt(0).toUpperCase()}${noun.slice(1)}'s address`} value={l.gateway} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
+            <TextInput label={`${noun.charAt(0).toUpperCase()}${noun.slice(1)}'s address`} value={l.gateway} placeholder={v3 ? "chosen by SegAP" : undefined} onChange={(e) => set({ gateway: e.currentTarget.value })} readOnly={readOnly} />
             <NumberInput
               label="Prefix /"
               value={l.prefix}
@@ -169,7 +261,7 @@ export function LinkForm({
               Subnet {networkCidr(l.gateway, l.prefix)} · mask {netmaskText(l.prefix)}
             </Hint>
           )}
-          <TextInput label={ownPage ? "Board's address" : "RC32 address"} value={l.peerIp} onChange={(e) => set({ peerIp: e.currentTarget.value })} readOnly={readOnly} />
+          <TextInput label={ownPage ? "Board's address" : "RC32 address"} value={l.peerIp} placeholder={v3 ? "chosen by SegAP" : undefined} onChange={(e) => set({ peerIp: e.currentTarget.value })} readOnly={readOnly} />
           <Group grow>
             <TextInput label={`DNS 1 for the ${board}`} value={l.dns1} onChange={(e) => set({ dns1: e.currentTarget.value })} readOnly={readOnly} />
             <TextInput label="DNS 2 (optional)" value={l.dns2} onChange={(e) => set({ dns2: e.currentTarget.value })} readOnly={readOnly} />
@@ -183,13 +275,15 @@ export function LinkForm({
           <SectionLabel>Access</SectionLabel>
           <SwitchRow label="Internet access" description={`${ownPage ? "The board and what is behind it use" : "The RC32 side uses"} the ${noun}'s internet connection.`} checked={l.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
           <SwitchRow
-            label={ownPage ? "Reach your tailnet" : "Reach your tailnet (Tailscale app)"}
-            description={`Devices on the ${board} side reach your tailnet (100.x) through the ${noun}.`}
+            label={v3 ? "May reach the tailnet" : ownPage ? "Reach your tailnet" : "Reach your tailnet (Tailscale app)"}
+            description={v3 ? "The board itself and the networks behind it." : `Devices on the ${board} side reach your tailnet (100.x) through the ${noun}.`}
             checked={l.tailscale}
             onChange={(v) => set({ tailscale: v })}
             disabled={readOnly}
           />
         </>
+      ) : v3 ? (
+        <Hint>Internet access, the tailnet and networks behind it: only while SegAP is its router (access point, mesh gateway).</Hint>
       ) : (
         <>
           <SectionLabel>Internet</SectionLabel>
@@ -293,7 +387,7 @@ export function LinkForm({
         </Group>
       )}
 
-      {!ownPage && (
+      {!ownPage && !v3 && (
         <>
           <SectionLabel>The RC32's pages</SectionLabel>
           <SwitchRow
@@ -303,9 +397,10 @@ export function LinkForm({
             onChange={(v) => set({ otherAppsMayReach: v })}
             disabled={readOnly}
           />
-          <Hint>The RC32 login SegAP uses is kept on the {noun}, apart from these settings; set it on the unit's page (admins).</Hint>
         </>
       )}
+      </Rest>
+      {!ownPage && <Hint>The RC32 login SegAP uses is kept on {v3 ? "SegAP" : `the ${noun}`}, apart from these settings; set it on the unit's page (admins).</Hint>}
 
       {!readOnly && (
         <Group justify="flex-end" mt="md">
@@ -357,7 +452,9 @@ function AddLinkModal({ config, ownPage, noun, onClose, onNext }: { config: Phon
   );
 }
 
-export function UsbLinksEditor({ config, onChange, readOnly, router = false, ownPage = false, ...p }: EditorProps) {
+export function UsbLinksEditor(props: EditorProps) {
+  const { config, onChange, readOnly, router = false, ownPage = false, esp = null, ...p } = props;
+  const v3 = esp?.board.carriers ? esp : null;
   const noun = nounOf({ router, ...p });
   const [editing, setEditing] = useState<{ link: UsbLink; isNew: boolean } | null>(null);
   const [adding, setAdding] = useState(false);
@@ -375,7 +472,9 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false, own
     <Stack gap="sm">
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
-          RC32 (HaLowRouter) boards on the {noun}'s USB port.{router ? "" : " Root only;"} Saving applies at once without restarting the hotspot. At most {MAX_USB_LINKS}.
+          {v3
+            ? `HaLow boards (HaLowRouter) on SegAP's USB ports: up to ${MAX_USB_LINKS}, three on a hub and one on the main port. A board whose settings change restarts, about 15 seconds.`
+            : `RC32 (HaLowRouter) boards on the ${noun}'s USB port.${router ? "" : " Root only;"} Saving applies at once without restarting the hotspot. At most ${MAX_USB_LINKS}.`}
         </Text>
         {!readOnly && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setAdding(true)} disabled={config.usbLinks.length >= MAX_USB_LINKS}>
@@ -383,6 +482,7 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false, own
           </Button>
         )}
       </Group>
+      {v3 && <EspBoards {...props} esp={v3} onOpen={(link, isNew) => setEditing({ link, isNew })} />}
       <EditorTable
         ownPage={ownPage}
         data={config.usbLinks}
@@ -407,7 +507,20 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false, own
           },
           { key: "name", header: "Link", render: (l) => <Text size="sm" fw={500}>{linkLabel(l)}</Text>, sort: (l) => l.name },
           { key: "serial", header: "Serial", render: (l) => <Mono>{l.serial}</Mono> },
-          { key: "mode", header: "Direction", render: (l) => (router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS)[l.mode] ?? l.mode },
+          v3 ? {
+            key: "mode",
+            header: "Job",
+            render: (l) => {
+              const job = jobOf(config, l);
+              return (
+                <Stack gap={0}>
+                  <Text size="sm">{jobText(config, l)}</Text>
+                  <Tooltip label={ROUTER_USB_MODE_LABELS[l.mode]} withArrow><Text size="xs" c="dimmed" w="fit-content">{job && job !== "hand" ? JOBS[job].line : ""}</Text></Tooltip>
+                </Stack>
+              );
+            },
+          } : { key: "mode", header: "Direction", render: (l) => (router ? ROUTER_USB_MODE_LABELS : USB_MODE_LABELS)[l.mode] ?? l.mode },
+          ...(v3 ? [{ key: "state", header: "State", render: (l: UsbLink) => <BoardState b={boardOf(v3.tel, l)} esp={v3} canTry={!readOnly} /> }] : []),
           {
             key: "addr",
             header: "Addressing",
@@ -435,6 +548,12 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false, own
           },
         ]}
       />
+      {v3 && !readOnly && config.usbLinks.length > 0 && (
+        <Group gap="xs">
+          <EspAction deviceId={v3.deviceId} online={v3.online} path="/usb/apply" done="SegAP chooses the channels again and sends its boards what they miss. A board restarts when its settings change.">Choose channels again</EspAction>
+          <Hint>SegAP chose the automatic HaLow channels so that they don't disturb each other. Something changed around here?</Hint>
+        </Group>
+      )}
       {adding && (
         <AddLinkModal
           config={config}
@@ -447,7 +566,7 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false, own
           }}
         />
       )}
-      <Drawer opened={editing !== null} onClose={() => setEditing(null)} position="right" size="lg" title={editing ? (editing.isNew ? "New USB link" : linkLabel(editing.link)) : ""}>
+      <Drawer opened={editing !== null} onClose={() => setEditing(null)} position="right" size="lg" title={editing ? (editing.isNew ? (v3 ? `New board: ${linkLabel(editing.link)}` : "New USB link") : linkLabel(editing.link)) : ""}>
         {editing && (
           <LinkForm
             key={editing.link.id + String(editing.isNew)}
@@ -458,6 +577,7 @@ export function UsbLinksEditor({ config, onChange, readOnly, router = false, own
             router={router}
             noun={noun}
             ownPage={ownPage}
+            esp={esp}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);

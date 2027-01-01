@@ -32,6 +32,8 @@ export interface AddressPlanNetwork {
   name: string;
   cidr: string | null;
   enabled: boolean;
+  /** ESP32 devices: its subnets on further radios and ports, which the device picked and reported. */
+  segments?: { on: string; cidr: string }[];
   issues: string[];
 }
 
@@ -44,12 +46,14 @@ export interface AddressPlanDevice {
   /** The device keeps `addressing` (cap) and takes new networks from its block itself. */
   managesItself: boolean;
   networks: AddressPlanNetwork[];
+  /** What is wrong beside its networks: a HaLow board shared with the tailnet has the address of one on another device. */
+  issues?: string[];
 }
 
 export interface AddressPlanView {
   settings: AddressPlanSettings;
   devices: AddressPlanDevice[];
-  /** Networks with a problem (outside their block, overlapping another SegAP network). */
+  /** Networks with a problem (outside their block, overlapping another SegAP network), and shared boards with one. */
   issues: number;
 }
 

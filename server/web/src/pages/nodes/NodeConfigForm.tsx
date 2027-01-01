@@ -3,11 +3,12 @@
  * firmware's own web UI), by section, each field shown only when it applies (the mode, the board), checked as typed
  * (advice: the unit's own validator decides at Check and save). The HaLow channel is picked from the region's channel
  * list (GET /nodes/:id/channels: the unit's own list, else the firmware's table). Keys the schema does not know are
- * kept as they are (Advanced, JSON). Hardware wiring (pins, SPI clocks) shows only with "Wiring".
+ * kept as they are (Advanced, JSON). Hardware wiring (pins, SPI clocks) shows only with "Wiring". What the ESP32
+ * device sets that the unit is plugged into (`owns`) is locked: it would put it back.
  */
 import { Accordion, Badge, Group, NumberInput, PasswordInput, Select, SimpleGrid, Stack, Switch, TagsInput, Text, TextInput } from "@mantine/core";
 import {
-  fieldShown, getPath, HLR_SECTIONS, schemaFor, SECRET_MASK, validateUnitConfig, type HalowChannels, type HlrField, type NodeSummary,
+  fieldShown, getPath, HLR_SECTIONS, ownsPath, schemaFor, SECRET_MASK, validateUnitConfig, type HalowChannels, type HlrField, type NodeSummary,
 } from "@segap/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -142,14 +143,16 @@ export function NodeConfigForm({ node, value, base, onChange, readOnly }: { node
   const [wiring, setWiring] = useState(false);
   const schema = useMemo(() => schemaFor(node.fw, node.board), [node.fw, node.board]);
   const masked = !!node.mgmt?.caps?.mask;
+  const locked = (path: string) => ownsPath(node.owns?.parts ?? [], path);
   const problems = useMemo(() => {
     const m = new Map<string, string>();
     for (const p of validateUnitConfig(value, { fw: node.fw, board: node.board, masked })) {
       const i = p.indexOf(": ");
-      if (i > 0 && !m.has(p.slice(0, i))) m.set(p.slice(0, i), p.slice(i + 2));
+      // what the device sets is its business, and can't be changed here
+      if (i > 0 && !m.has(p.slice(0, i)) && !locked(p.slice(0, i))) m.set(p.slice(0, i), p.slice(i + 2));
     }
     return m;
-  }, [value, node.fw, node.board, masked]);
+  }, [value, node.fw, node.board, node.owns, masked]);
   const shown = schema.fields.filter((f) => getPath(value, f.path) !== undefined && fieldShown(f, value) && (wiring || !f.advanced));
   const sections = HLR_SECTIONS.filter((s) => shown.some((f) => f.section === s.id));
   const known = new Set(schema.fields.map((f) => f.path.split(".")[0]));
@@ -172,16 +175,17 @@ export function NodeConfigForm({ node, value, base, onChange, readOnly }: { node
             <Accordion.Control>
               <Group gap="xs">
                 <Text fw={600} size="sm">{s.label}</Text>
+                {node.owns && shown.some((f) => f.section === s.id && locked(f.path)) && <Badge size="xs" color="gray" variant="light" tt="none">set by {node.owns.deviceName}</Badge>}
                 {shown.some((f) => f.section === s.id && problems.has(f.path)) && <Badge size="xs" color="orange" variant="light">check</Badge>}
               </Group>
             </Accordion.Control>
             <Accordion.Panel>
               <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md" verticalSpacing="sm">
                 {s.id === "halow" && getPath(value, "halow.channel") !== undefined && shown.some((f) => f.path === "halow.channel") && (
-                  <ChannelPicker node={node} value={value} onChange={onChange} readOnly={readOnly} error={problems.get("halow.channel")} />
+                  <ChannelPicker node={node} value={value} onChange={onChange} readOnly={readOnly || locked("halow.channel")} error={problems.get("halow.channel")} />
                 )}
                 {shown.filter((f) => f.section === s.id && f.path !== "halow.channel").map((f) => (
-                  <FieldInput key={f.path} f={f} value={value} base={base} onChange={onChange} readOnly={readOnly} error={problems.get(f.path)} />
+                  <FieldInput key={f.path} f={f} value={value} base={base} onChange={onChange} readOnly={readOnly || locked(f.path)} error={problems.get(f.path)} />
                 ))}
               </SimpleGrid>
             </Accordion.Panel>

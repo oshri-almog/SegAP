@@ -114,12 +114,10 @@ describe("rotation", () => {
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     // the second wave's unit can't be reached for a moment (as when its way runs through a unit that restarts)
     sim.unreachable.add("sta2");
-    // back once the job has noticed (not after a fixed time: a busy PC gets to the second wave later)
-    const back = setInterval(() => {
-      void job(r.json.job.id).then((x) => {
-        if (x.log.some((l) => /not reached yet/.test(l.message))) sim.unreachable.delete("sta2");
-      }, () => {});
-    }, 100);
+    // it is back once the job has met it out of reach, however long the first wave takes
+    const back = setInterval(() => void t.api("GET", `/api/v1/jobs/${r.json.job.id}`).then(({ json }) => {
+      if ((json.job as JobDetail).log.some((l) => /not reached yet/.test(l.message))) sim.unreachable.delete("sta2");
+    }, () => {}), 300);
     let j: JobDetail;
     try {
       j = await settled(r.json.job.id);

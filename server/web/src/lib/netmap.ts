@@ -328,11 +328,11 @@ export function edgeText(e: Pick<TopologyEdge, "kind" | "upRssi" | "apRssi" | "r
 
 /* ---------------------------------------------------------------- the table */
 
-/** The edge into each node (the first one that names it), and the node it comes from. */
+/** The edge into each node (the first one that names it; a second way, `extra`, only without another), and the node it comes from. */
 export function parentEdges(topo: { nodes: readonly TopologyNode[]; edges: readonly TopologyEdge[] }): Map<string, { edge: TopologyEdge; from: TopologyNode | undefined }> {
   const byId = new Map(topo.nodes.map((n) => [n.id, n]));
   const out = new Map<string, { edge: TopologyEdge; from: TopologyNode | undefined }>();
-  for (const e of topo.edges) if (!out.has(e.to)) out.set(e.to, { edge: e, from: byId.get(e.from) });
+  for (const e of [...topo.edges.filter((x) => !x.extra), ...topo.edges.filter((x) => x.extra)]) if (!out.has(e.to)) out.set(e.to, { edge: e, from: byId.get(e.from) });
   return out;
 }
 

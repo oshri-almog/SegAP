@@ -3,7 +3,7 @@
  * change the world; what the demo refuses comes back in the server's error format.
  */
 import {
-  SECRET_MASK, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
+  ESP32_PORTS, SECRET_MASK, esp32Schema, firstCarrier, linkHalowSchema, profileRadioSchema, roleOf, routerTelemetrySchema, uplinkTelemetrySchema, type DeviceSummary, type FirmwareImage, type FirmwarePlan, type JobDetail, type JobSummary, type NetworkJobPlan, type NodeSummary, type NodeTemplate, type Topology,
   type AddressPlanView, type DeviceAclView, type MachinesView, type Policy, type TidyResult, type PolicyApplyResult, type RenumberResult, type PolicyCheckResult, type PolicyRevisionSummary, type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
 import { describe, expect, it } from "vitest";
@@ -15,9 +15,12 @@ import { parentEdges } from "../lib/netmap";
 import { allProblems, readPhoneConfig } from "../lib/phoneConfig";
 import { parseDeviceTelemetry } from "../lib/telemetry";
 import { DemoBackend } from "./backend";
+import { P4_SERIALS } from "./esp32";
 import { createSimulation } from "./simulate";
 import type { LinuxBoardView, LinuxPasswordsResult } from "@segap/shared";
-import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, BOARD_PI, UNIT_BASE, UNIT_DEPOT, UNIT_GATE, UNIT_OLD, UNIT_PATROL, UNIT_PIER } from "./world";
+import {
+  BOARD_PI, DEVICE_P4, PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, UNIT_BASE, UNIT_DEPOT, UNIT_GATE, UNIT_OLD, UNIT_P4_B, UNIT_P4_LINK, UNIT_PATROL, UNIT_PIER,
+} from "./world";
 
 type Json = Record<string, unknown>;
 
@@ -46,23 +49,23 @@ describe("demo backend: reads", () => {
     expect(me.role).toBe("admin");
   });
 
-  it("lists four phones (one offline), a router, a Linux board and nine units (one offline, one without details)", () => {
+  it("lists four phones (one offline), two routers (one an ESP32 device), a Linux board and thirteen units (one offline, one without details)", () => {
     const devices = get(b, "/devices")["devices"] as DeviceSummary[];
-    expect(devices).toHaveLength(6);
+    expect(devices).toHaveLength(7);
     expect(devices.filter((d) => !d.online).map((d) => d.name)).toEqual(["Spare A52"]);
-    expect(devices.filter((d) => d.platform === "openwrt").map((d) => d.name)).toEqual(["Depot router", "Workshop Pi"]);
-    expect((get(b, "/devices?platform=openwrt")["devices"] as DeviceSummary[]).map((d) => d.id)).toEqual([ROUTER_DEPOT, BOARD_PI]);
+    expect(devices.filter((d) => d.platform === "openwrt").map((d) => d.name)).toEqual(["Depot router", "Workshop P4", "Workshop Pi"]);
+    expect((get(b, "/devices?platform=openwrt")["devices"] as DeviceSummary[]).map((d) => d.id)).toEqual([ROUTER_DEPOT, DEVICE_P4, BOARD_PI]);
     expect((get(b, "/devices?platform=android")["devices"] as DeviceSummary[])).toHaveLength(4);
     const nodes = get(b, "/nodes")["nodes"] as NodeSummary[];
-    expect(nodes).toHaveLength(9);
+    expect(nodes).toHaveLength(13);
     expect(nodes.filter((n) => !n.online)).toHaveLength(1);
     expect(nodes.filter((n) => n.details === null).map((n) => n.name)).toEqual(["Old relay"]);
     expect(new Set(nodes.map((n) => n.halowMode))).toEqual(new Set(["ap", "sta", "mesh_gw", "mesh_point"]));
-    expect(nodes.filter((n) => n.usbAttached)).toHaveLength(3);
+    expect(nodes.filter((n) => n.usbAttached)).toHaveLength(7);
     expect(nodes.find((n) => n.id === UNIT_DEPOT)!.via?.deviceName).toBe("Depot router");
     const ov = get(b, "/overview") as { devices: { online: number }; nodes: { online: number }; clients: number; weakLinks: unknown[]; recentEvents: unknown[] };
-    expect(ov.devices.online).toBe(5);
-    expect(ov.nodes.online).toBe(8);
+    expect(ov.devices.online).toBe(6);
+    expect(ov.nodes.online).toBe(12);
     expect(ov.clients).toBeGreaterThan(4);
     expect(ov.weakLinks.length).toBeGreaterThan(0);
     expect(ov.recentEvents.length).toBe(10);
@@ -75,7 +78,7 @@ describe("demo backend: reads", () => {
       if (d.online) expect(tel.engine?.state).toBe("RUNNING");
       expect(tel.clients.length).toBe(d.clientCount);
       for (const l of tel.rc32) {
-        expect(l.status?.fw).toBe("1.8.1");
+        expect(l.status?.fw).toBe(d.board ? "1.11.0" : "1.8.1");
         // the router's board is alone in its HaLow network; the phones' boards have units behind them
         expect(l.clients?.units.length).toBeGreaterThan(d.platform === "openwrt" ? 0 : 1);
         expect(l.clients?.devices.every((x) => x.mac && x.unit)).toBe(true);
@@ -131,6 +134,47 @@ describe("demo backend: reads", () => {
     const geo = get(b, "/geo/map") as { phones: { id: string; platform: string }[] };
     expect(geo.phones.find((p) => p.id === ROUTER_DEPOT)!.platform).toBe("openwrt");
     expect(get(b, `/devices/${ROUTER_DEPOT}/ts`)).toMatchObject({ autoLogin: true, nodeKeys: { canMint: true, tag: "tag:segap-node" }, links: [] });
+  });
+
+  it("has an ESP32 device with four boards: abilities, networks on several radios, ports, logins, masked passwords", () => {
+    const d = get(b, `/devices/${DEVICE_P4}`);
+    const dev = d["device"] as DeviceSummary;
+    expect(dev.board).toEqual({ kind: "esp32", carriers: true, multinet: false, routes: true, bands: ["2g"], chip: "ESP32-C6", gps: true, storage: true, remote: true });
+    expect(dev.loginRequests).toMatchObject([{ serial: P4_SERIALS[2], nodeId: UNIT_P4_B, unit: "RC32 B" }]);
+    expect(dev.location).toMatchObject({ source: "board", from: P4_SERIALS[3] });
+    // what it reports is what the server takes from a device (times of the server's own copy are ISO texts)
+    const tel = d["telemetry"] as { router: unknown; uplinks: unknown[]; rc32: Json[] };
+    const router = routerTelemetrySchema.parse(tel.router);
+    expect(router).toEqual(tel.router);
+    for (const u of tel.uplinks) expect(uplinkTelemetrySchema.parse(u)).toEqual(u);
+    expect(tel.rc32.map((l) => [l["mode"], l["where"], l["login"]])).toEqual([
+      ["RC32_ROUTER", "hub 1", "ok"], ["PHONE_ROUTER", "hub 2", "ok"], ["PHONE_ROUTER", "hub 3", "asked"], ["PHONE_ROUTER", "main", "ok"],
+    ]);
+    // its configuration: the schemas take it, and every segment is a radio of its network, one of them with the network's own addresses
+    const cfg = get(b, `/devices/${DEVICE_P4}/config?secrets=1`)["config"] as Json;
+    expect(esp32Schema.parse(cfg["esp32"])).toEqual(cfg["esp32"]);
+    const clear = readPhoneConfig(cfg);
+    for (const l of clear.usbLinks) expect(linkHalowSchema.parse(l.halow)).toEqual(l.halow);
+    for (const p of clear.profiles) for (const r of Object.values(p.radios ?? {})) expect(profileRadioSchema.parse(r)).toEqual(r);
+    expect("radios" in cfg).toBe(false);
+    for (const g of clear.groups) {
+      const mine = router.segments!.filter((x) => x.group === g.id);
+      expect(mine.map((x) => x.on).sort()).toEqual([...g.on!].sort());
+      expect(mine.filter((x) => x.first).map((x) => [x.on, x.gateway])).toEqual([[firstCarrier(cfg, g.on!), g.gateway]]);
+    }
+    expect(router.ports!.map((p) => [p.name, p.role])).toEqual(ESP32_PORTS.map((p) => [p, roleOf(cfg, p)]));
+    // masked like the networks' passwords, and a save of the masked text keeps them
+    const masked = get(b, `/devices/${DEVICE_P4}/config`);
+    expect(JSON.stringify(masked)).not.toMatch(/demo-(secret|1122)/);
+    const put = b.handle("PUT", `/api/v1/devices/${DEVICE_P4}/config`, { config: { ...(masked["config"] as Json), blockedMacs: ["0E:5E:A1:00:00:99"] }, baseRev: masked["rev"] });
+    expect(put.status).toBe(200);
+    expect(get(b, `/devices/${DEVICE_P4}/config?secrets=1`)["config"]).toEqual({ ...cfg, blockedMacs: ["0E:5E:A1:00:00:99"] });
+    // the board that is also in the depot's HaLow network has a second edge; what the device sets on it is locked
+    const topo = get(b, "/topology") as unknown as Topology;
+    expect(topo.edges.filter((e) => e.to === `node:${UNIT_P4_LINK}`).map((e) => [e.from, e.kind, e.role ?? null, !!e.extra])).toEqual([
+      [`phone:${DEVICE_P4}`, "usb", "wan", false], [`node:${UNIT_DEPOT}`, "halow", null, true],
+    ]);
+    expect((get(b, `/nodes/${UNIT_P4_LINK}`)["node"] as NodeSummary).owns).toEqual({ deviceId: DEVICE_P4, deviceName: "Workshop P4", parts: ["usb", "halow"] });
   });
 
   it("gives phone configurations the editors read, masked unless asked", () => {
@@ -212,8 +256,8 @@ describe("demo backend: reads", () => {
       expect(ids.has(e.from), e.from).toBe(true);
       expect(ids.has(e.to), e.to).toBe(true);
     }
-    expect(topo.nodes.filter((n) => n.kind === "unit")).toHaveLength(9);
-    expect(topo.nodes.filter((n) => n.kind === "phone")).toHaveLength(6);
+    expect(topo.nodes.filter((n) => n.kind === "unit")).toHaveLength(13);
+    expect(topo.nodes.filter((n) => n.kind === "phone")).toHaveLength(7);
     expect(topo.nodes.find((n) => n.refId === ROUTER_DEPOT)!.phone!.platform).toBe("openwrt");
     expect(topo.nodes.filter((n) => n.kind === "device").length).toBeGreaterThan(10);
     expect(new Set(topo.edges.map((e) => e.kind))).toEqual(new Set(["uplink", "wifi", "usb", "halow", "mesh", "eth"]));
@@ -261,10 +305,10 @@ describe("demo backend: reads", () => {
     expect(get(b, "/settings")["telemetry"]).toEqual({ intervalS: 60, watchIntervalS: 5, location: true });
     expect(get(b, "/tailscale/status")["state"]).toBe("Running");
     const ts = get(b, "/tailscale/devices") as { devices: { authorized: boolean | null; isSelf: boolean; phone: unknown }[] };
-    expect(ts.devices).toHaveLength(18);
+    expect(ts.devices).toHaveLength(19);
     expect(ts.devices.filter((d) => d.isSelf)).toHaveLength(1);
     expect(ts.devices.filter((d) => d.authorized === false)).toHaveLength(1);
-    expect(ts.devices.filter((d) => d.phone).length).toBe(6);
+    expect(ts.devices.filter((d) => d.phone).length).toBe(7);
     expect((get(b, "/tailscale/credentials")["api"] as { kind: string }).kind).toBe("oauth");
     // SegAP's machines: the router's own node to rename, its Cameras node named right, a stale node, an old one of the demo account
     const machines = get(b, "/tailscale/segap-machines") as unknown as MachinesView;
@@ -307,7 +351,8 @@ describe("demo backend: reads", () => {
     expect(plan.settings).toEqual({ enabled: true, pool: "10.192.0.0/12", blockPrefix: 21 });
     expect(plan.devices.map((d) => [d.name, d.block, d.managesItself])).toEqual([
       ["Car head unit", "10.192.0.0/21", true], ["Depot router", "10.192.8.0/21", true], ["Field S10", "10.192.16.0/21", true],
-      ["Spare A52", "10.192.24.0/21", false], ["Van Tab S8", "10.192.32.0/21", true], ["Workshop Pi", "10.192.40.0/21", true],
+      ["Spare A52", "10.192.24.0/21", false], ["Van Tab S8", "10.192.32.0/21", true], ["Workshop P4", "10.192.40.0/21", false],
+      ["Workshop Pi", "10.192.48.0/21", true],
     ]);
     expect(plan.issues).toBe(1);
     expect(plan.devices.find((d) => d.deviceId === PHONE_SPARE)!.networks[0]!.issues).toEqual(["Spare on Spare A52 (192.168.50.0/24) is outside the device's block 10.192.24.0/21"]);
@@ -548,7 +593,8 @@ describe("demo access policy", () => {
     const r = post(b, "/policy/apply", { rev: 3, tailnet: true }).body as PolicyApplyResult;
     const result = Object.fromEntries(r.devices.map((d) => [d.deviceId, d.result]));
     // the spare phone can't enforce its share, which didn't change since it was last given: unchanged
-    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "unchanged", [ROUTER_DEPOT]: "unchanged", [BOARD_PI]: "unchanged" });
+    expect(result).toEqual({ [PHONE_FIELD]: "pushed", [PHONE_VAN]: "unchanged", [PHONE_CAR]: "unchanged", [PHONE_SPARE]: "unchanged", [ROUTER_DEPOT]: "unchanged",
+      [DEVICE_P4]: "unchanged", [BOARD_PI]: "unchanged" });
     expect(r.tailnet).toEqual({ result: "written", message: null });
     expect(b.tailnet.policyFile).toMatch(/SegAP access policy rev 3 /);
     expect(b.tailnet.policyFile).toMatch(/"dst":\["tag:infra"\],"ip":\["tcp:22"\]\}, \/\/ Crew reaches the depot Pi/);
@@ -649,9 +695,9 @@ describe("demo simulation", () => {
     const before = (get(b, "/nodes")["nodes"] as NodeSummary[]).find((n) => n.id === UNIT_PATROL)!;
     const t = Date.now();
     const msgs = sim.tick(t + 240_000);
-    expect(msgs.filter((m) => m.type === "node")).toHaveLength(8);
-    expect(msgs.filter((m) => m.type === "device")).toHaveLength(5);
-    expect(msgs.filter((m) => m.type === "telemetry")).toHaveLength(5);
+    expect(msgs.filter((m) => m.type === "node")).toHaveLength(12);
+    expect(msgs.filter((m) => m.type === "device")).toHaveLength(6);
+    expect(msgs.filter((m) => m.type === "telemetry")).toHaveLength(6);
     const after = (get(b, "/nodes")["nodes"] as NodeSummary[]).find((n) => n.id === UNIT_PATROL)!;
     expect(after.position).not.toEqual(before.position);
     for (let i = 0; i < 60; i++) sim.tick(t + 243_000 + i * 3000);
