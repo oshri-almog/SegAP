@@ -242,12 +242,13 @@ describe("a config set", () => {
     await waitFor(async () => (await state())["status"] === "in-sync", "the set on the device");
     const groups = sim.config["groups"] as J[];
     expect(groups.map((g) => [g.name, g.on])).toEqual([["Home", ["radio0", "wifi:u2", "halow:u2"]], ["Yard cams", ["halow:u4"]], ["Crew", []], ["Guests", []]]);
+    expect((await state())["message"]).toBe('Crew is on no radio or port: choose one under "Radios and ports"');
     // chosen there: no drift
     const crew = groups.find((g) => g.name === "Crew")!.id;
     sim.changeHere((c) => { c["groups"].find((g: J) => g.id === crew).on = ["wifi:u4"]; });
     await waitFor(async () => (await config()).config.groups.find((g: J) => g.id === crew).on.length === 1, "the change");
     await setRound(t.ctx);
-    expect((await state())["status"]).toBe("in-sync");
+    expect(await state()).toMatchObject({ status: "in-sync", message: null });
   });
 
   it("waits while somebody tries settings on the setup page", async () => {

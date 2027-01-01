@@ -7,7 +7,7 @@
  * services/setunits.ts.
  */
 import {
-  CAP_AUTO24, CAP_CARRIERS, CAP_ESP32, CAP_MULTINET, CAP_RADIO_5G, CAP_TS_ROUTES, carriersIn, EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
+  CAP_AUTO24, CAP_CARRIERS, CAP_ESP32, CAP_MULTINET, CAP_RADIO_5G, CAP_TS_ROUTES, carriersIn, esp32Warnings, isFleetId, EMPTY_CONFIG_SET_DOC, EMPTY_MANAGED, applySet, leafPaths, leaveSet, machineSuffix, maskSetDoc, normalizeSetDoc,
   readSetDoc, scheduleEffect, segapIpv4, setDocProblems, SET_SECRET_PATHS, windowOpenAt,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetDocInput, type ConfigSetMode, type ConfigSetPlatform, type ConfigSetRevision,
   type ConfigSetRevisionDetail, type ConfigSetStatusCounts, type ConfigSetSummary, type ConfigSetSyncResult, type ConfigSetVia,
@@ -688,8 +688,22 @@ async function unitStatesOf(ctx: Ctx, setId: string): Promise<SetUnitState[]> {
   }
 }
 
+/** By device: the set's networks an ESP32 device has on no radio or port, for its owner to choose one. */
+async function nowhereNotes(db: Queryable, members: Pick<MemberRow, "id" | "caps">[]): Promise<Map<string, string>> {
+  const ids = members.filter((m) => m.caps.includes(CAP_CARRIERS)).map((m) => m.id);
+  if (!ids.length) return new Map();
+  const rows = await many<{ device_id: string; groups: Json[] | null; links: Json[] | null }>(db,
+    `SELECT DISTINCT ON (device_id) device_id, config->'groups' AS groups, config->'usbLinks' AS links
+       FROM device_configs WHERE device_id = ANY($1::uuid[]) ORDER BY device_id, id DESC`, [ids]);
+  return new Map(rows.flatMap((r) => {
+    const notes = esp32Warnings({ groups: (r.groups ?? []).filter((g) => isFleetId(g["id"])), usbLinks: r.links ?? [] });
+    return notes.length ? [[r.device_id, notes.join("; ")] as const] : [];
+  }));
+}
+
 interface Fleet {
   def: string | null;
+  notes: Map<string, string>;
   members: MemberRow[];
   states: Map<string, StateRow>;
   sites: { id: string; name: string; config_set_id: string | null }[];
@@ -700,7 +714,7 @@ async function fleet(ctx: Ctx): Promise<Fleet> {
     defaultSetId(ctx.db), memberRows(ctx.db), many<StateRow>(ctx.db, "SELECT * FROM device_set_state"),
     many<{ id: string; name: string; config_set_id: string | null }>(ctx.db, "SELECT id, name, config_set_id FROM sites ORDER BY lower(name)"),
   ]);
-  return { def, members, states: new Map(states.map((s) => [s.device_id, s])), sites };
+  return { def, members, states: new Map(states.map((s) => [s.device_id, s])), sites, notes: await nowhereNotes(ctx.db, members) };
 }
 
 function deviceStates(fl: Fleet, setId: string, doc?: ConfigSetDoc): SetDeviceState[] {
@@ -709,7 +723,7 @@ function deviceStates(fl: Fleet, setId: string, doc?: ConfigSetDoc): SetDeviceSt
     if (f.setId !== setId) return [];
     const st = fl.states.get(m.id);
     const s = statusOf(st, setId);
-    const message = s.message ?? (s.status === "in-sync" && doc && oneNetwork(m, doc) ? ONE_NETWORK_NOTE : null);
+    const message = s.message ?? (s.status !== "in-sync" ? null : doc && oneNetwork(m, doc) ? ONE_NETWORK_NOTE : fl.notes.get(m.id) ?? null);
     return [{
       deviceId: m.id, name: m.name, platform: m.platform, online: m.online, via: f.via, siteName: m.site_name, status: s.status, message,
       problems: st?.set_id === setId ? st.problems ?? [] : [], appliedRev: st?.set_id === setId ? st.applied_rev : null,
@@ -925,7 +939,8 @@ export async function deviceSetState(ctx: Ctx, deviceId: string): Promise<Device
   const set = f.setId ? await setRow(ctx.db, f.setId) : null;
   const mine = !!set && st?.set_id === set.id;
   const s = set ? statusOf(st ?? undefined, set.id) : { status: (st && st.status === "pending" ? "pending" : "none") as SetSyncStatus, message: st?.message ?? null };
-  const message = s.message ?? (set && s.status === "in-sync" && oneNetwork(d, clearDoc(ctx.ring, set.doc)) ? ONE_NETWORK_NOTE : null);
+  const message = s.message ?? (!set || s.status !== "in-sync" ? null : oneNetwork(d, clearDoc(ctx.ring, set.doc)) ? ONE_NETWORK_NOTE
+    : (await nowhereNotes(ctx.db, [d])).get(deviceId) ?? null);
   return {
     deviceId, mode: d.config_set_mode, set: set ? { id: set.id, name: set.name, rev: set.rev } : null, via: f.via,
     status: s.status, message, problems: mine ? st!.problems ?? [] : [], managed: mine ? managedOf(st) : EMPTY_MANAGED,
