@@ -11,7 +11,7 @@ struct blob {
     uint8_t *data;
     size_t size, received;
     ag_sha256_t sum;
-    bool complete, dropped;
+    bool complete, dropped, used, shown;     // used: in an upload; shown: by blob_next_used()
     int users;
     int64_t last_ms;            // the last piece or use; -1 = just now
 };
@@ -175,7 +175,22 @@ blob_t *blob_take(const char *id, segap_why_t *why) {
     else if (!b->complete) {
         segap_fail(why, ESP_ERR_INVALID_ARG, "bodyBlob: the image isn't complete (%u of %u bytes)", (unsigned)b->received, (unsigned)b->size);
         b = NULL;
-    } else b->users++;
+    } else {
+        b->users++;
+        b->used = true;
+    }
+    pthread_mutex_unlock(&lock);
+    return b;
+}
+
+blob_t *blob_next_used(void) {
+    blob_t *b = NULL;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < BLOBS && !b; i++) if (held[i] && held[i]->used && !held[i]->shown) b = held[i];
+    if (b) {
+        b->shown = true;
+        b->users++;
+    }
     pthread_mutex_unlock(&lock);
     return b;
 }

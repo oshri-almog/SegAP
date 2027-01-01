@@ -4,6 +4,7 @@
 //   /tmp/test_agent connect PORT   one session over the TCP connection that test/agent/schemas.mjs opens to PORT
 #include <arpa/inet.h>
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -16,6 +17,7 @@
 #include "arms.h"
 #include "blob.h"
 #include "boards.h"
+#include "card.h"
 #include "enroll.h"
 #include "get.h"
 #include "http.h"
@@ -50,7 +52,7 @@ static segap_uplink_t up[SEGAP_UPLINKS];
 static size_t up_n;
 static segap_client_t cl[SEGAP_CLIENTS];
 static size_t cl_n;
-static const segap_board_t the_board = { .id = "firebeetle2-p4", .model = "DFRobot FireBeetle 2 ESP32-P4" };
+static const segap_board_t the_board = { .id = "firebeetle2-p4", .model = "DFRobot FireBeetle 2 ESP32-P4", .usb_main = true, .sd = { .clk = 43 } };
 const segap_board_t *segap_board(void) { return &the_board; }
 static segap_usb_board_t bd[SEGAP_USB_BOARDS];
 static size_t bd_n;
@@ -257,7 +259,6 @@ esp_err_t segap_net_hotspot_set(bool on, uint32_t ms, segap_why_t *why) {
 }
 size_t segap_net_clients(segap_client_t *out, size_t max) { assert(cl_n <= max); memcpy(out, cl, cl_n * sizeof *cl); return cl_n; }
 size_t segap_net_uplinks(segap_uplink_t *out, size_t max) { assert(up_n <= max); memcpy(out, up, up_n * sizeof *up); return up_n; }
-segap_radio_state_t segap_net_radio(char version[20], segap_why_t *why) { (void)version; (void)why; return SEGAP_RADIO_UP; }
 esp_err_t segap_net_ping(const char *t, const char *u, int count, int ms, segap_ping_t *out, segap_why_t *why) {
     (void)t; (void)u; (void)ms;
     *out = (segap_ping_t){ count, count - 1, 1.2345f, 2.5f, 30.0f };
@@ -273,6 +274,8 @@ bool segap_usb_way(esp_ip4_addr_t ip, segap_usb_board_t *out, esp_netif_t **n) {
     for (size_t i = 0; i < bd_n; i++) if (bd[i].state == SEGAP_BOARD_READY && !((ip.addr ^ bd[i].ip.addr) & inet_addr("255.255.255.0"))) { *out = bd[i]; *n = &netif; return true; }
     return false;
 }
+esp_err_t esp_netif_get_netif_impl_name(esp_netif_t *n, char *name) { assert(n == &netif); strcpy(name, "us0"); return ESP_OK; }
+#include "fake_03.h"
 // The board's console: what it answers, line by line; what it was asked.
 static atomic_bool held;
 static struct { const char *begins; esp_err_t e; const char *answer; } con[8];
@@ -1587,6 +1590,28 @@ static void test_pair(void) {
     strcpy(bd[0].mode, "lan");
     assert(!boards_switched(now += 200000));
 
+    // the configuration's settings went to the board: told once it is back with them, not when it refused them
+    for (int failed = 0; failed < 2; failed++) {
+        strcpy(bd[0].owns[0], "usb");
+        strcpy(bd[0].owns[1], "wifi");
+        bd[0].pending = true;
+        bd[0].state = SEGAP_BOARD_BUSY;
+        assert(!boards_switched(now += 1000));
+        bd[0].state = SEGAP_BOARD_STARTING;
+        assert(!boards_switched(now += 20000));
+        bd[0].state = SEGAP_BOARD_READY;
+        assert(!boards_switched(now += 1000));
+        bd[0].pending = false;
+        strcpy(bd[0].failed, failed ? "Channel 99 is not allowed" : "");
+        d = boards_switched(now += 1000);
+        assert((d == NULL) == failed && !boards_switched(now += 1000));
+        t = cJSON_PrintUnformatted(d);
+        assert(failed || has(t, "\"via\":\"api\",\"keys\":[\"usb\",\"wifi\"],\"reboot\":true}"));
+        free(t);
+        cJSON_Delete(d);
+    }
+    bd[0].failed[0] = bd[0].owns[0][0] = 0;
+
     // a new password that was set at this board: told once, when the board is back
     strcpy(bd[0].link_id, "u1");
     bd[0].passwords = 2;
@@ -1949,10 +1974,355 @@ static void test_remote(void) {
     memset(&crash, 0, sizeof crash);
 }
 
+// The rig of the design: two networks on four radios, three boards, a module, a card
+static void rig(void) {
+    plan_now = (segap_plan_t){ .n_net = 2, .n_seg = 3, .net = { { .id = "g1" }, { .id = "g2" } }, .gps = { .share = true } };
+    plan_now.seg[0] = (segap_plan_seg_t){ .name = "radio0", .net = 0, .first = true };
+    plan_now.seg[1] = (segap_plan_seg_t){ .name = "wifi:u2", .net = 0 };
+    plan_now.seg[2] = (segap_plan_seg_t){ .name = "halow:u2", .net = 1, .first = true };
+#define IP(t) { .addr = inet_addr(t) }
+    sg_n = 3;
+    sg[0] = (segap_segment_t){ .on = "radio0", .net_id = "g1", .ssid = "SegAP", .up = true, .channel = 1, .ip = IP("10.192.8.1"), .mask = IP("255.255.255.0"), .clients = 2 };
+    sg[1] = (segap_segment_t){ .on = "wifi:u2", .net_id = "g1", .ssid = "SegAP", .up = true, .channel = 3, .ip = IP("10.192.15.193"), .mask = IP("255.255.255.192"), .clients = 1 };
+    sg[2] = (segap_segment_t){ .on = "halow:u2", .net_id = "g2", .ssid = "SegAP Cameras-HaLow", .ip = IP("10.192.9.1"), .mask = IP("255.255.255.0"), .problem = "RC32 A didn't come back as an access point" };
+    pt_n = 2;
+    pt[0] = (segap_port_t){ .name = "eth", .model = "W5500", .present = true, .up = true, .role = SEGAP_ROLE_WAN, .mbit = 100, .mac = { 0x0e, 0x5e, 0xa1, 0, 1, 0x10 } };
+    pt[1] = (segap_port_t){ .name = "usbeth", .role = SEGAP_ROLE_LAN };
+    port_state = SEGAP_USBPORT_BOARDS;
+    card = (segap_store_state_t){ .state = SEGAP_CARD_READY, .name = "SD32G", .total_mb = 29810, .free_mb = 28904 };
+    plan_now.storage.enabled = plan_now.storage.reports = true;
+    up_n = 2;
+    up[0] = (segap_uplink_t){ .name = "usb:u1", .label = "XIAO", .device = "us0", .state = SEGAP_UP_ACTIVE, .up = true, .internet = 1, .current = true, .metric = 10, .rtt_ms = 31, .since_s = 3600 };
+    up[1] = (segap_uplink_t){ .name = "wifi", .label = "Wi-Fi", .state = SEGAP_UP_STANDBY, .up = true, .internet = 1, .pinned = true, .metric = 20 };
+    cl_n = 1;
+    cl[0] = (segap_client_t){ .mac = { 0x0e, 0x5e, 0xa1, 0, 0, 0x10 }, .ip = IP("10.192.8.100"), .on = "radio0", .net_id = "g1", .rssi = -52 };
+    bd_n = 1;
+    bd[0] = (segap_usb_board_t){ .serial = "0E5EA100DD60", .link_id = "u1", .state = SEGAP_BOARD_READY, .up = true, .where = "hub 2", .login = SEGAP_LOGIN_ASKED, .pending = true,
+        .failed = "HaLow power 30 dBm: the board allows at most 24 dBm in US", .factory_login = true, .owns = { "usb", "halow" } };
+    bd_status = "{\"sys\":{\"hostname\":\"rc32\"},\"gps\":{\"fix\":true,\"lat\":32.1234567,\"lon\":34.7654321,\"alt_m\":12,\"host\":{\"lat\":32.5,\"lon\":34.5,\"age_s\":3}}}";
+    bd_clients = "{\"self\":\"rc32\",\"units\":[{\"name\":\"a\",\"lat\":32.123456,\"lon\":34.765432,\"fix_s\":4},{\"name\":\"b\",\"lat\":-33.9,\"lon\":18.4,\"fix_s\":4},{\"name\":\"c\"}]}";
+    ts = (segap_ts_status_t){ .state = SEGAP_TS_UP, .ip = IP("100.64.0.9"), .n_routes = 2, .routes = { "10.192.8.0/21", "10.48.1.2/32" } };
+    place = (segap_location_t){ .lat = 32.1234567, .lon = 34.7654321, .alt_m = 12.34f, .has_alt = true, .speed_kmh = 3.5f, .acc_m = 2.5f, .hdop = 0.9f, .sats = 11, .live = true, .age_ms = 1500,
+        .time_ms = NOW - 1500, .source = "board", .serial = "0E5EA1000003" };
+    has_place = true;
+    gps_text = "{\"state\":\"no-fix\",\"sats\":3,\"error\":\"\"}";
+}
+static void no_rig(void) {
+    sg_n = pt_n = up_n = cl_n = bd_n = 0;
+    has_place = false;
+    gps_text = "{\"state\":\"off\"}";
+    bd_status = bd_clients = NULL;
+    card = (segap_store_state_t){ 0 };
+    port_state = SEGAP_USBPORT_CONSOLE;
+    ts = (segap_ts_status_t){ 0 };
+    plan_now = (segap_plan_t){ .gps = { .share = true } };
+}
+
+static void tel_has(const char *part, bool want) {
+    char *t = tel_message(1, false);
+    if (has(t, part) != want) { printf("%s\n  %s %s\n", t, want ? "lacks" : "has", part); abort(); }
+    free(t);
+}
+
+static void test_reports(void) {
+    default_config();
+    rig();
+    tel_has("\"segments\":[{\"group\":\"g1\",\"on\":\"radio0\",\"cidr\":\"10.192.8.0/24\",\"gateway\":\"10.192.8.1\",\"ssid\":\"SegAP\",\"channel\":1,\"up\":true,\"first\":true,\"clients\":2,\"problem\":null},"
+        "{\"group\":\"g1\",\"on\":\"wifi:u2\",\"cidr\":\"10.192.15.192/26\",\"gateway\":\"10.192.15.193\",", true);
+    tel_has("\"channel\":null,\"up\":false,\"first\":true,\"clients\":0,\"problem\":\"RC32 A didn't", true);
+    tel_has("\"radios\":[{\"name\":\"radio0\",\"id\":\"radio0\",\"band\":\"2g\",\"channel\":6,\"sharedWithUplink\":true,\"up\":true,\"bands\":[\"2g\"],\"chip\":\"ESP32-C6\",\"fw\":\"2.13.1\",\"nets\":1},"
+        "{\"name\":\"wifi:u2\",\"id\":\"wifi:u2\",\"band\":\"2g\",\"channel\":3,\"sharedWithUplink\":false,\"up\":true}]", true);
+    tel_has("\"ports\":[{\"name\":\"eth\",\"model\":\"W5500\",\"present\":true,\"up\":true,\"role\":\"wan\",\"mbit\":100,\"mac\":\"0E:5E:A1:00:01:10\",\"error\":null},"
+        "{\"name\":\"usbeth\",\"model\":null,\"present\":false,\"up\":false,\"role\":\"lan\",\"mbit\":null,\"error\":null},{\"name\":\"usbport\",\"present\":true,\"role\":\"off\",\"use\":\"boards\",\"error\":null}]", true);
+    tel_has("\"storage\":{\"path\":\"/sd\",\"freeMB\":28904,\"totalMB\":29810,\"state\":\"READY\",\"error\":null}", true);
+    tel_has("\"name\":\"usb.u1\",\"link\":\"u1\",\"label\":\"XIAO\",\"state\":\"ACTIVE\",\"current\":true,\"pinned\":false,\"rttMs\":31,\"sinceS\":3600", true);
+    tel_has("\"name\":\"wifi\",\"label\":\"Wi-Fi\",\"state\":\"STANDBY\",\"current\":false,\"pinned\":true,\"rttMs\":null", true);
+    tel_has("usb:u1", false);
+    tel_has("\"groupId\":\"g1\",\"on\":\"radio0\"", true);
+    tel_has("\"where\":\"hub 2\",\"owns\":[\"usb\",\"halow\"],\"login\":\"asked\",\"pending\":true,\"failed\":\"HaLow power 30 dBm", true);
+    tel_has("\"factoryLogin\":true", true);
+    tel_has("\"routes\":[{\"cidr\":\"10.192.8.0/21\"},{\"cidr\":\"10.48.1.2/32\"}]", true);
+    tel_has("\"gps\":{\"state\":\"no-fix\",\"sats\":3}", true);
+    // the main port: kept as a console by a computer; a network port; broken
+    port_state = SEGAP_USBPORT_HELD;
+    tel_has("\"use\":\"console\",\"error\":\"A computer is plugged", true);
+    pt[2] = (segap_port_t){ .name = "usbport", .present = true, .role = SEGAP_ROLE_LAN, .problem = "There is a router on this cable" };
+    pt_n = 3;
+    port_state = SEGAP_USBPORT_RUNNING;
+    tel_has("\"role\":\"lan\",\"mbit\":null,\"mac\":\"00:00:00:00:00:00\",\"use\":\"network\",\"error\":\"There is a router", true);
+    port_state = SEGAP_USBPORT_ERROR;
+    plan_now.usbport.use = SEGAP_PORT_BOARDS;
+    tel_has("\"use\":\"boards\"", true);
+    eth_state = SEGAP_ETH_NONE;
+    tel_has("\"error\":\"No module answers", true);
+    eth_state = SEGAP_ETH_RUNNING;
+    radio_now.band5 = sg[0].band5 = true;
+    tel_has("\"band\":\"5g\",\"channel\":6,\"sharedWithUplink\":true,\"up\":true,\"bands\":[\"2g\",\"5g\"]", true);
+    radio_now.band5 = false;
+    safe_mode = SEGAP_SAFE_2;
+    tel_has("\"safeMode\":2", true);
+    safe_mode = SEGAP_SAFE_NO;
+    no_rig();
+    tel_has("\"segments\":[],\"ports\":[{\"name\":\"usbport\",\"present\":true,\"role\":\"off\",\"use\":\"console\",\"error\":null}],\"gps\":{\"state\":\"off\"}", true);
+    tel_has("\"storage\":null", true);
+}
+
+static void test_places(void) {
+    default_config();
+    rig();
+    const char *exact = "\"lat\":32.1234567,\"lon\":34.7654321,\"alt_m\":12,\"host\":{\"lat\":32.5,";
+    tel_has("\"location\":{\"lat\":32.1234567,\"lon\":34.7654321,\"source\":\"board\",\"time\":1798499998500,\"from\":\"0E5EA1000003\",\"accM\":2.5,\"altM\":12.3,\"speedKmh\":3.5,\"hdop\":0.9,\"sats\":11}", true);
+    tel_has(exact, true);
+    place.time_ms = 0;                          // the receiver has no date: the time comes from its age, never none
+    tel_has("\"source\":\"board\",\"time\":1798499998500", true);
+    strcpy(place.source, "gps");
+    place.serial[0] = 0;
+    tel_has("\"gps\":{\"state\":\"no-fix\",\"sats\":11,\"hdop\":0.9,\"fixAgeS\":1}", true);
+    // rounded: this device's by segap_gps, the boards' and their neighbours' here
+    plan_now.gps.precision_m = 1000;
+    char *t = tel_message(1, false);
+    cJSON *o = cJSON_Parse(t), *b = cJSON_GetArrayItem(cJSON_GetObjectItem(o, "rc32"), 0), *g = cJSON_GetObjectItem(cJSON_GetObjectItem(b, "status"), "gps"),
+        *u = cJSON_GetObjectItem(cJSON_GetObjectItem(b, "clients"), "units");
+    cJSON *four[] = { g, cJSON_GetObjectItem(g, "host"), cJSON_GetArrayItem(u, 0), cJSON_GetArrayItem(u, 1) };
+    const double was[][2] = { { 32.1234567, 34.7654321 }, { 32.5, 34.5 }, { 32.123456, 34.765432 }, { -33.9, 18.4 } };
+    for (int i = 0; i < 4; i++) {
+        double la = cJSON_GetObjectItem(four[i], "lat")->valuedouble, lo = cJSON_GetObjectItem(four[i], "lon")->valuedouble;
+        double north = fabs(la - was[i][0]) * 111320, east = fabs(lo - was[i][1]) * 111320 * cos(la * 3.14159265 / 180), k = la / (1000 / 111320.0);
+        assert(north <= 501 && east <= 501 && north + east > 1 && fabs(k - round(k)) < 1e-3);       // on the grid, and not where it was
+    }
+    assert(cJSON_GetObjectItem(four[0], "lat")->valuedouble == cJSON_GetObjectItem(four[2], "lat")->valuedouble);        // two reports of one place don't narrow it down
+    cJSON_Delete(o);
+    free(t);
+    plan_now.gps.precision_m = 0;
+    // switched off on the device, no plan at all, or the server doesn't want it: none leaves
+    for (int i = 0; i < 3; i++) {
+        plan_now.gps.share = i != 0;
+        no_plan = i == 1;
+        tel_live_places(i != 2);
+        has_place = i == 2;                     // share is segap_location_public()'s business
+        tel_has("\"gps\":{\"fix\":true,\"alt_m\":12,\"host\":{\"age_s\":3}}", true);
+        tel_has("{\"name\":\"a\",\"fix_s\":4},{\"name\":\"b\",\"fix_s\":4}", true);
+        tel_has("\"location\":{\"lat\":32.1,\"lon\":34.8,\"source\":\"fixed\"}", true);      // a setting: always
+        tel_has("32.12345", false);
+    }
+    tel_live_places(false);
+    place = (segap_location_t){ .lat = 1, .lon = 2, .source = "fixed" };
+    has_place = true;
+    tel_has("\"location\":{\"lat\":1,\"lon\":2,\"source\":\"fixed\"}", true);
+    cJSON_DeleteItemFromObject(cfg, "location");
+    strcpy(place.source, "gps");
+    tel_has("\"location\":null", true);
+    tel_live_places(true);
+    place.lat = 91;
+    tel_has("\"location\":null", true);
+    no_rig();
+    default_config();
+}
+
+static void test_ops_03(void) {
+    default_config();
+    rig();
+    expect("uplink.use", "{\"name\":\"usb.u1\"}", "\"ok\":true,\"data\":{}");
+    assert(!strcmp(used, "usb:u1"));
+    expect("uplink.use", "{\"name\":\"auto\"}", "\"ok\":true");
+    assert(!strcmp(used, "(auto)"));
+    next_error = ESP_ERR_INVALID_STATE;
+    strcpy(next_why, "Wi-Fi isn't connected");
+    expect("uplink.use", "{\"name\":\"wifi\"}", "\"code\":\"busy\",\"message\":\"Wi-Fi isn't connected\"");
+    expect("uplink.use", "{\"name\":\"a name that is far too long\"}", "\"code\":\"invalid\"");
+    expect("uplink.fault", "{\"name\":\"usb:u1\",\"fault\":\"internet\",\"seconds\":60}", "\"ok\":true");
+    assert(!strcmp(faulty, "usb:u1 3 60"));
+    expect("uplink.fault", "{\"name\":\"wifi\",\"fault\":\"none\",\"seconds\":0}", "\"ok\":true");
+    expect("uplink.fault", "{\"name\":\"wifi\",\"fault\":\"fire\",\"seconds\":5}", "fault must be none, link, gateway or internet");
+    expect("uplink.fault", "{\"name\":\"wifi\",\"fault\":\"link\",\"seconds\":3601}", "\"code\":\"invalid\"");
+    expect("port.look", "{}", "{\"state\":\"RUNNING\",\"model\":\"W5500\",\"error\":null}");
+    eth_state = SEGAP_ETH_OFF;
+    expect("port.look", "{}", "{\"state\":\"OFF\",\"model\":null,\"error\":\"Ethernet isn't in use");
+    eth_state = SEGAP_ETH_RUNNING;
+    eth_looks = 0;
+    expect("radio.survey", "{\"band\":\"5g\"}", "{\"channels\":[{\"channel\":36,\"networks\":0,\"strongest\":null,\"best\":false},{\"channel\":40,\"networks\":1,\"strongest\":-60,");
+    expect("radio.survey", "{\"band\":\"6g\"}", "band must be 2g or 5g");
+    next_error = ESP_ERR_NOT_SUPPORTED;
+    strcpy(next_why, "The own radio (ESP32-C6) has 2.4 GHz only");
+    expect("radio.survey", "{\"band\":\"5g\"}", "\"code\":\"unavailable\",\"message\":\"The own radio");
+    expect("gps.look", "{}", "\"data\":{\"state\":\"no-fix\",\"sats\":3}");
+    assert(gps_looks == 1);
+    expect("usb.apply", "{}", "\"ok\":true");
+    assert(!strcmp(tried_again, "all"));
+    expect("usb.apply", "{\"serial\":\"0e:5e:a1:00:dd:60\"}", "\"ok\":true");
+    assert(!strcmp(tried_again, "0E5EA100DD60"));
+    expect("usb.apply", "{\"serial\":\"0E5EA1000009\"}", "\"code\":\"unavailable\",\"message\":\"The board 0E5EA1000009 isn't plugged in\"");
+    expect("usb.apply", "{\"serial\":7}", "\"code\":\"invalid\"");
+    expect("rc32.login.none", "{\"serial\":\"0E5EA100DD60\",\"code\":\"click\",\"message\":\"An admin has been asked\"}", "\"ok\":true");
+    assert(!strcmp(none_told, "0E5EA100DD60 click An admin has been asked"));
+    expect("rc32.login.none", "{\"serial\":\"0E5EA100DD60\"}", "code is missing");
+
+    // somebody tries out settings on the page
+    trial = 200;
+    next_error = ESP_ERR_INVALID_STATE;
+    expect("config.put", "{\"config\":{\"a\":1},\"baseRev\":\"rev0\"}", "\"code\":\"busy\",\"message\":\"New settings are being tried out on the device's own page: try again in 200 s\"");
+    trial = 0;
+
+    // the card
+    char path[60], args[200];
+    static uint8_t big[250000];
+    for (size_t i = 0; i < sizeof big; i++) big[i] = i * 31 + i / 777;
+    for (int i = 0; i < 17; i++) { snprintf(path, sizeof path, "logs/%d.log", i); assert(segap_store_put(path, big, i * 1000, NULL) == ESP_OK); }
+    assert(segap_store_put("logs/big.log", big, sizeof big, NULL) == ESP_OK);
+    expect("storage.list", "{\"dir\":\"logs\",\"max\":5}", "{\"files\":[{\"name\":\"0.log\",\"size\":0,\"time\":1798500000}");
+    for (int from = 0, more = 1; more; ) {      // by pages, each at most as long as the card likes
+        op_result_t r;
+        snprintf(args, sizeof args, "{\"dir\":\"logs\",\"from\":%d}", from);
+        char *t = run_op("storage.list", args, &r);
+        cJSON *m = cJSON_Parse(t), *d = cJSON_GetObjectItem(m, "data");
+        from += cJSON_GetArraySize(cJSON_GetObjectItem(d, "files"));
+        more = cJSON_IsTrue(cJSON_GetObjectItem(d, "more"));
+        assert(more == (from < 18));
+        cJSON_Delete(m);
+        free(t);
+    }
+    expect("storage.list", "{\"dir\":\"none\"}", "{\"files\":[],\"more\":false}");
+    static uint8_t back[sizeof big];
+    for (size_t at = 0; at < sizeof big; ) {
+        op_result_t r;
+        snprintf(args, sizeof args, "{\"path\":\"logs/big.log\",\"offset\":%zu,\"length\":100000}", at);
+        char *t = run_op("storage.read", args, &r);
+        cJSON *m = cJSON_Parse(t), *d = cJSON_GetObjectItem(m, "data");
+        assert(number(d, "size") == (int)sizeof big);
+        long n = ag_b64_size(ag_json_str(d, "data"));
+        assert(n > 0 && at + n <= sizeof big);
+        ag_b64_decode(ag_json_str(d, "data"), back + at);
+        at += n;
+        cJSON_Delete(m);
+        free(t);
+    }
+    assert(!memcmp(big, back, sizeof big));
+    expect("storage.read", "{\"path\":\"logs/0.log\"}", "{\"size\":0,\"data\":\"\"}");
+    expect("storage.read", "{\"path\":\"logs/3.log\",\"offset\":5000}", "{\"size\":3000,\"data\":\"\"}");        // it became shorter
+    expect("storage.read", "{\"path\":\"logs/3.log\",\"offset\":0,\"length\":3000}", "{\"size\":3000,");
+    expect("storage.read", "{\"path\":\"logs/x.log\"}", "\"code\":\"unavailable\",\"message\":\"There is no file");
+    expect("storage.read", "{\"path\":\"logs/3.log\",\"length\":196609}", "\"code\":\"invalid\"");
+    expect("storage.delete", "{\"path\":\"logs/3.log\"}", "\"ok\":true,\"data\":{}");
+    expect("storage.delete", "{\"path\":\"logs/3.log\"}", "\"code\":\"unavailable\"");
+    expect("storage.format", "{}", "confirm must be");
+    assert(!formats);
+    expect("storage.format", "{\"confirm\":\"format\"}", "\"ok\":true");
+    expect("storage.eject", "{}", "\"ok\":true");
+    expect("storage.mount", "{}", "\"ok\":true");
+    assert(formats == 1 && ejects == 1 && mounts == 1);
+    card.state = SEGAP_CARD_NONE;
+    expect("storage.list", "{\"dir\":\"logs\"}", "\"code\":\"unavailable\",\"message\":\"There is no card\"");
+    for (int i = 0; i < 400; i++) { free(file[i].data); file[i].data = NULL; }
+    no_rig();
+}
+
+static char *a_report(int i, size_t pad) {
+    char *t = malloc(pad + 100);
+    int k = sprintf(t, "{\"t\":\"tel\",\"seq\":%d,\"time\":%lld,\"pad\":\"", i, (long long)NOW + i * TELBUF_WINDOW_MS);
+    memset(t + k, 'p', pad);
+    strcpy(t + k + pad, "\"}");
+    return t;
+}
+
+static void test_card(void) {
+    enum { N = 40 };
+    char tag[CARD_TAG];
+    int64_t w[CARD_WINDOWS], first = NOW / TELBUF_WINDOW_MS;
+    int n = 0;
+    card_tag("5b1c-0f60-1234", tag);
+    assert(!strcmp(tag, "5b1c0f60"));
+    rig();
+    for (int i = 0; i < N; i++) { char *t = a_report(i, 9000); card_write(tag, first + i, t); free(t); }
+    assert(files_in("reports") == N);
+    // what somebody else left there: not sent, and gone
+    put_text("reports/5-5b1c0f60.json", "{\"t\":\"tel\",\"time\":1}]},{");
+    put_text("reports/6-5b1c0f60.json", "{\"t\":\"hello\",\"time\":1}");
+    put_text("reports/7-5b1c0f60.json", "");
+    put_text("reports/8-otherone.json", "{\"t\":\"tel\",\"time\":1}");
+    put_text("reports/notes.txt", "hello");
+    int got = 0, messages = 0;
+    bool seen[N] = { 0 };
+    char *t;
+    while ((t = card_batch(tag, w, &n))) {
+        cJSON *o = cJSON_Parse(t), *items = cJSON_GetObjectItem(o, "items");
+        assert(o && strlen(t) <= TELBUF_BATCH + 4 && n == cJSON_GetArraySize(items) && n >= 1 && n <= CARD_WINDOWS);
+        for (int i = 0; i < n; i++) {
+            int k = number(cJSON_GetArrayItem(items, i), "seq");
+            assert(w[i] == first + k && !seen[k]);
+            seen[k] = true;
+        }
+        got += n;
+        messages++;
+        assert(card_sent(tag, w, n));
+        cJSON_Delete(o);
+        free(t);
+    }
+    assert(got == N && messages >= 3 && !files_in("reports"));
+    assert(card_sent(tag, w, 1));               // one that was never written
+    // one file of 14 days before goes for each new one
+    t = a_report(0, 10);
+    card_write(tag, first, t);
+    card_write(tag, first + 14 * 288, t);
+    assert(files_in("reports") == 1);
+    // a card that can't be written any more: the agent learns that it must stop
+    card_readonly = true;
+    card_write(tag, first + 1, t);
+    free(t);
+    assert(has(last_log, "can't be kept on the SD card") && (t = card_batch(tag, w, &n)) && !card_sent(tag, w, n));
+    free(t);
+    card_readonly = false;
+    card_forget();
+    assert(!files_in("reports"));
+    // switched off, or no card
+    plan_now.storage.reports = false;
+    assert(!card_keeps_reports());
+    plan_now.storage.reports = true;
+    card.state = SEGAP_CARD_EJECTED;
+    assert(!card_keeps_reports() && !card_batch(tag, w, &n));
+    card.state = SEGAP_CARD_READY;
+
+    // images: only used ones, each once, at most 8
+    card_puts = 0;
+    for (int i = 0; i < 11; i++) {
+        char sum[65], path[90];
+        segap_why_t why;
+        srand(100 + i);
+        uint8_t *im = make_image(20000, sum);
+        assert(expect_put(im, "x1", 20000, sum, 0, 20000, ESP_OK, 20000));
+        card_images();
+        assert(card_puts == i);
+        for (int k = 0; k < 2; k++) {
+            blob_t *b = blob_take("x1", &why);
+            blob_release(b);
+            card_images();
+        }
+        snprintf(path, sizeof path, "images/%s.bin", sum);
+        int at = file_at(path);
+        assert(card_puts == i + 1 && at >= 0 && file[at].n == 20000 && !memcmp(file[at].data, im, 20000) && files_in("images") == (i < 8 ? i + 1 : 8));
+        free(im);
+        assert(dropped("x1"));
+    }
+    srand(1);
+    for (int i = 0; i < 400; i++) { free(file[i].data); file[i].data = NULL; }
+    no_rig();
+}
+
 static void test_caps(void) {
     char *yes = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_REMOTE), *no_room = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_REMOTE), *off = proto_hello(&ident, "m", "r", NOW, 3);
     assert(has(yes, "\"diag.console\"") && has(yes, "\"segapd.install\"") && has(no_room, "\"diag.console\"") && !has(no_room, "\"segapd.install\"") && !has(off, "\"diag.console\"") && !has(off, "\"segapd.install\""));
     assert(has(off, "\"diag.coredump\"") && has(off, "\"segapd.trial\""));
+    static const char *const now[] = { "net.carriers", "uplink.use", "rc32.login.ask", "usb.apply", "gps" }, *const maybe[] = { "radio.5g", "radio.multinet", "ts.routes", "storage" };
+    char *full = proto_hello(&ident, "m", "r", NOW, 0xFF), word[30];
+    for (int i = 0; i < 5; i++) { snprintf(word, sizeof word, "\"%s\"", now[i]); assert(has(off, word)); }
+    for (int i = 0; i < 4; i++) { snprintf(word, sizeof word, "\"%s\"", maybe[i]); assert(!has(off, word) && has(full, word)); }
+    free(full);
+    welcome_t w;
+    cJSON *m = cJSON_Parse("{\"t\":\"welcome\",\"name\":\"x\"}");
+    assert(proto_welcome(m, &w) && w.live_places && !w.answers_logins);
+    cJSON_Delete(m);
+    m = cJSON_Parse("{\"t\":\"welcome\",\"telemetry\":{\"location\":false},\"server\":{\"version\":\"1\",\"features\":[5,\"segments\",\"login.ask\"]}}");
+    assert(proto_welcome(m, &w) && !w.live_places && w.answers_logins);
+    cJSON_Delete(m);
     free(yes); free(no_room); free(off);
     char *all = proto_hello(&ident, "m", "r", NOW, PROTO_CAN_HOLD_IMAGES | PROTO_CAN_UPGRADE), *few = proto_hello(&ident, "m", "r", NOW, 0);
     static const char *const always[] = { "\"node.sign\"", "\"node.tunnel\"", "\"node.confirm\"", "\"usb.pair\"", "\"addressing\"" }, *const sometimes[] = { "\"node.blob\"", "\"segapd.upgrade\"" };
@@ -2022,6 +2392,32 @@ static void print_messages(void) {
     rich_state();
     hotspot_now = (segap_hotspot_t){ .state = SEGAP_AP_RUNNING, .ssid = "Caf\xe9", .group_id = "g1", .profile_id = "p1", .channel = 6, .shared = true };
     print("tel.rich", tel_message(3000000000u, false));
+    rig();
+    plan_now.gps.precision_m = 100;
+    print("hello", proto_hello(&ident, "DFRobot FireBeetle 2 ESP32-P4", "9f2c", NOW, 0xFF));
+    print("tel.v03", tel_message(50, false));
+    print_op("res.look", "port.look", "{}");
+    print_op("res.survey", "radio.survey", "{\"band\":\"2g\"}");
+    print_op("res.gps", "gps.look", "{}");
+    print_op("res", "uplink.use", "{\"name\":\"usb.u1\"}");
+    print_op("res", "rc32.login.none", "{\"serial\":\"0E5EA100DD60\",\"code\":\"click\",\"message\":\"An admin has been asked\"}");
+    put_text("logs/a.log", "hello");
+    put_text("logs/b.log", "you");
+    cJSON *wanted = cJSON_CreateObject();       // as agent.c makes it
+    cJSON_AddStringToObject(wanted, "serial", "0E5EA100DD60");
+    cJSON_AddNullToObject(wanted, "linkId");
+    cJSON_AddStringToObject(wanted, "tried", "default");
+    print("evt.login", proto_event("rc32.login.wanted", NOW, wanted));
+    print_op("res.files", "storage.list", "{\"dir\":\"logs\",\"max\":1}");
+    print_op("res.file", "storage.read", "{\"path\":\"logs/a.log\"}");
+    for (int c = SEGAP_CARD_OFF; c <= SEGAP_CARD_EJECTED; c++) { card.state = c; print("tel", tel_message(51 + c, false)); }
+    for (int c = SEGAP_LOGIN_OK; c <= SEGAP_LOGIN_LOCKED; c++) { bd[0].login = c; print("tel", tel_message(60 + c, false)); }
+    for (int c = SEGAP_UP_DOWN; c <= SEGAP_UP_REFUSED; c++) { up[0].state = c; print("tel", tel_message(70 + c, false)); }
+    for (int c = 0; c < 400; c++) { free(file[c].data); file[c].data = NULL; }
+    no_rig();
+    cJSON_Delete(warnings);
+    cJSON_Delete(project);
+    rich_state();
     bd_status = "[1,2]";                        // what isn't an object must not cost the whole report
     bd_clients = "\"x\"";
     strcpy(bd[0].error, "wrong RC32 password");
@@ -2242,6 +2638,10 @@ int main(int argc, char **argv) {
         test_ops();
         test_caps();
         test_remote();
+        test_reports();
+        test_places();
+        test_ops_03();
+        test_card();
         test_session();
         test_noise();
         puts("test_agent ok");

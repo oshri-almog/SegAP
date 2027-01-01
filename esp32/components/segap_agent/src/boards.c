@@ -345,7 +345,7 @@ static cJSON *new_password(const segap_usb_board_t *b, size_t n) {
 }
 
 cJSON *boards_switched(int64_t now_ms) {
-    static struct { char serial[13], mode[8]; int64_t until; } change[SEGAP_USB_BOARDS];     // mode: the one before
+    static struct { char serial[13], mode[8]; bool pending; int64_t until; } change[SEGAP_USB_BOARDS];   // mode: the one before
     segap_usb_board_t *b;
     size_t n = all_boards(&b);
     cJSON *o = new_password(b, n);
@@ -358,12 +358,24 @@ cJSON *boards_switched(int64_t now_ms) {
                 if (at == SEGAP_USB_BOARDS) at = empty;
                 strcpy(change[at].serial, b[i].serial);
                 strcpy(change[at].mode, b[i].mode);
+                change[at].pending = false;
                 known = true;
             }
             if (known) change[at].until = now_ms + SETTLE_MS;
+            if (known && b[i].pending) change[at].pending = true;
             continue;
         }
         if (!known) continue;
+        if (change[at].pending) {       // the configuration went to the board: all it owns may be new, unless the board took it back
+            if (b[i].state != SEGAP_BOARD_READY || b[i].pending) continue;
+            change[at].until = 0;
+            if (b[i].failed[0] || !b[i].owns[0][0]) continue;
+            o = change_of(&b[i], b[i].owns[0]);
+            cJSON_ReplaceItemInObjectCaseSensitive(o, "via", cJSON_CreateString("api"));
+            cJSON *keys = cJSON_GetObjectItemCaseSensitive(o, "keys");
+            for (size_t k = 1; k < sizeof b->owns / sizeof *b->owns && b[i].owns[k][0]; k++) cJSON_AddItemToArray(keys, cJSON_CreateString(b[i].owns[k]));
+            continue;
+        }
         // Back again it says the old mode until it was asked, but one whose network was off has it only after a change
         bool told = b[i].mode[0] && strcmp(b[i].mode, change[at].mode);
         if (!told && !(b[i].state == SEGAP_BOARD_READY && !strcmp(change[at].mode, "off"))) continue;
