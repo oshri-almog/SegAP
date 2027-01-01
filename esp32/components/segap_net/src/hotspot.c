@@ -1,6 +1,7 @@
 // The hotspot: one network on the radio's access point, and its devices. Addresses and DHCP are in lan.c. In sg_net.
 #include <stdio.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_random.h"
@@ -39,7 +40,7 @@ static bool fixed_new;                  // other fixed addresses: devices with t
 
 // Shown to others: under net_lock
 static segap_hotspot_t shown;
-static segap_client_t clients[SEGAP_CLIENTS];
+static EXT_RAM_BSS_ATTR segap_client_t clients[SEGAP_CLIENTS];
 static int64_t since[SEGAP_CLIENTS];
 static int n_clients;
 
@@ -266,7 +267,7 @@ static void clients_step(int64_t now) {
     static wifi_sta_list_t list;
     memset(&list, 0, sizeof list);
     if (!net_rpc("hotspot's devices", esp_wifi_ap_get_sta_list(&list))) return;
-    static segap_client_t next[SEGAP_CLIENTS];
+    static EXT_RAM_BSS_ATTR segap_client_t next[SEGAP_CLIENTS];
     static int64_t next_since[SEGAP_CLIENTS];
     memset(next, 0, sizeof next);
     int n = 0;

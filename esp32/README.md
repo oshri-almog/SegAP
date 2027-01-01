@@ -121,7 +121,8 @@ console, or on the setup page.
 - **From a distance:** the console's commands `status`, `log`, `tasks`, `mem`, `net`, `usb`, `crash show` and some for the HaLow boards also run on the
   setup page and for the server's administrators; those that interrupt the device (`restart`, `safe`, `fw back`, `crash panic`, `uplink fault`) after
   a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **This board**; console `remote off`)
-  takes the console, the dump and the installing of images away from the server. In 0.2.1 it is on from the first start.
+  takes the console, the dump and the installing of images away from the server. 0.2.1 switched it on at its first
+  start; on a device that never ran 0.2.1 it is off.
 
 ## In a project of your own
 
@@ -195,6 +196,8 @@ On a PC, in Linux or WSL, with gcc and ESP-IDF's sources (`IDF=<path>`), after `
 bash test/run.sh            # all of them, a few minutes
 bash test/run.sh net web    # some
 ```
+
+Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it compares our view of its private structure and walks its own code.
 
 `apps/hwtest` prints what a new board has. `apps/dev_*` start everything and print one component's state; `dev_core` checks itself.
 

@@ -23,6 +23,8 @@ CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 # lwIP's buffers and connections in PSRAM: under load they would take the internal memory that USB and the radio need. Both
 # copy each frame, so nothing there has to be reachable by DMA.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# What is marked EXT_RAM_BSS_ATTR, and lwIP's own variables: about 40 KB of internal memory
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 # An expired certificate is refused (off by default). Every TLS connection waits for the clock first.

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "nvs.h"
 #include "boards_int.h"
@@ -56,7 +57,7 @@ board_t *board_by_serial(const char *text) {
 
 // Copies are large: each task has its own place for them.
 const board_t *board_copy(const board_t *b) {
-    static board_t own[BOARDS];
+    static EXT_RAM_BSS_ATTR board_t own[BOARDS];
     board_t *c = &own[b - boards];
     take();
     *c = *b;
@@ -64,7 +65,7 @@ const board_t *board_copy(const board_t *b) {
     return c;
 }
 static const board_t *look(int i) {         // only sg_board
-    static board_t c;
+    static EXT_RAM_BSS_ATTR board_t c;
     take();
     c = boards[i];
     give();

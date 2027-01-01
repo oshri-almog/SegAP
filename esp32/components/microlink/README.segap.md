@@ -22,6 +22,7 @@ Each one is marked with `SegAP:` in the source.
 | 5 | `src/ml_coord.c` `do_register` | the buffers that held the login key are wiped before they are freed | the key must not stay in memory |
 | 6 | `src/ml_filter.c` `flow_match_locked` | the age of a flow is compared signed | `now` is read before the lock: a flow refreshed a moment later looked 49 days old, and a UDP answer was dropped |
 | 7 | `CMakeLists.txt` | `-fmacro-prefix-map` for the WireGuard sources | the image named the folder it was built in |
+| 8 | `src/ml_nat66.c` | its table lies in PSRAM | 11 KB of internal memory for an IPv6 exit node, which SegAP doesn't offer |
 
 ## Known, not patched
 
