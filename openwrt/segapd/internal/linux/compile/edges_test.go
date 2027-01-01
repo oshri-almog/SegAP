@@ -147,7 +147,7 @@ func TestNoNodesNoInternet(t *testing.T) {
 		o.NoNodes = true
 		p, cut := plan(c, si, o), 0
 		for _, g := range p.Groups {
-			fw, was := chainOf(t, p, "fw_sg_"+g.ID), chainOf(t, before, "fw_sg_"+g.ID)
+			fw, was := chainOf(t, p, "fw_"+render.ZoneName(g.ID)), chainOf(t, before, "fw_"+render.ZoneName(g.ID))
 			if c.Group(g.ID).UsesExitNode() {
 				cut++
 				was = "\t\tip daddr != @home4 goto no\n" + was
