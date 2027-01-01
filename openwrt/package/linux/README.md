@@ -27,9 +27,16 @@ edition; each also runs on any computer with Docker. A release:
 
 1. In `master`: the version in `../VERSION` (the routers' packages have the same), the notes in `RELEASE-NOTES.md`, and in `linux.yml` the newest images: the
    package contains the library of the Go version that builds it.
-2. `git tag linux-v<version>` on a commit of `master`, and push the tag.
+2. `git tag linux-v<version>` on a commit of `master`, and push the tag. Not earlier: the page is built with files of `server/web` and `server/shared`,
+   the package tests need the old commit that `../../test/linux/package/packages.sh` names (merge, don't squash), and the command in the manual
+   fetches `install.sh` from `master`.
 3. The workflow makes a **draft** of a pre-release with the package, `install.sh` and `SHA256SUMS`. Nobody else sees it, and neither do `install.sh` and the
    upgrade, until the repository's owner publishes it. An existing release or draft of that tag is never changed.
+4. Publish it as a pre-release, never as "latest": that one is the phone app's. `install.sh` and the upgrade take pre-releases, too. The
+   wiki's pages go first: the notes link to them.
+
+All of SegAP's releases are in one list. Each program takes only tags with its own beginning: `linux-v`, `openwrt-v`, `esp32-v`; the phone app's are `v<number>`.
+Routers up to 0.9.4-1 read only the newest 30 entries of that list.
 
 ## Licences
 
@@ -59,7 +66,7 @@ texts that the parts only name.
 | Path | What |
 |---|---|
 | `/usr/sbin/segapd` | The program |
-| `segap.service` | segapd. Its stop takes SegAP's networks down; after a crash they stay |
+| `segap.service` | segapd, as root in this version. Its stop takes SegAP's networks down; after a crash they stay |
 | `segap-root.service` | The part that stays root when segapd will run as `segapduser` |
 | `segap-teardown.service` | Switches SegAP off when segapd failed five times in two minutes |
 | `segap-hostapd@<band>.service`, `segap-dnsmasq@<dhcp or dns>.service` | Started and stopped by segapd only |

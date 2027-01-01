@@ -18,7 +18,8 @@ drive; lite) that the installer picks from the router's flash, storage and archi
 **On a Raspberry Pi or another 64-bit board with Debian 13** the same program runs with a page of its own instead of LuCI:
 [Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi),
 [Managing a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Managing-a-Raspberry-Pi), and for building it
-[package/linux](package/linux/README.md). Its releases have tags `linux-v*`.
+[package/linux](package/linux/README.md). Its releases have tags `linux-v*`. It is a first test version;
+[what isn't tested yet](https://github.com/oshri-almog/SegAP/wiki/Raspberry-Pi-troubleshooting#what-is-not-tested-yet).
 
 ## In this folder
 

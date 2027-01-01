@@ -16,7 +16,8 @@ serves itself.
 | **(U1)**... | Unproven until it runs; the list is §14 |
 
 The program itself ran on a real Pi (Zero 2 W) for the first time on 30 December 2026: §17.8 says what that proved, with the numbers, and what is
-still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi.
+still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi. That was version 0.9.3-1: 0.9.4-1, with the corrections made since, has
+run only on a PC and in the virtual machine (1 January 2027).
 
 ## 1. The decisions that shape the rest
 
@@ -992,7 +993,8 @@ answer is then empty and is asked again.
 
 **Users.** segapd will run as `segapduser` with a small root helper, and the management server as `segapmanaguser`, each with its own password
 (the owner's request, 2026-12-28; `PI-USERS-DESIGN.md`, branch `rpi-users`). First everything is made to work as root on the test boards, then the
-unit's user is switched; the first public package waits for that. So the web page has no password of its own, and the list of allowed
+unit's user is switched; the first public package waits for that (state: in version 0.9.4-1
+segapd still runs as root). So the web page has no password of its own, and the list of allowed
 methods with the masking of passwords is one package, `linux/gate`, for the web page and the USB console.
 
 **One package:** `segap_<version>_arm64.deb`, with segapd and the GUI inside. An `amd64` package is built for the test machine

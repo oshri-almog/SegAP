@@ -51,6 +51,7 @@ await type("The password again", PASSWORD);
 await shot("setup", 640);
 await page.setViewport({ ...WIDE, width: 900 });
 await click("Set the password");
+await find("Next");
 await rest(1500);
 await shot("first-country", 420);
 await click("Next");
