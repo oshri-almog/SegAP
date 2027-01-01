@@ -234,6 +234,15 @@ esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
 esp_err_t nvs_get_blob(nvs_handle_t h, const char *k, void *o, size_t *n) { (void)h; (void)k; if (!saved_n) return ESP_ERR_NOT_FOUND; memcpy(o, saved, *n = saved_n); return ESP_OK; }
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *k, const void *i, size_t n) { (void)h; (void)k; memcpy(saved, i, saved_n = n); return ESP_OK; }
 
+static bool newer, no_usb;                  // a newer firmware wrote the configuration
+static segap_safe_t safe_mode;
+bool segap_cfg_newer(void) { return newer; }
+segap_safe_t segap_safe_mode(void) { return safe_mode; }
+bool segap_safe_allows(const char *part) { assert(!strcmp(part, "usb")); return !no_usb; }
+static uint32_t alive_at, silent_most;
+int segap_watch_add(const char *task, uint32_t limit_s) { assert(!strcmp(task, "sg_board") && limit_s == 180); alive_at = now_ms; return 3; }
+void segap_alive(int n) { assert(n == 3); if (now_ms - alive_at > silent_most) silent_most = now_ms - alive_at; alive_at = now_ms; }
+
 cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { (void)rev; return cJSON_Duplicate(cfg, true); }
 static void cfg_changed(void) { segap_event_info_t e = { .id = SEGAP_EVENT_CONFIG, .flags = SEGAP_CFG_USB }; listener(&e, NULL); }
 esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_cfg_result_t *res) {
@@ -282,7 +291,8 @@ static void fresh(void) {
     strcpy(rc.mode, "lan");
     strcpy(rc.pass, "admin");
     login_text[0] = 0;
-    trial = clash = false;
+    trial = clash = newer = false;
+    safe_mode = SEGAP_SAFE_NO;
     memset(boards[0].serial, 0, sizeof boards[0].serial);       // as after a start of this board
     forget(&boards[0]);
     saved_n = 0;
@@ -428,8 +438,63 @@ static void test_passwords(void) {
     assert(!look().error[0] && !rc.wrong && rc.wrong_most == 4);
 }
 
+// A configuration that a newer firmware wrote: what it says about this board isn't "repaired"
+static void test_newer(void) {
+    fresh();                                    // the board doesn't answer: board and document stay as they are
+    newer = rc.mute = true;
+    set_link("PHONE_ROUTER", false);
+    run(3600000);
+    assert(!rc.sets && !strcmp(rc.mode, "lan") && !strcmp(link_mode(), "PHONE_ROUTER"));
+    fresh();                                    // it takes the settings and never shows up: no way back into the document
+    newer = rc.deaf = true;
+    set_link("PHONE_ROUTER", false);
+    run(600000);
+    assert(rc.sets == 1 && !strcmp(rc.mode, "wan") && !strcmp(link_mode(), "PHONE_ROUTER"));
+    restart(1);
+    run(600000);
+    assert(rc.sets == 1 && !strcmp(link_mode(), "PHONE_ROUTER"));
+    fresh();                                    // set up by the newer one, with an address we wouldn't choose: not touched
+    newer = true;
+    strcpy(rc.mode, "wan"); rc.ip = net_ip(0x0A300105).addr; rc.gw = net_ip(0x0A300101).addr;
+    set_link("PHONE_ROUTER", false);
+    run(600000);
+    assert(!rc.sets && !strcmp(link_mode(), "PHONE_ROUTER"));
+    fresh();                                    // a board without a link gets none
+    newer = true;
+    saved_n = 0; linked_n = 0;
+    cJSON_Delete(cJSON_DetachItemFromArray(cJSON_GetObjectItem(cfg, "usbLinks"), 0));
+    cfg_changed();
+    run(900000);
+    assert(!cJSON_GetArraySize(cJSON_GetObjectItem(cfg, "usbLinks")));
+    fresh();                                    // several sources: the first one whose board is there
+    newer = true;
+    cJSON_InsertItemInArray(cJSON_GetObjectItem(cfg, "usbLinks"), 0, cJSON_Parse("{\"id\":\"u8\",\"name\":\"Away\",\"serial\":\"0E5EA1000008\",\"mode\":\"RC32_ROUTER\",\"enabled\":true,\"internetSource\":true}"));
+    cfg_changed();
+    run(20000);
+    assert(uplink.up && look().state == SEGAP_BOARD_READY);
+}
+
+static void test_safe_mode(void) {
+    fresh();                                    // its network works, its settings stay
+    safe_mode = SEGAP_SAFE_1;
+    run(20000);
+    assert(uplink.up);
+    set_link("PHONE_ROUTER", false);
+    run(600000);
+    assert(!rc.sets && !strcmp(rc.mode, "lan") && !strcmp(link_mode(), "PHONE_ROUTER"));
+    safe_mode = SEGAP_SAFE_NO;                  // and count after it
+    run(60000);
+    assert(rc.sets == 1 && !strcmp(rc.mode, "wan") && look().state == SEGAP_BOARD_READY);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    no_usb = true;                              // safe mode, and the way to the server isn't USB
+    assert(segap_usb_start() == ESP_OK && !listener && !task);
+    for (int i = 0; i < BOARDS; i++) { free(boards[i].talk); free(boards[i].ring); }
+    free(lock);
+    lock = NULL;
+    no_usb = false;
     rc.nif = -1;
     cfg = cJSON_Parse("{\"usbLinks\":[]}");
     assert(segap_usb_start() == ESP_OK && listener);
@@ -438,6 +503,10 @@ int main(void) {
     test_silent_console();
     test_clash();
     test_passwords();
+    test_newer();
+    test_safe_mode();
+    printf("longest silence of the task: %u s\n", (unsigned)(silent_most / 1000));
+    assert(silent_most < 120000);               // it is restarted after 180
     puts("usb_boards: all scenarios passed");
     return 0;
 }
