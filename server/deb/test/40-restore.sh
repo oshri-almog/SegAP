@@ -47,7 +47,7 @@ no_ "another restore waits for the decision" segap-mgmt restore "$F" --yes; sed 
 yes_ "back" segap-mgmt restore --back --yes
 is "  all is as before" "$(until_ 60 healthy; sites) $(databases)" "4 postgres segap"
 segap-mgmt restore "$F" --yes >/tmp/cut 2>&1 &
-until_ 120 grep -q "Loading" /tmp/cut; sleep 2
+end=$((SECONDS + 120)); until pgrep -f 'pg_restore --no-owner' >/dev/null || [ $SECONDS -ge $end ]; do :; done # it takes only a second or two
 pkill -9 -f 'sbin/segap-mgmt restore'; pkill -9 pg_restore; sleep 1
 is "cut off while it loads: the server doesn't notice" "$(sites)" 4
 yes_ "  and the next one works" segap-mgmt restore "$F" --yes
