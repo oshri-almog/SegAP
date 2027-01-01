@@ -117,6 +117,23 @@ static void test_details(void) {
     board_want(&a, &st, config, &w);
     t = cJSON_PrintUnformatted(w.set); assert(!strcmp(t, "{\"usb\":{\"mode\":\"lan\"}}")); free(t); cJSON_Delete(w.set);
 
+    // a board that was an access point: the address from then doesn't stay on its HaLow side; one that somebody typed in does
+    cJSON *old = cJSON_Duplicate(config, true), *ifs = cJSON_GetObjectItem(cJSON_GetObjectItem(old, "wan"), "ifs");
+    cJSON_DeleteItemFromObject(ifs, "usb"); cJSON_DeleteItemFromObject(ifs, "halow");
+    cJSON_AddItemToObject(ifs, "usb", cJSON_Parse("{\"dhcp\":false,\"ip\":\"10.48.1.2\",\"gw\":\"10.48.1.1\"}"));
+    cJSON_AddItemToObject(ifs, "halow", cJSON_Parse("{\"dhcp\":false,\"ip\":\"10.48.1.2\",\"gw\":\"10.48.1.1\"}"));
+    for (int i = 0; i < 2; i++) {
+        make(i ? "internet" : "unused", p, &a);
+        board_want(&a, &st, old, &w);
+        assert(cJSON_IsTrue(at(w.set, "wan.ifs.halow.dhcp")) && !at(w.set, "wan.ifs.usb"));
+        nothing_twice(&a, &st, old, &w);
+        cJSON_Delete(w.set);
+        cJSON_ReplaceItemInObject(cJSON_GetObjectItem(ifs, "halow"), "dhcp", cJSON_CreateFalse());
+    }
+    cJSON_ReplaceItemInObject(cJSON_GetObjectItem(ifs, "halow"), "ip", cJSON_CreateString("192.168.9.7"));
+    board_want(&a, &st, old, &w); assert(!at(w.set, "wan")); cJSON_Delete(w.set);
+    cJSON_Delete(old);
+
     // both radios
     make("both", p, &a);
     p->net[0].reach_nets = 0;

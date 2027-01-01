@@ -245,6 +245,14 @@ static void as_router(cJSON *set, const board_ask_t *a, const segap_plan_link_t 
     if ((a->ours & OURS_CLIENT) || l->halow.n_bases || (l->halow.mode == SEGAP_HALOW_STA && own_name(a, l))) put_bool(sub(set, "sys"), "dns_proxy", true);
 }
 
+// The address we gave its USB side while it was an access point can have moved on to its HaLow side: with it the board joins, but
+// never gets online (seen with HaLowRouter 1.10.2).
+static void no_old_address(cJSON *set, const cJSON *have) {
+    const cJSON *ifs = obj(obj(have, "wan"), "ifs"), *usb = obj(ifs, "usb"), *halow = obj(ifs, "halow");
+    if (cJSON_IsFalse(obj(usb, "dhcp")) && cJSON_IsFalse(obj(halow, "dhcp")) && str(usb, "ip")[0] && !strcmp(str(usb, "ip"), str(halow, "ip")))
+        put_bool(sub(sub(sub(set, "wan"), "ifs"), "halow"), "dhcp", true);
+}
+
 // A radio that we switched on and that has no job any more: the old name and password must not stay on the air.
 static void take_back(cJSON *set, const board_ask_t *a, const segap_plan_link_t *l, const board_want_t *o) {
     if ((a->ours & OURS_WIFI) && o->seg[0] < 0) put(sub(set, "wifi"), "mode", "off");
@@ -296,6 +304,7 @@ void board_want(const board_ask_t *a, const board_status_t *st, const cJSON *hav
     if (have && halow && l->halow.mode == SEGAP_HALOW_STA && !l->halow.n_bases && own_name(a, l)) hold_on(set, a, st, l, have, o);
     if (have && no_wifi(l, o) && is(obj(have, "wifi"), "mode", "ap")) put(sub(set, "wifi"), "mode", "off");
     beside(set, st, have, o);
+    if (have && l && l->router) no_old_address(set, have);
     if (o->problem[0] || !t || !set->child) cJSON_Delete(set);
     else o->set = set;
 }

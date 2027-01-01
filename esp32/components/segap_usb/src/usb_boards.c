@@ -1168,11 +1168,13 @@ static void tell_segment(const board_t *c, int k, const segap_plan_seg_t *s, con
         const bool given = c->way.client && c->nets[k].ip && c->nets[k].ip == host(s->ip);
         up = given && o.state == SEGAP_BOARD_READY && c->known && (k ? c->st.halow_up : c->st.wifi_up);
         ch = k ? c->st.halow_channel : c->st.wifi_channel;
+        if (k && !ch) ch = c->ask.halow_channel;        // a mesh gateway doesn't say it
         clients = k ? c->st.halow_clients : c->st.wifi_clients;
         if (!up) ch = clients = 0;
         const char *p = failed_text(c);
         if (!p[0] && o.state != SEGAP_BOARD_READY) p = o.state == SEGAP_BOARD_BUSY ? "The board is restarting after a change" : o.state == SEGAP_BOARD_STARTING ? "The board is starting" : o.error;
         else if (!p[0] && c->look == LOOK_NEEDS) p = c->hold_start ? "Its settings are changed once the new firmware has proved itself" : "Its settings are still to be changed";
+        else if (!p[0] && !up && !k && !hotspots && !c->chg.on) p = "Switched off until the next restart";
         else if (!p[0] && !up) p = o.error[0] ? o.error : c->chg.on || !given ? "The board is taking its new settings" : "Its radio is starting";
         if (!p[0]) p = c->remark[0] ? c->remark : k && c->shares ? "Too few HaLow channels in this region: it shares one with another board" : "";
         strlcpy(t, p, sizeof t);

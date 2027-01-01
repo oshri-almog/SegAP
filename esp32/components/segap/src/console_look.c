@@ -189,7 +189,8 @@ void core_cmd_usb(int n, char **w) {
                b[i].board, b[i].fw, b[i].mode, IP2STR(&b[i].ip), IP2STR(&b[i].own_ip), b[i].up ? "up" : "not up", b[i].error);
         printf("  login %s%s%s%s", WORD(login_words, b[i].login), b[i].factory_login ? " (the factory one)" : "", b[i].login_why[0] ? ": " : "", b[i].login_why);
         if (b[i].halow[0]) printf("; HaLow %s %s, %lu kHz, %d dBm", b[i].halow, b[i].halow_up ? "up" : "down", (unsigned long)b[i].halow_khz, b[i].halow_rssi);
-        printf("; settings %s%s%s%s\n", b[i].pending ? "wait to be changed" : b[i].failed[0] ? "failed: " : "as wanted", b[i].pending ? "" : b[i].failed, b[i].owns[0][0] ? "; SegAP decides " : "", b[i].owns[0]);
+        printf("; settings %s%s%s%s%s%s%s%s%s%s\n", b[i].pending ? "wait to be changed" : b[i].failed[0] ? "failed: " : "as wanted", b[i].pending ? "" : b[i].failed, b[i].owns[0][0] ? "; SegAP decides " : "", b[i].owns[0],
+               b[i].owns[1][0] ? ", " : "", b[i].owns[1], b[i].owns[2][0] ? ", " : "", b[i].owns[2], b[i].owns[3][0] ? ", " : "", b[i].owns[3]);
     }
     if (!k) printf("No board.\n");
     if (segap_usb_problem(&why)) printf("%s\n", why.text);
