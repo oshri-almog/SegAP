@@ -10,7 +10,7 @@ the files. The app copies the ones for the device's kernel to `/data/adb/multiho
 
 [`pack.sh`](pack.sh) puts the finished drivers into the app and their sources into this folder: for each package the changes
 (`0001.patch`), the build script and notes, and `SOURCES.md` with the repository, commit and licence of each module, which is
-in the APK too. The licence text is in [`COPYING`](COPYING). *(Not run yet: no drivers are included.)*
+in the APK too. The licence text is in [`COPYING`](COPYING). *(No drivers are included yet: the ones being made were never tried with a real adapter.)*
 
 **A release that contains the drivers must have their complete sources beside the APK.** The repositories belong to others and
 may disappear. [`sources.sh`](sources.sh) packs them, after `pack.sh` and from the same work folder; attach everything it writes
