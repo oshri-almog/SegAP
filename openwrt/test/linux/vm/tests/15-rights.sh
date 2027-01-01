@@ -77,12 +77,17 @@ can "read a unit's messages" "journalctl -o cat --no-pager -n 20 _SYSTEMD_INVOCA
 cannot "start a unit" "systemctl start segap-dnsmasq@dns.service"
 can "ask NetworkManager" "timeout 10 nmcli -t -f DEVICE,STATE device | grep -q '^eth0:connected' && nmcli -g GENERAL.STATE device show eth0 | grep -q ^100"
 can "read its saved connections, without passwords" "nmcli -t -f connection.uuid,connection.id,connection.type connection show 00000000-0000-4000-8000-000000000001 | grep -q Wired"
-cannot "tell it to leave an interface alone" "nmcli device set wlan1 managed no"
+# nmcli says nothing when NetworkManager refuses this, so what counts is the state.
+nmcli device set wlan1 managed yes; sleep 1
+cannot "tell it to leave an interface alone" "nmcli device set wlan1 managed no; sleep 1; nmcli -t -f DEVICE,STATE device | grep -q '^wlan1:unmanaged'"
+yes_ "(root can)" sh -c "nmcli device set wlan1 managed no; sleep 1; nmcli -t -f DEVICE,STATE device | grep -q '^wlan1:unmanaged'; r=\$?; nmcli device set wlan1 managed yes; exit \$r"
 cannot "have it read its files again" "nmcli general reload conf"
 cannot "write its files" "echo > /etc/NetworkManager/conf.d/90-x.conf"
 can "ask udev" "udevadm info -q property -p /sys/class/net/eth0 | grep -q INTERFACE=eth0"
 cannot "have udev read its rules again" "udevadm control --reload"
-cannot "load a module" "modprobe dummy"
+is "no such module is loaded" "$(grep -c '^ifb ' /proc/modules)" 0
+cannot "load a module" "modprobe ifb"
+yes_ "(root can)" modprobe ifb
 cannot "become root" "sudo -n true || su -c true || unshare -m true"
 
 echo "== the root helper"
@@ -91,9 +96,11 @@ ask() {
 	local s='import socket, sys; s = socket.socket(1); s.connect("/run/segap-root/helper.sock"); s.sendall((sys.argv[1] + "\n").encode()); print(s.makefile().readline())'
 	if [ "$1" = segapduser ]; then as_ python3 -c "$s" "$2"; else setpriv --reuid="$1" --regid="$1" --clear-groups python3 -c "$s" "$2"; fi
 }
-refused() { no_ "never: $1" sh -c 'echo "$1" | jq -e ".error == null"' sh "$(ask segapduser "$2")"; }
-yes_ "it starts a unit of SegAP's" sh -c 'echo "$1" | jq -e ".error == null"' sh "$(ask segapduser '{"action":"unit","params":{"unit":"dns","do":"stop"}}')"
-yes_ "it says sshd's port from a closed file" sh -c 'echo "$1" | jq -e ".result[\"/etc/ssh/sshd_config\"] != null"' sh "$(ask segapduser '{"action":"closed"}')"
+answer() { ask segapduser "$2" | jq -e "$1"; } # <jq filter> <request>
+refused() { yes_ "never: $1" answer '.error.code | IN("forbidden", "bad_request", "unknown_action", "missing", "failed")' "$2"; }
+yes_ "it stops a unit of SegAP's" answer '.error == null' '{"action":"unit","params":{"unit":"dns","do":"stop"}}'
+echo 'Port 2222' >> /etc/ssh/sshd_config
+yes_ "it says sshd's port from a closed file, and no more" answer '.result["/etc/ssh/sshd_config"] == "Port 2222\n"' '{"action":"closed"}'
 refused "another unit" '{"action":"unit","params":{"unit":"ssh","do":"stop"}}'
 refused "a unit by its full name" '{"action":"unit","params":{"unit":"ssh.service","do":"stop"}}'
 refused "another interface" '{"action":"unmanage","params":{"ifname":"eth0"}}'
@@ -104,7 +111,7 @@ refused "another terminal" '{"action":"tty","params":{"tty":"ttyS0"}}'
 refused "an older version" '{"action":"upgrade","params":{"version":"0.0.1-1"}}'
 refused "a command" '{"action":"run","params":{"argv":["id"]}}'
 no_ "nobody else is answered" ask nobody '{"action":"password_state"}'
-is "its changes are in its journal" "$(journalctl -o cat --no-pager -u segap-root | grep -c '^systemctl stop segap-dnsmasq@dns.service$')" 1
+yes_ "its changes are in its journal" sh -c "journalctl -o cat --no-pager -u segap-root | grep -q '^systemctl stop segap-dnsmasq@dns.service$'"
 
 echo "== root in segapduser's folders"
 no_ "segapduser can't write in root's folders" as_ sh -c 'touch /etc/segap-root/x || touch /run/segap-root/x || touch /run/segap-root/usbport/x || ls /var/lib/segap-root'
