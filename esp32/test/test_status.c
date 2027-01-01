@@ -196,6 +196,10 @@ static void test_json(void) {
     assert(warned(s, "RC32 A: wrong HaLow password") && warned(s, "RC32 A, Wi-Fi: RC32 A didn't") && warned(s, "RC32 A, HaLow: ") && warned(s, "Ethernet: There is a router") && warned(s, "Uplink Wi-Fi: No answer")
         && warned(s, "USB port: Something on port 2"));
     cJSON_Delete(s);
+    trial_by = SEGAP_BY_CONSOLE;
+    s = status();
+    want(s, "config.trialBy", "\"PORT\"");
+    cJSON_Delete(s);
     trial_by = SEGAP_BY_SERVER;
     no_plan = true;
     s = status();

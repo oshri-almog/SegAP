@@ -112,7 +112,7 @@ esp_err_t segap_confirm_update(void);
 //     notOn: ["usbPort", "eth", "gps", "storage"]: what this device has and the configuration leaves off,
 //     location: { lat, lon, accM, ageS, source, serial|null }|null (exact), gps: segap_gps_status(), card: { state, name, totalMB, freeMB, error|null },
 //     tailscale: { state, ip, name, hostname, error|null }, server: { state, message, name, url, enrolled },
-//     config: { rev, trialS, trialBy: SERVER|PAGE|null, steps: ["NET", "BOARDS", "TAILNET", "RESTART"] (still open) }, update: { state, version, done, size, message, trial },
+//     config: { rev, trialS, trialBy: SERVER|PAGE|PORT|null (PORT: the main USB port decides whether its new job stays), steps: ["NET", "BOARDS", "TAILNET", "RESTART"] (still open) }, update: { state, version, done, size, message, trial },
 //     memory: { internalFree, internalMin, psramFree }, warnings: [text] }
 // uplinks may also have ssid, rssi and fault (a test makes it fail). "clients" has the devices of this device's own radio and ports. States are the names of the enums in segap/net.h, usb.h, usbport.h, store.h, agent.h, update.h without their
 // prefix ("RUNNING", "NO_LEASE", "CONNECTED"); tailscale.state has the server's words (segap/ts.h).

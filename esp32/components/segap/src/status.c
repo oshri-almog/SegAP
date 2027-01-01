@@ -265,7 +265,8 @@ static void add_config(cJSON *o) {
     cJSON_AddStringToObject(x, "rev", rev);
     uint32_t left = segap_cfg_trial_left(), open = segap_cfg_steps();
     cJSON_AddNumberToObject(x, "trialS", left);
-    text(x, "trialBy", !left ? NULL : segap_cfg_trial_by() == SEGAP_BY_SERVER ? "SERVER" : "PAGE");
+    segap_by_t by = segap_cfg_trial_by();
+    text(x, "trialBy", !left ? NULL : by == SEGAP_BY_SERVER ? "SERVER" : by == SEGAP_BY_CONSOLE ? "PORT" : "PAGE");
     cJSON *steps = cJSON_AddArrayToObject(x, "steps");
     for (size_t i = 0; i < sizeof words / sizeof *words; i++) if (open & words[i].bit) cJSON_AddItemToArray(steps, cJSON_CreateString(words[i].word));
 }

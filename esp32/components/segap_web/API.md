@@ -48,7 +48,8 @@ is the one that runs SegAP, a "board" is a HaLow board on its USB. Values in the
 Without another note the answer is 200 with `{}`. **C** = a change of the configuration: `{ "rev", "changed", "trialS" }`.
 
 **Trials.** A change that can cut the page off (networks, uplinks, boards, ports, GPS, card) is on trial: `trialS` is how long, 0 = not on
-trial. `status.config` has `trialS`, `trialBy` and the `steps` that are still open; the time runs only when there are none. `settings/keep`
+trial. `status.config` has `trialS`, `trialBy` and the `steps` that are still open; the time runs only when there are none. `trialBy` `PORT`: the console gave the main USB port
+another job, and the port itself decides; it can only be taken back. `settings/keep`
 keeps it, `settings/revert` or the end of the time takes it back. While the server's change is on trial, every **C** is refused: 409 `busy`,
 "The management server is changing the settings: try again in 77 s". `settings/revert` ends that one too.
 
@@ -91,7 +92,7 @@ that isn't 202 is the result; it is handed out once and thrown away after 60 s.
 | POST `board/login` | `{ serial, user, password }` | the login for the HaLow board's own API |
 | POST `board/login-read` | `{ serial }` | 202, then `board/job`. Reads the login from the board over USB and keeps it (up to 15 s); it isn't shown |
 | POST `board/clear` | `{ serial }` | forgets a refused login and asks the server for the right one again; follow `status.boards[].login` |
-| POST `board/try-again` | `{ serial? }` | sends settings that the board refused or took back once more; without `serial` to all boards |
+| POST `board/try-again` | `{ serial? }` | sends settings that the board refused or took back once more, and chooses its HaLow channel again where that is automatic ("Choose channels again"); without `serial` for all boards |
 | GET `board/config?serial=` | | `{ rev, config, owns }`: the board's own settings without its passwords; *later*, up to 15 s. `owns`: the parts that come from the device's configuration and can't be changed here |
 | POST `board/config` | `{ serial, ifRev, changes }`, `changes` like `{ "sys": { "hostname": "x" } }` | 202, then `board/config/state`. The board restarts for most changes |
 | GET `board/config/state?serial=` | | `{ state, message }` of the last change: `none`, `running`, `done`, `undone` (the board didn't do its job any more and went back), `failed` |
@@ -169,5 +170,4 @@ which is segap_net's part (`segap_web_in_setup()` says when).
 
 ## Work on the page
 
-`node dev/mock.js [port] [ready|new|away|offline|trouble|locked]` serves the page with a pretended board. `pack.py` compresses it at build
-time and writes the Content-Security-Policy with the hashes of its one script and one style: no inline `style=` or `on...=` attributes.
+See [dev/README.md](dev/README.md): the files, the pretended device (`node dev/mock.js`), the tests. What can be set where: [SETTINGS.md](SETTINGS.md).

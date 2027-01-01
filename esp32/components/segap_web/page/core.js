@@ -296,7 +296,7 @@ const STEPS = { net: "network", boards: "HaLow boards", tailnet: "Tailscale", re
 const clock = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
 let trial = null;       // the change on trial: { rev }
 function trialBar(s) {
-  const c = s.config || {}, steps = c.steps || [], server = word(c.trialBy) === "server";
+  const c = s.config || {}, steps = c.steps || [], by = word(c.trialBy), server = by === "server", port = by === "port";
   if (trial && !c.trialS && !steps.length) {
     if (trial.rev !== c.rev) said("The change was taken back: the settings are as before it. The log says why.", "bad");
     trial = null;
@@ -311,9 +311,10 @@ function trialBar(s) {
   const failed = (s.boards || []).filter(b => b.failed).map(b => b.name + ": " + b.failed);
   return note(server ? "" : "warn",
     el("p", {}, el("b", { textContent: server ? "The management server is changing the settings. They go back in " + clock(c.trialS || 0) + " unless the server confirms them."
+      : port ? "The main USB port takes its new job. The settings go back in " + clock(c.trialS || 0) + " if it can't."
       : open.length ? "One moment: the change is taking effect." : "Keep these settings?  " + clock(c.trialS) })),
-    open.length ? "Still to do: " + list(open) + (boards.length ? " (" + list(boards) + ")" : "") + "." : server ? "" : "Without an answer they go back by themselves, in case they cut you off.",
-    ...failed, row(!server && !open.length && keep, c.trialS ? revert : null), msg);
+    open.length ? "Still to do: " + list(open) + (boards.length ? " (" + list(boards) + ")" : "") + "." : server || port ? "" : "Without an answer they go back by themselves, in case they cut you off.",
+    ...failed, row(!server && !port && !open.length && keep, c.trialS ? revert : null), msg);
 }
 function firmwareBar(s) {
   if (!s.update?.trial) return null;
