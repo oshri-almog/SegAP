@@ -99,6 +99,7 @@ jobs:
       - run: sh openwrt/test/linux/ci.sh scripts
 
   # The tests in a virtual machine with radios take long: they run when the last commit's message names them, "[vm 10-first-network]".
+  # Four machines share the tests.
   vm:
     name: Virtual machine
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[vm ')
@@ -106,16 +107,22 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # one of the packages is an older one
-      - run: sh openwrt/test/linux/ci.sh vm $(git log -1 --format=%B | sed -n 's/.*\[vm \([a-z0-9 -]*\)\].*/\1/p')
+      - run: |
+          tests=$(git log -1 --format=%B | sed -n 's/.*\[vm \([a-z0-9 -]*\)\].*/\1/p' | tr ' ' '\n' | awk 'NR % 4 == ${{ matrix.part }}')
+          [ -z "$tests" ] || sh openwrt/test/linux/ci.sh vm $tests
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vm-logs
+          name: vm-logs-${{ matrix.part }}
           path: openwrt/segapd/dist/vm/
           retention-days: 7
 

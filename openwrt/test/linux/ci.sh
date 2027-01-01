@@ -94,9 +94,9 @@ scripts() {
 	named "${GO:-golang:alpine}" golang:alpine
 	sh openwrt/test/linux/package/packages.sh
 	in_image "${DEBIAN:-debian:trixie}" "" "bash openwrt/test/linux/package/folders.sh"
-	for script in package installer; do
+	for script in package.sh installer.sh "upgrade.sh quick"; do
 		# SYS_PTRACE: the tests look at the programs of segapduser
-		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN --cap-add SYS_PTRACE" "bash openwrt/test/linux/package/$script.sh"
+		in_image "${DEBIAN:-debian:trixie}" "--cap-add NET_ADMIN --cap-add SYS_PTRACE" "bash openwrt/test/linux/package/$script"
 	done
 	# systemd is the container's first process and has the console: the results are in a file.
 	in_image "${DEBIAN:-debian:trixie}" "--cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --security-opt apparmor=unconfined \
@@ -111,7 +111,10 @@ vm() {
 	docker volume create segap-pi-vm > /dev/null
 	in_vm() { in_image "${DEBIAN:-debian:trixie}" "--device /dev/kvm -e VM_LIMIT=$1 -v segap-pi-vm:/vm" "sh openwrt/test/linux/vm/run.sh $2"; }
 	in_vm 1500 prepare
-	in_vm 3000 "/src/$SEGAPD/dist/pi-test/segap_0.9.3-1_amd64.deb $*"
+	in_vm 3000 "/src/$SEGAPD/dist/pi-test/segap_0.9.3-1_amd64.deb $*" || {
+		in_image "${DEBIAN:-debian:trixie}" "" "chmod -R a+rX $SEGAPD/dist/vm" # the logs, for who isn't root
+		die "the virtual machine: see above"
+	}
 }
 
 tag() {
