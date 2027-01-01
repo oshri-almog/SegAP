@@ -1,6 +1,7 @@
 package wifi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,7 +75,10 @@ type world struct {
 	early     bool              // but takes it as long as the access point doesn't run
 	full      string            // the line of the power without a limit for the whole radio
 	present   bool
+	drv       string // the adapter's driver ("": usbDrvN)
 }
+
+func (w *world) driver() string { return cmp.Or(w.drv, usbDrvN) }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
@@ -235,7 +239,7 @@ func (w *world) delDev(name string) {
 func (w *world) radioOn(phy, netdev string) {
 	w.f.Files["/sys/class/ieee80211/"+phy+"/macaddress"] = []byte(permMAC + "\n")
 	w.f.Links["/sys/class/ieee80211/"+phy+"/device"] = "../../../" + usbIf
-	w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + usbDrvN
+	w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + w.driver()
 	w.addDev(netdev, phy, permMAC)
 }
 
@@ -490,9 +494,9 @@ func (w *world) WriteFile(p string, data []byte) error {
 		w.t.Errorf("%s was written to %s", data, p)
 	}
 	switch p {
-	case usbDrv + "/" + usbDrvN + "/unbind":
+	case usbDrv + "/" + w.driver() + "/unbind":
 		w.radioOff()
-	case usbDrv + "/" + usbDrvN + "/bind":
+	case usbDrv + "/" + w.driver() + "/bind":
 		if w.bindFails > 0 {
 			w.bindFails--
 			return errors.New("input/output error")

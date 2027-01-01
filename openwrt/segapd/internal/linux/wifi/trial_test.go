@@ -241,7 +241,8 @@ func (x *air) start(devs ...*airDev) *air {
 func (x *air) weak() *air {
 	x.w.mu.Lock()
 	defer x.w.mu.Unlock()
-	x.w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/rtl8192cu"
+	x.w.drv = "rtl8192cu"
+	x.w.f.Links["/sys/bus/usb/devices/"+usbIf+"/driver"] = "../../../../bus/usb/drivers/" + x.w.drv
 	return x
 }
 
