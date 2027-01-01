@@ -14,7 +14,7 @@ import type {
   TopologyNode,
   UnitDetails,
 } from "@segap/shared";
-import { FLEET_ID_RE, SECRET_MASK, esp32BoardOf, maskEsp32Secrets, unmaskEsp32Secrets } from "@segap/shared";
+import { CAP_CONSOLE, CAP_COREDUMP, CAP_INSTALL, CAP_TRIAL, FLEET_ID_RE, SECRET_MASK, esp32BoardOf, maskEsp32Secrets, unmaskEsp32Secrets } from "@segap/shared";
 import { type PhoneModel, type Revision, type UnitModel, type World, clone } from "./world";
 
 const iso = (ms: number | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(ms).toISOString());
@@ -62,7 +62,7 @@ export function deviceSummary(w: World, p: PhoneModel): DeviceSummary {
     configSet: w.configSetOf?.(p) ?? null,
     auto24: true,
     board: esp32BoardOf(p.esp32?.caps ?? [], p.router?.radios[0]?.chip ?? null),
-    remote: [],
+    remote: ([[CAP_CONSOLE, "console"], [CAP_COREDUMP, "crash"], [CAP_INSTALL, "install"], [CAP_TRIAL, "trial"]] as const).filter(([cap]) => p.esp32?.caps.includes(cap)).map(([, f]) => f),
     boardLogins: p.esp32?.boardLogins ?? p.boardLogins ?? false,
     loginRequests: (p.esp32?.loginRequests ?? []).map((r) => ({ ...r })),
     clientCount: running ? p.clients.length : 0,
@@ -271,6 +271,8 @@ export function boardStatus(w: World, u: UnitModel, now = Date.now()): Record<st
       temp_c: u.temperatureC,
       reset_reason: "poweron",
       mac: u.factoryMac,
+      // what the board can do, from HaLowRouter 1.11 on
+      ...(u.fw?.startsWith("1.11") && { caps: u.board === "xiao" ? { wifi: false, halow_modes: ["sta"] } : { wifi: true, halow_modes: ["off", "ap", "sta", "mesh_gw", "mesh_point"] } }),
     },
     wan: {
       iface: wanIface,
@@ -414,10 +416,17 @@ export function boardClients(w: World, root: UnitModel, now = Date.now()): Recor
   };
 }
 
+/** The ESP32 device the unit is plugged into has its login. */
+function phoneHolds(w: World, u: UnitModel): boolean {
+  const p = w.phones.find((x) => x.id === u.phoneId);
+  return p?.esp32?.boards[p.usb.find((l) => l.nodeId === u.id)?.linkId ?? ""]?.login === "ok";
+}
+
 export function nodeDetail(w: World, u: UnitModel, now = Date.now()) {
   return {
     node: nodeSummary(w, u),
     status: boardStatus(w, u, now),
+    ...(u.serial && phoneHolds(w, u) ? { loginHolders: [{ deviceId: u.phoneId!, deviceName: w.phones.find((p) => p.id === u.phoneId)!.name, removed: false, how: "marked" as const, since: iso(now - 30 * 3600_000)!, renewedAt: null }] } : {}),
     statusAt: u.manageable ? iso(u.online ? now - 2000 : u.lastSeenAt) : null,
     devices: u.online ? u.devices.map((d) => deviceRow(u, d)) : [],
   };

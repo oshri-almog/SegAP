@@ -82,7 +82,7 @@ function Legend({ colorBy, onColorBy, scheme, narrow }: { colorBy: ColorBy; onCo
             {LEGEND_TYPES.map((t) => (
               <LegendLine key={t} label={legendLabel(t)} color={linkColor(t, scheme)} />
             ))}
-            <LegendLine label="no reply" color={NETMAP_COLORS[scheme].muted} dashed />
+            <LegendLine label="no reply, or a second way" color={NETMAP_COLORS[scheme].muted} dashed />
           </>
         ) : (
           <>

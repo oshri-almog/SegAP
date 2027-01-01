@@ -1,9 +1,10 @@
 import { Anchor, Badge, Grid, Group, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
-import type { NodeSummary } from "@segap/shared";
+import type { LoginHolder, NodeSummary } from "@segap/shared";
 import { lazy, Suspense, useMemo } from "react";
 import { Link } from "react-router";
 import { type NodeDetail, useNodes } from "../../api/hooks";
+import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { Empty, Hint, KeyValue, LinkText, Mono, RelativeTime, SectionCard, SignalText } from "../../components/common";
 import {
@@ -20,6 +21,7 @@ import {
   osmLink,
 } from "../../lib/format";
 import { type BoardStatus, halowStateText, ifaceName, parseBoardDevice, parseBoardStatus } from "../../lib/halowStatus";
+import { positionText } from "../../lib/position";
 import { isNoReply } from "../../lib/linkQuality";
 import { NodeBattery } from "./NodesPage";
 import { NodeManagement } from "./NodeManagement";
@@ -166,7 +168,7 @@ function PositionCard({ node }: { node: NodeSummary }) {
               <Text key="p" size="sm" c="dimmed">unknown</Text>
             ),
           ],
-          p ? ["Source", { gps: "the unit's GPS", phone: "the phone it is on", fixed: "fixed position", "host-fixed": "the typed place of the device it is on", shared: "what another unit or device says" }[p.source]] : null,
+          p ? ["Source", positionText(p)] : null,
           p ? ["As of", <RelativeTime key="a" value={p.at} />] : null,
           ["Fixed position", node.fixedPosition ? formatLatLon(node.fixedPosition.lat, node.fixedPosition.lon) : "not set"],
         ]}
@@ -176,8 +178,31 @@ function PositionCard({ node }: { node: NodeSummary }) {
   );
 }
 
+const HOW: Record<LoginHolder["how"], string> = { click: "an admin gave it", marked: "the device gets logins by itself", approved: "an admin approved the device", prepared: "the device set it over USB" };
+
+/** Admins: which devices know the unit's login. One that has a new login since isn't a problem any more. */
+function LoginHolders({ holders }: { holders: LoginHolder[] }) {
+  return (
+    <SectionCard title="Who knows its login">
+      <Stack gap="xs">
+        {holders.map((h) => (
+          <Stack key={h.deviceId} gap={0}>
+            <Group gap={6}>
+              {h.removed ? <Text size="sm">{h.deviceName}</Text> : <Anchor component={Link} to={`/devices/${h.deviceId}`} size="sm">{h.deviceName}</Anchor>}
+              {h.removed && <Badge size="xs" color={h.renewedAt ? "gray" : "red"} variant="light">removed</Badge>}
+            </Group>
+            <Text size="xs" c="dimmed">since <RelativeTime value={h.since} />, {HOW[h.how]}{h.renewedAt && <>; the unit has a new login since <RelativeTime value={h.renewedAt} /></>}</Text>
+          </Stack>
+        ))}
+        {holders.some((h) => h.removed && !h.renewedAt) && <Hint>A removed device still knows the login: give the unit a new password (Actions, or its own page).</Hint>}
+      </Stack>
+    </SectionCard>
+  );
+}
+
 export function NodeOverview({ detail }: { detail: NodeDetail }) {
   const n = detail.node;
+  const { isAdmin } = useRole();
   const status = useMemo(() => parseBoardStatus(detail.status), [detail.status]);
   const devices = useMemo(() => detail.devices.map(parseBoardDevice).filter((x) => x !== null), [detail.devices]);
   const all = useNodes();
@@ -250,6 +275,11 @@ export function NodeOverview({ detail }: { detail: NodeDetail }) {
             <NodeSetCard nodeId={n.id} />
           </Suspense>
         </Grid.Col>
+        {isAdmin && !!detail.loginHolders?.length && (
+          <Grid.Col span={{ base: 12, md: 6, xl: 4 }}>
+            <LoginHolders holders={detail.loginHolders} />
+          </Grid.Col>
+        )}
         {status ? (
           <StatusCards s={status} />
         ) : (

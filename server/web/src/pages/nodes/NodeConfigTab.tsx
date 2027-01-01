@@ -10,7 +10,7 @@
  * own passwords, as a new save). When the board could not be read now, the last stored revision is shown with
  * the server's reason (`fetchError`).
  */
-import { Alert, Badge, Box, Button, Checkbox, Group, JsonInput, List, Modal, NumberInput, Paper, Radio, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Button, Checkbox, Group, JsonInput, List, Modal, NumberInput, Paper, Radio, Stack, Switch, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconAlertTriangle, IconCheck, IconClockHour4, IconDeviceFloppy, IconEye, IconListCheck, IconLock, IconRefresh, IconRotate, IconWand, IconWifi } from "@tabler/icons-react";
 import {
@@ -18,7 +18,7 @@ import {
 } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { ApiError, api, seg } from "../../api/client";
 import { humanize, notifyError, notifySuccess, refusalProblems, sentence, unitSaveRefusalTitle } from "../../api/errors";
 import { fetchNodeRevision, qk, useNodeConfig, useNodeHistory } from "../../api/hooks";
@@ -29,6 +29,7 @@ import { ErrorAlert, InfoAlert, Loading, RelativeTime } from "../../components/c
 import { formatDuration } from "../../lib/format";
 import { isObj, jsonEqual } from "../../lib/json";
 import { describeNetworkChange, isNetworkPath, networkChangeFromEdit } from "../../lib/jobs";
+import { ownsPath } from "../../lib/esp32";
 import { Problems } from "../devices/config/shared";
 import { NodeConfigForm } from "./NodeConfigForm";
 
@@ -468,6 +469,7 @@ export function NodeConfigTab({ node }: { node: NodeSummary }) {
     );
   }
   const data = cfg.data!;
+  const halowOwned = ownsPath(node.owns?.parts ?? [], "halow.ssid");
 
   return (
     <Stack gap="md" pb={dirty ? 80 : 0}>
@@ -497,8 +499,8 @@ export function NodeConfigTab({ node }: { node: NodeSummary }) {
             </Tooltip>
           )}
           {isOperator && node.halowMode === "ap" && (
-            <Tooltip label="The AP and every station it lists together (a network job)" withArrow>
-              <Button variant="default" size="xs" leftSection={<IconWifi size={14} />} onClick={() => navigate(`/jobs/new/network?ap=${encodeURIComponent(node.id)}`)}>
+            <Tooltip label={halowOwned ? `${node.owns!.deviceName} sets this unit's HaLow network: change it there` : "The AP and every station it lists together (a network job)"} withArrow>
+              <Button disabled={halowOwned} variant="default" size="xs" leftSection={<IconWifi size={14} />} onClick={() => navigate(`/jobs/new/network?ap=${encodeURIComponent(node.id)}`)}>
                 Change the HaLow network…
               </Button>
             </Tooltip>
@@ -516,6 +518,12 @@ export function NodeConfigTab({ node }: { node: NodeSummary }) {
         </Alert>
       )}
       {!isOperator && <InfoAlert>You can look at the configuration; operators and admins can change it.</InfoAlert>}
+      {node.owns && (
+        <InfoAlert color="gray" title={`${node.owns.deviceName} sets a part of this unit's configuration`}>
+          It is plugged into that device, which sets {node.owns.parts.join(", ")} here and would put a change back. Change the network, the channel or the job on{" "}
+          <Anchor component={Link} to={`/devices/${node.owns.deviceId}/config?tab=usb`} size="sm">{node.owns.deviceName} → USB links</Anchor>. Everything else is changed here.
+        </InfoAlert>
+      )}
       {isOperator && !node.manageable && <InfoAlert color="gray">This unit is read-only: its configuration can't be changed from here.</InfoAlert>}
       {(conflict || remoteChanged) && (
         <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="Changed on the unit, reload">

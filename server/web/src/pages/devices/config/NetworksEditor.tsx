@@ -1,7 +1,9 @@
 /*
  * Networks (groups): one password each on the shared Wi-Fi name, with its own subnet, DHCP and access rules
  * (the app's Networks tab and GroupEditScreen). On a router each network also picks its uplink (automatic, one of
- * the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to the main route.
+ * the router's uplinks, or an RC32 that is an internet source) and whether it may fall back to the main route. On an
+ * ESP32 device a network also names its radios and ports (the table on top shares them out) and may have a Wi-Fi name
+ * of its own; what such a device can't do is grey, with the reason.
  */
 import { ActionIcon, Button, Chip, Drawer, Group, NumberInput, Select, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
@@ -11,11 +13,16 @@ import { DataTable } from "../../../components/DataTable";
 import { Empty, Hint, Mono } from "../../../components/common";
 import { DASH } from "../../../lib/format";
 import { netmaskText, networkCidr } from "../../../lib/ipv4";
+import { esp32Warnings, readEsp32, wifiNames } from "@segap/shared";
+import {
+  type EspContext, carrierChoices, carriersOf, enableConflict, movesAddresses, networkOn, radioLabel, segmentsOf, setCarrier, spreadWarning, uplinkLabel,
+} from "../../../lib/esp32";
 import {
   MAGIC_DNS,
   MAX_GROUPS,
   type PhoneConfig,
   type PhoneGroup,
+  allProblems,
   isMasked,
   linkCidr,
   suggestNewGroup,
@@ -31,10 +38,15 @@ import {
 import type { RouterUplink } from "../../../lib/telemetry";
 import { AccessBadges, type EditorProps, Problems, SecretInput, SectionLabel, SwitchRow } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
+import { RadioTable, SegmentLine } from "./RadioTable";
 
 /** Problems this edit brings (the app's GroupEditScreen.save checks; on a router also its uplink). */
-function groupSaveProblems(before: PhoneConfig, candidate: PhoneConfig, g: PhoneGroup, router: boolean): string[] {
+function groupSaveProblems(before: PhoneConfig, candidate: PhoneConfig, g: PhoneGroup, router: boolean, esp: EspContext | null): string[] {
   const own = validateGroup(g);
+  if (esp?.board.carriers && own.length === 0) {
+    const old = new Set(allProblems(before, "openwrt", esp.facts));
+    return allProblems(candidate, "openwrt", esp.facts).filter((p) => !old.has(p));
+  }
   const uplink = router ? uplinkProblem(candidate, g) : null;
   if (uplink) own.push(uplink.slice(g.name.length + 2));
   if (own.length > 0) return own;
@@ -54,6 +66,7 @@ function GroupForm({
   router,
   uplinks,
   lockedBy = null,
+  esp,
 }: {
   config: PhoneConfig;
   initial: PhoneGroup;
@@ -65,6 +78,7 @@ function GroupForm({
   onCancel: () => void;
   router: boolean;
   uplinks: RouterUplink[];
+  esp: EspContext | null;
 }) {
   const noun = router ? "router" : "phone";
   const [g, setG] = useState<PhoneGroup>(initial);
@@ -75,6 +89,15 @@ function GroupForm({
   const links = config.usbLinks;
   const cidr = networkCidr(g.gateway, g.prefix);
   const reachedFrom = [...others.filter((o) => o.canReach.includes(initial.id)).map((o) => o.name), ...links.filter((l) => l.canReach.includes(initial.id)).map((l) => l.name)];
+
+  // ESP32 0.3: its radios and ports
+  const carriers = esp?.board.carriers ?? false;
+  const on = carriersOf(g);
+  const place = (c: PhoneConfig, to: PhoneGroup): PhoneConfig =>
+    carriersOf(to).filter((x) => isNew || !carriersOf(initial).includes(x)).filter((x) => !(x === "radio0" && esp?.board.multinet))
+      .reduce((acc, x) => setCarrier(acc, x, to.id), c);
+  // its devices can be kept apart only where the radio or port can do it
+  const shared = esp ? on.filter((x) => x.includes(":") || (x === "radio0" && !esp.board.multinet)) : [];
 
   const build = (): PhoneGroup => ({
     ...g,
@@ -89,10 +112,24 @@ function GroupForm({
     exitNodeIp: useExit ? g.exitNodeIp.trim() : "",
     exitNodeName: useExit ? g.exitNodeName.trim() : "",
     ...(router && g.uplink !== undefined ? { uplink: g.uplink.trim() } : {}),
+    ...(carriers && g.ssid !== undefined ? { ssid: g.ssid } : {}),
   });
+  const candidateOf = (built: PhoneGroup): PhoneConfig => {
+    const next = { ...config, groups: isNew ? [...config.groups, built] : config.groups.map((x) => (x.id === built.id ? built : x)) };
+    return carriers ? place(next, built) : next;
+  };
 
   const warnings = useMemo(() => {
     const draft = build();
+    if (esp) {
+      const next = candidateOf(draft);
+      const security = readEsp32(next).security;
+      return [
+        isNew ? null : movesAddresses(config, next, draft.id), spreadWarning(carriersOf(draft)),
+        security !== "wpa2" && carriersOf(draft).some((x) => x.startsWith("wifi:")) ? "HaLow boards do WPA2 only: on their Wi-Fi this network has no WPA3." : null,
+        ...(carriers ? esp32Warnings({ groups: [draft], usbLinks: next.usbLinks }).map((w) => `${w.replace(/^.*? is on no/, "It is on no")}.`) : []),
+      ].filter((x): x is string => !!x);
+    }
     return usbWarnings({ ...config, groups: [...others, draft] })
       .filter((w) => w.startsWith(`${draft.name}: `))
       .map((w) => w.slice(draft.name.length + 2));
@@ -104,9 +141,8 @@ function GroupForm({
       return;
     }
     const built = build();
-    const groups = isNew ? [...config.groups, built] : config.groups.map((x) => (x.id === built.id ? built : x));
-    const candidate = { ...config, groups };
-    const p = groupSaveProblems(config, candidate, built, router);
+    const candidate = candidateOf(built);
+    const p = groupSaveProblems(config, candidate, built, router, esp);
     setProblems(p);
     if (p.length === 0) onSave(candidate);
   };
@@ -146,6 +182,39 @@ function GroupForm({
         disabled={readOnly}
       />
 
+      {esp && carriers && (
+        <>
+          <TextInput label="Wi-Fi name" value={g.ssid ?? ""} onChange={(e) => set({ ssid: e.currentTarget.value })} readOnly={readOnly} maxLength={32}
+            placeholder={wifiNames({ ...candidateOf({ ...build(), ssid: "" }) }).get(initial.id) ?? config.ssid}
+            description="Empty: the hotspot profile's name. A second network on another radio needs a name of its own; SegAP makes one when this stays empty." />
+          <SectionLabel>Radios and ports</SectionLabel>
+          <Hint>A radio or port that you choose here leaves the network it carries now. None chosen: the network is kept, but nobody can join it.</Hint>
+          <Group gap={6}>
+            {carrierChoices(config, esp).map((x) => {
+              const now = networkOn(config, x.name);
+              const checked = on.includes(x.name);
+              const other = now && now.id !== initial.id && !(x.name === "radio0" && esp.board.multinet) ? ` (now: ${now.name})` : "";
+              return (
+                <Tooltip key={x.name} label={x.why} disabled={!x.why} withArrow>
+                  <span>
+                    <Chip size="sm" checked={checked} disabled={readOnly || (!!x.why && !checked)}
+                      onChange={(v) => set({ on: v ? [...on, x.name] : on.filter((y) => y !== x.name) })}>
+                      {x.label}{other}
+                    </Chip>
+                  </span>
+                </Tooltip>
+              );
+            })}
+          </Group>
+          {!isNew && segmentsOf(esp.tel, initial.id).map((x) => (
+            <Group key={x.on} gap={6}>
+              <Text size="xs" fw={500}>{radioLabel(config, x.on)}</Text>
+              <SegmentLine s={x} />
+            </Group>
+          ))}
+        </>
+      )}
+
       <SectionLabel>{router ? "Addressing" : "Addressing (root engine)"}</SectionLabel>
       <Group grow align="flex-start">
         <TextInput label={`Gateway (${noun}) IP`} value={g.gateway} onChange={(e) => onAddressing({ gateway: e.currentTarget.value })} readOnly={readOnly} />
@@ -182,15 +251,17 @@ function GroupForm({
 
       <SectionLabel>Access</SectionLabel>
       <SwitchRow label="Internet access" description={`Off = devices only reach the ${noun} (LAN-only network, e.g. for IoT).`} checked={g.internet} onChange={(v) => set({ internet: v })} disabled={readOnly} />
-      {router && g.internet && <UplinkChoice config={config} g={g} uplinks={uplinks} readOnly={readOnly} onChange={set} />}
+      {router && g.internet && <UplinkChoice config={config} g={g} uplinks={uplinks} readOnly={readOnly} onChange={set} esp={esp} />}
       <SwitchRow
         label="Devices can see each other"
-        description="Off = every device is isolated from the others in this network (recommended for guests)."
+        description={shared.length > 0
+          ? `Devices on ${shared.map((x) => radioLabel(config, x)).join(", ")} can always reach each other.${esp?.board.carriers ? " It can be switched off on Ethernet and USB ports, and on SegAP's own radio from version 0.3.1 on." : ""}`
+          : "Off = every device is isolated from the others in this network (recommended for guests)."}
         checked={g.devicesSeeEachOther}
         onChange={(v) => set({ devicesSeeEachOther: v })}
-        disabled={readOnly}
+        disabled={readOnly || (shared.length > 0 && g.devicesSeeEachOther)}
       />
-      {!config.strictIsolation && (
+      {!config.strictIsolation && !esp && (
         <Text size="xs" c="red">
           Strict isolation is OFF in the hotspot profile: all devices on all passwords can reach each other directly, and this switch has no effect.
         </Text>
@@ -215,10 +286,10 @@ function GroupForm({
       <SectionLabel>Tailscale exit node and sharing</SectionLabel>
       <SwitchRow
         label="Use a Tailscale exit node"
-        description="This network's internet goes out through a device in your tailnet (SegAP runs a Tailscale instance for it). While the node is unreachable the network uses the normal internet."
+        description={esp ? "This device can't use an exit node: a phone or an OpenWrt router can." : "This network's internet goes out through a device in your tailnet (SegAP runs a Tailscale instance for it). While the node is unreachable the network uses the normal internet."}
         checked={useExit}
         onChange={setUseExit}
-        disabled={readOnly}
+        disabled={readOnly || (!!esp && !useExit)}
       />
       {useExit && (
         <Group grow>
@@ -228,10 +299,12 @@ function GroupForm({
       )}
       <SwitchRow
         label="Share this network with your tailnet"
-        description="Its Tailscale instance advertises this network's subnet, so tailnet devices reach its devices (once the route is approved)."
+        description={!esp ? "Its Tailscale instance advertises this network's subnet, so tailnet devices reach its devices (once the route is approved)."
+          : esp.board.routes ? "Its devices are reachable from the tailnet on all their radios, through SegAP's own machine (once the routes are approved)."
+          : "Needs SegAP 0.3 on this device: update it on its Overview."}
         checked={g.shareSubnet}
         onChange={(v) => set({ shareSubnet: v })}
-        disabled={readOnly}
+        disabled={readOnly || (!!esp && !esp.board.routes && !g.shareSubnet)}
       />
 
       <SectionLabel>Access to other networks</SectionLabel>
@@ -273,21 +346,32 @@ function GroupForm({
 }
 
 /** Router: which uplink the network's internet uses, and whether it may fall back to the router's main route. */
-function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: PhoneConfig; g: PhoneGroup; uplinks: RouterUplink[]; readOnly: boolean;
+function UplinkChoice({ config, g, uplinks, readOnly, onChange, esp }: { config: PhoneConfig; g: PhoneGroup; uplinks: RouterUplink[]; readOnly: boolean; esp: EspContext | null;
   onChange: (patch: Partial<PhoneGroup>) => void }) {
-  const value = g.uplink && g.uplink !== "" ? g.uplink : "auto";
-  const data = [
+  const value = g.uplink && g.uplink !== "" ? (esp ? g.uplink.replace(/^usb\./, "usb:") : g.uplink) : "auto";
+  // one network per uplink name is a setting from 0.3 on
+  if (esp && !esp.board.carriers) return null;
+  const order = esp ? readEsp32(config).uplinks : [];
+  const boards = order.includes("usb") ? config.usbLinks.filter((l) => l.internetSource && l.mode !== "PHONE_ROUTER").map((l) => `usb:${l.id}`) : [];
+  const data = esp ? [
+    { value: "auto", label: "Automatic: the best one that works" },
+    ...[...new Set([...order.filter((n) => n !== "usb"), ...boards])].map((n) => {
+      const up = uplinks.find((u) => u.name.replace(/^usb\./, "usb:") === n);
+      return { value: n, label: `${uplinkLabel(config, n)}${up && !up.up ? " · down" : ""}` };
+    }),
+  ] : [
     { value: "auto", label: "Automatic (the router's main route)" },
     ...uplinks.map((u) => ({ value: u.name, label: `${u.name}${u.device ? ` (${u.device})` : ""}${u.up ? "" : " · down"}` })),
     ...usbUplinks(config),
   ];
   // a choice the router no longer reports stays selectable
-  if (!data.some((d) => d.value === value)) data.push({ value, label: `${value} (not reported now)` });
+  if (!data.some((d) => d.value === value)) data.push({ value, label: esp ? `${uplinkLabel(config, value)} (no uplink now)` : `${value} (not reported now)` });
   return (
     <Stack gap={6}>
       <Select
         label="Uplink"
-        description="Where this network's internet goes out. A Wi-Fi, USB-tethering or modem uplink, or an RC32 whose link is an internet source."
+        description={esp ? "Where this network's internet goes out. The order of all uplinks is under Hardware."
+          : "Where this network's internet goes out. A Wi-Fi, USB-tethering or modem uplink, or an RC32 whose link is an internet source."}
         data={data}
         value={value}
         onChange={(v) => onChange(v === "auto" ? { uplink: "auto", uplinkStrict: undefined } : { uplink: v ?? "auto" })}
@@ -298,7 +382,7 @@ function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: Phon
       {value !== "auto" && (
         <SwitchRow
           label="Only this uplink"
-          description="On: no internet while it is down. Off: the router's main route meanwhile."
+          description={`On: no internet while it is down. Off: ${esp ? "the other uplinks are its backup" : "the router's main route meanwhile"}.`}
           checked={g.uplinkStrict === true}
           onChange={(v) => onChange({ uplinkStrict: v })}
           disabled={readOnly}
@@ -308,7 +392,15 @@ function UplinkChoice({ config, g, uplinks, readOnly, onChange }: { config: Phon
   );
 }
 
-export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed }: EditorProps) {
+export function NetworksEditor({ config, onChange, readOnly, router = false, uplinks = [], managed, esp = null }: EditorProps) {
+  const carriers = esp?.board.carriers ?? false;
+  const names = carriers ? wifiNames(config) : null;
+  /** A new network takes the own radio when that is free; on a device that has one network on it, it starts on none (before 0.3: switched off). */
+  const suggest = (): PhoneGroup => {
+    const g = suggestNewGroup(config, `Network ${config.groups.length + 1}`);
+    if (!esp || esp.board.multinet || !networkOn(config, "radio0")) return g;
+    return carriers ? { ...g, on: [] } : { ...g, enabled: false };
+  };
   const [editing, setEditing] = useState<{ group: PhoneGroup; isNew: boolean } | null>(null);
   // a network of a config set: locked here, changed in the set
   const locked = (g: PhoneGroup) => !!managed?.networks.has(g.id);
@@ -326,16 +418,19 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
 
   return (
     <Stack gap="sm">
+      {esp && carriers && <RadioTable config={config} onChange={onChange} readOnly={readOnly} esp={esp} />}
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
-          Each network is one password on the shared Wi-Fi name, with its own subnet and access rules. At most {MAX_GROUPS}.
+          {esp && !esp.board.multinet
+            ? `SegAP's own radio carries one network; several on it, a password each, come with version 0.3.1. ${carriers ? "More networks go on HaLow boards and ports" : "More are kept switched off"}. At most ${MAX_GROUPS}.`
+            : `Each network is one password on the shared Wi-Fi name, with its own subnet and access rules. At most ${MAX_GROUPS}.`}
         </Text>
         {!readOnly && (
           <Button
             size="xs"
             leftSection={<IconPlus size={14} />}
             disabled={config.groups.length >= MAX_GROUPS}
-            onClick={() => setEditing({ group: suggestNewGroup(config, `Network ${config.groups.length + 1}`), isNew: true })}
+            onClick={() => setEditing({ group: suggest(), isNew: true })}
           >
             Add network
           </Button>
@@ -351,16 +446,23 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
           {
             key: "on",
             header: "On",
-            render: (g) => (
-              <Switch
-                size="sm"
-                checked={g.enabled}
-                disabled={readOnly || locked(g)}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => onChange({ ...config, groups: config.groups.map((x) => (x.id === g.id ? { ...x, enabled: e.currentTarget.checked } : x)) })}
-                aria-label={`Switch ${g.name}`}
-              />
-            ),
+            render: (g) => {
+              const why = esp && !g.enabled ? enableConflict(config, g, esp.board.multinet) : null;
+              return (
+                <Tooltip label={why} disabled={!why} multiline maw={300} withArrow>
+                  <span>
+                    <Switch
+                      size="sm"
+                      checked={g.enabled}
+                      disabled={readOnly || locked(g) || !!why}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => onChange({ ...config, groups: config.groups.map((x) => (x.id === g.id ? { ...x, enabled: e.currentTarget.checked } : x)) })}
+                      aria-label={`Switch ${g.name}`}
+                    />
+                  </span>
+                </Tooltip>
+              );
+            },
           },
           {
             key: "name",
@@ -374,13 +476,18 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
                   {locked(g) && managed && <FromSetBadge setId={managed.setId} setName={managed.setName} />}
                 </Group>
                 <Text size="xs" c="dimmed">
-                  {g.id} · password {isMasked(g.password) ? "hidden" : `${g.password.length} chars`}
+                  {names ? `Wi-Fi name ${names.get(g.id) ?? "?"}` : g.id} · password {isMasked(g.password) ? "hidden" : `${g.password.length} chars`}
                 </Text>
               </Stack>
             ),
             sort: (g) => g.name,
           },
           { key: "subnet", header: "Subnet", render: (g) => <Mono>{networkCidr(g.gateway, g.prefix) || DASH}</Mono> },
+          ...(carriers ? [{
+            key: "radios",
+            header: "Radios and ports",
+            render: (g: PhoneGroup) => <Text size="sm" c={carriersOf(g).length ? undefined : "orange"}>{carriersOf(g).map((x) => radioLabel(config, x)).join(", ") || "on no radio"}</Text>,
+          }] : []),
           { key: "dhcp", header: "DHCP", render: (g) => <Text size="sm">{g.dhcpStart} – {g.dhcpEnd}</Text>, wide: true },
           {
             key: "access",
@@ -429,6 +536,7 @@ export function NetworksEditor({ config, onChange, readOnly, router = false, upl
             lockedBy={!editing.isNew && locked(editing.group) ? managed?.setName ?? null : null}
             router={router}
             uplinks={uplinks}
+            esp={esp}
             onCancel={() => setEditing(null)}
             onSave={(c) => {
               onChange(c);
