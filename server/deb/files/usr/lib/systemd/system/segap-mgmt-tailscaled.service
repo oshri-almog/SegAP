@@ -4,7 +4,8 @@
 Description=Tailscale of the SegAP management server
 Documentation=https://github.com/oshri-almog/SegAP/wiki/Server-Tailscale-settings
 ConditionFileIsExecutable=/usr/sbin/tailscaled
-After=network-online.target
+# It waits for the server (own-page), and stops before it.
+After=network-online.target segap-mgmt.service
 Wants=network-online.target
 PartOf=segap-mgmt.target
 StartLimitIntervalSec=0
@@ -16,6 +17,8 @@ Group=segapmanaguser
 Environment=TS_DISABLE_SSH_SERVER=1 TS_DISABLE_TAILDROP=1
 # A server that was moved here has the identity of the old one: never both at once.
 ExecStartPre=/usr/lib/segap-mgmt/old-server
+# And nobody else's program as the page.
+ExecStartPre=/usr/lib/segap-mgmt/own-page
 ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --no-logs-no-support \
 	--statedir=/var/lib/segap-mgmt/tailscale --socket=/run/segap-mgmt-tailscale/tailscaled.sock
 StateDirectory=segap-mgmt/tailscale

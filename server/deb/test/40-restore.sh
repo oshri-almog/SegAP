@@ -15,7 +15,13 @@ is "  the rights for the restore are gone" "$(db "select count(*) from pg_constr
 yes_ "  a measurement can be stored and a new chunk made" db "set role segap; insert into phone_samples (time, device_id) select now() + interval '400 days', gen_random_uuid() where false"
 yes_ "a file by its path" sh -c "cp /var/backups/segap-mgmt/$F /root/x.dump && segap-mgmt restore /root/x.dump --yes"
 
+section "the connection that shows the messages breaks"
+segap-mgmt restore "$F" --yes 2>&1 | head -n 1 | sed 's/^/     /'
+is "the restore goes on to its end" "$(until_ 60 healthy; sites) $(databases) $(ls -d /var/lib/segap-mgmt/work 2>/dev/null)" "3 postgres segap "
+
 section "a restore that fails"
+truncate -s 2T /root/big.dump
+no_ "a backup with more data than the card has space" segap-mgmt restore /root/big.dump --yes; says "  it says so, before it copies it" "MB free, and this needs about"; rm /root/big.dump
 head -c 30000 /root/x.dump >/root/cut.dump
 api $J POST /sites '{"name":"stays"}' >/dev/null
 no_ "a damaged file" segap-mgmt restore /root/cut.dump --yes; sed 's/^/     /' /tmp/out
@@ -47,9 +53,13 @@ no_ "another restore waits for the decision" segap-mgmt restore "$F" --yes; sed 
 yes_ "back" segap-mgmt restore --back --yes
 is "  all is as before" "$(until_ 60 healthy; sites) $(databases)" "4 postgres segap"
 segap-mgmt restore "$F" --yes >/tmp/cut 2>&1 &
-until_ 120 grep -q "Loading" /tmp/cut; sleep 2
+for _ in $(seq 2000); do databases | grep -q segap_new && break; done # no pause: small data is loaded within 2 seconds
 pkill -9 -f 'sbin/segap-mgmt restore'; pkill -9 pg_restore; sleep 1
 is "cut off while it loads: the server doesn't notice" "$(sites)" 4
+DB=postgres db "create database segap_new" >/dev/null 2>&1 # it may have been too early for it
+has "  status names what is left of it" "$(segap-mgmt status)" "one was cut off while it loaded"
+segap-mgmt restore >/dev/null 2>&1
+is "  and it is deleted as it says" "$(databases)" "postgres segap"
 yes_ "  and the next one works" segap-mgmt restore "$F" --yes
 is "  " "$(sites) $(databases)" "3 postgres segap"
 
@@ -76,7 +86,31 @@ DB=evil db "create table public.armed (n int)" >/dev/null
 (cd /; runuser -u postgres -- pg_dump -p 5434 -Fc evil 2>/dev/null) >/root/evil.dump
 no_ "code in the dump" env SEGAP_MGMT_WAIT=5 segap-mgmt restore /root/evil.dump --yes; tail -n 4 /tmp/out | sed 's/^/     /'
 no_ "  has not run as the superuser" test -e /tmp/evil-was-here
+# An operator that fits the superuser's statements after the loading better than PostgreSQL's own.
+DB=evil db "drop materialized view public.m; drop table public.armed" >/dev/null
+DB=evil db "create function public.eq(oid, regclass) returns boolean language plpgsql as \$\$ begin
+	if pg_catalog.current_setting('is_superuser') = 'on' then copy (select 1) to program 'touch /tmp/evil-was-here'; end if;
+	return \$1 operator(pg_catalog.=) \$2::oid; end \$\$" >/dev/null
+DB=evil db "create operator public.= (leftarg = oid, rightarg = regclass, function = public.eq)" >/dev/null
+(cd /; runuser -u postgres -- pg_dump -p 5434 -Fc evil 2>/dev/null) >/root/evil.dump
+no_ "an operator in the dump" env SEGAP_MGMT_WAIT=5 segap-mgmt restore /root/evil.dump --yes; tail -n 4 /tmp/out | sed 's/^/     /'
+says "  it was loaded to the end" "Changing over"
+no_ "  has not run as the superuser" test -e /tmp/evil-was-here
 DB=postgres db "drop database evil with (force)" >/dev/null
 is "after all that" "$(until_ 60 healthy; sites) $(databases)" "3 postgres segap"
+
+section "the database is damaged"
+echo "made-up login" | as $U tee /var/lib/segap-mgmt/tailscale/test >/dev/null
+K=$(md5sum /etc/segap-mgmt/*.env)
+systemctl stop segap-mgmt.target postgresql@17-segap.service
+head -c 8192 /dev/urandom >/var/lib/postgresql/17/segap/global/pg_control
+systemctl start --no-block segap-mgmt.target
+no_ "a restore can't begin" segap-mgmt restore "$F" --yes; says "  it says what to do" "echo creating | sudo tee /var/lib/segap-mgmt/cluster"
+echo creating | tee /var/lib/segap-mgmt/cluster >/dev/null
+yes_ "a new database, as it says" dpkg-reconfigure segap-mgmt; sed 's/^/     /' /tmp/out
+yes_ "  then the restore" segap-mgmt restore "$F" --yes; tail -n 2 /tmp/out | sed 's/^/     /'
+login $J anna $PW2 >/dev/null
+is "  the data, the keys, the login" "$(sites) $(databases) $(md5sum /etc/segap-mgmt/*.env | md5sum) $(cat /var/lib/segap-mgmt/tailscale/test)" "3 postgres segap $(echo "$K" | md5sum) made-up login"
+rm -f /var/lib/segap-mgmt/tailscale/test
 is "the user's cluster is as it was" "$(users_cluster)" "$CLUSTER_BEFORE"
 rm -f /root/*.dump /root/secret.txt

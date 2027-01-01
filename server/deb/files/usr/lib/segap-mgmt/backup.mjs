@@ -1,5 +1,5 @@
 /*
- * The daily backup, as segapmanaguser (segap-mgmt-backup.service): mgmtctl makes and checks the dump, then the old ones go,
+ * The daily backup, as segapmanaguser (segap-mgmt-backup.service): the old ones go, mgmtctl makes and checks the dump,
  * then the second place gets what it doesn't have. The secret key is in none of them.
  *
  *   node backup.mjs            all of it
@@ -9,7 +9,7 @@
  * One JSON line as the answer, like mgmtctl. The result also goes to STATE/last.json, which "segap-mgmt status" shows.
  */
 import { spawn } from "node:child_process";
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, statfs, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -125,6 +125,20 @@ async function writeState(s) {
   await rename(join(STATE, "last.tmp"), join(STATE, "last.json"));
 }
 
+const tidy = async () => { for (const n of surplus(await readdir(DIR))) await unlink(join(DIR, n)); };
+
+/**
+ * Too little space for a dump like the newest one: it would take the last of the card from the database, which then stops.
+ * Returns the sentence about it, or null.
+ */
+async function full() {
+  const newest = (await readdir(DIR)).filter((n) => NAME.test(n)).sort().pop();
+  const s = await statfs(DIR);
+  const free = Math.floor((s.bavail * s.bsize) / 1048576);
+  const needed = 100 + Math.ceil(((newest ? (await stat(join(DIR, newest))).size : 0) * 1.3) / 1048576);
+  return free < needed ? `there is not enough free space for a backup: ${free} MB, and it needs about ${needed} MB. Delete something, also old backups in ${DIR}` : null;
+}
+
 async function main(local) {
   const at = new Date().toISOString();
   // what a power cut left of mgmtctl's work
@@ -133,6 +147,9 @@ async function main(local) {
     const s = await stat(join(DIR, e.name)).catch(() => null);
     if (s && Date.now() - s.mtimeMs > 3 * 3600_000) await rm(join(DIR, e.name), { recursive: true, force: true });
   }
+  await tidy().catch(() => {}); // it is done again below, and says then what is wrong
+  const little = await full();
+  if (little) return { ok: false, at, error: little };
   const r = await run(process.execPath, ["--max-old-space-size=48", MGMTCTL, "backup"], JSON.stringify({ dir: DIR }),
     { env: { ...process.env, PATH: "/usr/lib/postgresql/17/bin:/usr/bin:/bin" } });
   let made;
@@ -144,7 +161,7 @@ async function main(local) {
   if (!made.ok) return { ok: false, at, error: String(made.error) };
   let error = null;
   try {
-    for (const n of surplus(await readdir(DIR))) await unlink(join(DIR, n));
+    await tidy();
   } catch (err) {
     error = `The old backups can't be deleted: ${err.message}`;
   }

@@ -1,0 +1,19 @@
+#!/bin/sh
+# own-page: whether it is the server that listens where its Tailscale publishes the page. While the server is off every user of
+# the board could listen there, and would get the admins' passwords. Waits 20 seconds for it. The unit of the server's
+# Tailscale asks before each start.
+set -u
+. /usr/lib/segap-mgmt/lib.sh
+address=$(at)
+# as the kernel writes it: 127.0.0.77:8080 is 4D00007F:1F90
+hex=$(echo "$address" | awk -F '[.:]' 'NF == 5 { printf "%02X%02X%02X%02X:%04X", $4, $3, $2, $1, $5 }')
+[ -n "$hex" ] || exit 0 # somebody's own setting
+n=0
+until awk -v a="$hex" -v u="$(id -u)" '$2 == a && $4 == "0A" && $8 == u { ok = 1 } END { exit !ok }' /proc/net/tcp; do
+	n=$((n + 1))
+	[ $n -lt 20 ] || {
+		echo "The server doesn't listen on $address, so its page isn't published yet. Who does: sudo ss -ltnp" >&2
+		exit 1
+	}
+	sleep 1
+done

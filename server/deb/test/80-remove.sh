@@ -11,6 +11,14 @@ yes_ "  SegAP's user is there" getent passwd segapduser
 yes_ "installed again" dpkg -i "$PKG"
 is "  it goes on where it was" "$(db 'select count(*) from sites') $(md5sum </etc/segap-mgmt/secret.env)" "$N $K"
 
+segap-mgmt stop >/dev/null; segap-mgmt disable >/dev/null
+yes_ "removed while it is switched off, as after going back to Docker" dpkg -r segap-mgmt
+yes_ "  installed again" dpkg -i "$PKG"; says "  it stays off, and says so" "and at every boot: sudo segap-mgmt enable"
+is "  also at the next boot" "$(on segap-mgmt.service) $(systemctl is-enabled segap-mgmt.target)" "inactive disabled"
+yes_ "  and after one more installation" dpkg -i "$PKG"
+is "    " "$(on segap-mgmt.service) $(systemctl is-enabled segap-mgmt.target)" "inactive disabled"
+segap-mgmt enable >/dev/null; segap-mgmt start >/dev/null
+
 section "purged"
 yes_ "purge, without a question" sh -c 'dpkg --purge segap-mgmt </dev/null'; sed 's/^/     /' /tmp/out
 says "  it says what it deleted" "Deleted: "; says "  and what stays" "Kept: its backups"
@@ -37,6 +45,14 @@ usermod -e '' -s /bin/bash $U
 yes_ "somebody has opened it: installed again" dpkg -i "$PKG"
 is "  it is closed again" "$(getent shadow $U | cut -d: -f8) $(getent passwd $U | cut -d: -f7)" "1 /usr/sbin/nologin"
 rm -rf /usr/lib/segap
+
+section "the only backups are at the second place"
+K=$(md5sum </etc/segap-mgmt/secret.env); rm -rf /var/backups/segap-mgmt/*
+printf 'USER=u\nHOST=h\nPORT=22\nDIR=d\n' >/etc/segap-mgmt/backup-target
+yes_ "purge" dpkg --purge segap-mgmt
+is "  their key is kept" "$(md5sum </var/backups/segap-mgmt/secret.env)" "$K"
+yes_ "  installed again" dpkg -i "$PKG"
+is "  it is used" "$(md5sum </etc/segap-mgmt/secret.env)" "$K"
 
 section "PostgreSQL goes first"
 systemctl stop segap-mgmt.target postgresql@17-segap.service

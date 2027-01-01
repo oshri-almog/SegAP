@@ -59,13 +59,14 @@ db_port() {
 	echo "${port:-5433}"
 }
 # pg <user> <program> [arguments]: one of PostgreSQL's programs at the server's own cluster.
-# As segapmanaguser it is the role segap, which owns the data; as postgres the superuser.
+# As segapmanaguser it is the role segap, which owns the data; as postgres the superuser. That one doesn't look into the
+# schema public: with an operator or a function there a dump could slip its own code into the superuser's statements.
 pg() (
 	who=$1 program=$2
 	shift 2
-	role=postgres
-	[ "$who" = postgres ] || role=segap
-	as "$who" env PGHOST=/run/postgresql PGPORT="$(db_port)" PGUSER=$role PGOPTIONS="-c search_path=pg_catalog,public -c client_min_messages=warning" PGAPPNAME=segap-mgmt $PGBIN/"$program" "$@"
+	role=postgres path=pg_catalog
+	[ "$who" = postgres ] || role=segap path=pg_catalog,public
+	as "$who" env PGHOST=/run/postgresql PGPORT="$(db_port)" PGUSER=$role PGOPTIONS="-c search_path=$path -c client_min_messages=warning" PGAPPNAME=segap-mgmt $PGBIN/"$program" "$@"
 )
 # sql <user> <database> <statement...>: each in a transaction of its own; values without decoration
 sql() (
@@ -111,9 +112,16 @@ wait_healthy() {
 
 # only_one [<seconds to wait>]: one change at a time. The lock is held until the program ends.
 only_one() {
+	mask=$(umask)
+	umask 077 # whoever may read the file could hold the lock for good
 	exec 9>$LOCK
+	umask "$mask"
 	flock -w "${1:-0}" 9
 }
+# prerm makes this note at an upgrade, and it goes when there is a backup from before. As long as it is there the server's unit
+# doesn't start: the new version may change the database, and the old one can't read that any more.
+UPGRADING=$VAR/upgrading
+UPGRADE_TEXT="an upgrade isn't complete: there is no backup from before it, and the new version may change the database. So the server stays off. If the card is full, make some space. Then: sudo dpkg --configure -a; sudo segap-mgmt backup; sudo segap-mgmt start. (To start it without a backup: sudo rm $UPGRADING; sudo segap-mgmt start)"
 # The rehearsal's drop-ins (data.sh) are also what says that this is one.
 rehearsal() { [ -e $RUNTIME/segap-mgmt.service.d/rehearsal.conf ]; }
 

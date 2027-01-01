@@ -2,8 +2,8 @@
 # old-server [<name>]: whether the server that this board replaces still runs. After a move this board has its identity: both
 # would be the same machine, and devices would reach now one and now the other. Ends with 1 as long as it can be seen.
 # The unit of the server's Tailscale asks before each start, "segap-mgmt import" before anything is moved (with the name).
-# It is seen through the board's own Tailscale; without that there is nothing to look with. Our own tailscaled is off at
-# that moment, so nobody else can be the one that answers.
+# It is seen through the board's own Tailscale; without that there is nothing to look with. Our own tailscaled is off when
+# the unit asks, so nobody else can be the one that answers; at one more import it may be the one, and the import says so.
 set -u
 host=${1:-}
 if [ -z "$host" ]; then

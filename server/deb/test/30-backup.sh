@@ -6,6 +6,9 @@ F=$(ls /var/backups/segap-mgmt)
 is "  one file, for the server's user only" "$(stat -c '%a %U' /var/backups/segap-mgmt/*)" "600 $U"
 is "  without the key" "$(grep -c -F "$KEY1" /var/backups/segap-mgmt/"$F")" 0
 yes_ "the list" segap-mgmt backups; cat /tmp/out; says "  has it" "$F"
+as $U touch "/var/backups/segap-mgmt/$(printf 'x\033]0;made-up\007.dump')"
+yes_ "a name with control characters" segap-mgmt backups; is "  they don't reach the terminal" "$(LC_ALL=C grep -c "$(printf '\033')" /tmp/out) $(grep -c 'made-up' /tmp/out)" "0 1"
+rm -f /var/backups/segap-mgmt/x*
 is "over ctl" "$(ctl backup </dev/null | json ok) $(ctl backups </dev/null | json backups | grep -o '"name"' | wc -l)" "true 2"
 is "ctl takes no folder" "$(echo '{"dir":"/tmp"}' | ctl backup | json file | cut -d/ -f1-4)" /var/backups/segap-mgmt
 is "which ones stay: 60 days, three on the last day" "$(node --input-type=module -e '
@@ -22,6 +25,12 @@ mount -t tmpfs -o size=64k,mode=700,uid="$(id -u $U)",gid="$(id -g $U)" none /va
 no_ "the backup fails" segap-mgmt backup; sed 's/^/     /' /tmp/out
 is "  and leaves nothing" "$(ls -A /var/backups/segap-mgmt)" ""
 has "  status shows it" "$(segap-mgmt status)" "THE LAST ONE FAILED"
+umount /var/backups/segap-mgmt
+# 110 MB with a newest backup of 20 MB: the next one would fit, but the database on the same card needs the rest.
+mount -t tmpfs -o size=130m,mode=700,uid="$(id -u $U)",gid="$(id -g $U)" none /var/backups/segap-mgmt
+as $U sh -c 'for d in 1 2 3 4 5 6 7 8 9; do : >/var/backups/segap-mgmt/segap-2026010$d-033000.dump; done; head -c 20000000 /dev/zero >/var/backups/segap-mgmt/segap-20260109-033000.dump'
+no_ "nearly full: no backup is tried" segap-mgmt backup; says "  it says so" "not enough free space for a backup"
+is "  the surplus is gone, and the newest 7 are there" "$(ls -A /var/backups/segap-mgmt | sed 's/segap-2026010//; s/-.*//' | tr '\n' ' ')" "1 3 4 5 6 7 8 9 "
 umount /var/backups/segap-mgmt
 yes_ "  then it works again" segap-mgmt backup
 hasnt "  and status is calm" "$(segap-mgmt status)" FAILED

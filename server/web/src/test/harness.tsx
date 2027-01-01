@@ -30,7 +30,7 @@ export function installHarness(): Harness {
   const h: Harness = { requests: [], read: () => null, write: () => ({ status: 200, body: {} }), errors: [], sockets: [] };
 
   // jsdom renders slowly; the first test also loads every module.
-  configure({ asyncUtilTimeout: 8000 });
+  configure({ asyncUtilTimeout: 20_000 });
 
   beforeAll(() => {
     // What jsdom lacks and Mantine uses.

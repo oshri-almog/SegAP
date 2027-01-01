@@ -7,8 +7,10 @@ Documentation=https://github.com/oshri-almog/SegAP/wiki
 # Not Requires=: then a database that fails once and comes back would leave the server off for good. It waits for the
 # database by itself.
 Wants=postgresql@17-segap.service
-After=network.target postgresql@17-segap.service segap-mgmt-tshelper.service
+After=network.target postgresql@17-segap.service
 PartOf=segap-mgmt.target
+# An upgrade that isn't complete, also after a power cut: no start before there is a backup (lib.sh).
+ConditionPathExists=!/var/lib/segap-mgmt/upgrading
 # The database may be away for minutes (a full card, a restore): it goes on trying.
 StartLimitIntervalSec=0
 
