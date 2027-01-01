@@ -11,6 +11,6 @@ export {
   MAGIC_DNS, RC32_LAN_OCTETS, ENGINE_MODES, readGroup, readUsbLink, readPhoneConfig, isMasked, asProfile,
   withSettingsOf, syncedProfiles, nextProfileId, saveProfile, addProfile, deleteProfile, nextGroupId, nextUsbLinkId,
   suggestNewGroup, suggestUsbLink, withoutGroup, withoutLink, syncDhcpRange, networkName, linkLabel, linkCidr,
-  validateSsid, ssidBytes, validatePassword, validateProfileName, validateGroup, validateConfig, validateRemoteSubnet,
+  validateSsid, ssidBytes, validatePassword, validateProfileName, validateGroup, isUsbIface, validateConfig, validateRemoteSubnet,
   validateUsbLinks, usbWarnings, uplinkProblem, storageProblem, validateRouterConfig, allProblems,
 } from "@segap/shared";

@@ -4,8 +4,11 @@
     on; 0x1001 = 4097 is the ESP32-S3's own USB serial port (USB networking off, or a flashing/safe-mode boot). Any
     ESP32-S3 board shows as 0x1001 too: SegAP asks its console before offering anything, and shows nothing for a board
     that doesn't answer like HaLowRouter.
+    Boards that run SegAP themselves (Raspberry Pi, MangoPi): 0x1D6B = 7531, 0x0104 = 260 is the generic id of Linux
+    gadgets, so only with SegAP's own names. (Their repair link has the same maker, but another product name.)
 -->
 <resources>
     <usb-device vendor-id="12346" product-id="16497" />
     <usb-device vendor-id="12346" product-id="4097" />
+    <usb-device vendor-id="7531" product-id="260" manufacturer-name="SegAP" product-name="SegAP USB port" />
 </resources>

@@ -22,10 +22,15 @@ object MgmtProtocol {
      * headers (HaLowRouter signed management); "usb.pair": prepares and pairs a board over its USB console. HaLowRouter
      * 1.10: "node.tunnel" (node.http through a via unit's tunnel), "node.confirm" (pre-signed confirms held and delivered
      * when the server goes silent), "node.blob" (firmware images handed over in pieces, uploaded with bodyBlob).
+     * "acl": the config's "acl" (this phone's share of the access policy) is enforced and the telemetry reports it
+     * (server/ACCESS-POLICY.md "What devices report"; the Shizuku engine as not applied: it has no firewall).
+     * "addressing": the config's "addressing" (the block the server gave this phone) is kept, and networks created on
+     * the phone take their subnets from it (server/ADDRESS-PLAN.md). "tailscale-nodes": the networks' Tailscale nodes
+     * sign in with the server's keys (ts.authkey, ts.logout) and are reported (tel "ts"; server/NODE-NAMING.md).
      */
     val CAPS = listOf(
         "config", "hotspot", "rc32", "node.http", "diag.ping", "logs", "location", "watch", "node.sign", "usb.pair",
-        "node.tunnel", "node.confirm", "node.blob",
+        "node.tunnel", "node.confirm", "node.blob", "acl", "addressing", "tailscale-nodes",
         // the 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (keepWidth24)
         "radio.auto24",
     )
@@ -57,6 +62,11 @@ object MgmtProtocol {
         val appCode: Int,
         /** null: the app hasn't checked root yet. Left out then, so the server keeps what it knew. */
         val root: Boolean?,
+        /**
+         * The phone's factory Wi-Fi MAC (lowercase, colons), in hello only; null (left out) when it isn't known, or
+         * the hotspot runs on the Shizuku engine. The server names the phone's Tailscale machines with it.
+         */
+        val mac: String? = null,
     )
 
     /** `device` of the enrollment ([withApp]: with the app's version) and of hello; "root" only once it is known. */
@@ -64,6 +74,7 @@ object MgmtProtocol {
         put("name", d.name.take(80)).put("model", d.model.take(80)).put("android", d.android.take(20))
         if (withApp) put("appVersion", d.appVersion.take(20)).put("appCode", d.appCode)
         d.root?.let { put("root", it) }
+        if (!withApp) d.mac?.let { m -> com.oshri.multihotspot.engine.WifiMac.normalize(m)?.let { put("mac", it) } }
     }
 
     // ---- enrollment

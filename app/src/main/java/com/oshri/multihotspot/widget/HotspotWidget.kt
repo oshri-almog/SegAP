@@ -15,10 +15,12 @@ import com.oshri.multihotspot.HotspotController
 import com.oshri.multihotspot.R
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.netmap.LinkProber
 import com.oshri.multihotspot.netmap.NetworkMap
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.service.HotspotService
 import com.oshri.multihotspot.ui.MainActivity
@@ -82,7 +84,7 @@ class HotspotWidget : AppWidgetProvider() {
                     listOf(
                         HotspotController.config, HotspotController.status, HotspotController.busy,
                         HotspotController.error, HotspotController.backend, HotspotController.capabilities,
-                        HotspotController.usb, Rc32Manager.states, LinkProber.results,
+                        HotspotController.usb, Rc32Manager.states, LinuxBoards.states, LinkProber.results,
                     ),
                 ) { }.collect { render(app) }
             }
@@ -105,7 +107,7 @@ class HotspotWidget : AppWidgetProvider() {
             val title = when {
                 busy != null -> busy
                 running -> "Hotspot on"
-                s.state == EngineState.STARTING -> "Starting..."
+                s.state == EngineState.STARTING -> startingText(s.reason)
                 s.state == EngineState.FAILED -> "Hotspot stopped (error)"
                 s.state == EngineState.UNKNOWN && s.reason.isNotBlank() -> "Hotspot state unknown"
                 else -> "Hotspot off"
@@ -150,7 +152,7 @@ class HotspotWidget : AppWidgetProvider() {
                 gatewaysKnown = HotspotController.capabilities.value.firewall, usb = HotspotController.usb.value,
                 rc32 = Rc32Manager.states.value, upstream = s.upstream.takeIf { it.isNotBlank() }?.let { HotspotController.upstreamName(it) },
                 phoneName = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL,
-                probes = LinkProber.results.value,
+                probes = LinkProber.results.value, linux = LinuxBoards.ofLinks(HotspotController.config.value),
             )
             return widgetRows(map, running)
         }

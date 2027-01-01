@@ -27,5 +27,13 @@ class Prefs(context: Context) {
             sp.edit().putString("owner", v?.name).putLong("ownerBoot", if (v == null) 0 else bootTime()).apply()
         }
 
+    /**
+     * The root engine's hotspot has taken the device's only Wi-Fi interface. Kept over a reboot, unlike [owner]: Wi-Fi
+     * is then still off, and the engine has to turn it back on ([com.oshri.multihotspot.HotspotController.onBoot]).
+     */
+    var tookOnlyWifi: Boolean
+        get() = sp.getBoolean("tookOnlyWifi", false)
+        set(v) { if (v != tookOnlyWifi) sp.edit().putBoolean("tookOnlyWifi", v).apply() }
+
     private fun bootTime() = System.currentTimeMillis() - SystemClock.elapsedRealtime()
 }

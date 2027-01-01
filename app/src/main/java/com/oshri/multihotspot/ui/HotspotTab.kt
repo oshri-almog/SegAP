@@ -47,8 +47,10 @@ import com.oshri.multihotspot.model.HotspotProfile
 import com.oshri.multihotspot.model.Mac
 import com.oshri.multihotspot.model.MacMode
 import com.oshri.multihotspot.model.ProfileEdit
+import com.oshri.multihotspot.model.RadioIface
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.model.WifiMode
+import com.oshri.multihotspot.model.withIface
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -85,7 +87,7 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
     val busy by HotspotController.busy.collectAsStateWithLifecycle()
     // Read so the greyed-out options follow root / Shizuku becoming (un)available.
     HotspotController.backend.collectAsStateWithLifecycle().value
-    HotspotController.rootAvailable.collectAsStateWithLifecycle().value
+    val root = HotspotController.rootAvailable.collectAsStateWithLifecycle().value
     HotspotController.shizukuState.collectAsStateWithLifecycle().value
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
@@ -115,12 +117,14 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
         EngineMode.ROOT -> false
         EngineMode.AUTO -> caps.radioDetails.not()
     }
+    val wifi by HotspotController.wifiLook.collectAsStateWithLifecycle()
+    val wifiOff = wifiHasToBeOff(draft.iface, wifi.found)
     fun edit(f: HotspotProfile.() -> HotspotProfile) { stored = stored.copy(draft = stored.draft.f()) }
 
     fun save() {
         val e = mutableListOf<String>()
         Validation.ssid(draft.ssid)?.let { e += it }
-        if (draft.iface == "wlan0" && draft.wifiMode != WifiMode.OFF) e += "Using wlan0 for the hotspot requires turning the phone's Wi-Fi off"
+        Validation.radioIface(draft.iface, draft.wifiMode)?.let { e += it }
         errors = e
         if (e.isNotEmpty()) return
         val moves = editingInUse && running && draft.engineMode != base.engineMode && HotspotController.movesEngine(owner, draft.engineMode)
@@ -199,6 +203,10 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
             }
 
             Gated(caps.radioDetails) {
+                WifiAdapterSection(draft.iface, base.iface, wifi, active = caps.radioDetails && root == true, running) { v -> edit { withIface(v) } }
+            }
+
+            Gated(caps.radioDetails) {
                 SectionLabel(
                     "Channel width",
                     "20 MHz: the most reliable choice on the crowded 2.4 GHz band.\n\n" +
@@ -214,9 +222,7 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
 
                 SectionLabel(
                     "Transmit power",
-                    "Lower power: shorter range (devices further away drop off), less interference with neighbours, a little " +
-                        "less battery. It is a limit for the whole Wi-Fi radio - the phone's own Wi-Fi connection too - while " +
-                        "the hotspot runs, and never goes above the legal maximum.",
+                    txPowerHelp(draft.iface),
                 )
                 ChoiceDropdown(
                     label = "Power",
@@ -239,8 +245,15 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                     "Keep as is: if the phone is on Wi-Fi, the hotspot shares that connection (repeater). Otherwise mobile data.\n\n" +
                         "Turn Wi-Fi off: always share mobile data. Wi-Fi is turned back on when the hotspot stops.",
                 )
-                OptionRow("Keep as is", draft.wifiMode == WifiMode.KEEP) { edit { copy(wifiMode = WifiMode.KEEP) } }
-                OptionRow("Turn Wi-Fi off", draft.wifiMode == WifiMode.OFF) { edit { copy(wifiMode = WifiMode.OFF) } }
+                // On the built-in Wi-Fi of a device that can't do both, the setting is kept for another adapter but not used.
+                val onlyOff = wifiOff && draft.iface == RadioIface.BUILT_IN
+                OptionRow(
+                    "Keep as is", !onlyOff && draft.wifiMode == WifiMode.KEEP, enabled = !wifiOff,
+                    note = if (wifiOff) "Not possible with the Wi-Fi adapter chosen above." else null,
+                ) { edit { copy(wifiMode = WifiMode.KEEP) } }
+                OptionRow("Turn Wi-Fi off", onlyOff || draft.wifiMode == WifiMode.OFF) {
+                    if (!onlyOff) edit { copy(wifiMode = WifiMode.OFF) }
+                }
             }
 
             Gated(caps.firewall) {
@@ -274,17 +287,6 @@ fun HotspotTab(padding: PaddingValues, onOpenManagement: () -> Unit = {}) {
                     }
                 }
                 OptionRow("Hardware", draft.macMode == MacMode.HARDWARE) { edit { copy(macMode = MacMode.HARDWARE) } }
-                SettingLabel(
-                    "Radio interface",
-                    "swlan0 works alongside the phone's own Wi-Fi connection.\n\n" +
-                        "wlan0 is the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile. When the hotspot stops, " +
-                        "SegAP switches the interface back to normal Wi-Fi.",
-                )
-                OptionRow("swlan0 (recommended)", draft.iface == "swlan0") {
-                    // wlan0 forced "Turn Wi-Fi off"; coming back, the phone may keep its Wi-Fi again.
-                    edit { copy(wifiMode = if (iface == "wlan0") WifiMode.KEEP else wifiMode, iface = "swlan0") }
-                }
-                OptionRow("wlan0 (not recommended)", draft.iface == "wlan0") { edit { copy(iface = "wlan0", wifiMode = WifiMode.OFF) } }
             }
 
             EngineSection(engineMode, profileName, inUse = editingInUse) { m -> edit { copy(engineMode = m) } }

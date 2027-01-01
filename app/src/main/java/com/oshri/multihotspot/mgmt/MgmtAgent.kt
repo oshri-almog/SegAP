@@ -17,6 +17,7 @@ import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.Validation
 import com.oshri.multihotspot.rc32.Rc32Events
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.Rc32Prepare
 import kotlinx.coroutines.CancellationException
@@ -837,13 +838,16 @@ object MgmtAgent {
             MgmtProtocol.configRev(c), HotspotController.status.value, HotspotController.backend.value, c,
             HotspotController.applied.value, readBattery(appContext), loc,
         )
-        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c))
+        val acl = Telemetry.acl(c, HotspotController.applied.value, HotspotController.status.value, HotspotController.backend.value)
+        val ts = Telemetry.ts(c, HotspotController.applied.value, HotspotController.status.value, HotspotController.backend.value)
+        return Telemetry.body(System.currentTimeMillis(), watch, phone, rc32Links(c), acl, ts)
     }
 
     private fun rc32Links(c: HotspotConfig): List<Telemetry.Rc32Link> {
         val usb = HotspotController.usb.value
         val states = Rc32Manager.states.value
-        return c.usbLinks.map { l ->
+        // A board that runs SegAP itself is no HaLow unit: it reports for itself, its link is in the config.
+        return c.usbLinks.filter { !LinuxBoards.isLinux(it.serial) }.map { l ->
             val ls = usb?.link(l.id)
             val st = states[l.id]
             val up = ls?.up == true
@@ -903,7 +907,7 @@ object MgmtAgent {
             var last: Set<String>? = null
             HotspotController.usb.collect { u ->
                 if (u == null) return@collect // unknown, not "everything unplugged"
-                val now = u.devices.map { it.serial }.toSet()
+                val now = u.devices.filter { !it.linux }.map { it.serial }.toSet()
                 last?.let { prev ->
                     val links = HotspotController.config.value.usbLinks
                     fun data(serial: String) = JSONObject().put("serial", serial)
@@ -943,6 +947,8 @@ object MgmtAgent {
         appCode = BuildConfig.VERSION_CODE,
         // Unknown until checked (left out of hello: the server keeps what it knew).
         root = HotspotController.rootAvailable.value,
+        // Root reads it (once, then kept); left out while the hotspot runs on Shizuku.
+        mac = HotspotController.wifiMac.takeIf { HotspotController.backend.value != BackendKind.SHIZUKU },
     )
 
     // ---- what the requests act on
@@ -961,6 +967,17 @@ object MgmtAgent {
         override fun linkProblems(c: HotspotConfig): List<String> = Validation.usbLinks(c)
 
         override suspend fun rootForUsb(): Boolean = withContext(Dispatchers.Main) { HotspotController.rootForRequest() }
+
+        override fun applyAcl() = HotspotController.applyAclAsync()
+
+        override suspend fun tsAuthKey(group: String, key: String, hostname: String?): com.oshri.multihotspot.engine.TsKeyLogin.Outcome =
+            withContext(Dispatchers.Main) { HotspotController.tsAuthKey(group, key, hostname) }
+                ?: throw OpError(MgmtProtocol.Codes.UNAVAILABLE, "Per-network Tailscale nodes need root (Magisk)")
+
+        override suspend fun tsLogout(group: String): String? = withContext(Dispatchers.Main) {
+            if (!HotspotController.rootForRequest()) throw OpError(MgmtProtocol.Codes.UNAVAILABLE, "Per-network Tailscale nodes need root (Magisk)")
+            HotspotController.tsLogout(group)
+        }
 
         override suspend fun saveConfig(c: HotspotConfig): HotspotConfig = withContext(Dispatchers.Main) {
             val before = MgmtProtocol.configRev(HotspotController.config.value)
@@ -1026,7 +1043,8 @@ object MgmtAgent {
 
         override fun boards(): List<NodeHttp.Board> {
             val usb = HotspotController.usb.value
-            return config.usbLinks.filter { it.enabled }.map { l ->
+            // (Not a board that runs SegAP itself: it has none of a HaLow unit's API.)
+            return config.usbLinks.filter { it.enabled && !LinuxBoards.isLinux(it.serial) }.map { l ->
                 val ls = usb?.link(l.id)
                 val ownIp = ls?.ip?.let { Ipv4.parse(it) }
                 val prefix = ls?.prefix ?: l.prefix

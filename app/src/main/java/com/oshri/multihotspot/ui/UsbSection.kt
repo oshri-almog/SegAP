@@ -53,6 +53,7 @@ import com.oshri.multihotspot.engine.UsbDevice
 import com.oshri.multihotspot.engine.UsbStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.UsbLink
+import com.oshri.multihotspot.rc32.LinuxBoardState
 import com.oshri.multihotspot.rc32.RemoteDevice
 import com.oshri.multihotspot.rc32.UnitMgmt
 import kotlinx.coroutines.launch
@@ -72,12 +73,16 @@ class UsbView(
     val hotspotRunning: Boolean,
     /** Each link's HaLowRouter units' signed management (from its RC32's /api/clients), by link id. */
     val units: Map<String, List<UnitMgmt?>> = emptyMap(),
+    /** The boards that run SegAP themselves (LinuxBoards), by serial: which ones they are, and what they said last. */
+    val linux: Set<String> = emptySet(),
+    val boards: Map<String, LinuxBoardState> = emptyMap(),
 )
 
 /**
- * The Networks tab's "USB networks (RC32)" part, after the Wi-Fi networks: a card per USB link, a card per RC32
- * plugged in without a link, and a card per board plugged in with its USB networking off (once its console has
- * said what it is: another ESP32 board gets none).
+ * The Networks tab's "USB networks (RC32, SegAP boards)" part, after the Wi-Fi networks: a card per USB link, a card
+ * per RC32 plugged in without a link, and a card per board plugged in with its USB networking off (once its console has
+ * said what it is: another ESP32 board gets none). Boards that run SegAP themselves have cards of their own
+ * (LinuxBoardSection.kt).
  */
 fun LazyListScope.usbNetworksSection(
     v: UsbView,
@@ -88,22 +93,24 @@ fun LazyListScope.usbNetworksSection(
     item(key = "usb:header") {
         Column {
             SectionHeader(
-                "USB networks (RC32)",
-                help = "Plug an RC32 into the phone's USB port. The phone can be its router, or it can be yours.",
+                "USB networks (RC32, SegAP boards)",
+                help = "Plug an RC32 into the phone's USB port. The phone can be its router, or it can be yours.\n\n" +
+                    "A Raspberry Pi or MangoPi that runs SegAP works the same way: plug its USB device port into the phone.",
             )
             if (!v.available) UnavailableNote(HotspotController.USB_NEEDS_ROOT, Modifier.padding(top = 6.dp))
         }
     }
     items(v.config.usbLinks, key = { "usb:link:" + it.id }) { l ->
         val idx = v.config.usbLinks.indexOf(l)
-        UsbLinkCard(v, l, usbLinkColor(idx), onEdit = { onEdit(l.id) }, onManage = { onManage(l.id) }, onMessage = onMessage)
+        if (l.serial in v.linux) LinuxLinkCard(v, l, usbLinkColor(idx), onEdit = { onEdit(l.id) }, onOpenPage = { onManage(l.id) }, onMessage = onMessage)
+        else UsbLinkCard(v, l, usbLinkColor(idx), onEdit = { onEdit(l.id) }, onManage = { onManage(l.id) }, onMessage = onMessage)
     }
     if (!v.available) return
     val linked = v.config.usbLinks.map { it.serial }.toSet()
     val devices = v.usb?.devices ?: emptyList()
     // An RC32 with USB networking on that no link knows yet.
     items(devices.filter { it.networking && it.serial !in linked }, key = { "usb:new:" + it.serial }) { d ->
-        NewRc32Card(v, d, onMessage)
+        if (d.linux) NewLinuxCard(v, d, onMessage) else NewRc32Card(v, d, onMessage)
     }
     // Boards with USB networking off (USB id 1001) without a link: only once their console said they are RC32s.
     // A linked one is shown on its link's card.
@@ -113,7 +120,7 @@ fun LazyListScope.usbNetworksSection(
     ) { d -> UsbOffCard(v, d) }
     if (v.config.usbLinks.isEmpty() && devices.none { it.networking || v.probes[it.serial]?.isRc32 == true }) item(key = "usb:empty") {
         Text(
-            "No RC32 plugged in.",
+            "No RC32 or SegAP board plugged in.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),

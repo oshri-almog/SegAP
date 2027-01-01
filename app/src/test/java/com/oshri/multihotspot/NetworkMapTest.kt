@@ -410,7 +410,7 @@ class NetworkMapTest {
     }
 
     @Test fun upstreamNames() {
-        assertEquals("Mobile data", NetworkMap.upstreamLabel("rmnet_data0"))
+        for (n in listOf("rmnet_data0", "ccmni1", "seth_lte9", "v4-rmnet_data0", "v4-seth_lte0")) assertEquals(n, "Mobile data", NetworkMap.upstreamLabel(n))
         assertEquals("Wi-Fi", NetworkMap.upstreamLabel("wlan0"))
         assertEquals("RC32 Shed", NetworkMap.upstreamLabel("RC32 Shed"))
         assertNull(NetworkMap.upstreamLabel(" "))

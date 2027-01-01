@@ -1,6 +1,7 @@
 package com.oshri.multihotspot.engine
 
 import android.content.Context
+import android.util.Log
 import com.oshri.multihotspot.engine.RootShell.quote
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.EngineStatus
@@ -19,6 +20,18 @@ class Engine(private val context: Context) {
 
     private var scriptChecked = false
 
+    private val usbDrivers = UsbDrivers(
+        release = System.getProperty("os.version").orEmpty(),
+        staging = File(context.filesDir, "drivers"),
+        open = { context.assets.open("drivers/$it") },
+        run = { command, timeoutMs -> RootShell.run(command, timeoutMs) },
+    )
+
+    /** [UsbDrivers.install], for the commands that look at the drivers. After a failure they go on: [UsbDrivers.problem]. */
+    private suspend fun installDrivers(force: Boolean = false) {
+        usbDrivers.install(force)?.let { Log.w("SegAP", "USB Wi-Fi drivers: $it") }
+    }
+
     /**
      * Makes filesDir/mh_engine.sh match the app's copy. Runs at every start and once per process otherwise, so
      * after an app update even status/stop use the new script. Written via rename so a running sh keeps reading
@@ -36,12 +49,10 @@ class Engine(private val context: Context) {
         scriptChecked = true
     }
 
-    /** Regulatory country the Wi-Fi driver is currently using (never chosen by the user). */
-    private suspend fun countryCode(): String? {
-        val r = RootShell.run("cmd wifi get-country-code", 10_000)
-        // "Wifi Country Code = IL"
-        return Regex("\\b([A-Z]{2})\\b").find(r.output.substringAfterLast("="))?.groupValues?.get(1)
-    }
+    /** The Wi-Fi country this device is set to ([CountryCode]); null when it doesn't say. */
+    private suspend fun countryCode(): String? =
+        CountryCode.fromCommand(RootShell.run(CountryCode.ASK, 10_000).output)
+            ?: CountryCode.fromDevice(RootShell.run(CountryCode.LOOK, 15_000).output)
 
     /** Native helper for per-device radio stats, extracted from the APK (jniLibs) by the installer. */
     private fun wlHelper(): String =
@@ -49,14 +60,14 @@ class Engine(private val context: Context) {
 
     suspend fun start(config: HotspotConfig): RootShell.Result {
         installScript(force = true)
-        val cc = countryCode() ?: "IL"
-        ConfigWriter.writeAll(config, cc, cfgDir, wlHelper())
-        return RootShell.run("sh ${quote(script.absolutePath)} start ${quote(cfgDir.absolutePath)}", 120_000)
+        installDrivers(force = true)
+        ConfigWriter.writeAll(config, countryCode(), cfgDir, wlHelper())
+        return RootShell.run(startCommand(script.absolutePath, cfgDir.absolutePath, usbDrivers.problem), START_TIMEOUT_MS)
     }
 
     suspend fun stop(): RootShell.Result {
         installScript()
-        return RootShell.run("sh ${quote(script.absolutePath)} stop", 60_000)
+        return RootShell.run("sh ${quote(script.absolutePath)} stop", STOP_TIMEOUT_MS)
     }
 
     suspend fun status(): EngineStatus {
@@ -76,7 +87,21 @@ class Engine(private val context: Context) {
         return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
-    // ---- Tailscale instances for exit nodes (one per group; see mh_engine.sh)
+    /**
+     * Makes the access policy share [text] (ConfigWriter.aclConf; null = none) the engine's: a running hotspot's
+     * firewall applies it now, without a restart, and the USB links' loop on its next pass ("mh_engine.sh acl").
+     * Written into the hotspot's config dir, so the next start applies it too and the engine's CFGSUM still matches
+     * [writtenConfigSum].
+     */
+    suspend fun aclApply(text: String?): RootShell.Result {
+        installScript()
+        ConfigWriter.writeAcl(text, cfgDir)
+        return RootShell.run("sh ${quote(script.absolutePath)} acl ${quote(cfgDir.absolutePath)}", 60_000)
+    }
+
+    // ---- Tailscale instances for exit nodes (one per group; see mh_engine.sh). The time limits include waiting for the
+    // watchdog, which may be starting the same instance (its lock: up to 90 s without namespaces). The login with a key
+    // keeps to a shorter one by itself: TsKeyLogin.ROOT_TIMEOUT_MS.
 
     /** Installs the downloaded official package (the engine checks [sha256] again). Returns the version or an error. */
     suspend fun tailscaleInstall(tgz: File, sha256: String): Result<String> {
@@ -92,20 +117,20 @@ class Engine(private val context: Context) {
     suspend fun tailscaleUp(groupId: String, hostname: String): com.oshri.multihotspot.model.TailscaleInstance {
         installScript()
         return com.oshri.multihotspot.model.TailscaleInstance.parse(
-            RootShell.run("sh ${quote(script.absolutePath)} ts-up ${quote(groupId)} ${quote(hostname)}", 90_000).output
+            RootShell.run("sh ${quote(script.absolutePath)} ts-up ${quote(groupId)} ${quote(hostname)}", 150_000).output
         )
     }
 
     suspend fun tailscaleStatus(groupId: String): com.oshri.multihotspot.model.TailscaleInstance {
         installScript()
         return com.oshri.multihotspot.model.TailscaleInstance.parse(
-            RootShell.run("sh ${quote(script.absolutePath)} ts-status ${quote(groupId)}", 30_000).output
+            RootShell.run("sh ${quote(script.absolutePath)} ts-status ${quote(groupId)}", 60_000).output
         )
     }
 
     suspend fun tailscaleDown(groupId: String) {
         installScript()
-        RootShell.run("sh ${quote(script.absolutePath)} ts-down ${quote(groupId)}", 30_000)
+        RootShell.run("sh ${quote(script.absolutePath)} ts-down ${quote(groupId)}", 120_000)
     }
 
     /**
@@ -120,7 +145,47 @@ class Engine(private val context: Context) {
     /** Signs the group's instance out of the tailnet and deletes its state. */
     suspend fun tailscaleLogout(groupId: String) {
         installScript()
-        RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 90_000)
+        RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 120_000)
+    }
+
+    /**
+     * Signs the group's instance in with the management server's one-off auth [key] under [hostname] (kept for its
+     * later logins), waiting for the login ([TsKeyLogin]). The key goes in a file of the app's own, never on the
+     * command line; the engine deletes it at once, and so does this, whatever happens.
+     */
+    suspend fun tailscaleAuthKey(groupId: String, key: String, hostname: String?): TsKeyLogin.Outcome {
+        installScript()
+        val f = File(context.filesDir, "tskey-" + java.util.UUID.randomUUID().toString())
+        return try {
+            f.writeText(key.trim() + "\n")
+            f.setReadable(false, false); f.setReadable(true, true)
+            val r = RootShell.run(TsKeyLogin.command(script.absolutePath, groupId, f.absolutePath, hostname), TsKeyLogin.ROOT_TIMEOUT_MS)
+            TsKeyLogin.parse(r.exitCode, r.output, key)
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** [tailscaleLogout] for the management server: the node's id when it was known (it deletes the machine by it). */
+    suspend fun tailscaleSignOut(groupId: String): String? {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} ts-logout ${quote(groupId)}", 120_000)
+        return r.output.lineSequence().firstOrNull { it.startsWith("TSID=") }?.substringAfter('=')?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** The phone's factory Wi-Fi MAC ([WifiMac]); null when it can't be found. */
+    suspend fun wifiMac(): String? {
+        installScript()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} wifi-mac", 15_000)
+        return if (r.exitCode < 0) null else WifiMac.parse(r.output)
+    }
+
+    /** The Wi-Fi adapters the hotspot can run on, running or not; null when they can't be read. Changes nothing. */
+    suspend fun wifiIfaces(): WifiIfaces? {
+        installScript()
+        installDrivers()
+        val r = RootShell.run("sh ${quote(script.absolutePath)} wifi-ifaces", 10_000)
+        return if (r.exitCode < 0) null else WifiIfaces.parse(r.output)?.copy(driversError = usbDrivers.problem)
     }
 
     // ---- USB part: RC32 boards on the phone's USB port (independent of the hotspot; see mh_engine.sh "usb")
@@ -164,9 +229,12 @@ class Engine(private val context: Context) {
         return ConsoleReply.parse(r.output)
     }
 
-    /** The phone's IPv4 networks now (address, prefix), on any interface: subnets an RC32 must not move into. */
-    suspend fun liveSubnets(): List<Pair<Long, Int>> {
-        val r = RootShell.run("ip -4 -o addr show", 10_000)
+    /**
+     * The phone's IPv4 networks now (address, prefix), on any interface ([except]: but this one): subnets an RC32 must
+     * not move into.
+     */
+    suspend fun liveSubnets(except: String? = null): List<Pair<Long, Int>> {
+        val r = RootShell.run("ip -4 -o addr show" + (except?.let { " | grep -v ${quote("^[0-9]*: $it ")}" } ?: ""), 10_000)
         if (!r.ok) return emptyList()
         return Regex("\\binet (\\d+\\.\\d+\\.\\d+\\.\\d+)/(\\d+)").findAll(r.output).mapNotNull { m ->
             val ip = Ipv4.parse(m.groupValues[1]) ?: return@mapNotNull null
@@ -177,5 +245,21 @@ class Engine(private val context: Context) {
 
     /** Last lines of hostapd's own log, for diagnosing start failures. */
     suspend fun hostapdLog(): String =
-        RootShell.run("logcat -d -s hostapd:* | grep -i -E 'fail|error|invalid|not permitted|busy|AP-' | tail -n 12", 15_000).output
+        RootShell.run("logcat -d -s hostapd:* | grep -i -E 'fail|error|invalid|not permitted|busy|AP-|INTERFACE-' | tail -n 12", 15_000).output
+
+    internal companion object {
+        /** [driversError]: why SegAP's USB Wi-Fi drivers aren't there; the engine says it when a start needs one. */
+        fun startCommand(script: String, cfgDir: String, driversError: String?): String =
+            (if (driversError != null) "MH_DRV_ERR=${quote(driversError)} " else "") + "sh ${quote(script)} start ${quote(cfgDir)}"
+
+        /**
+         * Longer than all of the start's waits together: about 65 s without a USB driver, up to 140 s for loading drivers
+         * (none is begun after 60 s, and the last one may take 45 s for insmod and 25 s for its interface), and 30 s for
+         * an adapter that is dead (its interface refuses to open, its driver is unloaded).
+         */
+        private const val START_TIMEOUT_MS = 300_000L
+
+        /** A driver may still be loading, and one whose adapter doesn't answer takes its time to close and unload. */
+        private const val STOP_TIMEOUT_MS = 120_000L
+    }
 }
