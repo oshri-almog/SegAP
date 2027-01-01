@@ -60,7 +60,7 @@ read_hidden() {
 	printf '%s' "$1" >/dev/tty
 	IFS= read -r answer </dev/tty || answer=''
 	rest=''
-	[ -z "${2:-}" ] || ! stty -icanon min 0 time 2 </dev/tty || rest=$(dd bs=4096 count=1 </dev/tty 2>/dev/null)
+	[ -z "${2:-}" ] || ! stty -icanon min 0 time 2 </dev/tty || rest=$(dd bs=4096 </dev/tty 2>/dev/null) # until nothing comes for 0.2 s
 	stty "$old" </dev/tty
 	trap - INT TERM HUP
 	printf '\n' >/dev/tty

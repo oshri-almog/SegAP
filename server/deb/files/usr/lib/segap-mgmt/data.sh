@@ -19,7 +19,7 @@ work_begin() {
 }
 work_end() {
 	rm -rf /var/lib/segap-mgmt/work
-	rm -f /etc/segap-mgmt/secret.env.restore
+	rm -f /etc/segap-mgmt/secret.env.restore /etc/segap-mgmt/secret.env.restore.new
 	for d in segap_new segap_setup; do
 		! has_database $d 2>/dev/null || drop $d
 	done
@@ -318,7 +318,8 @@ cmd_restore() {
 	if [ -n "$found" ]; then
 		keys=secret.env.restore
 		mine=$(sed -n 's/^MGMT_SECRET_KEYS_OLD=//p' $ETC/secret.env)
-		secret_file "$(sed -n 's/^MGMT_SECRET_KEY=//p' $ETC/secret.env)" "${mine:+$mine,}$found" | put_file $ETC/$keys 640 $ACCOUNT
+		secret_file "$(sed -n 's/^MGMT_SECRET_KEY=//p' $ETC/secret.env)" "${mine:+$mine,}$found" | put_file $ETC/$keys 640 $ACCOUNT ||
+			die "the key could not be stored. Is the card full? The server's data is unchanged"
 	fi
 	check_secrets $keys || die "$unreadable of its stored passwords can't be read: the backup is damaged. The server's data is unchanged"
 	# Before the data: at no moment is there any without its key. It stays also if the server goes back, and does no harm.
