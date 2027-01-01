@@ -22,6 +22,13 @@ no_ "a damaged file" segap-mgmt restore /root/cut.dump --yes; sed 's/^/     /' /
 echo "not a dump" >/root/no.dump
 no_ "something else" segap-mgmt restore /root/no.dump --yes; says "  it says so" "isn't a backup of this server"
 is "  the data is unchanged and the server runs" "$(sites) $(databases)" "4 postgres segap"
+# A newer server's: it has made a change to the database that this version doesn't have.
+db "insert into schema_migrations (name) values ('900_later.sql')"
+as $U sh -c 'cd /; PGHOST=/run/postgresql PGPORT=5434 PGUSER=segap /usr/lib/postgresql/17/bin/pg_dump -Fc segap 2>/dev/null' >/root/newer.dump
+db "delete from schema_migrations where name = '900_later.sql'"
+no_ "a newer server's data" segap-mgmt restore /root/newer.dump --yes; tail -n 1 /tmp/out | sed 's/^/     /'
+says "  it says why" "from a newer server: version $A on this board doesn't know these changes to the database: 900_later.sql."; says "  and what to do" "sudo sh install.sh"
+is "  the data is unchanged and the server runs" "$(sites) $(databases) $(healthy && echo runs)" "4 postgres segap runs"
 # A backup that loads, but with which the server can't start: it believes that its first change is still to be made.
 DB=segap db "set role segap; create table keep_migrations as select * from schema_migrations" >/dev/null
 db "delete from schema_migrations where name = '001_init.sql'"

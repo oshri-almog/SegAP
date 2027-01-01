@@ -47,6 +47,7 @@ server doesn't answer then, it goes back. If the power fails in between, `status
 
 - An upgrade makes a backup first. An older version can't read a newer database: to go back, install the old package and
   restore that backup.
+- `restore` and `import` refuse the data of a newer server, before anything is changed: upgrade this one first.
 - `apt remove` keeps data, settings, key, login and backups. `apt purge` deletes all but the backups and the key they need,
   which it puts beside them, for root only.
 - The package sources and PostgreSQL stay. To remove them: `/etc/apt/sources.list.d/segap-mgmt-*.sources`,

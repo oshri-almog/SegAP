@@ -50,6 +50,10 @@ bad_file() { # <what> <what it says>
 x() { rm -rf /root/x /root/x.tar; cp -r $M /root/x; }
 x; echo "users	99" >>/root/x/counts.tsv; sed -i '0,/^users\t/{/^users\t/d}' /root/x/counts.tsv; pack /root/x; bad_file "another number of rows" "don't have as many rows"; sed 's/^/     /' /tmp/out
 x; sed -i 's/^timescaledb=.*/timescaledb=2.11.0/' /root/x/manifest; pack /root/x; bad_file "another TimescaleDB" "the data needs TimescaleDB 2.11.0"; tail -n 1 /tmp/out | sed 's/^/     /'
+db "insert into schema_migrations (name) values ('900_later.sql')"
+x; (cd /; runuser -u postgres -- pg_dump -p 5434 -Fc segap 2>/dev/null) >/root/x/segap.dump; pack /root/x
+db "delete from schema_migrations where name = '900_later.sql'"
+bad_file "a newer server's data" "doesn't know these changes to the database: 900_later.sql."; tail -n 1 /tmp/out | sed 's/^/     /'
 x; sed -i "s#^MGMT_SECRET_KEY=.*#MGMT_SECRET_KEY=$(head -c 32 /dev/urandom | base64 -w0)#" /root/x/secret.env; pack /root/x; bad_file "another key" "can't be read with the keys in the file"
 x; pack /root/x; head -c 200000 /root/x.tar >/root/y; mv /root/y /root/x.tar; bad_file "cut off" "damaged"
 x; pack /root/x; (cd /root/x && ln -sf /etc/shadow evil && tar -rf /root/x.tar evil); bad_file "a link in it" "something in it that export.sh doesn't make"

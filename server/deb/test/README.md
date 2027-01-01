@@ -23,10 +23,10 @@ docker run $RIGHTS -v "$PWD/..:/src" segap-mgmt-deb-test bash /src/server/deb/te
 | `10-install.sh` | `install.sh` with the real sources, and that they can supply nothing else; a user's own cluster beside it, on the port the server would like; a test installation in the way; the account, who can read what, rights of the processes; every verb of `ctl`, the command, the first admin, passwords |
 | `20-again.sh` | The same version again, an upgrade with a change to the database and a backup before it, an upgrade while it is off or while a restore runs, the key gone |
 | `30-backup.sh` | Backups, which ones stay, a full card, the second place over a real SSH server: wrong key, other computer, catching up |
-| `40-restore.sh` | A restore, damaged files, data the server can't start with (it goes back), cut off while loading and while changing over; links and hostile dumps of a broken-in server user |
+| `40-restore.sh` | A restore, damaged files, a newer server's data, data the server can't start with (it goes back), cut off while loading and while changing over; links and hostile dumps of a broken-in server user |
 | `50-crash.sh` | `kill -9` of the server and its database while four clients write: every confirmed write is there. Cut off in a backup and in the installation |
 | `60-tailscale.sh` | A real `tailscaled` of the server's user up to the login link; who can't reach it; it doesn't start while the old server runs (made up) |
-| `70-import.sh` | The move: nine kinds of bad files, a rehearsal behind the fence, the real one from a file and from standard input |
+| `70-import.sh` | The move: ten kinds of bad files, a rehearsal behind the fence, the real one from a file and from standard input |
 | `80-remove.sh` | Remove, install again, purge, the backups and their key afterwards; beside SegAP's own account script; purge when PostgreSQL is gone |
 
 `fixture.sh` makes the old server's data in the database image that Docker uses (`/fixture` in the test's container).

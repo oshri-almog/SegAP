@@ -29,10 +29,26 @@ room() {
 	[ "$free" -ge "$1" ] || die "there are $free MB free, and this needs about $1 MB. Free some space first (sudo apt clean)"
 }
 
+# later_changes: the dump's changes to the database (api/migrations) that this version doesn't have. The dump says them as
+# text: nothing of it is loaded.
+later_changes() {
+	pg $ACCOUNT pg_restore -a -n public -t schema_migrations -f - <$WORK/segap.dump >$WORK/changes 2>/dev/null || return 1
+	ls $APP/api/migrations >$WORK/known
+	awk -F '\t' '$0 == "\\." { rows = 0 }
+		rows { print $name }
+		/^COPY public\.schema_migrations \(/ {
+			rows = 1; name = 1; columns = $0; sub(/^[^(]*\(/, "", columns); sub(/\).*/, "", columns)
+			n = split(columns, c, ", "); for (i = 1; i <= n; i++) if (c[i] == "name") name = i
+		}' $WORK/changes | LC_ALL=C tr -cd 'A-Za-z0-9_.\n-' | grep -vxFf $WORK/known | sort
+}
+
 # load <timescaledb version>: $WORK/segap.dump into the new database segap_new
 load() {
 	pg $ACCOUNT pg_restore -l <$WORK/segap.dump >$WORK/all 2>/dev/null && grep -q ' TABLE public schema_migrations ' $WORK/all ||
 		die "the file is damaged, or isn't a backup of this server. Nothing was changed"
+	# The server would start with a newer one's data, and work on tables it doesn't know.
+	later=$(later_changes) || die "the file is damaged. Nothing was changed"
+	[ -z "$later" ] || die "the data is from a newer server: version $(dpkg-query -W -f '${Version}' segap-mgmt) on this board doesn't know these changes to the database: $(echo $later). This board needs the version that the data comes from, or a later one. Get the newest with install.sh (sudo sh install.sh, as when the server was installed), then try again. Nothing was changed"
 	# The extensions are made here, in this board's versions. The Docker image has one more, which the server doesn't use.
 	grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION -|COMMENT - EXTENSION) |toolkit' $WORK/all >$WORK/list
 	chmod 644 $WORK/list
