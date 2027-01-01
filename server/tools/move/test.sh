@@ -2,15 +2,13 @@
 # Test of export.sh against a Docker project of its own, mgmtdeb-old (test-compose.yml: a real database with simulated
 # data, the real server, a real tailscaled that is never logged in). It never looks at any other project.
 #
-#   bash test.sh APP     APP: a folder with the built server for Linux (package.json, node_modules, api/dist,
-#                        api/migrations, shared/dist, web/dist), as C:/... on Windows
+#   docker build -t mgmtdeb-old:test ../..
+#   bash test.sh
 set -euo pipefail
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-APP=${1:?"usage: bash test.sh APP"}
 HERE=$(cd "$(dirname "$0")" && pwd)
 command -v cygpath >/dev/null && HERE=$(cygpath -m "$HERE")
 P=mgmtdeb-old
-export APP
 # made up for this test, and only in this project's containers
 TEST_SECRET_KEY=$(head -c 32 /dev/urandom | base64) && export TEST_SECRET_KEY
 compose() { docker compose -p $P -f "$HERE/test-compose.yml" "$@"; }
@@ -103,6 +101,15 @@ grep -q "isn't logged in" "$W/out" || { cat "$W/out"; fail "no reason for the re
 [ ! -e "$W/f.tar" ] || fail "a half finished file was left"
 for c in db server tshelper tailscale; do [ "$(state $c)" = true ] || fail "$c wasn't started again"; done
 ok "a failed --final starts the server again and leaves no file"
+
+# cut off while it stops the server, and later
+for s in "INT 2" "INT 6" "TERM 4"; do
+  # shellcheck disable=SC2086
+  ! timeout -s $s bash "$HERE/export.sh" --final --yes --project $P -o "$W/i.tar" 2>"$W/out" || fail "an interrupted --final ended well"
+  [ ! -e "$W/i.tar" ] || fail "an interrupted --final left a file"
+  for c in db server tshelper tailscale; do [ "$(state $c)" = true ] || { cat "$W/out"; fail "interrupted ($s): $c wasn't started again"; }; done
+done
+ok "an interrupted --final does the same"
 
 started
 # the names that a login leaves in the state file, with made-up values

@@ -53,5 +53,5 @@ Restoring it: a database that belongs to `segap`, the extension `timescaledb` in
 
 ## Test
 
-`bash test.sh APP` runs it against a Docker project of its own (`mgmtdeb-old`, simulated data), never against the real
-server. `APP` is a folder with the built server and its Linux `node_modules`.
+`docker build -t mgmtdeb-old:test ../..`, then `bash test.sh`: it runs against a Docker project of its own (`mgmtdeb-old`,
+simulated data), never against the real server. `../../deb/test/move.sh` shows the whole way to a board and back.
