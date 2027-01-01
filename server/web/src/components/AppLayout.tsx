@@ -1,6 +1,6 @@
 /*
  * The signed-in frame: header (live state, theme, account menu), the navigation, and for admins a banner when this
- * server's Tailscale needs attention. `local`: the local console on the Docker host, which has only Admin → Tailscale
+ * server's Tailscale needs attention. `local`: the local console on the server's own computer, which has only Admin → Tailscale
  * (at /): no live state, no password change, no banner (the page itself is there).
  */
 import {
@@ -53,7 +53,7 @@ import { useState, type ReactNode } from "react";
 import { Link, NavLink as RouterNavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client";
 import { notifyError, notifySuccess } from "../api/errors";
-import { qk, useTailscaleStatus } from "../api/hooks";
+import { qk, useInstall, useTailscaleStatus } from "../api/hooks";
 import { useLive } from "../api/live";
 import { ROLE_LABELS, useRole } from "../auth/roles";
 import { formatRelative } from "../lib/format";
@@ -284,6 +284,7 @@ function TailscaleNotice() {
 }
 
 export function AppLayout({ local = false }: { local?: boolean }) {
+  const { host } = useInstall();
   const [opened, { toggle, close }] = useDisclosure();
   const { isAdmin } = useRole();
   return (
@@ -332,7 +333,7 @@ export function AppLayout({ local = false }: { local?: boolean }) {
         </AppShell.Section>
         <AppShell.Section>
           <Text size="xs" c="dimmed" px="sm" py={4}>
-            {local ? "Local console on the Docker host" : "SegAP management server"}
+            {local ? `Local console on ${host}` : "SegAP management server"}
           </Text>
         </AppShell.Section>
       </AppShell.Navbar>

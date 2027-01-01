@@ -70,6 +70,8 @@ export const fleetProfileSchema = z.object({
   bands: bands.optional(),
   /** Routers: the 5 GHz width; absent: the radio's current one. */
   width5: width5.optional(),
+  /** ESP32 0.3: the 2.4 GHz channels of the boards on its USB, in the order of its links (profiles[].radios). */
+  boardChannels: z.array(z.number().int().min(1).max(11)).max(4).optional(),
 }).strict();
 export type FleetProfile = z.infer<typeof fleetProfileSchema>;
 
@@ -93,6 +95,8 @@ export const fleetNetworkSchema = z.object({
   /** Routers: "auto", a netifd uplink or "usb:<linkId>"; absent: auto. */
   uplink: z.string().max(40).optional(),
   uplinkStrict: z.boolean().optional(),
+  /** ESP32 0.3: on a device where it is new it also takes every free Wi-Fi radio of boards that are access points already. */
+  everyRadio: z.boolean().optional(),
   /** The kinds of device that get it. */
   platforms: z.array(z.enum(CONFIG_SET_PLATFORMS)).min(1).max(2),
 }).strict();

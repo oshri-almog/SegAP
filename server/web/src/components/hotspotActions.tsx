@@ -44,7 +44,12 @@ export function HotspotButton({ device, state = device.engine?.state, size = "xs
   const stop = () =>
     modals.openConfirmModal({
       title: `Stop the hotspot of ${device.name}?`,
-      children: <Text size="sm">Every device on the {noun}'s networks loses its connection until the hotspot is started again.</Text>,
+      children: (
+        <Text size="sm">
+          Every device on the {noun}'s {device.board?.carriers ? "Wi-Fi" : "networks"} loses its connection until the hotspot is started again.
+          {device.board?.carriers && " This stops all its hotspots, those of its HaLow boards too: each of these restarts for it, about 15 seconds. HaLow access points and Ethernet stay on."}
+        </Text>
+      ),
       labels: { confirm: "Stop hotspot", cancel: "Cancel" },
       confirmProps: { color: "red" },
       onConfirm: () => hotspot.mutate("stop"),

@@ -24,7 +24,7 @@ import { parseMeshStatus, parseStatus } from "../halow.js";
 import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { callPath, fetchNodeConfig, latestRow, nodeJson, readUnitStatus } from "./configs.js";
 import { createMeshJob, unitProblems, type MeshJobUnit } from "./jobs.js";
-import { approvedSql, getNodeRow, NODE_SELECT, type NodeRow } from "./nodes.js";
+import { approvedSql, getNodeRow, NODE_SELECT, ownedProblem, type NodeRow } from "./nodes.js";
 
 type J = Record<string, unknown>;
 
@@ -159,6 +159,8 @@ async function planFor(ctx: Ctx, doc: MeshDoc, meshId: string | null, o: { stric
     if (!n) continue;
     const ready = unitProblems(ctx.agents, n, { confirm: u.changes.length > 0, enc: u.changes.includes("halow.pass"), ...(o.jobId ? { jobId: o.jobId } : {}) });
     if (readErr.has(n.id)) ready.push(readErr.get(n.id)!);
+    const owned = ownedProblem(n, u.changes);
+    if (owned) u.problems.push(owned);
     (o.strict ? u.problems : u.warnings).push(...ready);
     // an access point whose stations are not in the mesh: they lose it
     if (n.halow_mode === "ap") {

@@ -1,0 +1,13 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: SegAP
+Source: https://github.com/oshri-almog/SegAP
+
+Files: *
+Copyright: the SegAP authors
+License: see the source
+ The terms are those of the source, https://github.com/oshri-almog/SegAP.
+
+Files: usr/lib/segap-mgmt/app/node_modules/*
+Copyright: the authors of each package
+License: see the packages
+ Each folder has its package's own licence and names its authors.

@@ -1,0 +1,8 @@
+menu "SegAP"
+    config SEGAP_BOARD
+        string "Board profile"
+        default "firebeetle2-p4"
+        help
+            The board's id from components/segap/src/boards.c, used when segap_config_t.board is NULL. The radio's SDIO pins
+            are ESP-Hosted's own settings.
+endmenu

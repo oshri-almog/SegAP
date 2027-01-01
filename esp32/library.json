@@ -1,0 +1,15 @@
+{
+    "name": "SegAP",
+    "version": "0.3.0",
+    "description": "Internet over HaLow (USB), Wi-Fi or Ethernet with failover, a hotspot, Tailscale, a setup page and management for ESP32-P4 boards. Needs framework = arduino, espidf (or espidf): see examples/arduino",
+    "frameworks": ["arduino", "espidf"],
+    "platforms": ["espressif32"],
+    "headers": ["segap.h", "segap/web.h"],
+    "build": {
+        "includeDir": "components/segap/include",
+        "srcDir": "components/segap/include",
+        "srcFilter": "-<*>",
+        "extraScript": "tools/pio_check.py"
+    },
+    "export": { "exclude": ["apps/*/build", "examples/*/build", "test"] }
+}

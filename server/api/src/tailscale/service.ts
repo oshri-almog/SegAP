@@ -28,7 +28,7 @@
  */
 import os from "node:os";
 import {
-  machineLabel, parseTsKey, TS_DEFAULT_TAG, type DeviceTailnetRemoval, type TsNodeKeys, type TsOneOffKey, type TsOneOffKeyBody, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
+  installTexts, machineLabel, parseTsKey, TS_DEFAULT_TAG, type DeviceTailnetRemoval, type TsNodeKeys, type TsOneOffKey, type TsOneOffKeyBody, type TsApiCredentialBody, type TsAuthKeyBody, type TsCheck, type TsCredentials,
   type TsCredentialSaveResult, type TsDevice, type TsDevicesResponse, type TsFunnelBody, type TsFunnelMode, type TsFunnelState, type TsFunnelStatus, type TsKeyExpiryBody, type TsLoginBody, type TsLoginResult,
   type TsLogoutBody, type TsLogoutCause, type TsRenameBody, type TsSettingsPatch, type TsStatus, type TsTagSelfBody,
 } from "@segap/shared";
@@ -156,6 +156,11 @@ export interface TailscaleDeps {
   now?: () => number;
   /** os.networkInterfaces: the server shares tailscale's network namespace, so it sees tailscale0's addresses. */
   ifaces?: () => NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+  /**
+   * Nothing but this server logs its tailscaled in (the package: a plain tailscaled with no containerboot, so no login
+   * link waits by itself): an automatic login then doesn't wait for one. Default false.
+   */
+  plainTailscaled?: boolean;
   /** How long a manual change waits for a monitor round to finish before answering busy (default 2 s). */
   lockWaitMs?: number;
 }
@@ -217,11 +222,13 @@ export function apiMessage(e: TsApiError): string {
 }
 
 function unavailableError(e: TsUnavailable): HttpError {
+  const t = installTexts(e.install);
   if (e.reason === "tailscaled") {
-    return new HttpError(503, "tailscale_unavailable", `The Tailscale container is not answering (${e.detail}): it is starting or restarting; try again in a few seconds`);
+    const what = t.tailscaled.charAt(0).toUpperCase() + t.tailscaled.slice(1);
+    return new HttpError(503, "tailscale_unavailable", `${what} is not answering (${e.detail}): it is starting or restarting; try again in a few seconds`);
   }
-  const extra = e.detail === "EACCES" ? "; the image's /run/segap-tshelper must be root:node 0750: rebuild the image" : "";
-  return new HttpError(503, "tailscale_unavailable", `The Tailscale helper (tshelper) is not answering (${e.detail}): run docker compose up -d${extra}`);
+  const extra = e.detail === "EACCES" && e.install === "docker" ? "; the image's /run/segap-tshelper must be root:node 0750: rebuild the image" : "";
+  return new HttpError(503, "tailscale_unavailable", `The Tailscale helper (tshelper) is not answering (${e.detail}): run ${t.restart}${extra}`);
 }
 
 /** Any error of this module as the API error the route sends. */
@@ -310,6 +317,7 @@ class Service implements TailscaleService {
   private readonly helper: TsHelper | null;
   private readonly api: TailscaleApi;
   private readonly now: () => number;
+  private readonly plainTailscaled: boolean;
   private readonly ifaces: () => NodeJS.Dict<os.NetworkInterfaceInfo[]>;
   private readonly lockWaitMs: number;
   private readonly loginLock = new Mutex();
@@ -369,6 +377,7 @@ class Service implements TailscaleService {
     this.api = d.api;
     this.now = d.now ?? Date.now;
     this.ifaces = d.ifaces ?? os.networkInterfaces;
+    this.plainTailscaled = d.plainTailscaled ?? false;
     this.lockWaitMs = d.lockWaitMs ?? 2000;
   }
 
@@ -506,7 +515,7 @@ class Service implements TailscaleService {
     return mapStatus({
       raw: v, configured: !!this.helper, unavailable: raw ? null : this.unavailable, publicUrl: this.publicUrl, row, now: t,
       checkedAt: this.rawAt ?? t, restartLoop: this.restartLoop(t), needsLoginSince: this.needsLoginSince,
-      holdUntil: this.linkHoldUntil, lookup: this.lookup, apiSelf,
+      holdUntil: this.linkHoldUntil, lookup: this.lookup, apiSelf, plainTailscaled: this.plainTailscaled,
     });
   }
 
@@ -516,7 +525,7 @@ class Service implements TailscaleService {
     const raw = await this.observe(t);
     if (!raw) {
       const u = this.unavailable ?? { reason: "helper" as const, detail: "no status" };
-      throw unavailableError(new TsUnavailable(u.reason, u.detail));
+      throw unavailableError(new TsUnavailable(u.reason, u.detail, this.helper?.install));
     }
     return raw;
   }
@@ -717,7 +726,7 @@ class Service implements TailscaleService {
       return;
     }
     const d = decideRelogin({
-      state: "NeedsLogin", authUrl: !!raw.AuthURL, needsLoginSince: this.needsLoginSince, now: t0, row, cause: cls,
+      state: "NeedsLogin", authUrl: !!raw.AuthURL || this.plainTailscaled, needsLoginSince: this.needsLoginSince, now: t0, row, cause: cls,
       holdUntil: this.linkHoldUntil,
     });
     if (d.method === "none") return;
@@ -868,7 +877,7 @@ class Service implements TailscaleService {
       code: { id: w.code.id, name: w.code.name, expiresAt: w.code.expires_at.toISOString() } } : { open: false, until: null, code: null };
     return funnelStatusOf({
       row, want: w.want, auto, changedBy: row.funnel_changed_by ? await this.username(row.funnel_changed_by) : null, configured: !!this.helper, raw,
-      unavailable: u ? unavailableError(new TsUnavailable(u.reason, u.detail)).message : null,
+      unavailable: u ? unavailableError(new TsUnavailable(u.reason, u.detail, this.helper?.install)).message : null,
       view: this.funnelSeen?.view ?? null, viewError: this.funnelSeen?.error ?? null, actionError: this.funnelActionError,
       checkedAt: this.funnelSeen?.at ?? this.rawAt,
     });

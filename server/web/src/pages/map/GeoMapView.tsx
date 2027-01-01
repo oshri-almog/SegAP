@@ -6,7 +6,7 @@
 import { Anchor, Badge, Box, Button, Chip, CloseButton, Group, NumberInput, Paper, Select, Stack, Text, Tooltip, useComputedColorScheme } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { IconFocus2, IconMapPin } from "@tabler/icons-react";
-import type { GeoMap } from "@segap/shared";
+import type { GeoMap, PositionSource } from "@segap/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useBestAp, useCoverage, useGeoMap, useNodes, useTopology } from "../../api/hooks";
@@ -44,7 +44,12 @@ import {
   unitColor,
 } from "../../lib/geo";
 import { LEGEND_TYPES, NETMAP_COLORS, halowModeText, legendLabel, linkColor } from "../../lib/netmap";
+import { POSITION_TEXT, isTyped } from "../../lib/position";
 import { type TimeRange, resolveRange } from "../../lib/timeRange";
+
+/** A router's place: "gps" and "board" are live ones, all else is typed (an older server doesn't say). */
+const sourceOf = (p: GeoMap["phones"][number] & { source?: string | null }): string => p.source ?? "fixed";
+const isLive = (p: GeoMap["phones"][number]) => ["gps", "board"].includes(sourceOf(p));
 
 type LayerKey = "units" | "phones" | "links" | "topology" | "coverage" | "best";
 
@@ -191,7 +196,7 @@ function SelectedPanel({ map, selected, onClose }: { map: GeoMap; selected: NonN
         )}
         <LinkText link={n.link} empty="no link data" />
         <Text size="xs" c="dimmed">
-          Position from {n.source === "gps" ? "its GPS" : n.source === "phone" ? "the phone it is on" : n.source === "fixed" ? "the fixed position" : n.source}
+          Position from {POSITION_TEXT[n.source as PositionSource] ?? n.source}
         </Text>
         <Group gap="xs">
           <Button size="compact-xs" component={Link} to={`/nodes/${n.id}`} variant="light">
@@ -222,7 +227,7 @@ function SelectedPanel({ map, selected, onClose }: { map: GeoMap; selected: NonN
       )}
       {p.platform === "openwrt" && (
         <Text size="xs" c="dimmed">
-          Router · fixed position
+          Router · {sourceOf(p) === "gps" ? "from its GPS" : sourceOf(p) === "board" ? "from the GPS of a HaLow board" : "fixed position"}
         </Text>
       )}
       <Anchor component={Link} to={`/devices/${p.id}`} size="sm">
@@ -335,7 +340,7 @@ export default function GeoMapView() {
             lon: n.lon,
             lat: n.lat,
             key: `${color}|${n.fixed}|${n.name}|${sel}`,
-            element: () => unitMarkerEl(n.name, color, n.fixed, `${n.name}${n.halowMode ? ` · ${halowModeText(n.halowMode)}` : ""}${n.online ? "" : " · offline"}${n.fixed ? " · fixed position" : ""}`, sel),
+            element: () => unitMarkerEl(n.name, color, n.fixed || isTyped(n.source), `${n.name}${n.halowMode ? ` · ${halowModeText(n.halowMode)}` : ""}${n.online ? "" : " · offline"}${n.fixed ? " · fixed position" : ""}`, sel),
             onClick: () => setSelected({ kind: "unit", id: n.id }),
           };
         })
@@ -345,10 +350,10 @@ export default function GeoMapView() {
           id: `p:${p.id}`,
           lon: p.lon,
           lat: p.lat,
-          key: `${p.online}|${p.name}|${p.platform}`,
+          key: `${p.online}|${p.name}|${p.platform}|${sourceOf(p)}`,
           element: () =>
             p.platform === "openwrt"
-              ? routerMarkerEl(p.name, p.online, `${p.name} (router)${p.online ? "" : " · offline"}`)
+              ? routerMarkerEl(p.name, p.online, `${p.name} (router)${p.online ? "" : " · offline"}`, isLive(p))
               : phoneMarkerEl(p.name, p.online, `${p.name} (phone)${p.online ? "" : " · offline"}`),
           onClick: () => setSelected({ kind: "phone", id: p.id }),
         }))
@@ -499,7 +504,7 @@ export default function GeoMapView() {
                 ]}
               />
             )}
-            {layers.units && <Hint>◆ fixed position · ● own GPS / phone</Hint>}
+            {layers.units && <Hint>◆ fixed or typed position · ● live (own GPS, phone, another unit)</Hint>}
             {layers.links && (
               <Legend
                 title="Links"

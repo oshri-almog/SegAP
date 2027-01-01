@@ -4,7 +4,7 @@
  * check, which gets a fixed sentence. Errors without a server body (a proxy, the network) fall back to the status.
  */
 import { notifications } from "@mantine/notifications";
-import { CONSOLE_LINK_COMMAND, type TsCheck } from "@segap/shared";
+import { installTexts, type InstallKind, type TsCheck } from "@segap/shared";
 import { isObj } from "../lib/json";
 import { ApiError } from "./client";
 
@@ -103,8 +103,11 @@ export function sentence(s: string): string {
 const ROLE_MESSAGE = "Your role doesn't allow this. Ask an admin.";
 
 /** A 403 `console_code` on the local console: the page has no console code, or an old one (the server restarted). */
-export const CONSOLE_CODE_MESSAGE =
-  `The console code is missing or out of date. On the Docker host run: ${CONSOLE_LINK_COMMAND}, and open the link it prints.`;
+const consoleCodeMessage = (kind: InstallKind) => {
+  const t = installTexts(kind);
+  return `The console code is missing or out of date. On ${t.host} run: ${t.consoleLink}, and open the link it prints.`;
+};
+export const CONSOLE_CODE_MESSAGE = consoleCodeMessage("docker");
 
 /** The checks of a Tailscale credential save that failed (400 `tailscale_credential`, `details.checks`). */
 export function tsChecksOf(details: unknown): TsCheck[] {
@@ -220,7 +223,8 @@ export function humanize(err: unknown): HumanError {
         return h("Tailscale API error", id ? sentence(`${m} (Tailscale request ${id})`) : said);
       }
       case "console_code":
-        return h("Console code needed", CONSOLE_CODE_MESSAGE);
+        // details.install: a server from the Debian package says so
+        return h("Console code needed", consoleCodeMessage(isObj(err.details) && err.details["install"] === "deb" ? "deb" : "docker"));
       case "internal":
         return h("Server error");
       default:

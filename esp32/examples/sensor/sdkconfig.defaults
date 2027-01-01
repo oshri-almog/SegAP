@@ -1,0 +1,4 @@
+# This project's own settings; they win over SegAP's.
+CONFIG_SEGAP_BOARD="firebeetle2-p4"
+# Relative to this folder. A project elsewhere copies the file.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions_16MB.csv"

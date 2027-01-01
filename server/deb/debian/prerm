@@ -1,0 +1,23 @@
+#!/bin/sh
+# Stops the server with its database and its Tailscale, for an upgrade until the new version runs.
+set -e
+
+NOTE=/run/segap-mgmt.was-active # postinst reads it
+
+# A restore or an import is never cut off in the middle.
+exec 9>/run/segap-mgmt.lock
+flock -w 60 9 || {
+	echo "SegAP management server: a restore or an import runs. Try again when it is done." >&2
+	exit 1
+}
+[ "$1" != failed-upgrade ] || exit 0
+[ -d /run/systemd/system ] || exit 0
+case "$(systemctl show -P ActiveState segap-mgmt.target 2>/dev/null)" in
+active | activating) was=yes ;;
+*) was=no ;;
+esac
+[ -f $NOTE ] || echo "$was" >$NOTE # a second run must not write down that it is stopped now
+systemctl stop segap-mgmt.target segap-mgmt-backup.service segap-mgmt.service segap-mgmt-tshelper.service \
+	segap-mgmt-tailscaled.service postgresql@17-segap.service || echo "SegAP management server: something of it didn't stop as it should" >&2
+[ "$1" != remove ] || rm -f /run/segap-mgmt.was-active
+exit 0

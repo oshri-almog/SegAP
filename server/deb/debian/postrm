@@ -1,0 +1,79 @@
+#!/bin/sh
+# remove: the program goes; data, settings, key, backups and the Tailscale login stay. purge: all but the backups goes.
+# It can run twice, when the package was never completely installed, and when PostgreSQL is already gone.
+set -e
+
+units_off() {
+	if command -v deb-systemd-helper >/dev/null 2>&1; then
+		deb-systemd-helper purge segap-mgmt.target >/dev/null 2>&1 || :
+	fi
+	rm -f /etc/systemd/system/multi-user.target.wants/segap-mgmt.target
+	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
+}
+
+case "$1" in
+remove)
+	units_off
+	rm -f /run/segap-mgmt.was-active
+	echo "The SegAP management server is removed. Still there: its data (database cluster 17/segap), settings and key in"
+	echo "/etc/segap-mgmt, and the backups in /var/backups/segap-mgmt. Installed again, it goes on where it was."
+	echo "To delete its data, settings and key: sudo apt purge segap-mgmt"
+	;;
+purge)
+	units_off
+	backups=''
+	for f in /var/backups/segap-mgmt/*; do
+		[ ! -e "$f" ] || backups=1
+	done
+	if [ -d /var/backups/segap-mgmt ]; then
+		# From here on it is root's, so nobody else can put anything there.
+		chown root:root /var/backups/segap-mgmt
+		chmod 700 /var/backups/segap-mgmt
+		if [ -n "$backups" ]; then
+			if [ -f /etc/segap-mgmt/secret.env ]; then
+				rm -rf /var/backups/segap-mgmt/secret.env
+				install -o root -g root -m 600 /etc/segap-mgmt/secret.env /var/backups/segap-mgmt/secret.env
+				sync /var/backups/segap-mgmt/secret.env
+			fi
+			for f in /var/backups/segap-mgmt/*; do
+				chown -h root:root "$f"
+			done
+		else
+			rm -rf /var/backups/segap-mgmt
+		fi
+	fi
+	# Only the cluster this package made has the note.
+	if [ -e /var/lib/segap-mgmt/cluster ]; then
+		! command -v pg_dropcluster >/dev/null 2>&1 || pg_dropcluster --stop 17 segap 2>/dev/null || :
+		# It leaves files it doesn't know, and isn't there when PostgreSQL went first.
+		rm -rf /etc/postgresql/17/segap /var/lib/postgresql/17/segap
+		rm -f /var/log/postgresql/postgresql-17-segap.log*
+	fi
+	for unit in segap-mgmt.service segap-mgmt-backup.service segap-mgmt-tailscaled.service segap-mgmt-tshelper.service; do
+		rm -f "/etc/systemd/system/$unit.d/rehearsal.conf"
+		rmdir "/etc/systemd/system/$unit.d" 2>/dev/null || :
+	done
+	login=''
+	[ ! -e /var/lib/segap-mgmt/tailscale/tailscaled.state ] || login=1
+	rm -rf /etc/segap-mgmt /var/lib/segap-mgmt /var/lib/systemd/timers/stamp-segap-mgmt-backup.timer
+	rm -f /run/segap-mgmt.was-active /run/segap-mgmt.lock
+	[ ! -d /run/systemd/system ] || systemctl daemon-reload || :
+	# The account can't log in and owns no other file. (segapduser belongs to SegAP's own package.)
+	if getent passwd segapmanaguser >/dev/null; then
+		userdel segapmanaguser >/dev/null 2>&1 || echo "The user segapmanaguser could not be deleted" >&2
+	fi
+	! getent group segapmanaguser >/dev/null || groupdel segapmanaguser >/dev/null 2>&1 || :
+	echo "Deleted: the SegAP management server's database, settings, secret key, Tailscale login and its user segapmanaguser."
+	if [ -n "$backups" ]; then
+		echo "Kept: its backups, with the key they need, in /var/backups/segap-mgmt (root only). A new installation uses them."
+		echo "To delete them, too: sudo rm -r /var/backups/segap-mgmt"
+	fi
+	[ -z "$login" ] || echo "Its machine stays in your Tailscale network. Delete it on https://login.tailscale.com/admin/machines"
+	;;
+upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) ;;
+*)
+	echo "postrm called with unknown argument '$1'" >&2
+	exit 1
+	;;
+esac
+exit 0

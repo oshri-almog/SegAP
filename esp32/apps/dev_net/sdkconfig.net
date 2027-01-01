@@ -1,0 +1,7 @@
+# What segap_net wants besides ../../sdkconfig.p4 and sdkconfig.radio-c6 (to be moved there)
+# lwIP's DHCP server forgets the oldest device beyond 8; the hotspot takes 10
+CONFIG_LWIP_DHCPS_MAX_STATION_NUM=32
+# the hotspot, Wi-Fi, Ethernet and the HaLow board
+CONFIG_MDNS_MAX_INTERFACES=5
+# a dead radio must not restart a board that is reached over USB or Ethernet: segap_net decides
+CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE=n

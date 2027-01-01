@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>SegAP setup</title>
+<!--style-->
+</head>
+<body>
+<header><div><span class="dot" id="dot"></span><h1><span id="name">SegAP</span><small id="state">Connecting...</small></h1>
+<button id="logout" hidden>Log out</button></div></header>
+<main>
+<div class="note bad" id="lost" role="status" hidden>SegAP doesn't answer. Check that this device is still connected to one of its networks. This page goes on by itself.</div>
+
+<div id="away" class="narrow" hidden>
+  <section><h2>This SegAP isn't set up yet</h2>
+  <p>Setup works only from its own hotspot:</p>
+  <p>1. On your phone or computer, open the Wi-Fi settings and join <b id="away-ssid"></b>. Its password is printed on the USB console.</p>
+  <p>2. Open <b id="away-url"></b> there.</p></section>
+</div>
+
+<div id="first" class="narrow" hidden>
+  <section><h2>Choose a password</h2>
+  <p>It protects this page. You need it every time you change something here, so write it down. Use another one than the hotspot's.</p>
+  <form id="first-form">
+    <input type="text" name="user" value="admin" autocomplete="username" hidden>
+    <label>New password (at least 8 characters)<input type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="64"></label>
+    <label>The same password again<input type="password" name="again" autocomplete="new-password" required maxlength="64"></label>
+    <button class="main">Save password</button><p class="msg" role="status"></p>
+  </form></section>
+</div>
+
+<div id="login" class="narrow" hidden>
+  <section><h2>Log in</h2>
+  <form id="login-form">
+    <input type="text" name="user" value="admin" autocomplete="username" hidden>
+    <label>Password of this page<input type="password" name="password" autocomplete="current-password" required maxlength="64"></label>
+    <button class="main">Log in</button><p class="msg" role="status"></p>
+  </form>
+  <details><summary>Forgot the password?</summary>
+  <p class="hint">Reset SegAP: hold its button for 10 seconds, or type <b>reset</b> on its USB console. It starts again as new and loses its settings.</p></details></section>
+</div>
+
+<div id="wait" class="narrow" hidden>
+  <section><h2 id="wait-title"></h2><p id="wait-text"></p><progress></progress></section>
+</div>
+
+<div id="app" hidden>
+  <nav id="menu" aria-label="Pages"></nav>
+  <div>
+    <div id="bars"></div>
+    <p class="msg" id="said" role="status"></p>
+    <div id="page"></div>
+  </div>
+  <nav id="bar" aria-label="Main pages"></nav>
+</div>
+<noscript><section>This page needs JavaScript.</section></noscript>
+</main>
+<!--script-->
+</body>
+</html>

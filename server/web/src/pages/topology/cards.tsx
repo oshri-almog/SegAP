@@ -221,6 +221,26 @@ function UnitCard({ data, scheme }: { data: TopoData; scheme: Scheme }) {
   );
 }
 
+/** An ESP32 device's uplink in use, and its radios and ports with a network on them (struck through: not working). */
+function EspRows({ ph, scheme }: { ph: NonNullable<TopologyNode["phone"]>; scheme: Scheme }) {
+  const p = NETMAP_COLORS[scheme];
+  const up = ph.uplinks?.find((u) => u.current);
+  const seen = new Set<string>();
+  const on = (ph.segments ?? []).filter((s) => !seen.has(s.on) && seen.add(s.on));
+  const short = (name: string) => (name === "radio0" ? "own radio" : name.startsWith("wifi:") ? "Wi-Fi" : name.startsWith("halow:") ? "HaLow" : name === "eth" ? "ETH" : "USB");
+  const title = (ph.segments ?? []).map((s) => `${s.ssid ?? s.group} on ${short(s.on)}: ${s.cidr}${s.problem ? ` (${s.problem})` : ""}`).join("\n");
+  return (
+    <>
+      {ph.uplinks && <div style={{ ...truncate, fontSize: 10.5, color: up ? p.wifi : p.muted }}>{up ? `internet: ${up.label ?? up.name}` : "no internet"}</div>}
+      {on.length > 0 && (
+        <div title={title} style={{ ...truncate, fontSize: 10.5, color: p.muted }}>
+          {on.map((s, i) => <span key={s.on} style={{ textDecoration: s.up === false ? "line-through" : undefined }}>{i > 0 && " · "}{short(s.on)}</span>)}
+        </div>
+      )}
+    </>
+  );
+}
+
 function PhoneCard({ data, scheme }: { data: TopoData; scheme: Scheme }) {
   const n = data.node;
   const ph = n.phone;
@@ -247,6 +267,7 @@ function PhoneCard({ data, scheme }: { data: TopoData; scheme: Scheme }) {
           </span>
         )}
       </div>
+      {ph && <EspRows ph={ph} scheme={scheme} />}
     </div>
   );
 }

@@ -25,12 +25,21 @@ import type { PeerStatus } from "./types.js";
 export const FUNNEL_PORT = 8443;
 /** The one path published. */
 export const FUNNEL_PATH = "/api/v1/agent/enroll";
-/** The server's public enrollment listener on 127.0.0.1 in the shared network namespace (fixed: main.ts listens there). */
+/** The server's public enrollment listener on LOOPBACK in the shared network namespace (fixed: main.ts listens there). */
 export const FUNNEL_BACKEND_PORT = 8082;
+/** Where the server listens for `tailscale serve` in Docker. The package's server has another loopback address (backendHost). */
+export const LOOPBACK = "127.0.0.1";
 /** The node attribute that carries the ports Funnel allows ("…?ports=443,8443,10000"). */
 export const FUNNEL_PORTS_CAP = "https://tailscale.com/cap/funnel-ports";
 
-export const funnelBackend = (port = FUNNEL_BACKEND_PORT): string => `http://127.0.0.1:${port}${FUNNEL_PATH}`;
+/**
+ * The address of the server's listeners. With the package (MGMT_INSTALL=deb) it is MGMT_HOST: its tailscaled passes every
+ * connection to the machine's tailnet address on to the same port of 127.0.0.1, so the server isn't there, but on
+ * another loopback address that only the serve configuration names.
+ */
+export const backendHost = (env: NodeJS.ProcessEnv): string => (env["MGMT_INSTALL"]?.trim() === "deb" && env["MGMT_HOST"]?.trim()) || LOOPBACK;
+
+export const funnelBackend = (port = FUNNEL_BACKEND_PORT, host = LOOPBACK): string => `http://${host}:${port}${FUNNEL_PATH}`;
 export const funnelUrl = (name: string): string => `https://${name}:${FUNNEL_PORT}${FUNNEL_PATH}`;
 
 export type ServeConfig = Record<string, unknown>;
@@ -75,11 +84,11 @@ export function withoutFunnel(sc: ServeConfig | null | undefined): ServeConfig {
 }
 
 /** [sc] with exactly the enrollment Funnel on port 8443 for [name] (see the top of this file). A copy. */
-export function withFunnel(sc: ServeConfig | null | undefined, name: string, backendPort = FUNNEL_BACKEND_PORT): ServeConfig {
+export function withFunnel(sc: ServeConfig | null | undefined, name: string, backendPort = FUNNEL_BACKEND_PORT, host = LOOPBACK): ServeConfig {
   const out = withoutFunnel(sc);
   const hp = `${name}:${PORT}`;
   out["TCP"] = { ...(isObj(out["TCP"]) ? out["TCP"] : {}), [PORT]: { HTTPS: true } };
-  out["Web"] = { ...(isObj(out["Web"]) ? out["Web"] : {}), [hp]: { Handlers: { [FUNNEL_PATH]: { Proxy: funnelBackend(backendPort) } } } };
+  out["Web"] = { ...(isObj(out["Web"]) ? out["Web"] : {}), [hp]: { Handlers: { [FUNNEL_PATH]: { Proxy: funnelBackend(backendPort, host) } } } };
   out["AllowFunnel"] = { [hp]: true };
   return out;
 }
@@ -94,7 +103,8 @@ function onlyFields(o: Obj, keep: string[]): boolean {
  * [name] (and nothing else funneled, nothing else on 8443), "off" no Funnel and nothing on 8443, "other" anything
  * else (set by hand, for another name after a rename, or 443 funneled). [name] null (not logged in): never "on".
  */
-export function funnelConfigState(sc: ServeConfig | null | undefined, name: string | null, backendPort = FUNNEL_BACKEND_PORT): "on" | "off" | "other" {
+export function funnelConfigState(sc: ServeConfig | null | undefined, name: string | null, backendPort = FUNNEL_BACKEND_PORT,
+  host = LOOPBACK): "on" | "off" | "other" {
   const c: Obj = isObj(sc) ? sc : {};
   const f = funneled(c);
   const tcp: Obj = isObj(c["TCP"]) ? c["TCP"] : {};
@@ -110,7 +120,7 @@ export function funnelConfigState(sc: ServeConfig | null | undefined, name: stri
   const ok = isObj(port) && port["HTTPS"] === true && onlyFields(port, ["HTTPS"])
     && isObj(site) && onlyFields(site, ["Handlers"])
     && !!handlers && Object.keys(handlers).length === 1
-    && isObj(h) && h["Proxy"] === funnelBackend(backendPort) && onlyFields(h, ["Proxy"])
+    && isObj(h) && h["Proxy"] === funnelBackend(backendPort, host) && onlyFields(h, ["Proxy"])
     && webKeys.length === 1 && f.length === 1 && f[0] === hp;
   return ok ? "on" : "other";
 }
@@ -130,9 +140,10 @@ export interface FunnelView {
 }
 
 /** The Funnel as tshelper sees it, from tailscaled's status and serve configuration. */
-export function funnelView(status: { BackendState: string; CertDomains?: string[] | null }, sc: ServeConfig | null, backendPort = FUNNEL_BACKEND_PORT): FunnelView {
+export function funnelView(status: { BackendState: string; CertDomains?: string[] | null }, sc: ServeConfig | null, backendPort = FUNNEL_BACKEND_PORT,
+  host = LOOPBACK): FunnelView {
   const name = status.BackendState === "Running" ? status.CertDomains?.[0] || null : null;
-  return { state: funnelConfigState(sc, name, backendPort), name, url: name ? funnelUrl(name) : null, funneled: funneled(sc), backend: funnelBackend(backendPort) };
+  return { state: funnelConfigState(sc, name, backendPort, host), name, url: name ? funnelUrl(name) : null, funneled: funneled(sc), backend: funnelBackend(backendPort, host) };
 }
 
 /* ---------------------------------------------------------------- what the tailnet allows */

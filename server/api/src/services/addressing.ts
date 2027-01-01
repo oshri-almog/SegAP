@@ -5,15 +5,16 @@
  */
 import {
   CAP_ADDRESSING,
-  type AddressPlanDevice, type AddressPlanSettings, type AddressPlanView, type RenumberResult,
+  type AddressPlanDevice, type AddressPlanSettings, type AddressPlanView, type RenumberResult, type SegmentTelemetry,
 } from "@segap/shared";
 import { allocateBlock, fleetIssues, groupCidr, renumber, type FleetNetworks } from "../addressing/plan.js";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
-import { decryptSecrets, SEGAP_SECRET_PATHS } from "../crypto.js";
+import { canonicalJson, decryptSecrets, SEGAP_SECRET_PATHS } from "../crypto.js";
+import { normCidr } from "../policy/ipv4.js";
 import { exec, many, one, tx, type Db, type Queryable } from "../db.js";
 import { HttpError } from "../http.js";
-import { latestRow, liveEngineState, pushDeviceConfig } from "./configs.js";
+import { deviceBusy, latestRow, liveEngineState, pushDeviceConfig, waitsText } from "./configs.js";
 import { applyPolicy } from "./policy.js";
 
 type Json = Record<string, unknown>;
@@ -57,6 +58,19 @@ interface DevRow {
 
 const DEV = "SELECT id, name, platform, online, caps, last_tel FROM devices WHERE deleted_at IS NULL";
 
+/** The subnets the device gave its networks on further radios and ports, as it last reported them (ESP32, cap net.carriers). */
+export function segmentsOf(tel: Json | null | undefined): { group: string; on: string; cidr: string }[] {
+  const list = (tel?.["router"] as Json | null | undefined)?.["segments"];
+  return (Array.isArray(list) ? (list as SegmentTelemetry[]) : []).filter((x) => !x.first && !!normCidr(x.cidr))
+    .map((x) => ({ group: x.group, on: x.on, cidr: normCidr(x.cidr)! }));
+}
+
+/** The HaLow boards [config] shares with the tailnet, with their addresses on their USB links. */
+export const sharedBoards = (config: Json | null | undefined): { name: string; ip: string }[] =>
+  (Array.isArray(config?.["usbLinks"]) ? (config!["usbLinks"] as Json[]) : [])
+    .filter((l) => l["enabled"] !== false && l["shareBoard"] === true && l["mode"] === "PHONE_ROUTER" && typeof l["peerIp"] === "string")
+    .map((l) => ({ name: String(l["name"] ?? "") || String(l["serial"] ?? ""), ip: l["peerIp"] as string }));
+
 /** Renumbers one device into its block. */
 async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: string | null): Promise<RenumberResult["devices"][number]> {
   const base = { deviceId: d.id, name: d.name };
@@ -65,10 +79,10 @@ async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: 
   const row = await latestRow(ctx.db, "device", d.id);
   if (!row) return { ...base, result: "pending", moves: [], message: "the server has no configuration of this device yet" };
   const clear = decryptSecrets(ctx.ring, row.config as Json, SEGAP_SECRET_PATHS) as Json;
-  const r = renumber(clear, block);
+  const r = renumber(clear, block, undefined, segmentsOf(d.last_tel).map((x) => x.cidr));
   const keepsKey = d.caps.includes(CAP_ADDRESSING);
   if (!keepsKey) delete r.config["addressing"];
-  const keyChanged = keepsKey && JSON.stringify(clear["addressing"] ?? null) !== JSON.stringify(r.config["addressing"]);
+  const keyChanged = keepsKey && canonicalJson(clear["addressing"] ?? null) !== canonicalJson(r.config["addressing"]);
   if (r.moves.length === 0 && !keyChanged) {
     return { ...base, result: "unchanged", moves: [], message: r.full.length ? `no room in ${block} for ${r.full.join(", ")}` : null };
   }
@@ -90,6 +104,7 @@ async function renumberOne(ctx: Ctx, d: DevRow, s: AddressPlanSettings, userId: 
   } catch (e) {
     // it went away between the check and the push: it is renumbered when it connects again
     if (e instanceof HttpError && e.code === "offline") return pending;
+    if (deviceBusy(e)) return { ...pending, message: waitsText(e) };
     return { ...base, result: "failed", moves: r.moves, message: e instanceof Error ? e.message : String(e) };
   }
   await audit(ctx.db, {
@@ -165,9 +180,14 @@ interface ViewRow extends DevRow {
   config: Json | null;
 }
 
+const segmentsFor = (r: ViewRow, group: string) => {
+  const segments = segmentsOf(r.last_tel).filter((x) => x.group === group).map(({ on, cidr }) => ({ on, cidr }));
+  return segments.length ? { segments } : {};
+};
+
 export async function planView(ctx: Ctx): Promise<AddressPlanView> {
   const settings = await planSettings(ctx.db);
-  const rows = await many<ViewRow>(ctx.db, `SELECT d.id, d.name, d.platform, d.online, d.caps, NULL::jsonb AS last_tel, b.block, c.config
+  const rows = await many<ViewRow>(ctx.db, `SELECT d.id, d.name, d.platform, d.online, d.caps, jsonb_build_object('router', jsonb_build_object('segments', d.last_tel->'router'->'segments')) AS last_tel, b.block, c.config
     FROM devices d
     LEFT JOIN device_address_blocks b ON b.device_id = d.id
     LEFT JOIN LATERAL (SELECT config FROM device_configs WHERE device_id = d.id ORDER BY id DESC LIMIT 1) c ON true
@@ -178,7 +198,9 @@ export async function planView(ctx: Ctx): Promise<AddressPlanView> {
     block: settings.enabled ? r.block : null,
     networks: (Array.isArray(r.config?.["groups"]) ? (r.config!["groups"] as Json[]) : []).map((g) => ({
       id: String(g["id"] ?? ""), name: String(g["name"] ?? ""), cidr: groupCidr(g), enabled: g["enabled"] !== false,
+      ...segmentsFor(r, String(g["id"] ?? "")),
     })),
+    boards: sharedBoards(r.config),
   }));
   const issues = fleetIssues(fleet);
   const devices: AddressPlanDevice[] = rows.map((r, i) => ({
@@ -191,6 +213,7 @@ export async function planView(ctx: Ctx): Promise<AddressPlanView> {
     networks: fleet[i]!.networks.map((n) => ({
       ...n, issues: issues.filter((x) => x.deviceId === r.id && x.groupId === n.id).map((x) => x.message),
     })),
+    issues: issues.filter((x) => x.deviceId === r.id && x.groupId === "").map((x) => x.message),
   }));
-  return { settings, devices, issues: devices.reduce((a, d) => a + d.networks.filter((n) => n.issues.length > 0).length, 0) };
+  return { settings, devices, issues: devices.reduce((a, d) => a + d.networks.filter((n) => n.issues.length > 0).length + (d.issues?.length ?? 0), 0) };
 }
