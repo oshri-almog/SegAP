@@ -8,6 +8,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "dns_rules.h"
 #include "net_int.h"
 
 #define PACKET 1500

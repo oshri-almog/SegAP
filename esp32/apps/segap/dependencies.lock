@@ -1,4 +1,14 @@
 dependencies:
+  espressif/ch390:
+    component_hash: 447f32e7dd8b59fa141ede52a910b8391d90b4f3dc3e85ab34219586611a7b1e
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.1'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.4.1
   espressif/eppp_link:
     component_hash: c1369b37f2b0b427b198ae14e07e7547d3da92b95fe4dc7f949e5de560b35f21
     dependencies:
@@ -63,23 +73,20 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.16.1
-  espressif/usb:
-    component_hash: aea02ec226fdd661ab7fed4e760436e5409773f23a70a42127df97508040a379
+  espressif/w6100:
+    component_hash: a32944579602f12c7b49b7b3947b95af8960fb485bd19c9d6fffa0f1115f3cbe
     dependencies:
+    - name: espressif/wiznet_common
+      registry_url: https://components.espressif.com
+      require: private
+      version: ^1.1.0
     - name: idf
       require: private
-      version: '>=5.5.3'
+      version: '>=5.3'
     source:
       registry_url: https://components.espressif.com/
       type: service
-    targets:
-    - esp32s2
-    - esp32s3
-    - esp32s31
-    - esp32p4
-    - esp32h4
-    - linux
-    version: 1.7.0
+    version: 1.0.1
   espressif/wifi_remote_over_eppp:
     component_hash: 1fd6968af20f0b19e421f6b519b0a8caf81d689afc3783b564c28559e45f66ef
     dependencies:
@@ -94,6 +101,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 0.3.3
+  espressif/wiznet_common:
+    component_hash: c32814cb872f0dca09f0c97ab231f9264a65bacc13fab6baf65f71959269a73d
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.1.0
   idf:
     source:
       type: idf
@@ -109,12 +126,13 @@ dependencies:
       type: service
     version: 1.23.4
 direct_dependencies:
+- espressif/ch390
 - espressif/esp_hosted
 - espressif/esp_wifi_remote
 - espressif/mdns
-- espressif/usb
+- espressif/w6100
 - idf
 - joltwallet/littlefs
-manifest_hash: ab3ab85f9722d326211c6404a3f1d6316a1b4264810eddfd0577b8b4156e488f
+manifest_hash: becfb7b351712c243118bf6a5c23758f949660dbc3877974036eac892cdbbbdd
 target: esp32p4
 version: 2.0.0

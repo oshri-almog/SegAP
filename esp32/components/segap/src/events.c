@@ -8,13 +8,14 @@
 #include "freertos/queue.h"
 
 #define WAITING 32
+#define INNER 20
 #define TELEMETRY_MAX 8192
 
 typedef struct { segap_event_fn fn; void *arg; } listener_t;
 typedef struct { char name[33]; segap_op_fn fn; void *arg; } op_t;
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-static listener_t inner[12], outer[8];
+static listener_t inner[INNER], outer[8];
 static size_t inner_n, outer_n;
 static op_t ops[16];
 static size_t op_n;
@@ -40,7 +41,7 @@ static esp_err_t add_listener(listener_t *list, size_t *n, size_t max, segap_eve
     return e;
 }
 esp_err_t segap_on_event(segap_event_fn fn, void *arg) { return add_listener(outer, &outer_n, 8, fn, arg); }
-esp_err_t segap_listen(segap_event_fn fn, void *arg) { return add_listener(inner, &inner_n, 12, fn, arg); }
+esp_err_t segap_listen(segap_event_fn fn, void *arg) { return add_listener(inner, &inner_n, INNER, fn, arg); }
 
 static void call(const listener_t *list, const size_t *n, const segap_event_info_t *e) {
     taskENTER_CRITICAL(&lock);

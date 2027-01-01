@@ -236,3 +236,16 @@ esp_err_t segap_console_start(void) {
     esp_err_t e = open_port();
     return e == ESP_OK ? core_task(console_loop, "sg_console", 6144, NULL, 3, false, NULL) : e;
 }
+
+// ---------------------------------------------------------------- from a distance, other ends
+
+// stub: R21
+bool segap_remote_allowed(void) { return false; }
+esp_err_t segap_remote_allow(bool on) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t timeout_ms, char **out, segap_why_t *why) {
+    *out = NULL;
+    return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "The remote console is not in this version");
+}
+
+// stub: CORE
+void segap_console_io(const segap_console_io_t *io) { }

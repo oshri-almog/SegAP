@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
+#include "radio_chip.h"
 
 static const char *TAG = "radio";
 
@@ -87,8 +88,14 @@ int __wrap_esp_hosted_init(void) {
     return xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? ESP_OK : __real_esp_hosted_init();
 }
 
+// Called for what the radio tells about itself when it starts (package RADIO: the chip, before ESP-Hosted asserts on one it doesn't know).
+// stub: RADIO
+void __real_process_priv_communication(void *buffer);
+void __wrap_process_priv_communication(void *buffer) { __real_process_priv_communication(buffer); }
+
 segap_radio_result_t segap_radio_check(segap_radio_info_t *info) {
     memset(info, 0, sizeof *info);
+    info->nets = 1;
     if (esp_hosted_init() != ESP_OK) {
         strcpy(info->error, "the radio's software does not start");
         return SEGAP_RADIO_DEAD;

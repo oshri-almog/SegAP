@@ -28,11 +28,15 @@ esp32/
     segap/        the public API (segap.h), start, config store, log, console, firmware update, board profiles
     segap_net/    uplinks, hotspot, routing and address translation, DNS, clock; repairs of ESP-Hosted from outside
     segap_radio/  version and update of the radio's firmware
-    segap_usb/    USB host: the HaLow board's network (CDC-NCM) and console (CDC-ACM)
+    segap_usb/    USB host: the HaLow boards' network (CDC-NCM) and console (CDC-ACM), USB Ethernet adapters
+    segap_eth/    Ethernet: a PHY on the board, or a module on the header over SPI
+    segap_usbport/ the main USB-C port: console, HaLow boards, or a network adapter for a computer or phone
+    segap_gps/    the GPS receiver, and which position counts
+    segap_store/  the SD card
     segap_ts/     Tailscale: start, login, reconnect, status (wraps microlink)
     segap_agent/  the management server: enrollment, connection, telemetry, requests
     segap_web/    the setup page and its API
-    microlink/ wireguard_lwip/   third party, pinned
+    microlink/ wireguard_lwip/ usb/   third party, pinned; usb: our copy of espressif/usb 1.7.0 with patches
   apps/segap/     the finished firmware
   apps/hwtest/    prints what a new board has: chip, radio, Wi-Fi, USB, memory
   apps/dev_*/     one component each, for work on it
@@ -153,3 +157,54 @@ firmware is good).
 5. Agent stage 2, updates, the direction `wan`, other boards, use from Arduino/PlatformIO.
 
 1 to 4 ran on the board. 5 is written and tested on a PC, not yet on the board (README, "What is untested").
+
+## 12. When a change counts
+
+The rule of the config store, for everybody (`segap/config.h`: trials and steps).
+
+Order at a new configuration: the store writes, makes the plan (`segap/plan.h`), puts it in force, opens the steps, and then
+emits `CONFIG`. `wifi.c` takes the plan once and calls `net_ap_plan`, `net_ports_plan`, `net_uplink_plan`, `net_fwd_plan` in this
+order; it closes the step NET when these and the default route have followed.
+
+1. *The server's change* is on trial for 120 s. The agent confirms it when it heard from the server with the change in force and an
+   uplink works. *The page's change* is on trial for 300 s, and the user keeps it. *The console* has no trial: it is the last word at the
+   device itself.
+2. **The time runs only while no step is open**, and nothing can confirm before. NET: as above. TAILNET: the routes are
+   unchanged, or the node is up again, at most 60 s. BOARDS: every attached board that had to change has been written and is *confirmed*,
+   *refused* or *back on its old settings*; boards that aren't plugged in are not waited for. RESTART: the main USB port runs its new job
+   after the planned restart.
+3. Hard end 15 minutes after the change: back. That is room for three access points (15 s and the check each) and one board that
+   gives internet (300 s).
+4. A board that failed doesn't take the whole change back: it has its old settings again, the document says what was wanted, and page
+   and server show the board's text with *Try again*. So a wrong HaLow password from the server ends with the old link up, the server
+   reached, the change kept and one board marked.
+5. **One trial at a time.** During the page's trial the server's `config.put` is answered `busy`, and the agent sends `config.changed`
+   only when the trial has ended. During the server's trial the page gets "The management server is changing the settings: try again in
+   {n} s", with *Revert now*.
+6. A restart that nobody planned during a trial: back. The one planned for `usbPort.use` is marked by bit 1 of the stored trial field
+   (0.2.1 reads bit 0 only, and so goes back).
+
+## 13. Start order and safe mode
+
+1. Main port to the console, USB controllers reset, boot guard, deadline timer. 2. Log, flash, storage, configuration, events, network
+stack. 3. `segap_net_start`. 4. `segap_usbport_start` (returns at once, its task waits 4 s). 5. `segap_usb_start`. 6.
+`segap_eth_start`. 7. `segap_ts_start`, `segap_agent_start`, `segap_web_start`, the console. 8. `segap_gps_start`. 9.
+`segap_store_start`.
+
+**Safe mode 1:** Wi-Fi uplink, hotspot, tailnet, agent, page, and that part which last carried the connection to the server: the main
+port and USB for a board there, one board on the hub, Ethernet, or an adapter. **Safe mode 2:** also without the hotspot, and with the
+configuration before the last change (in RAM only). No part knows this rule; each asks `segap_safe_allows()` for its own name:
+
+| Part | In safe mode |
+|---|---|
+| uplinks | one whose name isn't allowed is *refused*, "Safe mode" |
+| hotspot, ports | 2: no hotspot. Ports: only the allowed one |
+| `segap_usb` | `"usb"` false: nothing starts. Else only the allowed board gets its network; no settings are written to any board |
+| `segap_usbport` | `"usbport"` false: the port stays the console |
+| `segap_eth`, `segap_gps`, `segap_store` | not started unless allowed |
+| `segap_ts` | starts, without routes |
+| `segap_agent`, `segap_web` | as always; `safeMode` in telemetry and status |
+| config store | 2: `segap_cfg_previous()`; a change by server or page is accepted and stored, and counts after safe mode |
+
+The tasks with their stacks and priorities stand in `segap_int.h`. Each one that has to come round is watched (`segap_watch_add`,
+`segap_alive`); longer work begins with `segap_busy`.

@@ -8,11 +8,13 @@
 #include "esp_wifi.h"
 #include "esp_wifi_ap_get_sta_list.h"
 #include "esp_wifi_netif.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/lwip_napt.h"
 #include "mdns.h"
-#include "net_int.h"
+#include "ap_int.h"
 
-volatile int8_t net_ap_forced = -1;
+static volatile int8_t net_ap_forced = -1;  // segap_net_hotspot_set: 1 on, 0 off, -1 not used
 
 static esp_netif_t *netif;
 static wifi_netif_driver_t driver;
@@ -147,7 +149,7 @@ static esp_err_t dhcp_options(void) {
 
 static void filter_step(bool force) {
     net_filter_t f = { .on = on, .hotspot_if = (uint8_t)esp_netif_get_netif_impl_index(netif), .ip = c.ip, .mask = c.mask, .internet = c.internet, .tailscale = c.tailscale };
-    segap_usb_board_t b[SEGAP_USB_BOARDS];
+    static segap_usb_board_t b[SEGAP_USB_BOARDS];       // only in sg_net
     size_t n = on ? segap_usb_boards(b, SEGAP_USB_BOARDS) : 0;
     for (size_t i = 0; i < n && f.n < NET_REACH_MAX; i++) {
         esp_netif_t *u = segap_usb_netif(b[i].serial);
@@ -210,8 +212,9 @@ static void clients_step(int64_t now) {
     static wifi_sta_list_t list;
     memset(&list, 0, sizeof list);
     if (!net_rpc("hotspot's devices", esp_wifi_ap_get_sta_list(&list))) return;
-    segap_client_t next[SEGAP_CLIENTS] = { 0 };
-    int64_t next_since[SEGAP_CLIENTS];
+    static segap_client_t next[SEGAP_CLIENTS];
+    static int64_t next_since[SEGAP_CLIENTS];
+    memset(next, 0, sizeof next);
     int n = 0;
     for (int i = 0; i < list.num && i < ESP_WIFI_MAX_CONN_NUM && n < SEGAP_CLIENTS; i++) {
         const wifi_sta_info_t *d = &list.sta[i];
@@ -222,6 +225,8 @@ static void clients_step(int64_t now) {
         }
         segap_client_t *k = &next[n];
         memcpy(k->mac, d->mac, 6);
+        strcpy(k->on, "radio0");
+        strlcpy(k->net_id, c.group_id, sizeof k->net_id);
         k->rssi = (int8_t)d->rssi;
         find_ip(k);
         net_client_name(k->mac, k->hostname);
@@ -357,6 +362,30 @@ void net_ap_step(int64_t now, bool fallback, segap_radio_state_t radio, const ch
     filter_step(false);
     show(SEGAP_AP_RUNNING, "");
 }
+
+esp_err_t segap_net_hotspot_set(bool on, uint32_t timeout_ms, segap_why_t *why) {
+    segap_why_t radio = { 0 };
+    segap_radio_state_t r = segap_net_radio(NULL, &radio);
+    if (r == SEGAP_RADIO_NONE) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This board has no Wi-Fi radio");
+    net_ap_forced = on;
+    uint32_t ticket = net_poke(false);
+    int64_t end = net_ms() + timeout_ms;
+    segap_hotspot_t h;
+    for (;;) {
+        bool looked = net_poked(ticket);
+        segap_net_hotspot(&h);
+        if (looked && h.state != SEGAP_AP_STARTING) break;
+        if (net_ms() >= end) return segap_fail(why, ESP_ERR_TIMEOUT, "The hotspot is still %s", on ? "starting" : "stopping");
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (h.state == SEGAP_AP_FAILED || on != (h.state == SEGAP_AP_RUNNING)) return segap_fail(why, ESP_FAIL, "%s", h.reason);
+    return ESP_OK;
+}
+
+bool segap_net_hotspot_wanted(void) { return net_ap_forced != 0; }
+
+// stub: AP. Takes the place of net_ap_config
+void net_ap_plan(const segap_plan_t *p) { }
 
 void net_ap_start(void) {
     esp_netif_config_t nc = ESP_NETIF_DEFAULT_WIFI_AP();

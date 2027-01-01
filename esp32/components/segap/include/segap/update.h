@@ -41,6 +41,13 @@ void segap_update_abort(void);
 // Loads an image over HTTPS in the background, checks it (sha256 is required), and restarts into it. Returns at once. [any]
 esp_err_t segap_update_fetch(const char *url, const char *version, const char *sha256, segap_why_t *why);
 
+// An image that lies in memory: checks, writes and starts it like one from a release, on a trial that the server decides.
+// hold_s: only segap_confirm_update() ends the trial, at most that long after the start (0 = the usual rule). In any case a trial ends
+// max(20 min, hold_s) + 2 min after the start; hold_s is stored beside the mark "upd.tried". [waits: up to 60 s]
+esp_err_t segap_update_image(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why);
+// The other slot's firmware again, also after the trial. ESP_ERR_NOT_FOUND: there is none that could run. Restarts. [waits: flash]
+esp_err_t segap_update_back(segap_why_t *why);
+
 #ifdef __cplusplus
 }
 #endif

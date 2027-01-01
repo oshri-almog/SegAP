@@ -10,6 +10,8 @@
 #include "lwip/sockets.h"
 #include "mdns.h"
 #include "net_int.h"
+#include "net_old.h"
+#include "uplink_rules.h"
 
 #define PING_MS 1500
 static const uint32_t targets[] = { 0x01010101, 0x08080808 };
@@ -65,7 +67,11 @@ void net_uplink_wifi(const char *ssid, int8_t rssi) {
     net_unlock();
 }
 
-esp_err_t segap_net_uplink_add(const char *name, esp_netif_t *netif) {
+// stub: UP. Takes the place of net_uplink_config
+void net_uplink_plan(const segap_plan_t *p) { }
+
+// stub: UP. label isn't shown yet
+esp_err_t segap_net_uplink_add(const char *name, const char *label, esp_netif_t *netif) {
     if (!name || !netif) return ESP_ERR_INVALID_ARG;
     for (int k = 0; k < NET_UPLINKS; k++) if (!strcmp(name, net_uplink_name[k])) {
         net_lock();
@@ -88,6 +94,17 @@ void segap_net_uplink_update(esp_netif_t *netif, bool usable, const char *proble
     }
     net_unlock();
     if (changed || usable) net_uplink_look();       // usable again: its address may be another one
+}
+
+// stub: UP
+void segap_net_uplink_remove(esp_netif_t *netif) { }
+
+// stub: UP
+esp_err_t segap_net_uplink_use(const char *name, segap_why_t *why) { return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Choosing an uplink by hand is not in this version"); }
+
+// stub: UP
+esp_err_t segap_net_uplink_fault(const char *name, segap_fault_t f, uint32_t seconds, segap_why_t *why) {
+    return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Test faults are not in this version");
 }
 
 static bool on_board(int k) {

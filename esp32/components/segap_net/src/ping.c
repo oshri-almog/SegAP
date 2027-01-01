@@ -7,6 +7,7 @@
 #include "lwip/sockets.h"
 #include "lwip/tcpip.h"
 #include "net_int.h"
+#include "uplink_rules.h"
 
 esp_err_t net_bind(int sock, esp_netif_t *netif) {
     struct ifreq r = { 0 };

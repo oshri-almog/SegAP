@@ -151,3 +151,6 @@ void core_reset_done(void) {
     if (e == ESP_OK) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "reset to a new board");
     else segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the reset was not complete: tried again at the next start");
 }
+
+// stub: R21
+esp_err_t segap_on_reset(const char *nvs_space_or_file) { return ESP_OK; }

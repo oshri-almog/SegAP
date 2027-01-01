@@ -1,6 +1,7 @@
 // The task sg_net: the radio's start, joining a saved network, scans; hotspot.c does its part in the same task. Every
 // esp_wifi_* call happens here, one at a time (ESP-Hosted gives answers of simultaneous calls to the wrong caller). That is
 // why esp_netif's usual Wi-Fi handlers are not used: they call the radio from the event task.
+#include <stdlib.h>
 #include <string.h>
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -13,7 +14,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mdns.h"
-#include "net_int.h"
+#include "ap_int.h"
 #include "segap_radio.h"
 
 #define FOUND_MAX NET_FOUND_MAX
@@ -125,6 +126,51 @@ segap_radio_state_t segap_net_radio(char version[20], segap_why_t *why) {
     net_unlock();
     if (r == SEGAP_RADIO_STARTING && segap_radio_updating()) r = SEGAP_RADIO_UPDATING;
     return r;
+}
+
+esp_err_t segap_net_scan(segap_ap_t *out, size_t *n, segap_why_t *why) {
+    size_t max = *n;
+    *n = 0;
+    segap_why_t radio = { 0 };
+    segap_radio_state_t r = segap_net_radio(NULL, &radio);
+    if (r == SEGAP_RADIO_NONE) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "This board has no Wi-Fi radio");
+    if (r == SEGAP_RADIO_FAILED) return segap_fail(why, ESP_FAIL, "%s", radio.text);
+    if (r != SEGAP_RADIO_UP) return segap_fail(why, ESP_ERR_INVALID_STATE, "The radio is still starting, try again in a minute");
+    uint32_t ticket = net_scan_ask();
+    int64_t end = net_ms() + 15000;
+    bool ok = false;
+    while (!net_scan_done(ticket, &ok)) {
+        if (net_ms() >= end) return segap_fail(why, ESP_ERR_TIMEOUT, "The radio is busy, try again");
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (!ok) return segap_fail(why, ESP_FAIL, "The radio could not scan, try again");
+    net_ap_t *list = malloc(max * sizeof *list);
+    if (!list && max) return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
+    *n = net_found(list, max);
+    for (size_t i = 0; i < *n; i++) {
+        out[i] = (segap_ap_t){ .rssi = list[i].rssi, .channel = list[i].channel, .open = list[i].open };
+        strlcpy(out[i].ssid, list[i].ssid, sizeof out[i].ssid);
+    }
+    free(list);
+    return ESP_OK;
+}
+
+// stub: AP. chip, name, band and networks from segap_radio_info_t
+segap_radio_state_t segap_net_radio_info(segap_radio_t *out, segap_why_t *why) {
+    *out = (segap_radio_t){ .nets = 1 };
+    return segap_net_radio(out->version, why);
+}
+
+// stub: AP
+size_t segap_net_channels(bool band5, uint8_t *out, size_t max) { return segap_channel_list(band5, cfg.up.country, out, max); }
+
+// stub: AP
+uint8_t segap_net_auto_channel(const char *on) { return 6; }
+
+// stub: AP
+esp_err_t segap_net_survey(bool band5, segap_channel_t *out, size_t *n, segap_why_t *why) {
+    *n = 0;
+    return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Measuring the channels is not in this version");
 }
 
 static void radio_set(segap_radio_state_t r, const char *why) {
@@ -630,7 +676,7 @@ esp_err_t net_wifi_start(void) {
     if (e != ESP_OK) return e;
     esp_netif_set_hostname(sta, segap_ident()->hostname);
     radio_set(SEGAP_RADIO_STARTING, "");
-    if (segap_board() && segap_board()->radio) segap_net_uplink_add("wifi", sta);
+    if (segap_board() && segap_board()->radio) segap_net_uplink_add("wifi", "Wi-Fi", sta);
     if (e == ESP_OK) e = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
     if (e == ESP_OK) e = esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
     if (e == ESP_OK) e = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);

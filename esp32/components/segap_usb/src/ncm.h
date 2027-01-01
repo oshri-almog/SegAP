@@ -1,4 +1,4 @@
-// CDC-NCM transfer blocks (NTB16, USB CDC NCM 1.0 chapter 3) and the adapter's descriptors. Plain C, tested on a PC.
+// CDC-NCM transfer blocks (NTB16, USB CDC NCM 1.0 chapter 3). Plain C, tested on a PC.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -33,13 +33,3 @@ bool ncm_tx_add(ncm_tx_t *t, const uint8_t *frame, size_t len);
 // Returns the block's length. When it would be a multiple of the packet size and shorter than the adapter's maximum, one
 // padding byte is added, so the transfer ends with a short packet.
 size_t ncm_tx_finish(ncm_tx_t *t, uint16_t packet_size, uint32_t adapter_max);
-
-// The interfaces of a HaLowRouter board (or any CDC-NCM and CDC-ACM device) in a configuration descriptor.
-typedef struct {
-    bool net, console;
-    uint8_t net_ctrl, net_data, net_alt, net_in, net_out, net_notif, mac_string;
-    uint16_t net_in_mps, net_out_mps, net_notif_mps;
-    uint8_t con_ctrl, con_data, con_in, con_out;
-    uint16_t con_in_mps, con_out_mps;
-} usb_board_itf_t;
-bool usb_board_find(const uint8_t *cfg, size_t len, usb_board_itf_t *out);

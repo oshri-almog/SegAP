@@ -48,9 +48,14 @@ CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=6144
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3584
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
+# The configuration of an adapter with several is chosen by us (segap_usb/src/usb_desc.c)
+CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
+# About 20 KB of internal memory less per HaLow board
+CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-# Tailscale, web server, agent, USB and mDNS together need about 25 sockets
-CONFIG_LWIP_MAX_SOCKETS=32
+# Tailscale, web server, agent, four HaLow boards and mDNS together need about 36 sockets and 20 connections
+CONFIG_LWIP_MAX_SOCKETS=48
+CONFIG_LWIP_MAX_ACTIVE_TCP=40
 # DNS servers follow the uplink in use; the management server's name leads to its Tailscale address (segap_net_host_set)
 CONFIG_ESP_NETIF_SET_DNS_PER_DEFAULT_NETIF=y
 CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_DEFAULT=y
@@ -65,10 +70,19 @@ CONFIG_ML_OTA_ROLLBACK=n
 CONFIG_ML_ENABLE_CONFIG_HTTPD=n
 # 184, its default, doesn't get through an ESP32-C6 behind ESP-Hosted
 CONFIG_ML_UDP_TOS=0
-# No routes are offered. On, it would also set address translation on the tailnet's interface, and lwIP then stops translating
-# towards it: devices on the hotspot could not reach the tailnet.
-CONFIG_ML_SUBNET_ROUTER=n
+# For networks and boards that are shared with the tailnet. With a route MicroLink also switches lwIP's address translation on at the
+# tailnet's interface, and lwIP would stop translating towards it: segap_net/src/hooks.c takes that call.
+CONFIG_ML_SUBNET_ROUTER=y
 # lwIP's DHCP server forgets the oldest device beyond this number (8 by default); the hotspot takes 10 at a time
 CONFIG_LWIP_DHCPS_MAX_STATION_NUM=32
-# mDNS: the hotspot, Wi-Fi, Ethernet and the HaLow board
-CONFIG_MDNS_MAX_INTERFACES=5
+# mDNS: the hotspot, Wi-Fi, the ports and the HaLow boards
+CONFIG_MDNS_MAX_INTERFACES=9
+# Ethernet modules on the header; W6100 and CH390 are components of their own
+CONFIG_ETH_SPI_ETHERNET_W5500=y
+CONFIG_ETH_SPI_ETHERNET_DM9051=y
+CONFIG_ETH_SPI_ETHERNET_KSZ8851SNL=y
+# The SD card
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_FATFS_FS_LOCK=8
+CONFIG_FATFS_USE_DYN_BUFFERS=y

@@ -242,10 +242,11 @@ void usb_nif_down(int i) { assert(i >= 0); nif_state = 0; while (txn) free(txq[-
 usb_frame_t *usb_nif_take(int i) { if (!txn) return NULL; usb_frame_t *f = txq[0]; memmove(txq, txq + 1, sizeof txq[0] * (size_t)--txn); return f; }
 void usb_nif_deliver(int i, const uint8_t *f, size_t n) { frames_in++; }
 void usb_boards_wake(void) { }
-void board_attached(uint32_t id, const usb_dev_info_t *in) { assert(!strcmp(in->serial, "0E5EA1000001") && in->halow && in->console); attached++; last_id = id; if (in->net) usb_dev_net(id, 0); }
+void board_attached(uint32_t id, const usb_dev_info_t *in) { assert(!strcmp(in->serial, "0E5EA1000001") && in->kind == USB_IS_BOARD && in->console); attached++; last_id = id; if (in->net) usb_dev_net(id, 0); }
 void board_detached(uint32_t id) { assert(id == last_id); detached++; net_state = 0; }
 void board_net(uint32_t id, bool up, const char *e) { assert(id == last_id); net_state = up; snprintf(net_error, sizeof net_error, "%s", e ? e : ""); }
 void board_printed(uint32_t id, const uint8_t *d, size_t n) { assert(id == last_id); printed += n; }
+void board_console(uint32_t id, bool open) { (void)id; (void)open; }
 
 static void send_frame(size_t n) { if (nif_state != 1 || txn == 64) return; usb_frame_t *f = calloc(1, sizeof *f + n); f->len = (uint16_t)n; txq[txn++] = f; }
 static void give_in(uint8_t ep, const void *d, size_t n, int times) { memcpy(m.in[ep & 7], d, n); m.in_n[ep & 7] = n; m.in_queue[ep & 7] = times; }

@@ -8,8 +8,8 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(failed)
         message(FATAL_ERROR "pack.py failed")
     endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                 "${CMAKE_CURRENT_LIST_DIR}/pack.py" "${CMAKE_CURRENT_LIST_DIR}/page/index.html")
+    file(GLOB_RECURSE page_parts CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/page/*")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/pack.py" ${page_parts})
 endif()
 
 idf_component_register(

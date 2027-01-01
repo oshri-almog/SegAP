@@ -66,7 +66,7 @@ static esp_netif_t netifs[USB_NIFS];
 
 static void link_down(void) { if (rc.nif >= 0 && nif[rc.nif].up) nif[rc.nif].up = false; }
 static void attach(bool whole) {
-    usb_dev_info_t i = { .halow = true, .console = true, .net = whole && strcmp(rc.mode, "off") != 0 };
+    usb_dev_info_t i = { .kind = USB_IS_BOARD, .console = true, .net = whole && strcmp(rc.mode, "off") != 0 };
     strcpy(i.serial, SERIAL);
     rc.id = ++ids;
     rc.nif = -1;
@@ -170,7 +170,7 @@ bool usb_nif_lease(int i, usb_lease_t *o) {
 uint32_t usb_nif_peer_ms(int i) { return is_client(i) ? 10 : UINT32_MAX; }
 void usb_nif_ask_peer(int i) { (void)i; }
 
-int board_http_get(esp_netif_t *n, esp_ip4_addr_t ip, const char *path, const segap_login_t *l, char **body, size_t *len) {
+int board_http(esp_netif_t *n, esp_ip4_addr_t ip, const char *path, const char *post, const segap_login_t *l, uint32_t timeout_ms, char **body, size_t *len) {
     (void)ip;
     usb_lease_t x;
     int i = (int)(n - netifs);
@@ -256,7 +256,7 @@ bool segap_net_clash(esp_ip4_addr_t ip, esp_ip4_addr_t mask, const esp_netif_t *
     return true;
 }
 void segap_net_halow_sides(const segap_halow_side_t *l, size_t n) { memcpy(sides, l, n * sizeof *l); sides_n = n; }
-esp_err_t segap_net_uplink_add(const char *n, esp_netif_t *i) { assert(!strcmp(n, "usb") && i == &netifs[0]); return ESP_OK; }
+esp_err_t segap_net_uplink_add(const char *n, const char *label, esp_netif_t *i) { assert(!strcmp(n, "usb") && i == &netifs[0]); return ESP_OK; }
 void segap_net_uplink_update(esp_netif_t *i, bool up, const char *p) { assert(i == &netifs[0]); uplink.up = up; snprintf(uplink.problem, sizeof uplink.problem, "%s", p ? p : ""); }
 
 // ---------------------------------------------------------------- the scenarios

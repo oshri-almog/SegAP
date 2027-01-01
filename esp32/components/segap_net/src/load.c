@@ -2,6 +2,7 @@
 #include "esp_heap_caps.h"
 #include "esp_hosted_misc.h"
 #include "net_int.h"
+#include "wifi_rules.h"
 
 // ESP-IDF sets the lowest value of the pool it reserves for DMA (CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL) to 0 for good, so all
 // totals read up to 64 KB too low. This starts every pool's lowest value again at what is free now. Never to be "stopped": that

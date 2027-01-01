@@ -45,8 +45,8 @@ static cJSON *engine(const segap_hotspot_t *h, const segap_uplink_t *current) {
 }
 
 static cJSON *clients(const segap_hotspot_t *h, int64_t now) {
-    segap_client_t c[SEGAP_CLIENTS];
-    size_t n = segap_net_clients(c, SEGAP_CLIENTS);
+    segap_client_t *c = ag_big_alloc(SEGAP_CLIENTS * sizeof *c);
+    size_t n = c ? segap_net_clients(c, SEGAP_CLIENTS) : 0;
     cJSON *list = cJSON_CreateArray();
     for (size_t i = 0; i < n; i++) {
         cJSON *o = cJSON_CreateObject();
@@ -61,6 +61,7 @@ static cJSON *clients(const segap_hotspot_t *h, int64_t now) {
         ag_add_int(o, "connectedSince", (double)(now - c[i].connected_s * 1000LL), now > c[i].connected_s * 1000LL);
         cJSON_AddItemToArray(list, o);
     }
+    free(c);
     return list;
 }
 
@@ -207,10 +208,10 @@ cJSON *tel_body(bool watched) {
     int64_t now = segap_time_ms();
     char rev[SEGAP_REV_SIZE] = "";
     segap_hotspot_t h;
-    segap_uplink_t u[SEGAP_UPLINKS];
+    segap_uplink_t *u = ag_big_alloc(SEGAP_UPLINKS * sizeof *u);
     cJSON *cfg = segap_cfg_get(rev);
     segap_net_hotspot(&h);
-    size_t n = segap_net_uplinks(u, SEGAP_UPLINKS), current = 0;
+    size_t n = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0, current = 0;
     while (current < n && !u[current].current) current++;
 
     cJSON *o = cJSON_CreateObject();
@@ -225,6 +226,7 @@ cJSON *tel_body(bool watched) {
     cJSON_AddItemToObject(o, "rc32", boards(cfg, now));
     cJSON_AddItemToObject(o, "router", router(&h));
     cJSON_AddItemToObject(o, "uplinks", uplinks(u, n));
+    free(u);
     cJSON_AddItemToObject(o, "ts", tailscale());
     cJSON *project = segap_project_telemetry();
     if (project) cJSON_AddItemToObject(o, "project", project);

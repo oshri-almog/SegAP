@@ -177,7 +177,7 @@ void segap_cfg_mask(cJSON *doc) { cfg_rules_mask(doc); }
 // ---------------------------------------------------------------- changing
 
 static const char *who(segap_by_t by) {
-    static const char *const names[] = { "the server", "the setup page", "the console", "the board", "the end of the trial" };
+    static const char *const names[] = { "the server", "the setup page", "the console", "the board", "the end of the trial", "the setup page" };
     return names[by];
 }
 
@@ -317,3 +317,20 @@ void segap_cfg_tick(void) {
     }
     xSemaphoreGive(editing);
 }
+
+// ---------------------------------------------------------------- trials by the page, steps
+
+// stub: CFG. Only the server's change goes on trial, and no step is ever open
+segap_by_t segap_cfg_trial_by(void) { return SEGAP_BY_SERVER; }
+esp_err_t segap_cfg_keep(void) { return ESP_OK; }
+void segap_cfg_undo(const char *why) { }
+void segap_cfg_follower(segap_step_t step) { }
+void segap_cfg_step_done(segap_step_t step, uint32_t number) { }
+uint32_t segap_cfg_steps(void) { return 0; }
+void segap_cfg_step_failed(segap_step_t step, const char *why) { }
+esp_err_t segap_cfg_previous(void) { return ESP_ERR_NOT_FOUND; }
+
+// stub: R21
+bool segap_cfg_newer(void) { return false; }
+bool segap_cfg_last_wifi(char ssid[33], char password[65]) { ssid[0] = password[0] = 0; return false; }
+void segap_cfg_note_wifi(const char *ssid) { }

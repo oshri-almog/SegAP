@@ -19,11 +19,11 @@ static void address(cJSON *o, const char *key, esp_ip4_addr_t ip) {
 }
 
 static void add_uplinks(cJSON *o) {
-    segap_uplink_t u[SEGAP_UPLINKS], cur;
+    segap_uplink_t *u = core_psram(SEGAP_UPLINKS * sizeof *u), cur;
     bool online = segap_net_current(&cur);
     cJSON_AddBoolToObject(o, "online", core_online());
     text(o, "uplink", online ? cur.name : NULL);
-    size_t n = segap_net_uplinks(u, SEGAP_UPLINKS);
+    size_t n = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0;
     cJSON *list = cJSON_AddArrayToObject(o, "uplinks");
     for (size_t i = 0; i < n; i++) {
         cJSON *x = cJSON_CreateObject();
@@ -39,11 +39,12 @@ static void add_uplinks(cJSON *o) {
         if (u[i].rssi) cJSON_AddNumberToObject(x, "rssi", u[i].rssi);
         cJSON_AddItemToArray(list, x);
     }
+    free(u);
 }
 
 static void add_hotspot(cJSON *o) {
     segap_hotspot_t h;
-    segap_client_t c[SEGAP_CLIENTS];
+    segap_client_t *c = core_psram(SEGAP_CLIENTS * sizeof *c);
     segap_net_hotspot(&h);
     cJSON *x = cJSON_AddObjectToObject(o, "hotspot");
     cJSON_AddStringToObject(x, "state", WORD(ap_words, h.state));
@@ -52,7 +53,7 @@ static void add_hotspot(cJSON *o) {
     cJSON_AddNumberToObject(x, "channel", h.channel);
     address(x, "ip", h.ip);
     cJSON *list = cJSON_AddArrayToObject(x, "clients");
-    size_t n = segap_net_clients(c, SEGAP_CLIENTS);
+    size_t n = c ? segap_net_clients(c, SEGAP_CLIENTS) : 0;
     for (size_t i = 0; i < n; i++) {
         char mac[18];
         const uint8_t *m = c[i].mac;
@@ -65,11 +66,12 @@ static void add_hotspot(cJSON *o) {
         cJSON_AddNumberToObject(y, "connectedS", c[i].connected_s);
         cJSON_AddItemToArray(list, y);
     }
+    free(c);
 }
 
 static void add_boards(cJSON *o) {
-    segap_usb_board_t b[SEGAP_USB_BOARDS];
-    size_t n = segap_usb_boards(b, SEGAP_USB_BOARDS);
+    segap_usb_board_t *b = core_psram(SEGAP_USB_BOARDS * sizeof *b);
+    size_t n = b ? segap_usb_boards(b, SEGAP_USB_BOARDS) : 0;
     cJSON *list = cJSON_AddArrayToObject(o, "boards");
     for (size_t i = 0; i < n; i++) {
         cJSON *x = cJSON_CreateObject();
@@ -84,6 +86,7 @@ static void add_boards(cJSON *o) {
         text(x, "error", b[i].error);
         cJSON_AddItemToArray(list, x);
     }
+    free(b);
 }
 
 static void add_server(cJSON *o) {
@@ -197,9 +200,10 @@ cJSON *segap_warnings(void) {
     segap_hotspot_t h;
     segap_net_hotspot(&h);
     if (h.reason[0] && radio != SEGAP_RADIO_FAILED) warn(list, "Hotspot: %s", h.reason);
-    segap_uplink_t u[SEGAP_UPLINKS];
-    size_t n = segap_net_uplinks(u, SEGAP_UPLINKS);
+    segap_uplink_t *u = core_psram(SEGAP_UPLINKS * sizeof *u);
+    size_t n = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0;
     for (size_t i = 0; i < n; i++) if (u[i].problem[0] && !unused(u[i].problem)) warn(list, "Uplink %s: %s", u[i].name, u[i].problem);
+    free(u);
     warn_usb(list);
     warn_config(list);
     segap_update_status_t up;

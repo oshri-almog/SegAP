@@ -1,8 +1,9 @@
-// Ethernet for boards with an IP101 on RMII (segap/board.h).
+// Ethernet for boards with an IP101 on RMII (segap/board.h), as an uplink as in 0.2. Package ETH: modules over SPI, frames to
+// segap_net_port_input(), no interface of its own.
 #include "esp_eth.h"
 #include "esp_eth_mac_esp.h"
 #include "esp_event.h"
-#include "net_int.h"
+#include "segap_int.h"
 
 static esp_netif_t *netif;
 
@@ -38,14 +39,18 @@ static esp_err_t driver(const segap_board_t *b, esp_eth_handle_t *h) {
     return e;
 }
 
-esp_err_t net_eth_start(void) {
+// stub: ETH
+segap_eth_state_t segap_eth_state(char model[16], segap_why_t *why) { model[0] = 0; return SEGAP_ETH_OFF; }
+void segap_eth_look(void) { }
+
+esp_err_t segap_eth_start(void) {
     const segap_board_t *b = segap_board();
-    if (!b || b->eth.address < 0) return ESP_ERR_NOT_SUPPORTED;
+    if (!b || b->eth.address < 0) return ESP_OK;
     esp_netif_config_t nc = ESP_NETIF_DEFAULT_ETH();
     netif = esp_netif_new(&nc);
     if (!netif) return ESP_ERR_NO_MEM;
     esp_netif_set_hostname(netif, segap_ident()->hostname);
-    segap_net_uplink_add("eth", netif);
+    segap_net_uplink_add("eth", "Ethernet", netif);
     segap_net_uplink_update(netif, false, "No cable");
     esp_eth_handle_t h = NULL;
     esp_err_t e = driver(b, &h);
@@ -54,7 +59,7 @@ esp_err_t net_eth_start(void) {
     if (e == ESP_OK) e = esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
     if (e == ESP_OK) e = esp_eth_start(h);
     if (e != ESP_OK) {
-        segap_log(ESP_LOG_ERROR, SEGAP_LOG_NET, "Ethernet does not start: %s", esp_err_to_name(e));
+        segap_log(ESP_LOG_ERROR, SEGAP_LOG_ETH, "Ethernet does not start: %s", esp_err_to_name(e));
         segap_net_uplink_update(netif, false, "Ethernet doesn't start on this board");
     }
     return e;

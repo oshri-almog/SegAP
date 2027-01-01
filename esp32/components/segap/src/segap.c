@@ -88,11 +88,15 @@ static void start_all(void) {
     begin("events", core_events_start());
     begin("network stack", start_network_stack());
     begin("network", segap_net_start());
+    begin("main USB port", segap_usbport_start());
     begin("USB", segap_usb_start());
+    begin("Ethernet", segap_eth_start());
     begin("Tailscale", segap_ts_start());
     begin("agent", segap_agent_start());
     begin("web server", segap_web_start());
     if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) begin("console", segap_console_start());
+    begin("GPS", segap_gps_start());
+    begin("SD card", segap_store_start());
 }
 
 // ---------------------------------------------------------------- LED, button, restart

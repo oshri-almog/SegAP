@@ -93,3 +93,15 @@ char *segap_log_read(const char *kind, int lines) {
     free(copy.buf);
     return t;
 }
+
+// stub: R21
+char *segap_log_previous(void) { return NULL; }
+
+// stub: CORE
+char *segap_log_since(uint64_t *cursor, size_t max) { return NULL; }
+
+esp_err_t segap_log_level(const char *tag, esp_log_level_t level) {
+    if (!tag || !*tag) return ESP_ERR_INVALID_ARG;
+    esp_log_level_set(tag, level);
+    return ESP_OK;
+}

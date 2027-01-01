@@ -383,3 +383,6 @@ esp_err_t segap_ts_warm(esp_ip4_addr_t peer, uint32_t timeout_ms) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
+
+// stub: R21
+void segap_ts_restart(void) { }

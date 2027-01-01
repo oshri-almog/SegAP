@@ -381,3 +381,11 @@ void segap_update_tick(void) {
     vTaskDelay(pdMS_TO_TICKS(500));
     esp_ota_mark_app_invalid_rollback_and_reboot();     // the task segap has its stack in internal memory
 }
+
+// stub: R21
+esp_err_t segap_update_image(const void *image, size_t size, const char *sha256, uint32_t hold_s, segap_why_t *why) {
+    return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Installing an image from the server is not in this version");
+}
+
+// stub: R21
+esp_err_t segap_update_back(segap_why_t *why) { return segap_fail(why, ESP_ERR_NOT_SUPPORTED, "Going back by hand is not in this version"); }

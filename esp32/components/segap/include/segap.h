@@ -53,6 +53,9 @@ typedef enum {
     SEGAP_EVENT_BOARD_ATTACHED,     // a HaLow board on USB; text: its serial number
     SEGAP_EVENT_BOARD_DETACHED,
     SEGAP_EVENT_UPDATE,             // a firmware update moved on or ended; text: the version
+    SEGAP_EVENT_LOCATION,           // a live position came or went
+    SEGAP_EVENT_STORAGE,            // the state of the SD card changed
+    SEGAP_EVENT_PORT,               // a port (Ethernet, USB Ethernet, the main USB port) came, went or changed; text: its name
 } segap_event_t;
 
 typedef struct {

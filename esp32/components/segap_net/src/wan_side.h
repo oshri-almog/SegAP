@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "lwip/netif.h"
-#include "net_rules.h"
+#include "net_old.h"
 
 #define NET_SIDES 4
 #define NET_BEHIND 8

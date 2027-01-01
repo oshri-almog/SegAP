@@ -22,6 +22,7 @@
 #include "ncm.h"
 #include "port_cycle.h"
 #include "usb/usb_host.h"
+#include "usb_desc.h"
 #include "usb_int.h"
 
 #define VID_ESPRESSIF 0x303A
@@ -524,14 +525,15 @@ static bool dev_known(uint8_t addr) {
 static void dev_identify(udev_t *d, const usb_device_desc_t *dd, const usb_config_desc_t *cd, const usb_device_info_t *in) {
     d->info.vid = dd->idVendor;
     d->info.pid = dd->idProduct;
-    d->info.halow = dd->idVendor == VID_ESPRESSIF && (dd->idProduct == PID_BOARD || dd->idProduct == PID_JTAG);
+    bool halow = dd->idVendor == VID_ESPRESSIF && (dd->idProduct == PID_BOARD || dd->idProduct == PID_JTAG);
+    d->info.kind = halow ? USB_IS_BOARD : d->itf.net ? USB_IS_ADAPTER : USB_IS_OTHER;
     usb_board_find((const uint8_t *)cd, cd->wTotalLength, &d->itf);
     d->info.net = d->itf.net;
-    d->info.console = d->itf.console && d->info.halow;
+    d->info.console = d->itf.console && halow;
     char serial[40];
     ascii(in->str_desc_product, d->info.product, sizeof d->info.product);
     ascii(in->str_desc_serial_num, serial, sizeof serial);
-    if (d->info.halow) board_serial(serial, d->info.serial);
+    if (halow) board_serial(serial, d->info.serial);
     segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "plugged in: %04x:%04x \"%s\" %s, %s speed", d->info.vid, d->info.pid, d->info.product, d->info.serial,
               in->speed == USB_SPEED_HIGH ? "high" : "full");
 }
@@ -780,6 +782,15 @@ esp_err_t usb_dev_say(uint32_t id, char *text, size_t n) {
     free(text);
     return e;
 }
+
+// stub: USBD
+void usb_dev_replug(uint32_t id) { }
+
+// stub: USBD. The console is always claimed
+void usb_dev_console(uint32_t id, bool open) { if (open) board_console(id, true); }
+
+// stub: USBD
+int usb_dev_free_channels(int root) { return 0; }
 
 bool usb_dev_problem(char *out, size_t size) {
     char t[sizeof problem];

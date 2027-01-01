@@ -10,7 +10,9 @@
 #include "lwip/pbuf.h"
 #include "lwip/prot/ip4.h"
 #include "lwip_default_hooks.h"
+#include "dns_rules.h"
 #include "net_int.h"
+#include "net_old.h"
 #include "segap_lwip_hooks.h"
 #include "wan_side.h"
 
