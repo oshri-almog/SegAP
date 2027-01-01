@@ -244,6 +244,18 @@ static void test_early(void) {
     b.early = 1;
     boot(&b, GUARD_RESET_OTHER, true);
     assert(b.mode == 1 && b.rtc.bad == 3);
+    // what the first record says about the last start stays
+    guard_rec_t c, first;
+    memcpy(&c, &b.nvs, sizeof c);
+    strcpy(c.why, "long ago");
+    guard_seal(&c);
+    memset(&first, 0, sizeof first);
+    guard_start(&first, images[0], versions[0], GUARD_RESET_OTHER);
+    strcpy(first.why, "the start did not come to its end: log");
+    strcpy(first.crash.task, "sg_flash");
+    guard_seal(&first);
+    guard_merge(&c, &first, images[0], versions[0], GUARD_RESET_OTHER);
+    assert(guard_valid(&c) && !strcmp(c.why, first.why) && !strcmp(c.crash.task, "sg_flash") && c.mode == 1);
     // it never gets there: the other firmware runs without anybody reading the copy, and that one isn't to blame
     b = new_board(true);
     boot(&b, GUARD_RESET_OTHER, true);

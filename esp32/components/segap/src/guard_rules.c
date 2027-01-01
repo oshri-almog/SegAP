@@ -117,6 +117,7 @@ guard_start_t guard_merge(guard_rec_t *copy, const guard_rec_t *early, const uin
         what = guard_start(copy, image, version, reset);
         copy->total_s += early->total_s;
         if (early->crash.task[0]) copy->crash = early->crash;
+        if (early->why[0]) memcpy(copy->why, early->why, sizeof copy->why);
         if (early->bad && what == GUARD_GO) {
             copy->bad = copy->bad + early->bad < 100 ? copy->bad + early->bad : 100;
             copy->bad_at = copy->total_s + 1;
