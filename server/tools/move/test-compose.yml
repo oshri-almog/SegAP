@@ -1,0 +1,42 @@
+# For test.sh only: the services of ../../docker-compose.yml that export.sh looks at, small, with volumes of their own, no
+# published port and made-up settings. The server runs from the built folder APP.
+name: mgmtdeb-old
+services:
+  db:
+    image: timescale/timescaledb-ha:pg17
+    environment: { POSTGRES_USER: segap, POSTGRES_DB: segap, POSTGRES_PASSWORD: test-only }
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "timescaledb.max_background_workers=3"]
+    volumes: ["db-data:/home/postgres/pgdata/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U segap -d segap"], interval: 3s, timeout: 5s, retries: 60 }
+    shm_size: 128mb
+    mem_limit: 700m
+    cpus: 1
+  tailscale:
+    image: tailscale/tailscale:stable
+    # never logged in: nothing here asks for a login link
+    entrypoint: ["tailscaled", "--tun=userspace-networking", "--statedir=/var/lib/tailscale", "--socket=/tmp/tailscaled.sock", "--no-logs-no-support"]
+    volumes: ["tailscale-state:/var/lib/tailscale"]
+    mem_limit: 200m
+  tshelper:
+    image: node:22-alpine
+    command: ["node", "/app/api/dist/tools/tshelper.js"]
+    environment: { TSH_LISTEN: /tmp/helper.sock }
+    volumes: ["${APP}:/app:ro"]
+    mem_limit: 200m
+  server:
+    image: node:22-alpine
+    command: ["node", "/app/api/dist/main.js"]
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://segap@db:5432/segap
+      PGPASSWORD: test-only
+      MGMT_SECRET_KEY: ${TEST_SECRET_KEY}
+      MGMT_SECRET_KEYS_OLD: ""
+      MGMT_PUBLIC_URL: https://segap-mgmt.example.ts.net
+      MGMT_SERVER_NAME: Test server
+      MGMT_LOG_LEVEL: warn
+    volumes: ["${APP}:/app:ro"]
+    mem_limit: 400m
+volumes:
+  db-data:
+  tailscale-state:
