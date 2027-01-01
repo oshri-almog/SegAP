@@ -24,6 +24,7 @@ Each one is marked with `SegAP:` in the source.
 | 7 | `CMakeLists.txt` | `-fmacro-prefix-map` for the WireGuard sources | the image named the folder it was built in |
 | 8 | `src/ml_nat66.c` | its table lies in PSRAM | 11 KB of internal memory for an IPv6 exit node, which SegAP doesn't offer |
 | 9 | `src/ml_stun.c` `ml_stun_pick_nearest_region` | every relay region is asked from a socket of its own, six at a time | a router with ESP-IDF's NAT (HaLowRouter before 1.11) remembers only the last destination of a port: only the last region was ever heard, always Dallas |
+| 10 | `src/ml_wg_mgr.c` `disco_periodic_probes` (the end of a direct path, `drop_direct_path`) and `wg_mgr_trigger_handshake`; `wireguardif_forget_endpoint` in `../wireguard_lwip/src/wireguardif.c`/`.h` | the address of a direct path that died is forgotten | the next handshake put it back: after a network cable was pulled nothing reached the server any more, for good, although the relay worked |
 
 ## Subnet routes
 
@@ -45,8 +46,9 @@ Networks with *Share with tailnet* and HaLow boards with `shareBoard` are offere
 ## Known, not patched
 
 - Upstream issue 61 (`src/ml_derp.c`, `src/ml_wg_mgr.c`): a peer whose home relay is another region is not reached through
-  the relay. `segap_ts` works around it for the management server: when there is no session with it for 45 s, it restarts
-  the library with the server's relay as our home relay, and remembers it.
+  the relay. `segap_ts` works around it for the management server: when its relay isn't ours, it restarts the library
+  with the server's relay as our home relay, at once, and remembers it. (Waiting until the server was gone took minutes: the
+  session from the direct way looked alive.)
 - A new Tailscale address is not applied to the WireGuard interface: `segap_ts` restarts the library.
 - An expired or removed node asks for a login (`ML_STATE_NEEDS_LOGIN`): `segap_ts` stops it and reports "refused".
 

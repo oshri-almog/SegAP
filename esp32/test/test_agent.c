@@ -586,7 +586,6 @@ static void test_ts(void) {
     assert(ts_next(&f) == TS_DO_NOTHING);
     f.online = true;
     f.moved_ms = 0;
-    f.wanted_ms = f.now_ms - TS_NO_SESSION_MS;
     f.relay = 4;
     assert(ts_next(&f) == TS_DO_NOTHING);           // the server's relay isn't known
     f.server_relay = 9;

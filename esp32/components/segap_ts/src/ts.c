@@ -38,7 +38,6 @@ static int watch;                           // segap_busy() before what the libr
 #define LIB_S 400                           // STOP_TRIES * 30 s, then a start
 static segap_ts_status_t shown;
 static atomic_bool uplink_moved;
-static atomic_llong wanted_ms;              // ts_facts_t.wanted_ms
 static atomic_bool plan_waits = true;       // there is a new plan
 
 // ---- sg_ts only
@@ -267,10 +266,8 @@ static ts_facts_t facts(void) {
     f.ip = microlink_get_vpn_ip(ml);
     if (!used_ip) used_ip = f.ip;
     f.used_ip = used_ip;
-    if (server.addr && ml_wg_mgr_peer_is_up(ml, lwip_ntohl(server.addr))) atomic_store(&wanted_ms, 0);
-    f.wanted_ms = atomic_load(&wanted_ms);
     f.relay = microlink_get_derp_home(ml, NULL);
-    if (f.wanted_ms) peer_relay(lwip_ntohl(server.addr), &f.server_relay);
+    if (server.addr && f.lib == TS_LIB_UP) peer_relay(lwip_ntohl(server.addr), &f.server_relay);
     return f;
 }
 
@@ -323,7 +320,6 @@ static void leave(void) {
     halted = SEGAP_TS_OFF;
     error_text[0] = 0;
     not_before_ms = moved_ms = relay_ms = 0;
-    atomic_store(&wanted_ms, 0);
 }
 
 static void take_orders(void) {
@@ -376,10 +372,9 @@ static void act(ts_do_t what, const ts_facts_t *f) {
         return;
     }
     case TS_DO_MOVE_RELAY:
-        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "No connection to the management server through our relay (%u), using its relay (%u)", f->relay, f->server_relay);
+        segap_log(ESP_LOG_INFO, SEGAP_LOG_TS, "The management server uses another relay (%u) than we do (%u): using that one. Starting Tailscale again", f->server_relay, f->relay);
         relay_ms = f->now_ms;
         home_relay = f->server_relay;
-        atomic_store(&wanted_ms, 0);
         save();
         lib_stop();
         return;
@@ -501,8 +496,6 @@ esp_err_t segap_ts_warm(esp_ip4_addr_t peer, uint32_t timeout_ms) {
         }
         xSemaphoreGive(lib_lock);
         if (up) return ESP_OK;
-        long long never = 0;        // since when it is missing: sg_ts may choose another relay
-        if (s.state == SEGAP_TS_UP) atomic_compare_exchange_strong(&wanted_ms, &never, now_ms());
         if (now_ms() >= end) return ESP_ERR_TIMEOUT;
         vTaskDelay(pdMS_TO_TICKS(100));
     }

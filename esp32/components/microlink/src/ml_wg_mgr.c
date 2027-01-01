@@ -789,6 +789,18 @@ static int find_peer_by_node_id(microlink_t *ml, int64_t node_id) {
 /* Merge an endpoint list into a peer, preserving per-endpoint last_ping_ms
  * for addresses that are still present (Tailscale's endpointState map isn't
  * wholesale-replaced on a netmap refresh). Returns true if the set changed. */
+/* SegAP: the direct path to a peer is over. Nothing may bring its address back (wg_mgr_trigger_handshake, a reset of the
+ * WG peer): everything for the peer would go there although the relay works. It is still among the endpoints that are probed. */
+static void drop_direct_path(microlink_t *ml, ml_peer_t *p) {
+    p->has_direct_path = false;
+    p->trust_until_ms = 0;
+    p->best_ip = 0;
+    p->best_port = 0;
+    if (ml->wg_netif && p->wg_peer_index >= 0) {
+        wireguardif_forget_endpoint((struct netif *)ml->wg_netif, (u8_t)p->wg_peer_index);
+    }
+}
+
 static bool merge_endpoints(ml_peer_t *p, const ml_peer_update_t *update) {
     if (update->endpoint_count <= 0) return false;
     bool changed = (p->endpoint_count != update->endpoint_count);
@@ -843,8 +855,7 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
             if (update->netmap_gen) e->netmap_gen = update->netmap_gen;
             if (update->disco_valid && memcmp(e->disco_key, update->disco_key, 32) != 0) {
                 memcpy(e->disco_key, update->disco_key, 32);
-                e->has_direct_path = false;     /* new disco key: revalidate path */
-                e->trust_until_ms = 0;
+                drop_direct_path(ml, e);        /* new disco key: revalidate path */
                 persist = true;
             }
             if (update->hostname[0] && strcmp(e->hostname, update->hostname) != 0) {
@@ -1222,8 +1233,7 @@ static void patch_peer(microlink_t *ml, const ml_peer_update_t *update) {
 
     if (update->disco_valid && memcmp(p->disco_key, update->disco_key, 32) != 0) {
         memcpy(p->disco_key, update->disco_key, 32);
-        p->has_direct_path = false;
-        p->trust_until_ms = 0;
+        drop_direct_path(ml, p);
     }
     merge_endpoints(p, update);
     if (update->derp_region > 0) {
@@ -2278,7 +2288,7 @@ static esp_err_t wg_mgr_trigger_handshake(microlink_t *ml, uint32_t dest_vpn_ip)
      * This wakes the peer's magicsock via receiveIPv4 → noteRecvActivity.
      * Set connect_ip first, then call wireguardif_connect which copies
      * connect_ip → ip and starts a second handshake to the direct endpoint. */
-    if (p->best_ip != 0 && p->best_port != 0) {
+    if (p->has_direct_path && p->best_ip != 0 && p->best_port != 0) {      /* SegAP: has_direct_path */
         ip_addr_t ep_ip;
         IP_SET_TYPE_VAL(ep_ip, IPADDR_TYPE_V4);
         ip4_addr_set_u32(ip_2_ip4(&ep_ip), htonl(p->best_ip));
@@ -2372,7 +2382,7 @@ static void disco_periodic_probes(microlink_t *ml) {
         /* Check if direct path trust has expired (always runs, not throttled) */
         if (p->has_direct_path && now > p->trust_until_ms) {
             ESP_LOGI(TAG, "Direct path to %s expired, reverting to DERP", p->hostname);
-            p->has_direct_path = false;
+            drop_direct_path(ml, p);
 
             /* Only do DERP fallback + re-probe for allowed peers.
              * Non-allowed peers just get their state cleaned above. */

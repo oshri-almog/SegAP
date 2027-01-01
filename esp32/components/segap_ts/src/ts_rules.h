@@ -27,7 +27,6 @@ typedef struct {
     int64_t now_ms;
     int64_t not_before_ms;      // the next start, after a refusal or a failure
     int64_t moved_ms;           // the uplink's last change not told to the library yet, 0 = none
-    int64_t wanted_ms;          // since when a session with the management server is wanted and missing, 0 = isn't
     int64_t relay_ms;           // the last move to another relay, 0 = never
     uint16_t relay, server_relay;   // home regions, 0 = unknown
     bool routes_new;            // the library runs with other routes than it should
@@ -35,7 +34,6 @@ typedef struct {
 } ts_facts_t;
 
 #define TS_SETTLE_MS     1500       // an uplink change comes in several events
-#define TS_NO_SESSION_MS 45000
 #define TS_RELAY_GAP_MS  600000
 #define TS_ROUTES_GAP_MS 60000      // each restart cuts the server's connection
 

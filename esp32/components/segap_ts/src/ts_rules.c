@@ -9,8 +9,10 @@ ts_do_t ts_next(const ts_facts_t *f) {
     if (f->ip && f->used_ip && f->ip != f->used_ip) return TS_DO_RESTART;
     if (f->routes_new && (!f->routes_ms || f->now_ms - f->routes_ms >= TS_ROUTES_GAP_MS)) return TS_DO_ROUTES;
     if (f->online && f->moved_ms && f->now_ms - f->moved_ms >= TS_SETTLE_MS) return TS_DO_REBIND;
-    if (f->lib == TS_LIB_UP && f->wanted_ms && f->now_ms - f->wanted_ms >= TS_NO_SESSION_MS && f->relay && f->server_relay &&
-        f->relay != f->server_relay && (!f->relay_ms || f->now_ms - f->relay_ms >= TS_RELAY_GAP_MS)) return TS_DO_MOVE_RELAY;
+    // The library reaches nobody whose relay is in another region. That shows only when the direct way ends, and then the server is away
+    // for minutes: so the move comes as soon as the regions are known to differ, at most every ten minutes, and it is remembered.
+    if (f->lib == TS_LIB_UP && f->relay && f->server_relay && f->relay != f->server_relay &&
+        (!f->relay_ms || f->now_ms - f->relay_ms >= TS_RELAY_GAP_MS)) return TS_DO_MOVE_RELAY;
     return TS_DO_NOTHING;
 }
 

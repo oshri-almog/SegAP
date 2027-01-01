@@ -1771,6 +1771,21 @@ void wireguardif_force_derp_output(struct netif *netif, bool force) {
 	}
 }
 
+// SegAP: the direct way to the peer has died. Its address is forgotten for good: as connect_ip it came back with the next reset or
+// handshake, and everything to that peer went to a dead address although the relay worked.
+err_t wireguardif_forget_endpoint(struct netif *netif, u8_t peer_index) {
+	struct wireguard_peer *peer;
+	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
+	if (result == ERR_OK) {
+		wg_state_lock();
+		ip_addr_set_any(false, &peer->ip);
+		ip_addr_set_any(false, &peer->connect_ip);
+		peer->port = peer->connect_port = 0;
+		wg_state_unlock();
+	}
+	return result;
+}
+
 err_t wireguardif_connect_derp(struct netif *netif, u8_t peer_index) {
 	struct wireguard_peer *peer;
 	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
