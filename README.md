@@ -69,7 +69,7 @@ Details, notes per device and what other hardware needs: [Hardware](https://gith
 
 | Platform | Latest | Start here |
 |---|---|---|
-| Android app | [1.5](https://github.com/oshri-almog/SegAP/releases/tag/v1.5) | [Install the Android app](https://github.com/oshri-almog/SegAP/wiki/Install-the-Android-app) |
+| Android app | [1.5](https://github.com/oshri-almog/SegAP/releases/tag/v1.5); beta: [1.6-beta1](https://github.com/oshri-almog/SegAP/releases/tag/v1.6-beta1) | [Install the Android app](https://github.com/oshri-almog/SegAP/wiki/Install-the-Android-app) |
 | OpenWrt routers | [0.9.4-1](https://github.com/oshri-almog/SegAP/releases/tag/openwrt-v0.9.4-1) (pre-release) | [Install SegAP on OpenWrt](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-OpenWrt) |
 | Management server | built from `master` | [Install the management server](https://github.com/oshri-almog/SegAP/wiki/Install-the-management-server) |
 | HaLowRouter firmware | [1.10.1](https://github.com/oshri-almog/HaLowRouter/releases/tag/v1.10.1) | [HaLowRouter](https://github.com/oshri-almog/HaLowRouter) |
