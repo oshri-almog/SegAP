@@ -57,8 +57,8 @@ func New(s system.System) *System {
 const (
 	// askLimit is for an action of many commands, each of which ends after a minute.
 	askLimit = 5 * time.Minute
-	// soonLimit is for a unit's start or stop, for one question to NetworkManager, and for what is only read. What may take longer
-	// runs while the firewall is looked after (backend.patiently). A helper that hangs must not keep segapd from looking
+	// soonLimit is for a unit's start or stop, for one question to NetworkManager, and for what is only read. (Beside all
+	// of it, and whatever takes longer, backend.Vigil looks after the firewall.) A helper that hangs must not keep segapd from looking
 	// after the firewall, nor an access point on the air that has to go: then its interface is deleted without the unit's stop
 	// (wifi.takeDown). systemd gives dnsmasq 10 seconds to stop.
 	soonLimit = 20 * time.Second

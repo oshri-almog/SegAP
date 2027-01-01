@@ -28,7 +28,7 @@ show() {
 mkdir -p "$RUN/root" "$RUN/own"
 mount -t tmpfs -o mode=755,size=16m,nosuid,nodev tmpfs "$RUN/root"
 cd "$RUN/root"
-mkdir -p etc proc tmp old
+mkdir -p etc proc sys tmp old
 for d in bin sbin lib lib64; do
 	if [ -L "/$d" ]; then cp -P "/$d" "$d"; elif [ -d "/$d" ]; then show "/$d"; fi
 done
@@ -52,6 +52,9 @@ show "$RUN/own"
 # A Tailscale that SegAP downloaded. segapd runs its other program, outside of here: nobody may change that from in here.
 case "$PROGRAM" in /usr/*) ;; *) show "${PROGRAM%/*}" ro ;; esac
 mount -t proc -o nosuid,nodev,noexec proc proc
+# Tailscale counts its interface's queues in there: a new one shows this namespace's. The kernel refuses it where something covers a part
+# of the device's own.
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs sys || echo "no /sys: Tailscale may not start"
 pivot_root . old
 cd /
 umount -l /old

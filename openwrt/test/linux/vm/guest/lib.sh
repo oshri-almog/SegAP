@@ -176,10 +176,10 @@ stand_in() {
 EXIT_IP=100.101.102.103
 # exit_on, exit_off: the exit node "office" on the internet.
 exit_on() {
-	install -m 755 /lab/guest/tailscale.py /run/lab/exit-node
-	in_ inet setsid /run/lab/exit-node > /run/lab/exit-node.log 2>&1 < /dev/null &
+	install -m 755 /lab/guest/tailscale.py /usr/local/bin/exit-node # (no program starts from /run)
+	in_ inet setsid /usr/local/bin/exit-node > /run/lab/exit-node.log 2>&1 < /dev/null &
 }
-exit_off() { pkill -f '^/usr/bin/python3 -I /run/lab/exit-node'; }
+exit_off() { pkill -f '^/usr/bin/python3 -I /usr/local/bin/exit-node'; }
 ts_() { ctl status | jq -r --arg id "$1" ".groups[] | select(.id == \$id).ts | $2"; } # <network> <jq filter>: its node
 ts_is() { [ "$(ts_ "$1" "$2")" = "$3" ]; }
 sign_in() { ctl ts_auth_key "{\"id\":\"$1\",\"key\":\"tskey-stand-in-0001\"}"; } # <network>

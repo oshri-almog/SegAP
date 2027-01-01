@@ -4,9 +4,10 @@
 //	steps.go   an apply: before.., DHCP, firewall, Wi-Fi, ..after
 //	stop.go    what a stop takes away and puts back
 //	watch.go   the periodic repair and the verdict (what it costs is listed there)
+//	vigil.go   the firewall, while everything else waits
 //	status.go  the devices, and what the user should know
 //
-// Its calls come one at a time, under the controller's lock.
+// Its calls come one at a time, under the controller's lock, but for Vigil and PortAppeared.
 package backend
 
 import (
@@ -37,8 +38,6 @@ type Linux struct {
 	// Now and Sleep are the clock (tests).
 	Now   func() time.Time
 	Sleep func(time.Duration)
-	// Patience is how often the firewall is looked at while a program of the device's is waited for (0: not at all; patiently).
-	Patience time.Duration
 
 	eng *apply.Engine // the one that uses it
 
@@ -68,6 +67,8 @@ type Linux struct {
 	coexist []string // warnings about other firewalls
 	mixed   string   // a warning about the country
 	refused string   // why systemd-networkd can't get SegAP's settings
+
+	vigil vigil // what runs beside all of this (vigil.go)
 }
 
 var (
@@ -81,9 +82,6 @@ func New(s system.System, logf func(string, ...any)) *Linux {
 		logf = func(string, ...any) {}
 	}
 	l := &Linux{Sys: s, APs: wifi.New(s, logf), Logf: logf, Now: time.Now, Sleep: time.Sleep}
-	if platform.Live(s) {
-		l.Patience = time.Second
-	}
 	l.Guard = &host.Guard{Sys: s, Now: func() time.Time { return l.Now() }}
 	l.forget()
 	return l

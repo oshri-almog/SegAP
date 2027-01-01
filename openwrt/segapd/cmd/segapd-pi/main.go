@@ -151,6 +151,9 @@ func newApp() *cli.App {
 		},
 		Alive: watchdog(os.Getenv("NOTIFY_SOCKET")),
 		Web: func(ctx context.Context, d *daemon.Daemon) error {
+			if l, ok := d.Ctl.Engine.OS.(*backend.Linux); ok {
+				go l.Vigil(ctx)
+			}
 			kept = keptlog.Start(ctx, keptlog.Options{Dir: platform.StateDir, Root: "/", Last: d.Log.Last, Logf: d.Log.Logf,
 				Handle: func(method string, p json.RawMessage) (any, error) {
 					return d.Handle(daemon.Request{Method: method, Params: p})

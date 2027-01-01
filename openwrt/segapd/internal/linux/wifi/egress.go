@@ -116,19 +116,47 @@ func (m *Manager) PortAppeared(dev string) {
 		}
 		m.nft.Lock()
 		defer m.nft.Unlock()
-		// The ports are looked at under the lock: takeDown removes them before it removes the chains, so none stays behind.
-		there := m.devs()
-		want = slices.DeleteFunc(want, func(n string) bool { return !there[n] })
-		have, _, _ := m.egressChains()
-		bad, _ := egressDiff(a.ifname, want, have)
-		if len(bad) == 0 {
-			return
-		}
-		if err := m.Sys.ExecInput(egressText(bad, nil), "nft", "-f", "-"); err != nil && !noPortYet(err) {
+		if err := m.addEgress(a.ifname, want); err != nil {
 			m.Logf("%s: the rule that keeps its devices apart: %v", dev, err)
 		}
 		return
 	}
+}
+
+// addEgress gives the access point's ports that are there what is missing of their chains, with m.nft held.
+func (m *Manager) addEgress(ifname string, want []string) error {
+	// The ports are looked at under the lock: takeDown removes them before it removes the chains, so none stays behind.
+	there := m.devs()
+	want = slices.DeleteFunc(want, func(n string) bool { return !there[n] })
+	if len(want) == 0 {
+		return nil
+	}
+	have, _, _ := m.egressChains()
+	bad, _ := egressDiff(ifname, want, have)
+	if len(bad) == 0 {
+		return nil
+	}
+	if err := m.Sys.ExecInput(egressText(bad, nil), "nft", "-f", "-"); err != nil && !noPortYet(err) {
+		return err
+	}
+	return nil
+}
+
+// KeepApart is PortAppeared for every port there is: after somebody has emptied the firewall. It waits for nobody either.
+func (m *Manager) KeepApart() error {
+	for _, a := range m.list() {
+		a.mu.Lock()
+		running := a.ports
+		a.mu.Unlock()
+		want := m.wantsEgress(a.ifname, running)
+		m.nft.Lock()
+		err := m.addEgress(a.ifname, want)
+		m.nft.Unlock()
+		if err != nil {
+			return fmt.Errorf("the rules that keep the devices of %s apart: %w", a.ifname, err)
+		}
+	}
+	return nil
 }
 
 // egressDiff compares the chains of the access point ifname: bad are missing or not as they should be.

@@ -760,9 +760,10 @@ that is done over it.
 
 1. Done: Tailscale (14.8). A real login on a real board is still to be tried: the tests have none.
 2. Done: the management server's page says "not in use: no internet" where that is so (14.8).
-3. Done: an action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). Meanwhile segapd looks after the
-   firewall every second: its tables are loaded again, or the access points go (`backend/patient.go`,
-   `TestTheFirewallWhileSomethingHangs`; 64 in the machine).
+3. Done: an action of the helper other than a unit's is waited for up to 5 minutes (NetworkManager hangs). When the periodic work
+   has been away for 3 seconds, a watch of its own looks every second, and asks nobody: it loads the tables again from their files, or switches
+   the access points off (`backend/vigil.go`, `TestTheFirewallWhileSomethingHangs`; 64 in the machine). That also holds for everything else that
+   can keep segapd waiting.
 4. hostapd, dnsmasq, the board's own Tailscale node and segapd are one user (14.5, 2).
 
 ### 14.8 Tailscale without root (2 January 2027)
@@ -788,7 +789,8 @@ It takes precedence over 12.4 and the rows about Tailscale in 2.1 and 2.3.
   in. The link's far end is put in from outside, where NET_ADMIN on the board counts for it as well. `ts` still gives a router's commands
   ("ip netns ..."), and `priv` translates them; so nothing of it is in the routers' program.
 - **Tailscale itself** (`/usr/lib/segap/ts-node`) talks to strangers, so it gets less than segapd. Mounts, processes and IPC of its own: it sees
-  `/usr`, the certificates, its login folder, a folder with its socket, six devices and its own processes. It doesn't see `/etc/segap`, the
+  `/usr`, the certificates, its login folder, a folder with its socket, six devices, its own processes and a `/sys` with its own network (Tailscale
+  1.106 doesn't start without). It doesn't see `/etc/segap`, the
   sockets of segapd, the helper and D-Bus, or any other process. It has NET_ADMIN and NET_RAW, which count only in its user namespace; the kernel
   asks for a right over the board's network in the board's own. It can make no further user namespace.
 - **What segapd reads from it** is taken as foreign: the files with its slot and its name are read-only for it, segapd follows no link and waits on

@@ -115,7 +115,6 @@ func (l *Linux) StopLast(e *apply.Engine) error {
 	if left := l.onAir(); len(left) > 0 {
 		errs = append(errs, fmt.Errorf("the Wi-Fi radio of %s isn't given back: it is still in use", strings.Join(left, " and ")))
 	} else {
-		// No access point is there any more, so nothing has to be looked after meanwhile.
 		errs = append(errs, host.ReleaseHeld(l.Sys), host.SystemdOff(l.Sys))
 	}
 	errs = append(errs, l.restoreSettings()) // again: what failed before, or wasn't tried

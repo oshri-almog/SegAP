@@ -7,13 +7,15 @@
 REAL=/var/lib/segap/tailscale
 V=1.106.6
 
+# The lab's view of the radios covers a part of /sys, and then the kernel gives a namespace no /sys of its own, which the real one needs.
+usb_view off
 until_ 20 online || fail "the Pi has no connection"
 own_wifi > /dev/null || fail "the Pi's own Wi-Fi doesn't connect"
 yes_ "(the real one is here)" test -x /lab/tailscale/tailscaled
 install -d -o segapduser -g segapduser $REAL
 install -o segapduser -g segapduser -m 755 /lab/tailscale/tailscale /lab/tailscale/tailscaled $REAL
 echo $V > $REAL/version
-yes_ "a network that shares its subnet" setup "$(config '{}' "$(network 1 first-password '{"shareSubnet": true}')")" "$PLATFORM"
+yes_ "a network that shares its subnet" setup "$(config '{}' "$(network 1 first-password '{"shareSubnet": true}')")" "$(jq -nc --arg a $AP1_MAC '{country: "DE", radios: {"2g": $a}}')"
 S=/run/segap/ts/g1/own/tailscaled.sock
 yes_ "its Tailscale runs" until_ 60 test -S $S
 yes_ "and waits for a login" until_ 60 ts_is g1 .state NeedsLogin

@@ -124,7 +124,7 @@ func (l *Linux) systemdOn() error {
 		return nil
 	}
 	l.setFor, l.refused = "", ""
-	err := l.patiently(l.inForce(), func() error { return host.SystemdOn(l.Sys) })
+	err := host.SystemdOn(l.Sys)
 	if err == nil {
 		l.setFor = l.step.d.ifs
 		return nil
@@ -183,7 +183,7 @@ func (l *Linux) takeRadios(n *render.Plan) error {
 		if l.held[r.MAC] && !l.step.watched {
 			continue
 		}
-		if err := l.patiently(l.inForce(), func() error { return host.HoldRadio(l.Sys, r.MAC, true) }); err != nil {
+		if err := host.HoldRadio(l.Sys, r.MAC, true); err != nil {
 			err = fmt.Errorf("the Wi-Fi radio %s can't be taken over: %w", r.Netdev, err)
 			if !slices.Contains(had, r.MAC) {
 				return err
@@ -202,8 +202,7 @@ func (l *Linux) takeBoards() {
 	if l.boarded && slices.Equal(l.boards, l.step.d.boards) {
 		return
 	}
-	serials := l.step.d.boards
-	if err := l.patiently(l.inForce(), func() error { return host.HoldBoards(l.Sys, serials) }); err != nil {
+	if err := host.HoldBoards(l.Sys, l.step.d.boards); err != nil {
 		l.boarded = false // tried again with the next change
 		l.stepWarning(nil, "The HaLow boards can't be taken from the %s's own network program: %v", config.DeviceWord, err)
 		return
@@ -902,7 +901,7 @@ func (l *Linux) giveBack(n *render.Plan) {
 		if used || !there {
 			continue
 		}
-		if err := l.patiently(n, func() error { return host.HoldRadio(l.Sys, mac, false) }); err != nil {
+		if err := host.HoldRadio(l.Sys, mac, false); err != nil {
 			l.Logf("the Wi-Fi radio %s can't be given back to the %s: %v", mac, config.DeviceWord, err)
 			continue
 		}
