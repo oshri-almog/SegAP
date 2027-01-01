@@ -251,6 +251,231 @@ test("engine: stop puts a radio's options back in their order (UCI's set moves a
 	eq(select(2, now:gsub("\n", "")), select(2, before:gsub("\n", "")) + 1, "the same options (plus the one added meanwhile)")
 end)
 
+-- ---------------------------------------------------------------- the ports' filter (devices kept apart)
+
+local PF = require "sg.portfilter"
+
+-- filterRouter is a router with SegAP on and the Guest network's port there; its tc and nft keep filters as the real
+-- ones do. tc = "missing" (not installed), "nomodule"; egress: nft can filter at a port's egress (kernel 5.16).
+local function filterRouter()
+	local f, si = fakeRouter("one-group-2g")
+	local r = { f = f, tc = "ok", egress = false, filters = {}, clsact = {}, chains = {} }
+	local function dev(argv) for i, a in ipairs(argv) do if a == "dev" then return argv[i + 1] end end end
+	f.onQuery = function(argv)
+		local line = table.concat(argv, " ")
+		if U.has(line, "tc filter show ") and r.tc ~= "missing" then
+			local out = {}
+			for _, x in ipairs(r.filters[dev(argv)] or {}) do
+				local head = ("filter protocol %s pref %d %s chain 0"):format(x.proto, x.pref, x.kind)
+				out[#out + 1] = head .. " \n" .. head .. " handle " .. x.handle .. " \n  not_in_hw\n\taction order 1: gact action " .. x.action .. "\n"
+			end
+			return table.concat(out)
+		end
+		if U.has(line, "nft list chain netdev segap ") and r.chains[argv[#argv]] then
+			return ("table netdev segap {\n\tchain x {\n\t\ttype filter hook egress%s priority filter; policy accept;\n\t\tmeta protocol 0x0001 drop\n\t}\n}\n")
+				:format(r.unbound and "" or ' device "' .. argv[#argv] .. '"')
+		end
+	end
+	f.onExec = function(argv)
+		local line, d = table.concat(argv, " "), dev(argv)
+		if argv[1] == "nft" and argv[2] == "delete" and argv[3] == "chain" then r.chains[argv[#argv]] = nil end
+		if argv[1] ~= "tc" then return nil end
+		if r.tc == "missing" then return line .. ": exit status 127: sh: tc: not found" end
+		if argv[2] == "qdisc" then
+			if r.tc == "nomodule" then return line .. ": exit status 2: Error: Specified qdisc kind is unknown." end
+			r.clsact[d] = true
+		elseif argv[3] == "add" then
+			local pref = tonumber(line:match(" pref (%d+)"))
+			for _, x in ipairs(r.filters[d] or {}) do
+				if x.pref == pref then return line .. ": exit status 2: RTNETLINK answers: File exists" end
+			end
+			r.filters[d] = r.filters[d] or {}
+			table.insert(r.filters[d], { proto = "802_3", pref = pref, kind = "matchall", handle = line:match(" handle (%S+)"), action = "drop" })
+			if r.race then return line .. ": exit status 2: " .. r.race end
+		elseif argv[3] == "del" then
+			local pref = tonumber(line:match(" pref (%d+)"))
+			for i, x in ipairs(r.filters[d] or {}) do if x.pref == pref then table.remove(r.filters[d], i) break end end
+		end
+	end
+	local input = f.execInput
+	f.execInput = function(self, stdin, argv)
+		local err = input(self, stdin, argv)
+		local chain = stdin:match("add chain netdev segap (%S+)")
+		if not chain then return err end
+		if not r.egress then return "nft -f -: exit status 1: Error: Could not process rule: Not supported" end
+		r.chains[chain] = true
+	end
+	local c = cfgFrom(golden .. "/one-group-2g/config.json")
+	r.e = E.new(f, E.defaultPaths())
+	r.e.applied = E.emptyPlan()
+	r.now = 1000
+	r.e.now = function() return r.now end
+	function r.apply(see)
+		c.groups[1].devicesSeeEachOther = see
+		local rep, err = r.e:apply(R.render(c, si))
+		assert(not err, err)
+		r.e.quietUntil = 0
+		return rep
+	end
+	r.apply(false)
+	r.port = r.e.applied.ports[1]
+	f:addDir("/sys/class/net", r.port.name)
+	f.files["/sys/class/net/" .. r.port.name .. "/ifindex"] = "53\n"
+	function r.on() return PF.has(f, r.port.name) end
+	return r
+end
+
+test("render: hairpin is never on; devices kept apart are isolated and get the filter", function()
+	local c = cfgFrom(golden .. "/see-each-other/config.json")
+	local si = collect.fromJSON(read(golden .. "/see-each-other/sysinfo.json"))
+	local seen = {}
+	for _, p in ipairs(R.render(c, si).ports) do
+		eq(p.hairpin, false, p.name .. " hairpin")
+		eq(p.isolated, p.dropLocal, p.name)
+		seen[p.dropLocal] = true
+	end
+	ok(seen[true] and seen[false], "both kinds in the case")
+end)
+
+test("port filter: set before the port is bridged and up; set again and File exists are fine", function()
+	local r = filterRouter()
+	r.f:reset()
+	local err, filter = E.attachPort(r.f, r.port)
+	ok(not err and not filter, err or filter)
+	local n = r.port.name
+	eq(r.f.calls[1], "tc qdisc replace dev " .. n .. " clsact", "first")
+	eq(r.f.calls[2], "tc filter add dev " .. n .. " egress protocol 802_3 pref 1 handle 0x5e6a matchall action drop", "second")
+	eq(r.f.calls[3], "ip link set dev " .. n .. " master " .. r.port.bridge, "third")
+	eq(r.f.calls[4], "echo 0 > /sys/class/net/" .. n .. "/brport/hairpin_mode", "hairpin")
+	eq(r.f.calls[5], "echo 1 > /sys/class/net/" .. n .. "/brport/isolated", "isolated")
+	r.f:reset()
+	ok(not PF.set(r.f, n, true) and #r.f.calls == 0, "there already")
+	-- the hotplug script sets it at the same moment
+	for _, answer in ipairs({ "RTNETLINK answers: File exists", "Error: Filter already exists." }) do
+		r = filterRouter()
+		r.race = answer
+		ok(not PF.set(r.f, n, true) and r.on() and not next(r.chains), answer .. " then read back")
+	end
+end)
+
+test("port filter: another program's filter is neither taken for SegAP's nor removed", function()
+	local r = filterRouter()
+	local n = r.port.name
+	local theirs = { proto = "ip", pref = 1, kind = "matchall", handle = "0x1", action = "pass" }
+	r.filters[n] = { theirs }
+	ok(not r.on(), "not SegAP's")
+	ok(not PF.set(r.f, n, true) and r.on() and r.filters[n][2].pref == 2, "next to it")
+	ok(not PF.set(r.f, n, false) and #r.filters[n] == 1 and r.filters[n][1] == theirs and r.clsact[n], "only SegAP's goes, clsact stays")
+	theirs.proto, theirs.action = "802_3", "drop"
+	ok(not r.on(), "an equal one is not SegAP's")
+	theirs.proto, theirs.action = "all", "pass"
+	eq(PF.set(r.f, n, true), PF.foreign, "one that lets everything pass first")
+	ok(not anyHas(r.f.calls, "tc qdisc del"), "the qdisc is never deleted")
+end)
+
+test("port filter: without tc or its modules nftables where the kernel can, else a warning; the network stays on", function()
+	for _, tc in ipairs({ "missing", "nomodule" }) do
+		local r = filterRouter()
+		local n = r.port.name
+		r.tc, r.egress = tc, true
+		r.e:ensurePorts()
+		ok(r.chains[n] and next(r.e:openBridges()) == nil, tc .. ": nft")
+		ok(not PF.set(r.f, n, false) and not r.chains[n], tc .. ": nft off")
+		r = filterRouter()
+		r.tc = tc
+		r.e:ensurePorts()
+		ok(anyHas(r.f.calls, "ip link set dev " .. n .. " master") and anyHas(r.f.calls, "ip link set dev " .. n .. " up"), tc .. ": attached")
+		local why = r.e:openBridges()[r.port.bridge]
+		ok(why and why:find("opkg install tc-tiny", 1, true), tc .. ": " .. tostring(why))
+		local st = require("sg.status").build({ running = true, state = "running", plan = r.e.applied, open = r.e:openBridges() })
+		eq(st.groups[1].notSeparated, true, "notSeparated")
+		ok(table.concat(st.warnings, "\n"):find(r.e.applied.groups[1].name .. ": its devices are not kept apart", 1, true), "warning")
+		r.f:reset()
+		r.e:ensurePorts()
+		eq(#r.f.calls, 0, "not tried at every pass")
+		-- a retry touches the filter alone, and leaves the log alone
+		local lines, S = 0, require "sg.sys"
+		r.e.logf = function() lines = lines + 1 end
+		r.e.sys, r.now = S.logged(r.f, r.e.logf), r.now + 30
+		r.e:ensurePorts()
+		ok(#r.f.calls > 0 and not anyHas(r.f.calls, "ip link") and lines == 0, tc .. ": a quiet retry, " .. lines .. " lines")
+		r.tc, r.now = "ok", r.now + 30
+		r.e:ensurePorts()
+		ok(r.on() and next(r.e:openBridges()) == nil, tc .. ": installed later")
+	end
+end)
+
+test("port filter: a chain whose interface is gone filters nothing; another program's filter that goes again", function()
+	local r = filterRouter()
+	local n = r.port.name
+	r.tc, r.egress = "missing", true
+	r.e:ensurePorts()
+	ok(r.on(), "nft")
+	r.unbound = true
+	ok(not r.on(), "bound to nothing")
+	r = filterRouter()
+	r.filters[n] = { { proto = "all", pref = 1, kind = "matchall", handle = "0x1", action = "pass" } }
+	r.e:ensurePorts()
+	ok(r.e:openBridges()[r.port.bridge], "a warning")
+	r.filters[n], r.now = nil, r.now + 30
+	r.e:ensurePorts()
+	ok(r.on() and next(r.e:openBridges()) == nil, "the warning goes")
+end)
+
+test("port filter: lost, a new port after a restart of hostapd, and the switch changed at run time", function()
+	local r = filterRouter()
+	local n = r.port.name
+	r.e:ensurePorts()
+	ok(r.on(), "attached with the filter")
+	r.f:reset()
+	r.e:ensurePorts()
+	eq(#r.f.calls, 0, "nothing to do")
+	r.f.files["/sys/class/net/" .. n .. "/brport/isolated"] = "0\n"
+	r.e:ensurePorts()
+	eq(U.trim(r.f.files["/sys/class/net/" .. n .. "/brport/isolated"]), "1", "isolated")
+	r.f.files["/sys/class/net/" .. n .. "/brport/hairpin_mode"] = "1\n"
+	r.e:ensurePorts()
+	eq(U.trim(r.f.files["/sys/class/net/" .. n .. "/brport/hairpin_mode"]), "0", "hairpin")
+	r.filters[n], r.now = nil, r.now + 30
+	r.e:ensurePorts()
+	ok(r.on(), "a lost filter")
+	r.filters[n] = nil
+	r.f.files["/sys/class/net/" .. n .. "/ifindex"] = "55\n"
+	r.e:ensurePorts()
+	ok(r.on(), "a new port, at once")
+	local rep = r.apply(true)
+	ok(not r.on() and #rep.reloadedRadios == 0, "devices may see each other: no filter")
+	r.apply(false)
+	ok(r.on(), "and back")
+	ok(r.f.files["/tmp/segap/ports.json"]:find('"name":"' .. n:gsub("%-", "%%-") .. '"[^}]*"dropLocal":true'), "the port map, as the hotplug script reads it")
+end)
+
+test("port filter: a port that goes in the middle of an apply doesn't fail it", function()
+	local r = filterRouter()
+	r.e:ensurePorts()
+	local old, cmd = r.f.onExec, "ip link set dev " .. r.port.name .. " master " .. r.port.bridge
+	r.f.onExec = function(argv)
+		if table.concat(argv, " ") == cmd then
+			r.f.files["/sys/class/net/" .. r.port.name .. "/ifindex"] = "55\n"
+			return cmd .. ": exit status 1: Cannot find device"
+		end
+		return old(argv)
+	end
+	r.apply(true) -- asserts that it worked
+end)
+
+test("port filter: the hotplug path takes the port map, and closes every port while there is none", function()
+	local r = filterRouter()
+	local map = "/tmp/segap/ports.json"
+	r.f.files[map] = nil
+	E.filterNewPort(r.f, map, "segap-2g-v9")
+	ok(PF.has(r.f, "segap-2g-v9"), "at boot")
+	r.f.files[map] = '[{"name":"segap-2g-v1","dropLocal":false},{"name":"segap-2g-v2","dropLocal":true}]'
+	E.filterNewPort(r.f, map, "segap-2g-v1")
+	E.filterNewPort(r.f, map, "segap-2g-v2")
+	ok(not PF.has(r.f, "segap-2g-v1") and PF.has(r.f, "segap-2g-v2"), "by the map")
+end)
+
 -- ---------------------------------------------------------------- the controller (apply, confirm, rollback)
 
 local function routerFake()
@@ -701,6 +926,9 @@ test("mgmt: telemetry has ts: [] and the router parts", function()
 	eq(t.phone.clients[1].mac, "AA:BB:CC:DD:EE:FF", "client mac")
 	eq(t.phone.clients[1].connectedSince, 1000 - 5000, "connected since")
 	eq(t.router.flashFreeKB, 188, "flash")
+	ok(json.isarr(t.router.warnings) and #t.router.warnings == 0, "warnings: []")
+	local w = json.decode(json.encode(mg.buildTel({ nowMs = 1, configRev = "", status = { state = "running", warnings = { "Guest: open" } } })))
+	eq(w.router.warnings[1], "Guest: open", "the status page's warnings")
 	eq(#t.uplinks, 1, "uplinks: wan only")
 	eq(t.uplinks[1].ip, "1.2.3.5", "uplink ip")
 end)

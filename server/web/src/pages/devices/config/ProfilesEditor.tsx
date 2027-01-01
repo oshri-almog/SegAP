@@ -2,7 +2,8 @@
  * Hotspot profiles (the app's Hotspot tab): Wi-Fi name, channel, radio and engine per profile. The profile in
  * use is chosen on the Overview tab (as in the app's Status tab); editing it here changes the settings in effect.
  * On a router: bands (2.4, 5 or both), the 5 GHz channel and width instead of the phone's interface, Wi-Fi mode,
- * MAC address and engine.
+ * MAC address and engine. On an ESP32 device: the bands its own radio has, one at a time, and a row for each HaLow
+ * board's Wi-Fi (ProfileRadios.tsx).
  */
 import { Badge, Button, Chip, Group, Menu, Modal, NumberInput, Paper, Radio, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
@@ -29,7 +30,9 @@ import {
 } from "../../../lib/phoneConfig";
 import { Hint } from "../../../components/common";
 import { type EditorProps, SectionLabel, SwitchRow } from "./shared";
+import { channels5g, readEsp32 } from "@segap/shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
+import { BoardRadios, MeasureChannels } from "./ProfileRadios";
 
 function channelFrequency(ch: number): number {
   return ch === 14 ? 2484 : 2407 + 5 * ch;
@@ -91,7 +94,7 @@ const WIDTH_CHOICES = [
   { value: "80", label: "80 MHz" },
 ];
 
-export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, managed }: EditorProps & { auto24?: boolean }) {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, managed, esp = null }: EditorProps & { auto24?: boolean }) {
   const synced = useMemo(() => syncedProfiles(config), [config]);
   const [selected, setSelected] = useState<string>(synced.activeProfile);
   const [naming, setNaming] = useState<null | "new" | "rename">(null);
@@ -111,6 +114,10 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   // the specific USB adapters the profiles name; one stays a choice after another is picked, until the page is left
   const adapters = useRef(new Set<string>());
   for (const p of synced.profiles) if (p.iface !== "usb" && isUsbIface(p.iface)) adapters.current.add(p.iface);
+  const country = esp ? readEsp32(config).country : "";
+  // the ESP32's radio: 12 and 13 only where a country allows them; a stored channel stays in the list
+  const channels24 = CHANNELS_24GHZ.filter((c) => !esp || c <= 11 || !["", "US", "CA"].includes(country) || c === profile.channel);
+  const channels5 = esp ? [...new Set([...channels5g(country), ...(profile.channel5 ? [profile.channel5] : [])])] : CHANNELS_5GHZ;
 
   const remove = () =>
     modals.openConfirmModal({
@@ -194,8 +201,18 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       />
       <SwitchRow label="Hidden network" description="Don't broadcast the name; devices must type it in." checked={profile.hidden} onChange={(v) => edit({ hidden: v })} disabled={readOnly} />
 
-      <SectionLabel>Band</SectionLabel>
-      {router ? (
+      <SectionLabel>{esp ? "SegAP's own radio" : "Band"}</SectionLabel>
+      {esp ? (
+        <>
+          <SegmentedControl value={on5 ? "5g" : "2g"} onChange={(v) => edit({ bands: [v], band5: v === "5g" })} disabled={readOnly} w="fit-content" aria-label="Band"
+            data={[{ value: "2g", label: "2.4 GHz" }, { value: "5g", label: "5 GHz", disabled: !esp.board.bands.includes("5g") && !on5 }]} />
+          <Hint>
+            {esp.board.bands.includes("5g")
+              ? `The own radio (${esp.board.chip ?? "ESP32-C5"}) serves one band at a time.${country ? "" : " Channels 149 to 165 (5.8 GHz) need a country: choose it under Hardware, Radio."} 52 to 144 are for radar and never offered.`
+              : `The own radio (${esp.board.chip ?? "not read yet"}) has 2.4 GHz only.`}
+          </Hint>
+        </>
+      ) : router ? (
         <>
           <SegmentedControl
             value={bandValue}
@@ -230,7 +247,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         <Group gap="md" align="flex-end">
           <Select
             label="Channel (5 GHz)"
-            data={[{ value: "0", label: "Auto" }, ...CHANNELS_5GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+            data={[{ value: "0", label: "Auto" }, ...channels5.map((c) => ({ value: String(c), label: esp && c >= 149 ? `${c} (5.8 GHz)` : String(c) }))]}
             value={String(profile.channel5)}
             onChange={(v) => edit({ channel5: Number(v ?? 0) })}
             allowDeselect={false}
@@ -240,7 +257,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           {router && (
             <Select
               label="Channel width (5 GHz)"
-              data={WIDTH_CHOICES}
+              data={esp ? WIDTH_CHOICES.filter((w) => w.value !== "80" && (w.value !== "" || profile.width5 === undefined)).map((w) => (w.value === "" ? { ...w, label: "20 MHz (default)" } : w)) : WIDTH_CHOICES}
               value={profile.width5 !== undefined ? String(profile.width5) : ""}
               onChange={(v) => edit({ width5: v ? Number(v) : undefined })}
               allowDeselect={false}
@@ -255,7 +272,7 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
           <Group gap="md" align="flex-end">
             <Select
               label="Channel (2.4 GHz)"
-              data={[{ value: "0", label: "Auto", disabled: !auto24 }, ...CHANNELS_24GHZ.map((c) => ({ value: String(c), label: String(c) }))]}
+              data={[{ value: "0", label: "Auto", disabled: !auto24 }, ...channels24.map((c) => ({ value: String(c), label: String(c) }))]}
               value={String(profile.channel)}
               onChange={(v) => edit({ channel: Number(v ?? 0) })}
               allowDeselect={false}
@@ -286,7 +303,9 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Stack>
       )}
 
-      <SectionLabel>{router ? "Radio" : "Radio (root engine)"}</SectionLabel>
+      {esp && <MeasureChannels esp={esp} band={on5 ? "5g" : "2g"} readOnly={readOnlyAll} />}
+
+      {!esp && <SectionLabel>{router ? "Radio" : "Radio (root engine)"}</SectionLabel>}
       <Group gap="md" align="flex-start" wrap="wrap">
         <Select
           label="Transmit power"
@@ -313,6 +332,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while the hotspot runs.
       </Hint>
 
+      {esp?.board.carriers && <BoardRadios config={synced} profile={profile} onChange={(radios) => edit({ radios })} readOnly={readOnly} esp={esp} />}
+
       {!router && (
       <>
       <SectionLabel>Phone's own Wi-Fi while the hotspot runs</SectionLabel>
@@ -325,6 +346,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
       </>
       )}
 
+      {!esp && (
+      <>
       <SectionLabel>Isolation</SectionLabel>
       <SwitchRow
         label="Strict isolation (recommended)"
@@ -333,6 +356,8 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         onChange={(v) => edit({ strictIsolation: v })}
         disabled={readOnly}
       />
+      </>
+      )}
 
       {!router && (
       <>

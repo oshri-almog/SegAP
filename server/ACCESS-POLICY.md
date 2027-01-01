@@ -43,8 +43,8 @@ the Tailscale part.
 | `network:<name>` | Every SegAP network with that name, on every phone and router. |
 | `network:<device>/<id>` | One network on one SegAP device (`<device>` is the device id, `<id>` the network's id, `g1`...). |
 | `client:<mac>` | One client device, by its Wi-Fi MAC, on whichever SegAP network it joins. The server's client list names it. |
-| `segap:<device>` | A SegAP phone or router itself: its gateway services (DNS, the board API...). |
-| `board:<serial>` | A HaLow board on a SegAP device's USB: its link and the subnets behind it (the HaLow network). |
+| `segap:<device>` | A SegAP phone or router itself: its gateway services (DNS, the board API...). As a destination also the HaLow boards that an ESP32 device offers to the tailnet (`shareBoard`): who may open the device's page may open theirs. |
+| `board:<serial>` | A HaLow board on a SegAP device's USB: its link and the subnets behind it (the HaLow network). From elsewhere: the board's own address, when its device offers it (`shareBoard`). |
 | `internet` | Anything reached through an uplink that isn't a private, tailnet or SegAP address. |
 | `tailnet` | The whole tailnet (`100.64.0.0/10`). |
 | `user:<login>`, `group:<name>`, `tag:<name>`, `autogroup:<name>` | Tailnet identities, as in Tailscale's policy. On SegAP devices they resolve to the tailnet addresses of the matching machines (from the Tailscale API). |
@@ -69,6 +69,10 @@ entries matches any of them. Ports are destination ports.
 - **Tailscale has no deny:** its policy only grants. A deny rule is enforced on SegAP devices only (where they
   forward the traffic); the server warns when a deny rule names the tailnet and something in the tailnet policy
   outside SegAP's block may still allow it.
+- **ESP32 devices** don't enforce the policy (no cap `acl`). A network there can have several subnets (one per radio or port, in
+  `router.segments`): all of them count as the network in the tailnet's grants and in other devices' shares, and the policy is
+  applied again when they change. What goes through the device follows its networks' own settings and the grants only; a
+  deny rule doesn't hold there, and the check says so.
 - **The router's LAN** stays out of reach of SegAP networks whatever the rules say (an invariant of SegAP on
   OpenWrt).
 

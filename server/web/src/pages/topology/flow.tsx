@@ -1,6 +1,7 @@
 /*
  * The topology as React Flow nodes and edges: laid out as a tree, edges coloured by link type (as HaLowRouter's
- * map) or by quality, labelled "HaLow · -49/-40 dBm" over "8 ms", dashed when there is no reply.
+ * map) or by quality, labelled "HaLow · -49/-40 dBm" over "8 ms", dashed when there is no reply. A second way to a
+ * unit (a board on USB that is in a HaLow network too) is dotted and doesn't count for the layout.
  */
 import type { Topology, TopologyNode } from "@segap/shared";
 import { BaseEdge, type Edge, type EdgeProps, EdgeLabelRenderer, MarkerType, getBezierPath } from "@xyflow/react";
@@ -53,7 +54,7 @@ export function edgeColor(e: Topology["edges"][number], colorBy: ColorBy, scheme
 export function buildFlow(topo: Topology, opts: { colorBy: ColorBy; scheme: Scheme }): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const pos = treeLayout(
     topo.nodes.map((n) => ({ id: n.id, kind: n.kind })),
-    topo.edges.map((e) => ({ from: e.from, to: e.to })),
+    topo.edges.filter((e) => !e.extra).map((e) => ({ from: e.from, to: e.to })),
     { xGap: X_GAP, yGap: Y_GAP },
   );
   const parents = parentEdges(topo);
@@ -75,6 +76,8 @@ export function buildFlow(topo: Topology, opts: { colorBy: ColorBy; scheme: Sche
       const to = byId.get(e.to)!;
       const from = byId.get(e.from)!;
       const text = edgeText(e, { device: to.kind === "device", fromPhone: from.kind === "phone" });
+      // a board on an ESP32 device: who gives the internet
+      if (e.role) text.line2 = [e.role === "wan" ? "gives internet" : "gets internet", text.line2].filter(Boolean).join(" · ");
       const color = edgeColor(e, opts.colorBy, opts.scheme);
       const t = linkType(e.kind);
       const quiet = t === "uplink" || t === "unknown";
@@ -84,7 +87,7 @@ export function buildFlow(topo: Topology, opts: { colorBy: ColorBy; scheme: Sche
         target: e.to,
         type: "topo",
         data: { text, color, typeColor: opts.colorBy === "type" ? linkColor(e.kind, opts.scheme) : "var(--mantine-color-text)", scheme: opts.scheme },
-        style: { stroke: color, strokeWidth: quiet ? 1.5 : 2.2, strokeDasharray: text.noReply ? "5 4" : undefined },
+        style: { stroke: color, strokeWidth: quiet ? 1.5 : 2.2, strokeDasharray: e.extra ? "2 5" : text.noReply ? "5 4" : undefined },
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
       };
     });

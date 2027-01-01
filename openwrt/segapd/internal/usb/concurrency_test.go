@@ -63,6 +63,17 @@ func (l *lockedSys) Readlink(p string) (string, error) {
 	return l.f.Readlink(p)
 }
 
+func (l *lockedSys) TcDrop(dev string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.TcDrop(dev)
+}
+func (l *lockedSys) SetTcDrop(dev string, on bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.SetTcDrop(dev, on)
+}
+
 // The loop, its background pings and polls, console operations and the API's calls all at once (go test -race).
 func TestManagerUnderConcurrency(t *testing.T) {
 	b := newFakeBoard(t)

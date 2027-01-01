@@ -5,9 +5,9 @@
  * the server creates, log in with a one-off key, log out, and the device's automatic login switch. The login links
  * come from GET /devices/:id/ts (admins only): the server never stores them, nor puts them in the telemetry.
  */
-import { Anchor, Badge, Button, Checkbox, Grid, Group, Modal, Paper, PasswordInput, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Checkbox, Grid, Group, Modal, Paper, PasswordInput, SimpleGrid, Stack, Switch, Text, Tooltip } from "@mantine/core";
 import { modals } from "@mantine/modals";
-import { IconExternalLink, IconLogin, IconLogout, IconWand } from "@tabler/icons-react";
+import { IconAlertTriangle, IconExternalLink, IconLogin, IconLogout, IconWand } from "@tabler/icons-react";
 import type { DeviceSummary, DeviceTailnetRemoval, TsNodeKeys, TsNodeLoginResult } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -21,6 +21,7 @@ import { OneOffKeyButton } from "../../components/OneOffKey";
 import { QrCode } from "../../components/QrCode";
 import { DASH, formatDateTime, formatDuration, formatLatLon, formatNumber, osmLink } from "../../lib/format";
 import type { DeviceTelemetry, TsNode } from "../../lib/telemetry";
+import { placeFrom } from "./Esp32Overview";
 
 const BAND_LABEL: Record<string, string> = { "2g": "2.4 GHz", "5g": "5 GHz" };
 
@@ -39,7 +40,7 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
   const r = tel.router;
   const loc = tel.location ?? (device.location ? { lat: device.location.lat, lon: device.location.lon } : null);
   return (
-    <SectionCard title="Router">
+    <SectionCard title={device.board ? "SegAP" : "Router"}>
       <KeyValue
         items={[
           ["Connection", <OnlineBadge key="o" online={device.online} lastSeenAt={device.lastSeenAt} />],
@@ -51,7 +52,8 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
           ["Uptime", r?.uptimeS != null ? formatDuration(r.uptimeS) : DASH],
           ["Memory free", r?.memAvailMB != null ? `${formatNumber(r.memAvailMB)} MB` : DASH],
           ["Flash free", r?.flashFreeKB != null ? `${formatNumber(r.flashFreeKB)} KB` : DASH],
-          [
+          // an ESP32 device's card and place have their own card below
+          device.board?.storage ? null : [
             "Storage",
             r?.storage ? (
               <Text key="s" size="sm">
@@ -66,10 +68,10 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
             "Location",
             loc ? (
               <Anchor key="l" href={osmLink(loc.lat, loc.lon)} target="_blank" rel="noopener noreferrer" size="sm">
-                {formatLatLon(loc.lat, loc.lon)} (fixed)
+                {formatLatLon(loc.lat, loc.lon)} {tel.location?.source === "gps" || tel.location?.source === "board" ? `(from ${placeFrom(tel)})` : "(fixed)"}
               </Anchor>
             ) : (
-              <Text key="l" size="sm" c="dimmed">not set (Configuration → Router)</Text>
+              <Text key="l" size="sm" c="dimmed">not set (Configuration → {device.board ? "Hardware" : "Router"})</Text>
             ),
           ],
           ["Enrolled", formatDateTime(device.enrolledAt)],
@@ -83,8 +85,20 @@ export function RouterCard({ device, tel }: { device: DeviceSummary; tel: Device
 
 export function RadiosAndUplinks({ tel }: { tel: DeviceTelemetry }) {
   const radios = tel.router?.radios ?? [];
+  const warnings = tel.router?.warnings ?? [];
   return (
     <Grid gap="md">
+      {warnings.length > 0 && (
+        <Grid.Col span={12}>
+          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="The router warns">
+            <Stack gap={4}>
+              {warnings.map((w) => (
+                <Text key={w} size="sm">{w}</Text>
+              ))}
+            </Stack>
+          </Alert>
+        </Grid.Col>
+      )}
       <Grid.Col span={{ base: 12, md: 5 }}>
         <SectionCard title={`Radios (${radios.length})`} p="xs">
           <DataTable
@@ -199,8 +213,19 @@ function KeyLoginModal({ device, node, onClose }: { device: DeviceSummary; node:
   );
 }
 
-function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapName }: { device: DeviceSummary; node: TsNode; nodeKeys: TsNodeKeys | null; paused: boolean;
-  autoLogin: boolean; authUrl: string | null; segapName?: string | null }) {
+/** Whether a subnet it shares works. Not every device knows it: [waiting] is what the tailnet says (admins), else it is only offered. */
+function RouteState({ cidr, approved, waiting }: { cidr: string; approved: boolean | null; waiting: string[] }) {
+  if (approved) return <Badge size="xs" variant="light" color="teal">approved</Badge>;
+  if (approved === false || waiting.includes(cidr)) return <Badge size="xs" variant="light" color="yellow">waiting for approval</Badge>;
+  return (
+    <Tooltip label="Offered to the tailnet. It works once it is approved: Tailscale admin console → Machines → this device → Edit route settings." withArrow multiline maw={320}>
+      <Badge size="xs" variant="light" color="gray">offered</Badge>
+    </Tooltip>
+  );
+}
+
+function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapName, waiting: unapproved }: { device: DeviceSummary; node: TsNode; nodeKeys: TsNodeKeys | null; paused: boolean;
+  autoLogin: boolean; authUrl: string | null; segapName?: string | null; waiting: string[] }) {
   const qc = useQueryClient();
   const { isAdmin } = useRole();
   const [keying, setKeying] = useState(false);
@@ -324,7 +349,19 @@ function NodeCard({ device, node, nodeKeys, paused, autoLogin, authUrl, segapNam
                   </Group>,
                 ]
               : null,
-            node.subnet
+            node.routes.length > 0
+              ? [
+                  "Shared subnets",
+                  <Stack key="rt" gap={2}>
+                    {node.routes.map((x) => (
+                      <Group key={x.cidr} gap={6}>
+                        <Mono>{x.cidr}</Mono>
+                        <RouteState cidr={x.cidr} approved={x.approved} waiting={unapproved} />
+                      </Group>
+                    ))}
+                  </Stack>,
+                ]
+              : node.subnet
               ? [
                   "Shared subnet",
                   <Group key="s" gap={6}>
@@ -407,7 +444,8 @@ export function TailscaleNodesCard({ device, tel }: { device: DeviceSummary; tel
         ) : (
           tel.ts.map((n) => (
             <NodeCard key={n.group} device={device} node={n} nodeKeys={nodeKeys} paused={device.tsLoginPaused.includes(n.group)} autoLogin={device.tsAutoLogin}
-              authUrl={n.state === "NeedsLogin" ? (info.data?.links.find((l) => l.group === n.group)?.authUrl ?? null) : null} segapName={segapName(n)} />
+              authUrl={n.state === "NeedsLogin" ? (info.data?.links.find((l) => l.group === n.group)?.authUrl ?? null) : null} segapName={segapName(n)}
+              waiting={(n.nodeId && machines.data?.rows.find((r) => r.nodeId === n.nodeId)?.unapproved) || []} />
           ))
         )}
       </Stack>

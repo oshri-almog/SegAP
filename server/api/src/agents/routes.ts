@@ -4,7 +4,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { agentMessageSchema, enrollRequestSchema, PROTO_VERSION, type AgentMessage, type Welcome } from "@segap/shared";
+import { agentMessageSchema, enrollRequestSchema, PROTO_VERSION, SERVER_FEATURES, type AgentMessage, type Welcome } from "@segap/shared";
 import { audit } from "../audit.js";
 import { originAllowed } from "../auth.js";
 import { background } from "../background.js";
@@ -13,10 +13,11 @@ import { sha256 } from "../crypto.js";
 import { exec, one } from "../db.js";
 import { revokeEnrollKeyAtHello } from "../enrollKeys.js";
 import { HttpError, parse } from "../http.js";
-import { giveRefusedLogins, phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
+import { onLoginWanted, onReport } from "../services/boardLogins.js";
+import { phoneConfigProblem, storeRevision, syncDeviceConfig } from "../services/configs.js";
 import { deliverShare } from "../services/policy.js";
 import { atHello } from "../services/addressing.js";
-import { atHello as setAtHello, noteDeviceConfig } from "../services/configsets.js";
+import { atHello as setAtHello, noteDeviceConfig, reapplyPolicySoon, syncDevice, waitsForDevice } from "../services/configsets.js";
 import { atHello as schedulesAtHello } from "../services/schedules.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
@@ -33,6 +34,8 @@ declare module "fastify" {
   }
 }
 
+/** In `welcome`. What an agent may count on is in `features`. */
+const SERVER_VERSION = "0.1.0";
 const HELLO_TIMEOUT_MS = 10_000;
 /** PROTOCOL.md: a ping every 30 s; no frame (pong or message) for 90 s = a dead connection. */
 const PING_MS = 30_000;
@@ -168,8 +171,9 @@ class AgentSession {
         // per-network Tailscale nodes (every live report, none included: episodes end when a node is not reported) and
         // their automatic login (tsnodes.ts), never awaited here
         tsNodes(ctx).onTelemetry(this.deviceId, m.ts ?? []);
-        void giveRefusedLogins(ctx.db, ctx.ring, ctx.agents, this.deviceId, m.rc32, ctx.log)
-          .catch((e) => ctx.log?.warn({ err: e, deviceId: this.deviceId }, "giving a unit's login failed"));
+        // the access policy's grants name an ESP32 device's subnets, which it picks itself
+        if (res.segmentsMoved) reapplyPolicySoon(ctx, null);
+        background(ctx.log, "giving a unit's login failed", onReport(ctx, this.deviceId, m.rc32), { deviceId: this.deviceId });
         return;
       }
       case "tel.batch": {
@@ -190,16 +194,21 @@ class AgentSession {
           } else if (rev && config && typeof config === "object") {
             const stored = await storeRevision(ctx.db, ctx.ring, "device", this.deviceId, rev, config as Record<string, unknown>, "device", null, null);
             await exec(ctx.db, "UPDATE devices SET config_rev = $2 WHERE id = $1", [this.deviceId, rev]);
+            // the trial of its setup page that kept it from taking its set is over
+            const waited = await waitsForDevice(ctx.db, this.deviceId);
             if (stored) {
               await audit(ctx.db, { userId: null, action: "device.config.local", targetType: "device", targetId: this.deviceId,
                 summary: `configuration changed on the ${this.word}` });
               // a change of its config set's items is drift, put back at the next round (CONFIG-SETS.md 1.4)
               background(ctx.log, "config set drift check failed", noteDeviceConfig(ctx, this.deviceId), { deviceId: this.deviceId });
             }
+            if (waited) background(ctx.log, "config set sync failed", syncDevice(ctx, this.deviceId, { manual: false, userId: null }), { deviceId: this.deviceId });
           }
         } else if (m.kind === "rc32.prepared" || m.kind === "rc32.config.changed") {
           // the RC32 on its USB (HaLowRouter management over USB): never awaited by the socket's other messages' order
           background(ctx.log, `could not handle ${m.kind}`, onBoardEvent(ctx, this.deviceId, m.kind, m.data), { deviceId: this.deviceId });
+        } else if (m.kind === "rc32.login.wanted") {
+          background(ctx.log, "a login request failed", onLoginWanted(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
         } else if (m.kind === "node.confirm.delivered") {
           // the agent delivered confirms the server signed in advance while it had lost the server (services/arm.ts)
           background(ctx.log, "could not handle delivered confirms", onConfirmDelivered(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
@@ -252,6 +261,7 @@ class AgentSession {
     const welcome: Welcome = {
       t: "welcome", deviceId: this.deviceId, name: row.name, time: Date.now(),
       telemetry: { intervalS: s.telemetry.intervalS, watchIntervalS: s.telemetry.watchIntervalS, location: s.telemetry.location },
+      server: { version: SERVER_VERSION, features: [...SERVER_FEATURES] },
     };
     this.socket.send(JSON.stringify(welcome));
     this.welcomed = true;

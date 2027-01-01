@@ -23,6 +23,8 @@ type Fake struct {
 	OnQuery func(argv []string) (string, bool) // optional dynamic answers
 	OnExec  func(argv []string) error          // optional: runs after a recorded Exec (simulate effects, fail)
 	OnSpawn func(argv []string) int            // optional: a spawned command's pid (default 1000, 1001...)
+	TcDrops map[string]bool                    // interfaces with SegAP's tc filter
+	TcErr   error                              // SetTcDrop's failure (ErrNoTc: no kernel modules)
 	Calls   []string                           // changes, in shell form
 	nextPID int
 }
@@ -30,7 +32,7 @@ type Fake struct {
 // NewFake returns an empty fake router.
 func NewFake() *Fake {
 	return &Fake{UCI: NewUCIStore(), Files: map[string][]byte{}, Dirs: map[string][]string{}, Links: map[string]string{},
-		Queries: map[string]string{}, Fail: map[string]error{}}
+		Queries: map[string]string{}, Fail: map[string]error{}, TcDrops: map[string]bool{}}
 }
 
 // Reset forgets the recorded calls.
@@ -254,6 +256,26 @@ func (f *Fake) Readlink(path string) (string, error) {
 
 // MkdirAll does nothing (fake directories exist when something is in them).
 func (f *Fake) MkdirAll(string) error { return nil }
+
+// TcDrop answers from TcDrops.
+func (f *Fake) TcDrop(dev string) (bool, error) { return f.TcDrops[dev], nil }
+
+// SetTcDrop is recorded as the tc command it stands for.
+func (f *Fake) SetTcDrop(dev string, on bool) error {
+	if on == f.TcDrops[dev] {
+		return nil
+	}
+	if on && f.TcErr != nil {
+		return f.TcErr
+	}
+	what := "del"
+	if on {
+		what = "add"
+	}
+	f.Calls = append(f.Calls, "tc filter "+what+" dev "+dev+" egress")
+	f.TcDrops[dev] = on
+	return nil
+}
 
 // Changes are the recorded calls joined as a script.
 func (f *Fake) Changes() string {

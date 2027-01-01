@@ -451,11 +451,13 @@ func (c *Controller) UsbStatusLink(id string) *config.UsbLink {
 }
 
 // PortHotplug attaches a VLAN port hostapd just created to its group's bridge (the net hotplug script, through
-// the local API; `segapd hotplug` does the same without the daemon).
+// the local API; `segapd hotplug` does the same without the daemon). Its filter doesn't wait for the lock: an apply
+// holds it until the Wi-Fi of every radio is up.
 func (c *Controller) PortHotplug(action, dev string) error {
 	if action != "add" || !strings.HasPrefix(dev, "segap-") || !strings.Contains(dev, "-v") {
 		return nil
 	}
+	c.PortAppeared(dev)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.Engine.Applied()
@@ -469,7 +471,15 @@ func (c *Controller) PortHotplug(action, dev string) error {
 		if !system.Exists(c.Sys, "/sys/class/net/"+port.Bridge) {
 			return nil // not set up (stopped): attached when SegAP starts
 		}
-		return AttachPort(c.Sys, port)
+		return c.Engine.attach(port)
 	}
 	return nil
+}
+
+// PortAppeared puts the filter on a port the kernel has just announced (system.WatchLinks); the hotplug script's call
+// attaches it. What goes wrong here is tried again there, and shown then.
+func (c *Controller) PortAppeared(dev string) {
+	if err := FilterNewPort(c.Sys, c.Paths.PortsFile, dev); err != nil && !errors.Is(err, system.ErrNoTc) {
+		c.Logf("%s: filter: %v", dev, err)
+	}
 }

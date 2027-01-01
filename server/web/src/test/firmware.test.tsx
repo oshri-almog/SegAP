@@ -18,9 +18,10 @@ beforeAll(async () => {
 }, 120_000);
 
 const iso = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();
+const yesterday = iso(86_400_000); // one time for all: the list is sorted by it
 const image = (over: Partial<FirmwareImage>): FirmwareImage => ({
   id: "f1", filename: "HaLowRouter-v1.10.0.bin", version: "1.10.0", board: "rc32", halow: "heltec", tagged: true, size: 2_912_448,
-  sha256: "ab".repeat(32), notes: "HaLowRouter v1.10.0 release", source: "github", sourceUrl: "https://example.org/HaLowRouter-v1.10.0.bin", createdAt: iso(86_400_000),
+  sha256: "ab".repeat(32), notes: "HaLowRouter v1.10.0 release", source: "github", sourceUrl: "https://example.org/HaLowRouter-v1.10.0.bin", createdAt: yesterday,
   user: { id: "u-admin", username: "admin" }, inUse: 0, ...over,
 });
 const images = [image({}), image({ id: "f2", filename: "HaLowRouter-xiao-v1.10.0.bin", board: "xiao", halow: "morse", sha256: "cd".repeat(32) })];

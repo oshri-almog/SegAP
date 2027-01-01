@@ -556,7 +556,7 @@ func (c *Controller) Status() status.Status {
 	in := status.Inputs{
 		Running: true, Error: c.lastErr, Pending: c.pending != nil, SysInfo: c.si,
 		APClients: map[string][]status.HostapdClient{}, Assoc: map[string]status.Assoc{}, FDB: map[string]string{},
-		BridgeUp: map[string]bool{}, APUp: map[string]bool{}, Channels: map[string]int{},
+		BridgeUp: map[string]bool{}, APUp: map[string]bool{}, Channels: map[string]int{}, Open: c.Engine.OpenBridges(),
 	}
 	switch {
 	case c.running:

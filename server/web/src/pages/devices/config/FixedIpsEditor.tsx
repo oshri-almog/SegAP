@@ -91,7 +91,7 @@ function LeaseModal({
   );
 }
 
-export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }: EditorProps & { clients: HotspotClient[] }) {
+export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, esp }: EditorProps & { clients: HotspotClient[] }) {
   const [editing, setEditing] = useState<{ lease: StaticLease | null } | null>(null);
   const groupName = (id: string) => config.groups.find((g) => g.id === id)?.name ?? config.usbLinks.find((u) => u.id === id)?.name ?? `${id} (deleted)`;
   const order = new Map(config.groups.map((g, i) => [g.id, i]));
@@ -107,7 +107,9 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed }:
     <Stack gap="sm">
       <Group justify="space-between">
         <Text size="sm" c="dimmed">
-          A device with a fixed IP always gets the same address in its network (root engine).
+          {esp
+            ? "A device with a fixed IP always gets the same address, on the radio or port that has its network's own addresses. On a HaLow board it gets another one: boards can't give fixed IPs."
+            : "A device with a fixed IP always gets the same address in its network (root engine)."}
         </Text>
         {!readOnly && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setEditing({ lease: null })} disabled={config.groups.length === 0}>

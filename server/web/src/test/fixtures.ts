@@ -46,6 +46,10 @@ export const device: DeviceSummary = {
   activeProfileId: "p1",
   configSet: null,
   auto24: true,
+  board: null,
+  remote: [],
+  boardLogins: false,
+  loginRequests: [],
 };
 
 export const offlineDevice: DeviceSummary = { ...device, id: "d2", name: "Spare A52", online: false, engine: null, clientCount: 0, rc32Count: 0, battery: null, location: null, lastSeenAt: iso(7_200_000) };
@@ -140,6 +144,7 @@ export const routerTelemetry = {
   router: {
     uptimeS: 302_400, memAvailMB: 142, flashFreeKB: 3112, storage: { path: "/mnt/sda1", freeMB: 28_904 },
     radios: [{ name: "radio0", band: "2g", channel: 6, sharedWithUplink: false, up: true }, { name: "radio1", band: "5g", channel: 36, sharedWithUplink: true, up: true }],
+    warnings: ["Guest: its devices are not kept apart: install the package kmod-sched-core"],
   },
   uplinks: [
     { name: "wan", device: "eth0.2", up: true, gateway: "192.168.1.1", metric: 10, internet: true, ip: "192.168.1.23" },

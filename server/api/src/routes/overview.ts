@@ -1,6 +1,7 @@
 /* Dashboard numbers, the topology tree, and the UI's live WebSocket. */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
+import { CAP_ESP32 } from "@segap/shared";
 import type { NodeSummary, Overview, Platform, Topology, TopologyEdge, TopologyNode } from "@segap/shared";
 import { z } from "zod";
 import { listAudit } from "../audit.js";
@@ -33,6 +34,7 @@ interface TopologyPhone {
   model: string | null;
   platform: Platform;
   tailnet_ip: string | null;
+  caps: string[];
 }
 
 /**
@@ -79,7 +81,7 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
     if (q.deviceId) { p.push(q.deviceId); where.push(`id = $${p.length}`); }
     if (q.siteId) { p.push(q.siteId); where.push(`site_id = $${p.length}`); }
     const phones = await many<TopologyPhone>(ctx.db,
-      `SELECT id, name, online, site_id, last_seen_at, last_tel, last_tel_at, app_version, model, platform, tailnet_ip
+      `SELECT id, name, online, site_id, last_seen_at, last_tel, last_tel_at, app_version, model, platform, tailnet_ip, caps
          FROM devices WHERE ${where.join(" AND ")} ORDER BY lower(name)`, p);
     // the units each phone reaches them through, with the hostname their networks' lists name them by
     const unitRows = phones.length
@@ -91,6 +93,8 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
     const edges: TopologyEdge[] = [];
     const none = { upRssi: null, apRssi: null, rttMs: null, loss: null, at: null };
     const nodeIds = new Set<string>();
+    // a unit's parent can be on another device's USB or network
+    const allUnits = new Map(unitRows.map((r) => [r.id, toNodeSummary(r)]));
     // every device once, also when several phones report one network: the first one listed
     const deviceMacs = new Set<string>();
     for (const ph of phones) {
@@ -100,18 +104,21 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
       nodes.push({ id: pid, kind: "phone", label: ph.name, sub: ph.online ? "online" : "offline", refId: ph.id, ...blank,
         online: ph.online, ip: ph.tailnet_ip, siteId: ph.site_id, lastSeenAt: iso(ph.last_seen_at),
         phone: { batteryPct: tel?.phone?.battery?.pct ?? null, charging: tel?.phone?.battery?.charging ?? null,
-          appVersion: ph.app_version, model: ph.model, platform: ph.platform } });
+          appVersion: ph.app_version, model: ph.model, platform: ph.platform,
+          ...(ph.caps.includes(CAP_ESP32) ? { uplinks: tel?.uplinks ?? [], segments: tel?.router?.segments ?? [], ports: tel?.router?.ports ?? [] } : {}) } });
       edges.push({ from: "internet", to: pid, kind: "uplink", ...none });
       // the phone's hotspot clients: on its Wi-Fi now, as far as its last report goes
-      for (const c of (tel?.phone?.clients ?? []) as { mac: string; hostname?: string | null; ip?: string | null; rssi?: number | null }[]) {
+      for (const c of (tel?.phone?.clients ?? []) as { mac: string; hostname?: string | null; ip?: string | null; rssi?: number | null; on?: string | null }[]) {
         const mac = normMac(c.mac) ?? c.mac.toUpperCase();
         if (deviceMacs.has(mac)) continue;
         deviceMacs.add(mac);
         const cid = `client:${ph.id}:${c.mac}`;
+        // an ESP32 device's own ports
+        const iface = c.on === "eth" || c.on === "usbeth" ? "eth" : c.on === "usbport" ? "usb" : "wifi";
         nodes.push({ id: cid, kind: "device", label: c.hostname || c.mac, sub: c.ip ?? null, refId: null, ...blank,
           online: ph.online, ip: c.ip ?? null, mac, siteId: ph.site_id, lastSeenAt: telAt, viaPhone: ph.name,
-          device: { iface: "wifi", on: ph.name, lastSeenS: null } });
-        edges.push({ from: pid, to: cid, kind: "wifi", ...none, apRssi: c.rssi ?? null, at: telAt });
+          device: { iface, on: ph.name, lastSeenS: null } });
+        edges.push({ from: pid, to: cid, kind: iface, ...none, apRssi: c.rssi ?? null, at: telAt });
       }
       const rows = unitRows.filter((r) => r.via_device_id === ph.id);
       const units = rows.map(toNodeSummary);
@@ -128,14 +135,16 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
           online: n.online, ip: n.ip, mac: n.halowMac ?? n.factoryMac, siteId: n.siteId, lastSeenAt: n.lastSeenAt, viaPhone: ph.name,
           unit: { halowMode: n.halowMode, fw: n.fw, board: n.board, usbAttached: n.usbAttached, details: n.details,
             batteryPct: n.battery?.pct ?? n.details?.batteryPct ?? null, hasPosition: n.position !== null } });
-        const parent = n.parentId ? units.find((x) => x.id === n.parentId) : undefined;
-        if (n.via?.serial && n.usbAttached) edges.push(usbEdge(ph, pid, nid, rc32.find((r) => r.serial === n.via!.serial)));
-        else if (parent) {
+        const parent = n.parentId ? allUnits.get(n.parentId) : undefined;
+        const usb = !!n.via?.serial && n.usbAttached;
+        if (usb) edges.push(usbEdge(ph, pid, nid, rc32.find((r) => r.serial === n.via!.serial)));
+        if (parent) {
+          // for a board on USB a second way, which the layout leaves out: two boards of one network on one device, or a repeater
           const kind = n.link?.kind ?? "halow";
           edges.push({ from: `node:${parent.id}`, to: nid, kind: kind === "halow" && (inMesh(n) || inMesh(parent)) ? "mesh" : kind,
             upRssi: n.link?.upRssi ?? null, apRssi: n.link?.apRssi ?? null, rttMs: n.link?.rttMs ?? null, loss: n.link?.loss ?? null,
-            at: n.link?.at ?? null });
-        } else edges.push({ from: pid, to: nid, kind: "unknown", ...none });
+            at: n.link?.at ?? null, ...(usb ? { extra: true } : {}) });
+        } else if (!usb) edges.push({ from: pid, to: nid, kind: "unknown", ...none });
       }
       for (const r of rc32) {
         const cv = parseClients(r["clients"]);
@@ -181,13 +190,22 @@ export function overviewRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 }
 
+/** Whether the board gives its device internet or gets it from there, as far as the device says so. */
+function boardRole(ph: TopologyPhone, r: TelSnapshot["rc32"][number] | undefined): Pick<TopologyEdge, "role"> {
+  const link = typeof r?.["linkId"] === "string" ? (r["linkId"] as string) : null;
+  if (!link) return {};
+  const tel = ph.last_tel;
+  if (tel?.uplinks?.some((u) => u.link === link || u.name === `usb:${link}`)) return { role: "wan" };
+  return r!["mode"] === "PHONE_ROUTER" || tel?.router?.segments?.some((s) => s.on === `wifi:${link}` || s.on === `halow:${link}`) ? { role: "lan" } : {};
+}
+
 /**
  * The edge from phone [pid] to the board on its USB ([nid]), with the board's own reading of its uplink (`up_rtt_ms`,
  * `up_loss` of its entry in its list, [r]: the phone's report of that board) when that uplink is the USB: its
  * `ifs` (HaLowRouter 1.8.1+) list the USB as its WAN, or its status's active uplink (`wan.iface`) is the USB.
  */
 function usbEdge(ph: TopologyPhone, pid: string, nid: string, r: TelSnapshot["rc32"][number] | undefined): TopologyEdge {
-  const edge: TopologyEdge = { from: pid, to: nid, kind: "usb", upRssi: null, apRssi: null, rttMs: null, loss: null, at: null };
+  const edge: TopologyEdge = { from: pid, to: nid, kind: "usb", upRssi: null, apRssi: null, rttMs: null, loss: null, at: null, ...boardRole(ph, r) };
   const cv = r ? parseClients(r["clients"]) : null;
   if (!r || !cv) return edge;
   const self = cv.units.find((u) => u.self) ?? cv.units.find((u) => !!cv.self && u.name.toLowerCase() === cv.self.toLowerCase());

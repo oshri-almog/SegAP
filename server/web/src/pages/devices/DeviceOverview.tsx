@@ -30,11 +30,15 @@ import { networkCidr } from "../../lib/ipv4";
 import { type PhoneConfig, readPhoneConfig } from "../../lib/phoneConfig";
 import { type DeviceTelemetry, type HotspotClient, type Rc32Link, USB_MODE_LABELS, parseDeviceTelemetry } from "../../lib/telemetry";
 import { BatteryText } from "./DevicesPage";
-import { AccessBadges } from "./config/shared";
 import { deviceNoun, isRouter } from "../../components/deviceType";
 import { RadiosAndUplinks, RouterCard, TailscaleNodesCard } from "./RouterOverview";
 import { RouterSoftwareCard } from "./RouterSoftware";
+import { Esp32Overview, Trouble } from "./Esp32Overview";
+import { BoardState } from "./config/UsbLinksEditor";
+import { type EspContext, enableConflict, espContext, jobText } from "../../lib/esp32";
 import { DeviceAclCard } from "./DeviceAclCard";
+import { LoginRequests } from "../../components/LoginRequests";
+import { AccessBadges, SwitchRow } from "./config/shared";
 import { AddressPlanLine } from "../addressing/AddressPlanLine";
 import { ROUTER_USB_MODE_LABELS } from "../../lib/telemetry";
 
@@ -79,7 +83,7 @@ function HotspotCard({ device, tel }: { device: DeviceSummary; tel: DeviceTeleme
   );
 }
 
-function NetworksCard({ device, config, clients }: { device: DeviceSummary; config: PhoneConfig | null; clients: HotspotClient[] }) {
+function NetworksCard({ device, config, tel }: { device: DeviceSummary; config: PhoneConfig | null; tel: DeviceTelemetry }) {
   const qc = useQueryClient();
   const router = isRouter(device);
   const { isOperator } = useRole();
@@ -94,7 +98,10 @@ function NetworksCard({ device, config, clients }: { device: DeviceSummary; conf
   });
   if (!config) return <SectionCard title="Networks"><Text size="sm" c="dimmed">Loading the configuration…</Text></SectionCard>;
   const counts = new Map<string, number>();
-  for (const c of clients) if (c.groupId) counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
+  // an ESP32 device counts per radio and port, its HaLow boards' too
+  const segments = tel.router?.segments ?? [];
+  if (segments.length > 0) for (const s of segments) counts.set(s.group, (counts.get(s.group) ?? 0) + (s.clients ?? 0));
+  else for (const c of tel.clients) if (c.groupId) counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
   return (
     <SectionCard title="Networks" p="xs">
       <DataTable
@@ -106,19 +113,22 @@ function NetworksCard({ device, config, clients }: { device: DeviceSummary; conf
           {
             key: "on",
             header: "On",
-            render: (g) => (
-              <Tooltip label={offlineTip(device.online, deviceNoun(device)) ?? (g.enabled ? "Switch off: its password stops working" : "Switch on")} withArrow>
+            render: (g) => {
+              const why = device.board && !g.enabled ? enableConflict(config, g, device.board.multinet) : null;
+              return (
+              <Tooltip label={offlineTip(device.online, deviceNoun(device)) ?? why ?? (g.enabled ? "Switch off: its password stops working" : "Switch on")} multiline maw={300} withArrow>
                 <span>
                   <Switch
                     size="sm"
                     checked={g.enabled}
-                    disabled={!isOperator || !device.online || toggle.isPending}
+                    disabled={!isOperator || !device.online || toggle.isPending || !!why}
                     onChange={(e) => toggle.mutate({ groupId: g.id, on: e.currentTarget.checked })}
                     aria-label={`Network ${g.name}`}
                   />
                 </span>
               </Tooltip>
-            ),
+              );
+            },
           },
           { key: "name", header: "Network", render: (g) => <Text size="sm" fw={500}>{g.name}</Text>, sort: (g) => g.name },
           { key: "subnet", header: "Subnet", render: (g) => <Mono>{networkCidr(g.gateway, g.prefix) || DASH}</Mono> },
@@ -207,7 +217,9 @@ function ClientsCard({ clients, noun }: { clients: HotspotClient[]; noun: "phone
   );
 }
 
-function Rc32Card({ link, router }: { link: Rc32Link; router: boolean }) {
+function Rc32Card({ link, router, esp, config }: { link: Rc32Link; router: boolean; esp: EspContext | null; config: PhoneConfig | null }) {
+  const { isOperator } = useRole();
+  const own = esp?.board.carriers ? config?.usbLinks.find((l) => l.serial === link.serial) : undefined;
   const s = link.status;
   const h = s?.halow ?? null;
   return (
@@ -228,7 +240,7 @@ function Rc32Card({ link, router }: { link: Rc32Link; router: boolean }) {
           </Anchor>
         )}
       </Group>
-      {link.error && (
+      {link.error && !esp?.board.carriers && (
         <InfoAlert color="red" title="USB link problem">
           {link.error}
         </InfoAlert>
@@ -236,6 +248,15 @@ function Rc32Card({ link, router }: { link: Rc32Link; router: boolean }) {
       <Text size="xs" c="dimmed" mb="xs">
         {boardSummary(s)}
       </Text>
+      {esp?.board.carriers && (
+        <Stack gap={2} mb="xs">
+          <Group gap={6}>
+            <Text size="sm">{own && config ? jobText(config, own) : "Not chosen yet what it is for"}</Text>
+            <Anchor component={Link} to={`/devices/${esp.deviceId}/config?tab=usb`} size="xs">What is this board for? →</Anchor>
+          </Group>
+          <BoardState b={link} esp={esp} canTry={isOperator} />
+        </Stack>
+      )}
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
         <KeyValue
           labelWidth={110}
@@ -289,6 +310,26 @@ function Rc32Card({ link, router }: { link: Rc32Link; router: boolean }) {
   );
 }
 
+/** Admins mark a device once: it then gets the logins of the boards plugged into it (API.md "Logins of HaLow boards"). */
+function BoardLoginsCard({ device }: { device: DeviceSummary }) {
+  const qc = useQueryClient();
+  const set = useMutation({
+    mutationFn: (on: boolean) => api.put<{ device: DeviceSummary }>(`/devices/${seg(device.id)}/board-logins`, { on }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["devices"] }),
+  });
+  return (
+    <Paper withBorder radius="md" p="sm">
+      <SwitchRow
+        label="Gets the logins of HaLow boards"
+        description="On: the login of a paired unit that is plugged in here comes by itself. This device can then get the login of every paired unit it can reach. Off: this page asks you each time."
+        checked={device.boardLogins}
+        onChange={(on) => set.mutate(on)}
+        disabled={set.isPending}
+      />
+    </Paper>
+  );
+}
+
 export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
   const device = detail.device;
   const tel = useMemo(() => parseDeviceTelemetry(detail.telemetry), [detail.telemetry]);
@@ -298,9 +339,13 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
   const loc = tel.location ?? (device.location ? { ...device.location, altM: null, time: Date.parse(device.location.at) } : null);
   const router = isRouter(device);
   const noun = deviceNoun(device);
+  const { isAdmin } = useRole();
+  const esp = useMemo(() => espContext(device, tel, detail.telemetry), [device, tel, detail.telemetry]);
 
   return (
     <Stack gap="md">
+      <Trouble device={device} tel={tel} />
+      <LoginRequests devices={[device]} />
       {!device.online && (
         <InfoAlert color="gray" title={`This ${noun} is offline`}>
           It was last connected <RelativeTime value={device.lastSeenAt} />. What you see is its last report; actions are
@@ -347,10 +392,10 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
           <HotspotCard device={device} tel={tel} />
         </Grid.Col>
         <Grid.Col span={12}>
-          <NetworksCard device={device} config={config} clients={tel.clients} />
+          <NetworksCard device={device} config={config} tel={tel} />
         </Grid.Col>
       </Grid>
-      {router && <RadiosAndUplinks tel={tel} />}
+      {device.board?.carriers ? <Esp32Overview device={device} tel={tel} config={config} /> : router && <RadiosAndUplinks tel={tel} />}
       {router && <TailscaleNodesCard device={device} tel={tel} />}
       {router && <RouterSoftwareCard device={device} />}
       <ClientsCard clients={tel.clients} noun={noun} />
@@ -362,6 +407,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
         <Text fw={600} size="sm" tt="uppercase" c="dimmed">
           RC32 boards on USB ({tel.rc32.length})
         </Text>
+        {isAdmin && <BoardLoginsCard device={device} />}
         {tel.rc32.length === 0 ? (
           <Paper withBorder radius="md">
             <Empty title="No RC32 on USB">
@@ -371,7 +417,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
         ) : (
           <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
             {tel.rc32.map((l) => (
-              <Rc32Card key={l.linkId} link={l} router={router} />
+              <Rc32Card key={`${l.linkId} ${l.serial}`} link={l} router={router} esp={esp} config={config} />
             ))}
           </SimpleGrid>
         )}

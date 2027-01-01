@@ -2,13 +2,14 @@
 /*
  * segap-agent-sim: a simulated SegAP phone for demos and manual tests.
  *   npm start -w tools/agent-sim -- --server http://127.0.0.1:8080 --code K7Q2-M9XD-4H [--name "Sim 1"] [--state sim.json]
- *     [--stations 6] [--platform openwrt] [--fw 1.9.0] [--scale-ms 1000]
+ *     [--stations 6] [--platform openwrt|esp32] [--fw 1.9.0] [--scale-ms 1000]
  * With --state the device id and token are kept, so later runs reconnect without a new code. --stations: how
  * many stations the AP on the phone's USB lists (default 1). --platform openwrt: a SegAP router (segapd) instead of a
- * phone. --fw 1.9.0: the boards run HaLowRouter 1.9 signed management, and the phone relays signed calls (node.sign);
+ * phone; esp32: a SegAP device with an ESP32-P4 and four HaLow boards on its USB (esp32.ts). --fw 1.9.0: the boards run HaLowRouter 1.9 signed management, and the phone relays signed calls (node.sign);
  * --scale-ms: milliseconds per second of the boards' revert and verify timers (default 1000).
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { Esp32Sim } from "./esp32.js";
 import { SimAgent } from "./sim.js";
 
 function arg(name: string): string | undefined {
@@ -25,12 +26,13 @@ async function main() {
   const platform = arg("platform");
   const fw = arg("fw");
   const scale = arg("scale-ms");
-  if (platform && platform !== "android" && platform !== "openwrt") throw new Error("--platform android|openwrt");
-  const sim = new SimAgent({
-    server, name: arg("name") ?? (platform === "openwrt" ? "Simulated router" : "Simulated phone"), token: saved?.token, deviceId: saved?.deviceId,
+  if (platform && !["android", "openwrt", "esp32"].includes(platform)) throw new Error("--platform android|openwrt|esp32");
+  const esp32 = platform === "esp32";
+  const sim = new (esp32 ? Esp32Sim : SimAgent)({
+    server, name: arg("name") ?? (esp32 ? "Simulated P4" : platform === "openwrt" ? "Simulated router" : "Simulated phone"), token: saved?.token, deviceId: saved?.deviceId,
     ...(interval ? { intervalS: Number(interval) } : {}),
     ...(stations ? { stations: Number(stations) } : {}),
-    ...(platform ? { platform: platform as "android" | "openwrt" } : {}),
+    ...(platform && !esp32 ? { platform: platform as "android" | "openwrt" } : {}),
     ...(fw ? { fw } : {}),
     ...(scale ? { scaleMs: Number(scale) } : {}),
     log: (m) => console.log(m),

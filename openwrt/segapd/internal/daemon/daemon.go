@@ -516,6 +516,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 
 	d.Log.Logf("segapd running")
+	go func() {
+		if err := system.WatchLinks(ctx, d.Ctl.PortAppeared); err != nil {
+			d.Log.Logf("watching for new Wi-Fi ports: %v (the hotplug script still sees to them)", err)
+		}
+	}()
 	d.Ctl.Init()
 	if d.Mgmt != nil {
 		go d.Mgmt.Run(ctx)
