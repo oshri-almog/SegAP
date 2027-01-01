@@ -93,10 +93,13 @@ check_secrets() {
 	[ "$unreadable" = 0 ]
 }
 
+# The server's Tailscale is off whenever the server is: see own-page. as_it_was starts both.
+server_off() { systemctl stop segap-mgmt-tailscaled.service segap-mgmt-tshelper.service segap-mgmt.service; }
 # changeover: the new database takes the present one's place. The server is off meanwhile.
 changeover() {
 	trap '' INT TERM HUP # from here on it ends one way or the other
-	systemctl stop segap-mgmt-backup.timer segap-mgmt-backup.service segap-mgmt.service
+	systemctl stop segap-mgmt-backup.timer segap-mgmt-backup.service
+	server_off
 	swap segap segap_old segap_new segap
 }
 # try_server: starts it on what is now "segap"; it may have changes of its own to make to older data
@@ -105,7 +108,7 @@ try_server() {
 	systemctl restart $PGUNIT && systemctl start segap-mgmt.service && wait_healthy "${SEGAP_MGMT_WAIT:-240}"
 }
 back() {
-	systemctl stop segap-mgmt.service
+	server_off
 	swap segap segap_new segap_old segap || die "the earlier database could not be put back by itself. It is complete, under the name segap_old. Try again: sudo segap-mgmt restore --back"
 	drop segap_new
 }
@@ -339,7 +342,7 @@ cmd_import() {
 	! rehearsal || had_fence=1
 	[ ! -e $ETC/moved ] || had_moved=1
 	trap '' INT TERM HUP
-	systemctl stop segap-mgmt-tailscaled.service segap-mgmt-tshelper.service segap-mgmt.service
+	server_off
 	cp -p $ETC/secret.env $ETC/secret.env.before
 	cp -p $ETC/server.env $ETC/server.env.before
 	mv $ETC/secret.env.import $ETC/secret.env

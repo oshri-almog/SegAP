@@ -34,6 +34,17 @@ for u in segap-mgmt segap-mgmt-tailscaled segap-mgmt-tshelper; do
 	p=$(prop MainPID $u.service); echo "     memory of $u: $(awk '/^Pss:/ { print int($2 / 1024) }' "/proc/$p/smaps_rollup") MB"
 done
 
+section "somebody else where the page is published"
+segap-mgmt stop >/dev/null
+as nobody node -e 'require("http").createServer((q, a) => a.end("not the server")).listen(8080, "127.0.0.77")' &
+until_ 10 healthy
+systemctl start --no-block segap-mgmt.target; sleep 24
+hasnt "the server's Tailscale doesn't start" "$(pgrep -a tailscaled)" tailscaled
+has "  the log says why" "$(journal segap-mgmt-tailscaled)" "The server doesn't listen on 127.0.0.77:8080"
+pkill -u nobody node
+yes_ "it starts by itself when the server has its place back" until_ 60 pgrep tailscaled
+yes_ "  the server runs" healthy
+
 section "the old server still runs"
 echo "https://old-server.example.ts.net" >/etc/segap-mgmt/moved
 # The board's own Tailscale, which knows the old server and reaches it, or not.

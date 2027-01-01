@@ -59,6 +59,9 @@ server doesn't answer then, it goes back. If the power fails in between, `status
   not only 443. So the server listens on 127.0.0.77, and its Tailscale may not reach 127.0.0.1. The second needs a kernel
   that can filter for one service (`CONFIG_CGROUP_BPF`); without it other programs on the board's 127.0.0.1 are open to your
   Tailscale network, unless its policy opens only the ports 443 (and 8443 for public enrollment) of the server's machine.
+- The server's Tailscale starts only when the server itself listens on 127.0.0.77: while that is off, another user of the
+  board could listen there and get the admins' passwords. One gap stays: when the server crashes, it is back after 5 seconds,
+  and its Tailscale runs on meanwhile. So give no account on the board to people you don't trust.
 - After a move the server's Tailscale doesn't start while the board can see the old server. It sees it only if the board
   itself is in the same Tailscale network.
 - TimescaleDB stays at the version a database was made with. `apt` brings newer ones, which still contain the older ones.
