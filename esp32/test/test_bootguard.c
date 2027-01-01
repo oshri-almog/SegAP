@@ -63,9 +63,10 @@ static void boot(board_t *b, guard_reset_t reset, bool power_was_off) {
     }
 }
 
+static bool on_main;                // the uplink hangs on the main USB port
 static void live(board_t *b, uint32_t seconds, bool enrolled, bool connected, const char *uplink) {
     while (seconds--) {
-        unsigned what = guard_second(&b->rtc, &b->run, enrolled, connected, *uplink, uplink);
+        unsigned what = guard_second(&b->rtc, &b->run, enrolled, connected, *uplink, uplink, on_main);
         if (what & GUARD_SAVE) save(b);
         if (what & GUARD_LEAVE) b->left = true;
     }
@@ -237,6 +238,53 @@ static void test_driver(void) {
     boot(&b, GUARD_RESET_OTHER, true);
     for (int i = 0; i < 3; i++) { strcpy(b.rtc.driver, "eth"); guard_seal(&b.rtc); crash(&b, "sg_store"); }
     assert(b.mode == 0 && !strcmp(b.rtc.off, "card"));
+    // with one left out the next bad one is safe mode's business: else the two would take turns for ever
+    for (int i = 0; i < 3; i++) { assert(!b.mode); strcpy(b.rtc.driver, "gps"); guard_seal(&b.rtc); crash(&b, "segap"); }
+    assert(b.mode == 1 && !strcmp(b.rtc.off, "card") && !guard_allows(&b.rtc, 1, "gps") && !guard_allows(&b.rtc, 1, "card"));
+    // every optional driver, by its own task or the library's
+    static const char *const tasks[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "w6100_tsk", "eth" }, { "ch390_tsk", "eth" }, { "dm9051_tsk", "eth" }, { "ksz8851snl_tsk", "eth" },
+        { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" } };
+    for (size_t i = 0; i < sizeof tasks / sizeof *tasks; i++) {
+        b = new_board(true);
+        boot(&b, GUARD_RESET_OTHER, true);
+        for (int k = 0; k < 3; k++) { live(&b, 300, true, true, "wifi"); crash(&b, tasks[i][0]); }
+        assert(b.mode == 0 && !strcmp(b.rtc.off, tasks[i][1]) && !guard_allows(&b.rtc, 0, tasks[i][1]));
+        live(&b, 700, true, true, "wifi");
+        boot(&b, GUARD_RESET_RESTART, false);
+        assert(!guard_allows(&b.rtc, 0, tasks[i][1]));          // stays so, until somebody says otherwise
+    }
+}
+
+// The start in safe mode after each way to the server: exactly what it needs runs.
+static void test_last_way(void) {
+    static const char *const parts[] = { "wifi", "usb", "usb:u1", "usb:u2", "usbport", "usbeth", "eth", "gps", "card" };
+    static const struct { const char *way; bool main; const char *runs; } t[] = {
+        { "wifi", false, " wifi " }, { "usb:u1", false, " wifi usb usb:u1 " }, { "usb:u1", true, " wifi usb usb:u1 usbport " }, { "usbeth", false, " wifi usb usbeth " },
+        { "usbeth", true, " wifi usb usbeth usbport " }, { "eth", false, " wifi eth " }, { "usbport", false, " wifi usbport " },
+        { "usb:0123456789abcdef", true, " wifi usb usbport " } };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) for (int lives = 0; lives < 2; lives++) {
+        board_t b = new_board(lives);
+        boot(&b, GUARD_RESET_OTHER, true);
+        on_main = t[i].main;
+        live(&b, 90, true, true, t[i].way);
+        on_main = false;
+        for (int k = 0; k < 3; k++) { crash(&b, "sg_x"); live(&b, 20, true, false, "wifi"); }
+        assert(b.mode == 1 && !strcmp(b.rtc.way, t[i].way) && guard_way_main(&b.rtc) == t[i].main);
+        for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) {
+            char word[32];
+            snprintf(word, sizeof word, " %s ", parts[k]);
+            if (guard_allows(&b.rtc, b.mode, parts[k]) != !!strstr(t[i].runs, word)) { printf("way %s: %s\n", t[i].way, parts[k]); abort(); }
+        }
+    }
+    // the same board moves from the main port to the hub: noted again
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    on_main = true;
+    live(&b, 61, true, true, "usb:u1");
+    assert(guard_way_main(&b.nvs) && guard_allows(&b.rtc, 1, "usbport"));
+    on_main = false;
+    live(&b, 61, true, true, "usb:u1");
+    assert(!guard_way_main(&b.nvs) && !guard_allows(&b.rtc, 1, "usbport"));
 }
 
 static void test_way(void) {
@@ -412,7 +460,7 @@ static void test_no_uplink(void) {
 
 int main(void) {
     setbuf(stdout, NULL);
-    test_steps(true); test_steps(false); test_reset(); test_many(); test_fresh(); test_leaving(); test_driver(); test_way(); test_record(); test_power();
+    test_steps(true); test_steps(false); test_reset(); test_many(); test_fresh(); test_leaving(); test_driver(); test_way(); test_last_way(); test_record(); test_power();
     test_watch(); test_server_away(); test_no_uplink();
     puts("bootguard: all good");
 }

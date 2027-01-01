@@ -1,6 +1,7 @@
 // The record over restarts in RTC memory with its copy in NVS, and safe mode. What follows from what: guard_rules.h.
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "core_int.h"
 #include "esp_app_desc.h"
@@ -26,6 +27,7 @@ static atomic_uint todo;                // GUARD_SAVE, GUARD_LEAVE
 static atomic_bool enrolled;
 static guard_run_t run;
 static char uplink[24];                 // under `lock`
+static bool on_main;                    // it hangs on the main USB port
 static uint32_t driver_since;           // rec.uptime_s when segap_starting() said "done", 0 = one is starting or none
 
 static void take(void) { taskENTER_CRITICAL(&lock); }
@@ -56,9 +58,9 @@ static inline __attribute__((always_inline)) void note_text(char *to, size_t siz
     for (; i < size; i++) ((volatile char *)to)[i] = 0;
 }
 
-// Only the first of a chain of panics counts.
+// Only the first of a chain of panics counts. Weak: the Arduino core wraps the same function; its own one then wins, and only the dump is left.
 void __real_esp_panic_handler(panic_info_t *info);
-void __wrap_esp_panic_handler(panic_info_t *info);
+void __attribute__((weak)) __wrap_esp_panic_handler(panic_info_t *info);
 void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
     static DRAM_ATTR bool noted;
     if (!noted) {
@@ -121,6 +123,7 @@ static void judge(void) {
     }
     mode = rec.mode > 2 ? SEGAP_SAFE_2 : (segap_safe_t)rec.mode;
     strlcpy(run.way, rec.way, sizeof run.way);
+    run.main = guard_way_main(&rec);
 }
 
 void core_guard_start(void) {
@@ -129,7 +132,10 @@ void core_guard_start(void) {
     reset = reset_kind();
     // After the power was off the memory holds anything; the few bits that a check might miss don't matter then
     survived = guard_valid(&rec) && esp_reset_reason() != ESP_RST_POWERON;
-    if (survived) judge();
+    if (survived) { judge(); return; }
+    // Until the copy can be read: a whole record, should the board not get that far
+    memset(&rec, 0, sizeof rec);
+    guard_start(&rec, image, segap_ident()->version, GUARD_RESET_OTHER);
 }
 
 static esp_err_t f_load(void *arg) {
@@ -170,14 +176,16 @@ void core_guard_flash(void) {
         guard_rec_t c;
         memset(&c, 0, sizeof c);
         if (segap_flash_run(f_load, &c) != ESP_OK) memset(&c, 0, sizeof c);
+        take();
         memcpy(&rec, &c, sizeof rec);
+        give();
         judge();
     }
     save();
-    if (mode) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "safe mode %d after %d bad starts: only what is needed to reach the board runs%s%s", mode, rec.bad,
+    if (mode) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "safe mode %d after %d bad starts: only what is needed to reach the device runs%s%s", mode, rec.bad,
                         rec.way[0] ? ", and the way to the server: " : "", rec.way);
-    if (rec.off[0]) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "\"%s\" stays off: the board crashed three times with it", rec.off);
-    if (by_us) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the board restarted by itself: %s", rec.why);
+    if (rec.off[0]) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "\"%s\" stays off: the device crashed three times with it", rec.off);
+    if (by_us) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the device restarted by itself: %s", rec.why);
 }
 
 const char *segap_last_start(void) {
@@ -228,7 +236,7 @@ void core_guard_doing(char part[24]) {
 
 void core_guard_second(void) {
     take();
-    unsigned what = guard_second(&rec, &run, enrolled, core_connected(), core_online(), uplink);
+    unsigned what = guard_second(&rec, &run, enrolled, core_connected(), core_online(), uplink, on_main);
     if (driver_since && rec.uptime_s > driver_since + SOON_S) { driver_since = 0; rec.driver[0] = 0; guard_seal(&rec); }
     give();
     if (what) atomic_fetch_or(&todo, what);
@@ -280,6 +288,24 @@ const char *core_guard_image(void) {
 
 // ---------------------------------------------------------------- once a second in the task segap
 
+// Whether that uplink's board hangs on the main port. Nobody knows which port an adapter is on: with boards on the main port, perhaps there.
+static bool main_port(const char *name) {
+    static segap_usb_board_t *b;
+    if (!strcmp(name, "usbeth")) return segap_usbport_state(NULL) == SEGAP_USBPORT_BOARDS;
+    if (strncmp(name, "usb:", 4) || (!b && !(b = core_psram(SEGAP_USB_BOARDS * sizeof *b)))) return false;
+    for (size_t i = segap_usb_boards(b, SEGAP_USB_BOARDS); i--;) if (!strcmp(b[i].link_id, name + 4)) return !strcmp(b[i].where, "main");
+    return false;
+}
+
+static int devices(void) {              // on all networks, those of the HaLow boards too
+    segap_segment_t *s = core_psram(SEGAP_SEGS * sizeof *s);
+    segap_client_t c;
+    int all = (int)segap_net_clients(&c, 1);
+    for (size_t i = s ? segap_net_segments(s, SEGAP_SEGS) : 0; i--;) all += s[i].clients;
+    free(s);
+    return all;
+}
+
 // What only a restart repairs.
 static bool our_fault(void) {
     segap_why_t why = { 0 };
@@ -288,10 +314,9 @@ static bool our_fault(void) {
 
 static void look(const segap_agent_status_t *a) {
     static guard_look_state_t state;
-    segap_client_t c;
     guard_look_t in = { .enrolled = enrolled, .connected = core_connected(), .online = core_online(), .our_fault = our_fault(),
         .hands_off = core_update_busy() || segap_net_radio(NULL, NULL) == SEGAP_RADIO_UPDATING || a->state == SEGAP_AGENT_ENROLLING,
-        .clients = (int)segap_net_clients(&c, 1) };
+        .clients = core_connected() ? 0 : devices() };
     take();
     guard_do_t what = guard_look(&rec, &state, &in);
     give();
@@ -315,7 +340,11 @@ void core_guard_tick(void) {
     segap_agent_status(&a);
     atomic_store(&enrolled, a.enrolled && a.state != SEGAP_AGENT_REMOVED);
     bool on = segap_net_current(&u);
-    set_text(uplink, sizeof uplink, on ? u.name : "");
+    bool here = on && main_port(u.name);
+    take();
+    strlcpy(uplink, on ? u.name : "", sizeof uplink);
+    on_main = here;
+    give();
     unsigned what = atomic_exchange(&todo, 0);
     if (what & GUARD_LEAVE) {
         segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "6 hours in safe mode: trying a normal start once");

@@ -37,14 +37,17 @@ console_class_t console_class(const char *line) {
     // Exactly these: "config export" or "log clear" are something else
     static const char *const board_reads[] = { "status", "clients", "config", "log", "uplink", "gps", NULL };
     static const char *const board_acts[] = { "halow base", "mesh", "ping", "battery", "display", "update", "reboot", "halowtest", NULL };
-    static const char *const reads[] = { "help", "status", "tasks", "mem", "net", "usb", "crash show", NULL };
-    static const char *const acts[] = { "restart", "fw back", "crash panic", "crash radio", NULL };
-    static const char *const acts_with[] = { "safe", "log level", "uplink fault", NULL };
+    static const char *const reads[] = { "help", "status", "tasks", "mem", "net", "plan", "settings", "ports", "ports look", "usb", "uplink", "gps", "gps look",
+        "card", "pins", "crash show", NULL };
+    static const char *const reads_with[] = { "log", "card list", NULL };
+    static const char *const acts[] = { "restart", "flash", "fw back", "crash panic", "crash radio", "settings keep", "settings undo", "survey", "survey 5g", "gps stop",
+        "card eject", "card mount", NULL };
+    static const char *const acts_with[] = { "safe", "log level", "uplink fault", "uplink use", "usb again", "gps play", NULL };
     char serial[13];
     const char *board = console_rc32(line, serial);
     if (board) return !serial[0] ? CONSOLE_LOCAL : one_of(board, board_reads, false) ? CONSOLE_FREE : one_of(board, board_acts, true) ? CONSOLE_DANGEROUS : CONSOLE_LOCAL;
     line = skip(line);
     if (one_of(line, reads, false)) return CONSOLE_FREE;
     if (one_of(line, acts, false) || one_of(line, acts_with, true) || !strncmp(line, "crash hang-", 11)) return CONSOLE_DANGEROUS;
-    return is(line, "log", true) ? CONSOLE_FREE : CONSOLE_LOCAL;
+    return one_of(line, reads_with, true) ? CONSOLE_FREE : CONSOLE_LOCAL;
 }

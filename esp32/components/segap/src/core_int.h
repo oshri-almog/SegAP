@@ -73,3 +73,15 @@ void core_crash_start(void);                            // after core_guard_flas
 
 // console.c
 void core_remote_start(void);                           // reads the switch
+void core_usage(const char *command);
+void core_cmd_net(int n, char **w);                     // console_look.c
+void core_cmd_plan(int n, char **w);
+void core_cmd_uplink(int n, char **w);
+void core_cmd_ports(int n, char **w);
+void core_cmd_survey(int n, char **w);
+void core_cmd_usb(int n, char **w);
+void core_cmd_settings(int n, char **w);
+void core_cmd_pins(int n, char **w);
+void core_cmd_gps(int n, char **w);
+void core_cmd_card(int n, char **w);
+bool core_other_end(const char *text, size_t n);        // writes there when the console has moved (segap_console_io). False: it hasn't

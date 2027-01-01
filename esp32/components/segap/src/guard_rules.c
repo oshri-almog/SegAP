@@ -21,7 +21,8 @@ bool guard_valid(const guard_rec_t *r) { return r->magic == MAGIC && r->crc == s
 
 // Tasks of the optional drivers: a crash in one of them counts for its driver, whatever else was starting
 static const char *driver_of(const char *task) {
-    static const char *const map[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" } };
+    static const char *const map[][2] = { { "sg_eth", "eth" }, { "w5500_tsk", "eth" }, { "w6100_tsk", "eth" }, { "ch390_tsk", "eth" },
+        { "dm9051_tsk", "eth" }, { "ksz8851snl_tsk", "eth" }, { "emac_rx", "eth" }, { "sg_port", "usbport" }, { "sg_gps", "gps" }, { "sg_store", "card" } };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcmp(map[i][0], task)) return map[i][1];
     return "";
 }
@@ -42,13 +43,14 @@ static bool note_unasked(guard_rec_t *r) {
     return true;
 }
 
-// True: an optional driver is to blame for the third time in a row, and only it stays off.
+// True: an optional driver is to blame for the third time in a row, and only it stays off. With one left out already it is safe mode's turn:
+// two drivers that take turns would go on for ever.
 static bool blame(guard_rec_t *r, bool crash) {
     const char *d = crash ? driver_of(r->crash.task) : "";
     if (!*d) d = r->driver;
     if (!*d) { r->driver_bad = 0; return false; }
     if (strcmp(d, r->blamed)) { copy(r->blamed, sizeof r->blamed, d); r->driver_bad = 0; }
-    if (++r->driver_bad < SAFE_1) return false;
+    if (++r->driver_bad < SAFE_1 || (r->off[0] && strcmp(r->off, d))) return false;
     copy(r->off, sizeof r->off, r->blamed);
     r->driver_bad = r->bad = 0;
     return true;
@@ -95,7 +97,7 @@ void guard_given_up(guard_rec_t *r) {
     guard_seal(r);
 }
 
-unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool connected, bool online, const char *uplink) {
+unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool connected, bool online, const char *uplink, bool main_port) {
     unsigned what = 0;
     r->total_s++;
     if (++r->uptime_s == GUARD_HEALTHY_S) what = GUARD_SAVE;
@@ -110,11 +112,13 @@ unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool conn
         what = GUARD_SAVE;
     }
     // the way to the server: one that has carried it for a minute
-    if (!connected || !*uplink || strcmp(run->way, uplink)) {
+    if (!connected || !*uplink || strcmp(run->way, uplink) || run->main != main_port) {
         copy(run->way, sizeof run->way, connected ? uplink : "");
+        run->main = main_port;
         run->way_s = 0;
-    } else if (++run->way_s == 60 && strcmp(r->way, uplink)) {
-        copy(r->way, sizeof r->way, uplink);
+    } else if (++run->way_s == 60 && (strcmp(r->way, uplink) || guard_way_main(r) != main_port)) {
+        copy(r->way, sizeof r->way - 1, uplink);
+        r->way[sizeof r->way - 1] = main_port ? 'm' : 0;
         what = GUARD_SAVE;
     }
     if (r->mode && !r->left && r->uptime_s >= 6 * 3600) what |= GUARD_LEAVE;
@@ -137,6 +141,8 @@ void guard_confirmed(guard_rec_t *r) {
     guard_seal(r);
 }
 
+bool guard_way_main(const guard_rec_t *r) { return r->way[sizeof r->way - 1] == 'm'; }
+
 static bool starts(const char *s, const char *with) { return !strncmp(s, with, strlen(with)); }
 
 bool guard_allows(const guard_rec_t *r, int mode, const char *part) {
@@ -144,6 +150,7 @@ bool guard_allows(const guard_rec_t *r, int mode, const char *part) {
     if (!mode || !strcmp(part, "wifi")) return true;
     if (!strcmp(part, "hotspot")) return mode == 1;
     if (!strcmp(part, r->way)) return true;
+    if (!strcmp(part, "usbport")) return guard_way_main(r);
     if (!strcmp(part, "usb")) return starts(r->way, "usb:") || !strcmp(r->way, "usbeth");
     return starts(part, "usb:") && !strcmp(r->way, "usb");      // noted by a version that didn't tell the boards apart
 }

@@ -23,7 +23,8 @@ typedef struct {
     uint8_t left;               // it has left safe mode by itself once
     uint8_t driver_bad;         // bad starts in a row with the driver `blamed`
     char driver[12], blamed[12], off[12];       // the optional driver that started last; the one that stays off
-    char way[24];               // the uplink that last carried the connection to the server
+    char way[24];               // the uplink that last carried the connection to the server. Its last byte, behind the name (20 at most), is
+                                // 'm' when it hung on the main USB port: 0.2.1 reads the same record and doesn't look there
     char step[24];              // the part that is starting
     char why[96];               // the supervisor's reason for its last restart
     char given_up[21];          // the firmware that crashed again and again: the one before it runs
@@ -47,9 +48,10 @@ void guard_given_up(guard_rec_t *r);            // the other firmware will run w
 
 #define GUARD_HEALTHY_S 600                     // connected to the server; 1800 online when it isn't enrolled
 enum { GUARD_SAVE = 1, GUARD_LEAVE = 2 };       // write the copy; leave safe mode (guard_mode(r, 0)) and restart
-typedef struct { uint32_t good_s, way_s; bool healthy; char way[24]; } guard_run_t;     // of this run, starts as 0
-// Once a second. uplink: the one in use, "" = offline.
-unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool connected, bool online, const char *uplink);
+typedef struct { uint32_t good_s, way_s; bool healthy, main; char way[24]; } guard_run_t;     // of this run, starts as 0
+// Once a second. uplink: the one in use, "" = offline; main_port: it hangs on the main USB port.
+unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool connected, bool online, const char *uplink, bool main_port);
+bool guard_way_main(const guard_rec_t *r);
 void guard_mode(guard_rec_t *r, int mode);      // asked for: on, off. Counts from the next start
 void guard_confirmed(guard_rec_t *r);           // the running firmware was confirmed
 bool guard_allows(const guard_rec_t *r, int mode, const char *part);    // segap_safe_allows(). mode: this start's

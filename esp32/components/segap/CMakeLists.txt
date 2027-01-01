@@ -3,8 +3,8 @@
 idf_component_register(
     SRCS "src/segap.c" "src/flash.c" "src/events.c" "src/status.c" "src/config.c" "src/config_store.c" "src/config_rules.c" "src/text.c"
          "src/log.c" "src/log_ring.c" "src/boards.c" "src/console.c" "src/line.c" "src/update.c" "src/fw_image.c" "src/fw_slots.c"
-         "src/guard_rules.c" "src/bootguard.c" "src/supervisor.c" "src/main_port.c" "src/coredump.c" "src/console_rules.c"
-         "src/pins.c" "src/plan.c" "src/plan_build.c" "src/channels.c"
+         "src/guard_rules.c" "src/bootguard.c" "src/supervisor.c" "src/main_port.c" "src/coredump.c" "src/console_rules.c" "src/console_look.c"
+         "src/pins.c" "src/pin_rules.c" "src/plan.c" "src/plan_build.c" "src/channels.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES json esp_http_server esp_netif log freertos
