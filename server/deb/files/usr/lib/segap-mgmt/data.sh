@@ -338,7 +338,7 @@ cmd_import() {
 	say "  every stored password can be read: $secrets"
 
 	say "Changing over ..."
-	had_fence='' had_moved=''
+	had_fence='' had_moved='' swapped=''
 	! rehearsal || had_fence=1
 	[ ! -e $ETC/moved ] || had_moved=1
 	trap '' INT TERM HUP
@@ -347,12 +347,12 @@ cmd_import() {
 	cp -p $ETC/server.env $ETC/server.env.before
 	mv $ETC/secret.env.import $ETC/secret.env
 	[ "$KIND" = final ] || fence_on
-	if changeover && { [ "$KIND" = rehearsal ] || take_over_settings; } && try_server; then
+	if changeover && swapped=1 && { [ "$KIND" = rehearsal ] || take_over_settings; } && try_server; then
 		:
 	else
 		say "The server doesn't answer with that data. Going back ..."
 		[ -z "$had_fence" ] || fence_on
-		! has_database segap_old || back
+		[ -z "$swapped" ] || back # without asking the database, which may be what fails
 		mv $ETC/secret.env.before $ETC/secret.env
 		mv $ETC/server.env.before $ETC/server.env
 		[ -n "$had_moved" ] || rm -f /etc/segap-mgmt/moved
