@@ -87,9 +87,8 @@ it), then `sudo segap-mgmt setup`, with `--name` if the old one wasn't called `s
 - The server's Tailscale starts only when the server itself listens on 127.0.0.77: while that is off, another user of the
   board could listen there and get the admins' passwords. One gap stays: when the server crashes, it is back after 5 seconds,
   and its Tailscale runs on meanwhile. So give no account on the board to people you don't trust.
-- `restore` and `import` are to end the loading at 150 MB of free space. They look once a second, and in a test on a very
-  quick disk that was too late: the card was full, and the database stayed off until there was space (the data was still
-  there). Have much more free space than the backup needs.
+- `restore` and `import` end the loading at 150 MB of free space. On a very quick disk the card can be full before that is
+  seen: PostgreSQL stops then, and starts again with 128 MB that were kept for it. The server is off for a moment.
 - After a move the server's Tailscale doesn't start while the board can see the old server. It sees it only if the board
   itself is in the same Tailscale network.
 - TimescaleDB stays at the version a database was made with, also through a move and a restore. `apt` brings newer ones,

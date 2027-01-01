@@ -8,15 +8,24 @@
 
 WORK=/var/lib/segap-mgmt/work # root only; deleted at the end, and at every boot (tmpfiles.d)
 
+# Space that PostgreSQL gets back when the card is full: without any it doesn't start again. In its own folder, so it writes it.
+SPARE=/var/lib/postgresql/17/segap/segap-mgmt.spare
+spare_off() { as postgres rm -f $SPARE; }
+
 work_begin() {
 	umask 077
 	work_end
+	spare_off
 	mkdir $WORK
 	# PostgreSQL may be down, on a full card: it comes back with the space. (changeover ends this.)
 	loading=1
-	trap '[ -z "${loading:-}" ] || cluster_on; work_end' EXIT
+	trap 'spare_off; [ -z "${loading:-}" ] || db_back; work_end' EXIT
 	trap 'exit 130' INT TERM HUP
 	trap : PIPE # the connection that shows the messages is gone: it goes on without them
+}
+db_back() {
+	cluster_on
+	[ "${WAS:-}" != active ] || systemctl start --no-block segap-mgmt.service
 }
 work_end() {
 	rm -rf /var/lib/segap-mgmt/work
@@ -72,11 +81,11 @@ check_dump() {
 	die "the data needs TimescaleDB $1, and this board's package, $here, doesn't contain that old one any more. Nothing was changed. Get the older package, then try again (in between the server here can't run): sudo apt update && sudo apt install --allow-downgrades 'timescaledb-2-postgresql-17=$1~*' 'timescaledb-2-loader-postgresql-17=$1~*'"
 }
 
+free_now() { df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }'; }
 # not_full: ends the loading when the card is almost full. PostgreSQL would stop, and not start again without space.
 not_full() {
-	while sleep 1 && kill -0 $$ 2>/dev/null; do
-		[ "$(df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }')" -ge 150 ] && continue
-		echo "The card is almost full: the loading ends here."
+	while sleep 0.5 && kill -0 $$ 2>/dev/null; do
+		[ "$(free_now)" -ge 150 ] && continue
 		sql postgres postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'segap_new'" >/dev/null
 	done
 }
@@ -107,12 +116,16 @@ load() {
 		"grant usage, select, update on sequence $sequences to segap" \
 		"select public.timescaledb_pre_restore()" >/dev/null || return 1
 	swap segap_setup segap_new || return 1
-	not_full >&2 9>&- & # without the lock of only_one: it may live a moment longer
+	as postgres fallocate -l 128M $SPARE || return 1
+	not_full >/dev/null 2>&1 9>&- & # without the lock of only_one: it may live a moment longer
 	watch=$!
 	pg $ACCOUNT pg_restore --no-owner --no-privileges --exit-on-error -d segap_new -L /dev/fd/3 <$WORK/segap.dump 3<$WORK/list
 	loaded=$?
 	kill $watch
-	[ $loaded = 0 ] || return 1
+	[ $loaded = 0 ] || {
+		[ "$(free_now)" -ge 150 ] || echo "The card was almost full: the loading ended there." >&2
+		return 1
+	}
 	sql postgres segap_new "revoke create on schema _timescaledb_internal from segap" \
 		"revoke insert, update on $tables, public.spatial_ref_sys from segap" \
 		"revoke usage, select, update on sequence $sequences from segap" \

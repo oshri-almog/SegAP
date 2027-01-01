@@ -152,8 +152,9 @@ mount -t tmpfs -o size=$(($(du -sm $P | cut -f1) + 560))m,mode=700,uid=$(id -u p
 mkdir -p /tmp/df; printf '#!/bin/sh\nexec /usr/bin/df -Pm %s\n' $P >/tmp/df/df; chmod 755 /tmp/df/df
 yes_ "the server on a small card" segap-mgmt start
 no_ "the restore" env PATH="/tmp/df:$PATH" segap-mgmt restore /root/fat.dump --yes; grep -v '^ ' /tmp/out | tail -n 5 | sed 's/^/     /'
-says "  it says so" "The card is almost full"; says "  and that nothing is lost" "The server's data is unchanged"
-is "  the server runs on, with all its data" "$(sites) $(databases)" "3 postgres segap"
+says "  it says so" "The card was almost full"; says "  and that nothing is lost" "The server's data is unchanged"
+is "  the server runs, with all its data" "$(until_ 60 healthy && echo runs) $(sites) $(databases)" "runs 3 postgres segap"
+is "  the space kept for that is free, too" "$(ls $P | grep -c spare)" 0
 is "  the space is free again" "$([ "$(/usr/bin/df -Pm $P | awk 'NR == 2 { print $4 }')" -gt 300 ] && echo yes)" yes
 segap-mgmt stop >/dev/null; cp -a $P /tmp/card; umount $P; rm -rf "${P:?}"/*; cp -a /tmp/card/. $P; rm -rf /tmp/card /tmp/df /root/fat.dump
 yes_ "the server on its card again" segap-mgmt start
