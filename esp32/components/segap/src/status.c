@@ -423,6 +423,7 @@ static void warn_config(cJSON *list) {
     const cJSON *rules = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "acl"), "rules");
     if (cJSON_GetArraySize(rules)) warn(list, "This device doesn't enforce the access policy");
     cJSON_Delete(doc);
+    core_warn_config(list);
     if (!core_cfg_write_ok()) warn(list, "The device's storage can't be written: changes are lost with the next restart");
 }
 

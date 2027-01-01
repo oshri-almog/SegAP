@@ -19,6 +19,7 @@ void *core_psram(size_t n) { void *p = malloc(n); memset(p, 0xA5, n); return p; 
 int64_t core_ms(void) { return 1234567; }
 bool core_online(void) { return what != EMPTY; }
 bool core_connected(void) { return false; }
+void core_warn_config(cJSON *list) { if (what == FULL) cJSON_AddItemToArray(list, cJSON_CreateString("The last change of the settings was taken back: RC32 A did not take them")); }
 bool core_cfg_write_ok(void) { return what != FULL; }
 const char *esp_err_to_name(esp_err_t e) { return e ? "ESP_FAIL" : "ESP_OK"; }
 const segap_ident_t *segap_ident(void) { static const segap_ident_t i = { .product = "segap", .version = "0.3.0-1", .hostname = "segap-0001" }; return &i; }

@@ -25,6 +25,7 @@ bool core_connected(void);                              // to the management ser
 // config.c
 esp_err_t segap_cfg_start(const char *hotspot_name);    // loads the newest good copy, undoes an open trial, or makes a new board's config
 void segap_cfg_tick(void);                              // every second: writes a confirmation, ends a trial
+void core_warn_config(cJSON *list);                     // for segap_warnings(): what it asks for in vain, why the last change was taken back
 bool core_cfg_write_ok(void);                           // false: the last change could not be written
 void core_cfg_remove(void);                             // deletes both files; before segap_cfg_start only
 
