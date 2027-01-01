@@ -62,6 +62,7 @@ void cfg_store_recheck(cfg_store_t *s);             // what the device can do ha
 // main USB port gets another job. CFG_BUSY: another one's trial is running. CFG_REFUSED: texts in problems. What only this device can't
 // do is no reason while the document in force asks for the same kind too. *bits: what changed (CFG_...).
 cfg_result_t cfg_store_put(cfg_store_t *s, const cJSON *doc, cfg_by_t by, cJSON *problems, uint32_t *bits);
+bool cfg_store_new_job(const cfg_store_t *s, const cJSON *doc);     // doc gives the main USB port another job: the device would restart for it
 cfg_result_t cfg_store_confirm(cfg_store_t *s);     // CFG_NOT_WRITTEN: still on trial, call it again
 // Back to what was in force before the trial, even when it can't be written.
 cfg_result_t cfg_store_undo(cfg_store_t *s, uint32_t *bits);

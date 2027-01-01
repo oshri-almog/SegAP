@@ -165,6 +165,8 @@ static void hash(cfg_store_t *s, const cJSON *doc, char rev[65]) {
 static void set_running(cfg_store_t *s, const char *use) { snprintf(s->running, sizeof s->running, "%s", use); }
 static const char *port_use(const cJSON *doc) { return str(get(get(doc, "esp32"), "usbPort"), "use", "console"); }
 
+bool cfg_store_new_job(const cfg_store_t *s, const cJSON *doc) { return !s->no_restart && !s->next.doc && strcmp(port_use(doc), s->running); }
+
 cfg_loaded_t cfg_store_load(cfg_store_t *s, const cfg_io_t *io, const cfg_ability_t *able) {
     memset(s, 0, sizeof *s);
     s->io = io;
@@ -266,7 +268,7 @@ cfg_result_t cfg_store_put(cfg_store_t *s, const cJSON *doc, cfg_by_t by, cJSON 
     }
     if (r == CFG_OK) {
         bool stay = s->trial && by != CFG_BY_CONSOLE;       // the way back stays the one from before the first of them
-        bool asks = by == CFG_BY_SERVER || by == CFG_BY_PAGE_TRIAL, new_job = !s->no_restart && strcmp(port_use(next), s->running);
+        bool asks = by == CFG_BY_SERVER || by == CFG_BY_PAGE_TRIAL, new_job = cfg_store_new_job(s, next);
         bool trial = !waits && (stay || (asks && *bits & CFG_TRIAL) || (new_job && by != CFG_BY_BOARD));
         cfg_by_t as = stay ? s->by : asks && *bits & CFG_TRIAL ? by : CFG_BY_CONSOLE;
         int slot = stay || waits ? s->slot : !s->slot;

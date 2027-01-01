@@ -326,7 +326,7 @@ function firmwareBar(s) {
 function safeBar(s) {
   if (!s.safeMode) return null;
   const msg = el("p", { className: "msg", role: "status" });
-  return note("bad", el("p", {}, el("b", { textContent: "Safe mode. " }), "SegAP crashed several times, so only what is needed to reach it runs. Install another firmware, or start it normally again. Changes you save now count after safe mode."),
+  return note("bad", el("p", {}, el("b", { textContent: "Safe mode. " }), "SegAP crashed several times, so only what is needed to reach it runs. Install another firmware, or start it normally again. " + (s.safeMode === 2 ? "It uses the settings before the last change. What you save now is stored and counts after safe mode." : "HaLow boards and the main USB port follow a change only after safe mode.")),
     row(button("Leave safe mode (restarts)", async () => { await api("POST", "console", { line: "safe off", dangerous: true }); restarting("SegAP restarts", "It starts normally again. This takes about 20 seconds."); }, { msg })), msg);
 }
 function drawFrame(s) {

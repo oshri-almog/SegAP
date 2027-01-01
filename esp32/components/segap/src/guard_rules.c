@@ -31,6 +31,19 @@ static const char *driver_of(const char *task) {
 
 static bool starts(const char *s, const char *with) { return !strncmp(s, with, strlen(with)); }
 
+// Tasks that have nothing to do with any optional driver, however short ago one has started. Not among them: those that call drivers
+// (segap, sg_event, sg_check, sg_card, lwIP's), and sg_usb*, whose library also drives the main port.
+static bool innocent(const char *task) {
+    static const char *const names[] = { "sg_net", "sg_ts", "ml_", "sg_agent", "sg_ops", "sg_relay", "sg_upload", "sg_arms", "sg_enroll", "sg_web", "sg_console", "sg_dns", "sg_board", "sg_poll" };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (starts(task, names[i])) return true;
+    return false;
+}
+
+bool guard_way_main(const guard_rec_t *r) { return r->way[sizeof r->way - 1] == 'm'; }
+
+// Whether the connection to the server needs this driver
+static bool is_way(const guard_rec_t *r, const char *driver) { return !strcmp(driver, r->way) || (!strcmp(driver, "usbport") && guard_way_main(r)); }
+
 // Whether the crashed task belongs to the way to the server
 static bool way_crashed(const guard_rec_t *r) {
     bool usb = starts(r->way, "usb") && strcmp(r->way, "usbport");
@@ -56,11 +69,11 @@ static bool note_unasked(guard_rec_t *r) {
 }
 
 // True: an optional driver is to blame for the third time in a row, and only it stays off. With one left out already it is safe mode's turn:
-// two drivers that take turns would go on for ever.
+// two drivers that take turns would go on for ever. So it is with the one that leads to the server: nobody could switch it on again.
 static bool blame(guard_rec_t *r, bool crash) {
     const char *d = crash ? driver_of(r->crash.task) : "";
-    if (!*d) d = r->driver;
-    if (!*d) { r->driver_bad = 0; return false; }
+    if (!*d && !(crash && innocent(r->crash.task))) d = r->driver;
+    if (!*d || is_way(r, d)) { r->driver_bad = 0; return false; }
     if (strcmp(d, r->blamed)) { copy(r->blamed, sizeof r->blamed, d); r->driver_bad = 0; }
     if (++r->driver_bad < SAFE_1 || (r->off[0] && strcmp(r->off, d))) return false;
     copy(r->off, sizeof r->off, r->blamed);
@@ -178,6 +191,8 @@ unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool conn
     }
     if (r->mode && !r->left && r->uptime_s >= GUARD_HEALTHY_S && since(r, r->mode_at) >= LONG) what |= GUARD_LEAVE;
     if (r->mode && r->no_way && !run->good && r->uptime_s >= ALONE) what |= GUARD_WAY;
+    // A port that stays off may be the only way from here: with nobody reached, it is tried again 6 hours after its last crash
+    if (!r->mode && !r->bad_at && !run->good && r->uptime_s >= ALONE && (!strcmp(r->off, "eth") || !strcmp(r->off, "usbport"))) what |= GUARD_LEAVE;
     guard_seal(r);
     return what;
 }
@@ -202,8 +217,6 @@ void guard_confirmed(guard_rec_t *r) {
     r->fresh = r->total_s + 1;
     guard_seal(r);
 }
-
-bool guard_way_main(const guard_rec_t *r) { return r->way[sizeof r->way - 1] == 'm'; }
 
 bool guard_allows(const guard_rec_t *r, int mode, const char *part) {
     if (r->off[0] && !strcmp(part, r->off)) return false;
@@ -261,7 +274,8 @@ guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t 
         return LOOK_FINE;
     }
     s->offline_s++;
-    if (!s->was_online || !in->our_fault || s->offline_s < 1800 || !due(r, r->uplink_at, 6 * 3600)) return LOOK_FINE;
+    // A radio that was dead from the start: only on a board that has reached its server before, for that one had a way
+    if (!(s->was_online || (in->enrolled && r->way[0])) || !in->our_fault || s->offline_s < 1800 || !due(r, r->uplink_at, 6 * 3600)) return LOOK_FINE;
     r->uplink_at = r->total_s + 1;
     guard_seal(r);
     return LOOK_UPLINK;

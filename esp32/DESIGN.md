@@ -81,6 +81,9 @@ firmware is good).
   subnet the network steps aside, unless another uplink has internet and devices are on the network: then the new uplink is refused, and
   stays so while another one works.
 - **Forwarding** (`hooks.c`, `fwd.c`, `conn.c`): one table of interfaces and one decision per packet in lwIP's task. `fwd.c` says who may go where and over which interface; `conn.c` remembers 2048 connections (137 KB of PSRAM) with the uplink each began on, and translates in place of lwIP's NAPT, whose functions are wrapped. No interface has the flag `napt`, also when MicroLink asks for it.
+  - *The same addresses twice:* our own questions go to the router of the uplink in use, also when a board or a network behind a board has the same addresses: without it there are no names and no server. What stands behind a board and also elsewhere isn't routed (`not_behind`).
+  - *A board that is the router* is a device of the internet for us, and we are one of its own LAN: it would let everybody into its page at its other addresses. Those (from its status) are closed for networks without `canReach` to it. Before its status is known, they are open.
+  - *ICMP errors of a device* go on only when they are about a packet that came to its own network where it is; a board may speak for those behind it.
   - Order: input hook (nothing from outside aims into a LAN) → `ip_napt_recv` (an answer, or an error about one, gets the device's address) → forward hook (decision) → route hook (the interface decided on) → `ip_napt_forward` (size first, then our address).
   - A packet of our own goes by its destination first, then by our address, then out at the uplink in use: else the page's answers leave at the interface that has the address, not where the question came from.
   - Translated ports and echo ids are 20000-48999; our own sockets use 49152 and up, our own pings ids 1-9999. One port for all peers of a device's port.
@@ -250,7 +253,7 @@ crashes before it can read the copy counts that as well, and adds it to the copy
 | A bad start | panic, watchdog or supervisor within 10 minutes of the start. Six restarts of that kind within 24 hours of running count as three, however long each run was |
 | 3 in a row | **safe mode 1**. A firmware confirmed less than 24 hours ago goes back to the one before it instead |
 | 3 more | the other firmware, if it can run; else **safe mode 2** |
-| 3 with the same optional driver (`segap_starting()`, or its task crashed) | only that driver stays off. Never the one that carries the connection to the server: that is an ordinary bad start. With one left out already the next bad one leads to safe mode |
+| 3 with the same optional driver (its task crashed, or it started less than a minute ago and no other part's task is to blame) | only that driver stays off. Never the one that last carried the connection to the server: that is an ordinary bad start. With one left out already the next bad one leads to safe mode. Ethernet and the main USB port are tried again 6 hours after their last crash when nobody has been reached since the start: they may be the only way at another place |
 | Counted from anew | after 10 minutes with the server (30 minutes online when not enrolled), or after 6 hours of running without another bad start, over several runs: a device in a car may never see its server |
 | What doesn't count | planned restarts, also when only a watchdog could end one; restarts because the server or every uplink is away; the power; and what another firmware did: a bad image on its trial leaves no trace in the old one's record |
 
@@ -282,7 +285,7 @@ needed, and nobody's last change gets lost. After a trial that was undone there 
 **When the way is gone** (`guard_look()`, never during an update or a trial): internet but no server for 30 minutes → Tailscale starts again;
 2 hours → one restart, then at most one a day and only with nobody on a network, HaLow boards' included; with somebody there again only after a
 day in which the server was there for 10 minutes. No internet at all for 30 minutes → a restart only when
-there was some since the start and the fault is on our side (the radio is dead, the USB port hangs), at most every 6 hours. A hotspot
+there was some since the start, or the device has reached its server before, and the fault is on our side (the radio is dead, the USB port hangs), at most every 6 hours. A hotspot
 without internet in a car or a field is never restarted.
 
 **What is left afterwards:** the core dump in its partition (16 tasks), what the panic handler noted in RTC memory (task, PC, RA, text: for
@@ -333,7 +336,8 @@ order; it closes the step NET when these and the default route have followed.
    only when the trial has ended. During the server's trial the page gets "The management server is changing the settings: try again in
    {n} s", with *Revert now*.
 6. A restart that nobody planned during a trial: back. The one planned for `usbPort.use` is marked by bit 1 of the stored trial field
-   (0.2.1 reads bit 0 only, and so goes back).
+   (0.2.1 reads bit 0 only, and so goes back). While a new firmware is on trial the port gets no new job: that restart would end the
+   trial with the old firmware. Page, console and server are told to keep the firmware first (`busy`).
 
 ## 14. Start order and safe mode
 
@@ -355,7 +359,7 @@ configuration before the last change (in RAM only). No part knows this rule; eac
 | `segap_eth`, `segap_gps`, `segap_store` | not started unless allowed |
 | `segap_ts` | starts, without routes |
 | `segap_agent`, `segap_web` | as always; `safeMode` in telemetry and status |
-| config store | 2: `segap_cfg_previous()`; a change by server or page is accepted and stored, and counts after safe mode |
+| config store | 2: `segap_cfg_previous()`; a change by server, page or console is stored and counts after safe mode. Whoever reads the document asks for `segap_cfg_get()` (what runs) or `segap_cfg_stored()` (what is shown and changed) |
 
 The tasks with their stacks and priorities stand in `segap_int.h`. Each one that has to come round is watched (`segap_watch_add`,
 `segap_alive`); longer work begins with `segap_busy`.

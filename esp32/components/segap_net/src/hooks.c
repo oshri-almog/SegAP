@@ -130,9 +130,15 @@ static void board_routes(const board_t *b) {
         .kind = a->client ? FWD_IS_LINK : FWD_IS_ROUTER_LINK, .share_board = l && l->share };
     if (a->client) r.via = r.board;
     route(r);
+    for (size_t i = 0; i < sizeof a->own / sizeof *a->own; i++) if (a->own[i].addr && r.ifx != NOBODY && table.n_own < FWD_OWN) {
+        table.own[table.n_own].ip = host(a->own[i]);
+        table.own[table.n_own].ifx = r.ifx;
+        table.own[table.n_own++].zone = r.zone;
+    }
     if (!a->client || !l) return;
     r.kind = FWD_IS_BEHIND;
     for (int i = 0; i < l->n_behind && i < 8; i++) {
+        if (a->not_behind >> i & 1) continue;
         r.ip = host(l->behind[i].ip); r.mask = host(l->behind[i].mask); r.board = 0;
         route(r);
     }
@@ -217,6 +223,8 @@ static bool client_in(uint8_t ifx, uint32_t ip, const uint8_t *mac, uint32_t byt
         *c = (client_t){ .blocked = is_blocked(mac) };
         memcpy(c->mac, mac, 6);
     }
+    if (c->ip != ip || c->ifx != ifx)       // who had this address before has it no longer: bytes to it count for this one
+        for (int i = 0; i < CLIENTS; i++) if (s->client[i].ip == ip && s->client[i].ifx == ifx) s->client[i].ip = 0;
     c->ip = ip;
     c->ifx = ifx;
     c->seen = t ? t : 1;
@@ -410,6 +418,11 @@ int segap_lwip_can_forward(struct pbuf *p, u32_t dest) {
         memcpy(now.quote, (const uint8_t *)p->payload + at, n);
         out = r.out_ifx;
         now.ours = 0;
+        uint32_t q_src, q_dst;
+        if (n < IP_HLEN) return 0;
+        memcpy(&q_src, now.quote + 12, 4);
+        memcpy(&q_dst, now.quote + 16, 4);
+        if (!fwd_may_report(&table, now.in, src, dest, lwip_ntohl(q_src), lwip_ntohl(q_dst))) return 0;
         if (r.what == FWD_DROP || r.what == FWD_LOCAL || (r.what != FWD_PASS && !conn_error_out(now.quote, n, t, &out, &now.ours))) return 0;
         if (now.ours) now.what = DO_ERROR;
     } else {
@@ -598,6 +611,11 @@ static esp_err_t lost(void *netif) {
 }
 
 void net_fwd_lost(esp_netif_t *netif) { esp_netif_tcpip_exec(lost, netif); }
+
+static esp_err_t ask_for(void *arg) {
+    return fwd_asks_for(&table, lwip_ntohl(*(const uint32_t *)arg)) ? ESP_OK : ESP_FAIL;
+}
+bool net_fwd_asks_for(uint32_t device) { return esp_netif_tcpip_exec(ask_for, &device) == ESP_OK; }
 
 uint32_t net_fwd_segs(void) { return atomic_load(&running); }
 

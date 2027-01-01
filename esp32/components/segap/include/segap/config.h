@@ -29,7 +29,7 @@ typedef struct {
     char rev[SEGAP_REV_SIZE];   // the revision now stored (after a refusal: the unchanged one)
     bool changed;               // false: the content was the same; nothing was written, no event
     bool later;                 // it is stored, but counts from the next start on (safe mode 2)
-    cJSON *problems;            // ESP_ERR_INVALID_ARG only: an array of texts; else NULL. Caller owns
+    cJSON *problems;            // an array of texts: always with ESP_ERR_INVALID_ARG, sometimes with ESP_ERR_INVALID_STATE; else NULL. Caller owns
 } segap_cfg_result_t;
 
 // A copy of the document in force, and its revision (rev may be NULL): for what runs by it. Caller owns. NULL: no memory. [any]
@@ -41,6 +41,7 @@ void segap_cfg_rev(char rev[SEGAP_REV_SIZE]);           // the stored one's [any
 
 // Checks and stores a whole document; doc stays the caller's. base_rev: the revision it was made from, NULL = don't check.
 // Returns when it is stored; the components follow after the event (see segap_net_wait_applied). res may not be NULL.
+// ESP_ERR_INVALID_STATE: not now: somebody else's trial, or a new job for the main USB port while a new firmware is on trial.
 // ESP_ERR_INVALID_VERSION: base_rev is not the current one. ESP_ERR_INVALID_ARG: res->problems. ESP_FAIL: not written.
 // [waits: flash]
 esp_err_t segap_cfg_put(const cJSON *doc, const char *base_rev, segap_by_t by, segap_cfg_result_t *res);

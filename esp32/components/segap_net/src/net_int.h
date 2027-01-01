@@ -54,6 +54,7 @@ void net_fwd_plan(const segap_plan_t *p);           // who may what; the one cal
 void net_fwd_lan(const char *on, const char *net_id, esp_netif_t *netif);   // this network runs on our own interface; NULL = no more [waits: lwIP]
 typedef struct { char name[SEGAP_NAME]; esp_netif_t *netif; bool internet; } net_fwd_up_t;
 void net_fwd_uplinks(const net_fwd_up_t *list, int n, int current);         // in order; current -1 = none [waits: lwIP]
+bool net_fwd_asks_for(uint32_t device);             // may we look names up for this device? By its network's internet and uplink [waits: lwIP]
 void net_fwd_lost(esp_netif_t *netif);              // this uplink failed: end its connections [waits: lwIP]
 typedef struct { uint8_t mac[6]; uint32_t ip; uint64_t rx, tx; } net_count_t;
 int net_fwd_counts(net_count_t *out, int max);      // bytes per device of our own LANs [any]

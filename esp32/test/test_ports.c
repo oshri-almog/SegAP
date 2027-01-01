@@ -39,6 +39,7 @@ void segap_log(int level, int tag, const char *f, ...) {
 }
 const segap_ident_t *segap_ident(void) { static const segap_ident_t i = { "segap-test" }; return &i; }
 static const char *safe_part;       // NULL: no safe mode
+segap_safe_t segap_safe_mode(void) { return SEGAP_SAFE_1; }
 bool segap_safe_allows(const char *part) { return !safe_part || !strcmp(part, safe_part); }
 uint32_t esp_random(void) { return 0x1234567; }
 

@@ -54,6 +54,9 @@ static char secrets[2][100];        // "srv.token", "wifi.last"
 esp_err_t segap_secret_get(const char *name, char *buf, size_t size) { const char *s = secrets[name[0] == 'w']; snprintf(buf, size, "%s", s); return *s ? ESP_OK : ESP_ERR_NOT_FOUND; }
 esp_err_t segap_secret_set(const char *name, const char *value) { snprintf(secrets[name[0] == 'w'], 100, "%s", value); return ESP_OK; }
 static segap_safe_t safe;
+static bool fw_trial;
+void segap_update_status(segap_update_status_t *u) { memset(u, 0, sizeof *u); u->trial = fw_trial; }
+static bool linked;                 // segap_usb's note is there
 segap_safe_t segap_safe_mode(void) { return safe; }
 esp_err_t segap_on_reset(const char *name) { assert(!strcmp(name, "segap_plan")); return ESP_OK; }
 esp_err_t segap_fail(segap_why_t *why, esp_err_t e, const char *format, ...) { va_list a; va_start(a, format); vsnprintf(why->text, sizeof why->text, format, a); va_end(a); return e; }
@@ -66,7 +69,8 @@ int mbedtls_sha256(const unsigned char *in, size_t n, unsigned char out[32], int
     return 0;
 }
 static struct { char key[16]; uint8_t data[4000]; size_t n; } blobs[4];
-esp_err_t nvs_open(const char *space, int mode, nvs_handle_t *h) { (void)mode; *h = 1; return strcmp(space, "segap_plan") ? ESP_FAIL : ESP_OK; }
+esp_err_t nvs_open(const char *space, int mode, nvs_handle_t *h) { (void)mode; *h = strcmp(space, "segap_plan") ? 2 : 1; return *h == 1 || !strcmp(space, "segap_usb") ? ESP_OK : ESP_FAIL; }
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) { assert(h == 2 && !strcmp(key, "linked")); if (!linked) return ESP_ERR_NOT_FOUND; linked = false; return ESP_OK; }
 void nvs_close(nvs_handle_t h) { (void)h; }
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
 static int blob(const char *key) { int i = 0; while (i < 3 && blobs[i].key[0] && strcmp(blobs[i].key, key)) i++; return i; }
@@ -114,11 +118,13 @@ static esp_err_t setter(cJSON *d, void *arg, segap_why_t *why) {        // one k
     cJSON_AddItemToObject(o, dot ? dot + 1 : p, cJSON_Parse(s->json));
     return ESP_OK;
 }
+static char problem[200];
 static esp_err_t change(const char *path, const char *json, segap_by_t by) {
     segap_cfg_result_t r;
     esp_err_t e = segap_cfg_edit(setter, &(set_t){ path, json }, by, &r);
-    assert(!strcmp(r.rev, store.rev));
-    if (e != ESP_ERR_INVALID_ARG) assert(!r.problems);
+    assert(!strcmp(r.rev, stored_rev()) && (e != ESP_OK || r.later == (store.next.doc != NULL)));
+    if (e != ESP_ERR_INVALID_ARG && e != ESP_ERR_INVALID_STATE) assert(!r.problems);
+    snprintf(problem, sizeof problem, "%s", r.problems ? r.problems->child->valuestring : "");
     cJSON_Delete(r.problems);
     return e;
 }
@@ -304,6 +310,15 @@ static void test_port(void) {
     assert(!strcmp(use(), "network"));
     seconds(1);
     assert(!strcmp(use(), "boards") && warned("the main USB port didn't take its new job"));
+    // with a new firmware on trial the restart would bring the old one back: not now, whoever asks. Everything else is changed as ever
+    boot(); followers(); segap_cfg_tick();
+    fw_trial = true;
+    for (int by = SEGAP_BY_SERVER; by <= SEGAP_BY_CONSOLE; by++)
+        assert(change(JOB("console"), (segap_by_t)by) == ESP_ERR_INVALID_STATE && strstr(problem, "firmware is still on trial") && !strcmp(use(), "boards") && !segap_cfg_steps());
+    assert(change("ssid", "\"DURING\"", SEGAP_BY_SERVER) == ESP_OK && change("esp32.usbPort", "{\"use\":\"boards\",\"offerGateway\":true}", SEGAP_BY_SERVER) == ESP_OK);
+    follow(NET3); segap_cfg_confirm(); seconds(60);
+    assert(!restarts && !segap_cfg_trial_left());
+    fw_trial = false;
     // in safe mode no job changes; it counts afterwards
     boot();
     safe = SEGAP_SAFE_1;
@@ -317,9 +332,19 @@ static void test_port(void) {
     segap_plan_t *p = segap_plan_get();
     assert(!strcmp(name(), "OLD") && !strcmp(p->seg[0].ssid, "OLD"));
     segap_plan_free(p);
+    // the last one stays what is stored, and what is changed: by the server too. Nothing of it runs before safe mode is over
+    cJSON *shown = segap_cfg_stored(NULL);
+    assert(!strcmp(cJSON_GetObjectItem(shown, "ssid")->valuestring, "NEW"));
+    cJSON_Delete(shown);
+    uint32_t n = number();
+    assert(change("channel", "1", SEGAP_BY_SERVER) == ESP_OK && change("channel", "3", SEGAP_BY_BOARD) == ESP_ERR_INVALID_STATE && !segap_cfg_trial_left() && !segap_cfg_steps());
+    seconds(200);
+    assert(number() == n && !strcmp(name(), "OLD") && !restarts);
+    boot();                                             // it crashes again: still the old one
+    assert(!strcmp(name(), "OLD"));
     safe = SEGAP_SAFE_NO;
     boot();
-    assert(!strcmp(name(), "NEW"));
+    assert(!strcmp(name(), "NEW") && cJSON_GetObjectItem(store.doc, "channel")->valueint == 1);
 }
 
 static void test_plan(void) {
@@ -398,7 +423,9 @@ static void test_lost(void) {
     segap_cfg_note_wifi("Office");
     strcpy(secrets[0], "token");
     unlink(paths[0]); unlink(paths[1]);
+    linked = true;
     boot();                                             // the files are gone, but the device belongs to a server
+    assert(!linked);                                    // and its HaLow boards get their links again
     segap_plan_t *p = segap_plan_get();
     assert(p->n_wifi == 1 && !strcmp(p->wifi[0].ssid, "Office") && !strcmp(p->wifi[0].password, "secret-1") && segap_cfg_wifi_password("Office", password) == ESP_OK);
     segap_plan_free(p);

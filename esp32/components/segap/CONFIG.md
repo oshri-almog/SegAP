@@ -25,8 +25,9 @@ the ESP32-P4, a "board" is a HaLow board (HaLowRouter). What the document comes 
      `esp32.wifi[].password` by its `ssid` (there an absent password means the same). None stored: **ESP** `{name}: type the password`.
   3. `esp32.wifi[].password` moves into the store's private part; the document keeps the mask (`""` for an open network).
   4. `usbLinks[].serial`: `:` and `-` removed, upper case.
-  5. A `PHONE_ROUTER` link with neither `gateway` nor `peerIp` gets the first free `10.48.k.0/24`: `gateway` .1, `peerIp` .2,
-     `prefix` 24. Free: no network, other link or network behind an RC32 of this document overlaps it.
+  5. A `PHONE_ROUTER` link with neither `gateway` nor `peerIp` gets a free `10.48.k.0/24`: `gateway` .1, `peerIp` .2,
+     `prefix` 24. The search begins at k = the last byte of the board's serial number (0 and 255 become 254 and 1), so that boards on
+     different devices, shared with the same tailnet, don't have the same address. Free: no network, other link or network behind an RC32 of this document overlaps it.
   6. Profiles: none = one is made (`p1`, "Default"); `activeProfile` names none = the first; the active one gets a copy of the
      top-level settings (section 2).
   7. `usbLinks[].halow.password` is taken out and masked like 3.
@@ -124,7 +125,7 @@ The rules for a network that is switched off are the same, except that `on` and 
 = the 10th to the 60th. Taken from the top downwards: of `addressing.block` when the server set one, else from `10.49.M.0/24`, `10.49.(M-1).0/24`, ... with M = 128 + (last MAC byte mod
 127). Skipped: every network, link, network behind a board, fixed WAN address, and (for a new one) what an uplink has at the moment. A subnet stays with "network + radio" (NVS
 `segap_plan`), also while the radio is out of use. It changes only when the document takes its place, when the server sets another block (once), or when an uplink in use has had the
-same addresses for 30 s (`segap_plan_move`). When the block is full the rest comes from `10.49`. They are reported in the telemetry, not in the document.
+same addresses for 30 s (`segap_plan_move`). When the block is full the rest comes from `10.49`; when an uplink has all of that, from `172.29.M.0/24` and down; when uplinks have both, the subnet stays where it is. They are reported in the telemetry, not in the document.
 
 **Going on and off.** `network.enable` by the page or the console switches those networks off that hold a radio or port of the new one; the server's is refused then.
 

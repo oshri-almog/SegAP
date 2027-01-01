@@ -904,9 +904,12 @@ static void look_at_lease(int i) {
     } else if (has && !(clash = segap_net_clash(l.ip, l.mask, usb_nif(i), &why))) {
         why.text[0] = 0;
     }
-    for (int k = 0; c->way.client && c->has_link && has && !why.text[0] && k < c->l.n_behind; k++) {
+    uint8_t not_behind = 0;
+    for (int k = 0; c->way.client && c->has_link && has && k < c->l.n_behind && k < 8; k++) {
         segap_why_t w = { "" };
-        if (segap_net_clash(c->l.behind[k].ip, c->l.behind[k].mask, usb_nif(i), &w)) segap_fail(&why, ESP_FAIL, "Not routed: %s", w.text);
+        if (!segap_net_clash(c->l.behind[k].ip, c->l.behind[k].mask, usb_nif(i), &w)) continue;
+        not_behind |= (uint8_t)(1u << k);
+        if (!why.text[0]) segap_fail(&why, ESP_FAIL, "Not routed: %s", w.text);
     }
     const bool fresh = has && (!c->lease || memcmp(&c->ip, &l, sizeof l) != 0), client = c->way.client;
     const uint32_t id = c->id;
@@ -914,6 +917,7 @@ static void look_at_lease(int i) {
     take();
     if (b->id == id) {
         b->lease = has;
+        b->not_behind = not_behind;
         if (has) b->ip = l;
         if (has && !client) b->reached_ms = stamp();
         if (!client || has) strlcpy(b->clash, why.text, sizeof b->clash);     // without a network steer_net has said why
@@ -971,6 +975,8 @@ static bool side_of(const board_t *c, segap_side_t *s) {
     s->mask = c->ip.mask;
     s->peer = (esp_ip4_addr_t){ board_ip_of(c) };
     s->client = c->way.client;
+    s->not_behind = c->not_behind;
+    for (int i = 0; c->known && i < 6; i++) if (c->st.own[i] != host(s->peer)) s->own[i] = net_ip(c->st.own[i]);
     // While the board is still, or again, the other way round than its link says, nothing passes.
     if (!c->has_link || !c->l.enabled || c->l.router == c->way.client) return true;
     if (c->way.client && c->ip.ip.addr != c->l.ip.addr) return true;

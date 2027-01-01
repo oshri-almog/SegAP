@@ -122,6 +122,8 @@ typedef struct {
     bool client;                        // this device is its router
     esp_ip4_addr_t ip, mask, peer;      // ours on the link, the board's
     uint32_t segs;                      // bits: the plan's seg[] that work on the board now; they are routed to `peer`
+    uint8_t not_behind;                 // bits: the link's behind[] that are also somewhere else, and so not routed
+    esp_ip4_addr_t own[6];              // the board's other addresses, as it told them; 0 = none
 } segap_side_t;
 // All of them at once: one that isn't named any more gets nothing through. number: of the plan they were made from; until they come
 // for the newest plan, segments of an older one get nothing through. [waits: lwIP]

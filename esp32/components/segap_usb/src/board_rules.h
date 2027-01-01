@@ -34,6 +34,7 @@ typedef struct {
     uint32_t halow_khz;
     int8_t halow_rssi;
     uint8_t halow_bssid[6];     // of the access point: its own, or the one it is connected to; 0 = unknown
+    uint32_t own[6];            // its addresses in all its networks, host byte order; 0 = none
 } board_status_t;
 bool board_status_read(const cJSON *status, board_status_t *out);
 

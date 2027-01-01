@@ -279,7 +279,7 @@ static void explain(const slot_t *s, bool gateway_check, segap_uplink_t *u) {
     if (s->ip.gw.addr) esp_ip4addr_ntoa(&s->ip.gw, gw, sizeof gw);
     size_t n = sizeof u->problem;
     if (s->fault) snprintf(u->problem, n, "A test makes it fail, for %d more seconds", (int)((s->fault_end - net_ms()) / 1000));
-    else if (s->refused == REFUSED_SAFE_MODE) strlcpy(u->problem, "Safe mode: only the uplink that last reached the server is used", n);
+    else if (s->refused == REFUSED_SAFE_MODE) strlcpy(u->problem, segap_safe_mode() ? "Safe mode: only the uplink that last reached the server is used" : "Left out: the device crashed three times with it", n);
     else if (s->refused) snprintf(u->problem, n, "Same addresses as \"%.20s\", which has devices: change that network's gateway", s->same_as);
     else if (s->problem[0]) strlcpy(u->problem, s->problem, n);
     else if (!s->link.up) strlcpy(u->problem, s->usable ? "Waiting for an address" : "Not connected", n);

@@ -119,14 +119,16 @@ static bool is_free(const pick_t *k, uint32_t ip, bool careful) {
     for (size_t i = 0; careful && i < k->env->n_taken; i++) if (!((ip ^ k->env->taken[i].ip) & k->env->taken[i].mask & mask_of(SEG_PREFIX))) return false;
     return true;
 }
-static uint32_t pick(const pick_t *k, net_t block, bool careful) {
-    if (block.ok) {
-        uint32_t size = ~mask_of(block.prefix) + 1;
-        for (uint32_t at = size; at >= 64; at -= 64) if (is_free(k, block.ip + at - 64, careful)) return block.ip + at - 64;
-        return 0;
-    }
+static uint32_t pick_in(const pick_t *k, net_t block) {
+    uint32_t size = ~mask_of(block.prefix) + 1;
+    for (uint32_t at = size; at >= 64; at -= 64) if (is_free(k, block.ip + at - 64, true)) return block.ip + at - 64;
+    return 0;
+}
+#define RANGE  (10u << 24 | 49u << 16)
+#define RANGE2 (172u << 24 | 29u << 16)     // when an uplink has all of 10.x
+static uint32_t pick(const pick_t *k, uint32_t range, bool careful) {
     for (int m = 128 + k->env->mac_last % 127; m >= 0; m--) for (int q = 3; q >= 0; q--) {
-        uint32_t ip = 10u << 24 | 49u << 16 | (uint32_t)m << 8 | (uint32_t)q << 6;
+        uint32_t ip = range | (uint32_t)m << 8 | (uint32_t)q << 6;
         if (is_free(k, ip, careful)) return ip;
     }
     return 0;
@@ -134,7 +136,7 @@ static uint32_t pick(const pick_t *k, net_t block, bool careful) {
 
 // Every segment but the networks' first ones gets its /26: first those that had one and may keep it, then the new ones.
 static void give_subnets(segap_plan_t *p, const cJSON *doc, const plan_env_t *env, plan_mem_t *m) {
-    const net_t block = the_block(doc), none = { 0 };
+    const net_t block = the_block(doc);
     if (m->mark != PLAN_MEM_MARK || m->n > PLAN_MEM_MAX) { memset(m, 0, sizeof *m); m->mark = PLAN_MEM_MARK; }
     uint32_t sign = block.ok ? block.ip | (uint32_t)block.prefix : 0;
     if (m->block != sign) {
@@ -156,9 +158,15 @@ static void give_subnets(segap_plan_t *p, const cJSON *doc, const plan_env_t *en
         for (int q = 0; q < i; q++) twice |= at[q] >= 0 && m->e[at[q]].ip == had;
         if (had && inside && !twice && !taken_by_document(doc, seg_net(had))) continue;
         if (!pass) { m->e[at[i]].ip = 0; continue; }
-        uint32_t ip = pick(&k, block, true);
-        if (!ip && block.ok) { ip = pick(&k, none, true); m->e[at[i]].moved = ip != 0; }      // the block is full
-        if (!ip) ip = pick(&k, none, false);
+        uint32_t ip = block.ok ? pick_in(&k, block) : 0;
+        if (!ip) {
+            if (!(ip = pick(&k, RANGE, true))) ip = pick(&k, RANGE2, true);
+            m->e[at[i]].moved |= block.ok && ip;        // the block is full
+        }
+        // Uplinks everywhere: where it was is as good as any other place, and moving back and forth would never end
+        uint32_t was = m->e[at[i]].not_here;
+        if (!ip && was) { m->e[at[i]].not_here = 0; if (is_free(&k, was, false)) ip = was; m->e[at[i]].not_here = was; }
+        if (!ip) ip = pick(&k, RANGE, false);
         m->e[at[i]].ip = ip;
     }
     int n = 0;

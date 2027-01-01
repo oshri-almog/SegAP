@@ -236,6 +236,30 @@ static void test_subnets(void) {
 }
 
 // Random documents, most of them wrong: never a crash, never two segments with one address
+// An uplink that has all of 10.x: the other range; uplinks that have both: the subnet stays, whatever is asked for. Never back and forth.
+static void test_no_room(void) {
+    cJSON *d = J("{\"ssid\":\"S\"," ONE_NET(",\"on\":[\"radio0\",\"wifi:u2\"]") ",\"usbLinks\":[" LINK("u2", "A", "0E5EA1000002", "1", "") "]}");
+    const plan_env_t none = env;
+    for (int both = 0; both < 2; both++) {
+        memset(&mem, 0, sizeof mem);
+        env = none;
+        build(d);
+        const uint32_t was = host(seg("wifi:u2")->ip);
+        assert(was >> 16 == (10 << 8 | 49));
+        env.taken[0].ip = 0x0A00008B; env.taken[0].mask = 0xFF000000;
+        env.taken[1].ip = 0xAC100001; env.taken[1].mask = 0xFFF00000;
+        env.n_taken = both ? 2 : 1;
+        for (int k = 0; k < (both ? 6 : 1); k++) {
+            assert(plan_move(&mem, "wifi:u2", "g1"));
+            build(d);
+            const uint32_t ip = host(seg("wifi:u2")->ip);
+            assert(both ? ip == was : ip >> 16 == (172 << 8 | 29));
+        }
+    }
+    env = none;
+    cJSON_Delete(d);
+}
+
 static void test_noise(void) {
     static const char *const radios[] = { "\"radio0\"", "\"eth\"", "\"usbeth\"", "\"usbport\"", "\"wifi:u1\"", "\"wifi:u2\"", "\"wifi:u3\"", "\"halow:u2\"", "\"halow:u3\"", "\"halow:u4\"", "\"wifi:u9\"", "\"x\"", "7", "null", "\"" MASK MASK MASK "\"" };
     static const char *const values[] = { "null", "0", "-1", "1e99", "\"\"", "\"x\"", "true", "[]", "{}", "[null]", "[{}]", "\"g1\"", "300", "\"10.49.130.0/23\"", "\"10.0.0.0/8\"", "\"10.49.130.1\"", "[\"10.49.0.0/16\"]", "16", "30",
@@ -285,6 +309,6 @@ static void test_noise(void) {
 int main(void) {
     setbuf(stdout, NULL);
     srand(1);
-    test_old(); test_rig(); test_radio(); test_subnets(); test_noise();
+    test_old(); test_rig(); test_radio(); test_subnets(); test_no_room(); test_noise();
     puts("plan: all good");
 }

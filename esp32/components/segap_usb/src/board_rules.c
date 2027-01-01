@@ -93,6 +93,22 @@ static void read_radios(const cJSON *j, board_status_t *o) {
     board_mac(str(h, "bssid"), o->halow_bssid);
 }
 
+static void add_own(board_status_t *o, const char *text) {
+    const uint32_t ip = board_ip4(text);
+    for (int i = 0; ip && i < 6 && o->own[i] != ip; i++) if (!o->own[i]) { o->own[i] = ip; return; }
+}
+
+static void read_own(const cJSON *j, board_status_t *o) {
+    const cJSON *x;
+    add_own(o, str(obj(j, "usb"), "ip"));
+    add_own(o, str(obj(j, "halow"), "ip"));
+    add_own(o, str(obj(j, "wifi"), "ap_ip"));
+    add_own(o, str(obj(j, "wifi"), "sta_ip"));
+    add_own(o, str(obj(j, "eth"), "ip"));
+    cJSON_ArrayForEach(x, obj(j, "lans")) add_own(o, str(x, "ip"));
+    cJSON_ArrayForEach(x, obj(j, "uplinks")) add_own(o, str(x, "ip"));
+}
+
 bool board_status_read(const cJSON *j, board_status_t *o) {
     memset(o, 0, sizeof *o);
     const cJSON *sys = obj(j, "sys"), *usb = obj(j, "usb"), *wait = obj(sys, "config_pending");
@@ -110,6 +126,7 @@ bool board_status_read(const cJSON *j, board_status_t *o) {
     o->restart_due = flag(sys, "restart_pending", false);
     o->factory_login = flag(sys, "default_pass", false);
     o->eth_link = flag(obj(j, "eth"), "link", false);
+    read_own(j, o);
     read_caps(sys, o);
     read_radios(j, o);
     return true;

@@ -420,7 +420,7 @@ static void port_step(int i, int64_t now) {
     if (role != SEGAP_ROLE_WAN && p->uplink) { segap_net_uplink_remove(p->wan); p->uplink = false; }
 
     const char *problem = "";
-    if (safe) problem = "Off in safe mode";
+    if (safe) problem = segap_safe_mode() ? "Off in safe mode" : "Left out: the device crashed three times with it";
     else if (role == SEGAP_ROLE_OFF) problem = trouble;
     else if (!present || !link || (role == SEGAP_ROLE_WAN ? !p->wan : !p->lan)) {
         problem = trouble[0] ? trouble : !present ? port_info[i].missing : !link ? port_info[i].unplugged : "Not enough memory";

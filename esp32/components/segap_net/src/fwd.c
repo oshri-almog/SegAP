@@ -38,6 +38,13 @@ static fwd_result_t to_internet(const fwd_table_t *t, const fwd_zone_t *z, uint3
     return (fwd_result_t){ .what = FWD_TRANSLATE, .out_ifx = t->up[u].ifx, .may_stay = !z->strict };
 }
 
+// "Internet" includes the networks behind a board that is the router. The board itself is there too, and for it we are a device of its own
+// network, which it lets into its page: only for who may reach the board.
+static bool closed_board(const fwd_table_t *t, const fwd_zone_t *z, uint8_t ifx, uint32_t dst) {
+    for (int i = 0; i < t->n_own; i++) if (t->own[i].ip == dst && t->own[i].ifx == ifx) return t->own[i].zone >= FWD_NETS || !(z->reach >> t->own[i].zone & 1);
+    return false;
+}
+
 fwd_result_t fwd_decide(const fwd_table_t *t, uint8_t in_ifx, uint32_t src, uint32_t dst) {
     const fwd_result_t no = { .what = FWD_DROP };
     route_t *from = ours(t, in_ifx, src), *to = ours(t, 255, dst);
@@ -57,7 +64,10 @@ fwd_result_t fwd_decide(const fwd_table_t *t, uint8_t in_ifx, uint32_t src, uint
         return r;
     }
     const fwd_zone_t *z = &t->zone[from->zone];
-    if (!to) return to_internet(t, z, dst);
+    if (!to) {
+        r = to_internet(t, z, dst);
+        return r.what == FWD_TRANSLATE && closed_board(t, z, r.out_ifx, dst) ? no : r;
+    }
     if (to->kind == FWD_IS_TAILNET) r.what = z->tailscale ? FWD_TRANSLATE : FWD_DROP;
     else if (from->zone == to->zone) r.what = z->isolate || to->zone >= 8 ? FWD_DROP : FWD_PASS;
     else if (from->zone >= 8 && to->zone >= 8) r.what = FWD_DROP;                   // never between boards
@@ -65,6 +75,18 @@ fwd_result_t fwd_decide(const fwd_table_t *t, uint8_t in_ifx, uint32_t src, uint
     // A board lets only the one on its USB cable into its page; and one that is the router knows no way back to our networks
     else r.what = to->zone >= 8 && (dst == to->board || to->kind == FWD_IS_ROUTER_LINK) ? FWD_TRANSLATE : FWD_PASS;
     return r;
+}
+
+bool fwd_may_report(const fwd_table_t *t, uint8_t in_ifx, uint32_t src, uint32_t dst, uint32_t q_src, uint32_t q_dst) {
+    route_t *from = ours(t, in_ifx, src), *about = ours(t, in_ifx, q_dst);
+    return q_src == dst && from && about && (about->zone == from->zone || (from->zone >= 8 && from->zone < FWD_NETS));
+}
+
+bool fwd_asks_for(const fwd_table_t *t, uint32_t device) {
+    route_t *from = ours(t, 255, device);
+    if (!from || from->zone >= FWD_NETS || !t->zone[from->zone].on || t->current < 0) return false;
+    fwd_result_t r = to_internet(t, &t->zone[from->zone], 0);
+    return r.what == FWD_TRANSLATE && r.out_ifx == t->up[t->current].ifx;
 }
 
 bool fwd_drop_in(const fwd_table_t *t, uint8_t in_ifx, uint32_t dst) {
@@ -85,6 +107,10 @@ bool fwd_drop_in(const fwd_table_t *t, uint8_t in_ifx, uint32_t dst) {
 uint8_t fwd_route_own(const fwd_table_t *t, uint32_t dst) {
     route_t *r = ours(t, 255, dst), *u = uplinks_net(t, 255, dst);
     if (!r || (u && u->mask > r->mask)) return 255;         // an uplink inside Tailscale's range keeps its gateway
+    // The uplink in use has the addresses of a board, or of what is behind it: its router goes first, for without it there are no names
+    // and no server. Questions to boards are bound to their interface.
+    u = t->current >= 0 ? uplinks_net(t, t->up[t->current].ifx, dst) : NULL;
+    if (u && r->kind != FWD_IS_OWN_LAN && r->kind != FWD_IS_TAILNET && u->mask >= r->mask) return u->ifx;
     if (r->kind == FWD_IS_ROUTER_LINK)                      // two boards that hand out the same addresses: by our own one there
         for (int i = 0; i < t->n_route; i++) if (&t->route[i] != r && t->route[i].kind == FWD_IS_ROUTER_LINK && covers(&t->route[i], dst)) return 255;
     return r->ifx;

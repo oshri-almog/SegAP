@@ -360,11 +360,11 @@ void core_guard_tick(void) {
     // Both come again every second: a firmware on its way and a change on trial are finished first
     if (what & (GUARD_LEAVE | GUARD_WAY) && !hands_off(&a) && !segap_cfg_trial_left()) {
         bool leave = what & GUARD_LEAVE;
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, leave ? "6 hours in safe mode: trying a normal start once"
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, leave && !mode ? "nobody is reached, and a port was left out because of crashes: trying it again" : leave ? "6 hours in safe mode: trying a normal start once"
             : "nobody was reached for 30 minutes without the last way to the server: trying it again");
         if (leave) core_guard_mode(0);
         else { take(); guard_way_again(&rec); give(); save(); }
-        segap_restart(leave ? "leaving safe mode" : "trying the last way to the server again", 1000);
+        segap_restart(leave && !mode ? "trying a port again that was left out" : leave ? "leaving safe mode" : "trying the last way to the server again", 1000);
     }
     // The network over which the server was reached for 10 minutes
     if (!core_connected() || !on || strcmp(u.name, "wifi") || a.since_s < GUARD_HEALTHY_S) noted_wifi = 0;

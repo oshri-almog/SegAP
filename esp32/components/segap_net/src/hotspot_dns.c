@@ -1,6 +1,6 @@
 // Names for the devices on our own LANs while this device is new: every name leads to it, so that a phone opens the setup page by
 // itself. Devices keep the DNS server they were given, so once the page has a password the questions go on to the uplink's
-// DNS server. Runs only in a start without a password; later starts give out the configured servers directly.
+// DNS server, for networks that may use that uplink. Runs only in a start without a password; later starts give out the configured servers directly.
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -34,7 +34,7 @@ static void question(int inside, int outside, uint8_t *p, size_t size) {
     esp_ip4_addr_t dns[2];
     segap_net_dns(dns);
     bool lead = segap_web_in_setup();
-    if (lead || !dns[0].addr) {
+    if (lead || !dns[0].addr || !net_fwd_asks_for(from.sin_addr.s_addr)) {
         size_t k = net_dns_answer(p, (size_t)n, size, lead ? lwip_ntohl(own) : 0);
         if (k) sendto(inside, p, k, 0, (struct sockaddr *)&from, fl);
         return;

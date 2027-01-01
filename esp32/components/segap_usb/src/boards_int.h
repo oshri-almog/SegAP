@@ -77,6 +77,7 @@ typedef struct {
     bool lease;
     usb_lease_t ip;
     char clash[100];
+    uint8_t not_behind;             // bits of l.behind[]: another connection of ours has those addresses
     uint32_t reached_ms;            // the last moment at which it was there by its address
     bool has_link;
     int8_t link;                    // index in the plan

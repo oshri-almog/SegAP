@@ -145,6 +145,7 @@ void segap_emit(segap_event_t id, const char *text, uint32_t flags, bool local) 
 }
 const segap_board_t *segap_board(void) { return &board; }
 bool segap_safe_allows(const char *part) { return !only || !strcmp(only, part); }
+segap_safe_t segap_safe_mode(void) { return only ? SEGAP_SAFE_1 : SEGAP_SAFE_NO; }
 int segap_watch_add(const char *t, uint32_t s) { (void)t; (void)s; return 3; }
 void segap_alive(int n) { (void)n; }
 void segap_busy(int n, uint32_t seconds) { (void)n; lwip_seen += seconds == UINT32_MAX; }

@@ -1182,7 +1182,8 @@ static void tidy_serials(cJSON *doc) {
     }
 }
 
-// A link that makes this device the RC32's router and names no addresses gets the first free 10.48.k.0/24.
+// A link that makes this device the RC32's router and names no addresses gets a free 10.48.k.0/24, k from the board's serial number on: a
+// board that is shared with the tailnet needs an address that no board on another device has. The same rule as the server's suggestUsbLink().
 static bool subnet_free(const cJSON *doc, net_t n) {
     const cJSON *o, *r;
     cJSON_ArrayForEach(o, get(doc, "groups")) if (overlap(n, net_of(o))) return false;
@@ -1200,8 +1201,10 @@ static bool number_links(cJSON *doc) {
     cJSON_ArrayForEach(l, links) {
         const cJSON *gw = cJSON_IsObject(l) && is_phone(l) ? get(l, "gateway") : NULL, *peer = get(l, "peerIp");
         if (!cJSON_IsObject(l) || !is_phone(l) || (gw && (!cJSON_IsString(gw) || !sg_blank(elem(gw)))) || (peer && (!cJSON_IsString(peer) || !sg_blank(elem(peer))))) continue;
-        uint32_t k = 1;
-        while (k < 254 && !subnet_free(doc, (net_t){ 0x0A300000u | k << 8, 24, true })) k++;
+        const char *serial = str(l, "serial", "");
+        size_t n = strlen(serial);
+        uint32_t first = n >= 2 ? (uint32_t)strtoul(serial + n - 2, NULL, 16) % 254 : 1, k;
+        for (uint32_t i = 0; i < 254; i++) if (subnet_free(doc, (net_t){ 0x0A300000u | (k = (first + i + 253) % 254 + 1) << 8, 24, true })) break;
         char a[16], b[16];
         snprintf(a, sizeof a, "10.48.%u.1", (unsigned)k);
         snprintf(b, sizeof b, "10.48.%u.2", (unsigned)k);

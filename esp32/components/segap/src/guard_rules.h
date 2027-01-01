@@ -55,7 +55,7 @@ void guard_stay(guard_rec_t *r);
 void guard_given_up(guard_rec_t *r);            // the other firmware will run with the next start
 
 #define GUARD_HEALTHY_S 600                     // connected to the server; 1800 online when it isn't enrolled
-// Write the copy. The other two come every second until somebody restarts: leave safe mode (guard_mode(r, 0)); the way to the server back
+// Write the copy. The other two come every second until somebody restarts: leave safe mode, or try a port again that stays off (guard_mode(r, 0)); the way to the server back
 // in, since nothing else leads there (guard_way_again())
 enum { GUARD_SAVE = 1, GUARD_LEAVE = 2, GUARD_WAY = 4 };
 typedef struct { uint32_t good_s, way_s; bool healthy, good, main; char way[24]; } guard_run_t;     // of this run, starts as 0

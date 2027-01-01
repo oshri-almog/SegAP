@@ -192,6 +192,14 @@ static void test_phone_links(void) {
     assert(!strcmp(txt(at(n, "usbLinks", 1), "gateway"), "10.48.4.1") && !strcmp(txt(at(n, "usbLinks", 1), "peerIp"), "10.48.4.2") && cJSON_GetObjectItem(at(n, "usbLinks", 1), "prefix")->valueint == 24);
     assert(!strcmp(txt(at(n, "usbLinks", 2), "gateway"), "10.48.5.1") && !strcmp(txt(at(n, "usbLinks", 3), "gateway"), "(none)") && !strcmp(txt(at(n, "usbLinks", 4), "gateway"), "(none)"));
     cJSON_Delete(d); cJSON_Delete(n); cJSON_Delete(pw);
+    // ... from its serial number on: another device gives another board another address
+    d = base();
+    set(d, "usbLinks", "[{\"id\":\"u1\",\"serial\":\"0e:5e:a1:00:00:c8\",\"mode\":\"PHONE_ROUTER\"},{\"id\":\"u2\",\"serial\":\"0E5EA10001C8\",\"mode\":\"PHONE_ROUTER\"},"
+        "{\"id\":\"u3\",\"serial\":\"0E5EA10000FE\",\"mode\":\"PHONE_ROUTER\"},{\"id\":\"u4\",\"serial\":\"0E5EA10002FE\",\"mode\":\"PHONE_ROUTER\"}]");
+    n = cfg_rules_prepare(d, NULL, NULL, &pw);
+    static const char *const at_first[] = { "10.48.200.2", "10.48.201.2", "10.48.254.2", "10.48.1.2" };
+    for (int i = 0; i < 4; i++) assert(!strcmp(txt(at(n, "usbLinks", i), "peerIp"), at_first[i]));
+    cJSON_Delete(d); cJSON_Delete(n); cJSON_Delete(pw);
 }
 
 static void test_rules(void) {

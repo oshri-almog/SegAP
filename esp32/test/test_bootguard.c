@@ -407,6 +407,57 @@ static void test_driver(void) {
     }
 }
 
+// The driver that crashes, or started last, is what leads to the server: it never stays off. An innocent task's crash isn't the driver's.
+static void test_driver_is_way(void) {
+    static const struct { const char *way; bool main; const char *task, *driver; } t[] = { { "eth", false, "w5500_tsk", "" }, { "eth", false, "segap", "eth" }, { "usb:u1", true, "sg_ts", "usbport" },
+        { "usb:u1", true, "sg_usb", "usbport" }, { "usb:u1", true, "sg_port", "usbport" }, { "usbport", false, "sg_port", "" } };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        const char *need = t[i].main ? "usbport" : t[i].way;
+        board_t b = new_board(true);
+        b.valid[1] = false;
+        boot(&b, GUARD_RESET_OTHER, true);
+        on_main = t[i].main;
+        live(&b, 3600, true, true, t[i].way);
+        on_main = false;
+        boot(&b, GUARD_RESET_RESTART, false);
+        int with = 0, without = 0;
+        for (int k = 1; k <= 20; k++) {
+            live(&b, 20, true, false, "");
+            strcpy(b.rtc.driver, t[i].driver); guard_seal(&b.rtc);
+            crash(&b, t[i].task);
+            assert(!b.rtc.off[0] && b.mode == (k < 3 ? 0 : k < 6 ? 1 : 2));
+            if (guard_allows(&b.rtc, b.mode, need)) with++; else without++;
+        }
+        assert(with >= 10 && without >= 8);             // every second start, with Wi-Fi alone in the others
+        boot(&b, GUARD_RESET_OTHER, true);              // nobody is reached without it: with it again after half an hour
+        for (int k = 0; k < 2 && !guard_allows(&b.rtc, b.mode, need); k++) { live(&b, 1800, true, false, ""); guard_way_again(&b.rtc); }
+        assert(guard_allows(&b.rtc, b.mode, need));
+    }
+    // the card started a moment ago, and the agent crashes: three make safe mode, and the card isn't left out
+    board_t b = new_board(true);
+    boot(&b, GUARD_RESET_OTHER, true);
+    for (int i = 0; i < 3; i++) { assert(!b.mode); strcpy(b.rtc.driver, "card"); guard_seal(&b.rtc); crash(&b, i ? "sg_agent" : "ml_net_io"); }
+    assert(b.mode == 1 && !b.rtc.off[0]);
+    // left out while Wi-Fi led to the server. At another place there is only the cable: tried again after 6 hours, as often as needed
+    for (int i = 0; i < 2; i++) {
+        b = new_board(true);
+        boot(&b, GUARD_RESET_OTHER, true);
+        live(&b, 700, true, true, "wifi");
+        boot(&b, GUARD_RESET_OTHER, true);
+        for (int k = 0; k < 3; k++) crash(&b, i ? "sg_gps" : "sg_eth");
+        assert(!b.mode && !strcmp(b.rtc.off, i ? "gps" : "eth"));
+        live(&b, 6 * 3600 - 5, true, false, "");
+        assert(!b.left);
+        live(&b, 10, true, false, "");
+        assert(b.left == !i);                           // a GPS receiver leads nowhere
+    }
+    b = new_board(true);                                // and never while somebody is reached
+    boot(&b, GUARD_RESET_OTHER, true);
+    for (int k = 0; k < 3; k++) crash(&b, "sg_eth");
+    live(&b, 10 * 3600, true, true, "wifi");
+    assert(!b.left && !strcmp(b.rtc.off, "eth"));
+}
+
 // The start in safe mode after each way to the server: exactly what it needs runs.
 static void test_last_way(void) {
     static const char *const parts[] = { "wifi", "usb", "usb:u1", "usb:u2", "usbport", "usbeth", "eth", "gps", "card" };
@@ -654,6 +705,15 @@ static void test_no_uplink(void) {
     memset(&s, 0, sizeof s);
     off.our_fault = true;
     assert(!look(&r, &s, off, 86400).uplink);           // it was dead from the start: a restart would go on for ever
+    // ... but this one has reached its server before: the radio may have failed only this once
+    guard_rec_t known = { .way = "wifi" };
+    memset(&s, 0, sizeof s);
+    counts_t k = look(&known, &s, off, 86400);
+    assert(k.uplink == 1 && k.at == 1800);
+    memset(&s, 0, sizeof s);
+    k = look(&known, &s, off, 86400);
+    assert(k.uplink == 1 && k.at == 6 * 3600);
+    memset(&s, 0, sizeof s);
     look(&r, &s, on, 60);
     counts_t c = look(&r, &s, off, 86400);
     assert(c.uplink == 1 && c.at == 1800);
@@ -668,7 +728,7 @@ static void test_no_uplink(void) {
 
 int main(void) {
     setbuf(stdout, NULL);
-    test_steps(true); test_steps(false); test_reset(); test_many(); test_wishes(); test_rare(); test_early(); test_fresh(); test_leaving(); test_safe_time(); test_driver(); test_way(); test_bad_way(); test_last_way(); test_record(); test_power();
+    test_steps(true); test_steps(false); test_reset(); test_many(); test_wishes(); test_rare(); test_early(); test_fresh(); test_leaving(); test_safe_time(); test_driver(); test_driver_is_way(); test_way(); test_bad_way(); test_last_way(); test_record(); test_power();
     test_watch(); test_server_away(); test_no_uplink();
     puts("bootguard: all good");
 }

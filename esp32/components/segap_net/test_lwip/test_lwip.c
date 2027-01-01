@@ -521,6 +521,89 @@ static void test_errors(void) {
     netif_set_link_up(&rc2.n);
 }
 
+// A device that lies: about a connection that isn't its own, from the same network and from another one
+static void test_forged_errors(void) {
+    back_to_start();
+    plan.net[0].reach_nets = plan.net[1].reach_nets = 3; apply();
+    assert(send(&ap.n, (pkt_t){ TCP, .src = PHONE, .sport = 6100, .dst = WEB, .dport = 443, .flags = SYN }));
+    pkt_t phones = { TCP, .src = WEB, .sport = 443, .dst = PHONE, .dport = 6100, .flags = ACK };
+    assert(send_error(&ap.n, PHONE, WEB, ICMP_DUR, ICMP_DUR_FRAG, 1000, phones) && got->out == &wifi.n && got->p.src == ME_WIFI);
+    assert(!send_error(&eth.n, CAM, WEB, ICMP_DUR, ICMP_DUR_FRAG, 68, phones) && !send_error(&rc2.n, FARCAM, WEB, ICMP_DUR, ICMP_DUR_FRAG, 68, phones));
+    assert(!send_error(&rc2.n, FAR, WEB, ICMP_DUR, ICMP_DUR_FRAG, 68, phones));         // the same network, but somewhere else
+    // to somebody who sent nothing of it
+    assert(send(&eth.n, (pkt_t){ UDP, .src = CAM, .sport = 1, .dst = FARCAM, .dport = 2 }));
+    assert(!send_error(&eth.n, CAM, PHONE, ICMP_DUR, 3, 0, (pkt_t){ UDP, .src = FARCAM, .sport = 2, .dst = CAM, .dport = 1 }));
+    // a board speaks for who is behind it
+    assert(send(&rc2.n, (pkt_t){ UDP, .src = FAR, .sport = 6101, .dst = WEB, .dport = 53 }));
+    assert(send_error(&rc2.n, BOARD2, WEB, ICMP_DUR, ICMP_DUR_HOST, 0, (pkt_t){ UDP, .src = WEB, .sport = 53, .dst = FAR, .dport = 6101 }) && got->out == &wifi.n && got->p.src == ME_WIFI);
+}
+
+// ---------------------------------------------------------------- addresses that are there twice, and a board's other addresses
+
+static void wifi_at(u32_t ip) {
+    ip4_addr_t i = { lwip_htonl(ip) }, m = { lwip_htonl(M24) }, g = { lwip_htonl((ip & M24) | 1) };
+    netif_set_addr(&wifi.n, &i, &m, &g);
+}
+static struct netif *own_way(u32_t to) { ip4_addr_t d = { lwip_htonl(to) }; return ip4_route_src(IP4_ADDR_ANY4, &d); }
+
+static void test_twice(void) {
+    back_to_start();
+    assert(own_way(BEHIND) == &rc2.n && own_way(ROUTER) == &usb1.n);
+    // what is behind a board is the network of the uplink in use, too: our questions (names, the server) go to that uplink's router
+    wifi_at(IP(192, 168, 9, 50));
+    assert(own_way(IP(192, 168, 9, 1)) == &wifi.n && own_way(BOARD2) == &rc2.n);
+    ups(true, true, 1);                 // not in use: where the configuration says
+    assert(own_way(IP(192, 168, 9, 1)) == &rc2.n);
+    ups(true, true, 0);
+    // segap_usb says that it isn't routed: then nobody's packet goes there
+    plan.net[0].reach_links = 7; apply();
+    pkt_t p = { UDP, .src = PHONE, .sport = 5, .dst = IP(192, 168, 9, 1), .dport = 53 };
+    assert(send(&ap.n, p) && got->out == &rc2.n);
+    segap_side_t s = { .netif = &rc2.e, .link = 1, .client = true, .ip = ip4(IP(10, 48, 1, 1)), .mask = ip4(M24), .peer = ip4(BOARD2), .not_behind = 1 };
+    segap_net_sides(&s, 1, 1);
+    assert(send(&ap.n, p) && got->out == &wifi.n && got->p.src == IP(192, 168, 9, 50));
+    // a board that is the router has the addresses of the uplink in use
+    back_to_start();
+    wifi_at((ROUTER & M24) | 50);
+    assert(own_way(ROUTER) == &wifi.n);
+    ups(true, true, 1);
+    assert(own_way(ROUTER) == &usb1.n);
+    wifi_at(ME_WIFI);
+}
+
+static void test_board_inside(void) {   // for a board that is the router we are a device of its own network
+    back_to_start();
+    const u32_t inside = IP(192, 168, 12, 7), beside = IP(192, 168, 12, 8);
+    segap_side_t s = { .netif = &usb1.e, .link = 0, .ip = ip4(ME_USB), .mask = ip4(M24), .peer = ip4(ROUTER), .own = { ip4(IP(192, 168, 8, 1)), ip4(inside) } };
+    segap_net_sides(&s, 1, 1);
+    ups(false, true, 1);
+    pkt_t p = { TCP, .src = PHONE, .sport = 5, .dst = inside, .dport = 80, .flags = SYN };
+    assert(!send(&ap.n, p));
+    p.dst = beside;                     // what is beside it belongs to the internet, as ever
+    assert(send(&ap.n, p) && got->out == &usb1.n);
+    p.dst = inside; plan.net[0].reach_links = 1; apply();
+    assert(send(&ap.n, p) && got->out == &usb1.n && got->p.src == ME_USB);
+    plan.net[0].reach_links = 0; apply();
+    ups(true, true, 0);                 // over another uplink that address is somebody else
+    p.sport++;
+    assert(send(&ap.n, p) && got->out == &wifi.n);
+}
+
+static void test_names_for(void) {      // for whom our own DNS server may ask
+    back_to_start();
+#define ASKS(ip) net_fwd_asks_for(lwip_htonl(ip))
+    assert(ASKS(PHONE) && ASKS(CAM) && !ASKS(WEB) && !ASKS(NEAR));
+    plan.net[1].internet = false; apply();
+    assert(ASKS(PHONE) && !ASKS(CAM));
+    plan.net[1].internet = plan.net[1].strict = true; strcpy(plan.net[1].uplink, "usb:u1"); apply();
+    assert(!ASKS(CAM));                 // the one in use isn't its own
+    ups(true, true, 1);
+    assert(ASKS(CAM) && ASKS(PHONE));
+    ups(false, false, -1);
+    assert(!ASKS(CAM) && !ASKS(PHONE));
+#undef ASKS
+}
+
 // ---------------------------------------------------------------- our own pings beside translated ones
 
 static int pongs;
@@ -794,6 +877,22 @@ static void test_arp(void) {
         }
     }
     assert(net_fwd_counts(c, 80) == 64);
+    // another device gets the address of one that has left: from now on its bytes are its own
+    const u32_t his = IP(192, 168, 5, 210);
+    for (u8_t k = 1; k <= 2; k++) {
+        clock_ms += 1000;               // the table is full: the one that was silent longest makes room
+        mac[4] = 9; mac[5] = k;
+        u8_t a[28] = { 0, 1, 8, 0, 6, 4, 0, 2 };
+        memcpy(a + 8, mac, 6); wr32(a + 14, his); memcpy(a + 18, eth.n.hwaddr, 6); wr32(a + 24, IP(192, 168, 5, 1));
+        frame(mac, ETHTYPE_ARP, a, 28);
+        n_sent = 0;
+        frame(mac, ETHTYPE_IP, b, make(b, (pkt_t){ UDP, .src = his, .sport = 5000, .dst = WEB, .dport = 53 }));
+        const u16_t port = got->p.sport;
+        for (int i = 0; i < 5; i++) send(&wifi.n, (pkt_t){ UDP, .src = WEB, .sport = 53, .dst = ME_WIFI, .dport = port });
+    }
+    int seen = 0;
+    for (int i = net_fwd_counts(c, 80); i--;) if (c[i].mac[4] == 9) { seen++; assert(c[i].tx == 5 * 60); }
+    assert(seen == 2);
     eth.n.output = output;
     eth.n.flags &= (u8_t)~(NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET);
     // on a HaLow board by the address
@@ -1017,6 +1116,10 @@ int main(void) {
     test_page();
     test_board_page();
     test_errors();
+    test_forged_errors();
+    test_twice();
+    test_board_inside();
+    test_names_for();
     test_pings();
     test_uplinks();
     test_udp_peers();

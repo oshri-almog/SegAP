@@ -12,6 +12,7 @@
 #include "esp_random.h"
 #include "freertos/semphr.h"
 #include "mbedtls/sha256.h"
+#include "nvs.h"
 #include "text.h"
 
 _Static_assert(CFG_HOTSPOT == SEGAP_CFG_HOTSPOT && CFG_UPLINKS == SEGAP_CFG_UPLINKS && CFG_USB == SEGAP_CFG_USB && CFG_OTHER == SEGAP_CFG_OTHER &&
@@ -152,6 +153,19 @@ static void join_last_wifi(void) {
     segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the configuration is lost: %s the Wi-Fi network over which the server was last reached, \"%s\"", e == ESP_OK ? "joining" : "can't join", ssid);
 }
 
+// segap_usb gives each HaLow board its link only once, and notes that down: whoever deletes a link means it. Without the configuration the
+// links are gone too, and a board may be the only way to the server.
+static esp_err_t forget_linked(void *arg) {
+    (void)arg;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("segap_usb", NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_erase_key(h, "linked");
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
 esp_err_t segap_cfg_start(const char *hotspot_name) {
     lock = xSemaphoreCreateMutex();
     editing = xSemaphoreCreateMutex();
@@ -164,6 +178,7 @@ esp_err_t segap_cfg_start(const char *hotspot_name) {
     store.no_restart = segap_safe_mode() != SEGAP_SAFE_NO;
     if (how == CFG_EMPTY) {
         if (had) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "both copies of the configuration are damaged: starting as a new device");
+        segap_flash_run(forget_linked, NULL);
         e = new_config(hotspot_name);
     }
     if (how == CFG_WENT_BACK) {
@@ -331,6 +346,12 @@ static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *
     if (!write_confirmation()) return ESP_FAIL;
     if (store.undo || store.restarting) return ESP_ERR_INVALID_STATE;       // for a second
     if (by == SEGAP_BY_BOARD && store.next.doc) return ESP_ERR_INVALID_STATE;       // nobody decided this one
+    segap_update_status_t u;
+    segap_update_status(&u);
+    if (u.trial && cfg_store_new_job(&store, doc)) {        // the port needs a restart, and during its trial that throws the firmware away
+        res->problems = one_problem("The new firmware is still on trial: give the main USB port another job when it is kept");
+        return ESP_ERR_INVALID_STATE;
+    }
     cJSON *problems = cJSON_CreateArray();
     uint32_t bits;
     store.able = core_plan_able();
