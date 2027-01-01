@@ -1,0 +1,9 @@
+[
+{"dst":"default","gateway":"192.168.50.1","dev":"enx00005e005301","protocol":"dhcp","prefsrc":"192.168.50.244","metric":100,"flags":[]},
+{"dst":"default","gateway":"192.168.60.1","dev":"enx00005e005303","protocol":"dhcp","prefsrc":"192.168.60.100","metric":1000,"flags":[]},
+{"dst":"10.55.0.0/28","dev":"usbotg0","protocol":"static","scope":"link","prefsrc":"10.55.0.1","metric":2000,"flags":[]},
+{"dst":"192.168.50.0/24","dev":"enx00005e005301","protocol":"kernel","scope":"link","prefsrc":"192.168.50.244","metric":100,"flags":[]},
+{"dst":"192.168.50.1","dev":"enx00005e005301","protocol":"dhcp","scope":"link","prefsrc":"192.168.50.244","metric":100,"flags":[]},
+{"dst":"192.168.60.0/24","dev":"enx00005e005303","protocol":"kernel","scope":"link","prefsrc":"192.168.60.100","metric":1000,"flags":[]},
+{"dst":"192.168.60.1","dev":"enx00005e005303","protocol":"dhcp","scope":"link","prefsrc":"192.168.60.100","metric":1000,"flags":[]}
+]

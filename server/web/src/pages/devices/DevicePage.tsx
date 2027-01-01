@@ -1,7 +1,7 @@
 import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconChartLine, IconDeviceSdCard, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
-import type { DeviceRemoval, DeviceSummary, JobSummary } from "@segap/shared";
+import type { DeviceRemoval, DeviceSummary, JobSummary, LinuxBoardView, LinuxUser } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -17,6 +17,7 @@ import { DeviceConfigTab } from "./DeviceConfigTab";
 import { DeviceDiagnostics } from "./DeviceDiagnostics";
 import { DeviceOverview } from "./DeviceOverview";
 import { DeviceStorage } from "./DeviceStorage";
+import { LinuxPasswordsDialog } from "./LinuxPasswords";
 
 // Charts (recharts) load only when the Statistics tab opens.
 const DeviceStats = lazy(() => import("./DeviceStats").then((m) => ({ default: m.DeviceStats })));
@@ -120,6 +121,7 @@ export function DevicePage() {
   const siteName = useSiteNames();
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
+  const [linux, setLinux] = useState<{ board: LinuxBoardView; user: LinuxUser } | null>(null);
   useWatch(id ? { deviceId: id } : null);
 
   const remove = useMutation({
@@ -169,85 +171,89 @@ export function DevicePage() {
   };
 
   return (
-    <QueryView query={detail} loadingLabel="Loading the device…">
-      {(d) => {
-        const dev = d.device;
-        const site = siteName(dev.siteId);
-        const router = isRouter(dev);
-        return (
-          <>
-            <PageHeader
-              back={{ to: "/devices", label: "Devices" }}
-              title={dev.name}
-              badges={
-                <Group gap={6}>
-                  <DeviceTypeBadge platform={dev.platform} />
-                  <OnlineBadge online={dev.online} lastSeenAt={dev.lastSeenAt} />
-                  {site && <Badge variant="outline" color="gray">{site}</Badge>}
-                </Group>
-              }
-              subtitle={(router
-                ? [dev.model, dev.os, dev.arch, dev.appVersion ? `SegAP ${dev.appVersion}` : null]
-                : [dev.model, dev.android ? `Android ${dev.android}` : null, dev.appVersion ? `SegAP ${dev.appVersion}` : null, dev.root ? "rooted" : null])
-                .filter(Boolean)
-                .join(" · ")}
-              actions={
-                <>
-                  {isOperator && (
-                    <Button variant="default" leftSection={<IconPencil size={16} />} onClick={() => setEditing(true)}>
-                      Edit
-                    </Button>
-                  )}
-                  {isAdmin && (
-                    <Button variant="light" color="red" leftSection={<IconTrash size={16} />} onClick={() => confirmRemove(dev.name, deviceNoun(dev))} loading={remove.isPending}>
-                      Remove
-                    </Button>
-                  )}
-                </>
-              }
-            />
-            {editing && <EditDeviceModal device={dev} opened={editing} onClose={() => setEditing(false)} />}
-            <Tabs value={tab} onChange={(v) => navigate(`/devices/${id}${v && v !== "overview" ? `/${v}` : ""}`)} keepMounted={false}>
-              <Tabs.List mb="md">
-                <Tabs.Tab value="overview" leftSection={<IconListDetails size={16} />}>
-                  Overview
-                </Tabs.Tab>
-                <Tabs.Tab value="config" leftSection={<IconSettings size={16} />}>
-                  Configuration
-                </Tabs.Tab>
-                {dev.board?.storage && (
-                  <Tabs.Tab value="card" leftSection={<IconDeviceSdCard size={16} />}>
-                    Card
+    <>
+      {/* beside the QueryView: it may hold the only copy of a new password, also while the page can't be read */}
+      {linux && <LinuxPasswordsDialog boards={[linux.board]} user={linux.user} onClose={() => setLinux(null)} />}
+      <QueryView query={detail} loadingLabel="Loading the device…">
+        {(d) => {
+          const dev = d.device;
+          const site = siteName(dev.siteId);
+          const router = isRouter(dev);
+          return (
+            <>
+              <PageHeader
+                back={{ to: "/devices", label: "Devices" }}
+                title={dev.name}
+                badges={
+                  <Group gap={6}>
+                    <DeviceTypeBadge platform={dev.platform} />
+                    <OnlineBadge online={dev.online} lastSeenAt={dev.lastSeenAt} />
+                    {site && <Badge variant="outline" color="gray">{site}</Badge>}
+                  </Group>
+                }
+                subtitle={(router
+                  ? [dev.model, dev.os, dev.arch, dev.appVersion ? `SegAP ${dev.appVersion}` : null]
+                  : [dev.model, dev.android ? `Android ${dev.android}` : null, dev.appVersion ? `SegAP ${dev.appVersion}` : null, dev.root ? "rooted" : null])
+                  .filter(Boolean)
+                  .join(" · ")}
+                actions={
+                  <>
+                    {isOperator && (
+                      <Button variant="default" leftSection={<IconPencil size={16} />} onClick={() => setEditing(true)}>
+                        Edit
+                      </Button>
+                    )}
+                    {isAdmin && (
+                      <Button variant="light" color="red" leftSection={<IconTrash size={16} />} onClick={() => confirmRemove(dev.name, deviceNoun(dev))} loading={remove.isPending}>
+                        Remove
+                      </Button>
+                    )}
+                  </>
+                }
+              />
+              {editing && <EditDeviceModal device={dev} opened={editing} onClose={() => setEditing(false)} />}
+              <Tabs value={tab} onChange={(v) => navigate(`/devices/${id}${v && v !== "overview" ? `/${v}` : ""}`)} keepMounted={false}>
+                <Tabs.List mb="md">
+                  <Tabs.Tab value="overview" leftSection={<IconListDetails size={16} />}>
+                    Overview
                   </Tabs.Tab>
-                )}
-                <Tabs.Tab value="stats" leftSection={<IconChartLine size={16} />}>
-                  Statistics
-                </Tabs.Tab>
-                <Tabs.Tab value="diagnostics" leftSection={<IconStethoscope size={16} />}>
-                  Diagnostics
-                </Tabs.Tab>
-              </Tabs.List>
-              <Tabs.Panel value="overview">
-                <DeviceOverview detail={d} />
-              </Tabs.Panel>
-              <Tabs.Panel value="config">
-                <DeviceConfigTab device={dev} />
-              </Tabs.Panel>
-              <Tabs.Panel value="card">
-                <DeviceStorage device={dev} telemetry={d.telemetry} />
-              </Tabs.Panel>
-              <Tabs.Panel value="stats">
-                <Suspense fallback={<Loading label="Loading charts…" />}>
-                  <DeviceStats device={dev} telemetry={d.telemetry} />
-                </Suspense>
-              </Tabs.Panel>
-              <Tabs.Panel value="diagnostics">
-                <DeviceDiagnostics device={dev} />
-              </Tabs.Panel>
-            </Tabs>
-          </>
-        );
-      }}
-    </QueryView>
+                  <Tabs.Tab value="config" leftSection={<IconSettings size={16} />}>
+                    Configuration
+                  </Tabs.Tab>
+                  {dev.board?.storage && (
+                    <Tabs.Tab value="card" leftSection={<IconDeviceSdCard size={16} />}>
+                      Card
+                    </Tabs.Tab>
+                  )}
+                  <Tabs.Tab value="stats" leftSection={<IconChartLine size={16} />}>
+                    Statistics
+                  </Tabs.Tab>
+                  <Tabs.Tab value="diagnostics" leftSection={<IconStethoscope size={16} />}>
+                    Diagnostics
+                  </Tabs.Tab>
+                </Tabs.List>
+                <Tabs.Panel value="overview">
+                  <DeviceOverview detail={d} onSetLinuxPassword={(board, user) => setLinux({ board, user })} />
+                </Tabs.Panel>
+                <Tabs.Panel value="config">
+                  <DeviceConfigTab device={dev} />
+                </Tabs.Panel>
+                <Tabs.Panel value="card">
+                  <DeviceStorage device={dev} telemetry={d.telemetry} />
+                </Tabs.Panel>
+                <Tabs.Panel value="stats">
+                  <Suspense fallback={<Loading label="Loading charts…" />}>
+                    <DeviceStats device={dev} telemetry={d.telemetry} />
+                  </Suspense>
+                </Tabs.Panel>
+                <Tabs.Panel value="diagnostics">
+                  <DeviceDiagnostics device={dev} />
+                </Tabs.Panel>
+              </Tabs>
+            </>
+          );
+        }}
+      </QueryView>
+    </>
   );
 }

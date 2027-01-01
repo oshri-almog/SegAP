@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { api } from "../api/client";
 import { humanize } from "../api/errors";
-import { qk, useMe, useSetupStatus } from "../api/hooks";
+import { qk, useInstall, useMe, useSetupStatus, type SetupStatus } from "../api/hooks";
 import { ErrorAlert, Loading } from "../components/common";
 import { AuthFrame, LocalConsoleNote } from "./LoginPage";
 
@@ -14,6 +14,7 @@ import { AuthFrame, LocalConsoleNote } from "./LoginPage";
 export function SetupPage({ local = false }: { local?: boolean }) {
   const status = useSetupStatus();
   const me = useMe();
+  const install = useInstall();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [token, setToken] = useState("");
@@ -37,7 +38,7 @@ export function SetupPage({ local = false }: { local?: boolean }) {
     onSuccess: (r) => {
       qc.setQueryData(qk.me, r.user);
       // keeps `console`: the local console stays the local console
-      qc.setQueryData<{ needsSetup: boolean; console?: "local" }>(qk.setup, (old) => ({ ...old, needsSetup: false }));
+      qc.setQueryData<SetupStatus>(qk.setup, (old) => ({ ...old, needsSetup: false }));
       navigate("/", { replace: true });
     },
   });
@@ -65,7 +66,13 @@ export function SetupPage({ local = false }: { local?: boolean }) {
           {local && <LocalConsoleNote />}
           <Text size="sm" c="dimmed">
             The server printed a one-time <b>setup token</b> to its log when it started without users. Find it with{" "}
-            <Code>docker compose logs server</Code>.
+            <Code>{install.serverLog}</Code>.
+            {install.kind === "deb" && (
+              <>
+                {" "}
+                Or run <Code>sudo segap-mgmt first-admin</Code> on {install.host} instead of this page.
+              </>
+            )}
           </Text>
           {setup.error && (
             <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title={humanize(setup.error).title}>

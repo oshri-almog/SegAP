@@ -37,6 +37,7 @@ import { Esp32Overview, Trouble } from "./Esp32Overview";
 import { BoardState } from "./config/UsbLinksEditor";
 import { type EspContext, enableConflict, espContext, jobText } from "../../lib/esp32";
 import { DeviceAclCard } from "./DeviceAclCard";
+import { LinuxPasswordsCard, type SetLinuxPassword } from "./LinuxPasswords";
 import { LoginRequests } from "../../components/LoginRequests";
 import { AccessBadges, SwitchRow } from "./config/shared";
 import { AddressPlanLine } from "../addressing/AddressPlanLine";
@@ -330,7 +331,7 @@ function BoardLoginsCard({ device }: { device: DeviceSummary }) {
   );
 }
 
-export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
+export function DeviceOverview({ detail, onSetLinuxPassword }: { detail: DeviceDetail; onSetLinuxPassword: SetLinuxPassword }) {
   const device = detail.device;
   const tel = useMemo(() => parseDeviceTelemetry(detail.telemetry), [detail.telemetry]);
   const cfg = useDeviceConfig(device.id, false);
@@ -398,6 +399,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
       {device.board?.carriers ? <Esp32Overview device={device} tel={tel} config={config} /> : router && <RadiosAndUplinks tel={tel} />}
       {router && <TailscaleNodesCard device={device} tel={tel} />}
       {router && <RouterSoftwareCard device={device} />}
+      {router && <LinuxPasswordsCard device={device} onSet={onSetLinuxPassword} />}
       <ClientsCard clients={tel.clients} noun={noun} />
       <DeviceAclCard deviceId={device.id} noun={noun} config={config} />
       <Suspense fallback={null}>

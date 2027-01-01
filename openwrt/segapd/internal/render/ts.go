@@ -34,6 +34,9 @@ type TsInfo struct {
 	NftOnly bool `json:"nftOnly,omitempty"`
 	// Nodes are the groups that have a node, with their slots.
 	Nodes []TsNodeInfo `json:"nodes,omitempty"`
+	// RunDir and FlashDir replace TsRunDir and TsFlashDir where segapd keeps its files elsewhere ("": those).
+	RunDir   string `json:"runDir,omitempty"`
+	FlashDir string `json:"flashDir,omitempty"`
 }
 
 // TsNodeInfo is one node.
@@ -295,7 +298,7 @@ func (r *renderer) tsWarnings() {
 	mainUp := r.si.Ts != nil && r.si.Ts.MainUp
 	for _, a := range r.act {
 		if a.g.Tailscale && !mainUp {
-			r.warn("%s: the router's own Tailscale isn't running, so the network has no access to the tailnet until it is", a.g.Name)
+			r.warn("%s: the "+config.DeviceWord+"'s own Tailscale isn't running, so the network has no access to the tailnet until it is", a.g.Name)
 		}
 		if a.g.HasTsNode() && r.si.Ts != nil && r.tsNode(a.g) == nil {
 			r.warn("%s: its Tailscale node gets a slot when SegAP runs", a.g.Name)
@@ -303,7 +306,7 @@ func (r *renderer) tsWarnings() {
 	}
 	for _, l := range r.c.UsbLinks {
 		if l.Enabled && l.IsPhoneRouter() && l.Tailscale && !mainUp {
-			r.warn("USB link %s: the router's own Tailscale isn't running, so the link has no access to the tailnet until it is", l.Label())
+			r.warn("USB link %s: the "+config.DeviceWord+"'s own Tailscale isn't running, so the link has no access to the tailnet until it is", l.Label())
 		}
 	}
 }
@@ -345,7 +348,7 @@ func TsNodesFor(c *config.Config, si *SysInfo) []TsNode {
 	r := &renderer{c: c, si: si}
 	var out []TsNode
 	for _, g := range c.Groups {
-		if !g.Enabled {
+		if !g.Enabled || si.Suspended[g.ID] != "" {
 			continue
 		}
 		n := r.tsNode(g)
@@ -359,11 +362,15 @@ func TsNodesFor(c *config.Config, si *SysInfo) []TsNode {
 
 // NewTsNode is group g's node in slot n.
 func NewTsNode(g *config.Group, n int, ti *TsInfo) TsNode {
-	run := TsRunDir + "/" + g.ID
+	base := TsRunDir
+	if ti != nil && ti.RunDir != "" {
+		base = ti.RunDir
+	}
+	run := base + "/" + g.ID
 	t := TsNode{
 		ID: g.ID, Name: g.Name, Hostname: g.TailscaleHostname(), Slot: n, Netns: TsNetns(g.ID), Veth: TsVeth(n), Peer: TsPeer(n),
 		Table: TsTable(n), Subnet: g.CIDR(), Exit: g.ExitIP(), Share: g.ShareSubnet,
-		RunDir: run, Socket: TsSocket(g.ID), EtcDir: run + "/etc", Log: run + "/tailscaled.log",
+		RunDir: run, Socket: run + ".sock", EtcDir: run + "/etc", Log: run + "/tailscaled.log",
 	}
 	for _, d := range []string{g.DNS1, g.DNS2} {
 		if v, ok := config.ParseIPv4(d); ok && config.IsPublic(v) {
@@ -387,6 +394,9 @@ func NewTsNode(g *config.Group, n int, ti *TsInfo) TsNode {
 func TsStateDir(ti *TsInfo, id string) string {
 	if ti != nil && ti.Storage != "" {
 		return strings.TrimRight(ti.Storage, "/") + "/segap/ts/" + id
+	}
+	if ti != nil && ti.FlashDir != "" {
+		return ti.FlashDir + "/" + id
 	}
 	return TsFlashDir + "/" + id
 }

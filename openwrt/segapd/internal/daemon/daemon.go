@@ -81,6 +81,12 @@ type Daemon struct {
 	Mgmt *mgmt.Agent
 	// Release is the upgrade from a release (upgrade_release, upgrade_releases, upgrade_status).
 	Release remoteup.Options
+	// Extra answers a platform's own methods (ok: it did). It is asked before the release and .ipk handlers, so it can
+	// also take those over.
+	Extra func(method string, p json.RawMessage) (res any, ok bool, err error)
+	// Alive is a sign of life for a service manager (nil: none is wanted): it runs after every maintenance tick, once a
+	// second. The first tick comes after the start at boot, and a tick waits for an apply: cli.App.Alive covers those.
+	Alive func()
 
 	token string
 }
@@ -96,13 +102,11 @@ func (d *Daemon) Handle(req Request) (any, error) {
 	case "config_get":
 		return d.Ctl.ConfigGet()
 	case "validate":
-		var in struct {
-			Config json.RawMessage `json:"config"`
-		}
+		var in apply.ValidateParams
 		if err := decode(p, &in); err != nil {
 			return nil, err
 		}
-		return d.Ctl.Validate(in.Config)
+		return d.Ctl.ValidateChange(in)
 	case "apply":
 		var in apply.ApplyParams
 		if err := decode(p, &in); err != nil {
@@ -175,6 +179,11 @@ func (d *Daemon) Handle(req Request) (any, error) {
 		}
 		if res, ok, err := d.handleMgmt(m, p); ok {
 			return res, err
+		}
+		if d.Extra != nil {
+			if res, ok, err := d.Extra(m, p); ok {
+				return res, err
+			}
 		}
 		if res, ok, err := HandleRelease(d.Ctl.Sys, d.Release, m, p, false); ok {
 			return res, err
@@ -518,7 +527,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.Log.Logf("segapd running")
 	go func() {
 		if err := system.WatchLinks(ctx, d.Ctl.PortAppeared); err != nil {
-			d.Log.Logf("watching for new Wi-Fi ports: %v (the hotplug script still sees to them)", err)
+			d.Log.Logf("watching for new Wi-Fi ports: %v (each still gets its settings a little later)", err)
 		}
 	}()
 	d.Ctl.Init()
@@ -535,6 +544,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 				return
 			case <-t.C:
 				d.Ctl.Tick()
+				if d.Alive != nil {
+					d.Alive()
+				}
 			}
 		}
 	}()

@@ -25,6 +25,79 @@ type Paths struct {
 	RunDir   string // /var/run/segap/ts: per node <id>/ (private /etc, nft file, log, pid) and <id>.sock
 	FlashDir string // /etc/segap/ts: <id>/slot, and the state without SegAP storage
 	Mnt      string // /mnt: where SegAP storage is found
+	// For a device without SegAP storage of the router's kind ("" and nil: as on a router).
+	RouterDir string    // the router node's run files; "": RouterRunDir
+	Storage   string    // a folder that is the storage as it is, on any disk (the nodes are in <Storage>/segap/ts)
+	Binaries  *Binaries // where Tailscale's programs may be, each looked up by itself
+	NftOnly   bool      // tailscaled is always told to use nftables
+}
+
+// Binaries are the paths each of Tailscale's programs may have, the first that exists counts: a distribution's
+// package can put them in different folders.
+type Binaries struct{ CLI, Daemon []string }
+
+// storage is SegAP's storage here (FindStorage, or the fixed one).
+func (p Paths) storage(s system.System, configured string) *Storage {
+	if p.Storage == "" {
+		return FindStorage(s, configured, p.Mnt)
+	}
+	st := &Storage{Path: strings.TrimRight(p.Storage, "/")}
+	if m := mountOf(readMounts(s), st.Path); m != nil {
+		st.Device, st.FS, st.NoExec = m.dev, m.fs, hasOpt(m.opts, "noexec")
+	}
+	return st
+}
+
+// binary is the Tailscale to use here (FindBinary, or an installed one of Binaries before the storage's).
+func (p Paths) binary(s system.System, st *Storage) *Binary {
+	if p.Binaries != nil {
+		b := &Binary{Source: "router", CLI: firstExisting(s, p.Binaries.CLI), Daemon: firstExisting(s, p.Binaries.Daemon)}
+		if b.CLI != "" && b.Daemon != "" {
+			return b
+		}
+		return storageBinary(s, st)
+	}
+	return FindBinary(s, st)
+}
+
+func firstExisting(s system.System, paths []string) string {
+	for _, p := range paths {
+		if system.Exists(s, p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func (p Paths) nftOnly(s system.System) bool { return p.NftOnly || NftOnly(s) }
+
+func (p Paths) routerDir() string {
+	if p.RouterDir != "" {
+		return p.RouterDir
+	}
+	return RouterRunDir
+}
+
+func (p Paths) routerSocket() string { return p.routerDir() + "/tailscaled.sock" }
+
+// socket is the socket of group id's node.
+func (p Paths) socket(id string) string {
+	if p.RunDir == "" {
+		return render.TsSocket(id)
+	}
+	return p.RunDir + "/" + id + ".sock"
+}
+
+// info is a TsInfo with the places that aren't the router's.
+func (p Paths) info() *render.TsInfo {
+	ti := &render.TsInfo{}
+	if p.RunDir != render.TsRunDir {
+		ti.RunDir = p.RunDir
+	}
+	if p.FlashDir != render.TsFlashDir {
+		ti.FlashDir = p.FlashDir
+	}
+	return ti
 }
 
 // DefaultPaths are the router's.
@@ -241,12 +314,13 @@ func (m *Manager) Facts(cfg *config.Config, persist bool) *render.TsInfo {
 }
 
 func (m *Manager) factsLocked(cfg *config.Config, persist bool) *render.TsInfo {
-	ti := &render.TsInfo{MainUp: m.mainUp}
+	ti := m.Paths.info()
+	ti.MainUp = m.mainUp
 	if m.storage.Usable() {
 		ti.Storage = m.storage.Path
 	}
 	if m.bin != nil && m.bin.Detected && m.bin.Error == "" {
-		ti.Daemon, ti.NoLogs, ti.NftOnly = m.bin.Daemon, m.bin.NoLogs, NftOnly(m.Sys)
+		ti.Daemon, ti.NoLogs, ti.NftOnly = m.bin.Daemon, m.bin.NoLogs, m.Paths.nftOnly(m.Sys)
 	}
 	taken := m.usedSlots()
 	seen := map[string]bool{}
@@ -402,8 +476,8 @@ func (m *Manager) findBinaryLocked(want string, now time.Time) {
 		return
 	}
 	m.storageCfg, m.binAt = want, now
-	m.storage = FindStorage(m.Sys, want, m.Paths.Mnt)
-	b := FindBinary(m.Sys, m.storage)
+	m.storage = m.Paths.storage(m.Sys, want)
+	b := m.Paths.binary(m.Sys, m.storage)
 	// A binary found not to run is looked at again later: on a slow router (a GL-MT300N with the binary on a USB
 	// drive) `tailscaled --help` can take over a minute while the router is busy, and the timeout looks like a failure.
 	redo := b != nil && m.bin != nil && m.bin.Detected && m.bin.Error != "" && !m.detecting &&
@@ -480,12 +554,12 @@ func (m *Manager) usableBin() *Binary {
 
 // specFor is group g's node as it should run now.
 func (m *Manager) specFor(g *config.Group, slot int) render.TsNode {
-	ti := &render.TsInfo{}
+	ti := m.Paths.info()
 	if m.storage.Usable() {
 		ti.Storage = m.storage.Path
 	}
 	if b := m.usableBin(); b != nil {
-		ti.Daemon, ti.NoLogs, ti.NftOnly = b.Daemon, b.NoLogs, NftOnly(m.Sys)
+		ti.Daemon, ti.NoLogs, ti.NftOnly = b.Daemon, b.NoLogs, m.Paths.nftOnly(m.Sys)
 	}
 	spec := render.NewTsNode(g, slot, ti)
 	if h := m.nodeHostname(g.ID); h != "" {
@@ -503,7 +577,7 @@ func (m *Manager) runNode(n *node, g *config.Group, now time.Time, devs map[stri
 	b := m.usableBin()
 	switch {
 	case m.bin == nil:
-		n.err = "Tailscale isn't installed: install it to SegAP storage (an SD card or USB drive), or install the router's tailscale package"
+		n.err = "Tailscale isn't installed: install it to SegAP storage (an SD card or USB drive), or install the " + config.DeviceWord + "'s tailscale package"
 	case !m.bin.Detected:
 		n.err = "checking the Tailscale binary"
 	case m.bin.Error != "":
@@ -844,12 +918,12 @@ func RouterRAMAllows(availMB int) bool { return availMB-NodeMB >= RouterReserveM
 // killDaemon stops the node's tailscaled (SIGTERM, then SIGKILL after 3 s) and its `tailscale up`.
 func (m *Manager) killDaemon(n *node) {
 	if n.upPid > 0 {
-		if isNode(m.Sys, n.upPid, n.spec.Socket) || isNode(m.Sys, n.upPid, render.TsSocket(n.id)) {
+		if isNode(m.Sys, n.upPid, n.spec.Socket) || isNode(m.Sys, n.upPid, m.Paths.socket(n.id)) {
 			_ = m.Sys.Exec("kill", strconv.Itoa(n.upPid))
 		}
 		n.upPid = 0
 	}
-	sock := render.TsSocket(n.id)
+	sock := m.Paths.socket(n.id)
 	pid := n.pid
 	if pid == 0 {
 		// One an earlier segapd started (its namespace is being rebuilt).
@@ -881,7 +955,7 @@ func (m *Manager) downLocked(n *node) {
 	m.killDaemon(n)
 	spec := n.spec
 	if spec.ID == "" {
-		spec = render.NewTsNode(&config.Group{ID: n.id, Name: n.id}, n.slot, nil)
+		spec = render.NewTsNode(&config.Group{ID: n.id, Name: n.id}, n.slot, m.Paths.info())
 	}
 	m.runSteps(spec.DownSteps(), true)
 	n.ready, n.nftText, n.exitActive = false, "", false
@@ -1151,8 +1225,8 @@ func Cleanup(s system.System, p Paths, logf func(string, ...any)) error {
 		if err != nil {
 			continue
 		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(s, pid, render.TsSocket(d)) {
-			killWait(s, pid, render.TsSocket(d), time.Sleep)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && isNode(s, pid, p.socket(d)) {
+			killWait(s, pid, p.socket(d), time.Sleep)
 		}
 	}
 	if out, err := s.Query("ip", "netns", "list"); err == nil {

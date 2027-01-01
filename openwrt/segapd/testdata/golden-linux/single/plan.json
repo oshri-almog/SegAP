@@ -1,0 +1,40 @@
+{
+  "radios": [
+    {
+      "band": "2g",
+      "netdev": "wlan0",
+      "ifname": "segap-2g",
+      "mode": "single",
+      "channel": 11,
+      "mac": "02:00:00:00:00:01"
+    }
+  ],
+  "files": [
+    "/run/segap/wifi/hostapd-2g.conf for segap-hostapd@2g.service",
+    "/run/segap/wifi/segap-2g.psk for segap-hostapd@2g.service",
+    "/run/segap/wifi/segap-2g.deny for segap-hostapd@2g.service",
+    "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
+    "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
+  ],
+  "bridges": [
+    {
+      "name": "br-sg-g1",
+      "group": "g1",
+      "addr": "192.168.10.1/24",
+      "mac": "02:5e:5c:65:80:37"
+    }
+  ],
+  "ports": [
+    {
+      "name": "segap-2g",
+      "bridge": "br-sg-g1",
+      "hairpin": false,
+      "isolated": true,
+      "dropLocal": false
+    }
+  ],
+  "rules": [
+    "pref 891 to 192.168.10.0/24 lookup main",
+    "pref 981 iif br-sg-g1 lookup main"
+  ]
+}

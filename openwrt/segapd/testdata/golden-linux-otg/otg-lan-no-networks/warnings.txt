@@ -1,0 +1,3 @@
+Home is suspended: the Wi-Fi country isn't set
+Guest is suspended: the Wi-Fi country isn't set
+Things is suspended: the Wi-Fi country isn't set

@@ -34,8 +34,17 @@ type RemoteResult struct {
 	Token string
 }
 
-func errBusyPending() error {
-	return &RemoteError{Code: "busy", Message: "New settings are waiting for their confirmation on the router (LuCI's Save & Apply): keep them or roll them back first"}
+func (c *Controller) errBusyPending() error {
+	if c.pending != nil && c.pending.Confirmed {
+		return c.pendingError()
+	}
+	return &RemoteError{Code: "busy", Message: "New settings are waiting for their confirmation on the " + config.DeviceWord + " (" + config.DeviceUI + "'s Save & Apply): keep them or roll them back first"}
+}
+
+// errConflict: the change was made from another revision than cur, which comes along.
+func errConflict(cur []byte) error {
+	return &RemoteError{Code: "conflict", Message: "The config on the " + config.DeviceWord + " changed since that revision",
+		Details: map[string]any{"config": json.RawMessage(cur), "rev": config.SHABytes(cur)}}
 }
 
 func invalid(head string, problems []string) error {
@@ -82,7 +91,7 @@ func (c *Controller) RemotePut(data json.RawMessage, baseRev string, rollbackS i
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return nil, errBusyPending()
+		return nil, c.errBusyPending()
 	}
 	cur, err := c.loadConfigFile()
 	if err != nil {
@@ -91,8 +100,7 @@ func (c *Controller) RemotePut(data json.RawMessage, baseRev string, rollbackS i
 	// A config.json that is empty or damaged (a power cut while it was written) is no revision anyone could build on:
 	// the server's configuration replaces it.
 	if rev := config.SHABytes(cur); baseRev != rev && json.Valid(cur) {
-		return nil, &RemoteError{Code: "conflict", Message: "The config on the router changed since that revision",
-			Details: map[string]any{"config": json.RawMessage(cur), "rev": rev}}
+		return nil, errConflict(cur)
 	}
 	cand, err := config.Parse(data)
 	if err != nil {
@@ -108,7 +116,7 @@ func (c *Controller) RemoteChange(change func(*config.Config) (*config.Config, b
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return nil, errBusyPending()
+		return nil, c.errBusyPending()
 	}
 	cur, err := c.loadConfigFile()
 	if err != nil {
@@ -134,7 +142,7 @@ func directionChanges(cur, cand *config.Config) []string {
 	var out []string
 	for _, l := range cand.UsbLinks {
 		if o := cur.UsbLink(l.ID); o != nil && o.Mode != l.Mode {
-			out = append(out, l.Label()+": change the direction on the router (LuCI, HaLow (USB), Switch direction): the board is switched first")
+			out = append(out, l.Label()+": change the direction on the "+config.DeviceWord+" ("+config.DeviceUI+", HaLow (USB), Switch direction): the board is switched first")
 		}
 	}
 	return out
@@ -143,27 +151,28 @@ func directionChanges(cur, cand *config.Config) []string {
 func (c *Controller) remoteSaveLocked(cur []byte, cand *config.Config, rollbackS int) (*RemoteResult, error) {
 	if old, err := config.Parse(cur); err == nil {
 		if probs := directionChanges(old, cand); len(probs) > 0 {
-			return nil, invalid("The router refuses this config", probs)
+			return nil, invalid("The "+config.DeviceWord+" refuses this config", probs)
 		}
 	}
 	data := cand.Marshal()
 	res := &RemoteResult{}
-	if c.running {
+	// A start that waits for its next try counts as running: it would take the new config without a way back.
+	if c.running || c.starting() {
 		ar, err := c.applyLocked(ApplyParams{Config: data, RollbackS: &rollbackS})
 		if err != nil {
 			return nil, &RemoteError{Code: "failed", Message: err.Error()}
 		}
 		if !ar.OK {
-			return nil, invalid("The router refuses this config", problemMessages(ar.Problems))
+			return nil, invalid("The "+config.DeviceWord+" refuses this config", problemMessages(ar.Problems))
 		}
 		res.Token = ar.Token
 	} else {
-		cfg, _, probs, err := c.prepare(data, false)
+		cfg, _, probs, err := c.prepareChange(data, nil, false)
 		if err != nil {
 			return nil, &RemoteError{Code: "failed", Message: err.Error()}
 		}
 		if len(probs) > 0 {
-			return nil, invalid("The router refuses this config", problemMessages(probs))
+			return nil, invalid("The "+config.DeviceWord+" refuses this config", problemMessages(probs))
 		}
 		if err := c.Sys.WriteFile(c.Paths.ConfigFile, cfg.Marshal()); err != nil {
 			return nil, &RemoteError{Code: "failed", Message: err.Error()}
@@ -191,7 +200,7 @@ func (c *Controller) RemoteStart() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return "", errBusyPending()
+		return "", c.errBusyPending()
 	}
 	data, err := c.loadConfigFile()
 	if err != nil {
@@ -204,7 +213,7 @@ func (c *Controller) RemoteStart() (string, error) {
 	if len(probs) > 0 {
 		return "", invalid("Fix before starting", problemMessages(probs))
 	}
-	if err := c.startLocked(); err != nil {
+	if err := c.startLocked(CauseStart); err != nil {
 		return "", &RemoteError{Code: "failed", Message: err.Error(), Details: map[string]string{"state": "FAILED"}}
 	}
 	return "RUNNING", nil
@@ -215,7 +224,7 @@ func (c *Controller) RemoteStop() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return "", errBusyPending()
+		return "", c.errBusyPending()
 	}
 	if err := c.stopLocked(true, HandBackDelay); err != nil {
 		return "", &RemoteError{Code: "failed", Message: err.Error(), Details: map[string]string{"state": "FAILED"}}
@@ -249,4 +258,17 @@ func (c *Controller) Radios() []render.Radio {
 		}
 	}
 	return append([]render.Radio{}, c.si.Radios...)
+}
+
+// Interfaces are the device's network interfaces as last read (read now when nothing was read yet). Except on a router,
+// Tick keeps them current, also while SegAP is stopped.
+func (c *Controller) Interfaces() []render.Iface {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.si == nil {
+		if _, err := c.collect(); err != nil {
+			return nil
+		}
+	}
+	return append([]render.Iface{}, c.si.Interfaces...)
 }

@@ -1,0 +1,18 @@
+# The source for kernels 6.18.x: kernel.org's own rtw88 driver, unchanged. `segap-rtw88-sdio install` fetches it, takes these
+# files out of it and compares their SHA-256. Licence of all of them: GPL-2.0 OR BSD-3-Clause.
+version 6.18.71
+url https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz
+megabytes 156
+folder linux-6.18.71/drivers/net/wireless/realtek/rtw88
+file 877bffcecfb5466b97c4da1629994bf776485d0116a62591bb447b235251ca45  debug.h
+file 45a1bf5213eec95cd450a54bc50caa5652c959dd2b644684ec7447b278f6e701  fw.h
+file 6d50e103fdb69df2e333be92237262f753f92f3ac8e3e37255dfedb0e3801cd7  hci.h
+file 006c62b0d7b7a6dee95cc27172c0452bcfa6b05f80a1a91610c4750f42f4c91a  mac.h
+file f7681400b4762612a5382a762f1200def7312da3c45dc2000bd9d0cac7d709a4  main.h
+file 4f0e986a7ccd1ec9b392bb7f8235077defe4cad2db49568d339b77b9529f3f15  ps.h
+file 970867ea571c6bbd9655210490afe46dadb77e7fefc6acf0a1a32b398305577f  reg.h
+file def008a6081b860a8d1a5e17d7fb72ce6d19a528320cedef7c3184676791afa4  rx.h
+file 5eb952263b62add7b5214521cb117ebe2633c2a107cc77afbdf511b1f0320d8e  sdio.c
+file e405aa7e8a1f28784f3317a88154a843e4af07365f7eca66d9812e5298ffe77c  sdio.h
+file b45a14387b6932b61f2443e722a739167ba8d8ae7b6fd035fd75b2d226971e23  tx.h
+file 037b6c8119c4cd19173c19e9f05c9f9eaa67311c2a629436befea8db7428e95e  util.h

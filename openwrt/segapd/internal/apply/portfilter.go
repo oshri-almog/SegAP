@@ -18,8 +18,19 @@ import (
 //     nothing is to be installed there.
 //
 // It goes with the port: hostapd makes its ports anew at every start.
+//
+// A plain Linux has the same rule in a table of its own, which package linux/wifi alone looks after (PortKeeper): there
+// SegAP starts hostapd itself, so the rule can be there first, and no access point runs without it.
 
 const nftPortTable = "segap" // family netdev; the table inet segap is another one
+
+// NftDropChain are the two lines that make a port's chain in a table of family netdev, and its rule: only frames mac80211
+// forwards by itself carry this protocol number.
+func NftDropChain(table, dev string) (chain, rule string) {
+	t := "netdev " + table + " " + dev
+	return "add chain " + t + " { type filter hook egress device \"" + dev + "\" priority 0; policy accept; }\n",
+		"add rule " + t + " meta protocol 0x0001 drop\n"
+}
 
 func nftHasDrop(s system.System, dev string) bool {
 	out, err := s.Query("nft", "list", "chain", "netdev", nftPortTable, dev)
@@ -30,10 +41,8 @@ func nftHasDrop(s system.System, dev string) bool {
 // nftSetDrop: one transaction, and the same however often it runs.
 func nftSetDrop(s system.System, dev string) error {
 	t := "netdev " + nftPortTable
-	if err := s.ExecInput("add table "+t+"\n"+
-		"add chain "+t+" "+dev+" { type filter hook egress device \""+dev+"\" priority 0; policy accept; }\n"+
-		"flush chain "+t+" "+dev+"\n"+
-		"add rule "+t+" "+dev+" meta protocol 0x0001 drop\n", "nft", "-f", "-"); err != nil {
+	chain, rule := NftDropChain(nftPortTable, dev)
+	if err := s.ExecInput("add table "+t+"\n"+chain+"flush chain "+t+" "+dev+"\n"+rule, "nft", "-f", "-"); err != nil {
 		return err
 	}
 	if !nftHasDrop(s, dev) {
@@ -75,7 +84,7 @@ func setPortFilter(s system.System, dev string, on bool) error {
 // map, so it need not wait for an apply that is still running. Without a map (at boot the Wi-Fi is up before
 // segapd) the port gets it too; segapd takes it off again where devices may see each other.
 func FilterNewPort(s system.System, portsFile, dev string) error {
-	if !isVlanPort(dev) {
+	if !IsVlanPort(dev) {
 		return nil
 	}
 	if _, err := s.ReadFile(portsFile); err == nil {
@@ -89,7 +98,8 @@ func FilterNewPort(s system.System, portsFile, dev string) error {
 	return setPortFilter(s, dev, true)
 }
 
-func isVlanPort(dev string) bool {
+// IsVlanPort: dev is named like the ports hostapd makes on SegAP's access points.
+func IsVlanPort(dev string) bool {
 	return strings.HasPrefix(dev, "segap-") && strings.Contains(dev, "-v")
 }
 
@@ -124,8 +134,17 @@ func (e *Engine) setPortState(dev string, nft bool, err error) {
 	e.ports[dev] = portState{e.ifindex(dev), e.now(), nft, err}
 }
 
+// keeper is the backend if the ports' filters are its own work (nil: they are the engine's).
+func (e *Engine) keeper() PortKeeper {
+	k, _ := e.backend().(PortKeeper)
+	return k
+}
+
 // attach is AttachPort, and keeps what came of the filter for the status.
 func (e *Engine) attach(p render.Port) error {
+	if e.keeper() != nil {
+		return PlugPort(e.Sys, p)
+	}
 	ferr, err := AttachPort(e.Sys, p)
 	tc, _ := e.Sys.TcDrop(p.Name)
 	e.noteFilter(p, p.DropLocal && !tc, ferr)

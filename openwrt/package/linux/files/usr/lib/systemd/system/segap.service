@@ -1,0 +1,40 @@
+# segapd: SegAP's networks and its web page. PI-DESIGN.md 8.5 and 8.7 say why it is as it is.
+[Unit]
+Description=SegAP
+Documentation=https://github.com/oshri-almog/SegAP/wiki
+After=network-pre.target dbus.service NetworkManager.service systemd-networkd.service nftables.service ufw.service docker.service segap-root.service segap-teardown.service
+# The web page's and the console's passwords are checked there. Not Requires=: systemd would restart segapd, and with it the
+# Wi-Fi, each time the helper has to start again.
+Wants=segap-root.service
+# After 5 failures in 2 minutes nobody looks after the access points any more: they are switched off.
+OnFailure=segap-teardown.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/sbin/segapd run
+# Takes SegAP's networks down, but only when the service is stopped on purpose: after a crash the Wi-Fi stays on while
+# segapd starts again.
+ExecStop=/usr/sbin/segapd unit-stop
+TimeoutStopSec=200
+Restart=on-failure
+RestartSec=5
+# A crash is not yet the failure that OnFailure= is for.
+RestartMode=direct
+WatchdogSec=30
+NotifyAccess=main
+# Tailscale nodes and DHCP clients outlive a restart of segapd.
+KillMode=process
+OOMPolicy=continue
+Environment=LC_ALL=C.UTF-8
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+# Left out on purpose. ProtectSystem=, ProtectHome=, PrivateTmp= and PrivateDevices= give the service its own view of the
+# mounts, and then the rest of the system doesn't see the network namespaces it makes in /run/netns.
+# ProtectKernelTunables=, ProtectKernelModules= and RestrictNamespaces= forbid what segapd is there to do.
+
+[Install]
+WantedBy=multi-user.target

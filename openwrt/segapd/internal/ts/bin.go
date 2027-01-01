@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 )
 
@@ -193,6 +194,19 @@ var routerBinaries = [][2]string{{"/usr/sbin/tailscale", "/usr/sbin/tailscaled"}
 // FindBinary is the Tailscale to use: on the storage when installed there (and the storage can run it), else the
 // router's own. nil when there is none.
 func FindBinary(s system.System, st *Storage) *Binary {
+	if b := storageBinary(s, st); b != nil {
+		return b
+	}
+	for _, p := range routerBinaries {
+		if system.Exists(s, p[0]) && system.Exists(s, p[1]) {
+			return &Binary{Source: "router", CLI: p[0], Daemon: p[1]}
+		}
+	}
+	return nil
+}
+
+// storageBinary is the Tailscale installed on the storage, if the storage can run it.
+func storageBinary(s system.System, st *Storage) *Binary {
 	if st.Usable() && !st.NoExec {
 		dir := st.BinDir()
 		if system.Exists(s, dir+"/tailscaled") && system.Exists(s, dir+"/tailscale") {
@@ -201,11 +215,6 @@ func FindBinary(s system.System, st *Storage) *Binary {
 				b.Version = strings.TrimSpace(string(v))
 			}
 			return b
-		}
-	}
-	for _, p := range routerBinaries {
-		if system.Exists(s, p[0]) && system.Exists(s, p[1]) {
-			return &Binary{Source: "router", CLI: p[0], Daemon: p[1]}
 		}
 	}
 	return nil
@@ -241,7 +250,7 @@ func Detect(s system.System, b *Binary) {
 	d := helpOf(s, b.Daemon, "--help")
 	b.NoLogs = strings.Contains(d, "no-logs-no-support")
 	if !strings.Contains(d, "statedir") {
-		b.Error = "tailscaled doesn't run on this router"
+		b.Error = "tailscaled doesn't run on this " + config.DeviceWord
 	}
 	b.Detected = true
 }
@@ -387,13 +396,13 @@ func (j *installJob) run() error {
 			return fmt.Errorf("%s is missing from the package", b)
 		}
 	}
-	j.step("Checking that tailscaled runs on this router")
+	j.step("Checking that tailscaled runs on this " + config.DeviceWord)
 	if err := m.Sys.Exec("chmod", "755", src+"/tailscale", src+"/tailscaled"); err != nil {
 		return err
 	}
 	got, err := m.Sys.Query(src+"/tailscaled", "--version")
 	if mm := versionRe.FindStringSubmatch(got); err != nil || mm == nil || mm[1] != v {
-		return fmt.Errorf("tailscaled %s doesn't run on this router: %v %s", v, err, firstLine(got))
+		return fmt.Errorf("tailscaled %s doesn't run on this "+config.DeviceWord+": %v %s", v, err, firstLine(got))
 	}
 	j.step("Installing into " + dir)
 	// A rename keeps the files of nodes still running from the old binary.
@@ -418,7 +427,7 @@ func (m *Manager) Install(version string) error {
 		m.mu.Unlock()
 		return errors.New("Tailscale is being installed already")
 	}
-	st := FindStorage(m.Sys, m.storageCfg, m.Paths.Mnt)
+	st := m.Paths.storage(m.Sys, m.storageCfg)
 	m.mu.Unlock()
 	switch {
 	case st == nil:

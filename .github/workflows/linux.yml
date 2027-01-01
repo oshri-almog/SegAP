@@ -1,0 +1,121 @@
+# SegAP for Linux boards (Raspberry Pi and others): the tests, the package, and the files of a release as a draft.
+#
+# The steps are in openwrt/test/linux/ci.sh, which also runs them on any computer with Docker. A tag linux-v<version> makes a
+# draft that only the repository's owner sees until he publishes it. The routers' releases (openwrt-v*), the app's and the live
+# demo (demo.yml) have nothing to do with this file.
+name: Linux boards
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["linux-v*"] # the list of paths doesn't count for a tag
+    paths: &paths
+      - ".github/workflows/linux.yml"
+      - "LICENSE*"
+      - "openwrt/PI-*.md" # the page's tests read the design
+      - "openwrt/package/VERSION"
+      - "openwrt/package/linux/**"
+      - "openwrt/segapd/**"
+      - "openwrt/test/linux/**"
+      - "server/package.json"
+      - "server/package-lock.json"
+      - "server/tsconfig.base.json"
+      - "server/pi-web/**"
+      - "server/shared/**"
+      - "server/web/src/**" # the page uses the management server's editors
+  pull_request:
+    paths: *paths
+
+permissions: {}
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  # Pinned: what is built here is handed on. To renew one: docker buildx imagetools inspect <name>, its line "Digest". Do that
+  # before each release, because the package contains Go's library.
+  GO: golang:alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa # Go 1.27.5
+  NODE: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+  DEBIAN: debian:trixie@sha256:8c4733a92aacd0bcff3779eadc35a4a5147f36cb20a5fcb56504cbc740212259
+
+jobs:
+  go:
+    name: segapd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh openwrt/test/linux/ci.sh go
+
+  page:
+    name: Web page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh openwrt/test/linux/ci.sh page
+
+  package:
+    name: Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # is the tag's commit in master?
+      - if: github.ref_type == 'tag'
+        run: sh openwrt/test/linux/ci.sh tag "$GITHUB_REF_NAME"
+      - run: sh openwrt/test/linux/ci.sh package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: segap-linux-arm64
+          path: openwrt/segapd/dist/pi/
+          if-no-files-found: error
+          retention-days: 14
+
+  scripts:
+    name: Package, installed and removed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # one of the packages is an older one
+      - run: sh openwrt/test/linux/ci.sh scripts
+
+  draft:
+    name: Draft of the release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/linux-v')
+    needs: [go, page, package, scripts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the only job that may: it makes the draft
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the same files that were built and checked above, not new ones
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: segap-linux-arm64
+          path: release
+      - run: sh openwrt/test/linux/ci.sh draft "$GITHUB_REF_NAME" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

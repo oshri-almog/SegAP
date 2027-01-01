@@ -52,6 +52,11 @@ type System interface {
 // Real runs on the router.
 type Real struct {
 	Timeout time.Duration
+	// Private are more path prefixes ("/run/segap/") whose files only root may read.
+	Private []string
+	// SyncDir: a settings file's folder is synced after the file is replaced, so that a power cut can't bring the old
+	// one back (needed on ext4; the routers' flash filesystems keep the order).
+	SyncDir bool
 }
 
 func (r Real) timeout() time.Duration {
@@ -116,7 +121,7 @@ func writeSync(path string, data []byte, mode os.FileMode, flush bool) error {
 	return err
 }
 
-func (Real) WriteFile(path string, data []byte) error {
+func (r Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/") {
 		return os.WriteFile(path, data, 0o644)
 	}
@@ -130,6 +135,11 @@ func (Real) WriteFile(path string, data []byte) error {
 	if strings.HasPrefix(path, "/etc/segap/") || strings.HasPrefix(path, "/var/run/segap/") {
 		mode = 0o600
 	}
+	for _, p := range r.Private {
+		if strings.HasPrefix(path, p) {
+			mode = 0o600
+		}
+	}
 	// hostapd's password and VLAN lists: hostapd runs as the user network (as root on an older OpenWrt).
 	gid := -1
 	if strings.HasPrefix(path, "/etc/segap-wifi/") {
@@ -140,7 +150,8 @@ func (Real) WriteFile(path string, data []byte) error {
 	}
 	tmp := path + ".tmp"
 	// The settings are on the flash before they replace the old ones: a power cut would leave an empty file otherwise.
-	if err := writeSync(tmp, data, mode, strings.HasPrefix(path, "/etc/segap/")); err != nil {
+	settings := strings.HasPrefix(path, "/etc/segap/")
+	if err := writeSync(tmp, data, mode, settings); err != nil {
 		return err
 	}
 	if gid >= 0 {
@@ -151,7 +162,22 @@ func (Real) WriteFile(path string, data []byte) error {
 	if err := os.Chmod(tmp, mode); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if settings && r.SyncDir {
+		return syncDir(filepath.Dir(path))
+	}
+	return nil
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // groupID is a group's number from /etc/group, -1 when there is none.
@@ -239,6 +265,53 @@ func (l Logged) ExecInput(stdin string, argv ...string) error {
 	return l.System.ExecInput(stdin, argv...)
 }
 
+// Beating calls Beat when a command begins and ends, and every BeatEvery while it runs. Work that gets on, however
+// slowly, is told apart from a hang that way: every command ends after Real.Timeout.
+type Beating struct {
+	System
+	Beat func()
+}
+
+// BeatEvery is how often Beating calls Beat during a command.
+var BeatEvery = 5 * time.Second
+
+// during calls Beat until the function it returns is called.
+func (b Beating) during() func() {
+	b.Beat()
+	done := make(chan struct{})
+	t := time.NewTicker(BeatEvery)
+	go func() {
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				b.Beat()
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		b.Beat()
+	}
+}
+
+func (b Beating) Query(argv ...string) (string, error) {
+	defer b.during()()
+	return b.System.Query(argv...)
+}
+
+func (b Beating) Exec(argv ...string) error {
+	defer b.during()()
+	return b.System.Exec(argv...)
+}
+
+func (b Beating) ExecInput(stdin string, argv ...string) error {
+	defer b.during()()
+	return b.System.ExecInput(stdin, argv...)
+}
+
 // SpawnLow forks from a thread at the lower priority, which the child and all its threads inherit.
 func (r Real) SpawnLow(argv ...string) (int, error) {
 	runtime.LockOSThread()
@@ -274,4 +347,18 @@ func (l Logged) WriteFile(path string, data []byte) error {
 		l.Logf("write: %s (%d bytes)", path, len(data))
 	}
 	return l.System.WriteFile(path, data)
+}
+
+// Base is what is under the wrappers of this package.
+func Base(s System) System {
+	for {
+		switch x := s.(type) {
+		case Logged:
+			s = x.System
+		case Beating:
+			s = x.System
+		default:
+			return s
+		}
+	}
 }

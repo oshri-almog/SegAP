@@ -527,6 +527,7 @@ describe("Tailscale and local console settings", () => {
   it("the tools read their settings without a database or a secret key", () => {
     expect(() => loadConfig({})).toThrow();
     expect(loadToolConfig({ MGMT_TS_HELPER: "/run/segap-tshelper/helper.sock", MGMT_LOCAL_PORT: "8081" })).toEqual({
+      install: "docker", consoleCodeFile: "/tmp/segap-console-code",
       publicUrl: "http://127.0.0.1:8080", tsHelper: "/run/segap-tshelper/helper.sock", tsApiUrl: "https://api.tailscale.com",
       localPort: 8081, localHost: "auto", localUrl: "http://127.0.0.1:8081",
     });

@@ -455,6 +455,8 @@ separate devices on the same band of one network. Separate networks always were 
   is set within a minute, without a restart.
 - **Other programs' filters:** SegAP's has a handle of its own (0x5e6a). A preference another program uses is left to
   it, and SegAP takes the next one; one that comes first and could let these frames through is reported. The clsact qdisc is never removed.
+- **On a plain Linux** (`cmd/segapd-pi`) package `linux/wifi` keeps the same rule by itself (`apply.PortKeeper`): the engine sets none there.
+  See `../PI-DESIGN.md` 6.1.
 - **When hostapd starts again** its ports are new and have no filter. Three things set it, whoever is first: segapd,
   which the kernel tells of a new interface (`system.WatchLinks`; full edition), the hotplug script `30-segap`, by
   itself, on every port that is there, before it calls segapd (in the background: procd runs one event after the other,

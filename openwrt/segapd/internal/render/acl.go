@@ -129,9 +129,11 @@ func (r *renderer) aclGroup(id string) (*config.Group, string) {
 	g := r.c.Group(id)
 	switch {
 	case g == nil:
-		return nil, "network " + id + " isn't on this router"
+		return nil, "network " + id + " isn't on this " + config.DeviceWord
 	case !g.Enabled:
 		return nil, "network " + id + " is switched off"
+	case r.si.Suspended[id] != "":
+		return nil, "network " + id + " is suspended: " + r.si.Suspended[id]
 	}
 	return g, ""
 }
@@ -140,7 +142,7 @@ func (r *renderer) aclLink(id string) (*UsbLinkInfo, string) {
 	l := r.c.UsbLink(id)
 	switch {
 	case l == nil:
-		return nil, "USB link " + id + " isn't on this router"
+		return nil, "USB link " + id + " isn't on this " + config.DeviceWord
 	case !l.Enabled:
 		return nil, "USB link " + id + " is switched off"
 	case !r.usbZoned(id):
@@ -167,7 +169,7 @@ func (r *renderer) aclSource(s config.AclSelector) (aclEnd, string) {
 		}
 		return e, ""
 	case config.AclSelf:
-		return aclEnd{}, "the router itself can't be a source"
+		return aclEnd{}, "the " + config.DeviceWord + " itself can't be a source"
 	case config.AclInternet:
 		return aclEnd{}, "the internet can't be a source"
 	}
@@ -225,9 +227,9 @@ func (r *renderer) aclPair(rule *config.AclRule, s, d config.AclSelector) ([]acl
 	}
 	switch {
 	case len(out) == 0 && len(whys) == 0:
-		whys = append(whys, "neither side is a network or HaLow link of this router")
+		whys = append(whys, "neither side is a network or HaLow link of this "+config.DeviceWord)
 	case rest:
-		whys = append(whys, "the part of "+src.cidr+" outside this router's networks and links is left out")
+		whys = append(whys, "the part of "+src.cidr+" outside this "+config.DeviceWord+"'s networks and links is left out")
 	}
 	return out, whys
 }
@@ -269,7 +271,7 @@ func (r *renderer) aclTo(rule *config.AclRule, src aclEnd, d config.AclSelector)
 			zones = []string{z}
 		}
 		if len(zones) == 0 {
-			return nil, "the router has no firewall zone for its uplinks"
+			return nil, "the " + config.DeviceWord + " has no firewall zone for its uplinks"
 		}
 		var out []aclPart
 		for _, z := range zones {
@@ -287,7 +289,7 @@ func (r *renderer) aclTo(rule *config.AclRule, src aclEnd, d config.AclSelector)
 			case src.group != "":
 				p.tailnet = src.group
 			case d.Kind == config.AclTailnet:
-				return nil, "a HaLow link has no access to the tailnet on a router"
+				return nil, "a HaLow link has no access to the tailnet on a " + config.DeviceWord
 			}
 		}
 		p.dest, p.destIP = "*", []string{d.CIDR}
@@ -363,7 +365,7 @@ func (r *renderer) aclRender() {
 				}
 				for _, p := range parts {
 					if len(rules) >= MaxAclSections {
-						skip(rule.ID, fmt.Sprintf("over this router's limit of %d access rules", MaxAclSections))
+						skip(rule.ID, fmt.Sprintf("over this "+config.DeviceWord+"'s limit of %d access rules", MaxAclSections))
 						break
 					}
 					set := ""

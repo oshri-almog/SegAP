@@ -74,7 +74,7 @@ func storageProblem(c *Config) string {
 	case !storagePathRe.MatchString(c.TailscaleStorage()) || strings.Contains(p, "/..") || strings.Contains(p, "/./") || strings.Contains(p, "//"):
 		return "Tailscale storage must be an absolute folder path of letters, digits and . _ - / (such as /mnt/sda1)"
 	case p == "" || under(p, "/etc", "/tmp", "/var", "/proc", "/sys", "/dev", "/overlay", "/rom", "/usr", "/bin", "/sbin", "/lib", "/www", "/root"):
-		return "Tailscale storage must be an SD card or USB drive (such as /mnt/sda1), not the router's own flash or memory"
+		return "Tailscale storage must be an SD card or USB drive (such as /mnt/sda1), not the " + DeviceWord + "'s own flash or memory"
 	}
 	return ""
 }

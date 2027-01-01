@@ -20,6 +20,7 @@ import { useMutation, type UseQueryResult } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { api } from "../../../api/client";
 import { notifySuccess } from "../../../api/errors";
+import { useInstall } from "../../../api/hooks";
 import { CopyIcon, Hint, InfoAlert, KeyValue, Mono, QueryView, RelativeTime, SectionCard } from "../../../components/common";
 import { QrCode } from "../../../components/QrCode";
 import { formatDateTime, formatRelative } from "../../../lib/format";
@@ -294,6 +295,7 @@ function useTagSelf() {
 }
 
 function RunningPanel({ st, creds, devices }: { st: TsStatus; creds: TsCredentials | undefined; devices: TsDevicesResponse | undefined }) {
+  const install = useInstall();
   const [renaming, setRenaming] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const keyExpiry = useKeyExpiry();
@@ -322,7 +324,7 @@ function RunningPanel({ st, creds, devices }: { st: TsStatus; creds: TsCredentia
             "Machine name",
             <Group gap={6} wrap="nowrap">
               <Mono>{name}</Mono>
-              <Button size="compact-xs" variant="subtle" disabled={canAct && !me} onClick={() => (canAct ? setRenaming(true) : renameHelp())}>
+              <Button size="compact-xs" variant="subtle" disabled={canAct && !me} onClick={() => (canAct ? setRenaming(true) : renameHelp(install.kind))}>
                 Rename…
               </Button>
             </Group>,
@@ -431,8 +433,8 @@ function RunningPanel({ st, creds, devices }: { st: TsStatus; creds: TsCredentia
 
       {st.publicUrlMatches === false && (
         <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />}>
-          MGMT_PUBLIC_URL is {st.publicUrl}, but this server's address is {self.httpsUrl ?? "different"}. Enrollment codes use MGMT_PUBLIC_URL: set it in .env and
-          run docker compose up -d.
+          MGMT_PUBLIC_URL is {st.publicUrl}, but this server's address is {self.httpsUrl ?? "different"}. Enrollment codes use MGMT_PUBLIC_URL: set it in{" "}
+          {install.settingsFile} and run {install.restart}.
         </Alert>
       )}
 
@@ -476,25 +478,31 @@ function RunningPanel({ st, creds, devices }: { st: TsStatus; creds: TsCredentia
 /* ---------------------------------------------------------------- the card */
 
 function ServerBody({ st, creds, devices }: { st: TsStatus; creds: TsCredentials | undefined; devices: TsDevicesResponse | undefined }) {
+  const install = useInstall();
+  const docker = install.kind === "docker";
   return (
     <Stack gap="sm">
       {st.restartLoop && (
-        <RedAlert title="The Tailscale container keeps restarting">
-          Check docker compose logs tailscale. The usual causes: a TS_AUTHKEY in .env that has expired or was revoked (remove it and log in here instead), or a
-          docker-compose.yml without --reset in TS_EXTRA_ARGS after a setting was changed by hand.
+        <RedAlert title={docker ? "The Tailscale container keeps restarting" : "The server's Tailscale keeps restarting"}>
+          Check {install.tailscaleLog}.
+          {docker &&
+            " The usual causes: a TS_AUTHKEY in .env that has expired or was revoked (remove it and log in here instead), or a docker-compose.yml without --reset in TS_EXTRA_ARGS after a setting was changed by hand."}
         </RedAlert>
       )}
       {st.state === "not_configured" && (
         <InfoAlert color="gray" title="Not connected to Tailscale">
-          The server cannot reach Tailscale. In docker-compose.yml the server needs the tshelper-sock volume and MGMT_TS_HELPER, and the tshelper service must exist
-          (README → Tailscale settings). With Tailscale API access, the tailnet's machines still show below.
+          The server cannot reach Tailscale.{" "}
+          {docker
+            ? "In docker-compose.yml the server needs the tshelper-sock volume and MGMT_TS_HELPER, and the tshelper service must exist (README → Tailscale settings)."
+            : `MGMT_TS_HELPER is missing in ${install.settingsFile}.`}{" "}
+          With Tailscale API access, the tailnet's machines still show below.
         </InfoAlert>
       )}
       {st.state === "unavailable" &&
         (st.unavailable?.reason === "helper" ? (
           <InfoAlert color="gray" title="The Tailscale helper is not answering">
             <Stack gap={4}>
-              <Text size="sm">Run docker compose up -d on the Docker host.</Text>
+              <Text size="sm">{`Run ${install.restart} on ${install.host}.`}</Text>
               {st.unavailable.detail && (
                 <Text size="xs" c="dimmed" ff="monospace">
                   {st.unavailable.detail}
@@ -503,7 +511,7 @@ function ServerBody({ st, creds, devices }: { st: TsStatus; creds: TsCredentials
             </Stack>
           </InfoAlert>
         ) : (
-          <InfoAlert color="gray" title="Tailscale container not answering">
+          <InfoAlert color="gray" title={docker ? "Tailscale container not answering" : "The server's Tailscale is not answering"}>
             It is starting or restarting. This page checks again every few seconds.
           </InfoAlert>
         ))}
@@ -513,7 +521,7 @@ function ServerBody({ st, creds, devices }: { st: TsStatus; creds: TsCredentials
         </Text>
       )}
       {st.state === "InUseOtherUser" && (
-        <RedAlert title="In use by another user">Tailscale on this server is in use by another user. Check docker compose logs tailscale.</RedAlert>
+        <RedAlert title="In use by another user">Tailscale on this server is in use by another user. Check {install.tailscaleLog}.</RedAlert>
       )}
       {st.state === "NeedsLogin" && <LoginPanel st={st} creds={creds} />}
       {st.state === "NeedsMachineAuth" && <ApprovalPanel st={st} devices={devices} />}
@@ -580,7 +588,8 @@ export function ThisServerCard({
   creds: TsCredentials | undefined;
   devices: TsDevicesResponse | undefined;
   local: boolean;
-}) {
+}) {  const install = useInstall();
+
   const badge = query.data ? stateBadge(query.data.state) : null;
   return (
     <SectionCard
@@ -605,9 +614,8 @@ export function ThisServerCard({
       {!local && (
         <Stack mt="md">
           <InfoAlert>
-            This page is reachable over the tailnet only while this server is logged in. If it is logged out: use the login link in docker compose logs tailscale,
-            open the local console (docker compose --profile console up -d console, then the link from docker compose exec server node api/dist/tools/tscheck.js),
-            or let it log back in by itself.
+            This page is reachable over the tailnet only while this server is logged in. If it is logged out: {install.loginAgain}, or let it log back in by
+            itself.
           </InfoAlert>
         </Stack>
       )}

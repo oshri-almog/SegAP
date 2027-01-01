@@ -3,11 +3,15 @@
  * and the SD card or USB drive that holds SegAP's storage (the Tailscale binary and the per-network nodes' state).
  * The bands, 5 GHz channel and width are in the hotspot profiles; each network's uplink in its editor.
  */
-import { Stack, Text, TextInput } from "@mantine/core";
-import { Hint } from "../../../components/common";
+import { Stack, TextInput } from "@mantine/core";
+import { lazy } from "react";
+import { Hint } from "../../../components/basics";
 import { storageProblem } from "../../../lib/phoneConfig";
-import { LocationFields } from "./LocationFields";
+import { LocationEditor } from "./LocationEditor";
 import { type EditorProps, SectionLabel } from "./shared";
+
+// MapLibre loads only when the picker opens.
+const LocationPicker = lazy(() => import("./LocationPicker"));
 
 export function RouterEditor(props: EditorProps) {
   const { config, onChange, readOnly } = props;
@@ -16,12 +20,7 @@ export function RouterEditor(props: EditorProps) {
 
   return (
     <Stack gap="md">
-      <SectionLabel>Location</SectionLabel>
-      <Text size="sm" c="dimmed">
-        The router has no GPS: set where it stands. It reports this position, so the map and the Topology show it there, and an
-        RC32 on its USB without a GPS fix is placed here too.
-      </Text>
-      <LocationFields {...props} none="No location: the router is not on the map." />
+      <LocationEditor {...props} picker={LocationPicker} />
 
       <SectionLabel>Storage</SectionLabel>
       <TextInput

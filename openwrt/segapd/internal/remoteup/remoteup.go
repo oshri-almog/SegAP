@@ -98,13 +98,34 @@ type Options struct {
 	Now         func() time.Time
 	// Launch hands the checked files to the runner (tests); default the edition's runner.
 	Launch func(s system.System, f *Fetch) error
+
+	// For a system without opkg (empty on a router):
+	TagPrefix string // the family of releases; "": the const TagPrefix
+	Edition   string // what is installed; "": found out from opkg
+	// Files are a version's files, each with the folder it goes to in Dest. With it nothing is asked of opkg, and
+	// Launch gets the checked files.
+	Files func(version string) []File
+}
+
+func (o *Options) tagPrefix() string {
+	if o.TagPrefix != "" {
+		return o.TagPrefix
+	}
+	return TagPrefix
+}
+
+func (o *Options) edition(s system.System) string {
+	if o.Edition != "" {
+		return o.Edition
+	}
+	return Edition(s, o.Paths.Info)
 }
 
 func (o *Options) base(version string) string {
 	if o.BaseURL != nil {
 		return o.BaseURL(version)
 	}
-	return "https://github.com/" + Repo + "/releases/download/" + TagPrefix + version
+	return "https://github.com/" + Repo + "/releases/download/" + o.tagPrefix() + version
 }
 
 func (o *Options) now() time.Time {
@@ -123,11 +144,36 @@ type Release struct {
 	URL        string `json:"url"`
 }
 
-// Releases lists the published releases, newest first, with the current version and the edition.
-func Releases(ctx context.Context, s system.System, o Options) (map[string]any, error) {
+// The list of releases is read in pages of 30 (one of 100 would pass maxReleases), until 10 of the family are found:
+// every family's releases (the app's, the routers', the Raspberry Pi's) are in the same list.
+const (
+	perPage    = 30
+	maxPages   = 5
+	enoughOwn  = 10
+	releaseAPI = "https://api.github.com/repos/" + Repo + "/releases?per_page=30"
+)
+
+type rawRelease struct {
+	Tag        string `json:"tag_name"`
+	Name       string `json:"name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Published  string `json:"published_at"`
+	HTML       string `json:"html_url"`
+}
+
+// releasePage reads page n (from 1) of the list.
+func (o *Options) releasePage(ctx context.Context, n int) ([]rawRelease, error) {
 	u := o.ReleasesURL
 	if u == "" {
-		u = "https://api.github.com/repos/" + Repo + "/releases?per_page=30"
+		u = releaseAPI
+	}
+	if n > 1 {
+		sep := "?"
+		if strings.Contains(u, "?") {
+			sep = "&"
+		}
+		u += sep + "page=" + strconv.Itoa(n)
 	}
 	resp, err := o.getter().get(ctx, u, "application/vnd.github+json")
 	if err != nil {
@@ -137,27 +183,39 @@ func Releases(ctx context.Context, s system.System, o Options) (map[string]any, 
 	if resp.Code != 200 {
 		return nil, fmt.Errorf("the releases answered HTTP %d", resp.Code)
 	}
-	var raw []struct {
-		Tag        string `json:"tag_name"`
-		Name       string `json:"name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-		Published  string `json:"published_at"`
-		HTML       string `json:"html_url"`
-	}
+	var raw []rawRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleases)).Decode(&raw); err != nil {
 		return nil, fmt.Errorf("the releases sent no list (%v)", err)
 	}
+	return raw, nil
+}
+
+// Releases lists the published releases, newest first, with the current version and the edition.
+func Releases(ctx context.Context, s system.System, o Options) (map[string]any, error) {
 	out := []Release{}
-	for _, r := range raw {
-		v, ok := strings.CutPrefix(r.Tag, TagPrefix)
-		if !ok || r.Draft || !VersionRE.MatchString(v) {
-			continue
+	seen := map[string]bool{}
+	for n := 1; n <= maxPages; n++ {
+		raw, err := o.releasePage(ctx, n)
+		if err != nil {
+			if n > 1 {
+				break // what the first pages gave
+			}
+			return nil, err
 		}
-		out = append(out, Release{Version: v, Name: r.Name, Prerelease: r.Prerelease, Published: r.Published, URL: r.HTML})
+		for _, r := range raw {
+			v, ok := strings.CutPrefix(r.Tag, o.tagPrefix())
+			if !ok || r.Draft || !VersionRE.MatchString(v) || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, Release{Version: v, Name: r.Name, Prerelease: r.Prerelease, Published: r.Published, URL: r.HTML})
+		}
+		if len(raw) < perPage || len(out) >= enoughOwn {
+			break
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return Newer(out[i].Version, out[j].Version) })
-	res := map[string]any{"current": o.Current, "edition": Edition(s, o.Paths.Info), "releases": out}
+	res := map[string]any{"current": o.Current, "edition": o.edition(s), "releases": out}
 	if len(out) > 0 && Newer(out[0].Version, o.Current) {
 		res["newer"] = out[0].Version
 	}
@@ -239,10 +297,10 @@ func Start(s system.System, o Options, version, base string) (*Fetch, error) {
 	if !VersionRE.MatchString(version) {
 		return nil, errors.New("version must look like 0.6.0-1")
 	}
-	ed := Edition(s, o.Paths.Info)
-	switch ed {
-	case "full", "launcher":
-	case "lite":
+	ed := o.edition(s)
+	switch {
+	case o.Files != nil, ed == "full", ed == "launcher":
+	case ed == "lite":
 		return nil, errors.New("this router runs segap-lite: upgrade it with the installer (sh install.sh) or opkg")
 	default:
 		return nil, errors.New("SegAP is not installed with opkg here")
@@ -253,7 +311,7 @@ func Start(s system.System, o Options, version, base string) (*Fetch, error) {
 	if upgrade.Running(s, o.Paths) || o.fetching(s) {
 		return nil, errors.New("an upgrade is running already")
 	}
-	if (ed == "full" && !FullArch(o.Arch)) || (ed == "launcher" && !LauncherArch(o.Arch)) {
+	if o.Files == nil && ((ed == "full" && !FullArch(o.Arch)) || (ed == "launcher" && !LauncherArch(o.Arch))) {
 		return nil, fmt.Errorf("there is no full edition for %q", o.Arch)
 	}
 	if base = strings.TrimRight(strings.TrimSpace(base), "/"); base == "" {
@@ -265,7 +323,9 @@ func Start(s system.System, o Options, version, base string) (*Fetch, error) {
 	tmp := o.Paths.Work + "/dl"
 	f := &Fetch{Phase: "fetching", Version: version, From: o.Current, Edition: ed, Base: base}
 	add := func(name, role, dest string) { f.Files = append(f.Files, File{Name: name, Role: role, Dest: dest}) }
-	if ed == "full" {
+	if o.Files != nil {
+		f.Files = append(f.Files, o.Files(version)...)
+	} else if ed == "full" {
 		add("segap_"+version+"_"+o.Arch+".ipk", "main", tmp)
 		if installedVersion(s, o.Paths.Info, "luci-app-segap") != "" {
 			add("luci-app-segap_"+version+"_all.ipk", "luci", tmp)
@@ -280,7 +340,7 @@ func Start(s system.System, o Options, version, base string) (*Fetch, error) {
 			add("luci-app-segap_"+version+"_all.ipk", "luci", o.Storage+"/pkg")
 		}
 	}
-	if installedVersion(s, o.Paths.Info, "segap-gl-ui") != "" {
+	if o.Files == nil && installedVersion(s, o.Paths.Info, "segap-gl-ui") != "" {
 		add("segap-gl-ui_"+version+"_all.ipk", "gl", tmp)
 	}
 	for _, p := range []string{"result.json", "log"} {
@@ -316,16 +376,16 @@ func (o *Options) run(s system.System, f *Fetch) {
 		}
 		file.SHA256 = sum
 		limit := int64(maxIPK)
-		if file.Role == "bin" {
+		if file.Role == "bin" || o.Files != nil {
 			limit = maxBin
 		}
 		dest := file.Dest + "/" + file.Name
-		if file.Role == "bin" {
+		if file.Role == "bin" && o.Files == nil {
 			dest = file.Dest + "/segapd.new"
 		}
 		if err := o.download(ctx, f.Base+"/"+url.PathEscape(file.Name), dest, sum, limit); err != nil {
 			o.fail(s, f, "%s: %v", file.Name, err)
-			cleanup(f)
+			o.cleanup(f)
 			return
 		}
 		file.Dest = dest
@@ -335,22 +395,47 @@ func (o *Options) run(s system.System, f *Fetch) {
 	launch := o.launch
 	if o.Launch != nil {
 		launch = o.Launch
+	} else if o.Files != nil {
+		launch = func(system.System, *Fetch) error { return errors.New("nothing installs these files") }
 	}
 	if err := launch(s, f); err != nil {
 		o.fail(s, f, "%v", err)
-		cleanup(f)
+		o.cleanup(f)
 		return
 	}
 	f.Phase = "started"
 	o.save(s, f)
 }
 
-func cleanup(f *Fetch) {
+func (o *Options) cleanup(f *Fetch) {
 	for _, file := range f.Files {
+		if o.Files != nil {
+			if path.Base(file.Dest) == file.Name { // downloaded: else it is still the folder
+				_ = os.Remove(file.Dest)
+			}
+			continue
+		}
 		if strings.HasSuffix(file.Dest, "/segapd.new") || strings.HasSuffix(file.Dest, ".ipk") && strings.Contains(file.Dest, "/dl/") {
 			_ = os.Remove(file.Dest)
 		}
 	}
+}
+
+// FetchFile downloads one file of a release to dest, checked against the release's SHA256SUMS.
+func (o Options) FetchFile(ctx context.Context, version, name, dest string) error {
+	if !VersionRE.MatchString(version) {
+		return errors.New("version must look like 0.6.0-1")
+	}
+	base := o.base(version)
+	sums, err := o.sums(ctx, base)
+	if err != nil {
+		return err
+	}
+	sum, ok := sums[name]
+	if !ok {
+		return fmt.Errorf("%s is not in the release's SHA256SUMS (%s)", name, base)
+	}
+	return o.download(ctx, base+"/"+url.PathEscape(name), dest, sum, maxBin)
 }
 
 // sums reads the release's SHA256SUMS ("<hex>  <name>" lines).
@@ -457,7 +542,7 @@ func (o *Options) launch(s system.System, f *Fetch) error {
 // Status is the upgrade's state: the fetch (when there was one) and the runner's (running, result, log).
 func Status(s system.System, o Options) map[string]any {
 	st := upgrade.GetStatus(s, o.Paths)
-	out := map[string]any{"running": st.Running || o.fetching(s), "current": o.Current, "edition": Edition(s, o.Paths.Info)}
+	out := map[string]any{"running": st.Running || o.fetching(s), "current": o.Current, "edition": o.edition(s)}
 	if data, err := s.ReadFile(o.fetchPath()); err == nil && json.Valid(data) {
 		out["fetch"] = json.RawMessage(data)
 	}

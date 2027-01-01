@@ -1,0 +1,18 @@
+# Enabled by "segap-rtw88-usb install", not by the package.
+[Unit]
+Description=SegAP repaired driver for USB Wi-Fi adapters
+Documentation=https://github.com/oshri-almog/SegAP/wiki
+ConditionPathExists=/var/lib/segap-rtw88-usb/wanted
+After=local-fs.target systemd-udev-trigger.service segap-rtw88-sdio.service
+# SegAP starts with the right driver, also when it has to be built first: some minutes, once after a kernel update.
+Before=segap.service hostapd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/segap-rtw88-usb boot
+TimeoutStartSec=20min
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
-import { CONSOLE_START } from "@segap/shared";
+import { installTexts } from "@segap/shared";
 import { AgentHub } from "./agents/hub.js";
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
@@ -20,11 +20,12 @@ import { buildLocalConsole, localConsoleAddress, writeConsoleCode } from "./loca
 import { migrate } from "./migrate.js";
 import { onAudit } from "./audit.js";
 import { buildPublicEnroll } from "./publicEnroll.js";
-import { FUNNEL_BACKEND_PORT } from "./tailscale/funnel.js";
+import { FUNNEL_BACKEND_PORT, LOOPBACK } from "./tailscale/funnel.js";
 import { secureStoredConfigs } from "./services/configs.js";
 import { applyRetention, getSettings } from "./services/settings.js";
 import { tidyMachines } from "./services/machines.js";
 import { setRound } from "./services/configsets.js";
+import { startLinuxUserSweeper } from "./services/linuxusers.js";
 import { ScheduleRunner } from "./services/schedules.js";
 import { Confirmer } from "./services/confirmer.js";
 import { JobRunner } from "./services/jobs.js";
@@ -57,8 +58,11 @@ async function main() {
   // without MGMT_TS_HELPER there is no Tailscale control; the Tailscale API features still work
   const tailscale = createTailscaleService({
     db, ring: ctx.ring, log: app.log, publicUrl: cfg.publicUrl,
-    helper: cfg.tsHelper ? new TsHelper({ socketPath: cfg.tsHelper }) : null,
+    helper: cfg.tsHelper ? new TsHelper({ socketPath: cfg.tsHelper, install: cfg.install }) : null,
     api: new TailscaleApi({ baseUrl: cfg.tsApiUrl }),
+    // the package's tailscaled has no network interface; a tailnet address here is the computer's own Tailscale,
+    // another machine than this server
+    ...(cfg.install === "deb" ? { plainTailscaled: true, ifaces: () => ({}) } : {}),
   });
   ctx.tailscale = tailscale;
 
@@ -103,19 +107,22 @@ async function main() {
 
   const publicApp = await startPublicEnroll(ctx);
   const stopSweeper = startEnrollKeySweeper(ctx);
+  const stopLinuxUsers = startLinuxUserSweeper(ctx);
   const consoleApp = await startLocalConsole(ctx);
   if (ctx.setup.token) {
     const alt = consoleApp ? " (or the local console, see above)" : "";
-    app.log.warn(`No users yet. Open ${cfg.publicUrl}/setup once this server is on the tailnet${alt} and use the setup token: ${ctx.setup.token}`);
+    const cli = cfg.install === "deb" ? "No users yet. Run sudo segap-mgmt first-admin, or open" : "No users yet. Open";
+    app.log.warn(`${cli} ${cfg.publicUrl}/setup once this server is on the tailnet${alt} and use the setup token: ${ctx.setup.token}`);
   }
 
   // a server left in a dead network namespace (the tailscale container restarted by Docker) only notices that
-  // the database is gone: exit, and the restart policy brings it back in the current one (watchdog.ts)
+  // the database is gone: exit, and the restart policy brings it back in the current one (watchdog.ts). With the
+  // package systemd starts the database, if that is what ended, and the server again.
   const watchdog = cfg.dbWatchdogS > 0
     ? new DbWatchdog({
-        check: () => db.query("SELECT 1"), everyMs: 30_000, timeoutMs: 10_000, maxDownMs: cfg.dbWatchdogS * 1000, log: app.log,
+        check: () => db.query("SELECT 1"), everyMs: Math.min(30_000, Math.ceil(cfg.dbWatchdogS * 1000 / 3)), timeoutMs: 10_000, maxDownMs: cfg.dbWatchdogS * 1000, log: app.log,
         onDead: (ms, err) => {
-          app.log.error({ err }, `the database has not answered for ${Math.round(ms / 1000)} s: exiting so that the container restarts`);
+          app.log.error({ err }, `the database has not answered for ${Math.round(ms / 1000)} s: exiting so that ${cfg.install === "deb" ? "systemd restarts the server" : "the container restarts"}`);
           process.exit(1);
         },
       })
@@ -150,6 +157,7 @@ async function main() {
     tailscale.stop();
     watchdog?.stop();
     stopSweeper();
+    stopLinuxUsers();
     agents.closeAll();
     await publicApp?.close().catch(() => {});
     await consoleApp?.close().catch(() => {});
@@ -164,21 +172,22 @@ async function main() {
 
 /**
  * The public enrollment listener (publicEnroll.ts) on 127.0.0.1:8082 (FUNNEL_BACKEND_PORT, fixed: tshelper points the
- * Funnel there): what Tailscale Funnel reaches while public enrollment is on (it answers 404 while it is off). A
- * failure is logged, never fatal.
+ * Funnel there; with the package on MGMT_HOST, see tailscale/funnel.ts backendHost): what Tailscale Funnel reaches while
+ * public enrollment is on (it answers 404 while it is off). A failure is logged, never fatal.
  */
 async function startPublicEnroll(ctx: Ctx): Promise<FastifyInstance | null> {
   const port = FUNNEL_BACKEND_PORT;
+  const host = ctx.cfg.install === "deb" ? ctx.cfg.host : LOOPBACK;
   let app: FastifyInstance | null = null;
   try {
     app = await buildPublicEnroll(ctx);
-    await app.listen({ host: "127.0.0.1", port });
+    await app.listen({ host, port });
   } catch (err) {
-    ctx.log.error({ err }, `Public enrollment off: it could not listen on 127.0.0.1:${port}`);
+    ctx.log.error({ err }, `Public enrollment off: it could not listen on ${host}:${port}`);
     await app?.close().catch(() => {});
     return null;
   }
-  ctx.log.info(`Public enrollment listener on 127.0.0.1:${port} (published through Tailscale Funnel only when turned on in Admin -> Tailscale)`);
+  ctx.log.info(`Public enrollment listener on ${host}:${port} (published through Tailscale Funnel only when turned on in Admin -> Tailscale)`);
   return app;
 }
 
@@ -196,7 +205,7 @@ async function startLocalConsole(ctx: Ctx): Promise<FastifyInstance | null> {
     return null;
   }
   const code = newToken();
-  await writeConsoleCode(code).catch((err) => log.warn({ err }, "could not write the console code for tscheck (it is in this log)"));
+  await writeConsoleCode(code, cfg.consoleCodeFile).catch((err) => log.warn({ err }, "could not write the console code for tscheck (it is in this log)"));
   let consoleApp: FastifyInstance | null = null;
   try {
     consoleApp = await buildLocalConsole(ctx, { code });
@@ -206,7 +215,8 @@ async function startLocalConsole(ctx: Ctx): Promise<FastifyInstance | null> {
     await consoleApp?.close().catch(() => {});
     return null;
   }
-  log.warn(`Local console on ${at.host}:${port}. To use it: ${CONSOLE_START}, then open ${cfg.localUrl ?? "http://127.0.0.1:8081"}/#code=${code}`);
+  const how = `To use it${cfg.install === "deb" ? " from another computer" : ""}: ${installTexts(cfg.install).consoleStart}`;
+  log.warn(`Local console on ${at.host}:${port}. ${how}, then open ${cfg.localUrl ?? "http://127.0.0.1:8081"}/#code=${code}`);
   return consoleApp;
 }
 

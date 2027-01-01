@@ -10,13 +10,15 @@
  * socket, never in a log line or an error.
  */
 import http from "node:http";
+import { installTexts, type InstallKind } from "@segap/shared";
 import type { FunnelView } from "./funnel.js";
 import { HELPER_ANSWER_MS, redactSecrets, type FunnelChange, type IpnStatus, type KeyLoginResult, type WhoIs } from "./types.js";
 
 /** tshelper (reason "helper") or tailscaled behind it ("tailscaled") is not answering. */
 export class TsUnavailable extends Error {
-  constructor(public reason: "helper" | "tailscaled", public detail: string) {
-    super(reason === "helper" ? "the Tailscale helper (tshelper) is not answering" : "the Tailscale container is not answering");
+  /** [install]: how this server was installed, for the message. */
+  constructor(public reason: "helper" | "tailscaled", public detail: string, public install: InstallKind = "docker") {
+    super(reason === "helper" ? "the Tailscale helper (tshelper) is not answering" : `${installTexts(install).tailscaled} is not answering`);
   }
 }
 
@@ -38,8 +40,11 @@ export const HELPER_WAIT_MS = {
 export class TsHelper {
   private socketPath: string;
   private timeoutMs: number;
+  /** How this server was installed, for the messages of TsUnavailable. */
+  readonly install: InstallKind;
 
-  constructor(opts: { socketPath: string; timeoutMs?: number }) {
+  constructor(opts: { socketPath: string; timeoutMs?: number; install?: InstallKind }) {
+    this.install = opts.install ?? "docker";
     this.socketPath = opts.socketPath;
     this.timeoutMs = opts.timeoutMs ?? HELPER_WAIT_MS.other;
   }
@@ -127,15 +132,15 @@ export class TsHelper {
               else resolve(json as T);
               return;
             }
-            reject(helperError(status, json, text));
+            reject(helperError(status, json, text, this.install));
           });
         },
       );
       const fail = (err: unknown) => {
         clearTimeout(timer);
-        reject(err instanceof TsUnavailable ? err : new TsUnavailable("helper", socketErrorCode(err)));
+        reject(err instanceof TsUnavailable ? err : new TsUnavailable("helper", socketErrorCode(err), this.install));
       };
-      const timer = setTimeout(() => req.destroy(new TsUnavailable("helper", "timeout")), timeoutMs);
+      const timer = setTimeout(() => req.destroy(new TsUnavailable("helper", "timeout", this.install)), timeoutMs);
       req.on("error", fail);
       req.end(data);
     });
@@ -149,11 +154,11 @@ export class TsHelperError extends Error {
   }
 }
 
-function helperError(status: number, json: unknown, text: string): Error {
+function helperError(status: number, json: unknown, text: string, install: InstallKind): Error {
   const b = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
   const code = typeof b["error"] === "string" ? b["error"] : "";
   const str = (v: unknown) => (typeof v === "string" ? redactSecrets(v) : "");
-  if (status === 503 && code === "tailscaled") return new TsUnavailable("tailscaled", str(b["detail"]) || str(b["message"]) || "not answering");
+  if (status === 503 && code === "tailscaled") return new TsUnavailable("tailscaled", str(b["detail"]) || str(b["message"]) || "not answering", install);
   if (status === 409 && code === "state") return new TsStateError(typeof b["state"] === "string" ? b["state"] : "unknown");
   if (status === 409 && code === "busy") return new TsStateError("busy");
   const message = str(b["message"]) || redactSecrets(text.trim().slice(0, 300)) || `HTTP ${status}`;

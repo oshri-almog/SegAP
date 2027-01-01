@@ -40,7 +40,7 @@ describe("demo global configuration: sets", () => {
     expect(park.status).toMatchObject({ inSync: 3, pending: 2, failed: 1 });
     expect(park.counts).toMatchObject({ profiles: 1, networks: 1, fixed: 1, schedules: 2, halowPaths: 1 });
     const base = sets.find((s) => s.id === SET_BASELINE)!;
-    expect([base.devices, base.units]).toEqual([2, 5]);
+    expect([base.devices, base.units]).toEqual([3, 5]);
   });
 
   it("gives a set's document masked, valid for the shared schema, with its members", () => {

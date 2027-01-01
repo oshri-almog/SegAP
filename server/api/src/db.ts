@@ -1,4 +1,5 @@
 /* PostgreSQL access: a pool and small typed helpers over parameterised SQL. */
+import { createHash } from "node:crypto";
 import pg from "pg";
 
 // timestamptz as Date, bigint (int8) as number when safe, numeric left as string
@@ -15,8 +16,9 @@ export type Queryable = pg.Pool | pg.PoolClient;
  * the pool emit "error"; with no listener that would end the process, so [onError] gets it instead (the pool
  * has already dropped the broken connection).
  */
-export function createPool(url: string, onError: (err: Error) => void = (err) => console.warn("idle database connection lost:", err.message)): Db {
-  const pool = new pg.Pool({ connectionString: url, max: 15, idleTimeoutMillis: 30_000 });
+export function createPool(url: string, onError: (err: Error) => void = (err) => console.warn("idle database connection lost:", err.message),
+  opts: Pick<pg.PoolConfig, "max" | "connectionTimeoutMillis"> = {}): Db {
+  const pool = new pg.Pool({ connectionString: url, max: 15, idleTimeoutMillis: 30_000, ...opts });
   pool.on("error", onError);
   return pool;
 }
@@ -28,6 +30,19 @@ export async function many<T>(db: Queryable, text: string, params: unknown[] = [
 
 export async function one<T>(db: Queryable, text: string, params: unknown[] = []): Promise<T | null> {
   const r = await db.query(text, params as unknown[]);
+  return (r.rows[0] as T | undefined) ?? null;
+}
+
+const statementNames = new Map<string, string>();
+
+/**
+ * As [one], with the statement prepared once per connection. For a large one that runs with every report and that
+ * PostgreSQL plans longer than it runs (on a small board 123 ms against 2 ms). [text] must be the same every time.
+ */
+export async function onePrepared<T>(db: Queryable, text: string, params: unknown[] = []): Promise<T | null> {
+  let name = statementNames.get(text);
+  if (!name) statementNames.set(text, name = `segap_${createHash("sha256").update(text).digest("hex").slice(0, 16)}`);
+  const r = await db.query({ name, text, values: params });
   return (r.rows[0] as T | undefined) ?? null;
 }
 

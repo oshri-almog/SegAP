@@ -1,0 +1,9 @@
+#!/bin/sh
+# Before an access point starts: without SegAP's firewall tables its networks would not be separated. segapd shows the
+# last line with "refused" to the user as the reason.
+for table in segap sgfw; do
+	if ! nft list table inet "$table" >/dev/null 2>&1; then
+		echo "refused: SegAP's firewall (nft table inet $table) isn't loaded, so its networks would not be separated"
+		exit 1
+	fi
+done

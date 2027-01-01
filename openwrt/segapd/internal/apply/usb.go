@@ -22,7 +22,7 @@ func (c *Controller) usbPass() {
 	if c.running {
 		cfg = c.cfg
 	}
-	res := c.Usb.Pass(cfg, c.running && cfg != nil)
+	res := c.Usb.Pass(c.active(cfg), c.running && cfg != nil)
 	if len(res.AddLinks) > 0 {
 		c.addLinksLocked(res.AddLinks)
 	}
@@ -38,13 +38,12 @@ func (c *Controller) reapplyLocked(what string) {
 		return
 	}
 	c.si.Usb = c.Usb.Facts()
-	c.si.Ts = c.Ts.Facts(c.cfg, true)
-	plan := render.Render(c.cfg, c.si)
+	plan := c.render(c.cfg, true)
 	if len(plan.Problems) > 0 {
 		c.Logf("%s: not applied: %s", what, problemsError(plan.Problems))
 		return
 	}
-	rep, err := c.applyPlan(plan)
+	rep, err := c.applyPlan(plan, CauseUpdate)
 	if err != nil {
 		c.Logf("%s: %v", what, err)
 		return
@@ -84,12 +83,10 @@ func (c *Controller) saveConfigLocked(cfg *config.Config, what string) ([]config
 	probs := config.Validate(cfg)
 	var plan *render.Plan
 	if c.running {
-		si, err := c.collect()
-		if err != nil {
+		if _, err := c.collect(); err != nil {
 			return nil, nil, err
 		}
-		si.Ts = c.Ts.Facts(cfg, true)
-		plan = render.Render(cfg, si)
+		plan = c.render(cfg, true)
 		probs = append(probs, plan.Problems...)
 	}
 	if len(probs) > 0 {
@@ -97,12 +94,11 @@ func (c *Controller) saveConfigLocked(cfg *config.Config, what string) ([]config
 	}
 	var warnings []string
 	if plan != nil {
-		rep, err := c.applyPlan(plan)
+		rep, err := c.applyPlan(plan, CauseUpdate)
 		if err != nil {
 			c.Logf("%s failed: %v; putting the previous config back", what, err)
 			if old := c.cfg; old != nil {
-				c.si.Ts = c.Ts.Facts(old, true)
-				if rep2, err2 := c.applyPlan(render.Render(old, c.si)); err2 != nil {
+				if rep2, err2 := c.applyPlan(c.render(old, true), CauseUpdate); err2 != nil {
 					c.Logf("restore: %v", err2)
 				} else {
 					c.logReport("restored", rep2)
@@ -123,7 +119,7 @@ func (c *Controller) saveConfigLocked(cfg *config.Config, what string) ([]config
 	return nil, warnings, nil
 }
 
-var errPending = errors.New("new settings are waiting for confirmation: keep them or roll them back first")
+var errPending error = &RemoteError{Code: "busy", Message: "new settings are waiting for confirmation: keep them or roll them back first"}
 
 // LinkSaveParams are usb_link_save's input: the link (a usbLinks[] entry) and, if given, exactly the networks
 // that may reach it.
@@ -147,7 +143,7 @@ func (c *Controller) UsbLinkSave(p LinkSaveParams) (*LinkSaveResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return nil, errPending
+		return nil, c.pendingError()
 	}
 	if len(p.Link) == 0 {
 		return nil, errors.New("usb_link_save needs {link}")
@@ -202,7 +198,7 @@ func (c *Controller) UsbLinkDelete(id string) (*LinkSaveResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return nil, errPending
+		return nil, c.pendingError()
 	}
 	cfg, err := c.fileConfig()
 	if err != nil {
@@ -260,7 +256,7 @@ func (c *Controller) UsbDirection(id, mode string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending != nil {
-		return errPending
+		return c.pendingError()
 	}
 	if mode != config.ModePhoneRouter && mode != config.ModeRC32Router {
 		return fmt.Errorf("mode must be %s or %s", config.ModePhoneRouter, config.ModeRC32Router)
@@ -299,7 +295,7 @@ func (c *Controller) canSave(cfg *config.Config) error {
 	_ = c.Sys.Remove(try)
 	_ = c.Sys.Remove(try + ".tmp")
 	if err != nil {
-		return fmt.Errorf("the router can't save its settings, so the board was left as it is: %w", err)
+		return fmt.Errorf("the "+config.DeviceWord+" can't save its settings, so the board was left as it is: %w", err)
 	}
 	return nil
 }
@@ -479,6 +475,10 @@ func (c *Controller) PortHotplug(action, dev string) error {
 // PortAppeared puts the filter on a port the kernel has just announced (system.WatchLinks); the hotplug script's call
 // attaches it. What goes wrong here is tried again there, and shown then.
 func (c *Controller) PortAppeared(dev string) {
+	if k := c.Engine.keeper(); k != nil {
+		k.PortAppeared(dev)
+		return
+	}
 	if err := FilterNewPort(c.Sys, c.Paths.PortsFile, dev); err != nil && !errors.Is(err, system.ErrNoTc) {
 		c.Logf("%s: filter: %v", dev, err)
 	}

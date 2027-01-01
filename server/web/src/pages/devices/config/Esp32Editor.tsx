@@ -7,7 +7,7 @@
 import { ActionIcon, Anchor, Button, Collapse, Group, NumberInput, Paper, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconPlus, IconTrash } from "@tabler/icons-react";
 import { ETH_MODULES, MAX_ESP32_UPLINKS, MAX_ESP32_WIFI, type Esp32Port, type Esp32Settings, type PortAddress, type PortLookResult, type PortRole } from "@segap/shared";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, lazy, useState } from "react";
 import { Hint } from "../../../components/common";
 import { type EspContext, PORT_LABELS, networkOn, noEthernet, pinnedTo, readEsp32, roleOf, setEsp32, setPort, setUplinks, uplinkChoices, uplinkLabel } from "../../../lib/esp32";
 import { isMasked } from "../../../lib/phoneConfig";
@@ -15,6 +15,9 @@ import type { NetPort } from "../../../lib/telemetry";
 import { EspAction } from "../EspAction";
 import { LocationFields } from "./LocationFields";
 import { type EditorProps, SecretInput, SwitchRow } from "./shared";
+
+// MapLibre loads only when the picker opens.
+const LocationPicker = lazy(() => import("./LocationPicker"));
 
 /** What every part below gets: the settings with the defaults filled in, and `set` for one key of `esp32`. */
 interface Part extends EditorProps {
@@ -390,7 +393,7 @@ function LocationPart(p: Part) {
         </>
       )}
       <Text size="sm" fw={500}>Typed place</Text>
-      <LocationFields {...p} none="No typed place. For a device that stays where it is." />
+      <LocationFields {...p} picker={LocationPicker} none="No typed place. For a device that stays where it is." />
     </Section>
   );
 }
