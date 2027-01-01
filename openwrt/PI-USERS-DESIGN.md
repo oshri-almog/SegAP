@@ -736,21 +736,22 @@ fewer of them.
 ### 14.7 Before this can be released
 
 **Shown by GitHub's tests** for every push (`ci.sh`): the Go tests, the attacks on the folders (`folders.sh`), the package installed,
-upgraded and removed (`package.sh`, `installer.sh`), and the units under a real systemd (`systemd.sh`).
+upgraded and removed (`package.sh`, `installer.sh`, `upgrade.sh quick`), and the units under a real systemd (`systemd.sh`). The virtual
+machine runs there for a push whose last commit names its tests.
 
-**Not shown there.** The virtual machine had passed 10, 11, 12, 13, 15, 20, 30, 31, 41, 50, 51, 60, 61, 63, 70, 71, 73, 80 and 82 before the corrections of
-14.6, and none of these since. It has to show on the final state:
+**Shown in the virtual machine after the corrections of 14.6:** 10, 11, 12, 16, 30, 31, 60, 61, 64 and 73. 16 and 64 are
+new: a network with an exit node, and a helper that hangs while the firewall is gone (both access points off the air after one second).
+
+**Not shown since then:**
 
 | Test | For what |
 |---|---|
-| 15-rights | segapd can't read the journal and gets hostapd's and dnsmasq's messages from the helper |
-| 10, 11, 12 | Networks come up with the changed order, and networkd's actions still work |
-| 60-kills, 61 | An access point whose interface is switched off before hostapd ends comes back, and none is on the air without the tables. New: the helper stopped (`SIGSTOP`), then `nft flush ruleset`: both access points are off within seconds |
-| 70, 73 | From the public version, back and again; programs of segapduser's left over don't outlive it |
-| 50, 51 | ufw, Docker and iptables-legacy, which need the lock file |
+| 13, 20, 41, 50, 51, 63, 71, 80, 82 | They had passed with `User=segapduser` before. 50 and 51 first: ufw, Docker and iptables-legacy need the lock file |
 | 14, 32, 40, 42, 43, 62, 81 | No run with `User=segapduser` is noted |
+| `upgrade.sh` in full | The power cut at every step, about an hour |
 
-`upgrade.sh` in full (about an hour: the power cut at every step) has not run since 14.6 either.
+The run on GitHub found one more fault of the corrections: without the group `systemd-journal`, segapd took a journal that is only in memory for
+one on the card (when an old one was there as well), and no longer kept its log over a restart (`keptlog`, test 70).
 
 **On real boards:** everything with "unit tests" in 14.1; an upgrade from 0.9.4-1 with its settings, and back; the repaired driver of the
 RTL8812CU with an interface that goes down before hostapd ends; a HaLow board on the USB port; the board's own USB port through an upgrade

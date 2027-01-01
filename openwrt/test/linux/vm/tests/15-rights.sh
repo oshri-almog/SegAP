@@ -103,7 +103,7 @@ as_ sh -c 'mkdir -p /run/segap && printf "port=10053\nbind-dynamic\ninterface=lo
 yes_ "it starts one" answer '.error == null' '{"action":"unit","params":{"unit":"dns","do":"restart"}}'
 sleep 1; DNS=$(systemctl show -P InvocationID segap-dnsmasq@dns.service)
 yes_ "it stops a unit of SegAP's" answer '.error == null' '{"action":"unit","params":{"unit":"dns","do":"stop"}}'
-yes_ "it says what dnsmasq wrote" answer '.result | contains("dnsmasq")' "{\"action\":\"messages\",\"params\":{\"run\":\"$DNS\",\"lines\":20}}"
+yes_ "it says what dnsmasq wrote" answer '.result | contains("started, version")' "{\"action\":\"messages\",\"params\":{\"run\":\"$DNS\",\"lines\":20}}"
 yes_ "and nothing of another program" answer '.result | contains("systemctl") | not' "{\"action\":\"messages\",\"params\":{\"run\":\"$(systemctl show -P InvocationID segap-root.service)\",\"lines\":20}}"
 echo 'Port 2222' >> /etc/ssh/sshd_config
 yes_ "it says sshd's port from a closed file, and no more" answer '.result["/etc/ssh/sshd_config"] == "Port 2222\n"' '{"action":"closed"}'
