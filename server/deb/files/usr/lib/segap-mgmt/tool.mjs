@@ -111,6 +111,7 @@ function show(s) {
   else line("Second place", `${b.secondPlace}${b.last?.copied === true ? `, up to date since ${when(b.last.at)}` : b.last?.copied === false && b.last.ok ? `. THE LAST COPY FAILED: ${b.last.copyError}` : ""}`);
   if (s.freeMb !== null) line("Free space", `${s.freeMb} MB${s.freeMb < 500 ? ". THAT IS LITTLE: the database stops when the card is full" : ""}`);
   if (s.kept) line("Restore", "one isn't finished, or an import. What to do: sudo segap-mgmt restore");
+  if (s.left) line("Restore", "one was cut off while it loaded, and that part takes space. To delete it: sudo segap-mgmt restore");
   return out.join("\n");
 }
 

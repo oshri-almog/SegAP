@@ -15,7 +15,13 @@ is "  the rights for the restore are gone" "$(db "select count(*) from pg_constr
 yes_ "  a measurement can be stored and a new chunk made" db "set role segap; insert into phone_samples (time, device_id) select now() + interval '400 days', gen_random_uuid() where false"
 yes_ "a file by its path" sh -c "cp /var/backups/segap-mgmt/$F /root/x.dump && segap-mgmt restore /root/x.dump --yes"
 
+section "the connection that shows the messages breaks"
+segap-mgmt restore "$F" --yes 2>&1 | head -n 1 | sed 's/^/     /'
+is "the restore goes on to its end" "$(until_ 60 healthy; sites) $(databases) $(ls -d /var/lib/segap-mgmt/work 2>/dev/null)" "3 postgres segap "
+
 section "a restore that fails"
+truncate -s 2T /root/big.dump
+no_ "a backup with more data than the card has space" segap-mgmt restore /root/big.dump --yes; says "  it says so, before it copies it" "MB free, and this needs about"; rm /root/big.dump
 head -c 30000 /root/x.dump >/root/cut.dump
 api $J POST /sites '{"name":"stays"}' >/dev/null
 no_ "a damaged file" segap-mgmt restore /root/cut.dump --yes; sed 's/^/     /' /tmp/out
@@ -50,6 +56,10 @@ segap-mgmt restore "$F" --yes >/tmp/cut 2>&1 &
 until_ 120 grep -q "Loading" /tmp/cut; sleep 2
 pkill -9 -f 'sbin/segap-mgmt restore'; pkill -9 pg_restore; sleep 1
 is "cut off while it loads: the server doesn't notice" "$(sites)" 4
+DB=postgres db "create database segap_new" >/dev/null 2>&1 # it may have been too early for it
+has "  status names what is left of it" "$(segap-mgmt status)" "one was cut off while it loaded"
+segap-mgmt restore >/dev/null 2>&1
+is "  and it is deleted as it says" "$(databases)" "postgres segap"
 yes_ "  and the next one works" segap-mgmt restore "$F" --yes
 is "  " "$(sites) $(databases)" "3 postgres segap"
 

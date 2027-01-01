@@ -12,8 +12,10 @@ work_begin() {
 	umask 077
 	rm -rf /var/lib/segap-mgmt/work
 	mkdir $WORK
-	trap 'work_end' EXIT
+	# PostgreSQL may be down, on a full card: it comes back with the space.
+	trap '[ -z "${loading:-}" ] || cluster_on; work_end' EXIT
 	trap 'exit 130' INT TERM HUP
+	trap : PIPE # the connection that shows the messages is gone: it goes on without them
 }
 work_end() {
 	rm -rf /var/lib/segap-mgmt/work
@@ -28,6 +30,9 @@ room() {
 	free=$(df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }')
 	[ "$free" -ge "$1" ] || die "there are $free MB free, and this needs about $1 MB. Free some space first (sudo apt clean)"
 }
+
+# room_for <bytes of a dump>: for its database, which is several times as big, and a copy of it
+room_for() { room $((${1:-0} / 1048576 * 15 + 400)); }
 
 # later_changes: the dump's changes to the database (api/migrations) that this version doesn't have. The dump says them as
 # text: nothing of it is loaded.
@@ -56,6 +61,7 @@ load() {
 		die "the data needs TimescaleDB $1, and this board has $(sql postgres postgres "select default_version from pg_available_extensions where name = 'timescaledb'"). Both must have the same version: bring this one up to date with sudo apt update && sudo apt install timescaledb-2-postgresql-17, or the other side with docker compose pull db. Nothing was changed"
 	drop segap_new
 	drop segap_setup
+	loading=1
 	sql postgres postgres "create database segap_setup" || return 1
 	# Until it is renamed only the superuser gets in (pg_hba.conf).
 	sql postgres segap_setup "create extension timescaledb schema public version '$1'" "create extension postgis schema public" \
@@ -100,7 +106,7 @@ changeover() {
 	trap '' INT TERM HUP # from here on it ends one way or the other
 	systemctl stop segap-mgmt-backup.timer segap-mgmt-backup.service
 	server_off
-	swap segap segap_old segap_new segap
+	swap segap segap_old segap_new segap && loading=''
 }
 # try_server: starts it on what is now "segap"; it may have changes of its own to make to older data
 try_server() {
@@ -188,6 +194,8 @@ cmd_restore() {
 		exit 1
 	fi
 	work_begin
+	# Before it is copied: a new card's database says nothing about the size of this one.
+	room_for "$(as_user stat -c %s "$BACKUPS/${file#"$BACKUPS"/}" 2>/dev/null || stat -Lc %s "$file" 2>/dev/null)"
 	# One of the server's own folder is opened by the server's user, and by nobody with more rights.
 	case "$file" in
 	"$BACKUPS"/*) file=${file#"$BACKUPS"/} ;;
@@ -335,6 +343,7 @@ cmd_import() {
 		rm -f /var/lib/segap-mgmt/work/move.tar
 	else
 		[ -f "$file" ] || die "there is no file $file"
+		room_for "$(stat -Lc %s "$file")"
 		unpack "$file"
 	fi
 	if [ "$KIND" = rehearsal ]; then
@@ -353,7 +362,7 @@ cmd_import() {
 			sleep "${SEGAP_MGMT_PAUSE:-10}"
 		done
 	fi
-	room $(($(wc -c <$WORK/segap.dump) / 1048576 * 15 + 400))
+	room_for "$(wc -c <$WORK/segap.dump)"
 	users=$(sql $ACCOUNT segap "select count(*) from users" 2>/dev/null) || users=0
 	if [ "${users:-0}" != 0 ] && ! rehearsal; then
 		ask "The server on this board is in use ($users users). Its data is replaced and deleted. To keep a copy first: sudo segap-mgmt backup"

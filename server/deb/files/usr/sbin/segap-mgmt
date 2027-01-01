@@ -72,20 +72,24 @@ begin_change() {
 	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	WAS=$(systemctl is-active $TARGET)
 	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT"
+	# What a power cut left of one that was loading.
+	drop segap_new
+	drop segap_setup
 }
 
 # ------------------------------------------------------------------ on and off
 
 facts() {
 	on() { systemctl is-active "$1" 2>/dev/null | head -n 1; }
-	kept=false
+	kept=false left=false
 	database=$(on $PGUNIT)
 	[ "$database" != active ] || ! has_database segap_old 2>/dev/null || kept=true
 	[ ! -e $IMPORTING ] || kept=true
+	[ "$database" != active ] || ! has_database segap_new 2>/dev/null || ! (only_one) || left=true
 	tool facts "version=$(dpkg-query -W -f '${Version}' segap-mgmt 2>/dev/null)" "server=$(on segap-mgmt.service)" \
 		"database=$database" "tailscale=$(on segap-mgmt-tailscaled.service)" \
 		"enabled=$(systemctl is-enabled --quiet $TARGET && echo true || echo false)" \
-		"tailscaleInstalled=$(have tailscaled && echo true || echo false)" "rehearsal=$(rehearsal && echo true || echo false)" "kept=$kept"
+		"tailscaleInstalled=$(have tailscaled && echo true || echo false)" "rehearsal=$(rehearsal && echo true || echo false)" "kept=$kept" "left=$left"
 }
 cmd_status() {
 	runs_systemd
