@@ -28,6 +28,15 @@ export interface SetDevice {
    * already, or one with the name of its own, without what it can't do (exit node, shared subnet).
    */
   oneNetwork?: boolean;
+  /* ESP32 0.3 (cap net.carriers); what the merge does with them: CONFIG-SETS.md, not written yet. */
+  /** Its own radio's bands; absent: as the set says. */
+  bands?: ("2g" | "5g")[];
+  /** Its radios and ports, from its stored configuration (carriersIn). */
+  carriers?: string[];
+  /** Its own radio carries several networks. */
+  multinet?: boolean;
+  /** It shares subnets on Tailscale. */
+  routes?: boolean;
 }
 
 /** What the set's schedules decide now: networks on or off by their windows, the profile of an open profile window. */

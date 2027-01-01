@@ -8,11 +8,13 @@
  * A SegAP router (segapd on OpenWrt, P5) uses the same config.json plus router fields: `bands`, `width5`, per
  * network `uplink` and `uplinkStrict`, `location` and `tailscaleStorage`; it ignores the Android-only ones (iface,
  * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
+ * What an ESP32 device adds from 0.3 on (`on`, `radios`, `halow`, `esp32`): esp32Config.ts.
  *
  * Shared by the web UI (its editors) and the server (config sets: configsets/merge.ts checks a merged configuration
  * with the same rules). Moved here from web/src/lib/phoneConfig.ts.
  */
 import { SECRET_MASK } from "./api.js";
+import type { Esp32Config, LinkHalow, ProfileRadio } from "./esp32Config.js";
 import {
   addressingBlock,
   broadcastOf,
@@ -66,6 +68,10 @@ export interface PhoneGroup {
   uplink?: string;
   /** Router: with a pinned uplink down, no internet (true) instead of the router's main route (false). */
   uplinkStrict?: boolean;
+  /** ESP32 0.3: the radios and ports it is on (esp32Config.ts, carriersOf); absent: the device's own radio. */
+  on?: string[];
+  /** ESP32 0.3: a Wi-Fi name of its own; "" or absent: the profile's. */
+  ssid?: string;
   [key: string]: unknown;
 }
 
@@ -105,6 +111,8 @@ export interface HotspotSettings {
 export interface HotspotProfile extends HotspotSettings {
   id: string;
   name: string;
+  /** ESP32 0.3: the boards' Wi-Fi radios ("wifi:<linkId>") while this profile is in use; never at the top level. */
+  radios?: Record<string, ProfileRadio>;
   [key: string]: unknown;
 }
 
@@ -125,6 +133,10 @@ export interface UsbLink {
   remoteSubnets: string[];
   internetSource: boolean;
   otherAppsMayReach: boolean;
+  /** ESP32 0.3: the board's own page and API can be reached from the tailnet. */
+  shareBoard?: boolean;
+  /** ESP32 0.3: the board's HaLow settings; absent or null: the device leaves them alone. */
+  halow?: LinkHalow | null;
   [key: string]: unknown;
 }
 
@@ -139,6 +151,8 @@ export interface PhoneConfig extends HotspotSettings {
   location?: { lat: number; lon: number } | null;
   /** Router: the SD card or USB drive holding SegAP's storage ("" or absent: found under /mnt by itself). */
   tailscaleStorage?: string;
+  /** ESP32 devices (read it with readEsp32). */
+  esp32?: Esp32Config;
   [key: string]: unknown;
 }
 
@@ -230,6 +244,8 @@ export function readGroup(g: Record<string, unknown>): PhoneGroup {
   const router: Partial<PhoneGroup> = {};
   if (typeof g["uplink"] === "string") router.uplink = g["uplink"];
   if (typeof g["uplinkStrict"] === "boolean") router.uplinkStrict = g["uplinkStrict"];
+  if (Array.isArray(g["on"])) router.on = strings(g, "on");
+  if (typeof g["ssid"] === "string") router.ssid = g["ssid"];
   return {
     ...g,
     id: s(g, "id", ""),

@@ -166,7 +166,7 @@ function PositionCard({ node }: { node: NodeSummary }) {
               <Text key="p" size="sm" c="dimmed">unknown</Text>
             ),
           ],
-          p ? ["Source", { gps: "the unit's GPS", phone: "the phone it is on", fixed: "fixed position" }[p.source]] : null,
+          p ? ["Source", { gps: "the unit's GPS", phone: "the phone it is on", fixed: "fixed position", "host-fixed": "the typed place of the device it is on", shared: "what another unit or device says" }[p.source]] : null,
           p ? ["As of", <RelativeTime key="a" value={p.at} />] : null,
           ["Fixed position", node.fixedPosition ? formatLatLon(node.fixedPosition.lat, node.fixedPosition.lon) : "not set"],
         ]}

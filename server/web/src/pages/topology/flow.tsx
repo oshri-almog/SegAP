@@ -53,7 +53,7 @@ export function edgeColor(e: Topology["edges"][number], colorBy: ColorBy, scheme
 export function buildFlow(topo: Topology, opts: { colorBy: ColorBy; scheme: Scheme }): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const pos = treeLayout(
     topo.nodes.map((n) => ({ id: n.id, kind: n.kind })),
-    topo.edges.map((e) => ({ from: e.from, to: e.to })),
+    topo.edges.filter((e) => !e.extra).map((e) => ({ from: e.from, to: e.to })),
     { xGap: X_GAP, yGap: Y_GAP },
   );
   const parents = parentEdges(topo);

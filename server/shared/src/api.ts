@@ -3,7 +3,11 @@
  * them); responses are plain interfaces.
  */
 import { z } from "zod";
-import type { EngineState, Location, PingResult, Platform } from "./protocol.js";
+import {
+  UPLINK_FAULTS, type CoredumpResult, type EngineState, type Location, type PingResult, type Platform, type PortTelemetry, type SegmentTelemetry,
+  type UplinkTelemetry,
+} from "./protocol.js";
+import type { Esp32Board } from "./esp32Config.js";
 import type { TsFunnelMode, TsFunnelState, TsNodeKeys } from "./tailscale.js";
 import { CONFIRM_S_MAX, CONFIRM_S_MIN, GUARD_RULES, type GuardHit } from "./hlr/guard.js";
 import type { JobKind, JobState, JobSummary } from "./jobs.js";
@@ -191,10 +195,17 @@ export interface DeviceSummary {
   configSet: { id: string; name: string; choosesProfile: boolean } | null;
   /** It takes an automatic 2.4 GHz channel and "as the radio is set" as the width (the cap radio.auto24). */
   auto24: boolean;
+  /** An ESP32 device: what it can do; null on phones and routers. */
+  board: Esp32Board | null;
+  /** "Gets the logins of HaLow boards": an admin lets the server give it the login of every paired unit it can reach. */
+  boardLogins: boolean;
+  /** Admins only: the logins it asked for that wait for an answer (POST /login-requests/:id). */
+  loginRequests?: LoginRequest[];
   clientCount: number;
   rc32Count: number;
   battery: { pct: number | null; charging: boolean | null; tempC: number | null } | null;
-  location: { lat: number; lon: number; accM: number | null; at: string } | null;
+  /** `source` as in its telemetry ("fixed": a typed place, "gps", "board"); `from`: the board's serial. */
+  location: { lat: number; lon: number; accM: number | null; at: string; source?: string | null; from?: string | null } | null;
   configRev: string | null;
   enrolledAt: string;
   notes: string;
@@ -214,6 +225,103 @@ export const devicePatchSchema = z.object({
   tsAutoLogin: z.boolean().optional(),
 });
 export const deviceListQuerySchema = z.object({ siteId: z.string().uuid().optional(), platform: z.enum(["android", "openwrt"]).optional() });
+
+/* ---------------------------------------------------------------- logins of HaLow boards (services/boardLogins.ts) */
+
+/** A device asks for the login of a board on its USB, and the server doesn't give it by itself. Open for 10 minutes. */
+export interface LoginRequest {
+  id: string;
+  serial: string;
+  /** The unit as the server knows it; null: an unknown board (no login to give). */
+  unit: { id: string; name: string } | null;
+  at: string;
+}
+/** GET /login-requests (admins). */
+export interface LoginRequestList {
+  requests: (LoginRequest & { deviceId: string; deviceName: string })[];
+}
+/** POST /login-requests/:id (admins): give: this unit to this device, from now on; always: also sets boardLogins. */
+export const loginRequestAnswerSchema = z.object({ answer: z.enum(["give", "always", "no"]) });
+export type LoginRequestAnswer = z.infer<typeof loginRequestAnswerSchema>["answer"];
+/** PUT /devices/:id/board-logins (admins) → { device }. */
+export const boardLoginsSchema = z.object({ on: z.boolean() });
+
+/** How a device came to know a unit's login: an admin's click, as a marked device, approved before, or it made it (usb.pair). */
+export const LOGIN_HOW = ["click", "marked", "approved", "prepared"] as const;
+export type LoginHow = (typeof LOGIN_HOW)[number];
+/** GET /nodes/:id `loginHolders` (admins): who was given the unit's login; `renewedAt`: it has a new one since. */
+export interface LoginHolder {
+  deviceId: string;
+  deviceName: string;
+  /** The device was removed here. */
+  removed: boolean;
+  how: LoginHow;
+  since: string;
+  renewedAt: string | null;
+}
+/**
+ * GET /devices/:id/secrets (admins; before "Remove device") and `knows` in the answer of DELETE /devices/:id: what a
+ * removed device still knows. `canRenew`: the unit is paired, the server can set a new password (the rotation job).
+ */
+export interface DeviceSecrets {
+  units: { nodeId: string; name: string; since: string; how: LoginHow; canRenew: boolean }[];
+  /** Names of the networks and of the HaLow links whose passwords stand in its configuration. */
+  networks: string[];
+  halowLinks: string[];
+}
+
+/* ---------------------------------------------------------------- remote access to ESP32 devices (routes/remote.ts, admins) */
+
+/** POST /devices/:id/console → ConsoleResult. */
+export const consoleBodySchema = z.object({
+  line: z.string().trim().min(1).max(400),
+  timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+  /** Opens the second part of the device's list of allowed lines (restart, crash tests…). */
+  dangerous: z.boolean().optional(),
+});
+/** GET /devices/:id/crash: about the crash dump, null without one; `?dump=1`: the dump as a file. DELETE removes it. */
+export interface CrashInfo {
+  crash: Omit<CoredumpResult, "data"> | null;
+}
+/** POST /devices/:id/software/image (the .bin as the body): minutes the trial waits for this server at most, and the version typed. */
+export const softwareImageQuerySchema = z.object({ holdMin: z.coerce.number().int().min(0).max(60).optional() });
+export interface SoftwareImageResult {
+  /** As the image says it. */
+  version: string;
+  size: number;
+  sha256: string;
+}
+
+/* ---------------------------------------------------------------- actions on ESP32 devices (routes/esp32.ts) */
+
+/** POST /devices/:id/uplink: a name of its uplinks, "auto" ends it. */
+export const uplinkUseBodySchema = z.object({ name: z.string().min(1).max(32) });
+/** POST /devices/:id/uplink/fault (admins): a test, over after `seconds`. */
+export const uplinkFaultBodySchema = z.object({
+  name: z.string().min(1).max(32), fault: z.enum(UPLINK_FAULTS), seconds: z.number().int().min(1).max(3600),
+});
+/** POST /devices/:id/radio/survey → SurveyResult (/port/look → PortLookResult, /gps/look → GpsState). */
+export const radioSurveyBodySchema = z.object({ band: z.enum(["2g", "5g"]) });
+/** POST /devices/:id/usb/apply: "Try again"; without `serial` for every board. */
+export const usbApplyBodySchema = z.object({ serial: z.string().regex(/^[0-9A-Fa-f]{12}$/).optional() });
+
+/** A place on the SD card: no "..", no empty step. */
+const cardPath = z.string().max(200).refine((v) => !v.split("/").some((s, i, a) => s === ".." || (s === "" && i > 0 && i < a.length - 1)), "a path on the card");
+/** GET /devices/:id/storage → StorageList; /storage/file → the file; DELETE /storage/file. Files under track/: admins. */
+export const storageListQuerySchema = z.object({
+  dir: cardPath.default("/"), from: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(1).max(200).optional(),
+});
+export const storageFileQuerySchema = z.object({ path: cardPath.min(1) });
+/** POST /devices/:id/storage/format (admins); /storage/eject and /storage/mount take no body. */
+export const storageFormatBodySchema = z.object({ confirm: z.literal("format") });
+
+/** GET /devices/:id/track?from=&to=: where the device was (its reports' positions). */
+export interface DeviceTrackPoint {
+  t: string;
+  lat: number;
+  lon: number;
+  accM: number | null;
+}
 
 /* ---------------------------------------------------------------- per-network Tailscale nodes (routers) */
 
@@ -389,7 +497,8 @@ export interface NodeSummary {
   link: NodeLink | null;
   battery: { pct: number | null; voltage: number | null } | null;
   temperatureC: number | null;
-  position: { lat: number; lon: number; source: "gps" | "phone" | "fixed"; at: string } | null;
+  /** `from`: the device or unit it has the position of (phone, host-fixed, shared), by name. */
+  position: { lat: number; lon: number; source: PositionSource; at: string; from?: string | null } | null;
   fixedPosition: { lat: number; lon: number } | null;
   /** Interfaces, battery, GPS state and uptime from the unit's last clients list; null before HaLowRouter 1.8.1. */
   details: UnitDetails | null;
@@ -404,7 +513,19 @@ export interface NodeSummary {
   relay?: { nodeId: string; name: string } | null;
   /** The job (network change, template, rollout…) the unit is in now, if any: no other change goes to it meanwhile. */
   job?: { id: string; kind: JobKind; state: JobState } | null;
+  /**
+   * The ESP32 device it is plugged into sets these parts of its configuration (rc32[].owns: "usb", "wifi", "halow"…):
+   * locked here, "set by <device>: change the network there".
+   */
+  owns?: { deviceId: string; deviceName: string; parts: string[] } | null;
 }
+
+/**
+ * Where a unit's position is from: its own receiver, the device it is on (`phone`; `host-fixed` when that one's place
+ * is a typed one), typed here, or `shared`: what another unit's or device's clients list says of it.
+ */
+export const POSITION_SOURCES = ["gps", "phone", "fixed", "host-fixed", "shared"] as const;
+export type PositionSource = (typeof POSITION_SOURCES)[number];
 
 /* ---------------------------------------------------------------- signed management (HaLowRouter 1.9) */
 
@@ -739,7 +860,11 @@ export interface TopologyNode {
     hasPosition: boolean;
   } | null;
   /** Phones and routers (kind "phone": an enrolled SegAP device) only. */
-  phone: { batteryPct: number | null; charging: boolean | null; appVersion: string | null; model: string | null; platform: Platform } | null;
+  phone: {
+    batteryPct: number | null; charging: boolean | null; appVersion: string | null; model: string | null; platform: Platform;
+    /** ESP32 devices: its uplinks, its networks on each radio and port, and its network ports, as it reported them. */
+    uplinks?: UplinkTelemetry[]; segments?: SegmentTelemetry[]; ports?: PortTelemetry[];
+  } | null;
   /** Devices only: how it is connected to the unit or phone it is on. */
   device: {
     /** halow, wifi, eth, usb (a phone's hotspot clients: wifi). */
@@ -767,6 +892,10 @@ export interface TopologyEdge {
   loss: number | null;
   /** When the link values were reported; null when there are none. */
   at: string | null;
+  /** A second way to a node that has its place already (a board on USB that is also in a HaLow network): dashed, no layout. */
+  extra?: boolean;
+  /** usb: the board gives internet to the device (wan) or gets it from there (lan). */
+  role?: "wan" | "lan" | null;
 }
 export interface Topology {
   nodes: TopologyNode[];
@@ -812,6 +941,8 @@ export const settingsSchema = z.object({
     watchIntervalS: z.number().int().min(2).max(60),
     location: z.boolean(),
   }),
+  /** giveLogins (default true): devices get the login of a HaLow board on their USB (boardLogins, login requests). */
+  boards: z.object({ giveLogins: z.boolean() }).optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

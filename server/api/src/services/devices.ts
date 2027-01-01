@@ -1,5 +1,5 @@
 /* Devices (SegAP phones and routers): rows and their API summary. */
-import { CAP_AUTO24, isFleetId, readSetDoc, scheduleEffect } from "@segap/shared";
+import { CAP_AUTO24, esp32BoardOf, isFleetId, readSetDoc, scheduleEffect } from "@segap/shared";
 import type { DeviceSummary, EngineState, Platform, RouterTelemetry, TsNodeTelemetry, UplinkTelemetry } from "@segap/shared";
 import { iso, many, one, type Queryable } from "../db.js";
 
@@ -132,6 +132,8 @@ export function toDeviceSummary(r: DeviceRow, extras?: DeviceExtras): DeviceSumm
     activeProfileId: extras?.activeProfileId ?? null,
     configSet: extras?.configSet ?? null,
     auto24: (r.caps ?? []).includes(CAP_AUTO24),
+    board: esp32BoardOf(r.caps ?? [], tel?.router?.radios?.find((x) => x.chip)?.chip ?? null),
+    boardLogins: false, // devices.board_logins: migration 022
     clientCount: tel?.phone?.clients?.length ?? 0,
     rc32Count: tel?.rc32?.length ?? 0,
     battery: bat ? { pct: bat.pct ?? null, charging: bat.charging ?? null, tempC: bat.tempC ?? null } : null,

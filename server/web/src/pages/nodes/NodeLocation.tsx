@@ -4,7 +4,7 @@
  */
 import { Anchor, Badge, Box, Button, Grid, Group, NumberInput, Paper, Slider, Stack, Text, Tooltip } from "@mantine/core";
 import { IconClick, IconFocus2, IconMapPin } from "@tabler/icons-react";
-import type { NodeSummary } from "@segap/shared";
+import type { NodeSummary, PositionSource } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, seg } from "../../api/client";
@@ -48,7 +48,10 @@ const LAYERS: LayerGroup[] = [
   },
 ];
 
-const SOURCE_TEXT = { gps: "the unit's GPS", phone: "the phone it is on", fixed: "its fixed position" } as const;
+const SOURCE_TEXT: Record<PositionSource, string> = {
+  gps: "the unit's GPS", phone: "the phone it is on", fixed: "its fixed position", "host-fixed": "the typed place of the device it is on",
+  shared: "what another unit or device says",
+};
 
 export default function NodeLocation({ node }: { node: NodeSummary }) {
   const { isOperator } = useRole();

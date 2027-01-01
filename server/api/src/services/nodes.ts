@@ -1,7 +1,7 @@
 /* Nodes (HaLowRouter units): identity, rows and their API summary. */
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import type { JobKind, JobState, NodeLink, NodeSummary } from "@segap/shared";
+import type { JobKind, JobState, NodeLink, NodeSummary, PositionSource } from "@segap/shared";
 import { iso, many, one, tx, type Db, type Queryable } from "../db.js";
 import { readUnitDetails } from "../halow.js";
 import { manageOf, mgmtSummary } from "./manage.js";
@@ -51,7 +51,7 @@ export interface NodeRow {
   temp_c: number | null;
   lat: number | null;
   lon: number | null;
-  position_source: "gps" | "phone" | "fixed" | null;
+  position_source: PositionSource | null;
   position_at: Date | null;
   fixed_lat: number | null;
   fixed_lon: number | null;

@@ -105,6 +105,8 @@ export const phoneClientSchema = z.object({
   uploadRate: z.number().nullish(),
   downloadRate: z.number().nullish(),
   connectedSince: z.number().nullish(),
+  /** ESP32 devices: the radio or port it is on (a carrier of esp32Config.ts: radio0, eth…). */
+  on: z.string().max(32).nullish(),
 });
 export type PhoneClient = z.infer<typeof phoneClientSchema>;
 
@@ -126,8 +128,16 @@ export const locationSchema = z.object({
   accM: z.number().nonnegative().nullish(),
   altM: z.number().nullish(),
   time: epochMs.nullish(),
-  /** "fixed": a router's configured position (its config's `location`); absent on phones (a fix of the phone). */
+  /**
+   * "fixed": a router's configured position (its config's `location`); "gps": its own receiver; "board": the receiver
+   * of a HaLow board on its USB (`from`: the board's serial). Absent on phones (a fix of the phone).
+   */
   source: z.string().max(16).nullish(),
+  from: z.string().max(32).nullish(),
+  speedKmh: z.number().nullish(),
+  courseDeg: z.number().nullish(),
+  hdop: z.number().nullish(),
+  sats: z.number().int().nullish(),
 });
 export type Location = z.infer<typeof locationSchema>;
 
@@ -149,6 +159,9 @@ export type PhoneTelemetry = z.infer<typeof phoneTelemetrySchema>;
 /** Raw board JSON: parsed server-side (see api/src/halow.ts). */
 const rawJson = z.record(z.string(), z.unknown());
 
+export const RC32_LOGIN_STATES = ["ok", "unknown", "refused", "asked", "locked"] as const;
+export type Rc32LoginState = (typeof RC32_LOGIN_STATES)[number];
+
 export const rc32TelemetrySchema = z.object({
   linkId: z.string(),
   serial: z.string().nullish(),
@@ -164,6 +177,19 @@ export const rc32TelemetrySchema = z.object({
   status: rawJson.nullish(),
   clientsAt: epochMs.nullish(),
   clients: rawJson.nullish(),
+  /* ESP32 devices 0.3: */
+  /** The place it is plugged in: "main", "hub 2"… */
+  where: z.string().max(16).nullish(),
+  /** The parts of its configuration the device sets ("usb", "wifi", "halow"…): nobody else changes them. */
+  owns: z.array(z.string().max(32)).max(8).nullish(),
+  /** The device's login to it; "asked": it asked this server, "locked": the board refuses logins for a while. */
+  login: z.enum(RC32_LOGIN_STATES).nullish(),
+  /** What the configuration wants of it is not on it yet. */
+  pending: z.boolean().nullish(),
+  /** Why the board refused its settings or went back from them (not sent again until `usb.apply`). */
+  failed: z.string().max(200).nullish(),
+  /** It still has the factory's admin password. */
+  factoryLogin: z.boolean().nullish(),
 });
 export type Rc32Telemetry = z.infer<typeof rc32TelemetrySchema>;
 
@@ -178,20 +204,93 @@ export const routerRadioSchema = z.object({
   /** The radio also carries a Wi-Fi uplink (repeater): its channel follows that network's. */
   sharedWithUplink: z.boolean().nullish(),
   up: z.boolean().nullish(),
+  /* ESP32 devices 0.3 (`name` = the carrier: radio0, wifi:<linkId>): */
+  id: z.string().max(32).nullish(),
+  /** "ESP32-C6", and its firmware. */
+  chip: z.string().max(24).nullish(),
+  fw: z.string().max(24).nullish(),
+  /** What the radio can do. */
+  bands: z.array(z.enum(["2g", "5g"])).max(2).nullish(),
+  /** How many networks it can carry. */
+  nets: z.number().int().nullish(),
 });
+export type RouterRadioTelemetry = z.infer<typeof routerRadioSchema>;
+
+/** One network on one radio or port of an ESP32 device (a subnet of its own). */
+export const segmentSchema = z.object({
+  /** The network's id. */
+  group: z.string().max(64),
+  /** The carrier. */
+  on: z.string().max(32),
+  cidr: z.string().max(64),
+  gateway: z.string().max(64).nullish(),
+  ssid: z.string().max(64).nullish(),
+  channel: z.number().int().nullish(),
+  up: z.boolean().nullish(),
+  /** It has the network's own addresses (the others get a /26 the device picks). */
+  first: z.boolean().nullish(),
+  clients: z.number().int().nullish(),
+  problem: z.string().max(200).nullish(),
+});
+export type SegmentTelemetry = z.infer<typeof segmentSchema>;
+
+/** A network port of an ESP32 device: eth, usbeth, usbport. */
+export const portSchema = z.object({
+  name: z.string().max(32),
+  model: z.string().max(80).nullish(),
+  present: z.boolean(),
+  up: z.boolean().nullish(),
+  role: z.enum(["off", "wan", "lan"]).nullish(),
+  /** usbport: what the main USB-C port is now (console, boards, network). */
+  use: z.string().max(16).nullish(),
+  mbit: z.number().nullish(),
+  mac: z.string().max(32).nullish(),
+  error: z.string().max(200).nullish(),
+});
+export type PortTelemetry = z.infer<typeof portSchema>;
+
+/** The GPS receiver on an ESP32 device's own pins; also the answer of `gps.look`. */
+export const gpsStateSchema = z.object({
+  /** none, searching, fix… */
+  state: z.string().max(16),
+  sats: z.number().int().nullish(),
+  hdop: z.number().nullish(),
+  fixAgeS: z.number().nullish(),
+  error: z.string().max(200).nullish(),
+});
+export type GpsState = z.infer<typeof gpsStateSchema>;
+
 export const routerTelemetrySchema = z.object({
   uptimeS: z.number().nonnegative().nullish(),
   memAvailMB: z.number().nonnegative().nullish(),
   flashFreeKB: z.number().nonnegative().nullish(),
   /** SegAP's storage (an SD card or USB drive) when there is one. */
-  storage: z.object({ path: z.string().max(200), freeMB: z.number().nonnegative().nullish() }).nullish(),
+  storage: z.object({
+    path: z.string().max(200),
+    freeMB: z.number().nonnegative().nullish(),
+    totalMB: z.number().nullish(),
+    /** ESP32 devices: the card's state (READY, NONE, ERROR…) and why. */
+    state: z.string().max(16).nullish(),
+    error: z.string().max(200).nullish(),
+  }).nullish(),
   radios: z.array(routerRadioSchema).max(8).default([]),
   /** The warnings of the router's own status page, e.g. a network whose devices it can't keep apart. */
   warnings: z.array(z.string().max(1000)).max(32).nullish(),
+  /* ESP32 devices 0.3: */
+  segments: z.array(segmentSchema).max(32).nullish(),
+  ports: z.array(portSchema).max(4).nullish(),
+  gps: gpsStateSchema.nullish(),
+  /** 1, 2: it runs without its optional parts after repeated crashes; 0 or absent: normally. */
+  safeMode: z.number().int().nullish(),
+  /** The last crash in one line, while its dump is there. */
+  crash: z.string().max(200).nullish(),
 });
 export type RouterTelemetry = z.infer<typeof routerTelemetrySchema>;
 
-/** One of the router's uplinks (a netifd interface: wan, wwan, tethering, modem_*…). */
+/**
+ * One of the router's uplinks (a netifd interface: wan, wwan, tethering, modem_*…; on an ESP32 device wifi, eth,
+ * usbeth, usbport, and a HaLow board as `usb.<linkId>` with `link`, which its configuration calls `usb:<linkId>`).
+ */
 export const uplinkTelemetrySchema = z.object({
   name: z.string().max(32),
   device: z.string().max(32).nullish(),
@@ -202,6 +301,18 @@ export const uplinkTelemetrySchema = z.object({
   internet: z.boolean().nullish(),
   /** Its own address, when known. */
   ip: z.string().max(64).nullish(),
+  /* ESP32 devices 0.3: */
+  /** The USB link's id, for an uplink that is a HaLow board. */
+  link: z.string().max(16).nullish(),
+  label: z.string().max(80).nullish(),
+  /** ACTIVE, READY, CHECKING, DOWN…: as the device's page says it. */
+  state: z.string().max(16).nullish(),
+  /** The internet goes through it now. */
+  current: z.boolean().nullish(),
+  /** Chosen with "Use now" (uplink.use). */
+  pinned: z.boolean().nullish(),
+  rttMs: z.number().nullish(),
+  sinceS: z.number().nullish(),
 });
 export type UplinkTelemetry = z.infer<typeof uplinkTelemetrySchema>;
 
@@ -225,6 +336,8 @@ export const tsNodeTelemetrySchema = z.object({
     active: z.boolean().nullish(),
   }).nullish(),
   subnet: z.object({ cidr: z.string().max(64).nullish(), approved: z.boolean().nullish() }).nullish(),
+  /** ESP32 devices 0.3 (cap ts.routes): every subnet it offers, the boards' ones too. */
+  routes: z.array(z.object({ cidr: z.string().max(64), approved: z.boolean().nullish() })).max(16).nullish(),
   version: z.string().max(40).nullish(),
   memMB: z.number().nonnegative().nullish(),
   /** Why the node is not running, when segapd knows (e.g. "not enough memory for another Tailscale node"). */
@@ -313,7 +426,13 @@ export interface Welcome {
   name: string;
   time: number;
   telemetry: { intervalS: number; watchIntervalS: number; location: boolean };
+  /** This server and what it can do for the device (absent: a server from before ESP32 0.3). */
+  server?: { version: string; features: ServerFeature[] };
 }
+
+/** login.ask: answers `rc32.login.wanted`; segments: counts reported segments to their network; esp32.v03: knows the 0.3 configuration. */
+export const SERVER_FEATURES = ["login.ask", "segments", "esp32.v03"] as const;
+export type ServerFeature = (typeof SERVER_FEATURES)[number];
 
 /**
  * Requests. `ts.authkey` `{ group, key }`: log that network's Tailscale node in with a one-off auth key (never
@@ -325,7 +444,17 @@ export type AgentOp =
   | "status.get" | "watch.set" | "logs.get" | "diag.ping" | "node.http" | "rc32.login.set"
   | "ts.authkey" | "ts.logout" | "usb.pair"
   | "segapd.upgrade" | "segapd.upgrade.status" | "segapd.releases"
-  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop";
+  | "node.confirm.arm" | "node.confirm.cancel" | "node.blob.put" | "node.blob.drop"
+  | Esp32Op;
+
+/** The requests only ESP32 devices answer (ESP32_OP_INFO: who may ask, and the cap each needs). */
+export const ESP32_OPS = [
+  "diag.console", "diag.coredump", "segapd.install", "segapd.confirm", "segapd.back",
+  "uplink.use", "uplink.fault", "port.look", "radio.survey", "gps.look",
+  "storage.list", "storage.read", "storage.delete", "storage.eject", "storage.mount", "storage.format",
+  "usb.apply", "rc32.login.none",
+] as const;
+export type Esp32Op = (typeof ESP32_OPS)[number];
 
 /**
  * The capability (hello `caps`) of an agent that relays HaLowRouter signed management: `node.http` takes
@@ -362,8 +491,58 @@ export const CAP_NODE_BLOB = "node.blob";
 
 /** The 2.4 GHz channel may be 0 (automatic) and its width left as the radio is set (`keepWidth24`). */
 export const CAP_AUTO24 = "radio.auto24";
-/** A SegAP board with an ESP32 (platform openwrt): one Wi-Fi network, no exit node, no subnet shared on Tailscale. */
+/**
+ * A SegAP board with an ESP32 (platform openwrt): no exit node; without CAP_CARRIERS one Wi-Fi network, without
+ * CAP_TS_ROUTES no subnet shared on Tailscale.
+ */
 export const CAP_ESP32 = "esp32";
+
+/* ESP32 devices, from 0.2.1. The first two are announced only while "Remote access for tests" is on there. */
+export const CAP_CONSOLE = "diag.console";
+/** `segapd.install`: an image from the server (`node.blob.put` first). */
+export const CAP_INSTALL = "segapd.install";
+/** The crash dump (its `data` needs the switch). */
+export const CAP_COREDUMP = "diag.coredump";
+/** `segapd.confirm`, `segapd.back`. */
+export const CAP_TRIAL = "segapd.trial";
+/* ESP32 devices, from 0.3.0. */
+/** Networks on several radios and ports (`groups[].on`), several uplinks, HaLow settings of boards, fixed addresses, ports. */
+export const CAP_CARRIERS = "net.carriers";
+export const CAP_UPLINK_USE = "uplink.use";
+/** Its own radio has 5 GHz (an ESP32-C5). */
+export const CAP_RADIO_5G = "radio.5g";
+/** Several networks on its own radio (0.3.1). */
+export const CAP_MULTINET = "radio.multinet";
+/** `shareSubnet` through the device's own Tailscale machine. */
+export const CAP_TS_ROUTES = "ts.routes";
+/** It asks for the login of a HaLow board (`rc32.login.wanted`) and takes `rc32.login.none`. */
+export const CAP_LOGIN_ASK = "rc32.login.ask";
+export const CAP_USB_APPLY = "usb.apply";
+export const CAP_GPS = "gps";
+export const CAP_STORAGE = "storage";
+
+/** Each ESP32 request: who may cause it ("server": only the server by itself) and the cap it needs. */
+export const ESP32_OP_INFO: Record<Esp32Op, { role: "operator" | "admin" | "server"; cap: string }> = {
+  "diag.console": { role: "admin", cap: CAP_CONSOLE },
+  "diag.coredump": { role: "admin", cap: CAP_COREDUMP },
+  "segapd.install": { role: "admin", cap: CAP_INSTALL },
+  "segapd.confirm": { role: "admin", cap: CAP_TRIAL },
+  "segapd.back": { role: "admin", cap: CAP_TRIAL },
+  "uplink.use": { role: "operator", cap: CAP_UPLINK_USE },
+  "uplink.fault": { role: "admin", cap: CAP_UPLINK_USE },
+  "port.look": { role: "operator", cap: CAP_CARRIERS },
+  "radio.survey": { role: "operator", cap: CAP_CARRIERS },
+  "gps.look": { role: "operator", cap: CAP_GPS },
+  "storage.list": { role: "operator", cap: CAP_STORAGE },
+  // files under track/: admins only
+  "storage.read": { role: "operator", cap: CAP_STORAGE },
+  "storage.delete": { role: "admin", cap: CAP_STORAGE },
+  "storage.eject": { role: "admin", cap: CAP_STORAGE },
+  "storage.mount": { role: "admin", cap: CAP_STORAGE },
+  "storage.format": { role: "admin", cap: CAP_STORAGE },
+  "usb.apply": { role: "operator", cap: CAP_USB_APPLY },
+  "rc32.login.none": { role: "server", cap: CAP_LOGIN_ASK },
+};
 
 /** The capabilities (hello `caps`) a router (segapd) sends besides the phone's ones it supports. */
 export const ROUTER_CAPS = ["openwrt", "tailscale-nodes", "usb-boards", "uplinks"] as const;
@@ -571,3 +750,93 @@ export type ConfirmDelivered = z.infer<typeof confirmDeliveredSchema>;
 
 /** A refusal by the via unit of a tunnelled `node.http` (error `unavailable`, `details.tunnel`): its HLRT1 ERR code, or `via`. */
 export const TUNNEL_ERRORS = ["token", "dest", "busy", "memory", "connect", "via"] as const;
+
+/* ---------------------------------------------------------------- ESP32 devices: requests and events (0.2.1, 0.3) */
+
+/** The most bytes (decoded) one `diag.coredump` or `storage.read` answers with. */
+export const ESP32_READ_BYTES = 196_608;
+/** The longest console output (bytes). */
+export const CONSOLE_OUTPUT_BYTES = 65_536;
+
+/** `diag.console`: the device has a list of the lines it allows; `dangerous` opens its second part. */
+export interface ConsoleArgs { line: string; timeoutMs?: number; dangerous?: boolean }
+export const consoleResultSchema = z.object({ output: z.string().default(""), truncated: z.boolean().default(false) });
+export type ConsoleResult = z.infer<typeof consoleResultSchema>;
+
+/** `diag.coredump`: about the dump, with `length` also a piece of it; `erase`: remove it (answers {}). */
+export type CoredumpArgs = { offset?: number; length?: number } | { erase: true };
+export const coredumpResultSchema = z.object({
+  /** 0: no crash dump. */
+  size: z.number().int().nonnegative(),
+  version: z.string().max(40).nullish(),
+  /** The image it belongs to (SHA-256 of its .elf). */
+  elfSha: z.string().max(64).nullish(),
+  task: z.string().max(40).nullish(),
+  pc: z.union([z.string().max(20), z.number()]).nullish(),
+  reason: z.string().max(200).nullish(),
+  /** base64. */
+  data: z.string().nullish(),
+});
+export type CoredumpResult = z.infer<typeof coredumpResultSchema>;
+
+/** `segapd.install`: the blob becomes the firmware, on trial; `holdMin`: how long the trial may wait for this server. */
+export interface InstallArgs { blobId: string; size: number; sha256: string; version: string; holdMin?: number }
+export const installResultSchema = z.object({ version: z.string().max(40) });
+
+/** `uplink.use`: a name as the configuration has it; "auto" ends it. */
+export interface UplinkUseArgs { name: string }
+/** `uplink.fault` (tests): what the device pretends about an uplink, for that long. */
+export const UPLINK_FAULTS = ["none", "link", "gateway", "internet"] as const;
+export type UplinkFault = (typeof UPLINK_FAULTS)[number];
+export interface UplinkFaultArgs { name: string; fault: UplinkFault; seconds: number }
+
+/** `port.look`: it looked for the Ethernet module again. */
+export const portLookResultSchema = z.object({
+  state: z.string().max(16).nullish(), model: z.string().max(80).nullish(), error: z.string().max(200).nullish(),
+});
+export type PortLookResult = z.infer<typeof portLookResultSchema>;
+
+/** `radio.survey` `{ band }`: how busy the channels are; `best`: the one the device would choose. */
+export const surveyResultSchema = z.object({
+  channels: z.array(z.object({
+    channel: z.number().int(), networks: z.number().int(), strongest: z.number().nullish(), best: z.boolean().nullish(),
+  })).max(64),
+});
+export type SurveyResult = z.infer<typeof surveyResultSchema>;
+
+export interface StorageListArgs { dir: string; from?: number; max?: number }
+export const storageListResultSchema = z.object({
+  files: z.array(z.object({
+    name: z.string().max(255),
+    size: z.number().nonnegative(),
+    /** Seconds since 1970; null while the device had no time. */
+    time: z.number().nullish(),
+  })).max(1000),
+  more: z.boolean().default(false),
+});
+export type StorageList = z.infer<typeof storageListResultSchema>;
+export interface StorageReadArgs { path: string; offset: number; length: number }
+/** `size`: of the whole file; `data`: base64. */
+export const storageReadResultSchema = z.object({ size: z.number().nonnegative(), data: z.string() });
+
+/** `usb.apply`: send a board (all without `serial`) the settings again that it refused. */
+export interface UsbApplyArgs { serial?: string }
+
+/**
+ * `rc32.login.none`: why the device gets no login for the board. `click`: an admin has been asked (the login may still
+ * come, as `rc32.login.set`).
+ */
+export const LOGIN_NONE_CODES = ["unknown", "no-login", "off", "click", "limit"] as const;
+export type LoginNoneCode = (typeof LOGIN_NONE_CODES)[number];
+export interface LoginNoneArgs { serial: string; code: LoginNoneCode; message: string }
+
+/** evt `rc32.login.wanted`: a board is plugged in and the device has no login that it takes. */
+export const EVT_LOGIN_WANTED = "rc32.login.wanted";
+export const loginWantedSchema = z.object({
+  serial: z.string().max(32),
+  linkId: z.string().max(64).nullish(),
+  /** The board's factory MAC, when the device knows it. */
+  fm: z.string().max(17).nullish(),
+  tried: z.enum(["none", "stored", "default"]).catch("none"),
+});
+export type LoginWanted = z.infer<typeof loginWantedSchema>;
