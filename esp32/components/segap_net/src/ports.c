@@ -364,7 +364,7 @@ size_t net_ports_clients(segap_client_t *out, size_t max) {
 static int lan_seg(int i) { return plan ? segap_plan_seg_by_name(plan, port_info[i].name) : -1; }
 static bool is_uplink(int i) {
     // Ethernet stands in the standard order: no port of a device that has none and no module named
-    if (i == ETH && plan && !port[i].change && (!plan->eth.module[0] || !strcmp(plan->eth.module, "none"))) return false;
+    if (i == ETH && plan && !port[i].present && !port[i].trouble[0] && (!plan->eth.module[0] || !strcmp(plan->eth.module, "none"))) return false;
     for (int k = 0; plan && k < plan->n_uplink; k++) if (!strcmp(plan->uplink[k].name, port_info[i].name)) return true;
     return false;
 }

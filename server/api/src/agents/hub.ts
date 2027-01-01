@@ -18,7 +18,7 @@ export const HOTSPOT_TIMEOUT_MS = 200_000;
 const REPEATABLE: ReadonlySet<AgentOp> = new Set<AgentOp>(["hotspot.start", "hotspot.stop"]);
 
 /** The connection closed before the answer, and the device may come back. */
-class ConnectionLost extends HttpError {}
+export class ConnectionLost extends HttpError {}
 
 export interface AgentSocket {
   send(data: string): void;
@@ -191,6 +191,12 @@ export class AgentHub {
       if (!again) throw e;
       return (await again.request(op, args, Math.max(until - Date.now(), 15_000))) as T;
     }
+  }
+
+  /** Waits up to [ms] for [deviceId] to be connected (again). */
+  async back(deviceId: string, ms: number): Promise<boolean> {
+    for (const until = Date.now() + ms; Date.now() < until && !this.closed; await new Promise((r) => setTimeout(r, 250))) if (this.conns.has(deviceId)) return true;
+    return this.conns.has(deviceId);
   }
 
   /** The connection that replaces [old], or undefined when none came by [until]. */

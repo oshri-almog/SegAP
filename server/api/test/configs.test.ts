@@ -5,11 +5,11 @@
  * and geo checks of the same review.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GUARD_RULES, SECRET_MASK, type NodeSummary } from "@segap/shared";
+import { GUARD_RULES, SECRET_MASK, type AgentOp, type NodeSummary } from "@segap/shared";
 import { SimAgent } from "../../tools/agent-sim/src/sim.js";
 import { createSession } from "../src/auth.js";
 import { canonicalJson, deviceRevisionId, nodeRevision, sha256hex } from "../src/crypto.js";
-import type { AgentHub } from "../src/agents/hub.js";
+import { ConnectionLost, type AgentHub } from "../src/agents/hub.js";
 import { HttpError } from "../src/http.js";
 import { nodeAuth, pendingNodeAuth, pushDeviceConfig, secureStoredConfigs, storeRevision, syncDeviceConfig } from "../src/services/configs.js";
 import { RemotePoller } from "../src/services/poller.js";
@@ -372,6 +372,37 @@ describe("pushDeviceConfig and syncDeviceConfig against a phone that answers on 
       .catch((e: unknown) => e);
     expect((err as HttpError).status).toBe(409);
     expect(p2.phone.calls.filter((c) => c.op === "config.put")).toHaveLength(2);
+  });
+
+  it("a change that cuts the connection is found on the device when it is back", async () => {
+    const lost = new ConnectionLost(423, "offline", "the phone disconnected");
+    /** The connection breaks after (saved) or before the device took the change; back: whether it returns. */
+    const broken = (saved: boolean, back = true, meanwhile?: string) => {
+      const p = fakePhone("rev-a", variant("A"));
+      const real = p.hub.request.bind(p.hub);
+      let first = true;
+      Object.assign(p.hub, {
+        back: async () => back,
+        request: async (i: string, op: AgentOp, args: Record<string, unknown>) => {
+          if (op !== "config.put" || !first) return real(i, op, args);
+          first = false;
+          if (saved) await real(i, op, args);
+          if (meanwhile) Object.assign(p.phone, { rev: "rev-m", config: variant(meanwhile) });
+          throw lost;
+        },
+      });
+      return p;
+    };
+    const push = async (p: ReturnType<typeof fakePhone>) => {
+      const id = await device(["rev-a", variant("A")]);
+      const r = await pushDeviceConfig(t.ctx.db, t.ctx.ring, p.hub, id, variant("B"), "rev-a", await opId(), "cut").catch((e: unknown) => e);
+      return { r, rev: await latestRev(id), ssid: p.phone.config["ssid"] };
+    };
+    const a = broken(true), b = broken(false);
+    expect(await push(a)).toMatchObject({ r: { applied: true }, rev: "rev-1", ssid: "B" });
+    expect(await push(b)).toMatchObject({ r: { applied: true }, ssid: "B" });
+    expect((await push(broken(true, false))).r).toBe(lost);
+    expect(await push(broken(false, true, "M"))).toMatchObject({ r: lost, rev: "rev-a", ssid: "M" });
   });
 
   it("the sync after a hello keeps a revision stored while it waited for the phone's answer", async () => {

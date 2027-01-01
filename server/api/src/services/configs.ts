@@ -15,7 +15,7 @@ import {
 import { exec, iso, many, one, type Queryable } from "../db.js";
 import { audit } from "../audit.js";
 import { parseStatus } from "../halow.js";
-import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
+import { ConnectionLost, HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { badRequest, HttpError, notFound } from "../http.js";
 import { bootNow } from "./boot.js";
 import { loginGiven, loginRenewed, loginUsed } from "./loginHolders.js";
@@ -24,6 +24,9 @@ import { encryptSecretFields, mgmtKey, readMgmt, relay, routeOf, routeSigns, sig
 import { getNodeRow, nodeRoute, ownedProblem, ownerOf, type NodeRow } from "./nodes.js";
 
 type Json = Record<string, unknown>;
+
+/** How long a device may take to come back when a change cut its connection: Tailscale over another uplink, 10 to 20 s. */
+const BACK_MS = 60_000;
 
 type Log = { warn(o: unknown, msg?: string): void; info?(o: unknown, msg?: string): void };
 
@@ -301,13 +304,24 @@ export async function pushDeviceConfig(db: Queryable, ring: KeyRing, hub: AgentH
     throw badRequest((e as Error).message);
   }
   const put = (b: string) => hub.request(deviceId, "config.put", { config: clear, baseRev: b }, HOTSPOT_TIMEOUT_MS);
+  // A change of the uplinks or of what is shared on the tailnet can cut the connection before the answer is there. It isn't
+  // lost by that: a device that runs it comes back with it.
+  const afterLoss = async (e: unknown): Promise<unknown> => {
+    if (!(e instanceof ConnectionLost) || !(await hub.back(deviceId, BACK_MS))) throw e;
+    const now = configGetResultSchema.safeParse(await hub.request(deviceId, "config.get", {}).catch(() => null));
+    if (!now.success) throw e;
+    if (now.data.rev === base) return put(base);
+    const masked = (c: unknown) => canonicalJson(maskSecrets(c as Json, SEGAP_SECRET_PATHS));
+    if (masked(now.data.config) !== masked(clear)) throw e;
+    return { rev: now.data.rev, applied: true };
+  };
   /** The phone's answer to a conflict: its current config and rev (when it sent them). */
   const conflictOf = (e: unknown) => (e instanceof HttpError && e.code === "conflict"
     ? (e.details as { details?: { config?: Json; rev?: string } } | undefined)?.details ?? {} : null);
   let answer: unknown;
   try {
     try {
-      answer = await put(base);
+      answer = await put(base).catch(afterLoss);
     } catch (e) {
       const d = conflictOf(e);
       if (!d || !d.config || typeof d.rev !== "string" || phoneConfigProblem(d.config)) throw e;

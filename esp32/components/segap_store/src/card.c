@@ -208,5 +208,5 @@ bool card_readable(void) { return on && sdmmc_read_sectors(card, chunk, 0, CHUNK
 void card_write_protect(bool p) { protect = p; }
 int card_drive(void) { return drive; }
 uint64_t card_bytes(void) { return card ? (uint64_t)card->csd.capacity * card->csd.sector_size : 0; }
-const char *card_maker_name(void) { return card ? card->cid.name : ""; }
+const char *card_maker_name(void) { return card && strncmp(card->cid.name, "N/A", 3) ? card->cid.name : ""; }      // what IDF says over SPI when the card has none
 int card_khz(void) { return on ? card->real_freq_khz : 0; }
