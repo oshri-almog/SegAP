@@ -28,6 +28,7 @@ is "the Pi has none of it" "$(ls /sys/class/net | grep -c tailscale)" 0
 yes_ "it takes settings" setpriv --reuid=segapduser --regid=segapduser --init-groups $REAL/tailscale --socket=$S set --hostname=lab --advertise-routes=10.99.1.0/24
 yes_ "after kill -9 it comes back" sh -c "kill -9 $P; for i in \$(seq 40); do sleep 1; p=\$(cat /run/segap/ts/g1/pid 2>/dev/null) && [ \"\$p\" != $P ] && [ -S $S ] && exit 0; done; exit 1"
 note "$(grep -ciE 'operation not permitted' /run/segap/ts/g1/tailscaled.log) lines 'not permitted': $(grep -iE 'operation not permitted' /run/segap/ts/g1/tailscaled.log | sed 's/^[0-9/]* [0-9:]* //' | sort | uniq -c | head -n 4 | tr '\n' '|')"
+until_ 30 sh -c "segapd ctl status | jq -e '.groups[0].ts.memMB'"
 note "memory: $(ts_ g1 .memMB) MB"
 yes_ "stop" ctl stop
 is "nothing is left" "$(pgrep -fa 'tailscaled|sleep infinity'; ls -d /sys/class/net/sg1 2>/dev/null)" ""
@@ -71,6 +72,7 @@ OLD=$(main_pid); R=$(cat /run/segap/router/pid); kill -9 "$OLD"
 yes_ "segapd is killed: back" until_ 40 own_is .state Running
 is "with the same Tailscale" "$(cat /run/segap/router/pid) $(own .nodeId)" "$R $ID"
 yes_ "stopped as a service" systemctl stop segap
+until_ 5 sh -c '! pgrep -f "[t]ailscaled"' # systemd collects what has ended
 is "nothing of it is left" "$(pgrep -fa tailscaled; ip rule | grep -E '^(898|899):')" ""
 systemctl reset-failed segap # so many starts in two minutes are this test's
 yes_ "started" systemctl start segap

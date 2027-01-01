@@ -741,6 +741,8 @@ machine runs there for a push whose last commit names its tests.
 **Shown in the virtual machine after the corrections of 14.6:** 10, 11, 12, 13, 15, 16, 20, 30, 31, 50, 51, 60, 61, 63, 64, 70 and 73
 (1 January 2027; 10, 13, 15, 20, 50, 51, 63 and 70 on the last state of the program, the others one small change before). 16 and 64 are new: a network with an exit node, and a helper that hangs while the firewall is gone (both access points off the air after one second).
 
+**With Tailscale and the watch of the firewall** (14.8 and 3 below), on GitHub, 2 January 2027: 10, 15, 16, 17, 30, 31, 50, 60, 61, 64, 70 and 73. 17 is new.
+
 **Not shown since then:**
 
 | Test | For what |
