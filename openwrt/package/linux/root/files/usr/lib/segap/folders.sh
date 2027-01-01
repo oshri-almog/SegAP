@@ -22,25 +22,32 @@ case ":$PATH:" in *::* | *:[!/]*) PATH=/usr/sbin:/usr/bin:/sbin:/bin ;; esac
 
 owner() { stat -c %U "$1" 2>/dev/null || :; }
 
-# running: a program of segapduser's runs, whichever name it has.
-running() {
+# programs: the numbers of segapduser's programs that run, whichever names they have.
+programs() {
 	# shellcheck disable=SC2013 # names without spaces
 	for f in $(grep -lsE "^Uid:.*[[:space:]]$1([[:space:]]|\$)" /proc/[0-9]*/status); do
-		grep -qsE '^State:[[:space:]]*[ZX]' "$f" || [ ! -e "$f" ] || return 0
+		grep -qsE '^State:[[:space:]]*[ZX]' "$f" || [ ! -e "$f" ] || { f=${f#/proc/}; echo "${f%/status}"; }
 	done
-	return 1
 }
 
 # alone: ends every program of segapduser's. SegAP is stopped by now, so what still runs as segapduser is none of it, and
-# would be there after an upgrade, too. It is done as segapduser itself: no other process can be hit, and none gets away by
-# making new ones.
+# would be there after an upgrade, too. First what systemd keeps in the units' groups: nothing gets out of these. Then, in case
+# there is more, each by its number, and all at once as segapduser itself, so that none gets away by making new ones. That one
+# they could stop (they have the same user) or use to reach the terminal of whoever upgrades: so it has a time limit and no
+# terminal.
 alone() {
+	for g in /sys/fs/cgroup/system.slice/segap.service /sys/fs/cgroup/system.slice/system-segap*.slice; do
+		[ ! -w "$g/cgroup.kill" ] || echo 1 2>/dev/null > "$g/cgroup.kill" || :
+	done
 	id=$(id -u "$USER" 2>/dev/null) || return 0
 	n=0
-	while running "$id"; do
+	while pids=$(programs "$id") && [ -n "$pids" ]; do
 		[ $n -lt 50 ] || { echo "SegAP: programs of $USER still run" >&2; return 0; }
 		n=$((n + 1))
-		setpriv --reuid="$id" --regid="$(id -g "$USER")" --clear-groups sh -c 'kill -s KILL -- -1' 2>/dev/null || :
+		# shellcheck disable=SC2086 # several numbers
+		kill -s KILL $pids 2>/dev/null || :
+		timeout -s KILL 2 setsid setpriv --reuid="$id" --regid="$(id -g "$USER")" --clear-groups sh -c 'kill -s KILL -- -1' \
+			</dev/null >/dev/null 2>&1 || :
 		sleep 0.1
 	done
 }
@@ -54,13 +61,17 @@ to_them() {
 	[ "$(owner "$1")" != "$USER" ] || { chmod 0700 "$1"; return 0; }
 	close "$1"
 	find "$1" -xdev -mindepth 1 \( -type d -o -links 1 \) -execdir chown -h "$USER:$USER" {} +
+	find "$1" -xdev -mindepth 1 -type f -links +1 -exec echo "SegAP can't read this file, because it has a second name:" {} \; >&2
 	chown "$USER:$USER" "$1"
 }
 
 # to_us <folder>: the same for root. SegAP makes no links and keeps no pipes and sockets there while it is off; an older
-# SegAP, which runs as root, would write through them.
+# SegAP, which runs as root, would write through them. Nor does it give a file a second name: outside of here that one stays
+# open to whom it was open to, also when the file is root's. A small one, such as settings somebody has a copy of, is made anew.
 to_us() {
 	close "$1"
+	find "$1" -xdev -mindepth 1 -type f -links +1 ! -user root -size -1025k -execdir sed -i -- '' {} + || :
+	find "$1" -xdev -mindepth 1 -type f -links +1 ! -user root -delete
 	for _ in 1 2 3; do # again, if something was made meanwhile
 		find "$1" -xdev -mindepth 1 \( ! -user root -o ! -group root \) -execdir chown -h root:root {} +
 	done
@@ -141,7 +152,7 @@ to_root() {
 	[ ! -d "$R/var/lib/segap" ] || drop_programs
 	# Of the state only the leases stay. SegAP is off and has given everything back; the plan that root would find there says
 	# which files and interfaces to take away.
-	[ ! -d "$R/run/segap" ] || find "$R/run/segap" -xdev -mindepth 1 ! -path "$R/run/segap/dhcp.leases" -delete
+	[ ! -d "$R/run/segap" ] || find "$R/run/segap" -xdev -mindepth 1 \( ! -path "$R/run/segap/dhcp.leases" -o ! -type f \) -delete
 	if [ -d "$R/etc/segap" ]; then
 		for f in $PORT_FILES; do
 			rm -rf "$R/etc/segap/${f:?}"

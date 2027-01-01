@@ -82,6 +82,18 @@ for d in /var/lib/segap-root /var/cache/segap-root /etc/segap-root /run/segap-ro
 	no_ "segapduser can't write in $d" setpriv --reuid=segapduser --regid=segapduser --clear-groups touch $d/x
 done
 
+echo "== segapd has failed for good, and what takes its networks down hangs"
+mkdir /tmp/td
+printf '#!/bin/sh\n[ "$1" != ctl ] || exit 1\nexec sleep 30\n' > /tmp/td/segapd
+printf '#!/bin/sh\n: > /tmp/td/off\n' > /tmp/td/ap-off
+chmod 755 /tmp/td/segapd /tmp/td/ap-off
+unit=/usr/lib/systemd/system/segap-teardown.service
+line=$(sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'\$/\1/p" $unit)
+limit=$(echo "$line" | sed -n 's/.*timeout -k \([0-9]*\) \([0-9]*\) .*/\1 + \2/p')
+is "it has less time than systemd gives all of it" "$([ $((${limit:-999} + 30)) -lt "$(sed -n 's/^TimeoutStartSec=//p' $unit)" ] && echo yes)" yes
+timeout 15 sh -c "$(echo "$line" | sed 's#/usr/sbin/segapd#/tmp/td/segapd#g; s#/usr/lib/segap/ap-off#/tmp/td/ap-off#; s#timeout -k [0-9]* [0-9]*#timeout -k 1 1#')"
+yes_ "the access points are switched off all the same" test -e /tmp/td/off
+
 echo "== the same again, and upgrades"
 echo '{"test":1}' > /etc/segap/config.json
 echo "test-only-Password-1" | segapd passwd > /dev/null

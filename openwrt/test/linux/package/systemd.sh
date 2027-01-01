@@ -186,6 +186,14 @@ is "it runs at once" "$(prop ActiveState segap.service)" active
 yes_ "started again" until_ 10 answers
 yes_ "unit-teardown leaves a segapd that runs alone" segapd unit-teardown
 yes_ "it still answers" answers
+# One of root's, which is ended only as part of the unit's group.
+sleep 7777 &
+echo $! > /sys/fs/cgroup/system.slice/segap.service/cgroup.procs
+systemctl restart segap.service
+yes_ "what a restart leaves in the unit's group" pgrep -f 'sleep 7777'
+yes_ "the same version again" dpkg -i "$(deb $A)"
+is "an upgrade doesn't" "$(pgrep -af 'sleep 7777')" ""
+yes_ "and it runs again" until_ 10 answers
 
 echo "== NetworkManager"
 systemctl start NetworkManager.service

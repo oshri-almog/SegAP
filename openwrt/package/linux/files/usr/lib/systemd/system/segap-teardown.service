@@ -6,8 +6,8 @@ Description=Switch SegAP's networks off after segapd failed
 Type=oneshot
 # As root, for ap-off. segapd itself changes to segapduser.
 # Nothing to do if segapd runs again. ap-off in any case else: a segapd that can't even start must not keep the access points
-# on. (segap.service waits for the end of this one, if it is started again meanwhile.)
-ExecStart=/bin/sh -c '/usr/sbin/segapd ctl ping >/dev/null 2>&1 || { /usr/sbin/segapd unit-teardown; exec /usr/lib/segap/ap-off; }'
+# on, nor one that waits for a helper that hangs. (segap.service waits for the end of this one, if it is started again meanwhile.)
+ExecStart=/bin/sh -c '/usr/sbin/segapd ctl ping >/dev/null 2>&1 || { timeout -k 10 150 /usr/sbin/segapd unit-teardown; exec /usr/lib/segap/ap-off; }'
 TimeoutStartSec=240
 Environment=LC_ALL=C.UTF-8
 UMask=0077
