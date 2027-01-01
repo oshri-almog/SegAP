@@ -83,6 +83,21 @@ describe("phone config", () => {
     expect(problems).toContain("Fixed IP: 'bad' is not a MAC address");
   });
 
+  it("knows the radio interfaces, a USB Wi-Fi adapter included", () => {
+    const check = (iface: string, wifiMode: "KEEP" | "OFF" = "KEEP") => validateConfig({ ...sample(), iface, wifiMode });
+    for (const iface of ["swlan0", "usb", "usb:0e:5e:a1:00:7c:31"]) {
+      expect(check(iface)).toEqual([]);
+      expect(check(iface, "OFF")).toEqual([]);
+    }
+    expect(check("wlan0", "OFF")).toEqual([]);
+    expect(check("wlan0")).toEqual(["Using wlan0 requires turning the phone's Wi-Fi off"]);
+    for (const iface of ["", "wlan1", "usb:", "usb0", "usb:0E:5E:A1:00:7C:31", "usb:0e:5e:a1:00:7c", "xusb"]) {
+      expect(check(iface)).toEqual([`Unknown radio interface ${iface}`]);
+    }
+    // read and saved as it is
+    expect(readPhoneConfig({ ...sample(), iface: "usb:0e:5e:a1:00:7c:31" }).iface).toBe("usb:0e:5e:a1:00:7c:31");
+  });
+
   it("does not check masked secrets", () => {
     const c = sample();
     c.groups[0]!.password = SECRET_MASK;
@@ -148,7 +163,9 @@ describe("phone config", () => {
     const c = sample();
     const link = suggestUsbLink(c, "0e:5e:a1:00:dd:60", "RC32 DD60", "PHONE_ROUTER");
     expect(link.serial).toBe("0E5EA100DD60");
-    expect(link.gateway).toBe("10.48.1.1");
+    expect(link.gateway).toBe("10.48.96.1");          // from the serial number, as the ESP32 firmware does it
+    expect(suggestUsbLink({ ...c, usbLinks: [link] }, "0E5EA1000060", "Two", "PHONE_ROUTER").peerIp).toBe("10.48.97.2");
+    expect([suggestUsbLink(c, "0E5EA1000001", "a").gateway, suggestUsbLink(c, "0E5EA10000FE", "b").gateway, suggestUsbLink(c, "", "c").gateway]).toEqual(["10.48.1.1", "10.48.254.1", "10.48.254.1"]);
     c.usbLinks = [link];
     expect(validateUsbLinks(c)).toEqual([]);
     c.usbLinks = [{ ...link, remoteSubnets: ["192.168.10.0/24", "192.168.150.5/24"] }];

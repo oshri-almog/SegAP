@@ -1,0 +1,78 @@
+#!/bin/sh
+# ctl <verb>: what the USB console may do with the management server (PI-USERS-DESIGN.md 4 and 12.8). JSON on standard
+# input, one JSON line as the answer, 0 or 1 as the exit code. Started by root.
+#
+# As root it only switches systemd units whose names are written here. Everything else runs as segapmanaguser, with no
+# rights and an empty environment. What comes on standard input goes to mgmtctl as it is; nothing of it is looked at here,
+# and nothing of it can become a command, a name or a path. There is no way to a shell, the secret key, a restore or a
+# deletion.
+set -u
+. /usr/lib/segap-mgmt/lib.sh
+umask 022
+
+no() {
+	printf '{"ok":false,"error":"%s"}\n' "$1"
+	exit 1
+}
+# relay <command...>: its first line, and its exit code; an answer in any case
+relay() {
+	reply=$("$@" 2>/dev/null | head -c 262144 | head -n 1)
+	case "$reply" in
+	'{"ok":true'*'}') printf '%s\n' "$reply" ;;
+	'{"ok":false'*'}') printf '%s\n' "$reply"; exit 1 ;;
+	*) no "The management server's program gave no answer. See: sudo journalctl -u segap-mgmt" ;;
+	esac
+	exit 0
+}
+# input: as much as a request can have, and no more
+input() { head -c 4096; }
+free() { only_one || no "A restore, an import or an upgrade runs on the board. Try again when it is done."; }
+
+[ $# = 1 ] || no "Only the verb is an argument: settings come as JSON on standard input."
+[ "$(id -u)" = 0 ] || no "Only root can start this program."
+booted || no "systemd doesn't run on this board."
+
+case "$1" in
+status)
+	on() { systemctl is-active "$1" 2>/dev/null | head -n 1; }
+	yes() { if "$@"; then echo true; else echo false; fi; }
+	status() {
+		as_user timeout 40 /usr/bin/node --max-old-space-size=64 $LIB/tool.mjs facts "version=$(dpkg-query -W -f '${Version}' segap-mgmt 2>/dev/null)" \
+			"server=$(on segap-mgmt.service)" "database=$(on $PGUNIT)" "tailscale=$(on segap-mgmt-tailscaled.service)" \
+			"enabled=$(yes systemctl is-enabled --quiet $TARGET)" "tailscaleInstalled=$(yes have tailscaled)" "rehearsal=$(yes rehearsal)"
+	}
+	relay status
+	;;
+start | restart)
+	free
+	systemctl reset-failed segap-mgmt.service $PGUNIT 2>/dev/null
+	systemctl --no-ask-password "$1" $TARGET >/dev/null 2>&1 9>&- || no "systemd could not do it."
+	wait_healthy 60 || no "The server is starting, but doesn't answer yet. Ask for the status in a minute."
+	echo '{"ok":true}'
+	;;
+stop)
+	free
+	systemctl --no-ask-password stop $TARGET $PGUNIT >/dev/null 2>&1 || no "systemd could not do it."
+	echo '{"ok":true}'
+	;;
+enable | disable)
+	free
+	systemctl --no-ask-password --quiet "$1" $TARGET >/dev/null 2>&1 || no "systemd could not do it."
+	echo '{"ok":true}'
+	;;
+address | first-admin | reset-password)
+	verb=$1
+	ask() { input | as_user timeout 60 /usr/bin/node --max-old-space-size=64 $APP/api/dist/tools/mgmtctl.js "$verb"; }
+	relay ask
+	;;
+backup)
+	# mgmtctl makes it; around that the old ones are tidied up, so that nobody can fill the card from the console
+	backup() { as_user timeout 1800 /usr/bin/node --max-old-space-size=48 $LIB/backup.mjs --local </dev/null; }
+	relay backup
+	;;
+backups)
+	backups() { printf '{"dir":"%s"}' $BACKUPS | as_user timeout 60 /usr/bin/node --max-old-space-size=64 $APP/api/dist/tools/mgmtctl.js backups; }
+	relay backups
+	;;
+*) no "Use one of: status, address, start, stop, restart, enable, disable, first-admin, reset-password, backup, backups." ;;
+esac

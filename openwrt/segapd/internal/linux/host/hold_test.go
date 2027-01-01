@@ -235,6 +235,74 @@ func TestHoldRadioSwitchesItOn(t *testing.T) {
 	}
 }
 
+// NetworkManager switches the kernel's own IPv6 off on a radio when it first sees it. After a restart of the system with
+// SegAP on the radio the kernel's defaults are there, and NetworkManager leaves them so when it gets the radio from SegAP.
+func TestHoldRadioIPv6(t *testing.T) {
+	hold := func(b *box) error { return HoldRadio(b, adapter, true) }
+	giveBack := func(b *box) error { return HoldRadio(b, adapter, false) }
+	set := func(b *box, ra, mode string) {
+		b.Files[procIPv6+"wlan1/accept_ra"], b.Files[procIPv6+"wlan1/addr_gen_mode"] = []byte(ra+"\n"), []byte(mode+"\n")
+	}
+	got := func(b *box) string { return b.val(procIPv6+"wlan1/accept_ra") + b.val(procIPv6+"wlan1/addr_gen_mode") }
+	fresh := func(t *testing.T) *box { b := adapterBox(t); set(b, "0", "1"); return b }
+	restarted := func(t *testing.T) *box {
+		b := isHeld(fresh, hold)(t)
+		if got(b) != "01" {
+			t.Fatal("taking the radio changed it:", got(b))
+		}
+		set(b, "1", "0")
+		return b
+	}
+	everyFailure(t, fresh, hold, freed("wlan1"), giveBack)
+
+	for name, back := range map[string]func(*box) error{"given back": giveBack, "stop": func(b *box) error { return ReleaseHeld(b) }} {
+		b := restarted(t)
+		if err := hold(b); err != nil || got(b) != "10" { // as at every start of the access point
+			t.Error(name, err, got(b))
+		}
+		b.Reset()
+		if err := back(b); err != nil || got(b) != "01" || !b.managed("wlan1") {
+			t.Errorf("%s: %v, accept_ra and addr_gen_mode are %s", name, err, got(b))
+		}
+		if b.Calls[0] != "echo 0 > "+procIPv6+"wlan1/accept_ra" {
+			t.Errorf("%s: NetworkManager has the radio before: %q", name, b.Calls)
+		}
+	}
+
+	// Another radio's settings are not touched, and the note of one goes with it.
+	b := restarted(t)
+	if err := HoldRadio(b, "02:00:00:00:00:03", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := HoldRadio(b, "02:00:00:00:00:03", false); err != nil || got(b) != "10" {
+		t.Error(err, got(b))
+	}
+	if err := giveBack(b); err != nil || got(b) != "01" {
+		t.Error("the note was lost:", err, got(b))
+	}
+
+	// What fails here doesn't keep the radio; a note that makes no sense writes nothing.
+	for n := 1; n < 40; n++ {
+		b := restarted(t)
+		b.arm(n, false)
+		err := giveBack(b)
+		b.arm(0, false)
+		if strings.Contains(b.broke, procIPv6) && (err != nil || !b.managed("wlan1")) {
+			t.Error(b.broke, "keeps the radio:", err)
+		}
+		if err != nil && got(b) != "10" {
+			t.Error(b.broke, "the radio stays, but its settings changed:", got(b))
+		}
+	}
+	for _, bad := range []string{"=0,x", "=0,1;", "", "=-1,1"} {
+		b := restarted(t)
+		b.Files[RadioFile] = []byte(strings.Replace(string(b.Files[RadioFile]), adapter+"=0,1", adapter+bad, 1))
+		if err := giveBack(b); err != nil || got(b) != "10" {
+			t.Errorf("%q: %v %s", bad, err, got(b))
+		}
+	}
+}
+
 func TestUnmanaged(t *testing.T) {
 	b := adapterBox(t)
 	if ok, err := Unmanaged(b, "wlan1"); ok || err != nil {

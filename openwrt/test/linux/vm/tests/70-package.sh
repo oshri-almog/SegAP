@@ -117,6 +117,12 @@ case $PHASE in
 3)
 	after_cut
 	is "when the new version was installed already, it stays" "$(version)" "ii $B"
+	# What follows is then always the same, wherever the power went: NetworkManager starts with the radio in SegAP's hands.
+	reboot_ ;;
+4)
+	yes_ "after a restart the network is back" until_ 90 ap_up 2g
+	is "NetworkManager hasn't touched the radio since" "$(cat /proc/sys/net/ipv6/conf/wlan1/{accept_ra,addr_gen_mode} | tr '\n' ' ')" "1 0 "
+	join c1 first-password > /dev/null
 
 	echo "== removed"
 	yes_ "apt remove" apt-get remove -y segap

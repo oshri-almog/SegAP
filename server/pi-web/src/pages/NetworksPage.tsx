@@ -48,7 +48,10 @@ export default function NetworksPage() {
   }
   const config = d.config;
   const home = net?.subnets ?? [];
-  const uplinks = (net?.uplinks ?? []).map((u) => ({ name: u.name, device: null, up: u.up, gateway: null, metric: null, internet: null, ip: u.addrs?.[0] ?? null }));
+  const uplinks = (net?.uplinks ?? []).map((u) => ({
+    name: u.name, device: null, up: u.up, gateway: null, metric: null, internet: null, ip: u.addrs?.[0] ?? null,
+    label: null, state: null, current: false, pinned: false, rttMs: null, sinceS: null,
+  }));
   const inUse = (id: string) => d.stored?.groups.some((g) => g.id === id) ?? false;
   const paused = config.groups.filter((g) => g.enabled && status?.suspended?.[g.id]);
 

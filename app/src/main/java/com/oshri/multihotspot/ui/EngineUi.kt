@@ -108,7 +108,8 @@ fun EngineSetupCard() {
                 when (mode) {
                     EngineMode.ROOT -> "No root access"
                     EngineMode.SHIZUKU -> "Shizuku isn't ready"
-                    EngineMode.AUTO -> "SegAP needs root or Shizuku"
+                    EngineMode.AUTO ->
+                        if (shizuku == ShizukuSupport.State.UNSUPPORTED) "SegAP needs root" else "SegAP needs root or Shizuku"
                 },
                 style = MaterialTheme.typography.titleSmall,
             )
@@ -137,6 +138,13 @@ fun EngineSetupCard() {
 fun ShizukuStep(state: ShizukuSupport.State) {
     val uri = LocalUriHandler.current
     if (state == ShizukuSupport.State.READY) return
+    if (state == ShizukuSupport.State.UNSUPPORTED) {
+        Text(
+            "${state.message} This device runs Android ${android.os.Build.VERSION.RELEASE}: the hotspot needs root here.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        return
+    }
     Text(
         when (state) {
             ShizukuSupport.State.NOT_INSTALLED -> "Shizuku isn't installed. Get it from its website or Google Play, start it, then come back."

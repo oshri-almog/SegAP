@@ -6,7 +6,7 @@
  * tailnet policy file), and that policy file with the access policy's SegAP block.
  */
 import { SECRET_MASK, type TsCredentials, type TsDevice, type TsDevicesResponse, type TsStatus } from "@segap/shared";
-import { PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, type World } from "./world";
+import { DEVICE_P4, PHONE_CAR, PHONE_FIELD, PHONE_SPARE, PHONE_VAN, ROUTER_DEPOT, type World } from "./world";
 
 export const TAILNET_SUFFIX = "tail0e1d2c.ts.net";
 const HOUR = 3_600_000;
@@ -121,7 +121,8 @@ export function createTailnet(w: World, now = w.t0): Tailnet {
     machine({ nodeId: "nVan1CNTRL", name: "van-tab-s8", hostname: "SM-X906B", os: "android", ips: ["100.64.0.11", v6(11)], path: { kind: "derp", via: "ams" }, phone: ph(PHONE_VAN, "node"), createdAt: iso(21 * DAY) }),
     machine({ nodeId: "nCar1CNTRL", name: "car-headunit", hostname: "T10-Pro", os: "android", ips: ["100.64.0.12", v6(12)], clientVersion: "1.88.3", updateAvailable: true, phone: ph(PHONE_CAR, "ip"), createdAt: iso(12 * DAY) }),
     machine({ nodeId: "nDepot1CNTRL", name: "depot-router", hostname: "GL-MT1300", os: "linux", ips: ["100.64.0.14", v6(14)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, phone: ph(ROUTER_DEPOT, "node"), createdAt: iso(9 * DAY) }),
-    // SegAP's names (NODE-NAMING.md): the router's own node above still has its old name (renamed at the next tidy)
+    machine({ nodeId: "nP41CNTRL", name: "segap-workshop-p4-0109", hostname: "segap-workshop-p4-0109", os: "linux", ips: ["100.64.0.15", v6(15)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, phone: ph(DEVICE_P4, "node"), createdAt: iso(2 * DAY) }),
+    // SegAP's names (NODE-NAMING.md): the depot router's own node still has its old name (renamed at the next tidy)
     machine({ nodeId: "nDepotNet1CNTRL", name: "segap-depot-router-0e5e-cameras", hostname: "segap-depot-router-0e5e-cameras", os: "linux", ips: ["100.64.0.21", v6(21)], tags: ["tag:segap-node"], owner: null, keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, path: { kind: "direct", via: null }, phone: ph(ROUTER_DEPOT, "network", "Cameras"), createdAt: iso(2 * DAY) }),
     // the Staff network's node from when Staff shared its subnet: no device uses it, offline for three days
     machine({ nodeId: "nDepotNet2CNTRL", name: "segap-depot-router-0e5e-staff", hostname: "segap-depot-router-0e5e-staff", os: "linux", ips: ["100.64.0.22", v6(22)], tags: ["tag:segap-node"], owner: null, online: false, lastSeen: iso(3 * DAY), keyExpiry: null, keyExpiryOriginal: null, keyExpiryDisabled: true, path: null, createdAt: iso(8 * DAY) }),

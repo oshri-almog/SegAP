@@ -1,0 +1,72 @@
+# The management server without Docker
+
+The Debian package `segap-mgmt` runs the server on a small board (64-bit ARM, 1 GB of memory, an SD card) or a PC with
+Debian 13 or Armbian, beside SegAP or alone. Docker stays the way for everything else, and nothing changes there.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/oshri-almog/SegAP/master/server/deb/install.sh
+sudo sh install.sh            # shows what it will do and asks; --yes, --dry-run, --version <v>, --deb <file>
+sudo segap-mgmt setup         # the Tailscale login, the page's address, the first admin
+sudo segap-mgmt show-key      # for your safe
+```
+
+A server that runs in Docker so far moves here with its data and its address: `../tools/move/README.md`.
+
+## What is where
+
+| What | Where |
+|---|---|
+| The switch for everything | `segap-mgmt.target` |
+| The server | `segap-mgmt.service`, on 127.0.0.77 only: 8080 the page, 8081 the local console (`sudo segap-mgmt console`), 8082 public enrollment |
+| Its own Tailscale and what may change it | `segap-mgmt-tailscaled.service`, `segap-mgmt-tshelper.service`. Left out when Tailscale isn't installed |
+| The nightly backup | `segap-mgmt-backup.timer` |
+| The database | cluster `17/segap` (`postgresql@17-segap.service`), its socket only, port 5433 or the next free one |
+| The program | `/usr/lib/segap-mgmt`, root's |
+| Settings, key | `/etc/segap-mgmt/server.env`, `/etc/segap-mgmt/secret.env` (root, and the group segapmanaguser may read) |
+| The Tailscale login | `/var/lib/segap-mgmt/tailscale` (segapmanaguser only) |
+| Backups | `/var/backups/segap-mgmt` (segapmanaguser only) |
+
+Everything runs as `segapmanaguser`: no shell, no password, expired, no rights. The database's files are PostgreSQL's own
+user's, and `segapmanaguser` owns the data in it but is no superuser.
+
+`segap-mgmt` without a command lists what it can do. `/usr/lib/segap-mgmt/ctl` is the part of it for SegAP's USB console:
+JSON in, one JSON line out, and no way to a shell, the key, a restore or a deletion.
+
+## Backups
+
+Every night `pg_dump` of the database, checked with `pg_restore -l`. Kept are the last 7, the newest one of each of the last
+7 days, and the first one of each of the last 6 months. The secret key is in none of them: put it in your safe. A card can
+fail without a warning, so give them a second place: `sudo segap-mgmt backup-target USER@HOST:FOLDER` (SSH, file transfer
+only, with a key of its own). `sudo segap-mgmt status` shows a failure.
+
+A restore loads the backup beside the present data, tries every stored password with the key, and changes over. If the
+server doesn't answer then, it goes back. If the power fails in between, `status` says so, and `restore --keep` or
+`restore --back` decides. What comes out of a dump never runs as PostgreSQL's superuser.
+
+## Upgrade, remove
+
+- An upgrade makes a backup first. An older version can't read a newer database: to go back, install the old package and
+  restore that backup.
+- `restore` and `import` refuse the data of a newer server, before anything is changed: upgrade this one first.
+- `apt remove` keeps data, settings, key, login and backups. `apt purge` deletes all but the backups and the key they need,
+  which it puts beside them, for root only.
+- The package sources and PostgreSQL stay. To remove them: `/etc/apt/sources.list.d/segap-mgmt-*.sources`,
+  `/etc/apt/preferences.d/segap-mgmt`, `/etc/apt/keyrings/segap-mgmt-*.asc`, and `sudo apt autoremove`.
+
+## To know
+
+- Tailscale without a network interface passes every connection to this machine's address on to the same port of 127.0.0.1,
+  not only 443. So the server listens on 127.0.0.77, and its Tailscale may not reach 127.0.0.1. The second needs a kernel
+  that can filter for one service (`CONFIG_CGROUP_BPF`); without it other programs on the board's 127.0.0.1 are open to your
+  Tailscale network, unless its policy opens only the ports 443 (and 8443 for public enrollment) of the server's machine.
+- After a move the server's Tailscale doesn't start while the board can see the old server. It sees it only if the board
+  itself is in the same Tailscale network.
+- TimescaleDB stays at the version a database was made with. `apt` brings newer ones, which still contain the older ones.
+
+## Build and test
+
+```sh
+sh build.sh                   # Docker; dist/: a package for arm64 and amd64, install.sh, SHA256SUMS
+```
+
+`test/README.md` says what the tests show and how to run them.

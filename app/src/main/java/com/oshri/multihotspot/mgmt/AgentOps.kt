@@ -3,6 +3,7 @@ package com.oshri.multihotspot.mgmt
 import com.oshri.multihotspot.data.ConfigStore
 import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.engine.EngineMode
+import com.oshri.multihotspot.engine.TsKeyLogin
 import com.oshri.multihotspot.mgmt.MgmtProtocol.Codes
 import com.oshri.multihotspot.model.EngineState
 import com.oshri.multihotspot.model.HotspotConfig
@@ -53,6 +54,23 @@ interface AgentHost {
      * plugged-in RC32 is told a new address; the hotspot's settings at Apply changes); returns the config saved.
      */
     suspend fun saveConfig(c: HotspotConfig): HotspotConfig
+
+    /**
+     * The saved config's access policy share changed: the root engine applies it now, in the background, without
+     * restarting the hotspot (HotspotController.applyAclAsync). What it applied is in the telemetry.
+     */
+    fun applyAcl()
+
+    /**
+     * ts.authkey: signs network [group]'s Tailscale node (the root engine's instance for its exit node or shared
+     * subnet) in with the management server's one-off [key] under [hostname] (kept for its later logins), waiting for
+     * the login (Engine.tailscaleAuthKey). The key is never kept, logged or put in an error.
+     */
+    suspend fun tsAuthKey(group: String, key: String, hostname: String?): com.oshri.multihotspot.engine.TsKeyLogin.Outcome =
+        throw OpError(Codes.UNAVAILABLE, "No per-network Tailscale nodes here")
+
+    /** ts.logout: signs network [group]'s node out and forgets it; its Tailscale node id when it was known. */
+    suspend fun tsLogout(group: String): String? = throw OpError(Codes.UNAVAILABLE, "No per-network Tailscale nodes here")
 
     /**
      * Whether what is on the air differs from [c]: a running hotspot that needs Apply changes
@@ -199,6 +217,8 @@ class AgentOps(private val host: AgentHost) {
                 JSONObject().put("dropped", blobs.drop(id))
             }
             "rc32.login.set" -> loginSet(a)
+            "ts.authkey" -> tsAuthKey(a)
+            "ts.logout" -> tsLogout(a)
             "usb.pair" -> usbPair(a, req.timeoutMs)
             else -> throw OpError(Codes.UNKNOWN_OP, "Unknown op '${req.op.take(64)}'")
         }
@@ -241,8 +261,59 @@ class AgentOps(private val host: AgentHost) {
             )
         }
         val saved = host.saveConfig(candidate)
+        // The access policy never waits for Apply (it isn't part of needsApply).
+        if (saved.acl != now.acl) host.applyAcl()
         // What the phone saved (it may differ: the profile in use takes the settings, unreadable links are dropped).
         return savedConfig(saved).put("applied", !host.needsApply(saved))
+    }
+
+    /**
+     * ts.authkey (server/PROTOCOL.md, NODE-NAMING.md): { state, nodeId? } once the login finished. Refused (invalid)
+     * for a network the phone hasn't, or one without a node (no exit node, no shared subnet); unavailable without the
+     * root engine. Whatever goes wrong, the key never comes back in the answer.
+     */
+    private suspend fun tsAuthKey(a: JSONObject): JSONObject {
+        val group = string(a, "group")
+        val key = (a.opt("key") as? String)?.trim() ?: throw invalid("key is missing")
+        if (!TsKeyLogin.keyOk(key)) throw invalid("that is not a Tailscale auth key (tskey-...)")
+        val hostname = when (val h = a.opt("hostname")) {
+            null, JSONObject.NULL -> null
+            is String -> h.trim().lowercase().takeIf { TsKeyLogin.hostnameOk(it) }
+                ?: throw invalid("hostname must be one DNS label: lowercase letters, digits and -, at most 63")
+            else -> throw invalid("hostname must be a string")
+        }
+        tsGroup(group)
+        notBusy()
+        val r = try {
+            host.tsAuthKey(group, key, hostname)
+        } catch (e: OpError) {
+            throw OpError(e.code, TsKeyLogin.redact(e.message ?: e.code, key))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw OpError(Codes.FAILED, TsKeyLogin.redact(e.message ?: e.javaClass.simpleName, key))
+        }
+        if (!r.ok) throw OpError(r.code ?: Codes.FAILED, TsKeyLogin.redact(r.message ?: "the login failed", key))
+        return JSONObject().put("state", r.state).apply { r.nodeId?.let { put("nodeId", it) } }
+    }
+
+    /** ts.logout: { state: "NeedsLogin", nodeId? } once the node is signed out (a new login is needed). */
+    private suspend fun tsLogout(a: JSONObject): JSONObject {
+        val group = string(a, "group")
+        tsGroup(group)
+        notBusy()
+        val id = host.tsLogout(group)
+        return JSONObject().put("state", "NeedsLogin").apply { id?.let { put("nodeId", it) } }
+    }
+
+    /** A network of the saved config that has a Tailscale node, on the root engine (Shizuku runs no such nodes). */
+    private fun tsGroup(group: String) {
+        if (host.backend == BackendKind.SHIZUKU) {
+            throw OpError(Codes.UNAVAILABLE, "The hotspot runs on Shizuku, which has no per-network Tailscale nodes (they need root)")
+        }
+        val g = host.config.group(group) ?: throw invalid("No network $group on this phone")
+        if (!g.enabled) throw invalid("Network ${g.name} is switched off: it has no Tailscale node")
+        if (!g.hasTailscaleInstance) throw invalid("Network ${g.name} has no Tailscale node (no exit node, not shared with the tailnet)")
     }
 
     private fun refuse(problems: List<String>) {

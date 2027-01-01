@@ -1,0 +1,54 @@
+# The server: the page, the API and the devices' connections, on 127.0.0.77 only (why not 127.0.0.1:
+# segap-mgmt-tailscaled.service). It has no rights: a folder of its own for the console code, the database's socket and
+# the network are all it needs.
+[Unit]
+Description=SegAP management server
+Documentation=https://github.com/oshri-almog/SegAP/wiki
+# Not Requires=: then a database that fails once and comes back would leave the server off for good. It waits for the
+# database by itself.
+Wants=postgresql@17-segap.service
+After=network.target postgresql@17-segap.service segap-mgmt-tshelper.service
+PartOf=segap-mgmt.target
+# The database may be away for minutes (a full card, a restore): it goes on trying.
+StartLimitIntervalSec=0
+
+[Service]
+User=segapmanaguser
+Group=segapmanaguser
+WorkingDirectory=/usr/lib/segap-mgmt/app
+Environment=NODE_ENV=production MGMT_INSTALL=deb
+EnvironmentFile=/etc/segap-mgmt/server.env
+EnvironmentFile=/etc/segap-mgmt/secret.env
+# Measured with 20 devices on a board with 1 GB: 86 MB.
+ExecStart=/usr/bin/node --max-old-space-size=192 --max-semi-space-size=2 api/dist/main.js
+# The code of the local console is written there, and is gone when the server is.
+RuntimeDirectory=segap-mgmt
+RuntimeDirectoryMode=0700
+Restart=always
+RestartSec=5
+# When memory runs out it goes before SegAP's networks do.
+OOMScoreAdjust=300
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Not MemoryDenyWriteExecute=: node compiles JavaScript into memory it then runs.

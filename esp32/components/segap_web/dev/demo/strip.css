@@ -1,0 +1,8 @@
+#demo { background: #4a2a7b; color: #fff; font-size: 14px; }
+#demo div { max-width: 1080px; margin: auto; padding: 6px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+#demo label { display: flex; align-items: center; gap: 8px; margin: 0; color: inherit; }
+#demo select, #demo button { width: auto; min-height: 34px; margin: 0; padding: 4px 10px; font: inherit; color: #fff; background: #5d3b93; border: 1px solid #a78bd6; border-radius: 8px; }
+#demo span { display: flex; gap: 14px; margin-left: auto; } #demo a { color: #e4d6ff; }
+#demo p { max-width: 1080px; margin: auto; padding: 0 16px 8px; } #demo p:empty { display: none; }
+#demo :focus-visible { outline-color: #fff; }
+@media (max-width: 899px) { #demo span { margin-left: 0; } }

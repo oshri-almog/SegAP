@@ -16,7 +16,10 @@ serves itself.
 | **(U1)**... | Unproven until it runs; the list is §14 |
 
 The program itself ran on a real Pi (Zero 2 W) for the first time on 30 December 2026: §17.8 says what that proved, with the numbers, and what is
-still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi.
+still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi. That was version 0.9.3-1. Of 0.9.4-1 a short test ran on
+the same Pi on 1 January 2027, with one device on 2.4 GHz and the RTL8812CU: the upgrade, a restart, two networks, blocking without a restart, the
+repaired driver as `segap-rtw88-usb` installs it (built in 51 s, at least 136 MB of memory left), and the log from before the restart. The rest of it ran only
+on a PC and in the virtual machine.
 
 ## 1. The decisions that shape the rest
 
@@ -588,7 +591,9 @@ by it as well: if the planned name is another radio by then, SegAP looks for the
 - **A radio given to SegAP is taken from NetworkManager for good,** not only at run time: segapd writes `90-segap-radio.conf`
   (`match-device=<SegAP's interface names>,mac:<permanent MAC>`, `managed=0` [S: NetworkManager.conf(5)]) and reloads NetworkManager's configuration.
   Without the file, NetworkManager could join the home Wi-Fi through the *adapter* at the next boot, before SegAP starts. The
-  radio's own `wlanN` is not changed otherwise. Stop removes the file.
+  radio's own `wlanN` is not changed otherwise. Stop removes the file. The file also notes the radio's `accept_ra` and
+  `addr_gen_mode` from before, and stop puts them back: NetworkManager sets both when it first sees a radio, but not on one
+  that it gets later, as after a restart of the Pi with SegAP on the radio (seen with 1.52).
 - **Way back:** if SegAP holds a radio that has a saved profile and no other uplink works for 60 seconds, the access point
   stops, the radio goes back to NetworkManager, and the GUI says so. This is the case "set up on a cable, cable removed later".
 - **Both bands wanted, one radio** (common in a config set made for routers): 2.4 GHz if the radio has it, else 5 GHz, with a
@@ -1002,7 +1007,8 @@ answer is then empty and is asked again.
 
 **Users.** segapd will run as `segapduser` with a small root helper, and the management server as `segapmanaguser`, each with its own password
 (the owner's request, 2026-12-28; `PI-USERS-DESIGN.md`, branch `rpi-users`). First everything is made to work as root on the test boards, then the
-unit's user is switched; the first public package waits for that. So the web page has no password of its own, and the list of allowed
+unit's user is switched. The first public package was to wait for that; on 1 January 2027 the owner had everything published at once, so in
+version 0.9.4-1 segapd still runs as root, and its release notes say so. So the web page has no password of its own, and the list of allowed
 methods with the masking of passwords is one package, `linux/gate`, for the web page and the USB console.
 
 **One package:** `segap_<version>_arm64.deb`, with segapd and the GUI inside. An `amd64` package is built for the test machine
@@ -1180,9 +1186,9 @@ owner for its own. P does not block stages 2 and 3.
 |---|---|---|---|---|
 | **I** | **Backend** (M) | A to D | `linux/backend/**`, `testdata/golden-linux/*/commands.sh` | `segapd run` works in the virtual machine |
 | **J** | **Integration** (L) | I, E, F, H, 1 | `openwrt/test/linux/**` | All of 12.2 |
-| **K** | **CI** (S) | H | `.github/workflows/linux.yml` | Go tests and the package on a push; release files on a `linux-v*` tag |
+| **K** | **CI** (S) | H | `.github/workflows/linux.yml`, `openwrt/test/linux/ci.sh` | Go tests and the package on a push; release files on a `linux-v*` tag, as a draft that the owner publishes |
 | **L** | **Real Pi** (M) | J | Fixes go to the file's owner | 12.4, with the results added here as §17 |
-| **M** | **Docs** (S) | L | `README.md`, `openwrt/README.md`, `openwrt/package/README.md`, `openwrt/DESIGN.md` (a link), wiki pages "Install SegAP on a Raspberry Pi" and "Managing a Raspberry Pi" | A new user can follow them; they state the limits L found |
+| **M** | **Docs** (S) | L | `README.md`, `openwrt/README.md`, `openwrt/package/README.md`, `openwrt/DESIGN.md` (a link), wiki pages "Install SegAP on a Raspberry Pi", "Managing a Raspberry Pi" and "Raspberry Pi: troubleshooting" | A new user can follow them; they state the limits L found |
 
 Then the first release, marked as a pre-release.
 
@@ -1449,7 +1455,7 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   when the Pi's own Wi-Fi connects again.
 - netplan's file for NetworkManager wins over the package's: §7.3.
 - The first blocked device, and the last one that was unblocked, made the access point start again: 8 seconds without Wi-Fi for everybody. The
-  block list changes without a restart now (§6.1; seen in the virtual machine, not yet on the Pi).
+  block list changes without a restart now (§6.1; seen in the virtual machine, and on the Pi on 1 January 2027).
 
 **Not good enough, and open**
 

@@ -54,7 +54,7 @@ export async function finish(c: C, p: PendingRow, n: NodeRow, state: "confirmed"
     [p.id, state, message]);
   if (!done) return;
   // what the unit said while it was pending is over now
-  const st = mgmtState(n);
+  const st = mgmtState((await getNodeRow(c.db, n.id)) ?? n);
   if (p.kind === "config") await recordMgmt(c.db, n.id, { configPending: null });
   else if (st.fwup) await recordMgmt(c.db, n.id, { fwup: { ...st.fwup, pendingVerify: false, remainingS: null } });
   const login = p.paths.some((x) => /^sys\.admin_(user|pass)$/.test(x));

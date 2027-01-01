@@ -1,9 +1,16 @@
 package com.oshri.multihotspot.data
 
 import com.oshri.multihotspot.engine.EngineMode
+import com.oshri.multihotspot.model.Acl
+import com.oshri.multihotspot.model.Addressing
+import com.oshri.multihotspot.model.AclAction
+import com.oshri.multihotspot.model.AclRule
+import com.oshri.multihotspot.model.AclRules
+import com.oshri.multihotspot.model.AclSelector
 import com.oshri.multihotspot.model.Group
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.HotspotProfile
+import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.MacMode
 import com.oshri.multihotspot.model.StaticLease
 import com.oshri.multihotspot.model.UsbLink
@@ -19,7 +26,9 @@ class ConfigStore(private val file: File) {
     fun load(): HotspotConfig {
         if (!file.exists()) return HotspotConfig.default().also { save(it) }
         return try {
-            fromJson(JSONObject(file.readText()))
+            val o = JSONObject(file.readText())
+            // An access policy this version can't read never costs the config: it is dropped (the server sends it again).
+            try { fromJson(o) } catch (e: Exception) { if (o.has("acl")) fromJson(o.apply { remove("acl") }) else throw e }
         } catch (e: Exception) {
             file.renameTo(File(file.parentFile, file.name + ".broken"))
             HotspotConfig.default().also { save(it) }
@@ -76,6 +85,150 @@ class ConfigStore(private val file: File) {
             })
             put("activeProfile", c.activeProfile)
             put("usbLinks", JSONArray().apply { c.usbLinks.forEach { put(usbLinkToJson(it)) } })
+            // Only a share with rules: a phone without one keeps the revision it had before shares existed.
+            c.acl?.takeIf { it.rules.isNotEmpty() }?.let { put("acl", aclToJson(it)) }
+            // The same for the address plan: only on a phone the server gave a block.
+            c.addressing?.let { put("addressing", addressingToJson(it)) }
+        }
+
+        fun addressingToJson(a: Addressing): JSONObject =
+            JSONObject().put("managed", a.managed).put("block", a.block).put("prefix", a.prefix)
+
+        /**
+         * The "addressing" key (server/ADDRESS-PLAN.md), read leniently: null for anything malformed (the key is
+         * dropped, never the config; the server sends it again): a block that isn't a private IPv4 CIDR of /8 to /24,
+         * a prefix outside it or past /24. "managed" defaults to false, "prefix" to 24.
+         */
+        fun addressingFromJson(o: JSONObject): Addressing? {
+            val managed = when (val m = o.opt("managed")) {
+                null, JSONObject.NULL -> false
+                is Boolean -> m
+                else -> return null
+            }
+            val block = (o.opt("block") as? String)?.trim() ?: return null
+            val (blockIp, blockPrefix) = Ipv4.parseCidr(block) ?: return null
+            // The networks' gateways must be private addresses (Validation.group).
+            if (!Ipv4.isPrivate(blockIp)) return null
+            val prefix = when (val p = o.opt("prefix")) {
+                null, JSONObject.NULL -> 24
+                is Int -> p
+                is Long -> p.toInt()
+                else -> return null
+            }
+            if (!Addressing.usable(blockPrefix, prefix)) return null
+            return Addressing(managed, block, prefix)
+        }
+
+        /** The share as the server sent it, every key in one order (the config's revision hashes this text). */
+        fun aclToJson(a: Acl): JSONObject = JSONObject().apply {
+            put("rev", if (a.revIsNumber) a.rev.toLong() else a.rev)
+            put("rules", JSONArray().apply {
+                a.rules.forEach { r ->
+                    put(JSONObject().apply {
+                        put("id", r.id); put("action", r.action.word)
+                        put("src", JSONArray().apply { r.src.forEach { put(selectorToJson(it)) } })
+                        put("dst", JSONArray().apply { r.dst.forEach { put(selectorToJson(it)) } })
+                        put("proto", r.proto)
+                        put("ports", JSONArray(r.ports))
+                    })
+                }
+            })
+        }
+
+        private fun selectorToJson(s: AclSelector): JSONObject = JSONObject().apply {
+            s.group?.let { put("group", it) }
+            s.mac?.let { put("mac", it) }
+            s.ip?.let { put("ip", it) }
+            s.link?.let { put("link", it) }
+            s.cidr?.let { put("cidr", it) }
+            if (s.self) put("self", true)
+            if (s.internet) put("internet", true)
+            s.tailnet?.let { put("tailnet", it) }
+        }
+
+        /**
+         * The "acl" key (ACCESS-POLICY.md "The share's rules in full"). Strict: anything malformed throws an
+         * [IllegalArgumentException] saying what (config.put refuses the config with it). null: no rules.
+         */
+        fun aclFromJson(o: JSONObject): Acl? {
+            fun bad(msg: String): Nothing = throw IllegalArgumentException("acl: $msg")
+            val revRaw = o.opt("rev")
+            val rev = when (revRaw) {
+                is String -> revRaw
+                is Int, is Long -> revRaw.toString()
+                else -> bad("rev must be a string or a whole number")
+            }
+            if (!AclRules.idOk(rev)) bad("rev '${rev.take(70)}' must be 1-64 letters, digits or . _ : # -")
+            val arr = o.opt("rules") as? JSONArray ?: if (o.has("rules")) bad("rules must be a list") else JSONArray()
+            val rules = (0 until arr.length()).map { i ->
+                val r = arr.opt(i) as? JSONObject ?: bad("rule ${i + 1} is not an object")
+                val id = r.opt("id") as? String ?: bad("rule ${i + 1} has no id")
+                if (!AclRules.idOk(id)) bad("rule id '${id.take(70)}' must be 1-64 letters, digits or . _ : # -")
+                fun bad2(msg: String): Nothing = bad("rule $id: $msg")
+                val action = when (r.opt("action")) {
+                    "allow" -> AclAction.ALLOW
+                    "deny" -> AclAction.DENY
+                    else -> bad2("action must be allow or deny")
+                }
+                val proto = when (val p = r.opt("proto")) {
+                    null, JSONObject.NULL -> "any"
+                    is String -> p.takeIf { it in AclRules.PROTOS } ?: bad2("proto '${p.take(20)}' must be any, tcp, udp, tcp udp or icmp")
+                    else -> bad2("proto must be a string")
+                }
+                val ports = when (val p = r.opt("ports")) {
+                    null, JSONObject.NULL -> emptyList()
+                    is JSONArray -> (0 until p.length()).map { j ->
+                        val v = p.opt(j) as? String ?: bad2("ports must be strings")
+                        if (!AclRules.portOk(v)) bad2("port '${v.take(20)}' must be a port (1-65535) or a range like 8000-8100")
+                        v
+                    }
+                    else -> bad2("ports must be a list")
+                }
+                if (ports.isNotEmpty() && proto !in listOf("tcp", "udp", "tcp udp")) bad2("ports need proto tcp, udp or tcp udp")
+                fun selectors(key: String): List<AclSelector> {
+                    val a = r.opt(key) as? JSONArray ?: bad2("$key must be a list")
+                    if (a.length() == 0) bad2("$key is empty")
+                    return (0 until a.length()).map { j ->
+                        val so = a.opt(j) as? JSONObject ?: bad2("$key ${j + 1} is not an object")
+                        selectorFromJson(so) { msg -> bad2("$key ${j + 1}: $msg") }
+                    }
+                }
+                AclRule(id, action, selectors("src"), selectors("dst"), proto, ports)
+            }
+            if (rules.isEmpty()) return null
+            return Acl(rev, rules, revIsNumber = revRaw !is String)
+        }
+
+        private fun selectorFromJson(o: JSONObject, bad: (String) -> Nothing): AclSelector {
+            fun str(key: String): String? = when (val v = o.opt(key)) {
+                null, JSONObject.NULL -> null
+                is String -> v
+                else -> bad("$key must be a string")
+            }
+            fun flag(key: String): Boolean = when (val v = o.opt(key)) {
+                null, JSONObject.NULL, false -> false
+                true -> true
+                else -> bad("$key must be true")
+            }
+            val s = AclSelector(
+                group = str("group"), mac = str("mac"), ip = str("ip"), link = str("link"), cidr = str("cidr"),
+                self = flag("self"), internet = flag("internet"), tailnet = str("tailnet"),
+            )
+            val kinds = listOfNotNull(
+                "group".takeIf { s.group != null }, "link".takeIf { s.link != null }, "self".takeIf { s.self },
+                "internet".takeIf { s.internet }, "tailnet".takeIf { s.tailnet != null },
+                "cidr".takeIf { s.cidr != null && s.link == null },
+            )
+            if (kinds.size != 1) bad(if (kinds.isEmpty()) "no group, link, self, internet, tailnet or cidr" else "more than one kind (${kinds.joinToString()})")
+            if (s.group != null && !AclRules.netIdOk(s.group)) bad("group '${s.group.take(20)}' is not a network id")
+            if (s.link != null && !AclRules.netIdOk(s.link)) bad("link '${s.link.take(20)}' is not a link id")
+            if ((s.mac != null || s.ip != null) && s.group == null) bad("mac and ip belong to a group")
+            if (s.mac != null && !AclRules.macOk(s.mac)) bad("mac '${s.mac.take(20)}' must be lowercase with colons")
+            if (s.ip != null && Ipv4.parse(s.ip) == null && !AclRules.isIpv6(s.ip)) bad("ip '${s.ip.take(45)}' is not an address")
+            if (s.ip != null && s.mac == null) bad("ip belongs to a client (mac)")
+            s.cidr?.let { if (!AclRules.cidrOk(it)) bad("cidr '${it.take(50)}' is not an address or subnet") }
+            s.tailnet?.let { if (!AclRules.cidrOk(it)) bad("tailnet '${it.take(50)}' is not an address or subnet") }
+            return s
         }
 
         private fun macMode(s: String) = runCatching { MacMode.valueOf(s) }.getOrDefault(MacMode.RANDOM)
@@ -198,6 +351,12 @@ class ConfigStore(private val file: File) {
                 profiles = profiles,
                 activeProfile = o.optString("activeProfile", ""),
                 usbLinks = usbLinks,
+                acl = when (val a = o.opt("acl")) {
+                    null, JSONObject.NULL -> null
+                    is JSONObject -> aclFromJson(a)
+                    else -> throw IllegalArgumentException("acl must be an object")
+                },
+                addressing = (o.opt("addressing") as? JSONObject)?.let { runCatching { addressingFromJson(it) }.getOrNull() },
             )
         }
     }

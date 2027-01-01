@@ -1,0 +1,64 @@
+#!/bin/sh
+# Makes the server's own database cluster (17/segap), or puts it right again: settings, who may log in, the role and the
+# database "segap" with its extensions. Run by the package as root; it can run again at any time. Other clusters are not
+# touched. The data is never deleted here, except a cluster whose own making was cut off.
+set -eu
+. /usr/lib/segap-mgmt/lib.sh
+MARK=/var/lib/segap-mgmt/cluster # "creating" or "ready"
+
+mark() { echo "$1" | put_file $MARK 644 root; }
+
+if [ "$(cat $MARK 2>/dev/null)" = creating ]; then
+	pg_dropcluster --stop 17 segap >/dev/null 2>&1 || :
+	rm -rf /etc/postgresql/17/segap /var/lib/postgresql/17/segap # also what that left, or never knew
+	rm -f /var/lib/segap-mgmt/cluster
+fi
+if [ ! -e $PGCONF/postgresql.conf ]; then
+	if [ -e /var/lib/postgresql/17/segap ]; then
+		echo "The server's data is in /var/lib/postgresql/17/segap, but its settings in $PGCONF are gone. Put them back from a copy, or move the data away to begin anew." >&2
+		exit 1
+	fi
+	p=5433
+	while pg_lsclusters -h | awk '{ print $3 }' | grep -qx $p; do p=$((p + 1)); done
+	mark creating
+	pg_createcluster --start-conf=manual -p $p --locale C.UTF-8 --encoding UTF8 17 $CLUSTER -- \
+		--data-checksums --auth-local=peer --auth-host=scram-sha-256 >/dev/null
+fi
+
+# own <file>: standard input becomes it, if it is another text
+changed=''
+own() {
+	cat >/var/lib/segap-mgmt/new
+	if cmp -s /var/lib/segap-mgmt/new "$1"; then return; fi
+	install -o postgres -g postgres -m 640 /var/lib/segap-mgmt/new "$1.segap-new"
+	mv "$1.segap-new" "$1"
+	changed=1
+}
+own $PGCONF/conf.d/segap-mgmt.conf <$LIB/postgresql.conf
+own $PGCONF/pg_hba.conf <<'END'
+# Written by the package segap-mgmt. Nobody comes in over the network, and here only these two, by their Linux user.
+local all postgres peer
+local segap,segap_new segap peer map=segap
+END
+own $PGCONF/pg_ident.conf <<'END'
+# Written by the package segap-mgmt: the Linux user of the management server is the role that owns its data.
+segap segapmanaguser segap
+END
+rm -f /var/lib/segap-mgmt/new
+
+if [ -n "$changed" ] && booted && systemctl is-active --quiet $PGUNIT; then
+	systemctl restart $PGUNIT
+fi
+cluster_on || {
+	echo "The server's database doesn't start. See: sudo journalctl -u $PGUNIT, and /var/log/postgresql/postgresql-17-$CLUSTER.log" >&2
+	exit 1
+}
+[ "$(sql postgres postgres "select 1 from pg_roles where rolname = 'segap'")" = 1 ] || sql postgres postgres "create role segap login"
+# Under another name until it is complete.
+if ! has_database segap; then
+	sql postgres postgres "drop database if exists segap_setup with (force)" "create database segap_setup"
+	sql postgres segap_setup "create extension timescaledb schema public" "create extension postgis schema public"
+	sql postgres postgres "alter database segap_setup owner to segap"
+	swap segap_setup segap
+fi
+mark ready

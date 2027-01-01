@@ -6,6 +6,7 @@ import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.Ipv4
 import com.oshri.multihotspot.model.UsbLink
 import com.oshri.multihotspot.model.UsbLinkMode
+import com.oshri.multihotspot.rc32.LinuxBoardState
 import com.oshri.multihotspot.rc32.Rc32Device
 import com.oshri.multihotspot.rc32.Rc32State
 import com.oshri.multihotspot.rc32.Rc32Status
@@ -95,7 +96,14 @@ data class MapNode(
     val link: LinkStatus? = null,
     /** HaLowRouter units: their signed management (paired, can be paired) and factory MAC; null = not known. */
     val mgmt: UnitMgmt? = null,
+    /** A board on one of the phone's USB links that runs SegAP itself ([fw] is SegAP's version), not a HaLowRouter unit. */
+    val segapBoard: Boolean = false,
+    /** [segapBoard]: what it is ("Raspberry Pi 4 Model B"). */
+    val model: String? = null,
 ) {
+    /** What runs on a router, with its version. */
+    val firmware: String? get() = fw?.let { (if (segapBoard) "SegAP" else "HaLowRouter") + " $it" }
+
     /** "HaLow", "Wi-Fi · Home", "USB · RC32 DD60", "HaLow · upstream". */
     val connLabel: String
         get() = when (conn) {
@@ -148,7 +156,8 @@ class NetworkMap(
          * addresses are SegAP's (root engine; with Shizuku Android picks them). [phoneName]: the phone's name.
          * [probes]: the phone's own pings of its neighbours ([LinkProber.results], by IP), as of [nowMs] (epoch ms);
          * one older than [PROBE_MAX_AGE_MS] counts as unknown. An RC32's signal and ping readings count as unknown
-         * once its answer is older than [RC32_LINK_MAX_AGE_MS] ([Rc32State.clientsAt], [Rc32State.statusAt]).
+         * once its answer is older than [RC32_LINK_MAX_AGE_MS] ([Rc32State.clientsAt], [Rc32State.statusAt]). [linux]:
+         * the links whose board runs SegAP itself, by link id, with what it said last (LinuxBoards.ofLinks).
          */
         fun build(
             config: HotspotConfig,
@@ -161,7 +170,8 @@ class NetworkMap(
             phoneName: String,
             probes: Map<String, PingResult> = emptyMap(),
             nowMs: Long = System.currentTimeMillis(),
-        ): NetworkMap = Builder(config, clients, hotspotRunning, gatewaysKnown, usb, rc32, upstream, phoneName, probes, nowMs).build()
+            linux: Map<String, LinuxBoardState?> = emptyMap(),
+        ): NetworkMap = Builder(config, clients, hotspotRunning, gatewaysKnown, usb, rc32, upstream, phoneName, probes, nowMs, linux).build()
 
         /** A ping of the phone's older than this says nothing. */
         const val PROBE_MAX_AGE_MS = 15_000L
@@ -184,11 +194,13 @@ class NetworkMap(
             }
         }.filter { Ipv4.parse(it) != null }.distinct()
 
-        /** "rmnet_data0" -> "Mobile data", "wlan0" -> "Wi-Fi"; other names as they are. */
+        /** "rmnet_data0" (Qualcomm), "ccmni0" (MediaTek), "seth_lte9" (Unisoc) -> "Mobile data", "wlan0" -> "Wi-Fi"; other names as they are. */
         fun upstreamLabel(name: String?): String? {
             val n = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            // "v4-rmnet_data0": the same connection's IPv4 side on an IPv6-only network.
+            val base = n.removePrefix("v4-")
             return when {
-                n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("v4-rmnet") -> "Mobile data"
+                base.startsWith("rmnet") || base.startsWith("ccmni") || base.startsWith("seth_") -> "Mobile data"
                 n.startsWith("wlan") -> "Wi-Fi"
                 n.startsWith("eth") -> "Ethernet"
                 n.startsWith("tun") -> "VPN"
@@ -219,6 +231,7 @@ class NetworkMap(
         val phoneName: String,
         val probes: Map<String, PingResult>,
         val nowMs: Long,
+        val linux: Map<String, LinuxBoardState?>,
     ) {
         val out = LinkedHashMap<String, MapNode>()
         val notes = mutableListOf<String>()
@@ -539,6 +552,20 @@ class NetworkMap(
             }
         }
 
+        /** A board that runs SegAP itself, on link [l]: a router on the phone's USB, with nothing of the HaLow network. */
+        fun boardNode(i: Int, l: UsbLink, st: Rc32Status?): MapNode {
+            val ls = usb?.link(l.id)
+            val noPeer = ls?.reason?.startsWith("no_peer") == true
+            val host = st?.hostname?.takeIf { it.isNotBlank() }
+            return MapNode(
+                "link:${l.id}", MapKind.ROUTER, host ?: l.name, host, ls?.peer,
+                addresses = listOfNotNull(ls?.peer?.let { MapAddress("On the USB link", it) }), mac = st?.mac?.takeIf { it.isNotBlank() },
+                parentKey = PHONE, through = phoneName, conn = MapConn.USB, connDetail = l.name, color = MapColor.Link(i),
+                fw = st?.fw, linkId = l.id, note = if (noPeer) "The board doesn't answer on the link" else null,
+                link = phoneLink(ls?.peer.takeUnless { noPeer }), segapBoard = true, model = st?.board?.takeIf { it.isNotBlank() },
+            )
+        }
+
         fun halowSide(links: List<Pair<Int, UsbLink>>) {
             val phoneMacs = usb?.devices?.mapNotNull { it.hostMac?.lowercase() }?.toSet() ?: emptySet()
 
@@ -558,6 +585,10 @@ class NetworkMap(
 
             // 1. The RC32s on the phone's links, in link order, each where the phone reaches it.
             for ((i, l) in links) {
+                if (l.id in linux) {
+                    add(boardNode(i, l, linux[l.id]?.status))
+                    continue
+                }
                 val st = rc32[l.id]
                 val ls = usb?.link(l.id)
                 val net = netOf[l.id]

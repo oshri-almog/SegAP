@@ -252,8 +252,8 @@ export function phoneMarkerEl(name: string, online: boolean, title: string): HTM
   return el;
 }
 
-/** A SegAP router: a small router box with two antennas (its fixed position). */
-export function routerMarkerEl(name: string, online: boolean, title: string): HTMLElement {
+/** A SegAP router: a small router box with two antennas; a typed place is marked with a diamond, a live one with a circle. */
+export function routerMarkerEl(name: string, online: boolean, title: string, live = false): HTMLElement {
   const el = document.createElement("div");
   el.style.cssText = "width:22px;height:18px;";
   el.title = title;
@@ -264,7 +264,7 @@ export function routerMarkerEl(name: string, online: boolean, title: string): HT
     `<path d="M6 8V2M16 8V2" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>` +
     `<path d="M6 8V2M16 8V2" stroke="${color}" stroke-width="1.6" stroke-linecap="round"/>` +
     `<rect x="1.5" y="8" width="19" height="8.5" rx="2.5" fill="${color}" stroke="#fff" stroke-width="1.6"/>` +
-    `<circle cx="6" cy="12.3" r="1.2" fill="#fff"/><circle cx="10" cy="12.3" r="1.2" fill="#fff"/></svg>`;
+    (live ? `<circle cx="11" cy="12.3" r="2.6" fill="#fff"/></svg>` : `<path d="M11 9.3l3 3-3 3-3-3z" fill="#fff"/></svg>`);
   el.appendChild(labelEl(name));
   return el;
 }

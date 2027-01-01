@@ -75,7 +75,7 @@ A test prints `PASS` and `FAIL` lines, and the last line of each says how it wen
 | `61-guard` | Changes that nobody confirms or that cost the Pi its connection; a cable that is pulled out |
 | `62-cut-applies` | The power goes at five moments of an apply |
 | `63-country` | A country without the channel of the Pi's own Wi-Fi is refused; another one is taken, and taken back |
-| `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed, installed again, purged |
+| `70-package` | `install.sh`, an upgrade, one that doesn't work, the power cut in two phases of an upgrade, removed after a restart, installed again, purged |
 | `71-rescue` | Installed with apt from a file, with settings of the user's own around it; a timer that removes SegAP and restarts the Pi when nobody winds it up |
 | `73-from-root` | A SegAP that ran as root becomes `segapduser`'s with the upgrade, goes back to the old package, and comes again, over a restart. It needs `segap_0.9.2-1_amd64.deb` beside the tested package: version 0.9.4 or older, built with `SEGAP_VERSION=0.9.2-1` from commit `bedc5b9` |
 | `80-page` | The web page in Chromium, from the setup code to the first network; every page, with pictures |

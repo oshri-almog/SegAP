@@ -18,6 +18,7 @@ import {
   tsAuthKeySchema,
   tsLoginSchema,
   tsTagSchema,
+  type InstallKind,
   type TsApiCredentialBody,
   type TsAuthKeyBody,
   type TsCheck,
@@ -34,7 +35,7 @@ import dayjs from "dayjs";
 import { useState, type ReactNode } from "react";
 import { api, seg } from "../../../api/client";
 import { isApiError, notifyError, notifySuccess, sentence, tsChecksOf } from "../../../api/errors";
-import { qk } from "../../../api/hooks";
+import { qk, useInstall } from "../../../api/hooks";
 import { Hint, KeyValue, Mono } from "../../../components/common";
 import { DASH, formatDateTime } from "../../../lib/format";
 import { dnsSuffix, misplacedKey } from "./format";
@@ -328,13 +329,13 @@ export function RenameDialog({ device, self, onClose }: { device: TsDevice; self
 }
 
 /** Renaming this server without API access: how to do it elsewhere. */
-export function renameHelp(): void {
+export function renameHelp(install: InstallKind): void {
   modals.open({
     title: "Rename this server",
     children: (
       <Text size="sm">
-        Renaming needs Tailscale API access (below). Without it: rename the machine in the admin console (Machines → … → Edit machine name), or set TS_HOSTNAME in
-        .env and run docker compose up -d (only while the name follows the OS hostname).
+        Renaming needs Tailscale API access (below). Without it: rename the machine in the admin console (Machines → … → Edit machine name)
+        {install === "docker" && ", or set TS_HOSTNAME in .env and run docker compose up -d (only while the name follows the OS hostname)"}.
       </Text>
     ),
   });
@@ -396,6 +397,7 @@ export function RemoveDialog({ device, onClose }: { device: TsDevice; onClose: (
 /** Logs this server out: the machine name typed; optionally lets it log back in at once. */
 export function LogoutDialog({ name, canRelogin, onClose }: { name: string; canRelogin: boolean; onClose: () => void }) {
   const cache = useTsCache();
+  const { loginAgain } = useInstall();
   const [typed, setTyped] = useState("");
   const [auto, setAuto] = useState(false);
   const logout = useMutation({
@@ -411,9 +413,8 @@ export function LogoutDialog({ name, canRelogin, onClose }: { name: string; canR
     <Modal opened onClose={onClose} title="Log this server out of Tailscale?">
       <Stack gap="sm">
         <RedAlert>
-          The server leaves the tailnet at once: every phone and browser loses it, this page included. To log it back in: use the login link in docker compose
-          logs tailscale, open the local console on the Docker host (docker compose --profile console up -d console, then the link from docker compose exec server
-          node api/dist/tools/tscheck.js), or tick the box below.
+          The server leaves the tailnet at once: every phone and browser loses it, this page included. To log it back in: {loginAgain}, or tick
+          the box below.
         </RedAlert>
         <TextInput label="Type the machine name to confirm" placeholder={name} value={typed} onChange={(e) => setTyped(e.currentTarget.value)} autoComplete="off" data-autofocus />
         {canRelogin && <Checkbox label="Log back in automatically right away" checked={auto} onChange={(e) => setAuto(e.currentTarget.checked)} />}

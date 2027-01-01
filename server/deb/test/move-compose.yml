@@ -1,0 +1,33 @@
+# For move.sh only, on top of ../../docker-compose.yml: the same services from an image of this source tree under another name,
+# a private control server for Tailscale (headscale) instead of the real one, and no start by itself after a reboot.
+services:
+  control:
+    image: ${HEADSCALE_IMAGE}
+    container_name: mgmtdeb-control
+    command: ["serve"]
+    user: "0:0"
+    volumes: ["${WORK}/headscale:/etc/headscale:ro"]
+    tmpfs: [/var/lib/headscale, /var/run/headscale]
+    mem_limit: 200m
+  netns:
+    restart: "no"
+  tailscale:
+    depends_on: [control]
+    restart: "no"
+    mem_limit: 200m
+  tshelper:
+    build: !reset null
+    image: mgmtdeb-old:test
+    pull_policy: never
+    restart: "no"
+    mem_limit: 200m
+  db:
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "timescaledb.max_background_workers=3"]
+    restart: "no"
+    mem_limit: 700m
+  server:
+    build: !reset null
+    image: mgmtdeb-old:test
+    pull_policy: never
+    restart: "no"
+    mem_limit: 400m

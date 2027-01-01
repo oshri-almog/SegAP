@@ -15,6 +15,7 @@ mkdir -p "$T/openwrt" "$T/old" "$T/asis" segapd/dist/pi-test
 echo "module pi-src" > "$T/go.mod" # so that "go vet ./..." and "go test ./..." of segapd pass over the copies
 (cd .. && git archive $BEFORE openwrt/segapd openwrt/package) | tar -xf - -C "$T/old"
 tar -cf - --exclude=./segapd/dist --exclude=./package/dist ./segapd ./package | tar -xf - -C "$T/openwrt"
+cp ../LICENSE* ../COPYING "$T/" 2>/dev/null || : # the package's licence texts name SegAP's own, once it has one
 cp "$T/openwrt/segapd/cmd/segapd-pi/main.go" "$T/asis/main.go"
 main=$T/openwrt/segapd/cmd/segapd-pi/main.go
 if ! grep -q 'case "usbport":' "$main"; then

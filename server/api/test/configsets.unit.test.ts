@@ -71,6 +71,53 @@ describe("the fixtures", () => {
   });
 });
 
+describe("applySet: a board with one Wi-Fi network (cap esp32)", () => {
+  const board: SetDevice = { ...rdev, oneNetwork: true };
+  const own = (name: string): J => ({ ...router(), groups: [group("g1", name, 44)] });
+  it("keeps its own network and gets no second one", () => {
+    const r = applySet({ config: own("Home"), doc: doc({ networks: [net({ shareSubnet: true, tailscale: true })] }), device: board, managed: EMPTY_MANAGED });
+    expect(r.problems).toEqual([]);
+    expect(groupsOf(r.config).map((x) => [x["id"], x["name"], x["enabled"]])).toEqual([["g1", "Home", true]]);
+    expect(r.managed.networks).toEqual([]);
+  });
+  it("follows the set's network with the name of its own, without what it can't do, and stays on it", () => {
+    const d = doc({ networks: [net({ id: "fnet000002", name: "Other" }), net({ shareSubnet: true, tailscale: true, exitNodeIp: "100.64.0.9", exitNodeName: "gate" })] });
+    const r = applySet({ config: own("crew"), doc: d, device: board, managed: EMPTY_MANAGED });
+    expect(groupsOf(r.config)).toHaveLength(1);
+    expect(groupsOf(r.config)[0]).toMatchObject({ id: "fnet000001", password: "crew-pass-1", gateway: "192.168.44.1", tailscale: true, shareSubnet: false, exitNodeIp: "", exitNodeName: "" });
+    const again = applySet({ config: r.config, doc: d, device: board, managed: r.managed });
+    expect(again.changed).toBe(false);
+  });
+  it("keeps the set's other networks while it can do one only: a board back on an older version for a while", () => {
+    const d = doc({ networks: [net({ id: "fnet000001", name: "Crew", password: "crew-pass-1", canReach: ["fnet000002"] }),
+      net({ id: "fnet000002", name: "Guests", password: "guest-pass-1", shareSubnet: true }), net({ id: "fnet000003", name: "Cams", password: "cams-pass-1", enabled: false })],
+    clients: { blocked: [], fixed: [{ mac: "0e:5e:a1:00:7c:41", network: "fnet000002", host: 20, label: "door" }] } });
+    const all = applySet({ config: own("Home"), doc: d, device: { ...board, oneNetwork: false }, managed: EMPTY_MANAGED });
+    expect(groupsOf(all.config)).toHaveLength(4);
+    // the device's own choice per network: which radios it is on
+    for (const x of groupsOf(all.config)) x["on"] = ["radio0"];
+    const old = applySet({ config: all.config, doc: d, device: board, managed: all.managed });
+    expect([old.problems, old.changed, old.summary]).toEqual([[], false, []]);
+    expect(old.managed.networks.sort()).toEqual(["fnet000001", "fnet000002", "fnet000003"]);
+    // a change of the set reaches the network it runs; the others wait
+    const d2 = doc({ ...d, networks: d.networks.map((n) => ({ ...n, leaseHours: 3 })) });
+    const edited = applySet({ config: old.config, doc: d2, device: board, managed: old.managed });
+    expect(groupsOf(edited.config).map((x) => [x["id"], x["leaseHours"]])).toEqual([["g1", 12], ["fnet000001", 3], ["fnet000002", 12], ["fnet000003", 12]]);
+    expect(g(edited.config, "fnet000001")!["canReach"]).toEqual(["fnet000002"]);
+    // and back on the newer version everything follows
+    const back = applySet({ config: edited.config, doc: d2, device: { ...board, oneNetwork: false }, managed: edited.managed });
+    expect(groupsOf(back.config).map((x) => [x["leaseHours"], x["on"]])).toEqual([[12, ["radio0"]], [3, ["radio0"]], [3, ["radio0"]], [3, ["radio0"]]]);
+    // what the set no longer has still goes
+    const less = applySet({ config: old.config, doc: doc({ networks: d.networks.slice(0, 2) }), device: board, managed: old.managed });
+    expect(groupsOf(less.config).map((x) => x["id"])).toEqual(["g1", "fnet000001", "fnet000002"]);
+    expect(less.summary).toContain('network "Cams" removed');
+  });
+  it("other routers get all of the set's networks as before", () => {
+    const r = applySet({ config: own("Home"), doc: doc({ networks: [net()] }), device: rdev, managed: EMPTY_MANAGED });
+    expect(groupsOf(r.config)).toHaveLength(2);
+  });
+});
+
 describe("applySet: a set that sets nothing", () => {
   it("changes nothing on any device", () => {
     for (const [c, d] of [[phone(), dev], [router(), rdev], [{}, dev], [{ ssid: "x", groups: "junk" }, dev]] as [J, SetDevice][]) {
@@ -199,6 +246,28 @@ describe("applySet: profiles and defaults", () => {
     expect(p).toMatchObject({ name: "Ops", ssid: "North yard Van 3 7c31", channel: 1, iface: "swlan0", bssid: "0e:5e:a1:00:7c:31", macMode: "RANDOM", wifiMode: "KEEP", engineMode: "AUTO" });
     expect(r.config["activeProfile"]).toBe("p1");
     expect(fillSsid("{site}-x", { name: "a", mac4: "b", site: null })).toBe("-x");
+  });
+
+  it("leaves a phone's USB Wi-Fi adapter as it is, also with a forced Wi-Fi mode", () => {
+    for (const iface of ["usb", "usb:0e:5e:a1:00:7c:44"]) {
+      const c = { ...phone(), iface };
+      c["profiles"] = (c["profiles"] as J[]).map((p) => ({ ...p, iface }));
+      expect(allProblems(readPhoneConfig(c), "android")).toEqual([]);
+      for (const wifiMode of ["KEEP", "OFF"] as const) {
+        const r = merge(c, doc({ profiles: [prof()], activeProfile: "fprof00001", defaults: { wifiMode } }));
+        expect(r.problems).toEqual([]);
+        expect(r.config).toMatchObject({ iface, wifiMode, activeProfile: "fprof00001" });
+        expect((r.config["profiles"] as J[]).map((p) => p["iface"])).toEqual([iface, iface, iface]);
+      }
+    }
+  });
+
+  it("switches to a profile on the USB Wi-Fi adapter", () => {
+    const c = phone();
+    (c["profiles"] as J[])[1]!["iface"] = "usb";
+    const r = merge(c, doc({ profiles: [prof({ id: "fnight0001", name: "Night" })], activeProfile: "fnight0001" }));
+    expect(r.problems).toEqual([]);
+    expect(r.config).toMatchObject({ iface: "usb", activeProfile: "fnight0001" });
   });
 
   it("takes over a profile of the same name, and the profile in use follows", () => {

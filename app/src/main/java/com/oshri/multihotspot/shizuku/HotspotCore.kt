@@ -406,6 +406,8 @@ class HotspotCore {
             override fun getOpPackageName(): String = SHELL_PACKAGE
             override fun getAttributionTag(): String? = null
             override fun getApplicationContext(): Context = this
+            // Android 12+ only: older frameworks never call it (and the Shizuku engine needs Android 11+ anyway).
+            @androidx.annotation.RequiresApi(31)
             override fun getAttributionSource(): android.content.AttributionSource =
                 android.content.AttributionSource.Builder(android.os.Process.myUid()).setPackageName(SHELL_PACKAGE).build()
         }

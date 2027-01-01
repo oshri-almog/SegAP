@@ -484,6 +484,39 @@ describe("parent pairing over HaLow and the station's address", () => {
     const sta = await node(staId);
     expect(sta.mgmt.unit).toMatchObject({ paired: true, kid: sta.mgmt.kid });
   });
+
+  it("joins the network of an access point: the server passes the password on, encrypted, and shows it to nobody", async () => {
+    const join = (id: string, body: object, as?: string) => t.api("POST", `/api/v1/nodes/${id}/join`, body, as);
+    expect((await join(staId, { apId }, "op")).status).toBe(403);
+    expect((await join(staId, { apId: staId })).status).toBe(400);
+    expect((await join(apId, { apId: staId })).status).toBe(400);         // a client has no network to join
+    expect((await join(staId, { apId: randomUUID() })).status).toBe(400);
+    const net = boards()[USB].halow;
+    // the unit masks its secrets and the server never set this one: it can't pass on what it doesn't know
+    const unknown = await join(staId, { apId });
+    expect(unknown.status).toBe(409);
+    expect(unknown.json.error.message).toMatch(/doesn't know the password/);
+    const pass = "a-field-pass-77";
+    const c = (await t.api("GET", `/api/v1/nodes/${apId}/config`)).json;
+    const known = structuredClone(c.config);
+    known.halow.pass = pass;
+    expect((await t.api("PUT", `/api/v1/nodes/${apId}/config`, { config: known, baseRev: c.rev, acknowledge: ["halow-radio"] })).status).toBe(200);
+    await confirmUntil(async () => ((await node(apId)).mgmt.pending?.state === "confirmed" ? true : null), "the access point's password confirmed");
+    await waitFor(async () => ((await node(staId)).online ? true : null), "the station again");
+    // the unit was on another network before
+    Object.assign(boards()["remote"].halow, { mode: "ap", ssid: "Another-Net", pass: "another-pass-1" });
+    sim.units["remote"]!.reboot(0);
+    const n = sim.httpCalls.length;
+    const r = await join(staId, { apId });
+    expect(r.status).toBe(200);
+    expect(r.json.paths).toEqual(expect.arrayContaining(["halow.mode", "halow.pass", "halow.ssid"]));
+    expect(r.json.pending).toMatchObject({ kind: "config", autoConfirm: true });
+    expect(boards()["remote"].halow).toMatchObject({ mode: "sta", ssid: net.ssid, pass });
+    const seen = JSON.stringify([r.json, await auditOf(staId), sim.httpCalls.slice(n)]);
+    expect(seen).toContain("client of the HaLow network of");
+    expect(seen).not.toContain(pass);
+    await confirmUntil(async () => ((await node(staId)).mgmt.pending?.state === "confirmed" ? true : null), "joined and confirmed");
+  });
 });
 
 describe("unpairing and phones that cannot sign", () => {

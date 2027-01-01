@@ -227,9 +227,14 @@ func TestValidationCatchesProblems(t *testing.T) {
 	}
 	// Android-only fields are ignored on the router.
 	c = cfg(group("g1", "192.168.10.1"))
-	c.Iface, c.BSSID, c.WifiMode = "wlan0", "nope", "KEEP"
-	if ps := Validate(c); len(ps) != 0 {
-		t.Errorf("android-only fields checked: %v", ps)
+	for _, iface := range []string{"wlan0", "usb", "usb:0e:5e:a1:00:7c:31"} {
+		c.Iface, c.BSSID, c.WifiMode = iface, "nope", "KEEP"
+		if ps := Validate(c); len(ps) != 0 {
+			t.Errorf("android-only fields checked: %v", ps)
+		}
+		if c2, err := Parse(c.Marshal()); err != nil || c2.Iface != iface {
+			t.Errorf("iface %s not kept: %v", iface, err)
+		}
 	}
 }
 

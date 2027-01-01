@@ -28,11 +28,12 @@ object ConfigWriter {
     fun defaultGroupId(c: HotspotConfig): String =
         (c.groups.firstOrNull { !it.internet } ?: c.groups.firstOrNull { !it.devicesSeeEachOther } ?: c.groups.last()).id
 
-    fun hostapdConf(c: HotspotConfig, countryCode: String): String = buildString {
+    /** [countryCode]: the device's own ([CountryCode]); null = not known, and hostapd leaves the driver's rules as they are. */
+    fun hostapdConf(c: HotspotConfig, countryCode: String?): String = buildString {
         appendLine("interface=${c.iface}")
         appendLine("driver=nl80211")
         appendLine("ctrl_interface=/data/vendor/wifi/hostapd/ctrl")
-        appendLine("country_code=$countryCode")
+        if (countryCode != null) appendLine("country_code=$countryCode")
         appendLine("hw_mode=g")
         // 0 = automatic: mh_engine.sh picks the channel when it starts (and moves the 40 MHz side with it).
         appendLine("channel=${c.channel}")
@@ -168,8 +169,30 @@ object ConfigWriter {
         }
     }
 
+    /**
+     * The access policy share as the engine's acl.conf ([AclConf], where the format is described), or null when the
+     * config has none. [c]: resolved against its networks, links and fixed IPs ([AclConf.target]).
+     */
+    fun aclConf(c: HotspotConfig): String? = AclConf.compile(c).text
+
+    /** Writes [text] as [dir]/acl.conf; null (no share) deletes an old one. */
+    fun writeAcl(text: String?, dir: File) {
+        val f = File(dir, "acl.conf")
+        if (text == null) {
+            f.delete()
+            return
+        }
+        dir.mkdirs()
+        val tmp = File(dir, "acl.conf.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(f)) {
+            f.delete()
+            tmp.renameTo(f)
+        }
+    }
+
     /** Writes all engine files into [dir] (replacing its previous content). */
-    fun writeAll(c: HotspotConfig, countryCode: String, dir: File, wlHelper: String = "") {
+    fun writeAll(c: HotspotConfig, countryCode: String?, dir: File, wlHelper: String = "") {
         dir.deleteRecursively()
         dir.mkdirs()
         File(dir, "engine.conf").writeText(engineConf(c, wlHelper))
@@ -179,6 +202,8 @@ object ConfigWriter {
         File(dir, "static.conf").writeText(staticConf(c))
         if (c.blockedMacs.isNotEmpty()) File(dir, "deny.txt").writeText(denyFile(c))
         tailscaleConf(c).takeIf { it.isNotEmpty() }?.let { File(dir, "ts.conf").writeText(it) }
+        // The access policy goes in at every start (after the firewall), and live with "mh_engine.sh acl".
+        aclConf(c)?.let { File(dir, "acl.conf").writeText(it) }
     }
 
     private fun hex(s: String): String = s.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it.toInt() and 0xFF) }

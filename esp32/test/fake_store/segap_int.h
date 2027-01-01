@@ -1,0 +1,11 @@
+#pragma once
+#include <stdio.h>
+#include <string.h>
+#include "fake.h"
+#include "segap/board.h"
+#include "segap/config.h"
+#include "segap/core.h"
+#include "segap/log.h"
+#include "segap/plan.h"
+#include "segap/store.h"
+int64_t segap_time_ms(void);

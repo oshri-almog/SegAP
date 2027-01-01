@@ -22,7 +22,7 @@ export default function FixedIpsPage() {
   const config = d.config;
   // the editors' shape of a connected device, to choose from
   const clients = (status?.clients ?? []).map((c): HotspotClient => ({
-    mac: c.mac, groupId: c.group || null, groupName: networkName(config, c.group), ip: c.ip || null, hostname: c.hostname || null, rssi: c.rssi,
+    mac: c.mac, groupId: c.group || null, groupName: networkName(config, c.group), ip: c.ip || null, hostname: c.hostname || null, on: null, rssi: c.rssi,
     linkDownKbps: null, linkUpKbps: null, uploadBytes: null, downloadBytes: null, uploadRate: null, downloadRate: null, connectedSince: null,
   }));
   const props = { config, onChange: d.change, readOnly: d.saving, router: true, noun: "Pi", ownPage: true, clients };

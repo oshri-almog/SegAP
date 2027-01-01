@@ -15,7 +15,7 @@
  * every 5 minutes (unitRound, called by the other rounds' interval), on Sync now (manual) and when a unit's set changes.
  */
 import {
-  canonText, CONFIG_SET_MODES, getPath, meshOwnsPath, sendablePath, setHalowPathProblem, templatePathProblem, validateUnitConfig,
+  canonText, CONFIG_SET_MODES, getPath, meshOwnsPath, ownsPath, sendablePath, setHalowPathProblem, templatePathProblem, validateUnitConfig,
   type ConfigSetCheckResult, type ConfigSetDoc, type ConfigSetMode, type ConfigSetSyncResult, type ConfigSetVia, type MeshDoc, type NodeSetState,
   type SetSyncStatus, type SetUnitState,
 } from "@segap/shared";
@@ -27,7 +27,7 @@ import { badRequest, notFound } from "../http.js";
 import { fetchNodeConfig, latestRow } from "./configs.js";
 import { createSetJob, reflectSetJob, unitProblems } from "./jobs.js";
 import { mgmtCapsOf } from "./manage.js";
-import { getNodeRow, type NodeRow } from "./nodes.js";
+import { getNodeRow, ownerOf, type NodeRow } from "./nodes.js";
 import { clearHalow, halowLeaves, setPartial } from "./setconfig.js";
 
 type J = Record<string, unknown>;
@@ -121,7 +121,7 @@ async function storedConfigOf(ctx: Pick<Ctx, "db" | "ring">, nodeId: string): Pr
 interface Evaluation {
   /** The set's values (nested, secrets in clear). */
   config: J;
-  /** The key paths the set manages on the unit (its mesh's and the sections it lacks left out). */
+  /** The key paths the set manages on the unit (its mesh's, those the ESP32 device it is on sets, and the sections it lacks left out). */
   paths: string[];
   /** Those whose value differs in its stored configuration (all of them when it is not known). */
   differs: string[];
@@ -130,9 +130,10 @@ interface Evaluation {
   stored: J | null;
 }
 
-function evaluate(ctx: Pick<Ctx, "ring">, config: J, stored: J | null, mesh: MeshOf | null): Evaluation {
+function evaluate(ctx: Pick<Ctx, "ring">, config: J, stored: J | null, mesh: MeshOf | null, n: NodeRow | null): Evaluation {
+  const owns = n ? ownerOf(n)?.parts ?? [] : [];
   const all = [...halowLeaves(config).keys()].sort();
-  const paths = all.filter((p) => !(mesh && meshOwnsPath(p, mesh.doc)) && (!stored || getPath(stored, p.split(".")[0]!) !== undefined));
+  const paths = all.filter((p) => !(mesh && meshOwnsPath(p, mesh.doc)) && !ownsPath(owns, p) && (!stored || getPath(stored, p.split(".")[0]!) !== undefined));
   const differs = paths.filter((p) => !stored || canonText(getPath(stored, p)) !== canonText(getPath(config, p)));
   const hash = revisionId(ctx.ring, "node", `config-set:${canonText(setPartial(config, paths))}`);
   return { config, paths, differs, hash, stored };
@@ -217,7 +218,7 @@ export async function unitStates(ctx: Ctx, setId: string): Promise<SetUnitState[
   for (const f of followers) {
     const n = await getNodeRow(ctx.db, f.node_id);
     const row = states.get(f.node_id);
-    const ev = evaluate(ctx, config, await storedConfigOf(ctx, f.node_id), meshes.get(f.node_id) ?? null);
+    const ev = evaluate(ctx, config, await storedConfigOf(ctx, f.node_id), meshes.get(f.node_id) ?? null, n);
     const st = stateOf(row, setId, ev);
     const mine = row && row.set_id === setId;
     out.push({
@@ -239,7 +240,7 @@ export async function checkUnits(ctx: Ctx, setId: string, doc: ConfigSetDoc): Pr
   for (const f of followers) {
     const n = await getNodeRow(ctx.db, f.node_id);
     if (!n) continue;
-    const ev = evaluate(ctx, config, await storedConfigOf(ctx, f.node_id), meshes.get(f.node_id) ?? null);
+    const ev = evaluate(ctx, config, await storedConfigOf(ctx, f.node_id), meshes.get(f.node_id) ?? null, n);
     if (!ev.differs.length) {
       units.push({ nodeId: f.node_id, name: f.name, change: "none", paths: [], problems: [] });
       continue;
@@ -291,7 +292,7 @@ export async function syncUnits(ctx: Ctx, setId: string, opts: { nodeIds?: strin
       await fetchNodeConfig(ctx.db, ctx.ring, ctx.agents, n.id, false, true, ctx.log).catch(() => null);
       stored = await storedConfigOf(ctx, f.node_id);
     }
-    const ev = evaluate(ctx, config, stored, meshes.get(f.node_id) ?? null);
+    const ev = evaluate(ctx, config, stored, meshes.get(f.node_id) ?? null, n);
     if (!ev.paths.length || (ev.stored && !ev.differs.length)) {
       await writeState(ctx.db, f.node_id, { setId, status: "in-sync", message: null, paths: ev.paths, hash: ev.hash, synced: true, appliedRev: set.rev, clearFailed: true });
       results.push({ nodeId: f.node_id, name: f.name, result: "unchanged", message: null });
@@ -388,7 +389,7 @@ export async function nodeSetState(ctx: Ctx, nodeId: string): Promise<NodeSetSta
     return { nodeId, mode: f.mode, set: null, via: "none", status: "none", message: null, paths: [], jobId: row?.job_id ?? null, appliedRev: null, syncedAt: null,
       mesh: meshOut };
   }
-  const ev = evaluate(ctx, setHalow(ctx, set.doc), await storedConfigOf(ctx, nodeId), mesh);
+  const ev = evaluate(ctx, setHalow(ctx, set.doc), await storedConfigOf(ctx, nodeId), mesh, await getNodeRow(ctx.db, nodeId));
   const st = stateOf(row, set.id, ev);
   const mine = !!row && row.set_id === set.id;
   return {

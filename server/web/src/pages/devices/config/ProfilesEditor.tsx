@@ -2,12 +2,14 @@
  * Hotspot profiles (the app's Hotspot tab): Wi-Fi name, channel, radio and engine per profile. The profile in
  * use is chosen on the Overview tab (as in the app's Status tab); editing it here changes the settings in effect.
  * On a router: bands (2.4, 5 or both), the 5 GHz channel and width instead of the phone's interface, Wi-Fi mode,
- * MAC address and engine. The settings alone are ProfileForm: a device's own page (ownPage) uses it in plainer words.
+ * MAC address and engine. On an ESP32 device: the bands its own radio has, one at a time, and a row for each HaLow
+ * board's Wi-Fi (ProfileRadios.tsx). The settings alone are ProfileForm: a device's own page (ownPage) uses it in
+ * plainer words.
  */
 import { Badge, Button, Chip, Group, Menu, Modal, NumberInput, Paper, Radio, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconCopy, IconDots, IconPencil, IconRefresh, IconTrash } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { randomLocalMac } from "../../../lib/ipv4";
 import {
   CHANNELS_24GHZ,
@@ -21,6 +23,7 @@ import {
   addProfile,
   deleteProfile,
   effectiveBands,
+  isUsbIface,
   saveProfile,
   ssidBytes,
   syncedProfiles,
@@ -29,7 +32,10 @@ import {
 } from "../../../lib/phoneConfig";
 import { Hint } from "../../../components/basics";
 import { type EditorProps, SectionLabel, SwitchRow, nounOf } from "./shared";
+import { channels5g, readEsp32 } from "@segap/shared";
+import type { EspContext } from "../../../lib/esp32";
 import { FromSetBadge } from "../../config/FromSetBadge";
+import { BoardRadios, MeasureChannels } from "./ProfileRadios";
 
 function channelFrequency(ch: number): number {
   return ch === 14 ? 2484 : 2407 + 5 * ch;
@@ -111,6 +117,11 @@ export function ProfileForm({
   ownPage = false,
   channels = {},
   widths = {},
+  esp = null,
+  country = "",
+  measure,
+  boards,
+  adapters = [],
 }: {
   profile: HotspotSettings;
   edit: (patch: Partial<HotspotProfile>) => void;
@@ -124,6 +135,14 @@ export function ProfileForm({
   channels?: Partial<Record<string, number[]>>;
   /** The channel widths in MHz the radio of a band has; absent: not known, so all. */
   widths?: Partial<Record<string, number[]>>;
+  /** An ESP32 device, and the country its radio is set to. */
+  esp?: EspContext | null;
+  country?: string;
+  /** An ESP32 device: measuring the channels, and the HaLow boards' Wi-Fi. */
+  measure?: ReactNode;
+  boards?: ReactNode;
+  /** A phone: the specific USB Wi-Fi adapters ("usb:<MAC>") to offer besides the one this profile names. */
+  adapters?: string[];
 }) {
   const engine: EngineMode = profile.engineMode ?? "AUTO";
   const ssidError = validateSsid(profile.ssid);
@@ -131,6 +150,9 @@ export function ProfileForm({
   const on24 = !router ? !profile.band5 : bands.includes("2g");
   const on5 = !router ? profile.band5 : bands.includes("5g");
   const bandValue = bands.includes("2g") && bands.includes("5g") ? "both" : bands.includes("5g") ? "5g" : "2g";
+  // the ESP32's radio: 12 and 13 only where a country allows them; a stored channel stays in the list
+  const channels24 = CHANNELS_24GHZ.filter((c) => !esp || c <= 11 || !["", "US", "CA"].includes(country) || c === profile.channel);
+  const channels5 = esp ? [...new Set([...channels5g(country), ...(profile.channel5 ? [profile.channel5] : [])])] : CHANNELS_5GHZ;
   const offerBoth = bothBands || bandValue === "both";
   // "as the radio is set" means nothing on a device whose radios only SegAP sets
   const ap = ownPage ? "Wi-Fi" : "hotspot";
@@ -155,8 +177,18 @@ export function ProfileForm({
         disabled={readOnly}
       />
 
-      <SectionLabel>Band</SectionLabel>
-      {router ? (
+      <SectionLabel>{esp ? "SegAP's own radio" : "Band"}</SectionLabel>
+      {esp ? (
+        <>
+          <SegmentedControl value={on5 ? "5g" : "2g"} onChange={(v) => edit({ bands: [v], band5: v === "5g" })} disabled={readOnly} w="fit-content" aria-label="Band"
+            data={[{ value: "2g", label: "2.4 GHz" }, { value: "5g", label: "5 GHz", disabled: !esp.board.bands.includes("5g") && !on5 }]} />
+          <Hint>
+            {esp.board.bands.includes("5g")
+              ? `The own radio (${esp.board.chip ?? "ESP32-C5"}) serves one band at a time.${country ? "" : " Channels 149 to 165 (5.8 GHz) need a country: choose it under Hardware, Radio."} 52 to 144 are for radar and never offered.`
+              : `The own radio (${esp.board.chip ?? "not read yet"}) has 2.4 GHz only.`}
+          </Hint>
+        </>
+      ) : router ? (
         <>
           <SegmentedControl
             value={bandValue}
@@ -192,7 +224,7 @@ export function ProfileForm({
         <Group gap="md" align="flex-end">
           <Select
             label="Channel (5 GHz)"
-            data={[{ value: "0", label: "Auto" }, ...channelChoices(CHANNELS_5GHZ, channels["5g"], profile.channel5)]}
+            data={[{ value: "0", label: "Auto" }, ...channelChoices(channels5, channels["5g"], profile.channel5).map((c) => (esp && Number(c.value) >= 149 ? { ...c, label: `${c.label} (5.8 GHz)` } : c))]}
             value={String(profile.channel5)}
             onChange={(v) => edit({ channel5: Number(v ?? 0) })}
             allowDeselect={false}
@@ -202,7 +234,8 @@ export function ProfileForm({
           {router && (
             <Select
               label="Channel width (5 GHz)"
-              data={ownPage ? [{ value: "", label: "As wide as possible" }, ...widthChoices(widths["5g"], profile.width5)] : WIDTH_CHOICES}
+              data={esp ? WIDTH_CHOICES.filter((w) => w.value !== "80" && (w.value !== "" || profile.width5 === undefined)).map((w) => (w.value === "" ? { ...w, label: "20 MHz (default)" } : w))
+                : ownPage ? [{ value: "", label: "As wide as possible" }, ...widthChoices(widths["5g"], profile.width5)] : WIDTH_CHOICES}
               value={profile.width5 !== undefined ? String(profile.width5) : ""}
               onChange={(v) => edit({ width5: v ? Number(v) : undefined })}
               allowDeselect={false}
@@ -217,7 +250,7 @@ export function ProfileForm({
           <Group gap="md" align="flex-end">
             <Select
               label="Channel (2.4 GHz)"
-              data={[{ value: "0", label: "Auto", disabled: !auto24 }, ...channelChoices(CHANNELS_24GHZ, channels["2g"], profile.channel)]}
+              data={[{ value: "0", label: "Auto", disabled: !auto24 }, ...channelChoices(channels24, channels["2g"], profile.channel)]}
               value={String(profile.channel)}
               onChange={(v) => edit({ channel: Number(v ?? 0) })}
               allowDeselect={false}
@@ -250,7 +283,9 @@ export function ProfileForm({
 
       {tooWide && <Hint>This Wi-Fi can't run {tooWide[1]} MHz wide here: it takes a narrower channel.</Hint>}
 
-      <SectionLabel>{ownPage ? "Power and number of devices" : router ? "Radio" : "Radio (root engine)"}</SectionLabel>
+      {measure}
+
+      {!esp && <SectionLabel>{ownPage ? "Power and number of devices" : router ? "Radio" : "Radio (root engine)"}</SectionLabel>}
       <Group gap="md" align="flex-start" wrap="wrap">
         <Select
           label="Transmit power"
@@ -277,6 +312,8 @@ export function ProfileForm({
         Lower transmit power: shorter range and less interference; it limits the whole Wi-Fi radio while {ownPage ? "SegAP" : "the hotspot"} runs.
       </Hint>
 
+      {boards}
+
       {!router && (
       <>
       <SectionLabel>Phone's own Wi-Fi while the hotspot runs</SectionLabel>
@@ -289,6 +326,8 @@ export function ProfileForm({
       </>
       )}
 
+      {!esp && (
+      <>
       <SectionLabel>{ownPage ? "Separation" : "Isolation"}</SectionLabel>
       <SwitchRow
         label={ownPage ? "Keep networks apart (recommended)" : "Strict isolation (recommended)"}
@@ -297,6 +336,8 @@ export function ProfileForm({
         onChange={(v) => edit({ strictIsolation: v })}
         disabled={readOnly}
       />
+      </>
+      )}
 
       {!router && (
       <>
@@ -320,13 +361,17 @@ export function ProfileForm({
         </Stack>
       </Radio.Group>
 
-      <SectionLabel>Radio interface</SectionLabel>
+      <SectionLabel>Wi-Fi adapter for the hotspot</SectionLabel>
       <Radio.Group
         value={profile.iface}
-        onChange={(v) => edit(v === "wlan0" ? { iface: "wlan0", wifiMode: "OFF" } : { iface: "swlan0", wifiMode: profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
+        onChange={(v) => edit({ iface: v, wifiMode: v === "wlan0" ? "OFF" : profile.iface === "wlan0" ? "KEEP" : profile.wifiMode })}
       >
         <Stack gap={6}>
-          <Radio value="swlan0" label="swlan0 (recommended)" description="Works alongside the phone's own Wi-Fi connection." disabled={readOnly} />
+          <Radio value="swlan0" label="Built-in Wi-Fi" description="On most phones it works alongside the phone's own Wi-Fi connection; on the others Wi-Fi is off meanwhile." disabled={readOnly} />
+          {[...new Set([...adapters, profile.iface])].filter((a) => a !== "usb" && isUsbIface(a)).map((a) => (
+            <Radio key={a} value={a} label={`USB Wi-Fi adapter ${a.slice(4)}`} description="Only this adapter." disabled={readOnly} />
+          ))}
+          <Radio value="usb" label="Any USB Wi-Fi adapter" description="Whichever one is plugged in when the hotspot starts. The phone's own Wi-Fi can stay connected." disabled={readOnly} />
           <Radio value="wlan0" label="wlan0 (not recommended)" description="Uses the phone's own Wi-Fi interface, so the phone's Wi-Fi is off meanwhile." disabled={readOnly} />
         </Stack>
       </Radio.Group>
@@ -345,7 +390,7 @@ export function ProfileForm({
   );
 }
 
-export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, bothBands = true, managed, ownPage = false, ...p }: EditorProps & {
+export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router = false, auto24 = true, bothBands = true, managed, ownPage = false, esp = null, ...p }: EditorProps & {
   auto24?: boolean;
   /** Router: it has a radio for each band. Without, "Both" is offered only where a profile has it already. */
   bothBands?: boolean;
@@ -360,6 +405,9 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
   const inUse = profile.id === synced.activeProfile;
   const edit = (patch: Partial<HotspotProfile>) => onChange(saveProfile(config, { ...profile, ...patch }));
   const noun = nounOf({ router, ...p });
+  // the specific USB adapters the profiles name; one stays a choice after another is picked, until the page is left
+  const adapters = useRef(new Set<string>());
+  for (const q of synced.profiles) if (q.iface !== "usb" && isUsbIface(q.iface)) adapters.current.add(q.iface);
 
   const remove = () =>
     modals.openConfirmModal({
@@ -432,7 +480,12 @@ export function ProfilesEditor({ config, onChange, readOnly: readOnlyAll, router
         </Text>
       )}
 
-      <ProfileForm profile={profile} edit={edit} readOnly={readOnly} router={router} noun={noun} auto24={auto24} bothBands={bothBands} />
+      <ProfileForm profile={profile} edit={edit} readOnly={readOnly} router={router} noun={noun} auto24={auto24} bothBands={bothBands} adapters={[...adapters.current]}
+        esp={esp}
+        country={esp ? readEsp32(config).country : ""}
+        measure={esp && <MeasureChannels esp={esp} band={(router ? effectiveBands(profile).includes("5g") : profile.band5) ? "5g" : "2g"} readOnly={readOnlyAll} />}
+        boards={esp?.board.carriers && <BoardRadios config={synced} profile={profile} onChange={(radios) => edit({ radios })} readOnly={readOnly} esp={esp} />}
+      />
       <Hint>
         {inUse
           ? `"${profile.name}" is the profile in use: saved settings take effect like "Apply changes" in the ${router ? noun : "app"} (a running hotspot restarts when needed).`

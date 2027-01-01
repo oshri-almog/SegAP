@@ -1,8 +1,8 @@
 /* Nodes (HaLowRouter units): identity, rows and their API summary. */
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import type { JobKind, JobState, NodeLink, NodeSummary } from "@segap/shared";
-import { iso, many, one, tx, type Db, type Queryable } from "../db.js";
+import { ownsPath, type JobKind, type JobState, type NodeLink, type NodeSummary, type PositionSource } from "@segap/shared";
+import { exec, iso, many, one, tx, type Db, type Queryable } from "../db.js";
 import { readUnitDetails } from "../halow.js";
 import { manageOf, mgmtSummary } from "./manage.js";
 import { DEFAULT_SETTINGS } from "./settings.js";
@@ -51,8 +51,12 @@ export interface NodeRow {
   temp_c: number | null;
   lat: number | null;
   lon: number | null;
-  position_source: "gps" | "phone" | "fixed" | null;
+  position_source: PositionSource | null;
   position_at: Date | null;
+  /** The name of the device or unit the position is from (phone, host-fixed, shared). */
+  position_from: string | null;
+  /** The parts of its configuration the ESP32 device it is plugged into sets (`rc32[].owns`), or null. */
+  owns: unknown;
   fixed_lat: number | null;
   fixed_lon: number | null;
   credentials_enc: string | null;
@@ -156,6 +160,23 @@ export const firstPhoneApproved = (update: string, returning = "id, via_device_i
    SELECT count(*)::int AS n FROM u`;
 
 /**
+ * An admin approves device [deviceId] for the unit (also a first-reach approval becomes the admin's: pairing goes only
+ * through devices an admin approved). Once the unit's row is free, like a phone's report of it ([withUnit]): a report
+ * waiting for the row then sees the approval, and the approval waits for a report that came first. Returns whether it
+ * changed anything.
+ */
+export async function approveDevice(db: Db, nodeId: string, deviceId: string, userId: string): Promise<boolean> {
+  return tx(db, async (c) => {
+    await c.query("SELECT 1 FROM nodes WHERE id = $1 FOR NO KEY UPDATE", [nodeId]);
+    return (await exec(c,
+      `INSERT INTO node_trust (node_id, device_id, approved_by, source)
+       SELECT $1, d.id, $3, 'admin' FROM devices d WHERE d.id = $2 AND d.deleted_at IS NULL
+       ON CONFLICT (node_id, device_id) DO UPDATE SET source = 'admin', approved_by = coalesce(node_trust.approved_by, EXCLUDED.approved_by)
+         WHERE node_trust.source <> 'admin'`, [nodeId, deviceId, userId])) > 0;
+  });
+}
+
+/**
  * The advisory-lock keys of identity [k] (bigints, as text), in the one order every transaction takes them
  * (ascending): one per key [findOrCreateNode] matches on, the factory MAC, the HaLow MAC and the hostname
  * (case-insensitive).
@@ -257,6 +278,11 @@ export const NODE_SELECT = `SELECT n.id, n.hostname, n.name, n.factory_mac, n.ha
   (d.online AND d.deleted_at IS NULL) AS via_device_online, n.via_serial,
   n.manageable, n.first_seen_at, n.last_seen_at, n.last_status, n.last_status_at, n.link, n.battery_pct, n.battery_v,
   n.temp_c, ST_Y(n.position::geometry) AS lat, ST_X(n.position::geometry) AS lon, n.position_source, n.position_at,
+  coalesce((SELECT pd.name FROM devices pd WHERE pd.id::text = n.position_from),
+           (SELECT coalesce(pn.name, pn.hostname) FROM nodes pn WHERE pn.id::text = n.position_from)) AS position_from,
+  (SELECT r->'owns' FROM jsonb_array_elements(CASE WHEN n.via_serial IS NOT NULL AND jsonb_typeof(d.last_tel->'rc32') = 'array'
+                                                   THEN d.last_tel->'rc32' ELSE '[]'::jsonb END) r
+    WHERE r->>'serial' = n.via_serial LIMIT 1) AS owns,
   ST_Y(n.fixed_position::geometry) AS fixed_lat, ST_X(n.fixed_position::geometry) AS fixed_lon, n.credentials_enc,
   n.pending_credentials_enc, n.config_rev, n.details, (n.last_seen_at > now() - ${REPORT_WINDOW_SQL}) AS online,
   ${approvedSql("n", "n.via_device_id")} AS via_approved, d.caps AS via_caps,
@@ -269,6 +295,19 @@ export const NODE_SELECT = `SELECT n.id, n.hostname, n.name, n.factory_mac, n.ha
   (SELECT jsonb_build_object('id', j.id::text, 'kind', j.kind, 'state', j.state) FROM node_job_units ju JOIN node_jobs j ON j.id = ju.job_id
     WHERE ju.node_id = n.id AND (j.state = 'running' OR NOT j.settled) ORDER BY j.id DESC LIMIT 1) AS job
   FROM nodes n LEFT JOIN devices d ON d.id = n.via_device_id`;
+
+/** Who else sets parts of unit [r]'s configuration: the ESP32 device it is plugged into, and which (null: nobody). */
+export function ownerOf(r: Pick<NodeRow, "owns" | "via_device_id" | "via_device_name">): { deviceId: string; deviceName: string; parts: string[] } | null {
+  const parts = Array.isArray(r.owns) ? r.owns.filter((x): x is string => typeof x === "string" && x !== "") : [];
+  return parts.length && r.via_device_id ? { deviceId: r.via_device_id, deviceName: r.via_device_name ?? "?", parts } : null;
+}
+
+/** Why [paths] of unit [r]'s configuration can't be changed from here (null: they can). */
+export function ownedProblem(r: Parameters<typeof ownerOf>[0], paths: readonly string[]): string | null {
+  const o = ownerOf(r);
+  const mine = o ? paths.filter((p) => ownsPath(o.parts, p)) : [];
+  return mine.length ? `set by ${o!.deviceName}: change the network there (${mine.join(", ")})` : null;
+}
 
 export function toNodeSummary(r: NodeRow): NodeSummary {
   const usbAttached = !!r.via_serial && !!r.via_device_online;
@@ -298,10 +337,11 @@ export function toNodeSummary(r: NodeRow): NodeSummary {
     battery: r.battery_pct != null || r.battery_v != null ? { pct: r.battery_pct, voltage: r.battery_v } : null,
     temperatureC: r.temp_c,
     position: r.lat != null && r.lon != null && r.position_source
-      ? { lat: r.lat, lon: r.lon, source: r.position_source, at: iso(r.position_at)! }
+      ? { lat: r.lat, lon: r.lon, source: r.position_source, at: iso(r.position_at)!, from: r.position_from }
       : null,
     fixedPosition: r.fixed_lat != null && r.fixed_lon != null ? { lat: r.fixed_lat, lon: r.fixed_lon } : null,
     details: readUnitDetails(r.details),
+    owns: ownerOf(r),
     manage,
     mgmt: mgmtSummary(r),
     relay: r.relay_node_id ? { nodeId: r.relay_node_id, name: r.relay_name ?? "?" } : null,
@@ -392,15 +432,15 @@ export function sameUnit(row: { hostname: string; factory_mac: string | null; ha
   return !row.halow_mac || !st.halow.mac || row.halow_mac === st.halow.mac;
 }
 
-/** A GPS or phone position counts for a sample taken at most this long before or after it. */
+/** A position that moves with the unit (all but a typed one) counts for a sample taken at most this long before or after it. */
 export const POSITION_FRESH_S = 600;
 
 /**
- * SQL for where node [nodeExpr] was at the sample time [timeExpr] (both SQL expressions): its GPS or phone
- * position when taken within [POSITION_FRESH_S] of that time, else its fixed position, else NULL.
+ * SQL for where node [nodeExpr] was at the sample time [timeExpr] (both SQL expressions): its GPS position or that of the
+ * device it is on when taken within [POSITION_FRESH_S] of that time, else its fixed position, else NULL.
  */
 export const samplePositionSql = (nodeExpr: string, timeExpr: string) =>
-  `(SELECT CASE WHEN p.position_source IN ('gps', 'phone') AND p.position_at IS NOT NULL
+  `(SELECT CASE WHEN p.position_source IN ('gps', 'phone', 'host-fixed', 'shared') AND p.position_at IS NOT NULL
                      AND abs(extract(epoch FROM p.position_at - ${timeExpr}::timestamptz)) <= ${POSITION_FRESH_S}
                 THEN p.position ELSE p.fixed_position END
       FROM nodes p WHERE p.id = ${nodeExpr})`;

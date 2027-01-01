@@ -51,6 +51,16 @@ describe.skipIf(!existsSync(`${OPENWRT}PI-DESIGN.md`))("the design's allow-list"
   });
 });
 
+describe.skipIf(!existsSync(GO))("the password of segapduser", () => {
+  // Planned (PI-USERS-DESIGN.md, 13.3). The console's "login" is the system's own prompt, where segapduser can't log in.
+  it("is promised for the USB console only when that has a login of SegAP's", () => {
+    const has = /"segap"|"segap "/.test(readFileSync(`${GO}linux/usbport/console.go`, "utf8"));
+    const texts = [...sources, ...[`${OPENWRT}package/linux/install.sh`, `${GO}linux/roothelper/passwd_linux.go`].map((name) => ({ name, text: readFileSync(name, "utf8") }))];
+    const says = texts.filter((t) => /SegAP over the USB cable|web page and (on )?(its )?USB console/.test(t.text)).map((t) => t.name);
+    if (!has) expect(says).toEqual([]);
+  });
+});
+
 describe.skipIf(!existsSync(GO))("the pretend Pi's answers", () => {
   /** The JSON names of a Go struct's fields, and which of them are always there. */
   function fields(file: string, struct: string): { all: Set<string>; always: string[] } {

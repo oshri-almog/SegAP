@@ -5,6 +5,7 @@ import { IconAlertTriangle, IconRefresh } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import type { DeviceSetState } from "@segap/shared";
 import { generatePassword, normalizeMac } from "../../../lib/ipv4";
+import type { EspContext } from "../../../lib/esp32";
 import type { PhoneConfig, PhoneGroup } from "../../../lib/phoneConfig";
 import type { RouterUplink } from "../../../lib/telemetry";
 
@@ -34,6 +35,8 @@ export interface EditorProps {
   uplinks?: RouterUplink[];
   /** The items a config set put on the device: shown locked, changed only in the set. */
   managed?: ManagedItems | null;
+  /** An ESP32 device: what it can do and its latest report. */
+  esp?: EspContext | null;
 }
 
 /** The device's name in the editors' texts. */

@@ -81,6 +81,20 @@ describe("demo global configuration: sets", () => {
     expect(config(b, PHONE_CAR).blockedMacs).toContain(LOST_TABLET_MAC.toLowerCase());
   });
 
+  it("keeps a phone's USB Wi-Fi adapter, in the profiles a set adds too", () => {
+    const b = new DemoBackend();
+    const iface = "usb:0e:5e:a1:00:7c:31";
+    const { rev, config: c } = get<{ rev: string; config: Json }>(b, `/devices/${PHONE_CAR}/config?secrets=1`);
+    c["iface"] = iface;
+    for (const p of c["profiles"] as Json[]) p["iface"] = iface;
+    expect(call(b, "PUT", `/devices/${PHONE_CAR}/config`, { config: c, baseRev: rev }).status).toBe(200);
+    expect(call(b, "PUT", `/devices/${PHONE_CAR}/config-set`, { mode: "set", setId: SET_PARK }).status).toBe(200);
+    const car = config(b, PHONE_CAR);
+    expect(car.profiles.map((p) => [p.name, p.iface])).toEqual([["Car", iface], ["Park", iface]]);
+    expect(car.iface).toBe(iface);
+    expect(allProblems(car, "android")).toEqual([]);
+  });
+
   it("saves with the base revision (409 when old), generates a password, and syncs the online members", () => {
     const b = new DemoBackend();
     const v = get<{ set: ConfigSetView }>(b, `/config-sets/${SET_PARK}`).set;

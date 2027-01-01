@@ -15,12 +15,19 @@ drive; lite) that the installer picks from the router's flash, storage and archi
 - **Releases**: the [`openwrt-v*` releases](https://github.com/oshri-almog/SegAP/releases?q=openwrt&expanded=true), each
   with its installer, packages and `SHA256SUMS`
 
+**On a Raspberry Pi or another 64-bit board with Debian 13** the same program runs with a page of its own instead of LuCI:
+[Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi),
+[Managing a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Managing-a-Raspberry-Pi), and for building it
+[package/linux](package/linux/README.md). Its releases have tags `linux-v*`. It is a first test version;
+[what isn't tested yet](https://github.com/oshri-almog/SegAP/wiki/Raspberry-Pi-troubleshooting#what-is-not-tested-yet).
+
 ## In this folder
 
 | Folder | What |
 |---|---|
 | [`DESIGN.md`](DESIGN.md) | The design, the decisions and the test results by phase (P0-P8) |
-| [`segapd/`](segapd/) | The full edition's daemon (Go): engine, management agent, local API, HaLow boards, Tailscale nodes |
+| [`PI-DESIGN.md`](PI-DESIGN.md) | The design for Linux boards, with what was measured; also [`PI-USERS-DESIGN.md`](PI-USERS-DESIGN.md), [`PI-NETWORKD.md`](PI-NETWORKD.md) and [`PI-USB-PORT-DESIGN.md`](PI-USB-PORT-DESIGN.md) |
+| [`segapd/`](segapd/) | The full edition's daemon (Go): engine, management agent, local API, HaLow boards, Tailscale nodes. Also the Linux boards' (`cmd/segapd-pi`) |
 | [`segap-lite/`](segap-lite/) | The lite edition (Lua on lua-eco) |
 | [`luci-app-segap/`](luci-app-segap/) | The LuCI pages and their rpcd plugin |
 | [`gl-segap-ui/`](gl-segap-ui/) | The page in GL.iNet's web UI and its RPC object |

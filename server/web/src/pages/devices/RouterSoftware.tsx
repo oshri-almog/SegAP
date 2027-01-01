@@ -111,7 +111,7 @@ export function RouterSoftwareCard({ device }: { device: DeviceSummary }) {
         {!device.online && <Hint>The router is offline: its software can be checked once it reconnects.</Hint>}
         {sw.error && <Text size="sm" c="red">{sw.error instanceof Error ? sw.error.message : String(sw.error)}</Text>}
         {data && !data.supported && (
-          <Hint>This router's SegAP can't upgrade itself from a release yet: install SegAP 0.6.0 or newer on it once with the installer.</Hint>
+          <Hint>{device.board ? "SegAP can't fetch releases on this device: send it an image under Diagnostics, with \"Remote access for tests\" on at its own setup page." : "This router's SegAP can't upgrade itself from a release yet: install SegAP 0.6.0 or newer on it once with the installer."}</Hint>
         )}
         {running && (
           <Stack gap={4}>

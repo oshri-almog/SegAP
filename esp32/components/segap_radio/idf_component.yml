@@ -1,0 +1,2 @@
+dependencies:
+  espressif/esp_hosted: "==2.13.1"

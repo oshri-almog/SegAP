@@ -26,6 +26,8 @@ docker run --rm --cgroupns=private --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap
 
 `packages.sh` builds the packages. As long as `cmd/segapd-pi` has no command `usbport`, it adds that to a copy of the source.
 
+`../ci.sh` runs `package.sh`, `installer.sh` and `build.sh` in GitHub's CI, or here: `sh openwrt/test/linux/ci.sh scripts`.
+
 Not shown by any of them: a real restart of a device, files lost in a real power cut, a radio, a real USB device port (its
 `/sys` is made up).
 

@@ -27,6 +27,7 @@ import {
 } from "../../components/map/maplibre";
 import { DASH, formatDateTime, formatDbm, formatLatLon, formatMs, formatPct, osmLink } from "../../lib/format";
 import { RSSI_SCALE, boundsOf, popupHtml, rssiColor, trackMaxGapMs, trackPoints, trackSegments, trackSignal, unitColor } from "../../lib/geo";
+import { isTyped, positionText } from "../../lib/position";
 import { isNoReply } from "../../lib/linkQuality";
 import { type TimeRange, resolveRange } from "../../lib/timeRange";
 
@@ -47,8 +48,6 @@ const LAYERS: LayerGroup[] = [
     ],
   },
 ];
-
-const SOURCE_TEXT = { gps: "the unit's GPS", phone: "the phone it is on", fixed: "its fixed position" } as const;
 
 export default function NodeLocation({ node }: { node: NodeSummary }) {
   const { isOperator } = useRole();
@@ -135,7 +134,7 @@ export default function NodeLocation({ node }: { node: NodeSummary }) {
         lon: pos.lon,
         lat: pos.lat,
         key: `${color}|${pos.source}`,
-        element: () => unitMarkerEl(node.name, color, pos.source === "fixed", `${node.name}: from ${SOURCE_TEXT[pos.source]}`),
+        element: () => unitMarkerEl(node.name, color, isTyped(pos.source), `${node.name}: from ${positionText(pos)}`),
       });
     }
     if (valid && (changed || picking)) {
@@ -274,7 +273,7 @@ export default function NodeLocation({ node }: { node: NodeSummary }) {
                     <Text key="p" size="sm" c="dimmed">unknown</Text>
                   ),
                 ],
-                pos ? ["From", SOURCE_TEXT[pos.source]] : null,
+                pos ? ["From", positionText(pos)] : null,
                 pos ? ["As of", <RelativeTime key="a" value={pos.at} />] : null,
               ]}
             />

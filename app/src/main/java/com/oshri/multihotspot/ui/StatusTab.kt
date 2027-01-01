@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,9 +64,12 @@ import com.oshri.multihotspot.engine.BackendKind
 import com.oshri.multihotspot.engine.EngineMode
 import com.oshri.multihotspot.model.Client
 import com.oshri.multihotspot.model.EngineState
+import com.oshri.multihotspot.model.startingText
 import com.oshri.multihotspot.model.EngineStatus
 import com.oshri.multihotspot.model.HotspotConfig
 import com.oshri.multihotspot.model.StaticLease
+import com.oshri.multihotspot.model.tookOnlyWifi
+import com.oshri.multihotspot.rc32.LinuxBoards
 import com.oshri.multihotspot.rc32.Rc32Manager
 import com.oshri.multihotspot.rc32.RemoteDevice
 import kotlinx.coroutines.launch
@@ -83,10 +87,14 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
     val usbAvailable by HotspotController.usbAvailable.collectAsStateWithLifecycle()
     val usb by HotspotController.usb.collectAsStateWithLifecycle()
     val remote by Rc32Manager.remoteDevices.collectAsStateWithLifecycle()
+    val linuxBoards by LinuxBoards.known.collectAsStateWithLifecycle()
     val caps = capabilities()
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val problems = remember(config, backend) { HotspotController.problems(config, backend) }
+    val wifi by HotspotController.wifiLook.collectAsStateWithLifecycle()
+    // The USB Wi-Fi adapter's name: read once per adapter the hotspot runs on.
+    LaunchedEffect(status.onUsbRadio, status.iface) { if (status.onUsbRadio) HotspotController.lookForWifiAdapters() }
 
     var fixedIpFor by remember { mutableStateOf<Client?>(null) }
     var blockFor by remember { mutableStateOf<Client?>(null) }
@@ -105,6 +113,8 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
                 ssid = config.ssid,
                 radio = radioLine(config, status, backend),
                 bandNote = bandNote(config, status, backend),
+                powerNote = powerNote(applied, status, backend),
+                adapter = adapterLine(status, wifi.found),
                 engine = backend,
                 // An RC32 as the internet source is named after its link, not its routing table.
                 upstream = status.upstream.takeIf { it.isNotBlank() }?.let { HotspotController.upstreamName(it) } ?: "",
@@ -121,27 +131,11 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
                     val g = config.group(e.groupId)
                     val name = g?.name ?: e.groupId
                     val node = g?.takeIf { it.exitNodeIp == e.nodeIp }?.exitNodeName?.ifBlank { null } ?: e.nodeIp
-                    when {
-                        e.active -> "$name: internet via exit node $node" to true
-                        e.backendState == "NeedsLogin" ->
-                            "$name: Tailscale sign-in needed (edit the network) - normal internet for now" to false
-                        e.backendState == "NeedsMachineAuth" ->
-                            "$name: approve ${g?.tailscaleHostname ?: "its device"} in the Tailscale admin console - normal internet for now" to false
-                        e.backendState == "Running" -> "$name: exit node $node unreachable - normal internet for now" to false
-                        else -> "$name: connecting to Tailscale - normal internet for now" to false
-                    }
+                    exitLine(name, node, g?.tailscaleHostname, e, status.tsNode(e.groupId))
                 } + status.subnets.map { sn ->
                     val g = config.group(sn.groupId)
                     val name = g?.name ?: sn.groupId
-                    when {
-                        sn.approved -> "$name: shared with your tailnet (${sn.subnet})" to true
-                        sn.backendState == "NeedsLogin" -> "$name: Tailscale sign-in needed to share ${sn.subnet} (edit the network)" to false
-                        sn.backendState == "NeedsMachineAuth" ->
-                            "$name: approve ${g?.tailscaleHostname ?: "its device"} in the Tailscale admin console to share ${sn.subnet}" to false
-                        sn.backendState == "Running" ->
-                            "$name: approve ${sn.subnet} for ${g?.tailscaleHostname ?: "its device"} in the Tailscale admin console" to false
-                        else -> "$name: connecting to Tailscale to share ${sn.subnet}" to false
-                    }
+                    subnetLine(name, g?.tailscaleHostname, sn, status.tsNode(sn.groupId))
                 },
                 onStart = { HotspotController.startAsync() },
                 onStop = { HotspotController.stopAsync() },
@@ -185,12 +179,13 @@ fun StatusTab(padding: PaddingValues, onOpenMap: () -> Unit = {}) {
             )
         }
 
-        // The HaLow networks behind the phone's RC32s (only once there is a USB link).
-        if (usbAvailable && config.usbLinks.isNotEmpty()) {
+        // The HaLow networks behind the phone's RC32s (only once there is a USB link; not one to a board that runs SegAP).
+        val halowLinks = config.usbLinks.filter { it.serial !in linuxBoards }
+        if (usbAvailable && halowLinks.isNotEmpty()) {
             item(key = "halow:header") { SectionHeader("Via HaLow (${remote.size})", "Map", Icons.Default.AccountTree, onAction = onOpenMap) }
             if (remote.isEmpty()) item(key = "halow:empty") {
                 Text(
-                    if (config.usbLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
+                    if (halowLinks.any { usbLinkManageable(it, usb) }) "No devices on the HaLow side yet."
                     else "Plug in an RC32 to see the devices on its HaLow network.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -284,9 +279,20 @@ fun bandNote(config: HotspotConfig, status: EngineStatus, backend: BackendKind?)
     backend == BackendKind.SHIZUKU && config.band5 && status.frequencyMhz in 1..2999 ->
         "5 GHz isn't possible right now, so the phone uses 2.4 GHz. This usually happens while the phone itself is on Wi-Fi."
     backend == BackendKind.ROOT && config.bandwidth40 && !config.keepWidth24 && status.bandwidthMhz == 20 ->
-        "40 MHz isn't possible here: a neighbouring network overlaps the wider channel, so Wi-Fi's rules keep it at 20 MHz."
+        // Which of the two it is, only the engine's log says.
+        if (status.onUsbRadio) "40 MHz isn't possible here (the USB adapter can't do it, or a neighbouring network overlaps): using 20 MHz."
+        else "40 MHz isn't possible here: a neighbouring network overlaps the wider channel, so Wi-Fi's rules keep it at 20 MHz."
     else -> null
 }
+
+/**
+ * The running hotspot ([applied]: its settings) has a power limit that the Wi-Fi driver didn't take. Not on phones with
+ * an access point interface of their own: there the limit works, and is put back when the driver drops it.
+ */
+fun powerNote(applied: HotspotConfig?, status: EngineStatus, backend: BackendKind?): String? =
+    if (status.state == EngineState.RUNNING && backend == BackendKind.ROOT && applied != null && applied.txPower > 0 &&
+        status.txPowerDbm == 0 && (status.onUsbRadio || status.tookOnlyWifi(applied))
+    ) "The transmit power limit of ${applied.txPower} dBm isn't in effect: this Wi-Fi adapter's driver didn't accept it." else null
 
 /** Snackbar text after a settings change: while the hotspot runs, changes wait for Apply. */
 fun savedMessage(what: String, state: EngineState): String =
@@ -334,6 +340,10 @@ private fun StatusCard(
     radio: String,
     /** Why the hotspot runs on another band than chosen, if it does. */
     bandNote: String?,
+    /** The transmit power limit isn't in effect, if one was chosen. */
+    powerNote: String?,
+    /** The USB Wi-Fi adapter the hotspot runs on, if it does. */
+    adapter: String?,
     engine: BackendKind?,
     upstream: String,
     devices: Int,
@@ -366,7 +376,7 @@ private fun StatusCard(
                     Text(
                         when (state) {
                             EngineState.RUNNING -> "Hotspot is on"
-                            EngineState.STARTING -> "Starting..."
+                            EngineState.STARTING -> startingText(reason)
                             EngineState.FAILED -> "Hotspot stopped (error)"
                             EngineState.UNKNOWN -> if (reason.isNotBlank()) "Hotspot state unknown" else "Hotspot is off"
                             else -> "Hotspot is off"
@@ -375,6 +385,8 @@ private fun StatusCard(
                     )
                     Text("$ssid · $radio", style = MaterialTheme.typography.bodyMedium)
                     if (bandNote != null) Text(bandNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (powerNote != null) Text(powerNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    if (adapter != null) Text(adapter, style = MaterialTheme.typography.bodyMedium)
                     if (engine == BackendKind.SHIZUKU) Text(
                         "Shizuku engine · the phone's own hotspot",
                         style = MaterialTheme.typography.bodySmall,
@@ -397,6 +409,11 @@ private fun StatusCard(
                             color = if (ok) Color.Unspecified else MaterialTheme.colorScheme.error,
                         )
                     }
+                    if (state == EngineState.STARTING && reason.isNotBlank()) Text(
+                        reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                     if ((state == EngineState.FAILED || state == EngineState.UNKNOWN) && reason.isNotBlank()) Text(
                         reason,
                         style = MaterialTheme.typography.bodyMedium,

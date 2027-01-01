@@ -81,7 +81,7 @@ Both folders are root-owned and readable by all, since they hold no secrets. For
 - Tailscale nodes copy only `/etc/ssl/certs`.
 - The upgrade unit is a fixed file, not `systemd-run`.
 
-**Order of proof:** each part is first made to work as root on the test board, then the unit's user is switched. The first public package ships with `User=segapduser`. If hostapd cannot run without root, only that unit stays root, and the documentation says so.
+**Order of proof:** each part is first made to work as root on the test board, then the unit's user is switched. The first public test version, 0.9.4-1, still runs as root (1 January 2027: published before this was reviewed); the one after it ships with `User=segapduser`. If hostapd cannot run without root, only that unit stays root, and the documentation says so.
 
 ## 3. The accounts and passwords
 
@@ -299,7 +299,7 @@ Migration `021_linux_users.sql`, additions only:
 
 ## 10. Order
 
-1 and 2 first. Then 3 with 4, and 5 in parallel. 6 before the first public package, 7 when the native server gets its package, 8 last. **Tell the USB port session about section 2.4 now,** while its files are uncommitted.
+1 and 2 first. Then 3 with 4, and 5 in parallel. 6 before the second public package, 7 when the native server gets its package, 8 last. **Tell the USB port session about section 2.4 now,** while its files are uncommitted.
 
 ## 11. Sources
 
@@ -309,7 +309,7 @@ Migration `021_linux_users.sql`, additions only:
 
 ## 12. Corrections after the attack review: these take precedence over the sections above
 
-Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser`; older versions only with sudo on the board. Decided by the owner on 28 December: the two accounts get no normal shell and no SSH.
+Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser` (changed on 1 January 2027: the test version 0.9.4-1 runs as root); older versions only with sudo on the board. Decided by the owner on 28 December: the two accounts get no normal shell and no SSH.
 
 ### 12.1 (critical)
 
@@ -495,6 +495,25 @@ Decided: one password for the web page and the console; the management server ma
 - An account that is open elsewhere gets no password (`closed` in the helper). The server only shows that the board refused it; the command that closes the account is in segapd's log.
 - Measured on the MangoPi (Debian 13.8, Node 22), median of 5: one hash by the server's code 117 ms with 5,000 rounds and 494 ms with 25,000; one check by `unix_chkpwd` 34 ms and 104 ms; a login through the helper about 0.1 s with both; storing a hash 70 ms.
 
+### 12.24 (facts from piece 7)
+
+Proved in containers with Debian 13 (amd64), a real systemd and the real PostgreSQL 17.12, TimescaleDB 2.32.3, PostGIS 3.5.2 and Node 22. The package is `server/deb`; its tests and what each shows are in `server/deb/test/README.md`.
+
+- **Rights:** the server, its Tailscale and the helper run as `segapmanaguser` with empty capability sets and `NoNewPrivileges`. `systemd-analyze security`: 1.5, 1.5 and 0.8. `segapduser` and `nobody` can read neither the key, the console code, the Tailscale state nor the sockets, and can't get into the database in any role.
+- **The server's own Tailscale:** tailscaled gives every local user its socket (mode 0666), so the folder around it is what protects it (0700). It lets its own user change settings as it lets root, so the helper needs no root. Shown with a login, too, at a control server of our own (headscale), which has no HTTPS names: so not the page's certificate, the published port 443 or the Funnel. Memory right after the start, on the PC: server 76 MB, Tailscale 43 MB, helper 34 MB.
+- **Userspace networking passes every connection to this machine's Tailscale address on to the same port of 127.0.0.1.** Tried with two machines in a Tailscale network of our own: programs on 127.0.0.1, port 8080 and port 9000, answered the other machine, past the page's port 443. There a device could name any address as its own (the server believes `X-Forwarded-For` from loopback), in the audit log and for the limit of logins. So the server now listens on 127.0.0.77 (8080, 8081, 8082), which only the serve configuration names, and the unit of tailscaled has `IPAddressDeny=127.0.0.1 ::1`: then port 9000 is out of reach, too. The first holds on every kernel, the second needs `CONFIG_CGROUP_BPF` (not looked at on the MangoPi). Programs of the board itself still reach the server and could do the same.
+- A board whose DNS server is on 127.0.0.1: the server's Tailscale logs in all the same (by its own way to the control server), but it would hardly get a certificate (not tried). `setup` says what to do.
+- **A dump is a program.** Restored as PostgreSQL's superuser, as in the rehearsal, a backup changed by a broken-in server could run commands as the user `postgres` and read other clusters. The superuser now only makes the empty database; the dump runs as `segap`, which may fill TimescaleDB's own tables for that time. A rule on its table of jobs refuses jobs in another role's name. Both attacks were tried and fail.
+- **Two names, one change:** the restored database and the present one swap names in one transaction. Cut off at any moment, the server starts with one complete database, and `segap-mgmt status` says that the other is still there.
+- **Keys at the move:** the old server's keys are written first with the board's own behind them, so there is no moment with data whose key is missing.
+- **The whole move on one PC** (`server/deb/test/move.sh`): the real `docker-compose.yml` under another project name with three simulated devices, `export.sh`, the import in a container with systemd, and back. With `--final` the board was the same machine with the same Tailscale address, without a login, and the devices came back with their old tokens. 41 tables had equal rows and all 8 stored secrets could be read. The PC's database has PostGIS 3.7.0, the board's 3.5.2.
+- **Never both at once:** with the old Tailscale started again by mistake the import refused, and after the way back the board's tailscaled stayed off. Both need the board's own Tailscale in the same network. `tailscale ping` calls an answer over a relay a failure unless it is told `--until-direct=false`.
+- **The fence holds:** a process in the server's control group could not reach the control server that the board itself reached.
+- **The fence of a rehearsal:** systemd starts a service with `IPAddressDeny=` also where the kernel can't do it, without the fence. So the import tries it first. A refused TCP connection just waits; a UDP packet gets EPERM at once.
+- **Debian's unit for a cluster** has no `Restart=`, and waits for ever for a PostgreSQL that was killed while it started. Both are changed for the server's cluster only. The server only `Wants=` its database: with `Requires=` one failed start of it left the server off for good.
+- **kill -9 of the server and its database** while four clients write, three times: back after 8 and 9 s by itself, and all 1152 confirmed writes were there. This isn't a power cut: the kernel lived on and wrote what it had. That test needs the board.
+- **Removing:** `purge` keeps the backups and puts the key they need beside them (root only), as without it their passwords are lost.
+
 ## 13. Pieces
 
 ### 1. Accounts, password helper and command line
@@ -535,9 +554,10 @@ Decided: one password for the web page and the console; the management server ma
 
 ### 7. Management server as segapmanaguser
 
-- Files: New: server/api/src/tools/mgmtctl.ts (create first admin, reset admin password, status, backup), openwrt/package/linux/mgmt/** or a package folder of the server's own (units, ctl program, installer). Changed: linux/usbport console verbs for this account.
-- Collisions: Depends on 3. No native server package exists yet; the MangoPi test installation in /opt/segap-mgmt is the model. The session that runs the MangoPi must agree before anything is replaced there.
-- Done when: On the MangoPi the server runs as segapmanaguser with no rights; over the console: status, start, stop, restart, start at boot, first admin, admin password reset and a backup that was restored once in a test. The Docker installation still works, and mgmtctl works in it as well. The server's own Tailscale instance is proven as 12.22 says.
+- Files: server/deb/ (package, units, `segap-mgmt`, `ctl`, installer, tests), server/api/src/tools/mgmtctl.ts, server/tools/move/export.sh. Still to change: linux/usbport console verbs for this account, which call `/usr/lib/segap-mgmt/ctl <verb>`.
+- Collisions: the console verbs depend on 3. The test installation on the MangoPi (/opt/segap-mgmt, cluster 17/segap) must be deleted first; the package refuses to install beside it and prints the commands.
+- State: built and tested in containers together with the move from Docker and the way back, see 12.24; the ARM package's program ran under emulation. Not done: anything on the board, the page with its certificate, the Funnel.
+- Done when: On the MangoPi the server runs as segapmanaguser with no rights; over the console: status, start, stop, restart, start at boot, first admin, admin password reset and a backup that was restored once in a test. The Docker installation still works, and mgmtctl works in it as well. The server's own Tailscale instance is proven as 12.22 says, with a login, `serve` and Funnel. A real power cut under load loses nothing confirmed.
 
 ### 8. Android second version and documentation
 

@@ -20,9 +20,11 @@ import { ConfigHistory, type HistoryRevision, rollbackComment, shortRev } from "
 import { DiffView } from "../../components/DiffView";
 import { ErrorAlert, InfoAlert, Loading, RelativeTime } from "../../components/common";
 import { isObj, jsonEqual } from "../../lib/json";
+import { espContext } from "../../lib/esp32";
 import { type PhoneConfig, allProblems, readPhoneConfig } from "../../lib/phoneConfig";
 import { parseDeviceTelemetry } from "../../lib/telemetry";
 import { deviceNoun, isRouter } from "../../components/deviceType";
+import { Esp32Editor } from "./config/Esp32Editor";
 import { BlockedEditor, FixedIpsEditor } from "./config/FixedIpsEditor";
 import { NetworksEditor } from "./config/NetworksEditor";
 import { ProfilesEditor } from "./config/ProfilesEditor";
@@ -169,6 +171,7 @@ function SaveDialog({
   onSave,
   saving,
   noun,
+  esp,
 }: {
   base: Base;
   draft: PhoneConfig;
@@ -177,6 +180,7 @@ function SaveDialog({
   onSave: (comment: string) => void;
   saving: boolean;
   noun: "phone" | "router";
+  esp: boolean;
 }) {
   const [comment, setComment] = useState("");
   return (
@@ -188,7 +192,9 @@ function SaveDialog({
         <DiffView before={base.config} after={draft} beforeLabel={`${noun} (${shortRev(base.rev)})`} afterLabel="your draft" />
         <TextInput label="Comment (optional)" placeholder="What and why" value={comment} onChange={(e) => setComment(e.currentTarget.value)} maxLength={500} data-autofocus />
         <Text size="xs" c="dimmed">
-          {noun === "router"
+          {esp
+            ? "SegAP applies it now. Radios and HaLow boards whose settings changed restart, one after the other, about 15 seconds each. A change that cuts SegAP off from this server goes back by itself."
+            : noun === "router"
             ? "The router applies it as if it were saved in LuCI: SegAP's Wi-Fi restarts only when the change needs it."
             : "The phone applies it as if it were saved in the app: a running hotspot restarts only when the app would restart it."}
         </Text>
@@ -224,6 +230,8 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
   const managed = useMemo(() => managedItems(setState.data), [setState.data]);
   const tel = useMemo(() => parseDeviceTelemetry(detail.data?.telemetry), [detail.data?.telemetry]);
   const clients = tel.clients;
+  const esp = useMemo(() => espContext(device, tel, detail.data?.telemetry), [device, tel, detail.data?.telemetry]);
+  const facts = esp?.board.carriers ? esp.facts : null;
   const noun = deviceNoun(device);
   const router = isRouter(device);
 
@@ -234,7 +242,8 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
   // a save the server's own checks or the phone refused: who, and the problems (or the message)
   const [refusal, setRefusal] = useState<{ title: string; problems: string[] } | null>(null);
   const [reviewing, setReviewing] = useState(false);
-  const [section, setSection] = useState<string | null>("profiles");
+  // a link may name the tab (?tab=hardware)
+  const [section, setSection] = useState<string | null>(() => new URLSearchParams(window.location.search).get("tab") ?? "profiles");
   // The phone saved the config but its running hotspot still needs "Apply changes".
   const [needsApply, setNeedsApply] = useState(false);
 
@@ -342,15 +351,15 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
 
   const newProblems = useMemo(() => {
     if (!draft || !base || !dirty) return [];
-    const old = new Set(allProblems(base.config, device.platform));
-    return allProblems(draft, device.platform).filter((p) => !old.has(p));
-  }, [draft, base, dirty, device.platform]);
+    const old = new Set(allProblems(base.config, device.platform, facts));
+    return allProblems(draft, device.platform, facts).filter((p) => !old.has(p));
+  }, [draft, base, dirty, device.platform, facts]);
 
   if (cfg.isPending && !base) return <Loading label="Loading the configuration…" />;
   if (cfg.isError && !base) return <ErrorAlert error={cfg.error} onRetry={() => void cfg.refetch()} />;
   if (!base || !draft) return <Loading />;
 
-  const props = { config: draft, onChange: setDraft, readOnly, router, uplinks: tel.uplinks, managed };
+  const props = { config: draft, onChange: setDraft, readOnly, router, uplinks: tel.uplinks, managed, esp };
 
   return (
     <Stack gap="md" pb={dirty ? 80 : 0}>
@@ -447,7 +456,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
           <Tabs.Tab value="fixed">Fixed IPs ({draft.staticLeases.length})</Tabs.Tab>
           <Tabs.Tab value="blocked">Blocked ({draft.blockedMacs.length})</Tabs.Tab>
           <Tabs.Tab value="usb">USB links ({draft.usbLinks.length})</Tabs.Tab>
-          {router && <Tabs.Tab value="router">Router</Tabs.Tab>}
+          {esp ? <Tabs.Tab value="hardware">Hardware</Tabs.Tab> : router && <Tabs.Tab value="router">Router</Tabs.Tab>}
           <Tabs.Tab value="json">JSON</Tabs.Tab>
           <Tabs.Tab value="history">History</Tabs.Tab>
         </Tabs.List>
@@ -470,7 +479,12 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
           <Tabs.Panel value="usb">
             <UsbLinksEditor {...props} />
           </Tabs.Panel>
-          {router && (
+          {esp && (
+            <Tabs.Panel value="hardware">
+              <Esp32Editor {...props} esp={esp} />
+            </Tabs.Panel>
+          )}
+          {router && !esp && (
             <Tabs.Panel value="router">
               <RouterEditor {...props} />
             </Tabs.Panel>
@@ -487,7 +501,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
               loadRevision={(key) => fetchDeviceRevision(device.id, key, secrets)}
               current={{ rev: base.rev, config: base.config }}
               canRollback={isOperator && device.online}
-              rollbackHint={router ? "The router applies it like a save in LuCI." : "The phone applies it like a save in the app."}
+              rollbackHint={esp ? "SegAP applies it at once; what cuts it off goes back by itself." : router ? "The router applies it like a save in LuCI." : "The phone applies it like a save in the app."}
               onRollback={(r, comment) => rollback.mutate({ r, comment })}
               sourceLabel={(s) => (s === "device" ? noun : s)}
             />
@@ -532,7 +546,7 @@ export function DeviceConfigTab({ device }: { device: DeviceSummary }) {
         </Box>
       )}
       {reviewing && (
-        <SaveDialog base={base} draft={draft} problems={newProblems} saving={save.isPending} onClose={() => setReviewing(false)} onSave={(c) => save.mutate(c)} noun={noun} />
+        <SaveDialog base={base} draft={draft} problems={newProblems} saving={save.isPending} onClose={() => setReviewing(false)} onSave={(c) => save.mutate(c)} noun={noun} esp={!!esp} />
       )}
     </Stack>
   );

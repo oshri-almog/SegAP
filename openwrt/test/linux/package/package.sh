@@ -11,7 +11,7 @@ port none
 
 echo "== the scripts"
 for f in "$PKG"/install.sh "$PKG"/debian/{postinst,prerm,postrm} "$PKG"/files/usr/lib/segap/* "$PKG"/*/files/usr/lib/segap/* "$PKG"/*/files/usr/sbin/* \
-	"$ROOT"/segapd/build-pi.sh "$ROOT"/segapd/internal/linux/debup/run.sh; do
+	"$ROOT"/segapd/build-pi.sh "$ROOT"/segapd/internal/linux/debup/run.sh "$ROOT"/test/linux/ci.sh; do
 	[ -f "$f" ] || continue
 	yes_ "shellcheck ${f#"$ROOT"/}" shellcheck -s dash "$f"
 	yes_ "dash -n ${f##*/}" dash -n "$f"

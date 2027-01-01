@@ -1,12 +1,12 @@
 import { Alert, Anchor, Button, Center, Code, Paper, PasswordInput, Stack, Text, TextInput, Title } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
-import { CONSOLE_LINK_COMMAND, type User } from "@segap/shared";
+import { type User } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { ApiError, api, consoleCode } from "../api/client";
 import { humanize } from "../api/errors";
-import { qk, useMe, useSetupStatus } from "../api/hooks";
+import { qk, useInstall, useMe, useSetupStatus } from "../api/hooks";
 import { Loading } from "../components/common";
 import { DEMO } from "../demo/flag";
 
@@ -43,6 +43,7 @@ export function AuthFrame({ title, subtitle, children }: { title: string; subtit
  */
 export function LocalConsoleNote() {
   const code = consoleCode();
+  const { consoleLink } = useInstall();
   return (
     <Stack gap={4}>
       <Text size="xs" c="dimmed" ta="center">
@@ -50,7 +51,7 @@ export function LocalConsoleNote() {
       </Text>
       {!code && (
         <Text size="sm" ta="center">
-          Open the link printed by <Code>{CONSOLE_LINK_COMMAND}</Code>: it carries the console code.
+          Open the link printed by <Code>{consoleLink}</Code>: it carries the console code.
         </Text>
       )}
     </Stack>

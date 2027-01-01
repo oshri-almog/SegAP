@@ -1,0 +1,6 @@
+# Not a SegAP answer: the board's console service failed and systemd started the plain login prompt instead. A host
+# must stop asking: every line it types is a failed login.
+> status
+< 
+< barn-board login: status
+< Password: 

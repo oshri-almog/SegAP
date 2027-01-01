@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { type Plugin, type ProxyOptions, defineConfig, runnerImport } from "vite";
+import { licences } from "./bundle/licences";
 
 // Only what this file reads from Node (the tsconfig has browser types only).
 declare const process: { env: Record<string, string | undefined> };
@@ -48,15 +49,18 @@ function onlyShared(): Plugin {
 const alias = [
   // the management server's web app: its editors and helpers are used from where they are
   { find: /^@web\//, replacement: here("../web/src/") },
-  // the real package builds its zod schemas when loaded; the editors need one constant of it (src/shared.ts)
+  // the real package builds its zod schemas when loaded; the editors need the configuration's rules of it (src/shared.ts)
   { find: /^@segap\/shared$/, replacement: here("./src/shared.ts") },
+  { find: /^zod$/, replacement: here("./src/nozod.ts") },
+  // the editors' parts for ESP32 devices
+  { find: /^(\.\.\/EspAction|\.\/(BoardJob|RadioTable|ProfileRadios))$/, replacement: here("./src/noEsp.tsx") },
 ];
 
 export default defineConfig(async ({ mode }) => {
   // `--mode mock`: a pretend Pi inside Vite's own server (mock/). It is never part of the built page.
   const mock = mode === "mock" ? [(await runnerImport<typeof import("./mock/plugin")>(here("./mock/plugin.ts"), { resolve: { alias } })).module.mockPi()] : [];
   return {
-    plugins: [react(), onlyShared(), ...mock],
+    plugins: [react(), onlyShared(), licences(here("./licences.json")), ...mock],
     // segapd serves only "/" and "/assets/*"
     publicDir: false as const,
     resolve: { alias },

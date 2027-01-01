@@ -24,7 +24,7 @@ data class Rc32Lan(val iface: String, val up: Boolean, val ip: String, val mask:
 /** One of the RC32's uplinks (uplinks[]): where its own internet comes from. */
 data class Rc32Uplink(val iface: String, val state: String, val active: Boolean, val ip: String)
 
-/** The RC32's USB adapter (usb{}): its mode and, in "wan" (uplink) mode, the address the phone gave it. */
+/** The board's USB adapter (usb{}): its mode and, in "wan" (uplink) mode, the address the phone gave it. */
 data class Rc32Usb(
     /** "off", "lan" or "wan" (USB uplink, the phone is the router). */
     val mode: String,
@@ -42,6 +42,12 @@ data class Rc32Usb(
     val wanAdmin: Boolean?,
     /** The RC32's own default USB LAN address (192.168.N.1), whatever the mode. */
     val lanDefault: String,
+    /** A board that runs SegAP itself: the internet it gives over the cable: "on", "off", "stopped" or "none"; else "". */
+    val internet: String = "",
+    /** The same board: something its owner should know ("No internet over USB while SegAP is stopped"), or "". */
+    val notice: String = "",
+    /** The same board: the connected device may switch between LAN and WAN; null = not reported. */
+    val hostMaySwitch: Boolean? = null,
 )
 
 /** A station of the RC32's HaLow access point (halow.clients[]), as the access point hears it. */
@@ -129,6 +135,8 @@ data class Rc32Status(
     val lans: List<Rc32Lan>,
     /** Signed management (HaLowRouter 1.9, sys.caps.mgmt); null on firmware without it. */
     val mgmt: Rc32Mgmt? = null,
+    /** sys.kind: "linux" for a board that runs SegAP itself ([LinuxBoard]), "" for HaLowRouter. */
+    val kind: String = "",
 ) {
     val usbMode: String get() = usb.mode
 
@@ -175,6 +183,9 @@ data class Rc32Status(
                     error = u.optString("error", ""),
                     wanAdmin = if (u.has("wan_admin")) u.optBoolean("wan_admin") else null,
                     lanDefault = u.optString("lan_default", ""),
+                    internet = u.optString("internet", ""), notice = u.optString("notice", ""),
+                    // (may_switch: the same in the first version of the boards' console.)
+                    hostMaySwitch = u.opt("host_may_switch") as? Boolean ?: u.opt("may_switch") as? Boolean,
                 ),
                 halow = Rc32Halow(
                     mode = h.optString("mode", "off"), started = h.optBoolean("started"),
@@ -209,6 +220,7 @@ data class Rc32Status(
                         fm = factoryMac(st?.opt("fm")),
                     )
                 },
+                kind = sys.optString("kind", ""),
             )
         }
 

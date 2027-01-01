@@ -9,7 +9,7 @@
  * before the key is stored.
  */
 import { randomBytes } from "node:crypto";
-import { CAP_USB_PAIR, rc32ConfigChangedSchema, rc32PreparedSchema, usbPairResultSchema, type NodePrepareResult, type UsbPairArgs } from "@segap/shared";
+import { CAP_ESP32, CAP_USB_PAIR, ownsPath, rc32ConfigChangedSchema, rc32PreparedSchema, usbPairResultSchema, type NodePrepareResult, type UsbPairArgs } from "@segap/shared";
 import { completePairing, x25519Keypair } from "@segap/shared/mgmt";
 import { audit } from "../audit.js";
 import type { Ctx } from "../context.js";
@@ -18,8 +18,9 @@ import { exec, one } from "../db.js";
 import { normMac } from "../halow.js";
 import { HttpError } from "../http.js";
 import { fetchNodeConfig, keepKnownSecrets } from "./configs.js";
+import { loginGiven, loginRenewed } from "./loginHolders.js";
 import { storeKey, unitFm } from "./mgmt.js";
-import { approvedSql, getNodeRow, nodeSummary, type NodeRow } from "./nodes.js";
+import { approvedSql, getNodeRow, nodeSummary, ownerOf, type NodeRow } from "./nodes.js";
 
 type Json = Record<string, unknown>;
 const unitName = (n: Pick<NodeRow, "name" | "hostname">) => n.name ?? n.hostname;
@@ -54,13 +55,17 @@ export async function prepareUsbBoard(ctx: Ctx, n: NodeRow, userId: string,
       `${n.via_device_name ?? "the phone"} can't prepare the board over USB (no usb.pair: it needs a rooted phone with a current SegAP, or segapd)`);
   }
   const kp = o.pair !== false ? x25519Keypair() : null;
+  // the Wi-Fi of a board that carries a network of its ESP32 device has that network's password: the device would put it back
+  const owner = ownerOf(n);
+  const wifiOwned = o.setApPass !== false && !!owner && ownsPath(owner.parts, "wifi.ap_pass");
+  const setApPass = o.setApPass !== false && !wifiOwned;
   const args: UsbPairArgs = {
     serial: n.via_serial,
     ...(kp ? { serverPub: kp.pub.toString("hex") } : {}),
     setAdminPass: o.setAdminPass !== false,
-    setApPass: o.setApPass !== false,
+    setApPass,
     ...(o.setAdminPass !== false ? { adminPass: randomBytes(18).toString("base64url") } : {}),
-    ...(o.setApPass !== false ? { apPass: randomBytes(12).toString("base64url") } : {}),
+    ...(setApPass ? { apPass: randomBytes(12).toString("base64url") } : {}),
     autoUpdate: o.autoUpdate === undefined ? true : o.autoUpdate,
   };
   const details: Json = { viaDeviceId: deviceId, serial: n.via_serial };
@@ -85,13 +90,16 @@ export async function prepareUsbBoard(ctx: Ctx, n: NodeRow, userId: string,
   }
   if (r.login?.pass) {
     await exec(ctx.db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1", [n.id, encrypt(ctx.ring, JSON.stringify(r.login))]);
+    await loginRenewed(ctx.db, n.id);
+    await loginGiven(ctx.db, n.id, deviceId, "prepared");
   }
   const known = knownSecrets(r.login, r.apPass);
   if (known) await keepKnownSecrets(ctx.db, ctx.ring, ctx.agents, n.id, known, ctx.log);
   const parts = [
     kid ? `paired: key ${kid}` : pairError ? `pairing failed: ${pairError}` : r.pairSkipped === "unsupported" ? "not paired: its firmware has no signed management (HaLowRouter 1.9 adds it)" : "not paired",
     r.login?.pass ? "a new admin password (kept by the server)" : null,
-    r.apPass ? "a new rescue AP password (kept by the server)" : r.apSkipped === "no_wifi" ? "no Wi-Fi AP on this board" : null,
+    r.apPass ? "a new rescue AP password (kept by the server)" : r.apSkipped === "no_wifi" ? "no Wi-Fi AP on this board"
+      : wifiOwned ? `its Wi-Fi password stays: ${owner!.deviceName} sets it` : null,
     r.config?.error ? `its settings were refused: ${r.config.error}` : r.config?.keys.length ? `set ${r.config.keys.join(", ")}` : null,
     r.config?.reboot ? "it restarts to apply them" : null,
   ].filter(Boolean);
@@ -134,6 +142,8 @@ export async function onBoardEvent(ctx: Ctx, deviceId: string, kind: string, dat
     }
     if (e.data.login?.pass) {
       await exec(ctx.db, "UPDATE nodes SET credentials_enc = $2, pending_credentials_enc = NULL WHERE id = $1", [b.id, encrypt(ctx.ring, JSON.stringify(e.data.login))]);
+      await loginRenewed(ctx.db, b.id);
+      await loginGiven(ctx.db, b.id, deviceId, "prepared");
     }
     const known = knownSecrets(e.data.login, e.data.apPass);
     if (known) await keepKnownSecrets(ctx.db, ctx.ring, ctx.agents, b.id, known, ctx.log);
@@ -149,7 +159,7 @@ export async function onBoardEvent(ctx: Ctx, deviceId: string, kind: string, dat
     const b = await boardOf(ctx, deviceId, e.data.serial);
     if (!b) return;
     await audit(ctx.db, { userId: null, action: "node.config.changed_on_phone", targetType: "node", targetId: b.id,
-      summary: `${b.name}: configuration changed in the app${e.data.via ? ` (${e.data.via})` : ""}: ${e.data.keys.slice(0, 12).join(", ")}${e.data.keys.length > 12 ? ", …" : ""}`,
+      summary: `${b.name}: configuration changed ${ctx.agents.get(deviceId)?.caps.includes(CAP_ESP32) ? "by the SegAP device it is plugged into" : "in the app"}${e.data.via ? ` (${e.data.via})` : ""}: ${e.data.keys.slice(0, 12).join(", ")}${e.data.keys.length > 12 ? ", …" : ""}`,
       details: { deviceId, keys: e.data.keys, via: e.data.via ?? null, reboot: e.data.reboot ?? null, approved: b.ok } });
     if (!b.ok) return;
     // read it again once it settled (a restart takes a while); what it says becomes the stored revision

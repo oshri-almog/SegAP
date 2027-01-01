@@ -5,7 +5,7 @@
  * (policy/compile.ts); so is the block's text (policy/hujson.ts).
  */
 import {
-  CAP_ACL, EMPTY_POLICY, aclStatusSchema, policySchema,
+  CAP_ACL, CAP_TS_ROUTES, EMPTY_POLICY, aclStatusSchema, policySchema,
   type AclShare, type DeviceAclView, type Policy, type PolicyApplyResult, type PolicyCheckResult, type PolicyRevisionSummary,
   type PolicyTargetOption, type PolicyTestResult, type PolicyView,
 } from "@segap/shared";
@@ -17,6 +17,9 @@ import { badRequest, conflict, HttpError, notFound } from "../http.js";
 import { compile, testAccess, type Compiled, type Fleet, type FleetDevice } from "../policy/compile.js";
 import { findBlock, policyGroups, policyTags, removeBlock, renderBlock, restoreBlock, spliceBlock } from "../policy/hujson.js";
 import { TsApiError } from "../tailscale/tsapi.js";
+import { normCidr } from "../policy/ipv4.js";
+import { groupCidr, soundSegments } from "../addressing/plan.js";
+import { segmentsOf } from "./addressing.js";
 import { latestRow, pushDeviceConfig } from "./configs.js";
 
 type Json = Record<string, unknown>;
@@ -141,6 +144,8 @@ export async function rollbackPolicy(ctx: Ctx, userId: string, rev: number, comm
 
 /* ---------------------------------------------------------------- the fleet */
 
+type Segment = ReturnType<typeof segmentsOf>[number];
+
 interface FleetRow {
   id: string;
   name: string;
@@ -156,7 +161,7 @@ const arr = (v: unknown): Json[] => (Array.isArray(v) ? v.filter((x): x is Json 
 const str = (v: unknown, d = "") => (typeof v === "string" ? v : d);
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 
-function fleetDevice(r: FleetRow): FleetDevice {
+function fleetDevice(r: FleetRow, segments: readonly Segment[]): FleetDevice {
   const c = r.config ?? {};
   const phone = (r.last_tel?.["phone"] ?? null) as Json | null;
   const engine = (phone?.["engine"] ?? null) as Json | null;
@@ -174,11 +179,13 @@ function fleetDevice(r: FleetRow): FleetDevice {
       enabled: bool(g["enabled"], true), internet: bool(g["internet"], true), tailscale: bool(g["tailscale"], false),
       shareSubnet: bool(g["shareSubnet"], false), devicesSeeEachOther: bool(g["devicesSeeEachOther"], true),
       canReach: Array.isArray(g["canReach"]) ? (g["canReach"] as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      more: segments.filter((x) => x.group === g["id"]).map((x) => x.cidr),
     })),
     staticLeases: arr(c["staticLeases"]).map((l) => ({ mac: str(l["mac"]).toLowerCase(), groupId: str(l["groupId"]), ip: str(l["ip"]), label: str(l["label"]) })),
     usbLinks: arr(c["usbLinks"]).map((l) => ({
       id: str(l["id"]), serial: str(l["serial"]), enabled: bool(l["enabled"], true),
       remoteSubnets: Array.isArray(l["remoteSubnets"]) ? (l["remoteSubnets"] as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      sharedIp: r.caps?.includes(CAP_TS_ROUTES) && l["shareBoard"] === true && l["mode"] === "PHONE_ROUTER" && normCidr(`${str(l["peerIp"])}/32`) ? str(l["peerIp"]) : null,
     })),
     clients: arr(phone?.["clients"]).map((x) => ({
       mac: str(x["mac"]).toLowerCase(), groupId: str(x["groupId"]), ip: typeof x["ip"] === "string" ? x["ip"] : null,
@@ -192,16 +199,21 @@ function fleetDevice(r: FleetRow): FleetDevice {
 
 /** The fleet as the compiler sees it: every SegAP device with its latest configuration, and the tailnet. */
 export async function buildFleet(ctx: Ctx): Promise<{ fleet: Fleet; policyText: string | null; tailnetError: string | null }> {
-  const rows = await many<FleetRow & { share_rev: string | null }>(ctx.db, `SELECT d.id, d.name, d.platform, d.caps, d.online, d.last_tel, d.tailnet_ip,
+  const rows = await many<FleetRow & { share_rev: string | null; block: string | null }>(ctx.db, `SELECT b.block, d.id, d.name, d.platform, d.caps, d.online, d.last_tel, d.tailnet_ip,
       c.config, a.share_rev
     FROM devices d
     LEFT JOIN LATERAL (SELECT config FROM device_configs WHERE device_id = d.id ORDER BY id DESC LIMIT 1) c ON true
     LEFT JOIN device_acl a ON a.device_id = d.id
+    LEFT JOIN device_address_blocks b ON b.device_id = d.id
     WHERE d.deleted_at IS NULL ORDER BY d.name`);
+  const segments = soundSegments(rows.map((r) => ({
+    id: r.id, block: r.block, segments: segmentsOf(r.last_tel),
+    networks: arr(r.config?.["groups"]).map(groupCidr).filter((c): c is string => c !== null),
+  })));
   const fleet: Fleet = {
     // a device that doesn't enforce shares never holds one: compare with the share it was last given instead
     devices: rows.map((r) => {
-      const d = fleetDevice(r);
+      const d = fleetDevice(r, segments.get(r.id) ?? []);
       return d.caps.includes(CAP_ACL) ? d : { ...d, aclRev: r.share_rev };
     }),
     tailnet: { machines: [], groups: {} },

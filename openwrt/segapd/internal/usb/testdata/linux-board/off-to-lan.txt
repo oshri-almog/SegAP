@@ -1,0 +1,13 @@
+# A host puts the board in LAN. The board re-plugs about 2 s after its OK; the host then takes a lease
+# and answers, which keeps the change.
+> status
+< {"sys":{"fw":"1.7.0","kind":"linux","hostname":"barn-board","board":"MangoPi MQ-Quad","mac":"02:00:00:00:10:01","uptime":5321,"caps":{"usb_modes":["lan","wan"]}},"usb":{"mode":"off","link":true,"lan_default":"192.168.198.1","mac":"02:00:00:00:20:01","host_mac":"02:00:00:00:30:01","ip":"10.55.0.1","mask":"255.255.255.240","internet":"none","wan_admin":true,"host_may_switch":true}}
+> config
+< {"usb":{"mode":"off","offer_gateway":true,"lan":{"ip":"192.168.198.1","mask":"255.255.255.0","dhcp_start":"192.168.198.100","dhcp_end":"192.168.198.199"},"wan_admin":true},"wan":{"ifs":{"usb":{"dhcp":true,"ip":"","mask":"255.255.255.0","gw":"","dns1":"","dns2":""}}}}
+> config set {"usb":{"mode":"lan"}}
+< OK saved, rebooting
+# (the device is gone for a few seconds)
+> status
+< {"sys":{"fw":"1.7.0","kind":"linux","hostname":"barn-board","board":"MangoPi MQ-Quad","mac":"02:00:00:00:10:01","uptime":5330,"caps":{"usb_modes":["lan","wan"]}},"usb":{"mode":"lan","link":true,"lan_default":"192.168.198.1","mac":"02:00:00:00:20:01","host_mac":"00:00:5e:00:53:01","ip":"192.168.198.1","mask":"255.255.255.0","offer_gateway":true,"internet":"on","wan_admin":true,"host_may_switch":true}}
+> config
+< {"usb":{"mode":"lan","offer_gateway":true,"lan":{"ip":"192.168.198.1","mask":"255.255.255.0","dhcp_start":"192.168.198.100","dhcp_end":"192.168.198.199"},"wan_admin":true},"wan":{"ifs":{"usb":{"dhcp":true,"ip":"","mask":"255.255.255.0","gw":"","dns1":"","dns2":""}}}}

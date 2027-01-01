@@ -43,8 +43,8 @@ the Tailscale part.
 | `network:<name>` | Every SegAP network with that name, on every phone and router. |
 | `network:<device>/<id>` | One network on one SegAP device (`<device>` is the device id, `<id>` the network's id, `g1`...). |
 | `client:<mac>` | One client device, by its Wi-Fi MAC, on whichever SegAP network it joins. The server's client list names it. |
-| `segap:<device>` | A SegAP phone or router itself: its gateway services (DNS, the board API...). |
-| `board:<serial>` | A HaLow board on a SegAP device's USB: its link and the subnets behind it (the HaLow network). |
+| `segap:<device>` | A SegAP phone or router itself: its gateway services (DNS, the board API...). As a destination also the HaLow boards that an ESP32 device offers to the tailnet (`shareBoard`): who may open the device's page may open theirs. |
+| `board:<serial>` | A HaLow board on a SegAP device's USB: its link and the subnets behind it (the HaLow network). From elsewhere: the board's own address, when its device offers it (`shareBoard`). |
 | `internet` | Anything reached through an uplink that isn't a private, tailnet or SegAP address. |
 | `tailnet` | The whole tailnet (`100.64.0.0/10`). |
 | `user:<login>`, `group:<name>`, `tag:<name>`, `autogroup:<name>` | Tailnet identities, as in Tailscale's policy. On SegAP devices they resolve to the tailnet addresses of the matching machines (from the Tailscale API). |
@@ -69,6 +69,10 @@ entries matches any of them. Ports are destination ports.
 - **Tailscale has no deny:** its policy only grants. A deny rule is enforced on SegAP devices only (where they
   forward the traffic); the server warns when a deny rule names the tailnet and something in the tailnet policy
   outside SegAP's block may still allow it.
+- **ESP32 devices** don't enforce the policy (no cap `acl`). A network there can have several subnets (one per radio or port, in
+  `router.segments`): all of them count as the network in the tailnet's grants and in other devices' shares, and the policy is
+  applied again when they change. What goes through the device follows its networks' own settings and the grants only; a
+  deny rule doesn't hold there, and the check says so.
 - **The router's LAN** stays out of reach of SegAP networks whatever the rules say (an invariant of SegAP on
   OpenWrt).
 
@@ -136,9 +140,14 @@ and the server shows that on such a phone's page and in the apply preview.
   lease: the engine knows them, and rewrites the chain when a client connects). Ports use `-p tcp/udp --dport`
   (one rule per port or range, no `multiport`, which the phones may lack). The internet is `! -o <AP>` minus
   private and tailnet destinations; the tailnet is `-o tun+`.
-- **From the tailnet into a network:** the phone sees that traffic only after its shared-subnet node translated it
-  (`198.18.N.2`), so it can't tell tailnet sources apart: such rules are enforced by the tailnet policy (the
-  Tailscale part below), and the phone applies only their network side.
+- **From the tailnet into a network:** normally the phone sees that traffic only after its shared-subnet node
+  translated it (`198.18.N.2`), so it can't tell tailnet sources apart: such rules are enforced by the tailnet policy
+  (the Tailscale part below), and the phone applies only their network side: a deny of one tailnet machine closes the
+  network to the whole tailnet, an allow of one opens it to every machine the tailnet policy lets in.
+  A device whose kernel has no network namespaces (car head units; `TSMODE=main` in the engine's status) runs that node
+  in its own network and sees the tailnet's real addresses. There a rule applies to exactly the address it names
+  (`100.64.0.0/10`, the whole tailnet, includes what is behind its subnet routers), as on a router, and only to
+  connections opened from the tailnet (connection mark `0x200000`). The tailnet policy still applies before it.
 - **The app:** `acl` is parsed and saved like the other keys (it is dropped today), written only when it has rules
   (so a phone's configuration revision doesn't change until it gets a share), left out of "needs Apply"
   (`normalized()`), and applied live after `config.put` and at every hotspot start.
