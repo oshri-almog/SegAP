@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "console_rules.h"
 #include "fw_image.h"
 #include "line.h"
 #include "log_ring.h"
@@ -160,13 +161,18 @@ static void test_button(void) {
 
 static void test_image(void) {
     uint8_t h[FW_HEAD] = { 0xE9 };
-    fw_want_t w = { .chip = 18, .revision = 103, .project = "segap" };
+    fw_want_t w = { .chip = 18, .revision = 103, .project = "segap", .board = "waveshare-p4-wifi6-rev1" };
     char v[21];
     h[12] = 18; h[15] = 100; h[17] = 199;
     memcpy(h + 32, "\x32\x54\xCD\xAB", 4);
     memcpy(h + 48, "0.2.0-1", 8);
     memcpy(h + 80, "segap", 6);
     assert(!fw_image_problem(h, &w, v) && !strcmp(v, "0.2.0-1"));
+    // another board's pins; an image from before 0.2.1 doesn't say what it is for
+    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi6-rev1"); assert(!fw_image_problem(h, &w, v));
+    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-wifi6-rev"); assert(strstr(fw_image_problem(h, &w, v), "another board"));
+    strcpy((char *)h + 288, FW_BOARD_MARK "waveshare-p4-nano-rev1"); assert(strstr(fw_image_problem(h, &w, v), "another board"));
+    memset(h + 288, 0, FW_BOARD); assert(!fw_image_problem(h, &w, v));
     memset(h + 48, 'x', 32); assert(!fw_image_problem(h, &w, v) && !*v);
     w.revision = 301; assert(strstr(fw_image_problem(h, &w, v), "revision")); w.revision = 99; assert(strstr(fw_image_problem(h, &w, v), "revision")); w.revision = 103;
     w.chip = 9; assert(strstr(fw_image_problem(h, &w, v), "another chip")); w.chip = 18;
@@ -175,9 +181,73 @@ static void test_image(void) {
     for (int i = 0; i < 100000; i++) { for (int k = 0; k < FW_HEAD; k++) h[k] = rand(); if (i % 2) { h[0] = 0xE9; memcpy(h + 32, "\x32\x54\xCD\xAB", 4); h[12] = 18; h[13] = 0; } fw_image_problem(h, &w, v); assert(strlen(v) < 21); }
 }
 
+// The ring that survives a crash in memory, and the readers that come back for more
+static void test_kept(void) {
+    log_ring_t r = make(8192);
+    assert(sg_log_ok(&r));
+    for (int i = 0; i < 400; i++) { char text[80]; sprintf(text, "line %d %.*s", i, i % 50, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"); sg_log_put(&r, "EWI"[i % 3], "net", i * 1000, text); assert(sg_log_ok(&r)); }
+    char *t = sg_log_text(&r, "app", 2000, 0, malloc);
+    assert(strstr(t, "line 399 ") && strlen(t) > 4000);
+    // what a power cut or another firmware leaves there
+    for (int i = 0; i < 20000; i++) {
+        log_ring_t x = make(8192);
+        memcpy(x.buf, r.buf, 8192);
+        x.tail = rand() % 3 ? r.tail : (size_t)rand() % 9000;
+        x.used = rand() % 3 ? r.used : (size_t)rand() % 9000;
+        for (int k = rand() % 4; k; k--) x.buf[rand() % 8192] = (char)rand();
+        if (sg_log_ok(&x)) free(sg_log_text(&x, "app", 2000, 0, malloc));       // whatever passes can be read
+        free(x.buf);
+    }
+    // in pieces: together exactly what there is
+    uint64_t at = 0;
+    char *all = calloc(1, 20000), *p;
+    while ((p = sg_log_since(&r, &at, 700, 0, malloc))) { assert(strlen(p) <= 700 && p[strlen(p) - 1] == '\n'); strcat(all, p); free(p); }
+    assert(!strcmp(all, t) && at == r.total);
+    sg_log_put(&r, 'I', "net", 400000, "new");
+    p = sg_log_since(&r, &at, 700, 0, malloc);
+    assert(!strcmp(p, "up 0:06:40 I net: new\n") && !sg_log_since(&r, &at, 700, 0, malloc));
+    free(p);
+    uint64_t ahead = r.total + 5;                       // from before a restart
+    assert(!sg_log_since(&r, &ahead, 700, 0, malloc) && ahead == r.total);
+    at = 0;
+    assert(!sg_log_since(&r, &at, 5, 0, malloc) && !at);      // not even one line fits
+    char text[] = "one\ntwo\nthree\n";
+    assert(!strcmp(sg_log_end(text, 100), text) && !strcmp(sg_log_end(text, 10), "two\nthree\n") && !strcmp(sg_log_end(text, 9), "three\n") && !strcmp(sg_log_end(text, 3), ""));
+    free(all); free(t); free(r.buf);
+}
+
+static void test_console(void) {
+    static const char *const free_[] = { "status", " status ", "help", "tasks", "mem", "net", "usb", "crash show", "crash  show", "log", "log 200", "log 2000 usb", "log prev",
+        "rc32 0E5EA1000001 status", "rc32 0e5ea1000001  config", "rc32 0E5EA1000001 clients", "rc32 0E5EA1000001 log", "rc32 0E5EA1000001 uplink", "rc32 0E5EA1000001 gps" };
+    static const char *const dangerous[] = { "restart", "safe", "safe on", "safe off", "fw back", "log level usb debug", "crash panic", "crash hang-agent", "crash radio", "uplink fault usb internet 60",
+        "rc32 0E5EA1000001 halow base switch", "rc32 0E5EA1000001 mesh set 1", "rc32 0E5EA1000001 mesh", "rc32 0E5EA1000001 ping 1.1.1.1 3", "rc32 0E5EA1000001 battery scan", "rc32 0E5EA1000001 display next",
+        "rc32 0E5EA1000001 update check", "rc32 0E5EA1000001 reboot", "rc32 0E5EA1000001 halowtest stall" };
+    // everything that gives out or takes a password, and what nobody thought of
+    static const char *const local[] = { "", " ", "hotspot", "wifi", "wifi a b", "forget a", "enroll segap://x", "reset", "reset yes", "remote", "remote on", "crash erase", "crash", "fw", "uplink", "statusx", "status x", "logs", "\"status\"", "log \"level\" usb none", "log \"level\" \"usb\" none", "safe \"2\"", "log \"200\"",
+        "rc32", "rc32 status", "rc32 0E5EA1000001", "rc32 0E5EA1000001 ", "rc32 0E5EA100000 status", "rc32 0E5EA10000011 status", "rc32 0E5EA1000001 config export", "rc32 0E5EA1000001 config set {\"a\":1}", "rc32 0E5EA1000001 config check {}",
+        "rc32 0E5EA1000001 mgmt", "rc32 0E5EA1000001 mgmt pair 00", "rc32 0E5EA1000001 factory", "rc32 0E5EA1000001 dfu", "rc32 0E5EA1000001 log clear", "rc32 0E5EA1000001 gps raw", "rc32 0E5EA1000001 uplink use 1",
+        "rc32 0E5EA1000001 halow", "rc32 0E5EA1000001 halow set x", "rc32 0E5EA1000001 meshx", "rc32 0E5EA1000001 lora cmd", "rc32 0E5EA1000001 crashtest", "rc32x 0E5EA1000001 status", "RC32 0E5EA1000001 status" };
+    for (size_t i = 0; i < sizeof free_ / sizeof *free_; i++) if (console_class(free_[i]) != CONSOLE_FREE) { puts(free_[i]); abort(); }
+    for (size_t i = 0; i < sizeof dangerous / sizeof *dangerous; i++) if (console_class(dangerous[i]) != CONSOLE_DANGEROUS) { puts(dangerous[i]); abort(); }
+    for (size_t i = 0; i < sizeof local / sizeof *local; i++) if (console_class(local[i]) != CONSOLE_LOCAL) { puts(local[i]); abort(); }
+    char serial[13];
+    assert(!strcmp(console_rc32("rc32 0E5EA1000001  config set {\"a\": \"b  c\"}", serial), "config set {\"a\": \"b  c\"}") && !strcmp(serial, "0E5EA1000001"));
+    assert(!strcmp(console_rc32(" rc32 status", serial), "status") && !serial[0] && !console_rc32("status", serial) && !*console_rc32("rc32", serial));
+    char *t = strdup("one tskey-auth-abc-DEF\ntwo\n\nBearer abcdefgh\nlast tskey-x1234567");
+    sg_scrub_text(t);
+    assert(!strcmp(t, "one tskey-***\ntwo\n\nBearer ***\nlast tskey-***"));
+    free(t);
+    char e[] = "";
+    sg_scrub_text(e);
+}
+
+static void test_crc(void) {
+    assert(sg_crc32(0, "123456789", 9) == 0xCBF43926 && sg_crc32(sg_crc32(0, "1234", 4), "56789", 5) == 0xCBF43926);
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     srand(1);
-    test_text(); test_split(); test_ring(); test_line(); test_button(); test_image();
+    test_text(); test_split(); test_ring(); test_line(); test_button(); test_image(); test_kept(); test_console(); test_crc();
     puts("core: all good");
 }

@@ -157,6 +157,12 @@ static cJSON *router(const segap_hotspot_t *h) {
         cJSON_AddBoolToObject(x, "up", r == SEGAP_RADIO_UP);
         cJSON_AddItemToArray(radios, x);
     }
+    cJSON_AddNumberToObject(o, "safeMode", segap_safe_mode());
+    segap_crash_t c;
+    char crash[200];
+    bool any = segap_crash(&c);
+    if (any) snprintf(crash, sizeof crash, "%s in %s: %s", c.version[0] ? c.version : "?", c.task, c.reason);
+    ag_add_text(o, "crash", any ? crash : NULL, 200);
     cJSON *all = segap_warnings(), *some = cJSON_AddArrayToObject(o, "warnings");
     const cJSON *w;
     char text[601];
@@ -208,7 +214,7 @@ cJSON *tel_body(bool watched) {
     char rev[SEGAP_REV_SIZE] = "";
     segap_hotspot_t h;
     segap_uplink_t u[SEGAP_UPLINKS];
-    cJSON *cfg = segap_cfg_get(rev);
+    cJSON *cfg = segap_cfg_stored(rev);
     segap_net_hotspot(&h);
     size_t n = segap_net_uplinks(u, SEGAP_UPLINKS), current = 0;
     while (current < n && !u[current].current) current++;

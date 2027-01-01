@@ -40,7 +40,12 @@ static bool begin(const char *name, esp_err_t e) {
 }
 
 static esp_err_t mount_storage(void) {
-    esp_vfs_littlefs_conf_t c = { .base_path = "/sg", .partition_label = "storage", .format_if_mount_failed = true, .grow_on_mount = true };
+    esp_vfs_littlefs_conf_t c = { .base_path = "/sg", .partition_label = "storage", .grow_on_mount = true };
+    esp_err_t e = esp_vfs_littlefs_register(&c);
+    if (e == ESP_OK) return e;
+    segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "the storage can't be read (%s): it is formatted", esp_err_to_name(e));
+    core_supervisor_more(120);
+    c.format_if_mount_failed = true;
     return esp_vfs_littlefs_register(&c);
 }
 
@@ -51,48 +56,54 @@ static esp_err_t start_network_stack(void) {        // the project may have done
     return e == ESP_ERR_INVALID_STATE ? ESP_OK : e;
 }
 
-const char *segap_last_start(void) {
-    switch (esp_reset_reason()) {
-    case ESP_RST_POWERON: return "power on";
-    case ESP_RST_SW: return "restart";
-    case ESP_RST_PANIC: return "crash";
-    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "watchdog";
-    case ESP_RST_BROWNOUT: return "the supply voltage broke down";
-    case ESP_RST_USB: return "reset over USB";
-    default: return "reset";
-    }
-}
-
 static void start_storage(void) {
     // The boot loader switches the random number generator's noise source (the ADC) off, and this chip has no radio to take its
     // place: without it esp_random() is only pseudo-random. The passwords, sessions, Tailscale keys and TLS rely on it.
     bootloader_random_enable();
     cJSON_InitHooks(&(cJSON_Hooks){ .malloc_fn = core_psram, .free_fn = free });
+    core_guard_step("log");
     begin("log", segap_log_start());
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "%s %s on %s, %s, last start: %s", ident.product, ident.version, board->model, ident.os, segap_last_start());
     if (!board->tested) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "this board's profile was written from its schematic and never tested");
     const char *built = esp_app_get_description()->version;
     if (strcmp(built, ident.version)) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "PROJECT_VER in CMakeLists.txt (%s) is not the version given to segap_start(): updates by the server will be refused", built);
+    core_guard_step("storage");
     begin("storage for keys", core_flash_start());
+    core_guard_flash();
     bool files = begin("storage", mount_storage());
-    if (core_reset_asked()) {
+    bool reset = core_reset_asked();
+    if (reset) {
         if (files) core_cfg_remove();
         core_reset_done();
     }
+    core_log_files();
+    core_crash_start();
+    core_remote_start(reset);
     segap_update_start();
+    core_guard_step("configuration");
     begin("configuration", segap_cfg_start(hotspot_name[0] ? hotspot_name : NULL));
+    if (segap_safe_mode() == SEGAP_SAFE_2)
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, segap_cfg_previous() == ESP_OK ? "safe mode 2: the configuration before the last change is in use. The last one is stored and counts after safe mode"
+            : "safe mode 2: there is no older configuration than the one in use");
+}
+
+static void start(const char *name, esp_err_t (*fn)(void)) {
+    core_guard_step(name);      // what hangs is named
+    begin(name, fn());
 }
 
 static void start_all(void) {
     start_storage();
-    begin("events", core_events_start());
-    begin("network stack", start_network_stack());
-    begin("network", segap_net_start());
-    begin("USB", segap_usb_start());
-    begin("Tailscale", segap_ts_start());
-    begin("agent", segap_agent_start());
-    begin("web server", segap_web_start());
-    if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) begin("console", segap_console_start());
+    start("events", core_events_start);
+    start("network stack", start_network_stack);
+    start("network", segap_net_start);
+    start("USB", segap_usb_start);
+    start("Tailscale", segap_ts_start);
+    start("agent", segap_agent_start);
+    start("web server", segap_web_start);
+    if (!(ident.flags & SEGAP_FLAG_NO_CONSOLE)) start("console", segap_console_start);
+    core_guard_step(NULL);
+    core_supervisor_started();
 }
 
 // ---------------------------------------------------------------- LED, button, restart
@@ -143,13 +154,16 @@ static void look_after_restart(int64_t now) {
     taskEXIT_CRITICAL(&lock);
     if (!due) return;
     segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "restart: %s", restart_why);
+    core_log_save();
     vTaskDelay(pdMS_TO_TICKS(100));     // for the console
     esp_restart();
 }
 
 static void segap_task(void *arg) {
+    core_guard_start();
     init_pins();
     start_all();
+    int watch = segap_watch_add("segap", SEGAP_WATCH_S);
     TickType_t step = pdMS_TO_TICKS(uses_led() || uses_button() ? 50 : 500);
     led_t state = LED_OFFLINE;
     int64_t next = 0;
@@ -157,8 +171,10 @@ static void segap_task(void *arg) {
         int64_t now = core_ms();
         if (now >= next) {
             next = now + 1000;
+            segap_alive(watch);
             segap_cfg_tick();
             segap_update_tick();
+            core_guard_tick();
             state = led_state();
         }
         look_after_pins(now, state);
@@ -193,6 +209,7 @@ esp_err_t segap_start(const segap_config_t *c) {
     const segap_board_t *b = c ? segap_board_find(c->board ? c->board : CONFIG_SEGAP_BOARD) : NULL;
     if (!b || !product_ok(c->product) || !sg_version_ok(c->version) || (c->hotspot_name && strlen(c->hotspot_name) > 32)) return ESP_ERR_INVALID_ARG;
     if (atomic_exchange(&started, true)) return ESP_ERR_INVALID_STATE;
+    esp_err_t watched = core_supervisor_start(), port = core_main_port_start();
     board = b;
     strlcpy(ident.product, c->product, sizeof ident.product);
     strlcpy(ident.version, c->version, sizeof ident.version);
@@ -206,7 +223,9 @@ esp_err_t segap_start(const segap_config_t *c) {
     snprintf(ident.os, sizeof ident.os, "SegAP-ESP32 / ESP-IDF %s", esp_get_idf_version());
     // Its own task at once: app_main's stack may lie in the SPM, where flash writes assert.
     if (e == ESP_OK) e = core_task(segap_task, "segap", 8192, NULL, 5, true, &main_task);
-    if (e != ESP_OK) started = false;
+    if (e != ESP_OK) { started = false; core_supervisor_started(); }    // nothing comes: no reason to restart
+    begin("supervisor", watched);       // the board runs without them, too
+    begin("main USB port", port);
     return e;
 }
 

@@ -1,22 +1,24 @@
 /* Devices (SegAP phones and routers): list, detail, config with history, actions, diagnostics, series, Tailscale nodes. */
 import type { FastifyInstance } from "fastify";
 import {
-  configPutSchema, deviceListQuerySchema, devicePatchSchema, hotspotActionSchema, tsNodeLoginSchema, tsNodeLogoutSchema, hotspotResultSchema, logsResultSchema, networkEnableSchema,
-  pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail, type DeviceTailnetRemoval,
+  boardLoginsSchema, configPutSchema, deviceListQuerySchema, devicePatchSchema, hotspotActionSchema, loginAnswerSchema, tsNodeLoginSchema, tsNodeLogoutSchema, hotspotResultSchema, logsResultSchema, networkEnableSchema,
+  pingBodySchema, pingResultSchema, profileSelectSchema, rollbackSchema, seriesQuerySchema, type DeviceDetail, type DeviceRemoval, type DeviceSummary, type DeviceTailnetRemoval,
 } from "@segap/shared";
 import { z } from "zod";
 import { HOTSPOT_TIMEOUT_MS } from "../agents/hub.js";
 import { audit } from "../audit.js";
-import { hasRole, requireRole } from "../auth.js";
+import { hasRole, requireRole, type UserRow } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { exec, iso, one } from "../db.js";
 import { revokeEnrollKey } from "../enrollKeys.js";
 import { badRequest, forbidden, idParam, notFound, parse, parseTime } from "../http.js";
+import { answerLoginRequest, forgetDevice, loginRequests, setBoardLogins } from "../services/boardLogins.js";
 import { clearRevision, history, latestRevision, pushDeviceConfig, revision, storeChangeResult } from "../services/configs.js";
 import { keepShare } from "../services/policy.js";
 import { keepAddressing } from "../services/addressing.js";
 import { afterDeviceMoved, keepSet, noteDeviceConfig } from "../services/configsets.js";
 import { deviceSummary, getDeviceRow, idNamesSql, listDevices, deviceExtras, toDeviceSummary } from "../services/devices.js";
+import { loginsHeldBy } from "../services/loginHolders.js";
 import { deviceSeries } from "../services/series.js";
 import { tsNodes } from "../tsnodes.js";
 
@@ -28,15 +30,37 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!d) throw notFound("no such device");
     return d;
   };
+  /** [d] as [u] may see it: login requests are the admins' business. */
+  const seenBy = (u: UserRow, d: DeviceSummary): DeviceSummary => (hasRole(u, "admin") ? { ...d, loginRequests: loginRequests(d.id) } : d);
 
   app.get("/api/v1/devices", async (req) => {
-    requireRole(req, "viewer");
+    const u = requireRole(req, "viewer");
     const q = parse(deviceListQuerySchema, req.query);
-    return { devices: await listDevices(ctx.db, q) };
+    return { devices: (await listDevices(ctx.db, q)).map((d) => seenBy(u, d)) };
+  });
+
+  /* ---------------------------------------------------------------- logins of HaLow boards (services/boardLogins.ts) */
+
+  app.get("/api/v1/login-requests", async (req) => {
+    requireRole(req, "admin");
+    return { requests: loginRequests() };
+  });
+
+  app.post("/api/v1/login-requests/:id", async (req) => {
+    const me = requireRole(req, "admin");
+    const b = parse(loginAnswerSchema, req.body);
+    return answerLoginRequest(ctx, idParam(req), b.answer, me.id, req.ip);
+  });
+
+  app.put("/api/v1/devices/:id/board-logins", async (req) => {
+    const me = requireRole(req, "admin");
+    const id = idParam(req);
+    await setBoardLogins(ctx, id, parse(boardLoginsSchema, req.body).on, me.id, req.ip);
+    return { device: seenBy(me, (await deviceSummary(ctx.db, id))!) };
   });
 
   app.get("/api/v1/devices/:id", async (req) => {
-    requireRole(req, "viewer");
+    const u = requireRole(req, "viewer");
     const id = idParam(req);
     const d = await mustExist(id);
     const extras = (await deviceExtras(ctx.db, [id])).get(id);
@@ -57,7 +81,7 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
       `SELECT ${idNamesSql("config->'groups'")} AS g FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1`, [id]);
     const groupNames = Object.fromEntries((groups?.g ?? []).filter((g) => g.id != null).map((g) => [g.id!, g.name ?? g.id!]));
     const profileId = tel?.phone?.engine?.profileId ?? null;
-    const device = toDeviceSummary(d, extras);
+    const device = seenBy(u, toDeviceSummary(d, extras));
     // a node's login link lets whoever opens it put the node (and the subnet it shares) in their own tailnet: never
     // stored (ingest.ts), and served to admins only by GET /devices/:id/ts
     const ts = tel?.ts ? tel.ts.map((n) => ({ ...n, authUrl: null })) : undefined;
@@ -99,28 +123,31 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     if (b.siteId !== undefined && (b.siteId ?? null) !== d.site_id) {
       void afterDeviceMoved(ctx, id, me.id).catch((err: unknown) => ctx.log.warn({ err, deviceId: id }, "config set sync after a move failed"));
     }
-    return { device: await deviceSummary(ctx.db, id) };
+    return { device: seenBy(me, (await deviceSummary(ctx.db, id))!) };
   });
 
   /**
    * Removes the device. Its enrollment key to the tailnet (a router enrolled without Tailscale) is revoked now; with
    * `?removeTailnet=1` its Tailscale machines are removed from the tailnet too: the router-level node and its
-   * networks' nodes, as its last telemetry (`ts[]`) named them.
+   * networks' nodes, as its last telemetry (`ts[]`) named them. What it still knows is in the answer: an admin can give
+   * those units and networks new passwords.
    */
-  app.delete("/api/v1/devices/:id", async (req): Promise<{ tailnet?: DeviceTailnetRemoval }> => {
+  app.delete("/api/v1/devices/:id", async (req): Promise<DeviceRemoval> => {
     const me = requireRole(req, "admin");
     const id = idParam(req);
     const q = (req.query ?? {}) as Record<string, unknown>;
     const removeTailnet = q["removeTailnet"] === "1" || q["removeTailnet"] === "true";
     const d = await mustExist(id);
+    const knows = { logins: await loginsHeldBy(ctx.db, id), networks: await networksOf(id) };
     await exec(ctx.db, "UPDATE devices SET deleted_at = now(), token_hash = NULL, online = false WHERE id = $1", [id]);
     await exec(ctx.db, "UPDATE nodes SET via_device_id = NULL, via_serial = NULL WHERE via_device_id = $1", [id]);
     ctx.agents.kick(id);
+    forgetDevice(id);
     await audit(ctx.db, { userId: me.id, action: "device.delete", targetType: "device", targetId: id, summary: `removed ${d.name}`,
-      details: { removeTailnet }, ip: req.ip });
+      details: { removeTailnet, logins: knows.logins.map((l) => l.name) }, ip: req.ip });
     // a failed revocation is kept and tried again by the sweep (enrollKeys.ts)
     await revokeEnrollKey(ctx, id, "removed").catch((err: unknown) => ctx.log.warn({ err, deviceId: id }, "revoking the enrollment key failed"));
-    if (!removeTailnet) return {};
+    if (!removeTailnet) return knows;
     const nodes = Array.isArray((d.last_tel as { ts?: unknown } | null)?.ts) ? ((d.last_tel as { ts: unknown[] }).ts) : [];
     const refs = nodes.filter((n): n is Record<string, unknown> => !!n && typeof n === "object").map((n) => ({
       group: typeof n["group"] === "string" ? n["group"] : "?",
@@ -140,8 +167,16 @@ export function deviceRoutes(app: FastifyInstance, ctx: Ctx) {
     ].filter(Boolean);
     await audit(ctx.db, { userId: me.id, action: "device.tailnet.remove", targetType: "device", targetId: id,
       summary: `${d.name}: its Tailscale machines: ${parts.join("; ") || "none"}`, details: tailnet, ip: req.ip });
-    return { tailnet };
+    return { ...knows, tailnet };
   });
+
+  /** The names of the Wi-Fi networks whose password stands in the device's configuration: its own and those it joins. */
+  const networksOf = async (id: string): Promise<string[]> => {
+    const c = (await latestRevision(ctx.db, ctx.ring, "device", id, false))?.config ?? {};
+    const names = (list: unknown, key: string) => (Array.isArray(list) ? list : []).map((x) => (x as Record<string, unknown> | null)?.[key]);
+    const all = [...names(c["groups"], "name"), ...names((c["esp32"] as Record<string, unknown> | undefined)?.["wifi"], "ssid")];
+    return [...new Set(all.filter((x): x is string => typeof x === "string" && x !== ""))];
+  };
 
   /* ---------------------------------------------------------------- config */
   app.get("/api/v1/devices/:id/config", async (req) => {

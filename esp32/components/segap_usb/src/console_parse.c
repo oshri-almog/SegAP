@@ -95,6 +95,7 @@ static con_result_t line(con_parser_t *p, const char *s, size_t n) {
     }
     if (p->kind == CON_OK) {
         t = after(s, n, "OK", &rest);
+        if (t && !strncmp(p->sent, "config set ", 11) && (rest < 5 || memcmp(t, "saved", 5))) return CON_WAIT;
         return t ? answer(p, CON_DONE, t, rest) : CON_WAIT;
     }
     if (s[n - 1] != '}') return CON_WAIT;
@@ -103,10 +104,24 @@ static con_result_t line(con_parser_t *p, const char *s, size_t n) {
     return answer(p, CON_DONE, t, n - (size_t)(t - s));
 }
 
+// Whether a whole line of the text is what a command ends with
+static bool ends_command(con_parser_t *p, const char *s, size_t n) {
+    size_t sent = strlen(p->sent), rest;
+    while (n && (unsigned char)s[0] <= ' ') { s++; n--; }
+    while (n && (unsigned char)s[n - 1] <= ' ') n--;
+    if (!n || (sent && n >= sent && !memcmp(s + n - sent, p->sent, sent))) return false;
+    return after(s, n, "ERR", &rest) || after(s, n, "OK", &rest) || (s[0] == '{' && s[n - 1] == '}' && json_object(s, n));
+}
+
 static con_result_t text(con_parser_t *p, const char *d, size_t n) {
     if (!room(p, n)) return p->result = CON_NO_MEMORY;
-    for (size_t i = 0; i < n && p->len < CON_TEXT_MAX; i++)
-        if (d[i] != '\r' && d[i] != 0) p->buf[p->len++] = d[i];
+    for (size_t i = 0; i < n && p->len < CON_TEXT_MAX; i++) {
+        if (d[i] == '\r' || d[i] == 0) continue;
+        p->buf[p->len++] = d[i];
+        if (d[i] != '\n') continue;
+        p->answered |= ends_command(p, p->buf + p->line_at, p->len - p->line_at);
+        p->line_at = p->len;
+    }
     return p->len < CON_TEXT_MAX ? CON_WAIT : answer(p, CON_DONE, p->buf, p->len);
 }
 

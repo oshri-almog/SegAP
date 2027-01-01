@@ -54,7 +54,18 @@ The version is `PROJECT_VER` in `apps/segap/CMakeLists.txt`, in the form `1.2.3-
 **A release** that the server can install: GitHub release with the tag `esp32-v<version>`, in it `apps/segap/build/segap.bin` as
 `segap_<version>_<board>-rev1.bin` (`-rev3` for chips from v3.0 on), for example `segap_0.2.0-5_firebeetle2-p4-rev1.bin`, one for each
 board, and `SHA256SUMS` with their sums. `tools/release.sh` makes both and refuses an image that names the folder it was built in. After such an update the board must be connected to the server for a minute within 15
-minutes, else it goes back to the old firmware.
+minutes, else it goes back to the old firmware. **Keep the .elf of every image that was ever installed** (`release.sh` copies it to `<folder>/elf`):
+without it a crash dump can't be read. Don't publish it.
+
+**Images for tests** are the same code with another version, or bad on purpose. The choice stays in the build's folder until it is taken back:
+
+```
+idf.ps1 segap -DSEGAP_VERSION=0.2.1-2 build                 # another version, to fill the second slot
+idf.ps1 segap -DSEGAP_BAD=A build                           # 0.2.1-901 crashes 5 s after the start; B -902: a start function never returns;
+                                                            # C -903: has internet, but never talks to the server
+idf.ps1 segap -DSEGAP_BAD= -DSEGAP_VERSION= build           # back to normal
+bash tools/release.sh firebeetle2-p4-rev1 <folder> 0.2.1-901
+```
 
 ## Flash
 
@@ -93,6 +104,25 @@ The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `
 **Back to a new board:** hold the button until the LED stops blinking fast (10 seconds), then let go, or `reset yes` on the
 console, or on the setup page.
 
+## When something goes wrong
+
+- **The board restarts by itself** when a task hangs for 3 minutes, when its start doesn't come to an end, and when the internet works but the
+  server has been away for two hours. Why stands in the log (`log prev`: the lines before the last start) and in `status`.
+- **Safe mode** after three crashes soon after the start: Wi-Fi, hotspot, Tailscale, server and setup page work, the rest stays off, except the
+  way over which the server was last reached (that one too, in every second start, when the crashes go on). After three more the other firmware
+  runs, or the configuration before the last change is used; what you change then counts after safe mode. Install another firmware, or leave it:
+  button on the setup page, `safe off` on the console. It tries a normal start once by itself after 6 hours. The rules: [DESIGN.md](DESIGN.md), section 11.
+- **After a crash** the dump of its memory lies in the flash. Setup page: **Diagnostics**, **Download the dump**. Or `GET /api/v1/crash`. With
+  ESP-IDF's tools and the .elf of the same image (the first 16 digits of its SHA-256 stand in `crash show`):
+  ```
+  espcoredump.py --chip esp32p4 info_corefile --core-format raw --core crash-0.2.1-1-01234567.bin segap_0.2.1-1_firebeetle2-p4-rev1.elf
+  ```
+  The dump holds parts of the memory, perhaps with passwords.
+- **From a distance:** the console's commands `status`, `log`, `tasks`, `mem`, `net`, `usb`, `crash show` and some for the HaLow boards also run on the
+  setup page and for the server's administrators; those that interrupt the device (`restart`, `safe`, `fw back`, `crash panic`, `uplink fault`) after
+  a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **This board**; console `remote off`)
+  takes the console, the dump and the installing of images away from the server. In 0.2.1 it is on from the first start, and off after a reset.
+
 ## In a project of your own
 
 Copy [examples/sensor](examples/sensor): a value in the server's telemetry, a request from the server, a page of its own, its own
@@ -113,7 +143,9 @@ void app_main(void) {
   components and `COMPONENTS main` are named there. The components bring their own dependencies from the registry.
 - Copy `partitions_16MB.csv` and set `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` in your `sdkconfig.defaults` (the path is relative to
   your project). The partitions `nvs`, `otadata`, `ota_0`, `ota_1` and `storage` are needed, `radiofw` only for the radio's update.
-- The name in `project()` counts too: an update is accepted only from an image with the same one.
+- The name in `project()` counts too: an update is accepted only from an image with the same one, built for the same `CONFIG_SEGAP_BOARD`.
+- A start function or a handler that blocks for 2 minutes restarts the board (section "When something goes wrong"). The chip's RTC watchdog
+  belongs to SegAP.
 - Don't call `esp_wifi_*`, `esp_netif_set_default_netif()` or `nvs_flash_erase()`: SegAP does. Don't write flash or NVS from
   `app_main`: its stack may lie in memory where that aborts. Use a task of your own, or `segap_flash_run()` (`segap_int.h`).
 - The chip's ADC feeds the random number generator, on which all keys and passwords rely; SegAP switches that on. A project that uses
@@ -126,7 +158,8 @@ void app_main(void) {
 | `segap_register_op()` | requests from the server, names `app.*`. **Today's server never sends one** either |
 | `segap_web_register()` (`segap/web.h`) | pages, with or without the setup page's login |
 | `segap_status_json()` | the state of everything |
-| `segap_confirm_update()` | you decide when a new firmware is good (`SEGAP_FLAG_MANUAL_CONFIRM`) |
+| `segap_confirm_update()` | you decide when a new firmware is good (`SEGAP_FLAG_MANUAL_CONFIRM`), within 22 minutes after the start: then it goes back |
+| `segap_watch_add()`, `segap_alive()` (`segap/core.h`) | the board restarts when your task hangs, too |
 
 **Arduino and PlatformIO:** only with the Arduino core as a component of an ESP-IDF build (PlatformIO: `framework = arduino, espidf`).
 [examples/arduino](examples/arduino/README.md) has the project, the reasons, and what a sketch must leave to SegAP.
@@ -150,6 +183,10 @@ at most what was really left. After heavy load the log has a line with all the v
 
 0.1.0-1 fell to 4 KB under load; the received frames that caused it are now in PSRAM.
 
+From the images: 0.2.1 takes 9 KB more internal memory than 0.2.0-5 (fixed: 167 KB instead of 157; the crash dump's own stack, more sockets and
+ARP entries, the supervisor), 9 KB of the slow RTC memory for the log's end and the guard's record, and 47 KB of flash (1.83 of 4 MB). On the board
+`status` shows 147 KB free when idle, 140 KB at the lowest after an hour of tests.
+
 ## Tests
 
 On a PC, in Linux or WSL, with gcc and ESP-IDF's sources (`IDF=<path>`), after `apps/segap` was configured once:
@@ -172,7 +209,12 @@ bash test/run.sh net web    # some
   - configurations from the server with trial and confirmation; one that cuts the board off is undone after 120 s
   - firmware for the RC32 from the server through this board (2.8 MB in 45 s), and a report kept from a time without the server
   - three hours without a pause, the setup page answering over Tailscale every minute
+  - 0.2.1: console, crash dump and installing of images from the server; three firmware images that were bad on purpose (one crashes, one hangs
+    in its start, one never reaches the server) were undone without anybody's help, after 10 s, 2 minutes and 15 minutes; three crashes lead to
+    safe mode 1 with the server connected, or back to the other firmware when that one is good; `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
+    while the radio is dead; a crash dump read with the .elf names the line; installing an image twelve times in a row
 - **Not yet on a board**; built, and the logic tested on a PC:
+  - of 0.2.1: the chip's own watchdog behind the supervisor, going back from 0.3
   - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
   - the setup page's HaLow roles and diagnostics (against a pretended board)
   - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
@@ -197,5 +239,6 @@ Known limits:
   over Tailscale. Everybody who knows the hotspot's password can listen in there.
 - Wi-Fi passwords, the server's token, the Tailscale keys and the HaLow boards' logins lie unencrypted in the flash. A reset removes
   them from use, but old copies may stay in the memory chip: before you give a board away, clear it with `flash.sh ... erase`.
-- Firmware images aren't signed: whoever knows the setup page's password can load any image with the same project name.
+- Firmware images aren't signed: whoever knows the setup page's password can load any image with the same project name, and while "Remote access
+  for tests" is on also whoever controls the management server.
 - Devices on the hotspot reach the networks behind the uplink too, like behind any router.

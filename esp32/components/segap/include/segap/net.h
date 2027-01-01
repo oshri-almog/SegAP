@@ -36,6 +36,11 @@ esp_err_t segap_net_uplink_add(const char *name, esp_netif_t *netif);
 // shown while it isn't usable, NULL = none. [any]
 void segap_net_uplink_update(esp_netif_t *netif, bool usable, const char *problem);
 
+// For tests from a distance: this uplink fails for a while (at most 3600 s). LINK: as if it weren't there; GATEWAY, INTERNET: no answer to
+// the checks. ESP_ERR_NOT_FOUND: no such uplink. [any]
+typedef enum { SEGAP_FAULT_NONE, SEGAP_FAULT_LINK, SEGAP_FAULT_GATEWAY, SEGAP_FAULT_INTERNET } segap_fault_t;
+esp_err_t segap_net_uplink_fault(const char *name, segap_fault_t f, uint32_t seconds, segap_why_t *why);
+
 // Whether a subnet overlaps the hotspot's, an uplink's or Tailscale's range, leaving out `own` (NULL = none). The reason
 // names the other one. The hotspot steps aside for an uplink, never the other way round. [any]
 bool segap_net_clash(esp_ip4_addr_t ip, esp_ip4_addr_t mask, const esp_netif_t *own, segap_why_t *why);
@@ -97,6 +102,8 @@ esp_err_t segap_net_halow_nat(esp_netif_t *netif, bool on);
 
 typedef enum { SEGAP_RADIO_NONE, SEGAP_RADIO_STARTING, SEGAP_RADIO_UPDATING, SEGAP_RADIO_UP, SEGAP_RADIO_FAILED } segap_radio_state_t;
 segap_radio_state_t segap_net_radio(char version[20], segap_why_t *why);    // version: its firmware's, may be NULL [any]
+
+void segap_net_radio_kill(void);    // for tests: holds the radio in reset until the restart [any]
 
 typedef struct {
     char ssid[33];

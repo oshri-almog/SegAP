@@ -1,7 +1,7 @@
 import { Badge, Button, Checkbox, Group, Modal, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import { IconChartLine, IconListDetails, IconPencil, IconSettings, IconStethoscope, IconTrash } from "@tabler/icons-react";
-import type { DeviceSummary, DeviceTailnetRemoval } from "@segap/shared";
+import type { DeviceRemoval, DeviceSummary, JobSummary } from "@segap/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -80,6 +80,35 @@ function EditDeviceModal({ device, opened, onClose }: { device: DeviceSummary; o
   );
 }
 
+/** After removing a device: the logins and passwords it took along, and new ones for the units that can get them from here. */
+function StillKnown({ r }: { r: DeviceRemoval }) {
+  const navigate = useNavigate();
+  const paired = r.logins.filter((l) => l.paired);
+  const others = r.logins.filter((l) => !l.paired);
+  const renew = useMutation({
+    mutationFn: () => api.post<{ job: JobSummary }>("/jobs/rotate", { nodeIds: paired.map((l) => l.nodeId), secrets: ["sys.admin_pass"] }),
+    onSuccess: (x) => {
+      modals.closeAll();
+      navigate(`/jobs/${x.job.id}`);
+    },
+  });
+  const names = (l: DeviceRemoval["logins"]) => l.map((x) => x.name).join(", ");
+  return (
+    <Stack gap="sm">
+      {paired.length > 0 && (
+        <>
+          <Text size="sm">It knows the logins of these units: {names(paired)}. If it is in other hands now, give them new passwords.</Text>
+          <Group><Button size="xs" loading={renew.isPending} onClick={() => renew.mutate()}>New passwords</Button></Group>
+        </>
+      )}
+      {others.length > 0 && (
+        <Text size="sm">Also those of {names(others)}, which aren't paired with this server: set a new password on each unit's own page.</Text>
+      )}
+      {r.networks.length > 0 && <Text size="sm">The passwords of these Wi-Fi networks are in its settings: {r.networks.join(", ")}.</Text>}
+    </Stack>
+  );
+}
+
 export function DevicePage() {
   const { id = "", tab: tabParam } = useParams();
   const tab: Tab = (TABS as readonly string[]).includes(tabParam ?? "") ? (tabParam as Tab) : "overview";
@@ -93,7 +122,7 @@ export function DevicePage() {
 
   const remove = useMutation({
     mutationFn: (removeTailnet: boolean) =>
-      api.del<{ tailnet?: DeviceTailnetRemoval }>(`/devices/${seg(id)}`, { query: { removeTailnet: removeTailnet ? 1 : undefined } }),
+      api.del<DeviceRemoval>(`/devices/${seg(id)}`, { query: { removeTailnet: removeTailnet ? 1 : undefined } }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["devices"] });
       const t = r.tailnet;
@@ -104,6 +133,9 @@ export function DevicePage() {
       ].join("");
       notifySuccess(`The device was removed. It must be enrolled again to reconnect.${tail}`);
       navigate("/devices");
+      if (r.logins.length || r.networks.length) {
+        modals.open({ title: `What ${detail.data?.device.name ?? "the device"} still knows`, children: <StillKnown r={r} /> });
+      }
     },
   });
 

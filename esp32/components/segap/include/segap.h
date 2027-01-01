@@ -96,7 +96,8 @@ httpd_handle_t segap_httpd(void);
 esp_err_t segap_confirm_update(void);
 
 // The whole state as JSON, without any password or key. The caller frees it with cJSON_Delete(). NULL: no memory.
-//   { product, version, model, name, uptimeS, timeMs|null, online, uplink|null,
+//   { product, version, model, name, uptimeS, timeMs|null, safeMode: 0|1|2, lastStart, remote: bool,
+//     crash: { task, version, elfSha, pc: "0x...", reason, size }|null, online, uplink|null,
 //     uplinks: [{ name, up, internet|null, current, ip, gateway, metric, problem|null }],
 //     hotspot: { state, reason|null, ssid, channel, ip, clients: [{ mac, ip, hostname, rssi, connectedS }] },
 //     boards: [{ serial, name, linkId|null, state, mode, fw, ip, up, error|null }],

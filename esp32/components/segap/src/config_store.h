@@ -13,10 +13,13 @@ typedef struct {
 
 typedef struct {
     const cfg_io_t *io;
-    cJSON *doc, *pw;                // in force; pw: { ssid: password }
+    cJSON *doc, *pw;                // in force; pw: the private part (config_rules.h)
+    cJSON *later;                   // texts: what doc asks for and only a newer version can do. Not empty: a newer version wrote it
     char rev[65];
     bool trial;                     // in force on trial: back and back_pw return unless it is confirmed
     cJSON *back, *back_pw;
+    struct { cJSON *doc, *pw, *later; char rev[65]; } next;     // doc NULL = none. Safe mode 2: what the file holds and everybody changes; it counts
+                                                                // from the next start on, while doc is the configuration before it
     int slot;                       // the file with what is in force; on trial the other one holds the way back
     uint32_t count;
 } cfg_store_t;
@@ -27,7 +30,12 @@ typedef enum { CFG_EMPTY, CFG_LOADED, CFG_WENT_BACK } cfg_loaded_t;
 cfg_loaded_t cfg_store_load(cfg_store_t *s, const cfg_io_t *io);
 // The first document of a new board. In force even when it can't be written (CFG_NOT_WRITTEN).
 cfg_result_t cfg_store_first(cfg_store_t *s, cJSON *doc);
-// Checks and stores. server: the change goes on trial when it can cut the board off. CFG_REFUSED: texts in problems.
+// Puts what the other file holds, the document before the last change, in force; nothing is written. What was in force becomes `next`, and
+// changes go there, into its own file and without a trial: the older one stays for as long as it is needed. False: there is no other one,
+// or it is the same (so after every trial that was undone).
+bool cfg_store_previous(cfg_store_t *s);
+// Checks and stores. server: the change goes on trial when it can cut the board off. CFG_REFUSED: texts in problems. What only a
+// newer version can do is no reason while the document in force has such things too.
 // *bits: what changed (CFG_...).
 cfg_result_t cfg_store_put(cfg_store_t *s, const cJSON *doc, bool server, cJSON *problems, uint32_t *bits);
 cfg_result_t cfg_store_confirm(cfg_store_t *s);     // CFG_NOT_WRITTEN: still on trial, call it again

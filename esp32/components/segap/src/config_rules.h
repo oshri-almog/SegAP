@@ -10,10 +10,13 @@
 // SEGAP_CFG_... of segap/config.h, which this file can't include on a PC
 enum { CFG_HOTSPOT = 1, CFG_UPLINKS = 2, CFG_USB = 4, CFG_OTHER = 8 };
 
-// The Wi-Fi passwords live beside the document: `pw` is an object { ssid: password } in all calls below.
+// The private part: passwords that live beside the document, which holds the mask. `pw` is an object { ssid: password } in all calls
+// below. Names longer than a Wi-Fi name are other secrets: this one for a link's HaLow network, and what a newer version keeps there.
+#define CFG_PW_HALOW "usbLinks[].halow.password of link "      // + the link's id
 
-// Adds one text per problem to the array `problems`; none = the document can be stored.
-void cfg_rules_check(const cJSON *doc, const cJSON *pw, cJSON *problems);
+// Adds one text per problem to the array `problems`: what is wrong. `later` gets what only this version can't do, and a newer one can
+// (CONFIG.md 9). Both empty = the document can be stored.
+void cfg_rules_check(const cJSON *doc, const cJSON *pw, cJSON *problems, cJSON *later);
 // Before anything else touches a document from outside: an object, not too deep, valid UTF-8. False: the problem was added.
 bool cfg_rules_readable(const cJSON *doc, cJSON *problems);
 // The document as it would be stored (CONFIG.md 1, "what the store changes itself"), and the passwords that go with it. cur
@@ -21,6 +24,7 @@ bool cfg_rules_readable(const cJSON *doc, cJSON *problems);
 cJSON *cfg_rules_prepare(const cJSON *doc, const cJSON *cur, const cJSON *cur_pw, cJSON **pw);
 // What differs between two stored documents: CFG_... bits, 0 = the same content (the order of keys doesn't count).
 uint32_t cfg_rules_diff(const cJSON *before, const cJSON *after);
+uint32_t cfg_rules_diff_pw(const cJSON *before, const cJSON *after);        // the same of the private part
 // The text that is stored and hashed: compact, keys sorted in every object, a key named twice only once (the last one).
 // cJSON_free() it. NULL: no memory.
 char *cfg_rules_text(const cJSON *doc);
