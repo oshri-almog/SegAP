@@ -167,7 +167,7 @@ export function p4Device(now: number, config: Record<string, unknown>): PhoneMod
         u4: { where: "main", owns: ["usb", "halow"], login: "ok", pending: false, failed: "HaLow power 30 dBm: the board allows at most 24 dBm in US", factoryLogin: false },
       },
       boardLogins: false,
-      loginRequests: [{ id: "1", serial: P4_SERIALS[2], unit: { id: UNIT_P4_B, name: "RC32 B" }, at: new Date(now - 3 * MIN).toISOString() }],
+      loginRequests: [{ id: "1", deviceId: DEVICE_P4, nodeId: UNIT_P4_B, serial: P4_SERIALS[2], unit: "RC32 B", paired: true, at: new Date(now - 3 * MIN).toISOString() }],
     },
   };
 }

@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CAP_CARRIERS, CAP_ESP32, CAP_RADIO_5G, ESP32_OPS, ESP32_OP_INFO, ESP32_TEXTS, SECRET_MASK, carriersIn, carriersOf, coredumpResultSchema, esp32BoardOf,
-  esp32Schema, firstCarrier, linkHalowSchema, loginWantedSchema, maskEsp32Secrets, parseCarrier, readEsp32, roleOf, settingsSchema, storageListQuerySchema,
+  esp32Schema, firstCarrier, linkHalowSchema, maskEsp32Secrets, parseCarrier, rc32LoginWantedSchema, readEsp32, roleOf, settingsSchema, storageListQuerySchema,
   telSchema, unmaskEsp32Secrets, uplinkName,
 } from "@segap/shared";
 
@@ -50,7 +50,7 @@ describe("ESP32 telemetry and requests", () => {
   it("has a role and a cap for every request", () => {
     expect(Object.keys(ESP32_OP_INFO).sort()).toEqual([...ESP32_OPS].sort());
     expect(coredumpResultSchema.parse({ size: 0 })).toEqual({ size: 0 });
-    expect(loginWantedSchema.parse({ serial: "0E5EA1000002", tried: "something new" }).tried).toBe("none");
+    expect(rc32LoginWantedSchema.safeParse({ serial: "0E5EA1000002", tried: "stored" }).success).toBe(true);
   });
 
   it("takes the stored settings of a server from before, and no path out of the card", () => {

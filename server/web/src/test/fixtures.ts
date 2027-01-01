@@ -48,6 +48,7 @@ export const device: DeviceSummary = {
   auto24: true,
   board: null,
   boardLogins: false,
+  loginRequests: [],
 };
 
 export const offlineDevice: DeviceSummary = { ...device, id: "d2", name: "Spare A52", online: false, engine: null, clientCount: 0, rc32Count: 0, battery: null, location: null, lastSeenAt: iso(7_200_000) };

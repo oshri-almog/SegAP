@@ -122,7 +122,7 @@ describe("demo backend: reads", () => {
     const d = get(b, `/devices/${DEVICE_P4}`);
     const dev = d["device"] as DeviceSummary;
     expect(dev.board).toEqual({ kind: "esp32", carriers: true, multinet: false, routes: true, bands: ["2g"], chip: "ESP32-C6", gps: true, storage: true, remote: true });
-    expect(dev.loginRequests).toMatchObject([{ serial: P4_SERIALS[2], unit: { id: UNIT_P4_B, name: "RC32 B" } }]);
+    expect(dev.loginRequests).toMatchObject([{ serial: P4_SERIALS[2], nodeId: UNIT_P4_B, unit: "RC32 B" }]);
     expect(dev.location).toMatchObject({ source: "board", from: P4_SERIALS[3] });
     // what it reports is what the server takes from a device (times of the server's own copy are ISO texts)
     const tel = d["telemetry"] as { router: unknown; uplinks: unknown[]; rc32: Json[] };

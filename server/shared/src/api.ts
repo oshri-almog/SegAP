@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import {
-  UPLINK_FAULTS, type CoredumpResult, type EngineState, type Location, type PingResult, type Platform, type PortTelemetry, type SegmentTelemetry,
+  UPLINK_FAULTS, type EngineState, type Location, type PingResult, type Platform, type PortTelemetry, type SegmentTelemetry,
   type UplinkTelemetry,
 } from "./protocol.js";
 import type { Esp32Board } from "./esp32Config.js";
@@ -199,8 +199,8 @@ export interface DeviceSummary {
   board: Esp32Board | null;
   /** "Gets the logins of HaLow boards": an admin lets the server give it the login of every paired unit it can reach. */
   boardLogins: boolean;
-  /** Admins only: the logins it asked for that wait for an answer (POST /login-requests/:id). */
-  loginRequests?: LoginRequest[];
+  /** Boards on its USB whose login it asks for, waiting for an admin's click. Admins only: always empty for the others. */
+  loginRequests: LoginRequest[];
   clientCount: number;
   rc32Count: number;
   battery: { pct: number | null; charging: boolean | null; tempC: number | null } | null;
@@ -228,23 +228,21 @@ export const deviceListQuerySchema = z.object({ siteId: z.string().uuid().option
 
 /* ---------------------------------------------------------------- logins of HaLow boards (services/boardLogins.ts) */
 
-/** A device asks for the login of a board on its USB, and the server doesn't give it by itself. Open for 10 minutes. */
+/** A device asks for the login of a board on its USB (GET /login-requests). Open for 10 minutes, opened again while the board still waits. */
 export interface LoginRequest {
   id: string;
+  deviceId: string;
+  nodeId: string;
   serial: string;
-  /** The unit as the server knows it; null: an unknown board (no login to give). */
-  unit: { id: string; name: string } | null;
+  /** The unit's name. */
+  unit: string;
+  /** Paired with the server: once the device is marked, such a unit's login comes by itself. */
+  paired: boolean;
   at: string;
 }
-/** GET /login-requests (admins). */
-export interface LoginRequestList {
-  requests: (LoginRequest & { deviceId: string; deviceName: string })[];
-}
-/** POST /login-requests/:id (admins): give: this unit to this device, from now on; always: also sets boardLogins. */
-export const loginRequestAnswerSchema = z.object({ answer: z.enum(["give", "always", "no"]) });
-export type LoginRequestAnswer = z.infer<typeof loginRequestAnswerSchema>["answer"];
-/** PUT /devices/:id/board-logins (admins) → { device }. */
-export const boardLoginsSchema = z.object({ on: z.boolean() });
+/** POST /login-requests/:id. give: this unit; always: this unit, and the device is marked; no: nothing, until the board is plugged in again. */
+export const loginAnswerSchema = z.object({ answer: z.enum(["give", "always", "no"]) }).strict();
+export const boardLoginsSchema = z.object({ on: z.boolean() }).strict();
 
 /** How a device came to know a unit's login: an admin's click, as a marked device, approved before, or it made it (usb.pair). */
 export const LOGIN_HOW = ["click", "marked", "approved", "prepared"] as const;
@@ -259,38 +257,36 @@ export interface LoginHolder {
   since: string;
   renewedAt: string | null;
 }
-/**
- * GET /devices/:id/secrets (admins; before "Remove device") and `knows` in the answer of DELETE /devices/:id: what a
- * removed device still knows. `canRenew`: the unit is paired, the server can set a new password (the rotation job).
- */
-export interface DeviceSecrets {
-  units: { nodeId: string; name: string; since: string; how: LoginHow; canRenew: boolean }[];
-  /** Names of the networks and of the HaLow links whose passwords stand in its configuration. */
+/** DELETE /devices/:id: what the removed device still knows, so that an admin can replace it. */
+export interface DeviceRemoval {
+  tailnet?: DeviceTailnetRemoval;
+  /** HaLow units whose login it was given and that have had no new one since. */
+  logins: { nodeId: string; name: string; paired: boolean; givenAt: string | null }[];
+  /** Wi-Fi networks whose password stands in its configuration. */
   networks: string[];
-  halowLinks: string[];
+  /** 0.3: names of the USB links whose HaLow password stands there. */
+  halowLinks?: string[];
 }
 
 /* ---------------------------------------------------------------- remote access to ESP32 devices (routes/remote.ts, admins) */
 
-/** POST /devices/:id/console → ConsoleResult. */
-export const consoleBodySchema = z.object({
-  line: z.string().trim().min(1).max(400),
+/** POST /devices/:id/console: one line of the board's own console. `dangerous`: also commands that restart or disturb it. */
+export const consoleSchema = z.object({
+  line: z.string().trim().min(1).max(400).regex(/^[^\x00-\x1f\x7f]+$/, "one line without control characters"),
   timeoutMs: z.number().int().min(1000).max(30_000).optional(),
-  /** Opens the second part of the device's list of allowed lines (restart, crash tests…). */
   dangerous: z.boolean().optional(),
+}).strict();
+export interface ConsoleResult { output: string; truncated: boolean }
+/** GET /devices/:id/crash. size 0: no crash dump is stored. elfSha: the start of the hash that names the image's .elf file. */
+export interface CrashInfo { size: number; version: string | null; elfSha: string | null; task: string | null; pc: string | null; reason: string | null }
+
+/** POST /devices/:id/software/image: the image is the body (`application/octet-stream`). */
+export const softwareImageQuerySchema = z.object({
+  filename: z.string().trim().min(1).max(120).regex(/^[^\\/\0]+$/, "a file name").optional(),
+  /** Minutes after the start during which only "Keep this firmware" ends the trial; 0: the server's connection does, after a minute. */
+  holdMin: z.coerce.number().int().min(0).max(60).default(0),
 });
-/** GET /devices/:id/crash: about the crash dump, null without one; `?dump=1`: the dump as a file. DELETE removes it. */
-export interface CrashInfo {
-  crash: Omit<CoredumpResult, "data"> | null;
-}
-/** POST /devices/:id/software/image (the .bin as the body): minutes the trial waits for this server at most, and the version typed. */
-export const softwareImageQuerySchema = z.object({ holdMin: z.coerce.number().int().min(0).max(60).optional() });
-export interface SoftwareImageResult {
-  /** As the image says it. */
-  version: string;
-  size: number;
-  sha256: string;
-}
+export interface SoftwareImageResult { version: string; sha256: string; elfSha: string }
 
 /* ---------------------------------------------------------------- actions on ESP32 devices (routes/esp32.ts) */
 
@@ -942,7 +938,7 @@ export const settingsSchema = z.object({
     location: z.boolean(),
   }),
   /** giveLogins (default true): devices get the login of a HaLow board on their USB (boardLogins, login requests). */
-  boards: z.object({ giveLogins: z.boolean() }).optional(),
+  boards: z.object({ giveLogins: z.boolean().default(true) }).optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

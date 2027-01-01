@@ -134,6 +134,7 @@ export function toDeviceSummary(r: DeviceRow, extras?: DeviceExtras): DeviceSumm
     auto24: (r.caps ?? []).includes(CAP_AUTO24),
     board: esp32BoardOf(r.caps ?? [], tel?.router?.radios?.find((x) => x.chip)?.chip ?? null),
     boardLogins: false, // devices.board_logins: migration 022
+    loginRequests: [],
     clientCount: tel?.phone?.clients?.length ?? 0,
     rc32Count: tel?.rc32?.length ?? 0,
     battery: bat ? { pct: bat.pct ?? null, charging: bat.charging ?? null, tempC: bat.tempC ?? null } : null,

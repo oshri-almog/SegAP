@@ -183,7 +183,7 @@ export const rc32TelemetrySchema = z.object({
   /** The parts of its configuration the device sets ("usb", "wifi", "halow"…): nobody else changes them. */
   owns: z.array(z.string().max(32)).max(8).nullish(),
   /** The device's login to it; "asked": it asked this server, "locked": the board refuses logins for a while. */
-  login: z.enum(RC32_LOGIN_STATES).nullish(),
+  login: z.enum(RC32_LOGIN_STATES).nullish().catch(undefined),
   /** What the configuration wants of it is not on it yet. */
   pending: z.boolean().nullish(),
   /** Why the board refused its settings or went back from them (not sent again until `usb.apply`). */
@@ -753,15 +753,16 @@ export const TUNNEL_ERRORS = ["token", "dest", "busy", "memory", "connect", "via
 
 /* ---------------------------------------------------------------- ESP32 devices: requests and events (0.2.1, 0.3) */
 
-/** The most bytes (decoded) one `diag.coredump` or `storage.read` answers with. */
-export const ESP32_READ_BYTES = 196_608;
+/** The largest piece of a crash dump one `diag.coredump` returns (decoded). */
+export const COREDUMP_PIECE_BYTES = 196_608;
+/** The same for a file on the card (`storage.read`). */
+export const STORAGE_PIECE_BYTES = 196_608;
 /** The longest console output (bytes). */
 export const CONSOLE_OUTPUT_BYTES = 65_536;
 
 /** `diag.console`: the device has a list of the lines it allows; `dangerous` opens its second part. */
 export interface ConsoleArgs { line: string; timeoutMs?: number; dangerous?: boolean }
-export const consoleResultSchema = z.object({ output: z.string().default(""), truncated: z.boolean().default(false) });
-export type ConsoleResult = z.infer<typeof consoleResultSchema>;
+export const consoleResultSchema = z.object({ output: z.string(), truncated: z.boolean().default(false) });
 
 /** `diag.coredump`: about the dump, with `length` also a piece of it; `erase`: remove it (answers {}). */
 export type CoredumpArgs = { offset?: number; length?: number } | { erase: true };
@@ -773,7 +774,7 @@ export const coredumpResultSchema = z.object({
   elfSha: z.string().max(64).nullish(),
   task: z.string().max(40).nullish(),
   pc: z.union([z.string().max(20), z.number()]).nullish(),
-  reason: z.string().max(200).nullish(),
+  reason: z.string().max(400).nullish(),
   /** base64. */
   data: z.string().nullish(),
 });
@@ -831,12 +832,11 @@ export type LoginNoneCode = (typeof LOGIN_NONE_CODES)[number];
 export interface LoginNoneArgs { serial: string; code: LoginNoneCode; message: string }
 
 /** evt `rc32.login.wanted`: a board is plugged in and the device has no login that it takes. */
-export const EVT_LOGIN_WANTED = "rc32.login.wanted";
-export const loginWantedSchema = z.object({
-  serial: z.string().max(32),
+export const rc32LoginWantedSchema = z.object({
+  serial: z.string().regex(/^[0-9A-Fa-f]{12}$/),
   linkId: z.string().max(64).nullish(),
-  /** The board's factory MAC, when the device knows it. */
-  fm: z.string().max(17).nullish(),
-  tried: z.enum(["none", "stored", "default"]).catch("none"),
+  /** The board's factory MAC (12 hex digits), when the device knows it. */
+  fm: z.string().max(12).nullish(),
+  /** none, stored or default: the login it tried last. */
+  tried: z.string().max(16).nullish(),
 });
-export type LoginWanted = z.infer<typeof loginWantedSchema>;
