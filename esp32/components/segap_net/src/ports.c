@@ -1,4 +1,4 @@
-// The ports: Ethernet, USB Ethernet and the main USB port as WAN or LAN (package AP). The drivers hand over frames only. Each port has
+// The ports: Ethernet, USB Ethernet and the main USB port as WAN or LAN. The drivers hand over frames only. Each port has
 // two interfaces, made when first needed and never destroyed: as an uplink, whose address Tailscale offers, and as a LAN, whose address it
 // doesn't (that follows from the interfaces' names). The port feeds the one in use. The work is done in sg_check, by net_ports_tick().
 #include <stdatomic.h>

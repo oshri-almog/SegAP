@@ -1,4 +1,4 @@
-// The SD card: logs, lines of others, masked copies of the configuration, and files for the agent and the pages (DESIGN 8.2, CARD).
+// The SD card: logs, lines of others, masked copies of the configuration, and files for the agent and the pages (DESIGN.md 16).
 // Only the task sg_store touches it. Everybody else leaves a job and waits for it a limited time, or leaves lines: a slow, full or
 // pulled card then holds up nobody. The task isn't watched (segap_watch_add): a card must not be able to restart the device.
 #include <stdlib.h>

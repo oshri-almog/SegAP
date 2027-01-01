@@ -1,4 +1,4 @@
-// Addresses, DHCP server, fixed addresses and DNS for one of our own LANs: a network on radio0 or on a port (package AP).
+// Addresses, DHCP server, fixed addresses and DNS for one of our own LANs: a network on radio0 or on a port.
 #include <stdio.h>
 #include <string.h>
 #include "dhcpserver/dhcpserver.h"

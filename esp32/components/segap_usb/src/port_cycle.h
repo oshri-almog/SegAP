@@ -1,4 +1,4 @@
-// When a device or a whole USB port gets a new start, DESIGN 3.6 (package USBD). How it is done is the library's business (usb_ext.h):
+// When a device or a whole USB port gets a new start, DESIGN.md 5. How it is done is the library's business (usb_ext.h):
 // it takes the device off, waits until everything is freed, resets its place and enumerates it again. Plain C, tested on a PC
 // (test/test_ecm.c).
 //

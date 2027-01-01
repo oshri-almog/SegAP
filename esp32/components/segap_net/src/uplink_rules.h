@@ -1,4 +1,4 @@
-// Which uplink is used (package UP; DESIGN 3.4): checks, verdicts, the choice, clashes of subnets, ping packets. Plain C, tested on a PC
+// Which uplink is used (DESIGN.md 4): checks, verdicts, the choice, clashes of subnets, ping packets. Plain C, tested on a PC
 // (test/test_uplink.c). Times are ms since the start.
 #pragma once
 #include <stdbool.h>

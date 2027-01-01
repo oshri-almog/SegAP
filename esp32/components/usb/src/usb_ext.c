@@ -1,5 +1,5 @@
 // What SegAP adds to espressif/usb: usb/usb_ext.h. The work is done in hub.c, ext_hub.c, ext_port.c and hcd_dwc.c, where the patches are
-// marked; usb_ext_private.h lists them (package USBD).
+// marked; usb_ext_private.h lists them.
 #include "usb_ext_private.h"
 
 esp_err_t usb_ext_place(uint8_t dev_addr, usb_ext_place_t *out) { return hub_ext_place(dev_addr, out); }

@@ -1,4 +1,4 @@
-// Between wifi.c, hotspot.c, lan.c and ports.c (package AP). All in sg_net except where marked.
+// Between wifi.c, hotspot.c, lan.c and ports.c. All in sg_net except where marked.
 #pragma once
 #include "net_int.h"
 #include "wifi_rules.h"

@@ -1,5 +1,5 @@
 // The tasks sg_poll0..3: one board each, so that a silent one delays nobody. Status and clients, the login for its page, positions to
-// boards without a receiver; its settings are in board_change.c (package BRD).
+// boards without a receiver; its settings are in board_change.c.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

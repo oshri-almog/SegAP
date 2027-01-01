@@ -1,4 +1,4 @@
-// FatFs as in the firmware (DESIGN 9.1), and what ff.c and store.c take from ESP-IDF
+// FatFs as in the firmware, and what ff.c and store.c take from ESP-IDF
 #pragma once
 #define CONFIG_FATFS_VOLUME_COUNT 2
 #define CONFIG_FATFS_LFN_HEAP 1

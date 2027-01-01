@@ -1,4 +1,4 @@
-// CDC-ECM: USB Ethernet adapters that send one frame per transfer (package USBD), and what CDC network adapters report about their
+// CDC-ECM: USB Ethernet adapters that send one frame per transfer, and what CDC network adapters report about their
 // cable. Plain C, tested on a PC (test/test_ecm.c).
 #pragma once
 #include <stdbool.h>

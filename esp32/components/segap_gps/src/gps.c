@@ -1,4 +1,4 @@
-// The GPS receiver, and which position counts: its own, a HaLow board's or the one set by hand (DESIGN 3.7). The rules stand in the
+// The GPS receiver, and which position counts: its own, a HaLow board's or the one set by hand (DESIGN.md 15). The rules stand in the
 // plain C files (gps_int.h). The task sg_gps reads the receiver and every 5 s the boards' positions; it also runs without a receiver.
 #include <stdio.h>
 #include <stdlib.h>

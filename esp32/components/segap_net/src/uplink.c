@@ -1,4 +1,4 @@
-// The uplinks (package UP; DESIGN 3.4): which ones are there, which reach the internet, which one carries the traffic (default route and DNS).
+// The uplinks (DESIGN.md 4): which ones are there, which reach the internet, which one carries the traffic (default route and DNS).
 // The task sg_check does it all and waits only for its own timers and for lwIP. The decisions are in uplink_rules.c, the pings in probe.c.
 #include <stdatomic.h>
 #include <string.h>

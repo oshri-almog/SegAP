@@ -1,4 +1,4 @@
-// The plan in force, the abilities of this device and its boards (NVS), remembered subnets (package CFG). plan_build.c makes the plan.
+// The plan in force, the abilities of this device and its boards (NVS), remembered subnets. plan_build.c makes the plan.
 #include <string.h>
 #include "plan_store.h"
 #include "freertos/semphr.h"

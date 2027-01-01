@@ -1,4 +1,4 @@
-// What the setup page has to offer: the keys of the configuration that a form must be able to write (DESIGN 2.4, components/segap/CONFIG.md), and
+// What the setup page has to offer: the keys of the configuration that a form must be able to write (components/segap/CONFIG.md), and
 // for every row of segap_web/SETTINGS.md the page where it stands. Used by browser.js.
 "use strict";
 const list = (prefix, words) => words.split(" ").map(w => prefix + w);

@@ -1,7 +1,7 @@
-// What SegAP's patches share inside the library (package USBD). Everything here runs in the task that calls usb_host_lib_handle_events(),
+// What SegAP's patches share inside the library. Everything here runs in the task that calls usb_host_lib_handle_events(),
 // unless it says [any].
 //
-// The patches, each marked "SegAP P<number>" in the sources (DESIGN 8.2, USBD):
+// The patches, each marked "SegAP P<number>" in the sources:
 //   P1   https://github.com/espressif/esp-usb/pull/605: a hub or its port goes while devices behind it are still open
 //   P2   https://github.com/espressif/esp-usb/issues/633: a halt waits for ever when the channel stops with an error
 //   P3   https://github.com/espressif/esp-usb/issues/691: a failed debounce is no connection

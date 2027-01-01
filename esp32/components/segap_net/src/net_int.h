@@ -8,12 +8,12 @@
 
 static inline int64_t net_ms(void) { return esp_timer_get_time() / 1000; }
 
-// ---- net.c (package UP)
+// ---- net.c
 void net_lock(void);
 void net_unlock(void);                              // for what the public functions show; held for copying only
 esp_err_t net_bind(int sock, esp_netif_t *netif);
 
-// ---- uplink.c (package UP)
+// ---- uplink.c
 esp_err_t net_uplink_start(esp_netif_t *none);
 void net_uplink_plan(const segap_plan_t *p);        // [any]
 void net_uplink_wifi(const char *ssid, int8_t rssi);
@@ -26,7 +26,7 @@ esp_netif_t *net_uplink_find(const char *name);     // also "usb": the board in 
 #define NET_SUBNETS 20
 int net_subnets(net_subnet_t out[NET_SUBNETS]);     // net_rules.h; of everything that isn't a LAN of ours; Tailscale's range last
 
-// ---- wifi.c (package AP): also owns the one place where a new plan is taken over, and segap_net_wait_applied, _scan, _radio.
+// ---- wifi.c: also owns the one place where a new plan is taken over, and segap_net_wait_applied, _scan, _radio.
 // What AP's files need only among themselves stands in ap_int.h, which is AP's own.
 typedef enum { NET_MSG_LOOK, NET_MSG_PLAN, NET_MSG_WIFI, NET_MSG_RADIO_LOST } net_msg_kind_t;
 void net_post(net_msg_kind_t kind, int id, int value);
@@ -37,7 +37,7 @@ esp_netif_t *net_sta(void);
 bool net_rpc(const char *what, esp_err_t e);
 uint8_t net_sta_channel(void);
 
-// ---- hotspot.c, lan.c, ports.c, hotspot_dns.c (package AP)
+// ---- hotspot.c, lan.c, ports.c, hotspot_dns.c
 void net_ap_start(void);
 void net_ap_plan(const segap_plan_t *p);            // sg_net
 // Addresses, DHCP server, fixed addresses and DNS for one of our own LANs. The netif exists; its link may be down. sg_net or sg_check
@@ -48,7 +48,7 @@ void net_ports_plan(const segap_plan_t *p);         // [any]
 void net_ports_tick(int64_t now);                   // sg_check, every second
 bool net_hotspot_dns(void);
 
-// ---- hooks.c (package FWD); the decisions are in fwd.h and conn.h
+// ---- hooks.c; the decisions are in fwd.h and conn.h
 void segap_lwip_hooks_start(void);
 void net_fwd_plan(const segap_plan_t *p);           // who may what; the one call per new plan is wifi.c's [waits: lwIP]
 void net_fwd_lan(const char *on, const char *net_id, esp_netif_t *netif);   // this network runs on our own interface; NULL = no more [waits: lwIP]
@@ -62,7 +62,7 @@ bool net_host_get(const char *name, uint32_t *ip);
 // The plan's seg[] that run now: bits, for segap_net_segments and _shared [any]
 uint32_t net_fwd_segs(void);
 
-// ---- hosted_fix.c, load.c, clock.c (package AP)
+// ---- hosted_fix.c, load.c, clock.c
 typedef struct { uint32_t sent, dropped; } net_frames_t;
 void net_hosted_mend(void);
 void net_hosted_frames(net_frames_t out[2]);

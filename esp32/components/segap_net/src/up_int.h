@@ -1,4 +1,4 @@
-// Between net.c, uplink.c, probe.c and ping.c (package UP). All in sg_check except where marked.
+// Between net.c, uplink.c, probe.c and ping.c. All in sg_check except where marked.
 #pragma once
 #include "net_int.h"
 

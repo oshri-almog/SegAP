@@ -1,4 +1,4 @@
-// The start, and the small public functions that only look at what the tasks found out (package UP).
+// The start, and the small public functions that only look at what the tasks found out.
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"

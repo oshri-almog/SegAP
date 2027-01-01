@@ -1,4 +1,4 @@
-// Who gets one of the USB controllers' channels (16 on the high-speed port, 8 on the main one), DESIGN 3.6 and 9.2 (package USBD). Each
+// Who gets one of the USB controllers' channels (16 on the high-speed port, 8 on the main one), DESIGN.md 5. Each
 // device holds one for its requests, a hub another one. What is given out here: two for a network, two for a console while somebody talks
 // on it, one for what an adapter reports about its cable. Plain C, tested on a PC (test/test_ecm.c).
 #pragma once

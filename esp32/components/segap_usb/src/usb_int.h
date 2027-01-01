@@ -1,7 +1,7 @@
-//   usb_dev.c     devices on both ports: channels, claims, transfers, recovery, USB Ethernet. Task sg_usb          (package USBD)
-//   usb_nif.c     the interfaces of HaLow boards                                                                  (package BRD)
-//   usb_boards.c  the boards by serial number, segap/usb.h; tasks sg_board, sg_poll0..3                           (package BRD)
-//   board_http.c  requests to a board's API                                                                       (package BRD)
+//   usb_dev.c     devices on both ports: channels, claims, transfers, recovery, USB Ethernet. Task sg_usb
+//   usb_nif.c     the interfaces of HaLow boards
+//   usb_boards.c  the boards by serial number, segap/usb.h; tasks sg_board, sg_poll0..3
+//   board_http.c  requests to a board's API
 #pragma once
 #include "esp_netif.h"
 #include "segap_int.h"

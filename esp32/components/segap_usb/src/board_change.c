@@ -1,5 +1,5 @@
 // A board's settings: compares them with what the plan wants, writes what differs in one request, and keeps the change only when the
-// board does its job afterwards. Runs in the board's own task; whose turn it is says sg_board (package BRD, DESIGN 3.5 and 3.11).
+// board does its job afterwards. Runs in the board's own task; whose turn it is says sg_board (DESIGN.md 5 and 13).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

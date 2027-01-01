@@ -1,4 +1,4 @@
-// Pings that tell whether an uplink reaches the internet, and those for the map (package UP; DESIGN 3.4): one raw PCB of lwIP for all, in
+// Pings that tell whether an uplink reaches the internet, and those for the map (DESIGN.md 4): one raw PCB of lwIP for all, in
 // lwIP's task. A standby uplink is asked through itself, whatever the routes say. Also counts each uplink's bytes.
 #include <stdatomic.h>
 #include <string.h>

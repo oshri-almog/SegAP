@@ -1,4 +1,4 @@
-// Which address a device gets from ESP-IDF's DHCP server (package AP): the one set for it ("staticLeases"), else the one it had last time,
+// Which address a device gets from ESP-IDF's DHCP server: the one set for it ("staticLeases"), else the one it had last time,
 // also over a restart of this device, else a free one that isn't meant for anybody else. The server itself only counts upwards and
 // forgets everything. Everything here runs in lwIP's task and in network byte order. test/test_dhcp.c runs it with the real server.
 #pragma once

@@ -1,4 +1,4 @@
-// Addresses and subnets, for all parts of segap_net (package INT): plain C, tested on a PC (test/test_net.c). Host byte order.
+// Addresses and subnets, for all parts of segap_net: plain C, tested on a PC (test/test_net.c). Host byte order.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

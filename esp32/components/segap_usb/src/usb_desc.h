@@ -1,4 +1,4 @@
-// What a device's descriptors say: its network and console interfaces, which configuration to take (package USBD). Plain C, tested on a PC
+// What a device's descriptors say: its network and console interfaces, which configuration to take. Plain C, tested on a PC
 // (test/test_ncm.c, test/test_ecm.c, test/test_usb_dev.c).
 #pragma once
 #include <stdbool.h>

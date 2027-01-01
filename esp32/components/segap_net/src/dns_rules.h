@@ -1,4 +1,4 @@
-// DNS questions and the names in DHCP messages (package FWD): plain C, tested on a PC (test/test_dns.c).
+// DNS questions and the names in DHCP messages: plain C, tested on a PC (test/test_dns.c).
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

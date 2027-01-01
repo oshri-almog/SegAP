@@ -1,5 +1,5 @@
 // The devices on both USB ports: one client of the USB library for the network and the console of HaLow boards, and for USB Ethernet
-// adapters (DESIGN 3.6).
+// adapters (DESIGN.md 5).
 //
 // Everything about a device happens in the task sg_usb, the transfers' callbacks included (they run inside
 // usb_host_client_handle_events), so its state needs no lock. Callbacks only note things down and send the transfer again;

@@ -1,4 +1,4 @@
-// Wi-Fi channels by country, without those for radar (package CFG). The table is made by tools/mkchannels.py from ESP-IDF's. Plain C.
+// Wi-Fi channels by country, without those for radar. The table is made by tools/mkchannels.py from ESP-IDF's. Plain C.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

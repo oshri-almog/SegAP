@@ -9,7 +9,7 @@
 
 typedef enum { PORT_CONSOLE, PORT_HELD, PORT_BOARDS, PORT_NETWORK, PORT_ERROR } port_job_t;
 #define PORT_WAIT_MS 4000               // the console has the port for that long at every start
-#define PORT_MIN_FREE (40 * 1024)       // internal memory that a new driver must find (DESIGN 9.3)
+#define PORT_MIN_FREE (40 * 1024)       // internal memory that a new driver must find (DESIGN.md 17)
 
 typedef struct {
     port_job_t want;            // CONSOLE, BOARDS or NETWORK, by the configuration

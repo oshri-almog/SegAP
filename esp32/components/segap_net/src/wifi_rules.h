@@ -1,4 +1,4 @@
-// What the radio's part of segap_net and the ports decide (package AP): DHCP range, when the hotspot runs, scans, channels, joining, a
+// What the radio's part of segap_net and the ports decide: DHCP range, when the hotspot runs, scans, channels, joining, a
 // router on a LAN's cable, load. Plain C, tested on a PC (test/test_wifi.c). Addresses are in host byte order.
 #pragma once
 #include <stdbool.h>

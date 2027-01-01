@@ -1,4 +1,4 @@
-// The main USB-C port's job (DESIGN 3.6): console, HaLow boards, or a network adapter for a computer or phone. Decided once per
+// The main USB-C port's job (DESIGN.md 4): console, HaLow boards, or a network adapter for a computer or phone. Decided once per
 // start: the port's USB controller has one role at a time, so the config store restarts the device for another one.
 #include <stdatomic.h>
 #include <string.h>

@@ -1,7 +1,7 @@
 # Where each setting is
 
 What can be set or done, on which page of the device (`#/` of the setup page) and where on the management server (the device's tabs there). Keys: `components/segap/CONFIG.md`.
-The tests of both pages read this table: `test/page/browser.js` (`run.sh page_browser`) and `server/web`'s `esp32.settings.test.tsx`. A new row
+The tests of both pages read this table: `test/page/browser.js` (`run.sh page_browser`) and `server/web/src/test/esp32.settings.test.tsx`. A new row
 needs its place in `test/page/keys.js`.
 
 | Setting or action | Setup page | Server |

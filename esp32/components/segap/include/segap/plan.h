@@ -78,7 +78,7 @@ typedef struct {
     bool fallback;              // esp32.hotspotFallback
     uint8_t n_net, n_seg, n_link, n_uplink, n_wifi, n_blocked, n_fixed;
     segap_plan_net_t net[SEGAP_NETS];
-    segap_plan_seg_t seg[SEGAP_SEGS];           // in the order of the networks; within one the `first` carrier first, then by rank (DESIGN 2.3)
+    segap_plan_seg_t seg[SEGAP_SEGS];           // in the order of the networks; within one the `first` carrier first, then by rank (CONFIG.md)
     segap_plan_link_t link[SEGAP_LINKS];
     struct { char name[SEGAP_NAME]; bool gateway_check; } uplink[SEGAP_UPLINKS];   // in order; "usb" is resolved to its boards
     uint16_t failback_s;
