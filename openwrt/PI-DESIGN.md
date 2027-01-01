@@ -993,8 +993,8 @@ answer is then empty and is asked again.
 
 **Users.** segapd will run as `segapduser` with a small root helper, and the management server as `segapmanaguser`, each with its own password
 (the owner's request, 2026-12-28; `PI-USERS-DESIGN.md`, branch `rpi-users`). First everything is made to work as root on the test boards, then the
-unit's user is switched; the first public package waits for that (state: in version 0.9.4-1
-segapd still runs as root). So the web page has no password of its own, and the list of allowed
+unit's user is switched. The first public package was to wait for that; on 1 January 2027 the owner had everything published at once, so in
+version 0.9.4-1 segapd still runs as root, and its release notes say so. So the web page has no password of its own, and the list of allowed
 methods with the masking of passwords is one package, `linux/gate`, for the web page and the USB console.
 
 **One package:** `segap_<version>_arm64.deb`, with segapd and the GUI inside. An `amd64` package is built for the test machine

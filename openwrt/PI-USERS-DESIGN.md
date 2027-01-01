@@ -81,7 +81,7 @@ Both folders are root-owned and readable by all, since they hold no secrets. For
 - Tailscale nodes copy only `/etc/ssl/certs`.
 - The upgrade unit is a fixed file, not `systemd-run`.
 
-**Order of proof:** each part is first made to work as root on the test board, then the unit's user is switched. The first public package ships with `User=segapduser`. If hostapd cannot run without root, only that unit stays root, and the documentation says so.
+**Order of proof:** each part is first made to work as root on the test board, then the unit's user is switched. The first public test version, 0.9.4-1, still runs as root (1 January 2027: published before this was reviewed); the one after it ships with `User=segapduser`. If hostapd cannot run without root, only that unit stays root, and the documentation says so.
 
 ## 3. The accounts and passwords
 
@@ -299,7 +299,7 @@ Migration `021_linux_users.sql`, additions only:
 
 ## 10. Order
 
-1 and 2 first. Then 3 with 4, and 5 in parallel. 6 before the first public package, 7 when the native server gets its package, 8 last. **Tell the USB port session about section 2.4 now,** while its files are uncommitted.
+1 and 2 first. Then 3 with 4, and 5 in parallel. 6 before the second public package, 7 when the native server gets its package, 8 last. **Tell the USB port session about section 2.4 now,** while its files are uncommitted.
 
 ## 11. Sources
 
@@ -309,7 +309,7 @@ Migration `021_linux_users.sql`, additions only:
 
 ## 12. Corrections after the attack review: these take precedence over the sections above
 
-Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser`; older versions only with sudo on the board. Decided by the owner on 28 December: the two accounts get no normal shell and no SSH.
+Decided: one password for the web page and the console; the management server may set the passwords (switch on the board to forbid it); a different generated password per board by default; the first public package waits until segapd runs as `segapduser` (changed on 1 January 2027: the test version 0.9.4-1 runs as root); older versions only with sudo on the board. Decided by the owner on 28 December: the two accounts get no normal shell and no SSH.
 
 ### 12.1 (critical)
 
