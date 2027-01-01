@@ -12,7 +12,7 @@ import { useRole } from "../../auth/roles";
 import { DataTable } from "../../components/DataTable";
 import { Empty, KeyValue, Loading, Mono, RelativeTime, SectionCard } from "../../components/common";
 import { DASH, formatBytes, formatDuration, formatLatLon, formatMs, osmLink } from "../../lib/format";
-import { PORT_LABELS, radioLabel, readEsp32, roleOf } from "../../lib/esp32";
+import { PORT_LABELS, noEthernet, radioLabel, readEsp32, roleOf } from "../../lib/esp32";
 import type { PhoneConfig } from "../../lib/phoneConfig";
 import type { DeviceTelemetry, RouterUplink } from "../../lib/telemetry";
 import { EspAction } from "./EspAction";
@@ -173,8 +173,7 @@ export function notSwitchedOn(config: PhoneConfig, tel: DeviceTelemetry, board: 
   if (board.carriers) {
     if (e.usbPort.use === "console") out.push({ name: "Main USB port", text: "For a HaLow board, a computer, a phone or a router" });
     for (const p of ESP32_PORTS) {
-      if (p === "usbport" || roleOf(config, p) !== "off") continue;
-      if (p === "eth" && e.eth.module && e.eth.module !== "none") continue;
+      if (p === "usbport" || (p === "eth" ? !noEthernet(config, tel) : roleOf(config, p) !== "off")) continue;
       if (!tel.router?.ports.some((x) => x.name === p && x.present)) out.push({ name: PORT_LABELS[p], text: p === "eth" ? "A module on the header, or a connector on the device" : "An adapter on the USB port or the hub" });
     }
   }

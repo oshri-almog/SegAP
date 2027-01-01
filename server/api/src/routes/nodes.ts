@@ -14,7 +14,7 @@ import { encrypt } from "../crypto.js";
 import { exec, iso, many, one, POINT_SQL, tx } from "../db.js";
 import { badRequest, conflict, forbidden, HttpError, idParam, notFound, parse, parseTime } from "../http.js";
 import {
-  callPath, clearRevision, fetchNodeConfig, history, latestRow, nodeAuth, nodeJson, pendingBlock, planPush, pushNodeConfig, readUnitStatus, requireApprovedRoute,
+  callPath, clearRevision, fetchNodeConfig, history, latestRow, nodeAuth, nodeHttp, nodeJson, pendingBlock, planPush, pushNodeConfig, readUnitStatus, requireApprovedRoute,
   revision, unitCall,
 } from "../services/configs.js";
 import { bootNow } from "../services/boot.js";
@@ -88,14 +88,19 @@ function routeInfo(ctx: Ctx, n: NodeRow) {
   return { viaDeviceId: n.via_device_id, viaDevice: n.via_device_name, target: n.via_serial ? { serial: n.via_serial } : n.ip ? { ip: n.ip } : null, path };
 }
 
-/** The HaLow channels unit [n] may use in [region]: as the unit says, else from the server's table. */
-export async function halowChannels(ctx: Ctx, n: NodeRow, region: string): Promise<HalowChannels> {
+/**
+ * The HaLow channels unit [n] may use in [region]: as the unit says, else from the server's table. [byDevice]: for the page of the
+ * device it is plugged into, which may ask it with its own login (nodeHttp) without being approved for the unit.
+ */
+export async function halowChannels(ctx: Ctx, n: NodeRow, region: string, byDevice = false): Promise<HalowChannels> {
   const table = (): HalowChannels => ({ region: region, source: "table",
     channels: (regionChannels(region) ?? []).map((c) => ({ ch: c.ch, bw: c.bw, freqKhz: null, eirpDbm: null })) });
-  if (!n.via_approved || !toNodeSummary(n).manageable) return table();
+  const own = byDevice && !n.via_approved;
+  if (!own && (!n.via_approved || !toNodeSummary(n).manageable)) return table();
+  const call = { method: "GET" as const, path: "/api/channels", query: { region }, timeoutMs: 8_000 };
   try {
-    const r = await unitCall(ctx.agents, ctx.ring, ctx.db, n, { method: "GET", path: "/api/channels", query: { region: region }, timeoutMs: 8_000 }, ctx.log);
-    const j = JSON.parse(r.body) as { channels?: unknown };
+    const r = own ? await nodeHttp(ctx.agents, ctx.ring, n, call) : await unitCall(ctx.agents, ctx.ring, ctx.db, n, call, ctx.log);
+    const j = JSON.parse(r.body ?? "") as { channels?: unknown };
     if (r.status !== 200 || !Array.isArray(j.channels)) return table();
     return { region: region, source: "unit", channels: (j.channels as Record<string, unknown>[]).filter((c) => typeof c["ch"] === "number")
       .map((c) => ({ ch: c["ch"] as number, bw: Number(c["bw"]) || 1, freqKhz: typeof c["freq_khz"] === "number" ? c["freq_khz"] : null,

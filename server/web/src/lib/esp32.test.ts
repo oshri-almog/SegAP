@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { P4_SERIALS, p4Config } from "../demo/esp32";
 import { DemoBackend } from "../demo/backend";
 import { DEVICE_P4 } from "../demo/world";
-import { carriersOf, channelWarnings, enableConflict, espContext, formOf, formProblems, freeChannels, jobOf, jobText, movesAddresses, networkOn, replaceBoard, setCarrier, setEsp32, setJob, setPort, setUplinks, type JobForm } from "./esp32";
-import { type PhoneConfig, readPhoneConfig, withoutLink } from "./phoneConfig";
+import { boardOf, carriersOf, channelWarnings, enableConflict, espContext, formOf, formProblems, freeChannels, jobOf, jobText, movesAddresses, networkOn, noEthernet, pluggedIn, replaceBoard, setCarrier, setEsp32, setJob, setPort, setUplinks, type JobForm } from "./esp32";
+import { type PhoneConfig, allProblems, readPhoneConfig, suggestUsbLink, withoutLink } from "./phoneConfig";
 import { parseDeviceTelemetry } from "./telemetry";
 
 const detail = new DemoBackend().handle("GET", `/api/v1/devices/${DEVICE_P4}`).body as { device: Parameters<typeof espContext>[0]; telemetry: unknown };
@@ -67,6 +67,52 @@ describe("an ESP32 device's configuration", () => {
     expect(link(next, "u2").halow).toEqual({ mode: "off" });
     expect(on(next, "g1")).toEqual(["radio0", "wifi:u3", "halow:u3"]);
     expect(jobOf(next, link(next, "u2"))).toBe("none");
+  });
+
+  it("gives every job to a new board, which the device stores without addresses (board_link_add)", () => {
+    const raw = p4Config();
+    const links = raw["usbLinks"] as Record<string, unknown>[];
+    links[3] = { id: "u4", name: "RC32 0004", serial: P4_SERIALS[3], mode: "RC32_ROUTER", enabled: true, internetSource: false, canReach: [], remoteSubnets: [] };
+    (raw["groups"] as { on: string[] }[])[1]!.on = [];
+    const c = readPhoneConfig(raw);
+    expect(jobOf(c, link(c, "u4"))).toBe("");
+    const halow = { ssid: "Field", password: "field-secret-1" };
+    for (const f of [{ job: "ap", wifiNet: "g2", halowNet: "g2", ownName: true }, { job: "gateway", halowNet: "g2", ownName: false, halow }, { job: "internet", halow }, { job: "none" }] as Partial<JobForm>[]) {
+      const next = setJob(c, "u4", form(c, "u4", f));
+      expect(allProblems(next, "openwrt", esp.facts), f.job!).toEqual([]);
+      // those the device would give it, from the serial number on (number_links)
+      const takes = f.job === "ap" || f.job === "gateway";
+      expect([link(next, "u4").gateway, link(next, "u4").peerIp]).toEqual(takes ? ["10.48.4.1", "10.48.4.2"] : ["", ""]);
+    }
+  });
+
+  it("gives a new link no id that something is still named after", () => {
+    const c = config();
+    c.usbLinks.pop();
+    expect(suggestUsbLink(c, P4_SERIALS[3], "New").id).toBe("u5");      // Yard cams is still on halow:u4
+    expect(suggestUsbLink(withoutLink(config(), "u4"), P4_SERIALS[3], "New").id).toBe("u4");
+  });
+
+  it("tells a board that isn't plugged in from one that is: the report names both", () => {
+    const report = parseDeviceTelemetry({ rc32: [
+      { linkId: "u1", serial: P4_SERIALS[0], name: "XIAO", up: false, error: "not plugged in" },
+      { linkId: "u2", serial: P4_SERIALS[1], name: "RC32 A", up: false, error: "its settings are being changed", where: "hub 2" },
+      { linkId: "", serial: "0E5EA1000009", name: "RC32 0009", up: false, where: "main" },
+    ] });
+    const c = config();
+    expect(["u1", "u2", "u3"].map((id) => pluggedIn(boardOf(report, link(c, id))))).toEqual([false, true, false]);
+    // the new board took the place of the XIAO, not saved yet: u1 is the new one
+    const next = replaceBoard(c, "u1", "0E5EA1000009");
+    expect(boardOf(report, link(next, "u1"))).toMatchObject({ name: "RC32 0009", where: "main" });
+  });
+
+  it("knows Ethernet as not switched on while no module is set, though it is an uplink as it comes", () => {
+    const none = parseDeviceTelemetry({ router: { ports: [{ name: "eth", present: false, role: "wan" }] } });
+    const c = config();
+    expect(noEthernet(c, none)).toBe(false);
+    for (const module of [undefined, "none"]) expect(noEthernet(setEsp32(c, "eth.module", module), none)).toBe(true);
+    const connector = parseDeviceTelemetry({ router: { ports: [{ name: "eth", present: true }] } });
+    expect(noEthernet(setEsp32(c, "eth.module", undefined), connector)).toBe(false);
   });
 
   it("asks for what a job needs", () => {

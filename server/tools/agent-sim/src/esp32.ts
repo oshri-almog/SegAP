@@ -281,8 +281,11 @@ export class Esp32Sim extends SimAgent {
         battery: null,
         location: esp.gps.prefer === "fixed" && fixed ? fixed : live && receiver ? receiver : fixed,
       },
-      rc32: objs(c["usbLinks"]).filter((l) => str(l["serial"]) in this.units).map((l) => {
+      // an entry per stored link, plugged in or not, and one per board without a link
+      rc32: [...objs(c["usbLinks"]), ...Object.keys(this.units).filter((s) => !objs(c["usbLinks"]).some((l) => l["serial"] === s)).map((serial) => ({ id: "", serial, name: `RC32 ${serial.slice(-4)}` } as J))].map((l) => {
         const serial = str(l["serial"]);
+        if (!(serial in this.units)) return { linkId: l["id"], serial, name: l["name"], mode: l["mode"], up: false, error: "not plugged in" };
+        if (!l["id"]) return { linkId: "", serial, name: l["name"], up: false, where: WHERE[serial], error: null };
         const ok = this.loginOk(serial);
         const down = this.units[serial]!.down;
         return {

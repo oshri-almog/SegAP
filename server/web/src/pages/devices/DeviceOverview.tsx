@@ -219,7 +219,7 @@ function ClientsCard({ clients, noun }: { clients: HotspotClient[]; noun: "phone
 
 function Rc32Card({ link, router, esp, config }: { link: Rc32Link; router: boolean; esp: EspContext | null; config: PhoneConfig | null }) {
   const { isOperator } = useRole();
-  const own = esp?.board.carriers ? config?.usbLinks.find((l) => l.id === link.linkId) : undefined;
+  const own = esp?.board.carriers ? config?.usbLinks.find((l) => l.serial === link.serial) : undefined;
   const s = link.status;
   const h = s?.halow ?? null;
   return (
@@ -240,7 +240,7 @@ function Rc32Card({ link, router, esp, config }: { link: Rc32Link; router: boole
           </Anchor>
         )}
       </Group>
-      {link.error && (
+      {link.error && !esp?.board.carriers && (
         <InfoAlert color="red" title="USB link problem">
           {link.error}
         </InfoAlert>
@@ -417,7 +417,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
         ) : (
           <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
             {tel.rc32.map((l) => (
-              <Rc32Card key={l.linkId} link={l} router={router} esp={esp} config={config} />
+              <Rc32Card key={`${l.linkId} ${l.serial}`} link={l} router={router} esp={esp} config={config} />
             ))}
           </SimpleGrid>
         )}

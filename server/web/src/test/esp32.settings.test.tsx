@@ -262,6 +262,47 @@ describe("every setting of an ESP32 device has its field", () => {
     expect(now.usbLinks[0]).toMatchObject({ id: "u9", name: "Old XIAO", serial: "0E5EA1000001" });
   }, 300_000);
 
+  it("USB links: as the device reports them: a board that isn't plugged in, and new ones with and without a link", async () => {
+    const tel = parseDeviceTelemetry({ rc32: [
+      { linkId: "u1", serial: "0E5EA1000001", name: "XIAO", mode: "RC32_ROUTER", up: false, error: "not plugged in" },
+      { linkId: "u2", serial: "0E5EA1000002", name: "RC32 0002", mode: "RC32_ROUTER", up: true, where: "hub 1", login: "ok" },
+      { linkId: "", serial: "0E5EA1000009", name: "RC32 0009", up: false, where: "hub 2" },
+    ] });
+    show(UsbLinksEditor, (c) => {
+      c.usbLinks = readPhoneConfig({ usbLinks: [c.usbLinks[0], { id: "u2", name: "RC32 0002", serial: "0E5EA1000002", mode: "RC32_ROUTER", enabled: true, internetSource: false, canReach: [], remoteSubnets: [] }] }).usbLinks;
+      c.groups.forEach((g, i) => { g.on = i ? [] : ["radio0"]; });
+    }, { ...esp, tel });
+    expect(screen.getByText("Not plugged in")).toBeTruthy();
+    expect(screen.queryByText("not plugged in")).toBeNull();
+    expect(screen.getByText("RC32 0009 is new: what is this board for?")).toBeTruthy();
+    expect(screen.getAllByText("Use in place of XIAO")).toHaveLength(2);
+    // the first one becomes an access point: SegAP chooses its addresses
+    fireEvent.click(within(screen.getByText("RC32 0002 is new: what is this board for?").closest<HTMLElement>("[role=alert]")!).getByText("Choose"));
+    const form = within(await screen.findByRole("dialog"));
+    flip(form, /^Access point/);
+    choose(form, "Network on Wi-Fi 2.4 GHz", "Home");
+    choose(form, "Network on HaLow", "Home");
+    fireEvent.click(form.getByText("Apply"));
+    await waitFor(() => expect(now.usbLinks[1]).toMatchObject({ mode: "PHONE_ROUTER", gateway: "10.48.2.1", peerIp: "10.48.2.2", prefix: 24, halow: { mode: "ap" } }));
+    // the other one takes the place of the one that is gone
+    fireEvent.click(await screen.findByText("Use in place of XIAO"));
+    expect(now.usbLinks[0]).toMatchObject({ id: "u1", name: "XIAO", serial: "0E5EA1000009" });
+    expect(screen.queryByText("Use in place of XIAO")).toBeNull();
+  }, 300_000);
+
+  it("Hardware: Ethernet without a module is off, and WAN looks for one", async () => {
+    const tel = { ...esp.tel, router: { ...esp.tel.router!, ports: esp.tel.router!.ports.map((p) => (p.name === "eth" ? { ...p, present: false, up: false, model: null } : p)) } };
+    h.write = () => ok({ state: "OFF", model: null, error: "Ethernet isn't in use: name it in a network or in the uplinks first" });
+    show(Esp32Editor, (c) => { delete c.esp32!.eth; }, { ...esp, tel });
+    expect(at("esp32/uplinks")).toContain("eth");
+    expect(field(part("Ethernet"), "Ethernet is").value).toBe("Off");
+    fireEvent.click(part("Ethernet").getByText("Look again"));
+    await waitFor(() => expect(h.requests.at(-1)!.url).toContain("/port/look"));
+    choose(part("Ethernet"), "Ethernet is", /^WAN/);
+    expect(at("esp32/eth/module")).toBe("auto");
+    expect(at("esp32/uplinks")).toEqual(["usb:u1", "eth", "wifi"]);
+  }, 300_000);
+
   it("a device from before 0.3 is offered only what it knows", () => {
     show(Esp32Editor, (c) => { c.esp32 = { uplinks: ["usb", "wifi", "eth"] }; }, { ...esp, board: { ...esp.board, carriers: false, gps: false, storage: false } });
     for (const t of ["Ethernet", "USB Ethernet", "Main USB port", "SD card"]) expect(screen.queryByRole("region", { name: t })).toBeNull();

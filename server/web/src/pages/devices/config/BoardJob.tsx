@@ -10,7 +10,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, seg } from "../../../api/client";
 import { ErrorAlert, Hint } from "../../../components/common";
-import { type BoardJob, type EspContext, JOBS, type JobForm, asksHalow, boardCan, boardOf, jobOf, networkOn, pinnedTo, radioLabel, radios24, readEsp32 } from "../../../lib/esp32";
+import { type BoardJob, type EspContext, JOBS, type JobForm, asksHalow, boardCan, boardOf, jobOf, networkOn, pinnedTo, pluggedIn, radioLabel, radios24, readEsp32 } from "../../../lib/esp32";
 import { formatDbm } from "../../../lib/format";
 import { arr, isObj, num, str } from "../../../lib/json";
 import { type PhoneConfig, type UsbLink, isMasked, linkLabel } from "../../../lib/phoneConfig";
@@ -39,7 +39,7 @@ export function jobWarnings({ config: c, link: l, form: f, esp }: Omit<Props, "o
   if (takes && board?.factoryLogin) {
     out.push("The board still has HaLowRouter's own password. It gets a new random one, kept on SegAP and given to this server: every device on its Wi-Fi could try the old one.");
   }
-  if (takes && !board?.up) out.push("The board isn't plugged in: channels are numbers here, and it gets its settings when it comes.");
+  if (takes && !pluggedIn(board)) out.push("The board isn't plugged in: channels are numbers here, and it gets its settings when it comes.");
   if (takes && f.wifiNet) {
     const others = ["radio0", ...c.usbLinks.filter((x) => x.id !== l.id).map((x) => `wifi:${x.id}`)];
     if (others.some((x) => networkOn(c, x)?.id === f.wifiNet)) out.push("Devices on different radios reach each other by address, but don't find each other by themselves (casting, printers).");
@@ -72,7 +72,7 @@ function AccessPoints({ form, onChange, esp, link, readOnly }: Props) {
   const points = [...found.filter((x) => x.ssid === (name ?? form.halow.ssid) && x.bssid), ...bases.filter((b) => !found.some((x) => x.bssid.toUpperCase() === b.toUpperCase())).map((b) => ({ bssid: b, channel: null, rssi: null }))];
   const board = boardOf(esp.tel, link);
   const error = str(r, "error");
-  const cant = !esp.online ? "SegAP is offline" : !board?.up ? "The board isn't plugged in" : null;
+  const cant = !esp.online ? "SegAP is offline" : !pluggedIn(board) ? "The board isn't plugged in" : !board.up ? `The board can't be asked now: ${board.error ?? "it doesn't answer"}` : null;
   return (
     <Stack gap="xs">
       {!readOnly && (
@@ -178,7 +178,7 @@ export function BoardJobFields(p: Props) {
       )}
       {takes && can?.wifi !== false && (
         <Group gap="sm" grow align="flex-start">
-          <Select label="Network on Wi-Fi 2.4 GHz" allowDeselect={false} readOnly={readOnly} value={f.wifiNet} data={[{ value: "", label: "None: Wi-Fi off" }, ...nets]} onChange={(v) => set({ wifiNet: v ?? "" })} />
+          <Select label="Network on Wi-Fi 2.4 GHz" allowDeselect={false} readOnly={readOnly} value={f.wifiNet} data={[{ value: "", label: f.halowNet === "keep" ? "None: as the board is set up now" : "None: Wi-Fi off" }, ...nets]} onChange={(v) => set({ wifiNet: v ?? "" })} />
           <Select label="Wi-Fi channel" description="In the hotspot profile in use" allowDeselect={false} readOnly={readOnly || !f.wifiNet} value={String(f.wifiChannel)} onChange={(v) => set({ wifiChannel: Number(v) })}
             inputWrapperOrder={["label", "input", "description"]} data={[{ value: "0", label: "Automatic" }, ...BOARD_WIFI_CHANNELS.map((n) => ({ value: String(n), label: `Channel ${n}` }))]} />
         </Group>

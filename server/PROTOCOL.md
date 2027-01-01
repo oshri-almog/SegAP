@@ -446,6 +446,9 @@ takes it back as "the one I have". The server stores the mask, and sends a typed
 - `tel.batch` can hold reports of up to 14 days (from the SD card), in any order, behind the fresh ones.
 - `location.source`: `gps` its own receiver, `board` a HaLow board's (`from`: its serial), `fixed` the typed place. `time`: of the
   fix, always with a live one; older than 5 minutes it isn't used. `welcome.telemetry.location` false: no live one.
+- `rc32[]` has an entry for each stored link, also while its board isn't plugged in (`up: false`, `error`, no `where`), and one for each
+  plugged board without a link (`linkId: ""`, `up: false`, `where`): a fifth one, or one whose link was deleted; `error`: why it has none, `null`
+  if nothing is wrong. `where`: only while plugged in.
 - `rc32[].owns`: the key paths of a board's configuration that the device sets. Nobody else changes them (API.md, `node_owned`).
 - Devices on boards stay in `rc32[].clients`. Its units' own positions there (`lat`, `lon`, `fix_s`) count up to 120 s old; one with
   `ps` is a position the unit was given (HaLowRouter 1.11) and is not used.

@@ -162,6 +162,30 @@ describe("requests", () => {
     expect((await api("GET", `/devices/${id}/boards/0E5EA10000FF/halow-channels`)).status).toBe(404);
   });
 
+  it("a board's HaLow search works through a device that only has its login by the mark", async () => {
+    const x = await unit(P4_BOARDS.xiao);
+    const other = (await rows("INSERT INTO devices (name) VALUES ('Another device') RETURNING id"))[0]!["id"] as string;
+    const trust = (dev: string, was: string) => rows("UPDATE node_trust SET device_id = $2 WHERE node_id = $1 AND device_id = $3 RETURNING 1", [x.id, dev, was]);
+    expect(await trust(other, id)).toHaveLength(1);
+    const scans = async () => Number((await rows("SELECT count(*) AS n FROM scan_samples WHERE node_id = $1", [x.id]))[0]!["n"]);
+    const before = await scans();
+    try {
+      expect((await unit(P4_BOARDS.xiao)).via?.approved).toBe(false);
+      expect((await api("POST", `/nodes/${x.id}/action`, { action: "scan" }, "op")).json.error.code).toBe("node_unapproved");
+      expect((await post(`boards/${P4_BOARDS.xiao}/halow-scan`)).json.results).toHaveLength(1);
+      expect(await scans()).toBe(before);
+      expect((await api("GET", `/devices/${id}/boards/${P4_BOARDS.xiao}/halow-channels?region=US`)).json.source).toBe("unit");
+      // the login the device has is not the board's
+      sim.runningLogins[P4_BOARDS.xiao] = { user: "admin", pass: "another-one-1" };
+      const r = await post(`boards/${P4_BOARDS.xiao}/halow-scan`);
+      expect([r.status, r.json.error.message]).toEqual([409, "Workshop P4 has no login that this board takes: give it one on its page here, or type it on its own page"]);
+    } finally {
+      sim.runningLogins[P4_BOARDS.xiao] = null;
+      await trust(id, other);
+      await rows("DELETE FROM devices WHERE id = $1", [other]);
+    }
+  });
+
   it("need the version that has them", async () => {
     const conn = t.ctx.agents.get(id)!;
     const caps = conn.caps;
@@ -224,6 +248,32 @@ describe("its boards", () => {
     const name = structuredClone(cur.config);
     name.sys.hostname = "halow-bench-a2";
     expect((await api("PUT", `/nodes/${a.id}/config`, { config: name, acknowledge: ["hostname"] })).json).toMatchObject({ paths: ["sys.hostname"] });
+  });
+});
+
+describe("preparing a board that carries its network", () => {
+  it("leaves the board's Wi-Fi password alone", async () => {
+    const a = await unit(P4_BOARDS.a);
+    await rows("UPDATE node_trust SET source = 'admin' WHERE node_id = $1", [a.id]);
+    const r = await api("POST", `/nodes/${a.id}/prepare`, { pair: false, setAdminPass: false });
+    expect([r.status, r.json.apPass, r.json.message]).toEqual([200, null, "not paired; its Wi-Fi password stays: Workshop P4 sets it; set sys.auto_update"]);
+    expect(sim.usbPairs.at(-1)).toMatchObject({ serial: P4_BOARDS.a, setApPass: false });
+    expect(sim.usbPairs.at(-1)).not.toHaveProperty("apPass");
+  });
+});
+
+describe("boards without a link, and links without their board", () => {
+  it("are in its report and on its page", async () => {
+    const was = structuredClone(sim.config);
+    const links = (sim.config["usbLinks"] as J[]);
+    links[3] = { ...links[3], serial: "0E5EA10000EE" };
+    await report();
+    const list = (await device()).telemetry.rc32 as J[];
+    expect(list.slice(3)).toMatchObject([{ linkId: "u4", serial: "0E5EA10000EE", up: false, error: "not plugged in" }, { linkId: "", serial: P4_BOARDS.c, where: "main", nodeId: null }]);
+    expect(list[3]).not.toHaveProperty("where");
+    expect((await api("GET", "/topology")).status).toBe(200);
+    sim.config = was;
+    await report();
   });
 });
 

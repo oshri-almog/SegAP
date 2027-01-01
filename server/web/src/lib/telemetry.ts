@@ -163,6 +163,8 @@ export interface TsNode {
   version: string | null;
   memMB: number | null;
   error: string | null;
+  /** Its id in the tailnet. */
+  nodeId: string | null;
   /** ESP32 devices 0.3: every subnet it offers. */
   routes: { cidr: string; approved: boolean | null }[];
 }
@@ -297,6 +299,7 @@ export function parseDeviceTelemetry(raw: unknown): DeviceTelemetry {
           version: strOf(n, "version"),
           memMB: num(n, "memMB"),
           error: strOf(n, "error"),
+          nodeId: strOf(n, "nodeId"),
           routes: arr(n, "routes").filter(isObj).map((x) => ({ cidr: str(x, "cidr") ?? "?", approved: bool(x, "approved") })),
         };
       }),
