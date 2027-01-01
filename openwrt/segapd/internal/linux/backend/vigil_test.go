@@ -95,6 +95,20 @@ func TestTheFirewallWhileSomethingHangs(t *testing.T) {
 	}
 }
 
+// An interface that only has such a name, on a device where SegAP never ran, stays as it is.
+func TestVigilLeavesOtherInterfacesAlone(t *testing.T) {
+	p := fresh(t)
+	p.mu.Lock()
+	p.addDev("segap-9", &netdev{kind: "eth", mac: "02:00:00:00:00:e9", up: true, carrier: true})
+	p.mu.Unlock()
+	p.l.guardAir()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.devs["segap-9"].up {
+		t.Error("it is switched off")
+	}
+}
+
 // While the periodic work comes, Vigil does nothing: each look costs a program.
 func TestVigilOnlyWhenNobodyElseLooks(t *testing.T) {
 	p := fresh(t)

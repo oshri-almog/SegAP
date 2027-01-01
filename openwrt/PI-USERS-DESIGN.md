@@ -651,8 +651,8 @@ and no device nodes, but those a node makes in its own namespace (14.8).
 - **How segapd asks:** `linux/priv` is a second `system.System`. It turns the single commands of the table into requests, and
   what `linux/host` does in many steps is asked for as a whole. Both go through the System as the program `segap-root`, so they
   are in segapd's log and count as a sign of life for the watchdog. A helper that is just starting again is waited for, 10 s at
-  most. For a unit, and for what is only read, a helper that hangs is given up after 20 s (`priv.soonLimit`), for the rest after 5
-  minutes.
+  most. For a unit, `unmanage`, `tty` and what is only read, a helper that hangs is given up after 20 s (`priv.soonLimit`), for the rest
+  after 5 minutes. Meanwhile the firewall has a watch of its own (14.7, 3).
 - The driver action differs from 2.3: segapd doesn't reload a module any more but takes the driver off one USB interface. That touches
   no other adapter, so it isn't refused when another one has the same driver. Six instead of three times: segapd itself does it five
   times at most in that time.

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/render"
 )
 
 // vigil is what Vigil and the periodic work tell each other.
@@ -41,7 +43,8 @@ func (l *Linux) Vigil(ctx context.Context) {
 
 // guardAir is one look.
 func (l *Linux) guardAir() {
-	if len(l.onAir()) == 0 {
+	// (Not onAir: an interface that somebody else gives such a name is none of its business.)
+	if !exists(l.Sys, render.APIfname("2g")) && !exists(l.Sys, render.APIfname("5g")) {
 		return
 	}
 	err := error(nil)

@@ -72,6 +72,7 @@ yes_ "segapd is killed: back" until_ 40 own_is .state Running
 is "with the same Tailscale" "$(cat /run/segap/router/pid) $(own .nodeId)" "$R $ID"
 yes_ "stopped as a service" systemctl stop segap
 is "nothing of it is left" "$(pgrep -fa tailscaled; ip rule | grep -E '^(898|899):')" ""
+systemctl reset-failed segap # so many starts in two minutes are this test's
 yes_ "started" systemctl start segap
 yes_ "it runs again" until_ 60 own_is .state Running
 is "as the same machine" "$(own .nodeId)" "$ID"
