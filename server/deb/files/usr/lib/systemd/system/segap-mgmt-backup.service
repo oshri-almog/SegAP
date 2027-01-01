@@ -4,6 +4,8 @@ Description=Backup of the SegAP management server
 Documentation=https://github.com/oshri-almog/SegAP/wiki/Server-data-and-security
 Requires=postgresql@17-segap.service
 After=postgresql@17-segap.service network.target
+# Else systemd refuses the sixth within 10 seconds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

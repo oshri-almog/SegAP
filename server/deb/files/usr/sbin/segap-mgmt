@@ -74,6 +74,7 @@ runs_systemd() { booted || die "systemd doesn't run here"; }
 begin_change() {
 	runs_systemd
 	only_one || die "another restore, import or upgrade runs. Try again when it is done"
+	spare_off # one that was killed left it; on a full card the database needs it to start
 	[ ! -e $UPGRADING ] || die "$UPGRADE_TEXT"
 	WAS=$(systemctl is-active $TARGET)
 	cluster_on || die "the database doesn't start. See: sudo journalctl -u $PGUNIT, and /var/log/postgresql/postgresql-17-$CLUSTER.log. If its files are damaged and you have a backup: these two commands DELETE the database and make a new, empty one; key, settings, backups and the Tailscale login stay. Then restore the backup.
@@ -115,6 +116,7 @@ cmd_start() {
 switch() {
 	runs_systemd
 	only_one || die "a restore, import or upgrade runs. Try again when it is done"
+	spare_off
 	case "$1" in
 	start | restart) cmd_start "$1" ;;
 	stop) systemctl stop $TARGET $PGUNIT && say "The server is off. At the next boot it $(systemctl is-enabled --quiet $TARGET && echo "starts again: sudo segap-mgmt disable changes that" || echo "stays off")." ;;
