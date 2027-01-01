@@ -10,7 +10,7 @@ writer() {
 	while [ ! -e /tmp/stop ]; do
 		i=$((i + 1))
 		# Not api(): four of them would write the same file of cookies.
-		r=$(curl -s -m 20 -b $J -H 'x-requested-with: segap-ui' -H 'content-type: application/json' -d "{\"name\":\"load $1-$i\"}" http://127.0.0.1:8080/api/v1/sites)
+		r=$(curl -s -m 20 -b $J -H 'x-requested-with: segap-ui' -H 'content-type: application/json' -d "{\"name\":\"load $1-$i\"}" http://127.0.0.77:8080/api/v1/sites)
 		case "$r" in *'"site"'*) echo "load $1-$i" >>/tmp/confirmed.$1 ;; *) sleep 0.2 ;; esac
 	done
 }

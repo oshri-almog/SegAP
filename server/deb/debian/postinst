@@ -66,20 +66,21 @@ if [ ! -e $ETC/server.env ]; then
 # Settings of the SegAP management server. After a change: sudo segap-mgmt restart
 # The package never writes this file again; "segap-mgmt setup" and "segap-mgmt import" change the page's address in it.
 
-# The page's address, for the links it makes
+# The page's address, for the links it makes. This one is for a look through ssh: ssh -L 8080:127.0.0.77:8080 USER@BOARD
 MGMT_PUBLIC_URL=http://127.0.0.1:8080
 MGMT_SERVER_NAME=SegAP management
 MGMT_LOG_LEVEL=info
 
-# What belongs together with the package's services. With another MGMT_PORT also set TSH_PAGE_PORT to it, which Tailscale
-# publishes, and run "sudo segap-mgmt setup" again.
+# What belongs together with the package's services. The server isn't on 127.0.0.1, because its Tailscale passes every
+# connection from your Tailscale network on to there, past the page's port 443. With another MGMT_PORT also set
+# TSH_PAGE_PORT to it, which Tailscale publishes, and run "sudo segap-mgmt setup" again.
 MGMT_INSTALL=deb
 DATABASE_URL=postgresql://segap@/segap?host=/run/postgresql&port=$(db_port)
-MGMT_HOST=127.0.0.1
+MGMT_HOST=127.0.0.77
 MGMT_PORT=8080
 MGMT_ALLOW_SOURCES=loopback
 MGMT_SECURE_COOKIES=true
-MGMT_LOCAL_HOST=127.0.0.1
+MGMT_LOCAL_HOST=127.0.0.77
 MGMT_LOCAL_PORT=8081
 MGMT_LOCAL_URL=http://127.0.0.1:8081
 MGMT_TS_HELPER=/run/segap-mgmt-tshelper/helper.sock

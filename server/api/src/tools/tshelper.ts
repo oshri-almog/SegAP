@@ -12,11 +12,13 @@
  * With the package (MGMT_INSTALL=deb) it is an ordinary user's process beside a tailscaled of the same user, which gives
  * that user the same rights as root. There it also keeps the page published on port 443 (tailscale/page.ts):
  *
- * TSH_PAGE_PORT          the server's port on 127.0.0.1 for that (default: MGMT_PORT or 8080 with MGMT_INSTALL=deb, else 0: off,
+ * MGMT_HOST              the server's loopback address (funnel.ts backendHost; default: 127.0.0.1)
+ * TSH_PAGE_PORT          the server's port there (default: MGMT_PORT or 8080 with MGMT_INSTALL=deb, else 0: off,
  *                        because containerboot does it)
  */
 import { unlinkSync } from "node:fs";
 import { installProcessHandlers } from "../background.js";
+import { backendHost } from "../tailscale/funnel.js";
 import { createHelperServer, createPagePublisher } from "../tailscale/helper.js";
 import { LocalApi } from "../tailscale/localapi.js";
 import { redactSecrets } from "../tailscale/types.js";
@@ -48,7 +50,7 @@ if (!listen.startsWith("\\\\.\\pipe\\")) {
 }
 
 const local = new LocalApi({ socketPath: tailscaled });
-const server = createHelperServer({ local, log: line, ...(deb ? { tailscaled: "the server's Tailscale" } : {}) });
+const server = createHelperServer({ local, log: line, backendHost: backendHost(process.env), ...(deb ? { tailscaled: "the server's Tailscale" } : {}) });
 server.on("error", (err) => {
   line(`tshelper cannot listen on ${listen}: ${err.message}`);
   process.exit(1);
@@ -59,7 +61,7 @@ server.listen({ path: listen, readableAll: true, writableAll: true }, () => {
 });
 
 if (pagePort > 0) {
-  const publish = createPagePublisher({ local, backendPort: pagePort, log: line });
+  const publish = createPagePublisher({ local, backendPort: pagePort, backendHost: backendHost(process.env), log: line });
   const rounds = async () => {
     await publish();
     setTimeout(() => void rounds(), 10_000).unref();

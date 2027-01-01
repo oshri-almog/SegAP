@@ -17,7 +17,7 @@ A server that runs in Docker so far moves here with its data and its address: `.
 | What | Where |
 |---|---|
 | The switch for everything | `segap-mgmt.target` |
-| The server | `segap-mgmt.service`, on 127.0.0.1 only: 8080 the page, 8081 the local console, 8082 public enrollment |
+| The server | `segap-mgmt.service`, on 127.0.0.77 only: 8080 the page, 8081 the local console (`sudo segap-mgmt console`), 8082 public enrollment |
 | Its own Tailscale and what may change it | `segap-mgmt-tailscaled.service`, `segap-mgmt-tshelper.service`. Left out when Tailscale isn't installed |
 | The nightly backup | `segap-mgmt-backup.timer` |
 | The database | cluster `17/segap` (`postgresql@17-segap.service`), its socket only, port 5433 or the next free one |
@@ -55,9 +55,10 @@ server doesn't answer then, it goes back. If the power fails in between, `status
 
 ## To know
 
-- **Tailscale without a network interface passes every connection to this machine's address on to the same port of
-  127.0.0.1**, not only 443: also to other programs that listen on the board's 127.0.0.1. Let your Tailscale policy open only
-  the ports 443 (and 8443 for public enrollment) of the server's machine.
+- Tailscale without a network interface passes every connection to this machine's address on to the same port of 127.0.0.1,
+  not only 443. So the server listens on 127.0.0.77, and its Tailscale may not reach 127.0.0.1. The second needs a kernel
+  that can filter for one service (`CONFIG_CGROUP_BPF`); without it other programs on the board's 127.0.0.1 are open to your
+  Tailscale network, unless its policy opens only the ports 443 (and 8443 for public enrollment) of the server's machine.
 - After a move the server's Tailscale doesn't start while the board can see the old server. It sees it only if the board
   itself is in the same Tailscale network.
 - TimescaleDB stays at the version a database was made with. `apt` brings newer ones, which still contain the older ones.

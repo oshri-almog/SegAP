@@ -17,6 +17,8 @@ sudo segap-mgmt <command>
   first-admin [USER]          the first admin of the page
   reset-password [USER]       a new password for an admin
 
+  console                     a link to the page's Tailscale settings when the page itself is out of reach
+
   backup                      now (it is also made every night)
   backups                     the list
   backup-target USER@HOST:FOLDER [--port PORT]
@@ -124,6 +126,14 @@ cmd_setup() {
 		die "Tailscale isn't installed on this board. Install it: curl -fsSL https://tailscale.com/install.sh | sh
 Then again: sudo segap-mgmt setup. (The board's own Tailscale can stay logged out: the server logs in by itself.)"
 	fi
+	# The unit keeps tailscaled away from 127.0.0.1. It would still log in, but never get the page's certificate.
+	dns=$(sed -n 's/^nameserver[[:space:]]*\([^[:space:]]*\).*/\1/p' /etc/resolv.conf 2>/dev/null)
+	if [ -n "$dns" ] && ! printf '%s\n' "$dns" | grep -qvxE '127\.0\.0\.1|::1' && systemctl show -P IPAddressDeny segap-mgmt-tailscaled.service | grep -q .; then
+		die "this board asks a DNS server on 127.0.0.1, and the server's Tailscale may not reach that address. Allow it: sudo systemctl edit segap-mgmt-tailscaled.service, with the two lines
+[Service]
+IPAddressDeny=
+Then your Tailscale network reaches all programs on 127.0.0.1 of this board: let its policy open only the ports 443 and 8443 of the server's machine. And again: sudo segap-mgmt setup"
+	fi
 	cmd_start
 	n=0
 	until ts status --json >/dev/null 2>&1; do
@@ -148,7 +158,7 @@ Then again: sudo segap-mgmt setup. (The board's own Tailscale can stay logged ou
 		say "Open https://login.tailscale.com/admin/dns, go to \"HTTPS Certificates\" at the bottom and press \"Enable HTTPS\"."
 		die "then again: sudo segap-mgmt setup"
 	fi
-	ts serve --bg --https=443 "http://127.0.0.1:$(port)" >/dev/null || die "the page could not be published. The reason is above"
+	ts serve --bg --https=443 "http://$(at)" >/dev/null || die "the page could not be published. The reason is above"
 	if [ "$(setting MGMT_PUBLIC_URL)" != "https://$domain" ]; then
 		set_setting MGMT_PUBLIC_URL "https://$domain"
 		set_setting MGMT_SECURE_COOKIES true
@@ -199,6 +209,19 @@ cmd_reset_password() {
 	password_for reset-password "${1:-}"
 	say "$user has the new password. All of this user's sessions have ended."
 	[ "$(printf '%s' "$reply" | tool get disabled)" != true ] || say "But this user is switched off: another admin switches it on again on the page, under Admin, Users."
+}
+
+# ------------------------------------------------------------------ the local console
+
+cmd_console() {
+	runs_systemd
+	healthy || die "the server doesn't run. Start it: sudo segap-mgmt start"
+	code=$(as_user cat /run/segap-mgmt/console-code 2>/dev/null)
+	[ -n "$code" ] || die "the server has no local console. See: sudo journalctl -u segap-mgmt"
+	h=$(setting MGMT_LOCAL_HOST) p=$(setting MGMT_LOCAL_PORT)
+	say "On your computer, and leave it open: ssh -L 8081:$h:$p USER@BOARD"
+	say "Then open there: http://127.0.0.1:8081/#code=$code"
+	say "The link holds until the server starts again. Without a password of an admin it opens nothing."
 }
 
 # ------------------------------------------------------------------ backups
@@ -314,7 +337,7 @@ esac
 root
 umask 022
 case "$verb" in
-start | stop | restart | enable | disable | status | backup | backups) [ $# = 0 ] || die "$verb takes nothing else" ;;
+start | stop | restart | enable | disable | status | console | backup | backups) [ $# = 0 ] || die "$verb takes nothing else" ;;
 first-admin | reset-password) [ $# -le 1 ] || die "only the user's name goes here. The password is asked for" ;;
 esac
 case "$verb" in
@@ -323,6 +346,7 @@ status) cmd_status ;;
 start | stop | restart | enable | disable) switch "$verb" ;;
 first-admin) cmd_first_admin "$@" ;;
 reset-password) cmd_reset_password "$@" ;;
+console) cmd_console ;;
 backup) cmd_backup ;;
 backups) cmd_backups ;;
 backup-target) cmd_backup_target "$@" ;;

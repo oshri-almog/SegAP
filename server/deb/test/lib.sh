@@ -25,7 +25,7 @@ until_() { # <seconds> <command...>
 prop() { systemctl show -P "$1" "$2"; }
 on() { systemctl is-active "$1" 2>/dev/null | head -n 1; }
 journal() { journalctl -o cat --no-pager -u "$1"; }
-healthy() { curl -fs -m 5 -o /dev/null http://127.0.0.1:8080/healthz; }
+healthy() { curl -fs -m 5 -o /dev/null http://127.0.0.77:8080/healthz; }
 json() { node -e 'let v=JSON.parse(require("fs").readFileSync(0,"utf8"));for(const k of process.argv[1].split("."))v=v?.[k];console.log(v===undefined?"":typeof v==="object"?JSON.stringify(v):v)' "$1"; }
 ctl() { /usr/lib/segap-mgmt/ctl "$@"; }
 # db <statement>: as the superuser, in the server's database
@@ -50,15 +50,14 @@ supplied() {
 
 # The API as the page uses it; the cookies of each user in a file of their own.
 api() { # <cookie file> <method> <path> [body]
-	curl -s -m 20 -b "$1" -c "$1" -X "$2" -H 'x-requested-with: segap-ui' -H 'x-forwarded-proto: https' ${4:+-H 'content-type: application/json' -d "$4"} "http://127.0.0.1:8080/api/v1$3"
+	curl -s -m 20 -b "$1" -c "$1" -X "$2" -H 'x-requested-with: segap-ui' -H 'x-forwarded-proto: https' ${4:+-H 'content-type: application/json' -d "$4"} "http://127.0.0.77:8080/api/v1$3"
 }
-# The cookie is for https only; curl sends it here because the file says otherwise.
+# The cookie is for https only, and curl would throw it away: it goes into the file by hand.
 login() { # <cookie file> <user> <password>: the HTTP code
 	rm -f "$1"
-	c=$(curl -s -o /tmp/login.out -w '%{http_code}' -c "$1" -H 'x-requested-with: segap-ui' -H 'content-type: application/json' \
-		-d "{\"username\":\"$2\",\"password\":\"$3\"}" http://127.0.0.1:8080/api/v1/auth/login)
-	sed -i 's/\tTRUE\t\([0-9]*\)\t/\tFALSE\t\1\t/' "$1"
-	echo "$c"
+	curl -s -o /tmp/login.out -D /tmp/login.head -w '%{http_code}\n' -H 'x-requested-with: segap-ui' -H 'content-type: application/json' \
+		-d "{\"username\":\"$2\",\"password\":\"$3\"}" http://127.0.0.77:8080/api/v1/auth/login
+	tr -d '\r' </tmp/login.head | sed -n 's/^set-cookie: \(segap_sid\)=\([^;]*\);.*/127.0.0.77\tFALSE\t\/\tFALSE\t0\t\1\t\2/Ip' >"$1"
 }
 me() { api "$1" GET /auth/me | json user.username; }
 

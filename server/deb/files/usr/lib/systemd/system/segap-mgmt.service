@@ -1,5 +1,6 @@
-# The server: the page, the API and the devices' connections, on 127.0.0.1 only. It has no rights: a folder of its own for
-# the console code, the database's socket and the network are all it needs.
+# The server: the page, the API and the devices' connections, on 127.0.0.77 only (why not 127.0.0.1:
+# segap-mgmt-tailscaled.service). It has no rights: a folder of its own for the console code, the database's socket and
+# the network are all it needs.
 [Unit]
 Description=SegAP management server
 Documentation=https://github.com/oshri-almog/SegAP/wiki

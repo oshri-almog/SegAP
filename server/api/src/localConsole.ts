@@ -12,10 +12,10 @@
  *   the x-segap-console-code header: checked first, before the body is read and before the rate limiter, so
  *   without it nobody reaches a password check or uses up the login limit.
  * - The package (MGMT_INSTALL=deb) has no console service and no namespace of its own: the listener is always there,
- *   on 127.0.0.1 (MGMT_LOCAL_HOST). Its tailscaled passes connections to the machine's tailnet address on to loopback
- *   (userspace networking), so the tailnet may reach it, too, unless the policy opens only 443 and 8443: the gate is
- *   the same code.
- * - Only Host names 127.0.0.1, localhost and [::1] are served (a page on another name cannot rebind to it).
+ *   on 127.0.0.77 (MGMT_LOCAL_HOST). Its tailscaled passes connections to the machine's tailnet address on to 127.0.0.1
+ *   (userspace networking), where nothing of the server listens. Programs of the board do reach it: the gate is the
+ *   same code.
+ * - Only Host names 127.x.x.x, localhost and [::1] are served (a page on another name cannot rebind to it).
  * - Admins only, with sessions of their own (cookie segap_local_sid, scope "local", 2 h, not Secure: plain http on
  *   loopback). Routes: setup, login, logout, me, /api/v1/tailscale/* and the UI; no agent routes, no live socket,
  *   no password change.
@@ -43,7 +43,7 @@ export const CONSOLE_CODE_MESSAGE = consoleCodeMessage();
 /** The routes that need the console code (POST). */
 const CODE_ROUTES = new Set(["/api/v1/auth/login", "/api/v1/setup"]);
 /** A Host header the console answers: a loopback name, any port. */
-const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
+const LOOPBACK_HOST = /^(127(\.\d{1,3}){3}|localhost|\[::1\])(:\d{1,5})?$/i;
 /** A failed console code is logged at most this often. */
 const LOG_EVERY_MS = 60_000;
 

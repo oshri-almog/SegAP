@@ -82,7 +82,7 @@ no_ "the server's user is no superuser of the database" as $U psql -h /run/postg
 yes_ "  but gets in as segap" as $U psql -h /run/postgresql -p 5434 -U segap -d segap -c 'select count(*) from devices'
 no_ "it can't get into the user's cluster" as $U psql -h /run/postgresql -p 5433 -d postgres -c 'select 1'
 is "the database listens on no address" "$(ss -Hltnp | grep -c ':5434')" 0
-is "the server listens on this board only" "$(ss -Hltn | awk '{ print $4 }' | grep -E ':808[0-9]$' | sort | tr '\n' ' ')" "127.0.0.1:8080 127.0.0.1:8081 127.0.0.1:8082 "
+is "the server listens on this board only" "$(ss -Hltn | awk '{ print $4 }' | grep -E ':808[0-9]$' | sort | tr '\n' ' ')" "127.0.0.77:8080 127.0.0.77:8081 127.0.0.77:8082 "
 is "settings of the database" "$(db 'show synchronous_commit') $(db 'show data_checksums') $(db 'show shared_buffers') $(db 'show fsync') $(db 'show jit')" "on on 64MB on off"
 is "its owner" "$(db "select pg_get_userbyid(datdba) from pg_database where datname = 'segap'") $(db "select string_agg(distinct tableowner, ',') from pg_tables where schemaname = 'public' and tablename <> 'spatial_ref_sys'")" "segap segap"
 systemd-analyze security --no-pager 2>/dev/null | grep -E 'segap-mgmt|postgresql@17-segap' | sed 's/^/     /'
@@ -109,6 +109,13 @@ is "  the old password is out, the new one in" "$(login $J.1 anna $PW1) $(login 
 no_ "  for somebody who isn't there" sh -c 'segap-mgmt reset-password carla </tmp/pw'; says "  it says so" "There is no user carla."
 rm /tmp/pw
 has "address" "$(ctl address </dev/null)" '"url":"http://127.0.0.1:8080"'
+yes_ "console" segap-mgmt console; says "  it says how to get there" "ssh -L 8081:127.0.0.77:8081 USER@BOARD"
+code=$(sed -n 's/.*#code=//p' /tmp/out)
+console() { # <code>: the HTTP code of a login at the local console, as through the ssh tunnel
+	curl -s -o /dev/null -w '%{http_code}' -H 'host: 127.0.0.1:8081' -H 'x-requested-with: segap-ui' -H "x-segap-console-code: $1" \
+		-H 'content-type: application/json' -d "{\"username\":\"anna\",\"password\":\"$PW2\"}" http://127.0.0.77:8081/api/v1/auth/login
+}
+is "  its link works, and another code doesn't" "$(console "$code") $(console made-up)" "200 403"
 is "stop, start" "$(ctl stop </dev/null) $(on segap-mgmt.service) $(on postgresql@17-segap.service) $(ctl start </dev/null) $(on segap-mgmt.service)" '{"ok":true} inactive inactive {"ok":true} active'
 is "restart, disable, enable" "$(ctl restart </dev/null) $(ctl disable </dev/null) $(systemctl is-enabled segap-mgmt.target) $(ctl enable </dev/null) $(systemctl is-enabled segap-mgmt.target)" '{"ok":true} {"ok":true} disabled {"ok":true} enabled'
 yes_ "the command's stop" segap-mgmt stop; no_ "  status ends with 1" segap-mgmt status; says "  and says so" "is off. To start it: sudo segap-mgmt start"

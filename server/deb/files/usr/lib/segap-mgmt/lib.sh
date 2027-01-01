@@ -90,10 +90,15 @@ cluster_on() {
 	done
 }
 
-healthy() { curl -fs -m 5 -o /dev/null "http://127.0.0.1:$(port)/healthz"; }
+healthy() { curl -fs -m 5 -o /dev/null "http://$(at)/healthz"; }
 port() {
 	p=$(setting MGMT_PORT)
 	echo "${p:-8080}"
+}
+# at: where the server listens. Not on 127.0.0.1: see segap-mgmt-tailscaled.service.
+at() {
+	h=$(setting MGMT_HOST)
+	echo "${h:-127.0.0.1}:$(port)"
 }
 # wait_healthy <seconds>: a start takes 9 to 13 seconds on a small board, longer with changes to the database.
 wait_healthy() {

@@ -373,7 +373,7 @@ cmd_import() {
 		rm -f "$file" && say "The file with the keys is deleted: $file"
 	fi
 	if [ "$KIND" = rehearsal ]; then
-		say "Done: the copy runs, for a look only. From your computer: ssh -L 8080:127.0.0.1:$(port) USER@BOARD, then open http://127.0.0.1:8080"
+		say "Done: the copy runs, for a look only. From your computer: ssh -L 8080:$(at) USER@BOARD, then open http://127.0.0.1:8080"
 		say "The real move afterwards: export.sh --final there, and the import here in the same way. It replaces this copy."
 	else
 		say "Done: this board is the server now: $URL"

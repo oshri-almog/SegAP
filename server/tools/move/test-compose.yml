@@ -1,5 +1,5 @@
 # For test.sh only: the services of ../../docker-compose.yml that export.sh looks at, small, with volumes of their own, no
-# published port and made-up settings. The server runs from the built folder APP.
+# published port and made-up settings. The server is the image of this source tree, mgmtdeb-old:test.
 name: mgmtdeb-old
 services:
   db:
@@ -18,14 +18,15 @@ services:
     volumes: ["tailscale-state:/var/lib/tailscale"]
     mem_limit: 200m
   tshelper:
-    image: node:22-alpine
-    command: ["node", "/app/api/dist/tools/tshelper.js"]
+    image: mgmtdeb-old:test
+    pull_policy: never
+    command: ["node", "api/dist/tools/tshelper.js"]
     environment: { TSH_LISTEN: /tmp/helper.sock }
-    volumes: ["${APP}:/app:ro"]
     mem_limit: 200m
   server:
-    image: node:22-alpine
-    command: ["node", "/app/api/dist/main.js"]
+    image: mgmtdeb-old:test
+    pull_policy: never
+    command: ["node", "api/dist/main.js"]
     depends_on: { db: { condition: service_healthy } }
     environment:
       DATABASE_URL: postgres://segap@db:5432/segap
@@ -35,7 +36,6 @@ services:
       MGMT_PUBLIC_URL: https://segap-mgmt.example.ts.net
       MGMT_SERVER_NAME: Test server
       MGMT_LOG_LEVEL: warn
-    volumes: ["${APP}:/app:ro"]
     mem_limit: 400m
 volumes:
   db-data:

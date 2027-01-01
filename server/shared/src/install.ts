@@ -28,8 +28,6 @@ export interface InstallTexts {
   loginAgain: string;
 }
 
-const DEB_LINK = `sudo journalctl -u segap-mgmt | grep -o 'http://[^ "]*#code=[^ "]*' | tail -n 1`;
-
 export const INSTALL_TEXTS: Readonly<Record<InstallKind, InstallTexts>> = {
   docker: {
     host: "the Docker host",
@@ -47,8 +45,8 @@ export const INSTALL_TEXTS: Readonly<Record<InstallKind, InstallTexts>> = {
     host: "the server's computer",
     tailscaled: "the server's Tailscale",
     // it always listens there, on loopback only: another computer reaches it through ssh
-    consoleStart: "ssh -L 8081:127.0.0.1:8081 USER@SERVER",
-    consoleLink: DEB_LINK,
+    consoleStart: "ssh -L 8081:127.0.0.77:8081 USER@SERVER",
+    consoleLink: "sudo segap-mgmt console",
     restart: "sudo segap-mgmt restart",
     settingsFile: "/etc/segap-mgmt/server.env",
     serverLog: "sudo journalctl -u segap-mgmt",

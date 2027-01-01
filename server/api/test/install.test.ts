@@ -11,7 +11,7 @@ import { CONSOLE_LINK_COMMAND, CONSOLE_START, consoleCodeMessage, INSTALL_TEXTS,
 import { afterEach, describe, expect, it } from "vitest";
 import { installOf, loadConfig, loadToolConfig, withServerEnv } from "../src/config.js";
 import { CONSOLE_CODE_FILE } from "../src/localConsole.js";
-import { funnelConfigState, withFunnel } from "../src/tailscale/funnel.js";
+import { backendHost, FUNNEL_BACKEND_PORT, funnelConfigState, withFunnel } from "../src/tailscale/funnel.js";
 import { createPagePublisher } from "../src/tailscale/helper.js";
 import { TsHelper } from "../src/tailscale/helperclient.js";
 import { LocalApi } from "../src/tailscale/localapi.js";
@@ -91,11 +91,16 @@ describe("the page on port 443", () => {
     expect(funnelConfigState(next, NAME)).toBe("on");
   });
 
-  async function rig(o: FakeTailscaledOptions) {
+  it("MGMT_HOST is the address with the package, and never in Docker", () => {
+    expect(backendHost({ MGMT_INSTALL: "deb", MGMT_HOST: "127.0.0.77" })).toBe("127.0.0.77");
+    for (const e of [{ MGMT_INSTALL: "deb" }, { MGMT_HOST: "127.0.0.77" }, {}]) expect(backendHost(e)).toBe("127.0.0.1");
+  });
+
+  async function rig(o: FakeTailscaledOptions, backendHost?: string) {
     const ts = await startFakeTailscaled({ haveNodeKey: true, ...o });
     open.push(() => ts.close());
     const logs: string[] = [];
-    const round = createPagePublisher({ local: new LocalApi({ socketPath: ts.path, timeoutMs: 2000 }), backendPort: 8080, log: (l) => logs.push(l) });
+    const round = createPagePublisher({ local: new LocalApi({ socketPath: ts.path, timeoutMs: 2000 }), backendPort: 8080, backendHost, log: (l) => logs.push(l) });
     return { ts, logs, round };
   }
 
@@ -113,6 +118,23 @@ describe("the page on port 443", () => {
     r.ts.serve = null;
     await r.round();
     expect(r.ts.serve).toEqual(containerbootServe(NAME));
+  });
+
+  it("gets this server's address after a move from Docker, and so does the Funnel; one made by hand stays", async () => {
+    const r = await rig({ state: "Running", serve: withFunnel(containerbootServe(NAME), NAME) }, "127.0.0.77");
+    await r.round();
+    await r.round();
+    const moved = withFunnel(withPage(null, NAME, 8080, "127.0.0.77"), NAME, FUNNEL_BACKEND_PORT, "127.0.0.77");
+    expect(r.ts.serve).toEqual(moved);
+    expect(JSON.stringify(moved)).not.toContain("127.0.0.1");
+    expect(funnelConfigState(moved, NAME, FUNNEL_BACKEND_PORT, "127.0.0.77")).toBe("on");
+    expect(r.ts.serveWrites).toHaveLength(1);
+    expect(r.logs).toEqual([`page: https://${NAME} -> 127.0.0.77:8080`]);
+
+    const byHand = { ...withPage(null, NAME, 8080, "127.0.0.77"), AllowFunnel: { [`${NAME}:443`]: true } };
+    const h = await rig({ state: "Running", serve: byHand }, "127.0.0.77");
+    await h.round();
+    expect(h.ts.serveWrites).toEqual([]);
   });
 
   it("waits without an HTTPS name, logs a failure once, and is quiet while tailscaled is away", async () => {

@@ -28,7 +28,7 @@
  */
 import http from "node:http";
 import { isIP } from "node:net";
-import { FUNNEL_BACKEND_PORT, funnelConfigState, funnelUrl, funnelView, withFunnel, withoutFunnel, type ServeConfig } from "./funnel.js";
+import { FUNNEL_BACKEND_PORT, LOOPBACK, funnelConfigState, funnelUrl, funnelView, withFunnel, withoutFunnel, type ServeConfig } from "./funnel.js";
 import { LocalApi, LocalApiError, TailscaledDown, unmapAddress } from "./localapi.js";
 import { pagePublished, withPage } from "./page.js";
 import { HELPER_ANSWER_MS, redactSecrets, type FunnelChange, type HelperLimits, type IpnStatus, type KeyLoginResult } from "./types.js";
@@ -106,11 +106,14 @@ export function createHelperServer(opts: {
   now?: () => number;
   /** The server's public enrollment listener the Funnel points to (default FUNNEL_BACKEND_PORT, 8082). */
   funnelBackendPort?: number;
+  /** The address of the server's listeners (default 127.0.0.1; funnel.ts backendHost). */
+  backendHost?: string;
   /** What runs tailscaled, for the messages (shared/src/install.ts; default: the Tailscale container). */
   tailscaled?: string;
 }): http.Server {
   const keyLoginTimeoutMs = opts.keyLoginTimeoutMs ?? 30_000;
   const backendPort = opts.funnelBackendPort ?? FUNNEL_BACKEND_PORT;
+  const host = opts.backendHost ?? LOOPBACK;
   const answerMs = opts.answerMs ?? HELPER_ANSWER_MS;
   const now = opts.now ?? Date.now;
   const log = (line: string) => opts.log(redactSecrets(line));
@@ -231,7 +234,7 @@ export function createHelperServer(opts: {
       run: async (local) => {
         const st = await local.status(false);
         const { config } = await local.serveConfig();
-        return { status: 200, body: funnelView(st, config, backendPort) };
+        return { status: 200, body: funnelView(st, config, backendPort, host) };
       },
     },
     "GET /v1/healthz": {
@@ -294,7 +297,7 @@ export function createHelperServer(opts: {
         requireState(st, "Running");
         const name = st.CertDomains?.[0];
         if (!name) throw new Refusal(409, { error: "no_https", message: "this server has no HTTPS name: HTTPS certificates are off in the tailnet" });
-        const changed = await updateServe(local, (cur) => (funnelConfigState(cur, name, backendPort) === "on" ? null : withFunnel(cur, name, backendPort)));
+        const changed = await updateServe(local, (cur) => (funnelConfigState(cur, name, backendPort, host) === "on" ? null : withFunnel(cur, name, backendPort, host)));
         const body: FunnelChange = { state: "on", changed, url: funnelUrl(name) };
         return { status: 200, body, log: changed ? `ok: ${funnelUrl(name)} -> ${backendPort}` : "ok (already on)" };
       },
@@ -388,9 +391,16 @@ async function updateServe(local: LocalApi, next: (cur: ServeConfig | null) => S
 /**
  * Keeps the page published on port 443 where nothing else does (page.ts). Each call of the result is one round: while
  * Tailscale is Running and has an HTTPS name, a missing or different entry is written. One log line per change, and one
- * per new failure; tailscaled not answering is no failure (it is starting).
+ * per new failure; tailscaled not answering is no failure (it is starting). A server that was moved here from Docker brings
+ * its serve configuration along: its enrollment Funnel then gets this server's address, too.
  */
-export function createPagePublisher(opts: { local: LocalApi; backendPort: number; log: (line: string) => void }): () => Promise<void> {
+export function createPagePublisher(opts: { local: LocalApi; backendPort: number; backendHost?: string; log: (line: string) => void }): () => Promise<void> {
+  const host = opts.backendHost ?? LOOPBACK;
+  const next = (cur: ServeConfig | null, name: string): ServeConfig | null => {
+    const page = pagePublished(cur, name, opts.backendPort, host) ? cur : withPage(cur, name, opts.backendPort, host);
+    const moved = host !== LOOPBACK && funnelConfigState(page, name) === "on" ? withFunnel(page, name, FUNNEL_BACKEND_PORT, host) : page;
+    return moved === cur ? null : moved;
+  };
   let failed = "";
   return async () => {
     const local = opts.local.within(HELPER_ANSWER_MS.change);
@@ -398,8 +408,8 @@ export function createPagePublisher(opts: { local: LocalApi; backendPort: number
       const st = await local.status(false);
       const name = st.BackendState === "Running" ? st.CertDomains?.[0] : undefined;
       if (!name) return;
-      if (await updateServe(local, (cur) => (pagePublished(cur, name, opts.backendPort) ? null : withPage(cur, name, opts.backendPort)))) {
-        opts.log(redactSecrets(`page: https://${name} -> 127.0.0.1:${opts.backendPort}`));
+      if (await updateServe(local, (cur) => next(cur, name))) {
+        opts.log(redactSecrets(`page: https://${name} -> ${host}:${opts.backendPort}`));
       }
       failed = "";
     } catch (err) {

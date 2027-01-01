@@ -29,8 +29,21 @@ docker run $RIGHTS -v "$PWD/..:/src" segap-mgmt-deb-test bash /src/server/deb/te
 | `70-import.sh` | The move: ten kinds of bad files, a rehearsal behind the fence, the real one from a file and from standard input |
 | `80-remove.sh` | Remove, install again, purge, the backups and their key afterwards; beside SegAP's own account script; purge when PostgreSQL is gone |
 
+`move.sh` shows the whole way on one PC, with the real `docker-compose.yml` under another project name: three simulated devices
+at the server in Docker, `export.sh --rehearsal`, the import behind the fence, `export.sh --final`, the import with the
+Tailscale state, the devices at the board, `ctl`, a backup and a restore, and back to Docker. Tailscale is real there, with a
+control server of its own (headscale, which has no HTTPS names): the same machine and address on both sides, never both at
+once, and what its network reaches on the board. It writes `dist/test/move.log`.
+
+```sh
+docker build -t mgmtdeb-old:test .
+npx esbuild tools/agent-sim/src/main.ts --bundle --platform=node --format=esm --outfile=SIM/sim.mjs \
+  --banner:js="import{createRequire}from'module';const require=createRequire(import.meta.url);"
+bash deb/test/move.sh SIM TAILSCALE    # folders; TAILSCALE has the programs tailscaled and tailscale
+```
+
 `fixture.sh` makes the old server's data in the database image that Docker uses (`/fixture` in the test's container).
 
-Not shown by any of them: a login to Tailscale and the published page, a real power cut with an SD card, an ARM processor.
+Not shown by any of them: the page published with HTTPS and the Funnel, a real power cut with an SD card, an ARM processor.
 
 On Git Bash put `MSYS_NO_PATHCONV=1` before `docker`.
