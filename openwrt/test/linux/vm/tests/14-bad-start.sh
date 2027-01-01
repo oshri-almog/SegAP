@@ -43,17 +43,19 @@ half_bad() {
 		sleep 2
 		if [ "$2" = bye ]; then
 			deaf "$d" both; sleep 1.5
-			in_ "$d" iw dev wlan0 disconnect; well "$d"
+			# (Not "iw dev wlan0 disconnect": the kernel refuses that while wpa_supplicant owns the connection.)
+			wpa "$d" disconnect > /dev/null; until_ 2 eval '! connected "$d"' || echo stayed; well "$d"
 		else
 			echo 2 > "$g"
 			while connected "$d"; do sleep 0.1; done
 			echo 1 > "$g"
 		fi
 		sleep 0.3
+		[ "$2" != bye ] || wpa "$d" reconnect > /dev/null
 	done > $T/half 2>&1 &
 	half=$! group=$g
 }
-half_well() { kill "$half"; wait "$half" 2> /dev/null; echo 1 > "$group"; in_ "$1" nft delete table netdev bad 2> /dev/null; note "$1 had joined $(grep -c joined $T/half) times"; }
+half_well() { kill "$half"; wait "$half" 2> /dev/null; echo 1 > "$group"; in_ "$1" nft delete table netdev bad 2> /dev/null; [ "$2" != bye ] || wpa "$1" reconnect > /dev/null; note "$1 had joined $(grep -c joined $T/half) times"; is "and it left each time" "$(grep -c stayed $T/half)" 0; }
 # asking <device>: it asks for an address until it has one.
 asking() { until_ 120 dhcp "$1" & }
 
@@ -109,7 +111,7 @@ half_bad c1 bye
 at=$(date +%s)
 yes_ "SegAP starts it again" until_ 150 again
 note "after $(($(date +%s) - at)) s"
-half_well c1
+half_well c1 bye
 yes_ "the device goes on" until_ 40 sh -c 'ip netns exec c1 ping -c 1 -W 1 10.99.1.1'
 note "$(journalctl -u segap --no-pager -o cat | grep 'started badly' | tail -n 1)"
 yes_ "the log says why" sh -c 'journalctl -u segap --no-pager -o cat | grep -q "lost it again within seconds"'
@@ -124,7 +126,7 @@ at=$(date +%s)
 yes_ "the status says so" until_ 150 sh -c 'segapd ctl status | jq -e ".warnings[] | select(contains(\"again and again\"))"'
 note "after $(($(date +%s) - at)) s: $(state '.warnings | join(" | ")')"
 is "the access point is left alone" "$(ap)" "$was"
-half_well c1
+half_well c1 lost
 yes_ "once the device stays, nothing is said about it any more" until_ 60 sh -c '! segapd ctl status | grep -q "again and again"'
 is "and it is still the same access point" "$(ap)" "$was"
 
