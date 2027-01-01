@@ -95,6 +95,10 @@ CONFIG_ML_SUBNET_ROUTER=y
 CONFIG_LWIP_DHCPS_MAX_STATION_NUM=32
 # mDNS: the hotspot, Wi-Fi, the ports and the HaLow boards
 CONFIG_MDNS_MAX_INTERFACES=9
+# The idle task of core 1 isn't watched: it gets no time while flash is written without a break, and ESP-IDF then prints core 1's registers by an
+# interrupt with code that lies in flash, which that core can't read at that moment: a crash instead of a warning (seen on 1 January 2027 during an
+# update). Our own supervisor watches the tasks that matter.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 # Ethernet modules on the header; W6100 and CH390 are components of their own
 CONFIG_ETH_SPI_ETHERNET_W5500=y
 CONFIG_ETH_SPI_ETHERNET_DM9051=y

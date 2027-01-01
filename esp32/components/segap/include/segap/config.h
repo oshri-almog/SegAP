@@ -26,14 +26,18 @@ typedef enum { SEGAP_BY_SERVER, SEGAP_BY_PAGE, SEGAP_BY_CONSOLE, SEGAP_BY_BOARD,
 #define SEGAP_MASK "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2"
 
 typedef struct {
-    char rev[SEGAP_REV_SIZE];   // the revision now in force (after a refusal: the unchanged one)
+    char rev[SEGAP_REV_SIZE];   // the revision now stored (after a refusal: the unchanged one)
     bool changed;               // false: the content was the same; nothing was written, no event
+    bool later;                 // it is stored, but counts from the next start on (safe mode 2)
     cJSON *problems;            // ESP_ERR_INVALID_ARG only: an array of texts; else NULL. Caller owns
 } segap_cfg_result_t;
 
-// A copy of the document, and its revision (rev may be NULL). Caller owns. NULL: no memory. [any]
+// A copy of the document in force, and its revision (rev may be NULL): for what runs by it. Caller owns. NULL: no memory. [any]
 cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]);
-void segap_cfg_rev(char rev[SEGAP_REV_SIZE]);   // [any]
+// The stored one, for the server, the page and the console: what they show and change. Another one than that in force only in safe mode 2,
+// where the board runs with the configuration before the last change; changes are stored then, without a trial, and count after it.
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]);      // [any]
+void segap_cfg_rev(char rev[SEGAP_REV_SIZE]);           // the stored one's [any]
 
 // Checks and stores a whole document; doc stays the caller's. base_rev: the revision it was made from, NULL = don't check.
 // Returns when it is stored; the components follow after the event (see segap_net_wait_applied). res may not be NULL.
@@ -62,8 +66,8 @@ void segap_cfg_mask(cJSON *doc);
 // COMMIT-CONFIRM. A change by SEGAP_BY_SERVER that touches HOTSPOT, UPLINKS or USB is on trial for 120 s: without
 // segap_cfg_confirm() the configuration before it (Wi-Fi passwords included) comes back, as a change by SEGAP_BY_ROLLBACK; so
 // also after a restart during the trial. Another change by the server during a trial starts the time again and keeps the
-// same way back; a local change ends the trial and keeps what is there. SEGAP_BY_BOARD is nobody's decision: during a trial it
-// gets ESP_ERR_INVALID_STATE, try again after it.
+// same way back; a local change ends the trial and keeps what is there. SEGAP_BY_BOARD is nobody's decision: during a trial and in
+// safe mode 2 it gets ESP_ERR_INVALID_STATE, try again after it.
 // The agent confirms once it heard from the server after segap_net_wait_applied(), and while an uplink reaches the internet.
 #define SEGAP_CFG_TRIAL_S 120
 void segap_cfg_confirm(void);           // [any] nothing on trial: does nothing
@@ -97,9 +101,12 @@ void segap_cfg_step_failed(segap_step_t step, const char *why); // [any] takes t
 // A NEWER VERSION'S DOCUMENT. What is wrong is refused as ever. What only says "this firmware can't" (CONFIG.md 9) refuses a change only
 // while the document in force has nothing of that kind: else a newer version wrote it, and these points become lines in the log. So a
 // board that went back to this firmware can still be changed, and the newer one finds its settings again.
-esp_err_t segap_cfg_previous(void);     // [start] safe mode 2: puts the configuration before the last change in force, in RAM only. ESP_ERR_NOT_FOUND
 bool segap_cfg_newer(void);             // the document in force asks for something this device can't do: another radio, a newer version's [any]
-// (0.2.1) The Wi-Fi network over which the server was last reached for 10 minutes. Wipe after use. False: none. [waits: flash]
+esp_err_t segap_cfg_previous(void);     // [start] safe mode 2: puts the configuration before the last change in force, in RAM only. ESP_ERR_NOT_FOUND:
+                                        // there is none, or it is the same as the last one
+
+// The Wi-Fi network over which the server was last reached for 10 minutes: a device whose configuration is lost joins it. Wipe after
+// use. False: none. [waits: flash]
 bool segap_cfg_last_wifi(char ssid[33], char password[65]);
 void segap_cfg_note_wifi(const char *ssid);     // by the supervisor: that is the one in use now [waits: flash]
 

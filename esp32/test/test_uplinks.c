@@ -146,7 +146,8 @@ void segap_emit(segap_event_t id, const char *text, uint32_t flags, bool local) 
 const segap_board_t *segap_board(void) { return &board; }
 bool segap_safe_allows(const char *part) { return !only || !strcmp(only, part); }
 int segap_watch_add(const char *t, uint32_t s) { (void)t; (void)s; return 3; }
-void segap_alive(int n) { (void)n; lwip_seen++; }
+void segap_alive(int n) { (void)n; }
+void segap_busy(int n, uint32_t seconds) { (void)n; lwip_seen += seconds == UINT32_MAX; }
 void segap_plan_move(const char *on, const char *id) { assert(!locks); snprintf(moved, sizeof moved, "%s %s", on, id); }
 void net_post(net_msg_kind_t k, int id, int v) { (void)k; (void)id; (void)v; looks++; }
 void net_fwd_uplinks(const net_fwd_up_t *l, int n, int cur) { assert(!locks); memcpy(fwd, l, sizeof fwd); n_fwd = n; fwd_current = cur; }

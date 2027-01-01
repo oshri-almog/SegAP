@@ -141,6 +141,19 @@ static void swap(cfg_store_t *s, cJSON *doc, cJSON *pw, const char *rev, bool tr
     cfg_rules_wipe(old_pw);
 }
 
+static void set_next(cfg_store_t *s, cJSON *doc, cJSON *pw, const char *rev) {
+    cJSON *old = s->next.doc, *old_pw = s->next.pw, *old_later = s->next.later, *later = limits(s, doc, pw);
+    s->io->guard(true);
+    s->next.doc = doc;
+    s->next.pw = pw;
+    s->next.later = later;
+    memcpy(s->next.rev, rev, sizeof s->next.rev);
+    s->io->guard(false);
+    cJSON_Delete(old_later);
+    cfg_rules_wipe(old);
+    cfg_rules_wipe(old_pw);
+}
+
 static void hash(cfg_store_t *s, const cJSON *doc, char rev[65]) {
     char *t = cfg_rules_text(doc);
     s->io->sha256_hex(t ? t : "", t ? strlen(t) : 0, rev);
@@ -201,8 +214,18 @@ bool cfg_store_previous(cfg_store_t *s) {
     if (!c.ok) return false;
     char rev[65];
     hash(s, c.doc, rev);
+    cJSON *newest = s->doc, *newest_pw = s->pw;
+    if (!strcmp(rev, s->rev) && !cfg_rules_diff_pw(s->pw, c.pw)) {
+        cfg_rules_wipe(c.doc);
+        cfg_rules_wipe(c.pw);
+        return false;
+    }
+    char newest_rev[65];
+    memcpy(newest_rev, s->rev, sizeof newest_rev);
+    s->doc = s->pw = NULL;          // at the start: nobody reads yet
     drop_back(s);
-    swap(s, c.doc, c.pw, rev, false, false);    // slot stays: the next change goes into the other file, and is then the newest
+    swap(s, c.doc, c.pw, rev, false, false);
+    set_next(s, newest, newest_pw, newest_rev);
     set_running(s, port_use(s->doc));
     return true;
 }
@@ -226,29 +249,35 @@ cfg_result_t cfg_store_put(cfg_store_t *s, const cJSON *doc, cfg_by_t by, cJSON 
     *bits = 0;
     if (!may_change(s, by)) return CFG_BUSY;
     if (!cfg_rules_readable(doc, problems)) return CFG_REFUSED;
-    cJSON *pw = NULL, *next = cfg_rules_prepare(doc, s->doc, s->pw, &pw);
+    const bool waits = s->next.doc;
+    const cJSON *now = waits ? s->next.doc : s->doc, *now_pw = waits ? s->next.pw : s->pw;
+    cJSON *pw = NULL, *next = cfg_rules_prepare(doc, now, now_pw, &pw);
     if (!next) return CFG_NO_MEM;
     cfg_result_t r = CFG_OK;
     cJSON *later = cJSON_CreateObject();
-    const cJSON *t;
+    const cJSON *t, *had = waits ? s->next.later : s->later;
     cfg_rules_check(next, pw, s->able, problems, later);
-    cJSON_ArrayForEach(t, later) if (!cJSON_GetObjectItemCaseSensitive(s->later, t->string)) cJSON_AddItemToArray(problems, cJSON_CreateString(elem(t)));
+    cJSON_ArrayForEach(t, later) if (!cJSON_GetObjectItemCaseSensitive(had, t->string)) cJSON_AddItemToArray(problems, cJSON_CreateString(elem(t)));
     cJSON_Delete(later);
     if (cJSON_GetArraySize(problems)) r = CFG_REFUSED;
     else {
-        *bits = cfg_rules_diff(s->doc, next) | cfg_rules_diff_pw(s->pw, pw);
+        *bits = cfg_rules_diff(now, next) | cfg_rules_diff_pw(now_pw, pw);
         if (!*bits) r = CFG_SAME;
     }
     if (r == CFG_OK) {
         bool stay = s->trial && by != CFG_BY_CONSOLE;       // the way back stays the one from before the first of them
         bool asks = by == CFG_BY_SERVER || by == CFG_BY_PAGE_TRIAL, new_job = !s->no_restart && strcmp(port_use(next), s->running);
-        bool trial = stay || (asks && *bits & CFG_TRIAL) || (new_job && by != CFG_BY_BOARD);
+        bool trial = !waits && (stay || (asks && *bits & CFG_TRIAL) || (new_job && by != CFG_BY_BOARD));
         cfg_by_t as = stay ? s->by : asks && *bits & CFG_TRIAL ? by : CFG_BY_CONSOLE;
-        int slot = stay ? s->slot : !s->slot;
+        int slot = stay || waits ? s->slot : !s->slot;
         char rev[65];
         bool too_big = false;
         r = write_copy(s, slot, next, pw, trial ? as : NOT_ON_TRIAL, false, rev, &too_big);
         if (too_big) cJSON_AddItemToArray(problems, cJSON_CreateString("The configuration is too large (at most 64 KB)"));
+        if (r == CFG_OK && waits) {
+            set_next(s, next, pw, rev);
+            return CFG_OK;
+        }
         if (r == CFG_OK) {
             s->slot = slot;
             if (!stay) drop_back(s);        // the console ends a trial and keeps what is there

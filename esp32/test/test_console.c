@@ -70,6 +70,18 @@ static void test_answers(void) {
     expect(CON_TEXT, "log", "a\r\nb {}\r\nOK\r\n", false, CON_WAIT, NULL);
     expect(CON_TEXT, "log", "a\r\nb {}\r\nOK\r\n", true, CON_DONE, "a\nb {}\nOK\n");
     expect(CON_TEXT, "log", "", true, CON_DONE, "");
+    // what an older command still prints isn't the answer to new settings
+    expect(CON_OK, "config set {}", "OK {\"sent\":4}\r\nOK valid\r\nOK\r\n", true, CON_WAIT, NULL);
+    expect(CON_OK, "config set {}", "OK {\"sent\":4}\r\nOK saved, applied\r\n", false, CON_DONE, "saved, applied");
+    // whether a text was whole
+    static const struct { const char *text; bool whole; } t[] = { { "[1] a\r\nOK {\"sent\":4}\r\n", true }, { "ERR no\r\n", true }, { UNKNOWN, true }, { "{\"a\":1}\r\n", true },
+        { "", false }, { "[1] {x}\r\nOK", false }, { "> ping 1.1.1.1\r\n", false }, { "[1] halow OK\r\n{\r\n", false } };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        con_parser_t p;
+        con_begin(&p, CON_TEXT, "ping 1.1.1.1");
+        assert(con_feed(&p, t[i].text, strlen(t[i].text)) == CON_WAIT && p.answered == t[i].whole);
+        con_free(&p);
+    }
 
     // too long and too deep
     con_parser_t p;

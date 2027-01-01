@@ -20,7 +20,8 @@ typedef struct { const char *name, *usage; void (*run)(int n, char **w); } comma
 static const command_t commands[];
 static SemaphoreHandle_t lock;      // one command at a time: `raw` and `patience`
 static const char *raw;             // the line as it was typed, for the HaLow boards: they have their own rules for quotes
-static uint32_t patience = 3000;    // ms in which a board's text is collected: nobody knows when it is complete
+#define PATIENCE 20000
+static uint32_t patience = PATIENCE;        // ms that a HaLow board's command may take
 
 static const char *jstr(const cJSON *o, const char *key) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
@@ -38,7 +39,7 @@ void core_usage(const char *name) {
 
 static void result(esp_err_t e, segap_cfg_result_t *res) {
     const cJSON *p;
-    if (e == ESP_OK) printf(res->changed ? "Saved.\n" : "Nothing to change.\n");
+    if (e == ESP_OK) printf(!res->changed ? "Nothing to change.\n" : res->later ? "Saved. It counts after safe mode (\"safe off\").\n" : "Saved.\n");
     else if (!res->problems) printf("Not saved: %s\n", esp_err_to_name(e));
     cJSON_ArrayForEach(p, res->problems) printf("Not saved: %s\n", p->valuestring);
     cJSON_Delete(res->problems);
@@ -109,7 +110,7 @@ static void cmd_hotspot(int n, char **w) {
 }
 
 static void list_wifi(void) {
-    cJSON *doc = segap_cfg_get(NULL);
+    cJSON *doc = segap_cfg_stored(NULL);
     const cJSON *w, *list = jget(jget(doc, "esp32"), "wifi");
     if (!cJSON_GetArraySize(list)) printf("The device joins no Wi-Fi network yet.\n");
     cJSON_ArrayForEach(w, list) printf("  \"%s\"%s\n", jstr(w, "ssid"), *jstr(w, "password") ? "" : ", open");
@@ -172,7 +173,8 @@ static void cmd_rc32(int n, char **w) {
     segap_why_t why = { "" };
     char *a = NULL;
     bool json = !strcmp(line, "status") || !strcmp(line, "clients") || !strcmp(line, "config");      // over when the object is
-    if (segap_usb_console(b.serial, line, json ? SEGAP_ANSWER_JSON : SEGAP_ANSWER_TEXT, json ? 5000 : patience, &a, &why) != ESP_OK) puts(why.text);
+    uint32_t most = json ? 5000 : !strcmp(line, "log") ? 3000 : UINT32_MAX;     // nobody knows when a log is complete
+    if (segap_usb_console(b.serial, line, json ? SEGAP_ANSWER_JSON : SEGAP_ANSWER_TEXT, patience < most ? patience : most, &a, &why) != ESP_OK) puts(why.text);
     else puts(a);
     free(a);
 }
@@ -238,7 +240,7 @@ static void show_crash(void) {
     guard_rec_t r;
     printf("Last start: %s\n", segap_last_start());
     core_guard_get(&r);
-    printf("Bad starts in a row: %u, way to the server: %s%s%s\n", r.bad, r.way[0] ? r.way : "none yet", r.off[0] ? ", left out: " : "", r.off);
+    printf("Bad starts in a row: %u, way to the server: %s%s%s%s\n", r.bad, r.way[0] ? r.way : "none yet", r.no_way ? " (left out for now)" : "", r.off[0] ? ", left out: " : "", r.off);
     if (!segap_crash(&c)) { printf("No crash is stored.\n"); return; }
     printf("Last crash: task %s, firmware %s (ELF %s), PC 0x%08lx, %s\n", c.task, c.version, c.sha, (unsigned long)c.pc, c.reason);
     if (c.size) printf("Its dump has %lu bytes.\n", (unsigned long)c.size);
@@ -349,11 +351,12 @@ static void run(char *line) {       // with `lock` held
 static atomic_bool remote;
 
 // Off without a stored value. 0.2.1 has written "on" at its first start: a device that is looked after from a distance must not lose
-// these tools with the update that needs them most.
-void core_remote_start(void) {
+// these tools with the update that needs them most. After a factory reset it is off: somebody gives the device away, or wants it as it came.
+void core_remote_start(bool after_reset) {
     static StaticSemaphore_t mem;
     char v[4];
     lock = xSemaphoreCreateMutexStatic(&mem);
+    if (after_reset) segap_secret_set(REMOTE, "0");     // also when the reset was not complete
     atomic_store(&remote, segap_secret_get(REMOTE, v, sizeof v) == ESP_OK && v[0] == '1');
 }
 
@@ -372,11 +375,11 @@ static esp_err_t catch(const char *line, uint32_t timeout_ms, char **out, segap_
     char *copy = strdup(line);
     FILE *f = copy ? open_memstream(out, &size) : NULL, *was = stdout;
     if (!f) { free(copy); return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory"); }
-    patience = timeout_ms <= 10000 ? 3000 : timeout_ms - 2000;      // who asks for more waits for a board's ping or search
+    patience = timeout_ms > 2000 ? timeout_ms - 1000 : 1000;
     stdout = f;                     // this task's own: what the command prints goes into the memory
     run(copy);
     stdout = was;
-    patience = 3000;
+    patience = PATIENCE;
     sg_wipe(copy, strlen(copy));
     free(copy);
     if (fclose(f) != 0 || !*out) return segap_fail(why, ESP_ERR_NO_MEM, "Not enough memory");
@@ -391,9 +394,14 @@ esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t timeout_m
     console_class_t c = console_class(line);
     if (c == CONSOLE_LOCAL) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command works only on the device's own USB console");
     if (c == CONSOLE_DANGEROUS && !dangerous) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command can interrupt the device: send it with \"dangerous\"");
-    if (!lock || xSemaphoreTake(lock, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "Another command is still running");
+    // A short wait, and it counts: nobody may be there any more when a command that restarts something finally runs, and the agent's workers
+    // are needed for other requests
+    if (timeout_ms < 1000 || timeout_ms > 30000) timeout_ms = timeout_ms < 1000 ? 1000 : 30000;
+    uint32_t wait = timeout_ms / 4 < 2000 ? timeout_ms / 4 : 2000;
+    int64_t t0 = core_ms();
+    if (!lock || xSemaphoreTake(lock, pdMS_TO_TICKS(wait)) != pdTRUE) return segap_fail(why, ESP_ERR_INVALID_STATE, "Another command is still running, try again when it is over");
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "console from a distance: %.60s", line);
-    esp_err_t e = catch(line, timeout_ms < 1000 ? 1000 : timeout_ms > 30000 ? 30000 : timeout_ms, out, why);
+    esp_err_t e = catch(line, timeout_ms - (uint32_t)(core_ms() - t0), out, why);
     xSemaphoreGive(lock);
     return e;
 }

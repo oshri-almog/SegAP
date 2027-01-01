@@ -2,10 +2,12 @@
 #include <string.h>
 #include "text.h"
 
-#define MAGIC 0x53474732u       // "SGG2"
+#define MAGIC 0x53474733u       // "SGG3": another one with every change of guard_rec_t
 #define DAY 86400u
 #define SAFE_1 3                // bad starts in a row
 #define SAFE_2 6
+#define LONG (6 * 3600u)        // of running: a bad start is forgotten, safe mode is left
+#define ALONE 1800u             // safe mode without the way to the server, and nobody reached: with it again
 #define MANY (sizeof ((guard_rec_t *)0)->unasked / sizeof(uint32_t))
 
 static void copy(char *to, size_t size, const char *from) {
@@ -27,10 +29,20 @@ static const char *driver_of(const char *task) {
     return "";
 }
 
+static bool starts(const char *s, const char *with) { return !strncmp(s, with, strlen(with)); }
+
+// Whether the crashed task belongs to the way to the server
+static bool way_crashed(const guard_rec_t *r) {
+    bool usb = starts(r->way, "usb") && strcmp(r->way, "usbport");
+    return usb ? starts(r->crash.task, "sg_usb") || !strcmp(r->crash.task, "sg_board") : r->way[0] && !strcmp(driver_of(r->crash.task), r->way);
+}
+
+static uint32_t since(const guard_rec_t *r, uint32_t at) { return r->total_s + 1 - at; }
+
 static void clear(guard_rec_t *r) {     // what belongs to one firmware
-    r->bad = r->mode = r->left = r->driver_bad = 0;
+    r->bad = r->mode = r->left = r->driver_bad = r->no_way = 0;
     r->blamed[0] = r->off[0] = 0;
-    r->fresh = r->server_at = r->uplink_at = 0;
+    r->fresh = r->server_at = r->uplink_at = r->bad_at = r->mode_at = 0;
     memset(r->unasked, 0, sizeof r->unasked);
 }
 
@@ -38,7 +50,7 @@ static void clear(guard_rec_t *r) {     // what belongs to one firmware
 static bool note_unasked(guard_rec_t *r) {
     memmove(r->unasked, r->unasked + 1, sizeof r->unasked - sizeof r->unasked[0]);
     r->unasked[MANY - 1] = r->total_s + 1;
-    if (!r->unasked[0] || r->total_s + 1 - r->unasked[0] >= DAY) return false;
+    if (!r->unasked[0] || since(r, r->unasked[0]) >= DAY) return false;
     memset(r->unasked, 0, sizeof r->unasked);       // the next six count anew
     return true;
 }
@@ -56,39 +68,71 @@ static bool blame(guard_rec_t *r, bool crash) {
     return true;
 }
 
+static void enter(guard_rec_t *r, int mode) {
+    r->mode = (uint8_t)mode;
+    r->mode_at = r->total_s + 1;
+}
+
+// What follows from the bad starts so far. True: another firmware should run.
+static bool escalate(guard_rec_t *r, bool crash) {
+    if (r->bad >= SAFE_2) return r->mode < 2;
+    if (r->bad < SAFE_1 || r->mode) return false;
+    r->no_way = crash && way_crashed(r);
+    if (r->fresh && since(r, r->fresh) < DAY) return true;
+    enter(r, 1);
+    return false;
+}
+
 guard_start_t guard_start(guard_rec_t *r, const uint8_t image[8], const char *version, guard_reset_t reset) {
     if (!guard_valid(r)) {
         memset(r, 0, sizeof *r);
         r->magic = MAGIC;
         reset = GUARD_RESET_OTHER;
     }
-    bool same = !memcmp(r->image, image, sizeof r->image), crash = reset == GUARD_RESET_CRASH;
-    bool unasked = crash || (reset == GUARD_RESET_RESTART && r->by_supervisor), back = false;
+    bool same = !memcmp(r->image, image, sizeof r->image), crash = reset == GUARD_RESET_CRASH && r->by < GUARD_BY_WISH;    // a restart that only a watchdog could end
+    bool unasked = crash || (reset == GUARD_RESET_RESTART && r->by == GUARD_BY_FAULT), back = false;
     if (!same) {                            // what another firmware did says nothing about this one
         clear(r);
         memcpy(r->image, image, sizeof r->image);
     } else if (unasked) {
         bool early = r->uptime_s < GUARD_HEALTHY_S, many = note_unasked(r);
-        if (early && r->bad < 100) r->bad++;
-        if (many && r->bad < SAFE_1) r->bad = SAFE_1;
-        if (!(early && blame(r, crash)) && (early || many)) {
-            if (r->bad >= SAFE_2) back = r->mode < 2;
-            else if (r->bad >= SAFE_1 && !r->mode) {
-                back = r->fresh && r->total_s + 1 - r->fresh < DAY;
-                if (!back) r->mode = 1;
-            }
-        }
+        int least = !many ? 0 : r->mode ? SAFE_2 : SAFE_1;      // in safe mode, too, six late ones are more than it can bear
+        if (early) { r->bad += r->bad < 100; r->bad_at = r->total_s + 1; }
+        if (r->bad < least) r->bad = (uint8_t)least;
+        // Safe mode, and it goes on: perhaps by the part that it keeps for the way to the server. One start without it, one with it, so that
+        // the board can be reached in every second one, whichever it is.
+        if (r->mode && (early || many)) r->no_way = !r->no_way && r->way[0] && strcmp(r->way, "wifi");
+        if (!(early && blame(r, crash)) && (early || many)) back = escalate(r, crash);
     }
     copy(r->version, sizeof r->version, version);
     r->uptime_s = 0;
-    r->by_supervisor = 0;
+    r->by = GUARD_BY_NOBODY;
     r->driver[0] = r->step[0] = 0;
     guard_seal(r);
     return back ? GUARD_BACK : GUARD_GO;
 }
 
+guard_start_t guard_merge(guard_rec_t *copy, const guard_rec_t *early, const uint8_t image[8], const char *version, guard_reset_t reset) {
+    guard_start_t what = GUARD_GO;
+    if (guard_valid(copy)) {
+        what = guard_start(copy, image, version, reset);
+        copy->total_s += early->total_s;
+        if (early->crash.task[0]) copy->crash = early->crash;
+        if (early->why[0]) memcpy(copy->why, early->why, sizeof copy->why);
+        if (early->bad && what == GUARD_GO) {
+            copy->bad = copy->bad + early->bad < 100 ? copy->bad + early->bad : 100;
+            copy->bad_at = copy->total_s + 1;
+            if (early->mode == 2) enter(copy, 2);       // the other firmware couldn't run
+            if (escalate(copy, false)) what = GUARD_BACK;
+        }
+    } else memcpy(copy, early, sizeof *copy);
+    copy->early = 0;
+    guard_seal(copy);
+    return what;
+}
+
 void guard_stay(guard_rec_t *r) {
-    r->mode = r->bad >= SAFE_2 ? 2 : 1;
+    enter(r, r->bad >= SAFE_2 ? 2 : 1);
     guard_seal(r);
 }
 
@@ -101,16 +145,26 @@ unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool conn
     unsigned what = 0;
     r->total_s++;
     if (++r->uptime_s == GUARD_HEALTHY_S) what = GUARD_SAVE;
-    if (r->fresh && r->total_s + 1 - r->fresh >= DAY) { r->fresh = 0; what = GUARD_SAVE; }
+    if (r->fresh && since(r, r->fresh) >= DAY) { r->fresh = 0; what = GUARD_SAVE; }
+    // Hours that count over several runs also when each of them ends with the power going off
+    if ((r->bad_at || r->mode) && r->uptime_s % 3600 == 0) what = GUARD_SAVE;
+    // Crashes that lie months apart are no row: a board without internet never gets to the proof below
+    if (!r->mode && r->bad_at && since(r, r->bad_at) >= LONG) {
+        r->bad = r->driver_bad = r->left = 0;
+        r->bad_at = 0;
+        what = GUARD_SAVE;
+    }
     run->good_s = (enrolled ? connected : online) ? run->good_s + 1 : 0;
+    run->good |= run->good_s > 0;
     if (!run->healthy && run->good_s >= (enrolled ? GUARD_HEALTHY_S : 3 * GUARD_HEALTHY_S)) {
         run->healthy = true;
         r->bad = r->mode == 2 ? SAFE_2 : r->mode ? SAFE_1 : 0;      // safe mode proves nothing about the rest
         r->driver_bad = 0;
-        r->server_at = 0;
-        if (!r->mode) r->left = 0;
+        if (!r->mode) r->left = r->bad_at = 0;
         what = GUARD_SAVE;
     }
+    // Not at once: a server that comes and goes would get a restart each time
+    if (run->healthy && r->server_at && since(r, r->server_at) >= DAY) { r->server_at = 0; what = GUARD_SAVE; }
     // the way to the server: one that has carried it for a minute
     if (!connected || !*uplink || strcmp(run->way, uplink) || run->main != main_port) {
         copy(run->way, sizeof run->way, connected ? uplink : "");
@@ -119,20 +173,28 @@ unsigned guard_second(guard_rec_t *r, guard_run_t *run, bool enrolled, bool conn
     } else if (++run->way_s == 60 && (strcmp(r->way, uplink) || guard_way_main(r) != main_port)) {
         copy(r->way, sizeof r->way - 1, uplink);
         r->way[sizeof r->way - 1] = main_port ? 'm' : 0;
+        r->no_way = 0;
         what = GUARD_SAVE;
     }
-    if (r->mode && !r->left && r->uptime_s >= 6 * 3600) what |= GUARD_LEAVE;
+    if (r->mode && !r->left && r->uptime_s >= GUARD_HEALTHY_S && since(r, r->mode_at) >= LONG) what |= GUARD_LEAVE;
+    if (r->mode && r->no_way && !run->good && r->uptime_s >= ALONE) what |= GUARD_WAY;
     guard_seal(r);
     return what;
 }
 
 void guard_mode(guard_rec_t *r, int mode) {
-    r->left = !mode && r->mode && r->uptime_s >= 6 * 3600;      // by itself, or by somebody who has watched it that long
-    r->mode = (uint8_t)mode;
+    r->left = !mode && r->mode && since(r, r->mode_at) >= LONG; // by itself, or by somebody who has watched it that long
+    enter(r, mode);
     r->bad = mode == 2 ? SAFE_2 : mode ? SAFE_1 : 0;
-    r->driver_bad = 0;
+    r->bad_at = r->left ? r->total_s + 1 : 0;
+    r->driver_bad = r->no_way = 0;
     if (!mode) r->off[0] = 0;
     memset(r->unasked, 0, sizeof r->unasked);
+    guard_seal(r);
+}
+
+void guard_way_again(guard_rec_t *r) {
+    r->no_way = 0;
     guard_seal(r);
 }
 
@@ -143,12 +205,11 @@ void guard_confirmed(guard_rec_t *r) {
 
 bool guard_way_main(const guard_rec_t *r) { return r->way[sizeof r->way - 1] == 'm'; }
 
-static bool starts(const char *s, const char *with) { return !strncmp(s, with, strlen(with)); }
-
 bool guard_allows(const guard_rec_t *r, int mode, const char *part) {
     if (r->off[0] && !strcmp(part, r->off)) return false;
     if (!mode || !strcmp(part, "wifi")) return true;
     if (!strcmp(part, "hotspot")) return mode == 1;
+    if (r->no_way) return false;
     if (!strcmp(part, r->way)) return true;
     if (!strcmp(part, "usbport")) return guard_way_main(r);
     if (!strcmp(part, "usb")) return starts(r->way, "usb:") || !strcmp(r->way, "usbeth");
@@ -179,7 +240,7 @@ const guard_watch_t *guard_late(const guard_watches_t *l, int64_t now) {
 
 // ---------------------------------------------------------------- server, uplinks
 
-static bool due(uint32_t at, uint32_t total, uint32_t every) { return !at || total + 1 - at >= every; }
+static bool due(const guard_rec_t *r, uint32_t at, uint32_t every) { return !at || since(r, at) >= every; }
 
 guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t *in) {
     if (in->hands_off) return LOOK_FINE;
@@ -189,8 +250,9 @@ guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t 
         s->offline_s = 0;
         if (!in->enrolled || in->connected) return LOOK_FINE;
         s->silent_s++;                      // goes on after a time without internet: that one doesn't prove anything
-        // The first restart at once, then one a day, and only while nobody would notice. Forgotten after 10 minutes with the server.
-        if (s->silent_s >= 7200 && (!r->server_at || (!in->clients && due(r->server_at, r->total_s, DAY)))) {
+        // The first restart at once, then at most one a day, and only while nobody would notice. The first again after a day and 10 minutes
+        // with the server.
+        if (s->silent_s >= 7200 && (!r->server_at || (!in->clients && due(r, r->server_at, DAY)))) {
             r->server_at = r->total_s + 1;
             guard_seal(r);
             return LOOK_SERVER;
@@ -199,7 +261,7 @@ guard_do_t guard_look(guard_rec_t *r, guard_look_state_t *s, const guard_look_t 
         return LOOK_FINE;
     }
     s->offline_s++;
-    if (!s->was_online || !in->our_fault || s->offline_s < 1800 || !due(r->uplink_at, r->total_s, 6 * 3600)) return LOOK_FINE;
+    if (!s->was_online || !in->our_fault || s->offline_s < 1800 || !due(r, r->uplink_at, 6 * 3600)) return LOOK_FINE;
     r->uplink_at = r->total_s + 1;
     guard_seal(r);
     return LOOK_UPLINK;

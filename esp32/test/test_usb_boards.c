@@ -418,6 +418,42 @@ static void test_silent(void) {     // one board hangs: the others notice nothin
     b->deaf = false; run(120000); assert(see(B).up && !see(B).error[0]);
 }
 
+// Commands that take longer than somebody waits: their answer is never taken for that of the next one
+static esp_err_t ask(const char *line, segap_answer_t kind, uint32_t ms, char **a) { segap_why_t why = { "" }; return segap_usb_console(A, line, kind, ms, a, &why); }
+static void test_late_answer(void) {
+    char *a;
+    fresh(false);
+    plug(new_rc("rc32", "1.11", A));
+    run(20000);
+    rc_t *r = rc(A);
+    uint32_t t0 = now_ms;
+    assert(ask("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 20000, &a) == ESP_OK && strstr(a, "OK {\"sent\":4") && now_ms - t0 < 1000); free(a);      // over when it is over
+    think = 5000;
+    assert(ask("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 3000, &a) == ESP_OK && !a[0]); free(a);
+    think = 60;
+    assert(ask("config set {\"sys\":{\"hostname\":\"late\"}}", SEGAP_ANSWER_OK, 4000, &a) == ESP_OK && !strcmp(a, "saved, rebooting")); free(a);
+    run(40000);
+    assert(!strcmp(text(r->runs, "sys.hostname"), "late"));
+    // it never comes: half a minute, then the console is free again
+    r->mute = true;
+    assert(ask("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 1000, &a) == ESP_OK); free(a);
+    r->mute = false;
+    t0 = now_ms;
+    assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_ERR_INVALID_STATE && !a && now_ms - t0 <= 5000);
+    run(27000);
+    assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK); free(a);
+    // the log has no last line: nothing is owed
+    assert(ask("log", SEGAP_ANSWER_TEXT, 3000, &a) == ESP_OK && !strcmp(a, "[1] one\n[2] two\n")); free(a);
+    t0 = now_ms;
+    assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK && now_ms - t0 < 500); free(a);
+    // the board restarts: what it owed is gone with it
+    r->mute = true;
+    assert(ask("ping 1.1.1.1 4", SEGAP_ANSWER_TEXT, 1000, &a) == ESP_OK); free(a);
+    r->mute = false;
+    unplug(r); plug(r); run(1000);
+    assert(ask("status", SEGAP_ANSWER_JSON, 4000, &a) == ESP_OK); free(a);
+}
+
 static void test_unplugged(void) {      // in the middle of its change: the others get theirs, and it gets its own when it is back
     fresh(false);
     rig();
@@ -548,6 +584,7 @@ int main(int n, char **v) {     // names of scenarios, or all
         { "logins", test_logins },
         { "passwords", test_passwords },
         { "silent", test_silent },
+        { "late_answer", test_late_answer },
         { "unplugged", test_unplugged },
         { "twins", test_twins },
         { "trials", test_trials },

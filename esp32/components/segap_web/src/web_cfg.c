@@ -40,7 +40,7 @@ esp_err_t web_cfg_answer(httpd_req_t *r, esp_err_t e, segap_cfg_result_t *res) {
 
 esp_err_t web_get_config(httpd_req_t *r) {
     char rev[SEGAP_REV_SIZE];
-    cJSON *doc = segap_cfg_get(rev), *j = doc ? cJSON_CreateObject() : NULL;
+    cJSON *doc = segap_cfg_stored(rev), *j = doc ? cJSON_CreateObject() : NULL;
     if (!j) { drop(doc); return web_json(r, NULL); }
     segap_cfg_mask(doc);
     cJSON_AddStringToObject(j, "rev", rev);
@@ -117,7 +117,7 @@ esp_err_t web_post_network_password(httpd_req_t *r) {
     const char *id = field(j, "id");
     if (!id) sent = web_error(r, 400, "invalid", "Choose a network", NULL);
     else if (web_check_pass(r, field(j, "pagePassword"), &sent) == ESP_OK) {
-        cJSON *doc = segap_cfg_get(NULL), *a = NULL;
+        cJSON *doc = segap_cfg_stored(NULL), *a = NULL;
         const cJSON *g;
         cJSON_ArrayForEach(g, cJSON_GetObjectItemCaseSensitive(doc, "groups")) {
             const char *own = field(g, "id"), *password = field(g, "password");

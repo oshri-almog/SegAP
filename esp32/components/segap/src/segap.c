@@ -71,18 +71,20 @@ static void start_storage(void) {
     begin("storage for keys", core_flash_start());
     core_guard_flash();
     bool files = begin("storage", mount_storage());
-    if (core_reset_asked()) {
+    bool reset = core_reset_asked();
+    if (reset) {
         if (files) core_cfg_remove();
         core_reset_done();
     }
     core_log_files();
     core_crash_start();
-    core_remote_start();
+    core_remote_start(reset);
     segap_update_start();
     core_guard_step("configuration");
     begin("configuration", segap_cfg_start(hotspot_name[0] ? hotspot_name : NULL));
-    if (segap_safe_mode() == SEGAP_SAFE_2 && segap_cfg_previous() == ESP_OK)
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "safe mode 2: the configuration before the last change is in use, until the next restart or change");
+    if (segap_safe_mode() == SEGAP_SAFE_2)
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, segap_cfg_previous() == ESP_OK ? "safe mode 2: the configuration before the last change is in use. The last one is stored and counts after safe mode"
+            : "safe mode 2: there is no older configuration than the one in use");
 }
 
 static void start(const char *name, esp_err_t (*fn)(void)) {

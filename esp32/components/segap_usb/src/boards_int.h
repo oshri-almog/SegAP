@@ -145,6 +145,7 @@ typedef struct {
     SemaphoreHandle_t talk;
     StreamBufferHandle_t ring;
     atomic_bool listening;
+    uint32_t owed_ms, owed_id;      // since then this device still owes an answer to a command (0 = none), and is listened to. Under `talk`
     atomic_uint con_id;             // the device whose console is open
     TaskHandle_t task;
 } board_t;

@@ -79,6 +79,7 @@ static void guard(bool on) { guarded += on ? 1 : -1; assert(guarded == 0 || guar
 static const cfg_io_t io = { load, save, guard, sha };
 static void close_store(cfg_store_t *s) {
     cfg_rules_wipe(s->doc); cfg_rules_wipe(s->pw); cfg_rules_wipe(s->back); cfg_rules_wipe(s->back_pw); cJSON_Delete(s->later);
+    cfg_rules_wipe(s->next.doc); cfg_rules_wipe(s->next.pw); cJSON_Delete(s->next.later);
     memset(s, 0, sizeof *s);
 }
 
@@ -867,9 +868,25 @@ static void test_previous(void) {
     saves = 0;
     assert(cfg_store_previous(&s) && !strcmp(SSID(s), "OLD") && !saves && !s.trial);
     assert(restart(&s) == CFG_LOADED && !strcmp(SSID(s), "NEW"));       // in memory only
-    assert(cfg_store_previous(&s) && change(&s, "channel", "1", false, NULL) == CFG_OK && restart(&s) == CFG_LOADED && !strcmp(SSID(s), "OLD") && cJSON_GetObjectItem(s.doc, "channel")->valueint == 1);
+    // a change meanwhile is one of the last configuration, runs from the next start on, and the older one stays however often that happens
+    for (int i = 1; i <= 3; i++) {
+        assert(cfg_store_previous(&s) && !strcmp(txt(s.next.doc, "ssid"), i == 1 ? "NEW" : "BY SERVER"));
+        cJSON *d = cJSON_Duplicate(s.next.doc, true), *p = cJSON_CreateArray();
+        uint32_t bits;
+        assert(cfg_store_put(&s, d, true, p, &bits) == CFG_SAME);           // the server repeats what it has
+        cJSON_ReplaceItemInObject(d, "channel", cJSON_CreateNumber(i));
+        cJSON_ReplaceItemInObject(d, "ssid", cJSON_CreateString("BY SERVER"));
+        assert(cfg_store_put(&s, d, true, p, &bits) == CFG_OK && bits & CFG_HOTSPOT && !s.trial && !strcmp(SSID(s), "OLD"));
+        assert(cfg_store_confirm(&s) == CFG_SAME && cfg_store_undo(&s, &bits) == CFG_SAME);
+        assert(restart(&s) == CFG_LOADED && !strcmp(SSID(s), "BY SERVER") && cJSON_GetObjectItem(s.doc, "channel")->valueint == i);
+        cJSON_Delete(d); cJSON_Delete(p);
+    }
+    assert(cfg_store_previous(&s) && !strcmp(SSID(s), "OLD") && restart(&s) == CFG_LOADED);
     // a change of the server's that was kept
-    assert(change(&s, "ssid", "\"SRV\"", true, NULL) == CFG_OK && cfg_store_confirm(&s) == CFG_OK && restart(&s) == CFG_LOADED && cfg_store_previous(&s) && !strcmp(SSID(s), "OLD"));
+    assert(change(&s, "ssid", "\"SRV\"", true, NULL) == CFG_OK && cfg_store_confirm(&s) == CFG_OK && restart(&s) == CFG_LOADED && cfg_store_previous(&s) && !strcmp(SSID(s), "BY SERVER"));
+    // one that was undone leaves the same in both files: there is no older one, and nobody is told so
+    uint32_t bits;
+    assert(restart(&s) == CFG_LOADED && change(&s, "ssid", "\"BAD\"", true, NULL) == CFG_OK && cfg_store_undo(&s, &bits) == CFG_OK && !cfg_store_previous(&s) && !s.next.doc && !strcmp(SSID(s), "SRV"));
     close_store(&s);
 }
 

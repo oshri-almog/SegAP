@@ -293,4 +293,5 @@ alike (0 O 1 l I) and is printed on the USB console, which is the one place wher
 - **Loading never refuses anything.** What is wrong or can't be done is left out of the plan and logged: the first network that wants a radio has it, a Wi-Fi network without its password isn't joined.
 - **A device that went back from a newer version** stays manageable by the rule (D) of section 1. `segap_cfg_newer()` says that the document in force has such a point.
 - **Back to 0.2.1:** it runs the first network that is switched on and the first internet source, takes `usb:<id>` as `usb`, and carries everything else along.
-- Safe mode 2 (DESIGN.md) uses the document before the last change, in memory only. The next change is made to that one and is stored.
+- Safe mode 2 (DESIGN.md) runs with the document before the last change, in memory only. Changes are made to the last one, which the server and the
+  page go on seeing; they are stored without a trial and count after safe mode. `SEGAP_BY_BOARD` changes nothing meanwhile.

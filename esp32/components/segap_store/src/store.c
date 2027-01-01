@@ -261,7 +261,7 @@ static void write_backup(void) {
     take();
     backup_due = false;
     give();
-    cJSON *doc = segap_cfg_get(rev);
+    cJSON *doc = segap_cfg_stored(rev);
     if (!doc) return;
     snprintf(tail, sizeof tail, "-%.8s.json", rev);
     if (strcmp(rev, backed_up) && !(store_fs_newest(&fs, STORE_CONFIG, name) && strstr(name, tail))) {

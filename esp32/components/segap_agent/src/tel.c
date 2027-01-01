@@ -441,7 +441,7 @@ cJSON *tel_body(bool watched) {
     char rev[SEGAP_REV_SIZE] = "";
     segap_hotspot_t h;
     segap_uplink_t *u = ag_big_alloc(SEGAP_UPLINKS * sizeof *u);
-    cJSON *cfg = segap_cfg_get(rev);
+    cJSON *cfg = segap_cfg_stored(rev);
     segap_plan_t *plan = segap_plan_get();
     segap_net_hotspot(&h);
     size_t n = u ? segap_net_uplinks(u, SEGAP_UPLINKS) : 0, current = 0;

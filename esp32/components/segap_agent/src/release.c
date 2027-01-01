@@ -262,7 +262,8 @@ cJSON *release_install(const cJSON *args, esp_err_t *e, segap_why_t *why) {
     if (!ag_hex_ok(sha256, 64)) { segap_fail(why, *e, "sha256 must be 64 lowercase hex digits"); return NULL; }
     if (!release_version_ok(version)) { segap_fail(why, *e, "version must look like 0.2.1-1"); return NULL; }
     if (!strcmp(version, segap_ident()->version)) { segap_fail(why, *e, "SegAP %s is installed already", version); return NULL; }
-    if (u.trial || pthread_mutex_trylock(&one)) {
+    bool busy = u.state == SEGAP_UPDATE_LOADING || u.state == SEGAP_UPDATE_READY;       // its record stays
+    if (u.trial || busy || pthread_mutex_trylock(&one)) {
         *e = segap_fail(why, ESP_ERR_INVALID_STATE, u.trial ? "The running firmware is new and still on trial: confirm it first" : "An update is under way already");
         return NULL;
     }
@@ -335,7 +336,8 @@ cJSON *release_status(void) {
     } else if (u.state == SEGAP_UPDATE_FAILED && mine) cJSON_AddItemToObject(o, "fetch", fetch("failed", a, b, u.message));
     else if (u.trial) {
         if (!strcmp(current, b)) cJSON_AddItemToObject(o, "fetch", fetch("started", a, b, ""));
-        snprintf(line, sizeof line, "SegAP %s runs on trial: it stays once it has proven itself", current);
+        if (u.hold_s) snprintf(line, sizeof line, "SegAP %s runs on trial: it goes back %u minutes after its start unless somebody keeps it", current, (unsigned)(u.hold_s / 60));
+        else snprintf(line, sizeof line, "SegAP %s runs on trial: it stays once it has proven itself", current);
     } else if (*b && !strcmp(current, b)) result(o, true, a, b, false, "SegAP %s runs");
     else if (*b && !strcmp(current, a) && back) result(o, false, a, b, true, "SegAP %s did not prove itself: %s runs again");
     else if (*b && !strcmp(current, a)) result(o, false, a, b, false, "The upgrade to %s did not happen: %s still runs");

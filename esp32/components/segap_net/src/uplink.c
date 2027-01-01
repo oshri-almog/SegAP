@@ -752,8 +752,21 @@ static bool order_take(void) {
 }
 
 // Posted into lwIP's task once a second: when it hangs, its own name is the one that is noted down.
+// lwIP's task is late only while a call waits for it: else a hanging sg_check, which asks it, would be reported as lwIP.
 static int lwip_watch;
-static void lwip_alive(void *arg) { segap_alive(lwip_watch); }
+static atomic_bool lwip_asked;
+static void lwip_answer(void *arg) {
+    segap_busy(lwip_watch, UINT32_MAX);
+    atomic_store(&lwip_asked, false);
+}
+static void lwip_ask(void) {
+    static bool full;
+    if (atomic_load(&lwip_asked)) return;
+    if (!full) segap_alive(lwip_watch);             // from here on its time runs, also while there is no room for the call
+    atomic_store(&lwip_asked, true);
+    full = tcpip_try_callback(lwip_answer, NULL) != ERR_OK;
+    if (full) atomic_store(&lwip_asked, false);
+}
 
 // One look at everything; returns when the next one is due.
 static int64_t step(int64_t now) {
@@ -785,7 +798,7 @@ static int64_t step(int64_t now) {
     if (again || current != before) { rounds_again(now); next = now; }
     if (now >= slow || new_address || current != before || ticket != atomic_load(&look_done)) {
         slow = now + 1000;
-        tcpip_try_callback(lwip_alive, NULL);       // doesn't wait for room
+        lwip_ask();
         subnets_step();
         route_check(n);
         bytes_step();

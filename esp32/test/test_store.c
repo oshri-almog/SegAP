@@ -247,7 +247,7 @@ char *segap_log_since(uint64_t *cursor, size_t max) {
     return t;
 }
 static char revision[SEGAP_REV_SIZE] = "0123456789abcdef";
-cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { strcpy(rev, revision); return cJSON_Parse("{\"groups\":[{\"name\":\"Home\",\"password\":\"secret123\"}]}"); }
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { strcpy(rev, revision); return cJSON_Parse("{\"groups\":[{\"name\":\"Home\",\"password\":\"secret123\"}]}"); }
 void segap_cfg_mask(cJSON *doc) { cJSON_SetValuestring(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(doc, "groups"), 0), "password"), "***"); }
 
 // ---------------------------------------------------------------- looking at the card from outside

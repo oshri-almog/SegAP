@@ -29,6 +29,8 @@ typedef struct {
     bool trial;                     // in force on trial: back and back_pw return unless it is confirmed
     cfg_by_t by;                    // whose: SERVER, PAGE_TRIAL, or CONSOLE = a new job of the main USB port, which decides by itself
     cJSON *back, *back_pw;
+    struct { cJSON *doc, *pw, *later; char rev[65]; } next;     // doc NULL = none. Safe mode 2: what the file holds and everybody changes; it counts
+                                                                // from the next start on, while doc is the configuration before it
     int slot;                       // the file with what is in force; on trial the other one holds the way back
     uint32_t count;
 
@@ -51,7 +53,9 @@ typedef enum { CFG_EMPTY, CFG_LOADED, CFG_WENT_BACK, CFG_STILL_TRIAL } cfg_loade
 cfg_loaded_t cfg_store_load(cfg_store_t *s, const cfg_io_t *io, const cfg_ability_t *able);
 // The first document of a new device. In force even when it can't be written (CFG_NOT_WRITTEN).
 cfg_result_t cfg_store_first(cfg_store_t *s, cJSON *doc);
-// Puts what the other file holds, the document before the last change, in force; nothing is written. False: there is none.
+// Puts what the other file holds, the document before the last change, in force; nothing is written. What was in force becomes `next`, and
+// changes go there, into its own file and without a trial: the older one stays for as long as it is needed. False: there is no other one,
+// or it is the same (so after every trial that was undone).
 bool cfg_store_previous(cfg_store_t *s);
 void cfg_store_recheck(cfg_store_t *s);             // what the device can do has changed: `later` anew
 // Checks and stores. The change goes on trial when it can cut the device off and the server or the page's trial makes it, or when the

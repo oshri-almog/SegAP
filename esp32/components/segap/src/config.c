@@ -119,12 +119,12 @@ static void tell(cJSON *list, const char *what) {
     const cJSON *p;
     cJSON_ArrayForEach(p, list) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "%s: %s", what, p->valuestring);
 }
-static void tell_all(void) {            // what the configuration in force asks for in vain
+static void tell_all(void) {            // what the stored configuration asks for in vain
     cJSON *list = cJSON_CreateArray();
-    cfg_rules_warn(store.doc, list);
+    cfg_rules_warn(store.next.doc ? store.next.doc : store.doc, list);
     tell(list, "configuration");
     cJSON_Delete(list);
-    tell(store.later, "has no effect here");
+    tell(store.next.doc ? store.next.later : store.later, "has no effect here");
 }
 
 static void check_loaded(void) {        // written by another firmware version, perhaps with other limits
@@ -185,21 +185,27 @@ esp_err_t segap_cfg_start(const char *hotspot_name) {
 
 // ---------------------------------------------------------------- reading
 
-cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) {
+static const char *stored_rev(void) { return store.next.doc ? store.next.rev : store.rev; }
+
+static cJSON *read_doc(bool stored, char *rev) {
     if (rev) rev[0] = 0;
     if (!lock) return NULL;
     guard(true);
-    cJSON *d = cJSON_Duplicate(store.doc, true);
-    if (rev) strlcpy(rev, store.rev, SEGAP_REV_SIZE);
+    stored &= store.next.doc != NULL;
+    cJSON *d = cJSON_Duplicate(stored ? store.next.doc : store.doc, true);
+    if (rev) strlcpy(rev, stored ? store.next.rev : store.rev, SEGAP_REV_SIZE);
     guard(false);
     return d;
 }
+
+cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) { return read_doc(false, rev); }
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { return read_doc(true, rev); }
 
 void segap_cfg_rev(char rev[SEGAP_REV_SIZE]) {
     rev[0] = 0;
     if (!lock) return;
     guard(true);
-    strlcpy(rev, store.rev, SEGAP_REV_SIZE);
+    strlcpy(rev, stored_rev(), SEGAP_REV_SIZE);
     guard(false);
 }
 
@@ -289,16 +295,20 @@ static const char *who(segap_by_t by) {
     return names[by];
 }
 
-// A document has come into force: the plan, the steps, the event. With `editing` held: store.rev doesn't change here.
+// A document has come into force: the plan, the steps, the event. In safe mode 2 it is only stored, and the plan stays. With `editing` held:
+// the revision doesn't change here.
 static void report(uint32_t bits, segap_by_t by) {
+    const bool waits = store.next.doc;
     segap_log(ESP_LOG_INFO, SEGAP_LOG_CORE, "configuration changed by %s:%s%s%s%s%s%s%s, revision %.8s%s", who(by), bits & CFG_HOTSPOT ? " networks" : "",
               bits & CFG_UPLINKS ? " uplinks" : "", bits & CFG_USB ? " boards" : "", bits & CFG_PORTS ? " ports" : "", bits & CFG_GPS ? " GPS" : "",
-              bits & CFG_STORAGE ? " card" : "", bits & CFG_OTHER ? " other" : "", store.rev, store.trial ? ", on trial" : "");
-    uint32_t number = make_plan();
-    guard(true);
-    cfg_steps_begin(&store, number, bits, true);
-    guard(false);
-    segap_emit(SEGAP_EVENT_CONFIG, store.rev, bits, by != SEGAP_BY_SERVER);
+              bits & CFG_STORAGE ? " card" : "", bits & CFG_OTHER ? " other" : "", stored_rev(), waits ? ", counts after safe mode" : store.trial ? ", on trial" : "");
+    if (!waits) {
+        uint32_t number = make_plan();
+        guard(true);
+        cfg_steps_begin(&store, number, bits, true);
+        guard(false);
+    }
+    segap_emit(SEGAP_EVENT_CONFIG, stored_rev(), bits, by != SEGAP_BY_SERVER);
 }
 
 // Writes a confirmation that somebody left behind. With `editing` held.
@@ -320,6 +330,7 @@ static cJSON *one_problem(const char *text) {
 static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *res) {
     if (!write_confirmation()) return ESP_FAIL;
     if (store.undo || store.restarting) return ESP_ERR_INVALID_STATE;       // for a second
+    if (by == SEGAP_BY_BOARD && store.next.doc) return ESP_ERR_INVALID_STATE;       // nobody decided this one
     cJSON *problems = cJSON_CreateArray();
     uint32_t bits;
     store.able = core_plan_able();
@@ -329,6 +340,7 @@ static esp_err_t store_doc(const cJSON *doc, segap_by_t by, segap_cfg_result_t *
     if (r == CFG_SAME) return ESP_OK;
     if (r != CFG_OK) return r == CFG_BUSY ? ESP_ERR_INVALID_STATE : r == CFG_NO_MEM ? ESP_ERR_NO_MEM : ESP_FAIL;
     res->changed = true;
+    res->later = store.next.doc != NULL;
     guard(true);
     store.why[0] = 0;
     guard(false);
@@ -351,13 +363,13 @@ static esp_err_t end_change(esp_err_t e, segap_cfg_result_t *res) {
 
 esp_err_t segap_cfg_put(const cJSON *doc, const char *base_rev, segap_by_t by, segap_cfg_result_t *res) {
     if (!begin_change(res)) return ESP_ERR_INVALID_STATE;
-    if (base_rev && strcmp(base_rev, store.rev)) return end_change(ESP_ERR_INVALID_VERSION, res);
+    if (base_rev && strcmp(base_rev, stored_rev())) return end_change(ESP_ERR_INVALID_VERSION, res);
     return end_change(store_doc(doc, by, res), res);
 }
 
 esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *arg, segap_by_t by, segap_cfg_result_t *res) {
     if (!begin_change(res)) return ESP_ERR_INVALID_STATE;
-    cJSON *doc = segap_cfg_get(NULL);
+    cJSON *doc = segap_cfg_stored(NULL);
     if (!doc) return end_change(ESP_ERR_NO_MEM, res);
     segap_why_t why = { 0 };
     esp_err_t e = fn(doc, arg, &why);

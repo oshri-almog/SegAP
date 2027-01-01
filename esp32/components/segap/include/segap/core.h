@@ -72,7 +72,8 @@ bool segap_safe_allows(const char *part);
 void segap_starting(const char *driver);
 // Restarts at once without any handler, from any context that may not wait: main port to the console, USB controllers reset. [any]
 void segap_restart_now(const char *why) __attribute__((noreturn));
-// What a factory reset has to erase besides its own list: an NVS namespace, or a file under /sg. In the start function, at most 16. [start]
+// What a factory reset has to erase besides its own list: an NVS namespace (at most 15 characters), or a file under /sg (31). In the start
+// function, at most 16. [start]
 esp_err_t segap_on_reset(const char *nvs_space_or_file);
 // A task that has to come round at least every limit_s seconds. Silent for that long: the board notes its name and restarts.
 #define SEGAP_WATCH_S 180
@@ -81,7 +82,7 @@ void segap_alive(int n);                            // [any]
 void segap_busy(int n, uint32_t seconds);           // longer work begins; ends with the next segap_alive() [any]
 
 // ---------------------------------------------------------------- for looking after it from a distance (0.2.1)
-bool segap_remote_allowed(void);                    // the switch on the setup page; its value stands in NVS from the first start of 0.2.1 on [any]
+bool segap_remote_allowed(void);                    // the switch on the setup page; its value stands in NVS from the first start of 0.2.1 on, off after a factory reset [any]
 esp_err_t segap_remote_allow(bool on);              // [waits: flash]
 // One command of the console, its output caught. ESP_ERR_NOT_ALLOWED: needs `dangerous`, or works only at the board itself.
 // Caller owns *out. One at a time. [waits: timeout_ms]

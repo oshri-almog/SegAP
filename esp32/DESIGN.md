@@ -229,7 +229,9 @@ firmware is good).
 - The server can hold a trial (`segapd.install` with `holdMin`): then only `segapd.confirm` ends it.
 - In any case a timer ends a trial by a restart 2 minutes after the later of 20 minutes and `holdMin`, when the task that should judge it hangs.
 - Releases on GitHub: tag `esp32-v<version>` with `SHA256SUMS` and `segap_<version>_<board>-rev1.bin` (chips before v3.0) or `-rev3.bin`.
-  `<board>` is the profile's id: the profile and the radio's pins are compiled in.
+  `<board>` is the profile's id: the profile and the radio's pins are compiled in. From 0.2.1 on the image says so itself: 48 bytes at offset
+  288, behind the application description, `SEGAP-BOARD:<id>-rev<n>` filled up with 0. A board refuses one for another board before it erases
+  anything; images without these bytes are older and pass.
 - The radio's firmware lies in the partition `radiofw`, and is written only when the versions differ and
   the running one answers, and only when the stored image is for the radio's own chip. The radio names its chip when it starts; ESP-Hosted
   would stop the board if it isn't the one it was built for, so `segap_radio` enters a C5, C61 or ESP32 as that one (wrap of
@@ -240,34 +242,46 @@ firmware is good).
 Nobody may be at the board. Three things keep it reachable; the rules are plain C (`guard_rules.c`) and tested on a PC.
 
 **The boot guard** (`bootguard.c`) keeps a record in RTC memory, which a crash, a watchdog and a restart leave alone, with a copy in NVS
-(written at each start, after 10 minutes, and when what it says changes).
+(written at each start, after 10 minutes, every hour while there is something to count, and when what it says changes). A board that
+crashes before it can read the copy counts that as well, and adds it to the copy later.
 
 | | |
 |---|---|
 | A bad start | panic, watchdog or supervisor within 10 minutes of the start. Six restarts of that kind within 24 hours of running count as three, however long each run was |
 | 3 in a row | **safe mode 1**. A firmware confirmed less than 24 hours ago goes back to the one before it instead |
 | 3 more | the other firmware, if it can run; else **safe mode 2** |
-| 3 with the same optional driver (`segap_starting()`, or its task crashed) | only that driver stays off; with one left out already the next bad one leads to safe mode |
-| Counted from anew | after 10 minutes with the server (30 minutes online when not enrolled) |
-| What doesn't count | planned restarts, the power, and what another firmware did: a bad image on its trial leaves no trace in the old one's record |
+| 3 with the same optional driver (`segap_starting()`, or its task crashed) | only that driver stays off. Never the one that carries the connection to the server: that is an ordinary bad start. With one left out already the next bad one leads to safe mode |
+| Counted from anew | after 10 minutes with the server (30 minutes online when not enrolled), or after 6 hours of running without another bad start, over several runs: a device in a car may never see its server |
+| What doesn't count | planned restarts, also when only a watchdog could end one; restarts because the server or every uplink is away; the power; and what another firmware did: a bad image on its trial leaves no trace in the old one's record |
 
 Safe mode 1 runs the Wi-Fi uplink, the hotspot, Tailscale, the agent, the setup page, and the part that last carried the connection to the
 server for a minute (the record also says whether that way hung on the main USB port: then that port goes to the boards); HaLow boards get no
-other settings. Safe mode 2 also leaves out the hotspot and uses the configuration before the last
-change. Each start function asks `segap_safe_allows()` for its own part. It ends by `safe off` (console, setup page), by another firmware,
-and once by itself after 6 hours.
+other settings. Each start function asks `segap_safe_allows()` for its own part. It ends by `safe off` (console, setup page), by another
+firmware, and once by itself after 6 hours of running, as soon as no update and no change is on trial.
+
+**The way to the server may be what crashes** (a HaLow board on USB or an Ethernet module that brings the internet). When the crashed task
+belongs to it, or when bad starts go on in safe mode, the next start leaves it out: then there is only Wi-Fi. If that one crashes too, it was
+something else, and the way is back; so every second start can be reached. Without the way and with nobody reached for 30 minutes it is tried again.
+
+**Safe mode 2** also leaves out the hotspot and runs with the configuration before the last change. The last one stays the stored one: the
+server, the setup page and the console show and change that (`segap_cfg_stored()`), what they change is stored without a trial, and it counts
+after safe mode. So the server finds the revision it knows and doesn't send its own again, the older configuration stays as long as it is
+needed, and nobody's last change gets lost. After a trial that was undone there is no older one.
 
 **The supervisor** (`supervisor.c`) is a timer that only looks, notes down and restarts.
 - The start must be over after 120 s (120 more when the storage is formatted). The record names the part that hung.
 - `segap`, `sg_net`, `sg_check`, `sg_usb`, `sg_board`, `sg_ts`, `sg_agent` and lwIP's task say `segap_alive()`; one that is silent for 180 s
   restarts the board. Longer work says `segap_busy()` first: the radio's check and update, Tailscale's stop, a new connection.
-- Behind it the chip's RTC watchdog, 300 s during the start and 60 s afterwards, for the case that the timer itself doesn't run.
+  lwIP's task counts as silent only while a call waits for it.
+- Behind it the chip's RTC watchdog, 300 s during the start and 60 s afterwards, for the case that the timer itself doesn't run. Only the timer
+  feeds it, and without the timer it isn't switched on.
 - `segap_restart_now()` runs no handler: `esp_restart()` would first ask the radio, which may be what is dead. A planned restart does run them,
   after saving the log (3 s at most), and gets 20 s before the supervisor ends it.
 - Every start and every restart give the main USB port to the console and reset both USB controllers (`main_port.c`).
 
 **When the way is gone** (`guard_look()`, never during an update or a trial): internet but no server for 30 minutes → Tailscale starts again;
-2 hours → one restart, then at most one a day and only with nobody on a network, HaLow boards' included. No internet at all for 30 minutes → a restart only when
+2 hours → one restart, then at most one a day and only with nobody on a network, HaLow boards' included; with somebody there again only after a
+day in which the server was there for 10 minutes. No internet at all for 30 minutes → a restart only when
 there was some since the start and the fault is on our side (the radio is dead, the USB port hangs), at most every 6 hours. A hotspot
 without internet in a car or a field is never restarted.
 
@@ -276,9 +290,14 @@ when no dump could be written), the last 8 KB of the log after a crash or the la
 Wi-Fi network over which the server was last reached for 10 minutes: an enrolled board whose configuration is lost joins it.
 
 **From a distance:** `diag.console`, `diag.coredump`, `segapd.install`, `segapd.confirm`, `segapd.back`. The console lets only commands
-through that don't give out or take passwords (`console_rules.c`); those that interrupt the device need `dangerous`. The switch "Remote
+through that don't give out or take passwords (`console_rules.c`); those that interrupt the device need `dangerous`. A command waits at most
+2 s for another one, and that is part of its time: none runs when nobody waits for its answer any more. The switch "Remote
 access for tests" turns the console, the dump's content and the install off. It is stored at the first start: **0.2.1 stores "on", so that
-a later version, which takes "off" when nothing is stored, doesn't lose these tools in the middle of its own trial**.
+a later version, which takes "off" when nothing is stored, doesn't lose these tools in the middle of its own trial**. After a factory reset
+it is off, as in those.
+
+**A factory reset** is marked in NVS and done at the next start, so a power cut only repeats it. What can't be removed is tried once more, not
+for ever. `segap_on_reset()` takes NVS namespaces of up to 15 characters, and files under `/sg`.
 
 ## 12. Order of work
 

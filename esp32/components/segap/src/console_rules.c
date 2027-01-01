@@ -47,6 +47,7 @@ console_class_t console_class(const char *line) {
     const char *board = console_rc32(line, serial);
     if (board) return !serial[0] ? CONSOLE_LOCAL : one_of(board, board_reads, false) ? CONSOLE_FREE : one_of(board, board_acts, true) ? CONSOLE_DANGEROUS : CONSOLE_LOCAL;
     line = skip(line);
+    if (strchr(line, '"')) return CONSOLE_LOCAL;        // log "level" would be another command once the quotes are gone. None of these needs them
     if (one_of(line, reads, false)) return CONSOLE_FREE;
     if (one_of(line, acts, false) || one_of(line, acts_with, true) || !strncmp(line, "crash hang-", 11)) return CONSOLE_DANGEROUS;
     return one_of(line, reads_with, true) ? CONSOLE_FREE : CONSOLE_LOCAL;

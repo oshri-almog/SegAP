@@ -166,6 +166,7 @@ static segap_crash_t crash;
 static uint8_t dump[300000];
 static char console_line[700];
 static size_t console_size;
+static uint32_t console_ms;             // the time it gets; 0 = not asked
 bool segap_remote_allowed(void) { return remote_on; }
 segap_safe_t segap_safe_mode(void) { return safe_mode; }
 bool segap_crash(segap_crash_t *out) { *out = crash; return crash.task[0]; }
@@ -180,6 +181,7 @@ esp_err_t segap_console_run(const char *line, bool dangerous, uint32_t ms, char 
     *out = NULL;
     assert(ms >= 1000 && ms <= 30000);
     strcpy(console_line, line);
+    console_ms = ms;
     if (!strcmp(line, "restart") && !dangerous) return segap_fail(why, ESP_ERR_NOT_ALLOWED, "This command can interrupt the device: send it with \"dangerous\"");
     esp_err_t e = fail_next(why);
     if (e != ESP_OK) return e;
@@ -206,6 +208,8 @@ cJSON *segap_cfg_get(char rev[SEGAP_REV_SIZE]) {
     pthread_mutex_unlock(&cfg_lock);
     return c;
 }
+static bool cfg_later;                  // safe mode 2: changes count after it
+cJSON *segap_cfg_stored(char rev[SEGAP_REV_SIZE]) { return segap_cfg_get(rev); }
 void segap_cfg_rev(char rev[SEGAP_REV_SIZE]) {
     pthread_mutex_lock(&cfg_lock);
     strcpy(rev, cfg_rev);
@@ -224,7 +228,8 @@ static esp_err_t store_locked(cJSON *doc, segap_cfg_result_t *res) {
         cJSON_Delete(cfg);
         cfg = cJSON_Duplicate(doc, true);
         snprintf(cfg_rev, sizeof cfg_rev, "rev%d", ++cfg_writes);
-        trial = SEGAP_CFG_TRIAL_S;
+        trial = cfg_later ? 0 : SEGAP_CFG_TRIAL_S;
+        res->later = cfg_later;
     }
     strcpy(res->rev, cfg_rev);
     return e;
@@ -1878,6 +1883,18 @@ static void test_remote(void) {
     expect("diag.console", "{\"line\":\"restart\",\"dangerous\":true,\"timeoutMs\":30000}", "\"ok\":true");
     static const char *const no[] = { "{}", "{\"line\":5}", "{\"line\":\"\"}", "{\"line\":\"x\",\"timeoutMs\":999}", "{\"line\":\"x\",\"timeoutMs\":30001}" };
     for (size_t i = 0; i < sizeof no / sizeof *no; i++) expect("diag.console", no[i], "\"code\":\"invalid\"");
+    // a request that waited behind others: only what is left of the server's patience, and nothing at all in its last second
+    static const struct { int64_t waited; uint32_t ms; } late[] = { { 500, 10000 }, { 9000, 6000 }, { 14500, 0 } };
+    for (size_t i = 0; i < sizeof late / sizeof *late; i++) {
+        cJSON *m = cJSON_Parse("{\"t\":\"req\",\"id\":\"r-1\",\"op\":\"diag.console\",\"args\":{\"line\":\"restart\",\"dangerous\":true},\"timeoutMs\":15000}");
+        request_t *r = proto_request(m, 1000);
+        op_result_t w;
+        console_ms = 0;
+        ops_run(r, 1000 + late[i].waited, false, &w);
+        assert(console_ms == late[i].ms && has(w.text, late[i].ms ? "\"ok\":true" : "\"code\":\"timeout\""));
+        request_free(r);
+        free(w.text);
+    }
     console_size = 200000;                              // the end of it counts, from a whole line on
     op_result_t o;
     char *t = run_op("diag.console", "{\"line\":\"log 2000\"}", &o), *out = strstr(t, "\"output\":\"") + 10;
@@ -1941,6 +1958,15 @@ static void test_remote(void) {
     upd.trial = true;
     expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "\"code\":\"busy\"");
     upd.trial = false;
+    // an upgrade from a release is under way: what is noted down of it stays
+    segap_secret_set("agent.upgrade", "0.1.0-1 0.2.2-1");
+    for (int i = 0; i < 2; i++) {
+        upd.state = i ? SEGAP_UPDATE_READY : SEGAP_UPDATE_LOADING;
+        expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "\"code\":\"busy\",\"message\":\"An update is under way already\"");
+        assert(!strcmp(secret_of("agent.upgrade"), "0.1.0-1 0.2.2-1") && !inst.installs);
+    }
+    upd.state = SEGAP_UPDATE_NONE;
+    segap_secret_set("agent.upgrade", NULL);
     next_error = ESP_ERR_INVALID_ARG;
     strcpy(next_why, "This firmware is for another chip");
     expect("segapd.install", INSTALL("0.2.1-2", SIZE, ""), "This firmware is for another chip");
@@ -1953,6 +1979,9 @@ static void test_remote(void) {
     // after the restart: kept, then given back
     strcpy(ident.version, "0.2.1-2");
     upd = (segap_update_status_t){ .trial = true };
+    expect("segapd.upgrade.status", "{}", "0.2.1-2 runs on trial: it stays once it has proven itself");
+    upd.hold_s = 1800;
+    expect("segapd.upgrade.status", "{}", "0.2.1-2 runs on trial: it goes back 30 minutes after its start unless somebody keeps it");
     expect("segapd.confirm", "{}", "\"ok\":true,\"data\":{}");
     assert(kept == 1 && !upd.trial);
     next_error = ESP_ERR_NOT_FOUND;
@@ -1972,6 +2001,14 @@ static void test_remote(void) {
     free(t);
     safe_mode = SEGAP_SAFE_NO;
     memset(&crash, 0, sizeof crash);
+    // safe mode 2: a change is stored, and nobody waits for a network that doesn't follow it
+    default_config();
+    cfg_later = true;
+    waits = 0;
+    expect("config.put", "{\"config\":{\"ssid\":\"later\"},\"baseRev\":\"rev0\"}", "\"applied\":false");
+    assert(!waits && cfg_writes == 1 && !trial);
+    cfg_later = false;
+    default_config();
 }
 
 // The rig of the design: two networks on four radios, three boards, a module, a card
@@ -2159,9 +2196,13 @@ static void test_ops_03(void) {
 
     // somebody tries out settings on the page
     trial = 200;
+    trial_by = SEGAP_BY_PAGE_TRIAL;
     next_error = ESP_ERR_INVALID_STATE;
     expect("config.put", "{\"config\":{\"a\":1},\"baseRev\":\"rev0\"}", "\"code\":\"busy\",\"message\":\"New settings are being tried out on the device's own page: try again in 200 s\"");
     trial = 0;
+    trial_by = SEGAP_BY_SERVER;
+    next_error = ESP_ERR_INVALID_STATE;             // not a trial: nobody waits 0 s for it
+    expect("config.put", "{\"config\":{\"a\":1},\"baseRev\":\"rev0\"}", "\"code\":\"busy\",\"message\":\"The device's settings are being changed right now: try again in a moment\"");
 
     // the card
     char path[60], args[200];

@@ -76,6 +76,7 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *in, size_t n
 // ---------------------------------------------------------------- helpers
 static void boot(void) {                // the memory is new, flash and NVS are what they were
     cfg_rules_wipe(store.doc); cfg_rules_wipe(store.pw); cfg_rules_wipe(store.back); cfg_rules_wipe(store.back_pw); cJSON_Delete(store.later);
+    cfg_rules_wipe(store.next.doc); cfg_rules_wipe(store.next.pw); cJSON_Delete(store.next.later);
     memset(&store, 0, sizeof store);
     lock = editing = plan_lock = NULL;
     resumed = running = due = dirty = false;

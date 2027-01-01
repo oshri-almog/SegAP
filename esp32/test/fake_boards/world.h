@@ -302,7 +302,8 @@ void usb_dev_console(uint32_t id, bool open) {
     r->console = open;
     board_console(id, open);
 }
-static void say(rc_t *r, char *t) { assert(!r->say_at); r->say = t; r->say_at = (now_ms + 60) | 1; }
+static uint32_t think = 60;         // ms until a console answers
+static void say(rc_t *r, char *t) { assert(!r->say_at); r->say = t; r->say_at = (now_ms + think) | 1; }
 static char *print(cJSON *j) { char *t = cJSON_PrintUnformatted(j); cJSON_Delete(j); return t; }
 static char *line_of(char *json) { char *t = malloc(strlen(json) + 60); sprintf(t, "[12] usb: something\r\n%s\r\n", json); free(json); return t; }
 esp_err_t usb_dev_say(uint32_t id, char *t, size_t n) {
@@ -316,6 +317,8 @@ esp_err_t usb_dev_say(uint32_t id, char *t, size_t n) {
     else if (!strcmp(line, "config")) say(r, line_of(print(masked(r->runs))));
     else if (!strcmp(line, "config export")) { r->exports++; say(r, line_of(cJSON_PrintUnformatted(r->runs))); }
     else if (!strcmp(line, "reboot")) restart(r, 100);
+    else if (!strncmp(line, "ping ", 5)) say(r, strdup("[13] usb: something\r\nOK {\"sent\":4,\"received\":4}\r\n"));
+    else if (!strcmp(line, "log")) say(r, strdup("[1] one\r\n[2] two\r\n"));
     else {
         assert(!strncmp(line, "config set ", 11));
         int code = 0;
