@@ -21,5 +21,5 @@
     "paths": { "@web/*": ["../web/src/*"] },
     "types": ["vite/client"]
   },
-  "include": ["src", "mock", "vite.config.ts"]
+  "include": ["src", "mock", "bundle", "vite.config.ts"]
 }

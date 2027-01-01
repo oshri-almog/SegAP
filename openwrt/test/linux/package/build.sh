@@ -29,6 +29,7 @@ if ! grep -q '^//go:embed all:dist' $W/*.go; then
 fi
 mkdir -p $W/dist /tmp/another-place/openwrt/segapd/$W/dist
 mv $W/dist /tmp/pages
+mv $W/page-licences.json /tmp/licences.json 2>/dev/null || : # of the real pages
 if sh build-pi.sh deb > /tmp/out 2>&1; then bad "a release without pages"; else ok "no release without pages: $(tail -n 1 /tmp/out)"; fi
 mv /tmp/pages $W/dist
 for d in /tmp/one /tmp/another-place; do
@@ -36,7 +37,17 @@ for d in /tmp/one /tmp/another-place; do
 	echo "note made-up web pages"
 	echo '<!doctype html>' > $d/openwrt/segapd/$W/dist/index.html
 	gzip -nk $d/openwrt/segapd/$W/dist/index.html
+	rm -f /tmp/licences.json $d/openwrt/segapd/$W/page-licences.json
 done
+if sh build-pi.sh deb > /tmp/out 2>&1; then bad "a release without the licences of its pages"; else ok "no release without the licences of its pages: $(tail -n 1 /tmp/out)"; fi
+if [ ! -s /tmp/licences.json ]; then
+	printf '{\n "index": "%s",\n "packages": [{"name": "made-up", "version": "1.0.0", "licence": "MIT", "text": "Copyright Nobody"}]\n}\n' \
+		"$(sha256sum $W/dist/index.html | cut -d' ' -f1)" > /tmp/licences.json
+fi
+for d in /tmp/one /tmp/another-place; do cat /tmp/licences.json > $d/openwrt/segapd/$W/page-licences.json; done
+sed 's/MIT/SSPL-1.0/' /tmp/licences.json > $W/page-licences.json
+if sh build-pi.sh deb > /tmp/out 2>&1; then bad "a release with a package of an unknown licence"; else ok "no release with a package of an unknown licence: $(tail -n 1 /tmp/out)"; fi
+cat /tmp/licences.json > $W/page-licences.json
 mv $W/zz_test_pages.go /tmp/ 2>/dev/null && {
 	if sh build-pi.sh deb > /tmp/out 2>&1; then bad "a release whose program doesn't embed the pages"; else ok "no release if the program doesn't embed them: $(tail -n 1 /tmp/out)"; fi
 	mv /tmp/zz_test_pages.go $W/
