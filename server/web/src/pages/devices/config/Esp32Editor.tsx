@@ -299,7 +299,7 @@ function UsbEthernet(p: Part) {
       <PortState esp={esp} port="usbeth" />
       <RoleFields<"off"> p={p} port="usbeth" label="USB Ethernet is" value={roleOf(config, "usbeth")} choices={ROLES as never}
         pick={(v, net) => onChange(setPort(config, "usbeth", v, net))} wan={<AddressFields p={p} path="usbeth.address" value={e.usbeth.address} port="USB Ethernet" />} />
-      <TextInput label="Only the adapter with this MAC address" placeholder="the first one found" value={e.usbeth.mac} maxLength={17} readOnly={readOnly} maw={280} ff="monospace"
+      <TextInput label="Only the adapter with this MAC address" placeholder="the first one found" value={e.usbeth.mac} maxLength={17} readOnly={readOnly} maw={420} styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
         onChange={(x) => set("usbeth.mac", x.currentTarget.value.trim() || undefined)} />
     </Section>
   );

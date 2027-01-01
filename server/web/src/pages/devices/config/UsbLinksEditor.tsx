@@ -176,7 +176,7 @@ function LinkForm({
         value={l.serial}
         onChange={(e) => set({ serial: e.currentTarget.value })}
         readOnly={readOnly || !isNew}
-        ff="monospace"
+        styles={{ input: { fontFamily: "var(--mantine-font-family-monospace)" } }}
       />
       <SwitchRow label="Switched on" description="Off: SegAP leaves this RC32 alone." checked={l.enabled} onChange={(v) => set({ enabled: v })} disabled={readOnly} />
 
@@ -353,7 +353,7 @@ function LinkForm({
         </>
       )}
       </Rest>
-      <Hint>The RC32 login SegAP uses is kept on the {noun}, apart from these settings; set it on the unit's page (admins).</Hint>
+      <Hint>The RC32 login SegAP uses is kept on {v3 ? "SegAP" : `the ${noun}`}, apart from these settings; set it on the unit's page (admins).</Hint>
 
       {!readOnly && (
         <Group justify="flex-end" mt="md">

@@ -83,7 +83,7 @@ function HotspotCard({ device, tel }: { device: DeviceSummary; tel: DeviceTeleme
   );
 }
 
-function NetworksCard({ device, config, clients }: { device: DeviceSummary; config: PhoneConfig | null; clients: HotspotClient[] }) {
+function NetworksCard({ device, config, tel }: { device: DeviceSummary; config: PhoneConfig | null; tel: DeviceTelemetry }) {
   const qc = useQueryClient();
   const router = isRouter(device);
   const { isOperator } = useRole();
@@ -98,7 +98,10 @@ function NetworksCard({ device, config, clients }: { device: DeviceSummary; conf
   });
   if (!config) return <SectionCard title="Networks"><Text size="sm" c="dimmed">Loading the configuration…</Text></SectionCard>;
   const counts = new Map<string, number>();
-  for (const c of clients) if (c.groupId) counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
+  // an ESP32 device counts per radio and port, its HaLow boards' too
+  const segments = tel.router?.segments ?? [];
+  if (segments.length > 0) for (const s of segments) counts.set(s.group, (counts.get(s.group) ?? 0) + (s.clients ?? 0));
+  else for (const c of tel.clients) if (c.groupId) counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
   return (
     <SectionCard title="Networks" p="xs">
       <DataTable
@@ -389,7 +392,7 @@ export function DeviceOverview({ detail }: { detail: DeviceDetail }) {
           <HotspotCard device={device} tel={tel} />
         </Grid.Col>
         <Grid.Col span={12}>
-          <NetworksCard device={device} config={config} clients={tel.clients} />
+          <NetworksCard device={device} config={config} tel={tel} />
         </Grid.Col>
       </Grid>
       {device.board?.carriers ? <Esp32Overview device={device} tel={tel} config={config} /> : router && <RadiosAndUplinks tel={tel} />}
