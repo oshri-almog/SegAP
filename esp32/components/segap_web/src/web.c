@@ -33,11 +33,33 @@ web_client_t web_client(httpd_req_t *r) {
     socklen_t pl = sizeof peer, ol = sizeof own;
     int fd = httpd_req_to_sockfd(r);
     if (getpeername(fd, (struct sockaddr *)&peer, &pl) || getsockname(fd, (struct sockaddr *)&own, &ol)) return (web_client_t){ 0 };
-    web_client_t c = { .ip = ip4_of(&peer) };
+    web_client_t c = { .ip = ip4_of(&peer), .own = ip4_of(&own) };
     segap_hotspot_t h = { 0 };
     segap_net_hotspot(&h);
-    c.hotspot = h.state == SEGAP_AP_RUNNING && web_on_hotspot(c.ip, ip4_of(&own), h.ip.addr, h.mask.addr);
+    c.hotspot = h.state == SEGAP_AP_RUNNING && web_on_hotspot(c.ip, c.own, h.ip.addr, h.mask.addr);
     return c;
+}
+
+bool web_client_inside(httpd_req_t *r) {
+    web_client_t c = web_client(r);
+    segap_ts_status_t ts = { 0 };
+    segap_ts_status(&ts);
+    bool inside = web_on_tailnet(c.ip, c.own, ts.ip.addr);
+    segap_segment_t *s = heap_caps_calloc(SEGAP_SEGS, sizeof *s, MALLOC_CAP_SPIRAM);
+    size_t n = s ? segap_net_segments(s, SEGAP_SEGS) : 0;
+    // One that is down may have stepped aside for an uplink with the same addresses
+    for (size_t i = 0; i < n; i++) inside |= s[i].up && web_in_subnet(c.ip, s[i].ip.addr, s[i].mask.addr);
+    free(s);
+    return inside;
+}
+
+bool web_query(httpd_req_t *r, const char *key, char *buf, size_t size) {
+    char query[256];
+    buf[0] = 0;
+    esp_err_t e = httpd_req_get_url_query_str(r, query, sizeof query);
+    if (e == ESP_OK) e = httpd_query_key_value(query, key, buf, size);
+    if (e == ESP_ERR_NOT_FOUND) return true;
+    return e == ESP_OK && web_url_decode(buf);
 }
 
 bool web_header(httpd_req_t *r, const char *name, char *buf, size_t size) {
@@ -111,11 +133,11 @@ static esp_err_t redirect_to_setup(httpd_req_t *r) {
     web_head(r, 302);
     httpd_resp_set_hdr(r, "Location", url);
     httpd_resp_set_type(r, "text/plain; charset=utf-8");
-    return httpd_resp_sendstr(r, "Set up this board");      // iOS wants a body
+    return httpd_resp_sendstr(r, "Set up this device");      // iOS wants a body
 }
 
 static esp_err_t page(httpd_req_t *r) {
-    if (!web_host_check(r)) return lead_to_setup(r) ? redirect_to_setup(r) : plain(r, 403, "Open this board by its address or its own name.");
+    if (!web_host_check(r)) return lead_to_setup(r) ? redirect_to_setup(r) : plain(r, 403, "Open this device by its address or its own name.");
     web_head(r, 200);
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
@@ -158,8 +180,8 @@ static bool from_our_page(httpd_req_t *r) {
 static esp_err_t registered_page(httpd_req_t *r, int i) {
     if (r->method != HTTP_GET && r->method != HTTP_HEAD && !from_our_page(r)) return plain(r, 403, "Refused: this request came from another site.");
     if (pages[i].login) {
-        if (!web_host_check(r)) return plain(r, 403, "Open this board by its address or its own name.");
-        if (!web_logged_in(r)) return plain(r, 401, "Log in on the board's setup page first.");
+        if (!web_host_check(r)) return plain(r, 403, "Open this device by its address or its own name.");
+        if (!web_logged_in(r)) return plain(r, 401, "Log in on the setup page first.");
     }
     r->user_ctx = pages[i].uri.user_ctx;
     return pages[i].uri.handler(r);

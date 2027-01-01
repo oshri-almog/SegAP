@@ -16,7 +16,7 @@ static void add_memory(cJSON *o, const char *name, uint32_t caps) {
 
 // Only tasks that live until the restart: the handle of one that ends meanwhile would be left pointing at nothing.
 static const char *const tasks[] = { "segap", "sg_flash", "sg_event", "sg_project", "sg_net", "sg_check", "sg_usb", "sg_usbhost", "sg_board",
-    "sg_console", "sg_ts", "sg_agent", "sg_ops", "sg_relay", "sg_relay2", "sg_upload", "sg_arms", "sg_web", "httpd", "tiT", "sys_evt", "esp_timer" };
+    "sg_console", "sg_ts", "sg_agent", "sg_ops", "sg_relay", "sg_relay2", "sg_upload", "sg_arms", "sg_port", "sg_web", "httpd", "tiT", "sys_evt", "esp_timer" };
 
 static void add_stacks(cJSON *o) {
     cJSON *list = cJSON_AddArrayToObject(o, "stacks");

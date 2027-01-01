@@ -6,17 +6,23 @@
 
 // ---- requests
 size_t web_path_len(const char *uri);           // up to the query
-// Safe to give to cJSON: it calls itself for every nested level, and a \u0000 would silently cut a text (a password).
+// Safe to give to cJSON: it calls itself for every nested level, and a \u0000 would silently cut a text (a password). Also safe to put into
+// another document as it is: one value that closes only at its end.
 bool web_json_ok(const char *text, size_t len, int max_depth);
 // The Host header names this board: an IP address (a foreign name pointed at us can't show one), or one of names, which also
 // count with an ending that home routers add. Else the page of another site could talk to the board through the browser.
 bool web_host_ok(const char *host, const char *const *names, size_t n);
 bool web_origin_ok(const char *origin, const char *host);   // the Origin header is the page served under this Host
 bool web_cookie(const char *header, const char *name, char *out, size_t size);  // value of a cookie; false: none, or too long
+bool web_url_decode(char *text);                 // %41 and + in place; false: broken, or a 0 in it
 bool web_hex(const char *text, size_t digits);  // exactly that many hex digits
 // The client is on the hotspot. Addresses in network byte order. A device elsewhere can't fake it: the answers to such an
 // address go to the hotspot, so no connection comes about.
 bool web_on_hotspot(uint32_t peer, uint32_t local, uint32_t ap_ip, uint32_t ap_mask);
+// The same for any network of ours, whichever of our addresses it asks; and for the tailnet, where both ends must be Tailscale's: on an
+// uplink's network somebody can send to our Tailscale address too.
+bool web_in_subnet(uint32_t peer, uint32_t ip, uint32_t mask);
+bool web_on_tailnet(uint32_t peer, uint32_t local, uint32_t own);
 
 // ---- the page's password
 #define WEB_PASS_MIN 8
@@ -36,6 +42,15 @@ bool web_equal(const void *a, const void *b, size_t n); // in constant time
 // A new admin password for a HaLow board: it has to survive its console and HTTP Basic. For the user, NULL = good
 const char *web_board_pass_problem(const char *password);
 bool web_target_ok(const char *text);           // looks like an address or a host name, for a ping
+bool web_uplink_ok(const char *name);           // "wifi", "eth", "usbeth", "usbport", "usb", "usb:<link id>"
+
+// ---- files of the SD card
+bool web_file_ok(const char *path);             // "track/2027-01-01.csv": one folder, one file, no part begins with a dot
+bool web_folder_ok(const char *name);           // "track", or "" = the folders themselves
+// One line of a track (time, lat, lon, alt, speed, course, accuracy, satellites; time: ISO 8601, or seconds or ms since 1970) as a point of
+// a GPX file. False: no point (a heading, a broken line).
+#define WEB_GPX_POINT 200
+bool web_gpx_point(const char *line, char out[WEB_GPX_POINT]);
 
 // ---- sessions
 #define WEB_SESSIONS 8
