@@ -1,0 +1,8 @@
+  1 lo              loopback carrier    unmanaged
+  2 end0            ether    no-carrier configuring
+  3 enx00005e005303 ether    routable   configured
+  4 enx00005e005301 ether    routable   configured
+  5 wlan0           wlan     off        unmanaged
+  6 wlx00005e005304 wlan     off        unmanaged
+  8 tailscale0      none     routable   unmanaged
+ 31 usbotg0         gadget   routable   unmanaged

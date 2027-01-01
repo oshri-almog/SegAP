@@ -102,6 +102,8 @@ interface RigOptions {
   fetchImpl?: typeof fetch;
   /** tshelper's answer limits (default HELPER_ANSWER_MS). */
   answerMs?: HelperLimits;
+  /** As with the package: no containerboot logs in by itself. */
+  plainTailscaled?: boolean;
 }
 
 function ifacesOf(ips: string[]): NodeJS.Dict<os.NetworkInterfaceInfo[]> {
@@ -149,6 +151,7 @@ async function rig(o: RigOptions = {}): Promise<Rig> {
     log: { info: capture("info"), warn: capture("warn"), error: capture("error"), debug: capture("debug") },
     helper: o.helper === false ? null : new TsHelper({ socketPath: path, timeoutMs: 3000 }),
     api: new TailscaleApi({ baseUrl: fake.url, fetchImpl: o.fetchImpl }), now: () => clock.t, ifaces: () => ifacesOf(o.ifaces ?? []), lockWaitMs: 300,
+    plainTailscaled: o.plainTailscaled,
   });
   const svc = newService();
   t.ctx.tailscale = svc;
@@ -1086,8 +1089,8 @@ describe("logging in, out and back on", () => {
 
 describe("monitor", () => {
   /** NeedsLogin with a node key whose key expired (in the API too), and an OAuth client. */
-  async function expiredKey(o: { tagged: boolean }) {
-    const r = await rig({ ts: { state: "NeedsLogin", haveNodeKey: true, authUrl: LINK } });
+  async function expiredKey(o: { tagged: boolean; plainTailscaled?: boolean }) {
+    const r = await rig({ ts: { state: "NeedsLogin", haveNodeKey: true, authUrl: o.plainTailscaled ? "" : LINK }, plainTailscaled: o.plainTailscaled });
     await saveOauth(r);
     await setRow({
       own_node_id: SELF_ID, own_name: "segap-mgmt", own_tags: o.tagged ? [TAG] : [], own_key_expiry: new Date(r.clock.t - DAY),
@@ -1119,6 +1122,18 @@ describe("monitor", () => {
     expect(audit.user_id).toBeNull();
     expect(audit.details).toMatchObject({ method: "oauth", cause: "key-expired", result: "logged in", failures: 0 });
     expect((await row()).relogin_last_result).toBe("logged in");
+  });
+
+  it("key expiry with a plain tailscaled (the package): no login link ever waits, and it logs in all the same", async () => {
+    const r = await expiredKey({ tagged: true, plainTailscaled: true });
+    await r.svc.tick();
+    expect(keyStarts(r)).toEqual([]);
+    expect((await status(r)).relogin).toMatchObject({ cause: "key-expired", method: "oauth", nextAttemptAt: expect.any(String) });
+    r.advance(16_000);
+    await r.svc.tick();
+    expect(keyStarts(r)).toHaveLength(1);
+    secrets.push(keyStarts(r)[0]!["AuthKey"] as string);
+    expect(r.ts.state).toBe("Running");
   });
 
   it("key expiry, server untagged: no OAuth login (the tag rule), but a stored untagged key is used", async () => {

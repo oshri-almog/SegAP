@@ -35,6 +35,7 @@ import type {
   TsStatus,
   User,
 } from "@segap/shared";
+import { installTexts, type InstallKind, type InstallTexts } from "@segap/shared";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ApiError, api, seg } from "./client";
 
@@ -195,14 +196,27 @@ export function useMe() {
   return useQuery({ queryKey: qk.me, queryFn: fetchMe, staleTime: 60_000, retry: 1 });
 }
 
-/** `console: "local"`: this page is served by the local console on the Docker host (Admin → Tailscale only). */
+/** `console: "local"`: this page is served by the local console on the server's own computer (Admin → Tailscale only). */
+export interface SetupStatus {
+  needsSetup: boolean;
+  console?: "local";
+  /** The Debian package; missing: Docker. */
+  install?: InstallKind;
+}
+
 export function useSetupStatus() {
   return useQuery({
     queryKey: qk.setup,
-    queryFn: () => api.get<{ needsSetup: boolean; console?: "local" }>("/setup/status", undefined, { noAuthRedirect: true }),
+    queryFn: () => api.get<SetupStatus>("/setup/status", undefined, { noAuthRedirect: true }),
     staleTime: 30_000,
     retry: 1,
   });
+}
+
+/** The commands and places this page names, as the server was installed (shared/src/install.ts). */
+export function useInstall(): InstallTexts & { kind: InstallKind } {
+  const kind = useSetupStatus().data?.install === "deb" ? "deb" : "docker";
+  return { ...installTexts(kind), kind };
 }
 
 /* ---------------------------------------------------------------- overview, devices */

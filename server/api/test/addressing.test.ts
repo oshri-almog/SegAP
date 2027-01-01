@@ -91,8 +91,8 @@ describe("the address plan", () => {
     await old.connect();
     await waitFor(() => (gateways(old)[0]?.startsWith("10.192.") ? true : null), "the old phone renumbered");
     expect(cfgOf(old)["addressing"]).toBeUndefined();
-    const v = await t.api("GET", "/api/v1/addressing", undefined, "view");
-    expect(v.json.issues).toBe(0);
+    // the phone has it a moment before the server has stored it
+    await waitFor(async () => (await t.api("GET", "/api/v1/addressing", undefined, "view")).json.issues === 0, "no issues left");
     // connecting again changes nothing
     const before = (await t.api("GET", `/api/v1/devices/${ids.old}/config/history`, undefined, "view")).json.revisions.length;
     const again = await t.api("POST", "/api/v1/addressing/renumber", { deviceId: ids.old });

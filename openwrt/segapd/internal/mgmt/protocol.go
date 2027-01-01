@@ -219,6 +219,10 @@ func EnrollError(code int, body []byte) string {
 
 // Hello is the first message of a connection.
 func Hello(time int64, d Device, version, configRev string) []byte {
+	return hello(time, d, version, configRev, Caps)
+}
+
+func hello(time int64, d Device, version, configRev string, caps []string) []byte {
 	var rev any
 	if configRev != "" {
 		rev = configRev
@@ -227,7 +231,7 @@ func Hello(time int64, d Device, version, configRev string) []byte {
 		"t": "hello", "proto": Proto, "time": time,
 		"app":    map[string]any{"version": clip(version, 20), "code": 0},
 		"device": deviceJSON(d, version, false),
-		"caps":   Caps, "configRev": rev,
+		"caps":   caps, "configRev": rev,
 	})
 }
 

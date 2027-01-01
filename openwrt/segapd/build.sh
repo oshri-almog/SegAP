@@ -27,6 +27,16 @@ fi
 
 VERSION=${VERSION:-dev}
 go version
+
+# The router's program must not contain the Raspberry Pi's parts: net/http and the web GUI alone would not fit on the
+# flash of the small routers.
+deps=$(go list -deps ./cmd/segapd)
+if bad=$(echo "$deps" | grep -E '^net/http$|/internal/(linux|web)(/|$)'); then
+	echo "cmd/segapd must not import (go list -deps ./cmd/segapd):" >&2
+	echo "$bad" >&2
+	exit 1
+fi
+
 if [ "$SKIP_TESTS" != 1 ]; then
 	go vet ./...
 	go test ./...

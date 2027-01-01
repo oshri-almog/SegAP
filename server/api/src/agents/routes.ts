@@ -22,6 +22,7 @@ import { atHello as schedulesAtHello } from "../services/schedules.js";
 import { getSettings } from "../services/settings.js";
 import { onBoardEvent } from "../services/usbprep.js";
 import { onConfirmDelivered } from "../services/arm.js";
+import { linuxAtHello, linuxUsersChanged } from "../services/linuxusers.js";
 import { tsNodes } from "../tsnodes.js";
 import { enrollDevice } from "./enroll.js";
 import { AgentConnection } from "./hub.js";
@@ -212,6 +213,9 @@ class AgentSession {
         } else if (m.kind === "node.confirm.delivered") {
           // the agent delivered confirms the server signed in advance while it had lost the server (services/arm.ts)
           background(ctx.log, "could not handle delivered confirms", onConfirmDelivered(ctx, this.deviceId, m.data), { deviceId: this.deviceId });
+        } else if (m.kind === "linux.users.changed") {
+          // a password of SegAP's accounts changed on a Linux board, or whether it takes them from this server
+          background(ctx.log, "could not handle a board's accounts", linuxUsersChanged(ctx, this.conn, m.data), { deviceId: this.deviceId });
         }
         void ctx.live.pushDevice(this.deviceId);
         return;
@@ -271,6 +275,8 @@ class AgentSession {
     background(ctx.log, "tailnet lookup failed", ctx.tailscale?.notePhone(this.deviceId, this.ip) ?? Promise.resolve(), { deviceId: this.deviceId });
     // P5b: a router that enrolled without Tailscale is on the tailnet now: its enrollment key has done its job
     background(ctx.log, "revoking the enrollment key failed", revokeEnrollKeyAtHello(ctx, this.deviceId, this.ip), { deviceId: this.deviceId });
+    // a Linux board: the state of SegAP's accounts, and the passwords waiting for it
+    background(ctx.log, "a board's accounts failed", linuxAtHello(ctx, this.conn, m.linuxUsers), { deviceId: this.deviceId });
     // fetch the config when the server's copy is not the phone's
     const latest = await one<{ rev: string }>(ctx.db, "SELECT rev FROM device_configs WHERE device_id = $1 ORDER BY id DESC LIMIT 1", [this.deviceId]);
     const deviceId = this.deviceId;

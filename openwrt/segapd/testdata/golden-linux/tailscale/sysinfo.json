@@ -1,0 +1,53 @@
+{
+  "radios": [],
+  "interfaces": [
+    {
+      "name": "wlan0",
+      "up": true,
+      "device": "wlan0",
+      "gateway": "192.168.1.1",
+      "default": true,
+      "addrs": ["192.168.1.50/24"],
+      "metric": 600
+    },
+    {
+      "name": "eth0",
+      "up": true,
+      "device": "eth0",
+      "gateway": "10.20.0.1",
+      "default": true,
+      "addrs": ["10.20.0.50/24"],
+      "metric": 100
+    }
+  ],
+  "zones": [],
+  "dnsmasq": {
+    "confDir": "",
+    "leaseFile": "/run/segap/dhcp.leases"
+  },
+  "lanDevice": "",
+  "ts": {
+    "mainUp": true,
+    "daemon": "/usr/sbin/tailscaled",
+    "noLogs": true,
+    "nftOnly": true,
+    "storage": "/var/lib",
+    "runDir": "/run/segap/ts",
+    "flashDir": "/var/lib/segap/ts",
+    "nodes": [
+      {
+        "id": "g1",
+        "slot": 1,
+        "exitActive": true
+      },
+      {
+        "id": "g3",
+        "slot": 3
+      },
+      {
+        "id": "gone",
+        "slot": 7
+      }
+    ]
+  }
+}

@@ -156,6 +156,17 @@ end
 
 local function oneLine(s) return (s:gsub("[\n\r]", " ")) end
 
+-- A network's name for a comment in dnsmasq's file. A name has no limit, and dnsmasq takes the rest of a line longer than
+-- 1024 bytes for the next one, so a long name could add options. Not cut in the middle of a letter.
+local maxComment = 512
+local function shortName(s)
+	s = oneLine(s)
+	if #s <= maxComment then return s end
+	local n = maxComment
+	while n > 0 and s:byte(n + 1) >= 0x80 and s:byte(n + 1) < 0xC0 do n = n - 1 end
+	return s:sub(1, n)
+end
+
 local R = {}
 R.__index = R
 
@@ -417,7 +428,7 @@ function R:dnsmasq()
 	local listOnly = self.si.dnsmasq and self.si.dnsmasq.interfaces and #self.si.dnsmasq.interfaces > 0
 	for _, a in ipairs(self.act) do
 		local g, tag = a.g, "sg-" .. a.g.id
-		b[#b + 1] = "\n# " .. oneLine(g.name) .. " (" .. g:cidr() .. ")\n"
+		b[#b + 1] = "\n# " .. shortName(g.name) .. " (" .. g:cidr() .. ")\n"
 		if listOnly then b[#b + 1] = "interface=" .. M.bridgeName(g.id) .. "\n" end
 		b[#b + 1] = ("dhcp-range=set:%s,%s,%s,%s,%dh\n"):format(tag, canonIP(g.dhcpStart), canonIP(g.dhcpEnd), g:netmask(), g.leaseHours)
 		b[#b + 1] = ("dhcp-option=tag:%s,3,%s\n"):format(tag, canonIP(g.gateway))

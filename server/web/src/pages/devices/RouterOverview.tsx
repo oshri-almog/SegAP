@@ -90,7 +90,7 @@ export function RadiosAndUplinks({ tel }: { tel: DeviceTelemetry }) {
     <Grid gap="md">
       {warnings.length > 0 && (
         <Grid.Col span={12}>
-          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="The router warns">
+          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />} title="SegAP warns">
             <Stack gap={4}>
               {warnings.map((w) => (
                 <Text key={w} size="sm">{w}</Text>

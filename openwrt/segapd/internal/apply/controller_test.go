@@ -208,6 +208,29 @@ func TestFailedApplyRestoresThePreviousConfig(t *testing.T) {
 	}
 }
 
+// The change that is undone doesn't stay on the air when the config before it can't be started: nobody would look after it.
+func TestAnUndoneChangeStopsWhenThePreviousConfigIsBroken(t *testing.T) {
+	for name, prev := range map[string]string{
+		"has problems": strings.Replace(two(""), `"password-g2"`, `"short"`, 1),
+		"no config":    "{",
+	} {
+		f, c, clk := newController(t)
+		c.Init()
+		applyCfg(t, c, two(""), 0)
+		applyCfg(t, c, strings.Replace(two(""), `"ssid":"SegAP"`, `"ssid":"Trial"`, 1), 30)
+		f.Files[c.Paths.PrevConfigFile] = []byte(prev)
+		clk.uptime += 31
+		c.Tick()
+		if c.Running() || ownCount(f, "wireless") != 0 || ownCount(f, "firewall") != 0 {
+			t.Errorf("%s: left on the air: running %v\n%s", name, c.Running(), f.UCI.Show("wireless"))
+		}
+		f.Files["/etc/segap/config.json"] = []byte(two(""))
+		if err := c.Start(); err != nil || !c.Running() || ssidNow(f) != "SegAP" {
+			t.Errorf("%s: a later start: %v", name, err)
+		}
+	}
+}
+
 func TestRebootBeforeConfirmRollsBack(t *testing.T) {
 	si := mt1300(t)
 	f := system.NewFake()

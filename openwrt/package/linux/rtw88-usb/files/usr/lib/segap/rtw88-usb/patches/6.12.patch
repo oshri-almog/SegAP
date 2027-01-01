@@ -1,0 +1,212 @@
+resubmit-rx.patch, reject-oversized-rx.patch (kernel commit 2ca95fcd555e, Maoyi Xie) and the checks of kernel commits
+bf14367719fa and aa7d92e83811, for the driver as it is in 6.12.118 to 6.12.124.
+
+--- a/drivers/net/wireless/realtek/rtw88/usb.h
++++ b/drivers/net/wireless/realtek/rtw88/usb.h
+@@ -38,6 +38,7 @@
+ #define RTW_USB_RXAGG_TIMEOUT		10
+ 
+ #define RTW_USB_RXCB_NUM		4
++#define RTW_USB_RX_RETRY_MS		10
+ 
+ #define RTW_USB_EP_MAX			4
+ 
+@@ -87,6 +88,8 @@
+ 	struct rx_usb_ctrl_block rx_cb[RTW_USB_RXCB_NUM];
+ 	struct sk_buff_head rx_queue;
+ 	struct work_struct rx_work;
++	struct delayed_work rx_urb_work;
++	unsigned long rx_retry;		/* bitmap of rx_cb[] to submit again */
+ };
+ 
+ static inline struct rtw_usb_tx_data *rtw_usb_get_tx_data(struct sk_buff *skb)
+--- a/drivers/net/wireless/realtek/rtw88/usb.c
++++ b/drivers/net/wireless/realtek/rtw88/usb.c
+@@ -9,6 +9,7 @@
+ #include <linux/usb.h>
+ #include "main.h"
+ #include "debug.h"
++#include "mac.h"
+ #include "reg.h"
+ #include "tx.h"
+ #include "rx.h"
+@@ -661,6 +662,31 @@
+ 	queue_work(rtwusb->txwq, &rtwusb->tx_work);
+ }
+ 
++/* This kernel's chip->ops->query_rx_desc() takes whatever it finds for a
++ * descriptor. After a bus error in the middle of an aggregate that can be
++ * anything. These are the checks that kernel commits bf14367719fa and
++ * aa7d92e83811 put into rtw_rx_query_rx_desc() of newer kernels.
++ */
++static bool rtw_usb_rx_desc_valid(const u8 *rx_desc)
++{
++	u32 pkt_len = GET_RX_DESC_PKT_LEN(rx_desc);
++	u32 drv_info_sz = GET_RX_DESC_DRV_INFO_SIZE(rx_desc);
++
++	if (GET_RX_DESC_RX_RATE(rx_desc) >= DESC_RATE_MAX)
++		return false;
++
++	if (drv_info_sz && drv_info_sz != PHY_STATUS_SIZE)
++		return false;
++
++	if (GET_RX_DESC_PHYST(rx_desc) && !drv_info_sz)
++		return false;
++
++	if (pkt_len > IEEE80211_MAX_MPDU_LEN_VHT_11454)
++		return false;
++
++	return GET_RX_DESC_C2H(rx_desc) || pkt_len > FCS_LEN;
++}
++
+ static void rtw_usb_rx_handler(struct work_struct *work)
+ {
+ 	struct rtw_usb *rtwusb = container_of(work, struct rtw_usb, rx_work);
+@@ -690,11 +716,24 @@
+ 
+ 		do {
+ 			rx_desc = skb->data;
++			if (!rtw_usb_rx_desc_valid(rx_desc)) {
++				dev_kfree_skb_any(skb);
++				break;
++			}
++
+ 			chip->ops->query_rx_desc(rtwdev, rx_desc, &pkt_stat,
+ 						 &rx_status);
+ 			pkt_offset = pkt_desc_sz + pkt_stat.drv_info_sz +
+ 				     pkt_stat.shift;
+ 
++			if (pkt_stat.pkt_len + pkt_offset > skb->len) {
++				rtw_dbg(rtwdev, RTW_DBG_USB,
++					"oversized RX packet: %u, %u bytes left\n",
++					pkt_stat.pkt_len + pkt_offset, skb->len);
++				dev_kfree_skb_any(skb);
++				break;
++			}
++
+ 			next_pkt = round_up(pkt_stat.pkt_len + pkt_offset, 8);
+ 
+ 			if (urb_len >= next_pkt + pkt_desc_sz)
+@@ -727,6 +766,17 @@
+ 
+ static void rtw_usb_read_port_complete(struct urb *urb);
+ 
++/* The delay bounds the retries while a device that was just unplugged keeps
++ * failing until the hub reports the disconnect.
++ */
++static void rtw_usb_rx_resubmit_later(struct rtw_usb *rtwusb,
++				      struct rx_usb_ctrl_block *rxcb)
++{
++	set_bit(rxcb - rtwusb->rx_cb, &rtwusb->rx_retry);
++	queue_delayed_work(rtwusb->rxwq, &rtwusb->rx_urb_work,
++			   msecs_to_jiffies(RTW_USB_RX_RETRY_MS));
++}
++
+ static void rtw_usb_rx_resubmit(struct rtw_usb *rtwusb, struct rx_usb_ctrl_block *rxcb)
+ {
+ 	struct rtw_dev *rtwdev = rtwusb->rtwdev;
+@@ -734,7 +784,7 @@
+ 
+ 	rxcb->rx_skb = alloc_skb(RTW_USB_MAX_RECVBUF_SZ, GFP_ATOMIC);
+ 	if (!rxcb->rx_skb)
+-		return;
++		goto try_later;
+ 
+ 	usb_fill_bulk_urb(rxcb->rx_urb, rtwusb->udev,
+ 			  usb_rcvbulkpipe(rtwusb->udev, rtwusb->pipe_in),
+@@ -744,9 +794,30 @@
+ 	error = usb_submit_urb(rxcb->rx_urb, GFP_ATOMIC);
+ 	if (error) {
+ 		kfree_skb(rxcb->rx_skb);
+-		if (error != -ENODEV)
++		/* -EPERM: the URB was poisoned by rtw_usb_cancel_rx_bufs() */
++		if (error != -ENODEV && error != -EPERM)
+ 			rtw_err(rtwdev, "Err sending rx data urb %d\n",
+ 				error);
++
++		if (error == -ENOMEM)
++			goto try_later;
++	}
++
++	return;
++
++try_later:
++	rtw_usb_rx_resubmit_later(rtwusb, rxcb);
++}
++
++static void rtw_usb_rx_resubmit_work(struct work_struct *work)
++{
++	struct rtw_usb *rtwusb = container_of(to_delayed_work(work),
++					      struct rtw_usb, rx_urb_work);
++	int i;
++
++	for (i = 0; i < RTW_USB_RXCB_NUM; i++) {
++		if (test_and_clear_bit(i, &rtwusb->rx_retry))
++			rtw_usb_rx_resubmit(rtwusb, &rtwusb->rx_cb[i]);
+ 	}
+ }
+ 
+@@ -771,25 +842,33 @@
+ 		}
+ 		rtw_usb_rx_resubmit(rtwusb, rxcb);
+ 	} else {
++		if (skb)
++			dev_kfree_skb_any(skb);
++
+ 		switch (urb->status) {
+ 		case -EINVAL:
+ 		case -EPIPE:
+ 		case -ENODEV:
+ 		case -ESHUTDOWN:
+ 		case -ENOENT:
++		case -EINPROGRESS:
++			break;
+ 		case -EPROTO:
+ 		case -EILSEQ:
+ 		case -ETIME:
+ 		case -ECOMM:
+ 		case -EOVERFLOW:
+-		case -EINPROGRESS:
++			/* A bus error loses this transfer, not the endpoint.
++			 * Without a new submission the URB would be gone for
++			 * good, and the device deaf after RTW_USB_RXCB_NUM
++			 * errors. Don't touch urb after this call.
++			 */
++			rtw_usb_rx_resubmit_later(rtwusb, rxcb);
+ 			break;
+ 		default:
+ 			rtw_err(rtwdev, "status %d\n", urb->status);
+ 			break;
+ 		}
+-		if (skb)
+-			dev_kfree_skb_any(skb);
+ 	}
+ }
+ 
+@@ -798,10 +877,17 @@
+ 	struct rx_usb_ctrl_block *rxcb;
+ 	int i;
+ 
++	/* Poison instead of kill: rx_urb_work may submit an URB at any time
++	 * until it is cancelled below. From here on that fails with -EPERM.
++	 */
+ 	for (i = 0; i < RTW_USB_RXCB_NUM; i++) {
+ 		rxcb = &rtwusb->rx_cb[i];
+-		usb_kill_urb(rxcb->rx_urb);
++		usb_poison_urb(rxcb->rx_urb);
+ 	}
++
++	/* No completion handler can run any more, so nothing queues these. */
++	cancel_delayed_work_sync(&rtwusb->rx_urb_work);
++	cancel_work_sync(&rtwusb->rx_work);
+ }
+ 
+ static void rtw_usb_free_rx_bufs(struct rtw_usb *rtwusb)
+@@ -960,6 +1046,7 @@
+ 	skb_queue_head_init(&rtwusb->rx_queue);
+ 
+ 	INIT_WORK(&rtwusb->rx_work, rtw_usb_rx_handler);
++	INIT_DELAYED_WORK(&rtwusb->rx_urb_work, rtw_usb_rx_resubmit_work);
+ 
+ 	return 0;
+ }

@@ -1,0 +1,55 @@
+# The server's own Tailscale, apart from the board's and from SegAP's networks: its state is the server's identity. It makes
+# no network interface (userspace networking) and so needs no rights. Without Tailscale on the board it is left out.
+[Unit]
+Description=Tailscale of the SegAP management server
+Documentation=https://github.com/oshri-almog/SegAP/wiki/Server-Tailscale-settings
+ConditionFileIsExecutable=/usr/sbin/tailscaled
+After=network-online.target
+Wants=network-online.target
+PartOf=segap-mgmt.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=segapmanaguser
+Group=segapmanaguser
+Environment=TS_DISABLE_SSH_SERVER=1 TS_DISABLE_TAILDROP=1
+# A server that was moved here has the identity of the old one: never both at once.
+ExecStartPre=/usr/lib/segap-mgmt/old-server
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --no-logs-no-support \
+	--statedir=/var/lib/segap-mgmt/tailscale --socket=/run/segap-mgmt-tailscale/tailscaled.sock
+StateDirectory=segap-mgmt/tailscale
+StateDirectoryMode=0700
+# Without a network interface tailscaled passes every connection to this machine's Tailscale address on to the same port of
+# 127.0.0.1. So nothing of the server is there (it has 127.0.0.77, where only the page's port 443 leads), and with this
+# the other programs on the board's 127.0.0.1 are out of reach, too.
+IPAddressDeny=127.0.0.1 ::1
+# tailscaled gives every user of the board access to its socket: this folder doesn't.
+RuntimeDirectory=segap-mgmt-tailscale
+RuntimeDirectoryMode=0700
+Restart=always
+RestartSec=20
+OOMScoreAdjust=200
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

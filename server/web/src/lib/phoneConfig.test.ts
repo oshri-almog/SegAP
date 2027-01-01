@@ -1,7 +1,9 @@
+import * as shared from "@segap/shared";
 import { SECRET_MASK } from "@segap/shared";
 import { describe, expect, it } from "vitest";
 import { normalizeMac, normalizeSerial, parseIpv4, randomLocalMac, generatePassword, networkCidr } from "./ipv4";
 import {
+  allProblems,
   readPhoneConfig,
   saveProfile,
   suggestNewGroup,
@@ -155,5 +157,19 @@ describe("phone config", () => {
     const problems = validateUsbLinks(c);
     expect(problems).toContain("RC32 DD60: network behind the RC32 192.168.10.0/24 overlaps Home");
     expect(problems).toContain("RC32 DD60: network behind the RC32 192.168.150.5/24: use its network address (192.168.150.0/24)");
+  });
+
+  it("reads and checks uplinkLan, here and on the server alike", () => {
+    const raw = { ...sample(), staticLeases: [], groups: [{ ...sample().groups[0]!, canReach: [], uplinkLan: true }, sample().groups[1]!] };
+    for (const m of [{ readPhoneConfig, allProblems }, shared]) {
+      const c = m.readPhoneConfig(raw);
+      expect(c.groups[0]!.uplinkLan).toBe(true);
+      // absent stays absent: what it means depends on the device
+      expect("uplinkLan" in c.groups[1]!).toBe(false);
+      expect(m.allProblems(c, "openwrt")).toEqual([]);
+      const bad = m.readPhoneConfig({ ...raw, groups: [{ ...raw.groups[0]!, uplinkLan: "yes" }] });
+      expect(m.allProblems(bad, "openwrt")).toEqual(["uplinkLan must be true or false"]);
+    }
+    expect("uplinkLan" in suggestNewGroup(sample(), "IoT")).toBe(false);
   });
 });

@@ -1,0 +1,19 @@
+Package: segap-mgmt
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: SegAP <oshri-almog@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: nodejs (>= 22), postgresql-17, postgresql-17-postgis-3, timescaledb-2-postgresql-17, postgresql-common, curl, ca-certificates, passwd, util-linux, procps, systemd
+Recommends: openssh-client
+Suggests: tailscale
+Section: net
+Priority: optional
+Homepage: https://github.com/oshri-almog/SegAP
+Description: SegAP management server, without Docker
+ One web page for many SegAP devices (phones, routers, Linux boards) and the
+ HaLowRouter networks behind them. It is reached over your own Tailscale
+ network only.
+ .
+ It runs as the user segapmanaguser, who has no rights, with a database cluster
+ and a Tailscale login of its own. The command segap-mgmt sets it up, makes and
+ restores backups, and takes over a server that ran in Docker.

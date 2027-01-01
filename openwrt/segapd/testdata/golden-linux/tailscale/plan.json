@@ -1,0 +1,83 @@
+{
+  "radios": [
+    {
+      "band": "5g",
+      "netdev": "wlan1",
+      "ifname": "segap-5g",
+      "mode": "vlan",
+      "channel": 36,
+      "mac": "02:00:00:00:00:11"
+    }
+  ],
+  "files": [
+    "/run/segap/wifi/hostapd-5g.conf for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.psk for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.vlan for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.deny for segap-hostapd@5g.service",
+    "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
+    "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
+  ],
+  "bridges": [
+    {
+      "name": "br-sg-g1",
+      "group": "g1",
+      "addr": "192.168.10.1/24",
+      "mac": "02:5e:5c:65:80:37"
+    },
+    {
+      "name": "br-sg-g2",
+      "group": "g2",
+      "addr": "192.168.20.1/24",
+      "mac": "02:5e:a8:57:01:9a"
+    },
+    {
+      "name": "br-sg-g3",
+      "group": "g3",
+      "addr": "192.168.30.1/24",
+      "mac": "02:5e:6b:e8:5b:e5"
+    }
+  ],
+  "ports": [
+    {
+      "name": "segap-5g-v1",
+      "bridge": "br-sg-g1",
+      "hairpin": false,
+      "isolated": false,
+      "dropLocal": false
+    },
+    {
+      "name": "segap-5g-v2",
+      "bridge": "br-sg-g2",
+      "hairpin": false,
+      "isolated": true,
+      "dropLocal": true
+    },
+    {
+      "name": "segap-5g-v3",
+      "bridge": "br-sg-g3",
+      "hairpin": false,
+      "isolated": false,
+      "dropLocal": false
+    }
+  ],
+  "rules": [
+    "pref 891 to 192.168.10.0/24 lookup main",
+    "pref 892 to 192.168.20.0/24 lookup main",
+    "pref 893 to 192.168.30.0/24 lookup main",
+    "pref 943 iif br-sg-g3 lookup main suppress_prefixlength 0",
+    "pref 963 iif br-sg-g3 lookup 61103",
+    "pref 911 iif br-sg-g1 lookup main suppress_prefixlength 0",
+    "pref 921 iif br-sg-g1 lookup 60001",
+    "pref 902 to 100.64.0.0/10 iif br-sg-g2 lookup 52",
+    "pref 933 iif sg3 lookup main suppress_prefixlength 0",
+    "pref 973 iif sg3 lookup 61103",
+    "pref 981 iif br-sg-g1 lookup main",
+    "pref 982 iif br-sg-g2 lookup main",
+    "pref 983 iif br-sg-g3 lookup main",
+    "pref 991 iif sg1 lookup main",
+    "pref 993 iif sg3 lookup main"
+  ],
+  "routes": [
+    "default via 10.20.0.1 dev eth0 table 61103"
+  ]
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily backup of the SegAP management server
+PartOf=segap-mgmt.target
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=20min
+# A board that was off at that time makes it up, but not while everything starts.
+Persistent=true
+AccuracySec=1min

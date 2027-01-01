@@ -1,0 +1,49 @@
+The kernel's own rtw88_core takes damaged descriptors before 6.18.68. Ours, after kernel commits bf14367719fa (Ping-Ke Shih)
+and aa7d92e83811 (Bitterblue Smith), which put the same checks into rtw88_core. For 6.18.64 to 6.18.67, after the other two.
+
+--- a/drivers/net/wireless/realtek/rtw88/usb.c
++++ b/drivers/net/wireless/realtek/rtw88/usb.c
+@@ -663,6 +663,33 @@
+ 	queue_work(rtwusb->txwq, &rtwusb->tx_work);
+ }
+ 
++/* This kernel's rtw_rx_query_rx_desc() takes whatever it finds for a descriptor.
++ * After a bus error in the middle of an aggregate that can be anything. These are
++ * the checks that kernel commits bf14367719fa and aa7d92e83811 put into that
++ * function. They are here because this module runs with the kernel's own
++ * rtw88_core.
++ */
++static bool rtw_usb_rx_desc_valid(const void *rx_desc8)
++{
++	const struct rtw_rx_desc *rx_desc = rx_desc8;
++	u32 pkt_len = le32_get_bits(rx_desc->w0, RTW_RX_DESC_W0_PKT_LEN);
++	u32 drv_info_sz = le32_get_bits(rx_desc->w0, RTW_RX_DESC_W0_DRV_INFO_SIZE);
++
++	if (le32_get_bits(rx_desc->w3, RTW_RX_DESC_W3_RX_RATE) >= DESC_RATE_MAX)
++		return false;
++
++	if (drv_info_sz && drv_info_sz != PHY_STATUS_SIZE)
++		return false;
++
++	if (le32_get_bits(rx_desc->w0, RTW_RX_DESC_W0_PHYST) && !drv_info_sz)
++		return false;
++
++	if (pkt_len > IEEE80211_MAX_MPDU_LEN_VHT_11454)
++		return false;
++
++	return le32_get_bits(rx_desc->w2, RTW_RX_DESC_W2_C2H) || pkt_len > FCS_LEN;
++}
++
+ static void rtw_usb_rx_handler(struct work_struct *work)
+ {
+ 	struct rtw_usb *rtwusb = container_of(work, struct rtw_usb, rx_work);
+@@ -692,6 +719,9 @@
+ 		rx_desc = rx_skb->data;
+ 
+ 		do {
++			if (!rtw_usb_rx_desc_valid(rx_desc))
++				break;
++
+ 			rtw_rx_query_rx_desc(rtwdev, rx_desc, &pkt_stat,
+ 					     &rx_status);
+ 			pkt_offset = pkt_desc_sz + pkt_stat.drv_info_sz +

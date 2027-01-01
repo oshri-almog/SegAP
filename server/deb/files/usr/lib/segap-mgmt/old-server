@@ -1,0 +1,24 @@
+#!/bin/sh
+# old-server [<name>]: whether the server that this board replaces still runs. After a move this board has its identity: both
+# would be the same machine, and devices would reach now one and now the other. Ends with 1 as long as it can be seen.
+# The unit of the server's Tailscale asks before each start, "segap-mgmt import" before anything is moved (with the name).
+# It is seen through the board's own Tailscale; without that there is nothing to look with. Our own tailscaled is off at
+# that moment, so nobody else can be the one that answers.
+set -u
+host=${1:-}
+if [ -z "$host" ]; then
+	[ -e /etc/segap-mgmt/moved ] || exit 0
+	host=$(sed -n 's#^https://##p' /etc/segap-mgmt/moved | sed 's#[/:].*##')
+fi
+[ -n "$host" ] || exit 0
+command -v tailscale >/dev/null 2>&1 || exit 0
+ip=$(timeout 10 tailscale ip -4 "$host" 2>/dev/null | head -n 1)
+[ -n "$ip" ] || exit 0
+# The page answers also when only the old Tailscale runs, with an error. A ping finds one that publishes nothing (also over a
+# relay: without --until-direct=false that would count as a failure).
+if timeout 10 curl -sk -o /dev/null --connect-timeout 4 --resolve "$host:443:$ip" "https://$host/healthz" 2>/dev/null ||
+	timeout 25 tailscale ping -c 3 --timeout 5s --until-direct=false "$ip" >/dev/null 2>&1; then
+	echo "The old server still runs as $host ($ip). Stop it there: docker compose -p segap-mgmt stop server tshelper tailscale" >&2
+	exit 1
+fi
+exit 0

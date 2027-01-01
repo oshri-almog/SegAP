@@ -1,0 +1,9 @@
+# The one switch of the management server: everything below starts and stops with it.
+[Unit]
+Description=SegAP management server with its database and its Tailscale
+Documentation=https://github.com/oshri-almog/SegAP/wiki/Server-data-and-security
+Wants=segap-mgmt.service segap-mgmt-tailscaled.service segap-mgmt-tshelper.service segap-mgmt-backup.timer
+After=segap-mgmt.service
+
+[Install]
+WantedBy=multi-user.target

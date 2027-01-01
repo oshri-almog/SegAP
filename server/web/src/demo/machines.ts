@@ -9,7 +9,7 @@
 import { machineSuffix, segapMachineName, type MachineRow, type MachinesView, type TidyResult } from "@segap/shared";
 import { cidrContains } from "../lib/addressPlan";
 import type { Tailnet } from "./tailnet";
-import { type TsNodeModel, type World, DEVICE_P4, PHONE_CAR, PHONE_FIELD, PHONE_VAN, ROUTER_DEPOT } from "./world";
+import { type TsNodeModel, type World, BOARD_PI, DEVICE_P4, PHONE_CAR, PHONE_FIELD, PHONE_VAN, ROUTER_DEPOT } from "./world";
 
 type Body = Record<string, unknown>;
 type Answer = { status: number; body: unknown };
@@ -25,6 +25,7 @@ export const DEVICE_MACS: Readonly<Record<string, string>> = {
   [PHONE_FIELD]: "0E:5E:A1:00:4F:2A",
   [PHONE_VAN]: "0E:5E:A1:00:5B:31",
   [PHONE_CAR]: "0E:5E:A1:00:7C:08",
+  [BOARD_PI]: "0E:5E:A1:00:9D:16",
   [DEVICE_P4]: "0E:5E:A1:00:01:09",
 };
 

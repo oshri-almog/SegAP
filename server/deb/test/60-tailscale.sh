@@ -1,0 +1,58 @@
+# The server's own Tailscale, as far as it goes without logging in, and the watch over the old server.
+section "the server's own Tailscale"
+if [ ! -x /opt/tailscale/tailscaled ]; then
+	mkdir -p /opt/tailscale
+	T=$(curl -fsSL 'https://pkgs.tailscale.com/stable/?mode=json' | json Tarballs.amd64)
+	curl -fsSL "https://pkgs.tailscale.com/stable/$T" | tar -xzf - -C /opt/tailscale --strip-components=1
+fi
+install -m 755 /opt/tailscale/tailscaled /usr/sbin/tailscaled; install -m 755 /opt/tailscale/tailscale /usr/bin/tailscale
+TS="--socket=/run/segap-mgmt-tailscale/tailscaled.sock"
+segap-mgmt restart >/dev/null
+yes_ "verify segap-mgmt-tailscaled.service" systemd-analyze verify segap-mgmt-tailscaled.service
+yes_ "both units run" until_ 20 sh -c "systemctl is-active segap-mgmt-tailscaled.service && systemctl is-active segap-mgmt-tshelper.service"
+yes_ "it answers the server's user" until_ 20 as $U tailscale $TS status --json
+p=$(prop MainPID segap-mgmt-tailscaled.service)
+is "user, rights, none to be had" "$(ps -o user:20= -p "$p" | tr -d ' ') $(sed -n 's/^CapEff:\t//p; s/^CapBnd:\t//p; s/^NoNewPrivs:\t//p' "/proc/$p/status" | tr '\n' ' ')" "$U 0000000000000000 0000000000000000 1 "
+is "it can't reach the other programs on 127.0.0.1" "$(prop IPAddressDeny segap-mgmt-tailscaled.service | xargs -n 1 | sort | xargs)" "127.0.0.1/32 ::1/128"
+is "no network interface of its own" "$(ip -br link | grep -c tailscale)" 0
+for who in segapduser nobody; do
+	no_ "$who can't reach its socket" as $who tailscale $TS status --json
+	no_ "  nor the helper's" as $who curl -fs --unix-socket /run/segap-mgmt-tshelper/helper.sock http://x/v1/status
+	no_ "  nor its state" as $who ls /var/lib/segap-mgmt/tailscale
+done
+yes_ "the server's user may change it" as $U tailscale $TS set --hostname=made-up-name
+is "the server sees it" "$(until_ 30 sh -c "/usr/lib/segap-mgmt/ctl status </dev/null | grep -q NeedsLogin"; ctl status </dev/null | json details.tailscale.state)" NeedsLogin
+segap-mgmt status | sed 's/^/     /'
+cp /etc/resolv.conf /tmp/resolv; echo "nameserver 127.0.0.1" >/etc/resolv.conf
+no_ "setup on a board with a DNS server on 127.0.0.1" segap-mgmt setup </dev/null; says "  it says what to do" "sudo systemctl edit segap-mgmt-tailscaled.service"
+cat /tmp/resolv >/etc/resolv.conf
+(timeout -s INT 25 segap-mgmt setup --name made-up-name </dev/null >/tmp/setup 2>&1); sed -E 's#(login\.tailscale\.com/a/).*#\1...#; s/^/     /' /tmp/setup
+has "setup shows a login link" "$(cat /tmp/setup)" "https://login.tailscale.com/a/"
+pkill -f 'bin/tailscale --socket'; sleep 1
+is "its log is the journal, and names the user" "$(journalctl -u segap-mgmt-tailscaled -o json -n 1 --no-pager | json _UID)" "$(id -u $U)"
+for u in segap-mgmt segap-mgmt-tailscaled segap-mgmt-tshelper; do
+	p=$(prop MainPID $u.service); echo "     memory of $u: $(awk '/^Pss:/ { print int($2 / 1024) }' "/proc/$p/smaps_rollup") MB"
+done
+
+section "the old server still runs"
+echo "https://old-server.example.ts.net" >/etc/segap-mgmt/moved
+# The board's own Tailscale, which knows the old server and reaches it, or not.
+mv /usr/bin/tailscale /opt/tailscale/real
+cat >/usr/bin/tailscale <<'END'
+#!/bin/sh
+case "$*" in
+--socket*) exec /opt/tailscale/real "$@" ;;
+"ip -4 old-server.example.ts.net") echo 100.64.0.99 ;;
+ping*) [ -e /tmp/old-runs ] ;;
+esac
+END
+chmod 755 /usr/bin/tailscale; touch /tmp/old-runs; chmod 644 /tmp/old-runs
+mkdir -p /run/systemd/system/segap-mgmt-tailscaled.service.d
+printf '[Service]\nPrivateTmp=no\nRestartSec=3\n' >/run/systemd/system/segap-mgmt-tailscaled.service.d/test.conf; systemctl daemon-reload
+systemctl restart segap-mgmt-tailscaled.service >/dev/null 2>&1; sleep 4
+hasnt "its Tailscale doesn't start" "$(pgrep -a tailscaled)" tailscaled
+has "  the log says why" "$(journal segap-mgmt-tailscaled)" "The old server still runs as old-server.example.ts.net"
+yes_ "  the server itself runs" healthy
+rm /tmp/old-runs
+yes_ "it starts by itself when the old one has stopped" until_ 30 pgrep tailscaled
+rm -rf /run/systemd/system/segap-mgmt-tailscaled.service.d /etc/segap-mgmt/moved; systemctl daemon-reload

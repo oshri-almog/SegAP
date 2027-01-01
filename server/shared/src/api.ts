@@ -11,6 +11,7 @@ import type { Esp32Board } from "./esp32Config.js";
 import type { TsFunnelMode, TsFunnelState, TsNodeKeys } from "./tailscale.js";
 import { CONFIRM_S_MAX, CONFIRM_S_MIN, GUARD_RULES, type GuardHit } from "./hlr/guard.js";
 import type { JobKind, JobState, JobSummary } from "./jobs.js";
+import { enrollLinuxUsersSchema, type LinuxUser } from "./linuxusers.js";
 
 export const ROLES = ["viewer", "operator", "admin"] as const;
 export type Role = (typeof ROLES)[number];
@@ -38,8 +39,12 @@ export interface User {
   lastLoginAt: string | null;
 }
 
-const password = z.string().min(10).max(200);
-const username = z.string().min(2).max(40).regex(/^[a-zA-Z0-9._-]+$/, "letters, digits, . _ - only");
+/** Every user's password and name: the same rules in the API, the web UI and mgmtctl. */
+export const userPasswordSchema = z.string().min(10).max(200);
+export const usernameSchema = z.string().min(2).max(40).regex(/^[a-zA-Z0-9._-]+$/, "letters, digits, . _ - only");
+
+const password = userPasswordSchema;
+const username = usernameSchema;
 
 export const setupBodySchema = z.object({
   token: z.string().min(8).max(200),
@@ -101,8 +106,12 @@ export const enrollmentCreateSchema = z.object({
   kind: z.enum(ENROLLMENT_KINDS).optional(),
   /** Default and maximum by kind (ENROLLMENT_HOURS). */
   hours: z.number().int().min(1).max(168).optional(),
+  /** Router codes: passwords for SegAP's accounts on a Linux board, sent once the board has connected (linuxusers.ts). */
+  linuxUsers: enrollLinuxUsersSchema.optional(),
 }).refine((b) => (b.hours ?? 0) <= ENROLLMENT_HOURS[b.kind ?? "device"].max, {
   path: ["hours"], message: `a router code is valid at most ${ENROLLMENT_HOURS.router.max} h`,
+}).refine((b) => !(b.linuxUsers?.segapduser || b.linuxUsers?.segapmanaguser) || b.kind === "router", {
+  path: ["linuxUsers"], message: "only a code for a router or Linux board sets SegAP passwords",
 });
 export interface EnrollmentCreated {
   enrollment: Enrollment;
@@ -118,6 +127,8 @@ export interface EnrollmentCreated {
    * without Tailscale control.
    */
   publicEnroll: { mode: TsFunnelMode; state: TsFunnelState; error: string | null } | null;
+  /** The passwords generated for SegAP's accounts on a Linux board: in this answer only, never in the code or link. */
+  linuxPasswords?: Partial<Record<LinuxUser, string>>;
 }
 
 /**

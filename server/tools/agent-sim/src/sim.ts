@@ -23,11 +23,15 @@
  * board name, OS and architecture, its config has the router fields (bands, width5, per-network uplink, location,
  * tailscaleStorage), its telemetry has no battery, its fixed position, the router's uptime, memory, flash, storage
  * and radios, its uplinks and one network's Tailscale node, and it answers ts.authkey and ts.logout.
+ *
+ * With `linux: true` (--platform linux) that router is a Linux board (the capability "linux"): it also reports SegAP's two
+ * accounts and takes passwords for them (linuxboard.ts).
  */
 import { createHash, randomBytes } from "node:crypto";
 import WebSocket from "ws";
-import { BLOB_ID_RE, BLOB_MAX_BYTES, BLOB_MAX_HELD, BLOB_PIECE_BYTES, regionChannels, type EnrollResponse, type Platform, type Welcome } from "@segap/shared";
+import { BLOB_ID_RE, BLOB_MAX_BYTES, BLOB_MAX_HELD, BLOB_PIECE_BYTES, regionChannels, type EnrollResponse, type LinuxPasswdSetArgs, type LinuxUser, type Platform, type Welcome } from "@segap/shared";
 import { MgmtUnit, unitRev, type HttpAnswer } from "./hlr19.js";
+import { LinuxBoard } from "./linuxboard.js";
 
 export interface SimOptions {
   server: string;
@@ -46,6 +50,8 @@ export interface SimOptions {
   stations?: number;
   /** "openwrt": a SegAP router (default "android", a phone). */
   platform?: Platform;
+  /** With platform "openwrt": a Linux board with SegAP's accounts; "server": it also runs a management server. */
+  linux?: boolean | "server";
   /** P5b: enroll with needsTailnet (a router without Tailscale asks for a key to join the tailnet). */
   needsTailnet?: boolean;
   /** Where to enroll instead of <server>/agent/v1/enroll: the public enrollment URL (Tailscale Funnel). */
@@ -182,6 +188,9 @@ export function defaultRouterConfig(): J {
 export const ROUTER_MODEL = "GL.iNet GL-MT1300";
 export const ROUTER_OS = "OpenWrt 22.03.4 r20123 / GL 4.3.31";
 export const ROUTER_ARCH = "mipsel_24kc";
+export const LINUX_MODEL = "Raspberry Pi 5 Model B";
+export const LINUX_OS = "Debian GNU/Linux 13 (trixie)";
+export const LINUX_ARCH = "arm64";
 
 /** Distance in metres between two lat/lon points (equirectangular: fine for a few km). */
 function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
@@ -259,6 +268,11 @@ export class SimAgent {
   /** Answers an op before the built-in handlers (tests): {ok: data} or {err: {code, message}}; null: not handled. */
   opHook: ((op: string, args: J) => OpAnswer | null) | null = null;
 
+  /** A Linux board's accounts (`linux`); null: none, or a SegAP too old to report them (tests set it). */
+  accounts: LinuxBoard | null = null;
+  /** Linux board: `linux.passwd.set` is carried out but its answer is lost (the connection drops). */
+  loseLinuxAnswer = false;
+
   /** 1.9 boards (`fw` 1.9+): their signed management, by board key ("0E5EA100DD60" on USB, "remote", "sta2"…). */
   units: Record<string, MgmtUnit> = {};
   /** Each board's running configuration (the saved one as of its last restart or live apply): what it runs on the air. */
@@ -288,6 +302,7 @@ export class SimAgent {
   constructor(public opts: SimOptions) {
     this.log = opts.log ?? (() => {});
     this.config = this.router ? defaultRouterConfig() : defaultConfig();
+    if (opts.linux) this.accounts = new LinuxBoard({ managesServer: opts.linux === "server" });
     if (fw19(this.fw)) {
       const unit = (fm: string, usb: boolean) => new MgmtUnit({ fm, board: "rc32", fw: this.fw, usb, scaleMs: opts.scaleMs ?? 1000, rebootMs: opts.rebootMs ?? 300 });
       this.units = { "0E5EA100DD60": unit("0E5EA100DD60", true), remote: unit("0E5EA100DDC4", false) };
@@ -506,6 +521,29 @@ export class SimAgent {
     return this.opts.platform === "openwrt";
   }
 
+  /** What a router or Linux board says it is. */
+  private get board() {
+    return this.opts.linux ? { model: LINUX_MODEL, os: LINUX_OS, arch: LINUX_ARCH } : { model: ROUTER_MODEL, os: ROUTER_OS, arch: ROUTER_ARCH };
+  }
+
+  /** Linux board: the capabilities it adds, and its accounts, as they are now. */
+  private get linuxHello(): { caps: string[]; fields: J } {
+    if (!this.opts.linux) return { caps: [], fields: {} };
+    const a = this.accounts;
+    return { caps: ["linux", ...(a && !a.refused ? ["linux.passwd"] : [])], fields: a ? { linuxUsers: a.report() } : {} };
+  }
+
+  /** Linux board: a password changed on the board itself, reported when connected. */
+  changeLinuxPassword(user: LinuxUser, by = "board"): void {
+    this.accounts?.change(user, by);
+    this.sendLinuxUsers();
+  }
+
+  /** Linux board: the event about its accounts (after a change, or when it starts or stops taking passwords). */
+  sendLinuxUsers(): void {
+    if (this.accounts && this.ws?.readyState === WebSocket.OPEN) this.send({ t: "evt", time: Date.now(), kind: "linux.users.changed", data: { linuxUsers: this.accounts.report() } });
+  }
+
   private rnd = () => {
     this.seed = (this.seed * 1103515245 + 12345) & 0x7fffffff;
     return this.seed / 0x7fffffff;
@@ -521,7 +559,7 @@ export class SimAgent {
       method: "POST",
       headers: { ...this.opts.headers, "content-type": "application/json" },
       body: JSON.stringify({ code, device: this.router
-        ? { name: this.opts.name ?? "Simulated router", model: ROUTER_MODEL, appVersion: "0.5.0-sim", appCode: 0, platform: "openwrt", os: ROUTER_OS, arch: ROUTER_ARCH }
+        ? { name: this.opts.name ?? "Simulated router", ...this.board, appVersion: "0.5.0-sim", appCode: 0, platform: "openwrt" }
         : { name: this.opts.name ?? "Simulated phone", model: "SIM-1", android: "14", appVersion: "1.5-sim", appCode: 99, root: true },
       ...(this.opts.needsTailnet ? { needsTailnet: true } : {}) }),
     });
@@ -549,8 +587,9 @@ export class SimAgent {
         const hook = this.helloHook ?? ((h: J) => h);
         this.send(hook(this.router
           ? { t: "hello", proto: 1, time: Date.now(), app: { version: "0.5.0-sim", code: 0 },
-            device: { model: ROUTER_MODEL, name: this.opts.name ?? "Simulated router", platform: "openwrt", os: ROUTER_OS, arch: ROUTER_ARCH },
-            caps: [...caps, "openwrt", "tailscale-nodes", "usb-boards", "uplinks"], configRev: this.configRev }
+            device: { ...this.board, name: this.opts.name ?? "Simulated router", platform: "openwrt" },
+            caps: [...caps, "openwrt", "tailscale-nodes", "usb-boards", "uplinks", ...this.linuxHello.caps], configRev: this.configRev,
+            ...this.linuxHello.fields }
           : { t: "hello", proto: 1, time: Date.now(), app: { version: "1.5-sim", code: 99 },
             device: { model: "SIM-1", android: "14", root: true, name: this.opts.name ?? "Simulated phone" },
             caps, configRev: this.configRev }));
@@ -1029,6 +1068,14 @@ export class SimAgent {
           this.tsState[group] = "NeedsLogin";
           this.sendTel();
           return this.ok(id, { state: "NeedsLogin" });
+        }
+        case "linux.passwd.set": {
+          if (!this.accounts) return this.err(id, "unknown_op", "unknown op linux.passwd.set");
+          const a = args as unknown as LinuxPasswdSetArgs;
+          const r = this.accounts.set(a);
+          this.log(`linux.passwd.set ${a.user}: ${"ok" in r ? "set" : r.err.code}`);
+          if (this.loseLinuxAnswer) return this.dropConnection();
+          return "ok" in r ? this.ok(id, r.ok) : this.err(id, r.err.code, r.err.message, r.err.details);
         }
         case "rc32.login.set":
           this.boardLogins[String(args["serial"])] = { user: String(args["user"] ?? ""), pass: String(args["pass"] ?? "") };

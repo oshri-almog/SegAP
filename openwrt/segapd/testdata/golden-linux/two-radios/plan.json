@@ -1,0 +1,83 @@
+{
+  "radios": [
+    {
+      "band": "2g",
+      "netdev": "wlan2",
+      "ifname": "segap-2g",
+      "mode": "vlan",
+      "channel": 1,
+      "mac": "02:00:00:00:00:12",
+      "clientLimit": 30
+    },
+    {
+      "band": "5g",
+      "netdev": "wlan1",
+      "ifname": "segap-5g",
+      "mode": "vlan",
+      "channel": 36,
+      "mac": "02:00:00:00:00:11"
+    }
+  ],
+  "files": [
+    "/run/segap/wifi/hostapd-2g.conf for segap-hostapd@2g.service",
+    "/run/segap/wifi/segap-2g.psk for segap-hostapd@2g.service",
+    "/run/segap/wifi/segap-2g.vlan for segap-hostapd@2g.service",
+    "/run/segap/wifi/segap-2g.deny for segap-hostapd@2g.service",
+    "/run/segap/wifi/hostapd-5g.conf for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.psk for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.vlan for segap-hostapd@5g.service",
+    "/run/segap/wifi/segap-5g.deny for segap-hostapd@5g.service",
+    "/run/segap/dnsmasq-dhcp.conf for segap-dnsmasq@dhcp.service",
+    "/run/segap/dnsmasq-dns.conf for segap-dnsmasq@dns.service"
+  ],
+  "bridges": [
+    {
+      "name": "br-sg-g1",
+      "group": "g1",
+      "addr": "192.168.10.1/24",
+      "mac": "02:5e:5c:65:80:37"
+    },
+    {
+      "name": "br-sg-g2",
+      "group": "g2",
+      "addr": "192.168.20.1/24",
+      "mac": "02:5e:a8:57:01:9a"
+    }
+  ],
+  "ports": [
+    {
+      "name": "segap-2g-v1",
+      "bridge": "br-sg-g1",
+      "hairpin": false,
+      "isolated": false,
+      "dropLocal": false
+    },
+    {
+      "name": "segap-2g-v2",
+      "bridge": "br-sg-g2",
+      "hairpin": false,
+      "isolated": true,
+      "dropLocal": true
+    },
+    {
+      "name": "segap-5g-v1",
+      "bridge": "br-sg-g1",
+      "hairpin": false,
+      "isolated": false,
+      "dropLocal": false
+    },
+    {
+      "name": "segap-5g-v2",
+      "bridge": "br-sg-g2",
+      "hairpin": false,
+      "isolated": true,
+      "dropLocal": true
+    }
+  ],
+  "rules": [
+    "pref 891 to 192.168.10.0/24 lookup main",
+    "pref 892 to 192.168.20.0/24 lookup main",
+    "pref 981 iif br-sg-g1 lookup main",
+    "pref 982 iif br-sg-g2 lookup main"
+  ]
+}

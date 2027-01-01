@@ -15,6 +15,22 @@ export interface EditorProps {
   readOnly: boolean;
   /** A SegAP router (P5): its router fields show, the Android-only ones are hidden. */
   router?: boolean;
+  /** What the texts call the device; default "router" or "phone". The Raspberry Pi's own page says "Pi". */
+  noun?: string;
+  /**
+   * Router: the device can keep a network away from the home network behind it (segapd on Linux), so each network gets
+   * the switch for it (`uplinkLan`). Not for OpenWrt routers, whose networks always reach it.
+   */
+  homeNetwork?: boolean;
+  /**
+   * The device's own page (a Raspberry Pi's), not the server's app: nothing points to the app, LuCI or the server's
+   * pages, and on a narrow screen the lists are cards.
+   */
+  ownPage?: boolean;
+  /** The button that sends the draft, as the page names it; default "Save to <noun>". */
+  saveLabel?: string;
+  /** The own page: the subnets the device itself is in (the home network), which no network may overlap. */
+  ownSubnets?: string[];
   /** Router: its uplinks from its last telemetry (the networks' uplink choices). */
   uplinks?: RouterUplink[];
   /** The items a config set put on the device: shown locked, changed only in the set. */
@@ -22,6 +38,9 @@ export interface EditorProps {
   /** An ESP32 device: what it can do and its latest report. */
   esp?: EspContext | null;
 }
+
+/** The device's name in the editors' texts. */
+export const nounOf = ({ noun, router }: Pick<EditorProps, "noun" | "router">): string => noun ?? (router ? "router" : "phone");
 
 /** What a config set manages on a device (GET /devices/:id/config-set `managed`), for the editors' locks. */
 export interface ManagedItems {
@@ -170,25 +189,28 @@ function AccessBadge({ label, tip, color }: { label: string; tip: string; color:
 }
 
 /** A network's access rules as short badges, each with a tooltip. */
-export function AccessBadges({ g, full = false, router = false }: { g: PhoneGroup; full?: boolean; router?: boolean }) {
-  const noun = router ? "router" : "phone";
+export function AccessBadges({ g, full = false, router = false, homeNetwork = false, ownPage = false, via, ...p }: { g: PhoneGroup; full?: boolean; /** The uplink's name for people. */ via?: string } & Pick<EditorProps, "router" | "noun" | "homeNetwork" | "ownPage">) {
+  const noun = nounOf({ router, ...p });
   const uplink = router && g.internet && g.uplink && g.uplink !== "auto" ? g.uplink : null;
   return (
     <Group gap={4} wrap="wrap" style={{ minWidth: 120 }}>
       {g.internet ? (
         <AccessBadge label="internet" tip="Devices in this network reach the internet." color="blue" />
       ) : (
-        <AccessBadge label="LAN only" tip={`No internet: devices only reach the ${noun}.`} color="gray" />
+        <AccessBadge label={ownPage ? "no internet" : "LAN only"} tip={`No internet: devices only reach the ${noun}.`} color="gray" />
       )}
-      {full && !g.devicesSeeEachOther && <AccessBadge label="isolated" tip="Devices in this network can't reach each other." color="gray" />}
+      {full && !g.devicesSeeEachOther && <AccessBadge label={ownPage ? "devices kept apart" : "isolated"} tip="Devices in this network can't reach each other." color="gray" />}
       {uplink && (
         <AccessBadge
-          label={`via ${uplink}`}
-          tip={`Internet only through the uplink ${uplink}${g.uplinkStrict ? "; none while it is down" : "; the router's main route while it is down"}.`}
+          label={`via ${via ?? uplink}`}
+          tip={`Internet only through the uplink ${uplink}${g.uplinkStrict ? "; none while it is down" : `; the ${noun}'s main route while it is down`}.`}
           color="indigo"
         />
       )}
-      {g.tailscale && <AccessBadge label="tailnet" tip={`Devices reach the Tailscale network through the ${noun}.`} color="grape" />}
+      {homeNetwork && g.internet && g.uplinkLan !== false && (
+        <AccessBadge label="home network" tip={`Devices in this network also reach the home network behind the ${noun}.`} color="pink" />
+      )}
+      {g.tailscale && <AccessBadge label={ownPage ? "Tailscale" : "tailnet"} tip={`Devices reach the Tailscale network through the ${noun}.`} color="grape" />}
       {g.exitNodeIp && (
         <AccessBadge label="exit node" tip={`Internet goes out through the Tailscale exit node ${g.exitNodeName || g.exitNodeIp}.`} color="orange" />
       )}

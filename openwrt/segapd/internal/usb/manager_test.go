@@ -450,7 +450,7 @@ func TestStopUndoesEverything(t *testing.T) {
 			t.Fatalf("missing %q in\n%s", w, r.calls())
 		}
 	}
-	if st := r.m.Status(c); st.Running || st.Links[0].State != "stopped" || r.m.Facts() != nil {
+	if st := r.m.Status(c); st.Running || st.Links[0].State != "stopped" || len(r.m.Facts().Links) != 0 {
 		t.Fatalf("%+v", st)
 	}
 	if _, ok := r.f.Files["/tmp/segap/usb.json"]; ok {
@@ -656,4 +656,38 @@ func TestStaleNeighbourIsNoAnswer(t *testing.T) {
 	if pinged == 0 || !r.has("kill 1000") {
 		t.Fatalf("pinged %d; calls:\n%s", pinged, r.calls())
 	}
+}
+
+// The first plan of a start is made before the first pass: a board is closed in it, whatever it is for.
+func TestTheFirstPlanKnowsTheBoards(t *testing.T) {
+	r := newRig(t)
+	r.m.Foreign = func(netdev string) bool { return netdev == "eth3" }
+	if f := r.m.Facts(); f != nil {
+		t.Fatalf("no board: %+v", f)
+	}
+	r.board("1-1", serialA, ProductNet, "eth1", 7)
+	r.board("1-2", serialB, ProductNet, "eth3", 9)
+	c := r.cfg(cfgWith(phoneLink("u1", serialA, ""), ""))
+	first := func(when string) {
+		t.Helper()
+		f := r.m.Facts()
+		if f == nil || strings.Join(f.Netdevs, ",") != "eth1" || len(f.Links) != 0 {
+			t.Fatalf("%s: %+v", when, f)
+		}
+		if nft := render.Render(c, &render.SysInfo{Usb: f}).Nft; strings.Count(nft, `ifname "eth1" counter drop`) != 3 {
+			t.Fatalf("%s: the board isn't closed:\n%s", when, nft)
+		}
+	}
+	first("before the first pass")
+	if len(r.f.Calls) != 0 {
+		t.Fatalf("asking changes something:\n%s", r.calls())
+	}
+	r.pass(c)
+	if f := r.m.Facts(); len(f.Links) != 1 {
+		t.Fatalf("after a pass: %+v", f)
+	}
+	if err := r.m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	first("a new start after a stop")
 }

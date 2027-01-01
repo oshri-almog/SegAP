@@ -1,0 +1,8 @@
+# What the repaired rtw88_usb is built from. The folders have the kernel's own files, unchanged (SHA256SUMS), and patches/ the repair.
+# Kernels FROM to UNTIL are known to have the fault and this source. A newer one of the series must still have the same code.
+# TRIED: has it run on a real adapter?
+#
+# SERIES FROM UNTIL TRIED FOLDERS (the later one replaces files) PATCHES
+6.12 118 124 no 6.12.124 6.12.patch
+6.18 64 67 yes 6.18.71+6.18.65 resubmit-rx.patch reject-oversized-rx.patch check-rx-descriptor-6.18.patch
+6.18 68 71 yes 6.18.71 resubmit-rx.patch reject-oversized-rx.patch

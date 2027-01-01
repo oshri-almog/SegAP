@@ -5,7 +5,7 @@
 import { Box } from "@mantine/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { pinMarkerEl, useMapLibre, useMarkers } from "../../../components/map/maplibre";
-import { Hint } from "../../../components/common";
+import { Hint } from "../../../components/basics";
 
 export default function LocationPicker({ value, onPick }: { value: { lat: number; lon: number } | null; onPick: (p: { lat: number; lon: number }) => void }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);

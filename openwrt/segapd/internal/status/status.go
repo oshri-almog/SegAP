@@ -35,6 +35,19 @@ type Status struct {
 	Tailscale *ts.Info `json:"tailscale,omitempty"`
 	// Acl is what the router applied of the access policy's share (only when the config has one).
 	Acl *Acl `json:"acl,omitempty"`
+	// Platform is the backend's name where it isn't OpenWrt ("linux").
+	Platform string `json:"platform,omitempty"`
+	// Pending is the change that can still be undone (not on a router: PendingApply says it).
+	Pending *Pending `json:"pending,omitempty"`
+	// Suspended are the networks that can't run at the moment, and why.
+	Suspended map[string]string `json:"suspended,omitempty"`
+}
+
+// Pending is a change that can still be undone: by its deadline until it is confirmed, then by the connection check.
+type Pending struct {
+	ID          string `json:"id"`
+	SecondsLeft int    `json:"secondsLeft"`
+	Confirmed   bool   `json:"confirmed"`
 }
 
 // Acl is the access policy's report (server/ACCESS-POLICY.md, "What devices report"): the share's revision and
@@ -88,6 +101,10 @@ type Radio struct {
 	Channel          int    `json:"channel"`
 	SharedWithUplink bool   `json:"sharedWithUplink"`
 	Up               bool   `json:"up"`
+	// How a plain Linux runs it (render.OsRadio).
+	Mode        string `json:"mode,omitempty"`
+	Segmented   *bool  `json:"segmented,omitempty"`
+	ClientLimit int    `json:"clientLimit,omitempty"`
 }
 
 // NotRunning is the status when the daemon doesn't answer.
@@ -284,6 +301,7 @@ type Inputs struct {
 	FDB       map[string]string // mac -> bridge
 	BridgeUp  map[string]bool
 	APUp      map[string]bool // band -> SegAP's AP answers
+	Told      map[string]bool // band -> Warnings says why it doesn't
 	Channels  map[string]int  // band -> channel
 	FirstSeen func(mac string) int64
 	Warnings  []string
@@ -292,6 +310,10 @@ type Inputs struct {
 	Ts        map[string]*ts.NodeStatus // group id -> its node
 	Tailscale *ts.Info
 	Acl       *Acl
+
+	Platform    string
+	PendingInfo *Pending
+	Suspended   map[string]string
 }
 
 // Build makes the status.
@@ -299,7 +321,7 @@ func Build(in Inputs) Status {
 	st := Status{
 		Running: in.Running, State: in.State, Error: in.Error, Applied: in.Applied, PendingApply: in.Pending,
 		Groups: []Group{}, Clients: []Client{}, Radios: []Radio{}, Warnings: []string{}, Usb: in.Usb, Tailscale: in.Tailscale,
-		Acl: in.Acl,
+		Acl: in.Acl, Platform: in.Platform, Pending: in.PendingInfo, Suspended: in.Suspended,
 	}
 	p := in.Plan
 	if p == nil {
@@ -386,9 +408,17 @@ func Build(in Inputs) Status {
 		}
 	}
 	for _, b := range p.Bands {
-		st.Radios = append(st.Radios, Radio{Radio: b.Radio, Band: b.Band, Channel: in.Channels[b.Band],
-			SharedWithUplink: b.Shared, Up: in.APUp[b.Band]})
-		if in.Running && !in.APUp[b.Band] {
+		r := Radio{Radio: b.Radio, Band: b.Band, Channel: in.Channels[b.Band], SharedWithUplink: b.Shared, Up: in.APUp[b.Band]}
+		if p.Os != nil {
+			for _, o := range p.Os.Radios {
+				if o.Band == b.Band {
+					seg := o.Segmented()
+					r.Mode, r.Segmented, r.ClientLimit = o.Mode, &seg, o.ClientLimit
+				}
+			}
+		}
+		st.Radios = append(st.Radios, r)
+		if in.Running && !in.APUp[b.Band] && !in.Told[b.Band] {
 			st.Warnings = append(st.Warnings, fmt.Sprintf("SegAP's %s access point (%s on %s) is not up", b.Band, b.Ifname, b.Radio))
 		}
 	}

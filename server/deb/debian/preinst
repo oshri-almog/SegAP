@@ -1,0 +1,23 @@
+#!/bin/sh
+# Looks before anything is changed: a server of the same name that was set up by hand would get in the way of this one.
+set -e
+
+[ "$1" = install ] || exit 0
+found=
+for unit in segap-mgmt.target segap-mgmt.service segap-mgmt-tshelper.service; do
+	[ ! -f "/etc/systemd/system/$unit" ] || found="$found /etc/systemd/system/$unit"
+done
+# A cluster of this name that isn't the package's: one that was removed (not purged) has the package's note.
+[ ! -e /etc/postgresql/17/segap ] || [ -e /var/lib/segap-mgmt/cluster ] || found="$found /etc/postgresql/17/segap"
+if [ -n "$found" ]; then
+	echo "A management server that was set up by hand is on this board:$found" >&2
+	echo "The package doesn't touch it, and can't run beside it. To delete it with its data and its key:" >&2
+	echo "  sudo systemctl disable --now segap-mgmt.target" >&2
+	echo "  sudo rm -f /etc/systemd/system/segap-mgmt.target /etc/systemd/system/segap-mgmt.service /etc/systemd/system/segap-mgmt-tshelper.service" >&2
+	echo "  sudo rm -rf /etc/segap-mgmt /etc/systemd/system/postgresql@17-segap.service.d" >&2
+	echo "  sudo systemctl daemon-reload" >&2
+	echo "  sudo pg_dropcluster --stop 17 segap; sudo rm -rf /etc/postgresql/17/segap" >&2
+	echo "Then install again." >&2
+	exit 1
+fi
+exit 0

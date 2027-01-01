@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -186,7 +187,7 @@ func (a *Agent) confirmArm(args map[string]json.RawMessage) outcome {
 	}
 	if _, ok := s.held[ar.id]; !ok && len(s.held) >= maxArms {
 		s.mu.Unlock()
-		return outcome{err: &OpError{Code: CodeBusy, Message: fmt.Sprintf("this router holds %d arms already", maxArms)}}
+		return outcome{err: &OpError{Code: CodeBusy, Message: fmt.Sprintf("this "+config.DeviceWord+" holds %d arms already", maxArms)}}
 	}
 	s.held[ar.id] = ar
 	s.mu.Unlock()

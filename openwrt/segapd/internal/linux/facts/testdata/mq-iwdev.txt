@@ -1,0 +1,20 @@
+phy#0
+	Interface wlx00005e005304
+		ifindex 6
+		wdev 0x1
+		addr 00:00:5e:00:53:04
+		type managed
+		txpower 20.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0
+phy#1
+	Interface wlan0
+		ifindex 5
+		wdev 0x100000001
+		addr 00:00:5e:00:53:02
+		type managed
+		txpower 0.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0

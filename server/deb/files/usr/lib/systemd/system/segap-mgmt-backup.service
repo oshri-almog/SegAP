@@ -1,0 +1,44 @@
+# One backup: the dump, the check, the old ones, the second place. Started by the timer and by "sudo segap-mgmt backup".
+[Unit]
+Description=Backup of the SegAP management server
+Documentation=https://github.com/oshri-almog/SegAP/wiki/Server-data-and-security
+Requires=postgresql@17-segap.service
+After=postgresql@17-segap.service network.target
+
+[Service]
+Type=oneshot
+User=segapmanaguser
+Group=segapmanaguser
+WorkingDirectory=/usr/lib/segap-mgmt/app
+Environment=NODE_ENV=production MGMT_INSTALL=deb
+ExecStart=/usr/bin/node --max-old-space-size=48 --max-semi-space-size=1 /usr/lib/segap-mgmt/backup.mjs
+ReadWritePaths=/var/backups/segap-mgmt
+StateDirectory=segap-mgmt/backup
+StateDirectoryMode=0700
+TimeoutStartSec=2h
+# The devices' connections and SegAP's networks come first.
+Nice=10
+IOSchedulingClass=idle
+OOMScoreAdjust=500
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

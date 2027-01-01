@@ -2,10 +2,12 @@
 /*
  * segap-agent-sim: a simulated SegAP phone for demos and manual tests.
  *   npm start -w tools/agent-sim -- --server http://127.0.0.1:8080 --code K7Q2-M9XD-4H [--name "Sim 1"] [--state sim.json]
- *     [--stations 6] [--platform openwrt|esp32] [--fw 1.9.0] [--scale-ms 1000]
+ *     [--stations 6] [--platform openwrt|linux|esp32] [--fw 1.9.0] [--scale-ms 1000]
  * With --state the device id and token are kept, so later runs reconnect without a new code. --stations: how
  * many stations the AP on the phone's USB lists (default 1). --platform openwrt: a SegAP router (segapd) instead of a
- * phone; esp32: a SegAP device with an ESP32-P4 and four HaLow boards on its USB (esp32.ts). --fw 1.9.0: the boards run HaLowRouter 1.9 signed management, and the phone relays signed calls (node.sign);
+ * phone; linux: a Linux board that also runs a management server, reports SegAP's accounts and takes passwords for
+ * them; esp32: a SegAP device with an ESP32-P4 and four HaLow boards on its USB (esp32.ts). --fw 1.9.0: the boards run
+ * HaLowRouter 1.9 signed management, and the phone relays signed calls (node.sign);
  * --scale-ms: milliseconds per second of the boards' revert and verify timers (default 1000).
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,13 +28,14 @@ async function main() {
   const platform = arg("platform");
   const fw = arg("fw");
   const scale = arg("scale-ms");
-  if (platform && !["android", "openwrt", "esp32"].includes(platform)) throw new Error("--platform android|openwrt|esp32");
+  if (platform && !["android", "openwrt", "linux", "esp32"].includes(platform)) throw new Error("--platform android|openwrt|linux|esp32");
+  const linux = platform === "linux";
   const esp32 = platform === "esp32";
   const sim = new (esp32 ? Esp32Sim : SimAgent)({
-    server, name: arg("name") ?? (esp32 ? "Simulated P4" : platform === "openwrt" ? "Simulated router" : "Simulated phone"), token: saved?.token, deviceId: saved?.deviceId,
+    server, name: arg("name") ?? (esp32 ? "Simulated P4" : linux ? "Simulated Linux board" : platform === "openwrt" ? "Simulated router" : "Simulated phone"), token: saved?.token, deviceId: saved?.deviceId,
     ...(interval ? { intervalS: Number(interval) } : {}),
     ...(stations ? { stations: Number(stations) } : {}),
-    ...(platform && !esp32 ? { platform: platform as "android" | "openwrt" } : {}),
+    ...(linux ? { platform: "openwrt", linux: "server" } : platform && !esp32 ? { platform: platform as "android" | "openwrt" } : {}),
     ...(fw ? { fw } : {}),
     ...(scale ? { scaleMs: Number(scale) } : {}),
     log: (m) => console.log(m),

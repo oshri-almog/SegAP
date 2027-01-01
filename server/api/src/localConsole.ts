@@ -11,7 +11,11 @@
  *   new code at every start, logs it and writes it to CONSOLE_CODE_FILE for tscheck. Login and setup need it in
  *   the x-segap-console-code header: checked first, before the body is read and before the rate limiter, so
  *   without it nobody reaches a password check or uses up the login limit.
- * - Only Host names 127.0.0.1, localhost and [::1] are served (a page on another name cannot rebind to it).
+ * - The package (MGMT_INSTALL=deb) has no console service and no namespace of its own: the listener is always there,
+ *   on 127.0.0.77 (MGMT_LOCAL_HOST). Its tailscaled passes connections to the machine's tailnet address on to 127.0.0.1
+ *   (userspace networking), where nothing of the server listens. Programs of the board do reach it: the gate is the
+ *   same code.
+ * - Only Host names 127.x.x.x, localhost and [::1] are served (a page on another name cannot rebind to it).
  * - Admins only, with sessions of their own (cookie segap_local_sid, scope "local", 2 h, not Secure: plain http on
  *   loopback). Routes: setup, login, logout, me, /api/v1/tailscale/* and the UI; no agent routes, no live socket,
  *   no password change.
@@ -21,7 +25,7 @@ import os from "node:os";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { LogController, type FastifyInstance } from "fastify";
-import { CONSOLE_CODE_HEADER, CONSOLE_LINK_COMMAND, CSRF_HEADER, CSRF_VALUE } from "@segap/shared";
+import { CONSOLE_CODE_HEADER, consoleCodeMessage, CSRF_HEADER, CSRF_VALUE } from "@segap/shared";
 import { apiErrorHandler, isApiRoute, isTailnetAddress, registerWebUi } from "./app.js";
 import { LOCAL_SESSION_COOKIE, sessionUser } from "./auth.js";
 import type { AppConfig } from "./config.js";
@@ -31,16 +35,15 @@ import { HttpError, sendError } from "./http.js";
 import { LOCAL_MODE, sessionRoutes } from "./routes/session.js";
 import { tailscaleRoutes } from "./routes/tailscale.js";
 
-/** Where the server leaves the current console code for tscheck (inside the server container, mode 0600). */
+/** Where the server leaves the current console code for tscheck (inside the server container, mode 0600; see config.ts for the package). */
 export const CONSOLE_CODE_FILE = "/tmp/segap-console-code";
 
-export const CONSOLE_CODE_MESSAGE =
-  `The console code is missing or out of date: run ${CONSOLE_LINK_COMMAND} and open the link it prints.`;
+export const CONSOLE_CODE_MESSAGE = consoleCodeMessage();
 
 /** The routes that need the console code (POST). */
 const CODE_ROUTES = new Set(["/api/v1/auth/login", "/api/v1/setup"]);
 /** A Host header the console answers: a loopback name, any port. */
-const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
+const LOOPBACK_HOST = /^(127(\.\d{1,3}){3}|localhost|\[::1\])(:\d{1,5})?$/i;
 /** A failed console code is logged at most this often. */
 const LOG_EVERY_MS = 60_000;
 
@@ -108,7 +111,8 @@ export async function buildLocalConsole(ctx: Ctx, opts: { code: string; logger?:
           loggedAt = t;
           req.log.warn(`local console: ${req.routeOptions.url} without the current console code (logged at most once a minute)`);
         }
-        sendError(reply, new HttpError(403, "console_code", CONSOLE_CODE_MESSAGE));
+        sendError(reply, new HttpError(403, "console_code", consoleCodeMessage(ctx.cfg.install),
+          ctx.cfg.install === "deb" ? { install: "deb" } : undefined));
         return reply;
       }
     }

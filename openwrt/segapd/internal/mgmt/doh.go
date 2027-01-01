@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
 
@@ -217,10 +218,10 @@ func (d *Dialer) connectPublic(ctx context.Context, t Target, logf func(string, 
 	lctx, lcancel := context.WithTimeout(ctx, dohTimeout)
 	found, lerr := lookup(lctx, t.Host)
 	lcancel()
-	why := "the router's DNS doesn't resolve it"
+	why := "the " + config.DeviceWord + "'s DNS doesn't resolve it"
 	var dialErr error
 	if lerr == nil {
-		why = "the router's DNS gives only tailnet addresses (" + strings.Join(found, ", ") + ")"
+		why = "the " + config.DeviceWord + "'s DNS gives only tailnet addresses (" + strings.Join(found, ", ") + ")"
 		for _, a := range found {
 			if net.ParseIP(a) == nil || TailnetAddr(a) {
 				continue
@@ -230,7 +231,7 @@ func (d *Dialer) connectPublic(ctx context.Context, t Target, logf func(string, 
 				logf("mgmt: public enrollment address %s: %s, from the router's DNS", t.Host, a)
 				return c, nil
 			}
-			why, dialErr = "its address from the router's DNS can't be reached ("+a+": "+clip(err.Error(), 120)+")", err
+			why, dialErr = "its address from the "+config.DeviceWord+"'s DNS can't be reached ("+a+": "+clip(err.Error(), 120)+")", err
 		}
 	}
 	logf("mgmt: public enrollment address %s: %s: asking DNS over HTTPS", t.Host, why)

@@ -2,13 +2,13 @@
 import { ActionIcon, Button, Group, Modal, Select, Stack, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconBan, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
-import { DataTable } from "../../../components/DataTable";
-import { Empty, Hint, Mono } from "../../../components/common";
+import { Empty, Hint, Mono } from "../../../components/basics";
 import { DASH } from "../../../lib/format";
 import { inSubnet, networkCidr, normalizeMac, parseIpv4 } from "../../../lib/ipv4";
 import type { PhoneConfig, StaticLease } from "../../../lib/phoneConfig";
 import type { HotspotClient } from "../../../lib/telemetry";
-import { type EditorProps, hasMac } from "./shared";
+import { EditorTable } from "./EditorTable";
+import { type EditorProps, hasMac, nounOf } from "./shared";
 import { FromSetBadge } from "../../config/FromSetBadge";
 
 /** The add/edit dialog's checks (FixedIpsTab / GroupEditScreen). */
@@ -28,20 +28,25 @@ export function leaseProblem(config: PhoneConfig, l: StaticLease, editingMac: st
   return null;
 }
 
-function LeaseModal({
+export function LeaseModal({
   config,
   initial,
+  suggested,
+  ownPage = false,
   clients,
   onClose,
   onSave,
 }: {
   config: PhoneConfig;
   initial: StaticLease | null;
+  /** A new one's values to start with (a connected device's). */
+  suggested?: StaticLease;
+  ownPage?: boolean;
   clients: HotspotClient[];
   onClose: () => void;
   onSave: (l: StaticLease) => void;
 }) {
-  const [l, setL] = useState<StaticLease>(initial ?? { mac: "", groupId: config.groups[0]?.id ?? "", ip: "", label: "" });
+  const [l, setL] = useState<StaticLease>(initial ?? suggested ?? { mac: "", groupId: config.groups[0]?.id ?? "", ip: "", label: "" });
   const problem = leaseProblem(config, l, initial?.mac ?? null);
   const touched = l.mac !== "" || l.ip !== "";
   const pick = clients.filter((c) => !config.staticLeases.some((s) => normalizeMac(s.mac) === normalizeMac(c.mac)));
@@ -54,7 +59,7 @@ function LeaseModal({
         }}
       >
         <Stack gap="sm">
-          {!initial && pick.length > 0 && (
+          {!initial && !suggested && pick.length > 0 && (
             <Select
               label="From a connected device"
               placeholder="Pick one (optional)"
@@ -76,7 +81,11 @@ function LeaseModal({
           />
           <TextInput label="IP address" value={l.ip} onChange={(e) => setL({ ...l, ip: e.currentTarget.value.trim() })} error={touched ? problem : undefined} ff="monospace" />
           <TextInput label="Label (optional)" value={l.label} onChange={(e) => setL({ ...l, label: e.currentTarget.value })} />
-          <Hint>Tip: phones use a random MAC per network; copy it from the hotspot clients after the device connected once.</Hint>
+          <Hint>
+            {ownPage
+              ? "A phone may show each Wi-Fi another MAC (its private address): use the one it has here. The device takes the address the next time it joins."
+              : "Tip: phones use a random MAC per network; copy it from the hotspot clients after the device connected once."}
+          </Hint>
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
@@ -91,7 +100,7 @@ function LeaseModal({
   );
 }
 
-export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, esp }: EditorProps & { clients: HotspotClient[] }) {
+export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, ownPage, esp }: EditorProps & { clients: HotspotClient[] }) {
   const [editing, setEditing] = useState<{ lease: StaticLease | null } | null>(null);
   const groupName = (id: string) => config.groups.find((g) => g.id === id)?.name ?? config.usbLinks.find((u) => u.id === id)?.name ?? `${id} (deleted)`;
   const order = new Map(config.groups.map((g, i) => [g.id, i]));
@@ -109,7 +118,7 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, e
         <Text size="sm" c="dimmed">
           {esp
             ? "A device with a fixed IP always gets the same address, on the radio or port that has its network's own addresses. On a HaLow board it gets another one: boards can't give fixed IPs."
-            : "A device with a fixed IP always gets the same address in its network (root engine)."}
+            : `A device with a fixed IP always gets the same address in its network${ownPage ? "" : " (root engine)"}.`}
         </Text>
         {!readOnly && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setEditing({ lease: null })} disabled={config.groups.length === 0}>
@@ -117,7 +126,8 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, e
           </Button>
         )}
       </Group>
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.staticLeases}
         rowKey={(l) => `${l.mac}|${l.groupId}|${l.ip}`}
         minWidth={560}
@@ -156,12 +166,12 @@ export function FixedIpsEditor({ config, onChange, readOnly, clients, managed, e
           },
         ]}
       />
-      {editing && <LeaseModal config={config} initial={editing.lease} clients={clients} onClose={() => setEditing(null)} onSave={save} />}
+      {editing && <LeaseModal config={config} initial={editing.lease} ownPage={ownPage} clients={clients} onClose={() => setEditing(null)} onSave={save} />}
     </Stack>
   );
 }
 
-export function BlockedEditor({ config, onChange, readOnly, clients, router = false, managed }: EditorProps & { clients: HotspotClient[] }) {
+export function BlockedEditor({ config, onChange, readOnly, clients, managed, ownPage, ...p }: EditorProps & { clients: HotspotClient[] }) {
   const [mac, setMac] = useState("");
   const normalized = normalizeMac(mac);
   const already = normalized !== null && config.blockedMacs.some((m) => normalizeMac(m) === normalized);
@@ -213,11 +223,12 @@ export function BlockedEditor({ config, onChange, readOnly, clients, router = fa
           )}
         </Group>
       )}
-      <DataTable
+      <EditorTable
+        ownPage={ownPage}
         data={config.blockedMacs}
         rowKey={(m) => m}
         minWidth={360}
-        empty={<Empty title="No blocked devices">Block a device to keep it off every network of this {router ? "router" : "phone"}.</Empty>}
+        empty={<Empty title="No blocked devices">Block a device to keep it off every network of this {nounOf(p)}.</Empty>}
         columns={[
           { key: "mac", header: "MAC", render: (m) => <Mono>{m}</Mono>, sort: (m) => m },
           {

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stops SegAP's access points, DHCP and DNS without segapd's help. Used when segapd doesn't work, and by the package's
+# removal.
+systemctl stop 'segap-hostapd@*.service' 'segap-dnsmasq@*.service'

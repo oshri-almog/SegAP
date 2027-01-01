@@ -6,8 +6,8 @@
  * Unknown keys are kept (the format grows): objects are copied with spread and only known fields are touched.
  *
  * A SegAP router (segapd on OpenWrt, P5) uses the same config.json plus router fields: `bands`, `width5`, per
- * network `uplink` and `uplinkStrict`, `location` and `tailscaleStorage`; it ignores the Android-only ones (iface,
- * wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
+ * network `uplink`, `uplinkStrict` and `uplinkLan`, `location` and `tailscaleStorage`; it ignores the Android-only ones
+ * (iface, wifiMode, macMode, bssid, engineMode). Its checks are segapd's (validateRouterConfig, allProblems with "openwrt").
  * What an ESP32 device adds from 0.3 on (`on`, `radios`, `halow`, `esp32`): esp32Config.ts.
  *
  * Shared by the web UI (its editors) and the server (config sets: configsets/merge.ts checks a merged configuration
@@ -68,6 +68,11 @@ export interface PhoneGroup {
   uplink?: string;
   /** Router: with a pinned uplink down, no internet (true) instead of the router's main route (false). */
   uplinkStrict?: boolean;
+  /**
+   * Router: whether devices here may reach the private networks behind the uplink (at home: the home network). Absent:
+   * yes. Only segapd on Linux (a Raspberry Pi) can close it; there a closed network stays closed until this says true.
+   */
+  uplinkLan?: boolean;
   /** ESP32 0.3: the radios and ports it is on (esp32Config.ts, carriersOf); absent: the device's own radio. */
   on?: string[];
   /** ESP32 0.3: a Wi-Fi name of its own; "" or absent: the profile's. */
@@ -244,6 +249,7 @@ export function readGroup(g: Record<string, unknown>): PhoneGroup {
   const router: Partial<PhoneGroup> = {};
   if (typeof g["uplink"] === "string") router.uplink = g["uplink"];
   if (typeof g["uplinkStrict"] === "boolean") router.uplinkStrict = g["uplinkStrict"];
+  if (typeof g["uplinkLan"] === "boolean") router.uplinkLan = g["uplinkLan"];
   if (Array.isArray(g["on"])) router.on = strings(g, "on");
   if (typeof g["ssid"] === "string") router.ssid = g["ssid"];
   return {
@@ -454,9 +460,17 @@ export function newGroupBase(c: PhoneConfig): string {
   return `192.168.${tens.find(free) ?? any.find(free) ?? 1}`;
 }
 
-/** A new network in a free /24 (newGroupBase): gateway .1, DHCP .100-.200. */
-export function suggestNewGroup(c: PhoneConfig, name: string): PhoneGroup {
-  const base = newGroupBase(c);
+/** The config with [subnets], which a new network must stay out of, as if they were behind a USB link. */
+function withTaken(c: PhoneConfig, subnets: readonly string[]): PhoneConfig {
+  return subnets.length === 0 ? c : { ...c, usbLinks: [...c.usbLinks, { ...readUsbLink({}), remoteSubnets: [...subnets] }] };
+}
+
+/**
+ * A new network in a free /24 (newGroupBase): gateway .1, DHCP .100-.200. [taken]: subnets the device itself is in (its
+ * home network), as "a.b.c.d/p".
+ */
+export function suggestNewGroup(c: PhoneConfig, name: string, taken: readonly string[] = []): PhoneGroup {
+  const base = newGroupBase(withTaken(c, taken));
   return {
     id: nextGroupId(c),
     name,
@@ -898,6 +912,7 @@ export function validateRouterConfig(c: PhoneConfig, esp32 = false): string[] {
   c.groups.forEach((g) => {
     if (g["uplink"] !== undefined && typeof g["uplink"] !== "string") errors.push('Uplink must be "auto" or an interface name');
     if (g["uplinkStrict"] !== undefined && typeof g["uplinkStrict"] !== "boolean") errors.push("uplinkStrict must be true or false");
+    if (g["uplinkLan"] !== undefined && typeof g["uplinkLan"] !== "boolean") errors.push("uplinkLan must be true or false");
   });
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(c.ssid)) errors.push("Network name can't contain control characters");

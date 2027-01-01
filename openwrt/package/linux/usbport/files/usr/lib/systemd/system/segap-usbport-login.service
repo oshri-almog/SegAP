@@ -1,0 +1,22 @@
+# Only for a console that can't run. A unit of its own and not serial-getty@ttyGS0: some images change that one to log in
+# without a password until they are set up.
+[Unit]
+Description=Login prompt on the USB port
+BindsTo=dev-ttyGS0.device
+After=dev-ttyGS0.device
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=-/sbin/agetty --noreset --noclear --keep-baud 115200 - vt220
+Restart=always
+RestartSec=2
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/ttyGS0
+# As in segap-usbport-console.service.
+TTYReset=no
+TTYVHangup=yes
+UtmpIdentifier=ttyGS0
+KillMode=process
+IgnoreSIGPIPE=no
+SendSIGHUP=yes

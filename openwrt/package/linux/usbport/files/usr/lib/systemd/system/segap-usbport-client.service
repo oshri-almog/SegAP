@@ -1,0 +1,11 @@
+# Started by segapd for the role wan. It asks on the USB interface only; the board's other connections stay with
+# NetworkManager or systemd-networkd.
+[Unit]
+Description=SegAP USB port: get an address from the connected device
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/sbin/segapd usbport client
+Restart=always
+RestartSec=5
+UMask=0077

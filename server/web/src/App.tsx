@@ -2,7 +2,7 @@
  * Providers and routes. The API answers 401 when the session ended: every page except /login and /setup is
  * behind RequireAuth, which also sends a fresh server (no user yet) to /setup.
  *
- * The same UI is served by the local console on the Docker host (GET /setup/status says `console: "local"`). There
+ * The same UI is served by the local console on the server's own computer (GET /setup/status says `console: "local"`). There
  * it has only login, setup and Admin → Tailscale (at /), and no live socket: the console serves nothing else.
  */
 import { MantineProvider } from "@mantine/core";
@@ -109,7 +109,8 @@ function RequireAuth({ children }: { children: ReactNode }) {
   const setup = useSetupStatus();
   const location = useLocation();
   if (me.isPending || (me.data === null && setup.isPending)) return <Loading label="Loading…" />;
-  if (me.isError) return <ErrorAlert error={me.error} onRetry={() => void me.refetch()} />;
+  // the server away for a moment takes no open page with it (nor a dialog with a password shown once)
+  if (me.isError && !me.data) return <ErrorAlert error={me.error} onRetry={() => void me.refetch()} />;
   if (!me.data) {
     if (setup.data?.needsSetup) return <Navigate to="/setup" replace />;
     const next = location.pathname + location.search;

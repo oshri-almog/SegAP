@@ -1,0 +1,1 @@
+SegAP has one Wi-Fi radio, and that runs one band at a time: it runs 5 GHz, not 2.4 GHz, because the Raspberry Pi's own Wi-Fi is on 2.4 GHz and would be disturbed. Devices that know only 2.4 GHz can't join; a second USB Wi-Fi adapter runs both

@@ -21,6 +21,7 @@ import type { Ctx } from "../context.js";
 import { newToken, normalizeCode, safeEqual, sha256 } from "../crypto.js";
 import { exec, many, one, tx, type Queryable } from "../db.js";
 import { HttpError } from "../http.js";
+import { takeEnrollmentPasswords } from "../services/linuxusers.js";
 import { redactSecrets } from "../tailscale/types.js";
 
 /** The only refusal of a code, whatever the reason. */
@@ -81,9 +82,11 @@ export async function enrollDevice(ctx: Ctx, body: EnrollRequest, src: EnrollSou
         body.device.android ?? null, body.device.root ?? null, platform, body.device.os ?? null, body.device.arch ?? null,
         body.device.mac?.toLowerCase() ?? null]);
     await exec(c, "UPDATE enrollments SET used_at = now(), device_id = $2 WHERE id = $1", [e.id, d!.id]);
+    const linuxUsers = await takeEnrollmentPasswords(ctx, c, e.id, d!.id, platform);
     await audit(c, { userId: null, action: "device.enroll", targetType: "device", targetId: d!.id,
       summary: `enrolled ${name}${src.via === "public" ? " through the public enrollment endpoint (Tailscale Funnel)" : ""}`,
-      details: { model: body.device.model, appVersion: body.device.appVersion, platform, via: src.via, code: e.kind, ...(needsTailnet ? { needsTailnet } : {}) }, ip: src.ip });
+      details: { model: body.device.model, appVersion: body.device.appVersion, platform, via: src.via, code: e.kind, ...(needsTailnet ? { needsTailnet } : {}),
+        ...(linuxUsers.length ? { linuxUsers } : {}) }, ip: src.ip });
     return { deviceId: d!.id, name, kind: e.kind };
   });
   const res: EnrollResponse = { deviceId: out.deviceId, token, serverName: ctx.cfg.serverName };
