@@ -221,7 +221,19 @@ static cJSON *board(const cJSON *link, const segap_usb_board_t *b, int m, int64_
     return o;
 }
 
-// One entry per link of the configuration, as from the other routers.
+// One that no link names: a fifth, one whose link was deleted, one that gets its internet over USB from somebody else.
+static cJSON *strange_board(const segap_usb_board_t *b) {
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "linkId", "");
+    ag_add_text(o, "serial", b->serial, 64);
+    ag_add_text(o, "name", b->name, 80);
+    cJSON_AddBoolToObject(o, "up", false);
+    ag_add_text(o, "where", b->where, 16);
+    ag_add_text(o, "error", b->error[0] ? b->error : NULL, 400);
+    return o;
+}
+
+// One entry per link of the configuration, as from the other routers, and the boards without one.
 static cJSON *boards(const cJSON *cfg, int m, int64_t now) {
     segap_usb_board_t *b = ag_big_alloc(SEGAP_USB_BOARDS * sizeof *b);
     size_t n = b ? segap_usb_boards(b, SEGAP_USB_BOARDS) : 0;
@@ -231,6 +243,11 @@ static cJSON *boards(const cJSON *cfg, int m, int64_t now) {
         size_t i = 0;
         while (i < n && strcmp(b[i].serial, ag_json_str(l, "serial"))) i++;
         if (cJSON_IsObject(l) && cJSON_GetArraySize(list) < 8) cJSON_AddItemToArray(list, board(l, i < n ? b + i : NULL, m, now));
+    }
+    for (size_t i = 0; i < n && cJSON_GetArraySize(list) < 8; i++) {
+        const cJSON *x = NULL;
+        cJSON_ArrayForEach(x, list) if (!strcmp(ag_json_str(x, "serial"), b[i].serial)) break;
+        if (!x) cJSON_AddItemToArray(list, strange_board(b + i));
     }
     free(b);
     return list;

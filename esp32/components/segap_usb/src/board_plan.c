@@ -56,14 +56,20 @@ static void put_blocked(cJSON *wifi, const segap_plan_t *p) {
     cJSON *a = cJSON_AddArrayToObject(wifi, "blocked");
     for (int i = 0; i < p->n_blocked && i < 32; i++) {
         const uint8_t *m = p->blocked[i];
+        static const uint8_t none[6];
         char t[18];
-        if (m[0] & 1) continue;
+        bool twice = false;         // the board keeps each once, and takes no settings with a 0 in the list
+        for (int k = 0; k < i; k++) twice |= !memcmp(p->blocked[k], m, 6);
+        if (m[0] & 1 || twice || !memcmp(m, none, 6)) continue;
         snprintf(t, sizeof t, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
         cJSON_AddItemToArray(a, cJSON_CreateString(t));
     }
 }
 
-static void put_wifi(cJSON *set, const board_ask_t *a, const board_status_t *st, const segap_plan_seg_t *s, int isolate) {
+static void fail(board_want_t *o, const char *text) { if (!o->problem[0]) snprintf(o->problem, sizeof o->problem, "%s", text); }
+
+static void put_wifi(cJSON *set, const board_ask_t *a, const board_status_t *st, const segap_plan_seg_t *s, int isolate, board_want_t *o) {
+    if (!a->plan->net[s->net].password[0]) fail(o, "The network's password is missing: type it again");      // lost, never an open network
     cJSON *w = sub(set, "wifi");
     uint8_t ch = s->channel ? s->channel : a->wifi_channel;
     put(w, "mode", "ap");
@@ -82,8 +88,6 @@ static void put_wifi(cJSON *set, const board_ask_t *a, const board_status_t *st,
 static const char *const halow_modes[] = { "", "off", "sta", "ap", "mesh_gw", "mesh_point" };   // segap_halow_mode_t
 static bool gives(segap_halow_mode_t m) { return m == SEGAP_HALOW_AP || m == SEGAP_HALOW_MESH_GW; }        // it is an access point
 static bool takes(segap_halow_mode_t m) { return m == SEGAP_HALOW_STA || m == SEGAP_HALOW_MESH_POINT; }
-
-static void fail(board_want_t *o, const char *text) { if (!o->problem[0]) snprintf(o->problem, sizeof o->problem, "%s", text); }
 
 static bool is_own(const board_ask_t *a, const uint8_t m[6]) {
     for (int i = 0; i < a->n_own; i++) if (!memcmp(a->own[i], m, 6)) return true;
@@ -121,8 +125,9 @@ static void hold_on(cJSON *set, const board_ask_t *a, const board_status_t *st, 
     int n = 0;
     if (is(h, "ssid", l->halow.ssid) && cJSON_IsTrue(obj(h, "bases_only")))
         cJSON_ArrayForEach(b, obj(h, "bases")) if (n < 4 && cJSON_IsString(b) && board_mac(b->valuestring, to[n]) && !is_own(a, to[n])) n++;
-    if (!n && !strcmp(st->halow, "sta") && st->halow_up && memcmp(st->halow_bssid, none, 6) && !is_own(a, st->halow_bssid)) memcpy(to[n++], st->halow_bssid, 6);
-    if (!n) fail(o, "An access point of this device has the same HaLow name: pick the one this board is to join, else it may join our own");
+    if (!n && !a->own_starts && !strcmp(st->halow, "sta") && st->halow_up && memcmp(st->halow_bssid, none, 6) && !is_own(a, st->halow_bssid)) memcpy(to[n++], st->halow_bssid, 6);
+    if (!n && a->own_starts) o->wait = true;        // the one it is connected to may be ours: known in a moment
+    else if (!n) fail(o, "An access point of this device has the same HaLow name: pick the one this board is to join, else it may join our own");
     else put_base_list(sub(set, "halow"), to, n);
 }
 
@@ -133,6 +138,7 @@ static void put_halow(cJSON *set, const board_ask_t *a, const segap_plan_link_t 
     if (m == SEGAP_HALOW_OFF) return;
     if (l->halow.region[0]) put(h, "region", l->halow.region);
     put(h, "ssid", l->halow.ssid);
+    if (!l->halow.open && !l->halow.password[0]) fail(o, "Its HaLow password is missing: type it again");       // lost, never an open network
     put_pass(h, "pass", "open", l->halow.open ? "" : l->halow.password);
     if (l->halow.tx_dbm) put_num(h, "tx_power_dbm", l->halow.tx_dbm);
     if (m == SEGAP_HALOW_STA) { put_bases(h, a, l, o); return; }
@@ -196,10 +202,15 @@ static void as_client(cJSON *set, const board_ask_t *a, const board_status_t *st
     if (!o->managed) return;
     put_bool(usb, "wan_admin", true);
     const int apart = isolate(p, st, l, o);
-    if (o->seg[0] >= 0) put_wifi(set, a, st, &p->seg[o->seg[0]], apart);
-    o->wait = o->seg[0] >= 0 && !p->seg[o->seg[0]].channel && !a->wifi_channel;
+    if (o->seg[0] >= 0) put_wifi(set, a, st, &p->seg[o->seg[0]], apart, o);
+    o->wait |= o->seg[0] >= 0 && !p->seg[o->seg[0]].channel && !a->wifi_channel;
     if (o->seg[1] >= 0) put_lan(sub(set, "halow"), p, &p->seg[o->seg[1]], apart);
     o->factory = st->factory_login && (o->seg[0] >= 0 || o->seg[1] >= 0 || gives(l->halow.mode));
+}
+
+// Nothing for its Wi-Fi: then it is off. HaLowRouter comes with a hotspot of its own, whose password is published.
+static bool no_wifi(const segap_plan_link_t *l, const board_want_t *o) {
+    return l && o->managed && o->seg[0] < 0 && (o->client || (l->halow.mode == SEGAP_HALOW_OFF && !l->source));
 }
 
 // What depends on the board's own settings. A second way to the internet on an access point would lead past this device.
@@ -237,8 +248,8 @@ static void as_router(cJSON *set, const board_ask_t *a, const segap_plan_link_t 
 // A radio that we switched on and that has no job any more: the old name and password must not stay on the air.
 static void take_back(cJSON *set, const board_ask_t *a, const segap_plan_link_t *l, const board_want_t *o) {
     if ((a->ours & OURS_WIFI) && o->seg[0] < 0) put(sub(set, "wifi"), "mode", "off");
-    if (l && l->halow.mode != SEGAP_HALOW_KEEP) return;
-    if ((a->ours & OURS_HALOW_LAN) && o->seg[1] < 0) {      // the user's own access point, in which a network of ours was: HaLowRouter's addresses again
+    const bool keep = !l || l->halow.mode == SEGAP_HALOW_KEEP;
+    if ((a->ours & OURS_HALOW_LAN) && o->seg[1] < 0 && (keep || gives(l->halow.mode))) {    // an access point in which a network of ours was: HaLowRouter's addresses again
         cJSON *lan = sub(sub(set, "halow"), "lan");
         put(lan, "ip", "192.168.150.1");
         put(lan, "mask", "255.255.255.0");
@@ -246,13 +257,14 @@ static void take_back(cJSON *set, const board_ask_t *a, const segap_plan_link_t 
         put(lan, "dhcp_end", "192.168.150.199");
         put_bool(lan, "nat", true);
     }
+    if (!keep) return;
     bool up = (a->ours & OURS_HALOW_UP) && o->client;       // it was the way in before the direction changed
     if (((a->ours & OURS_HALOW_AP) && o->seg[1] < 0) || up) put(sub(set, "halow"), "mode", "off");
 }
 
 static void mark(board_want_t *o, const segap_plan_link_t *l) {
     o->ours = (uint8_t)((o->seg[0] >= 0 ? OURS_WIFI : 0) | (l && gives(l->halow.mode) ? OURS_HALOW_AP : 0) | (l && takes(l->halow.mode) ? OURS_HALOW_UP : 0) |
-                        (o->client ? OURS_CLIENT : 0) | (l && l->halow.mode == SEGAP_HALOW_KEEP && o->seg[1] >= 0 ? OURS_HALOW_LAN : 0));
+                        (o->client ? OURS_CLIENT : 0) | (o->seg[1] >= 0 ? OURS_HALOW_LAN : 0));
 }
 
 void board_want(const board_ask_t *a, const board_status_t *st, const cJSON *have, board_want_t *o) {
@@ -282,6 +294,7 @@ void board_want(const board_ask_t *a, const board_status_t *st, const cJSON *hav
         cJSON_free(t);
     }
     if (have && halow && l->halow.mode == SEGAP_HALOW_STA && !l->halow.n_bases && own_name(a, l)) hold_on(set, a, st, l, have, o);
+    if (have && no_wifi(l, o) && is(obj(have, "wifi"), "mode", "ap")) put(sub(set, "wifi"), "mode", "off");
     beside(set, st, have, o);
     if (o->problem[0] || !t || !set->child) cJSON_Delete(set);
     else o->set = set;
@@ -350,7 +363,9 @@ void board_owns(const segap_plan_t *p, int link, char owns[4][16]) {
     find_segs(&(board_ask_t){ .plan = p, .link = link, .hotspots = true }, seg);
     strcpy(owns[n++], "usb");
     if (!p->link[link].router) strcpy(owns[n++], "wan.ifs.usb");
-    if (seg[0] >= 0) strcpy(owns[n++], "wifi");
+    const segap_plan_link_t *l = &p->link[link];
+    const board_want_t w = { .client = !l->router, .managed = l->halow.mode != SEGAP_HALOW_KEEP || seg[0] >= 0 || seg[1] >= 0, .seg = { seg[0], seg[1] } };
+    if (seg[0] >= 0 || no_wifi(l, &w)) strcpy(owns[n++], "wifi");
     if (p->link[link].halow.mode != SEGAP_HALOW_KEEP) strcpy(owns[n++], "halow");
     else if (seg[1] >= 0) strcpy(owns[n++], "halow.lan");
 }

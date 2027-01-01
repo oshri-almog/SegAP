@@ -63,7 +63,7 @@ function boardCard(b, l) {
 
 // ---- What is this board for?
 function jobForm(root, l, b) {
-  const h = l.halow || {}, job = jobOf(c, l), can = b?.can, name = l.name, on = { wifi: "wifi:" + l.id, halow: "halow:" + l.id }, radio = activeProfile(c).radios?.[on.wifi] || {};
+  const h = l.halow || {}, job = jobOf(c, l), can = canOf(b), name = l.name, on = { wifi: "wifi:" + l.id, halow: "halow:" + l.id }, radio = activeProfile(c).radios?.[on.wifi] || {};
   const cannot = { internet: "", ap: can && !can.includes("ap") && !can.includes("wifi") && "This board has HaLow client only", gateway: can && !can.includes("mesh") && "This board can't be in a mesh", point: can && !can.includes("mesh") && "This board can't be in a mesh", none: "" };
   const choices = Object.entries(JOBS).map(([k, text]) => [k, el("input", { type: "radio", name: "job", value: k, checked: k === job, disabled: !!cannot[k] }), text]);
   const now = () => choices.find(x => x[1].checked)?.[0] || "";

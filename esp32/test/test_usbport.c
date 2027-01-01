@@ -27,6 +27,8 @@ static segap_board_t board = { .usb_main = true };
 static segap_plan_t plan = { .number = 7 };
 static bool no_plan, allowed = true;
 static segap_safe_t safe;
+static bool usb_runs = true;
+bool segap_usb_running(void) { return usb_runs; }
 static int done, failed, otg, starts, follower;
 static uint32_t done_number;
 static char told[200];
@@ -95,6 +97,9 @@ static void starts_(void) {
 
     assert(start(SEGAP_PORT_BOARDS) == SEGAP_USBPORT_BOARDS && done && otg == 1 && segap_usbport_takes_boards() && starts == 101);
     assert(fake_us == PORT_WAIT_MS * 1000);
+    usb_runs = false;           // nobody would serve it: the wires stay where they are
+    assert(start(SEGAP_PORT_BOARDS) == SEGAP_USBPORT_ERROR && !otg && strstr(told, "restart this device"));
+    usb_runs = true;
     assert(start(SEGAP_PORT_NETWORK) == SEGAP_USBPORT_WAITING && done && otg == 0 && !segap_usbport_takes_boards() && starts == 101);
 
     // a computer on the port: it matters for boards only, and only one that is seen in the 4 s

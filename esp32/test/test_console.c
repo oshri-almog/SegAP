@@ -187,6 +187,10 @@ static void test_links(void) {
     assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(l, 3), "id")), "u2"));
     assert(!strcmp(board_link_add(d, "0E5EA1000003", true), "At most 4 USB links"));
     cJSON_Delete(d);
+    // names that were left by a link that is gone: the new board doesn't inherit them
+    d = cJSON_Parse("{\"groups\":[{\"id\":\"g1\",\"on\":[\"radio0\",\"wifi:u1\"]}],\"esp32\":{\"uplinks\":[\"usb:u2\"]},\"profiles\":[{\"radios\":{\"halow:u3\":{}}}]}");
+    assert(!board_link_add(d, "0E5EA1000002", false) && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(d, "usbLinks"), 0), "id")), "u4"));
+    cJSON_Delete(d);
     d = cJSON_Parse("{\"usbLinks\":null}");
     assert(!board_link_add(d, "0E5EA1000003", true));
     char *t = cJSON_PrintUnformatted(d);

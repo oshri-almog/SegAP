@@ -66,10 +66,12 @@ struct mdev {
     // hub
     int ports;
     bool change;                // its own status
-    struct { mdev_t *d; bool power, conn, enable, c_conn, c_enable, c_reset; uint32_t reset_until; } p[8];
+    bool stubborn_reset;        // a reset of a port goes to its end, also when its device goes meanwhile
+    struct { mdev_t *d; bool power, conn, enable, c_conn, c_enable, c_reset, c_over, shorted; uint32_t reset_until; } p[8];
 };
 void md_plug(mdev_t *d, int root, mdev_t *hub, int port);
 void md_unplug(mdev_t *d);
+void md_over_current(mdev_t *hub, int port, bool off);
 mdev_t *md_on_root(int root);
 void md_reset(mdev_t *d, bool high_allowed);
 void md_off(mdev_t *d);         // no bus any more

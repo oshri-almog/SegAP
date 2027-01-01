@@ -426,7 +426,12 @@ static char *page(rc_t *r, struct http *h) {
     }
     if (!strncmp(p, "/api/clients", 12)) return strdup(r->clients);
     if (!strncmp(p, "/api/config", 11) && !h->post) { cJSON *c = strstr(p, "export=1") ? cJSON_Duplicate(r->runs, true) : masked(r->runs); set_text(c, "rev", rev); return print(c); }
-    if (!strncmp(p, "/api/channels", 13)) { r->channels_asked++; return cJSON_PrintUnformatted(at(r->channels, arg(p, "region", x))); }
+    if (!strncmp(p, "/api/channels", 13)) {
+        r->channels_asked++;
+        const cJSON *l = at(r->channels, arg(p, "region", x));
+        if (!l) { h->code = 500; return strdup("{\"error\":\"busy\"}"); }
+        return cJSON_PrintUnformatted(l);
+    }
     if (!h->post) { h->code = 404; return strdup("not found"); }
     assert(h->asked_with);
     if (!strncmp(p, "/api/config/confirm", 19)) {

@@ -13,6 +13,9 @@
 //   P12  an error and "channel halted" that come apart; no wait for the hardware without a limit, and a channel that never stops is given to
 //        nobody; "buffer not available" is a failed transfer and no abort; two tasks may halt the same endpoint
 //   P13  a hub's own status change (its power supply) is acknowledged: else its bit stays set, and the next answers are mixed up
+//   P14  too much current on a port of a hub is acknowledged, and a port that the hub switched off for it is switched on again at P10's
+//        pauses. The original leaves the hub without reports, or asserts
+//   P15  a plug that bounces while its device is enumerated: the port begins anew. The original asserts
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

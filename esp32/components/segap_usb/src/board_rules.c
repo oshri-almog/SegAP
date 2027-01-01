@@ -223,8 +223,22 @@ void board_ip4_text(uint32_t ip, char out[16]) {
     snprintf(out, 16, "%u.%u.%u.%u", (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255), (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255));
 }
 
+// Also by a name that was left when its link went: the new board would get what the old one had.
+static bool named(const cJSON *list, const char *id) {          // "wifi:u1", "halow:u1", "usb:u1"
+    const cJSON *x;
+    cJSON_ArrayForEach(x, list) {
+        const char *s = x->string ? x->string : cJSON_GetStringValue(x), *p = s ? strchr(s, ':') : NULL;
+        if (p && !strcmp(p + 1, id)) return true;
+    }
+    return false;
+}
+
 static bool id_used(const cJSON *doc, const char *id) {
     static const char *const in[] = { "usbLinks", "groups" };
+    const cJSON *g;
+    cJSON_ArrayForEach(g, obj(doc, "groups")) if (named(obj(g, "on"), id)) return true;
+    cJSON_ArrayForEach(g, obj(doc, "profiles")) if (named(obj(g, "radios"), id)) return true;
+    if (named(obj(obj(doc, "esp32"), "uplinks"), id) || named(obj(obj(doc, "esp32"), "uplinkCheck"), id)) return true;
     for (int i = 0; i < 2; i++) {
         const cJSON *x;
         cJSON_ArrayForEach(x, obj(doc, in[i])) if (!strcmp(str(x, "id"), id)) return true;

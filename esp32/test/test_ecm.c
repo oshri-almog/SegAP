@@ -40,6 +40,11 @@ static void cable(void) {
     assert(cable_notice(&c, down, 8) && c.told && !c.up && !cable_notice(&c, down, 8));
     assert(cable_notice(&c, up, 8) && c.up && !cable_notice(&c, up, 7));
     assert(cable_notice(&c, fast, 16) && c.mbit == 1000 && !cable_notice(&c, fast, 16) && !cable_notice(&c, fast, 8));
+    c = (cable_t){ 0 };             // packets of 8 and of 16 bytes
+    assert(cable_packet(&c, up, 8, 8) && c.up && !cable_packet(&c, fast, 8, 8) && cable_packet(&c, fast + 8, 8, 8) && c.mbit == 1000);
+    assert(!cable_packet(&c, fast, 8, 8) && cable_packet(&c, down, 8, 8) && !c.up && cable_packet(&c, up, 8, 16) && c.up);
+    c.mbit = 0;
+    assert(cable_packet(&c, fast, 16, 16) && c.mbit == 1000 && cable_packet(&c, down, 8, 64) && !c.part_n);
     assert(ecm_frame_ok(14) && ecm_frame_ok(1514) && !ecm_frame_ok(13) && !ecm_frame_ok(1515));
 }
 
@@ -93,9 +98,15 @@ static void new_starts(void) {
         for (; t < 200000; t += 100) { if (fall == 2 && t > from + 10000) in.behind = 1; if (root_cycle_step(&c, &in, t)) { assert(!when); when = t - from; } }
         assert(fall == 0 ? when >= 15000 && when < 15200 : fall == 1 ? when >= 45000 && when < 45200 : !when);
     }
-    memset(&c, 0, sizeof c);
+    memset(&c, 0, sizeof c);        // one that the library gave up: growing pauses, and anew once something worked for a minute
     in = (root_input_t){ .hub = true, .hub_lost = true };
-    assert(root_cycle_step(&c, &in, 5) && !root_cycle_step(&c, &in, 600004) && root_cycle_step(&c, &in, 600005));
+    int starts = 0;
+    for (uint32_t t = 5; t < 1000000; t += 100) starts += root_cycle_step(&c, &in, t);
+    assert(starts == 6 && root_cycle_wait(&c, 1000000) > 300000);          // 0 5 20 80 380 980 s
+    in.good = 1;
+    assert(!root_cycle_step(&c, &in, 1000000) && !c.dead && !root_cycle_step(&c, &in, 1060000));
+    in.good = 0;
+    assert(root_cycle_step(&c, &in, 1060100));
 }
 
 int main(void) {

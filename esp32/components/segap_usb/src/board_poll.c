@@ -57,6 +57,7 @@ esp_err_t board_login_store(const char *s, const char *user, const char *pass, b
     if (b) {
         if (on_board) memset(&b->logins, 0, sizeof b->logins);
         b->stored = 1;
+        b->worked = on_board;
         b->poll_now = b->login_new = true;
         b->login_why[0] = 0;
         strcpy(b->api_error, board_may_try(&b->logins, usb_ms()) ? "" : "Too many wrong passwords: the new one is tried in a few minutes, before that the board would lock SegAP out");
@@ -136,7 +137,7 @@ static void note_code(board_t *b, const board_t *c, int code, bool next) {
         board_tried(&b->logins, code, now);
         b->locked = code == 429;
         if (code >= 200 && code <= 299 && !b->fine_ms && b->look == LOOK_CANT) b->look = LOOK_UNKNOWN;      // with a login more is possible
-        if (code >= 200 && code <= 299) { b->fine_ms = now; b->refused = b->asked = b->asking = false; }
+        if (code >= 200 && code <= 299) { b->fine_ms = now; b->worked = true; b->refused = b->asked = b->asking = false; }
         if (code == 401 && next) b->chg.old_login = true;       // it has gone back to the login before
         else if (code == 401 && !b->login_new) {
             b->refused = true;

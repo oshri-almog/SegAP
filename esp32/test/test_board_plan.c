@@ -121,7 +121,7 @@ static void test_details(void) {
     make("both", p, &a);
     p->net[0].reach_nets = 0;
     board_want(&a, &st, config, &w);
-    assert(w.managed && w.secrets && w.factory && w.client && w.seg[0] == 0 && w.seg[1] == 1 && w.ours == (OURS_CLIENT | OURS_WIFI | OURS_HALOW_AP) && !w.note[0]);
+    assert(w.managed && w.secrets && w.factory && w.client && w.seg[0] == 0 && w.seg[1] == 1 && w.ours == (OURS_CLIENT | OURS_WIFI | OURS_HALOW_AP | OURS_HALOW_LAN) && !w.note[0]);
     assert(!strcmp(text(w.set, "wifi.ap_pass"), "home-pass \"1\\") && at(w.set, "wifi.ap_channel")->valueint == 3 && at(w.set, "wifi.tx_power_qdbm")->valueint == 56);
     assert(!strcmp(text(w.set, "wifi.lan.ip"), "10.192.15.129") && !strcmp(text(w.set, "wifi.lan.dhcp_end"), "10.192.15.188") && cJSON_IsFalse(at(w.set, "wifi.lan.nat")));
     assert(!strcmp(text(w.set, "wan.ifs.usb.dns1"), "1.1.1.1") && !strcmp(text(w.set, "eth.mode"), "off") && cJSON_IsFalse(at(w.set, "sys.dns_proxy")) && cJSON_IsFalse(at(w.set, "wifi.lan.isolate")));
@@ -131,17 +131,43 @@ static void test_details(void) {
     board_want(&a, &st, config, &w); assert(w.choose); cJSON_Delete(w.set);
     // devices that are blocked; a network's own channel is left to SegAP
     make("both", p, &a);
-    p->seg[0].channel = 0; p->n_blocked = 1; memcpy(p->blocked[0], "\x0E\x5E\xA1\1\2\3", 6);
+    p->seg[0].channel = 0; p->n_blocked = 4;    // one twice, and an address that the board would refuse
+    memcpy(p->blocked[1], "\x0E\x5E\xA1\1\2\3", 6); memcpy(p->blocked[2], p->blocked[1], 6); memcpy(p->blocked[3], "\x0E\x5E\xA1\1\2\4", 6);
     board_want(&a, &st, config, &w);
-    assert(at(w.set, "wifi.ap_channel")->valueint == 6 && !strcmp(cJSON_GetArrayItem(at(w.set, "wifi.blocked"), 0)->valuestring, "0E:5E:A1:01:02:03"));
+    assert(at(w.set, "wifi.ap_channel")->valueint == 6 && !strcmp(cJSON_GetArrayItem(at(w.set, "wifi.blocked"), 0)->valuestring, "0E:5E:A1:01:02:03") && cJSON_GetArraySize(at(w.set, "wifi.blocked")) == 2);
     const uint64_t hash = w.hash;
     cJSON_Delete(w.set);
     // "Stop": the 2.4 GHz hotspot goes, once; HaLow stays
     a.hotspots = false; a.ours = w.ours;
     board_want(&a, &st, config, &w);
-    assert(w.hash != hash && !strcmp(text(w.set, "wifi.mode"), "off") && !at(w.set, "wifi.ap_ssid") && !strcmp(text(w.set, "halow.mode"), "ap") && w.ours == (OURS_CLIENT | OURS_HALOW_AP));
+    assert(w.hash != hash && !strcmp(text(w.set, "wifi.mode"), "off") && !at(w.set, "wifi.ap_ssid") && !strcmp(text(w.set, "halow.mode"), "ap") && w.ours == (OURS_CLIENT | OURS_HALOW_AP | OURS_HALOW_LAN));
     a.ours = w.ours; cJSON_Delete(w.set);
+    d = cJSON_Duplicate(config, true); cJSON_ReplaceItemInObject(cJSON_GetObjectItem(d, "wifi"), "mode", cJSON_CreateString("off"));
+    board_want(&a, &st, d, &w); assert(!at(w.set, "wifi")); cJSON_Delete(w.set); cJSON_Delete(d);
+
+    // an access point without a network for its Wi-Fi: HaLowRouter's own hotspot goes off, and stays our business
+    char own[4][16];
+    for (int i = 0; i < 2; i++) {
+        make(i ? "halow-off" : "halow", p, &a);
+        p->link[0].source = false;
+        board_want(&a, &st, config, &w); assert(!strcmp(text(w.set, "wifi.mode"), "off")); cJSON_Delete(w.set);
+        board_owns(p, 0, own); assert(!strcmp(own[i ? 1 : 2], "wifi"));
+    }
+    make("internet", p, &a);            // not on one that gives internet: that is as it was set up
     board_want(&a, &st, config, &w); assert(!at(w.set, "wifi")); cJSON_Delete(w.set);
+    // its network leaves an access point that has a name of its own: HaLowRouter's addresses again, with NAT
+    make("halow-alone", p, &a);
+    a.ours = OURS_CLIENT | OURS_HALOW_AP | OURS_HALOW_LAN;
+    board_want(&a, &st, config, &w);
+    assert(!strcmp(text(w.set, "halow.lan.ip"), "192.168.150.1") && cJSON_IsTrue(at(w.set, "halow.lan.nat")) && !strcmp(text(w.set, "halow.mode"), "ap") && w.ours == (OURS_CLIENT | OURS_HALOW_AP));
+    cJSON_Delete(w.set);
+    // a password that got lost never opens a network
+    make("both", p, &a); p->net[0].password[0] = 0;
+    board_want(&a, &st, config, &w); assert(!w.set && strstr(w.problem, "password is missing"));
+    make("internet", p, &a); p->link[0].halow.password[0] = 0;
+    board_want(&a, &st, config, &w); assert(!w.set && strstr(w.problem, "password is missing"));
+    p->link[0].halow.open = true;
+    board_want(&a, &st, config, &w); assert(cJSON_IsTrue(at(w.set, "halow.open"))); cJSON_Delete(w.set);
 
     // networks kept apart
     make("two-nets", p, &a);
@@ -194,6 +220,9 @@ static void test_details(void) {
     st.halow_up = true; memcpy(st.halow_bssid, a.own[0], 6);
     board_want(&a, &st, config, &w); assert(!w.set && w.problem[0]);
     st.halow_bssid[5] = 0x66;
+    a.own_starts = true;        // that may be ours as well: a moment
+    board_want(&a, &st, config, &w); assert(w.wait && !w.problem[0]); cJSON_Delete(w.set);
+    a.own_starts = false;
     board_want(&a, &st, config, &w); assert(!strcmp(cJSON_GetArrayItem(at(w.set, "halow.bases"), 0)->valuestring, "0E:5E:A1:00:00:66") && cJSON_IsTrue(at(w.set, "halow.bases_only")));
     nothing_twice(&a, &st, config, &w); cJSON_Delete(w.set);
     st.halow_up = false;                        // once pinned it stays so, also while it isn't connected
@@ -213,7 +242,7 @@ static void test_details(void) {
     static const struct { const char *json, *own; } tries[] = { { "{\"sys\":{\"hostname\":\"x\"}}", NULL }, { "{\"wan\":{\"ifs\":{\"eth\":{}}}}", NULL }, { "{\"wan\":{\"ifs\":{\"usb\":{}}}}", "wan.ifs.usb" },
         { "{\"wan\":5}", "wan.ifs.usb" }, { "{\"wifi\":{\"ap_channel\":1}}", "wifi" }, { "{\"usb\":null}", "usb" } };
     for (int i = 0; i < 6; i++) { d = cJSON_Parse(tries[i].json); const char *o = board_owned(d, owns); assert(tries[i].own ? o && !strcmp(o, tries[i].own) : !o); cJSON_Delete(d); }
-    make("keep-halow", p, &a); board_owns(p, 0, owns); assert(!strcmp(owns[2], "halow.lan") && !owns[3][0]);
+    make("keep-halow", p, &a); board_owns(p, 0, owns); assert(!strcmp(owns[2], "wifi") && !strcmp(owns[3], "halow.lan"));
     make("unused", p, &a); board_owns(p, 0, owns); assert(!strcmp(owns[0], "usb") && !owns[1][0]);
     board_owns(p, -1, owns); assert(!owns[0][0]);
     cJSON_Delete(config); cJSON_Delete(f); free(p);

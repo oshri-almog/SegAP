@@ -3,7 +3,8 @@
 // (test/test_ecm.c).
 //
 // A replug concerns one place: a port of a hub, or a root port with a single device on it. Cycling a root port with a hub on it takes
-// everything behind the hub along, so it is the last means: when nothing else works there, at most every 10 minutes.
+// everything behind the hub along, so it is the last means: when nothing else works there, at most every 10 minutes. A hub that the library
+// gave up is different: nobody behind it can be disturbed any more, so it gets its new starts at growing pauses, the first at once.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,7 +44,10 @@ typedef struct {
     uint32_t cycled_ms;             // the last time
     int behind, before;             // devices now; before they began to go
     uint32_t fall_ms, empty_ms;     // since when they go; since when there is none. 0 = not so
-    bool lost;                      // the hub needs a new start
+    bool lost;                      // the hub needs a new start, as it seems: it may be that its boards were pulled out
+    bool dead;                      // the library gave the hub up, and nothing works on this port
+    int tries;                      // new starts of such a hub since something last worked for REPLUG_GOOD_MS
+    uint32_t good_ms;
 } root_cycle_t;
 bool root_cycle_step(root_cycle_t *c, const root_input_t *in, uint32_t now_ms);     // true: cycle the port now
 uint32_t root_cycle_wait(const root_cycle_t *c, uint32_t now_ms);                   // ms until it may be cycled again

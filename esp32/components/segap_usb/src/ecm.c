@@ -14,3 +14,13 @@ bool cable_notice(cable_t *c, const uint8_t *d, size_t n) {
     }
     return old.told != c->told || old.up != c->up || old.mbit != c->mbit;
 }
+
+bool cable_packet(cable_t *c, const uint8_t *d, size_t n, size_t mps) {
+    if (c->part_n == 8 && n >= 8 && d[0] == 0xA1 && (d[1] == 0x00 || d[1] == 0x2A)) c->part_n = 0;     // the next one: its data never came
+    if (n > sizeof c->part - c->part_n) n = sizeof c->part - c->part_n;
+    for (size_t i = 0; i < n; i++) c->part[c->part_n++] = d[i];
+    if (n && n == mps && c->part_n < sizeof c->part && !(c->part_n == 8 && !c->part[6] && !c->part[7])) return false;    // more follows
+    n = c->part_n;
+    c->part_n = 0;
+    return cable_notice(c, c->part, n);
+}

@@ -42,7 +42,7 @@ function settings(l, b, { rev, config, owns }) {
       await refresh(true);
     }));
   };
-  const yes = (f, key, text, more) => at(config, key) !== undefined && f.check(key, text, more), wifi = b.can?.includes("wifi") !== false && config.wifi, h = config.halow || {};
+  const yes = (f, key, text, more) => at(config, key) !== undefined && f.check(key, text, more), wifi = canOf(b)?.includes("wifi") !== false && config.wifi, h = config.halow || {};
   return [
     group("Name and time", f => [f.text("sys.hostname", "Name in the network", { required: true, maxLength: 32 }), f.text("sys.tz", "Time zone", { hint: ZONES }), f.text("sys.ntp", "Time server"), yes(f, "sys.mdns", "Found as <name>.local")]),
     group("Its other uplinks", f => [hint("For a board that gives internet. It uses the first one that works."), wifi && f.pick("wifi.mode", "Its Wi-Fi", [["off", "Off"], ["ap", "Access point"], ["sta", "Client"], ["apsta", "Access point and client"]]),

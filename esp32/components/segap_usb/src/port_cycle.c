@@ -44,8 +44,9 @@ int replug_tries(const replugs_t *r, uint32_t key) {
 }
 
 uint32_t root_cycle_wait(const root_cycle_t *c, uint32_t now) {
-    uint32_t gone = now - c->cycled_ms;
-    return !c->cycled || gone >= ROOT_PAUSE_MS ? 0 : ROOT_PAUSE_MS - gone;
+    static const uint16_t hub_s[] = { 0, 5, 15, 60, 300, 600 };
+    const uint32_t pause = c->dead ? 1000u * hub_s[c->tries < 5 ? c->tries : 5] : ROOT_PAUSE_MS, gone = now - c->cycled_ms;
+    return !c->cycled || gone >= pause ? 0 : pause - gone;
 }
 
 bool root_cycle_step(root_cycle_t *c, const root_input_t *in, uint32_t now) {
@@ -62,11 +63,17 @@ bool root_cycle_step(root_cycle_t *c, const root_input_t *in, uint32_t now) {
     if (!in->hub) { c->lost = false; c->empty_ms = c->fall_ms = 0; c->before = 0; }     // pulled out itself, or off
     if (c->empty_ms && now - c->empty_ms >= (c->before > 1 ? HUB_GONE_MS : HUB_GONE1_MS)) { c->lost = true; c->empty_ms = 0; }
 
+    c->dead = in->hub_lost && !in->good;
+    if (!in->good) c->good_ms = 0;
+    else if (!c->good_ms) c->good_ms = stamp(now);
+    else if (now - c->good_ms >= REPLUG_GOOD_MS) c->tries = 0;
+
     // A port that carries an uplink in use carries a device that works, so it is never cycled for the sake of another device
     bool want = in->hub_lost || c->lost || (in->stubborn && !in->good);
     if (!want || root_cycle_wait(c, now)) return false;
     c->cycled = true;
     c->cycled_ms = now;
     c->lost = false;
+    if (c->dead) c->tries++;
     return true;
 }

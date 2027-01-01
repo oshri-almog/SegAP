@@ -20,6 +20,7 @@ typedef struct {
     int n_own;
     uint8_t own[SEGAP_USB_BOARDS][6];   // the BSSIDs of our own HaLow access points, on other boards
     char halow_own[SEGAP_USB_BOARDS][33];   // and their names
+    bool own_starts;                    // one of them is starting, or getting its settings: its BSSID isn't known yet
 } board_ask_t;
 
 typedef struct {

@@ -77,6 +77,8 @@ struct udev {
     usb_board_itf_t itf;
     bool ready;                 // set up as far as it goes
     bool announced;             // usb_boards.c knows it
+    bool no_place;              // or has no place for it: asked again every few seconds
+    uint32_t place_ms;
     bool gone;                  // unplugged or switched off: to be closed
     bool dead;                  // hangs: only a replug helps
     bool replugged;             // that is under way
@@ -113,7 +115,7 @@ static udev_t devs[SLOTS];
 static usb_host_client_handle_t client;
 static int root_n = 1;
 static replugs_t replugs;
-static struct { root_cycle_t cycle; bool talked_of; } roots[ROOTS];
+static struct { root_cycle_t cycle; bool talked_of, starved; } roots[ROOTS];
 static uint8_t new_addr[16];
 static int new_n;
 static struct { uint8_t addr, root; } hubs[8];
@@ -588,7 +590,7 @@ static void net_in(udev_t *d, usb_transfer_t *t) {
 }
 
 static void notified(udev_t *d, usb_transfer_t *t) {
-    if (!cable_notice(&d->cable, t->data_buffer, (size_t)t->actual_num_bytes)) return;
+    if (!cable_packet(&d->cable, t->data_buffer, (size_t)t->actual_num_bytes, d->itf.net_notif_mps)) return;
     segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: cable %s, %u Mbit/s", d->info.serial, d->cable.up ? "in" : "out", d->cable.mbit);
     cable_link(d);
 }
@@ -643,8 +645,8 @@ static void notice_run(udev_t *d) {
     if (!ch_notice(&c, waits || failed_n)) return;
     bool again = p->n;
     if (!claim(d, i->net_ctrl, 0)) return;
-    size_t size = (16u + i->net_notif_mps - 1) / i->net_notif_mps * i->net_notif_mps;
-    if (!pipe_make(d, NOTIF, i->net_ctrl, i->net_notif, i->net_notif_mps, 1, size) || (again && !ep_fresh(d, i->net_notif))) { notice_end(d); return; }
+    // One packet at a time: an endpoint of 8 bytes would keep a notice of 8 bytes until the next one comes
+    if (!pipe_make(d, NOTIF, i->net_ctrl, i->net_notif, i->net_notif_mps, 1, i->net_notif_mps) || (again && !ep_fresh(d, i->net_notif))) { notice_end(d); return; }
     pipe_on(p);
 }
 
@@ -936,6 +938,13 @@ static void not_usable(const udev_t *d, const usb_device_desc_t *dd) {
         snprintf(other_text, sizeof other_text, "The device on USB (%04x:%04x) is neither a HaLow board nor a network adapter", d->info.vid, d->info.pid);
 }
 
+static void board_tell(udev_t *d) {
+    d->announced = board_attached(d->id, &d->info);
+    if (!d->announced && !d->no_place) segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: at most %d HaLow boards at a time, it waits for a place", d->info.serial, SEGAP_USB_BOARDS);
+    d->no_place = !d->announced;
+    d->place_ms = usb_ms();
+}
+
 static void dev_open(uint8_t addr) {
     if (!addr || dev_known(addr)) return;
     usb_device_handle_t h;
@@ -974,8 +983,7 @@ static void dev_open(uint8_t addr) {
         return;
     }
     if (!segap_safe_allows("usb")) { d->info.net = d->info.console = false; return; }      // safe mode, for an adapter's sake
-    d->announced = true;
-    board_attached(d->id, &d->info);
+    board_tell(d);
 }
 
 // One step of closing a device that is gone. It stays until every transfer has come back.
@@ -1033,6 +1041,7 @@ static bool dev_run(udev_t *d) {
     if (atomic_exchange(&ask[s].replug, false)) { dev_replug(d, "is replugged on request"); return false; }
     if (d->dead) { if (replug_due(&replugs, key_of(d), t0)) dev_replug(d, "hangs"); return false; }
     if (!d->ready) return false;
+    if (d->no_place && t0 - d->place_ms > 5000) board_tell(d);
     for (int k = CON_OUT; k <= NET_OUT; k += NET_OUT - CON_OUT) {
         pipe_t *p = &d->p[k];
         for (int i = 0; i < p->n; i++) if (p->on && p->busy[i] && t0 - p->sent_ms[i] > SEND_MS) failed(p);
@@ -1087,6 +1096,14 @@ static void roots_run(void) {
     else if (!failed_ms) failed_ms = stamp();
     usb_count.split_errors = usb_ext_split_errors();
     for (int r = 0; r < root_n; r++) {
+        // A place that found no channel waits for its next try, up to a minute: it comes at once when there is one again
+        const int free_n = usb_ext_free_channels((uint8_t)r);
+        for (int i = 0; i < failed_n; i++) {
+            if (failed_at[i].root != r || !failed_at[i].hub) continue;
+            if (!free_n) roots[r].starved = true;
+            else if (roots[r].starved) usb_ext_replug(&failed_at[i]);
+        }
+        if (free_n) roots[r].starved = false;
         root_input_t in = { .hub_lost = usb_ext_hub_lost((uint8_t)r) };
         for (size_t i = 0; i < sizeof hubs / sizeof hubs[0]; i++) in.hub |= hubs[i].addr && hubs[i].root == r;
         for (int s = 0; s < SLOTS; s++) {
@@ -1100,7 +1117,8 @@ static void roots_run(void) {
         for (int i = 0; i < failed_n; i++) if (failed_at[i].root == r && make_room(NULL, r, ch_newcomer)) break;
         if (!root_cycle_step(&roots[r].cycle, &in, usb_ms())) continue;
         usb_count.port_cycles++;
-        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "switching the %s off and on: %s", port_name(r), in.stubborn && !in.hub_lost ? "a device hangs" : "its hub stopped working");
+        segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "switching the %s off and on: %s", port_name(r), in.hub_lost ? "its hub stopped working" : in.stubborn ? "a device hangs" :
+                  "nothing is left on its hub. If you unplugged it all, that is fine");
         const usb_ext_place_t whole = { .root = (uint8_t)r };
         usb_ext_replug(&whole);
     }
@@ -1122,7 +1140,7 @@ static void tell_problem(void) {
         if (adapter(d) && d->ready && d != eth.dev) { if (eth.one_mac && memcmp(d->mac, eth.mac, 6)) wrong_mac = true; else second = true; }
     }
     int lost = -1;
-    for (int r = 0; r < root_n; r++) if (usb_ext_hub_lost((uint8_t)r) || roots[r].cycle.lost) lost = r;
+    for (int r = 0; r < root_n; r++) if (usb_ext_hub_lost((uint8_t)r)) lost = r;      // not one that only seems to be: its boards may have been pulled out
     const usb_ext_place_t *f = failed_at;
     if (stuck) snprintf(t, sizeof t, "The USB port hangs: restart this device (SegAP)");
     else if (lost >= 0) {
@@ -1192,6 +1210,8 @@ static void on_config(const segap_event_info_t *e, void *arg) {
     usb_dev_wake();
 }
 
+static bool runs;                       // constant after the start
+
 esp_err_t usb_dev_start(void) {
     if (!segap_safe_allows("usb") && !segap_safe_allows("usbeth")) return ESP_OK;
     segap_flash_run(configs_flash, (void *)1);
@@ -1209,8 +1229,12 @@ esp_err_t usb_dev_start(void) {
     watch_lib = segap_watch_add("sg_usbhost", 60);
     // The library's task may have its stack in PSRAM, the one that moves the data is kept fast. Flash is written by sg_flash alone.
     if (xTaskCreateWithCaps(host_task, "sg_usbhost", 4096, NULL, 11, NULL, MALLOC_CAP_SPIRAM) != pdPASS) return ESP_ERR_NO_MEM;
-    return xTaskCreateWithCaps(usb_task, "sg_usb", 6144, NULL, 10, NULL, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    if (xTaskCreateWithCaps(usb_task, "sg_usb", 6144, NULL, 10, NULL, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) != pdPASS) return ESP_ERR_NO_MEM;
+    runs = true;
+    return ESP_OK;
 }
+
+bool segap_usb_running(void) { return runs; }
 
 // ---------------------------------------------------------------- for other tasks
 

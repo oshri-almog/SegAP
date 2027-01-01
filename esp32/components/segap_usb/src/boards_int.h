@@ -115,6 +115,9 @@ typedef struct {
     uint64_t look_hash;             // what was compared
     char look_rev[17];
     uint32_t look_ms;
+    bool look_blind;                // compared over the console, which doesn't tell passwords
+    uint32_t held_up_ms;            // since when somebody else's change on the board keeps ours waiting, 0 = it doesn't
+    bool worked;                    // the stored login has been good once
     char cant[120], remark[120];
     board_net_t nets[2];            // the networks that run on it by its configuration
     char region[3];                 // of its HaLow

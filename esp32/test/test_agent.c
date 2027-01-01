@@ -1502,6 +1502,13 @@ static void test_pair(void) {
     assert(has(asked[2], "\"auto_update\":false") && !strcmp(login.user, "boss") && strlen(login.pass) == 16 && strspn(login.pass, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789") == 16 && has(t, login.pass));
     free(t);
     assert(holds == 2 && restarts_told == 1 && !held);
+    // its Wi-Fi carries a network of this device: that password stays
+    strcpy(bd[0].owns[0], "usb"); strcpy(bd[0].owns[1], "wifi");
+    say_on_console(STATUS("{\"wifi\":true}"), CONFIG, NULL, "saved, rebooting");
+    expect("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":null,\"adminPass\":\"N3wAdm1n\",\"apPass\":\"N3wApPass\"}", "\"apPass\":null,\"apSkipped\":null");
+    assert(!strcmp(asked[2], "config set {\"sys\":{\"auto_update\":true,\"admin_pass\":\"N3wAdm1n\"}}"));
+    memset(bd[0].owns, 0, sizeof bd[0].owns);
+    holds = 2; restarts_told = 1;
     // nothing to set
     say_on_console(STATUS("{}"), CONFIG, NULL, NULL);
     expect("usb.pair", "{\"serial\":\"0E5EA100DD60\",\"serverPub\":\"" KEY "\",\"setAdminPass\":false,\"setApPass\":false,\"autoUpdate\":null}",
@@ -2078,6 +2085,11 @@ static void test_reports(void) {
     tel_has("\"groupId\":\"g1\",\"on\":\"radio0\"", true);
     tel_has("\"where\":\"hub 2\",\"owns\":[\"usb\",\"halow\"],\"login\":\"asked\",\"pending\":true,\"failed\":\"HaLow power 30 dBm", true);
     tel_has("\"factoryLogin\":true", true);
+    tel_has("\"linkId\":\"\"", false);
+    const size_t had = bd_n;            // one that no link names
+    bd[bd_n++] = (segap_usb_board_t){ .serial = "0E5EA10000F5", .name = "HaLowRouter-00F5", .where = "hub 3", .state = SEGAP_BOARD_OFF, .up = true };
+    tel_has("{\"linkId\":\"\",\"serial\":\"0E5EA10000F5\",\"name\":\"HaLowRouter-00F5\",\"up\":false,\"where\":\"hub 3\",\"error\":null}", true);
+    bd_n = had;
     tel_has("\"routes\":[{\"cidr\":\"10.192.8.0/21\"},{\"cidr\":\"10.48.1.2/32\"}]", true);
     tel_has("\"gps\":{\"state\":\"no-fix\",\"sats\":3}", true);
     // the main port: kept as a console by a computer; a network port; broken
@@ -2175,6 +2187,9 @@ static void test_ops_03(void) {
     expect("port.look", "{}", "{\"state\":\"RUNNING\",\"model\":\"W5500\",\"error\":null}");
     eth_state = SEGAP_ETH_OFF;
     expect("port.look", "{}", "{\"state\":\"OFF\",\"model\":null,\"error\":\"Ethernet isn't in use");
+    plan_now.n_uplink = 1; strcpy(plan_now.uplink[0].name, "eth");      // as it comes: an uplink without a module
+    expect("port.look", "{}", "{\"state\":\"OFF\",\"model\":null,\"error\":\"No Ethernet module is set");
+    plan_now.n_uplink = 0;
     eth_state = SEGAP_ETH_RUNNING;
     eth_looks = 0;
     expect("radio.survey", "{\"band\":\"5g\"}", "{\"channels\":[{\"channel\":36,\"networks\":0,\"strongest\":null,\"best\":false},{\"channel\":40,\"networks\":1,\"strongest\":-60,");

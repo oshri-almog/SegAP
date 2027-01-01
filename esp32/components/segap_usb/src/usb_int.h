@@ -30,7 +30,7 @@ esp_err_t usb_dev_say(uint32_t id, char *text, size_t n);   // takes the text [a
 bool usb_dev_problem(char *out, size_t size);       // [any]
 int usb_dev_free_channels(int root);                // 0 high-speed port, 1 main port [any]
 // Called in sg_usb, implemented by usb_boards.c: they only note it down
-void board_attached(uint32_t id, const usb_dev_info_t *info);
+bool board_attached(uint32_t id, const usb_dev_info_t *info);       // false: no place for it now, to be asked again
 void board_detached(uint32_t id);
 void board_net(uint32_t id, bool up, const char *error);
 void board_console(uint32_t id, bool open);

@@ -26,12 +26,14 @@ function uplinkName(c, name) {
   return n === "wifi" ? "Wi-Fi" : n === "usb" ? "Every board that gives internet" : n.startsWith("usb:") ? linkOf(c, n.slice(4))?.name || n.slice(4) : PORTS[n] || n;
 }
 const uplinkLabel = u => (u.label || { wifi: "Wi-Fi", usb: "HaLow board", ...PORTS }[u.name] || u.name) + (u.ssid ? " " + u.ssid : "");
+// What a board can do. undefined: not plugged in, or it hasn't told yet; then nothing is refused
+const canOf = b => b?.can?.length ? b.can : undefined;
 // Every radio and port a network can be on: [name, text, why not]. In the order in which the first one has the network's own addresses.
 function carriers(c, status) {
   const links = c.usbLinks || [], board = l => (status?.boards || []).find(b => b.linkId === l.id || b.serial === l.serial);
   const port = p => { const r = roleOf(c, p); return r === "lan" ? "" : (r === "wan" ? "It is an uplink now" : "It is off") + ": set it to LAN on the page " + (p === "usbport" ? "USB" : "Ethernet"); };
   const radio = (l, kind) => {
-    const can = board(l)?.can;
+    const can = canOf(board(l));
     if (can && !can.includes(kind === "wifi" ? "wifi" : "ap")) return kind === "wifi" ? "This board has no 2.4 GHz Wi-Fi" : "This board has HaLow client only";
     if (l.mode !== "PHONE_ROUTER") return "First make " + l.name + " an access point, on the page USB";
     return kind === "halow" && l.halow && !["ap", "mesh_gw"].includes(l.halow.mode) ? "Its HaLow is off: switch it on, on the page USB" : "";

@@ -61,6 +61,10 @@ static void port_task(void *arg) {
     in.computer = saw_computer();
     in.free = heap_caps_get_free_size(INTERNAL);
     port_out_t out = port_decide(&in);
+    if (out.job == PORT_BOARDS && !segap_usb_running()) {     // nobody would serve it, and the console would be gone for nothing
+        static const char no[] = "USB for HaLow boards didn't start, so the main USB port stays the console: restart this device (SegAP)";
+        out = (port_out_t){ PORT_ERROR, no, no };
+    }
     if (out.job == PORT_BOARDS) {       // the USB library has the controller since the start: for it a board is plugged in now
         segap_main_port_otg();
         usbport_drive();

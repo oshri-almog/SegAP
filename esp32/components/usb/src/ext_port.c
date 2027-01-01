@@ -68,7 +68,9 @@ struct ext_port_s {
             uint32_t replug: 1;             /**< SegAP P5: the device is to be taken off and enumerated again */
             uint32_t failed: 1;             /**< SegAP P10: something is connected, and didn't come up */
             uint32_t disable_later: 1;      /**< SegAP P10: to be disabled when its request has come back */
-            uint32_t reserved21: 21;        /**< Reserved */
+            uint32_t over_current: 1;       /**< SegAP P14: reported on this port, and it hasn't worked since */
+            uint32_t power_again: 1;        /**< SegAP P14: the hub switched it off for that; it is to be switched on */
+            uint32_t reserved19: 19;        /**< Reserved */
         };
         uint32_t val;                       /**< Ports' flags value */
     } flags;                                /**< Ports' flags */
@@ -625,6 +627,15 @@ static bool handle_port_changes(ext_port_t *ext_port)
         }
         port_clear_feature(ext_port, USB_FEATURE_C_PORT_RESET);
         need_processing = true;
+    } else if (ext_port->status.wPortChange.C_PORT_OVER_CURRENT) {
+        // SegAP P14: a change that isn't acknowledged stays reported, and nobody would finish the port
+        ESP_LOGE(EXT_PORT_TAG, "Port%d over-current: %s", ext_port->constant.port_num, port_is_powered(ext_port) ? "still on" : "off");
+        ext_port->flags.over_current = 1;
+        port_clear_feature(ext_port, USB_FEATURE_C_PORT_OVER_CURRENT);
+        need_processing = true;
+    } else if (ext_port->status.wPortChange.C_PORT_SUSPEND) {
+        port_clear_feature(ext_port, USB_FEATURE_C_PORT_SUSPEND);      // SegAP P14
+        need_processing = true;
     }
 
     return need_processing;
@@ -663,6 +674,10 @@ static void handle_port_state(ext_port_t *ext_port)
             } else {
                 ESP_LOGE(EXT_PORT_TAG, "Port%d unable to reset the device", ext_port->constant.port_num);
             }
+        } else if (ext_port->flags.over_current && ext_port->flags.power_again) {
+            ext_port->flags.power_again = 0;        // SegAP P14
+            port_set_feature(ext_port, USB_FEATURE_PORT_POWER);
+            need_handling = true;
         }
         break;
     case USB_PORT_STATE_DISABLED:
@@ -676,11 +691,20 @@ static void handle_port_state(ext_port_t *ext_port)
         if (port_has_connection(ext_port)) {
             // Port in resetting state and has connection
             if (ext_port->dev_state == PORT_DEV_NOT_PRESENT) {
-                assert(ext_port->dev_reset_attempts == 0); // First reset, attempts always should be 0
+                // SegAP P15: the contact bounced, the reset that is under way was made for the device before. The original asserts
+                if (ext_port->dev_reset_attempts != 0) {
+                    new_state = USB_PORT_STATE_DISCONNECTED;        // port_need() begins anew
+                    break;
+                }
                 ext_port->dev_reset_attempts++;
                 port_set_feature(ext_port, USB_FEATURE_PORT_RESET);
+            } else if (!port_is_enabled(ext_port)) {
+                // SegAP P15: it went and came back while it was enumerated, and the reset ended on nothing. The original asserts
+                ESP_LOGW(EXT_PORT_TAG, "Port%d lost its device during the reset", ext_port->constant.port_num);
+                ext_port->flags.waiting_recycle = 1;
+                ext_port->dev_state = PORT_DEV_NOT_PRESENT;
+                port_event(ext_port, EXT_PORT_DISCONNECTED);
             } else {
-                assert(port_is_enabled(ext_port)); // Port should be enabled
                 port_event(ext_port, EXT_PORT_RESET_COMPLETED);
                 new_state = USB_PORT_STATE_ENABLED;
             }
@@ -706,15 +730,17 @@ static void handle_port_state(ext_port_t *ext_port)
                         "Low", "Full", "High"
                     }[dev_speed]);
                     ext_port->dev_state = PORT_DEV_PRESENT;
+                    ext_port->flags.has_enum_device = 0;        // SegAP P14
                     ext_port->flags.reporting_connection = 1;   // SegAP P1
                     port_event(ext_port, EXT_PORT_CONNECTED);
                     ext_port->flags.reporting_connection = 0;
-                } else {
+                    need_handling = true;
+                } else if (!ext_port->flags.has_enum_device) {
                     // Port enabled, device present, reset completed
                     ext_port->dev_reset_attempts = 0;
                     port_event(ext_port, EXT_PORT_RESET_COMPLETED);
-                }
-                need_handling = true;
+                    need_handling = true;
+                }   // SegAP P14: else its device works, and something else was acknowledged: the port is finished
             } else {
                 ESP_LOGE(EXT_PORT_TAG, "Port%d enabled, but doesn't have connection", ext_port->constant.port_num);
             }
@@ -812,8 +838,14 @@ static void handle_recycle(ext_port_t *ext_port)
         return;
     }
 
-    // Port should not have any changes
-    assert(ext_port->status.wPortChange.val == 0);
+    // SegAP P14: a change that came while the port waited is handled first. The original asserts that there is none
+    if (ext_port->status.wPortChange.val != 0 && !ext_port->flags.is_gone) {
+        if (ext_port->state != USB_PORT_STATE_DISABLED) {
+            ext_port->state = USB_PORT_STATE_DISCONNECTED;
+        }
+        handle_port(ext_port);
+        return;
+    }
     switch (ext_port->state) {
     case USB_PORT_STATE_DISABLED:
         // We don't need to do anything, as port will be handled after completing USB_FEATURE_PORT_ENABLE
@@ -1044,6 +1076,7 @@ static esp_err_t port_active(void *port_hdl)
 
     ext_port->flags.has_enum_device = 1;
     ext_port->flags.failed = 0;     // SegAP P10
+    ext_port->flags.over_current = 0;
     ext_port->tries = 0;
 
     return handle_complete(ext_port);
@@ -1266,6 +1299,22 @@ static ext_port_need_t port_need(void *port_hdl, TickType_t now)
     if (ext_port->flags.in_pending_list || ext_port->flags.waiting_recycle || ext_port->flags.is_gone) {
         return ext_port->flags.failed ? EXT_PORT_NEED_TIME : EXT_PORT_NEED_NOTHING;
     }
+    if (ext_port->flags.over_current && !port_has_connection(ext_port)) {
+        // SegAP P14: the hub switched the port off. It is switched on again at P10's pauses, which go on until it stays on for a while: with
+        // a lasting short circuit it goes off again at once
+        if (!ext_port->flags.failed || ext_port->failed_at == 0) {
+            ext_port->flags.failed = 1;
+            ext_port->failed_at = now ? now : 1;
+        }
+        const TickType_t gone = now - ext_port->failed_at;
+        if (!port_is_powered(ext_port)) {
+            return gone >= usb_ext_pause(ext_port->tries) || ext_port->flags.replug ? EXT_PORT_NEED_TRY : EXT_PORT_NEED_TIME;
+        }
+        if (gone < pdMS_TO_TICKS(2000)) {
+            return EXT_PORT_NEED_TIME;
+        }
+        ext_port->flags.over_current = 0;
+    }
     if (!port_has_connection(ext_port)) {
         ext_port->flags.failed = 0;
         ext_port->flags.replug = 0;
@@ -1297,7 +1346,8 @@ static void port_serve(void *port_hdl, TickType_t now)
     }
     ESP_LOGI(EXT_PORT_TAG, "Port%d: try %d", ext_port->constant.port_num, ext_port->tries + 1);
     ext_port->flags.replug = 0;
-    ext_port->failed_at = 0;
+    ext_port->flags.power_again = ext_port->flags.over_current && !port_is_powered(ext_port);
+    ext_port->failed_at = ext_port->flags.power_again ? now ? now : 1 : 0;
     ext_port->state = USB_PORT_STATE_DISCONNECTED;
     ext_port->dev_reset_attempts = 0;
     port_set_actions(ext_port, PORT_ACTION_GET_STATUS);

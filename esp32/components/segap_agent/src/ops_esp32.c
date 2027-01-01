@@ -60,7 +60,14 @@ cJSON *esp32_port_look(const cJSON *args, uint32_t left_ms, esp_err_t *e, segap_
         problem.text[0] = 0;
         s = segap_eth_state(model, &problem);
     } while (s == SEGAP_ETH_LOOKING && (at += 200) < wait);
-    if (s == SEGAP_ETH_OFF && !problem.text[0]) strcpy(problem.text, "Ethernet isn't in use: name it in a network or in the uplinks first");
+    if (s == SEGAP_ETH_OFF && !problem.text[0]) {
+        segap_plan_t *p = segap_plan_get();
+        const bool module = p && p->eth.module[0] && strcmp(p->eth.module, "none");
+        bool named = p && segap_plan_seg_by_name(p, "eth") >= 0;
+        for (int i = 0; p && i < p->n_uplink; i++) named |= !strcmp(p->uplink[i].name, "eth");
+        segap_plan_free(p);
+        strcpy(problem.text, named && !module ? "No Ethernet module is set: choose it, or \"Find it by itself\"" : "Ethernet isn't in use: name it in a network or in the uplinks first");
+    }
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "state", words[s]);
     ag_add_text(o, "model", model, 80);

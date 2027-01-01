@@ -11,6 +11,7 @@ segap_plan_t *segap_plan_get(void) {
     return p;
 }
 void segap_plan_free(segap_plan_t *p) { free(p); }
+int segap_plan_seg_by_name(const segap_plan_t *p, const char *on) { for (int i = 0; i < p->n_seg; i++) if (!strcmp(p->seg[i].name, on)) return i; return -1; }
 static segap_ability_t ability;
 void segap_ability_get(segap_ability_t *out) { *out = ability; }
 uint32_t segap_cfg_trial_left(void) { return trial; }

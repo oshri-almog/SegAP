@@ -47,11 +47,14 @@ void usb_nif_down(int i) { assert(i >= 0); s_[i].nif_up = false; while (s_[i].n)
 usb_frame_t *usb_nif_take(int i) { if (!s_[i].n) return NULL; usb_frame_t *f = s_[i].q[0]; memmove(s_[i].q, s_[i].q + 1, sizeof s_[i].q[0] * (size_t)--s_[i].n); return f; }
 void usb_nif_deliver(int i, const uint8_t *f, size_t n) { assert(n >= 14 && f[0] == i); s_[i].in++; }
 void usb_boards_wake(void) { }
-void board_attached(uint32_t id, const usb_dev_info_t *in) {
+static bool no_place;
+bool board_attached(uint32_t id, const usb_dev_info_t *in) {
+    if (no_place) return false;
     int i = of_serial(in->serial);
     assert(in->kind == USB_IS_BOARD && in->console && s_[i].attached == s_[i].detached && in->where[0]);
     s_[i].attached++; s_[i].id = id; s_[i].con = false;
     if (in->net && want_net[i]) usb_dev_net(id, i);
+    return true;
 }
 void board_detached(uint32_t id) { int i = of_id(id); s_[i].detached++; s_[i].net = s_[i].con = false; s_[i].id = 0; }
 void board_net(uint32_t id, bool up, const char *e) { int i = of_id(id); s_[i].net = up; snprintf(s_[i].error, sizeof s_[i].error, "%s", e ? e : ""); }
@@ -471,6 +474,50 @@ static void s_adapter(void) {
 }
 static void e_adapter(void) { assert(net_eth.up && model_channels(0) == 4 && !usb_count.repairs); }
 
+// Too much current on a port: with the port still on, switched off by the hub, and a short circuit that lasts
+static void s_over(void) {
+    if (T(1)) rig(2);
+    if (T(6000)) { assert(well(0) && well(1)); md_over_current(&hub, 1, false); }
+    if (T(7000)) { assert(!hub.p[1].c_over && well(0) && s_[0].attached == 1); md_plug(&b[2], 0, &hub, 3); }       // and the hub still reports
+    if (T(11000)) { assert(well(2)); md_over_current(&hub, 1, true); }
+    if (T(16000)) { assert(well(0) && s_[0].attached == 2 && s_[1].attached == 1); md_unplug(&b[0]); hub.p[1].shorted = true; md_over_current(&hub, 1, true); }
+    if (AFTER(17000) && !AFTER(137000)) { static int ons, was; ons += hub.p[1].c_over && !was; was = hub.p[1].c_over; if (T(136999)) assert(ons >= 3 && ons <= 6); }
+    if (T(137000)) { assert(problems_seen("Something on port 1 of the hub doesn't answer")); hub.p[1].shorted = false; }
+    if (T(200000)) { assert(hub.p[1].power && !problem[0]); md_plug(&b[0], 0, &hub, 1); }
+}
+static void e_over(void) { assert(well(0) && well(1) && well(2) && s_[1].attached == 1 && s_[2].attached == 1 && !model.offs[0]); }
+
+// A plug that bounces at any moment after it was put in: the library's own assertions are the test
+static int gap_;
+static void s_bounce(void) {
+    if (T(1)) { hub.stubborn_reset = gap_ & 1; rig(2); }
+    if (!AFTER(5999)) return;
+    const uint32_t t = (fake_now() - t_begin) % 4000, k = (fake_now() - t_begin) / 4000;
+    if (t == 0) md_unplug(&b[0]);
+    if (t == 500 || t == 500 + k + (uint32_t)gap_ / 2) md_plug(&b[0], 0, &hub, 1);
+    if (t == 500 + k) md_unplug(&b[0]);
+    if (t == 3990) assert(well(0) && well(1) && s_[1].attached == 1);
+}
+
+static void s_emptied(void) {       // pulling everything out on purpose is no fault of the hub, also when it happens again
+    if (T(1)) rig(1);
+    if (T(10000) || T(100000)) md_unplug(&b[0]);
+    if (T(70000) || T(250000)) md_plug(&b[0], 0, &hub, 1);
+    assert(!problems_seen("stopped working"));
+}
+static void s_hub_twice(void) {     // a hub that fails again and again keeps its boards out for seconds, not for ten minutes
+    if (T(1)) rig(2);
+    if (T(6000) || T(20000) || T(40000)) hub.in[1].errors = 3;
+    if (T(19000) || T(39000)) assert(well(0) && well(1));
+}
+static void e_three2(void) { assert(well(0) && well(1) && model.offs[0] == 3); }
+static void s_room_again(void) {    // eight channels: hub 2, two boards 6. The adapter gets its place as soon as a board is gone
+    if (T(1)) { md_plug(&hub, 1, NULL, 0); md_plug(&b[0], 0, &hub, 1); md_plug(&b[1], 0, &hub, 2); }
+    if (T(9000)) md_plug(&lan, 0, &hub, 3);
+    if (T(40000)) { assert(well(0) && well(1) && !net_eth.up && problems_seen("Too many devices on the main USB port")); md_unplug(&b[0]); }
+}
+static void e_room_again(void) { assert(well(1) && net_eth.up && !problem[0] && !model.offs[1]); }
+
 static void s_other(void) {
     if (T(1)) md_plug(&mouse, 0, NULL, 0);
     if (T(3000)) { assert(problems_seen("1111:2222) is neither")); md_unplug(&mouse); }
@@ -553,6 +600,11 @@ int main(int argc, char **argv) {
     scenario("release under way", 110000, s_release, e_release);
     scenario("adapter", 17000, s_adapter, e_adapter);
     scenario("other devices", 8000, s_other, NULL);
+    scenario("over-current", 205000, s_over, e_over);
+    for (gap_ = 2; gap_ <= 25; gap_ += gap_ < 8 ? 1 : 8) { char n[32]; snprintf(n, sizeof n, "bounce %d", gap_); scenario(n, 4000 * 142, s_bounce, NULL); }
+    scenario("emptied", 255000, s_emptied, NULL);
+    scenario("hub fails again", 75000, s_hub_twice, e_three2);
+    scenario("room again", 46000, s_room_again, e_room_again);
     int seeds = argc > 1 && atoi(argv[1]) ? atoi(argv[1]) : only ? 400 : 8;
     for (int i = 1; i <= seeds; i++) { char n[32]; snprintf(n, sizeof n, "random %d", i); srand((unsigned)i); scenario(n, 1900000, s_random, e_random); }
     reap(true);

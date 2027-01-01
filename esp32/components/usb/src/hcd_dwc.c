@@ -283,6 +283,7 @@ struct port_obj {
     int periph_idx;                                 // Peripheral index of this port. Used for initialization check
     bool fsls_only;                                 // SegAP P9: the bus stays at full speed
     usb_dwc_hal_chan_t *stuck[16];                  // SegAP P12: channels that never stopped; nobody gets them until they do, or the core is reset
+    dma_buffer_block_t *stuck_lists[16][NUM_BUFFERS];   // SegAP P12: and the lists that they may still read
     int stuck_num;
     // FIFO related
     usb_dwc_hal_fifo_config_t fifo_config;          // FIFO config to be applied at HAL level
@@ -1323,18 +1324,23 @@ static void port_obj_free(port_t *port)
 }
 
 // SegAP P12. `all`: the core has been reset and has forgotten them
+static void buffer_block_free(dma_buffer_block_t *buffer);
 static void _chan_stuck_free(port_t *port, bool all)
 {
     int n = 0;
     for (int i = 0; i < port->stuck_num; i++) {
         usb_dwc_hal_chan_t *chan_obj = port->stuck[i];
         if (!all && usb_dwc_ll_hcchar_chan_is_enabled(chan_obj->regs)) {
+            memmove(port->stuck_lists[n], port->stuck_lists[i], sizeof port->stuck_lists[0]);
             port->stuck[n++] = chan_obj;
             continue;
         }
         if (!all) {
             port->hal->channels.hdls[chan_obj->flags.chan_idx] = NULL;
             port->hal->channels.num_allocated--;
+        }
+        for (int k = 0; k < NUM_BUFFERS; k++) {
+            buffer_block_free(port->stuck_lists[i][k]);
         }
         free(chan_obj);
     }
@@ -2504,6 +2510,8 @@ esp_err_t hcd_pipe_free(hcd_pipe_handle_t pipe_hdl)
         port_t *port = pipe->port;
         port->hal->channels.hdls[pipe->chan_obj->flags.chan_idx] = pipe->chan_obj;
         port->hal->channels.num_allocated++;
+        memcpy(port->stuck_lists[port->stuck_num], pipe->buffers, sizeof pipe->buffers);
+        memset(pipe->buffers, 0, sizeof pipe->buffers);
         port->stuck[port->stuck_num++] = pipe->chan_obj;
         pipe->chan_obj = NULL;
     }

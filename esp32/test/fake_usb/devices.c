@@ -62,6 +62,14 @@ void md_reset(mdev_t *d, bool high) {
     }
 }
 
+// Too much current: the hub says so, and may switch the port off
+void md_over_current(mdev_t *hub, int i, bool off) {
+    hub->p[i].c_over = true;
+    if (!off) return;
+    hub->p[i].power = hub->p[i].enable = false;
+    if (hub->p[i].conn) { hub->p[i].conn = false; hub->p[i].c_conn = true; }
+}
+
 static void see(mdev_t *hub, int i) { if (hub->p[i].power && hub->p[i].d && !hub->p[i].conn) hub->p[i].conn = hub->p[i].c_conn = true; }
 
 void md_plug(mdev_t *d, int root, mdev_t *hub, int port) {
@@ -87,7 +95,7 @@ void md_unplug(mdev_t *d) {
     mdev_t *h = d->hub;
     int i = d->port;
     h->p[i].d = NULL;
-    if (h->p[i].conn) { h->p[i].conn = h->p[i].enable = false; h->p[i].c_conn = true; h->p[i].reset_until = 0; }
+    if (h->p[i].conn) { h->p[i].conn = h->p[i].enable = false; h->p[i].c_conn = true; if (!h->stubborn_reset) h->p[i].reset_until = 0; }
 }
 
 static bool reaches(const mdev_t *d) {
@@ -124,17 +132,18 @@ static void hub_request(mdev_t *d, const uint8_t *s) {
     if (s[0] == 0xA3 && s[1] == 0) {
         mdev_t *c = d->p[i].d;
         uint16_t st = (uint16_t)(d->p[i].conn | d->p[i].enable << 1 | (d->p[i].reset_until != 0) << 4 | d->p[i].power << 8 | (c && c->is_high) << 10);
-        uint16_t ch = (uint16_t)(d->p[i].c_conn | d->p[i].c_enable << 1 | d->p[i].c_reset << 4);
+        uint16_t ch = (uint16_t)(d->p[i].c_conn | d->p[i].c_enable << 1 | d->p[i].c_over << 3 | d->p[i].c_reset << 4);
         const uint8_t r[4] = { (uint8_t)st, (uint8_t)(st >> 8), (uint8_t)ch, (uint8_t)(ch >> 8) };
         reply(d, r, 4);
     } else if (s[0] == 0x23 && s[1] == 3) {
-        if (f == 8) { d->p[i].power = true; see(d, i); }
+        if (f == 8) { d->p[i].power = true; see(d, i); if (d->p[i].shorted) md_over_current(d, i, true); }
         else if (f == 4) { if (d->p[i].conn) { d->p[i].enable = false; d->p[i].reset_until = fake_now() + 12; } }
         else d->stalled = true;
     } else if (s[0] == 0x23 && s[1] == 1) {
         if (f == 1) d->p[i].enable = false;
         else if (f == 16) d->p[i].c_conn = false;
         else if (f == 17) d->p[i].c_enable = false;
+        else if (f == 19) d->p[i].c_over = false;
         else if (f == 20) d->p[i].c_reset = false;
         else d->stalled = true;
     } else d->stalled = true;
@@ -199,7 +208,7 @@ int md_in(mdev_t *d, int ep, uint8_t *buf, int mps, bool *toggle) {
     *toggle = e->toggle;
     if (d->kind == M_HUB) {
         uint8_t b = d->change;
-        for (int i = 1; i <= d->ports; i++) if (d->p[i].c_conn || d->p[i].c_enable || d->p[i].c_reset) b |= (uint8_t)(1 << i);
+        for (int i = 1; i <= d->ports; i++) if (d->p[i].c_conn || d->p[i].c_enable || d->p[i].c_reset || d->p[i].c_over) b |= (uint8_t)(1 << i);
         if (!b) return M_NAK;
         buf[0] = b;
         return 1;

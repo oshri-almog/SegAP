@@ -576,6 +576,157 @@ static void test_by_hand(void) {    // the pages: a board's other settings, ques
     have_here = false; run(5000); p = x->positions; assert(x->lat == 0); run(100000); assert(x->positions == p);        // gone: said once
 }
 
+// ---------------------------------------------------------------- findings of the review
+
+static void two_hotspots(void) {
+    const int home = add_net(&cur, "g1", "Home", "home-pass-1");
+    add_link(&cur, A, "RC32 A", false, false); add_link(&cur, B, "RC32 B", false, false);
+    add_seg(&cur, home, 0, false, "SegAP")->channel = 3; add_seg(&cur, home, 1, false, "SegAP")->channel = 9;
+}
+static void old_fw(rc_t *r, const char *v) { set_text(r->status, "sys.fw", v); cJSON_DeleteItemFromObject((cJSON *)at(r->status, "sys.caps"), "mgmt"); }
+
+static void test_held_up(void) {        // one board can't take its settings: the others get theirs, and the step ends
+    fresh(false);
+    two_hotspots();
+    rc_t *a = new_rc("rc32", "1.11", A), *b = new_rc("rc32", "1.11", B);
+    set_text(a->status, "usb.paused", "safe"); set_text(a->saved, "usb.mode", "off");
+    plug(a); changed(); run(40000); plug(b);
+    run(60000); assert(writes(b) == 1 && !writes(a));
+    run(40000); assert(done() && strstr(see(A).failed, "unplug it") && see(B).state == SEGAP_BOARD_READY);
+    unplug(a); set_text(a->status, "usb.paused", ""); set_text(a->saved, "usb.mode", "lan");
+    run(8000); plug(a); run(90000); assert(writes(a) == 1 && !see(A).failed[0]);        // replugged: at once
+    // somebody's change waits for its confirm, for as long as a board allows
+    fresh(false);
+    two_hotspots();
+    a = new_rc("rc32", "1.11", A); b = new_rc("rc32", "1.11", B);
+    plug(a); run(15000);
+    a->before = cJSON_Duplicate(a->saved, true); a->before_rev = 77; a->confirm_ms = 900000; a->confirm_at = now_ms + 900000;
+    changed(); run(20000); plug(b);
+    run(60000); assert(writes(b) == 1);
+    assert(until(done, 120000) < 120000 && !strcmp(text(b->runs, "wifi.mode"), "ap"));
+    run(900000); assert(!strcmp(text(a->runs, "wifi.ap_ssid"), "SegAP") && see(A).state == SEGAP_BOARD_READY);      // and then it gets ours
+}
+
+static segap_plan_link_t *yard(const char *region) {
+    const int home = add_net(&cur, "g1", "Home", "home-pass-1");
+    segap_plan_link_t *l = add_link(&cur, A, "RC32 A", false, false);
+    add_seg(&cur, home, 0, true, "Yard");
+    halow(l, SEGAP_HALOW_AP, "Yard", "home-pass-1");
+    strcpy(l->halow.region, region);
+    return l;
+}
+
+static void test_channels_of(void) {
+    // another region while the board is away: never a channel from the region before
+    fresh(false);
+    for (int i = 0; i < 4; i++) { free(regions[i].list); memset(&regions[i], 0, sizeof regions[i]); }
+    yard("US");
+    rc_t *a = new_rc("rc32", "1.11", A);
+    plug(a); changed(); run(100000); assert(done() && !strcmp(text(a->runs, "halow.region"), "US"));
+    strcpy(cur.net[0].password, "home-pass-2"); strcpy(cur.link[0].halow.password, "home-pass-2"); changed(); run(4000);      // it restarts
+    strcpy(cur.link[0].halow.region, "EU"); changed(); run(200000);
+    assert(done() && !see(A).failed[0] && !a->refused && !strcmp(text(a->runs, "halow.region"), "EU") && !strcmp(text(a->runs, "halow.pass"), "home-pass-2"));
+    // one answer that is missing isn't the end
+    fresh(false);
+    for (int i = 0; i < 4; i++) { free(regions[i].list); memset(&regions[i], 0, sizeof regions[i]); }
+    yard("");
+    a = new_rc("rc32", "1.11", A);
+    cJSON *keep = a->channels; a->channels = cJSON_CreateObject();
+    plug(a); changed(); run(60000); assert(done() && strstr(see(A).failed, "doesn't tell the HaLow channels") && !writes(a));
+    cJSON_Delete(a->channels); a->channels = keep;
+    run(120000); assert(!see(A).failed[0] && !strcmp(text(a->runs, "halow.mode"), "ap"));
+    // typed in: no list is needed, without a login and with a firmware that can't tell one
+    for (int i = 0; i < 2; i++) {
+        fresh(false);
+        for (int k = 0; k < 4; k++) { free(regions[k].list); memset(&regions[k], 0, sizeof regions[k]); }
+        segap_plan_link_t *l = yard("US");
+        l->halow.channel = 8; l->halow.bw = 4;
+        a = new_rc("rc32", i ? "1.10" : "1.11", A);
+        if (i) old_fw(a, "1.8.1");
+        else { set_text(a->saved, "sys.admin_pass", "else"); set_text(a->runs, "sys.admin_pass", "else"); }
+        plug(a); changed(); run(600000);
+        assert(done() && !see(A).failed[0] && !strcmp(text(a->runs, "halow.mode"), "ap") && at(a->runs, "halow.channel")->valueint == 8 && a->sets == 1 && see(A).state == SEGAP_BOARD_READY);
+        // an access point doesn't keep the factory login, whatever its firmware
+        assert(i ? strcmp(text(a->runs, "sys.admin_pass"), "admin") && see(A).passwords == 1 && see(A).login == SEGAP_LOGIN_OK && a->wrong_most <= 1 : !see(A).passwords);
+    }
+}
+
+static void test_other_passwords(void) {
+    // at the board's own page somebody changes its login and its Wi-Fi password; SegAP gets the login later
+    fresh(false);
+    rig();
+    plug(new_rc("rc32", "1.11", A)); plug(new_rc("xiao", "1.11", X));
+    rc_t *a = rc(A), *x = rc(X);
+    changed(); run(200000); check_rig();
+    set_text(a->saved, "sys.admin_pass", "N3wpass six"); set_text(a->saved, "wifi.ap_pass", "another-one"); a->rev += 50; restart(a, 1);
+    run(300000); assert(see(A).login == SEGAP_LOGIN_REFUSED);
+    segap_usb_login_set(A, "admin", "N3wpass six", NULL);
+    run(100000); assert(!strcmp(text(a->runs, "wifi.ap_pass"), "home-pass-1")); check_rig();
+    // a new login that the board takes back: the one before counts again
+    segap_why_t why;
+    cJSON *set = cJSON_Parse("{\"sys\":{\"admin_pass\":\"N3wpass five\"}}");
+    assert(segap_usb_config_set(X, set, NULL, &why) == ESP_ERR_INVALID_ARG && strstr(why.text, "Set a new password")); cJSON_Delete(set);
+    set_text(x->saved, "sys.admin_pass", "N3wpass five"); restart(x, 1); run(60000);    // as a job of the server does it
+    assert(see(X).login == SEGAP_LOGIN_REFUSED);
+    set_text(x->saved, "sys.admin_pass", "admin"); restart(x, 1); run(60000);
+    assert(see(X).login == SEGAP_LOGIN_OK && x->wrong_most <= 1); check_rig();
+}
+
+static void test_network_leaves(void) {     // a HaLow access point with a name of its own, whose network goes
+    fresh(false);
+    yard("US");
+    rc_t *a = new_rc("rc32", "1.11", A);
+    assert(!strcmp(text(a->runs, "wifi.mode"), "ap"));
+    plug(a); changed(); run(100000);
+    assert(done() && !strcmp(text(a->runs, "wifi.mode"), "off") && !strcmp(text(a->runs, "halow.lan.ip"), "10.192.15.129") && cJSON_IsFalse(at(a->runs, "halow.lan.nat")));
+    cur.n_seg = 0; changed(); run(100000);
+    assert(done() && !strcmp(text(a->runs, "halow.mode"), "ap") && !strcmp(text(a->runs, "halow.lan.ip"), "192.168.150.1") && cJSON_IsTrue(at(a->runs, "halow.lan.nat")) && writes(a) == 2);
+    run(600000); assert(writes(a) == 2);
+}
+
+static void test_four_internet(void) {      // the same wrong password on all: the first one tells, and the change stays within its 15 minutes
+    fresh(false);
+    wifi_up = true;
+    static const char *const s[] = { X, A, B, D };
+    for (int i = 0; i < 4; i++) halow(add_link(&cur, s[i], "W", true, true), SEGAP_HALOW_STA, "Field", "field-pass");
+    for (int i = 0; i < 4; i++) plug(new_rc(i ? "rc32" : "xiao", "1.11", s[i]));
+    changed(); run(300000); assert(done());
+    for (int i = 0; i < 4; i++) { assert(joined(rc(s[i]))); strcpy(cur.link[i].halow.password, "field-pass-wrong"); }
+    changed();
+    const uint32_t t = until(done, 1000000);
+    printf("wrong HaLow password on four boards: over after %lu s\n", (unsigned long)t / 1000);
+    assert(t < 600000);
+    run(60000);
+    int tried = 0;
+    for (int i = 0; i < 4; i++) { assert(see(s[i]).failed[0] && joined(rc(s[i]))); tried += writes(rc(s[i])) == 2; }
+    assert(tried == 1);
+    for (int i = 0; i < 4; i++) strcpy(cur.link[i].halow.password, "field-pass");
+    changed(); run(60000); for (int i = 0; i < 4; i++) assert(!see(s[i]).failed[0]);
+}
+
+static void test_fifth(void) {      // it doesn't take the place of a board that restarts
+    fresh(false);
+    rig();
+    plug(new_rc("xiao", "1.11", X)); add_link(&cur, B, "RC32 B", true, false); add_link(&cur, D, "RC32 D", true, false);
+    plug(new_rc("rc32", "1.11", B)); plug(new_rc("rc32", "1.11", D));
+    rc_t *a = new_rc("rc32", "1.11", A), *e;
+    plug(a); changed();
+    while (!a->confirm_ms || a->id) run(200);
+    e = new_rc("rc32", "1.11", "0E5EA1000005");
+    plug(e); assert(!board_by_serial(e->serial));
+    run(300000); check_rig(); assert(!board_by_serial(e->serial));
+    unplug(rc(D)); run(61000);      // a place is free: usb_dev.c asks again
+    assert(board_attached(e->id, &(usb_dev_info_t){ .kind = USB_IS_BOARD, .console = true, .net = true, .serial = "0E5EA1000005", .where = "hub 1" }) && board_by_serial(e->serial));
+}
+
+static void test_link_waits(void) {     // plugged in while somebody's change is on trial
+    fresh(false);
+    cfg_trial = true;
+    plug(new_rc("rc32", "1.11", A)); run(60000);
+    assert(!cur.n_link && !strstr(see(A).error, "No USB link"));
+    cfg_trial = false; run(8000); assert(cur.n_link == 1);
+}
+
 int main(int n, char **v) {     // names of scenarios, or all
     static const struct { const char *name; void (*fn)(void); } all[] = {
         { "new", test_new },
@@ -594,6 +745,13 @@ int main(int n, char **v) {     // names of scenarios, or all
         { "trials", test_trials },
         { "by_hand", test_by_hand },
         { "orders", test_orders },
+        { "held_up", test_held_up },
+        { "channels_of", test_channels_of },
+        { "other_passwords", test_other_passwords },
+        { "network_leaves", test_network_leaves },
+        { "four_internet", test_four_internet },
+        { "fifth", test_fifth },
+        { "link_waits", test_link_waits },
     };
     setvbuf(stdout, NULL, _IONBF, 0);
     cur.number = 1;

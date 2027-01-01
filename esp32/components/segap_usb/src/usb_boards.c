@@ -20,6 +20,7 @@ _Static_assert((int)CON_JSON == SEGAP_ANSWER_JSON && (int)CON_OK == SEGAP_ANSWER
 #define HOLD_MS      90000          // segap_usb_hold(): the longest
 #define LEAVE_MS     20000          // a board that said it restarts is gone within a second or two
 #define CLASH_MS     30000          // so long two networks have the same addresses before one of them moves
+#define PLACE_MS     60000      // so long a board that left keeps its place: it may be restarting
 #define SETTLE_MS    45000          // so long a change waits for a board that is plugged in and can't be asked
 
 EXT_RAM_BSS_ATTR board_t boards[BOARDS];     // its atomic fields are only loaded and stored
@@ -97,7 +98,7 @@ static board_t *place_for(const char *serial) {
     if (b) return b;
     for (int i = 0; i < BOARDS; i++) {
         if (!boards[i].serial[0]) { oldest = &boards[i]; break; }
-        if (!boards[i].id && (!oldest || (int32_t)(boards[i].left_ms - oldest->left_ms) < 0)) oldest = &boards[i];
+        if (!boards[i].id && !boards[i].chg.on && usb_ms() - boards[i].left_ms > PLACE_MS && (!oldest || (int32_t)(boards[i].left_ms - oldest->left_ms) < 0)) oldest = &boards[i];
     }
     if (!oldest) return NULL;
     forget(oldest);
@@ -105,7 +106,7 @@ static board_t *place_for(const char *serial) {
     return oldest;
 }
 
-void board_attached(uint32_t id, const usb_dev_info_t *info) {
+bool board_attached(uint32_t id, const usb_dev_info_t *info) {
     take();
     board_t *b = place_for(info->serial);
     if (b) {
@@ -122,12 +123,15 @@ void board_attached(uint32_t id, const usb_dev_info_t *info) {
         b->probes = 0;
         b->probe_ms = 0;
         b->next[0] = b->next[1] = b->next_look = 0;
+        if (b->look == LOOK_CANT) b->look = LOOK_UNKNOWN;       // plugged in anew is what some of its reasons ask for
+        if (b->worked) b->refused = false;      // a change of its login that wasn't confirmed is gone with this start
     }
     give();
-    if (!b) return;
+    if (!b) return false;
     atomic_store(&cfg_new, true);       // its link has to be looked up
     segap_emit(SEGAP_EVENT_BOARD_ATTACHED, info->serial, 0, true);
     usb_boards_wake();
+    return true;
 }
 
 void board_detached(uint32_t id) {
@@ -650,7 +654,12 @@ static void plan_channels(void) {
     int n_air, any = -1, r[SEGAP_LINKS] = { -1, -1, -1, -1 };
     const bool all = above(air, &n_air);
     if (!changing()) look_again(air, n_air, all);
-    for (int k = 0; k < plan->n_link; k++) if (access_point(&plan->link[k])) { link[n++] = k; open += !choice_of(&plan->link[k]); }
+    for (int k = 0; k < plan->n_link; k++) {
+        const segap_plan_link_t *l = &plan->link[k];
+        if (!access_point(l) || (l->halow.region[0] && !halow_region_known(l->halow.region))) continue;   // learn_channels() asks for its list first
+        link[n++] = k;
+        open += !choice_of(l);
+    }
     if (!open) return;
     take();
     for (int i = 0; i < BOARDS; i++) {
@@ -710,13 +719,22 @@ static void fill_ask(const board_t *c, int link, board_ask_t *a) {
         const segap_plan_link_t *l = &plan->link[k];
         if (k == link || !access_point(l) || a->n_own == BOARDS) continue;
         strlcpy(a->halow_own[a->n_own], l->halow.ssid, sizeof a->halow_own[0]);
-        for (int i = 0; i < BOARDS; i++) if (boards[i].has_link && boards[i].link == k && boards[i].known) memcpy(a->own[a->n_own], boards[i].st.halow_bssid, 6);
+        for (int i = 0; i < BOARDS; i++) {
+            const board_t *b = &boards[i];
+            if (!b->has_link || b->link != k) continue;
+            if (b->known) memcpy(a->own[a->n_own], b->st.halow_bssid, 6);
+            a->own_starts |= b->chg.on || (b->id && !b->known);
+        }
         a->n_own++;
     }
     give();
     if (link < 0) return;
     const choice_t *h = access_point(&plan->link[link]) ? choice_of(&plan->link[link]) : NULL;
     if (h) { a->halow_channel = h->ch; a->halow_bw = h->bw; }
+    else if (access_point(&plan->link[link]) && plan->link[link].halow.channel && plan->link[link].halow.bw) {      // typed in: nothing to choose
+        a->halow_channel = plan->link[link].halow.channel;
+        a->halow_bw = plan->link[link].halow.bw;
+    }
     for (int i = 0; i < plan->n_seg; i++) if (plan->seg[i].link == link && plan->seg[i].on == SEGAP_ON_BOARD_WIFI && !plan->seg[i].channel) a->wifi_channel = segap_net_auto_channel(plan->seg[i].name);
 }
 
@@ -787,6 +805,8 @@ static void add_missing_link(int i) {
     if (e == ESP_OK) {
         remember_linked(serial);
         segap_log(ESP_LOG_INFO, SEGAP_LOG_USB, "%s: a USB link was added", serial);
+    } else if (e == ESP_ERR_INVALID_STATE) {
+        boards[i].link_ms = (usb_ms() - 295000) | 1;        // another change is on trial: once that is over, looked at every 5 s
     } else {
         const char *p = cJSON_GetStringValue(cJSON_GetArrayItem(res.problems, 0));
         take();
@@ -1195,6 +1215,7 @@ static bool settled(const board_t *c, uint32_t now) {
     if (c->hold_start) return true;
     const bool looked = c->look_hash == c->want && c->look != LOOK_UNKNOWN;
     if (looked && c->look != LOOK_NEEDS) return true;
+    if (c->held_up_ms && now - c->held_up_ms > SETTLE_MS) return true;      // somebody else's change, up to 15 minutes: ours comes after it
     if (looked || c->busy || c->go) return false;
     return now - plan_ms > SETTLE_MS && now - c->first_ms > SETTLE_MS;      // it can't be asked: its state says why
 }
@@ -1214,6 +1235,7 @@ static void give_turn(void) {
         const bool looked = c->look_hash == c->want && c->look != LOOK_UNKNOWN;
         if (!looked) { wait |= !c->l.router && !settled(c, now); continue; }        // it may be one that goes before
         if (c->look != LOOK_NEEDS || (u.trial && c->hold_start)) continue;
+        if (c->next_look && (int32_t)(now - c->next_look) < 0) continue;        // it can't just now: the others meanwhile
         const int r = rank(c);
         if (r < best_rank) { best = i; best_rank = r; }
     }
@@ -1226,7 +1248,7 @@ static void give_turn(void) {
 
 static void close_step(void) {
     static uint32_t closed;
-    if (!plan || closed == plan->number) return;
+    if (!plan || (closed == plan->number && !(segap_cfg_steps() & SEGAP_STEP_BOARDS))) return;
     const uint32_t now = usb_ms();
     for (int i = 0; i < BOARDS; i++) {
         const board_t *c = look(i);

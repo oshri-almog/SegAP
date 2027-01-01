@@ -12,6 +12,8 @@
 #define CONSOLE_MS         150000   // given over the console: so long it may take to come back
 #define HOUR_MS            3600000u
 #define WRITES_AN_HOUR     3
+#define CANT_MS            60000    // a board that can't have its settings is looked at again
+#define CANT_CONSOLE_MS    600000   // over its console, which takes channels from others
 #define FIRST_HTTP         "The board's firmware is too old for that: update it first"
 
 void board_wipe_json(cJSON *j) {
@@ -34,6 +36,17 @@ static const char *why_offline(const board_t *c) {
     return "it had no internet with the new ones";
 }
 
+// HaLow names and passwords that an internet board couldn't connect with: the others aren't sent through the same five minutes one
+// after the other, else the whole change runs out of time.
+static uint64_t no_join;            // both under the lock
+static uint32_t no_join_plan;
+static uint64_t join_key(const segap_plan_link_t *l) {
+    uint64_t h = board_hash(0, l->halow.ssid, sizeof l->halow.ssid);
+    h = board_hash(h, l->halow.password, sizeof l->halow.password);
+    h = board_hash(h, l->halow.region, sizeof l->halow.region);
+    return board_hash(h, &l->halow.mode, sizeof l->halow.mode);
+}
+
 // error NULL: the board has its new settings for good.
 static void finish(board_t *b, const board_t *c, const char *error) {
     const board_change_t g = c->chg;
@@ -50,8 +63,14 @@ static void finish(board_t *b, const board_t *c, const char *error) {
         strlcpy(n.why, error, sizeof n.why);
     }
     if (error) segap_log(ESP_LOG_WARN, SEGAP_LOG_USB, "%s: %s", c->serial, error);
-    if (g.pass[0]) {
-        if (!error && board_login_store(c->serial, g.user_name, g.pass, true, NULL) == ESP_OK) {
+    if (error && !g.user && g.confirm && !g.joined && c->has_link && c->l.router && (c->l.halow.mode == SEGAP_HALOW_STA || c->l.halow.mode == SEGAP_HALOW_MESH_POINT)) {
+        boards_take();
+        no_join = join_key(&c->l);
+        no_join_plan = c->number;
+        boards_give();
+    }
+    if (g.pass[0]) {        // given over the console it stays on the board whatever became of the rest
+        if ((!error || !g.confirm) && board_login_store(c->serial, g.user_name, g.pass, true, NULL) == ESP_OK) {
             boards_take();
             if (!strcmp(b->serial, c->serial)) b->passwords++;      // the agent tells the server
             boards_give();
@@ -102,6 +121,7 @@ static void begin(board_t *b, const board_t *c, board_change_t *g, const way_t *
         b->chg = *g;
         b->go = false;
         b->look = LOOK_UNKNOWN;
+        b->held_up_ms = 0;
         if (b->way.client) b->alt = b->way.at;
         if (way) b->way = *way;
         b->next[0] = (g->at + 2500) | 1;
@@ -216,7 +236,8 @@ static bool resume(board_t *b, const board_t *c) {
         return false;
     }
     board_change_t g = { .confirm = true, .internet = c->l.router && c->l.source, .client = c->way.client, .limit = CONFIRM_INTERNET_S * 1000 + 60000, .hash = c->want };
-    g.ours = (uint8_t)(c->note.ours | (c->way.client ? OURS_CLIENT : 0) | (c->seg[0] >= 0 ? OURS_WIFI : 0) | (c->seg[1] >= 0 ? OURS_HALOW_AP : 0));
+    g.ours = (uint8_t)(c->note.ours | (c->way.client ? OURS_CLIENT : 0) | (c->seg[0] >= 0 ? OURS_WIFI : 0) | (c->seg[1] >= 0 ? OURS_HALOW_LAN : 0) |
+                       (c->l.halow.mode == SEGAP_HALOW_AP || c->l.halow.mode == SEGAP_HALOW_MESH_GW ? OURS_HALOW_AP : 0));
     strcpy(g.rev, c->st.wait_rev);
     strcpy(g.old_rev, c->st.wait_prev);
     begin(b, c, &g, NULL);
@@ -294,6 +315,8 @@ static void look_is(board_t *b, const board_t *c, board_look_t l, const char *re
     boards_take();
     if (b->id == c->id) {
         b->look = l;
+        b->look_blind = false;
+        if (l != LOOK_NEEDS) b->held_up_ms = 0;
         b->look_hash = c->want;
         b->look_ms = board_stamp();
         strlcpy(b->look_rev, rev, sizeof b->look_rev);
@@ -356,6 +379,15 @@ static way_t way_after(const board_t *c, const board_want_t *w) {
     return w->client ? (way_t){ .client = true, .at = { c->l.ip, c->l.mask, c->l.peer } } : (way_t){ .client = false };
 }
 
+static void own_login(const board_t *c, cJSON *set, const cJSON *have, board_change_t *g) {
+    cJSON *sys = cJSON_GetObjectItemCaseSensitive(set, "sys");
+    if (!sys) sys = cJSON_AddObjectToObject(set, "sys");
+    new_password(g->pass);
+    strlcpy(g->user_name, text_of(cJSON_GetObjectItemCaseSensitive(have, "sys"), "admin_user"), sizeof g->user_name);
+    cJSON_AddStringToObject(sys, "admin_pass", g->pass);
+    board_login_next(c->serial, g->user_name, g->pass);         // kept before the board has it
+}
+
 static void write_http(board_t *b, const board_t *c, cJSON *set, const board_want_t *w, const settings_t *s) {
     bool current;
     const bool source = !w->client && c->has_link && c->l.router && c->l.source;
@@ -364,14 +396,7 @@ static void write_http(board_t *b, const board_t *c, cJSON *set, const board_wan
     const int confirm_s = source ? CONFIRM_INTERNET_S : CONFIRM_S;
     g.limit = (uint32_t)confirm_s * 1000 + 120000;
     strcpy(g.old_rev, s->rev);
-    if (w->factory) {
-        cJSON *sys = cJSON_GetObjectItemCaseSensitive(set, "sys");
-        if (!sys) sys = cJSON_AddObjectToObject(set, "sys");
-        new_password(g.pass);
-        strlcpy(g.user_name, text_of(cJSON_GetObjectItemCaseSensitive(s->have, "sys"), "admin_user"), sizeof g.user_name);
-        cJSON_AddStringToObject(sys, "admin_pass", g.pass);
-        board_login_next(c->serial, g.user_name, g.pass);       // kept before the board has it
-    }
+    if (w->factory) own_login(c, set, s->have, &g);
     char path[80], *a = NULL, *body = cJSON_PrintUnformatted(set), error[120] = "";
     size_t n;
     snprintf(path, sizeof path, "/api/config?confirm_s=%d&if_rev=%s", confirm_s, s->rev);
@@ -387,22 +412,33 @@ static void write_http(board_t *b, const board_t *c, cJSON *set, const board_wan
     } else {
         if (g.pass[0]) board_login_next(c->serial, NULL, NULL);
         if (r < 0) failed(b, c, w->hash, s->rev, error);
-        else later(b, (uint32_t)r, error[0] ? error : NULL);
+        else {
+            later(b, (uint32_t)r, error[0] ? error : NULL);
+            if (error[0] && !b->held_up_ms) { boards_take(); b->held_up_ms = board_stamp(); boards_give(); }
+        }
     }
     usb_wipe(&g, sizeof g);
 }
 
 // Without a login for its page, or with old firmware: nothing goes back by itself then. So never for the uplink in use.
-static void write_console(board_t *b, const board_t *c, const cJSON *set, const board_want_t *w) {
+static void write_console(board_t *b, const board_t *c, cJSON *set, const board_want_t *w, const cJSON *have) {
     bool current = false;
     if (c->has_link && c->l.router) board_online(c, &current);
     if (current) { look_is(b, c, LOOK_CANT, c->st.rev, c->st.can_confirm ? "To change it SegAP needs the board's login: it is the uplink in use" : FIRST_HTTP); return; }
-    if (c->st.paused) { later(b, 30000, UNPLUG_FIRST); return; }
+    if (c->st.paused) { look_is(b, c, LOOK_CANT, c->st.rev, UNPLUG_FIRST); return; }
+    board_change_t g = { .hash = w->hash, .ours = w->ours, .limit = CONSOLE_MS };
+    if (w->factory) own_login(c, set, have, &g);
     char *json = cJSON_PrintUnformatted(set), *line = json ? heap_caps_malloc(strlen(json) + 12, MALLOC_CAP_SPIRAM) : NULL, *a = NULL;
     segap_why_t why = { "" };
     if (line) { strcpy(line, "config set "); strcat(line, json); }
     wipe_text(json);
-    if (!line || !board_op_begin(c->serial, OP_MS)) { if (line) { usb_wipe(line, strlen(line)); free(line); } later(b, 2000, NULL); return; }
+    if (!line || !board_op_begin(c->serial, OP_MS)) {
+        if (line) { usb_wipe(line, strlen(line)); free(line); }
+        if (g.pass[0]) board_login_next(c->serial, NULL, NULL);
+        usb_wipe(&g, sizeof g);
+        later(b, 2000, NULL);
+        return;
+    }
     log_change(c, set);
     const esp_err_t e = board_talk(c->serial, line, CON_OK, TALK_MS, &a, &why);
     usb_wipe(line, strlen(line));
@@ -412,22 +448,36 @@ static void write_console(board_t *b, const board_t *c, const cJSON *set, const 
     board_op_end(c->serial, e == ESP_OK ? NULL : why.text, restarts);
     if (e == ESP_OK) {
         const way_t way = way_after(c, w);
-        board_change_t g = { .restarts = restarts, .client = way.client, .hash = w->hash, .ours = w->ours, .limit = CONSOLE_MS };
+        g.restarts = restarts;
+        g.client = way.client;
         count_write(b, w->hash);
         begin(b, c, &g, restarts ? &way : NULL);
-    } else if (e == ESP_FAIL) failed(b, c, w->hash, c->st.rev, why.text);
-    else later(b, 60000, NULL);         // it didn't answer: that is no refusal
+    } else if (e == ESP_FAIL) {
+        if (g.pass[0]) board_login_next(c->serial, NULL, NULL);
+        failed(b, c, w->hash, c->st.rev, why.text);
+    } else later(b, 60000, NULL);       // it didn't answer: that is no refusal, and it may have the new password
+    usb_wipe(&g, sizeof g);
 }
 
 // ---------------------------------------------------------------- one look at the board
+
+static bool same_as_failed(const board_t *c, const cJSON *diff) {
+    if (!c->has_link || !c->l.router || !cJSON_GetObjectItemCaseSensitive(diff, "halow")) return false;
+    boards_take();
+    const bool same = no_join && no_join_plan == c->number && no_join == join_key(&c->l);
+    boards_give();
+    return same;
+}
 
 static bool worth_a_look(const board_t *c, uint32_t now) {
     if (!c->id || c->info.kind != USB_IS_BOARD || !c->note_read || !c->number || c->busy || c->held || !c->known || c->st.restart_due) return false;
     if (!c->has_link && !(c->note.ours & (OURS_WIFI | OURS_HALOW_AP))) return false;
     if (c->next_look && (int32_t)(now - c->next_look) < 0) return false;
-    const bool same = c->look != LOOK_UNKNOWN && c->look_hash == c->want && !strcmp(c->look_rev, c->st.rev);
-    if (same && !c->go && !c->again && !(c->look == LOOK_FAILED && c->note.failed != c->want && now - c->look_ms > HOUR_MS)) return false;
-    if (board_there(c) && c->answered && c->fine_ms) return true;
+    const bool http = board_there(c) && c->answered && c->fine_ms, same = c->look != LOOK_UNKNOWN && c->look_hash == c->want && !strcmp(c->look_rev, c->st.rev);
+    // What failed may work later: with the hour over, or, for LOOK_CANT, because the reason is gone (an answer got lost, another uplink is in use)
+    const uint32_t old = now - c->look_ms, rest = c->look == LOOK_FAILED && c->note.failed != c->want ? HOUR_MS : c->look == LOOK_CANT ? http ? CANT_MS : CANT_CONSOLE_MS : UINT32_MAX;
+    if (same && !c->go && !c->again && old <= rest && !(c->look_blind && http)) return false;
+    if (http) return true;
     // its page doesn't help: the console does, once that is certain
     if (!c->info.console || (board_there(c) && !c->refused)) return false;
     return !c->info.net || c->refused || now - c->reached_ms > 20000;
@@ -441,6 +491,7 @@ void board_change_step(board_t *b) {
     if (c->again) {
         boards_take();
         b->again = false;
+        no_join = 0;
         boards_give();
         b->wrote_n = 0;
         board_note_t n = c->note;
@@ -484,11 +535,13 @@ void board_change_step(board_t *b) {
     else if (w.problem[0]) look_is(b, c, LOOK_CANT, told, w.problem);
     else if (w.wait) later(b, 2000, NULL);
     else if (w.choose) {
-        if (s.http ? !learn_channels(b, c, s.have) : true) look_is(b, c, LOOK_CANT, told, s.http ? "It doesn't tell the HaLow channels of its region: set the region and the channel" : "To choose a HaLow channel SegAP needs the board's login");
+        if (s.http ? !learn_channels(b, c, s.have) : true) look_is(b, c, LOOK_CANT, told, s.http ? "It doesn't tell the HaLow channels of its region: set the channel and the width" :
+            rev[0] ? "To choose a HaLow channel SegAP needs the board's login: enter it, or set the region, the channel and the width" :
+            "Its firmware can't tell its HaLow channels: update it, or set the region, the channel and the width");
         else later(b, 1000, NULL);
     } else {
         diff = board_diff(w.set, s.have, w.secrets && c->note.done != w.hash);
-        if (!diff && w.factory && s.http) diff = cJSON_CreateObject();
+        if (!diff && w.factory) diff = cJSON_CreateObject();
         if (!diff) {
             board_note_t n = c->note;
             n.ours = w.ours;
@@ -496,11 +549,13 @@ void board_change_step(board_t *b) {
             n.failed = 0;
             board_note_save(c->serial, &n);
             look_is(b, c, LOOK_FINE, told, NULL);
+            if (!s.http && w.secrets) { boards_take(); b->look_blind = true; boards_give(); }       // once its login works: with its passwords
         } else if (c->note.failed == w.hash && c->note.failed_fw == fw_hash(c)) look_is(b, c, LOOK_FAILED, told, c->note.why);
         else if (too_often(c, w.hash, now)) look_is(b, c, LOOK_FAILED, told, "Something else changes this board's settings again and again: SegAP waits an hour");
+        else if (same_as_failed(c, diff)) failed(b, c, w.hash, told, "Not tried: another board couldn't connect with the same HaLow name and password");
         else if (!c->go) look_is(b, c, LOOK_NEEDS, told, NULL);
         else if (s.http && c->st.can_confirm) write_http(b, c, diff, &w, &s);
-        else write_console(b, c, diff, &w);
+        else write_console(b, c, diff, &w, s.have);
     }
     board_wipe_json(diff);
     board_wipe_json(s.have);
@@ -512,6 +567,9 @@ void board_change_step(board_t *b) {
 static esp_err_t user_change(board_t *b, const board_t *c, const cJSON *changes, const char *if_rev, segap_why_t *why) {
     const char *own = board_owned(changes, c->owns);
     if (own) return segap_fail(why, ESP_ERR_INVALID_ARG, "\"%s\" comes from SegAP's configuration: change it there", own);
+    const cJSON *sys = cJSON_GetObjectItemCaseSensitive(changes, "sys");
+    if (cJSON_GetObjectItemCaseSensitive(sys, "admin_pass") || cJSON_GetObjectItemCaseSensitive(sys, "admin_user"))
+        return segap_fail(why, ESP_ERR_INVALID_ARG, "The board's login isn't changed here, SegAP would lose it: use \"Set a new password\"");
     if (!c->st.can_confirm) return segap_fail(why, ESP_ERR_NOT_SUPPORTED, FIRST_HTTP);
     if (segap_safe_mode() != SEGAP_SAFE_NO) return segap_fail(why, ESP_ERR_INVALID_STATE, "Safe mode: boards aren't changed now");
     if (c->chg.on || !board_op_begin(c->serial, OP_MS)) return segap_fail(why, ESP_ERR_INVALID_STATE, "Wait until the board has finished its last change");

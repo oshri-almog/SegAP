@@ -2,7 +2,7 @@
 
 > **This is SegAP's copy of espressif/usb 1.7.0** (Apache-2.0). It adds `usb/usb_ext.h`: where a device is, a new start for one place (a hub's
 > port or a root port) without touching the others, power and free channels per root port, and places where something is connected that
-> doesn't come up. `fsls_only` works with ESP-IDF 5.5.5. The patches are marked "SegAP P1" to "P13" in the sources;
+> doesn't come up. `fsls_only` works with ESP-IDF 5.5.5. The patches are marked "SegAP P1" to "P15" in the sources;
 > [`private_include/usb_ext_private.h`](private_include/usb_ext_private.h) lists them with their origin. They have no second user: a newer release
 > of the library is taken by applying them again and running `test/run.sh usb_dev`, which runs this library and ESP-IDF's HAL on a model of
 > the two controllers, a hub, HaLow boards and a USB Ethernet adapter.

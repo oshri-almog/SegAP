@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 esp_err_t segap_usb_start(void);    // [start]
+bool segap_usb_running(void);        // the USB library and its tasks run: only then a port may be given to it [any]
 
 #define SEGAP_USB_BOARDS 4      // HaLow boards
 #define SEGAP_USB_DEVICES 6     // everything on both ports but hubs

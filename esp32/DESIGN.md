@@ -122,10 +122,13 @@ firmware is good).
 - **The library** is our own copy of espressif/usb 1.7.0 (patches: `usb/private_include/usb_ext_private.h`), at full speed: it can't speak to
   full-speed boards behind a hub that runs at high speed. One task, one client, one data task (`sg_usb`) for both ports.
 - **Channels:** the high-speed port has 16. A hub takes 2, a board 3, a console conversation 2 more while it lasts, an adapter 3: three
-  boards, an adapter and one console fill it. So consoles are claimed for a conversation only, one at a time per port.
+  boards, an adapter and one console fill it. So consoles are claimed for a conversation only, one at a time per port. The main port has
+  8: one board, or a hub with two boards and no console any more (no login over the cable, no settings without a login).
 - **Recovery**, in this order: the endpoint, the network function, a replug of the board's place, its root port only when nothing else works
-  there and at most every 10 minutes. The library tries a device that didn't enumerate again after 1, 3, 10 and then every 60 s. Never
-  close a device with a control transfer under way (the stack asserts).
+  there and at most every 10 minutes. The library tries a device that didn't enumerate again after 1, 3, 10 and then every 60 s, or at once
+  when channels become free. Never close a device with a control transfer under way (the stack asserts).
+- **A hub that the library gave up** takes everything behind it along, so its port gets a new start at once, then after 5, 15, 60, 300 and
+  600 s. A hub that only seems to be dead, since nothing is left on it, gets one without a word: the boards may have been pulled out.
 - The board starts as 303a:1001 for up to 15 s: no error before 30 s. On that interface no line state is ever sent.
 - **5 V can't be switched off on the FireBeetle**: recovery is by USB reset or the board's own console.
 - Two directions. The board is the router (`usb.mode` `lan`, link `RC32_ROUTER`): the uplink `usb:<link>` when `internetSource` is set.
@@ -142,7 +145,14 @@ firmware is good).
   configuration stays as it is. Over the console nothing goes back by itself: a board that doesn't return as our client is made the router.
 - **How a board is found again:** it may be the other way round than we think. After 8 to 12 s of silence the other way is tried, after
   20 s its console is asked.
-- **What was ours** stands per serial number in NVS (`segap_usb`): a radio that we switched on is switched off once when its job ends.
+- **What was ours** stands per serial number in NVS (`segap_usb`): a radio that we switched on is switched off once when its job ends. A HaLow
+  access point whose network leaves it gets HaLowRouter's own addresses and NAT back.
+- **No network for its Wi-Fi** means off, on an access point and on a board that isn't used: HaLowRouter's own hotspot has a published
+  password. A board that gives internet keeps its Wi-Fi as it was set up.
+- **Nobody waits for one that can't:** a board in flashing or safe mode is *refused* until it is plugged in anew, one where somebody else's
+  change waits for its confirm comes later. *Can't* is looked at again after a minute (over the console after 10). Of several internet
+  boards with the same HaLow name and password only one tries a wrong one: the change has 15 minutes for all of them.
+- **A fifth board** waits: a board that left keeps its place for a minute, for it may be restarting.
 - **HaLow channels** (`halow_plan.c`): the widest at which every access point has one of its own, one free beside it where possible, not
   that of the access points above. Chosen for all at once, kept in NVS. If the channel above was still unknown and turns out to
   collide, they are chosen once more.
