@@ -12,16 +12,18 @@ RestartSec=2
 # Only the helper is told to stop, not its chpasswd: it finishes the change that runs and answers.
 KillMode=mixed
 UMask=0077
-# What the passwords need: /etc/shadow, and no way to the network. More actions may need more.
+# It writes in /etc (accounts, NetworkManager, udev, systemd-networkd), /sys (a radio's switch, an adapter's driver, the USB port),
+# /proc/sys/net (the USB port), /var and /run. The internet is for upgrades. In /dev it only gives a HaLow board's console to
+# segapduser.
 NoNewPrivileges=yes
 ProtectSystem=yes
 ProtectHome=yes
 PrivateTmp=yes
-PrivateDevices=yes
+DevicePolicy=closed
 ProtectKernelModules=yes
-ProtectKernelTunables=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes

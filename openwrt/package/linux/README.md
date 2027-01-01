@@ -39,7 +39,7 @@ A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade
 |---|---|
 | `/usr/sbin/segapd` | The program |
 | `segap.service` | segapd. Its stop takes SegAP's networks down; after a crash they stay |
-| `segap-root.service` | The part that stays root when segapd will run as `segapduser` |
+| `segap-root.service` | What needs root, for segapd, which runs as `segapduser` |
 | `segap-teardown.service` | Switches SegAP off when segapd failed five times in two minutes |
 | `segap-hostapd@<band>.service`, `segap-dnsmasq@<dhcp or dns>.service` | Started and stopped by segapd only |
 | `segap-upgrade.service` | Runs an upgrade, and ends one that a power cut interrupted |
@@ -49,14 +49,15 @@ A release has the tag `linux-v<version>` and the files of `dist/pi`. The upgrade
 | `/usr/lib/segap/rtw88-usb` | The source for the second one: files of the Linux kernel (GPL-2.0 or BSD) and the repair |
 | `/usr/lib/segap/ap-check` | No access point starts without SegAP's firewall tables |
 | `/usr/lib/segap/ap-off`, `udhcpc.sh`, `account.sh` | The units' stop without segapd; DHCP on a link to a HaLow board; the account |
+| `/usr/lib/segap/folders.sh` | Gives SegAP's folders to `segapduser`, and back to root before another version is installed |
 | `/usr/lib/segap/usbport-free` | May SegAP have the USB port? |
 | `/usr/lib/NetworkManager/conf.d/50-segap.conf`, `/usr/lib/udev/rules.d/60-segap.rules` | NetworkManager keeps off SegAP's interfaces, ModemManager off HaLow boards |
 | `getty@ttyGS0.service.d/segap.conf`, `serial-getty@ttyGS0.service.d/segap.conf` | No second login prompt on the USB port's console while SegAP has the port |
 | `/usr/lib/systemd/network/04-segap-usbport.network`, `/usr/lib/udev/rules.d/60-segap-usbport.rules` | The same for the USB port, also with systemd-networkd |
 | `/usr/lib/tmpfiles.d/segap.conf`, `segap-root.conf` | The folders in `/run` |
 
-Made by `postinst`, all of them root's: `/etc/segap` (settings), `/var/lib/segap`, `/etc/segap-root` (readable by everybody),
-`/var/lib/segap-root` (passwords' record, `upgrade/`), `/var/cache/segap-root` (the running version's package, for the way
+Made by `postinst`: `/etc/segap` (settings), `/var/lib/segap` and `/run/segap`, which are `segapduser`'s; root's are `/etc/segap-root`
+(the USB port's settings, readable by everybody), `/var/lib/segap-root` (passwords' record, `upgrade/`), `/var/cache/segap-root` (the running version's package, for the way
 back). Also the user `segapduser` (expired, without a password and a shell) and the group `segap-tty`.
 
 ## What the scripts promise
@@ -65,6 +66,7 @@ back). Also the user `segapduser` (expired, without a password and a shell) and 
 - An upgrade keeps the settings, says whether SegAP was running, and leaves it off if it was off.
 - `apt remove` puts the network back and keeps `/etc/segap`. `apt purge` leaves no file, account, rule or unit, and says that
   machines may remain in the Tailscale network.
+- A SegAP that ran as root (up to 0.9.4) becomes `segapduser`'s with the upgrade, and the older package works again after a way back.
 - Everything can run twice, after a break-off, without a running systemd and without NetworkManager.
 - Debian's masked `hostapd.service` is left alone.
 - The device's network may be run by NetworkManager or by systemd-networkd. `install.sh` refuses only when both run.
@@ -98,11 +100,11 @@ builds anything. A removal takes a repaired driver away; an upgrade keeps it.
 ## The log
 
 SegAP writes to the journal. Where that is only in memory, as on Raspberry Pi OS, segapd also keeps a copy in `/var/lib/segap/segapd.log`
-(root only, at most 256 KB with the older file, without passwords). Its web page shows it as "Before the last restart"; `segapd ctl logs_before` prints it.
+(for `segapduser` only, at most 256 KB with the older file, without passwords). Its web page shows it as "Before the last restart"; `segapd ctl logs_before` prints it.
 
 ## An upgrade
 
-`segapd upgrade <version>`, the web page and the management server do the same: segapd downloads the package and checks it
+`segapd upgrade <version>`, the web page and the management server do the same: the root helper downloads the package and checks it
 against the release's `SHA256SUMS`, only from SegAP's own releases and only a newer version. Then `run.sh` installs it in
 `segap-upgrade.service`, with the packages that it newly needs; it never removes another package. The new version stays if it is installed, says its version, and its service answers within 60
 seconds and for 10 seconds without a restart. Else the kept package is installed again. The result is in

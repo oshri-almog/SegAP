@@ -47,12 +47,16 @@ give_back() {
 	fi
 }
 
+# lock_back: iptables' lock file, which segapduser could read (tmpfiles.d/segap.conf).
+lock_back() { [ ! -f /run/xtables.lock ] || { chown root:root /run/xtables.lock && chmod 600 /run/xtables.lock; } || :; }
+
 case "$1" in
 remove)
 	units_off
 	give_back
 	rm -rf /run/segap /run/segap-root /run/segap-heat
 	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock /run/segap-rtw88-usb.lock
+	lock_back
 	echo "SegAP is removed. Its settings are still in /etc/segap: sudo apt purge segap deletes them."
 	;;
 purge)
@@ -60,6 +64,7 @@ purge)
 	give_back
 	rm -rf /run/segap /run/segap-root /run/segap-heat /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root /var/cache/segap /var/cache/segap-root /var/lib/segap-rtw88-sdio /var/lib/segap-rtw88-usb
 	rm -f /run/segapd.sock /run/segap-rtw88-sdio.lock /run/segap-rtw88-usb.lock
+	lock_back
 	rmdir /etc/systemd/networkd.conf.d 2>/dev/null || : # SegAP may have made it
 	# The account can't log in and owns no other file. (segapmanaguser belongs to the management server's package.)
 	if getent passwd segapduser >/dev/null; then

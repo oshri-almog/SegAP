@@ -29,20 +29,20 @@ folder() { install -d -o root -g root -m "$1" "$2"; }
 # The accounts. Neither has a password: segapduser's is set by the installer, "sudo segapd passwd" or the web page.
 /usr/lib/segap/account.sh segapduser
 getent group segap-tty >/dev/null || groupadd --system segap-tty # the serial consoles of SegAP's HaLow boards
-usermod --append --groups segap-tty segapduser
+# systemd-journal: hostapd's and dnsmasq's messages, which say why an access point doesn't run.
+usermod --append --groups segap-tty,systemd-journal segapduser
 # dialout opens every serial console, also the one where people type their password.
 ! id -nG segapduser | grep -qw dialout || gpasswd --delete segapduser dialout >/dev/null
 
-folder 0700 /etc/segap
-folder 0700 /var/lib/segap
-folder 0755 /etc/segap-root # no secrets: segapduser reads here what it will not be allowed to write
+folder 0755 /etc/segap-root # no secrets: segapduser reads here what it isn't allowed to write
 folder 0700 /var/lib/segap-root
 folder 0700 /var/lib/segap-root/upgrade
 folder 0700 /var/cache/segap-root
+folder 0755 /run/segap-root
+/usr/lib/segap/folders.sh to-user
 if ! systemd-tmpfiles --create segap.conf segap-root.conf 2>/dev/null; then
-	folder 0700 /run/segap
-	folder 0700 /run/segap/hostapd
-	folder 0755 /run/segap-root
+	folder 0755 /run/segap-root/usbport
+	[ -d /run/segap/hostapd ] || install -d -o segapduser -g segapduser -m 0700 /run/segap/hostapd
 fi
 
 # switch_on <unit>: also in a system that isn't running (an image that is being made). Somebody's own "disable" stays.
@@ -93,6 +93,14 @@ port() {
 	if [ -e /var/lib/systemd/deb-systemd-helper-enabled/$PORT.dsh-also ] || systemctl is-active --quiet $PORT; then
 		switch_on $PORT
 		systemctl try-restart segap-usbport-watch.service || :
+		# These two still work with the folder of a version before 0.9.5. The console only while nobody is logged in on it: then
+		# its process is a login or a shell.
+		if [ -e /run/segap/usbport ]; then
+			systemctl try-restart segap-usbport-dhcp.service || :
+			pid=$(systemctl show -P MainPID segap-usbport-console.service 2>/dev/null) || pid=0
+			[ "$(cat "/proc/$pid/comm" 2>/dev/null)" != segapd ] || systemctl try-restart segap-usbport-console.service || :
+			rm -rf /run/segap/usbport
+		fi
 		return 0
 	fi
 	free=0

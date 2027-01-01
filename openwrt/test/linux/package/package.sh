@@ -74,10 +74,10 @@ is "no access point was started" "$(grep -c hostapd /run/fake/calls)" 0
 is "segapduser: no password" "$(shadow 2)" '!'
 is "segapduser: expired" "$(shadow 8)" 1
 is "segapduser: no shell" "$(getent passwd segapduser | cut -d: -f7)" /usr/sbin/nologin
-is "segapduser: groups" "$(id -nG segapduser)" "segapduser segap-tty"
+is "segapduser: groups" "$(id -nG segapduser | tr ' ' '\n' | sort | tr '\n' ' ')" "segap-tty segapduser systemd-journal "
 is "folders" "$(stat -c '%a %U:%G %n' /etc/segap /etc/segap-root /var/lib/segap /var/lib/segap-root $W /var/cache/segap-root /run/segap /run/segap/hostapd /run/segap-root | tr '\n' ',')" \
-	"700 root:root /etc/segap,755 root:root /etc/segap-root,700 root:root /var/lib/segap,700 root:root /var/lib/segap-root,700 root:root $W,700 root:root /var/cache/segap-root,700 root:root /run/segap,700 root:root /run/segap/hostapd,755 root:root /run/segap-root,"
-for d in /var/lib/segap-root /var/cache/segap-root /etc/segap /etc/segap-root; do
+	"700 segapduser:segapduser /etc/segap,755 root:root /etc/segap-root,700 segapduser:segapduser /var/lib/segap,700 root:root /var/lib/segap-root,700 root:root $W,700 root:root /var/cache/segap-root,700 segapduser:segapduser /run/segap,700 segapduser:segapduser /run/segap/hostapd,755 root:root /run/segap-root,"
+for d in /var/lib/segap-root /var/cache/segap-root /etc/segap-root /run/segap-root; do
 	no_ "segapduser can't write in $d" setpriv --reuid=segapduser --regid=segapduser --clear-groups touch $d/x
 done
 
@@ -89,7 +89,7 @@ usermod --append --groups dialout segapduser
 usermod --shell /bin/bash --expiredate '' segapduser
 yes_ "the same version again" dpkg -i "$D"
 says "it says that it was running" "was running and runs again"
-is "a right that somebody opened is closed" "$(id -nG segapduser) $(shadow 8) $(getent passwd segapduser | cut -d: -f7)" "segapduser segap-tty 1 /usr/sbin/nologin"
+is "a right that somebody opened is closed" "$(id -nG segapduser | grep -c dialout) $(shadow 8) $(getent passwd segapduser | cut -d: -f7)" "0 1 /usr/sbin/nologin"
 is "the password stays" "$(shadow 2)" "$hash"
 : > /run/fake/calls
 touch /run/segap/hostapd/of-a-running-hostapd
