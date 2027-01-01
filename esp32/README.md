@@ -8,7 +8,8 @@ a setup page, firmware updates, and management by the SegAP management server. U
   ([examples/arduino](examples/arduino)).
 
 Why it is built like this: [DESIGN.md](DESIGN.md). The configuration: [components/segap/CONFIG.md](components/segap/CONFIG.md).
-The setup page's API: [components/segap_web/API.md](components/segap_web/API.md).
+The setup page's API: [components/segap_web/API.md](components/segap_web/API.md), and
+[where each setting is](components/segap_web/SETTINGS.md), on the page and on the server.
 
 > **State: January 2027.** 0.2 runs on a FireBeetle 2 ESP32-P4; 0.3 has not run on a board yet. See [What is untested](#what-is-untested).
 
@@ -90,15 +91,19 @@ Without esptool's `flash_args`: boot loader 0x2000, partition table 0x8000, OTA 
    until the board is set up, and by the command `hotspot`.
 2. Join it with a phone. The setup page opens by itself, else open `http://192.168.4.1`.
 3. Choose a password for the page. It is not the hotspot's.
-4. Section **Wi-Fi network for internet**: search, choose a network, type its password. With an RC32 on the USB port, section
-   **HaLow board** instead: choose what it is for (**Gives internet to this board**, **Gets internet from this board** or **Off**)
-   and press **Change**. When it refuses the login: **HaLow board's login**, there type its user name and password, or set a new
-   password over USB.
-5. Section **Management server**: paste the enrollment link, or type the server's public enrollment URL and the code. It must be a
+4. Page **WAN / Uplinks**, **Wi-Fi networks to join**: search, choose a network, type its password.
+   With HaLow boards on USB, page **USB**: at each board **What is this board for?** - **Internet**, **Access point**, **Mesh gateway**, **Mesh
+   point** or **Not used** - and its networks and channel; then **Save**. The board restarts, about 15 seconds. When SegAP can't log in: **Manage**,
+   **Login**, where you type the board's user name and password, ask the management server, or read the login over USB.
+5. After each change a bar asks **Keep these settings?** Press **Keep**. Without it they go back after 5 minutes, in case they cut you off. While the
+   bar says what is still to do, the time doesn't run.
+6. Page **Management server**: paste the enrollment link, or type the server's public enrollment URL and the code. It must be a
    code of the kind **Router** (on the server: Enrollment, New code). The board joins the tailnet and connects.
 
-Section **Diagnostics** shows the free memory, the reserves of the tasks' stacks and the open connections, and pings an address
-through any uplink. It works only while you look, so it costs no speed.
+On a phone the pages **Status**, **Map**, **Networks** and **USB** stand at the bottom, the others under **More**.
+
+Page **Logs**, **Memory** shows the free memory, the reserves of the tasks' stacks and the open connections; **Ping** there tries an address
+through any uplink. Both work only while you look, so they cost no speed.
 
 The same on the console: `wifi "My network" "my password"`, `enroll <link>` or `enroll <server> <code>`, `status`, `log`. `help` lists all.
 
@@ -112,7 +117,7 @@ console, or on the setup page.
 - **Safe mode** after three crashes soon after the start: Wi-Fi, hotspot, Tailscale, server and setup page work, the rest stays off, except the
   way over which the server was last reached. Install another firmware, or leave it: button on the setup page, `safe off` on the console. It tries
   a normal start once by itself after 6 hours. The rules: [DESIGN.md](DESIGN.md), section 11.
-- **After a crash** the dump of its memory lies in the flash. Setup page: **Diagnostics**, **Download the dump**. Or `GET /api/v1/crash`. With
+- **After a crash** the dump of its memory lies in the flash. Setup page: **Logs**, **Load the dump**. Or `GET /api/v1/crash`. With
   ESP-IDF's tools and the .elf of the same image (the first 16 digits of its SHA-256 stand in `crash show`):
   ```
   espcoredump.py --chip esp32p4 info_corefile --core-format raw --core crash-0.2.1-1-01234567.bin segap_0.2.1-1_firebeetle2-p4-rev1.elf
@@ -120,7 +125,7 @@ console, or on the setup page.
   The dump holds parts of the memory, perhaps with passwords.
 - **From a distance:** the console's commands `status`, `log`, `tasks`, `mem`, `net`, `usb`, `crash show` and some for the HaLow boards also run on the
   setup page and for the server's administrators; those that interrupt the device (`restart`, `safe`, `fw back`, `crash panic`, `uplink fault`) after
-  a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **This board**; console `remote off`)
+  a confirmation. Nothing that shows or takes a password does. The switch **Remote access for tests** (setup page, **System**; console `remote off`)
   takes the console, the dump and the installing of images away from the server. 0.2.1 switched it on at its first
   start; on a device that never ran 0.2.1 it is off.
 
@@ -197,6 +202,9 @@ bash test/run.sh            # all of them, a few minutes
 bash test/run.sh net web    # some
 ```
 
+`page`, `map` and `page_browser` need node (in WSL the one of Windows will do). `page_browser` takes about 2 minutes, needs node 22 and Edge, Chrome or
+Chromium, and is content without them.
+
 Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it compares our view of its private structure and walks its own code.
 
 `apps/hwtest` prints what a new board has. `apps/dev_*` start everything and print one component's state; `dev_core` checks itself.
@@ -216,12 +224,12 @@ Before another ESP-Hosted is taken (now 2.13.1) run `test/run.sh radio`: it comp
   - all of 0.2.1: boot guard and safe mode, supervisor and the chip's watchdog, trial by the server, crash dump (above all with a task whose stack
     lies in PSRAM), log and record in RTC memory over a crash, console and installing from a distance, going back from 0.3
   - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
-  - the setup page's HaLow roles and diagnostics (against a pretended board)
   - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
   - both examples
 - **PlatformIO** itself was not run with `examples/arduino`.
 - **All of 0.3**: written and tested on a PC, nothing of it has run on a board yet. Among it: several HaLow boards behind a hub, USB Ethernet
-  adapters, networks on HaLow boards, up to ten uplinks, our own forwarding in place of lwIP's translation, 5 GHz.
+  adapters, networks on HaLow boards, up to ten uplinks, our own forwarding in place of lwIP's translation, 5 GHz. The setup page was tried in Edge
+  against a pretended device, not in Firefox, Safari or on a phone.
 - A radio with an ESP32-C5 (5 GHz) or C61: no such board was there.
 - **Boards** other than the FireBeetle 2, chips from v3.0 on.
 - **Phones:** whether iOS and Android open the setup page by themselves.
@@ -239,6 +247,10 @@ Known limits:
 - A HaLow board's own factory access points stay on until a network or a job is given to that radio; their password is public.
 - A HaLow board gets its login only over HTTP. Without it SegAP changes the board over the console, where nothing goes back by itself, and never
   while it carries the uplink in use. Two HaLow boards whose router is this device don't reach each other.
+- A change on the setup page that nobody keeps goes back after 5 minutes.
+- Network map: a HaLow board that was pulled stays on it, pale, for ten minutes or until the page is left; readings of boards older than 30 s and
+  pings older than 15 s aren't shown. `node test/map/show.js out.html` writes a page with made-up data for looking at it.
+- With `gps.share` off a HaLow unit's own position can still reach the server when the server asks that unit itself.
 - A new password for an RC32 that is set on the setup page isn't told to the server, only that it was changed.
 - No exit nodes, no IPv6 for the networks' devices. The server's access policy is not enforced.
 - The setup page is plain HTTP, and it can be opened from the uplinks' networks too (with its password). Use it from the hotspot or

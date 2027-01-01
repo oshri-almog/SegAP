@@ -164,10 +164,22 @@ firmware is good).
   `radio.auto24`, `node.http`, `node.sign`, `node.tunnel`, `node.confirm`, `usb.pair`, `addressing`; `node.blob` with at least 12 MB of
   PSRAM; `segapd.upgrade` only in `apps/segap` (a project's own firmware has no releases here); `diag.coredump`, `segapd.trial`; while
   "Remote access for tests" is on `diag.console`, and with `node.blob` `segapd.install`. A capability is announced only when
-  its requests work.
+  its requests work. From 0.3 also `net.carriers`, `uplink.use`, `rc32.login.ask`, `usb.apply`, `gps`; `radio.5g`, `radio.multinet`, `storage`
+  and `ts.routes` by what the device has. When that changes (the radio names its chip only after the start) the agent signs in again.
 - The connection's task never waits for a request: changes run in one worker, one at a time, calls to boards and the internet in two
-  others, uploads of images in a fourth. `sg_arms` delivers the confirms the server has left here when the server goes silent.
-- Reports from the time without the server are kept in memory only (one per 5 minutes, 24 hours) and sent as `tel.batch`.
+  others, uploads of images in a fourth. `sg_card` alone waits for the SD card. `sg_arms` delivers the confirms the server has left here when the server goes silent.
+- Reports from the time without the server are kept in memory (one per 5 minutes, 24 hours) and sent as `tel.batch`. With an SD card
+  (`esp32.storage.reports`) each is also written to `reports/<window>-<first 8 letters of the device's id>.json`. After the next welcome
+  the ones in memory go first, then those on the card in messages of at most 128 KB; a file is removed when its message was sent, after 14
+  days, or when the enrollment ends. Firmware images that an upload used are kept in `images/<sha256>.bin`, at most 8; today's server sends
+  each image again all the same.
+- **Positions:** live ones leave the device only when `gps.share` is on and the server wants them (`welcome.telemetry.location`); the
+  boards' raw status and client lists are stripped or rounded to `gps.precisionM` in the same way. The set position is always told. Not
+  covered: what a unit itself answers to the server's own calls (`node.http`) is signed and passed on unchanged.
+- **Logins of boards:** the server is asked (`rc32.login.wanted`) once per plug-in and connection, and again on request; only a server that
+  says `login.ask` in its welcome.
+- **While somebody tries out settings on the page**, the server's `config.put` gets `busy` with the seconds left. At the end of that trial it
+  gets `config.changed` in any case, also with the old revision, so that it sends again what was refused.
 - A `config.put` with the content the board already has changes nothing and answers with the same revision.
 
 ## 8. Config and secrets
@@ -182,6 +194,20 @@ firmware is good).
 - A new board opens a hotspot `SegAP-<4 hex>` with a random password, printed on its USB console, and the setup page on
   `http://192.168.4.1`: Wi-Fi network, enrollment code, own password.
 - The console takes the same steps: `wifi <name> <password>`, `enroll <link or code>`, `status`, `reset`.
+
+**The setup page** is one document from flash (68 KB compressed), without a library: `segap_web/page/`, joined by `pack.py`; how to work on it:
+`segap_web/dev/README.md`. What can be set where, here and on the server: `segap_web/SETTINGS.md`. Its API: `segap_web/API.md`.
+
+- **The page has no rules.** It sends the whole document with the revision it was made from; what the device refuses is shown in the device's
+  words. So the rules exist twice (C here, TypeScript on the server), not three times. A form writes only what the user changed.
+- **Every change goes on trial** (section 13). After 300 s without *Keep* it goes back: a page that doesn't know the trial can't change anything for good.
+- **"What is this board for?"** makes one change of the link, the networks' `on`, the channel and the uplinks (`setJob` in `doc.js`), because each
+  saving restarts the board.
+- **What takes long** runs in the one task `sg_web`, one thing after the other: at most four wait, a download from the card holds up the rest. HaLow
+  searches are answered 202 until the result is there.
+- **The network map** (`map.js`): the device only collects (`GET map`, in pieces, the boards' lists as the text they came in); what belongs together
+  is worked out in the browser. Pings run only while somebody looks.
+- **A network's password** is shown only after the page's password, and only to callers on a network of ours or over Tailscale.
 
 ## 10. Updates
 
