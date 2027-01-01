@@ -50,10 +50,13 @@ interface Ask {
   /** The device's reports have the board: when they don't any more, it was unplugged. */
   reported: boolean;
   told: Set<LoginNoneCode>;
-  busy: Promise<unknown> | null;
+  /** Looks under way or waiting for their turn. */
+  busy: number;
 }
 
 const asks = new Map<string, Ask>();
+/** One look at a time per device: requests that come together must not all be counted against the same limit. */
+const turns = new Map<string, Promise<unknown>>();
 const sent = new Map<string, { login: string; at: number; times: number }>();
 /** Device and unit whose answer was signed wrongly: no login by itself any more. */
 const forged = new Set<string>();
@@ -67,7 +70,7 @@ const asksOf = (deviceId: string) => [...asks.values()].filter((a) => a.deviceId
 
 function open(deviceId: string, serial: string): Ask | null {
   if (asksOf(deviceId).length >= PER_DEVICE) return null;
-  const a: Ask = { id: randomUUID(), deviceId, serial, hex: hexOf(serial), at: Date.now(), state: "open", shown: null, reported: false, told: new Set(), busy: null };
+  const a: Ask = { id: randomUUID(), deviceId, serial, hex: hexOf(serial), at: Date.now(), state: "open", shown: null, reported: false, told: new Set(), busy: 0 };
   asks.set(keyOf(deviceId, a.hex), a);
   return a;
 }
@@ -148,7 +151,7 @@ async function tell(ctx: Ctx, a: Ask, code: LoginNoneCode, message = NONE[code])
     .catch((err: unknown) => ctx.log.warn({ err, deviceId: a.deviceId }, "could not tell a device why a login doesn't come"));
 }
 
-/** Looks at [a], one look at a time. Resolves with null once the login went out, else why it didn't. */
+/** Looks at [a] when it is its device's turn. Resolves with null once the login went out, else why it didn't. */
 function look(ctx: Ctx, a: Ask, click = false): Promise<string | null> {
   const run = async () => {
     const before = a.shown;
@@ -158,9 +161,13 @@ function look(ctx: Ctx, a: Ask, click = false): Promise<string | null> {
       if (!!before !== !!a.shown) void ctx.live.pushDevice(a.deviceId);
     }
   };
-  const mine = (a.busy ?? Promise.resolve()).then(run, run);
-  a.busy = mine;
-  const done = () => { if (a.busy === mine) a.busy = null; };
+  a.busy++;
+  const mine = (turns.get(a.deviceId) ?? Promise.resolve()).then(run, run);
+  turns.set(a.deviceId, mine);
+  const done = () => {
+    a.busy--;
+    if (turns.get(a.deviceId) === mine) turns.delete(a.deviceId);
+  };
   mine.then(done, done);
   return mine;
 }
