@@ -13,7 +13,7 @@ import type { Topology } from "@segap/shared";
 import { allProblems, readPhoneConfig, validateRouterConfig } from "../lib/phoneConfig";
 import { formatDateTime } from "../lib/format";
 import { routerEnrollCommand } from "../pages/admin/EnrollmentPage";
-import { phoneConfig, routerConfig, routerDevice, topology } from "./fixtures";
+import { phoneConfig, routerConfig, routerDevice, routerTelemetry, topology } from "./fixtures";
 import { installHarness, ok, pathOf, renderAt } from "./harness";
 
 const h = installHarness();
@@ -84,6 +84,19 @@ describe("routers", { timeout: 60_000 }, () => {
     expect(screen.getByText("waiting for approval")).toBeTruthy();
     expect(await screen.findByText("the server logs it in")).toBeTruthy();
     expect(screen.getByText(/single-use key tagged tag:segap-node/)).toBeTruthy();
+  });
+
+  // blocked: a Linux board that can't run Tailscale for a network
+  it.each([[undefined, "normal internet", "no internet"], [true, "no internet", "normal internet"]])("says where a network's internet goes while its exit node isn't in use (blocked: %s)", async (blocked, goes, not) => {
+    const node = routerTelemetry.ts[0] as { exit: unknown };
+    node.exit = { ip: "100.64.0.9", name: "office", online: false, active: false, blocked };
+    try {
+      await renderAt("/devices/r1");
+      expect(await screen.findByText(`not in use: ${goes}`)).toBeTruthy();
+      expect(screen.queryByText(`not in use: ${not}`)).toBeNull();
+    } finally {
+      node.exit = null;
+    }
   });
 
   it("logs a node in automatically and with a pasted key (POST /ts/authkey), and switches automatic login", async () => {

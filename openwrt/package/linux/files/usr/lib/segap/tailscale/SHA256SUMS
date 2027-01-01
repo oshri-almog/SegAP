@@ -1,2 +1,6 @@
 # The programs in the packages of the Tailscale that SegAP downloads (segapd/internal/ts/bin.go), as root knows them again:
 # package/linux/root/files/usr/lib/segap/folders.sh. test/linux/package/tailscale.sh makes and checks the list.
+d260234fea46a964294aa893207d5b1ad8c38e04f5a025a70487ffc3ad53967b  tailscale_1.106.6_arm64/tailscale
+f0e9465e0ecf2fdc7a2761de795f2038f71c713042f070fc2051dde86f562174  tailscale_1.106.6_arm64/tailscaled
+874b57e573419c8500963bdb58e8e32b4da6bceb5495b1bd1e2bc05ee33d5db5  tailscale_1.106.6_amd64/tailscale
+a1c0b6a83d5647bffb94b02f9a2532f19f82f7df47e728ba5242fb134efd21a5  tailscale_1.106.6_amd64/tailscaled

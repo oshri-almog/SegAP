@@ -102,6 +102,14 @@ func TestBuildTelFollowsTheSchema(t *testing.T) {
 		n["exit"].(map[string]any)["name"] != "exit-1" || n["subnet"] != nil || n["authUrl"] == nil {
 		t.Fatalf("ts %v", n)
 	}
+	// Left out where nothing is blocked: a router's report is what it was.
+	if _, is := n["exit"].(map[string]any)["blocked"]; is {
+		t.Fatalf("ts %v", n)
+	}
+	in.Nodes["g2"].Exit.Blocked = true
+	if x := BuildTel(in).Ts[0].Exit; !x.Blocked {
+		t.Fatalf("%+v", x)
+	}
 	// Nothing known: still every required part, ts [] included.
 	data, _ = json.Marshal(BuildTel(TelInputs{UptimeS: -1, MemMB: -1, FlashKB: -1}))
 	_ = json.Unmarshal(data, &m)
