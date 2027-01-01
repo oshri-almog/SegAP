@@ -184,8 +184,8 @@ at most what was really left. After heavy load the log has a line with all the v
 0.1.0-1 fell to 4 KB under load; the received frames that caused it are now in PSRAM.
 
 From the images: 0.2.1 takes 9 KB more internal memory than 0.2.0-5 (fixed: 167 KB instead of 157; the crash dump's own stack, more sockets and
-ARP entries, the supervisor), 9 KB of the slow RTC memory for the log's end and the guard's record, and 47 KB of flash (1.83 of 4 MB). Not yet measured
-on the board.
+ARP entries, the supervisor), 9 KB of the slow RTC memory for the log's end and the guard's record, and 47 KB of flash (1.83 of 4 MB). On the board
+`status` shows 147 KB free when idle, 140 KB at the lowest after an hour of tests.
 
 ## Tests
 
@@ -209,9 +209,12 @@ bash test/run.sh net web    # some
   - configurations from the server with trial and confirmation; one that cuts the board off is undone after 120 s
   - firmware for the RC32 from the server through this board (2.8 MB in 45 s), and a report kept from a time without the server
   - three hours without a pause, the setup page answering over Tailscale every minute
+  - 0.2.1: console, crash dump and installing of images from the server; three firmware images that were bad on purpose (one crashes, one hangs
+    in its start, one never reaches the server) were undone without anybody's help, after 10 s, 2 minutes and 15 minutes; three crashes lead to
+    safe mode 1 with the server connected, `safe 2` and `safe off` work; a hanging agent or supervisor restarts the board after 3 minutes, also
+    while the radio is dead; a crash dump read with the .elf names the line; installing an image twelve times in a row
 - **Not yet on a board**; built, and the logic tested on a PC:
-  - all of 0.2.1: boot guard and safe mode, supervisor and the chip's watchdog, trial by the server, crash dump (above all with a task whose stack
-    lies in PSRAM), log and record in RTC memory over a crash, console and installing from a distance, going back from 0.3
+  - of 0.2.1: the chip's own watchdog behind the supervisor, the other firmware as the way out of safe mode, going back from 0.3
   - the direction in which the HaLow board gets its internet from this board, a new HaLow password over USB
   - the setup page's HaLow roles and diagnostics (against a pretended board)
   - from the server: pairing a board on USB, confirms while the server is away, and SegAP's own update from a release (there is none yet)
