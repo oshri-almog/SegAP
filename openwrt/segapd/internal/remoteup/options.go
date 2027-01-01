@@ -38,6 +38,9 @@ func Defaults(s system.System, version string) Options {
 // Wait follows a started upgrade until its fetch is over (the CLI without the daemon: the fetch runs in this
 // process, which must stay until the runner has the files).
 func Wait(s system.System, o Options, max time.Duration) {
+	if o.Elsewhere != nil {
+		return
+	}
 	until := time.Now().Add(max)
 	for time.Now().Before(until) {
 		data, err := s.ReadFile(o.fetchPath())

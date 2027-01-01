@@ -45,13 +45,13 @@ const (
 	Wan = "wan" // the board gets its internet from the device on the cable
 )
 
-// The places of the port. A change that waits for its confirm is only in RunDir: File keeps the old settings until the
+// The places of the port. They are root's, as the port is: segapd only reads them. A change that waits for its confirm is only in RunDir: File keeps the old settings until the
 // change is kept, so a restart or a power cut brings the old role back without anything having to undo it.
 const (
-	File     = platform.EtcDir + "/usbport.json"
-	PrevFile = platform.EtcDir + "/usbport.prev.json"
-	IDFile   = platform.EtcDir + "/usbport-id.json"
-	RunDir   = platform.RunDir + "/usbport"
+	File     = platform.RootEtcDir + "/usbport.json"
+	PrevFile = platform.RootEtcDir + "/usbport.prev.json"
+	IDFile   = platform.RootEtcDir + "/usbport-id.json"
+	RunDir   = platform.RootRunDir + "/usbport"
 
 	stateFile   = RunDir + "/state.json"
 	pendingFile = RunDir + "/pending.json"

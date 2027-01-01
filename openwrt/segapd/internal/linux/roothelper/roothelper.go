@@ -2,8 +2,8 @@
 // ("segapd root-helper", PI-USERS-DESIGN.md 2.3). It does a fixed list of things for the callers it accepts. An action
 // takes names and numbers that it checks itself: never a command line, a file's text, a path or a package.
 //
-// So far that is the passwords of the two Linux accounts: their state, a check, a change (passwords.go). Client is the
-// other end.
+// That is the passwords of the two Linux accounts (passwords.go), and what segapd needs root for on the device (device.go).
+// Client is the other end; segapd's System uses it by itself (linux/priv).
 package roothelper
 
 import (
@@ -11,9 +11,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 )
 
 // The two accounts (package/linux/root/files/usr/lib/segap/account.sh makes them).
@@ -25,9 +28,9 @@ const (
 // The helper's places. All are root's, and no other user may write in them: root must never write where a link could
 // be planted.
 const (
-	RunDir   = "/run/segap-root"
+	RunDir   = platform.RootRunDir
 	Socket   = RunDir + "/helper.sock"
-	StateDir = "/var/lib/segap-root"
+	StateDir = platform.RootStateDir
 )
 
 // Error is a refusal: what a program tells apart by its code, and what a person reads.
@@ -38,6 +41,9 @@ type Error struct {
 	TriesLeft int `json:"triesLeft,omitempty"`
 	// WaitS: wait, and wrong_password without tries left: seconds until the next try.
 	WaitS int `json:"waitS,omitempty"`
+	// Program and Fix: beside (host.ConflictError).
+	Program string `json:"program,omitempty"`
+	Fix     string `json:"fix,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -59,6 +65,7 @@ const (
 	CodeRequest   = "bad_request"
 	CodeAction    = "unknown_action"
 	CodeFailed    = "failed"
+	CodeBeside    = "beside" // SegAP can't run beside another program, and nothing was changed
 )
 
 func refuse(code, format string, a ...any) *Error {
@@ -95,10 +102,12 @@ type Helper struct {
 	stateMu  sync.Mutex
 	stateErr string // why the last password_state failed, "" if it didn't
 
-	// actions is the whole list. The unit, radio, Tailscale and upgrade actions of PI-USERS-DESIGN.md 2.3 get their
-	// lines here; what isn't here is refused.
+	// actions is the whole list: what isn't here is refused.
 	actions map[string]func(p peer, params json.RawMessage) (any, error)
 }
+
+// device adds the actions of d.
+func (h *Helper) device(d *Device) { maps.Copy(h.actions, d.actions()) }
 
 func newHelper(pw *Passwords, now func() time.Time, logf func(string, ...any)) *Helper {
 	h := &Helper{pw: pw, limit: newLimiter(now), own: ownAddresses, logf: logf}

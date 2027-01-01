@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"time"
 )
@@ -17,6 +19,19 @@ type Client struct {
 
 // ErrNotRunning: nothing answers on the helper's socket, or it doesn't take this user.
 var ErrNotRunning = errors.New("SegAP's root helper doesn't answer (service segap-root)")
+
+// ErrNoSocket is an ErrNotRunning before anything was asked: the helper may be starting, and nothing was done.
+var ErrNoSocket = fmt.Errorf("%w", ErrNotRunning)
+
+// Do asks for an action of platform.Act*. A refusal is an *Error.
+func (c Client) Do(action string, params json.RawMessage) (json.RawMessage, error) {
+	var p any
+	if len(params) > 0 {
+		p = params
+	}
+	var out json.RawMessage
+	return out, c.call(action, p, &out)
+}
 
 // State reports both accounts. It also notices a password that was changed with another program.
 func (c Client) State() (Report, error) {
@@ -60,8 +75,11 @@ func (c Client) call(action string, params, result any) error {
 	}
 	end := time.Now().Add(timeout)
 	conn, err := net.DialTimeout("unix", path, min(timeout, 5*time.Second))
-	if err != nil {
+	if errors.Is(err, fs.ErrPermission) { // not one of its users: waiting doesn't help
 		return ErrNotRunning
+	}
+	if err != nil {
+		return ErrNoSocket
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(end)

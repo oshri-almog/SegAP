@@ -38,9 +38,9 @@ const (
 	heldBoard  = networkDir + "/03-segap-board-"
 
 	// confState says which start of networkd runs "with" or "without" NetworkdConf, where the file alone doesn't tell.
-	confState = platform.RunDir + "/networkd.conf"
+	confState = platform.RootRunDir + "/networkd.conf"
 	// reloadDue is there from before a file changes until networkd has read it.
-	reloadDue = platform.RunDir + "/networkd.reload"
+	reloadDue = platform.RootRunDir + "/networkd.reload"
 
 	// lastMetric is a HaLow board's that SegAP doesn't use: after a cable (100), Wi-Fi (600), networkd's own default
 	// (1024) and the USB port (2000).
@@ -94,6 +94,9 @@ func running(state string) bool {
 // networkd.conf only at its start, so that takes one restart: addresses, leases and connections stay. Where they would
 // not (restartTakes), nothing is changed and the error is a *ConflictError.
 func SystemdOn(s system.System) error {
+	if platform.Unprivileged(s) {
+		return platform.AskRoot(s, platform.ActNetworkdOn, nil)
+	}
 	nm, networkd, err := networkPrograms(s)
 	if err != nil {
 		return err
@@ -139,6 +142,9 @@ func SystemdOn(s system.System) error {
 // either that the file for unused HaLow boards is gone: a board that got an ordinary network card's place at this moment
 // would take the internet connection over.
 func SystemdOff(s system.System) error {
+	if platform.Unprivileged(s) {
+		return platform.AskRoot(s, platform.ActNetworkdOff, nil)
+	}
 	if out, _ := s.Query("systemctl", "is-system-running"); strings.TrimSpace(out) == "stopping" {
 		return nil
 	}

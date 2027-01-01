@@ -105,6 +105,14 @@ type Options struct {
 	// Files are a version's files, each with the folder it goes to in Dest. With it nothing is asked of opkg, and
 	// Launch gets the checked files.
 	Files func(version string) []File
+	// Elsewhere has another process fetch and install (nil: this one does it), one with more rights than segapd.
+	Elsewhere Elsewhere
+}
+
+// Elsewhere is who upgrades in segapd's place.
+type Elsewhere interface {
+	Start(version, base string) (*Fetch, error)
+	Status() (map[string]any, error)
 }
 
 func (o *Options) tagPrefix() string {
@@ -291,6 +299,9 @@ func (o *Options) fetching(s system.System) bool {
 // Start checks an upgrade to version (from base, default the GitHub release) and starts it in the background: the
 // answer is the plan; Status follows it.
 func Start(s system.System, o Options, version, base string) (*Fetch, error) {
+	if o.Elsewhere != nil {
+		return o.Elsewhere.Start(version, base)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	version = strings.TrimSpace(version)
@@ -541,6 +552,13 @@ func (o *Options) launch(s system.System, f *Fetch) error {
 
 // Status is the upgrade's state: the fetch (when there was one) and the runner's (running, result, log).
 func Status(s system.System, o Options) map[string]any {
+	if o.Elsewhere != nil {
+		st, err := o.Elsewhere.Status()
+		if err != nil {
+			return map[string]any{"running": false, "current": o.Current, "edition": o.edition(s), "error": err.Error()}
+		}
+		return st
+	}
 	st := upgrade.GetStatus(s, o.Paths)
 	out := map[string]any{"running": st.Running || o.fetching(s), "current": o.Current, "edition": o.edition(s)}
 	if data, err := s.ReadFile(o.fetchPath()); err == nil && json.Valid(data) {

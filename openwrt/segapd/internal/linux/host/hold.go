@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/config"
+	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/linux/platform"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/system"
 	"github.com/oshri-almog/SegAP/openwrt/segapd/internal/usb"
 )
@@ -103,6 +104,9 @@ func HoldRadio(s system.System, permMAC string, hold bool) error {
 	mac := strings.ToLower(permMAC)
 	if !macRe.MatchString(mac) {
 		return fmt.Errorf("%q is not a MAC address", permMAC)
+	}
+	if platform.Unprivileged(s) {
+		return platform.AskRoot(s, platform.ActRadio, platform.RootRadio{MAC: mac, Hold: hold})
 	}
 	old, err := readHeld(s, RadioFile)
 	if err != nil {
@@ -229,6 +233,9 @@ func (h held) boardText() string {
 // HoldBoards makes serials the boards that NetworkManager, systemd-networkd and ModemManager leave alone: those in an enabled
 // link and no others (none: the rule file goes). Only their own devices are looked at again.
 func HoldBoards(s system.System, serials []string) error {
+	if platform.Unprivileged(s) {
+		return platform.AskRoot(s, platform.ActBoards, platform.RootBoards{Serials: append([]string{}, serials...)})
+	}
 	old, err := readHeld(s, BoardFile)
 	if err != nil {
 		return err
@@ -289,6 +296,9 @@ func usbBoard(s system.System, serial string) *usb.Board {
 // ReleaseHeld gives every radio and board back, from what the two files say, so it also works after a crash. While the
 // system shuts down they stay: at the next boot NetworkManager would else take the radio before SegAP starts.
 func ReleaseHeld(s system.System) error {
+	if platform.Unprivileged(s) {
+		return platform.AskRoot(s, platform.ActRelease, nil)
+	}
 	if out, _ := s.Query("systemctl", "is-system-running"); strings.TrimSpace(out) == "stopping" {
 		return nil
 	}

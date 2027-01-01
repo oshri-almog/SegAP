@@ -60,7 +60,7 @@ func New(s system.System, logf func(string, ...any)) *Manager {
 	}
 	m := &Manager{Sys: s, Logf: logf, Limits: DefaultLimits(), PortsFile: platform.RunDir + "/ports.json", RunDir: platform.RunDir,
 		Now: time.Now, aps: map[string]*ap{}, visits: map[string]*visit{}, closed: make(chan struct{})}
-	if _, ok := system.Base(s).(system.Real); ok {
+	if platform.Live(s) {
 		m.tap = openTap
 	}
 	return m

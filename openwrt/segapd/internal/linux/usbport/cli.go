@@ -14,7 +14,7 @@ import (
 const usage = `usage: segapd usbport <command>
   status [--json]             the USB port as it is now
   set off | lan | wan         change its role. It goes back by itself after 3 minutes unless you keep it
-  set '{"role":"lan",...}'    change any of its settings (the keys of /etc/segap/usbport.json; the others stay)
+  set '{"role":"lan",...}'    change any of its settings (the keys of /etc/segap-root/usbport.json; the others stay)
   keep                        keep the change
   revert                      go back now
   up | down                   bring the port up as it is stored | take it away

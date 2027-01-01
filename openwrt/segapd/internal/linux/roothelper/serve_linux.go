@@ -172,8 +172,8 @@ func ownDirOr(dir string, mode os.FileMode) error {
 	return ownDir(dir)
 }
 
-// Main is "segapd root-helper": the service segap-root.
-func Main() int {
+// Main is "segapd root-helper": the service segap-root. version is SegAP's.
+func Main(version string) int {
 	logf := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 	if os.Geteuid() != 0 {
 		logf("segapd root-helper: only as root, by the service segap-root")
@@ -183,6 +183,7 @@ func Main() int {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	h := newHelper(NewPasswords(logf), time.Now, logf)
+	h.device(NewDevice(version, logf))
 	if _, err := h.pw.State(); err != nil { // makes the record, and tells a wrong folder at once
 		logf("segapd root-helper: %v", err)
 		return 1

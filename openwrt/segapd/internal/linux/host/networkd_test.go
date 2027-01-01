@@ -207,7 +207,7 @@ func (b *netbox) MkdirAll(dir string) error {
 func (b *netbox) world() map[string]string {
 	out := map[string]string{}
 	for p, d := range b.Files {
-		if !strings.HasPrefix(p, "/run/segap/") {
+		if !strings.HasPrefix(p, "/run/segap-root/") {
 			out[p] = string(d)
 		}
 	}
@@ -523,7 +523,7 @@ func TestSystemdOnAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	for p := range b.Files {
-		if strings.Contains(p, "segap") && !strings.HasPrefix(p, "/run/segap/") {
+		if strings.Contains(p, "segap") && !strings.HasPrefix(p, "/run/segap-root/") {
 			t.Error(p, "is left")
 		}
 	}
