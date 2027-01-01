@@ -19,9 +19,11 @@ SegAP up there.
 - **On a real Raspberry Pi Zero 2 W: the version before this one, 0.9.3-1,** on 30 December 2026. Installing the package, two networks, devices
   kept apart, a guest network, the way back after a change that cuts the connection, an upgrade and back, restarts, removal, and 30 minutes of
   light traffic. With USB adapters on 2.4 GHz and two devices that were not phones.
-- **Only on a PC and in a virtual machine: version 0.9.4-1, and what is new in it.** It notices an access point that moves no data and
-  starts it again, warns of weak adapters, blocks a device without a restart of the Wi-Fi, keeps its log over a restart, gives back the
-  Wi-Fi's IPv6 settings when it is removed, and brings a repaired driver for some USB adapters (`segap-rtw88-usb`).
+- **On the same Pi, in a short test on 1 January 2027: this version, 0.9.4-1,** with one device on 2.4 GHz and an RTL8812CU adapter. The upgrade
+  from 0.9.3-1, a restart, two networks with internet and a guest network that reaches nothing at home, blocking a device without a restart of the
+  Wi-Fi, the repaired adapter driver (`segap-rtw88-usb`), and the log from before the restart.
+- **Only on a PC and in a virtual machine:** that SegAP notices an access point which moves no data and starts it again, and that the Wi-Fi's IPv6
+  settings are as before when SegAP is removed.
 - **Not tested on a real board:** devices on 5 GHz, phones that save power for hours, a HaLow board on the Pi, a network with a Tailscale of its own,
   other Raspberry Pi models. The [whole list](https://github.com/oshri-almog/SegAP/wiki/Raspberry-Pi-troubleshooting#what-is-not-tested-yet).
 

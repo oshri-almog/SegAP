@@ -67,7 +67,7 @@ The phone's own hotspot with one network, through Shizuku: root-only settings st
 |---|---|
 | **Phones** | Samsung Galaxy S10 (rooted with Magisk: every feature); Galaxy S24 Ultra and Galaxy Tab S8 Ultra (Shizuku, without root) |
 | **Routers** | GL.iNet GL-MT1300, GL-AR300M, GL-MT300N and GL-AXT1800 (OpenWrt 22.03 to 24.10, GL firmware 4.x) |
-| **Linux boards** | Earlier test builds: Raspberry Pi Zero 2 W with an RTL8812CU USB Wi-Fi adapter (Raspberry Pi OS 64-bit, Trixie) and MangoPi MQ-Quad (Armbian). The present version only on a PC and in a virtual machine |
+| **Linux boards** | Raspberry Pi Zero 2 W with an RTL8812CU USB Wi-Fi adapter (Raspberry Pi OS 64-bit, Trixie): the version before in full, the present one in a short test. MangoPi MQ-Quad (Armbian): an earlier test build |
 | **HaLow boards** | Heltec RC32 and Seeed XIAO ESP32S3 with a Wi-Fi HaLow module, running HaLowRouter |
 | **Server** | Any machine that runs Docker, with 2 GB of RAM |
 

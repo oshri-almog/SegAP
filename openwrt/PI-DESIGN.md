@@ -16,8 +16,10 @@ serves itself.
 | **(U1)**... | Unproven until it runs; the list is §14 |
 
 The program itself ran on a real Pi (Zero 2 W) for the first time on 30 December 2026: §17.8 says what that proved, with the numbers, and what is
-still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi. That was version 0.9.3-1: 0.9.4-1, with the corrections made since, has
-run only on a PC and in the virtual machine (1 January 2027).
+still open. Whatever is neither there nor in §17.1 to §17.3 hasn't run on a Pi. That was version 0.9.3-1. Of 0.9.4-1 a short test ran on
+the same Pi on 1 January 2027, with one device on 2.4 GHz and the RTL8812CU: the upgrade, a restart, two networks, blocking without a restart, the
+repaired driver as `segap-rtw88-usb` installs it (built in 51 s, at least 136 MB of memory left), and the log from before the restart. The rest of it ran only
+on a PC and in the virtual machine.
 
 ## 1. The decisions that shape the rest
 
@@ -1441,7 +1443,7 @@ radio as a station, both 2.4 GHz only. The set-up went through `segapd ctl`, not
   when the Pi's own Wi-Fi connects again.
 - netplan's file for NetworkManager wins over the package's: §7.3.
 - The first blocked device, and the last one that was unblocked, made the access point start again: 8 seconds without Wi-Fi for everybody. The
-  block list changes without a restart now (§6.1; seen in the virtual machine, not yet on the Pi).
+  block list changes without a restart now (§6.1; seen in the virtual machine, and on the Pi on 1 January 2027).
 
 **Not good enough, and open**
 
