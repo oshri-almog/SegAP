@@ -69,25 +69,51 @@ for k in "x" "*" "$(head -c 31 /dev/urandom | base64)" ""; do no_ "  not a key: 
 no_ "the key as an argument" segap-mgmt restore /root/older.dump "$OLDKEY1" --yes; hasnt "  it isn't repeated" "$(cat /tmp/out)" "$OLDKEY1"
 no_ "  nor like this" segap-mgmt restore /root/older.dump "--key=$OLDKEY1" --yes; hasnt "  it isn't repeated" "$(cat /tmp/out)" "$OLDKEY1"
 is "after all of them nothing was changed" "$(state)" "$S"
-# typed [<wait for this> <type this>]...: the restore in a terminal; what it shows is in /tmp/tty
+# typed [<wait for this> <type this>]...: the restore in a terminal; what it shows is in /tmp/tty. A ~ is a short pause.
 typed() {
 	rm -f /tmp/in /tmp/tty; mkfifo /tmp/in; touch /tmp/tty
 	script -qefc "segap-mgmt restore /root/older.dump" /tmp/tty </tmp/in >/dev/null &
-	local p=$!
+	local p=$! part
 	exec 7>/tmp/in
 	while [ $# -gt 0 ]; do
 		until_ 60 grep -qF "$1" /tmp/tty || echo "     not seen: $1"
-		printf '%b' "$2" >&7
+		while IFS= read -r part; do printf '%b' "$part" >&7; sleep 0.1; done < <(tr '~' '\n' <<<"$2")
 		shift 2
 	done
 	wait $p; local rc=$?
 	exec 7>&-
 	return $rc
 }
+# killed_when <command...>: the restore is cut off as soon as that is so
+killed_when() {
+	echo "$OLDKEY1,$OLDKEY2" | segap-mgmt restore /root/older.dump --yes --key-stdin >/tmp/cut 2>&1 &
+	local end=$((SECONDS + 120)); until "$@" || [ $SECONDS -ge $end ]; do :; done
+	pkill -9 -f 'sbin/segap-mgmt restore' || echo "     it had ended already"
+}
+site mine
+K=$(md5sum </etc/segap-mgmt/secret.env)
+killed_when test -e /etc/segap-mgmt/secret.env.restore
+is "killed as soon as the key is in a file: nothing was changed" "$(md5sum </etc/segap-mgmt/secret.env) $(names) $(readable) $(healthy && echo runs)" "$K mine 1 0 runs"
+is "  who may read that file" "$(stat -c '%a %U %G' /etc/segap-mgmt/secret.env.restore)" "640 root $U"
+killed_when grep -qF "$OLDKEY1" /etc/segap-mgmt/secret.env
+is "killed as soon as the server has the key: it has all of them" "$(key) $(key S_OLD) $(stat -c '%a %U %G' /etc/segap-mgmt/secret.env)" "$NEWKEY $OLDKEY1,$OLDKEY2 640 root $U"
+segap-mgmt restore --back --yes >/dev/null 2>&1; segap-mgmt start >/dev/null 2>&1 # which of the two it needs is a matter of milliseconds
+is "  and the data from before" "$(names) $(readable) $(healthy && echo runs)" "mine 1 0 runs"
+sed -i 's/^MGMT_SECRET_KEYS_OLD=.*/MGMT_SECRET_KEYS_OLD=/' /etc/segap-mgmt/secret.env; db "delete from sites" >/dev/null
+# A card that is full where the key goes.
+cp -a /etc/segap-mgmt /tmp/etc; mount -t tmpfs -o size=64k,mode=755 none /etc/segap-mgmt; cp -a /tmp/etc/. /etc/segap-mgmt; head -c 100000 /dev/zero >/etc/segap-mgmt/full 2>/dev/null
+no_ "no space for the key" sh -c "echo '$OLDKEY1,$OLDKEY2' | segap-mgmt restore /root/older.dump --yes --key-stdin"; says "  it says so" "the key could not be stored"
+is "  the key is as it was, and nothing is left over" "$(md5sum </etc/segap-mgmt/secret.env) $(ls /etc/segap-mgmt | tr '\n' ' ')" "$(md5sum </tmp/etc/secret.env) full secret.env server.env "
+umount /etc/segap-mgmt; rm -rf /tmp/etc
+# A new card's database is small and says nothing about the backup's.
+mkdir -p /tmp/df; printf '#!/bin/sh\necho; echo "x x x 600 x x"\n' >/tmp/df/df; chmod 755 /tmp/df/df; truncate -s 50M /tmp/big.dump
+no_ "a big backup, and 600 MB free" env PATH="/tmp/df:$PATH" segap-mgmt restore /tmp/big.dump --yes; says "  it says so" "there are 600 MB free, and this needs about 1150 MB"
+rm -rf /tmp/df /tmp/big.dump
+S=$(state)
 no_ "asked for it in a terminal: Enter stops" typed "it isn't shown" '\n'
 is "  nothing was changed" "$(state)" "$S"
 (while [ ! -e /tmp/seen.end ]; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' ' '; echo; sleep 0.05; done) >/tmp/seen &
-yes_ "a wrong one, then both lines of show-key at once" typed "it isn't shown" "$NEWERKEY\n" "weren't made with that one" "$(sed 's/$/\\n/' /root/safe | tr -d '\n')" "Type yes" 'yes\n'
+yes_ "a wrong one, then both lines of show-key at once, in two pieces as over a slow connection" typed "it isn't shown" "$NEWERKEY\n" "weren't made with that one" "$(sed 's/$/\\n/; s/OLD=....../&~/' /root/safe | tr -d '\n')" "Type yes" 'yes\n'
 touch /tmp/seen.end; sleep 1
 tr -d '\r' </tmp/tty | grep -v '^Script' | sed 's/^/     /'
 is "  data, TimescaleDB, passwords" "$(names) $(in_database) $(readable)" "older,oldest $OLDER 2 0"

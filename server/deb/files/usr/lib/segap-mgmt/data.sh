@@ -17,7 +17,7 @@ work_begin() {
 }
 work_end() {
 	rm -rf /var/lib/segap-mgmt/work
-	rm -f /etc/segap-mgmt/secret.env.restore
+	rm -f /etc/segap-mgmt/secret.env.restore /etc/segap-mgmt/secret.env.restore.new
 	for d in segap_new segap_setup; do
 		! has_database $d 2>/dev/null || drop $d
 	done
@@ -29,6 +29,9 @@ room() {
 	free=$(df -Pm /var/lib/postgresql | awk 'NR == 2 { print $4 }')
 	[ "$free" -ge "$1" ] || die "there are $free MB free, and this needs about $1 MB. Free some space first (sudo apt clean)"
 }
+
+# room_for <bytes of a dump>: for its database, which is several times as big, and a copy of it
+room_for() { room $((${1:-0} / 1048576 * 15 + 400)); }
 
 # later_changes: the dump's changes to the database (api/migrations) that this version doesn't have. The dump says them as
 # text: nothing of it is loaded.
@@ -254,6 +257,8 @@ cmd_restore() {
 		exit 1
 	fi
 	work_begin
+	# Before it is copied: a new card's database says nothing about the size of this one.
+	room_for "$(as_user stat -c %s "$BACKUPS/${file#"$BACKUPS"/}" 2>/dev/null || stat -Lc %s "$file" 2>/dev/null)"
 	# One of the server's own folder is opened by the server's user, and by nobody with more rights.
 	case "$file" in
 	"$BACKUPS"/*) file=${file#"$BACKUPS"/} ;;
@@ -280,7 +285,8 @@ cmd_restore() {
 	if [ -n "$found" ]; then
 		keys=secret.env.restore
 		mine=$(sed -n 's/^MGMT_SECRET_KEYS_OLD=//p' $ETC/secret.env)
-		secret_file "$(sed -n 's/^MGMT_SECRET_KEY=//p' $ETC/secret.env)" "${mine:+$mine,}$found" | put_file $ETC/$keys 640 $ACCOUNT
+		secret_file "$(sed -n 's/^MGMT_SECRET_KEY=//p' $ETC/secret.env)" "${mine:+$mine,}$found" | put_file $ETC/$keys 640 $ACCOUNT ||
+			die "the key could not be stored. Is the card full? The server's data is unchanged"
 	fi
 	check_secrets $keys || die "$unreadable of its stored passwords can't be read: the backup is damaged. The server's data is unchanged"
 	# Before the data: at no moment is there any without its key. It stays also if the server goes back, and does no harm.

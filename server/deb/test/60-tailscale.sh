@@ -33,8 +33,7 @@ pkill -f 'bin/tailscale --socket'; sleep 1
 named() { (timeout -s INT 8 segap-mgmt setup </dev/null >/tmp/setup 2>&1); pkill -f 'bin/tailscale --socket'; has "$1" "$(cat /tmp/setup)" "in your Tailscale network, named $2."; }
 named "again without --name: the name it has" made-up-name
 yes_ "  another one, as the page or an admin may set it" as $U tailscale $TS set --hostname=another-name
-segap-mgmt restart >/dev/null; until_ 20 as $U tailscale $TS status --json
-named "  that stays, also after a restart" another-name
+named "  that one" another-name # a restart keeps it only after a login: without one tailscaled stores nothing
 as $U tailscale $TS set --hostname=
 cp -p /etc/segap-mgmt/server.env /tmp/server.env; sed -i 's#^MGMT_PUBLIC_URL=.*#MGMT_PUBLIC_URL=https://kept-name.example.ts.net#' /etc/segap-mgmt/server.env
 named "its Tailscale knows none any more: the name in the page's address" kept-name
