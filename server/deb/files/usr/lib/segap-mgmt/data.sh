@@ -12,7 +12,8 @@ work_begin() {
 	umask 077
 	work_end
 	mkdir $WORK
-	# PostgreSQL may be down, on a full card: it comes back with the space.
+	# PostgreSQL may be down, on a full card: it comes back with the space. (changeover ends this.)
+	loading=1
 	trap '[ -z "${loading:-}" ] || cluster_on; work_end' EXIT
 	trap 'exit 130' INT TERM HUP
 	trap : PIPE # the connection that shows the messages is gone: it goes on without them
@@ -87,7 +88,6 @@ load() {
 	chmod 644 $WORK/list
 	drop segap_new
 	drop segap_setup
-	loading=1
 	sql postgres postgres "create database segap_setup" || return 1
 	# Until it is renamed only the superuser gets in (pg_hba.conf).
 	sql postgres segap_setup "create extension timescaledb schema public version '$1'" "create extension postgis schema public" \
@@ -117,9 +117,9 @@ load() {
 		"revoke insert, update on $tables, public.spatial_ref_sys from segap" \
 		"revoke usage, select, update on sequence $sequences from segap" \
 		"alter table $jobs drop constraint segap_only" || return 1
-	# Only the superuser may end the restoring. The dump could have put a function of its own in this one's place.
-	post=public.timescaledb_post_restore
-	[ "$(sql postgres segap_new "select $post() where exists (select 1 from pg_depend where classid = 'pg_proc'::regclass and objid = '$post()'::regprocedure and deptype = 'e')")" = t ] || return 1
+	# Only the superuser may end the restoring. Not with timescaledb_post_restore(): in that database any function, also one of
+	# an extension, can be the dump's. TimescaleDB's workers start with PostgreSQL's restart (try_server).
+	sql postgres postgres "alter database segap_new reset timescaledb.restoring" || return 1
 	sql $ACCOUNT segap_new "analyze" >/dev/null 2>$WORK/err || { cat $WORK/err >&2; return 1; }
 }
 
@@ -520,9 +520,11 @@ cmd_import() {
 	! again || note="$note again"
 	trap '' INT TERM HUP
 	server_off
-	cp -p $ETC/secret.env $ETC/secret.env.before
-	cp -p $ETC/server.env $ETC/server.env.before
-	echo "$note" | put_file $IMPORTING 644 root
+	cp -p $ETC/secret.env $ETC/secret.env.before && cp -p $ETC/server.env $ETC/server.env.before && echo "$note" | put_file $IMPORTING 644 root || {
+		rm -f /etc/segap-mgmt/secret.env.before /etc/segap-mgmt/server.env.before /etc/segap-mgmt/secret.env.import
+		as_it_was
+		die "the present key could not be put aside. Is the card full? Nothing was changed"
+	}
 	mv $ETC/secret.env.import $ETC/secret.env
 	[ "$KIND" = final ] || fence_on
 	if changeover && swapped=1 && { [ "$KIND" = rehearsal ] || take_over_settings; } && try_server; then

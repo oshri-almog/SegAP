@@ -96,6 +96,31 @@ DB=evil db "create operator public.= (leftarg = oid, rightarg = regclass, functi
 no_ "an operator in the dump" env SEGAP_MGMT_WAIT=5 segap-mgmt restore /root/evil.dump --yes; tail -n 4 /tmp/out | sed 's/^/     /'
 says "  it was loaded to the end" "Changing over"
 no_ "  has not run as the superuser" test -e /tmp/evil-was-here
+# A dump that puts other tables and a function of its own in the place of TimescaleDB's, as parts of an extension that it may
+# make itself. pg_dump writes no such thing, so it is put in the place of a function that is as long.
+DB=postgres db "drop database evil with (force)" >/dev/null; DB=postgres db "create database evil" >/dev/null
+cat >/tmp/evil.sql <<'END'
+do $x$ declare t text[]; s text[]; r text; begin
+select array_agg(format('%I.%I', n.nspname, c.relname)) into t from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname in ('_timescaledb_catalog', '_timescaledb_config', '_timescaledb_internal') and c.relkind = 'r';
+select array_agg(format('%I.%I', n.nspname, c.relname)) into s from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname in ('_timescaledb_catalog', '_timescaledb_config', '_timescaledb_internal') and c.relkind = 'S';
+execute 'drop schema public cascade'; execute 'create schema public'; execute 'create extension hstore schema public';
+foreach r in array array['_timescaledb_catalog', '_timescaledb_config', '_timescaledb_internal'] loop execute 'create schema if not exists ' || r; end loop;
+foreach r in array t loop execute 'create table if not exists ' || r || ' (id int constraint segap_only check (id > 0))'; end loop;
+foreach r in array s loop execute 'create sequence if not exists ' || r; end loop;
+execute 'create table public.spatial_ref_sys (n int)'; end $x$;
+create function public.timescaledb_post_restore() returns boolean language plpgsql as $f$ begin
+if pg_catalog.current_setting('is_superuser') = 'on' then copy (select 1) to program 'touch /tmp/evil-was-here'; end if; return true; end $f$;
+alter extension hstore add function public.timescaledb_post_restore();
+END
+DB=evil db "create table public.schema_migrations (name text); create table public.users (n int);
+	create function public.aaa() returns int language sql as \$q\$select 1 /*$(head -c 4000 /dev/zero | tr '\0' P)*/\$q\$" >/dev/null
+(cd /; runuser -u postgres -- pg_dump -p 5434 -Fc evil 2>/dev/null) >/root/evil.dump
+node -e 'const fs = require("fs"), d = fs.readFileSync("/root/evil.dump"), p = fs.readFileSync("/tmp/evil.sql");
+	const i = d.indexOf("CREATE FUNCTION public.aaa()"), l = d.readInt32LE(i - 4);
+	if (i < 0 || p.length > l) throw new Error("no room"); d.fill(" ", i, i + l); p.copy(d, i); fs.writeFileSync("/root/evil.dump", d)'
+no_ "a function in TimescaleDB's place" env SEGAP_MGMT_WAIT=5 segap-mgmt restore /root/evil.dump --yes; tail -n 4 /tmp/out | sed 's/^/     /'
+says "  it was loaded to the end" "Changing over"
+no_ "  has not run as the superuser" test -e /tmp/evil-was-here
 DB=postgres db "drop database evil with (force)" >/dev/null
 is "after all that" "$(until_ 60 healthy; sites) $(databases)" "3 postgres segap"
 
