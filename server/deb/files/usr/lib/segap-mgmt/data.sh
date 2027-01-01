@@ -10,13 +10,14 @@ WORK=/var/lib/segap-mgmt/work # root only; deleted at the end, and at every boot
 
 work_begin() {
 	umask 077
-	rm -rf /var/lib/segap-mgmt/work
+	work_end
 	mkdir $WORK
 	trap 'work_end' EXIT
 	trap 'exit 130' INT TERM HUP
 }
 work_end() {
 	rm -rf /var/lib/segap-mgmt/work
+	rm -f /etc/segap-mgmt/secret.env.restore
 	for d in segap_new segap_setup; do
 		! has_database $d 2>/dev/null || drop $d
 	done
@@ -42,18 +43,34 @@ later_changes() {
 		}' $WORK/changes | LC_ALL=C tr -cd 'A-Za-z0-9_.\n-' | grep -vxFf $WORK/known | sort
 }
 
-# load <timescaledb version>: $WORK/segap.dump into the new database segap_new
-load() {
+# dump_version: the TimescaleDB that the dump was made with. It writes its version into a table of its own, which is in every
+# dump; older backups have it, too.
+dump_version() {
+	pg $ACCOUNT pg_restore -a -n _timescaledb_catalog -t metadata -f - <$WORK/segap.dump 2>/dev/null |
+		awk -F '\t' '$1 == "timescaledb_version" { print $2; exit }' | grep -xE '[0-9]+(\.[0-9]+){1,2}'
+}
+
+# check_dump <timescaledb version>: whether $WORK/segap.dump can be loaded here. Before anything is changed or asked.
+check_dump() {
 	pg $ACCOUNT pg_restore -l <$WORK/segap.dump >$WORK/all 2>/dev/null && grep -q ' TABLE public schema_migrations ' $WORK/all ||
 		die "the file is damaged, or isn't a backup of this server. Nothing was changed"
 	# The server would start with a newer one's data, and work on tables it doesn't know.
 	later=$(later_changes) || die "the file is damaged. Nothing was changed"
 	[ -z "$later" ] || die "the data is from a newer server: version $(dpkg-query -W -f '${Version}' segap-mgmt) on this board doesn't know these changes to the database: $(echo $later). This board needs the version that the data comes from, or a later one. Get the newest with install.sh (sudo sh install.sh, as when the server was installed), then try again. Nothing was changed"
+	# A package has its own version and many older ones.
+	[ "$(sql postgres postgres "select 1 from pg_available_extension_versions where name = 'timescaledb' and version = '$1'")" != 1 ] || return 0
+	here=$(sql postgres postgres "select default_version from pg_available_extensions where name = 'timescaledb'")
+	if dpkg --compare-versions "$1" gt "$here"; then
+		die "the data needs TimescaleDB $1, and this board has an older one, $here. Nothing was changed. Get the newer one, then try again: sudo apt update && sudo apt install timescaledb-2-postgresql-17"
+	fi
+	die "the data needs TimescaleDB $1, and this board's package, $here, doesn't contain that old one any more. Nothing was changed. Get the older package, then try again (in between the server here can't run): sudo apt update && sudo apt install --allow-downgrades 'timescaledb-2-postgresql-17=$1~*' 'timescaledb-2-loader-postgresql-17=$1~*'"
+}
+
+# load <timescaledb version>: $WORK/segap.dump into the new database segap_new, after check_dump
+load() {
 	# The extensions are made here, in this board's versions. The Docker image has one more, which the server doesn't use.
 	grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION -|COMMENT - EXTENSION) |toolkit' $WORK/all >$WORK/list
 	chmod 644 $WORK/list
-	[ "$(sql postgres postgres "select 1 from pg_available_extension_versions where name = 'timescaledb' and version = '$1'")" = 1 ] ||
-		die "the data needs TimescaleDB $1, and this board has $(sql postgres postgres "select default_version from pg_available_extensions where name = 'timescaledb'"). Both must have the same version: bring this one up to date with sudo apt update && sudo apt install timescaledb-2-postgresql-17, or the other side with docker compose pull db. Nothing was changed"
 	drop segap_new
 	drop segap_setup
 	sql postgres postgres "create database segap_setup" || return 1
@@ -88,10 +105,84 @@ load() {
 
 # check_secrets <file>: the new database's secrets can be read with the keys in that file (in /etc/segap-mgmt)
 check_secrets() {
+	unreadable=some
 	answer=$(as_user env SEGAP_SECRET_FILE="$1" /usr/bin/node --max-old-space-size=64 $LIB/tool.mjs secrets segap_new) || return 1
 	secrets=${answer% *} unreadable=${answer#* }
 	[ "$unreadable" = 0 ]
 }
+
+# ------------------------------------------------------------------ a backup from another installation
+#
+# Each stored password says which key it was made with: by a part of the key's checksum, so a key can be tried on the dump
+# before anything is loaded. A key is never an argument of a program, and is in no file before all that are needed are there.
+
+# need_keys: $WORK/need gets "<how many> <key's name>" for the dump's passwords that this server's keys can't read. Looked
+# through are the same tables as in tool.mjs, secrets.
+need_keys() {
+	grep ' TABLE DATA public ' $WORK/all | grep -vE ' public (spatial_ref_sys|firmware_images|[^ ]*_samples) ' >$WORK/tables
+	chmod 644 $WORK/tables
+	pg $ACCOUNT pg_restore -a -L /dev/fd/3 -f - <$WORK/segap.dump 3<$WORK/tables 2>/dev/null |
+		LC_ALL=C grep -aoE 'v1:[0-9a-f]{8}:[A-Za-z0-9_-]{16}:[A-Za-z0-9_-]{22}:' | cut -d: -f2 | sort | uniq -c >$WORK/need
+	for k in $(sed -n 's/^MGMT_SECRET_KEY=//p; s/^MGMT_SECRET_KEYS_OLD=//p' $ETC/secret.env | tr ',' ' '); do
+		fits "${k#*:}" || :
+	done
+}
+# fits <key>: takes what that key reads out of $WORK/need; ends with 1 if that is nothing
+fits() {
+	name=$(printf '%s' "$1" | base64 -d 2>/dev/null | sha256sum | cut -c1-8)
+	grep -q " $name\$" $WORK/need || return 1
+	grep -v " $name\$" $WORK/need >$WORK/need2
+	mv $WORK/need2 $WORK/need
+}
+needed() { awk '{ n += $1 } END { print n + 0 }' $WORK/need; }
+
+# take_keys <line>: a key, or a line of show-key, which may have several. Those that fit go to $found.
+take_keys() {
+	line=$(printf '%s' "$1" | tr -d ' \t\r')
+	line=${line#MGMT_SECRET_KEY=}
+	line=${line#MGMT_SECRET_KEYS_OLD=}
+	case "$line" in '' | *[!A-Za-z0-9+/=:,]*) return ;; esac
+	for k in $(printf '%s' "$line" | tr ',' ' '); do
+		k=${k#*:}
+		[ "$(printf '%s' "$k" | base64 -d 2>/dev/null | wc -c)" = 32 ] && fits "$k" || continue
+		found=${found:+$found,}$k
+	done
+}
+
+# old_keys <from standard input: 1>: $found gets the keys that the backup needs and this server doesn't have
+old_keys() {
+	found=''
+	need_keys
+	n=$(needed)
+	[ "$n" != 0 ] || return 0
+	whose="$n of the backup's stored passwords were made with another key than this server's: the key of the server that made the backup, or of this one before it was installed anew"
+	if [ -n "$1" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do take_keys "$line"; done
+		[ "$(needed)" = 0 ] || die "$whose. What came on standard input can't read $(needed) of them. Nothing was changed"
+		return 0
+	fi
+	terminal || die "$whose. Take it from your safe, and give it on standard input: sudo segap-mgmt restore NAME --key-stdin. Nothing was changed"
+	say "$whose."
+	while [ "$n" != 0 ]; do
+		read_hidden "That key, from your safe (it isn't shown; Enter alone stops): " all || die "the terminal can't hide the key"
+		trap 'exit 130' INT TERM HUP
+		[ -n "$answer" ] || die "nothing was changed"
+		take_keys "$answer"
+		# show-key may print two lines, and both were pasted.
+		while IFS= read -r line; do take_keys "$line"; done <<END
+$rest
+END
+		answer='' rest='' line='' before=$n
+		n=$(needed)
+		if [ "$n" = "$before" ]; then
+			say "The backup's passwords weren't made with that one."
+		elif [ "$n" != 0 ]; then
+			say "It fits, and $n passwords need one more: that server's MGMT_SECRET_KEYS_OLD."
+		fi
+	done
+}
+
+# ------------------------------------------------------------------ restore
 
 # changeover: the new database takes the present one's place. The server is off meanwhile.
 changeover() {
@@ -127,13 +218,18 @@ unfinished() {
 }
 
 cmd_restore() {
-	file=''
+	file='' stdin=''
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--yes | -y) YES=1 ;;
 		--keep | --back) file=$1 ;;
-		-*) die "unknown option $1" ;;
-		*) file=$1 ;;
+		--key-stdin) stdin=1 ;;
+		# Not repeated here: it could be a key.
+		-*) die "there is no such option. A key is never an argument: --key-stdin reads it from standard input" ;;
+		*)
+			[ -z "$file" ] || die "one backup at a time. A key is never an argument: --key-stdin reads it from standard input"
+			file=$1
+			;;
 		esac
 		shift
 	done
@@ -172,18 +268,30 @@ cmd_restore() {
 		fi
 		;;
 	esac
+	# One without a version is of before TimescaleDB wrote it down: then this board's is the best guess.
+	VERSION=$(dump_version) || VERSION=$(sql $ACCOUNT segap "select extversion from pg_extension where extname = 'timescaledb'")
+	check_dump "$VERSION"
+	old_keys "$stdin"
 	room $(($(sql postgres postgres "select pg_database_size('segap') / 1048576") + 300))
 	ask "The server gets the data of $file. What came after it is lost: settings, users, devices and measurements."
 	say "Loading the backup beside the present data. The server runs on meanwhile ..."
-	load "$(sql $ACCOUNT segap "select extversion from pg_extension where extname = 'timescaledb'")" ||
-		die "the backup could not be loaded. The server's data is unchanged"
-	check_secrets secret.env || die "$unreadable of its stored passwords can't be read with this server's key. If the backup is from another server, add that one's key to MGMT_SECRET_KEYS_OLD in $ETC/secret.env and try again. The server's data is unchanged"
+	load "$VERSION" || die "the backup could not be loaded (TimescaleDB $VERSION). The server's data is unchanged"
+	keys=secret.env
+	if [ -n "$found" ]; then
+		keys=secret.env.restore
+		mine=$(sed -n 's/^MGMT_SECRET_KEYS_OLD=//p' $ETC/secret.env)
+		secret_file "$(sed -n 's/^MGMT_SECRET_KEY=//p' $ETC/secret.env)" "${mine:+$mine,}$found" | put_file $ETC/$keys 640 $ACCOUNT
+	fi
+	check_secrets $keys || die "$unreadable of its stored passwords can't be read: the backup is damaged. The server's data is unchanged"
+	# Before the data: at no moment is there any without its key. It stays also if the server goes back, and does no harm.
+	[ -z "$found" ] || { mv $ETC/$keys $ETC/secret.env && sync $ETC; } || die "the key could not be stored. The server's data is unchanged"
 	say "Changing over ..."
 	changeover || { as_it_was; die "the databases could not be changed over. The server's data is unchanged"; }
 	if try_server; then
 		drop segap_old
 		as_it_was
 		say "Done: the server runs with the data of $file."
+		[ -z "$found" ] || say "It has one more key now, for the backup's passwords. Put them all in your safe: sudo segap-mgmt show-key"
 	else
 		say "The server doesn't answer with that data. Going back ..."
 		back
@@ -309,7 +417,9 @@ cmd_import() {
 			sleep "${SEGAP_MGMT_PAUSE:-10}"
 		done
 	fi
+	check_dump "$VERSION"
 	room $(($(wc -c <$WORK/segap.dump) / 1048576 * 15 + 400))
+	! dns_in_the_way || say "WARNING: $(dns_text "sudo segap-mgmt restart")"
 	users=$(sql $ACCOUNT segap "select count(*) from users" 2>/dev/null) || users=0
 	if [ "${users:-0}" != 0 ] && ! rehearsal; then
 		ask "The server on this board is in use ($users users). Its data is replaced and deleted. To keep a copy first: sudo segap-mgmt backup"
@@ -379,6 +489,7 @@ cmd_import() {
 		say "Done: this board is the server now: $URL"
 		say "Look at it: sudo segap-mgmt status. The devices come back within a few minutes."
 		say "Keep the secret key in your safe: sudo segap-mgmt show-key"
+		! dns_in_the_way || say "NOT YET DONE: the DNS server on 127.0.0.1. See the warning above, or the page gets no certificate."
 		say "To go back: sudo segap-mgmt stop && sudo segap-mgmt disable here, then start the old server there."
 	fi
 }

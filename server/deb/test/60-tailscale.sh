@@ -29,6 +29,17 @@ cat /tmp/resolv >/etc/resolv.conf
 (timeout -s INT 25 segap-mgmt setup --name made-up-name </dev/null >/tmp/setup 2>&1); sed -E 's#(login\.tailscale\.com/a/).*#\1...#; s/^/     /' /tmp/setup
 has "setup shows a login link" "$(cat /tmp/setup)" "https://login.tailscale.com/a/"
 pkill -f 'bin/tailscale --socket'; sleep 1
+# named <what>: the name in the setup without --name. It ends before anybody logs in.
+named() { (timeout -s INT 8 segap-mgmt setup </dev/null >/tmp/setup 2>&1); pkill -f 'bin/tailscale --socket'; has "$1" "$(cat /tmp/setup)" "in your Tailscale network, named $2."; }
+named "again without --name: the name it has" made-up-name
+yes_ "  another one, as the page or an admin may set it" as $U tailscale $TS set --hostname=another-name
+segap-mgmt restart >/dev/null; until_ 20 as $U tailscale $TS status --json
+named "  that stays, also after a restart" another-name
+as $U tailscale $TS set --hostname=
+cp -p /etc/segap-mgmt/server.env /tmp/server.env; sed -i 's#^MGMT_PUBLIC_URL=.*#MGMT_PUBLIC_URL=https://kept-name.example.ts.net#' /etc/segap-mgmt/server.env
+named "its Tailscale knows none any more: the name in the page's address" kept-name
+cp -p /tmp/server.env /etc/segap-mgmt/server.env; as $U tailscale $TS set --hostname=
+named "a new server" segap-mgmt
 is "its log is the journal, and names the user" "$(journalctl -u segap-mgmt-tailscaled -o json -n 1 --no-pager | json _UID)" "$(id -u $U)"
 for u in segap-mgmt segap-mgmt-tailscaled segap-mgmt-tshelper; do
 	p=$(prop MainPID $u.service); echo "     memory of $u: $(awk '/^Pss:/ { print int($2 / 1024) }' "/proc/$p/smaps_rollup") MB"

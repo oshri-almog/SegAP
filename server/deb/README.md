@@ -4,7 +4,7 @@ The Debian package `segap-mgmt` runs the server on a small board (64-bit ARM, 1 
 Debian 13 or Armbian, beside SegAP or alone. Docker stays the way for everything else, and nothing changes there.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/oshri-almog/SegAP/master/server/deb/install.sh
+curl -fsSLO https://github.com/oshri-almog/SegAP/releases/download/mgmt-v0.1.0-1/install.sh
 sudo sh install.sh            # shows what it will do and asks; --yes, --dry-run, --version <v>, --deb <file>
 sudo segap-mgmt setup         # the Tailscale login, the page's address, the first admin
 sudo segap-mgmt show-key      # for your safe
@@ -43,6 +43,15 @@ A restore loads the backup beside the present data, tries every stored password 
 server doesn't answer then, it goes back. If the power fails in between, `status` says so, and `restore --keep` or
 `restore --back` decides. What comes out of a dump never runs as PostgreSQL's superuser.
 
+On a new card: install the package, then `sudo segap-mgmt restore FILE`. It asks for the key of the server that made the
+backup (from your safe; `--key-stdin` reads it from standard input), tries it on the backup before anything is loaded, and
+keeps it beside the new one. The database gets the TimescaleDB version the backup was made with. If the board's package
+doesn't have that one, `restore` says which it needs and how to get it.
+
+The Tailscale login isn't in a backup. So afterwards: delete the old card's machine on
+<https://login.tailscale.com/admin/machines> (as long as it is there, the new one gets another name, and devices don't find
+it), then `sudo segap-mgmt setup`, with `--name` if the old one wasn't called `segap-mgmt`.
+
 ## Upgrade, remove
 
 - An upgrade makes a backup first. An older version can't read a newer database: to go back, install the old package and
@@ -61,7 +70,10 @@ server doesn't answer then, it goes back. If the power fails in between, `status
   Tailscale network, unless its policy opens only the ports 443 (and 8443 for public enrollment) of the server's machine.
 - After a move the server's Tailscale doesn't start while the board can see the old server. It sees it only if the board
   itself is in the same Tailscale network.
-- TimescaleDB stays at the version a database was made with. `apt` brings newer ones, which still contain the older ones.
+- TimescaleDB stays at the version a database was made with, also through a move and a restore. `apt` brings newer ones,
+  which still contain the older ones.
+- `setup` keeps the name that the server's machine has. `--name` is for the first login, or for another name after one that
+  has expired.
 
 ## Build and test
 

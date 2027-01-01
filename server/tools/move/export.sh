@@ -126,7 +126,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 say "Docker project $PROJECT: PostgreSQL $PG, TimescaleDB $TSDB, PostGIS $GIS, $((SIZE / 1048576)) MB."
-say "The board needs exactly TimescaleDB $TSDB: on the board, dpkg -l timescaledb-2-postgresql-17 shows which one is installed."
+say "The board needs a package that contains TimescaleDB $TSDB: that version or a newer one. This finds it there:"
+say "  ls /usr/share/postgresql/17/extension/timescaledb--$TSDB.sql"
 
 # ---------------------------------------------------------------- --final: nothing may change any more
 
@@ -224,7 +225,7 @@ COMPLETE=1
 
 say ""
 say "$WHERE"
-say "It holds the whole database and the secret keys of the server. Give it to nobody, and delete it after the move."
+say "It holds the whole database and the secret keys of the server. Give it to nobody. The import deletes it on the board when it has worked; here you delete it."
 if [ "$OUT" != - ]; then
   say ""
   say "Next:"
