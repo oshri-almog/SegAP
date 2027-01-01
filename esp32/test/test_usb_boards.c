@@ -35,7 +35,7 @@ static void fresh(bool keep) {
         memset(secrets, 0, sizeof secrets);
         cur = (segap_plan_t){ .number = cur.number, .gps.give_boards = true };
     }
-    trial_fw = cfg_trial = clash_link = have_here = port_full = false;
+    trial_fw = cfg_trial = clash_link = clash_behind = have_here = port_full = false;
     hotspot_on = wifi_up = true;
     safe_mode = SEGAP_SAFE_NO;
     segap_usb_server(false, false);
@@ -306,6 +306,10 @@ static void test_hand_made(void) {      // usbLinks with remoteSubnets, as 0.2 l
     // the link's network is somewhere else, too: the link stops, nothing happens to the board
     clash_link = true; run(400000); assert(!n_sides && writes(b) == 1 && strstr(see(B).error, "Wi-Fi uplink"));
     clash_link = false; run(40000); assert(see(B).state == SEGAP_BOARD_READY && writes(b) == 1 && n_sides == 1);
+    // the network behind it is: that one isn't routed, the board stays
+    assert(!sides[0].not_behind && sides[0].own[0].addr && sides[0].own[0].addr != sides[0].peer.addr);
+    clash_behind = true; run(10000); assert(n_sides == 1 && sides[0].not_behind == 1 && strstr(see(B).error, "Not routed"));
+    clash_behind = false; run(10000); assert(!sides[0].not_behind && !see(B).error[0]);
 }
 
 // ---------------------------------------------------------------- logins

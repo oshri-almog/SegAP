@@ -478,7 +478,7 @@ esp_err_t esp_http_client_cleanup(esp_http_client_handle_t h) { free(h->body); f
 static segap_plan_t cur;            // the plan in force
 static segap_event_fn listener;
 static uint32_t step_done;
-static bool trial_fw, hotspot_on = true, cfg_trial, clash_link;
+static bool trial_fw, hotspot_on = true, cfg_trial, clash_link, clash_behind;
 static segap_safe_t safe_mode;
 static struct { char name[SEGAP_NAME], label[49], problem[96]; bool up; uint32_t up_ms; } ups[USB_NIFS];
 static bool wifi_up;                // the other uplink
@@ -578,7 +578,7 @@ esp_err_t segap_cfg_edit(segap_cfg_edit_fn fn, void *a, segap_by_t by, segap_cfg
 
 bool segap_net_clash(esp_ip4_addr_t ip, esp_ip4_addr_t mask, const esp_netif_t *own, segap_why_t *why) {
     (void)mask; (void)own;
-    if (!clash_link || (ip.addr & 0xFFFF) != (10 | 48 << 8)) return false;
+    if (!(clash_link && (ip.addr & 0xFFFF) == (10 | 48 << 8)) && !(clash_behind && (ip.addr & 0xFFFFFF) == (192 | 168 << 8 | 9 << 16))) return false;
     segap_fail(why, ESP_FAIL, "The addresses are also those of the Wi-Fi uplink");
     return true;
 }
