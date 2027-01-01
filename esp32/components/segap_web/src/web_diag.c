@@ -14,7 +14,8 @@ static void add_memory(cJSON *o, const char *name, uint32_t caps) {
     cJSON_AddNumberToObject(m, "largest", heap_caps_get_largest_free_block(caps));
 }
 
-// Only tasks that live until the restart: the handle of one that ends meanwhile would be left pointing at nothing.
+// Tasks that live until the restart: the handle of one that ends meanwhile would be left pointing at nothing. Two may end, and are taken all
+// the same for the sake of their stacks: sg_port some seconds after the start, sg_store when the card is switched off.
 static const char *const tasks[] = { "segap", "sg_flash", "sg_event", "sg_project", "sg_net", "sg_check", "sg_usb", "sg_usbhost", "sg_board", "sg_poll0", "sg_poll1",
     "sg_poll2", "sg_poll3", "sg_eth", "sg_port", "sg_gps", "sg_store", "sg_card",
     "sg_console", "sg_ts", "sg_agent", "sg_ops", "sg_relay", "sg_relay2", "sg_upload", "sg_arms", "sg_web", "httpd", "tiT", "sys_evt", "esp_timer" };
