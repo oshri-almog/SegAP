@@ -7,7 +7,8 @@ internet. Every network gets its own subnet, DHCP, DNS and firewall rules, and c
 **[Wiki](https://github.com/oshri-almog/SegAP/wiki)**: installing, using and configuring every platform ·
 **[Live demo](https://oshri-almog.github.io/SegAP/)**: the management server's web UI with fictional devices, in your
 browser · **[ESP32-P4 live demo](https://oshri-almog.github.io/SegAP/esp32-p4/)**: the setup page of an ESP32-P4 board with
-four HaLow boards · **[Releases](https://github.com/oshri-almog/SegAP/releases)**
+four HaLow boards · **[Raspberry Pi live demo](https://oshri-almog.github.io/SegAP/raspberry-pi/)**: SegAP's web page on a
+Raspberry Pi · **[Releases](https://github.com/oshri-almog/SegAP/releases)**
 
 <p align="center">
 <img src="docs/screenshots/status.png" alt="Status tab: the hotspot is on, its profile, connected devices with signal and live traffic" width="250">
@@ -44,7 +45,12 @@ with one command and managed from LuCI, GL's web UI or the server.
 The same networks on a Raspberry Pi with a USB Wi-Fi adapter, or on another 64-bit board with Debian 13, set up in the
 browser on a page that the board serves itself. A first test version: what it was tested with, and what not, is in the
 [wiki](https://github.com/oshri-almog/SegAP/wiki/Raspberry-Pi-troubleshooting#what-is-not-tested-yet).
+[Try the live demo](https://oshri-almog.github.io/SegAP/raspberry-pi/) ·
 [Install SegAP on a Raspberry Pi](https://github.com/oshri-almog/SegAP/wiki/Install-SegAP-on-a-Raspberry-Pi)
+
+<p align="center">
+<a href="https://oshri-almog.github.io/SegAP/raspberry-pi/"><img src="docs/screenshots/linux-demo.png" width="760" alt="SegAP's web page on a Raspberry Pi: three networks on a USB Wi-Fi adapter, their devices, and a HaLow board (click to open the live demo)"></a>
+</p>
 
 ### Fleet management
 A self-hosted server (Docker, reachable over your tailnet only) for many phones, routers and HaLow units: configuration

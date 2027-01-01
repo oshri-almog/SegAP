@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { type Plugin, type ProxyOptions, defineConfig, runnerImport } from "vite";
 import { licences } from "./bundle/licences";
+import { demoPage } from "./demo/plugin";
 
 // Only what this file reads from Node (the tsconfig has browser types only).
 declare const process: { env: Record<string, string | undefined> };
@@ -59,8 +60,12 @@ const alias = [
 export default defineConfig(async ({ mode }) => {
   // `--mode mock`: a pretend Pi inside Vite's own server (mock/). It is never part of the built page.
   const mock = mode === "mock" ? [(await runnerImport<typeof import("./mock/plugin")>(here("./mock/plugin.ts"), { resolve: { alias } })).module.mockPi()] : [];
+  // `--mode demo`: the page with the pretend Pi inside it (demo/), for GitHub Pages. In a folder of its own: dist goes into segapd.
+  const demo = mode === "demo";
+  const outDir = demo ? "dist-demo" : "dist";
   return {
-    plugins: [react(), onlyShared(), licences(here("./licences.json")), ...mock],
+    base: demo ? "/SegAP/raspberry-pi/" : "/",
+    plugins: [react(), onlyShared(), licences(here(demo ? "./dist-demo/licences.json" : "./licences.json")), ...mock, ...(demo ? [demoPage(here("./demo/strip.html"))] : [])],
     // segapd serves only "/" and "/assets/*"
     publicDir: false as const,
     resolve: { alias },
@@ -69,6 +74,6 @@ export default defineConfig(async ({ mode }) => {
       proxy: mode === "mock" ? undefined : { "/api": TO_PI },
     },
     preview: { port: 5611 },
-    build: { outDir: "dist", sourcemap: false, chunkSizeWarningLimit: 700 },
+    build: { outDir, sourcemap: false, chunkSizeWarningLimit: 700 },
   };
 });
