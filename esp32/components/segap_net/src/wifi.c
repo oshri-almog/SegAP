@@ -382,10 +382,12 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         return;
     }
     if (base == IP_EVENT) { net_uplink_look(); net_post(NET_MSG_LOOK, 0, 0); return; }
+    // ESP-Hosted tells of a new channel without saying which (no data): v stays 0, and the task asks the radio. The others always have data.
+    if (id != WIFI_EVENT_HOME_CHANNEL_CHANGE && !data) return;
     if (id == WIFI_EVENT_STA_CONNECTED) v = ((wifi_event_sta_connected_t *)data)->channel;
     else if (id == WIFI_EVENT_STA_DISCONNECTED) v = ((wifi_event_sta_disconnected_t *)data)->reason;
     else if (id == WIFI_EVENT_SCAN_DONE) v = ((wifi_event_sta_scan_done_t *)data)->status ? 1 : 0;
-    else if (id == WIFI_EVENT_HOME_CHANNEL_CHANGE) v = ((wifi_event_home_channel_change_t *)data)->new_chan;
+    else if (id == WIFI_EVENT_HOME_CHANNEL_CHANGE) v = data ? ((wifi_event_home_channel_change_t *)data)->new_chan : 0;
     else if (id == WIFI_EVENT_AP_STACONNECTED) mac = ((wifi_event_ap_staconnected_t *)data)->mac;
     else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
         mac = ((wifi_event_ap_stadisconnected_t *)data)->mac;
@@ -872,7 +874,11 @@ static void take(const msg_t *m) {
     case WIFI_EVENT_STA_CONNECTED: sta_connected(m->value); break;
     case WIFI_EVENT_STA_DISCONNECTED: sta_disconnected(m->value); break;
     case WIFI_EVENT_SCAN_DONE: if (scan_running) scan_end(m->value == 0); break;
-    case WIFI_EVENT_HOME_CHANNEL_CHANGE: if (m->value) { if (s.state >= STA_LEASE) s.channel = (uint8_t)m->value; net_ap_channel((uint8_t)m->value); } break;
+    case WIFI_EVENT_HOME_CHANNEL_CHANGE:
+        if (!m->value) { int64_t soon = net_ms() + 500; if (house_at > soon) house_at = soon; break; }
+        if (s.state >= STA_LEASE) s.channel = (uint8_t)m->value;
+        net_ap_channel((uint8_t)m->value);
+        break;
     case WIFI_EVENT_AP_STACONNECTED: case WIFI_EVENT_AP_STADISCONNECTED: net_ap_device(m->mac, m->id == WIFI_EVENT_AP_STACONNECTED, m->value); break;
     }
 }

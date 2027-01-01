@@ -187,7 +187,9 @@ void core_guard_flash(void) {
         act(what);
     }
     save();
-    if (mode) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "safe mode %d after %d bad starts: only what is needed to reach the device runs%s%s", mode, rec.bad,
+    char since[24] = "";            // a start that somebody wanted: the mode was asked for, or goes on
+    if (!planned) snprintf(since, sizeof since, " after %d bad starts", rec.bad);
+    if (mode) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "safe mode %d%s: only what is needed to reach the device runs%s%s", mode, since,
                         !rec.way[0] ? "" : rec.no_way ? ", for now without the way to the server, which may be what crashes: " : ", and the way to the server: ", rec.way);
     if (rec.off[0]) segap_log(ESP_LOG_ERROR, SEGAP_LOG_CORE, "\"%s\" stays off: the device crashed three times with it", rec.off);
     if (by_us) segap_log(ESP_LOG_WARN, SEGAP_LOG_CORE, "the device restarted by itself: %s", rec.why);
